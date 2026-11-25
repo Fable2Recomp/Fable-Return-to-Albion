@@ -780,11 +780,13 @@ public sealed partial class Engine_FrameStartNode : Godot.Node
 		Refii.Host.HostBridge.SampleGuestFrame();
 
 		// The guest's pause statement, latched before any swap or draw this frame: the in-game
-		// GUI's active screen (RefiiHostGetPauseState). Null off the in-game GUI; 31 when no
-		// screen is up. Not GameSession.Paused — the guest's steps keep running the GUI tick.
+		// GUI's active screen (RefiiHostGetPauseState; null off the in-game GUI, 31 when no
+		// screen is up) or the guest's last game-flow step running no world tick (WorldHeld).
+		// Not GameSession.Paused — the guest's steps keep running the GUI tick.
 		Engine_StatedPause.BeginFrame(
 			Refii.Host.HostBridge.GetPauseState() is { } pause &&
-			Engine_StatedPause.StatesPause(pause.ScreenId));
+			Engine_StatedPause.StatesPause(pause.ScreenId,
+				Refii.Host.HostBridge.Stated(Refii.Host.HostBridge.StatedValue.WorldHeld)));
 
 		// The guest's own clock first: it states its simulation time every iteration at
 		// `game+0x110` (0x82276F18). It cannot be fitted from sample arrivals because the guest
