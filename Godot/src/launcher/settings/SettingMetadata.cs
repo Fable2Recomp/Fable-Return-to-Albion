@@ -925,6 +925,9 @@ public static class SettingMetadata
         ["anisotropic_filtering"] = ("Texture sharpness at angles", "Keeps roads, cobbles, and floors sharp when viewed at shallow angles."),
     };
 
+    /// <summary>The names <see cref="Explicit"/> presents; each must be a cvar's own name to match it.</summary>
+    internal static IEnumerable<string> ExplicitNames => Explicit.Keys;
+
     private static readonly Dictionary<string, SettingPresentation> Explicit =
         new(StringComparer.Ordinal)
         {
@@ -1287,7 +1290,7 @@ public static class SettingMetadata
                 "Displays the current game and region on your Discord profile.",
                 Order: 40),
 
-            ["coop_split_screen"] = new(
+            [Refii.Game.GameSplitView.SwitchKey] = new(
                 SettingsTab.Gameplay, "Co-op & Online Multiplayer", SettingTier.Essential, "Split-Screen Local Co-op",
                 "Gives each local player an independent camera and half of the screen.",
                 Order: 110),

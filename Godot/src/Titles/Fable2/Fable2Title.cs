@@ -279,9 +279,9 @@ public sealed class Fable2Title : Engine_TitleGame
 	private static readonly System.Collections.Generic.IReadOnlyDictionary<string, string> Fable2MobileHostLabels =
 		new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.Ordinal)
 		{
-			["Quit to Desktop"] = "Quit Game",
-			["Save and Quit to Desktop"] = "Save and Quit Game",
-			["Quit to Desktop and Don't Save"] = "Quit Game and Don't Save",
+			["REFII_QUIT_TO_DESKTOP"] = "REFII_F2_QUIT_GAME",
+			["REFII_F2_SAVE_QUIT_DESKTOP"] = "REFII_F2_SAVE_QUIT_GAME",
+			["REFII_F2_QUIT_DESKTOP_NO_SAVE"] = "REFII_F2_QUIT_GAME_NO_SAVE",
 		};
 
 	public override System.Collections.Generic.IReadOnlyDictionary<string, string> MobileHostLabels => Fable2MobileHostLabels;
