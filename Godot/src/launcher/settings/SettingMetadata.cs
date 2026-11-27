@@ -568,7 +568,7 @@ public static class SettingMetadata
         Refii.AndroidRuntime.AndroidQuickSettings.HideTouchControlsKey,
         "rexnet",
         "rexnet_display_name",
-        Refii.Game.GameSplitView.SwitchKey,
+        Refii.Camera.Engine_CameraScreens.ModeKey,
         Refii.Game.GameSplitView.OrientationKey,
     };
 
@@ -702,7 +702,7 @@ public static class SettingMetadata
         [Refii.AndroidRuntime.AndroidQuickSettings.HideTouchControlsKey] = ("Hide touch controls", "Hides the on-screen touch controls overlay."),
         ["rexnet"] = ("Online play (RexNet)", "Lets you play with friends over the internet and see them online."),
         ["rexnet_display_name"] = ("Online name", "The name your friends see. Up to 32 letters."),
-        [Refii.Game.GameSplitView.SwitchKey] = ("Split-screen co-op", "A second player with a controller gets half the screen."),
+        [Refii.Camera.Engine_CameraScreens.ModeKey] = ("Co-op screen", "Shared, split, or split when the players move apart."),
         [Refii.Game.GameSplitView.OrientationKey] = ("Split-screen layout", "Side by side or one above the other."),
         ["entity_draw_distance_scale"] = ("Character distance", "How far away people and creatures are still drawn, against the original game's distances."),
         ["corpse_lifetime_seconds"] = ("Corpse persistence time", "How long fallen physical enemy and creature corpses remain visible before fading out, in seconds. 0 restores the original quick despawn."),
@@ -1290,9 +1290,9 @@ public static class SettingMetadata
                 "Displays the current game and region on your Discord profile.",
                 Order: 40),
 
-            [Refii.Game.GameSplitView.SwitchKey] = new(
-                SettingsTab.Gameplay, "Co-op & Online Multiplayer", SettingTier.Essential, "Split-Screen Local Co-op",
-                "Gives each local player an independent camera and half of the screen.",
+            [Refii.Camera.Engine_CameraScreens.ModeKey] = new(
+                SettingsTab.Gameplay, "Co-op & Online Multiplayer", SettingTier.Essential, "Local Co-op Screen",
+                "Shared screen, split screen, or shared until the players move apart.",
                 Order: 110),
             [Refii.Game.GameSplitView.OrientationKey] = new(
                 SettingsTab.Gameplay, "Co-op & Online Multiplayer", SettingTier.Essential, "Split-Screen Orientation",

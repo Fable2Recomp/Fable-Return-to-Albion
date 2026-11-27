@@ -25,8 +25,19 @@ namespace Refii.Entities;
 /// </remarks>
 public static class Engine_EntityHighlight
 {
-    /// <summary>A highlighted entity: its node, the stated word, and the slot its proxies draw.</summary>
-    public readonly record struct Lit(Node3D Node, uint Word, int Slot);
+    /// <summary>A highlighted entity: its node, the stated word, the slot its proxies draw, and the
+    /// guest entity it stands for (0 for a title's own stand-in).</summary>
+    public readonly record struct Lit(Node3D Node, uint Word, int Slot, uint Entity = 0u);
+
+    /// <summary>
+    /// Whether view <paramref name="view"/> (0 the window or player one's, 1 player two's) draws a
+    /// highlight targeted by <paramref name="targetedBy"/> (bit 0 player one, bit 1 player two).
+    /// The guest raises ONE highlight per target for whichever player targets it
+    /// (lhECTargeted_SetTargetedByPlayer): split, each view keeps its own player's; on one screen,
+    /// or for a highlight no player's targeting states (0), every view draws it.
+    /// </summary>
+    public static bool DrawnInView(int view, bool split, int targetedBy) =>
+        !split || (targetedBy & 3) == 0 || view is < 0 or > 1 || (targetedBy & (1 << view)) != 0;
 
     /// <summary>Marks the proxies we add, so they are never mistaken for the entity's own.</summary>
     private static StringName? _madeMeta;
@@ -39,6 +50,12 @@ public static class Engine_EntityHighlight
 
     /// <summary>Proxies created, shown or hidden; a run total.</summary>
     public static long PassChanges;
+
+    /// <summary>
+    /// Lit proxies re-bound because the body's mesh, skin or skeleton changed under an unchanged
+    /// slot (a re-rig); a run total, on the debug channel.
+    /// </summary>
+    public static long Rebinds;
 
     /// <summary>
     /// Every distinct highlight word the walk has seen. `000000FF` is the OFF colour; anything
@@ -118,9 +135,21 @@ public static class Engine_EntityHighlight
         ulong proxySkeletonId, ulong bodySkeletonId,
         ulong proxySkinId, ulong bodySkinId) =>
         currentSlot != targetSlot ||
-        proxyMeshId != bodyMeshId ||
-        proxySkeletonId != bodySkeletonId ||
-        proxySkinId != bodySkinId;
+        BindingStale(proxyMeshId, bodyMeshId, proxySkinId, bodySkinId, proxySkeletonId, bodySkeletonId);
+
+    /// <summary>
+    /// Whether a proxy bound to (<paramref name="boundMesh"/>, <paramref name="boundSkin"/>,
+    /// <paramref name="boundBones"/>) no longer draws what the body draws. Instance ids, 0 for none.
+    /// </summary>
+    /// <remarks>
+    /// The guest draws the outline in the model's own draw (`sub_82572C18` posts it with the model
+    /// command, 0x82572d28), so the proxy must stay on what the body draws. A re-rig frees the
+    /// body's Skeleton3D, builds another under the same name and hands the body a new Skin; a
+    /// proxy left on the old pair stands in the bind pose.
+    /// </remarks>
+    public static bool BindingStale(ulong boundMesh, ulong bodyMesh, ulong boundSkin, ulong bodySkin,
+        ulong boundBones, ulong bodyBones) =>
+        boundMesh != bodyMesh || boundSkin != bodySkin || boundBones != bodyBones;
 
     public static void BeginWalk() => HighlightedThisFrame = 0;
 
@@ -199,7 +228,7 @@ public static class Engine_EntityHighlight
     /// Puts the silhouette on every mesh under <paramref name="node"/>, or takes it off.
     /// Idempotent: the slot is stored per mesh and a proxy is only touched when it changes.
     /// </summary>
-    public static void Apply(Node node, bool highlighted, Color colour, uint word = 0u)
+    public static void Apply(Node node, bool highlighted, Color colour, uint word = 0u, uint entity = 0u)
     {
         if (SeenWords.Count < 32)
         {
@@ -239,7 +268,7 @@ public static class Engine_EntityHighlight
             return;
         }
 
-        Lits[id] = new Lit(body, word, slot);
+        Lits[id] = new Lit(body, word, slot, entity);
         LitNodes.Add(node);
 
         // Walked on every statement, not only the first: a mesh change re-rigs the body and the
@@ -289,6 +318,11 @@ public static class Engine_EntityHighlight
         }
 
         bool meshChanged = !ReferenceEquals(binding.BoundMesh, body.Mesh);
+        if (binding.Slot != 0 && Stale(binding, body))
+        {
+            ++Rebinds;
+        }
+
         SyncProxyBindings(body, binding);
         if (meshChanged && binding.Slot != 0)
         {
@@ -369,6 +403,11 @@ public static class Engine_EntityHighlight
                             proxySkinId, bodySkinId))
                         {
                             ++PassChanges;
+                            if (binding is not null && currentSlot == slot)
+                            {
+                                ++Rebinds;
+                            }
+
                             Fit(mesh, binding, slot);
                         }
                     }
@@ -390,6 +429,12 @@ public static class Engine_EntityHighlight
             ? bones
             : null;
 
+    private static bool Stale(ProxyBinding binding, MeshInstance3D body) =>
+        BindingStale(
+            binding.BoundMesh?.GetInstanceId() ?? 0ul, body.Mesh?.GetInstanceId() ?? 0ul,
+            binding.BoundSkin?.GetInstanceId() ?? 0ul, body.Skin?.GetInstanceId() ?? 0ul,
+            binding.BoundSkeletonId, ResolveSkeleton(body)?.GetInstanceId() ?? 0ul);
+
     private static void SyncProxyBindings(MeshInstance3D body, ProxyBinding binding)
     {
         MeshInstance3D proxy = binding.Proxy;
@@ -403,8 +448,11 @@ public static class Engine_EntityHighlight
         Skeleton3D? bones = ResolveSkeleton(body);
         if (bones is not null)
         {
+            // Setting the path re-resolves it even when it reads the same
+            // (`MeshInstance3D::set_skeleton_path`), which is what binds a new skeleton that took
+            // the old one's name; so a different skeleton is set again, not compared by path.
             NodePath path = proxy.GetPathTo(bones);
-            if (proxy.Skeleton != path)
+            if (proxy.Skeleton != path || binding.BoundSkeletonId != bones.GetInstanceId())
             {
                 proxy.Skeleton = path;
             }
