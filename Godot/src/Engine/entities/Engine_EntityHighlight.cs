@@ -366,6 +366,12 @@ public static class Engine_EntityHighlight
                     continue;
                 }
 
+                // A split half's own drawing of the body (Engine_ViewFade) is the body: the body's outline serves it.
+                if (mesh.Name == Engine_ViewFade.NodeName)
+                {
+                    continue;
+                }
+
                 // A cast-only mesh (Engine_ShadowProxy) is never drawn, so it has no outline of its own.
                 if (mesh.Mesh is not null &&
                     mesh.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
