@@ -1550,8 +1550,10 @@ Refii._queries = {
 	local_hero = function() return { "hero", Refii.local_hero() or 0 } end,
 	coop_mode = function() return { "mode", Refii.coop_mode() or 0 } end,
 	menu_player = function() return { "player", Refii.menu_player() or 1 } end,
-	coop_state = function() return { "local_hero", Refii.local_hero() or 0, "coop_mode", Refii.coop_mode() or 0,
-		"menu_player", Refii.menu_player() or 1, "split_screen", Refii.split_screen() and true or false } end,
+	coop_state = function() local partner, flags = Refii._partner()
+		return { "local_hero", Refii.local_hero() or 0, "coop_mode", Refii.coop_mode() or 0,
+		"menu_player", Refii.menu_player() or 1, "split_screen", Refii.split_screen() and true or false,
+		"partner", partner or 0, "partner_flags", flags or 0, "partner_kind_unknown", true, "travel", 3, "quest", 3 } end,
 	player_value = function(p, key, fallback) local v = Refii.player_value(N(p), key)
 		if v == nil and fallback == nil then return nil end return { "value", v or N(fallback) or 0, "has", v ~= nil } end,
 	player_here = function(p) return { "here", Refii.player_here(N(p)) and true or false } end,
@@ -1580,13 +1582,14 @@ function Refii._query(id, verb, ...)
 		Refii._query_reply(id, false, "error='" .. tostring(verb) .. " is not available in Fable 3 yet'")
 		return
 	end
-	local ok, list = pcall(q, ...)
+	-- A query answers its fields; a second answer false sends them with ok=false (Fable 2's outcome replies).
+	local ok, list, good = pcall(q, ...)
 	if not ok then
 		Refii._query_reply(id, false, "error='" .. string.gsub(tostring(list), "['\\\n\r]", "_") .. "'")
 	elseif list == nil then
 		Refii._query_reply(id, false, "")
 	else
-		Refii._query_reply(id, true, Fields(list))
+		Refii._query_reply(id, good ~= false, Fields(list))
 	end
 end
 
@@ -1968,6 +1971,29 @@ function Refii.charge_spell(p, ty, held)
 function Refii.parry(p) return nil end
 function Refii.set_parry(p, window, wedge) return false end
 
+-- go_to_partner(p): NOT ON FABLE 3 YET. Fable 2 brings a hero beside the other by the henchman's shipped
+-- teleport (mod_partner_port.cpp); Fable 3 has no port of it, so every call answers PARTNER_ABSENT (-1),
+-- as Fable 2 does with no partner in the world.
+function Refii.go_to_partner(p) return Refii.PARTNER_ABSENT or -1 end
+-- selected_expression(p) / set_appearance_automatic(p, on): Fable 2 only (no expression wheel, no Mirror:
+-- mod_api.cpp's refii_mod_selected_expression answers 0, set_appearance_automatic does nothing). These
+-- answer as Fable 2 does with nothing selected: nil / nothing.
+function Refii.selected_expression(p) return nil end
+function Refii.set_appearance_automatic(p, on) end
+-- _partner() -> hero, flags, kind unknown: player two's standing for the preamble's Refii.partner()
+-- (mod_api.cpp refii_mod_partner's flags: 1 present, 4 online, 8 played here). Fable 3 states no hero /
+-- henchman distinction yet, so the third answer says the kind is unknown (is_hero / henchman nil).
+function Refii._partner()
+	local hero = Refii.player_hero(2)
+	if hero == nil then return nil, 0, true end
+	local mode = Refii.coop_mode() or 0
+	return hero, 1 + ((mode == 2 or mode == 3) and 4 or 0) + (Refii.player_here(2) and 8 or 0), true
+end
+-- can_travel(p) / can_select_quest(p): Fable 2's host-only co-op rules. Fable 3 states none: players 1 and 2
+-- may (the game's own gates still apply).
+function Refii.can_travel(p) return p == 1 or p == 2 end
+function Refii.can_select_quest(p) return p == 1 or p == 2 end
+
 -- ---------------------------------------------------------------------------------------------
 -- Godot's lines (Engine_RefiiHost.cs Post / query) through the dispatcher. Command words are strings;
 -- spec n number, b boolean sent 1/0. attack_mode P MODE stays C++'s (RunHostAnswer).
@@ -1975,6 +2001,7 @@ Refii._commands = Refii._commands or {}
 Refii._commands.charge_spell = { 'charge_spell', 'nnb' }      -- charge_spell P TYPE HELD
 Refii._commands.apply_status = { 'apply_status', 'nnnnn' }    -- apply_status E KIND SECONDS LEVEL SOURCE
 Refii._commands.set_parry = { 'set_parry', 'nnn' }            -- set_parry P WINDOW WEDGE
+Refii._commands.go_to_partner = { 'go_to_partner', 'n' }      -- go_to_partner P
 
 -- Queries: the field names of Fable 2's mod_commands.cpp replies; nil is ok=false.
 Refii._queries = Refii._queries or {}
@@ -2000,6 +2027,11 @@ Refii._queries.combat_state = function(p)
 	local midst, close, any = Refii.combat_state(p)
 	return { midst = (midst or 0) > 0, close_to_combat = close and true or false, in_any_combat = any and true or false } end
 Refii._queries.parry = function(p) return nil end
+-- Fable 2's reply: outcome=N, ok only when on its way (1).
+Refii._queries.go_to_partner = function(p)
+	local outcome = Refii.go_to_partner(tonumber(p))
+	return { "outcome", outcome }, outcome == 1 end
+Refii._queries.selected_expression = function(p) return nil end
 
 -- 4. MOD ABILITIES ON FABLE 3 (mod_ability, 91). Fable 2's engine (Fable2/src/vfs/src/hooks/
 -- mod_abilities.cpp) prices a level from the game's own experience table (costLike, 1..14) split

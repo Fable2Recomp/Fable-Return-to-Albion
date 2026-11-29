@@ -34,6 +34,13 @@ local Setting, IsPlayer = C.Setting, C.IsPlayer
 --     it every tick until it is turned off or the player holds no target, so it is made again
 --     whenever the lock's target changes (target_changed) and turned off when the lock is.
 --   hero_gone — a hero that stopped existing (a level change, a partner leaving) holds no lock.
+--   A RELEASE THAT IS NOT OURS ENDS OUR LOCK. Refii.release_lock(p) from another mod or the game's Lua clears
+--     the force byte and writes the look-at flag down. Nothing else writes it down while our lock holds: our own
+--     release clears S.Locked first, and the game's LT release (CPlayerActionReceiver_ProcessAction case 0x32)
+--     skips its write while the force byte is set — `lbz r11,0x14(r31)` / `bne loc_826E5E20` 0x826e5db4..0x826e5dbc,
+--     `mr r30,r26` (r26 = 0) / `beq loc_826E5FCC` 0x826e5e20..0x826e5e2c, past `li r4,0; bl
+--     CPlayer_SetLookAtButtonDown` 0x826e5fc0..0x826e5fc8. So a write down while locked is a release: the lock
+--     ends and the write stands.
 --
 -- IN A CUTSCENE LT IS THE GAME'S. A full cutscene, a foreground interactive cutscene, or a camera
 -- the game gave held LT (a conversation's talking camera on the speaker, a quest's look-at) is
@@ -104,7 +111,13 @@ local function ReleaseIfNothingToLock(hero)
 end
 
 Refii.on("game_action", function(e)
-	if e.action ~= Refii.ACTION_LOCK_SET or InCutscene(e.hero) then
+	if e.action ~= Refii.ACTION_LOCK_SET then
+		return
+	end
+	if InCutscene(e.hero) then
+		local _, kinds = Refii.in_cutscene(Refii.player_of(e.hero))
+		Refii.log("Souls Combat: LT for player " .. tostring(Refii.player_of(e.hero)) ..
+			" left to the game: it holds LT for a cutscene (kinds " .. tostring(kinds) .. ")")
 		return
 	end
 	if IsLocked(e.hero) then
@@ -139,10 +152,19 @@ Refii.on("hero_gone", function(e)
 	end
 end)
 
--- The flag is the lock, whoever asks — the camera's press event included. In a cutscene the flag
--- is the game's: a held LT looks where the game chose.
+-- The flag is the lock against the game's own writes — the camera's press event writes it up, and while the lock holds
+-- nothing of the game's writes it down (the force byte stops the LT release's write). A write down while locked is
+-- Refii.release_lock by another: the lock ends and the write stands. In a cutscene the flag is the game's: a held
+-- LT looks where the game chose.
 Refii.on("look_at_button", function(e)
 	if InCutscene(e.hero) then
+		return
+	end
+	if IsLocked(e.hero) and not e.down then
+		S.Locked[e.hero] = nil
+		Refii.cancel(DropKey(e.hero))
+		Refii.wheel_switches_target(e.hero, false)
+		Refii.log("Souls Combat: lock-on OFF (released by release_lock)")
 		return
 	end
 	e.down = IsLocked(e.hero)

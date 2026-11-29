@@ -34,6 +34,7 @@
 
 #include "core/camera_views.h"
 #include "core/cast_pairing.h"
+#include "core/coop_item_receivers.h"
 #include "core/estate_owner_rule.h"
 #include "core/joiner_use_text.h"
 #include "core/guest_build.h"
@@ -41,6 +42,7 @@
 #include "core/mod_values.h"
 #include "core/payload_bridge.h"
 #include "core/refii_mod.h"
+#include "core/refii_coop_role.h"
 #include "core/refii_mod_bus.h"
 #include "core/refii_mod_events.h"
 #include "hooks/gui_screen_stub_support.h"
@@ -217,6 +219,8 @@ PPC_EXTERN_FUNC(__imp__rex_CECHealth_CalculateDamage);
 extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
 /// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
 extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" int RefiiCoopRefusesHeldAttach(void* ctx, uint8_t* base, uint32_t carrying, uint32_t item);
+extern "C" int RefiiCoopGivingKit(void);
 // coop_hero_hooks.cpp: local player two's shop is up (set by the shopkeeper path that opens it).
 extern "C" int RefiiCoopShoppingPlayerTwo(void);
 extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
@@ -1466,6 +1470,25 @@ void LuaFields(int32_t kind, const void* event, char* out, size_t size) {
                     Fin(e.fov), e.cut ? "true" : "false");
       return;
     }
+    case REFII_EVENT_PARTNER_CHANGED: {
+      const auto& e = *static_cast<const PartnerChangedEvent*>(event);
+      std::snprintf(out, size, "present=%s,was_present=%s,is_hero=%s,online=%s,here=%s,hero=%u,player=%d",
+                    e.present ? "true" : "false", e.was_present ? "true" : "false", e.is_hero ? "true" : "false",
+                    e.online ? "true" : "false", e.here ? "true" : "false", H(e.hero), e.player);
+      return;
+    }
+    case REFII_EVENT_ITEM_RULE: {
+      const auto& e = *static_cast<const ItemRuleEvent*>(event);
+      std::snprintf(out, size, "record='0x%08x',receiver=%d,to=%d,copy=%d,copies=%d,story=%d,source=%d,by_mod=%s,player=%d",
+                    e.record, e.receiver, e.to, e.copy, e.copies, e.story, e.source, e.by_mod ? "true" : "false", e.player);
+      return;
+    }
+    case REFII_EVENT_RECEIVED_CARD: {
+      const auto& e = *static_cast<const ReceivedCardEvent*>(event);
+      std::snprintf(out, size, "record='0x%08x',owner_stated=%s,player=%d", e.record, e.owner_stated ? "true" : "false",
+                    e.player);
+      return;
+    }
     case REFII_EVENT_MORPH_CHANGED: {
       const auto& e = *static_cast<const MorphChangedEvent*>(event);
       std::snprintf(out, size, "player=%d,morph='0x%08x',weight=%.9g,hero=%u", e.player, e.morph, static_cast<double>(e.weight),
@@ -1960,6 +1983,7 @@ constexpr std::pair<const char*, int32_t> kBusNames[] = {
     {"hero_stage", 156}, {"clothing_worn", 157}, {"clothing_removed", 158}, {"clothing_dyed", 159}, {"pub_game_started", 160},
     {"pub_game_finished", 161}, {"village_wealth", 162}, {"gargoyle_destroyed", 163}, {"camera_cut", 164},
     {"camera_blend", 165}, {"camera_screen_changed", 166}, {"camera_zoom_changed", 167}, {"camera_tick", 168},
+    {"partner_changed", 169}, {"item_rule", 170}, {"received_card", 171},
 };
 
 /// The native text bus, after the typed subscribers and before Lua: a hard mod's handler by event
@@ -4717,9 +4741,13 @@ REX_EXTERN(rex_lhEntity_UseInventoryItem) {
 
 // Held items (component 24): attach r3 = the component (owner at +4), r4 = the slot name
 // (LHString), r5 = the item entity; release r3, r4, returning the item released or 0.
-// TU1 0x824FB5D8 / 0x824FCB20.
+// TU1 0x824FB5D8 / 0x824FCB20. A joiner's own weapon for a player body is refused before anything
+// else sees it (guest_tick_pump.cpp RefiiCoopRefusesHeldAttach): the host arms player bodies.
 REX_EXTERN(rex_CECHeldItems_AttachItemToSlot) {
   REX_FUNC_PROLOGUE();
+  if (RefiiCoopRefusesHeldAttach(&ctx, base, ctx.r3.u32, ctx.r5.u32) != 0) {
+    return;
+  }
   if (ctx.r3.u32 != 0 && AnySubscriber(REFII_EVENT_HELD_ITEM)) {
     HeldItemEvent e{};
     PPCContext e_ctx = ctx;
@@ -5317,6 +5345,12 @@ REX_EXTERN(rex_VortexComponent_Release) {
 // started (the can-perform check refuses with 0). TU1 0x82413698.
 REX_EXTERN(rex_CECExpressionPerformer_StartExpression) {
   REX_FUNC_PROLOGUE();
+  // A co-op kit being given is a hero package, not items received: the inventory add's trophy celebration
+  // (guest_tick_pump.cpp CoopGivePlayer) does not start. The guest's "not started" answer is 0.
+  if (RefiiCoopGivingKit() != 0) {
+    ctx.r3.u64 = 0;
+    return;
+  }
   if (AnySubscriber(REFII_EVENT_EXPRESSION_STARTED) && ctx.r4.u32 != 0) {
     ExpressionStartedEvent e{};
     PPCContext e_ctx = ctx;
@@ -5346,10 +5380,7 @@ constexpr float kMultiplayerRenownMultiplier = 1.05f;
 constexpr float kRemoteHeroRenownMultiplier = 1.0f;
 
 bool RenownDecidedHere(uint8_t* base, uint32_t owner) {
-  const uint32_t root = Load32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? Load32(base, root + 12u) : 0u;
-  const uint32_t net = game >= 0x10000u && game < 0xC0000000u ? Load32(base, game + 140u) : 0u;
-  if (net >= 0x10000u && net < 0xC0000000u && Load8(base, net + 52u) != 0 && Load8(base, net + 54u) != 0) {
+  if (RefiiCoopIsJoiner(base) != 0) {
     return false;  // a joiner: the host decides and replicates
   }
   const uint32_t network = refii_mod_component(base, owner, 91u);
@@ -6126,9 +6157,7 @@ bool PlayerTwoShops(uint8_t* base) {
 // opinion of their focused villager. TU1 0x822BA8D8.
 REX_EXTERN(rex_lhInteraction_Suggestions) {
   const uint32_t component = ctx.r3.u32;
-  const uint32_t root = Load32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u ? Load32(base, root + 12u) : 0u;
-  const bool for_two = component >= 0x10000u && game >= 0x10000u && Load32(base, game + 0x11Cu) == 2u &&
+  const bool for_two = component >= 0x10000u && RefiiCoopIsLocalGame(base) != 0 &&
                        Load8(base, component + 34u) != 0u && Load8(base, component + 33u) == 0u;
   if (!for_two) {
     __imp__rex_lhInteraction_Suggestions(ctx, base);
@@ -7665,7 +7694,7 @@ bool UseCarriedForTwo(PPCContext& ctx, uint8_t* base, uint32_t hash, const std::
   const uint32_t text = area + 0x20u;
   const uint32_t chars = area + 0x40u;
   if (FindHeroTwoItem(frame, base, inventory, handle, hash) == 0u) {
-    refii_mod_add_item(&frame, base, two, hash);
+    refii::vfs::AddItemsAsShipped(&frame, base, two, hash, 1, nullptr);
     if (FindHeroTwoItem(frame, base, inventory, handle, hash) == 0u) {
       REXLOG_WARN("Refii co-op use: the joiner's item 0x{:08X} cannot be held by hero two here", hash);
       return false;
@@ -7879,7 +7908,7 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
   }
   if (action == "invadd" || action == "invdel") {
     // What the host's run of this joiner's use gave or took from hero two, on its own hero here: one
-    // added through the guest's own add (refii_mod_add_items, `CECInventory_AddOneOfRecord`), one taken
+    // added through the guest's own add (AddItemsAsShipped: the rule placed it on the host), one taken
     // through `Inventory.RemoveItemOfType`'s core `sub_824F14B8(comp13, record)`.
     const uint32_t hash = static_cast<uint32_t>(uid);
     const uint32_t inventory = two != 0u ? refii_mod_component(base, two, 13u) : 0u;
@@ -7888,7 +7917,7 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
     }
     const int32_t count = std::clamp(value, 1, 99);
     if (action == "invadd") {
-      refii_mod_add_items(&frame, base, two, hash, count, nullptr);
+      refii::vfs::AddItemsAsShipped(&frame, base, two, hash, count, nullptr);
     } else {
       for (int32_t i = 0; i < count; ++i) {
         call(0x824F14B8u, inventory, hash);

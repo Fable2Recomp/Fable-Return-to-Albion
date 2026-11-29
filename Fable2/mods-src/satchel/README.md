@@ -37,7 +37,9 @@ player who pressed it, and `own_screen(player, true, self)` stands the screen wh
 only the satchel takes it down.
 Everything closes on the `paused` signal, because a pad's Start ends the pause too. The screen's other
 keys and buttons are `input.json` actions too, read through Godot's InputMap so the player's rebinds
-hold, and drawn with `input_glyph` / `input_label`.
+hold, and drawn with `input_glyph` / `input_label`. The screen is its opener's: it stands in that player's
+own view (`camera_view(player)`: their half on a split screen) and only that player's devices drive it
+(`input_player(event)`), so player one's keyboard and pad never move player two's satchel.
 
 `inventory_items(player)` is what the game's own pages show that player, and `inventory_action(player, ...)`
 does what their rows do. The category names are the game's own inventory page tags.

@@ -74,7 +74,7 @@ public class ModCameraMigrationTests
 
         AssertThat(File.Exists(Path.Combine(root, "Fable2", "mods-src", "first_person", "mod", "camera.lua"))).IsFalse();
         string script = Read(root, "Fable2", "mods-src", "first_person", "godot", "first_person.gd");
-        AssertThat(script.Contains("host.camera_tune(p, view if here else VIEW_OFF, MOD)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(script.Contains("host.camera_tune(p, view, MOD)", StringComparison.Ordinal)).IsTrue();
     }
 
     /// <summary>portal_gun's Godot script aims and places its portal views from its player's own drawn view

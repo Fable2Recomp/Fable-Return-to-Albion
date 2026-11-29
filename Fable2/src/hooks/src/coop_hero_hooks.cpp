@@ -75,6 +75,7 @@
 #include "core/guest_build.h"
 #include "core/guest_state.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/refii_coop_role.h"
 #include "core/refii_mod.h"
 #include "hooks/gui_screen_stubs.h"
 
@@ -537,13 +538,8 @@ std::atomic<bool> g_said_lod_camera{false};
 /// Set by the ActivateCamera wrapper for its call: this machine is the online joiner.
 bool g_activate_as_joiner = false;
 
-bool IsJoiner(uint8_t* base) {
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t net = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x8Cu) : 0u;
-  return Plausible(net) && refii::vfs::LoadGuestU8(base, net + 0x34u) != 0u &&
-         refii::vfs::LoadGuestU8(base, net + 0x36u) != 0u;
-}
+/// This machine is the online joiner (core/refii_coop_role.h).
+bool IsJoiner(uint8_t* base) { return RefiiCoopIsJoiner(base) != 0; }
 
 /// The two heroes this tick when the LOD centre is their midpoint. Written once a tick by the
 /// centre's recompute, read by every query after it.
@@ -1335,11 +1331,7 @@ void StoreF32(uint8_t* base, uint32_t at, float value) {
   refii::vfs::StoreGuestU32(base, at, bits);
 }
 
-uint32_t NetManager(uint8_t* base) {
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  return Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x8Cu) : 0u;
-}
+uint32_t NetManager(uint8_t* base) { return RefiiCoopNetworkManager(base); }
 
 /// The session host (net +0x34 in a session, +0x35 the host). Clears the peer view once the
 /// session is gone, so the next session starts without one.

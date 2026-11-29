@@ -133,6 +133,28 @@ public static class Engine_CameraViews
 	}
 
 	/// <summary>
+	/// Where <paramref name="point"/> (guest axes) stands in the view — <see cref="Ray"/>'s inverse: <c>At</c> the
+	/// view's point (0..1 from its top left, as <see cref="Ray"/> takes it), <c>Depth</c> along the camera's forward
+	/// (metres, negative behind), <c>Visible</c> in front and inside the view, <c>Behind</c> behind the camera.
+	/// Behind it the point keeps its side (left stays left: where a marker points to turn). The native form is
+	/// refii_mod_camera_project (src/payload/src/core/mod_requests.cpp), from the stated layout.
+	/// </summary>
+	public static (Vector2 At, float Depth, bool Visible, bool Behind) Project(View view, Vector3 point)
+	{
+		Vector3 d = point - view.Position;
+		float depth = d.Dot(view.Forward);
+		float near = Mathf.Max(Mathf.Abs(depth), 1e-4f);
+		float th = Mathf.Tan(view.HorizontalFov * 0.5f);
+		float tv = Mathf.Tan(view.VerticalFov * 0.5f);
+		float u = th > 0f ? (d.Dot(view.Right) / near - view.Centre.X) / th : 0f;
+		float v = tv > 0f ? (d.Dot(view.Up) / near - view.Centre.Y) / tv : 0f;
+		var at = new Vector2((u + 1f) * 0.5f, (1f - v) * 0.5f);
+		bool behind = depth <= 0f;
+		bool visible = !behind && at.X is >= 0f and <= 1f && at.Y is >= 0f and <= 1f;
+		return (at, depth, visible, behind);
+	}
+
+	/// <summary>
 	/// The drawn transform with a display offset (camera_offset, seven values: right, up, back metres
 	/// along the camera's own axes; yaw, pitch, roll degrees about its up, right and back), Godot axes.
 	/// </summary>

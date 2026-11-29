@@ -60,6 +60,19 @@ constexpr uint32_t kShopVtable = 0x820CE708u;
 
 bool g_shop_update_said = false;
 
+/// THE LIST AFTER A TRANSACTION. The buy, sale and buy-and-wear trees refresh the transacted row in place
+/// (`bl sub_826B0998` then `stb r25,0x1B9(r26)`, 0x826B060C in `sub_826AFF48`; the sale `li r11,1` / `stb
+/// r11,0x1B9(r29)` 0x826AFF3C in `sub_826AFCF0`; `stb r10,0x1B9(r28)` 0x826AFB28 in `sub_826AF888`) and leave the
+/// list pending; the screen's Update makes it at the next header highlight with no box up — `cmpwi r29,0x12D`,
+/// `lwz r10,0x28(QM)` / `cmpwi r10,1`, `stb r27,0x1B9(r28)`, the list's vf+4 `bctrl`, `bl sub_822F8640(h+0x1BC)`
+/// (TU1 0x826AE4F8..0x826AE544; disc 0x82592A78..0x82592AC4, `sub_82367A90`) — and so does OnMenuEvent 301
+/// (0x826AE6C4..0x826AE6D8). Ported, both run, and the new rows reach the capture; but Godot's open list re-reads
+/// its sources only when the guest's hidden presentation changes or the UI data generation moves (GameUi.cs "THE
+/// LIST FOLLOWS THE GAME'S DATA" → Engine_UiScreenMenu.Resource()), and a population made by direct call moves
+/// neither — the sold row stayed "SOLD" until the shop was reopened (beta 7, issue #113). The repopulation states
+/// itself: the generation moves (and again once the hero sample is published, after the capture settles).
+void StateRepopulated() { refii_bridge_ui_data_changed(); }
+
 }  // namespace
 
 // OnEnter TU1 0x826ADDC0 / disc 0x82592340. Kept, in the guest's order: the rows and the stock fill,
@@ -224,6 +237,7 @@ REX_EXTERN(rex_lhGuiShopScreen_Update) {
     base[h + 0x1B9u] = 0u;
     CallSlot(ctx, base, s.frame, h + 24u, 1u, {});
     Call(ctx, base, s.frame, 0x822F8640u, {h + 0x1BCu});
+    StateRepopulated();
     REXLOG_INFO("Refii screen stub: shop (22) — repopulated after a transaction");
   }
   DropString(ctx, base, s.frame, row + 12u);
@@ -276,6 +290,8 @@ REX_EXTERN(rex_lhGuiShopScreen_OnMenuEvent) {
       base[h + 0x1B9u] = 0u;
       CallSlot(ctx, base, s.frame, h + 24u, 1u, {});
       Call(ctx, base, s.frame, 0x822F8640u, {h + 0x1BCu});
+      StateRepopulated();
+      REXLOG_INFO("Refii screen stub: shop (22) — repopulated after a transaction (header event)");
     }
   } else if (type == 201u) {
     const uint32_t handle = LoadU32(base, event);

@@ -269,6 +269,11 @@ extern "C" int32_t refii_mod_camera_screen_mode(int32_t* split);
 /// The line through point (x, y) of `player`'s view (each 0..1 from its top left; 0.5, 0.5 the
 /// centre), from the drawn camera: origin, then the unit direction. 0 when not drawn here.
 extern "C" int32_t refii_mod_camera_ray(int32_t player, float x, float y, float* out6);
+/// Where the point (x, y, z) (guest axes) stands in `player`'s drawn view — camera_ray's inverse, from the
+/// same drawn camera: out7 = the view's x, y (0..1 from its top left), the window's x, y (0..1 from its top
+/// left: the view's rect applied), the depth along the camera's forward (metres; negative behind), visible
+/// (1 / 0: in front and inside the view), behind (1 / 0). 0 when no picture of that player is drawn here.
+extern "C" int32_t refii_mod_camera_project(int32_t player, float x, float y, float z, float* out7);
 
 /// The integer value of the Lua expression `expr` in [lo, hi], by a binary search of assertions —
 /// a handful of chunk runs, so read it when it can have changed (see refii_mod_lua_generation),

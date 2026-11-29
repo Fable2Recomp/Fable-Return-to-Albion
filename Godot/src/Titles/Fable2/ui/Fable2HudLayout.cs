@@ -183,6 +183,30 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
         piece.Id == "slidefader2.Subtitles.Subtitles";
 
     /// <summary>
+    /// The shared couch screen has player one's readout, spells column and d-pad at the left edge and
+    /// player two's readout (`CoopHealth`, `SpellCharging2`) at the right: a side-by-side half for
+    /// player two mirrors player one's.
+    /// </summary>
+    public override bool MirrorsSideBySide => true;
+
+    /// <summary>The d-pad keeps its slots' order when it moves to the right edge.</summary>
+    public override bool KeepsReadingOrder(Piece piece) => IsDpad(piece);
+
+    /// <summary>
+    /// The pictures in a turned readout or spells column: the readout's `Icon` (orb and heart, or a copy's
+    /// mana drop and stamina bolt) and each pip's spell `Icon`. hud.bgf's own player-two copies state
+    /// them upright: `CoopHealth` grows its bar leftward by pivot (+50 against `PlayerHealth`'s -50) with
+    /// its `Icon` subtree at positive scale, and `SpellCharging2` is `SpellCharging` moved, not turned.
+    /// </summary>
+    public override bool ReadsUpright(string element) => element == "Icon";
+
+    /// <summary>
+    /// The quest / info box: the guest's boxes (quest offers, tutorials, the objective) and Refii's notices
+    /// all stand in it, one at a time (Engine_UiHudTopBox, GameUiModBoxes).
+    /// </summary>
+    public override bool OnceForTheWindow(Piece piece) => piece.Id == "group.QuestBox.TopBox";
+
+    /// <summary>
     /// The timing meter, whose owner changes with each use: one meter, three pips — the hero's,
     /// the henchman's and both (`sub_823D0E10`) — so it belongs to whichever player armed it.
     /// </summary>

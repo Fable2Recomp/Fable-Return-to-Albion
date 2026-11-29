@@ -263,10 +263,13 @@ public sealed class Fable2Input : GameTitleInput
 			? (ButtonX | ButtonY)
 			: 0u;
 
-		// LOCAL PLAYER TWO'S BACK IS THE HOST'S: it holds their expression wheel (the pump's
-		// QuickWheel:2: levers). Shipped, the henchman's Back teleported them to the hero — the
-		// leash's crutch, which free roam retires (Fable 3 has none).
-		if (pad == PlayerTwoPad && PlayerTwoPad >= 1)
+		// PLAYER TWO'S BACK IS THE HOST'S: it opens their wheel (local player two's: the pump's
+		// QuickWheel:2: levers; an online joiner's own pad 0: PublishHolds) and nothing else. The
+		// guest's only arm for it is the henchman teleport — GUI input code 0xD, button 6, of player
+		// two's pad (`sub_82403920` TU1 0x8240393C / disc `sub_823B4B60` 0x823B4B7C) — which the
+		// wheel's Go to Partner runs on choice (GamePartnerPort); a press reaching the guest as well
+		// would teleport on Back alone (B12, the joiner).
+		if (PartnerPortRule.BackIsTheWheels(pad, PlayerTwoPad, CoopSession.IsClient, HostBridge.IsInGame))
 		{
 			wheelBits |= Back;
 		}
@@ -868,6 +871,9 @@ public sealed class Fable2Input : GameTitleInput
 		{
 			wheel = held;
 		}
+
+		// The keyboard's Go to Partner (as F11 is its Photo Mode): the wheel's entry, without the wheel.
+		GamePartnerPort.FollowKey(GoToPartnerKeyHeld, Instance.WorldHasInput);
 
 		// RB, the shipped binding (GameActions 40 / 41, masked from the guest in play, SetMasked): its
 		// press and release are posted as themselves (`QuickWheel:rb:press|release`), and the pump runs

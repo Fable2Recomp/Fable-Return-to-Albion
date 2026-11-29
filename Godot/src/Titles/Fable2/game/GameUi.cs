@@ -2767,6 +2767,9 @@ public partial class GameUi : Node, IGameTitleUi
 			_hudTwo.Park(!split || _fullCutscene || _hudAddress == 0);
 		}
 
+		// Where each player's HUD is drawn, for the mods' canvases (hud_occupied).
+		Engine_HudOccupancy.State(_hud, split ? _hudTwo : null);
+
 		_spells.Window = window;
 
 		Fable2Input.PlayerTwoPad = CoopSession.LocalCoop ? CoopSession.LocalPadTwo : -1;
@@ -4069,7 +4072,8 @@ public partial class GameUi : Node, IGameTitleUi
 	/// left, 10% plus 40 px at the top, and 9% (plus 10 px) right / 9% bottom, in its 720-line
 	/// pixels. Behind the camera the guest pushes the point outward before clamping; its exact
 	/// vector math is not reproduced — the reflected point is extended to the edge instead. On
-	/// a half, "the screen" is that half.
+	/// a half the point is held inside the half's edges by the window's margins
+	/// (Engine_HudMarkerBounds), as far in as on the shared screen.
 	/// </summary>
 	private static Vector2? ProjectOffScreenMarkerWorld(Engine_HudSpriteView view, Vector3 world)
 	{
@@ -4095,13 +4099,10 @@ public partial class GameUi : Node, IGameTitleUi
 			canvas = canvas.Normalized() * 100000f;
 		}
 
-		Vector2 extent = view.Frame.Extent;
-		float unit = extent.Y / 720f;
-		float left = (-extent.X * 0.5f) + (extent.X * 0.1f) + (10f * unit);
-		float right = (extent.X * 0.5f) - (extent.X * 0.09f) - (10f * unit);
-		float top = (extent.Y * 0.5f) - (extent.Y * 0.1f) - (40f * unit);
-		float bottom = (-extent.Y * 0.5f) + (extent.Y * 0.09f);
-		return new Vector2(Mathf.Clamp(canvas.X, left, right), Mathf.Clamp(canvas.Y, bottom, top));
+		Vector2 screen = view.Frame.IsWhole || view.Screen.X <= 0f || view.Screen.Y <= 0f
+			? view.Frame.Extent
+			: Engine_HudLayout.CanvasExtent(view.Screen);
+		return Engine_HudMarkerBounds.Clamp(canvas, view.Frame.Extent, screen);
 	}
 
 	/// <summary>Player one's seat window — the whole window, or their half while split — for
@@ -4531,7 +4532,8 @@ public partial class GameUi : Node, IGameTitleUi
 			System.Array.Clear(statedOpacity, 0, count);
 
 			// The pieces a mod holds visible (hud_hold): kept on their shown slides.
-			ApplyHudHold(ref _hudHold, ref _hudHoldKey, doc, slides, active, statedOpacity, HudLocalPlayer);
+			ApplyHudHold(ref _hudHold, ref _hudHoldKey, doc, slides, active, statedOpacity, _hudStand.Animated, HudLocalPlayer);
+			ShowModWheelWedges(doc, slides, active, statedOpacity);
 
 			long resolveBegan = System.Diagnostics.Stopwatch.GetTimestamp();
 			_hudResolve.Animate(_hudStand.Animated, _hudStand.Closed);
@@ -4726,6 +4728,12 @@ public partial class GameUi : Node, IGameTitleUi
 				{
 					HostBridge.PostFrontEndAction("QuickWheel:select");
 					NoteWheelSelect(_wheelSector);
+				}
+				else if (clicked)
+				{
+					// The mods' wheel open under the keyboard and mouse (opened from a pad, the device
+					// then switched): the click chooses the wedge it points at, as the interact key (A) does.
+					Refii.Mods.ModWheel.Choose(_wheelSector);
 				}
 			}
 
@@ -7614,9 +7622,20 @@ public partial class GameUi : Node, IGameTitleUi
 		{
 			if (guestFrame)
 			{
+				string? hostNotice = _boxes.FrontOf(RefiiNoticeBoxes);
 				Engine_UiHudTopBox.Publish(
 					Engine_UiHudTopBox.Front, GameInput.AHeld, GameInput.YHeld, _hud.Values,
-					_presentation?.Strings, _boxes.FrontOf(RefiiNoticeBoxes));
+					_presentation?.Strings, hostNotice);
+
+				// Whose the box is on a split screen: the window's (drawn once, where the shared screen
+				// has it), or the one player a Refii notice is addressed to (drawn in that half only).
+				int noticeSeat = Engine_HudLayout.NoticeSeat(
+					Engine_UiHudTopBox.Front.Present, hostNotice is not null, Engine_UiNotices.Current?.Player ?? 0);
+				_hud.NoticeSeat = noticeSeat;
+				if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+				{
+					_hudTwo.NoticeSeat = noticeSeat;
+				}
 				Engine_UiHudTargetedQuery.Refresh(_hud.Values);
 				DriveJoinerOpinion(_hud.Values, delta);
 			}

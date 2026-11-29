@@ -34,6 +34,7 @@ public static class ModLuaCamera
 	public static readonly string[] Reads =
 	{
 		"camera_pose", "camera_stated", "camera_zoom", "camera_screen_mode", "camera_split", "camera_view", "camera_ray",
+		"camera_project",
 	};
 
 	/// <summary>The preamble text; appended after <see cref="ModLua.RequireRuntime"/>.</summary>
@@ -279,6 +280,12 @@ public static class ModLuaCamera
 		function Refii.camera_ray(p, x, y)
 			if Refii._camera_read == nil then return nil end
 			return Refii._camera_read(5, p, x, y)
+		end
+		function Refii.camera_project(p, x, y, z)
+			if Refii._camera_read == nil or type(x) ~= 'number' or type(y) ~= 'number' or type(z) ~= 'number' then return nil end
+			local vx, vy, wx, wy, depth, visible, behind = Refii._camera_read(6, p, x, y, z)
+			if vx == nil then return nil end
+			return { x = vx, y = vy, wx = wx, wy = wy, depth = depth, visible = visible ~= 0, behind = behind ~= 0 }
 		end
 
 		""";

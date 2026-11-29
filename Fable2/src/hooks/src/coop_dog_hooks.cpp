@@ -46,6 +46,7 @@
 #include "core/coop_partner_dog_rule.h"
 #include "core/guest_build.h"
 #include "core/guest_state.h"
+#include "core/refii_coop_role.h"
 #include "core/refii_mod.h"
 
 extern "C" uint8_t* RefiiGuestBase(void);
@@ -147,14 +148,8 @@ uint32_t MasterFor(uint32_t dog_comp, uint32_t hero_one) {
   }
 }
 
-/// This machine in an online session as the joiner (net manager +52 and +54).
-bool IsJoiner(uint8_t* base) {
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t session = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x8Cu) : 0u;
-  return Plausible(session) && refii::vfs::LoadGuestU8(base, session + 0x34u) != 0u &&
-         refii::vfs::LoadGuestU8(base, session + 0x36u) != 0u;
-}
+/// This machine is the online joiner (core/refii_coop_role.h).
+bool IsJoiner(uint8_t* base) { return RefiiCoopIsJoiner(base) != 0; }
 
 void Destroy(PPCContext* ctx, uint8_t* base, uint32_t dog) {
   char chunk[160];

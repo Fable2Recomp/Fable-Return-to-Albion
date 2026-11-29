@@ -14,6 +14,7 @@
 //   how the game names it in its own key credit (`sub_823FE8B8` from `sub_824F31D8`).
 //   An entity's UniqueID is +0x14 (high) / +0x18 (low) (`sub_8238B860` 0x8238b8cc/0x8238b8d4).
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
@@ -150,4 +151,53 @@ extern "C" int32_t RefiiCoopKeyTaken(uint32_t entity, int32_t player) {
     return 0;
   }
   return (refii_bridge_collectable_mask(UniqueId(base, entity)) & (1u << (player - 1))) != 0u ? 1 : 0;
+}
+
+// A HOST'S SAVE LOAD GIVES A CONNECTED CLIENT THE WORLD A JOIN GIVES IT.
+//
+// The host's world stream `sub_8233B6B0(manager, whole)` (disc `sub_8231E088`) sends a create for every live
+// networked entity (`sub_823372F0` → `sub_82337A98`, message 1) only when `whole` is set; otherwise only the
+// states of entities the client already holds. A join sends it whole (session packet 0x119, `li r4,1`
+// 0x8232BD8C; disc 0x8230E85C); the setup after a level change or a save load, `sub_823276D0` (disc
+// `sub_8230A2F0`), sends it with `li r4,0` (0x82327E0C; disc 0x8230A87C). A client takes level entities it
+// does not build itself — the ones of layers the host's world has on, which the shipped client never learns
+// (session 0x11C/0x11D are read and dropped, 0x8232C160..0x8232C1C4) — only from that create stream. Its own
+// level change unloads them (`lhWorld_UnloadLevel` → `sub_82364698`), and after the host's save load nothing
+// sends them again: the client stood on the world it built and fell where the host's layer pieces were.
+// Measured: joiner 1177 live entities before the host's failed-quest save reload, 925 after; the 232 level
+// entities it lost are all live on the host.
+//
+// So the setup reached from the save load (CmdLoadSaveGame_Update's call 0x823D7938; disc 0x8245EF18) sends
+// the stream whole, as a join does. The client's create handler takes an id it already holds as an update
+// ("CLIENT_SPAWN_ENTITY *** Clash - Updating!", 0x8232EDEC) and spawns the ones it lacks (`sub_8238B7F0`,
+// 0x8232EB38), exactly as at a join. A travel (the level-change calls 0x823D6174 / 0x823D6268) is unchanged.
+namespace {
+thread_local bool t_setup_after_save_load = false;
+std::atomic<uint32_t> g_whole_world_sends{0};
+}  // namespace
+
+// Before / after CmdLoadSaveGame_Update's `bl sub_823276D0` (TU1 0x823D7938 / 0x823D793C; disc 0x8245EF18 / 0x8245EF1C).
+void RefiiCoopSaveLoadSetupBegins() { t_setup_after_save_load = true; }
+void RefiiCoopSaveLoadSetupEnds() { t_setup_after_save_load = false; }
+
+// At `mr r3,r21` after the `li r4,0` (TU1 0x82327E10; disc 0x8230A880): the stream's `whole` argument, only
+// while the stream itself would send — its own test on the co-op manager r21 (= game+0x8C, the setup's argument
+// `lwz r3,0x8C(r9)` 0x823D7934): session +0x34 and host +0x35, then +0x6E, each a `beq` to the epilogue
+// (TU1 0x8233B6C8..0x8233B6FC; disc 0x8231E0A0..0x8231E0D4). A solo load fails it: no client, nothing to state.
+void RefiiCoopSaveLoadSendsWholeWorld(PPCRegister& r4) {
+  if (!t_setup_after_save_load) {
+    return;
+  }
+  uint8_t* base = RefiiGuestBase();
+  const uint32_t root = base != nullptr ? refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u)) : 0u;
+  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0x0Cu) : 0u;
+  const uint32_t manager = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x8Cu) : 0u;
+  if (!Plausible(manager) || refii::vfs::LoadGuestU8(base, manager + 0x34u) == 0u ||
+      refii::vfs::LoadGuestU8(base, manager + 0x35u) == 0u || refii::vfs::LoadGuestU8(base, manager + 0x6Eu) == 0u) {
+    return;
+  }
+  r4.u64 = 1u;
+  REXLOG_INFO("Refii co-op: the host's save load sends its world to the joiner whole, as a join does "
+              "(sub_8233B6B0 whole, #{})",
+              g_whole_world_sends.fetch_add(1u, std::memory_order_relaxed) + 1u);
 }

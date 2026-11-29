@@ -225,7 +225,7 @@ public partial class GameUi
 		Release(_hudTwoQuerySlides);
 		Release(_hudTwoDpadSlides);
 		Release(_hudTwoOverrideSlides);
-		ApplyHudHold(ref _hudHoldTwo, ref _hudHoldTwoKey, doc, slides, active, own, 2);
+		ApplyHudHold(ref _hudHoldTwo, ref _hudHoldTwoKey, doc, slides, active, own, shared.Animated, 2);
 
 		if (_hudTwoResolve is null || !ReferenceEquals(_hudTwoResolveScreen, doc))
 		{

@@ -968,6 +968,19 @@ public static class Engine_OwnWords
 			"Stiskni START na druhém ovladači a připoj se.", "Nyomd meg a START gombot egy második kontrolleren a csatlakozáshoz.",
 			"2 台目のコントローラーで START を押すと参加できます。", "두 번째 컨트롤러의 START 버튼을 누르면 참가합니다.",
 			"在第二個控制器上按 START 即可加入。")
+		.Add("REFII_F2_GO_TO_PARTNER", "Go to Partner", "Rejoindre le partenaire", "Zum Partner", "Raggiungi il compagno",
+			"Ir con el compañero", "К напарнику", "Do partnera", "K partnerovi", "A társhoz", "パートナーのもとへ",
+			"파트너에게 이동", "前往夥伴身邊")
+		.Add("REFII_F2_PARTNER_NOT_HERE", "Your partner is not here.", "Votre partenaire n'est pas ici.",
+			"Dein Partner ist nicht hier.", "Il tuo compagno non è qui.", "Tu compañero no está aquí.",
+			"Вашего напарника здесь нет.", "Twojego partnera tu nie ma.", "Tvůj partner tu není.", "A társad nincs itt.",
+			"パートナーはここにいません。", "파트너가 이곳에 없습니다.", "您的夥伴不在這裡。")
+		.Add("REFII_F2_PARTNER_NOT_NOW", "You cannot go to your partner right now.",
+			"Vous ne pouvez pas rejoindre votre partenaire pour le moment.", "Du kannst gerade nicht zu deinem Partner.",
+			"Ora non puoi raggiungere il tuo compagno.", "Ahora no puedes ir con tu compañero.",
+			"Сейчас нельзя переместиться к напарнику.", "Nie możesz teraz przejść do partnera.",
+			"Teď se k partnerovi nemůžeš přesunout.", "Most nem mehetsz a társadhoz.", "今はパートナーのもとへ行けません。",
+			"지금은 파트너에게 이동할 수 없습니다.", "您現在無法前往夥伴身邊。")
 		.Add("REFII_F2_COOP_HOST_JOINED", "{0} has joined your game.", "{0} a rejoint votre partie.",
 			"{0} ist deinem Spiel beigetreten.", "{0} si è unito alla tua partita.", "{0} se ha unido a tu partida.",
 			"{0} присоединяется к вашей игре.", "{0} dołącza do twojej gry.", "{0} se připojil k tvé hře.",

@@ -24,6 +24,9 @@
 //       co-op screen before joining. It assigns the name to SaveMgr+4 once the stream is read
 //       (0x82448408), and SaveMgr+4 is where player two's hero is then saved (sub_82445680).
 //
+//   A new hero: sub_82379628 / sub_8237A0C8, the front end's New Game commit, begins a hero no save
+//   holds, and player one's saved values start empty there (core/player_store_rule.h).
+//
 // ACHIEVEMENTS PER CHARACTER (achievement/achievement_runtime.h): the same two loads are the
 // guest's adoption points, "user U now plays the hero of save S", stated to the seam BEFORE the
 // read-back that follows:
@@ -71,6 +74,7 @@
 #include "core/guest_build.h"
 #include "core/mod_values.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/player_store_rule.h"
 #include "core/refii_mod.h"
 #include "core/refii_mod_events.h"
 #include "hooks/gui_screen_stub_support.h"
@@ -81,6 +85,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_WritePackage);
 PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_WriteHeroPackage);
 PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_LoadFromDevice);
 PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_LoadCoopHero);
+PPC_EXTERN_FUNC(__imp__rex_lhFrontEnd_CommitNewGame);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SignInPlayerTwo);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_ListPickerSaves);
 
@@ -93,6 +98,8 @@ namespace refii::vfs {
 uint32_t PlayerWithId(uint8_t* base, uint32_t id);
 uint32_t EntityComponent(uint8_t* base, uint32_t entity, uint32_t id);
 }  // namespace refii::vfs
+
+extern "C" void RefiiCoopSavedPickLoaded(void);
 
 namespace {
 
@@ -233,7 +240,24 @@ REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
   const std::string name = (ctx.r3.u32 & 0xFFu) != 0u ? LhText(base, manager) : std::string();
   if (!name.empty()) {
     refii_bridge_player_load_saved(1, name.c_str());
+    RefiiCoopSavedPickLoaded();  // guest_tick_pump.cpp: a pick kept by co-op play is equipped once
   }
+}
+
+// The front end's New Game commit (r3 the front end, r4 the hero creature's name LHString): TU1
+// 0x82379628 / disc 0x8237A0C8, reached only from the gender pick (core/player_store_rule.h). The values
+// a player starts empty with are emptied BEFORE it runs: the commit names the new game's package and
+// creates the in-game state, and nothing of the hero last loaded may reach either. The new hero's
+// identity is made once it is in the game (refii_bridge_hero_id_ensure).
+REX_EXTERN(rex_lhFrontEnd_CommitNewGame) {
+  REX_FUNC_PROLOGUE();
+  for (int32_t player = 1; player <= 2; ++player) {
+    if (refii::players::StoreStartsEmpty(refii::players::StoreMoment::kNewGameCommitted, player)) {
+      refii_bridge_player_clear(player, 1);
+      REXLOG_INFO("Refii player state: a new game: player {} starts with no saved values", player);
+    }
+  }
+  __imp__rex_lhFrontEnd_CommitNewGame(ctx, base);
 }
 
 // Player two's hero loaded from a save: the name it was asked for (r5) is SaveMgr+4 once the

@@ -432,8 +432,8 @@ public partial class GameSplitView : CanvasLayer
 
 	/// <summary>
 	/// States this frame's views for the camera mod API (<see cref="Refii.Camera.Engine_CameraViews"/>):
-	/// split, each player's camera over their half; shared, player one's camera over the window, and
-	/// player two the same picture while they share it.
+	/// split, each player's camera over their half; one view, this machine's player's camera over the window
+	/// (player two's on an online joiner), and the other player the same picture while they share it.
 	/// </summary>
 	private void StateViews(Camera3D one, Camera3D? two, bool sharedWithTwo, bool stacked)
 	{
@@ -445,9 +445,12 @@ public partial class GameSplitView : CanvasLayer
 		bool cut = Refii.Camera.Engine_CameraFeed.Drawn?.Live is { Cut: true };
 		if (two is null)
 		{
+			// The window's one picture is THIS machine's player's: player two's on an online joiner (its window
+			// follows its own hero), player one's otherwise; the other player's while they share it.
 			Refii.Camera.Engine_CameraViews.View whole = ViewOf(one, size, new Rect2(0f, 0f, 1f, 1f), cut);
-			Refii.Camera.Engine_CameraViews.Draw(1, whole);
-			Refii.Camera.Engine_CameraViews.Draw(2, sharedWithTwo ? whole : null);
+			int own = Engine_TitleGame.Active.OnlineClient ? 2 : 1;
+			Refii.Camera.Engine_CameraViews.Draw(own, whole);
+			Refii.Camera.Engine_CameraViews.Draw(3 - own, sharedWithTwo ? whole : null);
 		}
 		else
 		{

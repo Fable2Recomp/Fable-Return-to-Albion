@@ -60,6 +60,15 @@ constexpr std::string_view SessionTravelRefusal(std::string_view script) {
   return {};
 }
 
+/// Whether the co-op rules let player `player` fast-travel or move the session: player one only (the
+/// map's refusal above, the session-moving carried uses). refii_mod_can_travel answers it.
+constexpr bool PlayerMayTravel(int32_t player) { return player == 1; }
+
+/// Whether the co-op rules let player `player` choose the primary quest: player one only (the core Lua answers
+/// the game's own No to player two's AskSetQuestPrimaryQuestion; user rule 2026-11-28, P2 views quests only).
+/// refii_mod_can_select_quest answers it.
+constexpr bool PlayerMaySelectQuest(int32_t player) { return player == 1; }
+
 /// Whether the world map's travel is refused here: on an online joiner always (its map is never the
 /// session's to move), and on the host while local player two's menus are up.
 constexpr bool MapTravelRefused(bool online_joiner, bool menus_act_for_player_two) {

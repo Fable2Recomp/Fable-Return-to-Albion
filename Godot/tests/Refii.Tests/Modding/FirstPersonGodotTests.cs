@@ -43,8 +43,9 @@ public class FirstPersonGodotTests
 
         string script = Read(root, "godot", File);
         AssertThat(Read(root, "input.json")).Contains("\"buttons\": [\"R3\"]");
-        AssertThat(script).Contains("host.claim_input(1, TOGGLE, not l3_held)");
-        AssertThat(script).Contains("host.claim_input(2, TOGGLE, not l3_held)");
+        // Per player, and only while that player is in play (a claim never holds under a menu or a box).
+        AssertThat(script).Contains("var wanted: bool = not l3_held and host.in_play(p)");
+        AssertThat(script).Contains("host.claim_input(p, TOGGLE, wanted)");
         AssertThat(script).Contains("JOY_BUTTON_LEFT_STICK");
         AssertThat(script).Contains("and not l3_held and");
     }
@@ -87,7 +88,9 @@ public class FirstPersonGodotTests
         AssertThat(code.Contains("return host.coop_mode() != 1 or host.split_screen()", StringComparison.Ordinal)).IsTrue();
 
         // The view is stated before the hold and let go after it, only where the player is played.
-        int tune = code.IndexOf("host.camera_tune(p, view if here else VIEW_OFF, MOD)", StringComparison.Ordinal);
+        // Only a player played here is held (a joiner's camera answered player one's hold, B29).
+        AssertThat(code.Contains("var held := _wanted(p) and here", StringComparison.Ordinal)).IsTrue();
+        int tune = code.IndexOf("host.camera_tune(p, view, MOD)", StringComparison.Ordinal);
         int hold = code.IndexOf("host.camera_override(p, first_person,", StringComparison.Ordinal);
         AssertThat(tune >= 0 && hold > tune).IsTrue();
         int release = code.IndexOf("host.camera_override(p, 0)", StringComparison.Ordinal);

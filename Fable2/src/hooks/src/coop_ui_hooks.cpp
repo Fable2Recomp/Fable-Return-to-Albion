@@ -58,6 +58,7 @@
 #include "core/guest_build.h"
 #include "core/guest_state.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/refii_coop_role.h"
 #include "core/refii_mod.h"
 #include "exp_orb_hooks.h"
 
@@ -65,6 +66,7 @@ extern "C" uint8_t* RefiiGuestBase(void);
 extern "C" int RefiiCoopJobWorker(void);
 /// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
 extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" int RefiiCoopBuildingPlayerTwo(void);  // coop_player_hooks.cpp
 extern "C" int RefiiCoopTakeEstateBuyer(void);
 extern "C" uint32_t RefiiCoopPlayerWithId(uint8_t* base, uint32_t id);
 
@@ -72,15 +74,8 @@ namespace {
 
 bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
 
-/// This machine is the online joiner: net manager +52 and +54 set, +53 clear.
-bool IsJoiner(uint8_t* base) {
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t net = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x8Cu) : 0u;
-  return Plausible(net) && refii::vfs::LoadGuestU8(base, net + 0x34u) != 0u &&
-         refii::vfs::LoadGuestU8(base, net + 0x36u) != 0u &&
-         refii::vfs::LoadGuestU8(base, net + 0x35u) == 0u;
-}
+/// This machine is the online joiner (core/refii_coop_role.h).
+bool IsJoiner(uint8_t* base) { return RefiiCoopIsJoiner(base) != 0; }
 
 /// The Player for an id (`sub_82264230`'s map, read): the PlayerManager at game+156.
 uint32_t PlayerWithId(uint8_t* base, uint32_t id) { return RefiiCoopPlayerWithId(base, id); }
@@ -107,10 +102,15 @@ void RefiiCoopWheelHero(PPCRegister& hero, PPCRegister& wheel) {
   }
 }
 
-// The tutorial manager's host gates (`r11` = "host"): a joiner runs its own queue.
+// The tutorial manager's host gates (`r11` = "host"): a joiner that plays its OWN hero runs its own queue.
+// A plain henchman joiner keeps the guest's answer — tutorials are the host's only (`lhTutorials_Display`
+// 0x821B5298..0x821B52C4) — as on the 360: its progress tutorials are hero one's, and a henchman gets no
+// hero-only features.
+// Nor while player two's body is being built or retyped (coop_player_hooks.cpp RefiiCoopBuildingPlayerTwo):
+// what its components take there is the def's, not this hero's progress.
 void RefiiCoopTutorialsHere(PPCRegister& r11) {
   uint8_t* base = RefiiGuestBase();
-  if (base != nullptr && IsJoiner(base)) {
+  if (base != nullptr && IsJoiner(base) && RefiiCoopGetOwnHero() != 0 && RefiiCoopBuildingPlayerTwo() == 0) {
     r11.u64 = 1u;
   }
 }

@@ -19,6 +19,7 @@ shipped UI runs through, with no second implementation.
 - [HUD overrides: icons, slides and holds](#hud-overrides-icons-slides-and-holds)
 - [Textures from a Godot script: game://](#textures-from-a-godot-script-game)
 - [The region map: minimap](#the-region-map-minimap)
+- [Drawing your own canvas on split screen](#drawing-your-own-canvas-on-split-screen)
 - [A screen of your own](#a-screen-of-your-own)
 - [Boxes: messages, notices and menu boxes](#boxes-messages-notices-and-menu-boxes)
 - [Modals: who answers the game's boxes](#modals-who-answers-the-games-boxes)
@@ -391,8 +392,9 @@ for one player's hero.
 | Lua | `Refii.ask_host("minimap", fn, p)`, `Refii.ask_host("minimap_point", fn, x, y, z)`: `fn` gets the answer on a later tick, a place as a table of `x` and `y` |
 | Godot | `host.minimap(p) -> Dictionary`, `host.minimap_point(x, y, z) -> Vector2` |
 
-`p` is 1 or 2, 0 for this machine's hero (`local_hero`): pass the player the map is drawn for — the
-one `player_here` says this machine plays.
+`p` is 1 or 2, 0 for this machine's hero (`local_hero`, which in local co-op follows the menu owner):
+pass the player the map is drawn for. On the couch `player_here` is true for both players, and on split
+screen each drawn view is one player's: draw one map per view (`camera_view(p)`), `p` that view's player.
 
 | Key | Meaning |
 |---|---|
@@ -414,6 +416,47 @@ place from stated calls: a dog's position from `player_dog` and `position`, an e
 Places are `Vector2`s in the image's element units around its centre, Y up, so `half_size`
 is the image's edge. `minimap_point` puts a guest world position on the same map. It
 answers null with no proper map. Ask a few times a second rather than every frame.
+
+## Drawing your own canvas on split screen
+
+A Godot script that draws its own `CanvasLayer` draws over the WHOLE WINDOW. On split screen the window
+holds two views, one per player, and `get_viewport().get_camera_3d()` is the window's camera — player
+one's, never player two's. So place everything per player, from that player's own drawn view:
+
+| Need | Call |
+|---|---|
+| the part of the window player p's picture fills | `host.camera_view(p)` → Rect2, 0..1 of the window (empty: p is not drawn here) |
+| where a world point stands in p's view | `host.camera_project(p, point)` → `x`, `y` (0..1 of the view), `visible`, `behind`, `point_px` / `rect_px` (the window's canvas pixels) |
+| p's camera (heading, position, angles) | `host.camera_pose(p)`; an aim line `host.camera_ray(p)` |
+| whose input an event is | `host.input_player(event)` (see [Whose device is it](settings-and-input.md#whose-device-is-it)) |
+| where the game's HUD stands in p's view now | `host.hud_occupied(p)` → `[{ id, rect }]`, each drawn piece's Rect2 in the window's canvas pixels |
+
+- **A piece for one player** (a meter, a score, a screen): set your Control's anchors to
+  `camera_view(p)` (anchor_left/top = the rect's position, right/bottom = its end, offsets 0) and lay it
+  out in the Control's own `size` — it then stands in that player's half, and alone or on an online
+  joiner's window in the whole window. The satchel and the skate do this.
+- **A piece per player** (a marker): draw one per drawn view — for each player `player_here(p)` holds for
+  whose `camera_view(p)` has an area. On a shared couch screen both players answer the one view; draw it once.
+- **Never hold a button under a menu.** A claim (`claim_input` / `Refii.input_claim`) stands only while its player
+  is `in_play` (no pause book, menu, box or full cutscene) and their wheel is closed — release it on `paused`,
+  `menu_opened`, `cutscene` and `expression_wheel`, take it again after; a claim held there keeps a box from its
+  player (the skate and first_person mods do this).
+- **A shared, world-level piece belongs on the window's centre line** (the one objective box is at the top
+  centre; the minimap's couch map at the bottom centre), drawn once for both players; per-player pieces
+  mirror by side, below.
+- **Side-anchored pieces mirror for the right half.** In a side-by-side split (a `camera_view(p)` the
+  window's full height and part of its width; the right half's starts at x > 0) the HUD mirrors player
+  two's side pieces to the right edge of the right half, so put yours at the OUTER edge of the player's
+  half (the left half's left, the right half's right), clear of the divider and the top-centre box drawn
+  once over it. Stacked halves keep the solo sides.
+- **Place by where the HUD stands, not by player number.** The game moves its pieces (the health readout stands
+  lower while the objective box or a hint line is up, higher without), and which pieces a view holds depends on
+  the screen, not on who the player is. Put a corner piece where you want it, then test it against
+  `hud_occupied(p)` (take your Control's `position` off the rects) and move it clear — below the piece it meets.
+  Leave out rects a quarter of the view or larger (backdrops). The skate's score and the minimap do this.
+- **Over a world point**: `camera_project(p, point)`, and draw only while `visible`.
+- Mouse positions arrive in the window's coordinates: take your Control's `position` off before you
+  test them against what you drew.
 
 ## A screen of your own
 
@@ -461,6 +504,12 @@ states, with its front to a camera looking down -Z at 0.
 |---|---|---|
 | Godot | `message_box(title, text, buttons) -> id` | `message_box_answered(id, button)` |
 | Lua (game and title) | `Refii.message_box(title, text [, accept [, cancel [, p]]])` · `Refii.notice(title, text [, seconds [, p]])` · `Refii.menu_box(title, text, options [, p [, cancelable]])` | the events `mod_message_box`, `mod_notice`, `mod_menu_box` |
+
+**On split screen always pass the player.** A box, notice, menu, screen or minimap with the player left
+out (0 or nil) goes to the player whose menus are open (`menu_player`) — one half of the screen, not
+both, and not necessarily the player your handler is about. The calls that default this way:
+`notice`, `open_menu`, `message_box`, `menu_box`, `open_screen` / `own_screen`, `set_menu_rows` and
+`minimap`. In an event handler pass `e.player` (or the event's own `*_player` field).
 
 From Godot, `notice(title, text, seconds = 0, player = 0) -> id` and
 `menu_box(title, text, options, player = 0, cancelable = true) -> id` open the other two boxes and

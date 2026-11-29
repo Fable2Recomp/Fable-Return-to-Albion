@@ -35,6 +35,7 @@
 #include "core/camera_statements.h"
 #include "core/guest_build.h"
 #include "core/guest_state.h"
+#include "core/refii_coop_role.h"
 #include "core/payload_bridge.h"
 
 extern "C" REX_FUNC(__imp__rex_Camera_MoveTo);
@@ -131,16 +132,9 @@ uint32_t KeyOf(uint8_t* base, uint32_t manager) {
   return 0u;
 }
 
-/// The key this machine draws: 2 on an online joiner (net+0x34 and +0x36 both set, the test the
-/// getter itself makes at 0x82265FB0), else 1.
-uint32_t DrawnKey(uint8_t* base) {
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t net = Plausible(game) ? LoadGuestU32(base, game + 0x8Cu) : 0u;
-  return Plausible(net) && LoadGuestU8(base, net + 0x34u) != 0u && LoadGuestU8(base, net + 0x36u) != 0u
-             ? 2u
-             : 1u;
-}
+/// The key this machine draws: 2 on an online joiner (the getter's own test, net +0x34 and +0x36,
+/// `sub_82265F90` 0x82265FBC..0x82265FCC; core/refii_coop_role.h), else 1.
+uint32_t DrawnKey(uint8_t* base) { return RefiiCoopIsJoiner(base) != 0 ? 2u : 1u; }
 
 /// The entity the block is built from: the override wrapper (+0x3C) or the primary (+0x2C), its
 /// smart pointer's node (+0xC), the node's entity (sub_821D32C0's first loads).

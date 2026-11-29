@@ -1830,9 +1830,9 @@ REFII_F3_NATIVE(NativeCameraZoomStated) {
                                         refii::fable3::modlua::Quoted(previous) + "'" + numbers);
 }
 
-/// Refii._camera_read(what, p [, x, y]): the camera's read calls (refii_mod_requests.h), flat for the
+/// Refii._camera_read(what, p [, x, y [, z]]): the camera's read calls (refii_mod_requests.h), flat for the
 /// preamble's Refii.camera_* — 1 pose (12 numbers), 2 stated (11), 3 view (4), 4 screen (mode, split),
-/// 5 ray (6); nil where there is none. Fable 2's NativeCameraRead.
+/// 5 ray (6), 6 project (7); nil where there is none. Fable 2's NativeCameraRead.
 REFII_F3_NATIVE(NativeCameraRead) {
   const int32_t what = lua.Type(1) == kTypeNumber ? static_cast<int32_t>(lua.Number(1)) : 0;
   const int32_t player = lua.Type(2) == kTypeNumber ? static_cast<int32_t>(lua.Number(2)) : 0;
@@ -1854,6 +1854,11 @@ REFII_F3_NATIVE(NativeCameraRead) {
     const float y = lua.Type(4) == kTypeNumber ? static_cast<float>(lua.Number(4)) : 0.5f;
     if (refii_mod_camera_ray(player, x, y, out) != 0) {
       count = 6;
+    }
+  } else if (what == 6 && lua.Type(3) == kTypeNumber && lua.Type(4) == kTypeNumber && lua.Type(5) == kTypeNumber) {
+    if (refii_mod_camera_project(player, static_cast<float>(lua.Number(3)), static_cast<float>(lua.Number(4)),
+                                 static_cast<float>(lua.Number(5)), out) != 0) {
+      count = 7;
     }
   }
   if (count == 0) {

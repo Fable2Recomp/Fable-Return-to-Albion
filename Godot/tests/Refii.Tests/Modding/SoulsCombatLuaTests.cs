@@ -129,7 +129,8 @@ public class SoulsCombatLuaTests
             }
         }
 
-        foreach ((string name, int _) in ModApi.Constants)
+        // Every named number the preamble states on Refii (the cutscene bits included).
+        foreach ((string name, int _) in ModApi.NamedNumbers)
         {
             catalog.Add(name);
         }
@@ -157,7 +158,7 @@ public class SoulsCombatLuaTests
                      "player_value", "player_hero", "player_of", "event_replica", "coop_mode",
                      "pool", "pool_spend", "pool_value", "entity_value", "entity_set",
                      "lock_target", "release_lock", "locked_target", "living", "wheel_switches_target", "in_cutscene",
-                     "set_locomotion", "set_parry", "hud_hold", "health",
+                     "set_locomotion", "set_parry", "hud_hold",
                      "current_action", "action_type", "action_elapsed", "allow_action_interrupt_at",
                      "ability_level", "creature_tier", "record_number", "handle",
                      "REQUEST_MELEE_PRESSED", "ACTION_LOCK_SET", "ABILITY_LIGHTNING", "ABILITY_RAISE_DEAD", "CREATURE_ELITE", "CREATURE_LIEUTENANT",
@@ -225,7 +226,7 @@ public class SoulsCombatLuaTests
                      "spell_charge", "spell_charge_level", "spell_launch", "spell_launched", "ability_level",
                      "hit_response", "hit_landed", "health_changed", "entity_died", "anim_event", "action_move_interrupt",
                      "game_action", "look_at_button", "cutscene", "lock_lost", "target_changed",
-                     "hero_ready", "hero_gone", "setting_changed", "mod_ability",
+                     "hero_ready", "hero_gone", "setting_changed", "paused", "menu_opened", "menu_closed",
                  })
         {
             AssertThat(subscribed.Contains(name)).OverrideFailureMessage("the port never subscribes " + name).IsTrue();
@@ -362,13 +363,14 @@ public class SoulsCombatLuaTests
     }
 
     /// <summary>
-    /// While any of a player's health, mana or stamina is short, that player's health readout is
-    /// held on screen (<c>Refii.hud_hold</c>), and the mana and stamina copies follow it: the piece
-    /// is the player's own readout of hud.bgf, held on both HUDs, the recheck runs on the runtime's
-    /// clock only while a bar is short, and the setting turns it off.
+    /// While a player is in play (a hero standing, no full or interactive cutscene for them, the
+    /// game's pause and menu mode off), that player's health readout is held on screen, full or not
+    /// (<c>Refii.hud_hold</c>, user 2026-11-29: "the bar should always be showing"), and the mana and
+    /// stamina copies follow it: the piece is the player's own readout of hud.bgf, held on both HUDs,
+    /// nothing is polled, and the setting turns it off.
     /// </summary>
     [TestCase]
-    public void TheBarsHoldTheHealthReadoutWhileAnyIsShort()
+    public void TheBarsHoldTheHealthReadoutWhileThePlayerIsInPlay()
     {
         string? root = RepoRoot();
         if (root == null)
@@ -379,16 +381,22 @@ public class SoulsCombatLuaTests
         string bars = Comment.Replace(File.ReadAllText(Path.Combine(ModFolder(root), "mod", "bars.lua")), string.Empty);
         AssertThat(bars.Contains("{ \"PlayerHealth\", \"CoopHealth\" }", StringComparison.Ordinal)).IsTrue();
         AssertThat(bars.Contains("Refii.hud_hold(0, kPieces[p], on)", StringComparison.Ordinal)).IsTrue();
-        AssertThat(bars.Contains("Refii.health(hero)", StringComparison.Ordinal)).IsTrue();
-        AssertThat(bars.Contains("Refii.pool_value(p, key)", StringComparison.Ordinal)).IsTrue();
-        AssertThat(bars.Contains("PoolShort(p, kStaminaKey) or PoolShort(p, kManaKey)", StringComparison.Ordinal)).IsTrue();
-        AssertThat(bars.Contains("Setting(\"bars_always_when_not_full\", 1) ~= 0", StringComparison.Ordinal)).IsTrue();
-        AssertThat(bars.Contains("Refii.after(kRecheckSeconds, function() Recheck(p) end, kTimerKey .. p)", StringComparison.Ordinal)).IsTrue();
-        AssertThat(bars.Contains("Refii.cancel(kTimerKey .. p)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bars.Contains("Refii.CUTSCENE_FULL + Refii.CUTSCENE_INTERACTIVE", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bars.Contains("not Refii.in_cutscene(p, kCutsceneHides)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bars.Contains("S.BarsPaused or S.BarsMenu or Refii.player_hero(p) == nil", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bars.Contains("Setting(\"bars_always_when_not_full\", 1) ~= 0 and InPlay(p)", StringComparison.Ordinal)).IsTrue();
+        // Both names on player 0 (every view folds its own player's holds), CoopHealth only while a player two
+        // stands, and the holds stated again on every load and hero_ready (they clear with the chunk).
+        AssertThat(bars.Contains("Refii.player_hero(p) == nil", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bars.Contains("Recheck(e.player, true)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(Regex.IsMatch(bars, @"\nRecheckAll\(\)\n")).IsTrue();
+        // Never a shortness rule: a full player's bars stand too.
+        AssertThat(bars.Contains("Refii.health(", StringComparison.Ordinal)).IsFalse();
+        AssertThat(bars.Contains("Refii.pool_value(", StringComparison.Ordinal)).IsFalse();
+        AssertThat(bars.Contains("Refii.after(", StringComparison.Ordinal)).IsFalse();
         foreach (string name in new[]
                  {
-                     "melee_swing", "roll_started", "block", "spell_launched", "health_changed", "hit_landed",
-                     "hero_ready", "hero_gone", "ability_level", "mod_ability", "setting_changed",
+                     "hero_ready", "hero_gone", "cutscene", "paused", "menu_opened", "menu_closed", "setting_changed",
                  })
         {
             AssertThat(Regex.IsMatch(bars, @"Refii\.on\(\s*""" + name + @"""")).OverrideFailureMessage("bars never hears " + name).IsTrue();

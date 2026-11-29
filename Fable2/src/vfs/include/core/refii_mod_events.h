@@ -212,7 +212,10 @@ enum refii_mod_event_kind : int32_t {
   REFII_EVENT_CAMERA_SCREEN_CHANGED = 166,
   REFII_EVENT_CAMERA_ZOOM_CHANGED = 167,
   REFII_EVENT_CAMERA_TICK = 168,
-  REFII_EVENT_COUNT = 169,
+  REFII_EVENT_PARTNER_CHANGED = 169,
+  REFII_EVENT_ITEM_RULE = 170,
+  REFII_EVENT_RECEIVED_CARD = 171,
+  REFII_EVENT_COUNT = 172,
 };
 
 /// What took a hero's camera and controls away from free play (CutsceneEvent's `kind`, and the
@@ -2613,6 +2616,54 @@ struct CameraTickEvent : Event {
   /// Degrees, horizontal.
   float fov;
   bool cut;
+};
+
+// THE CO-OP SESSION AND ITS ITEM RULES (169..171), all read-only, raised on the guest tick.
+// partner_changed: player two's standing as refii_mod_partner answers it (present, a hero they brought or the
+// plain henchman, online, played here), raised by the mods' tick (mod_api.cpp RunModTicks) when any of it
+// differs from the last raised — a partner joining is present rising, leaving present falling.
+// item_rule: the co-op item rule (core/coop_item_rule.h) put an add somewhere other than the receiver the add
+// named, or gave the other hero their own copy: a shipped script's add (the core Lua's inventory wrappers,
+// Refii._item_rule_stated) or a mod's (refii_mod_add_items).
+// received_card: the received-item card opened for its holder (the core Lua's GUI.DisplayReceivedItem wrapper,
+// Refii._received_card_stated; an online joiner's own card, Refii._received_item).
+
+/// Player two's standing changed. `hero` 0 while absent; `player` is always 2.
+struct PartnerChangedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_PARTNER_CHANGED;
+  bool present;
+  bool was_present;
+  bool is_hero;
+  bool online;
+  bool here;
+  uint32_t hero;
+  int32_t player;
+};
+
+/// The co-op item rule placed an add: `record` the item, `receiver` the player the add named, `to` the player
+/// whose hero took it, `copy` the player given their own copy (0 none) and `copies` how many, `story` 1 a
+/// story item, `source` refii::coop::ItemSource (1 placed, 2 a grant, 3 a silver-key chest), `by_mod` a mod's
+/// add (refii_mod_add_items) rather than a shipped script's, `player` = `to`.
+struct ItemRuleEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_ITEM_RULE;
+  uint32_t record;
+  int32_t receiver;
+  int32_t to;
+  int32_t copy;
+  int32_t copies;
+  int32_t story;
+  int32_t source;
+  bool by_mod;
+  int32_t player;
+};
+
+/// The received-item card opened: `record` the item, `player` its holder (the hero whose bag holds it),
+/// `owner_stated` the card's input was stated that player's (local co-op with player two a hero).
+struct ReceivedCardEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_RECEIVED_CARD;
+  uint32_t record;
+  bool owner_stated;
+  int32_t player;
 };
 
 /// Subscribes a typed handler: `void fn(E&)`. Returns the subscription index.

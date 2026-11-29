@@ -29,6 +29,7 @@ var interactive := 2
 var on := [false, false, false]     # per player (1, 2): whether they want first person (the toggle)
 var stated := ["", "", ""]          # per player: what was last stated, so an unchanged hold is not stated again
 var l3_held := false                # a pad's left stick is clicked: L3 + R3 is the game's Photo mode
+var claimed := [false, false, false] # per player: whether R3 is claimed now
 
 
 func _ready() -> void:
@@ -54,16 +55,20 @@ func _start() -> void:
 	var start := _setting("start_on", 1.0) != 0.0
 	on = [false, start, start]
 	stated = ["", "", ""]
-	_claim_toggle()
+	_claim_toggle(true)   # a reload cleared every claim
 	_apply_both()
 
 
 # R3 is the game's Camera mode, so the toggle takes it from the game. Claims are cleared when the
 # mods' Lua loads, so this is stated again on lua_ready. Not while L3 is held: the game's Photo mode
-# is L3 + R3, read from the pad the claim would hide R3 from.
-func _claim_toggle() -> void:
-	host.claim_input(1, TOGGLE, not l3_held)
-	host.claim_input(2, TOGGLE, not l3_held)
+# is L3 + R3, read from the pad the claim would hide R3 from. Only while that player is in play: under a pause, a
+# menu, a box or a full cutscene every button is the game's (a claim there once kept a box from its player).
+func _claim_toggle(force := false) -> void:
+	for p in [1, 2]:
+		var wanted: bool = not l3_held and host.in_play(p)
+		if force or wanted != claimed[p]:
+			claimed[p] = wanted
+			host.claim_input(p, TOGGLE, wanted)
 
 
 func _l3_down() -> bool:
@@ -77,7 +82,7 @@ func _process(_delta: float) -> void:
 	var down := _l3_down()
 	if down != l3_held:
 		l3_held = down
-		_claim_toggle()
+	_claim_toggle()
 
 
 # A shared screen is one camera framing both heroes, so neither player holds it there.
@@ -97,9 +102,12 @@ func _wanted(p: int) -> bool:
 
 # States player p's hold and how its view behaves, or lets both go. The view is stated before the
 # hold, so the camera the hold activates finds it.
+# Only a player this machine plays is held: on an online joiner player one is the host's hero, and a hold
+# stated for it here (with the view off) was answered by the joiner's own camera — the shipped first-person
+# camera without this mod's eye, behind the hero's head (B29). The other machine holds its own player.
 func _apply(p: int) -> void:
-	var held := _wanted(p)
 	var here: bool = host.player_here(p)
+	var held := _wanted(p) and here
 	var fov := _setting("fov", 80.0)
 	var pitch := _setting("pitch_limit", 75.0)
 	var aim := _setting("third_person_aim", 1.0) != 0.0
@@ -113,7 +121,7 @@ func _apply(p: int) -> void:
 		return
 	stated[p] = now
 	if held:
-		host.camera_tune(p, view if here else VIEW_OFF, MOD)
+		host.camera_tune(p, view, MOD)
 		host.camera_override(p, first_person, { "fov": fov, "pitch_limit": pitch, "aim": aim })
 	else:
 		host.camera_override(p, 0)

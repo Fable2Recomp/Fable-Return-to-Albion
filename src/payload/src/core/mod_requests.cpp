@@ -171,6 +171,46 @@ extern "C" int32_t refii_mod_camera_ray(int32_t player, float x, float y, float*
   return 1;
 }
 
+// camera_ray's inverse (Engine_CameraViews.Project): the offset from the camera along its forward, right and up;
+// the view point is (along right / depth − centre) / tan(h/2), the same up; x = (u + 1) / 2, y = (1 − v) / 2.
+// Behind the camera x, y keep the side the point is on (left stays left: where a marker points to turn), never
+// visible.
+extern "C" int32_t refii_mod_camera_project(int32_t player, float x, float y, float z, float* out7) {
+  float v[refii::camera::kViewWords];
+  if (out7 == nullptr || refii_bridge_camera_view_read(player, v) == 0) {
+    return 0;
+  }
+  const float* f = v + 3;
+  const float* up = v + 6;
+  float right[3] = {f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0]};
+  const float rl = std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+  if (rl > 0.0f) {
+    for (float& c : right) {
+      c /= rl;
+    }
+  }
+  const float d[3] = {x - v[0], y - v[1], z - v[2]};
+  const float depth = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
+  const float along_right = d[0] * right[0] + d[1] * right[1] + d[2] * right[2];
+  const float along_up = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+  const float th = std::tan(v[9] * 0.5f);
+  const float tv = std::tan(v[10] * 0.5f);
+  const float near_depth = std::fabs(depth) > 1e-4f ? std::fabs(depth) : 1e-4f;
+  const float u = th > 0.0f ? (along_right / near_depth - v[17]) / th : 0.0f;
+  const float w = tv > 0.0f ? (along_up / near_depth - v[18]) / tv : 0.0f;
+  const float vx = (u + 1.0f) * 0.5f;
+  const float vy = (1.0f - w) * 0.5f;
+  const bool behind = depth <= 0.0f;
+  out7[0] = vx;
+  out7[1] = vy;
+  out7[2] = v[12] + vx * v[14];
+  out7[3] = v[13] + vy * v[15];
+  out7[4] = depth;
+  out7[5] = !behind && vx >= 0.0f && vx <= 1.0f && vy >= 0.0f && vy <= 1.0f ? 1.0f : 0.0f;
+  out7[6] = behind ? 1.0f : 0.0f;
+  return 1;
+}
+
 extern "C" uint32_t refii_mod_play_fx(const char* name, const float* xyz, const refii_mod_fx_options* options) {
   return PostPlayFx(name, xyz, 0u, options);
 }

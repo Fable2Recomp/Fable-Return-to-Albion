@@ -2,7 +2,8 @@
 --
 -- Fable III draws no health bar of its own. The bar is the mod's: a meter piece reading
 -- player:souls_combat.health / health_max, written here each tick from Refii.health (the game's own
--- Health.Get / GetMax) when it moved, for both players, so player two's half draws player two's.
+-- Health.Get / GetMax) when it moved, for each player played here (Refii.player_here: both on the couch,
+-- one on each machine online, whose store carries it to the other), so player two's half draws player two's.
 
 local C = require("common")
 
@@ -11,7 +12,7 @@ local stated = { {}, {} }
 
 Refii.on("tick", function()
 	for p = 1, 2 do
-		local hero = Refii.player_hero(p)
+		local hero = Refii.player_here(p) and Refii.player_hero(p) or nil
 		if hero ~= nil then
 			local health, max = Refii.health(hero)
 			local last = stated[p]

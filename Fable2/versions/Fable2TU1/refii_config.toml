@@ -11366,6 +11366,9 @@
 0x82374D78 = { name = "rex_lhVFSPathVector_PushBack" }
 0x82374F70 = { name = "rex_CRemappingFileSystem_GetOrInsertRemapEntry" }
 0x82379838 = { name = "rex_lhFrontEnd_SetStartGameTarget" }
+# The front end's New Game commit: player one's saved values start empty there (player_state_hooks.cpp,
+# core/player_store_rule.h).
+0x82379628 = { name = "rex_lhFrontEnd_CommitNewGame" }
 0x823C0D90 = { name = "rex_lhCutsceneMoviePlayer_StartMovie" }
 0x823C1CB0 = { name = "rex_lhCutsceneMoviePlayer_SetState" }
 0x823DCB10 = { name = "rex_lhGuiPresentation_LoadIfUnloaded" }
@@ -12243,6 +12246,22 @@ jump_address_on_true = 0x8238E2F8
 [[midasm_hook]]
 name = "RefiiCoopShopOwner"
 address = 0x827E1480
+registers = ["r4"]
+
+# A host's save load sends a connected client its world whole, as a join does (coop_world_hooks.cpp
+# RefiiCoopSaveLoadSendsWholeWorld): CmdLoadSaveGame_Update's call of the post-load setup is marked, and
+# the setup's `li r4,0` before the world stream (`mr r3,r21` next) becomes 1 under the mark.
+[[midasm_hook]]
+name = "RefiiCoopSaveLoadSetupBegins"
+address = 0x823D7938
+
+[[midasm_hook]]
+name = "RefiiCoopSaveLoadSetupEnds"
+address = 0x823D793C
+
+[[midasm_hook]]
+name = "RefiiCoopSaveLoadSendsWholeWorld"
+address = 0x82327E10
 registers = ["r4"]
 
 # The local player's pick inlined (`li r4, 1` / `li r4, 2` by the session bytes, then the lookup) where a

@@ -39,7 +39,10 @@ cancels the gun's shot on `ranged_shot`, finds where it lands with `Refii.line_o
 portal to fit and moves the hero with `Refii.set_position`. `godot/portal_gun.gd` aims along the
 portal player's own view (`camera_ray`, their half on a split screen) and draws each portal: a quad
 showing what a second camera, placed from that player's drawn camera (`camera_pose`), sees through its
-partner.
+partner, rendered at that player's view size, and drawn only while the portal stands in that player's own
+view (`camera_project`). The crosshair is at the centre of that player's view. On a split screen the
+other player sees the portals too, but through the portal player's eye: the view through a portal is
+right for the player who fired, not yet for the other half (a second pair of portal cameras would be needed).
 
 The model is `art/inventory/weapons/portal_gun/portal_gun.mdl`, built by `source/make_model.py` and
 compiled against the game's Master Flintlock Rifle, whose grip points it keeps. `godot/portal_gun.gd`

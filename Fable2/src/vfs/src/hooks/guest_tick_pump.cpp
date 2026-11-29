@@ -60,6 +60,8 @@
 #include "core/mod_values.h"
 #include "core/refii_mod_events.h"
 #include "core/refii_mod.h"
+#include "core/refii_coop_role.h"
+#include "core/refii_mod_requests.h"
 #include "gui/gui_display_box.h"
 #include "hooks/frontend_stated.h"
 #include "hooks/gui_screen_stubs.h"
@@ -384,9 +386,12 @@ void HeapCheckAfter(uint8_t* base, const char* step);
 bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, std::string& report);
 void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity);
 void CoopKeepHostWeapons(PPCContext& ctx, uint8_t* base, uint32_t entity);
+void CoopDestroyRefusedLocal(PPCContext& ctx, uint8_t* base);
+bool CoopArmPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t record, std::string& report);
 bool ApplyStats(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& text);
 bool ApplyFace(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t record);
 void CoopResetSession();
+extern int g_coop_giving_kit;
 
 // The queue and the counters live in src/core/guest_tick_pump_state.cpp, which links into
 // refii_vfs: the HOST posts and this side drains, so state beside the pump would be a copy the
@@ -2184,9 +2189,7 @@ bool CommitItemThroughScreen(PPCContext& ctx, uint8_t* base, const std::string& 
 bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& body,
                              int32_t addressed, uint32_t ticket = 0u) {
   if (addressed != 0) {
-    const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-    const uint32_t game = LooksLikeGuestPointer(root) ? LoadGuestU32(base, root + 12u) : 0u;
-    const bool local = LooksLikeGuestPointer(game) && LoadGuestU32(base, game + 0x11Cu) == 2u;
+    const bool local = RefiiCoopIsLocalGame(base) != 0;
     const std::string verb = body.substr(0, body.find(':'));
     if (!local || (addressed != 1 && addressed != 2) ||
         (verb != "use" && verb != "equip" && verb != "wear" && verb != "outfit" && verb != "unequip")) {
@@ -2292,6 +2295,29 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
   //   Then `sub_823E0FF8(entity, &handle, "")` uses it, or `sub_823F2718(component33, &handle)`
   //   gives it. `sub_823F2718` resolves the RECIPIENT itself, off the giver's property 77 and
   //   that object's vtable+68, so no target has to be supplied.
+  // AN ONLINE JOINER'S WEAPON IS THE HOST'S TO ARM, from every source that reaches here (the book's
+  // lever, the received card, a mod): the pick goes to the co-op kit (CoopHeroKit.HandlePick), the host
+  // arms hero two from it and the replica comes back by net id. Before the screen's own commit, which
+  // would mark the GUI's single pending pair at `G+52` (`sub_826CA098` 0x826CA134 / 0x826CA160) and have
+  // the dismiss apply it to `lhEntity_GetModel(players[0])` (0x8236EE94..0x8236EEB0; disc
+  // 0x82337094..0x823370B0) — the host's hero's copy here. Category 1 is the weapon arm of the guest's
+  // own switch `lhGuiInventory_ActivateItemByCategory` (TU1 0x826C9AB8 / disc 0x825A5A40).
+  if (op == "equip" && addressed == 0 && IsCoopJoiner(base)) {
+    uint32_t component = 0u;
+    int32_t category = -1;
+    const uint32_t record = static_cast<uint32_t>(hash);
+    if (refii_mod_record_ref(&ctx, base, record, "InventoryItemComponent", &component) != 0 &&
+        component != 0u && refii_mod_record_int(&ctx, base, component, "Category", &category) != 0 &&
+        category == 1) {
+      char fields[64];
+      std::snprintf(fields, sizeof(fields), "player=2,op='weapon',record='0x%08x'", record);
+      refii::mods::PostEvent(REFII_MOD_HOST_HERO_KIND, fields);
+      REXLOG_INFO("Refii guest-tick pump: Inventory:equip — this joiner's weapon 0x{:08X} goes to the "
+                  "co-op kit; the host arms player two with it", record);
+      return true;
+    }
+  }
+
   if (addressed == 0 && (op == "use" || op == "equip" || op == "gift") &&
       CommitItemThroughScreen(ctx, base, op, static_cast<uint32_t>(hash), ticket)) {
     return true;
@@ -2414,7 +2440,9 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
   if (op == "outfit") {
     DressOutfit(ctx, base, saved, frame, handle, hero, static_cast<uint32_t>(hash), direct);
   } else if (op == "equip" && joiner) {
-    // A JOINER EQUIPS PLAYER TWO DIRECTLY. The pending-record slot at `GUI+52` (record A) is
+    // PLAYER TWO IS ARMED ON THEIR OWN BODY, never through the GUI's single pending pair. Here that is
+    // local player two (or a named player) on this host; an online joiner's weapon went to the kit
+    // above, and EquipRecord refuses on a client. The pending-record slot at `GUI+52` (record A) is
     // applied at pause exit by `sub_8236ED98` to the entity at EM+104 — player ONE — on every
     // side (0x8236ee98..0x8236eeb0); only `GUI+80` (record B) reaches EM+112, and nothing the
     // menus write goes there. So on a client the guest's own weapons book arms the host's
@@ -2424,7 +2452,7 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
     // client's instantiated item unactivated and the attach declines it.
     std::string report;
     ctx = saved;
-    const bool drawn = EquipRecord(ctx, base, hero, static_cast<uint32_t>(hash), report);
+    const bool drawn = CoopArmPlayerTwo(ctx, base, hero, static_cast<uint32_t>(hash), report);
     ctx = saved;
     REXLOG_INFO("Refii guest-tick pump: Inventory:equip — joiner {} record 0x{:08X} on its hero "
                 "0x{:08X}:{}", drawn ? "drew" : "could NOT draw", static_cast<uint32_t>(hash),
@@ -2824,6 +2852,7 @@ extern "C" void RefiiCoopSetOwnHero(int on);
 
 /// coop_player_hooks.cpp: destroys the henchman weapons the host's arm made that no one holds.
 extern "C" void RefiiCoopDropLooseHenchmanPair(void* ctx, uint8_t* base);
+extern "C" void RefiiCoopHenchmanArmTick(void* ctx, uint8_t* base);
 
 /// A component off an entity, by id — the guest's own layout.
 ///
@@ -2924,10 +2953,41 @@ struct CoopHeroRecord {
   std::string dog_name;          // the name its player gave it, empty for none
 };
 CoopHeroRecord g_coop_record[2];
+
+/// PLAYER TWO'S OWN WEAPON SLOTS ON THIS HOST, as records ([0] melee, [1] ranged), when the pick was made
+/// here — local player two's book, card or quick slot (CoopArmPlayerTwo). A couch partner's HeroState is
+/// their SAVE, restated unchanged, so without this every re-arm of the body (a retype, a rebuilt body)
+/// put the save's weapons back over the pick. An online joiner's pick travels in its kit instead and
+/// never lands here. Cleared with the session.
+uint32_t g_coop_pick[2] = {0u, 0u};
 std::map<uint32_t, std::string> g_coop_skills_applied;  // body -> ranks last applied
 std::map<uint32_t, std::string> g_coop_build_applied;   // body -> morphs last applied
 std::string g_coop_title;                                // player two's CoopHeroTitle text, empty for none
 std::map<uint32_t, std::string> g_coop_title_applied;   // body -> title text last applied
+
+/// A JOIN-TIME APPLY OF PLAYER TWO'S HERO IS A COPY, NOT PROGRESS. The guest marks a stat change that arrives
+/// from the other machine by its body's CECNetwork `+0x6B` for the length of the apply (the net dispatcher:
+/// `li r11,1` / `stb r11,0x6B(r24)` 0x82395404..0x82395408), and the magic-threshold check `sub_824E0ED8`
+/// raises tutorial 238 ("Your command of Will is growing") only when that byte is clear and the machine is
+/// the body's authority, in an online game (`lbz r11,0x6B(r3)` / `bl sub_82214AF8` 0x824E12C8..0x824E12E0,
+/// `li r4,0xEE` / `bl lhTutorials_Display` 0x824E1300..0x824E1308; disc `sub_824A7648`, 0x824A7A78). The
+/// threshold itself is still stored (comp 56 `+420`), so a later real level-up compares against the applied
+/// one. Our applies of player two's ranks, stats and body (both machines) run under that mark.
+struct ReceivedCopyScope {
+  uint8_t* base;
+  uint32_t network;
+  uint8_t was;
+  ReceivedCopyScope(uint8_t* b, uint32_t entity)
+      : base(b), network(entity != 0u ? EntityComponent(b, entity, 91u) : 0u),
+        was(network != 0u ? LoadGuestU8(b, network + 0x6Bu) : 0u) {
+    if (network != 0u) base[network + 0x6Bu] = 1u;
+  }
+  ~ReceivedCopyScope() {
+    if (network != 0u) base[network + 0x6Bu] = was;
+  }
+  ReceivedCopyScope(const ReceivedCopyScope&) = delete;
+  ReceivedCopyScope& operator=(const ReceivedCopyScope&) = delete;
+};
 
 /// The ability ranks — CoopHeroRecord::skills, hex ids 0..14 in order (0 unused).
 ///
@@ -2937,6 +2997,7 @@ std::map<uint32_t, std::string> g_coop_title_applied;   // body -> title text la
 /// ids that actually differ, so it settles to a no-op once the body has stopped changing.
 /// True when applied or nothing to apply; false when the body has no stats component yet.
 bool ApplySkills(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& levels) {
+  const ReceivedCopyScope copy(base, entity);
   constexpr uint32_t kStatsComponent = 57u;
   constexpr uint32_t kFirstAbility = 1u;
   constexpr uint32_t kLastAbility = 14u;
@@ -2973,12 +3034,25 @@ bool ApplySkills(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::str
       continue;
     }
 
+    // AS THE GUEST APPLIES A HERO PACKAGE, not as a level gained. Its own package apply (CECStats vf+40,
+    // `CECStats_vf10`) clears the stats' "display on stat changes" byte `+0x3E3`
+    // (`Lua_Stats_SetCanDisplayWorldIconsOnStatChanges`' field) around its setter calls and passes r6 = 0:
+    // `li r26,0` / `lbz r24,0x3E3(r27)` / `stb r26,0x3E3(r27)` 0x824DEA78..0x824DEA8C, `li r6,0` /
+    // `bl CECStats_SetAbilityLevel` 0x824DED5C..0x824DED6C, `stb r24,0x3E3(r27)` 0x824DEEBC (disc
+    // `CECStats_vf10` 0x824A50F8: 0x824A511C / 0x824A53FC / 0x824A554C). r6 is the setter's "send even when
+    // not the authority" (`clrlwi r11,r21,24` 0x824E3988 → `sub_8239D418` 0x824E39A4). A sent rank is applied
+    // on the receiver with the receiver's own display byte: this site sends 1 (`li r6,1` 0x824E3994) and the
+    // handler clears `+0x3E3` only for 0 (0x8239540C..0x8239541C), so the host's forced rank played as a stat
+    // change on the joiner. Both machines apply player two's ranks themselves; nothing needs forcing.
+    const uint8_t display = LoadGuestU8(base, stats + 0x3E3u);
+    base[stats + 0x3E3u] = 0u;
     PPCContext work = ctx;
     work.r3.u32 = stats;
     work.r4.u32 = id;
     work.r5.u32 = rank;
-    work.r6.u32 = 1u;  // force the replication to the peer
+    work.r6.u32 = 0u;
     rex_CECStats_SetAbilityLevel(work, base);
+    base[stats + 0x3E3u] = display;
     ++written;
   }
 
@@ -3003,6 +3077,7 @@ bool ApplySkills(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::str
 /// own. Values are clamped here because a direct write skips the setters' clamp.
 /// True when applied or nothing to apply; false when the body has no stats component yet.
 bool ApplyBuild(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& build) {
+  const ReceivedCopyScope copy(base, entity);
   constexpr uint32_t kStatsComponent = 57u;
   // strength, skill, will (vitals reader, ABI 78), then fat `+56` (`sub_824D7868`), height
   // `+60` (`sub_824D7A68`, the one -1..1 scalar) and tan `+52` (`sub_824D77F8`).
@@ -3240,6 +3315,18 @@ bool CoopGivePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   g_coop_given_entity[slot] = entity;
   g_coop_given_set[slot] = set;
 
+  // A RESTATED KIT IS NOT ITEMS RECEIVED. Each add is the guest's own `CECInventory_AddOneOfRecord(out, inv,
+  // record, 1)`, whose notify step `sub_824F31D8` (0x824F08E0 / 0x824F09F0) STARTS the trophy celebration for
+  // a trophy (category 4, `cmpwi r11,4` 0x824F3544 → `IsExpressionAvailable("ExpressionTrophy")` → `bl
+  // CECExpressionPerformer_StartExpression` 0x824F3710; disc `sub_8261CEE0` 0x8261D24C / 0x8261D418): the hero
+  // holds the trophy up (the action component CreateEntityInSlot makes it, `sub_82680618`, attach returning to
+  // 0x82680A7C) in its burst. Giving a hero the trophies it already owns is a package, so no expression starts
+  // while the kit is given (mod_events.cpp's StartExpression hook asks RefiiCoopGivingKit); the rest of the
+  // notify — expression availability, the dog's ball — runs as before.
+  struct GivingScope {
+    GivingScope() { ++g_coop_giving_kit; }
+    ~GivingScope() { --g_coop_giving_kit; }
+  } giving;
   uint32_t given = 0u;
   for (const auto& record : g_coop_give[slot]) {
     const uint32_t have = HeldCount(base, inventory, record.first);
@@ -3767,10 +3854,12 @@ namespace refii::vfs {
 extern std::map<uint32_t, std::pair<uint64_t, uint64_t>> g_coop_held_attached;
 
 /// CoopAttachHeld's pacing, per body: the pair it last reported waiting for, the tick it may
-/// try again, and (pair, silent attach attempts so far).
+/// try again, and (pair, attach attempts so far).
 std::map<uint32_t, std::pair<uint64_t, uint64_t>> g_coop_held_waited;
 std::map<uint32_t, uint32_t> g_coop_held_next_try;
 std::map<uint32_t, std::pair<std::pair<uint64_t, uint64_t>, uint32_t>> g_coop_held_attempts;
+/// Per body: the co-op tick a latched replica was first seen off it (0 while every one is on).
+std::map<uint32_t, uint32_t> g_coop_held_loose_since;
 
 /// Ticks of the pump's co-op pass, the clock CoopAttachHeld paces its retries by.
 uint32_t g_coop_ticks = 0u;
@@ -3780,6 +3869,7 @@ void CoopResetLatches() {
   g_coop_held_waited.clear();
   g_coop_held_next_try.clear();
   g_coop_held_attempts.clear();
+  g_coop_held_loose_since.clear();
   g_coop_applied_generation.clear();
   g_coop_equip_latched.clear();
   g_coop_host_weapon.clear();
@@ -3817,6 +3907,7 @@ void CoopForgetBody(uint32_t entity) {
   g_coop_held_waited.erase(entity);
   g_coop_held_next_try.erase(entity);
   g_coop_held_attempts.erase(entity);
+  g_coop_held_loose_since.erase(entity);
   g_coop_applied_generation.erase(entity);
   g_coop_equip_latched.erase(entity);
   g_coop_host_weapon.erase(entity);
@@ -3875,6 +3966,8 @@ void CoopResetSession() {
     pair[1] = 0u;
   }
   refii_bridge_two_is_hero_set(0);
+  g_coop_pick[0] = 0u;
+  g_coop_pick[1] = 0u;
   g_coop_stats_set.clear();
   g_coop_bit_seen = false;
   CoopResetLatches();
@@ -3922,14 +4015,13 @@ void PosePreviewFigures(uint8_t* base) {
 
 void CoopRedress(PPCContext& ctx, uint8_t* base) {
   CoopRepairNetworkSlot(base);
+  CoopDestroyRefusedLocal(ctx, base);
   CoopDressMannequin(ctx, base);
   PosePreviewFigures(base);
   // A peer standing online, or LOCAL CO-OP (game+0x11C == 2, the guest's IsLocalCoopGame): local
   // player two is their own hero too, from the save they picked (GameUi posts their record).
   static bool was_live = false;
-  const uint32_t game_root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = LooksLikeGuestPointer(game_root) ? LoadGuestU32(base, game_root + 12u) : 0u;
-  const bool local = LooksLikeGuestPointer(game) && LoadGuestU32(base, game + 0x11Cu) == 2u;
+  const bool local = RefiiCoopIsLocalGame(base) != 0;
   const bool live = CoopSessionLive(base) || local;
   if (was_live && !live) {
     // The henchman pair the host made for a joiner that left before sheathing it lies on the
@@ -3942,6 +4034,7 @@ void CoopRedress(PPCContext& ctx, uint8_t* base) {
   if (!live) {
     return;  // no partner: player two is being torn down or never existed
   }
+  RefiiCoopHenchmanArmTick(&ctx, base);
 
   // Player one's record applies only on the joiner (its copy of the host's hero); player
   // two's only while player two stands in their own hero's body.
@@ -4001,6 +4094,7 @@ std::string g_coop_stats_set;
 /// True when applied, already applied to this body, or nothing/garbage to apply; false when
 /// the body's component vector is not readable yet.
 bool ApplyStats(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& text) {
+  const ReceivedCopyScope copy(base, entity);
   if (text.empty() || entity == 0u) {
     return true;
   }
@@ -4189,6 +4283,21 @@ uint32_t WeaponClassOf(uint8_t* base, uint32_t item) {
 
 /// The alive item with `record` the body holds in any slot (component 24, 12-byte entries at
 /// `+16..+20`, holder at entry+8, item = `*holder`), or 0.
+/// WHAT A BODY HOLDS, by class, for the lines that report an equip: the record of each alive held item
+/// of `wanted` class (WeaponClassOf, the guest's own test), and how many there are. Not the weapon set's
+/// `+0x54` / `+0x58`. Those are a record only where this machine is the body's network authority
+/// (`CECWeaponSet_RecordDrawnItem` stores `item+0x1C`: `lwz r29,0x1C(r4)` 0x824AD150 / `stw r29,0x54(r30)`
+/// 0x824AD264). Elsewhere they are the peer copy the authority's weapon-set message writes: zeroed, then
+/// the entity uid words of what resolves (`sub_824AB0A0`: `stw r28,0x54(r29)` / `stw r28,0x58(r29)`
+/// 0x824AB0BC..0x824AB0C0, `or r9,r11,r10` / `stw r9,0x54(r29)` 0x824AB10C..0x824AB110). On the host that
+/// is player two (the joiner is its authority), where melee can read 0 with a sword on the back after an
+/// equip of the other class.
+struct HeldClass {
+  uint32_t record = 0u;
+  uint32_t count = 0u;
+};
+HeldClass HeldOfClass(uint8_t* base, uint32_t entity, uint32_t wanted);
+
 uint32_t HeldItemWithRecord(uint8_t* base, uint32_t entity, uint32_t record) {
   const uint32_t held = EntityComponent(base, entity, 24u);
   if (held == 0u) return 0u;
@@ -4206,19 +4315,55 @@ uint32_t HeldItemWithRecord(uint8_t* base, uint32_t entity, uint32_t record) {
   return 0u;
 }
 
+HeldClass HeldOfClass(uint8_t* base, uint32_t entity, uint32_t wanted) {
+  HeldClass out;
+  const uint32_t held = EntityComponent(base, entity, 24u);
+  if (held == 0u) return out;
+  const uint32_t begin = LoadGuestU32(base, held + 16u);
+  const uint32_t end = LoadGuestU32(base, held + 20u);
+  if (!LooksLikeGuestPointer(begin) || end < begin || (end - begin) > 12u * 64u) return out;
+  for (uint32_t at = begin; at + 12u <= end; at += 12u) {
+    const uint32_t holder = LoadGuestU32(base, at + 8u);
+    const uint32_t item = LooksLikeGuestPointer(holder) ? LoadGuestU32(base, holder) : 0u;
+    if (!LooksLikeGuestPointer(item) || (LoadGuestU8(base, item + 144u) & 0x40u) == 0u ||
+        WeaponClassOf(base, item) != wanted) {
+      continue;
+    }
+    if (out.count++ == 0u) out.record = LoadGuestU32(base, item + 28u);
+  }
+  return out;
+}
+
 /// The host's equipped item per body and class ([0] melee, [1] ranged), set by EquipRecord on
 /// the host; and the tick each was first seen off the body (0 while held).
 std::map<uint32_t, std::array<uint32_t, 2>> g_coop_host_weapon;
 std::map<uint32_t, uint32_t> g_coop_host_weapon_loose;
 
-/// One record onto one body: the guest's own equip-by-record sequence, step by step, with the
-/// activation the guest skips on a client done here. Appends the outcome to `report`; returns
-/// true when the item was attached. NO latch — the callers decide when to try.
+/// One record onto one body: the guest's own equip-by-record sequence, step by step. Appends the
+/// outcome to `report`; returns true when the item was attached. NO latch — the callers decide
+/// when to try.
+///
+/// THE HOST ARMS PLAYER BODIES; A JOINER NEVER MAKES A HELD WEAPON. The guest's own arm of a
+/// networked body makes the items on the host only (`sub_82315AD0`: `lbz r10,0x34(r3)` /
+/// `lbz r11,0x35(r3)` / `beq loc_82315FAC` at 0x82315DE0..0x82315E08; disc `sub_82351E30`
+/// 0x82352140..0x82352168) and on a client resolves the host's items by net id
+/// (`bl lhNetManager_FindEntityByNetId` 0x82315FB0 / 0x82315FC8; disc 0x82352310 / 0x82352328).
+/// An item made on a joiner is an entity the host cannot resolve: its attach crosses as held-items
+/// type 1 naming the joiner's own uid (`sub_821B2390(item)` 0x824FCAE8 → `sub_824FFFC0` 0x824FCB10;
+/// disc `sub_821B25A8` 0x825022B0 → `sub_82505900` 0x825022D8),
+/// the host refuses it, and whatever it displaced on the joiner — a host replica — would be destroyed
+/// there by step 4, which the joiner never gets back.
+/// So on a client this refuses before instantiating anything; a joiner's pick is the co-op kit's.
 bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, std::string& report) {
+  char step[160];
+  if (IsCoopJoiner(base)) {
+    std::snprintf(step, sizeof(step), " %08X: refused — a joiner never instantiates, the host arms;", id);
+    report += step;
+    return false;
+  }
   const uint32_t weapons = EntityComponent(base, entity, 28u);
   const uint32_t inventory = EntityComponent(base, entity, 13u);
   const uint32_t held = EntityComponent(base, entity, 24u);
-  char step[160];
   if (weapons == 0u || inventory == 0u || held == 0u) {
     std::snprintf(step, sizeof(step), " %08X: body lacks comp 28/13/24;", id);
     report += step;
@@ -4263,14 +4408,9 @@ bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, s
     return false;
   }
 
-  // 3. Instantiate the held record, with the sync's activation flag raised on a client.
+  // 3. Instantiate the held record (on the host: `sub_8238B860` activates it there).
   call(rex_lhCharString_CtorFromCStr, name, text, 0xFFFFFFFFu);
-  const uint32_t manager = CoopNetworkManager(base);
-  const bool client = IsCoopJoiner(base);
-  const uint8_t was = manager != 0u ? LoadGuestU8(base, manager + 239u) : 0u;
-  if (client && manager != 0u) base[manager + 239u] = 1u;
   const uint32_t item = call(rex_CECInventory_InstantiateHeldRecord, inventory, id, name);
-  if (client && manager != 0u) base[manager + 239u] = was;
   if (item == 0u) {
     call(rex_lhCharString_Dtor, name);
     std::snprintf(step, sizeof(step), " %08X: instantiate returned nothing;", id);
@@ -4302,13 +4442,13 @@ bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, s
     base[item + 0x91u] = static_cast<uint8_t>(LoadGuestU8(base, item + 0x91u) | 0x40u);
   }
 
-  // 3b. On the host, every OTHER held item of the new one's class leaves too. The slot of a
+  // 3b. Every OTHER held item of the new one's class leaves too. The slot of a
   // class is per record (`sub_824AC820` keys the sheath slot on WeaponType), so a new ranged
   // weapon can go to `.SheathRangedWeaponBack` while the old one hangs on `.SheathWeaponFront`;
   // releasing only the target slot left two crossbows on the body. Class is the guest's own
   // test (`sub_824AD108` 0x824AD254): component 179 `+12` through `sub_82561420`, 2..4 melee,
   // 5..8 ranged. Released by item (`sub_824FDA98`) and destroyed, as `sub_824FDB70` does.
-  if (!client) {
+  {
     const auto weapon_class = [&](uint32_t entity_item) { return WeaponClassOf(base, entity_item); };
     const uint32_t wanted = weapon_class(item);
     PPCFunc* release_item = FindGuestFunction(refii::guest::Address(0x824FDA98u));
@@ -4346,25 +4486,28 @@ bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, s
     }
   }
 
-  // 5. Attach, record, draw. On the host the attach is BROADCAST for a body the joiner
-  // controls: `sub_824FB5D8` sends held-items type 1 only under `sub_82214AF8`, which on the
-  // host needs CECNetwork+104 clear, so for that one call it is cleared. The joiner's handler
-  // then attaches the replica right behind its create, in the same stream — not after our
-  // CoopHeroHeld round trip, which left it lying where it was made for a moment at spawn
-  // (2026-10-08 02:59: on the ground, then into the hand). The record and the effect stay
-  // unbroadcast: a weapon-set message (`sub_824AD698`) would overwrite the joiner's
-  // +84/+88 with entity ids (`sub_824AB0A0`).
-  {
-    const uint32_t network = client ? 0u : EntityComponent(base, entity, 91u);
-    const uint8_t controlled = network != 0u ? LoadGuestU8(base, network + 104u) : 0u;
-    if (network != 0u) base[network + 104u] = 0u;
-    call(rex_CECHeldItems_AttachItemToSlot, held, slot, item);
-    if (network != 0u) base[network + 104u] = controlled;
-  }
+  // 5. Attach, record, draw — with the body's own authority, never a borrowed one. The machine that
+  // controls a body places its items: the skeleton attach `sub_825EC6A8` runs under `sub_824F9888(carrying)`
+  // = the holder's CECNetwork authority (0x824FC5F4 → 0x824FC72C; disc `sub_824FF050` 0x82501DBC →
+  // `sub_8250E9F8` 0x82501EF4), and it makes a NEW attachment record every time — `sub_825EBBC8` sends
+  // its own attachment message under the same authority (`bl sub_82214AF8` 0x825EBD04), allocates the
+  // record, links it (`bl sub_8261DAE8` 0x825EBEDC) and stamps a fresh ticket `++*(game+0x84)`
+  // (0x825EBFA4..0x825EBFB4; disc `sub_8250DF18`: `bl sub_82214C28` 0x8250E054, `lwz r10,0x84(r11)` /
+  // `stw r11,0x90(r31)` 0x8250E2F4 / 0x8250E304), with no look for one the child already has. The receiver of that message
+  // does the same (`sub_825EF858`: type 1 → `sub_825EBBC8`, else `sub_825EC7E0`; off the net dispatcher
+  // at 0x82393BF8). For player two online the authority is the joiner: a host attach made with the
+  // authority byte cleared put a record on the host AND the joiner's own attach (CoopAttachHeld) sent
+  // another, so the host held two records for one weapon. Here the host lists the item in the slot
+  // (comp 24) and sends nothing; the joiner learns the pair from `CoopHeroHeld:2` and attaches it on its
+  // body, and that attachment message is the host's one record. On the couch (`game+0x11C == 2`)
+  // `sub_82214AF8` answers this machine and the attach is whole here. The record and the effect stay
+  // unbroadcast: a weapon-set message (`sub_824AD698`) would overwrite the joiner's +84/+88 with entity
+  // ids (`sub_824AB0A0`).
+  call(rex_CECHeldItems_AttachItemToSlot, held, slot, item);
   call(rex_CECWeaponSet_RecordDrawnItem, weapons, item);
   call(rex_CECWeaponSet_PlayWeaponDrawEffect, weapons, item);
   call(rex_lhCharString_Dtor, name);
-  if (!client) {
+  {
     // The previous weapon of this class, if it was left loose in the world, goes now.
     const uint32_t weapon_class = WeaponClassOf(base, item);
     if (weapon_class != 0u) {
@@ -4444,13 +4587,63 @@ bool ApplyEquip(PPCContext& ctx, uint8_t* base, int player, uint32_t entity, uin
   static std::map<uint32_t, std::string> reported;
   if (reported[entity] != report) {
     reported[entity] = report;
-    REXLOG_INFO("Refii guest-tick pump: CoopHeroEquip — player {} 0x{:08X}:{} weapon set 0x{:08X} "
-                "now holds melee 0x{:08X}, ranged 0x{:08X}{}",
-                player, entity, report, weapons, LoadGuestU32(base, weapons + 84u),
-                LoadGuestU32(base, weapons + 88u), all ? "" : " — incomplete, retried on the next apply");
+    const HeldClass melee_held = HeldOfClass(base, entity, 1u);
+    const HeldClass ranged_held = HeldOfClass(base, entity, 2u);
+    REXLOG_INFO("Refii guest-tick pump: CoopHeroEquip — player {} 0x{:08X}:{} the body holds melee {:08X} "
+                "(x{}), ranged {:08X} (x{}){}",
+                player, entity, report, melee_held.record, melee_held.count, ranged_held.record,
+                ranged_held.count, all ? "" : " — incomplete, retried on the next apply");
   }
 
   return all;
+}
+
+/// A PLAYER'S WEAPONS GO INTO THEIR OWN SAVE. Player two's save is written by the guest as its HeroSave
+/// stream only (an online joiner's at its leave, `sub_8233E668` → HandleLostConnection → `sub_82445398`;
+/// the couch partner's by `sub_82445680`), and the equipped weapons live in the MAIN save's hero entity
+/// (WeaponSetManagerComponent `LastMeleeWeaponID` / `LastRangedWeaponID`), which nothing writes for player
+/// two: the world loaded is player one's. The per-player store beside that save (`refii_player.txt`, written
+/// with the hero package, `rex_lhSaveManager_WriteHeroPackage` → refii_bridge_player_write_saved) keeps the
+/// pick instead, under `equip.melee` / `equip.ranged`: the next kit takes it (CoopHeroKit.KitFromSave), and a
+/// solo load of that save equips it through the guest's own equip (CoopApplySavedPick).
+void CoopKeepPickInSave(int player, uint32_t weapon_class, uint32_t record) {
+  if (weapon_class != 1u && weapon_class != 2u) return;
+  const char* key = weapon_class == 1u ? "equip.melee" : "equip.ranged";
+  uint32_t kept = 0u;
+  if (refii_mod_player_hash(player, key, &kept) != 0 && kept == record) return;
+  refii_mod_player_save_hash(player, key, record);
+  REXLOG_INFO("Refii guest-tick pump: player {}'s {} pick {:08X} kept for their own save ({})", player,
+              weapon_class == 1u ? "melee" : "ranged", record, key);
+}
+
+/// A save was loaded as player one's (player_state_hooks.cpp): its kept pick, if any, is equipped once
+/// hero one stands.
+std::atomic<bool> g_saved_pick_pending{false};
+
+/// PLAYER TWO'S PICK, ON THIS HOST: the one writer of their weapon slots here (EquipRecord: the slot's
+/// old item and every other of the class released and destroyed before the attach), and the pick
+/// becomes their record — a later re-arm draws it, not the save's. Every host-side source of a weapon
+/// change for player two comes here: the book's and the received card's `Inventory:equip`, the quick slot.
+bool CoopArmPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t record, std::string& report) {
+  if (!EquipRecord(ctx, base, hero, record, report)) {
+    return false;
+  }
+  const uint32_t item = HeldItemWithRecord(base, hero, record);
+  const uint32_t weapon_class = item != 0u ? WeaponClassOf(base, item) : 0u;
+  // Kept only on the couch (game+0x11C == 2, the guest's IsLocalCoopGame): online, player two's record is
+  // the joiner's kit, and a host-side note would outrank the joiner's next pick.
+  const bool couch = RefiiCoopIsLocalGame(base) != 0;
+  if (couch && hero == CoopPlayerTwoEntity(base) && weapon_class != 0u) {
+    g_coop_pick[weapon_class - 1u] = record;
+    CoopKeepPickInSave(2, weapon_class, record);
+    CoopHeroRecord& two = g_coop_record[1];
+    (weapon_class == 1u ? two.melee : two.ranged) = record;
+    char step[64];
+    std::snprintf(step, sizeof(step), " %08X: player two's %s record now;", record,
+                  weapon_class == 1u ? "melee" : "ranged");
+    report += step;
+  }
+  return true;
 }
 
 /// THE HOST KEEPS PLAYER TWO'S WEAPONS ON PLAYER TWO. The joiner controls that body, so its
@@ -4459,9 +4652,9 @@ bool ApplyEquip(PPCContext& ctx, uint8_t* base, int player, uint32_t entity, uin
 /// attach after it — the joiner's guest acting on a stale weapon set, or spawning an item the
 /// host cannot resolve — leaves the host's weapon alive in the world, on the floor of both
 /// machines. The weapons EquipRecord put on the body are therefore re-attached to their
-/// record's slot once they have been off every slot for kLooseTicks, silently (the host is
-/// not the body's authority, `sub_82214AF8`, so the attach broadcasts nothing). A destroyed
-/// item is forgotten.
+/// record's slot once they have been off every slot for kLooseTicks. The host is not the body's
+/// authority (`sub_82214AF8`), so this attach is the slot list only: nothing is sent, and the skeleton
+/// attach stays the authority's (`sub_824F9888`, 0x824FC5F4). A destroyed item is forgotten.
 void CoopKeepHostWeapons(PPCContext& ctx, uint8_t* base, uint32_t entity) {
   constexpr uint32_t kLooseTicks = 4u;
   const auto found = g_coop_host_weapon.find(entity);
@@ -4508,6 +4701,38 @@ void CoopKeepHostWeapons(PPCContext& ctx, uint8_t* base, uint32_t entity) {
   if (!loose) g_coop_host_weapon_loose[entity] = 0u;
 }
 
+/// WEAPONS A JOINER'S GUEST MADE FOR A PLAYER BODY, refused at the attach (RefiiCoopRefusesHeldAttach) and
+/// destroyed on the next co-op pass: {item, uid high word at refusal}. Not destroyed inside the attach —
+/// its caller still holds the pointer; a refused attach is one the guest already survives (an inactive
+/// item is refused the same way, `sub_824FB5D8` 0x824FB600..0x824FB62C).
+std::vector<std::pair<uint32_t, uint32_t>> g_coop_refused_local;
+
+/// Destroys each refused joiner-local weapon still alive and on no player's body (its uid unchanged,
+/// so a recycled address is left alone). Guest tick thread.
+void CoopDestroyRefusedLocal(PPCContext& ctx, uint8_t* base) {
+  if (g_coop_refused_local.empty()) return;
+  const uint32_t one = CoopPlayerOneEntity(base);
+  const uint32_t two = CoopPlayerTwoEntity(base);
+  for (const auto& [item, uid] : g_coop_refused_local) {
+    if (!LooksLikeGuestPointer(item) || (LoadGuestU8(base, item + 144u) & 0x40u) == 0u ||
+        LoadGuestU32(base, item + 20u) != uid) {
+      continue;
+    }
+    const uint32_t record = LoadGuestU32(base, item + 28u);
+    if ((one != 0u && HeldItemWithRecord(base, one, record) == item) ||
+        (two != 0u && HeldItemWithRecord(base, two, record) == item)) {
+      continue;
+    }
+    PPCContext work = ctx;
+    work.r1.u32 = (ctx.r1.u32 - 0x400u) & ~0xFu;
+    work.r3.u32 = item;
+    rex_lhEntity_Destroy(work, base);
+    REXLOG_INFO("Refii guest-tick pump: CoopHeldItems — joiner-local weapon 0x{:08X} (record {:08X}, uid "
+                "{:08X}) destroyed: the host arms player bodies", item, record, uid);
+  }
+  g_coop_refused_local.clear();
+}
+
 /// The host's held items per player, as 64-bit net ids (the entity uid, high word `+0x14`,
 /// low word `+0x18`): [player-1][0] melee, [1] ranged.
 uint64_t g_coop_held[2][2] = {{0u, 0u}, {0u, 0u}};
@@ -4537,29 +4762,22 @@ bool DispatchCoopHeroHeld(const std::string& text) {
   return true;
 }
 
-/// On a client: the host's replicated weapon entities, by net id, put on the body SILENTLY when
-/// the guest's own attach did not land.
+/// On a client: the body follows the host. The host states which of its weapon entities a player
+/// holds, by net id (`CoopHeroHeld:<p>`); this attaches each replica to its record's slot with the
+/// guest's own attach, until both are on the body, then latches per (body, pair).
 ///
-/// THE GUEST'S ATTACH RACES ITS OWN CREATE. The host's EquipRecord ends in `sub_824FB5D8`
-/// (attach to slot), which on an authoritative holder sends a held-items message of type 1
-/// (0x824fcb10); the client's handler `sub_824FEC48` resolves the replica with
-/// `sub_82334A60(netmgr, netId)` and attaches it — but only an ACTIVE item (`+144 & 0x40`,
-/// 0x824fb610), and a replica spawned by the create message just before it is not yet active
-/// (`sub_8238B860` skips activation on a client), so the attach is dropped on the floor and
-/// nothing retries it. Player one's weapons land because they were active long before the
-/// join sync restated them; player two's are made at the moment they are equipped (run
-/// 2026-10-07 20:31: both replicas present, "NOT on the body yet", for the whole session).
+/// WHY A FOLLOWER IS NEEDED. The guest's own attach message for a replica (type 1, sent from
+/// `sub_824FB5D8` at 0x824FCB10) is handled by `sub_824FEC48`, which attaches only an alive item
+/// (`+144 & 0x40`, 0x824FB600..0x824FB610); a replica made by the create message just before it may
+/// not be there yet, and nothing retries the message.
 ///
-/// NEVER ATTACH WITH AUTHORITY FROM HERE. Both machines are authoritative for player two's
-/// body (`sub_82214AF8`: the host because it is not locally controlled there, the client
-/// because it is), so an attach made here would be sent to the host, whose `sub_824FB5D8`
-/// finds the slot occupied (`sub_824F9AC8`) and RELEASES AND DESTROYS the occupant
-/// (`sub_824FDB70`, 0x824fb878) — the very item — before re-attaching it; an earlier version
-/// of this routine that released and attached with authority bounced one weapon off and the
-/// other on every few seconds (run 19:21). The send is gated on the holder's CECNetwork
-/// byte `+104` ("locally controlled", read by `sub_82214AF8` at 0x82214b78), so that byte is
-/// cleared for the one call and restored: the attachment graph is updated here, nothing
-/// crosses the wire, and the host keeps its own attachment, which it already has.
+/// THE ATTACH RUNS WITH THE BODY'S OWN AUTHORITY. The skeleton attach (`sub_825EC6A8`, 0x824FC72C) runs
+/// only under `sub_824F9888(carrying)` = the holder's CECNetwork authority (`sub_82214AF8`), so the
+/// machine that controls the body is the one that places its items. On player two's body that is this
+/// joiner: its attach also sends held-items type 1, and the host's hook answers an attach of what the
+/// slot already holds as already true (coop_held_attach_rule.h) — the host's `sub_824FB5D8` on an
+/// occupied slot would release and destroy the occupant (`sub_824FDB70`, 0x824FB878), the item itself.
+/// On player one's copy this machine is not the authority and the attach is the slot list only.
 void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) {
   if (entity == 0u) {
     return;
@@ -4574,10 +4792,47 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   const auto pair = std::make_pair(melee_net, ranged_net);
   const auto seen = g_coop_held_attached.find(entity);
   if (seen != g_coop_held_attached.end() && seen->second == pair) {
-    return;
+    // THE STATED PAIR STAYS ON THE BODY. A latched pair is looked at again every kRecheckTicks: a
+    // replica that is alive and off every slot of this body for kLooseTicks was released here and
+    // nothing put it back (a client's release never destroys, `sub_824FCB20`; only the host's wrapper
+    // `sub_824FDB70` does, 0x824FDB80..0x824FDBE8) — it lies on this joiner's floor. The latch is
+    // dropped and the paced attach below puts it back onto the body, as it did the first time.
+    constexpr uint32_t kRecheckTicks = 8u;
+    constexpr uint32_t kLooseTicks = 4u;
+    if (g_coop_ticks % kRecheckTicks != 0u) {
+      return;
+    }
+    const uint32_t manager = CoopNetworkManager(base);
+    uint32_t& since = g_coop_held_loose_since[entity];
+    bool loose = false;
+    for (uint64_t net : {melee_net, ranged_net}) {
+      if (net == 0u || manager == 0u) continue;
+      PPCContext find = ctx;
+      find.r1.u32 = (ctx.r1.u32 - 0x400u) & ~0xFu;
+      find.r3.u32 = manager;
+      find.r4.u64 = net;
+      rex_lhNetManager_FindEntityByNetId(find, base);
+      const uint32_t item = find.r3.u32;
+      if (!LooksLikeGuestPointer(item) || (LoadGuestU8(base, item + 144u) & 0x40u) == 0u) continue;
+      if (HeldItemWithRecord(base, entity, LoadGuestU32(base, item + 28u)) == item) continue;
+      loose = true;
+      if (since == 0u) since = g_coop_ticks;
+      if (g_coop_ticks - since < kLooseTicks) continue;
+      REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}: replica 0x{:08X} (net {:016X}, "
+                  "record {:08X}) off the body {} ticks on this joiner — attached again",
+                  player, entity, item, net, LoadGuestU32(base, item + 28u), g_coop_ticks - since);
+      g_coop_held_attached.erase(entity);
+      g_coop_held_attempts.erase(entity);
+      g_coop_held_next_try.erase(entity);
+    }
+    if (!loose) since = 0u;
+    if (g_coop_held_attached.count(entity) != 0u) {
+      return;
+    }
+    since = 0u;
   }
 
-  // Paced: one try per body every kRetryTicks, and at most kMaxAttempts silent attaches per
+  // Paced: one try per body every kRetryTicks, and at most kMaxAttempts attaches per
   // (body, pair) — one line when that cap is hit, then nothing until the pair changes.
   constexpr uint32_t kRetryTicks = 8u;
   constexpr uint32_t kMaxAttempts = 20u;
@@ -4665,8 +4920,8 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   // gate) takes the record from weapons+84 (melee, 0x82837D48) or +88 (ranged, 0x82837E10),
   // looks in that record's slot and, when the item there carries another record, empties the
   // slot (`sub_824FDB70`, 0x82837F48) and instantiates the record LOCALLY (0x828380A0). On the
-  // joiner those fields still named the save's weapons, so every draw released the host's
-  // weapon onto the floor of both machines and spawned the old one (run 2026-10-08 02:07:55).
+  // joiner those fields must name what the body holds, or every draw releases the host's
+  // weapon onto the floor of both machines and spawns the old one.
   // The guest's own RecordDrawnItem (`sub_824AD108`) stores the replica's record by its class,
   // run with the body's authority cleared so it sends no weapon-set message.
   const auto state_in_weapon_set = [&](uint32_t item, uint32_t record) {
@@ -4725,18 +4980,20 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
       continue;
     }
 
-    // Silently: the holder is not "locally controlled" for the length of the call.
-    // An occupied slot is emptied first by `sub_824FDB70` (0x824FB878), which RELEASES the
-    // occupant and destroys it only on the host (netmgr+0x34 && +0x35, 0x824FDB80..0x824FDBE8):
-    // on this client a local occupant is left in the world. Every local item the attach took
-    // off the body is destroyed here; a replica is the host's.
+    // THE GUEST'S OWN ATTACH, WITH THE BODY'S OWN AUTHORITY. The physical attach — the item onto the
+    // holder's skeleton, `sub_825EC6A8(comp22, item, slot, 0, 0)` (0x824FC72C; disc `sub_8250E9F8`
+    // 0x82501EF4) — runs only where `sub_824F9888(carrying)` answers the holder's CECNetwork authority
+    // (`sub_82214AF8`; 0x824FC5F4, disc `sub_824FF050` 0x82501DBC). With the authority byte `+0x68`
+    // cleared the attach would list the replica in the slot and leave it where the host's create put
+    // it. On player two's body this joiner is the authority, so the attach also sends its held-items type 1; the host's
+    // hook answers an attach of what the slot already holds as already true (coop_held_attach_rule.h).
+    // On player one's copy this machine is not the authority and the guest attaches as it always does.
+    // An occupied slot is emptied first by `sub_824FDB70` (0x824FB878), which RELEASES the occupant
+    // and destroys it only on the host (0x824FDB80..0x824FDBE8): every LOCAL item the attach took off
+    // the body is destroyed here; a replica is the host's.
     std::array<uint32_t, 16> before{};
     const std::size_t had = held_items(before);
-    const uint32_t network = EntityComponent(base, entity, 91u);
-    const uint8_t controlled = network != 0u ? LoadGuestU8(base, network + 104u) : 0u;
-    if (network != 0u) base[network + 104u] = 0u;
     call(rex_CECHeldItems_AttachItemToSlot, held, slot, item);
-    if (network != 0u) base[network + 104u] = controlled;
     attempted = true;
     destroy_local_leavers(before, had, item, "replica");
 
@@ -4770,7 +5027,7 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
         default:
           std::snprintf(step, sizeof(step), " net %016llX: replica 0x%08X (record %08X) %s;",
                         static_cast<unsigned long long>(s.net), s.item, s.record,
-                        s.outcome == Outcome::kAttached ? "attached here, silently"
+                        s.outcome == Outcome::kAttached ? "attached here, onto the body"
                                                         : "attach REFUSED");
           break;
       }
@@ -4782,7 +5039,7 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   if (!complete) {
     if (attempts.second >= kMaxAttempts) {
       REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}: gave up after {} "
-                  "silent attach attempts (melee net {:016X}, ranged net {:016X}){}",
+                  "attach attempts (melee net {:016X}, ranged net {:016X}){}",
                   player, entity, attempts.second, melee_net, ranged_net, report());
       return;
     }
@@ -4797,14 +5054,25 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   }
 
   g_coop_held_attached[entity] = pair;
-  REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}:{} weapon set 0x{:08X} "
-              "holds melee 0x{:08X}, ranged 0x{:08X}",
-              player, entity, report(), weapons, LoadGuestU32(base, weapons + 84u),
-              LoadGuestU32(base, weapons + 88u));
+  const HeldClass melee_held = HeldOfClass(base, entity, 1u);
+  const HeldClass ranged_held = HeldOfClass(base, entity, 2u);
+  // The host has armed this joiner's hero and the body holds it: what it holds is the pick, kept for the
+  // joiner's own save (player two is this machine's hero here).
+  if (player == 2 && refii_bridge_two_is_hero() != 0) {
+    if (melee_held.count == 1u) CoopKeepPickInSave(2, 1u, melee_held.record);
+    if (ranged_held.count == 1u) CoopKeepPickInSave(2, 2u, ranged_held.record);
+  }
+  REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}:{} the body holds melee {:08X} (x{}), "
+              "ranged {:08X} (x{})",
+              player, entity, report(), melee_held.record, melee_held.count, ranged_held.record,
+              ranged_held.count);
 }
 
 /// Body → generation last applied. Cleared with the other latches when the session drops.
 std::map<uint32_t, uint32_t> g_coop_applied_generation;
+
+/// Open while CoopGivePlayer gives a kit (see there). Guest tick thread.
+int g_coop_giving_kit = 0;
 
 /// The HeroState version last applied per player, and the body it was applied to — the
 /// bridge's RefiiHostGetHeroStateApplied answer, which Godot acks back to the joiner.
@@ -5100,8 +5368,8 @@ bool DispatchHeroState(const std::string& text) {
   const int slot = player - 1;
   CoopHeroRecord& record = g_coop_record[slot];
   record.generation = version;
-  record.melee = melee;
-  record.ranged = ranged;
+  record.melee = slot == 1 && g_coop_pick[0] != 0u ? g_coop_pick[0] : melee;
+  record.ranged = slot == 1 && g_coop_pick[1] != 0u ? g_coop_pick[1] : ranged;
   record.stats = std::move(stats);
   record.skills = std::move(skills);
   record.build = has_looks ? std::move(build) : std::string();
@@ -5562,6 +5830,14 @@ bool QuickWheelToggles(uint8_t* base) {
   return plausible(map) && LoadGuestU8(base, map + 0x10u) != 0u;
 }
 
+/// What lhGuiManager_CanPlayerOpenQuickMenu (TU1 0x8236F400, disc 0x82337600) refuses on, in its order: the hero
+/// not in the world (entity +0x90 & 0x40, 0x8236F440), a look-at with a target (the readout's +9 and
+/// Lua_Player_GetLookAtButtonDown, 0x8236F470..0x8236F5B0 — a held or locked LT), the hero knocked out (comp20 +0x19,
+/// 0x8236F6C8), or a top player mode outside 1, 5, 20, 21, 22 (jpt 0x8236F714: TARGET_LOCK 4 among those refused).
+constexpr const char* kQuickMenuRefused =
+    "refused by CanPlayerOpenQuickMenu (a look-at or target lock held, knocked out, out of the world, or the top "
+    "player mode not a walking one)";
+
 /// The expression wheel's three levers — see kActionQuickWheelPrefix.
 ///
 /// QM is `*(GUI+28)`; the controller W is `*(*(GUI+32)+60)`; the player object is the one
@@ -5605,8 +5881,8 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
 
     ctx = saved;
     REXLOG_INFO("Refii guest-tick pump: QuickWheel:open — {}",
-                may ? (LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? "opened" : "refused by sub_8236F110")
-                    : "refused by sub_8236F400 (hero busy or not in a walking mode)");
+                may ? (LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? "opened" : "refused by OpenExpressionWheel")
+                    : kQuickMenuRefused);
     return true;
   }
 
@@ -5630,9 +5906,9 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
         ctx.r4.u32 = player;
         rex_lhGuiManager_OpenExpressionWheel(ctx, base);
         ctx = saved;
-        did = LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? "opened" : "refused by sub_8236F110";
+        did = LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? "opened" : "refused by OpenExpressionWheel";
       } else {
-        did = "refused by sub_8236F400";
+        did = kQuickMenuRefused;
       }
     } else if (own && (verb == "rb:press") == toggles) {
       ctx.r3.u32 = quick;
@@ -6334,9 +6610,7 @@ bool MenusActForPlayerTwo(uint8_t* base) {
   if (refii_bridge_menu_owner_two() == 0) {
     return false;
   }
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? LoadGuestU32(base, root + 12u) : 0u;
-  return game >= 0x10000u && game < 0xC0000000u && LoadGuestU32(base, game + 0x11Cu) == 2u;
+  return RefiiCoopIsLocalGame(base) != 0;
 }
 
 /// One component of an entity, by id, or 0.
@@ -6610,9 +6884,7 @@ void SampleCoopScreen(PPCContext& ctx, uint8_t* base) {
 
   coop.known = true;
   coop.session = static_cast<int32_t>(LoadGuestU32(base, game + 284u));
-  const uint32_t net = LoadGuestU32(base, game + 0x8Cu);
-  coop.online_client = plausible(net) && LoadGuestU8(base, net + 0x34u) != 0u &&
-                       LoadGuestU8(base, net + 0x36u) != 0u;
+  coop.online_client = RefiiCoopIsJoiner(base) != 0;
   coop.peer_ready = LoadGuestU8(base, screen + 296u) != 0u;
   coop.flag297 = LoadGuestU8(base, screen + 297u) != 0u;
   coop.flag298 = LoadGuestU8(base, screen + 298u) != 0u;
@@ -7578,7 +7850,8 @@ PPC_EXTERN_FUNC(rex_CECExpressionPerformer_StartExpression);
 ///   kind 3  equip the weapon with record `record` from the inventory: the weapon set's own
 ///           EquipWeaponByRecord(comp28, record, 0) — on an online JOINER the pick goes to Godot
 ///           instead (REFII_MOD_HOST_HERO_KIND: CoopHeroKit.SetLocalWeapon), where the kit carries
-///           it to the host, who equips it and replicates the held item back.
+///           it to the host, who equips it and replicates the held item back; true there means
+///           SENT. A joiner refuses player one (the host's hero) before any lookup, with its line.
 ///   kind 4  assign spell type `record` (0..7) to every tier the hero knows (the manager's +156
 ///           known and +196 offered bytes, index 5*spell+tier) through DispatchSpellAssign.
 /// Gated as the quick menu is: the hero alive (+144 & 0x40), the d-pad up (hud+56 → +32), and
@@ -7588,6 +7861,12 @@ PPC_EXTERN_FUNC(rex_CECExpressionPerformer_StartExpression);
 /// is followed by the performer's own end (`sub_82414A50`, GameAction 25's call), the wheel's tap.
 bool PerformQuickslot(PPCContext& ctx, uint8_t* base, uint32_t player, uint32_t kind, uint32_t record, uint32_t flags) {
   if (player < 1 || player > 2 || kind < 1 || kind > 4 || (kind == 4 ? record >= 8 : record == 0)) return false;
+  if (kind == 3 && player == 1u && IsCoopJoiner(base)) {
+    // Before any lookup, so the refusal is said whatever the hero's inventory holds.
+    REXLOG_INFO("Refii guest-tick pump: equip_weapon 0x{:08X} for player 1 refused on a joiner "
+                "(the host's hero is the host's to arm)", record);
+    return false;
+  }
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const uint32_t hero = refii_mod_player_hero(base, player);
   const uint32_t owner = PlayerWithId(base, player);
@@ -7657,10 +7936,22 @@ bool PerformQuickslot(PPCContext& ctx, uint8_t* base, uint32_t player, uint32_t 
       const uint32_t weapons = EntityComponent(base, hero, 28u);
       if (IsCoopJoiner(base)) {
         // The joiner's weapon set is the host's replica: the pick crosses to Godot's CoopHeroKit,
-        // whose kit the host equips from (CoopHeroHeld brings the held item back).
+        // whose kit the host equips from (CoopHeroHeld brings the held item back). The answer is
+        // "sent", not "equipped". Player one is the host's hero, never this machine's to arm.
+        // Player one was refused above, before the lookups.
         char fields[64];
         std::snprintf(fields, sizeof(fields), "player=%u,op='weapon',record='0x%08x'", player, record);
         refii::mods::PostEvent(REFII_MOD_HOST_HERO_KIND, fields);
+        done = true;
+      } else if (player == 2u && hero == CoopPlayerTwoEntity(base)) {
+        // Player two's slots have one writer on this host (CoopArmPlayerTwo), whatever asks.
+        if (HeldItemWithRecord(base, hero, record) == 0u) {
+          std::string report;
+          ctx = saved;
+          const bool drawn = CoopArmPlayerTwo(ctx, base, hero, record, report);
+          REXLOG_INFO("Refii guest-tick pump: quick slot — player two {} weapon 0x{:08X}:{}",
+                      drawn ? "armed with" : "could NOT be armed with", record, report);
+        }
         done = true;
       } else if (plausible(weapons)) {
         if (HeldItemWithRecord(base, hero, record) == 0u) {
@@ -9122,8 +9413,61 @@ void StateMenuOwner(PPCContext& ctx, uint8_t* base) {
   refii_bridge_set_menu_owner_two(two);
 }
 
+/// THE KEPT PICK, ON A SOLO LOAD OF THAT HERO'S SAVE. Player one's values were loaded with the save
+/// (`rex_lhSaveManager_LoadFromDevice` → refii_bridge_player_load_saved(1, …)); a kept `equip.*` record the
+/// hero holds and does not have in hand is equipped by the guest's own equip-by-record — the weapons book's
+/// own call, `CECWeaponSet_EquipWeaponByRecord(comp28, record, 0)` (TU1 0x824ABA28 / disc 0x82494378) — and
+/// the key is spent (0): from then on the guest's own main save states it (`LastMeleeWeaponID`). Not in a
+/// session: there the kit carries it. Waits until hero one has its weapon set and inventory.
+void CoopApplySavedPick(PPCContext& ctx, uint8_t* base) {
+  if (!g_saved_pick_pending.load(std::memory_order_relaxed) || CoopSessionLive(base) || RefiiCoopIsLocalGame(base) != 0) {
+    return;
+  }
+  const uint32_t hero = HeroEntity(base);
+  const uint32_t weapons = hero != 0u ? EntityComponent(base, hero, 28u) : 0u;
+  const uint32_t inventory = hero != 0u ? EntityComponent(base, hero, 13u) : 0u;
+  if (weapons == 0u || inventory == 0u) return;
+  g_saved_pick_pending.store(false, std::memory_order_relaxed);
+  const PPCContext saved = ctx;
+  const uint32_t frame = (saved.r1.u32 - 0x200u) & ~0xFu;
+  for (const char* key : {"equip.melee", "equip.ranged"}) {
+    uint32_t record = 0u;
+    if (refii_mod_player_hash(1, key, &record) == 0 || record == 0u) continue;
+    const uint32_t handle = frame + 0x60u;
+    for (uint32_t word = 0; word < 4u; ++word) StoreGuestU32(base, handle + word * 4u, 0u);
+    ctx = saved;
+    ctx.r1.u32 = frame;
+    ctx.r3.u32 = handle;
+    ctx.r4.u32 = inventory;
+    ctx.r5.u32 = record;
+    rex_CECInventory_FindItemByRecordHash(ctx, base);
+    const uint32_t found = LoadGuestU32(base, handle);
+    if (found != 0u) {
+      ctx = saved;
+      ctx.r1.u32 = frame;
+      ctx.r3.u32 = found;
+      ctx.r4.u32 = handle;
+      rex_lhTrackedObject_RemoveHandleRef(ctx, base);
+    }
+    const bool held = HeldItemWithRecord(base, hero, record) != 0u;
+    if (found != 0u && !held) {
+      ctx = saved;
+      ctx.r1.u32 = frame;
+      ctx.r3.u32 = weapons;
+      ctx.r4.u32 = record;
+      ctx.r5.u32 = 0u;
+      rex_CECWeaponSet_EquipWeaponByRecord(ctx, base);
+    }
+    ctx = saved;
+    refii_mod_player_save_hash(1, key, 0u);
+    REXLOG_INFO("Refii guest-tick pump: the save's kept {} pick {:08X} — {}; the key is spent", key, record,
+                found == 0u ? "not in the inventory, left alone" : held ? "already in hand" : "equipped by the guest's own equip");
+  }
+}
+
 void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   g_guest_base.store(base, std::memory_order_relaxed);
+  CoopApplySavedPick(ctx, base);
 
   const uint64_t tick = GuestTickPumpObserveTick();
   // The pump announcing itself, once and then rarely. Ticks 1, 600 and 6000 fall in different
@@ -9586,6 +9930,24 @@ void RefiiCoopSetOwnHero(int on) {
   refii_bridge_two_is_hero_set(on != 0 ? 1 : 0);
 }
 
+/// A save was loaded as player one's (player_state_hooks.cpp): CoopApplySavedPick looks once hero one stands.
+void RefiiCoopSavedPickLoaded(void) { refii::vfs::g_saved_pick_pending.store(true, std::memory_order_relaxed); }
+
+/// Whether a co-op kit is being given right now (mod_events.cpp: no expression starts inside it).
+int RefiiCoopGivingKit(void) { return refii::vfs::g_coop_giving_kit; }
+
+/// See core/refii_coop_role.h.
+uint32_t RefiiCoopNetworkManager(uint8_t* base) { return base != nullptr ? refii::vfs::CoopNetworkManager(base) : 0u; }
+
+int32_t RefiiCoopIsJoiner(uint8_t* base) { return base != nullptr && refii::vfs::IsCoopJoiner(base) ? 1 : 0; }
+
+int32_t RefiiCoopIsLocalGame(uint8_t* base) {
+  if (base == nullptr) return 0;
+  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
+  const uint32_t game = refii::vfs::LooksLikeGuestPointer(root) ? refii::vfs::LoadGuestU32(base, root + 12u) : 0u;
+  return refii::vfs::LooksLikeGuestPointer(game) && refii::vfs::LoadGuestU32(base, game + 0x11Cu) == 2u ? 1 : 0;
+}
+
 /// Whether `item` is a weapon the host's EquipRecord put on `body` (CoopKeepHostWeapons' list).
 /// Guest tick thread only, as the list is.
 int RefiiCoopIsHostWeapon(uint32_t body, uint32_t item) {
@@ -9594,6 +9956,66 @@ int RefiiCoopIsHostWeapon(uint32_t body, uint32_t item) {
     return 0;
   }
   return found->second[0] == item || found->second[1] == item ? 1 : 0;
+}
+
+/// THE ATTACH GATE (mod_events.cpp's `rex_CECHeldItems_AttachItemToSlot`, before the guest's own body):
+/// 1 when the attach must not run. On a JOINER, a player's body — player one's copy or player two — holds
+/// only what the host armed: the guest's own client arm attaches replicas resolved by net id and makes
+/// nothing (`sub_82315AD0` 0x82315FB0 / 0x82315FC8; disc `sub_82351E30` 0x82352310 / 0x82352328). A
+/// weapon-class item (component 179 +12 in 2..8, the guest's own class test `sub_824AD108` 0x824AD254)
+/// that is NOT a replica — the replica map answers the item for the id its CECNetwork carries (`+120`,
+/// `lhNetManager_FindEntityByNetId`) — is this joiner's own make: refused (its type-1 message is never
+/// sent, `sub_824FB5D8` sends from the same body, 0x824FCA9C..0x824FCB10) and destroyed on the next
+/// co-op pass. Everything else, and every attach on the host, solo or the couch, runs as the guest wrote
+/// it. A non-weapon a joiner attaches to player two is said once per record.
+int RefiiCoopRefusesHeldAttach(void* ctx, uint8_t* base, uint32_t carrying, uint32_t item) {
+  using namespace refii::vfs;
+  if (ctx == nullptr || base == nullptr || !LooksLikeGuestPointer(carrying) || !LooksLikeGuestPointer(item) ||
+      !IsCoopJoiner(base)) {
+    return 0;
+  }
+  const uint32_t body = LoadGuestU32(base, carrying + 4u);
+  const uint32_t one = CoopPlayerOneEntity(base);
+  const uint32_t two = CoopPlayerTwoEntity(base);
+  if (body == 0u || (body != one && body != two)) {
+    return 0;
+  }
+  const uint32_t manager = CoopNetworkManager(base);
+  const uint32_t network = EntityComponent(base, item, 91u);
+  const uint64_t id = network != 0u
+      ? (static_cast<uint64_t>(LoadGuestU32(base, network + 120u)) << 32) | LoadGuestU32(base, network + 124u)
+      : 0u;
+  if (manager != 0u && id != 0u) {
+    PPCContext find = *static_cast<const PPCContext*>(ctx);
+    find.r1.u32 = (find.r1.u32 - 0x400u) & ~0xFu;
+    find.r3.u32 = manager;
+    find.r4.u64 = id;
+    rex_lhNetManager_FindEntityByNetId(find, base);
+    if (find.r3.u32 == item) {
+      return 0;  // the host's replica
+    }
+  }
+  const uint32_t record = LoadGuestU32(base, item + 28u);
+  if (WeaponClassOf(base, item) == 0u) {
+    static std::vector<uint32_t> said;
+    if (body == two && said.size() < 16u && std::find(said.begin(), said.end(), record) == said.end()) {
+      said.push_back(record);
+      REXLOG_INFO("Refii guest-tick pump: CoopHeldItems — this joiner attaches its own non-weapon item "
+                  "0x{:08X} (record {:08X}, uid {:08X}) to player two's body, from the guest call returning to "
+                  "0x{:08X}; followed", item, record, LoadGuestU32(base, item + 20u),
+                  static_cast<uint32_t>(static_cast<const PPCContext*>(ctx)->lr));
+    }
+    return 0;
+  }
+  g_coop_refused_local.emplace_back(item, LoadGuestU32(base, item + 20u));
+  static uint32_t refused = 0u;
+  if (refused < 32u) {
+    ++refused;
+    REXLOG_INFO("Refii guest-tick pump: CoopHeldItems — this joiner's own weapon 0x{:08X} (record {:08X}, uid "
+                "{:08X}) for player {}'s body refused at the attach: the host arms player bodies", item, record,
+                LoadGuestU32(base, item + 20u), body == one ? 1 : 2);
+  }
+  return 1;
 }
 
 /// Whether player two's d-pad fill is running (coop_hero_hooks.cpp skips the shared tutorial).
@@ -9615,9 +10037,7 @@ int RefiiCoopSplitScreenWanted(void) {
   if (base == nullptr) {
     return 0;
   }
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? refii::vfs::LoadGuestU32(base, root + 12u) : 0u;
-  return game >= 0x10000u && game < 0xC0000000u && refii::vfs::LoadGuestU32(base, game + 0x11Cu) == 2u ? 1 : 0;
+  return RefiiCoopIsLocalGame(base);
 }
 
 /// Split screen IN EFFECT: wanted, and player two's current Player was built with a camera of

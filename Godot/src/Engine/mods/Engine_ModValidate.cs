@@ -472,7 +472,7 @@ public static partial class ModValidate
 	// input.json — ModInput.Load / Parse / TryButton / TryTrigger
 	// ---------------------------------------------------------------------------------------
 
-	private static readonly string[] InputKeys = { "label", "keys", "buttons", "axis", "chord", "touch", "wheel", "wheel_icon" };
+	private static readonly string[] InputKeys = { "label", "keys", "buttons", "axis", "chord", "touch", "wheel", "wheel_icon", "wheel_players" };
 
 
 	/// <summary>The pad modifiers a <c>"chord"</c> may name (ModInputClaims.PadModifiers); anything else is a key name, the engine's to check.</summary>
@@ -620,6 +620,11 @@ public static partial class ModValidate
 
 			doc.Text(binding, "wheel_icon", at, strict: true);
 
+			if (Has(binding, "wheel_players") && !WheelPlayersStated(binding.GetProperty("wheel_players")))
+			{
+				doc.Error(At(at, "wheel_players"), "not 1, 2 or a list of them; the entry is offered to both players");
+			}
+
 			if (Has(binding, "touch") && CheckInputTouch(doc, binding.GetProperty("touch"), At(at, "touch")))
 			{
 				bound++;
@@ -631,6 +636,15 @@ public static partial class ModValidate
 			}
 		}
 	}
+
+	/// <summary><c>"wheel_players"</c> as the loader reads it: 1, 2, or a non-empty list of them.</summary>
+	private static bool WheelPlayersStated(System.Text.Json.JsonElement value) => value.ValueKind switch
+	{
+		System.Text.Json.JsonValueKind.Number => value.TryGetDouble(out double one) && one is 1.0 or 2.0,
+		System.Text.Json.JsonValueKind.Array => value.GetArrayLength() > 0 && value.EnumerateArray().All(item =>
+			item.ValueKind == System.Text.Json.JsonValueKind.Number && item.TryGetDouble(out double each) && each is 1.0 or 2.0),
+		_ => false,
+	};
 
 	/// <summary>An alias, an enum name in any case, or a number <c>Enum.TryParse</c> would take.</summary>
 	private static bool IsPadName(string name, string[] aliases, string[] names, out bool numeric)

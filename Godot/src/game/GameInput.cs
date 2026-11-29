@@ -905,6 +905,7 @@ public partial class GameInput : Node
 		};
 		state.OtherButtons = state.Buttons;
 
+		KeyboardLive = devices;
 		if (devices)
 		{
 			KeyboardMouseState(ref state);

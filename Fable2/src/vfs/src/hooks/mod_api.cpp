@@ -13,7 +13,10 @@
 
 #include <rex/logging.h>
 
+#include "core/coop_item_receivers.h"
 #include "core/guest_state.h"
+#include "core/joiner_world_rule.h"
+#include "core/joiner_write_rule.h"
 #include "core/payload_bridge_fable2.h"
 #include "core/refii_mod.h"
 #include "hooks/ppc_externs.h"
@@ -304,16 +307,13 @@ namespace refii::vfs {
 ///   body); the saved ones stay until a save load replaces them.
 /// - Player two leaving — the game's partner mode (game+0x11C: 1 online, 2 local co-op) dropping to
 ///   none — empties player two here: those values were the partner's and went home with them.
-/// - A NEW GAME: player one's save name (SaveMgr+0, game+148, the LHString the save driver names
-///   player one's package by, sub_82444C40 0x82444D14) changing to a name no load gave it. New Game
-///   (sub_82379628) creates a fresh package and assigns its name there (sub_82445050, 0x82445358);
-///   the only other writers are the load (0x82446b34, which player_state_hooks.cpp sees) and the
-///   driver's first save of a game with no name (0x824455a4). Player one's values were the old
-///   save's hero's; the new hero starts with none.
+/// - A NEW GAME empties player one's saved values at the front end's New Game commit itself
+///   (player_state_hooks.cpp, core/player_store_rule.h), never from the save name: the save manager
+///   is named only once the new game's content is made (sub_82445050, 0x82445358), and the name it
+///   held before that says nothing about the hero.
 void DrivePlayerState(uint8_t* base) {
   static uint32_t heroes[2] = {0u, 0u};
   static uint32_t partner_mode = 0u;
-  static std::string named;
 
   const bool live = CoopSessionLive(base);
   refii_bridge_player_set_owned(!live ? 3u : (IsCoopJoiner(base) ? 2u : 1u));
@@ -330,20 +330,6 @@ void DrivePlayerState(uint8_t* base) {
   }
   partner_mode = mode;
 
-  constexpr uint32_t kSaveManager = 148u;
-  const uint32_t rep = LoadGuestU32(base, game + kSaveManager);
-  const uint32_t text = Plausible(rep) ? LoadGuestU32(base, rep) : 0u;
-  const uint32_t length = Plausible(rep) ? LoadGuestU32(base, rep + 4u) : 0u;
-  const std::string name = Plausible(text) && length != 0u && length <= 64u
-                               ? std::string(reinterpret_cast<const char*>(base + text), length)
-                               : std::string();
-  if (name != named) {
-    if (!named.empty() && !name.empty() && refii_bridge_player_loaded_from(1, name.c_str()) == 0) {
-      refii_bridge_player_clear(1, 1);
-    }
-    named = name;
-  }
-
   for (int32_t player = 1; player <= 2; ++player) {
     const uint32_t hero = refii_mod_player_hero(base, player);
     if (hero != 0u && hero != heroes[player - 1]) {
@@ -357,10 +343,53 @@ void DrivePlayerState(uint8_t* base) {
   }
 }
 
+/// partner_changed: player two's standing (refii_mod_partner) when it differs from the last raised. At a leave
+/// (present falls) the kind, online, here and hero fields describe the partner that LEFT, not the empty seat.
+/// ONE EVENT PER CHANGE: a join or a leave (present's edge) is raised at once; any other change while a partner
+/// stands (a hero / the henchman, online, here, a new hero entity) only once it has held kPartnerSettleTicks guest
+/// ticks — a couch leave clears the co-op hero kit one tick before the body goes (B29: `present (the henchman…)`
+/// 21 ms before `left`), and that passing state is not a change of partner.
+constexpr uint32_t kPartnerSettleTicks = 15u;
+
+void DrivePartnerState(PPCContext& ctx, uint8_t* base) {
+  static uint32_t raised_flags = 0u;
+  static uint32_t raised_hero = 0u;
+  static uint32_t settling = 0u;
+  uint32_t flags = 0u;
+  const uint32_t hero = refii_mod_partner(base, &flags);
+  if (flags == raised_flags && hero == raised_hero) {
+    settling = 0u;
+    return;
+  }
+  const bool edge = ((flags ^ raised_flags) & REFII_PARTNER_STATE_PRESENT) != 0u;
+  if (!edge && ++settling < kPartnerSettleTicks) {
+    return;
+  }
+  settling = 0u;
+  refii::mods::PartnerChangedEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.present = (flags & REFII_PARTNER_STATE_PRESENT) != 0u;
+  e.was_present = (raised_flags & REFII_PARTNER_STATE_PRESENT) != 0u;
+  const uint32_t described = e.present || !e.was_present ? flags : raised_flags;
+  e.is_hero = (described & REFII_PARTNER_STATE_HERO) != 0u;
+  e.online = (described & REFII_PARTNER_STATE_ONLINE) != 0u;
+  e.here = (described & REFII_PARTNER_STATE_HERE) != 0u;
+  e.hero = e.present || !e.was_present ? hero : raised_hero;
+  e.player = 2;
+  raised_flags = flags;
+  raised_hero = hero;
+  REXLOG_INFO("[mods] partner_changed: player two {} ({}, {}, {})", e.present ? "present" : "left",
+              e.is_hero ? "a hero" : "the henchman or none", e.online ? "online" : "local", e.here ? "played here" : "played there");
+  refii::mods::Dispatch(e);
+}
+
 /// Runs every mod's tick callback with the real seconds since the last guest tick. Called from
 /// OnGuestTick, on the guest tick thread, where guest calls are legal.
 void RunModTicks(PPCContext& ctx, uint8_t* base) {
   DrivePlayerState(base);
+  DrivePartnerState(ctx, base);
 
   using Clock = std::chrono::steady_clock;
   static Clock::time_point last = Clock::now();
@@ -437,6 +466,32 @@ extern "C" int32_t refii_mod_coop_mode(uint8_t* base) {
 }
 
 extern "C" int32_t refii_mod_world_here(uint8_t* base) { return refii_mod_coop_mode(base) == 3 ? 0 : 1; }
+
+extern "C" int RefiiCoopGetOwnHero(void);
+
+// Player two's standing: their hero, a hero they brought (RefiiCoopGetOwnHero: the co-op hero kit, the one
+// statement the core's hero-only features key on) or the henchman, online (an online session stands,
+// CoopSessionLive) or the couch, and whether this machine plays them.
+extern "C" uint32_t refii_mod_partner(uint8_t* base, uint32_t* out_flags) {
+  const uint32_t hero = base != nullptr ? refii_mod_player_hero(base, 2) : 0u;
+  uint32_t flags = 0u;
+  if (hero != 0u) {
+    flags |= REFII_PARTNER_STATE_PRESENT;
+    flags |= RefiiCoopGetOwnHero() != 0 ? REFII_PARTNER_STATE_HERO : 0u;
+    flags |= refii::vfs::CoopSessionLive(base) ? REFII_PARTNER_STATE_ONLINE : 0u;
+    flags |= refii_mod_player_here(2) != 0 ? REFII_PARTNER_STATE_HERE : 0u;
+  }
+  if (out_flags != nullptr) {
+    *out_flags = flags;
+  }
+  return hero;
+}
+
+extern "C" int32_t refii_mod_can_travel(int32_t player) { return refii::coop::PlayerMayTravel(player) ? 1 : 0; }
+
+extern "C" int32_t refii_mod_can_select_quest(int32_t player) {
+  return refii::coop::PlayerMaySelectQuest(player) ? 1 : 0;
+}
 
 // guest_tick_pump.cpp: a player's dog (players+196's for player one, the co-op record for two).
 extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
@@ -559,6 +614,66 @@ namespace {
 
 
 
+namespace {
+
+/// The hero writers the joiner's owner rule names, for its one line each.
+enum class HeroWriter : uint32_t { kSetHealth, kModifyHealth, kGiveExperience, kSpendExperience, kGiveGold, kAddItem,
+                                   kModifyRenown, kModifyMorality, kModifyPurity, kCount };
+constexpr const char* kHeroWriterNames[] = {"set_health",  "modify_health",  "give_experience",
+                                            "spend_experience", "give_gold", "add_item",
+                                            "modify_renown", "modify_morality", "modify_purity"};
+/// The net context the session gates read (game+0x8C): +0x34 and +0x35 both set on the session's host and alone
+/// (core/joiner_write_rule.h quotes each writer's test).
+constexpr uint32_t kNetContext = 0x8Cu;
+constexpr uint32_t kNetSession = 0x34u;
+constexpr uint32_t kNetHost = 0x35u;
+
+/// Whether the game's own writers act here: the session host, or no session (their gate, read as they read it).
+bool GuestIsSessionHost(uint8_t* base) {
+  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(kGameRoot));
+  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
+  const uint32_t net = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + kNetContext) : 0u;
+  return Plausible(net) && refii::mods::LoadU8(base, net + kNetSession) != 0u && refii::mods::LoadU8(base, net + kNetHost) != 0u;
+}
+
+std::atomic<uint32_t> g_joiner_refusals_said{0u};
+
+/// THE HERO WRITERS' OWNER RULE ON AN ONLINE JOINER (core/joiner_write_rule.h; each writer's catalog meaning,
+/// Engine_ModApi.cs HeroWriteOwnerMeaning): every write to player one's hero (the host's) is refused, and a host-only
+/// write (gold, renown, morality, purity, experience given) to anything while this machine is not the session host —
+/// the game's writer would change nothing. True when refused; one line per writer and player.
+bool JoinerRefuses(uint8_t* base, uint32_t entity, HeroWriter writer, refii::coop::HeroWriteGate gate) {
+  if (base == nullptr || !refii::vfs::IsCoopJoiner(base)) {
+    return false;
+  }
+  const int32_t player = refii_mod_player_of(base, entity);
+  if (!refii::coop::JoinerWriteRefused(true, player, gate, GuestIsSessionHost(base))) {
+    return false;
+  }
+  const uint32_t bit = 1u << ((static_cast<uint32_t>(writer) * 3u) + static_cast<uint32_t>(player < 0 || player > 2 ? 0 : player));
+  if ((g_joiner_refusals_said.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u) {
+    REXLOG_INFO("[mods] {} refused on an online joiner for {}: {}", kHeroWriterNames[static_cast<uint32_t>(writer)],
+                player == 0 ? std::string("an entity") : "player " + std::to_string(player),
+                player == 1 ? "player one's hero is the host's"
+                            : "the game changes it only on the session host (net +0x34 and +0x35); host only");
+  }
+  return true;
+}
+
+/// A health write on an online joiner has no Health component to act on (a client builds none, kind 36: the
+/// build switch's default arm, TU1 0x8238DF3C index 35 / disc 0x8239370C): one line, then the write's false.
+void SayNoHealthOnJoiner(uint8_t* base, HeroWriter writer) {
+  static std::atomic<uint32_t> said{0u};
+  const uint32_t bit = 1u << static_cast<uint32_t>(writer);
+  if (base != nullptr && refii::vfs::IsCoopJoiner(base) && (said.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u) {
+    REXLOG_INFO("[mods] {} on an online joiner: a network client builds no Health component (kind 36); the host's "
+                "is the only one, so health writes and reads answer false / nil here",
+                kHeroWriterNames[static_cast<uint32_t>(writer)]);
+  }
+}
+
+}  // namespace
+
 extern "C" int32_t refii_mod_entity_alive(uint8_t* base, uint32_t entity) {
   return Plausible(entity) && (base[entity + 0x90u] & 0x40u) != 0 ? 1 : 0;
 }
@@ -588,7 +703,10 @@ extern "C" int32_t refii_mod_health(uint8_t* base, uint32_t entity, float* out_c
 
 extern "C" int32_t refii_mod_set_health(uint8_t* base, uint32_t entity, float value) {
   const uint32_t health = refii_mod_component(base, entity, kHealthComponent);
-  if (health == 0 || std::isnan(value)) {
+  if (health == 0) {
+    SayNoHealthOnJoiner(base, HeroWriter::kSetHealth);
+  }
+  if (health == 0 || std::isnan(value) || JoinerRefuses(base, entity, HeroWriter::kSetHealth, refii::coop::HeroWriteGate::kLocal)) {
     return 0;
   }
   const float max = refii::mods::LoadF32(base, health + kHealthMax);
@@ -631,7 +749,7 @@ extern "C" int32_t refii_mod_ability_cost(PPCContext* ctx, uint8_t* base, uint32
 
 extern "C" int32_t refii_mod_give_experience(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t pool, float amount) {
   const uint32_t experience = ctx != nullptr ? refii_mod_component(base, entity, kExperienceComponent) : 0u;
-  if (experience == 0 || pool < 0 || pool > 3) {
+  if (experience == 0 || pool < 0 || pool > 3 || JoinerRefuses(base, entity, HeroWriter::kGiveExperience, refii::coop::HeroWriteGate::kHostOnly)) {
     return 0;
   }
   PPCContext work = *ctx;
@@ -647,7 +765,7 @@ extern "C" int32_t refii_mod_give_experience(PPCContext* ctx, uint8_t* base, uin
 
 extern "C" int32_t refii_mod_spend_experience(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t pool, float amount) {
   const uint32_t experience = ctx != nullptr ? refii_mod_component(base, entity, kExperienceComponent) : 0u;
-  if (experience == 0 || pool < 0 || pool > 3) {
+  if (experience == 0 || pool < 0 || pool > 3 || JoinerRefuses(base, entity, HeroWriter::kSpendExperience, refii::coop::HeroWriteGate::kLocal)) {
     return 0;
   }
   PPCContext work = *ctx;
@@ -2468,7 +2586,10 @@ extern "C" int32_t refii_mod_set_weather(PPCContext* ctx, uint8_t* base, const c
 
 extern "C" int32_t refii_mod_modify_health(PPCContext* ctx, uint8_t* base, uint32_t entity, float delta, uint32_t attacker) {
   const uint32_t health = ctx != nullptr ? refii_mod_component(base, entity, kHealthComponent) : 0u;
-  if (health == 0 || std::isnan(delta)) {
+  if (health == 0) {
+    SayNoHealthOnJoiner(base, HeroWriter::kModifyHealth);
+  }
+  if (health == 0 || std::isnan(delta) || JoinerRefuses(base, entity, HeroWriter::kModifyHealth, refii::coop::HeroWriteGate::kLocal)) {
     return 0;
   }
   PPCContext work = refii::mods::Frame(*ctx);
@@ -2496,8 +2617,14 @@ extern "C" int32_t refii_mod_level_name(uint8_t* base, char* out, uint32_t size)
   return CopyGuestString(base, LhStringText(base, level + 0xACu), out, size) ? 1 : 0;
 }
 
+// On an online joiner player one's purse is not the host's: the copy there starts empty when the hero is made and
+// takes only the host's later deltas (the host's CECMoney_Modify sends new - old, which the copy ADDS: TU1 0x8242E6B8,
+// guest_tick_pump.cpp "THE JOINER KEEPS THE FOUR"), so it answers no purse (0) rather than a wrong number. The
+// joiner's own hero's purse is right there (restated at its import, then the host's deltas).
 extern "C" int32_t refii_mod_gold(uint8_t* base, uint32_t entity, int32_t* out) {
-  const uint32_t purse = refii_mod_component(base, entity, kMoneyComponent);
+  const uint32_t purse = refii::vfs::IsCoopJoiner(base) && refii_mod_player_of(base, entity) == 1
+                             ? 0u
+                             : refii_mod_component(base, entity, kMoneyComponent);
   if (purse == 0) {
     return 0;
   }
@@ -2509,7 +2636,7 @@ extern "C" int32_t refii_mod_gold(uint8_t* base, uint32_t entity, int32_t* out) 
 
 extern "C" int32_t refii_mod_give_gold(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t delta) {
   const uint32_t purse = ctx != nullptr ? refii_mod_component(base, entity, kMoneyComponent) : 0u;
-  if (purse == 0) {
+  if (purse == 0 || JoinerRefuses(base, entity, HeroWriter::kGiveGold, refii::coop::HeroWriteGate::kHostOnly)) {
     return 0;
   }
   // The game's own "give gold" thunk: Modify(purse, delta, 0, 1, 0).
@@ -2541,7 +2668,10 @@ extern "C" int32_t refii_mod_item_count(uint8_t* base, uint32_t entity, uint32_t
   return count;
 }
 
-extern "C" uint32_t refii_mod_add_item(PPCContext* ctx, uint8_t* base, uint32_t entity, uint32_t definition) {
+namespace {
+
+/// One `definition` into `entity`'s inventory through the game's own add, no rule; the item, or 0.
+uint32_t AddOneOfRecord(PPCContext* ctx, uint8_t* base, uint32_t entity, uint32_t definition) {
   const uint32_t inventory = ctx != nullptr ? refii_mod_component(base, entity, kInventoryComponent) : 0u;
   if (inventory == 0 || definition == 0) {
     return 0;
@@ -2570,20 +2700,35 @@ extern "C" uint32_t refii_mod_add_item(PPCContext* ctx, uint8_t* base, uint32_t 
   return item;
 }
 
-namespace {
 /// The most items one refii_mod_add_items adds: each is the game's whole add, events included.
 constexpr int32_t kAddItemsMax = 100;
+
+/// On a host whose player two is an online joiner's hero, an add to hero two is the host's copy only: the guest
+/// sends no inventory change (no CECInventory function builds a net message, mod_events.cpp), so the joiner's
+/// own hero takes it from `invadd`, the route the core Lua's adds for hero two take (C.UseInventoryNote).
+void TellJoinerOfAdd(uint8_t* base, int32_t player, uint32_t definition, int32_t added) {
+  if (player != 2 || added < 1 || refii::vfs::IsCoopJoiner(base) || refii_mod_player_here(2) != 0 ||
+      refii_mod_player_hero(base, 2) == 0u) {
+    return;
+  }
+  char text[64];
+  std::snprintf(text, sizeof(text), "invadd:%016llX:%d", static_cast<unsigned long long>(definition), added);
+  refii_bridge_estate_intent_post(text);
+}
+
 }  // namespace
 
-extern "C" int32_t refii_mod_add_items(PPCContext* ctx, uint8_t* base, uint32_t entity, uint32_t definition, int32_t count,
-                                       uint32_t* out_last) {
+namespace refii::vfs {
+
+int32_t AddItemsAsShipped(PPCContext* ctx, uint8_t* base, uint32_t entity, uint32_t definition, int32_t count,
+                          uint32_t* out_last) {
   if (out_last != nullptr) {
     *out_last = 0u;
   }
   const int32_t wanted = count < 1 ? 0 : (count > kAddItemsMax ? kAddItemsMax : count);
   int32_t added = 0;
   for (int32_t i = 0; i < wanted; ++i) {
-    const uint32_t item = refii_mod_add_item(ctx, base, entity, definition);
+    const uint32_t item = AddOneOfRecord(ctx, base, entity, definition);
     if (item == 0u) {
       break;
     }
@@ -2591,6 +2736,79 @@ extern "C" int32_t refii_mod_add_items(PPCContext* ctx, uint8_t* base, uint32_t 
     if (out_last != nullptr) {
       *out_last = item;
     }
+  }
+  return added;
+}
+
+}  // namespace refii::vfs
+
+extern "C" uint32_t refii_mod_add_item(PPCContext* ctx, uint8_t* base, uint32_t entity, uint32_t definition) {
+  uint32_t item = 0u;
+  return refii_mod_add_items(ctx, base, entity, definition, 1, &item) > 0 ? item : 0u;
+}
+
+// A MOD'S ADD TO A HERO keeps the co-op rules (core/coop_item_receivers.h): while player two plays a hero they
+// brought (RefiiCoopGetOwnHero), a story item goes to player one's hero and a unique item gives the other hero
+// their own copy, as the core Lua's wrappers do for the shipped scripts' adds (source: a grant). On an online
+// joiner player one's hero is the host's: an add to it, or a story item it would take, is refused, and a unique
+// item's copy for player one is the host's to make. An add to an online joiner's hero made on the host reaches
+// the joiner's own hero (TellJoinerOfAdd). Any other entity's add is the game's, as shipped.
+extern "C" int32_t refii_mod_add_items(PPCContext* ctx, uint8_t* base, uint32_t entity, uint32_t definition, int32_t count,
+                                       uint32_t* out_last) {
+  if (out_last != nullptr) {
+    *out_last = 0u;
+  }
+  const int32_t receiver = ctx != nullptr ? refii_mod_player_of(base, entity) : 0;
+  if (receiver == 0) {
+    return refii::vfs::AddItemsAsShipped(ctx, base, entity, definition, count, out_last);
+  }
+  if (JoinerRefuses(base, entity, HeroWriter::kAddItem, refii::coop::HeroWriteGate::kLocal)) {
+    return 0;
+  }
+  const bool joiner = refii::vfs::IsCoopJoiner(base);
+  refii::vfs::CoopItemVerdict verdict;
+  verdict.who = {receiver, 0};
+  if (RefiiCoopGetOwnHero() != 0 &&
+      !refii::vfs::CoopItemReceivers(ctx, base, definition, refii::coop::kItemGranted, receiver, &verdict)) {
+    verdict.who = {receiver, 0};
+  }
+  if (verdict.who.to != receiver && joiner) {
+    REXLOG_INFO("[mods] add_item 0x{:08X} for player {} refused on an online joiner: a story item is player one's, "
+                "whose hero is the host's", definition, receiver);
+    return 0;
+  }
+  const uint32_t target = verdict.who.to == receiver ? entity : refii_mod_player_hero(base, verdict.who.to);
+  const int32_t added = refii::vfs::AddItemsAsShipped(ctx, base, target, definition, count, out_last);
+  TellJoinerOfAdd(base, verdict.who.to, definition, added);
+  int32_t copies = 0;
+  if (verdict.who.copy != 0 && added > 0 && !joiner) {
+    copies = refii::vfs::AddItemsAsShipped(ctx, base, refii_mod_player_hero(base, verdict.who.copy), definition, added,
+                                           nullptr);
+    TellJoinerOfAdd(base, verdict.who.copy, definition, copies);
+  }
+  if ((verdict.who.to != receiver || verdict.who.copy != 0) && added > 0) {
+    refii::mods::ItemRuleEvent e{};
+    PPCContext e_ctx = *ctx;
+    e.ctx = &e_ctx;
+    e.base = base;
+    e.record = definition;
+    e.receiver = receiver;
+    e.to = verdict.who.to;
+    e.copy = copies > 0 ? verdict.who.copy : 0;
+    e.copies = copies;
+    e.story = verdict.story;
+    e.source = refii::coop::kItemGranted;
+    e.by_mod = true;
+    e.player = verdict.who.to;
+    refii::mods::Dispatch(e);
+  }
+  if (verdict.who.to != receiver || verdict.who.copy != 0) {
+    REXLOG_INFO("[mods] add_item 0x{:08X} x{} for player {}: {} took {}; {}", definition, count, receiver,
+                verdict.who.to == receiver ? "the receiver" : "player one (a story item)", added,
+                verdict.who.copy == 0 ? std::string("no copy")
+                : joiner              ? std::string("player one's copy is the host's to make")
+                                      : "player " + std::to_string(verdict.who.copy) + " got " +
+                                            std::to_string(copies) + " copy/copies");
   }
   return added;
 }
@@ -2673,7 +2891,7 @@ extern "C" int32_t refii_mod_purity(PPCContext* ctx, uint8_t* base, uint32_t ent
 
 extern "C" int32_t refii_mod_modify_renown(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t delta) {
   const uint32_t stats = ctx != nullptr ? StatsOf(base, entity) : 0u;
-  if (stats == 0) {
+  if (stats == 0 || JoinerRefuses(base, entity, HeroWriter::kModifyRenown, refii::coop::HeroWriteGate::kHostOnly)) {
     return 0;
   }
   // Stats.ModifyRenown: `li r5,0; b sub_824D62A0` (0x824d6bd8).
@@ -2687,7 +2905,7 @@ extern "C" int32_t refii_mod_modify_renown(PPCContext* ctx, uint8_t* base, uint3
 
 extern "C" int32_t refii_mod_modify_morality(PPCContext* ctx, uint8_t* base, uint32_t entity, float delta) {
   const uint32_t stats = ctx != nullptr && std::isfinite(delta) ? StatsOf(base, entity) : 0u;
-  if (stats == 0) {
+  if (stats == 0 || JoinerRefuses(base, entity, HeroWriter::kModifyMorality, refii::coop::HeroWriteGate::kHostOnly)) {
     return 0;
   }
   PPCContext work = refii::mods::Frame(*ctx);
@@ -2699,7 +2917,7 @@ extern "C" int32_t refii_mod_modify_morality(PPCContext* ctx, uint8_t* base, uin
 
 extern "C" int32_t refii_mod_modify_purity(PPCContext* ctx, uint8_t* base, uint32_t entity, float delta) {
   const uint32_t stats = ctx != nullptr && std::isfinite(delta) ? StatsOf(base, entity) : 0u;
-  if (stats == 0) {
+  if (stats == 0 || JoinerRefuses(base, entity, HeroWriter::kModifyPurity, refii::coop::HeroWriteGate::kHostOnly)) {
     return 0;
   }
   PPCContext work = refii::mods::Frame(*ctx);

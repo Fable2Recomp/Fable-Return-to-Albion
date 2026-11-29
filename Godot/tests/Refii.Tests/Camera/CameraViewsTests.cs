@@ -153,4 +153,41 @@ public class CameraViewsTests
 		Near(w[2 + 18], -0.5f);
 		Engine_CameraViews.Clear();
 	}
+	/// <summary>
+	/// camera_project is the ray's inverse in every view the shell states: a whole window, either half of a
+	/// split, hybrid's off-centre half; a point behind the camera is never visible and keeps its side.
+	/// </summary>
+	[TestCase]
+	public void AProjectedPointIsWhereItsRayGoes()
+	{
+		var forward = new Vector3(0.2f, 0.9f, -0.1f).Normalized();
+		Vector3 up = new Vector3(0f, 0f, 1f);
+		up = (up - forward * up.Dot(forward)).Normalized();
+		var views = new[]
+		{
+			new Engine_CameraViews.View(new Vector3(10f, -4f, 2f), forward, up, Mathf.DegToRad(90f), Mathf.DegToRad(59f), false, new Rect2(0f, 0f, 1f, 1f)),
+			new Engine_CameraViews.View(new Vector3(10f, -4f, 2f), forward, up, Mathf.DegToRad(60f), Mathf.DegToRad(70f), false, new Rect2(0.5f, 0f, 0.5f, 1f)),
+			new Engine_CameraViews.View(new Vector3(10f, -4f, 2f), forward, up, Mathf.DegToRad(60f), Mathf.DegToRad(70f), false, new Rect2(0f, 0.5f, 1f, 0.5f), new Vector2(0.3f, -0.1f)),
+		};
+		foreach (Engine_CameraViews.View view in views)
+		{
+			foreach ((float x, float y) in new[] { (0.5f, 0.5f), (0.1f, 0.9f), (0.75f, 0.2f) })
+			{
+				(Vector3 origin, Vector3 direction) = Engine_CameraViews.Ray(view, x, y);
+				(Vector2 at, float depth, bool visible, bool behind) = Engine_CameraViews.Project(view, origin + direction * 7f);
+				Near(at.X, x, 1e-4f);
+				Near(at.Y, y, 1e-4f);
+				AssertThat(depth > 0f && visible && !behind).IsTrue();
+			}
+
+			// Behind the camera: never visible, and the side kept (a point to the camera's right stays right).
+			(Vector2 back, float backDepth, bool backVisible, bool isBehind) =
+				Engine_CameraViews.Project(view, view.Position - view.Forward * 5f + view.Right * 2f);
+			AssertThat(backDepth < 0f && !backVisible && isBehind).IsTrue();
+			if (view.Centre == Vector2.Zero)
+			{
+				AssertThat(back.X > 0.5f).IsTrue();
+			}
+		}
+	}
 }

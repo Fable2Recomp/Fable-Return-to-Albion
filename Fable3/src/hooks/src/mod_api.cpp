@@ -2666,6 +2666,19 @@ int32_t RunKind(int32_t kind, const std::vector<TypedSubscription>& subs, const 
           F(CameraTickEvent, z, kF32), F(CameraTickEvent, fx, kF32), F(CameraTickEvent, fy, kF32),
           F(CameraTickEvent, fz, kF32), F(CameraTickEvent, ux, kF32), F(CameraTickEvent, uy, kF32),
           F(CameraTickEvent, uz, kF32), F(CameraTickEvent, fov, kF32), F(CameraTickEvent, cut, kBool)});
+    case REFII_EVENT_PARTNER_CHANGED:
+      return Run<PartnerChangedEvent>(subs, fields, length, out, capacity, {
+          F(PartnerChangedEvent, present, kBool), F(PartnerChangedEvent, was_present, kBool),
+          F(PartnerChangedEvent, is_hero, kBool), F(PartnerChangedEvent, online, kBool), F(PartnerChangedEvent, here, kBool),
+          F(PartnerChangedEvent, hero, kHandle), F(PartnerChangedEvent, player, kI32)});
+    case REFII_EVENT_ITEM_RULE:
+      return Run<ItemRuleEvent>(subs, fields, length, out, capacity, {
+          F(ItemRuleEvent, record, kU32), F(ItemRuleEvent, receiver, kI32), F(ItemRuleEvent, to, kI32),
+          F(ItemRuleEvent, copy, kI32), F(ItemRuleEvent, copies, kI32), F(ItemRuleEvent, story, kI32),
+          F(ItemRuleEvent, source, kI32), F(ItemRuleEvent, by_mod, kBool), F(ItemRuleEvent, player, kI32)});
+    case REFII_EVENT_RECEIVED_CARD:
+      return Run<ReceivedCardEvent>(subs, fields, length, out, capacity, {
+          F(ReceivedCardEvent, record, kU32), F(ReceivedCardEvent, owner_stated, kBool), F(ReceivedCardEvent, player, kI32)});
     default:
       return 0;
   }
@@ -2718,6 +2731,35 @@ extern "C" int32_t refii_mod_subscribe(int32_t kind, refii_mod_event_fn fn, void
   }
   return order;
 }
+
+// Route: Fable 2's go_to_partner is not ported to Fable 3: REFII_PARTNER_ABSENT, as Refii.go_to_partner answers.
+extern "C" int32_t refii_mod_go_to_partner(PPCContext* ctx, uint8_t* base, int32_t player) {
+  (void)ctx;
+  (void)base;
+  (void)player;
+  return REFII_PARTNER_ABSENT;
+}
+
+// Route: refii_mod_player_hero(2), refii_mod_coop_mode and refii_mod_player_here: player two's hero, the
+// online bit (coop mode 2 or 3) and HERE. Fable 3 states no hero / henchman distinction: no HERO bit.
+extern "C" uint32_t refii_mod_partner(uint8_t* base, uint32_t* out_flags) {
+  const uint32_t hero = base != nullptr ? refii_mod_player_hero(base, 2) : 0u;
+  uint32_t flags = 0u;
+  if (hero != 0u) {
+    const int32_t mode = refii_mod_coop_mode(base);
+    flags |= REFII_PARTNER_STATE_PRESENT;
+    flags |= mode == 2 || mode == 3 ? REFII_PARTNER_STATE_ONLINE : 0u;
+    flags |= refii_mod_player_here(2) != 0 ? REFII_PARTNER_STATE_HERE : 0u;
+  }
+  if (out_flags != nullptr) {
+    *out_flags = flags;
+  }
+  return hero;
+}
+
+// Route: none. Fable 3 states no host-only travel or quest rule: players 1 and 2 may (the game's own gates apply).
+extern "C" int32_t refii_mod_can_travel(int32_t player) { return player == 1 || player == 2 ? 1 : 0; }
+extern "C" int32_t refii_mod_can_select_quest(int32_t player) { return player == 1 || player == 2 ? 1 : 0; }
 
 // Route: REFII_MOD_API_VERSION, the header this payload was built with.
 extern "C" int32_t refii_mod_api_version(void) { return REFII_MOD_API_VERSION; }

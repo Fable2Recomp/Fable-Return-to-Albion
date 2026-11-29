@@ -210,9 +210,17 @@ function P.fire(i, x, y, z, dx, dy, dz)
 	end
 	sound_on(SOUNDS.launch[i], Refii.player_hero(P.Player))
 	local at, normal, up = placement({ x, y, z }, dir, i)
+	local colour = i == 1 and "blue" or "orange"
 	if at == nil then
+		if normal ~= nil then
+			Refii.log(string.format("portal_gun: player %d's %s shot met a surface at %.1f %.1f %.1f with no room to open",
+				P.Player, colour, normal[1], normal[2], normal[3]))
+		else
+			Refii.log(string.format("portal_gun: player %d's %s shot met nothing within %d m", P.Player, colour, RANGE))
+		end
 		return fail(i, normal)
 	end
+	Refii.log(string.format("portal_gun: player %d's %s portal opened at %.1f %.1f %.1f", P.Player, colour, at[1], at[2], at[3]))
 	P.Portals[i] = { at = add(at, normal, GAP), normal = normal, up = up, right = unit(cross(up, normal)) }
 	publish(i)
 	report(i, at, true)
@@ -315,6 +323,7 @@ Refii.on("ranged_shot", function(e)
 	if e.player ~= P.Player or not P.On then
 		return
 	end
+	Refii.log(string.format("portal_gun: player %d's shot went off: taken for a portal", P.Player))
 	Refii.signal("portal_gun.fire", "")
 	return true     -- no bullet
 end)

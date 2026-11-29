@@ -93,8 +93,26 @@ public static class ModInput
 		/// <summary>The picture on its wedge (<c>"wheel_icon"</c>): a game texture or a PNG the mod ships; empty for none.</summary>
 		public string WheelIcon { get; init; } = string.Empty;
 
+		/// <summary>
+		/// The players whose wheel offers it (<c>"wheel_players"</c>: 1, 2 or both): an action the mod acts on for
+		/// one player only is not offered to the other, so no wedge chooses nothing. Both when the file states none.
+		/// </summary>
+		public WheelPlayers WheelFor { get; init; } = WheelPlayers.Both;
+
+		/// <summary>Whether <paramref name="player"/>'s (1 or 2) wheel offers it.</summary>
+		public bool OnWheelOf(int player) => (WheelFor & (player == 2 ? WheelPlayers.Two : WheelPlayers.One)) != 0;
+
 		/// <summary>How a touchscreen presses it (<c>"touch"</c>, <see cref="ModInputTouch"/>); null for no pill or caption.</summary>
 		public ModInputTouch.Spec? Touch { get; init; }
+	}
+
+	/// <summary>The players a wheel entry is offered to (<c>"wheel_players"</c>).</summary>
+	[Flags]
+	public enum WheelPlayers
+	{
+		One = 1,
+		Two = 2,
+		Both = One | Two,
 	}
 
 	private static List<Action>? _actions;
@@ -195,6 +213,8 @@ public static class ModInput
 			return;
 		}
 
+		player = PadPlayer(player);
+
 		uint before = buttons;
 		uint lt = leftTrigger, rt = rightTrigger;
 		foreach (Action action in _actions)
@@ -286,6 +306,8 @@ public static class ModInput
 		{
 			return;
 		}
+
+		player = PadPlayer(player);
 
 		ulong frame = Engine.GetProcessFrames();
 		if (frame != _pressTickFrame)
@@ -575,8 +597,15 @@ public static class ModInput
 		}
 
 		bool keyboard = devices && !Refii.Game.GameDevMenu.KeyboardCaptured;
-		int joypad1 = devices ? Refii.Game.GameInput.JoypadForPad(0) : -1;
-		int joypad2 = devices ? Refii.Game.GameInput.JoypadForPad(1) : -1;
+		// The debug channel's scripted presses reach an unfocused window, as they reach the guest
+		// (GameDebugJoypad.Scripted).
+		int seat0 = Refii.Game.GameInput.JoypadForPad(0);
+		int seat1 = Refii.Game.GameInput.JoypadForPad(1);
+		int joypad1 = devices || Refii.Game.GameDebugJoypad.Scripted(seat0) ? seat0 : -1;
+		int joypad2 = devices || Refii.Game.GameDebugJoypad.Scripted(seat1) ? seat1 : -1;
+		// THIS MACHINE'S FIRST PLAYER is the keyboard, the touchscreen and pad 0: player two on an online
+		// joiner (its own hero), player one otherwise; pad 1 is a player (two) only on the couch.
+		int local = PadPlayer(1);
 		foreach (Action action in actions)
 		{
 			// A CHORD fires only under its held modifier; a PLAIN action is silent while a chord on
@@ -589,8 +618,11 @@ public static class ModInput
 				!ModInputClaims.PlainSuppressed(action, actions, a => PadModifierHeld(a, joypad2), keyboard: false);
 			// The touchscreen is player one's: a pill, an area, or the on-screen pad's buttons.
 			bool screen = devices && ModInputTouch.Down(action);
-			Post(action, 1, keys || pad1 || screen || _fired.Remove((action.Name, 1)));
-			Post(action, 2, pad2 || _fired.Remove((action.Name, 2)));
+			Post(action, local, keys || pad1 || screen || _fired.Remove((action.Name, local)));
+			if (local == 1)
+			{
+				Post(action, 2, pad2 || _fired.Remove((action.Name, 2)));
+			}
 		}
 	}
 
@@ -601,7 +633,15 @@ public static class ModInput
 	/// Taps <paramref name="action"/> for <paramref name="player"/> (1 or 2): its <c>input_action</c>
 	/// press now, its release on the next pump — the press the player's own button would have made.
 	/// </summary>
-	public static void Fire(Action action, int player = 1) => _fired.Add((action.Name, player == 2 ? 2 : 1));
+	public static void Fire(Action action, int player = 1) => _fired.Add((action.Name, PadPlayer(player == 2 ? 2 : 1)));
+
+	/// <summary>
+	/// The player a seat's input is for: the title's pad players (1 pad 0 and the keyboard, 2 the couch
+	/// partner's pad) with pad 0's moved to player two on an online joiner, whose own hero is player two —
+	/// so its actions, claims and presses are its own player's (B30: a joiner's R3 toggled player one's
+	/// first person, the host's hero).
+	/// </summary>
+	public static int PadPlayer(int player) => player == 1 && Refii.Core.Engine_TitleGame.Active.OnlineClient ? 2 : player;
 
 	/// <summary>A key chord's modifier on the keyboard; a pad chord's on player 1's joypad; a plain action's always.</summary>
 	private static bool KeyChordHeld(Action action) => action.ChordModifier switch
@@ -1035,7 +1075,53 @@ public static class ModInput
 		}
 
 		return new Action(name, mod, label, keys, buttons, triggers, axis, axisSign) { Chord = chord, ChordKey = chordKey, Touch = touch, Wheel = wheel,
-			WheelIcon = binding.TryGetValue("wheel_icon", out Variant icon) && icon.VariantType == Variant.Type.String ? icon.AsString().Trim() : string.Empty };
+			WheelIcon = binding.TryGetValue("wheel_icon", out Variant icon) && icon.VariantType == Variant.Type.String ? icon.AsString().Trim() : string.Empty,
+			WheelFor = WheelPlayersOf(name, binding) };
+	}
+
+	/// <summary>
+	/// The file's <c>"wheel_players"</c>: a player number (1 or 2) or a list of them; absent, empty or naming neither is
+	/// both players (warned when stated wrongly).
+	/// </summary>
+	private static WheelPlayers WheelPlayersOf(string name, Godot.Collections.Dictionary binding)
+	{
+		if (!binding.TryGetValue("wheel_players", out Variant value))
+		{
+			return WheelPlayers.Both;
+		}
+
+		var numbers = new List<double>();
+		if (value.VariantType is Variant.Type.Int or Variant.Type.Float)
+		{
+			numbers.Add(value.AsDouble());
+		}
+		else if (value.VariantType == Variant.Type.Array)
+		{
+			foreach (Variant item in value.AsGodotArray())
+			{
+				numbers.Add(item.VariantType is Variant.Type.Int or Variant.Type.Float ? item.AsDouble() : 0.0);
+			}
+		}
+
+		WheelPlayers players = WheelPlayersFrom(numbers);
+		if (players == WheelPlayers.Both && !(numbers.Count == 2 && numbers.Contains(1.0) && numbers.Contains(2.0)))
+		{
+			GD.PushWarning($"[mod-input] {name}: wheel_players is not 1, 2 or [1, 2]; offered to both players");
+		}
+
+		return players;
+	}
+
+	/// <summary>Player numbers as the wheel's players: 1 and 2 kept, anything else ignored; none of them is both.</summary>
+	public static WheelPlayers WheelPlayersFrom(IEnumerable<double> numbers)
+	{
+		WheelPlayers players = 0;
+		foreach (double number in numbers)
+		{
+			players |= number == 1.0 ? WheelPlayers.One : number == 2.0 ? WheelPlayers.Two : 0;
+		}
+
+		return players == 0 ? WheelPlayers.Both : players;
 	}
 
 	/// <summary>The file's <c>"wheel"</c>: true for the action's label, a string for its own text, absent for none.</summary>

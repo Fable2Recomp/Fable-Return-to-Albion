@@ -156,6 +156,16 @@ public sealed class Engine_UiCloneBinding
 	/// <summary>How many bound nodes the last <see cref="Apply"/> left drawing.</summary>
 	public int DrawnCount { get; private set; }
 
+	/// <summary>How many bound nodes carry a mesh, as the last <see cref="Apply"/> walked them.</summary>
+	public int MeshCount { get; private set; }
+
+	/// <summary>
+	/// How many of those meshes the last <see cref="Apply"/> left renderable: drawn, and above zero
+	/// opacity. A mesh at zero is culled (`Layers = 0`) and nothing else restores it, so a piece with
+	/// meshes and none of them lit is on no screen, whatever its node's `Visible` says.
+	/// </summary>
+	public int LitCount { get; private set; }
+
 	/// <summary>
 	/// The element ordinals of the bound nodes the last <see cref="Apply"/> left dark — a clone
 	/// with everything switched off looks the same as one that never built.
@@ -577,6 +587,8 @@ public sealed class Engine_UiCloneBinding
 		IReadOnlyList<float?[]?>? transform = null)
 	{
 		DrawnCount = 0;
+		MeshCount = 0;
+		LitCount = 0;
 		_dark.Clear();
 		++AppliedCalls;
 		foreach (Bound bound in _bound)
@@ -585,6 +597,11 @@ public sealed class Engine_UiCloneBinding
 				bound.Source >= resolve.Drawn.Length)
 			{
 				continue;
+			}
+
+			if (bound.Mesh is not null)
+			{
+				++MeshCount;
 			}
 
 			// Keyed to nothing: the other player's widget has no such element.
@@ -616,6 +633,10 @@ public sealed class Engine_UiCloneBinding
 			Lap(ref TicksDraw, ref mark);
 
 			float alpha = resolve.Opacity[bound.Source];
+			if (stated && bound.Mesh is not null && alpha > 0.001f)
+			{
+				++LitCount;
+			}
 
 			// Cull zero-opacity MeshInstance3Ds from RendererSceneCull via `Layers = 0u` without
 			// touching `Node3D.Visible` (which would hide child subtrees). Prevents hidden UI pages

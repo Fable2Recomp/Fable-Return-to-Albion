@@ -515,6 +515,7 @@ public static class SettingMetadata
             "first_person" => ("Camera & Interaction", "First-Person View (Hold)", 230),
             "camera_mode" => ("Camera & Interaction", "Toggle Camera Distance", 240),
             "photo_mode" => ("Camera & Interaction", "Photo Mode", 250),
+            "go_to_partner" => ("Camera & Interaction", "Go to Partner (Co-op)", 255),
 
             "pause" => ("Menus & Item Slots", "Pause / Sanctuary Book", 310),
             "back" => ("Menus & Item Slots", "Menu Back", 320),

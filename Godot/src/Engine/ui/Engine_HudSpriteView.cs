@@ -18,6 +18,9 @@ public sealed class Engine_HudSpriteView
 
 	public Engine_UiSeats.Frame Frame;
 
+	/// <summary>The whole window, in pixels, that <see cref="Frame"/> is a seat of (the shared screen a half is cut from).</summary>
+	public Vector2 Screen;
+
 	/// <summary>
 	/// Whether the scene-depth line of sight applies: a view whose depth is captured (each
 	/// view's own, Engine_FxDepthCaptureEffect.View).
@@ -74,12 +77,14 @@ public sealed class Engine_HudSpriteView
 		mine.Viewport = split ? (Vector2)Refii.Core.Engine_Views.FirstViewport!.Size : window;
 		mine.Shown = split ? Refii.Core.Engine_Views.Shown(0, Refii.Core.Engine_Views.FirstViewport!.Size) : new Rect2(Vector2.Zero, window);
 		mine.Frame = Engine_UiSeats.Of(window, split ? Engine_UiSeats.Seat.PlayerOne : Engine_UiSeats.Seat.Whole);
+		mine.Screen = window;
 		mine.TestSight = testSight;
 
 		theirs.Camera = split ? Refii.Core.Engine_Views.Second : null;
 		theirs.Viewport = split ? (Vector2)Refii.Core.Engine_Views.SecondViewport!.Size : Vector2.Zero;
 		theirs.Shown = split ? Refii.Core.Engine_Views.Shown(1, Refii.Core.Engine_Views.SecondViewport!.Size) : default;
 		theirs.Frame = Engine_UiSeats.Of(window, Engine_UiSeats.Seat.PlayerTwo);
+		theirs.Screen = window;
 		theirs.TestSight = split && testSight;
 		return split;
 	}

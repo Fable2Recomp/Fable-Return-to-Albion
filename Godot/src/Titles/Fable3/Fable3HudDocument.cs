@@ -546,6 +546,8 @@ public sealed partial class Fable3HudDocument
 			BuildViewTwo();
 		}
 
+		// Where each player's HUD is drawn, for the mods' canvases (hud_occupied).
+		Engine_HudOccupancy.State(View, split && ViewTwo is not null && GodotObject.IsInstanceValid(ViewTwo) ? ViewTwo : null);
 		if (ViewTwo is null || !GodotObject.IsInstanceValid(ViewTwo))
 		{
 			return;

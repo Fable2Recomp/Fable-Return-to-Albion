@@ -30,6 +30,11 @@ uniform bool has_diffuse = true;
 uniform vec2 uv1_offset = vec2(0.0);
 uniform vec2 uv1_scale = vec2(1.0);
 
+// A picture a mirrored half turns over with its piece keeps its own orientation (Engine_HudView,
+// Engine_HudLayout.ReadsUpright): the quad stands where the mirror puts it and its art is read
+// across the other way, so a stamina bolt or a spell icon is not reflected.
+uniform bool flip_u = false;
+
 uniform bool detail_mapped = false;
 
 // The guest seeds this from two randoms per quad so neighbouring frame pieces do not tile in
@@ -102,7 +107,8 @@ void fragment() {
 	clipped = clipped || seat_world.x < seat_rect.x || seat_world.x > seat_rect.z ||
 		seat_world.y < seat_rect.y || seat_world.y > seat_rect.w;
 
-	vec2 uv = UV * uv1_scale + uv1_offset;
+	vec2 face = flip_u ? vec2(1.0 - UV.x, UV.y) : UV;
+	vec2 uv = face * uv1_scale + uv1_offset;
 	// Precompute gradients in uniform control flow so D3D12/DXIL mipmap selection stays
 	// valid and anti-aliased inside the per-quad sampler branches below.
 	vec2 uv_dx = dFdx(uv);

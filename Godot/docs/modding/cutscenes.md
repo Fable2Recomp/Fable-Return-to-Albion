@@ -216,6 +216,7 @@ titles, guest axes, angles in degrees:
 | `Refii.camera_screen_mode()` · `Refii.camera_split()` | the co-op screen chosen (`"shared"`, `"split_vertical"`, `"split_horizontal"`, `"hybrid"`) and whether two views are drawn now. Both titles (Fable 3: couch co-op) |
 | `Refii.camera_view(p)` | the part of the window p's picture fills: `x, y, w, h`, 0..1 from the top left |
 | `Refii.camera_ray(p [, x, y])` | the line through point (x, y) of p's view (0..1 from its top left, the centre when left out): `ox, oy, oz, dx, dy, dz`, through the picture exactly as drawn |
+| `Refii.camera_project(p, x, y, z)` | the ray's inverse: where the point stands in p's drawn view — `x, y` (0..1 of the view), `wx, wy` (0..1 of the window), `depth` (negative behind), `visible`, `behind`. Godot's `camera_project(p, point)` adds `rect`, `point_px` and `rect_px` in the window's canvas pixels |
 
 The events: `camera_cut` (the game cut p's camera), `camera_blend` (an `InterpolateFor` started a
 blend of `ticks` guest ticks), `camera_tick` (once per guest tick per player, the block the readers
@@ -234,6 +235,13 @@ var line: Dictionary = host.camera_ray(player)
 if not line.is_empty():
 	var from: Vector3 = line["origin"]       # guest axes
 	var along: Vector3 = line["direction"]
+```
+
+```gdscript
+# A label over a hero's head, in the view of the player it is for (their half on a split screen).
+var at: Dictionary = host.camera_project(player, head)   # head: Vector3, guest axes
+if not at.is_empty() and at["visible"]:
+	label.position = at["point_px"]           # the window's canvas pixels
 ```
 
 ## Shaking the camera

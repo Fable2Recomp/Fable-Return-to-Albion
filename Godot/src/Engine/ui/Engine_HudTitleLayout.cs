@@ -72,4 +72,31 @@ public class Engine_HudTitleLayout
     /// stays off it instead of landing in the other player's half.
     /// </summary>
     public virtual bool KeepsToSeat => false;
+
+    /// <summary>
+    /// Whether player two's half of a SIDE-BY-SIDE split mirrors player one's: the title's shared couch
+    /// screen keeps player one's HUD at the left edge and player two's at the right, so the split looks
+    /// like the one picture cut down the middle (<see cref="Engine_HudLayout.MirrorsSeat"/>).
+    /// </summary>
+    public virtual bool MirrorsSideBySide => false;
+
+    /// <summary>
+    /// A side-anchored piece a mirrored half moves without turning it over, keeping its parts' order
+    /// (the d-pad: its left slot stays left of its right one); the rest are mirror images.
+    /// </summary>
+    public virtual bool KeepsReadingOrder(Engine_HudLayout.Piece piece) => false;
+
+    /// <summary>
+    /// An element of a turned-over piece whose pictures keep their own orientation: its place mirrors with
+    /// the piece, its art reads as authored (a readout's icon, a column's spell icons). The whole subtree
+    /// under such an element reads upright.
+    /// </summary>
+    public virtual bool ReadsUpright(string element) => false;
+
+    /// <summary>
+    /// The screen's one top-centre notification (the quest / info box): on split couch screen it is drawn
+    /// once, where the shared screen has it, unless it is addressed to one player
+    /// (<see cref="Engine_HudLayout.AdmitsOnce"/>).
+    /// </summary>
+    public virtual bool OnceForTheWindow(Engine_HudLayout.Piece piece) => false;
 }

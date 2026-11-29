@@ -174,6 +174,8 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/mod_lua_hooks.cpp
     # The API a hard mod's native code calls into: tick callbacks, the hero, stats, spells.
     ${REFII_VFS_ROOT}/src/hooks/mod_api.cpp
+    # Go to partner: a co-op hero brought beside the other by the game's own teleport.
+    ${REFII_VFS_ROOT}/src/hooks/mod_partner_port.cpp
     # The mod event bus: typed events on the game's seams, and the mods' Lua handlers.
     ${REFII_VFS_ROOT}/src/hooks/mod_events.cpp
     ${REFII_VFS_ROOT}/src/hooks/household_persist.cpp

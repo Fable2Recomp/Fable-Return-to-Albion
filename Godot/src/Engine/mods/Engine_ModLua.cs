@@ -720,6 +720,18 @@ public static class ModLua
 			"\twhile n < 12 and options[n + 1] ~= nil do n = n + 1 end\n" +
 			"\treturn Refii._menu_box(title or '', text or '', p or 0, cancelable == false and 0 or 1, n,\n" +
 			"\t\to[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[10], o[11], o[12])\n" +
+			"end\n" +
+			// partner() -> {present, player, hero, is_hero, henchman, online, here}: player two's standing
+			// (ModApi.PartnerStandingMeaning), from the title's Refii._partner() -> hero, flags [, kind unknown].
+			"function Refii.partner()\n" +
+			"\tlocal hero, flags, unknown = nil, 0, false\n" +
+			"\tif Refii._partner ~= nil then hero, flags, unknown = Refii._partner() end\n" +
+			"\tflags = flags or 0\n" +
+			"\tlocal function on(b) return math.floor(flags / b) % 2 == 1 end\n" +
+			"\tlocal present = on(1)\n" +
+			"\tlocal t = { present = present, player = 2, hero = hero, online = on(4), here = on(8) }\n" +
+			"\tif not unknown then t.is_hero = present and on(2); t.henchman = present and not on(2) end\n" +
+			"\treturn t\n" +
 			"end\n");
 
 		text.Append(RequireRuntime);

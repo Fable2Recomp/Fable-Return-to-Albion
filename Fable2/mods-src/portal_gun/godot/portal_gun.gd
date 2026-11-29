@@ -146,9 +146,6 @@ func _build(i: int, shader: Shader) -> Dictionary:
 	material.set_shader_parameter("rim", Vector3(COLOURS[i].r, COLOURS[i].g, COLOURS[i].b))
 	quad.material_override = material
 	root.add_child(quad)
-	var seen := VisibleOnScreenNotifier3D.new()
-	seen.aabb = AABB(Vector3(-SIZE.x * 0.5, -SIZE.y * 0.5, -0.1), Vector3(SIZE.x, SIZE.y, 0.2))
-	root.add_child(seen)
 	var viewport := SubViewport.new()
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	viewport.handle_input_locally = false
@@ -158,7 +155,7 @@ func _build(i: int, shader: Shader) -> Dictionary:
 	var camera := Camera3D.new()
 	viewport.add_child(camera)
 	material.set_shader_parameter("view", viewport.get_texture())
-	return { "root": root, "quad": quad, "material": material, "seen": seen, "viewport": viewport, "camera": camera, "opening": 0.0 }
+	return { "root": root, "quad": quad, "material": material, "viewport": viewport, "camera": camera, "opening": 0.0 }
 
 
 ## A reload clears the claims.
@@ -210,6 +207,7 @@ func _on_mod_signal(mod: String, name: String, payload: String) -> void:
 		"fire":
 			if shot_void_left > 0.0:
 				shot_void_left = 0.0
+				print("portal_gun: player %d's shot went off without a trigger: no portal" % player)
 			else:
 				_fire(colour)
 		"shot":
@@ -333,6 +331,7 @@ func _pad_fire(which: int) -> void:
 ## The game's button goes up, which is its shot, and back down after a moment for the next one while Y is
 ## still held.
 func _pad_shoot(which: int) -> void:
+	print("portal_gun: player %d fires %s: the game's shot let go" % [player, "blue" if which == 1 else "orange"])
 	colour = which
 	pad_queued = 0
 	pad_held = 0.0
@@ -424,6 +423,7 @@ func _fire(which: int) -> void:
 	var ray := tap_ray if not tap_ray.is_empty() else _ray()
 	tap_ray = []
 	if ray.is_empty():
+		print("portal_gun: player %d's shot has no view drawn here to aim along: no portal" % player)
 		return
 	var from: Vector3 = ray[0]
 	var along: Vector3 = ray[1]
@@ -533,11 +533,13 @@ func _view(i: int, pose: Dictionary, both: bool) -> void:
 	var drawn: Transform3D = pose.get("transform", Transform3D.IDENTITY)
 	var near_enough: bool = camera != null and not pose.is_empty() and p.on and \
 		drawn.origin.distance_to(p.root.global_position) < host.setting("portal_gun.view_range", 60.0)
-	if not both or not near_enough or not p.seen.is_on_screen() or not _in_play():
+	if not both or not near_enough or not _seen_by_player(p) or not _in_play():
 		viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		return
-	var screen := canvas.get_viewport_rect().size
-	var wanted := Vector2i(screen * clampf(host.setting("portal_gun.quality", 0.5), 0.25, 1.0))
+	# Rendered at the portal player's own view (their half on a split screen), the picture the shader's
+	# SCREEN_UV reads in that view.
+	var screen := _player_view().size
+	var wanted := Vector2i((screen * clampf(host.setting("portal_gun.quality", 0.5), 0.25, 1.0)).max(Vector2.ONE))
 	if viewport.size != wanted:
 		viewport.size = wanted
 	if viewport.world_3d != camera.get_world_3d():
@@ -555,6 +557,27 @@ func _view(i: int, pose: Dictionary, both: bool) -> void:
 	eye.near = maxf(0.05, absf((eye.global_position - there.origin).dot(there.basis.z)) - 0.05)
 	eye.current = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+
+
+## The portal player's drawn view, in the window's canvas pixels (camera_view; the whole window when none).
+func _player_view() -> Rect2:
+	var screen := canvas.get_viewport_rect().size
+	var view: Rect2 = host.camera_view(player)
+	if not view.has_area():
+		return Rect2(Vector2.ZERO, screen)
+	return Rect2(view.position * screen, view.size * screen)
+
+
+## Whether portal p stands in the portal player's own view: its centre or a corner projects inside it
+## (camera_project, that player's drawn camera — never the window's, which is player one's on split screen).
+func _seen_by_player(p: Dictionary) -> bool:
+	var at: Transform3D = p.root.global_transform
+	for corner: Vector2 in [Vector2.ZERO, Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(-0.5, 0.5), Vector2(0.5, 0.5)]:
+		var point := at * Vector3(corner.x * SIZE.x, corner.y * SIZE.y, 0.0)
+		var seen: Dictionary = host.camera_project(player, _to_guest(point))
+		if seen.get("visible", false):
+			return true
+	return false
 
 
 func _launched(i: int) -> void:
@@ -717,12 +740,13 @@ func _draw_crosshair() -> void:
 		return
 	if _value("portal_gun.mode") < 0.5 or not _in_play():
 		return
-	var view := canvas.get_viewport_rect().size
-	var unit := view.y / 720.0
+	# The centre of the portal player's own view: their half on a split screen.
+	var view := _player_view()
+	var unit := view.size.y / 720.0
 	var mark: Color = COLOURS[colour - 1]
 	if flash[colour - 1] > 0.0:
 		mark = Color(1, 0.2, 0.15)
-	var at := view * 0.5
+	var at := view.get_center()
 	for direction: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
 		canvas.draw_line(at + direction * 4.0 * unit, at + direction * 9.0 * unit, Color(0.03, 0.02, 0.01, 0.85), 3.0 * unit, true)
 		canvas.draw_line(at + direction * 4.0 * unit, at + direction * 9.0 * unit, mark, 1.4 * unit, true)

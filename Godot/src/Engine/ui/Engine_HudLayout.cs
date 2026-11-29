@@ -222,6 +222,85 @@ public sealed partial class Engine_HudLayout
     /// <summary>Whether a seated view clips to its half (<see cref="Engine_HudTitleLayout.KeepsToSeat"/>).</summary>
     public static bool KeepsToSeat => Rules.KeepsToSeat;
 
+    /// <summary>
+    /// THE MIRRORED HALF: a view in <paramref name="seat"/> mirrors player one's layout when it is player
+    /// two's half of a side-by-side split (not <paramref name="stacked"/>) and the title's shared couch
+    /// screen has player two's HUD at the right edge (<paramref name="titleMirrors"/>). Stacked halves and
+    /// every whole window (solo, the shared couch screen, an online machine) keep the layout as it is.
+    /// </summary>
+    public static bool MirrorsSeat(Engine_UiSeats.Seat seat, bool stacked, bool titleMirrors) =>
+        seat == Engine_UiSeats.Seat.PlayerTwo && !stacked && titleMirrors;
+
+    /// <summary><see cref="MirrorsSeat(Engine_UiSeats.Seat, bool, bool)"/> for the views as drawn now and the active title.</summary>
+    public static bool MirrorsSeat(Engine_UiSeats.Seat seat) =>
+        MirrorsSeat(seat, Refii.Core.Engine_Views.Stacked, Rules.MirrorsSideBySide);
+
+    /// <summary>
+    /// Whether player <paramref name="player"/>'s HUD stands at the RIGHT edge of their view — what a mod
+    /// drawing its own canvas asks (beside its <c>camera_view(p)</c> rect): true for player two's half of a
+    /// side-by-side couch split in a title that mirrors it, false everywhere else.
+    /// </summary>
+    public static bool HudOnRight(int player) =>
+        MirrorsSeat(Engine_UiSeats.For(player, Refii.Core.Engine_Views.Split));
+
+    /// <summary>A piece held to the left or right edge (anything not anchored on the vertical centre line).</summary>
+    public static bool SideAnchored(Piece piece) => SideAnchored(piece.Anchor);
+
+    /// <summary><see cref="SideAnchored(Piece)"/> by its anchor alone.</summary>
+    public static bool SideAnchored(Anchor anchor) => Mathf.Abs(anchor.X - 0.5f) > 0.001f;
+
+    /// <summary>
+    /// A horizontal span <c>[left, left + width]</c> on a half's canvas (centre-origin) reflected across the
+    /// half's vertical centre line: what was <paramref name="left"/> from the left edge ends the same
+    /// distance from the right one. Returns the new left.
+    /// </summary>
+    public static float Reflect(float left, float width) => -left - width;
+
+    /// <summary>A side-anchored piece a mirrored half moves keeping its parts' order (<see cref="Engine_HudTitleLayout.KeepsReadingOrder"/>).</summary>
+    public static bool KeepsReadingOrder(Piece piece) => Rules.KeepsReadingOrder(piece);
+
+    /// <summary>An element of a turned piece whose pictures keep their orientation (<see cref="Engine_HudTitleLayout.ReadsUpright"/>).</summary>
+    public static bool ReadsUpright(string element) => Rules.ReadsUpright(element);
+
+    /// <summary>
+    /// Whether a mirrored half turns a side-anchored piece over (its art a mirror image, its fills running
+    /// from the outer edge) rather than moving it as one block: a group cut from the file, unless the
+    /// title keeps its parts' order or it holds text, which reads only one way round.
+    /// </summary>
+    public static bool Turns(string ruleId, bool keepsReadingOrder, bool holdsText) =>
+        ruleId.StartsWith("group.", System.StringComparison.Ordinal) && !keepsReadingOrder && !holdsText;
+
+    /// <summary>
+    /// A follower's left edge beside the piece it follows, in a mirrored half where that piece is turned
+    /// over: the follower's offset from the followed rect's left edge (<paramref name="offsetX"/>, canvas
+    /// units, +X right) is taken from its RIGHT edge the other way, so a picture authored beside the
+    /// outer side of a readout or column stays beside its outer side.
+    /// </summary>
+    public static float FollowTurned(float followedLeft, float followedWidth, float offsetX, float width) =>
+        followedLeft + followedWidth - offsetX - width;
+
+    /// <summary>The screen's one top-centre notification (<see cref="Engine_HudTitleLayout.OnceForTheWindow"/>).</summary>
+    public static bool OnceForTheWindow(Piece piece) => Rules.OnceForTheWindow(piece);
+
+    /// <summary>
+    /// WHOSE the top-centre notification is: 0 when it is the window's (a guest box — quest, tutorial,
+    /// objective — or a Refii notice for everyone), else the one player a Refii notice is addressed to
+    /// (<paramref name="noticePlayer"/>, Engine_UiNotices.Notice.Player). The guest's box wins the box
+    /// whenever it stands (<paramref name="guestBoxUp"/>); a Refii notice shows only while it is down.
+    /// </summary>
+    public static int NoticeSeat(bool guestBoxUp, bool hostNoticeUp, int noticePlayer) =>
+        !guestBoxUp && hostNoticeUp && noticePlayer is 1 or 2 ? noticePlayer : 0;
+
+    /// <summary>
+    /// Whether a view in <paramref name="seat"/> draws the top-centre notification addressed to
+    /// <paramref name="noticeSeat"/> (<see cref="NoticeSeat"/>): the whole window always; on split screen
+    /// the addressed player's half only, and the window's notification ONCE — by player one's view, placed
+    /// on the whole window (Engine_HudView), so splitting the screen does not move it.
+    /// </summary>
+    public static bool AdmitsOnce(Engine_UiSeats.Seat seat, int noticeSeat) =>
+        seat == Engine_UiSeats.Seat.Whole ||
+        (noticeSeat == 2 ? seat == Engine_UiSeats.Seat.PlayerTwo : seat == Engine_UiSeats.Seat.PlayerOne);
+
     private readonly List<Piece> _pieces = new();
 
     public IReadOnlyList<Piece> Pieces => _pieces;

@@ -2010,7 +2010,8 @@ public static class CoopHeroLua
 		-- call on hero two's copy — and its questions wait there for the joiner's answer. What the route
 		-- cannot carry by itself is stated here:
 		--   * the received card: an inventory item is no entity, so it goes by its record
-		--     (Refii._received_item on the joiner, whose own item it shows; the item itself `invadd`);
+		--     (RefiiCoop.JoinerReceivedCard on the joiner: queued, each opened by Refii._received_item on the
+		--     joiner's own item once the card before it has closed; the item itself `invadd`);
 		--   * the waits on this machine's own UI (GUI.IsUIActive, IsDisplayBoxActive, SleepMenu.IsVisible)
 		--     answer no: the joiner's boxes queue on the joiner;
 		--   * the sleep menu is `SleepMenu_Show`'s own box (TU1 0x8243D5A8 / disc 0x825EE158: the title
@@ -2066,7 +2067,15 @@ public static class CoopHeroLua
 		-- it; the owner before it comes back when the card leaves. The native never yields (pcall is safe).
 		function C.CardForReceiver(shipped, item, ...)
 			if item == nil or not C.TwoIsHero() or Refii._received_card_owner == nil then
-				return shipped(item, ...)
+				local results = { pcall(shipped, item, ...) }
+				if not results[1] then
+					error(results[2], 0)
+				end
+				-- received_card: the card is its holder's (the shipped owner rule stands).
+				if item ~= nil and Refii._received_card_stated ~= nil then
+					Refii._received_card_stated(item, false)
+				end
+				return unpack(results, 2, table.maxn(results))
 			end
 			-- Its text too: the card's fill names the item it finds in "the local player's" bag, so the card of an
 			-- item player two holds is filled from player two's (Refii._received_card_fill).
@@ -2079,6 +2088,9 @@ public static class CoopHeroLua
 				error(results[2], 0)
 			end
 			local player, stated = Refii._received_card_owner(item)
+			if player ~= nil and Refii._received_card_stated ~= nil then
+				Refii._received_card_stated(item, stated and true or false)
+			end
 			if player == nil then
 				C.Say("items: the received card names no hero's item (" .. tostring(stated) .. "); its owner stays")
 			elseif stated then
@@ -2106,10 +2118,49 @@ public static class CoopHeroLua
 				local hash = Refii._item_record(item) or (co ~= nil and C.CoGet(co, "added") or nil)
 				C.Say("use run: the received card " .. tostring(hash) .. " goes to the joiner")
 				if hash ~= nil then
-					C.JoinerCommand("Refii._received_item", hash)
+					C.JoinerCommand("RefiiCoop.JoinerReceivedCard", hash)
 				end
 			end
 		end)
+
+		-- THE JOINER'S CARDS, ONE AT A TIME, AS THE SHIPPED SCRIPT SHOWS THEM. A container's script gives each
+		-- item and waits for its card before the next (onactionusetakeitems.lua: `local add_item =
+		-- Inventory.AddItem(entity_using_item, item_by_index)` / `GUI.DisplayReceivedItem(add_item)` / `while
+		-- GUI.IsUIActive() do coroutine.yield() end`, inside `for i = 0, number_of_items - 1`). The host's run of a
+		-- joiner's use answers IsUIActive false (the host's world is not held for a remote card), so the cards
+		-- arrive together; each is queued here and opened when the one before has closed — IsUIActive false
+		-- (Lua_GUI_IsUIActive: the game flow's top command is not the GUI mode 1 / 8 nor a movie, TU1 0x823066D8),
+		-- at least one world frame after the last opened (the card's EnterGuiMode queues the GUI mode,
+		-- GameFlow_QueueCommand 0x8236ED5C). The items are in the bag already (`invadd`); a card never opened
+		-- (a quit, a save loaded) loses no item. Never yields.
+		C.CardQueue = C.CardQueue or {}
+		function RefiiCoop.JoinerReceivedCard(hash)
+			if hash == nil then
+				return
+			end
+			C.CardQueue[#C.CardQueue + 1] = hash
+			C.Say("joiner: the host's received card " .. tostring(hash) .. " is queued (" .. tostring(#C.CardQueue)
+				.. " waiting)")
+			C.CardQueueTick()
+		end
+
+		function C.CardQueueTick()
+			if #C.CardQueue == 0 or Refii == nil or Refii._received_item == nil or GUI == nil or Timing == nil then
+				return
+			end
+			local frame = Timing.GetWorldFrame()
+			if C.CardOpenedFrame ~= nil and frame ~= nil and frame >= C.CardOpenedFrame and frame <= C.CardOpenedFrame + 1 then
+				return
+			end
+			if GUI.IsUIActive() then
+				return
+			end
+			local hash = table.remove(C.CardQueue, 1)
+			C.CardOpenedFrame = frame
+			local opened = Refii._received_item(hash)
+			C.Say("joiner: the received card " .. tostring(hash) .. (opened and " is up" or " could not be opened")
+				.. " (" .. tostring(#C.CardQueue) .. " more waiting)")
+		end
 		for _, name in ipairs({ "IsUIActive", "IsDisplayBoxActive" }) do
 			C.JoinerShows(GUI, "GUI", name, function(shipped)
 				return function(...)
@@ -2266,7 +2317,7 @@ public static class CoopHeroLua
 				said[#said + 1] = "unique: player " .. tostring(copy) .. " gets their own copy"
 			end
 			C.Say(head .. ": " .. table.concat(said, "; "))
-			return { name = name, receiver = receiver, to = to, copy = copy, id = id }
+			return { name = name, receiver = receiver, to = to, copy = copy, id = id, story = story, source = source }
 		end
 
 		-- A notice for player p (the item's own name as the title, our words as the text), on the machine
@@ -2286,18 +2337,20 @@ public static class CoopHeroLua
 		-- Player p's own copy of a unique item.
 		function C.ItemCopy(p, id)
 			local hero = p == 1 and C.ShippedGetPlayerHero() or C.HeroTwo()
-			if hero == nil or Refii.add_item == nil then
-				return
+			-- The rule has placed it: the unruled add (Refii.add_item keeps the rule, and would copy again).
+			if hero == nil or Refii._add_item_shipped == nil then
+				return false
 			end
-			local _, added = Refii.add_item(Refii.handle(hero), id)
+			local _, added = Refii._add_item_shipped(Refii.handle(hero), id)
 			if (added or 0) < 1 then
 				C.Say("items: player " .. tostring(p) .. "'s own copy of " .. tostring(id) .. " could not be added")
-				return
+				return false
 			end
 			if p == 2 and C.RouteRemote(2) then
 				C.UseInventoryNote("invadd", id)
 			end
 			C.ItemNotice(p, id, "REFII_F2_COOP_ITEM_OWN_COPY")
+			return true
 		end
 
 		function C.ItemRuleAfter(rule, added)
@@ -2310,8 +2363,10 @@ public static class CoopHeroLua
 				end
 				C.ItemNotice(rule.receiver, rule.id, "REFII_F2_COOP_ITEM_TO_PLAYER_ONE")
 			end
-			if rule.copy ~= 0 then
-				C.ItemCopy(rule.copy, rule.id)
+			local copied = rule.copy ~= 0 and C.ItemCopy(rule.copy, rule.id)
+			-- item_rule: where the rule put it, and the copy only when one was made, for every surface.
+			if Refii._item_rule_stated ~= nil then
+				Refii._item_rule_stated(rule.id, rule.receiver, rule.to, copied and rule.copy or 0, rule.story or 0, rule.source or 1)
 			end
 		end
 
@@ -4735,6 +4790,7 @@ public static class CoopHeroLua
 				return
 			end
 			C.RouteFrame = frame
+			C.CardQueueTick()
 			local waiting = C.RouteThreads
 			C.RouteThreads = {}
 			for _, thread in ipairs(waiting) do

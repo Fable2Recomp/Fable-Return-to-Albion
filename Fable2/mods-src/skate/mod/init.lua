@@ -225,15 +225,36 @@ local function unmount(hero)
 	end
 end
 
+-- THE BOARD'S BUTTONS ARE THE RIDER'S ONLY IN PLAY. The claims (A, B, X, Y, RB, LT) stand while the rider is on the
+-- board AND in play (Refii.in_play: no pause book, menu, box or level change, no full cutscene), no interactive
+-- cutscene holds them and their wheel is closed; anything else hands every button back to the game at once, so a
+-- box (the pause book's Quit question) takes the rider's A and B. Stated again on every edge of those.
+local kClaims = { "skate.ollie", "skate.flip", "skate.grab", "skate.manual", "skate.grind", "skate.no_lock" }
+S.Claimed = nil          -- the player the claims stand for now, nil none
+S.WheelOpen = S.WheelOpen or { false, false }
+
+local function sync_claims()
+	local p = S.Player
+	local wanted = S.On and Refii.in_play(p) and not Refii.in_cutscene(p, Refii.CUTSCENE_INTERACTIVE)
+		and not S.WheelOpen[p] and p or nil
+	if wanted == S.Claimed then
+		return
+	end
+	for _, action in ipairs(kClaims) do
+		if S.Claimed ~= nil then
+			Refii.input_claim(S.Claimed, action, false)
+		end
+		if wanted ~= nil then
+			Refii.input_claim(wanted, action, true)
+		end
+	end
+	S.Claimed = wanted
+end
+
 local function step_on(hero)
 	mount(hero)
 	S.On, S.Bailing = true, nil
-	Refii.input_claim(S.Player, "skate.ollie", true)
-	Refii.input_claim(S.Player, "skate.flip", true)
-	Refii.input_claim(S.Player, "skate.grab", true)
-	Refii.input_claim(S.Player, "skate.manual", true)
-	Refii.input_claim(S.Player, "skate.grind", true)
-	Refii.input_claim(S.Player, "skate.no_lock", true)
+	sync_claims()
 	clear_combo()
 	Refii.publish("skate.bailing", 0)
 	Refii.publish("skate.on", 1)
@@ -242,12 +263,7 @@ end
 local function step_off(hero)
 	S.On, S.Bailing = false, nil
 	unmount(hero)
-	Refii.input_claim(S.Player, "skate.ollie", false)
-	Refii.input_claim(S.Player, "skate.flip", false)
-	Refii.input_claim(S.Player, "skate.grab", false)
-	Refii.input_claim(S.Player, "skate.manual", false)
-	Refii.input_claim(S.Player, "skate.grind", false)
-	Refii.input_claim(S.Player, "skate.no_lock", false)
+	sync_claims()
 	S.ManualHeld = false
 	clear_combo()
 	Refii.publish("skate.bailing", 0)
@@ -751,6 +767,7 @@ Refii.on("tick", function(e)
 		step_off(hero)
 		return
 	end
+	sync_claims()
 	if not Refii.in_play(S.Player) then
 		return
 	end
@@ -776,5 +793,16 @@ end)
 Refii.on("level_unloading", function()
 	if S.On then
 		step_off(Refii.player_hero(S.Player))
+	end
+end)
+
+-- The edges that hand the buttons back or take them again (the tick may not run under a pause).
+for _, name in ipairs({ "paused", "menu_opened", "menu_closed", "cutscene", "hero_gone" }) do
+	Refii.on(name, function() sync_claims() end)
+end
+Refii.on("expression_wheel", function(e)
+	if e.player == 1 or e.player == 2 then
+		S.WheelOpen[e.player] = e.open and true or false
+		sync_claims()
 	end
 end)

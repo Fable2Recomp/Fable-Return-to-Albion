@@ -102,6 +102,13 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     public int WheelPlayer { get; set; } = 1;
 
     /// <summary>
+    /// Whose the top-centre notification is (<see cref="Engine_HudLayout.NoticeSeat"/>): 0 the window's,
+    /// 1 or 2 the one player a notice is addressed to. A split screen draws the window's once, the
+    /// addressed one in that player's half (<see cref="Engine_HudLayout.AdmitsOnce"/>).
+    /// </summary>
+    public int NoticeSeat { get; set; }
+
+    /// <summary>
     /// The whole window belongs to ONE player (an online session): the partner's pieces — the
     /// guest's co-op health and second will column — stay off it. Only the shared co-op screen,
     /// where one window serves both players, shows them.
@@ -157,6 +164,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             }
 
             return !HidesPartner || whose != Engine_UiSeats.Seat.PlayerTwo;
+        }
+
+        if (Engine_HudLayout.OnceForTheWindow(piece))
+        {
+            return Engine_HudLayout.AdmitsOnce(Seat, NoticeSeat);
         }
 
         if (Engine_HudLayout.IsExpressionMeter(piece))
@@ -496,6 +508,30 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         /// <summary>A mod's size factor for this piece, on top of the canvas scale.</summary>
         public float ExtraScale { get; set; } = 1f;
+
+        /// <summary>
+        /// The art's horizontal span about the piece's origin as built, in design units before the
+        /// layout's scale and <see cref="ExtraScale"/> (a bar at its authored zero length counts as its
+        /// pivot): what a mirrored half moves a reading-order cluster by (<see cref="MirrorShifts"/>).
+        /// </summary>
+        public float ArtLeft { get; set; }
+
+        public float ArtRight { get; set; }
+
+        /// <summary>The piece holds an element that paints text: a mirrored half never turns it over (<see cref="Engine_HudLayout.Turns"/>).</summary>
+        public bool HoldsText { get; set; }
+
+        /// <summary>A clone's stated picture element (<see cref="Engine_HudModPieces.Clone.IconElement"/>), which reads upright in a turned copy.</summary>
+        public Node3D? IconNode { get; set; }
+
+        /// <summary>
+        /// The elements whose pictures keep their orientation when the piece is turned over
+        /// (<see cref="Engine_HudLayout.ReadsUpright"/>, and a clone's <see cref="IconNode"/>), found at the first turn.
+        /// </summary>
+        public List<Node3D>? Upright { get; set; }
+
+        /// <summary>Whether <see cref="Upright"/>'s quads are read across the other way now (the shader's <c>flip_u</c>).</summary>
+        public bool UprightFlipped { get; set; }
 
         private bool? _slab;
 
@@ -1014,6 +1050,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         if (clone.IconElement.Length != 0 &&
             built.Node.FindChild(clone.IconElement, recursive: true, owned: false) is { } icon)
         {
+            built.IconNode = icon as Node3D;
             built.IconMaterials.AddRange(OwnMaterials(icon));
             foreach (string candidate in clone.IconTextures)
             {
@@ -1593,6 +1630,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     built.Binding.Key(document, built.Keys);
                 }
 
+                foreach ((MeshInstance3D _, int _) in built.Binding.TextNodes(document))
+                {
+                    built.HoldsText = true;
+                    break;
+                }
+
                 if (piece.LiveText)
                 {
                     built.LiveTextNodes.AddRange(built.Binding.TextNodes(document));
@@ -1605,6 +1648,14 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                         }
                     }
                 }
+            }
+
+            if (MergedBounds(node) is { } art)
+            {
+                float a = built.Authored.X.X * art.Position.X;
+                float b = built.Authored.X.X * art.End.X;
+                built.ArtLeft = Mathf.Min(a, b);
+                built.ArtRight = Mathf.Max(a, b);
             }
 
             BindTracks(built);
@@ -3473,7 +3524,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // A resized window re-places every piece even while the guest is not stepping.
         if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking &&
             ExpressionPip == _placedPip &&
-            Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame &&
+            Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame && NoticeSeat == _placedNotice &&
             (Seat == Engine_UiSeats.Seat.Whole ||
                 (Suppressed == _placedSuppressed && ExpressionPlayers == _placedExpression)))
         {
@@ -3486,6 +3537,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _placedWindow = Window;
         _placedSeat = Seat;
         _placedFrame = frame;
+        _placedNotice = NoticeSeat;
         _placedSuppressed = Suppressed;
         _placedExpression = ExpressionPlayers;
         _placedPip = ExpressionPip;
@@ -3510,11 +3562,24 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         Vector2 extent = frame.Extent;
         float scale = Engine_HudLayout.Scale(extent);
 
+        // PLAYER TWO'S HALF OF A SIDE-BY-SIDE SPLIT MIRRORS PLAYER ONE'S (Engine_HudLayout.MirrorsSeat).
+        bool mirrored = Engine_HudLayout.MirrorsSeat(Seat) && !frame.IsWhole;
+        if (mirrored)
+        {
+            MirrorShifts(extent, scale);
+        }
+
+        if (_modPieces is not null)
+        {
+            _modPieces.Mirrored = mirrored;
+        }
+
         // Counted over this pass; reset here rather than beside the report, which would zero them
         // before they are read.
         _hiddenByState = 0;
         _hiddenByValue = 0;
         _hiddenByDrive = 0;
+        _hiddenByFade = 0;
         _why.Clear();
         _culprits.Clear();
         _coloured.Clear();
@@ -3710,6 +3775,39 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 at.X += _centreDelta * scale;
             }
 
+            // THE ONE TOP-CENTRE NOTIFICATION on a split screen is placed on the WHOLE window, where the
+            // shared screen has it (Engine_HudLayout.AdmitsOnce: only player one's view draws it), and
+            // drawn at the whole window's scale: splitting the screen does not move it.
+            float drawScale = scale;
+            if (!frame.IsWhole && NoticeSeat == 0 && Engine_HudLayout.OnceForTheWindow(built.Rules))
+            {
+                Vector2 window = Engine_HudLayout.CanvasExtent(Window);
+                float windowScale = Engine_HudLayout.Scale(window);
+                at = frame.FromCanvas(Engine_HudLayout.Place(built.Piece, window) + (StatedDelta(built) * windowScale));
+                drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
+            }
+
+            // A MIRRORED HALF: a side-anchored piece ends as far from the right edge as player one's
+            // starts from the left. A readout or column is its mirror image (Turns: the art turned over,
+            // so a bar fills from the outer edge toward the middle) with its pictures read upright in
+            // their mirrored places (SetUpright); the d-pad and the other pieces that
+            // keep their parts' order move as one block with their anchor-mates (MirrorShifts).
+            bool turned = false;
+            if (mirrored && Engine_HudLayout.SideAnchored(built.Piece))
+            {
+                if (Turns(built))
+                {
+                    at.X = -at.X;
+                    turned = true;
+                }
+                else if (_mirrorShift.TryGetValue(AnchorKey(built.Piece), out float shift))
+                {
+                    at.X += shift;
+                }
+            }
+
+            SetUpright(built, turned);
+
             // The canvas factor multiplies the authored size, never replaces it. Composed from
             // the remembered basis rather than accumulated onto the live one, so the write stays
             // absolute across frames.
@@ -3719,8 +3817,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // so a write walks the piece's subtree and restates every instance under it to the
             // renderer. A bar places its own origin, in DriveBar.
             Transform3D standing = built.Node.Transform;
+            Basis drawn = built.Authored.Scaled(new Vector3(drawScale * built.ExtraScale, drawScale * built.ExtraScale, 1f));
             var placed = new Transform3D(
-                built.Authored.Scaled(new Vector3(scale * built.ExtraScale, scale * built.ExtraScale, 1f)),
+                turned ? MirrorX * drawn : drawn,
                 built.Piece.Driven == Engine_HudLayout.Drive.Bar && built.Tracks.Count == 0
                     ? standing.Origin
                     : new Vector3(at.X, at.Y, built.Piece.Depth));
@@ -3785,6 +3884,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     Note(built, $"the drive found no value for '{built.Piece.Value}'");
                 }
             }
+
+            // Up, and nothing of it drawn: every mesh its binding holds is culled at opacity 0 — a
+            // stated fade below its root (Engine_HudOnScreen). Not on screen, so not in the visible line.
+            else if (Engine_HudOnScreen.FadedOut(built.Node.Visible, built.Binding.MeshCount, built.Binding.LitCount))
+            {
+                ++_hiddenByFade;
+                if (_explain)
+                {
+                    Note(built, $"up, every one of its {built.Binding.MeshCount} mesh(es) faded to opacity 0 below its root");
+                }
+            }
         }
 
         // Which channels the guest has published, re-reported when the set changes — keyed on the
@@ -3826,12 +3936,13 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         DrawModernPanels();
 
         // Who is on screen, named by id on change; the names are gathered only when the key
-        // moves.
+        // moves. On screen is the node standing AND something of it drawn (OnScreen): a piece faded
+        // to nothing below its root is counted apart, in the hidden line.
         long visibleKey = 17L;
         int visibleCount = 0;
         foreach (Built built in _built)
         {
-            if (built.Node.Visible)
+            if (OnScreen(built))
             {
                 ++visibleCount;
                 visibleKey = (visibleKey * 1000003L) ^ built.Piece.Id.GetHashCode();
@@ -3844,7 +3955,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             var visible = new List<string>(visibleCount);
             foreach (Built built in _built)
             {
-                if (built.Node.Visible)
+                if (OnScreen(built))
                 {
                     visible.Add(built.Piece.Id);
                 }
@@ -3864,7 +3975,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // host-side, and the count alone cannot tell a parked element from a broken join.
             GD.Print($"{Tag} hidden — {_hiddenByState} by the guest's element state, " +
                 $"{_hiddenByValue} by an unpublished channel before the drive (should be 0), " +
-                $"{_hiddenByDrive} by the drive itself; " +
+                $"{_hiddenByDrive} by the drive itself, " +
+                $"{_hiddenByFade} up but faded to opacity 0 below their root; " +
                 $"{(_why.Count < WhyCap ? "all" : $"first {WhyCap}")} {_why.Count}: " +
                 string.Join("  ", _why));
 
@@ -3901,6 +4013,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>The seat's frame the pieces were last placed in: a split that changes from side by
     /// side to stacked moves the half without changing the seat or the window.</summary>
     private Engine_UiSeats.Frame _placedFrame;
+
+    private int _placedNotice;
 
     private bool _placedSuppressed;
 
@@ -3944,6 +4058,123 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private int _hiddenByValue;
 
     private int _hiddenByDrive;
+
+    /// <summary>Pieces whose node stands with every mesh faded to opacity 0 (<see cref="Engine_HudOnScreen.FadedOut"/>).</summary>
+    private int _hiddenByFade;
+
+    /// <summary>The report's "on screen": the node stands and something of it is drawn (<see cref="Engine_HudOnScreen.Shows"/>).</summary>
+    private static bool OnScreen(Built built) =>
+        Engine_HudOnScreen.Shows(built.Node.Visible, built.Binding.MeshCount, built.Binding.LitCount);
+
+    /// <summary>A turn about the vertical axis: a mirrored half's readouts are player one's turned over.</summary>
+    private static readonly Basis MirrorX = Basis.Identity.Scaled(new Vector3(-1f, 1f, 1f));
+
+    /// <summary>Per anchor, how far a mirrored half moves its reading-order pieces this pass (<see cref="MirrorShifts"/>).</summary>
+    private readonly Dictionary<(float X, float Y), float> _mirrorShift = new();
+
+    private static (float X, float Y) AnchorKey(Engine_HudLayout.Piece piece) => (piece.Anchor.X, piece.Anchor.Y);
+
+    /// <summary>
+    /// A side-anchored piece a mirrored half turns over: a group cut from the file (a readout, the spells
+    /// column) or a mod's copy of one, unless the title keeps its parts' order (the d-pad) or it holds text.
+    /// </summary>
+    private static bool Turns(Built built) =>
+        Engine_HudLayout.Turns(built.Rules.Id, Engine_HudLayout.KeepsReadingOrder(built.Rules), built.HoldsText);
+
+    private static readonly StringName FlipUName = "flip_u";
+
+    /// <summary>
+    /// A turned piece's pictures read upright (<see cref="Engine_HudLayout.ReadsUpright"/>): each quad under
+    /// an upright element keeps the place the turn gives it and has its art read across the other way, so
+    /// only its position is mirrored. Written when the turn changes, on each quad's own material.
+    /// </summary>
+    private static void SetUpright(Built built, bool turned)
+    {
+        if (built.UprightFlipped == turned || (!turned && built.Upright is null))
+        {
+            return;
+        }
+
+        if (built.Upright is null)
+        {
+            built.Upright = new List<Node3D>();
+            CollectUpright(built.Node, built.Upright);
+            if (built.IconNode is { } icon && GodotObject.IsInstanceValid(icon) &&
+                !built.Upright.Exists(found => found == icon || found.IsAncestorOf(icon)))
+            {
+                built.Upright.Add(icon);
+            }
+        }
+
+        built.UprightFlipped = turned;
+        foreach (Node3D element in built.Upright)
+        {
+            if (GodotObject.IsInstanceValid(element))
+            {
+                FlipQuads(element, turned);
+            }
+        }
+    }
+
+    private static void CollectUpright(Node node, List<Node3D> found)
+    {
+        for (int i = 0, count = node.GetChildCount(); i < count; ++i)
+        {
+            Node child = node.GetChild(i);
+            if (child is Node3D element && Engine_HudLayout.ReadsUpright(element.Name))
+            {
+                found.Add(element);
+                continue;
+            }
+
+            CollectUpright(child, found);
+        }
+    }
+
+    private static void FlipQuads(Node node, bool flipped)
+    {
+        if (node is MeshInstance3D mesh && Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh) is { } material)
+        {
+            material.SetShaderParameter(FlipUName, flipped);
+        }
+
+        for (int i = 0, count = node.GetChildCount(); i < count; ++i)
+        {
+            FlipQuads(node.GetChild(i), flipped);
+        }
+    }
+
+    /// <summary>
+    /// The block shift of every anchor's reading-order pieces in a mirrored half: their joint span as
+    /// built, at this pass's places, reflected across the half's centre line (Engine_HudLayout.Reflect) —
+    /// so the d-pad cluster lands at the right edge as far in as player one's stands from the left, its
+    /// slots in their order. From the built art span, not the drawn one: nothing in such a block fills.
+    /// </summary>
+    private void MirrorShifts(Vector2 extent, float scale)
+    {
+        _mirrorShift.Clear();
+        var spans = new Dictionary<(float X, float Y), (float Left, float Right)>();
+        foreach (Built built in _built)
+        {
+            if (built.StandsIn || !Engine_HudLayout.SideAnchored(built.Piece) || Turns(built) || !Admits(built.Rules))
+            {
+                continue;
+            }
+
+            float x = Engine_HudLayout.Place(Engine_HudLayout.SeatedPiece(built.Piece), extent).X;
+            float k = scale * built.ExtraScale;
+            (float X, float Y) key = AnchorKey(built.Piece);
+            (float left, float right) = (x + (built.ArtLeft * k), x + (built.ArtRight * k));
+            spans[key] = spans.TryGetValue(key, out var seen)
+                ? (Mathf.Min(seen.Left, left), Mathf.Max(seen.Right, right))
+                : (left, right);
+        }
+
+        foreach (((float X, float Y) key, (float left, float right)) in spans)
+        {
+            _mirrorShift[key] = Engine_HudLayout.Reflect(left, right - left) - left;
+        }
+    }
 
     /// <summary>A sample of hidden pieces with the reason, capped.</summary>
     private readonly List<string> _why = new();

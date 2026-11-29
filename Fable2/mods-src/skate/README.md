@@ -45,7 +45,7 @@ the hero each tick from its own heading, speed and height, with `Refii.line_of_s
 ground and walls. Being thrown is `Refii.knockback`. A Rail Rider looks for steps in the ground with
 rays, so it works anywhere and can misjudge a rough collision shape.
 
-`godot/skate.gd` draws the board, its flips and grabs and the score, and reads the stick: the rider's own,
+`godot/skate.gd` draws the board, its flips and grabs and the score (in the skater's own view, `camera_view`: their half on a split screen), and reads the stick: the rider's own,
 `host.move_stick(player)`, so in local co-op player two steers with their own pad. A
 `SkeletonModifier3D` there poses the hero's body after the game has, for drawing only, so a crouch, a
 grab and a push need no animation of their own.

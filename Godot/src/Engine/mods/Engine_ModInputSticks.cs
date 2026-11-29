@@ -17,6 +17,8 @@ public static class ModInputSticks
 	/// <summary>States <paramref name="player"/>'s (1 or 2) left stick in the guest's units (±32767) for <paramref name="frame"/>.</summary>
 	public static void Set(int player, int leftX, int leftY, ulong frame)
 	{
+		// A seat's player as the mods know it: pad 0 is player two on an online joiner (ModInput.PadPlayer).
+		player = ModInput.PadPlayer(player);
 		if (player is not (1 or 2))
 		{
 			return;

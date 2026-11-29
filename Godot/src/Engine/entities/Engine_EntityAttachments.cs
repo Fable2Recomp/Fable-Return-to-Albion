@@ -124,10 +124,74 @@ public sealed class Engine_EntityAttachments
 
 		/// <summary>The exit the last placement took: one of the Exit* names.</summary>
 		public string Exit = string.Empty;
-
-		/// <summary>Exit changes logged for this record; see <see cref="Took"/>.</summary>
-		public int ExitReports;
 	}
+
+	/// <summary>
+	/// What the <c>[attach]</c> lines may say, keyed by the MOUNT — (child, parent, dummy) — not by the
+	/// record: the guest makes a new attachment record (a new ticket) every time it attaches, so a
+	/// per-record cap reset on every re-statement. An exit is said when it differs from the last one said
+	/// for that mount, up to <see cref="PerMount"/> times; a mount whose record is replaced
+	/// <see cref="RestatedSaidAt"/> times is said once more, as a count. Bounded: past
+	/// <see cref="MaxMounts"/> mounts nothing new is said. Pure; the instance below serves the table.
+	/// </summary>
+	public sealed class ExitReportBudget
+	{
+		public const int PerMount = 4;
+		public const int RestatedSaidAt = 64;
+		public const int MaxMounts = 4096;
+
+		private sealed class Said
+		{
+			public string Exit = string.Empty;
+			public int Reports;
+			public int Restated;
+		}
+
+		private readonly Dictionary<(uint, uint, string), Said> _mounts = new();
+
+		private Said? Of(uint child, uint parent, string dummy)
+		{
+			if (_mounts.TryGetValue((child, parent, dummy), out Said? said))
+			{
+				return said;
+			}
+
+			if (_mounts.Count >= MaxMounts)
+			{
+				return null;
+			}
+
+			said = new Said();
+			_mounts[(child, parent, dummy)] = said;
+			return said;
+		}
+
+		/// <summary>Whether this exit for this mount is to be said now.</summary>
+		public bool TakeExit(uint child, uint parent, string dummy, string exit)
+		{
+			Said? said = Of(child, parent, dummy);
+			if (said is null || said.Exit == exit || said.Reports >= PerMount)
+			{
+				return false;
+			}
+
+			said.Exit = exit;
+			++said.Reports;
+			return true;
+		}
+
+		/// <summary>A new record for a mount that already had one; true exactly when the count is to be said.</summary>
+		public bool TakeRestated(uint child, uint parent, string dummy, out int count)
+		{
+			Said? said = Of(child, parent, dummy);
+			count = said is null ? 0 : ++said.Restated;
+			return said is not null && count == RestatedSaidAt;
+		}
+
+		public void Clear() => _mounts.Clear();
+	}
+
+	private static readonly ExitReportBudget ExitReports = new();
 
 	// WHERE ResolveDummy FOUND THE MOUNT. The guest has one source, the part gmd chain to a live
 	// bone or the identity (`sub_82237490` TU1 / `sub_822374D0` disc); the others are ours.
@@ -170,12 +234,9 @@ public sealed class Engine_EntityAttachments
 		_ => ExitComposedIdentity,
 	};
 
-	/// <summary>How many exit changes one record logs; the first is the one a run asks about.</summary>
-	private const int ExitReportsLogged = 4;
-
 	/// <summary>
-	/// Records the exit and logs it when it changed, up to <see cref="ExitReportsLogged"/> times
-	/// per record. Not a frequency.
+	/// Records the exit and logs it when it changed for the record's mount, up to
+	/// <see cref="ExitReportBudget.PerMount"/> times per mount. Not a frequency.
 	/// </summary>
 	private static void Took(Record record, string exit)
 	{
@@ -185,12 +246,11 @@ public sealed class Engine_EntityAttachments
 		}
 
 		record.Exit = exit;
-		if (record.ExitReports >= ExitReportsLogged)
+		if (!ExitReports.TakeExit(record.Child, record.Parent, record.Dummy, exit))
 		{
 			return;
 		}
 
-		++record.ExitReports;
 		GD.Print($"[attach] {record.Child:X8} on {record.Parent:X8} '{record.Dummy}'[{record.Index}] " +
 			$"exit {exit}: mount {(record.MountSource.Length != 0 ? record.MountSource : "unresolved")}, " +
 			$"bone {record.Bone}, grip {record.HaveGrip}, dummyFound {record.DummyFound}, " +
@@ -254,6 +314,8 @@ public sealed class Engine_EntityAttachments
 			GmdCache.Clear();
 			WeaponBladeSpanCache.Clear();
 		}
+
+		ExitReports.Clear();
 	}
 
 	/// <summary>
@@ -342,6 +404,13 @@ public sealed class Engine_EntityAttachments
 				if (record.Ticket == stated.Ticket && record.Parent == stated.Parent)
 				{
 					continue;
+				}
+
+				if (record.Parent == stated.Parent && record.Dummy == stated.Dummy &&
+					ExitReports.TakeRestated(stated.Child, stated.Parent, stated.Dummy, out int restated))
+				{
+					GD.Print($"[attach] {stated.Child:X8} on {stated.Parent:X8} '{stated.Dummy}': the guest has " +
+						$"stated {restated} new records for this one mount (ticket {record.Ticket} -> {stated.Ticket})");
 				}
 
 				_byChild.Remove(stated.Child);

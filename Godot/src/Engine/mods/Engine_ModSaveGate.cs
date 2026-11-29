@@ -342,6 +342,20 @@ public static class ModSaveGate
 	/// </summary>
 	public static void FilterSave(string directory, ModSaveStamp.Diff diff)
 	{
+		// A LOAD IS NOT A SAVE: the slot keeps its times, so it keeps its place in the load list.
+		Engine_SaveSlotTimes? times = Engine_SaveSlotTimes.Capture(directory);
+		try
+		{
+			FilterSaveFiles(directory, diff);
+		}
+		finally
+		{
+			times?.Restore();
+		}
+	}
+
+	private static void FilterSaveFiles(string directory, ModSaveStamp.Diff diff)
+	{
 		HashSet<uint> records = diff.MissingRecords();
 		List<string> keys = diff.MissingKeys();
 		SaveSidecar sidecar = SaveSidecar.Read(directory);
@@ -470,6 +484,20 @@ public static class ModSaveGate
 			enabled.Add(mod.Name);
 		}
 
+		// A LOAD IS NOT A SAVE: the slot keeps its times, so it keeps its place in the load list.
+		Engine_SaveSlotTimes? times = Engine_SaveSlotTimes.Capture(directory);
+		try
+		{
+			PutHeldBack(directory, sidecar, mods, enabled);
+		}
+		finally
+		{
+			times?.Restore();
+		}
+	}
+
+	private static void PutHeldBack(string directory, SaveSidecar sidecar, SaveSidecar.ModsLayer mods, HashSet<string> enabled)
+	{
 		var restored = new List<string>();
 		SaveStream? stream = null;
 		string main = Path.Combine(directory, "mainsave.bin");

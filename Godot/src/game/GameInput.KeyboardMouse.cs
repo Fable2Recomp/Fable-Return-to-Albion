@@ -188,6 +188,8 @@ public partial class GameInput
 		new("expression_wheel", "Q", "Hold for the expression wheel.") { Press = KeyPress.Back },
 		new("camera_mode", "V", "Toggle the camera mode (right stick click).") { Press = KeyPress.RightThumb },
 		new("photo_mode", "F11", "Open or close Photo Mode (on a controller: the Back wheel's top wedge).") { Press = KeyPress.PhotoMode },
+		new("go_to_partner", "P", "Co-op: go to your partner (on a controller: the Back wheel's Go to Partner wedge).")
+			{ Press = KeyPress.None, When = KeyContext.Play },
 		new("pause", "Escape,Tab", "Pause and open the book (Start). Escape is back in menus.") { Press = KeyPress.Pause },
 		new("back", "Escape,Backspace", "Back out of a menu (B). Only in menus.") { Press = KeyPress.BackOut },
 		new("item_up", "F1,Up", "Item slot up / menu up (D-pad up).") { Press = KeyPress.DpadUp },
@@ -350,6 +352,18 @@ public partial class GameInput
 	}
 
 	public static bool PhotoModeKeyHeld => Down("photo_mode");
+
+	/// <summary>
+	/// Whether the keyboard reaches the game this frame (Publish0's focus gate, the one KeyboardMouseState
+	/// runs under): an unfocused window's keys press nothing, so a key a title reads itself obeys it too.
+	/// </summary>
+	public static bool KeyboardLive { get; private set; }
+
+	/// <summary>
+	/// Whether the keyboard's Go to Partner is down in play, under the same focus gate as every key that presses
+	/// the pad (GamePartnerPort.FollowKey reads it, as photo mode reads its key with the window's focus).
+	/// </summary>
+	public static bool GoToPartnerKeyHeld => KeyboardLive && Down("go_to_partner");
 
 	/// <summary>
 	/// Whether a key action a title reads itself is down: one that presses nothing on the pad
