@@ -39,8 +39,8 @@ public sealed partial class Engine_MobileHighlight : Node
     private const string CompositeShaderPath = "res://src/android/mobile_highlight_composite.gdshader";
     private const string TestedShaderPath = "res://src/android/mobile_highlight_composite_tested.gdshader";
 
-    /// <summary>Half-res texels the guest pads each object's rect by (`sub_82A69BB0`).</summary>
-    private const float PadTexels = 16f;
+    /// <summary>Half-res texels the guest pads each object's rect by (`sub_82A69BB0`), with safety margin.</summary>
+    private const float PadTexels = Engine_EntityHighlight.HighlightPadTexels;
 
     private static readonly ConditionalWeakTable<Engine_EntityHighlightLayer, Engine_MobileHighlight> ByLayer = new();
 
@@ -353,10 +353,9 @@ public sealed partial class Engine_MobileHighlight : Node
             // A small target (a character) is tested at its centre, a large one at its nearest
             // corner: fable_postfx_highlightcomposite.glsl's DEPTH note.
             Vector3 centre = (t.Min + t.Max) * 0.5f;
-            bool small = (t.Max - t.Min).Length() * 0.5f <= 3f;
             float centreDepth = inside ? 0f : MathF.Max((centre - origin).Dot(forward), 0f);
             _rects[count] = new Vector4(x0, y0, x1, y1);
-            _tests[count] = small ? centreDepth : nearest;
+            _tests[count] = Engine_EntityHighlight.SelectCompositeDepth(nearest, centreDepth);
             ++count;
         }
 

@@ -53,3 +53,6 @@ To verify menus, frontend transitions, or test regressions without manual gamepa
 - **`refii_press`**: Injects a button press or axis change (e.g. `A`, `B`, `Start`, `DpadUp`).
 - **`refii_wait`**: Pauses for a specified number of frames to let UI transitions finish.
 - **`refii_shot`**: Captures a framebuffer screenshot to verify visual state.
+
+### 2.6. Executing Live Game Lua Scripts
+To run Lua 5.1 inside the active game VM (e.g. toggling `Debug.SetHeroGodMode`, spawning test creatures with `Debug.CreateEntityAtPosition`, mutating entities by address via `Refii.entity(addr)`, or probing globals with `assert(...)`), always use the `@game ` prefix on `refii_lua` (or `"debug-gamelua:<chunk>"` on `refii_action`) since GUI Lua is cut. See the [`refii-live-lua`](../refii-live-lua/SKILL.md) skill for routing details, Windows PowerShell quoting templates, and `game_lua_api.tsv` lookup recipes.

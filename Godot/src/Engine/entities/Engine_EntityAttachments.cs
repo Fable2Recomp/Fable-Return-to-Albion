@@ -68,14 +68,16 @@ public sealed class Engine_EntityAttachments
 
 		public bool HaveLastGuestBone;
 
-		/// <summary>
-		/// The child's offset as the guest states it — record+0x50, the rigid inverse of the
+		/// <summary>The child's offset as the guest states it — record+0x50, the rigid inverse of the
 		/// child's own grip dummy — in Godot's axes. Present once RefiiHostGetAttachmentGrips
-		/// has answered for this ticket.
-		/// </summary>
+		/// has answered for this ticket.</summary>
 		public Transform3D Grip = Transform3D.Identity;
 
 		public bool HaveGrip;
+
+		/// <summary>Bounded retry count for grip queries so permanently grip-less tickets stop
+		/// re-walking all entities every frame.</summary>
+		public int GripAttempts;
 
 		/// <summary>
 		/// The parent dummy relative to <see cref="Bone"/> (or to the model root when there is no
@@ -123,6 +125,13 @@ public sealed class Engine_EntityAttachments
 	/// <summary>How many solve attempts a record gets before it is left on its stated placement.</summary>
 	private const int MaxAttempts = 240;
 
+	/// <summary>Maximum guest-frame attempts to fetch a grip matrix for a ticket before assuming it has none.</summary>
+	internal const int MaxGripAttempts = 8;
+
+	/// <summary>Returns true when a grip query should still be issued for a record with the given state.</summary>
+	public static bool ShouldQueryGrip(bool haveGrip, int gripAttempts) =>
+		!haveGrip && gripAttempts < MaxGripAttempts;
+
 	/// <summary>Attachments placed from the host's bones this frame.</summary>
 	public static int Placed;
 
@@ -143,6 +152,8 @@ public sealed class Engine_EntityAttachments
 	private readonly List<HostBridge.GuestAttachment> _stated = new();
 
 	private readonly Dictionary<uint, (uint Ticket, float[] Matrix)> _grips = new();
+	private readonly HashSet<uint> _liveChildren = new();
+	private readonly List<uint> _goneChildren = new();
 
 	/// <summary>Children placed by the stated composition, and by the old solve; run totals.</summary>
 	public static int PlacedStated;
@@ -242,11 +253,11 @@ public sealed class Engine_EntityAttachments
 		}
 
 		// The stated offsets, for every record that has not taken one for its current ticket —
-		// read only when such a record exists: a grip is constant for its attachment's life.
+		// read only while pending records remain within the retry cap.
 		bool needGrip = false;
 		foreach (Record held in _byChild.Values)
 		{
-			if (!held.HaveGrip)
+			if (ShouldQueryGrip(held.HaveGrip, held.GripAttempts))
 			{
 				needGrip = true;
 				break;
@@ -255,6 +266,14 @@ public sealed class Engine_EntityAttachments
 
 		if (needGrip && HostBridge.GetAttachmentGrips(_grips))
 		{
+			foreach (Record held in _byChild.Values)
+			{
+				if (ShouldQueryGrip(held.HaveGrip, held.GripAttempts))
+				{
+					held.GripAttempts++;
+				}
+			}
+
 			foreach ((uint child, (uint ticket, float[] matrix)) in _grips)
 			{
 				if (_byChild.TryGetValue(child, out Record? held) && held.Ticket == ticket && !held.HaveGrip)
@@ -272,27 +291,27 @@ public sealed class Engine_EntityAttachments
 
 		// Detached children go back to their own placement: the guest stops writing them from
 		// the parent and starts moving them itself (the dropped weapon falls).
-		var live = new HashSet<uint>();
+		_liveChildren.Clear();
 		foreach (HostBridge.GuestAttachment stated in _stated)
 		{
-			live.Add(stated.Child);
+			_liveChildren.Add(stated.Child);
 		}
 
-		var gone = new List<uint>();
+		_goneChildren.Clear();
 		foreach (uint child in _byChild.Keys)
 		{
-			if (!live.Contains(child))
+			if (!_liveChildren.Contains(child))
 			{
-				gone.Add(child);
+				_goneChildren.Add(child);
 			}
 		}
 
-		foreach (uint child in gone)
+		foreach (uint child in _goneChildren)
 		{
 			_byChild.Remove(child);
 		}
 
-		if (gone.Count != 0)
+		if (_goneChildren.Count != 0)
 		{
 			++Version;
 		}

@@ -139,6 +139,8 @@ public partial class GameWindow : Node
 		root.SizeChanged += _onRootSizeChanged;
 		_onConfigChanged = (_, _) => CallDeferred(MethodName.ReloadWindowSettingsFromConfig);
 		Engine_RefiiConfig.OnConfigChanged += _onConfigChanged;
+		_onAfterGuestFrameSampled = KickEntityWalkAtFrameStart;
+		Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled += _onAfterGuestFrameSampled;
 
 		// Nothing to minimise: the launcher is a DIFFERENT PROCESS, and it stood itself down
 		// when it spawned this one.
@@ -682,6 +684,15 @@ public partial class GameWindow : Node
 	private GameWindowSettings _windowSettings;
 	private System.Action? _onRootSizeChanged;
 	private System.Action<string, string>? _onConfigChanged;
+	private System.Action? _onAfterGuestFrameSampled;
+
+	private static void KickEntityWalkAtFrameStart()
+	{
+		if (GameEntities.Current is not null && (Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
+		{
+			HostEntityWalk.Kick();
+		}
+	}
 
 	/// <summary>
 	/// Resolves the desired <see cref="DisplayServer.VSyncMode"/> from <paramref name="settings"/>
@@ -846,6 +857,11 @@ public partial class GameWindow : Node
 
 	public override void _ExitTree()
 	{
+		if (_onAfterGuestFrameSampled is not null)
+		{
+			Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled -= _onAfterGuestFrameSampled;
+			_onAfterGuestFrameSampled = null;
+		}
 		if (_onConfigChanged is not null)
 		{
 			Engine_RefiiConfig.OnConfigChanged -= _onConfigChanged;

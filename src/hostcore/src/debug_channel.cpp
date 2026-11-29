@@ -671,13 +671,18 @@ REFII_HOST_ABI_EXPORT void RefiiHostTraceZoneEnd(uint64_t packed) {
 }
 
 REFII_HOST_ABI_EXPORT void RefiiHostTracePlot(const char* name, double value) {
-    if (name == nullptr || !TracyIsStarted) return;
+    if (name == nullptr || !TracyIsStarted || ___tracy_connected() == 0) return;
     static std::mutex names_mutex;
-    static std::set<std::string>* interned = new std::set<std::string>();
+    static std::set<std::string, std::less<>>* interned = new std::set<std::string, std::less<>>();
     const char* stable;
     {
         std::lock_guard<std::mutex> guard(names_mutex);
-        stable = interned->insert(name).first->c_str();
+        const std::string_view key(name);
+        auto it = interned->find(key);
+        if (it == interned->end()) {
+            it = interned->emplace(key).first;
+        }
+        stable = it->c_str();
     }
     ___tracy_emit_plot(stable, value);
 }

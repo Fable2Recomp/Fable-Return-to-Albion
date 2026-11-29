@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Godot;
 
 namespace Refii.Entities;
@@ -31,10 +32,6 @@ public static class Engine_EntityHighlight
     private static StringName? _madeMeta;
     private static StringName MadeMeta => _madeMeta ??= new StringName("refii_highlight_silhouette");
 
-    /// <summary>The slot a mesh's proxy currently draws; 0 when it has none.</summary>
-    private static StringName? _slotMeta;
-    private static StringName SlotMeta => _slotMeta ??= new StringName("refii_highlight_slot");
-
     private const string ShaderPath = "res://src/Engine/entities/entity_highlight_silhouette.gdshader";
 
     /// <summary>Entities the guest is highlighting. Reset by the walk that feeds this.</summary>
@@ -57,6 +54,22 @@ public static class Engine_EntityHighlight
     /// <summary>The wrappers of <see cref="Lits"/>, by reference: membership without an engine call.</summary>
     private static readonly HashSet<Node> LitNodes = new(ReferenceEqualityComparer.Instance);
 
+    private sealed class ProxyBinding
+    {
+        public MeshInstance3D Proxy = null!;
+        public ulong ProxyId;
+        public Mesh? BoundMesh;
+        public ulong BoundSkeletonId;
+        public Skin? BoundSkin;
+        public int Slot;
+    }
+
+    private static readonly ConditionalWeakTable<MeshInstance3D, ProxyBinding> Bindings = new();
+    private static readonly HashSet<ulong> ProxyIds = new();
+    private static readonly Stack<Node> WalkStack = new(16);
+    private static readonly List<ulong> DeadIds = new();
+    private static Shader? _cachedShader;
+
     private static readonly ShaderMaterial?[] SlotMaterials = new ShaderMaterial?[Engine_EntityHighlightLayer.Slots + 1];
 
     private static readonly Dictionary<(int Slot, ulong TextureId), ShaderMaterial> AlphaMaterials = new();
@@ -64,6 +77,50 @@ public static class Engine_EntityHighlight
     private const string AlphaScissorParam = "alpha_scissor_on";
     private const string AlbedoTexParam = "albedo_tex";
     private const string AlphaScissorThresholdParam = "alpha_scissor_threshold";
+
+    /// <summary>Metres the highlight world bounds are grown so leaps/weapons stay inside the rect.</summary>
+    public const float HighlightBoundsMargin = 0.35f;
+
+    /// <summary>Half-res texels padded around each projected highlight rect.</summary>
+    public const float HighlightPadTexels = 24f;
+
+    /// <summary>Expands a highlight target's world bounds so limb/weapon motion stays unclipped.</summary>
+    public static Aabb GrowHighlightBounds(Aabb box) => box.Grow(HighlightBoundsMargin);
+
+    /// <summary>
+    /// Selects the composite depth test value for a highlight rect. Because HighlightPrep already
+    /// clips the silhouette per pixel against current-frame scene depth, using nearest-corner
+    /// depth prevents adjacent floors/walls from slicing a character's front limbs.
+    /// </summary>
+    public static float SelectCompositeDepth(float nearestCornerDepth, float centreDepth) => nearestCornerDepth;
+
+    /// <summary>Whether <paramref name="node"/> currently has an active highlight slot (O(1) fast path).</summary>
+    public static bool IsLit(Node node) =>
+        LitNodes.Count > 0 &&
+        (LitNodes.Contains(node) || (node is MeshInstance3D mesh && Bindings.TryGetValue(mesh, out ProxyBinding? b) && b.Slot > 0));
+
+    /// <summary>Pre-loads the silhouette shader and base slot material so the first target lock does not stall.</summary>
+    public static void WarmShader()
+    {
+        _cachedShader ??= GD.Load<Shader>(ShaderPath);
+        if (_cachedShader is not null)
+        {
+            SlotMaterial(1);
+        }
+    }
+
+    /// <summary>
+    /// Whether a mesh's highlight proxy needs to resync its slot, mesh, skeleton, or skin binding.
+    /// </summary>
+    public static bool NeedsProxyResync(
+        int currentSlot, int targetSlot,
+        ulong proxyMeshId, ulong bodyMeshId,
+        ulong proxySkeletonId, ulong bodySkeletonId,
+        ulong proxySkinId, ulong bodySkinId) =>
+        currentSlot != targetSlot ||
+        proxyMeshId != bodyMeshId ||
+        proxySkeletonId != bodySkeletonId ||
+        proxySkinId != bodySkinId;
 
     public static void BeginWalk() => HighlightedThisFrame = 0;
 
@@ -73,6 +130,39 @@ public static class Engine_EntityHighlight
         Lits.Clear();
         LitNodes.Clear();
         AlphaMaterials.Clear();
+        Bindings.Clear();
+        ProxyIds.Clear();
+    }
+
+    /// <summary>
+    /// Copies live highlighted entities into <paramref name="destination"/> without allocating an
+    /// enumerator or dead-key list, pruning any freed nodes.
+    /// </summary>
+    public static void CopyActive(List<Lit> destination)
+    {
+        destination.Clear();
+        DeadIds.Clear();
+        foreach (KeyValuePair<ulong, Lit> pair in Lits)
+        {
+            if (GodotObject.InstanceFromId(pair.Key) is Node3D node && GodotObject.IsInstanceValid(node) &&
+                node.IsInsideTree())
+            {
+                destination.Add(pair.Value);
+            }
+            else
+            {
+                DeadIds.Add(pair.Key);
+            }
+        }
+
+        for (int i = 0; i < DeadIds.Count; ++i)
+        {
+            ulong id = DeadIds[i];
+            LitNodes.Remove(Lits[id].Node);
+            Lits.Remove(id);
+        }
+
+        DeadIds.Clear();
     }
 
     /// <summary>
@@ -180,58 +270,209 @@ public static class Engine_EntityHighlight
         return 0;
     }
 
-    private static void Walk(Node node, int slot)
+    /// <summary>
+    /// Resyncs the highlight proxy of <paramref name="body"/> if one has been created, keeping its
+    /// mesh, skeleton, skin, cutout materials, and custom AABB aligned after rigging or mesh swaps.
+    /// </summary>
+    public static void Sync(MeshInstance3D body)
     {
-        // `GetChildren` returns a copy in C#, so adding a proxy while this walks is safe.
-        foreach (Node child in node.GetChildren())
-        {
-            Walk(child, slot);
-        }
-
-        // A cast-only mesh (Engine_ShadowProxy) is never drawn, so it has no outline of its own.
-        if (node is not MeshInstance3D mesh || mesh.HasMeta(MadeMeta) || mesh.Mesh is null ||
-            mesh.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+        if (!Bindings.TryGetValue(body, out ProxyBinding? binding))
         {
             return;
         }
 
-        int have = mesh.HasMeta(SlotMeta) ? (int)mesh.GetMeta(SlotMeta) : 0;
-        if (have == slot)
+        if (!GodotObject.IsInstanceValid(binding.Proxy))
         {
+            ProxyIds.Remove(binding.ProxyId);
+            Bindings.Remove(body);
             return;
         }
 
-        mesh.SetMeta(SlotMeta, slot);
-        ++PassChanges;
-        Fit(mesh, slot);
+        bool meshChanged = !ReferenceEquals(binding.BoundMesh, body.Mesh);
+        SyncProxyBindings(body, binding);
+        if (meshChanged && binding.Slot != 0)
+        {
+            ApplySurfaceMaterials(body, binding.Proxy, binding.Slot);
+        }
     }
 
-    private static void Fit(MeshInstance3D mesh, int slot)
+    /// <summary>
+    /// Propagates the posed <paramref name="customAabb"/> to <paramref name="body"/>'s highlight
+    /// proxy so <see cref="Engine_EntityHighlightLayer"/> does not cull animated poses early.
+    /// </summary>
+    public static void SyncBounds(MeshInstance3D body, Aabb customAabb)
     {
-        MeshInstance3D? proxy = Existing(mesh);
+        if (!Bindings.TryGetValue(body, out ProxyBinding? binding))
+        {
+            return;
+        }
+
+        if (!GodotObject.IsInstanceValid(binding.Proxy))
+        {
+            ProxyIds.Remove(binding.ProxyId);
+            Bindings.Remove(body);
+            return;
+        }
+
+        binding.Proxy.CustomAabb = customAabb;
+    }
+
+    private static void Walk(Node root, int slot)
+    {
+        Stack<Node> stack = WalkStack;
+        stack.Clear();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            Node node = stack.Pop();
+            if (node is MeshInstance3D mesh)
+            {
+                if (ProxyIds.Contains(mesh.GetInstanceId()))
+                {
+                    continue;
+                }
+
+                // A cast-only mesh (Engine_ShadowProxy) is never drawn, so it has no outline of its own.
+                if (mesh.Mesh is not null &&
+                    mesh.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+                {
+                    Bindings.TryGetValue(mesh, out ProxyBinding? binding);
+                    if (binding is not null && !GodotObject.IsInstanceValid(binding.Proxy))
+                    {
+                        ProxyIds.Remove(binding.ProxyId);
+                        Bindings.Remove(mesh);
+                        binding = null;
+                    }
+
+                    if (slot == 0)
+                    {
+                        if (binding is not null && (binding.Slot != 0 || binding.Proxy.Visible))
+                        {
+                            ++PassChanges;
+                            Fit(mesh, binding, 0);
+                        }
+                    }
+                    else
+                    {
+                        int currentSlot = binding?.Slot ?? 0;
+                        ulong proxyMeshId = binding?.BoundMesh?.GetInstanceId() ?? 0ul;
+                        ulong bodyMeshId = mesh.Mesh.GetInstanceId();
+                        ulong proxySkeletonId = binding?.BoundSkeletonId ?? 0ul;
+                        ulong bodySkeletonId = ResolveSkeleton(mesh)?.GetInstanceId() ?? 0ul;
+                        ulong proxySkinId = binding?.BoundSkin?.GetInstanceId() ?? 0ul;
+                        ulong bodySkinId = mesh.Skin?.GetInstanceId() ?? 0ul;
+
+                        if (NeedsProxyResync(
+                            currentSlot, slot,
+                            proxyMeshId, bodyMeshId,
+                            proxySkeletonId, bodySkeletonId,
+                            proxySkinId, bodySkinId))
+                        {
+                            ++PassChanges;
+                            Fit(mesh, binding, slot);
+                        }
+                    }
+                }
+            }
+
+            int childCount = node.GetChildCount();
+            for (int i = 0; i < childCount; ++i)
+            {
+                stack.Push(node.GetChild(i));
+            }
+        }
+    }
+
+    private static Skeleton3D? ResolveSkeleton(MeshInstance3D body) =>
+        !body.Skeleton.IsEmpty &&
+        body.GetNodeOrNull(body.Skeleton) is Skeleton3D bones &&
+        GodotObject.IsInstanceValid(bones)
+            ? bones
+            : null;
+
+    private static void SyncProxyBindings(MeshInstance3D body, ProxyBinding binding)
+    {
+        MeshInstance3D proxy = binding.Proxy;
+        if (!ReferenceEquals(proxy.Mesh, body.Mesh))
+        {
+            proxy.Mesh = body.Mesh;
+        }
+
+        binding.BoundMesh = body.Mesh;
+
+        Skeleton3D? bones = ResolveSkeleton(body);
+        if (bones is not null)
+        {
+            NodePath path = proxy.GetPathTo(bones);
+            if (proxy.Skeleton != path)
+            {
+                proxy.Skeleton = path;
+            }
+
+            if (!ReferenceEquals(proxy.Skin, body.Skin))
+            {
+                proxy.Skin = body.Skin;
+            }
+
+            binding.BoundSkeletonId = bones.GetInstanceId();
+        }
+        else
+        {
+            if (!proxy.Skeleton.IsEmpty)
+            {
+                proxy.Skeleton = new NodePath();
+            }
+
+            if (proxy.Skin is not null)
+            {
+                proxy.Skin = null;
+            }
+
+            binding.BoundSkeletonId = 0ul;
+        }
+
+        binding.BoundSkin = body.Skin;
+        proxy.CustomAabb = body.CustomAabb;
+    }
+
+    private static void Fit(MeshInstance3D mesh, ProxyBinding? binding, int slot)
+    {
         if (slot == 0)
         {
-            if (proxy is not null)
+            if (binding is not null && GodotObject.IsInstanceValid(binding.Proxy))
             {
-                proxy.Visible = false;
+                binding.Proxy.Visible = false;
+                binding.Slot = 0;
             }
 
             return;
         }
 
-        proxy ??= Create(mesh);
-        if (proxy is null)
+        bool created = false;
+        if (binding is null || !GodotObject.IsInstanceValid(binding.Proxy))
         {
-            return;
+            binding = Create(mesh);
+            created = true;
         }
 
-        // What the body draws now: a dressed body swaps meshes when its outfit changes
-        // (Engine_BodyVariants), and a stale copy would outline a garment it no longer wears.
-        if (!ReferenceEquals(proxy.Mesh, mesh.Mesh))
+        bool meshChanged = created || !ReferenceEquals(binding.BoundMesh, mesh.Mesh);
+        bool slotChanged = created || binding.Slot != slot;
+
+        // What the body draws now: sync mesh, skeleton, skin and bounds so late rigging,
+        // re-rigging or BodyVariants swaps never leave the highlight frozen in bind pose.
+        SyncProxyBindings(mesh, binding);
+
+        if (meshChanged || slotChanged)
         {
-            proxy.Mesh = mesh.Mesh;
+            ApplySurfaceMaterials(mesh, binding.Proxy, slot);
         }
 
+        binding.Slot = slot;
+        binding.Proxy.Visible = true;
+    }
+
+    private static void ApplySurfaceMaterials(MeshInstance3D mesh, MeshInstance3D proxy, int slot)
+    {
         int surfaceCount = mesh.Mesh?.GetSurfaceCount() ?? 0;
         bool hasCutout = false;
         for (int s = 0; s < surfaceCount; ++s)
@@ -268,8 +509,6 @@ public static class Engine_EntityHighlight
                 }
             }
         }
-
-        proxy.Visible = true;
     }
 
     public static float ClampCutoutThreshold(float srcThreshold) =>
@@ -309,7 +548,7 @@ public static class Engine_EntityHighlight
             return cached;
         }
 
-        var material = new ShaderMaterial { Shader = GD.Load<Shader>(ShaderPath) };
+        var material = new ShaderMaterial { Shader = _cachedShader ??= GD.Load<Shader>(ShaderPath) };
         material.SetShaderParameter("slot", (float)slot);
         material.SetShaderParameter(AlbedoTexParam, albedo);
         material.SetShaderParameter(AlphaScissorParam, true);
@@ -318,20 +557,7 @@ public static class Engine_EntityHighlight
         return material;
     }
 
-    private static MeshInstance3D? Existing(MeshInstance3D mesh)
-    {
-        foreach (Node child in mesh.GetChildren())
-        {
-            if (child is MeshInstance3D proxy && proxy.HasMeta(MadeMeta))
-            {
-                return proxy;
-            }
-        }
-
-        return null;
-    }
-
-    private static MeshInstance3D? Create(MeshInstance3D mesh)
+    private static ProxyBinding Create(MeshInstance3D mesh)
     {
         var proxy = new MeshInstance3D
         {
@@ -349,15 +575,17 @@ public static class Engine_EntityHighlight
         // hidden with it, so a garment `Engine_HiddenClusters` has taken away stops drawing too.
         mesh.AddChild(proxy);
 
-        // The same skeleton and skin, or the silhouette stands in the bind pose. The path is
-        // resolved from the proxy once it is in the tree; a prop has none.
-        if (!mesh.Skeleton.IsEmpty && mesh.GetNodeOrNull(mesh.Skeleton) is Skeleton3D bones)
-        {
-            proxy.Skeleton = proxy.GetPathTo(bones);
-            proxy.Skin = mesh.Skin;
-        }
+        ulong proxyId = proxy.GetInstanceId();
+        ProxyIds.Add(proxyId);
 
-        return proxy;
+        var binding = new ProxyBinding
+        {
+            Proxy = proxy,
+            ProxyId = proxyId,
+        };
+        SyncProxyBindings(mesh, binding);
+        Bindings.AddOrUpdate(mesh, binding);
+        return binding;
     }
 
     /// <summary>One shared material per slot; every proxy of an entity draws the same one.</summary>
@@ -368,7 +596,7 @@ public static class Engine_EntityHighlight
             return made;
         }
 
-        var material = new ShaderMaterial { Shader = GD.Load<Shader>(ShaderPath) };
+        var material = new ShaderMaterial { Shader = _cachedShader ??= GD.Load<Shader>(ShaderPath) };
         material.SetShaderParameter("slot", (float)slot);
         SlotMaterials[slot] = material;
         return material;

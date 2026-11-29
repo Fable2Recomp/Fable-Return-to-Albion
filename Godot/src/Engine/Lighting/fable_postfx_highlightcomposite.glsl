@@ -18,15 +18,10 @@
 // silhouette is the layer's G channel, which the proxies write whether or not they survive the
 // depth clip.
 //
-// DEPTH: ZEnable 1, ZWrite 0, and every quad drawn at ONE depth (`sub_821F2918` takes it in f1).
-// `sub_82A6BBA0` draws each object's padded rect twice — at its AABB centre's depth for pixels
-// whose stencil holds 0x10 (a renderable with bound radius <= 3.0, `sub_82AA2A68`), and at its
-// nearest AABB corner's depth for the rest. This chain has no per-pixel record of which
-// renderable drew a pixel, so the choice is made per OBJECT: a small target (radius <= 3, a
-// character) tests every pixel against its centre, a large one against its nearest corner.
-// That is the guest's answer for every pixel drawn by something of the target's own class —
-// // the sword in its hand, the sign it carries, the NPC beside it — so a held item in front of
-// // its owner occludes the halo instead of taking it.
+// DEPTH: ZEnable 1, ZWrite 0. HighlightPrep now performs exact per-pixel current-frame scene depth
+// occlusion against the encoded silhouette depth, so occluded silhouette pixels emit zero glow;
+// testing the composite halo against `depths.x` (nearest AABB corner depth) prevents floors and
+// adjacent walls beside a character's front limbs from slicing the outline off.
 //
 // Per object, in order. The guest blends the same blurred buffer once per object whose rect
 // covers the pixel, so overlapping rects blend twice; so does this.
@@ -84,7 +79,7 @@ void main() {
 		}
 
 		vec4 depths = objects.data[k * 3 + 2];
-		float test = depths.z > 0.5 ? depths.y : depths.x;
+		float test = depths.x;
 		if (test <= scene) {
 			rgb = glow.rgb + rgb * (1.0 - glow.a);
 			touched = true;

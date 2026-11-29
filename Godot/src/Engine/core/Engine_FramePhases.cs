@@ -746,6 +746,9 @@ public static class Engine_ProcessFrame
 /// <summary>First process callback of the frame (lowest priority node).</summary>
 public sealed partial class Engine_FrameStartNode : Godot.Node
 {
+	/// <summary>Optional hook invoked at frame start immediately after guest frame sampling.</summary>
+	public static System.Action? AfterGuestFrameSampled;
+
 	public override void _Ready()
 	{
 		ProcessPriority = int.MinValue;
@@ -802,6 +805,7 @@ public sealed partial class Engine_FrameStartNode : Godot.Node
 			Refii.Entities.Engine_DrawnFrame.NoteRestated();
 		}
 		Engine_TickClock.BeginFrame(now);
+		AfterGuestFrameSampled?.Invoke();
 	}
 }
 

@@ -261,6 +261,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private readonly KeyedSet _glowHSet = new();
     private readonly KeyedSet _glowVSet = new();
     private readonly KeyedSet _highlightPrepSet = new();
+    private Rid _highlightPrepDepth;
     private readonly KeyedSet _highlightCompositeSet = new();
     private readonly KeyedSet[] _volShaftsSets = { new(), new() };
     private readonly KeyedSet[] _volUpsampleSets = { new(), new() };
@@ -864,6 +865,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             _glowHSet.Release(_rd);
             _glowVSet.Release(_rd);
             _highlightPrepSet.Release(_rd);
+            _highlightPrepDepth = default;
             _highlightCompositeSet.Release(_rd);
             for (int i = 0; i < 2; i++)
             {
@@ -1201,7 +1203,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 HighlightTargets(camBasis, camOrigin, projection))
             {
                 BeginBatch();
-                HighlightPrep(layer);
+                HighlightPrep(layer, depth, projection);
                 HighlightBlur(_glowHSet, _glow[0], _glow[1], new Vector2I(1, 0), scale);
                 HighlightBlur(_glowVSet, _glow[1], _glow[0], new Vector2I(0, 1), scale);
                 HighlightComposite(colour, depth, layer, size, projection);
@@ -1903,11 +1905,17 @@ public partial class Engine_PostFxEffect : CompositorEffect
                     continue;
                 }
 
-                x0 = MathF.Floor(x0 * hw) / hw - 16f / hw;
-                y0 = MathF.Floor(y0 * hh) / hh - 16f / hh;
-                x1 = MathF.Ceiling(x1 * hw) / hw + 16f / hw;
-                y1 = MathF.Ceiling(y1 * hh) / hh + 16f / hh;
+                float pad = Refii.Entities.Engine_EntityHighlight.HighlightPadTexels;
+                x0 = MathF.Floor(x0 * hw) / hw - pad / hw;
+                y0 = MathF.Floor(y0 * hh) / hh - pad / hh;
+                x1 = MathF.Ceiling(x1 * hw) / hw + pad / hw;
+                y1 = MathF.Ceiling(y1 * hh) / hh + pad / hh;
             }
+
+            Vector3 centre = (t.Min + t.Max) * 0.5f;
+            float centreDepth = inside ? 0f : MathF.Max((centre - camOrigin).Dot(forward), 0f);
+            float radius = (t.Max - t.Min).Length() * 0.5f;
+            float compositeDepth = Refii.Entities.Engine_EntityHighlight.SelectCompositeDepth(nearest, centreDepth);
 
             int at = k * HighlightFloats;
             _highlightScratch[at] = t.Colour.X;
@@ -1918,21 +1926,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             _highlightScratch[at + 5] = y0;
             _highlightScratch[at + 6] = x1;
             _highlightScratch[at + 7] = y1;
-            _highlightScratch[at + 8] = nearest;
-
-            // THE GUEST'S FIRST DRAW, reproduced by the target's class rather than per pixel.
-            // `sub_82A6BBA0` draws each object's padded rect twice: once at its AABB CENTRE's
-            // depth for pixels whose stencil holds 0x10, once at its nearest corner's depth for
-            // the rest; `sub_82AA2A68` gives 0x10 to every renderable whose bound radius is
-            // <= 3.0 (`if (v13 > 3.0) flags &= ~0x10`). So around a character the pixels of
-            // anything small — the sword in its hand, the sign it carries, the next NPC — are
-            // tested against the character's CENTRE, and a held item in front of that centre
-            // occludes the halo. This chain has no per-pixel record of who drew a pixel, so a
-            // // small target tests every pixel against its centre, a large one against its
-            // // nearest corner.
-            Vector3 centre = (t.Min + t.Max) * 0.5f;
-            float centreDepth = inside ? 0f : MathF.Max((centre - camOrigin).Dot(forward), 0f);
-            float radius = (t.Max - t.Min).Length() * 0.5f;
+            _highlightScratch[at + 8] = compositeDepth;
             _highlightScratch[at + 9] = centreDepth;
             _highlightScratch[at + 10] = radius <= 3f ? 1f : 0f;
             any = true;
@@ -1973,6 +1967,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         }
 
         _highlightPrepSet.Release(rd);
+        _highlightPrepDepth = default;
         _highlightCompositeSet.Release(rd);
         _glowHSet.Release(rd);
         _glowVSet.Release(rd);
@@ -1986,24 +1981,31 @@ public partial class Engine_PostFxEffect : CompositorEffect
         return _glow[0].IsValid && _glow[1].IsValid;
     }
 
-    private void HighlightPrep(Rid layer)
+    private void HighlightPrep(Rid layer, Rid depth, Projection projection)
     {
         RenderingDevice rd = _rd!;
-        if (!_highlightPrepSet.Matches(rd, layer, _glow[0]))
+        if (_highlightPrepDepth != depth || !_highlightPrepSet.Matches(rd, layer, _glow[0]))
         {
             _highlightPrepSet.Replace(rd, layer, _glow[0], _highlightPrepShader, new RDUniform[]
             {
                 Sampler(_nearestSampler, layer, 0),
                 Image(_glow[0], 1),
                 Buffer(_highlightBuffer, 2),
+                Sampler(_nearestSampler, depth, 3),
             });
+            _highlightPrepDepth = depth;
         }
 
-        byte[] push = _pushSmall;
+        Projection inverse = projection.Inverse();
+        byte[] push = _pushWide;
         BitConverter.TryWriteBytes(push.AsSpan(0), _glowSize.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), _glowSize.Y);
         BitConverter.TryWriteBytes(push.AsSpan(8), Refii.Entities.Engine_EntityHighlightLayer.Slots);
         BitConverter.TryWriteBytes(push.AsSpan(12), 0.0f);
+        BitConverter.TryWriteBytes(push.AsSpan(16), inverse.Z.Z);
+        BitConverter.TryWriteBytes(push.AsSpan(20), inverse.W.Z);
+        BitConverter.TryWriteBytes(push.AsSpan(24), inverse.Z.W);
+        BitConverter.TryWriteBytes(push.AsSpan(28), inverse.W.W);
         Dispatch(_highlightPrepPipeline, _highlightPrepSet.Set, push, (_glowSize.X + 7) / 8, (_glowSize.Y + 7) / 8);
     }
 

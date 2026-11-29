@@ -120,6 +120,7 @@ uint32_t PauseMarkers(uint32_t* out_tokens, float* out_world, uint32_t capacity)
 uint32_t StatedFxCount();
 uint32_t StatedFxTransforms(uint32_t* out_words, uint32_t word_capacity);
 uint32_t StatedHighlightFor(uint32_t component);
+void ClearStatedHighlights();
 // Fable2/src/vfs/src/core/entity_appearance_state.cpp — `out` takes kAppearanceWords words.
 bool StatedAppearanceFor(uint32_t component, uint32_t* out);
 // Fable2/src/vfs/src/core/dye_state.cpp.
@@ -175,6 +176,44 @@ namespace {
 /// shape `sub_826B9510` reads; a zero inner pointer is the guest's own empty string. Local on
 /// purpose: the VFS library's reader of this shape is not exported, and calling it links as a
 /// dangling lazy PLT entry that ends the process with "symbol lookup error" (exit 127).
+std::size_t ReadGuestStringInto(const uint8_t* base, uint32_t handle, char* dst, std::size_t cap) {
+    if (dst == nullptr || cap == 0u) {
+        return 0u;
+    }
+    dst[0] = '\0';
+    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xE0000000u; };
+    if (base == nullptr || !plausible(handle)) {
+        return 0u;
+    }
+    const uint32_t inner = GuestWordAt(base, handle);
+    if (inner == 0 || !plausible(inner)) {
+        return 0u;
+    }
+    const uint32_t characters = GuestWordAt(base, inner);
+    if (!plausible(characters)) {
+        return 0u;
+    }
+    const std::size_t max_chars = cap - 1u;
+    std::size_t written = 0u;
+    while (written < max_chars) {
+        const uint32_t at = characters + static_cast<uint32_t>(written);
+        const std::size_t chunk = std::min<std::size_t>(64u - (at & 63u), max_chars - written);
+        char block[64];
+        CopyGuest(base, at, block, chunk);
+        const void* end = std::memchr(block, 0, chunk);
+        if (end != nullptr) {
+            const std::size_t tail = static_cast<std::size_t>(static_cast<const char*>(end) - block);
+            std::memcpy(dst + written, block, tail);
+            written += tail;
+            break;
+        }
+        std::memcpy(dst + written, block, chunk);
+        written += chunk;
+    }
+    dst[written] = '\0';
+    return written;
+}
+
 std::string ReadGuestString(const uint8_t* base, uint32_t handle, std::size_t cap = 256) {
     const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xE0000000u; };
     if (base == nullptr || !plausible(handle)) {
@@ -4559,15 +4598,23 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         const uint32_t rend = read32(refii::guest::Address(0x8349E484u));
         if (plausible(rbegin) && rend > rbegin && ((rend - rbegin) % 28u) == 0u &&
             (rend - rbegin) <= 28u * kMaxEffectRegistry) {
-            for (uint32_t at = rbegin; at + 28u <= rend && registry_count < kMaxEffectRegistry; at += 28u) {
-                const uint32_t instance = read32(at);
-                if (!plausible(instance)) {
-                    continue;
-                }
+            const uint32_t reg_total = (rend - rbegin) / 28u;
+            constexpr uint32_t kRegChunk = 64u;
+            uint32_t reg_buf[kRegChunk * 7u];
+            for (uint32_t base_r = 0u; base_r < reg_total; base_r += kRegChunk) {
+                const uint32_t batch = std::min(kRegChunk, reg_total - base_r);
+                CopyGuest(base, rbegin + base_r * 28u, reg_buf, static_cast<std::size_t>(batch) * 28u);
+                for (uint32_t j = 0u; j < batch; ++j) {
+                    const uint32_t* entry = reg_buf + (j * 7u);
+                    const uint32_t instance = __builtin_bswap32(entry[0]);
+                    if (!plausible(instance)) {
+                        continue;
+                    }
 
-                registry[registry_count].instance = instance;
-                registry[registry_count].working = read32(at + 24u);
-                ++registry_count;
+                    registry[registry_count].instance = instance;
+                    registry[registry_count].working = __builtin_bswap32(entry[6]);
+                    ++registry_count;
+                }
             }
         }
     }
@@ -4583,19 +4630,43 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
     const uint32_t count = span / 8u;
     uint32_t written = 0u;
 
+    auto swap_u32 = [](uint32_t be_word) -> uint32_t { return __builtin_bswap32(be_word); };
+    auto swap_f32 = [](uint32_t be_word) -> float {
+        const uint32_t le = __builtin_bswap32(be_word);
+        float f = 0.0f;
+        std::memcpy(&f, &le, sizeof(f));
+        return f;
+    };
+
+    constexpr uint32_t kVecChunk = 128u;
+    uint32_t vec_buf[kVecChunk * 2u];
+    uint32_t vec_loaded = count;
+
     for (uint32_t i = 0; i < count && written < max_effects; ++i) {
-        const uint32_t node = read32(begin + i * 8u);
+        if (i >= vec_loaded || (i % kVecChunk) == 0u) {
+            const uint32_t batch = std::min(kVecChunk, count - i);
+            CopyGuest(base, begin + i * 8u, vec_buf, static_cast<std::size_t>(batch) * 8u);
+            vec_loaded = i + batch;
+        }
+        const uint32_t node = swap_u32(vec_buf[(i % kVecChunk) * 2u]);
         if (!plausible(node)) {
             continue;
         }
 
+        // Single 272-byte read covers vtable (+0x00), world[16] (+0x20..0x5F), +0xB0, +0xC4..0x10B.
+        uint32_t hdr[68] = {};
+        if (!CopyGuest(base, node, hdr, sizeof(hdr))) {
+            continue;
+        }
+        const uint8_t* hdr_bytes = reinterpret_cast<const uint8_t*>(hdr);
+
         // `+0xC8` is "kill requested", set by `sub_83228E88` and cleared in the ctor. The retire
         // pass drops these the same tick; skipping them stops a dying effect flickering back.
-        if (read8(node + 0xC8u) != 0u) {
+        if (hdr_bytes[0xC8u] != 0u) {
             continue;
         }
 
-        const uint32_t type = read32(node + 0xD0u);
+        const uint32_t type = swap_u32(hdr[0xD0u >> 2]);
         if (!plausible(type)) {
             continue;
         }
@@ -4619,19 +4690,24 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         // Still emitting: `+0xC4` counts down with -1 meaning forever, gated by the finite flag
         // at `+0x104` and the age/limit pair. Tells "spawning" from "running its last particles
         // out".
-        const uint32_t remaining = read32(node + 0xC4u);
-        const uint8_t finite = read8(node + 0x104u);
-        const float age = readf(node + 0xFCu);
-        const float limit = readf(node + 0x108u);
+        const uint32_t remaining = swap_u32(hdr[0xC4u >> 2]);
+        const uint8_t finite = hdr_bytes[0x104u];
+        const float age = swap_f32(hdr[0xFCu >> 2]);
+        const float limit = swap_f32(hdr[0x108u >> 2]);
         const bool emitting = remaining != 0u && (finite == 0u || age <= limit);
+
+        // Single 88-byte read covers +0x14C..+0x1A3 (`live_particles` +0x154, `sim_d` +0x168,
+        // `holder` +0x16C, `sys_def` +0x170, `elem_alpha` +408/+0x198, `scale` +412/+0x19C).
+        uint32_t ext[22] = {};
+        CopyGuest(base, node + 0x14Cu, ext, sizeof(ext));
 
         // Alive comes from the effect's stated working count in `0x8349E480`. When `sub_83234338`
         // stops or finishes an effect, it erases the record from `0x8349E480` and sets
         // `*(node_handle + 0x2C)` to `0xFFFFFFFF`, while the owning game component may keep the
         // instance and its `0x8349E490` nodes pooled with stale `remaining` / `live_particles`
         // fields. Any effect absent from the live registry is retired.
-        const uint32_t node_handle = read32(node + 0xE8u);
-        const uint32_t live_particles = read32(node + 0x154u);
+        const uint32_t node_handle = swap_u32(hdr[0xE8u >> 2]);
+        const uint32_t live_particles = swap_u32(ext[(0x154u - 0x14Cu) >> 2]);
         bool alive = emitting || live_particles != 0u;
         if (plausible(node_handle)) {
             if (read32(node_handle + 0x2Cu) == 0xFFFFFFFFu) {
@@ -4659,9 +4735,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         // rows; the per-tick writers land here too.
         float world[16];
         bool stated_finite = true;
-        for (int i = 0; i < 16; ++i) {
-            world[i] = readf(node + 0x20u + static_cast<uint32_t>(i) * 4u);
-            if (!std::isfinite(world[i])) {
+        for (int wi = 0; wi < 16; ++wi) {
+            world[wi] = swap_f32(hdr[(0x20u >> 2) + static_cast<uint32_t>(wi)]);
+            if (!std::isfinite(world[wi])) {
                 stated_finite = false;
             }
         }
@@ -4690,10 +4766,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         // Whether this node owns a guest render twin (`CParticleGroup` at `*(node+0x16C)` for
         // `0x82006718` billboard emitters, or `CTrailGroup` at `*(node+0x1CC)` for `0x82006CD0`
         // trail emitters), even on frames where the twin currently holds 0 active quads.
-        const uint32_t node_vt = read32(node);
+        const uint32_t node_vt = swap_u32(hdr[0]);
         bool has_guest_twin = false;
         if (node_vt == refii::guest::Address(0x82006718u)) {
-            const uint32_t holder = read32(node + 0x16Cu);
+            const uint32_t holder = swap_u32(ext[(0x16Cu - 0x14Cu) >> 2]);
             has_guest_twin = plausible(holder) &&
                              read32(holder) == refii::guest::Address(0x82001AC0u) &&
                              plausible(read32(holder + 8u));
@@ -4703,7 +4779,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
                              read32(trail) == refii::guest::Address(0x82001AA8u);
         }
 
-        row[2] = (alive || is_root ? 1u : 0u) | (read8(node + 0xB0u) != 0u ? 2u : 0u) |
+        row[2] = (alive || is_root ? 1u : 0u) | (hdr_bytes[0xB0u] != 0u ? 2u : 0u) |
                  (emitting ? 4u : 0u) | (is_root ? 8u : 0u) | (has_guest_twin ? 16u : 0u);
         row[3] = live_particles;
 
@@ -4717,7 +4793,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         // `handle + 52` can remain 0 on pooled spell handles while elements carry non-zero alpha).
         float intensity = 1.0f;
         if (!is_root && (type_id == 0u || type_id == 9u)) {
-            const float elem_alpha = readf(node + 408u);
+            const float elem_alpha = swap_f32(ext[(0x198u - 0x14Cu) >> 2]);
             if (std::isfinite(elem_alpha)) {
                 intensity = elem_alpha;
             }
@@ -4743,9 +4819,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         // frames (`sub_83228F00`), +196 counts down, and `sub_83228B48` multiplies the
         // element's intensity by +196/+192 (1.0 while +196 < 0, 0 when +192 == 0).
         {
-            const float scale = readf(node + 412u);
-            const int32_t fade_len = static_cast<int32_t>(read32(node + 192u));
-            const int32_t fade_left = static_cast<int32_t>(read32(node + 196u));
+            const float scale = swap_f32(ext[(0x19Cu - 0x14Cu) >> 2]);
+            const int32_t fade_len = static_cast<int32_t>(swap_u32(hdr[192u >> 2]));
+            const int32_t fade_left = static_cast<int32_t>(swap_u32(hdr[196u >> 2]));
             float fade = 1.0f;
             if (fade_left >= 0) {
                 fade = fade_len > 0 ? static_cast<float>(fade_left) / static_cast<float>(fade_len) : 0.0f;
@@ -4880,16 +4956,16 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
             uint32_t sim_d = 0u;
             uint32_t twin_n = 0xFFFFu;
             if (type_id == 0u) {
-                const uint32_t sys_def = read32(node + 0x170u);
+                const uint32_t sys_def = swap_u32(ext[(0x170u - 0x14Cu) >> 2]);
                 const uint32_t sys_mode = plausible(sys_def) ? read32(sys_def + 0x20u) : 0u;
                 if (sys_mode == 3u || sys_mode == 2u) {
                     kind = sys_mode;
-                    sim_d = read32(node + 0x168u);
+                    sim_d = swap_u32(ext[(0x168u - 0x14Cu) >> 2]);
                 }
             }
 
             if ((!plausible(sim_d) || kind == 0u) && twin_handles != 0u) {
-                const uint32_t holder = read32(node + 0x16Cu);
+                const uint32_t holder = swap_u32(ext[(0x16Cu - 0x14Cu) >> 2]);
                 if (plausible(holder) && read32(holder) == holder_vtable) {
                     const uint32_t proxy = read32(holder + 24u);
                     const uint32_t twin_handle = plausible(proxy) ? read32(proxy + 4u) : twin_handles;
@@ -8595,6 +8671,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
         int32_t winner_priority = -1;
         uint32_t runner_up = 0u;
         float runner_up_weight = 0.0f;
+        bool winner_is_fading = false;
         if (!overlay) {
             for (uint32_t i = 0u; i < record_count; ++i) {
                 const uint32_t record = records[i];
@@ -8605,6 +8682,23 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
                 if (priority >= winner_priority) {
                     winner_priority = priority;
                     winner = record;
+                }
+            }
+
+            // Fallback when every active primary record is in state 2 (fading out), e.g., a
+            // Balverine finishing CombatStrafeRight (w=0.60, prevW=0.73) before the next combat
+            // record is pushed: elect the strongest fading primary so the host keeps driving
+            // the clip smoothly instead of seeing an empty list and snapping to raw guest bones.
+            if (winner == 0u) {
+                float best_fading_weight = 1e-4f;
+                for (uint32_t i = 0u; i < record_count; ++i) {
+                    const uint32_t record = records[i];
+                    const float w = readf(record + 20u);
+                    if (w >= best_fading_weight) {
+                        best_fading_weight = w;
+                        winner = record;
+                        winner_is_fading = true;
+                    }
                 }
             }
 
@@ -8638,7 +8732,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
                 continue;
             }
             const uint32_t state = read32(record + 28u);
-            if (state == 2u && (!overlay ? record != runner_up : false)) {
+            if (state == 2u && !overlay && record != runner_up && !(winner_is_fading && record == winner)) {
                 continue;
             }
             const uint32_t exported_prio = read32(record + 8u);
@@ -8900,11 +8994,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAttachments(uint32_t* out_words, uint
             if (out_names != nullptr) {
                 char* slotName = out_names + (written * REFII_ATTACHMENT_NAME);
                 std::memset(slotName, 0, REFII_ATTACHMENT_NAME);
-                const std::string name = ReadGuestString(base, record + 8u);
-                const std::size_t copied =
-                    name.size() < (REFII_ATTACHMENT_NAME - 1u) ? name.size()
-                                                               : (REFII_ATTACHMENT_NAME - 1u);
-                std::memcpy(slotName, name.data(), copied);
+                ReadGuestStringInto(base, record + 8u, slotName, REFII_ATTACHMENT_NAME);
             }
         });
 }
@@ -8949,9 +9039,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAttachmentGrips(uint32_t* out_words, 
         [&](uint32_t, uint32_t record, uint32_t child, uint32_t written) {
             uint32_t* words = out_words + (written * REFII_ATTACHMENT_GRIP_WORDS);
             words[0] = child;
-            words[1] = GuestWordAt(base, record + 144u);
+            // Contiguous 68-byte read covers record+0x50..+0x8C (16 matrix floats) and record+0x90 (ticket).
+            uint32_t block[17] = {};
+            CopyGuest(base, record + 0x50u, block, sizeof(block));
+            words[1] = __builtin_bswap32(block[16]);
             for (uint32_t i = 0u; i < 16u; ++i) {
-                words[2u + i] = GuestWordAt(base, record + 0x50u + (i * 4u));
+                words[2u + i] = __builtin_bswap32(block[i]);
             }
         });
 }
@@ -14788,13 +14881,57 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetGoldenCockInteraction(void) {
     const uint32_t count = GuestWordAt(base, globals.value + 8u);
     const uint32_t nodes = GuestWordAt(base, globals.value + 20u);
     if (!LuaPlausible(nodes) || count > 65536u) return 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t node = nodes + i * 20u;
-        if (LuaText(base, LuaRead(base, node + 8u)) != "RefiiGoldenCockInteraction") continue;
-        const LuaValue value = LuaRead(base, node);
-        const float sequence = value.tt == kLuaTNumber ? LuaNumber(value) : 0.0f;
+
+    static constexpr char kTarget[] = "RefiiGoldenCockInteraction";
+    static constexpr uint32_t kTargetLen = static_cast<uint32_t>(sizeof(kTarget) - 1u);
+
+    auto read_sequence = [base](const uint32_t val_raw, const uint32_t val_tt) -> uint32_t {
+        if (val_tt != kLuaTNumber) return 0u;
+        float sequence = 0.0f;
+        std::memcpy(&sequence, &val_raw, sizeof(sequence));
         return std::isfinite(sequence) && sequence >= 0.0f && sequence < 1000000.0f
             ? static_cast<uint32_t>(sequence) : 0u;
+    };
+
+    auto key_matches = [base](const uint32_t key_val, const uint32_t key_tt) -> bool {
+        if (key_tt != kLuaTString || !LuaPlausible(key_val)) return false;
+        if (GuestWordAt(base, key_val + 12u) != kTargetLen) return false;
+        char buf[kTargetLen];
+        CopyGuest(base, key_val + 16u, buf, kTargetLen);
+        return std::memcmp(buf, kTarget, kTargetLen) == 0;
+    };
+
+    static uint32_t cached_state = 0u;
+    static uint32_t cached_globals = 0u;
+    static uint32_t cached_count = 0u;
+    static uint32_t cached_nodes = 0u;
+    static uint32_t cached_slot = UINT32_MAX;
+
+    if (cached_state == state && cached_globals == globals.value &&
+        cached_count == count && cached_nodes == nodes && cached_slot < count) {
+        uint32_t slot_words[5] = {};
+        CopyGuest(base, nodes + cached_slot * 20u, slot_words, sizeof(slot_words));
+        if (key_matches(__builtin_bswap32(slot_words[2]), __builtin_bswap32(slot_words[3]))) {
+            return read_sequence(__builtin_bswap32(slot_words[0]), __builtin_bswap32(slot_words[1]));
+        }
+        cached_slot = UINT32_MAX;
+    }
+
+    constexpr uint32_t kChunkNodes = 64u;
+    uint32_t chunk[kChunkNodes * 5u];
+    for (uint32_t base_i = 0u; base_i < count; base_i += kChunkNodes) {
+        const uint32_t batch = std::min(kChunkNodes, count - base_i);
+        CopyGuest(base, nodes + base_i * 20u, chunk, static_cast<std::size_t>(batch) * 20u);
+        for (uint32_t j = 0u; j < batch; ++j) {
+            const uint32_t* w = chunk + (j * 5u);
+            if (!key_matches(__builtin_bswap32(w[2]), __builtin_bswap32(w[3]))) continue;
+            cached_state = state;
+            cached_globals = globals.value;
+            cached_count = count;
+            cached_nodes = nodes;
+            cached_slot = base_i + j;
+            return read_sequence(__builtin_bswap32(w[0]), __builtin_bswap32(w[1]));
+        }
     }
     return 0;
 }
@@ -17224,6 +17361,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroStateApplied(uint32_t player) {
         return 0u;
     }
     return refii::vfs::GuestTickPumpHeroStateApplied(player);
+}
+
+REFII_HOST_ABI_EXPORT void RefiiHostClearStatedHighlights() {
+    refii::vfs::ClearStatedHighlights();
 }
 }  // extern "C"
 

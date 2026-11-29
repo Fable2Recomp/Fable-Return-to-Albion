@@ -505,4 +505,108 @@ public class EngineClipAnimatorTests
         AssertThat(idleToWalkMid.IsEqualApprox(restRot.Slerp(walkRot, 0.5f))).IsTrue();
         AssertThat(idleToWalkEnd.IsEqualApprox(walkRot)).IsTrue();
     }
+
+    [TestCase]
+    public void TestNextEmptySkipFramesNeverBlindsCharacterRigs()
+    {
+        // Character rigs keep polling GetEntityAnimState on every guest tick regardless of empty streak.
+        AssertThat(Engine_ClipAnimator.NextEmptySkipFrames(isCharacterRig: true, emptyStreak: 0)).IsEqual(0);
+        AssertThat(Engine_ClipAnimator.NextEmptySkipFrames(isCharacterRig: true, emptyStreak: 1)).IsEqual(0);
+        AssertThat(Engine_ClipAnimator.NextEmptySkipFrames(isCharacterRig: true, emptyStreak: 3)).IsEqual(0);
+        AssertThat(Engine_ClipAnimator.NextEmptySkipFrames(isCharacterRig: true, emptyStreak: 10)).IsEqual(0);
+
+        // Non-character static props retain the 15-frame cooldown once 3 consecutive reads are empty.
+        AssertThat(Engine_ClipAnimator.NextEmptySkipFrames(isCharacterRig: false, emptyStreak: 2)).IsEqual(0);
+        AssertThat(Engine_ClipAnimator.NextEmptySkipFrames(isCharacterRig: false, emptyStreak: 3)).IsEqual(15);
+        AssertThat(Engine_ClipAnimator.NextEmptySkipFrames(isCharacterRig: false, emptyStreak: 6)).IsEqual(15);
+    }
+
+    [TestCase]
+    public void TestShouldHoldCharacterOnTransientEmptyWithinGraceWindow()
+    {
+        int maxGrace = Engine_ClipAnimator.CharacterEmptyGraceTicks;
+
+        // Within grace window for an active, written character rig with no procedural/ragdoll override.
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: true, activeChannels: 1, flags: 0u, emptyTicks: 1)).IsTrue();
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: true, activeChannels: 2, flags: 4u, emptyTicks: maxGrace)).IsTrue();
+
+        // Ragdoll (8), procedural IK (2), or both (10) yield immediately with zero delay.
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: true, activeChannels: 1, flags: 8u, emptyTicks: 1)).IsFalse();
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: true, activeChannels: 1, flags: 2u, emptyTicks: 1)).IsFalse();
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: true, activeChannels: 1, flags: 10u, emptyTicks: 1)).IsFalse();
+
+        // Grace expired, non-character rig, never written, or zero active channels must not hold.
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: true, activeChannels: 1, flags: 0u, emptyTicks: maxGrace + 1)).IsFalse();
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: false, hasWritten: true, activeChannels: 1, flags: 0u, emptyTicks: 1)).IsFalse();
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: false, activeChannels: 1, flags: 0u, emptyTicks: 1)).IsFalse();
+        AssertBool(Engine_ClipAnimator.ShouldHoldCharacterOnTransientEmpty(
+            isCharacterRig: true, hasWritten: true, activeChannels: 0, flags: 0u, emptyTicks: 1)).IsFalse();
+    }
+
+    [TestCase]
+    public void TestCutTickPreservesPlaybackRateWhenStampLeadsTick()
+    {
+        // Advance through continuous 15 Hz guest steps so _stamp clamps ahead to tick + 1 (101.0 on tick 100).
+        var playhead = new Engine_ClipPlayhead();
+        playhead.Observe(0.000000, 0.066667, 100u, 1.0, false, cut: false, drawTick: 99.5);
+        playhead.Observe(0.066667, 0.133333, 100u, 1.0, false, cut: false, drawTick: 100.0);
+        AssertThat(playhead.Stamp).IsEqual(101.0);
+        AssertThat(playhead.Rate > 0.9).IsTrue();
+
+        // Next guest tick (101) emits a prev == cur cut (Balverine SlowDown / AttackPounce / JumpUp).
+        // Even though _stamp already equals tick (101), current advanced past _current while Rate was non-zero.
+        playhead.Observe(0.200000, 0.200000, 101u, 1.0, false, cut: true, drawTick: 100.5);
+        AssertThat(playhead.Rate > 0.9).IsTrue();
+    }
+
+    [TestCase]
+    public void TestShouldFreewheelChannelDetectsFadingRunnerUp()
+    {
+        // Fading runner-up primary has its guest time pair frozen while RecordCurrent decreases.
+        AssertBool(Engine_ClipAnimator.ShouldFreewheelChannel(
+            seen: true, isPropRig: false, isRunner: true, isWinner: false,
+            recordPrevious: 0.8f, recordCurrent: 0.6f)).IsTrue();
+
+        // Active winner or non-decreasing runner-up stays steered by the guest.
+        AssertBool(Engine_ClipAnimator.ShouldFreewheelChannel(
+            seen: true, isPropRig: false, isRunner: false, isWinner: true,
+            recordPrevious: 0.8f, recordCurrent: 0.6f)).IsFalse();
+        AssertBool(Engine_ClipAnimator.ShouldFreewheelChannel(
+            seen: true, isPropRig: false, isRunner: true, isWinner: false,
+            recordPrevious: 0.5f, recordCurrent: 0.5f)).IsFalse();
+
+        // Unseen channels and prop rigs freewheel.
+        AssertBool(Engine_ClipAnimator.ShouldFreewheelChannel(
+            seen: false, isPropRig: false, isRunner: false, isWinner: false,
+            recordPrevious: 1.0f, recordCurrent: 1.0f)).IsTrue();
+        AssertBool(Engine_ClipAnimator.ShouldFreewheelChannel(
+            seen: true, isPropRig: true, isRunner: false, isWinner: true,
+            recordPrevious: 1.0f, recordCurrent: 1.0f)).IsTrue();
+    }
+
+    [TestCase]
+    public void TestGameEntitiesShouldPoseInViewAndVisibleExtentCadence()
+    {
+        AssertBool(Refii.Game.GameEntities.ShouldPoseInView(
+            principal: false, highlighted: true, viewVisible: false)).IsTrue();
+        AssertBool(Refii.Game.GameEntities.ShouldPoseInView(
+            principal: true, highlighted: false, viewVisible: false)).IsTrue();
+        AssertBool(Refii.Game.GameEntities.ShouldPoseInView(
+            principal: false, highlighted: false, viewVisible: true)).IsTrue();
+        AssertBool(Refii.Game.GameEntities.ShouldPoseInView(
+            principal: false, highlighted: false, viewVisible: false)).IsFalse();
+
+        AssertThat(Refii.Game.GameEntities.VisibleExtentCadence(heldStreak: 10, highlighted: true))
+            .IsEqual(Refii.Game.GameEntities.ExtentHighlightedRestateTicks);
+        AssertThat(Refii.Game.GameEntities.VisibleExtentCadence(heldStreak: 2, highlighted: false)).IsEqual(300);
+        AssertThat(Refii.Game.GameEntities.VisibleExtentCadence(heldStreak: 1, highlighted: false)).IsEqual(30);
+    }
 }

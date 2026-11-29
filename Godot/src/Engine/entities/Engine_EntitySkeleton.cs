@@ -1982,8 +1982,15 @@ public sealed class Engine_EntitySkeleton
 		// THE SHADOW SKELETON TAKES THE SAME BONES, ON GUEST FRAMES (every frame for a principal).
 		// A settled rig whose shadow already holds this pose has nothing to write either way; a
 		// settled rig whose shadow missed the last write runs the loop for the shadow alone.
-		bool shadowNow = Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out Skeleton3D? shadow) &&
-			!(settled && _shadowSynced);
+		bool wantShadow = Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out Skeleton3D? shadow, out bool hasShadow);
+		if (settled && !hasShadow)
+		{
+			_shadowSynced = true;
+			++WritesSkipped;
+			return;
+		}
+
+		bool shadowNow = wantShadow && !(settled && _shadowSynced);
 		if (settled && !shadowNow)
 		{
 			++WritesSkipped;
@@ -2064,13 +2071,17 @@ public sealed class Engine_EntitySkeleton
 			_wroteVersion = _bufferVersion[to];
 			_wroteSettled = alpha >= 1f;
 			// The shadow trails this write unless it took it too.
-			_shadowSynced = shadowNow;
+			_shadowSynced = ResolveShadowSyncedAfterWrite(shadowNow, hasShadow);
 		}
 		else
 		{
 			_shadowSynced = true;
 		}
 	}
+
+	/// <summary>Returns whether shadow pose sync is satisfied after a live skeleton write.</summary>
+	internal static bool ResolveShadowSyncedAfterWrite(bool wroteShadowNow, bool hasShadowProxy) =>
+		wroteShadowNow || !hasShadowProxy;
 
 	/// <summary>
 	/// Captures every live bone's current world-space position and orientation keyed by bone name so
@@ -2151,7 +2162,7 @@ public sealed class Engine_EntitySkeleton
 		_blendedFrame = Refii.Core.Engine_ProcessFrame.Current;
 		_wroteSettled = false;
 
-		bool shadowNow = Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out Skeleton3D? shadow);
+		bool shadowNow = Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out Skeleton3D? shadow, out bool hasShadow);
 		_globals ??= new Transform3D[_rig.BoneCount];
 		_inverses ??= new Transform3D[_rig.BoneCount];
 		if (_inverted is null)
@@ -2196,7 +2207,7 @@ public sealed class Engine_EntitySkeleton
 			}
 		}
 
-		_shadowSynced = shadowNow;
+		_shadowSynced = ResolveShadowSyncedAfterWrite(shadowNow, hasShadow);
 	}
 
 	/// <summary>Where the pose blend's alpha lands: pinned to either end, or genuinely between.</summary>

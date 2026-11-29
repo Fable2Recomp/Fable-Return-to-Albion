@@ -1753,6 +1753,7 @@ public sealed partial class Engine_FxSystem
 
     public void Build(FxBank bank, IEnumerable<FxPlacement> placements)
     {
+        ReleaseAllParticles();
         _instances.Clear();
         ResolvedCount = 0;
         _detachedParticles = false;
@@ -2531,6 +2532,23 @@ public sealed partial class Engine_FxSystem
         }
     }
 
+    private void ReleaseAllParticles()
+    {
+        foreach (InstanceState inst in _instances)
+        {
+            foreach (EmitterRuntime rt in inst.Emitters)
+            {
+                List<ParticleState> particles = rt.Particles;
+                for (int i = 0; i < particles.Count; i++)
+                {
+                    ReturnParticle(particles[i]);
+                }
+
+                particles.Clear();
+            }
+        }
+    }
+
     private void BeamRandomOffset(EmitterRuntime rt, float[] o)
     {
         FxEmitter d = rt.Def!;
@@ -2564,6 +2582,26 @@ public sealed partial class Engine_FxSystem
     private int ActiveBeamSerial(EmitterRuntime rt) =>
         rt.BeamSplineOverride is not null ? rt.BeamSplineSerial : (_splineOverride is not null ? _splineSerial : -1);
 
+    private static readonly float[] s_beamLocalAxis = { 0f, 3f, 0f };
+    private readonly float[] _beamEndW = new float[3];
+
+    private static void SetBeamPoint(List<float[]> into, ref int written, float x, float y, float z)
+    {
+        if (written < into.Count)
+        {
+            float[] dst = into[written];
+            dst[0] = x;
+            dst[1] = y;
+            dst[2] = z;
+        }
+        else
+        {
+            into.Add(new[] { x, y, z });
+        }
+
+        written++;
+    }
+
     /// <summary>
     /// A beam's undisplaced points into <paramref name="into"/>: a stated point list as given, two
     /// stated ends spread evenly over the authored segment count (sub_831B20E8), or the authored
@@ -2573,36 +2611,61 @@ public sealed partial class Engine_FxSystem
     private int BeamBaseline(EmitterRuntime rt, List<float[]> into)
     {
         FxEmitter d = rt.Def!;
-        into.Clear();
         float[][]? stated = rt.BeamSplineOverride ?? _splineOverride;
         if (stated is null && RequireBeamSpline)
         {
+            into.Clear();
             return 0;
         }
 
+        int written = 0;
         if (stated is { Length: > 2 })
         {
-            foreach (float[] p in stated) into.Add(new[] { p[0], p[1], p[2] });
+            foreach (float[] p in stated)
+            {
+                SetBeamPoint(into, ref written, p[0], p[1], p[2]);
+            }
+
+            if (into.Count > written)
+            {
+                into.RemoveRange(written, into.Count - written);
+            }
+
             return stated.Length - 1;
         }
 
         int nseg = Math.Max(1, d.NumSplineSegments);
-        float[] P0, P1;
+        float p0x, p0y, p0z, p1x, p1y, p1z;
         if (stated is { Length: 2 })
         {
-            P0 = stated[0];
-            P1 = stated[1];
+            float[] s0 = stated[0];
+            float[] s1 = stated[1];
+            p0x = s0[0]; p0y = s0[1]; p0z = s0[2];
+            p1x = s1[0]; p1y = s1[1]; p1z = s1[2];
         }
         else
         {
-            var endw = new float[3];
-            MatVec(rt.RotW, new[] { 0f, 3f, 0f }, endw);
-            P0 = new[] { rt.PosW[0], rt.PosW[1], rt.PosW[2] };
-            P1 = new[] { rt.PosW[0] + (endw[0] * rt.Scale), rt.PosW[1] + (endw[1] * rt.Scale), rt.PosW[2] + (endw[2] * rt.Scale) };
+            MatVec(rt.RotW, s_beamLocalAxis, _beamEndW);
+            p0x = rt.PosW[0]; p0y = rt.PosW[1]; p0z = rt.PosW[2];
+            p1x = p0x + (_beamEndW[0] * rt.Scale);
+            p1y = p0y + (_beamEndW[1] * rt.Scale);
+            p1z = p0z + (_beamEndW[2] * rt.Scale);
         }
 
-        var stepv = new[] { (P1[0] - P0[0]) / nseg, (P1[1] - P0[1]) / nseg, (P1[2] - P0[2]) / nseg };
-        for (int i = 0; i <= nseg; i++) into.Add(new[] { P0[0] + (i * stepv[0]), P0[1] + (i * stepv[1]), P0[2] + (i * stepv[2]) });
+        float invSegs = 1f / nseg;
+        float stepX = (p1x - p0x) * invSegs;
+        float stepY = (p1y - p0y) * invSegs;
+        float stepZ = (p1z - p0z) * invSegs;
+        for (int i = 0; i <= nseg; i++)
+        {
+            SetBeamPoint(into, ref written, p0x + (i * stepX), p0y + (i * stepY), p0z + (i * stepZ));
+        }
+
+        if (into.Count > written)
+        {
+            into.RemoveRange(written, into.Count - written);
+        }
+
         return nseg;
     }
 
@@ -3431,6 +3494,7 @@ public sealed partial class Engine_FxSystem
 
     public void Clear()
     {
+        ReleaseAllParticles();
         _instances.Clear();
         ResolvedCount = 0;
         _previousGlobal = null;
@@ -4056,8 +4120,6 @@ public sealed partial class Engine_FxSystem
         /// <summary>Whether a surface has gone up whole since it was built, so its tail is zeros on the server too.</summary>
         public readonly List<bool> Uploaded = new();
         public readonly List<Material?> Material = new();
-        public readonly List<byte[]> VertexBytes = new();
-        public readonly List<byte[]> AttributeBytes = new();
         public int Used;
         public Aabb Bounds;
         public bool HasBounds;
@@ -4108,8 +4170,6 @@ public sealed partial class Engine_FxSystem
             slots.LastWritten.RemoveRange(existing, removeCount);
             slots.Uploaded.RemoveRange(existing, removeCount);
             slots.Material.RemoveRange(existing, removeCount);
-            slots.VertexBytes.RemoveRange(existing, removeCount);
-            slots.AttributeBytes.RemoveRange(existing, removeCount);
         }
         else if (slots.Capacity.Count < existing)
         {
@@ -4118,8 +4178,6 @@ public sealed partial class Engine_FxSystem
             slots.LastWritten.Clear();
             slots.Uploaded.Clear();
             slots.Material.Clear();
-            slots.VertexBytes.Clear();
-            slots.AttributeBytes.Clear();
         }
     }
 
@@ -4176,8 +4234,6 @@ public sealed partial class Engine_FxSystem
             slots.LastWritten.RemoveRange(keep, removeCount);
             slots.Uploaded.RemoveRange(keep, removeCount);
             slots.Material.RemoveRange(keep, removeCount);
-            slots.VertexBytes.RemoveRange(keep, removeCount);
-            slots.AttributeBytes.RemoveRange(keep, removeCount);
         }
     }
 
@@ -4252,8 +4308,6 @@ public sealed partial class Engine_FxSystem
         slots.LastWritten.Add(0);
         slots.Uploaded.Add(false);
         slots.Material.Add(material);
-        slots.VertexBytes.Add(System.Array.Empty<byte>());
-        slots.AttributeBytes.Add(System.Array.Empty<byte>());
         InPlaceLayout.Learn(mesh, slot, capacity);
     }
 
@@ -4298,6 +4352,54 @@ public sealed partial class Engine_FxSystem
         }
     }
 
+    [ThreadStatic]
+    private static byte[]? s_writeVertexScratch;
+
+    [ThreadStatic]
+    private static byte[]? s_writeAttributeScratch;
+
+    internal static int PrepareInPlaceScratch(
+        ReadOnlySpan<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> batch,
+        int capacity,
+        int prevWritten,
+        bool uploaded,
+        int stride,
+        int uvAt,
+        int uv2At,
+        int motionAt,
+        int colourAt,
+        ref byte[]? vertexScratch,
+        ref byte[]? attributeScratch)
+    {
+        int n = batch.Length;
+        int sent = InPlaceUploadVertices(n, prevWritten, capacity, uploaded);
+        int vertexBytes = sent * 12;
+        int attributeBytes = sent * stride;
+        if (vertexScratch is null || vertexScratch.Length < vertexBytes)
+        {
+            vertexScratch = new byte[(int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(vertexBytes, 4096))];
+        }
+
+        if (attributeScratch is null || attributeScratch.Length < attributeBytes)
+        {
+            attributeScratch = new byte[(int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(attributeBytes, 4096))];
+        }
+
+        Span<byte> vertices = vertexScratch.AsSpan(0, vertexBytes);
+        Span<byte> attributes = attributeScratch.AsSpan(0, attributeBytes);
+        PackInPlace(batch, vertices, attributes, stride, uvAt, uv2At, motionAt, colourAt);
+
+        // Zero any vertices in the shared scratch between n and sent so shrinking batches and
+        // un-uploaded surfaces send degenerate zeroed tails instead of prior surface bytes.
+        if (sent > n)
+        {
+            vertices.Slice(n * 12, (sent - n) * 12).Clear();
+            attributes.Slice(n * stride, (sent - n) * stride).Clear();
+        }
+
+        return sent;
+    }
+
     /// <summary>Packs and uploads a reusable surface, timing CPU packing separately from engine submission.</summary>
     private static void WriteInPlace(
         ArrayMesh mesh,
@@ -4309,48 +4411,24 @@ public sealed partial class Engine_FxSystem
         long workAt = System.Diagnostics.Stopwatch.GetTimestamp();
         int n = list.Count;
         int stride = InPlaceLayout.AttributeStride;
-        int vertexBytes = capacity * 12;
-        int attributeBytes = capacity * stride;
-        byte[] vBuf = slots.VertexBytes[surface];
-        byte[] aBuf = slots.AttributeBytes[surface];
-        int prevWritten = slots.LastWritten[surface];
-        if (vBuf.Length < vertexBytes || aBuf.Length < attributeBytes)
-        {
-            vBuf = new byte[vertexBytes];
-            aBuf = new byte[attributeBytes];
-            slots.VertexBytes[surface] = vBuf;
-            slots.AttributeBytes[surface] = aBuf;
-            prevWritten = 0;
-        }
-
-        Span<byte> vertices = vBuf.AsSpan(0, vertexBytes);
-        Span<byte> attributes = aBuf.AsSpan(0, attributeBytes);
-        int uvAt = InPlaceLayout.UvOffset;
-        int uv2At = InPlaceLayout.Uv2Offset;
-        int motionAt = InPlaceLayout.Custom0Offset;
-        int colourAt = InPlaceLayout.Custom1Offset;
-
-        PackInPlace(CollectionsMarshal.AsSpan(list), vertices, attributes, stride, uvAt, uv2At, motionAt, colourAt);
-
-        // Only clear newly unused tail vertices between n and prevWritten; all remaining tail
-        // vertices up to capacity are already zeroed (degenerate zero-area triangles).
-        if (n < prevWritten)
-        {
-            int clearEnd = System.Math.Min(prevWritten, capacity);
-            if (clearEnd > n)
-            {
-                vertices.Slice(n * 12, (clearEnd - n) * 12).Clear();
-                attributes.Slice(n * stride, (clearEnd - n) * stride).Clear();
-            }
-        }
-
-        int sent = InPlaceUploadVertices(n, prevWritten, capacity, slots.Uploaded[surface]);
+        int sent = PrepareInPlaceScratch(
+            CollectionsMarshal.AsSpan(list),
+            capacity,
+            slots.LastWritten[surface],
+            slots.Uploaded[surface],
+            stride,
+            InPlaceLayout.UvOffset,
+            InPlaceLayout.Uv2Offset,
+            InPlaceLayout.Custom0Offset,
+            InPlaceLayout.Custom1Offset,
+            ref s_writeVertexScratch,
+            ref s_writeAttributeScratch);
         slots.LastWritten[surface] = n;
         slots.Uploaded[surface] = true;
         FableFx.FrameWork.Lap(8, ref workAt);
         Rid rid = mesh.GetRid();
-        RenderingServer.MeshSurfaceUpdateVertexRegion(rid, surface, 0, (ReadOnlySpan<byte>)vertices.Slice(0, sent * 12));
-        RenderingServer.MeshSurfaceUpdateAttributeRegion(rid, surface, 0, (ReadOnlySpan<byte>)attributes.Slice(0, sent * stride));
+        RenderingServer.MeshSurfaceUpdateVertexRegion(rid, surface, 0, (ReadOnlySpan<byte>)s_writeVertexScratch.AsSpan(0, sent * 12));
+        RenderingServer.MeshSurfaceUpdateAttributeRegion(rid, surface, 0, (ReadOnlySpan<byte>)s_writeAttributeScratch.AsSpan(0, sent * stride));
         Refii.Core.Engine_SpikeNotes.Upload((sent * 12) + (sent * stride));
         FableFx.FrameWork.Lap(9, ref workAt);
     }

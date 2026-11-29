@@ -349,14 +349,8 @@ public static class RuntimeCVarsGodot
 
             ..RuntimeCVarsAndroid.Tuning,
 
-            new("entity_skip_index", DisplayCategory, RuntimeCVarType.Bool, "false",
-                "CPU: the entity walk answers the props, markers and still scenery that have not "
-                + "changed from what it decided for them the walk before, instead of looking each "
-                + "one up again on every guest frame. The same things are drawn either way; each "
-                + "is still re-checked twice a second. Live through the debug channel."),
-
             new("entity_still_reconcile_scale", DisplayCategory, RuntimeCVarType.Int, "1",
-                "CPU, with entity_skip_index: still scenery the entity walk has not seen change is "
+                "CPU: still scenery the entity walk has not seen change is "
                 + "re-checked against the game this many times less often (1 to 8). Moving and "
                 + "animated things are unaffected; a still prop's change the game does not announce "
                 + "(its lighting after a time-of-day change, a part swapped) shows up to that many "
@@ -382,12 +376,6 @@ public static class RuntimeCVarsGodot
                 + "in that clip) is kept as one key instead of one per frame, which shrinks the "
                 + "decoded clips the characters share. The same poses either way. Takes effect at "
                 + "the next launch."),
-
-            new("fx_cpu_fastpaths", DisplayCategory, RuntimeCVarType.Bool, "false",
-                "Effects: the main thread's shortcuts that draw the same picture: a particle's fade "
-                + "tested before its size and colour, no back-to-front sort for additive batches, "
-                + "the batches' bounds and step-alpha writes trimmed. The debug channel's render op "
-                + "(fxFastPaths) flips it live."),
 
             ..RuntimeCVarsAndroid.EffectsAndCanvas,
 

@@ -77,6 +77,11 @@ public partial class GameGoldenCock : Node
 
     private void PollInteraction()
     {
+        if (Actors.Count == 0 && !OwnsInput && !_waiting)
+        {
+            return;
+        }
+
         var state = Fable2Bridge.GetNewGameState();
         uint interaction = Fable2Bridge.GetGoldenCockInteraction();
         if (_generation != state.Generation)

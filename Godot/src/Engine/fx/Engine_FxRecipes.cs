@@ -137,6 +137,11 @@ public static class Engine_FxRecipes
 	}
 
 	private static readonly Dictionary<uint, EntityAnchor> _entityAnchors = new();
+	private static readonly List<uint> _goneEntityAddresses = new();
+	private static bool _hasActiveEntityRecipes;
+
+	/// <summary>True while an entity-targeting recipe is active or existing entity anchors need cleanup.</summary>
+	public static bool HasActiveEntityRecipes => _hasActiveEntityRecipes || _entityAnchors.Count > 0;
 
 	/// <summary>
 	/// Once per frame after the entity walk: dresses every live entity an active recipe names
@@ -197,22 +202,19 @@ public static class Engine_FxRecipes
 			}
 		}
 
-		List<uint>? gone = null;
+		_goneEntityAddresses.Clear();
 		foreach ((uint address, EntityAnchor anchor) in _entityAnchors)
 		{
 			if (!anchor.Seen)
 			{
 				Drop(anchor);
-				(gone ??= new List<uint>()).Add(address);
+				_goneEntityAddresses.Add(address);
 			}
 		}
 
-		if (gone is not null)
+		for (int i = 0; i < _goneEntityAddresses.Count; i++)
 		{
-			foreach (uint address in gone)
-			{
-				_entityAnchors.Remove(address);
-			}
+			_entityAnchors.Remove(_goneEntityAddresses[i]);
 		}
 	}
 
@@ -328,6 +330,7 @@ public static class Engine_FxRecipes
 
 		_entityAnchors.Clear();
 		_withAnchors.Clear();
+		_hasActiveEntityRecipes = false;
 	}
 
 	/// <summary>How many recipes are active this frame, for the FX report.</summary>
@@ -337,6 +340,7 @@ public static class Engine_FxRecipes
 	public static void Begin()
 	{
 		_active.Clear();
+		_hasActiveEntityRecipes = false;
 		Engine_FxPlayer.BeginLiveEffects();
 		foreach (Recipe recipe in All)
 		{
@@ -352,6 +356,10 @@ public static class Engine_FxRecipes
 				if (HostBridge.TryGetModValue(name, out float value) && value == recipe.Match)
 				{
 					_active.Add(recipe);
+					if (recipe.Entities is { Count: > 0 } && recipe.With.Length == 0)
+					{
+						_hasActiveEntityRecipes = true;
+					}
 					break;
 				}
 			}

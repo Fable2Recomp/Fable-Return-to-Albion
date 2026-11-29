@@ -97,11 +97,11 @@ public sealed class Engine_ClipPlayhead
 		double rawPrevious = previous;
 		double stamp = tick;
 		double span = 1.0;
-		if (Started && cut && previous == current && tick > _stamp)
+		if (Started && cut && previous == current && (tick > _stamp || current != _current))
 		{
 			if (System.Math.Abs(Rate) > 1e-3)
 			{
-				double elapsed = System.Math.Clamp(tick - _stamp, 1.0, 4.0);
+				double elapsed = System.Math.Clamp(System.Math.Max(tick - _stamp, 1.0), 1.0, 4.0);
 				double inferred = Gap(current - _current) / elapsed;
 				if (inferred >= -RestartSeconds && inferred < RestartSeconds)
 				{
