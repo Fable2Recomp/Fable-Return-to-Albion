@@ -1,14 +1,13 @@
 // Targeting highlight silhouette: one object's second draw into the half-res highlight
 // buffer, the host's `PSHADER_OUTLINEMATERIAL_GLT1` (Shaders.sbk entry 1076, blob 0520).
 //
-// The guest's pixel shader samples the resolved scene depth, linearises both depths and
-// discards where the object is more than 0.15 units behind the scene; everything else writes the
-// flat `g_OutliningColour`. Here the colour is replaced by the object's SLOT (R = slot / 8), and
-// G = 1 is written whether or not the pixel survived the clip — that is the silhouette the
-// composite keeps its glow off, which the guest writes to stencil bit 0x20 with the z-test OFF.
+// Forward+ writes (R = slot / 8, G = 1, B = clamp(-VERTEX.z / 256.0, 0.0, 1.0)) and defers
+// scene-depth occlusion (`-VERTEX.z <= scene + 0.15`) to `fable_postfx_highlightprep.glsl`, where
+// the exact current frame's scene depth is bound. G = 1 marks the full silhouette so the
+// composite keeps its glow off (`stencil 0x20`).
 //
-// The scene depth is the previous frame's (the capture runs in the main viewport's PostOpaque,
-// after this viewport has drawn), the same trade the additive FX layer makes.
+// On Mobile (where the compute post chain does not run), scene depth uses the previous frame's
+// `fx_scene_depth` capture, preserving the guarded `abs(view.w) > 1e-6` projection test.
 shader_type spatial;
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled, ambient_light_disabled, specular_disabled;
 #if CURRENT_RENDERER == RENDERER_FORWARD_PLUS
@@ -29,8 +28,8 @@ const float OcclusionTolerance = 0.15;
 
 void fragment() {
 	// D3D12 / Intel Arc DXIL warning: NEVER place `discard;` before the tail of `fragment()`.
-	// Precompute UV derivatives in uniform control flow, guard depth work inside `if (!should_discard)`
-	// using explicit `textureGrad`/`textureLod`, and emit ONE tail `if (should_discard) { discard; }`.
+	// Precompute UV derivatives in uniform control flow, guard texture work inside `if (!should_discard)`
+	// using explicit `textureGrad`/`textureLod`, and emit ONE tail `if (should_discard) { discard; }` on non-Forward+.
 	vec2 uv_dx = dFdx(UV);
 	vec2 uv_dy = dFdy(UV);
 	bool should_discard = false;
@@ -42,6 +41,11 @@ void fragment() {
 		}
 	}
 
+#if CURRENT_RENDERER == RENDERER_FORWARD_PLUS
+	float encoded_depth = clamp(-VERTEX.z / 256.0, 0.0, 1.0);
+	ALBEDO = should_discard ? vec3(0.0) : vec3(slot / 8.0, 1.0, encoded_depth);
+	ALPHA = should_discard ? 0.0 : 1.0;
+#else
 	float visible = 1.0;
 	if (!should_discard && fx_scene_depth_valid > 0.5) {
 		float z = REFII_SCENE_DEPTH(SCREEN_UV).r;
@@ -54,9 +58,6 @@ void fragment() {
 	}
 
 	ALBEDO = should_discard ? vec3(0.0) : vec3(visible * slot / 8.0, 1.0, 0.0);
-#if CURRENT_RENDERER == RENDERER_FORWARD_PLUS
-	ALPHA = should_discard ? 0.0 : 1.0;
-#else
 	if (should_discard) {
 		discard;
 	}

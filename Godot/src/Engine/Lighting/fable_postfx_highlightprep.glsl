@@ -23,11 +23,23 @@ layout(set = 0, binding = 2, std430) restrict readonly buffer Objects {
 	vec4 data[];
 } objects;
 
+layout(set = 0, binding = 3) uniform sampler2D depth_tex;
+
 layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	int slots;
 	float pad0;
+	vec4 depth;
 } push;
+
+const float OcclusionTolerance = 0.15;
+
+float linear_depth(float z) {
+	float view_z = push.depth.x * z + push.depth.y;
+	float view_w = push.depth.z * z + push.depth.w;
+	float safe_w = abs(view_w) > 1e-6 ? view_w : 1e-6;
+	return -view_z / safe_w;
+}
 
 void main() {
 	ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
@@ -36,11 +48,23 @@ void main() {
 	}
 
 	ivec2 hi = textureSize(layer_tex, 0) - ivec2(1);
-	float r = texelFetch(layer_tex, clamp(coord, ivec2(0), hi), 0).r;
-	int slot = int(round(r * 8.0));
+	vec4 sil = texelFetch(layer_tex, clamp(coord, ivec2(0), hi), 0);
+	int slot = int(round(sil.r * 8.0));
 	vec4 v = vec4(0.0);
-	if (slot >= 1 && slot <= push.slots) {
-		v = objects.data[(slot - 1) * 3];
+	if (slot >= 1 && slot <= push.slots && sil.g > 0.5) {
+		float sil_depth = sil.b * 256.0;
+		ivec2 dsize = textureSize(depth_tex, 0);
+		ivec2 dhi = dsize - ivec2(1);
+		ivec2 d0 = clamp(ivec2((vec2(coord) / vec2(push.size)) * vec2(dsize)), ivec2(0), dhi);
+		ivec2 d1 = clamp(d0 + ivec2(1), ivec2(0), dhi);
+		float s00 = linear_depth(texelFetch(depth_tex, ivec2(d0.x, d0.y), 0).r);
+		float s10 = linear_depth(texelFetch(depth_tex, ivec2(d1.x, d0.y), 0).r);
+		float s01 = linear_depth(texelFetch(depth_tex, ivec2(d0.x, d1.y), 0).r);
+		float s11 = linear_depth(texelFetch(depth_tex, ivec2(d1.x, d1.y), 0).r);
+		float scene = max(max(s00, s10), max(s01, s11));
+		if (sil_depth <= scene + OcclusionTolerance) {
+			v = objects.data[(slot - 1) * 3];
+		}
 	}
 
 	imageStore(dst_image, coord, v);

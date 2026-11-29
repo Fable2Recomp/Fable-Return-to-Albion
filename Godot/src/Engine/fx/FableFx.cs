@@ -619,6 +619,7 @@ public partial class FableFx : Node3D
 	public override void _ExitTree()
 	{
 		Engine_FxDriver.Unregister(this);
+		_system.Clear();
 		FreeLayerInstances();
 	}
 

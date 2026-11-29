@@ -131,6 +131,8 @@ public static class Engine_RefiiConfig
         }
     }
 
+    private const long StatThrottleMs = 500;
+
     /// <summary>
     /// Every key in the file, or an empty set when it is missing or unreadable.
     /// </summary>
@@ -147,8 +149,17 @@ public static class Engine_RefiiConfig
             return new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
 
-        // Parsed once per change, keyed on path and write time; readers ask per second or per
-        // relight.
+        // Parsed once per change, keyed on path and write time; stat calls are throttled so
+        // per-frame readers do not hit the filesystem every frame.
+        long now = System.Environment.TickCount64;
+        lock (_cacheGate)
+        {
+            if (IsStatThrottled(now, _lastStatTick, _cached is not null, _cachedPath == path))
+            {
+                return ApplyOverrides(_cached!);
+            }
+        }
+
         DateTime stamp;
         try
         {
@@ -163,6 +174,7 @@ public static class Engine_RefiiConfig
         {
             if (_cached is not null && _cachedPath == path && _cachedStamp == stamp)
             {
+                _lastStatTick = now;
                 return ApplyOverrides(_cached);
             }
         }
@@ -183,10 +195,24 @@ public static class Engine_RefiiConfig
             _cached = values;
             _cachedPath = path;
             _cachedStamp = stamp;
+            _lastStatTick = now;
         }
 
         Engine_Switches.Invalidate();
         return ApplyOverrides(values);
+    }
+
+    /// <summary>True when a cached config read can skip disk stat within the throttle window.</summary>
+    internal static bool IsStatThrottled(long nowTick, long lastStatTick, bool hasCache, bool samePath) =>
+        hasCache && samePath && lastStatTick != long.MinValue && (nowTick - lastStatTick) < StatThrottleMs;
+
+    /// <summary>Resets the stat throttle so the next <see cref="Read"/> checks disk immediately.</summary>
+    internal static void InvalidateStatThrottleForTest()
+    {
+        lock (_cacheGate)
+        {
+            _lastStatTick = long.MinValue;
+        }
     }
 
     /// <summary>
@@ -198,12 +224,16 @@ public static class Engine_RefiiConfig
     {
         long now = System.Environment.TickCount64;
         long last = System.Threading.Interlocked.Read(ref _lastPollTick);
-        if (now - last < 500)
+        if (now - last < StatThrottleMs)
         {
             return;
         }
 
         System.Threading.Interlocked.Exchange(ref _lastPollTick, now);
+        lock (_cacheGate)
+        {
+            _lastStatTick = long.MinValue;
+        }
         _ = Read(out _);
     }
 
@@ -213,6 +243,7 @@ public static class Engine_RefiiConfig
     private static string _resolvedPath = string.Empty;
     private static Engine_Title? _resolvedFor;
     private static DateTime _cachedStamp;
+    private static long _lastStatTick = long.MinValue;
     private static long _lastPollTick = long.MinValue;
     private static readonly SortedDictionary<string, string> _overrides = new(StringComparer.OrdinalIgnoreCase);
 

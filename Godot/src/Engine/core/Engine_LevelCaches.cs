@@ -72,6 +72,7 @@ public static partial class Engine_LevelCaches
 		Refii.Fx.FableFx.ClearRegionCaches();
 		Refii.Fx.Engine_FxMeshTwins.ClearRegionCaches();
 		Refii.Entities.Engine_EntityHighlight.Forget();
+		Refii.Core.Engine_TitleGame.Active.ClearStatedHighlights();
 		Refii.Entities.Engine_EntityAppearance.ForgetAll();
 		Refii.Entities.Engine_ShadowProxy.Forget();
 		Refii.Level.Engine_PropShadow.Forget();

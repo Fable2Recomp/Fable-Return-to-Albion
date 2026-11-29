@@ -562,8 +562,8 @@ public sealed class FxFastPathsTests
 			try { Engine_FxFastPaths.ReadRequest(invalid.RootElement); } catch (ArgumentException) { rejected = true; }
 			AssertThat(rejected).IsTrue();
 			Engine_FxFastPaths.Configure(new Dictionary<string, string>());
-			AssertThat(Engine_FxFastPaths.Enabled).IsFalse();
-			Engine_FxFastPaths.Configure(new Dictionary<string, string> { [Engine_FxFastPaths.Key] = "true" });
+			AssertThat(Engine_FxFastPaths.Enabled).IsTrue();
+			Engine_FxFastPaths.Configure(new Dictionary<string, string> { [Engine_FxFastPaths.Key] = "false" });
 			AssertThat(Engine_FxFastPaths.Enabled).IsTrue();
 		}
 		finally { Engine_FxFastPaths.Enabled = before; }

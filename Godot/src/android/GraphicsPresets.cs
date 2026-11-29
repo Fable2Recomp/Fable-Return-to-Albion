@@ -220,14 +220,9 @@ public static class GraphicsPresets
             // fragment instructions. S25+ 15.2 / 15.4 / 15.6 -> 12.4 / 13.3 / 13.3 (-15%); an
             // Adreno 640 30%.
             ["shader_variant"] = "lite",
-            // The entity walk's skip index: the same entities drawn. S25+ entities 3.17 -> 2.79 /
-            // 2.82 ms; the S10e's 13.5 -> 10.3-11.2 ms.
-            ["entity_skip_index"] = "true",
             // Entity creation's frame budget: off in both until measured on a phone (5 suggested
             // for Low).
             ["entity_create_budget_ms"] = "0",
-            // The effects' main-thread shortcuts: 0.4-0.5 ms of the S10e's FX step.
-            ["fx_cpu_fastpaths"] = "true",
             // Zero-energy fillers pinning Mobile's per-draw light counts, so walking past lamps asks
             // for no new pipelines; the same picture and GPU work. On an Adreno 640 (no ubershaders)
             // a 40 s walk through Bowerstone compiled 31-39 pipelines, 0.4-2.9 s each, and 7 with

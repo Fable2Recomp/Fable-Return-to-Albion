@@ -393,10 +393,6 @@ public partial class GameEntities : Node3D
     {
         switch (name)
         {
-            case "entity_skip_index":
-                SkipIndexEnabled = Refii.Core.Engine_RefiiConfig.Bool(
-                    Refii.Core.Engine_RefiiConfig.Read(out _), name, false);
-                break;
             case Refii.Core.Engine_TickTimeline.ArrivalFitKey:
                 Refii.Core.Engine_TickTimeline.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
                 break;
@@ -713,7 +709,13 @@ public partial class GameEntities : Node3D
 
         // Entities a mod's FX recipe dresses (the Blades' swords): placed from this walk's
         // records, dropped when they leave it.
-        Refii.Fx.Engine_FxRecipes.ApplyEntities(entities, e => ToGodot(e.Position, e.Rotation), (Node3D?)GameFx.Current ?? this);
+        if (Refii.Fx.Engine_FxRecipes.HasActiveEntityRecipes)
+        {
+            Refii.Fx.Engine_FxRecipes.ApplyEntities(
+                entities,
+                _entityRecipeTransform ??= e => ToGodot(e.Position, e.Rotation),
+                (Node3D?)GameFx.Current ?? this);
+        }
 
         if (entities.Count == 0)
         {
@@ -1638,6 +1640,7 @@ public partial class GameEntities : Node3D
                         node.Skeleton = new NodePath();
                         node.Skin = null;
                         Refii.Entities.Engine_ShadowProxy.Sync(node);
+                        Refii.Entities.Engine_EntityHighlight.Sync(node);
                         if (GodotObject.IsInstanceValid(stale.Node))
                         {
                             stale.Node.GetParent()?.RemoveChild(stale.Node);
@@ -1702,6 +1705,7 @@ public partial class GameEntities : Node3D
 
                     // Last: the cull range, the shadow reach and the rig above are what it copies.
                     Refii.Entities.Engine_ShadowProxy.Sync(node);
+                    Refii.Entities.Engine_EntityHighlight.Sync(node);
                 }
                 else if (!adopted && Due(entity.Address, ReconcileTicks) &&
                          !(_batches?.Contains(entity.Address) ?? false))
@@ -2063,7 +2067,7 @@ public partial class GameEntities : Node3D
                         }
                     }
 
-                    bool inView = principal || PosedThisTick(entity.Address, measurable, rigWorld, nowMs);
+                    bool inView = ShouldPoseInView(principal, entity.Highlighted, PosedThisTick(entity.Address, measurable, rigWorld, nowMs));
 
                     if ((inView || principal) && IsDynamicShadowEntity(entity.Address))
                     {
@@ -2079,7 +2083,8 @@ public partial class GameEntities : Node3D
                         eyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius;
                     bool disarticulated = _disarticulated.ContainsKey(entity.Address);
                     Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(
-                        rig.Node, principal || disarticulated || (_movers.Contains(entity.Address) && fullRate));
+                        rig.Node, principal || disarticulated || (_movers.Contains(entity.Address) && fullRate),
+                        isPrincipal: principal);
                     bool neverPosed = !_boneWriteAskedMs.TryGetValue(entity.Address, out ulong askedMs);
                     bool settledStaticProp = !principal && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
                         !_movers.Contains(entity.Address) &&
@@ -2180,10 +2185,6 @@ public partial class GameEntities : Node3D
                                     if (!rig.IsSettled)
                                     {
                                         _reblending.Add(entity.Address);
-                                        if (fullRate)
-                                        {
-                                            Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(rig.Node, true);
-                                        }
                                     }
                                 }
                             }
@@ -2193,10 +2194,6 @@ public partial class GameEntities : Node3D
                                 if (!animator.IsSettled)
                                 {
                                     _animating.Add(entity.Address);
-                                    if (fullRate)
-                                    {
-                                        Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(rig.Node, true);
-                                    }
                                 }
                                 if (fold)
                                 {
@@ -2207,6 +2204,14 @@ public partial class GameEntities : Node3D
 
                             clipTicks += SectionClock() - clipFrom;
                         }
+                    }
+                    else if (!holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp &&
+                        _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? offscreenAnim) &&
+                        offscreenAnim.IsCharacterRig)
+                    {
+                        long clipFrom = SectionClock();
+                        offscreenAnim.Begin(entity.Address, writeBones: false, out _);
+                        clipTicks += SectionClock() - clipFrom;
                     }
                 }
 
@@ -3666,6 +3671,7 @@ public partial class GameEntities : Node3D
         if (syncProxy)
         {
             Refii.Entities.Engine_ShadowProxy.Sync(node);
+            Refii.Entities.Engine_EntityHighlight.Sync(node);
         }
 
         if (_alignReports < RigReportLimit)
@@ -3733,6 +3739,7 @@ public partial class GameEntities : Node3D
 
                 // After the release, which hands the BODY its shadow back: the proxy casts.
                 Refii.Entities.Engine_ShadowProxy.Sync(node);
+                Refii.Entities.Engine_EntityHighlight.Sync(node);
                 _lastModelHash.TryGetValue(address, out uint modelHash);
                 _nodeUid.TryGetValue(address, out ulong uid);
                 TryStartPendingCrumble(address, node, mesh, GlobalTransform, modelHash, uid);
@@ -3822,8 +3829,8 @@ public partial class GameEntities : Node3D
     /// <summary>Scratch for <see cref="RetryRigs"/> — a set cannot be edited while walked.</summary>
     private readonly HashSet<uint> _rigged = new();
 
-    /// <summary>Half a second at 60fps between rig retries.</summary>
-    private const int RigRetryTicks = 30;
+    /// <summary>Four ticks (~0.13 s) between rig retries so late-rigged combat creatures bind promptly.</summary>
+    private const int RigRetryTicks = 4;
 
     /// <summary>
     /// How long the live entity count must hold steady before anything is reported.
@@ -5338,19 +5345,14 @@ public partial class GameEntities : Node3D
     /// <summary>Prologues answered from <see cref="_nothingToDraw"/> this walk.</summary>
     private int _prologueSkipped;
 
+    private System.Func<HostBridge.GuestEntity, Transform3D>? _entityRecipeTransform;
+
     /// <summary>
-    /// `entity_skip_index`: whether the walk answers unchanged entities from the last walk's skip
-    /// verdicts (<see cref="Refii.Entities.Engine_EntitySkipIndex"/>) rather than re-running the
-    /// lookups of the skip paths. Off by default; the debug channel's `render entitySkipIndex=`
-    /// switches it live, and the next walk starts the index afresh.
+    /// Static entity skip index (<see cref="Refii.Entities.Engine_EntitySkipIndex"/>), always enabled
+    /// so unchanged scenery answers from the previous walk's verdicts; the debug channel's
+    /// <c>render entitySkipIndex=</c> still toggles it live for diagnostics.
     /// </summary>
-    /// <remarks>
-    /// The same entities are skipped, owned, drawn and counted either way. Every verdict is also
-    /// re-asked on the entity's reconcile cadence (one walk in <see cref="ReconcileTicks"/>), so
-    /// one an input outside the hooks undid would hold for half a second at worst.
-    /// </remarks>
-    public static bool SkipIndexEnabled = Refii.Core.Engine_RefiiConfig.Bool(
-        Refii.Core.Engine_RefiiConfig.Read(out _), "entity_skip_index", false);
+    public static bool SkipIndexEnabled = true;
 
     /// <summary>
     /// `entity_still_reconcile_scale`: how many reconcile periods an entity answered from the skip
@@ -6154,7 +6156,7 @@ public partial class GameEntities : Node3D
         // per character per frame is work the renderer does not need. Once a rig's stated box
         // has enclosed two consecutive checks without overflowing, its restate cadence drops tenfold.
         int streak = _extentHeldStreak.GetValueOrDefault(address);
-        int cadence = streak >= 2 ? ExtentSettledRestateTicks : ExtentRestateTicks;
+        int cadence = VisibleExtentCadence(streak, Refii.Entities.Engine_EntityHighlight.IsLit(node));
         if (!Due(address, cadence) || Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
         {
             return;
@@ -6205,6 +6207,7 @@ public partial class GameEntities : Node3D
             Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.EntityExtent);
             proxy.CustomAabb = stated;
         }
+        Refii.Entities.Engine_EntityHighlight.SyncBounds(node, stated);
     }
 
     private readonly Dictionary<uint, int> _extentHeldStreak = new();
@@ -6227,6 +6230,17 @@ public partial class GameEntities : Node3D
 
     /// <summary>Half a second at 60fps. The box bounds the pose; it need not track it.</summary>
     private const int ExtentRestateTicks = 30;
+
+    /// <summary>Fast restate cadence for actively highlighted entities during lunges/swings.</summary>
+    public const int ExtentHighlightedRestateTicks = 4;
+
+    /// <summary>Whether a rig should be treated as in-view for bone posing this tick.</summary>
+    public static bool ShouldPoseInView(bool principal, bool highlighted, bool viewVisible) =>
+        principal || highlighted || viewVisible;
+
+    /// <summary>Restate cadence for visible extent bounds; lit entities refresh quickly during leaps/swings.</summary>
+    public static int VisibleExtentCadence(int heldStreak, bool highlighted) =>
+        highlighted ? ExtentHighlightedRestateTicks : (heldStreak >= 2 ? ExtentSettledRestateTicks : ExtentRestateTicks);
 
     private int _extentStated;
 
@@ -7375,15 +7389,26 @@ public partial class GameEntities : Node3D
     private (Vector3 Centre, float Radius)? ViewSphereOf(uint address)
     {
         uint frame = Refii.Core.Engine_GuestFrame.Frame;
-        if (_viewSpheres.TryGetValue(address, out (uint Frame, (Vector3 Centre, float Radius)? Sphere) cached) &&
-            cached.Frame == frame)
+        bool hadCached = _viewSpheres.TryGetValue(address, out (uint Frame, (Vector3 Centre, float Radius)? Sphere) cached);
+        if (hadCached && cached.Frame == frame && cached.Sphere.HasValue)
         {
             return cached.Sphere;
         }
 
         (Vector3 Centre, float Radius)? sphere = HostBridge.GetEntityViewSphere(address);
-        _viewSpheres[address] = (frame, sphere);
-        return sphere;
+        if (sphere.HasValue)
+        {
+            _viewSpheres[address] = (frame, sphere);
+            return sphere;
+        }
+
+        if (hadCached && cached.Sphere.HasValue)
+        {
+            _viewSpheres[address] = (frame, cached.Sphere);
+            return cached.Sphere;
+        }
+
+        return null;
     }
 
     /// <summary>Each rig's stated view sphere and the guest frame it was read on.</summary>

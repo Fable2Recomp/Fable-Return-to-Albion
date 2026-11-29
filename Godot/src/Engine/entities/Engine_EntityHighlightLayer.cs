@@ -239,6 +239,7 @@ public partial class Engine_EntityHighlightLayer : Node
     {
         _host ??= GetViewport();
         _windowHost ??= _host;
+        Engine_EntityHighlight.WarmShader();
 
         // Cleared to zero, the guest's own clear (`sub_82A6A1D0`, 0x82a6a28c..0x82a6a2a4). Only
         // R and G are read — the slot and the silhouette — so the alpha channel never matters.
@@ -394,6 +395,7 @@ public partial class Engine_EntityHighlightLayer : Node
             Math.Max((int)(v.Y * scale3D) / 2, 1));
         if (size == _size) return;
         _size = size;
+        _widthPollCountdown = 0;
         _viewport.Size = size;
         _layerRd = ViewportTexRid();
         _layerRdSize = _layerRd.IsValid ? size : default;
@@ -427,13 +429,22 @@ public partial class Engine_EntityHighlightLayer : Node
         _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
 
         // The stated width, read here because this is the main thread; the post chain runs on
-        // the render thread and must not reach into the guest.
+        // the render thread and must not reach into the guest. Once read, refresh periodically or
+        // on viewport resize to avoid P/Invoking every highlighted frame.
         if (active)
         {
-            int texels = Refii.Core.Engine_TitleGame.Active.HighlightWidthTexels;
-            if (texels > 0)
+            if (WidthTexels <= 0 || _widthPollCountdown <= 0)
             {
-                WidthTexels = texels;
+                int texels = Refii.Core.Engine_TitleGame.Active.HighlightWidthTexels;
+                if (texels > 0)
+                {
+                    WidthTexels = texels;
+                }
+                _widthPollCountdown = WidthPollIntervalFrames;
+            }
+            else
+            {
+                --_widthPollCountdown;
             }
         }
 
@@ -515,8 +526,10 @@ public partial class Engine_EntityHighlightLayer : Node
     private static bool Gather(Vector3 camera, Target[] targets)
     {
         bool any = false;
-        foreach (Engine_EntityHighlight.Lit lit in Engine_EntityHighlight.Active())
+        Engine_EntityHighlight.CopyActive(ActiveScratch);
+        for (int i = 0; i < ActiveScratch.Count; ++i)
         {
+            Engine_EntityHighlight.Lit lit = ActiveScratch[i];
             if (lit.Slot < 1 || lit.Slot > Slots || !TryBounds(lit.Node, out Aabb box))
             {
                 continue;
@@ -535,6 +548,10 @@ public partial class Engine_EntityHighlightLayer : Node
 
         return any;
     }
+
+    private const int WidthPollIntervalFrames = 30;
+    private int _widthPollCountdown;
+    private static readonly System.Collections.Generic.List<Engine_EntityHighlight.Lit> ActiveScratch = new(Slots);
 
     /// <summary>
     /// The world box of every visible body mesh under <paramref name="node"/> — the host's
@@ -565,6 +582,11 @@ public partial class Engine_EntityHighlightLayer : Node
             {
                 stack.Push(n.GetChild(i));
             }
+        }
+
+        if (any)
+        {
+            box = Engine_EntityHighlight.GrowHighlightBounds(box);
         }
 
         return any;

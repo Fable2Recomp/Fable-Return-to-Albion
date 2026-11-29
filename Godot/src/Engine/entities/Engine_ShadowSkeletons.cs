@@ -35,6 +35,7 @@ public static class Engine_ShadowSkeletons
 
 	private sealed class Entry
 	{
+		public Skeleton3D? Live;
 		public required Skeleton3D? Shadow;
 		public required MeshInstance3D Body;
 		public required MeshInstance3D Proxy;
@@ -45,6 +46,7 @@ public static class Engine_ShadowSkeletons
 
 	private static readonly Dictionary<Skeleton3D, Entry> ByLive = new();
 	private static readonly Dictionary<MeshInstance3D, Entry> ByBody = new();
+	private static readonly List<MeshInstance3D> DeadBodies = new();
 
 	private static readonly bool GuestRate = System.Environment.GetEnvironmentVariable("REFII_SHADOW_GUEST_RATE") != "0";
 
@@ -127,7 +129,7 @@ public static class Engine_ShadowSkeletons
 
 		shadow.MotionScale = live.MotionScale;
 		proxy.AddChild(shadow);
-		var entry = new Entry { Shadow = shadow, Body = body, Proxy = proxy, EveryFrame = wasEveryFrame, PlacePending = true };
+		var entry = new Entry { Live = live, Shadow = shadow, Body = body, Proxy = proxy, EveryFrame = wasEveryFrame, PlacePending = true };
 		ByLive[live] = entry;
 		ByBody[body] = entry;
 		return shadow;
@@ -163,13 +165,13 @@ public static class Engine_ShadowSkeletons
 	}
 
 	/// <summary>The rig's rate: a principal's shadow is written and placed every frame, anyone else's on guest frames.</summary>
-	public static void SetEveryFrame(Skeleton3D live, bool everyFrame)
+	public static void SetEveryFrame(Skeleton3D live, bool everyFrame, bool isPrincipal = false)
 	{
 		if (ByLive.TryGetValue(live, out Entry? entry))
 		{
 			entry.EveryFrame = everyFrame;
 		}
-		else if (everyFrame)
+		else if (everyFrame && isPrincipal)
 		{
 			++EveryFrameMisses;
 		}
@@ -182,15 +184,24 @@ public static class Engine_ShadowSkeletons
 	/// Whether a writer of <paramref name="live"/> should mirror this frame's bones into the
 	/// shadow skeleton, and which one. False when the rig has no proxy.
 	/// </summary>
-	public static bool WriteNow(Skeleton3D live, out Skeleton3D? shadow)
+	public static bool WriteNow(Skeleton3D live, out Skeleton3D? shadow) =>
+		WriteNow(live, out shadow, out _);
+
+	/// <summary>
+	/// Whether a writer of <paramref name="live"/> should mirror this frame's bones into the
+	/// shadow skeleton, which one, and whether this rig has an active shadow proxy at all.
+	/// </summary>
+	public static bool WriteNow(Skeleton3D live, out Skeleton3D? shadow, out bool hasShadow)
 	{
 		if (!ByLive.TryGetValue(live, out Entry? entry) || entry.Shadow is null ||
 			!GodotObject.IsInstanceValid(entry.Shadow))
 		{
 			shadow = null;
+			hasShadow = false;
 			return false;
 		}
 
+		hasShadow = true;
 		shadow = entry.Shadow;
 		if ((entry.EveryFrame && PrincipalEveryFrame) || !GuestRate)
 		{
@@ -248,25 +259,42 @@ public static class Engine_ShadowSkeletons
 			return;
 		}
 
+		bool guestFrame = Refii.Core.Engine_GuestFrame.Changed;
+		DeadBodies.Clear();
 		foreach (Entry entry in ByBody.Values)
 		{
 			if (!GodotObject.IsInstanceValid(entry.Body) || !GodotObject.IsInstanceValid(entry.Proxy))
 			{
+				DeadBodies.Add(entry.Body);
 				continue;
 			}
 
+			bool checkVisible = guestFrame || entry.PlacePending || entry.LastVisible is null;
 			if (entry.PlacePending)
 			{
 				Place(entry);
 				++CaughtUpPlacements;
 			}
 
-			bool visible = entry.Body.IsVisibleInTree();
-			if (entry.LastVisible != visible)
+			if (checkVisible)
 			{
-				entry.LastVisible = visible;
-				entry.Proxy.Visible = visible;
+				bool visible = entry.Body.IsVisibleInTree();
+				if (entry.LastVisible != visible)
+				{
+					entry.LastVisible = visible;
+					entry.Proxy.Visible = visible;
+				}
 			}
+		}
+
+		if (DeadBodies.Count > 0)
+		{
+			foreach (MeshInstance3D body in DeadBodies)
+			{
+				Forget(body);
+			}
+
+			DeadBodies.Clear();
 		}
 	}
 
@@ -290,19 +318,10 @@ public static class Engine_ShadowSkeletons
 			return;
 		}
 
-		Skeleton3D? liveKey = null;
-		foreach ((Skeleton3D live, Entry candidate) in ByLive)
+		if (entry.Live is not null && ByLive.TryGetValue(entry.Live, out Entry? liveEntry) &&
+			ReferenceEquals(liveEntry, entry))
 		{
-			if (ReferenceEquals(candidate, entry))
-			{
-				liveKey = live;
-				break;
-			}
-		}
-
-		if (liveKey is not null)
-		{
-			ByLive.Remove(liveKey);
+			ByLive.Remove(entry.Live);
 		}
 
 		if (entry.Shadow is not null && GodotObject.IsInstanceValid(entry.Shadow))

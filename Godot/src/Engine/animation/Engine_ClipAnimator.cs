@@ -714,8 +714,30 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	/// <summary>The skeleton's parent table, read once — see Apply.</summary>
 	private int[]? _parents;
 
+	/// <summary>Maximum guest ticks (~400 ms at 15 Hz) to hold an active character rig on transient empty leaf lists.</summary>
+	public const int CharacterEmptyGraceTicks = 6;
+
 	private int _emptyControllerStreak;
 	private int _emptySkipRemaining;
+	private int _transientEmptyTicks;
+	private uint _transientEmptyGuestFrame;
+
+	/// <summary>
+	/// Number of guest frames to skip polling after consecutive empty controller reads.
+	/// Character rigs always poll continuously so combat transitions never freeze for a full second.
+	/// </summary>
+	public static int NextEmptySkipFrames(bool isCharacterRig, int emptyStreak) =>
+		!isCharacterRig && emptyStreak >= 3 ? 15 : 0;
+
+	/// <summary>
+	/// Whether a clip-driven character rig should keep holding its host pose across a transient
+	/// zero-leaf guest snapshot rather than snapping to <see cref="Engine_EntitySkeleton.Follow"/>.
+	/// </summary>
+	public static bool ShouldHoldCharacterOnTransientEmpty(
+		bool isCharacterRig, bool hasWritten, int activeChannels,
+		uint flags, int emptyTicks) =>
+		isCharacterRig && hasWritten && activeChannels > 0 &&
+		(flags & 10u) == 0u && emptyTicks <= CharacterEmptyGraceTicks;
 
 	/// <summary>
 	/// Advances this rig's clips and, when <paramref name="writeBones"/>, poses the skeleton.
@@ -773,7 +795,13 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
 		if (guestFrame == 0u || guestFrame != _readFrame || entity != _readEntity)
 		{
-			if (entity == _readEntity && _emptySkipRemaining > 0)
+			if (entity != _readEntity)
+			{
+				_transientEmptyTicks = 0;
+				_transientEmptyGuestFrame = 0u;
+			}
+
+			if (!IsCharacterRig && entity == _readEntity && _emptySkipRemaining > 0)
 			{
 				--_emptySkipRemaining;
 				_readFrame = guestFrame;
@@ -785,10 +813,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				_readEntity = entity;
 				if (_readCount == 0 && (_readFlags & 10u) == 0u)
 				{
-					if (++_emptyControllerStreak >= 3)
-					{
-						_emptySkipRemaining = 15;
-					}
+					_emptySkipRemaining = NextEmptySkipFrames(IsCharacterRig, ++_emptyControllerStreak);
 				}
 				else
 				{
@@ -806,6 +831,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		// keeps the pose feed; the byte at +576 reads 1 on ordinary rigs and means nothing here.
 		if ((flags & 2) != 0)
 		{
+			_transientEmptyTicks = 0;
 			++FallbackProcedural;
 			LastFallback = "procedural";
 			return false;
@@ -816,6 +842,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		// longer what the body does. The pose feed carries that pose; clips must not fold over it.
 		if ((flags & 8) != 0)
 		{
+			_transientEmptyTicks = 0;
 			++FallbackRagdoll;
 			LastFallback = "ragdoll";
 			return false;
@@ -823,18 +850,38 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 		if (count == 0 || !Engine_AnimCatalog.EnsureLoaded())
 		{
-			if (count == 0 && !IsCharacterRig && (_hasWritten || Rig is { HasAppliedPose: true, IsSettled: true }))
+			if (count == 0 && Engine_AnimCatalog.EnsureLoaded())
 			{
-				IsSettled = true;
-				LastMovedBones = 0;
-				LastFallback = string.Empty;
-				_wroteFrame = Refii.Core.Engine_ProcessFrame.Current;
-				return true;
+				if (!IsCharacterRig && (_hasWritten || Rig is { HasAppliedPose: true, IsSettled: true }))
+				{
+					IsSettled = true;
+					LastMovedBones = 0;
+					LastFallback = string.Empty;
+					_wroteFrame = Refii.Core.Engine_ProcessFrame.Current;
+					return true;
+				}
+
+				if (guestFrame == 0u || guestFrame != _transientEmptyGuestFrame)
+				{
+					_transientEmptyGuestFrame = guestFrame;
+					++_transientEmptyTicks;
+				}
+
+				if (ShouldHoldCharacterOnTransientEmpty(
+					IsCharacterRig, _hasWritten, _channels.Count, flags, _transientEmptyTicks))
+				{
+					LastFallback = string.Empty;
+					_wroteFrame = Refii.Core.Engine_ProcessFrame.Current;
+					++HeldNoPrimaryFrames;
+					return true;
+				}
 			}
 			++FallbackNoLeaves;
 			LastFallback = count == 0 ? "no leaves" : "catalog not loaded";
 			return false;
 		}
+
+		_transientEmptyTicks = 0;
 
 		// The frame's instant, not this rig's, so every rig samples at the same time.
 		ulong now = Refii.Entities.Engine_DrawnFrame.NowUsec;
@@ -1150,21 +1197,6 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 			return true;
 		}
 
-		if (totalWeight <= 1e-5f)
-		{
-			if (!IsCharacterRig && (_hasWritten || Rig is { HasAppliedPose: true, IsSettled: true }))
-			{
-				IsSettled = true;
-				LastMovedBones = 0;
-				LastFallback = string.Empty;
-				_wroteFrame = Refii.Core.Engine_ProcessFrame.Current;
-				return true;
-			}
-			++FallbackNoLeaves;
-			LastFallback = "zero weight";
-			return false;
-		}
-
 		// THE GUEST'S FOLD, IN TWO PARTS.
 		//
 		// PRIMARIES (`sub_82211660`, `sub_822013A8`): one record WINS by priority — first in the
@@ -1200,7 +1232,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				break;
 			}
 
-			if (c.Seen && c.TargetWeight > 1e-5f &&
+			if (c.Seen && (c.TargetWeight > 1e-5f || c.Leaf.IsWinner) &&
 				(loudest is null || c.Leaf.Priority > loudest.Leaf.Priority
 				 || (c.Leaf.Priority == loudest.Leaf.Priority && c.Leaf.Uid < loudest.Leaf.Uid)))
 			{
@@ -1210,8 +1242,32 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 		if (!anyPrimaryWeight && loudest is not null)
 		{
-			loudest.Weight = loudest.TargetWeight;
+			float promoted = loudest.TargetWeight > 1e-5f ? loudest.TargetWeight : 1f;
+			loudest.Weight = promoted;
+			totalWeight += promoted;
 			anyPrimaryWeight = true;
+		}
+
+		if (totalWeight <= 1e-5f)
+		{
+			if (!IsCharacterRig && (_hasWritten || Rig is { HasAppliedPose: true, IsSettled: true }))
+			{
+				IsSettled = true;
+				LastMovedBones = 0;
+				LastFallback = string.Empty;
+				_wroteFrame = Refii.Core.Engine_ProcessFrame.Current;
+				return true;
+			}
+			if (IsCharacterRig && _hasWritten && _channels.Count > 0)
+			{
+				++HeldNoPrimaryFrames;
+				LastFallback = string.Empty;
+				_wroteFrame = Refii.Core.Engine_ProcessFrame.Current;
+				return true;
+			}
+			++FallbackNoLeaves;
+			LastFallback = "zero weight";
+			return false;
 		}
 
 		// NO PRIMARY, NO TREE. With nothing on the first list the guest builds no blend tree
@@ -1232,7 +1288,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		// Once their pose has been written to both the live skeleton and (when present) its shadow
 		// skeleton, and no channel's sampled time, weight, or list order has changed, folding on the
 		// ThreadPool and calling Write() at display rate produces zero bone changes.
-		if (!_hasFacialRig && _hasWritten && !_scaleDirty && !_hasMorph && _postKinds == 0 &&
+		if (!IsCharacterRig && !_hasFacialRig && _hasWritten && !_scaleDirty && !_hasMorph && _postKinds == 0 &&
 			_channels.Count == _writtenChannelCount && _channels.Count > 0 &&
 			!(Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out _) && _shadowStale))
 		{
@@ -3398,6 +3454,15 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 			? Mathf.Lerp(c.OlderPrevious, c.OlderCurrent, (float)System.Math.Clamp(pairAt + 1.0, 0.0, 1.0))
 			: Mathf.Lerp(c.RecordPrevious, c.RecordCurrent, (float)System.Math.Clamp(pairAt, 0.0, 1.0));
 
+	/// <summary>
+	/// Whether a channel should freewheel on the host clock instead of steering toward the guest's
+	/// stated time pair: unseen channels ramping out, autonomous prop rigs, and fading runner-up
+	/// primaries whose guest `(prev, cur)` pair is frozen while their weight drops.
+	/// </summary>
+	public static bool ShouldFreewheelChannel(
+		bool seen, bool isPropRig, bool isRunner, bool isWinner, float recordPrevious, float recordCurrent) =>
+		!seen || isPropRig || (isRunner && !isWinner && recordCurrent < recordPrevious - 1e-4f);
+
 	/// <summary>The clip time to sample now: the playhead moved by this frame's real time, wrapped
 	/// for a looping clip and clamped short of the end otherwise.</summary>
 	private static void Advance(Channel c, double seconds, double drawTick, bool isPropRig = false)
@@ -3413,8 +3478,11 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		// last rate while it ramps out. Steered toward its last pair, which stops moving, it was
 		// held back at the speed limit and then snapped — a pop on every locomotion change.
 		// Non-character prop rigs (doors, chests, clocks, shop signs) also advance autonomously
-		// via Freewheel on the Host clock once triggered.
-		double t = (c.Seen && !isPropRig) ? c.Playhead.Advance(seconds, drawTick) : c.Playhead.Freewheel(seconds, drawTick);
+		// via Freewheel on the Host clock once triggered. Fading runner-up primaries keep their
+		// guest time pair frozen while weight ramps out, so freewheel them to prevent backwards snaps.
+		bool freewheel = ShouldFreewheelChannel(
+			c.Seen, isPropRig, c.Leaf.IsRunner, c.Leaf.IsWinner, c.RecordPrevious, c.RecordCurrent);
+		double t = freewheel ? c.Playhead.Freewheel(seconds, drawTick) : c.Playhead.Advance(seconds, drawTick);
 		if (c.Leaf.Loop)
 		{
 			t %= length;
@@ -3749,16 +3817,28 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				Refii.Core.Engine_SpikeNotes.Note(Refii.Core.Engine_SpikeNotes.Kind.ClipDecodeQueued);
 				_ = System.Threading.Tasks.Task.Run(() =>
 				{
-					SharedClip? asyncShared = DecodeToSharedClip(clip, id.Decoder);
-					lock (SharedClips)
+					SharedClip? asyncShared = null;
+					bool decoded = false;
+					try
 					{
-						if (SharedClips.Count >= SharedClipCap)
+						asyncShared = DecodeToSharedClip(clip, id.Decoder);
+						decoded = true;
+					}
+					finally
+					{
+						lock (SharedClips)
 						{
-							TrimSharedClips();
-						}
+							if (decoded)
+							{
+								if (SharedClips.Count >= SharedClipCap)
+								{
+									TrimSharedClips();
+								}
 
-						SharedClips[id] = asyncShared;
-						SharedPending.Remove(id);
+								SharedClips[id] = asyncShared;
+							}
+							SharedPending.Remove(id);
+						}
 					}
 				});
 				return null;

@@ -12,12 +12,12 @@ internal static partial class Engine_FxFastPaths
 {
 	public const string Key = "fx_cpu_fastpaths";
 
-	/// <summary>Read once per emit and per step; the reply of the debug op states it.</summary>
-	internal static bool Enabled;
+	/// <summary>Always enabled on all platforms; the debug channel may still toggle it live for A/B checks.</summary>
+	internal static bool Enabled = true;
 
-	/// <summary>Applies the setting at launch; the debug channel may change it afterwards.</summary>
+	/// <summary>Keeps CPU FX fast paths enabled unconditionally on startup.</summary>
 	internal static void Configure(IReadOnlyDictionary<string, string> config) =>
-		Enabled = Refii.Core.Engine_RefiiConfig.Bool(config, Key, false);
+		Enabled = true;
 
 	/// <summary>Validates the optional lever before the debug endpoint mutates rendering state.</summary>
 	/// <returns>The requested flag or null without changing process state.</returns>

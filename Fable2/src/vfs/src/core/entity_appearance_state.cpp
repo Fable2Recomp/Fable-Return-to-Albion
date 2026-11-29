@@ -16,6 +16,8 @@
 #include "core/payload_bridge_fable2.h"
 
 namespace refii::vfs {
+void ForgetStatedHighlight(uint32_t component);
+
 namespace {
 
 constexpr uint32_t kEmpty = 0u;
@@ -143,5 +145,6 @@ void refii_bridge_forget_appearance(uint32_t component) {
   if (refii::vfs::StatedAppearance* slot = refii::vfs::Find(component); slot != nullptr) {
     slot->component.store(refii::vfs::kGone, std::memory_order_release);
   }
+  refii::vfs::ForgetStatedHighlight(component);
 }
 }  // extern "C"

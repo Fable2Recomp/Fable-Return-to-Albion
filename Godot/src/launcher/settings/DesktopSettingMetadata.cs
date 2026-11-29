@@ -789,9 +789,6 @@ public static class DesktopSettingMetadata
             ["gc_heaps"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, ".NET GC Worker Heaps",
                 null, new NumericRange(0, 16, 1, "", "Single-Threaded"), Order: 220),
-            ["entity_skip_index"] = new(
-                SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Static Entity Walk Skip Index",
-                Order: 230),
             ["entity_still_reconcile_scale"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Still Entity Reconcile Interval",
                 null, new NumericRange(1, 8, 1, "x"), Order: 240),
@@ -813,9 +810,6 @@ public static class DesktopSettingMetadata
             ["anim_collapse_constant_tracks"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Collapse Constant Animation Tracks",
                 Order: 290),
-            ["fx_cpu_fastpaths"] = new(
-                SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Particle FX CPU Fast Paths",
-                Order: 300),
             ["fx_no_depth_reads"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Skip Soft-Edge Depth Reads in FX",
                 Order: 310),
