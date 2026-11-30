@@ -101,11 +101,12 @@ public class Engine_HudTitleLayout
     public virtual bool OnceForTheWindow(Engine_HudLayout.Piece piece) => false;
 
     /// <summary>
-    /// The screen's subtitle line, laid by Godot (<see cref="Engine_HudSubtitleBlock"/>): the guest's page re-wrapped at a
-    /// reading measure, bottom centre of the window, drawn once on a split screen. A title whose subtitles are laid
-    /// otherwise (Fable 3's text boxes) states none.
+    /// The text box a piece's text is laid in by Godot (<see cref="Engine_HudTextBlock"/>): the subtitle line, the corner
+    /// box's counters. The guest's text is re-wrapped at the box's measure and the box stands at its rule's corner. Null
+    /// for a piece laid otherwise — every piece of a title that states none (Fable 3 lays its boxes through
+    /// Engine_UiTextBoxStack).
     /// </summary>
-    public virtual bool IsSubtitle(Engine_HudLayout.Piece piece) => false;
+    public virtual Engine_HudTextBlock.Rule? TextBlock(Engine_HudLayout.Piece piece) => null;
 
     /// <summary>
     /// A piece the title's original raised above its subtitle box (it rides the box's height meter in the file): drawn

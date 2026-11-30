@@ -171,8 +171,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return Engine_HudLayout.AdmitsOnce(Seat, NoticeSeat);
         }
 
-        // The one subtitle line is the window's: player one's view draws it, placed on the whole window.
-        if (LaysSubtitle(piece))
+        // A text box of the window's (the one subtitle line): player one's view draws it, placed on the whole window.
+        if (TextBlockOf(piece) is { OnceForTheWindow: true })
         {
             return Engine_HudLayout.AdmitsOnce(Seat, 0);
         }
@@ -539,11 +539,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         /// <summary>Whether <see cref="Upright"/>'s quads are read across the other way now (the shader's <c>flip_u</c>).</summary>
         public bool UprightFlipped { get; set; }
 
-        /// <summary>The subtitle's measure it was last painted at (<see cref="DriveSubtitle"/>), in point-size units; 0 before any.</summary>
-        public float SubtitleWrap { get; set; }
-
-        /// <summary>The window's width the subtitle was last laid for, in design units.</summary>
-        public float SubtitleWindow { get; set; }
+        /// <summary>The measure a text box's member was last painted at (<see cref="PaintBlockMember"/>), in point-size units; 0 before any.</summary>
+        public float BlockWrap { get; set; }
 
         /// <summary>How far a piece riding the subtitle stands raised now (<see cref="RaiseRiders"/>), in this view's canvas units.</summary>
         public float Lift { get; set; }
@@ -3815,26 +3812,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
             }
 
-            // THE SUBTITLE LINE, laid here (Engine_HudSubtitleBlock): painted at its measure first, then its block's
-            // bottom centre set on the WINDOW's bottom centre — on a split screen too, drawn once by player one's view.
-            bool subtitle = LaysSubtitle(built.Rules);
-            Vector2 subtitleBottom = default;
-            if (subtitle)
-            {
-                Vector2 window = Engine_HudLayout.CanvasExtent(Window);
-                float windowScale = Engine_HudLayout.Scale(window);
-                DriveSubtitle(built, window / Mathf.Max(windowScale, 0.0001f));
-                subtitleBottom = Engine_HudSubtitleBlock.Bottom(window);
-                if (!frame.IsWhole)
-                {
-                    subtitleBottom = frame.FromCanvas(subtitleBottom);
-                    drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
-                }
-                else
-                {
-                    drawScale = windowScale;
-                }
-            }
+            // A TEXT BOX GODOT LAYS (the subtitle, the counters): painted and placed after the walk, as one block
+            // (LayTextBlocks); the walk only gates it.
+            bool member = TextBlockOf(built.Rules) is not null;
 
             // A piece the original raised above the subtitle box stands raised past the block while it would meet it.
             at.Y += built.Lift;
@@ -3870,12 +3850,6 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // renderer. A bar places its own origin, in DriveBar.
             Transform3D standing = built.Node.Transform;
             Basis drawn = built.Authored.Scaled(new Vector3(drawScale * built.ExtraScale, drawScale * built.ExtraScale, 1f));
-            if (subtitle)
-            {
-                // The block's own bottom centre (its glyph mesh, as laid) on its place.
-                at = built.Node is MeshInstance3D { Mesh: { } text } ? subtitleBottom - BottomCentre(drawn, text.GetAabb()) : subtitleBottom;
-            }
-
             var placed = new Transform3D(
                 turned ? MirrorX * drawn : drawn,
                 built.Piece.Driven == Engine_HudLayout.Drive.Bar && built.Tracks.Count == 0
@@ -3886,7 +3860,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // position, were three restatements a walk of a bar that had not moved).
             bool barHeld = built.Piece.Driven == Engine_HudLayout.Drive.Bar && built.Tracks.Count == 0 &&
                 built.LastBar is { } lastBar && lastBar.From == placed && lastBar.To == standing;
-            if (placed != standing && !barHeld)
+            if (placed != standing && !barHeld && !member)
             {
                 built.Node.Transform = placed;
             }
@@ -3917,11 +3891,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     DriveBar(built, at, scale, placed, standing, barHeld);
                     break;
 
-                case Engine_HudLayout.Drive.Text when !subtitle:
+                case Engine_HudLayout.Drive.Text when !member:
                     DriveText(built);
                     break;
 
-                // The subtitle was painted before it was placed (DriveSubtitle).
+                // A text box's member is painted with its box (LayTextBlocks).
                 case Engine_HudLayout.Drive.Text:
                     break;
 
@@ -3994,6 +3968,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             _publishedKey = publishedKey;
             GD.Print($"{Layout.Describe(extent)}; {Values.Describe(wanted)}");
         }
+
+        LayTextBlocks(frame);
 
         DrawModernPanels();
 
@@ -4504,32 +4480,234 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         KeepReMeshedToSeat(label);
     }
 
-    /// <summary>Whether this view lays <paramref name="piece"/> as the subtitle block: the title's subtitle line, in a title that draws its own text-box art.</summary>
-    private bool LaysSubtitle(Engine_HudLayout.Piece piece) =>
-        !AuthoredTextBoxPanels && Engine_HudLayout.IsSubtitle(piece);
+    /// <summary>The text box this view lays <paramref name="piece"/> in, or null: the title's rule, in a title that draws its own text-box art.</summary>
+    private Engine_HudTextBlock.Rule? TextBlockOf(Engine_HudLayout.Piece piece) =>
+        AuthoredTextBoxPanels ? null : Engine_HudLayout.TextBlock(piece);
+
+    /// <summary>One block's members this walk, reused across walks.</summary>
+    private readonly List<Built> _blockMembers = new();
+    private readonly List<string> _blockTexts = new();
+    private readonly List<float?> _blockStated = new();
+
+    /// <summary>The rect each laid block stands in now, this view's canvas units, by rule name — a later block clears an earlier one.</summary>
+    private readonly Dictionary<string, Rect2> _blockRects = new();
+
+    /// <summary>What each block last reported (the `[hud-textblock]` line), by rule name.</summary>
+    private readonly Dictionary<string, string> _blockReports = new();
 
     /// <summary>
-    /// THE SUBTITLE'S TEXT AT ITS MEASURE (Engine_HudSubtitleBlock): the guest's page, its wrap breaks joined, wrapped
-    /// in the game's font at the measure the block lays for a window <paramref name="window"/> design units across —
-    /// repainted when the page or the window's width changes. The `.fac` record keeps the size, colour and the rows'
-    /// alignment; its own wrap box was the old layout's.
+    /// THE TEXT BOXES GODOT LAYS (Engine_HudTextBlock), after the walk has gated their pieces: for each rule, its members
+    /// drawn now in the guest's order (Engine_HudTextBlock.Order, by the line heights the guest stated), each text with
+    /// the guest's wrap breaks joined (Reflow), one measure for the block (Lay over all of them), each member painted at
+    /// it and stacked from the block's bottom up — left edges together at a right corner, centred at the bottom centre —
+    /// with the block placed at its rule's corner of the view (the whole window for a box of the window's). A block that
+    /// would meet one laid before it (the counters a subtitle, on a narrow screen or a split half) is raised past it.
     /// </summary>
-    private void DriveSubtitle(Built built, Vector2 window)
+    private void LayTextBlocks(Engine_UiSeats.Frame frame)
+    {
+        _blockRects.Clear();
+        if (AuthoredTextBoxPanels || Theme is null)
+        {
+            return;
+        }
+
+        foreach (Engine_HudTextBlock.Rule rule in new[] { Engine_HudTextBlock.Subtitle, Engine_HudTextBlock.Corner })
+        {
+            _blockMembers.Clear();
+            _blockTexts.Clear();
+            _blockStated.Clear();
+            foreach (Built built in _built)
+            {
+                if (!ReferenceEquals(TextBlockOf(built.Rules), rule) || !built.Node.Visible || built.Node is not MeshInstance3D)
+                {
+                    continue;
+                }
+
+                string text = Engine_HudTextBlock.Reflow(Values.Text(built.Value) ?? string.Empty);
+                if (text.Length == 0)
+                {
+                    PaintBlockMember(built, string.Empty, 0f);
+                    continue;
+                }
+
+                _blockMembers.Add(built);
+                _blockTexts.Add(text);
+                _blockStated.Add(StatedLineY(built));
+            }
+
+            if (_blockMembers.Count != 0)
+            {
+                LayBlock(rule, frame);
+            }
+        }
+    }
+
+    /// <summary>One block's members (gathered by <see cref="LayTextBlocks"/>) measured, painted and placed.</summary>
+    private void LayBlock(Engine_HudTextBlock.Rule rule, Engine_UiSeats.Frame frame)
+    {
+        // The view it stands in: the whole window for a box of the window's, else this view's seat.
+        Vector2 extent = rule.OnceForTheWindow || frame.IsWhole ? Engine_HudLayout.CanvasExtent(Window) : frame.Extent;
+        float unit = Engine_HudLayout.Scale(extent);
+        float drawScale = rule.OnceForTheWindow && !frame.IsWhole ? (frame.Scale > 0f ? unit / frame.Scale : unit) : unit;
+
+        List<int> order = Engine_HudTextBlock.Order(_blockStated);
+        var sizes = new int[_blockMembers.Count];
+        var colours = new Color[_blockMembers.Count];
+        float authored = 1f;
+        for (int i = 0; i < _blockMembers.Count; i++)
+        {
+            UiText? record = RecordOf(_blockMembers[i]);
+            sizes[i] = record?.Size is > 0 and var stated ? stated : TextSize;
+            colours[i] = record is not null ? new Color(record.R, record.G, record.B, 1f) : new Color(1f, 224f / 255f, 128f / 255f, 1f);
+            authored = Mathf.Max(authored, _blockMembers[i].Authored.X.Length());
+        }
+
+        // The view in the labels' own units: an element authored at another scale draws its text that much larger.
+        // Measured only when the texts or the view change: the walk runs on every guest frame.
+        Engine_UiTheme theme = Theme!;
+        Vector2 view = extent / Mathf.Max(unit * authored, 0.0001f);
+        string key = $"{view.X:0.#}|{view.Y:0.#}|{string.Join('\u001f', _blockTexts)}|{string.Join(',', sizes)}";
+        if (!_blockLaid.TryGetValue(rule.Name, out (string Key, Engine_HudTextBlock.Laid Laid) known) || known.Key != key)
+        {
+            known = (key, LayMeasured(rule, view, sizes, theme));
+            _blockLaid[rule.Name] = known;
+        }
+
+        Engine_HudTextBlock.Laid laid = known.Laid;
+        for (int i = 0; i < _blockMembers.Count; i++)
+        {
+            PaintBlockMember(_blockMembers[i], _blockTexts[i], laid.WrapWidth, sizes[i], colours[i]);
+        }
+
+        // The block's size in canvas units, from the glyph meshes as painted.
+        float blockWidth = 0f, blockHeight = 0f;
+        foreach (Built member in _blockMembers)
+        {
+            if (member.Node is MeshInstance3D { Mesh: { } mesh })
+            {
+                Aabb box = mesh.GetAabb();
+                blockWidth = Mathf.Max(blockWidth, box.Size.X * member.Authored.X.Length() * unit);
+                blockHeight += box.Size.Y * member.Authored.Y.Length() * unit;
+            }
+        }
+
+        // Clear of the blocks laid before it, compared in this view's own canvas (a box of the window's is laid in the
+        // window's, a half's own box in the half's).
+        Vector2 corner = Engine_HudTextBlock.Place(rule, extent, new Vector2(blockWidth, blockHeight));
+        bool onWindow = rule.OnceForTheWindow && !frame.IsWhole;
+        float toLocal = onWindow && frame.Scale > 0f ? 1f / frame.Scale : 1f;
+        Rect2 InView(Vector2 at) => new(onWindow ? frame.FromCanvas(at) : at, new Vector2(blockWidth, blockHeight) * toLocal);
+        foreach (Rect2 before in _blockRects.Values)
+        {
+            corner.Y += Engine_HudTextBlock.Lift(InView(corner), before, Engine_HudTextBlock.ClearGap * frame.Extent.Y) / toLocal;
+        }
+
+        _blockRects[rule.Name] = InView(corner);
+
+        // Stacked from the bottom: the last line in the guest's order lowest.
+        float y = corner.Y;
+        for (int k = order.Count - 1; k >= 0; k--)
+        {
+            Built member = _blockMembers[order[k]];
+            if (member.Node is not MeshInstance3D { Mesh: { } mesh })
+            {
+                continue;
+            }
+
+            // In the block's canvas (the window's for a box of the window's), then into this view's own.
+            Basis drawn = member.Authored.Scaled(new Vector3(unit * member.ExtraScale, unit * member.ExtraScale, 1f));
+            Aabb box = mesh.GetAabb();
+            Vector3 low = drawn * new Vector3(
+                rule.At == Engine_HudTextBlock.Anchor.BottomCentre ? box.Position.X + (box.Size.X * 0.5f) : box.Position.X,
+                box.Position.Y, 0f);
+            float x = rule.At == Engine_HudTextBlock.Anchor.BottomCentre ? 0f : corner.X;
+            var at = new Vector2(x - low.X, y - low.Y);
+            Basis basis = drawn;
+            if (rule.OnceForTheWindow && !frame.IsWhole)
+            {
+                at = frame.FromCanvas(at);
+                basis = member.Authored.Scaled(new Vector3(drawScale * member.ExtraScale, drawScale * member.ExtraScale, 1f));
+            }
+
+            var placed = new Transform3D(basis, new Vector3(at.X, at.Y, member.Piece.Depth));
+            if (member.Node.Transform != placed)
+            {
+                member.Node.Transform = placed;
+            }
+
+            y += (drawn * new Vector3(0f, box.Size.Y, 0f)).Y;
+        }
+
+        string report = $"{_blockMembers.Count} item(s), {laid.Rows} row(s) at {laid.WrapWidth:0} of {view.X:0} units, " +
+            $"block {blockWidth:0}x{blockHeight:0} at ({corner.X:0},{corner.Y:0})";
+        if (!_blockReports.TryGetValue(rule.Name, out string? said) || said != report)
+        {
+            _blockReports[rule.Name] = report;
+            GD.Print($"[hud-textblock] {rule.Name}: {report}");
+        }
+    }
+
+    /// <summary>A block's measure: <see cref="Engine_HudTextBlock.Lay"/> over every member's text, each at its own size.</summary>
+    private Engine_HudTextBlock.Laid LayMeasured(Engine_HudTextBlock.Rule rule, Vector2 view, int[] sizes, Engine_UiTheme theme) =>
+        Engine_HudTextBlock.Lay(view, sizes[0], _blockTexts.Count, rule, width =>
+        {
+            int rows = 0;
+            float widest = 0f, height = 0f;
+            for (int i = 0; i < _blockTexts.Count; i++)
+            {
+                (int r, float w, float h) = theme.Measure(_blockTexts[i], sizes[i], width, 1);
+                rows += r;
+                widest = Mathf.Max(widest, w);
+                height += h;
+            }
+
+            return (rows, widest, height);
+        });
+
+    /// <summary>Each block's last measure and what it was measured from, by rule name.</summary>
+    private readonly Dictionary<string, (string Key, Engine_HudTextBlock.Laid Laid)> _blockLaid = new();
+
+    /// <summary>A text piece's `.fac` record (size, colour, alignment), or null.</summary>
+    private UiText? RecordOf(Built built) =>
+        Screen is { } doc && built.Piece.ElementOrdinal >= 0 && built.Piece.ElementOrdinal < doc.Nodes.Length
+            ? doc.Nodes[built.Piece.ElementOrdinal].Text
+            : null;
+
+    /// <summary>
+    /// The height the guest stated for a member's line (the fit's `sub_824251E0` per line, Engine_UiTextBoxFit), as its
+    /// root's authored height plus the stated move, or null when it has stated none: the members' order.
+    /// </summary>
+    private float? StatedLineY(Built built)
+    {
+        int ordinal = built.StateOrdinal;
+        if (LiveTransform is null || ordinal < 0 || ordinal >= LiveTransform.Count ||
+            LiveTransform[ordinal] is not { } stated || stated.Length < 2 || stated[1] is null)
+        {
+            return null;
+        }
+
+        return StatedDelta(built).Y;
+    }
+
+    /// <summary>
+    /// Paints one member's text at the block's measure, only when the text or the measure changed; an empty text
+    /// clears the label. Size, colour and the rows' alignment are the record's.
+    /// </summary>
+    private void PaintBlockMember(Built built, string text, float wrap, int size = TextSize, Color colour = default)
     {
         if (built.Node is not MeshInstance3D label || Theme is null)
         {
             return;
         }
 
-        string live = Values.Text(built.Value) ?? string.Empty;
-        if (live == built.Shown && Mathf.IsEqualApprox(window.X, built.SubtitleWindow))
+        if (text == built.Shown && Mathf.IsEqualApprox(wrap, built.BlockWrap))
         {
             return;
         }
 
-        built.Shown = live;
-        built.SubtitleWindow = window.X;
-        if (live.Length == 0)
+        built.Shown = text;
+        built.BlockWrap = wrap;
+        if (text.Length == 0)
         {
             label.Mesh = null;
             label.MaterialOverride = null;
@@ -4537,36 +4715,14 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return;
         }
 
-        UiText? record = Screen is { } doc && built.Piece.ElementOrdinal >= 0 &&
-            built.Piece.ElementOrdinal < doc.Nodes.Length
-                ? doc.Nodes[built.Piece.ElementOrdinal].Text
-                : null;
-        var colour = record is not null
-            ? new Color(record.R, record.G, record.B, 1f)
-            : new Color(1f, 224f / 255f, 128f / 255f, 1f);
-        int size = record?.Size is > 0 and var stated ? stated : TextSize;
-
-        // The window in the label's own units: an element authored at another scale draws its text that much larger.
-        float authored = Mathf.Max(built.Authored.X.Length(), 0.0001f);
-        string page = Engine_HudSubtitleBlock.Reflow(live);
+        // Every re-mesh keeps to the seat (KeepReMeshedToSeat below), as DriveText's does.
+        UiText? record = RecordOf(built);
         Engine_UiTheme theme = Theme;
-        Engine_HudSubtitleBlock.Laid laid = Engine_HudSubtitleBlock.Lay(
-            window / authored, size, width => theme.Measure(page, size, width, 1));
-        built.SubtitleWrap = laid.WrapWidth;
         theme.Paint(
-            label, page, size, colour,
+            label, text, size, colour,
             horizontalAlign: record?.HorzAlign ?? 0, verticalAlign: record?.VertAlign ?? 1,
-            boxWidth: laid.WrapWidth, boxHeight: 0f, wrapMode: 1);
+            boxWidth: wrap, boxHeight: 0f, wrapMode: 1);
         KeepReMeshedToSeat(label);
-        GD.Print($"[hud-subtitle] {page.Length} chars: {laid.Rows} row(s) at {laid.WrapWidth:0} of {window.X / authored:0} units, " +
-            $"block {laid.Width:0}x{laid.Height:0}");
-    }
-
-    /// <summary>A glyph mesh's bottom centre under the drawn basis, in this view's canvas units.</summary>
-    private static Vector2 BottomCentre(Basis drawn, Aabb box)
-    {
-        Vector3 at = drawn * new Vector3(box.Position.X + (box.Size.X * 0.5f), box.Position.Y, 0f);
-        return new Vector2(at.X, at.Y);
     }
 
     /// <summary>Whether a piece riding the subtitle is still easing to its place: the walk runs on until it settles.</summary>
@@ -4578,7 +4734,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>
     /// THE PIECES THAT RIDE THE SUBTITLE (<see cref="Engine_HudLayout.RidesSubtitle"/>): each is raised straight up past
     /// the subtitle block's backdrop, a gap beyond, while it would meet it, and eases back down when the line goes
-    /// (<see cref="Engine_HudSubtitleBlock.Lift"/>).
+    /// (<see cref="Engine_HudTextBlock.Lift"/>).
     /// </summary>
     private void RaiseRiders(float delta, Vector2 extent)
     {
@@ -4595,10 +4751,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             if (block is { } blocked && built.Node.Visible && LocalBounds(built.Node) is { } now)
             {
                 var rest = new Rect2(now.Position.X, now.Position.Y - built.Lift, now.Size.X, now.Size.Y);
-                target = Engine_HudSubtitleBlock.Lift(rest, blocked, Engine_HudSubtitleBlock.ClearGap * extent.Y);
+                target = Engine_HudTextBlock.Lift(rest, blocked, Engine_HudTextBlock.ClearGap * extent.Y);
             }
 
-            float next = !built.Node.Visible ? target : Engine_HudSubtitleBlock.Ease(built.Lift, target, delta, LiftEase);
+            float next = !built.Node.Visible ? target : Engine_HudTextBlock.Ease(built.Lift, target, delta, LiftEase);
             if (next != built.Lift)
             {
                 built.Lift = next;
@@ -4612,7 +4768,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     {
         foreach (Built built in _built)
         {
-            if (LaysSubtitle(built.Rules) && _panels.TryGetValue(built.Piece.Id, out Engine_UiRoundedPanel? panel) &&
+            if (ReferenceEquals(TextBlockOf(built.Rules), Engine_HudTextBlock.Subtitle) &&
+                _panels.TryGetValue(built.Piece.Id, out Engine_UiRoundedPanel? panel) &&
                 GodotObject.IsInstanceValid(panel) && panel.IsVisibleInTree())
             {
                 return panel.Mesh is { } mesh ? Local(panel.GlobalTransform * mesh.GetAabb()) : null;

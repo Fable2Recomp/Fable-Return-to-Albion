@@ -393,39 +393,6 @@ public static class Engine_SaveCompatLua
 				return table.concat(pieces)
 			end
 
-			-- THE STOCK NAMES beside every save (player one's blob "refii.lua.stock"): every hash and string
-			-- the game itself registered (S.stock_hash), merged with the list already there — a name never
-			-- stops being stock, and an earlier session's quest modules stay listed. The host's strict check
-			-- of the game's files reads it (Engine_SaveLuaCheck.StockNames). One line a name: eight hex digits,
-			-- or "s:" and the text.
-			S.StockKey = "refii.lua.stock"
-			function S.WriteStock()
-				if Refii == nil or Refii._lua_state_put == nil then
-					return
-				end
-				local seen, lines = {}, {}
-				local function add(line)
-					if line ~= nil and line ~= "" and not seen[line] then
-						seen[line] = true
-						lines[#lines + 1] = line
-					end
-				end
-				for line in string.gmatch(read_text(S.StockKey), "[^\n]+") do
-					add(line)
-				end
-				for hash in pairs(S.stock_hash) do
-					local kind = type(hash)
-					if kind == "userdata" then
-						local hex = string.match(tostring(hash), "(%x%x%x%x%x%x%x%x)$")
-						add(hex ~= nil and string.lower(hex) or nil)
-					elseif kind == "string" then
-						add("s:" .. hash)
-					end
-				end
-				table.sort(lines)
-				Refii._lua_state_put(S.StockKey, table.concat(lines, "\n"))
-			end
-
 			local function read_blob()
 				local text = read_text(S.BlobKey)
 				if text == "" then
@@ -564,11 +531,10 @@ public static class Engine_SaveCompatLua
 	/// walked the way Pluto walks it, and any C function that is not a permanent is named
 	/// "RefiiCFn" + its path: written by name, it loads as the stub, where by value it ended the
 	/// game part-way through the write.</item>
-	/// <item>THE SAVE HOLDS NOTHING OF OURS (issue #120). Our keys go to the sidecar; then the table is
-	/// walked as Pluto walks it, our functions that replace shipped ones are written under the shipped
-	/// names, and anything else of ours — a frame's function (the stock load faults in
-	/// <c>pluto_unpersistthread</c>, disc 0x82BF5620), a table key (the stock unpersist ends that table,
-	/// 0x82BF4CF8), a value — is a defect, logged <c>STOCK-INCOMPATIBLE</c>. One line per save.</item>
+	/// <item>THE GAME'S OWN TABLE, AS IT ALWAYS WAS (issue #120). Our keys go to the sidecar (one info line
+	/// when any moved); then the table is walked as Pluto walks it and our functions that replace shipped
+	/// ones are written under the shipped names. No frame of ours is on a coroutine the game persists
+	/// (CoopHeroLua); the save is not checked after it is written.</item>
 	/// <item>LoadScriptSave. A wrapper that throws skipped <c>SetQuestUpdateFunction</c>,
 	/// <c>SetGeneralScriptManager</c>, <c>SetAIManager</c>, <c>SetCombatRegister</c> and
 	/// <c>SetXPBonusTable</c> and every NPC stood still. The chain is protected; on a failure the core
@@ -696,22 +662,18 @@ public static class Engine_SaveCompatLua
 				end
 			end
 
-			-- THE SAVE HOLDS NOTHING OF OURS. Before the table is written: every key that is not the game's
-			-- goes to the save's sidecar (RefiiSaveCompat.Write); then the table is walked as Pluto will
+			-- THE GAME'S OWN TABLE, AS IT ALWAYS WAS. Before the table is written: every key that is not the
+			-- game's goes to the save's sidecar (RefiiSaveCompat.Write); then the table is walked as Pluto will
 			-- walk it (tables: keys, values, metatables; Lua functions: environment, upvalues; threads: each
 			-- frame's function and locals) and:
 			--   a C function that is not a permanent is named "RefiiCFn.<path>" (by value it ended the game
 			--   part-way through the write);
 			--   a function of ours a shipped table, a frame's local or an upvalue holds where it replaces a
 			--   shipped function is written under the shipped function's hash (RefiiSaveCompat.StockAlias)
-			--   and put back after the load where the loaded tables hold that shipped function at its key;
-			--   anything else of ours is a DEFECT, logged "STOCK-INCOMPATIBLE": as a frame's function (the
-			--   stock load faults, pluto_unpersistthread disc 0x82BF5620), as a table key (the stock
-			--   unpersist ends that table there, 0x82BF4CF8), or as a value (a stock game reads nil).
-			-- One line per save says which.
-			local function audit(root)
+			--   and put back after the load where the loaded tables hold that shipped function at its key.
+			local function prepare(root)
 				local save = PlutoPermanentsSaveTable
-				local result = { cfn = 0, frames = 0, keys = 0, values = 0, aliased = 0 }
+				local result = { cfn = 0, aliased = 0 }
 				if save == nil or FNVHash == nil or debug == nil or debug.getinfo == nil then
 					return result
 				end
@@ -782,9 +744,6 @@ public static class Engine_SaveCompatLua
 								local path = path_of(i)
 								permanent(v, "RefiiCFn." .. path)
 								result.cfn = result.cfn + 1
-								if result.cfn <= 8 then
-									log("a C function in the save at " .. path .. " was not a permanent; it is written by name")
-								end
 							else
 								push(getfenv(v), i, "<env>", "v")
 								local u = 1
@@ -820,40 +779,17 @@ public static class Engine_SaveCompatLua
 					end
 				end
 
-				local function named(value)
-					return (SC ~= nil and SC.names[value]) or ("a permanent of ours " .. tostring(save[value]))
-				end
-				local function where(use)
-					return path_of(use.parent) .. "." .. tostring(use.key)
-				end
 				for _, value in ipairs(order) do
-					local frame, key, plain = nil, nil, nil
+					local plain = true
 					for _, use in ipairs(uses[value]) do
-						if use.kind == "f" then
-							frame = frame or use
-						elseif use.kind == "k" then
-							key = key or use
-						else
-							plain = plain or use
+						if use.kind ~= "v" then
+							plain = false
 						end
 					end
-					local alias = (frame == nil and key == nil and SC ~= nil) and SC.StockAlias(value) or nil
+					local alias = (plain and SC ~= nil) and SC.StockAlias(value) or nil
 					if alias ~= nil then
 						save[value] = alias
 						result.aliased = result.aliased + 1
-					else
-						local use = frame or key or plain
-						local what = frame and "a frame" or (key and "a table key" or "a value")
-						if frame then
-							result.frames = result.frames + 1
-						elseif key then
-							result.keys = result.keys + 1
-						else
-							result.values = result.values + 1
-						end
-						if result.frames + result.keys + result.values <= 12 then
-							log("STOCK-INCOMPATIBLE: " .. named(value) .. " is " .. what .. " at " .. where(use))
-						end
 					end
 				end
 				return result
@@ -875,7 +811,7 @@ public static class Engine_SaveCompatLua
 				end
 				local moved_ok, moved, kept = pcall(SC ~= nil and SC.Write or function() return {}, false end, t, log)
 				if not moved_ok then
-					log("STOCK-INCOMPATIBLE: keeping our keys beside the save failed: " .. tostring(moved))
+					log("keeping our keys beside the save failed (" .. tostring(moved) .. "); they are left out of the save")
 					for k in pairs(t) do
 						if type(k) ~= "string" or not SC.ShippedKeys[k] then
 							rawset(t, k, nil)
@@ -883,25 +819,13 @@ public static class Engine_SaveCompatLua
 					end
 					moved = {}
 				end
-				if SC ~= nil and SC.WriteStock ~= nil then
-					local stock_ok, stock_err = pcall(SC.WriteStock)
-					if not stock_ok then
-						log("writing the stock names beside the save failed: " .. tostring(stock_err))
-					end
+				local prepared, found = pcall(prepare, t)
+				if not prepared then
+					log("naming our functions in the save failed: " .. tostring(found))
 				end
-				local checked, found = pcall(audit, t)
-				if not checked then
-					log("STOCK-INCOMPATIBLE: checking the save before it is written failed: " .. tostring(found))
-				else
-					if found.cfn > 8 then
-						log(found.cfn .. " C functions in the save were named")
-					end
-					local bad = found.frames + found.keys + found.values
-					log((bad == 0 and "the save holds nothing of ours: " or ("STOCK-INCOMPATIBLE save: " .. found.frames .. " frames, "
-						.. found.keys .. " keys and " .. found.values .. " values of ours; "))
-						.. #moved .. " keys of ours moved to the sidecar" .. (#moved > 0 and (" (" .. table.concat(moved, ", ") .. ")") or "")
-						.. (moved_ok and not kept and #moved > 0 and " NOT KEPT (no sidecar here)" or "")
-						.. ", " .. found.aliased .. " functions of ours written under their shipped names")
+				if #moved > 0 then
+					log(#moved .. " keys of ours moved to the sidecar (" .. table.concat(moved, ", ") .. ")"
+						.. (moved_ok and not kept and " NOT KEPT (no sidecar here)" or ""))
 				end
 				return t
 			end

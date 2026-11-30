@@ -16,7 +16,7 @@ save without breaking it.
   - [The save's layers](#the-saves-layers)
   - [When a save is stamped](#when-a-save-is-stamped)
   - [When a save is loaded](#when-a-save-is-loaded)
-  - [Copies for an Xbox 360 or Xenia](#copies-for-an-xbox-360-or-xenia)
+  - [On an Xbox 360 or in Xenia](#on-an-xbox-360-or-in-xenia)
   - [For a mod author](#for-a-mod-author)
   - [Snapshots: a quicksave and a quickload](#snapshots-a-quicksave-and-a-quickload)
 
@@ -208,15 +208,12 @@ joiner's machine.
 The game itself tolerates an unresolved record as a dead inventory entry, so the filter is what
 keeps saves clean, not what keeps the game up.
 
-### Copies for an Xbox 360 or Xenia
+### On an Xbox 360 or in Xenia
 
 A Refii save folder copied into a Xenia profile's `4D5307F1/00000001/` loads there; a real 360
-takes the same files wrapped into a console-signed package (Refii does not sign one). A save made
-with mods carries mod record ids the vanilla game does not know — it tolerates them, but as dead
-entries. **Copy for Xbox / Xenia** — X on a card of the Load Game list — writes a vanilla-only copy
-under `<assets>/save-export/4D5307F1/00000001/<name>/`: the seven files, filtered of every record
-of every mod the save was stamped with, nothing of Refii's beside them. The original keeps
-everything. The Load Game list marks a stamped save: *Mods: Souls Combat 0.1.0*.
+takes the same files wrapped into a console-signed package (Refii does not sign one). Copy the
+game's seven files; Refii's own files beside them stay behind. A mod's items are kept in those
+files of Refii's at every save, so the game's files carry none of them.
 
 ### For a mod author
 

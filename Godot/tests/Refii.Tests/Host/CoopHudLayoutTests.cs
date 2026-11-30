@@ -56,7 +56,7 @@ public class CoopHudLayoutTests
 		AssertThat(Fable2HudLayout.Instance.SharedOnSplit(Piece("group.QuestBox.TopBox", "TopBox", 0f, 0f, 0f))).IsTrue();
 		// The subtitle line is drawn ONCE for the window (one subtitler for the screen), not in each half.
 		AssertThat(Fable2HudLayout.Instance.SharedOnSplit(Piece("text.Subtitles.Text", "Text", 0f, 0f, 0f))).IsFalse();
-		AssertThat(Fable2HudLayout.Instance.IsSubtitle(Piece("text.Subtitles.Text", "Text", 0f, 0f, 0f))).IsTrue();
+		AssertThat(ReferenceEquals(Fable2HudLayout.Instance.TextBlock(Piece("text.Subtitles.Text", "Text", 0f, 0f, 0f)), Refii.Ui.Engine_HudTextBlock.Subtitle)).IsTrue();
 		AssertThat(Fable2HudLayout.Instance.SharedOnSplit(Piece("meter.SubtitlesY.dpad", "dpad", 0f, 0f, 0f))).IsFalse();
 		AssertThat(Fable2HudLayout.Instance.IsExpressionWheel(Piece("group.ExpressionWheel.wheelmenu", "wheelmenu", 0f, 0f, 0f))).IsTrue();
 	}

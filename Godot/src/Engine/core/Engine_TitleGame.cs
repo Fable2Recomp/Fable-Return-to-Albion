@@ -475,38 +475,10 @@ public abstract class Engine_TitleGame
 	public virtual string? FindSaveDirectory(string saveRoot, string save) => null;
 
 	/// <summary>
-	/// The guest's own files in a save's folder — what a console or Xenia reads, and all a copy for
-	/// one carries (<see cref="Refii.Save.SaveExport"/>); empty when the title names none.
-	/// </summary>
-	public virtual System.Collections.Generic.IReadOnlyList<string> SaveGuestFiles => System.Array.Empty<string>();
-
-	/// <summary>
-	/// The guest save files whose content a stock game must be able to load and that the title checks
-	/// (Fable 2: <c>mainsave.bin</c> and <c>failquestsave.bin</c> carry the Lua section).
-	/// </summary>
-	public virtual System.Collections.Generic.IReadOnlyList<string> SaveFilesChecked => System.Array.Empty<string>();
-
-	/// <summary>
-	/// <paramref name="save"/> (the guest file <paramref name="file"/>) for a copy that goes to a console or
-	/// Xenia: an earlier build's file converted to hold nothing a stock game does not (<paramref name="changed"/>),
-	/// then checked. Null when it may be copied, else why not.
-	/// </summary>
-	public virtual string? PrepareForStock(Refii.Save.SaveStream save, string directory, string file, out bool changed)
-	{
-		changed = false;
-		return null;
-	}
-
-	/// <summary>
 	/// The save in <paramref name="directory"/> is about to be read by the guest (the load gate, on the guest
 	/// thread): the title converts what an earlier build of it left there, before the game reads it.
 	/// </summary>
 	public virtual void PrepareSaveForLoad(string directory)
-	{
-	}
-
-	/// <summary>The guest wrote the save in <paramref name="directory"/>: the title checks what it wrote.</summary>
-	public virtual void CheckWrittenSave(string directory)
 	{
 	}
 

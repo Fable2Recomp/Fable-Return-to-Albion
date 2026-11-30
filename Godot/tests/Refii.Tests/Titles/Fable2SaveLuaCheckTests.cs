@@ -308,36 +308,62 @@ public class Fable2SaveLuaCheckTests
 	}
 
 	/// <summary>
-	/// THE STRICT CHECK: every name must be a stock permanent. A name it cannot find is a failure whether or
-	/// not it is one of ours, and with no stock list nothing passes.
+	/// THE LOAD GATE: an earlier build's files, converted once before the game reads them. mainsave.bin
+	/// loses our frames (our load moves the rest beside the save), failquestsave.bin — which the game
+	/// rewrites only at a quest start — holds nothing of ours after it; each original is kept once beside it.
+	/// A file of this build is not touched, and a second load changes nothing.
 	/// </summary>
 	[TestCase]
-	public void TheStrictCheckFailsEveryNameThatIsNotStock()
+	public void TheLoadGateConvertsAnEarlierBuildsFilesOnce()
 	{
-		var stock = new Engine_SaveLuaCheck.StockNames();
-		stock.Read(string.Join("\n", new[]
+		string folder = Path.Combine(Refii.Tests.TestTemp.Root, "refii-loadgate-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(folder);
+		try
 		{
-			Engine_SaveLuaStream.Fnv("Lua_LQM_QO190_HobbeSquattersFuncs.QO190_HobbeSquatters.Update").ToString("x8"),
-			"s:Lua_coroutine.yield",
-		}));
-		Engine_SaveLuaStream clean = Engine_SaveLuaStream.Parse(StockStream());
-		AssertThat(Engine_SaveLuaCheck.Check(clean, Names(), stock).Clean).IsTrue();
-		AssertThat(Engine_SaveLuaCheck.Check(clean, Names(), null).Findings.Single().What).IsEqual("no stock names");
+			SaveWith(DirtyStream()).WriteFile(Path.Combine(folder, "mainsave.bin"));
+			SaveWith(DirtyStream()).WriteFile(Path.Combine(folder, "failquestsave.bin"));
+			byte[] original = File.ReadAllBytes(Path.Combine(folder, "failquestsave.bin"));
 
-		var unnamed = new Pluto();
-		unnamed.Table();
-		unnamed.String("QuestSave");
-		unnamed.Table();
-		unnamed.String("x");
-		unnamed.Permanent("RefiiPatch.RefiiSaveCompat.stock_by_hash.Lua_Globals.Timing.Wait");
-		unnamed.String("y");
-		unnamed.Permanent("Some.Name.Nobody.Knows");
-		unnamed.Nil();
-		unnamed.Nil();
-		Engine_SaveLuaCheck.Report report = Engine_SaveLuaCheck.Check(Engine_SaveLuaStream.Parse(unnamed.Bytes), Names(), stock);
-		AssertThat(report.Unknown).IsEqual(2);
-		AssertThat(report.StockLoads).IsFalse();
-		AssertThat(report.Findings.Any(f => f.Name == "RefiiPatch.RefiiSaveCompat.stock_by_hash.Lua_Globals.Timing.Wait")).IsTrue();
+			List<string> done = Engine_SaveLuaCheck.ConvertForLoad(folder, Names());
+			AssertThat(done.Count).IsEqual(2);
+			Engine_SaveLuaCheck.Report main = Engine_SaveLuaCheck.CheckSave(SaveStream.ReadFile(Path.Combine(folder, "mainsave.bin")), Names())!;
+			AssertThat(main.Hard).IsEqual(0);
+			AssertThat(main.RootKeys).IsEqual(1);   // our load moves it beside the save
+			AssertThat(Engine_SaveLuaCheck.CheckSave(SaveStream.ReadFile(Path.Combine(folder, "failquestsave.bin")), Names())!.Clean).IsTrue();
+			AssertThat(File.ReadAllBytes(Path.Combine(folder, "refii_failquestsave_earlier_build.bin"))).IsEqual(original);
+			AssertThat(File.Exists(Path.Combine(folder, "refii_mainsave_earlier_build.bin"))).IsTrue();
+
+			AssertThat(Engine_SaveLuaCheck.ConvertForLoad(folder, Names()).Count).IsEqual(0);
+
+			SaveWith(StockStream()).WriteFile(Path.Combine(folder, "mainsave.bin"));
+			byte[] stock = File.ReadAllBytes(Path.Combine(folder, "mainsave.bin"));
+			Engine_SaveLuaCheck.ConvertForLoad(folder, Names());
+			AssertThat(File.ReadAllBytes(Path.Combine(folder, "mainsave.bin"))).IsEqual(stock);
+		}
+		finally
+		{
+			Directory.Delete(folder, true);
+		}
+	}
+
+	/// <summary>
+	/// A SAVE IS THE GAME'S OWN, NOT POLICED: the Lua our core runs at a save writes only the sidecar (no
+	/// list of the game's names beside it) and prints no verdict about the save; at most one info line
+	/// when keys of ours moved beside it.
+	/// </summary>
+	[TestCase]
+	public void ASaveWritesOnlyTheSidecarAndPrintsNoVerdict()
+	{
+		string lua = Engine_SaveCompatLua.Prologue + "\n" + Engine_SaveCompatLua.TailSource + "\n" + CoopHeroLua.LuaText;
+		foreach (string gone in new[] { "refii.lua.stock", "STOCK-INCOMPATIBLE", "WriteStock", "holds nothing of ours" })
+		{
+			AssertThat(lua.Contains(gone, StringComparison.Ordinal)).OverrideFailureMessage(gone).IsFalse();
+		}
+
+		foreach (System.Text.RegularExpressions.Match put in System.Text.RegularExpressions.Regex.Matches(lua, @"_lua_state_put\(([^,]+),"))
+		{
+			AssertThat(put.Groups[1].Value.Trim()).IsEqual("S.BlobKey");
+		}
 	}
 
 	[TestCase]
@@ -434,10 +460,7 @@ public class Fable2SaveLuaCheckTests
 				AssertThat(section != null).OverrideFailureMessage(file + ": no Lua section").IsTrue();
 				AssertThat(section!.Write()).OverrideFailureMessage(file + ": does not write back byte for byte")
 					.IsEqual(save.Tail[offset..]);
-				string? stockFile = Environment.GetEnvironmentVariable("REFII_STOCK_NAMES");
-				Engine_SaveLuaCheck.StockNames? stock = stockFile != null ? Engine_SaveLuaCheck.StockNames.FromFile(stockFile) : null;
-				Engine_SaveLuaCheck.Report report = stock != null ? Engine_SaveLuaCheck.Check(section, names, stock)
-					: Engine_SaveLuaCheck.Check(section, names);
+				Engine_SaveLuaCheck.Report report = Engine_SaveLuaCheck.Check(section, names);
 				Console.WriteLine($"{file}: {report.Summary()}");
 				foreach (Engine_SaveLuaCheck.Finding f in report.Findings.Take(12))
 				{
@@ -474,10 +497,7 @@ public class Fable2SaveLuaCheckTests
 		{
 			SaveStream save = SaveStream.ReadFile(file);
 			Engine_SaveLuaCheck.ConvertSave(save, names, Engine_SaveLuaCheck.ConvertMode.Full, out bool changed);
-			string? stockFile = Environment.GetEnvironmentVariable("REFII_STOCK_NAMES");
-			Engine_SaveLuaCheck.Report? after = stockFile != null
-				? Engine_SaveLuaCheck.CheckSave(save, names, Engine_SaveLuaCheck.StockNames.FromFile(stockFile))
-				: Engine_SaveLuaCheck.CheckSave(save, names);
+			Engine_SaveLuaCheck.Report? after = Engine_SaveLuaCheck.CheckSave(save, names);
 			Console.WriteLine($"{file}: converted {changed}: {after?.Summary()}");
 			foreach (Engine_SaveLuaCheck.Finding f in after?.Findings.Take(8) ?? Enumerable.Empty<Engine_SaveLuaCheck.Finding>())
 			{
@@ -491,15 +511,14 @@ public class Fable2SaveLuaCheckTests
 	}
 
 	/// <summary>
-	/// REFII_SAVE_LUA_REPORT files: each held to the strict check (REFII_STOCK_NAMES), as it is and after the
-	/// load's unwinding and the full conversion, printed; nothing asserted, nothing written.
+	/// REFII_SAVE_LUA_REPORT files: each checked as it is and after the load's unwinding and the full
+	/// conversion, printed; nothing asserted, nothing written. A developer's tool.
 	/// </summary>
 	[TestCase]
-	public void RealFilesStrictReportWhenGiven()
+	public void RealFilesReportWhenGiven()
 	{
 		string? list = Environment.GetEnvironmentVariable("REFII_SAVE_LUA_REPORT");
-		string? stockFile = Environment.GetEnvironmentVariable("REFII_STOCK_NAMES");
-		if (string.IsNullOrEmpty(list) || stockFile == null)
+		if (string.IsNullOrEmpty(list))
 		{
 			return;
 		}
@@ -508,11 +527,10 @@ public class Fable2SaveLuaCheckTests
 		Engine_SaveLuaCheck.Names names = root != null
 			? Engine_SaveLuaCheck.RunningNames(Path.Combine(root, "Fable2", "mods-src"))
 			: Names();
-		Engine_SaveLuaCheck.StockNames stock = Engine_SaveLuaCheck.StockNames.FromFile(stockFile);
 		foreach (string file in list.Split(';', StringSplitOptions.RemoveEmptyEntries))
 		{
 			SaveStream save = SaveStream.ReadFile(file);
-			Engine_SaveLuaCheck.Report? asIs = Engine_SaveLuaCheck.CheckSave(save, names, stock);
+			Engine_SaveLuaCheck.Report? asIs = Engine_SaveLuaCheck.CheckSave(save, names);
 			if (asIs == null)
 			{
 				Console.WriteLine($"REPORT {file}: no Lua section");
@@ -523,7 +541,7 @@ public class Fable2SaveLuaCheckTests
 			Engine_SaveLuaCheck.ConvertSave(loaded, names, Engine_SaveLuaCheck.ConvertMode.Load, out bool unwound);
 			SaveStream full = SaveStream.ReadFile(file);
 			Engine_SaveLuaCheck.ConvertSave(full, names, Engine_SaveLuaCheck.ConvertMode.Full, out bool converted);
-			Engine_SaveLuaCheck.Report after = Engine_SaveLuaCheck.CheckSave(full, names, stock)!;
+			Engine_SaveLuaCheck.Report after = Engine_SaveLuaCheck.CheckSave(full, names)!;
 			Console.WriteLine($"REPORT {file}");
 			Console.WriteLine($"REPORT    as is:      {(asIs.Clean ? "CLEAN" : "NOT CLEAN")} — {asIs.Summary()}");
 			foreach (Engine_SaveLuaCheck.Finding f in asIs.Findings.Where(f => f.Kind != Engine_SaveLuaCheck.Severity.Soft).Take(6))

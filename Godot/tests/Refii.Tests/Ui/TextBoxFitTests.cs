@@ -181,7 +181,7 @@ public sealed class TextBoxFitTests
 	/// FABLE 2'S SUBTITLE BOX, as its calibration (`sub_8218C9C0`) measures it on the 360: 100 × the scale up the chain
 	/// with both meters at 0 (min) and 100 (max) — `Bar` 1 · `Component` 0.2 → 0.95 (the SubtitlesX track's end) ·
 	/// `BoxMiddle` 8.3 · `Group` 1.05. The guest wraps a subtitle at the max's width, 827.9 units; our runtime's headless
-	/// presentation plays no meter track, so its read is the authored chain, the min's 174.3 (Engine_HudSubtitleBlock).
+	/// presentation plays no meter track, so its read is the authored chain, the min's 174.3 (Engine_HudTextBlock).
 	/// </summary>
 	[TestCase]
 	public void FableTwosSubtitleBoxIsTheCalibration()
@@ -201,6 +201,61 @@ public sealed class TextBoxFitTests
 		AssertThat(minY).IsEqualApprox(90f, 0.01f);
 		AssertThat(maxX).IsEqualApprox(827.925f, 0.01f);
 		AssertThat(maxY).IsEqualApprox(150f, 0.01f);
+	}
+
+	/// <summary>
+	/// WHAT OUR RUNTIME'S CALIBRATION READS for each of Fable 2's boxes: the headless presentation answers the scale reads
+	/// (`sub_82425850`) from each element's AUTHORED record (StatedRecord), no meter track playing, so the max and the min
+	/// are both 100 × the authored scale up the chain — against the 360's calibrated range. The guest wraps its text group
+	/// at that max (`sub_823FCAD8`, r8 at 0x823fcae8): Subtitles at 174.3 (360: 827.9), Corner at 150 (360: 400, and its
+	/// height stuck at 100 where the 360 grew it 30..200); the TopBox's authored width is already its max, 819.
+	/// </summary>
+	[TestCase]
+	public void FableTwosBoxesReadTheirAuthoredChainInOurRuntime()
+	{
+		if (Hud("Fable2") is not { } screen)
+		{
+			Console.WriteLine("[text-box-fit] no Fable 2 bank beside the tree; the shipped boxes are not checked here");
+			return;
+		}
+
+		Engine_BgfDocument doc = screen.Document;
+		(float X, float Y) Authored(string name)
+		{
+			uint sx = Refii.Core.Engine_GameHash.AttributeId("scale.x"), sy = Refii.Core.Engine_GameHash.AttributeId("scale.y");
+			float x = 100f, y = 100f;
+			for (int at = Engine_UiTextBoxFit.BoxElement(doc, name); at >= 0; at = doc.Elements[at].ParentOrdinal)
+			{
+				x *= doc.Elements[at].TryGetAttribute(sx, out BgfAttribute ax) ? ax.AsFloat() : 1f;
+				y *= doc.Elements[at].TryGetAttribute(sy, out BgfAttribute ay) ? ay.AsFloat() : 1f;
+			}
+
+			return (x, y);
+		}
+
+		Engine_UiBindings bindings = Engine_UiBindings.Read(doc);
+		(float MinX, float MinY, float MaxX, float MaxY) Calibrated(string name)
+		{
+			var meters = new System.Collections.Generic.List<int>(bindings.Elements(Engine_UiBindings.Kind.Meter, name + "X"));
+			meters.AddRange(bindings.Elements(Engine_UiBindings.Kind.Meter, name + "Y"));
+			return Engine_UiTextBoxFit.Extents(screen, Engine_UiTextBoxFit.BoxElement(doc, name), meters);
+		}
+
+		(float x, float y) corner = Authored("Corner");
+		AssertThat(corner.x).IsEqualApprox(150f, 0.01f);
+		AssertThat(corner.y).IsEqualApprox(100f, 0.01f);
+		(float minX, float minY, float maxX, float maxY) cornerOn360 = Calibrated("Corner");
+		AssertThat(cornerOn360.minX).IsEqualApprox(150f, 0.01f);
+		AssertThat(cornerOn360.minY).IsEqualApprox(30f, 0.01f);
+		AssertThat(cornerOn360.maxX).IsEqualApprox(400f, 0.01f);
+		AssertThat(cornerOn360.maxY).IsEqualApprox(200f, 0.01f);
+
+		(float x, float y) subtitles = Authored("Subtitles");
+		AssertThat(subtitles.x).IsEqualApprox(174.3f, 0.01f);
+		AssertThat(subtitles.y).IsEqualApprox(90f, 0.01f);
+
+		(float x, float y) topBox = Authored("TopBox");
+		AssertThat(topBox.x).IsEqualApprox(Calibrated("TopBox").MaxX, 0.01f);
 	}
 
 	[TestCase]

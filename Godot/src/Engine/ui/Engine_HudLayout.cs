@@ -282,8 +282,8 @@ public sealed partial class Engine_HudLayout
     /// <summary>The screen's one top-centre notification (<see cref="Engine_HudTitleLayout.OnceForTheWindow"/>).</summary>
     public static bool OnceForTheWindow(Piece piece) => Rules.OnceForTheWindow(piece);
 
-    /// <summary>The screen's subtitle line, laid by Godot (<see cref="Engine_HudTitleLayout.IsSubtitle"/>).</summary>
-    public static bool IsSubtitle(Piece piece) => Rules.IsSubtitle(piece);
+    /// <summary>The text box a piece is laid in by Godot (<see cref="Engine_HudTitleLayout.TextBlock"/>), or null.</summary>
+    public static Engine_HudTextBlock.Rule? TextBlock(Piece piece) => Rules.TextBlock(piece);
 
     /// <summary>A piece raised clear of the subtitle block (<see cref="Engine_HudTitleLayout.RidesSubtitle"/>).</summary>
     public static bool RidesSubtitle(Piece piece) => Rules.RidesSubtitle(piece);

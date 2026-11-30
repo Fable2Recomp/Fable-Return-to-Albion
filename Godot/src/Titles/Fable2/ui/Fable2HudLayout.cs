@@ -176,19 +176,31 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
     /// each half shows them from the same feed. The targeted villager, the experience gains and the
     /// d-pad are each player's own (<see cref="EachPlayerOnSplit"/>); the rest of the screen's
     /// pieces are the guest's for the local player only. The subtitle line itself is drawn ONCE for
-    /// the window (<see cref="IsSubtitle"/>).
+    /// the window (<see cref="TextBlock"/>).
     /// </summary>
     public override bool SharedOnSplit(Piece piece) =>
         piece.Id == "group.QuestBox.TopBox" ||
         piece.Id == "slidefader2.Subtitles.Subtitles";
 
     /// <summary>
-    /// THE SUBTITLE LINE (`Layer/Subtitles/Group/Text`, TextName `Subtitles`), laid by Godot
-    /// (Engine_HudSubtitleBlock): the guest has ONE subtitler for the whole screen (the GUI manager's
-    /// +0x44, `lwz r3, 0x44(r31)` 0x82293b48), so a split screen draws one line for the window, at its
-    /// bottom centre.
+    /// THE TEXT BOXES GODOT LAYS (Engine_HudTextBlock), each a text group the guest fits to an expandable box:
+    /// <list type="bullet">
+    /// <item>THE SUBTITLE LINE (`Layer/Subtitles/Group/Text`, TextName `Subtitles`, box `Subtitles`): the guest has ONE
+    /// subtitler for the whole screen (the GUI manager's +0x44, `lwz r3, 0x44(r31)` 0x82293b48), so a split screen draws
+    /// one line for the window, at its bottom centre.</item>
+    /// <item>THE CORNER BOX'S COUNTERS (`Layer/CornerBox/Text/Counter1..4/Counter/Text`, TextNames `Counter1..4`, text
+    /// group and box `Corner`, `sub_8324D2B0`): CHUDCornerCounter states each shown counter as one item of the group
+    /// (`sub_823CB638`: the record's text, a timer appended where it runs; `sub_823CC098` 0x823cc188), the job readouts
+    /// ("Gold until promotion: 74") and a trade item's info. It is ticked beside the subtitler by the GUI manager
+    /// (`sub_823CBFC0` from `sub_822939B0`) and names no player, so it stays player one's view's piece, as the HUD's
+    /// other screen pieces are, at that view's bottom right.</item>
+    /// </list>
     /// </summary>
-    public override bool IsSubtitle(Piece piece) => piece.Id == "text.Subtitles.Text";
+    public override Engine_HudTextBlock.Rule? TextBlock(Piece piece) =>
+        piece.Id == "text.Subtitles.Text" ? Engine_HudTextBlock.Subtitle
+        : piece.Id.StartsWith("text.Counter", System.StringComparison.Ordinal) &&
+          piece.Id.EndsWith(".Text", System.StringComparison.Ordinal) ? Engine_HudTextBlock.Corner
+        : null;
 
     /// <summary>
     /// The LT look-at prompt (`Layer/LookAt`) stands at the bottom centre and in the file rides the
@@ -316,7 +328,7 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
 
             // The quest banner's two lines, which the file parks together at the group origin.
 
-            // The subtitle line is NOT here: Engine_HudSubtitleBlock places it (IsSubtitle).
+            // The subtitle line and the counters are NOT here: Engine_HudTextBlock places them (TextBlock).
         };
 
     /// <summary>

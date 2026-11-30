@@ -8289,7 +8289,7 @@ public partial class GameUi : Node, IGameTitleUi
 			}
 		}
 
-		// The replace pick: A (or a click) picks a card; nothing is loaded or exported.
+		// The replace pick: A (or a click) picks a card; nothing is loaded.
 		if (_replacing)
 		{
 			if ((Fable2Input.MenuAcceptPressed || fanClicked) && _saveCardView.Activate() is var picked && picked >= 0)
@@ -8297,15 +8297,6 @@ public partial class GameUi : Node, IGameTitleUi
 				PickForReplace(picked);
 			}
 
-			return true;
-		}
-
-		// X on a card: "Copy for Xbox / Xenia" — the save's guest files, vanilla-only, beside the
-		// content root; the original is untouched (ModSaveGate.ExportForConsole).
-		if (Fable2Input.MenuEquipPressed && _saveCardView.Activate() is var exported && exported >= 0 &&
-			exported < _saveCardNames.Count)
-		{
-			Engine_UiHostBoxes.Tell(Refii.Mods.ModSaveGate.ExportForConsole(_saveCardNames[exported]));
 			return true;
 		}
 

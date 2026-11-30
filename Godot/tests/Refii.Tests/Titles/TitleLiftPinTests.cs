@@ -181,26 +181,6 @@ public class TitleLiftPinTests
 	}
 
 	[TestCase]
-	public void ASavesGuestFilesAreFable2sListAndFable3NamesNone()
-	{
-		AssertThat(Engine_TitleGame.For(Engine_Title.Fable2).SaveGuestFiles.ToArray()).ContainsExactly(
-			"mainsave.bin", "herosave.bin", "chaptersave.bin", "saveuid.bin", "texturemorphs.bin",
-			"failquestsave.bin", "Fable2PubInfo.xml");
-		AssertThat(Engine_TitleGame.For(Engine_Title.Fable3).SaveGuestFiles.Count).IsEqual(0);
-
-		// The copy that reads the list is reached from Fable 2's front end alone.
-		string src = Path.Combine(RepoRoot()!, "Godot", "src");
-		string fable2 = Path.Combine(src, "Titles", "Fable2") + Path.DirectorySeparatorChar;
-		var callers = Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories)
-			.Concat(Directory.EnumerateFiles(Path.Combine(RepoRoot()!, "Godot", "addons"), "*.cs", SearchOption.AllDirectories))
-			.Where(f => !f.StartsWith(fable2, StringComparison.Ordinal))
-			.Where(f => File.ReadAllText(f).Contains("ExportForConsole(", StringComparison.Ordinal) ||
-				File.ReadAllText(f).Contains("SaveExport.Copy(", StringComparison.Ordinal))
-			.Select(Path.GetFileName).ToList();
-		AssertThat(callers.ToArray()).ContainsExactly("Engine_ModSaveGate.cs");
-	}
-
-	[TestCase]
 	public void TheGuidesHardModCardsAreFable2sWhicheverTitleIsActive()
 	{
 		// Fable 3 builds hard mods too (the native bus, core/refii_mod_bus.h) but states no guide cards of its own.

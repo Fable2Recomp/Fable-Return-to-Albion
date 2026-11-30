@@ -10,9 +10,13 @@ using Refii.Save;
 using Value = Engine_SaveLuaStream.Value;
 
 /// <summary>
-/// Whether a Fable 2 save's Lua section holds anything of Refii's: the contract is that it holds nothing
-/// (every key, scope and function of ours lives beside the save, Engine_SaveCompatLua), so a stock Fable 2
-/// (Xbox 360, Xenia, another recompilation; disc or TU1) loads it as one it wrote itself.
+/// What of Refii's a Fable 2 save's Lua section holds, and the conversion of an EARLIER BUILD's save.
+/// The game's own code writes the save exactly as it always has; ours stays out of it (every key, scope
+/// and function of ours lives beside the save, Engine_SaveCompatLua; no frame of ours is on a coroutine
+/// the game persists, CoopHeroLua), so a stock Fable 2 (Xbox 360, Xenia, another recompilation; disc or
+/// TU1) loads it as one it wrote itself. Nothing here runs when the game saves: the running game uses
+/// only the load gate (<see cref="ConvertForLoad"/>); the check itself is a developer tool (the tests,
+/// a real file named to them).
 /// </summary>
 /// <remarks>
 /// <para>WHAT A STOCK GAME DOES WITH OURS. A permanent (type 101) is looked up by its key in the stock
@@ -27,8 +31,8 @@ using Value = Engine_SaveLuaStream.Value;
 /// <para>OUR NAMES. This class knows a hash as ours when it is FNV-1 of a name our Lua registers
 /// literally (<c>C.Permanent(..., "Name")</c> in the core chunk: "Refii.Name"), of a fixed name
 /// (<see cref="FixedNames"/>), or "RefiiPatch." + a dotted path our Lua or a mod's assigns. Names built
-/// at run time ("Refii.Serve.&lt;class&gt;.&lt;method&gt;") are not known here; the game's own check
-/// (Engine_SaveCompatLua, at every save) knows every name. A hash it cannot name is taken as the game's.</para>
+/// at run time ("Refii.Serve.&lt;class&gt;.&lt;method&gt;") are not known here. A hash it cannot name is
+/// taken as the game's.</para>
 /// </remarks>
 public static class Engine_SaveLuaCheck
 {
@@ -40,8 +44,6 @@ public static class Engine_SaveLuaCheck
 		Soft,
 		/// <summary>A key of the save table that is not the game's.</summary>
 		RootKey,
-		/// <summary>A name the stock permanents do not hold: a stock game resolves it to nil (the strict check).</summary>
-		Unknown,
 	}
 
 	public sealed record Finding(Severity Kind, string What, string Name, string Where);
@@ -55,16 +57,15 @@ public static class Engine_SaveLuaCheck
 		public int Hard => Findings.Count(f => f.Kind == Severity.Hard);
 		public int Soft => Findings.Count(f => f.Kind == Severity.Soft);
 		public int RootKeys => Findings.Count(f => f.Kind == Severity.RootKey);
-		public int Unknown => Findings.Count(f => f.Kind == Severity.Unknown);
 
-		/// <summary>No frame or table key a stock game cannot resolve, and every name a stock name.</summary>
-		public bool StockLoads => Hard == 0 && Unknown == 0;
+		/// <summary>No frame or table key of ours a stock game cannot resolve.</summary>
+		public bool StockLoads => Hard == 0;
 
-		/// <summary>Nothing of ours at all: the contract every save Refii writes keeps.</summary>
+		/// <summary>Nothing of ours at all.</summary>
 		public bool Clean => Findings.Count == 0;
 
 		public string Summary() =>
-			$"{Threads} threads, {Permanents} permanents: {Hard} a stock game cannot load, {Soft} values of ours, {RootKeys} keys not the game's, {Unknown} names not stock";
+			$"{Threads} threads, {Permanents} permanents: {Hard} a stock game cannot load, {Soft} values of ours, {RootKeys} keys not the game's";
 	}
 
 	public static readonly string[] FixedNames =
@@ -96,76 +97,6 @@ public static class Engine_SaveLuaCheck
 	public static readonly uint Call1Hash = Engine_SaveLuaStream.Fnv("Refii.Call1");
 	public static readonly uint Wait1Hash = Engine_SaveLuaStream.Fnv("Refii.Wait1");
 
-
-	/// <summary>
-	/// THE STOCK PERMANENTS: every name the game's own scripts register, as the game itself has them.
-	/// The running game writes them beside each save it writes (player one's store blob
-	/// <see cref="StockBlobFile"/>: the stock set of Engine_SaveCompatLua's prologue — what
-	/// <c>PlutoPermanentsSaveTable</c> held before any Lua of ours ran, and every later registration under a
-	/// name that is not ours, the quest modules among them — merged with the list already there), and the
-	/// host keeps the union of every list it has read (<see cref="Merge"/>). One line a name: eight hex
-	/// digits for an FNV-1 key, "s:" and the text for a string key.
-	/// </summary>
-	public sealed class StockNames
-	{
-		public HashSet<uint> Hashes { get; } = new();
-		public HashSet<string> Strings { get; } = new(StringComparer.Ordinal);
-
-		public bool Empty => Hashes.Count == 0 && Strings.Count == 0;
-
-		public void Read(string text)
-		{
-			foreach (string raw in text.Split('\n'))
-			{
-				string line = raw.Trim();
-				if (line.StartsWith("s:", StringComparison.Ordinal))
-				{
-					Strings.Add(line[2..]);
-				}
-				else if (line.Length == 8 && uint.TryParse(line, System.Globalization.NumberStyles.HexNumber, null, out uint hash))
-				{
-					Hashes.Add(hash);
-				}
-			}
-		}
-
-		public void Merge(StockNames other)
-		{
-			Hashes.UnionWith(other.Hashes);
-			Strings.UnionWith(other.Strings);
-		}
-
-		public string Text() => string.Join("\n", Hashes.Select(h => h.ToString("x8")).Concat(Strings.Select(t => "s:" + t))
-			.OrderBy(l => l, StringComparer.Ordinal));
-
-		/// <summary>The list beside the save in <paramref name="directory"/>, if there is one.</summary>
-		public static StockNames? ForSlot(string directory)
-		{
-			string path = Path.Combine(directory, StockBlobFile);
-			if (!File.Exists(path))
-			{
-				return null;
-			}
-
-			var names = new StockNames();
-			names.Read(File.ReadAllText(path));
-			return names.Empty ? null : names;
-		}
-
-		public static StockNames FromFile(string path)
-		{
-			var names = new StockNames();
-			if (File.Exists(path))
-			{
-				names.Read(File.ReadAllText(path));
-			}
-
-			return names;
-		}
-	}
-
-	/// <summary>The player store's file for the blob "refii.lua.stock" (player_state.cpp kBlobPrefix).</summary>
-	public const string StockBlobFile = "refii_blob_refii.lua.stock.bin";
 
 	/// <summary>Our names by hash, and for the ones that replace a shipped function the shipped name.</summary>
 	public sealed class Names
@@ -444,38 +375,6 @@ public static class Engine_SaveLuaCheck
 		return owner;
 	}
 
-	/// <summary>
-	/// The check. With <paramref name="stock"/> it is STRICT: every name the stream holds must be a stock
-	/// permanent (an empty or missing list is itself a failure: nothing can be said to load), and one that
-	/// is not is <see cref="Severity.Unknown"/> whether or not it is one of our known names.
-	/// </summary>
-	public static Report Check(Engine_SaveLuaStream stream, Names names, StockNames? stock)
-	{
-		Report report = Check(stream, names);
-		if (stock == null || stock.Empty)
-		{
-			report.Findings.Add(new Finding(Severity.Unknown, "no stock names", "the stock permanents are not known here", "save"));
-			return report;
-		}
-
-		var named = new HashSet<Value>(ReferenceEqualityComparer.Instance);
-		foreach (Value p in Walk(stream).Permanents)
-		{
-			Value? key = p.Key >= 0 ? stream.Resolve(p.Child(p.Key)) : null;
-			bool known = key?.Type == Engine_SaveLuaStream.TLight ? stock.Hashes.Contains(key.Light)
-				: key?.Text is { } text && stock.Strings.Contains(text);
-			if (!known && named.Add(p))
-			{
-				string label = key?.Type == Engine_SaveLuaStream.TLight
-					? (names.Ours.TryGetValue(key.Light, out string? ours) ? ours : $"{key.Light:x8}")
-					: key?.Text ?? "?";
-				report.Findings.Add(new Finding(Severity.Unknown, "name", label, "a permanent"));
-			}
-		}
-
-		return report;
-	}
-
 	public static Report Check(Engine_SaveLuaStream stream, Names names)
 	{
 		Graph g = Walk(stream);
@@ -567,7 +466,7 @@ public static class Engine_SaveLuaCheck
 	{
 		/// <summary>Before the game reads the file: our frames unwound, nothing else (our load moves the rest).</summary>
 		Load,
-		/// <summary>A file the game will not write again (or a copy for a stock game): nothing of ours left.</summary>
+		/// <summary>A file the game will not write again soon (<c>failquestsave.bin</c>): nothing of ours left.</summary>
 		Full,
 	}
 
@@ -590,6 +489,46 @@ public static class Engine_SaveLuaCheck
 	/// section is replaced only by a stream that reads back, and in Full mode only by one that holds nothing
 	/// of ours. Returns the check of the result (null: no Lua section) and sets <paramref name="changed"/>.
 	/// </summary>
+	/// <summary>
+	/// THE LOAD GATE, before the guest reads the save in <paramref name="directory"/>: an earlier build's
+	/// files converted once. <c>mainsave.bin</c> loses our frames (<see cref="ConvertMode.Load"/>: our load
+	/// moves the rest of that build's state beside the save and our next save writes it as this build
+	/// does); <c>failquestsave.bin</c>, which the game rewrites only when a quest starts, is converted in full
+	/// (<see cref="ConvertMode.Full"/>). The file before each conversion is kept once beside it as
+	/// <c>refii_&lt;file&gt;_earlier_build.bin</c>, a file the game never reads. A file of this build is
+	/// not touched. Returns one line per file converted.
+	/// </summary>
+	public static List<string> ConvertForLoad(string directory, Names names)
+	{
+		var done = new List<string>();
+		foreach ((string file, ConvertMode mode) in new[] { ("mainsave.bin", ConvertMode.Load), ("failquestsave.bin", ConvertMode.Full) })
+		{
+			string path = Path.Combine(directory, file);
+			if (!File.Exists(path))
+			{
+				continue;
+			}
+
+			SaveStream save = SaveStream.ReadFile(path);
+			Report? report = ConvertSave(save, names, mode, out bool changed);
+			if (!changed || report == null)
+			{
+				continue;
+			}
+
+			string kept = Path.Combine(directory, "refii_" + Path.GetFileNameWithoutExtension(file) + "_earlier_build.bin");
+			if (!File.Exists(kept))
+			{
+				File.Copy(path, kept);
+			}
+
+			save.WriteFile(path);
+			done.Add($"{file}: {(mode == ConvertMode.Load ? "an earlier build's frames unwound" : "an earlier build's state converted")} ({report.Summary()})");
+		}
+
+		return done;
+	}
+
 	public static Report? ConvertSave(SaveStream save, Names names, out bool changed) =>
 		ConvertSave(save, names, ConvertMode.Full, out changed);
 
@@ -988,12 +927,6 @@ public static class Engine_SaveLuaCheck
 	}
 
 	/// <summary>The check of <paramref name="save"/>'s Lua section; null when it has none.</summary>
-	public static Report? CheckSave(SaveStream save, Names names, StockNames? stock)
-	{
-		Engine_SaveLuaStream? section = Section(save, out _);
-		return section == null ? null : Check(section, names, stock);
-	}
-
 	public static Report? CheckSave(SaveStream save, Names names)
 	{
 		Engine_SaveLuaStream? section = Section(save, out _);
