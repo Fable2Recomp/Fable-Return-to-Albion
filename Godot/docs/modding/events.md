@@ -108,7 +108,8 @@ it goes one of two ways:
   as it was when raised. An event a deferred handler raises is deferred behind it; one drain runs
   at most 64 chunks and at most 32 wait at once (the rest are dropped and logged).
 
-`tick` and `spell_charge_level` are per-frame statements: never nested, never deferred.
+`tick` and `spell_charge_level` are statements of the moment (the tick every guest tick, the charge level
+as a held charge reaches each tier and at its release): never nested, never deferred.
 
 ### One file per concern
 

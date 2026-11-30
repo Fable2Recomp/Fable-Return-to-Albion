@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Virtuóz csapás
 SKATE_INPUT_GRAB,Fogás
 SKATE_INPUT_NO_LOCK,"Célpont befogása, gördeszkán kikapcsolva"
 SKATE_TOUCH_TOGGLE,Deszka
+SKATE_BOARD_TAKEN,A gördeszkát most a másik játékos használja.
 SKATE_TOUCH_HOP,Ugrás
 SKATE_TOUCH_FLOURISH,Virtuóz
 SKATE_TOUCH_GRAB,Fogás

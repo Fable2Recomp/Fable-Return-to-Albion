@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Floritura
 SKATE_INPUT_GRAB,Agarre
 SKATE_INPUT_NO_LOCK,"Fijar objetivo, desactivado en monopatín"
 SKATE_TOUCH_TOGGLE,Patinar
+SKATE_BOARD_TAKEN,El otro jugador ya está usando el monopatín.
 SKATE_TOUCH_HOP,Salto
 SKATE_TOUCH_FLOURISH,Floritura
 SKATE_TOUCH_GRAB,Agarre

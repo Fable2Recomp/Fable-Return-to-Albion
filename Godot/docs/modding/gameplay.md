@@ -282,7 +282,8 @@ machine and never pairs.
 — the one place the game removes a live spell: `serial`, `type`, `caster`, `tag`, `level`, `reason`
 (0 its own update finished it, 1 it was stopped from outside first). `spell_charge_ended` fires once
 per magic charge on the machine that plays the hero, `released` true when the button was let go into
-a cast (the cast's `spell_launch` follows). `melee_swing_ended` closes each committed strike with the
+a cast (the cast's `spell_launch` follows). It is the charge's last word: the charge's
+`spell_charge_level`s (one per tier while held, then the release's) all come before it. `melee_swing_ended` closes each committed strike with the
 `hits` it landed (0 a whiff); it is relayed like `melee_swing`.
 
 **Holding a cast.** A cast's animation lets the stick cancel it from its PERFORM on (an

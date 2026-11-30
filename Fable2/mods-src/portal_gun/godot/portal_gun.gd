@@ -70,9 +70,9 @@ const BEAM_SECONDS := 0.18
 const OPEN_SECONDS := 0.22
 const MODEL := "game://art/inventory/weapons/portal_gun/portal_gun.mdl"
 const RAY_LENGTH := 120.0
-const TAP_SECONDS := 0.5            # how long a touch shot holds the game's ranged button: shorter only raises the gun
-const TAP_AIM_SECONDS := 1.5        # how long the aim a touch shot was let go on waits for the shot
-const PAD_REARM_SECONDS := 0.35     # the game's button stays up this long after a trigger's shot
+const TAP_AIM_SECONDS := 1.5        # how long the line a shot was let go on waits for the shot
+const AIM_WAIT_SECONDS := 3.0       # how long an asked shot waits for the game to take it (the aim, a refusal, the shot)
+const SHOT_WAIT_SECONDS := 1.0      # how long the game's button stays up after a release for the shot or its refusal
 
 var host: Object
 var canvas: Control
@@ -86,13 +86,17 @@ var right_held := false
 var claimed := false
 var y_claimed := false              # Y, on a pad or the screen, while portal mode holds
 var pad_aim := false                # a controller's Y is down: the game aims, the outline shows, LT or RT fires
-var pad_rearm := 0.0                # seconds after a trigger's shot before Y's hold goes back to the game
-var pad_held := 0.0                 # seconds the game's button has been held this time; a shorter press won't fire
-var pad_queued := 0                 # a trigger pulled too soon: its portal, fired once the gun is up
+var touch_held := false             # the screen's Y is down: the outline shows, the game's button is not held
+var y_down := false                 # the game's ranged button as last pressed
+var aim_ready := false              # the game stated the aim (ranged_aim_ready) since its button last went down
+var pending := 0                    # a shot asked for (a trigger, a click let go, a tap): its portal, let go on the aim
+var pending_ray: Array = []         # a tap's line, the shot's aim once it is let go
+var ask_left := 0.0                 # seconds the asked shot may still wait to be taken
+var shot_wait := 0.0                # seconds the button stays up after a release, for the shot or its refusal
+var declines := 0                   # releases of this shot the game refused (ranged_declined)
 var shot_void_left := 0.0           # seconds in which the game's next shot is Y let go without firing: no portal
 var on_pad := false                 # the controller was used last, rather than the mouse or keyboard
-var tap_left := 0.0                 # seconds a touch shot still presses the game's ranged button
-var tap_ray: Array = []             # the camera's line when a touch shot was let go: the shot's aim
+var tap_ray: Array = []             # the camera's line when a shot was let go: the shot's aim
 var tap_ray_left := 0.0
 var published_next := -1            # the colour last published for Y's caption, 0 for none
 var model: Mesh
@@ -114,6 +118,8 @@ func _ready() -> void:
 	interactive = int(host.constants().get("CUTSCENE_INTERACTIVE", interactive))
 	host.input_action.connect(_on_input_action)
 	host.mod_signal.connect(_on_mod_signal)
+	host.ranged_aim_ready.connect(_on_aim_ready)
+	host.ranged_declined.connect(_on_declined)
 	host.lua_ready.connect(_on_lua_ready)
 	host.level_unloading.connect(_on_level_unloading)
 	host.level_loaded.connect(func(_e): loading = false)
@@ -205,7 +211,12 @@ func _on_mod_signal(mod: String, name: String, payload: String) -> void:
 		return
 	match name:
 		"fire":
-			if shot_void_left > 0.0:
+			if shot_wait > 0.0:
+				shot_wait = 0.0
+				declines = 0
+				_fire(colour)
+				_press_gun()
+			elif shot_void_left > 0.0:
 				shot_void_left = 0.0
 				print("portal_gun: player %d's shot went off without a trigger: no portal" % player)
 			else:
@@ -251,11 +262,12 @@ func _publish_next() -> void:
 func _let_go() -> void:
 	left_held = false
 	right_held = false
-	if pad_aim and pad_rearm <= 0.0:
+	touch_held = false
+	if pad_aim and shot_wait <= 0.0 and pending == 0:
 		shot_void_left = TAP_AIM_SECONDS
 	pad_aim = false
-	pad_rearm = 0.0
-	pad_queued = 0
+	pending = 0
+	shot_wait = 0.0
 	_press_gun()
 
 
@@ -282,26 +294,25 @@ func _input(event: InputEvent) -> void:
 			colour = 2
 	else:
 		return
+	if not click.pressed and pending == 0 and shot_wait <= 0.0:
+		_ask_shot(colour)       # the click let go: the game's release, once it states the aim
 	_press_gun()
 
 
 ## On a touchscreen the screen's Y fires the colour its caption names in portal mode (input.json's
 ## aim_blue, claimed), and the Swap Colour pill changes it: held, the outline shows where the portal
-## would open, the thumb sliding off the button turns the camera; let go, a short press of the game's
-## ranged button fires. The game's Y is NOT held while aiming: held long, the gun's own aim takes the
-## camera over, zooms in behind the hero and turns its aim point instead of the camera the shot
-## follows, which a thumb on the screen can't steer. A controller's stick can: see _pad_aim.
+## would open, the thumb sliding off the button turns the camera; let go, the game's ranged button is
+## pressed and let go once the game states the aim. The game's Y is NOT held while aiming: held long, the
+## gun's own aim takes the camera over, zooms in behind the hero and turns its aim point instead of the
+## camera the shot follows, which a thumb on the screen can't steer. A controller's stick can: see _pad_aim.
 func _touch_fire(pressed: bool) -> void:
 	if pressed and (not claimed or not _in_play()):
 		return
-	var was_aiming := left_held
-	left_held = pressed
-	if not pressed and was_aiming and claimed and _in_play():
+	var was_aiming := touch_held
+	touch_held = pressed
+	if not pressed and was_aiming and claimed and _in_play() and pending == 0 and shot_wait <= 0.0:
 		# The game turns its camera to the shot while the button is down, so the aim is the line let go on.
-		tap_ray = _ray()
-		tap_ray_left = TAP_AIM_SECONDS
-		tap_left = TAP_SECONDS
-		host.press(player, "Y", 1)
+		_ask_shot(colour, _ray())
 
 
 ## A controller's Y holds the game's own aim for as long as it is down, down the sights and turned by the
@@ -310,62 +321,101 @@ func _pad_aim(pressed: bool) -> void:
 	if pressed == pad_aim or (pressed and (not claimed or not _in_play())):
 		return
 	pad_aim = pressed
-	pad_held = 0.0
-	pad_queued = 0
-	if not pressed and pad_rearm <= 0.0:
+	if not pressed and shot_wait <= 0.0 and pending == 0:
 		shot_void_left = TAP_AIM_SECONDS
 	_press_gun()
 
 
-## While Y aims, LT fires blue and RT orange along the camera's line as it is now. A pull before the gun is
-## up waits until it is.
+## While Y aims, LT fires blue and RT orange along the camera's line as it is when the game lets the shot go.
 func _pad_fire(which: int) -> void:
-	if not pad_aim or pad_rearm > 0.0:
+	if not pad_aim or shot_wait > 0.0 or pending != 0:
 		return
-	if pad_held < TAP_SECONDS:
-		pad_queued = which
-		return
-	_pad_shoot(which)
+	_ask_shot(which)
 
 
-## The game's button goes up, which is its shot, and back down after a moment for the next one while Y is
-## still held.
-func _pad_shoot(which: int) -> void:
+## THE GAME TAKES A RELEASE ONLY ONCE IT HAS SET THE AIM. A shot asked for holds the game's ranged button down
+## until the game states the aim (ranged_aim_ready: RangedAimSet, or its failsafe for a hip shot), then lets it go
+## (_shoot). A long gun drawn off the back may still be refused then (ranged_declined: the draw has not let the
+## release in): the button goes down again, the aim is stated again, and it is let go again, until the shot or
+## AIM_WAIT_SECONDS. `ray` is a tap's line; otherwise the shot aims along the view as it is let go.
+func _ask_shot(which: int, ray: Array = []) -> void:
+	colour = which
+	pending = which
+	pending_ray = ray
+	ask_left = AIM_WAIT_SECONDS
+	declines = 0
+	_press_gun()
+	if aim_ready:
+		_shoot()
+
+
+## The game's button goes up, which is its shot; it stays up until the shot (the fire signal) or its refusal.
+func _shoot() -> void:
+	var which := pending
 	print("portal_gun: player %d fires %s: the game's shot let go" % [player, "blue" if which == 1 else "orange"])
 	colour = which
-	pad_queued = 0
-	pad_held = 0.0
+	pending = 0
 	shot_void_left = 0.0
-	tap_ray = _ray()
+	tap_ray = pending_ray if not pending_ray.is_empty() else _ray()
+	pending_ray = []
 	tap_ray_left = TAP_AIM_SECONDS
-	pad_rearm = PAD_REARM_SECONDS
+	shot_wait = SHOT_WAIT_SECONDS
 	_press_gun()
 
 
-## Lets go of the game's ranged button once a touch shot's press is over, and forgets its aim later.
+## The game states the portal player's aim: a shot waiting for it is let go.
+func _on_aim_ready(e: Dictionary) -> void:
+	if int(e.get("player", 0)) != player or e.get("replica", false):
+		return
+	if not aim_ready:
+		print("portal_gun: player %d's aim is set (%s)" % [player, "aimed" if e.get("aimed", true) else "from the hip"])
+	aim_ready = true
+	if pending != 0 and shot_wait <= 0.0 and y_down:
+		_shoot()
+
+
+## The game refused the portal player's release: the button down again for the aim, and the same shot asked again.
+func _on_declined(e: Dictionary) -> void:
+	if int(e.get("player", 0)) != player or e.get("replica", false) or shot_wait <= 0.0:
+		return
+	shot_wait = 0.0
+	declines += 1
+	print("portal_gun: player %d's %s release was declined by the game (%d): the button again, the shot waits for the aim" %
+		[player, "blue" if colour == 1 else "orange", declines])
+	pending = colour
+	_press_gun()
+
+
+## The asked shot's waits, and forgetting a shot's line later.
 func _tap(delta: float) -> void:
 	shot_void_left = maxf(0.0, shot_void_left - delta)
-	if pad_rearm > 0.0:
-		pad_rearm -= delta
-		if pad_rearm <= 0.0:
+	if shot_wait > 0.0:
+		shot_wait -= delta
+		if shot_wait <= 0.0:
+			print("portal_gun: player %d's release brought neither a shot nor a refusal in %.1f s: the button again" % [player, SHOT_WAIT_SECONDS])
 			_press_gun()
-	elif pad_aim:
-		pad_held += delta
-		if pad_queued != 0 and pad_held >= TAP_SECONDS:
-			_pad_shoot(pad_queued)
+	if pending != 0:
+		ask_left -= delta
+		if ask_left <= 0.0:
+			print("portal_gun: player %d's %s shot dropped: the game did not take it in %.1f s (%d refused): no portal" %
+				[player, "blue" if pending == 1 else "orange", AIM_WAIT_SECONDS, declines])
+			pending = 0
+			pending_ray = []
+			_press_gun()
 	if tap_ray_left > 0.0:
 		tap_ray_left -= delta
 		if tap_ray_left <= 0.0:
 			tap_ray = []
-	if tap_left <= 0.0:
-		return
-	tap_left -= delta
-	if tap_left <= 0.0:
-		_press_gun()
 
 
+## The game's ranged button: down while a button aims or a shot waits for the aim, up while a release waits for
+## its shot. Each press is a new aim, stated afresh.
 func _press_gun() -> void:
-	host.press(player, "Y", 1 if left_held or right_held or (pad_aim and pad_rearm <= 0.0) else 0)
+	var down := (left_held or right_held or pad_aim or pending != 0) and shot_wait <= 0.0
+	if down and not y_down:
+		aim_ready = false
+	y_down = down
+	host.press(player, "Y", 1 if down else 0)
 
 
 func _exit_tree() -> void:
@@ -438,7 +488,7 @@ func _fire(which: int) -> void:
 
 func _aiming() -> bool:
 	return _value("portal_gun.mode") >= 0.5 and _in_play() and \
-		(left_held or right_held or pad_aim)
+		(left_held or right_held or pad_aim or touch_held)
 
 
 func _build_outline() -> void:

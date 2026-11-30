@@ -171,6 +171,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return Engine_HudLayout.AdmitsOnce(Seat, NoticeSeat);
         }
 
+        // The one subtitle line is the window's: player one's view draws it, placed on the whole window.
+        if (LaysSubtitle(piece))
+        {
+            return Engine_HudLayout.AdmitsOnce(Seat, 0);
+        }
+
         if (Engine_HudLayout.IsExpressionMeter(piece))
         {
             return (ExpressionPlayers & (Seat == Engine_UiSeats.Seat.PlayerTwo ? 2 : 1)) != 0;
@@ -532,6 +538,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         /// <summary>Whether <see cref="Upright"/>'s quads are read across the other way now (the shader's <c>flip_u</c>).</summary>
         public bool UprightFlipped { get; set; }
+
+        /// <summary>The subtitle's measure it was last painted at (<see cref="DriveSubtitle"/>), in point-size units; 0 before any.</summary>
+        public float SubtitleWrap { get; set; }
+
+        /// <summary>The window's width the subtitle was last laid for, in design units.</summary>
+        public float SubtitleWindow { get; set; }
+
+        /// <summary>How far a piece riding the subtitle stands raised now (<see cref="RaiseRiders"/>), in this view's canvas units.</summary>
+        public float Lift { get; set; }
 
         private bool? _slab;
 
@@ -3522,7 +3537,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // running pulser, an active expression pip): the guest publishes per HF tick, and the walk
         // below crosses into every piece's node.
         // A resized window re-places every piece even while the guest is not stepping.
-        if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking &&
+        if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking && !_lifting &&
             ExpressionPip == _placedPip &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame && NoticeSeat == _placedNotice &&
             (Seat == Engine_UiSeats.Seat.Whole ||
@@ -3569,9 +3584,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             MirrorShifts(extent, scale);
         }
 
+        // A mod's own pieces stand down while this view's player is in a cutscene (Engine_HudCutscene).
+        bool modsDown = Engine_HudCutscene.HidesMods(ForPlayerTwo ? 2 : 1);
         if (_modPieces is not null)
         {
             _modPieces.Mirrored = mirrored;
+            _modPieces.Visible = !modsDown;
         }
 
         // Counted over this pass; reset here rather than beside the report, which would zero them
@@ -3615,6 +3633,16 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             // Another seat's piece: player two's health in player one's half, or the reverse.
             if (!Admits(built.Rules))
+            {
+                built.Node.Visible = false;
+                continue;
+            }
+
+            // A mod's copy stands down while its player is in a cutscene; the piece it copies keeps the guest's show.
+            if (built.Origin is not null &&
+                (ForPlayerTwo || Engine_HudLayout.OwnerOf(built.Rules) == Engine_UiSeats.Seat.PlayerTwo
+                    ? Engine_HudCutscene.HidesMods(2)
+                    : modsDown))
             {
                 built.Node.Visible = false;
                 continue;
@@ -3787,6 +3815,30 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
             }
 
+            // THE SUBTITLE LINE, laid here (Engine_HudSubtitleBlock): painted at its measure first, then its block's
+            // bottom centre set on the WINDOW's bottom centre — on a split screen too, drawn once by player one's view.
+            bool subtitle = LaysSubtitle(built.Rules);
+            Vector2 subtitleBottom = default;
+            if (subtitle)
+            {
+                Vector2 window = Engine_HudLayout.CanvasExtent(Window);
+                float windowScale = Engine_HudLayout.Scale(window);
+                DriveSubtitle(built, window / Mathf.Max(windowScale, 0.0001f));
+                subtitleBottom = Engine_HudSubtitleBlock.Bottom(window);
+                if (!frame.IsWhole)
+                {
+                    subtitleBottom = frame.FromCanvas(subtitleBottom);
+                    drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
+                }
+                else
+                {
+                    drawScale = windowScale;
+                }
+            }
+
+            // A piece the original raised above the subtitle box stands raised past the block while it would meet it.
+            at.Y += built.Lift;
+
             // A MIRRORED HALF: a side-anchored piece ends as far from the right edge as player one's
             // starts from the left. A readout or column is its mirror image (Turns: the art turned over,
             // so a bar fills from the outer edge toward the middle) with its pictures read upright in
@@ -3818,6 +3870,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // renderer. A bar places its own origin, in DriveBar.
             Transform3D standing = built.Node.Transform;
             Basis drawn = built.Authored.Scaled(new Vector3(drawScale * built.ExtraScale, drawScale * built.ExtraScale, 1f));
+            if (subtitle)
+            {
+                // The block's own bottom centre (its glyph mesh, as laid) on its place.
+                at = built.Node is MeshInstance3D { Mesh: { } text } ? subtitleBottom - BottomCentre(drawn, text.GetAabb()) : subtitleBottom;
+            }
+
             var placed = new Transform3D(
                 turned ? MirrorX * drawn : drawn,
                 built.Piece.Driven == Engine_HudLayout.Drive.Bar && built.Tracks.Count == 0
@@ -3859,8 +3917,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     DriveBar(built, at, scale, placed, standing, barHeld);
                     break;
 
-                case Engine_HudLayout.Drive.Text:
+                case Engine_HudLayout.Drive.Text when !subtitle:
                     DriveText(built);
+                    break;
+
+                // The subtitle was painted before it was placed (DriveSubtitle).
+                case Engine_HudLayout.Drive.Text:
                     break;
 
                 default:
@@ -3934,6 +3996,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         DrawModernPanels();
+
+        RaiseRiders((float)delta, extent);
 
         // Who is on screen, named by id on change; the names are gathered only when the key
         // moves. On screen is the node standing AND something of it drawn (OnScreen): a piece faded
@@ -4438,6 +4502,140 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             wrapMode: record?.WrapMode ?? 0);
 
         KeepReMeshedToSeat(label);
+    }
+
+    /// <summary>Whether this view lays <paramref name="piece"/> as the subtitle block: the title's subtitle line, in a title that draws its own text-box art.</summary>
+    private bool LaysSubtitle(Engine_HudLayout.Piece piece) =>
+        !AuthoredTextBoxPanels && Engine_HudLayout.IsSubtitle(piece);
+
+    /// <summary>
+    /// THE SUBTITLE'S TEXT AT ITS MEASURE (Engine_HudSubtitleBlock): the guest's page, its wrap breaks joined, wrapped
+    /// in the game's font at the measure the block lays for a window <paramref name="window"/> design units across —
+    /// repainted when the page or the window's width changes. The `.fac` record keeps the size, colour and the rows'
+    /// alignment; its own wrap box was the old layout's.
+    /// </summary>
+    private void DriveSubtitle(Built built, Vector2 window)
+    {
+        if (built.Node is not MeshInstance3D label || Theme is null)
+        {
+            return;
+        }
+
+        string live = Values.Text(built.Value) ?? string.Empty;
+        if (live == built.Shown && Mathf.IsEqualApprox(window.X, built.SubtitleWindow))
+        {
+            return;
+        }
+
+        built.Shown = live;
+        built.SubtitleWindow = window.X;
+        if (live.Length == 0)
+        {
+            label.Mesh = null;
+            label.MaterialOverride = null;
+            Engine_UiCloneBinding.NoteMaterialCleared();
+            return;
+        }
+
+        UiText? record = Screen is { } doc && built.Piece.ElementOrdinal >= 0 &&
+            built.Piece.ElementOrdinal < doc.Nodes.Length
+                ? doc.Nodes[built.Piece.ElementOrdinal].Text
+                : null;
+        var colour = record is not null
+            ? new Color(record.R, record.G, record.B, 1f)
+            : new Color(1f, 224f / 255f, 128f / 255f, 1f);
+        int size = record?.Size is > 0 and var stated ? stated : TextSize;
+
+        // The window in the label's own units: an element authored at another scale draws its text that much larger.
+        float authored = Mathf.Max(built.Authored.X.Length(), 0.0001f);
+        string page = Engine_HudSubtitleBlock.Reflow(live);
+        Engine_UiTheme theme = Theme;
+        Engine_HudSubtitleBlock.Laid laid = Engine_HudSubtitleBlock.Lay(
+            window / authored, size, width => theme.Measure(page, size, width, 1));
+        built.SubtitleWrap = laid.WrapWidth;
+        theme.Paint(
+            label, page, size, colour,
+            horizontalAlign: record?.HorzAlign ?? 0, verticalAlign: record?.VertAlign ?? 1,
+            boxWidth: laid.WrapWidth, boxHeight: 0f, wrapMode: 1);
+        KeepReMeshedToSeat(label);
+        GD.Print($"[hud-subtitle] {page.Length} chars: {laid.Rows} row(s) at {laid.WrapWidth:0} of {window.X / authored:0} units, " +
+            $"block {laid.Width:0}x{laid.Height:0}");
+    }
+
+    /// <summary>A glyph mesh's bottom centre under the drawn basis, in this view's canvas units.</summary>
+    private static Vector2 BottomCentre(Basis drawn, Aabb box)
+    {
+        Vector3 at = drawn * new Vector3(box.Position.X + (box.Size.X * 0.5f), box.Position.Y, 0f);
+        return new Vector2(at.X, at.Y);
+    }
+
+    /// <summary>Whether a piece riding the subtitle is still easing to its place: the walk runs on until it settles.</summary>
+    private bool _lifting;
+
+    /// <summary>How fast a raised piece eases to its place, per second.</summary>
+    private const float LiftEase = 12f;
+
+    /// <summary>
+    /// THE PIECES THAT RIDE THE SUBTITLE (<see cref="Engine_HudLayout.RidesSubtitle"/>): each is raised straight up past
+    /// the subtitle block's backdrop, a gap beyond, while it would meet it, and eases back down when the line goes
+    /// (<see cref="Engine_HudSubtitleBlock.Lift"/>).
+    /// </summary>
+    private void RaiseRiders(float delta, Vector2 extent)
+    {
+        _lifting = false;
+        Rect2? block = SubtitleBlock();
+        foreach (Built built in _built)
+        {
+            if (!Engine_HudLayout.RidesSubtitle(built.Rules))
+            {
+                continue;
+            }
+
+            float target = 0f;
+            if (block is { } blocked && built.Node.Visible && LocalBounds(built.Node) is { } now)
+            {
+                var rest = new Rect2(now.Position.X, now.Position.Y - built.Lift, now.Size.X, now.Size.Y);
+                target = Engine_HudSubtitleBlock.Lift(rest, blocked, Engine_HudSubtitleBlock.ClearGap * extent.Y);
+            }
+
+            float next = !built.Node.Visible ? target : Engine_HudSubtitleBlock.Ease(built.Lift, target, delta, LiftEase);
+            if (next != built.Lift)
+            {
+                built.Lift = next;
+                _lifting = true;
+            }
+        }
+    }
+
+    /// <summary>The subtitle block's backdrop as this view draws it now, in this view's canvas units; null with none up.</summary>
+    private Rect2? SubtitleBlock()
+    {
+        foreach (Built built in _built)
+        {
+            if (LaysSubtitle(built.Rules) && _panels.TryGetValue(built.Piece.Id, out Engine_UiRoundedPanel? panel) &&
+                GodotObject.IsInstanceValid(panel) && panel.IsVisibleInTree())
+            {
+                return panel.Mesh is { } mesh ? Local(panel.GlobalTransform * mesh.GetAabb()) : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>What a piece's subtree draws now (<see cref="SubtreeBounds"/>, world space), in this view's canvas units; null for nothing.</summary>
+    private Rect2? LocalBounds(Node3D node)
+    {
+        float behind = 1.5f;
+        return SubtreeBounds(node, ref behind) is { } world
+            ? Local(new Aabb(new Vector3(world.Position.X, world.Position.Y, 0f), new Vector3(world.Size.X, world.Size.Y, 0f)))
+            : null;
+    }
+
+    /// <summary>A world-space box in this view's canvas units (a seat's transform taken off), as a rectangle.</summary>
+    private Rect2? Local(Aabb world)
+    {
+        Aabb box = GlobalTransform.AffineInverse() * world;
+        return box.Size.X > 0f && box.Size.Y > 0f ? new Rect2(box.Position.X, box.Position.Y, box.Size.X, box.Size.Y) : null;
     }
 
     /// <summary>Point size for HUD text, at the layout's reference height.</summary>

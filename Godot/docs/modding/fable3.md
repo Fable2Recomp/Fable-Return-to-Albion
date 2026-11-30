@@ -293,8 +293,10 @@ alone.
   Fable III and answers as Fable II does with nothing there (`nil`, `false`, nothing done).
 - `partner()` answers on Fable III without a kind: `is_hero` and `henchman` are nil (Fable III states no
   hero / henchman distinction to the mods yet); `can_travel(p)` / `can_select_quest(p)` answer true for
-  both players (Fable II's host-only rules are Fable II's). `partner_changed`, `item_rule` and
-  `received_card` are not raised on Fable III yet.
+  both players (Fable II's host-only rules are Fable II's). `partner_changed`, `item_rule`,
+  `received_card` and `wheel_refused` are not raised on Fable III yet. Nor are `ranged_aim_ready` and
+  `ranged_declined`: Fable III has the same ability actions by name (CAbilityActionRangedAimSet,
+  …RangedAimSetFailsafe, …RangedAttackFailsafe), not hooked.
 - `go_to_partner(p)` is not ported to Fable III yet: it answers `Refii.PARTNER_ABSENT` (-1), and the
   Go to Partner wheel entry is Fable II's alone. Godot's `go_to_partner(p)` and `query go_to_partner P`
   answer the same (`outcome=-1`, not ok).

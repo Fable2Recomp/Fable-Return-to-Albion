@@ -622,6 +622,23 @@ public sealed class Engine_UiTheme
 		return built.Mesh is not null || built.Icons.Count != 0;
 	}
 
+	/// <summary>
+	/// The block <see cref="Paint"/> would lay <paramref name="display"/> out as, without building it: the rows after the
+	/// same wrap, the widest row and the height, in the units the label's mesh is built in
+	/// (<see cref="Engine_UiTextMesh.Measure"/> through the same font choice). Zero with no fonts or no text.
+	/// </summary>
+	public (int Lines, float Width, float Height) Measure(string display, int pointSize, float boxWidth, int wrapMode)
+	{
+		if (display.Length == 0 || Fonts?.For(pointSize) is not { } selection)
+		{
+			return (0, 0f, 0f);
+		}
+
+		(UiFont font, float scale) = selection;
+		var text = new UiText { Display = display, Size = pointSize, WrapMode = wrapMode, BoxWidth = boxWidth };
+		return Engine_UiTextMesh.Measure(text, font.Font, scale, Fonts?.Contract);
+	}
+
 	/// <summary>The amber of a selected settings row's band: see-through, so the parchment shows.</summary>
 	public static readonly Color SelectionBandColour = new(0.80f, 0.52f, 0.16f, 0.34f);
 

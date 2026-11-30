@@ -11512,7 +11512,9 @@
 0x823CF618 = { name = "rex_lhInfoBox_Dtor", size = 0x68 }
 0x823CFB70 = { name = "rex_lhQuestInfoBox_Dtor", size = 0x70 }
 0x8299E400 = { name = "rex_lhAcceptHoldBox_Dtor", size = 0x90 }
-# Time Control's dial: its draw and its close (slow_time_dial_stated.cpp).
+# The HUD's screen sprites, stated at their posts (hud_sprites_stated.cpp): the aim reticule's per-record
+# pass, Time Control's dial draw and its close.
+0x82179710 = { name = "rex_lhHudReticule_DrawRecord", size = 0x68 }
 0x8260BA60 = { name = "rex_lhSlowTimeDial_Draw", size = 0x13C }
 0x8260B6A0 = { name = "rex_lhSlowTimeDial_Close", size = 0x68 }
 # The crime screen's opener, the logbook's stats view and the preview scene's figures
@@ -12158,6 +12160,31 @@
 0x829FD920 = { name = "rex_lhAudio_SetSpeakerMode" }
 0x823CE950 = { name = "rex_lhScreenFade_Start" }
 0x822C1FC0 = { name = "rex_lhScreenFade_Advance" }
+# The ranged release's gates (mod_events.cpp): RangedAimSet / its failsafe / RangedAttack's failsafe, slot 2 (Start).
+0x82833B88 = { name = "rex_CAbilityActionRangedAimSet_Start" }
+0x82834130 = { name = "rex_CAbilityActionRangedAimSetFailsafe_Start" }
+0x82835AC0 = { name = "rex_CAbilityActionRangedAttackFailsafe_Start" }
+# The held charge's tier, spell_charge_level while the button is held (mod_events.cpp, HF2).
+0x8253EEE0 = { name = "rex_CECSpellManager_AdvanceChargeTier" }
+
+# The HUD's screen sprites (hud_sprites_stated.cpp): each runs before the post that is handed the sprite
+# command. HudReticule_Draw's create (`bl lhRenderCommandStream_PostCreateCommand`, r3 the command) and
+# message (`bl RenderObject_PostMessage_p`, r4 the command), r30 = (petal + 9)*4, r31 the record; the dial
+# draw's message (r4 the command, r26 the dial, r31 its segment + 0xC).
+[[midasm_hook]]
+name = "RefiiHudReticuleSpriteCreate"
+address = 0x82179AD4
+registers = ["r3", "r30", "r31"]
+
+[[midasm_hook]]
+name = "RefiiHudReticuleSpriteMessage"
+address = 0x82179AE8
+registers = ["r4", "r30", "r31"]
+
+[[midasm_hook]]
+name = "RefiiSlowTimeDialSpriteMessage"
+address = 0x8260BB6C
+registers = ["r4", "r26", "r31"]
 
 # Co-op heroes (Fable2/src/hooks/src/coop_hero_hooks.cpp): each hook runs before its instruction and
 # skips one henchman test. Same offsets in both builds.
@@ -12551,6 +12578,14 @@ name = "RefiiCoopPartnerCameraScripts"
 address = 0x82481568
 registers = ["r31"]
 jump_address_on_true = 0x8248156C
+
+# Player two's camera manager update follows no hero until the guest installs one: it ends at the
+# update's no-hero branch (`li r11,1` before the free-camera byte's store) at its own epilogue
+# (coop_hero_hooks.cpp). Player one's update runs as shipped.
+[[midasm_hook]]
+name = "RefiiCoopPartnerCameraNoHero"
+address = 0x821B9470
+jump_address_on_true = 0x821B9818
 
 # An achievement is written only for a hero with a Player bound (coop_achievement_hooks.cpp). Before
 # `lwz r11,0x14(r10)` in the per-hero write (r10 = the hero's component 33); true = the body's exit.

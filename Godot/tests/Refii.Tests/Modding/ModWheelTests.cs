@@ -374,9 +374,12 @@ public class ModWheelTests
 
         string input = Read(root, "quicksave", "input.json");
         AssertThat(System.Text.RegularExpressions.Regex.Matches(input, "\"wheel_players\": 1").Count).IsEqual(2);
-        // Player two's keys and pills are told, not dropped.
+        // Player two's keys and pills are told it is player one's, on their own screen; player one in co-op is told it
+        // works alone only.
         string quicksave = Read(root, "quicksave", "godot", "quicksave.gd");
-        AssertThat(quicksave).Contains("_notice(\"QUICKSAVE_SAVE_ALONE_ONLY\", [], from)");
-        AssertThat(quicksave).Contains("_notice(\"QUICKSAVE_LOAD_ALONE_ONLY\", [], from)");
+        AssertThat(quicksave).Contains("_notice(\"QUICKSAVE_SAVE_PLAYER_ONE_ONLY\", [], from)");
+        AssertThat(quicksave).Contains("_notice(\"QUICKSAVE_LOAD_PLAYER_ONE_ONLY\", [], from)");
+        AssertThat(quicksave).Contains("_notice(\"QUICKSAVE_SAVE_ALONE_ONLY\")");
+        AssertThat(quicksave).Contains("_notice(\"QUICKSAVE_LOAD_ALONE_ONLY\")");
     }
 }

@@ -5838,11 +5838,106 @@ constexpr const char* kQuickMenuRefused =
     "refused by CanPlayerOpenQuickMenu (a look-at or target lock held, knocked out, out of the world, or the top "
     "player mode not a walking one)";
 
+/// The guest ticks a wheel_refused handler's ask_again is asked of the game on. The game drops its TARGET_LOCK mode
+/// (4, which CanPlayerOpenQuickMenu refuses) only on every eighth targeting update once the force byte is clear:
+/// CECTargetingPlayer_vf14 TU1 `lwz r11,0xD8(r29)` .. `subf.` / `bne` 0x8218203c..0x82182050 (the count mod 8), then
+/// `lbz r11,0x70(r29)` (the last force byte) / `lbz r11,0x14(r29)` (the force byte) / `li r4,4; bl
+/// CPlayer_ClearPlayerMode` 0x82182284..0x821822a4; disc 0x82181a84..0x82181a94, 0x82181ccc..0x82181cec. The targeting
+/// update runs less often than the pump ticks: with a window of 10 ticks the game opened on ticks 2..10, evenly, and a
+/// third of the asks ran out (TU1 and disc, either player, Back and RB) — eight updates span about sixteen ticks. The
+/// window covers that with half as much again. GameUi.ModWheel.cs ModWheelOpenGraceTicks waits longer.
+constexpr int32_t kWheelAskAgainTicks = 24;
+
+/// One player's refused ask a handler cleared (index 1: player two's `2:` levers): its button, the ticks left, and
+/// whether it was armed on this tick (the first ask again waits for the guest's next update).
+struct WheelAskAgain {
+  int32_t ticks = 0;
+  int32_t button = 0;
+  bool fresh = false;
+};
+WheelAskAgain g_wheel_ask_again[2];
+
+/// CanPlayerOpenQuickMenu, then OpenExpressionWheel where it allows: 0 opened, 1 refused by the first, 2 by the second.
+int32_t AskForQuickWheel(PPCContext& ctx, uint8_t* base, uint32_t quick, uint32_t player) {
+  const PPCContext saved = ctx;
+  ctx.r3.u32 = quick;
+  ctx.r4.u32 = player;
+  rex_lhGuiManager_CanPlayerOpenQuickMenu(ctx, base);
+  const bool may = (ctx.r3.u32 & 0xFFu) != 0u;
+  ctx = saved;
+  if (!may) {
+    return 1;
+  }
+  ctx.r3.u32 = quick;
+  ctx.r4.u32 = player;
+  rex_lhGuiManager_OpenExpressionWheel(ctx, base);
+  ctx = saved;
+  return LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? 0 : 2;
+}
+
+/// wheel_refused for a refused ask (`refused` 1 or 2, AskForQuickWheel's); a handler's ask_again arms the asks again.
+void RaiseWheelRefused(PPCContext& ctx, uint8_t* base, bool two, uint32_t player, int32_t refused, int32_t button) {
+  refii::mods::WheelRefusedEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.reason = refused;
+  e.button = button;
+  e.player = static_cast<int32_t>(LoadGuestU32(base, player + 36u));
+  refii::mods::Dispatch(e);
+  WheelAskAgain& again = g_wheel_ask_again[two ? 1 : 0];
+  again.ticks = e.ask_again ? kWheelAskAgainTicks : 0;
+  again.button = button;
+  again.fresh = e.ask_again;
+  if (e.ask_again) {
+    REXLOG_INFO("Refii guest-tick pump: QuickWheel for player {} refused ({}); a wheel_refused handler cleared it, asking "
+                "again for up to {} ticks", e.player, refused == 1 ? "CanPlayerOpenQuickMenu" : "OpenExpressionWheel",
+                kWheelAskAgainTicks);
+  }
+}
+
+/// The asks again, once per guest tick (OnGuestTick, after the drain): each armed player's wheel is asked of the game
+/// as the lever asked it, until it opens or the ticks run out. Nothing is raised for them.
+void AskForQuickWheelAgain(PPCContext& ctx, uint8_t* base) {
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  for (int32_t seat = 0; seat < 2; ++seat) {
+    WheelAskAgain& again = g_wheel_ask_again[seat];
+    if (again.ticks <= 0) {
+      continue;
+    }
+    if (again.fresh) {
+      again.fresh = false;
+      continue;
+    }
+    const int32_t tick = kWheelAskAgainTicks - again.ticks + 1;
+    --again.ticks;
+    const uint32_t gui = LoadGuestU32(base, kGuiObject);
+    const uint32_t quick = plausible(gui) ? LoadGuestU32(base, gui + 28u) : 0u;
+    const uint32_t player = seat == 1 ? PlayerWithId(base, 2u) : LocalPlayer(base);
+    if (!plausible(quick) || player == 0u) {
+      again.ticks = 0;
+      continue;
+    }
+    if (LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u) {
+      again.ticks = 0;  // a wheel stands already
+      continue;
+    }
+    const int32_t refused = AskForQuickWheel(ctx, base, quick, player);
+    if (refused == 0 || again.ticks == 0) {
+      again.ticks = 0;
+      REXLOG_INFO("Refii guest-tick pump: QuickWheel for player {} asked again ({}) — {} on tick {} of {}",
+                  LoadGuestU32(base, player + 36u), again.button == 2 ? "RB" : "Back",
+                  refused == 0 ? "opened" : (refused == 1 ? kQuickMenuRefused : "refused by OpenExpressionWheel"), tick,
+                  kWheelAskAgainTicks);
+    }
+  }
+}
+
 /// The expression wheel's three levers — see kActionQuickWheelPrefix.
 ///
 /// QM is `*(GUI+28)`; the controller W is `*(*(GUI+32)+60)`; the player object is the one
 /// `sub_824040B8` hands the same routines (`a1[3]`, the consumer's bound player), which is the
-/// party's first player — `PlayerObject`.
+/// party's first player — `PlayerObject`. A refused open (Back's or RB's) raises wheel_refused.
 bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const bool two = lever.rfind("2:", 0) == 0;
@@ -5868,21 +5963,12 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
       return true;
     }
 
-    ctx.r3.u32 = quick;
-    ctx.r4.u32 = player;
-    rex_lhGuiManager_CanPlayerOpenQuickMenu(ctx, base);
-    const bool may = (ctx.r3.u32 & 0xFFu) != 0u;
-    if (may) {
-      ctx = saved;
-      ctx.r3.u32 = quick;
-      ctx.r4.u32 = player;
-      rex_lhGuiManager_OpenExpressionWheel(ctx, base);
-    }
-
-    ctx = saved;
+    const int32_t refused = AskForQuickWheel(ctx, base, quick, player);
     REXLOG_INFO("Refii guest-tick pump: QuickWheel:open — {}",
-                may ? (LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? "opened" : "refused by OpenExpressionWheel")
-                    : kQuickMenuRefused);
+                refused == 0 ? "opened" : (refused == 1 ? kQuickMenuRefused : "refused by OpenExpressionWheel"));
+    if (refused != 0) {
+      RaiseWheelRefused(ctx, base, two, player, refused, 1);
+    }
     return true;
   }
 
@@ -5895,22 +5981,14 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
     const bool up = LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u;
     const bool own = up && owner == (two ? 2u : LoadGuestU32(base, player + 36u));
     const char* did = "nothing";
+    int32_t refused = 0;
     if (verb == "rb:press" && !up) {
-      ctx.r3.u32 = quick;
-      ctx.r4.u32 = player;
-      rex_lhGuiManager_CanPlayerOpenQuickMenu(ctx, base);
-      const bool may = (ctx.r3.u32 & 0xFFu) != 0u;
-      ctx = saved;
-      if (may) {
-        ctx.r3.u32 = quick;
-        ctx.r4.u32 = player;
-        rex_lhGuiManager_OpenExpressionWheel(ctx, base);
-        ctx = saved;
-        did = LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? "opened" : "refused by OpenExpressionWheel";
-      } else {
-        did = kQuickMenuRefused;
-      }
-    } else if (own && (verb == "rb:press") == toggles) {
+      refused = AskForQuickWheel(ctx, base, quick, player);
+      did = refused == 0 ? "opened" : (refused == 1 ? kQuickMenuRefused : "refused by OpenExpressionWheel");
+    } else if (verb == "rb:release" && !toggles && g_wheel_ask_again[two ? 1 : 0].button == 2) {
+      g_wheel_ask_again[two ? 1 : 0].ticks = 0;  // hold mode: RB let go asks for nothing more
+    }
+    if (own && (verb == "rb:press") == toggles) {
       ctx.r3.u32 = quick;
       ctx.r4.u32 = 1u;
       rex_lhGuiManager_CloseExpressionWheel(ctx, base);
@@ -5918,10 +5996,14 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
       did = "closed";
     }
     REXLOG_INFO("Refii guest-tick pump: QuickWheel:{} — {} ({} mode)", lever, did, toggles ? "toggle" : "hold");
+    if (refused != 0) {
+      RaiseWheelRefused(ctx, base, two, player, refused, 2);
+    }
     return true;
   }
 
   if (verb == "close") {
+    g_wheel_ask_again[two ? 1 : 0].ticks = 0;  // Back let go (or the mods' wheel closed) asks for nothing more
     if (open) {
       ctx.r3.u32 = quick;
       ctx.r4.u32 = 1u;
@@ -9495,6 +9577,7 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   refii_bridge_note_coop_split_in_effect(RefiiCoopSplitScreen());
 
   DrainOnGuestThread(ctx, base, DrainPass::kTick);
+  AskForQuickWheelAgain(ctx, base);
 
   // Hard mods' per-tick callbacks (core/refii_mod.h).
   RunModTicks(ctx, base);

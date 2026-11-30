@@ -123,6 +123,8 @@ PPC_EXTERN_FUNC(__imp__rex_CECHitReceiver_OnHit);
 PPC_EXTERN_FUNC(__imp__rex_CECHitResponsePlayAction_OnHit);
 PPC_EXTERN_FUNC(__imp__rex_CAbilityActionMagicCharge_CanStart);
 PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_ChargeLevelFromTime);
+// The held charge's tier (spell_charge_level while the button is held): named in both configs.
+PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_AdvanceChargeTier);
 PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_LaunchSlot);
 PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_OnSpellLaunched);
 PPC_EXTERN_FUNC(__imp__rex_CSpellRegistry_Create);
@@ -176,6 +178,9 @@ PPC_EXTERN_FUNC(__imp__rex_lhHeroStats_ModifyPurity);
 PPC_EXTERN_FUNC(__imp__rex_CECPlayerFamily_Marry);
 PPC_EXTERN_FUNC(__imp__rex_CECDog_PerformCommand);
 PPC_EXTERN_FUNC(__imp__rex_CECFirearm_Fire);
+PPC_EXTERN_FUNC(__imp__rex_CAbilityActionRangedAimSet_Start);
+PPC_EXTERN_FUNC(__imp__rex_CAbilityActionRangedAimSetFailsafe_Start);
+PPC_EXTERN_FUNC(__imp__rex_CAbilityActionRangedAttackFailsafe_Start);
 PPC_EXTERN_FUNC(__imp__rex_lhEntity_AddComponent);
 PPC_EXTERN_FUNC(__imp__rex_lhEntity_RemoveComponent);
 PPC_EXTERN_FUNC(__imp__rex_CECTargetingPlayer_SetTarget);
@@ -260,6 +265,16 @@ constexpr uint32_t kManagerCaster = 0x4;
 constexpr uint32_t kManagerState = 0x70;
 constexpr uint32_t kManagerSlotTable = 0x80;
 constexpr uint32_t kManagerSlotsToCome = 0x170;
+/// The manager's charge (base: the spell manager, component 56, as kManagerCaster): the tier charging
+/// now (+0x15C, -1 once every tier is reached; AdvanceChargeTier `stw r4,0x15C(r3)` 0x8253ef28 /
+/// `stw r11,0x15C(r3)` 0x8253ef68), the slots charged so far (+0x16C, AdvanceChargeTier's count loop
+/// `stw r31,0x16C(r3)` 0x8253efac; the release's own ChargeLevelFromTime writes its count there, r6 =
+/// `addi r6,r31,0x16C` 0x8253e608) and the release's first slot (+0x168, r7 `addi r7,r31,0x168` 0x8253e604).
+constexpr uint32_t kManagerChargedCount = 0x16C;
+constexpr uint32_t kManagerFirstSlot = 0x168;
+/// CECSpellManager_SetState's charging state: case 2 runs the charge's entry (`li r4,0; bl sub_8253EB40`
+/// 0x8253e8c0..c8 / disc 0x82429300..08), which states the first tier (AdvanceChargeTier).
+constexpr int32_t kStateCharging = 2;
 constexpr uint32_t kStateCascade = 5;
 constexpr uint32_t kSpellSerial = 0x44;
 /// The spell registry's cast counter: the serial the factory gives its next spell (`lwz r19,0xC(r18)`
@@ -1489,6 +1504,22 @@ void LuaFields(int32_t kind, const void* event, char* out, size_t size) {
                     e.player);
       return;
     }
+    case REFII_EVENT_WHEEL_REFUSED: {
+      const auto& e = *static_cast<const WheelRefusedEvent*>(event);
+      std::snprintf(out, size, "reason=%d,button=%d,ask_again=%s,player=%d", e.reason, e.button,
+                    e.ask_again ? "true" : "false", e.player);
+      return;
+    }
+    case REFII_EVENT_RANGED_AIM_READY: {
+      const auto& e = *static_cast<const RangedAimReadyEvent*>(event);
+      std::snprintf(out, size, "entity=%u,aimed=%s,player=%d", H(e.entity), e.aimed ? "true" : "false", e.player);
+      return;
+    }
+    case REFII_EVENT_RANGED_DECLINED: {
+      const auto& e = *static_cast<const RangedDeclinedEvent*>(event);
+      std::snprintf(out, size, "entity=%u,player=%d", H(e.entity), e.player);
+      return;
+    }
     case REFII_EVENT_MORPH_CHANGED: {
       const auto& e = *static_cast<const MorphChangedEvent*>(event);
       std::snprintf(out, size, "player=%d,morph='0x%08x',weight=%.9g,hero=%u", e.player, e.morph, static_cast<double>(e.weight),
@@ -1559,6 +1590,7 @@ bool HasWritableFields(int32_t kind) {
     case REFII_EVENT_TRACKED_STAT:
     case REFII_EVENT_VORTEX_STARTED:
     case REFII_EVENT_WEATHER_THEME:
+    case REFII_EVENT_WHEEL_REFUSED:
       return true;
     default:
       return false;
@@ -1595,7 +1627,7 @@ void DrainLuaDeferred(PPCContext& ctx, uint8_t* base) {
 /// A Lua `cancel` lands in the event's flag; a writable number a handler changed comes back
 /// through Refii._write while the chunk runs (the preamble diffs the fields after the handlers).
 /// Every kind goes the moment it fires — the tick every guest tick with that tick's seconds, the
-/// charge level every frame of a held charge — as native handlers get them.
+/// charge level as a held charge reaches each tier and at its release — as native handlers get them.
 void DispatchLua(int32_t kind, void* event) {
   if (!LuaWants(kind)) {
     return;
@@ -1983,7 +2015,8 @@ constexpr std::pair<const char*, int32_t> kBusNames[] = {
     {"hero_stage", 156}, {"clothing_worn", 157}, {"clothing_removed", 158}, {"clothing_dyed", 159}, {"pub_game_started", 160},
     {"pub_game_finished", 161}, {"village_wealth", 162}, {"gargoyle_destroyed", 163}, {"camera_cut", 164},
     {"camera_blend", 165}, {"camera_screen_changed", 166}, {"camera_zoom_changed", 167}, {"camera_tick", 168},
-    {"partner_changed", 169}, {"item_rule", 170}, {"received_card", 171},
+    {"partner_changed", 169}, {"item_rule", 170}, {"received_card", 171}, {"wheel_refused", 172},
+    {"ranged_aim_ready", 173}, {"ranged_declined", 174},
 };
 
 /// The native text bus, after the typed subscribers and before Lua: a hard mod's handler by event
@@ -2300,6 +2333,12 @@ bool WriteEventField(int32_t kind, void* event, const char* field, double value)
         return true;
       }
       return false;
+    case REFII_EVENT_WHEEL_REFUSED:
+      if (is("ask_again")) {
+        static_cast<WheelRefusedEvent*>(event)->ask_again = value != 0.0;
+        return true;
+      }
+      return false;
     default:
       return false;
   }
@@ -2313,6 +2352,88 @@ bool WriteLuaField(int32_t kind, const char* field, double value) {
 namespace refii::vfs {
 bool WriteModEventField(int32_t kind, const char* field, double value) { return WriteLuaField(kind, field, value); }
 }  // namespace refii::vfs
+
+namespace {
+
+/// THE CHARGE'S WORDS, per player 1..2, for a charge played on this machine (the machine that decides
+/// it; spell_charge_ended is raised there only).
+/// - spell_charge_level WHILE HELD: the game states the charge's tier in the spell manager
+///   (rex_CECSpellManager_AdvanceChargeTier, the only writer of the tier while held; the HUD's spells
+///   column reads it, `lwz r30,0x15C(r10)` 0x822c1458). Raised when the level it means changes.
+/// - THE RELEASE reads the charge time three times (rex_CECSpellManager_ChargeLevelFromTime, which the
+///   game calls at no other time): the release ability's animation pick (CAbilityActionMagicCast_Start
+///   0x8298aa24), then — after that ability's push has ended the charge action (CAction_End 0x822a4910,
+///   inside sub_822A4888) — the release action's Start reads it for the cascade (sub_8253E568 0x8253e618,
+///   outputs +0x16C / +0x168: the read a cap must reach) and for a tutorial right after (sub_8260A150
+///   0x8260a37c, stack outputs). A RELEASED end is therefore held until the cascade's read has been
+///   raised, and the release's reads after it are not raised: spell_charge_ended is the charge's last word.
+struct ChargeWords {
+  /// The level last raised while held, -1 before the hold's first.
+  int32_t held_level = -1;
+  /// A released end waiting for the cascade's read, its hero and the tick it ended on.
+  bool end_pending = false;
+  uint32_t end_caster = 0;
+  uint32_t end_tick = 0;
+  /// The release whose end was raised (its manager, on this tick): its later reads say nothing new.
+  uint32_t spoken_manager = 0;
+  uint32_t spoken_tick = 0;
+};
+ChargeWords g_charge_words[2];
+
+/// Guest ticks a released end waits for the cascade's read before it is raised regardless (a release
+/// action ended before it started never reads).
+constexpr uint32_t kChargeEndWaitTicks = 8;
+
+/// The level a held charge means: the slots charged so far (the manager's +0x16C), floored at one slot
+/// as ChargeLevelFromTime floors its count (`cmpwi cr6,r11,1; bge; stw r10,0(r31)` 0x8253e534..3c),
+/// as the top slot 0..4 — the slot a release now would cast at full power.
+int32_t HeldChargeLevel(int32_t charged) {
+  const int32_t count = charged < 1 ? 1 : (charged > 5 ? 5 : charged);
+  return count - 1;
+}
+
+/// Raises the charge's end for `player` (1 or 2) and closes its words.
+void RaiseChargeEnded(PPCContext& ctx, uint8_t* base, int32_t player, uint32_t caster, bool released) {
+  ChargeWords& words = g_charge_words[player - 1];
+  words.held_level = -1;
+  words.end_pending = false;
+  words.end_caster = 0;
+  if (!AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED)) {
+    return;
+  }
+  SpellChargeEndedEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.player = player;
+  e.caster = caster;
+  e.released = released;
+  Dispatch(e);
+}
+
+/// A released end still held is raised now: the next charge began, or its wait ran out.
+void FlushChargeEnded(PPCContext& ctx, uint8_t* base, int32_t player) {
+  if (g_charge_words[player - 1].end_pending) {
+    RaiseChargeEnded(ctx, base, player, g_charge_words[player - 1].end_caster, true);
+  }
+}
+
+/// Each tick: a released end whose cascade read never came.
+void PumpChargeWords(PPCContext& ctx, uint8_t* base) {
+  for (int32_t p = 1; p <= 2; ++p) {
+    const ChargeWords& words = g_charge_words[p - 1];
+    if (words.end_pending && g_tick - words.end_tick >= kChargeEndWaitTicks) {
+      FlushChargeEnded(ctx, base, p);
+    }
+  }
+}
+
+/// The charge's words of player `player` when its hero is played here, else null.
+ChargeWords* ChargeWordsOf(int32_t player) {
+  return (player == 1 || player == 2) && refii_mod_player_here(player) != 0 ? &g_charge_words[player - 1] : nullptr;
+}
+
+}  // namespace
 
 namespace refii::vfs {
 
@@ -2562,6 +2683,7 @@ void RunModEventsTick(PPCContext& ctx, uint8_t* base, float seconds) {
   DrainPartnerMessages(ctx, base);
   DispatchCutsceneEdges(ctx, base);
   refii::vfs::PumpChargeLend(ctx, base, seconds);
+  PumpChargeWords(ctx, base);
   DispatchWheelHighlight(ctx, base);
   DispatchCameraEvents(ctx, base);
 
@@ -3267,22 +3389,34 @@ REX_EXTERN(rex_CAbilityActionMagicCharge_CanStart) {
 // is set (0x8253e544: `*r7 = *r6 - 1; *r6 = 1`). The release reads both: the count becomes the
 // slots still to come (+0x16C -> +0x170, 0x8253e62c) and the cascade starts at the first
 // (+0x168, 0x8253ee3c), so the top slot cast is first + count - 1 in either mode. r3 = the spell
-// manager (component 56, caster at +4). TU1 0x8253E4B8 / disc 0x82428EF8.
+// manager (component 56, caster at +4). TU1 0x8253E4B8 / disc 0x82428EF8. The game calls it at the
+// RELEASE only (three callers: CAbilityActionMagicCast_Start 0x8298aa24, sub_8253E568 0x8253e618,
+// sub_8260A150 0x8260a37c); the held charge is stated by rex_CECSpellManager_AdvanceChargeTier.
 REX_EXTERN(rex_CECSpellManager_ChargeLevelFromTime) {
   REX_FUNC_PROLOGUE();
   const uint32_t manager = ctx.r3.u32;
   const uint32_t count_out = ctx.r6.u32;
   const uint32_t first_out = ctx.r7.u32;
   __imp__rex_CECSpellManager_ChargeLevelFromTime(ctx, base);
-  if (count_out != 0 && first_out != 0 && manager != 0 && AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL)) {
+  if (count_out == 0 || first_out == 0 || manager == 0) {
+    return;
+  }
+  const uint32_t caster = Load32(base, manager + kManagerCaster);
+  const int32_t player = PlayerOf(base, caster);
+  ChargeWords* words = ChargeWordsOf(player);
+  // A read of a release whose end was already raised (its tutorial check) says nothing new.
+  if (words != nullptr && words->spoken_manager == manager && words->spoken_tick == g_tick) {
+    return;
+  }
+  if (AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL)) {
     const int32_t count = static_cast<int32_t>(Load32(base, count_out));
     const int32_t first = static_cast<int32_t>(Load32(base, first_out));
     SpellChargeLevelEvent e{};
     PPCContext e_ctx = ctx;
     e.ctx = &e_ctx;
     e.base = base;
-    e.caster = Load32(base, manager + kManagerCaster);
-    e.player = PlayerOf(base, e.caster);
+    e.caster = caster;
+    e.player = player;
     e.level = first + count - 1;
     const int32_t level = e.level;
     Dispatch(e);
@@ -3298,6 +3432,53 @@ REX_EXTERN(rex_CECSpellManager_ChargeLevelFromTime) {
       }
     }
   }
+  // The cascade's own read (into the manager, `addi r6,r31,0x16C` / `addi r7,r31,0x168` 0x8253e608 /
+  // 0x8253e604, disc 0x82429048 / 0x82429044) is the release's last that counts: the end held for it
+  // is the charge's last word, and the release's reads after it on this tick are not raised.
+  if (words != nullptr && words->end_pending && count_out == manager + kManagerChargedCount &&
+      first_out == manager + kManagerFirstSlot) {
+    RaiseChargeEnded(ctx, base, player, words->end_caster, true);
+    words->spoken_manager = manager;
+    words->spoken_tick = g_tick;
+  }
+}
+
+// THE HELD CHARGE'S TIER: r3 = the spell manager (component 56, caster at +4), f1 the time carried
+// over. The only writer of the tier while the button is held: the charge state's entry (SetState 2 ->
+// sub_8253EB40(m, 0) 0x8253ed48) states the first, and the charge state's update (sub_8253E990 case 2 ->
+// sub_8253EB40(m, 1) 0x8253eb98) each next once a tier's time is spent. It moves the tier
+// (`lwz r11,0x15C(r3)` / `stw r11,0x160(r3)` 0x8253eef0..f00, `stw r4,0x15C(r3)` 0x8253ef28, or -1
+// `stw r11,0x15C(r3)` 0x8253ef68 once every tier is reached) and counts the slots charged before it into
+// +0x16C (from `stw r31,0x16C(r3)` 0x8253efac). spell_charge_level is raised after it, where the hero is
+// played, when the level that count means changes (HeldChargeLevel). A write to `level` here reaches
+// nothing: the release reads the charge time again and a cap is taken there. TU1 0x8253EEE0 / disc
+// 0x82429920 (same body and offsets).
+REX_EXTERN(rex_CECSpellManager_AdvanceChargeTier) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t manager = ctx.r3.u32;
+  __imp__rex_CECSpellManager_AdvanceChargeTier(ctx, base);
+  if (manager == 0 || !AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL)) {
+    return;
+  }
+  const uint32_t caster = Load32(base, manager + kManagerCaster);
+  const int32_t player = PlayerOf(base, caster);
+  ChargeWords* words = ChargeWordsOf(player);
+  if (words == nullptr) {
+    return;
+  }
+  const int32_t level = HeldChargeLevel(static_cast<int32_t>(Load32(base, manager + kManagerChargedCount)));
+  if (level == words->held_level) {
+    return;
+  }
+  words->held_level = level;
+  SpellChargeLevelEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.caster = caster;
+  e.player = player;
+  e.level = level;
+  Dispatch(e);
 }
 
 // Launches one slot: r3 = the spell manager (component 56; the caster at +4), r4 = targeted
@@ -4159,8 +4340,8 @@ REX_EXTERN(rex_CAction_End) {
   const bool live = Plausible(action) && Load8(base, action + kActionStarted) != 0 && Load8(base, action + kActionEnded) == 0;
   const uint32_t vtable = live ? Load32(base, action) : 0u;
   const bool charge = (vtable == refii::guest::Address(kQuickChargeAction) || vtable == refii::guest::Address(kFullChargeAction)) &&
-                      (AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED) || refii::vfs::ModChargeLendActive(1) ||
-                       refii::vfs::ModChargeLendActive(2));
+                      (AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED) || AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL) ||
+                       refii::vfs::ModChargeLendActive(1) || refii::vfs::ModChargeLendActive(2));
   if (swing == nullptr && !charge) {
     __imp__rex_CAction_End(ctx, base);
     return;
@@ -4177,15 +4358,19 @@ REX_EXTERN(rex_CAction_End) {
     // The charge is decided where the hero is played; the other machine's clone ends through the
     // network's push, outside the release.
     refii::vfs::ModChargeLendEnded(player, released);
-    if ((player == 1 || player == 2) && refii_mod_player_here(player) != 0 && AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED)) {
-      SpellChargeEndedEvent e{};
-      PPCContext e_ctx = ctx;
-      e.ctx = &e_ctx;
-      e.base = base;
-      e.player = player;
-      e.caster = entity;
-      e.released = released;
-      Dispatch(e);
+    if (ChargeWords* words = ChargeWordsOf(player)) {
+      // An earlier release still waiting speaks first.
+      FlushChargeEnded(ctx, base, player);
+      if (released) {
+        // Released: the release action's Start reads the charge for its cascade after this end; the
+        // end is raised after that read (rex_CECSpellManager_ChargeLevelFromTime), or after
+        // kChargeEndWaitTicks if it never comes (PumpChargeWords).
+        words->end_pending = true;
+        words->end_caster = entity;
+        words->end_tick = g_tick;
+      } else {
+        RaiseChargeEnded(ctx, base, player, entity, false);
+      }
     }
   }
   if (ended.action != 0 && AnySubscriber(REFII_EVENT_MELEE_SWING_ENDED)) {
@@ -4248,6 +4433,14 @@ REX_EXTERN(rex_CECSpellManager_SetState) {
   REX_FUNC_PROLOGUE();
   const uint32_t manager = ctx.r3.u32;
   const int32_t state = static_cast<int32_t>(ctx.r4.u32);
+  if (state == kStateCharging && manager != 0) {
+    // A new hold: the last charge's end first, then this one's levels from its first tier.
+    const int32_t player = PlayerOf(base, Load32(base, manager + kManagerCaster));
+    if (ChargeWords* words = ChargeWordsOf(player)) {
+      FlushChargeEnded(ctx, base, player);
+      words->held_level = -1;
+    }
+  }
   __imp__rex_CECSpellManager_SetState(ctx, base);
   refii::vfs::ModChargeLendState(base, manager, state);
 }
@@ -5547,6 +5740,51 @@ REX_EXTERN(rex_CECFirearm_Fire) {
     }
   }
   __imp__rex_CECFirearm_Fire(ctx, base);
+}
+
+// THE RANGED RELEASE'S GATES, as the game states them (refii_mod_events.h RangedAimReadyEvent / RangedDeclinedEvent).
+// Each is an ability action's Start (vtable slot 2), r3 = the action, r4 = the hero; raised after it.
+static void RaiseRangedAimReady(const PPCContext& ctx, uint8_t* base, uint32_t entity, bool aimed) {
+  if (!AnySubscriber(REFII_EVENT_RANGED_AIM_READY)) {
+    return;
+  }
+  RangedAimReadyEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.entity = entity;
+  e.aimed = aimed;
+  e.player = PlayerOf(base, entity);
+  Dispatch(e);
+}
+
+REX_EXTERN(rex_CAbilityActionRangedAimSet_Start) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t entity = ctx.r4.u32;
+  __imp__rex_CAbilityActionRangedAimSet_Start(ctx, base);
+  RaiseRangedAimReady(ctx, base, entity, true);
+}
+
+REX_EXTERN(rex_CAbilityActionRangedAimSetFailsafe_Start) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t entity = ctx.r4.u32;
+  __imp__rex_CAbilityActionRangedAimSetFailsafe_Start(ctx, base);
+  RaiseRangedAimReady(ctx, base, entity, false);
+}
+
+REX_EXTERN(rex_CAbilityActionRangedAttackFailsafe_Start) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t entity = ctx.r4.u32;
+  __imp__rex_CAbilityActionRangedAttackFailsafe_Start(ctx, base);
+  if (AnySubscriber(REFII_EVENT_RANGED_DECLINED)) {
+    RangedDeclinedEvent e{};
+    PPCContext e_ctx = ctx;
+    e.ctx = &e_ctx;
+    e.base = base;
+    e.entity = entity;
+    e.player = PlayerOf(base, entity);
+    Dispatch(e);
+  }
 }
 
 // r3 = the entity, r4 = the registry key (resolved by sub_82630218), r5 = replace; returns the new component (its id is its own

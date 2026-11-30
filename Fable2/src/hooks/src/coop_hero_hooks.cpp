@@ -538,6 +538,9 @@ std::atomic<bool> g_said_lod_camera{false};
 /// Set by the ActivateCamera wrapper for its call: this machine is the online joiner.
 bool g_activate_as_joiner = false;
 
+/// The camera manager update in progress was sent past the joiner branch (RefiiCoopOwnCameraUpdate).
+bool g_update_own_camera = false;
+
 /// This machine is the online joiner (core/refii_coop_role.h).
 bool IsJoiner(uint8_t* base) { return RefiiCoopIsJoiner(base) != 0; }
 
@@ -568,6 +571,7 @@ bool RefiiCoopOwnCameraUpdate(PPCRegister& r26) {
     return false;
   }
   Once(g_said_own_camera, "a joiner's camera runs its own Lua");
+  g_update_own_camera = true;
   return true;
 }
 
@@ -821,6 +825,62 @@ std::atomic<uint32_t> g_second_manager_updated{0};
 /// Which camera manager player two's is: moves on at every second player's Player built with one.
 std::atomic<uint32_t> g_partner_manager_generation{0};
 
+/// Player two's update in progress ended at the update's no-hero branch (RefiiCoopPartnerCameraNoHero).
+bool g_partner_update_held = false;
+
+/// Player two's held updates in a row, the manager generation they count for, and whether the last
+/// update was held. Guest tick thread only.
+uint32_t g_partner_holds = 0;
+uint32_t g_partner_holds_generation = 0;
+bool g_partner_was_held = false;
+
+/// The hero a Player's update follows: the Player's entity handle (Player+0xC, its block at +0x10,
+/// the entity at block+0), as sub_8229EE78 (TU1 / disc sub_82455F20) reads it. 0 when there is none.
+uint32_t PlayerHeroEntity(uint8_t* base, uint32_t player) {
+  const uint32_t block = Plausible(player) ? refii::vfs::LoadGuestU32(base, player + 0x10u) : 0u;
+  const uint32_t entity = Plausible(block) ? refii::vfs::LoadGuestU32(base, block) : 0u;
+  return Plausible(entity) ? entity : 0u;
+}
+
+/// A joiner's own update in progress ended at the no-hero branch; whether its last one did.
+bool g_own_update_held = false;
+bool g_own_was_held = false;
+
+/// States each change between a joiner's own camera waiting for its hero and following one.
+void NoteOwnCameraHeld(uint8_t* base, uint32_t manager, bool held) {
+  if (held != g_own_was_held) {
+    const uint32_t player = refii::vfs::LoadGuestU32(base, manager);
+    REXLOG_INFO("Refii co-op heroes: the joiner's own camera manager 0x{:08X} {} its hero (Player 0x{:08X} "
+                "hero 0x{:08X})", manager, held ? "waits for" : "follows", player, PlayerHeroEntity(base, player));
+  }
+  g_own_was_held = held;
+}
+
+/// States each change between player two's camera waiting for a hero and following one.
+void NotePartnerCameraHeld(uint8_t* base, uint32_t manager, bool held) {
+  const uint32_t generation = g_partner_manager_generation.load(std::memory_order_acquire);
+  if (g_partner_holds_generation != generation) {
+    g_partner_holds_generation = generation;
+    g_partner_holds = 0u;
+    g_partner_was_held = false;
+  }
+  const uint32_t player = refii::vfs::LoadGuestU32(base, manager);
+  if (held) {
+    if (!g_partner_was_held) {
+      REXLOG_INFO("Refii co-op heroes: player two's camera manager 0x{:08X} waits for player two's hero "
+                  "(Player 0x{:08X} hero 0x{:08X}: the update follows none, so it ends before the free "
+                  "camera and the camera scripts)", manager, player, PlayerHeroEntity(base, player));
+    }
+    ++g_partner_holds;
+  } else if (g_partner_was_held || g_second_manager_updated.load(std::memory_order_acquire) != manager) {
+    REXLOG_INFO("Refii co-op heroes: player two's camera manager 0x{:08X} follows player two's hero "
+                "0x{:08X} ({} update(s) held before it)", manager, PlayerHeroEntity(base, player),
+                g_partner_holds);
+    g_partner_holds = 0u;
+  }
+  g_partner_was_held = held;
+}
+
 }  // namespace
 
 // PLAYER TWO ALWAYS HAS A CAMERA MANAGER IN LOCAL CO-OP (camera stage C2d): shared screen or split, so
@@ -830,6 +890,9 @@ std::atomic<uint32_t> g_partner_manager_generation{0};
 // shipped rules: player two's manager updates (below) but its camera states nothing the save or the
 // shared screen reads (the core camera chunk, across the whole update: RefiiCoopPartnerCameraUpdating),
 // and its construction runs no camera script (RefiiCoopPartnerCameraScripts).
+// The manager is built here, before player two has a hero, as the shipped joiner's is; it activates
+// no camera until the guest installs player two's hero (RefiiCoopPartnerCameraNoHero). A new manager
+// starts with the update's latch bytes as a fresh game has them: zero, no free camera.
 bool RefiiCoopSplitPlayerCamera(PPCRegister& r31) {
   uint8_t* base = RefiiGuestBase();
   const bool build = base != nullptr && LocalCoopGame(base);
@@ -839,6 +902,7 @@ bool RefiiCoopSplitPlayerCamera(PPCRegister& r31) {
               "manager (local co-op {}, split screen {})", r31.u32, build ? "with" : "without",
               build ? "yes" : "no", RefiiCoopSplitScreenWanted() != 0 ? "wanted" : "not wanted");
   if (build) {
+    g_second_latches.fill(0u);
     g_partner_manager_generation.fetch_add(1u, std::memory_order_acq_rel);
     Once(g_said_split_camera, "player two gets their own camera (local co-op)");
   }
@@ -1137,7 +1201,13 @@ extern "C" void RefiiMouseLookAfterCameraUpdate(PPCContext& ctx, uint8_t* base, 
 REX_EXTERN(rex_lhCameraManager_Update) {
   const uint32_t manager = ctx.r3.u32;
   RefiiMouseLookBeforeCameraUpdate(ctx, base, manager);
+  g_update_own_camera = false;
+  g_own_update_held = false;
   __imp__rex_lhCameraManager_Update(ctx, base);
+  if (g_update_own_camera) {
+    NoteOwnCameraHeld(base, manager, g_own_update_held);
+  }
+  g_update_own_camera = false;
   RefiiMouseLookAfterCameraUpdate(ctx, base, manager);
   if (g_ticking_manager != 0u || RefiiCoopPartnerCameraManager() == 0) {
     return;
@@ -1154,18 +1224,59 @@ REX_EXTERN(rex_lhCameraManager_Update) {
     refii::vfs::StoreGuestU8(base, at, g_second_latches[i]);
   }
 
+  g_partner_update_held = false;
   g_ticking_manager = second;
   PPCContext work = ctx;
   work.r3.u32 = second;
   __imp__rex_lhCameraManager_Update(work, base);
   g_ticking_manager = 0u;
-  g_second_manager_updated.store(second, std::memory_order_release);
+  NotePartnerCameraHeld(base, second, g_partner_update_held);
+  if (!g_partner_update_held) {
+    g_second_manager_updated.store(second, std::memory_order_release);
+  }
 
   for (std::size_t i = 0; i < kLatches.size(); ++i) {
     const uint32_t at = refii::guest::Address(kLatches[i]);
     g_second_latches[i] = refii::vfs::LoadGuestU8(base, at);
     refii::vfs::StoreGuestU8(base, at, first_latches[i]);
   }
+}
+
+// PLAYER TWO'S CAMERA STARTS AT PLAYER TWO'S HERO. lhCameraManager_Update (TU1 0x821B9258, disc
+// 0x821B9320) follows its Player's hero, `bl sub_8229EE78` on manager+0 (0x821B9314 / disc `bl
+// sub_82455F20` 0x821B93DC). With no hero — none, not alive (`lbz r11,0x90(r29)` bit 0x40), no
+// component 20, or its +0x18 clear — every path meets at `li r11,1; stb r11,byte_83496BE9`
+// (0x821B9470 / disc 0x821B9538 on byte_834969D8), the byte Debug.GetUseFreeCamera answers
+// (`lbz r3,byte_83496BE9` 0x822D2C14 / disc 0x822D338C), and the update goes on to the camera
+// scripts' selection (`bl sub_821AC8B0` 0x821B94EC / disc 0x821B95B4) with that no-hero. Its first
+// set is always valid and FreeCamera.IsValid is that byte (freecamera.lua 79), so the selection
+// activates FreeCamera: the activation registers the wrapper's input listener on the manager's
+// Player (`bl lhActionHandlerRegistry_AddHandler` TU1 0x825AD8C0 / disc 0x8244E4F8) and, the mode
+// answering IsFreeCamera (wrapper+0x6A, 0x825AD8C4 / 0x8244E4FC), queues CGameModeFreeCam (vt
+// 0x820AED9C / disc 0x820B3C0C, `bl GameFlow_QueueCommand` 0x825AD9F4 / 0x8244E62C), whose slot +8
+// answers 0 (0x828FD4A0 / 0x831FD318): the deferred hero install (sub_8233D820, top's slot +8 at
+// 0x8233D898..A4 / disc sub_823201F8 0x82320270..7C, then `bl lhSceneNode_SetupCamera` 0x8233D8E0 /
+// 0x823202B8) never runs under it, and the listener reads its Player's entity +0x28 with none
+// (CCameraModeScript slot 1, 0x825ADBCC / disc 0x8244E804). Shipped, that branch is the one
+// manager's free camera for a game with no hero; the online joiner's update never reaches it, taking
+// its own branch first (net+0x34 && net+0x36, 0x821B9284..0x821B92AC). Player two's is updated by
+// the hook above from its construction on, and a childhood drop-in opens no co-op screen to pause the
+// world before the install (lhNetManager_DisplayCoopScreen: hero one's age group < 2 → `bl
+// sub_8233CE40` 0x8232CBEC / disc sub_8231F818, the henchman set up at once). So player two's update
+// ends at that branch, at the update's own epilogue (0x821B9818 / disc 0x821B98E0): its camera
+// starts when the guest installs player two's hero. Player one's update runs as shipped.
+// A joiner's own camera (RefiiCoopOwnCameraUpdate) takes the same path once its PrimaryCamera entity
+// stands, and the shipped joiner never reached that branch either: its update ends there the same way.
+bool RefiiCoopPartnerCameraNoHero() {
+  if (g_ticking_manager != 0u) {
+    g_partner_update_held = true;
+    return true;
+  }
+  if (g_update_own_camera) {
+    g_own_update_held = true;
+    return true;
+  }
+  return false;
 }
 
 // A CAMERA MANAGER'S END. The manager has no vtable of its own: the Player holds it through an

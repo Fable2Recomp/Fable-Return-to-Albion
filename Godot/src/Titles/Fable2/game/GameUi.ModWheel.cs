@@ -16,11 +16,50 @@ using Refii.Game;
 /// </summary>
 public partial class GameUi
 {
-	/// <summary>Frames the guest may take to open the wheel before a refused open is given up on.</summary>
-	private const int ModWheelOpenGrace = 30;
+	/// <summary>
+	/// GUEST TICKS the guest may take to open the wheel before a refused open is given up on: past the pump's asks
+	/// again after a wheel_refused handler ended the cause (guest_tick_pump.cpp kWheelAskAgainTicks, 24 ticks after
+	/// the refusing one), so the mods' wheel stands while the game is asked again. Counted in the pump's ticks, not
+	/// in frames: a frame count shrinks against the guest's clock as the frame rate rises.
+	/// </summary>
+	public const ulong ModWheelOpenGraceTicks = 30;
 
-	private int _modWheelWaiting;
-	private int _modWheelWaitingTwo;
+	/// <summary>One seat's wait for the guest's wheel: the pump tick it began on, and the frame it was last followed.</summary>
+	private struct ModWheelWait
+	{
+		public ulong Since;
+		public ulong LastFrame;
+	}
+
+	private ModWheelWait _modWheelWaiting;
+	private ModWheelWait _modWheelWaitingTwo;
+
+	/// <summary>
+	/// Whether a seat's mods' wheel has waited past <see cref="ModWheelOpenGraceTicks"/> for the guest to state its wheel
+	/// up. The wait begins again on any frame the guest states one, and on the first frame of each stretch the seat is
+	/// followed (a wheel closed and opened again waits afresh).
+	/// </summary>
+	private static bool ModWheelGaveUp(ref ModWheelWait wait)
+	{
+		ulong frame = Engine.GetProcessFrames();
+		ulong ticks = HostBridge.GuestTickPump().Ticks;
+		bool fresh = wait.LastFrame + 1 != frame;
+		wait.LastFrame = frame;
+		if (fresh || Fable2Bridge.GetExpressionWheelPlayer() != 0)
+		{
+			wait.Since = ticks;
+			return false;
+		}
+
+		if (ticks - wait.Since <= ModWheelOpenGraceTicks)
+		{
+			return false;
+		}
+
+		wait.LastFrame = 0;
+		return true;
+	}
+
 	private string?[]? _modWheelTexts;
 	private Engine_UiScreen? _modWheelDoc;
 	private (int Title, int[] Icons)[]? _modWheelItems;
@@ -39,10 +78,8 @@ public partial class GameUi
 	/// </summary>
 	private void FollowModWheelButtonsTwo()
 	{
-		_modWheelWaitingTwo = Fable2Bridge.GetExpressionWheelPlayer() != 0 ? 0 : _modWheelWaitingTwo + 1;
-		if (_modWheelWaitingTwo > ModWheelOpenGrace)
+		if (ModWheelGaveUp(ref _modWheelWaitingTwo))
 		{
-			_modWheelWaitingTwo = 0;
 			ModWheel.Close(2);
 			return;
 		}
@@ -84,11 +121,10 @@ public partial class GameUi
 	/// <summary>The buttons of an open mod wheel. The wheel's own select never runs: nothing here is an expression.</summary>
 	private void FollowModWheelButtons()
 	{
-		// The guest refuses a wheel for a busy hero, and closes one for its own reasons.
-		_modWheelWaiting = Fable2Bridge.GetExpressionWheelPlayer() != 0 ? 0 : _modWheelWaiting + 1;
-		if (_modWheelWaiting > ModWheelOpenGrace)
+		// The guest refuses a wheel for a busy hero (wheel_refused; a handler may end the cause and have it asked again),
+		// and closes one for its own reasons.
+		if (ModWheelGaveUp(ref _modWheelWaiting))
 		{
-			_modWheelWaiting = 0;
 			ModWheel.Close();
 			return;
 		}

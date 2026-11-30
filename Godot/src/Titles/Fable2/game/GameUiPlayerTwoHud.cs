@@ -38,13 +38,6 @@ public partial class GameUi
 		"dpad.dpad.dpadmenu.group.down.down", "dpad.dpad.dpadmenu.group.right.right",
 	};
 
-	/// <summary>
-	/// The d-pad's per-slot toggles in the same slot order. Hero one's are stated by the shipped
-	/// scripts (`GUI.ToggleElement`) for the one HUD; nothing states them for hero two, so player
-	/// two's slot is on while their fill gives it art.
-	/// </summary>
-	private static readonly string[] DpadSlotToggles = { "DPadUp", "DPadLeft", "DPadDown", "DPadRight" };
-
 	/// <summary>Player two's d-pad slot toggles over the shared ones (ordinal → slide).</summary>
 	private readonly System.Collections.Generic.Dictionary<int, int> _hudTwoDpadSlides = new();
 
@@ -153,16 +146,17 @@ public partial class GameUi
 	}
 
 	/// <summary>
-	/// Player two's d-pad icons onto the four slot elements of their half, and each slot's toggle:
-	/// on (2) while the fill gave it art, off (1) when it gave none, as `sub_823FE848` folds a toggle.
+	/// Player two's d-pad icons onto the four slot elements of their half, and each slot's toggle —
+	/// the slot's HIGHLIGHT (the pulsing glow), which nothing states for hero two: `Off`
+	/// (Fable2PlayerTwoDpad).
 	/// </summary>
 	private void DriveDpadTwo(string[] icons, Engine_UiBindings bindings)
 	{
-		for (int i = 0; i < DpadSlotToggles.Length && i < icons.Length; ++i)
+		for (int i = 0; i < Fable2PlayerTwoDpad.Toggles.Length && i < icons.Length; ++i)
 		{
-			foreach (int ordinal in bindings.Elements(Engine_UiBindings.Kind.SlideToggle, Refii.Core.Engine_GameHash.Fnv1(DpadSlotToggles[i])))
+			foreach (int ordinal in bindings.Elements(Engine_UiBindings.Kind.SlideToggle, Refii.Core.Engine_GameHash.Fnv1(Fable2PlayerTwoDpad.Toggles[i])))
 			{
-				_hudTwoDpadSlides[ordinal] = icons[i].Length != 0 ? 2 : 1;
+				_hudTwoDpadSlides[ordinal] = Fable2PlayerTwoDpad.Off;
 			}
 		}
 
@@ -170,16 +164,14 @@ public partial class GameUi
 		Refii.Textures.Engine_TextureNameTable? names = _presentation?.TextureNames;
 		for (int i = 0; i < slots.Length && i < icons.Length; ++i)
 		{
-			uint texture = 0u;
 			if (icons[i].Length != 0)
 			{
 				names?.Add(icons[i]);
-				texture = Refii.Core.Engine_GameHash.ResourcePath(icons[i].ToLowerInvariant());
 			}
 
 			foreach (int ordinal in slots[i])
 			{
-				_hudTwoTextures[ordinal] = texture != 0 ? texture : _hudScreen?.Nodes[ordinal].Quad?.TextureHash ?? 0;
+				_hudTwoTextures[ordinal] = Fable2PlayerTwoDpad.Texture(icons[i], _hudScreen?.Nodes[ordinal].Quad?.TextureHash ?? 0u);
 			}
 		}
 

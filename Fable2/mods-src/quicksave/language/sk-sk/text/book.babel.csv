@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Rychlé uložení
 QUICKSAVE_INPUT_QUICKLOAD,Rychlé načtení
 QUICKSAVE_SAVE_ALONE_ONLY,Rychlé uložení funguje jen ve hře pro jednoho hráče.
 QUICKSAVE_LOAD_ALONE_ONLY,Rychlé načtení funguje jen ve hře pro jednoho hráče.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Rychlé uložení může použít jen hráč 1.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Rychlé načtení může použít jen hráč 1.
 QUICKSAVE_NONE_YET,Zatím neexistuje žádné rychlé uložení. Vytvoř ho rychlým uložením.
 QUICKSAVE_CANT_LOAD_NOW,Teď nelze provést rychlé načtení.
 QUICKSAVE_LOAD_FAILED,Rychlé uložení se nepodařilo načíst.

@@ -79,6 +79,8 @@ add_library(refii_runtime SHARED
     # The HUD element registries (texts, meters, pulsers), the screen fade and the aim reticules a
     # title states.
     ${REFII_RUNTIME_ROOT}/src/core/stated_hud.cpp
+    # The HUD sprites a title states: each owner's screen sprites as its draw pass posted them.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_hud_sprites.cpp
     # The loading screen, the game mode stacks and GUI screen, and the installed cultures a title
     # states for the shell.
     ${REFII_RUNTIME_ROOT}/src/core/stated_game_state.cpp

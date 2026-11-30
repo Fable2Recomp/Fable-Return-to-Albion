@@ -28,7 +28,7 @@
 -- Both are the same balance, a lean that grows by itself and which the stick pushes back.
 --
 -- The board is one player's at a time: the one whose K (or LB + Back) stepped on, S.Player, published as
--- skate.player. Only that player's actions ride it, and the other player's toggle does nothing meanwhile.
+-- skate.player. Only that player's actions ride it; the other player's toggle meanwhile does nothing but say so.
 --
 -- Published for godot/skate.gd: skate.on, skate.player, skate.heading, skate.air, skate.bailing, skate.flip
 -- and skate.flip_seq (a flip's kind, 1 to 4, counted so a repeat shows), skate.grab (0, or a grab's kind),
@@ -270,8 +270,11 @@ local function step_off(hero)
 	Refii.publish("skate.on", 0)
 end
 
+-- The other player's toggle while the board is ridden: refused, and that player told so in their own view.
 function S.toggle(p)
 	if S.On and p ~= S.Player then
+		Refii.notice("{SKATE_MOD_NAME}", Refii.text("SKATE_BOARD_TAKEN"), 0, p)
+		Refii.log("skate: player " .. tostring(p) .. "'s toggle refused: player " .. tostring(S.Player) .. " is riding")
 		return
 	end
 	local hero = Refii.player_hero(p)

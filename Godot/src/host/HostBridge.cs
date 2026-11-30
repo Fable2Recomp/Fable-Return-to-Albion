@@ -23,7 +23,7 @@ public static class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 280;
+	public const int ExpectedAbiVersion = 281;
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetSaveRoot(byte[] output, uint capacity);
@@ -2588,6 +2588,42 @@ public static class HostBridge
 	}
 
 
+
+	private const int HudSpriteOwners = 16;
+	private static readonly uint[] _hudSpriteOwnerWords = new uint[HudSpriteOwners * Engine_HudSprite.OwnerWords];
+	private static readonly float[] _hudSpriteOwnerValues = new float[HudSpriteOwners * 2 * Engine_HudSprite.PassValues];
+	private static readonly uint[] _hudSpriteWords = new uint[HudSpriteOwners * 16 * Engine_HudSprite.SpriteWords];
+	private static readonly float[] _hudSpriteValues = new float[HudSpriteOwners * 16 * Engine_HudSprite.SpriteValues];
+
+	/// <summary>
+	/// The HUD's screen sprites (both titles; Fable 2: the aim reticule's petals and Time Control's dial,
+	/// hud_sprites_stated.cpp), each as its draw's post stated it, by owner: the newest pass and the one
+	/// before it. Refills <paramref name="into"/> when a statement was made since <paramref name="serial"/>
+	/// (which it advances), and empties it without a guest; returns whether it changed.
+	/// </summary>
+	public static bool HudSprites(List<Engine_HudSprite.Set> into, ref uint serial)
+	{
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			bool had = into.Count != 0;
+			into.Clear();
+			serial = 0u;
+			return had;
+		}
+
+		uint owners = RefiiHostGetHudSprites(_hudSpriteOwnerWords, _hudSpriteOwnerValues, HudSpriteOwners,
+			_hudSpriteWords, _hudSpriteValues, (uint)(_hudSpriteWords.Length / Engine_HudSprite.SpriteWords), out uint now);
+		if (now == serial)
+		{
+			return false;
+		}
+
+		serial = now;
+		into.Clear();
+		Engine_HudSprite.ReadOwners((int)System.Math.Min(owners, (uint)HudSpriteOwners), _hudSpriteOwnerWords,
+			_hudSpriteOwnerValues, _hudSpriteWords, _hudSpriteValues, into);
+		return true;
+	}
 
 	/// <summary>All seven tab bits — what <see cref="PauseTabsAvailable"/> means by "everything".</summary>
 	public const uint AllPauseTabs = 0x1FCu;
@@ -9191,6 +9227,10 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostStatedValue(uint key);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetHudSprites(uint[] outOwnerWords, float[] outOwnerValues, uint maxOwners,
+		uint[] outSpriteWords, float[] outSpriteValues, uint maxSprites, out uint outSerial);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetPartnerCameraAlphas(

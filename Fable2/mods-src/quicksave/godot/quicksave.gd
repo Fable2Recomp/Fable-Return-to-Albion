@@ -32,9 +32,9 @@ func _ready() -> void:
 	host.level_loaded.connect(_on_level_loaded)
 
 
-# Player one's keys and wedges act; player two (a couch partner, an online joiner's own keys and pills) exists only in
-# co-op, where neither does, and is told so on their own screen (their wheel does not offer the two: input.json's
-# wheel_players).
+# Quicksave and quickload are player one's. Player two (a couch partner, an online joiner's own keys and pills) is told
+# so on their own screen or half; their wheel does not offer the two (input.json's wheel_players). Player one in co-op
+# is told the keys work alone only (_quicksave, _quickload).
 func _on_input_action(e: Dictionary) -> void:
 	if e.get("replica", false) or not e.get("pressed", false):
 		return
@@ -44,12 +44,12 @@ func _on_input_action(e: Dictionary) -> void:
 			if from == 1:
 				_quicksave()
 			else:
-				_notice("QUICKSAVE_SAVE_ALONE_ONLY", [], from)
+				_notice("QUICKSAVE_SAVE_PLAYER_ONE_ONLY", [], from)
 		"quicksave.quickload":
 			if from == 1:
 				_quickload()
 			else:
-				_notice("QUICKSAVE_LOAD_ALONE_ONLY", [], from)
+				_notice("QUICKSAVE_LOAD_PLAYER_ONE_ONLY", [], from)
 
 
 func _busy() -> bool:

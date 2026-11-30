@@ -22,12 +22,14 @@ using Refii.Host;
 /// two, <c>GetPlayerHero()</c> answers with player two; everywhere else it is unchanged. A
 /// wrapper cannot use <c>pcall</c>: Lua 5.1 cannot yield across it. A coroutine that dies
 /// mid-script leaves only a weak key behind.</para>
-/// <para>SAVE-SAFE: a save keeps every running action-use and quest thread with its stack, and a
-/// frame's function is found again BY NAME on load at its old pc. So only the frozen trampolines
-/// <c>C.Call1</c> / <c>C.Wait1</c> are ever a frame under a yield; everything else tail-calls into
-/// yielding code, permanent names are never retired, and the per-coroutine scope
-/// (<c>C.CoState</c>) is saved with the threads the save holds. CoopLuaSaveSafeTests checks the
-/// compiled bytecode.</para>
+/// <para>NOTHING OF OURS IN A SAVE: a save keeps every running action-use and quest thread with its
+/// stack, and a stock game cannot rebuild a frame of ours (issue #120). Work after a call that may
+/// yield runs from a return hook (<c>C.Scoped</c>), a job sign's own thread runs none, the sleep
+/// question waits in the shipped menu loop; everything else tail-calls into yielding code. The
+/// per-coroutine scope (<c>C.CoState</c>) and the hooks' watches go beside the save
+/// (Engine_SaveCompatLua's sidecar). Permanent names are never retired, so an earlier build's save
+/// still loads; its parked job signs start again. CoopLuaSaveSafeTests checks the compiled
+/// bytecode.</para>
 /// <para>CHESTS: <c>OnActionUseTakeItems:Update</c> gives the chest to the hero whenever player two
 /// is alive ("entity_receiving_items = hero"); run as the user, it gives it to whoever opened
 /// it.</para>
@@ -35,6 +37,9 @@ using Refii.Host;
 public static class CoopHeroLua
 {
 	public const string Key = "refii/core_init.lua";
+
+	/// <summary>Both chunks' text, for the save check's names (Engine_SaveLuaCheck).</summary>
+	internal static string LuaText => Source + "\n" + CameraSource;
 
 	private const string Source = """
 		-- Refii core: co-op heroes. Patches the shipped scripts' tables; nothing replaces a file.
@@ -48,9 +53,14 @@ public static class CoopHeroLua
 		-- and all — RefiiCoop and the C natives it holds. So every function of ours that can sit
 		-- under a yield is registered as a permanent under a fixed name, through the game's own
 		-- AddToPermanentsTables, which also maps the name back when a save is loaded.
-		function C.Permanent(fn, name)
+		-- `shipped`, when given, is the shipped function `fn` replaces: where a save holds `fn` it is
+		-- written as that shipped function (Engine_SaveCompatLua) and put back after the load.
+		function C.Permanent(fn, name, shipped)
 			if AddToPermanentsTables ~= nil then
 				AddToPermanentsTables(fn, "Refii." .. name)
+			end
+			if shipped ~= nil and RefiiSaveCompat ~= nil then
+				RefiiSaveCompat.shipped_of[fn] = shipped
 			end
 			return fn
 		end
@@ -84,6 +94,105 @@ public static class CoopHeroLua
 		end
 		if C.Wait1 == nil then
 			C.Wait1 = C.Permanent(function(poll, state, yield) while true do local done, value = poll(state) if done then return value end yield() end end, "Wait1")
+		end
+
+		-- SCOPES WITHOUT A FRAME. A save may hold nothing of ours (Engine_SaveCompatLua): a frame of ours
+		-- under a yield is written by name and a stock game cannot rebuild it (pluto_unpersistthread
+		-- disc 0x82BF5620 reads nil->p, issue #120). So work after a call that may yield — putting a
+		-- scope back, a chest's refill — runs from a RETURN HOOK on the coroutine, not from a frame:
+		-- C.Scoped(after, state, fn, ...) notes the frame it is in (its depth: frames from the
+		-- coroutine's bottom, tail-call records not counted), tail-calls fn into that same frame, and
+		-- the hook (debug.sethook "cr") runs after(state) when that frame returns. The hook counts: a call
+		-- +1 (Lua 5.1 reports a tail call as a call too), a return -1, and a "tail return" -1 for each tail
+		-- call the returning frame made; the watched frame's last return is met at its depth, and the
+		-- depth is checked against the stack before after runs. fn's results go back untouched (an `after` that needs them stays on C.Call1, and
+		-- such a call never yields). The coroutine's own body needs no putting back of a scope: it ends
+		-- with fn (C.RestoreOnly). On the main thread nothing is ever saved: C.Call1 as before. The
+		-- watches are saved beside the game's save (C.SavedState) and armed again after a load.
+		C.Watches = C.Watches or setmetatable({}, { __mode = "k" })
+		C.RestoreOnly = C.RestoreOnly or {}
+
+		-- The frames below `from` (1: the caller of RealDepth) of the running coroutine, or of `co`.
+		function C.RealDepth(co, from)
+			local n, level = 0, from
+			while true do
+				local info
+				if co ~= nil then
+					info = debug.getinfo(co, level, "S")
+				else
+					info = debug.getinfo(level, "S")
+				end
+				if info == nil then
+					return n
+				end
+				if info.what ~= "tail" then
+					n = n + 1
+				end
+				level = level + 1
+			end
+		end
+
+		function C.ScopeHook(event)
+			local co = coroutine.running()
+			local w = co ~= nil and C.Watches[co] or nil
+			if w == nil then
+				return
+			end
+			if event == "call" then
+				w.level = w.level + 1
+			elseif event == "return" or event == "tail return" then
+				local top = w.list[#w.list]
+				if top ~= nil and w.level == top.depth then
+					-- frames an error unwound returned nothing: the count is checked against the stack
+					w.level = C.RealDepth(nil, 3)
+					while top ~= nil and w.level == top.depth do
+						w.list[#w.list] = nil
+						local ok, err = pcall(top.after, top.state)
+						if not ok then
+							C.Say("a scope's after failed: " .. tostring(err))
+						end
+						top = w.list[#w.list]
+					end
+				end
+				w.level = w.level - 1
+				if #w.list == 0 then
+					C.Watches[co] = nil
+					debug.sethook(co)
+				end
+			end
+		end
+
+		-- `co`'s watches, made with `first` and armed at `level` when it has none.
+		function C.Arm(co, level, first)
+			local w = C.Watches[co]
+			if w == nil then
+				w = { list = { first }, level = level }
+				C.Watches[co] = w
+				debug.sethook(co, C.ScopeHook, "cr")
+			else
+				w.list[#w.list + 1] = first
+			end
+			return w
+		end
+
+		function C.Scoped(after, state, fn, ...)
+			local co = coroutine.running()
+			if co == nil or debug == nil or debug.sethook == nil or debug.getinfo == nil then
+				return C.Call1(after, state, fn, ...)
+			end
+			local depth = C.RealDepth(nil, 2)
+			if depth <= 1 and C.RestoreOnly[after] then
+				return fn(...)
+			end
+			local watch = { depth = depth, after = after, state = state }
+			if C.Watches[co] == nil then
+				-- armed inside debug.sethook (C.Arm's call), whose return and C.Arm's come back here
+				C.Arm(co, depth + 2, watch)
+			else
+				C.Watches[co].level = depth
+				C.Arm(co, depth, watch)
+			end
+			return fn(...)
 		end
 
 		-- PER-COROUTINE SCOPE: one record per coroutine (weak keys: a dead coroutine takes its record
@@ -136,24 +245,25 @@ public static class CoopHeroLua
 			end
 			local before = C.CoGet(co, field)
 			C.CoSet(co, field, value)
-			return C.Call1(C.FlagLeave, { field = field, before = before }, fn, ...)
+			return C.Scoped(C.FlagLeave, { field = field, before = before }, fn, ...)
 		end
 		C.Permanent(C.WithFlag, "WithFlag")
 		C.FlagLeave = C.Permanent(function(state, ...)
 			C.CoSet(coroutine.running(), state.field, state.before)
 			return ...
 		end, "FlagLeave")
+		C.RestoreOnly[C.FlagLeave] = true
 
-		-- THE SAVE CARRIES THE SCOPES of the threads it holds. The engine builds and restores a save's
-		-- Lua through the globals GetSaveTable / LoadScriptSave, looked up by name each time (TU1
-		-- 0x8245C7B8 / 0x8245CC90; Engine_ModLua wraps them the same way). Every thread the shipped
-		-- save table reaches — action-use scripts, quest threads, the behaviours AIMan keeps — goes
-		-- out with its record as RefiiCoop = { Version = 1, Threads = { [thread] = record } } and
-		-- comes back into C.CoState. The walk is over tables only and stops at permanents (written by
-		-- name: nothing of theirs is saved), so it never reaches C.CoState, _G or the host's threads.
-		-- A record keeps only what Pluto writes without dragging our code along: data, entities,
-		-- permanents and resolver records over permanents.
-		function C.SavedThreads(root)
+		-- THE SCOPES OF THE THREADS A SAVE HOLDS GO BESIDE IT, never into it. The engine builds and
+		-- restores a save's Lua through the globals GetSaveTable / LoadScriptSave, looked up by name each
+		-- time (TU1 0x8245C7B8 / 0x8245CC90). Every thread the shipped save table reaches — action-use
+		-- scripts, quest threads, microbehaviours — has its record (C.CoState) and its scope watches
+		-- (C.Watches) handed on as RefiiCoop = { Version = 1, Threads, Watches }; the outermost
+		-- GetSaveTable (Engine_SaveCompatLua) takes every key that is not the game's out of the table into
+		-- the save's sidecar (each thread there by its path in the save table) and puts it back before
+		-- this LoadScriptSave reads it. A save of an earlier build has it in the table itself: the same.
+		-- The walk is over tables only and stops at permanents, so it never reaches C.CoState or _G.
+		function C.SavedThreads(root, owners)
 			local found, seen, stack = {}, {}, { root }
 			local permanents = PlutoPermanentsSaveTable
 			seen[C] = true
@@ -171,6 +281,9 @@ public static class CoopHeroLua
 						end
 						if type(v) == "thread" then
 							found[v] = true
+							if owners ~= nil and type(k) == "string" then
+								owners[v] = { table = t, key = k }
+							end
 						elseif type(v) == "table" then
 							stack[#stack + 1] = v
 						end
@@ -190,6 +303,69 @@ public static class CoopHeroLua
 			return kind ~= "thread"
 		end
 
+		-- A thread an earlier build saved parked under its trampolines ("Refii.Call1" / "Refii.Wait1"
+		-- frames) would carry them into every later save. A quest entity thread's custom_update is
+		-- started again as its entity thread starts it (questmanager.lua:1241, the way it comes back
+		-- after its level is reloaded): its CustomUpdate from the top, our wrapper's own shipped call
+		-- with no frame of ours. Any other such thread runs on (reported: it ends by itself).
+		function C.RestartOldFrames(root)
+			local owners = {}
+			local restarted, left = 0, 0
+			for co in pairs(C.SavedThreads(root, owners)) do
+				local level, old = 0, false
+				while true do
+					local info = debug.getinfo(co, level, "f")
+					if info == nil then
+						break
+					end
+					if info.func ~= nil and (info.func == C.Call1 or info.func == C.Wait1) then
+						old = true
+					end
+					level = level + 1
+				end
+				if old then
+					local owner = owners[co]
+					local thread = owner ~= nil and owner.table or nil
+					if owner ~= nil and owner.key == "custom_update" and type(thread.CustomUpdate) == "function" then
+						local fresh = coroutine.create(thread.CustomUpdate)
+						C.CoState[fresh] = C.CoState[co]
+						rawset(thread, "custom_update", fresh)
+						restarted = restarted + 1
+					else
+						left = left + 1
+					end
+				end
+			end
+			-- A quest entity thread whose custom_update an older failquestsave.bin had cleared when it was
+			-- converted (Engine_SaveLuaCheck.Convert: the parked thread dropped) is started the same way.
+			-- In a game's own save a suspended entity thread never lacks its custom_update while it has a
+			-- CustomUpdate: QuestEntityThreadBase:Update makes it first and returns when it ends, and a level
+			-- unload clears both (questmanager.lua:208, 1241-1250).
+			local seen, stack = {}, { root }
+			while #stack > 0 do
+				local t = stack[#stack]
+				stack[#stack] = nil
+				if type(t) == "table" and not seen[t] and not (PlutoPermanentsSaveTable ~= nil and PlutoPermanentsSaveTable[t] ~= nil) then
+					seen[t] = true
+					local body = rawget(t, "co_update")
+					if type(body) == "thread" and coroutine.status(body) == "suspended" and rawget(t, "custom_update") == nil
+						and type(t.CustomUpdate) == "function" and rawget(t, "Entity") ~= nil then
+						rawset(t, "custom_update", coroutine.create(t.CustomUpdate))
+						restarted = restarted + 1
+					end
+					for _, v in pairs(t) do
+						if type(v) == "table" then
+							stack[#stack + 1] = v
+						end
+					end
+				end
+			end
+			if (restarted > 0 or left > 0) and Refii ~= nil and Refii.log ~= nil then
+				Refii.log("[save-compat] " .. restarted .. " threads an earlier build saved under its trampolines started again"
+					.. (left > 0 and ("; " .. left .. " left to finish (not a quest entity's custom update)") or ""))
+			end
+		end
+
 		if GetSaveTable ~= nil and LoadScriptSave ~= nil and not C.SaveWrapped then
 			C.SaveWrapped = true
 			local get_save, load_save = GetSaveTable, LoadScriptSave
@@ -202,7 +378,7 @@ public static class CoopHeroLua
 				if C.CameraSaveTable ~= nil then
 					pcall(C.CameraSaveTable, t)
 				end
-				local threads = {}
+				local threads, watches = {}, {}
 				for co in pairs(C.SavedThreads(t)) do
 					local record = nil
 					for field, value in pairs(C.CoState[co] or {}) do
@@ -212,17 +388,41 @@ public static class CoopHeroLua
 						end
 					end
 					threads[co] = record
+					local w = C.Watches[co]
+					if w ~= nil and #w.list > 0 then
+						watches[co] = w.list
+					end
 				end
-				t.RefiiCoop = { Version = 1, Threads = threads }
+				t.RefiiCoop = { Version = 1, Threads = threads, Watches = watches }
 				return t
 			end
 			LoadScriptSave = function(t, ...)
-				local saved = type(t) == "table" and t.RefiiCoop or nil
-				if type(saved) == "table" and saved.Version == 1 and type(saved.Threads) == "table" then
-					for co, record in pairs(saved.Threads) do
-						if type(co) == "thread" and type(record) == "table" then
-							C.CoState[co] = record
+				if type(t) == "table" then
+					local saved = t.RefiiCoop
+					if type(saved) == "table" and type(saved.Threads) == "table" then
+						for co, record in pairs(saved.Threads) do
+							if type(co) == "thread" and type(record) == "table" then
+								C.CoState[co] = record
+								if record.act ~= nil and C.Acts ~= nil then
+									C.Acts[co] = true
+								end
+							end
 						end
+					end
+					if type(saved) == "table" and type(saved.Watches) == "table" and debug ~= nil
+						and debug.sethook ~= nil then
+						for co, list in pairs(saved.Watches) do
+							if type(co) == "thread" and type(list) == "table" and coroutine.status(co) == "suspended" then
+								for _, watch in ipairs(list) do
+									if type(watch) == "table" and type(watch.depth) == "number" and type(watch.after) == "function" then
+										C.Arm(co, C.RealDepth(co, 0), { depth = watch.depth, after = watch.after, state = watch.state })
+									end
+								end
+							end
+						end
+					end
+					if debug ~= nil and debug.getinfo ~= nil then
+						C.RestartOldFrames(t)
 					end
 				end
 				return load_save(t, ...)
@@ -332,6 +532,28 @@ public static class CoopHeroLua
 			end, "GetPlayerHero")
 		end
 
+		-- The heroes, as the save's sidecar names them (they are not in the save table).
+		if RefiiSaveCompat ~= nil then
+			function RefiiSaveCompat.HeroOf(value)
+				if value == nil then
+					return nil
+				end
+				if C.ShippedGetPlayerHero ~= nil and value == C.ShippedGetPlayerHero() then
+					return 1
+				end
+				if C.ShippedGetPlayerHenchman ~= nil and value == C.ShippedGetPlayerHenchman() then
+					return 2
+				end
+				return nil
+			end
+			function RefiiSaveCompat.Hero(player)
+				if player == 1 then
+					return C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
+				end
+				return C.ShippedGetPlayerHenchman and C.ShippedGetPlayerHenchman()
+			end
+		end
+
 		-- Runs fn under an acting entry. On the main thread nothing can yield, so the call is
 		-- protected and the value always restored (C.RunScopedMain). In a coroutine the wrapped
 		-- scripts yield, so there is no pcall: the entry is the coroutine's `acting` and
@@ -343,13 +565,14 @@ public static class CoopHeroLua
 			end
 			local before = C.CoGet(co, "acting")
 			C.CoSet(co, "acting", entry)
-			return C.Call1(C.ScopeLeave, before, fn, ...)
+			return C.Scoped(C.ScopeLeave, before, fn, ...)
 		end
 		C.Permanent(C.RunScoped, "RunScoped")
 		C.ScopeLeave = C.Permanent(function(before, ...)
 			C.CoSet(coroutine.running(), "acting", before)
 			return ...
 		end, "ScopeLeave")
+		C.RestoreOnly[C.ScopeLeave] = true
 
 		function C.RunScopedMain(entry, fn, ...)
 			local before = C.MainActing
@@ -475,7 +698,7 @@ public static class CoopHeroLua
 				end
 				rawset(class_, key, shipped)
 			end
-			class_[method] = C.Permanent(make(shipped), tag .. "." .. name .. "." .. method)
+			class_[method] = C.Permanent(make(shipped), tag .. "." .. name .. "." .. method, shipped)
 		end
 
 		-- A class's own methods, by name (CreateSubClass and New excluded).
@@ -752,7 +975,7 @@ public static class CoopHeroLua
 					return C.RunAs(one, shipped, self, ...)
 				end
 				return C.WithFlag("hidden", true, C.RunAs, self.InteractEntity, shipped, self, ...)
-			end, "Serve." .. name .. "." .. method)
+			end, "Serve." .. name .. "." .. method, shipped)
 		end
 
 		ServePlayerTwo("BehaviourBarmanOpenShopUI", "Update")
@@ -811,34 +1034,29 @@ public static class CoopHeroLua
 			return false
 		end, "ConsentPoll")
 
-		-- Sleep: the type the sleep menu chose is read right after it closes, before the fade
-		-- (SleepFunction.Sleep); the partner is asked there, and a refusal reads as no sleep.
+		-- Sleep: the partner is asked once the sleep menu has closed on a sleep (SleepFunction.Sleep waits
+		-- `while SleepMenu.IsVisible() do coroutine.yield() end`, then reads Bed.GetSleepType): the menu
+		-- reads as still open until the partner answers, so the bed script waits in the shipped loop and
+		-- no frame of ours is under its yields; a refusal sets the bed's sleep type to none, which the
+		-- shipped script reads as no sleep. The question is this session's: after a load its ticket is
+		-- unknown (a refusal here); a stock game reads its own menu, closed, and sleeps as shipped.
 		if SleepFunction ~= nil and SleepFunction.Sleep ~= nil and SleepFunction.Sleep ~= C.Sleep then
 			local shipped = SleepFunction.Sleep
 			C.Sleep = C.Permanent(function(entity, bed, ...)
-				return C.WithFlag("sleep_user", entity or false, shipped, entity, bed, ...)
+				return C.WithFlag("sleep_user", { user = entity or false, bed = bed }, shipped, entity, bed, ...)
 			end, "SleepFunction.Sleep")
 			SleepFunction.Sleep = C.Sleep
 		end
 		if Bed ~= nil and Bed.GetSleepType ~= nil and Bed.GetSleepType ~= C.GetSleepType then
+			C.ShippedGetSleepType = Bed.GetSleepType
 			local shipped = Bed.GetSleepType
+			-- No longer asks (the menu does, below); kept under its name, which earlier saves can hold.
 			C.GetSleepType = C.Permanent(function(bed, ...)
-				local sleep_type = shipped(bed, ...)
-				local co = coroutine.running()
-				local user = C.CoGet(co, "sleep_user")
-				if user ~= nil and sleep_type ~= nil and ESleepType ~= nil and sleep_type ~= ESleepType.SLEEP_NONE then
-					C.CoSet(co, "sleep_user", nil)
-					local done, answer = C.ConsentBegin(user or nil, 1, sleep_type)
-					if done then
-						return C.SleepTypeAfter({ bed = bed, sleep_type = sleep_type }, answer)
-					end
-					return C.Call1(C.SleepTypeAfter, { bed = bed, sleep_type = sleep_type }, C.Wait1, C.ConsentPoll, answer,
-						coroutine.yield)
-				end
-				return sleep_type
-			end, "Bed.GetSleepType")
+				return shipped(bed, ...)
+			end, "Bed.GetSleepType", shipped)
 			Bed.GetSleepType = C.GetSleepType
 		end
+		-- Earlier builds' sleep question (kept under its name: an earlier save can hold it).
 		C.SleepTypeAfter = C.Permanent(function(state, agreed)
 			if agreed then
 				return state.sleep_type
@@ -846,6 +1064,45 @@ public static class CoopHeroLua
 			Bed.SetSleepType(state.bed, ESleepType.SLEEP_NONE)
 			return ESleepType.SLEEP_NONE
 		end, "SleepTypeAfter")
+		if SleepMenu ~= nil and SleepMenu.IsVisible ~= nil then
+			C.Wrap("SleepMenu", "IsVisible", "Consent", function(shipped)
+				return function(...)
+					local visible = shipped(...)
+					local co = coroutine.running()
+					local sleeper = C.CoGet(co, "sleep_user")
+					if visible or type(sleeper) ~= "table" or sleeper.asked == true or ESleepType == nil
+						or C.ShippedGetSleepType == nil then
+						return visible
+					end
+					if sleeper.asked == nil then
+						local sleep_type = C.ShippedGetSleepType(sleeper.bed)
+						if sleep_type == nil or sleep_type == ESleepType.SLEEP_NONE then
+							sleeper.asked = true
+							return visible
+						end
+						local done, answer = C.ConsentBegin(sleeper.user or nil, 1, sleep_type)
+						if not done then
+							sleeper.asked = answer
+							return true
+						end
+						sleeper.asked = true
+						if not answer then
+							Bed.SetSleepType(sleeper.bed, ESleepType.SLEEP_NONE)
+						end
+						return visible
+					end
+					local done, agreed = C.ConsentPoll(sleeper.asked)
+					if not done then
+						return true
+					end
+					sleeper.asked = true
+					if not agreed then
+						Bed.SetSleepType(sleeper.bed, ESleepType.SLEEP_NONE)
+					end
+					return visible
+				end
+			end)
+		end
 
 		-- CRIME IS THE CRIMINAL'S. The crime manager records player two's crimes as player two's
 		-- (coop_hero_hooks.cpp RefiiCoopCrimeIsTheirs; shipped AddCrime made every player criminal
@@ -925,7 +1182,7 @@ public static class CoopHeroLua
 				end
 				local loot = Refii.inventory(handle) or {}
 				local money = Money.IsAvailable(chest) and Money.Get(chest) or 0
-				return C.Call1(C.TakeItemsAfter, { chest = chest, player = player, partner = partner, handle = handle, key = key,
+				return C.Scoped(C.TakeItemsAfter, { chest = chest, player = player, partner = partner, handle = handle, key = key,
 					loot = loot, money = money, other = player == 1 and 2 or 1 }, C.WithFlag, "per_player", true, shipped, self, ...)
 			end, "OnActionUseTakeItems.Update")
 			OnActionUseTakeItems.Update = C.TakeItems
@@ -1013,7 +1270,7 @@ public static class CoopHeroLua
 		if MessageEvents ~= nil and MessageEvents.PostMessage ~= nil and MessageEvents.PostMessage ~= C.PostMessage then
 			local shipped = MessageEvents.PostMessage
 			C.PostMessage = C.Permanent(function(message, ...)
-				return C.Call1(C.ReviveScars, message, shipped, message, ...)
+				return C.Scoped(C.ReviveScars, message, shipped, message, ...)
 			end, "MessageEvents.PostMessage")
 			MessageEvents.PostMessage = C.PostMessage
 		end
@@ -1038,19 +1295,26 @@ public static class CoopHeroLua
 			return ...
 		end, "ReviveScars")
 
-		-- Sex: asked before it starts (OnActionUseBed:Sex); a refusal uses neither bed nor partner.
+		-- Sex: the partner is asked once the player has said yes to the shipped confirm box
+		-- (OnActionUseBed:Sex shows it through GUI:ShowMenuBox, miscfunctions.lua:956, which waits
+		-- `while true do ... MessageEvents.IsMessagePosted(MESSAGE_EVENT_MENUBOX, ...) ... coroutine.yield()
+		-- end`): the box's answer reads as not posted yet until the partner answers (C.MessagePosted), so
+		-- the bed script waits in the shipped loop with no frame of ours; a refusal reads as the box
+		-- cancelled (0), which the shipped Sex takes as no sex before it uses bed, partner or condom. The
+		-- question is this session's: after a load its ticket is unknown (a refusal here); a stock game
+		-- reads its own message bus and goes on as shipped.
 		if OnActionUseBed ~= nil and OnActionUseBed.Sex ~= nil and OnActionUseBed.Sex ~= C.BedSex then
 			local shipped = OnActionUseBed.Sex
 			C.ShippedBedSex = shipped
 			C.BedSex = C.Permanent(function(self, ...)
-				local done, answer = C.ConsentBegin(self and self.EntityUsingItem, 2, 0)
-				if done then
-					return C.BedSexAfter({ self = self, n = select("#", ...), ... }, answer)
+				if C.HeroTwo() == nil then
+					return shipped(self, ...)
 				end
-				return C.Call1(C.BedSexAfter, { self = self, n = select("#", ...), ... }, C.Wait1, C.ConsentPoll, answer, coroutine.yield)
-			end, "OnActionUseBed.Sex")
+				return C.WithFlag("sex_consent", { user = self and self.EntityUsingItem or false }, shipped, self, ...)
+			end, "OnActionUseBed.Sex", shipped)
 			OnActionUseBed.Sex = C.BedSex
 		end
+		-- Earlier builds' sex question (kept under its name: an earlier save can hold it).
 		C.BedSexAfter = C.Permanent(function(state, agreed)
 			if not agreed then
 				return false, false
@@ -1286,7 +1550,7 @@ public static class CoopHeroLua
 			local shipped_formations = rawget(CombatRegister, "RefiiShippedUpdateFormations")
 			CombatRegister.UpdateFormations = C.Permanent(function(self, ...)
 				C.CombatAcc = { Fresh(), Fresh() }
-				return C.Call1(C.FormationsAfter, nil, shipped_formations, self, ...)
+				return C.Scoped(C.FormationsAfter, nil, shipped_formations, self, ...)
 			end, "CombatRegister.UpdateFormations")
 			C.FormationsAfter = C.Permanent(function(_, ...)
 				C.CombatPass = true
@@ -1799,7 +2063,7 @@ public static class CoopHeroLua
 				local two = C.HeroTwo()
 				if two == nil or type(script) ~= "table" or script.EntityUsingItem ~= two then
 					if two ~= nil and C.IsSignScript(script) then
-						return C.Call1(C.SignAdded, script, shipped, script, ...)
+						return C.Scoped(C.SignAdded, script, shipped, script, ...)
 					end
 					return shipped(script, ...)
 				end
@@ -1846,10 +2110,10 @@ public static class CoopHeroLua
 					C.Say("the joiner's " .. tostring(C.ClassName(class) or C.UseName(script)) .. " runs here for player two")
 					C.WrapEntitySetPosition(two)
 					local target = Refii._use_stated_target ~= nil and Refii._use_stated_target() or nil
-					return C.Call1(C.JoinerUseAdded, { script = script, hero = two, target = target }, shipped, script, ...)
+					return C.Scoped(C.JoinerUseAdded, { script = script, hero = two, target = target }, shipped, script, ...)
 				end
 				if C.IsSignScript(script) then
-					return C.Call1(C.SignAdded, script, shipped, script, ...)
+					return C.Scoped(C.SignAdded, script, shipped, script, ...)
 				end
 				return shipped(script, ...)
 			end, "AddScript")
@@ -2041,7 +2305,7 @@ public static class CoopHeroLua
 			end
 			local shipped = class[name]
 			rawset(class, "RefiiJoinerShown" .. name, shipped)
-			class[name] = C.Permanent(make(shipped), "JoinerUse." .. tag .. "." .. name)
+			class[name] = C.Permanent(make(shipped), "JoinerUse." .. tag .. "." .. name, shipped)
 		end
 
 		-- A command for the joiner on the route (nothing when it cannot travel).
@@ -2176,16 +2440,31 @@ public static class CoopHeroLua
 				if C.JoinerUse() == nil then
 					return shipped(bed, ...)
 				end
-				return C.Call1(C.UseSleepAnswered, { bed = bed }, GUI.ShowMenuBox, {}, "SLEEP_LENGTH", "SLEEP_FOR_SIX_HOURS",
-					"SLEEP_FOR_TWELVE_HOURS", "SLEEP_FOR_TWENTYFOUR_HOURS", "SLEEP_FOR_SEVEN_DAYS")
+				-- The length is the joiner's menu box (the routed GUI.DisplayMenuBox: the joiner's own
+				-- GUI.ShowMenuBox), read in the shipped sleep's own wait (`while SleepMenu.IsVisible()`, below).
+				local co = coroutine.running()
+				C.CoSet(co, "sleep_menu", { bed = bed, since = MessageEvents.GetMostRecentMessageID() })
+				GUI.DisplayMenuBox("SLEEP_LENGTH", "SLEEP_FOR_SIX_HOURS", "SLEEP_FOR_TWELVE_HOURS", "SLEEP_FOR_TWENTYFOUR_HOURS",
+					"SLEEP_FOR_SEVEN_DAYS")
 			end
 		end)
 		C.JoinerShows(SleepMenu, "Sleep", "IsVisible", function(shipped)
 			return function(...)
-				if C.JoinerUse() ~= nil then
+				if C.JoinerUse() == nil then
+					return shipped(...)
+				end
+				local co = coroutine.running()
+				local menu = C.CoGet(co, "sleep_menu")
+				if type(menu) ~= "table" then
 					return false
 				end
-				return shipped(...)
+				local posted, message = MessageEvents.IsMessagePosted(EMessageEventType.MESSAGE_EVENT_MENUBOX, menu.since)
+				if not posted then
+					return true
+				end
+				C.CoSet(co, "sleep_menu", nil)
+				pcall(C.UseSleepAnswered, menu, message:GetExtraDataAsNumber())
+				return false
 			end
 		end)
 		-- Counted for the joiner: the natives forward while the household context stands (they never
@@ -2476,7 +2755,42 @@ public static class CoopHeroLua
 				if EScriptableAction ~= nil and action.Type == EScriptableAction.OPEN_CHEST then
 					chest = action.Target
 				end
-				return C.Call1(C.JoinerActAfter, { chest = chest }, C.Wait1, C.RouteAnswerPoll, out, coroutine.yield)
+				-- Not waited for here: the shipped script's own wait for its user's action
+				-- (`while Action.IsPerformingAnyAction(self.EntityUsingItem) do coroutine.yield() end`,
+				-- onactionusetakeitems.lua:72 and every use script that sets one) reads hero two as performing
+				-- until the joiner says it has played (C.PendingAct), and the tick applies the answer to the
+				-- scripts that do not wait. Kept with the thread (CoState `act`): after a load it is asked
+				-- again, or answered as not played when the joiner is gone.
+				C.CoSet(coroutine.running(), "act", { out = out, chest = chest, entity = entity })
+				C.Acts[coroutine.running()] = true
+				return true
+			end
+		end)
+		C.Acts = C.Acts or setmetatable({}, { __mode = "k" })
+		-- A pending action of `co`'s, answered: its effect applied (JoinerActAfter's) and cleared. True while
+		-- it is still playing on the joiner.
+		function C.PendingAct(co)
+			local act = C.CoGet(co, "act")
+			if type(act) ~= "table" then
+				C.Acts[co] = nil
+				return false
+			end
+			local done, values = C.RouteAnswerPoll(act.out)
+			if not done then
+				return true
+			end
+			C.CoSet(co, "act", nil)
+			C.Acts[co] = nil
+			pcall(C.JoinerActAfter, act, values)
+			return false
+		end
+		C.JoinerShows(Action, "Action", "IsPerformingAnyAction", function(shipped)
+			return function(entity, ...)
+				local co = coroutine.running()
+				if co ~= nil and entity ~= nil and C.CoGet(co, "act") ~= nil and entity == C.HeroTwo() and C.PendingAct(co) then
+					return true
+				end
+				return shipped(entity, ...)
 			end
 		end)
 		for _, name in ipairs({ "TeleportToPosition", "SetFacingVector" }) do
@@ -2626,7 +2940,9 @@ public static class CoopHeroLua
 				if out == nil then
 					return shipped(dog, ...)
 				end
-				return C.Call1(C.JoinerRenamed, { dog = dog }, C.Wait1, C.RouteAnswerPoll, out, coroutine.yield)
+				-- The shipped caller does not wait for the name (oncarriedactionusedogaccessory.lua:79 ends
+				-- there): the name the joiner gives is applied when it comes back (C.PendingAnswers, the tick).
+				C.PendingAnswers[#C.PendingAnswers + 1] = { out = out, apply = C.JoinerRenamed, state = { dog = dog } }
 			end
 		end)
 		-- The screen stands from the frame after it is asked for until its player closes it.
@@ -3006,7 +3322,7 @@ public static class CoopHeroLua
 			C.SexBegin = C.Permanent(function(hero, bed, ...)
 				local before = C.SexHero
 				C.SexHero = hero
-				return C.Call1(C.SexHeroLeave, before, shipped, hero, bed, ...)
+				return C.Scoped(C.SexHeroLeave, before, shipped, hero, bed, ...)
 			end, "SexFunction.Begin")
 			SexFunction.Begin = C.SexBegin
 		end
@@ -3066,7 +3382,7 @@ public static class CoopHeroLua
 			local shipped = rawget(class, key)
 			class[method] = C.Permanent(function(self, ...)
 				return C.RunNear(self and self[field], shipped, self, ...)
-			end, "Near." .. name .. "." .. method)
+			end, "Near." .. name .. "." .. method, shipped)
 		end
 
 		-- JOBS FOR EITHER PLAYER (the woodsman, blacksmith, bartender and bard signs). While a sign
@@ -3100,20 +3416,31 @@ public static class CoopHeroLua
 			return sign.RefiiWorker or hero
 		end, "JobWorker")
 
+		-- A sign's CustomUpdate is its own thread's body (questmanager.lua QuestEntityThreadBase:Update:
+		-- `self.custom_update = coroutine.create(self.CustomUpdate)`, resumed until it is dead): the thread
+		-- ends when it returns, so its scope is set and nothing waits to put it back.
 		function C.RunJob(sign, fn, ...)
 			local co = coroutine.running()
 			if co == nil or sign == nil then
 				return fn(...)
 			end
+			if type(sign) == "table" and sign.custom_update == co then
+				C.CoSet(co, "job", true)
+				if C.HeroTwo() ~= nil then
+					C.CoSet(co, "acting", { RefiiResolve = C.JobWorker, RefiiArg = sign })
+				end
+				return fn(...)
+			end
 			local before = C.CoGet(co, "job")
 			C.CoSet(co, "job", true)
-			return C.Call1(C.JobLeave, before, C.RunResolved, C.JobWorker, sign, fn, ...)
+			return C.Scoped(C.JobLeave, before, C.RunResolved, C.JobWorker, sign, fn, ...)
 		end
 		C.Permanent(C.RunJob, "RunJob")
 		C.JobLeave = C.Permanent(function(before, ...)
 			C.CoSet(coroutine.running(), "job", before)
 			return ...
 		end, "JobLeave")
+		C.RestoreOnly[C.JobLeave] = true
 
 		if Multiplayer ~= nil and not rawget(Multiplayer, "RefiiJobGhost") then
 			rawset(Multiplayer, "RefiiJobGhost", true)
@@ -3150,7 +3477,7 @@ public static class CoopHeroLua
 						rawset(class, "RefiiShippedJobCustomUpdate", shipped)
 						class.CustomUpdate = C.Permanent(function(self, ...)
 							return C.RunJob(self, shipped, self, ...)
-						end, "Job." .. key .. ".CustomUpdate")
+						end, "Job." .. key .. ".CustomUpdate", shipped)
 					end
 				end
 			end
@@ -3370,7 +3697,7 @@ public static class CoopHeroLua
 			-- walked off, passes to the hero who walks up next.
 			C.Wrap(ICS, "SetAsInactive", "Cutscene", function(shipped)
 				return function(self, ...)
-					return C.Call1(C.CutsceneReleased, self, C.RunResolved, C.CutsceneHero, self, shipped, self, ...)
+					return C.Scoped(C.CutsceneReleased, self, C.RunResolved, C.CutsceneHero, self, shipped, self, ...)
 				end
 			end)
 			-- A cutscene pauses and restarts the crime pursuit of both heroes.
@@ -3670,7 +3997,7 @@ public static class CoopHeroLua
 		-- criminal's; shipped, the henchman and the one dog were accomplices).
 		C.Wrap("GuardGroupMind", "Update", "Crime", function(shipped)
 			return function(self, ...)
-				return C.Call1(C.GuardsAttack, self, C.RunAs, C.ShippedGetPlayerHero(), shipped, self, ...)
+				return C.Scoped(C.GuardsAttack, self, C.RunAs, C.ShippedGetPlayerHero(), shipped, self, ...)
 			end
 		end)
 		C.GuardsAttack = C.Permanent(function(self, ...)
@@ -4188,16 +4515,27 @@ public static class CoopHeroLua
 			-- GUI.DisplayReceivedItem is not here: an InventoryItem cannot travel; the joiner's card goes by
 			-- its record (C.JoinerShows GUI.DisplayReceivedItem).
 			["TutorialManager.DisplayTutorial"] = { mode = "c", answer = { true } },
-			["GUI.AskYesNoQuestion"] = { mode = "q", caller = 2, default = { false } },
-			["GUI.AskSetQuestPrimaryQuestion"] = { mode = "q", caller = 2, default = { false } },
-			["GUI.AskForAmount"] = { mode = "q", caller = 1, default = { 0, false } },
-			["GUI.ShowMenuBox"] = { mode = "q", caller = 1, default = { 0 } },
-			["GUI.ShowMenuBoxNoCancel"] = { mode = "q", caller = 1, default = { 0 } },
-			["GUI.DisplayYesNoQuestion"] = { seat = true },
-			["GUI.DisplayQuestPrimaryQuestion"] = { seat = true },
-			["GUI.DisplayNumericAdjusterParams"] = { seat = true },
-			["GUI.DisplayMenuBox"] = { seat = true },
-			["GUI.DisplayUncancelableMenuBox"] = { seat = true },
+			-- A QUESTION TRAVELS AT ITS BOX. The shipped questions are Lua that shows a box and waits for its
+			-- reply on the message bus (miscfunctions.lua:841 GUI:AskYesNoQuestion, :865
+			-- AskSetQuestPrimaryQuestion, :900 AskForAmount, :956 ShowMenuBox, :978 ShowMenuBoxNoCancel:
+			-- `GUI.Display...(...)` then `while true do MessageEvents.IsMessagePosted(<reply>, last) ...
+			-- coroutine.yield() end`). For the remote player two the box is the joiner's: the Display call
+			-- sends the whole question (`ask`, its arguments rebuilt around a fresh caller, `caller`) and the
+			-- shipped wait reads the joiner's answer as the reply (C.MessagePosted) — only shipped frames under
+			-- its yields. `reply`: the message the wait reads; `value`: how the answer is that message's
+			-- number. Kept with the thread (CoState `box`): after a load it is asked again, or answered with
+			-- `default` when the joiner is gone.
+			["GUI.DisplayYesNoQuestion"] = { seat = true, mode = "box", ask = "GUI.AskYesNoQuestion", caller = 2, before = 1,
+				reply = "MESSAGE_EVENT_QUESTION_REPLY", value = "yes", default = { false } },
+			["GUI.DisplayQuestPrimaryQuestion"] = { seat = true, mode = "box", ask = "GUI.AskSetQuestPrimaryQuestion", caller = 2,
+				before = 1, reply = "MESSAGE_EVENT_QUESTION_REPLY", value = "yes", default = { false } },
+			["GUI.DisplayNumericAdjusterParams"] = { seat = true, mode = "box", ask = "GUI.AskForAmount", caller = 1, before = 0,
+				reply = "MESSAGE_EVENT_QUESTION_REPLY_ACCEPT", cancel = "MESSAGE_EVENT_QUESTION_REPLY_CANCEL", value = "amount",
+				default = { 0, false } },
+			["GUI.DisplayMenuBox"] = { seat = true, mode = "box", ask = "GUI.ShowMenuBox", caller = 1, before = 0,
+				reply = "MESSAGE_EVENT_MENUBOX", value = "number", default = { 0 } },
+			["GUI.DisplayUncancelableMenuBox"] = { seat = true, mode = "box", ask = "GUI.ShowMenuBoxNoCancel", caller = 1, before = 0,
+				reply = "MESSAGE_EVENT_MENUBOX", value = "number", default = { 0 } },
 			["GUI.FadeScreenOut"] = { mode = "c" },
 			["GUI.FadeScreenIn"] = { mode = "c" },
 			["GUI.SetDPadEnabled"] = { mode = "c" },
@@ -4518,7 +4856,11 @@ public static class CoopHeroLua
 						if stated >= 0 then
 							return stated ~= 0
 						end
-					elseif spec.mode ~= nil and C.RouteActing() ~= nil then
+					elseif spec.mode == "box" and C.RouteActing() ~= nil and coroutine.running() ~= nil then
+						if C.RouteBox(spec, ...) then
+							return
+						end
+					elseif spec.mode ~= nil and spec.mode ~= "box" and C.RouteActing() ~= nil then
 						local out = C.RouteOut(2, path, spec, ...)
 						if out ~= nil and spec.mode == "q" then
 							return C.Call1(C.RouteUnpack, nil, C.Wait1, C.RouteAnswerPoll, out, coroutine.yield)
@@ -4616,6 +4958,14 @@ public static class CoopHeroLua
 			end
 		end
 
+		-- The shipped questions a box travels for (Refii.show_to_player runs them as the player).
+		C.RouteAsks = {}
+		for _, spec in pairs(C.RouteSpecs) do
+			if spec.mode == "box" then
+				C.RouteAsks[spec.ask] = true
+			end
+		end
+
 		-- Every routed function, wrapped now; the camera chunk wraps SACCamera's (`only`), a table the
 		-- camera scripts rebuild each time they run.
 		function C.RouteWrapAll(only)
@@ -4626,6 +4976,143 @@ public static class CoopHeroLua
 			end
 			if only == nil then
 				C.RouteWrapPlayer()
+			end
+		end
+
+		-- A box for the remote player two: its whole question sent (the shipped wait function's arguments:
+		-- the Display call's, a fresh caller put in at `caller`, the text first where `before` is 1), the
+		-- thread's `box` set. False when it cannot travel (the box is then shown here, as shipped).
+		function C.RouteBox(spec, ...)
+			local n = select("#", ...)
+			local args = { n = n + 1 }
+			local at = 1
+			for i = 1, n + 1 do
+				if i == spec.caller then
+					args[i] = false
+				else
+					args[i] = (select(at, ...))
+					at = at + 1
+				end
+			end
+			local out = C.RouteOut(2, spec.ask, { mode = "q", caller = spec.caller, default = spec.default },
+				unpack(args, 1, args.n))
+			if out == nil then
+				return false
+			end
+			C.CoSet(coroutine.running(), "box", { out = out, reply = spec.reply, cancel = spec.cancel, value = spec.value })
+			return true
+		end
+
+		-- A posted reply the routed question `box` gives the wait for message type `kind`: posted, and the
+		-- message (its id the bus's newest, its number the answer).
+		local function Reply(number)
+			local id = MessageEvents.GetMostRecentMessageID()
+			return { GetID = function() return id end, GetExtraDataAsNumber = function() return number end }
+		end
+		function C.BoxReply(co, box, kind)
+			local accept = EMessageEventType[box.reply]
+			local cancel = box.cancel ~= nil and EMessageEventType[box.cancel] or nil
+			if kind ~= accept and kind ~= cancel then
+				return nil
+			end
+			-- the answer is kept with the box until the wait takes it (AskForAmount asks the pair in turn)
+			local values = box.values
+			if values == nil then
+				local done, answer = C.RouteAnswerPoll(box.out)
+				if not done then
+					return false
+				end
+				values = type(answer) == "table" and answer or {}
+				box.values = values
+			end
+			local number
+			if box.value == "yes" then
+				number = values[1] and 1 or 0
+			elseif box.value == "amount" then
+				-- accepted reads as the accept reply, refused as the cancel one (the wait asks both in turn)
+				if (kind == accept) ~= (values[2] == true) then
+					return false
+				end
+				number = tonumber(values[1]) or 0
+			else
+				number = tonumber(values[1]) or 0
+			end
+			C.CoSet(co, "box", nil)
+			return true, Reply(number)
+		end
+
+		-- THE BUS THE SHIPPED WAITS READ (MessageEvents.IsMessagePosted, a native): a routed question's
+		-- answer reads as its box's reply, and a menu box answered inside a sex question (C.BedSex) reads as
+		-- not posted until the partner answers, then as given or cancelled. Nothing waits here.
+		C.Wrap("MessageEvents", "IsMessagePosted", "Bus", function(shipped)
+			return function(kind, ...)
+				local co = coroutine.running()
+				if co == nil then
+					return shipped(kind, ...)
+				end
+				local posted, message
+				local box = C.CoGet(co, "box")
+				if type(box) == "table" then
+					local answered, reply = C.BoxReply(co, box, kind)
+					if answered == false then
+						return false
+					elseif answered == true then
+						posted, message = true, reply
+					end
+				end
+				if posted == nil then
+					posted, message = shipped(kind, ...)
+				end
+				local ask = C.CoGet(co, "sex_consent")
+				if not posted or type(ask) ~= "table" or ask.done or EMessageEventType == nil
+					or kind ~= EMessageEventType.MESSAGE_EVENT_MENUBOX then
+					return posted, message
+				end
+				if message:GetExtraDataAsNumber() == 0 then
+					ask.done = true
+					return posted, message
+				end
+				if ask.ticket == nil then
+					local done, answer = C.ConsentBegin(ask.user or nil, 2, 0)
+					if not done then
+						ask.ticket = answer
+						return false
+					end
+					ask.done = true
+					if answer then
+						return posted, message
+					end
+					return true, Reply(0)
+				end
+				local done, agreed = C.ConsentPoll(ask.ticket)
+				if not done then
+					return false
+				end
+				ask.done = true
+				if agreed then
+					return posted, message
+				end
+				return true, Reply(0)
+			end
+		end)
+
+		-- Answers nothing waits for (a dog's new name), applied when they come back; the tick asks. This
+		-- session's only: what is still out at a save is not kept.
+		C.PendingAnswers = C.PendingAnswers or {}
+		function C.PendingStep()
+			for co in pairs(C.Acts) do
+				C.PendingAct(co)
+			end
+			local i = 1
+			while i <= #C.PendingAnswers do
+				local entry = C.PendingAnswers[i]
+				local done, values = C.RouteAnswerPoll(entry.out)
+				if done then
+					table.remove(C.PendingAnswers, i)
+					pcall(entry.apply, entry.state, values)
+				else
+					i = i + 1
+				end
 			end
 		end
 
@@ -4938,6 +5425,14 @@ public static class CoopHeroLua
 						end
 						if spec.mode == nil then
 							spec = { mode = "c" }
+						end
+						if C.RouteAsks[name] then
+							-- a question: the shipped question, run as that player (its box travels)
+							local fn = C.RouteFunction(name, true)
+							if fn == nil then
+								return nil
+							end
+							return C.RunAsPlayer(hero, fn, ...)
 						end
 						local out = C.RouteOut(p, name, spec, ...)
 						if out == nil then
@@ -5582,6 +6077,9 @@ public static class CoopHeroLua
 				-- Called for each hero every frame: the chest watch rides it (throttled inside).
 				if C.ChestWatch ~= nil then
 					pcall(C.ChestWatch)
+				end
+				if C.PendingStep ~= nil then
+					pcall(C.PendingStep)
 				end
 				if C.CombatApply ~= nil then
 					pcall(C.CombatApply)

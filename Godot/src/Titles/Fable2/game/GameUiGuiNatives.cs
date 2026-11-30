@@ -400,39 +400,10 @@ public partial class GameUi
 			}
 		});
 
-		// Time Control's dial as its draw was given it (slow_time_dial_stated.cpp): the record's
-		// address, the alpha, then eight words per segment; its close states it down.
-		_guiNatives.Register("@SlowTime.Draw", call =>
-		{
-			if (GuestAddress(call) is not { } dial || call.Arguments.Count != 18)
-			{
-				return;
-			}
-
-			var words = new uint[17];
-			for (int i = 0; i < words.Length; ++i)
-			{
-				if (!uint.TryParse(call.Argument(i + 1).Text, System.Globalization.NumberStyles.Integer,
-					System.Globalization.CultureInfo.InvariantCulture, out words[i]))
-				{
-					return;
-				}
-			}
-
-			_statedSlowTimeDials[dial] = words;
-		});
-
-		_guiNatives.Register("@SlowTime.End", call =>
-		{
-			if (GuestAddress(call) is { } dial)
-			{
-				_statedSlowTimeDials.Remove(dial);
-			}
-		});
-
 		// The aim reticule's setter stating which object a player aims with — not a native
 		// (hooks/reticule_hooks.cpp). Arguments: player 0/1, the object's address, active. The
-		// record's own active byte decides what is drawn; the object is kept for its aim point.
+		// petals the draw posts decide what is drawn (hud_sprites_stated.cpp); the object is kept
+		// for its aim point.
 		_guiNatives.Register("@Reticule", call =>
 		{
 			if (call.Argument(0).Text is "0" or "1" &&

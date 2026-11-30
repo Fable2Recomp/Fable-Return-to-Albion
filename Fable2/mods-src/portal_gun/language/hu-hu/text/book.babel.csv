@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,A portálon át látott kép felbontása 
 PORTAL_GUN_SETTING_VIEW_RANGE,Látótávolság
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,Ennyi méteren túl a portál nem rajzolja ki a nézetét.
 PORTAL_GUN_EQUIP_A_GUN,Előbb szerelj fel egy lőfegyvert
+PORTAL_GUN_TAKEN,A Portal Gunt most a másik játékos használja.

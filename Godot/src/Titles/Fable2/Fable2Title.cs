@@ -1,5 +1,6 @@
 namespace Refii.Titles.Fable2;
 
+using System.Linq;
 using System.Runtime.CompilerServices;
 using Refii.Core;
 using Refii.Ui;
@@ -30,6 +31,237 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override System.Collections.Generic.IReadOnlyList<Refii.Mods.ModGuideCard> ModGuideCards(string page, bool closing) =>
 		Fable2ModGuideCards.For(page, closing);
+
+	// ---------------------------------------------------------------- a stock game loads every save
+
+	/// <summary>The two guest files that carry the Lua section (Engine_SaveLuaCheck).</summary>
+	public override System.Collections.Generic.IReadOnlyList<string> SaveFilesChecked { get; } =
+		new[] { "mainsave.bin", "failquestsave.bin" };
+
+	private static Engine_SaveLuaCheck.Names? _saveNames;
+	private static readonly object SaveCheckLock = new();
+
+	private static Engine_SaveLuaCheck.Names SaveNames()
+	{
+		lock (SaveCheckLock)
+		{
+			if (_saveNames == null)
+			{
+				string? mods = null;
+				try
+				{
+					mods = Refii.Mods.ModWorkspace.GetDefaultModsRoot(Refii.Core.Engine_Title.Active.AssetsDirectory);
+				}
+				catch (System.Exception e) when (e is System.IO.IOException or System.InvalidOperationException
+					or System.UnauthorizedAccessException or System.ArgumentException)
+				{
+				}
+
+				_saveNames = Engine_SaveLuaCheck.RunningNames(mods);
+			}
+
+			return _saveNames;
+		}
+	}
+
+	private static void Tell(string file, Engine_SaveLuaCheck.Report report)
+	{
+		if (report.Clean)
+		{
+			Godot.GD.Print($"[save-compat] {file}: holds nothing of ours ({report.Summary()})");
+			return;
+		}
+
+		Godot.GD.PushError($"[save-compat] STOCK-INCOMPATIBLE {file}: {report.Summary()}");
+		foreach (Engine_SaveLuaCheck.Finding f in System.Linq.Enumerable.Take(report.Findings, 12))
+		{
+			Godot.GD.PushError($"[save-compat]   {f.Kind}: {f.What} {f.Name} at {f.Where}");
+		}
+	}
+
+	/// <summary>
+	/// The stock names for the save in <paramref name="directory"/>: the list the game wrote beside it, and
+	/// every list read before (kept in the title's cache, the union: a name never stops being stock).
+	/// </summary>
+	private static Engine_SaveLuaCheck.StockNames StockNamesFor(string directory)
+	{
+		var names = new Engine_SaveLuaCheck.StockNames();
+		string cache = System.IO.Path.Combine(Refii.Core.Engine_Title.Active.CacheDirectory, "save-compat", "stock_permanents.txt");
+		names.Merge(Engine_SaveLuaCheck.StockNames.FromFile(cache));
+		Engine_SaveLuaCheck.StockNames? slot = Engine_SaveLuaCheck.StockNames.ForSlot(directory);
+		if (slot != null)
+		{
+			int before = names.Hashes.Count + names.Strings.Count;
+			names.Merge(slot);
+			if (names.Hashes.Count + names.Strings.Count != before)
+			{
+				try
+				{
+					System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(cache)!);
+					System.IO.File.WriteAllText(cache + ".tmp", names.Text());
+					System.IO.File.Move(cache + ".tmp", cache, overwrite: true);
+				}
+				catch (System.Exception e) when (e is System.IO.IOException or System.UnauthorizedAccessException)
+				{
+					Godot.GD.PushWarning($"[save-compat] the stock names could not be kept: {e.Message}");
+				}
+			}
+		}
+
+		return names;
+	}
+
+	public override string? PrepareForStock(Refii.Save.SaveStream save, string directory, string file, out bool changed)
+	{
+		changed = false;
+		if (Engine_SaveLuaStream.FindIn(save) < 0)
+		{
+			return null;
+		}
+
+		Engine_SaveLuaCheck.Report? report;
+		try
+		{
+			lock (SaveCheckLock)
+			{
+				Engine_SaveLuaCheck.ConvertSave(save, SaveNames(), Engine_SaveLuaCheck.ConvertMode.Full, out changed);
+				report = Engine_SaveLuaCheck.CheckSave(save, SaveNames(), StockNamesFor(directory));
+			}
+		}
+		catch (System.IO.InvalidDataException e)
+		{
+			return "its script data could not be read (" + e.Message + ")";
+		}
+
+		if (report == null)
+		{
+			return null;
+		}
+
+		if (changed)
+		{
+			Godot.GD.Print($"[save-compat] copy for a console: {file} from an earlier build converted");
+		}
+
+		Tell("copy for a console, " + file, report);
+		if (report.Clean)
+		{
+			return null;
+		}
+
+		return report.Findings.Any(f => f.What == "no stock names")
+			? "Refii does not know the game's own script names yet, so it cannot prove a console can load it. Play and save once in Refii, then copy it again"
+			: "it holds script state a stock game cannot load (an earlier Refii build's, or a game this version of Refii has not saved yet). Load it in this version of Refii and save once, then copy it again";
+	}
+
+	/// <summary>
+	/// Before the guest reads a save (the load gate): our frames an earlier build left in its files are
+	/// unwound (Engine_SaveLuaCheck ConvertMode.Load), the file before it kept once beside it
+	/// (<c>refii_&lt;file&gt;_earlier_build</c>, a file the game never reads). The rest of an earlier build's
+	/// state (its keys, its names) our load moves and our next save writes as this build does.
+	/// </summary>
+	public override void PrepareSaveForLoad(string directory)
+	{
+		lock (SaveCheckLock)
+		{
+			foreach (string file in SaveFilesChecked)
+			{
+				string path = System.IO.Path.Combine(directory, file);
+				if (!System.IO.File.Exists(path))
+				{
+					continue;
+				}
+
+				try
+				{
+					Refii.Save.SaveStream save = Refii.Save.SaveStream.ReadFile(path);
+					if (Engine_SaveLuaStream.FindIn(save) < 0)
+					{
+						continue;
+					}
+
+					Engine_SaveLuaCheck.Report? report = Engine_SaveLuaCheck.ConvertSave(save, SaveNames(),
+						Engine_SaveLuaCheck.ConvertMode.Load, out bool changed);
+					if (!changed || report == null)
+					{
+						continue;
+					}
+
+					string kept = System.IO.Path.Combine(directory, "refii_" + System.IO.Path.GetFileNameWithoutExtension(file) + "_earlier_build.bin");
+					if (!System.IO.File.Exists(kept))
+					{
+						System.IO.File.Copy(path, kept);
+					}
+
+					save.WriteFile(path);
+					Godot.GD.Print($"[save-compat] {System.IO.Path.GetFileName(directory)}/{file}: an earlier build's frames unwound before the load ({report.Summary()})");
+				}
+				catch (System.Exception e) when (e is System.IO.IOException or System.IO.InvalidDataException
+					or System.UnauthorizedAccessException)
+				{
+					Godot.GD.PushWarning($"[save-compat] {System.IO.Path.GetFileName(directory)}/{file} could not be read before the load: {e.Message}");
+				}
+			}
+		}
+	}
+
+	/// <summary>
+	/// After the guest wrote a save: each file with a Lua section is read back and held to the strict
+	/// check (every name a stock permanent). An earlier build's file in the slot (a <c>failquestsave.bin</c>
+	/// the game writes again only at a quest start), or — the backstop — anything of ours the save still
+	/// carried, is converted at once (Engine_SaveLuaCheck.ConvertSave); what is still not clean is a
+	/// defect, logged as one (<c>STOCK-INCOMPATIBLE</c>). Off the frame: the files are megabytes; a file
+	/// the game rewrote meanwhile is left to the next check.
+	/// </summary>
+	public override void CheckWrittenSave(string directory)
+	{
+		System.Threading.Tasks.Task.Run(() =>
+		{
+			lock (SaveCheckLock)
+			{
+				Engine_SaveLuaCheck.StockNames stock = StockNamesFor(directory);
+				foreach (string file in SaveFilesChecked)
+				{
+					string path = System.IO.Path.Combine(directory, file);
+					string label = System.IO.Path.GetFileName(directory) + "/" + file;
+					if (!System.IO.File.Exists(path))
+					{
+						continue;
+					}
+
+					try
+					{
+						System.DateTime written = System.IO.File.GetLastWriteTimeUtc(path);
+						Refii.Save.SaveStream save = Refii.Save.SaveStream.ReadFile(path);
+						Engine_SaveLuaCheck.ConvertSave(save, SaveNames(), Engine_SaveLuaCheck.ConvertMode.Full, out bool changed);
+						Engine_SaveLuaCheck.Report? report = Engine_SaveLuaCheck.CheckSave(save, SaveNames(), stock);
+						if (report == null)
+						{
+							continue;
+						}
+
+						if (changed)
+						{
+							if (System.IO.File.GetLastWriteTimeUtc(path) != written)
+							{
+								continue;
+							}
+
+							save.WriteFile(path);
+							Godot.GD.Print($"[save-compat] {label} from an earlier build converted");
+						}
+
+						Tell(label, report);
+					}
+					catch (System.Exception e) when (e is System.IO.IOException or System.IO.InvalidDataException
+						or System.UnauthorizedAccessException)
+					{
+						Godot.GD.PushWarning($"[save-compat] {label} could not be checked: {e.Message}");
+					}
+				}
+			}
+		});
+	}
 
 	protected override void Install()
 	{

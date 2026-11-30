@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Przełamanie
 SKATE_INPUT_GRAB,Chwyt
 SKATE_INPUT_NO_LOCK,"Namierzanie, wyłączone podczas jazdy"
 SKATE_TOUCH_TOGGLE,Deska
+SKATE_BOARD_TAKEN,Deskorolki używa teraz drugi gracz.
 SKATE_TOUCH_HOP,Podskok
 SKATE_TOUCH_FLOURISH,Przełamanie
 SKATE_TOUCH_GRAB,Chwyt

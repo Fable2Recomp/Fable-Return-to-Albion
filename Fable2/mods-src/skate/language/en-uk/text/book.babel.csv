@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Flourish
 SKATE_INPUT_GRAB,Grab
 SKATE_INPUT_NO_LOCK,"Lock-on, off while riding"
 SKATE_TOUCH_TOGGLE,Skate
+SKATE_BOARD_TAKEN,The other player is riding the skateboard.
 SKATE_TOUCH_HOP,Hop
 SKATE_TOUCH_FLOURISH,Flourish
 SKATE_TOUCH_GRAB,Grab

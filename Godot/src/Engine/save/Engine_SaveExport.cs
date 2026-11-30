@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace Refii.Save;
 
@@ -23,6 +24,9 @@ namespace Refii.Save;
 /// game does not know. The guest tolerates them (see <see cref="Refii.Mods.ModSaveStamp"/>), but
 /// they are dead entries there, so the export strips every record of every mod the save was
 /// stamped with: the copy is vanilla-only.
+///
+/// Refii's own state lives beside the guest's files and is never copied. A guest file still holding
+/// something of Refii's (Fable 2: an earlier build's save, Engine_SaveLuaCheck) is not copied.
 /// </remarks>
 public static class SaveExport
 {
@@ -60,12 +64,39 @@ public static class SaveExport
 			}
 
 			string target = Path.Combine(destination, name);
-			if (name == "mainsave.bin" && records.Count != 0 && Refii.Core.Engine_TitleGame.Active.FiltersSaveRecords)
+			Refii.Core.Engine_TitleGame title = Refii.Core.Engine_TitleGame.Active;
+			bool filter = name == "mainsave.bin" && records.Count != 0 && title.FiltersSaveRecords;
+			if (filter || title.SaveFilesChecked.Contains(name))
 			{
 				SaveStream stream = SaveStream.ReadFile(source);
-				SaveSidecar.HeldRecords held = Refii.Mods.ModSaveFilter.Filter(stream, records);
-				removed = held.Inventory.Count + held.Worn.Count + (held.Melee != 0 ? 1 : 0) + (held.Ranged != 0 ? 1 : 0);
-				stream.WriteFile(target);
+				if (filter)
+				{
+					SaveSidecar.HeldRecords held = Refii.Mods.ModSaveFilter.Filter(stream, records);
+					removed = held.Inventory.Count + held.Worn.Count + (held.Melee != 0 ? 1 : 0) + (held.Ranged != 0 ? 1 : 0);
+				}
+
+				// Every save Refii writes holds nothing a stock game does not; an earlier build's file is
+				// converted in the copy, and one that still holds something of ours is not copied.
+				string? refused = title.PrepareForStock(stream, saveDirectory, name, out bool converted);
+				if (refused != null)
+				{
+					foreach (string written in Directory.GetFiles(destination))
+					{
+						File.Delete(written);
+					}
+
+					throw new InvalidDataException($"{name}: {refused}");
+				}
+
+				if (filter || converted)
+				{
+					stream.WriteFile(target);
+				}
+				else
+				{
+					File.Copy(source, target, overwrite: true);
+				}
+
 				continue;
 			}
 

@@ -160,6 +160,42 @@ public class PartnerCameraManagerTests
 	}
 
 	[TestCase]
+	public void PlayerTwosCameraStartsAtPlayerTwosHero()
+	{
+		if (RepoRoot() is not { } root)
+		{
+			return;
+		}
+
+		// The update's no-hero branch (`li r11,1` before the free-camera byte's store) ends the update at its own
+		// epilogue, on both builds, for player two's update and a joiner's own camera only.
+		foreach ((string build, string at, string to) in new[] { ("Fable2TU1", "0x821B9470", "0x821B9818"), ("Fable2", "0x821B9538", "0x821B98E0") })
+		{
+			string config = File.ReadAllText(Path.Combine(root, "Fable2", "versions", build, "refii_config.toml"));
+			AssertThat(config.Contains("[[midasm_hook]]\nname = \"RefiiCoopPartnerCameraNoHero\"\naddress = " + at + "\njump_address_on_true = " + to + "\n", StringComparison.Ordinal))
+				.OverrideFailureMessage(build).IsTrue();
+		}
+
+		string hooks = File.ReadAllText(Path.Combine(root, "Fable2", "src", "hooks", "src", "coop_hero_hooks.cpp"));
+		int hook = hooks.IndexOf("bool RefiiCoopPartnerCameraNoHero() {", StringComparison.Ordinal);
+		AssertThat(hook > 0).IsTrue();
+		string body = hooks.Substring(hook, hooks.IndexOf("\n}\n", hook, StringComparison.Ordinal) - hook);
+		AssertThat(body.Contains("if (g_ticking_manager != 0u) {\n    g_partner_update_held = true;\n    return true;\n  }", StringComparison.Ordinal)).IsTrue();
+		AssertThat(body.Contains("if (g_update_own_camera) {\n    g_own_update_held = true;\n    return true;\n  }", StringComparison.Ordinal)).IsTrue();
+		AssertThat(body.EndsWith("return false;", StringComparison.Ordinal)).IsTrue();
+
+		// A held update is no update: the second listener and particle view keep waiting for player two's camera.
+		AssertThat(hooks.Contains("g_partner_update_held = false;\n  g_ticking_manager = second;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(hooks.Contains("if (!g_partner_update_held) {\n    g_second_manager_updated.store(second, std::memory_order_release);\n  }", StringComparison.Ordinal)).IsTrue();
+		AssertThat(hooks.Contains("g_update_own_camera = true;\n  return true;", StringComparison.Ordinal)).IsTrue();
+
+		// A new manager starts with no free camera of an earlier one's.
+		int build2 = hooks.IndexOf("bool RefiiCoopSplitPlayerCamera(PPCRegister& r31) {", StringComparison.Ordinal);
+		int fill = hooks.IndexOf("g_second_latches.fill(0u);", build2, StringComparison.Ordinal);
+		AssertThat(fill > build2 && fill < hooks.IndexOf("g_partner_manager_generation.fetch_add(1u", build2, StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
 	public void ADestroyedManagerLeavesTheTableAndTheShell()
 	{
 		if (RepoRoot() is not { } root)

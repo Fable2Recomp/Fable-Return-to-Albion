@@ -216,6 +216,9 @@ public partial class RefiiHost : Node
 	[Signal] public delegate void partner_changedEventHandler(Godot.Collections.Dictionary e);
 	[Signal] public delegate void item_ruleEventHandler(Godot.Collections.Dictionary e);
 	[Signal] public delegate void received_cardEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void wheel_refusedEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void ranged_aim_readyEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void ranged_declinedEventHandler(Godot.Collections.Dictionary e);
 
 	/// <summary>A <see cref="message_box"/>'s answer: the id it returned, and the button's index (0 is A, 1 is B; -1 when another box replaced it).</summary>
 	[Signal] public delegate void message_box_answeredEventHandler(long id, long button);
@@ -301,7 +304,8 @@ public partial class RefiiHost : Node
 		"title_changed", "title_unlocked", "chapter_progress", "scar_added", "scar_removed", "age_changed",
 		"hero_stage", "clothing_worn", "clothing_removed", "clothing_dyed", "pub_game_started", "pub_game_finished",
 		"village_wealth", "gargoyle_destroyed", "camera_cut", "camera_blend", "camera_screen_changed",
-		"camera_zoom_changed", "camera_tick", "partner_changed", "item_rule", "received_card",
+		"camera_zoom_changed", "camera_tick", "partner_changed", "item_rule", "received_card", "wheel_refused",
+		"ranged_aim_ready", "ranged_declined",
 	};
 
 	public const string SingletonName = "RefiiHost";
@@ -1128,8 +1132,10 @@ public partial class RefiiHost : Node
 		// save_loaded (ModSaveGate), scripts or none.
 		// A quickload in flight waits for level_loaded to put the save folder back (load_snapshot).
 		// camera_changed feeds camera_mode, which the core's head hider reads (Engine_FirstPersonHead).
+		// cutscene feeds in_cutscene, which the HUD reads to stand mods' pieces down (Engine_HudCutscene).
 		ModEventMask own = ModSaveGate.WantsSaveLoaded ? new ModEventMask().With(ModSaveGate.SaveLoadedKind) : new ModEventMask();
 		own = own.With(CameraChangedKind);
+		own = own.With(CutsceneKind);
 		if (_staged is not null)
 		{
 			own = own.With(LevelLoadedKind);

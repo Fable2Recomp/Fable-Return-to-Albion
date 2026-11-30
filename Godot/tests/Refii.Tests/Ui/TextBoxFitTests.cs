@@ -177,6 +177,32 @@ public sealed class TextBoxFitTests
 	/// the box's scale up its chain × 100 with its meters at 100 (max) and 0 (min) — the numbers the
 	/// guest's own reading off the track pass gave in the run that moved the reader to Godot.
 	/// </summary>
+	/// <summary>
+	/// FABLE 2'S SUBTITLE BOX, as its calibration (`sub_8218C9C0`) measures it on the 360: 100 × the scale up the chain
+	/// with both meters at 0 (min) and 100 (max) — `Bar` 1 · `Component` 0.2 → 0.95 (the SubtitlesX track's end) ·
+	/// `BoxMiddle` 8.3 · `Group` 1.05. The guest wraps a subtitle at the max's width, 827.9 units; our runtime's headless
+	/// presentation plays no meter track, so its read is the authored chain, the min's 174.3 (Engine_HudSubtitleBlock).
+	/// </summary>
+	[TestCase]
+	public void FableTwosSubtitleBoxIsTheCalibration()
+	{
+		if (Hud("Fable2") is not { } screen)
+		{
+			Console.WriteLine("[text-box-fit] no Fable 2 bank beside the tree; the shipped subtitle box is not checked here");
+			return;
+		}
+
+		Engine_UiBindings bindings = Engine_UiBindings.Read(screen.Document);
+		var meters = new System.Collections.Generic.List<int>(bindings.Elements(Engine_UiBindings.Kind.Meter, "SubtitlesX"));
+		meters.AddRange(bindings.Elements(Engine_UiBindings.Kind.Meter, "SubtitlesY"));
+		(float minX, float minY, float maxX, float maxY) =
+			Engine_UiTextBoxFit.Extents(screen, Engine_UiTextBoxFit.BoxElement(screen.Document, "Subtitles"), meters);
+		AssertThat(minX).IsEqualApprox(174.3f, 0.01f);
+		AssertThat(minY).IsEqualApprox(90f, 0.01f);
+		AssertThat(maxX).IsEqualApprox(827.925f, 0.01f);
+		AssertThat(maxY).IsEqualApprox(150f, 0.01f);
+	}
+
 	[TestCase]
 	public void FableThreesBoxExtentsAreTheCalibrations()
 	{

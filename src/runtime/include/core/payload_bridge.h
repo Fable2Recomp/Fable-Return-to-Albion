@@ -779,6 +779,34 @@ void refii_bridge_reticle_stated(uint32_t player, uint32_t slot, int32_t active,
                                  const uint32_t* words);
 int32_t refii_bridge_reticle_read(uint32_t player, uint32_t slot, float* out_values, uint32_t* out_words);
 
+// THE HUD SPRITES A TITLE STATES (src/runtime/src/core/stated_hud_sprites.cpp): each screen sprite a HUD
+// draw posts to the guest's render command stream, as the post's command states it, grouped by OWNER — the
+// record one draw pass draws (`kind` and `key` are the title's: Fable 2's are in hud_sprites_stated.cpp).
+// - stated: one pass of one owner ended. `count` sprites, each REFII_HUD_SPRITE_WORDS words (its index in
+//   the owner, the texture's resource hash, the command's flags word) and REFII_HUD_SPRITE_VALUES values
+//   (left, top, right, bottom in the guest's backbuffer pixels, y down; the rotation in radians; red,
+//   green, blue, alpha), and REFII_HUD_SPRITE_PASS_VALUES pass values (the point the pass placed its
+//   sprites about, x y in the same pixels; the backbuffer width and height). `frame` is
+//   refii_bridge_guest_frame() at the pass. The pass replaces the owner's set whole, and the set it
+//   replaced (one of an earlier frame) is kept as the owner's previous; a pass of no sprite removes the
+//   owner. At most REFII_HUD_SPRITE_MAX sprites an owner.
+// - read: per owner, in key order, REFII_HUD_SPRITE_OWNER_WORDS words (kind, key, frame, count, previous
+//   frame, previous count — 0 when there is none) and twice REFII_HUD_SPRITE_PASS_VALUES values (the
+//   current pass's, then the previous pass's), and its sprites: `count` current rows then `previous
+//   count` previous rows. Stops at the first owner whose sprites do not fit `max_sprites`; returns the
+//   owners written. Any null out pointer reads nothing and returns the owners held. `out_serial` (may be
+//   null) is one more at every statement.
+#define REFII_HUD_SPRITE_MAX 8u
+#define REFII_HUD_SPRITE_WORDS 3u
+#define REFII_HUD_SPRITE_VALUES 9u
+#define REFII_HUD_SPRITE_PASS_VALUES 4u
+#define REFII_HUD_SPRITE_OWNER_WORDS 6u
+void refii_bridge_hud_sprites_stated(uint32_t kind, uint32_t key, uint32_t frame, const float* pass_values,
+                                     uint32_t count, const uint32_t* words, const float* values);
+uint32_t refii_bridge_hud_sprites_read(uint32_t* out_owner_words, float* out_owner_values, uint32_t max_owners,
+                                       uint32_t* out_sprite_words, float* out_sprite_values,
+                                       uint32_t max_sprites, uint32_t* out_serial);
+
 // THE GAME STATE A TITLE STATES FOR THE SHELL (src/runtime/src/core/stated_game_state.cpp).
 // THE LOADING SCREEN, one at a time:
 // - created: `manager` made `screen` of `kind` (the title's numbering).

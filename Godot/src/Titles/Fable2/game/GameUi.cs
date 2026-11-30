@@ -2686,7 +2686,7 @@ public partial class GameUi : Node, IGameTitleUi
 		_reticule = new Engine_HudReticule
 		{
 			Name = "Reticule",
-			Look = ReticuleLook,
+			Clamp = ReticuleClamp,
 			Position = new Vector3(0f, 0f, 54f),
 			ResolveTexture = hash =>
 				_presentation.TextureNames is { } names &&
@@ -2700,7 +2700,7 @@ public partial class GameUi : Node, IGameTitleUi
 		_reticuleTwo = new Engine_HudReticule
 		{
 			Name = "ReticulePlayerTwo",
-			Look = ReticuleLook,
+			Clamp = ReticuleClamp,
 			Position = new Vector3(0f, 0f, 54f),
 			ResolveTexture = _reticule.ResolveTexture,
 			OnlyPlayer = 1,
@@ -3184,11 +3184,8 @@ public partial class GameUi : Node, IGameTitleUi
 
 	private Engine_HudReticule? _reticule;
 
-	/// <summary>sub_82179778: four petals, r = (1 − m)·18 + 8, s = (1 − t)·12 + 12; sub_822939B0's phases 0 / π/4
-	/// (flt_82099484 / flt_82100E60); the ±0.8 clamp; mode 0 targeta, 1–2 targetb, above that target.</summary>
-	private static readonly Engine_HudReticule.Style ReticuleLook = new(4, 18f, 8f, 12f, 12f,
-		new[] { 0f, Mathf.Pi / 4f }, 0.8f,
-		mode => mode == 0 ? "art\\gui\\persistant\\targeta.tex" : mode <= 2 ? "art\\gui\\persistant\\targetb.tex" : "art\\gui\\persistant\\target.tex");
+	/// <summary>The guest's clamp of the reticule's point to ±0.8 of the screen (<see cref="Engine_HudReticule.Clamp"/>).</summary>
+	private const float ReticuleClamp = 0.8f;
 
 	/// <summary>Player two's reticule layer, drawn only while the screen is split.</summary>
 	private Engine_HudReticule? _reticuleTwo;
@@ -3393,25 +3390,42 @@ public partial class GameUi : Node, IGameTitleUi
 	private readonly uint[] _reticuleObject = new uint[2];
 	private readonly uint[] _lastReticuleObject = new uint[2];
 
-	private uint _cachedReticuleHud;
-	private uint _cachedReticuleHudForHeight;
+	/// <summary>The HUD sprite owners hud_sprites_stated.cpp states (its kOwnerReticule / kOwnerTimeDial):
+	/// a reticule keyed by its player, a Time Control dial by its record.</summary>
+	internal const uint HudSpriteOwnerReticule = 1u;
+	internal const uint HudSpriteOwnerTimeDial = 2u;
+
+	/// <summary>The HUD's stated sprites (HostBridge.HudSprites), refreshed each frame by <see cref="DriveReticule"/>.</summary>
+	private readonly System.Collections.Generic.List<Engine_HudSprite.Set> _hudSprites = new();
+	private uint _hudSpritesSerial;
+
 	private uint _lastReticuleMouseSeq;
-	private float _cachedReticuleGuestHeight = 720f;
 	private readonly bool[] _cachedReticuleActive = new bool[2];
 	private readonly Vector3[] _cachedReticuleAnchor = new Vector3[2];
 	private readonly uint?[] _cachedReticuleMouseSeq = new uint?[2];
-	private readonly float[] _cachedReticuleProgress = new float[2];
-	private readonly Color[] _cachedReticuleColour = new Color[2];
-	private readonly uint[] _cachedReticuleMode = new uint[2];
-	private readonly int[] _cachedReticuleCounter = new int[2];
+
+	/// <summary>The stated sprites of owner (<paramref name="kind"/>, <paramref name="key"/>), or null.</summary>
+	private Engine_HudSprite.Set? StatedHudSprites(uint kind, uint key)
+	{
+		foreach (Engine_HudSprite.Set set in _hudSprites)
+		{
+			if (set.Kind == kind && set.Key == key)
+			{
+				return set;
+			}
+		}
+
+		return null;
+	}
 
 	/// <summary>
-	/// Feeds the reticule each frame: the record at `*(*(GUI+32)+72)` (+64 for player two) for
-	/// active, progress, colour, mode and the intro counter, and the stated object's `+0x90` for
-	/// the aim point. Runs after <see cref="DriveWorldSprites"/>, which captured the camera.
+	/// Feeds the reticule each frame: each player's petals as HudReticule_Draw posted them
+	/// (hud_sprites_stated.cpp), and the stated object's `+0x90` for the aim point Godot places them
+	/// about. Runs after <see cref="DriveWorldSprites"/>, which captured the camera.
 	/// </summary>
 	private void DriveReticule(bool guestFrame = true)
 	{
+		HostBridge.HudSprites(_hudSprites, ref _hudSpritesSerial);
 		if (_reticule is null || !GodotObject.IsInstanceValid(_reticule))
 		{
 			return;
@@ -3423,51 +3437,28 @@ public partial class GameUi : Node, IGameTitleUi
 			currentMouseSeq != _lastReticuleMouseSeq ||
 			_reticuleObject[0] != _lastReticuleObject[0] ||
 			(split && _reticuleObject[1] != _lastReticuleObject[1]);
+		_lastReticuleMouseSeq = currentMouseSeq;
 
-		if (!needPoll && !_cachedReticuleActive[0] && (!split || !_cachedReticuleActive[1]))
+		if (!HostBridge.IsInGame || _spriteWindow.X <= 0f || _spriteWindow.Y <= 0f)
 		{
-			return;
-		}
-
-		if (needPoll)
-		{
-			System.Span<uint> root = stackalloc uint[9];
-			_cachedReticuleHud = HostBridge.IsInGame &&
-				HostBridge.TryPeekWord(HostBridge.GuestAddress(0x83496B08u), out uint gui) &&
-				HostBridge.Peek(gui, root) == 9 &&
-				HostBridge.GuestAddressToTu1(root[0]) == 0x82001610u &&
-				HostBridge.TryPeekWord(root[8] + 72u, out uint hudAddr)
-				? hudAddr
-				: 0u;
-			if (_cachedReticuleHud != 0u &&
-				(_cachedReticuleHud != _cachedReticuleHudForHeight || _cachedReticuleGuestHeight <= 0f))
+			for (int player = 0; player < 2; ++player)
 			{
-				// The guest's backbuffer, `qword_834A5FE8` — the pixels its petal sizes are stated in.
-				System.Span<uint> backbuffer = stackalloc uint[2];
-				int bbCount = HostBridge.Peek(HostBridge.GuestAddress(0x834A5FE8u), backbuffer);
-				_cachedReticuleGuestHeight = bbCount == 2 && backbuffer[1] != 0u ? backbuffer[1] : 720f;
-				_cachedReticuleHudForHeight = _cachedReticuleHud;
+				_cachedReticuleActive[player] = false;
+				_lastReticuleObject[player] = 0u;
+				_cachedReticuleMouseSeq[player] = null;
+				_reticule.Feed(player, null);
+				_reticuleTwo?.Feed(player, null);
 			}
-			_lastReticuleMouseSeq = currentMouseSeq;
-		}
 
-		uint hud = _cachedReticuleHud;
-		if (hud == 0u || _spriteWindow.X <= 0f || _spriteWindow.Y <= 0f)
-		{
-			_cachedReticuleActive[0] = false;
-			_cachedReticuleActive[1] = false;
-			_lastReticuleObject[0] = 0u;
-			_lastReticuleObject[1] = 0u;
-			_cachedReticuleMouseSeq[0] = null;
-			_cachedReticuleMouseSeq[1] = null;
-			_reticule.Feed(0, null);
-			_reticule.Feed(1, null);
-			_reticuleTwo?.Feed(0, null);
-			_reticuleTwo?.Feed(1, null);
 			return;
 		}
 
-		float guestHeight = _cachedReticuleGuestHeight;
+		// The petals are in the guest's backbuffer pixels: its height as the passes read it.
+		Engine_HudSprite.Set? one = StatedHudSprites(HudSpriteOwnerReticule, 0u);
+		Engine_HudSprite.Set? two = split ? StatedHudSprites(HudSpriteOwnerReticule, 1u) : null;
+		float stated = (one ?? two)?.Current.Backbuffer.Y ?? 0f;
+		float guestHeight = stated > 0f ? stated : 720f;
+
 		// Each layer in its own seat: player one's (the whole window's) and, while split, player
 		// two's. The petals clamp inside their own half, and an aim outside it is clamped rather
 		// than dropped — so the projection is unclipped.
@@ -3483,38 +3474,33 @@ public partial class GameUi : Node, IGameTitleUi
 			_reticuleTwo.Place ??= guest => PlaceIn(_spriteViews[1], guest, 0u, clip: false)?.Canvas;
 		}
 
-		if (!split && _cachedReticuleActive[1])
-		{
-			_cachedReticuleActive[1] = false;
-			_lastReticuleObject[1] = 0u;
-			_cachedReticuleMouseSeq[1] = null;
-			_reticule.Feed(1, null);
-			_reticuleTwo?.Feed(1, null);
-		}
-
 		static float F(uint word) => System.BitConverter.Int32BitsToSingle(unchecked((int)word));
 
-		System.Span<uint> record = stackalloc uint[14];
 		System.Span<uint> anchor = stackalloc uint[3];
 		uint cameraTick = Refii.Core.Engine_TickClock.GuestGameTick;
 		bool stepComplete = Refii.Core.Engine_GuestFrame.Changed;
-		int playerCount = split ? 2 : 1;
-		for (int player = 0; player < playerCount; ++player)
+		for (int player = 0; player < 2; ++player)
 		{
+			Engine_HudSprite.Set? sprites = player == 0 ? one : two;
 			uint aimObj = _reticuleObject[player];
-			if (needPoll)
+			if (sprites is null || aimObj == 0u)
 			{
-				bool bracketMouseSeq = aimObj != 0u &&
-					!Refii.Game.GameWorld.IsHostAiming(aimObj) &&
-					aimObj == Refii.Game.GameWorld.MouseLookAim;
+				_cachedReticuleActive[player] = false;
+				_lastReticuleObject[player] = 0u;
+				_cachedReticuleMouseSeq[player] = null;
+				_reticule.Feed(player, null);
+				_reticuleTwo?.Feed(player, null);
+				continue;
+			}
 
-				int recCount = HostBridge.Peek(hud + (64u * (uint)player), record);
+			if (needPoll || !_cachedReticuleActive[player])
+			{
+				bool bracketMouseSeq = !Refii.Game.GameWorld.IsHostAiming(aimObj) &&
+					aimObj == Refii.Game.GameWorld.MouseLookAim;
 				uint? sequenceBefore = bracketMouseSeq ? HostBridge.GetMouseLook()?.Sequence : null;
-				int ancCount = aimObj != 0u
-					? HostBridge.Peek(aimObj + 0x90u, anchor)
-					: 0;
+				int ancCount = HostBridge.Peek(aimObj + 0x90u, anchor);
 				uint? sequenceAfter = bracketMouseSeq ? HostBridge.GetMouseLook()?.Sequence : null;
-				if (recCount != 14 || (record[0] >> 24) == 0u || ancCount != 3)
+				if (ancCount != 3)
 				{
 					_cachedReticuleActive[player] = false;
 					_lastReticuleObject[player] = 0u;
@@ -3525,26 +3511,15 @@ public partial class GameUi : Node, IGameTitleUi
 				}
 
 				_cachedReticuleActive[player] = true;
-				_cachedReticuleProgress[player] = F(record[3]);
-				_cachedReticuleColour[player] = new Color(F(record[4]), F(record[5]), F(record[6]), F(record[7]));
-				_cachedReticuleMode[player] = record[8];
-				_cachedReticuleCounter[player] = unchecked((int)record[13]);
 				_cachedReticuleAnchor[player] = new Vector3(F(anchor[0]), F(anchor[1]), F(anchor[2]));
 				_cachedReticuleMouseSeq[player] =
 					sequenceBefore is { } seq && seq == sequenceAfter ? seq : null;
 				_lastReticuleObject[player] = aimObj;
 			}
-			else if (!_cachedReticuleActive[player])
-			{
-				continue;
-			}
 
 			var aim = new Engine_HudReticule.Aim(
 				_cachedReticuleAnchor[player],
-				_cachedReticuleProgress[player],
-				_cachedReticuleColour[player],
-				_cachedReticuleMode[player],
-				_cachedReticuleCounter[player],
+				sprites,
 				Screen: null,
 				Object: aimObj,
 				Tick: cameraTick,
@@ -3556,9 +3531,8 @@ public partial class GameUi : Node, IGameTitleUi
 	}
 
 	/// <summary>
-	/// Feeds Time Control's dial from the guest's own draw of it (`@SlowTime.Draw`, the dial record
-	/// as `sub_8260BA60` was given it; slow_time_dial_stated.cpp) until its close states it down
-	/// (`@SlowTime.End`). A dial is its hero's: the record is `comp118 + 484` (`sub_822B5150`).
+	/// Feeds Time Control's dial from its draw's own posts (`sub_8260BA60`, hud_sprites_stated.cpp) until
+	/// its close takes them down. A dial is its hero's: the record is `comp118 + 484` (`sub_822B5150`).
 	/// </summary>
 	private void DriveSlowTimeDial()
 	{
@@ -3571,18 +3545,10 @@ public partial class GameUi : Node, IGameTitleUi
 			one = coop is { } words ? words.PlayerOne : HostBridge.HeroEntityAddress();
 			two = coop is { } both && Engine_Views.Split ? both.PlayerTwo : 0u;
 		}
-		else
-		{
-			_statedSlowTimeDials.Clear();
-		}
 
 		DriveSlowTimeDial(_slowTimeDial, one, 0);
 		DriveSlowTimeDial(_slowTimeDialTwo, two, 1);
 	}
-
-	/// <summary>The dials stated drawn and not yet closed, by record address: alpha bits, then
-	/// per segment handle, top, left, bottom, right, texture, angle bits, velocity bits.</summary>
-	private readonly System.Collections.Generic.Dictionary<uint, uint[]> _statedSlowTimeDials = new();
 
 	private void DriveSlowTimeDial(Engine_HudSlowTimeDial? view, uint hero, int seat)
 	{
@@ -3591,49 +3557,23 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		uint spells = hero != 0u && _statedSlowTimeDials.Count != 0 ? HostBridge.EntityComponentAddress(hero, 118u) : 0u;
-		if (spells == 0u || _spriteWindow.X <= 0f || _spriteWindow.Y <= 0f ||
-			!_statedSlowTimeDials.TryGetValue(spells + 484u, out uint[]? dial))
+		bool anyDial = false;
+		foreach (Engine_HudSprite.Set set in _hudSprites)
+		{
+			anyDial |= set.Kind == HudSpriteOwnerTimeDial;
+		}
+
+		uint spells = hero != 0u && anyDial ? HostBridge.EntityComponentAddress(hero, 118u) : 0u;
+		Engine_HudSprite.Set? dial = spells != 0u ? StatedHudSprites(HudSpriteOwnerTimeDial, spells + 484u) : null;
+		if (dial is null || _spriteWindow.X <= 0f || _spriteWindow.Y <= 0f)
 		{
 			view.Feed(null);
 			return;
 		}
 
-		static float F(uint word) => System.BitConverter.Int32BitsToSingle(unchecked((int)word));
-
-		// `sub_8260B708` builds both rects as squares about the backbuffer's centre (0x8260b7e4..
-		// 0x8260b818: `h/2 -+ half`, `w/2 -+ half`), so a rect's top + bottom is the guest's height
-		// and its own centre the screen's.
-		float guestHeight = 720f;
-		Engine_HudSlowTimeDial.Segment? Segment(uint[] d, int i)
-		{
-			int at = 1 + (8 * i);
-			if (d[at] == 0xFFFFFFFFu)
-			{
-				return null;
-			}
-
-			float top = unchecked((int)d[at + 1]);
-			float left = unchecked((int)d[at + 2]);
-			float bottom = unchecked((int)d[at + 3]);
-			float right = unchecked((int)d[at + 4]);
-			if (top + bottom > 0f)
-			{
-				guestHeight = top + bottom;
-			}
-
-			return new Engine_HudSlowTimeDial.Segment(
-				Vector2.Zero,
-				(right - left) * 0.5f,
-				d[at + 5],
-				F(d[at + 6]),
-				F(d[at + 7]));
-		}
-
-		Engine_HudSlowTimeDial.Segment? first = Segment(dial, 0);
-		Engine_HudSlowTimeDial.Segment? second = Segment(dial, 1);
+		float guestHeight = dial.Current.Backbuffer.Y > 0f ? dial.Current.Backbuffer.Y : 720f;
 		view.UnitsPerGuestPixel = _spriteViews[seat].Frame.UnitsPerGuestPixel(guestHeight);
-		view.Feed(new Engine_HudSlowTimeDial.Dial(F(dial[0]), first, second));
+		view.Feed(dial);
 	}
 
 	private bool _worldSpritesCleared;
@@ -3767,6 +3707,11 @@ public partial class GameUi : Node, IGameTitleUi
 		double trackerDrawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
 		ulong trackerFrame = Engine.GetProcessFrames();
 
+		if (guestFrame)
+		{
+			SayPartnerIconSwitches(split);
+		}
+
 		foreach (HostBridge.WorldSprite sprite in rawSprites)
 		{
 			if (sprite.Pooled)
@@ -3790,11 +3735,11 @@ public partial class GameUi : Node, IGameTitleUi
 
 				bool prompt = sprite.Type is not (52u or 53u);
 				Vector2? placed = split && sprite.Type is (52u or 53u) && Engine_HudSpriteView.PartnerMarkerHalf(sprite.Type) == 1
-					? ProjectOffScreenMarkerWorld(_spriteViews[1], pooledWorld) is { } theirs
+					? ProjectOffScreenMarkerWorld(_spriteViews[1], pooledWorld, sprite.Type, split) is { } theirs
 						? (Vector2?)_spriteViews[0].Frame.FromCanvas(_spriteViews[1].Frame.ToCanvas(theirs))
 						: null
 					: sprite.Type is 52u or 53u
-						? ProjectOffScreenMarkerWorld(_spriteViews[0], pooledWorld)
+						? ProjectOffScreenMarkerWorld(_spriteViews[0], pooledWorld, sprite.Type, split)
 						: split && _promptsOneHidden.Contains(sprite.Entity)
 							? null
 							: ProjectWorldSpriteInWorld(_spriteViews[0], pooledWorld);
@@ -4073,13 +4018,16 @@ public partial class GameUi : Node, IGameTitleUi
 	/// pixels. Behind the camera the guest pushes the point outward before clamping; its exact
 	/// vector math is not reproduced — the reflected point is extended to the edge instead. On
 	/// a half the point is held inside the half's edges by the window's margins
-	/// (Engine_HudMarkerBounds), as far in as on the shared screen.
+	/// (Engine_HudMarkerBounds), as far in as on the shared screen. The guest's clamp reads no
+	/// other GUI element; where the badge would stand on a HUD piece drawn in that view now
+	/// (our split layout, our pieces) it slides along its edge clear of it (ClearOfHud).
 	/// </summary>
-	private static Vector2? ProjectOffScreenMarkerWorld(Engine_HudSpriteView view, Vector3 world)
+	private Vector2? ProjectOffScreenMarkerWorld(Engine_HudSpriteView view, Vector3 world, uint type, bool split)
 	{
 		if (view.Camera is not { } camera || !GodotObject.IsInstanceValid(camera) ||
 			view.Viewport.X <= 0f || view.Viewport.Y <= 0f)
 		{
+			_markerClear[type == 52u ? 0 : 1].Forget();
 			return null;
 		}
 
@@ -4102,7 +4050,99 @@ public partial class GameUi : Node, IGameTitleUi
 		Vector2 screen = view.Frame.IsWhole || view.Screen.X <= 0f || view.Screen.Y <= 0f
 			? view.Frame.Extent
 			: Engine_HudLayout.CanvasExtent(view.Screen);
-		return Engine_HudMarkerBounds.Clamp(canvas, view.Frame.Extent, screen);
+		Vector2 pinned = Engine_HudMarkerBounds.Clamp(canvas, view.Frame.Extent, screen);
+		return ClearOfHud(view, type, split, pinned, Engine_HudMarkerBounds.Of(view.Frame.Extent, screen));
+	}
+
+	/// <summary>Each partner badge's placement clear of the HUD (Engine_HudMarkerClear): [0] type 52, [1] type 53.</summary>
+	private readonly Engine_HudMarkerClear[] _markerClear = { new(), new() };
+
+	/// <summary>The HUD pieces drawn now in every view, window pixels (Engine_HudOccupancy), read every few frames.</summary>
+	private readonly System.Collections.Generic.List<Rect2> _markerPiecesWindow = new();
+
+	/// <summary>The badge's view's pieces on its seat canvas, reused.</summary>
+	private readonly System.Collections.Generic.List<Rect2> _markerPieces = new();
+
+	private ulong _markerPiecesFrame = ulong.MaxValue;
+
+	/// <summary>Process frames between reads of the HUD's drawn pieces: a piece's fade-in takes many more.</summary>
+	private const ulong MarkerPiecesEvery = 4ul;
+
+	/// <summary>
+	/// The badge's point moved clear of the HUD pieces drawn in its view now: on split screen both
+	/// views' (player two's half shows the once-per-window objective box player one's view draws),
+	/// else the one view's. Its drawn box comes from the icon layer that draws it (player one's,
+	/// <see cref="_worldIcons"/>: both badges are its slots 17 / 18, placed in player one's seat,
+	/// whose canvas units a half shares). Until the slot has been drawn once the stated point stands.
+	/// </summary>
+	private Vector2 ClearOfHud(Engine_HudSpriteView view, uint type, bool split, Vector2 pinned, Rect2 bounds)
+	{
+		Engine_HudMarkerClear clear = _markerClear[type == 52u ? 0 : 1];
+		if (_worldIcons is null || !GodotObject.IsInstanceValid(_worldIcons) ||
+			_worldIcons.DrawnBoxAbout(type == 52u ? 17 : 18) is not { } box)
+		{
+			clear.Forget();
+			return pinned;
+		}
+
+		ulong frame = Godot.Engine.GetProcessFrames();
+		if (_markerPiecesFrame == ulong.MaxValue || frame < _markerPiecesFrame || frame - _markerPiecesFrame >= MarkerPiecesEvery)
+		{
+			_markerPiecesFrame = frame;
+			_markerPiecesWindow.Clear();
+			foreach ((string _, Rect2 rect) in Engine_HudOccupancy.Of(1))
+			{
+				_markerPiecesWindow.Add(rect);
+			}
+
+			if (split)
+			{
+				foreach ((string _, Rect2 rect) in Engine_HudOccupancy.Of(2))
+				{
+					_markerPiecesWindow.Add(rect);
+				}
+			}
+		}
+
+		_markerPieces.Clear();
+		foreach (Rect2 rect in _markerPiecesWindow)
+		{
+			if (Engine_HudMarkerClear.SeatRect(rect, view.Frame) is { } seat)
+			{
+				_markerPieces.Add(seat);
+			}
+		}
+
+		return clear.Place(pinned, bounds, box, _markerPieces, Godot.Time.GetTicksUsec() / 1000000.0, view.Frame);
+	}
+
+	/// <summary>The partner-icon switches last logged: [0] player one's camera's, [1] player two's (stated value 25).</summary>
+	private readonly string?[] _partnerIconsSaid = new string?[2];
+
+	/// <summary>
+	/// Logs each player's stated GUI.SetShouldDrawPlayerIcons switch when it changes: player one's is the game's
+	/// own (the native's last argument, Engine_HudValues.PlayerIconsDrawn), player two's half's is stated value 25
+	/// (the core camera chunk's Refii._partner_player_icons: 0 never stated, which the hero marker's record
+	/// update takes as on, 1 off, 2 on; coop_player_icons.cpp).
+	/// </summary>
+	private void SayPartnerIconSwitches(bool split)
+	{
+		bool? one = _hud?.Values.PlayerIconsDrawn;
+		string mine = one is null ? "never stated" : one.Value ? "on" : "off";
+		uint stated = CoopSession.LocalCoop ? HostBridge.Stated(HostBridge.StatedValue.PartnerPlayerIcons) : 0u;
+		string theirs = !CoopSession.LocalCoop ? "no local player two"
+			: stated switch { 0u => "never stated (0)", 1u => "off (1)", 2u => "on (2)", _ => $"? ({stated})" };
+		if (mine != _partnerIconsSaid[0])
+		{
+			_partnerIconsSaid[0] = mine;
+			GD.Print($"[partner-icons] player 1's switch (GUI.SetShouldDrawPlayerIcons): {mine}; split {split}");
+		}
+
+		if (theirs != _partnerIconsSaid[1])
+		{
+			_partnerIconsSaid[1] = theirs;
+			GD.Print($"[partner-icons] player 2's switch (stated value 25): {theirs}; split {split}");
+		}
 	}
 
 	/// <summary>Player one's seat window — the whole window, or their half while split — for

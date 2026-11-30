@@ -23,8 +23,8 @@ local kManaKey, kManaMaxKey = C.ManaKey, C.ManaMaxKey
 --     arrives and again on the tick after any of its spell abilities is set (a purchase, an
 --     unlearn, a script, a save load), from the level the game then holds.
 --   spell_charge — the B press; cancelling refuses the charge, with no side effects.
---   spell_charge_level — the charge time became the top slot (0..4), every frame of the held
---     charge; writing `level` caps the cascade (it launches 0..level), so the cap follows the pool
+--   spell_charge_level — the top slot (0..4) the charge has reached: each time it moves while
+--     held, and at the release's cascade read; writing `level` caps the cascade (it launches 0..level), so the cap follows the pool
 --     as it refills mid-hold (after mana_regen_delay).
 --   spell_launch — one slot about to launch, `cascading` at the lower ones; cancel skips it.
 --   spell_launched — a spell was really created for a slot; the cost is taken here.

@@ -122,7 +122,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/hud_expression_meter_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/hud_levers.cpp
     ${REFII_VFS_ROOT}/src/hooks/keyboard_ui.cpp
-    ${REFII_VFS_ROOT}/src/hooks/slow_time_dial_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hud_sprites_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/crime_screen_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/cutscene_movie_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/frontend_stated.cpp

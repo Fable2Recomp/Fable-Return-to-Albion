@@ -172,15 +172,31 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
 
     /// <summary>
     /// The screen's pieces both players read on split screen: the quest/info box (tutorials,
-    /// quest offers, the co-op notices) and the subtitles. They speak of the one shared world, and
+    /// quest offers, the co-op notices) and the subtitles' fader. They speak of the one shared world, and
     /// each half shows them from the same feed. The targeted villager, the experience gains and the
     /// d-pad are each player's own (<see cref="EachPlayerOnSplit"/>); the rest of the screen's
-    /// pieces are the guest's for the local player only.
+    /// pieces are the guest's for the local player only. The subtitle line itself is drawn ONCE for
+    /// the window (<see cref="IsSubtitle"/>).
     /// </summary>
     public override bool SharedOnSplit(Piece piece) =>
         piece.Id == "group.QuestBox.TopBox" ||
-        piece.Id == "text.Subtitles.Text" ||
         piece.Id == "slidefader2.Subtitles.Subtitles";
+
+    /// <summary>
+    /// THE SUBTITLE LINE (`Layer/Subtitles/Group/Text`, TextName `Subtitles`), laid by Godot
+    /// (Engine_HudSubtitleBlock): the guest has ONE subtitler for the whole screen (the GUI manager's
+    /// +0x44, `lwz r3, 0x44(r31)` 0x82293b48), so a split screen draws one line for the window, at its
+    /// bottom centre.
+    /// </summary>
+    public override bool IsSubtitle(Piece piece) => piece.Id == "text.Subtitles.Text";
+
+    /// <summary>
+    /// The LT look-at prompt (`Layer/LookAt`) stands at the bottom centre and in the file rides the
+    /// subtitles' height meter (`meter.SubtitlesY.LookAt` inside its group); our runtime's box
+    /// calibrates to one size, so the guest never states that meter (`sub_823FE638` writes it only when
+    /// the box's two extents differ, 0x823fe674). It is raised past the subtitle block instead.
+    /// </summary>
+    public override bool RidesSubtitle(Piece piece) => piece.Id == "group.LookAt.LookAt";
 
     /// <summary>
     /// The shared couch screen has player one's readout, spells column and d-pad at the left edge and
@@ -300,10 +316,7 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
 
             // The quest banner's two lines, which the file parks together at the group origin.
 
-            // The subtitle line is NOT here: the guest writes its position as an absolute
-            // presentation position onto the Text element itself (`sub_823FC8F0`, per line), so
-            // it is placed by the stated delta alone — an anchor here was added on top of it and
-            // put the line off the bottom of the screen.
+            // The subtitle line is NOT here: Engine_HudSubtitleBlock places it (IsSubtitle).
         };
 
     /// <summary>

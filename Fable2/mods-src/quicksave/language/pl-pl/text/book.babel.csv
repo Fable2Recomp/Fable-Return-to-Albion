@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Szybki zapis
 QUICKSAVE_INPUT_QUICKLOAD,Szybkie wczytanie
 QUICKSAVE_SAVE_ALONE_ONLY,Szybki zapis działa tylko w grze jednoosobowej.
 QUICKSAVE_LOAD_ALONE_ONLY,Szybkie wczytanie działa tylko w grze jednoosobowej.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Tylko gracz 1 może użyć szybkiego zapisu.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Tylko gracz 1 może użyć szybkiego wczytania.
 QUICKSAVE_NONE_YET,"Nie ma jeszcze szybkiego zapisu. Wykonaj szybki zapis, aby go utworzyć."
 QUICKSAVE_CANT_LOAD_NOW,Nie możesz teraz wykonać szybkiego wczytania.
 QUICKSAVE_LOAD_FAILED,Nie udało się wczytać szybkiego zapisu.

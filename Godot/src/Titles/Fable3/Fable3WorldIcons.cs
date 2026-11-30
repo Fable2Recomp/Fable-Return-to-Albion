@@ -152,7 +152,6 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			_reticules[slot] = new Engine_HudReticule
 			{
 				Name = slot == 0 ? "SpellReticule" : "RangedReticule",
-				Look = Fable3Reticles.Look,
 				Position = new Vector3(0f, 0f, 1f),
 				ResolveTexture = ResolveTexture,
 				Place = guest => PlaceIn(_windowView, guest)?.Canvas,
@@ -396,7 +395,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			for (int player = 0; player < 2; ++player)
 			{
 				float guestHeight = 720f;
-				Engine_HudReticule.Aim? aim = Fable3Elements.HudHidden ? null : Fable3Reticles.Read(player, slot, out guestHeight);
+				Engine_HudReticule.Aim? aim = Fable3Reticles.Read(player, slot, Fable3Elements.HudHidden, (float)delta, out guestHeight);
 				if (aim is not null)
 				{
 					reticuleActive = true;

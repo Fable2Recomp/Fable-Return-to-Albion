@@ -823,7 +823,22 @@ extern "C" {
 ///     the core camera chunk (Refii._partner_camera_alphas; core/payload_bridge.h). Player two's camera no longer
 ///     writes the renderable's camera alpha, which holds player one's camera's fades; the shell draws player
 ///     two's book in player two's half alone.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 280; }
+/// 281 adds RefiiHostGetHudSprites (both titles): the screen sprites a HUD draw posted, each as its post's command
+///     stated it, by owner (core/payload_bridge.h; Fable 2: the aim reticule's petals and Time Control's dial,
+///     hud_sprites_stated.cpp). The shell no longer reads the reticule's record or recomputes its petals, and
+///     `@SlowTime.Draw` / `@SlowTime.End` are gone.
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 281; }
+
+/// The HUD sprites as their owners' last draw passes posted them, and each owner's pass before
+/// (refii_bridge_hud_sprites_read's rows, in key order); returns the owners written, or the owners held when
+/// an out pointer is null. `out_serial` (may be null) is one more at every statement.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHudSprites(uint32_t* out_owner_words, float* out_owner_values,
+                                                      uint32_t max_owners, uint32_t* out_sprite_words,
+                                                      float* out_sprite_values, uint32_t max_sprites,
+                                                      uint32_t* out_serial) {
+    return refii_bridge_hud_sprites_read(out_owner_words, out_owner_values, max_owners, out_sprite_words,
+                                         out_sprite_values, max_sprites, out_serial);
+}
 
 /// Player two's camera's fade book: up to `capacity` guest entity addresses and the camera alpha it gives each;
 /// returns how many the book holds (may exceed `capacity`), `out_serial` (may be null) one more at every

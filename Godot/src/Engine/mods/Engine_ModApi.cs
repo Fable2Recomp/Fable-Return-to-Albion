@@ -258,8 +258,8 @@ public static class ModApi
 			"A hero pressed B to charge a spell. Also asked to continue a charge already held.",
 			"the charge does not start",
 			new[] { F("entity", "uint32_t", "the caster"), F("player", "int32_t", "1 or 2 for a hero, else 0") }),
-		new ModApiEvent("SpellChargeLevel", "spell_charge_level", 16, "rex_CECSpellManager_ChargeLevelFromTime (r3 spell manager; r6 int* charged-slot count, r7 int* first slot), after it",
-			"The charge time became the top slot to cast (first + count - 1); the release's cascade launches slots 0..level, each at its own power. Raised every frame of a held charge, to every surface alike: a cap written here is re-evaluated each frame (a pool refilling mid-hold raises it), and a repeat charge to the same slot is reported again.",
+		new ModApiEvent("SpellChargeLevel", "spell_charge_level", 16, "rex_CECSpellManager_AdvanceChargeTier (r3 spell manager; the slots charged so far at +0x16C), after it, while held; rex_CECSpellManager_ChargeLevelFromTime (r3 spell manager; r6 int* charged-slot count, r7 int* first slot), after it, at the release",
+			"The charge became a new top slot to cast; the release's cascade launches slots 0..level, each at its own power. Raised to every surface alike. WHILE HELD, on the machine that plays the hero, once per change: at the hold's first tier (level 0) and each time a tier is charged (the level a release now would cast); a write there reaches nothing. AT THE RELEASE, when the game reads the charge time: the release ability's animation pick, then the release action's cascade read — the read a cap written to level reaches (a pool that refilled mid-hold is taken there). Never after the charge's spell_charge_ended; a repeat charge to the same slot is reported again.",
 			string.Empty,
 			new[]
 			{
@@ -1234,7 +1234,7 @@ public static class ModApi
 				F("level", "int32_t", "the spell's level, 0..4"),
 			}),
 		new ModApiEvent("SpellChargeEnded", "spell_charge_ended", 109, "rex_CAction_End (r3 the action), before it, for the magic charge's two actions (quick / full charge) once started and not yet ended; released when inside rex_CAbilityActionMagicCast_Start (r4 the entity)",
-			"A hero's magic charge ended — released into a cast (the magic release ability took the charge over: its spell_launch / spell_launched follow) or not (a hit's reaction, a roll, the charge refused). Raised once per charge, on the machine that plays the hero. Read-only.",
+			"A hero's magic charge ended — released into a cast (the magic release ability took the charge over: its spell_launch / spell_launched follow) or not (a hit's reaction, a roll, the charge refused). Raised once per charge, on the machine that plays the hero. Read-only. The charge's last word: a released end comes after the release's cascade read of the charge (its spell_charge_level), and no spell_charge_level of that charge follows it.",
 			string.Empty,
 			new[]
 			{
@@ -1915,6 +1915,33 @@ public static class ModApi
 				F("record", "uint32_t", "the item definition's GDB record hash"),
 				F("owner_stated", "bool", "the card's input was stated the holder's"),
 				F("player", "int32_t", "the holder, 1 or 2"),
+			}),
+		new ModApiEvent("WheelRefused", "wheel_refused", 172, "the guest-tick pump's wheel levers (Back's QuickWheel:open, RB's QuickWheel:rb:press): rex_lhGuiManager_CanPlayerOpenQuickMenu (r3 the quick menu, r4 the player record) answering 0, or rex_lhGuiManager_OpenExpressionWheel leaving the menu's open byte clear; after the refusal",
+			"A player asked for the expression wheel (Back, which the mods' wheel stands on, or RB) and the game refused it. " + WheelRefusedMeaning,
+			string.Empty,
+			new[]
+			{
+				F("reason", "int32_t", "1 CanPlayerOpenQuickMenu refused (a look-at or target lock held, knocked out, out of the world, or a top player mode that is not a walking one), 2 OpenExpressionWheel opened nothing"),
+				F("button", "int32_t", "1 Back, 2 RB"),
+				F("ask_again", "bool", "false as raised; a handler that ended what refused it (its own lock, its own mode) sets it true (writable): the core asks the game again for that player's wheel, once its next guest ticks let it", true),
+				F("player", "int32_t", "1 or 2: the player who asked"),
+			}),
+		new ModApiEvent("RangedAimReady", "ranged_aim_ready", 173, "rex_CAbilityActionRangedAimSet_Start / rex_CAbilityActionRangedAimSetFailsafe_Start (r3 the ability action, r4 the hero), after each",
+			"A hero's ranged aim is set: the game has just written the byte its ranged release requires when no target is held. " + RangedReleaseMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("entity", "uint32_t", "the hero"),
+				F("aimed", "bool", "the aim's own route (RangedAimSet: the aim mode); false the hip route (its failsafe: the aim could not start, e.g. the skill not learned)"),
+				F("player", "int32_t", "1 or 2 for a hero, else 0"),
+			}),
+		new ModApiEvent("RangedDeclined", "ranged_declined", 174, "rex_CAbilityActionRangedAttackFailsafe_Start (r3 the ability action, r4 the hero), after it",
+			"A hero's ranged release made no shot: the game's release refused to start and its failsafe ran instead, which queues no shot, leaves the aim and clears the aim-set byte. " + RangedReleaseMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("entity", "uint32_t", "the hero"),
+				F("player", "int32_t", "1 or 2 for a hero, else 0"),
 			}),
 	};
 
@@ -2805,6 +2832,22 @@ public static class ModApi
 		"PLAYER TWO'S STANDING, the co-op partner in every mode: present (their hero stands), player 2, hero (the handle; nil / 0 while absent), is_hero (they brought a hero, a save's character) and henchman (the plain henchman: " +
 		"the 360's partner rules, no hero-only features), online (an online session, not the couch), here (player two is played on this machine). Fable 3 states no hero / henchman kind yet: is_hero and henchman are absent there. " +
 		"partner_changed follows each change: a join is present rising, a leave present falling";
+
+	/// <summary>A refused wheel and its ask again, the same on every surface.</summary>
+	public const string WheelRefusedMeaning =
+		"Raised once per ask, where the asking player is played (an online joiner hears its own). A mod whose own state is what the game refused " +
+		"(Souls Combat's sticky lock: the game refuses the wheel while a look-at or target lock holds) ends that state for the player and sets ask_again; the core then asks the game " +
+		"again on each of its next 10 guest ticks until the wheel opens (the game drops its target-lock mode only on every eighth targeting update) and stops at that player's close " +
+		"(Back let go or the mods' wheel closed, RB let go in hold mode). The asks again raise nothing. Lua: e.ask_again = true in the handler; Godot: on_verdict; native: the field. " +
+		"Fable 2; not raised on Fable 3";
+
+	/// <summary>The ranged release's two statements, the same on every surface.</summary>
+	public const string RangedReleaseMeaning =
+		"THE RANGED RELEASE: the game fires a gun when the ranged button comes UP, and only if its release may start — the hero's current action lets the next one in " +
+		"(an action reaches ALLOW_ACTION_INTERRUPT, anim_event) and, with no target, the aim is set (ranged_aim_ready, stated when the button goes down and the aim starts — " +
+		"before a long gun is drawn off the back). A release that may not start makes no shot (ranged_declined); one that may starts the shoot animation, and the gun goes off at its " +
+		"SHOOT marker (ranged_shot). A mod pressing the button for a player: let it go after ranged_aim_ready, keep it up until ranged_shot or ranged_declined, and on " +
+		"ranged_declined press it again — the aim is stated again — and let go again. Raised where the hero's ability runs (on an online joiner for its own hero: not yet seen in a run). Fable 2; not raised on Fable 3";
 
 	/// <summary>The host-only co-op rules, the same on every surface.</summary>
 	public const string HostOnlyRulesMeaning =

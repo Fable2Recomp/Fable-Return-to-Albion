@@ -186,6 +186,22 @@ expression wheel as usual: there Photo Mode is its own key (F11) and Go to Partn
 mods' wheel opened from a pad stays open when the keyboard or mouse is picked up — the mouse points, the
 interact key (E) or a left click chooses.
 
+The wheel is the game's, so the game may refuse it: while a look-at or target lock holds, the hero is knocked
+out or out of the world, or the hero is in a mode that is not a walking one. Each refused ask raises
+`wheel_refused` for the player who asked. If your mod's own state is the cause — a lock it holds sticky, a mode
+it pushed — end it for that player in the handler and set `e.ask_again = true` (Godot: `on_verdict`); the core
+then asks the game again for up to ten guest ticks, and the wheel opens once the game lets it, while the player
+is still asking. Souls Combat does this for its lock: asking for the wheel ends the lock.
+
+```lua
+Refii.on("wheel_refused", function(e)
+	if e.reason == 1 and MyLockHolds(e.player) then
+		EndMyLock(e.player)
+		e.ask_again = true
+	end
+end)
+```
+
 ```json
 { "toggle": { "label": "Skateboard on or off", "keys": ["K"], "wheel": "{SKATE_TOUCH_TOGGLE}", "wheel_icon": "art/gui/wheel/skateboard.png" } }
 ```

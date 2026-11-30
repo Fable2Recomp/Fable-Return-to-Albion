@@ -76,7 +76,9 @@ editor's file), keyed by the shipped piece's id (`RefiiModApi.ListShippedHudPiec
 ### Copies of the game's own pieces: clones
 
 A copy is the game's own widget built again beside the original — it moves, fades and hides with
-it — from the same art, with the differences the record states:
+it — from the same art, with the differences the record states. In a cutscene (full or interactive, for
+that player) every piece a mod's `hud.json` adds, copies and its own pieces alike, stands down; the
+shipped piece a copy is cut from keeps the game's own show and fade:
 
 ```json
 {

@@ -132,6 +132,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhAcceptHoldBox_Close);
 PPC_EXTERN_FUNC(__imp__rex_lhInfoBox_Dtor);
 PPC_EXTERN_FUNC(__imp__rex_lhQuestInfoBox_Dtor);
 PPC_EXTERN_FUNC(__imp__rex_lhAcceptHoldBox_Dtor);
+PPC_EXTERN_FUNC(__imp__rex_lhHudReticule_DrawRecord);
 PPC_EXTERN_FUNC(__imp__rex_lhSlowTimeDial_Draw);
 PPC_EXTERN_FUNC(__imp__rex_lhSlowTimeDial_Close);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCrimeScreen_Open);

@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Salvataggio rapido
 QUICKSAVE_INPUT_QUICKLOAD,Caricamento rapido
 QUICKSAVE_SAVE_ALONE_ONLY,Il salvataggio rapido funziona solo nelle partite a giocatore singolo.
 QUICKSAVE_LOAD_ALONE_ONLY,Il caricamento rapido funziona solo nelle partite a giocatore singolo.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Solo il giocatore 1 può fare un salvataggio rapido.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Solo il giocatore 1 può fare un caricamento rapido.
 QUICKSAVE_NONE_YET,Non c'è ancora un salvataggio rapido. Esegui un salvataggio rapido per crearne uno.
 QUICKSAVE_CANT_LOAD_NOW,Non puoi eseguire un caricamento rapido adesso.
 QUICKSAVE_LOAD_FAILED,Impossibile caricare il salvataggio rapido.

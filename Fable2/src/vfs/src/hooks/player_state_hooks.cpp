@@ -236,6 +236,13 @@ REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
   if (!asked.empty() && user < 4u) {
     RefiiAchievementBindUser(user, asked.c_str());
   }
+  // The save's sidecar is read BEFORE the guest reads the save: the load unpersists the Lua section and
+  // calls LoadScriptSave inside this call (TU1 0x82446E74 `bl SaveGame_DeserializeAndLoadLevel` → 0x82447E14
+  // `bl lhLuaScriptSystem_LoadScriptSave`; disc 0x824EA4B4 → 0x824EB448), and our part of the script state lives beside the
+  // save (player one's blob refii.lua.save, Engine_SaveCompatLua). Read again after it, as before.
+  if (!asked.empty()) {
+    refii_bridge_player_load_saved(1, asked.c_str());
+  }
   __imp__rex_lhSaveManager_LoadFromDevice(ctx, base);
   const std::string name = (ctx.r3.u32 & 0xFFu) != 0u ? LhText(base, manager) : std::string();
   if (!name.empty()) {

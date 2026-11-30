@@ -2108,6 +2108,49 @@ REFII_LUA_NATIVE(NativePlayerSaveText) {
   RESULTS(0);
 }
 
+// Core only: THE SAVE'S SIDECAR for script state (Engine_SaveCompatLua: everything of ours a save's Lua
+// table would carry). Player one's store blob `key` (refii_blob_<key>.bin beside the save, written with its
+// other files after the package write; read before the guest unpersists the save):
+//   Refii._lua_state_put(key, text)        the text, up to 1 MiB (empty: none)
+//   Refii._lua_state_get(key, offset) -> s  kLuaStatePiece bytes of it from `offset` ("" past its end):
+//                                          a native pushes at most one frame's scratch, so Lua reads it
+//                                          piece by piece.
+constexpr uint32_t kLuaStatePiece = 0x200u;
+
+REFII_LUA_NATIVE(NativeLuaStatePut) {
+  char key[96];
+  lua.String(1, key, sizeof(key));
+  size_t length = 0;
+  const std::string text = lua.LongString(2, 1u << 20, &length);
+  if (key[0] == 0 || length >= (1u << 20)) {
+    REXLOG_WARN("Refii save sidecar: '{}' not kept ({} bytes, over 1 MiB)", key, length);
+    RESULTS(0);
+    return;
+  }
+  refii_bridge_player_blob_set(1, key, text.empty() ? nullptr : reinterpret_cast<const uint8_t*>(text.data()),
+                               static_cast<uint32_t>(text.size()));
+  RESULTS(0);
+}
+
+REFII_LUA_NATIVE(NativeLuaStateGet) {
+  char key[96];
+  lua.String(1, key, sizeof(key));
+  const int32_t offset = lua.Int(2);
+  const int32_t size = key[0] != 0 ? refii_bridge_player_blob_get(1, key, nullptr, 0u) : -1;
+  if (size <= 0 || offset < 0 || offset >= size) {
+    lua.PushString("");
+    RESULTS(1);
+    return;
+  }
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  refii_bridge_player_blob_get(1, key, bytes.data(), static_cast<uint32_t>(bytes.size()));
+  const size_t count = std::min<size_t>(kLuaStatePiece, bytes.size() - static_cast<size_t>(offset));
+  std::string piece(reinterpret_cast<const char*>(bytes.data()) + offset, count);
+  piece.erase(std::find(piece.begin(), piece.end(), '\0'), piece.end());
+  lua.PushLongString(piece.c_str());
+  RESULTS(1);
+}
+
 // ACHIEVEMENTS PER CHARACTER, as the machine that plays the hero states them (core/achievement_statement.h):
 // the statement in player p's store, the same text Godot's RefiiHost twins read, so both surfaces answer
 // alike — and on both co-op machines, the partner's hero included.
@@ -3667,6 +3710,8 @@ Native g_natives[] = {
     {"_received_card_stated", &NativeReceivedCardStated, 0},
     {"_item_rule_stated", &NativeItemRuleStated, 0},
     {"_restore_group_minds", &NativeRestoreGroupMinds, 0},
+    {"_lua_state_put", &NativeLuaStatePut, 0},
+    {"_lua_state_get", &NativeLuaStateGet, 0},
     {"_job_worker", &NativeJobWorker, 0},
     {"_estate_buyer", &NativeEstateBuyer, 0},
     {"_estate_look", &NativeEstateLook, 0},

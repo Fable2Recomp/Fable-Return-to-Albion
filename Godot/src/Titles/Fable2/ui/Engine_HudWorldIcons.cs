@@ -629,6 +629,62 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	}
 
 	/// <summary>
+	/// The drawn box of the lit slot at pool <paramref name="index"/> about the point it was last tracked at, in
+	/// this layer's canvas (its seat's units): the union of its shown meshes as placed. Null while the slot is not
+	/// lit, not built, never tracked, or draws nothing. The off-screen partner badges (17, 18) are kept clear of
+	/// the HUD by it (Engine_HudMarkerClear).
+	/// </summary>
+	public Rect2? DrawnBoxAbout(int index)
+	{
+		foreach (Slot slot in _slots)
+		{
+			if (!slot.Lit || slot.Node is null || !GodotObject.IsInstanceValid(slot.Node) || PoolIndexOf(slot.Name) != index ||
+				!float.IsFinite(slot.LastOrigin.X) || !float.IsFinite(slot.LastOrigin.Y))
+			{
+				continue;
+			}
+
+			Aabb? box = null;
+			GatherDrawn(slot.Node, slot.Node.Transform, ref box);
+			if (box is not { } drawn)
+			{
+				continue;
+			}
+
+			Vector2 at = slot.LastOrigin + (PieceScale * slot.Scale * slot.Pivot);
+			return new Rect2(new Vector2(drawn.Position.X, drawn.Position.Y) - at, new Vector2(drawn.Size.X, drawn.Size.Y));
+		}
+
+		return null;
+	}
+
+	private static void GatherDrawn(Node3D node, Transform3D toLayer, ref Aabb? box)
+	{
+		if (!node.Visible)
+		{
+			return;
+		}
+
+		if (node is MeshInstance3D { Mesh: not null } mesh && mesh.Layers != 0u)
+		{
+			Aabb local = mesh.GetAabb();
+			if (local.Size.X > 0f && local.Size.Y > 0f)
+			{
+				Aabb placed = toLayer * local;
+				box = box is { } soFar ? soFar.Merge(placed) : placed;
+			}
+		}
+
+		for (int i = 0, count = node.GetChildCount(); i < count; i++)
+		{
+			if (node.GetChild(i) is Node3D child)
+			{
+				GatherDrawn(child, toLayer * child.Transform, ref box);
+			}
+		}
+	}
+
+	/// <summary>
 	/// The hold widget's size and lift over its title — OUR layout, not the file's. As authored
 	/// (`Icon` at y 25, `HoldMeter` 0.55, `Title` at y 8) the ring's outer edge reaches y 4.4,
 	/// under the title's middle, and the pair reads large beside an 18-point title. The guest

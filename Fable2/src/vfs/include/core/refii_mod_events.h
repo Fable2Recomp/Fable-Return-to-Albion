@@ -215,7 +215,10 @@ enum refii_mod_event_kind : int32_t {
   REFII_EVENT_PARTNER_CHANGED = 169,
   REFII_EVENT_ITEM_RULE = 170,
   REFII_EVENT_RECEIVED_CARD = 171,
-  REFII_EVENT_COUNT = 172,
+  REFII_EVENT_WHEEL_REFUSED = 172,
+  REFII_EVENT_RANGED_AIM_READY = 173,
+  REFII_EVENT_RANGED_DECLINED = 174,
+  REFII_EVENT_COUNT = 175,
 };
 
 /// What took a hero's camera and controls away from free play (CutsceneEvent's `kind`, and the
@@ -471,11 +474,16 @@ struct SpellChargeEvent : Event {
   int32_t player;
 };
 
-/// The charge time became the top slot to cast; `level` (0..4, writable) is the slot the
-/// release casts at full power — the cascade launches slots 0..level, each at its own power.
-/// Seam: rex_CECSpellManager_ChargeLevelFromTime (r3 spell manager; r6 int* count of charged
-/// slots, r7 int* first slot — the top is first + count - 1; a write moves the count, or the
-/// first slot in the game's single-slot mode).
+/// The charge became a new top slot to cast; `level` (0..4) is the slot a release casts at full
+/// power — the cascade launches slots 0..level, each at its own power. Raised (1) WHILE HELD, where
+/// the hero is played, once per change: at the hold's first tier and each time a tier completes
+/// (seam rex_CECSpellManager_AdvanceChargeTier: r3 spell manager; the slots charged so far at
+/// +0x16C, floored at one slot; a write there reaches nothing); and (2) AT THE RELEASE, on every
+/// machine, when the game reads the charge time (seam rex_CECSpellManager_ChargeLevelFromTime: r3
+/// spell manager; r6 int* count of charged slots, r7 int* first slot — the top is first + count -
+/// 1; `level` is writable there: a write moves the count, or the first slot in the game's
+/// single-slot mode): the release ability's animation pick, then the release action's cascade read.
+/// A release's reads after its spell_charge_ended (a tutorial check) are not raised.
 struct SpellChargeLevelEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_SPELL_CHARGE_LEVEL;
   uint32_t caster;
@@ -1916,7 +1924,10 @@ struct SpellEndedEvent : Event {
 /// `sub_829619A0` -> `sub_822A4888`) ends the charge before the cast starts. False for any other
 /// end: a hit's reaction, a roll, the charge refused. The cast that follows a release raises
 /// spell_launch / spell_launched as usual. Raised only on the machine that plays the hero (the other
-/// machine's clone ends through the network's own push). Read-only.
+/// machine's clone ends through the network's own push). Read-only. THE CHARGE'S LAST WORD: a
+/// released end is raised after the release action's cascade read of the charge (its
+/// spell_charge_level), or 8 guest ticks after the end if that read never comes; an unreleased end
+/// at once. No spell_charge_level of that charge follows it.
 struct SpellChargeEndedEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_SPELL_CHARGE_ENDED;
   int32_t player;
@@ -2663,6 +2674,48 @@ struct ReceivedCardEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_RECEIVED_CARD;
   uint32_t record;
   bool owner_stated;
+  int32_t player;
+};
+
+/// A player's ask for the expression wheel was REFUSED by the game (172). Seam: the guest-tick pump's wheel levers
+/// (guest_tick_pump.cpp DispatchQuickWheel), Back's `QuickWheel:open` (the mods' wheel stands on it) and RB's
+/// `QuickWheel:rb:press` (GameAction 40), at rex_lhGuiManager_CanPlayerOpenQuickMenu answering 0 or
+/// rex_lhGuiManager_OpenExpressionWheel leaving the menu's open byte clear. `reason` 1 CanPlayerOpenQuickMenu (a look-at
+/// or target lock held, knocked out, out of the world, or a top player mode outside 1, 5, 20, 21, 22), 2
+/// OpenExpressionWheel; `button` 1 Back, 2 RB; `player` the asking player (the player record's PlayerID).
+/// `ask_again` (writable): a handler that ended what refused the wheel sets it; the pump then asks the game again on
+/// each of its next kWheelAskAgainTicks ticks until it opens, and stops at that player's close lever (Back up, RB up
+/// in hold mode). Raised once per ask; the asks again raise nothing.
+struct WheelRefusedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_WHEEL_REFUSED;
+  int32_t reason;
+  int32_t button;
+  bool ask_again;
+  int32_t player;
+};
+
+/// A hero's ranged AIM IS SET (173): the ranged-attack release's own "aim set" byte (+0x1C of the hero's aim holder,
+/// TU1 sub_821AA3F8 / disc sub_821AA560) has just been written 1, which RangedAttack CanStart (TU1 0x828344A0, disc
+/// 0x827E6068) requires of a release with no target. Seams, after each: rex_CAbilityActionRangedAimSet_Start (TU1
+/// 0x82833B88, disc 0x827E5750: `stb r28,0x1C(r11)` 0x82834124 / 0x827E5CEC, the aim mode's route, `aimed` true) and
+/// rex_CAbilityActionRangedAimSetFailsafe_Start (TU1 0x82834130, disc 0x827E5CF8: `stb r11,0x1C(r3)` 0x82834154 /
+/// 0x827E5D1C, the hip route when the aim cannot start, `aimed` false); r4 the hero. The release's other gate — the
+/// hero's current action in group 9 must have reached ALLOW_ACTION_INTERRUPT (+0x4D, CAction_OnAnimEvent) — is not
+/// part of this statement. Read-only.
+struct RangedAimReadyEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_RANGED_AIM_READY;
+  uint32_t entity;
+  bool aimed;
+  int32_t player;
+};
+
+/// A hero's ranged RELEASE MADE NO SHOT (174): the release's failsafe ran — RangedAttack CanStart answered 0 — which
+/// pops the hero's instruction 2, marks the aim mode's shot taken and clears the aim-set byte, and queues nothing, so
+/// no SHOOT animation event and no CECFirearm_Fire follow. Seam: rex_CAbilityActionRangedAttackFailsafe_Start (TU1
+/// 0x82835AC0, disc 0x827E7688; r4 the hero), after it. Read-only.
+struct RangedDeclinedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_RANGED_DECLINED;
+  uint32_t entity;
   int32_t player;
 };
 

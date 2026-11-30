@@ -127,6 +127,9 @@ public static class ModSaveGate
 			return false;
 		}
 
+		// What an earlier build of the title left in the game's own files is converted before they are read.
+		Refii.Core.Engine_TitleGame.Active.PrepareSaveForLoad(directory);
+
 		SaveSidecar sidecar = SaveSidecar.Read(directory);
 		if (!sidecar.Modded)
 		{
@@ -589,6 +592,7 @@ public static class ModSaveGate
 		{
 			Stamp(directory, player, name);
 			GD.Print($"[mod-save] '{name}' (player {player}) stamped");
+			Refii.Core.Engine_TitleGame.Active.CheckWrittenSave(directory);
 		}
 		catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
 		{

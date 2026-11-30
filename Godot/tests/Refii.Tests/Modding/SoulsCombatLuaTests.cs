@@ -226,7 +226,7 @@ public class SoulsCombatLuaTests
                      "spell_charge", "spell_charge_level", "spell_launch", "spell_launched", "ability_level",
                      "hit_response", "hit_landed", "health_changed", "entity_died", "anim_event", "action_move_interrupt",
                      "game_action", "look_at_button", "cutscene", "lock_lost", "target_changed",
-                     "hero_ready", "hero_gone", "setting_changed", "paused", "menu_opened", "menu_closed",
+                     "hero_ready", "hero_gone", "setting_changed", "paused", "menu_opened", "menu_closed", "wheel_refused",
                  })
         {
             AssertThat(subscribed.Contains(name)).OverrideFailureMessage("the port never subscribes " + name).IsTrue();
@@ -262,6 +262,7 @@ public class SoulsCombatLuaTests
                      ("game_action", new[] { "action", "hero" }),
                      ("look_at_button", new[] { "hero", "down" }),
                      ("cutscene", new[] { "active", "player" }),
+                     ("wheel_refused", new[] { "reason", "player", "ask_again" }),
                  })
         {
             var known = new HashSet<string>(events[name].Fields.Select(f => f.Name), StringComparer.Ordinal);
@@ -275,8 +276,9 @@ public class SoulsCombatLuaTests
         AssertThat(events["action_move_interrupt"].Cancel.Length > 0).IsTrue();
         AssertThat(events["anim_event"].Cancel.Length > 0).IsTrue();
 
-        // The two fields the port writes back are writable on their events.
+        // The three fields the port writes back are writable on their events.
         AssertThat(ModApi.WritableFields.Any(w => w.Kind == events["look_at_button"].Kind && w.Field == "down")).IsTrue();
+        AssertThat(ModApi.WritableFields.Any(w => w.Kind == events["wheel_refused"].Kind && w.Field == "ask_again")).IsTrue();
         AssertThat(ModApi.WritableFields.Any(w => w.Kind == events["spell_charge_level"].Kind && w.Field == "level")).IsTrue();
     }
 

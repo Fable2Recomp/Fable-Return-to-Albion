@@ -170,6 +170,22 @@ Refii.on("look_at_button", function(e)
 	e.down = IsLocked(e.hero)
 end)
 
+-- ASKING FOR THE WHEEL ENDS THE LOCK. The game refuses the expression wheel while a look-at or target lock holds
+-- (CanPlayerOpenQuickMenu: the look-at flag with a target, TARGET_LOCK on top), so under our sticky lock Back did
+-- nothing. The player asked for the wheel: the refusal (wheel_refused, reason 1) ends that player's lock and asks the
+-- core to ask the game again, which opens the wheel once the game has dropped its lock mode.
+Refii.on("wheel_refused", function(e)
+	if e.reason ~= 1 or not IsPlayer(e.player) then
+		return
+	end
+	local hero = Refii.player_hero(e.player)
+	if not IsLocked(hero) then
+		return
+	end
+	Unlock(hero, "the wheel was asked for")
+	e.ask_again = true
+end)
+
 -- A cutscene starting ends the lock of the hero it holds (player 0, a full cutscene: both heroes),
 -- so the camera is the game's for the whole scene.
 Refii.on("cutscene", function(e)

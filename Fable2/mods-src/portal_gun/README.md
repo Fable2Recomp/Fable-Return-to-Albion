@@ -5,14 +5,17 @@ out of the other, and step in to come out there.
 
 **G** (the mod wheel on a pad) turns the gun you have equipped into the Portal Gun, and **G** again turns it
 back. You keep the game's stance and aim for that gun. Portal mode belongs to whoever turned it on:
-in co-op the other player's **G** does nothing until it is off again.
+in co-op the other player's **G** does nothing until it is off again, and a notice says the other player is
+using it.
 
 **Hold the left mouse button to aim and release to fire the blue portal; do the same with the right
 button for the orange one.** While portal mode is on, the right
 button and `T` aren't the game's lock-on, and with a mouse melee and magic wait until you turn it off.
 
 On a controller, **hold Y to aim, and press LT for the blue portal or RT for the orange one**. Letting
-go of Y without a trigger opens nothing.
+go of Y without a trigger opens nothing. A trigger pulled while the gun is still coming up fires as soon as
+the game has the aim: a long gun drawn off the back takes longer than a pistol, and the shot waits for it
+(up to 3 s).
 
 While you aim, an outline shows where the portal would open, red when it wouldn't fit. Portals close
 when you change level.
@@ -34,6 +37,10 @@ stays over the shoulder however long you hold; the gun goes off when you let go.
 
 ## How it works
 
+The game fires a gun when its ranged button comes up, and only once it has set the aim and the hero's
+current action lets the shot in. `godot/portal_gun.gd` holds the game's button down until the game says
+the aim is set (`ranged_aim_ready`), then lets it go, and keeps it up until the shot (`ranged_shot`) or
+the game's refusal (`ranged_declined`, the draw still playing): then it presses again and lets go again.
 `mod/camera.lua` keeps the camera where the mouse puts it while portal mode is on. `mod/init.lua`
 cancels the gun's shot on `ranged_shot`, finds where it lands with `Refii.line_of_sight`, slides the
 portal to fit and moves the hero with `Refii.set_position`. `godot/portal_gun.gd` aims along the

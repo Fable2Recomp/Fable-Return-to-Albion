@@ -282,6 +282,12 @@ public sealed partial class Engine_HudLayout
     /// <summary>The screen's one top-centre notification (<see cref="Engine_HudTitleLayout.OnceForTheWindow"/>).</summary>
     public static bool OnceForTheWindow(Piece piece) => Rules.OnceForTheWindow(piece);
 
+    /// <summary>The screen's subtitle line, laid by Godot (<see cref="Engine_HudTitleLayout.IsSubtitle"/>).</summary>
+    public static bool IsSubtitle(Piece piece) => Rules.IsSubtitle(piece);
+
+    /// <summary>A piece raised clear of the subtitle block (<see cref="Engine_HudTitleLayout.RidesSubtitle"/>).</summary>
+    public static bool RidesSubtitle(Piece piece) => Rules.RidesSubtitle(piece);
+
     /// <summary>
     /// WHOSE the top-centre notification is: 0 when it is the window's (a guest box — quest, tutorial,
     /// objective — or a Refii notice for everyone), else the one player a Refii notice is addressed to

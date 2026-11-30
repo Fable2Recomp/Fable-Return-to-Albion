@@ -4,32 +4,20 @@ using Godot;
 
 namespace Refii.Titles.Fable2;
 
+using Refii.Core;
 using Refii.Ui;
 
 /// <summary>
 /// Time Control's clock — the screen-sized dial that sweeps once round while the spell runs.
 /// Not a Gameface element: `hud.bgf` has no such piece, and no registry carries its value. The
 /// guest keeps it as a record in the hero's component 118 at +484 (two sprite segments, built
-/// by `sub_8260B708`, paced by `sub_8260BBA0`, turned by `sub_8260BCB8` on the 15 Hz tick and
-/// pushed as 2D sprites by `sub_8260BA60`), so the HUD rebuild has nothing to follow. Godot
-/// draws it here from that draw's own statement of the record (`@SlowTime.Draw`,
-/// slow_time_dial_stated.cpp) — the guest's angles, alpha, rectangles and textures, not a clock
-/// of its own.
-///
-/// The record, base `dial = comp118 + 484` (`sub_822B5150` reaches it from the hero):
-/// <code>
-///   +4   active        set by sub_8260B638 while the caster's component 56 says +618 (spell up)
-///   +12  alpha         chases +16 by 0.75/15 per tick; +16 is 0.8 on start, 0 at the end,
-///                      and 0.24 is written straight into +12 on a recast
-///   +32  +40·i  segment i (0, 1): prim handle (-1 = none), rect top/left/bottom/right in the
-///                      guest's 1280x720 pixels, texture hash, angle (rad), velocity, accel
-/// </code>
-/// Geometry (`sub_8260B708`, 0x8260b740..0x8260b7f8): both segments are squares centred on the
-/// backbuffer, half extent `(1.4 + 0.4·i) · height/2` — 504 and 648 px — textured
-/// `art\gui\hud\slowtimetest01.tex` and `02`. Draw angle (`sub_8260BA60`, 0x8260ba60 loop) is
-/// `base_i·π/180 + stated`, with `unk_8209CFD4` = {90, 0} degrees. Segment 0's velocity is
-/// `2π / remaining seconds` (0x8260bc78) and it stops after exactly one turn (0x8260bdc0), so the
-/// sweep IS the countdown; segment 1 eases in and out over the first and last `min(rem/2, 2)` s.
+/// by `sub_8260B708`, paced by `sub_8260BBA0`, turned by `sub_8260BCB8` on the 15 Hz tick) and
+/// its draw `sub_8260BA60` (disc `sub_82613290`) posts each segment as a screen sprite. Godot draws
+/// here exactly those posts (<see cref="Engine_HudSprite"/>, hud_sprites_stated.cpp): each
+/// segment's rect about the backbuffer's centre, its rotation (`base_i·π/180 + angle`, base
+/// `unk_8209CFD4` = {90, 0} degrees, 0x8260BAC4), its texture (`art\gui\hud\slowtimetest01.tex`
+/// and `02`) and its colour (1, 1, 1, the record's alpha +12), blended between the dial's last two
+/// draws as the sprite's consumer blends them. Nothing of the dial is computed or advanced here.
 /// </summary>
 public sealed partial class Engine_HudSlowTimeDial : Node3D
 {
@@ -39,45 +27,34 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 	private static readonly Shader MarkerShader =
 		GD.Load<Shader>("res://src/Engine/ui/ui_world_marker.gdshader");
 
-	/// <summary>
-	/// One sprite segment as the guest states it: its centre and half extent in guest pixels
-	/// (relative to the backbuffer centre, y down), its texture hash, stated angle and angular velocity.
-	/// </summary>
-	public readonly record struct Segment(Vector2 Centre, float HalfExtent, uint Texture, float Angle, float Velocity = 0f);
-
-	/// <summary>The dial this frame: the shared alpha (0..0.8) and its two segments, either of
-	/// which is null while its sprite is not built.</summary>
-	public readonly record struct Dial(float Alpha, Segment? First, Segment? Second);
-
 	/// <summary>Resolves a lowercase resource hash to a texture, or null.</summary>
 	public Func<uint, Texture2D?>? ResolveTexture { get; set; }
 
 	/// <summary>HUD canvas units per guest pixel (the guest's backbuffer is 720 tall).</summary>
 	public float UnitsPerGuestPixel { get; set; } = 1f;
 
-	private const int Segments = 2;
+	/// <summary>The most segments a dial states (core/payload_bridge.h REFII_HUD_SPRITE_MAX).</summary>
+	private const int MaxSegments = 8;
 
-	/// <summary>`unk_8209CFD4`: the per-segment base angle, degrees — 90 for the sweep, 0 for
-	/// the ring.</summary>
-	private static readonly float[] BaseDegrees = { 90f, 0f };
-
-	private Dial? _dial;
-	private readonly MeshInstance3D[] _quads = new MeshInstance3D[Segments];
-	private readonly ShaderMaterial[] _materials = new ShaderMaterial[Segments];
+	private Engine_HudSprite.Set? _dial;
+	private readonly MeshInstance3D[] _quads = new MeshInstance3D[MaxSegments];
+	private readonly ShaderMaterial[] _materials = new ShaderMaterial[MaxSegments];
 	private readonly Dictionary<uint, Texture2D?> _textures = new();
-	private readonly float[] _drawnAngle = { float.NaN, float.NaN };
-	private readonly float[] _lastStatedAngle = { float.NaN, float.NaN };
-	private readonly Color[] _lastTint = new Color[Segments];
-	private readonly Texture2D?[] _lastTexture = new Texture2D?[Segments];
+	private readonly List<Engine_HudSprite> _drawn = new(MaxSegments);
+	private int _shown;
+	private readonly Transform3D[] _lastTransform = new Transform3D[MaxSegments];
+	private readonly Color[] _lastTint = new Color[MaxSegments];
+	private readonly Texture2D?[] _lastTexture = new Texture2D?[MaxSegments];
 	private ulong _lastPlacedFrame = ulong.MaxValue;
 
+	/// <summary>Moves whenever a segment's visibility, transform, tint or texture changes (the HUD's redraw gate).</summary>
 	public ulong VisualGeneration { get; private set; }
 
 	public override void _Ready()
 	{
 		// Fallback after GameUi (875); Fable 2 invokes PlaceNow directly before DriveHudRate.
 		ProcessPriority = 880;
-		for (int i = 0; i < Segments; ++i)
+		for (int i = 0; i < MaxSegments; ++i)
 		{
 			var material = new ShaderMaterial { Shader = MarkerShader };
 			var quad = new MeshInstance3D
@@ -94,8 +71,8 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 		}
 	}
 
-	/// <summary>States the dial, null when the guest shows none.</summary>
-	public void Feed(Dial? dial) => _dial = dial;
+	/// <summary>States the dial's sprites, null when the guest draws none.</summary>
+	public void Feed(Engine_HudSprite.Set? dial) => _dial = dial;
 
 	private Texture2D? TextureFor(uint hash)
 	{
@@ -118,11 +95,12 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 	/// </summary>
 	public float PieceScale { get; set; } = 1f;
 
+	private static double Stamp(Engine_HudSprite.Pass? pass) =>
+		pass is null ? double.NaN : Engine_TickClock.StampOfGuestFrame(pass.Frame);
+
 	public override void _Process(double delta) => PlaceNow(delta);
 
-	/// <summary>
-	/// Places and animates the Time Control dial once per process frame.
-	/// </summary>
+	/// <summary>Places the Time Control dial's stated segments once per process frame.</summary>
 	public void PlaceNow(double delta)
 	{
 		ulong frame = Engine.GetProcessFrames();
@@ -132,69 +110,43 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 		}
 		_lastPlacedFrame = frame;
 
-		if (_dial is not { } dial || dial.Alpha <= 0.004f)
+		int count = 0;
+		if (_dial is { } dial)
 		{
-			_drawnAngle[0] = float.NaN;
-			_drawnAngle[1] = float.NaN;
-			HideSegments();
-			return;
+			float alpha = Engine_HudSprite.Set.BlendAlpha(
+				Stamp(dial.Previous), Stamp(dial.Current), Refii.Entities.Engine_DrawnFrame.DrawTick);
+			dial.Drawn(alpha, _drawn);
+			count = Math.Min(_drawn.Count, MaxSegments);
 		}
 
 		float scale = UnitsPerGuestPixel * PieceScale;
-		for (int i = 0; i < Segments; ++i)
+		for (int i = 0; i < count; ++i)
 		{
-			Segment? stated = i == 0 ? dial.First : dial.Second;
+			Engine_HudSprite segment = _drawn[i];
 			MeshInstance3D quad = _quads[i];
-			if (stated is not { } segment || segment.HalfExtent <= 0f)
+			Transform3D tx = segment.Quad(Vector2.Zero, scale);
+			if (!_lastTransform[i].IsEqualApprox(tx))
 			{
-				_drawnAngle[i] = float.NaN;
-				if (quad.Visible)
-				{
-					quad.Visible = false;
-					++VisualGeneration;
-				}
-				continue;
+				_lastTransform[i] = tx;
+				quad.Transform = tx;
+				++VisualGeneration;
 			}
 
-			if (float.IsNaN(_drawnAngle[i]) || segment.Angle != _lastStatedAngle[i])
+			bool visible = segment.Colour.A > 0.004f;
+			if (quad.Visible != visible)
 			{
-				_lastStatedAngle[i] = segment.Angle;
-				if (float.IsNaN(_drawnAngle[i]) || Mathf.Abs(_drawnAngle[i] - segment.Angle) > 0.5f)
-				{
-					_drawnAngle[i] = segment.Angle;
-				}
-				else
-				{
-					_drawnAngle[i] = Mathf.Lerp(_drawnAngle[i], segment.Angle, 0.5f);
-				}
-			}
-			else if (segment.Velocity != 0f)
-			{
-				_drawnAngle[i] += segment.Velocity * (float)delta;
-			}
-
-			// Guest screen space is y down; the canvas is y up, so y and the turn both flip.
-			float angle = Mathf.DegToRad(BaseDegrees[i]) + _drawnAngle[i];
-			var pos = new Vector3(segment.Centre.X * scale, -segment.Centre.Y * scale, 0f);
-			var rot = new Vector3(0f, 0f, -angle);
-			var scl = new Vector3(2f * segment.HalfExtent * scale, 2f * segment.HalfExtent * scale, 1f);
-			if (!quad.Visible || !quad.Position.IsEqualApprox(pos) || !quad.Rotation.IsEqualApprox(rot) || !quad.Scale.IsEqualApprox(scl))
-			{
-				quad.Position = pos;
-				quad.Rotation = rot;
-				quad.Scale = scl;
-				quad.Visible = true;
+				quad.Visible = visible;
 				++VisualGeneration;
 			}
 
 			ShaderMaterial material = _materials[i];
-			var tint = new Color(1f, 1f, 1f, dial.Alpha);
-			if (!_lastTint[i].IsEqualApprox(tint))
+			if (!_lastTint[i].IsEqualApprox(segment.Colour))
 			{
-				_lastTint[i] = tint;
-				material.SetShaderParameter(Param_tint, tint);
+				_lastTint[i] = segment.Colour;
+				material.SetShaderParameter(Param_tint, segment.Colour);
 				++VisualGeneration;
 			}
+
 			Texture2D? texture = TextureFor(segment.Texture);
 			if (texture is not null && !ReferenceEquals(_lastTexture[i], texture))
 			{
@@ -203,11 +155,8 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 				++VisualGeneration;
 			}
 		}
-	}
 
-	private void HideSegments()
-	{
-		for (int i = 0; i < Segments; ++i)
+		for (int i = count; i < _shown; ++i)
 		{
 			if (_quads[i].Visible)
 			{
@@ -215,5 +164,7 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 				++VisualGeneration;
 			}
 		}
+
+		_shown = count;
 	}
 }
