@@ -161,7 +161,6 @@ public sealed class LiteHalfPrecisionLightingTests
         foreach (string[] extra in new[]
                  {
                      new[] { Engine_ShaderVariant.Mediump },
-                     new[] { Engine_ShaderVariant.Mediump, Refii.AndroidRuntime.AndroidLeanTerms.LightAoDefine },
                  })
         {
             int modernWithWeight = 0;

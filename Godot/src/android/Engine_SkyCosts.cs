@@ -99,7 +99,7 @@ public static class Engine_SkyCosts
     /// </summary>
     public static void ApplyRadiance(Godot.Environment environment)
     {
-        Refii.AndroidRuntime.AndroidFableAmbientOff.Watch(environment);
+        Refii.Lighting.Engine_FableAmbientOff.Watch(environment);
         if (_leanSky is null && !RadianceLean)
         {
             return;

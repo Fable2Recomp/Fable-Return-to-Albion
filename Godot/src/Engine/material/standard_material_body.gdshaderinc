@@ -27,12 +27,24 @@
 #define FABLE_LITE
 #endif
 #endif
-#ifdef FABLE_LITE
-#include "res://src/android/standard_lite_switches.gdshaderinc"
+// Prop vertex-space and normal-map switches (must precede fable_lighting so FABLE_MODEL_HEIGHT marks FABLE_VARY_PROPS).
+#ifdef FABLE_LITE_WORLD_VERTEX
+render_mode world_vertex_coords;
+#define FABLE_WORLD_VERTEX
+#endif
+#ifdef FABLE_WORLD_VERTEX
+#define FABLE_MODEL_HEIGHT(v) (dot((v) - MODEL_MATRIX[3].xyz, MODEL_MATRIX[1].xyz) / dot(MODEL_MATRIX[1].xyz, MODEL_MATRIX[1].xyz))
+#define FABLE_MODEL_UP normalize(MODEL_MATRIX[1].xyz)
+#define FABLE_MODEL_NORMAL normalize(NORMAL)
 #else
-#define FABLE_MODEL_HEIGHT(v) v.y
+#define FABLE_MODEL_HEIGHT(v) (v).y
 #define FABLE_MODEL_UP vec3(0.0, 1.0, 0.0)
 #define FABLE_MODEL_NORMAL NORMAL
+#endif
+#if defined(FABLE_LITE_NM_DERIV) || defined(FABLE_LITE_NM_FRAME_ONLY)
+#ifndef FABLE_LITE_NM_DIRECT
+#define FABLE_LITE_NM_DIRECT
+#endif
 #endif
 
 #if !defined(FABLE_SOLID) && !defined(FABLE_TRANSLUCENT) && CURRENT_RENDERER == RENDERER_FORWARD_PLUS
@@ -44,6 +56,8 @@ render_mode depth_prepass_alpha;
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
 #ifndef FABLE_LITE
 #include "res://src/Engine/level/environment/dynamic/dynamic_surface_weather.gdshaderinc"
+#endif
+#ifndef FABLE_NO_MIRROR_CLIP
 #include "res://src/Engine/level/water/fable_mirror_clip.gdshaderinc"
 #endif
 #ifdef FABLE_TREE_WIND
@@ -301,12 +315,24 @@ instance uniform vec3 xr_tree_centre : instance_index(12) = vec3(0.0);
 /// A PROP'S ARRIVAL: 0 the frame its mesh stood, 1 after Engine_PropFade.ArrivalSeconds, so a copy
 /// the streamer delivers inside its radius dithers in instead of popping. 1 is standing.
 instance uniform float xr_fade_alpha : instance_index(13) = 1.0;
-#ifdef FABLE_LITE
-#include "res://src/android/standard_lite_varyings.gdshaderinc"
-#else
-varying float v_tree_fade;
+#ifdef FABLE_TREE_FADE_VARYING
+varying FABLE_TREE_FADE_QUAL float v_tree_fade;
+#endif
 varying float v_combined_ao;
+#ifndef FABLE_LITE
 varying float v_model_height;
+#endif
+#ifdef FABLE_LITE_VERTEX_FOG
+varying FABLE_VARY_MP vec3 v_fog_t;
+varying FABLE_VARY_MP vec3 v_fog_c;
+#endif
+#ifdef FABLE_GROUND_AO_VARYING
+varying FABLE_VARY_MP vec4 v_prop_ground_ao;
+#elif defined(FABLE_GROUND_HEIGHT_VARYING)
+varying FABLE_VARY_MP float v_prop_ground_height;
+#endif
+#ifdef FABLE_LITE_FLAT_LEAVES
+global uniform vec3 fable_sun_colour;
 #endif
 
 void vertex() {
@@ -329,25 +355,26 @@ void vertex() {
         vec3 bent = normalize(mix(FABLE_MODEL_NORMAL, FABLE_MODEL_UP, w));
         NORMAL = normalize(mix(FABLE_MODEL_NORMAL, bent, w));
     }
-#ifdef FABLE_LITE
-#include "res://src/android/standard_lite_tree_fade.gdshaderinc"
-#else
+#ifndef FABLE_LITE
     v_model_height = FABLE_MODEL_HEIGHT(VERTEX);
-    v_tree_fade = 1.0;
+#endif
+    float tree_fade = 1.0;
     // FABLE_SOLID never carries a band: a tree is .mdl byte 77 == 2, which hands every one of
     // its surfaces, LOD1 included, to the two-sided or wind shader (Engine_MdlMaterial), and a
     // solid prop's dither would cost Godot's shared depth-only shadow material (it discards).
 #ifndef FABLE_SOLID
-    v_tree_fade = xr_fade_alpha;
+    tree_fade = xr_fade_alpha;
     if (xr_tree_fade_out.x > 0.0) {
         float d = distance(MAIN_CAM_INV_VIEW_MATRIX[3].xyz, (MODEL_MATRIX * vec4(xr_tree_centre, 1.0)).xyz);
         float fade_in = xr_tree_fade_in.y > 0.0
             ? pow(clamp((d - xr_tree_fade_in.x) * xr_tree_fade_in.y, 0.0, 1.0), xr_tree_fade_in.z)
             : 1.0;
         float fade_out = pow(clamp((xr_tree_fade_out.x - d) * xr_tree_fade_out.y, 0.0, 1.0), xr_tree_fade_out.z);
-        v_tree_fade *= fade_in * fade_out;
+        tree_fade *= fade_in * fade_out;
     }
 #endif
+#ifndef FABLE_TREE_FADE_NONE
+    v_tree_fade = tree_fade;
 #endif
     // GUARDED BY AN `if`, NOT AN EARLY `return`. Godot rejects the latter outright — "Using
     // 'return' in the 'vertex' processor function is incorrect" — and the shader then fails to
@@ -380,10 +407,7 @@ void vertex() {
 #endif
 
 #ifdef FABLE_TREE_WIND
-    // The title's tree wind: the branch offset its trunk stage gives this vertex (COLOR1 weights).
-#ifdef FABLE_LITE
-    // Measured per copy to the same centre as the fade, so a whole tree settles at once. Past
-    // the reach the sway's work is skipped, in the binning pass's position-only stage too.
+    // The title's tree wind: measured per copy to the same centre as the fade; `fable_tree_sway_far <= 0` keeps full sway.
     float sway_keep = fable_tree_sway_keep(
         distance(MAIN_CAM_INV_VIEW_MATRIX[3].xyz, (MODEL_MATRIX * vec4(xr_tree_centre, 1.0)).xyz));
     if (sway_keep > 0.0) {
@@ -393,17 +417,48 @@ void vertex() {
         VERTEX = mix(VERTEX, fable_tree_sway(VERTEX, CUSTOM1, MODEL_MATRIX), sway_keep);
 #endif
     }
-#else
-    VERTEX = fable_tree_sway(VERTEX, CUSTOM1, MODEL_MATRIX);
-#endif
 #endif
 
     // After the wind: the light table measures to where the vertex is drawn.
-#ifdef FABLE_LITE
-#include "res://src/android/standard_lite_vertex_out.gdshaderinc"
+#ifdef FABLE_WORLD_VERTEX
+    vec3 world_at = VERTEX;
+#else
+    vec3 world_at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+#endif
+#ifdef FABLE_WORLD_VARYING
+#if defined(FABLE_WORLD_VERTEX) || defined(FABLE_LITE)
+    fable_world = world_at;
 #else
     fable_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-    POSITION = fable_mirror_clip_position(fable_world, MODELVIEW_MATRIX * vec4(VERTEX, 1.0), PROJECTION_MATRIX, CAMERA_POSITION_WORLD);
+#endif
+#endif
+#ifdef FABLE_LITE_VERTEX_FOG
+    vec3 fog_t = vec3(1.0);
+    vec3 fog_c = vec3(0.0);
+    fable_atmosphere_terms_for((VIEW_MATRIX * vec4(world_at, 1.0)).xyz, INV_VIEW_MATRIX, !FABLE_FOLIAGE, fog_t, fog_c);
+    v_fog_t = fog_t;
+    v_fog_c = fog_c;
+#endif
+#ifdef FABLE_VERTEX_GROUND_AO
+#ifdef FABLE_GROUND_AO_IN_COLOR
+    COLOR.rba = fable_vertex_prop_ground_ao(COLOR.a, world_at).xyz;
+#else
+    v_prop_ground_ao = fable_vertex_prop_ground_ao(COLOR.a, world_at);
+#endif
+#elif defined(FABLE_NEAR_GROUND_AO)
+#ifdef FABLE_SPEC_GROUND_FROM_ORIGIN
+    v_prop_ground_height = max(world_at.y - MODEL_MATRIX[3].y, 0.0);
+#else
+    v_prop_ground_height = fable_vertex_prop_ground_ao(COLOR.a, world_at).y;
+#endif
+#endif
+#ifdef FABLE_PROP_VERTEX_OUT
+    FABLE_PROP_VERTEX_OUT
+#endif
+#if defined(FABLE_DEBUG_CUTOUTS_HIDDEN) && !defined(FABLE_SOLID) && !defined(FABLE_TRANSLUCENT)
+    POSITION = vec4(4.0, 4.0, 0.5, 1.0);
+#elif !defined(FABLE_NO_MIRROR_CLIP)
+    POSITION = fable_mirror_clip_position(world_at, VIEW_MATRIX * vec4(world_at, 1.0), PROJECTION_MATRIX, CAMERA_POSITION_WORLD);
 #endif
 }
 
@@ -550,46 +605,48 @@ void fragment() {
     //
     // Flipped before the bake below as well, because the probe SH is evaluated for a direction
     // too and a back face was sampling the wrong lobe of it.
-#ifdef FABLE_LITE
-#include "res://src/android/standard_lite_normal_map.gdshaderinc"
-#else
+    float side = 1.0;
     if (!FABLE_FOLIAGE_NORMALS) {
-        float side = fable_normal_side_precomputed(NORMAL, geom_cross, VIEW);
+        side = fable_normal_side_precomputed(NORMAL, geom_cross, VIEW);
         NORMAL *= side;
+#if !defined(FABLE_SPEC_NO_NORMAL_MAP) && !defined(FABLE_LITE_NM_DERIV)
         BINORMAL *= side;
+#endif
     }
 
-    // THE BAKE IS DARKENED WHERE A MAPPED NORMAL TURNS AWAY, and this surface was the only lit
-    // one not doing it. Terrain has applied the term since it landed; a normal-mapped prop
-    // standing on that terrain took its bake undarkened, so the ground creased and the wall
-    // beside it stayed flat under the same sky.
-    //
-    // PSHADER_STANDARDMATERIAL_..._AMB1_NRM1 (blob 0335, recompiled out of Shaders.sbk) is three
-    // lines, and the order of the multiplies is the whole point:
-    //
-    //     r6.x   = saturate(dot(vertexNormal, mappedNormal));
-    //     r6.x   = r6.x * r6.x;
-    //     r6.xyz = r6.xxx * (1 - g_AmbientNormalMapDarkeningColour) + g_AmbientNormalMapDarkeningColour;
-    //     r6.xyz = bake * g_LightmapFactorAndSRGBGamma.xyz * r6.xyz + g_GlobalAmbientAndBrightness.xyz;
-    //
-    // so it scales the BAKE ONLY. The flat global ambient is added afterwards and is never
-    // darkened — folding it inside instead gives a normal-mapped surface a floor of zero and
-    // reads as grime in every crevice.
-    //
-    // ndotn IS THE RECONSTRUCTED Z, not the texture's blue channel. The guest samples the normal
-    // map `.xy` only (`r26.yz = tfetch2D(g_NormalTextureSampler, ...).xy`) and rebuilds the third
-    // component as `sqrt(1 - nx^2 - ny^2)`; in tangent space the vertex normal IS (0, 0, 1), so
-    // that reconstructed z is exactly the dot product the guest then takes. Godot's NORMAL_MAP
-    // reconstructs z the same way, which is why the map can still be handed over whole.
     float ndotn = 1.0;
     vec3 nm = vec3(0.5, 0.5, 1.0);
     vec3 mapped_view = NORMAL;
+#ifndef FABLE_SPEC_NO_NORMAL_MAP
     if (FABLE_HAS_NORMAL) {
+#ifdef FABLE_LITE_NM_FRAME_ONLY
+        mapped_view = normalize(NORMAL + ((TANGENT + BINORMAL) * 1e-4));
+#else
         nm = textureGrad(normal_tex, uv, base_uv_dx, base_uv_dy).rgb;
+#ifndef FABLE_LITE_NM_DIRECT
         NORMAL_MAP = nm;
+#endif
         vec2 nxy = (nm.xy * 2.0) - 1.0;
         ndotn = sqrt(max(1.0 - dot(nxy, nxy), 0.0));
+#ifdef FABLE_LITE_NM_DERIV
+        vec3 dp1 = lite_dp1;
+        vec3 dp2 = lite_dp2;
+        vec2 duv1 = base_uv_dx;
+        vec2 duv2 = base_uv_dy;
+        vec3 dp2perp = cross(dp2, NORMAL);
+        vec3 dp1perp = cross(NORMAL, dp1);
+        vec3 t = (dp2perp * duv1.x) + (dp1perp * duv2.x);
+        vec3 b = (dp2perp * duv1.y) + (dp1perp * duv2.y);
+        // dp2 . (N x dp1) uses dp1perp directly instead of cross(dp1, dp2).
+        float frame_sign = dot(dp1perp, dp2) < 0.0 ? -1.0 : 1.0;
+        t *= frame_sign * inversesqrt(max(dot(t, t), 1e-30));
+        vec3 bn = cross(NORMAL, t);
+        float hand = (dot(bn, b) * frame_sign) < 0.0 ? -side : side;
+        mapped_view = normalize((t * nxy.x) + (bn * (nxy.y * hand)) + (NORMAL * ndotn));
+#else
         mapped_view = normalize(TANGENT * nxy.x + BINORMAL * nxy.y + NORMAL * ndotn);
+#endif
+#endif
     }
 #endif
 
@@ -659,12 +716,21 @@ void fragment() {
 
     vec3 world_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 
-    // GODOT'S INDIRECT SPECULAR IS OFF for legacy materials. For authored PBR, keep real roughness/metallic/AO.
-#ifdef FABLE_LITE
-#include "res://src/android/standard_lite_baked_ao.gdshaderinc"
-    float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * max(baked_ao, 0.0)), step(0.5, FABLE_UNIFIED));
+#ifdef FABLE_PROP_FRAGMENT_WORLD
+    FABLE_PROP_FRAGMENT_WORLD
+#endif
+#ifdef FABLE_VERTEX_GROUND_AO
+    float baked_ao = fable_prop_baked_ao_from_vertex(v_prop_ground_ao);
+#elif defined(FABLE_NEAR_GROUND_AO)
+    float baked_ao = fable_near_prop_baked_ao(COLOR.a, fable_world, v_prop_ground_height);
+#elif defined(FABLE_LITE_GROUND_AO_SIMPLE)
+    float baked_ao = fable_evaluate_prop_baked_ao(COLOR.a, fable_world);
 #else
     float baked_ao = fable_evaluate_prop_baked_ao_normal(COLOR.a, fable_world, world_normal);
+#endif
+#ifdef FABLE_LITE
+    float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * max(baked_ao, 0.0)), step(0.5, FABLE_UNIFIED));
+#else
 #ifndef FABLE_TREE_WIND
     if (FABLE_GRASS || FABLE_FOLIAGE) {
         float plant_ground_ao = fable_evaluate_prop_baked_ao_normal(COLOR.a, fable_world, vec3(0.0, 1.0, 0.0));
@@ -682,7 +748,7 @@ void fragment() {
 #endif
     float combined_ao = fable_combine_ao(ao, baked_ao, screen_ao);
 #endif
-    v_combined_ao = combined_ao;
+    v_combined_ao = clamp(combined_ao, 0.0, 1.0);
     if (!FABLE_IS_PBR) {
         SPECULAR = 0.0;
         METALLIC = 0.0;
@@ -705,28 +771,21 @@ void fragment() {
         v_specular_power = mix(v_specular_power, mix(70.0, 350.0, weather_weights.z), weather_wet);
         v_specular *= 1.0 - weather_weights.y;
         vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
+#ifndef FABLE_LITE_NM_DIRECT
         NORMAL_MAP = mix(nm, vec3(0.5 + ripple.x, 0.5 + ripple.y, 1.0),
             max(weather_weights.z, weather_weights.y * 0.8));
+#else
+        vec3 weather_tan = normalize(vec3((ripple.x) * 2.0, (ripple.y) * 2.0, 1.0));
+        vec3 weather_view = normalize(TANGENT * weather_tan.x + BINORMAL * weather_tan.y + NORMAL * weather_tan.z);
+        mapped_view = normalize(mix(mapped_view, weather_view, max(weather_weights.z, weather_weights.y * 0.8)));
+#endif
     }
 #endif
-#if defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT)
-    // THE MODERN MODEL'S FILL, AND NOTHING IT MULTIPLIES AWAY. With `fable_unified` = 1,
-    // `fable_ambient` scales every bake but amb3's by max(1 - 1, 0) = 0 — the probe SH, the PRT
-    // transfer, the vertex bakes, their darkening, the tether and the bake AO — so none of it is
-    // compiled. amb3 (mode 4) keeps its 0.35 share, untethered and unoccluded exactly as below.
-    vec3 mapped_world = normalize((INV_VIEW_MATRIX * vec4(mapped_view, 0.0)).xyz);
     FABLE_LITE_MP vec3 darken = vec3(1.0);
     if (!FABLE_GRASS && (!FABLE_FOLIAGE || FABLE_HAS_NORMAL)) {
-#ifdef FABLE_LITE_LEAN_DARKEN
         darken = fable_lean_darken(NORMAL, mapped_view, INV_VIEW_MATRIX);
-#else
-        vec3 amb_ref = normalize(vec3(fable_ambient_ref.x, fable_ambient_ref.z, fable_ambient_ref.y));
-        float bend = 0.5 * (dot(world_normal, amb_ref) + 1.0);
-        vec3 bent = normalize(mix(world_normal, amb_ref, bend));
-        FABLE_LITE_MP float nb = clamp(dot(bent, mapped_world), 0.0, 1.0);
-        darken = mix(fable_darkening, vec3(1.0), nb * nb);
-#endif
     }
+#if defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT)
     FABLE_LITE_MP vec3 ambient_half = vec3(0.0);
     if (FABLE_MODE > 3.5) {
         ambient_half = fable_bake_amb3(FABLE_LIGHTMAP_UV) * fable_lightmap_rgb() * darken;
@@ -734,20 +793,6 @@ void fragment() {
     EMISSION = alb.rgb * fable_ambient_occluded(ambient_half, combined_ao, darken);
     AO = combined_ao;
 #else
-    vec3 mapped_world = normalize((INV_VIEW_MATRIX * vec4(mapped_view, 0.0)).xyz);
-    FABLE_LITE_MP vec3 darken = vec3(1.0);
-    if (!FABLE_GRASS && (!FABLE_FOLIAGE || FABLE_HAS_NORMAL)) {
-#ifdef FABLE_LITE_LEAN_DARKEN
-        darken = fable_lean_darken(NORMAL, mapped_view, INV_VIEW_MATRIX);
-#else
-        vec3 amb_ref = normalize(vec3(fable_ambient_ref.x, fable_ambient_ref.z, fable_ambient_ref.y));
-        float bend = 0.5 * (dot(world_normal, amb_ref) + 1.0);
-        vec3 bent = normalize(mix(world_normal, amb_ref, bend));
-        FABLE_LITE_MP float nb = clamp(dot(bent, mapped_world), 0.0, 1.0);
-        darken = mix(fable_darkening, vec3(1.0), nb * nb);
-#endif
-    }
-
     if (FABLE_UNIFIED > 0.999) {
         FABLE_LITE_MP vec3 ambient_half = vec3(0.0);
         if (FABLE_MODE > 3.5) {
@@ -833,6 +878,7 @@ void fragment() {
         // World space, because the cube is a world-space environment, and off the MAPPED normal
         // (0351 1663-1666 reflect about r10, the normalised mapped normal). NORMAL inside
         // fragment() is still the interpolated one — NORMAL_MAP is applied after it returns.
+        vec3 mapped_world = normalize((INV_VIEW_MATRIX * vec4(mapped_view, 0.0)).xyz);
         vec3 incident = normalize((INV_VIEW_MATRIX * vec4(-VIEW, 0.0)).xyz);
         vec3 reflected = reflect(incident, mapped_world);
 
@@ -929,9 +975,23 @@ void fragment() {
 		ALBEDO = vec3(0.0);
 	}
 #endif
+#ifdef FABLE_LITE_NM_DIRECT
+    NORMAL = mapped_view;
+#endif
+#ifdef FABLE_LITE_AMBIENT_FOLD
+    EMISSION += fable_godot_ambient_fold(ALBEDO, AO, METALLIC);
+#endif
+#ifdef FABLE_LITE_FLAT_LEAVES
+    ALBEDO = ALBEDO * (fable_sun_colour * (0.5 * fable_direct_ao_for_light(v_combined_ao, true))) + EMISSION;
+    EMISSION = vec3(0.0);
+#endif
     }
     }
 
+#if defined(FABLE_DEBUG_CUTOUTS_DEPTH_ONLY) && !defined(FABLE_SOLID) && !defined(FABLE_TRANSLUCENT)
+    ALBEDO = vec3(0.0);
+    EMISSION = vec3(0.0);
+#endif
     // In Forward+ (`CURRENT_RENDERER == RENDERER_FORWARD_PLUS`), `depth_prepass_alpha` tests alpha
     // during depth pre-pass and shadow passes (`MODE_RENDER_DEPTH`, zero clustered `while` loops),
     // while `PASS_MODE_COLOR` emits zero `discard;` statements and relies on Hardware Early-Z +
@@ -947,9 +1007,6 @@ void fragment() {
         discard;
     }
 #endif
-#endif
-#ifdef FABLE_LITE
-#include "res://src/android/standard_lite_fragment_end.gdshaderinc"
 #endif
 }
 

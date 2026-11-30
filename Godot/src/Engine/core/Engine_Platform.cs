@@ -37,4 +37,25 @@ public static class Engine_Platform
 
 	/// <summary>Desktop Linux: Linux, and not Android running the linux-bionic runtime.</summary>
 	public static bool IsDesktopLinux => OperatingSystem.IsLinux() && !IsAndroid;
+
+	/// <summary>True when running under Godot's Forward Mobile renderer (on Android or desktop).</summary>
+	public static bool IsMobileRenderer
+	{
+		get
+		{
+			if (Engine_AppRoot.IsTestHost)
+			{
+				return false;
+			}
+
+			try
+			{
+				return string.Equals(Godot.RenderingServer.GetCurrentRenderingMethod(), "mobile", StringComparison.Ordinal);
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+	}
 }

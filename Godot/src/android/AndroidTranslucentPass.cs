@@ -82,12 +82,12 @@ public static class AndroidTranslucentPass
         translucent && Decide(On.Value, translucent, info?.SkinnedCount ?? 0);
 
     /// <summary>This model's part of the shared material key (Engine_MdlMaterial.TryCreateShared).</summary>
-    /// <remarks>Also split while `android_character_cull_back` is on (AndroidCharacterCull), or a character build
-    /// (AndroidCharacterShading), which draw a body's copy differently too, and while a prop lighting shortcut or
-    /// cut-out pre-pass is on (AndroidVertexLitProps, AndroidFlatCutouts, AndroidCutoutPrepass), which a body's copy
+    /// <remarks>Also split while `android_character_cull_back` is on (Engine_CharacterCull), or a character build
+    /// (Engine_CharacterShading), which draw a body's copy differently too, and while a prop lighting shortcut or
+    /// cut-out pre-pass is on (Engine_VertexLitProps, Engine_FlatCutouts, Engine_MobileCutoutPrepass), which a body's copy
     /// does not take.</remarks>
     public static string KeyPart(Refii.Models.MdlInfo info) =>
-        KeyPart(On.Value || AndroidCharacterCull.On || AndroidCharacterShading.On.Any ||
-            AndroidVertexLitProps.On || AndroidFlatCutouts.On || AndroidFlatCutouts.SwayingOn ||
-            AndroidCutoutPrepass.On, info.SkinnedCount);
+        KeyPart(On.Value || Refii.Models.Engine_CharacterCull.On || Refii.Models.Engine_CharacterShading.On.Any ||
+            Refii.Models.Engine_VertexLitProps.On || Refii.Models.Engine_FlatCutouts.On || Refii.Models.Engine_FlatCutouts.SwayingOn ||
+            Refii.Models.Engine_MobileCutoutPrepass.On, info.SkinnedCount);
 }

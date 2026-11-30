@@ -163,7 +163,7 @@ public static class Engine_WaterMaterial
         error = string.Empty;
         EnsureInitialized();
 
-        var shader = Refii.AndroidRuntime.AndroidWaterZenith.Load(ShaderPath);
+        var shader = Engine_WaterZenith.Load(ShaderPath);
         if (shader is null)
         {
             error = $"water shader missing at {ShaderPath}";

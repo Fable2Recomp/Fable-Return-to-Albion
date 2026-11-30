@@ -29,14 +29,14 @@ public sealed class AndroidLeanVaryingsTests
     private static readonly string TerrainFlatNoCliff = Modern(Engine_ShaderVariant.TerrainFlatNoCliffPath);
     private static readonly string TerrainPage = Modern(Engine_ShaderVariant.TerrainPagePath);
 
-    private const string Trim = AndroidLeanVaryings.TrimDefine;
-    private const string Pack = AndroidLeanVaryings.PackDefine;
-    private const string World = AndroidLeanVaryings.FragmentWorldDefine;
-    private const string ViewFrame = AndroidLeanVaryings.TerrainViewFrameDefine;
-    private const string Mediump = AndroidLeanVaryings.MediumpDefine;
-    private const string Near = AndroidGroundShading.NearDefine;
-    private const string PropWorld = AndroidLeanVaryings.PropFragmentWorldDefine;
-    private const string PackUv = AndroidLeanVaryings.PackLightmapUvDefine;
+    private const string Trim = Engine_LeanVaryings.TrimDefine;
+    private const string Pack = Engine_LeanVaryings.PackDefine;
+    private const string World = Engine_LeanVaryings.FragmentWorldDefine;
+    private const string ViewFrame = Engine_LeanVaryings.TerrainViewFrameDefine;
+    private const string Mediump = Engine_LeanVaryings.MediumpDefine;
+    private const string Near = Engine_GroundShading.NearDefine;
+    private const string PropWorld = Engine_LeanVaryings.PropFragmentWorldDefine;
+    private const string PackUv = Engine_LeanVaryings.PackLightmapUvDefine;
 
     private static string Modern(string litePath) => litePath.Replace("/lite/", "/lite/modern/", StringComparison.Ordinal);
 
@@ -77,9 +77,9 @@ public sealed class AndroidLeanVaryingsTests
     {
         foreach ((string key, string value) in new[]
         {
-            (AndroidLeanVaryings.TrimKey, "true"), (AndroidLeanVaryings.PackKey, "true"), (AndroidLeanVaryings.FragmentWorldKey, "false"),
-            (AndroidLeanVaryings.TerrainViewFrameKey, "false"), (AndroidLeanVaryings.MediumpKey, "false"),
-            (AndroidLeanVaryings.PropFragmentWorldKey, "false"), (AndroidLeanVaryings.PackLightmapUvKey, "false"),
+            (Engine_LeanVaryings.TrimKey, "true"), (Engine_LeanVaryings.PackKey, "true"), (Engine_LeanVaryings.FragmentWorldKey, "false"),
+            (Engine_LeanVaryings.TerrainViewFrameKey, "false"), (Engine_LeanVaryings.MediumpKey, "false"),
+            (Engine_LeanVaryings.PropFragmentWorldKey, "false"), (Engine_LeanVaryings.PackLightmapUvKey, "false"),
         })
         {
             RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
@@ -96,39 +96,39 @@ public sealed class AndroidLeanVaryingsTests
         AssertThat(Mediump).IsEqual("FABLE_LITE_MEDIUMP_VARYINGS");
         AssertThat(PropWorld).IsEqual("FABLE_LITE_PROP_FRAGMENT_WORLD");
         AssertThat(PackUv).IsEqual("FABLE_LITE_PACK_LIGHTMAP_UV");
-        AssertThat(AndroidLeanVaryings.PropFragmentWorldKey).IsEqual("lite_prop_fragment_world");
-        AssertThat(AndroidLeanVaryings.PackLightmapUvKey).IsEqual("lite_pack_lightmap_uv");
+        AssertThat(Engine_LeanVaryings.PropFragmentWorldKey).IsEqual("lite_prop_fragment_world");
+        AssertThat(Engine_LeanVaryings.PackLightmapUvKey).IsEqual("lite_pack_lightmap_uv");
     }
 
     [TestCase]
     public void TheDefinesFollowTheKeys()
     {
-        AssertThat(AndroidLeanVaryings.Wanted(new Dictionary<string, string>())).IsEqual(AndroidLeanVaryings.Defaults);
-        AssertThat(AndroidLeanVaryings.DefinesFor(AndroidLeanVaryings.Defaults)).IsEqual(new[] { Trim, Pack });
-        var off = new Dictionary<string, string> { [AndroidLeanVaryings.TrimKey] = "false", [AndroidLeanVaryings.PackKey] = "false" };
-        AssertThat(AndroidLeanVaryings.DefinesFor(AndroidLeanVaryings.Wanted(off))).IsEmpty();
+        AssertThat(Engine_LeanVaryings.Wanted(new Dictionary<string, string>())).IsEqual(Engine_LeanVaryings.Defaults);
+        AssertThat(Engine_LeanVaryings.DefinesFor(Engine_LeanVaryings.Defaults)).IsEqual(new[] { Trim, Pack });
+        var off = new Dictionary<string, string> { [Engine_LeanVaryings.TrimKey] = "false", [Engine_LeanVaryings.PackKey] = "false" };
+        AssertThat(Engine_LeanVaryings.DefinesFor(Engine_LeanVaryings.Wanted(off))).IsEmpty();
         var all = new Dictionary<string, string>
         {
-            [AndroidLeanVaryings.FragmentWorldKey] = "true", [AndroidLeanVaryings.TerrainViewFrameKey] = "true", [AndroidLeanVaryings.MediumpKey] = "true",
-            [AndroidLeanVaryings.PropFragmentWorldKey] = "true", [AndroidLeanVaryings.PackLightmapUvKey] = "true",
+            [Engine_LeanVaryings.FragmentWorldKey] = "true", [Engine_LeanVaryings.TerrainViewFrameKey] = "true", [Engine_LeanVaryings.MediumpKey] = "true",
+            [Engine_LeanVaryings.PropFragmentWorldKey] = "true", [Engine_LeanVaryings.PackLightmapUvKey] = "true",
         };
         // The props-only world is in the whole one already.
-        AssertThat(AndroidLeanVaryings.DefinesFor(AndroidLeanVaryings.Wanted(all))).IsEqual(new[] { Trim, Pack, World, ViewFrame, Mediump, PackUv });
-        var props = new Dictionary<string, string> { [AndroidLeanVaryings.PropFragmentWorldKey] = "true", [AndroidLeanVaryings.PackLightmapUvKey] = "true" };
-        AssertThat(AndroidLeanVaryings.DefinesFor(AndroidLeanVaryings.Wanted(props))).IsEqual(new[] { Trim, Pack, PropWorld, PackUv });
+        AssertThat(Engine_LeanVaryings.DefinesFor(Engine_LeanVaryings.Wanted(all))).IsEqual(new[] { Trim, Pack, World, ViewFrame, Mediump, PackUv });
+        var props = new Dictionary<string, string> { [Engine_LeanVaryings.PropFragmentWorldKey] = "true", [Engine_LeanVaryings.PackLightmapUvKey] = "true" };
+        AssertThat(Engine_LeanVaryings.DefinesFor(Engine_LeanVaryings.Wanted(props))).IsEqual(new[] { Trim, Pack, PropWorld, PackUv });
         // The UV2 pack rides the packed colour, so not without it.
-        props[AndroidLeanVaryings.PackKey] = "false";
-        AssertThat(AndroidLeanVaryings.DefinesFor(AndroidLeanVaryings.Wanted(props))).IsEqual(new[] { Trim, PropWorld });
-        // Off a phone the process composes none of them.
-        AssertThat(AndroidLeanVaryings.Defines()).IsEmpty();
+        props[Engine_LeanVaryings.PackKey] = "false";
+        AssertThat(Engine_LeanVaryings.DefinesFor(Engine_LeanVaryings.Wanted(props))).IsEqual(new[] { Trim, PropWorld });
+        // In the test host, none are composed.
+        AssertThat(Engine_LeanVaryings.Defines()).IsEmpty();
     }
 
     /// <summary>The process list carries them, and only a lite build sees the include; a full shader keeps every varying, as upstream writes it.</summary>
     [TestCase]
     public void TheHookAndTheFullShaders()
     {
-        AssertThat(Source("res://src/android/Engine_ShaderVariant.cs"))
-            .Contains(".Concat(Refii.AndroidRuntime.AndroidLeanVaryings.Defines())");
+        AssertThat(Source("res://src/Engine/material/Engine_ShaderVariant.cs"))
+            .Contains(".Concat(Engine_LeanVaryings.Defines())");
         foreach (string full in new[] { Engine_ShaderFamily.StandardCulledPath, Engine_ShaderVariant.TerrainFullPath })
         {
             string code = Engine_ShaderCeilingSource.Preprocess(Source(full), full, Include);
@@ -242,7 +242,7 @@ public sealed class AndroidLeanVaryingsTests
         // A solid prop under trim has no fade to pack.
         AssertThat(Defines(Lite(CulledModern, Near, Trim, Pack), "#define v_tree_fade COLOR.g")).IsFalse();
 
-        string vertexAo = Lite(CulledModern, AndroidGroundShading.VertexDefine, Trim, Pack);
+        string vertexAo = Lite(CulledModern, Engine_GroundShading.VertexDefine, Trim, Pack);
         AssertThat(Declares(vertexAo, "v_prop_ground_ao")).IsFalse();
         AssertThat(Stage(vertexAo, "vertex").Contains("COLOR.rba = fable_vertex_prop_ground_ao(COLOR.a, world_at).xyz;", StringComparison.Ordinal)).IsTrue();
         AssertThat(Defines(vertexAo, "#define v_prop_ground_ao vec4(COLOR.r, COLOR.b, COLOR.a, instance_baked_ao > 0.001 ? instance_baked_ao : 1.0)")).IsTrue();
@@ -317,7 +317,7 @@ public sealed class AndroidLeanVaryingsTests
             new[] { Near, Trim, Pack },
             new[] { Near, Pack, PackUv },
             new[] { Near, Trim, PackUv },
-            new[] { AndroidGroundShading.VertexDefine, Trim, Pack, PackUv },
+            new[] { Engine_GroundShading.VertexDefine, Trim, Pack, PackUv },
         })
         {
             AssertThat(Defines(Lite(CulledModern, defines), "#define FABLE_LIGHTMAP_UV UV2")).OverrideFailureMessage(string.Join(",", defines)).IsTrue();
@@ -374,17 +374,13 @@ public sealed class AndroidLeanVaryingsTests
         AssertThat(flatvs.Code.Contains("float(v_fog_t.x)", StringComparison.Ordinal)).IsTrue();
     }
 
-    /// <summary>The include is the phone's, and the shared files keep one hook each.</summary>
+    /// <summary>The shared lite varyings helper lives under Engine/material and is hooked once by fable_lighting.</summary>
     [TestCase]
     public void TheIncludeIsThePhonesAndHookedOnce()
     {
-        // fable_lighting hooks the phone's lighting functions once; they include the varyings' switches once.
         string lighting = Source("res://src/Engine/material/fable_lighting.gdshaderinc");
-        AssertThat(Regex.Matches(lighting, Regex.Escape("#include \"res://src/android/fable_lite_lighting.gdshaderinc\"")).Count).IsEqual(1);
-        AssertThat(lighting.Contains("fable_lite_varyings", StringComparison.Ordinal)).IsFalse();
-        string phone = Source("res://src/android/fable_lite_lighting.gdshaderinc");
-        AssertThat(Regex.Matches(phone, Regex.Escape("#include \"res://src/android/fable_lite_varyings.gdshaderinc\"")).Count).IsEqual(1);
-        AssertThat(Source("res://src/android/fable_lite_varyings.gdshaderinc").Contains("void light()", StringComparison.Ordinal)).IsFalse();
+        AssertThat(Regex.Matches(lighting, Regex.Escape("#include \"res://src/Engine/material/fable_varyings_lite.gdshaderinc\"")).Count).IsEqual(1);
+        AssertThat(Source("res://src/Engine/material/fable_varyings_lite.gdshaderinc").Contains("void light()", StringComparison.Ordinal)).IsFalse();
         AssertThat(Source("res://src/Engine/material/standard_material_body.gdshaderinc").Contains("FABLE_LITE_TRIM_VARYINGS", StringComparison.Ordinal)).IsFalse();
         AssertThat(Source("res://src/Engine/level/terrain/terrain_splat_body.gdshaderinc").Contains("FABLE_LITE_FRAGMENT_WORLD", StringComparison.Ordinal)).IsFalse();
     }

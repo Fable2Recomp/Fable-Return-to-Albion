@@ -24,11 +24,11 @@ public sealed class AndroidCharacterShadingTests
     private const string CulledModern = "res://src/Engine/material/lite/modern/standard_material_culled_lite.gdshader";
     private const string TwoSidedModern = "res://src/Engine/material/lite/modern/standard_material_lite.gdshader";
 
-    private const string Trim = AndroidLeanVaryings.TrimDefine;
-    private const string Pack = AndroidLeanVaryings.PackDefine;
-    private const string Near = AndroidGroundShading.NearDefine;
+    private const string Trim = Engine_LeanVaryings.TrimDefine;
+    private const string Pack = Engine_LeanVaryings.PackDefine;
+    private const string Near = Engine_GroundShading.NearDefine;
 
-    private static readonly AndroidCharacterShading.Process Plain = new(false, false, true, true);
+    private static readonly Engine_CharacterShading.Process Plain = new(false, false, true, true);
 
     private static string Lite(string path, params string[] extra) => LiteAoDefinesTests.Lite(path, extra);
 
@@ -48,10 +48,10 @@ public sealed class AndroidCharacterShadingTests
     {
         foreach ((string key, string value, RuntimeCVarType type) in new[]
         {
-            (AndroidCharacterShading.LiteKey, "false", RuntimeCVarType.Bool),
-            (AndroidCharacterShading.NormalMapsKey, "full", RuntimeCVarType.String),
-            (AndroidCharacterShading.FragmentWorldKey, "false", RuntimeCVarType.Bool),
-            (AndroidCharacterShading.GroundAoKey, "near", RuntimeCVarType.String),
+            (Engine_CharacterShading.LiteKey, "false", RuntimeCVarType.Bool),
+            (Engine_CharacterShading.NormalMapsKey, "full", RuntimeCVarType.String),
+            (Engine_CharacterShading.FragmentWorldKey, "false", RuntimeCVarType.Bool),
+            (Engine_CharacterShading.GroundAoKey, "near", RuntimeCVarType.String),
             (AndroidCharacterLevers.FarSinglePassKey, "0", RuntimeCVarType.Double),
         })
         {
@@ -67,19 +67,19 @@ public sealed class AndroidCharacterShadingTests
     [TestCase]
     public void TheSettingsReadAsWritten()
     {
-        AssertThat(AndroidCharacterShading.Wanted(new Dictionary<string, string>())).IsEqual(AndroidCharacterShading.Defaults);
-        AssertThat(AndroidCharacterShading.Defaults.Any).IsFalse();
-        AndroidCharacterShading.Levers all = AndroidCharacterShading.Wanted(new Dictionary<string, string>
+        AssertThat(Engine_CharacterShading.Wanted(new Dictionary<string, string>())).IsEqual(Engine_CharacterShading.Defaults);
+        AssertThat(Engine_CharacterShading.Defaults.Any).IsFalse();
+        Engine_CharacterShading.Levers all = Engine_CharacterShading.Wanted(new Dictionary<string, string>
         {
-            [AndroidCharacterShading.LiteKey] = "true",
-            [AndroidCharacterShading.NormalMapsKey] = "\"fast\"",
-            [AndroidCharacterShading.FragmentWorldKey] = "true",
-            [AndroidCharacterShading.GroundAoKey] = "origin",
+            [Engine_CharacterShading.LiteKey] = "true",
+            [Engine_CharacterShading.NormalMapsKey] = "\"fast\"",
+            [Engine_CharacterShading.FragmentWorldKey] = "true",
+            [Engine_CharacterShading.GroundAoKey] = "origin",
         });
-        AssertThat(all).IsEqual(new AndroidCharacterShading.Levers(true, true, true, AndroidCharacterShading.GroundAo.Origin));
-        AssertThat(AndroidCharacterShading.ParseGround("off") == AndroidCharacterShading.GroundAo.Off).IsTrue();
-        AssertThat(AndroidCharacterShading.ParseGround("sideways") == AndroidCharacterShading.GroundAo.Near).IsTrue();
-        AssertThat(AndroidCharacterShading.Wanted(new Dictionary<string, string> { [AndroidCharacterShading.NormalMapsKey] = "direct" }).FastNormalMaps).IsFalse();
+        AssertThat(all).IsEqual(new Engine_CharacterShading.Levers(true, true, true, Engine_CharacterShading.GroundAo.Origin));
+        AssertThat(Engine_CharacterShading.ParseGround("off") == Engine_CharacterShading.GroundAo.Off).IsTrue();
+        AssertThat(Engine_CharacterShading.ParseGround("sideways") == Engine_CharacterShading.GroundAo.Near).IsTrue();
+        AssertThat(Engine_CharacterShading.Wanted(new Dictionary<string, string> { [Engine_CharacterShading.NormalMapsKey] = "direct" }).FastNormalMaps).IsFalse();
         AssertThat(AndroidCharacterLevers.WantedPassMetres(new Dictionary<string, string>())).IsEqual(0f);
         AssertThat(AndroidCharacterLevers.WantedPassMetres(new Dictionary<string, string> { [AndroidCharacterLevers.FarSinglePassKey] = "15" })).IsEqual(15f);
         AssertThat(AndroidCharacterLevers.WantedPassMetres(new Dictionary<string, string> { [AndroidCharacterLevers.FarSinglePassKey] = "-2" })).IsEqual(0f);
@@ -89,46 +89,46 @@ public sealed class AndroidCharacterShadingTests
     [TestCase]
     public void OnlyCharacters()
     {
-        var lite = new AndroidCharacterShading.Levers(true, false, false, AndroidCharacterShading.GroundAo.Near);
-        AssertThat(AndroidCharacterShading.Decide(lite, 3)).IsTrue();
-        AssertThat(AndroidCharacterShading.Decide(lite, 0)).IsFalse();
-        AssertThat(AndroidCharacterShading.Decide(AndroidCharacterShading.Defaults, 3)).IsFalse();
-        AssertThat(AndroidCharacterShading.Decide(lite with { Lite = false, Ground = AndroidCharacterShading.GroundAo.Off }, 1)).IsTrue();
+        var lite = new Engine_CharacterShading.Levers(true, false, false, Engine_CharacterShading.GroundAo.Near);
+        AssertThat(Engine_CharacterShading.Decide(lite, 3)).IsTrue();
+        AssertThat(Engine_CharacterShading.Decide(lite, 0)).IsFalse();
+        AssertThat(Engine_CharacterShading.Decide(Engine_CharacterShading.Defaults, 3)).IsFalse();
+        AssertThat(Engine_CharacterShading.Decide(lite with { Lite = false, Ground = Engine_CharacterShading.GroundAo.Off }, 1)).IsTrue();
     }
 
     /// <summary>The exact set: the marker, and the bake fold only on a modern build; the others only where the process differs.</summary>
     [TestCase]
     public void TheDefinesFollowTheSettingsAndTheProcess()
     {
-        var lite = new AndroidCharacterShading.Levers(true, false, false, AndroidCharacterShading.GroundAo.Near);
-        AssertThat(AndroidCharacterShading.DefinesFor(lite, true, Plain))
-            .IsEqual(new[] { AndroidCharacterShading.Define, AndroidCharacterShading.BakeNoneDefine });
+        var lite = new Engine_CharacterShading.Levers(true, false, false, Engine_CharacterShading.GroundAo.Near);
+        AssertThat(Engine_CharacterShading.DefinesFor(lite, true, Plain))
+            .IsEqual(new[] { Engine_CharacterShading.Define, Engine_CharacterShading.BakeNoneDefine });
         // Under the fable model the probe and no bake differ: the mode stays the instance's.
-        AssertThat(AndroidCharacterShading.DefinesFor(lite, false, Plain)).IsEqual(new[] { AndroidCharacterShading.Define });
+        AssertThat(Engine_CharacterShading.DefinesFor(lite, false, Plain)).IsEqual(new[] { Engine_CharacterShading.Define });
 
-        var all = new AndroidCharacterShading.Levers(true, true, true, AndroidCharacterShading.GroundAo.Origin);
-        AssertThat(AndroidCharacterShading.DefinesFor(all, true, Plain)).IsEqual(new[]
+        var all = new Engine_CharacterShading.Levers(true, true, true, Engine_CharacterShading.GroundAo.Origin);
+        AssertThat(Engine_CharacterShading.DefinesFor(all, true, Plain)).IsEqual(new[]
         {
-            AndroidCharacterShading.Define, AndroidCharacterShading.BakeNoneDefine, "FABLE_LITE_NM_DERIV",
-            AndroidLeanVaryings.PropFragmentWorldDefine, AndroidCharacterShading.GroundFromOriginDefine,
+            Engine_CharacterShading.Define, Engine_CharacterShading.BakeNoneDefine, "FABLE_LITE_NM_DERIV",
+            Engine_LeanVaryings.PropFragmentWorldDefine, Engine_CharacterShading.GroundFromOriginDefine,
         });
 
         // What the process states already splits no build.
-        var lean = new AndroidCharacterShading.Process(NoTangentFrame: true, PropFragmentWorld: true, NearGroundAo: false, GroundAoLive: true);
-        AssertThat(AndroidCharacterShading.DefinesFor(all with { Lite = false }, true, lean)).IsEmpty();
-        var off = all with { Lite = false, FastNormalMaps = false, FragmentWorld = false, Ground = AndroidCharacterShading.GroundAo.Off };
-        AssertThat(AndroidCharacterShading.DefinesFor(off, true, Plain)).IsEqual(new[] { AndroidGroundShading.NoPropDefine });
-        AssertThat(AndroidCharacterShading.DefinesFor(off, true, Plain with { GroundAoLive = false })).IsEmpty();
+        var lean = new Engine_CharacterShading.Process(NoTangentFrame: true, PropFragmentWorld: true, NearGroundAo: false, GroundAoLive: true);
+        AssertThat(Engine_CharacterShading.DefinesFor(all with { Lite = false }, true, lean)).IsEmpty();
+        var off = all with { Lite = false, FastNormalMaps = false, FragmentWorld = false, Ground = Engine_CharacterShading.GroundAo.Off };
+        AssertThat(Engine_CharacterShading.DefinesFor(off, true, Plain)).IsEqual(new[] { Engine_GroundShading.NoPropDefine });
+        AssertThat(Engine_CharacterShading.DefinesFor(off, true, Plain with { GroundAoLive = false })).IsEmpty();
     }
 
     /// <summary>The exact set takes the folds that split no build where the process folds none; otherwise the process's.</summary>
     [TestCase]
     public void TheExactSetFoldsTheConstantFlags()
     {
-        var lite = new AndroidCharacterShading.Levers(true, false, false, AndroidCharacterShading.GroundAo.Near);
-        AssertThat(AndroidCharacterShading.FoldScopeFor(Engine_ShaderSpecialisation.FoldScope.Off, lite) == Engine_ShaderSpecialisation.FoldScope.Const).IsTrue();
-        AssertThat(AndroidCharacterShading.FoldScopeFor(Engine_ShaderSpecialisation.FoldScope.All, lite) == Engine_ShaderSpecialisation.FoldScope.All).IsTrue();
-        AssertThat(AndroidCharacterShading.FoldScopeFor(Engine_ShaderSpecialisation.FoldScope.Off, lite with { Lite = false, FastNormalMaps = true })
+        var lite = new Engine_CharacterShading.Levers(true, false, false, Engine_CharacterShading.GroundAo.Near);
+        AssertThat(Engine_CharacterShading.FoldScopeFor(Engine_ShaderSpecialisation.FoldScope.Off, lite) == Engine_ShaderSpecialisation.FoldScope.Const).IsTrue();
+        AssertThat(Engine_CharacterShading.FoldScopeFor(Engine_ShaderSpecialisation.FoldScope.All, lite) == Engine_ShaderSpecialisation.FoldScope.All).IsTrue();
+        AssertThat(Engine_CharacterShading.FoldScopeFor(Engine_ShaderSpecialisation.FoldScope.Off, lite with { Lite = false, FastNormalMaps = true })
             == Engine_ShaderSpecialisation.FoldScope.Off).IsTrue();
     }
 
@@ -142,7 +142,7 @@ public sealed class AndroidCharacterShadingTests
         foreach (string path in new[] { Culled, CulledModern, TwoSidedModern })
         {
             string plain = Lite(path, Trim, Pack, Near);
-            string character = Lite(path, Trim, Pack, Near, AndroidCharacterShading.Define);
+            string character = Lite(path, Trim, Pack, Near, Engine_CharacterShading.Define);
             AssertThat(Defines(character, "#define FABLE_LIGHTMAP_UV vec2(0.0)")).OverrideFailureMessage(path).IsTrue();
             // A solid build under the trim has no fade already; a two-sided one reads the constant.
             AssertThat(Defines(character, "#define v_tree_fade 1.0")).OverrideFailureMessage(path).IsEqual(path == TwoSidedModern);
@@ -152,11 +152,11 @@ public sealed class AndroidCharacterShadingTests
         }
 
         // Without the trim too (the varyings' own switch), the coordinate is still the constant.
-        AssertThat(Defines(Lite(CulledModern, AndroidCharacterShading.Define), "#define FABLE_LIGHTMAP_UV vec2(0.0)")).IsTrue();
+        AssertThat(Defines(Lite(CulledModern, Engine_CharacterShading.Define), "#define FABLE_LIGHTMAP_UV vec2(0.0)")).IsTrue();
         // The two-sided plain build keeps its fade.
         AssertThat(Defines(Lite(TwoSidedModern, Trim, Pack, Near), "#define v_tree_fade COLOR.g")).IsTrue();
         // The modern fold: no bake mode but none, so no amb3 lookup.
-        string folded = Lite(CulledModern, Trim, Pack, Near, AndroidCharacterShading.Define, AndroidCharacterShading.BakeNoneDefine);
+        string folded = Lite(CulledModern, Trim, Pack, Near, Engine_CharacterShading.Define, Engine_CharacterShading.BakeNoneDefine);
         AssertThat(Defines(folded, "#define FABLE_MODE 0.0")).IsTrue();
     }
 
@@ -169,7 +169,7 @@ public sealed class AndroidCharacterShadingTests
         string plain = Stage(Lite(CulledModern, Trim, Pack, Near), "vertex");
         AssertThat(plain.Contains(Taps, StringComparison.Ordinal)).IsTrue();
         AssertThat(plain.Contains(Origin, StringComparison.Ordinal)).IsFalse();
-        string origin = Stage(Lite(CulledModern, Trim, Pack, Near, AndroidCharacterShading.Define, AndroidCharacterShading.GroundFromOriginDefine), "vertex");
+        string origin = Stage(Lite(CulledModern, Trim, Pack, Near, Engine_CharacterShading.Define, Engine_CharacterShading.GroundFromOriginDefine), "vertex");
         AssertThat(origin.Contains(Origin, StringComparison.Ordinal)).IsTrue();
         AssertThat(origin.Contains(Taps, StringComparison.Ordinal)).IsFalse();
         AssertThat(origin.Contains("texelFetch(fable_terrain_contact_ao", StringComparison.Ordinal)).IsFalse();
@@ -179,11 +179,11 @@ public sealed class AndroidCharacterShadingTests
     [TestCase]
     public void TheHooks()
     {
-        string lite = Source("res://src/android/Engine_MdlMaterial.Lite.cs");
-        AssertThat(lite).Contains("AndroidCharacterShading.For(info)");
-        AssertThat(lite).Contains("AndroidCharacterShading.Defines(path)");
-        AssertThat(Source("res://src/android/Engine_ShaderSpecialisation.cs")).Contains("AndroidCharacterShading.On.Any");
-        AssertThat(Source("res://src/android/AndroidTranslucentPass.cs")).Contains("AndroidCharacterShading.On.Any");
+        string lite = Source("res://src/Engine/material/Engine_MdlMaterial.Lite.cs");
+        AssertThat(lite).Contains("Engine_CharacterShading.For(info)");
+        AssertThat(lite).Contains("Engine_CharacterShading.Defines(path)");
+        AssertThat(Source("res://src/Engine/material/Engine_ShaderSpecialisation.cs")).Contains("Engine_CharacterShading.On.Any");
+        AssertThat(Source("res://src/android/AndroidTranslucentPass.cs")).Contains("Engine_CharacterShading.On.Any");
     }
 
     /// <summary>Off a phone no character build is made and the shared material keys are as they were.</summary>
@@ -195,8 +195,8 @@ public sealed class AndroidCharacterShadingTests
             return;
         }
 
-        AssertThat(AndroidCharacterShading.On).IsEqual(AndroidCharacterShading.Defaults);
-        AssertThat(AndroidCharacterShading.For(new MdlInfo { SkinnedCount = 2 })).IsFalse();
+        AssertThat(Engine_CharacterShading.On).IsEqual(Engine_CharacterShading.Defaults);
+        AssertThat(Engine_CharacterShading.For(new MdlInfo { SkinnedCount = 2 })).IsFalse();
         AssertThat(AndroidTranslucentPass.KeyPart(new MdlInfo { SkinnedCount = 2 })).IsEqual(string.Empty);
         AssertThat(AndroidCharacterLevers.FarSinglePassMetres).IsEqual(0f);
     }

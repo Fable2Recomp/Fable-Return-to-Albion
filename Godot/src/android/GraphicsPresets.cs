@@ -248,8 +248,8 @@ public static class GraphicsPresets
             // picture. Galaxy S10e at Medium, Bower Lake 17.8 / 17.9 -> 16.5 / 16.5 Mcycles (-7.5%); OnePlus 7 Pro at
             // Medium, Oakfield pub 46.5 / 46.9 -> 44.3 / 45.0 GPU ms (-4%), Bowerstone Market 37.8 / 38.5 -> 36.8 /
             // 36.4 (-4%); about -1% on the Galaxy S25+ at High (2026-11-16, two shuffled launches each). Medium, High
-            // and Ultra run the fable model; Low's modern one never takes it (AndroidFableAmbientOff.ChosenFor).
-            [Refii.AndroidRuntime.AndroidFableAmbientOff.Key] = "true",
+            // and Ultra run the fable model; Low's modern one never takes it (Engine_FableAmbientOff.ChosenFor).
+            [Refii.Lighting.Engine_FableAmbientOff.Key] = "true",
             // Occlusion culling from the town buildings' own walls, but only while one stands within 50 m
             // (occlusion_auto_metres; off past 75 m), so forests, lakes and fields pay nothing for it. Bowerstone
             // Market, Fairfax road, two shuffled launches each (2026-11-16): Galaxy S10e at Medium 23.2 / 23.5 -> 19.3 /
@@ -293,7 +293,7 @@ public static class GraphicsPresets
             // godot-patches/0012): Godot Mobile otherwise orders them by shader and material alone, and an
             // Adreno shades the pixels a later, nearer surface covers. Galaxy S25+ at Ultra 17.3 / 17.1 / 17.0 ->
             // 16.0 / 15.8 / 15.8 Mcycles a frame (-7%) (Oakfield 13:00, 2026-11-15, three shuffled launches).
-            [Refii.AndroidRuntime.AndroidOpaqueOrder.FrontToBackKey] = "true",
+            [Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey] = "true",
             // Scenery's generated levels go two steps coarser for far away, switched by the same pixel rule
             // (mesh_lod_pixels), so the picture at the threshold is the same: at Oakfield's Rookridge road,
             // Galaxy S10e at Low 18.1 / 18.1 -> 17.7 / 17.5 Mcycles, OnePlus 7 Pro at Medium 91.3 / 89.0 ->
@@ -307,16 +307,16 @@ public static class GraphicsPresets
             // Normal maps drawn through the meshes' tangents, as on desktop (Low turns them off).
             [Refii.Models.Engine_ShaderVariant.NormalMapsKey] = "full",
             // Leaves lit by their own facing (Low draws them flat-lit).
-            [Refii.AndroidRuntime.AndroidFlatLeaves.Key] = "false",
+            [Refii.Models.Engine_FlatLeaves.Key] = "false",
             // Props lit per pixel (Low lights them at their corners).
-            [Refii.AndroidRuntime.AndroidVertexLitProps.Key] = "false",
+            [Refii.Models.Engine_VertexLitProps.Key] = "false",
             // Props lit at their corners keep Godot's per-corner highlight (Low drops it); nothing without
             // lite_vertex_lit_props.
-            [Refii.AndroidRuntime.AndroidVertexLitProps.NoSpecularKey] = "false",
-            [Refii.AndroidRuntime.AndroidFlatCutouts.Key] = "false",
+            [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "false",
+            [Refii.Models.Engine_FlatCutouts.Key] = "false",
             // Hedges and bushes not drawn depth first (Medium's since revision 27): not yet measured on the draw-bound
             // S25+, where the extra draws may cost more than the pixels they save.
-            [Refii.AndroidRuntime.AndroidCutoutPrepass.Key] = "false",
+            [Refii.Models.Engine_MobileCutoutPrepass.Key] = "false",
             // The fable lighting model a phone has run since the preview, not Low's modern one: on the
             // S10e High costs less under it.
             ["android_modern_lighting"] = "false",
@@ -324,10 +324,10 @@ public static class GraphicsPresets
             // puts them back: the fog's lean sums, the ground-contact shadow's exact fetch near the ground,
             // objects' positions and indoor light map coordinates handed on by their vertices, the modern
             // blend read per pixel.
-            [Refii.AndroidRuntime.AndroidLeanShading.FogKey] = "lean",
-            [Refii.AndroidRuntime.AndroidGroundShading.Key] = "near",
-            [Refii.AndroidRuntime.AndroidLeanVaryings.PropFragmentWorldKey] = "false",
-            [Refii.AndroidRuntime.AndroidLeanVaryings.PackLightmapUvKey] = "false",
+            [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = "lean",
+            [Refii.Models.Engine_GroundShading.Key] = "near",
+            [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
+            [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "false",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "false",
             // The touch controls in the UI layer's 2D pass, and the sky's unread radiance map held
             // small (the dome's sun on the 15 Hz atmosphere tick): S25+ 15.9 / 16.1 -> 15.8 / 15.5
@@ -421,7 +421,7 @@ public static class GraphicsPresets
             // The fog's three exact trims (the sun's angle through the view matrix, the volumetric cancel and the
             // unit fog scale compiled out): the same picture to rounding. OnePlus 7 Pro at Medium, Oakfield's
             // Rookridge road: 59.7 / 59.8 against 60.7 / 64.2 GPU ms without (-4%, 2026-11-16). Every preset.
-            [Refii.AndroidRuntime.AndroidFogTrims.Key] = "true",
+            [Refii.Models.Engine_FogTrims.Key] = "true",
             // Every tree to its stated reach (about a kilometre), the setting's own default. Three quarters of
             // the undergrowth, as Medium.
             ["tree_far_reach"] = "0",
@@ -504,7 +504,7 @@ public static class GraphicsPresets
             // Tree leaves drawn unshaded, lit at half the sun's Lambert instead of their own facing:
             // about 4% of the S10e's frame in Oakfield at 13:00 and at night (2026-11-14), where trees
             // are 40-45% of it. Crowns lose their sunlit and shaded sides; lamps don't light leaves.
-            [Refii.AndroidRuntime.AndroidFlatLeaves.Key] = "true",
+            [Refii.Models.Engine_FlatLeaves.Key] = "true",
             // The 2D layer and the world's finished image drawn at the layout size (about 1560 x 739) and
             // stretched to the screen: the tone-map pass and every 2D pass touch half the pixels of a
             // 2280 x 1080 screen. Galaxy S10e in Oakfield, 13:00: 19.5 / 19.2 / 19.0 -> 17.5 / 17.8 / 18.3 Mcycles a frame (-7%, 2026-11-15, shuffled launches). Text and the
@@ -523,14 +523,14 @@ public static class GraphicsPresets
             // Props and buildings vertex-lit by Godot's own light functions (foliage and cut-outs stay per
             // pixel): S10e 23.8 -> 22.6 Mcycles (-5%), OnePlus 7 Pro 43.7 -> 40.8 GPU ms (-7%) in Oakfield at
             // 13:00 (2026-11-14, three shuffled launches each). Lamp pools follow a wall's vertices.
-            [Refii.AndroidRuntime.AndroidVertexLitProps.Key] = "true",
+            [Refii.Models.Engine_VertexLitProps.Key] = "true",
             // And without Godot's per-corner highlight on materials that are not authored PBR: OnePlus 7 Pro at Low,
             // Bowerstone Market at 23:30, 20.5 / 20.5 -> 19.8 / 19.3 GPU ms (-5%); nothing by day (20.1 / 21.2
             // against 20.8 / 20.3) (2026-11-16). Props lose their highlight under lamps.
-            [Refii.AndroidRuntime.AndroidVertexLitProps.NoSpecularKey] = "true",
+            [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "true",
             // Hedges, brambles and other cut-out props lit flat, as the trees' leaves are: S10e at Low, Oakfield's
             // Rookridge road 19.9 / 20.5 -> 18.4 / 18.1 Mcycles (-10%); nothing at the pub or the cemetery (2026-11-15).
-            [Refii.AndroidRuntime.AndroidFlatCutouts.Key] = "true",
+            [Refii.Models.Engine_FlatCutouts.Key] = "true",
             // Low (lean)'s, since revision 19. The modern lighting model instead of the fable one; lean
             // modern (android_lean_modern, on by default) keeps effects, crowds and lamps near the fable
             // cost. On the S10e on 2026-11-12, GPU work in Mcycles a frame: Low under lean modern 17.7;
@@ -539,19 +539,19 @@ public static class GraphicsPresets
             ["android_modern_lighting"] = "true",
             // The fog's thickness read from a small table built when the atmosphere changes, instead of a
             // power and three exponentials per pixel: within a fifth of a level of 255. Under the modern
-            // model only (AndroidLeanShading.FogFor): under the fable one it cost the S10e 8%, where under
+            // model only (Engine_AtmosphereExtinctionLut.FogFor): under the fable one it cost the S10e 8%, where under
             // the modern one it saves 8%.
-            [Refii.AndroidRuntime.AndroidLeanShading.FogKey] = "table",
+            [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = "table",
             // The modern model's fixed blend (and baked AO at its default strength) compiled in.
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "true",
             // Objects work out their world position per pixel (the ground keeps its own), and solid
             // objects' indoor light map coordinates ride the vertex colour: fewer values an object's pixel
             // reads from its vertices (12 instead of 23 with fast normal maps; fewer still with them off).
-            [Refii.AndroidRuntime.AndroidLeanVaryings.PropFragmentWorldKey] = "true",
-            [Refii.AndroidRuntime.AndroidLeanVaryings.PackLightmapUvKey] = "true",
+            [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "true",
+            [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "true",
             // No contact shadow under objects and walls (the stone keeps its bumps): 13.8 against the
             // bundle's 14.7 Mcycles with it, 10.6% under Low lean modern's 15.5 (S10e, 2026-11-12, n=2).
-            [Refii.AndroidRuntime.AndroidGroundShading.Key] = "off",
+            [Refii.Models.Engine_GroundShading.Key] = "off",
         };
 
     /// <summary>
@@ -578,9 +578,9 @@ public static class GraphicsPresets
             // (2026-11-16). Half the distance from revision 21 until 22.
             [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "1",
             // And its leaves lit by their own facing, its props per pixel.
-            [Refii.AndroidRuntime.AndroidFlatLeaves.Key] = "false",
-            [Refii.AndroidRuntime.AndroidVertexLitProps.Key] = "false",
-            [Refii.AndroidRuntime.AndroidVertexLitProps.NoSpecularKey] = "false",
+            [Refii.Models.Engine_FlatLeaves.Key] = "false",
+            [Refii.Models.Engine_VertexLitProps.Key] = "false",
+            [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "false",
             // Low's flat-lit hedges and other cut-out props stay (lite_flat_cutouts, Medium's since revision 23):
             // hedges read a little brighter and flatter. Medium, Oakfield's Rookridge road, two shuffled launches each:
             // Galaxy S10e 30.2 / 29.5 -> 26.4 / 26.4 Mcycles (-12%), OnePlus 7 Pro 59.9 / 60.3 -> 54.9 / 54.8 GPU ms
@@ -592,14 +592,14 @@ public static class GraphicsPresets
             // (-10%); Westcliff camp unchanged. Tree leaves in the pre-pass cost more than they save (+3 to +7%), so the
             // scope leaves them out. Not in Low: its flat-lit cheap hedges leave nothing to save (S10e road -1%, camp
             // +2%). Since revision 27.
-            [Refii.AndroidRuntime.AndroidCutoutPrepass.Key] = "true",
+            [Refii.Models.Engine_MobileCutoutPrepass.Key] = "true",
             // The fable lighting model, as High (Medium under lean modern is being measured).
             ["android_modern_lighting"] = "false",
             // Low's cheaper ways of drawing the modern model back at their defaults, as High has them.
-            [Refii.AndroidRuntime.AndroidLeanShading.FogKey] = "lean",
-            [Refii.AndroidRuntime.AndroidGroundShading.Key] = "near",
-            [Refii.AndroidRuntime.AndroidLeanVaryings.PropFragmentWorldKey] = "false",
-            [Refii.AndroidRuntime.AndroidLeanVaryings.PackLightmapUvKey] = "false",
+            [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = "lean",
+            [Refii.Models.Engine_GroundShading.Key] = "near",
+            [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
+            [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "false",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "false",
             // 45% of the screen's resolution, 1.27 times Low's pixels. 50% (revisions 1-14) cost an
             // Adreno 640 8.4% more GPU work in Oakfield, where Medium ran 14 FPS.

@@ -64,10 +64,92 @@ public static class Engine_LightTable
 
 	private static StaticShadowMapContainer? _boundShadowMap;
 
-	/// <summary>Three rows of Capacity texels: (x, y, z, Godot's range), (the STATED range, atlasU, atlasV, atlasScale), then (atlasLayer, 0, 0, 0) — or, on a phone, the one-fetch record (Refii.AndroidRuntime.AndroidLightTablePacking).</summary>
-	private static readonly float[] Data = new float[Capacity * 4 * 3];
+	/// <summary>Four rows of Capacity texels: (x, y, z, Godot's range), (the STATED range, atlasU, atlasV, atlasScale), (atlasLayer, soft_r, 0, 0), and row 3 (x, y, z, half2(range, stated)) when packed.</summary>
+	private static readonly float[] Data = new float[Capacity * 4 * 4];
 
-	private static readonly byte[] Bytes = new byte[Capacity * 16 * 3];
+	private static readonly byte[] Bytes = new byte[Capacity * 16 * 4];
+
+	/// <summary>The refii.toml key for one-fetch packed light-table records.</summary>
+	public const string OneRowKey = "light_table_one_row";
+
+	/// <summary>The shader define enabling the one-fetch light-table read on row <see cref="PackedRow"/>.</summary>
+	public const string OneRowDefine = "FABLE_LITE_ONE_ROW_LIGHT";
+
+	/// <summary>Row index in the 4-row light table holding packed (x, y, z, half2(range, stated)) records.</summary>
+	public const int PackedRow = 3;
+
+	private const float HalfMinNormal = 6.1035156e-5f;
+	private const float HalfMax = 65504f;
+
+	private static readonly Lazy<bool> OneRowChosen = new(ChooseOneRow, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+
+	/// <summary>Whether this process writes the packed row and its lite shaders read it.</summary>
+	public static bool OneRowOn => OneRowChosen.Value;
+
+	/// <summary>Whether the configuration leaves <see cref="OneRowKey"/> enabled. Pure.</summary>
+	public static bool OneRowWanted(IReadOnlyDictionary<string, string> values) =>
+		Refii.Core.Engine_RefiiConfig.Bool(values, OneRowKey, true);
+
+	/// <summary>The policy: lite shaders with static shadows compiled out and <see cref="OneRowKey"/> enabled. Pure.</summary>
+	public static bool OneRowDecide(bool liteShaders, bool noStaticShadow, bool wanted) =>
+		liteShaders && noStaticShadow && wanted;
+
+	private static bool ChooseOneRow()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return false;
+		}
+
+		try
+		{
+			return OneRowDecide(
+				Refii.Models.Engine_ShaderVariant.Lite,
+				Refii.Models.Engine_ShaderVariant.NoStaticShadowsOn,
+				OneRowWanted(Refii.Core.Engine_RefiiConfig.Read(out _)));
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
+	private static ushort HalfBits(float value, float floor) =>
+		BitConverter.HalfToUInt16Bits((Half)Math.Clamp(value, floor, HalfMax));
+
+	/// <summary>Packs Godot's range and stated range into a 32-bit float bit-pattern word; 0 stated defaults to range. Pure.</summary>
+	public static uint PackRanges(float range, float stated)
+	{
+		if (!(range > 0f))
+		{
+			return 0u;
+		}
+
+		float s = stated > 0f ? stated : range;
+		return HalfBits(range, HalfMinNormal) | ((uint)HalfBits(s, HalfMinNormal) << 16);
+	}
+
+	/// <summary>Unpacks (range, stated) from a word packed by <see cref="PackRanges"/> as <c>unpackHalf2x16</c> reads it. Pure.</summary>
+	public static (float Range, float Stated) UnpackRanges(uint word) => (
+		(float)BitConverter.UInt16BitsToHalf((ushort)(word & 0xFFFFu)),
+		(float)BitConverter.UInt16BitsToHalf((ushort)(word >> 16)));
+
+	/// <summary>Writes the packed record (x, y, z, word) into row <see cref="PackedRow"/>; returns true if anything changed.</summary>
+	public static bool WritePacked(float[] data, int index, float x, float y, float z, float range, float stated)
+	{
+		uint word = PackRanges(range, stated);
+		if (data[index] == x && data[index + 1] == y && data[index + 2] == z &&
+		    BitConverter.SingleToUInt32Bits(data[index + 3]) == word)
+		{
+			return false;
+		}
+
+		data[index] = x;
+		data[index + 1] = y;
+		data[index + 2] = z;
+		data[index + 3] = BitConverter.UInt32BitsToSingle(word);
+		return true;
+	}
 
 	/// <summary>
 	/// The radius the guest STATES for a light this frame, where it differs from the node's. A
@@ -226,7 +308,7 @@ public static class Engine_LightTable
 
 		bool changed = false;
 		int live = 0;
-		bool packed = Refii.AndroidRuntime.AndroidLightTablePacking.On;
+		bool packed = OneRowOn;
 		bool useStaticShadows = !Refii.Models.Engine_ClassicMaterial.Active && !packed;
 		int metaGen = Engine_LevelLights.LightMetaGeneration;
 
@@ -302,14 +384,19 @@ public static class Engine_LightTable
 				}
 
 				int third = (Capacity * 2 + slot) * 4;
-				if (packed) changed |= Refii.AndroidRuntime.AndroidLightTablePacking.Write(Data, third, x, y, z, range, stated);
-				else if (Data[third] != rect.W || Data[third + 1] != row2SoftCore)
+				if (Data[third] != rect.W || Data[third + 1] != row2SoftCore)
 				{
 					Data[third] = rect.W;
 					Data[third + 1] = row2SoftCore;
 					Data[third + 2] = 0f;
 					Data[third + 3] = 0f;
 					changed = true;
+				}
+
+				int fourth = (Capacity * 3 + slot) * 4;
+				if (packed)
+				{
+					changed |= WritePacked(Data, fourth, x, y, z, range, stated);
 				}
 
 				int i = slot * 4;
@@ -333,14 +420,14 @@ public static class Engine_LightTable
 			Buffer.BlockCopy(Data, 0, Bytes, 0, Bytes.Length);
 			if (_texture is null)
 			{
-				var image = Image.CreateFromData(Capacity, 3, false, Image.Format.Rgbaf, Bytes);
+				var image = Image.CreateFromData(Capacity, 4, false, Image.Format.Rgbaf, Bytes);
 				_texture = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
 				RenderingServer.GlobalShaderParameterSet(GlobalName, _texture);
 			}
 			else
 			{
 				Refii.Textures.Engine_TextureUpload.UpdateFromData(
-					_texture, Capacity, 3, false, Image.Format.Rgbaf, Bytes);
+					_texture, Capacity, 4, false, Image.Format.Rgbaf, Bytes);
 			}
 		}
 	}

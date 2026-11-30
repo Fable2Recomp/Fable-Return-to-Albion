@@ -741,6 +741,8 @@ public sealed class Dx12AndMemoryOptimizationTests
 		AssertThat(fragBody.Contains("textureGrad(page_albedo,", StringComparison.Ordinal)).IsTrue();
 		AssertThat(fragBody.Contains("textureLod(material_weight,", StringComparison.Ordinal)).IsTrue();
 		AssertThat(fragBody.Contains("fable_normal_side_precomputed(", StringComparison.Ordinal)).IsTrue();
+		// Scalar top-K insertion registers instead of OpVectorExtractDynamic local arrays.
+		AssertThat(fragBody.Contains("float tl_w[", StringComparison.Ordinal)).IsFalse();
 	}
 
 	/// <summary>
@@ -772,7 +774,8 @@ public sealed class Dx12AndMemoryOptimizationTests
 			Path.Combine("src", "Engine", "ui", "ui_text.gdshader"),
 			Path.Combine("src", "Engine", "ui", "ui_world_marker.gdshader"),
 			Path.Combine("src", "Engine", "material", "preparation_medallion.gdshader"),
-			Path.Combine("src", "android", "mobile_highlight_composite.gdshader"),
+			Path.Combine("src", "Engine", "entities", "mobile_highlight_composite.gdshader"),
+			Path.Combine("src", "Engine", "entities", "mobile_highlight_composite_tested.gdshader"),
 		};
 
 		foreach (string relPath in zeroDiscardBlendedAndSolidFiles)
@@ -794,10 +797,15 @@ public sealed class Dx12AndMemoryOptimizationTests
 			AssertThat(System.Text.RegularExpressions.Regex.IsMatch(waterCode, $@"\btexture\({sampler}\b")).IsFalse();
 		}
 
+		string testedHighlight = StripShaderComments(File.ReadAllText(
+			Path.Combine(godotRoot, "src", "Engine", "entities", "mobile_highlight_composite_tested.gdshader")));
+		AssertThat(System.Text.RegularExpressions.Regex.IsMatch(testedHighlight, @"\btexture\(layer_tex\b")).IsFalse();
+		AssertThat(testedHighlight.Contains("textureLod(layer_tex,", StringComparison.Ordinal)).IsTrue();
+
 		foreach (string relPath in new[]
 		         {
 			         Path.Combine("src", "Engine", "entities", "entity_highlight_silhouette.gdshader"),
-			         Path.Combine("src", "android", "mobile_highlight_composite.gdshader"),
+			         Path.Combine("src", "Engine", "entities", "mobile_highlight_composite.gdshader"),
 		         })
 		{
 			string code = StripShaderComments(File.ReadAllText(Path.Combine(godotRoot, relPath)));
@@ -1406,6 +1414,7 @@ public sealed class Dx12AndMemoryOptimizationTests
 			"res://src/Engine/material/standard_material_phong.gdshader",
 			"res://src/Engine/material/families/tree_canopy.gdshader",
 			"res://src/Engine/entities/entity_highlight_silhouette.gdshader",
+			"res://src/Engine/material/tree_cards.gdshader",
 		};
 
 		foreach (string shaderFile in Directory.GetFiles(srcRoot, "*.gdshader", SearchOption.AllDirectories))

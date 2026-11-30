@@ -8,15 +8,15 @@ using Godot;
 using Refii.AndroidRuntime;
 using Refii.Core;
 using Refii.Launcher.Core;
+using Refii.Level;
 using Refii.Models;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
 /// <summary>
-/// `lite_fog` (FABLE_LITE_FOG_LEAN, FABLE_LITE_FOG_TABLE) and `lite_lean_darkening`
-/// (FABLE_LITE_LEAN_DARKEN): the lite builds' fog and normal-map darkening from
-/// src/android/fable_lite_lean.gdshaderinc, and the fog table AndroidLeanShading builds.
+/// `lite_fog` (<see cref="Engine_AtmosphereExtinctionLut"/>, <c>FABLE_LITE_FOG_TABLE</c>) and
+/// always-on exact lean atmosphere &amp; closed-form normal-map darkening.
 /// </summary>
 [TestSuite]
 public sealed class AndroidLeanShadingTests
@@ -25,10 +25,9 @@ public sealed class AndroidLeanShadingTests
     private const string PropModern = "res://src/Engine/material/lite/modern/standard_material_culled_lite.gdshader";
     private static readonly string TerrainFable = Engine_ShaderVariant.TerrainFlatPath;
     private static readonly string TerrainModern = Engine_ShaderVariant.TerrainFlatPath.Replace("/lite/", "/lite/modern/", StringComparison.Ordinal);
-    private const string Lean = "FABLE_LITE_FOG_LEAN";
     private const string Table = "FABLE_LITE_FOG_TABLE";
-    private const string Dark = "FABLE_LITE_LEAN_DARKEN";
-    private const string IncludePath = "res://src/android/fable_lite_lean.gdshaderinc";
+    private const string AtmospherePath = "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc";
+    private const string LightingPath = "res://src/Engine/material/fable_lighting.gdshaderinc";
 
     private static string File(string resPath, [CallerFilePath] string source = "") =>
         System.IO.File.ReadAllText(Path.GetFullPath(Path.Combine(
@@ -70,98 +69,87 @@ public sealed class AndroidLeanShadingTests
     [TestCase]
     public void TheKeysAreRegisteredWithPlayersNames()
     {
-        RuntimeCVarDefinition? fog = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == AndroidLeanShading.FogKey);
+        RuntimeCVarDefinition? fog = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey);
         AssertThat(fog).IsNotNull();
         AssertThat(fog!.DefaultValue).IsEqual("lean");
-        RuntimeCVarDefinition? dark = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == AndroidLeanShading.DarkeningKey);
-        AssertThat(dark).IsNotNull();
-        AssertThat(dark!.DefaultValue).IsEqual("true");
-        AssertThat(AndroidSettingNames.Keys.Contains(AndroidLeanShading.FogKey)).IsTrue();
-        AssertThat(AndroidSettingNames.Keys.Contains(AndroidLeanShading.DarkeningKey)).IsTrue();
-        AssertThat(AndroidLeanShading.FogLeanDefine).IsEqual(Lean);
-        AssertThat(AndroidLeanShading.FogTableDefine).IsEqual(Table);
-        AssertThat(AndroidLeanShading.DarkeningDefine).IsEqual(Dark);
+        AssertThat(AndroidSettingNames.Keys.Contains(Engine_AtmosphereExtinctionLut.FogKey)).IsTrue();
+        AssertThat(Engine_AtmosphereExtinctionLut.FogTableDefine).IsEqual(Table);
     }
 
     [TestCase]
     public void TheDefinesFollowTheKeys()
     {
         var none = new Dictionary<string, string>();
-        AssertThat(AndroidLeanShading.FogWanted(none)).IsEqual(AndroidLeanShading.FogPath.Lean);
-        AssertThat(AndroidLeanShading.DarkeningWanted(none)).IsTrue();
-        AssertThat(AndroidLeanShading.FogWanted(new Dictionary<string, string> { [AndroidLeanShading.FogKey] = "\"table\"" }))
-            .IsEqual(AndroidLeanShading.FogPath.Table);
-        AssertThat(AndroidLeanShading.ParseFog("full")).IsEqual(AndroidLeanShading.FogPath.Full);
-        AssertThat(AndroidLeanShading.ParseFog("something")).IsEqual(AndroidLeanShading.FogPath.Full);
-        AssertThat(AndroidLeanShading.DarkeningWanted(new Dictionary<string, string> { [AndroidLeanShading.DarkeningKey] = "false" })).IsFalse();
-        AssertThat(AndroidLeanShading.DefinesFor(AndroidLeanShading.FogPath.Full, false)).IsEmpty();
-        AssertThat(AndroidLeanShading.DefinesFor(AndroidLeanShading.FogPath.Lean, false)).IsEqual(new[] { Lean });
-        AssertThat(AndroidLeanShading.DefinesFor(AndroidLeanShading.FogPath.Table, true)).IsEqual(new[] { Lean, Table, Dark });
-        AssertThat(AndroidLeanShading.DefinesFor(AndroidLeanShading.FogPath.Full, true)).IsEqual(new[] { Dark });
+        AssertThat(Engine_AtmosphereExtinctionLut.FogWanted(none)).IsEqual(Engine_AtmosphereExtinctionLut.FogPath.Lean);
+        AssertThat(Engine_AtmosphereExtinctionLut.FogWanted(new Dictionary<string, string> { [Engine_AtmosphereExtinctionLut.FogKey] = "\"table\"" }))
+            .IsEqual(Engine_AtmosphereExtinctionLut.FogPath.Table);
+        AssertThat(Engine_AtmosphereExtinctionLut.ParseFog("full")).IsEqual(Engine_AtmosphereExtinctionLut.FogPath.Full);
+        AssertThat(Engine_AtmosphereExtinctionLut.ParseFog("something")).IsEqual(Engine_AtmosphereExtinctionLut.FogPath.Full);
+        AssertThat(Engine_AtmosphereExtinctionLut.DefinesFor(Engine_AtmosphereExtinctionLut.FogPath.Full)).IsEmpty();
+        AssertThat(Engine_AtmosphereExtinctionLut.DefinesFor(Engine_AtmosphereExtinctionLut.FogPath.Lean)).IsEmpty();
+        AssertThat(Engine_AtmosphereExtinctionLut.DefinesFor(Engine_AtmosphereExtinctionLut.FogPath.Table)).IsEqual(new[] { Table });
     }
 
-    /// <summary>Without the defines no lite build sees the include; the full shaders never do.</summary>
-    /// <summary>The table is the modern model's alone: under the fable model (where it cost an S10e 8%)
-    /// a process asking for it composes exactly as with lite_fog unset.</summary>
+    /// <summary>The table is the modern model's alone: under the fable model a process asking for it draws lean.</summary>
     [TestCase]
     public void TheTableAppliesUnderTheModernModelOnly()
     {
         var none = new Dictionary<string, string>();
-        var table = new Dictionary<string, string> { [AndroidLeanShading.FogKey] = "table" };
-        AndroidLeanShading.FogPath unset = AndroidLeanShading.FogWanted(none);
-        AssertThat(AndroidLeanShading.FogDefault).IsEqual(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == AndroidLeanShading.FogKey).DefaultValue);
+        var table = new Dictionary<string, string> { [Engine_AtmosphereExtinctionLut.FogKey] = "table" };
+        Engine_AtmosphereExtinctionLut.FogPath unset = Engine_AtmosphereExtinctionLut.FogWanted(none);
+        AssertThat(Engine_AtmosphereExtinctionLut.FogDefault).IsEqual(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey).DefaultValue);
 
-        AssertThat(AndroidLeanShading.FogFor(AndroidLeanShading.FogWanted(table), true)).IsEqual(AndroidLeanShading.FogPath.Table);
-        AssertThat(AndroidLeanShading.FogFor(AndroidLeanShading.FogWanted(table), false)).IsEqual(unset);
-        foreach (bool darkening in new[] { false, true })
-        {
-            AssertThat(AndroidLeanShading.DefinesFor(AndroidLeanShading.FogFor(AndroidLeanShading.FogWanted(table), false), darkening))
-                .IsEqual(AndroidLeanShading.DefinesFor(AndroidLeanShading.FogFor(unset, false), darkening));
-            AssertThat(AndroidLeanShading.DefinesFor(AndroidLeanShading.FogFor(AndroidLeanShading.FogWanted(table), true), darkening))
-                .Contains(Table);
-        }
+        AssertThat(Engine_AtmosphereExtinctionLut.FogFor(Engine_AtmosphereExtinctionLut.FogWanted(table), true)).IsEqual(Engine_AtmosphereExtinctionLut.FogPath.Table);
+        AssertThat(Engine_AtmosphereExtinctionLut.FogFor(Engine_AtmosphereExtinctionLut.FogWanted(table), false)).IsEqual(unset);
+        AssertThat(Engine_AtmosphereExtinctionLut.DefinesFor(Engine_AtmosphereExtinctionLut.FogFor(Engine_AtmosphereExtinctionLut.FogWanted(table), false)))
+            .IsEqual(Engine_AtmosphereExtinctionLut.DefinesFor(Engine_AtmosphereExtinctionLut.FogFor(unset, false)));
+        AssertThat(Engine_AtmosphereExtinctionLut.DefinesFor(Engine_AtmosphereExtinctionLut.FogFor(Engine_AtmosphereExtinctionLut.FogWanted(table), true)))
+            .Contains(Table);
 
-        // Full and lean are the same sums under either model, and go through untouched.
-        foreach (AndroidLeanShading.FogPath path in new[] { AndroidLeanShading.FogPath.Full, AndroidLeanShading.FogPath.Lean })
+        // Full and lean go through untouched.
+        foreach (Engine_AtmosphereExtinctionLut.FogPath path in new[] { Engine_AtmosphereExtinctionLut.FogPath.Full, Engine_AtmosphereExtinctionLut.FogPath.Lean })
         {
-            AssertThat(AndroidLeanShading.FogFor(path, false)).IsEqual(path);
-            AssertThat(AndroidLeanShading.FogFor(path, true)).IsEqual(path);
+            AssertThat(Engine_AtmosphereExtinctionLut.FogFor(path, false)).IsEqual(path);
+            AssertThat(Engine_AtmosphereExtinctionLut.FogFor(path, true)).IsEqual(path);
         }
 
         // The setting says so, to the launcher and to a player.
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == AndroidLeanShading.FogKey).Description)
+        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey).Description)
             .Contains("Applies under the modern lighting model only");
         bool offered = GraphicsPresets.Offered;
         try
         {
             GraphicsPresets.Offered = true;
-            AssertThat(AndroidSettingNames.About(AndroidLeanShading.FogKey)).Contains("under the modern lighting only");
+            AssertThat(AndroidSettingNames.About(Engine_AtmosphereExtinctionLut.FogKey)).Contains("under the modern lighting only");
         }
         finally
         {
             GraphicsPresets.Offered = offered;
         }
 
-        // The process's choice reads the model beside the key.
-        string source = File("res://src/android/AndroidLeanShading.cs");
+        string source = File("res://src/Engine/level/environment/Engine_AtmosphereExtinctionLut.cs");
         AssertThat(source).Contains("FogFor(FogWanted(values), Refii.Lighting.Engine_LightingFrame.ModernModel)");
     }
 
     [TestCase]
-    public void WithoutTheDefinesNothingChanges()
+    public void LeanAtmosphereAndDarkeningAreAlwaysOnInCanonicalShaders()
     {
         foreach (string path in Paths)
         {
-            string plain = Lite(path);
-            AssertThat(Reads(plain, "fable_lean_darken")).OverrideFailureMessage(path).IsEmpty();
-            AssertThat(Reads(plain, "atmos_extinction")).OverrideFailureMessage(path).IsEmpty();
-            AssertThat(Lines(plain, "textureSize(atmos_inscatter")).OverrideFailureMessage(path).IsNotEmpty();
+            string lite = Lite(path);
+            AssertThat(Lines(lite, "textureSize(atmos_inscatter")).OverrideFailureMessage(path).IsEmpty();
+            AssertThat(Lines(lite, "normalize(atmos_sun)")).OverrideFailureMessage(path).IsEmpty();
+            AssertThat(Reads(lite, "atmos_factors")).OverrideFailureMessage(path).IsEmpty();
+            AssertThat(Reads(lite, "atmos_curve")).OverrideFailureMessage(path).IsNotEmpty();
+            AssertThat(Reads(lite, "atmos_extinction")).OverrideFailureMessage(path).IsEmpty();
         }
 
         foreach (string full in new[] { Engine_ShaderFamily.StandardCulledPath, Engine_ShaderVariant.TerrainFullPath })
         {
             string code = Engine_ShaderCeilingSource.Preprocess(File(full), full, Include);
-            AssertThat(code.Contains("fable_lean_darken", StringComparison.Ordinal)).OverrideFailureMessage(full).IsFalse();
+            AssertThat(Lines(code, "textureSize(atmos_inscatter")).OverrideFailureMessage(full).IsEmpty();
+            AssertThat(Lines(code, "normalize(atmos_sun)")).OverrideFailureMessage(full).IsEmpty();
+            AssertThat(Reads(code, "fable_lean_darken")).OverrideFailureMessage(full).IsNotEmpty();
         }
     }
 
@@ -171,14 +159,13 @@ public sealed class AndroidLeanShadingTests
     {
         foreach (string path in Paths)
         {
-            string lean = Lite(path, Lean);
+            string lean = Lite(path);
             AssertThat(System.Text.RegularExpressions.Regex.Matches(lean, @"\bbool fable_atmosphere_terms_for\(").Count)
                 .OverrideFailureMessage(path).IsEqual(1);
             AssertThat(Lines(lean, "textureSize(atmos_inscatter")).OverrideFailureMessage(path).IsEmpty();
             AssertThat(Lines(lean, "normalize(atmos_sun)")).OverrideFailureMessage(path).IsEmpty();
             AssertThat(Reads(lean, "atmos_factors")).OverrideFailureMessage(path).IsEmpty();
             AssertThat(Reads(lean, "atmos_curve")).OverrideFailureMessage(path).IsNotEmpty();
-            AssertThat(Lines(Lite(path), "normalize(atmos_sun)")).OverrideFailureMessage(path).IsNotEmpty();
         }
     }
 
@@ -188,7 +175,7 @@ public sealed class AndroidLeanShadingTests
     {
         foreach (string path in Paths)
         {
-            string table = Lite(path, Lean, Table);
+            string table = Lite(path, Table);
             AssertThat(Reads(table, "atmos_extinction")).OverrideFailureMessage(path).IsNotEmpty();
             foreach (string gone in new[] { "atmos_curve", "atmos_beta", "atmos_near_ready", "fable_volumetric_fog_end" })
             {
@@ -197,16 +184,15 @@ public sealed class AndroidLeanShadingTests
         }
     }
 
-    /// <summary>The lean darkening replaces the bent normal in every lite model build, fable and modern.</summary>
+    /// <summary>The closed-form darkening replaces the bent normal in every model build (full and lite).</summary>
     [TestCase]
     public void TheLeanDarkeningReplacesTheBentNormal()
     {
         foreach (string path in new[] { PropFable, PropModern })
         {
-            AssertThat(Reads(Lite(path), "amb_ref")).OverrideFailureMessage(path).IsNotEmpty();
-            string dark = Lite(path, Dark);
-            AssertThat(Reads(dark, "amb_ref")).OverrideFailureMessage(path).IsEmpty();
-            AssertThat(Reads(dark, "fable_lean_darken")).OverrideFailureMessage(path).IsNotEmpty();
+            string plain = Lite(path);
+            AssertThat(Reads(plain, "amb_ref")).OverrideFailureMessage(path).IsEmpty();
+            AssertThat(Reads(plain, "fable_lean_darken")).OverrideFailureMessage(path).IsNotEmpty();
         }
     }
 
@@ -214,12 +200,12 @@ public sealed class AndroidLeanShadingTests
     [TestCase]
     public void TheConstantsAgree()
     {
-        string include = File(IncludePath);
-        AssertThat(include).Contains($"const float FABLE_FOG_TABLE_PER_KNOT = {AndroidLeanShading.PerKnot}.0;");
-        AssertThat(include).Contains($"const float FABLE_FOG_TABLE_TEXELS = {AndroidLeanShading.TableTexels}.0;");
-        AssertThat(include).Contains($"const float half_texel = 0.5 / {Refii.Level.Engine_SkyAtmosphere.LutWidth}.0;");
-        AssertThat(AndroidLeanShading.TableTexels).IsEqual((int)(Refii.Level.Engine_SkyAtmosphere.MaxFogDistance / AndroidLeanShading.Knot * AndroidLeanShading.PerKnot) + 1);
-        AssertThat(AndroidLeanShading.Knot).IsEqual(Engine_NearFogKnots.Spacing);
+        string atmos = File(AtmospherePath);
+        AssertThat(atmos).Contains($"const float FABLE_FOG_TABLE_PER_KNOT = {Engine_AtmosphereExtinctionLut.PerKnot}.0;");
+        AssertThat(atmos).Contains($"const float FABLE_FOG_TABLE_TEXELS = {Engine_AtmosphereExtinctionLut.TableTexels}.0;");
+        AssertThat(atmos).Contains($"const float half_texel = 0.5 / {Refii.Level.Engine_SkyAtmosphere.LutWidth}.0;");
+        AssertThat(Engine_AtmosphereExtinctionLut.TableTexels).IsEqual((int)(Refii.Level.Engine_SkyAtmosphere.MaxFogDistance / Engine_AtmosphereExtinctionLut.Knot * Engine_AtmosphereExtinctionLut.PerKnot) + 1);
+        AssertThat(Engine_AtmosphereExtinctionLut.Knot).IsEqual(Engine_NearFogKnots.Spacing);
         AssertThat(Refii.Level.Engine_SkyAtmosphere.FogBlendFactor).IsEqual(1.0f);
         AssertThat(Refii.Level.Engine_SkyAtmosphere.FogColourFactor).IsEqual(1.0f);
     }
@@ -230,13 +216,13 @@ public sealed class AndroidLeanShadingTests
         string project = File("res://project.godot");
         int globals = project.IndexOf("[shader_globals]", StringComparison.Ordinal);
         AssertThat(globals).IsGreater(-1);
-        AssertThat(project.IndexOf("\n" + AndroidLeanShading.TableGlobal + "={\n\"type\": \"sampler2D\"", globals, StringComparison.Ordinal))
+        AssertThat(project.IndexOf("\n" + Engine_AtmosphereExtinctionLut.TableGlobal + "={\n\"type\": \"sampler2D\"", globals, StringComparison.Ordinal))
             .IsGreater(globals);
     }
 
     // ---- the table against the lite shader's own transmittance ----
 
-    private static AndroidLeanShading.FogInputs Inputs(float start, float depth, float far, float k, Vector3 beta, float scale, float vol)
+    private static Engine_AtmosphereExtinctionLut.FogInputs Inputs(float start, float depth, float far, float k, Vector3 beta, float scale, float vol)
     {
         NearFogSnapshot near = Engine_NearFogKnots.Create(true, beta.X, beta.Y, beta.Z, depth, 1f / far, k, 2000f);
         Vector3 Knot(int i) => new(near.At(i).Red, near.At(i).Green, near.At(i).Blue);
@@ -244,10 +230,10 @@ public sealed class AndroidLeanShadingTests
     }
 
     /// <summary>fable_atmosphere's lite transmittance at distance d past FoggingStart, in double.</summary>
-    private static double Reference(in AndroidLeanShading.FogInputs fog, double d, int channel)
+    private static double Reference(in Engine_AtmosphereExtinctionLut.FogInputs fog, double d, int channel)
     {
         double beta = channel == 0 ? fog.Beta.X : channel == 1 ? fog.Beta.Y : fog.Beta.Z;
-        double knot = AndroidLeanShading.Knot;
+        double knot = Engine_AtmosphereExtinctionLut.Knot;
         double dl = Math.Max(d - (0.5 * knot), 0.0);
         double raw;
         if (dl < knot * 4 && fog.NearReady)
@@ -270,17 +256,17 @@ public sealed class AndroidLeanShadingTests
 
         if (fog.VolumetricDensity > 0)
         {
-            raw = Math.Min(raw * Math.Exp(fog.VolumetricDensity * Math.Clamp(d + fog.Start, 0.0, AndroidLeanShading.VolumetricRange)), 1.0);
+            raw = Math.Min(raw * Math.Exp(fog.VolumetricDensity * Math.Clamp(d + fog.Start, 0.0, Engine_AtmosphereExtinctionLut.VolumetricRange)), 1.0);
         }
 
         return raw;
     }
 
-    /// <summary>The shader's fetch: the coordinate fable_lite_lean computes, a linear filter, the clamp to 1.</summary>
+    /// <summary>The shader's fetch: the coordinate fable_atmosphere computes, a linear filter, the clamp to 1.</summary>
     private static double Fetch(float[] table, double d, int channel)
     {
-        int n = AndroidLeanShading.TableTexels;
-        double texel = (d * (AndroidLeanShading.PerKnot / AndroidLeanShading.Knot)) + (0.5 - (0.5 * AndroidLeanShading.PerKnot));
+        int n = Engine_AtmosphereExtinctionLut.TableTexels;
+        double texel = (d * (Engine_AtmosphereExtinctionLut.PerKnot / Engine_AtmosphereExtinctionLut.Knot)) + (0.5 - (0.5 * Engine_AtmosphereExtinctionLut.PerKnot));
         double x = Math.Clamp(texel, 0.5, n - 0.5) - 0.5;
         int i = Math.Min((int)Math.Floor(x), n - 2);
         double fr = x - i;
@@ -288,9 +274,9 @@ public sealed class AndroidLeanShadingTests
         return Math.Min(v, 1.0);
     }
 
-    private static double WorstError(in AndroidLeanShading.FogInputs fog)
+    private static double WorstError(in Engine_AtmosphereExtinctionLut.FogInputs fog)
     {
-        float[] table = AndroidLeanShading.FogTable(fog);
+        float[] table = Engine_AtmosphereExtinctionLut.FogTable(fog);
         double worst = 0;
         for (double d = 0.01; d < 2100; d += d < 60 ? 0.0137 : 0.311)
         {
@@ -307,7 +293,7 @@ public sealed class AndroidLeanShadingTests
     [TestCase]
     public void TheTableMatchesTheCurveOutdoors()
     {
-        foreach (AndroidLeanShading.FogInputs fog in new[]
+        foreach (Engine_AtmosphereExtinctionLut.FogInputs fog in new[]
         {
             Inputs(18.8f, 553.66f, 1981.2f, 1.136f, new Vector3(0.00519f, 0.00594f, 0.01021f), 1f, 0f),
             Inputs(21.0f, 478.59f, 1979.0f, 0.67f, new Vector3(0.00657f, 0.00752f, 0.01298f), 1f, 0f),
@@ -331,11 +317,11 @@ public sealed class AndroidLeanShadingTests
     [TestCase]
     public void TheKnotTexelsAreTheKnots()
     {
-        AndroidLeanShading.FogInputs fog = Inputs(18.8f, 553.66f, 1981.2f, 1.136f, new Vector3(0.00519f, 0.00594f, 0.01021f), 1f, 0f);
-        float[] table = AndroidLeanShading.FogTable(fog);
+        Engine_AtmosphereExtinctionLut.FogInputs fog = Inputs(18.8f, 553.66f, 1981.2f, 1.136f, new Vector3(0.00519f, 0.00594f, 0.01021f), 1f, 0f);
+        float[] table = Engine_AtmosphereExtinctionLut.FogTable(fog);
         for (int i = 0; i <= 4; i++)
         {
-            int j = i * AndroidLeanShading.PerKnot;
+            int j = i * Engine_AtmosphereExtinctionLut.PerKnot;
             AssertThat(table[j * 4]).IsEqual(fog.KnotAt(i).X);
             AssertThat(table[(j * 4) + 2]).IsEqual(fog.KnotAt(i).Z);
             AssertThat(table[(j * 4) + 3]).IsEqual(1f);
@@ -347,8 +333,8 @@ public sealed class AndroidLeanShadingTests
     public void TheHooksAreInPlace()
     {
         AssertThat(File("res://src/Engine/level/environment/Engine_SkyEnvironment.cs"))
-            .Contains("Refii.AndroidRuntime.AndroidLeanShading.Atmosphere(hasFog, beta, curve, range, nearFog);");
+            .Contains("Engine_AtmosphereExtinctionLut.Atmosphere(hasFog, beta, curve, range, nearFog);");
         AssertThat(File("res://src/Engine/Lighting/Engine_LevelLighting.cs"))
-            .Contains("Refii.AndroidRuntime.AndroidLeanShading.LevelFog(effectiveFogScale, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));");
+            .Contains("Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));");
     }
 }

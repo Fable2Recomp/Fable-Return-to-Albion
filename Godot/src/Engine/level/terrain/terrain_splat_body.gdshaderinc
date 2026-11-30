@@ -45,10 +45,12 @@
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
 #ifndef FABLE_LITE
 #include "res://src/Engine/level/environment/dynamic/dynamic_surface_weather.gdshaderinc"
-#include "res://src/Engine/level/water/fable_mirror_clip.gdshaderinc"
 varying vec3 v_weather_normal;
 varying float v_weather_specular;
 varying float v_weather_power;
+#endif
+#ifndef FABLE_NO_MIRROR_CLIP
+#include "res://src/Engine/level/water/fable_mirror_clip.gdshaderinc"
 #endif
 
 global uniform int fable_light_debug;
@@ -162,27 +164,57 @@ uniform vec4 weight_size;
 uniform vec2 cliff_blend = vec2(-8.0, 10.0);
 uniform vec4 material_params[32];
 
-#ifdef FABLE_LITE
-#include "res://src/android/terrain_lite_varyings.gdshaderinc"
-#else
+#ifdef FABLE_TERRAIN_LOCAL_VARYING
 varying vec3 v_local;
-varying vec3 v_local_normal;
+#endif
+#ifdef FABLE_TERRAIN_NORMAL_VARYING
+varying FABLE_VARY_MP vec3 v_local_normal;
+#endif
+#ifdef FABLE_TERRAIN_PAGE_RECT_VARYING
 varying flat vec4 v_page_rect;
+#endif
 varying float v_combined_ao;
+#ifdef FABLE_VERTEX_TERRAIN_AO
+varying FABLE_VARY_MP float v_terrain_contact_ao;
+#endif
+#ifdef FABLE_LITE_TERRAIN_VERTEX_FOG
+varying FABLE_VARY_MP vec3 v_fog_t;
+varying FABLE_VARY_MP vec3 v_fog_c;
 #endif
 
 void vertex() {
-#ifdef FABLE_LITE
-#include "res://src/android/terrain_lite_vertex.gdshaderinc"
-#else
+#ifdef FABLE_TERRAIN_LOCAL_VARYING
 	v_local = VERTEX;
+#endif
+#ifdef FABLE_TERRAIN_PAGE_RECT_VARYING
 	v_page_rect = CUSTOM0;
+#endif
+#ifdef FABLE_TERRAIN_NORMAL_VARYING
 	v_local_normal = NORMAL;
+#endif
+	vec3 world_at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+#ifdef FABLE_WORLD_VARYING
+#ifdef FABLE_LITE
+	fable_world = world_at;
+#else
 	fable_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+#endif
+#endif
+#ifdef FABLE_VERTEX_TERRAIN_AO
+	v_terrain_contact_ao = fable_sample_terrain_ao(world_at);
+#endif
+#ifdef FABLE_LITE_TERRAIN_VERTEX_FOG
+	vec3 fog_t = vec3(1.0);
+	vec3 fog_c = vec3(0.0);
+	fable_atmosphere_terms((VIEW_MATRIX * vec4(world_at, 1.0)).xyz, INV_VIEW_MATRIX, fog_t, fog_c);
+	v_fog_t = fog_t;
+	v_fog_c = fog_c;
 #endif
 #ifndef FABLE_LITE
 	v_weather_normal = normalize(MODEL_NORMAL_MATRIX * NORMAL);
-	POSITION = fable_mirror_clip_position(fable_world, MODELVIEW_MATRIX * vec4(VERTEX, 1.0), PROJECTION_MATRIX, CAMERA_POSITION_WORLD);
+#endif
+#ifndef FABLE_NO_MIRROR_CLIP
+	POSITION = fable_mirror_clip_position(world_at, MODELVIEW_MATRIX * vec4(VERTEX, 1.0), PROJECTION_MATRIX, CAMERA_POSITION_WORLD);
 #endif
 }
 
@@ -297,7 +329,17 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 		cliff_projection(local, n, cliff_scale, uv_x, uv_z, pw);
 
 #ifdef FABLE_LITE_TERRAIN_CLIFF_SHARP
-#include "res://src/android/terrain_lite_cliff_sharp.gdshaderinc"
+#ifndef FABLE_LITE_TERRAIN_CLIFF_SHARP_VALUE
+#define FABLE_LITE_TERRAIN_CLIFF_SHARP_VALUE 0.35
+#endif
+		pw = clamp((pw - FABLE_LITE_TERRAIN_CLIFF_SHARP_VALUE) / (1.0 - (2.0 * FABLE_LITE_TERRAIN_CLIFF_SHARP_VALUE)), 0.0, 1.0);
+		vec3 cliff = vec3(0.0);
+		if (pw.x > 0.0) {
+			cliff += textureGrad(lod_detail_array, vec3(uv_x, fs), local_dx.zy * cliff_scale, local_dy.zy * cliff_scale).rgb * pw.x;
+		}
+		if (pw.y > 0.0) {
+			cliff += textureGrad(lod_detail_array, vec3(uv_z, fs), local_dx.xy * cliff_scale, local_dy.xy * cliff_scale).rgb * pw.y;
+		}
 #else
 		vec3 cliff =
 			textureGrad(lod_detail_array, vec3(uv_x, fs), local_dx.zy * cliff_scale, local_dy.zy * cliff_scale).rgb * pw.x +
@@ -422,55 +464,160 @@ void fragment() {
 		ao = 1.0;
 	}
 #else
+#ifndef FABLE_LITE
+	if (page_mode) {
+		vec2 half_texel = 0.5 / vec2(textureSize(page_albedo, 0));
+		vec2 page_uv = clamp(UV, v_page_rect.xy + half_texel, max(v_page_rect.zw - half_texel, v_page_rect.xy + half_texel));
+		vec3 page = textureGrad(page_albedo, page_uv, page_dx, page_dy).rgb;
+		final = page * page;
+		mapped_normal = vec3(0.0, 0.0, 1.0);
+		ao = 1.0;
+	} else {
+#endif
 	vec2 inv_weight_size = weight_size.zw;
 	vec2 weight_uv = ((chunk_clamped * 32.0) + 0.5) * inv_weight_size;
 	vec2 edge_uv = 0.5 * inv_weight_size;
 	weight_uv = clamp(weight_uv, edge_uv, vec2(1.0) - edge_uv);
 
-	// The layers that can weigh anything here: bit m is set when material m is painted in the
-	// 3x3 weight texels around this one, which holds every texel the bilinear fetch can touch.
-	// A layer outside it fetches exactly zero and was skipped below anyway.
 	ivec2 mask_texel = clamp(
 		ivec2(round(weight_uv * weight_size.xy - 0.5)), ivec2(0), textureSize(material_mask, 0) - 1);
 	uvec4 mask_bytes = uvec4(round(texelFetch(material_mask, mask_texel, 0) * 255.0));
 	uint layer_mask = mask_bytes.r | (mask_bytes.g << 8u) | (mask_bytes.b << 16u) | (mask_bytes.a << 24u);
 
-#if defined(FABLE_LITE) && (defined(FABLE_LITE_TERRAIN_BIT_LOOP) || defined(FABLE_LITE_TERRAIN_MIN_WEIGHT) || defined(FABLE_LITE_TERRAIN_MAX_LAYERS))
-#include "res://src/android/terrain_lite_layers.gdshaderinc"
-#elif defined(FABLE_LITE) && defined(FABLE_SPEC_TERRAIN_ONE_SAMPLE)
-	// ONE `sample_layer` IN THE SHADER, NOT TWO (`lite_terrain_single_fetch`). The fallback for a
-	// pixel no layer weighs (layer 0 at full weight) was a second inlined copy of the whole layer
-	// fetch after the loop; here it is the loop's last pass instead, through the same code. Exact:
-	// the pass starts from zero, adds `colour * 1.0` and divides by 1.0, which is the fallback's
-	// value bit for bit (accumulators reset first), and a pixel weighed above 0.001 never takes it.
-	for (int mat = 0; mat <= 32; mat++) {
-		// Past the last layer that can weigh this pixel (the same three ends as below: the chunk's
-		// layer count, the mask, 32) the loop is done, unless nothing took weight.
-		uint rest = (mat >= 32 || mat >= int(chunk_grid_size.z)) ? 0u : layer_mask >> uint(mat);
-		int slice = mat;
+#ifndef FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE
+#define FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE 0.08
+#endif
+#ifndef FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE
+#define FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE 3
+#endif
+
+	// Unified findLSB splat loop across all tiers: visits only active, painted layers via a single `sample_layer`.
+	int tl_count = clamp(int(chunk_grid_size.z), 0, 32);
+#ifdef FABLE_LITE
+	uint tl_active = layer_mask & uint(terrain_active_material_mask);
+#else
+	uint tl_active = fable_sparse_terrain_work ? (layer_mask & uint(terrain_active_material_mask)) : 0xFFFFFFFFu;
+#endif
+	uint tl_bits = tl_active & (tl_count >= 32 ? 0xFFFFFFFFu : ((1u << uint(tl_count)) - 1u));
+	float tl_total = 0.0;
+	bool tl_dropped = false;
+
+#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MAX_LAYERS)
+	// Scalar top-K insertion registers (1 <= K <= 4) avoid OpVectorExtractDynamic on DXIL.
+	float w0 = 0.0, g0 = 0.0; int i0 = -1;
+	float w1 = 0.0, g1 = 0.0; int i1 = -1;
+	float w2 = 0.0, g2 = 0.0; int i2 = -1;
+	float w3 = 0.0, g3 = 0.0; int i3 = -1;
+	int tl_weighed = 0;
+	for (int pass = 0; pass < 32; pass++) {
+		if (tl_bits == 0u) {
+			break;
+		}
+		int mat = int(findLSB(tl_bits));
+		tl_bits &= tl_bits - 1u;
+		vec2 ws = textureLod(material_weight, vec3(weight_uv, float(mat)), 0.0).rg;
+		if (ws.r <= 0.001) {
+			continue;
+		}
+		tl_total += ws.r;
+		tl_weighed++;
+		float cw = ws.r;
+		float cg = ws.g;
+		int ci = mat;
+		if (cw > w0) { float sw = w0; float sg = g0; int si = i0; w0 = cw; g0 = cg; i0 = ci; cw = sw; cg = sg; ci = si; }
+#if FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE >= 2
+		if (cw > w1) { float sw = w1; float sg = g1; int si = i1; w1 = cw; g1 = cg; i1 = ci; cw = sw; cg = sg; ci = si; }
+#endif
+#if FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE >= 3
+		if (cw > w2) { float sw = w2; float sg = g2; int si = i2; w2 = cw; g2 = cg; i2 = ci; cw = sw; cg = sg; ci = si; }
+#endif
+#if FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE >= 4
+		if (cw > w3) { w3 = cw; g3 = cg; i3 = ci; }
+#endif
+	}
+	if (i0 < 0) {
+		w0 = 1.0; g0 = 1.0; i0 = 0;
+	}
+	int tl_sampled = 0;
+	for (int k = 0; k < FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE; k++) {
+		float sw = k == 0 ? w0 : (k == 1 ? w1 : (k == 2 ? w2 : w3));
+		float sg = k == 0 ? g0 : (k == 1 ? g1 : (k == 2 ? g2 : g3));
+		int si = k == 0 ? i0 : (k == 1 ? i1 : (k == 2 ? i2 : i3));
+		if (si < 0) {
+			break;
+		}
+#ifdef FABLE_LITE_TERRAIN_MIN_WEIGHT
+		if (k > 0 && sw < FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE) {
+			break;
+		}
+#endif
+		vec3 layer_colour;
+		vec3 layer_normal;
+		float layer_cavity;
+		sample_layer(si, world_xy, v_local, geom_normal, slope_w * sg, par_dir, quad_cliff, local_dx, local_dy,
+			layer_colour, layer_normal, layer_cavity);
+		final += layer_colour * sw;
+#ifndef FABLE_LITE_FLAT_TERRAIN
+		if (has_normals) {
+			mapped_normal += layer_normal * sw;
+		}
+		if (has_ao) {
+			ao += layer_cavity * sw;
+		}
+#endif
+		weight_sum += sw;
+		tl_sampled++;
+	}
+	tl_dropped = tl_sampled < tl_weighed;
+#else
+#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+	float tl_low_w = 0.0;
+	float tl_low_g = 1.0;
+	int tl_low_i = 0;
+#endif
+	// D3D12 / Intel Arc DXIL warning: every layer fetch inside this per-pixel divergent loop
+	// (including `material_weight`) MUST use explicit `textureGrad` / `textureLod`.
+	for (int pass = 0; pass <= 32; pass++) {
+		bool last = tl_bits == 0u;
+		int slice = 0;
 		float w = 1.0;
 		float layer_slope = slope_w;
-		if (rest == 0u) {
+		if (last) {
 			if (weight_sum > 0.001) {
 				break;
 			}
-			slice = 0;
+#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+			if (tl_low_w > 0.0) {
+				slice = tl_low_i;
+				w = tl_low_w;
+				layer_slope = slope_w * tl_low_g;
+			}
+#endif
 			final = vec3(0.0);
 			mapped_normal = vec3(0.0);
 			ao = 0.0;
 			weight_sum = 0.0;
 		} else {
-			if (((uint(terrain_active_material_mask) >> uint(mat)) & 1u) == 0u) {
-				continue;
-			}
-			if ((rest & 1u) == 0u) {
-				continue;
-			}
+			int mat = int(findLSB(tl_bits));
+			tl_bits &= tl_bits - 1u;
 			vec2 ws = textureLod(material_weight, vec3(weight_uv, float(mat)), 0.0).rg;
 			w = ws.r;
 			if (w <= 0.001) {
 				continue;
 			}
+#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+			tl_total += w;
+			if (w < FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE) {
+				tl_dropped = true;
+				if (w > tl_low_w) {
+					tl_low_w = w;
+					tl_low_g = ws.g;
+					tl_low_i = mat;
+				}
+				continue;
+			}
+#endif
+			slice = mat;
 			layer_slope = slope_w * ws.g;
 		}
 
@@ -489,93 +636,23 @@ void fragment() {
 		}
 #endif
 		weight_sum += w;
-		if (rest == 0u) {
+		if (last) {
 			break;
 		}
 	}
+#endif
 
-	// Above 0.001 here, the fallback's 1.0 included. The colour is not renormalised (see below).
+	if (tl_dropped && weight_sum > 0.001) {
+		float restore = tl_total / weight_sum;
+		final *= restore;
+		mapped_normal *= restore;
+		ao *= restore;
+		weight_sum = tl_total;
+	}
+
 	mapped_normal /= weight_sum;
 	ao /= weight_sum;
-#else
-	// D3D12 / Intel Arc DXIL warning: every layer fetch inside this per-pixel divergent loop
-	// (including `material_weight`) MUST use explicit `textureGrad` / `textureLod`.
-	for (int mat = 0; mat < 32; mat++) {
-#ifdef FABLE_LITE
-		// A lite splat is never a page (FABLE_TERRAIN_PAGE is its own file), and the sparse
-		// loop is the `fable_sparse_terrain_work` default, kept without its A/B switch.
-		if (mat >= int(chunk_grid_size.z)) {
-			break;
-		}
-		if (((uint(terrain_active_material_mask) >> uint(mat)) & 1u) == 0u) {
-			continue;
-		}
-		uint rest = layer_mask >> uint(mat);
-#else
-		if (page_mode || mat >= int(chunk_grid_size.z)) {
-			break;
-		}
-		if (fable_sparse_terrain_work && ((uint(terrain_active_material_mask) >> uint(mat)) & 1u) == 0u) {
-            continue;
-        }
-        uint rest = (fable_sparse_terrain_work ? layer_mask : 0xFFFFFFFFu) >> uint(mat);
-#endif
-		if (rest == 0u) {
-			break;
-		}
-		if ((rest & 1u) == 0u) {
-			continue;
-		}
-
-		// R the layer weight, G the share of it whose layer states the cliff: the title draws a
-		// layer on the CLF1 pair only where its quadrant gate's bit 1 is set (`sub_8221FC40`
-		// 0x8221FE6C); elsewhere it is ground at every slope.
-		vec2 ws = textureLod(material_weight, vec3(weight_uv, float(mat)), 0.0).rg;
-		float w = ws.r;
-		if (w <= 0.001) {
-			continue;
-		}
-		float layer_slope = slope_w * ws.g;
-
-		vec3 layer_colour;
-		vec3 layer_normal;
-		float layer_cavity;
-		sample_layer(mat, world_xy, v_local, geom_normal, layer_slope, par_dir, quad_cliff, local_dx, local_dy,
-			layer_colour, layer_normal, layer_cavity);
-		final += layer_colour * w;
-#ifndef FABLE_LITE_FLAT_TERRAIN
-		if (has_normals) {
-			mapped_normal += layer_normal * w;
-		}
-		if (has_ao) {
-			ao += layer_cavity * w;
-		}
-#endif
-		weight_sum += w;
-	}
-
 #ifndef FABLE_LITE
-	if (page_mode) {
-		// Clamped inside this chunk's own atlas rectangle (CUSTOM0 = u0, v0, u1, v1), half a
-		// texel in: bilinear at a rectangle's edge otherwise mixes in its neighbour.
-		vec2 half_texel = 0.5 / vec2(textureSize(page_albedo, 0));
-		vec2 page_uv = clamp(UV, v_page_rect.xy + half_texel, max(v_page_rect.zw - half_texel, v_page_rect.xy + half_texel));
-		vec3 page = textureGrad(page_albedo, page_uv, page_dx, page_dy).rgb;
-		final = page * page;
-		mapped_normal = vec3(0.0, 0.0, 1.0);
-		ao = 1.0;
-	} else
-#endif
-	if (weight_sum > 0.001) {
-		// The colour is NOT renormalised: the title sums weight x layer (Engine_EhfSplat's bake),
-		// so paint that sums under one is darker there too. Direction and occlusion are averages.
-		mapped_normal /= weight_sum;
-		ao /= weight_sum;
-	} else {
-		float cavity;
-		sample_layer(0, world_xy, v_local, geom_normal, slope_w, par_dir, quad_cliff, local_dx, local_dy,
-			final, mapped_normal, cavity);
-		ao = has_ao ? cavity : 1.0;
 	}
 #endif
 #endif
@@ -622,7 +699,12 @@ void fragment() {
 #ifndef FABLE_LITE_FLAT_TERRAIN
 	if (has_normals) {
 #ifdef FABLE_LITE_TERRAIN_NM_ANALYTIC
-#include "res://src/android/terrain_lite_nm_analytic.gdshaderinc"
+		vec3 nm_x = mat3(VIEW_MATRIX) * MODEL_MATRIX[0].xyz;
+		vec3 nm_t = nm_x - (NORMAL * dot(NORMAL, nm_x));
+		nm_t *= inversesqrt(max(dot(nm_t, nm_t), 1e-30));
+		vec3 nm_b = cross(NORMAL, nm_t);
+		nm_b *= dot(nm_b, mat3(VIEW_MATRIX) * MODEL_MATRIX[2].xyz) > 0.0 ? -side : side;
+		NORMAL = normalize((nm_t * mapped_normal.x) + (nm_b * mapped_normal.y) + (NORMAL * mapped_normal.z));
 #else
 		NORMAL_MAP = mapped_normal * 0.5 + 0.5;
 #endif
@@ -631,8 +713,14 @@ void fragment() {
 #ifndef FABLE_LITE
 	if (max(weather_weights.y, weather_weights.z) > 0.001) {
 		vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
+#ifndef FABLE_LITE_TERRAIN_NM_ANALYTIC
 		NORMAL_MAP = mix(mapped_normal * 0.5 + 0.5, vec3(0.5 + ripple.x, 0.5 + ripple.y, 1.0),
 			max(weather_weights.z, weather_weights.y * 0.8));
+#else
+		vec3 wnm = mix(mapped_normal, vec3(ripple.x * 2.0, ripple.y * 2.0, 1.0),
+			max(weather_weights.z, weather_weights.y * 0.8));
+		NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (NORMAL * wnm.z));
+#endif
 	}
 #endif
 
@@ -709,18 +797,9 @@ void fragment() {
 	float terrain_contact_ao = mix(1.0, fable_sample_terrain_ao(fable_world), step(0.5, FABLE_UNIFIED));
 #endif
 	float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS)), step(0.5, FABLE_UNIFIED));
-	v_combined_ao = combined_ao;
+	v_combined_ao = clamp(combined_ao, 0.0, 1.0);
 	AO_LIGHT_AFFECT = FABLE_UNIFIED * FABLE_AO_LIGHT_AFFECT;
 
-	// darken = lerp(DarkeningColour, 1, saturate(dot(Nbent, Nmapped))^2). The square is the
-	// guest's, and the theme's darkening colour arrives through `fable_darkening` — it is the
-	// one lighting colour registered as type 1 rather than type 2, so it carries no Factor.
-	//
-	// THE SAME BENT NORMAL THE PROPS USE: standard_material bends toward the sun (blob 0245:
-	// t = 0.5·(dot(N, AmbRef)+1); bent = lerp(N, AmbRef, t)), and the ground's ambient darkens
-	// by the same rule as the bridge standing on it. The tangent frame is the analytic one
-	// ToArrayMesh emits:
-	// T = local +X, B = cross(N, T) × w with w = +1 (local -Z, the ground's v).
 	FABLE_LITE_MP vec3 darken = vec3(1.0);
 #ifndef FABLE_LITE_FLAT_TERRAIN
 	if (has_normals) {
@@ -730,11 +809,7 @@ void fragment() {
 		vec3 mapped_world = normalize(
 			(world_t * mapped_normal.x) + (world_b * mapped_normal.y) +
 			(world_geom * mapped_normal.z));
-		vec3 amb_ref = normalize(vec3(fable_ambient_ref.x, fable_ambient_ref.z, fable_ambient_ref.y));
-		float bend = 0.5 * (dot(world_geom, amb_ref) + 1.0);
-		vec3 bent = normalize(mix(world_geom, amb_ref, bend));
-		FABLE_LITE_MP float nb = clamp(dot(bent, mapped_world), 0.0, 1.0);
-		darken = mix(fable_darkening, vec3(1.0), nb * nb);
+		darken = fable_lean_darken_dir(world_geom, mapped_world, vec3(fable_ambient_ref.x, fable_ambient_ref.z, fable_ambient_ref.y));
 	}
 #endif
 

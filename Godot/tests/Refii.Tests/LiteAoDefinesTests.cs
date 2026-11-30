@@ -27,7 +27,7 @@ public sealed class LiteAoDefinesTests
     private const string VertexGround = "FABLE_LITE_VERTEX_GROUND_AO";
 
     private static readonly string[] All = { NoProp, NoTerrain, NoDirect, Linear, VertexGround,
-        AndroidGroundShading.NearDefine, AndroidGroundShading.VertexTerrainDefine };
+        Engine_GroundShading.NearDefine, Engine_GroundShading.VertexTerrainDefine };
 
     private static string File(string resPath, [CallerFilePath] string source = "") =>
         System.IO.File.ReadAllText(Path.GetFullPath(Path.Combine(

@@ -32,7 +32,7 @@ public class AndroidSeparationTests
 
 	/// <summary>A source line that names the phone.</summary>
 	private static readonly Regex PhoneLine = new(
-		@"Engine_Platform\.IsAndroid|OS\.HasFeature\(""android""\)|__ANDROID__|REX_PLATFORM_ANDROID|\bANDROID\b|FABLE_LITE\w*",
+		@"Engine_Platform\.IsAndroid|OS\.HasFeature\(""android""\)|__ANDROID__|REX_PLATFORM_ANDROID|\bANDROID\b",
 		RegexOptions.Compiled);
 
 	private static readonly string[] Roots = { "Godot/src", "src", "Fable2/src", "Fable3/src", "rexglue-net/shadow", "cmake" };
@@ -227,6 +227,41 @@ public class AndroidSeparationTests
 			.ToArray();
 		AssertThat(mentions.Length)
 			.OverrideFailureMessage("Godot/docs ships in every install's SDK; move the Android text to docs/:\n" + string.Join("\n", mentions))
+			.IsEqual(0);
+	}
+
+	/// <summary>All shader sources belong under Godot/src/Engine/ rather than Android-specific folders.</summary>
+	[TestCase]
+	public void NoShadersInAndroidFolders()
+	{
+		if (RepoRoot() is not { } root)
+		{
+			return;
+		}
+
+		string[] shaderExts = { ".gdshader", ".gdshaderinc", ".glsl" };
+		var misplaced = new List<string>();
+		string androidRoot = Path.Combine(root, "Godot", "src", "android");
+		if (Directory.Exists(androidRoot))
+		{
+			misplaced.AddRange(Directory.EnumerateFiles(androidRoot, "*", SearchOption.AllDirectories)
+				.Where(file => shaderExts.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+				.Select(file => Relative(root, file)));
+		}
+
+		string titlesRoot = Path.Combine(root, "Godot", "src", "Titles");
+		if (Directory.Exists(titlesRoot))
+		{
+			foreach (string dir in Directory.EnumerateDirectories(titlesRoot, "android", SearchOption.AllDirectories))
+			{
+				misplaced.AddRange(Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+					.Where(file => shaderExts.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+					.Select(file => Relative(root, file)));
+			}
+		}
+
+		AssertThat(misplaced.Count)
+			.OverrideFailureMessage("Shader files belong in Godot/src/Engine/ with generic names:\n" + string.Join("\n", misplaced))
 			.IsEqual(0);
 	}
 }

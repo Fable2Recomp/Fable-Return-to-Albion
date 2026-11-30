@@ -24,12 +24,14 @@ public sealed class ShaderVariantTests
     private static string Line(string code, string prefix) =>
         code.Split('\n').FirstOrDefault(l => l.StartsWith(prefix, StringComparison.Ordinal)) ?? string.Empty;
 
-    /// <summary>Only the two lite spellings select it; everything else is the full set.</summary>
+    /// <summary>Only the lite spellings select a lite mode; everything else is the full set.</summary>
     [TestCase]
     public void ParsesTheKey()
     {
         AssertThat(Engine_ShaderVariant.Parse("lite")).IsEqual(Engine_ShaderVariant.Mode.Lite);
         AssertThat(Engine_ShaderVariant.Parse("\"LITE_FLAT\"")).IsEqual(Engine_ShaderVariant.Mode.LiteFlat);
+        AssertThat(Engine_ShaderVariant.Parse("ultra_low")).IsEqual(Engine_ShaderVariant.Mode.UltraLow);
+        AssertThat(Engine_ShaderVariant.Parse("ULTRALOW")).IsEqual(Engine_ShaderVariant.Mode.UltraLow);
         AssertThat(Engine_ShaderVariant.Parse("full")).IsEqual(Engine_ShaderVariant.Mode.Full);
         AssertThat(Engine_ShaderVariant.Parse("fast")).IsEqual(Engine_ShaderVariant.Mode.Full);
     }
@@ -52,17 +54,38 @@ public sealed class ShaderVariantTests
         AssertThat(composed).Contains("#define FABLE_LITE_NO_SPEC_X\n#include");
     }
 
-    /// <summary>Lite is refused off Android and wherever the code it drops would be visible; the
-    /// lighting model plays no part in the decision.</summary>
+    /// <summary>Lite/UltraLow are accepted on any platform when the effects they drop are off, and
+    /// refused wherever dynamic weather or cloud shadows would make dropped code visible.</summary>
     [TestCase]
     public void RefusesWhereTheDroppedCodeShows()
     {
-        var lite = Engine_ShaderVariant.Mode.Lite;
-        AssertThat(Engine_ShaderVariant.Decide(lite, true, false, false, out string why)).IsEqual(lite);
-        AssertThat(why).IsEmpty();
-        AssertThat(Engine_ShaderVariant.Decide(lite, false, false, false, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
-        AssertThat(Engine_ShaderVariant.Decide(lite, true, true, false, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
-        AssertThat(Engine_ShaderVariant.Decide(lite, true, false, true, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
+        foreach (var mode in new[] { Engine_ShaderVariant.Mode.Lite, Engine_ShaderVariant.Mode.LiteFlat, Engine_ShaderVariant.Mode.UltraLow })
+        {
+            AssertThat(Engine_ShaderVariant.Decide(mode, false, false, out string why)).IsEqual(mode);
+            AssertThat(why).IsEmpty();
+            AssertThat(Engine_ShaderVariant.Decide(mode, true, false, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
+            AssertThat(Engine_ShaderVariant.Decide(mode, false, true, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
+        }
+    }
+
+    [TestCase]
+    public void UltraLowTerrainLeverDefaults()
+    {
+        var empty = new System.Collections.Generic.Dictionary<string, string>();
+        var defaults = Engine_ShaderSpecialisation.ReadTerrainLevers(empty);
+        AssertThat(defaults.MaxLayers).IsEqual(0);
+        AssertThat(defaults.MinWeight).IsEqual(0.0);
+        AssertThat(defaults.CliffSharpness).IsEqual(0.0);
+        AssertThat(defaults.Trilinear).IsFalse();
+        AssertThat(defaults.VertexFog).IsFalse();
+
+        var ultra = Engine_ShaderSpecialisation.ReadTerrainLevers(empty, ultraLow: true);
+        AssertThat(ultra.BitLoop).IsTrue();
+        AssertThat(ultra.MaxLayers).IsEqual(2);
+        AssertThat(ultra.MinWeight).IsGreater(0.0);
+        AssertThat(ultra.CliffSharpness).IsGreater(0.0);
+        AssertThat(ultra.Trilinear).IsTrue();
+        AssertThat(ultra.VertexFog).IsTrue();
     }
 
     /// <summary>A render mode is fixed per file: each lite build must state its source's exactly,

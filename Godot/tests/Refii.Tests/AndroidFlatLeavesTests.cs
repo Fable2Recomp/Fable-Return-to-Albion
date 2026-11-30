@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using GdUnit4;
-using Refii.AndroidRuntime;
+using Refii.Models;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
@@ -29,15 +29,15 @@ public sealed class AndroidFlatLeavesTests
     [TestCase]
     public void OffLeavesEveryBuildAlone()
     {
-        AssertThat(AndroidFlatLeaves.Compose(Tree, TreePath, false)).IsEqual(Tree);
-        AssertThat(AndroidFlatLeaves.Compose(Tree, PropPath, false)).IsEqual(Tree);
+        AssertThat(Engine_FlatLeaves.Compose(Tree, TreePath, false)).IsEqual(Tree);
+        AssertThat(Engine_FlatLeaves.Compose(Tree, PropPath, false)).IsEqual(Tree);
     }
 
     [TestCase]
     public void OnLeavesOtherBuildsAlone()
     {
-        AssertThat(AndroidFlatLeaves.Compose(Tree, PropPath, true)).IsEqual(Tree);
-        AssertThat(AndroidFlatLeaves.Compose(Tree, "res://src/Engine/material/standard_material_tree.gdshader", true)).IsEqual(Tree);
+        AssertThat(Engine_FlatLeaves.Compose(Tree, PropPath, true)).IsEqual(Tree);
+        AssertThat(Engine_FlatLeaves.Compose(Tree, "res://src/Engine/material/standard_material_tree.gdshader", true)).IsEqual(Tree);
     }
 
     [TestCase]
@@ -45,11 +45,11 @@ public sealed class AndroidFlatLeavesTests
     {
         foreach (string path in new[] { TreePath, TreeNoSpecPath })
         {
-            string code = AndroidFlatLeaves.Compose(Tree, path, true);
+            string code = Engine_FlatLeaves.Compose(Tree, path, true);
             AssertThat(code).Contains("render_mode blend_mix, depth_draw_opaque, cull_disabled, unshaded;\n");
-            AssertThat(code).Contains("#define " + AndroidFlatLeaves.Define + "\n");
+            AssertThat(code).Contains("#define " + Engine_FlatLeaves.Define + "\n");
             // The define comes before the body that reads it.
-            AssertThat(code.IndexOf(AndroidFlatLeaves.Define, StringComparison.Ordinal))
+            AssertThat(code.IndexOf(Engine_FlatLeaves.Define, StringComparison.Ordinal))
                 .IsLess(code.IndexOf("#include", StringComparison.Ordinal));
             AssertThat(code).Contains("#define FABLE_LITE\n#define FABLE_TREE_WIND\n");
         }
@@ -58,21 +58,19 @@ public sealed class AndroidFlatLeavesTests
     [TestCase]
     public void OnTwiceChangesNothingMore()
     {
-        string once = AndroidFlatLeaves.Compose(Tree, TreePath, true);
-        AssertThat(AndroidFlatLeaves.Compose(once, TreePath, true)).IsEqual(once);
+        string once = Engine_FlatLeaves.Compose(Tree, TreePath, true);
+        AssertThat(Engine_FlatLeaves.Compose(once, TreePath, true)).IsEqual(once);
     }
 
     [TestCase]
-    public void TheLiteIncludesCarryTheBranchAndTheSun()
+    public void TheBodyCarriesTheBranchAndTheSun()
     {
-        string end = Source("src/android/standard_lite_fragment_end.gdshaderinc");
-        AssertThat(end).Contains("#ifdef FABLE_LITE_FLAT_LEAVES\n");
-        AssertThat(end).Contains("ALBEDO = ALBEDO * (fable_sun_colour * (0.5 * fable_direct_ao_for_light(v_combined_ao, true))) + EMISSION;");
-        AssertThat(end).Contains("EMISSION = vec3(0.0);");
-        string varyings = Source("src/android/standard_lite_varyings.gdshaderinc");
-        AssertThat(varyings).Contains("#ifdef FABLE_LITE_FLAT_LEAVES\n");
-        AssertThat(varyings).Contains("global uniform vec3 fable_sun_colour;");
-        // Off Android the choice is never on.
-        AssertThat(AndroidFlatLeaves.On).IsFalse();
+        string body = Source("src/Engine/material/standard_material_body.gdshaderinc");
+        AssertThat(body).Contains("#ifdef FABLE_LITE_FLAT_LEAVES\n");
+        AssertThat(body).Contains("ALBEDO = ALBEDO * (fable_sun_colour * (0.5 * fable_direct_ao_for_light(v_combined_ao, true))) + EMISSION;");
+        AssertThat(body).Contains("EMISSION = vec3(0.0);");
+        AssertThat(body).Contains("global uniform vec3 fable_sun_colour;");
+        // Off the test host, the choice defaults off.
+        AssertThat(Engine_FlatLeaves.On).IsFalse();
     }
 }

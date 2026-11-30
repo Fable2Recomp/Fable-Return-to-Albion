@@ -79,8 +79,8 @@ public static class AndroidEnginePatchSwitches
 
         Set(FrontToBackReachSetting, reach, (float)reach);
 
-        // 0017's switch follows this process's restart-only choice, not the live file (AndroidCutoutPrepass).
-        AndroidCutoutPrepass.Apply();
+        // 0017's switch follows this process's restart-only choice, not the live file (Engine_MobileCutoutPrepass).
+        Refii.Models.Engine_MobileCutoutPrepass.Apply();
     }
 
     private static void Set(string setting, object wanted, Variant value)

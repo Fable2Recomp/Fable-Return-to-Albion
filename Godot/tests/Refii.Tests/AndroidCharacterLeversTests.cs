@@ -59,11 +59,11 @@ public sealed class AndroidCharacterLeversTests
     [TestCase]
     public void CullBackIsCharactersOnlyAndOffByDefault()
     {
-        AssertThat(AndroidCharacterCull.Wanted(new Dictionary<string, string>())).IsFalse();
-        AssertThat(AndroidCharacterCull.Wanted(new Dictionary<string, string> { [AndroidCharacterCull.Key] = "true" })).IsTrue();
-        AssertThat(AndroidCharacterCull.Decide(true, 3)).IsTrue();
-        AssertThat(AndroidCharacterCull.Decide(true, 0)).IsFalse();
-        AssertThat(AndroidCharacterCull.Decide(false, 3)).IsFalse();
+        AssertThat(Engine_CharacterCull.Wanted(new Dictionary<string, string>())).IsFalse();
+        AssertThat(Engine_CharacterCull.Wanted(new Dictionary<string, string> { [Engine_CharacterCull.Key] = "true" })).IsTrue();
+        AssertThat(Engine_CharacterCull.Decide(true, 3)).IsTrue();
+        AssertThat(Engine_CharacterCull.Decide(true, 0)).IsFalse();
+        AssertThat(Engine_CharacterCull.Decide(false, 3)).IsFalse();
     }
 
     /// <summary>Only the render mode's word changes; a comment naming it and a culled shader are left alone.</summary>
@@ -71,14 +71,14 @@ public sealed class AndroidCharacterLeversTests
     public void CullBackSwapsOnlyTheRenderModeWord()
     {
         const string twoSided = "shader_type spatial;\n// Both sides (cull_disabled).\nrender_mode blend_mix, depth_draw_never, cull_disabled;\n#include \"x.gdshaderinc\"\n";
-        string culled = AndroidCharacterCull.CullBack(twoSided);
+        string culled = Engine_CharacterCull.CullBack(twoSided);
         AssertThat(culled).Contains("render_mode blend_mix, depth_draw_never, cull_back;");
         AssertThat(culled).Contains("// Both sides (cull_disabled).");
-        AssertThat(AndroidCharacterCull.IsTwoSided(twoSided)).IsTrue();
-        AssertThat(AndroidCharacterCull.IsTwoSided(culled)).IsFalse();
+        AssertThat(Engine_CharacterCull.IsTwoSided(twoSided)).IsTrue();
+        AssertThat(Engine_CharacterCull.IsTwoSided(culled)).IsFalse();
 
         const string oneSided = "shader_type spatial;\nrender_mode blend_mix, depth_draw_opaque, cull_back;\n";
-        AssertThat(AndroidCharacterCull.CullBack(oneSided)).IsEqual(oneSided);
+        AssertThat(Engine_CharacterCull.CullBack(oneSided)).IsEqual(oneSided);
     }
 
     /// <summary>The specialisation composes the swap only for a build carrying the marker.</summary>
@@ -86,13 +86,13 @@ public sealed class AndroidCharacterLeversTests
     public void SpecialisationComposesTheCullOnlyWithItsMarker()
     {
         const string wrapper = "shader_type spatial;\nrender_mode blend_mix, depth_draw_opaque, cull_disabled;\n#include \"res://src/Engine/material/standard_material_body.gdshaderinc\"\n";
-        string marked = Engine_ShaderSpecialisation.Compose(wrapper, new[] { AndroidCharacterCull.Define }, false);
+        string marked = Engine_ShaderSpecialisation.Compose(wrapper, new[] { Engine_CharacterCull.Define }, false);
         AssertThat(marked).Contains("cull_back;");
-        AssertThat(marked).Contains("#define " + AndroidCharacterCull.Define);
-        AssertThat(AndroidCharacterCull.IsTwoSided(marked)).IsFalse();
+        AssertThat(marked).Contains("#define " + Engine_CharacterCull.Define);
+        AssertThat(Engine_CharacterCull.IsTwoSided(marked)).IsFalse();
 
         string plain = Engine_ShaderSpecialisation.Compose(wrapper, new[] { "FABLE_SPEC_NO_NORMAL_MAP" }, false);
-        AssertThat(AndroidCharacterCull.IsTwoSided(plain)).IsTrue();
+        AssertThat(Engine_CharacterCull.IsTwoSided(plain)).IsTrue();
     }
 
     /// <summary>Off a phone nothing culls and the shared material keys are as they were.</summary>
@@ -104,8 +104,8 @@ public sealed class AndroidCharacterLeversTests
             return;
         }
 
-        AssertThat(AndroidCharacterCull.On).IsFalse();
-        AssertThat(AndroidCharacterCull.For(new MdlInfo { SkinnedCount = 2 })).IsFalse();
+        AssertThat(Engine_CharacterCull.On).IsFalse();
+        AssertThat(Engine_CharacterCull.For(new MdlInfo { SkinnedCount = 2 })).IsFalse();
         AssertThat(AndroidTranslucentPass.KeyPart(new MdlInfo { SkinnedCount = 2 })).IsEqual(string.Empty);
     }
 

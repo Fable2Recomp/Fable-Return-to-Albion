@@ -839,7 +839,7 @@ public static class Engine_LevelLighting
 			LastFillFloor.Set(FableFillFloorName, Vector3.Zero);
 		}
 
-		Refii.AndroidRuntime.AndroidModernAmbientFold.Publish(environment);
+		Refii.Lighting.Engine_ModernAmbientFold.Publish(environment);
 
 		// THE PROBE FIELD'S SKY TETHER. Published in ambient_light_scale space because the
 		// probe L0 it mixes with carries the same scale. Every caller that moves the lighting
@@ -943,7 +943,7 @@ public static class Engine_LevelLighting
 		}
 
 		LastVolumetricFogEnd.Set(FableVolumetricFogEndName, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));
-		Refii.AndroidRuntime.AndroidLeanShading.LevelFog(effectiveFogScale, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));
+		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));
 	}
 
 	/// <summary>

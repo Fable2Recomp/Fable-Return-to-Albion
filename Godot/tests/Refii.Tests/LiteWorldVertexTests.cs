@@ -57,22 +57,17 @@ public sealed class LiteWorldVertexTests
         AssertThat(stated.Split(Define).Length - 1).IsEqual(1);
     }
 
-    /// <summary>The model body's own switches (the phone's include it hooks in a lite build) state the render
-    /// mode under the define itself, so the ground's builds, which take the same process defines, keep their
-    /// own vertex space.</summary>
+    /// <summary>The model body states world_vertex_coords under FABLE_LITE_WORLD_VERTEX while terrain keeps its own space.</summary>
     [TestCase]
     public void OnlyTheModelBodyTurnsOnWorldVertexCoordinates()
     {
         string? root = Root();
         AssertThat(root).IsNotNull();
         string body = File.ReadAllText(Path.Combine(root!, "Godot/src/Engine/material/standard_material_body.gdshaderinc"));
-        AssertThat(body.Contains("#ifdef FABLE_LITE\n#include \"res://src/android/standard_lite_switches.gdshaderinc\"\n#else", StringComparison.Ordinal)).IsTrue();
-        AssertThat(body.Contains("world_vertex_coords", StringComparison.Ordinal)).IsFalse();
-        string switches = File.ReadAllText(Path.Combine(root!, "Godot/src/android/standard_lite_switches.gdshaderinc"));
-        AssertThat(switches.Contains("#ifdef " + Define + "\nrender_mode world_vertex_coords;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(body.Contains("#ifdef " + Define + "\nrender_mode world_vertex_coords;", StringComparison.Ordinal)).IsTrue();
         string terrain = File.ReadAllText(Path.Combine(root!, "Godot/src/Engine/level/terrain/terrain_splat_body.gdshaderinc"));
         AssertThat(terrain.Contains("world_vertex_coords", StringComparison.Ordinal)).IsFalse();
-        AssertThat(terrain.Contains("standard_lite_switches", StringComparison.Ordinal)).IsFalse();
+        AssertThat(terrain.Contains("FABLE_LITE_WORLD_VERTEX", StringComparison.Ordinal)).IsFalse();
     }
 
     private static string? Root()

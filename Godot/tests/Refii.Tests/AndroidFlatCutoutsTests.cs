@@ -21,62 +21,62 @@ public sealed class AndroidFlatCutoutsTests
     [TestCase]
     public void ACutOutPropTakesIt()
     {
-        AssertThat(AndroidFlatCutouts.Marks(Prop, cutout: true, blended: false, grass: false, character: false, on: true)).IsTrue();
+        AssertThat(Engine_FlatCutouts.Marks(Prop, cutout: true, blended: false, grass: false, character: false, on: true)).IsTrue();
     }
 
     [TestCase]
     public void SolidBlendedGrassAndCharacterPassesKeepTheirLight()
     {
-        AssertThat(AndroidFlatCutouts.Marks(Prop, cutout: false, blended: false, grass: false, character: false, on: true)).IsFalse();
-        AssertThat(AndroidFlatCutouts.Marks(Prop, cutout: true, blended: true, grass: false, character: false, on: true)).IsFalse();
-        AssertThat(AndroidFlatCutouts.Marks(Prop, cutout: true, blended: false, grass: true, character: false, on: true)).IsFalse();
-        AssertThat(AndroidFlatCutouts.Marks(Prop, cutout: true, blended: false, grass: false, character: true, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.Marks(Prop, cutout: false, blended: false, grass: false, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.Marks(Prop, cutout: true, blended: true, grass: false, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.Marks(Prop, cutout: true, blended: false, grass: true, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.Marks(Prop, cutout: true, blended: false, grass: false, character: true, on: true)).IsFalse();
     }
 
     [TestCase]
     public void OffOrOnATreeBuildNothingIsMarked()
     {
-        AssertThat(AndroidFlatCutouts.Marks(Prop, cutout: true, blended: false, grass: false, character: false, on: false)).IsFalse();
-        AssertThat(AndroidFlatCutouts.Marks(Tree, cutout: true, blended: false, grass: false, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.Marks(Prop, cutout: true, blended: false, grass: false, character: false, on: false)).IsFalse();
+        AssertThat(Engine_FlatCutouts.Marks(Tree, cutout: true, blended: false, grass: false, character: false, on: true)).IsFalse();
     }
 
     [TestCase]
     public void AMarkedBuildIsUnshadedWithFlatLeavesDefineBeforeItsBody()
     {
-        string marked = Engine_ShaderSpecialisation.Compose(PropWrapper, new[] { AndroidFlatCutouts.Define }, false);
+        string marked = Engine_ShaderSpecialisation.Compose(PropWrapper, new[] { Engine_FlatCutouts.Define }, false);
 
-        int flat = marked.IndexOf("#define " + AndroidFlatLeaves.Define + "\n", System.StringComparison.Ordinal);
+        int flat = marked.IndexOf("#define " + Engine_FlatLeaves.Define + "\n", System.StringComparison.Ordinal);
         int include = marked.IndexOf("#include", System.StringComparison.Ordinal);
         AssertThat(flat).IsGreaterEqual(0);
         AssertThat(flat).IsLess(include);
         AssertThat(marked).Contains("render_mode blend_mix, depth_draw_opaque, cull_disabled, unshaded;");
 
         // The marker's own Compose, alone, places the define before the first include too.
-        string direct = AndroidFlatCutouts.Compose(PropWrapper, new[] { AndroidFlatCutouts.Define });
-        AssertThat(direct.IndexOf("#define " + AndroidFlatLeaves.Define + "\n", System.StringComparison.Ordinal))
+        string direct = Engine_FlatCutouts.Compose(PropWrapper, new[] { Engine_FlatCutouts.Define });
+        AssertThat(direct.IndexOf("#define " + Engine_FlatLeaves.Define + "\n", System.StringComparison.Ordinal))
             .IsLess(direct.IndexOf("#include", System.StringComparison.Ordinal));
 
         string plain = Engine_ShaderSpecialisation.Compose(PropWrapper, new[] { "OTHER" }, false);
         AssertThat(plain).NotContains("unshaded");
-        AssertThat(plain).NotContains(AndroidFlatLeaves.Define);
-        AssertThat(AndroidFlatCutouts.Compose(PropWrapper, new[] { "OTHER" })).IsEqual(PropWrapper);
+        AssertThat(plain).NotContains(Engine_FlatLeaves.Define);
+        AssertThat(Engine_FlatCutouts.Compose(PropWrapper, new[] { "OTHER" })).IsEqual(PropWrapper);
     }
 
     /// <summary>A pass's facts reach both prop shortcuts' choices the right way round (Engine_MdlMaterial.SpecialisationDefines).</summary>
     [TestCase]
     public void APassesFactsPickTheRightPropShortcut()
     {
-        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut, flat: true)).Contains(AndroidFlatCutouts.Define);
-        AssertThat(Defines(Engine_MdlMaterial.FactFoliage, flat: true)).Contains(AndroidFlatCutouts.Define);
-        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut, flat: true)).NotContains(AndroidVertexLitProps.Define);
-        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut | Engine_MdlMaterial.FactBlended, flat: true)).NotContains(AndroidFlatCutouts.Define);
-        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut | Engine_MdlMaterial.FactGrass, flat: true)).NotContains(AndroidFlatCutouts.Define);
+        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut, flat: true)).Contains(Engine_FlatCutouts.Define);
+        AssertThat(Defines(Engine_MdlMaterial.FactFoliage, flat: true)).Contains(Engine_FlatCutouts.Define);
+        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut, flat: true)).NotContains(Engine_VertexLitProps.Define);
+        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut | Engine_MdlMaterial.FactBlended, flat: true)).NotContains(Engine_FlatCutouts.Define);
+        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut | Engine_MdlMaterial.FactGrass, flat: true)).NotContains(Engine_FlatCutouts.Define);
 
         // Each shortcut follows its own setting.
-        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut, vertexLit: true)).NotContains(AndroidFlatCutouts.Define);
-        AssertThat(Defines(0, flat: true)).NotContains(AndroidVertexLitProps.Define);
-        AssertThat(Defines(0, vertexLit: true)).Contains(AndroidVertexLitProps.Define);
-        AssertThat(Defines(0, vertexLit: true)).NotContains(AndroidFlatCutouts.Define);
+        AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut, vertexLit: true)).NotContains(Engine_FlatCutouts.Define);
+        AssertThat(Defines(0, flat: true)).NotContains(Engine_VertexLitProps.Define);
+        AssertThat(Defines(0, vertexLit: true)).Contains(Engine_VertexLitProps.Define);
+        AssertThat(Defines(0, vertexLit: true)).NotContains(Engine_FlatCutouts.Define);
     }
 
     /// <summary>A skinned model's pass takes neither prop shortcut, whether or not a character setting gave it a build.</summary>
@@ -85,8 +85,8 @@ public sealed class AndroidFlatCutoutsTests
     {
         foreach (int character in new[] { Engine_MdlMaterial.FactSkinned, Engine_MdlMaterial.FactCharacter })
         {
-            AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut | character, vertexLit: true, flat: true)).NotContains(AndroidFlatCutouts.Define);
-            AssertThat(Defines(character, vertexLit: true, flat: true)).NotContains(AndroidVertexLitProps.Define);
+            AssertThat(Defines(Engine_MdlMaterial.FactAlphaCut | character, vertexLit: true, flat: true)).NotContains(Engine_FlatCutouts.Define);
+            AssertThat(Defines(character, vertexLit: true, flat: true)).NotContains(Engine_VertexLitProps.Define);
         }
     }
 
@@ -94,45 +94,45 @@ public sealed class AndroidFlatCutoutsTests
     [TestCase]
     public void TheCutoutDebugKeyIsOffInNoPresetAndComposesItsMode()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.EffectsAndCanvas.SingleOrDefault(d => d.Name == AndroidFlatCutouts.DebugKey);
+        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.EffectsAndCanvas.SingleOrDefault(d => d.Name == Engine_FlatCutouts.DebugKey);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("off");
         AssertThat(row.Category).IsEqual(RuntimeCVarsGodot.DeveloperCategory);
         AssertThat(AndroidRestartNotes.DescriptionNeedsRestart(row.Description)).IsTrue();
-        AssertThat(RuntimeCVarsAndroid.AllKeys.Contains(AndroidFlatCutouts.DebugKey)).IsTrue();
+        AssertThat(RuntimeCVarsAndroid.AllKeys.Contains(Engine_FlatCutouts.DebugKey)).IsTrue();
         foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
         {
-            AssertThat(GraphicsPresets.Values(preset)!.ContainsKey(AndroidFlatCutouts.DebugKey)).IsFalse();
+            AssertThat(GraphicsPresets.Values(preset)!.ContainsKey(Engine_FlatCutouts.DebugKey)).IsFalse();
         }
 
         var none = new System.Collections.Generic.Dictionary<string, string>();
-        AssertThat(AndroidFlatCutouts.DebugWanted(none)).IsEqual(AndroidFlatCutouts.DebugMode.Off);
-        AssertThat(AndroidFlatCutouts.DebugDefines(AndroidFlatCutouts.DebugMode.Off)).IsEmpty();
-        (string Value, AndroidFlatCutouts.DebugMode Mode, string Define)[] modes =
+        AssertThat(Engine_FlatCutouts.DebugWanted(none)).IsEqual(Engine_FlatCutouts.DebugMode.Off);
+        AssertThat(Engine_FlatCutouts.DebugDefines(Engine_FlatCutouts.DebugMode.Off)).IsEmpty();
+        (string Value, Engine_FlatCutouts.DebugMode Mode, string Define)[] modes =
         {
-            ("opaque", AndroidFlatCutouts.DebugMode.Opaque, "FABLE_DEBUG_CUTOUTS_OPAQUE"),
-            ("\"depth_only\"", AndroidFlatCutouts.DebugMode.DepthOnly, "FABLE_DEBUG_CUTOUTS_DEPTH_ONLY"),
-            ("Hidden", AndroidFlatCutouts.DebugMode.Hidden, "FABLE_DEBUG_CUTOUTS_HIDDEN"),
+            ("opaque", Engine_FlatCutouts.DebugMode.Opaque, "FABLE_DEBUG_CUTOUTS_OPAQUE"),
+            ("\"depth_only\"", Engine_FlatCutouts.DebugMode.DepthOnly, "FABLE_DEBUG_CUTOUTS_DEPTH_ONLY"),
+            ("Hidden", Engine_FlatCutouts.DebugMode.Hidden, "FABLE_DEBUG_CUTOUTS_HIDDEN"),
         };
-        foreach ((string value, AndroidFlatCutouts.DebugMode mode, string define) in modes)
+        foreach ((string value, Engine_FlatCutouts.DebugMode mode, string define) in modes)
         {
-            var set = new System.Collections.Generic.Dictionary<string, string> { [AndroidFlatCutouts.DebugKey] = value };
-            AssertThat(AndroidFlatCutouts.DebugWanted(set)).IsEqual(mode);
-            AssertThat(AndroidFlatCutouts.DebugDefines(mode)).ContainsExactly(define);
+            var set = new System.Collections.Generic.Dictionary<string, string> { [Engine_FlatCutouts.DebugKey] = value };
+            AssertThat(Engine_FlatCutouts.DebugWanted(set)).IsEqual(mode);
+            AssertThat(Engine_FlatCutouts.DebugDefines(mode)).ContainsExactly(define);
         }
 
-        var odd = new System.Collections.Generic.Dictionary<string, string> { [AndroidFlatCutouts.DebugKey] = "true" };
-        AssertThat(AndroidFlatCutouts.DebugWanted(odd)).IsEqual(AndroidFlatCutouts.DebugMode.Off);
+        var odd = new System.Collections.Generic.Dictionary<string, string> { [Engine_FlatCutouts.DebugKey] = "true" };
+        AssertThat(Engine_FlatCutouts.DebugWanted(odd)).IsEqual(Engine_FlatCutouts.DebugMode.Off);
 
         // depth_only makes a build that can discard unshaded; a solid (culled) build and the other modes are untouched.
         const string culled = "res://src/Engine/material/lite/standard_material_culled_lite.gdshader";
-        AssertThat(AndroidFlatCutouts.ComposeDebug(PropWrapper, Prop, AndroidFlatCutouts.DebugMode.DepthOnly))
+        AssertThat(Engine_FlatCutouts.ComposeDebug(PropWrapper, Prop, Engine_FlatCutouts.DebugMode.DepthOnly))
             .Contains("cull_disabled, unshaded;");
-        AssertThat(AndroidFlatCutouts.ComposeDebug(PropWrapper, Tree, AndroidFlatCutouts.DebugMode.DepthOnly))
+        AssertThat(Engine_FlatCutouts.ComposeDebug(PropWrapper, Tree, Engine_FlatCutouts.DebugMode.DepthOnly))
             .Contains("unshaded");
-        AssertThat(AndroidFlatCutouts.ComposeDebug(PropWrapper, culled, AndroidFlatCutouts.DebugMode.DepthOnly)).IsEqual(PropWrapper);
-        AssertThat(AndroidFlatCutouts.ComposeDebug(PropWrapper, Prop, AndroidFlatCutouts.DebugMode.Opaque)).IsEqual(PropWrapper);
-        AssertThat(AndroidFlatCutouts.ComposeDebug(PropWrapper, Prop, AndroidFlatCutouts.DebugMode.Off)).IsEqual(PropWrapper);
+        AssertThat(Engine_FlatCutouts.ComposeDebug(PropWrapper, culled, Engine_FlatCutouts.DebugMode.DepthOnly)).IsEqual(PropWrapper);
+        AssertThat(Engine_FlatCutouts.ComposeDebug(PropWrapper, Prop, Engine_FlatCutouts.DebugMode.Opaque)).IsEqual(PropWrapper);
+        AssertThat(Engine_FlatCutouts.ComposeDebug(PropWrapper, Prop, Engine_FlatCutouts.DebugMode.Off)).IsEqual(PropWrapper);
     }
 
     private static string[] Defines(int facts, bool vertexLit = false, bool flat = false) =>

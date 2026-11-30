@@ -609,7 +609,7 @@ public class GraphicsPresetTests
     public void TestRevision20FlatLeavesInLowOnly()
     {
         AssertThat(GraphicsPresets.Revision).IsGreaterEqual(20);
-        string key = Refii.AndroidRuntime.AndroidFlatLeaves.Key;
+        string key = Refii.Models.Engine_FlatLeaves.Key;
         AssertThat(GraphicsPresets.LowValues[key]).IsEqual("true");
         AssertThat(GraphicsPresets.MediumValues[key]).IsEqual("false");
         AssertThat(GraphicsPresets.HighValues[key]).IsEqual("false");
@@ -625,7 +625,7 @@ public class GraphicsPresetTests
         GraphicsPresets.Apply(GraphicsPresets.Medium, phone);
         AssertThat(phone[key]).IsEqual("false");
 
-        string props = Refii.AndroidRuntime.AndroidVertexLitProps.Key;
+        string props = Refii.Models.Engine_VertexLitProps.Key;
         AssertThat(GraphicsPresets.LowValues[props]).IsEqual("true");
         AssertThat(GraphicsPresets.MediumValues[props]).IsEqual("false");
         AssertThat(GraphicsPresets.HighValues[props]).IsEqual("false");
@@ -636,7 +636,7 @@ public class GraphicsPresetTests
         // The fable model's fold and the plants' folds, the same picture, in every preset.
         string fold = Refii.Models.Engine_ShaderVariant.FoldFableModelKey;
         string plants = Refii.Models.Engine_ShaderSpecialisation.VegetationFoldsKey;
-        string nearestFirst = Refii.AndroidRuntime.AndroidOpaqueOrder.FrontToBackKey;
+        string nearestFirst = Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey;
         foreach (var values in new[] { GraphicsPresets.LowValues, GraphicsPresets.MediumValues, GraphicsPresets.HighValues, GraphicsPresets.UltraValues })
         {
             AssertThat(values[fold]).IsEqual("true");
@@ -688,7 +688,7 @@ public class GraphicsPresetTests
     [TestCase]
     public void TestRevision21LightsCutOutPropsFlatBelowHigh()
     {
-        string key = Refii.AndroidRuntime.AndroidFlatCutouts.Key;
+        string key = Refii.Models.Engine_FlatCutouts.Key;
         AssertThat(GraphicsPresets.LowValues[key]).IsEqual("true");
         AssertThat(GraphicsPresets.MediumValues[key]).IsEqual("true");
         AssertThat(GraphicsPresets.HighValues[key]).IsEqual("false");
@@ -748,7 +748,7 @@ public class GraphicsPresetTests
         phone["foliage_density"] = "0.5";
         foreach (string added in new[]
         {
-            Refii.Level.Engine_TreeReach.TreeHandoverKey, Refii.AndroidRuntime.AndroidFlatCutouts.Key,
+            Refii.Level.Engine_TreeReach.TreeHandoverKey, Refii.Models.Engine_FlatCutouts.Key,
             Refii.Level.Engine_LevelProps.FoliageCellKey, Refii.Models.Engine_ShaderVariant.WorldVertexKey,
             Refii.Models.Engine_MdlAutoLod.FarKey,
         })
@@ -762,7 +762,7 @@ public class GraphicsPresetTests
         AssertThat(phone["tree_far_reach"]).IsEqual(GraphicsPresets.LowValues["tree_far_reach"]);
         AssertThat(phone["foliage_density"]).IsEqual("0.25");
         AssertThat(phone[Refii.Level.Engine_TreeReach.TreeHandoverKey]).IsEqual("0.5");
-        AssertThat(phone[Refii.AndroidRuntime.AndroidFlatCutouts.Key]).IsEqual("true");
+        AssertThat(phone[Refii.Models.Engine_FlatCutouts.Key]).IsEqual("true");
         AssertThat(phone[Refii.Level.Engine_LevelProps.FoliageCellKey]).IsEqual("16");
         AssertThat(phone[Refii.Models.Engine_ShaderVariant.WorldVertexKey]).IsEqual("true");
         AssertThat(phone[Refii.Models.Engine_MdlAutoLod.FarKey]).IsEqual("true");
@@ -812,7 +812,7 @@ public class GraphicsPresetTests
     [TestCase]
     public void TestRevision22TrimsTheFogInEveryPreset()
     {
-        string key = AndroidFogTrims.Key;
+        string key = Refii.Models.Engine_FogTrims.Key;
         AssertThat(GraphicsPresets.LowValues[key]).IsEqual("true");
         AssertThat(GraphicsPresets.MediumValues[key]).IsEqual("true");
         AssertThat(GraphicsPresets.HighValues[key]).IsEqual("true");
@@ -834,13 +834,13 @@ public class GraphicsPresetTests
         low["tree_far_reach"] = "200";
         low["android_low_ram_mode"] = "on";
         low.Remove(AndroidTreeCards.Key);
-        low.Remove(AndroidFogTrims.Key);
+        low.Remove(Refii.Models.Engine_FogTrims.Key);
         AssertThat(GraphicsPresets.Upgrade(low)).IsTrue();
         AssertThat(low[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
         AssertThat(low["tree_far_reach"]).IsEqual("0");
         AssertThat(low["android_low_ram_mode"]).IsEqual("auto");
         AssertThat(low[AndroidTreeCards.Key]).IsEqual("true");
-        AssertThat(low[AndroidFogTrims.Key]).IsEqual("true");
+        AssertThat(low[Refii.Models.Engine_FogTrims.Key]).IsEqual("true");
         AssertThat(GraphicsPresets.Current(low)).IsEqual(GraphicsPresets.Low);
         AssertThat(GraphicsPresets.Upgrade(low)).IsFalse();
 
@@ -850,16 +850,16 @@ public class GraphicsPresetTests
         medium[GraphicsPresets.RevisionKey] = "19";
         medium[Refii.Level.Engine_TreeReach.TreeHandoverKey] = "0.5";
         medium.Remove(AndroidTreeCards.Key);
-        medium.Remove(AndroidFogTrims.Key);
+        medium.Remove(Refii.Models.Engine_FogTrims.Key);
         AssertThat(GraphicsPresets.Upgrade(medium)).IsTrue();
         AssertThat(medium[Refii.Level.Engine_TreeReach.TreeHandoverKey]).IsEqual("1");
         AssertThat(medium[AndroidTreeCards.Key]).IsEqual("true");
-        AssertThat(medium[AndroidFogTrims.Key]).IsEqual("true");
+        AssertThat(medium[Refii.Models.Engine_FogTrims.Key]).IsEqual("true");
         AssertThat(GraphicsPresets.Current(medium)).IsEqual(GraphicsPresets.Medium);
 
         var high = new Dictionary<string, string> { [GraphicsPresets.Key] = GraphicsPresets.High, [GraphicsPresets.RevisionKey] = "19" };
         AssertThat(GraphicsPresets.Upgrade(high)).IsTrue();
-        AssertThat(high[AndroidFogTrims.Key]).IsEqual("true");
+        AssertThat(high[Refii.Models.Engine_FogTrims.Key]).IsEqual("true");
         AssertThat(high[AndroidTreeCards.Key]).IsEqual(GraphicsPresets.HighValues[AndroidTreeCards.Key]);
         AssertThat(GraphicsPresets.Current(high)).IsEqual(GraphicsPresets.High);
     }
@@ -920,7 +920,7 @@ public class GraphicsPresetTests
     [TestCase]
     public void TestRevision23LightsCutOutPropsFlatInMedium()
     {
-        string key = AndroidFlatCutouts.Key;
+        string key = Refii.Models.Engine_FlatCutouts.Key;
         AssertThat(GraphicsPresets.MediumValues[key]).IsEqual(GraphicsPresets.LowValues[key]);
         AssertThat(GraphicsPresets.MediumValues[key]).IsEqual("true");
         AssertThat(GraphicsPresets.HighValues[key]).IsEqual("false");
@@ -938,9 +938,9 @@ public class GraphicsPresetTests
     [TestCase]
     public void TestRevision23DropsCornerHighlightsInLowOnly()
     {
-        string key = AndroidVertexLitProps.NoSpecularKey;
+        string key = Refii.Models.Engine_VertexLitProps.NoSpecularKey;
         AssertThat(GraphicsPresets.LowValues[key]).IsEqual("true");
-        AssertThat(GraphicsPresets.LowValues[AndroidVertexLitProps.Key]).IsEqual("true");
+        AssertThat(GraphicsPresets.LowValues[Refii.Models.Engine_VertexLitProps.Key]).IsEqual("true");
         AssertThat(GraphicsPresets.MediumValues[key]).IsEqual("false");
         AssertThat(GraphicsPresets.HighValues[key]).IsEqual("false");
         AssertThat(GraphicsPresets.UltraValues[key]).IsEqual("false");
@@ -975,7 +975,7 @@ public class GraphicsPresetTests
         {
             AndroidTreeCards.StartKey, AndroidEnginePatchSwitches.SunShadowBeyondFadeKey,
             AndroidEnginePatchSwitches.SunShadowFacingAwayKey, AndroidEnginePatchSwitches.LampOutOfRangeKey,
-            AndroidVertexLitProps.NoSpecularKey,
+            Refii.Models.Engine_VertexLitProps.NoSpecularKey,
         };
         foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
         {
@@ -996,7 +996,7 @@ public class GraphicsPresetTests
 
             if (preset == GraphicsPresets.Medium)
             {
-                phone[AndroidFlatCutouts.Key] = "false";
+                phone[Refii.Models.Engine_FlatCutouts.Key] = "false";
             }
 
             AssertThat(GraphicsPresets.Upgrade(phone)).OverrideFailureMessage(preset).IsTrue();
@@ -1092,7 +1092,7 @@ public class GraphicsPresetTests
     [TestCase]
     public void TestRevision24TakesTheAmbientAndBakeModeBuildsInEveryPreset()
     {
-        string ambient = AndroidFableAmbientOff.Key;
+        string ambient = Refii.Lighting.Engine_FableAmbientOff.Key;
         string bake = Refii.Models.Engine_ShaderSpecialisation.BakeVariantsKey;
         foreach (var values in new[] { GraphicsPresets.LowValues, GraphicsPresets.MediumValues, GraphicsPresets.HighValues, GraphicsPresets.UltraValues })
         {
@@ -1103,9 +1103,9 @@ public class GraphicsPresetTests
         AssertThat(RuntimeCVarSet.All.First(d => d.Name == ambient).DefaultValue).IsEqual("false");
         AssertThat(RuntimeCVarSet.All.First(d => d.Name == bake).DefaultValue).IsEqual("false");
         AssertThat(GraphicsPresets.LowValues["android_modern_lighting"]).IsEqual("true");
-        AssertThat(AndroidFableAmbientOff.ChosenFor(true, true, modernModel: true, fable2: true)).IsFalse();
+        AssertThat(Refii.Lighting.Engine_FableAmbientOff.ChosenFor(true, true, modernModel: true, fable2: true)).IsFalse();
         AssertThat(GraphicsPresets.MediumValues["android_modern_lighting"]).IsEqual("false");
-        AssertThat(AndroidFableAmbientOff.ChosenFor(true, true, modernModel: false, fable2: true)).IsTrue();
+        AssertThat(Refii.Lighting.Engine_FableAmbientOff.ChosenFor(true, true, modernModel: false, fable2: true)).IsTrue();
         // The bake-mode builds are drawn under the loading screen with the rest.
         AssertThat(GraphicsPresets.HighValues[Refii.Models.Engine_PipelineWarmup.ConfigKey]).IsEqual("true");
     }
@@ -1125,7 +1125,7 @@ public class GraphicsPresetTests
             // them), bake-mode builds off.
             phone[GraphicsPresets.RevisionKey] = "19";
             phone[AndroidOcclusionAuto.Key] = "false";
-            phone.Remove(AndroidFableAmbientOff.Key);
+            phone.Remove(Refii.Lighting.Engine_FableAmbientOff.Key);
             phone[Refii.Models.Engine_ShaderSpecialisation.BakeVariantsKey] = "false";
             AssertThat(GraphicsPresets.Current(phone)).OverrideFailureMessage(preset).IsEqual(GraphicsPresets.Custom);
 
@@ -1137,7 +1137,7 @@ public class GraphicsPresetTests
             }
 
             AssertThat(phone[AndroidOcclusionAuto.Key]).OverrideFailureMessage(preset).IsEqual("auto");
-            AssertThat(phone[AndroidFableAmbientOff.Key]).OverrideFailureMessage(preset).IsEqual("true");
+            AssertThat(phone[Refii.Lighting.Engine_FableAmbientOff.Key]).OverrideFailureMessage(preset).IsEqual("true");
             AssertThat(phone[Refii.Models.Engine_ShaderSpecialisation.BakeVariantsKey]).OverrideFailureMessage(preset).IsEqual("true");
             AssertThat(GraphicsPresets.Current(phone)).OverrideFailureMessage(preset).IsEqual(preset);
             AssertThat(GraphicsPresets.Upgrade(phone)).OverrideFailureMessage(preset).IsFalse();
@@ -1299,7 +1299,7 @@ public class GraphicsPresetTests
     public void TestRevision27DrawsHedgesDepthFirstInMediumOnly()
     {
         AssertThat(GraphicsPresets.Revision).IsGreaterEqual(20);
-        string key = AndroidCutoutPrepass.Key;
+        string key = Refii.Models.Engine_MobileCutoutPrepass.Key;
         AssertThat(GraphicsPresets.MediumValues[key]).IsEqual("true");
         foreach (var values in new[] { GraphicsPresets.LowValues, GraphicsPresets.HighValues, GraphicsPresets.UltraValues })
         {
@@ -1309,7 +1309,7 @@ public class GraphicsPresetTests
         AssertThat(GraphicsPresets.Members.Contains(key)).IsTrue();
         AssertThat(RuntimeCVarSet.All.First(d => d.Name == key).DefaultValue).IsEqual("false");
         // The scope a preset gets is the key's default: the two-sided builds.
-        AssertThat(RuntimeCVarSet.All.First(d => d.Name == AndroidCutoutPrepass.ScopeKey).DefaultValue).IsEqual("two_sided");
+        AssertThat(RuntimeCVarSet.All.First(d => d.Name == Refii.Models.Engine_MobileCutoutPrepass.ScopeKey).DefaultValue).IsEqual("two_sided");
         // A restart-only setting: moving to or from Medium shows the preset's restart line.
         var low = new Dictionary<string, string>();
         GraphicsPresets.Apply(GraphicsPresets.Low, low);
@@ -1323,7 +1323,7 @@ public class GraphicsPresetTests
     [TestCase]
     public void TestRevision27UpgradesPhonesStoredAtRevision26()
     {
-        string key = AndroidCutoutPrepass.Key;
+        string key = Refii.Models.Engine_MobileCutoutPrepass.Key;
         foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
         {
             var phone = new Dictionary<string, string>();

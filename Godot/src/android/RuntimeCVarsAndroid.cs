@@ -227,7 +227,7 @@ public static class RuntimeCVarsAndroid
             + "empty first slot for each light type). The same picture; about 5% of a Galaxy S10e's "
             + "GPU time in town, nothing measurable on a Galaxy S25+. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidGroundShading.Key, DisplayCategory, RuntimeCVarType.String, Refii.AndroidRuntime.AndroidGroundShading.Default,
+        new(Refii.Models.Engine_GroundShading.Key, DisplayCategory, RuntimeCVarType.String, Refii.Models.Engine_GroundShading.Default,
             "Android, lite shaders under the modern lighting model (android_modern_lighting): how the "
             + "baked ground-contact shadow (where objects meet the ground) is fetched. 'full' on every "
             + "pixel; 'near' only on the pixels of objects within a metre of the ground, the same "
@@ -237,7 +237,7 @@ public static class RuntimeCVarsAndroid
             + "Applies at the next launch.",
             "full|Full,near|Near the ground,fast|Fast,fastest|Fastest,off|Off"),
 
-        new(Refii.AndroidRuntime.AndroidGroundShading.GatherKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_GroundShading.GatherKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders under the modern lighting model: the ground-contact shadow's four "
             + "texels read with three gather instructions instead of four fetches, wherever an object reads "
             + "them (lite_ground_ao near's vertices and pixels, fast and fastest). The same "
@@ -278,46 +278,43 @@ public static class RuntimeCVarsAndroid
             + "strength or light effect, or turning baked AO off, waits for the next launch. No effect "
             + "under the fable model. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLeanShading.FogKey, DisplayCategory, RuntimeCVarType.String, Refii.AndroidRuntime.AndroidLeanShading.FogDefault,
-            "Android, lite shaders: how the surface and ground shaders work out the distance fog. full: "
-            + "as before. lean: the same sums with less work (the distance and the view direction from one "
-            + "square root, the sun's length, the sky table's size and the fog factors as the constants they "
-            + "are); the same picture. table: lean, with the fog's thickness read from a small table built whenever the "
+        new(Refii.Level.Engine_AtmosphereExtinctionLut.FogKey, DisplayCategory, RuntimeCVarType.String, Refii.Level.Engine_AtmosphereExtinctionLut.FogDefault,
+            "Surface and ground shaders: how distance fog transmittance is evaluated. lean/full: "
+            + "the exact atmosphere formula; table: fetched from a 1D extinction lookup table built whenever the "
             + "atmosphere changes instead of worked out per pixel (a power and three exponentials); within "
             + "a fifth of a level of 255 in the shipped outdoor fog. Applies under the modern lighting model "
             + "only (android_modern_lighting), where it is faster; under the fable model, where it is slower, "
             + "table draws as lean. Applies at the next launch.",
             "full|Full,lean|Lean,table|Table"),
 
-        new(Refii.AndroidRuntime.AndroidFogTrims.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_FogTrims.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders with lite_fog lean: three exact trims of the fog. The sun's angle is "
             + "taken through the view matrix instead of turning every pixel's ray; the volumetric cancel is "
             + "compiled out where it is always 0 (the fable model, or the modern model with "
             + "android_near_fog on); under the fable model outdoor_fog_scale is compiled in when it is 1. "
             + "The same picture. Applies the next time you start the game."),
 
-        new(Refii.AndroidRuntime.AndroidFableAmbientOff.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Lighting.Engine_FableAmbientOff.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders under the fable lighting model: the fable builds compiled with "
             + "ambient_light_disabled, dropping Godot's ambient block, which that model always runs at "
             + "zero. Fable 2 only (Fable 3's map table lights world models with an ambient of its own). "
             + "The same picture. Applies the next time you start the game."),
 
-        new(Refii.AndroidRuntime.AndroidShadowTwinDither.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Android, sun shadows: a prop batch's cast-only twin is drawn without the fade dither while it "
+        new(Refii.Entities.Engine_ShadowTwinDither.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Sun shadows: a prop batch's cast-only twin is drawn without the fade dither while it "
             + "has no fade band and has finished arriving, where the dither discards nothing, so the shadow "
             + "pass has no discard for it. The same picture. Applies the next time you start the game."),
 
-        new(Refii.AndroidRuntime.AndroidWaterZenith.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Android, water: the foam's sky colour straight up worked out at the water's vertices and "
+        new(Refii.Level.Engine_WaterZenith.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Water: the foam's sky colour straight up worked out at the water's vertices and "
             + "passed on unchanged, instead of on every foam pixel. The same picture. Applies the next "
             + "time you start the game."),
 
-        new(Refii.AndroidRuntime.AndroidSkyGlobals.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Android, sky: the dome reads the sun and its two scattering colours from global shader "
+        new(Refii.Level.Engine_SkyGlobals.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Sky: the dome reads the sun and its two scattering colours from global shader "
             + "values, so the atmosphere's 15 Hz update no longer writes the sky material and Godot stops "
-            + "re-filtering the sky's radiance map, which nothing on a phone reads (with "
-            + "sky_radiance_lean). The same picture; the dome's sun moves every frame instead of 15 "
-            + "times a second. Applies the next time you start the game."),
+            + "re-filtering the sky's radiance map while it is unread. The same picture; the dome's sun "
+            + "moves every frame instead of 15 times a second. Applies the next time you start the game."),
 
         new(Refii.Level.Engine_LevelProps.FoliageOwnCellsKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, undergrowth: patches holding one or two plants keep their own patch instead of "
@@ -326,58 +323,41 @@ public static class RuntimeCVarsAndroid
             + "where the level states a shorter distance, those plants now reach it instead of fading "
             + "earlier. Applies at the next loading screen."),
 
-        new(Refii.AndroidRuntime.AndroidLeanShading.DarkeningKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Android, lite shaders: the ambient's darkening where a normal map turns away from the light "
-            + "is worked out with the camera's normals, without turning both into world space or "
-            + "normalising the bent normal (three square roots fewer per pixel). The same picture. "
-            + "Applies at the next launch."),
-
-        new(Refii.AndroidRuntime.AndroidLeanTerms.LightAoKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Android, lite shaders under the modern lighting model (android_modern_lighting): what each light "
-            + "does with the baked ambient occlusion is worked out without the clamps the occlusion's range "
-            + "already settles (a few instructions fewer per light per pixel). The same picture bit for bit. "
-            + "Applies at the next launch."),
-
-        new(Refii.AndroidRuntime.AndroidLeanTerms.FrameSignKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Android, lite shaders with lite_normal_maps = fast: the handedness of each pixel's bump frame is "
-            + "taken from a cross product the frame already has, one fewer per pixel. The same sum in a "
-            + "different order: it can differ only on triangles seen exactly edge-on. Applies at the next launch."),
-
-        new(Refii.AndroidRuntime.AndroidLeanVaryings.TrimKey, DisplayCategory, RuntimeCVarType.Bool, "true",
+        new(Refii.Models.Engine_LeanVaryings.TrimKey, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Android, lite shaders: values the vertex stage hands to the pixel stage that no pixel reads "
             + "are not handed on (a solid prop's fade, the ground's page rectangle outside the distant pages, "
             + "a flat ground's normal, the lightmap coordinates of a prop drawn by a build for another bake). "
             + "The same picture bit for bit; less vertex memory for a tile-based GPU. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLeanVaryings.PackKey, DisplayCategory, RuntimeCVarType.Bool, "true",
+        new(Refii.Models.Engine_LeanVaryings.PackKey, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Android, lite shaders under the modern lighting model (android_modern_lighting): a prop's height "
             + "above the ground, its fade and its per-corner ground shadow ride the vertex colour, which that "
             + "model does not otherwise read, instead of values of their own. The same picture. Applies at the "
             + "next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLeanVaryings.FragmentWorldKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_LeanVaryings.FragmentWorldKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: each pixel works out its world position from the camera's view of it (about "
             + "a dozen instructions) instead of every vertex handing it on: three values fewer per vertex for a "
             + "tile-based GPU to store. The same picture to rounding. Being measured. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLeanVaryings.TerrainViewFrameKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_LeanVaryings.TerrainViewFrameKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite ground: each pixel works out the ground's own position and normal from the camera's "
             + "instead of every vertex handing them on, six values fewer per vertex; with lite_fragment_world the "
             + "ground hands on only the engine's own two. Within a level or two of 255. Being measured. Applies "
             + "at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLeanVaryings.MediumpKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_LeanVaryings.MediumpKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: the small-range values the vertex stage hands on (fog, ground shadow, heights, "
             + "the ground's normal) are marked half precision, which a phone GPU may store at half the size. "
             + "Nearly the same picture. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLeanVaryings.PropFragmentWorldKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: lite_fragment_world for objects only (props, buildings, people): each of their pixels "
             + "works out its world position from the camera's view of it, three values fewer per vertex; the ground "
             + "keeps handing its own on. With lite_normal_maps = fast an object's pixel then reads 14 values from its "
             + "vertices instead of 23. The same picture to rounding. Being measured. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLeanVaryings.PackLightmapUvKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_LeanVaryings.PackLightmapUvKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders under the modern lighting model with lite_pack_varyings: a solid object's "
             + "indoor light map coordinates ride the vertex colour's two free channels instead of values of their "
             + "own, two values fewer per pixel (not with lite_ground_ao = fast or fastest, which use one of them). "
@@ -391,14 +371,14 @@ public static class RuntimeCVarsAndroid
             + "solid objects then cast through their own shader instead of the engine's shared "
             + "depth-only one. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidModernAmbientFold.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Lighting.Engine_ModernAmbientFold.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders under the modern lighting model (android_modern_lighting): "
             + "Godot's own ambient light is compiled out of the surface shaders, which add the same "
             + "ambient themselves. The same picture, except that the ambient on a decal's pixels "
             + "shades the surface under it. No effect under the fable model. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidLightTablePacking.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Android, lite shaders: each lamp's record in the light table is read in one fetch instead "
+        new(Refii.Lighting.Engine_LightTable.OneRowKey, DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Lite shaders: each lamp's record in the light table is read in one fetch instead "
             + "of three. The same picture. Applies at the next launch."),
 
         new(Refii.AndroidRuntime.AndroidNoSpotLights.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
@@ -411,17 +391,17 @@ public static class RuntimeCVarsAndroid
             + "over). Cheaper; their edges turn hard and the faintest strands go. Windows and "
             + "other glass in the world keep both. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidOpaqueOrder.DiscardKey, DisplayCategory, RuntimeCVarType.Int, "0",
-            "Android: where surfaces that can cut holes (leaves, grass, cut-out cards, swaying and "
+        new(Refii.Models.Engine_MobileOpaqueOrder.DiscardKey, DisplayCategory, RuntimeCVarType.Int, "0",
+            "Mobile renderer: where surfaces that can cut holes (leaves, grass, cut-out cards, swaying and "
             + "fading objects) draw among the solid ones: above 0 after them, below 0 before them, "
             + "0 as the engine sorts. The same picture except where two surfaces are exactly level "
             + "with each other. -16 to 16. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidOpaqueOrder.FrontToBackKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Android: solid surfaces draw nearest first, in bands of distance, instead of grouped by "
+        new(Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Mobile renderer: solid surfaces draw nearest first, in bands of distance, instead of grouped by "
             + "shader and material alone, so the GPU skips more of the pixels hidden behind nearer "
-            + "things. The same picture; a few more state changes for the CPU. Needs the Android "
-            + "templates built with godot-patches/0012. Takes effect live."),
+            + "things. The same picture; a few more state changes for the CPU. Needs the templates built "
+            + "with godot-patches/0012. Takes effect live."),
 
         new(Refii.AndroidRuntime.AndroidEnginePatchSwitches.FrontToBackReachKey, DisplayCategory, RuntimeCVarType.Int, "0",
             "Android, with android_opaque_front_to_back: only surfaces within this many metres draw "
@@ -459,13 +439,13 @@ public static class RuntimeCVarsAndroid
             + "reads it, saving the GPU that write every frame. The same picture. Needs the Android "
             + "templates built with godot-patches/0016. Takes effect live."),
 
-        new(Refii.AndroidRuntime.AndroidOpaqueOrder.TerrainKey, DisplayCategory, RuntimeCVarType.Int, "0",
+        new(Refii.Models.Engine_MobileOpaqueOrder.TerrainKey, DisplayCategory, RuntimeCVarType.Int, "0",
             "Android: where the ground draws among the solid surfaces: above 0 after them, so the "
             + "ground hidden behind buildings and props is skipped, below 0 before them, 0 as the "
             + "engine sorts. The same picture except where a surface is exactly level with the "
             + "ground. -16 to 16. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidCharacterCull.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_CharacterCull.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: people's and creatures' cut-out and see-through surfaces (hair, "
             + "lace, fringes, hems) draw only the side facing the camera, as the original game draws "
             + "them, instead of both sides. The inside of a hood or a coat's hem seen from behind is "
@@ -532,25 +512,25 @@ public static class RuntimeCVarsAndroid
             + "(prop_cull_distance_scale); people keep entity_draw_distance_scale. 0.25 to 2. Takes "
             + "effect live."),
 
-        new(Refii.AndroidRuntime.AndroidCharacterShading.LiteKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_CharacterShading.LiteKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: people's and creatures' surfaces on shaders of their own without "
             + "what no character uses (the indoor light map's coordinates, the scenery's fade-in) and "
             + "with their materials' fixed switches built in. The same picture; a few more shaders. "
             + "Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidCharacterShading.NormalMapsKey, DisplayCategory, RuntimeCVarType.String, "full",
+        new(Refii.Models.Engine_CharacterShading.NormalMapsKey, DisplayCategory, RuntimeCVarType.String, "full",
             "Android, lite shaders: how people's and creatures' normal maps are applied. 'fast' "
             + "works their tangents out per pixel instead of carrying them from every vertex, as "
             + "lite_normal_maps = \"fast\" does for everything; the bumps are flat across each "
             + "triangle. 'full' draws them as the rest of the world. Applies at the next launch.",
             "full|As the world,fast|Fast"),
 
-        new(Refii.AndroidRuntime.AndroidCharacterShading.FragmentWorldKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_CharacterShading.FragmentWorldKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: people and creatures work out their world position per pixel "
             + "instead of carrying it from every vertex, as lite_prop_fragment_world does for "
             + "objects. The same picture to rounding. Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidCharacterShading.GroundAoKey, DisplayCategory, RuntimeCVarType.String, "near",
+        new(Refii.Models.Engine_CharacterShading.GroundAoKey, DisplayCategory, RuntimeCVarType.String, "near",
             "Android, lite shaders: the ground's contact shadow on people's and creatures' feet. "
             + "'origin' decides which pixels are near enough the ground to look it up by their "
             + "height above the character's feet instead of reading the ground map at every vertex: "
@@ -596,13 +576,13 @@ public static class RuntimeCVarsAndroid
             + "world or the camera; menus, markers, mod pieces and a turning camera draw every "
             + "frame. Its own animations then move at half the frame rate. Takes effect live."),
 
-        new(Refii.AndroidRuntime.AndroidTargetingHighlight.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Android: draw the glow around the person or object the hero faces. While one shows, "
-            + "the phone draws it in three small passes of its own (about 1.4 to 1.6 ms of an "
+        new(Refii.Entities.Engine_MobileHighlight.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Mobile renderer: draw the glow around the person or object the hero faces. While one shows, "
+            + "the renderer draws it in three small passes of its own (about 1.4 to 1.6 ms of an "
             + "Adreno 640's frame in the Bowerstone market) and a full-view pass that reads the "
             + "scene's depth. Off: no outline. Takes effect live."),
 
-        new(Refii.AndroidRuntime.AndroidTargetingHighlight.DepthTestKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Entities.Engine_MobileHighlight.DepthTestKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android: the target outline is hidden behind walls by the depth buffer's own test, one "
             + "quad per highlighted object at the depth it is tested at, instead of by reading a copy "
             + "of the scene's depth. The same picture; while an outline shows, the main view no "
@@ -925,7 +905,7 @@ public static class RuntimeCVarsAndroid
             + "metre of a lamp reads brighter, and lamp light is not stopped by walls on them. "
             + "Takes effect at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidFlatLeaves.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_FlatLeaves.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, trees: the lite tree shaders drawn unshaded, each leaf lit at half the sun's "
             + "full strength instead of by its own facing, plus its bake and fog as before. Crowns "
             + "lose their sunlit and shaded sides and lamps no longer light leaves; about 4% of an "
@@ -976,48 +956,48 @@ public static class RuntimeCVarsAndroid
             + "captured only for newly loaded trees, never again for the sun or a turn, so their lit sides "
             + "go stale. Takes effect at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidFlatCutouts.DebugKey, DeveloperCategory, RuntimeCVarType.String, "off",
+        new(Refii.Models.Engine_FlatCutouts.DebugKey, DeveloperCategory, RuntimeCVarType.String, "off",
             "Android, testing, lite shaders: the cut-out surfaces (hedges, undergrowth, leaves) drawn wrong on "
             + "purpose to price a depth pre-pass. opaque: no cut-out holes, so they draw as solid cards. "
             + "depth_only: the holes kept, drawn black and unlit. hidden: not drawn, their vertex work kept. "
             + "Takes effect at the next launch.",
             "off|Off,opaque|Opaque,depth_only|Depth only,hidden|Hidden"),
 
-        new(Refii.AndroidRuntime.AndroidFlatCutouts.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_FlatCutouts.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: hedges, brambles, bushes and other cut-out objects are lit at one "
             + "level from the sun, as lite_flat_leaves lights tree leaves, instead of at every pixel. "
             + "They lose the difference between their lit and shaded sides, and lamps no longer light "
             + "them. Applies the next time the game starts."),
 
-        new(Refii.AndroidRuntime.AndroidFlatCutouts.SwayingKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_FlatCutouts.SwayingKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, lite shaders: swaying plants (nettles, ferns, flowers and grass on the wind shader), "
             + "which lite_flat_cutouts leaves per pixel, lit at one level from the sun as flat cut-outs are. "
             + "Changes the picture: they lose the difference between their lit and shaded sides, and lamps "
             + "no longer light them. Meant for Low. Applies the next time you start the game."),
 
-        new(Refii.AndroidRuntime.AndroidCutoutPrepass.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Android: hedges and bushes are drawn depth first, so the pixels behind them are not lit for nothing. "
+        new(Refii.Models.Engine_MobileCutoutPrepass.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Mobile renderer: hedges and bushes are drawn depth first, so the pixels behind them are not lit for nothing. "
             + "The same picture; one more draw for each hedge. Medium's since revision 27. Applies the next time you "
             + "start the game."),
 
-        new(Refii.AndroidRuntime.AndroidCutoutPrepass.EqualKey, DeveloperCategory, RuntimeCVarType.Bool, "true",
-            "Android, testing, with android_cutout_depth_prepass: the cut-outs' colour draws compare depth EQUAL, so "
+        new(Refii.Models.Engine_MobileCutoutPrepass.EqualKey, DeveloperCategory, RuntimeCVarType.Bool, "true",
+            "Mobile renderer, testing, with android_cutout_depth_prepass: the cut-outs' colour draws compare depth EQUAL, so "
             + "their holes fail the depth test before shading. False compares GREATER_OR_EQUAL, as every other solid "
             + "draw does: the Adreno keeps its coarse depth test for them, but each layer's holes are shaded before the "
             + "discard drops them. The same picture. Takes effect at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidCutoutPrepass.ScopeKey, DeveloperCategory, RuntimeCVarType.String, "two_sided",
+        new(Refii.Models.Engine_MobileCutoutPrepass.ScopeKey, DeveloperCategory, RuntimeCVarType.String, "two_sided",
             "Android, testing, with android_cutout_depth_prepass: which cut-outs are drawn depth first. A comma list of "
             + "two_sided (hedges, bushes, railings; the default), wind (swaying undergrowth) and trees (tree leaves), or "
             + "all; add no_translucent to leave out the solid pass of see-through-edged leaves. The same picture. Takes "
             + "effect at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidVertexLitProps.NoSpecularKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_VertexLitProps.NoSpecularKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, with lite_vertex_lit_props: objects lit at their corners skip Godot's per-corner highlight "
             + "(every material but authored PBR). Props lose the shine lamps and the sun put on them. Meant for Low. "
             + "Applies at the next launch."),
 
-        new(Refii.AndroidRuntime.AndroidVertexLitProps.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_VertexLitProps.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Android, objects: the lite prop and building shaders compiled with vertex_lighting, their "
             + "direct light worked out at their corners by Godot's own light functions instead of per "
             + "pixel by the game's. The sun keeps its shadow; lamps fall off as Godot's lights do, "

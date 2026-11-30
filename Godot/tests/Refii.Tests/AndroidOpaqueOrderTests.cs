@@ -8,7 +8,7 @@ using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
-/// <summary>`android_discard_draw_priority` / `android_terrain_draw_priority` (AndroidOpaqueOrder).</summary>
+/// <summary>`android_discard_draw_priority` / `android_terrain_draw_priority` (Engine_MobileOpaqueOrder).</summary>
 [TestSuite]
 public sealed class AndroidOpaqueOrderTests
 {
@@ -16,29 +16,29 @@ public sealed class AndroidOpaqueOrderTests
     [TestCase]
     public void ReadsAndClampsTheOffsets()
     {
-        AssertThat(AndroidOpaqueOrder.Wanted(new Dictionary<string, string>())).IsEqual((0, 0));
-        AssertThat(AndroidOpaqueOrder.Wanted(new Dictionary<string, string>
+        AssertThat(Engine_MobileOpaqueOrder.Wanted(new Dictionary<string, string>())).IsEqual((0, 0));
+        AssertThat(Engine_MobileOpaqueOrder.Wanted(new Dictionary<string, string>
         {
-            [AndroidOpaqueOrder.DiscardKey] = "-1",
-            [AndroidOpaqueOrder.TerrainKey] = "2",
+            [Engine_MobileOpaqueOrder.DiscardKey] = "-1",
+            [Engine_MobileOpaqueOrder.TerrainKey] = "2",
         })).IsEqual((-1, 2));
-        AssertThat(AndroidOpaqueOrder.Wanted(new Dictionary<string, string>
+        AssertThat(Engine_MobileOpaqueOrder.Wanted(new Dictionary<string, string>
         {
-            [AndroidOpaqueOrder.DiscardKey] = "127",
-            [AndroidOpaqueOrder.TerrainKey] = "-128",
-        })).IsEqual((AndroidOpaqueOrder.Limit, -AndroidOpaqueOrder.Limit));
+            [Engine_MobileOpaqueOrder.DiscardKey] = "127",
+            [Engine_MobileOpaqueOrder.TerrainKey] = "-128",
+        })).IsEqual((Engine_MobileOpaqueOrder.Limit, -Engine_MobileOpaqueOrder.Limit));
     }
 
     /// <summary>The shaders that compile a discard move; the culled (FABLE_SOLID) and blended translucent ones never do.</summary>
     [TestCase]
     public void OnlyDiscardingOpaqueShadersMove()
     {
-        AssertThat(AndroidOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardPath, 1)).IsEqual(1);
-        AssertThat(AndroidOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardTreePath, -1)).IsEqual(-1);
-        AssertThat(AndroidOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardWindPath, 3)).IsEqual(3);
-        AssertThat(AndroidOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardCulledPath, 1)).IsNull();
-        AssertThat(AndroidOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardTranslucentPath, 1)).IsNull();
-        AssertThat(AndroidOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardPath, 0)).IsNull();
+        AssertThat(Engine_MobileOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardPath, 1)).IsEqual(1);
+        AssertThat(Engine_MobileOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardTreePath, -1)).IsEqual(-1);
+        AssertThat(Engine_MobileOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardWindPath, 3)).IsEqual(3);
+        AssertThat(Engine_MobileOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardCulledPath, 1)).IsNull();
+        AssertThat(Engine_MobileOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardTranslucentPath, 1)).IsNull();
+        AssertThat(Engine_MobileOpaqueOrder.ModelPriority(Engine_ShaderFamily.StandardPath, 0)).IsNull();
     }
 
     /// <summary>Every lite build maps back to its full shader's class, so a lite material moves as its full one would.</summary>
@@ -49,7 +49,7 @@ public sealed class AndroidOpaqueOrderTests
         {
             string full = Engine_ShaderVariant.FullPathOf(lite);
             AssertThat(full).IsNotEqual(lite);
-            AssertThat(AndroidOpaqueOrder.Discards(full)).IsEqual(full != Engine_ShaderFamily.StandardCulledPath &&
+            AssertThat(Engine_MobileOpaqueOrder.Discards(full)).IsEqual(full != Engine_ShaderFamily.StandardCulledPath &&
                 full != Engine_ShaderFamily.StandardTranslucentPath);
         }
     }
@@ -58,7 +58,7 @@ public sealed class AndroidOpaqueOrderTests
     [TestCase]
     public void RegisteredAtZeroWithPhoneNames()
     {
-        foreach (string key in new[] { AndroidOpaqueOrder.DiscardKey, AndroidOpaqueOrder.TerrainKey })
+        foreach (string key in new[] { Engine_MobileOpaqueOrder.DiscardKey, Engine_MobileOpaqueOrder.TerrainKey })
         {
             RuntimeCVarDefinition row = RuntimeCVarSet.All.First(d => d.Name == key);
             AssertThat(row.DefaultValue).IsEqual("0");
@@ -76,20 +76,20 @@ public sealed class AndroidOpaqueOrderTests
     [TestCase, RequireGodotRuntime]
     public void FrontToBackIsOffByDefaultAndLeavesAnUnpatchedEngineAlone()
     {
-        RuntimeCVarDefinition row = RuntimeCVarSet.All.First(d => d.Name == AndroidOpaqueOrder.FrontToBackKey);
+        RuntimeCVarDefinition row = RuntimeCVarSet.All.First(d => d.Name == Engine_MobileOpaqueOrder.FrontToBackKey);
         AssertThat(row.DefaultValue).IsEqual("false");
         bool offered = GraphicsPresets.Offered;
         try
         {
             GraphicsPresets.Offered = true;
-            AssertThat(AndroidSettingNames.Name(AndroidOpaqueOrder.FrontToBackKey)).IsNotNull();
+            AssertThat(AndroidSettingNames.Name(Engine_MobileOpaqueOrder.FrontToBackKey)).IsNotNull();
         }
         finally { GraphicsPresets.Offered = offered; }
 
         // The desktop's official engine has no such setting: asking for the order must not create it.
-        bool known = Godot.ProjectSettings.HasSetting(AndroidOpaqueOrder.FrontToBackSetting);
-        AndroidOpaqueOrder.ApplyFrontToBack(true);
-        AssertThat(Godot.ProjectSettings.HasSetting(AndroidOpaqueOrder.FrontToBackSetting)).IsEqual(known);
-        AndroidOpaqueOrder.ApplyFrontToBack(false);
+        bool known = Godot.ProjectSettings.HasSetting(Engine_MobileOpaqueOrder.FrontToBackSetting);
+        Engine_MobileOpaqueOrder.ApplyFrontToBack(true);
+        AssertThat(Godot.ProjectSettings.HasSetting(Engine_MobileOpaqueOrder.FrontToBackSetting)).IsEqual(known);
+        Engine_MobileOpaqueOrder.ApplyFrontToBack(false);
     }
 }

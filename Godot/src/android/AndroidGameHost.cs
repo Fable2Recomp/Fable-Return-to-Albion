@@ -682,7 +682,7 @@ public partial class AndroidGameHost : Node3D
                 GD.Print($"[android] root world render scale {_renderScale.Applied:P0}; canvas/UI viewports unchanged");
             ApplyTextureSampling(GetViewport(), settings);
             ApplyColourBuffer(GetViewport(), settings);
-            AndroidOpaqueOrder.ApplyFrontToBack(Engine_RefiiConfig.Bool(Engine_RefiiConfig.Read(out _), AndroidOpaqueOrder.FrontToBackKey, false));
+            Refii.Models.Engine_MobileOpaqueOrder.ApplyFrontToBack(Engine_RefiiConfig.Bool(Engine_RefiiConfig.Read(out _), Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey, false));
             AndroidEnginePatchSwitches.Apply(Engine_RefiiConfig.Read(out _));
             ApplyCanvasLean(settings);
             _sunShadows.Apply(Engine_RefiiConfig.Read(out _), GetTree().Root);

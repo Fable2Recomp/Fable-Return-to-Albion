@@ -6,6 +6,7 @@ using GdUnit4;
 using Refii.AndroidRuntime;
 using Refii.Launcher.Core;
 using Refii.Level;
+using Refii.Lighting;
 using Refii.Models;
 using static GdUnit4.Assertions;
 
@@ -26,8 +27,8 @@ public sealed class AndroidFogWaterSkyTests
 
     private static readonly string[] Keys =
     {
-        AndroidFogTrims.Key, AndroidFableAmbientOff.Key, AndroidWaterZenith.Key, AndroidSkyGlobals.Key,
-        Engine_LevelProps.FoliageOwnCellsKey, AndroidFlatCutouts.SwayingKey,
+        Engine_FogTrims.Key, Engine_FableAmbientOff.Key, Engine_WaterZenith.Key, Engine_SkyGlobals.Key,
+        Engine_LevelProps.FoliageOwnCellsKey, Engine_FlatCutouts.SwayingKey,
     };
 
     private static string File(string resPath, [CallerFilePath] string source = "") =>
@@ -48,11 +49,11 @@ public sealed class AndroidFogWaterSkyTests
 
     private static string Pre(string code, string path) => Engine_ShaderCeilingSource.Preprocess(code, path, Include);
 
-    /// <summary>A lite prop build with lean fog and the given extra defines, preprocessed.</summary>
+    /// <summary>A lite prop build with the given extra defines, preprocessed.</summary>
     private static string Lite(string litePath, params string[] extra) =>
         Pre(Engine_ShaderVariant.WithExtraDefines(
             Engine_ShaderVariant.Compose(File(Engine_ShaderVariant.FullPathOf(litePath)), litePath, true, true, true),
-            new[] { AndroidLeanShading.FogLeanDefine }.Concat(extra)), litePath);
+            extra), litePath);
 
     [TestCase]
     public void EachKeyIsOffWithAPlayersNameAndInNoPreset()
@@ -67,7 +68,7 @@ public sealed class AndroidFogWaterSkyTests
             {
                 // The fog trims are in every preset (revision 22), the fable model's ambient left out too (24); the
                 // rest in none yet.
-                if (key == AndroidFogTrims.Key || key == AndroidFableAmbientOff.Key)
+                if (key == Engine_FogTrims.Key || key == Engine_FableAmbientOff.Key)
                 {
                     AssertThat(GraphicsPresets.Values(preset)![key]).OverrideFailureMessage(key + " in " + preset).IsEqual("true");
                 }
@@ -99,68 +100,69 @@ public sealed class AndroidFogWaterSkyTests
     [TestCase]
     public void FogTrimDefinesFollowWhatIsFixed()
     {
-        AssertThat(AndroidFogTrims.DefinesFor(false, false, true, false, 1f)).IsEmpty();
+        AssertThat(Engine_FogTrims.DefinesFor(false, false, true, false, 1f)).IsEmpty();
         // Fable model, outdoor scale 1: all three.
-        AssertThat(AndroidFogTrims.DefinesFor(true, false, true, false, 1f)).IsEqual(new[]
-            { AndroidFogTrims.SunViewDefine, AndroidFogTrims.NoVolumetricCancelDefine, AndroidFogTrims.UnitScaleDefine });
+        AssertThat(Engine_FogTrims.DefinesFor(true, false, true, false, 1f)).IsEqual(new[]
+            { Engine_FogTrims.SunViewDefine, Engine_FogTrims.NoVolumetricCancelDefine, Engine_FogTrims.UnitScaleDefine });
         // Another scale keeps the scale read.
-        AssertThat(AndroidFogTrims.DefinesFor(true, false, true, false, 0.5f)).IsEqual(new[]
-            { AndroidFogTrims.SunViewDefine, AndroidFogTrims.NoVolumetricCancelDefine });
+        AssertThat(Engine_FogTrims.DefinesFor(true, false, true, false, 0.5f)).IsEqual(new[]
+            { Engine_FogTrims.SunViewDefine, Engine_FogTrims.NoVolumetricCancelDefine });
         // Modern model: never the scale (interiors scale their fog); the cancel only while near fog is kept on Mobile.
-        AssertThat(AndroidFogTrims.DefinesFor(true, true, true, false, 1f)).IsEqual(new[]
-            { AndroidFogTrims.SunViewDefine, AndroidFogTrims.NoVolumetricCancelDefine });
-        AssertThat(AndroidFogTrims.DefinesFor(true, true, false, false, 1f)).IsEqual(new[] { AndroidFogTrims.SunViewDefine });
-        AssertThat(AndroidFogTrims.DefinesFor(true, true, true, true, 1f)).IsEqual(new[] { AndroidFogTrims.SunViewDefine });
+        AssertThat(Engine_FogTrims.DefinesFor(true, true, true, false, 1f)).IsEqual(new[]
+            { Engine_FogTrims.SunViewDefine, Engine_FogTrims.NoVolumetricCancelDefine });
+        AssertThat(Engine_FogTrims.DefinesFor(true, true, false, false, 1f)).IsEqual(new[] { Engine_FogTrims.SunViewDefine });
+        AssertThat(Engine_FogTrims.DefinesFor(true, true, true, true, 1f)).IsEqual(new[] { Engine_FogTrims.SunViewDefine });
     }
 
     [TestCase]
     public void FogTrimsRemoveTheirTermsAndNothingElse()
     {
         string plain = Lite(PropLite);
-        AssertThat(plain).Contains("vec3 world_ray = mat3(inv_view) * view_vertex;");
+        AssertThat(plain).Contains("* mat3(inv_view);");
+        AssertThat(plain).NotContains("world_ray");
         AssertThat(plain).Contains("fable_volumetric_fog_end * vol_dist");
         AssertThat(plain).Contains("float fog_scale = fable_interior_fog;");
 
-        string trimmed = Lite(PropLite, AndroidFogTrims.SunViewDefine, AndroidFogTrims.NoVolumetricCancelDefine, AndroidFogTrims.UnitScaleDefine);
+        string trimmed = Lite(PropLite, Engine_FogTrims.SunViewDefine, Engine_FogTrims.NoVolumetricCancelDefine, Engine_FogTrims.UnitScaleDefine);
         AssertThat(trimmed).NotContains("world_ray");
         AssertThat(trimmed).Contains("* mat3(inv_view);");
         AssertThat(trimmed).NotContains("fable_volumetric_fog_end * vol_dist");
         AssertThat(trimmed).NotContains("float fog_scale = fable_interior_fog;");
         AssertThat(trimmed).Contains("const float fog_scale = 1.0;");
 
-        // Without lean fog the include is not compiled, so the trims change nothing.
-        string full = File(Engine_ShaderVariant.FullPathOf(PropLite));
-        string fullBuild = Engine_ShaderVariant.Compose(full, PropLite, true, true, true);
+        // Full builds ignore FABLE_LITE_FOG_* trims cleanly.
+        string fullPath = Engine_ShaderVariant.FullPathOf(PropLite);
+        string full = File(fullPath);
         static string Code(string text) => string.Join('\n', text.Split('\n').Where(l => !l.TrimStart().StartsWith("#define FABLE_LITE_FOG_", StringComparison.Ordinal)));
-        AssertThat(Code(Pre(Engine_ShaderVariant.WithExtraDefines(fullBuild, new[] { AndroidFogTrims.SunViewDefine, AndroidFogTrims.UnitScaleDefine }), PropLite)))
-            .IsEqual(Code(Pre(fullBuild, PropLite)));
+        AssertThat(Code(Pre(Engine_ShaderVariant.WithExtraDefines(full, new[] { Engine_FogTrims.SunViewDefine, Engine_FogTrims.UnitScaleDefine }), fullPath)))
+            .IsEqual(Code(Pre(full, fullPath)));
     }
 
     [TestCase]
     public void AmbientWordOnlyOnFableBuildsUnderTheFableModel()
     {
-        AssertThat(AndroidFableAmbientOff.Applies(true, false, false)).IsTrue();
-        AssertThat(AndroidFableAmbientOff.Applies(false, false, false)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.Applies(true, true, false)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.Applies(true, false, true)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.Applies(true, false, false)).IsTrue();
+        AssertThat(Engine_FableAmbientOff.Applies(false, false, false)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.Applies(true, true, false)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.Applies(true, false, true)).IsFalse();
 
         string fable = Engine_ShaderVariant.Compose(File(Engine_ShaderVariant.FullPathOf(PropLite)), PropLite, true, true, true);
-        string worded = AndroidFableAmbientOff.Compose(fable, true, false, Engine_ShaderVariant.FoldsAmbient(PropLite));
+        string worded = Engine_FableAmbientOff.Compose(fable, true, false, Engine_ShaderVariant.FoldsAmbient(PropLite));
         AssertThat(worded.Replace(", ambient_light_disabled;", ";", StringComparison.Ordinal)).IsEqual(fable);
         AssertThat(worded).Contains(", ambient_light_disabled;");
 
         string modern = Engine_ShaderVariant.Compose(File(Engine_ShaderVariant.FullPathOf(PropModern)), PropModern, true, true, true);
-        AssertThat(AndroidFableAmbientOff.Compose(modern, true, false, Engine_ShaderVariant.FoldsAmbient(PropModern))).IsEqual(modern);
+        AssertThat(Engine_FableAmbientOff.Compose(modern, true, false, Engine_ShaderVariant.FoldsAmbient(PropModern))).IsEqual(modern);
     }
 
     [TestCase]
     public void AmbientWordOnlyOnAPhoneUnderTheFableModelInFable2()
     {
-        AssertThat(AndroidFableAmbientOff.ChosenFor(true, true, false, true)).IsTrue();
-        AssertThat(AndroidFableAmbientOff.ChosenFor(false, true, false, true)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.ChosenFor(true, false, false, true)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.ChosenFor(true, true, true, true)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.ChosenFor(true, true, false, false)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.ChosenFor(true, true, false, true)).IsTrue();
+        AssertThat(Engine_FableAmbientOff.ChosenFor(false, true, false, true)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.ChosenFor(true, false, false, true)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.ChosenFor(true, true, true, true)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.ChosenFor(true, true, false, false)).IsFalse();
     }
 
     [TestCase]
@@ -168,13 +170,13 @@ public sealed class AndroidFogWaterSkyTests
     {
         var grey = new Godot.Color(0.3f, 0.3f, 0.3f);
         var black = new Godot.Color(0f, 0f, 0f, 0f);
-        AssertThat(AndroidFableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Disabled, grey, 1f, grey)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Color, grey, 1f, black)).IsTrue();
-        AssertThat(AndroidFableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Color, grey, 0f, black)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Color, black, 1f, black)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Sky, black, 1f, black)).IsTrue();
-        AssertThat(AndroidFableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Bg, grey, 1f, black)).IsFalse();
-        AssertThat(AndroidFableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Bg, black, 1f, grey)).IsTrue();
+        AssertThat(Engine_FableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Disabled, grey, 1f, grey)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Color, grey, 1f, black)).IsTrue();
+        AssertThat(Engine_FableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Color, grey, 0f, black)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Color, black, 1f, black)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Sky, black, 1f, black)).IsTrue();
+        AssertThat(Engine_FableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Bg, grey, 1f, black)).IsFalse();
+        AssertThat(Engine_FableAmbientOff.AddsAmbient(Godot.Environment.AmbientSource.Bg, black, 1f, grey)).IsTrue();
     }
 
     [TestCase]
@@ -195,8 +197,8 @@ public sealed class AndroidFogWaterSkyTests
         AssertThat(plain).Contains("dome_reflect(vec3(0.0, 1.0, 0.0))");
         AssertThat(plain).NotContains("v_zenith");
 
-        string composed = AndroidWaterZenith.Compose(file);
-        AssertThat(composed.Replace("#define " + AndroidWaterZenith.Define + "\n", string.Empty, StringComparison.Ordinal)).IsEqual(file);
+        string composed = Engine_WaterZenith.Compose(file);
+        AssertThat(composed.Replace("#define " + Engine_WaterZenith.Define + "\n", string.Empty, StringComparison.Ordinal)).IsEqual(file);
         string lean = Pre(composed, WaterPath);
         AssertThat(lean).NotContains("dome_reflect(vec3(0.0, 1.0, 0.0))");
         AssertThat(lean).Contains("varying flat vec3 v_zenith;");
@@ -209,18 +211,18 @@ public sealed class AndroidFogWaterSkyTests
         string file = File(Engine_SkyEnvironment.ShaderPath);
         string plain = Pre(file, Engine_SkyEnvironment.ShaderPath);
         AssertThat(plain).Contains("uniform vec3 sun_engine");
-        AssertThat(plain).NotContains(AndroidSkyGlobals.BetaRayleighGlobal);
+        AssertThat(plain).NotContains(Engine_SkyGlobals.BetaRayleighGlobal);
 
-        string globals = Pre(AndroidSkyGlobals.Compose(file), Engine_SkyEnvironment.ShaderPath);
+        string globals = Pre(Engine_SkyGlobals.Compose(file), Engine_SkyEnvironment.ShaderPath);
         AssertThat(globals).NotContains("uniform vec3 sun_engine");
         AssertThat(globals).NotContains("uniform vec3 beta_rayleigh");
-        AssertThat(globals).Contains("global uniform vec3 " + AndroidSkyGlobals.BetaRayleighGlobal + ";");
-        AssertThat(globals).Contains("global uniform vec3 " + AndroidSkyGlobals.BetaMieGlobal + ";");
+        AssertThat(globals).Contains("global uniform vec3 " + Engine_SkyGlobals.BetaRayleighGlobal + ";");
+        AssertThat(globals).Contains("global uniform vec3 " + Engine_SkyGlobals.BetaMieGlobal + ";");
         AssertThat(globals).Contains("global uniform vec3 atmos_sun;");
         AssertThat(globals).Contains("uniform float horizon_distance");
 
-        AssertThat(AndroidSkyGlobals.KeepsRefreshing(radianceKnownUnread: true)).IsFalse();
-        AssertThat(AndroidSkyGlobals.KeepsRefreshing(radianceKnownUnread: false)).IsTrue();
+        AssertThat(Engine_SkyGlobals.KeepsRefreshing(radianceKnownUnread: true)).IsFalse();
+        AssertThat(Engine_SkyGlobals.KeepsRefreshing(radianceKnownUnread: false)).IsTrue();
     }
 
     [TestCase]
@@ -236,17 +238,17 @@ public sealed class AndroidFogWaterSkyTests
     {
         const string wind = "res://src/Engine/material/lite/standard_material_wind_lite.gdshader";
         const string windModern = "res://src/Engine/material/lite/modern/standard_material_wind_lite_nospec.gdshader";
-        AssertThat(AndroidFlatCutouts.IsWindBuild(wind)).IsTrue();
-        AssertThat(AndroidFlatCutouts.IsWindBuild(windModern)).IsTrue();
-        AssertThat(AndroidFlatCutouts.IsWindBuild(PropLite)).IsFalse();
-        AssertThat(AndroidFlatCutouts.MarksSwaying(windModern, cutout: true, blended: false, grass: false, character: false, on: true)).IsTrue();
-        AssertThat(AndroidFlatCutouts.MarksSwaying(windModern, cutout: false, blended: false, grass: true, character: false, on: true)).IsTrue();
-        AssertThat(AndroidFlatCutouts.MarksSwaying(windModern, cutout: true, blended: false, grass: false, character: false, on: false)).IsFalse();
-        AssertThat(AndroidFlatCutouts.MarksSwaying(windModern, cutout: true, blended: true, grass: false, character: false, on: true)).IsFalse();
-        AssertThat(AndroidFlatCutouts.MarksSwaying(windModern, cutout: true, blended: false, grass: false, character: true, on: true)).IsFalse();
-        AssertThat(AndroidFlatCutouts.MarksSwaying(windModern, cutout: false, blended: false, grass: false, character: false, on: true)).IsFalse();
-        AssertThat(AndroidFlatCutouts.MarksSwaying(PropLite, cutout: true, blended: false, grass: false, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.IsWindBuild(wind)).IsTrue();
+        AssertThat(Engine_FlatCutouts.IsWindBuild(windModern)).IsTrue();
+        AssertThat(Engine_FlatCutouts.IsWindBuild(PropLite)).IsFalse();
+        AssertThat(Engine_FlatCutouts.MarksSwaying(windModern, cutout: true, blended: false, grass: false, character: false, on: true)).IsTrue();
+        AssertThat(Engine_FlatCutouts.MarksSwaying(windModern, cutout: false, blended: false, grass: true, character: false, on: true)).IsTrue();
+        AssertThat(Engine_FlatCutouts.MarksSwaying(windModern, cutout: true, blended: false, grass: false, character: false, on: false)).IsFalse();
+        AssertThat(Engine_FlatCutouts.MarksSwaying(windModern, cutout: true, blended: true, grass: false, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.MarksSwaying(windModern, cutout: true, blended: false, grass: false, character: true, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.MarksSwaying(windModern, cutout: false, blended: false, grass: false, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.MarksSwaying(PropLite, cutout: true, blended: false, grass: false, character: false, on: true)).IsFalse();
         // lite_flat_cutouts alone still leaves the wind builds per pixel.
-        AssertThat(AndroidFlatCutouts.Marks(windModern, cutout: true, blended: false, grass: false, character: false, on: true)).IsFalse();
+        AssertThat(Engine_FlatCutouts.Marks(windModern, cutout: true, blended: false, grass: false, character: false, on: true)).IsFalse();
     }
 }

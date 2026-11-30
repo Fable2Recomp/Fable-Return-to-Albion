@@ -36,6 +36,9 @@ class TerrainShaderIncludeTests(unittest.TestCase):
         self.assertEqual(declarations.count('fable_shader_cost_diagnostic'), 1)
         self.assertIn('fable_shader_cost_diagnostic & 1', source)
         self.assertIn('fable_shader_cost_diagnostic & 8', source)
+        self.assertNotIn('res://src/android/', source)
+        standard = expand(GODOT / 'src/Engine/material/standard_material.gdshader')
+        self.assertNotIn('res://src/android/', standard)
 
 
 if __name__ == '__main__':

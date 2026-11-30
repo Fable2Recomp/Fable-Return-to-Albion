@@ -22,7 +22,7 @@ public sealed class LiteTerrainLayerCutTests
     private const string MinWeight = "FABLE_LITE_TERRAIN_MIN_WEIGHT";
     private const string MaxLayers = "FABLE_LITE_TERRAIN_MAX_LAYERS";
     private const string OneSample = "FABLE_SPEC_TERRAIN_ONE_SAMPLE";
-    private const string Include = "res://src/android/terrain_lite_layers.gdshaderinc";
+    private const string TerrainBody = "res://src/Engine/level/terrain/terrain_splat_body.gdshaderinc";
 
     private static string File(string resPath, [CallerFilePath] string source = "") =>
         System.IO.File.ReadAllText(Path.GetFullPath(Path.Combine(
@@ -71,23 +71,26 @@ public sealed class LiteTerrainLayerCutTests
 
     private static string Fragment(string code) => Stage(code, "void fragment()");
 
-    /// <summary>Nothing changes for a lite build without the defines, and the loop keeps the 0.001 skip.</summary>
+    /// <summary>Full and plain lite share the unified findLSB single-sample_layer loop with zero top-K cuts.</summary>
     [TestCase]
-    public void WithoutTheDefinesNothingIsAdded()
+    public void UnifiedFindLsbLoopIsSharedAcrossTiers()
     {
-        foreach (string plain in new[] { Lite(), Lite(OneSample) })
+        foreach (string code in new[]
         {
-            AssertThat(plain.Contains("tl_bits", StringComparison.Ordinal)).IsFalse();
-            AssertThat(plain.Contains("findLSB", StringComparison.Ordinal)).IsFalse();
-            AssertThat(plain.Contains("FABLE_LITE_TERRAIN", StringComparison.Ordinal)).IsFalse();
-            AssertThat(plain.Contains("if (w <= 0.001)", StringComparison.Ordinal)).IsTrue();
-            AssertThat(plain.Contains("filter_linear_mipmap_anisotropic", StringComparison.Ordinal)).IsTrue();
-            AssertThat(plain.Contains("v_fog_t", StringComparison.Ordinal)).IsFalse();
+            Lite(),
+            Lite(OneSample),
+            Engine_ShaderCeilingSource.Preprocess(
+                File(Engine_ShaderVariant.TerrainFullPath), Engine_ShaderVariant.TerrainFullPath, ReadInclude),
+        })
+        {
+            string fragment = Fragment(code);
+            AssertThat(fragment.Contains("int mat = int(findLSB(tl_bits));", StringComparison.Ordinal)).IsTrue();
+            AssertThat(fragment.Contains("if (w <= 0.001)", StringComparison.Ordinal)).IsTrue();
+            AssertThat(Count(fragment, "sample_layer(")).IsEqual(1);
+            AssertThat(Count(fragment, "textureLod(material_weight")).IsEqual(1);
+            AssertThat(code.Contains("filter_linear_mipmap_anisotropic", StringComparison.Ordinal)).IsTrue();
+            AssertThat(code.Contains("v_fog_t", StringComparison.Ordinal)).IsFalse();
         }
-
-        string full = Engine_ShaderCeilingSource.Preprocess(
-            File(Engine_ShaderVariant.TerrainFullPath), Engine_ShaderVariant.TerrainFullPath, ReadInclude);
-        AssertThat(full.Contains("tl_bits", StringComparison.Ordinal)).IsFalse();
     }
 
     /// <summary>
@@ -105,10 +108,9 @@ public sealed class LiteTerrainLayerCutTests
             AssertThat(fragment.Contains("uint(terrain_active_material_mask)", StringComparison.Ordinal)).IsTrue();
             AssertThat(Count(fragment, "sample_layer(")).IsEqual(1);
             AssertThat(Count(fragment, "textureLod(material_weight")).IsEqual(1);
-            // The body's own loops are gone: no per-index pass, no second fallback copy.
+            // No local arrays, no legacy per-index loops.
             AssertThat(fragment.Contains("mat <= 32; mat++", StringComparison.Ordinal)).IsFalse();
             AssertThat(fragment.Contains("mat < 32; mat++", StringComparison.Ordinal)).IsFalse();
-            // Nothing is cut, so nothing is rescaled and no list is kept.
             AssertThat(fragment.Contains("tl_w[", StringComparison.Ordinal)).IsFalse();
             AssertThat(fragment.Contains("tl_low_w", StringComparison.Ordinal)).IsFalse();
         }
@@ -127,25 +129,28 @@ public sealed class LiteTerrainLayerCutTests
         AssertThat(fragment.Contains("tl_w[", StringComparison.Ordinal)).IsFalse();
     }
 
-    /// <summary>The cap: a strongest-first list filled in one weight pass, then a sampling pass over it.</summary>
+    /// <summary>The cap: scalar top-K insertion registers (no local arrays / OpVectorExtractDynamic) then a single sample_layer.</summary>
     [TestCase]
     public void MaxLayersKeepsTheStrongest()
     {
         string fragment = Fragment(Lite(OneSample, MaxLayers));
-        AssertThat(fragment.Contains("float tl_w[FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE];", StringComparison.Ordinal)).IsTrue();
-        AssertThat(fragment.Contains("if (cw > tl_w[k])", StringComparison.Ordinal)).IsTrue();
-        AssertThat(fragment.Contains("sample_layer(tl_i[k]", StringComparison.Ordinal)).IsTrue();
+        AssertThat(fragment.Contains("tl_w[", StringComparison.Ordinal)).IsFalse();
+        AssertThat(fragment.Contains("tl_g[", StringComparison.Ordinal)).IsFalse();
+        AssertThat(fragment.Contains("tl_i[", StringComparison.Ordinal)).IsFalse();
+        AssertThat(fragment.Contains("float w0 = 0.0, g0 = 0.0; int i0 = -1;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(fragment.Contains("if (cw > w0)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(fragment.Contains("sample_layer(si,", StringComparison.Ordinal)).IsTrue();
         AssertThat(Count(fragment, "sample_layer(")).IsEqual(1);
         AssertThat(Count(fragment, "textureLod(material_weight")).IsEqual(1);
         AssertThat(fragment.Contains("tl_dropped = tl_sampled < tl_weighed;", StringComparison.Ordinal)).IsTrue();
         AssertThat(fragment.Contains("< FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE", StringComparison.Ordinal)).IsFalse();
 
         string both = Fragment(Lite(OneSample, MaxLayers, MinWeight));
-        AssertThat(both.Contains("if (k > 0 && tl_w[k] < FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(both.Contains("if (k > 0 && sw < FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE)", StringComparison.Ordinal)).IsTrue();
         AssertThat(Count(both, "sample_layer(")).IsEqual(1);
     }
 
-    /// <summary>Every build that loops (lite, no-cliff, flat, flat no-cliff, both models) takes the include; the page has no loop.</summary>
+    /// <summary>Every build that loops (lite, no-cliff, flat, flat no-cliff, both models) takes the levers; the page has no loop.</summary>
     [TestCase]
     public void EveryLoopingBuildTakesTheLevers()
     {
@@ -157,21 +162,21 @@ public sealed class LiteTerrainLayerCutTests
         }
     }
 
-    /// <summary>The value macros' defaults are the include's, and the body defines none of the loop's.</summary>
+    /// <summary>The value macros' defaults live inline inside terrain_splat_body.gdshaderinc.</summary>
     [TestCase]
-    public void TheDefaultsLiveInTheAndroidInclude()
+    public void TheDefaultsLiveInTerrainBody()
     {
-        string include = File(Include);
-        AssertThat(include.Contains("#define FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE 3", StringComparison.Ordinal)).IsTrue();
-        AssertThat(include.Contains("#define FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE 0.08", StringComparison.Ordinal)).IsTrue();
-        string body = File("res://src/Engine/level/terrain/terrain_splat_body.gdshaderinc");
-        AssertThat(body.Contains("#define FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE", StringComparison.Ordinal)).IsFalse();
-        AssertThat(Count(body, "#include \"" + Include + "\"")).IsEqual(1);
+        string body = File(TerrainBody);
+        AssertThat(body.Contains("#define FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE 3", StringComparison.Ordinal)).IsTrue();
+        AssertThat(body.Contains("#define FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE 0.08", StringComparison.Ordinal)).IsTrue();
+        AssertThat(body.Contains("src/android/", StringComparison.Ordinal)).IsFalse();
 
-        // A full (non-lite) build never takes it, even with the define stated.
+        // A full (non-lite) build never takes the MAX_LAYERS / MIN_WEIGHT cuts, even if defined.
         string full = Engine_ShaderCeilingSource.Preprocess(
-            "#define " + BitLoop + "\n" + File(Engine_ShaderVariant.TerrainFullPath), Engine_ShaderVariant.TerrainFullPath, ReadInclude);
-        AssertThat(full.Contains("tl_bits", StringComparison.Ordinal)).IsFalse();
+            "#define " + MaxLayers + "\n#define " + MinWeight + "\n" + File(Engine_ShaderVariant.TerrainFullPath),
+            Engine_ShaderVariant.TerrainFullPath, ReadInclude);
+        AssertThat(full.Contains("float w0 = 0.0", StringComparison.Ordinal)).IsFalse();
+        AssertThat(full.Contains("tl_low_w", StringComparison.Ordinal)).IsFalse();
     }
 
     /// <summary>The cliff sharpening: the band narrowed and each plane fetched only where it weighs anything.</summary>
@@ -180,11 +185,9 @@ public sealed class LiteTerrainLayerCutTests
     {
         string plain = Lite(OneSample);
         string sharp = Lite(OneSample, "FABLE_LITE_TERRAIN_CLIFF_SHARP");
-        // The body hooks the phone's sharpened blend in place of its own; the default band lives there.
-        AssertThat(File("res://src/Engine/level/terrain/terrain_splat_body.gdshaderinc")
-            .Contains("#ifdef FABLE_LITE_TERRAIN_CLIFF_SHARP\n#include \"res://src/android/terrain_lite_cliff_sharp.gdshaderinc\"\n#else", StringComparison.Ordinal)).IsTrue();
-        AssertThat(File("res://src/android/terrain_lite_cliff_sharp.gdshaderinc")
-            .Contains("#define FABLE_LITE_TERRAIN_CLIFF_SHARP_VALUE 0.35", StringComparison.Ordinal)).IsTrue();
+        string body = File(TerrainBody);
+        AssertThat(body.Contains("#ifdef FABLE_LITE_TERRAIN_CLIFF_SHARP", StringComparison.Ordinal)).IsTrue();
+        AssertThat(body.Contains("#define FABLE_LITE_TERRAIN_CLIFF_SHARP_VALUE 0.35", StringComparison.Ordinal)).IsTrue();
         AssertThat(sharp.Contains("pw = clamp((pw - FABLE_LITE_TERRAIN_CLIFF_SHARP_VALUE)", StringComparison.Ordinal)).IsTrue();
         AssertThat(sharp.Contains("if (pw.x > 0.0) {", StringComparison.Ordinal)).IsTrue();
         AssertThat(sharp.Contains("if (pw.y > 0.0) {", StringComparison.Ordinal)).IsTrue();

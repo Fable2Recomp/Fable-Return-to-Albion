@@ -93,7 +93,7 @@ public partial class AndroidTreeCards : Node
     public const float DrawLastOffset = -100000f;
 
     /// <summary>The card shader.</summary>
-    public const string ShaderPath = "res://src/android/tree_cards.gdshader";
+    public const string ShaderPath = "res://src/Engine/material/tree_cards.gdshader";
 
     /// <summary>Frames an area's tree models must stop arriving for before they are captured.</summary>
     public const int SettleFrames = 30;
@@ -135,9 +135,14 @@ public partial class AndroidTreeCards : Node
 
     private static readonly Lazy<Choice> Chosen = new(() =>
     {
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
+        {
+            return default;
+        }
+
         try
         {
-            if (!Engine_Platform.IsAndroid)
+            if (!Refii.Core.Engine_Platform.IsAndroid)
             {
                 return default;
             }
@@ -450,9 +455,10 @@ public partial class AndroidTreeCards : Node
         _atlas = new AndroidTreeCardAtlas();
         _atlas.Resized = rows =>
         {
-            if (IsInstanceValid(this))
+            if (IsInstanceValid(this) && _material is not null)
             {
-                _material?.SetShaderParameter(_cellsName ??= "atlas_cells", new Vector2(AndroidTreeCardMaths.Columns, rows));
+                _material.SetShaderParameter(_atlasName ??= "tree_atlas", _atlas.Texture);
+                _material.SetShaderParameter(_cellsName ??= "atlas_cells", new Vector2(AndroidTreeCardMaths.Columns, rows));
             }
         };
         _viewport = new SubViewport
@@ -578,34 +584,39 @@ public partial class AndroidTreeCards : Node
         }
 
         string code = file.Code;
-        foreach (string define in CardDefines(AndroidLeanShading.FogOn, Chosen.Value.Debug.OpaqueCut))
+        foreach (string define in CardDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogOn, Chosen.Value.Debug.OpaqueCut))
         {
             code = Refii.Fx.Engine_FxDepthReads.Compose(code, define);
         }
 
         var material = new ShaderMaterial { Shader = new Shader { Code = code } };
-        // The cards are a cut-out draw: they take the cut-out class's place in the opaque order, as the
-        // tree models' discard shaders do (android_discard_draw_priority; 0 and in no preset, so no change).
-        if (AndroidOpaqueOrder.CutoutPriority is { } priority)
+        // The cards are a cut-out draw: on Forward+ use CutoutRenderPriority so depth_prepass_alpha
+        // sits behind solid opaque geometry; on Mobile honour android_discard_draw_priority.
+        if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+        {
+            material.RenderPriority = Refii.Models.Engine_MdlMaterial.CutoutRenderPriority;
+        }
+        else if (Refii.Models.Engine_MobileOpaqueOrder.CutoutPriority is { } priority)
         {
             material.RenderPriority = priority;
         }
 
-        material.SetShaderParameter(_atlasName ??= "tree_atlas", _atlas.Texture);
+        // Bind a valid 1x1 transparent ImageTexture until the first capture binds Texture2Drd.
+        var fallback = ImageTexture.CreateFromImage(Image.CreateEmpty(1, 1, false, Image.Format.Rgba8));
+        material.SetShaderParameter(_atlasName ??= "tree_atlas", _atlas.Texture.TextureRdRid.IsValid ? (Texture)_atlas.Texture : fallback);
         material.SetShaderParameter(_cellsName ??= "atlas_cells", new Vector2(AndroidTreeCardMaths.Columns, 1f));
         return material;
     }
 
-    /// <summary>The defines the card shader takes for <paramref name="fog"/>: the lite fog's, as the lite props take them. Pure.</summary>
-    public static string[] FogDefines(AndroidLeanShading.FogPath fog) => fog switch
+    /// <summary>The defines the card shader takes for <paramref name="fog"/>. Pure.</summary>
+    public static string[] FogDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath fog) => fog switch
     {
-        AndroidLeanShading.FogPath.Table => new[] { "FABLE_LITE", AndroidLeanShading.FogLeanDefine, AndroidLeanShading.FogTableDefine },
-        AndroidLeanShading.FogPath.Lean => new[] { "FABLE_LITE", AndroidLeanShading.FogLeanDefine },
+        Refii.Level.Engine_AtmosphereExtinctionLut.FogPath.Table => new[] { "FABLE_LITE", Refii.Level.Engine_AtmosphereExtinctionLut.FogTableDefine },
         _ => new[] { "FABLE_LITE" },
     };
 
     /// <summary>Every define the card shader takes: <see cref="FogDefines"/>, then <see cref="OpaqueCutDefine"/> when asked. Pure.</summary>
-    public static string[] CardDefines(AndroidLeanShading.FogPath fog, bool opaqueCut) =>
+    public static string[] CardDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath fog, bool opaqueCut) =>
         opaqueCut ? [.. FogDefines(fog), OpaqueCutDefine] : FogDefines(fog);
 
     private void Step(Camera3D camera)

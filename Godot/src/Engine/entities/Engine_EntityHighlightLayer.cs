@@ -128,8 +128,11 @@ public partial class Engine_EntityHighlightLayer : Node
         Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || PhoneComposites) &&
         RenderingServer.GetRenderingDevice() is not null;
 
-    /// <summary>The phone draws the highlight itself where the post chain cannot (Engine_MobileHighlight).</summary>
-    private static bool PhoneComposites => Refii.Core.Engine_Platform.IsAndroid && Engine_MobileHighlight.Composites;
+    /// <summary>The Mobile renderer draws the highlight itself where the post chain cannot (<see cref="Engine_MobileHighlight"/>).</summary>
+    private static bool PhoneComposites =>
+        (Refii.Core.Engine_Platform.IsMobileRenderer ||
+         Refii.Lighting.Engine_PostFxRoute.Current == Refii.Lighting.Engine_PostFxRoute.State.Unusable) &&
+        Engine_MobileHighlight.Composites;
 
 
     /// <summary>Whether <paramref name="view"/>'s targeting highlight layer is actively rendering this frame.</summary>

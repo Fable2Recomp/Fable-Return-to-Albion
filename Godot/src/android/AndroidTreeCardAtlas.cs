@@ -20,7 +20,7 @@ namespace Refii.AndroidRuntime;
 /// </remarks>
 public partial class AndroidTreeCardAtlas : CompositorEffect
 {
-    public const string ShaderPath = "res://src/android/tree_card_atlas.glsl";
+    public const string ShaderPath = "res://src/Engine/material/tree_card_atlas.glsl";
 
     /// <summary>What the cards sample; empty until the first job lands.</summary>
     public Texture2Drd Texture { get; } = new();

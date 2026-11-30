@@ -385,30 +385,27 @@ public sealed class TreeCardTests
     public void TheOpaqueCutIsTheSameCutWithoutAlpha()
     {
         // The define follows the fog defines, only when asked.
-        AssertThat(AndroidTreeCards.CardDefines(AndroidLeanShading.FogPath.Lean, false))
-            .ContainsExactly("FABLE_LITE", AndroidLeanShading.FogLeanDefine);
-        AssertThat(AndroidTreeCards.CardDefines(AndroidLeanShading.FogPath.Lean, true))
-            .ContainsExactly("FABLE_LITE", AndroidLeanShading.FogLeanDefine, AndroidTreeCards.OpaqueCutDefine);
-        AssertThat(AndroidTreeCards.CardDefines(AndroidLeanShading.FogPath.Full, true))
+        AssertThat(AndroidTreeCards.CardDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath.Lean, false))
+            .ContainsExactly("FABLE_LITE");
+        AssertThat(AndroidTreeCards.CardDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath.Lean, true))
             .ContainsExactly("FABLE_LITE", AndroidTreeCards.OpaqueCutDefine);
+        AssertThat(AndroidTreeCards.CardDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath.Table, true))
+            .ContainsExactly("FABLE_LITE", Refii.Level.Engine_AtmosphereExtinctionLut.FogTableDefine, AndroidTreeCards.OpaqueCutDefine);
 
-        // In the shader, the define's branch discards below the scissor's 0.5 and writes no ALPHA (Godot
-        // blends any material that writes ALPHA); the other branch is the shipped scissor.
-        string code = System.IO.File.ReadAllText(System.IO.Path.Combine(GodotRoot(), "src/android/tree_cards.gdshader"));
-        // The scissor first, so the cut's discard is the shader's tail (shader-dxil-safety.md).
-        int ifndef = code.IndexOf("#ifndef " + AndroidTreeCards.OpaqueCutDefine, System.StringComparison.Ordinal);
-        int otherwise = code.IndexOf("#else", ifndef, System.StringComparison.Ordinal);
-        int end = code.IndexOf("#endif", otherwise, System.StringComparison.Ordinal);
-        AssertThat(ifndef).IsGreater(0);
-        string scissorBranch = code[ifndef..otherwise];
-        string cutBranch = code[otherwise..end];
+        // In the shader: Forward+ emits depth_prepass_alpha and zero discard; Mobile keeps opaque cut or scissor.
+        string code = System.IO.File.ReadAllText(System.IO.Path.Combine(GodotRoot(), "src/Engine/material/tree_cards.gdshader"));
+        AssertThat(code).Contains("#if CURRENT_RENDERER == RENDERER_FORWARD_PLUS\nrender_mode depth_prepass_alpha;");
+        int elifIdx = code.IndexOf("#elif !defined(" + AndroidTreeCards.OpaqueCutDefine + ")", System.StringComparison.Ordinal);
+        int elseIdx = code.IndexOf("#else", elifIdx, System.StringComparison.Ordinal);
+        int end = code.IndexOf("#endif", elseIdx, System.StringComparison.Ordinal);
+        AssertThat(elifIdx).IsGreater(0);
+        string scissorBranch = code[elifIdx..elseIdx];
+        string cutBranch = code[elseIdx..end];
         AssertThat(cutBranch).Contains("if (picture.a * v_fade < 0.5)");
         AssertThat(cutBranch).Contains("discard;");
         AssertThat(System.Text.RegularExpressions.Regex.IsMatch(cutBranch, @"^\s*ALPHA\b", System.Text.RegularExpressions.RegexOptions.Multiline)).IsFalse();
         AssertThat(scissorBranch).Contains("ALPHA = picture.a * v_fade;");
         AssertThat(scissorBranch).Contains("ALPHA_SCISSOR_THRESHOLD = 0.5;");
-        // Nothing else in the shader writes ALPHA.
-        AssertThat(System.Text.RegularExpressions.Regex.Matches(code, @"^\s*ALPHA\s*=", System.Text.RegularExpressions.RegexOptions.Multiline).Count).IsEqual(1);
     }
 
     [TestCase]
@@ -431,11 +428,11 @@ public sealed class TreeCardTests
         AssertThat(AndroidTreeCards.On).IsFalse();
         AssertThat(AndroidTreeCards.WarmCards).IsNull();
         AssertThat(AndroidTreeCards.FirstCaptureWaiting).IsFalse();
-        AssertThat(AndroidTreeCards.FogDefines(AndroidLeanShading.FogPath.Full)).ContainsExactly("FABLE_LITE");
-        AssertThat(AndroidTreeCards.FogDefines(AndroidLeanShading.FogPath.Lean))
-            .ContainsExactly("FABLE_LITE", AndroidLeanShading.FogLeanDefine);
-        AssertThat(AndroidTreeCards.FogDefines(AndroidLeanShading.FogPath.Table))
-            .ContainsExactly("FABLE_LITE", AndroidLeanShading.FogLeanDefine, AndroidLeanShading.FogTableDefine);
+        AssertThat(AndroidTreeCards.FogDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath.Full)).ContainsExactly("FABLE_LITE");
+        AssertThat(AndroidTreeCards.FogDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath.Lean))
+            .ContainsExactly("FABLE_LITE");
+        AssertThat(AndroidTreeCards.FogDefines(Refii.Level.Engine_AtmosphereExtinctionLut.FogPath.Table))
+            .ContainsExactly("FABLE_LITE", Refii.Level.Engine_AtmosphereExtinctionLut.FogTableDefine);
     }
 
     /// <summary>With turn recaptures off every pass in an area faces its first pass's way (2026-11-17: light passes

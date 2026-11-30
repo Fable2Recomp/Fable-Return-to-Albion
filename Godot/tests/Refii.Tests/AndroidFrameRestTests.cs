@@ -119,10 +119,10 @@ public sealed class AndroidFrameRestTests
     [TestCase]
     public void QuadDistanceStaysInsideTheClipRange()
     {
-        AssertThat(AndroidTargetingHighlight.QuadDistance(0f, 0.1f, 4000f) > 0.1f).IsTrue();
-        AssertThat(AndroidTargetingHighlight.QuadDistance(0f, 0.1f, 4000f) < 0.101f).IsTrue();
-        AssertThat(AndroidTargetingHighlight.QuadDistance(12.5f, 0.1f, 4000f)).IsEqual(12.5f);
-        AssertThat(AndroidTargetingHighlight.QuadDistance(9000f, 0.1f, 4000f) < 4000f).IsTrue();
+        AssertThat(Refii.Entities.Engine_MobileHighlight.QuadDistance(0f, 0.1f, 4000f) > 0.1f).IsTrue();
+        AssertThat(Refii.Entities.Engine_MobileHighlight.QuadDistance(0f, 0.1f, 4000f) < 0.101f).IsTrue();
+        AssertThat(Refii.Entities.Engine_MobileHighlight.QuadDistance(12.5f, 0.1f, 4000f)).IsEqual(12.5f);
+        AssertThat(Refii.Entities.Engine_MobileHighlight.QuadDistance(9000f, 0.1f, 4000f) < 4000f).IsTrue();
     }
 
     /// <summary>
@@ -157,15 +157,15 @@ public sealed class AndroidFrameRestTests
     [TestCase]
     public void TheTestedShaderReadsNoDepth()
     {
-        string shader = FileText("Godot/src/android/mobile_highlight_composite_tested.gdshader");
+        string shader = FileText("Godot/src/Engine/entities/mobile_highlight_composite_tested.gdshader");
         AssertThat(shader).NotContains("hint_depth_texture");
         AssertThat(shader).NotContains("hint_screen_texture");
         AssertThat(shader).NotContains("depth_test_disabled");
         AssertThat(shader).Contains("blend_premul_alpha");
         AssertThat(shader).Contains("depth_draw_never");
         AssertThat(shader).Contains("PROJECTION_MATRIX * vec4(0.0, 0.0, -test, 1.0)");
-        AssertThat(shader).Contains("texture(layer_tex, uv).g > 0.5");
-        string composite = FileText("Godot/src/android/mobile_highlight_composite.gdshader");
+        AssertThat(shader).Contains("textureLod(layer_tex, uv, 0.0).g > 0.5");
+        string composite = FileText("Godot/src/Engine/entities/mobile_highlight_composite.gdshader");
         AssertThat(composite).Contains("textureLod(layer_tex, uv, 0.0).g > 0.5");
         AssertThat(composite).Contains("tests[k] <= scene");
     }
@@ -174,18 +174,18 @@ public sealed class AndroidFrameRestTests
     [TestCase]
     public void TheHighlightSwitchesQuads()
     {
-        string mobile = FileText("Godot/src/android/Engine_MobileHighlight.cs");
-        AssertThat(mobile).Contains("Refii.AndroidRuntime.AndroidTargetingHighlight.DepthTest");
+        string mobile = FileText("Godot/src/Engine/entities/Engine_MobileHighlight.cs");
+        AssertThat(mobile).Contains("DepthTestEnabled");
         AssertThat(mobile).Contains("_quad.Visible = count > 0 && !tested;");
-        AssertThat(mobile).Contains("AndroidTargetingHighlight.QuadDistance(_tests[k], camera.Near, camera.Far)");
+        AssertThat(mobile).Contains("QuadDistance(_tests[k], camera.Near, camera.Far)");
     }
 
-    /// <summary>A phone Tuning row, off until it is checked on a phone, with a player's name.</summary>
+    /// <summary>A Tuning row, off by default, with a player's name.</summary>
     [TestCase]
     public void DepthTestKeyIsRegisteredOff()
     {
-        AssertThat(Row(RuntimeCVarsAndroid.Tuning, AndroidTargetingHighlight.DepthTestKey).DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(AndroidTargetingHighlight.DepthTestKey)).IsTrue();
+        AssertThat(Row(RuntimeCVarsAndroid.Tuning, Refii.Entities.Engine_MobileHighlight.DepthTestKey).DefaultValue).IsEqual("false");
+        AssertThat(AndroidSettingNames.Keys.Contains(Refii.Entities.Engine_MobileHighlight.DepthTestKey)).IsTrue();
     }
 
     // android_fx_hard_all

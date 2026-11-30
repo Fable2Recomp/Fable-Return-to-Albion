@@ -23,8 +23,7 @@ global uniform vec4 fable_tree_wind;
 // x = the clock the trees run on, y = their integrated phase.
 global uniform vec2 fable_tree_clock;
 
-#ifdef FABLE_LITE
-// `prop_sway_far_metres` (Engine_TreeSwayFar, lite builds only): past it a copy stands still. 0 is off.
+// `prop_sway_far_metres` (Engine_TreeSwayFar): past it a copy stands still. 0 is off.
 global uniform float fable_tree_sway_far;
 
 /// How much of its sway a copy keeps with its centre `distance` metres from the main camera:
@@ -35,7 +34,6 @@ float fable_tree_sway_keep(float distance) {
 		? clamp((fable_tree_sway_far - distance) * 8.0 / fable_tree_sway_far, 0.0, 1.0)
 		: 1.0;
 }
-#endif
 
 const float FABLE_TAU = 6.2831853;
 

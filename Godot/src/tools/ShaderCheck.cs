@@ -39,6 +39,10 @@ public partial class ShaderCheck : Node
 		"res://src/Engine/entities/shadow_caster.gdshader",
 		"res://src/Engine/entities/shadow_caster_solid.gdshader",
 		"res://src/Engine/entities/shadow_caster_cutout.gdshader",
+		"res://src/Engine/entities/shadow_caster_whole.gdshader",
+		"res://src/Engine/material/tree_cards.gdshader",
+		"res://src/Engine/entities/mobile_highlight_composite.gdshader",
+		"res://src/Engine/entities/mobile_highlight_composite_tested.gdshader",
 	};
 
 	public override void _Ready()

@@ -150,7 +150,7 @@ public static class AndroidCharacterCensus
             ["furredInstances"] = furred,
             ["furShellPasses"] = shells,
             [AndroidFurShells.Key] = AndroidFurShells.Current,
-            [AndroidCharacterCull.Key] = AndroidCharacterCull.On,
+            [Refii.Models.Engine_CharacterCull.Key] = Refii.Models.Engine_CharacterCull.On,
             ["bodyVariantSurfacesRemoved"] = Refii.Entities.Engine_BodyVariants.SurfacesRemoved,
             ["levers"] = AndroidCharacterLevers.Census(),
             ["rigidLevers"] = AndroidEntityProps.Census(),
