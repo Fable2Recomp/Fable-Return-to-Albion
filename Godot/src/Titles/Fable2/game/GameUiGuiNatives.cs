@@ -292,7 +292,7 @@ public partial class GameUi
 			if (uint.TryParse(call.Argument(0).Text, out uint kind) &&
 				uint.TryParse(call.Argument(1).Text, out uint id))
 			{
-				Engine_UiModalText.Stated(kind, id, call.Argument(2).Text ?? string.Empty);
+				Engine_UiModalText.Stated(kind, id, Engine_UiModalText.Told(call.Argument(2).Text ?? string.Empty));
 				if (kind == 5u && call.Arguments.Count >= 9 &&
 					int.TryParse(call.Argument(3).Text, out int value) &&
 					int.TryParse(call.Argument(4).Text, out int min) &&

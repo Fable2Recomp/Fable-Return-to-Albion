@@ -23,11 +23,12 @@ public static class Engine_MorphMirrorRuntime
     public const string PlayerKey = "refii.morph_mirror.player";
     public const string ModelPath = "art/refii/morph_mirror/refii_morph_mirror.mdl";
     public const string TargetMarker = "Prop.Focal.CharacterLookat";
+    public const string QuestSpotName = "RefiiMorphMirrorSpot";
     public const float InteractionDistance = 4f;
     public const float TargetRadius = 1.2f;
     public static readonly uint Record = Engine_GameHash.Fnv1(EntityName);
 
-    public static string BuildScript(Engine_MorphMirrorPlacement placement)
+    public static string BuildScript(Engine_MorphMirrorPlacement placement, bool quest = true)
     {
         if (!placement.Enabled) return string.Empty;
         if (!placement.Pose.IsFinite() || !placement.HeroPose.IsFinite())
@@ -35,13 +36,13 @@ public static class Engine_MorphMirrorRuntime
         string level = placement.LevelPath.Length > 0 ? placement.LevelPath : placement.LevelName;
         return ScriptFor(level, Vector(placement.Pose.Origin), Vector(placement.HeroPose.Origin),
             Vector(-placement.HeroPose.Basis.Z.Normalized()), Vector(-placement.Pose.Basis.Z.Normalized()),
-            placement.Pose.Basis.Scale.Abs().Y);
+            placement.Pose.Basis.Scale.Abs().Y, quest);
     }
 
     private static string Vector(Vector3 v) => FormattableString.Invariant($"CVector3({v.X:R},{v.Z:R},{v.Y:R})");
 
     public static string ScriptFor(string level, string position, string stand, string facing,
-        string mirrorFacing = "CVector3(0,1,0)", float mirrorScale = 1f)
+        string mirrorFacing = "CVector3(0,1,0)", float mirrorScale = 1f, bool quest = true)
     {
         level = level.Replace('/', '\\');
         if (level.Split('\\').Any(part => part.Length == 0 || part.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')))
@@ -50,6 +51,12 @@ public static class Engine_MorphMirrorRuntime
         if (!float.IsFinite(mirrorScale) || mirrorScale <= 0)
             throw new InvalidOperationException("The MorphMirror scale is invalid.");
         string scale = FormattableString.Invariant($"{mirrorScale:R}");
+        string questOn = quest ? "true" : "false";
+        const string questName = Engine_MorphMirrorQuest.QuestName;
+        const string questDefinition = Engine_MorphMirrorQuest.DefinitionName;
+        const string questObjective = Engine_MorphMirrorQuest.ObjectiveTag;
+        const int questGold = Engine_MorphMirrorQuest.RewardGold;
+        const int questMargin = Engine_MorphMirrorQuest.TrailMargin;
         return $$"""
         if not RefiiMorphMirror then
             RefiiMorphMirror = {}
@@ -66,6 +73,14 @@ public static class Engine_MorphMirrorRuntime
             local retry = 0
             local entered = false
             local active = false
+            local questOn = {{questOn}}
+            local questFailed = false
+            local questUsed = false
+            local questMarked
+            local questPoint
+            local questReport
+            local questTidy = false
+            local questCheck = 0
             Refii.publish("{{ActiveKey}}", 0)
             function RefiiMorphMirror.End()
                 if hero and hero:IsAlive() then
@@ -107,6 +122,7 @@ public static class Engine_MorphMirrorRuntime
                 if (player ~= 1 and player ~= 2) or not Refii.player_here(player) then return end
                 hero = self.EntityUsingItem
                 if not hero:IsAlive() then return end
+                questUsed = true
                 Refii.publish("{{PlayerKey}}", player)
                 originalPosition = hero:GetPosition()
                 originalFacing = Physics.GetFacingVector(hero)
@@ -120,6 +136,163 @@ public static class Engine_MorphMirrorRuntime
                 RefiiMorphMirror.Touch()
                 Refii.publish("{{ActiveKey}}", 1)
             end
+            local questAbilities = {
+                "HERO_ABILITY_STRENGTH_MELEE_WEAPONS", "HERO_ABILITY_STRENGTH_PHYSIQUE", "HERO_ABILITY_STRENGTH_TOUGHNESS",
+                "HERO_ABILITY_SKILL_RANGED_WEAPONS", "HERO_ABILITY_SKILL_ACCURACY", "HERO_ABILITY_SKILL_SPEED",
+                "HERO_ABILITY_WILL_LIGHTNING", "HERO_ABILITY_WILL_FIREBALL", "HERO_ABILITY_WILL_SLOW_TIME",
+                "HERO_ABILITY_WILL_SWORDS", "HERO_ABILITY_WILL_VORTEX", "HERO_ABILITY_WILL_CHAOS",
+                "HERO_ABILITY_WILL_FORCE_PUSH", "HERO_ABILITY_WILL_DEAD_RISING"
+            }
+            local function questHasSkill(h)
+                for _, name in ipairs(questAbilities) do
+                    local ability = EHeroAbilityType[name]
+                    if ability then
+                        local level = Stats.GetHeroAbilityLevel(h, ability)
+                        if type(level) == "number" and level > 0 then return true end
+                    end
+                end
+                return false
+            end
+            local function questSay(text)
+                local say = Refii.log or print
+                say("[refii-morph-mirror] quest: " .. text)
+            end
+            local function questSpot(at)
+                local function round(value)
+                    local tenths = math.floor(value * 10 + 0.5)
+                    local whole = math.floor(tenths / 10)
+                    return tostring(whole) .. "." .. tostring(tenths - whole * 10)
+                end
+                return round(at:GetX()) .. " " .. round(at:GetY()) .. " " .. round(at:GetZ())
+            end
+            local function questAsk(call, ...)
+                local ok, value = pcall(call, ...)
+                if not ok then return "?" end
+                if type(value) == "userdata" then
+                    local fine, text = pcall(questSpot, value)
+                    return fine and text or "?"
+                end
+                return tostring(value)
+            end
+            local function questCrumb()
+                local crumb = GetBreadcrumbEntity()
+                if crumb and crumb:IsAlive() then return crumb end
+            end
+            local function questPlace(crumb)
+                local from, to = {{position}}, {{stand}}
+                for step = 1, 3 do
+                    local at = from + (to - from) * (step / 4)
+                    at:SetZ(to:GetZ())
+                    if Navigation.CanNavigateToPosition(crumb, at) then return at end
+                end
+                return to
+            end
+            local function questDrop()
+                questReport = nil
+                if questPoint and questPoint:IsAlive() then questPoint:Destroy() end
+                questPoint = nil
+            end
+            local function questMarker(at)
+                local search = SearchTools.StartNewSearch("marker")
+                SearchTools.FilterWithName(search, "{{QuestSpotName}}")
+                for _, old in ipairs(SearchTools.GetSearchResults(search)) do
+                    if old:IsAlive() then old:Destroy() end
+                end
+                local point = Debug.CreateEntityAtPosition("MarkerSimple", "{{QuestSpotName}}", at)
+                if point and point:IsAlive() then return point end
+            end
+            local function questTrail(h)
+                local crumb = questCrumb()
+                local text = "trail primary=" .. questAsk(QuestTracker.IsPrimary, h, "{{questName}}")
+                if questPoint and questPoint:IsAlive() then
+                    text = text .. " spot=" .. questAsk(questPoint.GetPosition, questPoint)
+                end
+                if crumb then
+                    text = text .. " aim=" .. questAsk(Breadcrumber.GetTargetPosition, crumb)
+                        .. " failed=" .. questAsk(Navigation.HasFailed, crumb)
+                        .. " path=" .. questAsk(Navigation.GetCurrentPathLength, crumb)
+                end
+                questSay(text .. " hero=" .. questSpot(h:GetPosition()))
+            end
+            local function questTick(now)
+                if now < questCheck and not questUsed then return end
+                questCheck = now + 30
+                local h = QuestManager.HeroEntity
+                if not h or not h:IsAlive() then return end
+                local registered = QuestTracker.IsRegistered(h, "{{questName}}")
+                if registered and QuestTracker.IsCompleted(h, "{{questName}}") then
+                    questUsed = false
+                    questDrop()
+                    return
+                end
+                if not registered or not QuestTracker.IsActive(h, "{{questName}}") then
+                    questUsed = false
+                    questDrop()
+                    if not questHasSkill(h) then return end
+                    if not registered then
+                        QuestTracker.Register(h, "{{questName}}", "{{questDefinition}}")
+                        QuestTracker.Unlock(h, "{{questName}}")
+                    end
+                    if QuestTracker.SetRewardMoney then QuestTracker.SetRewardMoney(h, "{{questName}}", {{questGold}}) end
+                    QuestTracker.SetToAppearOnWorldMap(h, "{{questName}}", true)
+                    QuestTracker.SetAsActive(h, "{{questName}}", true)
+                    QuestTracker.SetObjectiveTag(h, "{{questName}}", "{{questObjective}}")
+                    questMarked = nil
+                    return
+                end
+                if questUsed then
+                    if active then return end
+                    questUsed = false
+                    local purse = Money.Get(h)
+                    QuestTracker.ClearAllObjectiveEntities(h, "{{questName}}")
+                    questDrop()
+                    QuestTracker.SetObjectiveAsCompleted(h, "{{questName}}", "{{questObjective}}")
+                    QuestTracker.SetAsCompleted(h, "{{questName}}", true, true)
+                    local owed = {{questGold}} - (Money.Get(h) - purse)
+                    if owed > 0 then
+                        Money.Modify(h, owed)
+                        if GUI.DisplayReceivedMoney then GUI.DisplayReceivedMoney(owed) end
+                    end
+                    return
+                end
+                if not questTidy then
+                    local crumb = questCrumb()
+                    if crumb then
+                        Breadcrumber.ClearOverriddenTargetPosition(crumb)
+                        questTidy = true
+                    end
+                end
+                if mirror and mirror:IsAlive() then
+                    if questMarked ~= mirror then
+                        local crumb = questCrumb()
+                        local at = crumb and questPlace(crumb) or {{stand}}
+                        QuestTracker.SetObjectiveLevel(h, "{{questName}}", "")
+                        QuestTracker.ClearAllObjectiveEntities(h, "{{questName}}")
+                        questDrop()
+                        questPoint = questMarker(at)
+                        QuestTracker.SetObjectiveBreadcrumbRadius(h, "{{questName}}", ({{position}} - at):GetLength() + {{questMargin}})
+                        QuestTracker.SetObjectiveEntity(h, "{{questName}}", questPoint or mirror, true)
+                        questMarked = mirror
+                        questReport = now + 90
+                    elseif questReport and now >= questReport then
+                        questReport = nil
+                        local ok, err = pcall(questTrail, h)
+                        if not ok then questSay("trail: " .. tostring(err)) end
+                    end
+                elseif questMarked ~= false then
+                    QuestTracker.SetObjectiveLevel(h, "{{questName}}", "{{level}}")
+                    questMarked = false
+                    questDrop()
+                end
+            end
+            local function questStep(now)
+                if not questOn or questFailed then return end
+                local ok, err = pcall(questTick, now)
+                if not ok then
+                    questFailed = true
+                    questSay(tostring(err))
+                end
+            end
             local update = QuestManager.Update
             local failed = false
             local function tick()
@@ -131,6 +304,7 @@ public static class Engine_MorphMirrorRuntime
                     mirror = nil
                     retry = 0
                     entered = false
+                    questStep(now)
                     return
                 end
                 if not entered then
@@ -154,6 +328,7 @@ public static class Engine_MorphMirrorRuntime
                         Targeted.SetAsTargetable(mirror, true)
                     end
                 end
+                questStep(now)
                 if active then
                     if not hero or not hero:IsAlive() or now < touched or now - touched > 150 then
                         RefiiMorphMirror.End()
@@ -194,8 +369,12 @@ public static class Engine_MorphMirrorRuntime
         """;
     }
 
-    public static byte[] BuildDatabase(byte[] source, byte[]? update, string model, Transform3D pose)
+    public static byte[] BuildDatabase(byte[] source, byte[]? update, string model, Transform3D pose) =>
+        BuildDatabase(source, update, model, pose, out _);
+
+    public static byte[] BuildDatabase(byte[] source, byte[]? update, string model, Transform3D pose, out bool quest)
     {
+        quest = false;
         if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 0.000001f)
             throw new InvalidOperationException("The MorphMirror placement is invalid.");
         byte[] database = Engine_GoldenCockRuntime.BuildDatabase(source, update,
@@ -227,6 +406,7 @@ public static class Engine_MorphMirrorRuntime
         VectorRecord("Position", x, y, z);
         VectorRecord("Rotation", rx, ry, rz);
         Set(physics, "Scale", GdbFieldType.Float, BitConverter.SingleToUInt32Bits(scale));
+        quest = Engine_MorphMirrorQuest.AddDefinition(patch, GdbMulti.Build(new[] { source, update }));
         return GdbWriter.Serialize(patch);
     }
 
@@ -268,13 +448,14 @@ public static class Engine_MorphMirrorRuntime
             ?? throw new InvalidOperationException("MorphMirror has no installed mirror model.");
         AttachModel(mounted, model);
         byte[]? update = mounted.TryGetFile(path + ".tu", out var tu) ? tu.ReadAllBytes() : null;
-        byte[] database = BuildDatabase(original.ReadAllBytes(), update, ModelPath, placement.Pose);
+        byte[] database = BuildDatabase(original.ReadAllBytes(), update, ModelPath, placement.Pose, out bool quest);
+        if (!quest) GD.PushWarning("[morph-mirror] The installed game states no quest definition: the Mirror has no quest.");
         string scenario = placement.Scenario.ToLowerInvariant();
         string levelSave = $"worlds/{placement.World}/{placement.LevelPath}/{scenario}/{scenario}.save".Replace('\\', '/').ToLowerInvariant();
         if (!mounted.TryGetFile(levelSave, out var originalSave))
             throw new InvalidOperationException("MorphMirror could not find its installed level placement list.");
         byte[] save = BuildLevelSave(originalSave.ReadAllBytes());
-        string script = BuildScript(placement);
+        string script = BuildScript(placement, quest);
         if (Refii.Lua.Engine_LuaDecompiler.Available &&
             !Refii.Lua.Engine_LuaDecompiler.TryCheckSource(script, "@refii/morph-mirror", out string error))
             throw new InvalidOperationException(error);
@@ -283,5 +464,6 @@ public static class Engine_MorphMirrorRuntime
         mounted.AddVirtualFile(path + ".tu", path + ".tu", database.Length, () => database, "Refii");
         mounted.AddVirtualFile(levelSave, levelSave, save.Length, () => save, "Refii");
         mounted.AddVirtualFile(ModLua.InitKey, ModLua.InitKey, bootstrap.Length, () => bootstrap, "Refii");
+        if (quest) Engine_MorphMirrorQuest.AttachText(mounted);
     }
 }

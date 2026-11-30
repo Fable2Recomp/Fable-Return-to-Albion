@@ -31,6 +31,18 @@ public static class Engine_UiModalText
 	/// null when its open was not stated.</summary>
 	public static string? For(uint kind, uint id) => _text is not null && _kind == kind && _id == id ? _text : null;
 
+	private static readonly System.Text.RegularExpressions.Regex LeftTag = new(
+		@"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])",
+		System.Text.RegularExpressions.RegexOptions.Compiled);
+
+	public static string Told(string text, System.Func<string, string?> lookup) =>
+		text.IndexOf('_') < 0
+			? text
+			: LeftTag.Replace(text, tag => lookup(tag.Value) is { Length: > 0 } said ? said : tag.Value);
+
+	public static string Told(string text) => Told(text, tag =>
+		Refii.Core.Engine_TitleGame.Active.Strings is { } book && book.TryGetString(tag, out string said) ? said : null);
+
 	/// <summary>Forgets the stated box — the guest has left the game.</summary>
 	public static void Clear()
 	{

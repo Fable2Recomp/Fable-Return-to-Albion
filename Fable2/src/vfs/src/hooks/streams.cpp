@@ -1,5 +1,6 @@
 #include "vfs_hooks_private.h"
 #include "core/guest_build.h"
+#include "core/refii_mod.h"
 
 REX_EXTERN(rex_lhStream_DiskStream_GetSize) {
   REX_FUNC_PROLOGUE();
@@ -324,6 +325,88 @@ REX_EXTERN(rex_lhStream_DiskStream_Dtor) {
   __imp__rex_lhStream_DiskStream_Dtor(ctx, base);
 }
 
+namespace {
+std::string HostOverrideKeyFor(std::string_view path, std::string_view normalized) {
+  if (refii::vfs::HostAssetIsOverride(path)) {
+    return std::string(path);
+  }
+  if (refii::vfs::HostAssetIsOverride(normalized)) {
+    return std::string(normalized);
+  }
+  if (normalized.starts_with("data/")) {
+    const std::string_view bare = normalized.substr(5);
+    return refii::vfs::HostAssetIsOverride(bare) ? std::string(bare) : std::string{};
+  }
+  const std::string prefixed = "data/" + std::string(normalized);
+  return refii::vfs::HostAssetIsOverride(prefixed) ? prefixed : std::string{};
+}
+
+bool IsWholeFileTextTable(std::string_view normalized) {
+  return normalized.ends_with(".babel");
+}
+
+constexpr uint32_t kRefCountedReleaseSlot = 2u;
+}
+
+REX_EXTERN(rex_lh_OpenDiscFile) {
+  REX_FUNC_PROLOGUE();
+
+  const PPCContext original_ctx = ctx;
+  __imp__rex_lh_OpenDiscFile(ctx, base);
+
+  const uint32_t out_guest = original_ctx.r3.u32;
+  const uint32_t name_obj_guest = original_ctx.r5.u32;
+  const uint32_t mode = original_ctx.r6.u32;
+  if (out_guest == 0 || name_obj_guest == 0 || mode != 1) {
+    return;
+  }
+
+  const uint32_t disc_file_guest = refii::vfs::LoadGuestU32(base, out_guest);
+  if (disc_file_guest == 0) {
+    return;
+  }
+
+  const std::string path =
+      refii::vfs::ReadGuestWideStringObject(base, name_obj_guest, 4096);
+  if (path.empty()) {
+    return;
+  }
+
+  const std::string normalized = refii::vfs::NormalizeLooseAssetKey(path);
+  if (!IsWholeFileTextTable(normalized)) {
+    return;
+  }
+
+  const std::string override_key = HostOverrideKeyFor(path, normalized);
+  if (override_key.empty()) {
+    REXLOG_INFO("[vfs_disc] Text table '{}' opened from disc: the mount holds no override",
+                path);
+    return;
+  }
+
+  PPCContext open_ctx = original_ctx;
+  const uint32_t stream_guest = refii::vfs::CreateRefiiHostMemoryStream(
+      open_ctx, base, mode, override_key, override_key);
+  if (stream_guest == 0) {
+    REXLOG_WARN("[vfs_disc] Text table '{}' (key: '{}') stays on the disc file: the mount "
+                "stream could not be built",
+                path, override_key);
+    return;
+  }
+
+  PPCContext release_ctx = original_ctx;
+  if (!refii::mods::CallVirtual(release_ctx, base, disc_file_guest, kRefCountedReleaseSlot)) {
+    REXLOG_WARN("[vfs_disc] Disc file 0x{:08X} for '{}' could not be released", disc_file_guest,
+                path);
+  }
+  refii::vfs::StoreGuestU32(base, out_guest, stream_guest);
+  refii::vfs::AddRefGuestObject(open_ctx, base, stream_guest);
+  ctx.r3.u32 = out_guest;
+  REXLOG_INFO("[vfs_disc] Text table intercepted: '{}' (key: '{}') -> serving Godot memory "
+              "stream 0x{:08X} in place of disc file 0x{:08X}",
+              path, override_key, stream_guest, disc_file_guest);
+}
+
 REX_EXTERN(rex_lhBank_OpenStreamByName) {
   REX_FUNC_PROLOGUE();
 
@@ -343,18 +426,7 @@ REX_EXTERN(rex_lhBank_OpenStreamByName) {
         refii::vfs::ReadGuestWideStringObject(base, name_obj_guest, 4096);
     if (!path.empty()) {
       std::string normalized = refii::vfs::NormalizeLooseAssetKey(path);
-      std::string override_key;
-      if (refii::vfs::HostAssetIsOverride(path)) {
-        override_key = path;
-      } else if (refii::vfs::HostAssetIsOverride(normalized)) {
-        override_key = normalized;
-      } else if (normalized.starts_with("data/") &&
-                 refii::vfs::HostAssetIsOverride(normalized.substr(5))) {
-        override_key = normalized.substr(5);
-      } else if (!normalized.starts_with("data/") &&
-                 refii::vfs::HostAssetIsOverride("data/" + normalized)) {
-        override_key = "data/" + normalized;
-      }
+      const std::string override_key = HostOverrideKeyFor(path, normalized);
 
       if (normalized.ends_with(".save")) {
         REXLOG_INFO("[vfs_bank] Bank file query for .save: '{}' (key: '{}') is_override={}",

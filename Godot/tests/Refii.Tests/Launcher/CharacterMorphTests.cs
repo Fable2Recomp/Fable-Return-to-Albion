@@ -525,6 +525,158 @@ public class CharacterMorphTests
     }
 
     [TestCase]
+    public void MirrorScriptGivesItsQuestAfterAnAbilityAndCompletesItWhenAUseEnds()
+    {
+        string lua = Engine_MorphMirrorRuntime.ScriptFor("caves/bowerlake/thagscave", "CVector3(1,2,3)", "CVector3(4,5,6)", "CVector3(0,1,0)");
+        int At(string text)
+        {
+            int at = lua.IndexOf(text, StringComparison.Ordinal);
+            AssertThat(at >= 0).OverrideFailureMessage("The Mirror's script lacks: " + text).IsTrue();
+            return at;
+        }
+        At("local questOn = true");
+        int skill = At("Stats.GetHeroAbilityLevel(h, ability)");
+        AssertThat(At("local ability = EHeroAbilityType[name]") < skill).IsTrue();
+        At("\"HERO_ABILITY_STRENGTH_MELEE_WEAPONS\"");
+        At("\"HERO_ABILITY_WILL_DEAD_RISING\"");
+        int gate = At("if not questHasSkill(h) then return end");
+        int register = At("QuestTracker.Register(h, \"RefiiMurgosMirror\", \"Quest_RefiiMurgosMirror\")");
+        int given = At("QuestTracker.SetAsActive(h, \"RefiiMurgosMirror\", true)");
+        At("QuestTracker.SetObjectiveTag(h, \"RefiiMurgosMirror\", \"TEXT_QUEST_REFII_MURGOS_MIRROR_OBJECTIVE\")");
+        At("QuestTracker.SetRewardMoney(h, \"RefiiMurgosMirror\", 100)");
+        int inside = At("QuestTracker.SetObjectiveLevel(h, \"RefiiMurgosMirror\", \"\")");
+        int marked = At("QuestTracker.SetObjectiveEntity(h, \"RefiiMurgosMirror\", questPoint or mirror, true)");
+        int outside = At("QuestTracker.SetObjectiveLevel(h, \"RefiiMurgosMirror\", \"caves\\\\bowerlake\\\\thagscave\")");
+        AssertThat(given < inside && inside < marked && marked < At("elseif questMarked ~= false then") && At("elseif questMarked ~= false then") < outside).IsTrue();
+        int placed = At("local at = crumb and questPlace(crumb) or CVector3(4,5,6)");
+        int spot = At("questPoint = questMarker(at)");
+        int ringed = At("QuestTracker.SetObjectiveBreadcrumbRadius(h, \"RefiiMurgosMirror\", (CVector3(1,2,3) - at):GetLength() + 1)");
+        AssertThat(placed < inside && inside < spot && spot < ringed && ringed < marked).IsTrue();
+        int steps = At("local at = from + (to - from) * (step / 4)");
+        int reachable = At("if Navigation.CanNavigateToPosition(crumb, at) then return at end");
+        AssertThat(At("local from, to = CVector3(1,2,3), CVector3(4,5,6)") < steps && steps < reachable && reachable < At("local function questDrop()")).IsTrue();
+        int made = At("Debug.CreateEntityAtPosition(\"MarkerSimple\", \"RefiiMorphMirrorSpot\", at)");
+        AssertThat(At("SearchTools.StartNewSearch(\"marker\")") < At("if old:IsAlive() then old:Destroy() end") && At("if old:IsAlive() then old:Destroy() end") < made).IsTrue();
+        int tidy = At("Breadcrumber.ClearOverriddenTargetPosition(crumb)");
+        AssertThat(At("if not questTidy then") < tidy && tidy < placed).IsTrue();
+        AssertThat(lua.Contains("OverrideTargetPosition", StringComparison.Ordinal)).IsFalse();
+        int reported = At("local ok, err = pcall(questTrail, h)");
+        AssertThat(marked < At("questReport = now + 90") && At("questReport = now + 90") < reported && reported < At("elseif questMarked ~= false then")).IsTrue();
+        AssertThat(At("local function questTrail(h)") < At("local function questTick(now)")).IsTrue();
+        AssertThat(lua.Split("questDrop()").Length - 1).IsEqual(6);
+        At("local say = Refii.log or print");
+        AssertThat(skill < gate && gate < register && register < given).IsTrue();
+        int used = At("questUsed = true");
+        AssertThat(used > At("function OnActionUseRefiiMorphMirror:Update()") && used < At("local function questHasSkill(h)")).IsTrue();
+        int waits = At("if active then return end");
+        int done = At("QuestTracker.SetAsCompleted(h, \"RefiiMurgosMirror\", true, true)");
+        AssertThat(given < waits && waits < done).IsTrue();
+        AssertThat(done < At("local owed = 100 - (Money.Get(h) - purse)")).IsTrue();
+        int guarded = At("pcall(questTick, now)");
+        AssertThat(guarded > At("if not questOn or questFailed then return end") && guarded < At("questFailed = true")).IsTrue();
+        int elsewhere = At("if not IsLevelLoaded(\"caves\\\\bowerlake\\\\thagscave\") then");
+        int away = lua.IndexOf("questStep(now)", elsewhere, StringComparison.Ordinal);
+        int leaves = lua.IndexOf("return", elsewhere, StringComparison.Ordinal);
+        AssertThat(away > elsewhere && away < leaves).IsTrue();
+        AssertThat(lua.IndexOf("questStep(now)", leaves, StringComparison.Ordinal) > leaves).IsTrue();
+        AssertThat(lua.Contains("coroutine.yield", StringComparison.Ordinal)).IsFalse();
+
+        string without = Engine_MorphMirrorRuntime.ScriptFor("caves/bowerlake/thagscave", "CVector3(1,2,3)", "CVector3(4,5,6)", "CVector3(0,1,0)", quest: false);
+        AssertThat(without.Contains("local questOn = false", StringComparison.Ordinal)).IsTrue();
+        AssertThat(without.Contains("local questOn = true", StringComparison.Ordinal)).IsFalse();
+    }
+
+    [TestCase]
+    public void MirrorQuestDefinitionIsTheQuestBaseWithItsOwnTextAndAHundredGold()
+    {
+        var source = new GdbPatchDatabase();
+        GdbPatchEntry Entry(uint id, byte flags = 0, uint parent = 0)
+        {
+            var entry = new GdbPatchEntry(id, flags);
+            if (parent != 0) entry.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, parent));
+            source.Entries.Add(entry);
+            return entry;
+        }
+        void Property(GdbPatchEntry entry, string name, GdbFieldType type, uint value)
+        {
+            entry.Properties.Add(new GdbPatchProperty(Engine_GameHash.Fnv1(name), type, value));
+            source.Names[Engine_GameHash.Fnv1(name)] = name;
+        }
+        void Tag(GdbPatchEntry entry, string name, string tag)
+        {
+            source.Names[Engine_GameHash.Fnv1(tag)] = tag;
+            Property(entry, name, GdbFieldType.String, Engine_GameHash.Fnv1(tag));
+        }
+        const uint questBase = 0x00000900, shippedQuest = 0x00000910, jobBase = 0x00000100, purse = 0x00000050;
+        var root = Entry(questBase);
+        Tag(root, "NameTag", "TEXT_QUEST_BASE_NAME");
+        Tag(root, "DescriptionTag", "TEXT_QUEST_BASE_DESCRIPTION");
+        Property(root, "Type", GdbFieldType.Enum, 0);
+        Property(root, "DisplayPriority", GdbFieldType.Enum, 3);
+        Property(root, "RewardMoney", GdbFieldType.Int, 0);
+        Property(root, "RewardRenown", GdbFieldType.Int, 250);
+        Property(root, "RewardItems", GdbFieldType.Reference, 0x00000777);
+        var shipped = Entry(shippedQuest, 0, questBase);
+        Tag(shipped, "NameTag", "TEXT_QUEST_SHIPPED_NAME");
+        Property(shipped, "RewardMoney", GdbFieldType.Int, 500);
+        var jobs = Entry(jobBase);
+        Property(jobs, "Type", GdbFieldType.Int, 5);
+        Property(jobs, "DisplayPriority", GdbFieldType.Enum, 1);
+        Property(jobs, "RewardMoney", GdbFieldType.Int, 10);
+        for (uint job = 1; job <= 3; job++) Entry(jobBase + job, 0, jobBase);
+        Property(Entry(purse), "RewardMoney", GdbFieldType.Int, 7);
+        byte[] original = GdbWriter.Serialize(source);
+        var shippedMulti = GdbMulti.Build(new[] { original });
+
+        AssertThat(Engine_MorphMirrorQuest.TryFindTemplate(shippedMulti, out var template, out _)).IsTrue();
+        AssertThat(template.View.RecordHash(template.Record)).IsEqual(questBase);
+
+        var patch = new GdbPatchDatabase();
+        AssertThat(Engine_MorphMirrorQuest.AddDefinition(patch, shippedMulti)).IsTrue();
+        AssertThat(Engine_MorphMirrorQuest.AddDefinition(patch, shippedMulti)).IsTrue();
+        AssertThat(patch.Entries.Count(entry => entry.Id == Engine_MorphMirrorQuest.Definition)).IsEqual(1);
+        var multi = GdbMulti.Build(new[] { original, GdbWriter.Serialize(patch) });
+        AssertThat(Engine_MorphMirrorQuest.Definition).IsEqual(Engine_GameHash.Fnv1("Quest_RefiiMurgosMirror"));
+        AssertThat(multi.TryLookup(Engine_MorphMirrorQuest.Definition, out var definition)).IsTrue();
+        var fields = multi.InheritedFields(definition).ToDictionary(field => field.Hash, field => field);
+        (GdbFieldType Type, uint Raw) Field(string name)
+        {
+            AssertThat(fields.ContainsKey(Engine_GameHash.Fnv1(name))).OverrideFailureMessage("The definition lacks " + name).IsTrue();
+            var field = fields[Engine_GameHash.Fnv1(name)];
+            return (field.Type, field.Raw);
+        }
+        foreach ((string field, string tag) in new[]
+        {
+            ("NameTag", "TEXT_QUEST_REFII_MURGOS_MIRROR_NAME"),
+            ("DescriptionTag", "TEXT_QUEST_REFII_MURGOS_MIRROR_DESCRIPTION"),
+            ("FirstObjectiveTag", "TEXT_QUEST_REFII_MURGOS_MIRROR_OBJECTIVE"),
+        })
+        {
+            AssertThat(Field(field)).IsEqual((GdbFieldType.String, Engine_GameHash.Fnv1(tag)));
+            AssertThat(multi.NameOf(Engine_GameHash.Fnv1(tag))).IsEqual(tag);
+        }
+        AssertThat(Field("RewardMoney")).IsEqual((GdbFieldType.Int, 100u));
+        AssertThat(Field("RewardRenown")).IsEqual((GdbFieldType.Int, 0u));
+        AssertThat(Field("Type")).IsEqual((GdbFieldType.Enum, 1u));
+        AssertThat(Field("DisplayPriority")).IsEqual((GdbFieldType.Enum, 3u));
+        AssertThat(fields.ContainsKey(Engine_GameHash.Fnv1("RewardItems"))).IsFalse();
+        AssertThat(fields.ContainsKey(Engine_GameHash.Fnv1("RewardExperience"))).IsFalse();
+        AssertThat(multi.TryLookup(shippedQuest, out var kept)).IsTrue();
+        AssertThat(multi.InheritedFields(kept).Single(field => field.Hash == Engine_GameHash.Fnv1("RewardMoney")).Raw).IsEqual(500u);
+        AssertThat(GdbWriter.Serialize(source)).IsEqual(original);
+
+        var text = Engine_MorphMirrorQuest.Rows().ToDictionary(row => row.Key, row => row.Value);
+        AssertThat(text.Count).IsEqual(3);
+        AssertThat(text["TEXT_QUEST_REFII_MURGOS_MIRROR_NAME"]).IsEqual("Murgo's Mirror");
+        AssertThat(text.Values.All(value => value.Length != 0)).IsTrue();
+        var bare = new GdbPatchDatabase();
+        bare.Entries.Add(new GdbPatchEntry(purse, 0));
+        var none = new GdbPatchDatabase();
+        AssertThat(Engine_MorphMirrorQuest.AddDefinition(none, GdbMulti.Build(new[] { GdbWriter.Serialize(bare) }))).IsFalse();
+        AssertThat(none.Entries.Count).IsEqual(0);
+    }
+
+    [TestCase]
     public void MirrorPreviewsRemainSeparateFromSavedSettingsAndResetRestoresThem()
     {
         var stored = new Dictionary<string, string>
