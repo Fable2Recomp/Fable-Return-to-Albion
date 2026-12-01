@@ -98,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(25);
+        AssertThat(GraphicsPresets.Revision).IsEqual(26);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {
@@ -154,7 +154,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         }
 
         AssertThat(GraphicsPresets.Upgrade(desktopValues, SettingCapabilities.None)).IsTrue();
-        AssertThat(desktopValues[GraphicsPresets.RevisionKey]).IsEqual("25");
+        AssertThat(desktopValues[GraphicsPresets.RevisionKey]).IsEqual("26");
         foreach ((string key, _) in crossPlatformKeys)
         {
             AssertThat(RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? def)).OverrideFailureMessage(key).IsTrue();
@@ -175,7 +175,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         }
 
         AssertThat(GraphicsPresets.Upgrade(mobileValues, mobileCaps)).IsTrue();
-        AssertThat(mobileValues[GraphicsPresets.RevisionKey]).IsEqual("25");
+        AssertThat(mobileValues[GraphicsPresets.RevisionKey]).IsEqual("26");
         foreach ((string key, _) in capabilityGatedKeys)
         {
             AssertThat(RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? def)).OverrideFailureMessage(key).IsTrue();
@@ -214,16 +214,16 @@ public sealed class LiveUltraLowBugAndHitchTests
             var after = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 [GraphicsPresets.Key] = GraphicsPresets.UltraLow,
-                [GraphicsPresets.RevisionKey] = "25",
+                [GraphicsPresets.RevisionKey] = "26",
             };
 
-            File.WriteAllText(primaryPath, "graphics_preset = \"ultra_low\"\ngraphics_preset_revision = 25\n");
+            File.WriteAllText(primaryPath, "graphics_preset = \"ultra_low\"\ngraphics_preset_revision = 26\n");
 
             bool ok = RuntimeConfig.ShareWithOtherTitles(primaryPath, before, after);
             AssertThat(ok).IsTrue();
 
             IReadOnlyDictionary<string, string> siblingValues = RuntimeConfig.ReadValues(siblingPath);
-            AssertThat(siblingValues[GraphicsPresets.RevisionKey]).IsEqual("25");
+            AssertThat(siblingValues[GraphicsPresets.RevisionKey]).IsEqual("26");
             AssertThat(siblingValues["occlusion_culling"]).IsEqual("auto");
             AssertThat(siblingValues["lite_bake_variants"]).IsEqual("true");
         }
@@ -277,7 +277,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     public void MemoryHygieneTextureUploadAndMaterialCopyGuardsHold()
     {
         string hygieneSource = ReadGodotFile("src/Engine/core/Engine_MemoryHygiene.cs");
-        AssertThat(hygieneSource).Contains("Engine_MemoryTier.EffectiveTier == MemoryTier.High");
+        AssertThat(hygieneSource).Contains("ShouldForgetStaticMesh(");
 
         string uploadSource = ReadGodotFile("src/Engine/tex/Engine_TextureUpload.cs");
         AssertThat(uploadSource).Contains("RetireTransientImage(prepared);");
@@ -439,5 +439,81 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(Engine_PropStreamer.IsInteriorMeshPath("Buildings/BWSMarket/Shop/exterior.mdl")).IsFalse();
         AssertThat(Engine_PropStreamer.IsBuildingPath("Buildings/BWSMarket/Shop/interior.mdl", 6.0f)).IsFalse();
         AssertThat(Engine_PropStreamer.IsBuildingPath("Buildings/BWSMarket/Shop/exterior.mdl", 6.0f)).IsTrue();
+        AssertThat(Engine_PropStreamer.IsBuildingPath("Structures/StoneWall_Long.mdl", 6.0f)).IsTrue();
+        AssertThat(Engine_PropStreamer.IsBuildingPath("Structures/StoneArch_01.mdl", 5.0f)).IsTrue();
+        AssertThat(Engine_PropStreamer.IsBuildingPath("Structures/WoodFence_01.mdl", 5.0f)).IsFalse();
+        AssertThat(Engine_PropStreamer.IsBuildingPath("Props/MarketStall_01.mdl", 5.0f)).IsFalse();
+    }
+
+    [TestCase]
+    public void SeeThroughShaderPathAndTerrainReliefGuardWindowSafeOccluders()
+    {
+        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/lite/standard_material_translucent_lite.gdshader")).IsTrue();
+        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/level/water/water.gdshader")).IsTrue();
+        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/window_glass.gdshader")).IsTrue();
+        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/lite/standard_material_lite.gdshader")).IsFalse();
+
+        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(2.5f, 64f)).IsTrue();
+        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(1.0f, 64f)).IsFalse();
+        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(5.0f, 9f)).IsFalse();
+    }
+
+    [TestCase]
+    public void AutoLodErrorsAndCutoffAdaptToSurfaceSizeAndVistaPagesRecordLods()
+    {
+        AssertThat(Engine_MdlAutoLod.ErrorsFor(true, 300).Length).IsEqual(3);
+        AssertThat(Engine_MdlAutoLod.ErrorsFor(true, 900).Length).IsEqual(4);
+        AssertThat(Engine_MdlAutoLod.ErrorsFor(true, 1500).Length).IsEqual(5);
+        AssertThat(Engine_MdlAutoLod.MaxRetainedPercentFor(600)).IsEqual(70);
+        AssertThat(Engine_MdlAutoLod.MaxRetainedPercentFor(2000)).IsEqual(85);
+
+        string ehfPages = ReadGodotFile("src/Engine/level/terrain/Engine_EhfPages.cs");
+        AssertThat(ehfPages).Contains("Engine_TerrainLod.For(");
+        AssertThat(ehfPages).Contains("Engine_MdlSurfaceArrays.RecordLevels(");
+    }
+
+    [TestCase]
+    public void ShadowProxyAndEntityPromotionBudgetPreventHitches()
+    {
+        AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(false, false)).IsFalse();
+        AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(true, false)).IsTrue();
+        AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(false, true)).IsTrue();
+
+        AssertThat(Refii.Game.GameEntities.MaxPromotionsPerWalk).IsEqual(24);
+        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(0, 0.0)).IsTrue();
+        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(23, 0.4)).IsTrue();
+        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(24, 0.1)).IsFalse();
+        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(4, 0.5)).IsFalse();
+    }
+
+    [TestCase]
+    public void Revision26UpdatesUltraLowPopInDefaultsAndMigratesStaleEntityTuning()
+    {
+        IReadOnlyDictionary<string, string>? ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus);
+        AssertThat(ultraLow).IsNotNull();
+        AssertThat(ultraLow!["mesh_lod_pixels"]).IsEqual("1.5");
+        AssertThat(ultraLow["anisotropic_filtering"]).IsEqual("4");
+        AssertThat(ultraLow["prop_cull_distance_scale"]).IsEqual("0.7");
+        AssertThat(ultraLow["terrain_lod_bias"]).IsEqual("1");
+        AssertThat(ultraLow["tree_lod_bias"]).IsEqual("1");
+        AssertThat(ultraLow["placed_light_limit"]).IsEqual("12");
+
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [GraphicsPresets.Key] = GraphicsPresets.UltraLow,
+            [GraphicsPresets.RevisionKey] = "25",
+            ["entity_still_reconcile_scale"] = "1",
+            [Engine_EntityPropLevers.CellKey] = "8",
+        };
+        AssertThat(GraphicsPresets.Upgrade(values, SettingCapabilities.None)).IsTrue();
+        AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual("26");
+        AssertThat(values["entity_still_reconcile_scale"]).IsEqual("4");
+        AssertThat(values[Engine_EntityPropLevers.CellKey]).IsEqual("24");
+        AssertThat(values["mesh_lod_pixels"]).IsEqual("1.5");
+
+        // User opt-out after revision 26 is preserved.
+        values[Engine_EntityPropLevers.CellKey] = "8";
+        AssertThat(GraphicsPresets.Upgrade(values, SettingCapabilities.None)).IsFalse();
+        AssertThat(values[Engine_EntityPropLevers.CellKey]).IsEqual("8");
     }
 }

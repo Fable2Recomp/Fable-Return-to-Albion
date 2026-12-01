@@ -351,9 +351,17 @@ public partial class GameEntities : Node3D
 
     private int _inFlight;
     private List<HostBridge.GuestEntity> _lastEntities = new();
+    private List<HostBridge.GuestAttachment>? _lastAttachments;
     private uint _lastUnknown;
     private HostBridge.UnknownPlacement[] _lastUnknownVtables = System.Array.Empty<HostBridge.UnknownPlacement>();
     private int _postLoadScreenWalks;
+    internal const int MaxPromotionsPerWalk = 24;
+    internal const double MaxPromotionBudgetMs = 0.5;
+    private int _promotionsThisWalk;
+    private double _promotionMsThisWalk;
+
+    internal static bool CanPromoteInWalk(int promotedCount, double elapsedMs) =>
+        promotedCount < MaxPromotionsPerWalk && elapsedMs < MaxPromotionBudgetMs;
 
     /// <summary>Tracks producers independently of this departing node and closes its completion channel on exit.</summary>
     private readonly Refii.Core.Engine_RegionWorkers _retirementWorkers = new();
@@ -660,21 +668,25 @@ public partial class GameEntities : Node3D
         // completed worker meshes can be turned into nodes and reconciled every frame without
         // re-walking guest memory.
         List<HostBridge.GuestEntity> entities;
+        List<HostBridge.GuestAttachment>? walkAttachments;
         uint unknown;
         HostBridge.UnknownPlacement[] unknownVtables;
         bool worldActiveNow = !HostBridge.IsInGame || HostBridge.WorldIsActive();
         if (!guestFrameChanged && _lastEntities.Count > 0 && (!LoadHold || _walkedWhileWorldActive))
         {
             entities = _lastEntities;
+            walkAttachments = _lastAttachments;
             unknown = _lastUnknown;
             unknownVtables = _lastUnknownVtables;
         }
         else if (HostEntityWalk.TryTake(out HostEntityWalk.Walk walk))
         {
             entities = walk.Entities;
+            walkAttachments = walk.Attachments;
             unknown = walk.Unknown;
             unknownVtables = walk.UnknownVtables;
             _lastEntities = entities;
+            _lastAttachments = walkAttachments;
             _lastUnknown = unknown;
             _lastUnknownVtables = unknownVtables;
             if (worldActiveNow)
@@ -685,7 +697,9 @@ public partial class GameEntities : Node3D
         else
         {
             entities = HostBridge.GetEntities(out unknown, out unknownVtables);
+            walkAttachments = null;
             _lastEntities = entities;
+            _lastAttachments = null;
             _lastUnknown = unknown;
             _lastUnknownVtables = unknownVtables;
             if (worldActiveNow)
@@ -699,6 +713,8 @@ public partial class GameEntities : Node3D
             ++_postLoadScreenWalks;
         }
 
+        _promotionsThisWalk = 0;
+        _promotionMsThisWalk = 0;
         Refii.Core.Engine_FramePhases.Lap("ent.walk", ref lap);
 
         // "ent.setup": from here to the loop's first row, on its own clock so "ent.loop" keeps
@@ -2385,7 +2401,7 @@ public partial class GameEntities : Node3D
         // EVERY WALK. A weapon drawn from the back moves to the hand on one of the guest's
         // frames, as a re-attach with a new ticket; read every fifteenth walk, it hung on the back
         // for up to half a second and then snapped into the hand.
-        _attachments.Refresh();
+        _attachments.Refresh(walkAttachments);
 
         if (entities.Count != _lastCount)
         {
@@ -5465,7 +5481,8 @@ public partial class GameEntities : Node3D
         _still[entity.Address] = still;
         if (still < Refii.Entities.Engine_EntityBatches.StillWalks ||
             !_written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) placed) ||
-            !ReferenceEquals(placed.Node, node))
+            !ReferenceEquals(placed.Node, node) ||
+            !CanPromoteInWalk(_promotionsThisWalk, _promotionMsThisWalk))
         {
             return false;
         }
@@ -5476,12 +5493,15 @@ public partial class GameEntities : Node3D
             AddChild(_batches);
         }
 
+        long promoteStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         uint layers = EntityLayers(entity);
         if (_batches.Promote(entity.Address, shape, layers, placed.Drawn,
             _drawRanges.GetValueOrDefault(entity.Address)))
         {
             node.Visible = false;
         }
+        ++_promotionsThisWalk;
+        _promotionMsThisWalk += System.Diagnostics.Stopwatch.GetElapsedTime(promoteStarted).TotalMilliseconds;
 
         return false;
     }

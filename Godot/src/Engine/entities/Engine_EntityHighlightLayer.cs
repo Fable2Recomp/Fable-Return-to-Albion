@@ -101,6 +101,12 @@ public partial class Engine_EntityHighlightLayer : Node
 
     private Rid _layerRd;
     private Vector2I _layerRdSize;
+    private readonly Target[] _lastRenderedTargets = new Target[Slots];
+    private Transform3D _lastRenderedTransform;
+    private float _lastRenderedFov = -1f;
+    private Vector2I _lastRenderedSize;
+    private bool _wasActive;
+    private int _warmFrames;
 
     private bool HostAlive => _host is not null && GodotObject.IsInstanceValid(_host);
 
@@ -429,7 +435,48 @@ public partial class Engine_EntityHighlightLayer : Node
         Array.Clear(_targets, 0, Slots);
         bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
             Gather(main, main.GlobalPosition, _targets);
-        _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        if (!active)
+        {
+            _wasActive = false;
+            _warmFrames = 0;
+            if (_viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            }
+        }
+        else
+        {
+            Vector2I currentSize = _viewport.Size;
+            bool targetsChanged = !_wasActive || TargetsDiffer(_targets, _lastRenderedTargets);
+            if (targetsChanged)
+            {
+                _warmFrames = 2;
+            }
+
+            bool dirty = _warmFrames > 0 ||
+                targetsChanged ||
+                currentSize != _lastRenderedSize ||
+                !_lastRenderedTransform.IsEqualApprox(main.GlobalTransform) ||
+                System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f ||
+                Refii.Core.Engine_GuestFrame.Changed;
+            if (dirty)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+                _lastRenderedTransform = main.GlobalTransform;
+                _lastRenderedFov = main.Fov;
+                _lastRenderedSize = currentSize;
+                System.Array.Copy(_targets, _lastRenderedTargets, Slots);
+                _wasActive = true;
+                if (_warmFrames > 0)
+                {
+                    --_warmFrames;
+                }
+            }
+            else if (_viewport.RenderTargetUpdateMode == SubViewport.UpdateMode.Always)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            }
+        }
 
         // The stated width, read here because this is the main thread; the post chain runs on
         // the render thread and must not reach into the guest. Once read, refresh periodically or
@@ -498,6 +545,19 @@ public partial class Engine_EntityHighlightLayer : Node
         }
 
         Engine_MobileHighlight.Follow(this, _viewport, main, _targets, active, scale, _view == 1);
+    }
+
+    private static bool TargetsDiffer(Target[] a, Target[] b)
+    {
+        for (int i = 0; i < Slots; ++i)
+        {
+            if (a[i] != b[i])
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

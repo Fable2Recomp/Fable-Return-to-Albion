@@ -172,6 +172,10 @@ public static class Engine_LevelMesh
         mesh.SurfaceSetName(mesh.GetSurfaceCount() - 1, surfaceName);
         // The level table alone (a few floats), so the lodcensus sees the ground's levels.
         Refii.Models.Engine_MdlSurfaceArrays.RecordLevels(mesh, mesh.GetSurfaceCount() - 1, lods);
+        if (Engine_BuildingOccluders.Enabled)
+        {
+            Engine_BuildingOccluders.RecordTerrainShape(mesh, vertices, indices, lods);
+        }
     }
 
     /// <summary>Terrain surfaces given generated levels since start-up (Engine_TerrainLod).</summary>
@@ -1406,7 +1410,7 @@ public static class Engine_LevelScene
         // passes cull. Every full-grid landscape lands in the one `Terrain` container
         // (TerrainChunksOf), the scenario's own heightfield first; each patch-built landscape
         // has a container of its own.
-        List<MeshInstance3D> AddChunks(Node3D container, string name, List<ArrayMesh> chunks, Material? material)
+        List<MeshInstance3D> AddChunks(Node3D container, string name, List<ArrayMesh> chunks, Material? material, bool addOccluders)
         {
             var nodes = new List<MeshInstance3D>(chunks.Count);
             for (int i = 0; i < chunks.Count; i++)
@@ -1433,6 +1437,10 @@ public static class Engine_LevelScene
                 Engine_TerrainLodBias.Apply(chunk);
                 container.AddChild(chunk);
                 chunk.Owner = root;
+                if (addOccluders)
+                {
+                    Engine_BuildingOccluders.AddTerrainChunk(chunk, chunks[i]);
+                }
                 nodes.Add(chunk);
             }
 
@@ -1466,7 +1474,7 @@ public static class Engine_LevelScene
             }
 
             List<MeshInstance3D> nodes = AddChunks(
-                built.Grid ? terrainContainer : Container(built.Name), built.Name, built.Chunks, built.Material);
+                built.Grid ? terrainContainer : Container(built.Name), built.Name, built.Chunks, built.Material, built.Grid);
             allTerrainNodes.AddRange(nodes);
             if (built.Paged)
             {

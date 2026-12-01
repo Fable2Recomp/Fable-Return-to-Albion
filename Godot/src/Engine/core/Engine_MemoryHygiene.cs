@@ -28,9 +28,14 @@ public static class Engine_MemoryHygiene
 	/// back once and is logged.
 	/// </remarks>
 	/// <param name="region">The loaded region's root.</param>
+	internal static bool ShouldForgetStaticMesh(Mesh mesh) =>
+		mesh is not ArrayMesh am ||
+		(am.GetBlendShapeCount() == 0 &&
+		 (am.GetSurfaceCount() == 0 || !Refii.Models.Engine_MdlSurfaceArrays.Skinned(am, 0)));
+
 	public static void ForgetMeshCopies(Node region)
 	{
-		if (!Engine_MemoryTier.Wanted() || Engine_MemoryTier.EffectiveTier == MemoryTier.High)
+		if (!Engine_MemoryTier.Wanted())
 		{
 			return;
 		}
@@ -50,7 +55,7 @@ public static class Engine_MemoryHygiene
 				MultiMeshInstance3D many => many.Multimesh?.Mesh,
 				_ => null,
 			};
-			if (mesh is not null && seen.Add(mesh.GetInstanceId()))
+			if (mesh is not null && seen.Add(mesh.GetInstanceId()) && ShouldForgetStaticMesh(mesh))
 			{
 				Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
 			}

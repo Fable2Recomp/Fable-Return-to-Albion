@@ -18,7 +18,7 @@ public sealed class VertexLitPropsTests
         "#define FABLE_LITE\n#include \"res://src/Engine/material/standard_material_body.gdshaderinc\"\n";
 
     [TestCase]
-    public void TheNoSpecularMarkerAddsSpecularDisabledOnlyToAVertexLitBuild()
+    public void TheNoSpecularMarkerAddsSpecularDisabledIndependentlyOfVertexLighting()
     {
         string both = Engine_VertexLitProps.Compose(Prop, new[] { Engine_VertexLitProps.Define, Engine_VertexLitProps.NoSpecularDefine });
         AssertThat(both.Contains("vertex_lighting")).IsTrue();
@@ -27,8 +27,10 @@ public sealed class VertexLitPropsTests
         string litOnly = Engine_VertexLitProps.Compose(Prop, new[] { Engine_VertexLitProps.Define });
         AssertThat(litOnly.Contains("specular_disabled")).IsFalse();
 
-        // The marker alone, without vertex lighting, changes nothing.
-        AssertThat(Engine_VertexLitProps.Compose(Prop, new[] { Engine_VertexLitProps.NoSpecularDefine })).IsEqual(Prop);
+        // The no-specular marker adds specular_disabled even when vertex lighting is off (e.g. Ultra Low).
+        string noSpecOnly = Engine_VertexLitProps.Compose(Prop, new[] { Engine_VertexLitProps.NoSpecularDefine });
+        AssertThat(noSpecOnly.Contains("specular_disabled")).IsTrue();
+        AssertThat(noSpecOnly.Contains("vertex_lighting")).IsFalse();
         AssertThat(Engine_VertexLitProps.NoSpecularOn).IsFalse();
     }
 

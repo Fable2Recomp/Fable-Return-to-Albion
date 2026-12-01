@@ -45,14 +45,14 @@ public sealed class EntityPropLeversTests
         AssertThat(Engine_EntityPropLevers.MaxCellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
     }
 
-    /// <summary>The cell defaults to 8 m and is held to 4..64; the bias to 0.1..4 and the distance to 0.25..2, 1 unless set.</summary>
+    /// <summary>The cell defaults to 24 m and is held to 4..64; the bias to 0.1..4 and the distance to 0.25..2, 1 unless set.</summary>
     [TestCase]
     public void ValuesAreClamped()
     {
-        AssertThat(Engine_EntityPropLevers.WantedCell(new Dictionary<string, string>())).IsEqual(8f);
+        AssertThat(Engine_EntityPropLevers.WantedCell(new Dictionary<string, string>())).IsEqual(24f);
         AssertThat(Engine_EntityPropLevers.WantedCell(With(Engine_EntityPropLevers.CellKey, "1"))).IsEqual(4f);
         AssertThat(Engine_EntityPropLevers.WantedCell(With(Engine_EntityPropLevers.CellKey, "500"))).IsEqual(64f);
-        AssertThat(Engine_EntityPropLevers.WantedCell(With(Engine_EntityPropLevers.CellKey, "-2"))).IsEqual(8f);
+        AssertThat(Engine_EntityPropLevers.WantedCell(With(Engine_EntityPropLevers.CellKey, "-2"))).IsEqual(24f);
         AssertThat(Engine_EntityPropLevers.WantedBias(new Dictionary<string, string>())).IsEqual(1f);
         AssertThat(Engine_EntityPropLevers.WantedBias(With(Engine_EntityPropLevers.LodBiasKey, "0.5"))).IsEqual(0.5f);
         AssertThat(Engine_EntityPropLevers.WantedBias(With(Engine_EntityPropLevers.LodBiasKey, "0"))).IsEqual(1f);
@@ -132,7 +132,7 @@ public sealed class EntityPropLeversTests
         var expected = new Dictionary<string, string>
         {
             [Engine_EntityPropLevers.BatchesKey] = "auto",
-            [Engine_EntityPropLevers.CellKey] = "8",
+            [Engine_EntityPropLevers.CellKey] = "24",
             [Engine_EntityPropLevers.LodBiasKey] = "1",
             [Engine_EntityPropLevers.DistanceKey] = "1",
         };

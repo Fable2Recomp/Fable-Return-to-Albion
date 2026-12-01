@@ -222,7 +222,12 @@ public static partial class Engine_MdlMaterial
             defines.Add(Engine_VertexLitProps.Define);
         }
 
-        if (Engine_VertexLitProps.Marks(path, foliage: cutout, grass: grass, character: character, on: Engine_VertexLitProps.NoSpecularOn) &&
+        if (Engine_VertexLitProps.Marks(
+                path,
+                foliage: cutout,
+                grass: grass,
+                character: character && !Engine_ShaderVariant.UltraLow,
+                on: Engine_VertexLitProps.NoSpecularOn) &&
             (facts & FactPbr) == 0)
         {
             defines.Add(Engine_VertexLitProps.NoSpecularDefine);

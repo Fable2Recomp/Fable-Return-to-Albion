@@ -33,10 +33,11 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 25;
+    public const int Revision = 26;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
+    private const int UltraLowPopInAndEntityTuningRevision = 26;
 
     private static readonly (string Key, string LegacyDefault)[] PromotedLosslessDefaults =
     {
@@ -249,7 +250,7 @@ public static class GraphicsPresets
             ["sun_shadow_filter"] = "2",
             ["sun_shadow_distance"] = "0",
             ["sun_shadow_reach_scale"] = "0.5",
-            ["placed_light_limit"] = "4",
+            ["placed_light_limit"] = "12",
             ["placed_light_shadows"] = "false",
             ["placed_shadow_limit"] = "1",
             ["lighting_preset"] = "performance",
@@ -258,18 +259,18 @@ public static class GraphicsPresets
             ["terrain_ao_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "false",
             ["terrain_normal_maps"] = "false",
-            ["anisotropic_filtering"] = "0",
+            ["anisotropic_filtering"] = "4",
             [Refii.Level.Engine_TreeCards.Key] = "true",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
             [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "0.5",
             [Refii.Level.Engine_TreeSwayFar.Key] = "150",
-            ["mesh_lod_pixels"] = "4",
+            ["mesh_lod_pixels"] = "1.5",
             [Refii.Models.Engine_MeshCompression.Key] = "true",
             [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "true",
-            ["tree_lod_bias"] = "0.5",
-            ["terrain_lod_bias"] = "0.5",
-            ["prop_cull_distance_scale"] = "0.4",
+            ["tree_lod_bias"] = "1",
+            ["terrain_lod_bias"] = "1",
+            ["prop_cull_distance_scale"] = "0.7",
             ["entity_draw_distance_scale"] = "1",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.25",
             [Refii.Level.Engine_LevelProps.FoliageCellKey] = "16",
@@ -761,6 +762,19 @@ public static class GraphicsPresets
         if (revision < PromotedLosslessDefaultsRevision)
         {
             MigratePromotedLosslessDefaults(values, capabilities);
+        }
+
+        if (revision < UltraLowPopInAndEntityTuningRevision)
+        {
+            if (values.TryGetValue("entity_still_reconcile_scale", out string? scale) && SameValue(scale, "1"))
+            {
+                values["entity_still_reconcile_scale"] = "4";
+            }
+
+            if (values.TryGetValue(Refii.Entities.Engine_EntityPropLevers.CellKey, out string? cell) && SameValue(cell, "8"))
+            {
+                values[Refii.Entities.Engine_EntityPropLevers.CellKey] = "24";
+            }
         }
 
         if (canonical == Custom || !Apply(canonical, values, capabilities))

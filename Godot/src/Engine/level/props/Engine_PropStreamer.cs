@@ -440,13 +440,22 @@ public partial class Engine_PropStreamer : Node3D
             return true;
         }
 
-        // Large regional structures (walls, towers, platforms) >= 4m
-        if (extent >= 4.0f && (p.Contains("/buildings/", StringComparison.Ordinal) || p.Contains("/structures/", StringComparison.Ordinal)))
+        // Large regional structures (walls, arches, platforms, towers) >= 4m
+        if (extent >= 4.0f &&
+            (p.Contains("/buildings/", StringComparison.Ordinal) ||
+             p.Contains("/structures/", StringComparison.Ordinal) ||
+             p.Contains("wall", StringComparison.Ordinal) ||
+             p.Contains("arch", StringComparison.Ordinal) ||
+             p.Contains("platform", StringComparison.Ordinal)))
         {
             if (!p.Contains("stall", StringComparison.Ordinal) &&
                 !p.Contains("cart", StringComparison.Ordinal) &&
                 !p.Contains("crate", StringComparison.Ordinal) &&
-                !p.Contains("barrel", StringComparison.Ordinal))
+                !p.Contains("barrel", StringComparison.Ordinal) &&
+                !p.Contains("fence", StringComparison.Ordinal) &&
+                !p.Contains("railing", StringComparison.Ordinal) &&
+                !p.Contains("sign", StringComparison.Ordinal) &&
+                !p.Contains("tree", StringComparison.Ordinal))
             {
                 return true;
             }

@@ -360,7 +360,7 @@ public static partial class RuntimeCVarsGodot
             + "bottles) are drawn in batches. Takes effect live.",
             "auto|Auto,off|Off,on|On,cells|Cells"),
 
-        new(Refii.Entities.Engine_EntityPropLevers.CellKey, DisplayCategory, RuntimeCVarType.Double, "8",
+        new(Refii.Entities.Engine_EntityPropLevers.CellKey, DisplayCategory, RuntimeCVarType.Double, "24",
             "The square, in metres, android_entity_batches = 'cells' gathers still objects over (4 to 64). Takes effect live."),
 
         new(Refii.Entities.Engine_EntityPropLevers.LodBiasKey, DisplayCategory, RuntimeCVarType.Double, "1",

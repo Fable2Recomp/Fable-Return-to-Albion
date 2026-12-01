@@ -675,10 +675,11 @@ public static class Engine_VertexLitProps
         if (lit)
         {
             code = Engine_ShaderSpecialisation.WithRenderMode(code, RenderModeWord);
-            if (noSpecular)
-            {
-                code = Engine_ShaderSpecialisation.WithRenderMode(code, "specular_disabled");
-            }
+        }
+
+        if (noSpecular)
+        {
+            code = Engine_ShaderSpecialisation.WithRenderMode(code, "specular_disabled");
         }
 
         return code;

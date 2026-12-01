@@ -139,8 +139,9 @@ public sealed partial class Engine_WaterReflection : Node
     private int _frame = -1;
 
     /// <summary>Live levers: off, or one mirror every <see cref="Cadence"/> frames.</summary>
-    public static bool Enabled = true;
+    public static bool Enabled = !Refii.Models.Engine_ShaderVariant.UltraLow;
     public static int Cadence = 4;
+    private bool _lastEnabled = Enabled;
 
     /// <summary>The process frame a mirror's water was last found in view.</summary>
     private static ulong _seenFrame;
@@ -550,7 +551,7 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            if (!modernSpec.Enabled || !body.EligibleForModernMirror)
+            if (!Enabled || !modernSpec.Enabled || !body.EligibleForModernMirror)
             {
                 DeactivateModernMirror(body);
                 continue;
@@ -704,6 +705,12 @@ public sealed partial class Engine_WaterReflection : Node
         if (split)
         {
             PublishEyes();
+        }
+
+        if (_lastEnabled != Enabled)
+        {
+            _lastEnabled = Enabled;
+            SyncQuality();
         }
 
         if (!Enabled || (++_frame % System.Math.Max(Cadence, 1)) != 0)

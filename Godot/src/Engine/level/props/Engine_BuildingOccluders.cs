@@ -145,6 +145,107 @@ public static class Engine_BuildingOccluders
 	/// <summary>Pumps distance-based auto occlusion culling even after prop streaming has settled.</summary>
 	public static void TickAuto() => Tick();
 
+	internal const int MinSimplifyTriangles = 120;
+	internal const float TerrainMinReliefMetres = 2.0f;
+
+	/// <summary>
+	/// Records a simplified border-locked <see cref="ArrayOccluder3D"/> for a heightfield terrain chunk
+	/// when it has enough vertical relief (<see cref="TerrainMinReliefMetres"/>) to hide geometry behind it.
+	/// Thread-safe: may be called on terrain builder workers using arrays already in memory.
+	/// </summary>
+	public static void RecordTerrainShape(
+		ArrayMesh mesh,
+		Vector3[] vertices,
+		int[] sourceIndices,
+		Godot.Collections.Dictionary? lods)
+	{
+		if (!Enabled || vertices.Length < 3 || sourceIndices.Length < 3)
+		{
+			return;
+		}
+
+		Vector3 min = vertices[0], max = vertices[0];
+		for (int i = 1; i < vertices.Length; i++)
+		{
+			min = min.Min(vertices[i]);
+			max = max.Max(vertices[i]);
+		}
+
+		Vector3 size = max - min;
+		if (!ShouldOccludeTerrainRelief(size.Y, size.X * size.Z))
+		{
+			return;
+		}
+
+		int[] chosen = SelectCoarsestLod(lods, sourceIndices);
+		if (chosen.Length == sourceIndices.Length && chosen.Length >= MinSimplifyTriangles * 3)
+		{
+			chosen = SimplifySurfaceTriangles(vertices, null, chosen, 0.04f);
+		}
+
+		var shapes = new List<ArrayOccluder3D>();
+		var chunkVertices = new List<Vector3>();
+		var chunkIndices = new List<int>();
+		var remap = new Dictionary<int, int>();
+		AppendChunked(shapes, chunkVertices, chunkIndices, remap, vertices, chosen, surfaceIndex: 0);
+		FlushChunk(shapes, chunkVertices, chunkIndices, remap);
+		if (shapes.Count == 0)
+		{
+			return;
+		}
+
+		lock (Shapes)
+		{
+			Shapes[mesh] = shapes.ToArray();
+		}
+	}
+
+	/// <summary>Queues a heightfield terrain chunk that already recorded an occluder shape.</summary>
+	public static void AddTerrainChunk(GeometryInstance3D instance, ArrayMesh mesh)
+	{
+		if (!Enabled)
+		{
+			return;
+		}
+
+		bool hasShape;
+		lock (Shapes)
+		{
+			hasShape = Shapes.ContainsKey(mesh);
+		}
+
+		if (hasShape)
+		{
+			Pending.Enqueue((instance, mesh, null));
+		}
+	}
+
+	internal static bool ShouldOccludeTerrainRelief(float heightMetres, float footprintAreaSq) =>
+		heightMetres >= TerrainMinReliefMetres && footprintAreaSq >= 16f;
+
+	internal static int[] SelectCoarsestLod(Godot.Collections.Dictionary? lods, int[] fallbackIndices)
+	{
+		if (lods is null || lods.Count == 0)
+		{
+			return fallbackIndices;
+		}
+
+		float maxEdge = float.NegativeInfinity;
+		int[]? coarsest = null;
+		foreach (KeyValuePair<Variant, Variant> entry in lods)
+		{
+			float edge = entry.Key.AsSingle();
+			int[] indices = entry.Value.AsInt32Array();
+			if (indices.Length >= 36 && edge > maxEdge)
+			{
+				maxEdge = edge;
+				coarsest = indices;
+			}
+		}
+
+		return coarsest ?? fallbackIndices;
+	}
+
 	/// <summary>Queues a streamed building prop for its occluders, one per placement.</summary>
 	/// <param name="instance">The prop node, already holding <paramref name="mesh"/>.</param>
 	/// <param name="mesh">Its model.</param>
@@ -319,33 +420,21 @@ public static class Engine_BuildingOccluders
 
 	internal static void SetActiveForTests(bool active) => _active = active;
 
-	/// <summary>The mesh's solid triangles as occluders of at most <see cref="ChunkVertices"/> each.</summary>
+	/// <summary>The mesh's solid simplified border-locked triangles as occluders of at most <see cref="ChunkVertices"/> each.</summary>
 	private static ArrayOccluder3D[] Shape(Mesh mesh)
 	{
-		if (Shapes.TryGetValue(mesh, out ArrayOccluder3D[]? cached))
+		lock (Shapes)
 		{
-			return cached;
+			if (Shapes.TryGetValue(mesh, out ArrayOccluder3D[]? cached))
+			{
+				return cached;
+			}
 		}
 
 		var shapes = new List<ArrayOccluder3D>();
-		var vertices = new List<Vector3>();
-		var indices = new List<int>();
+		var chunkVertices = new List<Vector3>();
+		var chunkIndices = new List<int>();
 		var remap = new Dictionary<int, int>();
-		void Flush()
-		{
-			if (indices.Count >= 3)
-			{
-				var shape = new ArrayOccluder3D();
-				shape.SetArrays(vertices.ToArray(), indices.ToArray());
-				shapes.Add(shape);
-				Triangles += indices.Count / 3;
-			}
-
-			vertices.Clear();
-			indices.Clear();
-			remap.Clear();
-		}
-
 		for (int s = 0; s < mesh.GetSurfaceCount(); s++)
 		{
 			if ((mesh is ArrayMesh arrayMesh && arrayMesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles) ||
@@ -365,46 +454,144 @@ public static class Engine_BuildingOccluders
 			int[] triangles = arrays[(int)Mesh.ArrayType.Index].Obj is int[] given && given.Length >= 3
 				? given
 				: Enumerable.Range(0, source.Length - source.Length % 3).ToArray();
-			for (int t = 0; t + 2 < triangles.Length; t += 3)
-			{
-				if (vertices.Count + 3 > ChunkVertices)
-				{
-					Flush();
-				}
-
-				for (int k = 0; k < 3; k++)
-				{
-					int key = (s << 24) ^ triangles[t + k];
-					if (!remap.TryGetValue(key, out int at))
-					{
-						at = vertices.Count;
-						vertices.Add(source[triangles[t + k]]);
-						remap[key] = at;
-					}
-
-					indices.Add(at);
-				}
-			}
+			Vector3[]? normals = arrays[(int)Mesh.ArrayType.Normal].Obj as Vector3[];
+			triangles = SimplifySurfaceTriangles(source, normals, triangles, triangles.Length >= 4500 ? 0.04f : 0.025f);
+			AppendChunked(shapes, chunkVertices, chunkIndices, remap, source, triangles, s);
 		}
 
-		Flush();
+		FlushChunk(shapes, chunkVertices, chunkIndices, remap);
 
 		ArrayOccluder3D[] result = shapes.ToArray();
-		Shapes[mesh] = result;
+		lock (Shapes)
+		{
+			Shapes[mesh] = result;
+		}
 		return result;
+	}
+
+	private static int[] SimplifySurfaceTriangles(Vector3[] vertices, Vector3[]? normals, int[] triangles, float error)
+	{
+		if (vertices.Length < 4 || triangles.Length < MinSimplifyTriangles * 3 || triangles.Length % 3 != 0)
+		{
+			return triangles;
+		}
+
+		var input = new Godot.Collections.Array();
+		input.Resize((int)Mesh.ArrayType.Max);
+		input[(int)Mesh.ArrayType.Vertex] = vertices;
+		if (normals is not null && normals.Length == vertices.Length)
+		{
+			input[(int)Mesh.ArrayType.Normal] = normals;
+		}
+		input[(int)Mesh.ArrayType.Index] = triangles;
+
+		using var tool = new SurfaceTool();
+		tool.CreateFromArrays(input);
+		GC.KeepAlive(input);
+#pragma warning disable CS0618
+		int[] simplified = tool.GenerateLod(error, 3);
+#pragma warning restore CS0618
+		return simplified is not null && simplified.Length >= 36 && simplified.Length <= triangles.Length * 3 / 4
+			? simplified
+			: triangles;
+	}
+
+	private static void FlushChunk(
+		List<ArrayOccluder3D> shapes,
+		List<Vector3> chunkVertices,
+		List<int> chunkIndices,
+		Dictionary<int, int> remap)
+	{
+		if (chunkIndices.Count >= 3)
+		{
+			var shape = new ArrayOccluder3D();
+			shape.SetArrays(chunkVertices.ToArray(), chunkIndices.ToArray());
+			shapes.Add(shape);
+			System.Threading.Interlocked.Add(ref Triangles, chunkIndices.Count / 3);
+		}
+
+		chunkVertices.Clear();
+		chunkIndices.Clear();
+		remap.Clear();
+	}
+
+	private static void AppendChunked(
+		List<ArrayOccluder3D> shapes,
+		List<Vector3> chunkVertices,
+		List<int> chunkIndices,
+		Dictionary<int, int> remap,
+		Vector3[] source,
+		int[] triangles,
+		int surfaceIndex)
+	{
+		for (int t = 0; t + 2 < triangles.Length; t += 3)
+		{
+			int i0 = triangles[t];
+			int i1 = triangles[t + 1];
+			int i2 = triangles[t + 2];
+			if ((uint)i0 >= (uint)source.Length ||
+				(uint)i1 >= (uint)source.Length ||
+				(uint)i2 >= (uint)source.Length)
+			{
+				continue;
+			}
+
+			if (chunkVertices.Count + 3 > ChunkVertices)
+			{
+				FlushChunk(shapes, chunkVertices, chunkIndices, remap);
+			}
+
+			int keyPrefix = surfaceIndex << 24;
+			for (int k = 0; k < 3; k++)
+			{
+				int vertexIndex = triangles[t + k];
+				int key = keyPrefix ^ vertexIndex;
+				if (!remap.TryGetValue(key, out int at))
+				{
+					at = chunkVertices.Count;
+					chunkVertices.Add(source[vertexIndex]);
+					remap[key] = at;
+				}
+
+				chunkIndices.Add(at);
+			}
+		}
 	}
 
 	/// <summary>Vertices per occluder: 48 KB of positions, kept in small allocator blocks.</summary>
 	private const int ChunkVertices = 4096;
 
-	/// <summary>A cutout or translucent surface, which something behind it shows through.</summary>
-	private static bool SeeThrough(Material? material) =>
-		material is not ShaderMaterial shader || shader.GetShaderParameter("alpha_scissor_on").AsBool();
+	internal static bool IsSeeThroughShaderPath(string? path) =>
+		!string.IsNullOrEmpty(path) && (
+			path.Contains("translucent", StringComparison.OrdinalIgnoreCase) ||
+			path.Contains("water", StringComparison.OrdinalIgnoreCase) ||
+			path.Contains("glass", StringComparison.OrdinalIgnoreCase) ||
+			path.Contains("transparent", StringComparison.OrdinalIgnoreCase));
+
+	/// <summary>A cutout, glass, or translucent surface, which something behind it shows through.</summary>
+	internal static bool SeeThrough(Material? material)
+	{
+		if (material is not ShaderMaterial shader)
+		{
+			return material is not BaseMaterial3D std ||
+				std.Transparency != BaseMaterial3D.TransparencyEnum.Disabled;
+		}
+
+		if (shader.GetShaderParameter("alpha_scissor_on").AsBool())
+		{
+			return true;
+		}
+
+		return shader.Shader is { } shaderRes && IsSeeThroughShaderPath(shaderRes.ResourcePath);
+	}
 
 	/// <summary>Forgets the shapes and resets auto culling state with the region that owned them.</summary>
 	public static void Clear()
 	{
-		Shapes.Clear();
+		lock (Shapes)
+		{
+			Shapes.Clear();
+		}
 		Pending.Clear();
 		PlacedBoxes.Clear();
 		if (_active)

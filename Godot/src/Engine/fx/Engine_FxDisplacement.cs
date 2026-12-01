@@ -41,7 +41,7 @@ public partial class Engine_FxDisplacement : Node
     /// <summary>View 1's instance while the screen is split; held by view 0's.</summary>
     private Engine_FxDisplacement? _second;
 
-    private bool _enabled = true;
+    private bool _enabled = !Refii.Models.Engine_ShaderVariant.UltraLow;
 
     /// <summary>True only when the host window is BOTH assigned and still alive.</summary>
     /// <remarks>
@@ -182,7 +182,7 @@ public partial class Engine_FxDisplacement : Node
         {
             Name = "DispViewport",
             TransparentBg = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
+            RenderTargetUpdateMode = _enabled ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled,
             RenderTargetClearMode = SubViewport.ClearMode.Always,
             Msaa3D = Viewport.Msaa.Disabled,
             UseDebanding = false,

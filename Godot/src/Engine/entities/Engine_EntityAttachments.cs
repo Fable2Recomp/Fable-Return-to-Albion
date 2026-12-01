@@ -215,14 +215,33 @@ public sealed class Engine_EntityAttachments
 	}
 
 	/// <summary>The guest's current statement, folded into the table. Cheap; call on a cadence.</summary>
-	public void Refresh()
+	public void Refresh() => Refresh(null);
+
+	/// <summary>
+	/// Folds the guest's current attachments into the table using <paramref name="prefetched"/> from
+	/// the background entity walk when available, avoiding a main-thread guest walk.
+	/// </summary>
+	public void Refresh(List<HostBridge.GuestAttachment>? prefetched)
 	{
-		if (HostBridge.GetAttachments(_stated) == 0 && _byChild.Count == 0)
+		List<HostBridge.GuestAttachment> source;
+		if (prefetched is not null)
 		{
-			return;
+			if (prefetched.Count == 0 && _byChild.Count == 0)
+			{
+				return;
+			}
+			source = prefetched;
+		}
+		else
+		{
+			if (HostBridge.GetAttachments(_stated) == 0 && _byChild.Count == 0)
+			{
+				return;
+			}
+			source = _stated;
 		}
 
-		foreach (HostBridge.GuestAttachment stated in _stated)
+		foreach (HostBridge.GuestAttachment stated in source)
 		{
 			if (_byChild.TryGetValue(stated.Child, out Record? record))
 			{

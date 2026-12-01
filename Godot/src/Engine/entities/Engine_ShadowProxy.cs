@@ -84,6 +84,9 @@ public static class Engine_ShadowProxy
 		}
 	}
 
+	internal static bool AnyShadowsEnabled(bool sunShadows, bool placedShadows) =>
+		sunShadows || placedShadows;
+
 	/// <summary>
 	/// The cast-only mesh of a rigid model with nothing hidden, or null when merging saves
 	/// nothing; <paramref name="merged"/> is how many surfaces became one. Cached per mesh.
@@ -91,6 +94,10 @@ public static class Engine_ShadowProxy
 	public static ArrayMesh? MergedCaster(ArrayMesh source, out int merged, bool always = false)
 	{
 		merged = 0;
+		if (!AnyShadowsEnabled(Enabled, Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled))
+		{
+			return null;
+		}
 		int surfaces = source.GetSurfaceCount();
 		if (surfaces < (always ? MinSkinnedSurfaces : MinRigidSurfaces) || surfaces > 64 ||
 			(source.SurfaceGetFormat(0) & Mesh.ArrayFormat.FormatBones) != 0)

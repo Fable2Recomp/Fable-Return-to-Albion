@@ -9,6 +9,10 @@ public partial class GameUi
     private bool _hudSkipped;
     private bool _hudRateTouched;
     private Vector3 _hudDrawnForward;
+    private Vector3 _hudLastOrigin;
+    private Vector3 _hudLastMarkForward;
+    private float _hudLastFov = -1f;
+    private int _hudLastMarks = -1;
     private long _hudLastWalks = -1;
     private Vector2I _hudLastViewportSize;
     private int _hudWarmFrames = 2;
@@ -33,7 +37,10 @@ public partial class GameUi
             return;
         }
 
-        Vector3 forward = GetViewport()?.GetCamera3D() is { } camera ? -camera.GlobalBasis.Z : Vector3.Zero;
+        Camera3D? camera = GetViewport()?.GetCamera3D();
+        Vector3 forward = camera is not null ? -camera.GlobalBasis.Z : Vector3.Zero;
+        Vector3 origin = camera is not null ? camera.GlobalPosition : Vector3.Zero;
+        float fov = camera?.Fov ?? 0f;
         bool bare = HasInGameUi && !_pauseTreeUp && _modal is not { ScreenId: not 0 and not 0xFFFFFFFFu } &&
             _hud is { Visible: true } && GodotObject.IsInstanceValid(_hud) &&
             !ModalPanelUp && !GameMorphMirror.OwnsInput && !GameDecorate.Active;
@@ -63,11 +70,17 @@ public partial class GameUi
         _hudSkipped = false;
 
         bool toastVisible = _toast is not null && GodotObject.IsInstanceValid(_toast) && _toast.Visible;
-        if (bare && marks == 0 && !mods && !toastVisible)
+        if (bare && !mods && !toastVisible)
         {
             long walks = Engine_HudView.Walks;
             Vector2I vpSize = _viewport.Size;
+            bool marksMoved = marks > 0 && (
+                origin.DistanceSquaredTo(_hudLastOrigin) > 1e-6f ||
+                forward.Dot(_hudLastMarkForward) < 0.999998f ||
+                System.MathF.Abs(fov - _hudLastFov) > 1e-3f);
             bool dirty = _hudWarmFrames > 0 ||
+                marks != _hudLastMarks ||
+                marksMoved ||
                 walks != _hudLastWalks ||
                 vpSize != _hudLastViewportSize ||
                 Refii.Core.Engine_GuestFrame.Changed;
@@ -77,6 +90,13 @@ public partial class GameUi
             }
             _hudLastWalks = walks;
             _hudLastViewportSize = vpSize;
+            _hudLastMarks = marks;
+            if (marks > 0)
+            {
+                _hudLastOrigin = origin;
+                _hudLastMarkForward = forward;
+                _hudLastFov = fov;
+            }
 
             SubViewport.UpdateMode wantBare = dirty ? SubViewport.UpdateMode.Once : SubViewport.UpdateMode.Disabled;
             if (_viewport.RenderTargetUpdateMode != wantBare)
@@ -87,6 +107,7 @@ public partial class GameUi
         }
 
         _hudLastWalks = -1;
+        _hudLastMarks = -1;
         if (_viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Always)
         {
             _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;

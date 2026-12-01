@@ -161,7 +161,7 @@ public static partial class Engine_LevelProps
         Dictionary<(Vector3I Cell, StatedRange? Range, byte Casting), List<int>> cells,
         PropBuildStats stats)
     {
-        if (block.ModelClass == PropModelClass.Tree || FoliageKeepsOwnCells(block))
+        if (Engine_BuildingOccluders.Enabled || block.ModelClass == PropModelClass.Tree || FoliageKeepsOwnCells(block))
         {
             return;
         }

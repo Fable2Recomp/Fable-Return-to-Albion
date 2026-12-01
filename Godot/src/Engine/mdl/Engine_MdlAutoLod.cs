@@ -43,8 +43,31 @@ public static class Engine_MdlAutoLod
 	/// </remarks>
 	public const string FarKey = "mesh_auto_lod_far";
 
+	private static readonly float[] MidFarErrors = { 0.002f, 0.008f, 0.03f, 0.08f };
+
+	internal const int FarMinIndices = 600;
+	internal const int CoarsestFarMinIndices = 1200;
+	internal const int LargeSurfaceRelaxedMinIndices = 1800;
+
 	/// <summary>The relative errors the levels are generated at, finest first. Pure.</summary>
 	public static float[] ErrorsFor(bool far) => far ? FarErrors : Errors;
+
+	/// <summary>
+	/// Surface-size-aware relative errors so small/medium surfaces skip extreme simplification
+	/// errors that would collapse them to 0 indices. Pure.
+	/// </summary>
+	public static float[] ErrorsFor(bool far, int indexCount)
+	{
+		if (!far || indexCount < FarMinIndices)
+		{
+			return Errors;
+		}
+
+		return indexCount < CoarsestFarMinIndices ? MidFarErrors : FarErrors;
+	}
+
+	internal static int MaxRetainedPercentFor(int indexCount) =>
+		indexCount >= LargeSurfaceRelaxedMinIndices ? 85 : 70;
 
 	private static readonly Lazy<bool> _far = new(
 		() => Enabled && ReadFar(),
@@ -126,7 +149,7 @@ public static class Engine_MdlAutoLod
 	/// <param name="minIndices">The fewest indices a surface needs to get levels.</param>
 	internal static Engine_MdlSurfaceArrays.Levels? GenerateFor(ReadOnlySpan<Vector3> vertices, int indexCount, Godot.Collections.Array surface, bool far, int minIndices = 180)
 	{
-		if (indexCount < minIndices || vertices.Length == 0)
+		if (indexCount < minIndices || vertices.Length < 4 || indexCount % 3 != 0)
 		{
 			return null;
 		}
@@ -164,7 +187,8 @@ public static class Engine_MdlAutoLod
 		// Left null, it is what the walk below would have refused. A level of every index says
 		// nothing: it is also what `generate_lod` returns when a run collapses the surface to
 		// nothing, and a finer level can still be a good one then.
-		float[] errors = ErrorsFor(far);
+		float[] errors = ErrorsFor(far, indexCount);
+		int maxKeepPct = MaxRetainedPercentFor(indexCount);
 		var generated = new int[errors.Length][];
 		for (int e = errors.Length - 1; e >= 0; e--)
 		{
@@ -174,7 +198,7 @@ public static class Engine_MdlAutoLod
 			int[] level = tool.GenerateLod(errors[e], 3);
 #pragma warning restore CS0618
 			generated[e] = level;
-			if (level.Length > indexCount * 7 / 10 && level.Length < indexCount)
+			if (level.Length > indexCount * maxKeepPct / 100 && level.Length < indexCount)
 			{
 				break;
 			}
@@ -185,7 +209,7 @@ public static class Engine_MdlAutoLod
 		for (int e = 0; e < errors.Length; e++)
 		{
 			int[]? level = generated[e];
-			if (level is null || level.Length < 3 || level.Length > previous * 7 / 10)
+			if (level is null || level.Length < 3 || level.Length > previous * maxKeepPct / 100)
 			{
 				continue;
 			}

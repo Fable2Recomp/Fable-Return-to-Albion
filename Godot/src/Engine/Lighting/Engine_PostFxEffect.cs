@@ -327,6 +327,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private bool _measuredAny;
     private bool _materialDisabledWritten;
     private double _lastFrameSeconds;
+    private float _meterDt;
     private readonly ColourLayerContract _colourContract = new();
     private Engine_PostFxModel.ColourRoute _colourRoute = Engine_PostFxModel.ColourRoute.Unusable;
 
@@ -1135,7 +1136,15 @@ public partial class Engine_PostFxEffect : CompositorEffect
         bool ultraLowPost = Refii.Models.Engine_ShaderVariant.UltraLow && !Refii.Models.Engine_ClassicMaterial.Active;
         bool bloomOn = Engine_PostFxParams.Bloom && !ultraLowPost;
         bool raysOn = Engine_PostFxParams.Rays && !ultraLowPost;
-        bool dofOn = Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
+        bool dofOn = !ultraLowPost && Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
+        bool snap = _firstFrame || _historyResetSeen != _historyResetGeneration;
+        bool meterThisFrame = !ultraLowPost || ClassicPost || snap || (_frameIndex & 3) == 0;
+        _meterDt = MathF.Min(_meterDt + dt, 0.5f);
+        float reduceDt = meterThisFrame ? _meterDt : dt;
+        if (meterThisFrame)
+        {
+            _meterDt = 0.0f;
+        }
 
         RenderSceneData? sceneData = renderData.GetRenderSceneData();
         Basis camBasis = Basis.Identity;
@@ -1153,11 +1162,14 @@ public partial class Engine_PostFxEffect : CompositorEffect
         // masked pair (|SaturationMasked| or |BrightnessMasked| over 0.01, 0x821e5e60).
         _maskWanted = _satMask is not null && Refii.Entities.Engine_EntityAppearance.MaskedCount > 0 &&
             Engine_PostFxParams.RequiresSaturationMask(_derived.SaturationMasked, _derived.BrightnessMasked);
-        UpdateParams(dt, sun.SunDirection, camBasis, camProjection, bloomOn, raysOn, dofOn);
+        UpdateParams(reduceDt, sun.SunDirection, camBasis, camProjection, bloomOn, raysOn, dofOn);
         _frameProjection = camProjection;
         _frameDof = dofOn;
-        Reduce();
-        _rd.BufferClear(_histogramBuffer, 0, HistogramBytes);
+        if (meterThisFrame)
+        {
+            Reduce();
+            _rd.BufferClear(_histogramBuffer, 0, HistogramBytes);
+        }
 
         bool staged = _colourRoute == Engine_PostFxModel.ColourRoute.Staged;
         if (staged && !_staging.IsValid)
@@ -1223,8 +1235,11 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
             VolumetricShafts(colour, depth, size, camBasis, camOrigin, projection);
 
-            BeginBatch();
-            Downscale4(colour, size);
+            if (meterThisFrame || bloomOn || dofOn || raysOn)
+            {
+                BeginBatch();
+                Downscale4(colour, size);
+            }
 
             // THE RAYS ARE A RADIAL BLUR OF THE SUN LAYER — not of the scene, and not of a
             // synthesized beams billboard. Decoded from the frame segment (sub_821CB750): the
@@ -1319,7 +1334,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
             BeginBatch();
             Composite(colour, depth, size, projection.Inverse());
-            Histogram();
+            if (meterThisFrame)
+            {
+                Histogram();
+            }
             if (_trapRatio > 0f && view == 0)
             {
                 TrapCapture(colour, size);
@@ -1336,7 +1354,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
         _firstFrame = false;
         _historyResetSeen = _historyResetGeneration;
-        _histogramValid = true;
+        if (meterThisFrame)
+        {
+            _histogramValid = true;
+        }
 
         if (_trapRatio > 0f)
         {

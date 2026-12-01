@@ -27,7 +27,7 @@ public static class Engine_EntityPropLevers
     public const string Cells = "cells";
 
     /// <summary>The cell `cells` batches by unless set.</summary>
-    public const float DefaultCellMetres = 8f;
+    public const float DefaultCellMetres = 24f;
 
     public const float MinCellMetres = 4f;
 
