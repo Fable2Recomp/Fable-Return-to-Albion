@@ -16,28 +16,62 @@ namespace Refii.Tests.Launcher;
 public sealed class SettingsPanelTabsAndPlatformFilterTests
 {
 	[AfterTest]
-	public void RestorePlatform() => GraphicsPresets.Offered = Refii.Core.Engine_Platform.IsAndroid;
+	public void RestorePlatform() => SettingMetadata.CapabilitiesOverride = null;
 
 	[TestCase]
-	public void DesktopHidesEveryMobileOnlyCVarAndExposesMatchWindowResolution()
+	public void DesktopHidesEveryMobileAndTouchOnlyCVarAndExposesMatchWindowResolution()
 	{
-		GraphicsPresets.Offered = false;
+		SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
 
-		AssertThat(RuntimeCVarsAndroid.AllKeys.Count).IsGreaterEqual(35);
-		foreach (string mobileKey in RuntimeCVarsAndroid.AllKeys)
+		var mobileRestricted = RuntimeCVarSet.All
+			.Where(d => (d.Capabilities & (SettingCapabilities.MobileRenderer | SettingCapabilities.Touch | SettingCapabilities.AndroidOs)) != 0)
+			.ToList();
+		AssertThat(mobileRestricted.Count).IsGreaterEqual(25);
+		foreach (RuntimeCVarDefinition def in mobileRestricted)
 		{
-			AssertThat(AndroidLauncherSettings.Shows(mobileKey))
-				.OverrideFailureMessage($"Mobile key '{mobileKey}' leaked onto desktop")
+			AssertThat(RuntimeConfig.ShouldShowCVar(def))
+				.OverrideFailureMessage($"Restricted key '{def.Name}' ({def.Capabilities}) leaked onto desktop")
 				.IsFalse();
-
-			RuntimeCVarDefinition? def = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == mobileKey);
-			if (def is not null)
-			{
-				AssertThat(RuntimeConfig.ShouldShowCVar(def))
-					.OverrideFailureMessage($"ShouldShowCVar returned true on desktop for '{mobileKey}'")
-					.IsFalse();
-			}
 		}
+
+		// Promoted cross-platform CVars are visible on Desktop
+		foreach (string promoted in new[]
+		{
+			"fps_counter", Refii.Game.GameStartup.SkipVideosKey, "vibration_strength", "shader_variant",
+			"occlusion_culling", "tree_billboards", "android_composite_cache",
+		})
+		{
+			RuntimeCVarDefinition def = RuntimeCVarSet.All.First(d => d.Name == promoted);
+			AssertThat(RuntimeConfig.ShouldShowCVar(def))
+				.OverrideFailureMessage($"Promoted cross-platform key '{promoted}' should be shown on desktop")
+				.IsTrue();
+		}
+
+		// Fixed metadata bugs: coop_split_screen_orientation & padmap_/padmap2_
+		RuntimeCVarDefinition splitOrient = RuntimeCVarSet.All.First(d => d.Name == "coop_split_screen_orientation");
+		SettingPresentation splitMeta = SettingMetadata.Classify(splitOrient);
+		AssertThat(splitMeta.Tab).IsEqual(SettingsTab.Gameplay);
+		AssertThat(splitMeta.Tier).IsEqual(SettingTier.Essential);
+		AssertThat(splitMeta.Section).IsEqual("Co-op & Online Multiplayer");
+
+		RuntimeCVarDefinition p1 = RuntimeCVarSet.All.First(d => d.Name == Refii.Core.Engine_PadRemap.SettingKey(1, Refii.Core.PadInput.A));
+		RuntimeCVarDefinition p2 = RuntimeCVarSet.All.First(d => d.Name == Refii.Core.Engine_PadRemap.SettingKey(2, Refii.Core.PadInput.A));
+		AssertThat(SettingMetadata.Classify(p1).Section).IsEqual("Player 1 Controller Remap");
+		AssertThat(SettingMetadata.Classify(p2).Section).IsEqual("Player 2 Controller Remap");
+
+		// Newly registered CVars + Ultra Low shader option
+		foreach (string newlyRegistered in new[]
+		{
+			"android_composite_cache", "touch_opacity", "hide_touch_controls", "android_skip_launcher", "lite_extra_defines",
+		})
+		{
+			AssertThat(RuntimeCVarSet.All.Any(d => d.Name == newlyRegistered))
+				.OverrideFailureMessage($"Newly registered key '{newlyRegistered}' missing")
+				.IsTrue();
+		}
+
+		RuntimeCVarDefinition shaderVariant = RuntimeCVarSet.All.First(d => d.Name == "shader_variant");
+		AssertThat(RuntimeSettingsModel.OptionsFor(shaderVariant, new Dictionary<string, string>()).Any(o => o.Value == "ultra_low")).IsTrue();
 
 		RuntimeCVarDefinition resDef = RuntimeCVarSet.All.First(d => d.Name == "display_resolution");
 		List<RuntimeCVarOption> options = RuntimeSettingsModel.OptionsFor(resDef, new Dictionary<string, string>());
@@ -49,9 +83,9 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 	[TestCase]
 	public void EveryDesktopVisibleCVar_MapsCleanlyIntoTabsWithProgressiveDisclosure()
 	{
-		GraphicsPresets.Offered = false;
+		SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
 		var model = new RuntimeSettingsModel();
-		model.ApplyDesktopPreset(DesktopGraphicsPresets.Balanced);
+		model.ApplyGraphicsPreset(GraphicsPresets.Balanced);
 
 		// Display tab shows Window/Monitor, Frame Rate, Upscaling & AA; FSR sub-options visible when FSR active
 		(var displayEssential, var displayAdvanced) = model.BuildTabSections(SettingsTab.Display);
@@ -88,8 +122,8 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		AssertThat(keybindNames).Contains("key_attack");
 
 		// Debug & Profiling tab exposes profiling/logging CVars immediately and tucks internals into Advanced
-		AssertThat(DesktopSettingMetadata.TabTitle(SettingsTab.Developer)).IsEqual("Debug");
-		AssertThat(DesktopSettingMetadata.TabFullName(SettingsTab.Developer)).IsEqual("Debug & Profiling");
+		AssertThat(SettingMetadata.TabTitle(SettingsTab.Developer)).IsEqual("Debug");
+		AssertThat(SettingMetadata.TabFullName(SettingsTab.Developer)).IsEqual("Debug & Profiling");
 
 		(var devEssential, var devAdvanced) = model.BuildTabSections(SettingsTab.Developer);
 		var devNames = devEssential.SelectMany(s => s.Rows).Select(d => d.Name).ToHashSet();
@@ -108,7 +142,7 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 	[TestCase]
 	public void WindowModeComposite_AndCrossTabSearch_AndKeybindingSlotHelper_WorkEndToEnd()
 	{
-		GraphicsPresets.Offered = false;
+		SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
 		var model = new RuntimeSettingsModel();
 
 		model.ApplyWindowMode("borderless");

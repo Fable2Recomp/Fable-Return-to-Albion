@@ -40,4 +40,12 @@ public sealed class FxPrefetchFilesTests
         AssertThat(Engine_FxPrefetchFiles.IsStale(theirs + "." + Guid.NewGuid().ToString("N") + ".tmp", "ab12cd34")).IsTrue();
         AssertThat(Engine_FxPrefetchFiles.IsStale("astc_00_19_64x64_99999999.bin", "ab12cd34")).IsFalse();
     }
+
+    /// <summary>NativeAOT keeps ModuleVersionId less reactive to transcoder tweaks, so the ASTC version stamps the key too.</summary>
+    [TestCase]
+    public void PrefetchStampIncludesAstcVersion()
+    {
+        var mvid = new Guid("01234567-89ab-cdef-0123-456789abcdef");
+        AssertThat(Engine_FxPrefetchFiles.BuildPrefetchStamp(mvid, 1)).IsNotEqual(Engine_FxPrefetchFiles.BuildPrefetchStamp(mvid, 2));
+    }
 }

@@ -1,204 +1,414 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Godot;
+using Refii.Core;
 
 namespace Refii.Level;
 
 /// <summary>
-/// Occlusion culling from the buildings' own walls (`occlusion_culling`, experimental): every
-/// streamed building prop gets an occluder made of its solid surfaces, and the window's
-/// viewport culls what they hide.
+/// Occlusion culling from the buildings' own walls (<c>occlusion_culling</c>: off, on, or auto),
+/// and the occlusion buffer's own settings. Auto keeps building occluders but turns the viewport's
+/// occlusion culling on only while an occluder stands within <c>occlusion_auto_metres</c> of the camera.
 /// </summary>
-/// <remarks>
-/// WHY. A town is mostly hidden behind its nearest facades, and nothing culled it: from the
-/// Bowerstone Market street the phone drew the far streets, the trees behind the rooftops and
-/// the furniture inside every house - about 60% of the opaque pass there is per-vertex and
-/// per-draw cost, not pixels.
-///
-/// THE OCCLUDER IS THE BUILDING ITSELF, not a box: it can hide only what those walls hide, so
-/// an archway, a doorway or a street between two houses stays open. Cutout and translucent
-/// surfaces (`alpha_scissor_on`: windows, panes, railings, foliage on a wall) are left out,
-/// so what shows through them stays drawn. One shape per mesh, shared by every placement.
-///
-/// Godot rasterises the occluders on its worker threads at a low resolution each frame
-/// (Embree, present in the official Android templates) and tests each instance's box against
-/// them. It does not cull shadow casters, and a batch is culled only when all of its box is
-/// hidden. GameEntities' buildings are not covered.
-///
-/// MEASURED, and why it is off: at the Bowerstone Market save spot on the S25+, 513 occluders
-/// (245k triangles) cut draw calls by 15% and shadow primitives by 7%, but GPU work by only 3%
-/// - most of what they hide is cheap to draw, and the prop batches are rarely hidden whole.
-/// The raycasting adds worker-thread CPU on a phone that heats as it works.
-/// </remarks>
 public static class Engine_BuildingOccluders
 {
-    private static readonly Dictionary<Mesh, ArrayOccluder3D[]> Shapes = new();
-    private static readonly Queue<(GeometryInstance3D Instance, Mesh Mesh, IReadOnlyList<Transform3D>? Placements)> Pending = new();
+	/// <summary>The shared refii.toml setting: "false", "true" or "auto".</summary>
+	public const string Key = "occlusion_culling";
 
-    /// <summary>Main-thread time per frame for making occluders: a region holds hundreds.</summary>
-    private const double BudgetMs = 1.5;
-    private static bool? _enabled;
+	/// <summary>Auto's switch-on distance in metres.</summary>
+	public const string MetresKey = "occlusion_auto_metres";
 
-    /// <summary>Occluders made, and their triangles, for the debug channel.</summary>
-    public static int Placed;
-    public static long Triangles;
+	/// <summary>Godot's rendering/occlusion_culling/occlusion_rays_per_thread.</summary>
+	public const string RaysKey = "occlusion_rays_per_thread";
 
-    /// <summary>The launch setting; read once.</summary>
-    public static bool Enabled => _enabled ??= Refii.AndroidRuntime.AndroidOcclusionAuto.Builds;
+	/// <summary>Godot's rendering/occlusion_culling/bvh_build_quality: 0 low, 1 medium, 2 high.</summary>
+	public const string BuildQualityKey = "occlusion_bvh_quality";
 
-    /// <summary>Queues a streamed building prop for its occluders, one per placement.</summary>
-    /// <param name="instance">The prop node, already holding <paramref name="mesh"/>.</param>
-    /// <param name="mesh">Its model.</param>
-    /// <param name="placements">A batch's instance transforms in its local space; null for a single node.</param>
-    public static void Add(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
-    {
-        if (Enabled)
-        {
-            Pending.Enqueue((instance, mesh, placements));
-        }
-    }
+	public const float DefaultMetres = 50f;
+	public const int DefaultRays = 512;
+	public const int DefaultBuildQuality = 2;
 
-    /// <summary>Makes queued occluders within the frame's budget; the prop streamer calls it each frame.</summary>
-    public static void Pump()
-    {
-        Refii.AndroidRuntime.AndroidOcclusionAuto.Tick();
-        long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        while (Pending.Count > 0 &&
-            System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BudgetMs)
-        {
-            (GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements) = Pending.Dequeue();
-            if (GodotObject.IsInstanceValid(instance) && instance.IsInsideTree())
-            {
-                Place(instance, mesh, placements);
-            }
-        }
-    }
+	/// <summary>Auto switches off past this many times its switch-on distance.</summary>
+	public const float OffFactor = 1.5f;
 
-    private static void Place(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
-    {
-        ArrayOccluder3D[] shapes = Shape(mesh);
-        if (shapes.Length == 0)
-        {
-            return;
-        }
+	/// <summary>Seconds between auto's distance checks.</summary>
+	private const double CheckSeconds = 0.25;
 
-        int count = placements?.Count ?? 1;
-        for (int i = 0; i < count; i++)
-        {
-            foreach (ArrayOccluder3D shape in shapes)
-            {
-                instance.AddChild(new OccluderInstance3D
-                {
-                    Occluder = shape,
-                    Transform = placements?[i] ?? Transform3D.Identity,
-                });
-            }
-        }
-        Placed += count;
-        Refii.AndroidRuntime.AndroidOcclusionAuto.Track(instance, mesh, placements);
+	public enum Mode
+	{
+		Off,
+		On,
+		Auto,
+	}
 
-        // The window draws the world; the occluders mean nothing until its viewport tests them.
-        if (!Refii.AndroidRuntime.AndroidOcclusionAuto.Auto && instance.GetViewport() is { UseOcclusionCulling: false } viewport)
-        {
-            viewport.UseOcclusionCulling = true;
-        }
-    }
+	private sealed record Settings(Mode Mode, float Metres, int Rays, int BuildQuality);
 
-    /// <summary>The mesh's solid triangles as occluders of at most <see cref="ChunkVertices"/> each.</summary>
-    /// <remarks>
-    /// IN CHUNKS BECAUSE EMBREE READS PAST THE LAST VERTEX. Its SIMD loads take 16 bytes for a
-    /// 12-byte position, and Godot gives it each occluder's transformed vertices unpadded. A
-    /// large buffer gets pages of its own from Android's allocator with a guard page after it,
-    /// and the phone faulted there every launch (libgodot +0x2051788, the address exactly
-    /// page-aligned). Small buffers come from the allocator's size-class blocks, where the
-    /// four bytes past the end are still mapped.
-    /// </remarks>
-    private static ArrayOccluder3D[] Shape(Mesh mesh)
-    {
-        if (Shapes.TryGetValue(mesh, out ArrayOccluder3D[]? cached))
-        {
-            return cached;
-        }
+	private static readonly Lazy<Settings> Read = new(() =>
+	{
+		try
+		{
+			IReadOnlyDictionary<string, string> values = Engine_RefiiConfig.Read(out _);
+			return new Settings(ModeFor(values), Metres(values), Rays(values), BuildQuality(values));
+		}
+		catch (Exception)
+		{
+			return new Settings(Mode.Off, DefaultMetres, DefaultRays, DefaultBuildQuality);
+		}
+	});
 
-        var shapes = new List<ArrayOccluder3D>();
-        var vertices = new List<Vector3>();
-        var indices = new List<int>();
-        var remap = new Dictionary<int, int>();
-        void Flush()
-        {
-            if (indices.Count >= 3)
-            {
-                var shape = new ArrayOccluder3D();
-                shape.SetArrays(vertices.ToArray(), indices.ToArray());
-                shapes.Add(shape);
-                Triangles += indices.Count / 3;
-            }
-            vertices.Clear();
-            indices.Clear();
-            remap.Clear();
-        }
+	private static readonly Dictionary<Mesh, ArrayOccluder3D[]> Shapes = new();
+	private static readonly Queue<(GeometryInstance3D Instance, Mesh Mesh, IReadOnlyList<Transform3D>? Placements)> Pending = new();
+	private static readonly List<(GeometryInstance3D Owner, Aabb[] Boxes)> PlacedBoxes = new();
 
-        for (int s = 0; s < mesh.GetSurfaceCount(); s++)
-        {
-            if ((mesh is ArrayMesh arrayMesh && arrayMesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles) ||
-                SeeThrough(mesh.SurfaceGetMaterial(s)))
-            {
-                continue;
-            }
+	/// <summary>Main-thread time per frame for making occluders: a region holds hundreds.</summary>
+	private const double BudgetMs = 1.5;
 
-            // The builder's own CPU copy: SurfaceGetArrays is a GPU readback (Engine_MdlSurfaceArrays).
-            Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(mesh, s);
-            if (arrays.Count <= (int)Mesh.ArrayType.Index ||
-                arrays[(int)Mesh.ArrayType.Vertex].Obj is not Vector3[] source)
-            {
-                continue;
-            }
+	private static bool? _enabled;
+	private static Viewport? _viewport;
+	private static bool _active;
+	private static bool _tuned;
+	private static long _lastCheck;
 
-            int[] triangles = arrays[(int)Mesh.ArrayType.Index].Obj is int[] given && given.Length >= 3
-                ? given
-                : Enumerable.Range(0, source.Length - source.Length % 3).ToArray();
-            for (int t = 0; t + 2 < triangles.Length; t += 3)
-            {
-                if (vertices.Count + 3 > ChunkVertices)
-                {
-                    Flush();
-                }
+	/// <summary>Occluders made, and their triangles, for the debug channel.</summary>
+	public static int Placed;
+	public static long Triangles;
 
-                for (int k = 0; k < 3; k++)
-                {
-                    int key = (s << 24) ^ triangles[t + k];
-                    if (!remap.TryGetValue(key, out int at))
-                    {
-                        at = vertices.Count;
-                        vertices.Add(source[triangles[t + k]]);
-                        remap[key] = at;
-                    }
-                    indices.Add(at);
-                }
-            }
-        }
-        Flush();
+	/// <summary>A setting's mode: true, 1 or on is on; auto is auto; anything else off. Pure.</summary>
+	public static Mode Parse(string? value)
+	{
+		string text = (value ?? string.Empty).Trim().Trim('"').ToLowerInvariant();
+		return text switch
+		{
+			"true" or "1" or "on" => Mode.On,
+			"auto" => Mode.Auto,
+			_ => Mode.Off,
+		};
+	}
 
-        ArrayOccluder3D[] result = shapes.ToArray();
-        Shapes[mesh] = result;
-        return result;
-    }
+	/// <summary>The mode resolved from config values on any platform: auto when unset, else off, on, or auto. Pure.</summary>
+	public static Mode ModeFor(IReadOnlyDictionary<string, string> values)
+	{
+		if (!values.TryGetValue(Key, out string? mode) || string.IsNullOrWhiteSpace(mode))
+		{
+			return Mode.Auto;
+		}
 
-    /// <summary>Vertices per occluder: 48 KB of positions, inside the allocator's small blocks.</summary>
-    private const int ChunkVertices = 4096;
+		return Parse(mode);
+	}
 
-    /// <summary>A cutout or translucent surface, which something behind it shows through.</summary>
-    private static bool SeeThrough(Material? material) =>
-        material is not ShaderMaterial shader || shader.GetShaderParameter("alpha_scissor_on").AsBool();
+	/// <summary>Whether auto wants culling on, given its state now and the nearest occluder. Pure.</summary>
+	public static bool Decide(bool active, float nearestMetres, float onMetres) =>
+		active ? nearestMetres <= onMetres * OffFactor : nearestMetres <= onMetres;
 
-    /// <summary>Forgets the shapes with the region that owned them.</summary>
-    public static void Clear()
-    {
-        Shapes.Clear();
-        Pending.Clear();
-        Refii.AndroidRuntime.AndroidOcclusionAuto.Clear();
-        Placed = 0;
-        Triangles = 0;
-    }
+	/// <summary>Distance from a point to a box; 0 inside it. Pure.</summary>
+	public static float Distance(Aabb box, Vector3 point) =>
+		point.Clamp(box.Position, box.End).DistanceTo(point);
+
+	/// <summary>The auto distance as set, clamped to 5..500 m. Pure.</summary>
+	public static float Metres(IReadOnlyDictionary<string, string> values)
+	{
+		string raw = Engine_RefiiConfig.String(values, MetresKey, string.Empty);
+		return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float m) && float.IsFinite(m)
+			? Math.Clamp(m, 5f, 500f)
+			: DefaultMetres;
+	}
+
+	/// <summary>The rays per worker thread as set, at least 32. Pure.</summary>
+	public static int Rays(IReadOnlyDictionary<string, string> values) =>
+		Math.Max(32, Int(values, RaysKey, DefaultRays));
+
+	/// <summary>The BVH build quality as set, 0..2. Pure.</summary>
+	public static int BuildQuality(IReadOnlyDictionary<string, string> values) =>
+		Math.Clamp(Int(values, BuildQualityKey, DefaultBuildQuality), 0, 2);
+
+	private static int Int(IReadOnlyDictionary<string, string> values, string key, int fallback) =>
+		int.TryParse(Engine_RefiiConfig.String(values, key, string.Empty), NumberStyles.Integer,
+			CultureInfo.InvariantCulture, out int v) ? v : fallback;
+
+	/// <summary>The mode for this run, read once at the first use.</summary>
+	public static Mode Current => Read.Value.Mode;
+
+	/// <summary>Whether occluders are built at all (on or auto).</summary>
+	public static bool Builds => Current != Mode.Off;
+
+	/// <summary>Whether auto decides the viewport's switch.</summary>
+	public static bool Auto => Current == Mode.Auto;
+
+	/// <summary>The launch setting; read once.</summary>
+	public static bool Enabled => _enabled ??= Builds;
+
+	/// <summary>True while queued building occluders still await placement.</summary>
+	internal static bool HasPending => Pending.Count > 0;
+
+	/// <summary>Pumps distance-based auto occlusion culling even after prop streaming has settled.</summary>
+	public static void TickAuto() => Tick();
+
+	/// <summary>Queues a streamed building prop for its occluders, one per placement.</summary>
+	/// <param name="instance">The prop node, already holding <paramref name="mesh"/>.</param>
+	/// <param name="mesh">Its model.</param>
+	/// <param name="placements">A batch's instance transforms in its local space; null for a single node.</param>
+	public static void Add(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
+	{
+		if (Enabled)
+		{
+			Pending.Enqueue((instance, mesh, placements));
+		}
+	}
+
+	/// <summary>Makes queued occluders within the frame's budget; the prop streamer calls it each frame.</summary>
+	public static void Pump()
+	{
+		Tick();
+		long start = System.Diagnostics.Stopwatch.GetTimestamp();
+		while (Pending.Count > 0 &&
+			System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BudgetMs)
+		{
+			(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements) = Pending.Dequeue();
+			if (GodotObject.IsInstanceValid(instance) && instance.IsInsideTree())
+			{
+				Place(instance, mesh, placements);
+			}
+		}
+	}
+
+	private static void Place(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
+	{
+		ArrayOccluder3D[] shapes = Shape(mesh);
+		if (shapes.Length == 0)
+		{
+			return;
+		}
+
+		int count = placements?.Count ?? 1;
+		for (int i = 0; i < count; i++)
+		{
+			foreach (ArrayOccluder3D shape in shapes)
+			{
+				instance.AddChild(new OccluderInstance3D
+				{
+					Occluder = shape,
+					Transform = placements?[i] ?? Transform3D.Identity,
+				});
+			}
+		}
+
+		Placed += count;
+		Track(instance, mesh, placements);
+
+		// The window draws the world; the occluders mean nothing until its viewport tests them.
+		if (!Auto && instance.GetViewport() is { UseOcclusionCulling: false } viewport)
+		{
+			viewport.UseOcclusionCulling = true;
+		}
+	}
+
+	/// <summary>Tracks a building's occluders just placed for distance-based auto toggling.</summary>
+	public static void Track(GeometryInstance3D owner, Mesh mesh, IReadOnlyList<Transform3D>? placements)
+	{
+		Tune();
+		if (!Auto)
+		{
+			return;
+		}
+
+		_viewport = owner.GetViewport();
+		Transform3D world = owner.GlobalTransform;
+		Aabb local = mesh.GetAabb();
+		int count = placements?.Count ?? 1;
+		var boxes = new Aabb[count];
+		for (int i = 0; i < count; i++)
+		{
+			boxes[i] = world * ((placements?[i] ?? Transform3D.Identity) * local);
+		}
+
+		PlacedBoxes.Add((owner, boxes));
+	}
+
+	/// <summary>Godot's buffer settings, when set away from its defaults; once.</summary>
+	private static void Tune()
+	{
+		if (_tuned)
+		{
+			return;
+		}
+
+		_tuned = true;
+		Settings s = Read.Value;
+		if (s.Rays != DefaultRays)
+		{
+			RenderingServer.ViewportSetOcclusionRaysPerThread(s.Rays);
+		}
+
+		if (s.BuildQuality != DefaultBuildQuality)
+		{
+			RenderingServer.ViewportSetOcclusionCullingBuildQuality(
+				(RenderingServer.ViewportOcclusionCullingBuildQuality)s.BuildQuality);
+		}
+
+		GD.Print($"[occlusion] {Key} = {s.Mode.ToString().ToLowerInvariant()}, auto within {s.Metres:0} m, "
+			+ $"{s.Rays} rays per thread, BVH quality {s.BuildQuality}");
+	}
+
+	/// <summary>Auto's check, from Pump or TickAuto each frame; inspects every quarter second.</summary>
+	public static void Tick()
+	{
+		if (!Auto || _viewport is null)
+		{
+			return;
+		}
+
+		long now = System.Diagnostics.Stopwatch.GetTimestamp();
+		if (System.Diagnostics.Stopwatch.GetElapsedTime(_lastCheck, now).TotalSeconds < CheckSeconds)
+		{
+			return;
+		}
+
+		_lastCheck = now;
+
+		if (!GodotObject.IsInstanceValid(_viewport))
+		{
+			_viewport = null;
+			return;
+		}
+
+		if (_viewport.GetCamera3D() is not { } camera)
+		{
+			return;
+		}
+
+		Vector3 eye = camera.GlobalPosition;
+		float nearest = float.PositiveInfinity;
+		for (int i = PlacedBoxes.Count - 1; i >= 0; i--)
+		{
+			(GeometryInstance3D owner, Aabb[] boxes) = PlacedBoxes[i];
+			if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree())
+			{
+				PlacedBoxes.RemoveAt(i);
+				continue;
+			}
+
+			foreach (Aabb box in boxes)
+			{
+				nearest = MathF.Min(nearest, Distance(box, eye));
+			}
+		}
+
+		bool want = Decide(_active, nearest, Read.Value.Metres);
+		if (want != _active)
+		{
+			_active = want;
+			_viewport.UseOcclusionCulling = want;
+			GD.Print($"[occlusion] auto {(want ? "on" : "off")}, nearest occluder "
+				+ (float.IsFinite(nearest) ? $"{nearest:0} m" : "none"));
+		}
+	}
+
+	internal static bool IsActiveForTests => _active;
+
+	internal static void SetActiveForTests(bool active) => _active = active;
+
+	/// <summary>The mesh's solid triangles as occluders of at most <see cref="ChunkVertices"/> each.</summary>
+	private static ArrayOccluder3D[] Shape(Mesh mesh)
+	{
+		if (Shapes.TryGetValue(mesh, out ArrayOccluder3D[]? cached))
+		{
+			return cached;
+		}
+
+		var shapes = new List<ArrayOccluder3D>();
+		var vertices = new List<Vector3>();
+		var indices = new List<int>();
+		var remap = new Dictionary<int, int>();
+		void Flush()
+		{
+			if (indices.Count >= 3)
+			{
+				var shape = new ArrayOccluder3D();
+				shape.SetArrays(vertices.ToArray(), indices.ToArray());
+				shapes.Add(shape);
+				Triangles += indices.Count / 3;
+			}
+
+			vertices.Clear();
+			indices.Clear();
+			remap.Clear();
+		}
+
+		for (int s = 0; s < mesh.GetSurfaceCount(); s++)
+		{
+			if ((mesh is ArrayMesh arrayMesh && arrayMesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles) ||
+				SeeThrough(mesh.SurfaceGetMaterial(s)))
+			{
+				continue;
+			}
+
+			// The builder's own CPU copy: SurfaceGetArrays is a GPU readback (Engine_MdlSurfaceArrays).
+			Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(mesh, s);
+			if (arrays.Count <= (int)Mesh.ArrayType.Index ||
+				arrays[(int)Mesh.ArrayType.Vertex].Obj is not Vector3[] source)
+			{
+				continue;
+			}
+
+			int[] triangles = arrays[(int)Mesh.ArrayType.Index].Obj is int[] given && given.Length >= 3
+				? given
+				: Enumerable.Range(0, source.Length - source.Length % 3).ToArray();
+			for (int t = 0; t + 2 < triangles.Length; t += 3)
+			{
+				if (vertices.Count + 3 > ChunkVertices)
+				{
+					Flush();
+				}
+
+				for (int k = 0; k < 3; k++)
+				{
+					int key = (s << 24) ^ triangles[t + k];
+					if (!remap.TryGetValue(key, out int at))
+					{
+						at = vertices.Count;
+						vertices.Add(source[triangles[t + k]]);
+						remap[key] = at;
+					}
+
+					indices.Add(at);
+				}
+			}
+		}
+
+		Flush();
+
+		ArrayOccluder3D[] result = shapes.ToArray();
+		Shapes[mesh] = result;
+		return result;
+	}
+
+	/// <summary>Vertices per occluder: 48 KB of positions, kept in small allocator blocks.</summary>
+	private const int ChunkVertices = 4096;
+
+	/// <summary>A cutout or translucent surface, which something behind it shows through.</summary>
+	private static bool SeeThrough(Material? material) =>
+		material is not ShaderMaterial shader || shader.GetShaderParameter("alpha_scissor_on").AsBool();
+
+	/// <summary>Forgets the shapes and resets auto culling state with the region that owned them.</summary>
+	public static void Clear()
+	{
+		Shapes.Clear();
+		Pending.Clear();
+		PlacedBoxes.Clear();
+		if (_active)
+		{
+			_active = false;
+			if (_viewport is not null && GodotObject.IsInstanceValid(_viewport))
+			{
+				_viewport.UseOcclusionCulling = false;
+			}
+		}
+
+		_viewport = null;
+		_lastCheck = 0;
+		Placed = 0;
+		Triangles = 0;
+	}
 }

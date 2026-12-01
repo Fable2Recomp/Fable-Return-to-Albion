@@ -713,8 +713,8 @@ public partial class Engine_ShaderWarmup : Node
 
 		// Under `stable_light_counts` the game's draws all pair with several omni and spot
 		// lights; the same fillers here warm that pipeline instead of the lightless one.
-		Refii.Lighting.Engine_StableLightCounts.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
-		Refii.Lighting.Engine_StableLightCounts.Mount(_viewport);
+		Refii.Renderer.Mobile.MobileStableLightCounts.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
+		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(_viewport);
 		Refii.Lighting.Engine_LevelAmbientOcclusion.EnsureFallbackTextureBound();
 
 		_mesh = FullAttributeMesh();
@@ -826,5 +826,59 @@ public partial class Engine_ShaderWarmup : Node
 		var mesh = new ArrayMesh();
 		Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays);
 		return mesh;
+	}
+
+	/// <summary>Above touch controls (140) and below Options (150): blocks stray taps during boot.</summary>
+	private const int StartupScreenLayer = 145;
+
+	private bool _screenOnly;
+	private string _startupStatus = string.Empty;
+
+	/// <summary>Shows the startup screen with <paramref name="status"/> beside the spinner unless warm-up already owns it.</summary>
+	public static void BeginStartupScreen(Node parent, string status)
+	{
+		if (_instance is { } live && IsInstanceValid(live))
+		{
+			return;
+		}
+
+		_instance = new Engine_ShaderWarmup
+		{
+			Name = "StartupScreen",
+			_screenOnly = true,
+			_startupStatus = status,
+		};
+		parent.AddChild(_instance);
+	}
+
+	/// <summary>Hides the startup screen and pauses its music while a video covers the viewport.</summary>
+	public static void ShowStartupScreen(bool shown, bool music)
+	{
+		if (_instance is not { _screenOnly: true } screen || !IsInstanceValid(screen) || screen._screen is null)
+		{
+			return;
+		}
+
+		screen._screen.Visible = shown;
+		if (screen._musicPlayer is { } player && IsInstanceValid(player))
+		{
+			player.StreamPaused = !(shown && music);
+		}
+	}
+
+	/// <summary>Builds the startup screen and its music without compiling pipelines; marks warm-up done.</summary>
+	private bool ReadyStartupScreen()
+	{
+		if (!_screenOnly)
+		{
+			return false;
+		}
+
+		Done = true;
+		BuildScreen();
+		_screen.Layer = StartupScreenLayer;
+		_label.Text = _startupStatus;
+		TryRequestWarmupMusic();
+		return true;
 	}
 }

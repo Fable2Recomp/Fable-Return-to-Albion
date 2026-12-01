@@ -153,12 +153,15 @@ public static class RuntimeConfig
 
         if (!File.Exists(configPath))
         {
-            DesktopGraphicsPresets.ApplyInitialPresetOnce(values);
-            DetectAndApplyHdrDefaults(values);
+            GraphicsPresets.ApplyInitialPresetOnce(values);
+            if ((SettingMetadata.ActiveCapabilities & SettingCapabilities.ForwardPlus) != 0)
+            {
+                DetectAndApplyHdrDefaults(values);
+            }
         }
         else
         {
-            changed |= DesktopGraphicsPresets.Upgrade(values);
+            changed |= GraphicsPresets.Upgrade(values);
         }
 
         return changed ? WriteValuesForTitle(title, configPath, values, out error) : true;
@@ -365,12 +368,7 @@ public static class RuntimeConfig
         }
 
         // Bookkeeping for the presets, not a choice.
-        if (definition.Name is GraphicsPresets.RevisionKey or DesktopGraphicsPresets.RevisionKey)
-        {
-            return false;
-        }
-
-        if (!Refii.AndroidRuntime.AndroidLauncherSettings.Shows(definition.Name))
+        if (definition.Name is GraphicsPresets.RevisionKey or GraphicsPresets.LegacyDesktopKey or GraphicsPresets.LegacyDesktopRevisionKey)
         {
             return false;
         }
@@ -383,8 +381,7 @@ public static class RuntimeConfig
     /// nobody can act on should not sit in the file implying it does something.
     /// </summary>
     public static bool ShouldWriteCVar(RuntimeCVarDefinition definition) =>
-        GraphicsPresets.ShouldWrite(definition.Name) &&
-        DesktopGraphicsPresets.ShouldWrite(definition.Name) &&
+        definition.IsSupportedBy(SettingMetadata.ActiveCapabilities) &&
         (!IsRetiredNativeCategory(definition.Category) || IsDisplayCVar(definition.Name));
 
     /// <summary>The settings panel's name for everything the player tunes about the picture.</summary>
@@ -721,13 +718,105 @@ public static class RuntimeConfig
     internal static string FormatTomlValue(RuntimeCVarDefinition definition, string rawValue) =>
         definition.Type switch
         {
-            RuntimeCVarType.Bool => definition.Name == "occlusion_culling" &&
-                rawValue.Trim().Trim('"').Equals("auto", StringComparison.OrdinalIgnoreCase)
-                    ? EscapeTomlString("auto")
-                    : NormalizeBoolValue(rawValue),
+            RuntimeCVarType.Bool => NormalizeBoolValue(rawValue),
             RuntimeCVarType.String => EscapeTomlString(rawValue),
             _ => string.IsNullOrEmpty(rawValue) ? definition.DefaultValue : rawValue,
         };
+
+    private static readonly HashSet<string> PerTitleSharedExclusions = new(StringComparer.Ordinal)
+    {
+        "game_data_root", "update_data_root", "cache_root", "user_data_root",
+    };
+
+    private static readonly string[] MigrationMarkers = { "placed_light_shadows_world" };
+
+    /// <summary>
+    /// Copies what changed in one title's runtime configuration to the other titles' beside it,
+    /// for every shared setting (excluding per-title roots). Also upgrades any sibling still on an
+    /// older preset revision.
+    /// </summary>
+    public static bool ShareWithOtherTitles(
+        string config,
+        IReadOnlyDictionary<string, string> before,
+        IReadOnlyDictionary<string, string> after)
+    {
+        string directory = Path.GetDirectoryName(Path.GetFullPath(config)) ?? string.Empty;
+        string fileName = Path.GetFileName(config);
+        if (!System.Linq.Enumerable.Any(
+                Refii.Core.Engine_Title.All,
+                title => string.Equals(title.ConfigFileName, fileName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        var definitions = new Dictionary<string, RuntimeCVarDefinition>(StringComparer.Ordinal);
+        foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All)
+        {
+            definitions.TryAdd(definition.Name, definition);
+        }
+
+        bool ok = true;
+        foreach (Refii.Core.Engine_Title title in Refii.Core.Engine_Title.All)
+        {
+            if (string.Equals(title.ConfigFileName, fileName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            bool Shared(string key) =>
+                !PerTitleSharedExclusions.Contains(key) &&
+                definitions.TryGetValue(key, out RuntimeCVarDefinition? definition) &&
+                definition.OwnerTitle == null &&
+                definition.AppliesTo(title);
+
+            string other = Path.Combine(directory, title.ConfigFileName);
+            try
+            {
+                bool exists = File.Exists(other);
+                SortedDictionary<string, string> values = exists
+                    ? ReadValues(other)
+                    : new SortedDictionary<string, string>(StringComparer.Ordinal);
+                bool changed = !exists;
+                foreach ((string key, string value) in after)
+                {
+                    if (!Shared(key))
+                    {
+                        continue;
+                    }
+
+                    bool changedHere = !exists || !before.TryGetValue(key, out string? was) || was != value;
+                    if (!changedHere || (values.TryGetValue(key, out string? there) && there == value))
+                    {
+                        continue;
+                    }
+
+                    values[key] = value;
+                    changed = true;
+                }
+
+                foreach (string marker in MigrationMarkers)
+                {
+                    if (after.TryGetValue(marker, out string? done) && !values.ContainsKey(marker))
+                    {
+                        values[marker] = done;
+                        changed = true;
+                    }
+                }
+
+                changed |= GraphicsPresets.Upgrade(values);
+                if (changed && !WriteValuesForTitle(title, other, values, out _))
+                {
+                    ok = false;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                ok = false;
+            }
+        }
+
+        return ok;
+    }
 
     private static string NormalizeGameDataRootValue(string value, string configPath)
     {

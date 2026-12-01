@@ -15,7 +15,7 @@ namespace Refii.Tests;
 
 /// <summary>Holds the phone's skip of a texture's read to the one case where the bytes cannot differ.</summary>
 [TestSuite]
-public sealed class AndroidTexSourceKeysTests
+public sealed class Engine_TexSourceKeysTests
 {
 	private const string TexturePath = "art/t.tex";
 
@@ -54,17 +54,17 @@ public sealed class AndroidTexSourceKeysTests
 		public void Dispose() => Directory.Delete(Root, true);
 	}
 
-	private static AndroidTexSourceId IdOf(BnkFileSystem mount, string path = TexturePath)
+	private static TexSourceId IdOf(BnkFileSystem mount, string path = TexturePath)
 	{
 		AssertThat(mount.TryGetFile(path, out BnkFile file)).IsTrue();
-		AssertThat(AndroidTexSourceIdentity.TryCompute(file, out AndroidTexSourceId id)).IsTrue();
+		AssertThat(TexSourceIdentity.TryCompute(file, out TexSourceId id)).IsTrue();
 		return id;
 	}
 
 	private static bool HasIdentity(BnkFileSystem mount, string path = TexturePath)
 	{
 		AssertThat(mount.TryGetFile(path, out BnkFile file)).IsTrue();
-		return AndroidTexSourceIdentity.TryCompute(file, out _);
+		return TexSourceIdentity.TryCompute(file, out _);
 	}
 
 	private static byte[] Bytes(int length, byte seed)
@@ -74,16 +74,16 @@ public sealed class AndroidTexSourceKeysTests
 		return bytes;
 	}
 
-	private static AndroidTexBaseKey Key(string hex)
+	private static TexBaseKey Key(string hex)
 	{
-		AssertThat(AndroidTexBaseKey.TryParse(Encoding.ASCII.GetBytes(hex), out AndroidTexBaseKey key)).IsTrue();
+		AssertThat(TexBaseKey.TryParse(Encoding.ASCII.GetBytes(hex), out TexBaseKey key)).IsTrue();
 		return key;
 	}
 
 	private static string Hex(byte digit) => new string('0', 62) + digit.ToString("x2");
 
-	private static readonly AndroidTexSourceId Generation1 = new(1, 1);
-	private static readonly AndroidTexSourceId Generation2 = new(2, 2);
+	private static readonly TexSourceId Generation1 = new(1, 1);
+	private static readonly TexSourceId Generation2 = new(2, 2);
 
 	[TestCase]
 	public void AShippedEntryKeepsItsIdentityAcrossMounts()
@@ -101,7 +101,7 @@ public sealed class AndroidTexSourceKeysTests
 		using var fixture = new Fixture();
 		fixture.Bank("a.bnk", (TexturePath, Bytes(64, 1)));
 		fixture.Bank("b.bnk", (TexturePath, Bytes(128, 2)));
-		AndroidTexSourceId both;
+		TexSourceId both;
 		using (BnkFileSystem mount = fixture.Mount())
 		{
 			AssertThat(mount.TryGetFile(TexturePath, out BnkFile file)).IsTrue();
@@ -111,7 +111,7 @@ public sealed class AndroidTexSourceKeysTests
 
 		// The size of the part that lost the name, then where it lies in its bank.
 		fixture.Bank("a.bnk", (TexturePath, Bytes(65, 1)));
-		AndroidTexSourceId resized;
+		TexSourceId resized;
 		using (BnkFileSystem mount = fixture.Mount())
 		{
 			resized = IdOf(mount);
@@ -137,9 +137,9 @@ public sealed class AndroidTexSourceKeysTests
 		AssertThat(file.SourceArchivePath).IsEqual("inner.bnk");
 		AssertThat(HasIdentity(mount)).IsTrue();
 
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(mount, out AndroidTexSourceId before)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(mount, out TexSourceId before)).IsTrue();
 		File.SetLastWriteTimeUtc(outer, File.GetLastWriteTimeUtc(outer).AddSeconds(5));
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(mount, out AndroidTexSourceId after)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(mount, out TexSourceId after)).IsTrue();
 		AssertThat(before == after).IsFalse();
 	}
 
@@ -152,24 +152,24 @@ public sealed class AndroidTexSourceKeysTests
 		File.WriteAllBytes(dat, Bytes(64, 2));
 		var paths = new List<string> { a, dat };
 
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(paths, out AndroidTexSourceId start)).IsTrue();
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(new List<string> { dat, a }, out AndroidTexSourceId reordered)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(paths, out TexSourceId start)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(new List<string> { dat, a }, out TexSourceId reordered)).IsTrue();
 		AssertThat(reordered == start).IsTrue();
 
 		DateTime stamp = File.GetLastWriteTimeUtc(dat);
 		File.SetLastWriteTimeUtc(dat, stamp.AddSeconds(1));
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(paths, out AndroidTexSourceId touched)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(paths, out TexSourceId touched)).IsTrue();
 		AssertThat(touched == start).IsFalse();
 
 		// The same mtime and a new length.
 		File.WriteAllBytes(dat, Bytes(65, 2));
 		File.SetLastWriteTimeUtc(dat, stamp);
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(paths, out AndroidTexSourceId resized)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(paths, out TexSourceId resized)).IsTrue();
 		AssertThat(resized == start).IsFalse();
 
 		File.Delete(dat);
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(paths, out _)).IsFalse();
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(new List<string>(), out _)).IsFalse();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(paths, out _)).IsFalse();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(new List<string>(), out _)).IsFalse();
 	}
 
 	[TestCase]
@@ -184,8 +184,8 @@ public sealed class AndroidTexSourceKeysTests
 		using BnkFileSystem updated = BnkFileSystem.Mount(fixture.Game, updateRoot: update);
 		AssertThat(IdOf(plain) == IdOf(updated)).IsFalse();
 
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(plain, out AndroidTexSourceId a)).IsTrue();
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(updated, out AndroidTexSourceId b)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(plain, out TexSourceId a)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(updated, out TexSourceId b)).IsTrue();
 		AssertThat(a == b).IsFalse();
 	}
 
@@ -264,17 +264,17 @@ public sealed class AndroidTexSourceKeysTests
 		{
 			Engine_BnkMeshLoader.SetResolver(mountRead);
 			Engine_BnkTextureLoader.SetResolver(mountRead);
-			AssertThat(AndroidTexSourceKeys.ReadsThroughMount(Engine_BnkMeshLoader.ReadBytes, mountRead)).IsTrue();
-			AssertThat(AndroidTexSourceKeys.ReadsThroughMount(Engine_BnkTextureLoader.ReadBytes, mountRead)).IsTrue();
+			AssertThat(Engine_TexSourceKeys.ReadsThroughMount(Engine_BnkMeshLoader.ReadBytes, mountRead)).IsTrue();
+			AssertThat(Engine_TexSourceKeys.ReadsThroughMount(Engine_BnkTextureLoader.ReadBytes, mountRead)).IsTrue();
 
 			// A caller's own closure, even around the same loader.
-			AssertThat(AndroidTexSourceKeys.ReadsThroughMount(path => Engine_BnkMeshLoader.ReadBytes(path), mountRead)).IsFalse();
+			AssertThat(Engine_TexSourceKeys.ReadsThroughMount(path => Engine_BnkMeshLoader.ReadBytes(path), mountRead)).IsFalse();
 
 			// The prebuild's mount, swapped into the loader.
 			Engine_BnkMeshLoader.SetResolver(_ => null);
-			AssertThat(AndroidTexSourceKeys.ReadsThroughMount(Engine_BnkMeshLoader.ReadBytes, mountRead)).IsFalse();
+			AssertThat(Engine_TexSourceKeys.ReadsThroughMount(Engine_BnkMeshLoader.ReadBytes, mountRead)).IsFalse();
 			Engine_BnkMeshLoader.SetResolver(null);
-			AssertThat(AndroidTexSourceKeys.ReadsThroughMount(Engine_BnkMeshLoader.ReadBytes, mountRead)).IsFalse();
+			AssertThat(Engine_TexSourceKeys.ReadsThroughMount(Engine_BnkMeshLoader.ReadBytes, mountRead)).IsFalse();
 		}
 		finally
 		{
@@ -287,16 +287,16 @@ public sealed class AndroidTexSourceKeysTests
 	public void TheMapComesBackFromItsFile()
 	{
 		using var fixture = new Fixture();
-		var id = new AndroidTexSourceId(5, 6);
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		var id = new TexSourceId(5, 6);
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			map.Set(id, Key(Hex(1)));
 		}
 
-		using var again = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var again = new TexSourceKeyMap(fixture.Keys);
 		again.Open(Generation1);
-		AssertThat(again.TryGet(id, out AndroidTexBaseKey key)).IsTrue();
+		AssertThat(again.TryGet(id, out TexBaseKey key)).IsTrue();
 		AssertThat(key.ToHex()).IsEqual(Hex(1));
 		AssertThat(key.ToHex().Length).IsEqual(64);
 	}
@@ -305,8 +305,8 @@ public sealed class AndroidTexSourceKeysTests
 	public void ACorrectionWinsOnReload()
 	{
 		using var fixture = new Fixture();
-		var id = new AndroidTexSourceId(5, 6);
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		var id = new TexSourceId(5, 6);
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			map.Set(id, Key(Hex(1)));
@@ -314,14 +314,14 @@ public sealed class AndroidTexSourceKeysTests
 			map.Set(id, Key(Hex(1)));
 			AssertThat(new FileInfo(fixture.Keys).Length).IsEqual(oneLine);
 			map.Set(id, Key(Hex(2)));
-			AssertThat(map.TryGet(id, out AndroidTexBaseKey now)).IsTrue();
+			AssertThat(map.TryGet(id, out TexBaseKey now)).IsTrue();
 			AssertThat(now.ToHex()).IsEqual(Hex(2));
 		}
 
-		using var again = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var again = new TexSourceKeyMap(fixture.Keys);
 		again.Open(Generation1);
 		AssertThat(again.Count).IsEqual(1);
-		AssertThat(again.TryGet(id, out AndroidTexBaseKey key)).IsTrue();
+		AssertThat(again.TryGet(id, out TexBaseKey key)).IsTrue();
 		AssertThat(key.ToHex()).IsEqual(Hex(2));
 	}
 
@@ -329,10 +329,10 @@ public sealed class AndroidTexSourceKeysTests
 	public void ATornLastLineCostsOnlyThatLine()
 	{
 		using var fixture = new Fixture();
-		var first = new AndroidTexSourceId(1, 2);
-		var torn = new AndroidTexSourceId(3, 4);
-		var later = new AndroidTexSourceId(7, 8);
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		var first = new TexSourceId(1, 2);
+		var torn = new TexSourceId(3, 4);
+		var later = new TexSourceId(7, 8);
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			map.Set(first, Key(Hex(1)));
@@ -344,7 +344,7 @@ public sealed class AndroidTexSourceKeysTests
 			file.SetLength(file.Length - 20);
 		}
 
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			AssertThat(map.TryGet(first, out _)).IsTrue();
@@ -354,10 +354,10 @@ public sealed class AndroidTexSourceKeysTests
 			map.Set(later, Key(Hex(3)));
 		}
 
-		using var again = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var again = new TexSourceKeyMap(fixture.Keys);
 		again.Open(Generation1);
 		AssertThat(again.Count).IsEqual(2);
-		AssertThat(again.TryGet(later, out AndroidTexBaseKey key)).IsTrue();
+		AssertThat(again.TryGet(later, out TexBaseKey key)).IsTrue();
 		AssertThat(key.ToHex()).IsEqual(Hex(3));
 	}
 
@@ -365,22 +365,22 @@ public sealed class AndroidTexSourceKeysTests
 	public void AGarbledLineIsSkipped()
 	{
 		using var fixture = new Fixture();
-		var first = new AndroidTexSourceId(1, 2);
-		var last = new AndroidTexSourceId(3, 4);
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		var first = new TexSourceId(1, 2);
+		var last = new TexSourceId(3, 4);
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			map.Set(first, Key(Hex(1)));
 		}
 
 		File.AppendAllText(fixture.Keys, "not a line\n" + new string('z', 32) + " " + new string('0', 64) + "\n\n");
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			map.Set(last, Key(Hex(2)));
 		}
 
-		using var again = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var again = new TexSourceKeyMap(fixture.Keys);
 		again.Open(Generation1);
 		AssertThat(again.Count).IsEqual(2);
 	}
@@ -389,15 +389,15 @@ public sealed class AndroidTexSourceKeysTests
 	public void AnotherGenerationStartsTheFileAgain()
 	{
 		using var fixture = new Fixture();
-		var id = new AndroidTexSourceId(5, 6);
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		var id = new TexSourceId(5, 6);
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			map.Set(id, Key(Hex(1)));
 		}
 
 		long full = new FileInfo(fixture.Keys).Length;
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation2);
 			AssertThat(map.Count).IsEqual(0);
@@ -410,9 +410,9 @@ public sealed class AndroidTexSourceKeysTests
 			map.Set(id, Key(Hex(3)));
 		}
 
-		using var again = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var again = new TexSourceKeyMap(fixture.Keys);
 		again.Open(Generation1);
-		AssertThat(again.TryGet(id, out AndroidTexBaseKey key)).IsTrue();
+		AssertThat(again.TryGet(id, out TexBaseKey key)).IsTrue();
 		AssertThat(key.ToHex()).IsEqual(Hex(3));
 	}
 
@@ -422,12 +422,12 @@ public sealed class AndroidTexSourceKeysTests
 		using var fixture = new Fixture();
 		Directory.CreateDirectory(System.IO.Path.GetDirectoryName(fixture.Keys)!);
 		File.WriteAllText(fixture.Keys, "refii-tex-sou");
-		using var map = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var map = new TexSourceKeyMap(fixture.Keys);
 		map.Open(Generation1);
 		AssertThat(map.Count).IsEqual(0);
-		map.Set(new AndroidTexSourceId(1, 2), Key(Hex(1)));
+		map.Set(new TexSourceId(1, 2), Key(Hex(1)));
 
-		using var again = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var again = new TexSourceKeyMap(fixture.Keys);
 		again.Open(Generation1);
 		AssertThat(again.Count).IsEqual(1);
 	}
@@ -439,10 +439,10 @@ public sealed class AndroidTexSourceKeysTests
 
 		// A directory where the file should be.
 		Directory.CreateDirectory(fixture.Keys);
-		using var map = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var map = new TexSourceKeyMap(fixture.Keys);
 		map.Open(Generation1);
-		map.Set(new AndroidTexSourceId(1, 2), Key(Hex(1)));
-		AssertThat(map.TryGet(new AndroidTexSourceId(1, 2), out _)).IsTrue();
+		map.Set(new TexSourceId(1, 2), Key(Hex(1)));
+		AssertThat(map.TryGet(new TexSourceId(1, 2), out _)).IsTrue();
 	}
 
 	[TestCase]
@@ -451,38 +451,38 @@ public sealed class AndroidTexSourceKeysTests
 		using var fixture = new Fixture();
 		const int perThread = 500;
 		const int threads = 8;
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(Generation1);
 			Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads }, thread =>
 			{
 				for (int i = 0; i < perThread; ++i)
 				{
-					var id = new AndroidTexSourceId((ulong)thread + 1, (ulong)i);
-					map.Set(id, new AndroidTexBaseKey((ulong)thread, (ulong)i, 0, 0));
+					var id = new TexSourceId((ulong)thread + 1, (ulong)i);
+					map.Set(id, new TexBaseKey((ulong)thread, (ulong)i, 0, 0));
 					map.TryGet(id, out _);
 				}
 			});
 			AssertThat(map.Count).IsEqual(threads * perThread);
 		}
 
-		using var again = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var again = new TexSourceKeyMap(fixture.Keys);
 		again.Open(Generation1);
 		AssertThat(again.Count).IsEqual(threads * perThread);
-		AssertThat(again.TryGet(new AndroidTexSourceId(3, 77), out AndroidTexBaseKey key)).IsTrue();
-		AssertThat(key == new AndroidTexBaseKey(2, 77, 0, 0)).IsTrue();
+		AssertThat(again.TryGet(new TexSourceId(3, 77), out TexBaseKey key)).IsTrue();
+		AssertThat(key == new TexBaseKey(2, 77, 0, 0)).IsTrue();
 	}
 
 	[TestCase]
 	public void FourteenThousandEntriesStayUnderAMegabyte()
 	{
 		using var fixture = new Fixture();
-		using (var writer = new AndroidTexSourceKeyMap(fixture.Keys))
+		using (var writer = new TexSourceKeyMap(fixture.Keys))
 		{
 			writer.Open(Generation1);
 			for (int i = 0; i < 14_000; ++i)
 			{
-				writer.Set(new AndroidTexSourceId((ulong)i + 1, (ulong)i * 31), new AndroidTexBaseKey((ulong)i, 1, 2, 3));
+				writer.Set(new TexSourceId((ulong)i + 1, (ulong)i * 31), new TexBaseKey((ulong)i, 1, 2, 3));
 			}
 		}
 
@@ -490,7 +490,7 @@ public sealed class AndroidTexSourceKeysTests
 		AssertThat(file < 1_500_000).IsTrue();
 
 		long before = GC.GetTotalMemory(forceFullCollection: true);
-		var map = new AndroidTexSourceKeyMap(fixture.Keys);
+		var map = new TexSourceKeyMap(fixture.Keys);
 		map.Open(Generation1);
 		long held = GC.GetTotalMemory(forceFullCollection: true) - before;
 		AssertThat(map.Count).IsEqual(14_000);
@@ -502,7 +502,7 @@ public sealed class AndroidTexSourceKeysTests
 	/// <summary>The real decode, with a mount of its own in place of the game's and a reader that counts.</summary>
 	private sealed class Decoding : IDisposable
 	{
-		private readonly AndroidTexSourceKeys.MountLookup _lookupBefore = AndroidTexSourceKeys.Lookup;
+		private readonly Engine_TexSourceKeys.MountLookup _lookupBefore = Engine_TexSourceKeys.Lookup;
 		private readonly List<string> _entries = new();
 		public BnkFileSystem Mount;
 		public int Reads;
@@ -511,10 +511,10 @@ public sealed class AndroidTexSourceKeysTests
 		public Decoding(Fixture fixture)
 		{
 			Mount = fixture.Mount();
-			AndroidTexSourceKeys.ResetForTests();
-			AndroidTexSourceKeys.Enabled = true;
-			AndroidTexSourceKeys.FilePathOverride = fixture.Keys;
-			AndroidTexSourceKeys.Lookup = LookUp;
+			Engine_TexSourceKeys.ResetForTests();
+			Engine_TexSourceKeys.Enabled = true;
+			Engine_TexSourceKeys.FilePathOverride = fixture.Keys;
+			Engine_TexSourceKeys.Lookup = LookUp;
 		}
 
 		private bool LookUp(string path, Func<string, byte[]?> read, out BnkFileSystem? mount, out BnkFile? file)
@@ -553,10 +553,10 @@ public sealed class AndroidTexSourceKeysTests
 
 		public void Dispose()
 		{
-			AndroidTexSourceKeys.ResetForTests();
-			AndroidTexSourceKeys.Enabled = false;
-			AndroidTexSourceKeys.FilePathOverride = null;
-			AndroidTexSourceKeys.Lookup = _lookupBefore;
+			Engine_TexSourceKeys.ResetForTests();
+			Engine_TexSourceKeys.Enabled = false;
+			Engine_TexSourceKeys.FilePathOverride = null;
+			Engine_TexSourceKeys.Lookup = _lookupBefore;
 			Mount.Dispose();
 			foreach (string key in _entries)
 			{
@@ -580,7 +580,7 @@ public sealed class AndroidTexSourceKeysTests
 			AssertThat(first is not null).IsTrue();
 			AssertThat(alpha).IsTrue();
 			AssertThat(decoding.Reads).IsEqual(1);
-			AssertThat(AndroidTexSourceKeys.Served).IsEqual(0L);
+			AssertThat(Engine_TexSourceKeys.Served).IsEqual(0L);
 		}
 
 		using (Image? second = decoding.Decode(out bool alpha))
@@ -590,11 +590,11 @@ public sealed class AndroidTexSourceKeysTests
 			AssertThat(second.GetPixel(0, 0).R).IsEqual(1f);
 			AssertThat(alpha).IsTrue();
 			AssertThat(decoding.Reads).IsEqual(1);
-			AssertThat(AndroidTexSourceKeys.Served).IsEqual(1L);
+			AssertThat(Engine_TexSourceKeys.Served).IsEqual(1L);
 		}
 
 		// The next launch, from the file.
-		AndroidTexSourceKeys.ResetForTests();
+		Engine_TexSourceKeys.ResetForTests();
 		using (Image? third = decoding.Decode(out _))
 		{
 			AssertThat(third is not null).IsTrue();
@@ -617,14 +617,14 @@ public sealed class AndroidTexSourceKeysTests
 		decoding.Evict(key);
 		AssertThat(decoding.Decode(out _) is null).IsTrue();
 		AssertThat(decoding.Reads).IsEqual(2);
-		AssertThat(AndroidTexSourceKeys.Stale).IsEqual(1L);
+		AssertThat(Engine_TexSourceKeys.Stale).IsEqual(1L);
 
 		// A key that leads nowhere is replaced by what the read hashed to.
 		AssertThat(decoding.Mount.TryGetFile(TexturePath, out BnkFile file)).IsTrue();
-		AssertThat(AndroidTexSourceIdentity.TryCompute(file, out AndroidTexSourceId id)).IsTrue();
-		AssertThat(AndroidTexSourceIdentity.TryComputeGeneration(decoding.Mount, out AndroidTexSourceId generation)).IsTrue();
-		AndroidTexSourceKeys.ResetForTests();
-		using (var map = new AndroidTexSourceKeyMap(fixture.Keys))
+		AssertThat(TexSourceIdentity.TryCompute(file, out TexSourceId id)).IsTrue();
+		AssertThat(TexSourceIdentity.TryComputeGeneration(decoding.Mount, out TexSourceId generation)).IsTrue();
+		Engine_TexSourceKeys.ResetForTests();
+		using (var map = new TexSourceKeyMap(fixture.Keys))
 		{
 			map.Open(generation);
 			map.Set(id, Key(Hex(9)));
@@ -635,9 +635,9 @@ public sealed class AndroidTexSourceKeysTests
 		decoding.Decode(out _)?.Dispose();
 		AssertThat(decoding.Reads).IsEqual(reads + 1);
 
-		using var reloaded = new AndroidTexSourceKeyMap(fixture.Keys);
+		using var reloaded = new TexSourceKeyMap(fixture.Keys);
 		reloaded.Open(generation);
-		AssertThat(reloaded.TryGet(id, out AndroidTexBaseKey known)).IsTrue();
+		AssertThat(reloaded.TryGet(id, out TexBaseKey known)).IsTrue();
 		AssertThat(known.ToHex()).IsEqual(key);
 	}
 
@@ -673,7 +673,7 @@ public sealed class AndroidTexSourceKeysTests
 		decoding.Mount = shippedMount;
 		decoding.Decode(out _)?.Dispose();
 		AssertThat(decoding.Reads).IsEqual(3);
-		AssertThat(AndroidTexSourceKeys.Served).IsEqual(2L);
+		AssertThat(Engine_TexSourceKeys.Served).IsEqual(2L);
 	}
 
 	[TestCase]
@@ -708,7 +708,7 @@ public sealed class AndroidTexSourceKeysTests
 		int reads = decoding.Reads;
 		decoding.Decode(out _);
 		AssertThat(decoding.Reads).IsEqual(reads + 1);
-		AssertThat(AndroidTexSourceKeys.Served).IsEqual(0L);
+		AssertThat(Engine_TexSourceKeys.Served).IsEqual(0L);
 	}
 
 	[TestCase]
@@ -750,12 +750,19 @@ public sealed class AndroidTexSourceKeysTests
 		byte[] source = Bytes(128, 18);
 		fixture.Bank("a.bnk", (TexturePath, source));
 		using var decoding = new Decoding(fixture);
-		AndroidTexSourceKeys.Enabled = false;
+		Engine_TexSourceKeys.Enabled = false;
 		decoding.Cache(source);
 		decoding.Decode(out _)?.Dispose();
 		decoding.Decode(out _)?.Dispose();
 		AssertThat(decoding.Reads).IsEqual(2);
 		AssertThat(File.Exists(fixture.Keys)).IsFalse();
+	}
+
+	[TestCase]
+	public void LearnIgnoresMalformedBaseKeysWithoutThrowing()
+	{
+		Engine_TexSourceKeys.Learn(default, "short", Array.Empty<byte>());
+		AssertThat(TexBaseKey.TryParse("not-64-chars"u8, out _)).IsFalse();
 	}
 
 	private sealed class StubUpscaler : ITexUpscaler

@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include "core/payload_bridge_fable2.h"
@@ -46,6 +47,15 @@ constexpr uint32_t kWords = 10u;
 
 StatedFx g_fx[kSlots];
 std::atomic<uint32_t> g_sequence{0};
+std::atomic<bool> g_recording{false};
+
+bool RecordingEnabled() {
+  static const bool env_enabled = [] {
+    const char* value = std::getenv("REFII_TRACE_STATED_FX");
+    return value != nullptr && std::strcmp(value, "1") == 0;
+  }();
+  return env_enabled || g_recording.load(std::memory_order_relaxed);
+}
 
 /// Open addressing on the instance pointer. Pointers are 8- or 16-byte aligned, so the low bits
 /// carry no entropy — multiply before masking.
@@ -102,6 +112,7 @@ uint32_t StatedFxCount() { return g_sequence.load(std::memory_order_relaxed); }
 
 /// Copies the stated transforms out, kWords each. Returns how many rows were written.
 uint32_t StatedFxTransforms(uint32_t* out_words, uint32_t word_capacity) {
+  g_recording.store(true, std::memory_order_relaxed);
   if (out_words == nullptr) {
     return 0u;
   }
@@ -133,7 +144,7 @@ uint32_t StatedFxTransforms(uint32_t* out_words, uint32_t word_capacity) {
 extern "C" {
 
 void refii_bridge_note_fx_position(uint32_t instance, const float* lanes) {
-  if (lanes == nullptr) {
+  if (!refii::vfs::RecordingEnabled() || lanes == nullptr) {
     return;
   }
 
@@ -147,7 +158,7 @@ void refii_bridge_note_fx_position(uint32_t instance, const float* lanes) {
 }
 
 void refii_bridge_note_fx_orientation(uint32_t instance, const uint32_t* lanes) {
-  if (lanes == nullptr) {
+  if (!refii::vfs::RecordingEnabled() || lanes == nullptr) {
     return;
   }
 

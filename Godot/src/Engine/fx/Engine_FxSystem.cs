@@ -4641,7 +4641,7 @@ public sealed partial class Engine_FxSystem
             data = new MeshInstanceData { MeshPath = va.MeshPath, Displacement = disp };
             meshOut[meshKey] = data;
         }
-        if (disp) Refii.AndroidRuntime.AndroidDisplacementGate.WakeMeshParticle(this, va.MeshPath, _previousGlobal, ToGodot(pt.Pos), va.MeshScale * _sizeScale);
+        if (disp) Engine_DisplacementGate.WakeMeshParticle(this, va.MeshPath, _previousGlobal, ToGodot(pt.Pos), va.MeshScale * _sizeScale);
 
         float ms = vb is not null && vb.IsMesh ? va.MeshScale + ((vb.MeshScale - va.MeshScale) * w) : va.MeshScale;
         float s = ms * pt.FlickX * _sizeScale;
@@ -5406,7 +5406,7 @@ public sealed partial class Engine_FxSystem
 
     /// <summary>Active in-frustum simulation distance for <see cref="FableFx"/>.</summary>
     public static float EffectiveFreezeDistance(bool modernModel) =>
-        modernModel && !Refii.AndroidRuntime.AndroidLeanModern.Fx ? ModernFreezeDistance : ClassicFreezeDistance;
+        modernModel && !Refii.Lighting.Engine_LeanModern.Fx ? ModernFreezeDistance : ClassicFreezeDistance;
 
     /// <summary>
     /// Builds <c>vs_g_FadeOutDistanceInfo</c> (<c>R+384</c> slots <c>f2, f3, f4</c>). When

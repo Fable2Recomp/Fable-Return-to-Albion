@@ -1,0 +1,469 @@
+using System.Collections.Generic;
+
+namespace Refii.Launcher.Core;
+
+public static partial class RuntimeCVarsGodot
+{
+    private static IEnumerable<RuntimeCVarDefinition> GraphicsDefinitions() =>
+    [
+        new("materials_modernized", Category, RuntimeCVarType.Bool, "true",
+            "The remaster switch: modernized textures and materials, or the game exactly as "
+            + "it shipped. Off restores the original look — no upscaling, no occlusion, no "
+            + "metallic, no parallax. Everything below follows this unless set explicitly."),
+
+        new("fx_remaster_magic_circle", Category, RuntimeCVarType.Bool, "true",
+            "Enhance Will spell targeting and charge circles with counter-rotating arcane "
+            + "rings, rising Will motes, and cyan ground light. Off keeps the original "
+            + "single-band circle. Follows materials_modernized unless set."),
+
+        new("texture_upscaling_enabled", Category, RuntimeCVarType.Bool, "true",
+            "Enhance textures at runtime. Off keeps the original assets exactly as shipped. "
+            + "Follows materials_modernized unless set."),
+
+        new("texture_upscaling_model", Category, RuntimeCVarType.String, "resample",
+            "Which upscaler to use: 'resample' is the built-in classical filter, "
+            + "'realesrgan' the neural one (falls back to resample if unavailable).",
+            "resample,realesrgan"),
+
+        new("texture_upscaling_workers", Category, RuntimeCVarType.Int, "0",
+            "Textures enhanced at once; 0 picks half the CPU cores. Clamped to 1-4 — measured to stop scaling past four."),
+
+        new("texture_upscaling_weights", Category, RuntimeCVarType.String, "realesr-general-x4v3",
+            "Base name of the neural weights beside the build (.param/.bin). The scale is "
+            + "read from this name."),
+
+        new("texture_upscaling_when", Category, RuntimeCVarType.String, "boot",
+            "When textures are enhanced — all of them: props, UI and terrain alike. "
+            + "'boot' prepares the whole game behind the start-up screen, so everything "
+            + "is sharp from the first frame; 'play' spreads the cost through play — "
+            + "props and menus sharpen moments after they appear, terrain pays a longer "
+            + "FIRST load per region; 'off' turns enhancement off everywhere.",
+            "boot,play,off"),
+
+        new("texture_orm_enabled", Category, RuntimeCVarType.Bool, "true",
+            "Modernized materials: occlusion, roughness, metallic and height packed into one "
+            + "ORM texture, all four derived from the shipped maps. Off falls back to the "
+            + "original specular-only shading. Follows materials_modernized unless set. "
+            + "Applies at the next level load, not immediately.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
+
+        new("texture_orm_ao_strength_percent", Category, RuntimeCVarType.Int, "50",
+            "How strongly cavity occlusion derived from the normal map fills the ORM's red "
+            + "channel. 0 disables it; the original game applies no occlusion at all."),
+
+        new("texture_orm_metallic_strength_percent", Category, RuntimeCVarType.Int, "100",
+            "How strongly a metallic channel is derived from the specular map's colour, which "
+            + "is a Fresnel term in all but name — bright and coloured is metal, grey and dim is "
+            + "not. 0 disables it. About a fifth of the game's specular maps describe metal; the "
+            + "rest are untouched whatever this says. Needs texture_orm_enabled."),
+
+        new("texture_orm_height_enabled", Category, RuntimeCVarType.Bool, "true",
+            "Solve a height field from the normal map into the ORM's alpha channel, so "
+            + "surfaces can take parallax. 89.8% of materials have a normal map to derive it "
+            + "from. Off buys back half the ORM's bytes — a varying alpha forces a larger "
+            + "block format. Needs texture_orm_enabled."),
+
+        new("texture_cache_enabled", Category, RuntimeCVarType.Bool, "true",
+            "Keep decoded and enhanced textures on disk so the work happens once per asset."),
+
+        new("texture_cache_max_mb", Category, RuntimeCVarType.Int, "0",
+            "Disk the texture cache may hold; 0 picks 4 GB, or 12 GB with upscaling on. "
+            + "The oldest entries are evicted above it."),
+
+        new(Refii.Textures.Engine_CompositeCache.ConfigKey, Category, RuntimeCVarType.Bool, "true",
+            "Keep prepared multi-layer composite textures on disk so level loads skip rebuilding them. "
+            + "Applies at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new("android_tex_upload_cache", DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Mobile renderer: keep each texture's GPU-ready form on disk so later loads skip the conversion.",
+            Capabilities: SettingCapabilities.MobileRenderer),
+
+        new("android_eac_normals", DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Mobile GPUs without BC: store normal maps as EAC RG11 rather than RG8, at half the "
+            + "memory. A one-time conversion cost as each is first loaded.",
+            Capabilities: SettingCapabilities.MobileRenderer),
+
+        new("pubgame_vector_shapes", Category, RuntimeCVarType.Bool, "true",
+            "Draw the pub games (Keystone and friends) as vector geometry, so their artwork "
+            + "is sharp at any window size. Off falls back to drawing it into bitmaps at the "
+            + "size it was authored at, which is softer, slower and uses more memory.",
+            OwnerTitle: Fable2PubGames),
+
+        new("pubgame_raster_scale_percent", Category, RuntimeCVarType.Int, "100",
+            "How sharply the pub games (Keystone and friends) draw their Flash artwork. "
+            + "100 is the size it was authored at; 0 follows the window. Higher is sharper "
+            + "but slower to load — Keystone measures 4.6 s and 109 MB at 100, and 11.9 s "
+            + "and 348 MB at 250, because the artwork is drawn on the CPU. Ignored unless "
+            + "pubgame_vector_shapes is off.",
+            OwnerTitle: Fable2PubGames),
+
+        new("lighting_preset", LightingCategory, RuntimeCVarType.String, "balanced",
+            "Overall lighting and shadow fidelity preset: Performance, Balanced, Quality, or Custom. "
+            + "Controls light and shadow budgets and reach.",
+            "performance|Performance,balanced|Balanced,quality|Quality,custom|Custom"),
+
+        new("hdr_output", LightingCategory, RuntimeCVarType.Bool, "false",
+            "Output HDR to a display that supports it: highlights the SDR picture clips at "
+            + "white are shown up to the display's peak brightness, and everything below "
+            + "white is unchanged. Requires Direct3D 12 on Windows (selected automatically). "
+            + "Falls back to SDR where the display or OS has no HDR, and follows the window between screens.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("hdr_reference_nits", LightingCategory, RuntimeCVarType.Double, "200",
+            "The brightness of white — the UI, and everything the SDR picture shows — in "
+            + "HDR, in nits. Recommended: 200 nits. 0 follows the OS's own SDR brightness setting.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("hdr_peak_nits", LightingCategory, RuntimeCVarType.Double, "1000",
+            "The brightest the display can show, in nits, which bounds the highlights. 0 "
+            + "uses what the display reports; set it when that report is wrong.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("placed_shadow_range", LightingCategory, RuntimeCVarType.Double, "30.0",
+            "Maximum distance from the eye in metres beyond which placed light shadows fade and cull (Performance: 10m, Balanced: 30m, Quality: 70m)."),
+
+        new("sun_shadow_distance", LightingCategory, RuntimeCVarType.Double, "200",
+            "How far from the eye the sun and moon cast dynamic shadows, in metres, by day; "
+            + "night uses half. The four cascades share this depth, so a longer reach spends "
+            + "the same shadow map over more ground and draws every caster in it: 300 m "
+            + "measured four times the visible geometry again in the shadow passes. 200 "
+            + "keeps the shadows a player looks at and drops the ones under the horizon haze. "
+            + "0 turns the sun's dynamic shadow off, even where the theme casts it."),
+
+        new("sun_shadow_reach_scale", LightingCategory, RuntimeCVarType.Double, "1",
+            "Multiplier on size-tiered sun shadow reach distances. Lower values cull small and medium prop shadows earlier while keeping large landscape shadows intact."),
+
+        new("sun_shadow_splits", LightingCategory, RuntimeCVarType.Int, "2",
+            "How many cascades the sun's shadow map is split into by day, 2 or 4. Every "
+            + "cascade draws every caster in its slice again: four measured four times the "
+            + "visible geometry in the shadow passes. Two keeps a sharp near cascade to 35 m "
+            + "and one beyond; four is finer past that at twice the shadow cost."),
+
+        new("sun_shadow_map", LightingCategory, RuntimeCVarType.Int, "4096",
+            "The sun's shadow map size in pixels, split four ways into cascades. 4096 is "
+            + "Godot's default; the shadow bias follows the texel, so 2048 trades edge "
+            + "sharpness for fill on a slow GPU without striping the ground, and 8192 suits "
+            + "a 4K display."),
+
+        new("sun_shadow_filter", LightingCategory, RuntimeCVarType.Int, "3",
+            "Directional sun shadow edge filtering quality: 0 is Hard, 1 Soft Very Low, "
+            + "2 Soft Low, 3 Soft Medium, 4 Soft High, 5 Soft Ultra. Applies immediately.",
+            "0|Hard,1|Soft Very Low,2|Soft Low,3|Soft Medium,4|Soft High,5|Soft Ultra"),
+
+        new("sun_shadows", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Let the sun and moon cast dynamic shadows. Fable 2 gates this on the day-set's "
+            + "MainLightShadowed, which ships as 0 for most themes — the shadowing is "
+            + "baked into the lightmaps instead. On is the remastered default; off follows "
+            + "the shipped theme exactly."),
+
+        new("tree_shadow_reach", LightingCategory, RuntimeCVarType.String, "full",
+            "How far a tree casts its shadow. 'full' casts it as far as the sun's shadow "
+            + "cascades reach; 'stated' stops it at the tree's own shadow distance from the "
+            + "level file, as the 360 did, which leaves distant trees unshadowed. Applies "
+            + "at the next launch.",
+            "full,stated",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.35",
+            "Multiplier on the sun and moon's light energy. The shipped balance keeps the "
+            + "direct sun mild against the baked lighting, so people and ground barely "
+            + "react to it — raising this makes characters and terrain visibly sun-lit "
+            + "and deepens their shadows. 1.0 follows the shipped energy exactly."),
+
+        new("placed_light_limit", LightingCategory, RuntimeCVarType.Int, "0",
+            "The most placed lights (lamps, torches, fixtures) lit at once: the nearest that "
+            + "reach the view, the others fading out until they are among the nearest again. "
+            + "0 lights every one within placed_light_range. Each lit light is shaded on "
+            + "everything it reaches, so a town at night costs a GPU most in its far lamps."),
+
+        new("stable_light_counts", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Mobile renderer: zero-energy, never-shaded lights paired with every object, so each draw "
+            + "keeps the same light count as lamps come and go and Godot compiles no new "
+            + "pipeline for it. The same picture; turning it on recompiles each material once.",
+            Capabilities: SettingCapabilities.MobileRenderer),
+
+        new("stable_light_counts_sentinel", LightingCategory, RuntimeCVarType.Bool, "false",
+            "With stable_light_counts: one filler of each type kept in the light buffer, so an "
+            + "object no lamp reaches shades a defined light that adds nothing instead of an "
+            + "unwritten entry. Costs two cheap light evaluations per pixel; only for when the "
+            + "plain fillers show a stray light. Live.",
+            Capabilities: SettingCapabilities.MobileRenderer),
+
+        new("placed_light_fade", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Whether a placed light fades out and stops drawing past its authored camera "
+            + "cutoff, as the 360 did. Off keeps every fixture lit at any distance; its "
+            + "range still bounds what it reaches. The fable model always fades."),
+
+        new("placed_light_shadows", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Let torches, lamps and fixtures cast dynamic shadows within placed_shadow_range. "
+            + "Off follows the shipped data, where only the few spot lights marked to cast do."),
+
+        new("placed_shadow_limit", LightingCategory, RuntimeCVarType.Int, "2",
+            "Maximum number of nearby torches, lamps, and braziers that cast dynamic cubemap shadows on "
+            + "characters at once within placed_shadow_range (Low: 1, Balanced: 2, High: 4, Ultra: 8). "
+            + "Static world shadows are pre-baked separately at zero per-light pass cost."),
+
+        new("sdfgi_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Enable real-time bounced sky and surface global illumination (SDFGI) in Modern mode. "
+            + "Off keeps Modern direct lighting, sky-tethered ambient fill, and ambient occlusion while "
+            + "saving significant GPU frame time on integrated GPUs.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("water_quality", LightingCategory, RuntimeCVarType.String, "balanced",
+            "Water rendering fidelity in Modern mode: Low uses fast sky-dome reflections and 2-octave ripples; "
+            + "Balanced adds low-cadence planar reflections, contact SSR, 3-octave anti-tiled normals, and Beer-Lambert refraction; "
+            + "High and Ultra increase planar reflection resolution and cadence, add rain ripples, macro swell, and shoreline detail. "
+            + "Applies immediately.",
+            "low|Low,balanced|Balanced,high|High,ultra|Ultra"),
+
+        new("gi_half_resolution", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Resolve the bounced light at half the screen's resolution and scale it up. The "
+            + "bounce itself is unchanged; its edges where one surface meets another are a "
+            + "little softer. Frees graphics-card time at high resolutions. Off resolves it "
+            + "at every pixel.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("modern_dark_lift", LightingCategory, RuntimeCVarType.Double, "1",
+            "Maximum lift for frames far darker than the original's average-luminance floor "
+            + "in the modern lighting model. The original pins a frame's mean at that floor, "
+            + "so a cave whose mean sits at a fortieth of it renders at 7% grey; the lift "
+            + "lowers the floor only for frames more than ten times darker than it, up to "
+            + "this factor, and leaves daylight and ordinary night alone. 1 follows the original."),
+
+        new("placed_light_range", LightingCategory, RuntimeCVarType.Double, "65.0",
+            "Maximum distance from the eye in metres beyond which placed fixture lights fade and cull (Performance: 45m, Balanced: 65m, Quality: 85m)."),
+
+        new("placed_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier on torch, lamp and fixture light intensity. 1.0 is the vanilla "
+            + "baseline following the shipped data; higher values brighten fixtures."),
+
+        new("placed_light_reach_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier on torch, lamp and fixture radius (reach). 1.0 is the "
+            + "vanilla baseline using the shipped radius; higher values expand reach."),
+
+        new("building_interior_ambient_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier on ambient fill inside town buildings in outdoor levels "
+            + "(taverns, shops, houses). 1.0 is the vanilla baseline. Caves and sky-less "
+            + "levels are unaffected and use interior_ambient_scale instead."),
+
+        new("building_interior_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier on placed light intensity inside town buildings in outdoor levels. "
+            + "1.0 is the vanilla baseline. Caves are unaffected."),
+
+        new("building_interior_reach_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier on placed light radius (reach) inside town buildings in outdoor "
+            + "levels. 1.0 preserves the authored room reach without over-overlapping. "
+            + "Caves are unaffected."),
+
+        new("floating_light_softness", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Soft-core volume radius scale for unattached floating ambient lights (such as "
+            + "PlaceableLight mood fills in Wraithmarsh houses and clearings). 1.0 spreads "
+            + "the central point into a uniform ambient volume while preserving full reach "
+            + "and window light shafts; 0.0 restores a point-source hotspot. Physical torches "
+            + "and lamps are unaffected."),
+
+        new(Refii.Lighting.Engine_BakePolicy.Key, DisplayCategory, RuntimeCVarType.String,
+            Refii.Lighting.Engine_BakePolicy.OffValue,
+            "Mobile renderer: when lamp and torch shadows are baked on-device and drawn from the stored result. "
+            + "'true' (Before playing): Play bakes every area first, lamp shadows and ground AO, about 2.5 GB; "
+            + "'while_playing': each area's lamp shadows bake the first time it is entered, no ground AO; "
+            + "'false' (Off): none, and baked files are ignored. Applies at the next launch.",
+            Refii.Lighting.Engine_BakePolicy.Options,
+            Capabilities: SettingCapabilities.MobileRenderer,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new("static_shadow_resolution", LightingCategory, RuntimeCVarType.Int, "2048",
+            "Atlas resolution for pre-baked static fixture shadow maps (2048, 4096, 8192). "
+            + "Automatically selects the optimal lights-per-slice grid for each preset (36 at 2K, 64 at 4K/8K). "
+            + "Baked on-demand on the GPU when entering a level.",
+            "2048|2048 (Default),4096|4096 (High),8192|8192 (Ultra)"),
+
+        new("terrain_ao_resolution", LightingCategory, RuntimeCVarType.Int, "4096",
+            "Resolution of the cropped 2D ground contact ambient occlusion map (2048 Performance, 4096 Balanced, 8192 Quality). "
+            + "Baked on-demand on the GPU when entering a level.",
+            "2048|2048 (Performance),4096|4096 (Balanced),8192|8192 (Quality)"),
+
+        new("baked_ao_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Enable pre-baked model self-AO, cropped GPU ground contact AO, and screen-space crevice AO in Modern mode."),
+
+        new("baked_ao_strength", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier/exponent on pre-baked ambient occlusion in Modern mode (0.0 to 2.0). "
+            + "1.0 is the calibrated baseline; 0.0 disables baked AO darkening."),
+
+        new("ao_light_affect", LightingCategory, RuntimeCVarType.Double, "0.25",
+            "How strongly ambient occlusion attenuates direct lights in deep crevices in Modern mode (0.0 to 1.0). "
+            + "0.25 is the subtle default; 0.0 affects indirect and ambient fill only."),
+
+        new("lighting_model", LightingCategory, RuntimeCVarType.String, "modern",
+            "How the world is lit. 'modern' is the remaster: Godot's lighting, with the "
+            + "ambient derived live from the sky dome blended with the region's authored "
+            + "palette so every surface breathes with the visible sky. 'classic' is the "
+            + "original: the game's own shaders, translated and drawn with the constants the "
+            + "game states each frame — built by Compile Shaders, or during install.",
+            "modern|Modern,classic|Classic"),
+
+        new("bloom_scale", LightingCategory, RuntimeCVarType.Double, "0.25",
+            "Multiplier on the scene's bloom in the modern compositor. 0.25, the default, "
+            + "balances scene bloom with volumetric fog scattering; 0.0 disables scene bloom; higher values "
+            + "increase the dreamy glow. The sun, the moon and lamp halos glow regardless."),
+
+        new("halo_distance_fade", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Gradually attenuate the bloom halos of distant point light fixtures (street lamps, "
+            + "market stalls, torches) so they do not produce oversized screen halos at long distance. "
+            + "Sun and moon glare remain unaffected. Default is on."),
+
+        new("ambient_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "The one fill dial. In the modern model it scales both halves of the fill: the flat "
+            + "floor every surface keeps in shadow, and the sky light Godot's global illumination "
+            + "spreads where the sky is seen. 1.0 is the level the theme states. In the fable model "
+            + "it lifts the 360's own probe and theme ambient."),
+
+        new("interior_ambient_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Scales the theme's flat ambient in levels with no sky. 1.0 is the shipped "
+            + "value and the one to keep: the room's brightness comes from the exposure "
+            + "gain (interior_dark_lift), which lifts the whole frame; scaling one term "
+            + "breaks the authored balance between ambient and bake. Modern model only."),
+
+        new("interior_ambient_neutral", LightingCategory, RuntimeCVarType.Double, "0.0",
+            "How far the interior ambient lift is pulled toward neutral. The cave themes "
+            + "state a saturated orange ambient; lifted as-is it paints every surface "
+            + "orange. 0 keeps the theme's colour, 1 lifts with white."),
+
+        new("modern_tone_curve", LightingCategory, RuntimeCVarType.String, "fable",
+            "The tone curve in the modern model. 'fable' (the default) uses the original's "
+            + "Extended Reinhard + smoothed CDF local contrast + HDR/SDR highlight shoulder "
+            + "+ shadow toe everywhere; 'filmic' applies an ACES curve where there is no sky "
+            + "(caves, rooms); 'all' applies the ACES curve outdoors too. The original's "
+            + "exposure, key and floors are kept either way."),
+
+        new("modern_depth_of_field", LightingCategory, RuntimeCVarType.Bool, "false",
+            "Whether the modern model applies the original's depth of field. The "
+            + "themes blur everything past their far plane, twenty metres in a cave, "
+            + "which reads as a soft picture on a modern display. The fable model "
+            + "always applies it."),
+
+        new("interior_dark_lift", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Normalized multiplier (1.0 = calibrated baseline for the active tone curve) "
+            + "on the exposure floor lift in sky-less cave levels; outdoors uses modern_dark_lift. Modern model only."),
+
+        new("interior_fog_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier on authored fog optical depth in sky-less cave and interior levels. "
+            + "1.0 matches the base game's authored fog curve, 0 removes it, values above 1.0 "
+            + "thicken the fog exponentially. Modern model only."),
+
+        new("outdoor_fog_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Multiplier on authored fog optical depth in outdoor sky-lit levels. "
+            + "1.0 matches the base game's authored fog curve, 0 removes it, values above 1.0 "
+            + "thicken the fog exponentially. Modern model only."),
+
+        new("outdoor_volumetric_shaft_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Normalized multiplier (1.0 = calibrated outdoor baseline) on volumetric light-shaft in-scattering radiance across placed and dynamic lights in outdoor sky-lit levels (not celestial sun/moon rays). "
+            + "0 disables outdoor light shafts, values above 1.0 intensify shafts without changing atmosphere fog density. Modern model only."),
+
+        new("interior_volumetric_shaft_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "Normalized multiplier (1.0 = calibrated indoor baseline) on volumetric light-shaft in-scattering radiance across placed and dynamic lights in sky-less cave and interior levels. "
+            + "0 disables indoor light shafts, values above 1.0 intensify shafts without changing atmosphere fog density. Modern model only."),
+
+        new("volumetric_fog", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Whether the modern model uses Godot's 3D Volumetric Fog in the near-to-mid field "
+            + "so dynamic lights, spot shadows, and sun cascades scatter through the fog and "
+            + "produce volumetric light shafts. Modern model only.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("baked_light_weight", LightingCategory, RuntimeCVarType.Double, "0.45",
+            "FABLE MODEL ONLY: the modern model lights every surface from Godot's ambient and GI and emits no authored bake. One weight on every AUTHORED exterior bake — the terrain lightmap and prop "
+            + "vertex colours — so adjacent surfaces scale together. Lower hands the look "
+            + "to the live sun, lamps and their shadows, which is what makes their "
+            + "shadows READ; 1.0 is the shipped richness exactly. In the modern model "
+            + "interior lightmaps ignore this (they have no live sun to fall back on), "
+            + "and the probe ambient and flat ambient floor are never scaled."),
+
+        new("prop_probe_bake_weight", LightingCategory, RuntimeCVarType.Bool, "false",
+            "FABLE MODEL ONLY: the modern model emits no probe fill to weight. Apply baked_light_weight to STATIC PROPS the artists never baked, which fall "
+            + "back to probe ambient — a silver birch, a barrel, a door."),
+
+        new("fx_additive_gain", LightingCategory, RuntimeCVarType.Double, "1.0",
+            "How strongly the additive particle layer (fire, sparkles, spell cores — every "
+            + "ONE/ONE effect) joins the scene before the bloom extract and the tonemap. "
+            + "The original composited that layer scaled by its framebuffer brightness; "
+            + "1.0 adds it as scene radiance."),
+
+        new("android_modern_lighting", DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Mobile renderer: run lighting_model as configured (modern by default) instead of the fable "
+            + "model. Each preset sets it. Applies at the next launch.",
+            Capabilities: SettingCapabilities.MobileRenderer,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new(Refii.Renderer.Mobile.MobileNearFog.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Mobile renderer, modern lighting model: keep the haze near the camera. The modern model takes "
+            + "the first 128 m of the distance fog out of every surface for Godot's volumetric fog to "
+            + "put back, which the mobile renderer never draws. Takes effect live.",
+            Capabilities: SettingCapabilities.MobileRenderer),
+
+        new(Refii.Lighting.Engine_LeanModern.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Modern lighting model: particles keep the fable model's reach, fade and light "
+            + "cutoff, people and scenery draw without batches, and lamps take the reach and fade "
+            + "below. Much less main-thread and GPU work for nearly the same picture. Applies at "
+            + "the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new(Refii.Lighting.Engine_LeanModern.LampReachKey, DisplayCategory, RuntimeCVarType.Double, "1",
+            "Modern lighting model with android_lean_modern: how far lamps, torches and "
+            + "effect lights reach, as a multiple of the original game's reach (0.5 to 1.5). Takes effect live."),
+
+        new(Refii.Lighting.Engine_LeanModern.LampFadeKey, DisplayCategory, RuntimeCVarType.Double, "0",
+            "Modern lighting model with android_lean_modern: the share of a lamp's fade "
+            + "distance over which it fades out. 0 keeps the modern model's; 0.05 to 1. Takes effect live."),
+
+        new(Refii.Lighting.Engine_InteriorSun.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
+            "In a level whose lighting states no sun or moon (caves, crypts), the "
+            + "unlit sun is removed instead of shaded on every pixel at no brightness. "
+            + "Takes effect at the sun's next update."),
+
+        new(Refii.Renderer.Mobile.MobileNoSpotLights.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Mobile renderer: spot lights are not drawn, so surfaces skip the spot-light pass. Spot-lit "
+            + "areas lose that light. Applies at the next launch.",
+            Capabilities: SettingCapabilities.MobileRenderer,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new("cull_back_faces", VideoCategory, RuntimeCVarType.Bool, "true",
+            "Draw ordinary models from their front side only, as the original game does. "
+            + "Halves the pixel work on solid shapes. Off draws every surface from both "
+            + "sides. Trees and leaves are always drawn from both. Takes effect on the next "
+            + "level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
+
+        new("dynamic_sky_and_weather", VideoCategory, RuntimeCVarType.Bool, "false",
+            "Dynamic Sky and Weather. On draws the new procedural sky — sun, moon, stars, "
+            + "moving clouds — with weather that changes from visit to visit: rain, storms, "
+            + "fog, overcast. Off keeps the original Fable 2 sky dome and weather as shipped."),
+
+        new("dynamic_sky_lighting_override", VideoCategory, RuntimeCVarType.Bool, "false",
+            "Use the dynamic sky's sun as the scene's directional light, with elevation-dependent colour and intensity."),
+
+        new("dynamic_sky_cloud_shadows", VideoCategory, RuntimeCVarType.Bool, "false",
+            "Clouds cast moving shadows from the sun in the modern renderer; requires "
+            + "Dynamic Sky and Weather and Lighting Override."),
+
+        new("dynamic_sky_volumetric_clouds", VideoCategory, RuntimeCVarType.Bool, "false",
+            "Cloud rendering for Dynamic Sky and Weather. Off uses the 2D procedural layers. "
+            + "On raymarches a 3D cloud volume with self-shadowing. Applies immediately."),
+
+        new("dynamic_sky_weather", VideoCategory, RuntimeCVarType.String, "theme",
+            "Weather override for the dynamic sky. 'theme' lets each region decide.",
+            "theme,clear,partlycloudy,cloudy,overcast,rain,storm,snow,fog,lightrain,lightsnow,blizzard"),
+
+        new("dynamic_sky_time_of_day", VideoCategory, RuntimeCVarType.String, "auto",
+            "Time of day override for Dynamic Sky and Weather. Auto follows the game clock.",
+            "auto,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23"),
+
+        new("dynamic_sky_aurora", VideoCategory, RuntimeCVarType.String, "auto",
+            "Aurora: Auto gives each game night a 10% chance. On forces it at night; Off hides it.",
+            "auto,on,off"),
+
+        new("dynamic_sky_surface_weather", VideoCategory, RuntimeCVarType.Bool, "false",
+            "Surface Weather: rain wets exposed terrain and meshes and forms puddles on flat areas; "
+            + "snow builds up on upward-facing surfaces and melts into wetness. Off restores original materials immediately."),
+    ];
+}

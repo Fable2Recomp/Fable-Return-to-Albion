@@ -183,7 +183,7 @@ public static class Engine_LevelAmbientOcclusion
 		{
 			if (_terrainAoResolution is null)
 			{
-				int defaultRes = Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake ? 2048 : 4096;
+				int defaultRes = (Refii.Core.Engine_MemoryTier.IsLowRam || Refii.Core.Engine_Platform.IsMobileRenderer) ? 2048 : 4096;
 				try
 				{
 					int raw = Refii.Core.Engine_RefiiConfig.Int(

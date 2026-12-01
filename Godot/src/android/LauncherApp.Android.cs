@@ -33,7 +33,7 @@ public partial class LauncherApp
     /// <summary>Builds the original launcher with private Android settings and self-contained installation actions.</summary>
     private void ReadyAndroid()
     {
-        AndroidIdlePower.EnterLauncher();
+        Refii.Game.GameIdlePower.EnterLauncher();
         AndroidNativeLog.StartPump();
         AndroidLastExit.RecordOnce();
         string user = OS.GetUserDataDir();
@@ -43,16 +43,24 @@ public partial class LauncherApp
         LauncherPaths.OverrideLauncherDirectory = Engine_AppRoot.Path;
         LoadLauncherConfig();
         LauncherTheme.Load();
-        // The mods that ship in the APK, packed into the mods folder before the Mods panel
+        // The mods that ship in the APK, packed into each title's mods folder before the Mods panel
         // first lists it, as on desktop. Installed switched off; never over a copy someone has edited.
-        // They are Fable 2's: installed while Fable 2 is still the active title, before the switch's.
-        try
+        foreach (Engine_Title title in Engine_Title.All)
         {
-            foreach (string line in AndroidBundledMods.Install(Engine_AppRoot.BundledModsDirectory,
-                Refii.Assets.Engine_GameAssets.ModsRoot))
-                GD.Print("[mods] bundled " + line);
+            string archiveResource = title == Engine_Title.Fable2
+                ? AndroidBundledMods.Resource
+                : $"res://bundled-mods-{title.Folder.ToLowerInvariant()}.zip";
+            try
+            {
+                foreach (string line in AndroidBundledMods.Install(
+                    Engine_AppRoot.BundledModsDirectoryFor(title),
+                    Refii.Mods.ModWorkspace.GetDefaultModsRoot(title.AssetsDirectory),
+                    title.ModExtension,
+                    archiveResource))
+                    GD.Print($"[mods] bundled ({title.Key}) " + line);
+            }
+            catch (Exception error) { GD.PushError($"[mods] bundled mods not installed ({title.Key}): " + error.Message); }
         }
-        catch (Exception error) { GD.PushError("[mods] bundled mods not installed: " + error.Message); }
         LoadActiveTitle();
         _selectedManageTitle = Engine_Title.Active;
         SeedAndroidConfig();
@@ -105,7 +113,6 @@ public partial class LauncherApp
         _font = LoadLauncherFont();
         BuildStyles();
         ApplyStyles();
-        DrawPhoneGlyphs();
         WireMenus();
         WireTabs();
         _settingsTabs!.CurrentTab = _phone!.HasPlayableInstall ? 0 : 2;
@@ -115,8 +122,6 @@ public partial class LauncherApp
         AddPhoneDock();
         Resized += ApplyLayout;
         ApplyLayout();
-        Resized += DrawPhoneGlyphs;
-        DrawPhoneGlyphs();
         RefreshState();
         // A crash said nothing: the launcher only came back. A tester now knows it was one and how to report it.
         if (AndroidLastExit.Crashed)
@@ -190,19 +195,11 @@ public partial class LauncherApp
                     : _phone.NeedsBuild ? AndroidLauncherDock.Install.NeedsBuild : AndroidLauncherDock.Install.Ready
                 : AndroidLauncherDock.InstallOf(app, title, _apkBundle);
             states[title] = AndroidLauncherDock.State(title, active, running, install != AndroidLauncherDock.Install.Missing,
-                install == AndroidLauncherDock.Install.NeedsBuild, _phone.Status, fraction);
+                install == AndroidLauncherDock.Install.NeedsBuild, _phone.Status, fraction, Engine_Title.Active);
         }
 
         _launchDock.UpdateStates(states, showPipelineStrip: false, string.Empty, -1f, showBuildControls: false,
             isPaused: false, isStopping: false);
-    }
-
-    /// <summary>The close crosses and the settings gear as drawn icons, at the size of their text (<see cref="AndroidLauncherGlyphs"/>).</summary>
-    private void DrawPhoneGlyphs()
-    {
-        AndroidLauncherGlyphs.Apply(_drawerClose, AndroidLauncherGlyphs.Glyph.Cross);
-        AndroidLauncherGlyphs.Apply(_settingsClose, AndroidLauncherGlyphs.Glyph.Cross);
-        AndroidLauncherGlyphs.Apply(_settingsTab, AndroidLauncherGlyphs.Glyph.Gear);
     }
 
     /// <summary>Writes the accepted Android defaults into the active title's config when it has none, before
@@ -239,7 +236,7 @@ public partial class LauncherApp
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
         _phoneContainer.AddChild(_phone);
-        AndroidLauncherSettings.Prepare(Engine_AppRoot.Path, _phone.InstalledGameRoot);
+        AndroidPhoneLauncher.Prepare(Engine_AppRoot.Path, _phone.InstalledGameRoot);
     }
 
     /// <summary>Handles segmented game-scope switches on Android by switching the active phone title when idle.</summary>
@@ -320,7 +317,7 @@ public partial class LauncherApp
             RefreshInfoBody();
             return;
         }
-        _primaryButton.Text = AndroidLauncherProgress.Label(running, _phone.HasPlayableInstall, _phone.Status, _phone.NeedsBuild);
+        _primaryButton.Text = AndroidLauncherProgress.Label(running, _phone.HasPlayableInstall, _phone.Status, _phone.NeedsBuild, Engine_Title.Active);
         _primaryButton.Disabled = running;
         _progressTrack.Visible = running;
         _progressTrack.Position = _primaryButton.Position;

@@ -29,16 +29,16 @@ public static partial class Engine_MdlMaterial
     /// <summary>The vegetation flags `lite_vegetation_folds` folds (Engine_ShaderSpecialisation.VegetationDefines).</summary>
     internal const int FactFoliage = 256, FactGrass = 512, FactFoliageNormals = 1024;
 
-    /// <summary>A character's two-sided pass drawn with back faces culled (AndroidCharacterCull).</summary>
+    /// <summary>A character's two-sided pass drawn with back faces culled (Engine_CharacterCull).</summary>
     private const int FactCullBack = 2048;
 
-    /// <summary>A character's pass on its own build (AndroidCharacterShading).</summary>
+    /// <summary>A character's pass on its own build (Engine_CharacterShading).</summary>
     internal const int FactCharacter = 4096;
 
-    /// <summary>A pass with its alpha scissor on (cut-outs: leaf cards, railings, panes); AndroidVertexLitProps leaves it per-pixel.</summary>
+    /// <summary>A pass with its alpha scissor on (cut-outs: leaf cards, railings, panes); Engine_VertexLitProps leaves it per-pixel.</summary>
     internal const int FactAlphaCut = 8192;
 
-    /// <summary>A translucent (blended) pass; AndroidFlatCutouts leaves it its own light.</summary>
+    /// <summary>A translucent (blended) pass; Engine_FlatCutouts leaves it its own light.</summary>
     internal const int FactBlended = 16384;
 
     /// <summary>A pass of a model with skinned parts (MdlInfo.SkinnedCount: a character), whatever the character

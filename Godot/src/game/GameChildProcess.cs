@@ -164,6 +164,14 @@ public static class GameChildProcess
 			GD.Print("[launch] " + renderDocNote);
 		}
 
+		foreach ((string name, string value) in Refii.Core.Engine_GuestIdleWaits.Environment(config))
+		{
+			if (System.Environment.GetEnvironmentVariable(name) is null)
+			{
+				environment[name] = value;
+			}
+		}
+
 		// Ensure the bin directory is in PATH so child processes and their delay-loaded libraries
 		// (such as TracyClient.dll) can be located by the operating system loader.
 		string binDir = Refii.Core.Engine_AppRoot.BinDirectory;

@@ -16,7 +16,7 @@ public partial class GameInput : Node
 	/// <summary>Native-fixture metadata override only; production reads actual Android/window/device state.</summary>
 	internal GameInputDevicePolicy? DevicePolicyOverride { get; set; }
 
-	/// <summary>Silences the rumble and retires the phone's captured buttons (GameInput.Android.cs) when this input owner leaves the scene.</summary>
+	/// <summary>Silences the rumble and retires captured physical buttons when this input owner leaves the scene.</summary>
 	public override void _ExitTree()
 	{
 		SilenceRumble();
@@ -99,7 +99,7 @@ public partial class GameInput : Node
 		}
 
 		bool devices = HasInputFocus();
-		// The phone's physical-button capture follows the devices and the screen (GameInput.Android.cs).
+		// Physical-button edge capture follows the devices and the screen.
 		RefreshButtonCapture(devices);
 		using (Refii.Core.Engine_FramePhases.Measure("input.kbm"))
 		{
@@ -679,7 +679,7 @@ public partial class GameInput : Node
 
 		/// <summary>Merges unchanged analog polling with the caller's physical button sample.</summary>
 		/// <param name="joypad">The device whose current analog values are read.</param>
-		/// <param name="buttons">Ordinary desktop polling or the Android event-retained sample.</param>
+		/// <param name="buttons">Event-retained physical button sample combined with current polling.</param>
 		public void Merge(int joypad, uint buttons)
 		{
 			uint leftTrigger = Trigger(joypad, JoyAxis.TriggerLeft), rightTrigger = Trigger(joypad, JoyAxis.TriggerRight);
@@ -961,4 +961,231 @@ public partial class GameInput : Node
 	/// </summary>
 	private static int Axis(int pad, JoyAxis axis) =>
 		Mathf.Clamp(Mathf.RoundToInt(Input.GetJoyAxis(pad, axis) * 32767.0f), -32767, 32767);
+
+	private readonly GameJoypadButtonCapture _buttonCapture = new();
+	private GameInputButtonRoute _captureRoute;
+	private long _deliveryEpoch, _deliveryCaptureGeneration = -1;
+	private uint _deliveryMask = uint.MaxValue;
+	private int _deliveryPad0 = int.MinValue;
+
+	/// <summary>Physical joypad edge capture runs across all platforms so brief taps through slow frames are not dropped.</summary>
+	private bool CapturePhysicalButtons => DevicePolicyOverride?.CapturePhysicalButtons ?? true;
+
+	/// <summary>Captures mapped physical button events without dispatching actions; called from <see cref="_Input"/>.</summary>
+	private void CapturePhysicalButton(InputEvent inputEvent)
+	{
+		if (!CapturePhysicalButtons || inputEvent is not InputEventJoypadButton button) return;
+		_buttonCapture.RefreshDevices(ConnectedJoypadIds());
+		_buttonCapture.SetContext(HasInputFocus(), _captureRoute);
+		_buttonCapture.Capture(button.Device, JoyButtonBit(button.ButtonIndex), button.Pressed);
+	}
+
+	/// <summary>The capture's devices and route for this frame, before the pads are sampled; called from <see cref="_Process"/>.</summary>
+	private void RefreshButtonCapture(bool devices)
+	{
+		if (!CapturePhysicalButtons) return;
+		_buttonCapture.RefreshDevices(ConnectedJoypadIds());
+		_captureRoute = ReadButtonRoute();
+		_buttonCapture.SetContext(devices, _captureRoute);
+	}
+
+	/// <summary>Retires pending physical identities when this input owner leaves the scene.</summary>
+	private void RetireButtonCapture()
+	{
+		_buttonCapture.RefreshDevices(System.Array.Empty<int>());
+		if (CapturePhysicalButtons)
+			ControllerStateSink?.Invoke(new GameControllerPacket(0, false, 0, 0, 0, 0, 0, 0, 0));
+	}
+
+	/// <summary>The latest raw player-one sample before production menu ownership masks.</summary>
+	public GameControllerPacket? LastRawPacket { get; private set; }
+
+	/// <summary>The latest player-one sample after masks and held-across-unmask protection.</summary>
+	public GameControllerPacket? LastFilteredPacket { get; private set; }
+
+	/// <summary>A bounded main-thread snapshot of device identities, raw axes, assignments and masks.</summary>
+	public object DescribeControllerInput()
+	{
+		var devices = new System.Collections.Generic.List<object>();
+		foreach (int id in Input.GetConnectedJoypads())
+		{
+			if (devices.Count >= 8) break;
+			devices.Add(new
+			{
+				id, name = Input.GetJoyName(id), guid = Input.GetJoyGuid(id), known = Input.IsJoyKnown(id),
+				selected_guest_pad = System.Array.IndexOf(_padDevice, id), buttons = JoypadButtons(id),
+				left_x = Input.GetJoyAxis(id, JoyAxis.LeftX), left_y = Input.GetJoyAxis(id, JoyAxis.LeftY),
+				right_x = Input.GetJoyAxis(id, JoyAxis.RightX), right_y = Input.GetJoyAxis(id, JoyAxis.RightY),
+				left_trigger = Input.GetJoyAxis(id, JoyAxis.TriggerLeft),
+				right_trigger = Input.GetJoyAxis(id, JoyAxis.TriggerRight)
+			});
+		}
+		return new
+		{
+			devices, selected_pad0_device = _padDevice[0], focused = HasInputFocus(),
+			raw_packet = LastRawPacket, filtered_packet = LastFilteredPacket,
+			title_input = Engine_TitleGame.Active.Input.Describe(),
+			physical_button_capture = CapturePhysicalButtons, captured_button_overflows = _buttonCapture.Overflows,
+			touch_mode = Engine_UiInputMode.Touch, touch_hold = Touch,
+			pointer_free = Engine_UiPointer.Free, pointer_canvas = Engine_UiPointer.Canvas?.ToString(),
+			mouse_mode = Input.MouseMode.ToString(), playing = Playing, in_overlay = InOverlay,
+			transport = ControllerStateSink == null ? "direct desktop bridge" : "single-player guest-owner mailbox"
+		};
+	}
+
+	/// <summary>Pad 0's packet with the phase publication the mailbox retains until the guest has read it.</summary>
+	private GameControllerPacket WithPhysicalPublication(GameControllerPacket packet, GameTitleInput.Published published)
+	{
+		if (CapturePhysicalButtons && ControllerStateSink != null)
+		{
+			if (_deliveryCaptureGeneration != _buttonCapture.ContextGeneration ||
+				_deliveryMask != published.MaskBits || _deliveryPad0 != _padDevice[0])
+			{
+				++_deliveryEpoch;
+				_deliveryCaptureGeneration = _buttonCapture.ContextGeneration;
+				_deliveryMask = published.MaskBits;
+				_deliveryPad0 = _padDevice[0];
+			}
+
+			bool focus = HasInputFocus();
+			GameControllerPhysicalPublication? physical = LastFilteredPacket?.Physical;
+			if (physical is null || physical.Epoch != _deliveryEpoch || physical.Enabled != focus ||
+				physical.Buttons != published.PhysicalButtons || physical.OtherButtons != published.OtherButtons)
+			{
+				physical = new GameControllerPhysicalPublication(_deliveryEpoch, focus, published.PhysicalButtons, published.OtherButtons);
+			}
+
+			packet = packet with { Physical = physical };
+		}
+
+		return packet;
+	}
+
+	/// <summary>Keeps pad 0's raw and filtered samples for <see cref="DescribeControllerInput"/>.</summary>
+	private void RecordPad0Packets(int pad, bool connected, PadState state, GameControllerPacket packet)
+	{
+		if (LastRawPacket is not { } raw || raw.Pad != pad || raw.Connected != connected ||
+			raw.Buttons != state.Buttons || raw.LeftTrigger != state.LeftTrigger ||
+			raw.RightTrigger != state.RightTrigger || raw.LeftX != state.LeftX ||
+			raw.LeftY != state.LeftY || raw.RightX != state.RightX || raw.RightY != state.RightY ||
+			raw.Physical is not null)
+		{
+			LastRawPacket = new GameControllerPacket(pad, connected, state.Buttons,
+				state.LeftTrigger, state.RightTrigger, state.LeftX, state.LeftY, state.RightX, state.RightY);
+		}
+
+		LastFilteredPacket = packet;
+		GuestPad0Buttons = packet.Physical is { } physical ? physical.Buttons | physical.OtherButtons : packet.Buttons;
+	}
+
+	/// <summary>The buttons pad 0 last handed the guest, after every mask, claim and press.</summary>
+	public static uint GuestPad0Buttons { get; private set; }
+
+	private readonly System.Collections.Generic.List<int> _connectedJoypadIds = new();
+
+	private System.Collections.Generic.List<int> ConnectedJoypadIds()
+	{
+		_connectedJoypadIds.Clear();
+		foreach ((int id, _) in ConnectedJoypadStates())
+		{
+			_connectedJoypadIds.Add(id);
+		}
+
+		return _connectedJoypadIds;
+	}
+
+	private uint PhysicalButtons(int device) => CapturePhysicalButtons
+		? _buttonCapture.Sample(device, JoypadButtons(device)) : JoypadButtons(device);
+
+	/// <summary>Screen rectangles held by host overlay UI (Options panels); touch controls leave pointer events there alone.</summary>
+	public static System.Action<System.Collections.Generic.List<Rect2>>? HostUiRects { get; set; }
+
+	private readonly System.Collections.Generic.List<Rect2> _hostUiRects = new();
+
+	private bool OnHostUi(InputEvent inputEvent)
+	{
+		if (HostUiRects is not { } rects || inputEvent is not InputEventMouse mouse) return false;
+		_hostUiRects.Clear();
+		rects(_hostUiRects);
+		if (_hostUiRects.Count == 0) return false;
+		Vector2 canvas = GetViewport().GetFinalTransform().AffineInverse() * mouse.Position;
+		foreach (Rect2 rect in _hostUiRects)
+			if (rect.HasPoint(canvas)) return true;
+		return false;
+	}
+
+	/// <summary>Runtime config key scaling joypad and handheld vibration strength (1..100%).</summary>
+	public const string VibrationStrengthKey = "vibration_strength";
+
+	/// <summary>Default desktop vibration strength percentage.</summary>
+	public const int DesktopVibrationStrengthDefault = 100;
+
+	/// <summary>Default mobile/handheld vibration strength percentage.</summary>
+	public const int MobileVibrationStrengthDefault = 50;
+
+	/// <summary>Rumble strength multiplier as a fraction (0.01..1.0).</summary>
+	public static float VibrationStrength { get; private set; } = 1f;
+
+	/// <summary>Computes the normalized vibration multiplier from configuration and platform defaults.</summary>
+	public static float ResolveVibrationStrength(
+		System.Collections.Generic.IReadOnlyDictionary<string, string> values,
+		bool isMobileOs)
+	{
+		int fallback = isMobileOs ? MobileVibrationStrengthDefault : DesktopVibrationStrengthDefault;
+		return Mathf.Clamp(Engine_RefiiConfig.Int(values, VibrationStrengthKey, fallback), 1, 100) / 100f;
+	}
+
+	/// <summary>Reads <see cref="VibrationStrength"/> with the other control settings.</summary>
+	private static void ReadVibrationStrength(System.Collections.Generic.IReadOnlyDictionary<string, string> values) =>
+		VibrationStrength = ResolveVibrationStrength(values, Engine_Platform.IsMobileOs);
+
+	/// <summary>A captured press not yet sampled, so a tap already released before this frame still claims a pad.</summary>
+	private uint PendingPhysicalButtons(int device) =>
+		CapturePhysicalButtons ? _buttonCapture.PendingButtons(device) : 0;
+
+	private GameInputButtonRoute ReadButtonRoute() =>
+		DevicePolicyOverride is { } policy ? policy.Route : Engine_TitleGame.Active.Input.ButtonRoute();
+
+	internal static uint JoyButtonBit(JoyButton button) => button switch
+	{
+		JoyButton.DpadUp => DpadUp, JoyButton.DpadDown => DpadDown,
+		JoyButton.DpadLeft => DpadLeft, JoyButton.DpadRight => DpadRight,
+		JoyButton.Start => Start, JoyButton.Back => Back,
+		JoyButton.LeftStick => LeftThumb, JoyButton.RightStick => RightThumb,
+		JoyButton.LeftShoulder => LeftShoulder, JoyButton.RightShoulder => RightShoulder,
+		JoyButton.A => ButtonA, JoyButton.B => ButtonB, JoyButton.X => ButtonX, JoyButton.Y => ButtonY,
+		_ => 0,
+	};
+
+	private static readonly Engine_HandheldRumble _handheldRumble = new();
+
+	/// <summary>Drives pad 0's rumble on a mobile handheld's own vibrator while touch controls are active and no controller holds pad 0.</summary>
+	private static void DriveHandheldRumble(bool devices)
+	{
+		uint left = 0;
+		uint right = 0;
+		bool stated = devices && ControllerVibration && Engine_Platform.IsMobileOs && Engine_UiInputMode.Touch &&
+			_padDevice[0] < 0 && HostBridge.TryGetVibration(0, out left, out right);
+		ApplyHandheldRumble(stated ? _handheldRumble.Observe(left, right, Time.GetTicksMsec()) : _handheldRumble.Silence());
+	}
+
+	private static void ApplyHandheldRumble(Engine_HandheldRumble.Verdict verdict)
+	{
+		switch (verdict)
+		{
+			case Engine_HandheldRumble.Verdict.Pulse:
+				Input.VibrateHandheld(Engine_HandheldRumble.PulseMs, _handheldRumble.Amplitude * VibrationStrength);
+				break;
+			case Engine_HandheldRumble.Verdict.Stop:
+				Input.VibrateHandheld(Engine_HandheldRumble.StopMs, Engine_HandheldRumble.StopAmplitude);
+				break;
+		}
+	}
+
+	/// <summary>Stops the handheld vibrator alongside joypads (<see cref="SilenceRumble"/>).</summary>
+	private static void SilenceHandheldRumble() => ApplyHandheldRumble(_handheldRumble.Silence());
+
+	/// <summary>Pad 0's handheld rumble state for diagnostics.</summary>
+	public static (bool Running, float Amplitude) HandheldRumbleReadout() =>
+		(_handheldRumble.Running, _handheldRumble.Amplitude);
 }

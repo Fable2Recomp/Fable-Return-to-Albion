@@ -11,12 +11,12 @@ namespace Refii.Tests;
 [TestSuite]
 public sealed class AndroidTextureUploadPolicyTests
 {
-    /// <summary>Desktop retains all source formats without consulting an Android renderer.</summary>
+    /// <summary>Disabled or desktop BC policies retain all source formats without consulting a renderer.</summary>
     [TestCase]
     public void DesktopDoesNotQueryOrChangeImageStorage()
     {
         int queries = 0;
-        var policy = AndroidTextureUploadPolicy.Capture(false, _ => { queries++; return false; });
+        var policy = Engine_TextureFormatPolicy.Capture(false, _ => { queries++; return false; });
         foreach (Image.Format format in new[] { Image.Format.Dxt1, Image.Format.Dxt3,
             Image.Format.Dxt5, Image.Format.RgtcR, Image.Format.RgtcRg, Image.Format.Rgb8 })
             AssertThat(policy.Target(format)).IsEqual(format);
@@ -27,22 +27,22 @@ public sealed class AndroidTextureUploadPolicyTests
     [TestCase]
     public void OnlyLargeExpandedNormalMapsDropTheirTopMip()
     {
-        int edge = AndroidTextureUploadPolicy.ReducedNormalMapMinimumEdge;
-        var low = AndroidTextureUploadPolicy.Capture(true, _ => false, reduceNormalMaps: true);
+        int edge = Engine_TextureFormatPolicy.ReducedNormalMapMinimumEdge;
+        var low = Engine_TextureFormatPolicy.Capture(true, _ => false, reduceNormalMaps: true);
         AssertThat(low.DropsTopMip(Image.Format.RgtcRg, edge, edge, true)).IsTrue();
         AssertThat(low.DropsTopMip(Image.Format.RgtcRg, edge, edge / 2, true)).IsFalse();
         AssertThat(low.DropsTopMip(Image.Format.RgtcRg, edge, edge, false)).IsFalse();
         AssertThat(low.DropsTopMip(Image.Format.Dxt5, edge, edge, true)).IsFalse();
-        int colour = AndroidTextureUploadPolicy.ReducedColorMapMinimumEdge;
+        int colour = Engine_TextureFormatPolicy.ReducedColorMapMinimumEdge;
         AssertThat(low.DropsTopMip(Image.Format.Dxt5, colour, colour, true)).IsTrue();
         AssertThat(low.DropsTopMip(Image.Format.Dxt1, colour, colour, true)).IsTrue();
         AssertThat(low.DropsTopMip(Image.Format.Dxt1, colour, colour, false)).IsFalse();
         AssertThat(low.DropsTopMip(Image.Format.Dxt3, colour, colour, true)).IsFalse();
-        var withBc5 = AndroidTextureUploadPolicy.Capture(true, _ => true, reduceNormalMaps: true);
+        var withBc5 = Engine_TextureFormatPolicy.Capture(true, _ => true, reduceNormalMaps: true);
         AssertThat(withBc5.DropsTopMip(Image.Format.RgtcRg, edge, edge, true)).IsFalse();
-        var plenty = AndroidTextureUploadPolicy.Capture(true, _ => false);
+        var plenty = Engine_TextureFormatPolicy.Capture(true, _ => false);
         AssertThat(plenty.DropsTopMip(Image.Format.RgtcRg, edge, edge, true)).IsFalse();
-        var desktop = AndroidTextureUploadPolicy.Capture(false, _ => false, reduceNormalMaps: true);
+        var desktop = Engine_TextureFormatPolicy.Capture(false, _ => false, reduceNormalMaps: true);
         AssertThat(desktop.DropsTopMip(Image.Format.RgtcRg, edge, edge, true)).IsFalse();
     }
 
@@ -50,16 +50,16 @@ public sealed class AndroidTextureUploadPolicyTests
     [TestCase]
     public void TotalMemoryReadsFromMeminfo()
     {
-        AssertThat(Refii.Game.AndroidMemoryRelease.MemTotalKilobytes("MemFree: 12 kB\nMemTotal:     5593256 kB\n")).IsEqual(5593256L);
-        AssertThat(Refii.Game.AndroidMemoryRelease.MemTotalKilobytes("MemTotal: lots\n")).IsEqual(0L);
-        AssertThat(Refii.Game.AndroidMemoryRelease.MemTotalKilobytes("MemFree: 12 kB\n")).IsEqual(0L);
+        AssertThat(Refii.Core.Engine_MemoryTier.MemTotalKilobytes("MemFree: 12 kB\nMemTotal:     5593256 kB\n")).IsEqual(5593256L);
+        AssertThat(Refii.Core.Engine_MemoryTier.MemTotalKilobytes("MemTotal: lots\n")).IsEqual(0L);
+        AssertThat(Refii.Core.Engine_MemoryTier.MemTotalKilobytes("MemFree: 12 kB\n")).IsEqual(0L);
     }
 
     /// <summary>Each unsupported BC family uses precisely the renderer's color/channel fallback.</summary>
     [TestCase]
     public void UnsupportedFormatsMatchGodotFallbackChannels()
     {
-        var policy = AndroidTextureUploadPolicy.Capture(true, _ => false);
+        var policy = Engine_TextureFormatPolicy.Capture(true, _ => false);
         AssertThat(policy.Target(Image.Format.Dxt1)).IsEqual(Image.Format.Rgba8);
         AssertThat(policy.Target(Image.Format.Dxt3)).IsEqual(Image.Format.Rgba8);
         AssertThat(policy.Target(Image.Format.Dxt5)).IsEqual(Image.Format.Rgba8);
@@ -75,7 +75,7 @@ public sealed class AndroidTextureUploadPolicyTests
     [TestCase]
     public void SupportedCompressedFormatsArePreservedIndividually()
     {
-        var policy = AndroidTextureUploadPolicy.Capture(true, format =>
+        var policy = Engine_TextureFormatPolicy.Capture(true, format =>
             format is RenderingDevice.DataFormat.Bc1RgbUnormBlock or
                 RenderingDevice.DataFormat.Bc5UnormBlock or RenderingDevice.DataFormat.R8G8B8Unorm);
         AssertThat(policy.Target(Image.Format.Dxt1)).IsEqual(Image.Format.Dxt1);
@@ -90,7 +90,7 @@ public sealed class AndroidTextureUploadPolicyTests
     public void SnapshotSurvivesParallelWorkersAndUniformArraySlices()
     {
         var queried = new HashSet<RenderingDevice.DataFormat>();
-        var policy = AndroidTextureUploadPolicy.Capture(true, format => { queried.Add(format); return false; });
+        var policy = Engine_TextureFormatPolicy.Capture(true, format => { queried.Add(format); return false; });
         AssertThat(queried.Count).IsEqual(7);
         var targets = new Image.Format[32];
         Parallel.For(0, targets.Length, slice =>
@@ -99,5 +99,38 @@ public sealed class AndroidTextureUploadPolicyTests
         });
         foreach (Image.Format target in targets) AssertThat(target).IsEqual(Image.Format.Rg8);
         AssertThat(queried.Count).IsEqual(7);
+    }
+
+    [TestCase]
+    public void CapabilityProbeOnlyRunsOnMobileRendererOrArmOutsideTestHost()
+    {
+        AssertThat(Engine_TexturePrepare.ShouldProbeDeviceCapabilities(
+            isTestHost: true, isMobileRenderer: true, System.Runtime.InteropServices.Architecture.Arm64)).IsFalse();
+        AssertThat(Engine_TexturePrepare.ShouldProbeDeviceCapabilities(
+            isTestHost: false, isMobileRenderer: false, System.Runtime.InteropServices.Architecture.X64)).IsFalse();
+        AssertThat(Engine_TexturePrepare.ShouldProbeDeviceCapabilities(
+            isTestHost: false, isMobileRenderer: true, System.Runtime.InteropServices.Architecture.X64)).IsTrue();
+        AssertThat(Engine_TexturePrepare.ShouldProbeDeviceCapabilities(
+            isTestHost: false, isMobileRenderer: false, System.Runtime.InteropServices.Architecture.Arm64)).IsTrue();
+    }
+
+    [TestCase]
+    public void RequiresPreparationReflectsSupportedFormats()
+    {
+        var desktopDefault = Engine_TextureFormatPolicy.Capture(false, _ => false);
+        AssertThat(desktopDefault.RequiresPreparation).IsFalse();
+        AssertThat(desktopDefault.RequiresBcPreparation).IsFalse();
+
+        var allSupported = Engine_TextureFormatPolicy.Capture(true, _ => true);
+        AssertThat(allSupported.RequiresPreparation).IsFalse();
+        AssertThat(allSupported.RequiresBcPreparation).IsFalse();
+
+        var noRgb8Only = new Engine_TextureFormatPolicy(true, Bc1: true, Bc2: true, Bc3: true, Bc4: true, Bc5: true, Rgb8: false);
+        AssertThat(noRgb8Only.RequiresPreparation).IsTrue();
+        AssertThat(noRgb8Only.RequiresBcPreparation).IsFalse();
+
+        var mobileNoBc5 = new Engine_TextureFormatPolicy(true, Bc1: true, Bc2: true, Bc3: true, Bc4: true, Bc5: false, Rgb8: true);
+        AssertThat(mobileNoBc5.RequiresPreparation).IsTrue();
+        AssertThat(mobileNoBc5.RequiresBcPreparation).IsTrue();
     }
 }

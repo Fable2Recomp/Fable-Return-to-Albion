@@ -460,7 +460,7 @@ public sealed class DynamicShadowsAndGpuBakeTests
 	{
 		string root = GodotRoot();
 		string gpuBaker = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_GpuBvhBaker.cs"));
-		string androidBake = File.ReadAllText(Path.Combine(root, "src/android/AndroidBakedShadows.cs"));
+		string androidBake = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_BakePolicy.cs"));
 		string prebuild = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_LevelShadowPrebuild.cs"));
 		string gameWorld = File.ReadAllText(Path.Combine(root, "src/game/GameWorld.cs"));
 		string framePhases = File.ReadAllText(Path.Combine(root, "src/Engine/core/Engine_FramePhases.cs"));

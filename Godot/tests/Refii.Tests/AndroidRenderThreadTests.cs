@@ -2,6 +2,7 @@ using GdUnit4;
 using Refii.AndroidRuntime;
 using Refii.Launcher.Core;
 using System.Collections.Generic;
+using System.Linq;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
@@ -10,24 +11,28 @@ namespace Refii.Tests;
 [TestSuite]
 public sealed class AndroidRenderThreadTests
 {
-    /// <summary>Unset is Godot's default; only an explicit true asks for the separate thread.</summary>
+    /// <summary>Lossless separate render thread defaults on unless explicitly turned off, and is not owned by presets.</summary>
     [TestCase]
-    public void OffUnlessTheTomlSaysTrue()
+    public void OnUnlessTheTomlSaysFalse()
     {
-        AssertThat(AndroidRenderThread.Configured(new Dictionary<string, string>())).IsFalse();
+        AssertThat(AndroidRenderThread.Configured(new Dictionary<string, string>())).IsTrue();
         AssertThat(AndroidRenderThread.Configured(new Dictionary<string, string> { ["android_render_thread"] = "false" })).IsFalse();
         AssertThat(AndroidRenderThread.Configured(new Dictionary<string, string> { ["android_render_thread"] = "true" })).IsTrue();
         AssertThat(AndroidRenderThread.Configured(new Dictionary<string, string> { ["android_render_thread"] = "\"true\"" })).IsTrue();
-        // The desktop key the launcher has already written into Android configs at its default.
-        AssertThat(AndroidRenderThread.Configured(new Dictionary<string, string> { ["render_thread"] = "true" })).IsFalse();
+        // The desktop key is ignored by AndroidRenderThread.
+        AssertThat(AndroidRenderThread.Configured(new Dictionary<string, string> { ["render_thread"] = "false" })).IsTrue();
     }
 
-    /// <summary>Every graphics preset asks for the thread; a phone on Custom keeps what it set.</summary>
+    /// <summary>Presets leave the lossless render-thread flag out so the CVar default governs it across the board.</summary>
     [TestCase]
-    public void EveryPresetRunsTheRenderThread()
+    public void PresetsOmitLosslessRenderThreadFlag()
     {
-        foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
-            AssertThat(AndroidRenderThread.Configured(GraphicsPresets.Values(preset)!)).IsTrue();
+        AssertThat(RuntimeCVarSet.All.First(d => d.Name == AndroidRenderThread.Key).DefaultValue).IsEqual("true");
+        foreach (string preset in GraphicsPresets.Order)
+        {
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(AndroidRenderThread.Key)).IsFalse();
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.DesktopForwardPlus)!.ContainsKey(AndroidRenderThread.Key)).IsFalse();
+        }
     }
 
     /// <summary>No file and nothing to state writes nothing; stating it makes the section.</summary>

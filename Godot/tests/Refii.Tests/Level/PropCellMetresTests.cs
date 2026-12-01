@@ -25,10 +25,10 @@ public class PropCellMetresTests
     [TestCase]
     public void TheKeyIsRegisteredOffWithAPlayersName()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_LevelProps.PropCellKey);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_LevelProps.PropCellKey);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("0");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_LevelProps.PropCellKey)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Engine_LevelProps.PropCellKey)).IsTrue();
     }
 
     [TestCase]

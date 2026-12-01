@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using GdUnit4;
 using Refii.AndroidRuntime;
+using Refii.Entities;
 using Refii.Launcher.Core;
 using Refii.Models;
 using static GdUnit4.Assertions;
@@ -13,9 +14,9 @@ using static GdUnit4.Assertions;
 namespace Refii.Tests;
 
 /// <summary>
-/// The characters' own lite builds (<see cref="AndroidCharacterShading"/>: `android_character_lite`,
+/// The characters' own lite builds (<see cref="Engine_CharacterShading"/>: `android_character_lite`,
 /// `android_character_normal_maps`, `android_character_fragment_world`, `android_character_ground_ao`) and the
-/// far bodies' single pass (`android_character_far_single_pass_metres`, <see cref="AndroidCharacterLevers"/>).
+/// far bodies' single pass (`android_character_far_single_pass_metres`, <see cref="Engine_CharacterLevers"/>).
 /// </summary>
 [TestSuite]
 public sealed class AndroidCharacterShadingTests
@@ -52,14 +53,14 @@ public sealed class AndroidCharacterShadingTests
             (Engine_CharacterShading.NormalMapsKey, "full", RuntimeCVarType.String),
             (Engine_CharacterShading.FragmentWorldKey, "false", RuntimeCVarType.Bool),
             (Engine_CharacterShading.GroundAoKey, "near", RuntimeCVarType.String),
-            (AndroidCharacterLevers.FarSinglePassKey, "0", RuntimeCVarType.Double),
+            (Engine_CharacterLevers.FarSinglePassKey, "0", RuntimeCVarType.Double),
         })
         {
-            RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
+            RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == key);
             AssertThat(row).OverrideFailureMessage(key).IsNotNull();
             AssertThat(row!.DefaultValue).OverrideFailureMessage(key).IsEqual(value);
             AssertThat(row.Type).OverrideFailureMessage(key).IsEqual(type);
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).OverrideFailureMessage(key).IsTrue();
+            AssertThat(SettingMetadata.HasExplicit(key)).OverrideFailureMessage(key).IsTrue();
         }
     }
 
@@ -80,9 +81,9 @@ public sealed class AndroidCharacterShadingTests
         AssertThat(Engine_CharacterShading.ParseGround("off") == Engine_CharacterShading.GroundAo.Off).IsTrue();
         AssertThat(Engine_CharacterShading.ParseGround("sideways") == Engine_CharacterShading.GroundAo.Near).IsTrue();
         AssertThat(Engine_CharacterShading.Wanted(new Dictionary<string, string> { [Engine_CharacterShading.NormalMapsKey] = "direct" }).FastNormalMaps).IsFalse();
-        AssertThat(AndroidCharacterLevers.WantedPassMetres(new Dictionary<string, string>())).IsEqual(0f);
-        AssertThat(AndroidCharacterLevers.WantedPassMetres(new Dictionary<string, string> { [AndroidCharacterLevers.FarSinglePassKey] = "15" })).IsEqual(15f);
-        AssertThat(AndroidCharacterLevers.WantedPassMetres(new Dictionary<string, string> { [AndroidCharacterLevers.FarSinglePassKey] = "-2" })).IsEqual(0f);
+        AssertThat(Engine_CharacterLevers.WantedPassMetres(new Dictionary<string, string>())).IsEqual(0f);
+        AssertThat(Engine_CharacterLevers.WantedPassMetres(new Dictionary<string, string> { [Engine_CharacterLevers.FarSinglePassKey] = "15" })).IsEqual(15f);
+        AssertThat(Engine_CharacterLevers.WantedPassMetres(new Dictionary<string, string> { [Engine_CharacterLevers.FarSinglePassKey] = "-2" })).IsEqual(0f);
     }
 
     /// <summary>Only models with skinned parts, and only with a setting on.</summary>
@@ -183,10 +184,10 @@ public sealed class AndroidCharacterShadingTests
         AssertThat(lite).Contains("Engine_CharacterShading.For(info)");
         AssertThat(lite).Contains("Engine_CharacterShading.Defines(path)");
         AssertThat(Source("res://src/Engine/material/Engine_ShaderSpecialisation.cs")).Contains("Engine_CharacterShading.On.Any");
-        AssertThat(Source("res://src/android/AndroidTranslucentPass.cs")).Contains("Engine_CharacterShading.On.Any");
+        AssertThat(Source("res://src/Engine/material/Engine_ShaderQualityOptions.cs")).Contains("Engine_CharacterShading.On.Any");
     }
 
-    /// <summary>Off a phone no character build is made and the shared material keys are as they were.</summary>
+    /// <summary>Unset, no character build is made and the shared material keys are as they were.</summary>
     [TestCase]
     public void TheDesktopKeepsTheWorldsBuilds()
     {
@@ -197,18 +198,20 @@ public sealed class AndroidCharacterShadingTests
 
         AssertThat(Engine_CharacterShading.On).IsEqual(Engine_CharacterShading.Defaults);
         AssertThat(Engine_CharacterShading.For(new MdlInfo { SkinnedCount = 2 })).IsFalse();
-        AssertThat(AndroidTranslucentPass.KeyPart(new MdlInfo { SkinnedCount = 2 })).IsEqual(string.Empty);
-        AssertThat(AndroidCharacterLevers.FarSinglePassMetres).IsEqual(0f);
+        AssertThat(Engine_TranslucentPass.KeyPart(new MdlInfo { SkinnedCount = 2 })).IsEqual(string.Empty);
+        AssertThat(Engine_CharacterLevers.FarSinglePassMetres).IsEqual(0f);
     }
 
     /// <summary>The single pass is the title's cutout reference, and only a translucent surface's pair takes it.</summary>
     [TestCase]
     public void TheFarSinglePassIsTheTranslucentPairsOpaquePass()
     {
-        AssertThat(AndroidCharacterLevers.CutoutAlpha).IsEqual(128.5f / 255.0f);
-        AssertThat(AndroidCharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardPath, Engine_ShaderFamily.StandardTranslucentPath)).IsTrue();
-        AssertThat(AndroidCharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardCulledPath, Engine_ShaderFamily.StandardTranslucentPath)).IsFalse();
-        AssertThat(AndroidCharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardPath, Engine_ShaderFamily.StandardPath)).IsFalse();
+        AssertThat(Engine_CharacterLevers.CutoutAlpha).IsEqual(128.5f / 255.0f);
+        AssertThat(Engine_CharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardPath, Engine_ShaderFamily.StandardTranslucentPath)).IsTrue();
+        AssertThat(Engine_CharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardCutoutCulledPath, Engine_ShaderFamily.StandardTranslucentCulledPath)).IsTrue();
+        AssertThat(Engine_CharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardCutoutCulledPath, Engine_ShaderFamily.StandardTranslucentPath)).IsFalse();
+        AssertThat(Engine_CharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardCulledPath, Engine_ShaderFamily.StandardTranslucentPath)).IsFalse();
+        AssertThat(Engine_CharacterLevers.IsTranslucentPair(Engine_ShaderFamily.StandardPath, Engine_ShaderFamily.StandardPath)).IsFalse();
         // Engine_MdlMaterial's own constant, which the single-pass copy repeats.
         AssertThat(Source("res://src/Engine/material/Engine_MdlMaterial.cs")).Contains("private const float CutoutAlpha = 128.5f / 255.0f;");
     }

@@ -54,13 +54,14 @@ public static class AndroidLauncherDock
     /// <param name="status">The installer's current status line.</param>
     /// <param name="fraction">The installer's progress, 0-1.</param>
     public static TitleCardState State(Engine_Title title, bool active, bool installing, bool installed,
-        bool needsBuild, string status, float fraction)
+        bool needsBuild, string status, float fraction, Engine_Title? activeTitle = null)
     {
         if (installing)
         {
+            string busyName = (activeTitle ?? Engine_Title.Active).Name;
             return active
                 ? Card(title, TitleCardActionKind.None, ProgressLabel.BuildButtonLabel("Installing", status), status, false, true, fraction)
-                : Card(title, TitleCardActionKind.None, installed ? "Play" : "Install", $"Busy ({Engine_Title.Active.Name})", false, false, 0f);
+                : Card(title, TitleCardActionKind.None, installed ? "Play" : "Install", $"Busy ({busyName})", false, false, 0f);
         }
 
         if (installed && needsBuild)

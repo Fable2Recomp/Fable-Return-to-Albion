@@ -4,13 +4,14 @@ using GdUnit4;
 using Godot;
 using Refii.AndroidRuntime;
 using Refii.Core;
+using Refii.Entities;
 using Refii.Launcher.Core;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
 /// <summary>
-/// The rigid entity props' levers (AndroidEntityProps): `android_entity_batches`,
+/// The rigid entity props' levers (Engine_EntityPropLevers): `android_entity_batches`,
 /// `android_entity_batch_cell_metres`, `android_entity_prop_lod_bias`, `android_entity_prop_distance_scale`,
 /// and the shared range rule's reach scale they ride on.
 /// </summary>
@@ -26,55 +27,50 @@ public sealed class AndroidEntityPropsTests
     [TestCase]
     public void ModeIsAutoUnlessStated()
     {
-        AssertThat(AndroidEntityProps.Mode(new Dictionary<string, string>())).IsEqual(AndroidEntityProps.Auto);
-        AssertThat(AndroidEntityProps.Mode(With(AndroidEntityProps.BatchesKey, "\"cells\""))).IsEqual(AndroidEntityProps.Cells);
-        AssertThat(AndroidEntityProps.Mode(With(AndroidEntityProps.BatchesKey, "ON"))).IsEqual(AndroidEntityProps.On);
-        AssertThat(AndroidEntityProps.Mode(With(AndroidEntityProps.BatchesKey, "off"))).IsEqual(AndroidEntityProps.Off);
-        AssertThat(AndroidEntityProps.Mode(With(AndroidEntityProps.BatchesKey, "sometimes"))).IsEqual(AndroidEntityProps.Auto);
+        AssertThat(Engine_EntityPropLevers.Mode(new Dictionary<string, string>())).IsEqual(Engine_EntityPropLevers.Auto);
+        AssertThat(Engine_EntityPropLevers.Mode(With(Engine_EntityPropLevers.BatchesKey, "\"cells\""))).IsEqual(Engine_EntityPropLevers.Cells);
+        AssertThat(Engine_EntityPropLevers.Mode(With(Engine_EntityPropLevers.BatchesKey, "ON"))).IsEqual(Engine_EntityPropLevers.On);
+        AssertThat(Engine_EntityPropLevers.Mode(With(Engine_EntityPropLevers.BatchesKey, "off"))).IsEqual(Engine_EntityPropLevers.Off);
+        AssertThat(Engine_EntityPropLevers.Mode(With(Engine_EntityPropLevers.BatchesKey, "sometimes"))).IsEqual(Engine_EntityPropLevers.Auto);
     }
 
-    /// <summary>Auto is what the phone did before: off under lean modern, upstream's 64 m batching otherwise.</summary>
+    /// <summary>Auto tracks lean modern: off under lean modern, upstream's 64 m batching otherwise.</summary>
     [TestCase]
     public void AutoKeepsThePhonesFormerBatching()
     {
-        AssertThat(AndroidEntityProps.Batching(AndroidEntityProps.Auto, true, 8f) == (false, 64f)).IsTrue();
-        AssertThat(AndroidEntityProps.Batching(AndroidEntityProps.Auto, false, 8f) == (true, 64f)).IsTrue();
-        AssertThat(AndroidEntityProps.Batching(AndroidEntityProps.On, true, 8f) == (true, 64f)).IsTrue();
-        AssertThat(AndroidEntityProps.Batching(AndroidEntityProps.Off, false, 8f) == (false, 64f)).IsTrue();
-        AssertThat(AndroidEntityProps.Batching(AndroidEntityProps.Cells, true, 8f) == (true, 8f)).IsTrue();
-        AssertThat(AndroidEntityProps.MaxCellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
+        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Auto, true, 8f) == (false, 64f)).IsTrue();
+        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Auto, false, 8f) == (true, 64f)).IsTrue();
+        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.On, true, 8f) == (true, 64f)).IsTrue();
+        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Off, false, 8f) == (false, 64f)).IsTrue();
+        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Cells, true, 8f) == (true, 8f)).IsTrue();
+        AssertThat(Engine_EntityPropLevers.MaxCellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
     }
 
     /// <summary>The cell defaults to 8 m and is held to 4..64; the bias to 0.1..4 and the distance to 0.25..2, 1 unless set.</summary>
     [TestCase]
     public void ValuesAreClamped()
     {
-        AssertThat(AndroidEntityProps.WantedCell(new Dictionary<string, string>())).IsEqual(8f);
-        AssertThat(AndroidEntityProps.WantedCell(With(AndroidEntityProps.CellKey, "1"))).IsEqual(4f);
-        AssertThat(AndroidEntityProps.WantedCell(With(AndroidEntityProps.CellKey, "500"))).IsEqual(64f);
-        AssertThat(AndroidEntityProps.WantedCell(With(AndroidEntityProps.CellKey, "-2"))).IsEqual(8f);
-        AssertThat(AndroidEntityProps.WantedBias(new Dictionary<string, string>())).IsEqual(1f);
-        AssertThat(AndroidEntityProps.WantedBias(With(AndroidEntityProps.LodBiasKey, "0.5"))).IsEqual(0.5f);
-        AssertThat(AndroidEntityProps.WantedBias(With(AndroidEntityProps.LodBiasKey, "0"))).IsEqual(1f);
-        AssertThat(AndroidEntityProps.WantedBias(With(AndroidEntityProps.LodBiasKey, "9"))).IsEqual(4f);
-        AssertThat(AndroidEntityProps.WantedDistance(new Dictionary<string, string>())).IsEqual(1f);
-        AssertThat(AndroidEntityProps.WantedDistance(With(AndroidEntityProps.DistanceKey, "0.75"))).IsEqual(0.75f);
-        AssertThat(AndroidEntityProps.WantedDistance(With(AndroidEntityProps.DistanceKey, "0.1"))).IsEqual(0.25f);
-        AssertThat(AndroidEntityProps.WantedDistance(With(AndroidEntityProps.DistanceKey, "5"))).IsEqual(2f);
+        AssertThat(Engine_EntityPropLevers.WantedCell(new Dictionary<string, string>())).IsEqual(8f);
+        AssertThat(Engine_EntityPropLevers.WantedCell(With(Engine_EntityPropLevers.CellKey, "1"))).IsEqual(4f);
+        AssertThat(Engine_EntityPropLevers.WantedCell(With(Engine_EntityPropLevers.CellKey, "500"))).IsEqual(64f);
+        AssertThat(Engine_EntityPropLevers.WantedCell(With(Engine_EntityPropLevers.CellKey, "-2"))).IsEqual(8f);
+        AssertThat(Engine_EntityPropLevers.WantedBias(new Dictionary<string, string>())).IsEqual(1f);
+        AssertThat(Engine_EntityPropLevers.WantedBias(With(Engine_EntityPropLevers.LodBiasKey, "0.5"))).IsEqual(0.5f);
+        AssertThat(Engine_EntityPropLevers.WantedBias(With(Engine_EntityPropLevers.LodBiasKey, "0"))).IsEqual(1f);
+        AssertThat(Engine_EntityPropLevers.WantedBias(With(Engine_EntityPropLevers.LodBiasKey, "9"))).IsEqual(4f);
+        AssertThat(Engine_EntityPropLevers.WantedDistance(new Dictionary<string, string>())).IsEqual(1f);
+        AssertThat(Engine_EntityPropLevers.WantedDistance(With(Engine_EntityPropLevers.DistanceKey, "0.75"))).IsEqual(0.75f);
+        AssertThat(Engine_EntityPropLevers.WantedDistance(With(Engine_EntityPropLevers.DistanceKey, "0.1"))).IsEqual(0.25f);
+        AssertThat(Engine_EntityPropLevers.WantedDistance(With(Engine_EntityPropLevers.DistanceKey, "5"))).IsEqual(2f);
     }
 
-    /// <summary>Off a phone both prop levers are neutral and the batches keep upstream's cell.</summary>
+    /// <summary>With defaults both prop levers are neutral and the batches keep upstream's cell.</summary>
     [TestCase]
     public void TheDesktopKeepsTheSharedRule()
     {
-        if (Engine_Platform.IsAndroid)
-        {
-            return;
-        }
-
-        AssertThat(AndroidEntityProps.LodBias).IsEqual(1f);
-        AssertThat(AndroidEntityProps.DistanceScale).IsEqual(1f);
-        AssertThat(Refii.Entities.Engine_EntityBatches.CellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
+        AssertThat(Engine_EntityPropLevers.LodBias).IsEqual(1f);
+        AssertThat(Engine_EntityPropLevers.DistanceScale).IsEqual(1f);
+        AssertThat(Engine_EntityBatches.CellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
     }
 
     /// <summary>The reach scale multiplies a stated range and its margin; 1 leaves the shared rule exactly as it was.</summary>
@@ -136,31 +132,30 @@ public sealed class AndroidEntityPropsTests
     {
         var expected = new Dictionary<string, string>
         {
-            [AndroidEntityProps.BatchesKey] = "auto",
-            [AndroidEntityProps.CellKey] = "8",
-            [AndroidEntityProps.LodBiasKey] = "1",
-            [AndroidEntityProps.DistanceKey] = "1",
+            [Engine_EntityPropLevers.BatchesKey] = "auto",
+            [Engine_EntityPropLevers.CellKey] = "8",
+            [Engine_EntityPropLevers.LodBiasKey] = "1",
+            [Engine_EntityPropLevers.DistanceKey] = "1",
         };
         foreach ((string key, string value) in expected)
         {
-            RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
+            RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == key);
             AssertThat(row).OverrideFailureMessage(key).IsNotNull();
             AssertThat(row!.DefaultValue).OverrideFailureMessage(key).IsEqual(value);
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).OverrideFailureMessage(key).IsTrue();
+            AssertThat(SettingMetadata.HasExplicit(key)).OverrideFailureMessage(key).IsTrue();
         }
     }
 
     /// <summary>
-    /// The hooks: the host states the batching through the lever (no longer a bare lean-modern switch),
+    /// The hooks: both hosts wire the batching and tick through Engine_EntityPropLevers,
     /// the feed's rigid props and the batches take their range through it, interiors keep the shared one.
     /// </summary>
     [TestCase]
     public void TheHooksAreInPlace()
     {
-        string host = FileText("Godot/src/android/AndroidGameHost.cs");
-        AssertThat(host).Contains("AndroidEntityProps.ApplyBatching();");
-        AssertThat(host).Contains("Refii.AndroidRuntime.AndroidEntityProps.Tick();");
-        AssertThat(host).NotContains("if (AndroidLeanModern.Fx) Refii.Entities.Engine_EntityBatches.Enabled = false;");
+        string window = FileText("Godot/src/game/GameWindow.cs");
+        AssertThat(window).Contains("Refii.Entities.Engine_EntityPropLevers.ApplyBatching();");
+        AssertThat(window).Contains("Refii.Entities.Engine_EntityPropLevers.Tick();");
 
         string feed = FileText("Godot/src/game/GameEntities.cs");
         AssertThat(feed).NotContains("Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(node,");
@@ -168,7 +163,7 @@ public sealed class AndroidEntityPropsTests
 
         string batches = FileText("Godot/src/Engine/entities/Engine_EntityBatches.cs");
         AssertThat(batches).Contains("float cellMetres = CellMetres;");
-        AssertThat(batches).Contains("Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(batch.Node, batch.Mesh.Mesh);");
+        AssertThat(batches).Contains("Engine_EntityPropLevers.ApplyVisibilityRange(batch.Node, batch.Mesh.Mesh);");
         AssertThat(batches).Contains("Cover(batch, ranges: true);");
     }
 }

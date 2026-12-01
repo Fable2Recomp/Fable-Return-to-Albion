@@ -97,7 +97,141 @@ public class AndroidSeparationTests
 		}
 	}
 
-	/// <summary>Each shared file's count of lines that name the phone; files with none are left out.</summary>
+	/// <summary>Strips single-line and block comments while preserving newlines and string literals.</summary>
+	private static string StripComments(string content, bool isCmake)
+	{
+		var result = new StringBuilder(content.Length);
+		int length = content.Length;
+		int i = 0;
+
+		while (i < length)
+		{
+			char c = content[i];
+			if (isCmake)
+			{
+				if (c == '"')
+				{
+					result.Append(c);
+					i++;
+					while (i < length)
+					{
+						char sc = content[i];
+						result.Append(sc);
+						i++;
+						if (sc == '\\' && i < length)
+						{
+							result.Append(content[i]);
+							i++;
+						}
+						else if (sc == '"')
+						{
+							break;
+						}
+					}
+					continue;
+				}
+
+				if (c == '#')
+				{
+					while (i < length && content[i] != '\n')
+					{
+						i++;
+					}
+					continue;
+				}
+
+				result.Append(c);
+				i++;
+				continue;
+			}
+
+			// C# verbatim strings: @"..." or $@"..." / @$"..."
+			if ((c == '@' && i + 1 < length && content[i + 1] == '"') ||
+				(c == '@' && i + 2 < length && content[i + 1] == '$' && content[i + 2] == '"'))
+			{
+				int quoteStart = content[i + 1] == '"' ? i + 1 : i + 2;
+				while (i <= quoteStart)
+				{
+					result.Append(content[i++]);
+				}
+				while (i < length)
+				{
+					char sc = content[i++];
+					result.Append(sc);
+					if (sc == '"')
+					{
+						if (i < length && content[i] == '"')
+						{
+							result.Append(content[i++]);
+						}
+						else
+						{
+							break;
+						}
+					}
+				}
+				continue;
+			}
+
+			if (c is '"' or '\'')
+			{
+				char quote = c;
+				result.Append(quote);
+				i++;
+				while (i < length)
+				{
+					char sc = content[i++];
+					result.Append(sc);
+					if (sc == '\\' && i < length)
+					{
+						result.Append(content[i++]);
+					}
+					else if (sc == quote)
+					{
+						break;
+					}
+				}
+				continue;
+			}
+
+			if (c == '/' && i + 1 < length && content[i + 1] == '/')
+			{
+				i += 2;
+				while (i < length && content[i] != '\n')
+				{
+					i++;
+				}
+				continue;
+			}
+
+			if (c == '/' && i + 1 < length && content[i + 1] == '*')
+			{
+				result.Append(' ');
+				i += 2;
+				while (i < length)
+				{
+					if (content[i] == '*' && i + 1 < length && content[i + 1] == '/')
+					{
+						i += 2;
+						break;
+					}
+					if (content[i] == '\n')
+					{
+						result.Append('\n');
+					}
+					i++;
+				}
+				continue;
+			}
+
+			result.Append(c);
+			i++;
+		}
+
+		return result.ToString();
+	}
+
+	/// <summary>Each shared file's count of lines that name the phone (excluding comments); files with none are left out.</summary>
 	private static SortedDictionary<string, int> Count(string root)
 	{
 		var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -109,7 +243,10 @@ public class AndroidSeparationTests
 				continue;
 			}
 
-			int lines = File.ReadLines(full).Count(line => PhoneLine.IsMatch(line));
+			bool isCmake = Path.GetFileName(path) == "CMakeLists.txt" ||
+				path.EndsWith(".cmake", StringComparison.OrdinalIgnoreCase);
+			string stripped = StripComments(File.ReadAllText(full), isCmake);
+			int lines = stripped.Split('\n').Count(line => PhoneLine.IsMatch(line));
 			if (lines > 0)
 			{
 				counts[path] = lines;
@@ -262,6 +399,123 @@ public class AndroidSeparationTests
 
 		AssertThat(misplaced.Count)
 			.OverrideFailureMessage("Shader files belong in Godot/src/Engine/ with generic names:\n" + string.Join("\n", misplaced))
+			.IsEqual(0);
+	}
+
+	private static readonly HashSet<string> AllowedAndroidPlatformFiles = new(StringComparer.Ordinal)
+	{
+		"Godot/src/android/Android.targets",
+		"Godot/src/android/AndroidBundledMods.cs",
+		"Godot/src/android/AndroidCanvasLean.cs",
+		"Godot/src/android/AndroidCompileCache.cs",
+		"Godot/src/android/AndroidDiagnosticButtons.cs",
+		"Godot/src/android/AndroidFailureText.cs",
+		"Godot/src/android/AndroidGame.tscn",
+		"Godot/src/android/AndroidGameInstaller.cs",
+		"Godot/src/android/AndroidGraphicsOptions.cs",
+		"Godot/src/android/AndroidGuestPlacement.cs",
+		"Godot/src/android/AndroidHardMods.cs",
+		"Godot/src/android/AndroidInstallJob.cs",
+		"Godot/src/android/AndroidInstallState.cs",
+		"Godot/src/android/AndroidJsonContext.cs",
+		"Godot/src/android/AndroidLastExit.cs",
+		"Godot/src/android/AndroidLauncherDock.cs",
+		"Godot/src/android/AndroidLauncherProgress.cs",
+		"Godot/src/android/AndroidLoadPlacement.cs",
+		"Godot/src/android/AndroidLogBundle.cs",
+		"Godot/src/android/AndroidModPicker.cs",
+		"Godot/src/android/AndroidNativeLog.cs",
+		"Godot/src/android/AndroidPhoneCompiler.cs",
+		"Godot/src/android/AndroidPhoneLauncher.cs",
+		"Godot/src/android/AndroidPhoneLauncher.tscn",
+		"Godot/src/android/AndroidPlatformHost.cs",
+		"Godot/src/android/AndroidPoolSpin.cs",
+		"Godot/src/android/AndroidQuickSettings.cs",
+		"Godot/src/android/AndroidRenderThread.cs",
+		"Godot/src/android/AndroidRuntimeOptions.cs",
+		"Godot/src/android/AndroidSaveTransfer.cs",
+		"Godot/src/android/AndroidSeeThrough.cs",
+		"Godot/src/android/AndroidSystemKeys.cs",
+		"Godot/src/android/AndroidTombstone.cs",
+		"Godot/src/android/AndroidTouchCustomLayout.cs",
+		"Godot/src/android/AndroidTouchDrawState.cs",
+		"Godot/src/android/AndroidTouchEditor.cs",
+		"Godot/src/android/AndroidTouchEditorSurface.cs",
+		"Godot/src/android/AndroidTouchLayout.cs",
+		"Godot/src/android/AndroidTouchModControls.cs",
+		"Godot/src/android/AndroidTouchPad.cs",
+		"Godot/src/android/AndroidTouchPointer.cs",
+		"Godot/src/android/AndroidTouchStick.cs",
+		"Godot/src/android/AndroidTouchWheelRelease.cs",
+		"Godot/src/android/Engine_AppRoot.Android.cs",
+		"Godot/src/android/Engine_AudioOutput.Android.cs",
+		"Godot/src/android/Engine_GameAssets.Android.cs",
+		"Godot/src/android/Engine_HudLayout.Android.cs",
+		"Godot/src/android/Engine_HudView.Android.cs",
+		"Godot/src/android/Engine_ModInputTouch.cs",
+		"Godot/src/android/Engine_ModValidate.Touch.cs",
+		"Godot/src/android/Engine_NativeLibraries.Android.cs",
+		"Godot/src/android/Engine_UiKeyGlyphs.Touch.cs",
+		"Godot/src/android/Engine_UiPhotoMode.Touch.cs",
+		"Godot/src/android/GameInput.Touch.cs",
+		"Godot/src/android/GamePhotoMode.Touch.cs",
+		"Godot/src/android/GitHubApi.Android.cs",
+		"Godot/src/android/IAndroidTouchControls.cs",
+		"Godot/src/android/LauncherApp.Android.cs",
+		"Godot/src/android/ModdingPanel.Android.cs",
+		"Godot/src/android/icons/icon_192.png",
+		"Godot/src/android/icons/icon_background.png",
+		"Godot/src/android/icons/icon_foreground.png",
+		"Godot/src/android/icons/icon_monochrome.png",
+		"Godot/src/android/installer/RefiiInstallPlugin.java",
+		"Godot/src/android/installer/RefiiInstallService.java",
+		"Godot/src/android/installer/RefiiPlayService.java",
+		"Godot/src/android/native/refii_gc_preinit.c",
+		"Godot/src/Titles/Fable2/android/AndroidTouchControls.cs",
+		"Godot/src/Titles/Fable2/android/Engine_UiDecorate.Touch.cs",
+		"Godot/src/Titles/Fable2/android/Engine_UiSpellAssignSet.Touch.cs",
+		"Godot/src/Titles/Fable2/android/Fable2HudLayout.Android.cs",
+		"Godot/src/Titles/Fable2/android/GameDecorate.Touch.cs",
+		"Godot/src/Titles/Fable2/android/GameMorphMirror.Touch.cs",
+		"Godot/src/Titles/Fable2/android/GameUi.Touch.cs",
+	};
+
+	/// <summary>Android folders contain only truly platform-specific files (allowlisted reverse guard).</summary>
+	[TestCase]
+	public void AndroidFolderContainsOnlyPlatformCode()
+	{
+		if (RepoRoot() is not { } root)
+		{
+			return;
+		}
+
+		var candidates = new List<string>();
+		string androidRoot = Path.Combine(root, "Godot", "src", "android");
+		if (Directory.Exists(androidRoot))
+		{
+			candidates.AddRange(Directory.EnumerateFiles(androidRoot, "*", SearchOption.AllDirectories));
+		}
+
+		string titlesRoot = Path.Combine(root, "Godot", "src", "Titles");
+		if (Directory.Exists(titlesRoot))
+		{
+			foreach (string dir in Directory.EnumerateDirectories(titlesRoot, "android", SearchOption.AllDirectories))
+			{
+				candidates.AddRange(Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories));
+			}
+		}
+
+		string[] unexpected = candidates
+			.Where(file => !file.EndsWith(".uid", StringComparison.OrdinalIgnoreCase) &&
+				!file.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
+			.Select(file => Relative(root, file))
+			.Where(path => !AllowedAndroidPlatformFiles.Contains(path))
+			.OrderBy(path => path, StringComparer.Ordinal)
+			.ToArray();
+
+		AssertThat(unexpected.Length)
+			.OverrideFailureMessage("Non-allowlisted files in Android folders:\n" + string.Join("\n", unexpected) +
+				"\nKeep cross-platform code out of Android folders, or update AllowedAndroidPlatformFiles if genuinely Android-only.")
 			.IsEqual(0);
 	}
 }

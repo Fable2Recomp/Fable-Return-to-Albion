@@ -63,16 +63,16 @@ public sealed class LevelReads
     private int _activeReaders, _peakReaders;
     private bool _released;
 
-    /// <summary>Uses smaller retention and decode concurrency on Android; desktop defaults remain unchanged.</summary>
+    /// <summary>Uses smaller retention and decode concurrency on low-RAM devices; standard capacity otherwise.</summary>
     /// <param name="raw">Reads one logical asset from the committed mount.</param>
-    public LevelReads(Func<string, byte[]?> raw) : this(raw, Refii.Core.Engine_Platform.IsAndroid) { }
+    public LevelReads(Func<string, byte[]?> raw) : this(raw, Refii.Core.Engine_MemoryTier.IsLowRam) { }
 
-    /// <summary>Selects the production platform policy without requiring a Godot runtime in tests.</summary>
+    /// <summary>Selects the RAM-tier retention policy without requiring a Godot runtime in tests.</summary>
     /// <param name="raw">Reads one logical asset from the committed mount.</param>
-    /// <param name="android">Uses Android retention and source-worker bounds when true.</param>
-    internal LevelReads(Func<string, byte[]?> raw, bool android)
-        : this(raw, android ? 256L << 20 : 512L << 20, 64L << 20,
-            android ? 2 : Math.Min(Math.Max(2, Environment.ProcessorCount - 1), 8), android ? 2 : 0) { }
+    /// <param name="lowRam">Uses low-RAM retention and source-worker bounds when true.</param>
+    internal LevelReads(Func<string, byte[]?> raw, bool lowRam)
+        : this(raw, lowRam ? 256L << 20 : 512L << 20, 64L << 20,
+            lowRam ? 2 : Math.Min(Math.Max(2, Environment.ProcessorCount - 1), 8), lowRam ? 2 : 0) { }
 
     /// <summary>Supplies deterministic bounds for pure tests and specialized build readers.</summary>
     /// <param name="raw">The underlying synchronous asset reader.</param>

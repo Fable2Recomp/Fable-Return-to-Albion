@@ -56,30 +56,28 @@ public sealed class LiteHalfPrecisionLightingTests
     [TestCase]
     public void TheKeyIsRegisteredOffWithAPlayersName()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Key);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Key);
         AssertThat(row).IsNotNull();
         AssertThat(row!.Type).IsEqual(RuntimeCVarType.Bool);
         AssertThat(row.DefaultValue).IsEqual("false");
         AssertThat(Engine_ShaderVariant.HalfPrecisionLightingKey).IsEqual(Key);
-        AssertThat(AndroidSettingNames.Keys.Contains(Key)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Key)).IsTrue();
         string? name;
-        bool offered = GraphicsPresets.Offered;
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
         try
         {
-            GraphicsPresets.Offered = true;
-            name = AndroidSettingNames.Name(Key);
-            AssertThat(AndroidSettingNames.About(Key)).IsNotNull();
+            name = SettingMetadata.Label(Key);
+            AssertThat(SettingMetadata.About(Key)).IsNotNull();
+            // Not a preset's: every preset leaves it off.
+            AssertThat(GraphicsPresets.Members.Contains(Key)).IsFalse();
         }
-        finally { GraphicsPresets.Offered = offered; }
+        finally { SettingMetadata.CapabilitiesOverride = null; }
 
         AssertThat(name).IsNotNull();
         foreach (string word in new[] { "Lite", "Android", "mediump", "_" })
         {
             AssertThat(name!.Contains(word, StringComparison.Ordinal)).OverrideFailureMessage(name + " says " + word).IsFalse();
         }
-
-        // Not a preset's: every preset leaves it off.
-        AssertThat(GraphicsPresets.Members.Contains(Key)).IsFalse();
     }
 
     [TestCase]

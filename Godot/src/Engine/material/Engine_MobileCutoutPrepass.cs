@@ -331,7 +331,7 @@ public static class Engine_MobileCutoutPrepass
 
     /// <summary>
     /// Sets <see cref="EngineSetting"/> to this process's choice, once, when the engine defines it (templates with
-    /// patch 0017). Main thread (AndroidEnginePatchSwitches.Apply).
+    /// patch 0017). Main thread (MobileEnginePatchSwitches.Apply).
     /// </summary>
     public static void Apply()
     {

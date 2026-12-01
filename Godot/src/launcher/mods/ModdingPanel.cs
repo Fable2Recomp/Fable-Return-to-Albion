@@ -25,6 +25,7 @@ public partial class ModdingPanel : VBoxContainer
 	private VBoxContainer _list = null!;
 	private GameScopeSelector? _scopeSelector;
 	private bool _built;
+	private bool _rowsDeferred;
 	private bool _scopeInteractive = true;
 
 	private Button _editorButton = null!;
@@ -173,17 +174,17 @@ public partial class ModdingPanel : VBoxContainer
 
 		var installFile = new Button { Text = "Install from file…" };
 		Apply(installFile);
-		installFile.TooltipText = $"Install a {extension} package from this computer.";
+		installFile.TooltipText = $"Install a {extension} package from {(Phone ? "this device" : "this computer")}.";
 		installFile.Pressed += OnInstallFromFile;
 		installRow.AddChild(installFile);
-
-		if (BuildPhoneInstallRow(installRow)) return;  // ModdingPanel.Android.cs
 
 		var installUrl = new Button { Text = "Install from URL…" };
 		Apply(installUrl);
 		installUrl.TooltipText = $"Download and install a {extension} package from an https link.";
 		installUrl.Pressed += OnInstallFromUrl;
 		installRow.AddChild(installUrl);
+
+		if (BuildPhoneInstallRow(installRow)) return;  // ModdingPanel.Android.cs
 
 		var row = new HBoxContainer();
 		row.AddThemeConstantOverride("separation", 6);
@@ -775,9 +776,47 @@ public partial class ModdingPanel : VBoxContainer
 		RefreshState();
 	}
 
+	/// <summary>
+	/// Defers building mod rows until the panel is visible in the scene tree, avoiding upfront
+	/// row widget construction and fallback font lookups whenever the launcher never opens Modding.
+	/// </summary>
+	private bool DeferRowsWhileHidden()
+	{
+		if (IsVisibleInTree())
+		{
+			if (_rowsDeferred)
+			{
+				_rowsDeferred = false;
+				VisibilityChanged -= BuildDeferredRows;
+			}
+
+			return false;
+		}
+
+		if (!_rowsDeferred)
+		{
+			_rowsDeferred = true;
+			VisibilityChanged += BuildDeferredRows;
+		}
+
+		return true;
+	}
+
+	private void BuildDeferredRows()
+	{
+		if (!IsVisibleInTree())
+		{
+			return;
+		}
+
+		_rowsDeferred = false;
+		VisibilityChanged -= BuildDeferredRows;
+		Rebuild();
+	}
+
 	private void Rebuild()
 	{
-		if (DeferRowsOnPhone()) return;
+		if (DeferRowsWhileHidden()) return;
 		_rootLabel.Text = "Mod folder: " + _modsRoot.Replace('\\', '/');
 		_statusLabel.Text = _statusMessage;
 		UpdateEditorButton();

@@ -28,13 +28,148 @@ public partial class GameSession : Node
 	/// <summary>Boot the guest as well as mounting assets; off gives the world half alone.</summary>
 	[Export] public bool StartGuest { get; set; } = true;
 
-	private bool _driving;
+	/// <summary>
+	/// <c>android_guest_real_clock</c>: the guest reads the real clock instead of the driven time base's watchdog.
+	/// </summary>
+	public const string RealClockKey = "android_guest_real_clock";
+
+	/// <summary>Whether runtime config asks for the real clock; off when unset.</summary>
+	public static bool RealClockConfigured(System.Collections.Generic.IReadOnlyDictionary<string, string> values) =>
+		Refii.Core.Engine_RefiiConfig.Bool(values, RealClockKey, false);
+
+	/// <summary>Shortest dwell before retiring a startup/ahead native movie request.</summary>
+	public const double StartupMovieDwellSeconds = 0.5;
+
+	/// <summary>Run guest initialization and 30 Hz steps on a dedicated worker thread instead of the main thread.</summary>
+	public bool AsyncGuestThread { get; set; }
+
+	/// <summary>When true, startup screen release is owned by <see cref="GameStartup"/> rather than boot completion.</summary>
+	public bool SkipShaderWarmupRelease { get; set; }
+
+	/// <summary>Extra arguments forwarded to <see cref="HostBridge.Initialize"/>.</summary>
+	public string[] ExtraGuestArgs { get; set; } = Array.Empty<string>();
+
+	/// <summary>Optional hook invoked on the initializing thread immediately before native ABI check & init.</summary>
+	public Action? BeforeGuestInitialize { get; set; }
+
+	/// <summary>Optional callback invoked on the main thread when guest boot starts.</summary>
+	public Action<System.Collections.Generic.IReadOnlyDictionary<string, string>>? OnGuestBootStarted { get; set; }
+
+	/// <summary>Optional gate deferring input/photo/title session node attachment until startup video finishes a beat.</summary>
+	public Func<bool>? DeferFrontEndAttach { get; set; }
+
+	/// <summary>Holds an async guest session still while the app is away, independent of <see cref="Paused"/>.</summary>
+	public volatile bool Away;
+
+	/// <summary>True while <see cref="GameStartup"/> is playing a guest-requested movie on screen.</summary>
+	public volatile bool HostShowsMovie;
+
+	/// <summary>True when startup intro skipping retires every guest-requested startup movie.</summary>
+	public volatile bool RetireEveryMovie;
+
+	/// <summary>Payload byte sizes of pre-played startup videos whose native guest requests are retired immediately.</summary>
+	public volatile System.Collections.Generic.IReadOnlySet<uint>? AheadVideoSizes;
+
+	private volatile bool _driving;
 	private long _steps;
+	private volatile bool _stopping;
+	private volatile bool _stoppedByWorker;
+	private string _stoppedReason = string.Empty;
+	private volatile string _asyncError = string.Empty;
+	private System.Threading.Thread? _asyncThread;
+	private bool _sessionNodesAttached;
+	private GameInput? _input;
+	private readonly SinglePlayerControllerMailbox _controllerMailbox = new();
+	private bool _movieTracked;
+	private bool _movieFinishAttempted;
+	private uint _movieGeneration;
+	private double _movieRequestedAt;
 
 	/// <summary>High-frequency steps granted to the guest — the host's own simulation position.</summary>
 	private long _granted;
 
 	public bool IsDriving => _driving;
+
+	/// <summary>True once native guest initialization completed successfully.</summary>
+	public bool IsGuestInitialized => _driving;
+
+	/// <summary>The session's <see cref="GameInput"/> child once attached; null before.</summary>
+	public GameInput? InputNode => _input;
+
+	/// <summary>Publishes a coherent controller packet to the async guest mailbox.</summary>
+	public void PublishController(GameControllerPacket packet) => _controllerMailbox.Publish(packet);
+
+	/// <summary>Releases all controller state on the async guest mailbox.</summary>
+	public void ReleaseController() => PublishController(new(0, false, 0, 0, 0, 0, 0, 0, 0));
+
+	/// <summary>Decides whether a native startup/pre-played movie request should be retired after its dwell.</summary>
+	public static bool ShouldRetireStartupMovie(
+		bool retireEveryMovie,
+		System.Collections.Generic.IReadOnlySet<uint>? aheadSizes,
+		bool hostShowsMovie,
+		HostBridge.MoviePlayback movieState,
+		uint embeddedSize,
+		bool hasPayload,
+		uint generation,
+		double monotonicSeconds,
+		ref bool haveRequest,
+		ref uint trackedGeneration,
+		ref double requestedAt,
+		ref bool attempted)
+	{
+		if (hostShowsMovie || movieState != HostBridge.MoviePlayback.Wanted ||
+			!hasPayload || !double.IsFinite(monotonicSeconds))
+		{
+			return false;
+		}
+
+		bool retire = retireEveryMovie || (embeddedSize != 0 && aheadSizes?.Contains(embeddedSize) == true);
+		if (!retire)
+		{
+			return false;
+		}
+
+		if (!haveRequest || generation != trackedGeneration)
+		{
+			haveRequest = true;
+			trackedGeneration = generation;
+			requestedAt = monotonicSeconds;
+			attempted = false;
+		}
+
+		if (attempted || monotonicSeconds - requestedAt < StartupMovieDwellSeconds)
+		{
+			return false;
+		}
+
+		attempted = true;
+		return true;
+	}
+
+	private void RetireStartupMovieIfNeeded()
+	{
+		if (HostShowsMovie || (!RetireEveryMovie && AheadVideoSizes is null))
+		{
+			return;
+		}
+
+		HostBridge.MoviePlayback state = HostBridge.MovieState();
+		if (state != HostBridge.MoviePlayback.Wanted)
+		{
+			return;
+		}
+
+		uint embeddedSize = HostBridge.GetRequestedVideoSize(out uint bufferGeneration);
+		string path = HostBridge.GetRequestedVideoName(out uint nameGeneration);
+		uint generation = path.Length != 0 ? nameGeneration : bufferGeneration;
+		double seconds = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+		if (ShouldRetireStartupMovie(RetireEveryMovie, AheadVideoSizes, HostShowsMovie, state,
+			embeddedSize, embeddedSize != 0 || path.Length != 0, generation, seconds,
+			ref _movieTracked, ref _movieGeneration, ref _movieRequestedAt, ref _movieFinishAttempted))
+		{
+			HostBridge.FinishMovie();
+		}
+	}
 
 	/// <summary>
 	/// The running session, so a host surface can reach the simulation clock (static: the UI is
@@ -84,7 +219,11 @@ public partial class GameSession : Node
 		// same 28 phases the engine measures for its own report, so a zone cannot drift from the
 		// phase it names. Godot's pass timestamps go onto the same timeline as GPU zones while
 		// the engine captures them (`gpu_profile = true` passes `--gpu-profile`).
-		GameTracy.Start(Refii.Core.Engine_RefiiConfig.Read(out _));
+		System.Collections.Generic.IReadOnlyDictionary<string, string> sessionConfig =
+			Refii.Core.Engine_RefiiConfig.Read(out _);
+		Refii.Core.Engine_GuestIdleWaits.ApplyToCurrentProcess(sessionConfig);
+		GameGcStress.Start(sessionConfig);
+		GameTracy.Start(sessionConfig);
 		if (GameTracy.Enabled)
 		{
 			GD.Print("[game] Tracy is up — capture from the dev menu" +
@@ -195,6 +334,9 @@ public partial class GameSession : Node
 				  "starting the guest anyway, and its early asset lookups will miss");
 		}
 
+		// Runs BEFORE ABI/Initialize so platform hosts can validate paths, import saves, and set the module path.
+		BeforeGuestInitialize?.Invoke();
+
 		int? abi = HostBridge.TryGetRawAbiVersion();
 		if (abi != HostBridge.ExpectedAbiVersion)
 		{
@@ -205,7 +347,9 @@ public partial class GameSession : Node
 
 		// Synchronous (loads the XEX, runs guest init) and on the main thread: SDL requires it.
 		GD.Print("[game] initialising guest...");
-		HostBridge.ProbeResult init = HostBridge.Initialize(directory);
+		HostBridge.ProbeResult init = ExtraGuestArgs.Length > 0
+			? HostBridge.Initialize(directory, ExtraGuestArgs)
+			: HostBridge.Initialize(directory);
 		GD.Print($"[game] {init.Message}");
 
 		if (!init.Success)
@@ -214,16 +358,143 @@ public partial class GameSession : Node
 			return;
 		}
 
+		_driving = true;
+		OnGuestBootStarted?.Invoke(Refii.Core.Engine_RefiiConfig.Read(out _));
+		AttachSessionNodes();
+	}
+
+	private void AttachSessionNodes()
+	{
+		if (_sessionNodesAttached)
+		{
+			return;
+		}
+
+		_sessionNodesAttached = true;
+
 		// Input starts only once the guest is running.
-		AddChild(new GameInput { Name = "GameInput" });
-		AddChild(new GamePhotoMode { Name = "PhotoMode" });
+		_input = new GameInput
+		{
+			Name = "GameInput",
+			ControllerStateSink = AsyncGuestThread ? PublishController : null,
+		};
+		AddChild(_input);
+		AddChild(new GamePhotoMode
+		{
+			Name = "PhotoMode",
+			HoldGuest = AsyncGuestThread ? held => Paused = held : null,
+		});
 
 		// Only after a successful boot: a failed init leaves the title's UI on its authored
 		// stand-in.
-		Engine_TitleGame.Active.AddSessionNodes(this);
+		Engine_TitleGame.Active.AddSessionNodes(this, AsyncGuestThread ? held => Paused = held : null);
 
-		_driving = true;
 		EmitSignal(SignalName.Started);
+	}
+
+	private void StartAsyncBoot(string directory)
+	{
+		if (_asyncThread is not null)
+		{
+			return;
+		}
+
+		System.Collections.Generic.IReadOnlyDictionary<string, string> config =
+			Refii.Core.Engine_RefiiConfig.Read(out _);
+		bool realClock = RealClockConfigured(config);
+		string[] extraArgs = ExtraGuestArgs;
+		_asyncThread = new System.Threading.Thread(() => RunAsyncWorker(directory, realClock, extraArgs))
+		{
+			IsBackground = true,
+			Name = "RefiiGuestWorker",
+		};
+		_asyncThread.Start();
+		OnGuestBootStarted?.Invoke(config);
+	}
+
+	private void RunAsyncWorker(string directory, bool realClock, string[] extraArgs)
+	{
+		try
+		{
+			BeforeGuestInitialize?.Invoke();
+			int? abi = HostBridge.TryGetRawAbiVersion();
+			if (abi != HostBridge.ExpectedAbiVersion)
+			{
+				throw new InvalidOperationException(
+					$"Host bridge ABI {abi?.ToString() ?? "unavailable"}, expected {HostBridge.ExpectedAbiVersion}");
+			}
+
+			Engine_TickClock.HostOwnsClock = false;
+			Engine_TickClock.UseStatedClock = true;
+			if (realClock)
+			{
+				var timeBase = HostBridge.TimeBase(HostBridge.TimeBaseMode.Off);
+				GD.Print($"[game] guest time base: {timeBase?.Mode.ToString() ?? "unavailable"} ({RealClockKey})");
+			}
+
+			HostBridge.ProbeResult result = extraArgs.Length > 0
+				? HostBridge.Initialize(directory, extraArgs)
+				: HostBridge.Initialize(directory);
+			if (!result.Success)
+			{
+				throw new InvalidOperationException(result.Message);
+			}
+
+			_driving = true;
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			double deadline = 0.0;
+			while (!_stopping)
+			{
+				if (Paused || Away)
+				{
+					System.Threading.Thread.Sleep(10);
+					deadline = clock.Elapsed.TotalMilliseconds;
+					continue;
+				}
+
+				ulong receipt = HostBridge.GetControllerReadReceipt(0);
+				GameControllerPacket packet = _controllerMailbox.SelectAcknowledged(
+					System.Threading.Interlocked.Read(ref _steps) + 1, receipt, out ulong token);
+				HostBridge.SetControllerStateTracked(0, packet.Connected, packet.Buttons,
+					packet.LeftTrigger, packet.RightTrigger,
+					packet.LeftX, packet.LeftY, packet.RightX, packet.RightY, token);
+
+				bool running = HostBridge.Step();
+				System.Threading.Interlocked.Increment(ref _steps);
+				if (!running)
+				{
+					_driving = false;
+					string reason = HostBridge.HostedStatus;
+					_stoppedReason = string.IsNullOrEmpty(reason) ? "native guest stopped" : reason;
+					_stoppedByWorker = true;
+					break;
+				}
+
+				RetireStartupMovieIfNeeded();
+				deadline += 1000.0 / StepsPerSecond;
+				double remaining = deadline - clock.Elapsed.TotalMilliseconds;
+				if (remaining > 1.0)
+				{
+					System.Threading.Thread.Sleep((int)Math.Min(remaining, 34.0));
+				}
+				else if (remaining < -100.0)
+				{
+					deadline = clock.Elapsed.TotalMilliseconds;
+				}
+			}
+		}
+		catch (Exception error)
+		{
+			_asyncError = error.ToString();
+		}
+		finally
+		{
+			ReleaseController();
+			if (_driving)
+			{
+				HostBridge.SetControllerState(0, false, 0, 0, 0, 0, 0, 0, 0);
+			}
+		}
 	}
 
 	/// <summary>
@@ -328,10 +599,10 @@ public partial class GameSession : Node
 					}
 					else if (Refii.Fx.Engine_ModernDrunk.Drawn > 0)
 					{
-						Refii.AndroidRuntime.AndroidDisplacementGate.WakeDrunk();
+						Refii.Fx.Engine_DisplacementGate.WakeDrunk();
 					}
 					Refii.Fx.Engine_DisplacementMeshes.Pump();
-					Refii.AndroidRuntime.AndroidDisplacementGate.AfterPump();
+					Refii.Fx.Engine_DisplacementGate.AfterPump();
 				}
 			}
 		}
@@ -355,6 +626,26 @@ public partial class GameSession : Node
 		{
 			if (_bootDirectory.Length == 0 || !Refii.Models.Engine_ShaderWarmup.Done)
 			{
+				return;
+			}
+
+			if (AsyncGuestThread)
+			{
+				Engine_GameAssets? asyncAssets = Engine_GameAssets.Instance;
+				if (asyncAssets is { IsMounting: true })
+				{
+					return;
+				}
+				if (asyncAssets is null || !asyncAssets.IsMounted)
+				{
+					_booted = true;
+					Fail("asset mount failed.");
+					return;
+				}
+
+				_booted = true;
+				Refii.Models.Engine_ShaderWarmup.SetStatus("Preparing Albion...");
+				StartAsyncBoot(_bootDirectory);
 				return;
 			}
 
@@ -455,15 +746,60 @@ public partial class GameSession : Node
 			Boot();
 			// Only now: the guest is initialised (or Fail said why), so the videos that follow
 			// have something real behind them instead of a grey gap.
-			Refii.Models.Engine_ShaderWarmup.ReleaseScreen();
+			if (!SkipShaderWarmupRelease)
+			{
+				Refii.Models.Engine_ShaderWarmup.ReleaseScreen();
+			}
 			System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
 				System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
 			GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 			return;
 		}
 
+		if (_asyncError.Length > 0)
+		{
+			string error = _asyncError;
+			_asyncError = string.Empty;
+			Fail(error);
+			return;
+		}
+
+		if (_stoppedByWorker)
+		{
+			_stoppedByWorker = false;
+			string reason = _stoppedReason;
+			GD.Print($"[game] guest stopped after {System.Threading.Interlocked.Read(ref _steps):N0} steps: {reason}");
+			HostBridge.MarkUnusable($"the guest stopped: {reason}");
+			EmitSignal(SignalName.Stopped, reason);
+			return;
+		}
+
+		if (_driving && !_sessionNodesAttached && DeferFrontEndAttach?.Invoke() != true)
+		{
+			AttachSessionNodes();
+		}
+
 		if (!_driving)
 			return;
+
+		if (AsyncGuestThread)
+		{
+			if (HostBridge.SimClock() is { } asyncClock)
+			{
+				Refii.Core.Engine_TickClock.PublishGuestGameTick(asyncClock.Tick);
+				Refii.Core.Engine_TickClock.ObserveCounterPair(HostBridge.SimTick, asyncClock.Tick);
+			}
+			Refii.Host.HostBridge.FrameMark();
+			Engine_TexLibrary.Pump();
+			if (Engine.GetProcessFrames() % 600 == 0)
+			{
+				Engine_TexLibrary.ReportIfChanged();
+				Refii.Models.Engine_MdlMaterial.ReportIfChanged();
+			}
+			Engine_TitleGame.Active.Step();
+			TraceCamera();
+			return;
+		}
 
 		long lap = System.Diagnostics.Stopwatch.GetTimestamp();
 
@@ -673,6 +1009,7 @@ public partial class GameSession : Node
 		}
 
 		_steps++;
+		RetireStartupMovieIfNeeded();
 		return true;
 	}
 
@@ -715,6 +1052,8 @@ public partial class GameSession : Node
 
 	public override void _ExitTree()
 	{
+		_stopping = true;
+		ReleaseController();
 		if (ReferenceEquals(Current, this))
 		{
 			Current = null;
@@ -728,8 +1067,9 @@ public partial class GameSession : Node
 
 		// Guest threads left live at process exit abort the process. Raw version, not
 		// `TryGetAbiVersion`: that one reports the refusal latch, set exactly when the guest
-		// stopped. Only a missing or wrong-version library excuses skipping teardown.
-		if (HostBridge.TryGetRawAbiVersion() == HostBridge.ExpectedAbiVersion)
+		// stopped. Only a missing or wrong-version library excuses skipping teardown (or mobile
+		// OSes where remote-thread termination is unsupported).
+		if (!Engine_Platform.IsMobileOs && HostBridge.TryGetRawAbiVersion() == HostBridge.ExpectedAbiVersion)
 		{
 			GD.Print($"[game] shutdown: {HostBridge.Shutdown().Message}");
 		}

@@ -7,6 +7,7 @@ using Godot;
 using GdUnit4;
 using Refii.AndroidRuntime;
 using Refii.Fx;
+using Refii.Game;
 using Refii.Launcher.Core;
 using static GdUnit4.Assertions;
 
@@ -23,7 +24,7 @@ public sealed class AndroidFrameRestTests
     private static string FileText(string repoPath, [CallerFilePath] string source = "") =>
         File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "../../..", repoPath))).Replace("\r\n", "\n");
 
-    private static RuntimeCVarDefinition Row(RuntimeCVarDefinition[] group, string key)
+    private static RuntimeCVarDefinition Row(IEnumerable<RuntimeCVarDefinition> group, string key)
     {
         RuntimeCVarDefinition? row = group.SingleOrDefault(d => d.Name == key);
         AssertThat(row).IsNotNull();
@@ -36,20 +37,20 @@ public sealed class AndroidFrameRestTests
     [TestCase]
     public void StretchIsTheUniformScreenToLayoutRatio()
     {
-        float stretch = AndroidCanvasResolution.Stretch(new Vector2I(2280, 1080), new Vector2(1560f, 738.95f));
+        float stretch = GameCanvasResolution.Stretch(new Vector2I(2280, 1080), new Vector2(1560f, 738.95f));
         AssertThat(MathF.Abs(stretch - 2280f / 1560f) < 0.002f).IsTrue();
-        AssertThat(AndroidCanvasResolution.Stretch(new Vector2I(0, 1080), new Vector2(1560f, 739f))).IsEqual(1f);
-        AssertThat(AndroidCanvasResolution.Stretch(new Vector2I(2280, 1080), Vector2.Zero)).IsEqual(1f);
+        AssertThat(GameCanvasResolution.Stretch(new Vector2I(0, 1080), new Vector2(1560f, 739f))).IsEqual(1f);
+        AssertThat(GameCanvasResolution.Stretch(new Vector2I(2280, 1080), Vector2.Zero)).IsEqual(1f);
     }
 
     /// <summary>Only on, and only where the screen is enough larger than the layout.</summary>
     [TestCase]
     public void AppliesOnlyWhenOnAndTheScreenIsLarger()
     {
-        AssertThat(AndroidCanvasResolution.Applies(true, 1.46f)).IsTrue();
-        AssertThat(AndroidCanvasResolution.Applies(false, 1.46f)).IsFalse();
-        AssertThat(AndroidCanvasResolution.Applies(true, 1.02f)).IsFalse();
-        AssertThat(AndroidCanvasResolution.Applies(true, 0.8f)).IsFalse();
+        AssertThat(GameCanvasResolution.Applies(true, 1.46f)).IsTrue();
+        AssertThat(GameCanvasResolution.Applies(false, 1.46f)).IsFalse();
+        AssertThat(GameCanvasResolution.Applies(true, 1.02f)).IsFalse();
+        AssertThat(GameCanvasResolution.Applies(true, 0.8f)).IsFalse();
     }
 
     /// <summary>
@@ -60,57 +61,54 @@ public sealed class AndroidFrameRestTests
     public void WorldScaleKeepsTheWorldsPixels()
     {
         float stretch = 2280f / 1560f;
-        float scale = AndroidCanvasResolution.WorldScale(0.4f, stretch, applies: true);
+        float scale = GameCanvasResolution.WorldScale(0.4f, stretch, applies: true);
         AssertThat(MathF.Abs(1560f * scale - 912f) < 0.01f).IsTrue();
-        AssertThat(AndroidCanvasResolution.WorldScale(0.8f, stretch, applies: true)).IsEqual(1f);
-        AssertThat(AndroidCanvasResolution.WorldScale(0.4f, stretch, applies: false)).IsEqual(0.4f);
+        AssertThat(GameCanvasResolution.WorldScale(0.8f, stretch, applies: true)).IsEqual(1f);
+        AssertThat(GameCanvasResolution.WorldScale(0.4f, stretch, applies: false)).IsEqual(0.4f);
     }
 
     /// <summary>The size the mesh LOD rule is normalised by follows the root's target.</summary>
     [TestCase]
     public void RenderedSizeFollowsTheRootsTarget()
     {
-        AssertThat(AndroidCanvasResolution.RenderedSize(new Vector2I(2280, 1080), new Vector2(1560f, 738.9f), true))
+        AssertThat(GameCanvasResolution.RenderedSize(new Vector2I(2280, 1080), new Vector2(1560f, 738.9f), true))
             .IsEqual(new Vector2I(1560, 739));
-        AssertThat(AndroidCanvasResolution.RenderedSize(new Vector2I(2280, 1080), new Vector2(1560f, 738.9f), false))
+        AssertThat(GameCanvasResolution.RenderedSize(new Vector2I(2280, 1080), new Vector2(1560f, 738.9f), false))
             .IsEqual(new Vector2I(2280, 1080));
     }
 
-    /// <summary>The render scale policy takes the adjusted scale, and re-applies when only the adjustment moves.</summary>
+    /// <summary>The world scale raises by the stretch while the root draws at the layout size.</summary>
     [TestCase]
     public void RenderScalePolicyAppliesTheAdjustedScale()
     {
         var settings = Refii.Game.GameWindowSettings.FromValues(
             new Dictionary<string, string> { ["render_scale_percent"] = "40" }, "refii.toml");
-        var policy = new AndroidRenderScale();
-        float applied = 0f;
-        AssertThat(policy.Apply(settings, v => applied = v)).IsTrue();
-        AssertThat(applied).IsEqual(0.4f);
-        AssertThat(policy.Apply(settings, v => applied = v, s => AndroidCanvasResolution.WorldScale(s, 1.5f, true))).IsTrue();
-        AssertThat(MathF.Abs(applied - 0.6f) < 1e-6f).IsTrue();
-        AssertThat(policy.Apply(settings, _ => throw new InvalidOperationException("unchanged"),
-            s => AndroidCanvasResolution.WorldScale(s, 1.5f, true))).IsFalse();
+        var quality = settings.ResolveRoot3DQuality(new Vector2I(1280, 720), activeWorld: true, isMobileRenderer: true);
+        AssertThat(MathF.Abs(quality.ScalingScale - 0.4f) < 1e-6f).IsTrue();
+        float stretched = GameCanvasResolution.WorldScale(quality.ScalingScale, 1.5f, true);
+        AssertThat(MathF.Abs(stretched - 0.6f) < 1e-6f).IsTrue();
+        AssertThat(MathF.Abs(GameCanvasResolution.WorldScale(quality.ScalingScale, 1.5f, false) - 0.4f) < 1e-6f).IsTrue();
     }
 
-    /// <summary>The host applies it before the render scale and feeds the LOD rule the root's rendered size.</summary>
+    /// <summary>The unified host applies it before the render scale and feeds the LOD rule the root's rendered size.</summary>
     [TestCase]
     public void TheHostHooksIt()
     {
-        string host = FileText("Godot/src/android/AndroidGameHost.cs");
-        int apply = host.IndexOf("AndroidCanvasResolution.Apply(GetTree().Root", StringComparison.Ordinal);
-        int scale = host.IndexOf("_renderScale.Apply(settings", StringComparison.Ordinal);
+        string window = FileText("Godot/src/game/GameWindow.cs");
+        int apply = window.IndexOf("GameCanvasResolution.Apply(", StringComparison.Ordinal);
+        int scale = window.IndexOf("ApplyRoot3DQuality(view, settings, physicalSize", StringComparison.Ordinal);
         AssertThat(apply > 0 && apply < scale).IsTrue();
-        AssertThat(host).Contains("Engine_RefiiConfig.Bool(Engine_RefiiConfig.Read(out _), AndroidCanvasResolution.Key, false)");
-        AssertThat(host).Contains("AndroidCanvasResolution.WorldScale(scale, stretch, canvasLayout)");
-        AssertThat(host).Contains("Vector2I physicalSize = renderedSize;");
+        AssertThat(window).Contains("Engine_RefiiConfig.Bool(config, GameCanvasResolution.Key, false)");
+        AssertThat(window).Contains("GameCanvasResolution.WorldScale(scaling3D, canvasStretch, canvasLayout)");
+        AssertThat(window).Contains("Vector2I physicalSize = canvasLayout ? renderedSize : actualWindowSize;");
     }
 
     /// <summary>A phone Tuning row, off by default (it changes the picture), with a player's name.</summary>
     [TestCase]
     public void CanvasLayoutKeyIsRegisteredOff()
     {
-        AssertThat(Row(RuntimeCVarsAndroid.Tuning, AndroidCanvasResolution.Key).DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(AndroidCanvasResolution.Key)).IsTrue();
+        AssertThat(Row(RuntimeCVarsGodot.Definitions, GameCanvasResolution.Key).DefaultValue).IsEqual("false");
+        AssertThat(SettingMetadata.HasExplicit(GameCanvasResolution.Key)).IsTrue();
     }
 
     // android_highlight_depth_test
@@ -184,8 +182,8 @@ public sealed class AndroidFrameRestTests
     [TestCase]
     public void DepthTestKeyIsRegisteredOff()
     {
-        AssertThat(Row(RuntimeCVarsAndroid.Tuning, Refii.Entities.Engine_MobileHighlight.DepthTestKey).DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(Refii.Entities.Engine_MobileHighlight.DepthTestKey)).IsTrue();
+        AssertThat(Row(RuntimeCVarsGodot.Definitions, Refii.Entities.Engine_MobileHighlight.DepthTestKey).DefaultValue).IsEqual("false");
+        AssertThat(SettingMetadata.HasExplicit(Refii.Entities.Engine_MobileHighlight.DepthTestKey)).IsTrue();
     }
 
     // android_fx_hard_all
@@ -220,7 +218,7 @@ public sealed class AndroidFrameRestTests
         string fx = FileText("Godot/src/Engine/fx/FableFx.cs");
         AssertThat(fx).Contains("if (Engine_FxDepthReads.Adoptable(softDepth, mode))");
         AssertThat(fx).Contains("Engine_FxDepthReads.Adopt(material, shader, softDepth > 0f);");
-        string classic = FileText("Godot/src/android/Engine_ClassicParticles.Android.cs");
+        string classic = FileText("Godot/src/Engine/material/Engine_ClassicParticles.cs");
         AssertThat(classic).Contains("Engine_FxDepthReads.ShouldBeHard(Refii.Fx.Engine_FxDepthReads.Enabled, Refii.Fx.Engine_FxDepthReads.HardAll, soft)");
     }
 
@@ -228,7 +226,7 @@ public sealed class AndroidFrameRestTests
     [TestCase]
     public void HardAllKeyIsRegisteredOff()
     {
-        AssertThat(Row(RuntimeCVarsAndroid.EffectsAndCanvas, Engine_FxDepthReads.HardAllKey).DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_FxDepthReads.HardAllKey)).IsTrue();
+        AssertThat(Row(RuntimeCVarsGodot.Definitions, Engine_FxDepthReads.HardAllKey).DefaultValue).IsEqual("false");
+        AssertThat(SettingMetadata.HasExplicit(Engine_FxDepthReads.HardAllKey)).IsTrue();
     }
 }

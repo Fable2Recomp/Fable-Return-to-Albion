@@ -69,10 +69,10 @@ public sealed class AndroidLeanShadingTests
     [TestCase]
     public void TheKeysAreRegisteredWithPlayersNames()
     {
-        RuntimeCVarDefinition? fog = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey);
+        RuntimeCVarDefinition? fog = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey);
         AssertThat(fog).IsNotNull();
         AssertThat(fog!.DefaultValue).IsEqual("lean");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_AtmosphereExtinctionLut.FogKey)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Engine_AtmosphereExtinctionLut.FogKey)).IsTrue();
         AssertThat(Engine_AtmosphereExtinctionLut.FogTableDefine).IsEqual(Table);
     }
 
@@ -97,7 +97,7 @@ public sealed class AndroidLeanShadingTests
         var none = new Dictionary<string, string>();
         var table = new Dictionary<string, string> { [Engine_AtmosphereExtinctionLut.FogKey] = "table" };
         Engine_AtmosphereExtinctionLut.FogPath unset = Engine_AtmosphereExtinctionLut.FogWanted(none);
-        AssertThat(Engine_AtmosphereExtinctionLut.FogDefault).IsEqual(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey).DefaultValue);
+        AssertThat(Engine_AtmosphereExtinctionLut.FogDefault).IsEqual(RuntimeCVarSet.All.Single(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey).DefaultValue);
 
         AssertThat(Engine_AtmosphereExtinctionLut.FogFor(Engine_AtmosphereExtinctionLut.FogWanted(table), true)).IsEqual(Engine_AtmosphereExtinctionLut.FogPath.Table);
         AssertThat(Engine_AtmosphereExtinctionLut.FogFor(Engine_AtmosphereExtinctionLut.FogWanted(table), false)).IsEqual(unset);
@@ -114,17 +114,16 @@ public sealed class AndroidLeanShadingTests
         }
 
         // The setting says so, to the launcher and to a player.
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey).Description)
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_AtmosphereExtinctionLut.FogKey).Description)
             .Contains("Applies under the modern lighting model only");
-        bool offered = GraphicsPresets.Offered;
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
         try
         {
-            GraphicsPresets.Offered = true;
-            AssertThat(AndroidSettingNames.About(Engine_AtmosphereExtinctionLut.FogKey)).Contains("under the modern lighting only");
+            AssertThat(SettingMetadata.About(Engine_AtmosphereExtinctionLut.FogKey)).Contains("under the modern lighting only");
         }
         finally
         {
-            GraphicsPresets.Offered = offered;
+            SettingMetadata.CapabilitiesOverride = null;
         }
 
         string source = File("res://src/Engine/level/environment/Engine_AtmosphereExtinctionLut.cs");
@@ -335,6 +334,6 @@ public sealed class AndroidLeanShadingTests
         AssertThat(File("res://src/Engine/level/environment/Engine_SkyEnvironment.cs"))
             .Contains("Engine_AtmosphereExtinctionLut.Atmosphere(hasFog, beta, curve, range, nearFog);");
         AssertThat(File("res://src/Engine/Lighting/Engine_LevelLighting.cs"))
-            .Contains("Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));");
+            .Contains("Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));");
     }
 }

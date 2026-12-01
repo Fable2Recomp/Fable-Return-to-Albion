@@ -819,6 +819,16 @@ public partial class Engine_ClassicParticles : Node
         return material;
     }
 
+    /// <summary>
+    /// The modern stages' define for a draw without a depth fade: under <c>fx_no_depth_reads</c> the
+    /// build has no depth texture (fx_soft's FX_HARD), whose declaration alone splits Mobile's
+    /// render pass. Read when the material is composed; a live change reaches groups composed after it.
+    /// </summary>
+    internal static string HardDefines(bool soft) =>
+        Refii.Fx.Engine_FxDepthReads.ShouldBeHard(Refii.Fx.Engine_FxDepthReads.Enabled, Refii.Fx.Engine_FxDepthReads.HardAll, soft)
+            ? "#define " + Refii.Fx.Engine_FxDepthReads.HardDefine + "\n"
+            : string.Empty;
+
     /// <summary>A group's modern material: the quads on our own particle shader, the same constants as the classic stages.</summary>
     private bool ComposeModern(Group group, int at, int textures, string blend, bool oneOne, bool alphaRef16, bool soft)
     {
@@ -906,7 +916,7 @@ public partial class Engine_ClassicParticles : Node
     /// </summary>
     private void Constants(uint address, Group group, uint owner, int at, Vector2 viewport, bool changed)
     {
-        bool disableDistanceFade = Refii.AndroidRuntime.AndroidLeanModern.ParticleFadeOff(Engine_ClassicMaterial.Active, Refii.Lighting.Engine_LightingFrame.ModernModel);
+        bool disableDistanceFade = Refii.Lighting.Engine_LeanModern.ParticleFadeOff(Engine_ClassicMaterial.Active, Refii.Lighting.Engine_LightingFrame.ModernModel);
         bool fadeModeChanged = group.DisableDistanceFadeSent != disableDistanceFade;
         if (!changed && !fadeModeChanged && !Engine_ClassicMaterial.Active && ReferenceEquals(group.Live, group.Material) && group.Material is not null)
         {

@@ -81,11 +81,14 @@ public sealed class CanvasLeanTests
 	}
 
 	[TestCase]
-	public void TestTheSettingIsOffByDefaultAndOnInBothPresets()
+	public void TestTheSettingIsOnByDefaultAndNotInPresets()
 	{
-		AssertThat(GameWindowSettings.FromValues(new Dictionary<string, string>(), "test").CanvasLean).IsFalse();
-		AssertThat(GameWindowSettings.FromValues(new Dictionary<string, string> { [Engine_CanvasLean.Key] = "true" }, "test").CanvasLean).IsTrue();
-		AssertThat(GraphicsPresets.HighValues[Engine_CanvasLean.Key]).IsEqual("true");
-		AssertThat(GraphicsPresets.LowValues[Engine_CanvasLean.Key]).IsEqual("true");
+		AssertThat(GameWindowSettings.FromValues(new Dictionary<string, string>(), "test").CanvasLean).IsTrue();
+		AssertThat(GameWindowSettings.FromValues(new Dictionary<string, string> { [Engine_CanvasLean.Key] = "false" }, "test").CanvasLean).IsFalse();
+		AssertThat(RuntimeCVarSet.All[System.Array.FindIndex(new List<RuntimeCVarDefinition>(RuntimeCVarSet.All).ToArray(), d => d.Name == Engine_CanvasLean.Key)].DefaultValue).IsEqual("true");
+		foreach (string preset in GraphicsPresets.Order)
+		{
+			AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(Engine_CanvasLean.Key)).IsFalse();
+		}
 	}
 }

@@ -21,10 +21,10 @@ public sealed class LiteWorldVertexTests
     [TestCase]
     public void TheKeyIsRegisteredOffWithAPlayersName()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == "lite_world_vertex");
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == "lite_world_vertex");
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains("lite_world_vertex")).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit("lite_world_vertex")).IsTrue();
         AssertThat(Engine_ShaderVariant.WorldVertex).IsEqual(Define);
     }
 

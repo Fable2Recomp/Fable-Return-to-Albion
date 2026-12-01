@@ -58,11 +58,16 @@ public class AndroidLauncherDockTests
         TitleCardState active = AndroidLauncherDock.State(Engine_Title.Fable2, active: true, installing: true, installed: false,
             needsBuild: false, status: "Compiling game code 5/10", fraction: 0.4f);
         TitleCardState other = AndroidLauncherDock.State(Engine_Title.Fable3, active: false, installing: true, installed: true,
-            needsBuild: false, status: "Compiling game code 5/10", fraction: 0.4f);
+            needsBuild: false, status: "Compiling game code 5/10", fraction: 0.4f, activeTitle: Engine_Title.Fable2);
         AssertThat(active.PrimaryEnabled).IsFalse();
         AssertThat(active.CardProgressFraction).IsEqual(0.4f);
         AssertThat(other.PrimaryEnabled).IsFalse();
+        AssertThat(other.StatusText).IsEqual("Busy (Fable 2)");
         AssertThat(other.CardProgressFraction).IsEqual(0f);
+
+        TitleCardState busyFable3 = AndroidLauncherDock.State(Engine_Title.Fable2, active: false, installing: true, installed: true,
+            needsBuild: false, status: "Compiling game code 5/10", fraction: 0.4f, activeTitle: Engine_Title.Fable3);
+        AssertThat(busyFable3.StatusText).IsEqual("Busy (Fable 3)");
     }
 
     [TestCase]

@@ -24,7 +24,7 @@ public sealed class AndroidAstcDiskCacheTests
         for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 11 + 3);
         using Image image = Image.CreateFromData(16, 4, false, Image.Format.Dxt1, payload);
 
-        string name = AndroidAstcDiskCache.FileName(image, Stamp, Engine_SwfAssets.Digest);
+        string name = Engine_AstcDiskCache.FileName(image, Stamp, Engine_SwfAssets.Digest);
 
         string copied = Convert.ToHexString(SHA1.HashData(image.GetData()), 0, 8).ToLowerInvariant();
         AssertThat(name).IsEqual($"astc_{copied}_Dxt1_16x4_{Stamp}.bin");
@@ -42,7 +42,7 @@ public sealed class AndroidAstcDiskCacheTests
         for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 5);
         using Image image = Image.CreateFromData(8, 8, true, Image.Format.Dxt1, payload);
 
-        string name = AndroidAstcDiskCache.FileName(image, Stamp, Engine_SwfAssets.Digest);
+        string name = Engine_AstcDiskCache.FileName(image, Stamp, Engine_SwfAssets.Digest);
 
         string copied = Convert.ToHexString(SHA1.HashData(image.GetData()), 0, 8).ToLowerInvariant();
         AssertThat(image.GetData().Length).IsEqual(56);

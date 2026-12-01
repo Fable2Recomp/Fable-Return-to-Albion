@@ -17,27 +17,27 @@ public sealed class AndroidTextureUpdateInPlaceTests
 
     [TestCase]
     public void TheSkyTableRefreshUpdatesInPlace() =>
-        AssertThat(AndroidTextureRefresh.UpdatesInPlace(true,
+        AssertThat(Engine_TextureUpload.CanUpdatePreparedInPlace(true,
             LutWidth, 1, Image.Format.Rgbaf, false,
             LutWidth, 1, Image.Format.Rgbaf, false)).IsTrue();
 
     [TestCase]
     public void AnyStorageChangeStillReplaces()
     {
-        AssertThat(AndroidTextureRefresh.UpdatesInPlace(true, 64, 1, Image.Format.Rgbaf, false, 128, 1, Image.Format.Rgbaf, false)).IsFalse();
-        AssertThat(AndroidTextureRefresh.UpdatesInPlace(true, 64, 1, Image.Format.Rgbaf, false, 64, 2, Image.Format.Rgbaf, false)).IsFalse();
-        AssertThat(AndroidTextureRefresh.UpdatesInPlace(true, 64, 1, Image.Format.Rgbaf, false, 64, 1, Image.Format.Rgbah, false)).IsFalse();
-        AssertThat(AndroidTextureRefresh.UpdatesInPlace(true, 64, 64, Image.Format.Rgba8, false, 64, 64, Image.Format.Rgba8, true)).IsFalse();
+        AssertThat(Engine_TextureUpload.CanUpdatePreparedInPlace(true, 64, 1, Image.Format.Rgbaf, false, 128, 1, Image.Format.Rgbaf, false)).IsFalse();
+        AssertThat(Engine_TextureUpload.CanUpdatePreparedInPlace(true, 64, 1, Image.Format.Rgbaf, false, 64, 2, Image.Format.Rgbaf, false)).IsFalse();
+        AssertThat(Engine_TextureUpload.CanUpdatePreparedInPlace(true, 64, 1, Image.Format.Rgbaf, false, 64, 1, Image.Format.Rgbah, false)).IsFalse();
+        AssertThat(Engine_TextureUpload.CanUpdatePreparedInPlace(true, 64, 64, Image.Format.Rgba8, false, 64, 64, Image.Format.Rgba8, true)).IsFalse();
     }
 
     [TestCase]
     public void AnEmptyTextureIsReplaced() =>
-        AssertThat(AndroidTextureRefresh.UpdatesInPlace(true, 0, 0, Image.Format.Rgba8, false, 0, 0, Image.Format.Rgba8, false)).IsFalse();
+        AssertThat(Engine_TextureUpload.CanUpdatePreparedInPlace(true, 0, 0, Image.Format.Rgba8, false, 0, 0, Image.Format.Rgba8, false)).IsFalse();
 
     /// <summary>A transcoded copy is disposed right after the call, before a queued update would read it.</summary>
     [TestCase]
     public void AConvertedImageIsReplaced() =>
-        AssertThat(AndroidTextureRefresh.UpdatesInPlace(false,
+        AssertThat(Engine_TextureUpload.CanUpdatePreparedInPlace(false,
             256, 256, Image.Format.Astc4X4, true,
             256, 256, Image.Format.Astc4X4, true)).IsFalse();
 }

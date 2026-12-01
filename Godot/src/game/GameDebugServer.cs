@@ -50,12 +50,21 @@ public partial class GameDebugServer : Node
 	};
 
 	/// <summary>
+	/// Whether the debug channel should listen for connections. On mobile OSes the environment
+	/// variable alone never opens the socket — <c>debug_channel = true</c> in the private runtime
+	/// TOML is required.
+	/// </summary>
+	public static bool IsWanted(bool isMobileOs, string? envPort, bool configWants) =>
+		(!isMobileOs && !string.IsNullOrEmpty(envPort)) || configWants;
+
+	/// <summary>
 	/// `REFII_DEBUG_PORT=1` (or a port number) turns the channel on; so does `debug_channel =
 	/// true` in the package config, which is how a launch from the launcher gets one.
 	/// </summary>
-	public static bool Wanted =>
-		(System.Environment.GetEnvironmentVariable("REFII_DEBUG_PORT") ?? string.Empty).Length != 0 ||
-		ConfigWants();
+	public static bool Wanted => IsWanted(
+		Refii.Core.Engine_Platform.IsMobileOs,
+		System.Environment.GetEnvironmentVariable("REFII_DEBUG_PORT"),
+		ConfigWants());
 
 	private Dictionary<string, int>? _cachedProcessingCensus;
 	private List<SubViewport>? _cachedSubViewports;
@@ -110,12 +119,19 @@ public partial class GameDebugServer : Node
 	/// the pid is alive, and compares the boot id it saw last — so "the game restarted under
 	/// you" is a thing it can SAY rather than something it cannot notice.
 	/// </summary>
-	public static string HandshakePath =>
-		System.Environment.GetEnvironmentVariable("REFII_DEBUG_HANDSHAKE") is { Length: > 0 } path
-			? path
-			: System.IO.Path.Combine(
-				System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile),
-				".cache", "refii-scratch", "refii-debug.json");
+	public static string ResolveHandshakePath(
+		bool isMobileOs, string? envHandshake, string appRootPath, string userProfile) =>
+		!isMobileOs && !string.IsNullOrEmpty(envHandshake)
+			? envHandshake
+			: isMobileOs
+				? System.IO.Path.Combine(appRootPath, "debug", "refii-debug.json")
+				: System.IO.Path.Combine(userProfile, ".cache", "refii-scratch", "refii-debug.json");
+
+	public static string HandshakePath => ResolveHandshakePath(
+		Refii.Core.Engine_Platform.IsMobileOs,
+		System.Environment.GetEnvironmentVariable("REFII_DEBUG_HANDSHAKE"),
+		Refii.Core.Engine_AppRoot.Path,
+		System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile));
 
 	/// <summary>Random per process: what tells one run from the next on the same port.</summary>
 	private static readonly string BootId = System.Guid.NewGuid().ToString("N")[..12];
@@ -477,9 +493,58 @@ public partial class GameDebugServer : Node
 		}
 	}
 
+	/// <summary>
+	/// `android_debug_idle_quit_minutes` (0, off by default): ends the game if no debug-channel
+	/// request arrives for the configured number of minutes after the first request arms it.
+	/// </summary>
+	public const string IdleQuitMinutesKey = "android_debug_idle_quit_minutes";
+
+	private static long _idleQuitLastHeardMs = -1;
+	private static double? _idleQuitMinutes;
+
+	/// <summary>Records debug-channel request activity for idle auto-quit tracking.</summary>
+	public static void NoteDebugIdleQuitActivity() => _idleQuitLastHeardMs = (long)Time.GetTicksMsec();
+
+	/// <summary>Whether <paramref name="minutes"/> have elapsed since the last armed request. Pure.</summary>
+	public static bool IsIdleQuitDue(double minutes, long lastHeardMs, long nowMs) =>
+		minutes > 0 && lastHeardMs >= 0 && nowMs - lastHeardMs >= minutes * 60_000;
+
+	/// <summary>Ends the game process once the configured debug-channel idle timeout elapses.</summary>
+	public static void TickDebugIdleQuit()
+	{
+		double minutes = _idleQuitMinutes ??= ReadIdleQuitMinutes();
+		long now = (long)Time.GetTicksMsec();
+		if (!IsIdleQuitDue(minutes, _idleQuitLastHeardMs, now))
+		{
+			return;
+		}
+
+		GD.Print($"[debug] no debug-channel request for {minutes:0.#} min ({IdleQuitMinutesKey}): ending the game");
+		OS.Kill(OS.GetProcessId());
+	}
+
+	private static double ReadIdleQuitMinutes()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return 0;
+		}
+
+		try
+		{
+			return System.Math.Max(0, Refii.Core.Engine_RefiiConfig.Int(
+				Refii.Core.Engine_RefiiConfig.Read(out _), IdleQuitMinutesKey, 0));
+		}
+		catch (System.Exception)
+		{
+			return 0;
+		}
+	}
+
 	private void ProcessBody(double delta)
 	{
 		ReleaseHeldKey();
+		TickDebugIdleQuit();
 		if (_server is null)
 		{
 			return;
@@ -521,7 +586,7 @@ public partial class GameDebugServer : Node
 				string request = line.Trim();
 				if (request.Length != 0)
 				{
-					Refii.AndroidRuntime.AndroidDebugIdleQuit.Heard();
+					NoteDebugIdleQuitActivity();
 					Respond(client, request);
 				}
 			}
@@ -1767,7 +1832,7 @@ public partial class GameDebugServer : Node
 				bool? fxPackedWrites = Refii.Fx.Engine_FxSurfacePacker.ReadRequest(root);
 				bool? fxBulkGeometry = Refii.Fx.Engine_FxGeometryWork.ReadRequest(root);
 				bool? fxFastPaths = Refii.Fx.Engine_FxFastPaths.ReadRequest(root);
-				(bool? stableLightCounts, bool? stableLightSentinel) = Refii.Lighting.Engine_StableLightCounts.ReadRequest(root);
+				(bool? stableLightCounts, bool? stableLightSentinel) = Refii.Renderer.Mobile.MobileStableLightCounts.ReadRequest(root);
 				bool? canvasLean = Refii.Ui.Engine_CanvasLean.ReadRequest(root);
 				bool? postFxEnabled = Refii.Core.Engine_PresentationPolicy.ReadPostFxRequest(root);
 				bool? fxLegacyLayers = Refii.Lighting.Engine_PostFxRoute.ReadRequest(root);
@@ -1783,8 +1848,8 @@ public partial class GameDebugServer : Node
 				if (fxBulkGeometry is { } bulkGeometry) Refii.Fx.Engine_FxGeometryWork.Enabled = bulkGeometry;
 				if (fxFastPaths is { } fastPaths) Refii.Fx.Engine_FxFastPaths.Enabled = fastPaths;
 				// Re-pairs every instance: each material on screen compiles its new combination once.
-				if (stableLightSentinel is { } sentinel) Refii.Lighting.Engine_StableLightCounts.Sentinel = sentinel;
-				if (stableLightCounts is { } stableCounts) Refii.Lighting.Engine_StableLightCounts.Enabled = stableCounts;
+				if (stableLightSentinel is { } sentinel) Refii.Renderer.Mobile.MobileStableLightCounts.Sentinel = sentinel;
+				if (stableLightCounts is { } stableCounts) Refii.Renderer.Mobile.MobileStableLightCounts.Enabled = stableCounts;
 				if (canvasLean is { } lean) Refii.Ui.Engine_CanvasLean.Enabled = lean;
 				if (postFxEnabled is { } postFx) Refii.Lighting.Engine_PostFxParams.Enabled = postFx;
 				if (fxLegacyLayers is { } legacyLayers) Refii.Lighting.Engine_PostFxRoute.LegacyLayers = legacyLayers;
@@ -2220,9 +2285,9 @@ public partial class GameDebugServer : Node
 					["fxPackedWrites"] = Refii.Fx.Engine_FxSurfacePacker.Enabled,
 					["fxBulkGeometry"] = Refii.Fx.Engine_FxGeometryWork.Enabled,
 					["fxFastPaths"] = Refii.Fx.Engine_FxFastPaths.Enabled,
-					["stableLightCounts"] = Refii.Lighting.Engine_StableLightCounts.Enabled,
-					["stableLightSentinel"] = Refii.Lighting.Engine_StableLightCounts.Sentinel,
-					["stableLightFillers"] = Refii.Lighting.Engine_StableLightCounts.Standing,
+					["stableLightCounts"] = Refii.Renderer.Mobile.MobileStableLightCounts.Enabled,
+					["stableLightSentinel"] = Refii.Renderer.Mobile.MobileStableLightCounts.Sentinel,
+					["stableLightFillers"] = Refii.Renderer.Mobile.MobileStableLightCounts.Standing,
 					// The share takes effect at the next frame's draw; canvascensus shows it.
 					["canvasLean"] = Refii.Ui.Engine_CanvasLean.Enabled,
 					["canvasLeanSharedInto"] = Refii.Ui.Engine_CanvasLean.SharedInto,
@@ -2707,16 +2772,16 @@ public partial class GameDebugServer : Node
 			case "charcensus":
 			{
 				// Characters in view against the other entities: surfaces, passes, LOD-0 triangles,
-				// skinned vertices and shader builds (AndroidCharacterCensus): `{"op":"charcensus"}`.
+				// skinned vertices and shader builds (Engine_CharacterCensus): `{"op":"charcensus"}`.
 				Camera3D? camera = GameEntities.Current?.GetViewport()?.GetCamera3D();
 				return Ok(GameEntities.Current is not { } entities || camera is null
 					? new Dictionary<string, object?>()
-					: Refii.AndroidRuntime.AndroidCharacterCensus.Describe(entities, camera));
+					: Refii.Entities.Engine_CharacterCensus.Describe(entities, camera));
 			}
 
 			case "lightpairs":
-				// Omni/spot lights paired per instance in view, Mobile's way (AndroidLightPairCensus): `{"op":"lightpairs"}`.
-				return Ok((GameEntities.Current?.GetViewport() ?? GetViewport())?.GetCamera3D() is { } pairCamera ? Refii.AndroidRuntime.AndroidLightPairCensus.Describe(GetTree().Root, pairCamera) : new Dictionary<string, object?>());
+				// Omni/spot lights paired per instance in view, Mobile's way (MobileLightPairCensus): `{"op":"lightpairs"}`.
+				return Ok((GameEntities.Current?.GetViewport() ?? GetViewport())?.GetCamera3D() is { } pairCamera ? Refii.Renderer.Mobile.MobileLightPairCensus.Describe(GetTree().Root, pairCamera) : new Dictionary<string, object?>());
 
 			case "instanceuniforms":
 			{
@@ -3096,8 +3161,8 @@ public partial class GameDebugServer : Node
 						["levelsAttached"] = Refii.Models.Engine_MdlMesh.LodLevelsAttached,
 						["levelsDropped"] = Refii.Models.Engine_MdlMesh.LodLevelsDropped,
 					},
-					["meshCompression"] = Refii.AndroidRuntime.AndroidMeshCompression.Stats(),
-					["displacement"] = Refii.AndroidRuntime.AndroidDisplacementGate.Describe((GameEntities.Current?.GetViewport() ?? GetViewport())?.GetCamera3D()),
+					["meshCompression"] = Refii.Models.Engine_MeshCompression.Stats(),
+					["displacement"] = Refii.Fx.Engine_DisplacementGate.Describe((GameEntities.Current?.GetViewport() ?? GetViewport())?.GetCamera3D()),
 					["fps"] = Performance.GetMonitor(Performance.Monitor.TimeFps),
 					// The frames that froze, each with the phases in it. Per-phase peaks decay independently,
 					// so two peaking in one report can be seconds apart; this is one frame, whole.
@@ -3232,7 +3297,7 @@ public partial class GameDebugServer : Node
 						["farRigsHeld"] = GameEntities.FarRigsHeld,
 						// The last walk's rows: entities, rows posed, rigs written, rows past the
 						// prologue; the last timed walk's rows past the skip index by kind (their time is
-						// the "ent.rows.*" frame phases); rigs left off screen (android_offscreen_rig_walks).
+						// the "ent.rows.*" frame phases).
 						["entities"] = GameEntities.LastWalkEntities,
 						["posed"] = GameEntities.LastWalkPosed,
 						["posedWritten"] = GameEntities.LastWalkPosedWritten,
@@ -3254,8 +3319,6 @@ public partial class GameDebugServer : Node
 						["rigPropMiss"] = GameEntities.RigPropMissCounts(),
 						["buildingsHeld"] = GameEntities.LastWalkBuildingsHeld,
 						["reparked"] = GameEntities.LastWalkReparked,
-						["offscreenRigWalks"] = GameEntities.OffscreenRigWalks,
-						["offscreenDeferred"] = GameEntities.OffscreenDeferred,
 						["movers"] = GameEntities.LastWalkMovers,
 						["rigs"] = GameEntities.LastWalkRigs,
 						["nodes"] = GameEntities.LastWalkNodes,
@@ -4619,6 +4682,17 @@ public partial class GameDebugServer : Node
 		_statedPrevSeconds = clock.Seconds;
 		_statedPrevTick = clock.Tick;
 		_statedPrevUsec = now;
+	}
+
+	/// <summary>`rumble`'s pad 0 on a handheld device's built-in vibrator.</summary>
+	private static Dictionary<string, object?> HandheldRumble()
+	{
+		(bool running, float amplitude) = GameInput.HandheldRumbleReadout();
+		return new Dictionary<string, object?>
+		{
+			["running"] = running,
+			["amplitude"] = amplitude,
+		};
 	}
 
 }

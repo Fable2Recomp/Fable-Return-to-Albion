@@ -28,7 +28,6 @@
 
 #include "host_audio.h"
 #include "host_input.h"
-#include "refii_app_android.h"
 
 #include <algorithm>
 #include <span>
@@ -37,6 +36,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -199,9 +199,8 @@ public:
     // to be windowless, and it is the same shape as the window: Godot reads the real
     // device and the guest is served a snapshot.
     //
-    // The NOP driver stays behind ours as the fallback the SDK always installs, so a
-    // guest asking about pad 4 gets the same answer it always did (Android's own rule:
-    // refii_app_android.h).
+    // The NOP driver stays behind ours only in tool mode; during gameplay HostInputDriver owns all
+    // slots alone so NopInputDriver does not add a second user-zero contributor.
     config.input_factory =
         [](bool tool_mode) -> std::unique_ptr<rex::system::IInputSystem> {
       // X_STATUS_SUCCESS is a macro that casts to an unqualified X_STATUS, so it can
@@ -213,12 +212,14 @@ public:
         auto host_driver =
             std::make_unique<refii::host::HostInputDriver>(nullptr, 0);
         if (host_driver->Setup() == X_STATUS_SUCCESS) {
-          refii::host::ObserveHostStateCopies(input.get(), host_driver.get());
+          rex::input::SetInputStateCopyObserver(
+              input.get(), &refii::host::HostInputDriver::ObserveStateCopy,
+              host_driver.get());
           input->AddDriver(std::move(host_driver));
         }
       }
 
-      if (refii::host::KeepsNopFallback(tool_mode)) {
+      if (tool_mode) {
         input->AddDriver(
             std::make_unique<rex::input::nop::NopInputDriver>(nullptr, 1));
       }
@@ -328,8 +329,10 @@ public:
     if (base.filename() == "game") {
       base = base.parent_path();
     }
-    // A flat game dump (refii_app_android.h) is its own game and update root.
-    const bool direct_game_root = refii::host::IsFlatGameDump(base);
+    // A flat game dump (default.xex beside data/) is its own game and update root.
+    std::error_code direct_game_error;
+    const bool direct_game_root =
+        std::filesystem::is_regular_file(base / "default.xex", direct_game_error);
     paths.game_data_root = direct_game_root ? base : base / "game";
     if (paths.update_data_root.empty()) {
       paths.update_data_root = direct_game_root ? base : base / "update";

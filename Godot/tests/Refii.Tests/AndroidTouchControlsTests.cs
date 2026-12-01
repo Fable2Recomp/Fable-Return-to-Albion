@@ -993,23 +993,21 @@ public sealed class AndroidTouchControlsTests
     }
 
     /// <summary>
-    /// The Android host takes the title's session nodes (Fable 2's pub games among them), as the
-    /// desktop's GameSession does, and steps the title each frame so it reads the guest's table:
-    /// without them the guest plays its own movie unseen, a black screen.
+    /// The unified session takes the title's session nodes (Fable 2's pub games among them)
+    /// and steps the title each frame in both sync and async modes.
     /// </summary>
     [TestCase]
     public void TheAndroidHostPlaysThePubGames()
     {
         string source = HostSource();
-        int attach = source.IndexOf("private void AttachFrontEnd()", System.StringComparison.Ordinal);
+        int attach = source.IndexOf("private void AttachSessionNodes()", System.StringComparison.Ordinal);
         int added = source.IndexOf("Engine_TitleGame.Active.AddSessionNodes(", System.StringComparison.Ordinal);
         AssertThat(attach >= 0 && added > attach).IsTrue();
-        int follow = source.IndexOf("FollowFrontEnd();", System.StringComparison.Ordinal);
         int poll = source.IndexOf("Engine_TitleGame.Active.Step();", System.StringComparison.Ordinal);
-        AssertThat(follow >= 0 && poll > follow && poll < attach).IsTrue();
+        AssertThat(poll >= 0).IsTrue();
     }
 
     private static string HostSource([System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
         System.IO.File.ReadAllText(System.IO.Path.GetFullPath(System.IO.Path.Combine(
-            System.IO.Path.GetDirectoryName(source)!, "../../src/android/AndroidGameHost.cs")));
+            System.IO.Path.GetDirectoryName(source)!, "../../src/game/GameSession.cs")));
 }

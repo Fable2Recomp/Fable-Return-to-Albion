@@ -11,31 +11,29 @@ using Refii.AndroidRuntime;
 using Refii.Launcher.Core;
 
 /// <summary>
-/// The phone in upstream's tabbed launcher settings (<see cref="AndroidSettingsLayout"/>): what a player sets
-/// in each tab's main list, everything else under Advanced, the preset card's line, sliders that take the
-/// phone's values, resets to the phone's preset, and the titles' files kept in step
-/// (<see cref="AndroidLauncherSettings.ShareWithOtherTitles"/>).
+/// Unified capability-driven launcher settings layout (<see cref="SettingMetadata"/>) and cross-title
+/// config syncing (<see cref="RuntimeConfig.ShareWithOtherTitles"/>).
 /// </summary>
 [TestSuite]
 public sealed class AndroidSettingsLayoutTests
 {
     [BeforeTest]
-    public void StandInForAPhone() => GraphicsPresets.Offered = true;
+    public void StandInForAPhone() => SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
 
     [AfterTest]
-    public void BackToThisPlatform() => GraphicsPresets.Offered = Refii.Core.Engine_Platform.IsAndroid;
+    public void BackToThisPlatform() => SettingMetadata.CapabilitiesOverride = null;
 
     /// <summary>A phone leaves the Keys and Debug tabs out; a desktop keeps every tab.</summary>
     [TestCase]
     public void APhoneHidesTheKeysAndDebugTabs()
     {
-        AssertThat(AndroidSettingsLayout.HidesTab(SettingsTab.Keybindings)).IsTrue();
-        AssertThat(AndroidSettingsLayout.HidesTab(SettingsTab.Developer)).IsTrue();
-        AssertThat(AndroidSettingsLayout.HidesTab(SettingsTab.Display)).IsFalse();
-        AssertThat(AndroidSettingsLayout.HidesTab(SettingsTab.Graphics)).IsFalse();
-        GraphicsPresets.Offered = false;
-        AssertThat(AndroidSettingsLayout.HidesTab(SettingsTab.Keybindings)).IsFalse();
-        AssertThat(AndroidSettingsLayout.HidesTab(SettingsTab.Developer)).IsFalse();
+        AssertThat(SettingMetadata.HidesTab(SettingsTab.Keybindings)).IsTrue();
+        AssertThat(SettingMetadata.HidesTab(SettingsTab.Developer)).IsTrue();
+        AssertThat(SettingMetadata.HidesTab(SettingsTab.Display)).IsFalse();
+        AssertThat(SettingMetadata.HidesTab(SettingsTab.Graphics)).IsFalse();
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+        AssertThat(SettingMetadata.HidesTab(SettingsTab.Keybindings)).IsFalse();
+        AssertThat(SettingMetadata.HidesTab(SettingsTab.Developer)).IsFalse();
     }
 
     private static string NewFolder()
@@ -55,7 +53,7 @@ public sealed class AndroidSettingsLayoutTests
     private static IEnumerable<string> Names(List<(string Section, List<RuntimeCVarDefinition> Rows)> sections) =>
         sections.SelectMany(section => section.Rows).Select(row => row.Name);
 
-    /// <summary>Each tab's main list on a phone is what a player sets there; the rest is under Advanced,
+    /// <summary>Each tab's main list on a touch layout is what a player sets there; the rest is under Advanced,
     /// and the desktop's window, VSync, upscaler and desktop-preset rows are nowhere.</summary>
     [TestCase]
     public void PhoneTabsListWhatAPlayerSetsAndHideTheDesktopsRows()
@@ -78,39 +76,43 @@ public sealed class AndroidSettingsLayoutTests
             }
 
             // The preset is the card above the Display and Graphics lists, not a row.
-            foreach (string name in AndroidLauncherSettings.PlayerFacing.Where(name => name != GraphicsPresets.Key))
+            foreach (string name in RuntimeCVarSet.All
+                .Where(d => d.Name != GraphicsPresets.Key && RuntimeConfig.ShouldShowCVar(d) && SettingMetadata.IsTouchEssential(d.Name))
+                .Select(d => d.Name)
+                .Distinct())
             {
                 AssertThat(essential.ContainsKey(name)).OverrideFailureMessage($"'{name}' is not in a tab's main list").IsTrue();
             }
 
             foreach ((string name, SettingsTab tab) in essential.Where(pair => pair.Value != SettingsTab.Developer && pair.Value != SettingsTab.Keybindings))
             {
-                AssertThat(AndroidLauncherSettings.PlayerFacing.Contains(name))
+                AssertThat(SettingMetadata.IsTouchEssential(name))
                     .OverrideFailureMessage($"'{name}' is in {tab}'s main list on a phone").IsTrue();
             }
 
             AssertThat(essential["fps_counter"]).IsEqual(SettingsTab.Display);
-            AssertThat(essential[AndroidBakedShadows.Key]).IsEqual(SettingsTab.Graphics);
-            AssertThat(essential[AndroidStartup.SkipVideosKey]).IsEqual(SettingsTab.Gameplay);
+            AssertThat(essential[Refii.Lighting.Engine_BakePolicy.Key]).IsEqual(SettingsTab.Graphics);
+            AssertThat(essential[Refii.Game.GameStartup.SkipVideosKey]).IsEqual(SettingsTab.Gameplay);
             AssertThat(essential["vibration_strength"]).IsEqual(SettingsTab.Controls);
             AssertThat(essential["coop_split_screen_orientation"]).IsEqual(SettingsTab.Gameplay);
+            AssertThat(essential[AndroidQuickSettings.TouchOpacityKey]).IsEqual(SettingsTab.Controls);
+            AssertThat(essential[AndroidQuickSettings.HideTouchControlsKey]).IsEqual(SettingsTab.Controls);
 
             foreach (string desktopOnly in new[] { "fullscreen", "borderless", "monitor", "display_aspect", "display_resolution",
-                         "vsync_mode", "render_scaler", "fsr_quality", "msaa", "taa", "rendering_driver", DesktopGraphicsPresets.Key })
+                         "vsync_mode", "render_scaler", "fsr_quality", "msaa", "taa", "rendering_driver" })
             {
                 AssertThat(everywhere.Contains(desktopOnly)).OverrideFailureMessage($"'{desktopOnly}' shows on a phone").IsFalse();
             }
 
             // Searching never offers the preset as a row of its own either.
             AssertThat(model.SearchAll("preset", includeDeveloper: true).SelectMany(group => group.Rows)
-                .Any(row => row.Name is GraphicsPresets.Key or DesktopGraphicsPresets.Key)).IsFalse();
+                .Any(row => row.Name is GraphicsPresets.Key or GraphicsPresets.LegacyDesktopKey)).IsFalse();
         }
         finally { Directory.Delete(root, true); }
     }
 
-    /// <summary>Every phone-only setting the launcher shows on a phone is in a tab, the phone's tuning in its
-    /// own Advanced section, named as the phone names it; none waits for the desktop's lighting dialog,
-    /// which does not list them.</summary>
+    /// <summary>Every capability-supported tuning setting the launcher shows on a touch layout is reachable in a tab,
+    /// in the performance tuning Advanced section, and never left to the desktop's lighting dialog.</summary>
     [TestCase]
     public void PhoneSettingsAreReachableInTheirOwnSection()
     {
@@ -126,45 +128,41 @@ public sealed class AndroidSettingsLayoutTests
                 listed.UnionWith(Names(advanced));
             }
 
-            foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All.Where(d => RuntimeCVarsAndroid.AllKeys.Contains(d.Name)))
+            foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All.Where(d => d.Capabilities != SettingCapabilities.None))
             {
                 if (!RuntimeConfig.ShouldShowCVar(definition) || definition.Name == GraphicsPresets.Key)
                 {
                     continue;
                 }
 
-                SettingPresentation meta = DesktopSettingMetadata.Classify(definition);
+                SettingPresentation meta = SettingMetadata.Classify(definition);
                 AssertThat(meta.HandledByLightingModal).OverrideFailureMessage($"'{definition.Name}' is left to the lighting dialog").IsFalse();
                 AssertThat(listed.Contains(definition.Name)).OverrideFailureMessage($"'{definition.Name}' is in no tab").IsTrue();
-                if (!AndroidLauncherSettings.PlayerFacing.Contains(definition.Name) && meta.Tab != SettingsTab.Developer)
+                if (!SettingMetadata.IsTouchEssential(definition.Name) && meta.Tab != SettingsTab.Developer)
                 {
-                    AssertThat(meta.Section).IsEqual(AndroidSettingsLayout.PhoneTuning);
+                    AssertThat(meta.Section).IsEqual(SettingMetadata.PerformanceTuningSection);
                 }
             }
 
             RuntimeCVarDefinition scale = RuntimeCVarSet.All.First(d => d.Name == "render_scale_percent");
-            AssertThat(DesktopSettingMetadata.Label(scale)).IsEqual("Resolution");
-            AssertThat(DesktopSettingMetadata.Classify(scale).Summary).IsNull();
+            AssertThat(SettingMetadata.Label(scale)).IsEqual("Resolution");
+            AssertThat(SettingMetadata.Classify(scale).Summary).IsNull();
         }
         finally { Directory.Delete(root, true); }
     }
 
-    /// <summary>A desktop's layout is the shared one, untouched.</summary>
+    /// <summary>A desktop's layout keeps desktop metadata and defaults.</summary>
     [TestCase]
     public void DesktopLayoutIsTheSharedOne()
     {
-        GraphicsPresets.Offered = false;
-        foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All)
-        {
-            SettingPresentation shared = new(SettingsTab.Display, "Any", SettingTier.Essential, "Any", Range: new NumericRange(50, 200, 5));
-            AssertThat(ReferenceEquals(AndroidSettingsLayout.Present(definition, shared), shared)).IsTrue();
-        }
-
-        AssertThat(AndroidSettingsLayout.Baseline("render_scale_percent")).IsNull();
-        AssertThat(AndroidSettingsLayout.Baseline("max_fps")).IsNull();
-        AssertThat(AndroidSettingsLayout.TabDefaults()).IsNull();
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+        AssertThat(SettingMetadata.IsTouchLayout).IsFalse();
+        AssertThat(SettingMetadata.Baseline("render_scale_percent")).IsEqual("100");
+        AssertThat(SettingMetadata.Baseline("max_fps")).IsNull();
+        AssertThat(SettingMetadata.TabDefaults()).IsNotNull();
         RuntimeCVarDefinition scale = RuntimeCVarSet.All.First(d => d.Name == "render_scale_percent");
-        AssertThat(DesktopSettingMetadata.Classify(scale).Range!.Value.Min).IsEqual(50.0);
+        AssertThat(SettingMetadata.Label(scale)).IsEqual("3D Render Scale");
+        AssertThat(SettingMetadata.Classify(scale).Range!.Value.Min).IsEqual(30.0);
     }
 
     /// <summary>Every value a phone preset or an Options row writes fits the launcher's slider for it and lands
@@ -195,7 +193,7 @@ public sealed class AndroidSettingsLayoutTests
         int checkedSliders = 0;
         foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All.Where(d => written.ContainsKey(d.Name)))
         {
-            if (DesktopSettingMetadata.Classify(definition).Range is not { } range)
+            if (SettingMetadata.Classify(definition).Range is not { } range)
             {
                 continue;
             }
@@ -213,31 +211,32 @@ public sealed class AndroidSettingsLayoutTests
 
         AssertThat(checkedSliders).IsGreater(3);
         RuntimeCVarDefinition scale = RuntimeCVarSet.All.First(d => d.Name == "render_scale_percent");
-        AssertThat(DesktopSettingMetadata.Classify(scale).Range!.Value.Min).IsLessEqual(30.0);
+        AssertThat(SettingMetadata.Classify(scale).Range!.Value.Min).IsLessEqual(30.0);
         RuntimeCVarDefinition lod = RuntimeCVarSet.All.First(d => d.Name == "mesh_lod_pixels");
-        AssertThat(DesktopSettingMetadata.Classify(lod).Range!.Value.Max).IsGreaterEqual(4.0);
+        AssertThat(SettingMetadata.Classify(lod).Range!.Value.Max).IsGreaterEqual(4.0);
     }
 
-    /// <summary>A phone's row and tab resets go back to the phone's High preset and 30 FPS cap, not the
+    /// <summary>A phone's row and tab resets go back to the phone's Balanced preset and 30 FPS cap, not the
     /// desktop's defaults: resetting the Display tab leaves the cap at 30 and the resolution at 50%.</summary>
     [TestCase]
-    public void ResetsGoBackToThePhonesHighPreset()
+    public void ResetsGoBackToThePhonesBalancedPreset()
     {
-        AssertThat(AndroidSettingsLayout.Baseline("max_fps")).IsEqual(GraphicsPresets.AndroidFrameCap);
-        AssertThat(AndroidSettingsLayout.Baseline("render_scale_percent")).IsEqual(GraphicsPresets.HighValues["render_scale_percent"]);
-        AssertThat(AndroidSettingsLayout.Baseline("camera_invert_x")).IsNull();
+        IReadOnlyDictionary<string, string> balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.MobilePhone)!;
+        AssertThat(SettingMetadata.Baseline("max_fps")).IsEqual(GraphicsPresets.AndroidFrameCap);
+        AssertThat(SettingMetadata.Baseline("render_scale_percent")).IsEqual(balanced["render_scale_percent"]);
+        AssertThat(SettingMetadata.Baseline("camera_invert_x")).IsNull();
 
         string root = NewFolder();
         try
         {
             RuntimeSettingsModel model = Model(root);
-            model.ApplyGraphicsPreset(GraphicsPresets.High);
+            model.ApplyGraphicsPreset(GraphicsPresets.Balanced);
             model.Values["max_fps"] = "0";
             model.Values["render_scale_percent"] = "85";
             model.ResetTabToDefaults(SettingsTab.Display);
             AssertThat(model.Values["max_fps"]).IsEqual("30");
-            AssertThat(model.Values["render_scale_percent"]).IsEqual(GraphicsPresets.HighValues["render_scale_percent"]);
-            AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.High);
+            AssertThat(model.Values["render_scale_percent"]).IsEqual(balanced["render_scale_percent"]);
+            AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Balanced);
         }
         finally { Directory.Delete(root, true); }
     }
@@ -246,17 +245,16 @@ public sealed class AndroidSettingsLayoutTests
     [TestCase]
     public void PresetCardLineForEveryPreset()
     {
-        var lines = AndroidQuickSettings.Presets.Select(AndroidSettingsLayout.Summary).ToList();
+        var lines = AndroidQuickSettings.Presets.Select(SettingMetadata.PresetSummary).ToList();
         AssertThat(lines.Distinct().Count()).IsEqual(AndroidQuickSettings.Presets.Length);
         AssertThat(lines.All(line => line.Length > 20)).IsTrue();
-        AssertThat(AndroidSettingsLayout.Summary(GraphicsPresets.Custom)).Contains("by hand");
-        AssertThat(AndroidSettingsLayout.Summary(GraphicsPresets.Low)).Contains("40%");
+        AssertThat(SettingMetadata.PresetSummary(GraphicsPresets.Custom)).Contains("customized");
+        AssertThat(SettingMetadata.PresetSummary(GraphicsPresets.UltraLow)).Contains("40%");
     }
 
     /// <summary>
     /// A phone that starts on Fable 3 keeps its preset in the launcher: the first preset written to refiii.toml
-    /// reaches refii.toml, which the launcher's settings read first, instead of the launcher creating
-    /// refii.toml from the desktop's defaults and saving those over the phone's preset and cap.
+    /// reaches refii.toml, which the launcher's settings read first.
     /// </summary>
     [TestCase]
     public void TheOtherTitlesFileIsCreatedWithTheSharedSettings()
@@ -268,26 +266,26 @@ public sealed class AndroidSettingsLayoutTests
             string fable2 = Path.Combine(root, "refii.toml");
             var values = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["game_data_root"] = Path.Combine(root, "f3game") };
             var before = new Dictionary<string, string>(values, StringComparer.Ordinal);
-            AssertThat(AndroidLauncherSettings.ApplyPresetOnce(values, "Adreno (TM) 640")).IsTrue();
+            AssertThat(AndroidPhoneLauncher.ApplyPresetOnce(values, "Adreno (TM) 640")).IsTrue();
             AssertThat(RuntimeConfig.WriteValuesForTitle(Refii.Core.Engine_Title.Fable3, fable3, values, out _)).IsTrue();
-            AssertThat(AndroidLauncherSettings.ShareWithOtherTitles(fable3, before, values)).IsTrue();
+            AssertThat(RuntimeConfig.ShareWithOtherTitles(fable3, before, values)).IsTrue();
 
             AssertThat(File.Exists(fable2)).IsTrue();
             var shared = RuntimeConfig.ReadValues(fable2);
-            AssertThat(shared[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Low);
+            AssertThat(shared[GraphicsPresets.Key]).IsEqual(GraphicsPresets.UltraLow);
             AssertThat(shared["max_fps"]).IsEqual(GraphicsPresets.AndroidFrameCap);
             AssertThat(shared.TryGetValue("game_data_root", out string? root2) && root2 == values["game_data_root"]).IsFalse();
 
             RuntimeSettingsModel model = Model(root);
-            AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Low);
+            AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.UltraLow);
             AssertThat(model.Values["max_fps"]).IsEqual(GraphicsPresets.AndroidFrameCap);
         }
         finally { Directory.Delete(root, true); }
     }
 
     /// <summary>
-    /// Options in the game writes the active title's file; what it changed reaches the other title's, which
-    /// the launcher would otherwise show and save back: only the changed shared settings, never a title's own.
+    /// Options in the game writes the active title's file; what it changed reaches the other title's,
+    /// including touch_opacity and android_skip_launcher now that all five missing CVars are registered.
     /// </summary>
     [TestCase]
     public void OptionsChangesReachTheOtherTitlesFile()
@@ -298,7 +296,7 @@ public sealed class AndroidSettingsLayoutTests
             string fable2 = Path.Combine(root, "refii.toml");
             string fable3 = Path.Combine(root, "refiii.toml");
             var f2 = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            GraphicsPresets.Apply(GraphicsPresets.High, f2);
+            GraphicsPresets.Apply(GraphicsPresets.Balanced, f2);
             f2["max_fps"] = "30";
             // As ApplyPresetOnce and RuntimeConfig's migration leave it on a phone.
             f2["placed_light_shadows_world"] = "false";
@@ -315,15 +313,19 @@ public sealed class AndroidSettingsLayoutTests
             var after = new SortedDictionary<string, string>(before, StringComparer.Ordinal)
             {
                 ["max_fps"] = "20",
+                [AndroidQuickSettings.TouchOpacityKey] = "0.7",
+                [Refii.Launcher.LauncherApp.SkipLauncherKey] = "true",
                 ["game_data_root"] = Path.Combine(root, "elsewhere"),
             };
-            GraphicsPresets.Apply(GraphicsPresets.Medium, after);
+            GraphicsPresets.Apply(GraphicsPresets.Low, after);
             AssertThat(RuntimeConfig.WriteValuesForTitle(Refii.Core.Engine_Title.Fable3, fable3, after, out _)).IsTrue();
-            AssertThat(AndroidLauncherSettings.ShareWithOtherTitles(fable3, before, after)).IsTrue();
+            AssertThat(RuntimeConfig.ShareWithOtherTitles(fable3, before, after)).IsTrue();
 
             var shared = RuntimeConfig.ReadValues(fable2);
             AssertThat(shared["max_fps"]).IsEqual("20");
-            AssertThat(GraphicsPresets.Current(shared)).IsEqual(GraphicsPresets.Medium);
+            AssertThat(shared[AndroidQuickSettings.TouchOpacityKey]).IsEqual("0.7");
+            AssertThat(shared[Refii.Launcher.LauncherApp.SkipLauncherKey]).IsEqual("true");
+            AssertThat(GraphicsPresets.Current(shared)).IsEqual(GraphicsPresets.Low);
             // Unchanged in Fable 3's file, so Fable 2's own choice stays.
             AssertThat(RuntimeConfig.NormalizeBoolValue(shared["camera_invert_x"])).IsEqual("false");
             AssertThat(shared.TryGetValue("game_data_root", out string? f2Root) && f2Root.Contains("elsewhere")).IsFalse();
@@ -331,7 +333,7 @@ public sealed class AndroidSettingsLayoutTests
             // The launcher now shows what Options chose.
             RuntimeSettingsModel model = Model(root);
             AssertThat(model.Values["max_fps"]).IsEqual("20");
-            AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Medium);
+            AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Low);
         }
         finally { Directory.Delete(root, true); }
     }

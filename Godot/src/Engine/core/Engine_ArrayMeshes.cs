@@ -35,7 +35,7 @@ public static class Engine_ArrayMeshes
 	public static bool ShouldStripSurfaceLodsForD3d12(bool isD3d12, string? keepLodsEnv = null) =>
 		isD3d12 && !string.Equals(keepLodsEnv?.Trim(), "1", StringComparison.Ordinal);
 
-	private static bool StripSurfaceLods => _stripSurfaceLods ??= ShouldStripSurfaceLodsForD3d12(
+	internal static bool StripSurfaceLods => _stripSurfaceLods ??= ShouldStripSurfaceLodsForD3d12(
 		Refii.Textures.Engine_TextureUpload.IsD3D12Driver,
 		System.Environment.GetEnvironmentVariable("REFII_D3D12_KEEP_SURFACE_LODS"));
 

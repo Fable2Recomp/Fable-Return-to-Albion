@@ -71,7 +71,7 @@ public sealed class Engine_EntitySkipIndex
 	/// The cadence a held verdict of <paramref name="kind"/> is re-asked on, in walks: the walk its
 	/// own path would next do something other than skip. The empty path re-reads the guest only on
 	/// its longer cadence, the still paths on the reconcile (times `entity_still_reconcile_scale`).
-	/// A <see cref="Kind.RigProp"/> verdict's is its holder's (GameEntities.Android.cs). Pure.
+	/// A <see cref="Kind.RigProp"/> verdict's is its holder's (GameEntities.SkipHolds.cs). Pure.
 	/// </summary>
 	public static int RecheckTicks(Kind kind, int reconcileTicks, int stillScale) => kind switch
 	{

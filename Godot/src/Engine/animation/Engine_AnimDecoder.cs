@@ -53,7 +53,7 @@ public sealed class Engine_AnimDecoder
     private readonly Engine_AnimDataFile _file;
 
     public Engine_AnimDecoder(Engine_AnimDataFile file)
-        : this(file, BucketsFor(Refii.Game.AndroidMemoryRelease.LowRamMode))
+        : this(file, BucketsFor(Refii.Core.Engine_MemoryTier.IsLowRam))
     {
     }
 

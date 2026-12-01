@@ -858,7 +858,7 @@ public partial class FableFx : Node3D
 						FxLightCache cache = _lightCache[i];
 						if (!cache.Applied || cache.Visible)
 						{
-							Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(_lights[i], false);
+							Engine_FxLightLimit.SetShown(_lights[i], false);
 							cache.Applied = true;
 							cache.Visible = false;
 							_lightCache[i] = cache;
@@ -898,7 +898,7 @@ public partial class FableFx : Node3D
 			_system.ForceSaturationMask();
 			_saturationApplied = true;
 		}
-		Engine_FxSystem.FadeOut = !Refii.Lighting.Engine_LightingFrame.ModernModel || Refii.AndroidRuntime.AndroidLeanModern.Fx;
+		Engine_FxSystem.FadeOut = !Refii.Lighting.Engine_LightingFrame.ModernModel || Refii.Lighting.Engine_LeanModern.Fx;
 		if (!lightsOnly)
 		{
 			ApplyLit();
@@ -928,7 +928,7 @@ public partial class FableFx : Node3D
 			{
 				if (!cache.Applied || cache.Visible)
 				{
-					Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(light, false);
+					Engine_FxLightLimit.SetShown(light, false);
 					cache.Applied = true;
 					cache.Visible = false;
 					_lightCache[i] = cache;
@@ -944,7 +944,7 @@ public partial class FableFx : Node3D
 			// re-pair in the BVH on every random-walk flicker step, and fold the subtle flicker
 			// radius breathing into `lightEnergy`.
 			float modernBaseReach = Refii.Lighting.Engine_LightingFrame.ModernModel
-				? Refii.AndroidRuntime.AndroidLeanModern.LampReach(Refii.Lighting.Engine_LevelLights.ModernBaseReachScale)
+				? Refii.Lighting.Engine_LeanModern.LampReach(Refii.Lighting.Engine_LevelLights.ModernBaseReachScale)
 				: 1.0f;
 			float baseRange = state.BaseRange > 0f ? state.BaseRange : range;
 			float omniRange = baseRange * modernBaseReach * Refii.Lighting.Engine_LevelLights.PlacedRange;
@@ -963,7 +963,7 @@ public partial class FableFx : Node3D
 			{
 				float cutoff = MathF.Min(state.Cutoff, 1000f);
 				float ramp = MathF.Max(state.Ramp, 0.01f);
-				if (Refii.Lighting.Engine_LightingFrame.ModernModel && !Refii.AndroidRuntime.AndroidLeanModern.Fx)
+				if (Refii.Lighting.Engine_LightingFrame.ModernModel && !Refii.Lighting.Engine_LeanModern.Fx)
 				{
 					cutoff *= 2f;
 					ramp = MathF.Max(ramp * 2f, cutoff * 0.5f);
@@ -978,7 +978,7 @@ public partial class FableFx : Node3D
 			bool spatialChanged = false;
 			if (!cache.Applied || !cache.Visible)
 			{
-				Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(light, true);
+				Engine_FxLightLimit.SetShown(light, true);
 				cache.Visible = true;
 				changed = true;
 				spatialChanged = true;
@@ -1013,7 +1013,7 @@ public partial class FableFx : Node3D
 
 			if (!cache.Applied || MathF.Abs(cache.LightEnergy - lightEnergy) > 1e-3f)
 			{
-				Refii.AndroidRuntime.AndroidFxLightLimit.SetEnergy(light, lightEnergy);
+				Engine_FxLightLimit.SetEnergy(light, lightEnergy);
 				cache.LightEnergy = lightEnergy;
 				changed = true;
 			}
@@ -1113,7 +1113,7 @@ public partial class FableFx : Node3D
 			_system.ConsumeBeamDirty();
 		if (_system.LastSteps == 0 && !_system.LastRebased && !turned && !ribbonDirty && (addMesh is null) == _emitAddNull && GuestDrawn == _emitGuest)
 		{
-			if (_emitDispActive) Refii.AndroidRuntime.AndroidDisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
+			if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
 			if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();
 			if (fast) PublishStepAlphaFast();
 			FrameWork.Lap(4, ref lapAt);
@@ -1172,7 +1172,7 @@ public partial class FableFx : Node3D
 		_emitDispActive = _dispMesh is not null && _dispMesh.GetSurfaceCount() > 0;
 		_emitAddActive = !GuestDrawn && addMesh is not null && addMesh.GetSurfaceCount() > 0;
 		if (!fast) PublishStepAlpha();
-		if (_emitDispActive) Refii.AndroidRuntime.AndroidDisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
+		if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
 		if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();
 		if (fast) PublishStepAlphaFast();
 
@@ -1846,7 +1846,7 @@ public partial class FableFx : Node3D
 			_lights.Add(light);
 			_lightCache.Add(default);
 			AddChild(light);
-			Refii.AndroidRuntime.AndroidFxLightLimit.Track(light);
+			Engine_FxLightLimit.Track(light);
 
 			// THE GLOW LAYER. The guest gives every in-range, in-frustum, non-black light a
 			// glow quad, gated on a per-light texture key the shipped FX data never states —
@@ -1854,7 +1854,7 @@ public partial class FableFx : Node3D
 			// follows the data (no keys, no glows); the modern model runs the mechanism with
 			// the procedural disc standing in for the default provider.
 			uint halo = _system.HaloAt(i);
-			if (halo != 0 || (Refii.Lighting.Engine_LightingFrame.ModernModel && !Refii.AndroidRuntime.AndroidLeanModern.Fx))
+			if (halo != 0 || (Refii.Lighting.Engine_LightingFrame.ModernModel && !Refii.Lighting.Engine_LeanModern.Fx))
 			{
 				Engine_PostFxHalos.Register(light, halo);
 				anyHalo = true;
@@ -2091,11 +2091,11 @@ public partial class FableFx : Node3D
 		try
 		{
 			return Refii.Core.Engine_RefiiConfig.Bool(
-				Refii.Core.Engine_RefiiConfig.Read(out _), "fx_prefetch_prepare", false);
+				Refii.Core.Engine_RefiiConfig.Read(out _), "fx_prefetch_prepare", true);
 		}
 		catch (Exception)
 		{
-			return false;
+			return true;
 		}
 	}
 
@@ -2166,13 +2166,24 @@ public partial class FableFx : Node3D
 					if (prepare)
 					{
 						// The low-memory tier's image waits in a file (FableFx.PrefetchFiles.cs), which disposes the source.
-						Image? kept = KeepPrefetchOnDisk(name, bytes!, image, out _);
-						Image ready = kept ?? Engine_TextureUpload.PrepareAhead(image);
-						if (!ReferenceEquals(ready, image))
+						Image? kept = KeepPrefetchOnDisk(name, bytes!, image, out bool transcodedToDisk);
+						if (kept is not null)
 						{
-							if (kept is null) image.Dispose();
-							image = ready;
-							++prepared;
+							image = kept;
+							if (transcodedToDisk)
+							{
+								++prepared;
+							}
+						}
+						else
+						{
+							Image ready = Engine_TextureUpload.PrepareAhead(image);
+							if (!ReferenceEquals(ready, image))
+							{
+								image.Dispose();
+								image = ready;
+								++prepared;
+							}
 						}
 					}
 

@@ -447,7 +447,7 @@ public static class Engine_TexLibrary
 		try
 		{
 			byte[]? source = null;
-			Image? image = temporary.Own(AndroidTexUploadCache.TryServe(path, read, out AndroidTexSourceKeys.Ticket upload, out bool decodedAlpha));
+			Image? image = temporary.Own(Engine_TexUploadCache.TryServe(path, read, out Engine_TexSourceKeys.Ticket upload, out bool decodedAlpha));
 			image ??= temporary.Own(Decode(path, semantic, read, out decodedAlpha, out source));
 
 			if (image is null)
@@ -473,7 +473,7 @@ public static class Engine_TexLibrary
 				enhanced = true;
 			}
 
-			image = temporary.Own(AndroidTexUploadCache.Remember(upload, image, decodedAlpha));
+			image = temporary.Own(Engine_TexUploadCache.Remember(upload, image, decodedAlpha));
 			if (image is null || image.IsEmpty())
 			{
 				temporary.Dispose();
@@ -946,8 +946,8 @@ public static class Engine_TexLibrary
 			$"{System.Threading.Volatile.Read(ref _compressFailures):N0} uncompressed " +
 			$"(BC unavailable), backend {Engine_TexEnhance.BackendId}");
 		Engine_TexCache.Report();
-		AndroidTexSourceKeys.Report();
-		AndroidTexUploadCache.Report();
+		Engine_TexSourceKeys.Report();
+		Engine_TexUploadCache.Report();
 	}
 
 	/// <summary>
@@ -978,7 +978,7 @@ public static class Engine_TexLibrary
 
 		string path = Normalise(virtualPath);
 
-		if (AndroidTexSourceKeys.TryServe(path, read, out AndroidTexSourceKeys.Ticket ticket, out hasAlpha) is { } known)
+		if (Engine_TexSourceKeys.TryServe(path, read, out Engine_TexSourceKeys.Ticket ticket, out hasAlpha) is { } known)
 		{
 			return known;
 		}
@@ -1005,7 +1005,7 @@ public static class Engine_TexLibrary
 		// enhancement of it and has to survive a backend being registered, swapped or turned off
 		// — and it is the same bytes whichever slot asked, so the semantic stays out of the key.
 		string key = Engine_TexCache.BaseKey(source);
-		AndroidTexSourceKeys.Learn(ticket, key, source);
+		Engine_TexSourceKeys.Learn(ticket, key, source);
 
 		Image? cached = Engine_TexCache.TryLoad(key, out hasAlpha);
 		if (cached is not null)

@@ -10,16 +10,15 @@ using Refii.AndroidRuntime;
 using Refii.Launcher.Core;
 
 /// <summary>
-/// Low (<see cref="GraphicsPresets.Low"/>) since revision 19: Low under the modern lighting with the
-/// settings of the retired Low (lean), its normal maps off; every other preset on the fable model with
-/// those settings at their defaults; and a phone that stored Low (lean) moved to Low.
+/// Mobile 5-tier presets (<see cref="GraphicsPresets.UltraLow"/> as the modern-lighting lowest tier
+/// replacing legacy <c>android_low</c>/<c>android_low_lean</c>; <see cref="GraphicsPresets.Low"/>,
+/// <see cref="GraphicsPresets.Balanced"/>, <see cref="GraphicsPresets.High"/>, <see cref="GraphicsPresets.Ultra"/>).
 /// </summary>
 [TestSuite]
 public class GraphicsPresetLowTests
 {
     private const string RetiredLowLean = "android_low_lean";
 
-    /// <summary>What Low took from Low (lean) at revision 19, Low (lean)'s values as revision 18 had them.</summary>
     private static readonly Dictionary<string, string> FromLowLean = new(StringComparer.Ordinal)
     {
         ["android_modern_lighting"] = "true",
@@ -28,24 +27,22 @@ public class GraphicsPresetLowTests
         ["lite_prop_fragment_world"] = "true",
         ["lite_pack_lightmap_uv"] = "true",
         ["lite_ground_ao"] = "off",
-        ["lite_skip_black_lights"] = "true",
     };
 
-    /// <summary>The settings Low (lean) decided and the presets before revision 19 did not.</summary>
     private static readonly string[] LeanOnly =
     {
         "android_modern_lighting", "lite_fog", "lite_fold_modern_model",
         "lite_prop_fragment_world", "lite_pack_lightmap_uv", "lite_ground_ao",
     };
 
-    private static readonly string[] OtherPresets =
-        { GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra };
+    private static readonly string[] OtherMobilePresets =
+        { GraphicsPresets.Low, GraphicsPresets.Balanced, GraphicsPresets.High, GraphicsPresets.Ultra };
 
     [BeforeTest]
-    public void StandInForAPhone() => GraphicsPresets.Offered = true;
+    public void StandInForAPhone() => SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
 
     [AfterTest]
-    public void BackToThisPlatform() => GraphicsPresets.Offered = Refii.Core.Engine_Platform.IsAndroid;
+    public void BackToThisPlatform() => SettingMetadata.CapabilitiesOverride = null;
 
     private static string DefaultOf(string key) => RuntimeCVarSet.All.First(d => d.Name == key).DefaultValue;
 
@@ -59,11 +56,11 @@ public class GraphicsPresetLowTests
         return path;
     }
 
-    /// <summary>A phone written by revision 18 on Low (lean): Low's values then, with Low (lean)'s on top.</summary>
     private static Dictionary<string, string> LowLeanPhoneAt18()
     {
+        var ultraLowValues = GraphicsPresets.Values(GraphicsPresets.UltraLow)!;
         var phone = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach ((string key, string value) in GraphicsPresets.LowValues.Where(pair => !LeanOnly.Contains(pair.Key)))
+        foreach ((string key, string value) in ultraLowValues.Where(pair => !LeanOnly.Contains(pair.Key)))
         {
             phone[key] = value;
         }
@@ -80,43 +77,39 @@ public class GraphicsPresetLowTests
     }
 
     [TestCase]
-    public void TestLowTakesLowLeansSettingsWithItsNormalMapsOff()
+    public void TestUltraLowTakesModernLeanSettingsWithNormalMapsOff()
     {
+        IReadOnlyDictionary<string, string> ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow)!;
         foreach ((string key, string value) in FromLowLean)
         {
-            AssertThat(GraphicsPresets.LowValues[key]).OverrideFailureMessage(key).IsEqual(value);
+            AssertThat(ultraLow[key]).OverrideFailureMessage(key).IsEqual(value);
         }
 
-        // Low (lean) drew normal maps fast; Low keeps them off, the faster.
-        AssertThat(GraphicsPresets.LowValues[Refii.Models.Engine_ShaderVariant.NormalMapsKey]).IsEqual("off");
-        // Lean modern stays on by its own default, which no preset names.
-        AssertThat(GraphicsPresets.LowValues.ContainsKey(AndroidLeanModern.Key)).IsFalse();
-        AssertThat(DefaultOf(AndroidLeanModern.Key)).IsEqual("true");
-        // Low's other values are its own, unchanged: High's with its compromises.
-        AssertThat(GraphicsPresets.LowValues["render_scale_percent"]).IsEqual("40");
-        AssertThat(GraphicsPresets.LowValues["sun_shadow_distance"]).IsEqual("0");
-        AssertThat(GraphicsPresets.LowValues["placed_light_limit"]).IsEqual("4");
-        AssertThat(GraphicsPresets.LowValues["lite_shadowless"]).IsEqual("true");
-        // The low-memory tier is the phone's own setting, in no preset (revision 22).
-        AssertThat(GraphicsPresets.LowValues.ContainsKey("android_low_ram_mode")).IsFalse();
+        AssertThat(ultraLow[Refii.Models.Engine_ShaderVariant.Key]).IsEqual("ultra_low");
+        AssertThat(ultraLow[Refii.Models.Engine_ShaderVariant.NormalMapsKey]).IsEqual("off");
+        AssertThat(ultraLow.ContainsKey(Refii.Lighting.Engine_LeanModern.Key)).IsFalse();
+        AssertThat(DefaultOf(Refii.Lighting.Engine_LeanModern.Key)).IsEqual("true");
+        AssertThat(ultraLow["render_scale_percent"]).IsEqual("40");
+        AssertThat(ultraLow["sun_shadow_distance"]).IsEqual("0");
+        AssertThat(ultraLow["placed_light_limit"]).IsEqual("4");
+        AssertThat(ultraLow["lite_shadowless"]).IsEqual("true");
+        AssertThat(ultraLow.ContainsKey("android_low_ram_mode")).IsFalse();
     }
 
     [TestCase]
-    public void TestEveryPresetSetsTheSameSettingsItsLightingModelAmongThem()
+    public void TestEveryMobilePresetSetsTheSameSettingsItsLightingModelAmongThem()
     {
         string[] members = GraphicsPresets.Members.OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        AssertThat(GraphicsPresets.Members.ToArray()).IsEqual(GraphicsPresets.HighValues.Keys.ToArray());
-        foreach (string preset in OtherPresets.Append(GraphicsPresets.Low))
+        foreach (string preset in GraphicsPresets.Order)
         {
             AssertThat(GraphicsPresets.Values(preset)!.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray())
                 .OverrideFailureMessage(preset).IsEqual(members);
         }
 
-        AssertThat(GraphicsPresets.LowValues["android_modern_lighting"]).IsEqual("true");
-        foreach (string preset in OtherPresets)
+        AssertThat(GraphicsPresets.Values(GraphicsPresets.UltraLow)!["android_modern_lighting"]).IsEqual("true");
+        foreach (string preset in OtherMobilePresets)
         {
             AssertThat(GraphicsPresets.Values(preset)!["android_modern_lighting"]).OverrideFailureMessage(preset).IsEqual("false");
-            // Low's modern drawing at the settings' own defaults: what the preset drew before it named them.
             foreach (string key in LeanOnly)
             {
                 AssertThat(GraphicsPresets.Values(preset)![key]).OverrideFailureMessage(preset + " " + key).IsEqual(DefaultOf(key));
@@ -126,21 +119,21 @@ public class GraphicsPresetLowTests
         foreach (string key in GraphicsPresets.Members)
         {
             AssertThat(RuntimeCVarSet.All.Any(d => d.Name == key)).OverrideFailureMessage(key + " is not a setting").IsTrue();
-            AssertThat(AndroidSettingNames.Name(key)).OverrideFailureMessage(key + " has no phone name").IsNotNull();
+            AssertThat(SettingMetadata.Label(key)).OverrideFailureMessage(key + " has no phone name").IsNotNull();
         }
     }
 
-    /// <summary>Leaving Low puts every setting it decides back to the preset picked, exactly.</summary>
     [TestCase]
-    public void TestSwitchingFromLowGivesTheOtherPresetExactly()
+    public void TestSwitchingFromUltraLowGivesTheOtherPresetExactly()
     {
-        foreach (string preset in OtherPresets)
+        IReadOnlyDictionary<string, string> ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow)!;
+        foreach (string preset in OtherMobilePresets)
         {
             var phone = new Dictionary<string, string>();
-            GraphicsPresets.Apply(GraphicsPresets.Low, phone);
+            GraphicsPresets.Apply(GraphicsPresets.UltraLow, phone);
             AssertThat(GraphicsPresets.Apply(preset, phone)).IsTrue();
             AssertThat(GraphicsPresets.Current(phone)).OverrideFailureMessage(preset).IsEqual(preset);
-            foreach (string key in GraphicsPresets.LowValues.Keys)
+            foreach (string key in ultraLow.Keys)
             {
                 AssertThat(phone[key]).OverrideFailureMessage(preset + " " + key).IsEqual(GraphicsPresets.Values(preset)![key]);
             }
@@ -150,19 +143,19 @@ public class GraphicsPresetLowTests
             AssertThat(Flat(phone)).OverrideFailureMessage(preset).IsEqual(Flat(fresh));
         }
 
-        // Through Options, writing refii.toml and telling the game: Low to High is High, the fable model back.
         string config = Config("max_fps = 30\n");
         try
         {
-            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.Low, (_, _) => { });
+            IReadOnlyDictionary<string, string> balanced = GraphicsPresets.Values(GraphicsPresets.Balanced)!;
+            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.UltraLow, (_, _) => { });
             AssertThat(AndroidQuickSettings.Value(config, "android_modern_lighting")).IsEqual("true");
             var live = new Dictionary<string, string>();
-            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.High, (k, v) => live[k] = v);
-            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.High);
-            foreach (string key in GraphicsPresets.LowValues.Keys)
+            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.Balanced, (k, v) => live[k] = v);
+            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.Balanced);
+            foreach (string key in ultraLow.Keys)
             {
-                AssertThat(AndroidQuickSettings.Value(config, key)).OverrideFailureMessage(key).IsEqual(GraphicsPresets.HighValues[key]);
-                AssertThat(live[key]).OverrideFailureMessage(key).IsEqual(GraphicsPresets.HighValues[key]);
+                AssertThat(AndroidQuickSettings.Value(config, key)).OverrideFailureMessage(key).IsEqual(balanced[key]);
+                AssertThat(live[key]).OverrideFailureMessage(key).IsEqual(balanced[key]);
             }
 
             foreach (string key in LeanOnly)
@@ -180,13 +173,13 @@ public class GraphicsPresetLowTests
     }
 
     [TestCase]
-    public void TestApplyingLowWritesItsValuesAndReadsBack()
+    public void TestApplyingUltraLowWritesItsValuesAndReadsBack()
     {
         var model = new RuntimeSettingsModel();
-        model.ApplyGraphicsPreset(GraphicsPresets.Low);
-        AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Low);
+        model.ApplyGraphicsPreset(GraphicsPresets.UltraLow);
+        AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.UltraLow);
         AssertThat(model.Values[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        foreach ((string key, string value) in GraphicsPresets.LowValues)
+        foreach ((string key, string value) in GraphicsPresets.Values(GraphicsPresets.UltraLow)!)
         {
             AssertThat(model.Values[key]).OverrideFailureMessage(key).IsEqual(value);
         }
@@ -195,10 +188,10 @@ public class GraphicsPresetLowTests
         try
         {
             var values = new Dictionary<string, string>();
-            AssertThat(GraphicsPresets.Apply(GraphicsPresets.Low, values)).IsTrue();
+            AssertThat(GraphicsPresets.Apply(GraphicsPresets.UltraLow, values)).IsTrue();
             AssertThat(RuntimeConfig.WriteValues(path, values, out string _)).IsTrue();
             SortedDictionary<string, string> read = RuntimeConfig.ReadValues(path);
-            AssertThat(GraphicsPresets.Current(read)).IsEqual(GraphicsPresets.Low);
+            AssertThat(GraphicsPresets.Current(read)).IsEqual(GraphicsPresets.UltraLow);
             AssertThat(Refii.Core.Engine_RefiiConfig.Bool(read, "android_modern_lighting", false)).IsTrue();
             AssertThat(Refii.Core.Engine_RefiiConfig.String(read, "lite_fog", "")).IsEqual("table");
         }
@@ -209,12 +202,12 @@ public class GraphicsPresetLowTests
     }
 
     [TestCase]
-    public void TestAChangeOnLowReadsAsCustom()
+    public void TestAChangeOnUltraLowReadsAsCustom()
     {
         foreach (string key in new[] { "lite_fog", "android_modern_lighting", "render_scale_percent" })
         {
             var model = new RuntimeSettingsModel();
-            model.ApplyGraphicsPreset(GraphicsPresets.Low);
+            model.ApplyGraphicsPreset(GraphicsPresets.UltraLow);
             string original = model.Values[key];
             model.Values[key] = key switch { "lite_fog" => "full", "android_modern_lighting" => "false", _ => "55" };
             AssertThat(model.RefreshGraphicsPreset(key)).OverrideFailureMessage(key).IsTrue();
@@ -222,29 +215,26 @@ public class GraphicsPresetLowTests
 
             model.Values[key] = original;
             model.RefreshGraphicsPreset(key);
-            AssertThat(model.Values[GraphicsPresets.Key]).OverrideFailureMessage(key).IsEqual(GraphicsPresets.Low);
+            AssertThat(model.Values[GraphicsPresets.Key]).OverrideFailureMessage(key).IsEqual(GraphicsPresets.UltraLow);
         }
     }
 
-    /// <summary>A phone that stored Low (lean) is on Low from its next start, with Low's values.</summary>
     [TestCase]
-    public void TestALowLeanPhoneMovesToLowOnItsNextStart()
+    public void TestALowLeanPhoneMovesToUltraLowOnItsNextStart()
     {
         Dictionary<string, string> phone = LowLeanPhoneAt18();
         AssertThat(GraphicsPresets.Upgrade(phone)).IsTrue();
-        AssertThat(phone[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Low);
+        AssertThat(phone[GraphicsPresets.Key]).IsEqual(GraphicsPresets.UltraLow);
         AssertThat(phone[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        AssertThat(GraphicsPresets.Current(phone)).IsEqual(GraphicsPresets.Low);
-        foreach ((string key, string value) in GraphicsPresets.LowValues)
+        AssertThat(GraphicsPresets.Current(phone)).IsEqual(GraphicsPresets.UltraLow);
+        foreach ((string key, string value) in GraphicsPresets.Values(GraphicsPresets.UltraLow)!)
         {
             AssertThat(phone[key]).OverrideFailureMessage(key).IsEqual(value);
         }
 
         AssertThat(phone[Refii.Models.Engine_ShaderVariant.NormalMapsKey]).IsEqual("off");
-        // Once: the next start changes nothing.
         AssertThat(GraphicsPresets.Upgrade(phone)).IsFalse();
 
-        // From an earlier revision too, and through refii.toml.
         string path = Path.Combine(Refii.Tests.TestTemp.Root, "refii-low-" + Guid.NewGuid().ToString("N") + ".toml");
         try
         {
@@ -254,8 +244,8 @@ public class GraphicsPresetLowTests
             AssertThat(GraphicsPresets.Upgrade(read)).IsTrue();
             AssertThat(RuntimeConfig.WriteValues(path, read, out string _)).IsTrue();
             SortedDictionary<string, string> after = RuntimeConfig.ReadValues(path);
-            AssertThat(after[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Low);
-            AssertThat(GraphicsPresets.Current(after)).IsEqual(GraphicsPresets.Low);
+            AssertThat(after[GraphicsPresets.Key]).IsEqual(GraphicsPresets.UltraLow);
+            AssertThat(GraphicsPresets.Current(after)).IsEqual(GraphicsPresets.UltraLow);
         }
         finally
         {
@@ -263,47 +253,45 @@ public class GraphicsPresetLowTests
         }
     }
 
-    /// <summary>The retired name, wherever it is still read, is Low; no picker offers it.</summary>
     [TestCase]
-    public void TestTheRetiredNameReadsAsLow()
+    public void TestTheRetiredAndLegacyNamesReadAsCanonical()
     {
-        AssertThat(GraphicsPresets.Canonical(RetiredLowLean)).IsEqual(GraphicsPresets.Low);
-        AssertThat(GraphicsPresets.Canonical("\"Android_Low_Lean\"")).IsEqual(GraphicsPresets.Low);
-        AssertThat(GraphicsPresets.Label(RetiredLowLean)).IsEqual("Low");
-        AssertThat(ReferenceEquals(GraphicsPresets.Values(RetiredLowLean), GraphicsPresets.LowValues)).IsTrue();
+        AssertThat(GraphicsPresets.Canonical(RetiredLowLean)).IsEqual(GraphicsPresets.UltraLow);
+        AssertThat(GraphicsPresets.Canonical("\"Android_Low_Lean\"")).IsEqual(GraphicsPresets.UltraLow);
+        AssertThat(GraphicsPresets.Canonical("android_low")).IsEqual(GraphicsPresets.UltraLow);
+        AssertThat(GraphicsPresets.Canonical("android_mid")).IsEqual(GraphicsPresets.Low);
+        AssertThat(GraphicsPresets.Canonical("android")).IsEqual(GraphicsPresets.Balanced);
+        AssertThat(GraphicsPresets.Canonical("android_high")).IsEqual(GraphicsPresets.High);
+        AssertThat(GraphicsPresets.Label(RetiredLowLean)).IsEqual("Ultra Low");
+        AssertThat(ReferenceEquals(GraphicsPresets.Values(RetiredLowLean), GraphicsPresets.Values(GraphicsPresets.UltraLow))).IsTrue();
         AssertThat(GraphicsPresets.PickWarning(RetiredLowLean)).IsNull();
-        AssertThat(AndroidQuickSettings.PresetLabel(RetiredLowLean)).IsEqual("Preset: Low");
-        AssertThat(AndroidSettingsLayout.Summary(RetiredLowLean)).IsEqual(AndroidSettingsLayout.Summary(GraphicsPresets.Low));
+        AssertThat(AndroidQuickSettings.PresetLabel(RetiredLowLean)).IsEqual("Preset: Ultra Low");
+        AssertThat(SettingMetadata.PresetSummary(RetiredLowLean)).IsEqual(SettingMetadata.PresetSummary(GraphicsPresets.UltraLow));
 
-        // Stored beside Low's values (a hand edit at this revision), it reads as Low.
-        var values = new Dictionary<string, string>(GraphicsPresets.LowValues) { [GraphicsPresets.Key] = RetiredLowLean };
-        AssertThat(GraphicsPresets.Current(values)).IsEqual(GraphicsPresets.Low);
-        // Beside revision 18's Low (lean) values it reads as Custom until the upgrade moves it.
+        var values = new Dictionary<string, string>(GraphicsPresets.Values(GraphicsPresets.UltraLow)!) { [GraphicsPresets.Key] = RetiredLowLean };
+        AssertThat(GraphicsPresets.Current(values)).IsEqual(GraphicsPresets.UltraLow);
         Dictionary<string, string> at18 = LowLeanPhoneAt18();
         AssertThat(GraphicsPresets.Current(at18)).IsEqual(GraphicsPresets.Custom);
-        // Applied by its old name, it writes Low.
+
         var applied = new Dictionary<string, string>();
         AssertThat(GraphicsPresets.Apply(RetiredLowLean, applied)).IsTrue();
-        AssertThat(applied[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Low);
+        AssertThat(applied[GraphicsPresets.Key]).IsEqual(GraphicsPresets.UltraLow);
 
         RuntimeCVarDefinition definition = RuntimeCVarSet.All.First(d => d.Name == GraphicsPresets.Key);
         AssertThat(RuntimeSettingsModel.OptionsFor(definition, new Dictionary<string, string>())
             .Any(option => option.Value == RetiredLowLean)).IsFalse();
         AssertThat(AndroidQuickSettings.Presets.Contains(RetiredLowLean)).IsFalse();
-        AssertThat(AndroidSettingNames.About(GraphicsPresets.Key)).NotContains("Low (lean)");
         foreach (string gpu in new[] { "Adreno (TM) 640", "Adreno (TM) 830", "Mali-G715", "" })
         {
-            AssertThat(AndroidLauncherSettings.FirstPreset(gpu).Preset).IsNotEqual(RetiredLowLean);
+            AssertThat(AndroidPhoneLauncher.FirstPreset(gpu).Preset).IsNotEqual(RetiredLowLean);
         }
     }
 
-    /// <summary>At revision 19 a phone on another preset takes its lighting model and Low's settings at their defaults.</summary>
     [TestCase]
-    public void TestAPhoneOnAnotherPresetTakesTheFableModelAtRevision19()
+    public void TestAPhoneOnAnotherPresetTakesTheFableModelOnUpgrade()
     {
-        foreach (string preset in OtherPresets)
+        foreach (string preset in OtherMobilePresets)
         {
-            // Turned on by hand under revision 18, when no preset named it: the preset's model back.
             var phone = new Dictionary<string, string>();
             GraphicsPresets.Apply(preset, phone);
             phone["android_modern_lighting"] = "true";
@@ -315,19 +303,17 @@ public class GraphicsPresetLowTests
             AssertThat(phone["lite_fog"]).OverrideFailureMessage(preset).IsEqual(DefaultOf("lite_fog"));
             AssertThat(GraphicsPresets.Current(phone)).OverrideFailureMessage(preset).IsEqual(preset);
 
-            // Already on this revision: nothing to upgrade.
             var before = new Dictionary<string, string>(phone);
             AssertThat(GraphicsPresets.Upgrade(phone)).OverrideFailureMessage(preset).IsFalse();
             AssertThat(Flat(phone)).OverrideFailureMessage(preset).IsEqual(Flat(before));
         }
 
-        // A Low phone of revision 18 takes the modern model and the rest of Low (lean)'s settings.
-        var low = new Dictionary<string, string> { [GraphicsPresets.Key] = GraphicsPresets.Low, [GraphicsPresets.RevisionKey] = "18" };
+        var low = new Dictionary<string, string> { [GraphicsPresets.Key] = "android_low", [GraphicsPresets.RevisionKey] = "18" };
         AssertThat(GraphicsPresets.Upgrade(low)).IsTrue();
         foreach ((string key, string value) in FromLowLean)
         {
             AssertThat(low[key]).OverrideFailureMessage(key).IsEqual(value);
         }
-        AssertThat(GraphicsPresets.Current(low)).IsEqual(GraphicsPresets.Low);
+        AssertThat(GraphicsPresets.Current(low)).IsEqual(GraphicsPresets.UltraLow);
     }
 }

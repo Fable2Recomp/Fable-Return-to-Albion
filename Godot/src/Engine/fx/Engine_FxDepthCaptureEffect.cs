@@ -88,9 +88,19 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
         RenderingServer.GlobalShaderParameterSet(GlobalValidName, 0.0f);
     }
 
+    /// <summary>
+    /// The callback type for a renderer (<c>RenderingServer.GetCurrentRenderingMethod()</c>).
+    /// Mobile uses <see cref="CompositorEffect.EffectCallbackTypeEnum.PreTransparent"/> because
+    /// post-opaque compositor effects are not supported there; Forward+ keeps post-opaque.
+    /// </summary>
+    public static CompositorEffect.EffectCallbackTypeEnum CallbackType(string renderingMethod) =>
+        renderingMethod == "mobile"
+            ? CompositorEffect.EffectCallbackTypeEnum.PreTransparent
+            : CompositorEffect.EffectCallbackTypeEnum.PostOpaque;
+
     public Engine_FxDepthCaptureEffect()
     {
-        EffectCallbackType = Refii.AndroidRuntime.AndroidDepthCapture.CallbackType(RenderingServer.GetCurrentRenderingMethod());
+        EffectCallbackType = CallbackType(RenderingServer.GetCurrentRenderingMethod());
         RegisterGlobals();
         RenderingServer.CallOnRenderThread(Callable.From(Initialise));
     }

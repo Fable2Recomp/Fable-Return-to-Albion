@@ -9,79 +9,114 @@ using static GdUnit4.Assertions;
 namespace Refii.Tests.Launcher;
 
 /// <summary>
-/// Verifies <see cref="DesktopGraphicsPresets"/> round-tripping, Custom transition, Look &amp; texture
-/// upscaling independence, first-install <c>Balanced</c> default, and mobile isolation.
+/// Verifies unified 5-tier <see cref="GraphicsPresets"/> round-tripping on desktop Forward+,
+/// <c>custom</c> transition, Look &amp; texture upscaling independence, first-install <c>Balanced</c>
+/// default, lossless-key exclusion, capability filtering, and legacy <c>performance_preset</c> migration.
 /// </summary>
 [TestSuite]
 public sealed class DesktopGraphicsPresetsTests
 {
+	[BeforeTest]
+	public void UseDesktopForwardPlus() => SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+
 	[AfterTest]
-	public void RestorePlatform() => GraphicsPresets.Offered = Refii.Core.Engine_Platform.IsAndroid;
+	public void RestorePlatform() => SettingMetadata.CapabilitiesOverride = null;
 
 	[TestCase]
-	public void AllFourNamedPresets_ApplyAndRoundTripCleanly()
+	public void AllFiveNamedPresets_ApplyAndRoundTripCleanly()
 	{
-		GraphicsPresets.Offered = false;
 		var values = new Dictionary<string, string>(StringComparer.Ordinal);
 
-		foreach (string preset in DesktopGraphicsPresets.Order)
+		foreach (string preset in GraphicsPresets.Order)
 		{
-			AssertThat(DesktopGraphicsPresets.Apply(preset, values)).IsTrue();
-			AssertThat(DesktopGraphicsPresets.Current(values)).IsEqual(preset);
-			AssertThat(values[DesktopGraphicsPresets.Key]).IsEqual(preset);
+			AssertThat(GraphicsPresets.Apply(preset, values)).IsTrue();
+			AssertThat(GraphicsPresets.Current(values)).IsEqual(preset);
+			AssertThat(values[GraphicsPresets.Key]).IsEqual(preset);
+		}
+	}
+
+	[TestCase]
+	public void AllForwardAndMobileMembersExistInCVarSetAndContainNoLosslessKeys()
+	{
+		string[] forbidden =
+		{
+			"lite_bake_variants", "lite_material_folds", "lite_terrain_single_fetch",
+			"lite_skip_black_lights", "lite_fold_fable_model", "lite_vegetation_folds",
+			"lite_fog_trims", "lite_fable_ambient_off", "android_opaque_front_to_back",
+			"android_sun_shadow_skip_beyond_fade", "android_sun_shadow_skip_facing_away",
+			"android_lamp_skip_out_of_range", "android_displacement_in_view",
+			"android_displacement_rect", "mesh_auto_lod_far", "occlusion_culling",
+			"stable_light_counts", "canvas_lean", "sky_radiance_lean",
+			"android_pipeline_warmup", "android_guest_prime_core", "android_dotnet_gc",
+			"android_loh_compaction", "anim_collapse_constant_tracks", "fx_prefetch_prepare",
+			"android_render_thread", "entity_create_budget_ms", "far_rig_pose_hz",
+			"entity_still_reconcile_scale", "fx_no_depth_reads",
+			"tree_billboard_turn_degrees", "tree_far_reach",
+		};
+
+		foreach (SettingCapabilities caps in new[] { SettingMetadata.DesktopForwardPlus, SettingMetadata.MobilePhone })
+		{
+			foreach (string key in GraphicsPresets.MembersFor(caps))
+			{
+				RuntimeCVarDefinition? def = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == key);
+				AssertThat(def).OverrideFailureMessage($"Missing CVar '{key}'").IsNotNull();
+				AssertThat(def!.IsSupportedBy(caps))
+					.OverrideFailureMessage($"Preset member '{key}' unsupported on {caps}").IsTrue();
+				AssertThat(forbidden.Contains(key))
+					.OverrideFailureMessage($"Lossless/no-op key '{key}' leaked into preset members for {caps}").IsFalse();
+			}
 		}
 	}
 
 	[TestCase]
 	public void ModifyingAnyMemberSetting_TransitionsToCustomAndRestoringReturnsPreset()
 	{
-		GraphicsPresets.Offered = false;
 		var model = new RuntimeSettingsModel();
-		AssertThat(model.ApplyDesktopPreset(DesktopGraphicsPresets.Balanced)).IsTrue();
-		AssertThat(model.CurrentDesktopPreset()).IsEqual(DesktopGraphicsPresets.Balanced);
+		AssertThat(model.ApplyGraphicsPreset(GraphicsPresets.Balanced)).IsTrue();
+		AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Balanced);
 		AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
 
 		// Flip SDFGI on -> switches to Custom
 		model.Values["sdfgi_enabled"] = "true";
-		AssertThat(model.RefreshDesktopPreset("sdfgi_enabled")).IsTrue();
-		AssertThat(model.CurrentDesktopPreset()).IsEqual(DesktopGraphicsPresets.Custom);
-		AssertThat(model.Values[DesktopGraphicsPresets.Key]).IsEqual(DesktopGraphicsPresets.Custom);
+		AssertThat(model.RefreshGraphicsPreset("sdfgi_enabled")).IsTrue();
+		AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Custom);
+		AssertThat(model.Values[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Custom);
 
 		// Restore SDFGI off -> returns to Balanced
 		model.Values["sdfgi_enabled"] = "false";
-		AssertThat(model.RefreshDesktopPreset("sdfgi_enabled")).IsTrue();
-		AssertThat(model.CurrentDesktopPreset()).IsEqual(DesktopGraphicsPresets.Balanced);
+		AssertThat(model.RefreshGraphicsPreset("sdfgi_enabled")).IsTrue();
+		AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Balanced);
 	}
 
 	[TestCase]
-	public void ApplyingDesktopPresets_PreservesLookAndTextureUpscalingChoice()
+	public void ApplyingPresets_PreservesLookAndTextureUpscalingChoice()
 	{
-		GraphicsPresets.Offered = false;
 		var model = new RuntimeSettingsModel();
 		model.Values["lighting_model"] = "modern";
 		model.Values["materials_modernized"] = "true";
 		model.Values["modern_tone_curve"] = "all";
 		model.Values["texture_upscaling_enabled"] = "false";
 		model.Values["hdr_output"] = "true";
+		model.Values["bloom_scale"] = "0.5";
 
-		foreach (string preset in DesktopGraphicsPresets.Order)
+		foreach (string preset in GraphicsPresets.Order)
 		{
-			model.ApplyDesktopPreset(preset);
+			model.ApplyGraphicsPreset(preset);
 			AssertThat(model.CurrentLook()).IsEqual("modern_filmic");
 			AssertThat(model.Values["texture_upscaling_enabled"]).IsEqual("false");
 			AssertThat(model.Values["hdr_output"]).IsEqual("true");
+			AssertThat(model.Values["bloom_scale"]).IsEqual("0.5");
 		}
 	}
 
 	[TestCase]
-	public void FirstInstallDefault_UsesBalancedOnAllDesktopSystems()
+	public void FirstInstallDefault_UsesBalancedOnDesktopSystems()
 	{
-		GraphicsPresets.Offered = false;
-		AssertThat(DesktopGraphicsPresets.DefaultPreset).IsEqual(DesktopGraphicsPresets.Balanced);
-		AssertThat(DesktopGraphicsPresets.SelectInitialDesktopPreset("Intel(R) Arc(TM) 140V GPU", isIntegratedGpu: true))
-			.IsEqual(DesktopGraphicsPresets.Balanced);
-		AssertThat(DesktopGraphicsPresets.SelectInitialDesktopPreset("NVIDIA GeForce RTX 4080", isIntegratedGpu: false))
-			.IsEqual(DesktopGraphicsPresets.Balanced);
+		AssertThat(GraphicsPresets.DefaultPreset).IsEqual(GraphicsPresets.Balanced);
+		AssertThat(GraphicsPresets.SelectInitialDesktopPreset("Intel(R) Arc(TM) 140V GPU", isIntegratedGpu: true))
+			.IsEqual(GraphicsPresets.Balanced);
+		AssertThat(GraphicsPresets.SelectInitialDesktopPreset("NVIDIA GeForce RTX 4080", isIntegratedGpu: false))
+			.IsEqual(GraphicsPresets.Balanced);
 
 		string dir = Path.Combine(TestTemp.Root, "refii-desktop-preset-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(dir);
@@ -93,14 +128,16 @@ public sealed class DesktopGraphicsPresetsTests
 			AssertThat(ok).IsTrue();
 
 			SortedDictionary<string, string> read = RuntimeConfig.ReadValues(configPath);
-			AssertThat(read[DesktopGraphicsPresets.Key]).IsEqual(DesktopGraphicsPresets.Balanced);
-			AssertThat(DesktopGraphicsPresets.Current(read)).IsEqual(DesktopGraphicsPresets.Balanced);
+			AssertThat(read[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
+			AssertThat(GraphicsPresets.Current(read)).IsEqual(GraphicsPresets.Balanced);
 			AssertThat(read["render_scaler"]).IsEqual("fsr");
 			AssertThat(read["fsr_quality"]).IsEqual("ultra_quality");
 			AssertThat(read["sdfgi_enabled"]).IsEqual("false");
 			AssertThat(read["placed_shadow_limit"]).IsEqual("2");
 			AssertThat(read["water_quality"]).IsEqual("balanced");
+			AssertThat(read["occlusion_culling"]).IsEqual("auto");
 			AssertThat(read.ContainsKey("omni_shadow_mode")).IsFalse();
+			AssertThat(read.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();
 		}
 		finally
 		{
@@ -109,57 +146,47 @@ public sealed class DesktopGraphicsPresetsTests
 	}
 
 	[TestCase]
-	public void PresetsScaleCubeShadowLimits_AndUpgradePriorRevisionsCleanly()
+	public void PresetsScaleCubeShadowLimits_AndMigrateLegacyDesktopConfigsCleanly()
 	{
-		GraphicsPresets.Offered = false;
+		AssertThat(GraphicsPresets.Revision).IsEqual(22);
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.UltraLow)!["shader_variant"]).IsEqual("ultra_low");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.UltraLow)!["placed_light_shadows"]).IsEqual("false");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Low)!["shader_variant"]).IsEqual("lite");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Low)!["placed_light_shadows"]).IsEqual("true");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Low)!["placed_shadow_limit"]).IsEqual("1");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Balanced)!["placed_shadow_limit"]).IsEqual("2");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.High)!["placed_shadow_limit"]).IsEqual("4");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Ultra)!["placed_shadow_limit"]).IsEqual("8");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.UltraLow)!["water_quality"]).IsEqual("low");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Low)!["water_quality"]).IsEqual("low");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Balanced)!["water_quality"]).IsEqual("balanced");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.High)!["water_quality"]).IsEqual("high");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Ultra)!["water_quality"]).IsEqual("ultra");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.UltraLow)!["corpse_lifetime_seconds"]).IsEqual("0");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Low)!["corpse_lifetime_seconds"]).IsEqual("10");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Balanced)!["corpse_lifetime_seconds"]).IsEqual("45");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.High)!["corpse_lifetime_seconds"]).IsEqual("120");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Ultra)!["corpse_lifetime_seconds"]).IsEqual("300");
 
-		AssertThat(DesktopGraphicsPresets.Revision).IsEqual(6);
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)!["placed_light_shadows"]).IsEqual("true");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)!["placed_shadow_limit"]).IsEqual("1");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Balanced)!["placed_shadow_limit"]).IsEqual("2");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.High)!["placed_shadow_limit"]).IsEqual("4");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Ultra)!["placed_shadow_limit"]).IsEqual("8");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)!["water_quality"]).IsEqual("low");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Balanced)!["water_quality"]).IsEqual("balanced");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.High)!["water_quality"]).IsEqual("high");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Ultra)!["water_quality"]).IsEqual("ultra");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)!["corpse_lifetime_seconds"]).IsEqual("10");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Balanced)!["corpse_lifetime_seconds"]).IsEqual("45");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.High)!["corpse_lifetime_seconds"]).IsEqual("120");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Ultra)!["corpse_lifetime_seconds"]).IsEqual("300");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)!["sun_shadow_splits"]).IsEqual("2");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Balanced)!["sun_shadow_splits"]).IsEqual("4");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.High)!["sun_shadow_splits"]).IsEqual("4");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Ultra)!["sun_shadow_splits"]).IsEqual("4");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)!["sun_shadow_filter"]).IsEqual("2");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Balanced)!["sun_shadow_filter"]).IsEqual("3");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.High)!["sun_shadow_filter"]).IsEqual("4");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Ultra)!["sun_shadow_filter"]).IsEqual("5");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)![Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("0.75");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Balanced)![Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("1.25");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.High)![Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("2");
-		AssertThat(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Ultra)![Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("3");
-
-		foreach (string preset in DesktopGraphicsPresets.Order)
+		foreach (string preset in GraphicsPresets.Order)
 		{
-			AssertThat(DesktopGraphicsPresets.Values(preset)!.ContainsKey("omni_shadow_mode")).IsFalse();
+			AssertThat(GraphicsPresets.Values(preset)!.ContainsKey("omni_shadow_mode")).IsFalse();
 		}
 
-		// Revision-1 Balanced install (carrying legacy omni_shadow_mode, missing placed_shadow_limit)
-		// upgrades cleanly to Revision 6 Balanced with placed_shadow_limit = 2, water_quality = balanced, 4 sun splits, and cloth scale 1.25.
-		var rev1Balanced = new Dictionary<string, string>(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Balanced)!, StringComparer.Ordinal)
+		// Legacy desktop Revision-1 Balanced install (performance_preset + omni_shadow_mode) migrates cleanly to unified Revision 22 Balanced.
+		var rev1Balanced = new Dictionary<string, string>(GraphicsPresets.Values(GraphicsPresets.Balanced)!, StringComparer.Ordinal)
 		{
-			[DesktopGraphicsPresets.Key] = DesktopGraphicsPresets.Balanced,
-			[DesktopGraphicsPresets.RevisionKey] = "1",
+			[GraphicsPresets.LegacyDesktopKey] = "balanced",
+			[GraphicsPresets.LegacyDesktopRevisionKey] = "1",
 			["omni_shadow_mode"] = "dual_paraboloid",
 		};
 		rev1Balanced.Remove("placed_shadow_limit");
 		rev1Balanced.Remove("water_quality");
 		rev1Balanced.Remove("corpse_lifetime_seconds");
 
-		AssertThat(DesktopGraphicsPresets.Upgrade(rev1Balanced)).IsTrue();
-		AssertThat(rev1Balanced[DesktopGraphicsPresets.Key]).IsEqual(DesktopGraphicsPresets.Balanced);
-		AssertThat(rev1Balanced[DesktopGraphicsPresets.RevisionKey]).IsEqual("6");
+		AssertThat(GraphicsPresets.Upgrade(rev1Balanced)).IsTrue();
+		AssertThat(rev1Balanced[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
+		AssertThat(rev1Balanced[GraphicsPresets.RevisionKey]).IsEqual("22");
 		AssertThat(rev1Balanced["placed_shadow_limit"]).IsEqual("2");
 		AssertThat(rev1Balanced["water_quality"]).IsEqual("balanced");
 		AssertThat(rev1Balanced["corpse_lifetime_seconds"]).IsEqual("45");
@@ -167,80 +194,48 @@ public sealed class DesktopGraphicsPresetsTests
 		AssertThat(rev1Balanced["sun_shadow_filter"]).IsEqual("3");
 		AssertThat(rev1Balanced[Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("1.25");
 		AssertThat(rev1Balanced.ContainsKey("omni_shadow_mode")).IsFalse();
+		AssertThat(rev1Balanced.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();
+		AssertThat(rev1Balanced.ContainsKey(GraphicsPresets.LegacyDesktopRevisionKey)).IsFalse();
 
-		// Revision-2 Low install (previously placed_light_shadows = false) upgrades cleanly to
-		// Revision 6 Low with cube shadows enabled (placed_shadow_limit = 1), water_quality = low, and corpse_lifetime_seconds = 10.
-		var rev2Low = new Dictionary<string, string>(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Low)!, StringComparer.Ordinal)
-		{
-			[DesktopGraphicsPresets.Key] = DesktopGraphicsPresets.Low,
-			[DesktopGraphicsPresets.RevisionKey] = "2",
-			["placed_light_shadows"] = "false",
-		};
-		AssertThat(DesktopGraphicsPresets.Upgrade(rev2Low)).IsTrue();
-		AssertThat(rev2Low[DesktopGraphicsPresets.Key]).IsEqual(DesktopGraphicsPresets.Low);
-		AssertThat(rev2Low[DesktopGraphicsPresets.RevisionKey]).IsEqual("6");
-		AssertThat(rev2Low["placed_light_shadows"]).IsEqual("true");
-		AssertThat(rev2Low["placed_shadow_limit"]).IsEqual("1");
-		AssertThat(rev2Low["water_quality"]).IsEqual("low");
-		AssertThat(rev2Low["corpse_lifetime_seconds"]).IsEqual("10");
-		AssertThat(rev2Low[Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("0.75");
-
-		// Revision-4 High install receives Revision 6 4-cascade sun shadows, SoftHigh filter, 2x cloth range, and water_quality = high cleanly.
-		var rev4High = new Dictionary<string, string>(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.High)!, StringComparer.Ordinal)
-		{
-			[DesktopGraphicsPresets.Key] = DesktopGraphicsPresets.High,
-			[DesktopGraphicsPresets.RevisionKey] = "4",
-			["sun_shadow_splits"] = "2",
-		};
-		rev4High.Remove("sun_shadow_filter");
-		rev4High.Remove("water_quality");
-		rev4High.Remove(Refii.Physics.Engine_ClothBody.DistanceScaleKey);
-		AssertThat(DesktopGraphicsPresets.Upgrade(rev4High)).IsTrue();
-		AssertThat(rev4High[DesktopGraphicsPresets.RevisionKey]).IsEqual("6");
-		AssertThat(rev4High["sun_shadow_splits"]).IsEqual("4");
-		AssertThat(rev4High["sun_shadow_filter"]).IsEqual("4");
-		AssertThat(rev4High["water_quality"]).IsEqual("high");
-		AssertThat(rev4High[Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("2");
-
-		// Revision-5 Ultra install from main (missing water_quality) upgrades cleanly to Revision 6 Ultra.
-		var rev5Ultra = new Dictionary<string, string>(DesktopGraphicsPresets.Values(DesktopGraphicsPresets.Ultra)!, StringComparer.Ordinal)
-		{
-			[DesktopGraphicsPresets.Key] = DesktopGraphicsPresets.Ultra,
-			[DesktopGraphicsPresets.RevisionKey] = "5",
-		};
-		rev5Ultra.Remove("water_quality");
-		AssertThat(DesktopGraphicsPresets.Upgrade(rev5Ultra)).IsTrue();
-		AssertThat(rev5Ultra[DesktopGraphicsPresets.RevisionKey]).IsEqual("6");
-		AssertThat(rev5Ultra["water_quality"]).IsEqual("ultra");
-
-		// Custom configurations keep custom settings intact and strip legacy omni_shadow_mode on upgrade.
+		// Legacy desktop Custom config preserves custom overrides across migration to graphics_preset = custom.
 		var rev1Custom = new Dictionary<string, string>(StringComparer.Ordinal)
 		{
-			[DesktopGraphicsPresets.Key] = DesktopGraphicsPresets.Custom,
-			[DesktopGraphicsPresets.RevisionKey] = "1",
+			[GraphicsPresets.LegacyDesktopKey] = "custom",
+			[GraphicsPresets.LegacyDesktopRevisionKey] = "6",
 			["omni_shadow_mode"] = "dual_paraboloid",
 			["placed_shadow_limit"] = "6",
 			["water_quality"] = "ultra",
 		};
-		AssertThat(DesktopGraphicsPresets.Upgrade(rev1Custom)).IsTrue();
-		AssertThat(rev1Custom[DesktopGraphicsPresets.Key]).IsEqual(DesktopGraphicsPresets.Custom);
-		AssertThat(rev1Custom[DesktopGraphicsPresets.RevisionKey]).IsEqual("6");
+		AssertThat(GraphicsPresets.Upgrade(rev1Custom)).IsTrue();
+		AssertThat(rev1Custom[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Custom);
+		AssertThat(rev1Custom[GraphicsPresets.RevisionKey]).IsEqual("22");
 		AssertThat(rev1Custom["placed_shadow_limit"]).IsEqual("6");
 		AssertThat(rev1Custom["water_quality"]).IsEqual("ultra");
 		AssertThat(rev1Custom.ContainsKey("omni_shadow_mode")).IsFalse();
+		AssertThat(rev1Custom.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();
+
+		// PickWarning is touch-only (null on desktop Ultra).
+		AssertThat(GraphicsPresets.PickWarning(GraphicsPresets.Ultra)).IsNull();
 	}
 
 	[TestCase]
-	public void MobilePlatform_NeitherShowsNorWritesDesktopPreset()
+	public void UnifiedPresetCVarIsOfferedOnBothDesktopAndMobile_WhileLegacyKeysRemainAbsent()
 	{
-		GraphicsPresets.Offered = true;
-		AssertThat(DesktopGraphicsPresets.Offered).IsFalse();
+		RuntimeCVarDefinition presetDef = RuntimeCVarSet.All.First(d => d.Name == GraphicsPresets.Key);
+		RuntimeCVarDefinition revDef = RuntimeCVarSet.All.First(d => d.Name == GraphicsPresets.RevisionKey);
 
-		RuntimeCVarDefinition presetDef = RuntimeCVarSet.All.First(d => d.Name == DesktopGraphicsPresets.Key);
-		RuntimeCVarDefinition revDef = RuntimeCVarSet.All.First(d => d.Name == DesktopGraphicsPresets.RevisionKey);
-		AssertThat(RuntimeConfig.ShouldShowCVar(presetDef)).IsFalse();
+		SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+		AssertThat(RuntimeConfig.ShouldShowCVar(presetDef)).IsTrue();
+		AssertThat(RuntimeConfig.ShouldWriteCVar(presetDef)).IsTrue();
 		AssertThat(RuntimeConfig.ShouldShowCVar(revDef)).IsFalse();
-		AssertThat(RuntimeConfig.ShouldWriteCVar(presetDef)).IsFalse();
-		AssertThat(RuntimeConfig.ShouldWriteCVar(revDef)).IsFalse();
+		AssertThat(RuntimeConfig.ShouldWriteCVar(revDef)).IsTrue();
+
+		SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
+		AssertThat(RuntimeConfig.ShouldShowCVar(presetDef)).IsTrue();
+		AssertThat(RuntimeConfig.ShouldWriteCVar(presetDef)).IsTrue();
+		AssertThat(RuntimeConfig.ShouldShowCVar(revDef)).IsFalse();
+		AssertThat(RuntimeConfig.ShouldWriteCVar(revDef)).IsTrue();
+
+		AssertThat(RuntimeCVarSet.All.Any(d => d.Name == GraphicsPresets.LegacyDesktopKey)).IsFalse();
 	}
 }

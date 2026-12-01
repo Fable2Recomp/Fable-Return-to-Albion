@@ -60,10 +60,10 @@ public sealed class LiteFoldModernModelTests
     [TestCase]
     public void TheKeyIsRegisteredOffWithAPlayersName()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_ShaderVariant.FoldModernModelKey);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_ShaderVariant.FoldModernModelKey);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_ShaderVariant.FoldModernModelKey)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Engine_ShaderVariant.FoldModernModelKey)).IsTrue();
         AssertThat(Engine_ShaderVariant.FoldModernModel).IsEqual(Fold);
         AssertThat(Engine_ShaderVariant.FoldAoDefaults).IsEqual(Ao);
     }

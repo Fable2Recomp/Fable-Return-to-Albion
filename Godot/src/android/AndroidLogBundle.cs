@@ -71,14 +71,20 @@ public static class AndroidLogBundle
     public const long MaxBytesPerFile = 64L * 1024 * 1024;
 
     /// <summary>The zip's name for a logs export at <paramref name="now"/>.</summary>
-    public static string ArchiveName(DateTime now) => ArchiveName(Contents.Logs, now);
+    public static string ArchiveName(DateTime now, Refii.Core.Engine_Title? title = null) =>
+        ArchiveName(Contents.Logs, now, null, title);
 
     /// <summary>The zip's name for an export of <paramref name="contents"/> at <paramref name="now"/>.</summary>
     /// <param name="contents">What it holds.</param>
     /// <param name="now">The local time it is named by.</param>
     /// <param name="label">Replaces the contents' name, as the backup an import makes first is named.</param>
-    public static string ArchiveName(Contents contents, DateTime now, string? label = null) =>
-        "Fable2-" + (label ?? contents switch
+    /// <param name="title">The title being exported; null uses the active title.</param>
+    public static string ArchiveName(
+        Contents contents,
+        DateTime now,
+        string? label = null,
+        Refii.Core.Engine_Title? title = null) =>
+        (title ?? Refii.Core.Engine_Title.Active).Folder + "-" + (label ?? contents switch
         {
             Contents.Saves => "saves",
             Contents.LogsAndSaves => "logs-and-saves",
@@ -102,28 +108,37 @@ public static class AndroidLogBundle
         names.Select(Path.GetFileName).OfType<string>().Where(IsRotatedLog).Distinct(StringComparer.Ordinal)
             .OrderByDescending(name => name, StringComparer.Ordinal).Take(Math.Max(0, count)).ToList();
 
+    private static string TitleRelative(Refii.Core.Engine_Title title, string fileName) =>
+        title == Refii.Core.Engine_Title.Fable2 ? fileName : title.Folder + "/" + fileName;
+
     /// <summary>The files that go in the zip, those of them that exist.</summary>
     /// <param name="userDirectory">The app's data directory (<c>OS.GetUserDataDir</c>).</param>
     /// <param name="exists">Whether a path is a file to include.</param>
     /// <param name="logNames">The names in <c>logs/</c>, to pick the rotated logs from.</param>
-    public static List<Entry> SelectEntries(string userDirectory, Func<string, bool> exists, IEnumerable<string> logNames)
+    /// <param name="title">The title whose logs and config to collect; null uses the active title.</param>
+    public static List<Entry> SelectEntries(
+        string userDirectory,
+        Func<string, bool> exists,
+        IEnumerable<string> logNames,
+        Refii.Core.Engine_Title? title = null)
     {
+        Refii.Core.Engine_Title active = title ?? Refii.Core.Engine_Title.Active;
         var relative = new List<string> { "logs/godot.log" };
         relative.AddRange(RecentRotatedLogs(logNames).Select(name => "logs/" + name));
         relative.Add("logs/refii_flight.jsonl");
         relative.Add("logs/refii_flight.jsonl.1");
-        relative.Add("runtime/refii.toml");
+        relative.Add("runtime/" + active.ConfigFileName);
         relative.Add("logs/" + AndroidLastExit.FileName);
         relative.Add("logs/" + AndroidLastExit.PreviousFileName);
         relative.Add("logs/" + AndroidLastExit.TraceFileName);
         relative.Add("logs/" + AndroidLastExit.PreviousTraceFileName);
         // The runtime's own log, where a guest fatal names its address, rotates by size across runs.
-        relative.Add("runtime/logs/refii.log");
-        relative.Add("runtime/logs/refii.1.log");
-        relative.Add("runtime/logs/refii_crash.log");
+        relative.Add($"runtime/logs/{active.Key}.log");
+        relative.Add($"runtime/logs/{active.Key}.1.log");
+        relative.Add($"runtime/logs/{active.Key}_crash.log");
         // Which compiled module the game runs and what the installer last recorded.
-        relative.Add("android-runtime.json");
-        relative.Add("phone-installer-state.json");
+        relative.Add(TitleRelative(active, AndroidRuntimeOptions.FileName));
+        relative.Add(TitleRelative(active, "phone-installer-state.json"));
         relative.Add("android-status.json");
         return relative
             .Select(path => (Entry: new Entry(Path.Combine(userDirectory, path.Replace('/', Path.DirectorySeparatorChar)), "files/" + path), RawPath: path))
@@ -171,12 +186,15 @@ public static class AndroidLogBundle
     /// <param name="now">The local time the zip is named by.</param>
     /// <param name="maxBytesPerFile">The most of any one log kept, from its end; save files are always whole.</param>
     /// <param name="contents">The logs, the saves or both.</param>
-    /// <param name="label">Names the zip in place of its contents (<see cref="ArchiveName(Contents, DateTime, string?)"/>).</param>
+    /// <param name="label">Names the zip in place of its contents (<see cref="ArchiveName(Contents, DateTime, string?, Refii.Core.Engine_Title?)"/>).</param>
     /// <param name="apkBundle">This APK's compiler bundle identity, for <c>install.txt</c>; empty when unknown.</param>
+    /// <param name="title">The title being exported; null uses the active title.</param>
     /// <exception cref="IOException">The zip could not be written; nothing is left behind.</exception>
     public static string Write(string downloads, string userDirectory, string device, DateTime now,
-        long maxBytesPerFile = MaxBytesPerFile, Contents contents = Contents.Logs, string? label = null, string apkBundle = "")
+        long maxBytesPerFile = MaxBytesPerFile, Contents contents = Contents.Logs, string? label = null, string apkBundle = "",
+        Refii.Core.Engine_Title? title = null)
     {
+        Refii.Core.Engine_Title active = title ?? Refii.Core.Engine_Title.Active;
         Directory.CreateDirectory(downloads);
         var entries = new List<Entry>();
         if (HasLogs(contents))
@@ -184,16 +202,16 @@ public static class AndroidLogBundle
             string logs = Path.Combine(userDirectory, "logs");
             IEnumerable<string> names = Directory.Exists(logs)
                 ? Directory.EnumerateFiles(logs).Select(Path.GetFileName).OfType<string>() : Array.Empty<string>();
-            entries.AddRange(SelectEntries(userDirectory, File.Exists, names));
+            entries.AddRange(SelectEntries(userDirectory, File.Exists, names, active));
         }
         List<Entry> saves = HasSaves(contents) ? SelectSaveEntries(userDirectory) : new List<Entry>();
-        string path = UniquePath(downloads, ArchiveName(contents, now, label));
+        string path = UniquePath(downloads, ArchiveName(contents, now, label, active));
         try
         {
             using var file = new FileStream(path, FileMode.CreateNew, System.IO.FileAccess.Write);
             using var zip = new ZipArchive(file, ZipArchiveMode.Create);
             AddText(zip, "device.txt", device);
-            if (HasLogs(contents)) AddText(zip, "install.txt", DescribeInstall(userDirectory, ApkWrittenUtc(), apkBundle));
+            if (HasLogs(contents)) AddText(zip, "install.txt", DescribeInstall(userDirectory, ApkWrittenUtc(), apkBundle, active));
             if (HasSaves(contents))
             {
                 AddText(zip, ManifestName, Manifest(contents, saves.Count, now));
@@ -341,15 +359,21 @@ public static class AndroidLogBundle
     /// <param name="userDirectory">The app's data directory.</param>
     /// <param name="apkWrittenUtc">When the running APK was installed; null when unknown.</param>
     /// <param name="apkBundle">This APK's compiler bundle identity; empty when unknown.</param>
-    public static string DescribeInstall(string userDirectory, DateTime? apkWrittenUtc, string apkBundle = "")
+    public static string DescribeInstall(
+        string userDirectory,
+        DateTime? apkWrittenUtc,
+        string apkBundle = "",
+        Refii.Core.Engine_Title? title = null)
     {
+        Refii.Core.Engine_Title active = title ?? Refii.Core.Engine_Title.Active;
+        string titleDir = AndroidRuntimeOptions.TitleDirectory(userDirectory, active);
         var text = new StringBuilder();
         static string Utc(DateTime time) => time.ToString("yyyy-MM-dd HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         text.Append("APK installed: ").AppendLine(apkWrittenUtc is { } apk ? Utc(apk) : "unknown");
         string module = "";
         try
         {
-            using var runtime = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(userDirectory, "android-runtime.json")));
+            using var runtime = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(titleDir, AndroidRuntimeOptions.FileName)));
             if (runtime.RootElement.TryGetProperty("module_path", out System.Text.Json.JsonElement path)) module = path.GetString() ?? "";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
@@ -359,9 +383,9 @@ public static class AndroidLogBundle
         {
             text.Append("Active module: ").Append(module).Append(" (written ").Append(Utc(File.GetLastWriteTimeUtc(module))).AppendLine(")");
         }
-        text.AppendLine(DescribeCompiledBundle(userDirectory, module, apkBundle));
+        text.AppendLine(DescribeCompiledBundle(titleDir, module, apkBundle));
 
-        string jobs = Path.Combine(userDirectory, "phone-jobs");
+        string jobs = Path.Combine(titleDir, "phone-jobs");
         text.AppendLine().AppendLine("Compile jobs, newest first:");
         foreach (string job in NewestFirst(jobs))
         {
@@ -372,11 +396,12 @@ public static class AndroidLogBundle
                 .Append("  last step: ").AppendLine(Read(Path.Combine(job, "progress")));
         }
 
-        string builds = Path.Combine(userDirectory, "phone-builds");
+        string builds = Path.Combine(titleDir, "phone-builds");
+        string libraryName = "lib" + active.ModuleName + ".so";
         text.AppendLine().AppendLine("Compiled modules, newest first:");
         foreach (string build in NewestFirst(builds))
         {
-            string library = Path.Combine(build, "librefii_generated.so");
+            string library = Path.Combine(build, libraryName);
             text.Append("  ").Append(Path.GetFileName(build)).Append("  ").Append(Utc(Directory.GetLastWriteTimeUtc(build)))
                 .Append(File.Exists(library) ? $"  module {new FileInfo(library).Length / (1024 * 1024)} MB, written {Utc(File.GetLastWriteTimeUtc(library))}" : "  no module")
                 .AppendLine(File.Exists(Path.Combine(build, "completed.json")) ? ", completed" : ", not completed");
@@ -385,13 +410,13 @@ public static class AndroidLogBundle
     }
 
     /// <summary>Whether the last compiled module was built from this APK's bundle, read from the installer state.</summary>
-    private static string DescribeCompiledBundle(string userDirectory, string activeModule, string apkBundle)
+    private static string DescribeCompiledBundle(string titleDirectory, string activeModule, string apkBundle)
     {
         static string Short(string identity) => identity.Length > 12 ? identity[..12] : identity;
         string compiledModule = "", compiledBundle = "";
         try
         {
-            using var state = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(userDirectory, "phone-installer-state.json")));
+            using var state = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(titleDirectory, "phone-installer-state.json")));
             if (state.RootElement.TryGetProperty("Compiled", out System.Text.Json.JsonElement compiled)
                 && compiled.ValueKind == System.Text.Json.JsonValueKind.Object)
             {

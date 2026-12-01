@@ -27,7 +27,7 @@ public sealed class Engine_NewGameInventory
     public GdbPatchDatabase Aliases { get; } = new();
 
     public Engine_NewGameInventory(GdbMulti database, Func<GdbMulti> rebuild)
-        : this(database, rebuild, keepDatabase: !Refii.Game.AndroidMemoryRelease.LowRamMode)
+        : this(database, rebuild, keepDatabase: false)
     {
     }
 

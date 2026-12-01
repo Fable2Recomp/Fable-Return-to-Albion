@@ -81,13 +81,13 @@ public static class Engine_WaterMaterial
             _initialized = true;
             _currentQuality = Engine_WaterQuality.ResolveFromValues(
                 Engine_RefiiConfig.Read(out _),
-                Refii.Launcher.Core.GraphicsPresets.Offered);
+                Refii.Core.Engine_Platform.IsMobileRenderer);
             _checkedGeneration = Engine_Switches.Generation;
 
             Engine_RefiiConfig.OnConfigChanged += static (name, _) =>
             {
                 if (string.Equals(name, Engine_WaterQuality.CVarName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, Refii.Launcher.Core.DesktopGraphicsPresets.Key, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(name, Refii.Launcher.Core.GraphicsPresets.Key, StringComparison.OrdinalIgnoreCase))
                 {
                     lock (StateGate)
                     {
@@ -118,7 +118,7 @@ public static class Engine_WaterMaterial
 
         WaterQualityTier next = Engine_WaterQuality.ResolveFromValues(
             Engine_RefiiConfig.Read(out _),
-            Refii.Launcher.Core.GraphicsPresets.Offered);
+            Refii.Core.Engine_Platform.IsMobileRenderer);
 
         bool changed;
         lock (StateGate)

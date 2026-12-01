@@ -27,21 +27,20 @@ public sealed class AndroidShadowTwinDitherTests
         RuntimeCVarDefinition? row = RuntimeCVarsGodot.Definitions.SingleOrDefault(d => d.Name == Engine_ShadowTwinDither.Key);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_ShadowTwinDither.Key)).IsTrue();
-        foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
+        AssertThat(SettingMetadata.HasExplicit(Engine_ShadowTwinDither.Key)).IsTrue();
+        foreach (string preset in GraphicsPresets.Order)
         {
-            AssertThat(GraphicsPresets.Values(preset)!.ContainsKey(Engine_ShadowTwinDither.Key)).IsFalse();
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(Engine_ShadowTwinDither.Key)).IsFalse();
         }
 
-        bool offered = GraphicsPresets.Offered;
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
         try
         {
-            GraphicsPresets.Offered = true;
-            AssertThat(AndroidSettingNames.About(Engine_ShadowTwinDither.Key)).EndsWith("Applies the next time you start the game.");
+            AssertThat(SettingMetadata.About(Engine_ShadowTwinDither.Key)).EndsWith("Applies the next time you start the game.");
         }
         finally
         {
-            GraphicsPresets.Offered = offered;
+            SettingMetadata.CapabilitiesOverride = null;
         }
     }
 

@@ -41,8 +41,8 @@ public sealed class BnkFileSystem : IDisposable
     private readonly Dictionary<string, BnkMappedRange> _dataFiles = new(StringComparer.Ordinal);
     private readonly List<FileStream> _dataFileStreams = new();
 
-    // Android keeps a smaller budget for its smaller managed heap; see BnkNestedCachePolicy.
-    private static readonly long NestedCacheBudget = BnkNestedCachePolicy.DefaultBytes(Refii.Core.Engine_Platform.IsAndroid);
+    // RAM-tier budget for managed nested-bank containers; see BnkNestedCachePolicy.
+    private static readonly long NestedCacheBudget = BnkNestedCachePolicy.DefaultBytes(Refii.Core.Engine_MemoryTier.EffectiveTier);
 
     /// <summary>
     /// What the nested-bank cache is actually doing: managed bytes resident, containers loaded,

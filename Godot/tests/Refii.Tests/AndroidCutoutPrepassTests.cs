@@ -31,49 +31,49 @@ public sealed class AndroidCutoutPrepassTests
     private static string Repo(string relative, [CallerFilePath] string source = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "../../..", relative));
 
-    private static readonly string[] Presets = { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra };
+    private static readonly string[] Presets = { GraphicsPresets.UltraLow, GraphicsPresets.Low, GraphicsPresets.Balanced, GraphicsPresets.High, GraphicsPresets.Ultra };
 
-    /// <summary>A display row, off by default, named for a phone with the restart line, on in Medium only (revision 27);
+    /// <summary>A display row, off by default, named for a phone with the restart line, on in Mobile Low only;
     /// the EQUAL switch a developer row, on (EQUAL is the default compare), in no preset.</summary>
     [TestCase]
-    public void KeysAreRestartOnlyAndOnInMediumOnly()
+    public void KeysAreRestartOnlyAndOnInMobileLowOnly()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.EffectsAndCanvas.SingleOrDefault(d => d.Name == Engine_MobileCutoutPrepass.Key);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_MobileCutoutPrepass.Key);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("false");
         AssertThat(row.Category).IsEqual(RuntimeCVarsGodot.DisplayCategory);
-        AssertThat(AndroidRestartNotes.DescriptionNeedsRestart(row.Description)).IsTrue();
-        AssertThat(AndroidRestartNotes.NeedsRestart(Engine_MobileCutoutPrepass.Key)).IsTrue();
+        AssertThat(row.Capabilities.HasFlag(SettingCapabilities.MobileRenderer)).IsTrue();
+        AssertThat(row.NeedsRestart).IsTrue();
+        AssertThat(SettingMetadata.NeedsRestart(Engine_MobileCutoutPrepass.Key)).IsTrue();
 
-        RuntimeCVarDefinition? equal = RuntimeCVarsAndroid.EffectsAndCanvas.SingleOrDefault(d => d.Name == Engine_MobileCutoutPrepass.EqualKey);
+        RuntimeCVarDefinition? equal = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_MobileCutoutPrepass.EqualKey);
         AssertThat(equal).IsNotNull();
         AssertThat(equal!.DefaultValue).IsEqual("true");
         AssertThat(equal.Category).IsEqual(RuntimeCVarsGodot.DeveloperCategory);
-        AssertThat(AndroidRestartNotes.DescriptionNeedsRestart(equal.Description)).IsTrue();
+        AssertThat(equal.NeedsRestart).IsTrue();
 
-        AssertThat(RuntimeCVarsAndroid.AllKeys.Contains(Engine_MobileCutoutPrepass.Key)).IsTrue();
-        AssertThat(GraphicsPresets.MediumValues[Engine_MobileCutoutPrepass.Key]).IsEqual("true");
-        foreach (var values in new[] { GraphicsPresets.LowValues, GraphicsPresets.HighValues, GraphicsPresets.UltraValues })
+        AssertThat(RuntimeCVarSet.All.Any(d => d.Name == Engine_MobileCutoutPrepass.Key)).IsTrue();
+        AssertThat(GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.MobilePhone)![Engine_MobileCutoutPrepass.Key]).IsEqual("true");
+        foreach (string other in new[] { GraphicsPresets.UltraLow, GraphicsPresets.Balanced, GraphicsPresets.High, GraphicsPresets.Ultra })
         {
-            AssertThat(values[Engine_MobileCutoutPrepass.Key]).IsEqual("false");
+            AssertThat(GraphicsPresets.Values(other, SettingMetadata.MobilePhone)![Engine_MobileCutoutPrepass.Key]).IsEqual("false");
         }
 
-        AssertThat(RuntimeCVarsAndroid.AllKeys.Contains(Engine_MobileCutoutPrepass.EqualKey)).IsTrue();
+        AssertThat(RuntimeCVarSet.All.Any(d => d.Name == Engine_MobileCutoutPrepass.EqualKey)).IsTrue();
         foreach (string preset in Presets)
         {
-            AssertThat(GraphicsPresets.Values(preset)!.ContainsKey(Engine_MobileCutoutPrepass.EqualKey)).OverrideFailureMessage(preset).IsFalse();
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(Engine_MobileCutoutPrepass.EqualKey)).OverrideFailureMessage(preset).IsFalse();
         }
 
-        bool offered = GraphicsPresets.Offered;
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
         try
         {
-            GraphicsPresets.Offered = true;
-            AssertThat(AndroidSettingNames.Name(Engine_MobileCutoutPrepass.Key)).IsNotNull();
-            AssertThat(AndroidSettingNames.About(Engine_MobileCutoutPrepass.Key)).EndsWith(AndroidRestartNotes.SettingNote);
+            AssertThat(SettingMetadata.Label(Engine_MobileCutoutPrepass.Key)).IsNotNull();
+            AssertThat(SettingMetadata.About(Engine_MobileCutoutPrepass.Key)).EndsWith(SettingMetadata.RestartSettingNote);
         }
         finally
         {
-            GraphicsPresets.Offered = offered;
+            SettingMetadata.CapabilitiesOverride = null;
         }
 
         AssertThat(Engine_MobileCutoutPrepass.Wanted(new Dictionary<string, string>())).IsFalse();
@@ -212,11 +212,11 @@ public sealed class AndroidCutoutPrepassTests
     [TestCase]
     public void TheScopeLimitsTheMarking()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.EffectsAndCanvas.SingleOrDefault(d => d.Name == Engine_MobileCutoutPrepass.ScopeKey);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_MobileCutoutPrepass.ScopeKey);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("two_sided");
         AssertThat(row.Category).IsEqual(RuntimeCVarsGodot.DeveloperCategory);
-        AssertThat(AndroidRestartNotes.DescriptionNeedsRestart(row.Description)).IsTrue();
+        AssertThat(row.NeedsRestart).IsTrue();
         foreach (string preset in Presets)
         {
             AssertThat(GraphicsPresets.Values(preset)!.ContainsKey(Engine_MobileCutoutPrepass.ScopeKey)).IsFalse();
@@ -270,8 +270,8 @@ public sealed class AndroidCutoutPrepassTests
     [TestCase]
     public void TranslucentPassKeySplitsCharactersFromWorldForCutoutPrepassAndFlatSwaying()
     {
-        AssertThat(AndroidTranslucentPass.KeyPart(true, 1)).IsNotEqual(AndroidTranslucentPass.KeyPart(true, 0));
-        string source = System.IO.File.ReadAllText(Repo("Godot/src/android/AndroidTranslucentPass.cs"));
+        AssertThat(Engine_TranslucentPass.KeyPart(true, 1)).IsNotEqual(Engine_TranslucentPass.KeyPart(true, 0));
+        string source = System.IO.File.ReadAllText(Repo("Godot/src/Engine/material/Engine_ShaderQualityOptions.cs"));
         AssertThat(source).Contains("Engine_FlatCutouts.SwayingOn");
         AssertThat(source).Contains("Engine_MobileCutoutPrepass.On");
     }

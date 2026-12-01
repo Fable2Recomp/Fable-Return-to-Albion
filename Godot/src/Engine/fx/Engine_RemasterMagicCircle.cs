@@ -881,7 +881,7 @@ public static class Engine_RemasterMagicCircle
 				rig.HasSmoothedColor = false;
 				if (rig.LastLightVisible)
 				{
-					Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(rig.Light, false);
+					Engine_FxLightLimit.SetShown(rig.Light, false);
 					rig.LastLightVisible = false;
 				}
 				continue;
@@ -1007,7 +1007,7 @@ public static class Engine_RemasterMagicCircle
 			bool showLight = Refii.Lighting.Engine_LightingFrame.ModernModel;
 			if (rig.LastLightVisible != showLight)
 			{
-				Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(rig.Light, showLight);
+				Engine_FxLightLimit.SetShown(rig.Light, showLight);
 				rig.LastLightVisible = showLight;
 			}
 
@@ -1043,7 +1043,7 @@ public static class Engine_RemasterMagicCircle
 				}
 				if (MathF.Abs(rig.LastLightEnergy - energy) > 2e-3f)
 				{
-					Refii.AndroidRuntime.AndroidFxLightLimit.SetEnergy(rig.Light, energy);
+					Engine_FxLightLimit.SetEnergy(rig.Light, energy);
 					rig.LastLightEnergy = energy;
 				}
 			}
@@ -1146,7 +1146,7 @@ public static class Engine_RemasterMagicCircle
 			DistanceFadeLength = 25f,
 			Visible = false,
 		};
-		Refii.AndroidRuntime.AndroidFxLightLimit.Track(light);
+		Engine_FxLightLimit.Track(light);
 
 		root.AddChild(ringNode);
 		root.AddChild(motes);
@@ -1172,7 +1172,7 @@ public static class Engine_RemasterMagicCircle
 	{
 		if (GodotObject.IsInstanceValid(rig.Light))
 		{
-			Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(rig.Light, false);
+			Engine_FxLightLimit.SetShown(rig.Light, false);
 		}
 		if (GodotObject.IsInstanceValid(rig.Root))
 		{

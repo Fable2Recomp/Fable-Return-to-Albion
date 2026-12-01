@@ -68,7 +68,7 @@ public static class Engine_MdlSurfaceArrays
 		ArrayMesh mesh, Mesh.PrimitiveType primitive, Godot.Collections.Array arrays,
 		Godot.Collections.Dictionary? lods, float[]? levelTable)
 	{
-		Godot.Collections.Array built = Refii.AndroidRuntime.AndroidLeanTreeStreams.ForGodot(arrays);
+		Godot.Collections.Array built = Refii.Models.Engine_MdlTreeStreams.ForGodot(arrays);
 		int countBefore = mesh.GetSurfaceCount();
 		Refii.Core.Engine_ArrayMeshes.AddSurface(
 			mesh,
@@ -76,7 +76,7 @@ public static class Engine_MdlSurfaceArrays
 			built,
 			null,
 			lods,
-			Engine_MdlTransfer.FormatOf(built) | Refii.AndroidRuntime.AndroidMeshCompression.FlagFor(primitive, built));
+			Engine_MdlTransfer.FormatOf(built) | Engine_MeshCompression.FlagFor(primitive, built));
 		int countAfter = mesh.GetSurfaceCount();
 		if (countAfter <= countBefore)
 		{
@@ -120,7 +120,7 @@ public static class Engine_MdlSurfaceArrays
 		ArrayMesh mesh, Mesh.PrimitiveType primitive, Godot.Collections.Array arrays,
 		Godot.Collections.Dictionary? lods, float[]? levelTable = null)
 	{
-		Godot.Collections.Array built = Refii.AndroidRuntime.AndroidLeanTreeStreams.ForGodot(arrays);
+		Godot.Collections.Array built = Refii.Models.Engine_MdlTreeStreams.ForGodot(arrays);
 		int countBefore = mesh.GetSurfaceCount();
 		Refii.Core.Engine_ArrayMeshes.AddSurfaceDirect(
 			mesh,
@@ -128,7 +128,7 @@ public static class Engine_MdlSurfaceArrays
 			built,
 			null,
 			lods,
-			Engine_MdlTransfer.FormatOf(built) | Refii.AndroidRuntime.AndroidMeshCompression.FlagFor(primitive, built));
+			Engine_MdlTransfer.FormatOf(built) | Engine_MeshCompression.FlagFor(primitive, built));
 		int countAfter = mesh.GetSurfaceCount();
 		if (countAfter <= countBefore)
 		{

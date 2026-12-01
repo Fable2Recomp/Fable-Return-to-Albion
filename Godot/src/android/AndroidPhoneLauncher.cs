@@ -1,14 +1,17 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Refii.Core;
+using Refii.Launcher.Core;
 
 namespace Refii.AndroidRuntime;
 
@@ -25,7 +28,7 @@ public partial class AndroidPhoneLauncher : Control
     private Label? _status;
     private Button? _compile, _pick, _update, _play, _playCompiled, _cancel, _exportBoth, _exportSaves, _importSave;
     private Task<AndroidPhoneCompiler.Result>? _task;
-    /// <summary>The baked lamp shadow sweep Play runs first (<see cref="AndroidBakedShadows"/>).</summary>
+    /// <summary>The baked lamp shadow sweep Play runs first (<see cref="Refii.Lighting.Engine_BakePolicy"/>).</summary>
     private Task<Refii.Lighting.Engine_LevelShadowPrebuild.Progress>? _bakeTask;
     /// <summary>The sweep finished, stopped or failed since the launcher opened; Play goes straight to the game.</summary>
     private bool _bakeSettled;
@@ -102,8 +105,8 @@ public partial class AndroidPhoneLauncher : Control
     }
 
     /// <summary>Whether the launcher's Baked lamp shadows choice has a sweep to run before the game starts.</summary>
-    private bool BakeBeforePlaying => InstalledGameRoot != null && AndroidBakedShadows.ShouldBake(
-        AndroidBakedShadows.BakesBeforePlaying(Refii.Launcher.Core.RuntimeConfig.ReadValues(
+    private bool BakeBeforePlaying => InstalledGameRoot != null && Refii.Lighting.Engine_BakePolicy.ShouldBake(
+        Refii.Lighting.Engine_BakePolicy.BakesBeforePlaying(Refii.Launcher.Core.RuntimeConfig.ReadValues(
             Path.Combine(_app, "runtime", Engine_Title.Active.ConfigFileName))),
         Engine_Title.Active, _bakeSettled);
 
@@ -115,8 +118,8 @@ public partial class AndroidPhoneLauncher : Control
         try
         {
             long free = new DriveInfo(Path.GetFullPath(_app)).AvailableFreeSpace;
-            if (free < AndroidBakedShadows.StorageNeeded)
-                throw new IOException($"it needs about {AndroidBakedShadows.StorageNeeded / 1000000000.0:0.#} GB free");
+            if (free < Refii.Lighting.Engine_BakePolicy.StorageNeeded)
+                throw new IOException($"it needs about {Refii.Lighting.Engine_BakePolicy.StorageNeeded / 1000000000.0:0.#} GB free");
             if (!Engine.HasSingleton("RefiiInstall")) throw new IOException("this APK lacks the Android installation service");
             _cancellation = new CancellationTokenSource();
             CancellationToken token = _cancellation.Token;
@@ -143,7 +146,7 @@ public partial class AndroidPhoneLauncher : Control
                 if (failure != null) throw new IOException(failure);
                 return Refii.Lighting.Engine_LevelShadowPrebuild.Run(game, progress =>
                 {
-                    string line = AndroidBakedShadows.Line(progress);
+                    string line = Refii.Lighting.Engine_BakePolicy.Line(progress);
                     _message = line;
                     job.Report(line);
                 }, protectedToken);
@@ -177,7 +180,7 @@ public partial class AndroidPhoneLauncher : Control
             Refii.Lighting.Engine_LevelShadowPrebuild.Progress result = task.GetAwaiter().GetResult();
             GD.Print($"[launcher] lamp shadow bake: {result.Built} built, {result.UpToDate} up to date, " +
                 $"{result.Failed} failed of {result.Total}");
-            if (result.Done < result.Total) _message = AndroidBakedShadows.Stopped(result);
+            if (result.Done < result.Total) _message = Refii.Lighting.Engine_BakePolicy.Stopped(result);
             else play = true;
         }
         catch (OperationCanceledException) { _message = "Baking cancelled. Press Play to start without the rest."; }
@@ -586,7 +589,7 @@ public partial class AndroidPhoneLauncher : Control
         {
             _runtime = AndroidInstallState.Activate(_user, _selected, _result!);
             PruneUnused();
-            AndroidLauncherSettings.Prepare(Path.Combine(_app, "runtime"), _runtime.GameRoot);
+            Prepare(Path.Combine(_app, "runtime"), _runtime.GameRoot);
             GetTree().ChangeSceneToFile("res://src/android/AndroidGame.tscn");
         }
         catch (Exception error) { _message = "Cannot play this installation: " + error.Message; }
@@ -627,4 +630,95 @@ public partial class AndroidPhoneLauncher : Control
         parent.AddChild(button);
         return button;
     }
+
+    /// <summary>Preserves launch options while making automatic native paths writable and consistent with the selected installation.</summary>
+    public static void Prepare(string runtimeRoot, string? gameRoot)
+    {
+        string root = AndroidRuntimeOptions.PhysicalPath(runtimeRoot, "runtime root");
+        string config = Path.Combine(root, Engine_Title.Active.ConfigFileName);
+        var values = RuntimeConfig.ReadValues(config);
+        var before = new Dictionary<string, string>(values, StringComparer.Ordinal);
+        bool changed = false;
+        if (!values.TryGetValue("log_file", out string? log) || string.IsNullOrWhiteSpace(log))
+        {
+            values["log_file"] = Path.Combine(root, "logs", "refii.log");
+            changed = true;
+        }
+        changed |= ApplyPresetOnce(values);
+        changed |= GraphicsPresets.Upgrade(values);
+        if (gameRoot != null)
+        {
+            string game = AndroidRuntimeOptions.PhysicalPath(gameRoot, "game root");
+            PrepareUpdateBank(game);
+            if (!values.TryGetValue("game_data_root", out string? previous) || string.IsNullOrWhiteSpace(previous) ||
+                SamePath(previous, Path.Combine(root, "assets")) || (OwnedGamePath(previous, root) && !SamePath(previous, game)))
+            {
+                values["game_data_root"] = game;
+                changed = true;
+            }
+        }
+        if (changed && !RuntimeConfig.WriteValues(config, values, out string error))
+        {
+            throw new IOException("Cannot prepare Android launcher paths: " + error);
+        }
+        RuntimeConfig.ShareWithOtherTitles(config, before, values);
+    }
+
+    /// <summary>Seeds the default mobile preset and 30 FPS cap once for a fresh configuration.</summary>
+    public static bool ApplyPresetOnce(IDictionary<string, string> values, string? adapter = null)
+    {
+        if (values.ContainsKey(GraphicsPresets.Key) || values.ContainsKey(GraphicsPresets.LegacyDesktopKey)) return false;
+        (string preset, string cap) = FirstPreset(adapter ?? AdapterName());
+        if (Engine_Platform.IsAndroid && Engine_MemoryTier.IsLowRamHardware()) preset = GraphicsPresets.UltraLow;
+        if (!GraphicsPresets.Apply(preset, values)) return false;
+        values["max_fps"] = cap;
+        values["placed_light_shadows_world"] = "false";
+        return true;
+    }
+
+    /// <summary>Selects the initial mobile preset and frame cap from the GPU adapter name.</summary>
+    public static (string Preset, string Cap) FirstPreset(string adapter)
+    {
+        Match adreno = Regex.Match(adapter, @"Adreno\D{0,8}(\d{3})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (adreno.Success && int.TryParse(adreno.Groups[1].Value, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out int model) && model < 700)
+        {
+            return (GraphicsPresets.UltraLow, GraphicsPresets.AndroidFrameCap);
+        }
+        return (GraphicsPresets.Balanced, GraphicsPresets.AndroidFrameCap);
+    }
+
+    private static string AdapterName()
+    {
+        if (!Engine_Platform.IsAndroid) return string.Empty;
+        try
+        {
+            return RenderingServer.GetVideoAdapterName() ?? string.Empty;
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>Copies the earlier Android TU layout into the update volume without replacing existing files.</summary>
+    public static void PrepareUpdateBank(string gameRoot)
+    {
+        string source = Path.Combine(gameRoot, TitleUpdate.DataBankRelativePath);
+        string target = Path.Combine(Engine_GameData.UpdateRootFor(gameRoot), TitleUpdate.DataBankRelativePath);
+        if (!File.Exists(source) || File.Exists(target)) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.Copy(source, target, overwrite: false);
+    }
+
+    private static bool OwnedGamePath(string path, string runtimeRoot)
+    {
+        string parent = AndroidRuntimeOptions.TitleDirectory(Path.GetDirectoryName(runtimeRoot) ?? runtimeRoot);
+        string relative = Path.GetRelativePath(Path.Combine(parent, "phone-installs"), path).Replace('\\', '/');
+        return Regex.IsMatch(relative, @"\Ainstall-[0-9a-f]{32}/game\z", RegexOptions.CultureInvariant);
+    }
+
+    private static bool SamePath(string left, string right) => string.Equals(
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

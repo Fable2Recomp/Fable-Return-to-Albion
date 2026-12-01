@@ -442,9 +442,9 @@ public static class Engine_ShaderVariant
     /// </summary>
     public const string FoldFableModel = "FABLE_LITE_FOLD_FABLE_MODEL";
 
-    /// <summary>Whether the values ask for <see cref="FoldFableModel"/>; unset is off. Pure.</summary>
+    /// <summary>Whether the values ask for <see cref="FoldFableModel"/>; unset is on. Pure.</summary>
     public static bool FoldFableModelWanted(IReadOnlyDictionary<string, string> values) =>
-        Refii.Core.Engine_RefiiConfig.Bool(values, FoldFableModelKey, false);
+        Refii.Core.Engine_RefiiConfig.Bool(values, FoldFableModelKey, true);
 
     private static readonly Lazy<bool> FoldFableModelChosen = new(() =>
     {
@@ -739,7 +739,7 @@ public static class Engine_ShaderVariant
     public const string NoStaticShadow = "FABLE_LITE_NO_STATIC_SHADOW";
 
     /// <summary>Whether this process draws without baked lamp shadows; read once, as the variant is.</summary>
-    private static readonly Lazy<bool> NoStaticShadows = new(() => Refii.AndroidRuntime.AndroidBakedShadows.LevelsIgnoreBakes);
+    private static readonly Lazy<bool> NoStaticShadows = new(() => Refii.Lighting.Engine_BakePolicy.LevelsIgnoreBakes);
 
     /// <summary>Whether this process's lite builds compile the lamp-shadow lookup out (<see cref="NoStaticShadow"/>).</summary>
     public static bool NoStaticShadowsOn => NoStaticShadows.Value;

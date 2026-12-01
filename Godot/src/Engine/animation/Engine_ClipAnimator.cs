@@ -3682,11 +3682,11 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		try
 		{
 			return Refii.Core.Engine_RefiiConfig.Bool(
-				Refii.Core.Engine_RefiiConfig.Read(out _), "anim_collapse_constant_tracks", false);
+				Refii.Core.Engine_RefiiConfig.Read(out _), "anim_collapse_constant_tracks", true);
 		}
 		catch (System.Exception)
 		{
-			return false;
+			return true;
 		}
 	}
 

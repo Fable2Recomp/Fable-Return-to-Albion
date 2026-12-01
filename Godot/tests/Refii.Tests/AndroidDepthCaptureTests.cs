@@ -1,6 +1,6 @@
 using GdUnit4;
 using Godot;
-using Refii.AndroidRuntime;
+using Refii.Fx;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
@@ -12,13 +12,13 @@ public class AndroidDepthCaptureTests
     [TestCase]
     public void MobileCapturesBeforeTransparents()
     {
-        AssertThat(AndroidDepthCapture.CallbackType("mobile")).IsEqual(CompositorEffect.EffectCallbackTypeEnum.PreTransparent);
+        AssertThat(Engine_FxDepthCaptureEffect.CallbackType("mobile")).IsEqual(CompositorEffect.EffectCallbackTypeEnum.PreTransparent);
     }
 
     [TestCase]
     public void ForwardPlusKeepsPostOpaque()
     {
-        AssertThat(AndroidDepthCapture.CallbackType("forward_plus")).IsEqual(CompositorEffect.EffectCallbackTypeEnum.PostOpaque);
-        AssertThat(AndroidDepthCapture.CallbackType("gl_compatibility")).IsEqual(CompositorEffect.EffectCallbackTypeEnum.PostOpaque);
+        AssertThat(Engine_FxDepthCaptureEffect.CallbackType("forward_plus")).IsEqual(CompositorEffect.EffectCallbackTypeEnum.PostOpaque);
+        AssertThat(Engine_FxDepthCaptureEffect.CallbackType("gl_compatibility")).IsEqual(CompositorEffect.EffectCallbackTypeEnum.PostOpaque);
     }
 }

@@ -69,15 +69,15 @@ public static class Engine_ShaderSpecialisation
             IReadOnlyDictionary<string, string> values = Refii.Core.Engine_RefiiConfig.Read(out _);
             var keys = new Keys(
                 Shadowless: Refii.Core.Engine_RefiiConfig.Bool(values, ShadowlessKey, false),
-                BakeVariants: Refii.Core.Engine_RefiiConfig.Bool(values, BakeVariantsKey, false),
+                BakeVariants: Refii.Core.Engine_RefiiConfig.Bool(values, BakeVariantsKey, true),
                 // Each set of flags is a shader build of its own, and a build's bookkeeping is native
                 // memory: the low-memory tier has its own scope, every fold by default since 2026-11-16 (on a
                 // OnePlus 7 Pro at Low, 2461 against 2456 MB PSS with none, and 3-4% less GPU time).
-                Folds: !Refii.Core.Engine_RefiiConfig.Bool(values, MaterialFoldsKey, false) ? FoldScope.Off
-                    : Refii.Game.AndroidMemoryRelease.LowRamMode ? ParseFoldScope(Refii.Core.Engine_RefiiConfig.String(values, MaterialFoldsLowRamKey, "all"))
+                Folds: !Refii.Core.Engine_RefiiConfig.Bool(values, MaterialFoldsKey, true) ? FoldScope.Off
+                    : Refii.Core.Engine_MemoryTier.IsLowRam ? ParseFoldScope(Refii.Core.Engine_RefiiConfig.String(values, MaterialFoldsLowRamKey, "all"))
                     : FoldScope.All,
-                TerrainSingleFetch: Refii.Core.Engine_RefiiConfig.Bool(values, TerrainSingleFetchKey, false),
-                VegetationFolds: Refii.Core.Engine_RefiiConfig.Bool(values, VegetationFoldsKey, false),
+                TerrainSingleFetch: Refii.Core.Engine_RefiiConfig.Bool(values, TerrainSingleFetchKey, true),
+                VegetationFolds: Refii.Core.Engine_RefiiConfig.Bool(values, VegetationFoldsKey, true),
                 Terrain: ReadTerrainLevers(values, Engine_ShaderVariant.UltraLow));
             GD.Print($"[shader] specialisations: {ShadowlessKey}={keys.Shadowless}, " +
                 $"{BakeVariantsKey}={keys.BakeVariants}, {MaterialFoldsKey}={keys.Folds != FoldScope.Off} ({keys.Folds}), " +

@@ -101,7 +101,7 @@ public static class AndroidSaveImporter
     /// <param name="source">Optional full supplied user_data_root directory.</param>
     /// <param name="savesRoot">The app's save folder, <c>runtime/assets/saves</c>.</param>
     /// <returns>A bounded summary of the import.</returns>
-    public static Result ImportIfEmpty(string? source, string savesRoot)
+    public static Result ImportIfEmpty(string? source, string savesRoot, Refii.Core.Engine_Title? title = null)
     {
         string target = AndroidRuntimeOptions.PhysicalPath(savesRoot, "save destination");
         if (source == null) return new("no save import requested", 0);
@@ -110,9 +110,10 @@ public static class AndroidSaveImporter
         if (Contains(from, target) || Contains(target, from))
             throw new InvalidDataException("Save source and destination must be separate directory trees");
         RejectLink(from);
+        uint titleId = (title ?? Refii.Core.Engine_Title.Active).TitleId;
         Refii.Save.Engine_SaveMigration.Report report = Refii.Save.Engine_SaveMigration.Run(target, new[]
         {
-            new Refii.Save.Engine_SaveMigration.Source(from, "supplied save tree", Owned: false, Refii.Core.Engine_Title.Fable2.TitleId),
+            new Refii.Save.Engine_SaveMigration.Source(from, "supplied save tree", Owned: false, titleId),
         }, DateTime.Now);
         return report.Ran
             ? new("migrated supplied save tree: " + report.Summary, report.Copied)

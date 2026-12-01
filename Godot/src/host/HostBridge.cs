@@ -9814,4 +9814,42 @@ public static partial class HostBridge
 	/// `Body` is reported so a wrong indirection shows an address rather than an empty name.
 	/// </summary>
 	public readonly record struct LoadingArt(uint Type, uint Body, string Name);
+
+	/// <summary>Publishes a tracked controller physical phase tag alongside pad state.</summary>
+	internal static void SetControllerStateTracked(int userIndex, bool connected, uint buttons,
+		uint leftTrigger, uint rightTrigger, int thumbLx, int thumbLy, int thumbRx, int thumbRy,
+		ulong receiptToken) => RefiiHostSetControllerStateTracked((uint)userIndex, connected ? 1 : 0,
+			buttons, leftTrigger, rightTrigger, thumbLx, thumbLy, thumbRx, thumbRy, receiptToken);
+
+	/// <summary>Returns the exact phase last copied by a successful non-null guest XInput state read.</summary>
+	internal static ulong GetControllerReadReceipt(int userIndex) => RefiiHostGetControllerReadReceipt((uint)userIndex);
+
+	/// <summary>Probes an embedded Bink request without allocating or copying its guest-memory buffer.</summary>
+	public static uint GetRequestedVideoSize(out uint generation)
+	{
+		int ok = RefiiHostGetRequestedVideo(null, 0, out uint size, out generation);
+		return ok != 0 ? size : 0;
+	}
+
+	/// <summary>Configures an explicit dynamic guest module path on platforms where it is supplied separately.</summary>
+	public static bool SetGameModulePath(string absolutePath, out string message)
+	{
+		byte[] buffer = new byte[1024];
+		int ok = RefiiHostSetGameModulePath(absolutePath, buffer, (nuint)buffer.Length);
+		int length = System.Array.IndexOf(buffer, (byte)0);
+		message = System.Text.Encoding.UTF8.GetString(buffer, 0, length < 0 ? buffer.Length : length);
+		return ok == 1;
+	}
+
+	[DllImport(Library)]
+	private static extern void RefiiHostSetControllerStateTracked(uint userIndex, int connected,
+		uint buttons, uint leftTrigger, uint rightTrigger, int thumbLx, int thumbLy,
+		int thumbRx, int thumbRy, ulong receiptToken);
+
+	[DllImport(Library)]
+	private static extern ulong RefiiHostGetControllerReadReceipt(uint userIndex);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern int RefiiHostSetGameModulePath(
+		[MarshalAs(UnmanagedType.LPUTF8Str)] string absolutePath, byte[] message, nuint capacity);
 }

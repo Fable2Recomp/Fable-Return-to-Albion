@@ -40,18 +40,18 @@ public sealed class AndroidSwfCacheTests
     [TestCase]
     public void ReadsTheBuildFromEachKindOfName()
     {
-        AssertThat(AndroidSwfCache.BuildStampOf($"astc_73a377106921cc57_Dxt1_1800x1300_{Stamp}.bin")).IsEqual(Stamp);
-        AssertThat(AndroidSwfCache.BuildStampOf($"astc_73a377106921cc57_Dxt5_450x104m_{Stamp}.bin")).IsEqual(Stamp);
-        AssertThat(AndroidSwfCache.BuildStampOf($"astc_73a377106921cc57_Dxt1_8x4_{Stamp}.bin.0123456789abcdef0123456789abcdef.tmp")).IsEqual(Stamp);
-        AssertThat(AndroidSwfCache.BuildStampOf($"Magedice_24347ecafa9318e8_{Stamp}_shapes.bin")).IsEqual(Stamp);
-        AssertThat(AndroidSwfCache.BuildStampOf($"fonts_en_7f01457cfcaca52b_{Stamp}_Maiandra GD Fable_bold.res")).IsEqual(Stamp);
+        AssertThat(Engine_SwfCache.BuildStampOf($"astc_73a377106921cc57_Dxt1_1800x1300_{Stamp}.bin")).IsEqual(Stamp);
+        AssertThat(Engine_SwfCache.BuildStampOf($"astc_73a377106921cc57_Dxt5_450x104m_{Stamp}.bin")).IsEqual(Stamp);
+        AssertThat(Engine_SwfCache.BuildStampOf($"astc_73a377106921cc57_Dxt1_8x4_{Stamp}.bin.0123456789abcdef0123456789abcdef.tmp")).IsEqual(Stamp);
+        AssertThat(Engine_SwfCache.BuildStampOf($"Magedice_24347ecafa9318e8_{Stamp}_shapes.bin")).IsEqual(Stamp);
+        AssertThat(Engine_SwfCache.BuildStampOf($"fonts_en_7f01457cfcaca52b_{Stamp}_Maiandra GD Fable_bold.res")).IsEqual(Stamp);
 
-        AssertThat(AndroidSwfCache.BuildStampOf("notes.txt")).IsNull();
-        AssertThat(AndroidSwfCache.BuildStampOf("astc_.bin")).IsNull();
-        AssertThat(AndroidSwfCache.BuildStampOf("astc_73a377106921cc57_Dxt1_8x4_notastmp.bin")).IsNull();
-        AssertThat(AndroidSwfCache.BuildStampOf("Keystone_shapes.bin")).IsNull();
-        AssertThat(AndroidSwfCache.BuildStampOf("a_nothexnothexnoth_53b40db6_face.res")).IsNull();
-        AssertThat(AndroidSwfCache.BuildStampOf("something.tmp")).IsNull();
+        AssertThat(Engine_SwfCache.BuildStampOf("notes.txt")).IsNull();
+        AssertThat(Engine_SwfCache.BuildStampOf("astc_.bin")).IsNull();
+        AssertThat(Engine_SwfCache.BuildStampOf("astc_73a377106921cc57_Dxt1_8x4_notastmp.bin")).IsNull();
+        AssertThat(Engine_SwfCache.BuildStampOf("Keystone_shapes.bin")).IsNull();
+        AssertThat(Engine_SwfCache.BuildStampOf("a_nothexnothexnoth_53b40db6_face.res")).IsNull();
+        AssertThat(Engine_SwfCache.BuildStampOf("something.tmp")).IsNull();
     }
 
     /// <summary>Other builds' files go, this build's and anything unrecognised stay.</summary>
@@ -79,7 +79,7 @@ public sealed class AndroidSwfCacheTests
             foreach (string name in kept) File.WriteAllBytes(Path.Combine(folder, name), new byte[10]);
             foreach (string name in gone) File.WriteAllBytes(Path.Combine(folder, name), new byte[100]);
 
-            (int files, long bytes) = AndroidSwfCache.DeleteOtherBuilds(folder, Stamp);
+            (int files, long bytes) = Engine_SwfCache.DeleteOtherBuilds(folder, Stamp);
 
             AssertThat(files).IsEqual(gone.Length);
             AssertThat(bytes).IsEqual(gone.Length * 100L);
@@ -89,19 +89,19 @@ public sealed class AndroidSwfCacheTests
         finally { Directory.Delete(folder, true); }
     }
 
-    /// <summary>Off Android the folder is not asked for: its path comes from Godot, and a mount can
+    /// <summary>On a test host the folder is not asked for: its path comes from Godot, and a mount can
     /// run with no engine behind it, as the tests that mount do.</summary>
     [TestCase]
-    public void OffAndroidTheSweepAsksForNothing()
+    public void OnTestHostTheSweepAsksForNothing()
     {
-        AndroidSwfCache.SweepOtherBuilds(() => throw new InvalidOperationException("asked"), Stamp);
+        Engine_SwfCache.SweepOtherBuilds(() => throw new InvalidOperationException("asked"), Stamp);
     }
 
     /// <summary>A folder not made yet is nothing to do.</summary>
     [TestCase]
     public void AMissingFolderIsNothing()
     {
-        (int files, long bytes) = AndroidSwfCache.DeleteOtherBuilds(
+        (int files, long bytes) = Engine_SwfCache.DeleteOtherBuilds(
             Path.Combine(Refii.Tests.TestTemp.Root, $"refii-swfcache-{Guid.NewGuid():N}"), Stamp);
         AssertThat(files).IsEqual(0);
         AssertThat(bytes).IsEqual(0L);
@@ -178,7 +178,7 @@ public sealed class AndroidSwfCacheTests
             string plain = Path.Combine(folder, "plain.bin"), deflated = Path.Combine(folder, "deflated.bin");
             foreach ((string path, bool compress) in new[] { (plain, false), (deflated, true) })
             {
-                using Stream stream = AndroidSwfCache.CreateParts(path, compress);
+                using Stream stream = Engine_SwfCache.CreateParts(path, compress);
                 using var writer = new BinaryWriter(stream);
                 for (int part = 0; part < 20; part++)
                 {
@@ -190,7 +190,7 @@ public sealed class AndroidSwfCacheTests
 
             AssertThat(new FileInfo(deflated).Length).IsLess(new FileInfo(plain).Length);
 
-            using Stream read = AndroidSwfCache.OpenParts(deflated, deflated: true);
+            using Stream read = Engine_SwfCache.OpenParts(deflated, deflated: true);
             using var reader = new BinaryReader(read);
             for (int part = 0; part < 20; part++)
             {
@@ -215,7 +215,7 @@ public sealed class AndroidSwfCacheTests
         try
         {
             string path = Path.Combine(folder, "parts.bin");
-            using (Stream stream = AndroidSwfCache.CreateParts(path, deflated: true))
+            using (Stream stream = Engine_SwfCache.CreateParts(path, deflated: true))
             {
                 Refii.Titles.Fable2.PubGames.Engine_SwfPartsIo.Write(stream, Vectors());
             }
@@ -224,14 +224,14 @@ public sealed class AndroidSwfCacheTests
             File.WriteAllBytes(path, whole[..(whole.Length / 2)]);
             AssertThrown(() =>
             {
-                using Stream read = AndroidSwfCache.OpenParts(path, deflated: true);
+                using Stream read = Engine_SwfCache.OpenParts(path, deflated: true);
                 Refii.Titles.Fable2.PubGames.Engine_SwfPartsIo.Read(read, new Vector2[1000]);
             }).IsInstanceOf<Exception>();
 
             File.WriteAllBytes(path, new byte[1000]);
             AssertThrown(() =>
             {
-                using Stream read = AndroidSwfCache.OpenParts(path, deflated: true);
+                using Stream read = Engine_SwfCache.OpenParts(path, deflated: true);
                 Refii.Titles.Fable2.PubGames.Engine_SwfPartsIo.Read(read, new Vector2[1000]);
             }).IsInstanceOf<Exception>();
 
@@ -243,23 +243,23 @@ public sealed class AndroidSwfCacheTests
         finally { Directory.Delete(folder, true); }
     }
 
-    /// <summary>Boards are released on a low-memory phone only, and the tier is not read elsewhere.</summary>
+    /// <summary>Boards are released on a low-memory device only.</summary>
     [TestCase]
     public void BoardsAreReleasedOnALowMemoryPhoneOnly()
     {
-        AssertBool(AndroidSwfCache.ReleasesBoardsFor(true, () => true)).IsTrue();
-        AssertBool(AndroidSwfCache.ReleasesBoardsFor(true, () => false)).IsFalse();
-        AssertBool(AndroidSwfCache.ReleasesBoardsFor(false, () => throw new InvalidOperationException())).IsFalse();
-        AssertBool(AndroidSwfCache.ReleasesBoards).IsFalse();
+        AssertBool(Engine_SwfCache.ReleasesBoardsFor(true, () => true)).IsTrue();
+        AssertBool(Engine_SwfCache.ReleasesBoardsFor(true, () => false)).IsFalse();
+        AssertBool(Engine_SwfCache.ReleasesBoardsFor(false, () => throw new InvalidOperationException())).IsFalse();
+        AssertBool(Engine_SwfCache.ReleasesBoards).IsFalse();
     }
 
     /// <summary>A part's managed size: 8 bytes a position, 16 a colour, 8 a UV, without overflow.</summary>
     [TestCase]
     public void PartBytesCountEachArray()
     {
-        AssertThat(AndroidSwfCache.PartBytes(1000, colours: true, uvs: false)).IsEqual(24000L);
-        AssertThat(AndroidSwfCache.PartBytes(1000, colours: false, uvs: true)).IsEqual(16000L);
-        AssertThat(AndroidSwfCache.PartBytes(0, colours: true, uvs: true)).IsEqual(0L);
-        AssertThat(AndroidSwfCache.PartBytes(200_000_000, colours: true, uvs: false)).IsEqual(4_800_000_000L);
+        AssertThat(Engine_SwfCache.PartBytes(1000, colours: true, uvs: false)).IsEqual(24000L);
+        AssertThat(Engine_SwfCache.PartBytes(1000, colours: false, uvs: true)).IsEqual(16000L);
+        AssertThat(Engine_SwfCache.PartBytes(0, colours: true, uvs: true)).IsEqual(0L);
+        AssertThat(Engine_SwfCache.PartBytes(200_000_000, colours: true, uvs: false)).IsEqual(4_800_000_000L);
     }
 }

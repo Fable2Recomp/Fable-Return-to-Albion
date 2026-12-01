@@ -298,7 +298,7 @@ public partial class Engine_EntityBatches : Node3D
 			Refii.Level.Engine_PropDrawRange.StampEntity(batch.Node, widened);
 		}
 
-		Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(batch.Node, batch.Mesh.Mesh);
+		Engine_EntityPropLevers.ApplyVisibilityRange(batch.Node, batch.Mesh.Mesh);
 
 		if (batch.Node.GetNodeOrNull<MultiMeshInstance3D>(Engine_ShadowProxy.NodeName) is { } twin)
 		{

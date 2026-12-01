@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Godot;
-using Refii.AndroidRuntime;
 using Refii.Core;
+using Refii.Renderer.Mobile;
 
 namespace Refii.Models;
 
@@ -18,10 +18,10 @@ public static class Engine_FogTrims
     public const string NoVolumetricCancelDefine = "FABLE_LITE_FOG_NO_VOLUMETRIC_CANCEL";
     public const string UnitScaleDefine = "FABLE_LITE_FOG_UNIT_SCALE";
 
-    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, false);
+    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, true);
 
     public static bool CancelAlwaysZero(bool modernModel, bool nearFogKept, bool rendererDrawsVolumetricFog) =>
-        !modernModel || AndroidNearFog.Published(1f, nearFogKept, rendererDrawsVolumetricFog) == 0f;
+        !modernModel || MobileNearFog.Published(1f, nearFogKept, rendererDrawsVolumetricFog) == 0f;
 
     public static string[] DefinesFor(bool on, bool modernModel, bool nearFogKept, bool rendererDrawsVolumetricFog, float outdoorFogScale)
     {
@@ -57,8 +57,8 @@ public static class Engine_FogTrims
             string[] defines = DefinesFor(
                 Wanted(values),
                 Refii.Lighting.Engine_LightingFrame.ModernModel,
-                Engine_RefiiConfig.Bool(values, AndroidNearFog.Key, true),
-                AndroidNearFog.DrawsVolumetricFog(RenderingServer.GetCurrentRenderingMethod()),
+                Engine_RefiiConfig.Bool(values, MobileNearFog.Key, true),
+                MobileNearFog.DrawsVolumetricFog(RenderingServer.GetCurrentRenderingMethod()),
                 Refii.Lighting.Engine_LightingFrame.OutdoorFogScale);
             if (defines.Length != 0)
             {
@@ -684,4 +684,54 @@ public static class Engine_VertexLitProps
 
         return code;
     }
+}
+
+/// <summary>
+/// <c>android_translucent_single_pass</c>: a character's translucent surface (diffuse header flag 0x80:
+/// hair cards, lace, veils) drawn in one alpha-tested pass instead of the title's two.
+/// </summary>
+public static class Engine_TranslucentPass
+{
+    public const string Key = "android_translucent_single_pass";
+
+    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, false);
+
+    public static bool Decide(bool on, bool translucent, uint skinnedParts) => on && translucent && skinnedParts != 0;
+
+    public static string KeyPart(bool on, uint skinnedParts) => !on ? string.Empty : skinnedParts != 0 ? "c" : "w";
+
+    private static readonly Lazy<bool> On = new(Read, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static bool Read()
+    {
+        if (Engine_AppRoot.IsTestHost)
+        {
+            return false;
+        }
+
+        bool on;
+        try
+        {
+            on = Wanted(Engine_RefiiConfig.Read(out _));
+        }
+        catch (Exception)
+        {
+            on = false;
+        }
+
+        if (on)
+        {
+            GD.Print($"[material] {Key}=true: characters' translucent surfaces draw one alpha-tested pass (relaunch to change)");
+        }
+
+        return on;
+    }
+
+    public static bool SinglePass(bool translucent, MdlInfo? info) =>
+        translucent && Decide(On.Value, translucent, info?.SkinnedCount ?? 0);
+
+    public static string KeyPart(MdlInfo info) =>
+        KeyPart(On.Value || Engine_CharacterCull.On || Engine_CharacterShading.On.Any ||
+            Engine_VertexLitProps.On || Engine_FlatCutouts.On || Engine_FlatCutouts.SwayingOn ||
+            Engine_MobileCutoutPrepass.On, info.SkinnedCount);
 }

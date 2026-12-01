@@ -138,9 +138,9 @@ internal sealed class AndroidGuestPlacement
             _wanted[cpu / 64] |= 1UL << (cpu % 64);
     }
 
-    /// <summary>Whether refii.toml asks for the placement; off when unset.</summary>
+    /// <summary>Whether refii.toml asks for the placement; on when unset.</summary>
     public static bool Configured(IReadOnlyDictionary<string, string> values) =>
-        Refii.Core.Engine_RefiiConfig.Bool(values, Key, false);
+        Refii.Core.Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>
     /// Whether the game thread is pinned: the setting asks for it and the title is Fable 2. Pure.

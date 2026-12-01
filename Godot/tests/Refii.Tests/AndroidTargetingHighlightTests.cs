@@ -39,9 +39,9 @@ public sealed class AndroidTargetingHighlightTests
     [TestCase]
     public void TheKeyIsRegisteredOn()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_MobileHighlight.Key);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_MobileHighlight.Key);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("true");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_MobileHighlight.Key)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Engine_MobileHighlight.Key)).IsTrue();
     }
 }

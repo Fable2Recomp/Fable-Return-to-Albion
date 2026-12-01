@@ -47,9 +47,9 @@ internal static class AndroidRenderThread
     /// <summary>Godot's <c>OS::RENDER_SEPARATE_THREAD</c>.</summary>
     private const int Separate = 2;
 
-    /// <summary>Whether refii.toml asks for the separate render thread; off when unset.</summary>
+    /// <summary>Whether refii.toml asks for the separate render thread; on when unset.</summary>
     public static bool Configured(IReadOnlyDictionary<string, string> values) =>
-        Refii.Core.Engine_RefiiConfig.Bool(values, Key, false);
+        Refii.Core.Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>Whether this run renders on its own thread: the setting as the override file left it at start.</summary>
     public static bool Active =>

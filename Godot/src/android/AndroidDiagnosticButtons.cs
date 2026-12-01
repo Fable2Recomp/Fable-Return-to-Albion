@@ -18,7 +18,8 @@ namespace Refii.AndroidRuntime;
 /// </summary>
 public partial class AndroidDiagnosticButtons : CanvasLayer
 {
-    private AndroidDiagnosticActions? _actions;
+    private Action? _togglePerformance;
+    private Action? _toggleDebug;
     private Button? _performance;
     private Button? _debug;
     private Label? _frameCap;
@@ -26,7 +27,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     private Button? _graphicsButton;
     private Button? _fpsCounterButton;
     private Button? _skipLauncherButton;
-    private AndroidFpsCounter? _fpsCounter;
+    private GameFpsCounter? _fpsCounter;
     private Button? _preset;
     private GridContainer? _presetChoices;
     private readonly List<PresetChoice> _presetButtons = new();
@@ -41,9 +42,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     private Button? _diagnostics;
     private ScrollContainer? _buttonsScroll;
     private VBoxContainer? _buttons;
-    private Button? _remapButton;
     private Button? _editButton;
-    private AndroidPadRemapMenu? _remap;
     private AndroidTouchEditor? _editor;
     private bool _savedLoaded;
     private Button? _exportSaves;
@@ -82,9 +81,8 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         Layer = 150;
         ProcessMode = ProcessModeEnum.Always;
         Visible = false;
-        _actions = new AndroidDiagnosticActions(
-            GetParent().GetNode<GamePerfOverlay>("GamePerfOverlay").Toggle,
-            GetParent().GetNode<GameDevMenu>("GameDevMenu").Toggle);
+        _togglePerformance = GetParent().GetNode<GamePerfOverlay>("GamePerfOverlay").Toggle;
+        _toggleDebug = GetParent().GetNode<GameDevMenu>("GameDevMenu").Toggle;
         _panel = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         _panel.AddThemeConstantOverride("separation", 10);
         var column = new VBoxContainer
@@ -101,7 +99,6 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         _debug = CreateButton("  Developer tools");
         _photo = CreateButton("Photo Mode");
         _graphicsButton = CreateButton(GraphicsLabel);
-        _remapButton = CreateButton("Controller buttons...");
         _editButton = CreateButton("Edit touch controls...");
         _export = CreateButton(ExportLabel);
         _exportBoth = CreateButton(ExportChoiceLabel(AndroidLogBundle.Contents.LogsAndSaves));
@@ -112,11 +109,10 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         _skipLauncherButton.Pressed += ToggleSkipLauncher;
         _preset.Pressed += TogglePresetChoices;
         _vibration.Pressed += StepVibration;
-        _performance.Pressed += _actions.TogglePerformance;
-        _debug.Pressed += _actions.ToggleDebug;
+        _performance.Pressed += _togglePerformance;
+        _debug.Pressed += _toggleDebug;
         _photo.Pressed += OpenPhotoMode;
         _graphicsButton.Pressed += ToggleGraphics;
-        _remapButton.Pressed += OpenRemap;
         _editButton.Pressed += OpenEditor;
         _export.Pressed += ToggleExportChoices;
         _diagnostics.Pressed += ToggleDiagnostics;
@@ -128,7 +124,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         _buttons = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         _buttons.AddThemeConstantOverride("separation", 10);
         foreach (Button button in new[] { _photo, _graphicsButton, _fpsCounterButton, _skipLauncherButton, _vibration,
-                     _remapButton, _editButton, _diagnostics, _performance, _debug, _export, _exportBoth, _exportSaves })
+                     _editButton, _diagnostics, _performance, _debug, _export, _exportBoth, _exportSaves })
             _buttons.AddChild(button);
         _buttonsScroll = new ScrollContainer
         {
@@ -147,21 +143,18 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         ShowExportChoices(false);
         ShowDiagnostics(false);
         AddChild(_panel);
-        // The two menus Options opens stand on their own layers, beside this one, so they show with
-        // the panel closed.
-        _remap = new AndroidPadRemapMenu { Name = "AndroidPadRemapMenu", ConfigPath = () => ConfigPath?.Invoke() ?? "" };
+        // The touch editor stands on its own layer, beside this one, so it shows with the panel closed.
         _editor = new AndroidTouchEditor
         {
             Name = "AndroidTouchEditor", Controls = () => Touch?.LaidOut ?? Array.Empty<TouchControl>(),
             Screen = () => Touch?.CurrentContext ?? TouchContext.World,
             ConfigPath = () => ConfigPath?.Invoke() ?? "", SettingsWritten = () => Touch?.RereadSettingsSoon(),
         };
-        GetParent().CallDeferred(Node.MethodName.AddChild, _remap);
         GetParent().CallDeferred(Node.MethodName.AddChild, _editor);
-        GetParent().CallDeferred(Node.MethodName.AddChild, _fpsCounter = new AndroidFpsCounter { Name = "AndroidFpsCounter" });
+        GetParent().CallDeferred(Node.MethodName.AddChild, _fpsCounter = new GameFpsCounter { Name = "GameFpsCounter" });
     }
 
-    /// <summary>Asks about a shadow rebuild as soon as one waits, and once the host has prepared refii.toml, reads the controller map and touch layouts saved beside it.</summary>
+    /// <summary>Asks about a shadow rebuild as soon as one waits, and once the host has prepared refii.toml, reads touch layouts saved beside it.</summary>
     public override void _Process(double delta)
     {
         // A preset or a row that turns shadows on starts the wait when the game next applies it, a frame
@@ -170,32 +163,23 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         if (_savedLoaded || ConfigPath?.Invoke() is not { Length: > 0 } config) return;
         _savedLoaded = true;
         string folder = Path.GetDirectoryName(config) ?? "";
-        AndroidPadRemap.Load(Path.Combine(folder, AndroidPadRemap.FileName));
         AndroidTouchCustomLayout.Load(Path.Combine(folder, AndroidTouchCustomLayout.FileName));
         try { _fpsCounter?.SetShown(AndroidQuickSettings.FpsCounter(config)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { GD.PrintErr("[android] options: " + error.Message); }
     }
 
     /// <summary>
-    /// The back gesture's first stop: closes the touch editor or the remap menu, else the Graphics column,
+    /// The back gesture's first stop: closes the touch editor, else the Graphics column,
     /// else the panel. A way out that never depends on a touch reaching a button.
     /// </summary>
     /// <returns>Whether something closed, so back goes no further.</returns>
     public bool CloseTop()
     {
         if (_editor is { Visible: true } editor) editor.Close();
-        else if (_remap is { Visible: true } remap) remap.Close();
         else if (Visible && _graphics is { Visible: true }) ShowGraphics(false);
         else if (Visible) Visible = false;
         else return false;
         return true;
-    }
-
-    /// <summary>Opens the controller remap menu, closing the panel.</summary>
-    private void OpenRemap()
-    {
-        Visible = false;
-        _remap?.Open();
     }
 
     /// <summary>Opens the touch control editor, closing the panel.</summary>
@@ -398,7 +382,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     }
 
     /// <summary>
-    /// The quiet line, hidden until a graphics change waits for the next start (AndroidRestartNotes): in
+    /// The quiet line, hidden until a graphics change waits for the next start (SettingMetadata): in
     /// the see-through box the about text and the rebuild question use, plain text and no buttons, so it
     /// never stands in the way. It stays while the panel is open, until a later graphics change replaces
     /// or clears it.
@@ -538,8 +522,8 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         panel.Position = new Vector2(_options.Position.X, _options.End.Y - size.Y);
     }
 
-    /// <summary>Whether any of the buttons or the menus they open stands, so <see cref="AddRects"/> has a rectangle to add.</summary>
-    public bool AnyRects => Visible || _remap is { Visible: true } || _editor is { Visible: true };
+    /// <summary>Whether any of the buttons or the editor stands, so <see cref="AddRects"/> has a rectangle to add.</summary>
+    public bool AnyRects => Visible || _editor is { Visible: true };
 
     /// <summary>
     /// Adds the buttons' screen rectangles to <paramref name="into"/>: the touch controls leave a finger
@@ -549,7 +533,6 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     public void AddRects(List<Rect2> into)
     {
         if (!AnyRects) return;
-        _remap?.AddRects(into);
         _editor?.AddRects(into);
         if (!Visible) return;
         // The whole Graphics column, so a finger between its buttons doesn't turn the camera.
@@ -645,8 +628,8 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     /// <summary>The line for writing <paramref name="writes"/> over the file as it stands: the one-setting note
     /// when a setting it changes waits for the next start, else empty.</summary>
     private static string NoteFor(string config, IEnumerable<(string Key, string Value)> writes) =>
-        AndroidRestartNotes.ChangesNeedRestart(Refii.Launcher.Core.RuntimeConfig.ReadValues(config), writes)
-            ? AndroidRestartNotes.SettingNote
+        Refii.Launcher.Core.SettingMetadata.ChangesNeedRestart(Refii.Launcher.Core.RuntimeConfig.ReadValues(config), writes)
+            ? Refii.Launcher.Core.SettingMetadata.RestartSettingNote
             : "";
 
     /// <summary>Shows or hides the presets under the preset button.</summary>
@@ -701,10 +684,10 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         WriteGraphics(config =>
         {
             // Asked before the write: what counts is what the preset changes from the file as it stood.
-            bool restart = AndroidRestartNotes.PresetNeedsRestart(Refii.Launcher.Core.RuntimeConfig.ReadValues(config), preset);
+            bool restart = Refii.Launcher.Core.SettingMetadata.PresetNeedsRestart(Refii.Launcher.Core.RuntimeConfig.ReadValues(config), preset);
             AndroidQuickSettings.ApplyPreset(config, preset,
                 (name, value) => Refii.Core.Engine_RefiiConfig.TrySetGodotCvar(name, value));
-            return restart ? AndroidRestartNotes.PresetNote : null;
+            return restart ? Refii.Launcher.Core.SettingMetadata.RestartPresetNote : null;
         });
         Place();
     }
@@ -875,7 +858,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     /// <summary>Disconnects taps and releases bindings when leaving the game scene.</summary>
     public override void _ExitTree()
     {
-        if (_actions is null) return;
+        if (_togglePerformance is null && _toggleDebug is null) return;
         foreach (FrameCapChoice choice in _frameCapButtons) choice.Button.Pressed -= choice.Pick;
         if (_fpsCounterButton is not null) _fpsCounterButton.Pressed -= ToggleFpsCounter;
         if (_skipLauncherButton is not null) _skipLauncherButton.Pressed -= ToggleSkipLauncher;
@@ -884,11 +867,10 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         if (_presetWarningCancel is not null) _presetWarningCancel.Pressed -= CancelPresetWarning;
         if (_presetWarningUse is not null) _presetWarningUse.Pressed -= UseWarnedPreset;
         if (_vibration is not null) _vibration.Pressed -= StepVibration;
-        if (_performance is not null) _performance.Pressed -= _actions.TogglePerformance;
-        if (_debug is not null) _debug.Pressed -= _actions.ToggleDebug;
+        if (_performance is not null && _togglePerformance is not null) _performance.Pressed -= _togglePerformance;
+        if (_debug is not null && _toggleDebug is not null) _debug.Pressed -= _toggleDebug;
         if (_photo is not null) _photo.Pressed -= OpenPhotoMode;
         if (_graphicsButton is not null) _graphicsButton.Pressed -= ToggleGraphics;
-        if (_remapButton is not null) _remapButton.Pressed -= OpenRemap;
         if (_editButton is not null) _editButton.Pressed -= OpenEditor;
         if (_rebuildNow is not null) _rebuildNow.Pressed -= RebuildNow;
         if (_rebuildLater is not null) _rebuildLater.Pressed -= PutOffRebuild;
@@ -903,7 +885,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
             row.Info.Pressed -= row.ShowInfo;
         }
         _rows.Clear();
-        _actions.Dispose();
-        _actions = null;
+        _togglePerformance = null;
+        _toggleDebug = null;
     }
 }

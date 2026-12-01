@@ -35,8 +35,10 @@ public sealed class AndroidLoadPlacementTests
         AssertThat(AndroidLoadPlacement.Mode(new Dictionary<string, string> { [AndroidLoadPlacement.Key] = "\"workers_main\"" })).IsEqual(AndroidLoadPlacement.WorkersAndMain);
         AssertThat(AndroidLoadPlacement.Mode(new Dictionary<string, string> { [AndroidLoadPlacement.Key] = "true" })).IsEqual(AndroidLoadPlacement.Workers);
         AssertThat(AndroidLoadPlacement.Mode(new Dictionary<string, string> { [AndroidLoadPlacement.Key] = "nonsense" })).IsEqual(AndroidLoadPlacement.Off);
-        AssertThat(Refii.Launcher.Core.GraphicsPresets.LowValues.ContainsKey(AndroidLoadPlacement.Key)).IsFalse();
-        AssertThat(Refii.Launcher.Core.GraphicsPresets.HighValues.ContainsKey(AndroidLoadPlacement.Key)).IsFalse();
+        foreach (string preset in Refii.Launcher.Core.GraphicsPresets.Order)
+        {
+            AssertThat(Refii.Launcher.Core.GraphicsPresets.Values(preset, Refii.Launcher.Core.SettingMetadata.MobilePhone)!.ContainsKey(AndroidLoadPlacement.Key)).IsFalse();
+        }
     }
 
     /// <summary>The collection thread takes every core above the slowest, on any layout with a slower cluster.</summary>

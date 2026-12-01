@@ -647,7 +647,6 @@ public partial class LightingSettingsDialog : Control
 				_model.Values[cvarName] = step < 1.0
 					? val.ToString("0.00", CultureInfo.InvariantCulture)
 					: ((int)Math.Round(val)).ToString(CultureInfo.InvariantCulture);
-				_model.RefreshDesktopPreset(cvarName);
 				_model.RefreshGraphicsPreset(cvarName);
 				_model.Save();
 				_onSave();
@@ -691,7 +690,6 @@ public partial class LightingSettingsDialog : Control
 		{
 			if (_updating) return;
 			_model.Values[cvarName] = state ? "true" : "false";
-			_model.RefreshDesktopPreset(cvarName);
 			_model.RefreshGraphicsPreset(cvarName);
 			_model.Save();
 			_onSave();
@@ -753,7 +751,6 @@ public partial class LightingSettingsDialog : Control
 			if (idx >= 0 && idx < options.Length)
 			{
 				_model.Values[cvarName] = options[idx];
-				_model.RefreshDesktopPreset(cvarName);
 				_model.RefreshGraphicsPreset(cvarName);
 				_model.Save();
 				_onSave();
@@ -784,7 +781,6 @@ public partial class LightingSettingsDialog : Control
 		_model.Values["placed_light_range"] = _lightRangeSpin.Value.ToString("0.0", CultureInfo.InvariantCulture);
 		_model.Values["placed_shadow_range"] = _shadowRangeSpin.Value.ToString("0.0", CultureInfo.InvariantCulture);
 		_model.Values["lighting_preset"] = _model.CurrentLightingPreset();
-		_model.RefreshDesktopPreset();
 		_model.RefreshGraphicsPreset();
 
 		_model.Save();
@@ -869,7 +865,6 @@ public partial class LightingSettingsDialog : Control
 			}
 		}
 
-		_model.RefreshDesktopPreset();
 		_model.RefreshGraphicsPreset();
 		_model.Save();
 

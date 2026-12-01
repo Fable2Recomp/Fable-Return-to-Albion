@@ -174,11 +174,11 @@ public sealed class LiteNormalMapPathTests
     [TestCase]
     public void TheNormalMapsSettingComposesItsDefine()
     {
-        Refii.Launcher.Core.RuntimeCVarDefinition? row = Refii.Launcher.Core.RuntimeCVarsAndroid.Tuning
+        Refii.Launcher.Core.RuntimeCVarDefinition? row = Refii.Launcher.Core.RuntimeCVarSet.All
             .SingleOrDefault(d => d.Name == Engine_ShaderVariant.NormalMapsKey);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("full");
-        AssertThat(Refii.Launcher.Core.AndroidSettingNames.Keys.Contains(Engine_ShaderVariant.NormalMapsKey)).IsTrue();
+        AssertThat(Refii.Launcher.Core.SettingMetadata.HasExplicit(Engine_ShaderVariant.NormalMapsKey)).IsTrue();
 
         AssertThat(Engine_ShaderVariant.ParseNormalMaps("")).IsEqual(Engine_ShaderVariant.NormalMapPath.Full);
         AssertThat(Engine_ShaderVariant.ParseNormalMaps("nonsense")).IsEqual(Engine_ShaderVariant.NormalMapPath.Full);

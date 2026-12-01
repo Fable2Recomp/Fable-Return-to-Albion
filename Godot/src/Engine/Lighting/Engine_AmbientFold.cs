@@ -13,7 +13,7 @@ public static class Engine_FableAmbientOff
 {
     public const string Key = "lite_fable_ambient_off";
 
-    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, false);
+    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, true);
 
     public static bool ChosenFor(bool enabledOrLite, bool wanted, bool modernModel, bool fable2) =>
         enabledOrLite && wanted && !modernModel && fable2;

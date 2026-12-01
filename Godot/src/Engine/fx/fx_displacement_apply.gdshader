@@ -5,7 +5,7 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
 uniform sampler2D disp_tex : hint_default_black, filter_linear;
 uniform vec2 disp_pixel_scale = vec2(0.0);
 // The back-buffer region copied this frame, in screen uv (min, max); the whole screen unless
-// android_displacement_rect copies only part (AndroidDisplacementRect).
+// android_displacement_rect copies only part (Engine_DisplacementRect).
 uniform vec4 copy_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
 void fragment() {

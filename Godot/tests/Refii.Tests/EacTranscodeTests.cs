@@ -48,7 +48,7 @@ public sealed class EacTranscodeTests
     [TestCase]
     public void PolicyPicksEacOnlyWhenAskedAndAvailable()
     {
-        AndroidTextureUploadPolicy Policy(bool on, bool eac, bool bc5) => AndroidTextureUploadPolicy.Capture(true,
+        Engine_TextureFormatPolicy Policy(bool on, bool eac, bool bc5) => Engine_TextureFormatPolicy.Capture(true,
             format => format == RenderingDevice.DataFormat.EacR11G11UnormBlock ? eac
                 : format == RenderingDevice.DataFormat.Bc5UnormBlock && bc5, transcodeEac: on);
         AssertThat(Policy(true, true, false).Target(Image.Format.RgtcRg)).IsEqual(Image.Format.Etc2Rg11);

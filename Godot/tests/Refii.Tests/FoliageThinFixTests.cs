@@ -79,10 +79,10 @@ public sealed class FoliageThinFixTests
     [TestCase]
     public void TheSettingAndHookAreInPlace()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_LevelProps.FoliageThinFixKey);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_LevelProps.FoliageThinFixKey);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("true");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_LevelProps.FoliageThinFixKey)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Engine_LevelProps.FoliageThinFixKey)).IsTrue();
         AssertThat(GraphicsPresets.Members.Contains(Engine_LevelProps.FoliageThinFixKey)).IsFalse();
         string props = FileText("Godot/src/Engine/level/props/Engine_LevelProps.cs");
         AssertThat(props).Contains("if (!KeepsFoliageCopy(block, index, foliageDensity)) continue;");

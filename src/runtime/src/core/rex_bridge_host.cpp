@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <filesystem>
@@ -116,6 +117,14 @@ uint64_t EffectiveReal(uint64_t real) {
 /// must stay lock-free; `g_locked_reads` shows whether it does.
 std::atomic<uint64_t> g_fast_reads{0};
 std::atomic<uint64_t> g_locked_reads{0};
+
+bool TraceClockReadsEnabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("REFII_TRACE_CLOCK_READS");
+    return value != nullptr && std::strcmp(value, "1") == 0;
+  }();
+  return enabled;
+}
 
 /// A real-clock slice on this thread: while set, driven-mode reads answer the virtual tick
 /// plus the real time elapsed since the slice began, so a guest loop that runs "until now +
@@ -513,18 +522,16 @@ extern "C" uint64_t refii_bridge_rex_query_guest_tick_count(void) {
       if (!g_time_base_frozen.load(std::memory_order_relaxed)) {
         g_last_seen_real.store(effective_real, std::memory_order_relaxed);
       }
-#if !defined(__ANDROID__)
-      // Diagnostics only, and a cache line every guest thread's clock read would write: not
-      // on Android, where the guest is CPU-bound (the read share then reports zero).
-      g_fast_reads.fetch_add(1u, std::memory_order_relaxed);
-#endif
+      if (TraceClockReadsEnabled()) {
+        g_fast_reads.fetch_add(1u, std::memory_order_relaxed);
+      }
       return current;
     }
   }
 
-#if !defined(__ANDROID__)
-  g_locked_reads.fetch_add(1u, std::memory_order_relaxed);
-#endif
+  if (TraceClockReadsEnabled()) {
+    g_locked_reads.fetch_add(1u, std::memory_order_relaxed);
+  }
   std::lock_guard lock(g_time_mutex);
   const uint64_t lock_raw = ::rex::chrono::Clock::QueryGuestTickCount();
   const uint64_t effective_real = EffectiveReal(lock_raw);

@@ -200,7 +200,7 @@ public sealed class Engine_UiTheme
 			return null;
 		}
 
-		var clone = Refii.Core.Engine_Platform.IsAndroid ? Engine_UiArtClone.Clone(matches[variant]) : (Node3D)matches[variant].Duplicate();
+		var clone = Engine_UiArtClone.Clone(matches[variant]);
 		if (keepAuthoredBasis)
 		{
 			clone.Transform = new Transform3D(matches[variant].Transform.Basis, Vector3.Zero);
@@ -482,7 +482,7 @@ public sealed class Engine_UiTheme
 	/// VERBATIM rather than blanked, as the engine does (<see cref="Engine_UiScreen"/>).
 	/// </summary>
 	public string Resolve(string tag) =>
-		Strings is not null && Strings.TryGetString(tag, out string value) ? value : Refii.AndroidRuntime.AndroidMenuWords.ForPhone(tag);
+		Strings is not null && Strings.TryGetString(tag, out string value) ? value : Engine_UiHostLabels.Resolve(tag);
 
 	/// <summary>
 	/// Builds a text mesh in the game's own fonts, as a node ready to parent.

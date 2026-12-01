@@ -558,7 +558,6 @@ public partial class GameEntities : Node3D
 		LastWalkRigs = _skeletons.Count;
 		LastWalkNodes = _nodes.Count;
 		LastWalkAttached = _attached.Count;
-		OffscreenDeferred = _offscreenDeferredThisWalk;
 		LastWalkRigPropsHeld = _rigPropsHeld;
 		LastWalkBuildingsHeld = _buildingsHeld;
 		LastWalkReparked = _reparked;
@@ -881,13 +880,11 @@ public partial class GameEntities : Node3D
         bool restated = title.RestatesEntities;
         HostBridge.GuestEntity restatedEntity = default;
         BeginRowTiming();
-        _offscreenDeferredThisWalk = 0;
         _rigPropsHeld = 0;
         _buildingsHeld = 0;
         _reparked = 0;
         BeginRigPropHolds(haveEye, toWorld, nowMs);
         _stillTicksThisWalk = stillReconcileTicks;
-        int offscreenWalks = OffscreenRigWalks;
         Refii.Core.Engine_FramePhases.Lap("ent.setup", ref setupFrom);
         for (int row = 0; row < rows.Length; ++row)
         {
@@ -981,11 +978,6 @@ public partial class GameEntities : Node3D
 
                 continue;
             }
-
-            // Android's off-screen rigs (`android_offscreen_rig_walks`, GameEntities.Android.cs):
-            // visited one walk in N, and taken as changed on the walk that visits one again.
-            if (offscreenWalks > 1 && TryDeferOffscreen(entity, offscreenWalks, toWorld, nowMs, haveEye)) continue;
-            if (_offscreenDeferred.Count != 0 && ResumesOffscreen(entity)) { restatedEntity = entity with { Changed = true }; entity = ref restatedEntity; }
 
             long prologueFrom = SectionClock();
             OpenRow(entity, prologueFrom);
@@ -1543,7 +1535,7 @@ public partial class GameEntities : Node3D
                     {
                         _awaitingRig.Add(entity.Address);
                     }
-                    Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, mesh);
+                    Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                     Refii.Lighting.Engine_ShadowReach.Adopt(node);
                 }
                 else
@@ -1660,7 +1652,7 @@ public partial class GameEntities : Node3D
                             {
                                 _awaitingRig.Add(entity.Address);
                             }
-                            Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, mesh);
+                            Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                             Refii.Lighting.Engine_ShadowReach.Adopt(node);
                         }
                         else
@@ -1690,7 +1682,7 @@ public partial class GameEntities : Node3D
                         // The cull range and the shadow reach are the mesh's extent: a new mesh,
                         // a new range, and the reach measured again from scratch.
                         node.VisibilityRangeEnd = 0f;
-                        Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, mesh);
+                        Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                         Refii.Lighting.Engine_ShadowReach.Release(node);
                         Refii.Lighting.Engine_ShadowReach.Adopt(node);
                         if (nextMdlRig is not null)
@@ -2553,7 +2545,7 @@ public partial class GameEntities : Node3D
             $"{HostBridge.TextureLayerStatements} texture composite(s), " +
             $"{Refii.Hero.Engine_HeroTextureMorph.CompositesBuilt} built here " +
             $"(saved {Refii.Hero.Engine_HeroTextureMorph.SavedWork}: joined, past the limit, from disk, decodes joined, sources decoded; " +
-            $"{Refii.Textures.AndroidCompositeCache.SourcesHashed} sources read to name one)");
+            $"{Refii.Textures.Engine_CompositeCache.SourcesHashed} sources read to name one)");
 
         GD.Print($"[game-entities] multi-mesh appearances: {_multiMesh} entity(s) drawn this " +
             $"frame from component 5, {_multiMeshParts} mesh record(s) stated — these used to " +
@@ -3660,7 +3652,7 @@ public partial class GameEntities : Node3D
         // skeleton itself never holds.
         node.Skeleton = node.GetPathTo(skeleton.Node);
         node.Skin = skeleton.Skin;
-        Refii.AndroidRuntime.AndroidCharacterLevers.Rigged(node);
+        Refii.Entities.Engine_CharacterLevers.Rigged(node);
         _skeletons[address] = skeleton;
 
         // A prop rigged late (RetryRigs) was a still verdict; it poses from the next walk.
@@ -4598,7 +4590,6 @@ public partial class GameEntities : Node3D
         _drawRanges.Remove(address);
         _entityLightZone.Remove(address);
         _entityLayers.Remove(address);
-        _offscreenDeferred.Remove(address);
     }
 
     private void ClearCorpseState()
@@ -5507,7 +5498,7 @@ public partial class GameEntities : Node3D
     /// <summary>
     /// Whether the verdict <see cref="Refii.Entities.Engine_EntitySkipIndex.TryFind"/> found answers this
     /// walk: off the cadence its kind's own path re-asks on (Engine_EntitySkipIndex.RecheckTicks), and, for the
-    /// kinds Android holds (GameEntities.Android.cs), what their replay needs.
+    /// kinds held (GameEntities.SkipHolds.cs), what their replay needs.
     /// </summary>
     private bool HeldThisWalk(uint address, Refii.Entities.Engine_EntitySkipIndex.Kind kind, int tag) =>
         Due(address, RecheckFor(kind, tag)) ? HeldDue(kind) : HoldsKind(address, kind, tag);
@@ -5587,7 +5578,7 @@ public partial class GameEntities : Node3D
         {
             if (_nodes.TryGetValue(addr, out MeshInstance3D? node) && GodotObject.IsInstanceValid(node) && node.Mesh is not null)
             {
-                Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, node.Mesh);
+                Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, node.Mesh);
             }
         }
     }
@@ -7741,6 +7732,48 @@ public partial class GameEntities : Node3D
     /// 15 Hz.
     /// </remarks>
     public static float PoseFullRateRadius = 55f;
+
+    /// <summary>Runtime config key controlling <see cref="PoseFullRateRadius"/>; 0 keeps the default 55 m.</summary>
+    public const string PoseFullRateRadiusKey = "android_pose_full_rate_m";
+
+    /// <summary>Default full-rate skeleton pose radius in metres.</summary>
+    public const float DefaultPoseFullRateRadius = 55f;
+
+    private static int _poseFullRateHooked;
+
+    /// <summary>Converts a configured distance into the effective pose full-rate radius.</summary>
+    public static float ResolvePoseFullRateRadius(float metres) =>
+        metres > 0f && float.IsFinite(metres) ? metres : DefaultPoseFullRateRadius;
+
+    /// <summary>Reads <see cref="PoseFullRateRadiusKey"/> from runtime config and tracks live changes.</summary>
+    public static void ApplyPoseFullRateRadius()
+    {
+        float metres = 0f;
+        if (!Refii.Core.Engine_AppRoot.IsTestHost)
+        {
+            try
+            {
+                metres = Refii.Core.Engine_RefiiConfig.Float(
+                    Refii.Core.Engine_RefiiConfig.Read(out _), PoseFullRateRadiusKey, 0f);
+            }
+            catch (System.Exception)
+            {
+                metres = 0f;
+            }
+        }
+
+        PoseFullRateRadius = ResolvePoseFullRateRadius(metres);
+        if (System.Threading.Interlocked.CompareExchange(ref _poseFullRateHooked, 1, 0) == 0)
+        {
+            Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+            {
+                if (string.Equals(name, PoseFullRateRadiusKey, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    ApplyPoseFullRateRadius();
+                }
+            };
+        }
+    }
 
     /// <summary>Entities drawn blended between consecutive stated transforms, and those taken live.</summary>
     public static long BlendedEntities;

@@ -16,15 +16,11 @@ using namespace rex;
 
 namespace {
 
-/// One published snapshot plus a sequence counter and Android consumption tag.
+/// One published snapshot plus its packet counter and consumption receipt tag.
 ///
-/// Desktop retains its original seqlock: the guest polls this on its own threads, potentially
-/// every frame per pad, and must never block the host's frame thread — nor be blocked by
-/// it. Writers bump the sequence odd, write, bump it even; readers retry while the
-/// sequence is odd or changed underneath them. A torn controller frame would show as a
-/// button held for one poll, which is exactly the artefact this avoids.
+/// Mutex-protected snapshots keep ControllerState and receipt_token coherent across threads
+/// under the C++ memory model on all platforms without racing reads or torn copies.
 struct Slot {
-    std::atomic<uint32_t> sequence{0};
     ControllerState state{};
 
     /// Bumped whenever the state actually changes, so the guest can tell a fresh poll
@@ -34,11 +30,7 @@ struct Slot {
     std::atomic<uint32_t> vibration{0};  // left << 16 | right
     uint64_t receipt_token = 0;
     std::atomic<uint64_t> consumed_token{0};
-#if defined(__ANDROID__) || defined(REFII_CONTROLLER_RECEIPT_TEST)
-    // Android needs state and its receipt tag in one C++-legal snapshot. A plain-field
-    // seqlock still races under the C++ memory model; these tiny copies use one lock.
     std::mutex snapshot_mutex;
-#endif
 };
 
 /// One exact driver-read snapshot per thread, so a concurrent NULL query cannot
@@ -64,30 +56,10 @@ bool SameInputs(const ControllerState& a, const ControllerState& b) {
 
 ControllerState Read(uint32_t user_index, uint32_t* out_packet, uint64_t* out_token = nullptr) {
     Slot& slot = SlotFor(user_index);
-#if defined(__ANDROID__) || defined(REFII_CONTROLLER_RECEIPT_TEST)
     std::lock_guard<std::mutex> lock(slot.snapshot_mutex);
     if (out_packet) *out_packet = slot.packet.load(std::memory_order_relaxed);
     if (out_token) *out_token = slot.receipt_token;
     return slot.state;
-#else
-    ControllerState copy{};
-    uint32_t before = 0;
-    do {
-        before = slot.sequence.load(std::memory_order_acquire);
-        if ((before & 1u) != 0u) {
-            // A write is in flight; spin rather than read a half-updated frame. Writes
-            // are a handful of stores, so this cannot last.
-            continue;
-        }
-
-        copy = slot.state;
-        if (out_packet != nullptr) {
-            *out_packet = slot.packet.load(std::memory_order_relaxed);
-        }
-    } while (before != slot.sequence.load(std::memory_order_acquire));
-
-    return copy;
-#endif
 }
 
 }  // namespace
@@ -102,27 +74,11 @@ void PublishControllerStateTracked(uint32_t user_index, const ControllerState& s
     }
 
     Slot& slot = SlotFor(user_index);
-#if defined(__ANDROID__) || defined(REFII_CONTROLLER_RECEIPT_TEST)
     std::lock_guard<std::mutex> lock(slot.snapshot_mutex);
     const bool changed = !SameInputs(slot.state, state);
     slot.state = state;
     slot.receipt_token = token;
     if (changed) slot.packet.fetch_add(1, std::memory_order_relaxed);
-#else
-    (void)token; // Desktop keeps its existing snapshot publisher and never requests receipts.
-
-    // Only advance the packet number on a real change. The guest treats an unchanged
-    // packet_number as "nothing happened" and may skip work; bumping it every frame
-    // would defeat that and make every poll look like fresh input.
-    const bool changed = !SameInputs(slot.state, state);
-
-    slot.sequence.fetch_add(1, std::memory_order_release);
-    slot.state = state;
-    if (changed) {
-        slot.packet.fetch_add(1, std::memory_order_relaxed);
-    }
-    slot.sequence.fetch_add(1, std::memory_order_release);
-#endif
 }
 
 uint64_t ControllerReadReceipt(uint32_t user_index) {

@@ -67,7 +67,7 @@ public sealed class AndroidIndexOrderTests
 	public void AReorderedListHasTheSameTrianglesWithTheirWinding()
 	{
 		(Vector3[] vertices, int[] indices) = Grid(40, 40);
-		int[]? ordered = AndroidIndexOrder.Reorder(Variant.CreateFrom(vertices), indices);
+		int[]? ordered = Engine_MdlIndexOrder.Reorder(Variant.CreateFrom(vertices), indices);
 		AssertThat(ordered).IsNotNull();
 		AssertThat(ordered!.Length).IsEqual(indices.Length);
 		AssertThat(Triangles(ordered).SequenceEqual(Triangles(indices))).IsTrue();
@@ -84,7 +84,7 @@ public sealed class AndroidIndexOrderTests
 		Godot.Collections.Array arrays = ArraysOf(vertices, indices);
 		float[] table = levels.Packed();
 
-		AndroidIndexOrder.Apply(false, arrays, levels);
+		Engine_MdlIndexOrder.Apply(false, arrays, levels);
 
 		int[] own = arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
 		int[] level = levels.Lods[0.5f].AsInt32Array();
@@ -104,7 +104,7 @@ public sealed class AndroidIndexOrderTests
 		levels.Add(0.5f, coarse);
 		Godot.Collections.Array arrays = ArraysOf(vertices, indices);
 
-		AndroidIndexOrder.Apply(true, arrays, levels);
+		Engine_MdlIndexOrder.Apply(true, arrays, levels);
 
 		AssertThat(arrays[(int)Mesh.ArrayType.Index].AsInt32Array().SequenceEqual(indices)).IsTrue();
 		AssertThat(levels.Lods[0.5f].AsInt32Array().SequenceEqual(coarse)).IsTrue();
@@ -114,8 +114,8 @@ public sealed class AndroidIndexOrderTests
 	public void AMalformedListIsLeftAlone()
 	{
 		(Vector3[] vertices, _) = Grid(2, 2);
-		AssertThat(AndroidIndexOrder.Reorder(Variant.CreateFrom(vertices), new[] { 0, 1, 2, 3 })).IsNull();
-		AssertThat(AndroidIndexOrder.Reorder(Variant.CreateFrom(vertices), new[] { 0, 1, 99 })).IsNull();
+		AssertThat(Engine_MdlIndexOrder.Reorder(Variant.CreateFrom(vertices), new[] { 0, 1, 2, 3 })).IsNull();
+		AssertThat(Engine_MdlIndexOrder.Reorder(Variant.CreateFrom(vertices), new[] { 0, 1, 99 })).IsNull();
 	}
 
 	/// <summary>Prints the cost per list on a grid the size of a big prop (measurement, not an assertion).</summary>
@@ -124,21 +124,24 @@ public sealed class AndroidIndexOrderTests
 	{
 		(Vector3[] vertices, int[] indices) = Grid(100, 100);
 		Variant positions = Variant.CreateFrom(vertices);
-		AndroidIndexOrder.Reorder(positions, indices);
+		Engine_MdlIndexOrder.Reorder(positions, indices);
 		long start = System.Diagnostics.Stopwatch.GetTimestamp();
 		const int runs = 20;
-		for (int i = 0; i < runs; i++) AndroidIndexOrder.Reorder(positions, indices);
+		for (int i = 0; i < runs; i++) Engine_MdlIndexOrder.Reorder(positions, indices);
 		double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency / runs;
 		GD.Print($"[index-order] {indices.Length / 3} triangles, {vertices.Length} vertices: {ms:F2} ms per list");
 		AssertThat(ms).IsLess(1000.0);
 	}
 
-	/// <summary>Off a phone the key is never read and nothing is reordered, whatever a desktop refii.toml says.</summary>
+	/// <summary>With no key set, index reordering is off by default and has no platform guard.</summary>
 	[TestCase]
-	public void TheDesktopNeverReadsTheKey()
+	public void DefaultIsOffWithNoPlatformGuard()
 	{
-		AssertThat(Refii.Core.Engine_Platform.IsAndroid).IsFalse();
-		AssertThat(AndroidIndexOrder.Enabled).IsFalse();
-		AssertThat(typeof(AndroidIndexOrder).GetField("_enabled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null) is null).IsTrue();
+		AssertThat(Engine_MdlIndexOrder.Enabled).IsFalse();
+		string root = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(SourcePath())!, "../.."));
+		string src = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "src/Engine/mdl/Engine_MdlIndexOrder.cs"));
+		AssertThat(src.Contains("IsAndroid")).IsFalse();
 	}
+
+	private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
 }

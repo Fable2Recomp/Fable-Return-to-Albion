@@ -10,7 +10,7 @@ using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
-/// <summary>`android_lean_modern` (<see cref="AndroidLeanModern"/>): the game-fed particle fade, and the lamps' reach and fade.</summary>
+/// <summary>`android_lean_modern` (<see cref="Engine_LeanModern"/>): the game-fed particle fade, and the lamps' reach and fade.</summary>
 [TestSuite]
 public sealed class AndroidLeanModernTests
 {
@@ -21,22 +21,22 @@ public sealed class AndroidLeanModernTests
     [TestCase]
     public void LeanModernKeepsTheParticleFade()
     {
-        AssertThat(AndroidLeanModern.ParticleFadeOff(classicActive: false, modernModel: true, leanFx: false)).IsTrue();
-        AssertThat(AndroidLeanModern.ParticleFadeOff(classicActive: false, modernModel: true, leanFx: true)).IsFalse();
-        AssertThat(AndroidLeanModern.ParticleFadeOff(classicActive: false, modernModel: false, leanFx: false)).IsFalse();
-        AssertThat(AndroidLeanModern.ParticleFadeOff(classicActive: true, modernModel: true, leanFx: false)).IsFalse();
+        AssertThat(Engine_LeanModern.ParticleFadeOff(classicActive: false, modernModel: true, leanFx: false)).IsTrue();
+        AssertThat(Engine_LeanModern.ParticleFadeOff(classicActive: false, modernModel: true, leanFx: true)).IsFalse();
+        AssertThat(Engine_LeanModern.ParticleFadeOff(classicActive: false, modernModel: false, leanFx: false)).IsFalse();
+        AssertThat(Engine_LeanModern.ParticleFadeOff(classicActive: true, modernModel: true, leanFx: false)).IsFalse();
     }
 
-    /// <summary>Off Android the setting is off, so the hook is the old expression.</summary>
+    /// <summary>With lean modern off in test host, the hook preserves !classic &amp;&amp; modern.</summary>
     [TestCase]
     public void TheDesktopKeepsItsFade()
     {
-        AssertThat(AndroidLeanModern.Fx).IsFalse();
+        AssertThat(Engine_LeanModern.Fx).IsFalse();
         foreach (bool classic in new[] { false, true })
         {
             foreach (bool modern in new[] { false, true })
             {
-                AssertThat(AndroidLeanModern.ParticleFadeOff(classic, modern)).IsEqual(!classic && modern);
+                AssertThat(Engine_LeanModern.ParticleFadeOff(classic, modern)).IsEqual(!classic && modern);
             }
         }
     }
@@ -46,15 +46,15 @@ public sealed class AndroidLeanModernTests
     public void TheLeanReachReplacesTheModernReach()
     {
         float modern = Engine_LevelLights.ModernBaseReachScale;
-        AssertThat(AndroidLeanModern.LampReach(lean: true, setting: 1.0f, modernReach: modern)).IsEqual(1.0f);
-        AssertThat(AndroidLeanModern.LampReach(lean: true, setting: 1.25f, modernReach: modern)).IsEqual(1.25f);
-        AssertThat(AndroidLeanModern.LampReach(lean: false, setting: 1.0f, modernReach: modern)).IsEqual(modern);
-        AssertThat(AndroidLeanModern.DefaultLampReach).IsEqual(1.0f);
-        AssertThat(AndroidLeanModern.MaxLampReach).IsEqual(modern);
+        AssertThat(Engine_LeanModern.LampReach(lean: true, setting: 1.0f, modernReach: modern)).IsEqual(1.0f);
+        AssertThat(Engine_LeanModern.LampReach(lean: true, setting: 1.25f, modernReach: modern)).IsEqual(1.25f);
+        AssertThat(Engine_LeanModern.LampReach(lean: false, setting: 1.0f, modernReach: modern)).IsEqual(modern);
+        AssertThat(Engine_LeanModern.DefaultLampReach).IsEqual(1.0f);
+        AssertThat(Engine_LeanModern.MaxLampReach).IsEqual(modern);
     }
 
     /// <summary>
-    /// The default is what the phone tests got from <c>placed_light_reach_scale = 0.667</c> under the
+    /// The default is what tests got from <c>placed_light_reach_scale = 0.667</c> under the
     /// modern model, for the reach and for a lamp's stated fade, without touching the fable model.
     /// </summary>
     [TestCase]
@@ -62,29 +62,29 @@ public sealed class AndroidLeanModernTests
     {
         const float testsGlobal = 0.667f;
         float modern = Engine_LevelLights.ModernBaseReachScale;
-        float lean = AndroidLeanModern.DefaultLampReach;
-        AssertThat(AndroidLeanModern.LampReach(true, lean, modern)).IsEqualApprox(modern * testsGlobal, 1e-3f);
+        float lean = Engine_LeanModern.DefaultLampReach;
+        AssertThat(Engine_LeanModern.LampReach(true, lean, modern)).IsEqualApprox(modern * testsGlobal, 1e-3f);
 
-        // ApplyDistanceFade's modern cutoff for a stated fade at the phone presets' 45 m.
+        // ApplyDistanceFade's modern cutoff for a stated fade at the presets' 45 m.
         const float raw = 12f;
         const float rangePresetScale = 45f / 60f;
         float countered = raw * 2f * testsGlobal * rangePresetScale;
-        float leanCutoff = AndroidLeanModern.LampFadeCutoff(true, lean, modern, raw * 2f * 1f * rangePresetScale, authored: true);
+        float leanCutoff = Engine_LeanModern.LampFadeCutoff(true, lean, modern, raw * 2f * 1f * rangePresetScale, authored: true);
         AssertThat(leanCutoff).IsEqualApprox(countered, 0.01f);
 
         // A lamp with no stated fade fades at the view distance, which is not the lamp's own.
-        AssertThat(AndroidLeanModern.LampFadeCutoff(true, lean, modern, 45f, authored: false)).IsEqual(45f);
-        AssertThat(AndroidLeanModern.LampFadeCutoff(false, lean, modern, 18f, authored: true)).IsEqual(18f);
+        AssertThat(Engine_LeanModern.LampFadeCutoff(true, lean, modern, 45f, authored: false)).IsEqual(45f);
+        AssertThat(Engine_LeanModern.LampFadeCutoff(false, lean, modern, 18f, authored: true)).IsEqual(18f);
     }
 
     /// <summary>The fade share sets the ramp when above 0; 0 keeps the modern model's.</summary>
     [TestCase]
     public void TheFadeShareSetsTheRamp()
     {
-        AssertThat(AndroidLeanModern.LampFadeRamp(lean: true, share: 0f, cutoff: 45f, ramp: 30f)).IsEqual(30f);
-        AssertThat(AndroidLeanModern.LampFadeRamp(lean: true, share: 0.33f, cutoff: 45f, ramp: 30f)).IsEqualApprox(14.85f, 1e-4f);
-        AssertThat(AndroidLeanModern.LampFadeRamp(lean: false, share: 0.33f, cutoff: 45f, ramp: 30f)).IsEqual(30f);
-        AssertThat(AndroidLeanModern.LampFadeRamp(lean: true, share: 0.05f, cutoff: 0f, ramp: 30f)).IsGreater(0f);
+        AssertThat(Engine_LeanModern.LampFadeRamp(lean: true, share: 0f, cutoff: 45f, ramp: 30f)).IsEqual(30f);
+        AssertThat(Engine_LeanModern.LampFadeRamp(lean: true, share: 0.33f, cutoff: 45f, ramp: 30f)).IsEqualApprox(14.85f, 1e-4f);
+        AssertThat(Engine_LeanModern.LampFadeRamp(lean: false, share: 0.33f, cutoff: 45f, ramp: 30f)).IsEqual(30f);
+        AssertThat(Engine_LeanModern.LampFadeRamp(lean: true, share: 0.05f, cutoff: 0f, ramp: 30f)).IsGreater(0f);
     }
 
     /// <summary>A shadow bake always covers the modern model's own reach, so raising the setting later never clips a lamp at an old bake.</summary>
@@ -94,38 +94,38 @@ public sealed class AndroidLeanModernTests
         float modern = Engine_LevelLights.ModernBaseReachScale;
         foreach (float setting in new[] { 0.5f, 1.0f, 1.25f, 1.5f })
         {
-            float reach = AndroidLeanModern.LampReach(true, setting, modern);
-            AssertThat(reach * AndroidLeanModern.BakeReachLift(true, setting, modern)).IsEqualApprox(modern, 1e-5f);
+            float reach = Engine_LeanModern.LampReach(true, setting, modern);
+            AssertThat(reach * Engine_LeanModern.BakeReachLift(true, setting, modern)).IsEqualApprox(modern, 1e-5f);
         }
 
-        AssertThat(AndroidLeanModern.BakeReachLift(false, 1.0f, modern)).IsEqual(1f);
+        AssertThat(Engine_LeanModern.BakeReachLift(false, 1.0f, modern)).IsEqual(1f);
     }
 
-    /// <summary>The settings clamp to what a phone can use.</summary>
+    /// <summary>The settings clamp to valid bounds.</summary>
     [TestCase]
     public void TheSettingsClamp()
     {
-        AssertThat(AndroidLeanModern.ClampReach(0.1f)).IsEqual(AndroidLeanModern.MinLampReach);
-        AssertThat(AndroidLeanModern.ClampReach(3f)).IsEqual(AndroidLeanModern.MaxLampReach);
-        AssertThat(AndroidLeanModern.ClampReach(float.NaN)).IsEqual(AndroidLeanModern.DefaultLampReach);
-        AssertThat(AndroidLeanModern.ClampReach(1.2f)).IsEqual(1.2f);
-        AssertThat(AndroidLeanModern.ClampFade(-1f)).IsEqual(0f);
-        AssertThat(AndroidLeanModern.ClampFade(0f)).IsEqual(0f);
-        AssertThat(AndroidLeanModern.ClampFade(0.01f)).IsEqual(0.05f);
-        AssertThat(AndroidLeanModern.ClampFade(2f)).IsEqual(1f);
+        AssertThat(Engine_LeanModern.ClampReach(0.1f)).IsEqual(Engine_LeanModern.MinLampReach);
+        AssertThat(Engine_LeanModern.ClampReach(3f)).IsEqual(Engine_LeanModern.MaxLampReach);
+        AssertThat(Engine_LeanModern.ClampReach(float.NaN)).IsEqual(Engine_LeanModern.DefaultLampReach);
+        AssertThat(Engine_LeanModern.ClampReach(1.2f)).IsEqual(1.2f);
+        AssertThat(Engine_LeanModern.ClampFade(-1f)).IsEqual(0f);
+        AssertThat(Engine_LeanModern.ClampFade(0f)).IsEqual(0f);
+        AssertThat(Engine_LeanModern.ClampFade(0.01f)).IsEqual(0.05f);
+        AssertThat(Engine_LeanModern.ClampFade(2f)).IsEqual(1f);
     }
 
-    /// <summary>Off a phone every lamp hook returns what it was given.</summary>
+    /// <summary>When Fx is false every lamp hook returns what it was given and never reads the lamp settings.</summary>
     [TestCase]
     public void TheDesktopLampsAreUntouched()
     {
-        AssertThat(AndroidLeanModern.LampsLean).IsFalse();
-        AssertThat(AndroidLeanModern.LampReach(Engine_LevelLights.ModernBaseReachScale)).IsEqual(Engine_LevelLights.ModernBaseReachScale);
-        AssertThat(AndroidLeanModern.BakeReachLift(true, Engine_LevelLights.ModernBaseReachScale)).IsEqual(1f);
-        AssertThat(AndroidLeanModern.LampFadeCutoff(36f, authored: true)).IsEqual(36f);
-        AssertThat(AndroidLeanModern.LampFadeRamp(36f, 18f)).IsEqual(18f);
-        // And none of them read the lamp settings: the config is never asked off a phone.
-        AssertThat((int)(typeof(AndroidLeanModern).GetField("_settingsGeneration", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null) ?? 0)).IsEqual(int.MinValue);
+        AssertThat(Engine_LeanModern.LampsLean).IsFalse();
+        AssertThat(Engine_LeanModern.LampReach(Engine_LevelLights.ModernBaseReachScale)).IsEqual(Engine_LevelLights.ModernBaseReachScale);
+        AssertThat(Engine_LeanModern.BakeReachLift(true, Engine_LevelLights.ModernBaseReachScale)).IsEqual(1f);
+        AssertThat(Engine_LeanModern.LampFadeCutoff(36f, authored: true)).IsEqual(36f);
+        AssertThat(Engine_LeanModern.LampFadeRamp(36f, 18f)).IsEqual(18f);
+        AssertThat(typeof(Engine_LeanModern).GetField("_lampSettings", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)).IsNull();
+        AssertThat(FileText("Godot/src/Engine/Lighting/Engine_LeanModern.cs")).NotContains("IsAndroid");
     }
 
     /// <summary>The hooks stand where the modern model scales a lamp's and an effect light's reach and fade.</summary>
@@ -133,36 +133,36 @@ public sealed class AndroidLeanModernTests
     public void TheHooksAreWired()
     {
         string lights = FileText("Godot/src/Engine/Lighting/Engine_LevelLights.cs");
-        AssertThat(lights).Contains("Engine_LightingFrame.ModernModel ? Refii.AndroidRuntime.AndroidLeanModern.LampReach(ModernBaseReachScale) : 1.0f");
-        AssertThat(lights).Contains("authoredReach *= Refii.AndroidRuntime.AndroidLeanModern.BakeReachLift(Engine_LightingFrame.ModernModel, ModernBaseReachScale);");
-        AssertThat(lights).Contains("cutoff = Refii.AndroidRuntime.AndroidLeanModern.LampFadeCutoff(cutoff, authored);");
-        AssertThat(lights).Contains("ramp = Refii.AndroidRuntime.AndroidLeanModern.LampFadeRamp(cutoff, ramp);");
+        AssertThat(lights).Contains("Engine_LightingFrame.ModernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f");
+        AssertThat(lights).Contains("authoredReach *= Engine_LeanModern.BakeReachLift(Engine_LightingFrame.ModernModel, ModernBaseReachScale);");
+        AssertThat(lights).Contains("cutoff = Engine_LeanModern.LampFadeCutoff(cutoff, authored);");
+        AssertThat(lights).Contains("ramp = Engine_LeanModern.LampFadeRamp(cutoff, ramp);");
         // The cutoff is shortened before the modern ramp is taken from it, and the share is applied after.
         int cut = lights.IndexOf("LampFadeCutoff(cutoff, authored)", StringComparison.Ordinal);
         int modernRamp = lights.IndexOf("ramp = MathF.Max(ramp * 2.0f, cutoff * 0.5f);", StringComparison.Ordinal);
         int share = lights.IndexOf("LampFadeRamp(cutoff, ramp)", StringComparison.Ordinal);
         AssertThat(cut < modernRamp && modernRamp < share).IsTrue();
         AssertThat(FileText("Godot/src/Engine/fx/FableFx.cs"))
-            .Contains("? Refii.AndroidRuntime.AndroidLeanModern.LampReach(Refii.Lighting.Engine_LevelLights.ModernBaseReachScale)");
+            .Contains("? Refii.Lighting.Engine_LeanModern.LampReach(Refii.Lighting.Engine_LevelLights.ModernBaseReachScale)");
     }
 
-    /// <summary>The keys are phone Tuning rows at the code's defaults, with a player's names.</summary>
+    /// <summary>The keys are Tuning rows at the code's defaults, with player names.</summary>
     [TestCase]
     public void TheKeysAreRegistered()
     {
         foreach ((string key, string value) in new[]
                  {
-                     (AndroidLeanModern.Key, "true"),
-                     (AndroidLeanModern.LampReachKey, "1"),
-                     (AndroidLeanModern.LampFadeKey, "0"),
+                     (Engine_LeanModern.Key, "true"),
+                     (Engine_LeanModern.LampReachKey, "1"),
+                     (Engine_LeanModern.LampFadeKey, "0"),
                  })
         {
-            RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
-            AssertThat(row).OverrideFailureMessage(key + " is not a Tuning row").IsNotNull();
+            RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == key);
+            AssertThat(row).OverrideFailureMessage(key + " is not a registered setting").IsNotNull();
             AssertThat(row!.DefaultValue).IsEqual(value);
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).OverrideFailureMessage(key + " has no player's name").IsTrue();
+            AssertThat(SettingMetadata.HasExplicit(key)).OverrideFailureMessage(key + " has no player's name").IsTrue();
         }
 
-        AssertThat(float.Parse("1", System.Globalization.CultureInfo.InvariantCulture)).IsEqual(AndroidLeanModern.DefaultLampReach);
+        AssertThat(float.Parse("1", System.Globalization.CultureInfo.InvariantCulture)).IsEqual(Engine_LeanModern.DefaultLampReach);
     }
 }

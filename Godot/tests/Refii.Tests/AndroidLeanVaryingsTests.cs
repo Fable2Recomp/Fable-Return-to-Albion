@@ -82,11 +82,11 @@ public sealed class AndroidLeanVaryingsTests
             (Engine_LeanVaryings.PropFragmentWorldKey, "false"), (Engine_LeanVaryings.PackLightmapUvKey, "false"),
         })
         {
-            RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
+            RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == key);
             AssertThat(row).OverrideFailureMessage(key).IsNotNull();
             AssertThat(row!.DefaultValue).OverrideFailureMessage(key).IsEqual(value);
             AssertThat(row.Type).OverrideFailureMessage(key).IsEqual(RuntimeCVarType.Bool);
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).OverrideFailureMessage(key).IsTrue();
+            AssertThat(SettingMetadata.HasExplicit(key)).OverrideFailureMessage(key).IsTrue();
         }
 
         AssertThat(Trim).IsEqual("FABLE_LITE_TRIM_VARYINGS");

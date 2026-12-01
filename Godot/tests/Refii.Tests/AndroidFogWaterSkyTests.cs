@@ -56,44 +56,36 @@ public sealed class AndroidFogWaterSkyTests
             extra), litePath);
 
     [TestCase]
-    public void EachKeyIsOffWithAPlayersNameAndInNoPreset()
+    public void EachKeyHasExpectedDefaultAPlayersNameAndLosslessOnesAreOmittedFromPresets()
     {
         foreach (string key in Keys)
         {
             RuntimeCVarDefinition? row = RuntimeCVarsGodot.Definitions.SingleOrDefault(d => d.Name == key);
             AssertThat(row).OverrideFailureMessage(key + " not registered").IsNotNull();
-            AssertThat(row!.DefaultValue).IsEqual("false");
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).OverrideFailureMessage(key + " has no name").IsTrue();
-            foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
+            bool expectedDefaultOn = key == Engine_FogTrims.Key || key == Engine_FableAmbientOff.Key;
+            AssertThat(row!.DefaultValue).IsEqual(expectedDefaultOn ? "true" : "false");
+            AssertThat(SettingMetadata.HasExplicit(key)).OverrideFailureMessage(key + " has no name").IsTrue();
+            foreach (string preset in GraphicsPresets.Order)
             {
-                // The fog trims are in every preset (revision 22), the fable model's ambient left out too (24); the
-                // rest in none yet.
-                if (key == Engine_FogTrims.Key || key == Engine_FableAmbientOff.Key)
-                {
-                    AssertThat(GraphicsPresets.Values(preset)![key]).OverrideFailureMessage(key + " in " + preset).IsEqual("true");
-                }
-                else
-                {
-                    AssertThat(GraphicsPresets.Values(preset)!.ContainsKey(key)).OverrideFailureMessage(key + " in " + preset).IsFalse();
-                }
+                AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(key)).OverrideFailureMessage(key + " in " + preset).IsFalse();
+                AssertThat(GraphicsPresets.Values(preset, SettingMetadata.DesktopForwardPlus)!.ContainsKey(key)).OverrideFailureMessage(key + " in " + preset).IsFalse();
             }
         }
 
         // The start-only ones say so in the agreed words; the undergrowth one applies at a loading screen.
-        bool offered = GraphicsPresets.Offered;
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
         try
         {
-            GraphicsPresets.Offered = true;
             foreach (string key in Keys.Where(k => k != Engine_LevelProps.FoliageOwnCellsKey))
             {
-                AssertThat(AndroidSettingNames.About(key)).EndsWith("Applies the next time you start the game.");
+                AssertThat(SettingMetadata.About(key)).EndsWith("Applies the next time you start the game.");
             }
 
-            AssertThat(AndroidSettingNames.About(Engine_LevelProps.FoliageOwnCellsKey)).EndsWith("Applies at the next loading screen.");
+            AssertThat(SettingMetadata.About(Engine_LevelProps.FoliageOwnCellsKey)).EndsWith("Applies at the next loading screen.");
         }
         finally
         {
-            GraphicsPresets.Offered = offered;
+            SettingMetadata.CapabilitiesOverride = null;
         }
     }
 

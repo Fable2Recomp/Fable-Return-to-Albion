@@ -97,7 +97,7 @@ public static partial class Engine_TerrainSplatMaterial
     /// </summary>
     internal static void LastSplatBuilt()
     {
-        if (Refii.Models.Engine_ShaderVariant.Lite || Refii.Game.AndroidMemoryRelease.LowRamMode)
+        if (Refii.Models.Engine_ShaderVariant.Lite || Refii.Core.Engine_MemoryTier.IsLowRam)
         {
             ClearSharedCache();
         }

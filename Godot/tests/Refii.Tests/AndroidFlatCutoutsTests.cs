@@ -94,15 +94,15 @@ public sealed class AndroidFlatCutoutsTests
     [TestCase]
     public void TheCutoutDebugKeyIsOffInNoPresetAndComposesItsMode()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.EffectsAndCanvas.SingleOrDefault(d => d.Name == Engine_FlatCutouts.DebugKey);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_FlatCutouts.DebugKey);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("off");
         AssertThat(row.Category).IsEqual(RuntimeCVarsGodot.DeveloperCategory);
-        AssertThat(AndroidRestartNotes.DescriptionNeedsRestart(row.Description)).IsTrue();
-        AssertThat(RuntimeCVarsAndroid.AllKeys.Contains(Engine_FlatCutouts.DebugKey)).IsTrue();
-        foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
+        AssertThat(row.NeedsRestart).IsTrue();
+        AssertThat(row.Capabilities).IsEqual(SettingCapabilities.None);
+        foreach (string preset in GraphicsPresets.Order)
         {
-            AssertThat(GraphicsPresets.Values(preset)!.ContainsKey(Engine_FlatCutouts.DebugKey)).IsFalse();
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(Engine_FlatCutouts.DebugKey)).IsFalse();
         }
 
         var none = new System.Collections.Generic.Dictionary<string, string>();

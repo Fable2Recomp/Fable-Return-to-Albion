@@ -30,7 +30,7 @@ public static class AndroidQuickSettings
 
     /// <summary>The presets Options offers, in order.</summary>
     public static readonly string[] Presets =
-        { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra };
+        { GraphicsPresets.UltraLow, GraphicsPresets.Low, GraphicsPresets.Balanced, GraphicsPresets.High, GraphicsPresets.Ultra };
 
     /// <summary>The Frame limit row's name: the cap is the button that stands pressed, unless it was set by
     /// hand to one the row doesn't offer, which the name then states.</summary>
@@ -58,21 +58,21 @@ public static class AndroidQuickSettings
     /// <summary>The FPS counter button's text.</summary>
     public static string FpsCounterLabel(bool on) => on ? "FPS counter: On" : "FPS counter: Off";
 
-    /// <summary>Whether the frame rate shows in the corner (<see cref="AndroidFpsCounter"/>); absent is off.</summary>
+    /// <summary>Whether the frame rate shows in the corner (<see cref="Refii.Game.GameFpsCounter"/>); absent is off.</summary>
     public static bool FpsCounter(string config) =>
-        Engine_RefiiConfig.Bool(RuntimeConfig.ReadValues(config), AndroidFpsCounter.Key, false);
+        Engine_RefiiConfig.Bool(RuntimeConfig.ReadValues(config), Refii.Game.GameFpsCounter.Key, false);
 
     /// <summary>Writes <paramref name="on"/> as <c>fps_counter</c>.</summary>
     /// <exception cref="IOException">The file could not be written.</exception>
     public static void SetFpsCounter(string config, bool on)
     {
         SortedDictionary<string, string> values = RuntimeConfig.ReadValues(config);
-        values[AndroidFpsCounter.Key] = on ? "true" : "false";
+        values[Refii.Game.GameFpsCounter.Key] = on ? "true" : "false";
         Write(config, values);
     }
 
-    /// <summary>Whether the app goes straight to the game, past the launcher (LauncherApp.SkipLauncher).</summary>
-    public const string SkipLauncherKey = "android_skip_launcher";
+    /// <summary>Whether the app goes straight to the game, past the launcher (LauncherApp.ShouldSkipLauncher).</summary>
+    public const string SkipLauncherKey = Refii.Launcher.LauncherApp.SkipLauncherKey;
 
     /// <summary>The skip-launcher button's text.</summary>
     public static string SkipLauncherLabel(bool on) => on ? "Skip launcher: On" : "Skip launcher: Off";
@@ -91,10 +91,10 @@ public static class AndroidQuickSettings
     }
 
     /// <summary>The rumble's strength, a percentage, shared with the launcher's Controls settings.</summary>
-    public const string VibrationStrengthKey = "vibration_strength";
+    public const string VibrationStrengthKey = Refii.Game.GameInput.VibrationStrengthKey;
 
     /// <summary>The rumble's strength until the player picks another: half, which a phone's vibrator plays firmly enough.</summary>
-    public const int VibrationStrengthDefault = 50;
+    public const int VibrationStrengthDefault = Refii.Game.GameInput.MobileVibrationStrengthDefault;
 
     /// <summary>The strengths a tap steps through, in order; 0 is off.</summary>
     public static readonly int[] VibrationLevels = { 100, 75, 50, 25, 0 };
@@ -225,7 +225,7 @@ public static class AndroidQuickSettings
     }
 
     /// <summary>Writes the active title's file and copies what changed to the other title's, which the
-    /// launcher's settings share (<see cref="AndroidLauncherSettings.ShareWithOtherTitles"/>).</summary>
+    /// launcher's settings share (<see cref="RuntimeConfig.ShareWithOtherTitles"/>).</summary>
     private static void Write(string config, IReadOnlyDictionary<string, string> values)
     {
         SortedDictionary<string, string> before = RuntimeConfig.ReadValues(config);
@@ -234,6 +234,6 @@ public static class AndroidQuickSettings
             throw new IOException("Cannot write " + config + ": " + error);
         }
 
-        AndroidLauncherSettings.ShareWithOtherTitles(config, before, values);
+        RuntimeConfig.ShareWithOtherTitles(config, before, values);
     }
 }

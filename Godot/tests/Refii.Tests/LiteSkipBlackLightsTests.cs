@@ -18,35 +18,36 @@ public sealed class LiteSkipBlackLightsTests
         string.Concat(defines.Select(d => $"#define {d}\n")) + "#include \"body.gdshaderinc\"\n";
 
     [TestCase]
-    public void LowMediumHighAndUltraTurnItOn()
+    public void DefaultOnAndOmittedFromPresets()
     {
-        foreach (string preset in new[] { GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra })
+        foreach (string preset in GraphicsPresets.Order)
         {
-            AssertThat(GraphicsPresets.Values(preset)!["lite_skip_black_lights"]).IsEqual("true");
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey("lite_skip_black_lights")).IsFalse();
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.DesktopForwardPlus)!.ContainsKey("lite_skip_black_lights")).IsFalse();
         }
     }
 
-    /// <summary>A phone on a named preset from an earlier revision takes the key at its next start.</summary>
+    /// <summary>An older named preset upgrades cleanly without carrying lossless keys.</summary>
     [TestCase]
-    public void AnOlderNamedPresetUpgradesToTakeIt()
+    public void AnOlderNamedPresetUpgradesCleanly()
     {
         var values = new Dictionary<string, string>
         {
-            [GraphicsPresets.Key] = GraphicsPresets.Low,
+            [GraphicsPresets.Key] = "android_low",
             [GraphicsPresets.RevisionKey] = "16",
-            ["lite_skip_black_lights"] = "false",
         };
-        AssertThat(GraphicsPresets.Upgrade(values)).IsTrue();
-        AssertThat(values["lite_skip_black_lights"]).IsEqual("true");
+        AssertThat(GraphicsPresets.Upgrade(values, SettingMetadata.MobilePhone)).IsTrue();
+        AssertThat(values[GraphicsPresets.Key]).IsEqual(GraphicsPresets.UltraLow);
+        AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual("22");
     }
 
     [TestCase]
     public void TheKeyIsRegisteredOnWithAPlayersName()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == "lite_skip_black_lights");
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == "lite_skip_black_lights");
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("true");
-        AssertThat(AndroidSettingNames.Keys.Contains("lite_skip_black_lights")).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit("lite_skip_black_lights")).IsTrue();
         AssertThat(Engine_ShaderVariant.SkipBlackLights).IsEqual(Define);
     }
 

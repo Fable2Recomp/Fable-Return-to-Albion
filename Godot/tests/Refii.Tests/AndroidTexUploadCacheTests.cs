@@ -18,7 +18,7 @@ public sealed class AndroidTexUploadCacheTests
 {
 	private const string TexturePath = "art/t.tex";
 
-	private static readonly int[] Table = new int[AndroidTexLz4.TableEntries];
+	private static readonly int[] Table = new int[Engine_TexLz4.TableEntries];
 
 	private static byte[] Noise(int length, int seed)
 	{
@@ -29,8 +29,8 @@ public sealed class AndroidTexUploadCacheTests
 
 	private static byte[] Encode(byte[] raw)
 	{
-		var packed = new byte[AndroidTexLz4.Bound(raw.Length)];
-		return packed.AsSpan(0, AndroidTexLz4.Encode(raw, packed, Table)).ToArray();
+		var packed = new byte[Engine_TexLz4.Bound(raw.Length)];
+		return packed.AsSpan(0, Engine_TexLz4.Encode(raw, packed, Table)).ToArray();
 	}
 
 	private static IEnumerable<byte[]> Inputs()
@@ -65,9 +65,9 @@ public sealed class AndroidTexUploadCacheTests
 		foreach (byte[] raw in Inputs())
 		{
 			byte[] packed = Encode(raw);
-			AssertThat(packed.Length <= AndroidTexLz4.Bound(raw.Length)).IsTrue();
+			AssertThat(packed.Length <= Engine_TexLz4.Bound(raw.Length)).IsTrue();
 			var back = new byte[raw.Length];
-			AssertThat(AndroidTexLz4.Decode(packed, back)).OverrideFailureMessage($"length {raw.Length}").IsTrue();
+			AssertThat(Engine_TexLz4.Decode(packed, back)).OverrideFailureMessage($"length {raw.Length}").IsTrue();
 			AssertThat(back.AsSpan().SequenceEqual(raw)).OverrideFailureMessage($"length {raw.Length}").IsTrue();
 		}
 	}
@@ -77,8 +77,8 @@ public sealed class AndroidTexUploadCacheTests
 	{
 		byte[] raw = Noise(1000, 1);
 		byte[] packed = Encode(raw);
-		AssertThat(AndroidTexLz4.Decode(packed, new byte[999])).IsFalse();
-		AssertThat(AndroidTexLz4.Decode(packed, new byte[1001])).IsFalse();
+		AssertThat(Engine_TexLz4.Decode(packed, new byte[999])).IsFalse();
+		AssertThat(Engine_TexLz4.Decode(packed, new byte[1001])).IsFalse();
 	}
 
 	[TestCase]
@@ -99,7 +99,7 @@ public sealed class AndroidTexUploadCacheTests
 
 			var output = new byte[texture.Length + 64];
 			output.AsSpan(texture.Length).Fill(0xA5);
-			AndroidTexLz4.Decode(damaged, output.AsSpan(0, texture.Length));
+			Engine_TexLz4.Decode(damaged, output.AsSpan(0, texture.Length));
 			AssertThat(output.AsSpan(texture.Length).IndexOfAnyExcept((byte)0xA5)).IsEqual(-1);
 		}
 
@@ -108,7 +108,7 @@ public sealed class AndroidTexUploadCacheTests
 		{
 			var output = new byte[256 + 64];
 			output.AsSpan(256).Fill(0xA5);
-			AndroidTexLz4.Decode(Noise(random.Next(1, 300), round), output.AsSpan(0, 256));
+			Engine_TexLz4.Decode(Noise(random.Next(1, 300), round), output.AsSpan(0, 256));
 			AssertThat(output.AsSpan(256).IndexOfAnyExcept((byte)0xA5)).IsEqual(-1);
 		}
 	}
@@ -116,46 +116,46 @@ public sealed class AndroidTexUploadCacheTests
 	[TestCase]
 	public void TheHeaderReadsBackAndRefusesNonsense()
 	{
-		var header = new AndroidTexUploadHeader(0x1122334455667788ul, 512, 256, 35, true, true, true, 1000, 900, 0xCAFEul);
-		var bytes = new byte[AndroidTexUploadHeader.Size];
+		var header = new Engine_TexUploadHeader(0x1122334455667788ul, 512, 256, 35, true, true, true, 1000, 900, 0xCAFEul);
+		var bytes = new byte[Engine_TexUploadHeader.Size];
 		header.Write(bytes);
-		AssertThat(AndroidTexUploadHeader.TryRead(bytes, out AndroidTexUploadHeader back)).IsTrue();
+		AssertThat(Engine_TexUploadHeader.TryRead(bytes, out Engine_TexUploadHeader back)).IsTrue();
 		AssertThat(back == header).IsTrue();
 
-		AssertThat(AndroidTexUploadHeader.TryRead(bytes.AsSpan(0, 20), out _)).IsFalse();
-		foreach (AndroidTexUploadHeader bad in new[]
+		AssertThat(Engine_TexUploadHeader.TryRead(bytes.AsSpan(0, 20), out _)).IsFalse();
+		foreach (Engine_TexUploadHeader bad in new[]
 		{
 			header with { Width = 0 },
 			header with { Height = -1 },
 			header with { Length = 0 },
 			header with { Length = 65 * 1024 * 1024 },
 			header with { StoredLength = 0 },
-			header with { StoredLength = AndroidTexLz4.Bound(1000) + 1 },
+			header with { StoredLength = Engine_TexLz4.Bound(1000) + 1 },
 		})
 		{
 			bad.Write(bytes);
-			AssertThat(AndroidTexUploadHeader.TryRead(bytes, out _)).IsFalse();
+			AssertThat(Engine_TexUploadHeader.TryRead(bytes, out _)).IsFalse();
 		}
 
 		header.Write(bytes);
 		bytes[0] ^= 1;
-		AssertThat(AndroidTexUploadHeader.TryRead(bytes, out _)).IsFalse();
+		AssertThat(Engine_TexUploadHeader.TryRead(bytes, out _)).IsFalse();
 	}
 
 	[TestCase]
 	public void TheChecksumSeesEveryByte()
 	{
 		byte[] bytes = Noise(67, 3);
-		ulong clean = AndroidTexUploadHeader.ChecksumOf(bytes);
+		ulong clean = Engine_TexUploadHeader.ChecksumOf(bytes);
 		for (int i = 0; i < bytes.Length; ++i)
 		{
 			bytes[i] ^= 0x10;
-			AssertThat(AndroidTexUploadHeader.ChecksumOf(bytes) != clean).IsTrue();
+			AssertThat(Engine_TexUploadHeader.ChecksumOf(bytes) != clean).IsTrue();
 			bytes[i] ^= 0x10;
 		}
 
-		AssertThat(AndroidTexUploadHeader.ChecksumOf(bytes.AsSpan(0, 66)) != clean).IsTrue();
-		AssertThat(AndroidTexUploadHeader.ChecksumOf(new byte[8]) != AndroidTexUploadHeader.ChecksumOf(new byte[16])).IsTrue();
+		AssertThat(Engine_TexUploadHeader.ChecksumOf(bytes.AsSpan(0, 66)) != clean).IsTrue();
+		AssertThat(Engine_TexUploadHeader.ChecksumOf(new byte[8]) != Engine_TexUploadHeader.ChecksumOf(new byte[16])).IsTrue();
 	}
 
 	/// <summary>Holds the transcoder's output to <see cref="Engine_AstcTranscode.Version"/>.</summary>
@@ -183,8 +183,8 @@ public sealed class AndroidTexUploadCacheTests
 	/// <summary>A mount of its own, the phone's policy, and a place for the files.</summary>
 	private sealed class Scene : IDisposable
 	{
-		private readonly AndroidTexSourceKeys.MountLookup _lookupBefore = AndroidTexSourceKeys.Lookup;
-		private readonly AndroidTextureUploadPolicy _policyBefore = AndroidTextureUpload.Policy;
+		private readonly Engine_TexSourceKeys.MountLookup _lookupBefore = Engine_TexSourceKeys.Lookup;
+		private readonly Engine_TextureFormatPolicy _policyBefore = Engine_TexturePrepare.Policy;
 		private readonly List<string> _entries = new();
 		public readonly string Root = System.IO.Path.Combine(Refii.Tests.TestTemp.Root, "refii-upload-cache-" + Guid.NewGuid().ToString("N"));
 		public BnkFileSystem Mount;
@@ -200,13 +200,13 @@ public sealed class AndroidTexUploadCacheTests
 				BnkWriter.Write(new List<BnkWriterEntry> { new() { Path = TexturePath, Bytes = source } }));
 			Mount = BnkFileSystem.Mount(game);
 
-			AndroidTexSourceKeys.ResetForTests();
-			AndroidTexSourceKeys.Enabled = true;
-			AndroidTexSourceKeys.FilePathOverride = System.IO.Path.Combine(Root, "keys", "source-keys.txt");
-			AndroidTexSourceKeys.Lookup = LookUp;
-			AndroidTexUploadCache.ResetForTests();
-			AndroidTexUploadCache.Enabled = true;
-			AndroidTexUploadCache.RootOverride = Epoch;
+			Engine_TexSourceKeys.ResetForTests();
+			Engine_TexSourceKeys.Enabled = true;
+			Engine_TexSourceKeys.FilePathOverride = System.IO.Path.Combine(Root, "keys", "source-keys.txt");
+			Engine_TexSourceKeys.Lookup = LookUp;
+			Engine_TexUploadCache.ResetForTests();
+			Engine_TexUploadCache.Enabled = true;
+			Engine_TexUploadCache.RootOverride = Epoch;
 			Tier(lowTier);
 		}
 
@@ -217,7 +217,7 @@ public sealed class AndroidTexUploadCacheTests
 
 		public string[] Files => Directory.Exists(Epoch) ? Directory.GetFiles(Epoch, "*", SearchOption.AllDirectories) : Array.Empty<string>();
 
-		public void Tier(bool low) => AndroidTextureUpload.SetPolicyForTests(AndroidTextureUploadPolicy.Capture(true,
+		public void Tier(bool low) => Engine_TexturePrepare.SetPolicyForTests(Engine_TextureFormatPolicy.Capture(true,
 			format => format == RenderingDevice.DataFormat.Astc4X4UnormBlock, true, low));
 
 		private bool LookUp(string path, Func<string, byte[]?> read, out BnkFileSystem? mount, out BnkFile? file)
@@ -250,10 +250,10 @@ public sealed class AndroidTexUploadCacheTests
 		/// <summary>The part of <see cref="Engine_TexLibrary.Get"/> this changes. The caller owns the image.</summary>
 		public Image? Load(out bool hasAlpha, out bool served)
 		{
-			Image? image = AndroidTexUploadCache.TryServe(TexturePath, Read, out AndroidTexSourceKeys.Ticket ticket, out hasAlpha);
+			Image? image = Engine_TexUploadCache.TryServe(TexturePath, Read, out Engine_TexSourceKeys.Ticket ticket, out hasAlpha);
 			served = image is not null;
 			image ??= Engine_TexLibrary.Decode(TexturePath, TexSemantic.Ui, Read, out hasAlpha);
-			Image? upload = AndroidTexUploadCache.Remember(ticket, image, hasAlpha);
+			Image? upload = Engine_TexUploadCache.Remember(ticket, image, hasAlpha);
 			if (!ReferenceEquals(upload, image))
 			{
 				image?.Dispose();
@@ -264,17 +264,17 @@ public sealed class AndroidTexUploadCacheTests
 
 		public void Dispose()
 		{
-			AndroidTexUploadCache.WriterGateForTests?.Set();
-			AndroidTexUploadCache.WriterGateForTests = null;
-			AndroidTexUploadCache.ResetForTests();
-			AndroidTexUploadCache.Enabled = false;
-			AndroidTexUploadCache.RootOverride = null;
-			AndroidTexUploadCache.MaximumQueuedBytes = 32 * 1024 * 1024;
-			AndroidTextureUpload.SetPolicyForTests(_policyBefore);
-			AndroidTexSourceKeys.ResetForTests();
-			AndroidTexSourceKeys.Enabled = false;
-			AndroidTexSourceKeys.FilePathOverride = null;
-			AndroidTexSourceKeys.Lookup = _lookupBefore;
+			Engine_TexUploadCache.WriterGateForTests?.Set();
+			Engine_TexUploadCache.WriterGateForTests = null;
+			Engine_TexUploadCache.ResetForTests();
+			Engine_TexUploadCache.Enabled = false;
+			Engine_TexUploadCache.RootOverride = null;
+			Engine_TexUploadCache.MaximumQueuedBytes = 32 * 1024 * 1024;
+			Engine_TexturePrepare.SetPolicyForTests(_policyBefore);
+			Engine_TexSourceKeys.ResetForTests();
+			Engine_TexSourceKeys.Enabled = false;
+			Engine_TexSourceKeys.FilePathOverride = null;
+			Engine_TexSourceKeys.Lookup = _lookupBefore;
 			Mount.Dispose();
 			foreach (string key in _entries)
 			{
@@ -318,7 +318,7 @@ public sealed class AndroidTexUploadCacheTests
 		using var scene = new Scene(source, low);
 		using Image bc = Bc(format, edge, edge, edge + (int)format);
 		scene.CacheDecode(source, bc, hasAlpha: true);
-		using Image reference = AndroidTextureUpload.PrepareAhead(bc, world: true);
+		using Image reference = Engine_TexturePrepare.PrepareAhead(bc, world: true);
 
 		using (Image? first = scene.Load(out bool alpha, out bool served))
 		{
@@ -328,8 +328,8 @@ public sealed class AndroidTexUploadCacheTests
 		}
 
 		AssertThat(scene.Reads).IsEqual(1);
-		AndroidTexUploadCache.FlushForTests();
-		AssertThat(AndroidTexUploadCache.Written).IsEqual(1L);
+		Engine_TexUploadCache.FlushForTests();
+		AssertThat(Engine_TexUploadCache.Written).IsEqual(1L);
 
 		using (Image? second = scene.Load(out bool alpha, out bool served))
 		{
@@ -341,11 +341,11 @@ public sealed class AndroidTexUploadCacheTests
 		}
 
 		AssertThat(scene.Reads).IsEqual(1);
-		AssertThat(AndroidTexUploadCache.Served).IsEqual(1L);
-		AssertThat(AndroidTexUploadCache.Written).IsEqual(1L);
+		AssertThat(Engine_TexUploadCache.Served).IsEqual(1L);
+		AssertThat(Engine_TexUploadCache.Written).IsEqual(1L);
 
 		// The next launch: the key from its file, the form from its own.
-		AndroidTexSourceKeys.ResetForTests();
+		Engine_TexSourceKeys.ResetForTests();
 		using (Image? third = scene.Load(out _, out bool served))
 		{
 			AssertThat(served).IsTrue();
@@ -355,7 +355,7 @@ public sealed class AndroidTexUploadCacheTests
 		AssertThat(scene.Reads).IsEqual(1);
 
 		// The decode itself is still there for everything else.
-		AndroidTexUploadCache.Enabled = false;
+		Engine_TexUploadCache.Enabled = false;
 		using Image? decoded = Engine_TexLibrary.Decode(TexturePath, TexSemantic.Ui, scene.Read, out _);
 		AssertSame(decoded!, bc);
 	}
@@ -369,7 +369,7 @@ public sealed class AndroidTexUploadCacheTests
 		using Image bc = Bc(Image.Format.Dxt5, 64, 64, 1);
 		scene.CacheDecode(source, bc, hasAlpha: false);
 		scene.Load(out bool first, out _)?.Dispose();
-		AndroidTexUploadCache.FlushForTests();
+		Engine_TexUploadCache.FlushForTests();
 		using Image? hit = scene.Load(out bool second, out bool served);
 		AssertThat(served).IsTrue();
 		AssertThat(first).IsFalse();
@@ -385,7 +385,7 @@ public sealed class AndroidTexUploadCacheTests
 		using Image bc = Bc(Image.Format.RgtcRg, 512, 512, 2);
 		scene.CacheDecode(source, bc, hasAlpha: false);
 		scene.Load(out _, out _)?.Dispose();
-		AndroidTexUploadCache.FlushForTests();
+		Engine_TexUploadCache.FlushForTests();
 		string file = scene.Files.Single();
 
 		scene.Tier(low: false);
@@ -395,8 +395,8 @@ public sealed class AndroidTexUploadCacheTests
 			AssertThat(full!.GetWidth()).IsEqual(512);
 		}
 
-		AssertThat(AndroidTexUploadCache.Missed).IsEqual(1L);
-		AndroidTexUploadCache.FlushForTests();
+		AssertThat(Engine_TexUploadCache.Missed).IsEqual(1L);
+		Engine_TexUploadCache.FlushForTests();
 		AssertThat(scene.Files.Single()).IsEqual(file);
 		using (Image? hit = scene.Load(out _, out bool served))
 		{
@@ -409,14 +409,15 @@ public sealed class AndroidTexUploadCacheTests
 	[RequireGodotRuntime]
 	public void TheRecipeCoversTheTranscoderAndThePolicy()
 	{
-		AndroidTextureUploadPolicy baseline = AndroidTextureUploadPolicy.Capture(true, _ => false);
-		ulong recipe = AndroidTexUploadCache.RecipeFor(baseline);
-		AssertThat(AndroidTexUploadCache.RecipeFor(baseline)).IsEqual(recipe);
-		AssertThat(AndroidTexUploadCache.RecipeFor(baseline, Engine_AstcTranscode.Version + 1) != recipe).IsTrue();
-		AssertThat(AndroidTexUploadCache.RecipeFor(baseline with { ReduceNormalMaps = true }) != recipe).IsTrue();
-		AssertThat(AndroidTexUploadCache.RecipeFor(baseline with { Astc4x4 = true }) != recipe).IsTrue();
-		AssertThat(AndroidTexUploadCache.RecipeFor(baseline with { TranscodeAstc = false }) != recipe).IsTrue();
-		AssertThat(AndroidTexUploadCache.RecipeFor(baseline with { Bc5 = true }) != recipe).IsTrue();
+		Engine_TextureFormatPolicy baseline = Engine_TextureFormatPolicy.Capture(true, _ => false);
+		ulong recipe = Engine_TexUploadCache.RecipeFor(baseline);
+		AssertThat(Engine_TexUploadCache.RecipeFor(baseline)).IsEqual(recipe);
+		AssertThat(Engine_TexUploadCache.RecipeFor(baseline, Engine_AstcTranscode.Version + 1) != recipe).IsTrue();
+		AssertThat(Engine_TexUploadCache.RecipeFor(baseline, eacTranscoder: Engine_EacTranscode.Version + 1) != recipe).IsTrue();
+		AssertThat(Engine_TexUploadCache.RecipeFor(baseline with { ReduceNormalMaps = true }) != recipe).IsTrue();
+		AssertThat(Engine_TexUploadCache.RecipeFor(baseline with { Astc4x4 = true }) != recipe).IsTrue();
+		AssertThat(Engine_TexUploadCache.RecipeFor(baseline with { TranscodeAstc = false }) != recipe).IsTrue();
+		AssertThat(Engine_TexUploadCache.RecipeFor(baseline with { Bc5 = true }) != recipe).IsTrue();
 	}
 
 	[TestCase]
@@ -427,9 +428,9 @@ public sealed class AndroidTexUploadCacheTests
 		using var scene = new Scene(source);
 		using Image bc = Bc(Image.Format.Dxt1, 256, 256, 3);
 		scene.CacheDecode(source, bc, hasAlpha: false);
-		using Image reference = AndroidTextureUpload.PrepareAhead(bc, world: true);
+		using Image reference = Engine_TexturePrepare.PrepareAhead(bc, world: true);
 		scene.Load(out _, out _)?.Dispose();
-		AndroidTexUploadCache.FlushForTests();
+		Engine_TexUploadCache.FlushForTests();
 		string file = scene.Files.Single();
 		byte[] good = File.ReadAllBytes(file);
 
@@ -441,7 +442,7 @@ public sealed class AndroidTexUploadCacheTests
 			good.Concat(new byte[] { 0 }).ToArray(),
 			new byte[good.Length],
 		};
-		foreach (int at in new[] { 4, AndroidTexUploadHeader.Size, good.Length / 2, good.Length - 1 })
+		foreach (int at in new[] { 4, Engine_TexUploadHeader.Size, good.Length / 2, good.Length - 1 })
 		{
 			byte[] flipped = (byte[])good.Clone();
 			flipped[at] ^= 0x40;
@@ -457,7 +458,7 @@ public sealed class AndroidTexUploadCacheTests
 				AssertSame(fallback!, reference);
 			}
 
-			AndroidTexUploadCache.FlushForTests();
+			Engine_TexUploadCache.FlushForTests();
 			AssertThat(File.ReadAllBytes(file).AsSpan().SequenceEqual(good)).IsTrue();
 		}
 
@@ -476,14 +477,14 @@ public sealed class AndroidTexUploadCacheTests
 		scene.CacheDecode(source, bc, hasAlpha: false);
 		scene.NoIdentity = true;
 
-		using Image? image = AndroidTexUploadCache.TryServe(TexturePath, scene.Read, out AndroidTexSourceKeys.Ticket ticket, out _);
+		using Image? image = Engine_TexUploadCache.TryServe(TexturePath, scene.Read, out Engine_TexSourceKeys.Ticket ticket, out _);
 		AssertThat(image is null).IsTrue();
 		AssertThat(ticket.Issued).IsFalse();
 		using Image decoded = Bc(Image.Format.Dxt1, 64, 64, 5);
-		AssertThat(ReferenceEquals(AndroidTexUploadCache.Remember(ticket, decoded, false), decoded)).IsTrue();
-		AndroidTexUploadCache.FlushForTests();
+		AssertThat(ReferenceEquals(Engine_TexUploadCache.Remember(ticket, decoded, false), decoded)).IsTrue();
+		Engine_TexUploadCache.FlushForTests();
 		AssertThat(scene.Files.Length).IsEqual(0);
-		AssertThat(AndroidTexUploadCache.Missed).IsEqual(0L);
+		AssertThat(Engine_TexUploadCache.Missed).IsEqual(0L);
 	}
 
 	[TestCase]
@@ -495,7 +496,7 @@ public sealed class AndroidTexUploadCacheTests
 		using Image bc = Bc(Image.Format.Dxt1, 64, 64, 5);
 		scene.CacheDecode(source, bc, hasAlpha: false);
 
-		using Image? none = AndroidTexUploadCache.TryServe(TexturePath, scene.Read, out AndroidTexSourceKeys.Ticket ticket, out _);
+		using Image? none = Engine_TexUploadCache.TryServe(TexturePath, scene.Read, out Engine_TexSourceKeys.Ticket ticket, out _);
 		using Image? image = Engine_TexLibrary.Decode(TexturePath, TexSemantic.Ui, scene.Read, out bool alpha);
 
 		// A new mount makes new file objects, whatever it serves.
@@ -503,8 +504,8 @@ public sealed class AndroidTexUploadCacheTests
 		scene.Mount = BnkFileSystem.Mount(System.IO.Path.Combine(scene.Root, "game"));
 		old.Dispose();
 
-		using Image? upload = AndroidTexUploadCache.Remember(ticket, image, alpha);
-		AndroidTexUploadCache.FlushForTests();
+		using Image? upload = Engine_TexUploadCache.Remember(ticket, image, alpha);
+		Engine_TexUploadCache.FlushForTests();
 		AssertThat(upload!.GetFormat()).IsEqual(Image.Format.Astc4X4);
 		AssertThat(scene.Files.Length).IsEqual(0);
 	}
@@ -519,8 +520,8 @@ public sealed class AndroidTexUploadCacheTests
 		scene.CacheDecode(source, bc, hasAlpha: false);
 
 		using var gate = new ManualResetEventSlim(false);
-		AndroidTexUploadCache.WriterGateForTests = gate;
-		AndroidTexUploadCache.MaximumQueuedBytes = 1;
+		Engine_TexUploadCache.WriterGateForTests = gate;
+		Engine_TexUploadCache.MaximumQueuedBytes = 1;
 
 		// The first goes in whatever the cap, or an oversized texture could never be kept.
 		var clock = Stopwatch.StartNew();
@@ -531,14 +532,14 @@ public sealed class AndroidTexUploadCacheTests
 		}
 
 		AssertThat(clock.Elapsed.TotalSeconds < 30).IsTrue();
-		AssertThat(AndroidTexUploadCache.Skipped).IsEqual(4L);
-		AssertThat(AndroidTexUploadCache.Written).IsEqual(0L);
+		AssertThat(Engine_TexUploadCache.Skipped).IsEqual(4L);
+		AssertThat(Engine_TexUploadCache.Written).IsEqual(0L);
 		gate.Set();
-		AndroidTexUploadCache.FlushForTests();
-		AndroidTexUploadCache.WriterGateForTests = null;
-		AssertThat(AndroidTexUploadCache.Written).IsEqual(1L);
+		Engine_TexUploadCache.FlushForTests();
+		Engine_TexUploadCache.WriterGateForTests = null;
+		AssertThat(Engine_TexUploadCache.Written).IsEqual(1L);
 
-		AndroidTexUploadCache.MaximumQueuedBytes = 32 * 1024 * 1024;
+		Engine_TexUploadCache.MaximumQueuedBytes = 32 * 1024 * 1024;
 		scene.Load(out _, out bool served)?.Dispose();
 		AssertThat(served).IsTrue();
 	}
@@ -551,9 +552,9 @@ public sealed class AndroidTexUploadCacheTests
 		using var scene = new Scene(source);
 		using Image bc = Bc(Image.Format.Dxt1, 256, 256, 7);
 		scene.CacheDecode(source, bc, hasAlpha: false);
-		using Image reference = AndroidTextureUpload.PrepareAhead(bc, world: true);
+		using Image reference = Engine_TexturePrepare.PrepareAhead(bc, world: true);
 		scene.Load(out _, out _)?.Dispose();
-		AndroidTexUploadCache.FlushForTests();
+		Engine_TexUploadCache.FlushForTests();
 		string file = scene.Files.Single();
 		long size = new FileInfo(file).Length;
 
@@ -576,7 +577,7 @@ public sealed class AndroidTexUploadCacheTests
 		}
 
 		// A converter bump is a stale epoch, which goes whole.
-		AndroidTexUploadCache.FlushForTests();
+		Engine_TexUploadCache.FlushForTests();
 		AssertThat(File.Exists(file)).IsTrue();
 		string oldEpoch = System.IO.Path.Combine(scene.CacheRoot, "v0", "upload", "aa");
 		Directory.CreateDirectory(oldEpoch);
@@ -595,14 +596,14 @@ public sealed class AndroidTexUploadCacheTests
 		using Image bc = Bc(Image.Format.Dxt1, 64, 64, 8);
 		scene.CacheDecode(source, bc, hasAlpha: false);
 		scene.Load(out _, out _)?.Dispose();
-		AndroidTexUploadCache.FlushForTests();
+		Engine_TexUploadCache.FlushForTests();
 
-		AndroidTexUploadCache.Enabled = false;
-		using Image? none = AndroidTexUploadCache.TryServe(TexturePath, scene.Read, out AndroidTexSourceKeys.Ticket ticket, out _);
+		Engine_TexUploadCache.Enabled = false;
+		using Image? none = Engine_TexUploadCache.TryServe(TexturePath, scene.Read, out Engine_TexSourceKeys.Ticket ticket, out _);
 		AssertThat(none is null).IsTrue();
 		AssertThat(ticket.Issued).IsFalse();
 		using Image decoded = Bc(Image.Format.Dxt1, 64, 64, 8);
-		AssertThat(ReferenceEquals(AndroidTexUploadCache.Remember(ticket, decoded, false), decoded)).IsTrue();
+		AssertThat(ReferenceEquals(Engine_TexUploadCache.Remember(ticket, decoded, false), decoded)).IsTrue();
 	}
 
 	[TestCase]
@@ -611,11 +612,11 @@ public sealed class AndroidTexUploadCacheTests
 	{
 		byte[] source = Noise(64, 9);
 		using var scene = new Scene(source);
-		AndroidTextureUpload.SetPolicyForTests(AndroidTextureUploadPolicy.Capture(true, _ => true, true, true));
+		Engine_TexturePrepare.SetPolicyForTests(Engine_TextureFormatPolicy.Capture(true, _ => true, true, true));
 		using Image bc = Bc(Image.Format.Dxt1, 64, 64, 9);
 		scene.CacheDecode(source, bc, hasAlpha: false);
 		using Image? image = scene.Load(out _, out bool served);
-		AndroidTexUploadCache.FlushForTests();
+		Engine_TexUploadCache.FlushForTests();
 		AssertThat(served).IsFalse();
 		AssertThat(image!.GetFormat()).IsEqual(Image.Format.Dxt1);
 		AssertThat(scene.Files.Length).IsEqual(0);
@@ -635,16 +636,16 @@ public sealed class AndroidTexUploadCacheTests
 		AssertThat(first is not null).IsTrue();
 		AssertThat(alpha).IsTrue();
 		AssertThat(scene.Reads).IsEqual(1);
-		AssertThat(AndroidTexUploadCache.Served).IsEqual(0L);
-		AndroidTexUploadCache.FlushForTests();
-		AssertThat(AndroidTexUploadCache.Written).IsEqual(1L);
+		AssertThat(Engine_TexUploadCache.Served).IsEqual(0L);
+		Engine_TexUploadCache.FlushForTests();
+		AssertThat(Engine_TexUploadCache.Written).IsEqual(1L);
 
 		Engine_TexLibrary.Clear();
 		Texture2D? second = Engine_TexLibrary.Get(TexturePath, TexSemantic.Albedo, scene.Read, out bool again);
 		AssertThat(second is not null).IsTrue();
 		AssertThat(again).IsTrue();
 		AssertThat(scene.Reads).IsEqual(1);
-		AssertThat(AndroidTexUploadCache.Served).IsEqual(1L);
+		AssertThat(Engine_TexUploadCache.Served).IsEqual(1L);
 		Engine_TexLibrary.Clear();
 	}
 }

@@ -180,22 +180,22 @@ public sealed class RegionRetirementTests
     [TestCase]
     public void LowMemoryTierFollowsTheSettingThenThePhone()
     {
-        AssertThat(AndroidMemoryRelease.ResolveLowRamMode("on", false)).IsTrue();
-        AssertThat(AndroidMemoryRelease.ResolveLowRamMode("off", true)).IsFalse();
-        AssertThat(AndroidMemoryRelease.ResolveLowRamMode("auto", true)).IsTrue();
-        AssertThat(AndroidMemoryRelease.ResolveLowRamMode("auto", false)).IsFalse();
-        AssertThat(AndroidMemoryRelease.ResolveLowRamMode("anything", true)).IsTrue();
+        AssertThat(Engine_MemoryTier.ResolveLowRamMode("on", false)).IsTrue();
+        AssertThat(Engine_MemoryTier.ResolveLowRamMode("off", true)).IsFalse();
+        AssertThat(Engine_MemoryTier.ResolveLowRamMode("auto", true)).IsTrue();
+        AssertThat(Engine_MemoryTier.ResolveLowRamMode("auto", false)).IsFalse();
+        AssertThat(Engine_MemoryTier.ResolveLowRamMode("anything", true)).IsTrue();
     }
 
     /// <summary>A level build collects only after a step of growth and the least gap.</summary>
     [TestCase]
     public void LevelBuildCollectsOnGrowthAfterTheGap()
     {
-        long step = AndroidMemoryRelease.LoadStepBytes;
-        double gap = AndroidMemoryRelease.LoadCollectionGapSeconds;
-        AssertThat(AndroidMemoryRelease.ShouldCollect(1000 + step, 1000, gap)).IsTrue();
-        AssertThat(AndroidMemoryRelease.ShouldCollect(1000 + step - 1, 1000, gap)).IsFalse();
-        AssertThat(AndroidMemoryRelease.ShouldCollect(1000 + step, 1000, gap - 0.5)).IsFalse();
+        long step = Engine_MemoryTier.LoadStepBytes;
+        double gap = Engine_MemoryTier.LoadCollectionGapSeconds;
+        AssertThat(Engine_MemoryTier.ShouldCollect(1000 + step, 1000, gap)).IsTrue();
+        AssertThat(Engine_MemoryTier.ShouldCollect(1000 + step - 1, 1000, gap)).IsFalse();
+        AssertThat(Engine_MemoryTier.ShouldCollect(1000 + step, 1000, gap - 0.5)).IsFalse();
     }
 
     /// <summary>A failing cleanup pass is explicit and does not repeat collection or unlock the build.</summary>
@@ -368,4 +368,28 @@ public sealed class RegionRetirementTests
         /// <summary>Releases only the iterator owner.</summary>
         public void Dispose() => ++Disposals;
     }
+
+    [TestCase]
+    public void AndroidCompactsLargeObjectsDoesNotArmCompactOncePrematurelyAndCollectTrimsCaches()
+    {
+        string androidWorld = FileText("Godot/src/game/GameWorld.Retirement.cs");
+        int probeIdx = androidWorld.IndexOf("private static bool AndroidCompactsLargeObjects()", StringComparison.Ordinal);
+        AssertThat(probeIdx >= 0).IsTrue();
+        string probeMethod = androidWorld[probeIdx..];
+        AssertThat(probeMethod.Contains("LargeObjectHeapCompactionMode")).IsFalse();
+
+        int collectIdx = androidWorld.IndexOf("private static bool CollectWithoutCompaction(", StringComparison.Ordinal);
+        AssertThat(collectIdx >= 0 && collectIdx < probeIdx).IsTrue();
+        string collectMethod = androidWorld[collectIdx..probeIdx];
+        AssertThat(collectMethod).Contains("TrimDecodedSources()");
+        AssertThat(collectMethod).Contains("ClearSharedCache()");
+        AssertThat(collectMethod).Contains("WaitForPendingFinalizers()");
+
+        AssertThat(FileText("Godot/src/game/GameWorld.cs")).Contains("TryArmLohCompactionOnce()");
+        AssertThat(FileText("Godot/src/Engine/Lighting/Engine_BakePolicy.cs")).Contains("TryArmLohCompactionOnce()");
+    }
+
+    private static string FileText(string repoPath, [System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
+        System.IO.File.ReadAllText(System.IO.Path.GetFullPath(System.IO.Path.Combine(
+            System.IO.Path.GetDirectoryName(source)!, "../../..", repoPath))).Replace("\r\n", "\n");
 }

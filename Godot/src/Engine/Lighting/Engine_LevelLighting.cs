@@ -83,7 +83,7 @@ public static class Engine_LevelLighting
 
 	private static int ReadSunSplits()
 	{
-		int defaultSplits = Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake ? 2 : 4;
+		int defaultSplits = Refii.Core.Engine_Platform.IsMobileRenderer ? 2 : 4;
 		try
 		{
 			return Refii.Core.Engine_RefiiConfig.Int(
@@ -230,7 +230,7 @@ public static class Engine_LevelLighting
 
 	public static void UpdateSun(DirectionalLight3D light, LightingFrame frame)
 	{
-		Refii.AndroidRuntime.AndroidInteriorSun.Apply(light, frame.HasSky);
+		Engine_InteriorSun.Apply(light, frame.HasSky);
 		if (!Refii.Level.Engine_DynamicSkyLighting.OverridesSun)
 		{
 			// Linear (the theme's value through ToLinearInput), so it goes in encoded like every
@@ -487,8 +487,7 @@ public static class Engine_LevelLighting
 		{
 			new Refii.Fx.Engine_FxDepthCaptureEffect { View = view },
 		};
-		if (!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake &&
-			string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			effects.Add(new Engine_ScreenSpaceAoEffect { View = view });
 		}
@@ -665,7 +664,7 @@ public static class Engine_LevelLighting
 			return;
 		}
 
-		if (Refii.AndroidRuntime.AndroidEnvironmentWrites.Unchanged(environment, 0, hasSky ? 1f : 2f)) return;
+		if (Engine_EnvironmentWrites.Unchanged(environment, 0, hasSky ? 1f : 2f)) return;
 		// Cascade 0 is 0.2 m cells over 25.6 m and each of the four doubles it (covering 204.8 m,
 		// matching SunFarDepth = 200 m) while avoiding culling the entire region two extra times
 		// into RENDER_LIST_SECONDARY for 409.6 m / 819.2 m cascades on Direct3D 12.
@@ -686,7 +685,6 @@ public static class Engine_LevelLighting
 	public static bool ShouldRunCustomScreenSpaceAo() =>
 		!Refii.Core.Engine_AppRoot.IsTestHost &&
 		!Refii.Models.Engine_ClassicMaterial.Active &&
-		!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake &&
 		string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal) &&
 		(SsaoOverride ?? (Engine_LightingFrame.ModernModel &&
 			Engine_LevelAmbientOcclusion.BakedAoEnabled &&
@@ -697,8 +695,7 @@ public static class Engine_LevelLighting
 		// On Forward+, Engine_ScreenSpaceAoEffect runs unified dual-scale GTAO in PreOpaque and folds
 		// directly into combined_ao (covering custom light(), EMISSION, depth_prepass_alpha cutouts,
 		// and Debug View 11). Disable Godot's opaque-only Environment SSAO so GPU work is never duplicated.
-		if (!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake &&
-		    string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			Engine_ScreenSpaceAoEffect.RegisterGlobals();
 			if (environment.SsaoEnabled) environment.SsaoEnabled = false;
@@ -708,7 +705,7 @@ public static class Engine_LevelLighting
 		bool enableSsao = SsaoOverride ?? (unified &&
 			Engine_LevelAmbientOcclusion.BakedAoEnabled &&
 			Engine_LevelAmbientOcclusion.BakedAoScale > 0.01f &&
-			!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake);
+			!Refii.Core.Engine_Platform.IsMobileRenderer);
 		if (environment.SsaoEnabled != enableSsao) environment.SsaoEnabled = enableSsao;
 		if (!enableSsao)
 		{
@@ -732,7 +729,7 @@ public static class Engine_LevelLighting
 				55.0f);
 		}
 
-		if (Refii.AndroidRuntime.AndroidEnvironmentWrites.Unchanged(environment, 1, Engine_LevelAmbientOcclusion.BakedAoScale)) return;
+		if (Engine_EnvironmentWrites.Unchanged(environment, 1, Engine_LevelAmbientOcclusion.BakedAoScale)) return;
 		if (environment.SsaoRadius != 0.52f) environment.SsaoRadius = 0.52f;
 		float ssaoIntensity = 1.65f * Math.Clamp(Engine_LevelAmbientOcclusion.BakedAoScale, 0.0f, 2.0f);
 		if (environment.SsaoIntensity != ssaoIntensity) environment.SsaoIntensity = ssaoIntensity;
@@ -942,8 +939,8 @@ public static class Engine_LevelLighting
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
 
-		LastVolumetricFogEnd.Set(FableVolumetricFogEndName, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));
-		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));
+		LastVolumetricFogEnd.Set(FableVolumetricFogEndName, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
+		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 	}
 
 	/// <summary>

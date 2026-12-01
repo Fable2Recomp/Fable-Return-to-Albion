@@ -71,42 +71,42 @@ public sealed class AndroidInteractiveFrontendTests
     [TestCase]
     public void RealFrontendVisibilityFollowsNativeReadiness()
     {
-        AssertThat(InteractiveFrontEndPolicy.ShouldReveal(true, Screen.Title, true, false, false)).IsFalse();
-        AssertThat(InteractiveFrontEndPolicy.ShouldReveal(true, Screen.Title, true, true, false)).IsTrue();
-        AssertThat(InteractiveFrontEndPolicy.ShouldReveal(true, Screen.MainMenu, true, false, false)).IsTrue();
-        AssertThat(InteractiveFrontEndPolicy.ShouldReveal(false, Screen.MainMenu, true, true, false)).IsFalse();
-        AssertThat(InteractiveFrontEndPolicy.ShouldReveal(true, Screen.MainMenu, false, true, false)).IsFalse();
-        AssertThat(InteractiveFrontEndPolicy.ShouldReveal(true, Screen.None, false, false, false)).IsFalse();
-        AssertThat(InteractiveFrontEndPolicy.ShouldReveal(false, Screen.None, false, false, true)).IsTrue();
+        AssertThat(GameWindow.ShouldRevealFrontEnd(true, Screen.Title, true, false, false)).IsFalse();
+        AssertThat(GameWindow.ShouldRevealFrontEnd(true, Screen.Title, true, true, false)).IsTrue();
+        AssertThat(GameWindow.ShouldRevealFrontEnd(true, Screen.MainMenu, true, false, false)).IsTrue();
+        AssertThat(GameWindow.ShouldRevealFrontEnd(false, Screen.MainMenu, true, true, false)).IsFalse();
+        AssertThat(GameWindow.ShouldRevealFrontEnd(true, Screen.MainMenu, false, true, false)).IsFalse();
+        AssertThat(GameWindow.ShouldRevealFrontEnd(true, Screen.None, false, false, false)).IsFalse();
+        AssertThat(GameWindow.ShouldRevealFrontEnd(false, Screen.None, false, false, true)).IsTrue();
     }
 
     /// <summary>Revealed UI stays through the title's hand-over to the main menu, and goes with the front end's GUI.</summary>
     [TestCase]
     public void RevealedFrontendStaysUntilItsGuiIsGone()
     {
-        AssertThat(InteractiveFrontEndPolicy.StaysRevealed(true, true, false)).IsTrue();
-        AssertThat(InteractiveFrontEndPolicy.StaysRevealed(true, false, true)).IsTrue();
-        AssertThat(InteractiveFrontEndPolicy.StaysRevealed(true, false, false)).IsFalse();
-        AssertThat(InteractiveFrontEndPolicy.StaysRevealed(false, true, false)).IsFalse();
+        AssertThat(GameWindow.FrontEndStaysRevealed(true, true, false)).IsTrue();
+        AssertThat(GameWindow.FrontEndStaysRevealed(true, false, true)).IsTrue();
+        AssertThat(GameWindow.FrontEndStaysRevealed(true, false, false)).IsFalse();
+        AssertThat(GameWindow.FrontEndStaysRevealed(false, true, false)).IsFalse();
     }
 
     /// <summary>Boot, GUI and title readiness remain distinct until the real native menu becomes interactive.</summary>
     [TestCase]
     public void FrontendStatusCannotReportAnUnobservedTitle()
     {
-        AssertThat(InteractiveFrontEndPolicy.Status(false, Screen.Title, true, true))
+        AssertThat(GameWindow.DescribeFrontEndStatus(false, Screen.Title, true, true))
             .IsEqual("waiting for native frontend");
-        AssertThat(InteractiveFrontEndPolicy.Status(false, Screen.MainMenu, true, true))
+        AssertThat(GameWindow.DescribeFrontEndStatus(false, Screen.MainMenu, true, true))
             .IsEqual("waiting for native frontend");
-        AssertThat(InteractiveFrontEndPolicy.Status(true, Screen.None, false, false))
+        AssertThat(GameWindow.DescribeFrontEndStatus(true, Screen.None, false, false))
             .IsEqual("waiting for native frontend");
-        AssertThat(InteractiveFrontEndPolicy.Status(true, Screen.Title, false, true))
+        AssertThat(GameWindow.DescribeFrontEndStatus(true, Screen.Title, false, true))
             .IsEqual("waiting for native frontend GUI");
-        AssertThat(InteractiveFrontEndPolicy.Status(true, Screen.Title, true, false))
+        AssertThat(GameWindow.DescribeFrontEndStatus(true, Screen.Title, true, false))
             .IsEqual("waiting for native title input readiness");
-        AssertThat(InteractiveFrontEndPolicy.Status(true, Screen.Title, true, true))
+        AssertThat(GameWindow.DescribeFrontEndStatus(true, Screen.Title, true, true))
             .IsEqual("title — press controller A");
-        AssertThat(InteractiveFrontEndPolicy.Status(true, Screen.MainMenu, true, false))
+        AssertThat(GameWindow.DescribeFrontEndStatus(true, Screen.MainMenu, true, false))
             .IsEqual("main menu — select Load Game with the controller");
     }
 

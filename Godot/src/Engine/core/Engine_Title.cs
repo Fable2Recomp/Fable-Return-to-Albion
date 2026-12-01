@@ -121,10 +121,6 @@ public sealed class Engine_Title
 	/// <summary>How the title's Gameface text element lays out: box canvas, font buckets, line advance.</summary>
 	public Refii.Ui.Engine_UiTextContract UiText { get; private init; } = Refii.Ui.Engine_UiTextContract.Fable2;
 
-	/// <summary>The title's host-only menu labels as a phone says them (Refii.AndroidRuntime.AndroidMenuWords).</summary>
-	public IReadOnlyDictionary<string, string> PhoneHostLabels { get; private init; } =
-		Refii.AndroidRuntime.AndroidMenuWords.None;
-
 	/// <summary>
 	/// The instance libraries this title ships in <c>bin/&lt;Folder&gt;/</c>. Every title has its
 	/// host bridge; the vfs and Lua runtime are Fable 2's hooks and the code they call.
@@ -209,10 +205,7 @@ public sealed class Engine_Title
 	public static readonly Engine_Title Fable2 = new(
 		"refii", "Fable 2", "Fable 2: Return to Albion", 0x4D5307F1, "Fable2", "refii_generated",
 		"Fable2", "Fable2TU1", hasHardMods: true, ".f2mod", 0x5DD978FFu, hashedModelNodes: false,
-		"refii_hostbridge", "refii_vfs", "refii_lua")
-	{
-		PhoneHostLabels = Refii.AndroidRuntime.AndroidMenuWords.Fable2,
-	};
+		"refii_hostbridge", "refii_vfs", "refii_lua");
 
 	/// <summary>Fable 3 in Return to Albion.</summary>
 	public static readonly Engine_Title Fable3 = new(

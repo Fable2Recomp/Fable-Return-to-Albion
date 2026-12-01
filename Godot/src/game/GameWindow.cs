@@ -34,106 +34,170 @@ public partial class GameWindow : Node
 	public static bool IsOpen => _current is not null && GodotObject.IsInstanceValid(_current);
 
 	private GameSession? _session;
+	private Node? _uiNode;
 	private IGameTitleUi? _ui;
+	private GameWorld? _world;
 	private GameVideo? _video;
+	private GameStartup? _startup;
+	private GameIdlePower? _idlePower;
+	private CanvasLayer? _uiLayer;
+	private bool? _canvasLeanSetting;
+	private bool _uiAttached;
 
 	private DisplayServer.WindowMode _launcherMode = DisplayServer.WindowMode.Windowed;
 	private bool _launcherRestored;
 
-	/// <summary>
-	/// Boot the guest with the window. Off opens the window and mounts assets only.
-	/// </summary>
+	/// <summary>Optional OS-specific platform glue attached by child nodes in <c>AndroidGame.tscn</c>.</summary>
+	internal IGamePlatformHost? PlatformHost { get; set; }
+
+	/// <summary>Boot the guest with the window. Off opens the window and mounts assets only.</summary>
 	public bool StartGuest { get; set; } = true;
 
 	/// <summary>The live session, once <see cref="_Ready"/> has run.</summary>
 	public GameSession? Session => _session;
 
+	/// <summary>Whether the title UI node has attached.</summary>
+	public bool HasUi => _ui is not null;
+
+	/// <summary>True once the front end, a title screen, the world, or an error owns the display.</summary>
+	private bool GameHasScreen =>
+		_ui?.IsRevealed == true || Engine_TitleGame.Active.Input.TitleScreenUp ||
+		_world?.Entities is { ReadyForRelease: true } || _stoppedShown;
+
+	/// <summary>Forces a live reload of runtime window/quality settings (e.g. from in-game Options).</summary>
+	public void ReloadSettingsNow() => ReloadWindowSettingsFromConfig();
+
+	/// <summary>Returns the title UI's <c>UiLayer</c> once mounted; null until ready.</summary>
+	public CanvasLayer? GetUiLayer()
+	{
+		if (_uiLayer is not null && IsInstanceValid(_uiLayer))
+		{
+			return _uiLayer;
+		}
+		return _uiLayer = _uiNode is not null && IsInstanceValid(_uiNode)
+			? _uiNode.GetNodeOrNull<CanvasLayer>("UiLayer")
+			: null;
+	}
+
+	/// <summary>Reveals the armed title, main menu or in-game UI; title state zero is valid when input-ready.</summary>
+	public static bool ShouldRevealFrontEnd(
+		bool found, Engine_UiModel.FrontEndScreen screen, bool guiUp, bool canPressA, bool hasInGameUi) =>
+		hasInGameUi ||
+		(found && guiUp && (screen == Engine_UiModel.FrontEndScreen.MainMenu ||
+			(screen == Engine_UiModel.FrontEndScreen.Title && canPressA)));
+
+	/// <summary>Whether UI already on screen stays up until both frontend GUI and in-game UI are gone.</summary>
+	public static bool FrontEndStaysRevealed(bool revealed, bool guiUp, bool hasInGameUi) =>
+		revealed && (guiUp || hasInGameUi);
+
+	/// <summary>Describes observed frontend readiness for diagnostics without synthesizing any guest action.</summary>
+	public static string DescribeFrontEndStatus(
+		bool found, Engine_UiModel.FrontEndScreen screen, bool guiUp, bool canPressA)
+	{
+		if (!found || screen == Engine_UiModel.FrontEndScreen.None)
+			return "waiting for native frontend";
+		if (!guiUp)
+			return "waiting for native frontend GUI";
+		if (screen == Engine_UiModel.FrontEndScreen.MainMenu)
+			return "main menu — select Load Game with the controller";
+		return canPressA ? "title — press controller A" : "waiting for native title input readiness";
+	}
+
 	public override void _Ready()
 	{
+		_current = this;
+		ProcessPriority = -100;
 		Refii.Launcher.Core.CrashReporting.Install();
+
+		if (PlatformHost is { StartupFailure.Length: > 0 } failedHost)
+		{
+			AddChild(new GamePerfOverlay { Name = "GamePerfOverlay" });
+			AddChild(new GameDevMenu { Name = "GameDevMenu" });
+			PlatformHost.AttachOverlays(this);
+			ShowStopped(failedHost.StartupFailure);
+			return;
+		}
 
 		// EVERY SETTING GOES TO THE MAIN WINDOW, through DisplayServer rather than Window
 		// properties — this node no longer owns a window of its own.
 		const int Main = (int)DisplayServer.MainWindowId;
-		DisplayServer.WindowSetTitle(Engine_Title.Active.RemakeName, Main);
-		Engine_TitleIcon.Apply();
+		bool managesNativeWindow = PlatformHost?.ManagesNativeWindow == true;
 
 		// refii.toml owns the window, as it does for the other renderers.
 		GameWindowSettings settings = GameWindowSettings.Load();
 		GD.Print($"[game] window: {settings}");
 
-		DisplayServer.WindowSetSize(settings.Size, Main);
-
-		// Centre on the configured monitor; an out-of-range index falls back to the primary.
-		int monitor = settings.Monitor < DisplayServer.GetScreenCount() ? settings.Monitor : 0;
-		Vector2I screen = DisplayServer.ScreenGetSize(monitor);
-		Vector2I effectiveUiSize = settings.Fullscreen && screen.X > 0 && screen.Y > 0 ? screen : settings.Size;
-		Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(effectiveUiSize.X, effectiveUiSize.Y);
-		DisplayServer.WindowSetPosition(
-			((screen - settings.Size) / 2) + DisplayServer.ScreenGetPosition(monitor), Main);
-
-		if (settings.Fullscreen)
+		Window root = GetTree().Root;
+		Vector2I initialWindowSize;
+		if (!managesNativeWindow)
 		{
-			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen, Main);
+			DisplayServer.WindowSetTitle(Engine_Title.Active.RemakeName, Main);
+			Engine_TitleIcon.Apply();
+			DisplayServer.WindowSetSize(settings.Size, Main);
+
+			// Centre on the configured monitor; an out-of-range index falls back to the primary.
+			int monitor = settings.Monitor < DisplayServer.GetScreenCount() ? settings.Monitor : 0;
+			Vector2I screen = DisplayServer.ScreenGetSize(monitor);
+			Vector2I effectiveUiSize = settings.Fullscreen && screen.X > 0 && screen.Y > 0 ? screen : settings.Size;
+			Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(effectiveUiSize.X, effectiveUiSize.Y);
+			DisplayServer.WindowSetPosition(
+				((screen - settings.Size) / 2) + DisplayServer.ScreenGetPosition(monitor), Main);
+
+			if (settings.Fullscreen)
+			{
+				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen, Main);
+			}
+			else
+			{
+				// The shell came up minimised so the launcher's blank scene never flashed; the
+				// game's window has to undo that.
+				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed, Main);
+			}
+
+			DisplayServer.WindowMoveToForeground(Main);
+
+			root.ContentScaleMode = Window.ContentScaleModeEnum.Disabled;
+			root.ContentScaleAspect = Window.ContentScaleAspectEnum.Ignore;
+			root.ContentScaleSize = settings.Size;
+			root.Size = settings.Size;
+
+			DisplayServer.WindowSetFlag(
+				DisplayServer.WindowFlags.Borderless, settings.Borderless, Main);
+			initialWindowSize = settings.Fullscreen && screen.Y > settings.Size.Y ? screen : root.Size;
 		}
 		else
 		{
-			// The shell came up minimised so the launcher's blank scene never flashed; the
-			// game's window has to undo that.
-			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed, Main);
+			initialWindowSize = root.Size;
+			if (initialWindowSize.X > 0 && initialWindowSize.Y > 0)
+			{
+				Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(initialWindowSize.X, initialWindowSize.Y);
+			}
 		}
-
-		DisplayServer.WindowMoveToForeground(Main);
-
-		// AND THE ROOT VIEWPORT DRAWS 1:1, which a child Window gave us for free and the main
-		// window does not.
-		//
-		// `project.godot` sets the base viewport to 1280x760 with `stretch/mode=canvas_items`
-		// — sized for the LAUNCHER, whose chrome needs the extra forty pixels. The game asks
-		// for 1280x720, so the moment it draws into the root instead of its own window that
-		// mismatch is stretched across the frame and everything sits low. Disabling the stretch
-		// makes the viewport match the window exactly, which is what the child window did.
-		// THE BASE SIZE HAS TO MOVE TOO, not just the scale mode.
-		//
-		// `project.godot` sets the base viewport to 1280x760 for the LAUNCHER's chrome. Turning
-		// the stretch off was not enough on its own: the root viewport kept reporting 760 while
-		// the OS window was 720, so the frame was composed 40 rows taller than the window and
-		// everything sat low with the bottom cropped. The run said so plainly — the UI logged
-		// `window=(1280, 760)` against a 720-tall window.
-		//
-		// Set through the root WINDOW rather than DisplayServer: the node's `Size` moves the
-		// viewport and the OS window together, where `DisplayServer.WindowSetSize` moves only
-		// the latter and leaves the viewport on the project's base.
-		Window root = GetTree().Root;
-		root.ContentScaleMode = Window.ContentScaleModeEnum.Disabled;
-		root.ContentScaleAspect = Window.ContentScaleAspectEnum.Ignore;
-		root.ContentScaleSize = settings.Size;
-		root.Size = settings.Size;
-
-		DisplayServer.WindowSetFlag(
-			DisplayServer.WindowFlags.Borderless, settings.Borderless, Main);
 
 		// THE FRAME CAP IS THE DRAWING RATE, NOT THE SIM. `GameSession` advances the guest on
 		// its own fixed step with a catch-up ceiling, so capping frames here changes how often
 		// the world is DRAWN and nothing about how often it is simulated.
 		Engine.MaxFps = settings.MaxFps;
 		Refii.Core.Engine_TickClock.Pin = settings.DrawLatencyTicks;
+		Refii.Level.Engine_TreeSwayFar.Apply();
+		GameEntities.ApplySkipIndexHolds();
+		GameEntities.ApplyPoseFullRateRadius();
+		Refii.Physics.Engine_ClothLand.Apply(Engine_RefiiConfig.Read(out _));
+		Refii.Textures.Engine_TexturePrepare.InitializeOnMainThread();
+		Refii.Renderer.Mobile.MobileEnginePatchSwitches.Apply(Engine_RefiiConfig.Read(out _));
 
 		// 3D SCALING LEAVES THE UI ALONE. Godot renders the 3D world at this fraction and
 		// upscales it into a full-resolution frame, so the HUD, the books and every glyph stay
 		// native — which is the whole reason to prefer this over resizing the window.
-		// When Fullscreen is true, or when a windowed session is maximized/resized on a HiDPI
-		// display, fold the window-to-target ratio into Scaling3DScale dynamically so 3D renders
-		// at the requested display_resolution unless "native" (MatchWindowResolution) was chosen.
 		Viewport view = GetViewport();
+		Engine_RenderStats.Track(view);
 		_windowSettings = settings;
-		Vector2I initialWindowSize = settings.Fullscreen && screen.Y > settings.Size.Y ? screen : root.Size;
 		ApplyViewportQualityAndVsync(root, view, settings, initialWindowSize, scheduleMailboxSettle: true);
 		_onRootSizeChanged = () =>
 		{
 			if (IsInstanceValid(root) && IsInstanceValid(view))
 			{
-				ApplyRoot3DQuality(view, _windowSettings, root.Size, GameWorld.HasActiveWorld);
+				SyncViewportQuality(root, view);
 			}
 		};
 		root.SizeChanged += _onRootSizeChanged;
@@ -142,47 +206,82 @@ public partial class GameWindow : Node
 		_onAfterGuestFrameSampled = KickEntityWalkAtFrameStart;
 		Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled += _onAfterGuestFrameSampled;
 
-		// Nothing to minimise: the launcher is a DIFFERENT PROCESS, and it stood itself down
-		// when it spawned this one.
-
 		// Godot renders this window; the guest never draws into it.
-		_session = new GameSession { Name = "GameSession", StartGuest = StartGuest };
+		IGamePlatformHost? platform = PlatformHost;
+		bool useStartup = platform?.UseStartupOverlay == true;
+		_session = new GameSession
+		{
+			Name = "GameSession",
+			StartGuest = StartGuest,
+			GameDirectory = platform?.GameDirectoryOverride ?? string.Empty,
+			AsyncGuestThread = platform?.AsyncGuestThread ?? false,
+			SkipShaderWarmupRelease = useStartup,
+			ExtraGuestArgs = platform?.ExtraGuestArgs ?? System.Array.Empty<string>(),
+			BeforeGuestInitialize = platform is null ? null : platform.BeforeGuestInitialize,
+			OnGuestBootStarted = platform is null ? null : platform.OnGuestBootStarted,
+			DeferFrontEndAttach = useStartup ? () => _startup is { HoldsFrontEnd: true } : null,
+		};
 		AddChild(_session);
 
 		// Beside the session, not inside it: the guest's audio worker stalls if nothing drains
 		// its output, so this must be up for the whole life of the session.
 		AddChild(new GameAudio { Name = "GameAudio" });
 
-		// Alongside the session, not inside it: the UI stands up from the shipped assets and
-		// needs no running guest, so a failed boot still shows a screen.
-		Node? titleUi = Engine_TitleGame.Active.CreateUi();
-		if (titleUi is not null)
-		{
-			AddChild(titleUi);
-			_ui = titleUi as IGameTitleUi;
-		}
-
-		// The world, drawn through the guest's camera. Added before the UI so the UI and
-		// the videos compose over it.
-		AddChild(new GameWorld { Name = "GameWorld" });
-
-		// Above the UI: the startup logos play over everything.
+		Refii.Entities.Engine_EntityPropLevers.ApplyBatching();
 		_video = new GameVideo { Name = "GameVideo" };
-		AddChild(_video);
+
+		if (useStartup)
+		{
+			AddChild(_video);
+			Refii.Models.Engine_ShaderWarmup.BeginStartupScreen(this, "Loading Albion...");
+			_startup = new GameStartup
+			{
+				Name = "GameStartup",
+				Video = _video,
+				Finished = () => GameHasScreen,
+				InWorld = () => _world is not null,
+				FrontEndPending = () => _session is { IsGuestInitialized: true } && !_uiAttached,
+			};
+			AddChild(_startup);
+			_startup.AttachSession(_session);
+		}
+		else
+		{
+			// Alongside the session, not inside it: the UI stands up from the shipped assets and
+			// needs no running guest, so a failed boot still shows a screen.
+			AttachTitleUi();
+
+			// The world, drawn through the guest's camera. Added before the video so the video
+			// composes over it.
+			AddChild(_world = new GameWorld { Name = "GameWorld" });
+
+			// Above the UI: the startup logos play over everything.
+			AddChild(_video);
+		}
 
 		// Last, so it draws over the video too. Hidden until F5 or `perf_overlay = true`.
 		AddChild(new GamePerfOverlay { Name = "GamePerfOverlay" });
+		AddChild(new GameFpsCounter { Name = "GameFpsCounter" });
+		_idlePower = new GameIdlePower
+		{
+			Name = "GameIdlePower",
+			ScreenMinutes = Engine_RefiiConfig.Int(
+				Engine_RefiiConfig.Read(out _), GameIdlePower.ScreenMinutesKey, GameIdlePower.DefaultScreenMinutes),
+			FrameCapChanged = UpdateEffectiveMaxFps,
+			PauseNow = PauseIfIdleInWorld,
+		};
+		AddChild(_idlePower);
 
 		// F6: the dev menu — the full diagnostic view behind F5's spot check.
 		AddChild(new GameDevMenu { Name = "GameDevMenu" });
 
-		// Discord: what the player is playing and the level they are in.
-		AddChild(new GamePresence { Name = "GamePresence" });
+		// Discord: what the player is playing and the level they are in (desktop builds).
+		if (!Engine_Platform.IsMobileOs)
+		{
+			AddChild(new GamePresence { Name = "GamePresence" });
+		}
 
 		// Video over UI: a movie covers the front end and hands it back when it ends.
-		// Concealing is immediate; revealing waits for the guest to say it has a front end
-		// (see _Process), not for a movie to end. Never for an embedded movie — an ability
-		// preview plays inside the card, and concealing would hide the screen it belongs to.
 		_video.MovieStarted += _ =>
 		{
 			_movieConcealPending = true;
@@ -190,25 +289,37 @@ public partial class GameWindow : Node
 			ResolveMovieConceal();
 		};
 
-		// So the UI can draw an embedded movie into the element hosting it: the presentation
-		// and its ordinal map live in the title's UI, the decoded frame lives here.
-		if (_ui is not null)
+		_session.Stopped += OnSessionStopped;
+		platform?.AttachOverlays(this);
+
+		if (!managesNativeWindow)
 		{
-			_ui.Video = _video;
+			GetTree().Root.CloseRequested += () =>
+			{
+				GD.Print("[window] close_requested from the window manager");
+				GetTree().Quit();
+			};
+		}
+	}
+
+	private void AttachTitleUi()
+	{
+		if (_uiAttached)
+		{
+			return;
 		}
 
-		_session.Stopped += OnSessionStopped;
-
-		// Closing ends the session rather than orphaning a running guest, and brings the
-		// launcher back: this is a child window, so closing it is not quitting the app.
-		// THE MAIN WINDOW'S CLOSE IS THE PROCESS'S CLOSE. Godot's root Window raises this, and
-		// the default handling would quit anyway — it is taken here so the session is ended
-		// deliberately rather than a running guest being torn down under it.
-		GetTree().Root.CloseRequested += () =>
+		_uiAttached = true;
+		_uiNode = Engine_TitleGame.Active.CreateUi();
+		if (_uiNode is not null)
 		{
-			GD.Print("[window] close_requested from the window manager");
-			GetTree().Quit();
-		};
+			AddChild(_uiNode);
+			_ui = _uiNode as IGameTitleUi;
+			if (_ui is not null && _video is not null)
+			{
+				_ui.Video = _video;
+			}
+		}
 	}
 
 	private bool _movieConcealPending;
@@ -354,8 +465,13 @@ public partial class GameWindow : Node
 	public override void _Process(double delta)
 	{
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("gamewindow");
+		PlatformHost?.OnWindowProcess(delta);
 		UpdateEffectiveMaxFps();
 		SyncRoot3DQualityWithWorldState();
+		Refii.Level.Engine_PropFarShading.Tick(this);
+		Refii.Level.Engine_TreeCards.Tick(this);
+		Refii.Entities.Engine_CharacterLevers.Tick(this);
+		Refii.Entities.Engine_EntityPropLevers.Tick();
 
 		// The guest frame is sampled at frame start by Engine_FrameStartNode (int.MinValue);
 		// on a new guest frame the entity walk runs on its worker while the UI and the world
@@ -367,6 +483,17 @@ public partial class GameWindow : Node
 		if (GameEntities.Current is not null && (Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
 		{
 			HostEntityWalk.Kick();
+		}
+		if (PlatformHost?.UseStartupOverlay == true && _session is { IsGuestInitialized: true })
+		{
+			if (!_uiAttached && _startup is not { HoldsFrontEnd: true })
+			{
+				AttachTitleUi();
+			}
+			if (_world is null && HostBridge.IsInGame)
+			{
+				AddChild(_world = new GameWorld { Name = "GameWorld" });
+			}
 		}
 		TraceFrontEnd();
 		StepShots();
@@ -382,17 +509,16 @@ public partial class GameWindow : Node
 			return;
 		}
 
-		// The layer follows whether the guest has any live presentation (the HUD, pause menu
-		// and menu cycler all stand up in game); which one is drawn is GameUi's business.
-		// Reveal and conceal are two different conditions and must not be collapsed: reveal on
-		// a non-zero front-end state, but the title sits at state 0 while perfectly visible,
-		// so conceal only when the front-end GUI object is gone and no in-game presentation is
-		// standing up.
-		bool guestHasUi = HostBridge.FrontEndGuiIsUp || _ui.HasInGameUi;
+		bool useStartup = PlatformHost?.UseStartupOverlay == true;
+		Engine_UiModel.FrontEndScreen screen = Engine_UiModel.FrontEndScreen.None;
+		bool canPressA = false;
+		bool found = useStartup && HostBridge.TryGetFrontEnd(
+			out screen, out _, out canPressA, out _, out _, out _);
+		bool guiUp = HostBridge.FrontEndGuiIsUp;
 
 		if (_ui.IsRevealed)
 		{
-			if (!guestHasUi)
+			if (!FrontEndStaysRevealed(_ui.IsRevealed, guiUp, _ui.HasInGameUi))
 			{
 				GD.Print("[game-ui] the guest has no live UI; hiding the layer");
 				_ui.Conceal("the guest has no live UI left");
@@ -401,7 +527,9 @@ public partial class GameWindow : Node
 			return;
 		}
 
-		if (HostBridge.FrontEndState() != 0 || _ui.HasInGameUi)
+		if (useStartup
+			? ShouldRevealFrontEnd(found, screen, guiUp, canPressA, _ui.HasInGameUi)
+			: (HostBridge.FrontEndState() != 0 || _ui.HasInGameUi))
 		{
 			_ui.Reveal();
 		}
@@ -716,9 +844,21 @@ public partial class GameWindow : Node
 		Vector2I actualWindowSize,
 		bool scheduleMailboxSettle)
 	{
-		Engine.MaxFps = settings.MaxFps;
+		System.Collections.Generic.IReadOnlyDictionary<string, string> config = Engine_RefiiConfig.Read(out _);
 		Refii.Core.Engine_TickClock.Pin = settings.DrawLatencyTicks;
-		int sunShadowMap = settings.SunShadowMap > 0 ? settings.SunShadowMap : 4096;
+		GameEntities.ApplySkipIndexHolds();
+		GameEntities.ApplyPoseFullRateRadius();
+		Refii.Physics.Engine_ClothLand.Apply(config);
+		if (_idlePower is not null && IsInstanceValid(_idlePower))
+		{
+			_idlePower.ScreenMinutes = Engine_RefiiConfig.Int(
+				config, GameIdlePower.ScreenMinutesKey, GameIdlePower.DefaultScreenMinutes);
+		}
+		Refii.Textures.Engine_TexturePrepare.InitializeOnMainThread();
+		Refii.Renderer.Mobile.MobileEnginePatchSwitches.Apply(config);
+		int sunShadowMap = settings.SunShadowMap > 0
+			? settings.SunShadowMap
+			: GameWindowSettings.ResolveDefaultSunShadowMap(Engine_Platform.IsMobileRenderer);
 		RenderingServer.DirectionalShadowAtlasSetSize(sunShadowMap, true);
 		RenderingServer.DirectionalSoftShadowFilterSetQuality((RenderingServer.ShadowQuality)settings.SunShadowFilter);
 		Refii.Lighting.Engine_LevelLighting.SunShadowMap = sunShadowMap;
@@ -733,13 +873,34 @@ public partial class GameWindow : Node
 		{
 			view.PositionalShadowAtlasSize = positionalAtlasSize;
 		}
+
+		if (view.UseHdr2D != settings.Hdr2D)
+		{
+			view.UseHdr2D = settings.Hdr2D;
+			GD.Print($"[game] world colour buffer {(settings.Hdr2D ? "RGBA16F" : "RGB10A2, canvas RGBA8")}");
+		}
+		if (_canvasLeanSetting != settings.CanvasLean)
+		{
+			_canvasLeanSetting = settings.CanvasLean;
+			Engine_CanvasLean.Enabled = settings.CanvasLean;
+			GD.Print($"[game] canvas_lean {(settings.CanvasLean ? "on" : "off")}");
+		}
+		Refii.Models.Engine_MobileOpaqueOrder.ApplyFrontToBack(
+			Engine_RefiiConfig.Bool(config, Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey, true));
+
+		bool canvasLayout = GameCanvasResolution.Apply(
+			root,
+			Engine_RefiiConfig.Bool(config, GameCanvasResolution.Key, false),
+			out float stretch,
+			out Vector2I renderedSize);
+		Vector2I physicalSize = canvasLayout ? renderedSize : actualWindowSize;
+
 		bool activeWorld = GameWorld.ShouldEnableWorldQualityAndEffects(
 			GameWorld.HasActiveWorld, GameWorld.CoverHeld, GameWorld.ReadyForWarmupAndSettle);
-		ApplyRoot3DQuality(view, settings, actualWindowSize, activeWorld);
+		ApplyRoot3DQuality(view, settings, physicalSize, activeWorld, canvasLayout, stretch);
 		_appliedActiveWorld = activeWorld;
 
 		view.FsrSharpness = settings.FsrSharpness;
-		view.TextureMipmapBias = settings.MipmapBias;
 		view.AnisotropicFilteringLevel = settings.Anisotropic switch
 		{
 			>= 16 => Viewport.AnisotropicFiltering.Anisotropy16X,
@@ -752,21 +913,47 @@ public partial class GameWindow : Node
 
 		ApplyHdr(root, settings);
 
-		bool isD3d12 = RenderingServer.GetCurrentRenderingDriverName()
-			.Contains("d3d12", System.StringComparison.OrdinalIgnoreCase);
-		DisplayServer.VSyncMode wanted = ResolveVsyncMode(settings, isD3d12);
-		DisplayServer.WindowSetVsyncMode(wanted, (int)DisplayServer.MainWindowId);
+		if (PlatformHost?.ManagesNativeWindow == true)
+		{
+			Engine_PresentationPolicy.ApplyAndroid(
+				settings.MaxFps,
+				value => Engine.MaxFps = value,
+				value => DisplayServer.WindowSetVsyncMode(value, (int)DisplayServer.MainWindowId));
+		}
+		else
+		{
+			bool isD3d12 = RenderingServer.GetCurrentRenderingDriverName()
+				.Contains("d3d12", System.StringComparison.OrdinalIgnoreCase);
+			DisplayServer.VSyncMode wanted = ResolveVsyncMode(settings, isD3d12);
+			DisplayServer.WindowSetVsyncMode(wanted, (int)DisplayServer.MainWindowId);
+
+			if (scheduleMailboxSettle && !isD3d12 && wanted == DisplayServer.VSyncMode.Mailbox)
+			{
+				_triedAdaptive = false;
+				GetTree().CreateTimer(1.0).Timeout += SettleVsync;
+			}
+		}
 
 		UpdateEffectiveMaxFps();
-
-		if (scheduleMailboxSettle && !isD3d12 && wanted == DisplayServer.VSyncMode.Mailbox)
-		{
-			_triedAdaptive = false;
-			GetTree().CreateTimer(1.0).Timeout += SettleVsync;
-		}
+		PlatformHost?.OnSettingsApplied(settings, config);
 	}
 
 	private bool _appliedActiveWorld;
+
+	private void SyncViewportQuality(Window root, Viewport view)
+	{
+		System.Collections.Generic.IReadOnlyDictionary<string, string> config = Engine_RefiiConfig.Read(out _);
+		bool canvasLayout = GameCanvasResolution.Apply(
+			root,
+			Engine_RefiiConfig.Bool(config, GameCanvasResolution.Key, false),
+			out float stretch,
+			out Vector2I renderedSize);
+		Vector2I physicalSize = canvasLayout ? renderedSize : root.Size;
+		bool activeWorld = GameWorld.ShouldEnableWorldQualityAndEffects(
+			GameWorld.HasActiveWorld, GameWorld.CoverHeld, GameWorld.ReadyForWarmupAndSettle);
+		_appliedActiveWorld = activeWorld;
+		ApplyRoot3DQuality(view, _windowSettings, physicalSize, activeWorld, canvasLayout, stretch);
+	}
 
 	private void SyncRoot3DQualityWithWorldState()
 	{
@@ -784,15 +971,16 @@ public partial class GameWindow : Node
 			return;
 		}
 
-		_appliedActiveWorld = activeWorld;
-		ApplyRoot3DQuality(view, _windowSettings, root.Size, activeWorld);
+		SyncViewportQuality(root, view);
 	}
 
 	private static void ApplyRoot3DQuality(
 		Viewport view,
 		GameWindowSettings settings,
 		Vector2I actualWindowSize,
-		bool activeWorld)
+		bool activeWorld,
+		bool canvasLayout = false,
+		float canvasStretch = 1f)
 	{
 		(Viewport.Scaling3DModeEnum scalingMode,
 			float scaling3D,
@@ -800,6 +988,8 @@ public partial class GameWindow : Node
 			Viewport.Msaa msaaMode,
 			Viewport.ScreenSpaceAAEnum ssaaMode,
 			bool useTaa) = settings.ResolveRoot3DQuality(actualWindowSize, activeWorld);
+
+		scaling3D = GameCanvasResolution.WorldScale(scaling3D, canvasStretch, canvasLayout);
 
 		// Set Scaling3DMode BEFORE Scaling3DScale so Godot's viewport buffer sizing configures
 		// both mode and scale in deterministic order.
@@ -809,6 +999,8 @@ public partial class GameWindow : Node
 		view.MeshLodThreshold = lodThreshold;
 		view.ScreenSpaceAA = ssaaMode;
 		view.UseTaa = useTaa;
+		view.TextureMipmapBias = GameWindowSettings.ResolveTextureMipmapBias(
+			settings.MipmapBias, scaling3D, scalingMode, useTaa);
 		if (actualWindowSize.X > 0 && actualWindowSize.Y > 0)
 		{
 			Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(actualWindowSize.X, actualWindowSize.Y);
@@ -817,24 +1009,41 @@ public partial class GameWindow : Node
 
 	internal const int UnfocusedMaxFps = 30;
 
-	public static int ResolveEffectiveMaxFps(int configuredMaxFps, bool focused, bool loadCoverHeld)
-	{
-		if (focused || loadCoverHeld)
-		{
-			return configuredMaxFps;
-		}
+	public static int ResolveEffectiveMaxFps(int configuredMaxFps, bool focused, bool loadCoverHeld) =>
+		ResolveEffectiveMaxFps(configuredMaxFps, focused, loadCoverHeld, idleMenuCapped: false);
 
-		return configuredMaxFps > 0 ? System.Math.Min(configuredMaxFps, UnfocusedMaxFps) : UnfocusedMaxFps;
+	public static int ResolveEffectiveMaxFps(
+		int configuredMaxFps,
+		bool focused,
+		bool loadCoverHeld,
+		bool idleMenuCapped)
+	{
+		int cap = focused || loadCoverHeld
+			? configuredMaxFps
+			: (configuredMaxFps > 0 ? System.Math.Min(configuredMaxFps, UnfocusedMaxFps) : UnfocusedMaxFps);
+		return loadCoverHeld ? cap : GameIdlePower.Capped(idleMenuCapped, cap);
 	}
 
 	private void UpdateEffectiveMaxFps()
 	{
-		bool focused = GetWindow()?.HasFocus() ?? true;
+		bool focused = PlatformHost?.ManagesNativeWindow == true || (GetWindow()?.HasFocus() ?? true);
 		bool loadCoverHeld = GameWorld.CoverHeld || !Refii.Models.Engine_ShaderWarmup.Done;
-		int want = ResolveEffectiveMaxFps(_windowSettings.MaxFps, focused, loadCoverHeld);
+		int want = ResolveEffectiveMaxFps(_windowSettings.MaxFps, focused, loadCoverHeld, GameIdlePower.MenuCapped);
 		if (Engine.MaxFps != want)
 		{
 			Engine.MaxFps = want;
+		}
+	}
+
+	private static void PauseIfIdleInWorld()
+	{
+		if (GameInput.Playing && !GameInput.InOverlay && !GamePhotoMode.Active &&
+			!Engine_TitleGame.Active.InteractionOwnsDevices &&
+			!Engine_TitleGame.Active.InteractionBoardUp &&
+			!Engine_TitleGame.Active.InteractionDialogUp &&
+			!Engine_StatedPause.Latched)
+		{
+			GameInput.PressOnce(GameInput.PadStart);
 		}
 	}
 
@@ -952,11 +1161,12 @@ public partial class GameWindow : Node
 
 		float height = GetTree().Root.GetVisibleRect().Size.Y;
 		int body = Mathf.Max(18, Mathf.RoundToInt(height / 40f));
+		string? formatted = PlatformHost?.FormatFailure(reason);
 		var text = new Label
 		{
-			Text = $"{Engine_Title.Active.RemakeName} stopped\n\n{reason}\n\n" +
+			Text = formatted ?? ($"{Engine_Title.Active.RemakeName} stopped\n\n{reason}\n\n" +
 				$"The logs are in:\n{System.IO.Path.GetDirectoryName(GameLogPaths.GodotLog)}\n\n" +
-				"Press Esc, Enter or any pad button to close and return to the launcher.",
+				"Press Esc, Enter or any pad button to close and return to the launcher."),
 			HorizontalAlignment = HorizontalAlignment.Center,
 			VerticalAlignment = VerticalAlignment.Center,
 			AutowrapMode = TextServer.AutowrapMode.WordSmart,

@@ -14,9 +14,9 @@ namespace Refii.Core;
 /// a caller for the clear they already defined.
 ///
 /// Clearing removes cache references; it does not deterministically release native/GPU storage.
-/// Materials and active callers retain borrowed resources. Android's retirement boundary waits
-/// for producers and queued node deletion before clearing, then measures bounded collection and
-/// finalizer passes. Desktop keeps its existing clear timing. Never Dispose borrowed entries.
+/// Materials and active callers retain borrowed resources. Region retirement waits for producers
+/// and queued node deletion before clearing, then measures bounded collection and finalizer passes.
+/// Never Dispose borrowed entries.
 /// </remarks>
 public static partial class Engine_LevelCaches
 {
@@ -24,25 +24,25 @@ public static partial class Engine_LevelCaches
 	public static int ResolveDefaultRegionCacheBudgetMb(bool isD3d12) => isD3d12 ? 256 : 512;
 
 	/// <summary>Drops every region-scoped cache. Idempotent.</summary>
-	public static void ReleaseRegion() => ReleaseRegion(Refii.Core.Engine_Platform.IsAndroid);
+	public static void ReleaseRegion() => ReleaseRegion(Engine_MemoryTier.IsLowRam);
 
-	/// <summary>Executes the platform retirement branch, also permitting an actual desktop Godot lifecycle fixture.</summary>
-	/// <param name="android">Whether to retire Android's additional CPU/lighting owners.</param>
-	internal static void ReleaseRegion(bool android)
+	/// <summary>Drops every region-scoped cache, also permitting an actual desktop Godot lifecycle fixture.</summary>
+	internal static void ReleaseRegion(bool lowRamClear)
 	{
 		// Materials and prop meshes pin underlying textures and hold 64 KB-aligned D3D12 buffers,
 		// so clear them unconditionally while retaining only hot raw textures within budget.
 		Refii.Models.Engine_MdlMaterial.ClearSharedCache();
 		Refii.Level.Engine_PropStreamer.ClearCache();
 
-		if (android || Refii.Models.Engine_ClassicMaterial.Active)
+		if (lowRamClear || Refii.Models.Engine_ClassicMaterial.Active)
 		{
 			Refii.Textures.Engine_TexLibrary.Clear();
 		}
 		else
 		{
-			int defaultBudgetMb = ResolveDefaultRegionCacheBudgetMb(
-				Refii.Textures.Engine_TextureUpload.IsD3D12Driver);
+			int defaultBudgetMb = Engine_MemoryTier.EffectiveTier == MemoryTier.Medium
+				? 256
+				: ResolveDefaultRegionCacheBudgetMb(Refii.Textures.Engine_TextureUpload.IsD3D12Driver);
 			int budgetMb = defaultBudgetMb;
 			try
 			{
@@ -77,8 +77,13 @@ public static partial class Engine_LevelCaches
 		Refii.Entities.Engine_ShadowProxy.Forget();
 		Refii.Level.Engine_PropShadow.Forget();
 		Refii.Level.Engine_PropFarShading.Forget();
+		Refii.Entities.Engine_CharacterLevers.Forget();
+		Refii.Fx.Engine_FxLightLimit.Prune();
 		Refii.Level.Engine_BuildingOccluders.Clear();
 		Refii.Entities.Engine_EntityAttachments.ClearCaches();
-		if (android) ReleaseAndroidRegion();  // Engine_LevelCaches.Android.cs
+		Refii.Hero.Engine_HeroTextureMorph.ReleaseRegionTextures();
+		Refii.Physics.Engine_ClothPieces.Invalidate();
+		Refii.Lighting.Engine_LevelBakedLighting.ReleaseRegionReferences();
+		Refii.Level.Engine_TreeCards.Forget();
 	}
 }

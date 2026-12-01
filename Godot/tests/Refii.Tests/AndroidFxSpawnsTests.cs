@@ -9,7 +9,7 @@ using static GdUnit4.Assertions;
 namespace Refii.Tests;
 
 /// <summary>
-/// `android_fx_spawns_per_frame` (AndroidFxSpawns, AndroidFxSpawnQueue): the live effect nodes a
+/// `android_fx_spawns_per_frame` (GameFxSpawns, GameFxSpawnQueue): the live effect nodes a
 /// walk builds, the rest waiting oldest first; and the post chain's unseen sources
 /// (Engine_PostFxUnseen).
 /// </summary>
@@ -17,7 +17,7 @@ namespace Refii.Tests;
 public sealed class AndroidFxSpawnsTests
 {
     /// <summary>One walk asking for <paramref name="keys"/> in order; the keys admitted.</summary>
-    private static List<uint> Walk(AndroidFxSpawnQueue queue, params uint[] keys)
+    private static List<uint> Walk(GameFxSpawnQueue queue, params uint[] keys)
     {
         var admitted = new List<uint>();
         queue.BeginWalk();
@@ -39,7 +39,7 @@ public sealed class AndroidFxSpawnsTests
     [TestCase]
     public void NoLimitAdmitsEverything()
     {
-        var queue = new AndroidFxSpawnQueue { Limit = 0 };
+        var queue = new GameFxSpawnQueue { Limit = 0 };
         AssertThat(Walk(queue, Range(1, 200)).Count).IsEqual(200);
         AssertThat(queue.Waiting).IsEqual(0);
         AssertThat(queue.Deferred).IsEqual(0L);
@@ -49,7 +49,7 @@ public sealed class AndroidFxSpawnsTests
     [TestCase]
     public void ABurstIsBuiltOverTheNextWalksInOrder()
     {
-        var queue = new AndroidFxSpawnQueue { Limit = 16 };
+        var queue = new GameFxSpawnQueue { Limit = 16 };
         uint[] burst = Range(100, 112);
         var built = new List<uint>();
         for (int walk = 0; walk < 7; walk++)
@@ -69,7 +69,7 @@ public sealed class AndroidFxSpawnsTests
     [TestCase]
     public void TheOldestWaitingGoFirst()
     {
-        var queue = new AndroidFxSpawnQueue { Limit = 2 };
+        var queue = new GameFxSpawnQueue { Limit = 2 };
         AssertThat(Walk(queue, 1, 2, 3, 4).SequenceEqual(new uint[] { 1, 2 })).IsTrue();
 
         // 3 and 4 wait; new 5 and 6 are listed first (the guest's swap-with-last), and still wait.
@@ -85,7 +85,7 @@ public sealed class AndroidFxSpawnsTests
     [TestCase]
     public void SpareSlotsGoToNewEffects()
     {
-        var queue = new AndroidFxSpawnQueue { Limit = 3 };
+        var queue = new GameFxSpawnQueue { Limit = 3 };
         Walk(queue, 1, 2, 3, 4);
         AssertThat(Walk(queue, 10, 4, 11, 12).SequenceEqual(new uint[] { 10, 4, 11 })).IsTrue();
         AssertThat(queue.Waiting).IsEqual(1);
@@ -96,7 +96,7 @@ public sealed class AndroidFxSpawnsTests
     [TestCase]
     public void AnEffectTheGuestDropsLeavesTheQueue()
     {
-        var queue = new AndroidFxSpawnQueue { Limit = 1 };
+        var queue = new GameFxSpawnQueue { Limit = 1 };
         Walk(queue, 1, 2, 3);
         AssertThat(queue.Waiting).IsEqual(2);
 
@@ -106,7 +106,7 @@ public sealed class AndroidFxSpawnsTests
         AssertThat(Walk(queue, 3, 2).SequenceEqual(new uint[] { 2 })).IsTrue();
 
         // 3 then goes unlisted for the whole grace and is gone, never built.
-        for (int i = 0; i < AndroidFxSpawnQueue.MissedWalksBeforeDrop; i++)
+        for (int i = 0; i < GameFxSpawnQueue.MissedWalksBeforeDrop; i++)
         {
             AssertThat(Walk(queue).Count).IsEqual(0);
         }
@@ -119,7 +119,7 @@ public sealed class AndroidFxSpawnsTests
     [TestCase]
     public void ASecondAskInAWalkGivesTheSameAnswer()
     {
-        var queue = new AndroidFxSpawnQueue { Limit = 1 };
+        var queue = new GameFxSpawnQueue { Limit = 1 };
         AssertThat(Walk(queue, 1, 1, 2, 2, 2).SequenceEqual(new uint[] { 1, 1 })).IsTrue();
         AssertThat(queue.Waiting).IsEqual(1);
         AssertThat(queue.Deferred).IsEqual(3L);
@@ -132,7 +132,7 @@ public sealed class AndroidFxSpawnsTests
     [TestCase]
     public void LiftingTheLimitEmptiesTheQueue()
     {
-        var queue = new AndroidFxSpawnQueue { Limit = 1 };
+        var queue = new GameFxSpawnQueue { Limit = 1 };
         Walk(queue, 1, 2, 3);
         queue.Limit = 0;
         AssertThat(Walk(queue, 2, 3).Count).IsEqual(2);
@@ -143,28 +143,32 @@ public sealed class AndroidFxSpawnsTests
     public void TheLimitIsAPhonesOnly()
     {
         var empty = new Dictionary<string, string>();
-        AssertThat(AndroidFxSpawns.Resolve(empty, phone: true)).IsEqual(AndroidFxSpawns.DefaultLimit);
-        AssertThat(AndroidFxSpawns.Resolve(empty, phone: false)).IsEqual(0);
-        var set = new Dictionary<string, string> { [AndroidFxSpawns.Key] = "4" };
-        AssertThat(AndroidFxSpawns.Resolve(set, phone: true)).IsEqual(4);
-        AssertThat(AndroidFxSpawns.Resolve(set, phone: false)).IsEqual(0);
-        AssertThat(AndroidFxSpawns.Resolve(new Dictionary<string, string> { [AndroidFxSpawns.Key] = "0" }, true)).IsEqual(0);
-        AssertThat(AndroidFxSpawns.Resolve(new Dictionary<string, string> { [AndroidFxSpawns.Key] = "-3" }, true)).IsEqual(0);
+        AssertThat(GameFxSpawns.Resolve(empty, GameFxSpawns.DefaultLimit)).IsEqual(GameFxSpawns.DefaultLimit);
+        AssertThat(GameFxSpawns.Resolve(empty, 0)).IsEqual(0);
+        var set = new Dictionary<string, string> { [GameFxSpawns.Key] = "4" };
+        AssertThat(GameFxSpawns.Resolve(set, GameFxSpawns.DefaultLimit)).IsEqual(4);
+        AssertThat(GameFxSpawns.Resolve(set, 0)).IsEqual(4);
+        AssertThat(GameFxSpawns.Resolve(new Dictionary<string, string> { [GameFxSpawns.Key] = "0" }, GameFxSpawns.DefaultLimit)).IsEqual(0);
+        AssertThat(GameFxSpawns.Resolve(new Dictionary<string, string> { [GameFxSpawns.Key] = "-3" }, GameFxSpawns.DefaultLimit)).IsEqual(0);
 
-        RuntimeCVarDefinition row = RuntimeCVarSet.All.First(d => d.Name == AndroidFxSpawns.Key);
-        AssertThat(row.DefaultValue).IsEqual(AndroidFxSpawns.DefaultLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        RuntimeCVarDefinition row = RuntimeCVarSet.All.First(d => d.Name == GameFxSpawns.Key);
+        AssertThat(row.DefaultValue).IsEqual(GameFxSpawns.DefaultLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    /// <summary>The sun sources and halos go unbuilt unless the chain is on and its route usable.</summary>
+    /// <summary>The sun sources and halos go unbuilt unless the chain is on and its route usable (Mobile defers Unknown, Forward+ keeps Unknown).</summary>
     [TestCase]
     public void PostFxSourcesAreBuiltOnlyForAChainThatComposites()
     {
-        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Usable)).IsFalse();
-        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Unusable)).IsTrue();
-        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Unknown)).IsTrue();
-        AssertThat(Engine_PostFxUnseen.Skips(false, Engine_PostFxRoute.State.Usable)).IsTrue();
+        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Usable, mobileRenderer: true)).IsFalse();
+        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Unusable, mobileRenderer: true)).IsTrue();
+        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Unknown, mobileRenderer: true)).IsTrue();
+        AssertThat(Engine_PostFxUnseen.Skips(false, Engine_PostFxRoute.State.Usable, mobileRenderer: true)).IsTrue();
 
-        // Off a phone it never skips (the test host is a desktop).
+        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Unknown, mobileRenderer: false)).IsFalse();
+        AssertThat(Engine_PostFxUnseen.Skips(true, Engine_PostFxRoute.State.Unusable, mobileRenderer: false)).IsTrue();
+        AssertThat(Engine_PostFxUnseen.Skips(false, Engine_PostFxRoute.State.Unknown, mobileRenderer: false)).IsTrue();
+
+        // Test host is not Mobile and starts Unknown, so Now is false.
         AssertThat(Engine_PostFxUnseen.Now).IsFalse();
     }
 }

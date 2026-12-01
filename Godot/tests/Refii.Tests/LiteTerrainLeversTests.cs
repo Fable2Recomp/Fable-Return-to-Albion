@@ -35,18 +35,18 @@ public sealed class LiteTerrainLeversTests
     {
         foreach (string key in Keys)
         {
-            RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
+            RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == key);
             AssertThat(row).IsNotNull();
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).IsTrue();
+            AssertThat(SettingMetadata.HasExplicit(key)).IsTrue();
         }
 
         // The picture-exact one defaults on, the rest off.
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainBitLoopKey).DefaultValue).IsEqual("true");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMaxLayersKey).DefaultValue).IsEqual("0");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMinWeightKey).DefaultValue).IsEqual("0");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainCliffSharpnessKey).DefaultValue).IsEqual("0");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainTrilinearKey).DefaultValue).IsEqual("false");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainVertexFogKey).DefaultValue).IsEqual("false");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainBitLoopKey).DefaultValue).IsEqual("true");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMaxLayersKey).DefaultValue).IsEqual("0");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMinWeightKey).DefaultValue).IsEqual("0");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainCliffSharpnessKey).DefaultValue).IsEqual("0");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainTrilinearKey).DefaultValue).IsEqual("false");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainVertexFogKey).DefaultValue).IsEqual("false");
     }
 
     [TestCase]

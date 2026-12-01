@@ -16,22 +16,22 @@ namespace Refii.Tests;
 [TestSuite]
 public sealed class AndroidTextureWorldFlagTests
 {
-    private const int Colour = AndroidTextureUploadPolicy.ReducedColorMapMinimumEdge;
-    private const int Normal = AndroidTextureUploadPolicy.ReducedNormalMapMinimumEdge;
+    private const int Colour = Engine_TextureFormatPolicy.ReducedColorMapMinimumEdge;
+    private const int Normal = Engine_TextureFormatPolicy.ReducedNormalMapMinimumEdge;
 
     /// <summary>An Adreno 640 in the low-memory tier: no BC at all, ASTC where asked.</summary>
-    private static AndroidTextureUploadPolicy LowTier(bool astc = true) =>
+    private static Engine_TextureFormatPolicy LowTier(bool astc = true) =>
         new(true, false, false, false, false, false, true, astc, true, true);
 
     /// <summary>The same GPU with memory to spare.</summary>
-    private static readonly AndroidTextureUploadPolicy Plenty = LowTier() with { ReduceNormalMaps = false };
+    private static readonly Engine_TextureFormatPolicy Plenty = LowTier() with { ReduceNormalMaps = false };
 
-    private static readonly AndroidTextureUploadPolicy Desktop = new(false, true, true, true, true, true, true);
+    private static readonly Engine_TextureFormatPolicy Desktop = new(false, true, true, true, true, true, true);
 
     [TestCase]
     public void ColourMapsShrinkOnlyForAWorldMaterial()
     {
-        AndroidTextureUploadPolicy low = LowTier();
+        Engine_TextureFormatPolicy low = LowTier();
         foreach (Image.Format format in new[] { Image.Format.Dxt1, Image.Format.Dxt5 })
         {
             AssertThat(low.DropsTopMip(format, Colour, Colour, true, world: true)).IsTrue();
@@ -52,7 +52,7 @@ public sealed class AndroidTextureWorldFlagTests
     [TestCase]
     public void NormalMapsShrinkEitherWay()
     {
-        AndroidTextureUploadPolicy low = LowTier();
+        Engine_TextureFormatPolicy low = LowTier();
         foreach (bool world in new[] { true, false })
         {
             AssertThat(low.DropsTopMip(Image.Format.RgtcRg, Normal, Normal, true, world)).IsTrue();
@@ -65,8 +65,8 @@ public sealed class AndroidTextureWorldFlagTests
     [TestCase]
     public void TheFlagGrantsNothingThePolicyDoesNot()
     {
-        AndroidTextureUploadPolicy withBc = LowTier() with { Bc1 = true, Bc3 = true, Bc5 = true };
-        foreach (AndroidTextureUploadPolicy policy in new[] { Plenty, withBc, Desktop })
+        Engine_TextureFormatPolicy withBc = LowTier() with { Bc1 = true, Bc3 = true, Bc5 = true };
+        foreach (Engine_TextureFormatPolicy policy in new[] { Plenty, withBc, Desktop })
         {
             foreach (Image.Format format in new[] { Image.Format.Dxt1, Image.Format.Dxt5, Image.Format.RgtcRg })
             {
@@ -86,16 +86,14 @@ public sealed class AndroidTextureWorldFlagTests
     [TestCase]
     public void AnUnmarkedUploadIsNotAWorldOne()
     {
-        foreach (Type type in new[] { typeof(AndroidTextureUpload), typeof(Engine_TextureUpload) })
+        Type type = typeof(Engine_TextureUpload);
+        foreach (string name in new[] { "CreateTexture", "SetImage", "CreateLayered" })
         {
-            foreach (string name in new[] { "CreateTexture", "SetImage", "CreateLayered" })
-            {
-                ParameterInfo world = type.GetMethod(name)!.GetParameters().Single(p => p.Name == "world");
-                AssertThat($"{type.Name}.{name}: {world.DefaultValue}").IsEqual($"{type.Name}.{name}: False");
-            }
+            ParameterInfo world = type.GetMethod(name)!.GetParameters().Single(p => p.Name == "world");
+            AssertThat($"{type.Name}.{name}: {world.DefaultValue}").IsEqual($"{type.Name}.{name}: False");
         }
 
-        ParameterInfo policy = typeof(AndroidTextureUploadPolicy).GetMethod("DropsTopMip")!.GetParameters().Single(p => p.Name == "world");
+        ParameterInfo policy = typeof(Engine_TextureFormatPolicy).GetMethod("DropsTopMip")!.GetParameters().Single(p => p.Name == "world");
         AssertThat(policy.DefaultValue).IsEqual(true);
     }
 
@@ -120,18 +118,15 @@ public sealed class AndroidTextureWorldFlagTests
     /// <summary>A policy in place of the captured one, which a desktop run never captures.</summary>
     private sealed class PolicyInPlace : IDisposable
     {
-        private static readonly FieldInfo Field =
-            typeof(AndroidTextureUpload).GetField("_policy", BindingFlags.NonPublic | BindingFlags.Static)!;
+        private readonly Engine_TextureFormatPolicy _previous = Engine_TexturePrepare.Policy;
 
-        private readonly object _previous = Field.GetValue(null)!;
+        public PolicyInPlace(Engine_TextureFormatPolicy policy) => Engine_TexturePrepare.SetPolicyForTests(policy);
 
-        public PolicyInPlace(AndroidTextureUploadPolicy policy) => Field.SetValue(null, policy);
-
-        public void Dispose() => Field.SetValue(null, _previous);
+        public void Dispose() => Engine_TexturePrepare.SetPolicyForTests(_previous);
     }
 
     private static Image Prepare(Image image, bool world) =>
-        (Image)typeof(AndroidTextureUpload).GetMethod("Prepare", BindingFlags.NonPublic | BindingFlags.Static)!
+        (Image)typeof(Engine_TexturePrepare).GetMethod("Prepare", BindingFlags.NonPublic | BindingFlags.Static)!
             .Invoke(null, new object[] { image, world })!;
 
     /// <summary>Whole 4x4 blocks in every level down to 1x1, as the game's textures are stored.</summary>
@@ -267,7 +262,7 @@ public sealed class AndroidTextureWorldFlagTests
     public void ASupportedFormatIsHandedBackAsItIs()
     {
         using Image source = Blocks(Image.Format.Dxt1, Colour, Colour);
-        foreach (AndroidTextureUploadPolicy allowed in new[] { Desktop, LowTier() with { Bc1 = true } })
+        foreach (Engine_TextureFormatPolicy allowed in new[] { Desktop, LowTier() with { Bc1 = true } })
         {
             using var policy = new PolicyInPlace(allowed);
             AssertThat(ReferenceEquals(Prepare(source, true), source)).IsTrue();
@@ -296,12 +291,12 @@ public sealed class AndroidTextureWorldFlagTests
     {
         using var policy = new PolicyInPlace(LowTier());
         using Image colour = Blocks(Image.Format.Dxt5, Colour, Colour);
-        using Image ahead = AndroidTextureUpload.PrepareAhead(colour);
+        using Image ahead = Engine_TexturePrepare.PrepareAhead(colour);
         AssertThat(ahead.GetFormat()).IsEqual(Image.Format.Astc4X4);
         AssertThat(ahead.GetWidth()).IsEqual(Colour);
 
         using Image normal = Blocks(Image.Format.RgtcRg, Normal, Normal);
-        using Image normalAhead = AndroidTextureUpload.PrepareAhead(normal);
+        using Image normalAhead = Engine_TexturePrepare.PrepareAhead(normal);
         AssertThat(normalAhead.GetWidth()).IsEqual(Normal / 2);
     }
 
@@ -314,35 +309,35 @@ public sealed class AndroidTextureWorldFlagTests
         using var policy = new PolicyInPlace(LowTier());
         using Image source = Blocks(Image.Format.Dxt1, Colour, Colour);
 
-        using (ImageTexture world = AndroidTextureUpload.CreateTexture(source, world: true))
+        using (ImageTexture world = Engine_TextureUpload.CreateTexture(source, world: true))
             AssertThat(world.GetWidth()).IsEqual(Colour / 2);
-        using (ImageTexture unmarked = AndroidTextureUpload.CreateTexture(source))
+        using (ImageTexture unmarked = Engine_TextureUpload.CreateTexture(source))
             AssertThat(unmarked.GetWidth()).IsEqual(Colour);
 
         // A replacement goes through the same rule as the texture it replaces.
-        using (ImageTexture swapped = AndroidTextureUpload.CreateTexture(source, world: true))
+        using (ImageTexture swapped = Engine_TextureUpload.CreateTexture(source, world: true))
         {
-            AndroidTextureUpload.SetImage(swapped, source, world: true);
+            Engine_TextureUpload.SetImage(swapped, source, world: true);
             AssertThat(swapped.GetWidth()).IsEqual(Colour / 2);
         }
 
-        using (ImageTexture unmarked = AndroidTextureUpload.CreateTexture(source))
+        using (ImageTexture unmarked = Engine_TextureUpload.CreateTexture(source))
         {
-            AndroidTextureUpload.SetImage(unmarked, source);
+            Engine_TextureUpload.SetImage(unmarked, source);
             AssertThat(unmarked.GetWidth()).IsEqual(Colour);
         }
 
         var layers = new Godot.Collections.Array<Image> { source, source };
         using (var array = new Texture2DArray())
         {
-            AssertThat(AndroidTextureUpload.CreateLayered(array, layers, world: true)).IsEqual(Error.Ok);
+            AssertThat(Engine_TextureUpload.CreateLayered(array, layers, world: true)).IsEqual(Error.Ok);
             AssertThat(array.GetWidth()).IsEqual(Colour / 2);
             AssertThat(array.GetLayers()).IsEqual(2);
         }
 
         using (var array = new Texture2DArray())
         {
-            AssertThat(AndroidTextureUpload.CreateLayered(array, layers)).IsEqual(Error.Ok);
+            AssertThat(Engine_TextureUpload.CreateLayered(array, layers)).IsEqual(Error.Ok);
             AssertThat(array.GetWidth()).IsEqual(Colour);
         }
 
@@ -350,20 +345,23 @@ public sealed class AndroidTextureWorldFlagTests
         AssertThat(source.GetFormat()).IsEqual(Image.Format.Dxt1);
     }
 
-    /// <summary>Desktop goes straight to Godot, whatever the flag says.</summary>
+    /// <summary>BC-capable GPUs upload supported compressed textures untouched regardless of the world flag.</summary>
     [TestCase]
     [RequireGodotRuntime]
     public void TheDesktopNeverShrinks()
     {
-        using var policy = new PolicyInPlace(LowTier());
         using Image source = Blocks(Image.Format.Dxt1, Colour, Colour);
-        using ImageTexture texture = Engine_TextureUpload.CreateTexture(source, world: true);
-        AssertThat(texture.GetWidth()).IsEqual(Colour);
-        Engine_TextureUpload.SetImage(texture, source, world: true);
-        AssertThat(texture.GetWidth()).IsEqual(Colour);
-        using var array = new Texture2DArray();
-        var layers = new Godot.Collections.Array<Image> { source };
-        AssertThat(Engine_TextureUpload.CreateLayered(array, layers, world: true)).IsEqual(Error.Ok);
-        AssertThat(array.GetWidth()).IsEqual(Colour);
+        foreach (Engine_TextureFormatPolicy allowed in new[] { Desktop, LowTier() with { Bc1 = true } })
+        {
+            using var policy = new PolicyInPlace(allowed);
+            using ImageTexture texture = Engine_TextureUpload.CreateTexture(source, world: true);
+            AssertThat(texture.GetWidth()).IsEqual(Colour);
+            Engine_TextureUpload.SetImage(texture, source, world: true);
+            AssertThat(texture.GetWidth()).IsEqual(Colour);
+            using var array = new Texture2DArray();
+            var layers = new Godot.Collections.Array<Image> { source };
+            AssertThat(Engine_TextureUpload.CreateLayered(array, layers, world: true)).IsEqual(Error.Ok);
+            AssertThat(array.GetWidth()).IsEqual(Colour);
+        }
     }
 }

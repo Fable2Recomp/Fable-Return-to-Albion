@@ -4,6 +4,7 @@ using System.Linq;
 using GdUnit4;
 using Godot;
 using Refii.AndroidRuntime;
+using Refii.Entities;
 using Refii.Launcher.Core;
 using Refii.Models;
 using static GdUnit4.Assertions;
@@ -52,12 +53,12 @@ public sealed class AndroidCharacterLodTests
     [TestCase]
     public void TheSettingIsOffUnlessSetAndClamped()
     {
-        AssertThat(AndroidCharacterFarLods.Wanted(new Dictionary<string, string>())).IsEqual(0f);
-        AssertThat(AndroidCharacterFarLods.Wanted(new Dictionary<string, string> { [AndroidCharacterFarLods.Key] = "5" })).IsEqual(5f);
-        AssertThat(AndroidCharacterFarLods.Wanted(new Dictionary<string, string> { [AndroidCharacterFarLods.Key] = "0.2" })).IsEqual(AndroidCharacterFarLods.MinCentimetres);
-        AssertThat(AndroidCharacterFarLods.Wanted(new Dictionary<string, string> { [AndroidCharacterFarLods.Key] = "500" })).IsEqual(AndroidCharacterFarLods.MaxCentimetres);
-        AssertThat(AndroidCharacterFarLods.CellsFor(0f).Length).IsEqual(0);
-        float[] cells = AndroidCharacterFarLods.CellsFor(4f);
+        AssertThat(Engine_CharacterFarLods.Wanted(new Dictionary<string, string>())).IsEqual(0f);
+        AssertThat(Engine_CharacterFarLods.Wanted(new Dictionary<string, string> { [Engine_CharacterFarLods.Key] = "5" })).IsEqual(5f);
+        AssertThat(Engine_CharacterFarLods.Wanted(new Dictionary<string, string> { [Engine_CharacterFarLods.Key] = "0.2" })).IsEqual(Engine_CharacterFarLods.MinCentimetres);
+        AssertThat(Engine_CharacterFarLods.Wanted(new Dictionary<string, string> { [Engine_CharacterFarLods.Key] = "500" })).IsEqual(Engine_CharacterFarLods.MaxCentimetres);
+        AssertThat(Engine_CharacterFarLods.CellsFor(0f).Length).IsEqual(0);
+        float[] cells = Engine_CharacterFarLods.CellsFor(4f);
         AssertThat(cells.Length).IsEqual(2);
         AssertThat(MathF.Abs(cells[0] - 0.04f) < 1e-6f && MathF.Abs(cells[1] - 0.1f) < 1e-6f).IsTrue();
     }
@@ -66,7 +67,7 @@ public sealed class AndroidCharacterLodTests
     public void ClusteringCutsAFineGridToItsCellsAndKeepsTheWinding()
     {
         (float[] positions, float[] normals, float[] uvs, uint[] indices) = Grid(40, 0.1f);
-        AndroidCharacterFarLods.Clustered level = AndroidCharacterFarLods.Cluster(positions, normals, uvs, indices, positions.Length / 3, 0.25f);
+        Engine_CharacterFarLods.Clustered level = Engine_CharacterFarLods.Cluster(positions, normals, uvs, indices, positions.Length / 3, 0.25f);
 
         // 3,200 triangles on a 4 x 4 cell (5 x 5 cell-corner) lattice: at most 2 x 5 x 5 triangles survive.
         AssertThat(level.Indices.Length / 3).IsGreater(0);
@@ -104,7 +105,7 @@ public sealed class AndroidCharacterLodTests
         int count = p1.Length / 3;
         float[] positions = p1.Concat(p2).ToArray(), normals = n1.Concat(n2).ToArray(), uvs = u1.Concat(u2).ToArray();
         uint[] indices = i1.Concat(i2.Select(i => i + (uint)count)).ToArray();
-        AndroidCharacterFarLods.Clustered level = AndroidCharacterFarLods.Cluster(positions, normals, uvs, indices, count * 2, 0.3f);
+        Engine_CharacterFarLods.Clustered level = Engine_CharacterFarLods.Cluster(positions, normals, uvs, indices, count * 2, 0.3f);
 
         AssertThat(level.Indices.Length).IsGreater(0);
         for (int t = 0; t < level.Indices.Length; t += 3)
@@ -137,13 +138,13 @@ public sealed class AndroidCharacterLodTests
         };
         geo.Lods.Add((0.04f, indices.Take(indices.Length / 2).ToArray()));
 
-        int kept = AndroidCharacterFarLods.Append(geo, new[] { 0.05f, 0.125f });
+        int kept = Engine_CharacterFarLods.Append(geo, new[] { 0.05f, 0.125f });
         AssertThat(kept).IsEqual(2);
         AssertThat(geo.Lods.Count).IsEqual(3);
 
         // Keyed past the shipped level by the step, then by its own cell; each smaller than the last.
-        AssertThat(geo.Lods[1].EdgeLength).IsEqual(MathF.Max(0.05f, 0.04f * AndroidCharacterFarLods.KeyStep));
-        AssertThat(geo.Lods[2].EdgeLength).IsEqual(MathF.Max(0.125f, geo.Lods[1].EdgeLength * AndroidCharacterFarLods.KeyStep));
+        AssertThat(geo.Lods[1].EdgeLength).IsEqual(MathF.Max(0.05f, 0.04f * Engine_CharacterFarLods.KeyStep));
+        AssertThat(geo.Lods[2].EdgeLength).IsEqual(MathF.Max(0.125f, geo.Lods[1].EdgeLength * Engine_CharacterFarLods.KeyStep));
         AssertThat(geo.Lods[1].Indices.Length < geo.Lods[0].Indices.Length).IsTrue();
         AssertThat(geo.Lods[2].Indices.Length < geo.Lods[1].Indices.Length).IsTrue();
 
@@ -171,14 +172,14 @@ public sealed class AndroidCharacterLodTests
         (float[] positions, float[] normals, float[] uvs, uint[] indices) = Grid(20);
         int vertices = positions.Length / 3;
         var rigid = new MdlGeometry { Positions = positions, Normals = normals, Uvs = uvs, Indices = indices };
-        AssertThat(AndroidCharacterFarLods.Append(rigid, new[] { 0.1f })).IsEqual(0);
+        AssertThat(Engine_CharacterFarLods.Append(rigid, new[] { 0.1f })).IsEqual(0);
 
         var cloth = new MdlGeometry
         {
             Positions = positions, Normals = normals, Uvs = uvs, Indices = indices, ClothRecord = 2,
             BoneIds = new int[vertices * 4], BoneWeights = new float[vertices * 4],
         };
-        AssertThat(AndroidCharacterFarLods.Append(cloth, new[] { 0.1f })).IsEqual(0);
+        AssertThat(Engine_CharacterFarLods.Append(cloth, new[] { 0.1f })).IsEqual(0);
         AssertThat(cloth.VertexCount).IsEqual(vertices);
     }
 
@@ -202,13 +203,13 @@ public sealed class AndroidCharacterLodTests
     [TestCase]
     public void TheUnionMergeDrawsWhatEachPieceDrawsAloneAtEveryDistance()
     {
-        var a = new AndroidBodyMerge.Piece(new[] { 0, 1, 2, 2, 1, 3, 3, 1, 4 }, 5,
+        var a = new Engine_BodyMerge.Piece(new[] { 0, 1, 2, 2, 1, 3, 3, 1, 4 }, 5,
             new SortedList<float, int[]> { [0.01f] = new[] { 0, 1, 2, 2, 1, 3 }, [0.05f] = new[] { 0, 1, 2 } });
-        var b = new AndroidBodyMerge.Piece(new[] { 0, 1, 2, 0, 2, 3 }, 4,
+        var b = new Engine_BodyMerge.Piece(new[] { 0, 1, 2, 0, 2, 3 }, 4,
             new SortedList<float, int[]> { [0.02f] = new[] { 0, 1, 2 } });
-        var c = new AndroidBodyMerge.Piece(new[] { 0, 1, 2 }, 3, new SortedList<float, int[]>());
+        var c = new Engine_BodyMerge.Piece(new[] { 0, 1, 2 }, 3, new SortedList<float, int[]>());
 
-        List<(float Key, int[] Indices)>? joined = AndroidBodyMerge.Join(new[] { a, b, c });
+        List<(float Key, int[] Indices)>? joined = Engine_BodyMerge.Join(new[] { a, b, c });
         AssertThat(joined).IsNotNull();
         AssertThat(joined!.Select(l => l.Key).ToArray()).IsEqual(new[] { 0.01f, 0.02f, 0.05f });
 
@@ -223,7 +224,7 @@ public sealed class AndroidCharacterLodTests
 
         // Every union level is smaller than the joined surface, as Godot requires.
         AssertThat(joined!.All(l => l.Indices.Length < full.Length)).IsTrue();
-        AssertThat(AndroidBodyMerge.Join(new[] { c, c })).IsNull();
+        AssertThat(Engine_BodyMerge.Join(new[] { c, c })).IsNull();
     }
 
     [TestCase]
@@ -240,7 +241,7 @@ public sealed class AndroidCharacterLodTests
         int Map(int v) => mapped.TryGetValue(v, out int at) ? at : mapped[v] = mapped.Count;
         bool Fur(int v) => v != 5;
 
-        Godot.Collections.Dictionary? cut = AndroidFurShellLods.Cut(levels, Fur, Map, 9);
+        Godot.Collections.Dictionary? cut = Engine_FurShellLods.Cut(levels, Fur, Map, 9);
         AssertThat(cut).IsNotNull();
         AssertThat(cut!.Count).IsEqual(2);
         AssertThat(cut[0.01f].AsInt32Array()).IsEqual(new[] { 0, 1, 2 });
@@ -248,26 +249,26 @@ public sealed class AndroidCharacterLodTests
         AssertThat(mapped.ContainsKey(5)).IsFalse();
 
         // A level no smaller than the shell itself is refused, as Godot would.
-        AssertThat(AndroidFurShellLods.Cut(levels, Fur, Map, 3)).IsNull();
-        AssertThat(AndroidFurShellLods.Cut(null, Fur, Map, 9)).IsNull();
+        AssertThat(Engine_FurShellLods.Cut(levels, Fur, Map, 3)).IsNull();
+        AssertThat(Engine_FurShellLods.Cut(null, Fur, Map, 9)).IsNull();
     }
 
     [TestCase]
     public void TheBiasAndFarShadingAreLiveKeysWithNeutralDefaults()
     {
-        AssertThat(AndroidCharacterLevers.WantedBias(new Dictionary<string, string>())).IsEqual(1f);
-        AssertThat(AndroidCharacterLevers.WantedBias(new Dictionary<string, string> { [AndroidCharacterLevers.LodBiasKey] = "0.5" })).IsEqual(0.5f);
-        AssertThat(AndroidCharacterLevers.WantedBias(new Dictionary<string, string> { [AndroidCharacterLevers.LodBiasKey] = "0" })).IsEqual(1f);
-        AssertThat(AndroidCharacterLevers.WantedBias(new Dictionary<string, string> { [AndroidCharacterLevers.LodBiasKey] = "9" })).IsEqual(4f);
-        AssertThat(AndroidCharacterLevers.WantedMetres(new Dictionary<string, string>())).IsEqual(0f);
-        AssertThat(AndroidCharacterLevers.WantedMetres(new Dictionary<string, string> { [AndroidCharacterLevers.FarShadingKey] = "20" })).IsEqual(20f);
-        AssertThat(AndroidCharacterLevers.Idle(0f, 1f, 0, 0)).IsTrue();
-        AssertThat(AndroidCharacterLevers.Idle(20f, 1f, 0, 0)).IsFalse();
-        AssertThat(AndroidCharacterLevers.Idle(0f, 0.5f, 0, 0)).IsFalse();
-        AssertThat(AndroidCharacterLevers.Idle(0f, 1f, 3, 0)).IsFalse();
-        AssertThat(AndroidCharacterLevers.Idle(0f, 1f, 0, 5)).IsFalse();
-        AssertThat(AndroidFurShellLods.Wanted(new Dictionary<string, string>())).IsFalse();
-        AssertThat(AndroidBodyMerge.Wanted(new Dictionary<string, string>())).IsTrue();
+        AssertThat(Engine_CharacterLevers.WantedBias(new Dictionary<string, string>())).IsEqual(1f);
+        AssertThat(Engine_CharacterLevers.WantedBias(new Dictionary<string, string> { [Engine_CharacterLevers.LodBiasKey] = "0.5" })).IsEqual(0.5f);
+        AssertThat(Engine_CharacterLevers.WantedBias(new Dictionary<string, string> { [Engine_CharacterLevers.LodBiasKey] = "0" })).IsEqual(1f);
+        AssertThat(Engine_CharacterLevers.WantedBias(new Dictionary<string, string> { [Engine_CharacterLevers.LodBiasKey] = "9" })).IsEqual(4f);
+        AssertThat(Engine_CharacterLevers.WantedMetres(new Dictionary<string, string>())).IsEqual(0f);
+        AssertThat(Engine_CharacterLevers.WantedMetres(new Dictionary<string, string> { [Engine_CharacterLevers.FarShadingKey] = "20" })).IsEqual(20f);
+        AssertThat(Engine_CharacterLevers.Idle(0f, 1f, 0, 0)).IsTrue();
+        AssertThat(Engine_CharacterLevers.Idle(20f, 1f, 0, 0)).IsFalse();
+        AssertThat(Engine_CharacterLevers.Idle(0f, 0.5f, 0, 0)).IsFalse();
+        AssertThat(Engine_CharacterLevers.Idle(0f, 1f, 3, 0)).IsFalse();
+        AssertThat(Engine_CharacterLevers.Idle(0f, 1f, 0, 5)).IsFalse();
+        AssertThat(Engine_FurShellLods.Wanted(new Dictionary<string, string>())).IsFalse();
+        AssertThat(Engine_BodyMerge.Wanted(new Dictionary<string, string>())).IsTrue();
     }
 
     [TestCase]
@@ -276,18 +277,37 @@ public sealed class AndroidCharacterLodTests
         var expected = new Dictionary<string, string>
         {
             [Engine_MdlAutoLod.SkinnedKey] = "false",
-            [AndroidCharacterFarLods.Key] = "0",
-            [AndroidCharacterLevers.LodBiasKey] = "1",
-            [AndroidCharacterLevers.FarShadingKey] = "0",
-            [AndroidFurShellLods.Key] = "false",
-            [AndroidBodyMerge.Key] = "true",
+            [Engine_CharacterFarLods.Key] = "0",
+            [Engine_CharacterLevers.LodBiasKey] = "1",
+            [Engine_CharacterLevers.FarShadingKey] = "0",
+            [Engine_FurShellLods.Key] = "false",
+            [Engine_BodyMerge.Key] = "true",
         };
         foreach ((string key, string value) in expected)
         {
-            RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
+            RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == key);
             AssertThat(row).OverrideFailureMessage(key).IsNotNull();
             AssertThat(row!.DefaultValue).OverrideFailureMessage(key).IsEqual(value);
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).OverrideFailureMessage(key).IsTrue();
+            AssertThat(SettingMetadata.HasExplicit(key)).OverrideFailureMessage(key).IsTrue();
         }
     }
+
+    [TestCase]
+    public void MdlMeshTracksGeneratedAndCharacterFarLodCountsForSurfaceLodsMeta()
+    {
+        string repoRoot = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(GetSourcePath())!, "../../.."));
+        string mdlMesh = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "Godot/src/Engine/mdl/Engine_MdlMesh.cs")).Replace("\r\n", "\n");
+        AssertThat(mdlMesh).Contains("lodsAttached += Engine_CharacterFarLods.Append(info, surfaces);");
+        AssertThat(mdlMesh).Contains("lodsAttached += levels.Lods.Count;");
+
+        string farLodsSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "Godot/src/Engine/mdl/Engine_CharacterFarLods.cs"));
+        AssertThat(farLodsSrc).Contains("Engine_ArrayMeshes.StripSurfaceLods");
+        AssertThat(farLodsSrc).NotContains("IsAndroid");
+
+        string furQualitySrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "Godot/src/Engine/material/Engine_FurQuality.cs"));
+        AssertThat(furQualitySrc).Contains("Engine_ArrayMeshes.StripSurfaceLods");
+        AssertThat(furQualitySrc).NotContains("IsAndroid");
+    }
+
+    private static string GetSourcePath([System.Runtime.CompilerServices.CallerFilePath] string source = "") => source;
 }

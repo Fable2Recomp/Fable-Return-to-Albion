@@ -308,14 +308,14 @@ public static class Engine_LevelShadowPrebuild
 						out int _,
 						out string _) && worldBvh is not null)
 					{
-						Refii.AndroidRuntime.AndroidBakedShadows.BetweenSteps();
+						Engine_BakePolicy.BetweenSteps();
 						if (!shadowValid)
 						{
 							shadowContainer = Engine_LevelShadowMaps.BakeFromBvh(
 								worldBvh, bakeLights, resolution, lightsPerMap, placedReach, interiorReach);
 						}
 
-						Refii.AndroidRuntime.AndroidBakedShadows.BetweenSteps();
+						Engine_BakePolicy.BetweenSteps();
 
 						if (!aoValid)
 						{
@@ -389,7 +389,7 @@ public static class Engine_LevelShadowPrebuild
 					failed++;
 				}
 
-				Refii.AndroidRuntime.AndroidBakedShadows.AfterArea();
+				Engine_BakePolicy.AfterArea();
 				done++;
 				report?.Invoke(new Progress(done, total, built, upToDate, failed, scenarioEntry.Name));
 			}
@@ -401,7 +401,7 @@ public static class Engine_LevelShadowPrebuild
 			Engine_ModelSelfAo.ClearMemoryCache();
 			if (built > 0)
 			{
-				GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+				Engine_BakePolicy.TryArmLohCompactionOnce();
 				GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
 			}
 		}
@@ -419,7 +419,7 @@ public static class Engine_LevelShadowPrebuild
 	{
 		if (Refii.Core.Engine_AppRoot.IsTestHost ||
 		    Refii.Models.Engine_ClassicMaterial.Active ||
-		    Refii.AndroidRuntime.AndroidBakedShadows.LevelsIgnoreBakes)
+		    Engine_BakePolicy.LevelsIgnoreBakes)
 		{
 			return;
 		}
@@ -529,7 +529,7 @@ public static class Engine_LevelShadowPrebuild
 
 		if (Refii.Core.Engine_AppRoot.IsTestHost ||
 		    Refii.Models.Engine_ClassicMaterial.Active ||
-		    Refii.AndroidRuntime.AndroidBakedShadows.LevelsIgnoreBakes)
+		    Engine_BakePolicy.LevelsIgnoreBakes)
 		{
 			return;
 		}
@@ -538,7 +538,7 @@ public static class Engine_LevelShadowPrebuild
 		int lightsPerMap = Engine_LevelShadowMaps.ConfiguredLightsPerMap;
 		float placedReach = Engine_LevelLights.PlacedRange;
 		float interiorReach = Engine_LevelLights.BuildingInteriorReachScale;
-		bool bakeAo = Engine_LevelAmbientOcclusion.BakedAoEnabled && Refii.AndroidRuntime.AndroidBakedShadows.InGameBakesAo;
+		bool bakeAo = Engine_LevelAmbientOcclusion.BakedAoEnabled && Engine_BakePolicy.InGameBakesAo;
 
 		string safeGdbPath = gdbPath ?? string.Empty;
 		string diskPath = Engine_LevelShadowMaps.GetShadowMapDiskPath(snapshot, safeGdbPath);
@@ -791,7 +791,7 @@ public static class Engine_LevelShadowPrebuild
 					Volatile.Write(ref _loadBakeStatus, string.Empty);
 				}
 
-				Refii.AndroidRuntime.AndroidBakedShadows.AfterInGameBake();
+				Engine_BakePolicy.AfterInGameBake();
 			}
 		})
 		{

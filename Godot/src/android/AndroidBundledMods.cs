@@ -26,11 +26,16 @@ public static class AndroidBundledMods
     /// <param name="target">Where the trees are unpacked (<c>Engine_AppRoot.BundledModsDirectory</c>).</param>
     /// <param name="modsRoot">The mods folder.</param>
     /// <returns>One line per mod, as <see cref="ModBundled.Install"/> reports it; empty without an archive.</returns>
-    public static List<string> Install(string target, string modsRoot)
+    public static List<string> Install(
+        string target,
+        string modsRoot,
+        string? modExtension = null,
+        string? resource = null)
     {
-        if (!Godot.FileAccess.FileExists(Resource)) return new List<string>();
-        Unpack(Godot.FileAccess.GetFileAsBytes(Resource), target);
-        return ModBundled.Install(target, modsRoot, Refii.Core.Engine_Title.Active.ModExtension);
+        string archiveResource = resource ?? Resource;
+        if (!Godot.FileAccess.FileExists(archiveResource)) return new List<string>();
+        Unpack(Godot.FileAccess.GetFileAsBytes(archiveResource), target);
+        return ModBundled.Install(target, modsRoot, modExtension ?? Refii.Core.Engine_Title.Active.ModExtension);
     }
 
     /// <summary>Replaces <paramref name="target"/> with the archive's trees unless it already holds this archive.</summary>

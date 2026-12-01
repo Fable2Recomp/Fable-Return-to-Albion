@@ -16,7 +16,7 @@ public class ModFrameTests
 	private static string Source(string relative, [CallerFilePath] string here = "") =>
 		File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "../../../src", relative)));
 
-	private static readonly string[] Hosts = { "game/GameSession.cs", "android/AndroidGameHost.cs" };
+	private static readonly string[] Hosts = { "game/GameSession.cs" };
 
 	[TestCase]
 	public void EveryHostPumpsAndStopsTheMods()

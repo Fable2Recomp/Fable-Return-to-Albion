@@ -742,7 +742,7 @@ public static class Engine_LevelShadowMaps
 			return true;
 		}
 
-		if (Refii.AndroidRuntime.AndroidBakedShadows.LevelsIgnoreBakes)
+		if (Engine_BakePolicy.LevelsIgnoreBakes)
 		{
 			Clear();
 			return true;
@@ -836,7 +836,7 @@ public static class Engine_LevelShadowMaps
 		bool stillActive;
 		lock (ActiveScenarioGate)
 		{
-			stillActive = !Refii.AndroidRuntime.AndroidBakedShadows.LevelsIgnoreBakes &&
+			stillActive = !Engine_BakePolicy.LevelsIgnoreBakes &&
 				string.Equals(_activeScenarioKey, expectedKey, StringComparison.OrdinalIgnoreCase);
 		}
 

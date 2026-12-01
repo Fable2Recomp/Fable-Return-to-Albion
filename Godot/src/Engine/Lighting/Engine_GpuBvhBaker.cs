@@ -99,15 +99,15 @@ public static class Engine_GpuBvhBaker
 	}
 
 	/// <summary>
-	/// Creates a shared <see cref="GpuBakeSession"/> on the calling worker thread when supported by the
-	/// current platform (<see cref="Refii.AndroidRuntime.AndroidBakedShadows.SharesLocalBakeDevice"/>).
+	/// Creates a shared <see cref="GpuBakeSession"/> on the calling worker thread when supported by
+	/// the bake policy (<see cref="Engine_BakePolicy.SharesLocalBakeDevice"/>).
 	/// </summary>
 	internal static GpuBakeSession? TryCreateSession(Engine_LevelShadowMaps.BvhTree worldBvh)
 	{
 		if (worldBvh.TriangleCount <= 0 ||
 		    Engine_AppRoot.IsTestHost ||
 		    Engine_RdHealth.IsDeviceLost ||
-		    !Refii.AndroidRuntime.AndroidBakedShadows.SharesLocalBakeDevice)
+		    !Engine_BakePolicy.SharesLocalBakeDevice)
 		{
 			return null;
 		}
@@ -1340,7 +1340,7 @@ void main() {
 
 			long bytesPerLight = (long)tileTotalSize * tileTotalSize * sizeof(uint);
 			int hardCapLights = (int)Math.Clamp(
-				Math.Min(Refii.AndroidRuntime.AndroidBakedShadows.ShadowBatchLights(64), 32L * 1024L * 1024L / Math.Max(1L, bytesPerLight)),
+				Math.Min(Engine_BakePolicy.ShadowBatchLights(64), 32L * 1024L * 1024L / Math.Max(1L, bytesPerLight)),
 				1L,
 				lights.Count);
 			int currentBatchLights = Math.Clamp(
@@ -1773,7 +1773,7 @@ void main() {
 
 			int desktopMaxRows = terrainW >= 7168 ? 256 : 512;
 			int maxStripH = Math.Clamp(
-				Refii.AndroidRuntime.AndroidBakedShadows.AoStripRows(terrainW, desktopMaxRows),
+				Engine_BakePolicy.AoStripRows(terrainW, desktopMaxRows),
 				1,
 				terrainH);
 			bool initialPaceLive = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
@@ -1890,7 +1890,7 @@ void main() {
 				byte[] filterPush = new byte[32];
 				int traceGroupsX = (terrainW + 7) / 8;
 				int filterGroupsX = traceGroupsX;
-				int traceColumns = Refii.AndroidRuntime.AndroidBakedShadows.AoTraceColumns(terrainW, maxStripH + 4);
+				int traceColumns = Engine_BakePolicy.AoTraceColumns(terrainW, maxStripH + 4);
 				float minHCopy = terrainMinH;
 
 				int rowOffset = 0;
@@ -1939,7 +1939,7 @@ void main() {
 					if (traceColumns < terrainW)
 					{
 						pendingSubmission = true;
-						if (!Refii.AndroidRuntime.AndroidBakedShadows.TraceAoInPieces(rd, tracePipeline, traceSet, tracePush,
+						if (!Engine_BakePolicy.TraceAoInPieces(rd, tracePipeline, traceSet, tracePush,
 							    traceColumns, terrainW, traceGroupsY, filterPipeline, filterSet, filterPush, filterGroupsX, filterGroupsY))
 						{
 							pendingSubmission = false;

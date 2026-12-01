@@ -15,76 +15,10 @@ public class AndroidCustomControlsTests
     [AfterTest]
     public void BackToDefaults()
     {
-        AndroidPadRemap.Reset();
-        AndroidPadRemap.Suppress = false;
         AndroidTouchCustomLayout.Load(Path.Combine(Refii.Tests.TestTemp.Root, "refii-none-" + Guid.NewGuid().ToString("N") + ".json"));
     }
 
     private static string Temp(string name) => Path.Combine(Refii.Tests.TestTemp.Root, "refii-" + name + "-" + Guid.NewGuid().ToString("N") + ".json");
-
-    [TestCase]
-    public void TestARemapSwapsSoEveryButtonStaysReachable()
-    {
-        AssertThat(AndroidPadRemap.IsDefault).IsTrue();
-        // Physical B now presses the game's A, and physical A takes A's old place: the game's B.
-        AndroidPadRemap.Assign("A", "B");
-        AssertThat(AndroidPadRemap.SourceOf("A")).IsEqual("B");
-        AssertThat(AndroidPadRemap.SourceOf("B")).IsEqual("A");
-        uint buttons = GameInput.ButtonB, lt = 0, rt = 0;
-        AndroidPadRemap.Apply(ref buttons, ref lt, ref rt);
-        AssertThat(buttons).IsEqual(GameInput.ButtonA);
-        buttons = GameInput.ButtonA | GameInput.ButtonX;
-        AndroidPadRemap.Apply(ref buttons, ref lt, ref rt);
-        AssertThat(buttons).IsEqual(GameInput.ButtonB | GameInput.ButtonX);
-    }
-
-    [TestCase]
-    public void TestTriggersAndButtonsTradePlaces()
-    {
-        // The game's LT from physical LB: a press is a full pull. LB's old place, the game's LB, takes the trigger,
-        // pressing once the trigger is past the XInput threshold; a trigger to trigger keeps its travel.
-        AndroidPadRemap.Assign("LT", "LB");
-        uint buttons = GameInput.LeftShoulder, lt = 0, rt = 120;
-        AndroidPadRemap.Apply(ref buttons, ref lt, ref rt);
-        AssertThat(lt).IsEqual(255u);
-        AssertThat(rt).IsEqual(120u);
-        AssertThat(buttons).IsEqual(0u);
-        buttons = 0; lt = 200; rt = 0;
-        AndroidPadRemap.Apply(ref buttons, ref lt, ref rt);
-        AssertThat(buttons).IsEqual(GameInput.LeftShoulder);
-        AssertThat(lt).IsEqual(0u);
-    }
-
-    [TestCase]
-    public void TestTheOpenMenuHoldsThePadBack()
-    {
-        AndroidPadRemap.Suppress = true;
-        uint buttons = GameInput.ButtonA, lt = 255, rt = 255;
-        AndroidPadRemap.Apply(ref buttons, ref lt, ref rt);
-        AssertThat(buttons).IsEqual(0u);
-        AssertThat(lt + rt).IsEqual(0u);
-    }
-
-    [TestCase]
-    public void TestTheMapSavesOnlyItsChanges()
-    {
-        string path = Temp("map");
-        try
-        {
-            AndroidPadRemap.Assign("X", "Y");
-            AndroidPadRemap.Save(path);
-            AssertThat(File.ReadAllText(path)).Contains("\"X\":\"Y\"");
-            AndroidPadRemap.Reset();
-            AndroidPadRemap.Load(path);
-            AssertThat(AndroidPadRemap.SourceOf("X")).IsEqual("Y");
-            AssertThat(AndroidPadRemap.SourceOf("Y")).IsEqual("X");
-            // Back to the default, the file goes.
-            AndroidPadRemap.Reset();
-            AndroidPadRemap.Save(path);
-            AssertThat(File.Exists(path)).IsFalse();
-        }
-        finally { File.Delete(path); }
-    }
 
     private static TouchControl Button(string id, Rect2 bounds) =>
         new(id, TouchControlKind.Button, bounds, true, 0u, TouchTrigger.None, id, "", Colors.White);

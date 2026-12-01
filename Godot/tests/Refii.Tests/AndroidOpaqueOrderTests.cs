@@ -62,29 +62,27 @@ public sealed class AndroidOpaqueOrderTests
         {
             RuntimeCVarDefinition row = RuntimeCVarSet.All.First(d => d.Name == key);
             AssertThat(row.DefaultValue).IsEqual("0");
-            bool offered = GraphicsPresets.Offered;
+            SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
             try
             {
-                GraphicsPresets.Offered = true;
-                AssertThat(AndroidSettingNames.Name(key)).IsNotNull();
+                AssertThat(SettingMetadata.Label(key)).IsNotNull();
             }
-            finally { GraphicsPresets.Offered = offered; }
+            finally { SettingMetadata.CapabilitiesOverride = null; }
         }
     }
 
-    /// <summary>The front-to-back switch: off by default, named for a phone, and nothing on an engine without the patch.</summary>
+    /// <summary>The lossless front-to-back switch defaults on, named for a phone, and does nothing on an engine without the patch.</summary>
     [TestCase, RequireGodotRuntime]
-    public void FrontToBackIsOffByDefaultAndLeavesAnUnpatchedEngineAlone()
+    public void FrontToBackIsOnByDefaultAndLeavesAnUnpatchedEngineAlone()
     {
         RuntimeCVarDefinition row = RuntimeCVarSet.All.First(d => d.Name == Engine_MobileOpaqueOrder.FrontToBackKey);
-        AssertThat(row.DefaultValue).IsEqual("false");
-        bool offered = GraphicsPresets.Offered;
+        AssertThat(row.DefaultValue).IsEqual("true");
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
         try
         {
-            GraphicsPresets.Offered = true;
-            AssertThat(AndroidSettingNames.Name(Engine_MobileOpaqueOrder.FrontToBackKey)).IsNotNull();
+            AssertThat(SettingMetadata.Label(Engine_MobileOpaqueOrder.FrontToBackKey)).IsNotNull();
         }
-        finally { GraphicsPresets.Offered = offered; }
+        finally { SettingMetadata.CapabilitiesOverride = null; }
 
         // The desktop's official engine has no such setting: asking for the order must not create it.
         bool known = Godot.ProjectSettings.HasSetting(Engine_MobileOpaqueOrder.FrontToBackSetting);

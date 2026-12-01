@@ -54,6 +54,35 @@ public static partial class Engine_AppRoot
 		AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase) ||
 		System.Environment.CommandLine.Contains("testhost", StringComparison.OrdinalIgnoreCase);
 
+	/// <summary>
+	/// True when executing inside ANY automated test runner: either headless .NET <c>testhost</c>
+	/// or a GdUnit4 <c>[RequireGodotRuntime]</c> child <c>Godot</c> process. Unlike <see cref="IsTestHost"/>,
+	/// this stays true inside Godot runtime tests so persistent disk caches never read or pollute the
+	/// user's cache directory unless a test explicitly opts in.
+	/// </summary>
+	public static readonly bool IsAnyTestRunner = DetectTestRunner();
+
+	private static bool DetectTestRunner()
+	{
+		if (IsTestHost ||
+			System.Environment.CommandLine.Contains("gdunit", StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+
+		foreach (System.Reflection.Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+		{
+			string? name = assembly.GetName().Name;
+			if (string.Equals(name, "gdUnit4.api", StringComparison.OrdinalIgnoreCase) ||
+				string.Equals(name, "Refii.Tests", StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/// <summary>True when running from an exported template rather than the editor.</summary>
 	public static bool IsExported
 	{

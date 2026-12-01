@@ -59,19 +59,20 @@ public sealed class LiteFoldFableModelTests
         .ToArray();
 
     [TestCase]
-    public void TheKeyIsRegisteredOffWithAPlayersName()
+    public void TheKeyIsRegisteredOnWithAPlayersName()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_ShaderVariant.FoldFableModelKey);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_ShaderVariant.FoldFableModelKey);
         AssertThat(row).IsNotNull();
-        AssertThat(row!.DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_ShaderVariant.FoldFableModelKey)).IsTrue();
+        AssertThat(row!.DefaultValue).IsEqual("true");
+        AssertThat(SettingMetadata.HasExplicit(Engine_ShaderVariant.FoldFableModelKey)).IsTrue();
         AssertThat(Engine_ShaderVariant.FoldFableModel).IsEqual(Define);
     }
 
     [TestCase]
-    public void UnsetIsOffAndTrueIsOn()
+    public void UnsetIsOnAndFalseIsOff()
     {
-        AssertThat(Engine_ShaderVariant.FoldFableModelWanted(new Dictionary<string, string>())).IsFalse();
+        AssertThat(Engine_ShaderVariant.FoldFableModelWanted(new Dictionary<string, string>())).IsTrue();
+        AssertThat(Engine_ShaderVariant.FoldFableModelWanted(new Dictionary<string, string> { [Engine_ShaderVariant.FoldFableModelKey] = "false" })).IsFalse();
         AssertThat(Engine_ShaderVariant.FoldFableModelWanted(new Dictionary<string, string> { [Engine_ShaderVariant.FoldFableModelKey] = "true" })).IsTrue();
         AssertThat(Engine_ShaderVariant.LeverDefines(true)).IsEqual(new[] { Define });
         AssertThat(Engine_ShaderVariant.LeverDefines(false)).IsEmpty();

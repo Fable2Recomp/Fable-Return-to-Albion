@@ -280,24 +280,20 @@ public class EngineArrivalFitTests
 	}
 
 	[TestCase]
-	public void ThePerformancePresetTurnsItOnAndADesktopKeepsItOff()
+	public void TheMobileLowPresetsTurnItOnAndForwardPlusKeepsItOff()
 	{
-		// Phones: Low on (the S10e's paired walks), High and Ultra off (the S25+ runs at full speed
-		// and measured nothing for its latency); a phone still on Low takes it on its next
-		// start (revision 6).
-		AssertThat(GraphicsPresets.LowValues[Engine_TickTimeline.ArrivalFitKey]).IsEqual("true");
-		AssertThat(GraphicsPresets.HighValues[Engine_TickTimeline.ArrivalFitKey]).IsEqual("false");
-		AssertThat(GraphicsPresets.UltraValues[Engine_TickTimeline.ArrivalFitKey]).IsEqual("false");
-		AssertThat(GraphicsPresets.Revision).IsGreaterEqual(6);
-		var phone = new Dictionary<string, string> { [GraphicsPresets.Key] = GraphicsPresets.Low, [GraphicsPresets.RevisionKey] = "5" };
-		AssertThat(GraphicsPresets.Upgrade(phone)).IsTrue();
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("true");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("true");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("false");
+		AssertThat(GraphicsPresets.Values(GraphicsPresets.High, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("false");
+		AssertThat(GraphicsPresets.Revision).IsGreaterEqual(22);
+		var phone = new Dictionary<string, string> { [GraphicsPresets.Key] = "android_low", [GraphicsPresets.RevisionKey] = "5" };
+		AssertThat(GraphicsPresets.Upgrade(phone, SettingMetadata.MobilePhone)).IsTrue();
 		AssertThat(phone[Engine_TickTimeline.ArrivalFitKey]).IsEqual("true");
 
-		// A desktop: the presets are neither offered nor written, so the key keeps its default, off.
-		bool offered = GraphicsPresets.Offered;
+		SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
 		try
 		{
-			GraphicsPresets.Offered = false;
 			var model = new RuntimeSettingsModel();
 			model.Values.Remove(GraphicsPresets.Key);
 			AssertThat(model.RefreshGraphicsPreset(Engine_TickTimeline.ArrivalFitKey)).IsFalse();
@@ -305,7 +301,7 @@ public class EngineArrivalFitTests
 		}
 		finally
 		{
-			GraphicsPresets.Offered = offered;
+			SettingMetadata.CapabilitiesOverride = null;
 		}
 	}
 

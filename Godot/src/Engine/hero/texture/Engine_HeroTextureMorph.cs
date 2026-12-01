@@ -775,6 +775,7 @@ public static partial class Engine_HeroTextureMorph
         private readonly string? _cacheKey;
         private readonly long _epoch;
         private readonly string? _stored;
+        private readonly bool _fromDisk;
         private bool _disposed;
 
         internal PreparedComposite(Texture2D? ready)
@@ -782,12 +783,13 @@ public static partial class Engine_HeroTextureMorph
             Ready = ready;
         }
 
-        internal PreparedComposite(string cacheKey, long epoch, Image cpuImage, string? stored)
+        internal PreparedComposite(string cacheKey, long epoch, Image cpuImage, string? stored, bool fromDisk = false)
         {
             _cacheKey = cacheKey;
             _epoch = epoch;
             CpuImage = cpuImage;
             _stored = stored;
+            _fromDisk = fromDisk;
         }
 
         public Texture2D? CommitOnMainThread()
@@ -819,8 +821,10 @@ public static partial class Engine_HeroTextureMorph
                 }
             }
 
-            ImageTexture texture = StoredUpload(CpuImage, _stored)
-                ?? Refii.Textures.Engine_TextureUpload.CreateTextureOnMainThread(CpuImage, world: true);
+            ImageTexture texture = _fromDisk
+                ? Refii.Textures.Engine_TextureUpload.CreateTextureOnMainThread(CpuImage, world: false)
+                : StoredUploadOnMainThread(CpuImage, _stored)
+                    ?? Refii.Textures.Engine_TextureUpload.CreateTextureOnMainThread(CpuImage, world: true);
             Engine_TexLibrary.RegisterCpuImage(texture, CpuImage);
             Ready = Publish(_cacheKey, _epoch, texture);
             CpuImage = null;
@@ -901,10 +905,10 @@ public static partial class Engine_HeroTextureMorph
             }
         }
 
-        if (TryStoredComposite(cacheKey, original, layers, overlays, out string? stored) is { } kept)
+        if (TryStoredCompositeImage(cacheKey, original, layers, overlays, out string? stored) is { } diskImage)
         {
             System.Threading.Interlocked.Increment(ref _compositesFromDisk);
-            return new PreparedComposite(Publish(cacheKey, epoch, kept));
+            return new PreparedComposite(cacheKey, epoch, diskImage, stored: null, fromDisk: true);
         }
 
         return BuildCompositePrepared(original, layers, overlays, map, cacheKey, epoch, stored);
@@ -1025,14 +1029,42 @@ public static partial class Engine_HeroTextureMorph
         string cacheKey,
         long epoch)
     {
-        if (TryStoredComposite(cacheKey, original, layers, overlays, out string? stored) is { } kept)
+        if (TryStoredCompositeImage(cacheKey, original, layers, overlays, out string? stored) is { } diskImage)
         {
             System.Threading.Interlocked.Increment(ref _compositesFromDisk);
-            return new PreparedComposite(Publish(cacheKey, epoch, kept));
+            return new PreparedComposite(cacheKey, epoch, diskImage, stored: null, fromDisk: true);
         }
 
         return BuildCompositePrepared(original, layers, overlays, map, cacheKey, epoch, stored);
     }
+
+    private static Image? TryStoredCompositeImage(
+        string cacheKey,
+        uint original,
+        Refii.Host.HostBridge.GuestTextureLayer[] layers,
+        Refii.Host.HostBridge.GuestTextureLayer[] overlays,
+        out string? stored)
+    {
+        stored = Refii.Textures.Engine_CompositeCache.Name(cacheKey, original, layers, overlays);
+        return stored is null ? null : Refii.Textures.Engine_CompositeCache.TryLoadImage(stored);
+    }
+
+    private static string? KeepAs(
+        string? stored,
+        string cacheKey,
+        uint original,
+        Refii.Host.HostBridge.GuestTextureLayer[] layers,
+        Refii.Host.HostBridge.GuestTextureLayer[] overlays) =>
+        stored is not null && Refii.Textures.Engine_CompositeCache.Name(cacheKey, original, layers, overlays) == stored ? stored : null;
+
+    private static ImageTexture? StoredUpload(Image image, string? stored) =>
+        stored is null ? null : Refii.Textures.Engine_CompositeCache.UploadAndStore(image, stored);
+
+    private static ImageTexture? StoredUploadOnMainThread(Image image, string? stored) =>
+        stored is null ? null : Refii.Textures.Engine_CompositeCache.UploadAndStoreOnMainThread(image, stored);
+
+    private static int UnsetSourceMegabytes() =>
+        Refii.Core.Engine_MemoryTier.IsLowRam ? Refii.Core.Engine_MemoryTier.LowRamHeroSourceMegabytes : DefaultSourceBudgetMb;
 
     private static PreparedComposite? BuildCompositePrepared(
         uint original,

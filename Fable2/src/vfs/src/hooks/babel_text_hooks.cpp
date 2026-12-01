@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <mutex>
 #include <unordered_map>
@@ -125,22 +127,36 @@ REX_EXTERN(rex_lh_malloc_impl) {
 // pointer handed out again, and a second free of a pointer still recorded logs BOTH chains
 // (first free, second free) — the double free itself, at the moment it happens.
 // ---------------------------------------------------------------------------
-// Android's guard is babel_text_hooks_android.cpp, which CMake builds in place of this one.
-#if !defined(__ANDROID__)
+// Unified lock-free 64K-slot double-free guard by default; opt in to the full mutex + map +
+// stack-walk diagnostics with REFII_DOUBLE_FREE_BACKTRACE=1.
 namespace {
 
 constexpr std::size_t kGuardFrames = 8u;
 constexpr std::size_t kGuardMaxEntries = 1u << 21;
+constexpr uint32_t kGuardSlotBits = 16u;
 
 struct FreeRecord {
     std::array<uint32_t, kGuardFrames> chain{};
     uint64_t seq = 0u;
 };
 
+std::array<std::atomic<uint32_t>, 1u << kGuardSlotBits> g_guard_slots{};
 std::mutex g_guard_mutex;
 std::unordered_map<uint32_t, FreeRecord> g_guard_freed;
 uint64_t g_guard_seq = 0u;
 std::atomic<uint32_t> g_guard_reports{0};
+
+bool DoubleFreeBacktraceEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("REFII_DOUBLE_FREE_BACKTRACE");
+        return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
+std::atomic<uint32_t>& GuardSlot(uint32_t block) {
+    return g_guard_slots[((block >> 3) * 0x9E3779B1u) >> (32u - kGuardSlotBits)];
+}
 
 /// The guest caller chain: the return address, then the title's own back chain (word at [r1],
 /// saved LR at back-chain - 8), as the thread dumper walks it — ONLY inside this thread's stack.
@@ -188,6 +204,11 @@ REX_EXTERN(rex_lhHeap_Alloc) {
     __imp__rex_lhHeap_Alloc(ctx, base);
     const uint32_t block = ctx.r3.u32;
     if (block != 0u) {
+        if (!DoubleFreeBacktraceEnabled()) {
+            uint32_t expected = block;
+            GuardSlot(block).compare_exchange_strong(expected, 0u, std::memory_order_relaxed);
+            return;
+        }
         std::lock_guard<std::mutex> lock(g_guard_mutex);
         g_guard_freed.erase(block);
     }
@@ -197,6 +218,19 @@ REX_EXTERN(rex_lhHeap_Free) {
     REX_FUNC_PROLOGUE();
     const uint32_t block = ctx.r3.u32;
     if (block != 0u) {
+        if (!DoubleFreeBacktraceEnabled()) {
+            if (GuardSlot(block).exchange(block, std::memory_order_relaxed) == block) {
+                if (g_guard_reports.fetch_add(1, std::memory_order_relaxed) < 16u) {
+                    REXLOG_ERROR("Refii DOUBLE FREE of guest block 0x{:08X} (first word 0x{:08X}) "
+                                 "freed AGAIN from lr=0x{:08X} (build {}). The second free is skipped.",
+                                 block, refii::vfs::LoadGuestU32(base, block),
+                                 static_cast<uint32_t>(ctx.lr), refii_guest_build());
+                }
+                return;
+            }
+            __imp__rex_lhHeap_Free(ctx, base);
+            return;
+        }
         const std::array<uint32_t, kGuardFrames> chain = GuestChain(ctx, base);
         std::unique_lock<std::mutex> lock(g_guard_mutex);
         auto found = g_guard_freed.find(block);
@@ -221,4 +255,3 @@ REX_EXTERN(rex_lhHeap_Free) {
     }
     __imp__rex_lhHeap_Free(ctx, base);
 }
-#endif  // !defined(__ANDROID__)

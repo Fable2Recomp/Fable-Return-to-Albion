@@ -1,18 +1,18 @@
 using System;
 using GdUnit4;
-using Refii.AndroidRuntime;
+using Refii.Fx;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
-/// <summary>`android_fx_light_limit` (AndroidFxLightLimit) and `android_interior_no_sun` (AndroidInteriorSun): the pure choices.</summary>
+/// <summary>`android_fx_light_limit` (Engine_FxLightLimit) and `android_interior_no_sun` (Engine_InteriorSun): the pure choices.</summary>
 [TestSuite]
 public sealed class AndroidFxLightLimitTests
 {
     private static bool[] Choose(float[] distance, bool[] lit, int limit, out int kept)
     {
         var keep = new bool[distance.Length];
-        kept = AndroidFxLightLimit.Choose(distance, lit, limit, keep);
+        kept = Engine_FxLightLimit.Choose(distance, lit, limit, keep);
         return keep;
     }
 
@@ -73,11 +73,11 @@ public sealed class AndroidFxLightLimitTests
     [TestCase]
     public void TiesGoToTheLitLight()
     {
-        AssertThat(AndroidFxLightLimit.RankKey(1f, lit: true)).IsEqual(0f);
+        AssertThat(Engine_FxLightLimit.RankKey(1f, lit: true)).IsEqual(0f);
         float[] distance = { 1f, 0f };
         bool[] lit = { true, false };
         AssertThat(Choose(distance, lit, 1, out _)).ContainsExactly(true, false);
-        AssertThat(AndroidFxLightLimit.RankKey(float.NaN, lit: false)).IsEqual(float.MaxValue);
+        AssertThat(Engine_FxLightLimit.RankKey(float.NaN, lit: false)).IsEqual(float.MaxValue);
         AssertThat(Choose(new[] { float.NaN, 50f }, new[] { true, false }, 1, out _)).ContainsExactly(false, true);
     }
 
@@ -85,30 +85,30 @@ public sealed class AndroidFxLightLimitTests
     [TestCase]
     public void TheFadeRunsBothWaysAndClamps()
     {
-        float half = AndroidFxLightLimit.FadeSeconds / 2f;
-        AssertThat(AndroidFxLightLimit.Step(1f, allowed: false, half)).IsEqualApprox(0.5f, 1e-5f);
-        AssertThat(AndroidFxLightLimit.Step(0.5f, allowed: false, AndroidFxLightLimit.FadeSeconds)).IsEqual(0f);
-        AssertThat(AndroidFxLightLimit.Step(0f, allowed: true, half)).IsEqualApprox(0.5f, 1e-5f);
-        AssertThat(AndroidFxLightLimit.Step(0.9f, allowed: true, AndroidFxLightLimit.FadeSeconds)).IsEqual(1f);
+        float half = Engine_FxLightLimit.FadeSeconds / 2f;
+        AssertThat(Engine_FxLightLimit.Step(1f, allowed: false, half)).IsEqualApprox(0.5f, 1e-5f);
+        AssertThat(Engine_FxLightLimit.Step(0.5f, allowed: false, Engine_FxLightLimit.FadeSeconds)).IsEqual(0f);
+        AssertThat(Engine_FxLightLimit.Step(0f, allowed: true, half)).IsEqualApprox(0.5f, 1e-5f);
+        AssertThat(Engine_FxLightLimit.Step(0.9f, allowed: true, Engine_FxLightLimit.FadeSeconds)).IsEqual(1f);
     }
 
     /// <summary>The sun goes only with the key on and a frame stating no main light.</summary>
     [TestCase]
     public void TheSunGoesOnlyWhereNoMainLightIsStated()
     {
-        AssertThat(AndroidInteriorSun.Hides(enabled: true, hasSky: false)).IsTrue();
-        AssertThat(AndroidInteriorSun.Hides(enabled: true, hasSky: true)).IsFalse();
-        AssertThat(AndroidInteriorSun.Hides(enabled: false, hasSky: false)).IsFalse();
+        AssertThat(Refii.Lighting.Engine_InteriorSun.Hides(enabled: true, hasSky: false)).IsTrue();
+        AssertThat(Refii.Lighting.Engine_InteriorSun.Hides(enabled: true, hasSky: true)).IsFalse();
+        AssertThat(Refii.Lighting.Engine_InteriorSun.Hides(enabled: false, hasSky: false)).IsFalse();
     }
 
-    /// <summary>Both keys are listed with the phone's settings, off by default, with a player's name.</summary>
+    /// <summary>Both keys are listed in tuning, with fx light limit off and interior no sun on by default.</summary>
     [TestCase]
     public void BothKeysAreRegisteredOff()
     {
-        foreach ((string key, string off) in new[] { (AndroidFxLightLimit.Key, "0"), (AndroidInteriorSun.Key, "false") })
+        foreach ((string key, string off) in new[] { (Engine_FxLightLimit.Key, "0"), (Refii.Lighting.Engine_InteriorSun.Key, "true") })
         {
             Refii.Launcher.Core.RuntimeCVarDefinition? row = null;
-            foreach (Refii.Launcher.Core.RuntimeCVarDefinition definition in Refii.Launcher.Core.RuntimeCVarsAndroid.Tuning)
+            foreach (Refii.Launcher.Core.RuntimeCVarDefinition definition in Refii.Launcher.Core.RuntimeCVarSet.All)
             {
                 if (definition.Name == key) row = definition;
             }
@@ -118,18 +118,18 @@ public sealed class AndroidFxLightLimitTests
         }
     }
 
-    /// <summary>Off a phone an effect light is not tracked: its writes go straight to the node.</summary>
+    /// <summary>When the limit is 0, effect lights pass straight through; Prune and region release clean up safely.</summary>
     [TestCase]
     [RequireGodotRuntime]
     public void TheDesktopTracksNoEffectLight()
     {
-        AssertThat(Refii.Core.Engine_Platform.IsAndroid).IsFalse();
+        AssertThat(Engine_FxLightLimit.Limit).IsEqual(0);
         var light = new Godot.OmniLight3D { Visible = true, LightEnergy = 2f };
         try
         {
-            AndroidFxLightLimit.Track(light);
-            AndroidFxLightLimit.SetShown(light, false);
-            AndroidFxLightLimit.SetEnergy(light, 0.5f);
+            Engine_FxLightLimit.Track(light);
+            Engine_FxLightLimit.SetShown(light, false);
+            Engine_FxLightLimit.SetEnergy(light, 0.5f);
             AssertThat(light.Visible).IsFalse();
             AssertThat(light.LightEnergy).IsEqual(0.5f);
         }
@@ -137,5 +137,11 @@ public sealed class AndroidFxLightLimitTests
         {
             light.Free();
         }
+
+        Engine_FxLightLimit.Prune();
+        string cachesPath = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(SourcePath())!, "../../src/Engine/core/Engine_LevelCaches.cs"));
+        AssertThat(System.IO.File.ReadAllText(cachesPath)).Contains("Engine_FxLightLimit.Prune();");
     }
+
+    private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string source = "") => source;
 }

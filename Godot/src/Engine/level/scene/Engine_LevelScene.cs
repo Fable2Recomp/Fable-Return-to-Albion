@@ -1244,7 +1244,7 @@ public static class Engine_LevelScene
             bool captureBakeSnapshot = needLightingBake &&
                 !isEditor &&
                 !Refii.Models.Engine_ClassicMaterial.Active &&
-                !Refii.AndroidRuntime.AndroidBakedShadows.LevelsIgnoreBakes;
+                !Refii.Lighting.Engine_BakePolicy.LevelsIgnoreBakes;
             Node3D? props = Engine_LevelProps.Build(
                 level,
                 p => source(p),

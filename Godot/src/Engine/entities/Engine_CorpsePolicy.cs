@@ -15,7 +15,7 @@ namespace Refii.Entities;
 /// Pure logic with zero scene-tree dependencies so every filter, CVar tier, and eviction rule is
 /// verified directly in headless Tier-1 unit tests.
 /// </remarks>
-public static partial class Engine_CorpsePolicy
+public static class Engine_CorpsePolicy
 {
     /// <summary>Hot-reload CVar controlling how many seconds physical corpses persist before fade-out.</summary>
     public const string LifetimeKey = "corpse_lifetime_seconds";
@@ -157,14 +157,7 @@ public static partial class Engine_CorpsePolicy
     /// <summary>True when host corpse persistence is currently active.</summary>
     public static bool Enabled => LifetimeSeconds > 0f;
 
-    static partial void ResolveCompactCap(ref bool compact);
-
-    private static bool UseCompactCap()
-    {
-        bool compact = false;
-        ResolveCompactCap(ref compact);
-        return compact;
-    }
+    private static bool UseCompactCap() => Engine_MemoryTier.IsLowRam;
 
     /// <summary>Resolved effective region corpse limit for the active config and platform tier.</summary>
     public static int EffectiveMaxCount =>

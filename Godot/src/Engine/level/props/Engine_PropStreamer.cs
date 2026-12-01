@@ -527,8 +527,8 @@ public partial class Engine_PropStreamer : Node3D
     /// The tiered cull is one test per node, so its edge is dithered per copy by
     /// <see cref="Engine_PropFade"/> at the same radius; a tree keeps its own stated band.
     /// <paramref name="reachScale"/> multiplies every distance this sets (the stated range, the
-    /// tiers, the pixel cull); 1, the default, is the rule above unchanged. Android's rigid entity
-    /// props pass `android_entity_prop_distance_scale` (AndroidEntityProps).
+    /// tiers, the pixel cull); 1, the default, is the rule above unchanged. Rigid entity
+    /// props pass `android_entity_prop_distance_scale` (Engine_EntityPropLevers).
     /// </summary>
     public static void ApplyVisibilityRange(GeometryInstance3D instance, Mesh mesh, float reachScale = 1f)
     {
@@ -1005,11 +1005,9 @@ public partial class Engine_PropStreamer : Node3D
 
         PublishProgress();
 
-        // Keep processing until every bake has drained and every ambient variant is bound: the
-        // applied/ambient/misfit counts are incremented in the drain, so reporting earlier
-        // undercounts, and a retry left queued would keep its prop on the base for good. And
-        // until the last arrival has dithered in, or it would stand half-drawn for good.
-        if (_bakesInFlight != 0 || _ambientRetries.Count != 0 || Engine_PropFade.Fading)
+        // Keep processing until every bake has drained, every ambient variant is bound,
+        // queued building occluders finish placing, and the last arrival has dithered in.
+        if (_bakesInFlight != 0 || _ambientRetries.Count != 0 || Engine_PropFade.Fading || Engine_BuildingOccluders.HasPending)
         {
             return;
         }
@@ -1591,7 +1589,7 @@ public partial class Engine_PropStreamer : Node3D
             ApplyVisibilityRange(instance, mesh);
             AddBuildingOccluder(instance, mesh, path);
             Refii.Models.Engine_ClassicBillboards.Register(instance, mesh);
-            Refii.AndroidRuntime.AndroidTreeCards.Register(instance, mesh);
+            Engine_TreeCards.Register(instance, mesh);
             Engine_PropFarShading.Register(instance, mesh);
             if (instance is MeshInstance3D displaced && displaced.HasMeta(RecordMeta))
             {
@@ -1894,5 +1892,45 @@ public partial class Engine_PropStreamer : Node3D
         {
             System.Threading.Monitor.Exit(gate);
         }
+    }
+
+    private static bool PreferLowPrefetchConcurrency =>
+        Refii.Core.Engine_MemoryTier.IsLowRam || System.Environment.ProcessorCount <= 4;
+
+    /// <summary>
+    /// Queues a streamed building prop for its occluders under <c>occlusion_culling</c>
+    /// (<see cref="Engine_BuildingOccluders"/>); anything else, or the setting off, does nothing.
+    /// </summary>
+    private static void AddBuildingOccluder(GeometryInstance3D instance, Mesh mesh, string path)
+    {
+        if (Engine_BuildingOccluders.Enabled)
+        {
+            Vector3 size = mesh.GetAabb().Size;
+            if (IsBuilding(instance, path, MathF.Max(size.X, MathF.Max(size.Y, size.Z))))
+            {
+                Engine_BuildingOccluders.Add(instance, mesh, instance is MultiMeshInstance3D placed
+                    ? Engine_PropShadow.StatedTransforms(placed.Multimesh) ?? BatchTransforms(placed.Multimesh)
+                    : null);
+            }
+        }
+    }
+
+    /// <summary>A batch's instance transforms read back from its buffer (one render-thread sync).</summary>
+    private static Transform3D[] BatchTransforms(MultiMesh batch)
+    {
+        int count = batch.InstanceCount;
+        float[] buffer = count > 0 ? Refii.Core.Engine_ServerSyncs.Buffer(batch) : Array.Empty<float>();
+        int stride = count > 0 ? buffer.Length / count : 0;
+        var placed = new Transform3D[stride >= 12 ? count : 0];
+        for (int i = 0; i < placed.Length; i++)
+        {
+            int o = i * stride;
+            placed[i] = new Transform3D(
+                new Vector3(buffer[o], buffer[o + 4], buffer[o + 8]),
+                new Vector3(buffer[o + 1], buffer[o + 5], buffer[o + 9]),
+                new Vector3(buffer[o + 2], buffer[o + 6], buffer[o + 10]),
+                new Vector3(buffer[o + 3], buffer[o + 7], buffer[o + 11]));
+        }
+        return placed;
     }
 }

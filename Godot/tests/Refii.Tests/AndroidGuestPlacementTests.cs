@@ -12,16 +12,18 @@ namespace Refii.Tests;
 [TestSuite]
 public sealed class AndroidGuestPlacementTests
 {
-    /// <summary>Off unless refii.toml says true; on in both presets.</summary>
+    /// <summary>On unless refii.toml says false; not carried in presets.</summary>
     [TestCase]
-    public void OffUnlessConfigured()
+    public void OnUnlessConfiguredOff()
     {
-        AssertThat(AndroidGuestPlacement.Configured(new Dictionary<string, string>())).IsFalse();
+        AssertThat(AndroidGuestPlacement.Configured(new Dictionary<string, string>())).IsTrue();
         AssertThat(AndroidGuestPlacement.Configured(new Dictionary<string, string> { [AndroidGuestPlacement.Key] = "false" })).IsFalse();
         AssertThat(AndroidGuestPlacement.Configured(new Dictionary<string, string> { [AndroidGuestPlacement.Key] = "true" })).IsTrue();
 
-        AssertThat(GraphicsPresets.HighValues[AndroidGuestPlacement.Key]).IsEqual("true");
-        AssertThat(GraphicsPresets.LowValues[AndroidGuestPlacement.Key]).IsEqual("true");
+        foreach (string preset in GraphicsPresets.Order)
+        {
+            AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(AndroidGuestPlacement.Key)).IsFalse();
+        }
     }
 
     /// <summary>The S10e's one prime A76, a two-prime-core layout like the 8 Elite's, and nothing where all cores are alike.</summary>
@@ -137,8 +139,8 @@ public sealed class AndroidGuestPlacementTests
     [TestCase]
     public void TheRealClockIsOffUnlessConfigured()
     {
-        AssertThat(AndroidNativeSession.RealClockConfigured(new Dictionary<string, string>())).IsFalse();
-        AssertThat(AndroidNativeSession.RealClockConfigured(new Dictionary<string, string> { [AndroidNativeSession.RealClockKey] = "false" })).IsFalse();
-        AssertThat(AndroidNativeSession.RealClockConfigured(new Dictionary<string, string> { [AndroidNativeSession.RealClockKey] = "true" })).IsTrue();
+        AssertThat(Refii.Game.GameSession.RealClockConfigured(new Dictionary<string, string>())).IsFalse();
+        AssertThat(Refii.Game.GameSession.RealClockConfigured(new Dictionary<string, string> { [Refii.Game.GameSession.RealClockKey] = "false" })).IsFalse();
+        AssertThat(Refii.Game.GameSession.RealClockConfigured(new Dictionary<string, string> { [Refii.Game.GameSession.RealClockKey] = "true" })).IsTrue();
     }
 }

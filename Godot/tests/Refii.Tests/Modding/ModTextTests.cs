@@ -248,7 +248,6 @@ public class ModTextTests
 
 		// Installed wherever the guest's asset reader is, desktop and Android.
 		AssertThat(Read("Godot", "src", "Engine", "Engine_GameAssets.cs").Contains("HostBridge.SetModTextLookup(text => Refii.Mods.ModText.Text(text));", StringComparison.Ordinal)).IsTrue();
-		AssertThat(Read("Godot", "src", "android", "AndroidNativeSession.cs").Contains("HostBridge.SetModTextLookup(text => Refii.Mods.ModText.Text(text));", StringComparison.Ordinal)).IsTrue();
 
 		// The notice channel and the boxes take a key as they are.
 		string boxes = Read("Godot", "src", "Engine", "ui", "Engine_UiModBoxes.cs");

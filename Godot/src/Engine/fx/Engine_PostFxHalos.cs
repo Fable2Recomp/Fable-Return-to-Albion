@@ -196,6 +196,36 @@ public partial class Engine_PostFxHalos : Node
 		}
 	}
 
+	/// <summary>
+	/// True when this frame's halos go unbuilt because the post chain does not composite
+	/// (<see cref="Refii.Lighting.Engine_PostFxUnseen"/>). Prunes freed lights and clears published state.
+	/// </summary>
+	private static bool SkipUnseen()
+	{
+		if (!Refii.Lighting.Engine_PostFxUnseen.Now)
+		{
+			return false;
+		}
+
+		using (Gate.Hold())
+		{
+			for (int i = Entries.Count - 1; i >= 0; i--)
+			{
+				if (!GodotObject.IsInstanceValid(Entries[i].Light))
+				{
+					Entries.RemoveAt(i);
+				}
+			}
+
+			if (Published.Count != 0)
+			{
+				Published.Clear();
+			}
+		}
+
+		return true;
+	}
+
 	public override void _Process(double delta)
 	{
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("postfxhalos");

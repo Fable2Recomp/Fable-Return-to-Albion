@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Text.Json;
 using GdUnit4;
 using Refii.Launcher.Core;
-using Refii.Lighting;
+using Refii.Renderer.Mobile;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
@@ -17,38 +17,40 @@ public sealed class StableLightCountsTests
 	public void TheDebugLeverValidates()
 	{
 		using var empty = JsonDocument.Parse("{}");
-		(bool? enabled, bool? sentinel) = Engine_StableLightCounts.ReadRequest(empty.RootElement);
+		(bool? enabled, bool? sentinel) = MobileStableLightCounts.ReadRequest(empty.RootElement);
 		AssertThat(enabled is null && sentinel is null).IsTrue();
 
 		using var on = JsonDocument.Parse("{\"stableLightCounts\":true,\"stableLightSentinel\":false}");
-		(enabled, sentinel) = Engine_StableLightCounts.ReadRequest(on.RootElement);
+		(enabled, sentinel) = MobileStableLightCounts.ReadRequest(on.RootElement);
 		AssertThat(enabled).IsEqual(true);
 		AssertThat(sentinel).IsEqual(false);
 
 		using var invalid = JsonDocument.Parse("{\"stableLightCounts\":1}");
 		bool rejected = false;
-		try { Engine_StableLightCounts.ReadRequest(invalid.RootElement); } catch (ArgumentException) { rejected = true; }
+		try { MobileStableLightCounts.ReadRequest(invalid.RootElement); } catch (ArgumentException) { rejected = true; }
 		AssertThat(rejected).IsTrue();
 	}
 
-	/// <summary>Off by default; on in both presets.</summary>
+	/// <summary>On by default; not carried in presets.</summary>
 	[TestCase]
-	public void OffUnlessConfigured()
+	public void OnUnlessConfiguredOff()
 	{
-		bool before = Engine_StableLightCounts.Enabled;
+		bool before = MobileStableLightCounts.Enabled;
 		try
 		{
-			Engine_StableLightCounts.Configure(new Dictionary<string, string>());
-			AssertThat(Engine_StableLightCounts.Enabled).IsFalse();
-			Engine_StableLightCounts.Configure(new Dictionary<string, string> { [Engine_StableLightCounts.Key] = "true" });
-			AssertThat(Engine_StableLightCounts.Enabled).IsTrue();
+			MobileStableLightCounts.Configure(new Dictionary<string, string>());
+			AssertThat(MobileStableLightCounts.Enabled).IsTrue();
+			MobileStableLightCounts.Configure(new Dictionary<string, string> { [MobileStableLightCounts.Key] = "false" });
+			AssertThat(MobileStableLightCounts.Enabled).IsFalse();
 		}
 		finally
 		{
-			Engine_StableLightCounts.Enabled = before;
+			MobileStableLightCounts.Enabled = before;
 		}
 
-		AssertThat(GraphicsPresets.HighValues[Engine_StableLightCounts.Key]).IsEqual("true");
-		AssertThat(GraphicsPresets.LowValues[Engine_StableLightCounts.Key]).IsEqual("true");
+		foreach (string preset in GraphicsPresets.Order)
+		{
+			AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(MobileStableLightCounts.Key)).IsFalse();
+		}
 	}
 }

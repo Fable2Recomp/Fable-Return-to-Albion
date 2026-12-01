@@ -24,11 +24,11 @@ public sealed class AndroidGoldenCockTests
     private static string Source(string relative, [CallerFilePath] string here = "") =>
         File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "../../src", relative)));
 
-    private static readonly string[] Hosts = { "game/GameSession.cs", "android/AndroidGameHost.cs" };
+    private static readonly string[] Hosts = { "game/GameSession.cs" };
 
     /// <summary>
-    /// Both game hosts take the title's session nodes, and Fable 2's add the interaction and the
-    /// collision; Android hands the title its own guest to hold.
+    /// The unified game session takes the title's session nodes, and Fable 2's add the interaction and the
+    /// collision; async sessions pass the guest-hold callback cleanly.
     /// </summary>
     [TestCase]
     public void EveryHostAddsTheGoldenCock()
@@ -43,7 +43,7 @@ public sealed class AndroidGoldenCockTests
         AssertThat(title.Contains("new GameGoldenCock {")).OverrideFailureMessage("Fable2Title has no Golden Cock").IsTrue();
         AssertThat(title.Contains("new GameGoldenCockCollision {")).OverrideFailureMessage("Fable2Title has no Golden Cock collision").IsTrue();
         AssertThat(title.Contains("HoldGuest = holdGuest")).IsTrue();
-        AssertThat(Source("android/AndroidGameHost.cs").Contains("AddSessionNodes(this, held => guest.Held = held)")).IsTrue();
+        AssertThat(Source("game/GameSession.cs").Contains("AddSessionNodes(this, AsyncGuestThread ? held => Paused = held : null)")).IsTrue();
     }
 
     /// <summary>With no session and no photo mode, nothing holds the guest: the cock may open and its prop collides.</summary>

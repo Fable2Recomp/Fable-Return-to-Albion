@@ -30,7 +30,7 @@ public sealed class AndroidGroundShadingTests
     [TestCase]
     public void TheKeyIsRegisteredWithAPlayersName()
     {
-        RuntimeCVarDefinition? level = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_GroundShading.Key);
+        RuntimeCVarDefinition? level = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_GroundShading.Key);
         AssertThat(level).IsNotNull();
         AssertThat(level!.DefaultValue).IsEqual(Engine_GroundShading.Near);
         foreach (string value in new[] { "full", "near", "fast", "fastest", "off" })
@@ -41,13 +41,13 @@ public sealed class AndroidGroundShadingTests
         // `one_tap` is gone: not offered, and a stored one reads as the default.
         AssertThat((level.AllowedValues ?? string.Empty).Contains("one_tap", StringComparison.Ordinal)).IsFalse();
 
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_GroundShading.Key)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Engine_GroundShading.Key)).IsTrue();
 
-        RuntimeCVarDefinition? gather = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_GroundShading.GatherKey);
+        RuntimeCVarDefinition? gather = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_GroundShading.GatherKey);
         AssertThat(gather).IsNotNull();
         AssertThat(gather!.Type).IsEqual(RuntimeCVarType.Bool);
         AssertThat(gather.DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_GroundShading.GatherKey)).IsTrue();
+        AssertThat(SettingMetadata.HasExplicit(Engine_GroundShading.GatherKey)).IsTrue();
         AssertThat(Engine_GroundShading.GatherWanted(new Dictionary<string, string>())).IsFalse();
         AssertThat(Engine_GroundShading.GatherWanted(new Dictionary<string, string> { [Engine_GroundShading.GatherKey] = "true" })).IsTrue();
     }

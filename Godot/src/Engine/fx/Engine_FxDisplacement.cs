@@ -54,7 +54,17 @@ public partial class Engine_FxDisplacement : Node
     private bool HostAlive => _host is not null && GodotObject.IsInstanceValid(_host);
     private Vector2I _size;
     private Vector2I _dispTargetSize;
+    private Vector2 _dispPixelScale;
     private static readonly bool[] _viewActive = new bool[2];
+
+    internal static ulong ActiveFrame => _activeFrame;
+    internal static ulong StaticFrame => _staticFrame;
+    internal bool IsEnabled => _enabled;
+    internal Viewport? HostViewport => _host;
+    internal ColorRect? ApplyRect => _rect;
+    internal Camera3D? DispCamera => _camera;
+    internal SubViewport? MapViewport => _viewport;
+    internal Vector2 DispPixelScale => _dispPixelScale;
 
     /// <summary>Whether <paramref name="view"/>'s displacement SubViewport is actively rendering this frame.</summary>
     public static bool IsViewActive(int view) =>
@@ -279,7 +289,7 @@ public partial class Engine_FxDisplacement : Node
         Vector2 v = _host!.GetVisibleRect().Size;
         var size = new Vector2I((int)MathF.Ceiling(v.X), (int)MathF.Ceiling(v.Y));
         if (size.X <= 0 || size.Y <= 0) return;
-        if (_rect is not null && !Refii.AndroidRuntime.AndroidDisplacementRect.Owns(_rect) && _rect.Size != v)
+        if (_rect is not null && !Engine_DisplacementRect.Owns(_rect) && _rect.Size != v)
         {
             _rect.Position = Vector2.Zero;
             _rect.Size = v;
@@ -298,7 +308,8 @@ public partial class Engine_FxDisplacement : Node
         if (size == _size) return;
         _size = size;
         float s = 0.5f * ((size.X / 1280f) + (size.Y / 720f)) * 255f * Strength;
-        _apply?.SetShaderParameter("disp_pixel_scale", new Vector2(s, s));
+        _dispPixelScale = new Vector2(s, s);
+        _apply?.SetShaderParameter("disp_pixel_scale", _dispPixelScale);
     }
 
     public override void _Process(double delta)

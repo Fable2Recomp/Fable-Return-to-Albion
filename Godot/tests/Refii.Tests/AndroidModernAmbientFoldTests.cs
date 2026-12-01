@@ -159,10 +159,10 @@ public sealed class AndroidModernAmbientFoldTests
     [TestCase]
     public void TheKeyIsRegisteredOff()
     {
-        Refii.Launcher.Core.RuntimeCVarDefinition? row = Refii.Launcher.Core.RuntimeCVarsAndroid.Tuning
+        Refii.Launcher.Core.RuntimeCVarDefinition? row = Refii.Launcher.Core.RuntimeCVarSet.All
             .SingleOrDefault(d => d.Name == Engine_ModernAmbientFold.Key);
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("false");
-        AssertThat(Refii.Launcher.Core.AndroidSettingNames.Keys.Contains(Engine_ModernAmbientFold.Key)).IsTrue();
+        AssertThat(Refii.Launcher.Core.SettingMetadata.HasExplicit(Engine_ModernAmbientFold.Key)).IsTrue();
     }
 }

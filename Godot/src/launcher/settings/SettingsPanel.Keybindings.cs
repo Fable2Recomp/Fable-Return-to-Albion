@@ -240,7 +240,7 @@ namespace Refii.Launcher
 
 			_model.Values[cap.Definition.Name] = updated;
 			_model.Save();
-			SettingPresentation meta = DesktopSettingMetadata.Classify(cap.Definition);
+			SettingPresentation meta = SettingMetadata.Classify(cap.Definition);
 			UpdateStatusText(newToken is null
 				? $"Cleared slot {cap.SlotIndex + 1} for {meta.Label}."
 				: $"Bound {meta.Label} to {KeybindingSlotHelper.FormatToken(newToken)}.");
@@ -289,7 +289,7 @@ namespace Refii.Launcher
 
 		private void AddKeybindingRowForDefinition(VBoxContainer parent, RuntimeCVarDefinition definition)
 		{
-			SettingPresentation meta = DesktopSettingMetadata.Classify(definition);
+			SettingPresentation meta = SettingMetadata.Classify(definition);
 			bool isModBinding = definition.Category.StartsWith(RuntimeCVarsGodot.ControlsCategory + ": ", StringComparison.Ordinal);
 
 			string stored = _model.Values.TryGetValue(definition.Name, out string? val)

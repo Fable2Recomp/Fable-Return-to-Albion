@@ -616,6 +616,19 @@ public partial class GameFx : Node3D
         return new[] { at.X, at.Y, at.Z };
     }
 
+    private readonly GameFxSpawnQueue _spawns = new();
+
+    /// <summary>Effects waiting for a node, for the debug channel.</summary>
+    public int SpawnsWaiting => _spawns.Waiting;
+
+    /// <summary>Requests the per-walk limit has put off so far. Run total.</summary>
+    public long SpawnsDeferred => _spawns.Deferred;
+
+    private void ConfigureSpawns(IReadOnlyDictionary<string, string> config) =>
+        _spawns.Limit = GameFxSpawns.Resolve(config);
+
+    private bool SpawnDeferred(uint key) => !_spawns.TryAdmit(key);
+
     public override void _Ready()
     {
         System.Collections.Generic.IReadOnlyDictionary<string, string> config =
@@ -1158,10 +1171,6 @@ public partial class GameFx : Node3D
                         RequireDoubleTrailSpan = true,
                         RequireBeamSpline = true,
                     };
-                    if (!SpawnsUnnamed)
-                    {
-                        newNode.Name = $"LiveFx_{key:X8}";
-                    }
                     AddChild(newNode);
                     Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxNode, madeFrom);
 
