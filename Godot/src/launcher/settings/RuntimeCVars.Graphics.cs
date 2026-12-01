@@ -16,7 +16,7 @@ public static partial class RuntimeCVarsGodot
             + "rings, rising Will motes, and cyan ground light. Off keeps the original "
             + "single-band circle. Follows materials_modernized unless set."),
 
-        new("texture_upscaling_enabled", Category, RuntimeCVarType.Bool, "true",
+        new("texture_upscaling_enabled", Category, RuntimeCVarType.Bool, Refii.AndroidRuntime.AndroidPhoneLauncher.TextureUpscalingDefault,
             "Enhance textures at runtime. Off keeps the original assets exactly as shipped. "
             + "Follows materials_modernized unless set."),
 
