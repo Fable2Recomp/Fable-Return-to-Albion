@@ -325,6 +325,8 @@ public partial class GameEntities
     private bool NextRowIsFast(in HostBridge.GuestEntity entity) =>
         entity.Appearance.IsConstructed && !entity.Highlighted &&
         (_reports >= 10 || entity.ModelHash != 0u) &&
+        !_disarticulated.ContainsKey(entity.Address) &&
+        !_pendingCrumble.ContainsKey(entity.Address) &&
         _nodes.ContainsKey(entity.Address) &&
         _nodeMesh.TryGetValue(entity.Address, out Mesh? mesh) && mesh is not null &&
         _lastLook.TryGetValue(entity.Address, out HostBridge.EntityAppearance look) && look.IsConstructed;

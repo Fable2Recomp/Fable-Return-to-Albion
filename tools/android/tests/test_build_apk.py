@@ -46,7 +46,7 @@ class BuildApkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             config = self.config(temp)
             self.assertEqual(config['godot'], str((Path(temp) / 'tools/godot').resolve()))
-            self.assertEqual(config['ndk'], '/ndk')
+            self.assertEqual(Path(config['ndk']).resolve(), Path('/ndk').resolve())
             self.assertEqual(config['package'], 'org.example.refii')
 
     def test_a_missing_tool_is_named(self):
@@ -82,7 +82,7 @@ class BuildApkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             steps = dict(build_apk.plan(self.config(temp), Path(temp) / 'out', Path('/earlier/native')))
             self.assertNotIn('native', steps)
-            self.assertEqual(steps['bundle'][steps['bundle'].index('--native') + 1], '/earlier/native')
+            self.assertEqual(steps['bundle'][steps['bundle'].index('--native') + 1], str(Path('/earlier/native')))
 
     def test_missing_templates_are_built_only_when_the_config_says_how(self):
         with tempfile.TemporaryDirectory() as temp:

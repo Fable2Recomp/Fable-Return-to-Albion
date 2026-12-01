@@ -59,7 +59,7 @@ public static class Engine_FxDepthReads
     {
         try
         {
-            bool on = Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), Key, false);
+            bool on = Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), Key, true);
             if (on)
             {
                 GD.Print($"[fx] {Key}: hard particles without the depth texture, glares out of view hidden");
@@ -69,7 +69,7 @@ public static class Engine_FxDepthReads
         }
         catch (Exception)
         {
-            return false;
+            return true;
         }
     }
 
@@ -85,7 +85,7 @@ public static class Engine_FxDepthReads
 
     /// <summary>
     /// `android_fx_hard_all`: every effect particle drawn from its hard build, the ones with a soft
-    /// distance too, so no effect material is left to read depth. Android only; off by default.
+    /// distance too, so no effect material is left to read depth. Off by default.
     /// </summary>
     /// <remarks>
     /// WHY. <see cref="Enabled"/> hardens only the materials whose fade is exactly 1 (soft distance

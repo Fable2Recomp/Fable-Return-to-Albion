@@ -771,9 +771,20 @@ void fragment() {
         v_specular_power = mix(v_specular_power, mix(70.0, 350.0, weather_weights.z), weather_wet);
         v_specular *= 1.0 - weather_weights.y;
         vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
-#ifndef FABLE_LITE_NM_DIRECT
+#if !defined(FABLE_LITE_NM_DIRECT)
         NORMAL_MAP = mix(nm, vec3(0.5 + ripple.x, 0.5 + ripple.y, 1.0),
             max(weather_weights.z, weather_weights.y * 0.8));
+#elif defined(FABLE_LITE_NM_DERIV)
+        vec3 weather_dp2p = cross(lite_dp2, NORMAL);
+        vec3 weather_dp1p = cross(NORMAL, lite_dp1);
+        vec3 weather_t = (weather_dp2p * dFdx(fable_world.x)) + (weather_dp1p * dFdy(fable_world.x));
+        vec3 weather_b = (weather_dp2p * dFdx(fable_world.z)) + (weather_dp1p * dFdy(fable_world.z));
+        weather_t *= inversesqrt(max(dot(weather_t, weather_t), 1e-30));
+        vec3 weather_bn = cross(NORMAL, weather_t);
+        float weather_hand = dot(weather_bn, weather_b) < 0.0 ? -side : side;
+        vec3 weather_tan = normalize(vec3((ripple.x) * 2.0, (ripple.y) * 2.0, 1.0));
+        vec3 weather_view = normalize(weather_t * weather_tan.x + weather_bn * (weather_tan.y * weather_hand) + NORMAL * weather_tan.z);
+        mapped_view = normalize(mix(mapped_view, weather_view, max(weather_weights.z, weather_weights.y * 0.8)));
 #else
         vec3 weather_tan = normalize(vec3((ripple.x) * 2.0, (ripple.y) * 2.0, 1.0));
         vec3 weather_view = normalize(TANGENT * weather_tan.x + BINORMAL * weather_tan.y + NORMAL * weather_tan.z);

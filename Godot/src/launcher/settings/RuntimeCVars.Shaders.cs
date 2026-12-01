@@ -93,15 +93,15 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Models.Engine_GroundShading.Key, DisplayCategory, RuntimeCVarType.String, Refii.Models.Engine_GroundShading.Default,
-            "Lite shaders under the modern lighting model (android_modern_lighting): how the "
+            "Lite shaders under the modern lighting model (lighting_model = \"modern\"): how the "
             + "baked ground-contact shadow (where objects meet the ground) is fetched. 'full' on every "
             + "pixel; 'near' only on the pixels of objects within a metre of the ground; 'fast' at the objects' vertices; "
             + "'fastest' at the ground's vertices too; 'off' without it. Applies at the next launch.",
             "full|Full,near|Near the ground,fast|Fast,fastest|Fastest,off|Off",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new(Refii.Models.Engine_GroundShading.GatherKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Lite shaders under the modern lighting model: the ground-contact shadow's four "
+        new(Refii.Models.Engine_GroundShading.GatherKey, DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Surface and ground shaders under the modern lighting model: the ground-contact shadow's four "
             + "texels read with three gather instructions instead of four fetches. The same "
             + "picture. Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
@@ -134,7 +134,7 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Models.Engine_ShaderVariant.FoldModernModelKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Lite shaders under the modern lighting model (android_modern_lighting): the "
+            "Shaders under the modern lighting model (lighting_model = \"modern\"): the "
             + "model's fixed blend is compiled into the surface and ground shaders. The same picture. "
             + "No effect under the fable model. Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
@@ -143,7 +143,7 @@ public static partial class RuntimeCVarsGodot
             "Surface and ground shaders: how distance fog transmittance is evaluated. lean/full: "
             + "the exact atmosphere formula; table: fetched from a 1D extinction lookup table built whenever the "
             + "atmosphere changes instead of worked out per pixel. Applies under the modern lighting model "
-            + "only (android_modern_lighting), where it is faster; under the fable model, where it is slower, "
+            + "only (lighting_model = \"modern\"), where it is faster; under the fable model, where it is slower, "
             + "table draws as lean. Applies at the next launch.",
             "full|Full,lean|Lean,table|Table",
             ApplyTiming: SettingApplyTiming.NextLaunch),
@@ -160,31 +160,31 @@ public static partial class RuntimeCVarsGodot
             + "zero. Fable 2 only. The same picture. Applies the next time you start the game.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new(Refii.Entities.Engine_ShadowTwinDither.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Entities.Engine_ShadowTwinDither.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Sun shadows: a prop batch's cast-only twin is drawn without the fade dither while it "
             + "has no fade band and has finished arriving, where the dither discards nothing, so the shadow "
             + "pass has no discard for it. The same picture. Applies the next time you start the game.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new(Refii.Level.Engine_WaterZenith.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Level.Engine_WaterZenith.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Water: the foam's sky colour straight up worked out at the water's vertices and "
             + "passed on unchanged, instead of on every foam pixel. The same picture. Applies the next "
             + "time you start the game.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new(Refii.Level.Engine_SkyGlobals.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Level.Engine_SkyGlobals.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Sky: the dome reads the sun and its two scattering colours from global shader "
             + "values, so the atmosphere's 15 Hz update no longer writes the sky material. "
             + "The same picture; the dome's sun moves every frame instead of 15 times a second. Applies the next time you start the game.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Models.Engine_LeanVaryings.TrimKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Lite shaders: values the vertex stage hands to the pixel stage that no pixel reads "
+            "Surface and ground shaders: values the vertex stage hands to the pixel stage that no pixel reads "
             + "are not handed on. The same picture bit for bit; less vertex memory. Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Models.Engine_LeanVaryings.PackKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Lite shaders under the modern lighting model (android_modern_lighting): a prop's height "
+            "Surface and ground shaders under the modern lighting model (lighting_model = \"modern\"): a prop's height "
             + "above the ground, its fade and its per-corner ground shadow ride the vertex colour "
             + "instead of values of their own. The same picture. Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
@@ -220,7 +220,7 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Lighting.Engine_ModernAmbientFold.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Lite shaders under the modern lighting model (android_modern_lighting): "
+            "Lite shaders under the modern lighting model (lighting_model = \"modern\"): "
             + "Godot's own ambient light is compiled out of the surface shaders, which add the same "
             + "ambient themselves. No effect under the fable model. Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),

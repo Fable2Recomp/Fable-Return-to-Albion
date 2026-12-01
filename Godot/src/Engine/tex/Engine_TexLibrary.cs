@@ -447,8 +447,10 @@ public static class Engine_TexLibrary
 		try
 		{
 			byte[]? source = null;
+			string? learnedBaseKey = null;
+			bool preEnhanced = false;
 			Image? image = temporary.Own(Engine_TexUploadCache.TryServe(path, read, out Engine_TexSourceKeys.Ticket upload, out bool decodedAlpha));
-			image ??= temporary.Own(Decode(path, semantic, read, out decodedAlpha, out source));
+			image ??= temporary.Own(Decode(path, semantic, read, out decodedAlpha, out source, out learnedBaseKey, out preEnhanced));
 
 			if (image is null)
 			{
@@ -463,10 +465,10 @@ public static class Engine_TexLibrary
 				return new PreparedTexture(null, false);
 			}
 
-			bool enhanced = false;
-			if (image is not null && source is not null && Engine_TexEnhance.Enabled &&
+			bool enhanced = preEnhanced;
+			if (!enhanced && image is not null && source is not null && Engine_TexEnhance.Enabled &&
 				Engine_TexSemantic.For(semantic).Filter != TexFilterClass.None &&
-				EnhanceDecoded(source, image, semantic, decodedAlpha, path, compress: true, cacheOnly: true)
+				EnhanceDecoded(source, image, semantic, decodedAlpha, path, compress: true, cacheOnly: true, baseKey: learnedBaseKey)
 					is { } generated)
 			{
 				image = temporary.Own(generated);
@@ -968,17 +970,57 @@ public static class Engine_TexLibrary
 		string virtualPath, TexSemantic semantic, Func<string, byte[]?> read, out bool hasAlpha) =>
 		Decode(virtualPath, semantic, read, out hasAlpha, out _);
 
-	/// <summary>The same decode, handing back the bytes it was decoded from: they are what an enhancement is keyed on.</summary>
 	private static Image? Decode(
 		string virtualPath, TexSemantic semantic, Func<string, byte[]?> read, out bool hasAlpha,
-		out byte[]? source)
+		out byte[]? source) =>
+		Decode(virtualPath, semantic, read, out hasAlpha, out source, out _, out _);
+
+	/// <summary>The same decode, handing back the bytes it was decoded from, any learned base key, and whether an enhanced image was already served.</summary>
+	private static Image? Decode(
+		string virtualPath, TexSemantic semantic, Func<string, byte[]?> read, out bool hasAlpha,
+		out byte[]? source, out string? learnedBaseKey, out bool preEnhanced)
 	{
 		hasAlpha = false;
 		source = null;
+		learnedBaseKey = null;
+		preEnhanced = false;
 
 		string path = Normalise(virtualPath);
+		bool enhancedSlot = Engine_TexEnhance.Enabled &&
+			Engine_TexSemantic.For(semantic).Filter != TexFilterClass.None;
 
-		if (Engine_TexSourceKeys.TryServe(path, read, out Engine_TexSourceKeys.Ticket ticket, out hasAlpha) is { } known)
+		Engine_TexSourceKeys.Ticket ticket;
+		if (enhancedSlot)
+		{
+			if (Engine_TexSourceKeys.TryKnownKey(path, read, out ticket, out string? knownBaseKey) &&
+				knownBaseKey is not null &&
+				Engine_TexEnhance.Backend is { } backend &&
+				Engine_TexCache.TryReadHeader(knownBaseKey, out int baseW, out int baseH, out bool baseHasAlpha))
+			{
+				learnedBaseKey = knownBaseKey;
+				int scale = Engine_TexSemantic.TargetScale(baseW, baseH, Engine_TexSemantic.For(semantic));
+				if (scale <= 1)
+				{
+					if (Engine_TexCache.TryLoad(knownBaseKey, out hasAlpha) is { } knownBase)
+					{
+						Engine_TexSourceKeys.RecordServedHit();
+						return knownBase;
+					}
+				}
+				else
+				{
+					string derivedKey = Engine_TexCache.KeyFromBaseKey(knownBaseKey, semantic, backend.Id, scale);
+					if (Engine_TexCache.TryLoad(derivedKey, out bool enhHasAlpha) is { } knownEnh)
+					{
+						hasAlpha = baseHasAlpha || enhHasAlpha;
+						preEnhanced = true;
+						Engine_TexSourceKeys.RecordServedHit();
+						return knownEnh;
+					}
+				}
+			}
+		}
+		else if (Engine_TexSourceKeys.TryServe(path, read, out ticket, out hasAlpha) is { } known)
 		{
 			return known;
 		}
@@ -1005,6 +1047,7 @@ public static class Engine_TexLibrary
 		// enhancement of it and has to survive a backend being registered, swapped or turned off
 		// — and it is the same bytes whichever slot asked, so the semantic stays out of the key.
 		string key = Engine_TexCache.BaseKey(source);
+		learnedBaseKey = key;
 		Engine_TexSourceKeys.Learn(ticket, key, source);
 
 		Image? cached = Engine_TexCache.TryLoad(key, out hasAlpha);
@@ -3002,7 +3045,8 @@ public static class Engine_TexLibrary
 		bool hasAlpha,
 		string label,
 		bool compress = true,
-		bool cacheOnly = false)
+		bool cacheOnly = false,
+		string? baseKey = null)
 	{
 		ITexUpscaler? backend = Engine_TexEnhance.Backend;
 		if (!Engine_TexEnhance.Enabled || backend is null)
@@ -3023,8 +3067,15 @@ public static class Engine_TexLibrary
 		// with a block-compressed surface would be serving the wrong one with no way to tell.
 		string backendId = compress ? backend.Id : backend.Id + "-raw";
 		string key = Engine_TexCache.Key(source, semantic, backendId, scale);
+		string? derivedKey = compress
+			? Engine_TexCache.KeyFromBaseKey(baseKey ?? Engine_TexCache.BaseKey(source), semantic, backendId, scale)
+			: null;
 
 		Image? result = Engine_TexCache.TryLoad(key, out _);
+		if (result is null && derivedKey is not null)
+		{
+			result = Engine_TexCache.TryLoad(derivedKey, out _);
+		}
 		if (result is null && compress && scale == 2)
 		{
 			// If a 4x enhanced entry already exists on disk (e.g. from a 4K prebuild), slice its
@@ -3051,9 +3102,19 @@ public static class Engine_TexLibrary
 			}
 		}
 
-		if (result is not null || cacheOnly)
+		if (result is not null)
 		{
+			if (derivedKey is not null && !Engine_TexCache.TryPeek(derivedKey, out _, out _))
+			{
+				Engine_TexCache.Store(derivedKey, result, hasAlpha, TexCacheCost.Enhanced);
+			}
+
 			return result;
+		}
+
+		if (cacheOnly)
+		{
+			return null;
 		}
 
 		// The backend is handed a plain RGBA8 surface with no mip chain, because every backend
@@ -3095,6 +3156,10 @@ public static class Engine_TexLibrary
 
 		// Enhanced: hundreds of milliseconds to rebuild, so the sweep keeps it longest.
 		Engine_TexCache.Store(key, upscaled, hasAlpha, TexCacheCost.Enhanced);
+		if (derivedKey is not null)
+		{
+			Engine_TexCache.Store(derivedKey, upscaled, hasAlpha, TexCacheCost.Enhanced);
+		}
 		return upscaled;
 	}
 

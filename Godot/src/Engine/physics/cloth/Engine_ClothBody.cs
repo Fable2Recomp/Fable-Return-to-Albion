@@ -1673,9 +1673,9 @@ public static class Engine_ClothLand
     /// <summary>Whether the cloth lands at FramePreDraw; Engine_FrameEndNode then leaves it.</summary>
     public static bool AtPreDraw { get; private set; }
 
-    /// <summary>Whether refii.toml asks for it; off when unset.</summary>
+    /// <summary>Whether refii.toml asks for it; on when unset.</summary>
     public static bool Configured(IReadOnlyDictionary<string, string> values) =>
-        Refii.Core.Engine_RefiiConfig.Bool(values, Key, false);
+        Refii.Core.Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>Moves the land to FramePreDraw when configured. Main thread, once at start.</summary>
     public static void Apply(IReadOnlyDictionary<string, string> values)

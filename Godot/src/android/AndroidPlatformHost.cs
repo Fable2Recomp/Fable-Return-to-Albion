@@ -22,6 +22,7 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 	private AndroidGuestPlacement? _placement;
 	private AndroidLoadPlacement? _loadPlacement;
 	private AndroidDiagnosticButtons? _diagnostics;
+	private Action<List<Rect2>>? _hostUiRectsDelegate;
 	private IAndroidTouchControls? _touch;
 	private string _userDirectory = string.Empty;
 	private string _runtimeConfig = string.Empty;
@@ -69,8 +70,7 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 			SetEnvironment(Engine_GameData.EnvironmentVariable, _options.GameRoot);
 
 			string runtimeConfig = Path.Combine(root, Engine_Title.Active.ConfigFileName);
-			if (!File.Exists(runtimeConfig))
-				File.WriteAllText(runtimeConfig, "sun_shadow_map = 1024\nsun_shadow_splits = 2\nshader_warmup_enabled = false\n");
+			AndroidPhoneLauncher.EnsureConfigSeeded(runtimeConfig);
 
 			var seeded = Refii.Launcher.Core.RuntimeConfig.ReadValues(runtimeConfig);
 			var unseeded = new Dictionary<string, string>(seeded, StringComparer.Ordinal);
@@ -81,12 +81,12 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 			}
 
 			_runtimeConfig = runtimeConfig;
-			_renderThreadError = AndroidRenderThread.Apply(seeded);
-			if (_renderThreadError.Length > 0)
-				GD.PushWarning("[android] render thread switch note: " + _renderThreadError);
+			string renderThreadError = AndroidRenderThread.Apply(seeded);
+			if (renderThreadError.Length > 0)
+				GD.PushWarning("[android] render thread switch note: " + renderThreadError);
 
 			SetEnvironment(Refii.Lighting.Engine_PostFxParams.ModeEnvironment,
-				Engine_PresentationPolicy.PostFxMode(Refii.Launcher.Core.RuntimeConfig.ReadValues(runtimeConfig)));
+				Engine_PresentationPolicy.PostFxMode(seeded));
 		}
 		catch (Exception error)
 		{
@@ -102,10 +102,13 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 
 	public override void _ExitTree()
 	{
-		if (_diagnostics is not null && ReferenceEquals(GameInput.HostUiRects, (Action<List<Rect2>>)_diagnostics.AddRects))
+		_placement?.Stop();
+		_loadPlacement?.Stop();
+		if (_hostUiRectsDelegate is not null && ReferenceEquals(GameInput.HostUiRects, _hostUiRectsDelegate))
 		{
 			GameInput.HostUiRects = null;
 		}
+		_hostUiRectsDelegate = null;
 	}
 
 	public void BeforeGuestInitialize()
@@ -152,19 +155,16 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 
 		if (_touch is not null && touchNode is not null)
 		{
-			_touch.PassThrough = _diagnostics.AddRects;
+			_hostUiRectsDelegate = _diagnostics.AddRects;
+			_touch.PassThrough = _hostUiRectsDelegate;
 			_touch.OptionsPressed = _diagnostics.Toggle;
 			_diagnostics.Touch = _touch;
-			GameInput.HostUiRects = _diagnostics.AddRects;
+			GameInput.HostUiRects = _hostUiRectsDelegate;
 			window.AddChild(new AndroidCanvasLean { Name = "CanvasLean", Touch = touchNode, Target = window.GetUiLayer });
 		}
 	}
 
 	public void OnWindowProcess(double delta) => PauseOnReturn(delta);
-
-	public void OnSettingsApplied(GameWindowSettings settings, IReadOnlyDictionary<string, string> config)
-	{
-	}
 
 	public string? FormatFailure(string reason) => AndroidFailureText.For(reason, Engine_Title.Active.Name);
 
@@ -185,7 +185,7 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 			if (session?.InputNode is { } input) input.DevicesEnabled = true;
 			bool wasAway = session?.Away == true;
 			if (session is not null) session.Away = false;
-			if (_window?.HasUi == true && AndroidSystemKeys.PauseOnReturn(wasAway, HostPanelUp, GameInput.Playing, GameInput.InOverlay,
+			if (_window?.HasActiveUi == true && AndroidSystemKeys.PauseOnReturn(wasAway, HostPanelUp, GameInput.Playing, GameInput.InOverlay,
 					BoardUp, Engine_TitleGame.Active.InteractionDialogUp))
 			{
 				_pauseOnReturn = PauseOnReturnDelay;
@@ -196,7 +196,7 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 			if (_diagnostics is not null && GodotObject.IsInstanceValid(_diagnostics) && _diagnostics.CloseTop())
 				return;
 
-			switch (AndroidSystemKeys.Back(_window?.HasUi == true, HostPanelUp, GameInput.Playing, GameInput.InOverlay,
+			switch (AndroidSystemKeys.Back(_window?.HasActiveUi == true, HostPanelUp, GameInput.Playing, GameInput.InOverlay,
 				BoardUp, Engine_TitleGame.Active.InteractionDialogUp))
 			{
 				case AndroidBack.Pause: GameInput.PressOnce(GameInput.PadStart); break;

@@ -207,8 +207,7 @@ public partial class LauncherApp
     private static void SeedAndroidConfig()
     {
         Engine_AppRoot.EnsureLayout();
-        if (!File.Exists(Engine_AppRoot.ConfigPath))
-            File.WriteAllText(Engine_AppRoot.ConfigPath, "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\nshader_warmup_enabled = false\nmaterials_modernized = false\n");
+        AndroidPhoneLauncher.EnsureConfigSeeded(Engine_AppRoot.ConfigPath);
     }
 
     /// <summary>Adds the active title's installation controls to the settings drawer and resolves its config's paths.</summary>
@@ -310,25 +309,8 @@ public partial class LauncherApp
         if (_phoneScope != null) _phoneScope.Interactive = !running;
         _moddingPanel.SetScopeInteractive(!running);
         _savesPanel.SetScopeInteractive(!running);
-        if (_launchDock != null)
-        {
-            RefreshPhoneDock(running);
-            _warningLabel.Text = _phone.Status;
-            RefreshInfoBody();
-            return;
-        }
-        _primaryButton.Text = AndroidLauncherProgress.Label(running, _phone.HasPlayableInstall, _phone.Status, _phone.NeedsBuild, Engine_Title.Active);
-        _primaryButton.Disabled = running;
-        _progressTrack.Visible = running;
-        _progressTrack.Position = _primaryButton.Position;
-        _progressTrack.Size = _primaryButton.Size;
-        float fraction = AndroidLauncherProgress.Fraction(_phone.Status);
-        _progressClip.Visible = running && fraction > 0;
-        _progressClip.Position = _primaryButton.Position;
-        _progressClip.Size = new Vector2(_primaryButton.Size.X * fraction, _primaryButton.Size.Y);
-        _progressFill.Size = _primaryButton.Size;
+        RefreshPhoneDock(running);
         _warningLabel.Text = _phone.Status;
-        ApplyFont(_primaryButton, LauncherScale.Font(running ? LauncherTokens.BodySize : LauncherTokens.DisplaySize));
         RefreshInfoBody();
     }
 

@@ -1961,7 +1961,7 @@ public partial class FableFx : Node3D
 		material.SetShaderParameter(FxSoftInvName, softDepth > 0f ? 1.0f / softDepth : 0.0f);
 
 		// No soft distance, no fade: the hard build, without the depth texture whose declaration
-		// alone splits Mobile's render pass, when fx_no_depth_reads asks for it; on Android a soft
+		// alone splits Mobile's render pass, when fx_no_depth_reads asks for it, or a soft
 		// one too under android_fx_hard_all. The additive layer's and the displacement shaders
 		// never declare it.
 		if (Engine_FxDepthReads.Adoptable(softDepth, mode))

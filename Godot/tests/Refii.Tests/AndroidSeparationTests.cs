@@ -16,7 +16,7 @@ using static GdUnit4.Assertions;
 /// </summary>
 /// <remarks>
 /// THE RATCHET. Every shared source line that names the phone (Engine_Platform.IsAndroid,
-/// __ANDROID__, REX_PLATFORM_ANDROID, CMake's ANDROID, a FABLE_LITE define) is counted per file
+/// __ANDROID__, REX_PLATFORM_ANDROID, or CMake's ANDROID) is counted per file
 /// against AndroidSeparationBaseline.txt. A file may go down, never up, and a new file starts at
 /// zero. When a new hook really is needed, raise that file's count in the baseline in the same
 /// commit (or run the tests with REFII_WRITE_ANDROID_BASELINE=1 to rewrite it), so the choice is
@@ -427,7 +427,6 @@ public class AndroidSeparationTests
 		"Godot/src/android/AndroidNativeLog.cs",
 		"Godot/src/android/AndroidPhoneCompiler.cs",
 		"Godot/src/android/AndroidPhoneLauncher.cs",
-		"Godot/src/android/AndroidPhoneLauncher.tscn",
 		"Godot/src/android/AndroidPlatformHost.cs",
 		"Godot/src/android/AndroidPoolSpin.cs",
 		"Godot/src/android/AndroidQuickSettings.cs",
@@ -449,11 +448,9 @@ public class AndroidSeparationTests
 		"Godot/src/android/AndroidTouchWheelRelease.cs",
 		"Godot/src/android/Engine_AppRoot.Android.cs",
 		"Godot/src/android/Engine_AudioOutput.Android.cs",
-		"Godot/src/android/Engine_GameAssets.Android.cs",
 		"Godot/src/android/Engine_HudLayout.Android.cs",
 		"Godot/src/android/Engine_HudView.Android.cs",
 		"Godot/src/android/Engine_ModInputTouch.cs",
-		"Godot/src/android/Engine_ModValidate.Touch.cs",
 		"Godot/src/android/Engine_NativeLibraries.Android.cs",
 		"Godot/src/android/Engine_UiKeyGlyphs.Touch.cs",
 		"Godot/src/android/Engine_UiPhotoMode.Touch.cs",

@@ -8,7 +8,7 @@ using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
-/// <summary>`lite_skip_black_lights`: a preset setting that composes FABLE_LITE_SKIP_BLACK_LIGHTS into the lite builds.</summary>
+/// <summary>`lite_skip_black_lights`: an on-by-default setting omitted from presets that composes FABLE_LITE_SKIP_BLACK_LIGHTS into the lite builds.</summary>
 [TestSuite]
 public sealed class LiteSkipBlackLightsTests
 {
@@ -38,7 +38,7 @@ public sealed class LiteSkipBlackLightsTests
         };
         AssertThat(GraphicsPresets.Upgrade(values, SettingMetadata.MobilePhone)).IsTrue();
         AssertThat(values[GraphicsPresets.Key]).IsEqual(GraphicsPresets.UltraLow);
-        AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual("22");
+        AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
     }
 
     [TestCase]

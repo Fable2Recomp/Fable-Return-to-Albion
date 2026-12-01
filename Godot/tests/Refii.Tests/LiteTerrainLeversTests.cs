@@ -50,12 +50,11 @@ public sealed class LiteTerrainLeversTests
     }
 
     [TestCase]
-    public void UnsetIsTheBitLoopAlone()
+    public void UnsetLeavesLeverDefinesEmpty()
     {
         Engine_ShaderSpecialisation.TerrainLevers levers = Read();
         AssertThat(levers).IsEqual(new Engine_ShaderSpecialisation.TerrainLevers(true, 0, 0.0, 0.0, false, false));
-        AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(true, levers))
-            .IsEqual(new[] { "FABLE_SPEC_TERRAIN_ONE_SAMPLE", "FABLE_LITE_TERRAIN_BIT_LOOP" });
+        AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(true, levers)).IsEmpty();
         AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(false, Read((Engine_ShaderSpecialisation.TerrainBitLoopKey, "false"))))
             .IsEmpty();
     }
@@ -85,8 +84,6 @@ public sealed class LiteTerrainLeversTests
             (Engine_ShaderSpecialisation.TerrainVertexFogKey, "true"));
         AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(true, levers)).IsEqual(new[]
         {
-            "FABLE_SPEC_TERRAIN_ONE_SAMPLE",
-            "FABLE_LITE_TERRAIN_BIT_LOOP",
             "FABLE_LITE_TERRAIN_MAX_LAYERS",
             "FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE 2",
             "FABLE_LITE_TERRAIN_MIN_WEIGHT",
@@ -115,6 +112,6 @@ public sealed class LiteTerrainLeversTests
         AssertThat(code.Split("#define FABLE_LITE_TERRAIN_MAX_LAYERS\n").Length - 1).IsEqual(1);
         // A build stating a lever already (lite_extra_defines) is not given it twice.
         string again = Engine_ShaderSpecialisation.Compose(code, defines, false);
-        AssertThat(again.Split("#define FABLE_LITE_TERRAIN_BIT_LOOP").Length - 1).IsEqual(1);
+        AssertThat(again.Split("#define FABLE_LITE_TERRAIN_MAX_LAYERS\n").Length - 1).IsEqual(1);
     }
 }

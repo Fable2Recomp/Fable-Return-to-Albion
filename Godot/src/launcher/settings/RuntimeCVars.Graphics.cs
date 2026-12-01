@@ -120,8 +120,8 @@ public static partial class RuntimeCVarsGodot
             + "uses what the display reports; set it when that report is wrong.",
             Capabilities: SettingCapabilities.ForwardPlus),
 
-        new("placed_shadow_range", LightingCategory, RuntimeCVarType.Double, "30.0",
-            "Maximum distance from the eye in metres beyond which placed light shadows fade and cull (Performance: 10m, Balanced: 30m, Quality: 70m)."),
+        new("placed_shadow_range", LightingCategory, RuntimeCVarType.Double, "50.0",
+            "Maximum distance from the eye in metres beyond which placed light shadows fade and cull (Performance: 30m, Balanced: 50m, Quality: 70m)."),
 
         new("sun_shadow_distance", LightingCategory, RuntimeCVarType.Double, "200",
             "How far from the eye the sun and moon cast dynamic shadows, in metres, by day; "
@@ -134,7 +134,7 @@ public static partial class RuntimeCVarsGodot
         new("sun_shadow_reach_scale", LightingCategory, RuntimeCVarType.Double, "1",
             "Multiplier on size-tiered sun shadow reach distances. Lower values cull small and medium prop shadows earlier while keeping large landscape shadows intact."),
 
-        new("sun_shadow_splits", LightingCategory, RuntimeCVarType.Int, "2",
+        new("sun_shadow_splits", LightingCategory, RuntimeCVarType.Int, "4",
             "How many cascades the sun's shadow map is split into by day, 2 or 4. Every "
             + "cascade draws every caster in its slice again: four measured four times the "
             + "visible geometry in the shadow passes. Two keeps a sharp near cascade to 35 m "
@@ -389,19 +389,13 @@ public static partial class RuntimeCVarsGodot
             + "The original composited that layer scaled by its framebuffer brightness; "
             + "1.0 adds it as scene radiance."),
 
-        new("android_modern_lighting", DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Mobile renderer: run lighting_model as configured (modern by default) instead of the fable "
-            + "model. Each preset sets it. Applies at the next launch.",
-            Capabilities: SettingCapabilities.MobileRenderer,
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
         new(Refii.Renderer.Mobile.MobileNearFog.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Mobile renderer, modern lighting model: keep the haze near the camera. The modern model takes "
             + "the first 128 m of the distance fog out of every surface for Godot's volumetric fog to "
             + "put back, which the mobile renderer never draws. Takes effect live.",
             Capabilities: SettingCapabilities.MobileRenderer),
 
-        new(Refii.Lighting.Engine_LeanModern.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
+        new(Refii.Lighting.Engine_LeanModern.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Modern lighting model: particles keep the fable model's reach, fade and light "
             + "cutoff, people and scenery draw without batches, and lamps take the reach and fade "
             + "below. Much less main-thread and GPU work for nearly the same picture. Applies at "

@@ -21,11 +21,6 @@ public partial class SettingsPanel : VBoxContainer
 	private SmartStyle _style = SmartStyle.FromTheme(
 		new Color(0.02f, 0.1f, 0.2f, 1f), new Color(0.2f, 0.8f, 0.4f, 1f));
 
-	// Retained for shared layout scaling and Android's SettingsPanel.GraphicsPreset.cs partial.
-	private const int BaseNameColumnWidth = 145;
-	private const int BaseDefaultColumnWidth = 75;
-	private const int BaseEditorColumnWidth = 80;
-
 	// Uniform right-hand control column width so dropdowns, sliders, inputs, toggles, and keycap slots align cleanly.
 	internal static int ControlColumnWidth => LauncherScale.Px(196);
 	private static int SliderReadoutWidth => LauncherScale.Px(62);
@@ -280,12 +275,15 @@ public partial class SettingsPanel : VBoxContainer
 		popup.AddItem("Reload from disk", ActionReload);
 		popup.AddItem($"Reset {SettingMetadata.TabFullName(_model.ActiveTab)} tab", ActionResetTab);
 		popup.AddItem("Reset all settings to defaults", ActionResetAll);
-		popup.AddSeparator();
-		popup.AddCheckItem("Show Debug & Profiling Tab", ActionToggleDev);
-		int devIdx = popup.GetItemIndex(ActionToggleDev);
-		if (devIdx >= 0)
+		if (!SettingMetadata.HidesTab(SettingsTab.Developer))
 		{
-			popup.SetItemChecked(devIdx, _model.ShowDeveloperSettings);
+			popup.AddSeparator();
+			popup.AddCheckItem("Show Debug & Profiling Tab", ActionToggleDev);
+			int devIdx = popup.GetItemIndex(ActionToggleDev);
+			if (devIdx >= 0)
+			{
+				popup.SetItemChecked(devIdx, _model.ShowDeveloperSettings);
+			}
 		}
 		if (ShowsConfigPath)
 		{
@@ -1416,7 +1414,8 @@ public partial class SettingsPanel : VBoxContainer
 		UpdateStatusText(_model.StatusMessage);
 
 		bool contextualTrigger = definition.Name is
-			"display_aspect" or "monitor" or "render_scaler" or "fsr_quality" or "dynamic_sky_and_weather";
+			"display_aspect" or "monitor" or "render_scaler" or "fsr_quality" or
+			"dynamic_sky_and_weather" or "placed_light_shadows";
 		if (forceRebuild || contextualTrigger)
 		{
 			Rebuild();
@@ -1626,9 +1625,21 @@ public partial class SettingsPanel : VBoxContainer
 
 	private readonly Dictionary<string, Label> _settingNotes = new();
 
+	private static string? ComposeSettingNote(string key, string value)
+	{
+		string? valueNote = SettingMetadata.ValueNote(key, value);
+		string? restartNote = SettingMetadata.NeedsRestart(key) ? SettingMetadata.RestartSettingNote : null;
+		if (valueNote is null)
+		{
+			return restartNote;
+		}
+
+		return restartNote is null ? valueNote : $"{valueNote} {restartNote}";
+	}
+
 	private void AddSettingNote(VBoxContainer parent, RuntimeCVarDefinition definition, string current)
 	{
-		if (SettingMetadata.ValueNote(definition.Name, current) is not { } text)
+		if (ComposeSettingNote(definition.Name, current) is not { } text)
 		{
 			return;
 		}
@@ -1645,7 +1656,7 @@ public partial class SettingsPanel : VBoxContainer
 	private void RefreshSettingNote(string name, string value)
 	{
 		if (_settingNotes.TryGetValue(name, out Label? note) && IsInstanceValid(note) &&
-		    SettingMetadata.ValueNote(name, value) is { } text)
+		    ComposeSettingNote(name, value) is { } text)
 		{
 			note.Text = text;
 		}

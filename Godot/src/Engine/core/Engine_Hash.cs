@@ -45,6 +45,14 @@ public static class Engine_Hash
 	public static byte[] Sha256(Stream stream) =>
 		UsesManaged ? Drain(new ManagedSha256(), stream) : SHA256.HashData(stream);
 
+	/// <summary>Lowercase hex SHA-256 of the bytes.</summary>
+	public static string Sha256Hex(ReadOnlySpan<byte> data) =>
+		Convert.ToHexString(Sha256(data)).ToLowerInvariant();
+
+	/// <summary>Lowercase hex SHA-256 of the rest of the stream.</summary>
+	public static string Sha256Hex(Stream stream) =>
+		Convert.ToHexString(Sha256(stream)).ToLowerInvariant();
+
 	/// <summary>SHA-1 of the bytes.</summary>
 	public static byte[] Sha1(ReadOnlySpan<byte> data)
 	{

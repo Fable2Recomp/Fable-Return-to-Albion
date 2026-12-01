@@ -240,6 +240,16 @@ public static class Engine_CharacterLevers
             return;
         }
 
+        float metres = FarShadingMetres;
+        float bias = LodBias;
+        float passMetres = FarSinglePassMetres;
+
+        // Every lever at its neutral value and nothing left to undo: early-out in pure C# before any Godot interop.
+        if (Idle(Math.Max(metres, passMetres), bias, _farBodies + _farPassBodies, _owed))
+        {
+            return;
+        }
+
         ulong frame = Engine.GetProcessFrames();
         if (frame == _tickedFrame || owner.GetViewport()?.GetCamera3D() is not { } camera)
         {
@@ -247,16 +257,6 @@ public static class Engine_CharacterLevers
         }
 
         _tickedFrame = frame;
-        float metres = FarShadingMetres;
-        float bias = LodBias;
-
-        float passMetres = FarSinglePassMetres;
-
-        // Every lever at its neutral value and nothing left to undo: a new body needs nothing.
-        if (Idle(Math.Max(metres, passMetres), bias, _farBodies + _farPassBodies, _owed))
-        {
-            return;
-        }
 
         Vector3 eye = camera.GlobalPosition;
         int budget = Math.Min(BodiesPerFrame, Bodies.Count);

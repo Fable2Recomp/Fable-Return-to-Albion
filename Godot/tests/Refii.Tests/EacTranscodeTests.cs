@@ -1,7 +1,6 @@
 using System;
 using GdUnit4;
 using Godot;
-using Refii.AndroidRuntime;
 using Refii.Textures;
 using static GdUnit4.Assertions;
 

@@ -404,7 +404,7 @@ public partial class AndroidPhoneLauncher : Control
         {
             byte[] data = File.ReadAllBytes(result.Module);
             AndroidPhoneCompiler.ValidateModule(data);
-            return Convert.ToHexString(Refii.Core.Engine_Hash.Sha256(data)).ToLowerInvariant() == result.Sha256;
+            return Refii.Core.Engine_Hash.Sha256Hex(data) == result.Sha256;
         }
         catch (IOException) { return false; }
         catch (InvalidDataException) { return false; }
@@ -442,25 +442,9 @@ public partial class AndroidPhoneLauncher : Control
     /// <param name="cancellation">Stops the owned copy between chunks.</param>
     private static void CopyDocument(string uri, string target, Action<string> progress, CancellationToken cancellation)
     {
-        using var source = Godot.FileAccess.Open(uri, Godot.FileAccess.ModeFlags.Read)
-            ?? throw new IOException("Cannot read the selected document");
-        using var output = new FileStream(target, FileMode.CreateNew, System.IO.FileAccess.Write);
-        ulong length = source.GetLength();
         ulong limit = target.EndsWith("disc.iso", StringComparison.Ordinal) ? 16UL * 1024 * 1024 * 1024 : 64UL * 1024 * 1024;
-        if (length == 0 || length > limit) throw new InvalidDataException("Selected document has an unsupported size");
-        long lastReport = System.Environment.TickCount64;
-        while (source.GetPosition() < source.GetLength())
-        {
-            cancellation.ThrowIfCancellationRequested();
-            byte[] data = source.GetBuffer((long)Math.Min(1024UL * 1024, source.GetLength() - source.GetPosition()));
-            if (data.Length == 0) throw new EndOfStreamException("Selected document ended early");
-            output.Write(data);
-            if (System.Environment.TickCount64 - lastReport >= 250)
-            {
-                lastReport = System.Environment.TickCount64;
-                progress($"Copying selected file: {source.GetPosition() * 100 / length}%");
-            }
-        }
+        AndroidInstallState.CopyDocument(uri, target, limit, "Selected document has an unsupported size",
+            (pos, len) => progress($"Copying selected file: {pos * 100 / len}%"), cancellation);
     }
 
     /// <summary>Owns a complete prepare/compile/cleanup pipeline; progress writes contain no Godot UI calls.</summary>
@@ -664,6 +648,16 @@ public partial class AndroidPhoneLauncher : Control
         RuntimeConfig.ShareWithOtherTitles(config, before, values);
     }
 
+    /// <summary>Seeds a missing Android <c>refii.toml</c> with safe initial mobile defaults.</summary>
+    internal static void EnsureConfigSeeded(string configPath)
+    {
+        if (!File.Exists(configPath))
+        {
+            File.WriteAllText(configPath,
+                "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\nshader_warmup_enabled = false\nmaterials_modernized = false\n");
+        }
+    }
+
     /// <summary>Seeds the default mobile preset and 30 FPS cap once for a fresh configuration.</summary>
     public static bool ApplyPresetOnce(IDictionary<string, string> values, string? adapter = null)
     {
@@ -683,9 +677,9 @@ public partial class AndroidPhoneLauncher : Control
         if (adreno.Success && int.TryParse(adreno.Groups[1].Value, System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out int model) && model < 700)
         {
-            return (GraphicsPresets.UltraLow, GraphicsPresets.AndroidFrameCap);
+            return (GraphicsPresets.UltraLow, GraphicsPresets.TouchFrameCap);
         }
-        return (GraphicsPresets.Balanced, GraphicsPresets.AndroidFrameCap);
+        return (GraphicsPresets.Balanced, GraphicsPresets.TouchFrameCap);
     }
 
     private static string AdapterName()

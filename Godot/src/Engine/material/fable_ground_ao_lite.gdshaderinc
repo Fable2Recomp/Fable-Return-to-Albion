@@ -1,4 +1,4 @@
-// The phone's cheaper reads of the modern lighting's ground-contact map (AndroidGroundShading.cs beside
+// Cheaper reads of the modern lighting's ground-contact map (Engine_GroundShading.cs beside
 // this file), and the props' vertex and near-the-floor readers of it. Included by fable_lite_lighting
 // (the end of fable_lighting in a lite build) where the props read the map in vertex() (the near gate's
 // height, `lite_ground_ao` near; the vertex AO, fast and fastest): FABLE_VERTEX_GROUND_AO or

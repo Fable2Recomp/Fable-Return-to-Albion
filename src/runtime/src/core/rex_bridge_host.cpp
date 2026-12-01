@@ -117,13 +117,14 @@ uint64_t EffectiveReal(uint64_t real) {
 /// must stay lock-free; `g_locked_reads` shows whether it does.
 std::atomic<uint64_t> g_fast_reads{0};
 std::atomic<uint64_t> g_locked_reads{0};
+std::atomic<bool> g_trace_clock_reads{false};
 
 bool TraceClockReadsEnabled() {
   static const bool enabled = [] {
     const char* value = std::getenv("REFII_TRACE_CLOCK_READS");
     return value != nullptr && std::strcmp(value, "1") == 0;
   }();
-  return enabled;
+  return enabled || g_trace_clock_reads.load(std::memory_order_relaxed);
 }
 
 /// A real-clock slice on this thread: while set, driven-mode reads answer the virtual tick
@@ -310,6 +311,7 @@ extern "C" int refii_bridge_rex_time_base_mode(void) {
 
 extern "C" void refii_bridge_rex_time_base_stats(uint64_t* out_capped, uint64_t* out_granted,
                                                  uint64_t* out_watchdog) {
+  g_trace_clock_reads.store(true, std::memory_order_relaxed);
   if (out_capped != nullptr) {
     // Paced mode's held-back reads in the low half; driven mode's DROPPED grants in the high
     // half. A rising drop count means the guest cannot consume its granted rate.

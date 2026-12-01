@@ -272,6 +272,9 @@ public static class Engine_DisplacementRect
         return false;
     }
 
+    /// <summary>True when either view currently has a custom displacement rect applied.</summary>
+    internal static bool AnyApplied => _views[0].Applied || _views[1].Applied;
+
     /// <summary>The frame end's placement of each view's apply rect and copy (Engine_DisplacementGate.EndFrame).</summary>
     internal static void Place(ulong frame)
     {
@@ -298,7 +301,7 @@ public static class Engine_DisplacementRect
                 view.Mode = "off";
                 continue;
             }
-            if (!rect.Visible)
+            if (!Engine_FxDisplacement.IsViewActive(i))
             {
                 view.Mode = "asleep";
                 continue;
@@ -330,7 +333,7 @@ public static class Engine_DisplacementRect
         }
 
         // Every camera the haze can be drawn with this frame: the view's own, now, and the copy
-        // the layer drew its map with.
+        // the layer drew its map with (skipped when identical to the live camera).
         var min = new Vector2(float.MaxValue, float.MaxValue);
         var max = new Vector2(float.MinValue, float.MinValue);
         Fit fit = Fit.Empty;
@@ -340,7 +343,7 @@ public static class Engine_DisplacementRect
         {
             Camera3D? camera = c == 0 ? live : copied;
             if (camera is null || !GodotObject.IsInstanceValid(camera) || !camera.IsInsideTree() ||
-                (c == 1 && ReferenceEquals(camera, live)))
+                (c == 1 && (ReferenceEquals(camera, live) || (live is not null && layer.MatchesCopiedCamera(live)))))
             {
                 if (c == 0)
                 {
@@ -375,6 +378,7 @@ public static class Engine_DisplacementRect
         {
             // Nothing that wakes the layer is in view: nothing to redraw this frame.
             rect.Visible = false;
+            layer.MarkApplyRectHidden();
             view.Mode = "none";
             view.Why = null;
             view.ApplyShare = view.CopyShare = 0f;

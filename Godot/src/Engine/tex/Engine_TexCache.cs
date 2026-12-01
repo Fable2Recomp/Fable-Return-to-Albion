@@ -237,6 +237,15 @@ public static class Engine_TexCache
 	}
 
 	/// <summary>
+	/// Derives a deterministic enhanced-texture cache key from an already-known <paramref name="baseKey"/>
+	/// and enhance parameters so source-key lookup can skip bank reads even with upscaling enabled.
+	/// </summary>
+	public static string KeyFromBaseKey(
+		string baseKey, TexSemantic semantic, string backendId, int scale) =>
+		DerivedKey($"enhanced-v1:{(int)semantic}:{Engine_TexSemantic.PolicyVersion}:{scale}:{backendId}",
+			Encoding.UTF8.GetBytes(baseKey));
+
+	/// <summary>
 	/// The key for something COMPUTED from input bytes — a terrain slice's compressed mip chain,
 	/// its cavity. The recipe names the computation and every parameter that changes its output;
 	/// the sources are the bytes it read. Same rule as <see cref="Key"/>: hash what was read, never

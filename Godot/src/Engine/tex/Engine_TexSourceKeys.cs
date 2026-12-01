@@ -507,6 +507,9 @@ public static class Engine_TexSourceKeys
 	/// <summary>Cached images handed out without reading the source, since the process started.</summary>
 	internal static long Served => Interlocked.Read(ref _served);
 
+	/// <summary>Records a source-keyed cache hit that skipped reading the bank.</summary>
+	internal static void RecordServedHit() => Interlocked.Increment(ref _served);
+
 	/// <summary>Known keys whose cache entry had gone, each a fall back to the full path.</summary>
 	internal static long Stale => Interlocked.Read(ref _stale);
 
@@ -568,8 +571,7 @@ public static class Engine_TexSourceKeys
 	{
 		ticket = default;
 
-		// Enhancement is keyed on the source bytes, so it needs the read this exists to skip.
-		if (!Enabled || Engine_TexEnhance.Enabled || !Engine_TexSettings.CacheEnabled ||
+		if (!Enabled || !Engine_TexSettings.CacheEnabled ||
 			!Lookup(path, read, out BnkFileSystem? mount, out BnkFile? file) ||
 			mount is null || file is null ||
 			!TexSourceIdentity.TryCompute(file, out TexSourceId id) ||

@@ -86,9 +86,12 @@ public sealed class CanvasLeanTests
 		AssertThat(GameWindowSettings.FromValues(new Dictionary<string, string>(), "test").CanvasLean).IsTrue();
 		AssertThat(GameWindowSettings.FromValues(new Dictionary<string, string> { [Engine_CanvasLean.Key] = "false" }, "test").CanvasLean).IsFalse();
 		AssertThat(RuntimeCVarSet.All[System.Array.FindIndex(new List<RuntimeCVarDefinition>(RuntimeCVarSet.All).ToArray(), d => d.Name == Engine_CanvasLean.Key)].DefaultValue).IsEqual("true");
-		foreach (string preset in GraphicsPresets.Order)
+		foreach (SettingCapabilities profile in new[] { SettingMetadata.MobilePhone, SettingMetadata.DesktopForwardPlus })
 		{
-			AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(Engine_CanvasLean.Key)).IsFalse();
+			foreach (string preset in GraphicsPresets.Order)
+			{
+				AssertThat(GraphicsPresets.Values(preset, profile)!.ContainsKey(Engine_CanvasLean.Key)).IsFalse();
+			}
 		}
 	}
 }

@@ -1,25 +1,18 @@
 using System;
-using System.IO;
+using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using GdUnit4;
 using Refii.Models;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
-/// <summary>The mobile lite shader set: its policy, and that every build matches the shader it stands for.</summary>
+/// <summary>The unified shader variant and specialization set: full, modern-direct, lite, and ultra-low.</summary>
 [TestSuite]
 public sealed class ShaderVariantTests
 {
-    private static string FileText(string resPath, [CallerFilePath] string source = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(source)!, "../..", resPath["res://".Length..]))).Replace("\r\n", "\n");
-
-    /// <summary>A shader's text: the file, or a lite build made from its full shader's file.</summary>
-    private static string Source(string resPath) => Engine_ShaderVariant.IsBuild(resPath)
-        ? Engine_ShaderVariant.Compose(FileText(Engine_ShaderVariant.FullPathOf(resPath)), resPath)
-        : FileText(resPath);
+    private static string Source(string resPath) => ShaderTestHelper.ReadShader(resPath);
 
     private static string Line(string code, string prefix) =>
         code.Split('\n').FirstOrDefault(l => l.StartsWith(prefix, StringComparison.Ordinal)) ?? string.Empty;
@@ -117,5 +110,50 @@ public sealed class ShaderVariantTests
         }
 
         AssertThat(checkedCount).IsEqual(36);
+    }
+
+    [TestCase]
+    public void ModernDirectPolicyComposesZeroPermutationFoldWithoutDroppingFullFeatures()
+    {
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: true, modernLighting: true, debugView: 0)).IsTrue();
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: false, modernLighting: true, debugView: 0)).IsFalse();
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: true, modernLighting: false, debugView: 0)).IsFalse();
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: true, modernLighting: true, debugView: 2)).IsFalse();
+
+        string standard = RepoSourceHelper.ReadGodotFile("src/Engine/material/standard_material.gdshader");
+        string composedStandard = Engine_ShaderVariant.ComposeModernDirect(standard);
+        AssertThat(composedStandard).Contains("#define FABLE_MODERN_DIRECT");
+        AssertThat(composedStandard).Contains("#define FABLE_LITE_FOLD_MODERN_MODEL");
+        AssertThat(composedStandard).Contains("#define FABLE_LITE_FOLD_AO_DEFAULTS");
+        AssertThat(composedStandard).NotContains("#define FABLE_LITE\n");
+
+        string fullComposed = Engine_ShaderVariant.ComposeFull(standard, Engine_ShaderFamily.StandardPath);
+        AssertThat(fullComposed).Contains("render_mode");
+
+        string specialisationSource = RepoSourceHelper.ReadGodotFile("src/Engine/material/Engine_ShaderSpecialisation.cs");
+        AssertThat(specialisationSource).Contains("Engine_ShaderVariant.ShouldComposeFull(path)");
+        AssertThat(specialisationSource).Contains("Engine_ShaderVariant.ComposeFull(full.Code, path)");
+    }
+
+    /// <summary>Ported from tools/android/tests/test_terrain_shader_includes.py: catches duplicate globals after include expansion.</summary>
+    [TestCase]
+    public void SharedGlobalsAreDeclaredOnceAfterIncludeExpansion()
+    {
+        string terrain = ShaderTestHelper.ExpandIncludes("src/Engine/level/terrain/terrain_splat.gdshader");
+        MatchCollection matches = Regex.Matches(terrain, @"\bglobal\s+uniform\s+\w+\s+(\w+)\s*[;=]");
+        var names = matches.Cast<Match>().Select(m => m.Groups[1].Value).ToList();
+        AssertThat(names.Count).IsEqual(names.Distinct(StringComparer.Ordinal).Count());
+        AssertThat(names.Count(n => n == "fable_shader_cost_diagnostic")).IsEqual(1);
+        AssertThat(terrain).Contains("fable_shader_cost_diagnostic & 1");
+        AssertThat(terrain).Contains("fable_shader_cost_diagnostic & 8");
+        AssertThat(terrain).NotContains("res://src/android/");
+
+        string standard = ShaderTestHelper.ExpandIncludes("src/Engine/material/standard_material.gdshader");
+        AssertThat(standard).NotContains("res://src/android/");
+
+        // Full terrain without FABLE_LITE preserves v_page_rect after include expansion.
+        string varyings = ShaderTestHelper.ExpandIncludes("src/Engine/material/fable_varyings_lite.gdshaderinc");
+        AssertThat(terrain).Contains("v_page_rect");
+        AssertThat(varyings).NotContains("res://src/android/");
     }
 }

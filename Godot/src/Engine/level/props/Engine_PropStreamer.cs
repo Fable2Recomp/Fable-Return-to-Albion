@@ -698,17 +698,17 @@ public partial class Engine_PropStreamer : Node3D
     }
 
     /// <summary>
-    /// Resolves background worker concurrency for model prefetching: capped at 2 on Android,
-    /// scaled up to 8 on multi-core desktop CPUs to overlap CPU parsing/decompression with main-thread commits.
+    /// Resolves background worker concurrency for model prefetching: capped at 2 on constrained
+    /// platforms/configs, or scaled up to 6 on multi-core CPUs to overlap CPU parsing with commits.
     /// </summary>
-    public static int ResolvePrefetchWorkerCount(int processorCount, bool isAndroid, int itemCount)
+    public static int ResolvePrefetchWorkerCount(int processorCount, bool lowConcurrency, int itemCount)
     {
         if (itemCount <= 0)
         {
             return 0;
         }
 
-        int maxWorkers = isAndroid ? 2 : Math.Clamp(processorCount / 2, 2, 6);
+        int maxWorkers = lowConcurrency ? 2 : Math.Clamp(processorCount / 2, 2, 6);
         return Math.Min(maxWorkers, itemCount);
     }
 

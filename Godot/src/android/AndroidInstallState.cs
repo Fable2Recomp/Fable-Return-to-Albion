@@ -79,8 +79,7 @@ public static class AndroidInstallState
         }
         string temporary = path + ".phone-" + Guid.NewGuid().ToString("N");
         string json = Refii.Core.Engine_Json.Serialize(new {
-            schema = 1, game_root = game, module_path = result.Module, save_import_root = previous?.SaveImportRoot,
-            skip_movies = previous?.SkipMovies ?? true, movie_dwell_seconds = previous?.MovieDwellSeconds ?? 2 },
+            schema = 1, game_root = game, module_path = result.Module, save_import_root = previous?.SaveImportRoot },
             new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
         AndroidRuntimeOptions options = AndroidRuntimeOptions.Parse(json, user);
         File.WriteAllText(temporary, json);
@@ -257,7 +256,7 @@ public static class AndroidInstallState
     private static object DescribeFile(string file)
     {
         using var stream = File.OpenRead(file);
-        return new { bytes = stream.Length, sha256 = Convert.ToHexString(Refii.Core.Engine_Hash.Sha256(stream)).ToLowerInvariant() };
+        return new { bytes = stream.Length, sha256 = Refii.Core.Engine_Hash.Sha256Hex(stream) };
     }
 
     /// <summary>Validates a unique attempt name and ownership marker before any destructive cleanup.</summary>
@@ -292,6 +291,36 @@ public static class AndroidInstallState
         }
     }
 
+    /// <summary>Streams a document through Godot into a new local file with size limits and optional progress/cancellation.</summary>
+    internal static void CopyDocument(
+        string uri,
+        string target,
+        ulong maxBytes,
+        string sizeError,
+        Action<ulong, ulong>? progress = null,
+        System.Threading.CancellationToken cancellation = default)
+    {
+        using var source = Godot.FileAccess.Open(uri, Godot.FileAccess.ModeFlags.Read)
+            ?? throw new IOException("Cannot read the picked file (" + Godot.FileAccess.GetOpenError() + ")");
+        ulong length = source.GetLength();
+        if (length == 0 || length > maxBytes)
+            throw new InvalidDataException(sizeError);
+        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
+        long lastReport = System.Environment.TickCount64;
+        while (source.GetPosition() < length)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            byte[] data = source.GetBuffer((long)Math.Min(1024UL * 1024, length - source.GetPosition()));
+            if (data.Length == 0) throw new EndOfStreamException("The picked file ended early");
+            output.Write(data);
+            if (progress != null && System.Environment.TickCount64 - lastReport >= 250)
+            {
+                lastReport = System.Environment.TickCount64;
+                progress(source.GetPosition(), length);
+            }
+        }
+    }
+
     /// <summary>Matches Android's two owner-zero private path spellings for the explicitly trusted app root.</summary>
     /// <param name="root">The parent derived from the current application's user directory.</param>
     /// <param name="path">A persisted path; different apps, users and ordinary desktop paths remain unchanged.</param>
@@ -308,7 +337,7 @@ public static class AndroidInstallState
     }
 
     /// <summary>Rejects linked files and directories before an owned cleanup traverses them.</summary>
-    private static void RejectLinks(string path)
+    internal static void RejectLinks(string path)
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Installer cleanup does not follow symbolic links");

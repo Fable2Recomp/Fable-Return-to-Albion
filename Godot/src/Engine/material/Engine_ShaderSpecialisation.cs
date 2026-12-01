@@ -115,7 +115,7 @@ public static class Engine_ShaderSpecialisation
     public static Shader? LoadFile(string path)
     {
         bool isLiteBuild = Engine_ShaderVariant.IsBuild(path);
-        if (!isLiteBuild && !Engine_ShaderVariant.ShouldComposeModernDirect(path))
+        if (!isLiteBuild && !Engine_ShaderVariant.ShouldComposeFull(path))
         {
             return GD.Load<Shader>(path);
         }
@@ -138,7 +138,7 @@ public static class Engine_ShaderSpecialisation
 
         string code = isLiteBuild
             ? Engine_ShaderVariant.Compose(full.Code, path)
-            : Engine_ShaderVariant.ComposeModernDirect(full.Code);
+            : Engine_ShaderVariant.ComposeFull(full.Code, path);
         lock (Gate)
         {
             if (LiteBuilds.TryGetValue(path, out Shader? raced))
@@ -251,10 +251,10 @@ public static class Engine_ShaderSpecialisation
 
     /// <summary>
     /// The lite terrain's defines for the settings given (terrain_splat_body.gdshaderinc and
-    /// android/terrain_lite_layers.gdshaderinc), in order: FABLE_SPEC_TERRAIN_ONE_SAMPLE, the bit loop,
-    /// the layer cap and the weight floor (each with its value), the cliff sharpening (with its
-    /// band), the trilinear filter, the vertex fog. A value is written as `NAME VALUE`, which the
-    /// composer states as `#define NAME VALUE`. Pure.
+    /// fable_terrain_layers.gdshaderinc), in order: the layer cap and the weight floor
+    /// (each with its value), the cliff sharpening (with its band), the trilinear filter,
+    /// the vertex fog. A value is written as `NAME VALUE`, which the composer states as
+    /// `#define NAME VALUE`. Pure.
     /// </summary>
     /// <remarks>
     /// The bit loop is the same picture bit for bit (the same layers, order and arithmetic). The cap
@@ -264,9 +264,8 @@ public static class Engine_ShaderSpecialisation
     /// </remarks>
     public static string[] TerrainLeverDefines(bool singleFetch, TerrainLevers levers)
     {
-        var defines = new List<string>(10);
-        if (singleFetch) defines.Add("FABLE_SPEC_TERRAIN_ONE_SAMPLE");
-        if (levers.BitLoop) defines.Add("FABLE_LITE_TERRAIN_BIT_LOOP");
+        _ = singleFetch;
+        var defines = new List<string>(8);
         if (levers.MaxLayers > 0)
         {
             defines.Add("FABLE_LITE_TERRAIN_MAX_LAYERS");

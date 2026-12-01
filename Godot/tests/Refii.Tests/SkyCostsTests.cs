@@ -80,4 +80,15 @@ public sealed class SkyCostsTests
         AssertThat(Engine_SkyCosts.RadianceSizeFor(false, true, own)).IsEqual(own);
         AssertThat(Engine_SkyCosts.LeanRadianceSize).IsEqual(Godot.Sky.RadianceSizeEnum.Size32);
     }
+
+    /// <summary>ApplyRadiance caches last environment, generation, and radianceLean flag to skip idle per-frame work.</summary>
+    [TestCase]
+    public void ApplyRadianceCachesGenerationAndStateAcrossFrames()
+    {
+        string source = RepoSourceHelper.ReadGodotFile("src/Engine/level/environment/Engine_SkyCosts.cs");
+        AssertThat(source).Contains("int generation = Refii.Lighting.Engine_EnvironmentWrites.Generation;");
+        AssertThat(source).Contains("ReferenceEquals(environment, _lastEnv)");
+        AssertThat(source).Contains("_lastEnvGeneration == generation");
+        AssertThat(source).Contains("_lastRadianceLean == radianceLean");
+    }
 }

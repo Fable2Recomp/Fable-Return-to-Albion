@@ -44,13 +44,13 @@ public static class Engine_BakePolicy
 	public const long StorageNeeded = 2_500_000_000;
 
 	/// <summary>Texels a constrained ground-AO bake traces in one GPU submission.</summary>
-	public const int PhoneAoStripTexels = 16384;
+	public const int ConstrainedAoStripTexels = 16384;
 
 	/// <summary>Lamps a constrained shadow-atlas bake traces in one GPU submission.</summary>
-	public const long PhoneShadowBatchLights = 2;
+	public const long ConstrainedShadowBatchLights = 2;
 
 	/// <summary>Ground-AO texels a constrained bake traces per column piece.</summary>
-	public const int PhoneAoTraceTexels = 4096;
+	public const int ConstrainedAoTraceTexels = 4096;
 
 	/// <summary>True on low-RAM hardware or when running the Mobile renderer, where bake memory and TDR budgets are tight.</summary>
 	public static bool ConstrainedBake => Engine_MemoryTier.IsLowRam || Engine_Platform.IsMobileRenderer;
@@ -132,12 +132,12 @@ public static class Engine_BakePolicy
 	/// <param name="width">The AO map's width in texels.</param>
 	/// <param name="desktopRows">The rows an unconstrained device traces at once.</param>
 	public static int AoStripRows(int width, int desktopRows) =>
-		ConstrainedBake ? Math.Clamp(PhoneAoStripTexels / Math.Max(1, width), 1, desktopRows) : desktopRows;
+		ConstrainedBake ? Math.Clamp(ConstrainedAoStripTexels / Math.Max(1, width), 1, desktopRows) : desktopRows;
 
 	/// <summary>Columns of a ground-AO strip a bake traces in one GPU submission.</summary>
 	/// <param name="width">The AO map's width in texels.</param>
 	/// <param name="rows">The rows one trace covers (the strip and its halo).</param>
-	public static int AoTraceColumns(int width, int rows) => ConstrainedBake ? PhoneAoTraceColumns(width, rows) : width;
+	public static int AoTraceColumns(int width, int rows) => ConstrainedBake ? ConstrainedAoTraceColumns(width, rows) : width;
 
 	/// <summary>
 	/// Traces one ground-AO strip in column pieces of <paramref name="columns"/>, each its own
@@ -178,16 +178,16 @@ public static class Engine_BakePolicy
 	}
 
 	/// <summary>A constrained bake's piece of an AO strip: whole 8-wide shader groups covering about
-	/// <see cref="PhoneAoTraceTexels"/> texels, at least one group, never wider than needed for the map.</summary>
+	/// <see cref="ConstrainedAoTraceTexels"/> texels, at least one group, never wider than needed for the map.</summary>
 	/// <param name="width">The AO map's width in texels.</param>
 	/// <param name="rows">The rows one trace covers (the strip and its halo).</param>
-	public static int PhoneAoTraceColumns(int width, int rows) =>
-		Math.Clamp(PhoneAoTraceTexels / Math.Max(1, rows) / 8 * 8, 8, Math.Max(8, width));
+	public static int ConstrainedAoTraceColumns(int width, int rows) =>
+		Math.Clamp(ConstrainedAoTraceTexels / Math.Max(1, rows) / 8 * 8, 8, Math.Max(8, width));
 
 	/// <summary>Lamps a shadow-atlas bake traces in one GPU submission.</summary>
 	/// <param name="desktopLights">The unconstrained batch.</param>
 	public static long ShadowBatchLights(long desktopLights) =>
-		ConstrainedBake ? Math.Min(desktopLights, PhoneShadowBatchLights) : desktopLights;
+		ConstrainedBake ? Math.Min(desktopLights, ConstrainedShadowBatchLights) : desktopLights;
 
 	/// <summary>On constrained devices, compacts freed bake arrays between heavy bake phases.</summary>
 	public static void BetweenSteps()

@@ -259,20 +259,19 @@ public static class Engine_TerrainLod
     /// <summary>Terrain surfaces given generated levels since start-up.</summary>
     public static int SurfacesWithLods => Volatile.Read(ref _surfacesWithLods);
 
-    /// <summary>`terrain_lod`: generated levels for the ground's chunks and vistas. Default on for
-    /// the Mobile renderer, off elsewhere; read once.</summary>
+    /// <summary>`terrain_lod`: generated levels for the ground's chunks and vistas. Default on everywhere
+    /// except D3D12 (where `StripSurfaceLods` handles runtime safety); read once.</summary>
     internal static bool TerrainLodEnabled() => _enabled.Value;
 
     private static bool ReadEnabled()
     {
         try
         {
-            return Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), "terrain_lod",
-                Refii.Core.Engine_Platform.IsMobileRenderer);
+            return Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), "terrain_lod", true);
         }
         catch (Exception)
         {
-            return Refii.Core.Engine_Platform.IsMobileRenderer;
+            return true;
         }
     }
 }

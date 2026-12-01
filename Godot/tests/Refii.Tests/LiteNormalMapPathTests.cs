@@ -198,7 +198,7 @@ public sealed class LiteNormalMapPathTests
             }
         }
 
-        // Off the phone the setting is never read: full.
+        // By default, normal maps stay on the full path.
         AssertThat(Engine_ShaderVariant.NormalMapsOn).IsEqual(Engine_ShaderVariant.NormalMapPath.Full);
         AssertThat(Engine_ShaderVariant.ProcessWide("FABLE_SPEC_NO_NORMAL_MAP")).IsFalse();
     }

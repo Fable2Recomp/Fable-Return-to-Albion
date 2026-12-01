@@ -17,6 +17,12 @@ public static class Engine_EnvironmentWrites
     /// <summary>How many independent write groups an Environment records.</summary>
     public const int Groups = 4;
 
+    /// <summary>Monotonically incremented whenever a managed Environment property changes.</summary>
+    public static int Generation { get; private set; }
+
+    /// <summary>Marks managed Environment state dirty so sky/post-FX observers re-evaluate.</summary>
+    public static void Touch() => Generation++;
+
     /// <summary>The keys last written, per group.</summary>
     public sealed class Seen
     {
@@ -44,6 +50,7 @@ public static class Engine_EnvironmentWrites
 
         s.Has[group] = true;
         s.Key[group] = key;
+        Generation++;
         return false;
     }
 }

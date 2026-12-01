@@ -44,9 +44,6 @@ public partial class GameWindow : Node
 	private bool? _canvasLeanSetting;
 	private bool _uiAttached;
 
-	private DisplayServer.WindowMode _launcherMode = DisplayServer.WindowMode.Windowed;
-	private bool _launcherRestored;
-
 	/// <summary>Optional OS-specific platform glue attached by child nodes in <c>AndroidGame.tscn</c>.</summary>
 	internal IGamePlatformHost? PlatformHost { get; set; }
 
@@ -58,6 +55,9 @@ public partial class GameWindow : Node
 
 	/// <summary>Whether the title UI node has attached.</summary>
 	public bool HasUi => _ui is not null;
+
+	/// <summary>Whether any title UI node (including titles without an <see cref="IGameTitleUi"/> wrapper) is live.</summary>
+	public bool HasActiveUi => _uiNode is not null && IsInstanceValid(_uiNode);
 
 	/// <summary>True once the front end, a title screen, the world, or an error owns the display.</summary>
 	private bool GameHasScreen =>
@@ -103,9 +103,36 @@ public partial class GameWindow : Node
 		return canPressA ? "title — press controller A" : "waiting for native title input readiness";
 	}
 
+	private bool _windowFocused = true;
+	private int _appliedMaxFps = -1;
+
+	public override void _Notification(int what)
+	{
+		if (what == NotificationWMWindowFocusIn || what == NotificationApplicationFocusIn)
+		{
+			_windowFocused = true;
+		}
+		else if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut)
+		{
+			_windowFocused = false;
+		}
+	}
+
+	private void SetMaxFps(int fps)
+	{
+		if (_appliedMaxFps == fps)
+		{
+			return;
+		}
+
+		_appliedMaxFps = fps;
+		Engine.MaxFps = fps;
+	}
+
 	public override void _Ready()
 	{
 		_current = this;
+		_windowFocused = GetWindow()?.HasFocus() ?? true;
 		ProcessPriority = -100;
 		Refii.Launcher.Core.CrashReporting.Install();
 
@@ -177,14 +204,8 @@ public partial class GameWindow : Node
 		// THE FRAME CAP IS THE DRAWING RATE, NOT THE SIM. `GameSession` advances the guest on
 		// its own fixed step with a catch-up ceiling, so capping frames here changes how often
 		// the world is DRAWN and nothing about how often it is simulated.
-		Engine.MaxFps = settings.MaxFps;
-		Refii.Core.Engine_TickClock.Pin = settings.DrawLatencyTicks;
+		SetMaxFps(settings.MaxFps);
 		Refii.Level.Engine_TreeSwayFar.Apply();
-		GameEntities.ApplySkipIndexHolds();
-		GameEntities.ApplyPoseFullRateRadius();
-		Refii.Physics.Engine_ClothLand.Apply(Engine_RefiiConfig.Read(out _));
-		Refii.Textures.Engine_TexturePrepare.InitializeOnMainThread();
-		Refii.Renderer.Mobile.MobileEnginePatchSwitches.Apply(Engine_RefiiConfig.Read(out _));
 
 		// 3D SCALING LEAVES THE UI ALONE. Godot renders the 3D world at this fraction and
 		// upscales it into a full-resolution frame, so the HUD, the books and every glyph stay
@@ -373,17 +394,32 @@ public partial class GameWindow : Node
 		}
 	}
 
+	private Window? _hdrWindow;
+	private Window.OutputMaxLinearValueChangedEventHandler? _hdrChangedHandler;
+
 	/// <summary>
 	/// `hdr_output`: requests HDR on the main window, and keeps the post-FX ceiling on the
 	/// window's headroom, which moves when the window changes screens or the OS setting changes.
 	/// The luminances are only set when the player gave one; -1 leaves them to the OS.
 	/// </summary>
-	private static void ApplyHdr(Window root, GameWindowSettings settings)
+	private void ApplyHdr(Window root, GameWindowSettings settings)
 	{
 		const int Main = (int)DisplayServer.MainWindowId;
 		Refii.Lighting.Engine_PostFxParams.OutputHeadroom = 1.0f;
+		if (_hdrWindow is not null && IsInstanceValid(_hdrWindow) && _hdrChangedHandler is not null)
+		{
+			_hdrWindow.OutputMaxLinearValueChanged -= _hdrChangedHandler;
+		}
+		_hdrWindow = null;
+		_hdrChangedHandler = null;
+
 		if (!settings.Hdr)
 		{
+			if (DisplayServer.HasFeature(DisplayServer.Feature.HdrOutput))
+			{
+				root.HdrOutputRequested = false;
+			}
+			Refii.Lighting.Engine_PostFxParams.EmissionBoost = 1.0f;
 			return;
 		}
 
@@ -404,7 +440,9 @@ public partial class GameWindow : Node
 		}
 
 		root.HdrOutputRequested = true;
-		root.OutputMaxLinearValueChanged += _ => FollowHeadroom(root, settings);
+		_hdrWindow = root;
+		_hdrChangedHandler = _ => FollowHeadroom(root, settings);
+		root.OutputMaxLinearValueChanged += _hdrChangedHandler;
 		FollowHeadroom(root, settings);
 	}
 
@@ -915,9 +953,9 @@ public partial class GameWindow : Node
 
 		if (PlatformHost?.ManagesNativeWindow == true)
 		{
-			Engine_PresentationPolicy.ApplyAndroid(
+			Engine_PresentationPolicy.ApplyManagedWindow(
 				settings.MaxFps,
-				value => Engine.MaxFps = value,
+				value => SetMaxFps(value),
 				value => DisplayServer.WindowSetVsyncMode(value, (int)DisplayServer.MainWindowId));
 		}
 		else
@@ -935,7 +973,6 @@ public partial class GameWindow : Node
 		}
 
 		UpdateEffectiveMaxFps();
-		PlatformHost?.OnSettingsApplied(settings, config);
 	}
 
 	private bool _appliedActiveWorld;
@@ -1026,13 +1063,10 @@ public partial class GameWindow : Node
 
 	private void UpdateEffectiveMaxFps()
 	{
-		bool focused = PlatformHost?.ManagesNativeWindow == true || (GetWindow()?.HasFocus() ?? true);
+		bool focused = PlatformHost?.ManagesNativeWindow == true || _windowFocused;
 		bool loadCoverHeld = GameWorld.CoverHeld || !Refii.Models.Engine_ShaderWarmup.Done;
 		int want = ResolveEffectiveMaxFps(_windowSettings.MaxFps, focused, loadCoverHeld, GameIdlePower.MenuCapped);
-		if (Engine.MaxFps != want)
-		{
-			Engine.MaxFps = want;
-		}
+		SetMaxFps(want);
 	}
 
 	private static void PauseIfIdleInWorld()
@@ -1081,6 +1115,12 @@ public partial class GameWindow : Node
 			root.SizeChanged -= _onRootSizeChanged;
 		}
 		_onRootSizeChanged = null;
+		if (_hdrWindow is not null && IsInstanceValid(_hdrWindow) && _hdrChangedHandler is not null)
+		{
+			_hdrWindow.OutputMaxLinearValueChanged -= _hdrChangedHandler;
+		}
+		_hdrWindow = null;
+		_hdrChangedHandler = null;
 
 		// The orphan count names what the tree's teardown will NOT free: a node outside the
 		// tree keeps its rendering-server instance, and Godot's own exit then destroys that
@@ -1095,37 +1135,6 @@ public partial class GameWindow : Node
 		{
 			_current = null;
 		}
-	}
-
-	/// <summary>
-	/// Drops the launcher out of the way for the duration of the game; it keeps running (it
-	/// owns the process and the host bridge). Its mode is remembered for the restore.
-	/// </summary>
-	private void MinimiseLauncher()
-	{
-		_launcherMode = DisplayServer.WindowGetMode((int)DisplayServer.MainWindowId);
-
-		// Never remember "minimised" as the state to return to, or closing the game leaves
-		// the user with no window at all and no obvious way back.
-		if (_launcherMode == DisplayServer.WindowMode.Minimized)
-		{
-			_launcherMode = DisplayServer.WindowMode.Windowed;
-		}
-
-		DisplayServer.WindowSetMode(
-			DisplayServer.WindowMode.Minimized, (int)DisplayServer.MainWindowId);
-	}
-
-	private void RestoreLauncher()
-	{
-		if (_launcherRestored)
-		{
-			return;
-		}
-
-		_launcherRestored = true;
-		DisplayServer.WindowSetMode(_launcherMode, (int)DisplayServer.MainWindowId);
-		DisplayServer.WindowMoveToForeground((int)DisplayServer.MainWindowId);
 	}
 
 	private void OnSessionStopped(string reason)

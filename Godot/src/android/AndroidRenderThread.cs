@@ -194,18 +194,4 @@ internal static class AndroidRenderThread
 
         return string.Join("\n", lines) + "\n";
     }
-
-    /// <summary>The status file's row: what runs, what the toml asks for, and whether a relaunch is pending.</summary>
-    public static object Describe(IReadOnlyDictionary<string, string> values)
-    {
-        bool configured = Configured(values);
-        bool active = Active;
-        return new
-        {
-            active = active ? "separate" : "main",
-            configured = configured ? "separate" : "main",
-            next_launch_differs = configured != active,
-            scope = "Godot's thread model is fixed at start; refii.toml android_render_thread is mirrored to user://renderer.cfg for the next launch",
-        };
-    }
 }

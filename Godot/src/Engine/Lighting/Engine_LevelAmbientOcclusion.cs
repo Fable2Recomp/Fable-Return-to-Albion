@@ -175,7 +175,7 @@ public static class Engine_LevelAmbientOcclusion
 
 	/// <summary>
 	/// Resolution of the cropped 2D ground contact AO map (<c>terrain_ao_resolution</c> CVar:
-	/// 2048 Performance / Android, 4096 Balanced, 8192 Quality).
+	/// 2048 Low / Ultra Low / Mobile, 4096 Balanced, 8192 Quality).
 	/// </summary>
 	public static int TerrainAoResolution
 	{

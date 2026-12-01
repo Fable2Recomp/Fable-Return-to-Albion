@@ -48,9 +48,12 @@ public sealed class StableLightCountsTests
 			MobileStableLightCounts.Enabled = before;
 		}
 
-		foreach (string preset in GraphicsPresets.Order)
+		foreach (SettingCapabilities profile in new[] { SettingMetadata.MobilePhone, SettingMetadata.DesktopForwardPlus })
 		{
-			AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(MobileStableLightCounts.Key)).IsFalse();
+			foreach (string preset in GraphicsPresets.Order)
+			{
+				AssertThat(GraphicsPresets.Values(preset, profile)!.ContainsKey(MobileStableLightCounts.Key)).IsFalse();
+			}
 		}
 	}
 }

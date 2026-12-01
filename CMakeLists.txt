@@ -83,17 +83,6 @@ option(REFII_CHECK_SHADERS "Compile every .gdshader as part of the build" OFF)
 #
 # OFF by default — it is a developer instrument, it builds a C++20 server, and it has no place
 # in a shipped package.
-option(REFII_BUILD_TRACY_CAPTURE "Build tracy-capture for pulling profiles from a run" OFF)
-if(REFII_BUILD_TRACY_CAPTURE)
-    set(_refii_tracy_capture "${REFII_REXGLUE_SDK_SOURCE_DIR}/thirdparty/tracy/capture")
-    if(EXISTS "${_refii_tracy_capture}/CMakeLists.txt")
-        add_subdirectory("${_refii_tracy_capture}" "${CMAKE_BINARY_DIR}/tracy-capture" EXCLUDE_FROM_ALL)
-        message(STATUS "refii: tracy-capture will build from ${_refii_tracy_capture}")
-    else()
-        message(WARNING "refii: REFII_BUILD_TRACY_CAPTURE is on but ${_refii_tracy_capture} is missing")
-    endif()
-endif()
-
 # DEV ONLY. Lets a dev tree run the game code the CMake build just produced instead of making
 # the launcher recompile it from the installed image first — a ~5 minute wait between a source
 # change and seeing it, paid on every iteration.
@@ -175,7 +164,6 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}")
 unset(_REFII_DEFAULT_PACKAGE_OUTPUT_DIR)
-set(REFII_PACKAGE_GENERATED_DIR "${CMAKE_BINARY_DIR}/package/generated")
 set(REFII_PACKAGE_STAMP_DIR "${CMAKE_BINARY_DIR}/package/stamps")
 
 include(CMakeDependentOption)
@@ -196,6 +184,17 @@ if(NOT REFII_SDL3_WINDOW_ENABLED)
 endif()
 
 include(cmake/refii_rexglue.cmake)
+
+option(REFII_BUILD_TRACY_CAPTURE "Build tracy-capture for pulling profiles from a run" OFF)
+if(REFII_BUILD_TRACY_CAPTURE)
+    set(_refii_tracy_capture "${REFII_REXGLUE_SDK_SOURCE_DIR}/thirdparty/tracy/capture")
+    if(EXISTS "${_refii_tracy_capture}/CMakeLists.txt")
+        add_subdirectory("${_refii_tracy_capture}" "${CMAKE_BINARY_DIR}/tracy-capture" EXCLUDE_FROM_ALL)
+        message(STATUS "refii: tracy-capture will build from ${_refii_tracy_capture}")
+    else()
+        message(WARNING "refii: REFII_BUILD_TRACY_CAPTURE is on but ${_refii_tracy_capture} is missing")
+    endif()
+endif()
 include(cmake/refii_payload_sdk.cmake)
 include(cmake/refii_godot_export.cmake)
 include(cmake/refii_stage_godot.cmake)
@@ -468,67 +467,6 @@ option(REFII_BUILD_TOOLS
     ON
 )
 
-option(REFII_BUILD_EXTRACTOR
-    "Build the XISO extractor shared library (and tool dependencies)"
-    ON
-)
-
-if(UNIX AND NOT APPLE)
-    set(REFII_CAN_BUILD_LINUX_PACKAGES ON)
-endif()
-
-
-# Fable 2's install in the dev tree is assets/Fable2/game (the title folder, Engine_Title).
-set(
-    _REFII_PACKAGE_ICON_SOURCE_DEFAULT
-    "${CMAKE_SOURCE_DIR}/assets/Fable2/game/default.xex.icons/067_X_IMAGEID_GAME.png"
-)
-set(
-    _REFII_PACKAGE_ICON_SOURCE_LEGACY_DEFAULT
-    "${CMAKE_SOURCE_DIR}/assets/game/default.xex.icons/001_Icon_black_knight.png"
-)
-# The defaults from before titles had folders. A cache still naming one is reset below, the way
-# the black-knight default already is.
-set(_REFII_PACKAGE_ICON_SOURCE_PRE_TITLE_DEFAULT
-    "${CMAKE_SOURCE_DIR}/assets/game/default.xex.icons/067_X_IMAGEID_GAME.png")
-set(_REFII_DEFAULT_XEX_SOURCE_PRE_TITLE_DEFAULT "${CMAKE_SOURCE_DIR}/assets/game/default.xex")
-set(
-    REFII_PACKAGE_ICON_SOURCE
-    "${_REFII_PACKAGE_ICON_SOURCE_DEFAULT}"
-    CACHE FILEPATH
-    "PNG icon used for the launcher and package icons"
-)
-set(
-    REFII_DEFAULT_XEX_SOURCE
-    "${CMAKE_SOURCE_DIR}/assets/Fable2/game/default.xex"
-    CACHE FILEPATH
-    "default.xex used to generate launcher and package icons"
-)
-if("${REFII_DEFAULT_XEX_SOURCE}" STREQUAL "${_REFII_DEFAULT_XEX_SOURCE_PRE_TITLE_DEFAULT}")
-    set(
-        REFII_DEFAULT_XEX_SOURCE
-        "${CMAKE_SOURCE_DIR}/assets/Fable2/game/default.xex"
-        CACHE FILEPATH
-        "default.xex used to generate launcher and package icons"
-        FORCE
-    )
-endif()
-if("${REFII_PACKAGE_ICON_SOURCE}" STREQUAL "${_REFII_PACKAGE_ICON_SOURCE_LEGACY_DEFAULT}" OR
-   "${REFII_PACKAGE_ICON_SOURCE}" STREQUAL "${_REFII_PACKAGE_ICON_SOURCE_PRE_TITLE_DEFAULT}")
-    set(
-        REFII_PACKAGE_ICON_SOURCE
-        "${_REFII_PACKAGE_ICON_SOURCE_DEFAULT}"
-        CACHE FILEPATH
-        "PNG icon used for the launcher and package icons"
-        FORCE
-    )
-endif()
-set(REFII_PACKAGE_ICON_AVAILABLE OFF)
-if(EXISTS "${REFII_PACKAGE_ICON_SOURCE}")
-    set(REFII_PACKAGE_ICON_AVAILABLE ON)
-endif()
-set(REFII_PACKAGE_ICON_TARGET)
-
 
 # The shader pipeline's input/output/workspace/translator cache knobs used to
 # live here, from when CMake drove extraction and translation.  It no longer
@@ -597,28 +535,6 @@ endif()
 
 if(REFII_BUILD_UPSCALER)
     add_subdirectory(src/upscaler)
-endif()
-
-if(TARGET refii-default-xex-icon-extractor
-        AND EXISTS "${REFII_DEFAULT_XEX_SOURCE}"
-        AND "${REFII_PACKAGE_ICON_SOURCE}" STREQUAL "${_REFII_PACKAGE_ICON_SOURCE_DEFAULT}")
-    add_custom_command(
-        OUTPUT "${REFII_PACKAGE_ICON_SOURCE}"
-        COMMAND "$<TARGET_FILE:refii-default-xex-icon-extractor>"
-            "${REFII_DEFAULT_XEX_SOURCE}"
-        DEPENDS
-            refii-default-xex-icon-extractor
-            "${REFII_DEFAULT_XEX_SOURCE}"
-        BYPRODUCTS
-            "${CMAKE_SOURCE_DIR}/assets/game/default.xex.icons/manifest.tsv"
-        COMMENT "Extracting default.xex icons"
-        VERBATIM
-    )
-    add_custom_target(refii-extract-default-xex-icons
-        DEPENDS "${REFII_PACKAGE_ICON_SOURCE}"
-    )
-    set(REFII_PACKAGE_ICON_AVAILABLE ON)
-    set(REFII_PACKAGE_ICON_TARGET refii-extract-default-xex-icons)
 endif()
 
 # Before Fable 2's vfs and refii_core: both reach the recompiled guest through this loader
@@ -853,8 +769,6 @@ refii_apply_generated_payload_compile_options(refii_payload_core)
 
 
 foreach(_refii_origin_rpath_target
-    refii
-    refii-launcher
     refii_core
     refii_runtime
     refii_hostbridge
@@ -868,7 +782,6 @@ foreach(_refii_origin_rpath_target
     refiii_vfs
     refii-shader-sbk
     refii-shader-xenos-translator
-    glfw
     XenosRecomp
 )
     if(TARGET "${_refii_origin_rpath_target}")
@@ -876,141 +789,6 @@ foreach(_refii_origin_rpath_target
     endif()
 endforeach()
 unset(_refii_origin_rpath_target)
-
-if(UNIX AND NOT APPLE)
-    find_program(REFII_LDD_EXECUTABLE
-        NAMES ldd
-        DOC "Path to ldd."
-    )
-endif()
-file(MAKE_DIRECTORY "${REFII_PACKAGE_GENERATED_DIR}")
-set(REFII_PACKAGE_STAGE_RUNTIME_DEPS_SCRIPT "${REFII_PACKAGE_GENERATED_DIR}/refii_stage_runtime_deps.cmake")
-set(REFII_PACKAGE_STAGE_RUNTIME_DEPS_SCRIPT_CONTENT [=[
-if(POLICY CMP0057)
-  cmake_policy(SET CMP0057 NEW)
-endif()
-if(NOT DEFINED REFII_PACKAGE_EXECUTABLE_DIR)
-  message(FATAL_ERROR "REFII_PACKAGE_EXECUTABLE_DIR is required")
-endif()
-if(NOT DEFINED REFII_PACKAGE_LIBRARY_DIR)
-  message(FATAL_ERROR "REFII_PACKAGE_LIBRARY_DIR is required")
-endif()
-if(NOT EXISTS "@REFII_LDD_EXECUTABLE@")
-  message(FATAL_ERROR "Runtime dependency staging requires ldd")
-endif()
-if(NOT DEFINED REFII_RUNTIME_SEARCH_DIRS)
-  set(REFII_RUNTIME_SEARCH_DIRS "")
-endif()
-if(NOT DEFINED REFII_RUNTIME_EXCLUDE_REGEXES)
-  set(REFII_RUNTIME_EXCLUDE_REGEXES "")
-endif()
-set(REFII_STAGE_ITEMS)
-foreach(REFII_STAGE_NAME IN ITEMS refii refii-launcher refii-launcher.bin)
-  if(EXISTS "${REFII_PACKAGE_EXECUTABLE_DIR}/${REFII_STAGE_NAME}")
-    list(APPEND REFII_STAGE_ITEMS "${REFII_PACKAGE_EXECUTABLE_DIR}/${REFII_STAGE_NAME}")
-  endif()
-endforeach()
-file(GLOB REFII_STAGE_LIBRARIES
-  LIST_DIRECTORIES FALSE
-  "${REFII_PACKAGE_LIBRARY_DIR}/*.so"
-  "${REFII_PACKAGE_LIBRARY_DIR}/*.so.*")
-list(APPEND REFII_STAGE_ITEMS ${REFII_STAGE_LIBRARIES})
-set(REFII_LD_LIBRARY_PATH "${REFII_PACKAGE_LIBRARY_DIR}")
-foreach(REFII_RUNTIME_SEARCH_DIR IN LISTS REFII_RUNTIME_SEARCH_DIRS)
-  if(NOT REFII_RUNTIME_SEARCH_DIR STREQUAL "")
-    string(APPEND REFII_LD_LIBRARY_PATH ":${REFII_RUNTIME_SEARCH_DIR}")
-  endif()
-endforeach()
-set(REFII_PENDING_ITEMS ${REFII_STAGE_ITEMS})
-set(REFII_SEEN_ITEMS)
-set(REFII_SEEN_DEPENDENCIES)
-while(REFII_PENDING_ITEMS)
-  list(POP_FRONT REFII_PENDING_ITEMS REFII_CURRENT_ITEM)
-  if(REFII_CURRENT_ITEM IN_LIST REFII_SEEN_ITEMS)
-    continue()
-  endif()
-  list(APPEND REFII_SEEN_ITEMS "${REFII_CURRENT_ITEM}")
-  execute_process(
-    COMMAND "@CMAKE_COMMAND@" -E env "LD_LIBRARY_PATH=${REFII_LD_LIBRARY_PATH}" "@REFII_LDD_EXECUTABLE@" "${REFII_CURRENT_ITEM}"
-    RESULT_VARIABLE REFII_LDD_RESULT
-    OUTPUT_VARIABLE REFII_LDD_OUTPUT
-    ERROR_VARIABLE REFII_LDD_ERROR
-    OUTPUT_STRIP_TRAILING_WHITESPACE)
-  if(NOT REFII_LDD_RESULT EQUAL 0)
-    if(REFII_LDD_ERROR MATCHES "not a dynamic executable")
-      continue()
-    endif()
-    message(FATAL_ERROR "ldd failed for ${REFII_CURRENT_ITEM}: ${REFII_LDD_ERROR}")
-  endif()
-  string(REPLACE "\n" ";" REFII_LDD_LINES "${REFII_LDD_OUTPUT}")
-  foreach(REFII_LDD_LINE IN LISTS REFII_LDD_LINES)
-    string(STRIP "${REFII_LDD_LINE}" REFII_LDD_LINE)
-    if(REFII_LDD_LINE STREQUAL "")
-      continue()
-    endif()
-    if(REFII_LDD_LINE MATCHES "^linux-vdso\\.so")
-      continue()
-    endif()
-    if(REFII_LDD_LINE MATCHES "=> not found")
-      message(FATAL_ERROR "Unresolved package runtime dependency for ${REFII_CURRENT_ITEM}: ${REFII_LDD_LINE}")
-    endif()
-    set(REFII_RESOLVED_DEPENDENCY "")
-    if(REFII_LDD_LINE MATCHES "=> (/.+) \\(")
-      set(REFII_RESOLVED_DEPENDENCY "${CMAKE_MATCH_1}")
-    elseif(REFII_LDD_LINE MATCHES "^(/.+) \\(")
-      set(REFII_RESOLVED_DEPENDENCY "${CMAKE_MATCH_1}")
-    endif()
-    if(REFII_RESOLVED_DEPENDENCY STREQUAL "")
-      continue()
-    endif()
-    if(REFII_RESOLVED_DEPENDENCY MATCHES ".*/ld-linux[^/]*\\.so.*$")
-      continue()
-    endif()
-    set(REFII_SKIP_RESOLVED_DEPENDENCY FALSE)
-    foreach(REFII_RUNTIME_EXCLUDE_REGEX IN LISTS REFII_RUNTIME_EXCLUDE_REGEXES)
-      if(NOT REFII_RUNTIME_EXCLUDE_REGEX STREQUAL "" AND
-         REFII_RESOLVED_DEPENDENCY MATCHES "${REFII_RUNTIME_EXCLUDE_REGEX}")
-        set(REFII_SKIP_RESOLVED_DEPENDENCY TRUE)
-        break()
-      endif()
-    endforeach()
-    if(REFII_SKIP_RESOLVED_DEPENDENCY)
-      continue()
-    endif()
-    if(NOT EXISTS "${REFII_RESOLVED_DEPENDENCY}")
-      message(FATAL_ERROR "Resolved runtime dependency does not exist: ${REFII_RESOLVED_DEPENDENCY}")
-    endif()
-    if(NOT REFII_RESOLVED_DEPENDENCY IN_LIST REFII_SEEN_DEPENDENCIES)
-      list(APPEND REFII_SEEN_DEPENDENCIES "${REFII_RESOLVED_DEPENDENCY}")
-      execute_process(
-        COMMAND "@CMAKE_COMMAND@" -E copy_if_different "${REFII_RESOLVED_DEPENDENCY}" "${REFII_PACKAGE_LIBRARY_DIR}/"
-        RESULT_VARIABLE REFII_COPY_RESULT)
-      if(NOT REFII_COPY_RESULT EQUAL 0)
-        message(FATAL_ERROR "Failed to copy runtime dependency: ${REFII_RESOLVED_DEPENDENCY}")
-      endif()
-      get_filename_component(REFII_RESOLVED_DEPENDENCY_NAME "${REFII_RESOLVED_DEPENDENCY}" NAME)
-      if(REFII_RESOLVED_DEPENDENCY_NAME MATCHES "\\.so(\\..*)?$")
-        list(APPEND REFII_PENDING_ITEMS "${REFII_PACKAGE_LIBRARY_DIR}/${REFII_RESOLVED_DEPENDENCY_NAME}")
-      endif()
-    endif()
-  endforeach()
-endwhile()
-]=])
-string(CONFIGURE "${REFII_PACKAGE_STAGE_RUNTIME_DEPS_SCRIPT_CONTENT}" REFII_PACKAGE_STAGE_RUNTIME_DEPS_SCRIPT_CONTENT @ONLY)
-file(WRITE "${REFII_PACKAGE_STAGE_RUNTIME_DEPS_SCRIPT}" "${REFII_PACKAGE_STAGE_RUNTIME_DEPS_SCRIPT_CONTENT}")
-unset(REFII_PACKAGE_STAGE_RUNTIME_DEPS_SCRIPT_CONTENT)
-# dxc-bin names its folders x64 and arm64.
-if(REFII_GODOT_ARCH STREQUAL "arm64")
-    set(_refii_dxc_lib_arch "arm64")
-else()
-    set(_refii_dxc_lib_arch "x64")
-endif()
-set(REFII_PACKAGE_RUNTIME_SEARCH_DIRS
-    "${REFII_LIBRARY_OUTPUT_DIR}"
-    "$<TARGET_FILE_DIR:rex::runtime>"
-    "$<TARGET_FILE_DIR:rex::TracyClient>"
-    "${CMAKE_SOURCE_DIR}/src/shader/thirdparty/XenosRecomp/thirdparty/dxc-bin/lib/${_refii_dxc_lib_arch}"
-)
 
 
 # LAST, deliberately. The packaging target depends on every target that writes into

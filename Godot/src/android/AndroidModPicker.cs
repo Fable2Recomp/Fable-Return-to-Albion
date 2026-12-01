@@ -86,19 +86,7 @@ public static class AndroidModPicker
     /// <summary>Streams a picked document to <paramref name="target"/> through Godot, which reads content URIs.</summary>
     /// <param name="uri">The picker's content URI.</param>
     /// <param name="target">A new file to write.</param>
-    public static void CopyDocument(string uri, string target)
-    {
-        using var source = Godot.FileAccess.Open(uri, Godot.FileAccess.ModeFlags.Read)
-            ?? throw new IOException("Cannot read the picked file (" + Godot.FileAccess.GetOpenError() + ")");
-        ulong length = source.GetLength();
-        if (length == 0 || length > (ulong)ModInstaller.MaxPackageBytes)
-            throw new InvalidDataException("The picked file has an unsupported size");
-        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
-        while (source.GetPosition() < length)
-        {
-            byte[] data = source.GetBuffer((long)Math.Min(1024UL * 1024, length - source.GetPosition()));
-            if (data.Length == 0) throw new EndOfStreamException("The picked file ended early");
-            output.Write(data);
-        }
-    }
+    public static void CopyDocument(string uri, string target) =>
+        AndroidInstallState.CopyDocument(uri, target, (ulong)ModInstaller.MaxPackageBytes,
+            "The picked file has an unsupported size");
 }

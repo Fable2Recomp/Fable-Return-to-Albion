@@ -127,13 +127,17 @@ REX_EXTERN(rex_lh_malloc_impl) {
 // pointer handed out again, and a second free of a pointer still recorded logs BOTH chains
 // (first free, second free) — the double free itself, at the moment it happens.
 // ---------------------------------------------------------------------------
-// Unified lock-free 64K-slot double-free guard by default; opt in to the full mutex + map +
-// stack-walk diagnostics with REFII_DOUBLE_FREE_BACKTRACE=1.
+// Lock-free direct-mapped double-free guard by default (1M slots on desktop, 64K on Android);
+// opt in to the full mutex + map + stack-walk diagnostics with REFII_DOUBLE_FREE_BACKTRACE=1.
 namespace {
 
 constexpr std::size_t kGuardFrames = 8u;
 constexpr std::size_t kGuardMaxEntries = 1u << 21;
+#ifdef __ANDROID__
 constexpr uint32_t kGuardSlotBits = 16u;
+#else
+constexpr uint32_t kGuardSlotBits = 20u;
+#endif
 
 struct FreeRecord {
     std::array<uint32_t, kGuardFrames> chain{};

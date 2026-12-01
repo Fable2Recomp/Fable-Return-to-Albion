@@ -138,7 +138,8 @@ public static partial class RuntimeCVarsGodot
             new("controller_vibration", ControlsCategory, RuntimeCVarType.Bool, "true",
                 "Rumble the controller as the console did: hits taken and landed, blocks, shots, " +
                 "spells, landings and the near-death heartbeat."),
-            new(Refii.AndroidRuntime.AndroidQuickSettings.VibrationStrengthKey, ControlsCategory, RuntimeCVarType.Int, "50",
+            new(Refii.Game.GameInput.VibrationStrengthKey, ControlsCategory, RuntimeCVarType.Int,
+                Refii.Core.Engine_Platform.IsMobileOs ? "50" : "100",
                 "How strong vibration is, as a percentage of what the game asks for, on a controller or handheld vibrator. "
                 + "controller_vibration turns it off."),
             new("mouse_sensitivity", ControlsCategory, RuntimeCVarType.Double, "1.0",
@@ -344,9 +345,35 @@ public static partial class RuntimeCVarsGodot
 public static class RuntimeCVarSet
 {
     private static IReadOnlyList<RuntimeCVarDefinition>? _all;
+    private static Dictionary<string, RuntimeCVarDefinition>? _byName;
 
     /// <summary>Every title's settings: shared CVars, title-owned CVars, and per-title mod bindings.</summary>
     public static IReadOnlyList<RuntimeCVarDefinition> All => _all ??= Build();
+
+    /// <summary>O(1) lookup by setting key across <see cref="All"/>.</summary>
+    public static bool TryGet(
+        string name,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out RuntimeCVarDefinition? definition)
+    {
+        Dictionary<string, RuntimeCVarDefinition>? map = _byName;
+        if (map is null)
+        {
+            IReadOnlyList<RuntimeCVarDefinition> all = All;
+            map = new Dictionary<string, RuntimeCVarDefinition>(all.Count, StringComparer.Ordinal);
+            foreach (RuntimeCVarDefinition item in all)
+            {
+                map.TryAdd(item.Name, item);
+            }
+
+            _byName = map;
+        }
+
+        return map.TryGetValue(name, out definition);
+    }
+
+    /// <summary>Registered default value for <paramref name="name"/>, or empty when unknown.</summary>
+    public static string DefaultOf(string name) =>
+        TryGet(name, out RuntimeCVarDefinition? definition) ? definition!.DefaultValue : string.Empty;
 
     /// <summary>The settings <paramref name="title"/> reads, in <see cref="All"/>'s order.</summary>
     public static IReadOnlyList<RuntimeCVarDefinition> For(Refii.Core.Engine_Title title) =>
@@ -359,8 +386,11 @@ public static class RuntimeCVarSet
     /// Rebuilds the unified setting catalog across all titles, reading enabled mod input bindings
     /// from each title's mods folder (or optional <paramref name="modsRootsByTitleKey"/> overrides).
     /// </summary>
-    public static void Refresh(IReadOnlyDictionary<string, string>? modsRootsByTitleKey = null) =>
+    public static void Refresh(IReadOnlyDictionary<string, string>? modsRootsByTitleKey = null)
+    {
+        _byName = null;
         _all = Build(modsRootsByTitleKey);
+    }
 
     private static IReadOnlyList<RuntimeCVarDefinition> Build(
         IReadOnlyDictionary<string, string>? modsRootsByTitleKey = null)

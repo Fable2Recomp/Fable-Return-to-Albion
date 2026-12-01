@@ -67,6 +67,7 @@ internal sealed class AndroidLoadPlacement
     private readonly byte[] _comm = new byte[32];
     private readonly HashSet<int> _seen = new();
     private bool _refused, _deferLogged, _scanErrorLogged;
+    private volatile bool _stopped;
     private int _holds, _moved, _restored;
     private volatile string _last = "not yet";
 
@@ -158,18 +159,13 @@ internal sealed class AndroidLoadPlacement
         return placement;
     }
 
-    /// <summary>The placement for android-status.json.</summary>
-    public object Report() => new
-    {
-        cpus = _cpus, main_thread = _main, holds = Volatile.Read(ref _holds),
-        moved = Volatile.Read(ref _moved), restored = Volatile.Read(ref _restored), refused = _refused, last = _last,
-    };
+    public void Stop() => _stopped = true;
 
     private void Run()
     {
         bool held = false;
         long scanned = 0;
-        while (!_refused)
+        while (!_refused && !_stopped)
         {
             bool holding = _holding();
             long now = System.Environment.TickCount64;

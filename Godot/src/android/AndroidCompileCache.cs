@@ -54,24 +54,6 @@ internal sealed class AndroidCompileCache
         _inner = new CompileCache(root, roots, files.Keys, includes, recipe);
     }
 
-    /// <summary>The bundle's paths by file name, ordered, for the same-name check.</summary>
-    /// <param name="files">A bundle's file hashes.</param>
-    public static ILookup<string, string> FileNameIndex(Dictionary<string, string> files) =>
-        CompileCache.FileNameIndex(files);
-
-    /// <summary>The files an include of one of these inputs could have found: same file name, below an
-    /// include directory or below a folder holding an input (an include searches its own file's folder first).</summary>
-    /// <param name="bundlePaths">Bundle-relative input paths.</param>
-    /// <param name="index">The bundle's <see cref="FileNameIndex"/>.</param>
-    /// <param name="includes">The bundle-relative include directories.</param>
-    /// <returns>A hash that changes when such a file appears or goes. Unrelated files in the bundle, such as
-    /// a third-party tree's own allocator.h, are not reachable and leave it alone.</returns>
-    public static string SameNames(IEnumerable<string> bundlePaths, ILookup<string, string> index, IEnumerable<string> includes) =>
-        CompileCache.SameNames(bundlePaths, index, includes);
-
-    /// <summary>Hex SHA-256 of a text.</summary>
-    public static string HashText(string text) => CompileCache.HashText(text);
-
     /// <summary>The object for a unit whose recorded inputs are all unchanged, or null.</summary>
     /// <param name="source">The unit's source path.</param>
     /// <returns>A verified object path that later builds may keep using.</returns>
@@ -93,11 +75,6 @@ internal sealed class AndroidCompileCache
 
     /// <summary>Removes everything this build did not use, once it has succeeded.</summary>
     public void KeepOnlyUsed() => _inner.KeepOnlyUsed(maxGenerations: 1);
-
-    /// <summary>The paths in a clang -MD file, without its target.</summary>
-    /// <param name="text">The make rule clang wrote.</param>
-    /// <remarks>Make's escapes: a backslash before a space or '#', '$$' for '$', and backslash-newline to continue a line.</remarks>
-    public static List<string> ParseDependencies(string text) => CompileDepfile.Parse(text);
 }
 
 /// <summary>What a built module needs from the APK's own native libraries, read from ELF dynamic symbol tables.</summary>

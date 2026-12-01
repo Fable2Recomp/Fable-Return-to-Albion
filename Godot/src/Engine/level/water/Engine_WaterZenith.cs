@@ -25,8 +25,8 @@ public static class Engine_WaterZenith
     /// <summary>The water shader's define.</summary>
     public const string Define = "FABLE_WATER_ZENITH_VERTEX";
 
-    /// <summary>Whether the values ask for it; unset is off. Pure.</summary>
-    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, false);
+    /// <summary>Whether the values ask for it; on when unset. Pure.</summary>
+    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>The water shader's text with the define. Pure.</summary>
     public static string Compose(string code) => Refii.Fx.Engine_FxDepthReads.Compose(code, Define);
@@ -44,7 +44,7 @@ public static class Engine_WaterZenith
         }
         catch (Exception)
         {
-            return false;
+            return true;
         }
     }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
 

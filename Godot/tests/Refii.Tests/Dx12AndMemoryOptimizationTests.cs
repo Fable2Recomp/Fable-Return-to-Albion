@@ -1592,11 +1592,11 @@ public sealed class Dx12AndMemoryOptimizationTests
 			Refii.Models.Engine_MdlMaterial.WindDirection = prevWind;
 		}
 
-		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, isAndroid: true, 100)).IsEqual(2);
-		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, isAndroid: false, 100)).IsEqual(6);
-		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(8, isAndroid: false, 100)).IsEqual(4);
-		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, isAndroid: false, 3)).IsEqual(3);
-		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, isAndroid: false, 0)).IsEqual(0);
+		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, lowConcurrency: true, 100)).IsEqual(2);
+		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, lowConcurrency: false, 100)).IsEqual(6);
+		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(8, lowConcurrency: false, 100)).IsEqual(4);
+		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, lowConcurrency: false, 3)).IsEqual(3);
+		AssertThat(Refii.Level.Engine_PropStreamer.ResolvePrefetchWorkerCount(16, lowConcurrency: false, 0)).IsEqual(0);
 		AssertThat(Engine_LevelCaches.ResolveDefaultRegionCacheBudgetMb(isD3d12: true)).IsEqual(256);
 		AssertThat(Engine_LevelCaches.ResolveDefaultRegionCacheBudgetMb(isD3d12: false)).IsEqual(512);
 

@@ -18,7 +18,7 @@ namespace Refii.Core;
 /// and queued node deletion before clearing, then measures bounded collection and finalizer passes.
 /// Never Dispose borrowed entries.
 /// </remarks>
-public static partial class Engine_LevelCaches
+public static class Engine_LevelCaches
 {
 	/// <summary>Default cross-region texture cache budget in MB when <c>region_cache_budget_mb</c> is unset.</summary>
 	public static int ResolveDefaultRegionCacheBudgetMb(bool isD3d12) => isD3d12 ? 256 : 512;

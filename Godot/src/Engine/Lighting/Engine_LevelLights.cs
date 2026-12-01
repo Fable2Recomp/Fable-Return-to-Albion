@@ -1712,17 +1712,17 @@ public static class Engine_LevelLights
 		}
 	}
 
-	/// <summary>`placed_light_range`: metres from eye to fixture beyond which fixtures fade and cull; 60.0 default.</summary>
+	/// <summary>`placed_light_range`: metres from eye to fixture beyond which fixtures fade and cull; 65.0 default.</summary>
 	public static float PlacedLightRange()
 	{
 		try
 		{
 			return Math.Clamp(Refii.Core.Engine_RefiiConfig.Float(
-				Refii.Core.Engine_RefiiConfig.Read(out _), "placed_light_range", 60.0f), 10.0f, 300.0f);
+				Refii.Core.Engine_RefiiConfig.Read(out _), "placed_light_range", 65.0f), 10.0f, 300.0f);
 		}
 		catch (Exception)
 		{
-			return 60.0f;
+			return 65.0f;
 		}
 	}
 

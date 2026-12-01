@@ -91,6 +91,9 @@ public static class Engine_SkyCosts
 
     private static Sky? _leanSky;
     private static Sky.RadianceSizeEnum _leanBefore;
+    private static Godot.Environment? _lastEnv;
+    private static int _lastEnvGeneration = int.MinValue;
+    private static bool _lastRadianceLean;
 
     /// <summary>
     /// Main thread, once a frame after the lighting has configured <paramref name="environment"/>:
@@ -100,7 +103,17 @@ public static class Engine_SkyCosts
     public static void ApplyRadiance(Godot.Environment environment)
     {
         Refii.Lighting.Engine_FableAmbientOff.Watch(environment);
-        if (_leanSky is null && !RadianceLean)
+        bool radianceLean = RadianceLean;
+        if (_leanSky is null && !radianceLean)
+        {
+            return;
+        }
+
+        int generation = Refii.Lighting.Engine_EnvironmentWrites.Generation;
+        if (ReferenceEquals(environment, _lastEnv) &&
+            _lastEnvGeneration == generation &&
+            _lastRadianceLean == radianceLean &&
+            (_leanSky is null || GodotObject.IsInstanceValid(_leanSky)))
         {
             return;
         }
@@ -116,44 +129,55 @@ public static class Engine_SkyCosts
             _leanSky = null;
         }
 
+        var reflected = environment.ReflectedLightSource;
+        var ambient = environment.AmbientLightSource;
+        var background = environment.BackgroundMode;
+        bool sdfgi = environment.SdfgiEnabled;
+        bool volumetricFog = environment.VolumetricFogEnabled;
+
         if (sky is null)
         {
-            _last = (environment.ReflectedLightSource, environment.AmbientLightSource, environment.BackgroundMode,
-                environment.SdfgiEnabled, environment.VolumetricFogEnabled, null, false);
+            _last = (reflected, ambient, background, sdfgi, volumetricFog, null, false);
+            _lastEnv = environment;
+            _lastEnvGeneration = generation;
+            _lastRadianceLean = radianceLean;
             return;
         }
 
         _renderer ??= RenderingServer.GetCurrentRenderingMethod();
+        float fogInject = environment.VolumetricFogAmbientInject * environment.AmbientLightEnergy;
         bool unread = RadianceUnread(
-            environment.ReflectedLightSource, environment.AmbientLightSource, environment.BackgroundMode,
-            SdfgiReads(environment.SdfgiEnabled, _renderer),
-            VolumetricFogReads(environment.VolumetricFogEnabled, _renderer),
-            environment.VolumetricFogAmbientInject * environment.AmbientLightEnergy);
-        _last = (environment.ReflectedLightSource, environment.AmbientLightSource, environment.BackgroundMode,
-            environment.SdfgiEnabled, environment.VolumetricFogEnabled, sky.RadianceSize, unread);
-        bool lean = RadianceLean && unread;
+            reflected, ambient, background,
+            SdfgiReads(sdfgi, _renderer),
+            VolumetricFogReads(volumetricFog, _renderer),
+            fogInject);
+        Sky.RadianceSizeEnum skySize = sky.RadianceSize;
+        _last = (reflected, ambient, background, sdfgi, volumetricFog, skySize, unread);
+        bool lean = radianceLean && unread;
         if (lean && _leanSky is null)
         {
             _leanSky = sky;
-            _leanBefore = sky.RadianceSize;
+            _leanBefore = skySize;
         }
 
-        if (_leanSky is null)
+        if (_leanSky is not null)
         {
-            return;
+            Sky.RadianceSizeEnum want = RadianceSizeFor(lean, unread, _leanBefore);
+            if (skySize != want)
+            {
+                sky.RadianceSize = want;
+                GD.Print($"[sky] {RadianceLeanKey}: radiance {(lean ? "held at 32" : "back to " + want)}");
+            }
+
+            if (!lean)
+            {
+                _leanSky = null;
+            }
         }
 
-        Sky.RadianceSizeEnum want = RadianceSizeFor(lean, unread, _leanBefore);
-        if (sky.RadianceSize != want)
-        {
-            sky.RadianceSize = want;
-            GD.Print($"[sky] {RadianceLeanKey}: radiance {(lean ? "held at 32" : "back to " + want)}");
-        }
-
-        if (!lean)
-        {
-            _leanSky = null;
-        }
+        _lastEnv = environment;
+        _lastEnvGeneration = generation;
+        _lastRadianceLean = radianceLean;
     }
 
     /// <summary>The lean map's sky and its own size, for the debug channel; null when none is held.</summary>

@@ -218,11 +218,11 @@ public sealed class AndroidCompileCacheTests
         await build.RunAsync();
         AssertThat(build.SeededPartitions.Single()).IsEqual("placement 1");
         build.Reset();
-        File.WriteAllText(Path.Combine(build.Request.ObjectCache!, AndroidPhoneCompiler.PartitionFile), "garbage");
+        File.WriteAllText(Path.Combine(build.Request.ObjectCache!, Refii.Recompile.CodegenTransforms.PartitionFile), "garbage");
         build.RejectPartition = "garbage";
         await build.RunAsync();
         AssertThat(build.SeededPartitions.ToArray()).IsEqual(new[] { "garbage", "" });
-        AssertThat(File.ReadAllText(Path.Combine(build.Request.ObjectCache!, AndroidPhoneCompiler.PartitionFile)).StartsWith("placement", StringComparison.Ordinal)).IsTrue();
+        AssertThat(File.ReadAllText(Path.Combine(build.Request.ObjectCache!, Refii.Recompile.CodegenTransforms.PartitionFile)).StartsWith("placement", StringComparison.Ordinal)).IsTrue();
     }
 
     /// <summary>Scratch dependency files go with the rest of a build's scratch; what the update check reads stays.</summary>
@@ -312,9 +312,9 @@ public sealed class AndroidCompileCacheTests
     public void DependencyFilesParse()
     {
         string text = "/out/unit\\ 1.o: /a/b.cpp \\\n  /a/with\\ space.h /a/dollar$$.h \\\r\n  /a/hash\\#.h\n";
-        AssertThat(AndroidCompileCache.ParseDependencies(text).ToArray())
+        AssertThat(Refii.Recompile.CompileDepfile.Parse(text).ToArray())
             .IsEqual(new[] { "/a/b.cpp", "/a/with space.h", "/a/dollar$.h", "/a/hash#.h" });
-        AssertThat(AndroidCompileCache.ParseDependencies("").Count).IsEqual(0);
+        AssertThat(Refii.Recompile.CompileDepfile.Parse("").Count).IsEqual(0);
     }
 
     /// <summary>The ELF reader sees exports and imports, and refuses what is not ELF.</summary>
@@ -333,7 +333,7 @@ public sealed class AndroidCompileCacheTests
             var read = AndroidModuleImports.Read(module)!;
             AssertThat(read.Defined.ToArray()).IsEqual(new[] { "own_export" });
             AssertThat(read.Undefined.ToArray()).IsEqual(new[] { "from_library", "from_libc" });
-            AssertThat(AndroidModuleImports.Bound(module, new[] { library })!.ToArray()).IsEqual(new[] { "from_library" });
+            AssertThat(AndroidModuleImports.Bound(module, new { } is null ? null! : new[] { library })!.ToArray()).IsEqual(new[] { "from_library" });
             AssertThat(AndroidModuleImports.Read(junk) == null).IsTrue();
             AssertThat(AndroidModuleImports.Read(Path.Combine(root, "absent.so")) == null).IsTrue();
             AssertThat(AndroidModuleImports.Bound(module, new[] { junk }) == null).IsTrue();
@@ -346,14 +346,14 @@ public sealed class AndroidCompileCacheTests
     public void JobsFollowMemoryAndCores()
     {
         const long gb = 1024L * 1024 * 1024;
-        AssertThat(AndroidPhoneCompiler.PlanJobs(8, -1)).IsEqual(1);
-        AssertThat(AndroidPhoneCompiler.PlanJobs(8, gb / 2)).IsEqual(1);
-        AssertThat(AndroidPhoneCompiler.PlanJobs(8, gb * 2)).IsEqual(2);
-        AssertThat(AndroidPhoneCompiler.PlanJobs(8, gb * 3)).IsEqual(4);
-        AssertThat(AndroidPhoneCompiler.PlanJobs(8, gb * 12)).IsEqual(8);
-        AssertThat(AndroidPhoneCompiler.PlanJobs(4, gb * 12)).IsEqual(4);
-        AssertThat(AndroidPhoneCompiler.PlanJobs(16, gb * 64)).IsEqual(AndroidPhoneCompiler.MostJobs);
-        AssertThat(AndroidPhoneCompiler.PlanJobs(0, gb * 12)).IsEqual(1);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(8, -1)).IsEqual(1);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(8, gb / 2)).IsEqual(1);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(8, gb * 2)).IsEqual(2);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(8, gb * 3)).IsEqual(4);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(8, gb * 12)).IsEqual(8);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(4, gb * 12)).IsEqual(4);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(16, gb * 64)).IsEqual(Refii.Recompile.CompileScheduler.AndroidMostJobs);
+        AssertThat(Refii.Recompile.CompileScheduler.PlanAndroidJobs(0, gb * 12)).IsEqual(1);
     }
 
     /// <summary>Units run side by side up to the limit, and all complete.</summary>
@@ -363,7 +363,7 @@ public sealed class AndroidCompileCacheTests
         var pool = new FakePool();
         var units = Enumerable.Range(0, 12).ToList();
         var completed = new List<int>();
-        await AndroidPhoneCompiler.RunUnitsAsync(units, 3, () => long.MaxValue, pool.Compile, completed.Add, Failure, CancellationToken.None);
+        await Refii.Recompile.CompileScheduler.RunUnitsAsync(units, 3, () => long.MaxValue, pool.Compile, completed.Add, Failure, CancellationToken.None);
         AssertThat(completed.OrderBy(unit => unit).ToArray()).IsEqual(units.ToArray());
         AssertThat(pool.Most).IsEqual(3);
     }
@@ -375,11 +375,11 @@ public sealed class AndroidCompileCacheTests
         var pool = new FakePool();
         long free = 0;
         var units = Enumerable.Range(0, 4).ToList();
-        await AndroidPhoneCompiler.RunUnitsAsync(units, 4, () => Interlocked.Read(ref free), pool.Compile, _ => { }, Failure, CancellationToken.None);
+        await Refii.Recompile.CompileScheduler.RunUnitsAsync(units, 4, () => Interlocked.Read(ref free), pool.Compile, _ => { }, Failure, CancellationToken.None);
         AssertThat(pool.Most).IsEqual(1);
         pool = new FakePool();
         free = long.MaxValue;
-        await AndroidPhoneCompiler.RunUnitsAsync(units, 4, () => Interlocked.Read(ref free), pool.Compile, _ => { }, Failure, CancellationToken.None);
+        await Refii.Recompile.CompileScheduler.RunUnitsAsync(units, 4, () => Interlocked.Read(ref free), pool.Compile, _ => { }, Failure, CancellationToken.None);
         AssertThat(pool.Most).IsEqual(4);
     }
 
@@ -390,14 +390,14 @@ public sealed class AndroidCompileCacheTests
         var pool = new FakePool { Statuses = { [5] = new Queue<int>(new[] { 137 }) } };
         var completed = new List<int>();
         var units = Enumerable.Range(0, 12).ToList();
-        await AndroidPhoneCompiler.RunUnitsAsync(units, 4, () => long.MaxValue, pool.Compile, completed.Add, Failure, CancellationToken.None);
+        await Refii.Recompile.CompileScheduler.RunUnitsAsync(units, 4, () => long.MaxValue, pool.Compile, completed.Add, Failure, CancellationToken.None);
         AssertThat(completed.OrderBy(unit => unit).ToArray()).IsEqual(units.ToArray());
         AssertThat(pool.Attempts[5]).IsEqual(2);
         AssertThat(pool.Most).IsEqual(4);
         // A unit killed every time does end the build.
         var always = new FakePool { Statuses = { [0] = new Queue<int>(Enumerable.Repeat(137, 50)) } };
         bool failed = false;
-        try { await AndroidPhoneCompiler.RunUnitsAsync(new[] { 0 }, 2, () => long.MaxValue, always.Compile, _ => { }, Failure, CancellationToken.None); }
+        try { await Refii.Recompile.CompileScheduler.RunUnitsAsync(new[] { 0 }, 2, () => long.MaxValue, always.Compile, _ => { }, Failure, CancellationToken.None); }
         catch (InvalidDataException) { failed = true; }
         AssertThat(failed).IsTrue();
         AssertThat(always.Attempts[0]).IsEqual(4);
@@ -410,7 +410,7 @@ public sealed class AndroidCompileCacheTests
         var pool = new FakePool { Statuses = { [1] = new Queue<int>(new[] { 7 }) } };
         var completed = new List<int>();
         bool failed = false;
-        try { await AndroidPhoneCompiler.RunUnitsAsync(Enumerable.Range(0, 30).ToList(), 3, () => long.MaxValue, pool.Compile, completed.Add, Failure, CancellationToken.None); }
+        try { await Refii.Recompile.CompileScheduler.RunUnitsAsync(Enumerable.Range(0, 30).ToList(), 3, () => long.MaxValue, pool.Compile, completed.Add, Failure, CancellationToken.None); }
         catch (InvalidDataException error) { failed = error.Message == "unit 1 exited 7"; }
         AssertThat(failed).IsTrue();
         AssertThat(pool.Attempts.Count < 30).IsTrue();
@@ -424,7 +424,7 @@ public sealed class AndroidCompileCacheTests
         using var cancellation = new CancellationTokenSource();
         var pool = new FakePool { AfterStart = cancellation.Cancel };
         bool stopped = false;
-        try { await AndroidPhoneCompiler.RunUnitsAsync(Enumerable.Range(0, 30).ToList(), 3, () => long.MaxValue, pool.Compile, _ => { }, Failure, cancellation.Token); }
+        try { await Refii.Recompile.CompileScheduler.RunUnitsAsync(Enumerable.Range(0, 30).ToList(), 3, () => long.MaxValue, pool.Compile, _ => { }, Failure, cancellation.Token); }
         catch (OperationCanceledException) { stopped = true; }
         AssertThat(stopped).IsTrue();
         AssertThat(pool.Attempts.Count < 30).IsTrue();
@@ -587,7 +587,7 @@ public sealed class AndroidCompileCacheTests
             if (command.Executable.EndsWith("librefii_codegen.so", StringComparison.Ordinal))
             {
                 Generated++;
-                string seed = Path.Combine(generated, AndroidPhoneCompiler.PartitionFile);
+                string seed = Path.Combine(generated, Refii.Recompile.CodegenTransforms.PartitionFile);
                 string seen = File.Exists(seed) ? File.ReadAllText(seed) : "";
                 SeededPartitions.Add(seen);
                 if (seen.Length > 0 && seen == RejectPartition) return Task.FromResult(3);

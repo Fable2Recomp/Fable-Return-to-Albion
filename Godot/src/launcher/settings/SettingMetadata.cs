@@ -188,7 +188,7 @@ public static class SettingMetadata
     {
         if (IsTouchLayout && name == "max_fps")
         {
-            return GraphicsPresets.AndroidFrameCap;
+            return GraphicsPresets.TouchFrameCap;
         }
 
         return GraphicsPresets.Values(GraphicsPresets.DefaultPreset)?.TryGetValue(name, out string? presetVal) == true
@@ -196,10 +196,17 @@ public static class SettingMetadata
             : null;
     }
 
-    /// <summary>Bulk tab-reset overrides for the active capability profile's default preset.</summary>
-    public static IReadOnlyDictionary<string, string>? TabDefaults()
+    /// <summary>Bulk tab-reset overrides for the given preset (or active capability profile's default preset).</summary>
+    public static IReadOnlyDictionary<string, string>? TabDefaults(string? activePreset = null)
     {
-        if (GraphicsPresets.Values(GraphicsPresets.DefaultPreset) is not { } baseline)
+        IReadOnlyDictionary<string, string>? baseline = null;
+        if (!string.IsNullOrEmpty(activePreset) && activePreset != GraphicsPresets.Custom)
+        {
+            baseline = GraphicsPresets.Values(activePreset);
+        }
+
+        baseline ??= GraphicsPresets.Values(GraphicsPresets.DefaultPreset);
+        if (baseline is null)
         {
             return null;
         }
@@ -207,7 +214,7 @@ public static class SettingMetadata
         var defaults = new Dictionary<string, string>(baseline, StringComparer.Ordinal);
         if (IsTouchLayout)
         {
-            defaults["max_fps"] = GraphicsPresets.AndroidFrameCap;
+            defaults["max_fps"] = GraphicsPresets.TouchFrameCap;
         }
 
         return defaults;
@@ -218,10 +225,12 @@ public static class SettingMetadata
 
     /// <summary>Returns the apply timing for <paramref name="key"/> from <see cref="RuntimeCVarSet.All"/> or <paramref name="definitions"/>.</summary>
     public static SettingApplyTiming ApplyTimingOf(string key, IEnumerable<RuntimeCVarDefinition>? definitions = null) =>
-        (definitions ?? RuntimeCVarSet.All).FirstOrDefault(d => d.Name == key)?.ApplyTiming ?? SettingApplyTiming.Live;
+        definitions is null
+            ? (RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? cached) ? cached!.ApplyTiming : SettingApplyTiming.Live)
+            : (definitions.FirstOrDefault(d => d.Name == key)?.ApplyTiming ?? SettingApplyTiming.Live);
 
     /// <summary>Whether changing <paramref name="key"/> waits until the next launch.</summary>
-    public static bool NeedsRestart(string key) => NeedsRestart(key, RuntimeCVarSet.All);
+    public static bool NeedsRestart(string key) => ApplyTimingOf(key) == SettingApplyTiming.NextLaunch;
 
     /// <summary>Whether changing <paramref name="key"/> waits until the next launch in <paramref name="definitions"/>.</summary>
     public static bool NeedsRestart(string key, IEnumerable<RuntimeCVarDefinition> definitions) =>
@@ -235,10 +244,9 @@ public static class SettingMetadata
         IReadOnlyDictionary<string, string> current,
         IEnumerable<(string Key, string Value)> writes)
     {
-        IReadOnlyList<RuntimeCVarDefinition> definitions = RuntimeCVarSet.All;
         foreach ((string key, string value) in writes)
         {
-            if (!SameSettingValue(ValueOf(current, key, definitions), value) && NeedsRestart(key, definitions))
+            if (!RuntimeConfig.SameValue(ValueOf(current, key), value) && NeedsRestart(key))
             {
                 return true;
             }
@@ -255,31 +263,8 @@ public static class SettingMetadata
             ChangesNeedRestart(current, writes.Select(write => (write.Key, write.Value)));
     }
 
-    private static string ValueOf(
-        IReadOnlyDictionary<string, string> current,
-        string key,
-        IEnumerable<RuntimeCVarDefinition> definitions) =>
-        current.TryGetValue(key, out string? value)
-            ? value
-            : definitions.FirstOrDefault(definition => definition.Name == key)?.DefaultValue ?? string.Empty;
-
-    private static bool SameSettingValue(string a, string b)
-    {
-        a = a.Trim().Trim('"').Trim();
-        b = b.Trim().Trim('"').Trim();
-        if (double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
-            double.TryParse(b, NumberStyles.Float, CultureInfo.InvariantCulture, out double y))
-        {
-            return x == y;
-        }
-
-        if (bool.TryParse(a, out bool p) && bool.TryParse(b, out bool q))
-        {
-            return p == q;
-        }
-
-        return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-    }
+    private static string ValueOf(IReadOnlyDictionary<string, string> current, string key) =>
+        current.TryGetValue(key, out string? value) ? value : RuntimeCVarSet.DefaultOf(key);
 
     /// <summary>Returns the complete <see cref="SettingPresentation"/> for <paramref name="definition"/>.</summary>
     public static SettingPresentation Classify(RuntimeCVarDefinition definition)
@@ -578,7 +563,7 @@ public static class SettingMetadata
         "camera_invert_x",
         "camera_invert_y",
         "controller_vibration",
-        Refii.AndroidRuntime.AndroidQuickSettings.VibrationStrengthKey,
+        Refii.Game.GameInput.VibrationStrengthKey,
         Refii.AndroidRuntime.AndroidQuickSettings.TouchOpacityKey,
         Refii.AndroidRuntime.AndroidQuickSettings.HideTouchControlsKey,
         "rexnet",
@@ -592,7 +577,7 @@ public static class SettingMetadata
         [Refii.Game.GameFpsCounter.Key] = (SettingsTab.Display, "Frame Rate & Sync", 61),
         [Refii.Lighting.Engine_BakePolicy.Key] = (SettingsTab.Graphics, "Lighting & Shadows", 51),
         [Refii.Game.GameStartup.SkipVideosKey] = (SettingsTab.Gameplay, "Features & Media", 21),
-        [Refii.AndroidRuntime.AndroidQuickSettings.VibrationStrengthKey] = (SettingsTab.Controls, "Controller & Prompts", 111),
+        [Refii.Game.GameInput.VibrationStrengthKey] = (SettingsTab.Controls, "Controller & Prompts", 111),
         [Refii.Game.GameSplitView.OrientationKey] = (SettingsTab.Gameplay, "Co-op & Online Multiplayer", 111),
     };
 
@@ -653,7 +638,6 @@ public static class SettingMetadata
         Refii.Level.Engine_TreeSwayFar.Key, "prop_far_shading_metres",
         Refii.Models.Engine_MdlAutoLod.FarKey, Refii.Level.Engine_LevelProps.PropCellKey,
         Refii.Fx.Engine_FxLightLimit.Key, Refii.Renderer.Mobile.MobileNearFog.Key,
-        "android_modern_lighting",
         Refii.Lighting.Engine_LeanModern.Key, Refii.Lighting.Engine_LeanModern.LampReachKey, Refii.Lighting.Engine_LeanModern.LampFadeKey,
         Refii.Lighting.Engine_InteriorSun.Key, "android_pipeline_warmup",
         Refii.Models.Engine_MeshCompression.Key,
@@ -669,7 +653,7 @@ public static class SettingMetadata
         "hdr_2d", Refii.Game.GameCanvasResolution.Key, "motion_arrival_fit",
         "android_loh_compaction", "android_memory_release",
         Refii.Core.Engine_MemoryTier.BigCoreThreadKey, Refii.Core.Engine_MemoryTier.NonBlockingKey, Refii.Core.Engine_MemoryTier.CeilingKey,
-        "android_low_ram_mode",
+        Refii.Core.Engine_MemoryTier.LowRamModeKey,
         "fx_prefetch_prepare", Refii.Game.GameFxSpawns.Key, "canvas_lean",
         Refii.Fx.Engine_FxDepthReads.HardAllKey, Refii.Fx.Engine_ParticleVertexLighting.Key,
         Refii.Models.Engine_FlatLeaves.Key,
@@ -713,7 +697,7 @@ public static class SettingMetadata
         ["camera_invert_x"] = ("Invert left/right", "Turns the camera the other way when you drag or push the stick sideways."),
         ["camera_invert_y"] = ("Invert up/down", "Tilts the camera the other way when you drag or push the stick up or down."),
         ["controller_vibration"] = ("Vibration", "Rumble on the handheld vibrator, or on a controller."),
-        [Refii.AndroidRuntime.AndroidQuickSettings.VibrationStrengthKey] = ("Vibration strength", "How strong the rumble is, as a percentage of what the game asks for."),
+        [Refii.Game.GameInput.VibrationStrengthKey] = ("Vibration strength", "How strong the rumble is, as a percentage of what the game asks for."),
         [Refii.AndroidRuntime.AndroidQuickSettings.TouchOpacityKey] = ("Touch controls opacity", "How transparent the on-screen touch controls are."),
         [Refii.AndroidRuntime.AndroidQuickSettings.HideTouchControlsKey] = ("Hide touch controls", "Hides the on-screen touch controls overlay."),
         ["rexnet"] = ("Online play (RexNet)", "Lets you play with friends over the internet and see them online."),
@@ -747,7 +731,7 @@ public static class SettingMetadata
         [Refii.Level.Engine_TreeSwayFar.Key] = ("Distant tree sway", "Trees farther than this many metres stand still in the wind, where their sway is about a pixel. 0 lets every tree sway."),
         ["tree_card_lod"] = ("Thinner far trees", "Distant trees drawn with fewer leaves. They look the same from that far."),
         ["bloom_scale"] = ("Bloom", "The soft glow around bright light."),
-        ["android_low_ram_mode"] = ("Low-memory mode",
+        [Refii.Core.Engine_MemoryTier.LowRamModeKey] = ("Low-memory mode",
             "Saves memory for devices that have little: slightly softer ground and models, and some menus built the first time they open. Auto turns it on under 7 GB. Applies the next time you start the game."),
         ["motion_arrival_fit"] = ("Smooth motion",
             "Moves the hero, people and the camera more evenly when the game runs below full speed, about a tenth of a second behind."),
@@ -872,8 +856,6 @@ public static class SettingMetadata
         [Refii.Fx.Engine_FxLightLimit.Key] = ("Flame and spell lights", "How many of the nearest fires, torches and spells light their surroundings at once. 0 lights all."),
         [Refii.Renderer.Mobile.MobileNearFog.Key] = ("Near haze",
             "Under the modern lighting, keeps the haze close to you, which the mobile renderer would otherwise lose."),
-        ["android_modern_lighting"] = ("Modern lighting",
-            "Use the configured lighting model instead of falling back to the classic light model. Applies at the next start."),
         [Refii.Lighting.Engine_LeanModern.Key] = ("Lean modern lighting",
             "Under the modern lighting, effects, crowds and lamps cost about what they do under the original lighting. Nearly the same picture. Applies at the next start."),
         [Refii.Lighting.Engine_LeanModern.LampReachKey] = ("Modern lamp reach",
@@ -1346,7 +1328,7 @@ public static class SettingMetadata
             ["controller_vibration"] = new(
                 SettingsTab.Controls, "Controller & Prompts", SettingTier.Essential, "Controller Rumble / Vibration",
                 Order: 110),
-            [Refii.AndroidRuntime.AndroidQuickSettings.VibrationStrengthKey] = new(
+            [Refii.Game.GameInput.VibrationStrengthKey] = new(
                 SettingsTab.Controls, "Controller & Prompts", SettingTier.Essential, "Vibration Strength",
                 "Vibration intensity percentage on a controller or handheld device.",
                 new NumericRange(0, 100, 5, "%"), Order: 111),

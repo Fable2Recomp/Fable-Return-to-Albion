@@ -37,8 +37,8 @@ public static class Engine_SkyGlobals
 
     private static readonly StringName HorizonDistanceName = "horizon_distance";
 
-    /// <summary>Whether the values ask for it; unset is off. Pure.</summary>
-    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, false);
+    /// <summary>Whether the values ask for it; on when unset. Pure.</summary>
+    public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>The sky shader's text with the define. Pure.</summary>
     public static string Compose(string code) => Refii.Fx.Engine_FxDepthReads.Compose(code, Define);
@@ -59,7 +59,7 @@ public static class Engine_SkyGlobals
         }
         catch (Exception)
         {
-            return false;
+            return true;
         }
     }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
 

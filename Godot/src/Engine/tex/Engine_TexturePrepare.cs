@@ -141,6 +141,11 @@ public static class Engine_TexturePrepare
 
         // Freed below, not disposed: a local device is an Object, and Dispose would leave it (and its memory) behind.
         RenderingDevice? device = RenderingServer.CreateLocalRenderingDevice();
+        if (device is null)
+        {
+            GD.PushWarning("[tex] could not create local RenderingDevice for format probe; assuming native texture formats");
+            return;
+        }
         const RenderingDevice.TextureUsageBits usage =
             RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.CanUpdateBit;
         bool transcode = true, reduceNormalMaps = false, eacNormals = false;
@@ -155,11 +160,11 @@ public static class Engine_TexturePrepare
         try
         {
             Volatile.Write(ref _policy, Engine_TextureFormatPolicy.Capture(true,
-                format => device?.TextureIsFormatSupportedForUsage(format, usage) ?? false, transcode, reduceNormalMaps, eacNormals));
+                format => device.TextureIsFormatSupportedForUsage(format, usage), transcode, reduceNormalMaps, eacNormals));
         }
         finally
         {
-            device?.Free();
+            device.Free();
         }
     }
 

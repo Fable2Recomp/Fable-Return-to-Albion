@@ -2568,7 +2568,7 @@ public partial class GameUi : Node, IGameTitleUi
 		if (exported is { } result)
 			GD.Print($"[ui-components] {result} -> {Engine_UiComponentLibrary.Root}");
 		else
-			GD.Print("[ui-components] Android: authoring export skipped; screen art loads on demand");
+			GD.Print("[ui-components] authoring export skipped; screen art loads on demand");
 
 		// The mods' arrangement, then the player's, over the derived one — shipped < mods < the
 		// player's file. Both only move pieces, so the banks stay the source of what a piece IS.

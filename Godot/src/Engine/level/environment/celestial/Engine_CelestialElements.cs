@@ -4,7 +4,7 @@ using Godot;
 
 namespace Refii.Level;
 
-public static partial class Engine_CelestialElements
+public static class Engine_CelestialElements
 {
     // Shader parameter names as StringNames: a string literal converts to a fresh
     // finalizable StringName on every call.

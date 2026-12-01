@@ -8,8 +8,7 @@ namespace Refii.AndroidRuntime;
 /// <summary>Explicit on-disk inputs for the Android runtime.</summary>
 /// <remarks>Content URIs cannot be read by the System.IO archive readers or native linker.
 /// The document-picker installer copies and extracts into app-owned storage before writing this file.</remarks>
-public sealed record AndroidRuntimeOptions(string GameRoot, string ModulePath, string? SaveImportRoot,
-    bool SkipMovies, double MovieDwellSeconds)
+public sealed record AndroidRuntimeOptions(string GameRoot, string ModulePath, string? SaveImportRoot)
 {
     /// <summary>The private configuration filename, relative to Godot's user data directory.</summary>
     public const string FileName = "android-runtime.json";
@@ -30,7 +29,7 @@ public sealed record AndroidRuntimeOptions(string GameRoot, string ModulePath, s
     /// <summary>Reads a strict schema-one configuration without touching the supplied game or save.</summary>
     /// <param name="json">The user's configuration document.</param>
     /// <param name="userDirectory">The physical app-private directory supplied by Godot.</param>
-    /// <returns>Normalized physical paths and explicit movie policy.</returns>
+    /// <returns>Normalized physical paths.</returns>
     public static AndroidRuntimeOptions Parse(string json, string userDirectory)
     {
         string user = PhysicalPath(userDirectory, "user directory");
@@ -40,8 +39,7 @@ public sealed record AndroidRuntimeOptions(string GameRoot, string ModulePath, s
         var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (JsonProperty property in document.RootElement.EnumerateObject())
         {
-            if (property.Name is not ("schema" or "game_root" or "module_path" or "save_import_root" or
-                "skip_movies" or "movie_dwell_seconds"))
+            if (property.Name is not ("schema" or "game_root" or "module_path" or "save_import_root"))
                 throw new InvalidDataException("Unknown Android configuration field: " + property.Name);
             if (!fields.TryAdd(property.Name, property.Value))
                 throw new InvalidDataException("Duplicate Android configuration field: " + property.Name);
@@ -52,20 +50,8 @@ public sealed record AndroidRuntimeOptions(string GameRoot, string ModulePath, s
         string game = StringField(fields, "game_root") ?? throw new InvalidDataException("game_root is required");
         string module = StringField(fields, "module_path") ?? Path.Combine(user, "module", "librefii_generated.so");
         string? save = StringField(fields, "save_import_root");
-        bool skip = true;
-        if (fields.TryGetValue("skip_movies", out var skipValue))
-        {
-            if (skipValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                throw new InvalidDataException("skip_movies must be a boolean");
-            skip = skipValue.GetBoolean();
-        }
-        double dwell = 2;
-        if (fields.TryGetValue("movie_dwell_seconds", out var seconds) &&
-            (seconds.ValueKind != JsonValueKind.Number || !seconds.TryGetDouble(out dwell) ||
-                !double.IsFinite(dwell) || dwell < 0.5 || dwell > 60))
-            throw new InvalidDataException("movie_dwell_seconds must be between 0.5 and 60");
         return new(PhysicalPath(game, "game_root"), PhysicalPath(module, "module_path"),
-            save == null ? null : PhysicalPath(save, "save_import_root"), skip, dwell);
+            save == null ? null : PhysicalPath(save, "save_import_root"));
     }
 
     /// <summary>Reads an optional nonempty string without silently accepting mistyped JSON fields.</summary>

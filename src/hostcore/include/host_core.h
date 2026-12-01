@@ -45,6 +45,12 @@
 #pragma GCC visibility push(hidden)
 #endif
 
+namespace rex {
+/// Defined in the runtime's logging.cpp and not declared by its header; the crash reporters
+/// need it, since a record left in spdlog's queue when the process dies is never written.
+void FlushLogging();
+}  // namespace rex
+
 namespace refii::hostcore {
 
 /// What the title adds to the guest's lifecycle and the few core exports whose answer is the

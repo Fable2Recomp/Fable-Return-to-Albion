@@ -220,29 +220,9 @@ public sealed class BnkFileSystem : IDisposable
             return filesystem;
         }
 
-        IEnumerable<string> banks;
-        try
+        if (!filesystem.IndexBanksInDirectory(gameDirectory, expandNested))
         {
-            banks = EnumerateByExtension(gameDirectory, ".bnk").ToList();
-        }
-        catch (Exception exception)
-        {
-            filesystem._failures.Add($"{gameDirectory}: {exception.Message}");
             return filesystem;
-        }
-
-        foreach (string bank in banks.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
-        {
-            if (BnkArchive.TryOpen(bank, out BnkArchive? archive, out string error) &&
-                archive is not null)
-            {
-                filesystem._archives.Add(archive);
-                filesystem.Index(archive, BnkEntryReader.Of(archive), 0, expandNested, gameDirectory);
-            }
-            else
-            {
-                filesystem._failures.Add($"{Path.GetFileName(bank)}: {error}");
-            }
         }
 
         // THE TITLE UPDATE'S BANK OVER THE GAME'S. The guest layers tu1_data.bnk over its data
@@ -285,30 +265,7 @@ public sealed class BnkFileSystem : IDisposable
             return;
         }
 
-        IEnumerable<string> banks;
-        try
-        {
-            banks = EnumerateByExtension(updateRoot, ".bnk").ToList();
-        }
-        catch (Exception exception)
-        {
-            _failures.Add($"{updateRoot}: {exception.Message}");
-            return;
-        }
-
-        foreach (string bank in banks.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
-        {
-            if (BnkArchive.TryOpen(bank, out BnkArchive? archive, out string error) &&
-                archive is not null)
-            {
-                _archives.Add(archive);
-                Index(archive, BnkEntryReader.Of(archive), 0, expandNested, updateRoot, preferNew: true);
-            }
-            else
-            {
-                _failures.Add($"{Path.GetFileName(bank)}: {error}");
-            }
-        }
+        IndexBanksInDirectory(updateRoot, expandNested, preferNew: true);
     }
 
     /// <summary>
@@ -360,15 +317,30 @@ public sealed class BnkFileSystem : IDisposable
             return;
         }
 
+        if (!IndexBanksInDirectory(assetRoot, expandNested, overlayName: name))
+        {
+            return;
+        }
+
+        IndexAllLoose(assetRoot, name);
+    }
+
+    private bool IndexBanksInDirectory(
+        string root,
+        bool expandNested,
+        string? overlayName = null,
+        bool? preferNew = null)
+    {
         IEnumerable<string> banks;
         try
         {
-            banks = EnumerateByExtension(assetRoot, ".bnk").ToList();
+            banks = EnumerateByExtension(root, ".bnk").ToList();
         }
         catch (Exception exception)
         {
-            _failures.Add($"{name}: {exception.Message}");
-            return;
+            string source = overlayName is null ? root : overlayName;
+            _failures.Add($"{source}: {exception.Message}");
+            return false;
         }
 
         foreach (string bank in banks.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
@@ -377,15 +349,16 @@ public sealed class BnkFileSystem : IDisposable
                 archive is not null)
             {
                 _archives.Add(archive);
-                Index(archive, BnkEntryReader.Of(archive), 0, expandNested, assetRoot, name);
+                Index(archive, BnkEntryReader.Of(archive), 0, expandNested, root, overlayName ?? "", preferNew: preferNew);
             }
             else
             {
-                _failures.Add($"{name}/{Path.GetFileName(bank)}: {error}");
+                string fileName = Path.GetFileName(bank);
+                _failures.Add(overlayName is null ? $"{fileName}: {error}" : $"{overlayName}/{fileName}: {error}");
             }
         }
 
-        IndexAllLoose(assetRoot, name);
+        return true;
     }
 
     /// <summary>

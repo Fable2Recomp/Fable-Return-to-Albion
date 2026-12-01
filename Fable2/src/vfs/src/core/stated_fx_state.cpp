@@ -108,7 +108,10 @@ StatedFx* Claim(uint32_t instance) {
 }  // namespace
 
 /// How many effects have stated a transform since boot — the cheap "is this feed alive" check.
-uint32_t StatedFxCount() { return g_sequence.load(std::memory_order_relaxed); }
+uint32_t StatedFxCount() {
+  g_recording.store(true, std::memory_order_relaxed);
+  return g_sequence.load(std::memory_order_relaxed);
+}
 
 /// Copies the stated transforms out, kWords each. Returns how many rows were written.
 uint32_t StatedFxTransforms(uint32_t* out_words, uint32_t word_capacity) {

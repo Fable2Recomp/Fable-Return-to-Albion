@@ -18,6 +18,5 @@ public interface IGamePlatformHost
 	void OnGuestBootStarted(IReadOnlyDictionary<string, string> config);
 	void AttachOverlays(GameWindow window);
 	void OnWindowProcess(double delta);
-	void OnSettingsApplied(GameWindowSettings settings, IReadOnlyDictionary<string, string> config);
 	string? FormatFailure(string reason);
 }

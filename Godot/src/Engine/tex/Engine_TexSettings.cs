@@ -311,8 +311,8 @@ public static class Engine_TexSettings
 	/// </remarks>
 	/// <summary>
 	/// Whether a pub-game board disposes its Flash timelines when it is freed instead of leaving
-	/// them to the finalizer. On by default on Android, where a Keystone board's timelines
-	/// outlived it; off on the desktop. See <see cref="Refii.Ui.Flash.SwfSceneUi.Release"/>.
+	/// them to the finalizer. On by default across platforms so a Keystone board's timelines do not
+	/// outlive it. See <see cref="Refii.Ui.Flash.SwfSceneUi.Release"/>.
 	/// </summary>
 	public static bool PubGameReleaseOnClose
 	{

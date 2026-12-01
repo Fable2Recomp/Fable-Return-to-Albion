@@ -55,8 +55,7 @@ public static class Engine_RefiiConfig
         }
 
         string project = "";
-        if (!AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase) &&
-            !System.Environment.CommandLine.Contains("testhost", StringComparison.OrdinalIgnoreCase))
+        if (!Engine_AppRoot.IsTestHost)
         {
             try
             {
@@ -206,14 +205,19 @@ public static class Engine_RefiiConfig
     internal static bool IsStatThrottled(long nowTick, long lastStatTick, bool hasCache, bool samePath) =>
         hasCache && samePath && lastStatTick != long.MinValue && (nowTick - lastStatTick) < StatThrottleMs;
 
-    /// <summary>Resets the stat throttle so the next <see cref="Read"/> checks disk immediately.</summary>
-    internal static void InvalidateStatThrottleForTest()
+    /// <summary>Clears cached config state and resets throttles so the next <see cref="Read"/> reads from disk.</summary>
+    public static void InvalidateCache()
     {
         lock (_cacheGate)
         {
+            _cached = null;
             _lastStatTick = long.MinValue;
+            _lastPollTick = long.MinValue;
         }
     }
+
+    /// <summary>Resets the stat throttle so the next <see cref="Read"/> checks disk immediately.</summary>
+    internal static void InvalidateStatThrottleForTest() => InvalidateCache();
 
     /// <summary>
     /// Throttled check (at most once per 500 ms) that reloads the title's config and invalidates

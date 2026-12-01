@@ -98,18 +98,18 @@ public sealed class PresentationPolicyTests
         var vsync = DisplayServer.VSyncMode.Enabled;
         void Max(int value) { cap = value; writes++; }
         void Vsync(DisplayServer.VSyncMode value) { vsync = value; writes++; }
-        Engine_PresentationPolicy.ApplyAndroid(0, Max, Vsync);
+        Engine_PresentationPolicy.ApplyManagedWindow(0, Max, Vsync);
         AssertThat(cap).IsEqual(0);
         AssertThat(vsync).IsEqual(DisplayServer.VSyncMode.Disabled);
         cap = 60; vsync = DisplayServer.VSyncMode.Mailbox;
-        Engine_PresentationPolicy.ApplyAndroid(30, Max, Vsync);
+        Engine_PresentationPolicy.ApplyManagedWindow(30, Max, Vsync);
         AssertThat(cap).IsEqual(30);
         AssertThat(vsync).IsEqual(DisplayServer.VSyncMode.Disabled);
-        Engine_PresentationPolicy.ApplyAndroid(-5, Max, Vsync);
+        Engine_PresentationPolicy.ApplyManagedWindow(-5, Max, Vsync);
         AssertThat(cap).IsEqual(0);
         AssertThat(writes).IsEqual(6);
         bool rejected = false;
-        try { Engine_PresentationPolicy.ApplyAndroid(0, Max, null!); }
+        try { Engine_PresentationPolicy.ApplyManagedWindow(0, Max, null!); }
         catch (ArgumentNullException) { rejected = true; }
         AssertThat(rejected).IsTrue();
         AssertThat(writes).IsEqual(6);

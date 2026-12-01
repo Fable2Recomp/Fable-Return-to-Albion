@@ -75,7 +75,8 @@ public static class Engine_RemasterMagicCircle
 		public GpuParticles3D Motes = null!;
 		public ShaderMaterial MoteProcessMaterial = null!;
 		public ShaderMaterial MoteRenderMaterial = null!;
-		public Image PerimeterHeightImage = null!;
+		public readonly Image[] PerimeterHeightImages = new Image[3];
+		public int PerimeterHeightIndex;
 		public ImageTexture PerimeterHeightTex = null!;
 		public OmniLight3D Light = null!;
 
@@ -913,12 +914,15 @@ public static class Engine_RemasterMagicCircle
 				rig.RingMesh.SurfaceSetMaterial(0, rig.RingMaterial);
 			}
 
-			// Upload exact terrain/floor heights around the perimeter to the mote process shader.
+			// Upload exact terrain/floor heights around the perimeter to the mote process shader
+			// using a 3-frame ring of CPU Image buffers so we never mutate an Image still queued on the render thread.
+			int heightSlot = rig.PerimeterHeightIndex = (rig.PerimeterHeightIndex + 1) % rig.PerimeterHeightImages.Length;
+			Image perimImg = rig.PerimeterHeightImages[heightSlot];
 			for (int s = 0; s < AngularBins; s++)
 			{
-				rig.PerimeterHeightImage.SetPixel(s, 0, new Color(rig.PerimeterLocalY[s], 0f, 0f, 1f));
+				perimImg.SetPixel(s, 0, new Color(rig.PerimeterLocalY[s], 0f, 0f, 1f));
 			}
-			rig.PerimeterHeightTex.Update(rig.PerimeterHeightImage);
+			rig.PerimeterHeightTex.Update(perimImg);
 
 			// Smoothly transition all rings, motes, and ground light to the current charge tier's spell colour.
 			SpellPalette targetPal = ResolveSpellPalette(activeSpellId);
@@ -1099,8 +1103,12 @@ public static class Engine_RemasterMagicCircle
 		}
 		ringMat.SetShaderParameter("fx_soft_inv", 0.0f);
 
-		Image perimImg = Image.CreateEmpty(AngularBins, 1, false, Image.Format.Rf);
-		ImageTexture perimTex = ImageTexture.CreateFromImage(perimImg);
+		var perimImgs = new Image[3];
+		for (int i = 0; i < perimImgs.Length; i++)
+		{
+			perimImgs[i] = Image.CreateEmpty(AngularBins, 1, false, Image.Format.Rf);
+		}
+		ImageTexture perimTex = ImageTexture.CreateFromImage(perimImgs[0]);
 
 		var moteProc = new ShaderMaterial { Shader = _moteProcessShader };
 		moteProc.SetShaderParameter("perimeter_height_tex", perimTex);
@@ -1153,7 +1161,7 @@ public static class Engine_RemasterMagicCircle
 		root.AddChild(light);
 		parent.AddChild(root);
 
-		return new CircleRig
+		var rig = new CircleRig
 		{
 			Root = root,
 			RingMeshNode = ringNode,
@@ -1162,10 +1170,11 @@ public static class Engine_RemasterMagicCircle
 			Motes = motes,
 			MoteProcessMaterial = moteProc,
 			MoteRenderMaterial = moteRender,
-			PerimeterHeightImage = perimImg,
 			PerimeterHeightTex = perimTex,
 			Light = light,
 		};
+		Array.Copy(perimImgs, rig.PerimeterHeightImages, perimImgs.Length);
+		return rig;
 	}
 
 	private static void DestroyRig(CircleRig rig)

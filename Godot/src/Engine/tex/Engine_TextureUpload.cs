@@ -243,17 +243,18 @@ public static class Engine_TextureUpload
     /// <see cref="Engine_ServerSyncs.RunGpuUpload"/> scope, updating in place when allowed or replacing
     /// storage and recording its layout in <see cref="Layouts"/>.
     /// </summary>
-    internal static void WriteImage(ImageTexture texture, Image prepared, bool unconverted, bool allowD3D12Replace = true)
+    internal static bool WriteImage(ImageTexture texture, Image prepared, bool unconverted, bool allowD3D12Replace = true)
     {
+        _ = unconverted;
         bool updatedInPlace = false;
-        if (unconverted && CanUpdateInPlace(texture, prepared))
+        if (CanUpdateInPlace(texture, prepared))
         {
             texture.Update(prepared);
             updatedInPlace = true;
         }
         else if (!allowD3D12Replace && IsD3D12Driver && texture.GetWidth() > 0 && texture.GetHeight() > 0)
         {
-            return;
+            return false;
         }
         else
         {
@@ -265,6 +266,7 @@ public static class Engine_TextureUpload
         _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
             texture.GetRid(), "Engine_TextureUpload.SetImage",
             verifyRdBacking: ShouldVerifyRdBackingOnSetImage(updatedInPlace, VerifyRdBackingOnCallerThread));
+        return true;
     }
 
     /// <summary>Replaces or updates a 2D image using the same policy as its initial upload.</summary>
@@ -294,6 +296,7 @@ public static class Engine_TextureUpload
             }
 
             Image prepared = Engine_TexturePrepare.PrepareForUpload(image, world, out bool converted);
+            bool uploaded = false;
             try
             {
                 // As in CreateTexture: an empty prepared image is named here, never handed to
@@ -316,14 +319,24 @@ public static class Engine_TextureUpload
                     prepared = image;
                 }
 
-                WriteImage(texture, prepared, unconverted: !converted, allowD3D12Replace);
-                Engine_TexturePrepare.RecordUpload(TextureUploadKind.Replace2D, image, prepared);
+                uploaded = WriteImage(texture, prepared, unconverted: !converted, allowD3D12Replace);
+                if (uploaded)
+                {
+                    Engine_TexturePrepare.RecordUpload(TextureUploadKind.Replace2D, image, prepared);
+                }
             }
             finally
             {
                 if (converted)
                 {
-                    prepared.Dispose();
+                    if (uploaded)
+                    {
+                        RetireTransientImage(prepared);
+                    }
+                    else
+                    {
+                        prepared.Dispose();
+                    }
                 }
             }
         });

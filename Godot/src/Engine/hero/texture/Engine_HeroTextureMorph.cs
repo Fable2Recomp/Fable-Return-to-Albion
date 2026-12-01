@@ -19,7 +19,7 @@ public sealed class TextureMorphEntry
 }
 
 /// <summary>Composites the guest's stated appearance layers while retaining reusable decoded sources.</summary>
-public static partial class Engine_HeroTextureMorph
+public static class Engine_HeroTextureMorph
 {
     /// <summary>Composites kept before the cache is dropped; a dragged slider makes one per value.</summary>
     public const int CompositedLimit = 64;
@@ -1623,7 +1623,7 @@ public static partial class Engine_HeroTextureMorph
     /// <param name="height">Composite height in pixels.</param>
     /// <param name="normalMap">Whether mip generation renormalizes the normal vectors.</param>
     /// <param name="stored">Where to keep the upload for next time (<see cref="StoredUpload"/>), if anywhere.</param>
-    /// <returns>The uploaded texture using the Android format fallback when needed.</returns>
+    /// <returns>The uploaded texture using the platform texture format fallback when needed.</returns>
     private static ImageTexture ToTexture(byte[] rgba, int width, int height, bool normalMap, string? stored = null)
     {
         Image image = Image.CreateFromData(

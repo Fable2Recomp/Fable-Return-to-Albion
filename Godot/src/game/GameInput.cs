@@ -209,7 +209,7 @@ public partial class GameInput : Node
 			}
 		}
 
-		// Pad 0 on the phone's own vibrator, for a touch player (GameInput.Android.cs).
+		// Pad 0 on the handheld/touch vibrator (GameInput.Touch.cs).
 		DriveHandheldRumble(devices);
 	}
 
@@ -759,7 +759,7 @@ public partial class GameInput : Node
 		GameControllerPacket packet = published.Packet;
 		if (pad == 0)
 		{
-			// The phone's phase publication and the debug channel's samples (GameInput.Android.cs).
+			// Touch/handheld phase publication and debug channel samples (GameInput.Touch.cs).
 			packet = WithPhysicalPublication(packet, published);
 			RecordPad0Packets(pad, connected, state, packet);
 		}

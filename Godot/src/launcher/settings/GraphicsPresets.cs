@@ -33,12 +33,12 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 22;
+    public const int Revision = 23;
 
     private const int LowRamTierRevision = 21;
 
     /// <summary>Default mobile/touch frame cap set beside the preset on first run.</summary>
-    public const string AndroidFrameCap = "30";
+    public const string TouchFrameCap = "30";
 
     /// <summary>Lowest-cost preset using the <c>ultra_low</c> shader variant (formerly <c>android_low</c>).</summary>
     public const string UltraLow = "ultra_low";
@@ -84,6 +84,12 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = "false",
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = Refii.Level.Engine_AtmosphereExtinctionLut.FogDefault,
+            [Refii.Lighting.Engine_LeanModern.Key] = "false",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey] = "false",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey] = "false",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "false",
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "false",
@@ -144,6 +150,12 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = "true",
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Off,
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = "table",
+            [Refii.Lighting.Engine_LeanModern.Key] = "true",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "2",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.12",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0.25",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey] = "true",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey] = "true",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "true",
@@ -298,7 +310,13 @@ public static class GraphicsPresets
             [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "false",
             [Refii.Models.Engine_FlatCutouts.Key] = "false",
             [Refii.Models.Engine_MobileCutoutPrepass.Key] = "false",
-            ["android_modern_lighting"] = "false",
+            [Refii.Lighting.Engine_LeanModern.Key] = "true",
+            [Refii.Game.GameFxSpawns.Key] = "16",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey] = "false",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey] = "false",
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = Refii.Level.Engine_AtmosphereExtinctionLut.FogDefault,
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Default,
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
@@ -330,7 +348,11 @@ public static class GraphicsPresets
             [Refii.Models.Engine_VertexLitProps.Key] = "true",
             [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "true",
             [Refii.Models.Engine_FlatCutouts.Key] = "true",
-            ["android_modern_lighting"] = "true",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "2",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.12",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0.25",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey] = "true",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey] = "true",
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = "table",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "true",
@@ -575,14 +597,6 @@ public static class GraphicsPresets
         return true;
     }
 
-    /// <summary>Selects the initial desktop preset on first install (<see cref="Balanced"/>).</summary>
-    public static string SelectInitialDesktopPreset(string adapterName, bool isIntegratedGpu)
-    {
-        _ = adapterName;
-        _ = isIntegratedGpu;
-        return DefaultPreset;
-    }
-
     /// <summary>Seeds <see cref="DefaultPreset"/> on a fresh configuration with no recorded preset key.</summary>
     public static bool ApplyInitialPresetOnce(IDictionary<string, string> values)
     {
@@ -598,7 +612,7 @@ public static class GraphicsPresets
 
         if (SettingMetadata.IsTouchLayout)
         {
-            values["max_fps"] = AndroidFrameCap;
+            values["max_fps"] = TouchFrameCap;
         }
 
         values["placed_light_shadows_world"] = "false";
@@ -653,12 +667,22 @@ public static class GraphicsPresets
         values.Remove(LegacyDesktopKey);
         values.Remove(LegacyDesktopRevisionKey);
         values.Remove("omni_shadow_mode");
+        values.Remove("android_modern_lighting");
+
+        if (values.TryGetValue(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey, out string? legacyTier))
+        {
+            if (!values.ContainsKey(Refii.Core.Engine_MemoryTier.LowRamModeKey))
+            {
+                values[Refii.Core.Engine_MemoryTier.LowRamModeKey] = legacyTier;
+            }
+            values.Remove(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey);
+        }
 
         if (canonical == UltraLow && revision < LowRamTierRevision &&
-            values.TryGetValue(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey, out string? tier) &&
+            values.TryGetValue(Refii.Core.Engine_MemoryTier.LowRamModeKey, out string? tier) &&
             SameValue(tier, "on"))
         {
-            values[Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey] = "auto";
+            values[Refii.Core.Engine_MemoryTier.LowRamModeKey] = "auto";
         }
 
         if (canonical == Custom || !Apply(canonical, values, capabilities))
@@ -670,29 +694,8 @@ public static class GraphicsPresets
         return true;
     }
 
-    internal static bool SameValue(string actual, string expected)
-    {
-        string a = actual.Trim().Trim('"');
-        string b = expected.Trim().Trim('"');
-        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if ((a is "true" or "false" or "1" or "0" or "on" or "off" or "yes" or "no") &&
-            (b is "true" or "false" or "1" or "0" or "on" or "off" or "yes" or "no"))
-        {
-            return RuntimeConfig.NormalizeBoolValue(a) == RuntimeConfig.NormalizeBoolValue(b);
-        }
-
-        if (double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out double da) &&
-            double.TryParse(b, NumberStyles.Float, CultureInfo.InvariantCulture, out double db))
-        {
-            return Math.Abs(da - db) < 1e-4;
-        }
-
-        return false;
-    }
+    internal static bool SameValue(string actual, string expected) =>
+        RuntimeConfig.SameValue(actual, expected);
 
     private static bool IsMobileProfile(SettingCapabilities capabilities) =>
         (capabilities & SettingCapabilities.MobileRenderer) != 0;
@@ -718,8 +721,7 @@ public static class GraphicsPresets
     private static string ValueOf(IReadOnlyDictionary<string, string> values, string key) =>
         values.TryGetValue(key, out string? found) && found.Length != 0 ? found : DefaultOf(key);
 
-    private static string DefaultOf(string key) =>
-        RuntimeCVarSet.All.FirstOrDefault(definition => definition.Name == key)?.DefaultValue ?? string.Empty;
+    private static string DefaultOf(string key) => RuntimeCVarSet.DefaultOf(key);
 
     private static IReadOnlyDictionary<string, string> WithOverrides(
         IReadOnlyDictionary<string, string> source,

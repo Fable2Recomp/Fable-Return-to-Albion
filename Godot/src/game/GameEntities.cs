@@ -363,15 +363,14 @@ public partial class GameEntities : Node3D
     /// managed instance in Current would root its mesh/composite dictionaries through the next
     /// build, or indefinitely at the title screen. A departing older feed must not clear a newer
     /// one. In-flight workers may retain this instance until their asset work completes; they do
-    /// not publish Current. Android also closes and drains this owner's completion channel;
-    /// workers remain tracked through their final publication attempt, without disposing shared results.</remarks>
+    /// not publish Current. Closing and draining this owner's completion channel ensures workers
+    /// remain tracked through their final publication attempt without disposing shared results.</remarks>
     public override void _ExitTree()
     {
         _shuttingDown = true;
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
-        if (Refii.Core.Engine_Platform.IsAndroid)
-            _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
+        _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
     }
 
     /// <summary>The walk's refii.toml levers follow a live `cvar-set` from the first feed on.</summary>

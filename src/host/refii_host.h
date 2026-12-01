@@ -57,6 +57,25 @@ void RefiiVisitEngineErrors(void (*visit)(void* context, const char* line), void
 
 std::unique_ptr<rex::ui::WindowedApp> CreateRefiiApp(rex::ui::WindowedAppContext& app_context);
 
+/// Walks the guest PPC stack back-chain up to `max_frames` saved link-register return addresses.
+template <typename ReadWordFn>
+inline int RefiiWalkGuestStack(uint32_t sp, uint32_t* frames, int max_frames, ReadWordFn&& read_word) {
+    int count = 0;
+    for (int frame = 0; frame < max_frames && sp >= 0x10000u && sp < 0xC0000000u; ++frame) {
+        uint32_t back = 0;
+        if (!read_word(sp, &back) || back == 0u || back <= sp || back >= 0xC0000000u) {
+            break;
+        }
+        uint32_t lr = 0;
+        if (!read_word(back - 8u, &lr) || lr == 0u) {
+            break;
+        }
+        frames[count++] = lr;
+        sp = back;
+    }
+    return count;
+}
+
 int RunRefiiEmbedded(
     const std::filesystem::path& game_directory,
     const std::vector<std::string>& launch_arguments);

@@ -26,9 +26,9 @@ public static class Engine_ShadowTwinDither
 
     private const string CasterPath = "res://src/Engine/entities/shadow_caster.gdshader";
 
-    /// <summary>Whether the values ask for it; unset is off. Pure.</summary>
+    /// <summary>Whether the values ask for it; on when unset. Pure.</summary>
     public static bool Wanted(System.Collections.Generic.IReadOnlyDictionary<string, string> values) =>
-        Engine_RefiiConfig.Bool(values, Key, false);
+        Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>Whether a twin may take the whole caster: one surface, drawn with the dithering caster. Pure.</summary>
     public static bool Eligible(int surfaces, string? surfaceShaderPath) =>
@@ -61,7 +61,7 @@ public static class Engine_ShadowTwinDither
         }
         catch (Exception)
         {
-            return false;
+            return true;
         }
     });
 

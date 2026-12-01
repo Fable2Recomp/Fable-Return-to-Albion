@@ -10,6 +10,22 @@
 #define REFII_HOST_BACKTRACE 0
 #else
 #define REFII_HOST_BACKTRACE 1
+#include <cstddef>
+#include <cstring>
+#include <unistd.h>
+namespace refii_host_backtrace {
+inline void WriteAll(int fd, const char* text, std::size_t length) {
+    while (length > 0) {
+        const ssize_t written = ::write(fd, text, length);
+        if (written <= 0) {
+            return;
+        }
+        text += written;
+        length -= static_cast<std::size_t>(written);
+    }
+}
+inline void WriteAll(int fd, const char* text) { WriteAll(fd, text, std::strlen(text)); }
+}  // namespace refii_host_backtrace
 #if defined(__ANDROID__) && __ANDROID_API__ < 33
 #include "host_backtrace_android.h"
 #else

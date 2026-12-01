@@ -1,4 +1,4 @@
-// WHAT CROSSES FROM vertex() TO fragment() in the phone's lite surfaces (AndroidLeanVaryings.cs
+// WHAT CROSSES FROM vertex() TO fragment() in the lite surfaces (Engine_LeanVaryings.cs
 // beside this file): the props' standard_material_body and the ground's terrain_splat_body. Included
 // by fable_lite_lighting.gdshaderinc (the end of fable_lighting.gdshaderinc) in every lite build, so
 // after the ground-AO switches fable_lite_switches defines and before either body declares a varying;
@@ -38,7 +38,7 @@
 //                              RelaxedPrecision on the interface: half-width storage where the GPU packs it.
 //   FABLE_LITE_PROP_FRAGMENT_WORLD (`lite_prop_fragment_world`) FABLE_LITE_FRAGMENT_WORLD on the props only.
 //   FABLE_LITE_PACK_LIGHTMAP_UV (`lite_pack_lightmap_uv`, modern, with PACK) a solid prop's UV2 in COLOR.gb.
-// THE STEP THE LAST TWO AIM AT (AndroidLeanVaryings.cs): on an Adreno 640 a prop whose pixel reads at most
+// THE STEP THE LAST TWO AIM AT (Engine_LeanVaryings.cs): on an Adreno 640 a prop whose pixel reads at most
 // 13-16 interpolated components ran ~7% of the frame faster than the linear instruction count says; with
 // `lite_normal_maps = "fast"` these take a lean modern prop from 23 to 14 (12 with the UV2 pack).
 
@@ -67,11 +67,11 @@
 #endif
 
 // COLOR's rgb free for the props' scalars: the modern model, where only COLOR.a (the vertex AO) is read.
-#if defined(FABLE_LITE_PACK_VARYINGS) && defined(FABLE_LITE_MODERN)
+#if defined(FABLE_LITE_PACK_VARYINGS) && (defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT))
 #define FABLE_PACK_COLOR
 #endif
 
-// A CHARACTER'S BUILD (FABLE_SPEC_CHARACTER, `android_character_lite`, AndroidCharacterShading): drawn only
+// A CHARACTER'S BUILD (FABLE_SPEC_CHARACTER, `android_character_lite`, Engine_CharacterShading): drawn only
 // by models with skinned parts, which state neither a tree band nor an arrival fade (the entities apply
 // their draw range without one; Engine_PropFade dresses props only), so the fade is the constant 1, and
 // whose meshes carry no UV2 (Engine_MdlMesh leaves skinned models out of the amb3 coordinates; Godot's
@@ -146,8 +146,8 @@
 #define FABLE_PROP_VERTEX_OUT
 #endif
 
-// THE GROUND (terrain_splat_body). Its page rectangle is read only by the vista pages.
-#if !defined(FABLE_LITE_TRIM_VARYINGS) || defined(FABLE_TERRAIN_PAGE)
+// THE GROUND (terrain_splat_body). Its page rectangle is read only by the vista pages (and non-lite full terrain).
+#if !defined(FABLE_LITE_TRIM_VARYINGS) || !defined(FABLE_LITE) || defined(FABLE_TERRAIN_PAGE)
 #define FABLE_TERRAIN_PAGE_RECT_VARYING
 #endif
 // Its model-space position: carried, rebuilt from VERTEX, or (a page, which never reads it) zero.

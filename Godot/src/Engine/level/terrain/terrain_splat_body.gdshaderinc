@@ -697,13 +697,15 @@ void fragment() {
 	// what makes the direct light respond to the layers' bumps at all — the darkening term
 	// below only affects the AMBIENT half.
 #ifndef FABLE_LITE_FLAT_TERRAIN
+#ifdef FABLE_LITE_TERRAIN_NM_ANALYTIC
+	vec3 nm_x = mat3(VIEW_MATRIX) * MODEL_MATRIX[0].xyz;
+	vec3 nm_t = nm_x - (NORMAL * dot(NORMAL, nm_x));
+	nm_t *= inversesqrt(max(dot(nm_t, nm_t), 1e-30));
+	vec3 nm_b = cross(NORMAL, nm_t);
+	nm_b *= dot(nm_b, mat3(VIEW_MATRIX) * MODEL_MATRIX[2].xyz) > 0.0 ? -side : side;
+#endif
 	if (has_normals) {
 #ifdef FABLE_LITE_TERRAIN_NM_ANALYTIC
-		vec3 nm_x = mat3(VIEW_MATRIX) * MODEL_MATRIX[0].xyz;
-		vec3 nm_t = nm_x - (NORMAL * dot(NORMAL, nm_x));
-		nm_t *= inversesqrt(max(dot(nm_t, nm_t), 1e-30));
-		vec3 nm_b = cross(NORMAL, nm_t);
-		nm_b *= dot(nm_b, mat3(VIEW_MATRIX) * MODEL_MATRIX[2].xyz) > 0.0 ? -side : side;
 		NORMAL = normalize((nm_t * mapped_normal.x) + (nm_b * mapped_normal.y) + (NORMAL * mapped_normal.z));
 #else
 		NORMAL_MAP = mapped_normal * 0.5 + 0.5;
@@ -713,13 +715,19 @@ void fragment() {
 #ifndef FABLE_LITE
 	if (max(weather_weights.y, weather_weights.z) > 0.001) {
 		vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
-#ifndef FABLE_LITE_TERRAIN_NM_ANALYTIC
+#if !defined(FABLE_LITE_TERRAIN_NM_ANALYTIC) || defined(FABLE_LITE_FLAT_TERRAIN)
 		NORMAL_MAP = mix(mapped_normal * 0.5 + 0.5, vec3(0.5 + ripple.x, 0.5 + ripple.y, 1.0),
 			max(weather_weights.z, weather_weights.y * 0.8));
 #else
-		vec3 wnm = mix(mapped_normal, vec3(ripple.x * 2.0, ripple.y * 2.0, 1.0),
+		vec3 base_nm = has_normals ? mapped_normal : vec3(0.0, 0.0, 1.0);
+		vec3 geom_n = NORMAL;
+		vec3 wnm = mix(base_nm, vec3(ripple.x * 2.0, ripple.y * 2.0, 1.0),
 			max(weather_weights.z, weather_weights.y * 0.8));
-		NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (NORMAL * wnm.z));
+		if (has_normals) {
+			NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (geom_n * wnm.z));
+		} else {
+			NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (geom_n * wnm.z));
+		}
 #endif
 	}
 #endif

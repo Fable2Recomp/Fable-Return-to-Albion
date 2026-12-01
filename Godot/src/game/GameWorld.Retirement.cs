@@ -33,7 +33,7 @@ public partial class GameWorld
 	/// <returns>True when the collection ran here and the caller must not compact.</returns>
 	private static bool CollectWithoutCompaction(long before)
 	{
-		if (AndroidCompactsLargeObjects())
+		if (CompactsLargeObjects())
 		{
 			return false;
 		}
@@ -55,7 +55,7 @@ public partial class GameWorld
 	}
 
 	/// <summary>Whether `android_loh_compaction` requests LOH compaction; on when unset.</summary>
-	private static bool AndroidCompactsLargeObjects()
+	private static bool CompactsLargeObjects()
 	{
 		try
 		{

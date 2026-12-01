@@ -9,7 +9,7 @@ namespace Refii.Game;
 public sealed record GameControllerPacket(int Pad, bool Connected, uint Buttons,
     uint LeftTrigger, uint RightTrigger, int LeftX, int LeftY, int RightX, int RightY)
 {
-    /// <summary>Android-only masked physical provenance; absent on the unchanged desktop transport.</summary>
+    /// <summary>Touch/physical masked provenance; absent when sourced directly.</summary>
     internal GameControllerPhysicalPublication? Physical { get; init; }
 }
 

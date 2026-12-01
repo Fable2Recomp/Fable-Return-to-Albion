@@ -44,7 +44,7 @@ public static class AndroidBundledMods
     /// <returns>Whether it unpacked (false: the folder already held this archive).</returns>
     public static bool Unpack(byte[] archive, string target)
     {
-        string identity = Convert.ToHexString(Refii.Core.Engine_Hash.Sha256(archive)).ToLowerInvariant();
+        string identity = Refii.Core.Engine_Hash.Sha256Hex(archive);
         string marker = Path.Combine(target, Marker);
         if (File.Exists(marker) && File.ReadAllText(marker).Trim() == identity) return false;
         target = Path.GetFullPath(target);

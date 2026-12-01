@@ -151,7 +151,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
             ConfigPath = () => ConfigPath?.Invoke() ?? "", SettingsWritten = () => Touch?.RereadSettingsSoon(),
         };
         GetParent().CallDeferred(Node.MethodName.AddChild, _editor);
-        GetParent().CallDeferred(Node.MethodName.AddChild, _fpsCounter = new GameFpsCounter { Name = "GameFpsCounter" });
+        _fpsCounter = GetParent()?.GetNodeOrNull<GameFpsCounter>("GameFpsCounter");
     }
 
     /// <summary>Asks about a shadow rebuild as soon as one waits, and once the host has prepared refii.toml, reads touch layouts saved beside it.</summary>
@@ -164,6 +164,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         _savedLoaded = true;
         string folder = Path.GetDirectoryName(config) ?? "";
         AndroidTouchCustomLayout.Load(Path.Combine(folder, AndroidTouchCustomLayout.FileName));
+        _fpsCounter ??= GetParent()?.GetNodeOrNull<GameFpsCounter>("GameFpsCounter");
         try { _fpsCounter?.SetShown(AndroidQuickSettings.FpsCounter(config)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { GD.PrintErr("[android] options: " + error.Message); }
     }
@@ -725,6 +726,8 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     {
         bool on = !AndroidQuickSettings.FpsCounter(config);
         AndroidQuickSettings.SetFpsCounter(config, on);
+        Refii.Core.Engine_RefiiConfig.TrySetGodotCvar(GameFpsCounter.Key, on ? "true" : "false");
+        _fpsCounter ??= GetParent()?.GetNodeOrNull<GameFpsCounter>("GameFpsCounter");
         _fpsCounter?.SetShown(on);
     });
 
@@ -788,25 +791,26 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         if (ConfigPath?.Invoke() is not { Length: > 0 } config || _frameCap is null || _preset is null || _vibration is null) return;
         try
         {
-            int cap = AndroidQuickSettings.FrameCap(config);
+            var values = Refii.Launcher.Core.RuntimeConfig.ReadValues(config);
+            int cap = AndroidQuickSettings.FrameCap(values);
             _frameCap.Text = AndroidQuickSettings.FrameCapLabel(cap);
             foreach (FrameCapChoice choice in _frameCapButtons) choice.Button.Disabled = choice.Cap == cap;
-            string current = AndroidQuickSettings.Preset(config);
+            string current = AndroidQuickSettings.Preset(values);
             _preset.Text = AndroidQuickSettings.PresetLabel(current);
             // The preset in use is the one choice that does nothing.
             foreach (PresetChoice choice in _presetButtons)
                 choice.Button.Disabled = choice.Preset.Equals(current, StringComparison.OrdinalIgnoreCase);
             if (_fpsCounterButton is not null)
-                _fpsCounterButton.Text = AndroidQuickSettings.FpsCounterLabel(AndroidQuickSettings.FpsCounter(config));
+                _fpsCounterButton.Text = AndroidQuickSettings.FpsCounterLabel(AndroidQuickSettings.FpsCounter(values));
             if (_skipLauncherButton is not null)
-                _skipLauncherButton.Text = AndroidQuickSettings.SkipLauncherLabel(AndroidQuickSettings.SkipLauncher(config));
-            _vibration.Text = AndroidQuickSettings.VibrationLabel(AndroidQuickSettings.VibrationLevel(config));
+                _skipLauncherButton.Text = AndroidQuickSettings.SkipLauncherLabel(AndroidQuickSettings.SkipLauncher(values));
+            _vibration.Text = AndroidQuickSettings.VibrationLabel(AndroidQuickSettings.VibrationLevel(values));
             foreach (GraphicsRow row in _rows)
             {
-                string value = AndroidQuickSettings.Value(config, row.Option.Key);
+                string value = AndroidQuickSettings.Value(values, row.Option.Key);
                 row.Value.Text = AndroidGraphicsOptions.Label(row.Option, value);
                 // A row that changes nothing as things stand (shadow quality with no shadows) stands greyed.
-                bool applies = AndroidGraphicsOptions.Applies(row.Option, key => AndroidQuickSettings.Value(config, key));
+                bool applies = AndroidGraphicsOptions.Applies(row.Option, key => AndroidQuickSettings.Value(values, key));
                 row.Less.Disabled = !applies || !AndroidGraphicsOptions.CanStep(row.Option, value, -1);
                 row.More.Disabled = !applies || !AndroidGraphicsOptions.CanStep(row.Option, value, 1);
             }
@@ -818,20 +822,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     }
 
     /// <summary>Creates a finger-sized button that never takes keyboard or controller focus.</summary>
-    /// <param name="text">The keyboard equivalent and menu name.</param>
-    /// <returns>A button that consumes input only inside its own bounds.</returns>
-    private static Button CreateButton(string text)
-    {
-        var button = new Button
-        {
-            Text = text, FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(250, 56),
-            MouseFilter = Control.MouseFilterEnum.Stop,
-        };
-        button.AddThemeFontSizeOverride("font_size", 20);
-        AndroidSeeThrough.Style(button);
-        return button;
-    }
+    private static Button CreateButton(string text) => AndroidSeeThrough.Button(text, new Vector2(250, 56), 20);
 
     /// <summary>The impact line's colour: red for high, amber for medium, green for low.</summary>
     private static Color ImpactColor(AndroidGraphicsImpact impact) => impact switch
@@ -842,18 +833,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
     };
 
     /// <summary>A graphics row's - or + button: wide and finger-tall, see-through.</summary>
-    private static Button CreateStepButton(string text)
-    {
-        var button = new Button
-        {
-            Text = text, FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(76, 52),
-            MouseFilter = Control.MouseFilterEnum.Stop,
-        };
-        button.AddThemeFontSizeOverride("font_size", 28);
-        AndroidSeeThrough.Style(button);
-        return button;
-    }
+    private static Button CreateStepButton(string text) => AndroidSeeThrough.Button(text, new Vector2(76, 52), 28);
 
     /// <summary>Disconnects taps and releases bindings when leaving the game scene.</summary>
     public override void _ExitTree()

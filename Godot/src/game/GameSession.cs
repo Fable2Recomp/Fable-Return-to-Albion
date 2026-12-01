@@ -68,7 +68,13 @@ public partial class GameSession : Node
 	public volatile bool RetireEveryMovie;
 
 	/// <summary>Payload byte sizes of pre-played startup videos whose native guest requests are retired immediately.</summary>
-	public volatile System.Collections.Generic.IReadOnlySet<uint>? AheadVideoSizes;
+	public System.Collections.Generic.IReadOnlySet<uint>? AheadVideoSizes
+	{
+		get => System.Threading.Volatile.Read(ref _aheadSizes);
+		set => System.Threading.Volatile.Write(ref _aheadSizes, value);
+	}
+
+	private System.Collections.Generic.IReadOnlySet<uint>? _aheadSizes;
 
 	private volatile bool _driving;
 	private long _steps;

@@ -62,13 +62,13 @@ public sealed class WaterMeshAndQualityTests
 			AssertThat(Engine_WaterQuality.Parse(token)).IsEqual(tier);
 		}
 
-		AssertThat(Engine_WaterQuality.ResolveFromValues(null, isAndroid: false)).IsEqual(WaterQualityTier.Balanced);
-		AssertThat(Engine_WaterQuality.ResolveFromValues(null, isAndroid: true)).IsEqual(WaterQualityTier.Low);
+		AssertThat(Engine_WaterQuality.ResolveFromValues(null, isMobileRenderer: false)).IsEqual(WaterQualityTier.Balanced);
+		AssertThat(Engine_WaterQuality.ResolveFromValues(null, isMobileRenderer: true)).IsEqual(WaterQualityTier.Low);
 		var customValues = new Dictionary<string, string>(StringComparer.Ordinal)
 		{
 			[Engine_WaterQuality.CVarName] = "ultra",
 		};
-		AssertThat(Engine_WaterQuality.ResolveFromValues(customValues, isAndroid: true)).IsEqual(WaterQualityTier.Ultra);
+		AssertThat(Engine_WaterQuality.ResolveFromValues(customValues, isMobileRenderer: true)).IsEqual(WaterQualityTier.Ultra);
 
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.Low))
 			.IsEqual(new WaterMirrorSpec(false, 256, 4, 50f, 4f));

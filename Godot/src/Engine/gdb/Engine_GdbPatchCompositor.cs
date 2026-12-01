@@ -86,8 +86,7 @@ public static class GdbPatchCompositor
             return;
         }
 
-        if (AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase) ||
-            System.Environment.CommandLine.Contains("testhost", StringComparison.OrdinalIgnoreCase))
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
         {
             return;
         }
@@ -103,8 +102,7 @@ public static class GdbPatchCompositor
             return;
         }
 
-        if (AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase) ||
-            System.Environment.CommandLine.Contains("testhost", StringComparison.OrdinalIgnoreCase))
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
         {
             return;
         }

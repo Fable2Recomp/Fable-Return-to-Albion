@@ -26,7 +26,7 @@ namespace Refii.Entities;
 /// splits Mobile's render pass otherwise (Engine_FxDepthReads). With android_highlight_depth_test
 /// the quad gives way to one quad per lit object at the depth its halo is tested at
 /// (mobile_highlight_composite_tested.gdshader), tested by the depth buffer itself: no depth
-/// texture, so not even a lit target splits the pass (AndroidTargetingHighlight.DepthTestKey).
+/// texture, so not even a lit target splits the pass (Engine_MobileHighlight.DepthTestKey).
 ///
 /// WHAT DIFFERS. The silhouette viewport has no scene depth either (the FX depth capture is a
 /// post-opaque effect, and Mobile runs none), so a silhouette is not clipped where the scene hides

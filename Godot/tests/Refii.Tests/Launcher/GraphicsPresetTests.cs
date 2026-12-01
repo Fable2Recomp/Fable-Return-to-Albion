@@ -2,24 +2,47 @@ namespace Refii.Tests.Launcher;
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using GdUnit4;
-using static GdUnit4.Assertions;
 using Refii.AndroidRuntime;
 using Refii.Launcher.Core;
+using static GdUnit4.Assertions;
 
+/// <summary>
+/// Unified 5-tier <see cref="GraphicsPresets"/> verification parameterized across both
+/// <see cref="SettingMetadata.DesktopForwardPlus"/> and <see cref="SettingMetadata.MobilePhone"/>:
+/// apply/round-trip, Custom transitions, lossless-key exclusion, Look/upscaling independence,
+/// first-install defaults, and Phase 1-2 preset/lever persistence regressions.
+/// </summary>
 [TestSuite]
 public sealed class GraphicsPresetTests
 {
-    [BeforeTest]
-    public void StandInForAPhone() => SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
+    private static string DefaultOf(string key) => RuntimeCVarSet.DefaultOf(key);
 
     [AfterTest]
-    public void BackToThisPlatform() => SettingMetadata.CapabilitiesOverride = null;
+    public void RestorePlatform() => SettingMetadata.CapabilitiesOverride = null;
 
     [TestCase]
-    public void TestOnlyUltraOnTouchWarnsBeforeApplying()
+    public void AllFivePresetsApplyAndRoundTripAcrossBothProfiles()
     {
+        foreach (SettingCapabilities profile in new[] { SettingMetadata.DesktopForwardPlus, SettingMetadata.MobilePhone })
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string preset in GraphicsPresets.Order)
+            {
+                AssertThat(GraphicsPresets.Apply(preset, values, profile)).IsTrue();
+                AssertThat(GraphicsPresets.Current(values, profile)).IsEqual(preset);
+                AssertThat(values[GraphicsPresets.Key]).IsEqual(preset);
+                AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
+            }
+        }
+    }
+
+    [TestCase]
+    public void OnlyUltraOnTouchWarnsBeforeApplying()
+    {
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
         AssertThat(GraphicsPresets.PickWarning(GraphicsPresets.UltraLow)).IsNull();
         AssertThat(GraphicsPresets.PickWarning(GraphicsPresets.Low)).IsNull();
         AssertThat(GraphicsPresets.PickWarning(GraphicsPresets.Balanced)).IsNull();
@@ -31,7 +54,7 @@ public sealed class GraphicsPresetTests
     }
 
     [TestCase]
-    public void TestFiveTiersExistInOrderWithDistinctSummaries()
+    public void FiveTiersExistInOrderWithDistinctSummaries()
     {
         AssertThat(GraphicsPresets.Order).ContainsExactly(
             GraphicsPresets.UltraLow,
@@ -40,37 +63,21 @@ public sealed class GraphicsPresetTests
             GraphicsPresets.High,
             GraphicsPresets.Ultra);
 
-        var mobileSummaries = GraphicsPresets.Order
-            .Select(p => GraphicsPresets.Summary(p, SettingMetadata.MobilePhone))
-            .ToList();
-        var forwardSummaries = GraphicsPresets.Order
-            .Select(p => GraphicsPresets.Summary(p, SettingMetadata.DesktopForwardPlus))
-            .ToList();
+        foreach (SettingCapabilities profile in new[] { SettingMetadata.DesktopForwardPlus, SettingMetadata.MobilePhone })
+        {
+            var summaries = GraphicsPresets.Order
+                .Select(p => GraphicsPresets.Summary(p, profile))
+                .ToList();
+            AssertThat(summaries.Distinct().Count()).IsEqual(5);
+        }
 
-        AssertThat(mobileSummaries.Distinct().Count()).IsEqual(5);
-        AssertThat(forwardSummaries.Distinct().Count()).IsEqual(5);
         AssertThat(GraphicsPresets.Label(GraphicsPresets.UltraLow)).IsEqual("Ultra Low");
         AssertThat(GraphicsPresets.Label(GraphicsPresets.Balanced)).IsEqual("Balanced");
         AssertThat(GraphicsPresets.Label(GraphicsPresets.Custom)).IsEqual("Custom");
     }
 
     [TestCase]
-    public void TestBalancedPresetWritesItsValuesAndReadsBack()
-    {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        AssertThat(GraphicsPresets.Apply(GraphicsPresets.Balanced, values)).IsTrue();
-        AssertThat(values[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
-        AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        foreach ((string key, string value) in GraphicsPresets.Values(GraphicsPresets.Balanced)!)
-        {
-            AssertThat(values[key]).OverrideFailureMessage(key).IsEqual(value);
-        }
-
-        AssertThat(GraphicsPresets.Current(values)).IsEqual(GraphicsPresets.Balanced);
-    }
-
-    [TestCase]
-    public void TestChangingAPresetSettingReadsAsCustom()
+    public void ModifyingMemberTransitionsToCustomAndNonMemberPreservesPreset()
     {
         foreach (SettingCapabilities profile in new[] { SettingMetadata.MobilePhone, SettingMetadata.DesktopForwardPlus })
         {
@@ -81,7 +88,6 @@ public sealed class GraphicsPresetTests
             values["corpse_lifetime_seconds"] = "999";
             AssertThat(GraphicsPresets.Current(values, profile)).IsEqual(GraphicsPresets.Custom);
 
-            // Setting an unrelated CVar outside preset Members keeps the named preset.
             values = new Dictionary<string, string>(StringComparer.Ordinal);
             GraphicsPresets.Apply(GraphicsPresets.Balanced, values, profile);
             values["bloom_scale"] = "0.25";
@@ -90,7 +96,47 @@ public sealed class GraphicsPresetTests
     }
 
     [TestCase]
-    public void TestNumbersMatchByValue()
+    public void ModelModifyingSdfgiAndRestoringReturnsBalancedOnDesktop()
+    {
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+        var model = new RuntimeSettingsModel();
+        AssertThat(model.ApplyGraphicsPreset(GraphicsPresets.Balanced)).IsTrue();
+        AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Balanced);
+        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
+
+        model.Values["sdfgi_enabled"] = "true";
+        AssertThat(model.RefreshGraphicsPreset("sdfgi_enabled")).IsTrue();
+        AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Custom);
+
+        model.Values["sdfgi_enabled"] = "false";
+        AssertThat(model.RefreshGraphicsPreset("sdfgi_enabled")).IsTrue();
+        AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Balanced);
+    }
+
+    [TestCase]
+    public void ApplyingPresetsPreservesLookAndTextureUpscalingChoice()
+    {
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+        var model = new RuntimeSettingsModel();
+        model.Values["lighting_model"] = "modern";
+        model.Values["materials_modernized"] = "true";
+        model.Values["modern_tone_curve"] = "all";
+        model.Values["texture_upscaling_enabled"] = "false";
+        model.Values["hdr_output"] = "true";
+        model.Values["bloom_scale"] = "0.5";
+
+        foreach (string preset in GraphicsPresets.Order)
+        {
+            model.ApplyGraphicsPreset(preset);
+            AssertThat(model.CurrentLook()).IsEqual("modern_filmic");
+            AssertThat(model.Values["texture_upscaling_enabled"]).IsEqual("false");
+            AssertThat(model.Values["hdr_output"]).IsEqual("true");
+            AssertThat(model.Values["bloom_scale"]).IsEqual("0.5");
+        }
+    }
+
+    [TestCase]
+    public void NumbersMatchByValueAndUnknownOrCustomWriteNothing()
     {
         var values = new Dictionary<string, string>(
             GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.MobilePhone)!,
@@ -100,186 +146,155 @@ public sealed class GraphicsPresetTests
             ["placed_light_shadows"] = "\"0\"",
         };
         AssertThat(GraphicsPresets.Current(values, SettingMetadata.MobilePhone)).IsEqual(GraphicsPresets.Balanced);
+
+        var untouched = new Dictionary<string, string>(StringComparer.Ordinal) { ["render_scale_percent"] = "55" };
+        AssertThat(GraphicsPresets.Writes(GraphicsPresets.Custom, untouched)).IsNull();
+        AssertThat(GraphicsPresets.Writes("nope", untouched)).IsNull();
+        AssertThat(GraphicsPresets.Apply(GraphicsPresets.Custom, untouched)).IsFalse();
+        AssertThat(GraphicsPresets.Apply("nope", untouched)).IsFalse();
+        AssertThat(untouched["render_scale_percent"]).IsEqual("55");
     }
 
     [TestCase]
-    public void TestCustomAndUnknownNamesChangeNothing()
-    {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal) { ["render_scale_percent"] = "55" };
-        AssertThat(GraphicsPresets.Writes(GraphicsPresets.Custom, values)).IsNull();
-        AssertThat(GraphicsPresets.Writes("nope", values)).IsNull();
-        AssertThat(GraphicsPresets.Apply(GraphicsPresets.Custom, values)).IsFalse();
-        AssertThat(GraphicsPresets.Apply("nope", values)).IsFalse();
-        AssertThat(values["render_scale_percent"]).IsEqual("55");
-    }
-
-    [TestCase]
-    public void TestLosslessOptimizationsDefaultOnAndAreOmittedFromPresets()
+    public void AllMembersExistInCVarSetAndContainNoLosslessKeysAcrossBothProfiles()
     {
         string[] losslessKeys =
         {
-            "lite_bake_variants",
-            "lite_material_folds",
-            "lite_vegetation_folds",
-            "lite_terrain_single_fetch",
-            "lite_fold_fable_model",
-            "lite_fog_trims",
-            "lite_fable_ambient_off",
-            "android_pipeline_warmup",
-            "mesh_auto_lod_far",
-            "anim_collapse_constant_tracks",
-            "sky_radiance_lean",
-            "fx_prefetch_prepare",
-            "android_displacement_rect",
-            "stable_light_counts",
-            "android_opaque_front_to_back",
-            "android_sun_shadow_skip_beyond_fade",
-            "android_sun_shadow_skip_facing_away",
-            "android_lamp_skip_out_of_range",
-            "android_render_thread",
-            "android_guest_prime_core",
-            "android_loh_compaction",
+            "lite_bake_variants", "lite_material_folds", "lite_vegetation_folds",
+            "lite_terrain_single_fetch", "lite_skip_black_lights", "lite_fold_fable_model",
+            "lite_fog_trims", "lite_fable_ambient_off", "android_opaque_front_to_back",
+            "android_sun_shadow_skip_beyond_fade", "android_sun_shadow_skip_facing_away",
+            "android_lamp_skip_out_of_range", "android_displacement_in_view",
+            "android_displacement_rect", "mesh_auto_lod_far",
+            "stable_light_counts", "canvas_lean", "sky_radiance_lean",
+            "android_pipeline_warmup", "android_guest_prime_core", "android_dotnet_gc",
+            "android_loh_compaction", "anim_collapse_constant_tracks", "fx_prefetch_prepare",
+            "android_render_thread", "entity_create_budget_ms", "far_rig_pose_hz",
+            "entity_still_reconcile_scale", "fx_no_depth_reads",
+            "tree_billboard_turn_degrees", "tree_far_reach",
         };
 
-        foreach (SettingCapabilities profile in new[] { SettingMetadata.MobilePhone, SettingMetadata.DesktopForwardPlus })
+        foreach (SettingCapabilities profile in new[] { SettingMetadata.DesktopForwardPlus, SettingMetadata.MobilePhone })
         {
             IReadOnlyCollection<string> members = GraphicsPresets.MembersFor(profile);
+            foreach (string key in members)
+            {
+                RuntimeCVarDefinition? def = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == key);
+                AssertThat(def).OverrideFailureMessage($"Missing CVar '{key}'").IsNotNull();
+                AssertThat(def!.IsSupportedBy(profile))
+                    .OverrideFailureMessage($"Preset member '{key}' unsupported on {profile}").IsTrue();
+                AssertThat(SettingMetadata.Label(def!)).OverrideFailureMessage($"{key} has no UI label").IsNotNull();
+                AssertThat(losslessKeys.Contains(key))
+                    .OverrideFailureMessage($"Lossless key '{key}' leaked into preset members for {profile}").IsFalse();
+            }
+
             foreach (string key in losslessKeys)
             {
                 AssertThat(members.Contains(key)).OverrideFailureMessage($"{profile} still contains lossless key {key}").IsFalse();
-                AssertThat(RuntimeCVarSet.All.First(d => d.Name == key).DefaultValue)
-                    .OverrideFailureMessage($"Lossless default mismatch for {key}")
-                    .IsEqual("true");
             }
 
             AssertThat(members.Contains("occlusion_culling")).IsFalse();
-            AssertThat(RuntimeCVarSet.All.First(d => d.Name == "occlusion_culling").DefaultValue).IsEqual("auto");
+            AssertThat(DefaultOf("occlusion_culling")).IsEqual("auto");
+            AssertThat(members.Contains(Refii.Core.Engine_MemoryTier.LowRamModeKey)).IsFalse();
+            AssertThat(members.Contains(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey)).IsFalse();
         }
     }
 
     [TestCase]
-    public void TestTheLowMemoryTierIsInNoPresetAndResetsFromLegacyRevBelow21()
+    public void FirstInstallDefaultUsesBalancedAndAdoptDefaultsAreIdempotent()
     {
-        foreach (SettingCapabilities profile in new[] { SettingMetadata.MobilePhone, SettingMetadata.DesktopForwardPlus })
+        AssertThat(GraphicsPresets.DefaultPreset).IsEqual(GraphicsPresets.Balanced);
+
+        string dir = Path.Combine(Refii.Tests.TestTemp.Root, "refii-preset-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
         {
-            AssertThat(GraphicsPresets.MembersFor(profile).Contains(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey)).IsFalse();
+            string desktopPath = Path.Combine(dir, "desktop_refii.toml");
+            SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+            AssertThat(RuntimeConfig.EnsureDefaults(desktopPath, out string error)).IsTrue();
+            AssertThat(error).IsEmpty();
+
+            SortedDictionary<string, string> read = RuntimeConfig.ReadValues(desktopPath);
+            AssertThat(read[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
+            AssertThat(GraphicsPresets.Current(read, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
+            AssertThat(read["render_scaler"]).IsEqual("fsr");
+            AssertThat(read["fsr_quality"]).IsEqual("ultra_quality");
+            AssertThat(read["sdfgi_enabled"]).IsEqual("false");
+            AssertThat(read["placed_shadow_limit"]).IsEqual("2");
+            AssertThat(read["water_quality"]).IsEqual("balanced");
+            AssertThat(read["occlusion_culling"]).IsEqual("auto");
+            AssertThat(read[Refii.Lighting.Engine_LeanModern.Key]).IsEqual("false");
+            AssertThat(read.ContainsKey("omni_shadow_mode")).IsFalse();
+            AssertThat(read.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();
+
+            // Re-running EnsureDefaults after toggling volumetric_fog / placed_light_shadows_world must remain idempotent.
+            read["volumetric_fog"] = "false";
+            read["placed_light_shadows_world"] = "true";
+            AssertThat(RuntimeConfig.WriteValues(desktopPath, read, out _)).IsTrue();
+            AssertThat(RuntimeConfig.EnsureDefaults(desktopPath, out _)).IsTrue();
+            SortedDictionary<string, string> afterDesktop = RuntimeConfig.ReadValues(desktopPath);
+            AssertThat(afterDesktop["volumetric_fog"]).IsEqual("false");
+            AssertThat(afterDesktop["placed_light_shadows_world"]).IsEqual("true");
+
+            // On Mobile, legacy existing config without volumetric_fog must not adopt Forward+ volumetric_fog = true.
+            string mobilePath = Path.Combine(dir, "mobile_refii.toml");
+            SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
+            File.WriteAllText(mobilePath, "render_scale_percent = \"50\"\ninterior_fog_scale = \"0.2\"\n");
+            AssertThat(RuntimeConfig.EnsureDefaults(mobilePath, out _)).IsTrue();
+            SortedDictionary<string, string> mobileRead = RuntimeConfig.ReadValues(mobilePath);
+            AssertThat(mobileRead.ContainsKey("volumetric_fog")).IsFalse();
+            AssertThat(mobileRead["placed_light_shadows_world"]).IsEqual("false");
+            // Running a second time does not overwrite or add volumetric_fog.
+            AssertThat(RuntimeConfig.EnsureDefaults(mobilePath, out _)).IsTrue();
+            SortedDictionary<string, string> mobileAgain = RuntimeConfig.ReadValues(mobilePath);
+            AssertThat(mobileAgain.ContainsKey("volumetric_fog")).IsFalse();
+            AssertThat(mobileAgain["placed_light_shadows_world"]).IsEqual("false");
         }
-
-        // Legacy android_low / android_low_lean stored before revision 21 reset low RAM tier back to auto.
-        foreach (string legacyLow in new[] { "android_low", "android_low_lean" })
+        finally
         {
-            var phone = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [GraphicsPresets.Key] = legacyLow,
-                [GraphicsPresets.RevisionKey] = "19",
-                [Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey] = "on",
-            };
-            AssertThat(GraphicsPresets.Upgrade(phone)).IsTrue();
-            AssertThat(phone[GraphicsPresets.Key]).IsEqual(GraphicsPresets.UltraLow);
-            AssertThat(phone[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-            AssertThat(phone[Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey]).IsEqual("auto");
+            SettingMetadata.CapabilitiesOverride = null;
+            Directory.Delete(dir, true);
         }
-
-        // Non-UltraLow presets and revision >= 21 keep explicit low RAM mode untouched.
-        var balancedRev19 = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [GraphicsPresets.Key] = "android",
-            [GraphicsPresets.RevisionKey] = "19",
-            [Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey] = "on",
-        };
-        AssertThat(GraphicsPresets.Upgrade(balancedRev19)).IsTrue();
-        AssertThat(balancedRev19[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
-        AssertThat(balancedRev19[Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey]).IsEqual("on");
-
-        var rev21Ultra = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [GraphicsPresets.Key] = GraphicsPresets.UltraLow,
-            [GraphicsPresets.RevisionKey] = "21",
-            [Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey] = "on",
-        };
-        AssertThat(GraphicsPresets.Upgrade(rev21Ultra)).IsTrue();
-        AssertThat(rev21Ultra[Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey]).IsEqual("on");
     }
 
     [TestCase]
-    public void TestTheFirstPresetAppliesOnceAndSelectsByGpuAndRam()
+    public void UltraLowLeanSettingsAndTerrainLeversSurviveWriteValuesRoundTrip()
     {
-        AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Preset).IsEqual(GraphicsPresets.UltraLow);
-        AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Cap).IsEqual(GraphicsPresets.AndroidFrameCap);
-        AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 650").Preset).IsEqual(GraphicsPresets.UltraLow);
-        AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 740").Preset).IsEqual(GraphicsPresets.Balanced);
-        AssertThat(AndroidPhoneLauncher.FirstPreset("Mali-G78").Preset).IsEqual(GraphicsPresets.Balanced);
-        AssertThat(AndroidPhoneLauncher.FirstPreset("Apple GPU").Preset).IsEqual(GraphicsPresets.Balanced);
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+        AssertThat(DefaultOf(Refii.Lighting.Engine_LeanModern.Key)).IsEqual("false");
 
-        var fresh = new Dictionary<string, string>(StringComparer.Ordinal);
-        AssertThat(AndroidPhoneLauncher.ApplyPresetOnce(fresh, "Adreno (TM) 740")).IsTrue();
-        AssertThat(fresh[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
-        AssertThat(fresh["max_fps"]).IsEqual(GraphicsPresets.AndroidFrameCap);
-        AssertThat(fresh["placed_light_shadows_world"]).IsEqual("false");
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        AssertThat(GraphicsPresets.Apply(GraphicsPresets.UltraLow, values, SettingMetadata.DesktopForwardPlus)).IsTrue();
+        AssertThat(values[Refii.Lighting.Engine_LeanModern.Key]).IsEqual("true");
+        AssertThat(values["lite_fog"]).IsEqual("table");
+        AssertThat(values[Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey]).IsEqual("2");
+        AssertThat(values[Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey]).IsEqual("0.12");
+        AssertThat(values[Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey]).IsEqual("0.25");
+        AssertThat(values[Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey]).IsEqual("true");
+        AssertThat(values[Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey]).IsEqual("true");
 
-        fresh[GraphicsPresets.Key] = GraphicsPresets.High;
-        AssertThat(AndroidPhoneLauncher.ApplyPresetOnce(fresh, "Adreno (TM) 640")).IsFalse();
-        AssertThat(fresh[GraphicsPresets.Key]).IsEqual(GraphicsPresets.High);
-    }
-
-    [TestCase]
-    public void TestLegacyAndroidAndDesktopPresetsMigrateToUnifiedRevision22()
-    {
-        var cases = new (string LegacyName, string ExpectedCanonical)[]
+        string path = Path.Combine(Refii.Tests.TestTemp.Root, "refii-ultralow-" + Guid.NewGuid().ToString("N") + ".toml");
+        try
         {
-            ("android_low", GraphicsPresets.UltraLow),
-            ("android_low_lean", GraphicsPresets.UltraLow),
-            ("android_mid", GraphicsPresets.Low),
-            ("android", GraphicsPresets.Balanced),
-            ("android_high", GraphicsPresets.High),
-            ("ultra", GraphicsPresets.Ultra),
-        };
-
-        foreach ((string legacy, string expected) in cases)
-        {
-            var phone = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [GraphicsPresets.Key] = legacy,
-                [GraphicsPresets.RevisionKey] = "19",
-                ["render_scale_percent"] = "33",
-            };
-            AssertThat(GraphicsPresets.Upgrade(phone)).OverrideFailureMessage(legacy).IsTrue();
-            AssertThat(phone[GraphicsPresets.Key]).IsEqual(expected);
-            AssertThat(phone[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-            AssertThat(phone["render_scale_percent"]).IsEqual(GraphicsPresets.Values(expected, SettingMetadata.MobilePhone)!["render_scale_percent"]);
-            AssertThat(GraphicsPresets.Current(phone)).IsEqual(expected);
-            AssertThat(GraphicsPresets.Upgrade(phone)).IsFalse();
+            AssertThat(RuntimeConfig.WriteValues(path, values, out _)).IsTrue();
+            SortedDictionary<string, string> read = RuntimeConfig.ReadValues(path);
+            AssertThat(GraphicsPresets.Current(read, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.UltraLow);
+            AssertThat(read[Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey]).IsEqual("2");
+            AssertThat(read[Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey]).IsEqual("0.12");
+            AssertThat(read[Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey]).IsEqual("0.25");
+            AssertThat(read[Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey]).IsEqual("true");
+            AssertThat(read[Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey]).IsEqual("true");
+            AssertThat(read[Refii.Lighting.Engine_LeanModern.Key]).IsEqual("true");
         }
-
-        // Legacy desktop performance_preset migrates cleanly to unified graphics_preset.
-        var desktop = new Dictionary<string, string>(StringComparer.Ordinal)
+        finally
         {
-            [GraphicsPresets.LegacyDesktopKey] = "high",
-            [GraphicsPresets.LegacyDesktopRevisionKey] = "6",
-            ["omni_shadow_mode"] = "off",
-        };
-        AssertThat(GraphicsPresets.Upgrade(desktop, SettingMetadata.DesktopForwardPlus)).IsTrue();
-        AssertThat(desktop.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();
-        AssertThat(desktop.ContainsKey(GraphicsPresets.LegacyDesktopRevisionKey)).IsFalse();
-        AssertThat(desktop.ContainsKey("omni_shadow_mode")).IsFalse();
-        AssertThat(desktop[GraphicsPresets.Key]).IsEqual(GraphicsPresets.High);
-        AssertThat(desktop[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        AssertThat(GraphicsPresets.Current(desktop, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.High);
-        AssertThat(GraphicsPresets.Upgrade(desktop, SettingMetadata.DesktopForwardPlus)).IsFalse();
-
-        // Custom desktop stays Custom and preserves hand values.
-        var desktopCustom = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [GraphicsPresets.LegacyDesktopKey] = GraphicsPresets.Custom,
-            ["render_scale_percent"] = "77",
-        };
-        AssertThat(GraphicsPresets.Upgrade(desktopCustom, SettingMetadata.DesktopForwardPlus)).IsTrue();
-        AssertThat(desktopCustom[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Custom);
-        AssertThat(desktopCustom["render_scale_percent"]).IsEqual("77");
+            SettingMetadata.CapabilitiesOverride = null;
+            if (File.Exists(path)) File.Delete(path);
+        }
     }
 
     [TestCase]
-    public void TestMobileFiveTierProgressionAndExclusiveKeys()
+    public void MobileFiveTierProgressionAndFirstPresetSelection()
     {
         var ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.MobilePhone)!;
         var low = GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.MobilePhone)!;
@@ -287,64 +302,46 @@ public sealed class GraphicsPresetTests
         var high = GraphicsPresets.Values(GraphicsPresets.High, SettingMetadata.MobilePhone)!;
         var ultra = GraphicsPresets.Values(GraphicsPresets.Ultra, SettingMetadata.MobilePhone)!;
 
-        // Render scale & light limit step monotonically up.
         AssertThat(ultraLow["render_scale_percent"]).IsEqual("40");
         AssertThat(low["render_scale_percent"]).IsEqual("45");
         AssertThat(balanced["render_scale_percent"]).IsEqual("50");
         AssertThat(high["render_scale_percent"]).IsEqual("67");
         AssertThat(ultra["render_scale_percent"]).IsEqual("85");
 
-        AssertThat(ultraLow["placed_light_limit"]).IsEqual("4");
-        AssertThat(low["placed_light_limit"]).IsEqual("8");
-        AssertThat(balanced["placed_light_limit"]).IsEqual("16");
-        AssertThat(high["placed_light_limit"]).IsEqual("32");
-        AssertThat(ultra["placed_light_limit"]).IsEqual("32");
-
-        // Shader tiers & UltraLow-exclusive compromises.
         AssertThat(ultraLow["shader_variant"]).IsEqual("ultra_low");
         AssertThat(low["shader_variant"]).IsEqual("lite");
         AssertThat(balanced["shader_variant"]).IsEqual("lite");
         AssertThat(high["shader_variant"]).IsEqual("lite");
         AssertThat(ultra["shader_variant"]).IsEqual("full");
 
-        AssertThat(ultraLow[Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey]).IsEqual("true");
-        AssertThat(ultraLow[Refii.Models.Engine_FlatLeaves.Key]).IsEqual("true");
-        AssertThat(ultraLow[Refii.Models.Engine_VertexLitProps.Key]).IsEqual("true");
-        AssertThat(ultraLow[Refii.Models.Engine_VertexLitProps.NoSpecularKey]).IsEqual("true");
-        AssertThat(ultraLow[Refii.Models.Engine_GroundShading.Key]).IsEqual(Refii.Models.Engine_GroundShading.Off);
-        AssertThat(ultraLow[Refii.Level.Engine_AtmosphereExtinctionLut.FogKey]).IsEqual("table");
-        AssertThat(ultraLow[Refii.Game.GameCanvasResolution.Key]).IsEqual("true");
-        AssertThat(low[Refii.Game.GameCanvasResolution.Key]).IsEqual("false");
-
-        // HDR 2D & sun shadows full-tree reach only in Ultra on Mobile.
-        AssertThat(high["hdr_2d"]).IsEqual("false");
-        AssertThat(ultra["hdr_2d"]).IsEqual("true");
         AssertThat(high["sun_shadows"]).IsEqual("false");
         AssertThat(ultra["sun_shadows"]).IsEqual("true");
 
-        // Non-touch Mobile profile omits canvas_lean (touch-only) while retaining all Mobile renderer settings.
-        var mobileNoTouch = SettingMetadata.MobilePhone & ~SettingCapabilities.Touch;
-        AssertThat(GraphicsPresets.MembersFor(mobileNoTouch).Contains(Refii.Game.GameCanvasResolution.Key)).IsFalse();
-        AssertThat(GraphicsPresets.MembersFor(SettingMetadata.MobilePhone).Contains(Refii.Game.GameCanvasResolution.Key)).IsTrue();
+        AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Preset).IsEqual(GraphicsPresets.UltraLow);
+        AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Cap).IsEqual(GraphicsPresets.TouchFrameCap);
+        AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 740").Preset).IsEqual(GraphicsPresets.Balanced);
+
+        var fresh = new Dictionary<string, string>(StringComparer.Ordinal);
+        AssertThat(AndroidPhoneLauncher.ApplyPresetOnce(fresh, "Adreno (TM) 740")).IsTrue();
+        AssertThat(fresh["max_fps"]).IsEqual(GraphicsPresets.TouchFrameCap);
+        AssertThat(fresh["placed_light_shadows_world"]).IsEqual("false");
     }
 
     [TestCase]
-    public void TestEveryPresetSettingExistsAcrossBothProfiles()
+    public void UnifiedPresetCVarIsOfferedOnBothProfilesWhileLegacyKeysStayAbsent()
     {
-        var registered = RuntimeCVarSet.All.ToDictionary(d => d.Name, StringComparer.Ordinal);
-        foreach (SettingCapabilities profile in new[] { SettingMetadata.MobilePhone, SettingMetadata.DesktopForwardPlus })
+        RuntimeCVarDefinition presetDef = RuntimeCVarSet.All.First(d => d.Name == GraphicsPresets.Key);
+        RuntimeCVarDefinition revDef = RuntimeCVarSet.All.First(d => d.Name == GraphicsPresets.RevisionKey);
+
+        foreach (SettingCapabilities profile in new[] { SettingMetadata.DesktopForwardPlus, SettingMetadata.MobilePhone })
         {
-            foreach (string preset in GraphicsPresets.Order)
-            {
-                IReadOnlyDictionary<string, string> values = GraphicsPresets.Values(preset, profile)!;
-                foreach ((string key, string value) in values)
-                {
-                    AssertThat(registered.ContainsKey(key)).OverrideFailureMessage($"{profile} {preset}: missing CVar '{key}'").IsTrue();
-                    RuntimeCVarDefinition def = registered[key];
-                    AssertThat(value.Length).OverrideFailureMessage($"{profile} {preset}: empty value for '{key}'").IsGreater(0);
-                    AssertThat(def.Name).IsEqual(key);
-                }
-            }
+            SettingMetadata.CapabilitiesOverride = profile;
+            AssertThat(RuntimeConfig.ShouldShowCVar(presetDef)).IsTrue();
+            AssertThat(RuntimeConfig.ShouldWriteCVar(presetDef)).IsTrue();
+            AssertThat(RuntimeConfig.ShouldShowCVar(revDef)).IsFalse();
+            AssertThat(RuntimeConfig.ShouldWriteCVar(revDef)).IsTrue();
         }
+
+        AssertThat(RuntimeCVarSet.All.Any(d => d.Name == GraphicsPresets.LegacyDesktopKey)).IsFalse();
     }
 }

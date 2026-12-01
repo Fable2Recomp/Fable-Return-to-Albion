@@ -266,8 +266,14 @@ public static class Engine_DisplacementGate
     /// </summary>
     internal static void EndFrame()
     {
+        bool anyViewActive = Engine_FxDisplacement.IsViewActive(0) || Engine_FxDisplacement.IsViewActive(1);
+        if (!anyViewActive && !Engine_DisplacementRect.AnyApplied && !Logging && _haveLast)
+        {
+            return;
+        }
+
         ulong frame = Engine.GetProcessFrames();
-        if (Enabled && _askedFrame != frame)
+        if (Enabled && anyViewActive && _askedFrame != frame)
         {
             Engine_FxDisplacement.SleepUnseen(GateOnly);
         }

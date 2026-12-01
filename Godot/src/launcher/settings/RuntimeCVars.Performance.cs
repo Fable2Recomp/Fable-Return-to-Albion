@@ -32,6 +32,12 @@ public static partial class RuntimeCVarsGodot
             + "rays run a little slower. Applies the next time you start the game.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
+        new("mesh_auto_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Generate medium-detail mesh LODs automatically for models that shipped without any. "
+            + "Reduces geometry load with negligible visual difference (skipped automatically on Direct3D 12). "
+            + "Applies at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
         new("mesh_lod_pixels", DisplayCategory, RuntimeCVarType.Double, "1",
             "When a model switches to its coarser versions, in the shadow passes too. 1 "
             + "follows the 360 exactly: the game's own rule, a model's reference size "
@@ -75,6 +81,11 @@ public static partial class RuntimeCVarsGodot
             "How soon the distant trees take their thinned levels, as Godot's level bias on "
             + "each tree's far model. Changes live."),
 
+        new("terrain_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Generate coarser levels for terrain chunks and distant landscape meshes. "
+            + "Reduces ground geometry cost (skipped automatically on Direct3D 12). Applies at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
+
         new("terrain_lod_bias", DisplayCategory, RuntimeCVarType.Double, "1",
             "How soon the ground takes its coarser levels (terrain_lod), as Godot's level bias on "
             + "every ground chunk and distant landscape. Seams never open. Changes live."),
@@ -94,7 +105,7 @@ public static partial class RuntimeCVarsGodot
             "Scale factor for distance culling of non-building props and dressing by size. "
             + "Buildings and large objects >=2.5m are excluded. 1 is default scale; 0 disables size culling."),
 
-        new("tree_card_lod", DisplayCategory, RuntimeCVarType.Bool, "false",
+        new("tree_card_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Thins the distant trees: the far tree models, which ship no coarser level, get "
             + "two that keep trunk and boughs and drop half, then three quarters, of the leaf cards. "
             + "Applies at the next launch.",
@@ -272,7 +283,7 @@ public static partial class RuntimeCVarsGodot
             + "Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("fx_no_depth_reads", DisplayCategory, RuntimeCVarType.Bool, "false",
+        new("fx_no_depth_reads", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Effects without a soft edge are drawn by shaders that do not declare the scene's "
             + "depth, and the sun and moon glares are left out of a frame they cannot reach, avoiding unnecessary depth copies. Live."),
 
@@ -296,7 +307,7 @@ public static partial class RuntimeCVarsGodot
             + "one for GPUs without the game's compressed formats ahead of first use. Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new(Refii.Game.GameFxSpawns.Key, DisplayCategory, RuntimeCVarType.Int, "16",
+        new(Refii.Game.GameFxSpawns.Key, DisplayCategory, RuntimeCVarType.Int, "0",
             "Effects: how many effects start in one game frame, spreading burst spawns over the next few frames. "
             + "0 starts them all at once. Applies at the next loading screen.",
             ApplyTiming: SettingApplyTiming.NextLevelLoad),
@@ -364,7 +375,7 @@ public static partial class RuntimeCVarsGodot
             "HUD: the in-game HUD is drawn every other frame while nothing on it follows the "
             + "world or the camera. Takes effect live."),
 
-        new(Refii.Physics.Engine_ClothLand.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Physics.Engine_ClothLand.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
             "CPU: the frame's cloth, solved on another thread, is collected just before "
             + "the frame goes to the renderer so it overlaps skeleton updates and transform work. "
             + "Takes effect at the next launch.",
@@ -380,7 +391,7 @@ public static partial class RuntimeCVarsGodot
             + "Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("android_low_ram_mode", DisplayCategory, RuntimeCVarType.String, "auto",
+        new(Refii.Core.Engine_MemoryTier.LowRamModeKey, DisplayCategory, RuntimeCVarType.String, "auto",
             "Memory tier override: smaller texture upload caches, fewer shader shortcuts and "
             + "on-demand menus, saving memory on 4-6 GB devices. 'auto' enables it under 7 GB. "
             + "Takes effect at the next launch.",

@@ -217,4 +217,50 @@ public sealed class FxDepthReadsTests
         AssertThat(Engine_CelestialOverlayReach.MayReach(
             new Vector3(float.NaN, 0f, -1f), 1999f, new Vector2(10f, 10f), Lens, 0.5f, 0.05f)).IsTrue();
     }
+
+    // android_fx_hard_all
+
+    /// <summary>Hard: every material under hard-all; else only the fade-less ones under fx_no_depth_reads.</summary>
+    [TestCase]
+    public void ShouldBeHardTruthTable()
+    {
+        AssertThat(Engine_FxDepthReads.ShouldBeHard(noDepthReads: false, hardAll: false, soft: false)).IsFalse();
+        AssertThat(Engine_FxDepthReads.ShouldBeHard(noDepthReads: true, hardAll: false, soft: false)).IsTrue();
+        AssertThat(Engine_FxDepthReads.ShouldBeHard(noDepthReads: true, hardAll: false, soft: true)).IsFalse();
+        AssertThat(Engine_FxDepthReads.ShouldBeHard(noDepthReads: false, hardAll: true, soft: true)).IsTrue();
+        AssertThat(Engine_FxDepthReads.ShouldBeHard(noDepthReads: false, hardAll: true, soft: false)).IsTrue();
+    }
+
+    /// <summary>Fade-less fx_soft materials are hardened; soft ones stay intact unless hard-all is requested.</summary>
+    [TestCase]
+    public void AdoptableAndHardAllDefaultsRespectSoftDistance()
+    {
+        AssertThat(Engine_FxDepthReads.Adoptable(0f, "mix")).IsTrue();
+        AssertThat(Engine_FxDepthReads.Adoptable(0.5f, "mix")).IsFalse();
+        AssertThat(Engine_FxDepthReads.Adoptable(0f, "disp")).IsFalse();
+        AssertThat(Engine_FxDepthReads.Adoptable(0f, "addlayer")).IsFalse();
+        AssertThat(Engine_FxDepthReads.HardAll).IsFalse();
+    }
+
+    /// <summary>Both particle paths ask the one rule.</summary>
+    [TestCase]
+    public void BothParticlePathsAskTheRule()
+    {
+        string fx = RepoSourceHelper.ReadGodotFile("src/Engine/fx/FableFx.cs");
+        AssertThat(fx).Contains("if (Engine_FxDepthReads.Adoptable(softDepth, mode))");
+        AssertThat(fx).Contains("Engine_FxDepthReads.Adopt(material, shader, softDepth > 0f);");
+        string classic = RepoSourceHelper.ReadGodotFile("src/Engine/material/Engine_ClassicParticles.cs");
+        AssertThat(classic).Contains("Engine_FxDepthReads.ShouldBeHard(Refii.Fx.Engine_FxDepthReads.Enabled, Refii.Fx.Engine_FxDepthReads.HardAll, soft)");
+    }
+
+    /// <summary>A cross-platform effects row, off by default, with a player's name.</summary>
+    [TestCase]
+    public void HardAllKeyIsRegisteredOff()
+    {
+        Refii.Launcher.Core.RuntimeCVarDefinition? row =
+            Refii.Launcher.Core.RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_FxDepthReads.HardAllKey);
+        AssertThat(row).IsNotNull();
+        AssertThat(row!.DefaultValue).IsEqual("false");
+        AssertThat(Refii.Launcher.Core.SettingMetadata.HasExplicit(Engine_FxDepthReads.HardAllKey)).IsTrue();
+    }
 }

@@ -42,7 +42,7 @@ public static partial class Engine_MdlMaterial
     internal const int FactBlended = 16384;
 
     /// <summary>A pass of a model with skinned parts (MdlInfo.SkinnedCount: a character), whatever the character
-    /// settings; the props' lighting shortcuts (AndroidVertexLitProps, AndroidFlatCutouts) leave it alone.</summary>
+    /// settings; the props' lighting shortcuts (Engine_VertexLitProps, Engine_FlatCutouts) leave it alone.</summary>
     internal const int FactSkinned = 32768;
 
     /// <summary>The authored-PBR bit, the third of the shader-build bits above.</summary>

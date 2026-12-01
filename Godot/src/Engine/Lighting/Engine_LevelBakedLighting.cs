@@ -7,7 +7,7 @@ using Refii.Textures;
 
 namespace Refii.Lighting;
 
-public static partial class Engine_LevelBakedLighting
+public static class Engine_LevelBakedLighting
 {
 	public const string LightmapExtension = ".lmp";
 

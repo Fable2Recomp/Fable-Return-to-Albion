@@ -254,8 +254,6 @@ public static class AndroidLogBundle
     };
 
     /// <summary>Saves the logs zip: <see cref="ExportAsync"/> with the logs alone.</summary>
-    public static Task<string> SaveAsync() => ExportAsync(Contents.Logs);
-
     /// <summary>
     /// Collects <c>device.txt</c> on the main thread, writes the zip on a worker and returns the
     /// line to show: "Logs saved to Download/..." or why not. Never throws.

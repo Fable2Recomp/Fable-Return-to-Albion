@@ -26,15 +26,15 @@ public static class Engine_UiComponentLibrary
 	}
 
 	/// <summary>
-	/// Runs the desktop authoring export at HUD startup. Android builds screens on demand:
-	/// exporting every component would first retain every screen's detached pattern tree,
-	/// although gameplay never reads these editable scene files.
+	/// Runs the authoring export at HUD startup unless <paramref name="skipExport"/> is true.
+	/// On mobile or default desktop runs, skipping startup export avoids opening and retaining
+	/// unused pattern books until menus or the HUD request them on demand.
 	/// </summary>
-	/// <param name="android">Whether this startup belongs to the Android player.</param>
-	/// <param name="export">The desktop export, deferred so Android never opens its pattern books.</param>
-	/// <returns>The desktop export result, or null when Android leaves authoring to the editor.</returns>
-	internal static Result? ExportAtStartup(bool android, System.Func<Result> export) =>
-		android ? null : export();
+	/// <param name="skipExport">True to defer screen art loading until on-demand construction.</param>
+	/// <param name="export">The startup authoring export callback.</param>
+	/// <returns>The export result, or null when deferred to on-demand loading.</returns>
+	internal static Result? ExportAtStartup(bool skipExport, System.Func<Result> export) =>
+		skipExport ? null : export();
 
 	/// <summary>
 	/// Whether startup authoring export should be skipped unless explicitly requested via

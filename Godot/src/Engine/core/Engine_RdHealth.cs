@@ -13,9 +13,6 @@ namespace Refii.Core;
 /// </summary>
 public static class Engine_RdHealth
 {
-	private static readonly bool RunningInTestHost =
-		AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase);
-
 	private static int _deviceLost;
 	private static long _deviceLostTimestampMs;
 	private static string? _deviceLostReason;
@@ -30,7 +27,7 @@ public static class Engine_RdHealth
 	public static bool IsDeviceLost => Volatile.Read(ref _deviceLost) != 0;
 
 	/// <summary>True when executing inside the unit test runner (<c>testhost</c>).</summary>
-	public static bool IsTestHost => RunningInTestHost;
+	public static bool IsTestHost => Engine_AppRoot.IsTestHost;
 
 	/// <summary>Human-readable context recorded when the circuit breaker first tripped.</summary>
 	public static string? DeviceLostReason => Volatile.Read(ref _deviceLostReason);
@@ -122,7 +119,7 @@ public static class Engine_RdHealth
 		Volatile.Write(ref _deviceLostReason, reason);
 		Volatile.Write(ref _deviceLostTimestampMs, System.Environment.TickCount64);
 
-		if (ShouldHaltRenderLoopOnDeviceLost(RunningInTestHost))
+		if (ShouldHaltRenderLoopOnDeviceLost(Engine_AppRoot.IsTestHost))
 		{
 			// Single error line for the entire session after device loss, then halt RenderingServer
 			// submissions so C++ CreateResource errors cannot flood godot.log.
@@ -149,7 +146,7 @@ public static class Engine_RdHealth
 
 		try
 		{
-			if (RunningInTestHost || Engine_ServerSyncs.OnMainThread)
+			if (Engine_AppRoot.IsTestHost || Engine_ServerSyncs.OnMainThread)
 			{
 				handler();
 			}
@@ -222,7 +219,7 @@ public static class Engine_RdHealth
 			return false;
 		}
 
-		if (verifyRdBacking && !RunningInTestHost && !RenderingServer.TextureGetRdTexture(canvasTextureRid).IsValid)
+		if (verifyRdBacking && !Engine_AppRoot.IsTestHost && !RenderingServer.TextureGetRdTexture(canvasTextureRid).IsValid)
 		{
 			_ = TripDeviceLost(context, "RenderingServer.TextureGetRdTexture returned invalid RID");
 			return false;

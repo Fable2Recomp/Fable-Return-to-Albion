@@ -9,11 +9,10 @@ using static GdUnit4.Assertions;
 namespace Refii.Tests;
 
 /// <summary>
-/// The phone's ground levers in the lite splat (terrain_splat_body.gdshaderinc and
-/// android/terrain_lite_layers.gdshaderinc, composed by Engine_ShaderSpecialisation.TerrainLeverDefines):
-/// the bit loop, the layer cap and the weight floor replace the body's lite loop with one that reads
-/// each weight once and samples through one `sample_layer`; the cliff sharpening, the trilinear filter
-/// and the vertex fog change only their own lines. The desktop and the plain lite builds compile as before.
+/// Terrain levers in the lite splat (<c>terrain_splat_body.gdshaderinc</c> and <c>terrain_splat_lite_layers.gdshaderinc</c>,
+/// composed by <c>Engine_ShaderSpecialisation.TerrainLeverDefines</c>): the bit loop, the layer cap and the weight floor
+/// replace the body's lite loop with one that reads each weight once and samples through one <c>sample_layer</c>;
+/// cliff sharpening, trilinear filter and vertex fog change only their own lines. Full and plain lite builds compile as before.
 /// </summary>
 [TestSuite]
 public sealed class LiteTerrainLayerCutTests
@@ -204,7 +203,7 @@ public sealed class LiteTerrainLayerCutTests
     {
         string plain = Lite(OneSample);
         string tri = Lite(OneSample, "FABLE_LITE_TERRAIN_TRILINEAR");
-        // The two colour arrays take their filter from FABLE_TERRAIN_LOD_FILTER (fable_lite_switches in a lite
+        // The two colour arrays take their filter from FABLE_TERRAIN_LOD_FILTER (terrain_splat_lite_switches in a lite
         // build, upstream's anisotropic otherwise), and the define changes only that macro's value.
         foreach (string code in new[] { plain, tri })
         {

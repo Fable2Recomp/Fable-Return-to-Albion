@@ -214,6 +214,7 @@ public partial class LauncherApp : Control
 			return;
 		}
 
+		Refii.Game.GameIdlePower.EnterLauncher();
 		LoadLauncherConfig();
 		LoadActiveTitle();
 		_selectedManageTitle = Refii.Core.Engine_Title.Active;

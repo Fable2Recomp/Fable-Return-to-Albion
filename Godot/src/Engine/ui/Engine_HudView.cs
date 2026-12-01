@@ -627,6 +627,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
     /// <summary>The last published-channel report, so it prints on change rather than once.</summary>
 
+    partial void ClearAndroidCutoutClearance();
+
     /// <summary>
     /// Builds every piece the layout names. Safe to call again — it rebuilds from scratch.
     /// </summary>
@@ -646,6 +648,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         _built.Clear();
+        ClearAndroidCutoutClearance();
         _builtOnce = true;
         _sources = null;
         // The meter copies went with the pieces: built again on the next drive.

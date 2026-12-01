@@ -8,11 +8,10 @@ namespace Refii.Mods;
 /// scripts under the host's node.
 /// </summary>
 /// <remarks>
-/// ONE LIST FOR EVERY HOST. The desktop's <c>GameSession</c> and the Android host
-/// (<c>AndroidGameHost</c>, which has no GameSession because that would start a second guest)
-/// both call this, so a pump added here reaches both. The mount — the mods' files, rows, images
-/// and Lua — is <c>Engine_GameAssets</c>'s and the input bindings are <c>GameInput</c>'s, which
-/// both hosts already share.
+/// ONE LIST FOR EVERY HOST. <c>GameSession</c> and <c>GameWindow</c> drive this on all
+/// platforms, so a pump added here reaches desktop and mobile alike. The mount — the mods'
+/// files, rows, images and Lua — is <c>Engine_GameAssets</c>'s and the input bindings are
+/// <c>GameInput</c>'s, shared across platforms.
 /// </remarks>
 public static class ModFrame
 {

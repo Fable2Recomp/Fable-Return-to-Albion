@@ -1224,7 +1224,7 @@ public partial class GameWorld : Node3D
 	{
 		long before = System.GC.GetTotalMemory(false);
 		// Compacts only under `android_loh_compaction` (GameWorld.Retirement.cs).
-		if (Refii.Core.Engine_Platform.IsAndroid && CollectWithoutCompaction(before))
+		if (CollectWithoutCompaction(before))
 		{
 			return;
 		}
@@ -1244,7 +1244,7 @@ public partial class GameWorld : Node3D
 	}
 
 	private static bool CompactsLargeObjectsOnRetirement() =>
-		!Refii.Core.Engine_Platform.IsAndroid || AndroidCompactsLargeObjects();
+		CompactsLargeObjects();
 
 	/// <summary>
 	/// `loh_compaction_defer_seconds` (default 30; 0 runs compaction at release): when above 0,

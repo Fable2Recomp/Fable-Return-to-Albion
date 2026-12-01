@@ -103,14 +103,15 @@ public static class Engine_LevelLighting
 
 	private static int ReadSunShadowMap()
 	{
+		int fallback = Refii.Core.Engine_Platform.IsMobileRenderer ? 1024 : 4096;
 		try
 		{
 			return Mathf.Clamp(Refii.Core.Engine_RefiiConfig.Int(
-				Refii.Core.Engine_RefiiConfig.Read(out _), "sun_shadow_map", 4096), 512, 16384);
+				Refii.Core.Engine_RefiiConfig.Read(out _), "sun_shadow_map", fallback), 512, 16384);
 		}
 		catch (System.Exception)
 		{
-			return 4096;
+			return fallback;
 		}
 	}
 
@@ -658,7 +659,7 @@ public static class Engine_LevelLighting
 			!Engine_GiRefresh.ForcedOff &&
 			!Engine_GiRefresh.HoldForWorldLoad &&
 			!Engine_GiRefresh.SettlingAfterWorldLoad;
-		if (environment.SdfgiEnabled != sdfgiOn) environment.SdfgiEnabled = sdfgiOn;
+		if (environment.SdfgiEnabled != sdfgiOn) { environment.SdfgiEnabled = sdfgiOn; Engine_EnvironmentWrites.Touch(); }
 		if (!enableGi)
 		{
 			return;
@@ -776,7 +777,7 @@ public static class Engine_LevelLighting
 			out Vector3 themeAmbient);
 
 		// Sky reflections are not part of this: the materials carry their own environment map.
-		if (environment.ReflectedLightSource != Godot.Environment.ReflectionSource.Disabled) environment.ReflectedLightSource = Godot.Environment.ReflectionSource.Disabled;
+		if (environment.ReflectedLightSource != Godot.Environment.ReflectionSource.Disabled) { environment.ReflectedLightSource = Godot.Environment.ReflectionSource.Disabled; Engine_EnvironmentWrites.Touch(); }
 
 		// NO SKY, MODERN MODEL: interior dials apply where the theme states no main light.
 		// A painted day set is not a roof: painted sets author mood over OUTDOOR cells and the
@@ -808,22 +809,22 @@ public static class Engine_LevelLighting
 			if (frame.HasSky || !sdfgiActive)
 			{
 				float peak = MathF.Max(godotAmbient[0], MathF.Max(godotAmbient[1], godotAmbient[2]));
-				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Color) environment.AmbientLightSource = Godot.Environment.AmbientSource.Color;
+				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Color) { environment.AmbientLightSource = Godot.Environment.AmbientSource.Color; Engine_EnvironmentWrites.Touch(); }
 				Color skyColour = peak > 0f
 					? Engine_LightColour.ForGodot(new Color(godotAmbient[0] / peak, godotAmbient[1] / peak, godotAmbient[2] / peak))
 					: Colors.Black;
 				if (environment.AmbientLightColor != skyColour) environment.AmbientLightColor = skyColour;
 				float traced = 1f - floorShare;
 				float skyEnergy = peak * traced * ambientScale;
-				if (environment.AmbientLightEnergy != skyEnergy) environment.AmbientLightEnergy = skyEnergy;
+				if (environment.AmbientLightEnergy != skyEnergy) { environment.AmbientLightEnergy = skyEnergy; Engine_EnvironmentWrites.Touch(); }
 			}
 			else
 			{
 				// NONE MEANS NONE, not "whatever was here". The Environment outlives the region that
 				// last configured it, and a frame with no sky must not keep the previous region's
 				// sky ambient (b175). SDFGI in caves traces the dynamic lights alone.
-				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
-				if (environment.AmbientLightEnergy != 0f) environment.AmbientLightEnergy = 0f;
+				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) { environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled; Engine_EnvironmentWrites.Touch(); }
+				if (environment.AmbientLightEnergy != 0f) { environment.AmbientLightEnergy = 0f; Engine_EnvironmentWrites.Touch(); }
 			}
 
 			float floor = floorShare * ambientScale;
@@ -831,8 +832,8 @@ public static class Engine_LevelLighting
 		}
 		else
 		{
-			if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
-			if (environment.AmbientLightEnergy != 0f) environment.AmbientLightEnergy = 0f;
+			if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) { environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled; Engine_EnvironmentWrites.Touch(); }
+			if (environment.AmbientLightEnergy != 0f) { environment.AmbientLightEnergy = 0f; Engine_EnvironmentWrites.Touch(); }
 			LastFillFloor.Set(FableFillFloorName, Vector3.Zero);
 		}
 
@@ -915,7 +916,7 @@ public static class Engine_LevelLighting
 				? MathF.Max(fs.ScatteringMisc[0], 0.0f)
 				: 0.0f;
 			float startAtten = 1.0f / (1.0f + fogStart * 0.045f);
-			if (!environment.VolumetricFogEnabled) environment.VolumetricFogEnabled = true;
+			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = true; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != volBaseDensity) environment.VolumetricFogDensity = volBaseDensity;
 			if (environment.VolumetricFogAlbedo != volAlbedo) environment.VolumetricFogAlbedo = volAlbedo;
 			if (environment.VolumetricFogEmission != volEmission) environment.VolumetricFogEmission = volEmission;
@@ -926,7 +927,7 @@ public static class Engine_LevelLighting
 		}
 		else if (activeVolumetric)
 		{
-			if (environment.VolumetricFogEnabled != hasMistVolumes) environment.VolumetricFogEnabled = hasMistVolumes;
+			if (environment.VolumetricFogEnabled != hasMistVolumes) { environment.VolumetricFogEnabled = hasMistVolumes; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
 			if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
 			ConfigureFogMedium(environment, interior);
@@ -934,7 +935,7 @@ public static class Engine_LevelLighting
 		}
 		else
 		{
-			if (environment.VolumetricFogEnabled) environment.VolumetricFogEnabled = false;
+			if (environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = false; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
@@ -956,7 +957,7 @@ public static class Engine_LevelLighting
 		if (environment.VolumetricFogLength != VolumetricFogEndMetres) environment.VolumetricFogLength = VolumetricFogEndMetres;
 		if (environment.VolumetricFogDetailSpread != 2.0f) environment.VolumetricFogDetailSpread = 2.0f;
 		if (environment.VolumetricFogAnisotropy != 0.65f) environment.VolumetricFogAnisotropy = 0.65f;
-		if (environment.VolumetricFogAmbientInject != ambientInject) environment.VolumetricFogAmbientInject = ambientInject;
+		if (environment.VolumetricFogAmbientInject != ambientInject) { environment.VolumetricFogAmbientInject = ambientInject; Engine_EnvironmentWrites.Touch(); }
 		if (environment.VolumetricFogGIInject != giInject) environment.VolumetricFogGIInject = giInject;
 		if (environment.VolumetricFogSkyAffect != skyAffect) environment.VolumetricFogSkyAffect = skyAffect;
 		if (!environment.VolumetricFogTemporalReprojectionEnabled) environment.VolumetricFogTemporalReprojectionEnabled = true;

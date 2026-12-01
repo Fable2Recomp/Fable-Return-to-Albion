@@ -72,7 +72,7 @@ public partial class GameStartup : Node
 	private bool _guestMuted;
 
 	private readonly Queue<byte[]> _queue = new();
-	private readonly HashSet<uint> _aheadSizes = new();
+	private HashSet<uint> _aheadSizes = new();
 	private Task<Videos>? _loading;
 	private Dictionary<long, string> _names = new();
 	private readonly List<string> _asked = new();
@@ -213,12 +213,15 @@ public partial class GameStartup : Node
 		_names = videos.Names;
 		_previous = videos.Learned;
 		if (_video is null) return;
+		var updated = new HashSet<uint>(_aheadSizes);
 		foreach (byte[] bik in videos.Ahead)
 		{
 			_video.ExpectAhead(bik);
 			_queue.Enqueue(bik);
-			_aheadSizes.Add((uint)bik.Length);
+			updated.Add((uint)bik.Length);
 		}
+		_aheadSizes = updated;
+		if (_session is not null) _session.AheadVideoSizes = updated;
 		if (videos.Ahead.Count > 0) GD.Print($"[startup] playing {videos.Ahead.Count} startup video(s) ahead of the guest");
 	}
 

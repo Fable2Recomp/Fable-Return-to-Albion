@@ -69,4 +69,54 @@ public sealed class EngineMemoryTierTests
         AssertThat(Engine_UiBookPrebuild.Wants("pause", lowRam: true)).IsFalse();
         AssertThat(Engine_UiBookPrebuild.Wants("items", lowRam: true)).IsFalse();
     }
+
+    [TestCase]
+    public void LoadCollectionArmsAreOffUnlessConfiguredAndOmittedFromPresets()
+    {
+        var none = new Dictionary<string, string>();
+        AssertThat(Engine_MemoryTier.LoadPlanFrom(none)).IsEqual(default(Engine_MemoryTier.LoadPlan));
+        AssertThat(Engine_MemoryTier.LoadPlanFrom(none).Any).IsFalse();
+        foreach (string key in new[] { Engine_MemoryTier.BigCoreThreadKey, Engine_MemoryTier.NonBlockingKey, Engine_MemoryTier.CeilingKey })
+        {
+            foreach (var profile in new[] { Refii.Launcher.Core.SettingMetadata.DesktopForwardPlus, Refii.Launcher.Core.SettingMetadata.MobilePhone })
+            {
+                foreach (string preset in Refii.Launcher.Core.GraphicsPresets.Order)
+                {
+                    AssertThat(Refii.Launcher.Core.GraphicsPresets.Values(preset, profile)!.ContainsKey(key)).IsFalse();
+                }
+            }
+        }
+    }
+
+    [TestCase]
+    public void LoadCollectionArmsParseTheirKeys()
+    {
+        AssertThat(Engine_MemoryTier.LoadPlanFrom(new Dictionary<string, string> { [Engine_MemoryTier.BigCoreThreadKey] = "true" }))
+            .IsEqual(new Engine_MemoryTier.LoadPlan(true, false, 0));
+        AssertThat(Engine_MemoryTier.LoadPlanFrom(new Dictionary<string, string> { [Engine_MemoryTier.NonBlockingKey] = "true" }))
+            .IsEqual(new Engine_MemoryTier.LoadPlan(false, true, 0));
+        AssertThat(Engine_MemoryTier.LoadPlanFrom(new Dictionary<string, string> { [Engine_MemoryTier.CeilingKey] = "1536" }))
+            .IsEqual(new Engine_MemoryTier.LoadPlan(false, false, 1536L << 20));
+        AssertThat(Engine_MemoryTier.LoadPlanFrom(new Dictionary<string, string> { [Engine_MemoryTier.CeilingKey] = "-5" }).Any).IsFalse();
+    }
+
+    [TestCase]
+    public void LoadCollectionTriggersAtCeilingOrHeadroomFloor()
+    {
+        long ceiling = 1536L << 20;
+        long floor = Engine_MemoryTier.LoadHeadroomFloorBytes;
+        AssertThat(Engine_MemoryTier.NearLimit(ceiling - 1, ceiling, floor)).IsFalse();
+        AssertThat(Engine_MemoryTier.NearLimit(ceiling, ceiling, floor + (1L << 30))).IsTrue();
+        AssertThat(Engine_MemoryTier.NearLimit(1L << 28, ceiling, floor - 1)).IsTrue();
+        AssertThat(Engine_MemoryTier.NearLimit(1L << 28, ceiling, -1)).IsTrue();
+    }
+
+    [TestCase]
+    public void HeadroomSumsMemAvailableAndSwapFree()
+    {
+        AssertThat(Engine_MemoryTier.HeadroomBytes("MemTotal: 9 kB\nMemAvailable:    1000 kB\nSwapTotal: 5 kB\nSwapFree:   24 kB\n")).IsEqual(1024L * 1024);
+        AssertThat(Engine_MemoryTier.HeadroomBytes("MemAvailable:    1000 kB\n")).IsEqual(1000L * 1024);
+        AssertThat(Engine_MemoryTier.HeadroomBytes("MemTotal: 9 kB\nSwapFree: 24 kB\n")).IsEqual(-1L);
+        AssertThat(Engine_MemoryTier.HeadroomBytes("MemAvailable: lots\n")).IsEqual(-1L);
+    }
 }

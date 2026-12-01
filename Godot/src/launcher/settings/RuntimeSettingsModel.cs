@@ -6,7 +6,7 @@ using Godot;
 
 namespace Refii.Launcher.Core;
 
-public sealed partial class RuntimeSettingsModel
+public sealed class RuntimeSettingsModel
 {
     public string ConfigPath { get; private set; } = string.Empty;
     public string SecondaryConfigPath { get; private set; } = string.Empty;
@@ -297,7 +297,7 @@ public sealed partial class RuntimeSettingsModel
         GraphicsPresets.Apply(GraphicsPresets.DefaultPreset, Values);
         if (SettingMetadata.IsTouchLayout)
         {
-            Values["max_fps"] = GraphicsPresets.AndroidFrameCap;
+            Values["max_fps"] = GraphicsPresets.TouchFrameCap;
         }
     }
 
@@ -411,7 +411,7 @@ public sealed partial class RuntimeSettingsModel
     }
 
     private static bool IsPerTitleIsolatedRoot(string key) =>
-        key is "game_data_root" or "cache_root" or "user_data_root";
+        RuntimeConfig.PerTitleSharedExclusions.Contains(key);
 
     /// <summary>
     /// Atomically saves shared engine settings to both <c>refii.toml</c> and <c>refiii.toml</c> while
@@ -514,10 +514,11 @@ public sealed partial class RuntimeSettingsModel
         Save();
     }
 
-    /// <summary>Resets every setting belonging to <paramref name="tab"/> to its default (or Balanced preset member default) and saves.</summary>
+    /// <summary>Resets every setting belonging to <paramref name="tab"/> to its active preset default (or Balanced preset member default) and saves.</summary>
     public void ResetTabToDefaults(SettingsTab tab)
     {
-        IReadOnlyDictionary<string, string>? presetDefaults = SettingMetadata.TabDefaults();
+        string currentPreset = CurrentGraphicsPreset();
+        IReadOnlyDictionary<string, string>? presetDefaults = SettingMetadata.TabDefaults(currentPreset);
 
         foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All)
         {
@@ -806,8 +807,7 @@ public sealed partial class RuntimeSettingsModel
             match =>
             {
                 string key = match.Value.Trim('`');
-                RuntimeCVarDefinition? named = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == key);
-                return named is null ? match.Value : FormatDisplayName(named);
+                return RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? named) ? FormatDisplayName(named!) : match.Value;
             });
 
     /// <summary>Words in setting keys that are acronyms or names rather than plain English.</summary>
@@ -934,14 +934,10 @@ public sealed partial class RuntimeSettingsModel
     /// It never returns empty: a monitor smaller than every listed size still gets the smallest,
     /// because a dropdown with nothing in it cannot be corrected from the UI.
     /// </remarks>
-    private static bool IsRunningUnderTestHost() =>
-        AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase)
-        || System.Environment.CommandLine.Contains("testhost", StringComparison.OrdinalIgnoreCase);
-
     private static List<string> FitToMonitor(
         string[] candidates, string aspect, IReadOnlyDictionary<string, string> values)
     {
-        if (IsRunningUnderTestHost())
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
         {
             return new List<string>(candidates);
         }

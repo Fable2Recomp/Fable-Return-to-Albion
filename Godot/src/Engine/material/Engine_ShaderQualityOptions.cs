@@ -14,7 +14,6 @@ namespace Refii.Models;
 public static class Engine_FogTrims
 {
     public const string Key = "lite_fog_trims";
-    public const string SunViewDefine = "FABLE_LITE_FOG_SUN_VIEW";
     public const string NoVolumetricCancelDefine = "FABLE_LITE_FOG_NO_VOLUMETRIC_CANCEL";
     public const string UnitScaleDefine = "FABLE_LITE_FOG_UNIT_SCALE";
 
@@ -30,7 +29,7 @@ public static class Engine_FogTrims
             return Array.Empty<string>();
         }
 
-        var defines = new List<string>(3) { SunViewDefine };
+        var defines = new List<string>(2);
         if (CancelAlwaysZero(modernModel, nearFogKept, rendererDrawsVolumetricFog))
         {
             defines.Add(NoVolumetricCancelDefine);
@@ -184,7 +183,7 @@ public static class Engine_GroundShading
         Parse(Engine_RefiiConfig.String(values, Key, Engine_ShaderVariant.UltraLow ? Fast : Default));
 
     public static bool GatherWanted(IReadOnlyDictionary<string, string> values) =>
-        Engine_RefiiConfig.Bool(values, GatherKey, false);
+        Engine_RefiiConfig.Bool(values, GatherKey, true);
 
     public static string[] Defines(string level, bool aoCompiled, bool gather = false)
     {

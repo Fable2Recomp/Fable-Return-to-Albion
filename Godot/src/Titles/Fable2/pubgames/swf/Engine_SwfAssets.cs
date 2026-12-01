@@ -608,8 +608,8 @@ public static partial class Engine_SwfAssets
 
     /// <summary>
     /// Decodes the game's bitmaps on worker threads before the build asks for them one at a time
-    /// on the main thread: the DDS substitute or SWF JPEG/lossless decode and, on Android, the
-    /// BC to ASTC transcode (<see cref="Refii.Textures.Engine_TextureUpload.PrepareAhead"/>).
+    /// on the main thread: the DDS substitute or SWF JPEG/lossless decode and ASTC transcode
+    /// where the active texture upload cache requests it (<see cref="Refii.Textures.Engine_TextureUpload.PrepareAhead"/>).
     /// </summary>
     /// <remarks>CPU work on private images only; every texture is still created on the calling
     /// thread by <see cref="TextureFor"/>, from the same pixels it would have made itself. Bitmaps

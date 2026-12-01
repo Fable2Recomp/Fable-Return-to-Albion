@@ -23,14 +23,12 @@ public sealed class AndroidRuntimeOptionsTests
         AssertThat(options.GameRoot).IsEqual(game);
         AssertThat(options.ModulePath).IsEqual(Path.Combine(user, "module", "librefii_generated.so"));
         AssertThat(options.SaveImportRoot).IsNull();
-        AssertThat(options.SkipMovies).IsTrue();
-        AssertThat(options.MovieDwellSeconds).IsEqual(2.0);
         AssertThat(Engine_AppRoot.AndroidPrivateRoot(user)).IsEqual(user);
     }
 
-    /// <summary>Explicit physical module/save paths and a disabled movie policy are preserved.</summary>
+    /// <summary>Explicit physical module and save paths are preserved without implicit imports.</summary>
     [TestCase]
-    public void ExplicitConfigurationDoesNotChooseAnImplicitImportOrMovieAction()
+    public void ExplicitConfigurationPreservesModuleAndSavePaths()
     {
         string user = Path.GetFullPath(Path.Combine(Refii.Tests.TestTemp.Root, "refii-user"));
         string game = Path.Combine(user, "game");
@@ -39,12 +37,9 @@ public sealed class AndroidRuntimeOptionsTests
         var options = AndroidRuntimeOptions.Parse(JsonSerializer.Serialize(new
         {
             schema = 1, game_root = game, module_path = module, save_import_root = save,
-            skip_movies = false, movie_dwell_seconds = 60
         }), user);
         AssertThat(options.ModulePath).IsEqual(module);
         AssertThat(options.SaveImportRoot).IsEqual(save);
-        AssertThat(options.SkipMovies).IsFalse();
-        AssertThat(options.MovieDwellSeconds).IsEqual(60.0);
     }
 
     /// <summary>Mistyped/duplicate fields, URIs and relative paths fail before native loading or copying.</summary>

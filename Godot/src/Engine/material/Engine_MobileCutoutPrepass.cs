@@ -345,11 +345,11 @@ public static class Engine_MobileCutoutPrepass
         if (ProjectSettings.HasSetting(EngineSetting))
         {
             ProjectSettings.SetSetting(EngineSetting, wanted);
-            GD.Print($"[android] engine {EngineSetting} = {wanted}");
+            GD.Print($"[mobile-renderer] engine {EngineSetting} = {wanted}");
         }
         else if (wanted != 0)
         {
-            GD.Print($"[android] {Key}: the engine has no {EngineSetting} (templates without godot-patches/0017); the cut-outs draw as before");
+            GD.Print($"[mobile-renderer] {Key}: the engine has no {EngineSetting} (templates without godot-patches/0017); the cut-outs draw as before");
         }
     }
 }

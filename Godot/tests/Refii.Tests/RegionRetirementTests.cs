@@ -370,10 +370,10 @@ public sealed class RegionRetirementTests
     }
 
     [TestCase]
-    public void AndroidCompactsLargeObjectsDoesNotArmCompactOncePrematurelyAndCollectTrimsCaches()
+    public void CompactsLargeObjectsDoesNotArmCompactOncePrematurelyAndCollectTrimsCaches()
     {
         string androidWorld = FileText("Godot/src/game/GameWorld.Retirement.cs");
-        int probeIdx = androidWorld.IndexOf("private static bool AndroidCompactsLargeObjects()", StringComparison.Ordinal);
+        int probeIdx = androidWorld.IndexOf("private static bool CompactsLargeObjects()", StringComparison.Ordinal);
         AssertThat(probeIdx >= 0).IsTrue();
         string probeMethod = androidWorld[probeIdx..];
         AssertThat(probeMethod.Contains("LargeObjectHeapCompactionMode")).IsFalse();

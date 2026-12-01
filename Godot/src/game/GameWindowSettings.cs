@@ -54,6 +54,12 @@ public readonly partial struct GameWindowSettings
 	/// <summary>Default directional shadow atlas size when omitted in config (1024 on Mobile renderer, 4096 on Forward+).</summary>
 	public static int ResolveDefaultSunShadowMap(bool isMobileRenderer) => isMobileRenderer ? 1024 : 4096;
 
+	private static int ResolveConfiguredSunShadowMap(System.Collections.Generic.IReadOnlyDictionary<string, string> values)
+	{
+		int raw = Engine_RefiiConfig.Int(values, SunShadowMapKey, 0);
+		return raw > 0 ? Math.Clamp(raw, 512, 16384) : ResolveDefaultSunShadowMap(Refii.Core.Engine_Platform.IsMobileRenderer);
+	}
+
 	/// <summary>`placed_light_shadows`: dynamic shadow maps on non-authored placed fixtures.</summary>
 	public bool PlacedLightShadows { get; init; }
 
@@ -223,7 +229,7 @@ public readonly partial struct GameWindowSettings
 			MaxFps = Math.Max(0, Engine_RefiiConfig.Int(values, "max_fps", 0)),
 			DrawLatencyTicks = Engine_RefiiConfig.Float(values, "draw_latency_ticks", 0f),
 			MeshLodPixels = Math.Clamp(Engine_RefiiConfig.Float(values, "mesh_lod_pixels", 1f), 0f, 64f),
-			SunShadowMap = Math.Clamp(Engine_RefiiConfig.Int(values, "sun_shadow_map", 4096), 512, 16384),
+			SunShadowMap = ResolveConfiguredSunShadowMap(values),
 			SunShadowFilter = Math.Clamp(Engine_RefiiConfig.Int(values, "sun_shadow_filter", 3), 0, 5),
 			PlacedLightShadows = Engine_RefiiConfig.Bool(values, "placed_light_shadows", true),
 

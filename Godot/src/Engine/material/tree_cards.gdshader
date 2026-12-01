@@ -1,14 +1,14 @@
 shader_type spatial;
-// THE PHONE'S TREE CARDS (AndroidTreeCards, `tree_billboards`): one quad per tree placement past 0.75 F,
+// TREE CARDS (Engine_TreeCards, `tree_billboards`): one quad per tree placement past 0.75 F,
 // showing its model's picture from the capture atlas. The quad's corners are (+-1, +-1); each instance's
 // transform holds the world centre of the model's bound sphere and its radius as the scale, and
 // INSTANCE_CUSTOM holds (cell, start, cull, 1 when the cell holds its picture), where start is where the
-// model ends (AndroidTreeCardMaths.Start). The card turns about the vertical only, fades in over
-// [0.75, 0.875] start and out over the last eighth before the cull (AndroidTreeCardMaths.CardFade), and is
+// model ends (Engine_TreeCardMaths.Start). The card turns about the vertical only, fades in over
+// [0.75, 0.875] start and out over the last eighth before the cull (Engine_TreeCardMaths.CardFade), and is
 // cut at alpha 0.5, so a crown erodes in rather than dissolving. Fog is worked out per card at its
 // centre, on the trees' line (no close-fog tint), as the lite props work it out per vertex.
-// AndroidTreeCards composes FABLE_LITE and this process's fog defines ahead of the include, and
-// TREE_CARDS_OPAQUE_CUT under `tree_billboards_debug_opaque_cut` (AndroidTreeCards.CardDefines).
+// Engine_TreeCards composes FABLE_LITE and this process's fog defines ahead of the include, and
+// TREE_CARDS_OPAQUE_CUT under `tree_billboards_debug_opaque_cut` (Engine_TreeCards.CardDefines).
 render_mode unshaded, cull_disabled, depth_draw_opaque, shadows_disabled, fog_disabled, skip_vertex_transform;
 #if CURRENT_RENDERER == RENDERER_FORWARD_PLUS
 render_mode depth_prepass_alpha;

@@ -27,14 +27,14 @@ namespace Refii.Models;
 ///     leaves the ground band, the normal-map work where none is bound; the vista pages' loop.
 /// Under the MODERN model only (lite/modern/, FABLE_LITE_MODERN), also every bake `fable_ambient`
 /// multiplies by zero at `fable_unified` = 1 (PRT, probe, vertex colours, the terrain lightmap,
-/// their darkening and tether; amb3 keeps its 0.35 share). Under the fable model — which Android
-/// forces (AndroidGameHost, REFII_LIGHTING_MODEL=fable) — those are the visible ambient and stay.
+/// their darkening and tether; amb3 keeps its 0.35 share). Under the fable model those remain
+/// the visible ambient and stay.
 /// With `android_modern_ambient_fold` the modern builds also compile Godot's own ambient out
-/// (`ambient_light_disabled`) and add it in the body instead (AndroidModernAmbientFold).
+/// (`ambient_light_disabled`) and add it in the body instead (Engine_ModernAmbientFold).
 ///
-/// REFUSED, falling back to "full": off Android (unless REFII_SHADER_VARIANT forces it, for the
-/// tools), or with the dynamic sky's surface weather or cloud shadows on. READ ONCE, with the
-/// lighting model, at the first material build: a variant belongs to the shader a material was
+/// Falls back to "full" only when preset/config asks for "full" (or when dynamic sky surface
+/// weather or cloud shadows require full shaders); lite and ultra_low presets enable lite shaders
+/// cross-platform. READ ONCE, with the lighting model, at the first material build: a variant belongs to the shader a material was
 /// built with, so changing the key — or any of those settings — takes a relaunch, which is also
 /// how the two sets are A/B'd.
 ///
@@ -290,15 +290,84 @@ public static class Engine_ShaderVariant
     /// with <c>FABLE_MODERN_DIRECT</c> in this process.
     /// </summary>
     public static bool ShouldComposeModernDirect(string path) =>
-        ModernDirect && (Models.ContainsKey(path) || path == TerrainFullPath ||
-            path == Engine_ShaderFamily.StandardCutoutCulledPath ||
-            path == Engine_ShaderFamily.StandardTranslucentCulledPath);
+        ModernDirect && IsFullSurfaceOrTerrainPath(path);
 
     /// <summary>
-    /// Prepends <c>#define FABLE_MODERN_DIRECT</c> ahead of <paramref name="fullCode"/>'s body <c>#include</c>. Pure.
+    /// Whether <paramref name="path"/> is a full surface or terrain shader eligible for zero-permutation
+    /// process-wide defines (<see cref="ComposeFull"/>).
     /// </summary>
-    public static string ComposeModernDirect(string fullCode) =>
-        Refii.Fx.Engine_FxDepthReads.Compose(fullCode, "FABLE_MODERN_DIRECT");
+    public static bool ShouldComposeFull(string path) =>
+        IsFullSurfaceOrTerrainPath(path) && (ModernDirect || FullZeroPermutationDefines().Count > 0);
+
+    private static bool IsFullSurfaceOrTerrainPath(string path) =>
+        Models.ContainsKey(path) || path == TerrainFullPath ||
+        path == Engine_ShaderFamily.StandardCutoutCulledPath ||
+        path == Engine_ShaderFamily.StandardTranslucentCulledPath;
+
+    /// <summary>
+    /// Prepends <c>#define FABLE_MODERN_DIRECT</c> (plus folded modern model/AO constants when applicable)
+    /// ahead of <paramref name="fullCode"/>'s body <c>#include</c>. Pure.
+    /// </summary>
+    public static string ComposeModernDirect(string fullCode)
+    {
+        string code = Refii.Fx.Engine_FxDepthReads.Compose(fullCode, "FABLE_MODERN_DIRECT");
+        code = Refii.Fx.Engine_FxDepthReads.Compose(code, FoldModernModel);
+        if (ModernAoAtDefaults())
+        {
+            code = Refii.Fx.Engine_FxDepthReads.Compose(code, FoldAoDefaults);
+        }
+
+        return code;
+    }
+
+    /// <summary>
+    /// Prepends zero-permutation process-wide defines (<see cref="ComposeModernDirect"/>,
+    /// <see cref="SkipBlackLights"/>, <see cref="Engine_LeanVaryings.TrimDefine"/>,
+    /// <see cref="Engine_LeanVaryings.PackDefine"/>, and <see cref="Engine_GroundShading.GatherDefine"/>)
+    /// to a full shader without introducing extra PSO permutations.
+    /// </summary>
+    public static string ComposeFull(string fullCode, string path)
+    {
+        _ = path;
+        string code = ModernDirect ? ComposeModernDirect(fullCode) : fullCode;
+        return WithExtraDefines(code, FullZeroPermutationDefines());
+    }
+
+    private static IReadOnlyList<string> FullZeroPermutationDefines()
+    {
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
+        {
+            return Array.Empty<string>();
+        }
+
+        var defines = new List<string>(4);
+        if (SkipBlackLightsOn)
+        {
+            defines.Add(SkipBlackLights);
+        }
+
+        Engine_LeanVaryings.Levers varyings = Engine_LeanVaryings.On;
+        if (varyings.Trim)
+        {
+            defines.Add(Engine_LeanVaryings.TrimDefine);
+        }
+
+        if (ModernDirect && varyings.Pack)
+        {
+            defines.Add(Engine_LeanVaryings.PackDefine);
+        }
+
+        foreach (string def in Engine_GroundShading.ProcessDefines())
+        {
+            if (def == Engine_GroundShading.GatherDefine)
+            {
+                defines.Add(def);
+                break;
+            }
+        }
+
+        return defines;
+    }
 
     /// <summary>
     /// The text of the lite build <paramref name="path"/>: <paramref name="fullCode"/> (its full
@@ -374,7 +443,7 @@ public static class Engine_ShaderVariant
         return defines.ToArray();
     }
 
-    /// <summary>`lite_fold_modern_model` in refii.toml (Android, default off).</summary>
+    /// <summary>`lite_fold_modern_model` in refii.toml (cross-platform; default off on balanced/low, on in ultra_low).</summary>
     public const string FoldModernModelKey = "lite_fold_modern_model";
 
     /// <summary>
@@ -585,7 +654,7 @@ public static class Engine_ShaderVariant
     /// set by `lite_half_precision_lighting`, or through `lite_extra_defines`.</summary>
     public const string Mediump = "FABLE_LITE_MEDIUMP";
 
-    /// <summary>`lite_half_precision_lighting` in refii.toml (Android, default off): composes <see cref="Mediump"/>.</summary>
+    /// <summary>`lite_half_precision_lighting` in refii.toml (cross-platform, default off): composes <see cref="Mediump"/>.</summary>
     public const string HalfPrecisionLightingKey = "lite_half_precision_lighting";
 
     /// <summary>Whether the values ask for <see cref="Mediump"/>; unset is off. Pure.</summary>

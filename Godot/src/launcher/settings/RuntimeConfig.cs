@@ -145,13 +145,15 @@ public static class RuntimeConfig
     {
         error = string.Empty;
         SortedDictionary<string, string> values = ReadValues(configPath);
-        bool changed = !File.Exists(configPath);
+        bool existed = File.Exists(configPath);
+        bool changed = !existed;
+        bool forwardPlus = (SettingMetadata.ActiveCapabilities & SettingCapabilities.ForwardPlus) != 0;
 
         changed |= PopulateDefaultRoots(values, configPath);
-        changed |= AdoptFixtureShadowDefault(values);
-        changed |= AdoptVolumetricFogAndInteriorFogDefault(values);
+        changed |= AdoptFixtureShadowDefault(values, existed, forwardPlus);
+        changed |= AdoptVolumetricFogAndInteriorFogDefault(values, existed, forwardPlus);
 
-        if (!File.Exists(configPath))
+        if (!existed)
         {
             GraphicsPresets.ApplyInitialPresetOnce(values);
             if ((SettingMetadata.ActiveCapabilities & SettingCapabilities.ForwardPlus) != 0)
@@ -247,15 +249,18 @@ public static class RuntimeConfig
     /// triggers adds it, so its absence marks a file from before — a player who turns fixture
     /// shadows off afterwards keeps them off.
     /// </summary>
-    private static bool AdoptFixtureShadowDefault(IDictionary<string, string> values)
+    private static bool AdoptFixtureShadowDefault(IDictionary<string, string> values, bool existed, bool forwardPlus)
     {
-        if (values.Count == 0 || values.ContainsKey("placed_light_shadows_world"))
+        if (!existed || values.Count == 0 || values.ContainsKey("placed_light_shadows_world"))
         {
             return false;
         }
 
         values["placed_light_shadows_world"] = "false";
-        values["placed_light_shadows"] = "true";
+        if (forwardPlus)
+        {
+            values["placed_light_shadows"] = "true";
+        }
         return true;
     }
 
@@ -263,12 +268,12 @@ public static class RuntimeConfig
     /// `interior_fog_scale` was previously defaulted to 0.2 as a workaround for the GDB root
     /// schema prototype inheritance bug (`Fogging` record `0xD3516348` returning 0.0 for unstated
     /// distances). With authentic per-level fog extraction restored, the normalized default is 1.0.
-    /// ONE SHOT: `volumetric_fog` arrived in the same change, so its absence in an existing
+    /// ONE SHOT: `volumetric_fog` arrived in the same change, so its absence in an existing Forward+
     /// refii.toml marks a file from before and upgrades an untouched 0.2 to 1.0 once.
     /// </summary>
-    private static bool AdoptVolumetricFogAndInteriorFogDefault(IDictionary<string, string> values)
+    private static bool AdoptVolumetricFogAndInteriorFogDefault(IDictionary<string, string> values, bool existed, bool forwardPlus)
     {
-        if (values.Count == 0 || values.ContainsKey("volumetric_fog"))
+        if (!existed || !forwardPlus || values.Count == 0 || values.ContainsKey("volumetric_fog"))
         {
             return false;
         }
@@ -541,6 +546,30 @@ public static class RuntimeConfig
         return value is "true" or "false" ? value : "false";
     }
 
+    internal static bool SameValue(string actual, string expected)
+    {
+        string a = actual.Trim().Trim('"').Trim();
+        string b = expected.Trim().Trim('"').Trim();
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if ((a is "true" or "false" or "1" or "0" or "on" or "off" or "yes" or "no") &&
+            (b is "true" or "false" or "1" or "0" or "on" or "off" or "yes" or "no"))
+        {
+            return NormalizeBoolValue(a) == NormalizeBoolValue(b);
+        }
+
+        if (double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out double da) &&
+            double.TryParse(b, NumberStyles.Float, CultureInfo.InvariantCulture, out double db))
+        {
+            return Math.Abs(da - db) < 1e-4;
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Writes back every key that has no definition, instead of dropping it.
     /// </summary>
@@ -723,7 +752,7 @@ public static class RuntimeConfig
             _ => string.IsNullOrEmpty(rawValue) ? definition.DefaultValue : rawValue,
         };
 
-    private static readonly HashSet<string> PerTitleSharedExclusions = new(StringComparer.Ordinal)
+    internal static readonly HashSet<string> PerTitleSharedExclusions = new(StringComparer.Ordinal)
     {
         "game_data_root", "update_data_root", "cache_root", "user_data_root",
     };
@@ -749,12 +778,6 @@ public static class RuntimeConfig
             return true;
         }
 
-        var definitions = new Dictionary<string, RuntimeCVarDefinition>(StringComparer.Ordinal);
-        foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All)
-        {
-            definitions.TryAdd(definition.Name, definition);
-        }
-
         bool ok = true;
         foreach (Refii.Core.Engine_Title title in Refii.Core.Engine_Title.All)
         {
@@ -765,7 +788,7 @@ public static class RuntimeConfig
 
             bool Shared(string key) =>
                 !PerTitleSharedExclusions.Contains(key) &&
-                definitions.TryGetValue(key, out RuntimeCVarDefinition? definition) &&
+                RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? definition) &&
                 definition.OwnerTitle == null &&
                 definition.AppliesTo(title);
 

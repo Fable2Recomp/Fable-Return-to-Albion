@@ -117,19 +117,18 @@ public partial class Engine_EntityHighlightLayer : Node
     /// <summary>
     /// Whether silhouettes should be built on the layer this frame: the layer is up and the post
     /// chain, its only reader, both runs and can reach the colour layer. On the Mobile renderer it
-    /// cannot (<see cref="Refii.Lighting.Engine_PostFxRoute"/>), so no proxy is built, the viewport
-    /// stays Disabled and nothing is drawn for the highlight: the game has no other outline path,
-    /// and the glow never reached the screen there anyway. On a phone it is drawn without the chain
-    /// (<see cref="Engine_MobileHighlight"/>).
+    /// cannot (<see cref="Refii.Lighting.Engine_PostFxRoute"/>), so without the fallback path no
+    /// proxy is built and the viewport stays Disabled. When Mobile fallback compositing is active
+    /// (<see cref="Engine_MobileHighlight"/>), silhouettes are drawn directly without PostFx.
     /// </summary>
     public static bool Present =>
         _current is not null && GodotObject.IsInstanceValid(_current) && _current.IsInsideTree() &&
         _current._enabled && _current._usable && (Refii.Lighting.Engine_PostFxParams.Enabled &&
-        Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || PhoneComposites) &&
+        Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
         RenderingServer.GetRenderingDevice() is not null;
 
-    /// <summary>The Mobile renderer draws the highlight itself where the post chain cannot (<see cref="Engine_MobileHighlight"/>).</summary>
-    private static bool PhoneComposites =>
+    /// <summary>Whether the Mobile/fallback renderer draws the highlight itself where the post chain cannot (<see cref="Engine_MobileHighlight"/>).</summary>
+    private static bool FallbackComposites =>
         (Refii.Core.Engine_Platform.IsMobileRenderer ||
          Refii.Lighting.Engine_PostFxRoute.Current == Refii.Lighting.Engine_PostFxRoute.State.Unusable) &&
         Engine_MobileHighlight.Composites;
@@ -427,7 +426,7 @@ public partial class Engine_EntityHighlightLayer : Node
         // Active while any slot has a target, not while the walk last touched one: the walk
         // need not run every frame, and a highlight lasts until the guest clears it.
         Array.Clear(_targets, 0, Slots);
-        bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || PhoneComposites) &&
+        bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
             Gather(main.GlobalPosition, _targets);
         _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
 

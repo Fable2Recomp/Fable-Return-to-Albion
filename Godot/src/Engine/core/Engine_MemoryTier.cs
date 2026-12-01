@@ -139,22 +139,8 @@ public static class Engine_MemoryTier
             return bytes;
         }
 
-        try
-        {
-            if (File.Exists("/proc/meminfo"))
-            {
-                long kb = MemTotalKilobytes(File.ReadAllText("/proc/meminfo"));
-                if (kb > 0)
-                {
-                    return kb * 1024L;
-                }
-            }
-        }
-        catch (Exception)
-        {
-        }
-
-        return 0;
+        long kb = ReadProcMeminfoKilobytes("MemTotal:");
+        return kb > 0 ? kb * 1024L : 0;
     }
 
     /// <summary>Whether detected system memory falls in <see cref="MemoryTier.Low"/>; unreadable counts as false.</summary>
@@ -376,6 +362,32 @@ public static class Engine_MemoryTier
             : -1;
     }
 
+    /// <summary>Reads a single kilobyte field (for example <c>MemTotal:</c> or <c>MemAvailable:</c>) from <c>/proc/meminfo</c>, or <c>-1</c> when unavailable.</summary>
+    internal static long ReadProcMeminfoKilobytes(string field)
+    {
+        try
+        {
+            if (File.Exists("/proc/meminfo"))
+            {
+                foreach (string line in File.ReadLines("/proc/meminfo"))
+                {
+                    if (!line.StartsWith(field, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    long kb = ParseMeminfoLineKilobytes(line);
+                    return kb > 0 ? kb : -1;
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return -1;
+    }
+
     /// <summary>/proc/meminfo's MemTotal in kB, or 0 when it is absent or malformed.</summary>
     public static long MemTotalKilobytes(string meminfo) => MeminfoKilobytes(meminfo, "MemTotal:");
 
@@ -383,11 +395,18 @@ public static class Engine_MemoryTier
     {
         foreach (string line in meminfo.Split('\n'))
         {
-            if (!line.StartsWith(field, StringComparison.Ordinal)) continue;
-            string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            return parts.Length > 1 && long.TryParse(parts[1], out long kb) ? kb : 0;
+            if (line.StartsWith(field, StringComparison.Ordinal))
+            {
+                return ParseMeminfoLineKilobytes(line);
+            }
         }
         return 0;
+    }
+
+    private static long ParseMeminfoLineKilobytes(string line)
+    {
+        string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 1 && long.TryParse(parts[1], out long kb) ? kb : 0;
     }
 
     /// <summary>Whether the release is on; a config that cannot be read leaves it on.</summary>

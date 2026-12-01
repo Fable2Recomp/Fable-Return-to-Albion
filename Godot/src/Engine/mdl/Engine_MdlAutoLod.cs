@@ -106,12 +106,11 @@ public static class Engine_MdlAutoLod
 	{
 		try
 		{
-			return Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), "mesh_auto_lod",
-				Refii.Core.Engine_Platform.IsMobileRenderer);
+			return Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), "mesh_auto_lod", true);
 		}
 		catch (Exception)
 		{
-			return Refii.Core.Engine_Platform.IsMobileRenderer;
+			return true;
 		}
 	}
 

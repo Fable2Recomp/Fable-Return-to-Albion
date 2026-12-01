@@ -226,7 +226,8 @@ public static class AndroidSaveTransfer
             string downloads = OS.GetSystemDir(OS.SystemDir.Downloads);
             if (string.IsNullOrWhiteSpace(downloads)) return "Save not imported: this phone has no Download folder for the backup.";
             Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-            CopyDocument(uri, copy);
+            AndroidInstallState.CopyDocument(uri, copy, (ulong)(MaxTotalBytes + 1024L * 1024 * 1024),
+                "The picked file has an unsupported size");
             DateTime now = AndroidLogBundle.LocalNow();
             string device = AndroidLogBundle.DescribeDevice();
             GD.Print("[export] importing a save from " + uri);
@@ -246,24 +247,6 @@ public static class AndroidSaveTransfer
         finally
         {
             try { if (File.Exists(copy)) File.Delete(copy); } catch (Exception) { }
-        }
-    }
-
-    /// <summary>Streams a picked document to <paramref name="target"/> through Godot, which reads content URIs.</summary>
-    private static void CopyDocument(string uri, string target)
-    {
-        using var source = Godot.FileAccess.Open(uri, Godot.FileAccess.ModeFlags.Read)
-            ?? throw new IOException("Cannot read the picked file (" + Godot.FileAccess.GetOpenError() + ")");
-        ulong length = source.GetLength();
-        // The zip also carries the logs, which may be larger than the save.
-        if (length == 0 || length > (ulong)(MaxTotalBytes + 1024L * 1024 * 1024))
-            throw new InvalidDataException("The picked file has an unsupported size");
-        using var output = new FileStream(target, FileMode.CreateNew, System.IO.FileAccess.Write);
-        while (source.GetPosition() < length)
-        {
-            byte[] data = source.GetBuffer((long)Math.Min(1024UL * 1024, length - source.GetPosition()));
-            if (data.Length == 0) throw new EndOfStreamException("The picked file ended early");
-            output.Write(data);
         }
     }
 
