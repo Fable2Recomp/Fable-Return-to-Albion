@@ -458,7 +458,11 @@ void vertex() {
 #if defined(FABLE_DEBUG_CUTOUTS_HIDDEN) && !defined(FABLE_SOLID) && !defined(FABLE_TRANSLUCENT)
     POSITION = vec4(4.0, 4.0, 0.5, 1.0);
 #elif !defined(FABLE_NO_MIRROR_CLIP)
+#ifdef FABLE_WORLD_VERTEX
     POSITION = fable_mirror_clip_position(world_at, VIEW_MATRIX * vec4(world_at, 1.0), PROJECTION_MATRIX, CAMERA_POSITION_WORLD);
+#else
+    POSITION = fable_mirror_clip_position(world_at, MODELVIEW_MATRIX * vec4(VERTEX, 1.0), PROJECTION_MATRIX, CAMERA_POSITION_WORLD);
+#endif
 #endif
 }
 
@@ -939,8 +943,7 @@ void fragment() {
 	// DIFFUSE_LIGHT by ALBEDO after light()), so each mode isolates one half of
 	// `albedo * (direct + bake)`: 1 = bake only, 2 = direct only, 3 = raw albedo,
 	// 4 = the normal-map darken term. Specular still rides modes 1/3/4 — minor.
-	// Not in FABLE_LITE: the views need the full shader (`shader_variant = "full"`).
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
 	if (fable_light_debug == 1) {
 		ALBEDO = vec3(0.0);
 	} else if (fable_light_debug == 2) {
@@ -990,11 +993,28 @@ void fragment() {
     NORMAL = mapped_view;
 #endif
 #ifdef FABLE_LITE_AMBIENT_FOLD
-    EMISSION += fable_godot_ambient_fold(ALBEDO, AO, METALLIC);
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+    if (fable_light_debug == 0)
+#endif
+    {
+        EMISSION += fable_godot_ambient_fold(ALBEDO, AO, METALLIC);
+    }
 #endif
 #ifdef FABLE_LITE_FLAT_LEAVES
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+    if (fable_light_debug == 0) {
+#endif
+#ifndef FABLE_LITE_AMBIENT_FOLD
+    EMISSION += fable_godot_ambient_fold(ALBEDO, AO, METALLIC);
+#endif
     ALBEDO = ALBEDO * (fable_sun_colour * (0.5 * fable_direct_ao_for_light(v_combined_ao, true))) + EMISSION;
     EMISSION = vec3(0.0);
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+    } else if (fable_light_debug != 2 && fable_light_debug != 6 && fable_light_debug != 7 && fable_light_debug != 9) {
+        ALBEDO = EMISSION;
+        EMISSION = vec3(0.0);
+    }
+#endif
 #endif
     }
     }
@@ -1041,7 +1061,7 @@ void light() {
 #endif
     if (has_surface_response) {
     float ndotl = dot(NORMAL, LIGHT);
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
     // VIEW 6: the directional light's RAW shadow term, greyscale, on every surface — white
     // is unshadowed, black fully shadowed. The one view that separates "the shadow map does
     // not reach this surface" from "the direct term is too weak for the shadow to show".

@@ -418,7 +418,7 @@ global uniform float fable_emission_boost = 1.0;
 /// `LightmapColour`; the rest is the ambient the GI traces. See `ModernFloorShare`.
 global uniform vec3 fable_fill_floor = vec3(0.0);
 
-#ifdef FABLE_LITE_AMBIENT_FOLD
+#if defined(FABLE_LITE_AMBIENT_FOLD) || defined(FABLE_LITE_FLAT_LEAVES)
 /// The environment's Color-source ambient as the renderer reads it, `srgb_to_linear(colour) *
 /// energy`; zero where the environment has none.
 global uniform vec3 fable_godot_ambient = vec3(0.0);

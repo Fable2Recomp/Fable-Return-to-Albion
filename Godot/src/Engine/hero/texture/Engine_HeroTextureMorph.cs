@@ -340,6 +340,38 @@ public static class Engine_HeroTextureMorph
     /// </summary>
     private static readonly object DuplicateGate = new();
 
+    private readonly record struct MorphMaterialKey(
+        ulong BaseId,
+        ulong Slot0TexId,
+        ulong Slot1TexId,
+        ulong Slot2TexId,
+        ulong Slot3TexId,
+        ulong OrmTexId,
+        bool HasHeight);
+
+    private static readonly Dictionary<MorphMaterialKey, WeakReference<ShaderMaterial>> MorphMaterialCache = new();
+
+    private static void PruneMorphMaterialCacheLocked()
+    {
+        List<MorphMaterialKey>? stale = null;
+        foreach (KeyValuePair<MorphMaterialKey, WeakReference<ShaderMaterial>> pair in MorphMaterialCache)
+        {
+            if (!pair.Value.TryGetTarget(out ShaderMaterial? mat) || !GodotObject.IsInstanceValid(mat))
+            {
+                stale ??= new List<MorphMaterialKey>();
+                stale.Add(pair.Key);
+            }
+        }
+
+        if (stale is not null)
+        {
+            for (int i = 0; i < stale.Count; i++)
+            {
+                MorphMaterialCache.Remove(stale[i]);
+            }
+        }
+    }
+
     /// <summary>
     /// Replaces, on a private copy of each material, every texture the guest stated a composite
     /// for (<c>sub_825B38B0</c>) — whichever slot holds it — and lays the overlays it stated
@@ -623,16 +655,15 @@ public static class Engine_HeroTextureMorph
                 for (int i = 0; i < surfacePlans.Count; i++)
                 {
                     var plan = surfacePlans[i];
-                    ShaderMaterial copy;
-                    lock (DuplicateGate)
-                    {
-                        copy = plan.BaseMaterial.HasMeta(Refii.Models.Engine_ClassicMaterial.ClassicMeta)
-                            ? Refii.Models.Engine_ClassicMaterial.InstanceCopy(plan.BaseMaterial)
-                            : Refii.Models.Engine_MaterialCopy.Shallow(plan.BaseMaterial);
-                    }
-
+                    var committed = new List<(int Slot, Texture2D Texture)>(plan.SlotReplacements.Count);
                     Texture2D? morphedSpecTex = null;
                     Texture2D? morphedNormTex = null;
+                    ulong slot0Id = 0;
+                    ulong slot1Id = 0;
+                    ulong slot2Id = 0;
+                    ulong slot3Id = 0;
+                    bool canCache = true;
+
                     for (int j = 0; j < plan.SlotReplacements.Count; j++)
                     {
                         (int replacedSlot, PreparedComposite prep) = plan.SlotReplacements[j];
@@ -641,8 +672,17 @@ public static class Engine_HeroTextureMorph
                             continue;
                         }
 
-                        Refii.Models.Engine_ClassicMaterial.SetOnPasses(copy,
-                            Refii.Models.Engine_ClassicMaterial.TextureParameter(copy, replacedSlot), composited);
+                        committed.Add((replacedSlot, composited));
+                        ulong texId = composited.GetInstanceId();
+                        switch (replacedSlot)
+                        {
+                            case 0: slot0Id = texId; break;
+                            case 1: slot1Id = texId; break;
+                            case 2: slot2Id = texId; break;
+                            case 3: slot3Id = texId; break;
+                            default: canCache = false; break;
+                        }
+
                         if (replacedSlot == SpecularSlot)
                         {
                             morphedSpecTex = composited;
@@ -660,12 +700,12 @@ public static class Engine_HeroTextureMorph
                         orm = plan.OrmPrep.CommitOnMainThread();
                         hasHeight = plan.OrmPrep.HasHeight;
                     }
-                    else if (plan.NeedsMainThreadOrmFallback && copy.GetShaderParameter("has_orm").AsBool())
+                    else if (plan.NeedsMainThreadOrmFallback && plan.BaseMaterial.GetShaderParameter("has_orm").AsBool())
                     {
-                        float specPowerMin = copy.GetShaderParameter("spec_power_min").AsSingle();
-                        float specPowerMax = copy.GetShaderParameter("spec_power_max").AsSingle();
-                        Texture2D? baseSpecTex = morphedSpecTex ?? copy.GetShaderParameter("specular_tex").As<Texture2D>();
-                        Texture2D? baseNormTex = morphedNormTex ?? copy.GetShaderParameter("normal_tex").As<Texture2D>();
+                        float specPowerMin = plan.BaseMaterial.GetShaderParameter("spec_power_min").AsSingle();
+                        float specPowerMax = plan.BaseMaterial.GetShaderParameter("spec_power_max").AsSingle();
+                        Texture2D? baseSpecTex = morphedSpecTex ?? plan.BaseMaterial.GetShaderParameter("specular_tex").As<Texture2D>();
+                        Texture2D? baseNormTex = morphedNormTex ?? plan.BaseMaterial.GetShaderParameter("normal_tex").As<Texture2D>();
                         orm = Engine_TexLibrary.ComposedOrm(
                             baseSpecTex,
                             baseNormTex,
@@ -677,10 +717,60 @@ public static class Engine_HeroTextureMorph
                             out hasHeight);
                     }
 
+                    if (committed.Count == 0 && orm is null)
+                    {
+                        continue;
+                    }
+
+                    var cacheKey = new MorphMaterialKey(
+                        plan.BaseMaterial.GetInstanceId(),
+                        slot0Id,
+                        slot1Id,
+                        slot2Id,
+                        slot3Id,
+                        orm?.GetInstanceId() ?? 0ul,
+                        orm is not null && hasHeight);
+
+                    ShaderMaterial? copy = null;
+                    lock (DuplicateGate)
+                    {
+                        if (canCache &&
+                            MorphMaterialCache.TryGetValue(cacheKey, out WeakReference<ShaderMaterial>? weak) &&
+                            weak.TryGetTarget(out ShaderMaterial? cached) &&
+                            GodotObject.IsInstanceValid(cached))
+                        {
+                            mesh.SurfaceSetMaterial(plan.SurfaceIndex, cached);
+                            continue;
+                        }
+
+                        copy = plan.BaseMaterial.HasMeta(Refii.Models.Engine_ClassicMaterial.ClassicMeta)
+                            ? Refii.Models.Engine_ClassicMaterial.InstanceCopy(plan.BaseMaterial)
+                            : Refii.Models.Engine_MaterialCopy.Shallow(plan.BaseMaterial);
+                    }
+
+                    for (int j = 0; j < committed.Count; j++)
+                    {
+                        (int replacedSlot, Texture2D composited) = committed[j];
+                        Refii.Models.Engine_ClassicMaterial.SetOnPasses(copy,
+                            Refii.Models.Engine_ClassicMaterial.TextureParameter(copy, replacedSlot), composited);
+                    }
+
                     if (orm is not null)
                     {
                         copy.SetShaderParameter("orm_tex", orm);
                         copy.SetShaderParameter("has_height", hasHeight);
+                    }
+
+                    if (canCache)
+                    {
+                        lock (DuplicateGate)
+                        {
+                            if (MorphMaterialCache.Count > 512)
+                            {
+                                PruneMorphMaterialCacheLocked();
+                            }
+                            MorphMaterialCache[cacheKey] = new WeakReference<ShaderMaterial>(copy);
+                        }
                     }
 
                     mesh.SurfaceSetMaterial(plan.SurfaceIndex, copy);

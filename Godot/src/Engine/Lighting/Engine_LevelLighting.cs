@@ -330,7 +330,7 @@ public static class Engine_LevelLighting
 			else light.Transform = aimed;
 		}
 
-		ReportSun(frame);
+		ReportSun(frame, shadows);
 	}
 
 	private static float _reportedEnergy = float.NaN;
@@ -343,13 +343,13 @@ public static class Engine_LevelLighting
 	/// they only change as the day does. `direct` and `ambient` are the two halves of the guest's
 	/// `albedo * (direct + bake)` — if a street reads black, this says which half is missing.
 	/// </summary>
-	private static void ReportSun(LightingFrame frame)
+	private static void ReportSun(LightingFrame frame, bool effectiveShadows)
 	{
 		float ambient = frame.HasAmbient ? frame.AmbientEnergy : 0f;
 		bool moved = float.IsNaN(_reportedEnergy)
 			|| MathF.Abs(frame.SunEnergy - _reportedEnergy) > 0.05f
 			|| MathF.Abs(ambient - _reportedAmbient) > 0.02f
-			|| frame.SunShadow != _reportedShadow;
+			|| effectiveShadows != _reportedShadow;
 		if (!moved)
 		{
 			return;
@@ -357,11 +357,11 @@ public static class Engine_LevelLighting
 
 		_reportedEnergy = frame.SunEnergy;
 		_reportedAmbient = ambient;
-		_reportedShadow = frame.SunShadow;
+		_reportedShadow = effectiveShadows;
 		GD.Print(
 			$"[lighting] tod={frame.TimeOfDay:0.00}h sun=({frame.SunColour[0]:0.000}, " +
 			$"{frame.SunColour[1]:0.000}, {frame.SunColour[2]:0.000}) energy={frame.SunEnergy:0.000} " +
-			$"shadow={frame.SunShadow} dir=({frame.LightDirection[0]:0.00}, " +
+			$"shadow={effectiveShadows} dir=({frame.LightDirection[0]:0.00}, " +
 			$"{frame.LightDirection[1]:0.00}, {frame.LightDirection[2]:0.00})  " +
 			$"ambient={(frame.HasAmbient ? $"({frame.AmbientColour[0]:0.000}, {frame.AmbientColour[1]:0.000}, {frame.AmbientColour[2]:0.000}) x{frame.AmbientEnergy:0.000}" : "NONE")}");
 	}
@@ -686,6 +686,7 @@ public static class Engine_LevelLighting
 	public static bool ShouldRunCustomScreenSpaceAo() =>
 		!Refii.Core.Engine_AppRoot.IsTestHost &&
 		!Refii.Models.Engine_ClassicMaterial.Active &&
+		!Refii.Models.Engine_ShaderVariant.Lite &&
 		string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal) &&
 		(SsaoOverride ?? (Engine_LightingFrame.ModernModel &&
 			Engine_LevelAmbientOcclusion.BakedAoEnabled &&

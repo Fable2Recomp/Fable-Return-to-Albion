@@ -4296,7 +4296,10 @@ public partial class GameEntities : Node3D
 
         for (int s = 0; s < array.GetSurfaceCount(); ++s)
         {
-            Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(array, s);
+            if (!Refii.Models.Engine_MdlSurfaceArrays.TryGetRecorded(array, s, out Godot.Collections.Array arrays))
+            {
+                return;
+            }
             if (arrays.Count <= (int)Mesh.ArrayType.Weights ||
                 arrays[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.Nil ||
                 arrays[(int)Mesh.ArrayType.Weights].VariantType == Variant.Type.Nil)
@@ -4357,12 +4360,11 @@ public partial class GameEntities : Node3D
 
     private void ReportRig(Mesh mesh, Refii.Entities.Engine_EntitySkeleton skeleton)
     {
-        if (_rigReports >= RigReportLimit || mesh is not ArrayMesh array || array.GetSurfaceCount() == 0)
+        if (_rigReports >= RigReportLimit || mesh is not ArrayMesh array || array.GetSurfaceCount() == 0 ||
+            !Refii.Models.Engine_MdlSurfaceArrays.TryGetRecorded(array, 0, out Godot.Collections.Array surface))
         {
             return;
         }
-
-        Godot.Collections.Array surface = Refii.Models.Engine_MdlSurfaceArrays.Of(array, 0);
         if (surface.Count <= (int)Mesh.ArrayType.Bones ||
             surface[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.Nil)
         {
@@ -8171,7 +8173,7 @@ public partial class GameEntities : Node3D
         var surfaces = new List<object?>();
         for (int surface = 0; surface < mesh.GetSurfaceCount(); ++surface)
         {
-            Godot.Collections.Array arrays = mesh.SurfaceGetArrays(surface);
+            Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(mesh, surface);
             Vector3[] positions = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
             int[] ids = arrays[(int)Mesh.ArrayType.Bones].AsInt32Array();
             float[] weights = arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array();

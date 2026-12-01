@@ -118,7 +118,8 @@ public static class Engine_ModernAmbientFold
 
     public static void Publish(Godot.Environment environment)
     {
-        if (!On)
+        if (!On && !Refii.Models.Engine_FlatLeaves.On && !Refii.Models.Engine_FlatCutouts.On &&
+            !Refii.Models.Engine_FlatCutouts.SwayingOn)
         {
             return;
         }

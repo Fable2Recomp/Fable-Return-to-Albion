@@ -235,9 +235,9 @@ public sealed class Engine_UiTheme
 			Engine_UiSceneBuilder.MarkOwnedMaterial(mesh, copy);
 		}
 
-		foreach (Node child in node.GetChildren())
+		for (int i = 0, count = node.GetChildCount(); i < count; ++i)
 		{
-			OwnMaterials(child);
+			OwnMaterials(node.GetChild(i));
 		}
 	}
 
@@ -638,7 +638,7 @@ public sealed class Engine_UiTheme
 	public static bool SetIconOpacity(Node node, float alpha)
 	{
 		if (node is not MeshInstance3D icon || !IsInlineIcon(icon) ||
-			icon.MaterialOverride is not ShaderMaterial)
+			icon.MaterialOverride is not ShaderMaterial current)
 		{
 			return false;
 		}
@@ -649,7 +649,9 @@ public sealed class Engine_UiTheme
 			icon.Layers = wantLayers;
 		}
 
-		if (alpha > 0.001f && Engine_UiSceneBuilder.EnsureOwnedMaterial(icon) is { } material)
+		if (alpha > 0.001f &&
+			!Mathf.IsEqualApprox(current.GetShaderParameter(OpacityName).AsSingle(), alpha) &&
+			Engine_UiSceneBuilder.EnsureOwnedMaterial(icon) is { } material)
 		{
 			material.SetShaderParameter(OpacityName, alpha);
 		}

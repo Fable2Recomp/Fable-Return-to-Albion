@@ -3007,7 +3007,20 @@ public partial class GameDebugServer : Node
 
 				var lights = new List<Light3D>();
 				Refii.Lighting.Engine_LevelLights.SnapshotLights(lights);
-				int shadowLights = lights.Count(l => l.ShadowEnabled);
+				int visibleLights = 0;
+				int shadowLights = 0;
+				for (int i = 0; i < lights.Count; i++)
+				{
+					Light3D light = lights[i];
+					if (light.Visible)
+					{
+						++visibleLights;
+					}
+					if (light.ShadowEnabled)
+					{
+						++shadowLights;
+					}
+				}
 				Refii.Host.HostBridge.UnpackTimeBaseWatchdog(
 					_timeBase?.Watchdog ?? 0UL,
 					out ulong timeBaseWatchdogLapses,
@@ -3141,6 +3154,7 @@ public partial class GameDebugServer : Node
 					["visible"] = new Dictionary<string, object?> { ["drawCalls"] = visibleCalls, ["primitives"] = visiblePrims, ["objects"] = visibleObjects },
 					["shadow"] = new Dictionary<string, object?> { ["drawCalls"] = shadowCalls, ["primitives"] = shadowPrims, ["objects"] = shadowObjects },
 					["placedLights"] = lights.Count,
+					["visibleLights"] = visibleLights,
 					["shadowLights"] = shadowLights,
 					// Pipelines compiled since launch. A specialization compile means a surface drew with the
 					// ubershader for the frames it took; a draw-time compile stalled the frame.

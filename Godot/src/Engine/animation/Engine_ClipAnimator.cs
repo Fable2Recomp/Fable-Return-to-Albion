@@ -3810,7 +3810,9 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				_decodeBudgetTicks = 0;
 			}
 
-			if (_decodeBudgetTicks >= MaxSyncDecodeTicksPerFrame)
+			if (_decodeBudgetTicks >= MaxSyncDecodeTicksPerFrame ||
+				(!Refii.Core.Engine_ServerSyncs.LoadCoverActive &&
+					((clip.TrackMap?.Count ?? 0) > 24 || clip.TocFrameCount > 15)))
 			{
 				SharedPending.Add(id);
 				pending = true;

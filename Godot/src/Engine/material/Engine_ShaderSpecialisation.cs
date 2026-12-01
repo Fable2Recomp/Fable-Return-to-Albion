@@ -107,6 +107,30 @@ public static class Engine_ShaderSpecialisation
 
     private static readonly Dictionary<string, Shader> LiteBuilds = new(StringComparer.Ordinal);
 
+    public const string DebugViewsDefine = "FABLE_LITE_DEBUG_VIEWS";
+
+    private static bool _debugViews = ReadInitialDebugViews();
+
+    /// <summary>Whether <c>lite</c>/<c>ultra_low</c> shaders compile with lighting debug views enabled.</summary>
+    public static bool DebugViewsEnabled => _debugViews;
+
+    private static bool ReadInitialDebugViews()
+    {
+        if (Refii.Core.Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite)
+        {
+            return false;
+        }
+
+        try
+        {
+            return Refii.Core.Engine_RefiiConfig.Int(Refii.Core.Engine_RefiiConfig.Read(out _), "lighting_debug_view", 0) != 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// The shader <paramref name="path"/> names: the file, or for a lite build
     /// (<see cref="Engine_ShaderVariant.IsBuild"/>) its full shader's text with the lite defines,
@@ -146,7 +170,7 @@ public static class Engine_ShaderSpecialisation
                 return raced;
             }
 
-            var shader = new Shader { Code = code };
+            var shader = new Shader { Code = _debugViews ? InjectDebugViews(code) : code };
             LiteBuilds[path] = shader;
             ByShader.Add(shader, new Built { Path = path, Source = code, Defines = Array.Empty<string>(), Shader = shader });
             return shader;
@@ -172,7 +196,7 @@ public static class Engine_ShaderSpecialisation
     public static bool Any => Read.Value.Shadowless || MaterialFolds || Read.Value.TerrainSingleFetch || Read.Value.VegetationFolds ||
         Engine_CharacterCull.On || Engine_CharacterShading.On.Any ||
         Engine_VertexLitProps.On || Engine_FlatCutouts.On || Engine_FlatCutouts.SwayingOn ||
-        Engine_MobileCutoutPrepass.On;
+        Engine_MobileCutoutPrepass.On || DebugViewsEnabled;
 
     /// <summary>Whether `lite_vegetation_folds` is on (and the lite set drawn).</summary>
     public static bool VegetationFolds => Read.Value.VegetationFolds;
@@ -500,8 +524,120 @@ public static class Engine_ShaderSpecialisation
             code = include.Success ? code.Insert(include.Index, block.ToString()) : code + "\n" + block;
         }
 
+        if (_debugViews)
+        {
+            code = InjectDebugViews(code);
+        }
+
         return code;
     }
+
+    /// <summary>
+    /// Removes <paramref name="word"/> from <paramref name="code"/>'s <c>render_mode</c> declaration,
+    /// removing the declaration itself when no modes remain. Pure.
+    /// </summary>
+    public static string WithoutRenderMode(string code, string word)
+    {
+        Match mode = RenderMode.Match(code);
+        if (!mode.Success)
+        {
+            return code;
+        }
+
+        string body = mode.Groups[1].Value;
+        int prefix = body.IndexOf("render_mode", StringComparison.Ordinal);
+        string indent = body[..prefix];
+        string list = body[(prefix + "render_mode".Length)..];
+        var kept = new List<string>();
+        foreach (string item in list.Split(','))
+        {
+            string trimmed = item.Trim();
+            if (trimmed.Length != 0 && !string.Equals(trimmed, word, StringComparison.Ordinal))
+            {
+                kept.Add(trimmed);
+            }
+        }
+
+        string replacement = kept.Count == 0
+            ? string.Empty
+            : indent + "render_mode " + string.Join(", ", kept) + ";";
+        return code.Remove(mode.Index, mode.Length).Insert(mode.Index, replacement);
+    }
+
+    /// <summary>Injects <see cref="DebugViewsDefine"/> and strips unshaded/vertex-lit modes for debug views. Pure.</summary>
+    public static string InjectDebugViews(string code)
+    {
+        string text = WithoutRenderMode(
+            WithoutRenderMode(code.Replace("\r\n", "\n", StringComparison.Ordinal), Engine_VertexLitProps.RenderModeWord),
+            "unshaded");
+        if (Engine_ShaderVariant.Defines(text, DebugViewsDefine))
+        {
+            return text;
+        }
+
+        Match include = Include.Match(text);
+        string defineLine = "#define " + DebugViewsDefine + "\n";
+        return include.Success ? text.Insert(include.Index, defineLine) : text + "\n" + defineLine;
+    }
+
+    /// <summary>
+    /// Enables <see cref="DebugViewsDefine"/> on already-built <c>lite</c>/<c>ultra_low</c> shaders
+    /// on demand so <c>lighting_debug_view</c> works at runtime without normal-play register cost.
+    /// </summary>
+    public static void EnableDebugViews()
+    {
+        if (!Engine_ShaderVariant.Lite)
+        {
+            return;
+        }
+
+        if (!Refii.Core.Engine_ServerSyncs.OnMainThread)
+        {
+            Callable.From(EnableDebugViews).CallDeferred();
+            return;
+        }
+
+        var baseShaders = new List<Built>();
+        var specShaders = new List<Built>();
+        bool shadowless;
+        lock (Gate)
+        {
+            if (_debugViews)
+            {
+                return;
+            }
+
+            _debugViews = true;
+            shadowless = _shadowless == true;
+            foreach (Built built in ByKey.Values)
+            {
+                specShaders.Add(built);
+            }
+
+            foreach (Shader shader in LiteBuilds.Values)
+            {
+                if (ByShader.TryGetValue(shader, out Built? built))
+                {
+                    baseShaders.Add(built);
+                }
+            }
+        }
+
+        foreach (Built built in baseShaders)
+        {
+            built.Shader.Code = InjectDebugViews(built.Source);
+        }
+
+        foreach (Built built in specShaders)
+        {
+            built.Shader.Code = InjectDebugViews(Compose(built.Source, built.Defines, shadowless));
+        }
+
+        GD.Print($"[shader] {DebugViewsDefine} enabled: rebuilt {baseShaders.Count + specShaders.Count} lite shader(s) with debug views");
+    }
+
+    /// <summary>Sets debug-view compile state directly; intended for unit tests.</summary>
+    internal static void SetDebugViewsForTests(bool enabled) => _debugViews = enabled;
 
     /// <summary>
     /// <paramref name="code"/> with <paramref name="word"/> added to the end of its render mode

@@ -454,6 +454,28 @@ public static class Engine_MaterialCopy
 			}
 		}
 
+		// Runtime-specialized shaders add only #define / render_mode flags without altering
+		// uniform declarations or defaults, so reuse the warmed base shader's introspection.
+		if (string.IsNullOrEmpty(shader.ResourcePath))
+		{
+			string basePath = Engine_ShaderSpecialisation.PathOf(shader);
+			if (!string.IsNullOrEmpty(basePath) &&
+				Engine_ShaderSpecialisation.LoadFile(basePath) is { } baseShader &&
+				!ReferenceEquals(baseShader, shader))
+			{
+				Uniform[] baseList = ListOf(baseShader);
+				lock (Gate)
+				{
+					if (ByShader.TryGetValue(baseShader, out Uniforms? baseHeld))
+					{
+						ByShader.AddOrUpdate(shader, baseHeld);
+						return baseHeld.List;
+					}
+				}
+				return baseList;
+			}
+		}
+
 		long from = Refii.Core.Engine_ServerSyncs.Begin();
 		Godot.Collections.Array raw = shader.GetShaderUniformList(true);
 		Refii.Core.Engine_ServerSyncs.End(Refii.Core.Engine_ServerSyncs.Site.ShaderUniformList, from);

@@ -1292,10 +1292,10 @@ public sealed class Dx12AndMemoryOptimizationTests
 	[TestCase]
 	public void DryDx12WorkaroundStencilGatingAndRdHealthGuardsHold()
 	{
-		// Upstream Godot #120857: strip runtime surface LODs on D3D12 by default unless overridden.
-		AssertThat(Engine_ArrayMeshes.ShouldStripSurfaceLodsForD3d12(isD3d12: true)).IsTrue();
-		AssertThat(Engine_ArrayMeshes.ShouldStripSurfaceLodsForD3d12(isD3d12: true, keepLodsEnv: "1")).IsFalse();
-		AssertThat(Engine_ArrayMeshes.ShouldStripSurfaceLodsForD3d12(isD3d12: false)).IsFalse();
+		// Surface LODs are retained on D3D12 by default unless opted out for diagnostics.
+		AssertThat(Engine_ArrayMeshes.ShouldStripSurfaceLodsForD3d12(isD3d12: true)).IsFalse();
+		AssertThat(Engine_ArrayMeshes.ShouldStripSurfaceLodsForD3d12(isD3d12: true, stripLodsEnv: "1")).IsTrue();
+		AssertThat(Engine_ArrayMeshes.ShouldStripSurfaceLodsForD3d12(isD3d12: false, stripLodsEnv: "1")).IsFalse();
 
 		// Zero-visual-change driver-agnostic saturation mask gating matching Xbox 360 0x821e5e60.
 		AssertThat(Refii.Lighting.Engine_PostFxParams.RequiresSaturationMask(0.0f, 0.0f)).IsFalse();

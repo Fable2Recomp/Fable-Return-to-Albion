@@ -326,7 +326,6 @@ public sealed class Engine_UiFrameCloning
 		clone.Name = name;
 		clone.Transform = new Transform3D(source.Transform.Basis, Vector3.Zero);
 		clone.Visible = true;
-		Engine_UiTheme.OwnMaterials(clone);
 		parent.AddChild(clone);
 		return clone;
 	}
@@ -461,25 +460,31 @@ public sealed class Engine_UiFrameCloning
 		/// </summary>
 		private static Vector3 PivotOf(Node3D node) => Engine_UiSceneBuilder.PivotOf(node);
 
+		private static readonly StringName OpacityName = "opacity";
+
 		/// <summary>
 		/// One opacity write, in the engine's 0..100 units, applied down the whole subtree: a
-		/// tile authored as a small group fades as one.
+		/// tile authored as a small group fades as one. Uses copy-on-write ownership so unmutated
+		/// clones continue sharing the pattern-book material.
 		/// </summary>
 		private static void Fade(Node node, float opacity)
 		{
-			if (Engine_UiTheme.SetIconOpacity(node, opacity / 100f))
+			float alpha = opacity / 100f;
+			if (Engine_UiTheme.SetIconOpacity(node, alpha))
 			{
 				return;
 			}
 
-			if (node is MeshInstance3D mesh && mesh.MaterialOverride is ShaderMaterial material)
+			if (node is MeshInstance3D mesh && mesh.MaterialOverride is ShaderMaterial material &&
+				!Mathf.IsEqualApprox(material.GetShaderParameter(OpacityName).AsSingle(), alpha) &&
+				Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh) is { } owned)
 			{
-				material.SetShaderParameter("opacity", opacity / 100f);
+				owned.SetShaderParameter(OpacityName, alpha);
 			}
 
-			foreach (Node child in node.GetChildren())
+			for (int i = 0, count = node.GetChildCount(); i < count; ++i)
 			{
-				Fade(child, opacity);
+				Fade(node.GetChild(i), opacity);
 			}
 		}
 	}

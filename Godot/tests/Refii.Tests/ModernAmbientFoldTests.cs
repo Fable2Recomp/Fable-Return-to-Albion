@@ -103,9 +103,9 @@ public sealed class ModernAmbientFoldTests
     [TestCase]
     public void TheGlobalIsDeclared()
     {
-        // Declared inside fable_lighting under #ifdef FABLE_LITE_AMBIENT_FOLD.
+        // Declared inside fable_lighting under defined(FABLE_LITE_AMBIENT_FOLD) || defined(FABLE_LITE_FLAT_LEAVES).
         string lighting = File("res://src/Engine/material/fable_lighting.gdshaderinc");
-        AssertThat(lighting.Contains("#ifdef " + Engine_ModernAmbientFold.Define, StringComparison.Ordinal)).IsTrue();
+        AssertThat(lighting.Contains("defined(" + Engine_ModernAmbientFold.Define + ")", StringComparison.Ordinal)).IsTrue();
         AssertThat(lighting.Contains("global uniform vec3 " + Engine_ModernAmbientFold.GlobalName, StringComparison.Ordinal)).IsTrue();
 
         string project = File("res://project.godot");

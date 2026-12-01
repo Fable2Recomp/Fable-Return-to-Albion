@@ -57,7 +57,7 @@ global uniform int fable_light_debug;
 // fable_lighting.gdshaderinc owns the diagnostic global shared by lit materials.
 global uniform bool fable_sparse_terrain_work;
 global uniform bool fable_zero_cliff_work;
-uniform int terrain_active_material_mask = -1;
+instance uniform int terrain_active_material_mask = -1;
 
 uniform bool has_lightmap = false;
 
@@ -911,8 +911,7 @@ void fragment() {
 	// DIFFUSE_LIGHT by ALBEDO after light()), so each mode isolates one half of
 	// `albedo * (direct + bake)`: 1 = bake only, 2 = direct only, 3 = raw albedo,
 	// 4 = the normal-map darken term. Specular still rides modes 1/3/4 — minor.
-	// Not in FABLE_LITE: the views need the full shader (`shader_variant = "full"`).
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
 	if (fable_light_debug == 1) {
 		ALBEDO = vec3(0.0);
 	} else if (fable_light_debug == 2) {
@@ -947,6 +946,8 @@ void fragment() {
 		EMISSION = vec3(combined_ao);
 		ALBEDO = vec3(0.0);
 	}
+#endif
+#ifndef FABLE_LITE
     } else {
         ALBEDO = vec3(0.5);
         EMISSION = vec3(0.0);
@@ -956,7 +957,12 @@ void fragment() {
     }
 #endif
 #ifdef FABLE_LITE_AMBIENT_FOLD
-	EMISSION += fable_godot_ambient_fold(ALBEDO, AO, METALLIC);
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+	if (fable_light_debug == 0)
+#endif
+	{
+		EMISSION += fable_godot_ambient_fold(ALBEDO, AO, METALLIC);
+	}
 #endif
 }
 
@@ -970,7 +976,7 @@ void light() {
 	// shutter over the last ~7 degrees before the terminator, multiplied with plain NdotL.
 	// For the directional light LIGHT is that primary direction, so the gate reuses it.
 	float ndotl = dot(NORMAL, LIGHT);
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
 	if (fable_light_debug == 6) {
 		// VIEW 6 — the raw directional shadow term; see standard_material's light().
 		if (LIGHT_IS_DIRECTIONAL) {

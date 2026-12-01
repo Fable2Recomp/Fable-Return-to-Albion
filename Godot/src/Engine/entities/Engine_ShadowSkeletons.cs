@@ -167,6 +167,11 @@ public static class Engine_ShadowSkeletons
 	/// <summary>The rig's rate: a principal's shadow is written and placed every frame, anyone else's on guest frames.</summary>
 	public static void SetEveryFrame(Skeleton3D live, bool everyFrame, bool isPrincipal = false)
 	{
+		if (ByLive.Count == 0)
+		{
+			return;
+		}
+
 		if (ByLive.TryGetValue(live, out Entry? entry))
 		{
 			entry.EveryFrame = everyFrame;

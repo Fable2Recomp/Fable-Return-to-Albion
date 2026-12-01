@@ -1175,7 +1175,7 @@ public partial class Engine_TreeCards : Node
                 multi.SetInstanceTransform(0, Transform3D.Identity);
                 if (batch.UseColors && batch.InstanceCount > 0)
                 {
-                    multi.SetInstanceColor(0, Engine_ServerSyncs.InstanceColor(batch, FirstStanding(batch)));
+                    multi.SetInstanceColor(0, Engine_PropShadow.InstanceColor(batch, FirstStanding(batch)));
                 }
 
                 model = new MultiMeshInstance3D { Multimesh = multi };

@@ -78,10 +78,42 @@ public static class Engine_PropShadow
 	/// so it records them here and nothing reads the buffer back.
 	/// </remarks>
 	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MultiMesh, Transform3D[]> Stated = new();
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MultiMesh, Color[]> StatedColors = new();
 
 	/// <summary>Records a batch's instance transforms as built. Any thread.</summary>
 	public static void RecordBuilt(MultiMesh batch, Transform3D[] transforms) =>
 		Stated.AddOrUpdate(batch, transforms);
+
+	/// <summary>Records a batch's per-instance colours from its packed upload buffer so readers avoid server syncs.</summary>
+	public static void RecordBuiltColors(MultiMesh batch, float[] slots, int stride, int count)
+	{
+		if (count <= 0 || stride < 16 || slots.Length < count * stride)
+		{
+			return;
+		}
+
+		var colors = new Color[count];
+		for (int i = 0; i < count; i++)
+		{
+			int baseIdx = i * stride + 12;
+			colors[i] = new Color(slots[baseIdx], slots[baseIdx + 1], slots[baseIdx + 2], slots[baseIdx + 3]);
+		}
+
+		StatedColors.AddOrUpdate(batch, colors);
+	}
+
+	/// <summary>Returns instance <paramref name="index"/>'s colour from C# when recorded, avoiding a server sync.</summary>
+	public static Color InstanceColor(MultiMesh batch, int index)
+	{
+		if ((uint)index < (uint)batch.InstanceCount &&
+			StatedColors.TryGetValue(batch, out Color[]? colors) &&
+			(uint)index < (uint)colors.Length)
+		{
+			return colors[index];
+		}
+
+		return Refii.Core.Engine_ServerSyncs.InstanceColor(batch, index);
+	}
 
 	/// <summary>Whether the build recorded this batch at all (whatever its count now).</summary>
 	public static bool HasRecord(MultiMesh batch) => Stated.TryGetValue(batch, out _);
@@ -96,7 +128,8 @@ public static class Engine_PropShadow
 	/// <summary>Gives a batch whose mesh has just arrived its cast-only twin. Main thread.</summary>
 	public static void Attach(MultiMeshInstance3D batch, ArrayMesh mesh)
 	{
-		if (batch.CastShadow == GeometryInstance3D.ShadowCastingSetting.Off ||
+		if (!Refii.Entities.Engine_ShadowProxy.Enabled ||
+			batch.CastShadow == GeometryInstance3D.ShadowCastingSetting.Off ||
 			batch.Multimesh is not { } source || batch.HasNode(NodeName) ||
 			Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out int merged) is not { } caster)
 		{

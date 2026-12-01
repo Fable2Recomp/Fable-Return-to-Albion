@@ -4511,7 +4511,10 @@ public sealed partial class Engine_FxSystem
         vColours.Dispose();
         vOffsets.Dispose();
         vMotion.Dispose();
-        Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays, null, null, SurfaceCustomFormat);
+        long estimatedBytes = (positions.Length * 12L) + (uvs.Length * 8L) +
+            (offsets.Length * 8L) + (motions.Length * 4L) + (colours.Length * 4L);
+        Refii.Core.Engine_ArrayMeshes.AddSurface(
+            mesh, Mesh.PrimitiveType.Triangles, arrays, null, null, SurfaceCustomFormat, estimatedBytes);
         if (mesh.GetSurfaceCount() > 0)
         {
             mesh.SurfaceSetMaterial(mesh.GetSurfaceCount() - 1, material);

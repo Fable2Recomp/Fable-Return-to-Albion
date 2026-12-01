@@ -745,7 +745,7 @@ public static class Engine_ShaderVariant
         try
         {
             return !Refii.Core.Engine_AppRoot.IsTestHost
-                ? ParseNormalMaps(Refii.Core.Engine_RefiiConfig.String(Refii.Core.Engine_RefiiConfig.Read(out _), NormalMapsKey, UltraLow ? "fast" : "full"))
+                ? ParseNormalMaps(Refii.Core.Engine_RefiiConfig.String(Refii.Core.Engine_RefiiConfig.Read(out _), NormalMapsKey, UltraLow ? "off" : "full"))
                 : NormalMapPath.Full;
         }
         catch (Exception)

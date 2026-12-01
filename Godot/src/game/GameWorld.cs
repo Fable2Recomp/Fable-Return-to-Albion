@@ -1272,7 +1272,7 @@ public partial class GameWorld : Node3D
 
 	private static int _compactionPauseFrames;
 
-	/// <summary>One frame of play: the owed compaction, if the pause menu stands or its time is up.</summary>
+	/// <summary>One frame of play: the owed compaction, once paused under the pause menu.</summary>
 	private static void PumpDeferredCompaction()
 	{
 		if (_compactionDue == 0 || WorldBuildHeld)
@@ -1284,10 +1284,6 @@ public partial class GameWorld : Node3D
 		if (_compactionPauseFrames >= CompactionPauseFrames)
 		{
 			RunDeferredCompaction("the pause menu");
-		}
-		else if (System.Diagnostics.Stopwatch.GetTimestamp() >= _compactionDue)
-		{
-			RunDeferredCompaction("its deadline");
 		}
 	}
 

@@ -30,7 +30,7 @@ public static class Engine_MemoryHygiene
 	/// <param name="region">The loaded region's root.</param>
 	public static void ForgetMeshCopies(Node region)
 	{
-		if (!Engine_MemoryTier.Wanted())
+		if (!Engine_MemoryTier.Wanted() || Engine_MemoryTier.EffectiveTier == MemoryTier.High)
 		{
 			return;
 		}

@@ -668,25 +668,29 @@ public sealed class Engine_UiCloneBinding
 			{
 				bound.Faded = alpha;
 				// When `alpha <= 0.001f`, `painted.Layers = 0u` above already culls the mesh from
-				// rendering; only allocate a private copy-on-write material if visible or already owned.
-				if (alpha > 0.001f ||
-					(painted.MaterialOverride is ShaderMaterial current && Engine_UiSceneBuilder.IsOwnedMaterial(painted, current)))
+				// rendering; only allocate a private copy-on-write material if visible or already owned,
+				// and skip cloning when the shared pattern-book material already holds `alpha`.
+				var current = (ShaderMaterial)painted.MaterialOverride;
+				if ((alpha > 0.001f || Engine_UiSceneBuilder.IsOwnedMaterial(painted, current)) &&
+					!Mathf.IsEqualApprox(current.GetShaderParameter(OpacityName).AsSingle(), alpha) &&
+					Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } fadeMat)
 				{
-					if (Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } fadeMat)
-					{
-						fadeMat.SetShaderParameter(OpacityName, alpha);
-					}
+					fadeMat.SetShaderParameter(OpacityName, alpha);
 				}
 				Engine_UiTheme.FadeInlineIcons(painted, alpha);
 			}
 
 			Lap(ref TicksMaterial, ref mark);
 
-			if (picturing && ResolveTexture?.Invoke(hash) is { } picture &&
-				Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } picMat)
+			if (picturing && ResolveTexture?.Invoke(hash) is { } picture)
 			{
 				bound.Pictured = hash;
-				picMat.SetShaderParameter(DiffuseTexName, picture);
+				var currentPic = (ShaderMaterial)painted.MaterialOverride;
+				if (!ReferenceEquals(currentPic.GetShaderParameter(DiffuseTexName).As<Texture2D>(), picture) &&
+					Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } picMat)
+				{
+					picMat.SetShaderParameter(DiffuseTexName, picture);
+				}
 			}
 
 			Lap(ref TicksTexture, ref mark);

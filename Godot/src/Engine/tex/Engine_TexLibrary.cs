@@ -537,7 +537,8 @@ public static class Engine_TexLibrary
 			return;
 		}
 
-		if (Engine_TexSemantic.For(semantic).Filter == TexFilterClass.None)
+		if (!Engine_TexEnhance.Enabled || Engine_TexEnhance.Backend is null ||
+			Engine_TexSemantic.For(semantic).Filter == TexFilterClass.None)
 		{
 			return;
 		}
@@ -1206,7 +1207,9 @@ public static class Engine_TexLibrary
 				entry.State = EnhancementState.None;
 			}
 
-			if (entry.State == EnhancementState.None)
+			if (entry.State == EnhancementState.None &&
+				Engine_TexEnhance.Enabled &&
+				Engine_TexEnhance.Backend is not null)
 			{
 				Enqueue(memKey, entry, JobKind.Enhance, TexPriority.Ui);
 			}
@@ -2813,7 +2816,8 @@ public static class Engine_TexLibrary
 		// road segment — and without this each of them would queue its own run over the same
 		// image. A toggle flipped twice quickly would otherwise also queue two opposite jobs for
 		// the same texture and land on whichever finished last.
-		if (InFlight.ContainsKey(memKey))
+		if (InFlight.ContainsKey(memKey) ||
+			(kind == JobKind.Enhance && (!Engine_TexEnhance.Enabled || Engine_TexEnhance.Backend is null)))
 		{
 			return;
 		}
@@ -2903,7 +2907,10 @@ public static class Engine_TexLibrary
 				{
 					lock (Gate)
 					{
-						job.Entry.State = EnhancementState.Declined;
+						if (job.Entry.State == EnhancementState.None)
+						{
+							job.Entry.State = EnhancementState.Declined;
+						}
 					}
 				}
 
@@ -2992,6 +2999,25 @@ public static class Engine_TexLibrary
 		using Image? original = Engine_TexImage.TryCreateImage(source, out bool hasAlpha, out _);
 		if (original is null)
 		{
+			return null;
+		}
+
+		int scale = Engine_TexSemantic.TargetScale(
+			original.GetWidth(), original.GetHeight(), Engine_TexSemantic.For(entry.Semantic));
+		if (scale > 1 &&
+			(Engine_TextureUpload.IsD3D12Driver || entry.Semantic == TexSemantic.Ui) &&
+			EnhancementIsCached(source, original.GetWidth(), original.GetHeight(), entry.Semantic))
+		{
+			// On D3D12 and live UI textures, scaled replacements hit `skipLiveReplace` and drop the
+			// decoded image; when the upscaled entry is already cached on disk for the next load,
+			// mark Enhanced directly without allocating the throwaway image.
+			lock (Gate)
+			{
+				if (entry.State == EnhancementState.None)
+				{
+					entry.State = EnhancementState.Enhanced;
+				}
+			}
 			return null;
 		}
 

@@ -119,6 +119,16 @@ public static class Engine_AtmosphereExtinctionLut
     public static float[] FogTable(in FogInputs fog)
     {
         var rgba = new float[TableTexels * 4];
+        FogTableInto(fog, rgba);
+        return rgba;
+    }
+
+    /// <summary>
+    /// Fills <paramref name="rgba"/> with the transmittance table (<c>TableTexels * 4</c> floats)
+    /// without allocating a new array.
+    /// </summary>
+    public static void FogTableInto(in FogInputs fog, float[] rgba)
+    {
         const float step = Knot / PerKnot;
         bool rescale = MathF.Abs(fog.FogScale - 1.0f) > 1e-4f;
         for (int j = 0; j < TableTexels; j++)
@@ -156,16 +166,14 @@ public static class Engine_AtmosphereExtinctionLut
             rgba[(j * 4) + 2] = raw.Z;
             rgba[(j * 4) + 3] = 1.0f;
         }
-
-        return rgba;
     }
 
     private static readonly object Gate = new();
     private static FogInputs _inputs = new(false, Vector3.Zero, 0f, 0f, 1f, 2000f, 0f, false,
         Vector3.One, Vector3.One, Vector3.One, Vector3.One, Vector3.One, 1.0f, 0.0f);
     private static FogInputs? _built;
+    private static float[]? _rgbaScratch;
     private static byte[]? _bytes;
-    private static Image? _image;
     private static ImageTexture? _texture;
 
     /// <summary>The atmosphere's hook (<c>Engine_SkyEnvironment.ApplyAtmosphereGlobals</c>). No-op unless <see cref="FogPath.Table"/>.</summary>
@@ -230,8 +238,8 @@ public static class Engine_AtmosphereExtinctionLut
             Buffer.BlockCopy(white, 0, rgba, 4, 4);
             Buffer.BlockCopy(white, 0, rgba, 8, 4);
             Buffer.BlockCopy(white, 0, rgba, 12, 4);
-            _image = Image.CreateFromData(1, 1, false, Image.Format.Rgbaf, rgba);
-            _texture = ImageTexture.CreateFromImage(_image);
+            using Image initial = Image.CreateFromData(1, 1, false, Image.Format.Rgbaf, rgba);
+            _texture = ImageTexture.CreateFromImage(initial);
             RenderingServer.GlobalShaderParameterSet(TableGlobal, _texture);
         }
     }
@@ -244,19 +252,20 @@ public static class Engine_AtmosphereExtinctionLut
         }
 
         _built = _inputs;
-        float[] rgba = FogTable(_inputs);
-        _bytes ??= new byte[rgba.Length * sizeof(float)];
-        Buffer.BlockCopy(rgba, 0, _bytes, 0, _bytes.Length);
+        _rgbaScratch ??= new float[TableTexels * 4];
+        FogTableInto(_inputs, _rgbaScratch);
+        _bytes ??= new byte[_rgbaScratch.Length * sizeof(float)];
+        Buffer.BlockCopy(_rgbaScratch, 0, _bytes, 0, _bytes.Length);
         if (_texture is null || _texture.GetWidth() != TableTexels)
         {
-            _image = Image.CreateFromData(TableTexels, 1, false, Image.Format.Rgbaf, _bytes);
-            _texture = ImageTexture.CreateFromImage(_image);
+            using Image initial = Image.CreateFromData(TableTexels, 1, false, Image.Format.Rgbaf, _bytes);
+            _texture = ImageTexture.CreateFromImage(initial);
             RenderingServer.GlobalShaderParameterSet(TableGlobal, _texture);
         }
         else
         {
-            _image = Image.CreateFromData(TableTexels, 1, false, Image.Format.Rgbaf, _bytes);
-            _texture.Update(_image);
+            Refii.Textures.Engine_TextureUpload.UpdateFromData(
+                _texture, TableTexels, 1, false, Image.Format.Rgbaf, _bytes);
         }
     }
 }

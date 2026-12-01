@@ -121,13 +121,13 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Current = this;
         Engine_DynamicSkyLighting.Reset();
         Refii.Fx.Engine_FxSystem.BindAmbientToScene();
+        Refii.Core.Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;
 
         try
         {
             System.Collections.Generic.IReadOnlyDictionary<string, string> config =
                 Refii.Core.Engine_RefiiConfig.Read(out _);
-            RenderingServer.GlobalShaderParameterSet("fable_light_debug",
-                Refii.Core.Engine_RefiiConfig.Int(config, "lighting_debug_view", 0));
+            ApplyLightingDebugView(config);
 
             // ONE bake weight for every authored bake — terrain lightmap, vertex colours,
             // instance colours, interior textures — so the bridge, the rocks and the ground
@@ -155,8 +155,36 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Reevaluate();
     }
 
+    private static void OnConfigChanged(string key, string value)
+    {
+        if (string.Equals(key, "lighting_debug_view", StringComparison.Ordinal))
+        {
+            ApplyLightingDebugView(Refii.Core.Engine_RefiiConfig.Read(out _));
+        }
+    }
+
+    private static void ApplyLightingDebugView(System.Collections.Generic.IReadOnlyDictionary<string, string> config)
+    {
+        int mode = Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(config, "lighting_debug_view", 0), 0, 11);
+        if (mode != 0 && Refii.Models.Engine_ShaderVariant.Lite)
+        {
+            Refii.Models.Engine_ShaderSpecialisation.EnableDebugViews();
+        }
+
+        void Publish() => RenderingServer.GlobalShaderParameterSet("fable_light_debug", mode);
+        if (Refii.Core.Engine_ServerSyncs.OnMainThread)
+        {
+            Publish();
+        }
+        else
+        {
+            Callable.From(Publish).CallDeferred();
+        }
+    }
+
     public override void _ExitTree()
     {
+        Refii.Core.Engine_RefiiConfig.OnConfigChanged -= OnConfigChanged;
         Engine_WeatherShelter.Reset();
         if (Current == this)
         {

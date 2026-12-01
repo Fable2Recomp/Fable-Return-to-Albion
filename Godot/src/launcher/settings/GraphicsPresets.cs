@@ -33,9 +33,51 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 23;
+    public const int Revision = 24;
 
     private const int LowRamTierRevision = 21;
+    private const int PromotedLosslessDefaultsRevision = 24;
+
+    private static readonly (string Key, string LegacyDefault)[] PromotedLosslessDefaults =
+    {
+        // Cross-platform lossless optimizations promoted to on/auto/all by default (revs 22-23).
+        ("android_displacement_in_view", "false"),
+        ("android_displacement_rect", "false"),
+        ("android_lean_tree_streams", "false"),
+        ("android_water_zenith_once", "false"),
+        ("lite_bake_variants", "false"),
+        ("lite_fable_ambient_off", "false"),
+        ("lite_fog_trims", "false"),
+        ("lite_fold_fable_model", "false"),
+        ("lite_ground_ao_gather", "false"),
+        ("lite_material_folds", "false"),
+        ("lite_material_folds_low_ram", "off"),
+        ("lite_terrain_single_fetch", "false"),
+        ("lite_vegetation_folds", "false"),
+        ("mesh_auto_lod_far", "false"),
+        ("occlusion_culling", "false"),
+        ("prop_shadow_twin_whole", "false"),
+        ("android_cloth_land_predraw", "false"),
+        ("android_interior_no_sun", "false"),
+        ("android_loh_compaction", "false"),
+        ("android_pipeline_warmup", "false"),
+        ("anim_collapse_constant_tracks", "false"),
+        ("fx_no_depth_reads", "false"),
+        ("fx_prefetch_prepare", "false"),
+        ("sky_dome_globals", "false"),
+        ("sky_radiance_lean", "false"),
+        // Capability-gated (MobileRenderer / Touch / AndroidOs) promoted lossless defaults.
+        ("android_opaque_front_to_back", "false"),
+        ("android_sun_shadow_skip_beyond_fade", "false"),
+        ("android_sun_shadow_skip_facing_away", "false"),
+        ("android_lamp_skip_out_of_range", "false"),
+        ("stable_light_counts", "false"),
+        ("canvas_lean", "false"),
+        ("android_render_thread", "false"),
+        ("android_guest_prime_core", "false"),
+        ("android_host_off_prime", "false"),
+        ("android_dotnet_gc", ""),
+    };
 
     /// <summary>Default mobile/touch frame cap set beside the preset on first run.</summary>
     public const string TouchFrameCap = "30";
@@ -127,6 +169,8 @@ public static class GraphicsPresets
             [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "1",
             [Refii.Level.Engine_TreeSwayFar.Key] = "0",
             ["mesh_lod_pixels"] = "1.25",
+            [Refii.Models.Engine_MeshCompression.Key] = "false",
+            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "false",
             ["tree_lod_bias"] = "1",
             ["terrain_lod_bias"] = "1",
             ["prop_cull_distance_scale"] = "0.85",
@@ -145,10 +189,9 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.NormalMapsKey] = "off",
             [Refii.Models.Engine_FlatLeaves.Key] = "true",
             [Refii.Models.Engine_FlatCutouts.Key] = "true",
-            [Refii.Models.Engine_VertexLitProps.Key] = "true",
-            [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "true",
+            [Refii.Models.Engine_VertexLitProps.Key] = "false",
             [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = "true",
-            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Off,
+            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Fastest,
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = "table",
             [Refii.Lighting.Engine_LeanModern.Key] = "true",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "2",
@@ -184,6 +227,8 @@ public static class GraphicsPresets
             [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "0.5",
             [Refii.Level.Engine_TreeSwayFar.Key] = "150",
             ["mesh_lod_pixels"] = "4",
+            [Refii.Models.Engine_MeshCompression.Key] = "true",
+            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "true",
             ["tree_lod_bias"] = "0.5",
             ["terrain_lod_bias"] = "0.5",
             ["prop_cull_distance_scale"] = "0.4",
@@ -215,6 +260,8 @@ public static class GraphicsPresets
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
             ["mesh_lod_pixels"] = "2",
+            [Refii.Models.Engine_MeshCompression.Key] = "true",
+            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "true",
             ["prop_cull_distance_scale"] = "0.65",
             ["entity_draw_distance_scale"] = "1",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.75",
@@ -357,7 +404,7 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "true",
-            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Off,
+            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Fastest,
         });
 
     private static readonly IReadOnlyDictionary<string, string> MobileLowBase =
@@ -630,8 +677,9 @@ public static class GraphicsPresets
     public static bool Upgrade(IDictionary<string, string> values, SettingCapabilities capabilities)
     {
         string currentRev = Revision.ToString(CultureInfo.InvariantCulture);
+        int revision = 0;
+        string preset;
 
-        // Migrate legacy desktop performance_preset -> unified graphics_preset when graphics_preset is absent.
         if (!values.ContainsKey(Key))
         {
             if (!values.TryGetValue(LegacyDesktopKey, out string? legacyDesktop))
@@ -639,30 +687,20 @@ public static class GraphicsPresets
                 return false;
             }
 
-            values.Remove(LegacyDesktopKey);
-            values.Remove(LegacyDesktopRevisionKey);
-            values.Remove("omni_shadow_mode");
-
-            string canonicalLegacy = Canonical(legacyDesktop);
-            if (canonicalLegacy == Custom || Values(canonicalLegacy, capabilities) is null)
+            preset = legacyDesktop;
+        }
+        else
+        {
+            bool hasRevision = values.TryGetValue(RevisionKey, out string? storedRev) &&
+                int.TryParse(storedRev, NumberStyles.Integer, CultureInfo.InvariantCulture, out revision);
+            if (hasRevision && revision >= Revision)
             {
-                values[Key] = Custom;
-                values[RevisionKey] = currentRev;
-                return true;
+                return false;
             }
 
-            return Apply(canonicalLegacy, values, capabilities);
+            preset = values[Key];
         }
 
-        int revision = 0;
-        bool hasRevision = values.TryGetValue(RevisionKey, out string? storedRev) &&
-            int.TryParse(storedRev, NumberStyles.Integer, CultureInfo.InvariantCulture, out revision);
-        if (hasRevision && revision >= Revision)
-        {
-            return false;
-        }
-
-        string preset = values[Key];
         string canonical = Canonical(preset);
         values.Remove(LegacyDesktopKey);
         values.Remove(LegacyDesktopRevisionKey);
@@ -685,6 +723,11 @@ public static class GraphicsPresets
             values[Refii.Core.Engine_MemoryTier.LowRamModeKey] = "auto";
         }
 
+        if (revision < PromotedLosslessDefaultsRevision)
+        {
+            MigratePromotedLosslessDefaults(values, capabilities);
+        }
+
         if (canonical == Custom || !Apply(canonical, values, capabilities))
         {
             values[Key] = Custom;
@@ -692,6 +735,28 @@ public static class GraphicsPresets
         }
 
         return true;
+    }
+
+    private static void MigratePromotedLosslessDefaults(
+        IDictionary<string, string> values,
+        SettingCapabilities capabilities)
+    {
+        foreach ((string key, string legacyDefault) in PromotedLosslessDefaults)
+        {
+            if (!values.TryGetValue(key, out string? current) || !SameValue(current, legacyDefault))
+            {
+                continue;
+            }
+
+            if (RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? def) && def.IsSupportedBy(capabilities))
+            {
+                values[key] = def.DefaultValue;
+            }
+            else
+            {
+                values.Remove(key);
+            }
+        }
     }
 
     internal static bool SameValue(string actual, string expected) =>

@@ -451,6 +451,29 @@ public static class Engine_EntityAppearance
     /// surface (render priority -128), so the faded body's own surfaces then pass only where they
     /// are nearest; the mask alone draws with the rest.
     /// </summary>
+    private static Shader? OverlayShader(int overlay)
+    {
+        string path = overlay switch
+        {
+            OverlayMask => "res://src/Engine/entities/entity_saturation_mask.gdshader",
+            OverlayDepth => "res://src/Engine/entities/entity_fade_depth.gdshader",
+            _ => "res://src/Engine/entities/entity_fade_depth_mask.gdshader",
+        };
+        Shader? shader = GD.Load<Shader>(path);
+        if (shader is not null &&
+            !Refii.Models.Engine_ClassicMaterial.Active &&
+            Refii.Models.Engine_ShaderVariant.Lite &&
+            Refii.Models.Engine_ShaderVariant.WorldVertexOn)
+        {
+            return new Shader
+            {
+                Code = Refii.Models.Engine_ShaderSpecialisation.WithRenderMode(shader.Code, "world_vertex_coords"),
+            };
+        }
+
+        return shader;
+    }
+
     private static ShaderMaterial? OverlayMaterial(int overlay)
     {
         if (overlay == 0)
@@ -460,12 +483,7 @@ public static class Engine_EntityAppearance
 
         return OverlayMaterials[overlay] ??= new ShaderMaterial
         {
-            Shader = GD.Load<Shader>(overlay switch
-            {
-                OverlayMask => "res://src/Engine/entities/entity_saturation_mask.gdshader",
-                OverlayDepth => "res://src/Engine/entities/entity_fade_depth.gdshader",
-                _ => "res://src/Engine/entities/entity_fade_depth_mask.gdshader",
-            }),
+            Shader = OverlayShader(overlay),
             RenderPriority = (overlay & OverlayDepth) != 0 ? (int)Material.RenderPriorityMin : 0,
         };
     }

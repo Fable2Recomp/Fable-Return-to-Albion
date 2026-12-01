@@ -3291,15 +3291,22 @@ public static class HostBridge
 		return sprites;
 	}
 
+	private static uint[]? _worldIconTypes;
+	private static uint[]? _worldIconEntities;
+
 	public static WorldIcons? GetWorldIcons(int max = 16)
 	{
-		if (TryGetAbiVersion() is null)
+		if (TryGetAbiVersion() is null || max <= 0)
 		{
 			return null;
 		}
 
-		var types = new uint[max];
-		var entities = new uint[max];
+		uint[] types = _worldIconTypes is { Length: >= 1 } && _worldIconTypes.Length >= max
+			? _worldIconTypes
+			: (_worldIconTypes = new uint[max]);
+		uint[] entities = _worldIconEntities is { Length: >= 1 } && _worldIconEntities.Length >= max
+			? _worldIconEntities
+			: (_worldIconEntities = new uint[max]);
 		uint count = RefiiHostGetWorldIcons(out uint flags, types, entities, (uint)max);
 		return new WorldIcons((flags & 1) != 0, (flags & 2) != 0, (int)count, types, entities,
 			(int)((flags >> 8) & 0xFF), (flags >> 16) & 0x7);

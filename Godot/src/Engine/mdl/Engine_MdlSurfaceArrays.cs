@@ -39,6 +39,8 @@ public static class Engine_MdlSurfaceArrays
 	/// <summary>Serialises the metadata writes and reads; a mesh can be read on several workers at once.</summary>
 	private static readonly object Gate = new();
 
+	private static readonly ConditionalWeakTable<Mesh, Dictionary<int, long>> RecordedBytesByMesh = new();
+
 	private static long _recordedBytes;
 	private static int _readbacks;
 
@@ -239,6 +241,36 @@ public static class Engine_MdlSurfaceArrays
 	}
 
 	/// <summary>
+	/// <summary>A surface's arrays, if already recorded on the mesh, as a shallow copy. Never reads back from the GPU.</summary>
+	public static bool TryGetRecorded(Mesh mesh, int surface, out Godot.Collections.Array arrays)
+	{
+		if (surface < 0)
+		{
+			arrays = new Godot.Collections.Array();
+			return false;
+		}
+
+		lock (Gate)
+		{
+			return TryGetRecordedLocked(mesh, surface, out arrays);
+		}
+	}
+
+	private static bool TryGetRecordedLocked(Mesh mesh, int surface, out Godot.Collections.Array arrays)
+	{
+		if (mesh.HasMeta(ArraysMeta) &&
+			mesh.GetMeta(ArraysMeta).AsGodotArray() is { } all &&
+			surface < all.Count && all[surface].VariantType == Variant.Type.Array)
+		{
+			arrays = all[surface].AsGodotArray().Duplicate(false);
+			return true;
+		}
+
+		arrays = new Godot.Collections.Array();
+		return false;
+	}
+
+	/// <summary>
 	/// A surface's arrays, as a copy the caller may modify. From the record when a builder made
 	/// one; otherwise read back from the GPU once and recorded.
 	/// </summary>
@@ -251,11 +283,9 @@ public static class Engine_MdlSurfaceArrays
 
 		lock (Gate)
 		{
-			if (mesh.HasMeta(ArraysMeta) &&
-				mesh.GetMeta(ArraysMeta).AsGodotArray() is { } all &&
-				surface < all.Count && all[surface].VariantType == Variant.Type.Array)
+			if (TryGetRecordedLocked(mesh, surface, out Godot.Collections.Array recorded))
 			{
-				return all[surface].AsGodotArray().Duplicate(false);
+				return recorded;
 			}
 		}
 
@@ -297,12 +327,27 @@ public static class Engine_MdlSurfaceArrays
 	/// <summary>Drops a mesh's recorded arrays and keeps its level table; a later <see cref="Of"/> reads back from the GPU.</summary>
 	public static void Forget(Mesh mesh)
 	{
+		long removed = 0;
 		lock (Gate)
 		{
 			if (mesh.HasMeta(ArraysMeta))
 			{
 				mesh.RemoveMeta(ArraysMeta);
 			}
+
+			if (RecordedBytesByMesh.TryGetValue(mesh, out Dictionary<int, long>? perSurface))
+			{
+				foreach (long surfaceBytes in perSurface.Values)
+				{
+					removed += surfaceBytes;
+				}
+				RecordedBytesByMesh.Remove(mesh);
+			}
+		}
+
+		if (removed > 0)
+		{
+			System.Threading.Interlocked.Add(ref _recordedBytes, -removed);
 		}
 	}
 
@@ -373,6 +418,11 @@ public static class Engine_MdlSurfaceArrays
 			all[surface] = arrays;
 			mesh.SetMeta(ArraysMeta, all);
 
+			Dictionary<int, long> perSurface = RecordedBytesByMesh.GetValue(mesh, static _ => new Dictionary<int, long>());
+			perSurface.TryGetValue(surface, out long previousBytes);
+			perSurface[surface] = bytes;
+			System.Threading.Interlocked.Add(ref _recordedBytes, bytes - previousBytes);
+
 			if (lods is not null)
 			{
 				Godot.Collections.Array levels = mesh.HasMeta(LodsMeta)
@@ -387,8 +437,6 @@ public static class Engine_MdlSurfaceArrays
 				mesh.SetMeta(LodsMeta, levels);
 			}
 		}
-
-		System.Threading.Interlocked.Add(ref _recordedBytes, bytes);
 	}
 
 	/// <summary>The surface's arrays at their managed widths, from its format and lengths.</summary>

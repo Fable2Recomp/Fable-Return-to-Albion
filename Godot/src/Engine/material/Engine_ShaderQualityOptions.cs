@@ -180,7 +180,7 @@ public static class Engine_GroundShading
     };
 
     public static string Level(IReadOnlyDictionary<string, string> values) =>
-        Parse(Engine_RefiiConfig.String(values, Key, Engine_ShaderVariant.UltraLow ? Fast : Default));
+        Parse(Engine_RefiiConfig.String(values, Key, Engine_ShaderVariant.UltraLow ? Fastest : Default));
 
     public static bool GatherWanted(IReadOnlyDictionary<string, string> values) =>
         Engine_RefiiConfig.Bool(values, GatherKey, true);
@@ -609,7 +609,7 @@ public static class Engine_VertexLitProps
 
     private static readonly Lazy<bool> Chosen = new(() =>
     {
-        if (Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite)
+        if (Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite || !Engine_ShaderVariant.NoStaticShadowsOn)
         {
             return false;
         }
@@ -631,7 +631,7 @@ public static class Engine_VertexLitProps
 
     private static readonly Lazy<bool> NoSpecularChosen = new(() =>
     {
-        if (Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite)
+        if (Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite || !Engine_ShaderVariant.NoStaticShadowsOn)
         {
             return false;
         }

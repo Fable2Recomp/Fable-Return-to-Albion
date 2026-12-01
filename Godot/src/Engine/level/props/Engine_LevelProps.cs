@@ -1169,6 +1169,10 @@ public static partial class Engine_LevelProps
                 bool coloured = Refii.Lighting.Engine_LevelBakedLighting.ApplyMultiMeshProbes(
                     slots, BatchStride, batchedTransforms, probes, bakes, batchedBakeKeys,
                     batchedBakeColours, batchedAoFactors);
+                if (multiMesh.UseColors)
+                {
+                    Refii.Level.Engine_PropShadow.RecordBuiltColors(multiMesh, slots, BatchStride, built.Length);
+                }
 
                 // ONE SLOT WRITE FIRST, THEN THE BULK BUFFER, and the order is what keeps the
                 // server off the GPU. A bulk set on a multimesh with no CPU copy leaves it with

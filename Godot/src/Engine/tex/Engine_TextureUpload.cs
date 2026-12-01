@@ -216,7 +216,7 @@ public static class Engine_TextureUpload
         {
             if (converted)
             {
-                prepared.Dispose();
+                RetireTransientImage(prepared);
             }
         }
     }

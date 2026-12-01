@@ -800,6 +800,11 @@ public static class RuntimeConfig
                     ? ReadValues(other)
                     : new SortedDictionary<string, string>(StringComparer.Ordinal);
                 bool changed = !exists;
+                if (exists)
+                {
+                    changed |= GraphicsPresets.Upgrade(values);
+                }
+
                 foreach ((string key, string value) in after)
                 {
                     if (!Shared(key))
@@ -826,7 +831,6 @@ public static class RuntimeConfig
                     }
                 }
 
-                changed |= GraphicsPresets.Upgrade(values);
                 if (changed && !WriteValuesForTitle(title, other, values, out _))
                 {
                     ok = false;
