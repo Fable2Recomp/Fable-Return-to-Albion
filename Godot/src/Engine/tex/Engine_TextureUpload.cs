@@ -343,13 +343,13 @@ public static class Engine_TextureUpload
     }
 
     /// <summary>Frames a transient <see cref="Image"/> passed to <c>texture.Update</c> is held before disposal.</summary>
-    private const ulong TransientImageHoldFrames = 2;
+    private const ulong TransientImageHoldFrames = 4;
 
     [ThreadStatic]
     private static System.Collections.Generic.Queue<(Image Image, ulong After)>? _retiredTransientImages;
 
     /// <summary>
-    /// Deterministically retires a transient <see cref="Image"/> wrapper two process frames after
+    /// Deterministically retires a transient <see cref="Image"/> wrapper four rendered frames after
     /// <c>ImageTexture.Update</c> queues its <c>Ref&lt;Image&gt;</c> onto Godot's render thread, avoiding
     /// both premature disposal races and GC finalizer churn.
     /// </summary>
@@ -363,7 +363,7 @@ public static class Engine_TextureUpload
 
         System.Collections.Generic.Queue<(Image Image, ulong After)> retired =
             _retiredTransientImages ??= new System.Collections.Generic.Queue<(Image, ulong)>();
-        ulong now = Engine.GetProcessFrames();
+        ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
         while (retired.Count > 0 && retired.Peek().After <= now)
         {
             retired.Dequeue().Image.Dispose();

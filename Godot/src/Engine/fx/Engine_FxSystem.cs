@@ -4129,7 +4129,12 @@ public sealed partial class Engine_FxSystem
 
         /// <summary>The box last written to the mesh, so an unchanged one is not written again.</summary>
         public Aabb? StatedBox;
+
+        /// <summary>Consecutive frames with trailing unused surfaces retained before trimming.</summary>
+        public int ExcessFrames;
     }
+
+    private const int TrimHysteresisFrames = 60;
 
     private readonly Dictionary<ArrayMesh, SurfaceSlots> _slots = new();
 
@@ -4184,9 +4189,33 @@ public sealed partial class Engine_FxSystem
     private void EndSurfaces(ArrayMesh mesh)
     {
         SurfaceSlots slots = SlotsOf(mesh);
+        if (slots.Used == 0 && slots.Capacity.Count == 0 && slots.StatedBox is null)
+        {
+            return;
+        }
+
         if (InPlaceLayout.Supported)
         {
-            TrimSurfaces(mesh, slots, slots.Used);
+            if (slots.Used < slots.Capacity.Count)
+            {
+                for (int i = slots.Used; i < slots.Capacity.Count; i++)
+                {
+                    if (slots.LastWritten[i] > 0)
+                    {
+                        UploadInPlaceSpan(mesh, slots, i, slots.Capacity[i],
+                            ReadOnlySpan<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)>.Empty);
+                    }
+                }
+
+                if (++slots.ExcessFrames >= TrimHysteresisFrames)
+                {
+                    TrimSurfaces(mesh, slots, slots.Used);
+                }
+            }
+            else
+            {
+                slots.ExcessFrames = 0;
+            }
         }
 
         if (_emitFast) EndFastBounds(slots);
@@ -4222,6 +4251,7 @@ public sealed partial class Engine_FxSystem
 
     private static void TrimSurfaces(ArrayMesh mesh, SurfaceSlots slots, int keep)
     {
+        slots.ExcessFrames = 0;
         for (int i = slots.Capacity.Count - 1; i >= keep; i--)
         {
             mesh.SurfaceRemove(i);
@@ -4406,13 +4436,21 @@ public sealed partial class Engine_FxSystem
         SurfaceSlots slots,
         int surface,
         int capacity,
-        List<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> list)
+        List<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> list) =>
+        UploadInPlaceSpan(mesh, slots, surface, capacity, CollectionsMarshal.AsSpan(list));
+
+    private static void UploadInPlaceSpan(
+        ArrayMesh mesh,
+        SurfaceSlots slots,
+        int surface,
+        int capacity,
+        ReadOnlySpan<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> batch)
     {
         long workAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        int n = list.Count;
+        int n = batch.Length;
         int stride = InPlaceLayout.AttributeStride;
         int sent = PrepareInPlaceScratch(
-            CollectionsMarshal.AsSpan(list),
+            batch,
             capacity,
             slots.LastWritten[surface],
             slots.Uploaded[surface],

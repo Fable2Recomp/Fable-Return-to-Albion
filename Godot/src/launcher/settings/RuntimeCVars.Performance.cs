@@ -264,11 +264,11 @@ public static partial class RuntimeCVarsGodot
             + "captured only for newly loaded trees, never again for the sun or a turn. Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("entity_still_reconcile_scale", DisplayCategory, RuntimeCVarType.Int, "1",
+        new("entity_still_reconcile_scale", DisplayCategory, RuntimeCVarType.Int, "4",
             "CPU: still scenery the entity walk has not seen change is "
             + "re-checked against the game this many times less often (1 to 8). Live."),
 
-        new("loh_compaction_defer_seconds", DisplayCategory, RuntimeCVarType.Int, "30",
+        new("loh_compaction_defer_seconds", DisplayCategory, RuntimeCVarType.Int, "0",
             "Memory: the compaction of the app's large memory blocks after a load waits until the pause menu is open, "
             + "the next loading screen, or after this many seconds of play. 0 runs it at the end of the loading screen."),
 

@@ -222,7 +222,13 @@ public partial class GameWindow : Node
 			}
 		};
 		root.SizeChanged += _onRootSizeChanged;
-		_onConfigChanged = (_, _) => CallDeferred(MethodName.ReloadWindowSettingsFromConfig);
+		_onConfigChanged = (key, _) =>
+		{
+			if (IsRelevantWindowConfigKey(key))
+			{
+				CallDeferred(MethodName.ReloadWindowSettingsFromConfig);
+			}
+		};
 		Engine_RefiiConfig.OnConfigChanged += _onConfigChanged;
 		_onAfterGuestFrameSampled = KickEntityWalkAtFrameStart;
 		Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled += _onAfterGuestFrameSampled;
@@ -846,6 +852,49 @@ public partial class GameWindow : Node
 	private (bool, bool, bool, bool) _lastFrontEndInit = (true, true, true, true);
 
 	private (Engine_UiModel.FrontEndScreen, uint, bool, uint) _lastFrontEnd;
+
+	private static readonly System.Collections.Generic.HashSet<string> RelevantWindowConfigKeys =
+		new(System.StringComparer.OrdinalIgnoreCase)
+		{
+			"graphics_preset",
+			"display_resolution",
+			"window_width",
+			"window_height",
+			"video_mode_width",
+			"video_mode_height",
+			"fullscreen",
+			"borderless",
+			"monitor",
+			"vsync",
+			"vsync_mode",
+			"max_fps",
+			"draw_latency_ticks",
+			"mesh_lod_pixels",
+			GameWindowSettings.SunShadowMapKey,
+			"sun_shadow_filter",
+			"placed_light_shadows",
+			"render_scale_percent",
+			"msaa",
+			"render_scaler",
+			"fsr_quality",
+			"fsr_sharpness",
+			"texture_mipmap_bias",
+			"screen_space_aa",
+			"taa",
+			"anisotropic_filtering",
+			"debanding",
+			"hdr_output",
+			"hdr_reference_nits",
+			"hdr_peak_nits",
+			"hdr_2d",
+			Refii.Ui.Engine_CanvasLean.Key,
+			GameIdlePower.ScreenMinutesKey,
+			GameCanvasResolution.Key,
+			Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey,
+		};
+
+	private static bool IsRelevantWindowConfigKey(string key) =>
+		string.IsNullOrEmpty(key) || RelevantWindowConfigKeys.Contains(key);
 
 	private GameWindowSettings _windowSettings;
 	private System.Action? _onRootSizeChanged;

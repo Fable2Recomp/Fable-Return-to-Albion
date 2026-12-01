@@ -20,13 +20,13 @@ public sealed class BakePolicyTests
     [AfterTest]
     public void BackToThisPlatform() => SettingMetadata.CapabilitiesOverride = null;
 
-    /// <summary>Off unless the configuration picks a bake; the earlier on/off switch's true and false keep their meaning.</summary>
+    /// <summary>WhilePlaying unless the configuration picks another bake; the earlier on/off switch's true and false keep their meaning.</summary>
     [TestCase]
     public void ChoiceIsOffByDefaultAndReadsTheOldSwitch()
     {
         static Engine_BakePolicy.Mode Read(string value) =>
             Engine_BakePolicy.Chosen(new Dictionary<string, string> { [Engine_BakePolicy.Key] = value });
-        AssertThat(Engine_BakePolicy.Chosen(new Dictionary<string, string>())).IsEqual(Engine_BakePolicy.Mode.Off);
+        AssertThat(Engine_BakePolicy.Chosen(new Dictionary<string, string>())).IsEqual(Engine_BakePolicy.Mode.WhilePlaying);
         AssertThat(Read("true")).IsEqual(Engine_BakePolicy.Mode.BeforePlaying);
         AssertThat(Read("\"true\"")).IsEqual(Engine_BakePolicy.Mode.BeforePlaying);
         AssertThat(Read("1")).IsEqual(Engine_BakePolicy.Mode.BeforePlaying);
@@ -46,12 +46,12 @@ public sealed class BakePolicyTests
         AssertThat(Sweeps(Engine_BakePolicy.OffValue)).IsFalse();
     }
 
-    /// <summary>The launcher offers the three choices, each stored value reading back as its own mode, off by default.</summary>
+    /// <summary>The launcher offers the three choices, each stored value reading back as its own mode, while_playing by default.</summary>
     [TestCase]
     public void LauncherOffersTheThreeChoices()
     {
         RuntimeCVarDefinition definition = RuntimeCVarSet.All.First(d => d.Name == Engine_BakePolicy.Key);
-        AssertThat(definition.DefaultValue).IsEqual(Engine_BakePolicy.OffValue);
+        AssertThat(definition.DefaultValue).IsEqual(Engine_BakePolicy.WhilePlayingValue);
         List<RuntimeCVarOption> options = RuntimeSettingsModel.ParseAllowedValues(definition.AllowedValues);
         AssertThat(options.Count).IsEqual(3);
         AssertThat(Engine_BakePolicy.Parse(options[0].Value)).IsEqual(Engine_BakePolicy.Mode.BeforePlaying);

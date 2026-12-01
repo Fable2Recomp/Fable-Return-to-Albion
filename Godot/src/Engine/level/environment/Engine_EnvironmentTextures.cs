@@ -90,10 +90,20 @@ public static class Engine_EnvironmentTextures
     public static Texture2D? Load(uint hash, Func<string, byte[]?> read, out string path) =>
         Load(hash, read, out path, out _);
 
-    public static Texture2D? Load(uint hash, Func<string, byte[]?> read, out string path, out bool hasAlpha)
+    public static Texture2D? Load(uint hash, Func<string, byte[]?> read, out string path, out bool hasAlpha) =>
+        Load(hash, read, out path, out hasAlpha, out _, keepCpuImage: false);
+
+    public static Texture2D? LoadWithImage(
+        uint hash, Func<string, byte[]?> read, out string path, out Image? cpuImage) =>
+        Load(hash, read, out path, out _, out cpuImage, keepCpuImage: true);
+
+    private static Texture2D? Load(
+        uint hash, Func<string, byte[]?> read, out string path, out bool hasAlpha,
+        out Image? cpuImage, bool keepCpuImage)
     {
         path = string.Empty;
         hasAlpha = false;
+        cpuImage = null;
 
         string? resolved = ResolvePath(hash);
         if (resolved is null)
@@ -109,6 +119,18 @@ public static class Engine_EnvironmentTextures
             return null;
         }
 
-        return Engine_TexImage.TryCreateTexture(bytes, out hasAlpha, out _);
+        if (!keepCpuImage)
+        {
+            return Engine_TexImage.TryCreateTexture(bytes, out hasAlpha, out _);
+        }
+
+        Image? image = Engine_TexImage.TryCreateImage(bytes, out hasAlpha, out _);
+        if (image is null || image.IsEmpty())
+        {
+            return null;
+        }
+
+        cpuImage = image.Duplicate() as Image;
+        return Engine_TextureUpload.CreateTexture(image);
     }
 }

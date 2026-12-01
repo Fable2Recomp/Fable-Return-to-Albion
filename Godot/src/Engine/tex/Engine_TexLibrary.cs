@@ -2996,6 +2996,24 @@ public static class Engine_TexLibrary
 			return null;
 		}
 
+		if (Engine_TextureUpload.IsD3D12Driver || entry.Semantic == TexSemantic.Ui)
+		{
+			string baseKey = Engine_TexCache.BaseKey(source);
+			if (Engine_TexCache.TryPeek(baseKey, out int peekW, out int peekH) &&
+				Engine_TexSemantic.TargetScale(peekW, peekH, Engine_TexSemantic.For(entry.Semantic)) > 1 &&
+				EnhancementIsCached(source, peekW, peekH, entry.Semantic))
+			{
+				lock (Gate)
+				{
+					if (entry.State == EnhancementState.None)
+					{
+						entry.State = EnhancementState.Enhanced;
+					}
+				}
+				return null;
+			}
+		}
+
 		using Image? original = Engine_TexImage.TryCreateImage(source, out bool hasAlpha, out _);
 		if (original is null)
 		{

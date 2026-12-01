@@ -1132,8 +1132,9 @@ public partial class Engine_PostFxEffect : CompositorEffect
         }
         Engine_PostFxSunSources.Snapshot(out Engine_PostFxSunSources.Sources sun);
 
-        bool bloomOn = Engine_PostFxParams.Bloom;
-        bool raysOn = Engine_PostFxParams.Rays;
+        bool ultraLowPost = Refii.Models.Engine_ShaderVariant.UltraLow && !Refii.Models.Engine_ClassicMaterial.Active;
+        bool bloomOn = Engine_PostFxParams.Bloom && !ultraLowPost;
+        bool raysOn = Engine_PostFxParams.Rays && !ultraLowPost;
         bool dofOn = Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
 
         RenderSceneData? sceneData = renderData.GetRenderSceneData();

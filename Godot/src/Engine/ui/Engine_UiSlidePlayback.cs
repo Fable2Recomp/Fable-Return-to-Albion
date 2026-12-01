@@ -145,11 +145,15 @@ public sealed class Engine_UiSlidePlayback
 
 	/// <summary>Elements that carry a time window in their own attributes or in any slide's commands.</summary>
 	private readonly int[] _windowed;
+	private readonly int[] _clockOrdinals;
+	private readonly (int Start, int End)[] _baseWindows;
+	private readonly Dictionary<(int Ordinal, int Slide), (int Start, int End)> _slideWindows;
 
 	private readonly float[] _values;
 	private readonly bool[] _closed;
 	private readonly int[] _slides;
 	private long _opened = long.MinValue;
+	private int _lastPresentation = int.MinValue;
 
 	/// <summary>The statement sequence at the last step (or the close): a component that comes live now does so after it.</summary>
 	private ulong _stepped;
@@ -215,11 +219,13 @@ public sealed class Engine_UiSlidePlayback
 
 		_clocks = new Clock?[count];
 		_clockOf = new int[count];
+		var clockOrdinals = new List<int>();
 		for (int i = 0; i < count; ++i)
 		{
 			if (_owned[i] is not null)
 			{
 				_clocks[i] = new Clock();
+				clockOrdinals.Add(i);
 			}
 
 			_clockOf[i] = -1;
@@ -240,6 +246,8 @@ public sealed class Engine_UiSlidePlayback
 			}
 		}
 
+		_clockOrdinals = clockOrdinals.ToArray();
+
 		if (windowsOf is not null)
 		{
 			windowed.IntersectWith(windowsOf);
@@ -247,6 +255,39 @@ public sealed class Engine_UiSlidePlayback
 
 		_windowed = new int[windowed.Count];
 		windowed.CopyTo(_windowed);
+		_baseWindows = new (int Start, int End)[count];
+		_slideWindows = new Dictionary<(int Ordinal, int Slide), (int Start, int End)>();
+		foreach (int ordinal in _windowed)
+		{
+			BgfElement element = screen.Nodes[ordinal].Element;
+			int start = element is not null && element.TryGetAttribute(TimeOffsetId, out BgfAttribute offset)
+				? offset.AsInt()
+				: int.MinValue;
+			int end = element is not null && element.TryGetAttribute(EndTimeId, out BgfAttribute until)
+				? until.AsInt()
+				: int.MaxValue;
+			int owner = _clockOf[ordinal];
+			if (owner >= 0)
+			{
+				WindowFrom(_master[owner], ordinal, ref start, ref end);
+			}
+			_baseWindows[ordinal] = (start, end);
+
+			if (owner >= 0 && _owned[owner] is { } ownerSlides)
+			{
+				for (int s = 0; s < ownerSlides.Count; ++s)
+				{
+					int sStart = start;
+					int sEnd = end;
+					WindowFrom(ownerSlides[s], ordinal, ref sStart, ref sEnd);
+					if (sStart != start || sEnd != end)
+					{
+						_slideWindows[(ordinal, s + 1)] = (sStart, sEnd);
+					}
+				}
+			}
+		}
+
 		_values = new float[count * Channels];
 		_closed = new bool[count];
 		_told = new bool?[count];
@@ -334,13 +375,21 @@ public sealed class Engine_UiSlidePlayback
 		}
 
 		_opened = long.MinValue;
+		_lastPresentation = int.MinValue;
 	}
 
 	/// <summary>
 	/// `COMMAND_PLAY` on a component: its slide runs from wherever it stands. The guest's
 	/// `sub_82426CA8` is a slide entry followed by this.
 	/// </summary>
-	public void Play(int ordinal, long now) => ClockFor(ordinal)?.SetPaused(false, now);
+	public void Play(int ordinal, long now)
+	{
+		if (ClockFor(ordinal) is { } clock)
+		{
+			clock.SetPaused(false, now);
+			_lastPresentation = int.MinValue;
+		}
+	}
 
 	/// <summary>
 	/// `COMMAND_GOTOTIME` (`sub_82BB5B60`) on the component at or above <paramref name="ordinal"/>:
@@ -363,6 +412,7 @@ public sealed class Engine_UiSlidePlayback
 		}
 
 		clock.Time = TimeAt(clock.Raw(now), clock.Duration, clock.Passes, clock.PingPong, out _);
+		_lastPresentation = int.MinValue;
 	}
 
 	private Clock? ClockFor(int ordinal)
@@ -399,20 +449,26 @@ public sealed class Engine_UiSlidePlayback
 			_opened = now;
 		}
 
-		for (int i = 0; i < _clocks.Length; ++i)
+		for (int i = 0; i < _slides.Length; ++i)
 		{
-			int wanted = i < stated.Count ? stated[i] : 0;
-			_slides[i] = wanted;
-			if (_clocks[i] is not { } clock)
-			{
-				continue;
-			}
+			_slides[i] = i < stated.Count ? stated[i] : 0;
+		}
+
+		bool anyClockChanged = false;
+		foreach (int i in _clockOrdinals)
+		{
+			int wanted = _slides[i];
+			Clock clock = _clocks[i]!;
+			int prevTime = clock.Time;
+			int prevSlide = clock.Slide;
+			bool prevLive = clock.Live;
 
 			bool live = wanted > 0 && (drawn is null || i >= drawn.Count || drawn[i]) && !_closed[i];
 			if (!live)
 			{
 				clock.Live = false;
 				clock.Stated = wanted;
+				anyClockChanged |= prevLive;
 				continue;
 			}
 
@@ -458,25 +514,30 @@ public sealed class Engine_UiSlidePlayback
 			}
 
 			_slides[i] = clock.Slide;
+			anyClockChanged |= !prevLive || clock.Time != prevTime || clock.Slide != prevSlide || _entering == sequence;
 		}
 
 		_stepped = sequence;
 		timed?.Invoke(now);
 		int presentation = (int)System.Math.Min(now - _opened, int.MaxValue);
-		for (int i = 0; _evaluatesTracks && i < _tracks.Length; ++i)
+		if (_evaluatesTracks && (anyClockChanged || presentation != _lastPresentation || _entering == sequence))
 		{
-			if (!_trackOn[i] || _trackChannel[i] is not { } channel)
+			_lastPresentation = presentation;
+			for (int i = 0; i < _tracks.Length; ++i)
 			{
-				continue;
-			}
+				if (!_trackOn[i] || _trackChannel[i] is not { } channel)
+				{
+					continue;
+				}
 
-			BgfAnimation track = _tracks[i];
-			if (InheritedTime(track.ElementOrdinal, presentation) is not { } t)
-			{
-				continue;
-			}
+				BgfAnimation track = _tracks[i];
+				if (InheritedTime(track.ElementOrdinal, presentation) is not { } t)
+				{
+					continue;
+				}
 
-			_values[(track.ElementOrdinal * Channels) + (int)channel] = track.Evaluate(t);
+				_values[(track.ElementOrdinal * Channels) + (int)channel] = track.Evaluate(t);
+			}
 		}
 
 		foreach (int i in _windowed)
@@ -500,18 +561,16 @@ public sealed class Engine_UiSlidePlayback
 		return clock.Live ? clock.Time : null;
 	}
 
-	/// <summary>The element's window: its own attributes, overridden by its clock's playing slide.</summary>
+	/// <summary>The element's window: precomputed base attributes and master slide overridden by active slide.</summary>
 	private Engine_UiTimeline.Window Window(int ordinal)
 	{
-		BgfElement element = _screen.Nodes[ordinal].Element;
-		int start = element.TryGetAttribute(TimeOffsetId, out BgfAttribute offset) ? offset.AsInt() : int.MinValue;
-		int end = element.TryGetAttribute(EndTimeId, out BgfAttribute until) ? until.AsInt() : int.MaxValue;
+		(int start, int end) = _baseWindows[ordinal];
 		int owner = _clockOf[ordinal];
-		if (owner >= 0 && _clocks[owner] is { Slide: > 0 } clock && _owned[owner] is { } slides &&
-			clock.Slide <= slides.Count)
+		if (owner >= 0 && _clocks[owner] is { Slide: > 0 } clock &&
+			_slideWindows.TryGetValue((ordinal, clock.Slide), out (int Start, int End) slideWindow))
 		{
-			WindowFrom(_master[owner], ordinal, ref start, ref end);
-			WindowFrom(slides[clock.Slide - 1], ordinal, ref start, ref end);
+			start = slideWindow.Start;
+			end = slideWindow.End;
 		}
 
 		return new Engine_UiTimeline.Window(ordinal, start, end);
@@ -552,6 +611,7 @@ public sealed class Engine_UiSlidePlayback
 	private void Enter(int owner, Clock clock, int slide, long now, bool play, ulong sequence)
 	{
 		_entering = sequence;
+		_lastPresentation = int.MinValue;
 		List<BgfSlide> slides = _owned[owner]!;
 		slide = System.Math.Clamp(slide, 1, slides.Count);
 		BgfSlide record = slides[slide - 1];

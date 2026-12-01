@@ -110,6 +110,7 @@ public partial class Engine_FxAdditiveLayer : Node
     /// <summary>Whether ONE/ONE particles should be drawn on the layer this frame: the layer is up
     /// and the post chain both runs and can reach the colour layer to add it in.</summary>
     public static bool Present =>
+        !Refii.Models.Engine_ShaderVariant.UltraLow &&
         _current is not null && GodotObject.IsInstanceValid(_current) && _current.IsInsideTree() &&
         _current._enabled && _current._usable && Refii.Lighting.Engine_PostFxParams.Enabled &&
         Refii.Lighting.Engine_PostFxRoute.LayersReachScreen &&

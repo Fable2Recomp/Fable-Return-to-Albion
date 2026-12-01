@@ -404,9 +404,18 @@ public static class Engine_TexCache
 			uint length = BinaryPrimitives.ReadUInt32LittleEndian(header[25..]);
 			uint deflatedLength = BinaryPrimitives.ReadUInt32LittleEndian(header[29..]);
 
-			if (width <= 0 || height <= 0 || length == 0 || length > int.MaxValue ||
+			if (width <= 0 || height <= 0 || width > Image.MaxWidth || height > Image.MaxHeight ||
+				(int)format < 0 || format >= Image.Format.Max ||
+				length == 0 || length > int.MaxValue ||
 				faceCount < 1 || faceCount > Engine_TexCube.FaceCount ||
 				deflatedLength == 0 || deflatedLength > int.MaxValue)
+			{
+				Interlocked.Increment(ref _misses);
+				return false;
+			}
+
+			if (TryExpectedFaceDataSize(width, height, mipmaps, format, out long expectedLength) &&
+				expectedLength != length)
 			{
 				Interlocked.Increment(ref _misses);
 				return false;
@@ -471,6 +480,67 @@ public static class Engine_TexCache
 		}
 
 		Interlocked.Increment(ref _hits);
+		return true;
+	}
+
+	private static bool TryExpectedFaceDataSize(
+		int width, int height, bool mipmaps, Image.Format format, out long expectedBytes)
+	{
+		(int blockW, int blockH, int blockBytes) = format switch
+		{
+			Image.Format.L8 or Image.Format.R8 => (1, 1, 1),
+			Image.Format.La8 or Image.Format.Rg8 or Image.Format.Rgba4444 or
+				Image.Format.Rgb565 or Image.Format.Rh or Image.Format.R16 or Image.Format.R16I => (1, 1, 2),
+			Image.Format.Rgb8 => (1, 1, 3),
+			Image.Format.Rgba8 or Image.Format.Rf or Image.Format.Rgh or
+				Image.Format.Rgbe9995 or Image.Format.Rg16 or Image.Format.Rg16I => (1, 1, 4),
+			Image.Format.Rgbh or Image.Format.Rgb16 or Image.Format.Rgb16I => (1, 1, 6),
+			Image.Format.Rgf or Image.Format.Rgbah or Image.Format.Rgba16 or Image.Format.Rgba16I => (1, 1, 8),
+			Image.Format.Rgbf => (1, 1, 12),
+			Image.Format.Rgbaf => (1, 1, 16),
+			Image.Format.Dxt1 or Image.Format.RgtcR or Image.Format.Etc or
+				Image.Format.Etc2R11 or Image.Format.Etc2R11S or
+				Image.Format.Etc2Rgb8 or Image.Format.Etc2Rgb8A1 => (4, 4, 8),
+			Image.Format.Dxt3 or Image.Format.Dxt5 or Image.Format.RgtcRg or
+				Image.Format.BptcRgba or Image.Format.BptcRgbf or Image.Format.BptcRgbfu or
+				Image.Format.Etc2Rg11 or Image.Format.Etc2Rg11S or Image.Format.Etc2Rgba8 or
+				Image.Format.Etc2RaAsRg or Image.Format.Dxt5RaAsRg or
+				Image.Format.Astc4X4 or Image.Format.Astc4X4Hdr => (4, 4, 16),
+			Image.Format.Astc8X8 or Image.Format.Astc8X8Hdr => (8, 8, 16),
+			_ => (0, 0, 0),
+		};
+
+		if (blockBytes == 0)
+		{
+			expectedBytes = 0;
+			return false;
+		}
+
+		long total = 0;
+		int w = width;
+		int h = height;
+		while (true)
+		{
+			long blocksX = ((long)w + blockW - 1) / blockW;
+			long blocksY = ((long)h + blockH - 1) / blockH;
+			long levelBytes = blocksX * blocksY * blockBytes;
+			if (levelBytes > int.MaxValue - total)
+			{
+				expectedBytes = -1;
+				return true;
+			}
+
+			total += levelBytes;
+			if (!mipmaps || (w == 1 && h == 1))
+			{
+				break;
+			}
+
+			w = Math.Max(1, w >> 1);
+			h = Math.Max(1, h >> 1);
+		}
+
+		expectedBytes = total;
 		return true;
 	}
 

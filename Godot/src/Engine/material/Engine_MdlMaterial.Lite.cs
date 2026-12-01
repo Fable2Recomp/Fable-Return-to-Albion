@@ -220,10 +220,12 @@ public static partial class Engine_MdlMaterial
         if (Engine_VertexLitProps.Marks(path, foliage: cutout, grass: grass, character: character, on: vertexLitOn))
         {
             defines.Add(Engine_VertexLitProps.Define);
-            if (Engine_VertexLitProps.NoSpecularOn && (facts & FactPbr) == 0)
-            {
-                defines.Add(Engine_VertexLitProps.NoSpecularDefine);
-            }
+        }
+
+        if (Engine_VertexLitProps.Marks(path, foliage: cutout, grass: grass, character: character, on: Engine_VertexLitProps.NoSpecularOn) &&
+            (facts & FactPbr) == 0)
+        {
+            defines.Add(Engine_VertexLitProps.NoSpecularDefine);
         }
 
         if (Engine_FlatCutouts.Marks(path, cutout: cutout, blended: (facts & FactBlended) != 0, grass: grass, character: character, on: flatCutoutsOn) ||

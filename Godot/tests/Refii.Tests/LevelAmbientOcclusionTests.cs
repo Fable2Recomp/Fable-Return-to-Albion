@@ -297,7 +297,7 @@ public sealed class LevelAmbientOcclusionTests
 		// Verify combined_ao uses unified horizon-union fable_combine_ao(ao, baked_ao, screen_ao) on desktop
 		// while preserving FABLE_LITE mobile expressions and direct light modulation via fable_direct_ao_for_light.
 		AssertThat(standardBody.Contains("float combined_ao = fable_combine_ao(ao, baked_ao, screen_ao);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(standardBody.Contains("float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * max(baked_ao, 0.0)), step(0.5, FABLE_UNIFIED));", StringComparison.Ordinal)).IsTrue();
+		AssertThat(standardBody.Contains("float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * min(max(baked_ao, 0.0), lite_plant_terr_ao) * lite_plant_root_ao), step(0.5, FABLE_UNIFIED));", StringComparison.Ordinal)).IsTrue();
 		AssertThat(standardBody.Contains("fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL)", StringComparison.Ordinal)).IsTrue();
 		AssertThat(terrainBody.Contains("float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS)), step(0.5, FABLE_UNIFIED));", StringComparison.Ordinal)).IsTrue();
 		AssertThat(terrainBody.Contains("fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL)", StringComparison.Ordinal)).IsTrue();

@@ -234,7 +234,7 @@ public sealed class LeanVaryingsTests
         AssertThat(Declares(modern, "v_prop_ground_height")).IsFalse();
         AssertThat(Declares(modern, "v_tree_fade")).IsFalse();
         AssertThat(Stage(modern, "vertex").Contains("v_prop_ground_height = fable_vertex_prop_ground_ao(COLOR.a, world_at).y", StringComparison.Ordinal)).IsTrue();
-        AssertThat(Stage(modern, "fragment").Contains("fable_near_prop_baked_ao(COLOR.a, fable_world, v_prop_ground_height)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(Stage(modern, "fragment").Contains("fable_near_prop_baked_ao(COLOR.a, fable_world, ao_normal, v_prop_ground_height)", StringComparison.Ordinal)).IsTrue();
         // Nothing else of the modern model's pixel stage reads COLOR's rgb.
         AssertThat(Regex.IsMatch(Stage(modern, "fragment"), @"\bCOLOR\b(?!\.a\b)")).IsFalse();
 

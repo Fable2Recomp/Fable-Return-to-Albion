@@ -264,10 +264,10 @@ public static partial class RuntimeCVarsGodot
             + "and lamps are unaffected."),
 
         new(Refii.Lighting.Engine_BakePolicy.Key, DisplayCategory, RuntimeCVarType.String,
-            Refii.Lighting.Engine_BakePolicy.OffValue,
-            "Mobile renderer: when lamp and torch shadows are baked on-device and drawn from the stored result. "
+            Refii.Lighting.Engine_BakePolicy.WhilePlayingValue,
+            "Mobile renderer: when lamp shadows and ground AO are baked on-device and drawn from the stored result. "
             + "'true' (Before playing): Play bakes every area first, lamp shadows and ground AO, about 2.5 GB; "
-            + "'while_playing': each area's lamp shadows bake the first time it is entered, no ground AO; "
+            + "'while_playing': each area's lamp shadows and ground AO bake the first time it is entered; "
             + "'false' (Off): none, and baked files are ignored. Applies at the next launch.",
             Refii.Lighting.Engine_BakePolicy.Options,
             Capabilities: SettingCapabilities.MobileRenderer,

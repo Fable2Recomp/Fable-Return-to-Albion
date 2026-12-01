@@ -333,9 +333,47 @@ public static class Engine_LevelLights
 	/// </summary>
 	private static readonly List<Light3D> FxRegistry = new();
 
+	private static readonly HashSet<string> RelevantConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+	{
+		"graphics_preset",
+		"placed_light_scale",
+		"placed_light_range",
+		"placed_light_reach_scale",
+		"placed_light_fade",
+		"placed_light_limit",
+		"placed_light_shadows",
+		"placed_shadow_limit",
+		"placed_shadow_range",
+		"building_interior_light_scale",
+		"building_interior_light_reach_scale",
+		"floating_light_softness",
+		"ambient_scale",
+		"interior_ambient_scale",
+		"building_interior_ambient_scale",
+		"baked_ao_enabled",
+		"baked_ao_strength",
+		"terrain_ao_strength",
+		"terrain_ao_resolution",
+		"static_shadow_resolution",
+		"android_baked_shadows",
+		"sun_shadow_distance",
+		"sun_shadow_splits",
+		"sun_shadow_map",
+		"sun_light_scale",
+		"gi_half_resolution",
+		"sdfgi_enabled",
+		Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey,
+	};
+
 	static Engine_LevelLights()
 	{
-		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (_, _) => ReloadConfig();
+		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (key, _) =>
+		{
+			if (string.IsNullOrEmpty(key) || RelevantConfigKeys.Contains(key))
+			{
+				ReloadConfig();
+			}
+		};
 	}
 
 	/// <summary>The fixture's reach as BUILT, before any live scaling, kept so a sweep can be

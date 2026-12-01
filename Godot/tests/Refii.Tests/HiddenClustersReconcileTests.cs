@@ -101,7 +101,8 @@ public sealed class HiddenClustersReconcileTests
             Engine_BodyVariants.Enabled = true;
             AssertThat(Engine_HiddenClusters.Apply(node, 0x5678u)).IsEqual(0);
             AssertThat(node.Mesh).IsSame(both);
-            AssertThat(node.GetSurfaceOverrideMaterial(1)).IsNull();
+            AssertThat(node.GetSurfaceOverrideMaterialCount()).IsEqual(1);
+            AssertThat(node.GetSurfaceOverrideMaterial(0)).IsNull();
 
             // Both let go: the source again, nothing collapsed, and so it stays.
             Engine_HiddenClusters.SetDisplacedSurfaces(node, UInt128.Zero);

@@ -28,8 +28,8 @@ void fable_gather_ground_taps(vec2 base_f, out vec4 g, out vec4 h) {
 	h = fable_terrain_ao_height.x + (lo * 255.0 + hi * 65280.0) * (fable_terrain_ao_height.y * (1.0 / 65535.0));
 }
 
-/// fable_evaluate_prop_baked_ao with its four taps gathered: the same tests, weights and fade.
-float fable_gather_prop_baked_ao(float color_alpha, vec3 world_pos) {
+/// fable_evaluate_prop_baked_ao_normal with its four taps gathered: outward wall push, underside reject, and asymmetric ledge weighting.
+float fable_gather_prop_baked_ao(float color_alpha, vec3 world_pos, vec3 world_normal) {
 	if (FABLE_UNIFIED <= 0.5 || FABLE_AO_STRENGTH <= 0.001) {
 		return 1.0;
 	}
@@ -41,12 +41,28 @@ float fable_gather_prop_baked_ao(float color_alpha, vec3 world_pos) {
 	}
 	float min_h = fable_terrain_ao_height.x;
 	float span_h = fable_terrain_ao_height.y;
-	if (world_pos.y < min_h - 0.45 || world_pos.y > min_h + span_h + 0.45) {
+	if (world_pos.y < min_h - 0.55 || world_pos.y > min_h + span_h + 0.65) {
 		return vertex_ao * inst_ao;
 	}
+	float down_reject = smoothstep(-0.45, -0.05, world_normal.y);
+	if (down_reject <= 0.001) {
+		return vertex_ao * inst_ao;
+	}
+	float up_ny = clamp(world_normal.y, 0.0, 1.0);
+	float horiz_share = smoothstep(0.15, 0.65, up_ny);
+	vec2 n_xz = vec2(world_normal.x, world_normal.z);
+	float n_xz_len = length(n_xz);
+	vec2 texel_metres = vec2(
+		1.0 / max(fable_terrain_ao_height.z * fable_terrain_ao_rect.z, 2.0),
+		1.0 / max(fable_terrain_ao_height.w * fable_terrain_ao_rect.w, 2.0));
+	vec2 outward_reach = clamp(texel_metres * 1.15, vec2(0.09), vec2(0.14));
+	vec2 sample_xz = world_pos.xz;
+	if (n_xz_len > 1e-3) {
+		sample_xz += (n_xz / n_xz_len) * outward_reach * (1.0 - 0.65 * horiz_share);
+	}
 	vec2 grid_uv = vec2(
-		(-world_pos.x - fable_terrain_ao_rect.x) * fable_terrain_ao_rect.z,
-		(world_pos.z - fable_terrain_ao_rect.y) * fable_terrain_ao_rect.w);
+		(-sample_xz.x - fable_terrain_ao_rect.x) * fable_terrain_ao_rect.z,
+		(sample_xz.y - fable_terrain_ao_rect.y) * fable_terrain_ao_rect.w);
 	if (grid_uv.x < 0.0 || grid_uv.x > 1.0 || grid_uv.y < 0.0 || grid_uv.y > 1.0) {
 		return vertex_ao * inst_ao;
 	}
@@ -56,12 +72,17 @@ float fable_gather_prop_baked_ao(float color_alpha, vec3 world_pos) {
 	vec4 g;
 	vec4 h;
 	fable_gather_ground_taps(base_f, g, h);
-	vec4 hw = vec4(1.0) - smoothstep(vec4(0.06), vec4(0.42), abs(vec4(world_pos.y) - h));
+	float inner_h = mix(0.03, 0.05, horiz_share);
+	float outer_h = mix(0.42, 0.32, horiz_share);
+	vec4 dy = vec4(world_pos.y) - h;
+	vec4 hw = (vec4(1.0) - smoothstep(vec4(0.05), vec4(0.26), max(-dy, vec4(0.0))))
+		* (vec4(1.0) - smoothstep(vec4(inner_h), vec4(outer_h), max(dy, vec4(0.0))));
 	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
 	float sum_w = dot(b, hw);
-	float bilin_occ = dot(b, (vec4(1.0) - g) * hw);
-	float boost = mix(1.18, 1.0, min(sum_w, 1.0));
-	float ground_contact_ao = max(1.0 - bilin_occ * boost, 0.08);
+	float bilin_occ = dot(b, (vec4(1.0) - g) * hw) * down_reject;
+	float boost = mix(1.22, 1.0, min(sum_w, 1.0));
+	float min_wall_floor = mix(0.18, 0.05, horiz_share);
+	float ground_contact_ao = max(1.0 - bilin_occ * boost, min_wall_floor);
 	return vertex_ao * min(inst_ao, ground_contact_ao);
 }
 #endif
@@ -149,12 +170,12 @@ float fable_prop_baked_ao_from_vertex(vec4 ao) {
 /// pixel's taps lies within the reach's 0.58 m over the match of the floor its triangle's vertices
 /// interpolate: a walkable floor that steps further than that under one triangle (a stair or a
 /// ledge under a large face) can lose its contact shadow there.
-float fable_near_prop_baked_ao(float color_alpha, vec3 world_pos, float vertex_height) {
+float fable_near_prop_baked_ao(float color_alpha, vec3 world_pos, vec3 world_normal, float vertex_height) {
 	if (fable_terrain_ao_height.z <= 1.5 || abs(vertex_height) < FABLE_NEAR_GROUND_REACH) {
 #ifdef FABLE_GATHER_GROUND_AO
-		return fable_gather_prop_baked_ao(color_alpha, world_pos);
+		return fable_gather_prop_baked_ao(color_alpha, world_pos, world_normal);
 #else
-		return fable_evaluate_prop_baked_ao(color_alpha, world_pos);
+		return fable_evaluate_prop_baked_ao_normal(color_alpha, world_pos, world_normal);
 #endif
 	}
 	if (FABLE_UNIFIED <= 0.5 || FABLE_AO_STRENGTH <= 0.001) {

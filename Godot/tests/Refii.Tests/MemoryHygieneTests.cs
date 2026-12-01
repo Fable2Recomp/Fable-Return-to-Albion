@@ -32,11 +32,16 @@ public sealed class MemoryHygieneTests
         var multiMeshNode = new MultiMeshInstance3D();
         root.AddChild(meshNode);
         root.AddChild(multiMeshNode);
+        try
+        {
+            Engine_MemoryHygiene.ForgetMeshCopies(root);
 
-        Engine_MemoryHygiene.ForgetMeshCopies(root);
-
-        AssertThat(meshNode.Mesh).IsNull();
-        root.QueueFree();
+            AssertThat(meshNode.Mesh).IsNull();
+        }
+        finally
+        {
+            root.Free();
+        }
     }
 
     [TestCase]

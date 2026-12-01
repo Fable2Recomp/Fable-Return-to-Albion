@@ -180,7 +180,7 @@ public static class Engine_GroundShading
     };
 
     public static string Level(IReadOnlyDictionary<string, string> values) =>
-        Parse(Engine_RefiiConfig.String(values, Key, Engine_ShaderVariant.UltraLow ? Fastest : Default));
+        Parse(Engine_RefiiConfig.String(values, Key, Default));
 
     public static bool GatherWanted(IReadOnlyDictionary<string, string> values) =>
         Engine_RefiiConfig.Bool(values, GatherKey, true);
@@ -631,7 +631,7 @@ public static class Engine_VertexLitProps
 
     private static readonly Lazy<bool> NoSpecularChosen = new(() =>
     {
-        if (Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite || !Engine_ShaderVariant.NoStaticShadowsOn)
+        if (Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite)
         {
             return false;
         }
@@ -731,6 +731,7 @@ public static class Engine_TranslucentPass
 
     public static string KeyPart(MdlInfo info) =>
         KeyPart(On.Value || Engine_CharacterCull.On || Engine_CharacterShading.On.Any ||
-            Engine_VertexLitProps.On || Engine_FlatCutouts.On || Engine_FlatCutouts.SwayingOn ||
+            Engine_VertexLitProps.On || Engine_VertexLitProps.NoSpecularOn ||
+            Engine_FlatCutouts.On || Engine_FlatCutouts.SwayingOn ||
             Engine_MobileCutoutPrepass.On, info.SkinnedCount);
 }

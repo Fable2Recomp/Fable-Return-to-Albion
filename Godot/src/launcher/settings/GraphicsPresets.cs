@@ -33,7 +33,7 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 24;
+    public const int Revision = 25;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -121,9 +121,12 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.NormalMapsKey] = "full",
             [Refii.Models.Engine_FlatLeaves.Key] = "false",
             [Refii.Models.Engine_FlatCutouts.Key] = "false",
+            [Refii.Models.Engine_FlatCutouts.SwayingKey] = "false",
             [Refii.Models.Engine_VertexLitProps.Key] = "false",
             [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "false",
             [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = "false",
+            [Refii.Models.Engine_ShaderVariant.HalfPrecisionLightingKey] = "false",
+            [Refii.Models.Engine_LeanVaryings.MediumpKey] = "false",
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = Refii.Level.Engine_AtmosphereExtinctionLut.FogDefault,
             [Refii.Lighting.Engine_LeanModern.Key] = "false",
@@ -135,8 +138,24 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "false",
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "false",
-            ["render_scaler"] = "fsr",
-            ["fsr_quality"] = "ultra_quality",
+            [Refii.Models.Engine_CharacterShading.LiteKey] = "false",
+            [Refii.Models.Engine_CharacterCull.Key] = "false",
+            [Refii.Models.Engine_CharacterShading.NormalMapsKey] = "full",
+            [Refii.Models.Engine_CharacterShading.GroundAoKey] = "near",
+            [Refii.Models.Engine_CharacterFarLods.Key] = "0",
+            [Refii.Models.Engine_TranslucentPass.Key] = "false",
+            [Refii.Entities.Engine_CharacterLevers.LodBiasKey] = "1",
+            [Refii.Entities.Engine_CharacterLevers.FarShadingKey] = "0",
+            [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "0",
+            ["far_rig_pose_hz"] = "0",
+            [Refii.Game.GameEntities.PoseFullRateRadiusKey] = "0",
+            [Refii.Entities.Engine_EntityPropLevers.BatchesKey] = Refii.Entities.Engine_EntityPropLevers.Auto,
+            [Refii.Entities.Engine_EntityPropLevers.LodBiasKey] = "1",
+            [Refii.Entities.Engine_EntityPropLevers.DistanceKey] = "1",
+            [Refii.Models.Engine_FurShells.Key] = "0",
+            [Refii.Models.Engine_FurShellLods.Key] = "false",
+            ["render_scaler"] = "bilinear",
+            ["fsr_quality"] = "custom",
             ["render_scale_percent"] = "100",
             ["screen_space_aa"] = "fxaa",
             ["sdfgi_enabled"] = "false",
@@ -189,9 +208,13 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.NormalMapsKey] = "off",
             [Refii.Models.Engine_FlatLeaves.Key] = "true",
             [Refii.Models.Engine_FlatCutouts.Key] = "true",
+            [Refii.Models.Engine_FlatCutouts.SwayingKey] = "true",
             [Refii.Models.Engine_VertexLitProps.Key] = "false",
+            [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "true",
             [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = "true",
-            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Fastest,
+            [Refii.Models.Engine_ShaderVariant.HalfPrecisionLightingKey] = "true",
+            [Refii.Models.Engine_LeanVaryings.MediumpKey] = "true",
+            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = "table",
             [Refii.Lighting.Engine_LeanModern.Key] = "true",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "2",
@@ -202,7 +225,22 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "true",
-            ["fsr_quality"] = "performance",
+            [Refii.Models.Engine_CharacterShading.LiteKey] = "true",
+            [Refii.Models.Engine_CharacterCull.Key] = "true",
+            [Refii.Models.Engine_CharacterShading.NormalMapsKey] = "fast",
+            [Refii.Models.Engine_CharacterShading.GroundAoKey] = "near",
+            [Refii.Models.Engine_CharacterFarLods.Key] = "4",
+            [Refii.Models.Engine_TranslucentPass.Key] = "true",
+            [Refii.Entities.Engine_CharacterLevers.LodBiasKey] = "0.5",
+            [Refii.Entities.Engine_CharacterLevers.FarShadingKey] = "12",
+            [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "15",
+            ["far_rig_pose_hz"] = "10",
+            [Refii.Game.GameEntities.PoseFullRateRadiusKey] = "15",
+            [Refii.Entities.Engine_EntityPropLevers.BatchesKey] = Refii.Entities.Engine_EntityPropLevers.Cells,
+            [Refii.Entities.Engine_EntityPropLevers.LodBiasKey] = "0.5",
+            [Refii.Entities.Engine_EntityPropLevers.DistanceKey] = "0.6",
+            [Refii.Models.Engine_FurShells.Key] = "2",
+            [Refii.Models.Engine_FurShellLods.Key] = "true",
             ["screen_space_aa"] = "off",
             ["volumetric_fog"] = "false",
             ["water_quality"] = "low",
@@ -243,7 +281,6 @@ public static class GraphicsPresets
         WithOverrides(ForwardBalanced, new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [Refii.Models.Engine_ShaderVariant.Key] = "lite",
-            ["fsr_quality"] = "quality",
             ["volumetric_fog"] = "false",
             ["water_quality"] = "low",
             ["sun_shadow_splits"] = "2",
@@ -272,8 +309,6 @@ public static class GraphicsPresets
     private static readonly IReadOnlyDictionary<string, string> ForwardHigh =
         WithOverrides(ForwardBalanced, new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["render_scaler"] = "bilinear",
-            ["fsr_quality"] = "custom",
             ["screen_space_aa"] = "smaa",
             ["sdfgi_enabled"] = "true",
             ["water_quality"] = "high",
@@ -404,7 +439,7 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "true",
-            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Fastest,
+            [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
         });
 
     private static readonly IReadOnlyDictionary<string, string> MobileLowBase =
@@ -512,11 +547,11 @@ public static class GraphicsPresets
         return Canonical(preset) switch
         {
             UltraLow when mobile => "40% resolution, Ultra Low shaders (unshaded leaves & cut-outs, vertex-lit props, flat bumps), 4 lamps & tree billboards for maximum FPS.",
-            UltraLow => "FSR Performance, Ultra Low shaders (vertex-lit props, flat leaves & cut-outs, shadowless), tree billboards & 25% foliage for integrated GPUs.",
+            UltraLow => "Native 100%, Ultra Low shaders (no-specular props, flat leaves & cut-outs, shadowless), lean characters, tree billboards & 25% foliage for integrated GPUs.",
             Low when mobile => "45% resolution, Lite shaders (normal maps on, depth-first hedges), 8 lamps & tree billboards — balanced mobile endurance.",
-            Low => "FSR Quality (67%), Lite shaders, fast static shadows, fog off & 1 cubemap lamp shadow — high FPS on entry-level GPUs.",
+            Low => "Native 100%, Lite shaders, fast static shadows, fog off & 1 cubemap lamp shadow — high FPS on entry-level GPUs.",
             Balanced when mobile => "50% resolution, Lite shaders, 2048 sun shadows where cast, 16 lamps, 75% foliage & tree billboards.",
-            Balanced => "FSR Ultra Quality (77%), Full shaders, volumetric fog, 2048 sun shadows & 2 cubemap lamp shadows — crisp 60 FPS target.",
+            Balanced => "Native 100%, Full shaders, volumetric fog, 2048 sun shadows & 2 cubemap lamp shadows — crisp 60 FPS target.",
             High when mobile => "67% resolution, 120 m 3-cascade-grade sun shadows, 32 lamps, full foliage, terrain bumps & distant billboards.",
             High => "Native 100%, SMAA, real-time SDFGI global illumination, 4096 sun & 4 cubemap lamp shadows — recommended for discrete GPUs.",
             Ultra when mobile => "85% resolution, Full shaders, HDR 2D color, High water, 200 m 4096 sun shadows & real distant trees.",

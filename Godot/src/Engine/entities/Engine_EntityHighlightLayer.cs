@@ -253,7 +253,8 @@ public partial class Engine_EntityHighlightLayer : Node
             RenderTargetClearMode = SubViewport.ClearMode.Always,
             Msaa3D = Viewport.Msaa.Disabled,
             UseDebanding = false,
-            UseHdr2D = true,
+            UseHdr2D = false,
+            UseOcclusionCulling = false,
             PositionalShadowAtlasSize = 0,
             World3D = _host!.World3D,
         };
@@ -427,7 +428,7 @@ public partial class Engine_EntityHighlightLayer : Node
         // need not run every frame, and a highlight lasts until the guest clears it.
         Array.Clear(_targets, 0, Slots);
         bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
-            Gather(main.GlobalPosition, _targets);
+            Gather(main, main.GlobalPosition, _targets);
         _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
 
         // The stated width, read here because this is the main thread; the post chain runs on
@@ -524,15 +525,17 @@ public partial class Engine_EntityHighlightLayer : Node
     private static float Quantise(float v) => MathF.Round(Math.Clamp(v, 0f, 1f) * 255f) / 255f;
 
     /// <summary>Each lit slot's colour, alpha and world box, for this frame's camera. False
-    /// when no slot is lit.</summary>
-    private static bool Gather(Vector3 camera, Target[] targets)
+    /// when no slot is lit or visible inside the camera frustum.</summary>
+    private static bool Gather(Camera3D? cam, Vector3 camera, Target[] targets)
     {
         bool any = false;
         Engine_EntityHighlight.CopyActive(ActiveScratch);
         for (int i = 0; i < ActiveScratch.Count; ++i)
         {
             Engine_EntityHighlight.Lit lit = ActiveScratch[i];
-            if (lit.Slot < 1 || lit.Slot > Slots || !TryBounds(lit.Node, out Aabb box))
+            if (lit.Slot < 1 || lit.Slot > Slots ||
+                !TryBounds(lit.Node, out Aabb box) ||
+                !IsBoxVisibleInFrustum(cam, box))
             {
                 continue;
             }
@@ -549,6 +552,42 @@ public partial class Engine_EntityHighlightLayer : Node
         }
 
         return any;
+    }
+
+    private static bool IsBoxVisibleInFrustum(Camera3D? cam, Aabb box)
+    {
+        if (cam is null)
+        {
+            return true;
+        }
+
+        Aabb grown = Engine_EntityHighlight.GrowHighlightBounds(box);
+        Vector3 min = grown.Position;
+        Vector3 max = grown.End;
+        Transform3D invView = cam.GlobalTransform.AffineInverse();
+        Projection proj = cam.GetCameraProjection();
+        float near = cam.Near;
+        float far = cam.Far;
+
+        int outLeft = 0, outRight = 0, outBottom = 0, outTop = 0, outNear = 0, outFar = 0;
+        for (int c = 0; c < 8; c++)
+        {
+            var corner = new Vector3(
+                (c & 1) != 0 ? max.X : min.X,
+                (c & 2) != 0 ? max.Y : min.Y,
+                (c & 4) != 0 ? max.Z : min.Z);
+            Vector3 v = invView * corner;
+            float depth = -v.Z;
+            Vector4 clip = proj * new Vector4(v.X, v.Y, v.Z, 1f);
+            if (clip.X + clip.W < 0f) outLeft++;
+            if (clip.W - clip.X < 0f) outRight++;
+            if (clip.Y + clip.W < 0f) outBottom++;
+            if (clip.W - clip.Y < 0f) outTop++;
+            if (depth < near) outNear++;
+            if (depth > far) outFar++;
+        }
+
+        return outLeft < 8 && outRight < 8 && outBottom < 8 && outTop < 8 && outNear < 8 && outFar < 8;
     }
 
     private const int WidthPollIntervalFrames = 30;

@@ -577,8 +577,15 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	/// <summary>Shortest gap between sprite reports; this is a diagnostic, not a feed.</summary>
 	private const ulong ReportGapMsec = 1000;
 
+	private static readonly bool LogWorldSprites =
+		System.Environment.GetEnvironmentVariable("REFII_LOG_WORLD_SPRITES") == "1";
+
 	private void Report(int shown)
 	{
+		if (!LogWorldSprites)
+		{
+			return;
+		}
 		// Time-gated before the line is built: the dedup below compares the finished string,
 		// which embeds a camera-dependent canvas position, so without the gate this allocated
 		// (and usually printed) every frame. Allocation rate drives GC pauses (see

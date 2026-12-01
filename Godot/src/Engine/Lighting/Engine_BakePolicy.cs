@@ -55,10 +55,10 @@ public static class Engine_BakePolicy
 	/// <summary>True on low-RAM hardware or when running the Mobile renderer, where bake memory and TDR budgets are tight.</summary>
 	public static bool ConstrainedBake => Engine_MemoryTier.IsLowRam || Engine_Platform.IsMobileRenderer;
 
-	/// <summary>The player's choice. Anything unknown reads as off.</summary>
+	/// <summary>The player's choice. Defaults to While playing when unset; anything unknown reads as off.</summary>
 	/// <param name="values">The runtime configuration's values.</param>
 	public static Mode Chosen(IReadOnlyDictionary<string, string> values) =>
-		values.TryGetValue(Key, out string? raw) ? Parse(raw) : Mode.Off;
+		values.TryGetValue(Key, out string? raw) ? Parse(raw) : Mode.WhilePlaying;
 
 	/// <summary>A stored value's mode: "true" or "1" before playing, "while_playing" while playing, anything else off.</summary>
 	/// <param name="raw">The value as refii.toml stores it, quoted or not.</param>
@@ -76,8 +76,8 @@ public static class Engine_BakePolicy
 	{
 		Mode.BeforePlaying => "Play bakes every area before the game starts. It can take hours the first time and "
 			+ "needs about 2.5 GB of space. You can cancel and carry on next time.",
-		Mode.WhilePlaying => "Each area bakes the first time you enter it, with up to a minute of stutter. "
-			+ "The soft shadow where objects meet the ground is left out.",
+		Mode.WhilePlaying => "Each area bakes its lamp shadows and ground AO the first time you enter it, with some "
+			+ "load stutter.",
 		_ => "No baked shadows from lamps and torches: no baking and no space used.",
 	};
 
@@ -100,7 +100,7 @@ public static class Engine_BakePolicy
 	}
 
 	/// <summary>Whether a level's background bake during play includes ground AO.</summary>
-	public static bool InGameBakesAo => !ConstrainedBake;
+	public static bool InGameBakesAo => true;
 
 	/// <summary>
 	/// Whether a level's shadow and ground-AO GPU bakes share one persistent local <see cref="Godot.RenderingDevice"/>

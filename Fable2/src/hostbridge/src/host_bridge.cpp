@@ -4586,12 +4586,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
     // record+24 (`v15 = v10[6] - 1; v10[6] = v15;`). At zero the record is erased and the
     // effect's owner is told, so `record+24 > 0` is the guest's stated liveness. The has-work
     // body is virtual and differs per particle class, so it is not transcribed here.
-    struct EffectWork {
+    struct EffectWorkSlot {
         uint32_t instance;
         uint32_t working;
     };
     constexpr uint32_t kMaxEffectRegistry = 2048u;
-    EffectWork registry[kMaxEffectRegistry];
+    constexpr uint32_t kRegistryHashCap = 4096u;
+    constexpr uint32_t kRegistryHashMask = kRegistryHashCap - 1u;
+    EffectWorkSlot registry_table[kRegistryHashCap] = {};
     uint32_t registry_count = 0u;
     {
         const uint32_t rbegin = read32(refii::guest::Address(0x8349E480u));
@@ -4611,15 +4613,22 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
                         continue;
                     }
 
-                    registry[registry_count].instance = instance;
-                    registry[registry_count].working = __builtin_bswap32(entry[6]);
+                    const uint32_t working = __builtin_bswap32(entry[6]);
+                    uint32_t slot = (instance * 2654435761u) & kRegistryHashMask;
+                    for (uint32_t p = 0u; p < kRegistryHashCap; ++p) {
+                        if (registry_table[slot].instance == 0u || registry_table[slot].instance == instance) {
+                            registry_table[slot].instance = instance;
+                            registry_table[slot].working = working;
+                            break;
+                        }
+                        slot = (slot + 1u) & kRegistryHashMask;
+                    }
                     ++registry_count;
                 }
             }
         }
     }
 
-    uint32_t registry_hint = 0u;
     const uint32_t twin_table = read32(refii::guest::Address(0x8349F7ACu));
     const uint32_t twin_table_end = read32(refii::guest::Address(0x8349F7B0u));
     const uint32_t twin_handles =
@@ -4653,6 +4662,11 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
             continue;
         }
 
+        // Skip killed/retired effect nodes before copying the 272-byte header.
+        if (read8(node + 0xC8u) != 0u) {
+            continue;
+        }
+
         // Single 272-byte read covers vtable (+0x00), world[16] (+0x20..0x5F), +0xB0, +0xC4..0x10B.
         uint32_t hdr[68] = {};
         if (!CopyGuest(base, node, hdr, sizeof(hdr))) {
@@ -4660,8 +4674,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         }
         const uint8_t* hdr_bytes = reinterpret_cast<const uint8_t*>(hdr);
 
-        // `+0xC8` is "kill requested", set by `sub_83228E88` and cleared in the ctor. The retire
-        // pass drops these the same tick; skipping them stops a dying effect flickering back.
         if (hdr_bytes[0xC8u] != 0u) {
             continue;
         }
@@ -4714,13 +4726,17 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
                 alive = false;
             } else if (registry_count != 0u) {
                 alive = false;
-                for (uint32_t probe = 0u; probe < registry_count; ++probe) {
-                    const uint32_t at = (registry_hint + probe) % registry_count;
-                    if (registry[at].instance == node_handle) {
-                        registry_hint = at;
-                        alive = registry[at].working != 0u;
+                uint32_t slot = (node_handle * 2654435761u) & kRegistryHashMask;
+                for (uint32_t p = 0u; p < kRegistryHashCap; ++p) {
+                    const uint32_t key = registry_table[slot].instance;
+                    if (key == 0u) {
                         break;
                     }
+                    if (key == node_handle) {
+                        alive = registry_table[slot].working != 0u;
+                        break;
+                    }
+                    slot = (slot + 1u) & kRegistryHashMask;
                 }
             }
         }
@@ -6610,10 +6626,11 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
             break;
         }
 
-        const EntityFields fields(GuestReader{base}, entity);
-        if ((fields.Byte(0x90u) & 0x40u) == 0u) {
+        if ((read8(entity + 0x90u) & 0x40u) == 0u) {
             continue;  // not LIVE
         }
+
+        const EntityFields fields(GuestReader{base}, entity);
 
         // Every thirtieth walk: the byte sticks once set, and a spawn waits a second at most.
         if ((walk_serial % 30u) == 0u) {
@@ -8917,10 +8934,15 @@ static uint32_t ForEachStatedAttachment(uint8_t* base, uint32_t max_records, Vis
             break;
         }
 
-        const EntityFields fields(GuestReader{base}, entity);
-        if ((fields.Byte(0x90u) & 0x40u) == 0u) {
+        if ((read8(entity + 0x90u) & 0x40u) == 0u) {
             continue;  // not LIVE
         }
+
+        if (((read32(entity + 0x24u) >> 22u) & 1u) == 0u) {
+            continue;  // no attachment component (22)
+        }
+
+        const EntityFields fields(GuestReader{base}, entity);
 
         // The entity's component by id — the accelerator byte table at +0x8C when it is there,
         // the sorted {id, pointer} pairs at +0x48..+0x4C otherwise. Same walk the entity feed uses.

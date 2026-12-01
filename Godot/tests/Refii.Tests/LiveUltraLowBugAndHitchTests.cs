@@ -50,8 +50,8 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(stripped).Contains("unshaded");
 
         string injected = Engine_ShaderSpecialisation.InjectDebugViews(code);
-        AssertThat(injected).NotContains("vertex_lighting");
-        AssertThat(injected).NotContains("unshaded");
+        AssertThat(injected).Contains("vertex_lighting");
+        AssertThat(injected).Contains("unshaded");
         AssertThat(injected).Contains("#define " + Engine_ShaderSpecialisation.DebugViewsDefine);
         AssertThat(Engine_ShaderSpecialisation.InjectDebugViews(injected)).IsEqual(injected);
 
@@ -78,12 +78,16 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(desktopUltraLow).IsNotNull();
 
         AssertThat(desktopUltraLow!["lite_vertex_lit_props"]).IsEqual("false");
-        AssertThat(desktopUltraLow["lite_ground_ao"]).IsEqual("fastest");
+        AssertThat(desktopUltraLow["lite_vertex_lit_no_specular"]).IsEqual("true");
+        AssertThat(desktopUltraLow["lite_ground_ao"]).IsEqual("near");
+        AssertThat(desktopUltraLow["render_scaler"]).IsEqual("bilinear");
+        AssertThat(desktopUltraLow["fsr_quality"]).IsEqual("custom");
+        AssertThat(desktopUltraLow["render_scale_percent"]).IsEqual("100");
         AssertThat(desktopUltraLow[Engine_ShaderVariant.NormalMapsKey]).IsEqual("off");
 
         string qualitySource = ReadGodotFile("src/Engine/material/Engine_ShaderQualityOptions.cs");
         AssertThat(qualitySource).Contains("Engine_ShaderVariant.NoStaticShadowsOn");
-        AssertThat(qualitySource).Contains("Engine_ShaderVariant.UltraLow ? Fastest : Default");
+        AssertThat(qualitySource).Contains("Engine_RefiiConfig.String(values, Key, Default)");
 
         // IsTestHost is true under unit tests, and Lite also suppresses custom screen-space AO.
         AssertThat(Engine_LevelLighting.ShouldRunCustomScreenSpaceAo()).IsFalse();
@@ -94,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(24);
+        AssertThat(GraphicsPresets.Revision).IsEqual(25);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {
@@ -150,7 +154,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         }
 
         AssertThat(GraphicsPresets.Upgrade(desktopValues, SettingCapabilities.None)).IsTrue();
-        AssertThat(desktopValues[GraphicsPresets.RevisionKey]).IsEqual("24");
+        AssertThat(desktopValues[GraphicsPresets.RevisionKey]).IsEqual("25");
         foreach ((string key, _) in crossPlatformKeys)
         {
             AssertThat(RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? def)).OverrideFailureMessage(key).IsTrue();
@@ -171,14 +175,14 @@ public sealed class LiveUltraLowBugAndHitchTests
         }
 
         AssertThat(GraphicsPresets.Upgrade(mobileValues, mobileCaps)).IsTrue();
-        AssertThat(mobileValues[GraphicsPresets.RevisionKey]).IsEqual("24");
+        AssertThat(mobileValues[GraphicsPresets.RevisionKey]).IsEqual("25");
         foreach ((string key, _) in capabilityGatedKeys)
         {
             AssertThat(RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? def)).OverrideFailureMessage(key).IsTrue();
             AssertThat(mobileValues[key]).OverrideFailureMessage(key).IsEqual(def!.DefaultValue);
         }
 
-        // Deliberate user opt-outs after reaching revision 24 must be preserved.
+        // Deliberate user opt-outs after reaching current revision must be preserved.
         desktopValues["occlusion_culling"] = "off";
         desktopValues["lite_bake_variants"] = "false";
         AssertThat(GraphicsPresets.Upgrade(desktopValues, SettingCapabilities.None)).IsFalse();
@@ -210,16 +214,16 @@ public sealed class LiveUltraLowBugAndHitchTests
             var after = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 [GraphicsPresets.Key] = GraphicsPresets.UltraLow,
-                [GraphicsPresets.RevisionKey] = "24",
+                [GraphicsPresets.RevisionKey] = "25",
             };
 
-            File.WriteAllText(primaryPath, "graphics_preset = \"ultra_low\"\ngraphics_preset_revision = 24\n");
+            File.WriteAllText(primaryPath, "graphics_preset = \"ultra_low\"\ngraphics_preset_revision = 25\n");
 
             bool ok = RuntimeConfig.ShareWithOtherTitles(primaryPath, before, after);
             AssertThat(ok).IsTrue();
 
             IReadOnlyDictionary<string, string> siblingValues = RuntimeConfig.ReadValues(siblingPath);
-            AssertThat(siblingValues[GraphicsPresets.RevisionKey]).IsEqual("24");
+            AssertThat(siblingValues[GraphicsPresets.RevisionKey]).IsEqual("25");
             AssertThat(siblingValues["occlusion_culling"]).IsEqual("auto");
             AssertThat(siblingValues["lite_bake_variants"]).IsEqual("true");
         }
@@ -342,5 +346,98 @@ public sealed class LiveUltraLowBugAndHitchTests
         var actual = new float[expected.Length];
         Engine_AtmosphereExtinctionLut.FogTableInto(inputs, actual);
         AssertThat(actual.SequenceEqual(expected)).IsTrue();
+    }
+
+    [TestCase]
+    public void AllForwardPresetsDisableFsrByDefaultMakingItOptInOnly()
+    {
+        foreach (string preset in GraphicsPresets.Order)
+        {
+            IReadOnlyDictionary<string, string>? values = GraphicsPresets.Values(preset, SettingMetadata.DesktopForwardPlus);
+            AssertThat(values).IsNotNull();
+            AssertThat(values!["render_scaler"]).OverrideFailureMessage(preset).IsEqual("bilinear");
+            AssertThat(values["fsr_quality"]).OverrideFailureMessage(preset).IsEqual("custom");
+            AssertThat(values["render_scale_percent"]).OverrideFailureMessage(preset).IsEqual("100");
+        }
+    }
+
+    [TestCase]
+    public void LiteStaticShadowsUseFourTapBilinearFastPath()
+    {
+        string lighting = ReadGodotFile("src/Engine/material/fable_lighting.gdshaderinc");
+        int idx = lighting.IndexOf("float fable_sample_static_shadow_tiered(", StringComparison.Ordinal);
+        AssertThat(idx).IsGreater(-1);
+        int endIdx = lighting.IndexOf("float fable_sample_static_shadow(", idx, StringComparison.Ordinal);
+        AssertThat(endIdx).IsGreater(idx);
+        string body = lighting[idx..endIdx];
+        AssertThat(body).Contains("#ifdef FABLE_LITE");
+        AssertThat(body).Contains("return fable_sample_static_shadow_bilinear_pcf(");
+    }
+
+    [TestCase]
+    public void LevelLightsAndGameWindowFilterOnConfigChangedByKey()
+    {
+        string levelLights = ReadGodotFile("src/Engine/Lighting/Engine_LevelLights.cs");
+        AssertThat(levelLights).Contains("RelevantConfigKeys.Contains(key)");
+        AssertThat(levelLights).NotContains("lighting_debug_view");
+
+        string gameWindow = ReadGodotFile("src/game/GameWindow.cs");
+        AssertThat(gameWindow).Contains("IsRelevantWindowConfigKey(key)");
+        AssertThat(gameWindow).NotContains("lighting_debug_view");
+
+        string upload = ReadGodotFile("src/Engine/tex/Engine_TextureUpload.cs");
+        AssertThat(upload).Contains("Engine.GetFramesDrawn()");
+    }
+
+    [TestCase]
+    public void MaterialCopyPureCSharpUniformParserHandlesTypesIncludesAndSkipsGlobals()
+    {
+        string code =
+            "shader_type spatial;\n" +
+            "#include \"res://shared.gdshaderinc\" // comment after include\n" +
+            "global uniform sampler2D global_tex;\n" +
+            "instance uniform vec4 inst_tint = vec4(1.0);\n" +
+            "uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;\n" +
+            "uniform sampler2D albedo_tex : source_color, hint_default_white;\n" +
+            "uniform vec4 tint : source_color = vec4(1.0);\n" +
+            "uniform vec4 plain_vec4 = vec4(0.0);\n" +
+            "uniform vec3 weights[4];\n" +
+            "uniform samplerCube envmap_tex;\n";
+        string inc =
+            "#include \"res://nested.gdshaderinc\"\n" +
+            "// uniform float commented_out = 1.0;\n" +
+            "/* uniform int block_commented = 2; */\n" +
+            "uniform float rough_scale = 1.0;\n";
+        string nested = "uniform bool nested_flag = false;\n";
+
+        Engine_MaterialCopy.ParsedUniform[]? parsed = Engine_MaterialCopy.ParseUniformsFromCode(
+            code,
+            path => path == "res://shared.gdshaderinc" ? inc : path == "res://nested.gdshaderinc" ? nested : null);
+
+        AssertThat(parsed).IsNotNull();
+        var byName = parsed!.ToDictionary(u => u.Name, StringComparer.Ordinal);
+        AssertThat(byName.ContainsKey("global_tex")).IsFalse();
+        AssertThat(byName.ContainsKey("inst_tint")).IsFalse();
+        AssertThat(byName.ContainsKey("depth_tex")).IsFalse();
+        AssertThat(byName.ContainsKey("commented_out")).IsFalse();
+        AssertThat(byName.ContainsKey("block_commented")).IsFalse();
+
+        AssertThat(byName["albedo_tex"].Type).IsEqual(Variant.Type.Object);
+        AssertThat(byName["albedo_tex"].HintString).IsEqual("Texture2D");
+        AssertThat(byName["tint"].Type).IsEqual(Variant.Type.Color);
+        AssertThat(byName["plain_vec4"].Type).IsEqual(Variant.Type.Vector4);
+        AssertThat(byName["weights"].Type).IsEqual(Variant.Type.PackedVector3Array);
+        AssertThat(byName["envmap_tex"].HintString).IsEqual("Cubemap");
+        AssertThat(byName["rough_scale"].Type).IsEqual(Variant.Type.Float);
+        AssertThat(byName["nested_flag"].Type).IsEqual(Variant.Type.Bool);
+    }
+
+    [TestCase]
+    public void InteriorMeshPathIsExcludedFromOutdoorBuildingsAndOccluders()
+    {
+        AssertThat(Engine_PropStreamer.IsInteriorMeshPath("Buildings/BWSMarket/Shop/interior.mdl")).IsTrue();
+        AssertThat(Engine_PropStreamer.IsInteriorMeshPath("Buildings/BWSMarket/Shop/exterior.mdl")).IsFalse();
+        AssertThat(Engine_PropStreamer.IsBuildingPath("Buildings/BWSMarket/Shop/interior.mdl", 6.0f)).IsFalse();
+        AssertThat(Engine_PropStreamer.IsBuildingPath("Buildings/BWSMarket/Shop/exterior.mdl", 6.0f)).IsTrue();
     }
 }

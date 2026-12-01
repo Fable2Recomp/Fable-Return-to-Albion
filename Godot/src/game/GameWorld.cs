@@ -1254,11 +1254,11 @@ public partial class GameWorld : Node3D
 		try
 		{
 			return System.Math.Max(0, Refii.Core.Engine_RefiiConfig.Int(
-				Refii.Core.Engine_RefiiConfig.Read(out _), DeferSecondsKey, 30));
+				Refii.Core.Engine_RefiiConfig.Read(out _), DeferSecondsKey, 0));
 		}
 		catch (System.Exception)
 		{
-			return 30;
+			return 0;
 		}
 	}
 

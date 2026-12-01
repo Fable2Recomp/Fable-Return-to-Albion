@@ -148,13 +148,13 @@ public static partial class Engine_LevelProps
     /// </summary>
     public const int SparseCellMembers = 2;
 
-    /// <summary>The coarse cell sparse members fold into: three fine cells a side.</summary>
-    public const float SparseCellMetres = BatchCellMetres * 3f;
+    /// <summary>The coarse cell small sparse props fold into: capped at 32 m to avoid pinning distant LODs.</summary>
+    public const float SparseCellMetres = BatchCellMetres;
 
     /// <summary>
-    /// Folds every cell of <paramref name="cells"/> holding at most <see cref="SparseCellMembers"/>
-    /// members into the coarse cell around it, keyed so it never collides with a fine cell.
-    /// Trees keep their fine cells: their LOD and shadow ranges widen by the batch spread.
+    /// Folds sparse cells of small dressing props (at most <see cref="SparseCellMembers"/>) into a local
+    /// coarse bucket. Trees, foliage, interior shells, and building/facade/door meshes keep fine cells so
+    /// one nearby copy never pins distant copies to LOD 0 or inflates spread across 96 m.
     /// </summary>
     private static void MergeSparseCells(
         PropBlockBuild block,
@@ -162,6 +162,18 @@ public static partial class Engine_LevelProps
         PropBuildStats stats)
     {
         if (block.ModelClass == PropModelClass.Tree || FoliageKeepsOwnCells(block))
+        {
+            return;
+        }
+
+        string lower = block.ModelPath.Replace('\\', '/').ToLowerInvariant();
+        if (Engine_PropStreamer.IsInteriorMeshPath(lower) ||
+            Engine_PropStreamer.IsBuildingPath(lower, extent: 4.0f) ||
+            lower.Contains("door", StringComparison.Ordinal) ||
+            lower.Contains("facade", StringComparison.Ordinal) ||
+            lower.Contains("wall", StringComparison.Ordinal) ||
+            lower.Contains("stall", StringComparison.Ordinal) ||
+            lower.Contains("roof", StringComparison.Ordinal))
         {
             return;
         }
@@ -185,11 +197,11 @@ public static partial class Engine_LevelProps
         {
             List<int> members = cells[key];
             cells.Remove(key);
-            // The coarse key lives far outside any fine cell's index range.
+            // Fold across at most 2 fine cells (64 m) rather than 96 m to cap MultiMesh AABB spread.
             var coarse = (new Vector3I(
-                Mathf.FloorToInt(key.Cell.X / 3f) + SparseCellKeyOffset,
-                Mathf.FloorToInt(key.Cell.Y / 3f) + SparseCellKeyOffset,
-                Mathf.FloorToInt(key.Cell.Z / 3f) + SparseCellKeyOffset), key.Range, key.Casting);
+                Mathf.FloorToInt(key.Cell.X / 2f) + SparseCellKeyOffset,
+                Mathf.FloorToInt(key.Cell.Y / 2f) + SparseCellKeyOffset,
+                Mathf.FloorToInt(key.Cell.Z / 2f) + SparseCellKeyOffset), key.Range, key.Casting);
             if (!cells.TryGetValue(coarse, out List<int>? merged))
             {
                 cells[coarse] = merged = new List<int>();
@@ -1846,7 +1858,10 @@ public static partial class Engine_LevelProps
                 yield return (PropRole.Lod, LodModelPath);
             }
 
-            if (ShadowModelPath.Length != 0)
+            if (ShadowModelPath.Length != 0 &&
+                (Refii.Models.Engine_ClassicMaterial.Active ||
+                    Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f ||
+                    Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled))
             {
                 yield return (PropRole.Shadow, ShadowModelPath);
             }

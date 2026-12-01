@@ -2197,6 +2197,7 @@ public partial class GameEntities : Node3D
                         }
                     }
                     else if (!holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp &&
+                        (_ticks & 3) == (int)(entity.Address & 3u) &&
                         _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? offscreenAnim) &&
                         offscreenAnim.IsCharacterRig)
                     {
@@ -5364,7 +5365,7 @@ public partial class GameEntities : Node3D
 
     private static int ReadStillReconcileScale() =>
         System.Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(
-            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_still_reconcile_scale", 1), 1, 8);
+            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_still_reconcile_scale", 4), 1, 8);
 
     /// <summary>The last walk's entities answered from the skip index, and the verdicts held after it.</summary>
     public static int SkipIndexHits;

@@ -22,6 +22,11 @@
 #define FABLE_LITE
 #endif
 #endif
+#ifdef FABLE_LITE_VERTEX_LIT_NO_SPEC
+#ifndef FABLE_LITE_NO_SPEC
+#define FABLE_LITE_NO_SPEC
+#endif
+#endif
 #ifdef FABLE_LITE_NO_SPEC
 #ifndef FABLE_LITE
 #define FABLE_LITE
@@ -319,7 +324,7 @@ instance uniform float xr_fade_alpha : instance_index(13) = 1.0;
 varying FABLE_TREE_FADE_QUAL float v_tree_fade;
 #endif
 varying float v_combined_ao;
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) || !defined(FABLE_SOLID)
 varying float v_model_height;
 #endif
 #ifdef FABLE_LITE_VERTEX_FOG
@@ -355,7 +360,7 @@ void vertex() {
         vec3 bent = normalize(mix(FABLE_MODEL_NORMAL, FABLE_MODEL_UP, w));
         NORMAL = normalize(mix(FABLE_MODEL_NORMAL, bent, w));
     }
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) || !defined(FABLE_SOLID)
     v_model_height = FABLE_MODEL_HEIGHT(VERTEX);
 #endif
     float tree_fade = 1.0;
@@ -723,28 +728,38 @@ void fragment() {
 #ifdef FABLE_PROP_FRAGMENT_WORLD
     FABLE_PROP_FRAGMENT_WORLD
 #endif
+    vec3 ao_normal = (FABLE_GRASS || FABLE_FOLIAGE) ? vec3(0.0, 1.0, 0.0) : world_normal;
 #ifdef FABLE_VERTEX_GROUND_AO
     float baked_ao = fable_prop_baked_ao_from_vertex(v_prop_ground_ao);
 #elif defined(FABLE_NEAR_GROUND_AO)
-    float baked_ao = fable_near_prop_baked_ao(COLOR.a, fable_world, v_prop_ground_height);
+    float baked_ao = fable_near_prop_baked_ao(COLOR.a, fable_world, ao_normal, v_prop_ground_height);
 #elif defined(FABLE_LITE_GROUND_AO_SIMPLE)
     float baked_ao = fable_evaluate_prop_baked_ao(COLOR.a, fable_world);
 #else
-    float baked_ao = fable_evaluate_prop_baked_ao_normal(COLOR.a, fable_world, world_normal);
+    float baked_ao = fable_evaluate_prop_baked_ao_normal(COLOR.a, fable_world, ao_normal);
 #endif
-#ifdef FABLE_LITE
-    float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * max(baked_ao, 0.0)), step(0.5, FABLE_UNIFIED));
-#else
+    float lite_plant_terr_ao = 1.0;
+    float lite_plant_root_ao = 1.0;
+#if !defined(FABLE_LITE) || (!defined(FABLE_SOLID) && !defined(FABLE_VERTEX_GROUND_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO))
 #ifndef FABLE_TREE_WIND
     if (FABLE_GRASS || FABLE_FOLIAGE) {
-        float plant_ground_ao = fable_evaluate_prop_baked_ao_normal(COLOR.a, fable_world, vec3(0.0, 1.0, 0.0));
         vec2 terr_ao_h = fable_sample_terrain_ao_and_height(fable_world);
         float terr_fade = 1.0 - smoothstep(0.10, 0.75, abs(fable_world.y - terr_ao_h.y));
         float inherited_terr_ao = mix(1.0, terr_ao_h.x, terr_fade);
         float root_ao = mix(0.60, 1.0, smoothstep(0.0, 0.34, max(v_model_height, 0.0)));
+#ifdef FABLE_LITE
+        lite_plant_terr_ao = inherited_terr_ao;
+        lite_plant_root_ao = root_ao;
+#else
+        float plant_ground_ao = fable_evaluate_prop_baked_ao_normal(COLOR.a, fable_world, vec3(0.0, 1.0, 0.0));
         baked_ao = min(baked_ao, min(plant_ground_ao, inherited_terr_ao)) * root_ao;
+#endif
     }
 #endif
+#endif
+#ifdef FABLE_LITE
+    float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * min(max(baked_ao, 0.0), lite_plant_terr_ao) * lite_plant_root_ao), step(0.5, FABLE_UNIFIED));
+#else
 #ifdef FABLE_TRANSLUCENT
     float screen_ao = 1.0;
 #else

@@ -61,6 +61,11 @@ public sealed class FogWaterSkyTests
                 key == Engine_WaterZenith.Key || key == Engine_SkyGlobals.Key;
             AssertThat(row!.DefaultValue).IsEqual(expectedDefaultOn ? "true" : "false");
             AssertThat(SettingMetadata.HasExplicit(key)).OverrideFailureMessage(key + " has no name").IsTrue();
+            if (key == Engine_FlatCutouts.SwayingKey)
+            {
+                // Lossy shading shortcut: intentionally enabled only on ForwardUltraLow.
+                continue;
+            }
             foreach (string preset in GraphicsPresets.Order)
             {
                 AssertThat(GraphicsPresets.Values(preset, SettingMetadata.MobilePhone)!.ContainsKey(key)).OverrideFailureMessage(key + " in " + preset).IsFalse();

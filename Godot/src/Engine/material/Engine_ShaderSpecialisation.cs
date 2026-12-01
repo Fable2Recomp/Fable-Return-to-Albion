@@ -121,6 +121,12 @@ public static class Engine_ShaderSpecialisation
             return false;
         }
 
+        // Desktop Forward+ compiles lite debug views from launch so toggling `lighting_debug_view` is instant (0 ms hitch).
+        if (!Refii.Core.Engine_Platform.IsMobileRenderer)
+        {
+            return true;
+        }
+
         try
         {
             return Refii.Core.Engine_RefiiConfig.Int(Refii.Core.Engine_RefiiConfig.Read(out _), "lighting_debug_view", 0) != 0;
@@ -141,7 +147,7 @@ public static class Engine_ShaderSpecialisation
         bool isLiteBuild = Engine_ShaderVariant.IsBuild(path);
         if (!isLiteBuild && !Engine_ShaderVariant.ShouldComposeFull(path))
         {
-            return GD.Load<Shader>(path);
+            return ResourceLoader.Exists(path) ? GD.Load<Shader>(path) : null;
         }
 
         lock (Gate)
@@ -155,7 +161,8 @@ public static class Engine_ShaderSpecialisation
         // NOT UNDER THE GATE: Godot's loader can wait for the main thread, and the main thread takes
         // the gate when it runs a worker's material upload (ServerSyncs.GpuUploadPacer). Holding it
         // here left a level build and the main thread waiting on each other.
-        if (GD.Load<Shader>(Engine_ShaderVariant.FullPathOf(path)) is not { } full)
+        string fullPath = Engine_ShaderVariant.FullPathOf(path);
+        if (!ResourceLoader.Exists(fullPath) || GD.Load<Shader>(fullPath) is not { } full)
         {
             return null;
         }
@@ -564,12 +571,10 @@ public static class Engine_ShaderSpecialisation
         return code.Remove(mode.Index, mode.Length).Insert(mode.Index, replacement);
     }
 
-    /// <summary>Injects <see cref="DebugViewsDefine"/> and strips unshaded/vertex-lit modes for debug views. Pure.</summary>
+    /// <summary>Injects <see cref="DebugViewsDefine"/> for debug views while preserving shader render modes (such as <c>unshaded</c>). Pure.</summary>
     public static string InjectDebugViews(string code)
     {
-        string text = WithoutRenderMode(
-            WithoutRenderMode(code.Replace("\r\n", "\n", StringComparison.Ordinal), Engine_VertexLitProps.RenderModeWord),
-            "unshaded");
+        string text = code.Replace("\r\n", "\n", StringComparison.Ordinal);
         if (Engine_ShaderVariant.Defines(text, DebugViewsDefine))
         {
             return text;
@@ -630,7 +635,7 @@ public static class Engine_ShaderSpecialisation
 
         foreach (Built built in specShaders)
         {
-            built.Shader.Code = InjectDebugViews(Compose(built.Source, built.Defines, shadowless));
+            built.Shader.Code = Compose(built.Source, built.Defines, shadowless);
         }
 
         GD.Print($"[shader] {DebugViewsDefine} enabled: rebuilt {baseShaders.Count + specShaders.Count} lite shader(s) with debug views");

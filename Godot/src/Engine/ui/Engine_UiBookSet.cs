@@ -396,6 +396,7 @@ public sealed class Engine_UiBookSet
 
 	/// <summary>Which books stood this pass — scratch for <see cref="Drive"/>, reused per frame.</summary>
 	private readonly System.Collections.Generic.HashSet<uint> _standing = new();
+	private readonly uint[] _statedScreenPair = new uint[2];
 
 	/// <summary>
 	/// Stands every owned surface the guest currently has live.
@@ -464,8 +465,11 @@ public sealed class Engine_UiBookSet
 			// THE STATED SCREEN STANDS WITHOUT ITS PRESENTATION: a rest-stand screen the manager
 			// names as current, or the display box's, is stood by its id whether or not the
 			// guest built (or still holds) a presentation for it.
-			foreach (uint stated in new[] { current, boxScreen })
+			_statedScreenPair[0] = current;
+			_statedScreenPair[1] = boxScreen;
+			for (int i = 0; i < 2; ++i)
 			{
+				uint stated = _statedScreenPair[i];
 				if (stated is not (uint.MaxValue or 0) && stated < HostOnlyScreenId &&
 					!standing.Contains(stated) &&
 					Engine_UiTemplates.Screen(stated) is { RestFromFile: true })

@@ -82,12 +82,15 @@ public sealed class Engine_UiSceneBuilder
 
 	private static readonly ArrayMesh SharedQuad = BuildQuadMesh(QuadBaseSize);
 
+	private static Shader? LoadShaderIfPresent(string path) =>
+		ResourceLoader.Exists(path) ? GD.Load<Shader>(path) : null;
+
 	/// <summary>
 	/// The one shader every Gameface quad draws through, loaded once — a Shader is the program,
 	/// a ShaderMaterial the parameter set, so per-material copies would each compile.
 	/// </summary>
-	private static readonly Shader QuadShader =
-		GD.Load<Shader>("res://src/Engine/ui/ui_quad.gdshader");
+	private static readonly Shader? QuadShader =
+		LoadShaderIfPresent("res://src/Engine/ui/ui_quad.gdshader");
 
 	/// <summary>
 	/// Builds the shared quad: U increases with +X, V downward from the top-left, normal toward
@@ -705,8 +708,8 @@ public sealed class Engine_UiSceneBuilder
 	public static bool IsUiShader(Shader? shader) => shader == QuadShader || shader == TextShader;
 
 	/// <summary>The text shader, loaded once — see <see cref="QuadShader"/> for why it is shared.</summary>
-	private static readonly Shader TextShader =
-		GD.Load<Shader>("res://src/Engine/ui/ui_text.gdshader");
+	private static readonly Shader? TextShader =
+		LoadShaderIfPresent("res://src/Engine/ui/ui_text.gdshader");
 
 	/// <summary>A built label's colour, or white when the node is not one.</summary>
 	public static Color TextColour(MeshInstance3D label) =>
@@ -1513,6 +1516,8 @@ public sealed class Engine_UiSceneBuilder
 			TransparentBg = true,
 			UseHdr2D = false,
 			Msaa3D = Viewport.Msaa.Disabled,
+			PositionalShadowAtlasSize = 0,
+			UseOcclusionCulling = false,
 			HandleInputLocally = false,
 			GuiDisableInput = true,
 			RenderTargetUpdateMode = initialMode,

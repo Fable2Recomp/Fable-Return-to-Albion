@@ -128,17 +128,20 @@ public static class Engine_ShadowProxy
 	private const string SolidCasterShaderPath = "res://src/Engine/entities/shadow_caster_solid.gdshader";
 	private const string CutoutCasterShaderPath = "res://src/Engine/entities/shadow_caster_cutout.gdshader";
 
+	private static Shader? LoadShaderIfPresent(string path) =>
+		ResourceLoader.Exists(path) ? GD.Load<Shader>(path) : null;
+
 	private static readonly Lazy<ShaderMaterial> CasterMaterial = new(() => new ShaderMaterial
 	{
-		Shader = GD.Load<Shader>(CasterShaderPath),
+		Shader = LoadShaderIfPresent(CasterShaderPath),
 	});
 
 	private static readonly Lazy<ShaderMaterial> SolidCasterMaterial = new(() => new ShaderMaterial
 	{
-		Shader = GD.Load<Shader>(SolidCasterShaderPath),
+		Shader = LoadShaderIfPresent(SolidCasterShaderPath),
 	});
 
-	private static readonly Lazy<Shader> CutoutCasterShader = new(() => GD.Load<Shader>(CutoutCasterShaderPath));
+	private static readonly Lazy<Shader?> CutoutCasterShader = new(() => LoadShaderIfPresent(CutoutCasterShaderPath));
 
 	private static readonly ConditionalWeakTable<ShaderMaterial, ShaderMaterial> CutoutCasters = new();
 

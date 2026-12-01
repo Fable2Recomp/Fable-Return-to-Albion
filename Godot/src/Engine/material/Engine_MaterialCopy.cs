@@ -61,9 +61,8 @@ public static class Engine_MaterialCopy
 	public static long Made, FellBack;
 
 	/// <summary>
-	/// Pre-populates the uniform list and per-uniform server defaults for <paramref name="shader"/>
-	/// during startup warmup so the first runtime <see cref="Shallow"/> copy avoids main-thread
-	/// render-server sync stalls.
+	/// Pre-populates the uniform list for <paramref name="shader"/> during startup warmup so
+	/// runtime <see cref="Shallow"/> copies reuse cached uniform metadata with zero server syncs.
 	/// </summary>
 	public static void WarmShader(Shader? shader)
 	{
@@ -72,11 +71,7 @@ public static class Engine_MaterialCopy
 			return;
 		}
 
-		Uniform[] list = ListOf(shader);
-		foreach (Uniform uniform in list)
-		{
-			DefaultOf(shader, uniform);
-		}
+		_ = ListOf(shader);
 	}
 
 	/// <summary>Why a copy was left to Godot's own duplicate: the first uniform (or property) that decided it.</summary>
@@ -204,23 +199,29 @@ public static class Engine_MaterialCopy
 			Reason? why = Incompatible(list[i], value);
 			if (why is { } found && found != Reason.PackedVector4 && shader is not null)
 			{
-				Variant fallback = DefaultOf(shader, list[i]);
-				if (SameValue(value, fallback))
+				if (found == Reason.Unset)
 				{
+					// Never bound on source: a fresh ShaderMaterial already evaluates unset parameters
+					// to the shader's declared default, and Shallow skips writing Nil values below.
 					why = null;
 					atDefault = true;
 				}
-				else if (found is Reason.Unset or Reason.TypeMismatch)
+				else
 				{
-					// NOT CACHED, OR NOT OF THE UNIFORM'S TYPE: Godot's duplicate swaps the default
-					// into the source's cache and copies it, so its copy holds the default. Here the
-					// copy holds the same default and the source is left alone; the source draws with
-					// that default either way, so the picture is the one Godot's copies give.
-					value.Dispose();
-					value = fallback;
-					borrowed[i] = true;
-					why = null;
-					atDefault = true;
+					Variant fallback = DefaultOf(shader, list[i]);
+					if (SameValue(value, fallback))
+					{
+						why = null;
+						atDefault = true;
+					}
+					else if (found is Reason.TypeMismatch)
+					{
+						value.Dispose();
+						value = fallback;
+						borrowed[i] = true;
+						why = null;
+						atDefault = true;
+					}
 				}
 			}
 
@@ -476,30 +477,46 @@ public static class Engine_MaterialCopy
 			}
 		}
 
-		long from = Refii.Core.Engine_ServerSyncs.Begin();
-		Godot.Collections.Array raw = shader.GetShaderUniformList(true);
-		Refii.Core.Engine_ServerSyncs.End(Refii.Core.Engine_ServerSyncs.Site.ShaderUniformList, from);
-
-		var list = new System.Collections.Generic.List<Uniform>(raw.Count);
-		foreach (Variant entry in raw)
+		Uniform[]? parsed = null;
+		string code = shader.Code;
+		if (!string.IsNullOrEmpty(code))
 		{
-			Godot.Collections.Dictionary info = entry.AsGodotDictionary();
-			long usage = info["usage"].AsInt64();
-			if (usage == (long)PropertyUsageFlags.Group)
-			{
-				continue;
-			}
-
-			list.Add(new Uniform
-			{
-				Name = info["name"].AsStringName(),
-				Type = (Variant.Type)info["type"].AsInt64(),
-				HintString = info["hint_string"].AsString(),
-				Stored = (usage & (long)PropertyUsageFlags.Storage) != 0,
-			});
+			parsed = ParseUniformList(code, null);
 		}
 
-		Uniform[] built = list.ToArray();
+		Uniform[] built;
+		if (parsed is not null)
+		{
+			built = parsed;
+		}
+		else
+		{
+			long from = Refii.Core.Engine_ServerSyncs.Begin();
+			Godot.Collections.Array raw = shader.GetShaderUniformList(true);
+			Refii.Core.Engine_ServerSyncs.End(Refii.Core.Engine_ServerSyncs.Site.ShaderUniformList, from);
+
+			var list = new System.Collections.Generic.List<Uniform>(raw.Count);
+			foreach (Variant entry in raw)
+			{
+				Godot.Collections.Dictionary info = entry.AsGodotDictionary();
+				long usage = info["usage"].AsInt64();
+				if (usage == (long)PropertyUsageFlags.Group)
+				{
+					continue;
+				}
+
+				list.Add(new Uniform
+				{
+					Name = info["name"].AsStringName(),
+					Type = (Variant.Type)info["type"].AsInt64(),
+					HintString = info["hint_string"].AsString(),
+					Stored = (usage & (long)PropertyUsageFlags.Storage) != 0,
+				});
+			}
+
+			built = list.ToArray();
+		}
+
 		lock (Gate)
 		{
 			ByShader.AddOrUpdate(shader, new Uniforms { List = built });
@@ -522,5 +539,318 @@ public static class Engine_MaterialCopy
 		}
 
 		return built;
+	}
+
+	private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> StrippedIncludeCache =
+		new(System.StringComparer.Ordinal);
+
+	private static readonly System.Text.RegularExpressions.Regex IncludeRegex =
+		new(@"(?m)^\s*#include\s+""([^""]+)""", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+	private static readonly System.Text.RegularExpressions.Regex UniformDeclRegex =
+		new(@"(?m)^\s*(?:(global|instance)\s+)?uniform\s+(?:(?:lowp|mediump|highp)\s+)?(bool|int|uint|float|[ibu]?vec[234]|mat[234]|[iu]?sampler(?:2DArray|2D|3D|Cube)(?:Array)?)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[\s*(\d+)\s*\])?(?:\s*:\s*([^=;]+))?",
+			System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+	internal readonly record struct ParsedUniform(string Name, Variant.Type Type, string HintString, bool Stored);
+
+	internal static ParsedUniform[]? ParseUniformsFromCode(
+		string code,
+		System.Func<string, string?>? includeResolver = null)
+	{
+		if (string.IsNullOrWhiteSpace(code))
+		{
+			return null;
+		}
+
+		var expanded = new System.Text.StringBuilder(code.Length * 2);
+		var visited = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+		if (!ExpandIncludes(code, includeResolver ?? DefaultIncludeResolver, visited, expanded, includeResolver is null))
+		{
+			return null;
+		}
+		string fullText = expanded.ToString();
+
+		var list = new System.Collections.Generic.List<ParsedUniform>();
+		var seen = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+		foreach (System.Text.RegularExpressions.Match match in UniformDeclRegex.Matches(fullText))
+		{
+			if (match.Groups[1].Success && match.Groups[1].Length > 0)
+			{
+				continue;
+			}
+
+			string hints = match.Groups[5].Success ? match.Groups[5].Value : string.Empty;
+			if (hints.Contains("hint_depth_texture", System.StringComparison.Ordinal) ||
+				hints.Contains("hint_screen_texture", System.StringComparison.Ordinal) ||
+				hints.Contains("hint_normal_roughness_texture", System.StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			string name = match.Groups[3].Value;
+			if (!seen.Add(name))
+			{
+				continue;
+			}
+
+			string glslType = match.Groups[2].Value;
+			bool isArray = match.Groups[4].Success;
+			(Variant.Type variantType, string hintString) = MapUniformType(glslType, isArray, hints);
+			if (variantType == Variant.Type.Nil)
+			{
+				return null;
+			}
+
+			list.Add(new ParsedUniform(name, variantType, hintString, Stored: true));
+		}
+
+		return list.ToArray();
+	}
+
+	private static Uniform[]? ParseUniformList(
+		string code,
+		System.Func<string, string?>? includeResolver)
+	{
+		ParsedUniform[]? parsed = ParseUniformsFromCode(code, includeResolver);
+		if (parsed is null)
+		{
+			return null;
+		}
+
+		var result = new Uniform[parsed.Length];
+		for (int i = 0; i < parsed.Length; i++)
+		{
+			ParsedUniform item = parsed[i];
+			result[i] = new Uniform
+			{
+				Name = new StringName(item.Name),
+				Type = item.Type,
+				HintString = item.HintString,
+				Stored = item.Stored,
+			};
+		}
+
+		return result;
+	}
+
+	private static bool ExpandIncludes(
+		string code,
+		System.Func<string, string?> resolver,
+		System.Collections.Generic.HashSet<string> visited,
+		System.Text.StringBuilder output,
+		bool allowCache,
+		bool alreadyStripped = false)
+	{
+		string stripped = alreadyStripped ? code : StripComments(code);
+		int pos = 0;
+		foreach (System.Text.RegularExpressions.Match inc in IncludeRegex.Matches(stripped))
+		{
+			output.Append(stripped, pos, inc.Index - pos).Append('\n');
+			string path = inc.Groups[1].Value;
+			if (visited.Add(path))
+			{
+				string? strippedChild = null;
+				if (allowCache && StrippedIncludeCache.TryGetValue(path, out string? cached))
+				{
+					strippedChild = cached;
+				}
+				else
+				{
+					string? child = resolver(path);
+					if (child is null)
+					{
+						return false;
+					}
+
+					strippedChild = StripComments(child);
+					if (allowCache)
+					{
+						StrippedIncludeCache.TryAdd(path, strippedChild);
+					}
+				}
+
+				if (strippedChild.Length > 0 &&
+					!ExpandIncludes(strippedChild, resolver, visited, output, allowCache, alreadyStripped: true))
+				{
+					return false;
+				}
+				output.Append('\n');
+			}
+
+			pos = inc.Index + inc.Length;
+		}
+
+		if (pos < stripped.Length)
+		{
+			output.Append(stripped, pos, stripped.Length - pos);
+		}
+
+		return true;
+	}
+
+	private static string StripComments(string text)
+	{
+		if (!text.Contains("//", System.StringComparison.Ordinal) &&
+			!text.Contains("/*", System.StringComparison.Ordinal))
+		{
+			return text;
+		}
+
+		var sb = new System.Text.StringBuilder(text.Length);
+		bool inString = false;
+		for (int i = 0; i < text.Length; i++)
+		{
+			char c = text[i];
+			if (inString)
+			{
+				sb.Append(c);
+				if (c == '\\' && i + 1 < text.Length)
+				{
+					sb.Append(text[++i]);
+				}
+				else if (c == '"' || c == '\n')
+				{
+					inString = false;
+				}
+				continue;
+			}
+
+			if (c == '"')
+			{
+				inString = true;
+				sb.Append(c);
+				continue;
+			}
+
+			if (c == '/' && i + 1 < text.Length)
+			{
+				char next = text[i + 1];
+				if (next == '/')
+				{
+					i += 2;
+					while (i < text.Length && text[i] != '\n')
+					{
+						i++;
+					}
+					if (i < text.Length && text[i] == '\n')
+					{
+						sb.Append('\n');
+					}
+					continue;
+				}
+				if (next == '*')
+				{
+					i += 2;
+					while (i < text.Length)
+					{
+						if (text[i] == '\n')
+						{
+							sb.Append('\n');
+						}
+						if (text[i] == '*' && i + 1 < text.Length && text[i + 1] == '/')
+						{
+							i++;
+							break;
+						}
+						i++;
+					}
+					continue;
+				}
+			}
+
+			sb.Append(c);
+		}
+
+		return sb.ToString();
+	}
+
+	private static string? DefaultIncludeResolver(string resPath)
+	{
+		if (!resPath.StartsWith("res://", System.StringComparison.Ordinal))
+		{
+			return null;
+		}
+
+		if (!Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			try
+			{
+				if (Godot.FileAccess.FileExists(resPath))
+				{
+					using Godot.FileAccess? file = Godot.FileAccess.Open(resPath, Godot.FileAccess.ModeFlags.Read);
+					if (file is not null)
+					{
+						return file.GetAsText();
+					}
+				}
+			}
+			catch
+			{
+			}
+		}
+
+		string rel = resPath["res://".Length..].Replace('/', System.IO.Path.DirectorySeparatorChar);
+		foreach (string start in new[] { System.AppContext.BaseDirectory, System.Environment.CurrentDirectory })
+		{
+			string? dir = start;
+			for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(dir); depth++)
+			{
+				string candidate = System.IO.Path.Combine(dir, "Godot", rel);
+				if (System.IO.File.Exists(candidate))
+				{
+					return System.IO.File.ReadAllText(candidate);
+				}
+
+				string direct = System.IO.Path.Combine(dir, rel);
+				if (System.IO.File.Exists(direct))
+				{
+					return System.IO.File.ReadAllText(direct);
+				}
+
+				dir = System.IO.Path.GetDirectoryName(dir);
+			}
+		}
+
+		return null;
+	}
+
+	private static (Variant.Type Type, string HintString) MapUniformType(string glslType, bool isArray, string hints)
+	{
+		if (isArray)
+		{
+			Variant.Type arrayType = glslType switch
+			{
+				"vec4" => Variant.Type.PackedVector4Array,
+				"vec3" => Variant.Type.PackedVector3Array,
+				"vec2" => Variant.Type.PackedVector2Array,
+				"float" => Variant.Type.PackedFloat32Array,
+				"int" or "uint" => Variant.Type.PackedInt32Array,
+				_ => Variant.Type.Array,
+			};
+			return (arrayType, string.Empty);
+		}
+
+		bool isColor = hints.Contains("source_color", System.StringComparison.Ordinal);
+		return glslType switch
+		{
+			"bool" => (Variant.Type.Bool, string.Empty),
+			"int" or "uint" => (Variant.Type.Int, string.Empty),
+			"float" => (Variant.Type.Float, string.Empty),
+			"vec2" => (Variant.Type.Vector2, string.Empty),
+			"ivec2" or "uvec2" or "bvec2" => (Variant.Type.Vector2I, string.Empty),
+			"vec3" => (isColor ? Variant.Type.Color : Variant.Type.Vector3, string.Empty),
+			"ivec3" or "uvec3" or "bvec3" => (Variant.Type.Vector3I, string.Empty),
+			"vec4" => (isColor ? Variant.Type.Color : Variant.Type.Vector4, string.Empty),
+			"ivec4" or "uvec4" or "bvec4" => (Variant.Type.Vector4I, string.Empty),
+			"mat2" => (Variant.Type.Transform2D, string.Empty),
+			"mat3" => (Variant.Type.Basis, string.Empty),
+			"mat4" => (Variant.Type.Projection, string.Empty),
+			"sampler2D" => (Variant.Type.Object, "Texture2D"),
+			"sampler2DArray" or "isampler2DArray" or "usampler2DArray" => (Variant.Type.Object, "Texture2DArray"),
+			"sampler3D" => (Variant.Type.Object, "Texture3D"),
+			"samplerCube" => (Variant.Type.Object, "Cubemap"),
+			"samplerCubeArray" => (Variant.Type.Object, "CubemapArray"),
+			_ => (Variant.Type.Nil, string.Empty),
+		};
 	}
 }

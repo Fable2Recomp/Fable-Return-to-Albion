@@ -311,7 +311,6 @@ extern "C" int refii_bridge_rex_time_base_mode(void) {
 
 extern "C" void refii_bridge_rex_time_base_stats(uint64_t* out_capped, uint64_t* out_granted,
                                                  uint64_t* out_watchdog) {
-  g_trace_clock_reads.store(true, std::memory_order_relaxed);
   if (out_capped != nullptr) {
     // Paced mode's held-back reads in the low half; driven mode's DROPPED grants in the high
     // half. A rising drop count means the guest cannot consume its granted rate.
@@ -517,11 +516,14 @@ extern "C" uint64_t refii_bridge_rex_query_guest_tick_count(void) {
     const uint64_t seen_grant = g_last_grant_real.load(std::memory_order_relaxed);
     const uint64_t current = g_virtual_ticks.load(std::memory_order_relaxed);
     const bool watchdog_due = WatchdogDue(effective_real, real, seen_grant, step);
+    const uint64_t ceiling = effective_real + (kMaxLeadSteps * step);
     const bool drain_ready = g_pending_steps.load(std::memory_order_relaxed) != 0u &&
                              !StepInFlightAt(effective_real, step) &&
-                             !HostReadActiveAt(effective_real, step);
+                             !HostReadActiveAt(effective_real, step) &&
+                             (current + step <= ceiling);
     if (current != 0u && !watchdog_due && !drain_ready) {
-      if (!g_time_base_frozen.load(std::memory_order_relaxed)) {
+      if (!g_time_base_frozen.load(std::memory_order_relaxed) &&
+          g_last_seen_real.load(std::memory_order_relaxed) != effective_real) {
         g_last_seen_real.store(effective_real, std::memory_order_relaxed);
       }
       if (TraceClockReadsEnabled()) {

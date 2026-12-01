@@ -207,6 +207,7 @@ public partial class LauncherApp : Control
 				child.QueueFree();
 			}
 
+			Visible = false;
 			Refii.Game.GameWindow.Open(this);
 			SetProcess(false);
 			SetProcessInput(false);

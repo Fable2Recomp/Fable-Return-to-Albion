@@ -7154,9 +7154,6 @@ public partial class GameUi : Node, IGameTitleUi
 
 	private void ui_processBody(double delta)
 	{
-		// Idle the full-window UI SubViewport while the loading screen cover sits on top of it,
-		// and wake it immediately once the cover drops.
-		Engine_UiSceneBuilder.SetViewportActive(_viewport, IsRevealed && !GameWorld.CoverHeld);
 		ResetRowActionPrompt();
         WorldInteractionAllowed = IsRevealed && !ModalPanelUp && !_fullCutscene && !GameMorphMirror.OwnsInput && !GameDecorate.Active;
 		if (DriveGoldenCockMenu(delta)) return;

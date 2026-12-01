@@ -1874,6 +1874,10 @@ public partial class GameDebugServer : Node
 				if (root.TryGetProperty("lightDebug", out JsonElement ld) && ld.ValueKind == JsonValueKind.Number)
 				{
 					_lightDebug = System.Math.Clamp(ld.GetInt32(), 0, 11);
+					if (_lightDebug != 0)
+					{
+						Refii.Models.Engine_ShaderSpecialisation.EnableDebugViews();
+					}
 					RenderingServer.GlobalShaderParameterSet("fable_light_debug", _lightDebug);
 				}
 

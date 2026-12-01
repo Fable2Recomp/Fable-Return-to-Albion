@@ -87,7 +87,7 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		var model = new RuntimeSettingsModel();
 		model.ApplyGraphicsPreset(GraphicsPresets.Balanced);
 
-		// Display tab shows Window/Monitor, Frame Rate, Upscaling & AA; FSR sub-options visible when FSR active
+		// Display tab shows Window/Monitor, Frame Rate, Upscaling & AA; FSR is opt-in (hidden on default bilinear)
 		(var displayEssential, var displayAdvanced) = model.BuildTabSections(SettingsTab.Display);
 		var displayEssentialNames = displayEssential.SelectMany(s => s.Rows).Select(d => d.Name).ToHashSet();
 		AssertThat(displayEssentialNames).Contains("display_aspect");
@@ -95,15 +95,16 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		AssertThat(displayEssentialNames).Contains("vsync_mode");
 		AssertThat(displayEssentialNames).Contains("max_fps");
 		AssertThat(displayEssentialNames).Contains("render_scaler");
-		AssertThat(displayEssentialNames).Contains("fsr_quality");
+		AssertThat(displayEssentialNames).NotContains("fsr_quality");
+		AssertThat(displayEssentialNames).NotContains("fsr_sharpness");
 		AssertThat(displayEssentialNames).NotContains("key_move_forward");
 
-		// Switching upscaler to bilinear hides contextual FSR sub-rows
-		model.Values["render_scaler"] = "bilinear";
-		var bilinearDisplayNames = model.BuildTabSections(SettingsTab.Display).Essential
+		// Opting into FSR reveals contextual FSR sub-rows
+		model.Values["render_scaler"] = "fsr";
+		var fsrDisplayNames = model.BuildTabSections(SettingsTab.Display).Essential
 			.SelectMany(s => s.Rows).Select(d => d.Name).ToHashSet();
-		AssertThat(bilinearDisplayNames).NotContains("fsr_quality");
-		AssertThat(bilinearDisplayNames).NotContains("fsr_sharpness");
+		AssertThat(fsrDisplayNames).Contains("fsr_quality");
+		AssertThat(fsrDisplayNames).Contains("fsr_sharpness");
 
 		// Display Advanced holds low-frequency technical switches
 		var displayAdvNames = displayAdvanced.SelectMany(s => s.Rows).Select(d => d.Name).ToHashSet();

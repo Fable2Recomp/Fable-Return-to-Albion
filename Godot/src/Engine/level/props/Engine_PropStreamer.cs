@@ -431,7 +431,6 @@ public partial class Engine_PropStreamer : Node3D
 
         // Building shells and major structures
         if (p.EndsWith("/exterior.mdl", StringComparison.Ordinal) ||
-            p.EndsWith("/interior.mdl", StringComparison.Ordinal) ||
             p.Contains("townhouse", StringComparison.Ordinal) ||
             p.Contains("clocktower", StringComparison.Ordinal) ||
             p.Contains("gatehouse", StringComparison.Ordinal) ||
@@ -454,6 +453,19 @@ public partial class Engine_PropStreamer : Node3D
         }
 
         return false;
+    }
+
+    /// <summary>True when <paramref name="modelPath"/> is a building <c>interior.mdl</c> shell.</summary>
+    public static bool IsInteriorMeshPath(string? modelPath)
+    {
+        if (string.IsNullOrEmpty(modelPath))
+        {
+            return false;
+        }
+
+        string p = modelPath.Replace('\\', '/');
+        return p.EndsWith("/interior.mdl", StringComparison.OrdinalIgnoreCase) ||
+            p.Equals("interior", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -482,8 +494,7 @@ public partial class Engine_PropStreamer : Node3D
             name.Contains("clocktower", StringComparison.Ordinal) ||
             name.Contains("gatehouse", StringComparison.Ordinal) ||
             name.Contains("bridge", StringComparison.Ordinal) ||
-            name.Contains("exterior", StringComparison.Ordinal) ||
-            name.Contains("interior", StringComparison.Ordinal))
+            name.Contains("exterior", StringComparison.Ordinal))
         {
             return true;
         }
@@ -566,8 +577,26 @@ public partial class Engine_PropStreamer : Node3D
             return 0f;
         }
 
+        float cullScale = ReadCullDistanceScale();
+        string modelPath = instance.HasMeta(ModelPathMeta)
+            ? instance.GetMeta(ModelPathMeta, string.Empty).AsString()
+            : mesh.ResourceName;
+        if (IsInteriorMeshPath(modelPath))
+        {
+            float doorRange = 45f * Math.Clamp(cullScale > 0f ? cullScale : 1f, 0.7f, 1.5f) * reachScale;
+            if (instance.VisibilityRangeEnd > 0f)
+            {
+                doorRange = MathF.Min(instance.VisibilityRangeEnd, doorRange);
+            }
+
+            instance.VisibilityRangeEnd = doorRange;
+            instance.VisibilityRangeEndMargin = 2f;
+            instance.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            return 0f;
+        }
+
         // Buildings are exempt from size-based distance culling
-        if (IsBuilding(instance, null, extent))
+        if (IsBuilding(instance, modelPath, extent))
         {
             return 0f;
         }
@@ -598,11 +627,11 @@ public partial class Engine_PropStreamer : Node3D
             }
         }
 
-        float cullScale = ReadCullDistanceScale();
+        float cappedSpread = MathF.Min(spread, 24f);
         float tieredEnd = CalculateTieredCullDistance(extent, cullScale) * reachScale;
         if (tieredEnd > 0f)
         {
-            float end = tieredEnd + spread;
+            float end = tieredEnd + cappedSpread;
 
             // If the node carried a stated range, clamp it so small objects cull earlier,
             // but never push it further than the stated range.
@@ -622,11 +651,33 @@ public partial class Engine_PropStreamer : Node3D
             instance.VisibilityRangeEndMargin = 0f;
             instance.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
             // The node cuts at end = radius + spread; each copy dithers to the radius itself.
-            return MathF.Max(end - spread, 0f);
+            return MathF.Max(end - cappedSpread, 0f);
         }
 
-        // For non-buildings with extent >= 2.5m (or when cullScale <= 0):
-        // If it already had a stated range from the guest, keep that stated range!
+        // Non-building props >= 2.5 m (stalls, carts, fences, mid-facades): when cullScale reduces reach
+        // (< 1.0), scale/cap stated or legacy distances instead of drawing them out to 550-850 m.
+        if (cullScale > 0f && cullScale < 0.99f && extent >= 2.5f)
+        {
+            float baseEnd = hasStated && instance.VisibilityRangeEnd > 0f
+                ? instance.VisibilityRangeEnd
+                : MathF.Min(extent * PixelsPerMetreAtOneMetre / MathF.Max(CullMinPixels, 1f) * reachScale, CullFarthestMetres);
+            float scaledEnd = MathF.Max(MathF.Min(baseEnd * cullScale, MathF.Max(65f, extent * 36f * cullScale)), MathF.Max(extent * 16f, 60f)) + cappedSpread;
+            if (instance.VisibilityRangeEnd > 0f)
+            {
+                scaledEnd = MathF.Min(instance.VisibilityRangeEnd, scaledEnd);
+            }
+            if (instance.VisibilityRangeBegin > 0f)
+            {
+                scaledEnd = MathF.Max(scaledEnd, instance.VisibilityRangeBegin + 1f);
+            }
+
+            instance.VisibilityRangeEnd = scaledEnd;
+            instance.VisibilityRangeEndMargin = 0f;
+            instance.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            return MathF.Max(scaledEnd - cappedSpread, 0f);
+        }
+
+        // When cullScale >= 1.0 or disabled, keep stated range for >= 2.5 m props.
         if (hasStated || CullMinPixels <= 0f)
         {
             return 0f;
@@ -1854,7 +1905,9 @@ public partial class Engine_PropStreamer : Node3D
                 {
                     mesh.ResourcePath = fullPath;
                 }
-                if (!Refii.Models.Engine_ClassicMaterial.Active && !SwaysInWind(mesh))
+                if (!Refii.Models.Engine_ClassicMaterial.Active &&
+                    Refii.Entities.Engine_ShadowProxy.Enabled &&
+                    !SwaysInWind(mesh))
                 {
                     Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out _);
                 }

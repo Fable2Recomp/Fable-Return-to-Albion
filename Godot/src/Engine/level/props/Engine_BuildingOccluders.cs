@@ -151,10 +151,20 @@ public static class Engine_BuildingOccluders
 	/// <param name="placements">A batch's instance transforms in its local space; null for a single node.</param>
 	public static void Add(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
 	{
-		if (Enabled)
+		if (!Enabled)
 		{
-			Pending.Enqueue((instance, mesh, placements));
+			return;
 		}
+
+		string modelPath = instance.HasMeta(Engine_PropStreamer.ModelPathMeta)
+			? instance.GetMeta(Engine_PropStreamer.ModelPathMeta, string.Empty).AsString()
+			: mesh.ResourceName;
+		if (Engine_PropStreamer.IsInteriorMeshPath(modelPath))
+		{
+			return;
+		}
+
+		Pending.Enqueue((instance, mesh, placements));
 	}
 
 	/// <summary>Makes queued occluders within the frame's budget; the prop streamer calls it each frame.</summary>

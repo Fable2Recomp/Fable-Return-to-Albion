@@ -214,6 +214,14 @@ fable_exposure_tex_second={
 "type": "sampler2D",
 "value": ""
 }
+fable_sky_beta_rayleigh={
+"type": "vec3",
+"value": Vector3(0.001, 0.0015, 0.004)
+}
+fable_sky_beta_mie={
+"type": "vec3",
+"value": Vector3(0.0056, 0.0064, 0.0105)
+}
 fable_exposure_valid={
 "type": "float",
 "value": 0.0

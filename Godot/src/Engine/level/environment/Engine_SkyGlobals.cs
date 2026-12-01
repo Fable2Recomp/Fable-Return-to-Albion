@@ -82,18 +82,6 @@ public static class Engine_SkyGlobals
         {
             if (_built is null)
             {
-                // Declared before the build compiles: a global it names must exist by then.
-                Godot.Collections.Array<StringName> declared = RenderingServer.GlobalShaderParameterGetList();
-                if (!declared.Contains(BetaRayleighGlobal))
-                {
-                    RenderingServer.GlobalShaderParameterAdd(BetaRayleighGlobal, RenderingServer.GlobalShaderParameterType.Vec3, new Vector3(0.001f, 0.0015f, 0.004f));
-                }
-
-                if (!declared.Contains(BetaMieGlobal))
-                {
-                    RenderingServer.GlobalShaderParameterAdd(BetaMieGlobal, RenderingServer.GlobalShaderParameterType.Vec3, new Vector3(0.0056f, 0.0064f, 0.0105f));
-                }
-
                 _built = new Shader { Code = Compose(file.Code) };
             }
 

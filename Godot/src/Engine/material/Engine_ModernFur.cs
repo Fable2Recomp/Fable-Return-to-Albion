@@ -224,7 +224,9 @@ public static class Engine_ModernFur
         {
             return;
         }
-        _shader ??= GD.Load<Shader>(ShaderPath);
+        _shader ??= Engine_ShaderVariant.UltraLow
+            ? Engine_ShaderSpecialisation.Load(ShaderPath, new[] { "FABLE_LITE" }, GD.Load<Shader>(ShaderPath))
+            : GD.Load<Shader>(ShaderPath);
         if (_shader is null)
         {
             return;

@@ -169,7 +169,7 @@ public sealed class GraphicsPresetTests
             "stable_light_counts", "canvas_lean", "sky_radiance_lean",
             "android_pipeline_warmup", "android_guest_prime_core", "android_dotnet_gc",
             "android_loh_compaction", "anim_collapse_constant_tracks", "fx_prefetch_prepare",
-            "android_render_thread", "entity_create_budget_ms", "far_rig_pose_hz",
+            "android_render_thread", "entity_create_budget_ms",
             "entity_still_reconcile_scale", "fx_no_depth_reads",
             "tree_billboard_turn_degrees", "tree_far_reach",
         };
@@ -217,8 +217,8 @@ public sealed class GraphicsPresetTests
             SortedDictionary<string, string> read = RuntimeConfig.ReadValues(desktopPath);
             AssertThat(read[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
             AssertThat(GraphicsPresets.Current(read, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
-            AssertThat(read["render_scaler"]).IsEqual("fsr");
-            AssertThat(read["fsr_quality"]).IsEqual("ultra_quality");
+            AssertThat(read["render_scaler"]).IsEqual("bilinear");
+            AssertThat(read["fsr_quality"]).IsEqual("custom");
             AssertThat(read["sdfgi_enabled"]).IsEqual("false");
             AssertThat(read["placed_shadow_limit"]).IsEqual("2");
             AssertThat(read["water_quality"]).IsEqual("balanced");

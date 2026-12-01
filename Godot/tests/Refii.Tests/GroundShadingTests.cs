@@ -110,11 +110,11 @@ public sealed class GroundShadingTests
         string near = LiteAoDefinesTests.Function(prop, "float fable_near_prop_baked_ao(");
         int gate = near.IndexOf("abs(vertex_height) < FABLE_NEAR_GROUND_REACH", StringComparison.Ordinal);
         AssertThat(gate).IsGreater(-1);
-        AssertThat(near.IndexOf("fable_evaluate_prop_baked_ao(", StringComparison.Ordinal)).IsGreater(gate);
+        AssertThat(near.IndexOf("fable_evaluate_prop_baked_ao_normal(", StringComparison.Ordinal)).IsGreater(gate);
         AssertThat(near.Contains("(color_alpha > 0.001 ? color_alpha : 1.0) * (instance_baked_ao > 0.001 ? instance_baked_ao : 1.0)", StringComparison.Ordinal)).IsTrue();
         AssertThat(near.Contains("FABLE_UNIFIED <= 0.5 || FABLE_AO_STRENGTH <= 0.001", StringComparison.Ordinal)).IsTrue();
         AssertThat(prop.Contains("#define FABLE_NEAR_GROUND_REACH 1.0", StringComparison.Ordinal)).IsTrue();
-        AssertThat(Stage(prop, "fragment").Contains("fable_near_prop_baked_ao(COLOR.a, fable_world, v_prop_ground_height)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(Stage(prop, "fragment").Contains("fable_near_prop_baked_ao(COLOR.a, fable_world, ao_normal, v_prop_ground_height)", StringComparison.Ordinal)).IsTrue();
         AssertThat(Stage(prop, "light").Contains(ContactMap, StringComparison.Ordinal)).IsFalse();
 
         // The match weight the skipped pixels stand past: 0 from 0.42 m off a tap's height, under the reach.
@@ -186,9 +186,10 @@ public sealed class GroundShadingTests
         string taps = LiteAoDefinesTests.Function(near, "void fable_gather_ground_taps(");
         AssertThat(taps.Contains("vec2 uv = (base_f + 1.0) / fable_terrain_ao_height.zw;", StringComparison.Ordinal)).IsTrue();
         string pixel = LiteAoDefinesTests.Function(near, "float fable_gather_prop_baked_ao(");
-        AssertThat(pixel.Contains("vec4(1.0) - smoothstep(vec4(0.06), vec4(0.42), abs(vec4(world_pos.y) - h))", StringComparison.Ordinal)).IsTrue();
-        AssertThat(pixel.Contains("float bilin_occ = dot(b, (vec4(1.0) - g) * hw);", StringComparison.Ordinal)).IsTrue();
-        AssertThat(pixel.Contains("float ground_contact_ao = max(1.0 - bilin_occ * boost, 0.08);", StringComparison.Ordinal)).IsTrue();
+        AssertThat(pixel.Contains("down_reject", StringComparison.Ordinal)).IsTrue();
+        AssertThat(pixel.Contains("outward_reach", StringComparison.Ordinal)).IsTrue();
+        AssertThat(pixel.Contains("float bilin_occ = dot(b, (vec4(1.0) - g) * hw) * down_reject;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(pixel.Contains("float ground_contact_ao = max(1.0 - bilin_occ * boost, min_wall_floor);", StringComparison.Ordinal)).IsTrue();
 
         string fast = Lite(PropModern, Engine_GroundShading.VertexDefine, Engine_GroundShading.GatherDefine);
         AssertThat(Stage(fast, "vertex").Contains("textureGather(" + ContactMap, StringComparison.Ordinal)).IsTrue();

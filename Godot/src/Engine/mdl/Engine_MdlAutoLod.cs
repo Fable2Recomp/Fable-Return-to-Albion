@@ -124,7 +124,7 @@ public static class Engine_MdlAutoLod
 
 	/// <summary><see cref="Generate"/> with the far levels stated rather than read from the setting.</summary>
 	/// <param name="minIndices">The fewest indices a surface needs to get levels.</param>
-	internal static Engine_MdlSurfaceArrays.Levels? GenerateFor(ReadOnlySpan<Vector3> vertices, int indexCount, Godot.Collections.Array surface, bool far, int minIndices = 600)
+	internal static Engine_MdlSurfaceArrays.Levels? GenerateFor(ReadOnlySpan<Vector3> vertices, int indexCount, Godot.Collections.Array surface, bool far, int minIndices = 180)
 	{
 		if (indexCount < minIndices || vertices.Length == 0)
 		{
