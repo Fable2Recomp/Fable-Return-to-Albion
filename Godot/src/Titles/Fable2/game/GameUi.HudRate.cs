@@ -17,6 +17,33 @@ public partial class GameUi
     private Vector2I _hudLastViewportSize;
     private int _hudWarmFrames = 2;
 
+    /// <summary>
+    /// True when the pause root or any in-game modal screen is actively open.
+    /// Fable 2 keeps the pause presentation tree mounted during normal gameplay with
+    /// <c>ScreenId == 31</c> (<see cref="Engine_UiModel.InGameScreen.None"/>) and
+    /// <c>RootActive == false</c>, so checking <c>_pauseTreeUp</c> alone falsely treats normal
+    /// gameplay as paused.
+    /// </summary>
+    internal static bool IsPauseOrModalOpen(bool pauseTreeUp, Engine_UiModel.PauseState? modal)
+    {
+        if (modal is not { } state)
+        {
+            return false;
+        }
+
+        if (state.ModalMode is not (0u or 1u))
+        {
+            return true;
+        }
+
+        if (state.ScreenId == (uint)Engine_UiModel.InGameScreen.None || state.ScreenId == 0xFFFFFFFFu)
+        {
+            return false;
+        }
+
+        return state.ScreenId != (uint)Engine_UiModel.InGameScreen.PauseMenu || pauseTreeUp;
+    }
+
     /// <summary>Once a frame, after the UI's own process: draws or skips the UI viewport this frame.</summary>
     private void DriveHudRate()
     {
@@ -41,7 +68,7 @@ public partial class GameUi
         Vector3 forward = camera is not null ? -camera.GlobalBasis.Z : Vector3.Zero;
         Vector3 origin = camera is not null ? camera.GlobalPosition : Vector3.Zero;
         float fov = camera?.Fov ?? 0f;
-        bool bare = HasInGameUi && !_pauseTreeUp && _modal is not { ScreenId: not 0 and not 0xFFFFFFFFu } &&
+        bool bare = HasInGameUi && !IsPauseOrModalOpen(_pauseTreeUp, _modal) &&
             _hud is { Visible: true } && GodotObject.IsInstanceValid(_hud) &&
             !ModalPanelUp && !GameMorphMirror.OwnsInput && !GameDecorate.Active;
         int marks = (_worldIcons?.Lit ?? 0) + (_worldIconsTwo is { Visible: true } ? _worldIconsTwo.Lit : 0) +

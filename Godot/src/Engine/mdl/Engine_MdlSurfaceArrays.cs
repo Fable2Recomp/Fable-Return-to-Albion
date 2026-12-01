@@ -39,7 +39,29 @@ public static class Engine_MdlSurfaceArrays
 	/// <summary>Serialises the metadata writes and reads; a mesh can be read on several workers at once.</summary>
 	private static readonly object Gate = new();
 
-	private static readonly ConditionalWeakTable<Mesh, Dictionary<int, long>> RecordedBytesByMesh = new();
+	private sealed class TrackedMeshBytes
+	{
+		public readonly Dictionary<int, long> PerSurface = new();
+		public long Total;
+
+		public long ReleaseAll()
+		{
+			long removed = System.Threading.Interlocked.Exchange(ref Total, 0);
+			PerSurface.Clear();
+			return removed;
+		}
+
+		~TrackedMeshBytes()
+		{
+			long remaining = System.Threading.Interlocked.Exchange(ref Total, 0);
+			if (remaining > 0)
+			{
+				System.Threading.Interlocked.Add(ref _recordedBytes, -remaining);
+			}
+		}
+	}
+
+	private static readonly ConditionalWeakTable<Mesh, TrackedMeshBytes> RecordedBytesByMesh = new();
 
 	private static long _recordedBytes;
 	private static int _readbacks;
@@ -47,8 +69,8 @@ public static class Engine_MdlSurfaceArrays
 	/// <summary>Surfaces read back from the GPU because no builder recorded them. Run total.</summary>
 	public static int Readbacks => _readbacks;
 
-	/// <summary>Estimated bytes of surface arrays recorded this run, including meshes since freed.</summary>
-	public static long RecordedBytes => System.Threading.Interlocked.Read(ref _recordedBytes);
+	/// <summary>Estimated bytes of live surface arrays currently recorded (released on <see cref="Forget"/> and GC collection).</summary>
+	public static long RecordedBytes => System.Math.Max(0L, System.Threading.Interlocked.Read(ref _recordedBytes));
 
 	/// <summary>
 	/// Adds a surface to <paramref name="mesh"/> and records its arrays. The format carries the
@@ -335,12 +357,9 @@ public static class Engine_MdlSurfaceArrays
 				mesh.RemoveMeta(ArraysMeta);
 			}
 
-			if (RecordedBytesByMesh.TryGetValue(mesh, out Dictionary<int, long>? perSurface))
+			if (RecordedBytesByMesh.TryGetValue(mesh, out TrackedMeshBytes? tracked))
 			{
-				foreach (long surfaceBytes in perSurface.Values)
-				{
-					removed += surfaceBytes;
-				}
+				removed = tracked.ReleaseAll();
 				RecordedBytesByMesh.Remove(mesh);
 			}
 		}
@@ -418,10 +437,12 @@ public static class Engine_MdlSurfaceArrays
 			all[surface] = arrays;
 			mesh.SetMeta(ArraysMeta, all);
 
-			Dictionary<int, long> perSurface = RecordedBytesByMesh.GetValue(mesh, static _ => new Dictionary<int, long>());
-			perSurface.TryGetValue(surface, out long previousBytes);
-			perSurface[surface] = bytes;
-			System.Threading.Interlocked.Add(ref _recordedBytes, bytes - previousBytes);
+			TrackedMeshBytes tracked = RecordedBytesByMesh.GetValue(mesh, static _ => new TrackedMeshBytes());
+			tracked.PerSurface.TryGetValue(surface, out long previousBytes);
+			tracked.PerSurface[surface] = bytes;
+			long delta = bytes - previousBytes;
+			tracked.Total += delta;
+			System.Threading.Interlocked.Add(ref _recordedBytes, delta);
 
 			if (lods is not null)
 			{

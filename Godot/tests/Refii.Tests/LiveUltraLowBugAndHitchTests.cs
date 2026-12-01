@@ -98,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(26);
+        AssertThat(GraphicsPresets.Revision).IsEqual(27);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {
@@ -154,7 +154,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         }
 
         AssertThat(GraphicsPresets.Upgrade(desktopValues, SettingCapabilities.None)).IsTrue();
-        AssertThat(desktopValues[GraphicsPresets.RevisionKey]).IsEqual("26");
+        AssertThat(desktopValues[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
         foreach ((string key, _) in crossPlatformKeys)
         {
             AssertThat(RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? def)).OverrideFailureMessage(key).IsTrue();
@@ -175,7 +175,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         }
 
         AssertThat(GraphicsPresets.Upgrade(mobileValues, mobileCaps)).IsTrue();
-        AssertThat(mobileValues[GraphicsPresets.RevisionKey]).IsEqual("26");
+        AssertThat(mobileValues[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
         foreach ((string key, _) in capabilityGatedKeys)
         {
             AssertThat(RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? def)).OverrideFailureMessage(key).IsTrue();
@@ -453,9 +453,83 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/window_glass.gdshader")).IsTrue();
         AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/lite/standard_material_lite.gdshader")).IsFalse();
 
-        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(2.5f, 64f)).IsTrue();
-        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(1.0f, 64f)).IsFalse();
-        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(5.0f, 9f)).IsFalse();
+        AssertThat(Engine_BuildingOccluders.TerrainMinReliefMetres).IsEqual(6.0f);
+        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(6.5f, 64f)).IsTrue();
+        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(2.5f, 64f)).IsFalse();
+        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(7.0f, 9f)).IsFalse();
+    }
+
+    [TestCase]
+    public void ConservativeTerrainHullIsStrictlyBelowSurfaceAndParallelSafe()
+    {
+        var vertices = new Vector3[25];
+        int w = 0;
+        for (int z = 0; z <= 4; z++)
+        {
+            for (int x = 0; x <= 4; x++)
+            {
+                float y = 2.0f + MathF.Sin(x * 0.9f) * 3.0f + (z * 1.5f);
+                vertices[w++] = new Vector3(x * 8f, y, z * 8f);
+            }
+        }
+
+        (Vector3[] Vertices, int[] Indices)? first = null;
+        System.Threading.Tasks.Parallel.For(0, 16, i =>
+        {
+            (Vector3[] Vertices, int[] Indices)? hull = Engine_BuildingOccluders.BuildConservativeTerrainHull(vertices, 4);
+            AssertThat(hull).IsNotNull();
+            AssertThat(hull!.Value.Vertices.Length).IsEqual(25);
+            AssertThat(hull.Value.Indices.Length).IsEqual(96);
+            if (i == 0)
+            {
+                first = hull;
+            }
+        });
+
+        AssertThat(first).IsNotNull();
+        // Every hull corner lies at or below every terrain sample in adjacent cells (conservative).
+        foreach (Vector3 hv in first!.Value.Vertices)
+        {
+            float adjacentMin = vertices
+                .Where(v => MathF.Abs(v.X - hv.X) <= 8.01f && MathF.Abs(v.Z - hv.Z) <= 8.01f)
+                .Min(v => v.Y);
+            AssertThat(hv.Y <= adjacentMin + 1e-4f).IsTrue();
+        }
+    }
+
+    [TestCase]
+    public void WeldPositionsCollapsesUvSeamVertices()
+    {
+        var verts = new[]
+        {
+            new Vector3(0f, 0f, 0f),
+            new Vector3(1f, 0f, 0f),
+            new Vector3(0f, 1f, 0f),
+            new Vector3(1.0001f, 0f, 0f),
+            new Vector3(1f, 1f, 0f),
+            new Vector3(-0.0001f, 1f, 0f),
+        };
+        var indices = new[] { 0, 1, 2, 3, 4, 5 };
+        (Vector3[] welded, int[] remapped) = Engine_BuildingOccluders.WeldPositions(verts, indices);
+        AssertThat(welded.Length).IsEqual(4);
+        AssertThat(remapped.Length).IsEqual(6);
+    }
+
+    [TestCase]
+    public void AutoLodNonDegenerateCountAndFinestFirstOrderAreSafe()
+    {
+        var verts = new[]
+        {
+            new Vector3(0f, 0f, 0f),
+            new Vector3(1f, 0f, 0f),
+            new Vector3(0f, 1f, 0f),
+            new Vector3(0f, 0f, 0f),
+        };
+        var idx = new[] { 0, 1, 2, 0, 1, 3, 0, 0, 1 };
+        AssertThat(Engine_MdlAutoLod.CountNonDegenerateTriangles(verts, idx)).IsEqual(1);
+        string src = ReadGodotFile("src/Engine/mdl/Engine_MdlAutoLod.cs");
+        AssertThat(src).Contains("for (int e = 0; e < errors.Length; e++)");
+        AssertThat(src).Contains("level.Length <= 36");
     }
 
     [TestCase]
@@ -506,14 +580,78 @@ public sealed class LiveUltraLowBugAndHitchTests
             [Engine_EntityPropLevers.CellKey] = "8",
         };
         AssertThat(GraphicsPresets.Upgrade(values, SettingCapabilities.None)).IsTrue();
-        AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual("26");
+        AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
         AssertThat(values["entity_still_reconcile_scale"]).IsEqual("4");
         AssertThat(values[Engine_EntityPropLevers.CellKey]).IsEqual("24");
         AssertThat(values["mesh_lod_pixels"]).IsEqual("1.5");
 
-        // User opt-out after revision 26 is preserved.
+        // User opt-out after reaching current revision is preserved.
         values[Engine_EntityPropLevers.CellKey] = "8";
         AssertThat(GraphicsPresets.Upgrade(values, SettingCapabilities.None)).IsFalse();
         AssertThat(values[Engine_EntityPropLevers.CellKey]).IsEqual("8");
+    }
+
+    [TestCase]
+    public void WaterAndCloudsLowShadersStripScreenAndDepthCopies()
+    {
+        string waterSrc = ReadGodotFile("src/Engine/level/water/water.gdshader");
+        AssertThat(waterSrc).Contains("#ifndef FABLE_WATER_LOW");
+        AssertThat(waterSrc).Contains("#ifdef FABLE_WATER_LOW");
+
+        string lowWater = Engine_WaterZenith.Compose(waterSrc, zenithOnce: true, lowQuality: true);
+        AssertThat(lowWater).Contains("#define FABLE_WATER_ZENITH_VERTEX");
+        AssertThat(lowWater).Contains("#define FABLE_WATER_LOW");
+
+        string cloudsSrc = ReadGodotFile("src/Engine/level/environment/clouds.gdshader");
+        AssertThat(cloudsSrc).Contains("#ifdef FABLE_CLOUDS_LOW");
+    }
+
+    [TestCase]
+    public void HudRatePauseHelperPostFxHalosAndHdr2DWorkAsDesigned()
+    {
+        var noneState = new Refii.Ui.Engine_UiModel.PauseState(31u, 0u, 1u, 0u);
+        var pauseRootState = new Refii.Ui.Engine_UiModel.PauseState(0u, 0u, 1u, 1u);
+        var itemsState = new Refii.Ui.Engine_UiModel.PauseState(15u, 0u, 1u, 4u);
+        var dialogState = new Refii.Ui.Engine_UiModel.PauseState(31u, 0u, 2u, 0u);
+
+        AssertThat(Refii.Titles.Fable2.GameUi.IsPauseOrModalOpen(true, noneState)).IsFalse();
+        AssertThat(Refii.Titles.Fable2.GameUi.IsPauseOrModalOpen(false, pauseRootState)).IsFalse();
+        AssertThat(Refii.Titles.Fable2.GameUi.IsPauseOrModalOpen(true, pauseRootState)).IsTrue();
+        AssertThat(Refii.Titles.Fable2.GameUi.IsPauseOrModalOpen(true, itemsState)).IsTrue();
+        AssertThat(Refii.Titles.Fable2.GameUi.IsPauseOrModalOpen(false, itemsState)).IsTrue();
+        AssertThat(Refii.Titles.Fable2.GameUi.IsPauseOrModalOpen(true, dialogState)).IsTrue();
+        AssertThat(Refii.Titles.Fable2.GameUi.IsPauseOrModalOpen(true, null)).IsFalse();
+
+        AssertThat(Engine_PostFxParams.AreHalosConsumed(postUnseen: false, bloomEnabled: true, ultraLowPost: false)).IsTrue();
+        AssertThat(Engine_PostFxParams.AreHalosConsumed(postUnseen: false, bloomEnabled: true, ultraLowPost: true)).IsFalse();
+        AssertThat(Engine_PostFxParams.AreHalosConsumed(postUnseen: false, bloomEnabled: false, ultraLowPost: false)).IsFalse();
+        AssertThat(Engine_PostFxParams.AreHalosConsumed(postUnseen: true, bloomEnabled: true, ultraLowPost: false)).IsFalse();
+
+        AssertThat(Refii.Game.GameWindowSettings.ResolveEffectiveHdr2D(false, false, 1.0f)).IsFalse();
+        AssertThat(Refii.Game.GameWindowSettings.ResolveEffectiveHdr2D(false, true, 2.0f)).IsTrue();
+        AssertThat(Refii.Game.GameWindowSettings.ResolveEffectiveHdr2D(true, false, 1.0f)).IsTrue();
+    }
+
+    [TestCase]
+    public void Revision27SetsFxHardAllAndSdrHdr2DOnUltraLowAndMigratesLegacyKey()
+    {
+        IReadOnlyDictionary<string, string>? ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus);
+        IReadOnlyDictionary<string, string>? balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus);
+        AssertThat(ultraLow![Refii.Fx.Engine_FxDepthReads.HardAllKey]).IsEqual("true");
+        AssertThat(ultraLow["hdr_2d"]).IsEqual("false");
+        AssertThat(balanced![Refii.Fx.Engine_FxDepthReads.HardAllKey]).IsEqual("false");
+        AssertThat(balanced["hdr_2d"]).IsEqual("true");
+
+        var legacyRev26 = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [GraphicsPresets.Key] = GraphicsPresets.UltraLow,
+            [GraphicsPresets.RevisionKey] = "26",
+            [Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey] = "false",
+        };
+        AssertThat(GraphicsPresets.Upgrade(legacyRev26, SettingMetadata.DesktopForwardPlus)).IsTrue();
+        AssertThat(legacyRev26[GraphicsPresets.RevisionKey]).IsEqual("27");
+        AssertThat(legacyRev26.ContainsKey(Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey)).IsFalse();
+        AssertThat(legacyRev26[Refii.Fx.Engine_FxDepthReads.HardAllKey]).IsEqual("true");
+        AssertThat(legacyRev26["hdr_2d"]).IsEqual("false");
     }
 }

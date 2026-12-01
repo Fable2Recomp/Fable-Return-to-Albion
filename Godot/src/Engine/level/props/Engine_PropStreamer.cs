@@ -128,6 +128,13 @@ public partial class Engine_PropStreamer : Node3D
         lock (Cache)
         {
             _cacheGeneration++;
+            foreach (ArrayMesh mesh in Cache.Values)
+            {
+                if (GodotObject.IsInstanceValid(mesh))
+                {
+                    Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
+                }
+            }
             Cache.Clear();
             CacheAccess.Clear();
             Failed.Clear();
@@ -164,7 +171,11 @@ public partial class Engine_PropStreamer : Node3D
             for (int i = 0; i < windOrInvalid.Count; i++)
             {
                 string key = windOrInvalid[i];
-                Cache.Remove(key);
+                if (Cache.Remove(key, out ArrayMesh? removedMesh) &&
+                    removedMesh is not null && GodotObject.IsInstanceValid(removedMesh))
+                {
+                    Refii.Models.Engine_MdlSurfaceArrays.Forget(removedMesh);
+                }
                 CacheAccess.Remove(key);
             }
 
@@ -185,7 +196,11 @@ public partial class Engine_PropStreamer : Node3D
             for (int i = 0; i < removeCount; i++)
             {
                 string key = ordered[i].Path;
-                Cache.Remove(key);
+                if (Cache.Remove(key, out ArrayMesh? evictedMesh) &&
+                    evictedMesh is not null && GodotObject.IsInstanceValid(evictedMesh))
+                {
+                    Refii.Models.Engine_MdlSurfaceArrays.Forget(evictedMesh);
+                }
                 CacheAccess.Remove(key);
             }
         }

@@ -58,8 +58,11 @@ public static class Engine_BuildingOccluders
 		}
 	});
 
+	private readonly record struct PendingTerrainMesh(Vector3[] Vertices, int[] Indices);
+
 	private static readonly Dictionary<Mesh, ArrayOccluder3D[]> Shapes = new();
-	private static readonly Queue<(GeometryInstance3D Instance, Mesh Mesh, IReadOnlyList<Transform3D>? Placements)> Pending = new();
+	private static readonly Dictionary<Mesh, PendingTerrainMesh> PendingTerrain = new();
+	private static readonly Queue<(GeometryInstance3D Instance, Mesh Mesh, IReadOnlyList<Transform3D>? Placements, bool TrackForAuto)> Pending = new();
 	private static readonly List<(GeometryInstance3D Owner, Aabb[] Boxes)> PlacedBoxes = new();
 
 	/// <summary>Main-thread time per frame for making occluders: a region holds hundreds.</summary>
@@ -146,12 +149,127 @@ public static class Engine_BuildingOccluders
 	public static void TickAuto() => Tick();
 
 	internal const int MinSimplifyTriangles = 120;
-	internal const float TerrainMinReliefMetres = 2.0f;
+	internal const float TerrainMinReliefMetres = 6.0f;
 
 	/// <summary>
-	/// Records a simplified border-locked <see cref="ArrayOccluder3D"/> for a heightfield terrain chunk
-	/// when it has enough vertical relief (<see cref="TerrainMinReliefMetres"/>) to hide geometry behind it.
-	/// Thread-safe: may be called on terrain builder workers using arrays already in memory.
+	/// Builds a pure-managed conservative 4x4 grid lower-envelope occluder hull (32 triangles) from
+	/// a high-relief terrain chunk's vertices. Each grid corner takes the minimum Y of its adjacent
+	/// cells so the hull never protrudes above the real terrain surface.
+	/// </summary>
+	internal static (Vector3[] Vertices, int[] Indices)? BuildConservativeTerrainHull(Vector3[] vertices, int gridCells = 4)
+	{
+		if (vertices.Length < 3 || gridCells < 1)
+		{
+			return null;
+		}
+
+		Vector3 min = vertices[0], max = vertices[0];
+		for (int i = 1; i < vertices.Length; i++)
+		{
+			min = min.Min(vertices[i]);
+			max = max.Max(vertices[i]);
+		}
+
+		Vector3 size = max - min;
+		if (size.X <= 1e-3f || size.Z <= 1e-3f)
+		{
+			return null;
+		}
+
+		float[,] cellMinY = new float[gridCells, gridCells];
+		bool[,] hasSample = new bool[gridCells, gridCells];
+		for (int gz = 0; gz < gridCells; gz++)
+		{
+			for (int gx = 0; gx < gridCells; gx++)
+			{
+				cellMinY[gx, gz] = float.PositiveInfinity;
+			}
+		}
+
+		float invSizeX = gridCells / size.X;
+		float invSizeZ = gridCells / size.Z;
+		for (int i = 0; i < vertices.Length; i++)
+		{
+			Vector3 v = vertices[i];
+			float fx = (v.X - min.X) * invSizeX;
+			float fz = (v.Z - min.Z) * invSizeZ;
+			int gx0 = Math.Clamp((int)MathF.Floor(fx - 1e-4f), 0, gridCells - 1);
+			int gx1 = Math.Clamp((int)MathF.Floor(fx + 1e-4f), 0, gridCells - 1);
+			int gz0 = Math.Clamp((int)MathF.Floor(fz - 1e-4f), 0, gridCells - 1);
+			int gz1 = Math.Clamp((int)MathF.Floor(fz + 1e-4f), 0, gridCells - 1);
+			for (int cz = gz0; cz <= gz1; cz++)
+			{
+				for (int cx = gx0; cx <= gx1; cx++)
+				{
+					if (v.Y < cellMinY[cx, cz])
+					{
+						cellMinY[cx, cz] = v.Y;
+						hasSample[cx, cz] = true;
+					}
+				}
+			}
+		}
+
+		int corners = gridCells + 1;
+		var hullVertices = new Vector3[corners * corners];
+		float stepX = size.X / gridCells;
+		float stepZ = size.Z / gridCells;
+		for (int iz = 0; iz < corners; iz++)
+		{
+			int z0 = Math.Max(0, iz - 1);
+			int z1 = Math.Min(gridCells - 1, iz);
+			float z = min.Z + (iz * stepZ);
+			for (int ix = 0; ix < corners; ix++)
+			{
+				int x0 = Math.Max(0, ix - 1);
+				int x1 = Math.Min(gridCells - 1, ix);
+				float cornerY = float.PositiveInfinity;
+				for (int cz = z0; cz <= z1; cz++)
+				{
+					for (int cx = x0; cx <= x1; cx++)
+					{
+						if (hasSample[cx, cz] && cellMinY[cx, cz] < cornerY)
+						{
+							cornerY = cellMinY[cx, cz];
+						}
+					}
+				}
+
+				if (!float.IsFinite(cornerY))
+				{
+					cornerY = min.Y;
+				}
+
+				hullVertices[(iz * corners) + ix] = new Vector3(min.X + (ix * stepX), cornerY, z);
+			}
+		}
+
+		var hullIndices = new int[gridCells * gridCells * 6];
+		int w = 0;
+		for (int gz = 0; gz < gridCells; gz++)
+		{
+			for (int gx = 0; gx < gridCells; gx++)
+			{
+				int i00 = (gz * corners) + gx;
+				int i10 = i00 + 1;
+				int i01 = i00 + corners;
+				int i11 = i01 + 1;
+				hullIndices[w++] = i00;
+				hullIndices[w++] = i10;
+				hullIndices[w++] = i11;
+				hullIndices[w++] = i00;
+				hullIndices[w++] = i11;
+				hullIndices[w++] = i01;
+			}
+		}
+
+		return (hullVertices, hullIndices);
+	}
+
+	/// <summary>
+	/// Records a pure-managed conservative hull for a high-relief terrain chunk (<see cref="TerrainMinReliefMetres"/>).
+	/// Thread-safe: allocates only managed arrays on terrain builder workers; native <see cref="ArrayOccluder3D"/>
+	/// creation happens strictly on the main thread inside <see cref="Shape"/>.
 	/// </summary>
 	public static void RecordTerrainShape(
 		ArrayMesh mesh,
@@ -177,30 +295,18 @@ public static class Engine_BuildingOccluders
 			return;
 		}
 
-		int[] chosen = SelectCoarsestLod(lods, sourceIndices);
-		if (chosen.Length == sourceIndices.Length && chosen.Length >= MinSimplifyTriangles * 3)
-		{
-			chosen = SimplifySurfaceTriangles(vertices, null, chosen, 0.04f);
-		}
-
-		var shapes = new List<ArrayOccluder3D>();
-		var chunkVertices = new List<Vector3>();
-		var chunkIndices = new List<int>();
-		var remap = new Dictionary<int, int>();
-		AppendChunked(shapes, chunkVertices, chunkIndices, remap, vertices, chosen, surfaceIndex: 0);
-		FlushChunk(shapes, chunkVertices, chunkIndices, remap);
-		if (shapes.Count == 0)
+		if (BuildConservativeTerrainHull(vertices, gridCells: 4) is not { } hull)
 		{
 			return;
 		}
 
-		lock (Shapes)
+		lock (PendingTerrain)
 		{
-			Shapes[mesh] = shapes.ToArray();
+			PendingTerrain[mesh] = new PendingTerrainMesh(hull.Vertices, hull.Indices);
 		}
 	}
 
-	/// <summary>Queues a heightfield terrain chunk that already recorded an occluder shape.</summary>
+	/// <summary>Queues a heightfield terrain chunk that already recorded an occluder shape (excluded from Auto proximity tracking).</summary>
 	public static void AddTerrainChunk(GeometryInstance3D instance, ArrayMesh mesh)
 	{
 		if (!Enabled)
@@ -209,14 +315,21 @@ public static class Engine_BuildingOccluders
 		}
 
 		bool hasShape;
-		lock (Shapes)
+		lock (PendingTerrain)
 		{
-			hasShape = Shapes.ContainsKey(mesh);
+			hasShape = PendingTerrain.ContainsKey(mesh);
+		}
+		if (!hasShape)
+		{
+			lock (Shapes)
+			{
+				hasShape = Shapes.ContainsKey(mesh);
+			}
 		}
 
 		if (hasShape)
 		{
-			Pending.Enqueue((instance, mesh, null));
+			Pending.Enqueue((instance, mesh, null, false));
 		}
 	}
 
@@ -265,7 +378,7 @@ public static class Engine_BuildingOccluders
 			return;
 		}
 
-		Pending.Enqueue((instance, mesh, placements));
+		Pending.Enqueue((instance, mesh, placements, true));
 	}
 
 	/// <summary>Makes queued occluders within the frame's budget; the prop streamer calls it each frame.</summary>
@@ -276,15 +389,15 @@ public static class Engine_BuildingOccluders
 		while (Pending.Count > 0 &&
 			System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BudgetMs)
 		{
-			(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements) = Pending.Dequeue();
+			(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements, bool trackForAuto) = Pending.Dequeue();
 			if (GodotObject.IsInstanceValid(instance) && instance.IsInsideTree())
 			{
-				Place(instance, mesh, placements);
+				Place(instance, mesh, placements, trackForAuto);
 			}
 		}
 	}
 
-	private static void Place(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
+	private static void Place(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements, bool trackForAuto)
 	{
 		ArrayOccluder3D[] shapes = Shape(mesh);
 		if (shapes.Length == 0)
@@ -306,7 +419,14 @@ public static class Engine_BuildingOccluders
 		}
 
 		Placed += count;
-		Track(instance, mesh, placements);
+		if (trackForAuto)
+		{
+			Track(instance, mesh, placements);
+		}
+		else
+		{
+			Tune();
+		}
 
 		// The window draws the world; the occluders mean nothing until its viewport tests them.
 		if (!Auto && instance.GetViewport() is { UseOcclusionCulling: false } viewport)
@@ -420,7 +540,7 @@ public static class Engine_BuildingOccluders
 
 	internal static void SetActiveForTests(bool active) => _active = active;
 
-	/// <summary>The mesh's solid simplified border-locked triangles as occluders of at most <see cref="ChunkVertices"/> each.</summary>
+	/// <summary>The mesh's solid simplified border-locked triangles as occluders of at most <see cref="ChunkVertices"/> each. Main thread only.</summary>
 	private static ArrayOccluder3D[] Shape(Mesh mesh)
 	{
 		lock (Shapes)
@@ -429,6 +549,26 @@ public static class Engine_BuildingOccluders
 			{
 				return cached;
 			}
+		}
+
+		PendingTerrainMesh pendingTerrain;
+		bool hasPendingTerrain;
+		lock (PendingTerrain)
+		{
+			hasPendingTerrain = PendingTerrain.Remove(mesh, out pendingTerrain);
+		}
+
+		if (hasPendingTerrain)
+		{
+			var hullShape = new ArrayOccluder3D();
+			hullShape.SetArrays(pendingTerrain.Vertices, pendingTerrain.Indices);
+			System.Threading.Interlocked.Add(ref Triangles, pendingTerrain.Indices.Length / 3);
+			ArrayOccluder3D[] hullResult = { hullShape };
+			lock (Shapes)
+			{
+				Shapes[mesh] = hullResult;
+			}
+			return hullResult;
 		}
 
 		var shapes = new List<ArrayOccluder3D>();
@@ -451,12 +591,12 @@ public static class Engine_BuildingOccluders
 				continue;
 			}
 
-			int[] triangles = arrays[(int)Mesh.ArrayType.Index].Obj is int[] given && given.Length >= 3
+			int[] rawTriangles = arrays[(int)Mesh.ArrayType.Index].Obj is int[] given && given.Length >= 3
 				? given
 				: Enumerable.Range(0, source.Length - source.Length % 3).ToArray();
-			Vector3[]? normals = arrays[(int)Mesh.ArrayType.Normal].Obj as Vector3[];
-			triangles = SimplifySurfaceTriangles(source, normals, triangles, triangles.Length >= 4500 ? 0.04f : 0.025f);
-			AppendChunked(shapes, chunkVertices, chunkIndices, remap, source, triangles, s);
+			(Vector3[] weldedVertices, int[] weldedTriangles) = WeldPositions(source, rawTriangles);
+			int[] triangles = SimplifySurfaceTriangles(weldedVertices, weldedTriangles, weldedTriangles.Length >= 4500 ? 0.06f : 0.04f);
+			AppendChunked(shapes, chunkVertices, chunkIndices, remap, weldedVertices, triangles, s);
 		}
 
 		FlushChunk(shapes, chunkVertices, chunkIndices, remap);
@@ -469,7 +609,74 @@ public static class Engine_BuildingOccluders
 		return result;
 	}
 
-	private static int[] SimplifySurfaceTriangles(Vector3[] vertices, Vector3[]? normals, int[] triangles, float error)
+	/// <summary>Welds vertices sharing the same spatial cell so UV/normal seams do not lock occluder simplification.</summary>
+	internal static (Vector3[] WeldedVertices, int[] RemappedIndices) WeldPositions(
+		Vector3[] vertices,
+		int[] triangles,
+		float gridMetres = 0.002f)
+	{
+		if (vertices.Length == 0 || triangles.Length < 3 || gridMetres <= 0f)
+		{
+			return (vertices, triangles);
+		}
+
+		float invGrid = 1f / gridMetres;
+		var welded = new List<Vector3>(vertices.Length);
+		var indexByCell = new Dictionary<(int X, int Y, int Z), int>(vertices.Length);
+		var remapped = new int[triangles.Length];
+		int write = 0;
+
+		for (int t = 0; t + 2 < triangles.Length; t += 3)
+		{
+			int i0 = triangles[t];
+			int i1 = triangles[t + 1];
+			int i2 = triangles[t + 2];
+			if ((uint)i0 >= (uint)vertices.Length ||
+				(uint)i1 >= (uint)vertices.Length ||
+				(uint)i2 >= (uint)vertices.Length)
+			{
+				continue;
+			}
+
+			int r0 = MapVertex(i0);
+			int r1 = MapVertex(i1);
+			int r2 = MapVertex(i2);
+			if (r0 == r1 || r1 == r2 || r0 == r2)
+			{
+				continue;
+			}
+
+			remapped[write++] = r0;
+			remapped[write++] = r1;
+			remapped[write++] = r2;
+		}
+
+		if (write != remapped.Length)
+		{
+			Array.Resize(ref remapped, write);
+		}
+
+		return (welded.ToArray(), remapped);
+
+		int MapVertex(int srcIndex)
+		{
+			Vector3 v = vertices[srcIndex];
+			var key = (
+				(int)MathF.Round(v.X * invGrid),
+				(int)MathF.Round(v.Y * invGrid),
+				(int)MathF.Round(v.Z * invGrid));
+			if (!indexByCell.TryGetValue(key, out int dst))
+			{
+				dst = welded.Count;
+				welded.Add(v);
+				indexByCell[key] = dst;
+			}
+
+			return dst;
+		}
+	}
+
+	private static int[] SimplifySurfaceTriangles(Vector3[] vertices, int[] triangles, float error)
 	{
 		if (vertices.Length < 4 || triangles.Length < MinSimplifyTriangles * 3 || triangles.Length % 3 != 0)
 		{
@@ -479,10 +686,6 @@ public static class Engine_BuildingOccluders
 		var input = new Godot.Collections.Array();
 		input.Resize((int)Mesh.ArrayType.Max);
 		input[(int)Mesh.ArrayType.Vertex] = vertices;
-		if (normals is not null && normals.Length == vertices.Length)
-		{
-			input[(int)Mesh.ArrayType.Normal] = normals;
-		}
 		input[(int)Mesh.ArrayType.Index] = triangles;
 
 		using var tool = new SurfaceTool();
@@ -491,7 +694,7 @@ public static class Engine_BuildingOccluders
 #pragma warning disable CS0618
 		int[] simplified = tool.GenerateLod(error, 3);
 #pragma warning restore CS0618
-		return simplified is not null && simplified.Length >= 36 && simplified.Length <= triangles.Length * 3 / 4
+		return simplified is not null && simplified.Length >= 36 && simplified.Length <= triangles.Length * 9 / 10
 			? simplified
 			: triangles;
 	}
@@ -591,6 +794,10 @@ public static class Engine_BuildingOccluders
 		lock (Shapes)
 		{
 			Shapes.Clear();
+		}
+		lock (PendingTerrain)
+		{
+			PendingTerrain.Clear();
 		}
 		Pending.Clear();
 		PlacedBoxes.Clear();

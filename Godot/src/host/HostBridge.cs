@@ -1322,6 +1322,27 @@ public static class HostBridge
 		}
 	}
 
+	private static void DecodeAttachments(uint[] words, byte[] names, uint count, List<GuestAttachment> into)
+	{
+		for (uint i = 0; i < count; ++i)
+		{
+			int at = (int)(i * AttachmentWords);
+			int nameAt = (int)(i * AttachmentNameBytes);
+			int length = 0;
+			while (length < AttachmentNameBytes && names[nameAt + length] != 0)
+			{
+				++length;
+			}
+
+			into.Add(new GuestAttachment(
+				words[at],
+				words[at + 1],
+				(int)words[at + 2],
+				words[at + 3],
+				AttachmentDummies.Get(names, nameAt, length)));
+		}
+	}
+
 	/// <summary>
 	/// Every live attachment in the world (see RefiiHostGetAttachments). The guest places an
 	/// attached entity from ITS OWN pose; the host reads the statement instead and hangs the
@@ -1339,25 +1360,7 @@ public static class HostBridge
 		_attachmentNames ??= new byte[MaxAttachments * AttachmentNameBytes];
 		uint count = RefiiHostGetAttachments(
 			_attachmentWords, MaxAttachments, _attachmentNames);
-
-		for (uint i = 0; i < count; ++i)
-		{
-			int at = (int)(i * AttachmentWords);
-			int nameAt = (int)(i * AttachmentNameBytes);
-			int length = 0;
-			while (length < AttachmentNameBytes && _attachmentNames[nameAt + length] != 0)
-			{
-				++length;
-			}
-
-			into.Add(new GuestAttachment(
-				_attachmentWords[at],
-				_attachmentWords[at + 1],
-				(int)_attachmentWords[at + 2],
-				_attachmentWords[at + 3],
-				AttachmentDummies.Get(_attachmentNames, nameAt, length)));
-		}
-
+		DecodeAttachments(_attachmentWords, _attachmentNames, count, into);
 		return into.Count;
 	}
 
@@ -2034,11 +2037,23 @@ public static class HostBridge
 		out uint unknown, out UnknownPlacement[] unknownVtables) =>
 		GetEntities(new System.Collections.Generic.List<GuestEntity>(), out unknown, out unknownVtables);
 
+	private static bool _entitiesWithAttachmentsMissing;
+
 	/// <summary>The walk into a caller-owned list, cleared first: a per-frame walk keeps its list.</summary>
 	public static System.Collections.Generic.List<GuestEntity> GetEntities(
 		System.Collections.Generic.List<GuestEntity> entities,
 		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		Walk(entities, statesChanges: true, out unknown, out unknownVtables);
+		Walk(entities, statesChanges: true, out unknown, out unknownVtables, attachments: null);
+
+	/// <summary>
+	/// Walks entities AND component-22 attachments in a single native linked-list pass (falling
+	/// back to separate calls if the native library predates <c>RefiiHostGetEntitiesWithAttachments</c>).
+	/// </summary>
+	public static System.Collections.Generic.List<GuestEntity> GetEntitiesWithAttachments(
+		System.Collections.Generic.List<GuestEntity> entities,
+		List<GuestAttachment> attachments,
+		out uint unknown, out UnknownPlacement[] unknownVtables) =>
+		Walk(entities, statesChanges: true, out unknown, out unknownVtables, attachments);
 
 	/// <summary>
 	/// The same walk for a reader that is not the entity feed (a report, a probe): every row reads
@@ -2052,19 +2067,23 @@ public static class HostBridge
 	/// </remarks>
 	public static System.Collections.Generic.List<GuestEntity> PeekEntities(
 		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		Walk(new System.Collections.Generic.List<GuestEntity>(), statesChanges: false, out unknown, out unknownVtables);
+		Walk(new System.Collections.Generic.List<GuestEntity>(), statesChanges: false, out unknown, out unknownVtables, attachments: null);
 
 	private static System.Collections.Generic.List<GuestEntity> Walk(
 		System.Collections.Generic.List<GuestEntity> entities, bool statesChanges,
-		out uint unknown, out UnknownPlacement[] unknownVtables)
+		out uint unknown, out UnknownPlacement[] unknownVtables, List<GuestAttachment>? attachments)
 	{
 		unknown = 0;
 		unknownVtables = System.Array.Empty<UnknownPlacement>();
 		entities.Clear();
+		attachments?.Clear();
 		if (TryGetAbiVersion() is null)
 		{
 			return entities;
 		}
+
+		bool collectAttachments = attachments is not null;
+		bool walkedCombined = false;
 
 		// One walk at a time: the buffers are shared, and HostEntityWalk calls this off the
 		// main thread.
@@ -2073,9 +2092,33 @@ public static class HostBridge
 		_statedWords ??= new HostStatedWords(MaxEntities);
 		_entityWords = _statedWords.Words;
 		uint[] pairs = _unknownPairs ??= new uint[MaxUnknownVtables * 2];
-		uint count = RefiiHostGetEntities(
-			_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
-			out uint distinct);
+		uint count = 0;
+		uint distinct = 0;
+		if (collectAttachments && IsGuestUp && !_entitiesWithAttachmentsMissing)
+		{
+			_attachmentWords ??= new uint[MaxAttachments * AttachmentWords];
+			_attachmentNames ??= new byte[MaxAttachments * AttachmentNameBytes];
+			try
+			{
+				count = RefiiHostGetEntitiesWithAttachments(
+					_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
+					out distinct, _attachmentWords, MaxAttachments,
+					_attachmentNames, out uint attCount);
+				DecodeAttachments(_attachmentWords, _attachmentNames, attCount, attachments!);
+				walkedCombined = true;
+			}
+			catch (EntryPointNotFoundException)
+			{
+				_entitiesWithAttachmentsMissing = true;
+			}
+		}
+
+		if (!walkedCombined)
+		{
+			count = RefiiHostGetEntities(
+				_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
+				out distinct);
+		}
 
 		EntitiesTruncated = count >= MaxEntities;
 		if (EntitiesTruncated && !_reportedTruncation)
@@ -2156,6 +2199,11 @@ public static class HostBridge
 			LastWalkCount = (int)count;
 			_statedWords.EndWalk((int)count);
 		}
+		}
+
+		if (collectAttachments && !walkedCombined && IsGuestUp)
+		{
+			GetAttachments(attachments!);
 		}
 
 		return entities;
@@ -8693,6 +8741,12 @@ public static class HostBridge
 	private static extern uint RefiiHostGetEntities(
 		uint[] outWords, uint maxEntities, out uint outUnknown,
 		uint[] outUnknownVtables, uint maxUnknownVtables, out uint outUnknownVtableCount);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetEntitiesWithAttachments(
+		uint[] outWords, uint maxEntities, out uint outUnknown,
+		uint[] outUnknownVtables, uint maxUnknownVtables, out uint outUnknownVtableCount,
+		[Out] uint[] outAttWords, uint maxAttachments, [Out] byte[] outAttNames, out uint outAttCount);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityPose(

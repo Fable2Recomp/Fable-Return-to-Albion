@@ -197,12 +197,12 @@ public partial class Engine_PostFxHalos : Node
 	}
 
 	/// <summary>
-	/// True when this frame's halos go unbuilt because the post chain does not composite
-	/// (<see cref="Refii.Lighting.Engine_PostFxUnseen"/>). Prunes freed lights and clears published state.
+	/// True when this frame's halos go unbuilt because the post chain does not composite or consume
+	/// bloom (<see cref="Refii.Lighting.Engine_PostFxParams.HalosConsumed"/>). Prunes freed lights and clears published state.
 	/// </summary>
 	private static bool SkipUnseen()
 	{
-		if (!Refii.Lighting.Engine_PostFxUnseen.Now)
+		if (Refii.Lighting.Engine_PostFxParams.HalosConsumed)
 		{
 			return false;
 		}

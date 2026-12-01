@@ -84,23 +84,34 @@ public static class Engine_FxDepthReads
     }
 
     /// <summary>
-    /// `android_fx_hard_all`: every effect particle drawn from its hard build, the ones with a soft
-    /// distance too, so no effect material is left to read depth. Off by default.
+    /// <c>fx_hard_all</c>: every effect particle drawn from its hard build, the ones with a soft
+    /// distance too, so no effect material is left to read depth. Enabled on Ultra Low; off elsewhere.
     /// </summary>
     /// <remarks>
     /// WHY. <see cref="Enabled"/> hardens only the materials whose fade is exactly 1 (soft distance
     /// zero); smoke, steam and dust with a soft distance still declare the depth texture, and one
-    /// of them in view keeps Mobile's frame split ("Render Opaque", depth copy, "Render
-    /// Transparent"). With this on, their fade is 1 too: the picture changes where such a particle
-    /// meets a wall or the ground, which shows its quad's straight edge instead of fading out over
-    /// the soft distance. With fx_no_depth_reads (the glares) and android_highlight_depth_test, only
-    /// water and rain can still split the pass. Live: a `cvar_set` re-points every effect material
-    /// the key reaches.
+    /// of them in view keeps Forward+/Mobile copying scene depth. With this on, their fade is 1
+    /// too: where such a particle meets a wall or the ground, its quad edge shows instead of fading
+    /// over the soft distance. Live: a <c>cvar-set</c> re-points every effect material the key reaches.
     /// </remarks>
-    public const string HardAllKey = "android_fx_hard_all";
+    public const string HardAllKey = "fx_hard_all";
+
+    /// <summary>Legacy configuration key migrated into <see cref="HardAllKey"/>.</summary>
+    public const string LegacyHardAllKey = "android_fx_hard_all";
 
     private static bool? _hardAll;
     private static bool _hardAllHooked;
+
+    /// <summary>Resolves <see cref="HardAllKey"/> with fallback to <see cref="LegacyHardAllKey"/>. Pure.</summary>
+    public static bool ReadHardAll(IReadOnlyDictionary<string, string> values)
+    {
+        if (values.TryGetValue(HardAllKey, out string? v) && v.Length != 0)
+        {
+            return Refii.Core.Engine_RefiiConfig.Bool(values, HardAllKey, false);
+        }
+
+        return Refii.Core.Engine_RefiiConfig.Bool(values, LegacyHardAllKey, false);
+    }
 
     /// <summary>Whether <see cref="HardAllKey"/> is on; read once and again on each live change.</summary>
     public static bool HardAll
@@ -112,7 +123,7 @@ public static class Engine_FxDepthReads
             try
             {
                 on = !Refii.Core.Engine_AppRoot.IsTestHost &&
-                    Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), HardAllKey, false);
+                    ReadHardAll(Refii.Core.Engine_RefiiConfig.Read(out _));
             }
             catch (Exception)
             {
@@ -124,7 +135,11 @@ public static class Engine_FxDepthReads
                 _hardAllHooked = true;
                 Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
                 {
-                    if (!string.Equals(name, HardAllKey, StringComparison.OrdinalIgnoreCase)) return;
+                    if (!string.Equals(name, HardAllKey, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(name, LegacyHardAllKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
                     bool was = _hardAll ?? false;
                     _hardAll = null;
                     if (HardAll != was && OS.GetThreadCallerId() == OS.GetMainThreadId())

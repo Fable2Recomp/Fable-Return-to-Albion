@@ -457,6 +457,11 @@ public partial class GameWindow : Node
 		const int Main = (int)DisplayServer.MainWindowId;
 		float headroom = Mathf.Max(root.GetOutputMaxLinearValue(), 1.0f);
 		Refii.Lighting.Engine_PostFxParams.OutputHeadroom = headroom;
+		bool wantHdr2D = GameWindowSettings.ResolveEffectiveHdr2D(settings.Hdr2D, settings.Hdr, headroom);
+		if (root.UseHdr2D != wantHdr2D)
+		{
+			root.UseHdr2D = wantHdr2D;
+		}
 		bool hdrActive = DisplayServer.WindowIsHdrOutputEnabled(Main) && headroom > 1.001f;
 		// Closed-form dynamic mathematical model:
 		// Places legacy 2008 emissive textures into the lower ~37.5% of the specular headroom
@@ -961,11 +966,6 @@ public partial class GameWindow : Node
 			view.PositionalShadowAtlasSize = positionalAtlasSize;
 		}
 
-		if (view.UseHdr2D != settings.Hdr2D)
-		{
-			view.UseHdr2D = settings.Hdr2D;
-			GD.Print($"[game] world colour buffer {(settings.Hdr2D ? "RGBA16F" : "RGB10A2, canvas RGBA8")}");
-		}
 		if (_canvasLeanSetting != settings.CanvasLean)
 		{
 			_canvasLeanSetting = settings.CanvasLean;
@@ -999,6 +999,14 @@ public partial class GameWindow : Node
 		view.UseDebanding = settings.Debanding;
 
 		ApplyHdr(root, settings);
+
+		bool wantHdr2D = GameWindowSettings.ResolveEffectiveHdr2D(
+			settings.Hdr2D, settings.Hdr, root.GetOutputMaxLinearValue());
+		if (view.UseHdr2D != wantHdr2D)
+		{
+			view.UseHdr2D = wantHdr2D;
+			GD.Print($"[game] world colour buffer {(wantHdr2D ? "RGBA16F" : "RGB10A2, canvas RGBA8")}");
+		}
 
 		if (PlatformHost?.ManagesNativeWindow == true)
 		{

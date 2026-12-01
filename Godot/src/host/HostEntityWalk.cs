@@ -221,9 +221,8 @@ public static class HostEntityWalk
 				// Read live, not from the published stamp: both reads bracket the walk on this thread.
 				uint before = HostBridge.SimClock() is { } a ? a.Tick : 0u;
 				long walkFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-				List<HostBridge.GuestEntity> entities =
-					HostBridge.GetEntities(into, out uint unknown, out HostBridge.UnknownPlacement[] unknownVtables);
-				HostBridge.GetAttachments(attachmentsInto);
+				List<HostBridge.GuestEntity> entities = HostBridge.GetEntitiesWithAttachments(
+					into, attachmentsInto, out uint unknown, out HostBridge.UnknownPlacement[] unknownVtables);
 				LastWalkMs = System.Diagnostics.Stopwatch.GetElapsedTime(walkFrom).TotalMilliseconds;
 				uint after = HostBridge.SimClock() is { } b ? b.Tick : 0u;
 

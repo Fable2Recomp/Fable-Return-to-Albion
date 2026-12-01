@@ -1133,7 +1133,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         }
         Engine_PostFxSunSources.Snapshot(out Engine_PostFxSunSources.Sources sun);
 
-        bool ultraLowPost = Refii.Models.Engine_ShaderVariant.UltraLow && !Refii.Models.Engine_ClassicMaterial.Active;
+        bool ultraLowPost = Engine_PostFxParams.IsUltraLowPost;
         bool bloomOn = Engine_PostFxParams.Bloom && !ultraLowPost;
         bool raysOn = Engine_PostFxParams.Rays && !ultraLowPost;
         bool dofOn = !ultraLowPost && Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
@@ -1233,7 +1233,14 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 AddLayer(colour, size, additive);
             }
 
-            VolumetricShafts(colour, depth, size, camBasis, camOrigin, projection);
+            if (!ultraLowPost)
+            {
+                VolumetricShafts(colour, depth, size, camBasis, camOrigin, projection);
+            }
+            else
+            {
+                _shaftHistoryValid = false;
+            }
 
             if (meterThisFrame || bloomOn || dofOn || raysOn)
             {

@@ -54,6 +54,16 @@ void fragment() {
 	vec3 rgb = vec3(0.0);
 
 	if (!should_discard && alpha > 0.001) {
+#ifdef FABLE_CLOUDS_LOW
+		// Ultra Low single-tap clouds: skip the 4 finite-difference gradient taps and pow(grazing, 32).
+		vec3 normal = vec3(0.0, layer_params.w >= 0.0 ? 1.0 : -1.0, 0.0);
+		vec3 light_position = CAMERA_POSITION_WORLD +
+		                      (light_direction_world * 2000.0);
+		vec3 light_dir = normalize(v_world - light_position);
+		float back = clamp(dot(light_dir, -normal), 0.0, 1.0);
+		float front = clamp(dot(light_dir, normal), 0.0, 1.0);
+		float lighting = front + (back * back * (1.0 - density));
+#else
 		// One-texel offsets — 0114's gradient taps are `tfetch2D(..., float2(1, 0))` etc.; a
 		// two-texel baseline halves the slope and softens every cloud normal.
 		vec2 texel = 1.0 / vec2(textureSize(cloud_density, 0));
@@ -80,6 +90,7 @@ void fragment() {
 		// view term instead made transmission a function of camera angle.
 		float lighting = (front * (1.0 + facing_pow)) +
 		                 (back * back * (1.0 - density));
+#endif
 
 		// Linear out, no Reinhard and no encode. 0114 pshader_clouds ends
 		//

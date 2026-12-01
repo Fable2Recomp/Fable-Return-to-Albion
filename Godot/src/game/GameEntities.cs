@@ -376,6 +376,14 @@ public partial class GameEntities : Node3D
     public override void _ExitTree()
     {
         _shuttingDown = true;
+        foreach (Mesh? mesh in _meshes.Values)
+        {
+            if (mesh is not null && GodotObject.IsInstanceValid(mesh))
+            {
+                Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
+            }
+        }
+        _meshes.Clear();
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });

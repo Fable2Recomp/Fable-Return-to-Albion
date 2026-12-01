@@ -218,7 +218,7 @@ public sealed class FxDepthReadsTests
             new Vector3(float.NaN, 0f, -1f), 1999f, new Vector2(10f, 10f), Lens, 0.5f, 0.05f)).IsTrue();
     }
 
-    // android_fx_hard_all
+    // fx_hard_all
 
     /// <summary>Hard: every material under hard-all; else only the fade-less ones under fx_no_depth_reads.</summary>
     [TestCase]
@@ -262,5 +262,26 @@ public sealed class FxDepthReadsTests
         AssertThat(row).IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("false");
         AssertThat(Refii.Launcher.Core.SettingMetadata.HasExplicit(Engine_FxDepthReads.HardAllKey)).IsTrue();
+    }
+
+    [TestCase]
+    public void ReadHardAllHonoursCanonicalKeyAndLegacyAlias()
+    {
+        AssertThat(Engine_FxDepthReads.HardAllKey).IsEqual("fx_hard_all");
+        AssertThat(Engine_FxDepthReads.ReadHardAll(new Dictionary<string, string>())).IsFalse();
+        AssertThat(Engine_FxDepthReads.ReadHardAll(new Dictionary<string, string>
+        {
+            [Engine_FxDepthReads.LegacyHardAllKey] = "true",
+        })).IsTrue();
+        AssertThat(Engine_FxDepthReads.ReadHardAll(new Dictionary<string, string>
+        {
+            [Engine_FxDepthReads.HardAllKey] = "false",
+            [Engine_FxDepthReads.LegacyHardAllKey] = "true",
+        })).IsFalse();
+        AssertThat(Engine_FxDepthReads.ReadHardAll(new Dictionary<string, string>
+        {
+            [Engine_FxDepthReads.HardAllKey] = "true",
+            [Engine_FxDepthReads.LegacyHardAllKey] = "false",
+        })).IsTrue();
     }
 }

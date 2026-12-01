@@ -1207,6 +1207,7 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		_pauseAddress = address;
+		_pauseMenuSourcesPrimed = false;
 
 		// The owned book — chrome, right page, minimap, money — built once from the pattern book.
 		// On the pause ROOT it draws instead of the mirrored tree; tab screens fall back to it.
@@ -6767,6 +6768,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>The pause state as read on the last guest frame.</summary>
 	private Engine_UiModel.PauseState? _modal;
+	private bool _pauseMenuSourcesPrimed;
 
 	/// <summary>Seconds until the hero's text suffix is read again.</summary>
 	private double _heroSuffixClock;
@@ -9948,10 +9950,13 @@ public partial class GameUi : Node, IGameTitleUi
 			// THE PAUSE ROOT'S LABELS, from the guest's own `SpawnButton` statements. Its list is
 			// ours — the guest keeps no C++ item list — but the STRING in each row is the
 			// guest's, and it carries what a tag cannot: the unspent-ability count and the
-			// new-item marker, both appended at spawn time. Re-read on every sample because the
-			// decorations change as the player picks things up.
-			if (name == PausePresentation && _pauseMenu is not null)
+			// new-item marker, both appended at spawn time. Only needed while the pause/modal
+			// screen is open (or once on adoption to seed initial state), avoiding g_Menu Lua tree
+			// walks during active gameplay.
+			if (name == PausePresentation && _pauseMenu is not null &&
+				(IsPauseOrModalOpen(_pauseTreeUp, _modal) || !_pauseMenuSourcesPrimed))
 			{
+				_pauseMenuSourcesPrimed = true;
 				// NAMED FIRST, so the label join and the sub-tab source read the same capture.
 				Engine_UiMenuSources.StatedPresentation = address;
 

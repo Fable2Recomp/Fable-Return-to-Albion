@@ -17,6 +17,18 @@ public static class Engine_PostFxParams
 
     public static bool Bloom { get; set; } = true;
 
+    /// <summary>True when running the stripped Ultra Low modern post-processing pipeline.</summary>
+    public static bool IsUltraLowPost =>
+        Refii.Models.Engine_ShaderVariant.UltraLow && !Refii.Models.Engine_ClassicMaterial.Active;
+
+    /// <summary>True when the post chain actually rasterises the glow/halo layer.</summary>
+    public static bool HalosConsumed =>
+        AreHalosConsumed(Engine_PostFxUnseen.Now, Bloom, IsUltraLowPost);
+
+    /// <summary>Pure helper determining whether glow/halo sprite work is consumed this frame.</summary>
+    internal static bool AreHalosConsumed(bool postUnseen, bool bloomEnabled, bool ultraLowPost) =>
+        !postUnseen && bloomEnabled && !ultraLowPost;
+
     /// <summary>
     /// How far above reference white the display can show, as a linear multiple
     /// (<see cref="Window.GetOutputMaxLinearValue"/>): 1 in SDR, peak / reference nits with HDR

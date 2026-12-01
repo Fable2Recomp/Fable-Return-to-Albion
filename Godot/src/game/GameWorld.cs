@@ -2058,6 +2058,7 @@ public partial class GameWorld : Node3D
 			{
 				Name = "GameEntities",
 				Twins = twins,
+				ProcessPriority = 500,
 			};
 			AddChild(_entities);
 		}
@@ -2068,7 +2069,11 @@ public partial class GameWorld : Node3D
 		// It censuses by default and draws only under REFII_FX_LIVE=1; see GameFx.
 		if ((skip3d & Dx12Skip3dMask.Fx) == 0)
 		{
-			_fx = new GameFx { Name = "GameFx" };
+			_fx = new GameFx
+			{
+				Name = "GameFx",
+				ProcessPriority = 510,
+			};
 			AddChild(_fx);
 		}
 

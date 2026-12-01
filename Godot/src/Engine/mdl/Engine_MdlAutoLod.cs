@@ -137,6 +137,34 @@ public static class Engine_MdlAutoLod
 		}
 	}
 
+	/// <summary>Counts triangles with distinct vertices and non-zero area so degenerate surfaces skip LOD generation.</summary>
+	internal static int CountNonDegenerateTriangles(ReadOnlySpan<Vector3> vertices, ReadOnlySpan<int> indices)
+	{
+		int count = 0;
+		for (int t = 0; t + 2 < indices.Length; t += 3)
+		{
+			int i0 = indices[t];
+			int i1 = indices[t + 1];
+			int i2 = indices[t + 2];
+			if ((uint)i0 >= (uint)vertices.Length ||
+				(uint)i1 >= (uint)vertices.Length ||
+				(uint)i2 >= (uint)vertices.Length ||
+				i0 == i1 || i1 == i2 || i0 == i2)
+			{
+				continue;
+			}
+
+			Vector3 e1 = vertices[i1] - vertices[i0];
+			Vector3 e2 = vertices[i2] - vertices[i0];
+			if (e1.Cross(e2).LengthSquared() > 1e-12f)
+			{
+				count++;
+			}
+		}
+
+		return count;
+	}
+
 	/// <summary>The surface's generated levels, or null when it is too small or none is worth keeping.</summary>
 	/// <param name="vertices">The surface's positions.</param>
 	/// <param name="indexCount">How many indices it has.</param>
@@ -168,6 +196,12 @@ public static class Engine_MdlAutoLod
 			return null;
 		}
 
+		int[]? sourceIndices = surface[(int)Mesh.ArrayType.Index].Obj as int[];
+		if (sourceIndices is not null && CountNonDegenerateTriangles(vertices, sourceIndices) < 12)
+		{
+			return null;
+		}
+
 		// Positions and normals only: the levels index the surface's own vertices, so nothing
 		// else needs to reach the simplifier. They are the surface's own packed arrays, not copies.
 		var arrays = new Godot.Collections.Array();
@@ -181,16 +215,15 @@ public static class Engine_MdlAutoLod
 		tool.CreateFromArrays(arrays);
 		GC.KeepAlive(arrays);
 
-		// COARSEST FIRST, because each run simplifies the whole surface again. With a larger error
-		// meshoptimizer goes on along the same collapses, so a finer level never has fewer indices
-		// than a coarser one: when a coarse level does not save the 30%, no finer one will.
-		// Left null, it is what the walk below would have refused. A level of every index says
-		// nothing: it is also what `generate_lod` returns when a run collapses the surface to
-		// nothing, and a finer level can still be a good one then.
+		// FINEST FIRST: generate progressively coarser levels and stop immediately once a level
+		// drops at or below 36 indices (12 triangles) or twice fails to simplify below the source
+		// count, so coarser thresholds never collapse small/thin surfaces to 0 indices and trigger
+		// Godot's `Condition "index_count == 0"` error.
 		float[] errors = ErrorsFor(far, indexCount);
 		int maxKeepPct = MaxRetainedPercentFor(indexCount);
 		var generated = new int[errors.Length][];
-		for (int e = errors.Length - 1; e >= 0; e--)
+		int unchangedRuns = 0;
+		for (int e = 0; e < errors.Length; e++)
 		{
 			// SurfaceTool.GenerateLod is intentionally used here for direct index-array simplification
 			// per error threshold without round-tripping through ImporterMesh.GenerateLods.
@@ -198,9 +231,21 @@ public static class Engine_MdlAutoLod
 			int[] level = tool.GenerateLod(errors[e], 3);
 #pragma warning restore CS0618
 			generated[e] = level;
-			if (level.Length > indexCount * maxKeepPct / 100 && level.Length < indexCount)
+			if (level is null || level.Length <= 36)
 			{
 				break;
+			}
+
+			if (level.Length >= indexCount)
+			{
+				if (++unchangedRuns >= 2)
+				{
+					break;
+				}
+			}
+			else
+			{
+				unchangedRuns = 0;
 			}
 		}
 

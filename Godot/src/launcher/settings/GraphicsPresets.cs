@@ -33,11 +33,12 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 26;
+    public const int Revision = 27;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
     private const int UltraLowPopInAndEntityTuningRevision = 26;
+    private const int UltraLowDepthCopyAndHdr2DRevision = 27;
 
     private static readonly (string Key, string LegacyDefault)[] PromotedLosslessDefaults =
     {
@@ -158,7 +159,9 @@ public static class GraphicsPresets
             ["render_scaler"] = "bilinear",
             ["fsr_quality"] = "custom",
             ["render_scale_percent"] = "100",
+            ["hdr_2d"] = "true",
             ["screen_space_aa"] = "fxaa",
+            [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "false",
             ["sdfgi_enabled"] = "false",
             ["gi_half_resolution"] = "true",
             ["volumetric_fog"] = "true",
@@ -242,7 +245,9 @@ public static class GraphicsPresets
             [Refii.Entities.Engine_EntityPropLevers.DistanceKey] = "0.6",
             [Refii.Models.Engine_FurShells.Key] = "2",
             [Refii.Models.Engine_FurShellLods.Key] = "true",
+            ["hdr_2d"] = "false",
             ["screen_space_aa"] = "off",
+            [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "true",
             ["volumetric_fog"] = "false",
             ["water_quality"] = "low",
             ["sun_shadows"] = "false",
@@ -394,6 +399,7 @@ public static class GraphicsPresets
             [Refii.Models.Engine_FlatCutouts.Key] = "false",
             [Refii.Models.Engine_MobileCutoutPrepass.Key] = "false",
             [Refii.Lighting.Engine_LeanModern.Key] = "true",
+            [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "false",
             [Refii.Game.GameFxSpawns.Key] = "16",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0",
@@ -441,6 +447,7 @@ public static class GraphicsPresets
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "true",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "true",
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
+            [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "true",
         });
 
     private static readonly IReadOnlyDictionary<string, string> MobileLowBase =
@@ -750,6 +757,15 @@ public static class GraphicsPresets
                 values[Refii.Core.Engine_MemoryTier.LowRamModeKey] = legacyTier;
             }
             values.Remove(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey);
+        }
+
+        if (values.TryGetValue(Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey, out string? legacyHardAll))
+        {
+            if (!values.ContainsKey(Refii.Fx.Engine_FxDepthReads.HardAllKey))
+            {
+                values[Refii.Fx.Engine_FxDepthReads.HardAllKey] = legacyHardAll;
+            }
+            values.Remove(Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey);
         }
 
         if (canonical == UltraLow && revision < LowRamTierRevision &&

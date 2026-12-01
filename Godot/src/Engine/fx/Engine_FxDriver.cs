@@ -62,6 +62,7 @@ public sealed partial class Engine_FxDriver : Node
 
     public override void _EnterTree()
     {
+        ProcessPriority = 520;
         _current = this;
         SetSelfStepping(false);
     }

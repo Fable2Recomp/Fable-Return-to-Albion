@@ -733,6 +733,22 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAttachments(uint32_t* out_words, uint
     });
 }
 
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntitiesWithAttachments(
+    uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+    uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+    uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
+    uint32_t max_attachments, char* out_att_names, uint32_t* out_att_count) {
+    uint32_t att_count = 0u;
+    if (out_att_words != nullptr && max_attachments > 0u) {
+        att_count = RefiiHostGetAttachments(out_att_words, max_attachments, out_att_names);
+    }
+    if (out_att_count != nullptr) {
+        *out_att_count = att_count;
+    }
+    return RefiiHostGetEntities(
+        out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables, out_unknown_vtable_count);
+}
+
 /// Each live attachment's grip: [child, ticket, record+0x50 as 16 floats] — the rigid inverse of
 /// the child's own grip dummy, row-major, row vectors, in RefiiHostGetAttachments' order.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAttachmentGrips(uint32_t* out_words, uint32_t max_records) {

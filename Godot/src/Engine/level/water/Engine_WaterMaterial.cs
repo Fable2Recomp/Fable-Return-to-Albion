@@ -134,6 +134,8 @@ public static class Engine_WaterMaterial
         }
 
         int tierValue = (int)next;
+        bool lowShader = !GuestMode && next == WaterQualityTier.Low;
+        Shader? targetShader = Engine_WaterZenith.Load(ShaderPath, lowShader);
         lock (StateGate)
         {
             for (int i = TrackedMaterials.Count - 1; i >= 0; i--)
@@ -143,6 +145,11 @@ public static class Engine_WaterMaterial
                 {
                     TrackedMaterials.RemoveAt(i);
                     continue;
+                }
+
+                if (targetShader is not null && !ReferenceEquals(mat.Shader, targetShader))
+                {
+                    mat.Shader = targetShader;
                 }
 
                 Phase phase = Phases.GetOrCreateValue(mat);
@@ -163,7 +170,8 @@ public static class Engine_WaterMaterial
         error = string.Empty;
         EnsureInitialized();
 
-        var shader = Engine_WaterZenith.Load(ShaderPath);
+        bool lowShader = !GuestMode && CurrentQuality == WaterQualityTier.Low;
+        var shader = Engine_WaterZenith.Load(ShaderPath, lowShader);
         if (shader is null)
         {
             error = $"water shader missing at {ShaderPath}";

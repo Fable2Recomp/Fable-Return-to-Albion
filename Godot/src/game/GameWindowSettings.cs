@@ -128,6 +128,14 @@ public readonly partial struct GameWindowSettings
 	/// <summary><c>hdr_2d</c>: keeps the 2D and composition color target in half floats (Godot default); off uses lower-bandwidth buffers.</summary>
 	public bool Hdr2D { get; init; }
 
+	/// <summary>
+	/// Resolves effective viewport <c>UseHdr2D</c>. Keeps half-float 2D/composition active whenever
+	/// <c>hdr_output</c> is enabled on an HDR-capable display so Ultra Low's SDR bandwidth trim
+	/// (<c>hdr_2d = false</c>) never disables HDR output.
+	/// </summary>
+	public static bool ResolveEffectiveHdr2D(bool configuredHdr2D, bool hdrOutputEnabled, float outputMaxLinearValue) =>
+		configuredHdr2D || (hdrOutputEnabled && outputMaxLinearValue > 1.001f);
+
 	/// <summary><c>canvas_lean</c>: enables same-picture 2D canvas pass optimizations (<see cref="Refii.Ui.Engine_CanvasLean"/>).</summary>
 	public bool CanvasLean { get; init; }
 

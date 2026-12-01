@@ -54,6 +54,10 @@
 #include <dbghelp.h>
 #endif
 
+#if defined(_MSC_VER) || defined(__SSE__)
+#include <xmmintrin.h>
+#endif
+
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -4741,6 +4745,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
             }
         }
 
+        if (!is_root && !alive) {
+            continue;
+        }
+
         // `node + 0x20` is the node's OWN transform, row-major — rows 0..2 the basis, row 3 the
         // translation with w = 1.0. It is WORLD only on a root: `sub_832295F0` composes a node's
         // world as +0x70 (`sub_821DA198`) concatenated up the +240 parent chain, and a root has
@@ -6354,9 +6362,92 @@ static void KeepAnimatedInView(uint8_t* base, uint32_t entity) {
     ++g_always_in_view_set;
 }
 
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
-                              uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
-                              uint32_t* out_unknown_vtable_count) {
+extern "C++" {
+static inline void PrefetchGuest(const uint8_t* base, uint32_t address) {
+#if defined(_MSC_VER) || defined(__SSE__)
+    _mm_prefetch(reinterpret_cast<const char*>(base + address), _MM_HINT_T0);
+#else
+    (void)base;
+    (void)address;
+#endif
+}
+
+template <typename Visit>
+static void CollectEntityAttachments(uint8_t* base, uint32_t entity, const EntityFields& fields,
+                                     uint32_t max_records, uint32_t& written, Visit&& visit) {
+    if (written >= max_records) {
+        return;
+    }
+
+    const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
+    const auto read8 = [base](uint32_t at) -> uint8_t { return GuestByteAt(base, at); };
+    const auto plausible = [](uint32_t address) {
+        return address >= 0x10000u && address < 0xC0000000u;
+    };
+
+    const uint32_t attachment = EntityComponentOf(base, fields, 22u);
+    if (!plausible(attachment)) {
+        return;
+    }
+
+    const uint32_t sentinel = read32(attachment + 16u);
+    if (!plausible(sentinel)) {
+        return;
+    }
+
+    uint32_t link = read32(sentinel);
+    for (uint32_t depth = 0u; depth < 64u && written < max_records; ++depth) {
+        if (link == sentinel || !plausible(link)) {
+            break;
+        }
+
+        const uint32_t record = read32(link + 8u);
+        link = read32(link);
+        if (!plausible(record)) {
+            continue;
+        }
+
+        const uint32_t slot = read32(record + 4u);
+        const uint32_t child = plausible(slot) ? read32(slot) : 0u;
+        if (!plausible(child)) {
+            continue;  // the handle has been released — the record is on its way out
+        }
+
+        // The guest's own gate: its attachment update places a record only for a child
+        // whose live bit is set, so a child that fails it is not being placed by it.
+        if ((read8(child + 144u) & 0x40u) == 0u) {
+            continue;
+        }
+
+        visit(entity, record, child, written);
+        ++written;
+    }
+}
+
+static void WriteAttachmentRecord(uint8_t* base, uint32_t* out_words, char* out_names,
+                                  uint32_t entity, uint32_t record, uint32_t child,
+                                  uint32_t slot) {
+    constexpr uint32_t kAttachmentWords = 4u;
+    constexpr uint32_t kAttachmentNameBytes = 64u;
+    uint32_t* words = out_words + (slot * kAttachmentWords);
+    words[0] = child;
+    words[1] = entity;
+    words[2] = GuestWordAt(base, record + 12u);
+    words[3] = GuestWordAt(base, record + 144u);
+
+    if (out_names != nullptr) {
+        char* slotName = out_names + (slot * kAttachmentNameBytes);
+        std::memset(slotName, 0, kAttachmentNameBytes);
+        ReadGuestStringInto(base, record + 8u, slotName, kAttachmentNameBytes);
+    }
+}
+}  // extern "C++"
+
+static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+                                 uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+                                 uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
+                                 uint32_t max_attachments, char* out_att_names,
+                                 uint32_t* out_att_count) {
     static uint32_t walk_serial = 0u;
     ++walk_serial;
     // Words 0..11 identity and placement, 12..18 the guest's previous transform, 19 its
@@ -6466,6 +6557,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
 
     if (out_unknown_vtable_count != nullptr) {
         *out_unknown_vtable_count = 0u;
+    }
+
+    if (out_att_count != nullptr) {
+        *out_att_count = 0u;
     }
 
     if (out == nullptr || max_entities == 0u) {
@@ -6584,6 +6679,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
     }
 
     uint32_t written = 0u;
+    uint32_t att_written = 0u;
     uint32_t unknown = 0u;
     uint32_t unknown_vtable_count = 0u;
 
@@ -6621,16 +6717,31 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
         CopyGuest(base, node, list_node, sizeof(list_node));
         const uint32_t entity = __builtin_bswap32(list_node[2]);
         node = __builtin_bswap32(list_node[0]);
+        if (plausible(node)) {
+            PrefetchGuest(base, node);
+        }
 
         if (!plausible(entity)) {
             break;
         }
 
+        PrefetchGuest(base, entity);
         if ((read8(entity + 0x90u) & 0x40u) == 0u) {
             continue;  // not LIVE
         }
 
         const EntityFields fields(GuestReader{base}, entity);
+
+        // Single-pass attachment collection: capture component 22 records in the same walk before
+        // any placement filter skips placement-less parent entities.
+        if (out_att_words != nullptr && att_written < max_attachments &&
+            ((fields.Word(0x24u) >> 22u) & 1u) != 0u) {
+            CollectEntityAttachments(
+                base, entity, fields, max_attachments, att_written,
+                [&](uint32_t parent, uint32_t record, uint32_t child, uint32_t slot) {
+                    WriteAttachmentRecord(base, out_att_words, out_att_names, parent, record, child, slot);
+                });
+        }
 
         // Every thirtieth walk: the byte sticks once set, and a spawn waits a second at most.
         if ((walk_serial % 30u) == 0u) {
@@ -7054,7 +7165,29 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
         *out_unknown_vtable_count = unknown_vtable_count;
     }
 
+    if (out_att_count != nullptr) {
+        *out_att_count = att_written;
+    }
+
     return written;
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+                              uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+                              uint32_t* out_unknown_vtable_count) {
+    return WalkEntitiesImpl(
+        out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables,
+        out_unknown_vtable_count, nullptr, 0u, nullptr, nullptr);
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntitiesWithAttachments(
+    uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+    uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+    uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
+    uint32_t max_attachments, char* out_att_names, uint32_t* out_att_count) {
+    return WalkEntitiesImpl(
+        out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables,
+        out_unknown_vtable_count, out_att_words, max_attachments, out_att_names, out_att_count);
 }
 
 /// The COMPONENTS one entity carries, as {id, pointer} pairs.
@@ -8946,43 +9079,7 @@ static uint32_t ForEachStatedAttachment(uint8_t* base, uint32_t max_records, Vis
 
         // The entity's component by id — the accelerator byte table at +0x8C when it is there,
         // the sorted {id, pointer} pairs at +0x48..+0x4C otherwise. Same walk the entity feed uses.
-        const uint32_t attachment = EntityComponentOf(base, fields, 22u);
-        if (!plausible(attachment)) {
-            continue;
-        }
-
-        const uint32_t sentinel = read32(attachment + 16u);
-        if (!plausible(sentinel)) {
-            continue;
-        }
-
-        uint32_t link = read32(sentinel);
-        for (uint32_t depth = 0u; depth < 64u && written < max_records; ++depth) {
-            if (link == sentinel || !plausible(link)) {
-                break;
-            }
-
-            const uint32_t record = read32(link + 8u);
-            link = read32(link);
-            if (!plausible(record)) {
-                continue;
-            }
-
-            const uint32_t slot = read32(record + 4u);
-            const uint32_t child = plausible(slot) ? read32(slot) : 0u;
-            if (!plausible(child)) {
-                continue;  // the handle has been released — the record is on its way out
-            }
-
-            // The guest's own gate: its attachment update places a record only for a child
-            // whose live bit is set, so a child that fails it is not being placed by it.
-            if ((read8(child + 144u) & 0x40u) == 0u) {
-                continue;
-            }
-
-            visit(entity, record, child, written);
-            ++written;
-        }
+        CollectEntityAttachments(base, entity, fields, max_records, written, visit);
     }
 
     return written;
@@ -9007,17 +9104,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAttachments(uint32_t* out_words, uint
 
     return ForEachStatedAttachment(base, max_records,
         [&](uint32_t entity, uint32_t record, uint32_t child, uint32_t written) {
-            uint32_t* words = out_words + (written * REFII_ATTACHMENT_WORDS);
-            words[0] = child;
-            words[1] = entity;
-            words[2] = GuestWordAt(base, record + 12u);
-            words[3] = GuestWordAt(base, record + 144u);
-
-            if (out_names != nullptr) {
-                char* slotName = out_names + (written * REFII_ATTACHMENT_NAME);
-                std::memset(slotName, 0, REFII_ATTACHMENT_NAME);
-                ReadGuestStringInto(base, record + 8u, slotName, REFII_ATTACHMENT_NAME);
-            }
+            WriteAttachmentRecord(base, out_words, out_names, entity, record, child, written);
         });
 }
 

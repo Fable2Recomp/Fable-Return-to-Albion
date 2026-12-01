@@ -807,6 +807,8 @@ public partial class GameFx : Node3D
         _keyByInstance.Clear();
         _boneRoots.Clear();
         _drawnSplineByKey.Clear();
+        uint cachedEmitterHash = 0u;
+        FxEmitter? cachedEmitter = null;
         foreach (HostBridge.ActiveFx fx in live)
         {
             uint rootKey = fx.Handle != 0 ? fx.Handle : fx.Instance;
@@ -852,7 +854,20 @@ public partial class GameFx : Node3D
                 snap.AliveInstances.Add(fx.Instance);
             }
 
-            FxEmitter? emitterDef = fx.NamesEffect ? null : bank?.EmitterForType(fx.NameHash);
+            FxEmitter? emitterDef;
+            if (fx.NamesEffect || bank is null)
+            {
+                emitterDef = null;
+            }
+            else
+            {
+                if (fx.NameHash != cachedEmitterHash)
+                {
+                    cachedEmitterHash = fx.NameHash;
+                    cachedEmitter = bank.EmitterForType(cachedEmitterHash);
+                }
+                emitterDef = cachedEmitter;
+            }
             if (fx.NamesEffect || emitterDef is { TypeId: 0 or 7 or 8 or 9 })
             {
                 snap.AnyEmitting |= fx.Emitting;

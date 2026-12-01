@@ -173,10 +173,9 @@ public static partial class RuntimeCVarsGodot
             Capabilities: SettingCapabilities.DesktopWindow),
 
         new("hdr_2d", DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Mobile renderer: the world's colour in half floats (on) or 10 bits (off). Off halves the "
+            "World and 2D colour in half floats (on) or 10 bits (off). Off halves the "
             + "colour bandwidth for highlights that clip a little sooner; a change pauses the game "
-            + "a few seconds while the GPU's pipelines are rebuilt.",
-            Capabilities: SettingCapabilities.MobileRenderer),
+            + "a few seconds while the GPU's pipelines are rebuilt."),
 
         new(Refii.Game.GameCanvasResolution.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Touch devices: the window's 2D, and the world's finished image under it, drawn at the game's "
