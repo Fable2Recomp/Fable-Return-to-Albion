@@ -73,8 +73,9 @@ public partial class AndroidPlatformHost : Node, IGamePlatformHost
 			AndroidPhoneLauncher.EnsureConfigSeeded(runtimeConfig);
 
 			var seeded = Refii.Launcher.Core.RuntimeConfig.ReadValues(runtimeConfig);
+			bool addedTextureDefault = AndroidPhoneLauncher.SeedTextureUpscaling(seeded);
 			var unseeded = new Dictionary<string, string>(seeded, StringComparer.Ordinal);
-			if ((AndroidPhoneLauncher.ApplyPresetOnce(seeded) | Refii.Launcher.Core.GraphicsPresets.Upgrade(seeded)) &&
+			if ((addedTextureDefault | AndroidPhoneLauncher.ApplyPresetOnce(seeded) | Refii.Launcher.Core.GraphicsPresets.Upgrade(seeded)) &&
 				Refii.Launcher.Core.RuntimeConfig.WriteValues(runtimeConfig, seeded, out _))
 			{
 				Refii.Launcher.Core.RuntimeConfig.ShareWithOtherTitles(runtimeConfig, unseeded, seeded);

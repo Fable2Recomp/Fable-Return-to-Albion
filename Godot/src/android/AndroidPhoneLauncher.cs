@@ -621,8 +621,8 @@ public partial class AndroidPhoneLauncher : Control
         string root = AndroidRuntimeOptions.PhysicalPath(runtimeRoot, "runtime root");
         string config = Path.Combine(root, Engine_Title.Active.ConfigFileName);
         var values = RuntimeConfig.ReadValues(config);
+        bool changed = SeedTextureUpscaling(values);
         var before = new Dictionary<string, string>(values, StringComparer.Ordinal);
-        bool changed = false;
         if (!values.TryGetValue("log_file", out string? log) || string.IsNullOrWhiteSpace(log))
         {
             values["log_file"] = Path.Combine(root, "logs", "refii.log");
@@ -657,6 +657,17 @@ public partial class AndroidPhoneLauncher : Control
                 "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\nshader_warmup_enabled = false\nmaterials_modernized = false\n");
         }
     }
+
+    /// <summary>Launcher default for new configurations and settings resets.</summary>
+    internal static string TextureUpscalingDefault { get; } = Engine_Platform.IsAndroid
+        ? TextureUpscalingForMemory(Engine_MemoryTier.ReadProcMeminfoKilobytes("MemTotal:"))
+        : "true";
+
+    /// <summary>Enable enhancement above 8 GiB of physical RAM. Unknown capacity uses original textures.</summary>
+    internal static string TextureUpscalingForMemory(long totalKiB) => totalKiB > 8L * 1024 * 1024 ? "true" : "false";
+
+    /// <summary>Fill the missing setting in an existing phone configuration while preserving player choices.</summary>
+    internal static bool SeedTextureUpscaling(IDictionary<string, string> values) => values.TryAdd("texture_upscaling_enabled", TextureUpscalingDefault);
 
     /// <summary>Seeds the default mobile preset and 30 FPS cap once for a fresh configuration.</summary>
     public static bool ApplyPresetOnce(IDictionary<string, string> values, string? adapter = null)
