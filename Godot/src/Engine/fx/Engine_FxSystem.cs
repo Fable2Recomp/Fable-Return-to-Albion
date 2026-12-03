@@ -4129,7 +4129,12 @@ public sealed partial class Engine_FxSystem
 
         /// <summary>The box last written to the mesh, so an unchanged one is not written again.</summary>
         public Aabb? StatedBox;
+
+        /// <summary>Consecutive frames with trailing unused surfaces retained before trimming.</summary>
+        public int ExcessFrames;
     }
+
+    private const int TrimHysteresisFrames = 60;
 
     private readonly Dictionary<ArrayMesh, SurfaceSlots> _slots = new();
 
@@ -4143,6 +4148,19 @@ public sealed partial class Engine_FxSystem
 
         return slots;
     }
+
+    /// <summary>
+    /// Returns true when an unused retained surface slot must be overwritten with an empty span:
+    /// either non-empty geometry was written previously or an unuploaded empty clear is still pending.
+    /// </summary>
+    internal static bool NeedsSlotClear(int lastWritten, bool uploaded) => lastWritten > 0 || !uploaded;
+
+    /// <summary>
+    /// Returns true when <paramref name="mesh"/> currently holds at least one live emitted surface,
+    /// ignoring empty slots held alive solely by trim hysteresis.
+    /// </summary>
+    internal bool HasUsedSurfaces(ArrayMesh? mesh) =>
+        mesh is not null && (_slots.TryGetValue(mesh, out SurfaceSlots? slots) ? slots.Used > 0 : mesh.GetSurfaceCount() > 0);
 
     private void BeginSurfaces(ArrayMesh mesh)
     {
@@ -4184,9 +4202,33 @@ public sealed partial class Engine_FxSystem
     private void EndSurfaces(ArrayMesh mesh)
     {
         SurfaceSlots slots = SlotsOf(mesh);
+        if (slots.Used == 0 && slots.Capacity.Count == 0 && slots.StatedBox is null)
+        {
+            return;
+        }
+
         if (InPlaceLayout.Supported)
         {
-            TrimSurfaces(mesh, slots, slots.Used);
+            if (slots.Used < slots.Capacity.Count)
+            {
+                for (int i = slots.Used; i < slots.Capacity.Count; i++)
+                {
+                    if (NeedsSlotClear(slots.LastWritten[i], slots.Uploaded[i]))
+                    {
+                        UploadInPlaceSpan(mesh, slots, i, slots.Capacity[i],
+                            ReadOnlySpan<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)>.Empty);
+                    }
+                }
+
+                if (++slots.ExcessFrames >= TrimHysteresisFrames)
+                {
+                    TrimSurfaces(mesh, slots, slots.Used);
+                }
+            }
+            else
+            {
+                slots.ExcessFrames = 0;
+            }
         }
 
         if (_emitFast) EndFastBounds(slots);
@@ -4222,6 +4264,7 @@ public sealed partial class Engine_FxSystem
 
     private static void TrimSurfaces(ArrayMesh mesh, SurfaceSlots slots, int keep)
     {
+        slots.ExcessFrames = 0;
         for (int i = slots.Capacity.Count - 1; i >= keep; i--)
         {
             mesh.SurfaceRemove(i);
@@ -4406,13 +4449,21 @@ public sealed partial class Engine_FxSystem
         SurfaceSlots slots,
         int surface,
         int capacity,
-        List<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> list)
+        List<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> list) =>
+        UploadInPlaceSpan(mesh, slots, surface, capacity, CollectionsMarshal.AsSpan(list));
+
+    private static void UploadInPlaceSpan(
+        ArrayMesh mesh,
+        SurfaceSlots slots,
+        int surface,
+        int capacity,
+        ReadOnlySpan<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> batch)
     {
         long workAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        int n = list.Count;
+        int n = batch.Length;
         int stride = InPlaceLayout.AttributeStride;
         int sent = PrepareInPlaceScratch(
-            CollectionsMarshal.AsSpan(list),
+            batch,
             capacity,
             slots.LastWritten[surface],
             slots.Uploaded[surface],
@@ -4511,7 +4562,10 @@ public sealed partial class Engine_FxSystem
         vColours.Dispose();
         vOffsets.Dispose();
         vMotion.Dispose();
-        Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays, null, null, SurfaceCustomFormat);
+        long estimatedBytes = (positions.Length * 12L) + (uvs.Length * 8L) +
+            (offsets.Length * 8L) + (motions.Length * 4L) + (colours.Length * 4L);
+        Refii.Core.Engine_ArrayMeshes.AddSurface(
+            mesh, Mesh.PrimitiveType.Triangles, arrays, null, null, SurfaceCustomFormat, estimatedBytes);
         if (mesh.GetSurfaceCount() > 0)
         {
             mesh.SurfaceSetMaterial(mesh.GetSurfaceCount() - 1, material);
@@ -4641,7 +4695,7 @@ public sealed partial class Engine_FxSystem
             data = new MeshInstanceData { MeshPath = va.MeshPath, Displacement = disp };
             meshOut[meshKey] = data;
         }
-        if (disp) Refii.AndroidRuntime.AndroidDisplacementGate.WakeMeshParticle(this, va.MeshPath, _previousGlobal, ToGodot(pt.Pos), va.MeshScale * _sizeScale);
+        if (disp) Engine_DisplacementGate.WakeMeshParticle(this, va.MeshPath, _previousGlobal, ToGodot(pt.Pos), va.MeshScale * _sizeScale);
 
         float ms = vb is not null && vb.IsMesh ? va.MeshScale + ((vb.MeshScale - va.MeshScale) * w) : va.MeshScale;
         float s = ms * pt.FlickX * _sizeScale;
@@ -5406,7 +5460,7 @@ public sealed partial class Engine_FxSystem
 
     /// <summary>Active in-frustum simulation distance for <see cref="FableFx"/>.</summary>
     public static float EffectiveFreezeDistance(bool modernModel) =>
-        modernModel && !Refii.AndroidRuntime.AndroidLeanModern.Fx ? ModernFreezeDistance : ClassicFreezeDistance;
+        modernModel && !Refii.Lighting.Engine_LeanModern.Fx ? ModernFreezeDistance : ClassicFreezeDistance;
 
     /// <summary>
     /// Builds <c>vs_g_FadeOutDistanceInfo</c> (<c>R+384</c> slots <c>f2, f3, f4</c>). When

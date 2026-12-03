@@ -47,7 +47,7 @@ public sealed class EntityWalkReadersTests
 	public void OnlyTheEntityFeedTakesTheChangeEdge()
 	{
 		string root = FindGodotRoot();
-		var call = new Regex(@"\bGetEntities\s*\(", RegexOptions.CultureInvariant);
+		var call = new Regex(@"\bGetEntities(?:WithAttachments)?\s*\(", RegexOptions.CultureInvariant);
 		var offenders = new List<string>();
 		foreach (string file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
 		{
@@ -87,8 +87,12 @@ public sealed class EntityWalkReadersTests
 		{
 			string path = Path.Combine(root, rel);
 			AssertThat(File.Exists(path)).OverrideFailureMessage($"{rel} is gone: update the feed list").IsTrue();
-			AssertThat(File.ReadAllText(path).Contains("HostBridge.GetEntities(", StringComparison.Ordinal))
-				.OverrideFailureMessage($"{rel} no longer calls GetEntities: update the feed list").IsTrue();
+			string text = File.ReadAllText(path);
+			bool callsWalk = text.Contains("HostBridge.GetEntities(", StringComparison.Ordinal)
+				|| text.Contains("HostBridge.GetEntitiesWithAttachments(", StringComparison.Ordinal);
+			AssertThat(callsWalk)
+				.OverrideFailureMessage($"{rel} no longer calls GetEntities/GetEntitiesWithAttachments: update the feed list")
+				.IsTrue();
 		}
 	}
 }

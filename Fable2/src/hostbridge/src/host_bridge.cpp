@@ -54,6 +54,10 @@
 #include <dbghelp.h>
 #endif
 
+#if defined(_MSC_VER) || defined(__SSE__)
+#include <xmmintrin.h>
+#endif
+
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -4586,12 +4590,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
     // record+24 (`v15 = v10[6] - 1; v10[6] = v15;`). At zero the record is erased and the
     // effect's owner is told, so `record+24 > 0` is the guest's stated liveness. The has-work
     // body is virtual and differs per particle class, so it is not transcribed here.
-    struct EffectWork {
+    struct EffectWorkSlot {
         uint32_t instance;
         uint32_t working;
     };
     constexpr uint32_t kMaxEffectRegistry = 2048u;
-    EffectWork registry[kMaxEffectRegistry];
+    constexpr uint32_t kRegistryHashCap = 4096u;
+    constexpr uint32_t kRegistryHashMask = kRegistryHashCap - 1u;
+    EffectWorkSlot registry_table[kRegistryHashCap] = {};
     uint32_t registry_count = 0u;
     {
         const uint32_t rbegin = read32(refii::guest::Address(0x8349E480u));
@@ -4611,15 +4617,22 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
                         continue;
                     }
 
-                    registry[registry_count].instance = instance;
-                    registry[registry_count].working = __builtin_bswap32(entry[6]);
+                    const uint32_t working = __builtin_bswap32(entry[6]);
+                    uint32_t slot = (instance * 2654435761u) & kRegistryHashMask;
+                    for (uint32_t p = 0u; p < kRegistryHashCap; ++p) {
+                        if (registry_table[slot].instance == 0u || registry_table[slot].instance == instance) {
+                            registry_table[slot].instance = instance;
+                            registry_table[slot].working = working;
+                            break;
+                        }
+                        slot = (slot + 1u) & kRegistryHashMask;
+                    }
                     ++registry_count;
                 }
             }
         }
     }
 
-    uint32_t registry_hint = 0u;
     const uint32_t twin_table = read32(refii::guest::Address(0x8349F7ACu));
     const uint32_t twin_table_end = read32(refii::guest::Address(0x8349F7B0u));
     const uint32_t twin_handles =
@@ -4653,6 +4666,11 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
             continue;
         }
 
+        // Skip killed/retired effect nodes before copying the 272-byte header.
+        if (read8(node + 0xC8u) != 0u) {
+            continue;
+        }
+
         // Single 272-byte read covers vtable (+0x00), world[16] (+0x20..0x5F), +0xB0, +0xC4..0x10B.
         uint32_t hdr[68] = {};
         if (!CopyGuest(base, node, hdr, sizeof(hdr))) {
@@ -4660,8 +4678,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         }
         const uint8_t* hdr_bytes = reinterpret_cast<const uint8_t*>(hdr);
 
-        // `+0xC8` is "kill requested", set by `sub_83228E88` and cleared in the ctor. The retire
-        // pass drops these the same tick; skipping them stops a dying effect flickering back.
         if (hdr_bytes[0xC8u] != 0u) {
             continue;
         }
@@ -4714,15 +4730,39 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
                 alive = false;
             } else if (registry_count != 0u) {
                 alive = false;
-                for (uint32_t probe = 0u; probe < registry_count; ++probe) {
-                    const uint32_t at = (registry_hint + probe) % registry_count;
-                    if (registry[at].instance == node_handle) {
-                        registry_hint = at;
-                        alive = registry[at].working != 0u;
+                uint32_t slot = (node_handle * 2654435761u) & kRegistryHashMask;
+                for (uint32_t p = 0u; p < kRegistryHashCap; ++p) {
+                    const uint32_t key = registry_table[slot].instance;
+                    if (key == 0u) {
                         break;
                     }
+                    if (key == node_handle) {
+                        alive = registry_table[slot].working != 0u;
+                        break;
+                    }
+                    slot = (slot + 1u) & kRegistryHashMask;
                 }
             }
+        }
+
+        // Whether this node owns a guest render twin (`CParticleGroup` at `*(node+0x16C)` for
+        // `0x82006718` billboard emitters, or `CTrailGroup` at `*(node+0x1CC)` for `0x82006CD0`
+        // trail emitters), even on frames where the twin currently holds 0 active quads.
+        const uint32_t node_vt = swap_u32(hdr[0]);
+        bool has_guest_twin = false;
+        if (node_vt == refii::guest::Address(0x82006718u)) {
+            const uint32_t holder = swap_u32(ext[(0x16Cu - 0x14Cu) >> 2]);
+            has_guest_twin = plausible(holder) &&
+                             read32(holder) == refii::guest::Address(0x82001AC0u) &&
+                             plausible(read32(holder + 8u));
+        } else if (node_vt == refii::guest::Address(0x82006CD0u)) {
+            const uint32_t trail = read32(node + 0x1CCu);
+            has_guest_twin = plausible(trail) &&
+                             read32(trail) == refii::guest::Address(0x82001AA8u);
+        }
+
+        if (!is_root && !alive && !has_guest_twin) {
+            continue;
         }
 
         // `node + 0x20` is the node's OWN transform, row-major — rows 0..2 the basis, row 3 the
@@ -4762,22 +4802,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         // all share this handle, and without it the host draws the whole effect once per node.
         const uint32_t handle = node_handle;
         row[16] = handle;
-
-        // Whether this node owns a guest render twin (`CParticleGroup` at `*(node+0x16C)` for
-        // `0x82006718` billboard emitters, or `CTrailGroup` at `*(node+0x1CC)` for `0x82006CD0`
-        // trail emitters), even on frames where the twin currently holds 0 active quads.
-        const uint32_t node_vt = swap_u32(hdr[0]);
-        bool has_guest_twin = false;
-        if (node_vt == refii::guest::Address(0x82006718u)) {
-            const uint32_t holder = swap_u32(ext[(0x16Cu - 0x14Cu) >> 2]);
-            has_guest_twin = plausible(holder) &&
-                             read32(holder) == refii::guest::Address(0x82001AC0u) &&
-                             plausible(read32(holder + 8u));
-        } else if (node_vt == refii::guest::Address(0x82006CD0u)) {
-            const uint32_t trail = read32(node + 0x1CCu);
-            has_guest_twin = plausible(trail) &&
-                             read32(trail) == refii::guest::Address(0x82001AA8u);
-        }
 
         row[2] = (alive || is_root ? 1u : 0u) | (hdr_bytes[0xB0u] != 0u ? 2u : 0u) |
                  (emitting ? 4u : 0u) | (is_root ? 8u : 0u) | (has_guest_twin ? 16u : 0u);
@@ -6338,9 +6362,92 @@ static void KeepAnimatedInView(uint8_t* base, uint32_t entity) {
     ++g_always_in_view_set;
 }
 
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
-                              uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
-                              uint32_t* out_unknown_vtable_count) {
+extern "C++" {
+static inline void PrefetchGuest(const uint8_t* base, uint32_t address) {
+#if defined(_MSC_VER) || defined(__SSE__)
+    _mm_prefetch(reinterpret_cast<const char*>(base + address), _MM_HINT_T0);
+#else
+    (void)base;
+    (void)address;
+#endif
+}
+
+template <typename Visit>
+static void CollectEntityAttachments(uint8_t* base, uint32_t entity, const EntityFields& fields,
+                                     uint32_t max_records, uint32_t& written, Visit&& visit) {
+    if (written >= max_records) {
+        return;
+    }
+
+    const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
+    const auto read8 = [base](uint32_t at) -> uint8_t { return GuestByteAt(base, at); };
+    const auto plausible = [](uint32_t address) {
+        return address >= 0x10000u && address < 0xC0000000u;
+    };
+
+    const uint32_t attachment = EntityComponentOf(base, fields, 22u);
+    if (!plausible(attachment)) {
+        return;
+    }
+
+    const uint32_t sentinel = read32(attachment + 16u);
+    if (!plausible(sentinel)) {
+        return;
+    }
+
+    uint32_t link = read32(sentinel);
+    for (uint32_t depth = 0u; depth < 64u && written < max_records; ++depth) {
+        if (link == sentinel || !plausible(link)) {
+            break;
+        }
+
+        const uint32_t record = read32(link + 8u);
+        link = read32(link);
+        if (!plausible(record)) {
+            continue;
+        }
+
+        const uint32_t slot = read32(record + 4u);
+        const uint32_t child = plausible(slot) ? read32(slot) : 0u;
+        if (!plausible(child)) {
+            continue;  // the handle has been released — the record is on its way out
+        }
+
+        // The guest's own gate: its attachment update places a record only for a child
+        // whose live bit is set, so a child that fails it is not being placed by it.
+        if ((read8(child + 144u) & 0x40u) == 0u) {
+            continue;
+        }
+
+        visit(entity, record, child, written);
+        ++written;
+    }
+}
+
+static void WriteAttachmentRecord(uint8_t* base, uint32_t* out_words, char* out_names,
+                                  uint32_t entity, uint32_t record, uint32_t child,
+                                  uint32_t slot) {
+    constexpr uint32_t kAttachmentWords = 4u;
+    constexpr uint32_t kAttachmentNameBytes = 64u;
+    uint32_t* words = out_words + (slot * kAttachmentWords);
+    words[0] = child;
+    words[1] = entity;
+    words[2] = GuestWordAt(base, record + 12u);
+    words[3] = GuestWordAt(base, record + 144u);
+
+    if (out_names != nullptr) {
+        char* slotName = out_names + (slot * kAttachmentNameBytes);
+        std::memset(slotName, 0, kAttachmentNameBytes);
+        ReadGuestStringInto(base, record + 8u, slotName, kAttachmentNameBytes);
+    }
+}
+}  // extern "C++"
+
+static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+                                 uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+                                 uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
+                                 uint32_t max_attachments, char* out_att_names,
+                                 uint32_t* out_att_count) {
     static uint32_t walk_serial = 0u;
     ++walk_serial;
     // Words 0..11 identity and placement, 12..18 the guest's previous transform, 19 its
@@ -6450,6 +6557,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
 
     if (out_unknown_vtable_count != nullptr) {
         *out_unknown_vtable_count = 0u;
+    }
+
+    if (out_att_count != nullptr) {
+        *out_att_count = 0u;
     }
 
     if (out == nullptr || max_entities == 0u) {
@@ -6568,6 +6679,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
     }
 
     uint32_t written = 0u;
+    uint32_t att_written = 0u;
     uint32_t unknown = 0u;
     uint32_t unknown_vtable_count = 0u;
 
@@ -6605,14 +6717,30 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
         CopyGuest(base, node, list_node, sizeof(list_node));
         const uint32_t entity = __builtin_bswap32(list_node[2]);
         node = __builtin_bswap32(list_node[0]);
+        if (plausible(node)) {
+            PrefetchGuest(base, node);
+        }
 
         if (!plausible(entity)) {
             break;
         }
 
-        const EntityFields fields(GuestReader{base}, entity);
-        if ((fields.Byte(0x90u) & 0x40u) == 0u) {
+        PrefetchGuest(base, entity);
+        if ((read8(entity + 0x90u) & 0x40u) == 0u) {
             continue;  // not LIVE
+        }
+
+        const EntityFields fields(GuestReader{base}, entity);
+
+        // Single-pass attachment collection: capture component 22 records in the same walk before
+        // any placement filter skips placement-less parent entities.
+        if (out_att_words != nullptr && att_written < max_attachments &&
+            ((fields.Word(0x24u) >> 22u) & 1u) != 0u) {
+            CollectEntityAttachments(
+                base, entity, fields, max_attachments, att_written,
+                [&](uint32_t parent, uint32_t record, uint32_t child, uint32_t slot) {
+                    WriteAttachmentRecord(base, out_att_words, out_att_names, parent, record, child, slot);
+                });
         }
 
         // Every thirtieth walk: the byte sticks once set, and a spawn waits a second at most.
@@ -7037,7 +7165,29 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
         *out_unknown_vtable_count = unknown_vtable_count;
     }
 
+    if (out_att_count != nullptr) {
+        *out_att_count = att_written;
+    }
+
     return written;
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+                              uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+                              uint32_t* out_unknown_vtable_count) {
+    return WalkEntitiesImpl(
+        out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables,
+        out_unknown_vtable_count, nullptr, 0u, nullptr, nullptr);
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntitiesWithAttachments(
+    uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+    uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+    uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
+    uint32_t max_attachments, char* out_att_names, uint32_t* out_att_count) {
+    return WalkEntitiesImpl(
+        out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables,
+        out_unknown_vtable_count, out_att_words, max_attachments, out_att_names, out_att_count);
 }
 
 /// The COMPONENTS one entity carries, as {id, pointer} pairs.
@@ -8917,50 +9067,19 @@ static uint32_t ForEachStatedAttachment(uint8_t* base, uint32_t max_records, Vis
             break;
         }
 
-        const EntityFields fields(GuestReader{base}, entity);
-        if ((fields.Byte(0x90u) & 0x40u) == 0u) {
+        if ((read8(entity + 0x90u) & 0x40u) == 0u) {
             continue;  // not LIVE
         }
 
+        if (((read32(entity + 0x24u) >> 22u) & 1u) == 0u) {
+            continue;  // no attachment component (22)
+        }
+
+        const EntityFields fields(GuestReader{base}, entity);
+
         // The entity's component by id — the accelerator byte table at +0x8C when it is there,
         // the sorted {id, pointer} pairs at +0x48..+0x4C otherwise. Same walk the entity feed uses.
-        const uint32_t attachment = EntityComponentOf(base, fields, 22u);
-        if (!plausible(attachment)) {
-            continue;
-        }
-
-        const uint32_t sentinel = read32(attachment + 16u);
-        if (!plausible(sentinel)) {
-            continue;
-        }
-
-        uint32_t link = read32(sentinel);
-        for (uint32_t depth = 0u; depth < 64u && written < max_records; ++depth) {
-            if (link == sentinel || !plausible(link)) {
-                break;
-            }
-
-            const uint32_t record = read32(link + 8u);
-            link = read32(link);
-            if (!plausible(record)) {
-                continue;
-            }
-
-            const uint32_t slot = read32(record + 4u);
-            const uint32_t child = plausible(slot) ? read32(slot) : 0u;
-            if (!plausible(child)) {
-                continue;  // the handle has been released — the record is on its way out
-            }
-
-            // The guest's own gate: its attachment update places a record only for a child
-            // whose live bit is set, so a child that fails it is not being placed by it.
-            if ((read8(child + 144u) & 0x40u) == 0u) {
-                continue;
-            }
-
-            visit(entity, record, child, written);
-            ++written;
-        }
+        CollectEntityAttachments(base, entity, fields, max_records, written, visit);
     }
 
     return written;
@@ -8985,17 +9104,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAttachments(uint32_t* out_words, uint
 
     return ForEachStatedAttachment(base, max_records,
         [&](uint32_t entity, uint32_t record, uint32_t child, uint32_t written) {
-            uint32_t* words = out_words + (written * REFII_ATTACHMENT_WORDS);
-            words[0] = child;
-            words[1] = entity;
-            words[2] = GuestWordAt(base, record + 12u);
-            words[3] = GuestWordAt(base, record + 144u);
-
-            if (out_names != nullptr) {
-                char* slotName = out_names + (written * REFII_ATTACHMENT_NAME);
-                std::memset(slotName, 0, REFII_ATTACHMENT_NAME);
-                ReadGuestStringInto(base, record + 8u, slotName, REFII_ATTACHMENT_NAME);
-            }
+            WriteAttachmentRecord(base, out_words, out_names, entity, record, child, written);
         });
 }
 
@@ -17395,8 +17504,8 @@ void Fable2Initialized() {
     });
     const char* completion_env = std::getenv("REFII_COMPLETION_THREAD");
     if (completion_env == nullptr || std::string(completion_env) != "0") {
-        // The poll period: 1 ms unless REFII_COMPLETION_PERIOD_MS (Android's
-        // android_guest_completion_ms) says 2-8. A longer one reports a completion that much later.
+        // The poll period: 1 ms unless REFII_COMPLETION_PERIOD_MS (`android_guest_completion_ms`
+        // in refii.toml) says 2-8. A longer one reports a completion that much later.
         const char* period_env = std::getenv("REFII_COMPLETION_PERIOD_MS");
         const unsigned long asked = period_env != nullptr ? std::strtoul(period_env, nullptr, 10) : 1ul;
         const auto period = std::chrono::milliseconds(asked >= 1ul && asked <= 8ul ? asked : 1ul);

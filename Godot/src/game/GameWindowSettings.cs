@@ -39,11 +39,26 @@ public readonly partial struct GameWindowSettings
 	/// <summary>`mesh_lod_pixels`: the viewport's mesh LOD threshold in pixels.</summary>
 	public float MeshLodPixels { get; init; }
 
+	/// <summary><c>sun_shadow_map</c>: the directional shadow atlas size in pixels.</summary>
+	public const string SunShadowMapKey = "sun_shadow_map";
+
+	/// <summary><c>sun_shadow_filter</c>: directional soft-shadow filter quality (`0` Hard .. `5` Soft Ultra).</summary>
+	public const string SunShadowFilterKey = "sun_shadow_filter";
+
 	/// <summary>`sun_shadow_map`: the directional shadow atlas size in pixels.</summary>
 	public int SunShadowMap { get; init; }
 
 	/// <summary>`sun_shadow_filter`: directional soft-shadow filter quality (`0` Hard .. `5` Soft Ultra).</summary>
 	public int SunShadowFilter { get; init; }
+
+	/// <summary>Default directional shadow atlas size when omitted in config (1024 on Mobile renderer, 4096 on Forward+).</summary>
+	public static int ResolveDefaultSunShadowMap(bool isMobileRenderer) => isMobileRenderer ? 1024 : 4096;
+
+	private static int ResolveConfiguredSunShadowMap(System.Collections.Generic.IReadOnlyDictionary<string, string> values)
+	{
+		int raw = Engine_RefiiConfig.Int(values, SunShadowMapKey, 0);
+		return raw > 0 ? Math.Clamp(raw, 512, 16384) : ResolveDefaultSunShadowMap(Refii.Core.Engine_Platform.IsMobileRenderer);
+	}
 
 	/// <summary>`placed_light_shadows`: dynamic shadow maps on non-authored placed fixtures.</summary>
 	public bool PlacedLightShadows { get; init; }
@@ -110,6 +125,20 @@ public readonly partial struct GameWindowSettings
 	/// </summary>
 	public bool MatchWindowResolution { get; init; }
 
+	/// <summary><c>hdr_2d</c>: keeps the 2D and composition color target in half floats (Godot default); off uses lower-bandwidth buffers.</summary>
+	public bool Hdr2D { get; init; }
+
+	/// <summary>
+	/// Resolves effective viewport <c>UseHdr2D</c>. Keeps half-float 2D/composition active whenever
+	/// <c>hdr_output</c> is enabled on an HDR-capable display so Ultra Low's SDR bandwidth trim
+	/// (<c>hdr_2d = false</c>) never disables HDR output.
+	/// </summary>
+	public static bool ResolveEffectiveHdr2D(bool configuredHdr2D, bool hdrOutputEnabled, float outputMaxLinearValue) =>
+		configuredHdr2D || (hdrOutputEnabled && outputMaxLinearValue > 1.001f);
+
+	/// <summary><c>canvas_lean</c>: enables same-picture 2D canvas pass optimizations (<see cref="Refii.Ui.Engine_CanvasLean"/>).</summary>
+	public bool CanvasLean { get; init; }
+
 	/// <summary>Where the values came from, for the log line that explains the window.</summary>
 	public string Source { get; init; }
 
@@ -127,7 +156,7 @@ public readonly partial struct GameWindowSettings
 	/// <summary>Parses the shared runtime settings without locating files or calling native Godot APIs.</summary>
 	/// <param name="values">Values read by the runtime TOML parser.</param>
 	/// <param name="path">The source configuration path; empty preserves the historical no-file defaults.</param>
-	/// <returns>The same normalized settings used by the desktop window and Android render-scale policy.</returns>
+	/// <returns>The same normalized settings used by the window and render-scale policy.</returns>
 	public static GameWindowSettings FromValues(IReadOnlyDictionary<string, string> values, string path)
 	{
 		ArgumentNullException.ThrowIfNull(values);
@@ -146,6 +175,8 @@ public readonly partial struct GameWindowSettings
 				FsrSharpness = 0.2f,
 				ScreenSpaceAa = "off",
 				Anisotropic = 4,
+				Hdr2D = true,
+				CanvasLean = true,
 				Source = "defaults (no " + Refii.Core.Engine_Title.Active.ConfigFileName + " found)",
 			};
 		}
@@ -206,7 +237,7 @@ public readonly partial struct GameWindowSettings
 			MaxFps = Math.Max(0, Engine_RefiiConfig.Int(values, "max_fps", 0)),
 			DrawLatencyTicks = Engine_RefiiConfig.Float(values, "draw_latency_ticks", 0f),
 			MeshLodPixels = Math.Clamp(Engine_RefiiConfig.Float(values, "mesh_lod_pixels", 1f), 0f, 64f),
-			SunShadowMap = Math.Clamp(Engine_RefiiConfig.Int(values, "sun_shadow_map", 4096), 512, 16384),
+			SunShadowMap = ResolveConfiguredSunShadowMap(values),
 			SunShadowFilter = Math.Clamp(Engine_RefiiConfig.Int(values, "sun_shadow_filter", 3), 0, 5),
 			PlacedLightShadows = Engine_RefiiConfig.Bool(values, "placed_light_shadows", true),
 
@@ -228,8 +259,10 @@ public readonly partial struct GameWindowSettings
 			HdrPeakNits = Math.Max(0f, Engine_RefiiConfig.Float(values, "hdr_peak_nits", 0f)),
 			Borderless = Engine_RefiiConfig.Bool(values, "borderless", false),
 			MatchWindowResolution = matchWindow,
+			Hdr2D = Engine_RefiiConfig.Bool(values, "hdr_2d", true),
+			CanvasLean = Engine_RefiiConfig.Bool(values, Refii.Ui.Engine_CanvasLean.Key, true),
 			Source = source,
-		}.WithAndroidHostValues(values); // hdr_2d and canvas_lean: GameWindowSettings.Android.cs
+		};
 	}
 
 	/// <summary>
@@ -239,7 +272,12 @@ public readonly partial struct GameWindowSettings
 	/// </summary>
 	/// <param name="actualWindowSize">Live root viewport / OS window dimensions in pixels.</param>
 	/// <returns>Clamped <c>Scaling3DScale</c> and height-proportional <c>MeshLodThreshold</c>.</returns>
-	public (float Scaling3D, float MeshLodThreshold) ComputeViewport3DParameters(Vector2I actualWindowSize)
+	public (float Scaling3D, float MeshLodThreshold) ComputeViewport3DParameters(Vector2I actualWindowSize) =>
+		ComputeViewport3DParameters(actualWindowSize, isMobileRenderer: false);
+
+	private (float Scaling3D, float MeshLodThreshold) ComputeViewport3DParameters(
+		Vector2I actualWindowSize,
+		bool isMobileRenderer)
 	{
 		float windowScale = !MatchWindowResolution
 			&& actualWindowSize.Y > 0
@@ -247,7 +285,8 @@ public readonly partial struct GameWindowSettings
 			&& actualWindowSize.Y > Size.Y
 			? (float)Size.Y / actualWindowSize.Y
 			: 1f;
-		float scaling3D = Mathf.Clamp(RenderScale * windowScale, 0.25f, 2.0f);
+		float baseScale = isMobileRenderer ? (RenderScalePercent / 100.0f) : RenderScale;
+		float scaling3D = Mathf.Clamp(baseScale * windowScale, 0.25f, 2.0f);
 		float hostHeight = actualWindowSize.Y > 0 ? actualWindowSize.Y : Size.Y;
 		float effective3DHeight = !MatchWindowResolution && Size.Y > 0 && hostHeight > Size.Y
 			? Size.Y
@@ -268,7 +307,20 @@ public readonly partial struct GameWindowSettings
 		float MeshLodThreshold,
 		Viewport.Msaa MsaaMode,
 		Viewport.ScreenSpaceAAEnum SsaaMode,
-		bool UseTaa) ResolveRoot3DQuality(Vector2I actualWindowSize, bool activeWorld)
+		bool UseTaa) ResolveRoot3DQuality(Vector2I actualWindowSize, bool activeWorld) =>
+		ResolveRoot3DQuality(actualWindowSize, activeWorld, Engine_Platform.IsMobileRenderer);
+
+	/// <summary>
+	/// Overload specifying whether the active renderer is the Forward Mobile path (which supports
+	/// Bilinear/Nearest scaling only, without FSR/FSR2 or TAA).
+	/// </summary>
+	public (
+		Viewport.Scaling3DModeEnum ScalingMode,
+		float ScalingScale,
+		float MeshLodThreshold,
+		Viewport.Msaa MsaaMode,
+		Viewport.ScreenSpaceAAEnum SsaaMode,
+		bool UseTaa) ResolveRoot3DQuality(Vector2I actualWindowSize, bool activeWorld, bool isMobileRenderer)
 	{
 		if (!activeWorld)
 		{
@@ -291,13 +343,13 @@ public readonly partial struct GameWindowSettings
 
 		Viewport.Scaling3DModeEnum scalingMode = Scaler switch
 		{
-			"fsr" => Viewport.Scaling3DModeEnum.Fsr,
-			"fsr2" => Viewport.Scaling3DModeEnum.Fsr2,
+			"fsr" => isMobileRenderer ? Viewport.Scaling3DModeEnum.Bilinear : Viewport.Scaling3DModeEnum.Fsr,
+			"fsr2" => isMobileRenderer ? Viewport.Scaling3DModeEnum.Bilinear : Viewport.Scaling3DModeEnum.Fsr2,
 			"nearest" => Viewport.Scaling3DModeEnum.Nearest,
 			_ => Viewport.Scaling3DModeEnum.Bilinear,
 		};
 
-		(float scaling3D, float lodThreshold) = ComputeViewport3DParameters(actualWindowSize);
+		(float scaling3D, float lodThreshold) = ComputeViewport3DParameters(actualWindowSize, isMobileRenderer);
 
 		Viewport.ScreenSpaceAAEnum ssaaMode = ScreenSpaceAa switch
 		{
@@ -306,8 +358,26 @@ public readonly partial struct GameWindowSettings
 			_ => Viewport.ScreenSpaceAAEnum.Disabled,
 		};
 
-		bool useTaa = Taa && scalingMode != Viewport.Scaling3DModeEnum.Fsr2;
+		bool useTaa = !isMobileRenderer && Taa && scalingMode != Viewport.Scaling3DModeEnum.Fsr2;
 		return (scalingMode, scaling3D, lodThreshold, msaaMode, ssaaMode, useTaa);
+	}
+
+	/// <summary>
+	/// Cancels Godot's automatic negative <c>log2(scale)</c> mipmap bias when scaling below 100% without
+	/// temporal reconstruction (FSR2 or TAA), avoiding texel shimmer and memory traffic, and adds the
+	/// player's configured <paramref name="configuredBias"/> on top.
+	/// </summary>
+	public static float ResolveTextureMipmapBias(
+		float configuredBias,
+		float scaling3DScale,
+		Viewport.Scaling3DModeEnum scalingMode,
+		bool useTaa)
+	{
+		bool temporalReconstruction = useTaa || scalingMode == Viewport.Scaling3DModeEnum.Fsr2;
+		float compensation = !temporalReconstruction && scaling3DScale < 1f && scaling3DScale > 0f
+			? -MathF.Log2(scaling3DScale)
+			: 0f;
+		return compensation + configuredBias;
 	}
 
 	/// <summary>

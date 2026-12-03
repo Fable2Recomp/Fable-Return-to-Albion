@@ -4,7 +4,7 @@ using Godot;
 
 namespace Refii.Level;
 
-public static partial class Engine_CelestialElements
+public static class Engine_CelestialElements
 {
     // Shader parameter names as StringNames: a string literal converts to a fresh
     // finalizable StringName on every call.
@@ -667,7 +667,7 @@ public static partial class Engine_CelestialElements
             read ?? Refii.Models.Engine_BnkMeshLoader.ReadBytes);
     }
 
-    private static readonly Dictionary<uint, Texture2D?> GlareTextures = new();
+    private static readonly Dictionary<uint, (Texture2D? Texture, Image? CpuImage)> GlareTextures = new();
 
     /// <summary>
     /// What the guest's glow layer holds of the sky (`sub_82277380`, after the light halos),
@@ -691,7 +691,7 @@ public static partial class Engine_CelestialElements
     {
         bool any = false;
 
-        Texture2D? disc = theme.HasSunDiscTexture ? CachedTexture(theme.SunDiscTextureHash, read, "sun disc") : null;
+        (Texture2D? disc, Image? discImage) = theme.HasSunDiscTexture ? CachedGlare(theme.SunDiscTextureHash, read, "sun disc") : default;
         bool sunOn = disc is not null && sunActive && element[7] >= IntensityGate && sun.LengthSquared() > 1e-12f;
         Refii.Fx.Engine_PostFxHalos.PublishSky("SunDisc", new Refii.Fx.Engine_PostFxHalos.SkyHalo(
             sun, SunDiscDistance, element[6] * SunDiscSizeScale,
@@ -699,10 +699,10 @@ public static partial class Engine_CelestialElements
                 sunTint[0] * element[8] * element[7],
                 sunTint[1] * element[9] * element[7],
                 sunTint[2] * element[10] * element[7]),
-            disc, sunOn));
+            disc, sunOn, SpriteImage: discImage));
         any |= sunOn;
 
-        Texture2D? moonTex = theme.HasMoonTexture ? CachedTexture(theme.MoonTextureHash, read, "moon") : null;
+        (Texture2D? moonTex, Image? moonImage) = theme.HasMoonTexture ? CachedGlare(theme.MoonTextureHash, read, "moon") : default;
         int phase = Math.Clamp(moonPhase, 0, 7);
         bool isClassic = Refii.Models.Engine_ClassicMaterial.Active;
         int bloomCol = isClassic ? phase : DefaultMoonPhase;
@@ -717,7 +717,8 @@ public static partial class Engine_CelestialElements
             moonTex, moonOn,
             (bloomCol * MoonPhaseUStep) + uInset,
             ((bloomCol + 1) * MoonPhaseUStep) - uInset,
-            isClassic ? -1 : phase));
+            isClassic ? -1 : phase,
+            SpriteImage: moonImage));
         any |= moonOn;
 
         if (any)
@@ -726,15 +727,23 @@ public static partial class Engine_CelestialElements
         }
     }
 
-    private static Texture2D? CachedTexture(uint hash, Func<string, byte[]?> read, string label)
+    private static (Texture2D? Texture, Image? CpuImage) CachedGlare(uint hash, Func<string, byte[]?> read, string label)
     {
-        if (!GlareTextures.TryGetValue(hash, out Texture2D? texture))
+        if (!GlareTextures.TryGetValue(hash, out (Texture2D? Texture, Image? CpuImage) entry))
         {
-            texture = Load(hash, read, label);
-            GlareTextures[hash] = texture;
+            Texture2D? texture = Engine_EnvironmentTextures.LoadWithImage(hash, read, out string path, out Image? cpuImage);
+            if (texture is null && _loggedHashes.Add(hash))
+            {
+                GD.Print(path.Length == 0
+                    ? $"[celestial] {label} texture 0x{hash:X8} unresolved"
+                    : $"[celestial] {label} texture '{path}' did not decode");
+            }
+
+            entry = (texture, cpuImage);
+            GlareTextures[hash] = entry;
         }
 
-        return texture;
+        return entry;
     }
 
     /// <summary>
@@ -1012,4 +1021,46 @@ public static partial class Engine_CelestialElements
     private static readonly StringName PsName = "ps_";
     private static readonly StringName XrSpecConstantsName = "xr_spec_constants";
     private static readonly StringName XrAlphaThresholdName = "xr_alpha_threshold";
+
+    /// <summary>
+    /// The window's view, for hiding a depth-reading overlay (the glares) that cannot put a pixel
+    /// on it under <c>fx_no_depth_reads</c>. Its material declares the depth texture, so while it is in
+    /// the render list Mobile splits the frame's pass and copies depth even when its vertex stage
+    /// collapses it; hidden, it leaves the list. Only where the window's camera is the one view
+    /// that draws it: not on split screen, and not while water is in view, whose mirrors reflect
+    /// the sky from another eye (water reads depth itself, so nothing is lost there).
+    /// </summary>
+    private readonly struct OverlayView
+    {
+        public const float Margin = 0.5f;
+        public const float FacingMargin = 0.05f;
+
+        private readonly bool _cull;
+        private readonly Basis _toView;
+        private readonly Projection _projection;
+
+        private OverlayView(Basis toView, Projection projection)
+        {
+            _cull = true;
+            _toView = toView;
+            _projection = projection;
+        }
+
+        public static OverlayView For(Node3D container)
+        {
+            if (!Refii.Fx.Engine_FxDepthReads.Enabled || Refii.Core.Engine_Views.Split ||
+                Engine_WaterReflection.WaterInView ||
+                container.GetViewport()?.GetCamera3D() is not { } camera || !camera.IsInsideTree())
+            {
+                return default;
+            }
+
+            return new OverlayView(camera.GlobalTransform.Basis.Inverse(), camera.GetCameraProjection());
+        }
+
+        /// <summary>Whether the overlay toward <paramref name="direction"/> may draw; always when not culling.</summary>
+        public bool MayReach(Vector3 direction, float distance, Vector2 half) =>
+            !_cull || direction.LengthSquared() <= 1e-12f ||
+            Engine_CelestialOverlayReach.MayReach(_toView * direction.Normalized(), distance, half, _projection, Margin, FacingMargin);
+    }
 }

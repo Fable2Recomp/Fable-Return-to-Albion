@@ -21,25 +21,62 @@
 #include "res://src/Engine/level/environment/dynamic/dynamic_cloud_receiver.gdshaderinc"
 #endif
 
-// THE HOOKS a phone build fills (FABLE_LITE: src/android/fable_lite_switches.gdshaderinc, and
-// fable_lite_lighting.gdshaderinc at the end of this file); anywhere else each is upstream's own spelling.
-#ifdef FABLE_LITE
-#include "res://src/android/fable_lite_switches.gdshaderinc"
+// Compile-time lighting switches (previously split between fable_lighting and fable_lite_switches).
+#if defined(FABLE_LITE) && defined(FABLE_LITE_MEDIUMP)
+#define FABLE_LITE_MP mediump
 #else
 #define FABLE_LITE_MP
+#endif
+
+#if defined(FABLE_LITE_FOLD_FABLE_MODEL) && !defined(FABLE_LITE_MODERN) && !defined(FABLE_MODERN_DIRECT)
+#define FABLE_UNIFIED 0.0
+#define FABLE_SKY_TETHER 0.0
+#define FABLE_INTERIOR 0.0
+#define FABLE_INTERIOR_BAKE 1.0
+#define FABLE_FILL_FLOOR vec3(0.0)
+#else
+#if (defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT)) && defined(FABLE_LITE_FOLD_MODERN_MODEL)
+#define FABLE_UNIFIED 1.0
+#else
 #define FABLE_UNIFIED fable_unified
+#endif
 #define FABLE_SKY_TETHER fable_sky_ambient.w
 #define FABLE_INTERIOR fable_interior
 #define FABLE_INTERIOR_BAKE fable_interior_bake
 #define FABLE_FILL_FLOOR fable_fill_floor
+#endif
+
+#if (defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT)) && defined(FABLE_LITE_FOLD_AO_DEFAULTS)
+#define FABLE_AO_LIGHT_AFFECT 0.25
+#define FABLE_AO_STRENGTH 1.0
+#else
 #define FABLE_AO_LIGHT_AFFECT fable_ao_light_affect
 #define FABLE_AO_STRENGTH fable_ao_strength
-#define FABLE_LIGHT_LIVE(c) c
-#define FABLE_VARY_MP
-#define FABLE_LIGHTMAP_UV UV2
-#define FABLE_TERRAIN_LOD_FILTER filter_linear_mipmap_anisotropic
-#define FABLE_TERRAIN_FRAGMENT_IN
 #endif
+
+#if defined(FABLE_LITE) && defined(FABLE_LITE_VERTEX_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
+#define FABLE_VERTEX_GROUND_AO
+#elif defined(FABLE_LITE) && defined(FABLE_LITE_NEAR_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
+#define FABLE_NEAR_GROUND_AO
+#define FABLE_NEAR_GROUND_REACH 1.0
+#endif
+#if defined(FABLE_LITE) && defined(FABLE_LITE_VERTEX_TERRAIN_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO)
+#define FABLE_VERTEX_TERRAIN_AO
+#endif
+#if defined(FABLE_LITE) && (defined(FABLE_LITE_NO_BAKED_AO) || defined(FABLE_LITE_NO_TERRAIN_GROUND_AO))
+#define FABLE_LITE_OWN_TERRAIN_AO
+#endif
+#if defined(FABLE_LITE) && (defined(FABLE_LITE_NO_BAKED_AO) || defined(FABLE_LITE_NO_PROP_GROUND_AO))
+#define FABLE_LITE_OWN_PROP_AO
+#endif
+
+#ifdef FABLE_LITE_TERRAIN_TRILINEAR
+#define FABLE_TERRAIN_LOD_FILTER filter_linear_mipmap
+#else
+#define FABLE_TERRAIN_LOD_FILTER filter_linear_mipmap_anisotropic
+#endif
+
+#define FABLE_LIGHT_LIVE(c) (any(greaterThan(LIGHT_COLOR, vec3(0.0))) && (c))
 
 instance uniform vec4 probe_r = vec4(0.0);
 // Opt-in cost diagnostic: 1 terrain, 2 standard fragment, 4 canopy fragment, 8 vertex PRT; 0 is normal.
@@ -377,9 +414,32 @@ global uniform float fable_emission_boost = 1.0;
 /// `LightmapColour`; the rest is the ambient the GI traces. See `ModernFloorShare`.
 global uniform vec3 fable_fill_floor = vec3(0.0);
 
-#ifdef FABLE_LITE
-#include "res://src/android/fable_lite_ambient_fold.gdshaderinc"
+#if defined(FABLE_LITE_AMBIENT_FOLD) || defined(FABLE_LITE_FLAT_LEAVES)
+/// The environment's Color-source ambient as the renderer reads it, `srgb_to_linear(colour) *
+/// energy`; zero where the environment has none.
+global uniform vec3 fable_godot_ambient = vec3(0.0);
+
+vec3 fable_godot_ambient_fold(vec3 albedo, float ao, float metallic) {
+	return albedo * fable_godot_ambient * (ao * (1.0 - metallic));
+}
 #endif
+
+/// Closed-form ambient normal-map darkening: `mix(fable_darkening, 1, nb^2)` where
+/// `nb = saturate(dot(normalize(mix(N, A, t)), M))` and `t = (dot(N, A) + 1) / 2`, using the
+/// closed-form squared length `(1 + c + c^2 - c^3) / 2` in one division instead of three normalises.
+vec3 fable_lean_darken_dir(vec3 normal, vec3 mapped, vec3 ref_dir) {
+	vec3 a = normalize(ref_dir);
+	float c = dot(normal, a);
+	float t = 0.5 * (c + 1.0);
+	float x = max(mix(dot(normal, mapped), dot(a, mapped), t), 0.0);
+	float bent_sq = 0.5 * (1.0 + (c * (1.0 + (c * (1.0 - c)))));
+	FABLE_LITE_MP float nb_sq = min((x * x) / bent_sq, 1.0);
+	return mix(fable_darkening, vec3(1.0), nb_sq);
+}
+
+vec3 fable_lean_darken(vec3 normal, vec3 mapped, mat4 inv_view) {
+	return fable_lean_darken_dir(normal, mapped, vec3(fable_ambient_ref.x, fable_ambient_ref.z, fable_ambient_ref.y) * mat3(inv_view));
+}
 
 /// Pre-baked 2D world-space ground contact AO + walkable-floor height map
 /// (RGBA8 UNORM: R = terrain AO, G = walkable-floor AO, B/A = little-endian 16-bit normalized walkable height).
@@ -414,8 +474,10 @@ vec2 fable_sample_terrain_ao_and_height(vec3 world_pos) {
 	return vec2(raw.r, ground_y);
 }
 
-#ifndef FABLE_LITE_OWN_TERRAIN_AO
 float fable_sample_terrain_ao(vec3 world_pos) {
+#ifdef FABLE_LITE_OWN_TERRAIN_AO
+	return 1.0;
+#else
 	if (FABLE_UNIFIED <= 0.5 || FABLE_AO_STRENGTH <= 0.001 ||
 	    fable_terrain_ao_rect.z <= 0.0 || fable_terrain_ao_rect.w <= 0.0) {
 		return 1.0;
@@ -429,16 +491,34 @@ float fable_sample_terrain_ao(vec3 world_pos) {
 	vec2 dim = max(fable_terrain_ao_height.zw, vec2(2.0));
 	vec2 tex_uv = (grid_uv * (dim - 1.0) + 0.5) / dim;
 	return textureLod(fable_terrain_contact_ao, tex_uv, 0.0).r;
-}
 #endif
+}
 
-#ifndef FABLE_LITE_OWN_PROP_AO
+/// The map's 2x2 block from texel base_f (its lower corner, in texels): G and the decoded floor height
+/// of each tap, in textureGather's order x = (0, 1), y = (1, 1), z = (1, 0), w = (0, 0). The gather
+/// point is the block's centre, half a texel from any edge of the footprint's choice, so the hardware
+/// picks the block floor() picked; at the map's last row or column the clamp-to-edge sampler repeats
+/// the edge texel, as the texelFetch readers' min() does.
+void fable_gather_ground_taps(vec2 base_f, out vec4 g, out vec4 h) {
+	vec2 uv = (base_f + 1.0) / fable_terrain_ao_height.zw;
+	g = textureGather(fable_terrain_contact_ao, uv, 1);
+	vec4 lo = textureGather(fable_terrain_contact_ao, uv, 2);
+	vec4 hi = textureGather(fable_terrain_contact_ao, uv, 3);
+	h = fable_terrain_ao_height.x + (lo * 255.0 + hi * 65280.0) * (fable_terrain_ao_height.y * (1.0 / 65535.0));
+}
+
 float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
+#if defined(FABLE_LITE) && defined(FABLE_LITE_NO_BAKED_AO)
+	return 1.0;
+#else
 	if (FABLE_UNIFIED <= 0.5 || FABLE_AO_STRENGTH <= 0.001) {
 		return 1.0;
 	}
 	float vertex_ao = color_alpha > 0.001 ? color_alpha : 1.0;
 	float inst_ao = instance_baked_ao > 0.001 ? instance_baked_ao : 1.0;
+#if defined(FABLE_LITE) && defined(FABLE_LITE_NO_PROP_GROUND_AO)
+	return vertex_ao * inst_ao;
+#else
 	if (fable_terrain_ao_height.z <= 1.5 ||
 	    fable_terrain_ao_rect.z <= 0.0 || fable_terrain_ao_rect.w <= 0.0) {
 		return vertex_ao * inst_ao;
@@ -455,72 +535,36 @@ float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
 		return vertex_ao * inst_ao;
 	}
 
-	vec2 max_coord_f = fable_terrain_ao_height.zw - vec2(1.0);
-	vec2 st = grid_uv * max_coord_f;
+	vec2 st = grid_uv * (fable_terrain_ao_height.zw - vec2(1.0));
 	vec2 base_f = floor(st);
 	vec2 f = st - base_f;
-	ivec2 max_c = ivec2(max_coord_f);
-	ivec2 c00 = max(ivec2(0), min(ivec2(base_f), max_c));
-	ivec2 c10 = min(c00 + ivec2(1, 0), max_c);
-	ivec2 c01 = min(c00 + ivec2(0, 1), max_c);
-	ivec2 c11 = min(c00 + ivec2(1, 1), max_c);
+	vec4 g;
+	vec4 h;
+	fable_gather_ground_taps(base_f, g, h);
 
-	vec4 t00 = texelFetch(fable_terrain_contact_ao, c00, 0);
-	vec4 t10 = texelFetch(fable_terrain_contact_ao, c10, 0);
-	vec4 t01 = texelFetch(fable_terrain_contact_ao, c01, 0);
-	vec4 t11 = texelFetch(fable_terrain_contact_ao, c11, 0);
-
-	float h_scale = span_h * (1.0 / 65535.0);
-	float h00 = min_h + (t00.b * 255.0 + t00.a * 65280.0) * h_scale;
-	float h10 = min_h + (t10.b * 255.0 + t10.a * 65280.0) * h_scale;
-	float h01 = min_h + (t01.b * 255.0 + t01.a * 65280.0) * h_scale;
-	float h11 = min_h + (t11.b * 255.0 + t11.a * 65280.0) * h_scale;
-
-	float hw00 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h00));
-	float hw10 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h10));
-	float hw01 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h01));
-	float hw11 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h11));
-
-	float b00 = (1.0 - f.x) * (1.0 - f.y);
-	float b10 = f.x * (1.0 - f.y);
-	float b01 = (1.0 - f.x) * f.y;
-	float b11 = f.x * f.y;
-
-	float sum_w = b00 * hw00 + b10 * hw10 + b01 * hw01 + b11 * hw11;
-	float occ00 = (1.0 - t00.g) * hw00;
-	float occ10 = (1.0 - t10.g) * hw10;
-	float occ01 = (1.0 - t01.g) * hw01;
-	float occ11 = (1.0 - t11.g) * hw11;
-	float bilin_occ = b00 * occ00 + b10 * occ10 + b01 * occ01 + b11 * occ11;
+	vec4 hw = vec4(1.0) - smoothstep(vec4(0.06), vec4(0.42), abs(vec4(world_pos.y) - h));
+	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+	float sum_w = dot(b, hw);
+	float bilin_occ = dot(b, (vec4(1.0) - g) * hw);
 	float boost = mix(1.18, 1.0, min(sum_w, 1.0));
 	float ground_contact_ao = max(1.0 - bilin_occ * boost, 0.08);
 	return vertex_ao * min(inst_ao, ground_contact_ao);
-}
 #endif
-
-#ifndef FABLE_LITE
-global uniform sampler2D fable_ssao_tex : filter_linear, repeat_disable, hint_default_white;
-global uniform sampler2D fable_ssao_tex_second : filter_linear, repeat_disable, hint_default_white;
-global uniform float fable_ssao_valid = 0.0;
-
-float fable_sample_screen_ao(vec2 screen_uv, uint cam_layers) {
-	if (fable_ssao_valid <= 0.5 || fable_unified <= 0.5 ||
-	    fable_ao_strength <= 0.001 || (cam_layers & 1u) == 0u) {
-		return 1.0;
-	}
-	bool second_view = (cam_layers & (1u << 28u)) != 0u;
-	float raw = second_view
-		? textureLod(fable_ssao_tex_second, screen_uv, 0.0).r
-		: textureLod(fable_ssao_tex, screen_uv, 0.0).r;
-	return max(0.0, min(1.0, raw));
+#endif
 }
 
 float fable_evaluate_prop_baked_ao_normal(float color_alpha, vec3 world_pos, vec3 world_normal) {
-	if (fable_unified <= 0.5 || fable_ao_strength <= 0.001) {
+#if defined(FABLE_LITE) && defined(FABLE_LITE_NO_BAKED_AO)
+	return 1.0;
+#else
+	if (FABLE_UNIFIED <= 0.5 || FABLE_AO_STRENGTH <= 0.001) {
 		return 1.0;
 	}
 	float vertex_ao = color_alpha > 0.001 ? color_alpha : 1.0;
 	float inst_ao = instance_baked_ao > 0.001 ? instance_baked_ao : 1.0;
+#if defined(FABLE_LITE) && defined(FABLE_LITE_NO_PROP_GROUND_AO)
+	return vertex_ao * inst_ao;
+#else
 	if (fable_terrain_ao_height.z <= 1.5 ||
 	    fable_terrain_ao_rect.z <= 0.0 || fable_terrain_ao_rect.w <= 0.0) {
 		return vertex_ao * inst_ao;
@@ -558,79 +602,85 @@ float fable_evaluate_prop_baked_ao_normal(float color_alpha, vec3 world_pos, vec
 		return vertex_ao * inst_ao;
 	}
 
-	vec2 max_coord_f = fable_terrain_ao_height.zw - vec2(1.0);
-	vec2 st = grid_uv * max_coord_f;
+	vec2 st = grid_uv * (fable_terrain_ao_height.zw - vec2(1.0));
 	vec2 base_f = floor(st);
 	vec2 f = st - base_f;
-	ivec2 max_c = ivec2(max_coord_f);
-	ivec2 c00 = max(ivec2(0), min(ivec2(base_f), max_c));
-	ivec2 c10 = min(c00 + ivec2(1, 0), max_c);
-	ivec2 c01 = min(c00 + ivec2(0, 1), max_c);
-	ivec2 c11 = min(c00 + ivec2(1, 1), max_c);
-
-	vec4 t00 = texelFetch(fable_terrain_contact_ao, c00, 0);
-	vec4 t10 = texelFetch(fable_terrain_contact_ao, c10, 0);
-	vec4 t01 = texelFetch(fable_terrain_contact_ao, c01, 0);
-	vec4 t11 = texelFetch(fable_terrain_contact_ao, c11, 0);
-
-	float h_scale = span_h * (1.0 / 65535.0);
-	float h00 = min_h + (t00.b * 255.0 + t00.a * 65280.0) * h_scale;
-	float h10 = min_h + (t10.b * 255.0 + t10.a * 65280.0) * h_scale;
-	float h01 = min_h + (t01.b * 255.0 + t01.a * 65280.0) * h_scale;
-	float h11 = min_h + (t11.b * 255.0 + t11.a * 65280.0) * h_scale;
+	vec4 g;
+	vec4 h;
+	fable_gather_ground_taps(base_f, g, h);
 
 	// Signed elevation above support floor: reject taps that jumped onto a ledge >26 cm above this fragment,
 	// and blend per-tap occlusion strictly bilinearly (C0 continuous across height steps, zero texel stamps).
 	float inner_h = mix(0.03, 0.05, horiz_share);
 	float outer_h = mix(0.42, 0.32, horiz_share);
-	float dy00 = world_pos.y - h00;
-	float dy10 = world_pos.y - h10;
-	float dy01 = world_pos.y - h01;
-	float dy11 = world_pos.y - h11;
-
-	float hw00 = (1.0 - smoothstep(0.05, 0.26, max(-dy00, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy00, 0.0)));
-	float hw10 = (1.0 - smoothstep(0.05, 0.26, max(-dy10, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy10, 0.0)));
-	float hw01 = (1.0 - smoothstep(0.05, 0.26, max(-dy01, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy01, 0.0)));
-	float hw11 = (1.0 - smoothstep(0.05, 0.26, max(-dy11, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy11, 0.0)));
-
-	float b00 = (1.0 - f.x) * (1.0 - f.y);
-	float b10 = f.x * (1.0 - f.y);
-	float b01 = (1.0 - f.x) * f.y;
-	float b11 = f.x * f.y;
-
-	float sum_w = b00 * hw00 + b10 * hw10 + b01 * hw01 + b11 * hw11;
-	float occ00 = (1.0 - t00.g) * hw00;
-	float occ10 = (1.0 - t10.g) * hw10;
-	float occ01 = (1.0 - t01.g) * hw01;
-	float occ11 = (1.0 - t11.g) * hw11;
-	float bilin_occ = (b00 * occ00 + b10 * occ10 + b01 * occ01 + b11 * occ11) * down_reject;
+	vec4 dy = vec4(world_pos.y) - h;
+	vec4 hw = (vec4(1.0) - smoothstep(vec4(0.05), vec4(0.26), max(-dy, vec4(0.0))))
+		* (vec4(1.0) - smoothstep(vec4(inner_h), vec4(outer_h), max(dy, vec4(0.0))));
+	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+	float sum_w = dot(b, hw);
+	float bilin_occ = dot(b, (vec4(1.0) - g) * hw) * down_reject;
 	float boost = mix(1.22, 1.0, min(sum_w, 1.0));
 	float min_wall_floor = mix(0.18, 0.05, horiz_share);
 	float ground_contact_ao = max(1.0 - bilin_occ * boost, min_wall_floor);
 	return vertex_ao * min(inst_ao, ground_contact_ao);
+#endif
+#endif
 }
 
 float fable_apply_ao_strength(float raw_ao) {
-	if (fable_ao_strength <= 0.001 || raw_ao >= 0.999) {
+#if defined(FABLE_LITE) && defined(FABLE_LITE_NO_BAKED_AO)
+	return 1.0;
+#else
+	if (FABLE_AO_STRENGTH <= 0.001 || raw_ao >= 0.999) {
 		return 1.0;
 	}
-	if (abs(fable_ao_strength - 1.0) < 0.01) {
+#if defined(FABLE_LITE) && defined(FABLE_LITE_AO_LINEAR)
+	return max(mix(1.0, raw_ao, FABLE_AO_STRENGTH), 1e-4);
+#elif (defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT)) && defined(FABLE_LITE_FOLD_AO_DEFAULTS)
+	return max(raw_ao, 1e-4);
+#else
+	if (abs(FABLE_AO_STRENGTH - 1.0) < 0.01) {
 		return max(raw_ao, 1e-4);
 	}
-	return pow(max(raw_ao, 1e-4), fable_ao_strength);
+	return pow(max(raw_ao, 1e-4), FABLE_AO_STRENGTH);
+#endif
+#endif
 }
 
+#ifndef FABLE_LITE
+global uniform sampler2D fable_ssao_tex : filter_linear, repeat_disable, hint_default_white;
+global uniform sampler2D fable_ssao_tex_second : filter_linear, repeat_disable, hint_default_white;
+global uniform float fable_ssao_valid = 0.0;
+
+float fable_sample_screen_ao(vec2 screen_uv, uint cam_layers) {
+	if (fable_ssao_valid <= 0.5 || FABLE_UNIFIED <= 0.5 ||
+	    FABLE_AO_STRENGTH <= 0.001 || (cam_layers & 1u) == 0u) {
+		return 1.0;
+	}
+	bool second_view = (cam_layers & (1u << 28u)) != 0u;
+	float raw = second_view
+		? textureLod(fable_ssao_tex_second, screen_uv, 0.0).r
+		: textureLod(fable_ssao_tex, screen_uv, 0.0).r;
+	return max(0.0, min(1.0, raw));
+}
+#endif
+
 float fable_screen_ao_union(float macro_ao, vec2 screen_uv, uint cam_layers) {
+#ifdef FABLE_LITE
+	return max(macro_ao, 0.0);
+#else
 	float b = max(0.0, min(1.0, macro_ao));
 	float s = fable_sample_screen_ao(screen_uv, cam_layers);
 	float lo = min(b, s);
 	float hi = max(b, s);
 	return lo * mix(1.0, hi, 0.25);
+#endif
 }
 
+#ifndef FABLE_LITE
 float fable_combine_ao(float micro_ao, float baked_ao, float screen_ao) {
 	float micro_c = max(micro_ao, 0.0);
-	if (fable_unified <= 0.5) {
+	if (FABLE_UNIFIED <= 0.5) {
 		return micro_c;
 	}
 	float b = max(0.0, min(1.0, baked_ao));
@@ -640,29 +690,41 @@ float fable_combine_ao(float micro_ao, float baked_ao, float screen_ao) {
 	float macro_union = macro_lo * mix(1.0, macro_hi, 0.25);
 	return fable_apply_ao_strength(micro_c * macro_union);
 }
+#endif
 
+// FULL PRECISION: relaxed precision caused Adreno 640 to blow out sun-facing modern surfaces.
 float fable_direct_ao(float combined_ao) {
-	float w = max(0.0, min(1.0, fable_unified * fable_ao_light_affect));
-	return mix(1.0, max(combined_ao, 0.0), w);
+#if defined(FABLE_LITE) && (defined(FABLE_LITE_NO_BAKED_AO) || defined(FABLE_LITE_NO_DIRECT_AO))
+	return 1.0;
+#else
+	float w = max(0.0, min(1.0, FABLE_UNIFIED * FABLE_AO_LIGHT_AFFECT));
+	return mix(1.0, combined_ao, w);
+#endif
 }
 
 float fable_direct_ao_for_light(float combined_ao, bool directional) {
+#if defined(FABLE_LITE) && (defined(FABLE_LITE_NO_BAKED_AO) || defined(FABLE_LITE_NO_DIRECT_AO))
+	return 1.0;
+#else
 	if (directional) {
 		return fable_direct_ao(combined_ao);
 	}
-	float ao_c = max(0.0, min(1.0, combined_ao));
-	float occ = 1.0 - ao_c;
-	float active_gate = step(0.001, fable_ao_light_affect);
-	float local_w = max(0.0, min(0.82, fable_unified * active_gate * max(fable_ao_light_affect * 2.2, 0.58)));
+	// Callers write v_combined_ao in [0, 1], making redundant clamps unnecessary.
+	float occ = 1.0 - combined_ao;
+	float active_gate = step(0.001, FABLE_AO_LIGHT_AFFECT);
+	float local_w = max(0.0, min(0.82, FABLE_UNIFIED * active_gate * max(FABLE_AO_LIGHT_AFFECT * 2.2, 0.58)));
 	return 1.0 - local_w * occ * mix(0.55, 1.0, occ);
+#endif
 }
 
 float fable_specular_ao(float combined_ao) {
-	float ao_c = max(0.0, min(1.0, combined_ao));
-	float spec_occ = max(0.0, min(1.0, ao_c * ao_c + 0.15 * ao_c));
-	return mix(1.0, spec_occ, max(0.0, min(1.0, fable_unified)));
-}
+#if defined(FABLE_LITE) && (defined(FABLE_LITE_NO_BAKED_AO) || defined(FABLE_LITE_NO_DIRECT_AO))
+	return 1.0;
+#else
+	float spec_occ = min(1.0, combined_ao * combined_ao + 0.15 * combined_ao);
+	return mix(1.0, spec_occ, max(0.0, min(1.0, FABLE_UNIFIED)));
 #endif
+}
 
 vec3 fable_ambient(vec3 bake) {
 	float is_amb3 = step(3.5, FABLE_MODE);
@@ -772,27 +834,23 @@ float fable_sample_static_shadow_bilinear_pcf(
 ) {
 	vec2 tile_uv = fable_octahedral_uv(sample_dir);
 	vec2 uv = atlas_rect.xy + tile_uv * atlas_rect.z;
-	vec2 texel_pos = uv * atlas_size - vec2(0.5);
+	vec2 uv_min = (vec2(tile_min) + vec2(0.501)) / atlas_size;
+	vec2 uv_max = (vec2(tile_max) - vec2(0.499)) / atlas_size;
+	vec2 gather_uv = clamp(uv, uv_min, uv_max);
+	vec2 texel_pos = gather_uv * atlas_size - vec2(0.5);
 	vec2 base_f = floor(texel_pos);
-	vec2 frac_uv = texel_pos - base_f;
+	vec2 frac_uv = clamp(texel_pos - base_f, vec2(0.0), vec2(1.0));
+	vec2 center_uv = (base_f + vec2(1.0)) / atlas_size;
 
-	ivec2 p00 = clamp(ivec2(base_f), tile_min, tile_max);
-	ivec2 p10 = clamp(p00 + ivec2(1, 0), tile_min, tile_max);
-	ivec2 p01 = clamp(p00 + ivec2(0, 1), tile_min, tile_max);
-	ivec2 p11 = clamp(p00 + ivec2(1, 1), tile_min, tile_max);
-
-	float d00 = texelFetch(fable_static_shadow_atlas, ivec3(p00, layer_i), 0).r;
-	float d10 = texelFetch(fable_static_shadow_atlas, ivec3(p10, layer_i), 0).r;
-	float d01 = texelFetch(fable_static_shadow_atlas, ivec3(p01, layer_i), 0).r;
-	float d11 = texelFetch(fable_static_shadow_atlas, ivec3(p11, layer_i), 0).r;
-
+	vec4 d4 = textureGather(fable_static_shadow_atlas, vec3(center_uv, float(layer_i)), 0);
 	float edge0 = receiver - tap_softness;
-	float s00 = smoothstep(edge0, receiver, d00);
-	float s10 = smoothstep(edge0, receiver, d10);
-	float s01 = smoothstep(edge0, receiver, d01);
-	float s11 = smoothstep(edge0, receiver, d11);
-
-	return mix(mix(s00, s10, frac_uv.x), mix(s01, s11, frac_uv.x), frac_uv.y);
+	vec4 s4 = smoothstep(vec4(edge0), vec4(receiver), d4);
+	vec4 w4 = vec4(
+		(1.0 - frac_uv.x) * frac_uv.y,
+		frac_uv.x * frac_uv.y,
+		frac_uv.x * (1.0 - frac_uv.y),
+		(1.0 - frac_uv.x) * (1.0 - frac_uv.y));
+	return dot(s4, w4);
 }
 
 float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atten, vec3 atlas_rect, float layer) {
@@ -821,6 +879,10 @@ float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atte
 	float receiver = d - bias;
 
 	vec3 dir = light_to_world / max(d, 1e-4);
+#ifdef FABLE_LITE
+	return fable_sample_static_shadow_bilinear_pcf(
+		dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+#else
 	if (atten <= 0.04) {
 		return fable_sample_static_shadow_bilinear_pcf(
 			dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
@@ -845,14 +907,26 @@ float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atte
 		dir - o1, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
 
 	return (k0 + k1 + k2 + k3) * 0.25;
+#endif
 }
 
 float fable_sample_static_shadow(vec3 light_to_world, float d, vec3 atlas_rect, float layer) {
 	return fable_sample_static_shadow_tiered(light_to_world, d, 1.0, atlas_rect, layer);
 }
 
-float fable_attenuation_weighted(float godot_attenuation, bool directional, float specular_amount, vec3 world, float surface_weight) {
+float fable_attenuation_weighted_spec(
+	float godot_attenuation,
+	bool directional,
+	float specular_amount,
+	vec3 world,
+	float surface_weight,
+	out float spec_amb
+) {
+	spec_amb = 1.0;
 	if (directional) {
+		if (godot_attenuation <= 1e-4) {
+			return 0.0;
+		}
 #ifdef FABLE_LITE
 		return godot_attenuation;
 #else
@@ -871,29 +945,40 @@ float fable_attenuation_weighted(float godot_attenuation, bool directional, floa
 	int slot = int(specular_amount * 0.5 + 0.5) - 2;
 	if (slot >= 0 && slot < 1000) {
 #if defined(FABLE_LITE_ONE_ROW_LIGHT) && defined(FABLE_LITE_NO_STATIC_SHADOW)
-#include "res://src/android/fable_lite_light_record.gdshaderinc"
+		vec4 packed_record = texelFetch(fable_light_table, ivec2(slot, 3), 0);
+		vec2 range_stated = unpackHalf2x16(floatBitsToUint(packed_record.w));
+		vec4 record = vec4(packed_record.xyz, range_stated.x);
+		float d = distance(world, record.xyz);
+		float stated = range_stated.y;
+		if (d >= stated) {
+			return 0.0;
+		}
+		vec4 row2 = vec4(0.0);
 #else
 		vec4 record = texelFetch(fable_light_table, ivec2(slot, 0), 0);
 		float d = distance(world, record.xyz);
 		vec4 row1 = texelFetch(fable_light_table, ivec2(slot, 1), 0);
 		float stated = row1.x;
-		vec4 row2 = texelFetch(fable_light_table, ivec2(slot, 2), 0);
-#endif
 		if (d >= stated) {
 			return 0.0;
 		}
+		vec4 row2 = texelFetch(fable_light_table, ivec2(slot, 2), 0);
+#endif
 
 		// Floating ambient lights (`row2.y > 0.0`) replace Godot's `1 / max(d, 1e-4)` point-source
 		// singularity with a volume-conserving soft-core profile (`1.35 / sqrt(d^2 + soft_r^2)`),
 		// while preserving dynamic entity shadow maps, spotlight cone ramps, and outer range.
 		if (row2.y > 0.0) {
 			float soft_r = row2.y;
-			float inv_soft_d = inversesqrt(d * d + soft_r * soft_r);
+			float d2 = d * d;
+			float soft_d2 = d2 + soft_r * soft_r;
+			float inv_soft_d = inversesqrt(soft_d2);
 			float soft_gain = 1.35 * inv_soft_d;
 			atten = min(max(godot_attenuation, 0.0) * max(d, 1e-4) * soft_gain, soft_gain);
 			if (atten <= 1e-4 || atten * surface_weight <= 1e-4) {
 				return 0.0;
 			}
+			spec_amb = d2 / max(soft_d2, 1e-4);
 		}
 
 		// When a flickering light breathes inward below its node range (`stated < record.w`),
@@ -923,6 +1008,11 @@ float fable_attenuation_weighted(float godot_attenuation, bool directional, floa
 	}
 
 	return atten;
+}
+
+float fable_attenuation_weighted(float godot_attenuation, bool directional, float specular_amount, vec3 world, float surface_weight) {
+	float unused_spec_amb;
+	return fable_attenuation_weighted_spec(godot_attenuation, directional, specular_amount, world, surface_weight, unused_spec_amb);
 }
 
 float fable_attenuation(float godot_attenuation, bool directional, float specular_amount, vec3 world) {
@@ -965,11 +1055,11 @@ float fable_normal_side(vec3 normal, vec3 view_position, vec3 view) {
 /// physically-based `light()` can divide it out. Dividing recovers `colour * energy` — the theme's
 /// MainLightColour, and what the guest puts in `g_GlobalLightParamsPS`. The guest itself applies no
 /// 1/PI anywhere: the constant appears in none of the 589 shipped shader blobs.
-#ifndef FABLE_LITE
 vec3 fable_direct(vec3 normal, vec3 light, float attenuation, vec3 light_colour) {
-	return clamp(dot(normal, light), 0.0, 1.0) * attenuation * (light_colour / PI);
+	FABLE_LITE_MP vec3 n = normal, l = light, c = light_colour;
+	FABLE_LITE_MP float a = attenuation;
+	return clamp(dot(n, l), 0.0, 1.0) * a * (c / PI);
 }
-#endif
 
 /// How much the guest's NdotL gate opens per unit of NdotL: `g_NormalMapLightAngleConstants.w`.
 ///
@@ -1003,11 +1093,13 @@ const float FABLE_SPEC_ANGLE_GATE = 4.0;
 ///
 /// LIGHT_COLOR IS DIVIDED BY PI for the same reason `fable_direct` does it: Godot hands `light()`
 /// a colour already multiplied by PI, and the guest multiplies by the raw one.
-#ifndef FABLE_LITE
 float fable_specular_ambient_weight(bool directional, float specular_amount, vec3 world) {
 	if (directional) {
 		return 1.0;
 	}
+#if defined(FABLE_LITE_ONE_ROW_LIGHT) && defined(FABLE_LITE_NO_STATIC_SHADOW)
+	return 1.0;
+#else
 	int slot = int(specular_amount * 0.5 + 0.5) - 2;
 	if (slot >= 0 && slot < 1000) {
 		float soft_r = texelFetch(fable_light_table, ivec2(slot, 2), 0).y;
@@ -1019,6 +1111,7 @@ float fable_specular_ambient_weight(bool directional, float specular_amount, vec
 		}
 	}
 	return 1.0;
+#endif
 }
 
 vec3 fable_specular(
@@ -1034,15 +1127,30 @@ vec3 fable_specular(
 		return vec3(0.0);
 	}
 	float c2 = cosine * cosine;
-	float lobe = abs(specular_power - 4.0) < 1e-3
+	FABLE_LITE_MP float lobe = abs(specular_power - 4.0) < 1e-3
 		? (c2 * c2)
 		: pow(cosine, max(specular_power, 1.0));
-	float gate = clamp(FABLE_SPEC_ANGLE_GATE * dot(normal, light), 0.0, 1.0);
-	return lobe * gate * attenuation * (light_colour / PI) * specular_colour;
+	FABLE_LITE_MP vec3 n = normal, l = light, c = light_colour, s = specular_colour;
+	FABLE_LITE_MP float a = attenuation;
+	FABLE_LITE_MP float gate = clamp(FABLE_SPEC_ANGLE_GATE * dot(n, l), 0.0, 1.0);
+	return lobe * gate * a * (c / PI) * s;
 }
+
+#if defined(FABLE_VERTEX_GROUND_AO) || defined(FABLE_NEAR_GROUND_AO)
+#include "res://src/Engine/material/fable_ground_ao_lite.gdshaderinc"
 #endif
 
-#ifdef FABLE_LITE
-#include "res://src/android/fable_lite_lighting.gdshaderinc"
+#if defined(FABLE_LITE) || defined(FABLE_LITE_TRIM_VARYINGS) || defined(FABLE_LITE_FRAGMENT_WORLD) || defined(FABLE_LITE_PROP_FRAGMENT_WORLD) || defined(FABLE_LITE_TERRAIN_VIEW_FRAME) || defined(FABLE_LITE_MEDIUMP_VARYINGS)
+#include "res://src/Engine/material/fable_varyings_lite.gdshaderinc"
+#else
+#define FABLE_VARY_MP
+#define FABLE_WORLD_VARYING
+#define FABLE_TREE_FADE_VARYING
+#define FABLE_TREE_FADE_QUAL
+#define FABLE_LIGHTMAP_UV UV2
+#define FABLE_TERRAIN_PAGE_RECT_VARYING
+#define FABLE_TERRAIN_LOCAL_VARYING
+#define FABLE_TERRAIN_NORMAL_VARYING
+#define FABLE_TERRAIN_FRAGMENT_IN
 #endif
 

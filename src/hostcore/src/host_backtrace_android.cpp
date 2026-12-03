@@ -85,15 +85,7 @@ void WriteSymbols(void* const* frames, int count, int fd) {
             std::snprintf(line, sizeof(line), "  #%02d pc %016lx  (no module)\n", i,
                           static_cast<unsigned long>(pc));
         }
-        const size_t length = std::strlen(line);
-        size_t written = 0;
-        while (written < length) {
-            const ssize_t n = ::write(fd, line + written, length - written);
-            if (n <= 0) {
-                return;
-            }
-            written += static_cast<size_t>(n);
-        }
+        WriteAll(fd, line, std::strlen(line));
     }
 }
 

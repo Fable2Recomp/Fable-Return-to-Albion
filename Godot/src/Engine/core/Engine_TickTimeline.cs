@@ -100,11 +100,18 @@ public sealed partial class Engine_TickTimeline
 	/// <summary>The newest stated transform.</summary>
 	public Transform3D Newest { get; private set; }
 
+	/// <summary>The previous stated transform before <see cref="Newest"/>.</summary>
+	public Transform3D Previous => _previous;
+
 	/// <summary>The newest stated companion value (the camera's field of view).</summary>
 	public float NewestScalar { get; private set; }
 
 	/// <summary>The companion value as last drawn.</summary>
 	public float DrawnScalar => _drawnScalar;
+
+	/// <summary>The transform most recently drawn without mutating timeline state or advancing clocks.</summary>
+	public Transform3D DrawnTransform =>
+		_started ? new Transform3D(new Basis(_rotation) * Basis.FromScale(Newest.Basis.Scale), _position) : Newest;
 
 	public bool Empty => !_started;
 
@@ -318,9 +325,10 @@ public sealed partial class Engine_TickTimeline
 		// segment by up to a tick when the shared playhead's floor holds the draw point before it,
 		// and forward by up to Lead (0.5) so a 2-tick (7.5 Hz) mover reaches alpha=1.5 on the
 		// intermediate tick before seamlessly handing off to alpha=0.5 on the next 2-tick pair.
+		double maxAlpha = _stillWhenUnchanged ? 1.0 + Lead : 1.0;
 		double alpha = double.IsNaN(drawTick) || overdue
 			? 1.0
-			: System.Math.Clamp((drawTick - _previousStamp) / span, -1.0 / span, 1.0 + Lead);
+			: System.Math.Clamp((drawTick - _previousStamp) / span, -1.0 / span, maxAlpha);
 		Vector3 target = _previous.Origin.Lerp(Newest.Origin, (float)alpha);
 		Quaternion turn = _spinAngle > 1e-6f
 			? _previousRotation * SafeAngleAxis(_spinAxis, (float)(_spinAngle * alpha))

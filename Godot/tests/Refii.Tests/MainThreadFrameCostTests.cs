@@ -4,8 +4,8 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using GdUnit4;
-using Refii.AndroidRuntime;
 using Refii.Core;
+using Refii.Game;
 using Refii.Launcher.Core;
 using Refii.Ui;
 using static GdUnit4.Assertions;
@@ -140,17 +140,17 @@ public sealed class MainThreadFrameCostTests
     [TestCase]
     public void ThePoseRadiusIsAPhoneSettingOffByDefault()
     {
-        AssertThat(AndroidPoseRate.Radius(0f)).IsEqual(AndroidPoseRate.GameRadius);
-        AssertThat(AndroidPoseRate.Radius(-5f)).IsEqual(AndroidPoseRate.GameRadius);
-        AssertThat(AndroidPoseRate.Radius(float.NaN)).IsEqual(AndroidPoseRate.GameRadius);
-        AssertThat(AndroidPoseRate.Radius(20f)).IsEqual(20f);
+        AssertThat(GameEntities.ResolvePoseFullRateRadius(0f)).IsEqual(GameEntities.DefaultPoseFullRateRadius);
+        AssertThat(GameEntities.ResolvePoseFullRateRadius(-5f)).IsEqual(GameEntities.DefaultPoseFullRateRadius);
+        AssertThat(GameEntities.ResolvePoseFullRateRadius(float.NaN)).IsEqual(GameEntities.DefaultPoseFullRateRadius);
+        AssertThat(GameEntities.ResolvePoseFullRateRadius(20f)).IsEqual(20f);
         // Read as text: the entity node's statics are Godot objects, which this host cannot make.
         AssertThat(FileText("Godot/src/game/GameEntities.cs")).Contains("public static float PoseFullRateRadius = 55f;");
 
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == AndroidPoseRate.Key);
-        AssertThat(row).OverrideFailureMessage(AndroidPoseRate.Key + " is not a Tuning row").IsNotNull();
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == GameEntities.PoseFullRateRadiusKey);
+        AssertThat(row).OverrideFailureMessage(GameEntities.PoseFullRateRadiusKey + " is not registered").IsNotNull();
         AssertThat(row!.DefaultValue).IsEqual("0");
-        AssertThat(AndroidSettingNames.Keys.Contains(AndroidPoseRate.Key)).IsTrue();
-        AssertThat(FileText("Godot/src/android/AndroidGameHost.cs")).Contains("AndroidPoseRate.Apply();");
+        AssertThat(SettingMetadata.HasExplicit(GameEntities.PoseFullRateRadiusKey)).IsTrue();
+        AssertThat(FileText("Godot/src/game/GameWindow.cs")).Contains("GameEntities.ApplyPoseFullRateRadius();");
     }
 }

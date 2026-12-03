@@ -15,7 +15,7 @@ namespace Refii.Host;
 /// P/Invoke over <c>refii_hostbridge</c>, the C ABI that hosts the recompiled guest in
 /// Godot's own process: Godot renders, the guest is a simulation server behind a null D3D9 device.
 /// </summary>
-public static partial class HostBridge
+public static class HostBridge
 {
 	internal const string Library = "refii_hostbridge";
 
@@ -1322,6 +1322,27 @@ public static partial class HostBridge
 		}
 	}
 
+	private static void DecodeAttachments(uint[] words, byte[] names, uint count, List<GuestAttachment> into)
+	{
+		for (uint i = 0; i < count; ++i)
+		{
+			int at = (int)(i * AttachmentWords);
+			int nameAt = (int)(i * AttachmentNameBytes);
+			int length = 0;
+			while (length < AttachmentNameBytes && names[nameAt + length] != 0)
+			{
+				++length;
+			}
+
+			into.Add(new GuestAttachment(
+				words[at],
+				words[at + 1],
+				(int)words[at + 2],
+				words[at + 3],
+				AttachmentDummies.Get(names, nameAt, length)));
+		}
+	}
+
 	/// <summary>
 	/// Every live attachment in the world (see RefiiHostGetAttachments). The guest places an
 	/// attached entity from ITS OWN pose; the host reads the statement instead and hangs the
@@ -1339,25 +1360,7 @@ public static partial class HostBridge
 		_attachmentNames ??= new byte[MaxAttachments * AttachmentNameBytes];
 		uint count = RefiiHostGetAttachments(
 			_attachmentWords, MaxAttachments, _attachmentNames);
-
-		for (uint i = 0; i < count; ++i)
-		{
-			int at = (int)(i * AttachmentWords);
-			int nameAt = (int)(i * AttachmentNameBytes);
-			int length = 0;
-			while (length < AttachmentNameBytes && _attachmentNames[nameAt + length] != 0)
-			{
-				++length;
-			}
-
-			into.Add(new GuestAttachment(
-				_attachmentWords[at],
-				_attachmentWords[at + 1],
-				(int)_attachmentWords[at + 2],
-				_attachmentWords[at + 3],
-				AttachmentDummies.Get(_attachmentNames, nameAt, length)));
-		}
-
+		DecodeAttachments(_attachmentWords, _attachmentNames, count, into);
 		return into.Count;
 	}
 
@@ -2034,11 +2037,23 @@ public static partial class HostBridge
 		out uint unknown, out UnknownPlacement[] unknownVtables) =>
 		GetEntities(new System.Collections.Generic.List<GuestEntity>(), out unknown, out unknownVtables);
 
+	private static bool _entitiesWithAttachmentsMissing;
+
 	/// <summary>The walk into a caller-owned list, cleared first: a per-frame walk keeps its list.</summary>
 	public static System.Collections.Generic.List<GuestEntity> GetEntities(
 		System.Collections.Generic.List<GuestEntity> entities,
 		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		Walk(entities, statesChanges: true, out unknown, out unknownVtables);
+		Walk(entities, statesChanges: true, out unknown, out unknownVtables, attachments: null);
+
+	/// <summary>
+	/// Walks entities AND component-22 attachments in a single native linked-list pass (falling
+	/// back to separate calls if the native library predates <c>RefiiHostGetEntitiesWithAttachments</c>).
+	/// </summary>
+	public static System.Collections.Generic.List<GuestEntity> GetEntitiesWithAttachments(
+		System.Collections.Generic.List<GuestEntity> entities,
+		List<GuestAttachment> attachments,
+		out uint unknown, out UnknownPlacement[] unknownVtables) =>
+		Walk(entities, statesChanges: true, out unknown, out unknownVtables, attachments);
 
 	/// <summary>
 	/// The same walk for a reader that is not the entity feed (a report, a probe): every row reads
@@ -2052,19 +2067,23 @@ public static partial class HostBridge
 	/// </remarks>
 	public static System.Collections.Generic.List<GuestEntity> PeekEntities(
 		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		Walk(new System.Collections.Generic.List<GuestEntity>(), statesChanges: false, out unknown, out unknownVtables);
+		Walk(new System.Collections.Generic.List<GuestEntity>(), statesChanges: false, out unknown, out unknownVtables, attachments: null);
 
 	private static System.Collections.Generic.List<GuestEntity> Walk(
 		System.Collections.Generic.List<GuestEntity> entities, bool statesChanges,
-		out uint unknown, out UnknownPlacement[] unknownVtables)
+		out uint unknown, out UnknownPlacement[] unknownVtables, List<GuestAttachment>? attachments)
 	{
 		unknown = 0;
 		unknownVtables = System.Array.Empty<UnknownPlacement>();
 		entities.Clear();
+		attachments?.Clear();
 		if (TryGetAbiVersion() is null)
 		{
 			return entities;
 		}
+
+		bool collectAttachments = attachments is not null;
+		bool walkedCombined = false;
 
 		// One walk at a time: the buffers are shared, and HostEntityWalk calls this off the
 		// main thread.
@@ -2073,9 +2092,33 @@ public static partial class HostBridge
 		_statedWords ??= new HostStatedWords(MaxEntities);
 		_entityWords = _statedWords.Words;
 		uint[] pairs = _unknownPairs ??= new uint[MaxUnknownVtables * 2];
-		uint count = RefiiHostGetEntities(
-			_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
-			out uint distinct);
+		uint count = 0;
+		uint distinct = 0;
+		if (collectAttachments && IsGuestUp && !_entitiesWithAttachmentsMissing)
+		{
+			_attachmentWords ??= new uint[MaxAttachments * AttachmentWords];
+			_attachmentNames ??= new byte[MaxAttachments * AttachmentNameBytes];
+			try
+			{
+				count = RefiiHostGetEntitiesWithAttachments(
+					_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
+					out distinct, _attachmentWords, MaxAttachments,
+					_attachmentNames, out uint attCount);
+				DecodeAttachments(_attachmentWords, _attachmentNames, attCount, attachments!);
+				walkedCombined = true;
+			}
+			catch (EntryPointNotFoundException)
+			{
+				_entitiesWithAttachmentsMissing = true;
+			}
+		}
+
+		if (!walkedCombined)
+		{
+			count = RefiiHostGetEntities(
+				_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
+				out distinct);
+		}
 
 		EntitiesTruncated = count >= MaxEntities;
 		if (EntitiesTruncated && !_reportedTruncation)
@@ -2156,6 +2199,11 @@ public static partial class HostBridge
 			LastWalkCount = (int)count;
 			_statedWords.EndWalk((int)count);
 		}
+		}
+
+		if (collectAttachments && !walkedCombined && IsGuestUp)
+		{
+			GetAttachments(attachments!);
 		}
 
 		return entities;
@@ -3291,15 +3339,22 @@ public static partial class HostBridge
 		return sprites;
 	}
 
+	private static uint[]? _worldIconTypes;
+	private static uint[]? _worldIconEntities;
+
 	public static WorldIcons? GetWorldIcons(int max = 16)
 	{
-		if (TryGetAbiVersion() is null)
+		if (TryGetAbiVersion() is null || max <= 0)
 		{
 			return null;
 		}
 
-		var types = new uint[max];
-		var entities = new uint[max];
+		uint[] types = _worldIconTypes is { Length: >= 1 } && _worldIconTypes.Length >= max
+			? _worldIconTypes
+			: (_worldIconTypes = new uint[max]);
+		uint[] entities = _worldIconEntities is { Length: >= 1 } && _worldIconEntities.Length >= max
+			? _worldIconEntities
+			: (_worldIconEntities = new uint[max]);
 		uint count = RefiiHostGetWorldIcons(out uint flags, types, entities, (uint)max);
 		return new WorldIcons((flags & 1) != 0, (flags & 2) != 0, (int)count, types, entities,
 			(int)((flags >> 8) & 0xFF), (flags >> 16) & 0x7);
@@ -4107,12 +4162,49 @@ public static partial class HostBridge
 	public static (double Seconds, uint Tick)? LastSampledSimClock { get; private set; }
 
 	/// <summary>
-	/// Maximum duration (in microseconds) a guest-frame sample may be deferred while an in-flight
-	/// HF step completes before falling back to a live read.
+	/// Maximum duration (in microseconds) a guest-frame sample may be deferred from the first
+	/// in-flight observation while an HF step completes before falling back to a live read.
+	/// Aligned with native <c>StepInFlightAt</c>'s 2-step (<c>66.7 ms</c>) expiry ceiling.
 	/// </summary>
-	public const ulong MaxInFlightSampleDeferUsec = 40_000UL;
+	public const ulong MaxInFlightSampleDeferUsec = 70_000UL;
 
-	private static ulong _lastQuiescentSampleUsec;
+	internal struct GuestSampleState
+	{
+		public ulong InFlightDeferStartUsec;
+		public uint LastRawGuestFrame;
+		public uint LastQuiescentRawFrame;
+		public uint LastQuiescentTick;
+		public bool HaveQuiescentSkew;
+	}
+
+	internal readonly record struct GuestSampleDecision(
+		bool Deferred,
+		uint RawFrame,
+		(double Seconds, uint Tick)? SimClock,
+		bool KeepPreviousSimClock);
+
+	private static GuestSampleState _guestSampleState;
+	private static readonly System.Func<uint> CachedReadRawGuestFrame = ReadRawGuestFrameForSample;
+	private static readonly System.Func<uint> CachedZeroRawGuestFrame = static () => 0u;
+	private static readonly System.Func<(double Seconds, uint Tick)?> CachedReadSimClock = SimClock;
+
+	private static uint ReadRawGuestFrameForSample()
+	{
+		if (_guestFrameExportMissing)
+		{
+			return 0u;
+		}
+
+		try
+		{
+			return RefiiHostGetGuestFrame();
+		}
+		catch (EntryPointNotFoundException)
+		{
+			_guestFrameExportMissing = true;
+			return 0u;
+		}
+	}
 
 	/// <summary>
 	/// Returns true when <see cref="SampleGuestFrame"/> should defer reading guest RAM for this
@@ -4123,7 +4215,7 @@ public static partial class HostBridge
 	/// <param name="stepInFlight">True when bit 63 indicates an HF step is currently executing.</param>
 	/// <param name="publishedGuestFrame">Current published <see cref="Engine_GuestFrame.Frame"/>.</param>
 	/// <param name="nowUsec">Current host monotonic timestamp in microseconds.</param>
-	/// <param name="lastQuiescentSampleUsec">Timestamp of the last quiescent guest sample.</param>
+	/// <param name="deferStartUsec">Timestamp when the current in-flight deferral streak began (0 until first in-flight observation).</param>
 	/// <param name="maxDeferUsec">Safety ceiling in microseconds before sampling anyway.</param>
 	/// <returns>True if sampling should be deferred so readers interpolate smoothly on existing state.</returns>
 	public static bool ShouldDeferInFlightGuestSample(
@@ -4131,14 +4223,100 @@ public static partial class HostBridge
 		bool stepInFlight,
 		uint publishedGuestFrame,
 		ulong nowUsec,
-		ulong lastQuiescentSampleUsec,
+		ulong deferStartUsec,
 		ulong maxDeferUsec = MaxInFlightSampleDeferUsec) =>
 		isInGame &&
 		stepInFlight &&
 		publishedGuestFrame != 0u &&
-		lastQuiescentSampleUsec != 0UL &&
-		nowUsec >= lastQuiescentSampleUsec &&
-		(nowUsec - lastQuiescentSampleUsec) < maxDeferUsec;
+		deferStartUsec != 0UL &&
+		nowUsec >= deferStartUsec &&
+		(nowUsec - deferStartUsec) < maxDeferUsec;
+
+	/// <summary>
+	/// Evaluates whether the current frame should defer mid-step guest sampling or read/clamp
+	/// guest frame &amp; simulation clock consistently against the last quiescent snapshot.
+	/// </summary>
+	internal static GuestSampleDecision EvaluateGuestSample(
+		ref GuestSampleState state,
+		bool inGame,
+		bool stepInFlight,
+		uint publishedGuestFrame,
+		ulong nowUsec,
+		System.Func<uint> readRawFrame,
+		System.Func<(double Seconds, uint Tick)?> readSimClock,
+		ulong maxDeferUsec = MaxInFlightSampleDeferUsec)
+	{
+		if (!inGame || !stepInFlight)
+		{
+			state.InFlightDeferStartUsec = 0UL;
+		}
+		else if (publishedGuestFrame != 0u)
+		{
+			if (state.InFlightDeferStartUsec == 0UL)
+			{
+				state.InFlightDeferStartUsec = nowUsec;
+			}
+
+			if (ShouldDeferInFlightGuestSample(
+				inGame, stepInFlight, publishedGuestFrame, nowUsec, state.InFlightDeferStartUsec, maxDeferUsec))
+			{
+				return new GuestSampleDecision(Deferred: true, 0u, null, KeepPreviousSimClock: true);
+			}
+		}
+
+		uint rawFrame = readRawFrame();
+		(double Seconds, uint Tick)? simClock = readSimClock();
+
+		if (!inGame)
+		{
+			state.LastRawGuestFrame = rawFrame;
+			state.LastQuiescentRawFrame = 0u;
+			state.LastQuiescentTick = 0u;
+			state.HaveQuiescentSkew = false;
+			return new GuestSampleDecision(Deferred: false, rawFrame, simClock, KeepPreviousSimClock: false);
+		}
+
+		if (!stepInFlight)
+		{
+			state.LastRawGuestFrame = rawFrame;
+			if (rawFrame != 0u && simClock is { Tick: > 0u } q)
+			{
+				state.LastQuiescentRawFrame = rawFrame;
+				state.LastQuiescentTick = q.Tick;
+				state.HaveQuiescentSkew = true;
+			}
+
+			return new GuestSampleDecision(Deferred: false, rawFrame, simClock, KeepPreviousSimClock: false);
+		}
+
+		// Emergency fallback while inGame && stepInFlight past maxDeferUsec: never overwrite the
+		// quiescent skew baseline, suppress raw game+0xFC tick bumps when rawFrame did not advance,
+		// and clamp an early 0x821c9044 tick bump when liveSkew outruns completed rawFrame.
+		if (rawFrame != 0u && rawFrame == state.LastRawGuestFrame)
+		{
+			return new GuestSampleDecision(Deferred: false, rawFrame, null, KeepPreviousSimClock: true);
+		}
+
+		if (rawFrame != 0u)
+		{
+			state.LastRawGuestFrame = rawFrame;
+		}
+
+		if (state.HaveQuiescentSkew && rawFrame != 0u && simClock is { Tick: > 0u } live)
+		{
+			long liveSkew = (2L * live.Tick) - rawFrame;
+			long baseSkew = (2L * state.LastQuiescentTick) - state.LastQuiescentRawFrame;
+			if (liveSkew >= baseSkew + 2L)
+			{
+				uint completedTick = live.Tick - 1u;
+				double completedSeconds = System.Math.Max(
+					0.0, live.Seconds - (1.0 / Engine_TickClock.GameTicksPerSecond));
+				simClock = (completedSeconds, completedTick);
+			}
+		}
+
+		return new GuestSampleDecision(Deferred: false, rawFrame, simClock, KeepPreviousSimClock: false);
+	}
 
 	/// <summary>
 	/// Samples the guest's render-frame counter into <see cref="Engine_GuestFrame"/>. Once per
@@ -4154,7 +4332,16 @@ public static partial class HostBridge
 		_ = TryBeginTimeBaseReadWindow(out bool stepInFlight);
 		bool inGame = hasAbi && IsInGame;
 
-		if (ShouldDeferInFlightGuestSample(inGame, stepInFlight, Engine_GuestFrame.Frame, nowUsec, _lastQuiescentSampleUsec))
+		GuestSampleDecision decision = EvaluateGuestSample(
+			ref _guestSampleState,
+			inGame,
+			stepInFlight,
+			Engine_GuestFrame.Frame,
+			nowUsec,
+			hasAbi ? CachedReadRawGuestFrame : CachedZeroRawGuestFrame,
+			CachedReadSimClock);
+
+		if (decision.Deferred)
 		{
 			// An HF step is mid-mutation on the guest thread: keep the last quiescent tick/pose
 			// pair and re-publish Changed = false so timelines advance smoothly at display rate.
@@ -4162,31 +4349,17 @@ public static partial class HostBridge
 			return;
 		}
 
-		_lastQuiescentSampleUsec = inGame ? nowUsec : 0UL;
-
-		uint frame = 0u;
-		if (!_guestFrameExportMissing && hasAbi)
+		uint frame = decision.RawFrame;
+		if (!decision.KeepPreviousSimClock)
 		{
-			try
+			(double Seconds, uint Tick)? simClock = decision.SimClock;
+			LastSampledSimClock = simClock;
+			uint tick = simClock is { } clock ? clock.Tick : 0u;
+			Engine_TickClock.PublishGuestGameTick(tick);
+			if (!_guestFrameExportMissing)
 			{
-				frame = RefiiHostGetGuestFrame();
+				Engine_TickClock.PublishGuestFrame(frame, tick);
 			}
-			catch (EntryPointNotFoundException)
-			{
-				_guestFrameExportMissing = true;
-			}
-		}
-
-		// THE FRAME'S STAMP, read in the same instant as the frame counter: every sample this
-		// frame reads is stamped from this one pair (Engine_TickClock.FrameStamp), never from a
-		// read taken later while the guest may already be in its next step.
-		(double Seconds, uint Tick)? simClock = SimClock();
-		LastSampledSimClock = simClock;
-		uint tick = simClock is { } clock ? clock.Tick : 0u;
-		Engine_TickClock.PublishGuestGameTick(tick);
-		if (!_guestFrameExportMissing)
-		{
-			Engine_TickClock.PublishGuestFrame(frame, tick);
 		}
 
 		if (_guestFrameExportMissing)
@@ -8688,6 +8861,12 @@ public static partial class HostBridge
 		uint[] outUnknownVtables, uint maxUnknownVtables, out uint outUnknownVtableCount);
 
 	[DllImport(Library)]
+	private static extern uint RefiiHostGetEntitiesWithAttachments(
+		uint[] outWords, uint maxEntities, out uint outUnknown,
+		uint[] outUnknownVtables, uint maxUnknownVtables, out uint outUnknownVtableCount,
+		[Out] uint[] outAttWords, uint maxAttachments, [Out] byte[] outAttNames, out uint outAttCount);
+
+	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityPose(
 		uint entity, float[] outTransforms, int[] outParents, uint maxBones, out uint outSpace,
 		out uint outTorn);
@@ -9814,4 +9993,42 @@ public static partial class HostBridge
 	/// `Body` is reported so a wrong indirection shows an address rather than an empty name.
 	/// </summary>
 	public readonly record struct LoadingArt(uint Type, uint Body, string Name);
+
+	/// <summary>Publishes a tracked controller physical phase tag alongside pad state.</summary>
+	internal static void SetControllerStateTracked(int userIndex, bool connected, uint buttons,
+		uint leftTrigger, uint rightTrigger, int thumbLx, int thumbLy, int thumbRx, int thumbRy,
+		ulong receiptToken) => RefiiHostSetControllerStateTracked((uint)userIndex, connected ? 1 : 0,
+			buttons, leftTrigger, rightTrigger, thumbLx, thumbLy, thumbRx, thumbRy, receiptToken);
+
+	/// <summary>Returns the exact phase last copied by a successful non-null guest XInput state read.</summary>
+	internal static ulong GetControllerReadReceipt(int userIndex) => RefiiHostGetControllerReadReceipt((uint)userIndex);
+
+	/// <summary>Probes an embedded Bink request without allocating or copying its guest-memory buffer.</summary>
+	public static uint GetRequestedVideoSize(out uint generation)
+	{
+		int ok = RefiiHostGetRequestedVideo(null, 0, out uint size, out generation);
+		return ok != 0 ? size : 0;
+	}
+
+	/// <summary>Configures an explicit dynamic guest module path on platforms where it is supplied separately.</summary>
+	public static bool SetGameModulePath(string absolutePath, out string message)
+	{
+		byte[] buffer = new byte[1024];
+		int ok = RefiiHostSetGameModulePath(absolutePath, buffer, (nuint)buffer.Length);
+		int length = System.Array.IndexOf(buffer, (byte)0);
+		message = System.Text.Encoding.UTF8.GetString(buffer, 0, length < 0 ? buffer.Length : length);
+		return ok == 1;
+	}
+
+	[DllImport(Library)]
+	private static extern void RefiiHostSetControllerStateTracked(uint userIndex, int connected,
+		uint buttons, uint leftTrigger, uint rightTrigger, int thumbLx, int thumbLy,
+		int thumbRx, int thumbRy, ulong receiptToken);
+
+	[DllImport(Library)]
+	private static extern ulong RefiiHostGetControllerReadReceipt(uint userIndex);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern int RefiiHostSetGameModulePath(
+		[MarshalAs(UnmanagedType.LPUTF8Str)] string absolutePath, byte[] message, nuint capacity);
 }

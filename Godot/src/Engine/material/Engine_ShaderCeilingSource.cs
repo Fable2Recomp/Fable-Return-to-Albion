@@ -60,6 +60,10 @@ internal static class Engine_ShaderCeilingSource
 	private static readonly Regex PositionWrite = new(
 		@"\b(?:VERTEX|POSITION)\b\s*(?:\.\s*[xyzw]+)?\s*[-+*/]?=(?!=)", RegexOptions.CultureInvariant);
 
+	private static readonly Regex MirrorClipPositionWrite = new(
+		@"(?<![\w.])POSITION\s*=\s*fable_mirror_clip_position\s*\([^;{}]*\)\s*;",
+		RegexOptions.CultureInvariant);
+
 	private static readonly Regex AlphaWrite = new(@"\bALPHA\b\s*[-+*/]?=(?!=)", RegexOptions.CultureInvariant);
 
 	private static readonly Regex ScissorWrite = new(
@@ -200,7 +204,7 @@ internal static class Engine_ShaderCeilingSource
 			{
 				foreach (Item overload in vertex)
 				{
-					overload.Text = StripVaryingWrites(overload.Text, varyings);
+					overload.Text = MirrorClipPositionWrite.Replace(StripVaryingWrites(overload.Text, varyings), string.Empty);
 				}
 				keepVertex = PositionWrite.IsMatch(Reach(new[] { "vertex" }, functions, macros, includeMacros: true));
 			}

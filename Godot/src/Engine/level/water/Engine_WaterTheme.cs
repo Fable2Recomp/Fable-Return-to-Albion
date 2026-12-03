@@ -245,7 +245,7 @@ public static class Engine_WaterTheme
             max - min <= 1e-4f)
         {
             if (ShouldLogDegenerateEdgeBlend(min, max, bias) &&
-                !AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase))
+                !Refii.Core.Engine_AppRoot.IsTestHost)
             {
                 GD.Print(
                     $"[water] theme edge blend is degenerate (min={min}, max={max}, bias={bias}) — " +

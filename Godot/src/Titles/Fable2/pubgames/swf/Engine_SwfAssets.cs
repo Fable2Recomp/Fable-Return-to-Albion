@@ -248,7 +248,7 @@ public static partial class Engine_SwfAssets
     /// </param>
     public static void Index(BnkFileSystem? filesystem, string gameDirectory)
     {
-        Refii.Textures.AndroidSwfCache.SweepOtherBuilds(() => ProjectSettings.GlobalizePath(CacheDirectory), BuildStamp);
+        Refii.Textures.Engine_SwfCache.SweepOtherBuilds(() => ProjectSettings.GlobalizePath(CacheDirectory), BuildStamp);
         string gameRoot = PubGamesCatalog.ResolveRoot(gameDirectory).Length != 0
             ? gameDirectory
             : Engine_GameData.ResolveWhere(
@@ -608,8 +608,8 @@ public static partial class Engine_SwfAssets
 
     /// <summary>
     /// Decodes the game's bitmaps on worker threads before the build asks for them one at a time
-    /// on the main thread: the DDS substitute or SWF JPEG/lossless decode and, on Android, the
-    /// BC to ASTC transcode (<see cref="Refii.Textures.Engine_TextureUpload.PrepareAhead"/>).
+    /// on the main thread: the DDS substitute or SWF JPEG/lossless decode and ASTC transcode
+    /// where the active texture upload cache requests it (<see cref="Refii.Textures.Engine_TextureUpload.PrepareAhead"/>).
     /// </summary>
     /// <remarks>CPU work on private images only; every texture is still created on the calling
     /// thread by <see cref="TextureFor"/>, from the same pixels it would have made itself. Bitmaps
@@ -657,7 +657,7 @@ public static partial class Engine_SwfAssets
                     return;
                 }
 
-                Image upload = Refii.Textures.AndroidAstcDiskCache.PrepareAhead(image, uploads, BuildStamp, Digest, ref cachedUploads);
+                Image upload = Refii.Textures.Engine_AstcDiskCache.PrepareAhead(image, uploads, BuildStamp, Digest, ref cachedUploads);
                 Bitmap bitmap;
                 lock (Gate)
                 {
@@ -812,7 +812,7 @@ public static partial class Engine_SwfAssets
         return parts;
     }
 
-    private const uint PartsMagic = 0x53575032;
+    private const uint PartsMagic = 0x53575033;
 
     private static string PartsCachePath(Game game) =>
         $"{CacheDirectory}/{game.Folder}_{game.Hash}_{BuildStamp}_shapes.bin";
@@ -833,7 +833,7 @@ public static partial class Engine_SwfAssets
 
         try
         {
-            using Stream stream = Refii.Textures.AndroidSwfCache.OpenParts(absolute);
+            using Stream stream = Refii.Textures.Engine_SwfCache.OpenParts(absolute);
             using var reader = new BinaryReader(stream);
             if (reader.ReadUInt32() != PartsMagic)
             {
@@ -898,7 +898,7 @@ public static partial class Engine_SwfAssets
             {
                 string absolute = ProjectSettings.GlobalizePath(PartsCachePath(game));
                 Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);
-                using Stream stream = Refii.Textures.AndroidSwfCache.CreateParts(absolute);
+                using Stream stream = Refii.Textures.Engine_SwfCache.CreateParts(absolute);
                 using var writer = new BinaryWriter(stream);
                 writer.Write(PartsMagic);
 

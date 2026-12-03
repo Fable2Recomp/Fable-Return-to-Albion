@@ -163,7 +163,7 @@ public sealed class ImageBytesTests
         object[] args = new object[rest.Length + 1];
         args[0] = image;
         rest.CopyTo(args, 1);
-        return (Image?)typeof(AndroidTextureUpload)
+        return (Image?)typeof(Engine_TexturePrepare)
             .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!
             .Invoke(null, args);
     }

@@ -43,7 +43,6 @@
 // Symbolizing the fault stack in WriteWindowsCrashRecord. refii_host is a static library
 // inside refii_hostbridge.dll, which already links dbghelp for ReportEmbeddedFailure.
 #include <dbghelp.h>
-#include <cstring>
 // Naming the guest side of a crash record: the payload's function table owns every host pc
 // inside the recompiled module, the kernel's memory owns every host address inside the arena,
 // and the faulting thread's PPC context carries the guest stack.
@@ -408,19 +407,12 @@ void WriteGuestThread(FILE* crashLog) {
                  static_cast<unsigned>(state->thread_id()), context->r1.u32,
                  static_cast<uint32_t>(context->lr));
     std::fprintf(crashLog, "guest_stack\n");
-    uint32_t sp = context->r1.u32;
-    for (int frame = 0; frame < 32 && sp >= 0x10000u && sp < 0xC0000000u; ++frame) {
-        uint32_t back = 0;
-        if (!TryReadGuestWord(base, sp, &back) || back == 0u || back <= sp ||
-            back >= 0xC0000000u) {
-            break;
-        }
-        uint32_t lr = 0;
-        if (!TryReadGuestWord(base, back - 8u, &lr) || lr == 0u) {
-            break;
-        }
-        std::fprintf(crashLog, "  %08X\n", lr);
-        sp = back;
+    uint32_t frames[32];
+    const int count = RefiiWalkGuestStack(
+        context->r1.u32, frames, 32,
+        [base](uint32_t addr, uint32_t* out) { return TryReadGuestWord(base, addr, out); });
+    for (int i = 0; i < count; ++i) {
+        std::fprintf(crashLog, "  %08X\n", frames[i]);
     }
 }
 
@@ -475,6 +467,9 @@ void WriteWindowsCrashRecord(const char* source,
 #elif defined(_M_IX86) || defined(__i386__)
             instructionPointer =
                 reinterpret_cast<void*>(exceptionPointers->ContextRecord->Eip);
+#elif defined(_M_ARM64)
+            instructionPointer =
+                reinterpret_cast<void*>(exceptionPointers->ContextRecord->Pc);
 #endif
         }
     }

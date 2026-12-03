@@ -796,7 +796,7 @@ public partial class Engine_ClassicBillboards : Node
                 {
                     return Vector4.Zero;
                 }
-                Color first = Refii.Core.Engine_ServerSyncs.InstanceColor(batch, 0);
+                Color first = Refii.Level.Engine_PropShadow.InstanceColor(batch, 0);
                 return new Vector4(first.R * ambient.X, first.G * ambient.Y, first.B * ambient.Z, 1f);
             }
             return ambient;

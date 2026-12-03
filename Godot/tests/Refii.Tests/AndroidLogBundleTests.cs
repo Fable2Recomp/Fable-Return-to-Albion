@@ -297,4 +297,31 @@ public class AndroidLogBundleTests
             Directory.Delete(downloads, true);
         }
     }
+
+    [TestCase]
+    public void TestTitleScopedLogsConfigAndPoolSpinWorkForFable3()
+    {
+        var now = new DateTime(2026, 10, 29, 7, 5, 3);
+        AssertThat(AndroidLogBundle.ArchiveName(now, Refii.Core.Engine_Title.Fable3))
+            .IsEqual("Fable3-logs-2026-10-29_07-05-03.zip");
+
+        string user = "/data/user/0/org.refii.test/files";
+        string[] present =
+        {
+            "logs/godot.log", "runtime/refiii.toml", "runtime/logs/refiii.log",
+            "Fable3/android-runtime.json", "Fable3/phone-installer-state.json",
+        };
+        var existing = present.Select(path => Path.Combine(user, path)).ToHashSet();
+        var entries = AndroidLogBundle.SelectEntries(
+            user, existing.Contains, Array.Empty<string>(), Refii.Core.Engine_Title.Fable3);
+        AssertThat(entries.Select(e => e.ZipPath).ToArray()).ContainsExactly(
+            "files/logs/godot.log",
+            "files/runtime/refiii.toml",
+            "files/runtime/logs/refiii.log",
+            "files/Fable3/android-runtime.json",
+            "files/Fable3/phone-installer-state.json");
+
+        AssertThat(AndroidPoolSpin.ConfigPathFor("org.refii.android\0", Refii.Core.Engine_Title.Fable3.ConfigFileName))
+            .IsEqual("/data/data/org.refii.android/files/runtime/refiii.toml");
+    }
 }

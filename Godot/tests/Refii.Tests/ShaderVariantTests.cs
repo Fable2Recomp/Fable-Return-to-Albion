@@ -1,35 +1,30 @@
 using System;
-using System.IO;
+using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using GdUnit4;
 using Refii.Models;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
 
-/// <summary>The mobile lite shader set: its policy, and that every build matches the shader it stands for.</summary>
+/// <summary>The unified shader variant and specialization set: full, modern-direct, lite, and ultra-low.</summary>
 [TestSuite]
 public sealed class ShaderVariantTests
 {
-    private static string FileText(string resPath, [CallerFilePath] string source = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(source)!, "../..", resPath["res://".Length..]))).Replace("\r\n", "\n");
-
-    /// <summary>A shader's text: the file, or a lite build made from its full shader's file.</summary>
-    private static string Source(string resPath) => Engine_ShaderVariant.IsBuild(resPath)
-        ? Engine_ShaderVariant.Compose(FileText(Engine_ShaderVariant.FullPathOf(resPath)), resPath)
-        : FileText(resPath);
+    private static string Source(string resPath) => ShaderTestHelper.ReadShader(resPath);
 
     private static string Line(string code, string prefix) =>
         code.Split('\n').FirstOrDefault(l => l.StartsWith(prefix, StringComparison.Ordinal)) ?? string.Empty;
 
-    /// <summary>Only the two lite spellings select it; everything else is the full set.</summary>
+    /// <summary>Only the lite spellings select a lite mode; everything else is the full set.</summary>
     [TestCase]
     public void ParsesTheKey()
     {
         AssertThat(Engine_ShaderVariant.Parse("lite")).IsEqual(Engine_ShaderVariant.Mode.Lite);
         AssertThat(Engine_ShaderVariant.Parse("\"LITE_FLAT\"")).IsEqual(Engine_ShaderVariant.Mode.LiteFlat);
+        AssertThat(Engine_ShaderVariant.Parse("ultra_low")).IsEqual(Engine_ShaderVariant.Mode.UltraLow);
+        AssertThat(Engine_ShaderVariant.Parse("ULTRALOW")).IsEqual(Engine_ShaderVariant.Mode.UltraLow);
         AssertThat(Engine_ShaderVariant.Parse("full")).IsEqual(Engine_ShaderVariant.Mode.Full);
         AssertThat(Engine_ShaderVariant.Parse("fast")).IsEqual(Engine_ShaderVariant.Mode.Full);
     }
@@ -52,17 +47,38 @@ public sealed class ShaderVariantTests
         AssertThat(composed).Contains("#define FABLE_LITE_NO_SPEC_X\n#include");
     }
 
-    /// <summary>Lite is refused off Android and wherever the code it drops would be visible; the
-    /// lighting model plays no part in the decision.</summary>
+    /// <summary>Lite/UltraLow are accepted on any platform when the effects they drop are off, and
+    /// refused wherever dynamic weather or cloud shadows would make dropped code visible.</summary>
     [TestCase]
     public void RefusesWhereTheDroppedCodeShows()
     {
-        var lite = Engine_ShaderVariant.Mode.Lite;
-        AssertThat(Engine_ShaderVariant.Decide(lite, true, false, false, out string why)).IsEqual(lite);
-        AssertThat(why).IsEmpty();
-        AssertThat(Engine_ShaderVariant.Decide(lite, false, false, false, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
-        AssertThat(Engine_ShaderVariant.Decide(lite, true, true, false, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
-        AssertThat(Engine_ShaderVariant.Decide(lite, true, false, true, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
+        foreach (var mode in new[] { Engine_ShaderVariant.Mode.Lite, Engine_ShaderVariant.Mode.LiteFlat, Engine_ShaderVariant.Mode.UltraLow })
+        {
+            AssertThat(Engine_ShaderVariant.Decide(mode, false, false, out string why)).IsEqual(mode);
+            AssertThat(why).IsEmpty();
+            AssertThat(Engine_ShaderVariant.Decide(mode, true, false, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
+            AssertThat(Engine_ShaderVariant.Decide(mode, false, true, out _)).IsEqual(Engine_ShaderVariant.Mode.Full);
+        }
+    }
+
+    [TestCase]
+    public void UltraLowTerrainLeverDefaults()
+    {
+        var empty = new System.Collections.Generic.Dictionary<string, string>();
+        var defaults = Engine_ShaderSpecialisation.ReadTerrainLevers(empty);
+        AssertThat(defaults.MaxLayers).IsEqual(0);
+        AssertThat(defaults.MinWeight).IsEqual(0.0);
+        AssertThat(defaults.CliffSharpness).IsEqual(0.0);
+        AssertThat(defaults.Trilinear).IsFalse();
+        AssertThat(defaults.VertexFog).IsFalse();
+
+        var ultra = Engine_ShaderSpecialisation.ReadTerrainLevers(empty, ultraLow: true);
+        AssertThat(ultra.BitLoop).IsTrue();
+        AssertThat(ultra.MaxLayers).IsEqual(2);
+        AssertThat(ultra.MinWeight).IsGreater(0.0);
+        AssertThat(ultra.CliffSharpness).IsGreater(0.0);
+        AssertThat(ultra.Trilinear).IsTrue();
+        AssertThat(ultra.VertexFog).IsTrue();
     }
 
     /// <summary>A render mode is fixed per file: each lite build must state its source's exactly,
@@ -94,5 +110,50 @@ public sealed class ShaderVariantTests
         }
 
         AssertThat(checkedCount).IsEqual(36);
+    }
+
+    [TestCase]
+    public void ModernDirectPolicyComposesZeroPermutationFoldWithoutDroppingFullFeatures()
+    {
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: true, modernLighting: true, debugView: 0)).IsTrue();
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: false, modernLighting: true, debugView: 0)).IsFalse();
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: true, modernLighting: false, debugView: 0)).IsFalse();
+        AssertThat(Engine_ShaderVariant.DecideModernDirect(runtime: true, modernLighting: true, debugView: 2)).IsFalse();
+
+        string standard = RepoSourceHelper.ReadGodotFile("src/Engine/material/standard_material.gdshader");
+        string composedStandard = Engine_ShaderVariant.ComposeModernDirect(standard);
+        AssertThat(composedStandard).Contains("#define FABLE_MODERN_DIRECT");
+        AssertThat(composedStandard).Contains("#define FABLE_LITE_FOLD_MODERN_MODEL");
+        AssertThat(composedStandard).Contains("#define FABLE_LITE_FOLD_AO_DEFAULTS");
+        AssertThat(composedStandard).NotContains("#define FABLE_LITE\n");
+
+        string fullComposed = Engine_ShaderVariant.ComposeFull(standard, Engine_ShaderFamily.StandardPath);
+        AssertThat(fullComposed).Contains("render_mode");
+
+        string specialisationSource = RepoSourceHelper.ReadGodotFile("src/Engine/material/Engine_ShaderSpecialisation.cs");
+        AssertThat(specialisationSource).Contains("Engine_ShaderVariant.ShouldComposeFull(path)");
+        AssertThat(specialisationSource).Contains("Engine_ShaderVariant.ComposeFull(full.Code, path)");
+    }
+
+    /// <summary>Ported from tools/android/tests/test_terrain_shader_includes.py: catches duplicate globals after include expansion.</summary>
+    [TestCase]
+    public void SharedGlobalsAreDeclaredOnceAfterIncludeExpansion()
+    {
+        string terrain = ShaderTestHelper.ExpandIncludes("src/Engine/level/terrain/terrain_splat.gdshader");
+        MatchCollection matches = Regex.Matches(terrain, @"\bglobal\s+uniform\s+\w+\s+(\w+)\s*[;=]");
+        var names = matches.Cast<Match>().Select(m => m.Groups[1].Value).ToList();
+        AssertThat(names.Count).IsEqual(names.Distinct(StringComparer.Ordinal).Count());
+        AssertThat(names.Count(n => n == "fable_shader_cost_diagnostic")).IsEqual(1);
+        AssertThat(terrain).Contains("fable_shader_cost_diagnostic & 1");
+        AssertThat(terrain).Contains("fable_shader_cost_diagnostic & 8");
+        AssertThat(terrain).NotContains("res://src/android/");
+
+        string standard = ShaderTestHelper.ExpandIncludes("src/Engine/material/standard_material.gdshader");
+        AssertThat(standard).NotContains("res://src/android/");
+
+        // Full terrain without FABLE_LITE preserves v_page_rect after include expansion.
+        string varyings = ShaderTestHelper.ExpandIncludes("src/Engine/material/fable_varyings_lite.gdshaderinc");
+        AssertThat(terrain).Contains("v_page_rect");
+        AssertThat(varyings).NotContains("res://src/android/");
     }
 }

@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using GdUnit4;
-using Refii.AndroidRuntime;
+using Refii.Lighting;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests;
@@ -64,13 +64,13 @@ public sealed class MainThreadFrameCostMoreTests
     [TestCase]
     public void EnvironmentWritesAreSkippedWhileTheirKeyHolds()
     {
-        var seen = new AndroidEnvironmentWrites.Seen();
-        AssertThat(AndroidEnvironmentWrites.Record(seen, 0, 1f)).IsFalse();
-        AssertThat(AndroidEnvironmentWrites.Record(seen, 0, 1f)).IsTrue();
-        AssertThat(AndroidEnvironmentWrites.Record(seen, 0, 2f)).IsFalse();
-        AssertThat(AndroidEnvironmentWrites.Record(seen, 0, 2f)).IsTrue();
+        var seen = new Engine_EnvironmentWrites.Seen();
+        AssertThat(Engine_EnvironmentWrites.Record(seen, 0, 1f)).IsFalse();
+        AssertThat(Engine_EnvironmentWrites.Record(seen, 0, 1f)).IsTrue();
+        AssertThat(Engine_EnvironmentWrites.Record(seen, 0, 2f)).IsFalse();
+        AssertThat(Engine_EnvironmentWrites.Record(seen, 0, 2f)).IsTrue();
         // Groups are independent.
-        AssertThat(AndroidEnvironmentWrites.Record(seen, 1, 2f)).IsFalse();
+        AssertThat(Engine_EnvironmentWrites.Record(seen, 1, 2f)).IsFalse();
     }
 
     /// <summary>The lighting hooks are one line each, after the switch and before the constants.</summary>
@@ -78,10 +78,10 @@ public sealed class MainThreadFrameCostMoreTests
     public void TheLightingHooksAreOneLine()
     {
         string lighting = FileText("Godot/src/Engine/Lighting/Engine_LevelLighting.cs");
-        AssertThat(lighting.Split("AndroidEnvironmentWrites.Unchanged(").Length - 1).IsEqual(2);
-        AssertThat(Between(lighting, "AndroidEnvironmentWrites.Unchanged(environment, 0", "environment.SdfgiCascades"))
+        AssertThat(lighting.Split("Engine_EnvironmentWrites.Unchanged(").Length - 1).IsEqual(2);
+        AssertThat(Between(lighting, "Engine_EnvironmentWrites.Unchanged(environment, 0", "environment.SdfgiCascades"))
             .NotContains("environment.Sdfgi");
-        AssertThat(Between(lighting, "AndroidEnvironmentWrites.Unchanged(environment, 1", "environment.SsaoRadius"))
+        AssertThat(Between(lighting, "Engine_EnvironmentWrites.Unchanged(environment, 1", "environment.SsaoRadius"))
             .NotContains("environment.Ssao");
     }
 }

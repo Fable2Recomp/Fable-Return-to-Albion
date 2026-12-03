@@ -35,15 +35,14 @@ internal static class Engine_PresentationPolicy
         return value.GetBoolean();
     }
 
-    /// <summary>Applies Android's presentation on each startup, independently of the guest clock.</summary>
-    /// <remarks>The `max_fps` setting is the only limit: 0 leaves drawing uncapped. A phone that
-    /// cannot hold its rate unevenly alternates fast and slow frames and heats faster, which
-    /// lowers its clocks further; a phone starts with a 30 FPS cap
-    /// (<c>GraphicsPresets.AndroidFrameCap</c>), set beside the preset rather than in it.</remarks>
+    /// <summary>Applies managed-window frame cap and vsync policy on startup, independently of the guest clock.</summary>
+    /// <remarks>The `max_fps` setting is the only limit: 0 leaves drawing uncapped. A touch/mobile
+    /// profile starts with a 30 FPS cap (<c>GraphicsPresets.TouchFrameCap</c>), set beside the preset
+    /// rather than inside it.</remarks>
     /// <param name="maxFps">The configured cap; zero or negative is uncapped.</param>
     /// <param name="setMaxFps">Main-thread engine FPS setter.</param>
     /// <param name="setVsync">Main-thread window VSync setter.</param>
-    internal static void ApplyAndroid(int maxFps, Action<int> setMaxFps, Action<DisplayServer.VSyncMode> setVsync)
+    internal static void ApplyManagedWindow(int maxFps, Action<int> setMaxFps, Action<DisplayServer.VSyncMode> setVsync)
     {
         ArgumentNullException.ThrowIfNull(setMaxFps);
         ArgumentNullException.ThrowIfNull(setVsync);

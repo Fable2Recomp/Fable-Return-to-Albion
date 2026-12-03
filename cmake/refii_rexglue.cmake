@@ -599,6 +599,10 @@ function(refii_rexglue_apply_shadow_overrides)
             target_link_libraries(rexui PUBLIC SDL3::SDL3)
         endif()
     endif()
+
+    if(WIN32 AND TARGET rexinput AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(rexinput PRIVATE -Wno-microsoft-cast)
+    endif()
 endfunction()
 
 function(refii_rexglue_configure_sdk)

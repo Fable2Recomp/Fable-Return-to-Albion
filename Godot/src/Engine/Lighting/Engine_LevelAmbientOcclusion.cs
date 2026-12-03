@@ -72,6 +72,7 @@ public static class Engine_LevelAmbientOcclusion
 		Engine_ModelSelfAo.BuildCosineFibonacciHemisphere(Engine_ModelSelfAo.RayCount);
 
 	private static bool? _bakedAoEnabled;
+	private static bool? _screenSpaceAoEnabled;
 	private static float? _bakedAoStrength;
 	private static float? _aoLightAffect;
 	private static int? _terrainAoResolution;
@@ -117,6 +118,30 @@ public static class Engine_LevelAmbientOcclusion
 			}
 
 			return _bakedAoEnabled.Value;
+		}
+	}
+
+	/// <summary>Whether screen-space horizon GTAO is enabled (<c>screen_space_ao</c> CVar, default true).</summary>
+	public static bool ScreenSpaceAoEnabled
+	{
+		get
+		{
+			if (_screenSpaceAoEnabled is null)
+			{
+				try
+				{
+					_screenSpaceAoEnabled = Refii.Core.Engine_RefiiConfig.Bool(
+						Refii.Core.Engine_RefiiConfig.Read(out _),
+						"screen_space_ao",
+						true);
+				}
+				catch (Exception)
+				{
+					_screenSpaceAoEnabled = true;
+				}
+			}
+
+			return _screenSpaceAoEnabled.Value;
 		}
 	}
 
@@ -175,7 +200,7 @@ public static class Engine_LevelAmbientOcclusion
 
 	/// <summary>
 	/// Resolution of the cropped 2D ground contact AO map (<c>terrain_ao_resolution</c> CVar:
-	/// 2048 Performance / Android, 4096 Balanced, 8192 Quality).
+	/// 2048 Low / Ultra Low / Mobile, 4096 Balanced, 8192 Quality).
 	/// </summary>
 	public static int TerrainAoResolution
 	{
@@ -183,7 +208,7 @@ public static class Engine_LevelAmbientOcclusion
 		{
 			if (_terrainAoResolution is null)
 			{
-				int defaultRes = Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake ? 2048 : 4096;
+				int defaultRes = (Refii.Core.Engine_MemoryTier.IsLowRam || Refii.Core.Engine_Platform.IsMobileRenderer) ? 2048 : 4096;
 				try
 				{
 					int raw = Refii.Core.Engine_RefiiConfig.Int(
@@ -206,6 +231,7 @@ public static class Engine_LevelAmbientOcclusion
 	public static void ReloadConfig()
 	{
 		_bakedAoEnabled = null;
+		_screenSpaceAoEnabled = null;
 		_bakedAoStrength = null;
 		_aoLightAffect = null;
 		_terrainAoResolution = null;

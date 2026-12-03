@@ -92,13 +92,20 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	public readonly record struct Placed(Vector2 Canvas, Vector3 Sight);
 
 	/// <summary>
-	/// Places a guest world anchor, or null when it is behind the camera. Asked from this
-	/// node's own late <see cref="_Process"/>, so it must read the camera when called.
+	/// Places a guest world anchor, or null when it is behind the camera. Asked from
+	/// <see cref="PlaceNow"/> / late <see cref="_Process"/>, so it must read the camera when called.
 	/// </summary>
 	public Func<Vector3, uint, Placed?>? Place { get; set; }
 
+	/// <summary>
+	/// Places an already-interpolated Godot world position on the HUD canvas, or null when behind
+	/// the camera. Preferred over <see cref="Place"/> so display-rate anchor smoothing is preserved.
+	/// </summary>
+	public Func<Vector3, Placed?>? PlaceWorld { get; set; }
+
 	private sealed class Drawn
 	{
+		public uint Key { get; set; }
 		public required Node3D Node { get; init; }
 		public required MeshInstance3D Icon { get; init; }
 		public required ShaderMaterial IconMaterial { get; init; }
@@ -122,6 +129,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		public string? ShownOpinion { get; set; }
 		public Color ShownRgb { get; set; } = Colors.Transparent;
 		public bool Used { get; set; }
+		public float DrawnScale { get; set; } = float.NaN;
+		public float DrawnAlpha { get; set; } = float.NaN;
 		public Vector2 LastCanvas { get; set; } = new(float.NaN, float.NaN);
 		public Vector3 LastSight { get; set; } = new(float.NaN, float.NaN, float.NaN);
 		public float LastPieceScale { get; set; } = float.NaN;
@@ -131,6 +140,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	}
 
 	private readonly Dictionary<uint, Drawn> _drawn = new();
+	private readonly Engine_HudAnchorTracker _anchorTracker = new();
+	private ulong _lastPlacedFrame = ulong.MaxValue;
 	private static readonly int[] _shownByView = new int[2];
 
 	/// <summary>Number of currently live world sprites tracked by this layer.</summary>
@@ -144,12 +155,13 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		GD.Load<Shader>("res://src/Engine/ui/ui_world_marker.gdshader");
 
 	/// <summary>
-	/// AFTER THE CAMERA. The world camera is written in GameWorld's process, which runs after
-	/// the UI's; icons projected from the UI's own process were a frame behind every turn of
-	/// the camera and swam against the world. The additive layer follows the camera the same
-	/// way, at 900.
+	/// Fallback after <c>GameUi</c> (875): Fable 2 invokes <see cref="PlaceNow"/> directly after
+	/// <c>Feed</c> and before <c>DriveHudRate</c>; Fable 3 (priority 0) relies on this fallback.
 	/// </summary>
 	public override void _Ready() => ProcessPriority = 880;
+
+	/// <summary>Monotonically increments whenever any marker's visibility, transform, text, or tint changes.</summary>
+	public ulong VisualGeneration { get; private set; }
 
 	/// <summary>Resolved once per hash — a miss is remembered too, so it is never retried per frame.</summary>
 	private readonly Dictionary<uint, Texture2D?> _textures = new();
@@ -199,7 +211,11 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		{
 			foreach (Drawn drawn in _drawn.Values)
 			{
-				drawn.Node.Visible = false;
+				if (drawn.Node.Visible)
+				{
+					drawn.Node.Visible = false;
+					++VisualGeneration;
+				}
 			}
 			return;
 		}
@@ -213,7 +229,9 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			if (!_drawn.TryGetValue(key, out Drawn? drawn))
 			{
 				drawn = Build(sprite, key);
+				drawn.Key = key;
 				_drawn[key] = drawn;
+				++VisualGeneration;
 			}
 
 			drawn.Used = true;
@@ -225,12 +243,14 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				{
 					drawn.ShownOwn = own;
 					drawn.IconMaterial.SetShaderParameter(Param_tex, own);
+					++VisualGeneration;
 				}
 			}
 			else if (sprite.TextureHash != drawn.ShownTexture && TextureFor(sprite.TextureHash) is { } texture)
 			{
 				drawn.ShownTexture = sprite.TextureHash;
 				drawn.IconMaterial.SetShaderParameter(Param_tex, texture);
+				++VisualGeneration;
 			}
 
 			// Re-meshed on a change of STRING or RGB only. The fade is the tint's alpha, written
@@ -241,18 +261,21 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			{
 				drawn.ShownTitle = sprite.Title;
 				drawn.TitleMaterial = Text(drawn.Title, sprite.Title, rgb, horizontalAlign: 1, iconText: true);
+				++VisualGeneration;
 			}
 
 			if (Theme is not null && (sprite.Opinion != drawn.ShownOpinion || rgb != drawn.ShownRgb))
 			{
 				drawn.ShownOpinion = sprite.Opinion;
 				drawn.OpinionMaterial = Text(drawn.Opinion, sprite.Opinion, rgb, horizontalAlign: 0, iconText: true);
+				++VisualGeneration;
 			}
 
 			if (Theme is not null && sprite.Badge != drawn.ShownBadge)
 			{
 				drawn.ShownBadge = sprite.Badge;
 				drawn.BadgeMaterial = Text(drawn.Badge, sprite.Badge, Colors.White, horizontalAlign: 1);
+				++VisualGeneration;
 			}
 
 			drawn.ShownRgb = rgb;
@@ -264,6 +287,10 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		{
 			if (!drawn.Used)
 			{
+				if (drawn.Node.Visible)
+				{
+					++VisualGeneration;
+				}
 				drawn.Node.QueueFree();
 				_stale.Add(key);
 			}
@@ -330,12 +357,27 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		{
 			System.Threading.Volatile.Write(ref _shownByView[SightView], 0);
 		}
+		_anchorTracker.Clear();
 	}
 
-	public override void _Process(double delta)
+	public override void _Process(double delta) => PlaceNow(delta);
+
+	/// <summary>
+	/// Places every live sprite at interpolated host frame rate. Guarded per process frame so
+	/// calling directly from <c>GameUi.DriveWorldIcons</c> skips the fallback <see cref="_Process"/>.
+	/// </summary>
+	public void PlaceNow(double delta)
 	{
+		ulong frame = Engine.GetProcessFrames();
+		if (_lastPlacedFrame == frame)
+		{
+			return;
+		}
+		_lastPlacedFrame = frame;
+
 		if (_drawn.Count == 0)
 		{
+			_anchorTracker.Clear();
 			Shown = 0;
 			if ((uint)SightView < 2u)
 			{
@@ -348,53 +390,85 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			return;
 		}
 
+		uint guestTick = Refii.Core.Engine_TickClock.GuestGameTick;
+		ulong nowUsec = Refii.Entities.Engine_DrawnFrame.NowUsec;
+		double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
+
 		_lastCanvas = null;
 		int shown = 0;
 		foreach (Drawn drawn in _drawn.Values)
 		{
 			Sprite sprite = drawn.Stated;
-			Placed? placed = sprite.Scale > 0.001f && sprite.Colour.A > 0.004f
-				? Place?.Invoke(sprite.Anchor, sprite.Entity)
-				: null;
+			float targetScale = sprite.Scale;
+			float targetAlpha = sprite.Colour.A;
+			drawn.DrawnScale = float.IsNaN(drawn.DrawnScale)
+				? targetScale
+				: Engine_HudAnchorTracker.SmoothTowards(drawn.DrawnScale, targetScale, (float)delta, 18f);
+			drawn.DrawnAlpha = float.IsNaN(drawn.DrawnAlpha)
+				? targetAlpha
+				: Engine_HudAnchorTracker.SmoothTowards(drawn.DrawnAlpha, targetAlpha, (float)delta, 18f);
+
+			Placed? placed = null;
+			if (drawn.DrawnScale > 0.001f && drawn.DrawnAlpha > 0.004f)
+			{
+				if (PlaceWorld is not null)
+				{
+					Vector3 world = _anchorTracker.ResolveWorldPosition(
+						drawn.Key, sprite.Anchor, sprite.Entity, guestTick, nowUsec, drawTick, frame);
+					placed = PlaceWorld(world);
+				}
+				else
+				{
+					placed = Place?.Invoke(sprite.Anchor, sprite.Entity);
+				}
+			}
+
 			if (placed is not { } at)
 			{
 				if (drawn.Node.Visible)
 				{
 					drawn.Node.Visible = false;
+					++VisualGeneration;
 				}
 				continue;
 			}
 
 			++shown;
-			_lastCanvas ??= (sprite.Anchor, at.Canvas, sprite.Scale, sprite.Colour);
+			Color drawnColour = new(sprite.Colour.R, sprite.Colour.G, sprite.Colour.B, drawn.DrawnAlpha);
+			_lastCanvas ??= (sprite.Anchor, at.Canvas, drawn.DrawnScale, drawnColour);
 			if (!drawn.Node.Visible)
 			{
 				drawn.Node.Visible = true;
+				++VisualGeneration;
 			}
 			if (!drawn.LastCanvas.IsEqualApprox(at.Canvas))
 			{
 				drawn.LastCanvas = at.Canvas;
 				drawn.Node.Position = new Vector3(at.Canvas.X, at.Canvas.Y, 0f);
+				++VisualGeneration;
 			}
 			if (!Mathf.IsEqualApprox(drawn.LastPieceScale, PieceScale))
 			{
 				drawn.LastPieceScale = PieceScale;
 				drawn.Node.Scale = new Vector3(PieceScale, PieceScale, 1f);
+				++VisualGeneration;
 			}
 
 			bool iconVisible = sprite.Texture is not null || sprite.TextureHash != 0u;
 			if (drawn.Icon.Visible != iconVisible)
 			{
 				drawn.Icon.Visible = iconVisible;
+				++VisualGeneration;
 			}
 
-			float size = Mathf.Max(IconSize * sprite.Scale, 0.001f);
-			float barLift = PlaceBar(drawn, sprite, at.Sight);
+			float size = Mathf.Max(IconSize * drawn.DrawnScale, 0.001f);
+			float barLift = PlaceBar(drawn, sprite, drawn.DrawnScale, drawn.DrawnAlpha, at.Sight);
 			float titleHeight = sprite.Title.Length > 0 ? TextSize : 0f;
 			bool badgeVisible = sprite.Badge.Length != 0;
 			if (drawn.Badge.Visible != badgeVisible)
 			{
 				drawn.Badge.Visible = badgeVisible;
+				++VisualGeneration;
 			}
 
 			if (!Mathf.IsEqualApprox(drawn.LastSize, size) || !Mathf.IsEqualApprox(drawn.LastTitleHeight, titleHeight + barLift))
@@ -410,24 +484,27 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				float badgeScale = size / IconSize;
 				drawn.Badge.Position = new Vector3(0f, barLift + titleHeight + (size * 0.5f), 2f);
 				drawn.Badge.Scale = new Vector3(badgeScale, badgeScale, 1f);
+				++VisualGeneration;
 			}
 
-			bool colourChanged = !drawn.LastColour.IsEqualApprox(sprite.Colour);
+			bool colourChanged = !drawn.LastColour.IsEqualApprox(drawnColour);
 			bool sightChanged = !drawn.LastSight.IsEqualApprox(at.Sight);
 			if (colourChanged)
 			{
-				drawn.LastColour = sprite.Colour;
-				drawn.IconMaterial.SetShaderParameter(Param_tint, new Color(0.7f, 0.7f, 0.7f, sprite.Colour.A));
+				drawn.LastColour = drawnColour;
+				drawn.IconMaterial.SetShaderParameter(Param_tint, new Color(0.7f, 0.7f, 0.7f, drawn.DrawnAlpha));
+				++VisualGeneration;
 			}
 			if (sightChanged)
 			{
 				drawn.LastSight = at.Sight;
 				drawn.IconMaterial.SetShaderParameter(Param_sight, at.Sight);
+				++VisualGeneration;
 			}
 
 			// The marker material carries the text's colour: `Paint`'s own material, which held
 			// it, was replaced.
-			Color ink = sprite.Colour;
+			Color ink = drawnColour;
 			if (drawn.TitleMaterial is { } title)
 			{
 				if (colourChanged) title.SetShaderParameter(Param_tint, ink);
@@ -442,11 +519,12 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 
 			if (drawn.BadgeMaterial is { } badge)
 			{
-				if (colourChanged) badge.SetShaderParameter(Param_tint, new Color(1f, 1f, 1f, sprite.Colour.A));
+				if (colourChanged) badge.SetShaderParameter(Param_tint, new Color(1f, 1f, 1f, drawn.DrawnAlpha));
 				if (sightChanged) badge.SetShaderParameter(Param_sight, at.Sight);
 			}
 		}
 
+		_anchorTracker.PruneStale(frame);
 		Shown = shown;
 		if ((uint)SightView < 2u)
 		{
@@ -463,7 +541,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	/// to right from the bar's left edge, sized by the sprite's scale and faded and sight-tested with
 	/// it — and the height the stack above it is lifted by; 0 (and the quads hidden) with no bar.
 	/// </summary>
-	private float PlaceBar(Drawn drawn, Sprite sprite, Vector3 sight)
+	private float PlaceBar(Drawn drawn, Sprite sprite, float drawnScale, float drawnAlpha, Vector3 sight)
 	{
 		if (sprite.Meter is not { } bar)
 		{
@@ -471,7 +549,11 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			{
 				foreach (MeshInstance3D quad in idle)
 				{
-					quad.Visible = false;
+					if (quad.Visible)
+					{
+						quad.Visible = false;
+						++VisualGeneration;
+					}
 				}
 			}
 
@@ -499,9 +581,9 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			}
 		}
 
-		float width = BarWidth * Mathf.Max(sprite.Scale, 0.001f);
-		float height = Mathf.Max(BarHeight * sprite.Scale, 3f);
-		float alpha = sprite.Colour.A;
+		float width = BarWidth * Mathf.Max(drawnScale, 0.001f);
+		float height = Mathf.Max(BarHeight * drawnScale, 3f);
+		float alpha = drawnAlpha;
 		float left = -width * 0.5f;
 		float fill = Mathf.Clamp(bar.Fill, 0f, 1f);
 		float trail = Mathf.Clamp(Mathf.Max(bar.Trail, fill), 0f, 1f);
@@ -518,15 +600,25 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			(float from, float to, Color tint, float z) = parts[i];
 			float span = to - from;
 			bool shown = span > 0.01f;
-			quad.Visible = shown;
+			if (quad.Visible != shown)
+			{
+				quad.Visible = shown;
+				++VisualGeneration;
+			}
 			if (!shown)
 			{
 				continue;
 			}
 
 			float tall = i == 0 ? height + 2f : height;
-			quad.Scale = new Vector3(span, tall, 1f);
-			quad.Position = new Vector3(from + (span * 0.5f), height * 0.5f, z);
+			var barScale = new Vector3(span, tall, 1f);
+			var barPos = new Vector3(from + (span * 0.5f), height * 0.5f, z);
+			if (!quad.Scale.IsEqualApprox(barScale) || !quad.Position.IsEqualApprox(barPos))
+			{
+				quad.Scale = barScale;
+				quad.Position = barPos;
+				++VisualGeneration;
+			}
 			material.SetShaderParameter(Param_tint, new Color(tint.R, tint.G, tint.B, tint.A * alpha));
 			material.SetShaderParameter(Param_sight, sight);
 		}
@@ -577,8 +669,15 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	/// <summary>Shortest gap between sprite reports; this is a diagnostic, not a feed.</summary>
 	private const ulong ReportGapMsec = 1000;
 
+	private static readonly bool LogWorldSprites =
+		System.Environment.GetEnvironmentVariable("REFII_LOG_WORLD_SPRITES") == "1";
+
 	private void Report(int shown)
 	{
+		if (!LogWorldSprites)
+		{
+			return;
+		}
 		// Time-gated before the line is built: the dedup below compares the finished string,
 		// which embeds a camera-dependent canvas position, so without the gate this allocated
 		// (and usually printed) every frame. Allocation rate drives GC pauses (see

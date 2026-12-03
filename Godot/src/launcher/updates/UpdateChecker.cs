@@ -39,7 +39,7 @@ public sealed class UpdateChecker
 	public string Failure { get; private set; } = string.Empty;
 
 	/// <summary>An install the launcher can replace: a desktop package, never a phone's or the editor's project.</summary>
-	public static bool CanUpdate => !OperatingSystem.IsAndroid() && !Godot.Engine.IsEditorHint() && !Godot.OS.HasFeature("editor");
+	public static bool CanUpdate => !Refii.Core.Engine_Platform.IsAndroid && !Godot.Engine.IsEditorHint() && !Godot.OS.HasFeature("editor");
 
 	/// <summary>When this install's own executable was built: the time its package gave the file.</summary>
 	private static DateTime? InstalledBuildTimeUtc()

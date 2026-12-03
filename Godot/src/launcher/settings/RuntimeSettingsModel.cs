@@ -6,7 +6,7 @@ using Godot;
 
 namespace Refii.Launcher.Core;
 
-public sealed partial class RuntimeSettingsModel
+public sealed class RuntimeSettingsModel
 {
     public string ConfigPath { get; private set; } = string.Empty;
     public string SecondaryConfigPath { get; private set; } = string.Empty;
@@ -73,9 +73,12 @@ public sealed partial class RuntimeSettingsModel
     /// </summary>
     public static bool IsAdvanced(RuntimeCVarDefinition definition)
     {
-        if (Refii.AndroidRuntime.AndroidLauncherSettings.Advanced(definition.Name) is bool phone) return phone;
+        if (SettingMetadata.IsTouchLayout)
+        {
+            return !SettingMetadata.IsTouchEssential(definition.Name);
+        }
         if (definition.Name is "lighting_model" or "materials_modernized" or "texture_upscaling_enabled"
-            or "lighting_preset" or "hdr_output" or "bloom_scale" or GraphicsPresets.Key or DesktopGraphicsPresets.Key)
+            or "lighting_preset" or "hdr_output" or "bloom_scale" or GraphicsPresets.Key)
         {
             return false;
         }
@@ -196,11 +199,7 @@ public sealed partial class RuntimeSettingsModel
                 _ => "4096",
             };
             Values["static_shadow_resolution"] = lower == "quality" ? "4096" : "2048";
-            if (DesktopGraphicsPresets.Offered)
-            {
-                Values[DesktopGraphicsPresets.Key] = CurrentDesktopPreset();
-            }
-            if (GraphicsPresets.Offered)
+            if (Values.ContainsKey(GraphicsPresets.Key) || GraphicsPresets.Values(GraphicsPresets.DefaultPreset) is not null)
             {
                 Values[GraphicsPresets.Key] = CurrentGraphicsPreset();
             }
@@ -208,13 +207,13 @@ public sealed partial class RuntimeSettingsModel
         }
     }
 
-    /// <summary>Returns the desktop performance preset matching <see cref="Values"/>, or <c>"custom"</c>.</summary>
-    public string CurrentDesktopPreset() => DesktopGraphicsPresets.Current(Values);
+    /// <summary>Returns the unified graphics preset matching <see cref="Values"/>, or <c>"custom"</c>.</summary>
+    public string CurrentGraphicsPreset() => GraphicsPresets.Current(Values);
 
-    /// <summary>Applies a named desktop performance preset (<c>low</c>, <c>balanced</c>, <c>high</c>, <c>ultra</c>) and saves.</summary>
-    public bool ApplyDesktopPreset(string presetName)
+    /// <summary>Applies a named graphics preset (<c>ultra_low</c>, <c>low</c>, <c>balanced</c>, <c>high</c>, <c>ultra</c>) and saves.</summary>
+    public bool ApplyGraphicsPreset(string presetName)
     {
-        if (!DesktopGraphicsPresets.Apply(presetName, Values))
+        if (!GraphicsPresets.Apply(presetName, Values))
         {
             return false;
         }
@@ -224,34 +223,29 @@ public sealed partial class RuntimeSettingsModel
         return true;
     }
 
-    /// <summary>Updates <c>performance_preset</c> when one of its member settings changes.</summary>
-    public bool RefreshDesktopPreset(string changedSetting)
+    /// <summary>Updates <c>graphics_preset</c> when one of its member settings changes.</summary>
+    public bool RefreshGraphicsPreset(string changedSetting)
     {
-        if (!DesktopGraphicsPresets.Offered || !DesktopGraphicsPresets.Members.Contains(changedSetting))
+        if (!GraphicsPresets.Members.Contains(changedSetting))
         {
             return false;
         }
 
-        Values[DesktopGraphicsPresets.Key] = CurrentDesktopPreset();
+        Values[GraphicsPresets.Key] = CurrentGraphicsPreset();
         Save();
         return true;
     }
 
-    /// <summary>Re-evaluates <c>performance_preset</c> after bulk changes (such as the lighting dialog).</summary>
-    public void RefreshDesktopPreset()
+    /// <summary>Re-evaluates <c>graphics_preset</c> after bulk changes (such as the lighting dialog).</summary>
+    public void RefreshGraphicsPreset()
     {
-        if (!DesktopGraphicsPresets.Offered)
+        string current = CurrentGraphicsPreset();
+        if (Values.TryGetValue(GraphicsPresets.Key, out string? stored) && stored == current)
         {
             return;
         }
 
-        string current = CurrentDesktopPreset();
-        if (Values.TryGetValue(DesktopGraphicsPresets.Key, out string? stored) && stored == current)
-        {
-            return;
-        }
-
-        Values[DesktopGraphicsPresets.Key] = current;
+        Values[GraphicsPresets.Key] = current;
         Save();
     }
 
@@ -293,19 +287,17 @@ public sealed partial class RuntimeSettingsModel
         Save();
     }
 
-    private void ReadDesktopPreset()
+    private void ReadGraphicsPreset()
     {
-        if (DesktopGraphicsPresets.Offered)
-        {
-            Values[DesktopGraphicsPresets.Key] = CurrentDesktopPreset();
-        }
+        Values[GraphicsPresets.Key] = CurrentGraphicsPreset();
     }
 
-    private void ApplyDesktopDefaults()
+    private void ApplyInitialPresetDefaults()
     {
-        if (DesktopGraphicsPresets.Offered)
+        GraphicsPresets.Apply(GraphicsPresets.DefaultPreset, Values);
+        if (SettingMetadata.IsTouchLayout)
         {
-            DesktopGraphicsPresets.Apply(DesktopGraphicsPresets.DefaultPreset, Values);
+            Values["max_fps"] = GraphicsPresets.TouchFrameCap;
         }
     }
 
@@ -415,12 +407,11 @@ public sealed partial class RuntimeSettingsModel
         }
 
         Values["lighting_preset"] = CurrentLightingPreset();
-        ReadDesktopPreset();
-        ReadGraphicsPreset();  // the phone's, RuntimeSettingsModel.GraphicsPreset.cs
+        ReadGraphicsPreset();
     }
 
     private static bool IsPerTitleIsolatedRoot(string key) =>
-        key is "game_data_root" or "cache_root" or "user_data_root";
+        RuntimeConfig.PerTitleSharedExclusions.Contains(key);
 
     /// <summary>
     /// Atomically saves shared engine settings to both <c>refii.toml</c> and <c>refiii.toml</c> while
@@ -518,18 +509,16 @@ public sealed partial class RuntimeSettingsModel
             Values["cache_root"] = f2Cache!;
         }
 
-        ApplyDesktopDefaults();
-        ApplyPhoneDefaults();
+        ApplyInitialPresetDefaults();
         Values["lighting_preset"] = CurrentLightingPreset();
         Save();
     }
 
-    /// <summary>Resets every setting belonging to <paramref name="tab"/> to its default (or Balanced preset member default) and saves.</summary>
+    /// <summary>Resets every setting belonging to <paramref name="tab"/> to its active preset default (or Balanced preset member default) and saves.</summary>
     public void ResetTabToDefaults(SettingsTab tab)
     {
-        IReadOnlyDictionary<string, string>? desktopDefaults = DesktopGraphicsPresets.Offered
-            ? DesktopGraphicsPresets.Values(DesktopGraphicsPresets.DefaultPreset)
-            : Refii.AndroidRuntime.AndroidSettingsLayout.TabDefaults(); // a phone's High preset and 30 FPS cap
+        string currentPreset = CurrentGraphicsPreset();
+        IReadOnlyDictionary<string, string>? presetDefaults = SettingMetadata.TabDefaults(currentPreset);
 
         foreach (RuntimeCVarDefinition definition in RuntimeCVarSet.All)
         {
@@ -543,13 +532,13 @@ public sealed partial class RuntimeSettingsModel
                 continue;
             }
 
-            SettingPresentation meta = DesktopSettingMetadata.Classify(definition);
+            SettingPresentation meta = SettingMetadata.Classify(definition);
             if (meta.Tab != tab)
             {
                 continue;
             }
 
-            if (desktopDefaults is not null && desktopDefaults.TryGetValue(definition.Name, out string? presetVal))
+            if (presetDefaults is not null && presetDefaults.TryGetValue(definition.Name, out string? presetVal))
             {
                 Values[definition.Name] = presetVal;
             }
@@ -560,7 +549,6 @@ public sealed partial class RuntimeSettingsModel
         }
 
         Values["lighting_preset"] = CurrentLightingPreset();
-        ReadDesktopPreset();
         ReadGraphicsPreset();
         Save();
     }
@@ -585,13 +573,13 @@ public sealed partial class RuntimeSettingsModel
                 continue;
             }
 
-            SettingPresentation meta = DesktopSettingMetadata.Classify(definition);
+            SettingPresentation meta = SettingMetadata.Classify(definition);
             if (meta.Tab != tab || meta.HandledByHeroOrComposite || meta.HandledByLightingModal)
             {
                 continue;
             }
 
-            if (!includeContextualHidden && !DesktopSettingMetadata.IsContextuallyVisible(definition, Values))
+            if (!includeContextualHidden && !SettingMetadata.IsContextuallyVisible(definition, Values))
             {
                 continue;
             }
@@ -643,14 +631,14 @@ public sealed partial class RuntimeSettingsModel
                 continue;
             }
 
-            SettingPresentation meta = DesktopSettingMetadata.Classify(definition);
+            SettingPresentation meta = SettingMetadata.Classify(definition);
             if (meta.Tab == SettingsTab.Developer && !includeDeveloper &&
                 !definition.Name.Contains(needle, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            if (meta.HandledByHeroOrComposite && definition.Name is DesktopGraphicsPresets.Key or GraphicsPresets.Key)
+            if (meta.HandledByHeroOrComposite && definition.Name == GraphicsPresets.Key)
             {
                 continue;
             }
@@ -660,7 +648,7 @@ public sealed partial class RuntimeSettingsModel
                 meta.Label, " ",
                 FormatDisplayName(definition), " ",
                 meta.Section, " ",
-                DesktopSettingMetadata.TabFullName(meta.Tab), " ",
+                SettingMetadata.TabFullName(meta.Tab), " ",
                 definition.OwnerTitle ?? string.Empty, " ",
                 meta.Summary ?? string.Empty, " ",
                 definition.Description).ToLowerInvariant();
@@ -788,7 +776,10 @@ public sealed partial class RuntimeSettingsModel
     /// </summary>
     public static string FormatDisplayName(RuntimeCVarDefinition definition)
     {
-        if (AndroidSettingNames.Name(definition.Name) is { } phone) return phone;
+        if (SettingMetadata.IsTouchLayout && SettingMetadata.Label(definition.Name) is { } phone)
+        {
+            return phone;
+        }
         string[] words = definition.Name.Split('_', StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < words.Length; i++)
         {
@@ -811,13 +802,12 @@ public sealed partial class RuntimeSettingsModel
     /// </summary>
     public static string FormatDescription(RuntimeCVarDefinition definition) =>
         System.Text.RegularExpressions.Regex.Replace(
-            AndroidSettingNames.About(definition.Name) ?? definition.Description,
+            (SettingMetadata.IsTouchLayout ? SettingMetadata.About(definition.Name) : null) ?? definition.Description,
             @"`?\b[a-z0-9]+(?:_[a-z0-9]+)+\b`?",
             match =>
             {
                 string key = match.Value.Trim('`');
-                RuntimeCVarDefinition? named = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == key);
-                return named is null ? match.Value : FormatDisplayName(named);
+                return RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? named) ? FormatDisplayName(named!) : match.Value;
             });
 
     /// <summary>Words in setting keys that are acronyms or names rather than plain English.</summary>
@@ -912,7 +902,7 @@ public sealed partial class RuntimeSettingsModel
         var resolved = FitToMonitor(candidates, aspect, values)
             .Select(size => new RuntimeCVarOption(size, size))
             .ToList();
-        if (DesktopGraphicsPresets.Offered)
+        if (!SettingMetadata.IsTouchLayout)
         {
             resolved.Insert(0, new RuntimeCVarOption("native", "Match Window"));
         }
@@ -944,14 +934,10 @@ public sealed partial class RuntimeSettingsModel
     /// It never returns empty: a monitor smaller than every listed size still gets the smallest,
     /// because a dropdown with nothing in it cannot be corrected from the UI.
     /// </remarks>
-    private static bool IsRunningUnderTestHost() =>
-        AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase)
-        || System.Environment.CommandLine.Contains("testhost", StringComparison.OrdinalIgnoreCase);
-
     private static List<string> FitToMonitor(
         string[] candidates, string aspect, IReadOnlyDictionary<string, string> values)
     {
-        if (IsRunningUnderTestHost())
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
         {
             return new List<string>(candidates);
         }

@@ -43,6 +43,8 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override Godot.Node CreateUi() => new GameUi { Name = "GameUi" };
 
+	public override Godot.Control CreateTouchControls() => new AndroidTouchControls { Name = "AndroidTouchControls" };
+
 	public override void ApplyUiTemplates(Refii.Ui.Engine_UiTemplateSet set) => Fable2UiTemplates.Apply(set);
 
 	private GamePubGames? _pubGames;
@@ -268,6 +270,16 @@ public sealed class Fable2Title : Engine_TitleGame
 	public override System.Collections.Generic.IReadOnlyCollection<string> HudOwnedSubtrees => OwnedHud;
 
 	public override Refii.Ui.Engine_HudTitleLayout HudLayout => Fable2HudLayout.Instance;
+
+	private static readonly System.Collections.Generic.IReadOnlyDictionary<string, string> Fable2MobileHostLabels =
+		new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.Ordinal)
+		{
+			["Quit to Desktop"] = "Quit Game",
+			["Save and Quit to Desktop"] = "Save and Quit Game",
+			["Quit to Desktop and Don't Save"] = "Quit Game and Don't Save",
+		};
+
+	public override System.Collections.Generic.IReadOnlyDictionary<string, string> MobileHostLabels => Fable2MobileHostLabels;
 
 	public override Refii.Ui.Engine_UiStatedBoxes StatedBoxes => Engine_UiDisplayBoxes.Statements;
 

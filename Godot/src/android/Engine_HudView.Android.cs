@@ -81,6 +81,8 @@ public sealed partial class Engine_HudView
 
     private readonly Dictionary<Built, CutoutClearance> _cutoutClearance = new();
 
+    partial void ClearAndroidCutoutClearance() => _cutoutClearance.Clear();
+
     /// <summary>Canvas units kept between a readout and a cutout.</summary>
     private const float CutoutMargin = 12f;
 

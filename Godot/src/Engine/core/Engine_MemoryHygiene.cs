@@ -1,0 +1,88 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+
+namespace Refii.Core;
+
+/// <summary>
+/// Lossless cross-platform memory hygiene helpers: single-clip level entity animators,
+/// releasing CPU mesh array copies after a region build completes, and dropping cloth part CPU copies.
+/// </summary>
+public static class Engine_MemoryHygiene
+{
+	/// <summary>
+	/// Whether a level entity's animator keeps one clip rather than its default. Nothing in play
+	/// plays that library (the guest's clips drive the rig), and one clip still binds the skin.
+	/// </summary>
+	public const bool LevelAnimatorOneClip = true;
+
+	/// <summary>
+	/// Once a region has loaded, drops the CPU copies of its scenery's meshes
+	/// (<see cref="Refii.Models.Engine_MdlSurfaceArrays"/>).
+	/// </summary>
+	/// <remarks>
+	/// They exist so a later reader need not stall on a GPU readback. A region's readers are its
+	/// build (bakes, occluders, caster merges), and until the next region they sit cold. Characters'
+	/// meshes are outside the region's tree and keep theirs: they are built from their sources in
+	/// play. A reader that does come later, such as equipment sharing a prop's cached mesh, reads
+	/// back once and is logged.
+	/// </remarks>
+	/// <param name="region">The loaded region's root.</param>
+	internal static bool ShouldForgetStaticMesh(Mesh mesh) =>
+		mesh is not ArrayMesh am ||
+		(am.GetBlendShapeCount() == 0 &&
+		 (am.GetSurfaceCount() == 0 || !Refii.Models.Engine_MdlSurfaceArrays.Skinned(am, 0)));
+
+	public static void ForgetMeshCopies(Node region)
+	{
+		if (!Engine_MemoryTier.Wanted())
+		{
+			return;
+		}
+
+		long started = System.Diagnostics.Stopwatch.GetTimestamp();
+		var pending = new Stack<Node>();
+		var seen = new HashSet<ulong>();
+		pending.Push(region);
+		int nodes = 0;
+		while (pending.Count > 0)
+		{
+			Node node = pending.Pop();
+			++nodes;
+			Mesh? mesh = node switch
+			{
+				MeshInstance3D single => single.Mesh,
+				MultiMeshInstance3D many => many.Multimesh?.Mesh,
+				_ => null,
+			};
+			if (mesh is not null && seen.Add(mesh.GetInstanceId()) && ShouldForgetStaticMesh(mesh))
+			{
+				Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
+			}
+
+			int children = node.GetChildCount();
+			for (int i = 0; i < children; ++i)
+			{
+				pending.Push(node.GetChild(i));
+			}
+		}
+
+		GD.Print($"[memory-release] dropped the CPU copies of {seen.Count} mesh(es) across {nodes} node(s) in " +
+			$"{System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms");
+	}
+
+	/// <summary>
+	/// A character's cloth part, through the prop cache without retaining its CPU arrays:
+	/// cloth only reads metadata (source vertex map, rig) and surface sizes/materials.
+	/// </summary>
+	public static ArrayMesh? ResolveClothPart(string path)
+	{
+		ArrayMesh? part = Refii.Level.Engine_PropStreamer.Resolve(path);
+		if (part is { } resolved && Engine_MemoryTier.Wanted())
+		{
+			Refii.Models.Engine_MdlSurfaceArrays.Forget(resolved);
+		}
+
+		return part;
+	}
+}

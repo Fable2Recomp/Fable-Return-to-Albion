@@ -13,7 +13,6 @@
 #include <csignal>
 #ifndef _WIN32
 #include <dlfcn.h>
-#include <execinfo.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <sys/resource.h>
@@ -27,7 +26,6 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <set>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -50,12 +48,6 @@
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
-
-namespace rex {
-/// Defined in the runtime's logging.cpp and not declared by its header; the crash reporters
-/// need it, since a record left in spdlog's queue when the process dies is never written.
-void FlushLogging();
-}  // namespace rex
 #include <rex/system/kernel_state.h>
 
 #include "core/host_asset_reader.h"

@@ -116,12 +116,12 @@ public static class Engine_LightZones
 
         if ((layers & Engine_LevelLights.LampHostLayerMask) != 0u)
         {
-            return (layers & ~(1u | Engine_LevelLights.LampHostLayerMask | Engine_LevelLights.EntityCasterLayerMask | Engine_LevelLights.IndoorEntityCasterMask)) | IndoorLampHostMask;
+            return (layers & ~(1u | Refii.Level.Engine_ReflectionLayer.Mask | Engine_LevelLights.LampHostLayerMask | Engine_LevelLights.EntityCasterLayerMask | Engine_LevelLights.IndoorEntityCasterMask)) | IndoorLampHostMask;
         }
 
         if ((layers & 1u) != 0u)
         {
-            uint next = (layers & ~1u) | IndoorMask;
+            uint next = (layers & ~(1u | Refii.Level.Engine_ReflectionLayer.Mask)) | IndoorMask;
             if ((next & Engine_LevelLights.EntityCasterLayerMask) != 0u)
             {
                 next = (next & ~Engine_LevelLights.EntityCasterLayerMask) | Engine_LevelLights.IndoorEntityCasterMask;

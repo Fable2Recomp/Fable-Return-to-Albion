@@ -193,9 +193,44 @@ add_compile_definitions(REXGLUE_BUILD_CONFIG="$<CONFIG>")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_pch.cmake)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_version.cmake)
-rex_resolve_version(REXGLUE_FULL_VERSION
-    FLOOR_MAJOR ${PROJECT_VERSION_MAJOR}
-    FLOOR_MINOR ${PROJECT_VERSION_MINOR})
+set(_rex_version_git_dir "${CMAKE_CURRENT_SOURCE_DIR}")
+if(DEFINED REXGLUE_VERSION_SOURCE_DIR AND EXISTS "${REXGLUE_VERSION_SOURCE_DIR}")
+    set(_rex_version_git_dir "${REXGLUE_VERSION_SOURCE_DIR}")
+elseif(DEFINED REFII_REXGLUE_SDK_SOURCE_DIR AND EXISTS "${REFII_REXGLUE_SDK_SOURCE_DIR}")
+    set(_rex_version_git_dir "${REFII_REXGLUE_SDK_SOURCE_DIR}")
+endif()
+find_program(_rex_git_exe git)
+set(_rex_has_vtag FALSE)
+if(_rex_git_exe)
+    execute_process(
+        COMMAND ${_rex_git_exe} describe --tags --long --match "v[0-9]*.[0-9]*" --exclude "*-*"
+        WORKING_DIRECTORY "${_rex_version_git_dir}"
+        OUTPUT_QUIET ERROR_QUIET
+        RESULT_VARIABLE _rex_vtag_rc)
+    if(_rex_vtag_rc EQUAL 0)
+        set(_rex_has_vtag TRUE)
+    endif()
+endif()
+if(_rex_has_vtag)
+    rex_resolve_version(REXGLUE_FULL_VERSION
+        FLOOR_MAJOR ${PROJECT_VERSION_MAJOR}
+        FLOOR_MINOR ${PROJECT_VERSION_MINOR}
+        SOURCE_DIR "${_rex_version_git_dir}")
+else()
+    set(_rex_short_sha "unknown")
+    if(_rex_git_exe)
+        execute_process(
+            COMMAND ${_rex_git_exe} rev-parse --short HEAD
+            WORKING_DIRECTORY "${_rex_version_git_dir}"
+            OUTPUT_VARIABLE _rex_git_sha
+            ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _rex_sha_rc)
+        if(_rex_sha_rc EQUAL 0 AND NOT "${_rex_git_sha}" STREQUAL "")
+            set(_rex_short_sha "g${_rex_git_sha}")
+        endif()
+    endif()
+    set(REXGLUE_FULL_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.0.0-dev.${_rex_short_sha}")
+endif()
 
 # Strip the -id trailer (if any) for the numeric-only version.
 string(REGEX REPLACE "-.*$" "" REXGLUE_NUMERIC_VERSION "${REXGLUE_FULL_VERSION}")

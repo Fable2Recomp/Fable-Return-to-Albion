@@ -392,25 +392,24 @@ public sealed class TerrainBuildTests
     [RequireGodotRuntime]
     public void RepeatedLayersArePreparedOnce()
     {
-        FieldInfo field = typeof(AndroidTextureUpload).GetField("_policy", Private)!;
-        object? before = field.GetValue(null);
-        field.SetValue(null, new AndroidTextureUploadPolicy(true, false, false, false, false, false, true, true, true));
+        Engine_TextureFormatPolicy before = Engine_TexturePrepare.Policy;
+        Engine_TexturePrepare.SetPolicyForTests(new Engine_TextureFormatPolicy(true, false, false, false, false, false, true, true, true));
         try
         {
             using Image first = Image.CreateEmpty(8, 8, false, Image.Format.Dxt1);
             using Image second = Image.CreateEmpty(8, 8, false, Image.Format.Dxt1);
             var images = new Godot.Collections.Array<Image> { first, second, first, first };
-            long prepared = AndroidTextureUpload.PreparedImages;
+            long prepared = Engine_TexturePrepare.PreparedImages;
             using var layered = new Texture2DArray();
-            AssertThat(AndroidTextureUpload.CreateLayered(layered, images)).IsEqual(Error.Ok);
-            AssertThat(AndroidTextureUpload.PreparedImages - prepared).IsEqual(2L);
+            AssertThat(Engine_TextureUpload.CreateLayered(layered, images)).IsEqual(Error.Ok);
+            AssertThat(Engine_TexturePrepare.PreparedImages - prepared).IsEqual(2L);
             AssertThat(layered.GetLayers()).IsEqual(4);
             AssertThat(first.GetFormat()).IsEqual(Image.Format.Dxt1);
             AssertThat(first.IsEmpty()).IsFalse();
         }
         finally
         {
-            field.SetValue(null, before);
+            Engine_TexturePrepare.SetPolicyForTests(before);
         }
     }
 }

@@ -238,7 +238,7 @@ def main() -> int:
             f"-DREFII_ANDROID_HOST_CODEGEN={generator}",
             "-DREFII_STAGE_GODOT_BUILD=OFF", "-DREFII_BUILD_GENERATED_PAYLOAD=OFF",
             "-DREFII_BUILD_SHADER_PIPELINE=OFF", "-DREFII_BUILD_TOOLS=OFF",
-            "-DREFII_BUILD_EXTRACTOR=OFF", f"-DREXGLUE_ENABLE_REXNET={'ON' if args.rexnet else 'OFF'}",
+            f"-DREXGLUE_ENABLE_REXNET={'ON' if args.rexnet else 'OFF'}",
             "-DREXGLUE_ENABLE_TRACY=OFF", "-DREXGLUE_ENABLE_PERF_COUNTERS=ON",
             f"-DPython3_EXECUTABLE={sys.executable}", f"-DPYTHON_EXECUTABLE={sys.executable}",
             f"-DREFII_ANDROID_BUILD_SELFTESTS={'ON' if args.selftests else 'OFF'}",

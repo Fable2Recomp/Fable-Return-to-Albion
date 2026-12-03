@@ -426,12 +426,12 @@ public static class Engine_WaterQuality
         _ => "balanced",
     };
 
-    /// <summary>Resolves the effective water quality tier from parsed config values and platform.</summary>
+    /// <summary>Resolves the effective water quality tier from parsed config values and renderer profile.</summary>
     public static WaterQualityTier ResolveFromValues(
         IReadOnlyDictionary<string, string>? values,
-        bool isAndroid)
+        bool isMobileRenderer)
     {
-        WaterQualityTier fallback = isAndroid ? WaterQualityTier.Low : WaterQualityTier.Balanced;
+        WaterQualityTier fallback = isMobileRenderer ? WaterQualityTier.Low : WaterQualityTier.Balanced;
         return values is not null && values.TryGetValue(CVarName, out string? raw) && raw.Length != 0
             ? Parse(raw, fallback)
             : fallback;

@@ -74,8 +74,12 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	private readonly Engine_UniformSetKey _blurSet = new(5);
 	private readonly float[] _traceFloats = new float[TraceParamsBytes / 4];
 	private readonly byte[] _traceBytes = new byte[TraceParamsBytes];
+	private readonly byte[] _lastTraceBytes = new byte[TraceParamsBytes];
+	private bool _traceParamsUploaded;
 	private readonly float[] _blurFloats = new float[BlurParamsBytes / 4];
 	private readonly byte[] _blurBytes = new byte[BlurParamsBytes];
+	private readonly byte[] _lastBlurBytes = new byte[BlurParamsBytes];
+	private bool _blurParamsUploaded;
 
 	/// <summary>
 	/// Resolves trace and output resolution and ray counts from <paramref name="terrainAoResolution"/>.
@@ -126,8 +130,31 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	public Engine_ScreenSpaceAoEffect()
 	{
 		EffectCallbackType = EffectCallbackTypeEnum.PreOpaque;
+		AccessResolvedDepth = true;
 		RegisterGlobals();
 		RenderingServer.CallOnRenderThread(Callable.From(Initialise));
+	}
+
+	/// <summary>
+	/// Ensures a camera perspective projection uses reversed-Z <c>[0, 1]</c> depth conventions
+	/// expected by <c>fable_ssao_trace.glsl</c>, converting OpenGL <c>[-1, 1]</c> projections
+	/// if supplied while leaving reversed-Z projections untouched.
+	/// </summary>
+	public static Projection EnsureReversedZeroToOne(in Projection proj)
+	{
+		if (proj.Z.Z < 0f && proj.W.Z < 0f && MathF.Abs(proj.Z.W + 1f) < 1e-3f && MathF.Abs(proj.W.W) < 1e-3f)
+		{
+			Projection converted = proj;
+			Vector4 zCol = converted.Z;
+			Vector4 wCol = converted.W;
+			zCol.Z = 0.5f * (-1f - proj.Z.Z);
+			wCol.Z = -0.5f * proj.W.Z;
+			converted.Z = zCol;
+			converted.W = wCol;
+			return converted;
+		}
+
+		return proj;
 	}
 
 	private void Initialise()
@@ -373,7 +400,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			return;
 		}
 
-		Projection proj = scene.GetCamProjection();
+		Projection proj = EnsureReversedZeroToOne(scene.GetCamProjection());
 		Projection invProj = proj.Inverse();
 
 		int tAt = 0;
@@ -384,14 +411,24 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		WriteVec4(_traceFloats, ref tAt, 0.24f, 0.95f, 55.0f, 85.0f);
 		WriteVec4(_traceFloats, ref tAt, numDirs, numSteps, 0.035f, 1.15f);
 		Buffer.BlockCopy(_traceFloats, 0, _traceBytes, 0, TraceParamsBytes);
-		_rd.BufferUpdate(_traceParamsBuffer, 0, TraceParamsBytes, _traceBytes);
+		if (!_traceParamsUploaded || !_traceBytes.AsSpan().SequenceEqual(_lastTraceBytes))
+		{
+			Buffer.BlockCopy(_traceBytes, 0, _lastTraceBytes, 0, TraceParamsBytes);
+			_traceParamsUploaded = true;
+			_rd.BufferUpdate(_traceParamsBuffer, 0, TraceParamsBytes, _traceBytes);
+		}
 
 		int bAt = 0;
 		WriteProjection(_blurFloats, ref bAt, in invProj);
 		WriteVec4(_blurFloats, ref bAt, traceSize.X, traceSize.Y, outSize.X, outSize.Y);
 		WriteVec4(_blurFloats, ref bAt, 1.0f / traceSize.X, 1.0f / traceSize.Y, 1.0f / outSize.X, 1.0f / outSize.Y);
 		Buffer.BlockCopy(_blurFloats, 0, _blurBytes, 0, BlurParamsBytes);
-		_rd.BufferUpdate(_blurParamsBuffer, 0, BlurParamsBytes, _blurBytes);
+		if (!_blurParamsUploaded || !_blurBytes.AsSpan().SequenceEqual(_lastBlurBytes))
+		{
+			Buffer.BlockCopy(_blurBytes, 0, _lastBlurBytes, 0, BlurParamsBytes);
+			_blurParamsUploaded = true;
+			_rd.BufferUpdate(_blurParamsBuffer, 0, BlurParamsBytes, _blurBytes);
+		}
 
 		Rid traceSet = _traceSet.For(_rd, stackalloc Rid[] { _nearestSampler, depth, _rawTraceTex, _traceParamsBuffer });
 		if (!traceSet.IsValid)
@@ -564,6 +601,8 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		_blurParamsBuffer = _traceParamsBuffer = _nearestSampler = default;
 		_blurPipeline = _blurShader = _tracePipeline = _traceShader = default;
 		_traceSize = _outSize = default;
+		_traceParamsUploaded = false;
+		_blurParamsUploaded = false;
 		_rd = null;
 	}
 }

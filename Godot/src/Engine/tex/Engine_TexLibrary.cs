@@ -376,6 +376,10 @@ public static class Engine_TexLibrary
 					raced.LastAccess = NextAccess();
 					texture.Dispose();
 					Ready = raced.Texture;
+					if (_temporaries?.TryTransfer(_cpuImage) == true)
+					{
+						Engine_TextureUpload.RetireTransientImage(_cpuImage);
+					}
 					Dispose();
 					return Ready;
 				}
@@ -399,6 +403,10 @@ public static class Engine_TexLibrary
 			}
 
 			Ready = texture;
+			if (_temporaries?.TryTransfer(_cpuImage) == true)
+			{
+				Engine_TextureUpload.RetireTransientImage(_cpuImage);
+			}
 			Dispose();
 			return Ready;
 		}
@@ -447,8 +455,10 @@ public static class Engine_TexLibrary
 		try
 		{
 			byte[]? source = null;
-			Image? image = temporary.Own(AndroidTexUploadCache.TryServe(path, read, out AndroidTexSourceKeys.Ticket upload, out bool decodedAlpha));
-			image ??= temporary.Own(Decode(path, semantic, read, out decodedAlpha, out source));
+			string? learnedBaseKey = null;
+			bool preEnhanced = false;
+			Image? image = temporary.Own(Engine_TexUploadCache.TryServe(path, read, out Engine_TexSourceKeys.Ticket upload, out bool decodedAlpha));
+			image ??= temporary.Own(Decode(path, semantic, read, out decodedAlpha, out source, out learnedBaseKey, out preEnhanced));
 
 			if (image is null)
 			{
@@ -463,17 +473,17 @@ public static class Engine_TexLibrary
 				return new PreparedTexture(null, false);
 			}
 
-			bool enhanced = false;
-			if (image is not null && source is not null && Engine_TexEnhance.Enabled &&
+			bool enhanced = preEnhanced;
+			if (!enhanced && image is not null && source is not null && Engine_TexEnhance.Enabled &&
 				Engine_TexSemantic.For(semantic).Filter != TexFilterClass.None &&
-				EnhanceDecoded(source, image, semantic, decodedAlpha, path, compress: true, cacheOnly: true)
+				EnhanceDecoded(source, image, semantic, decodedAlpha, path, compress: true, cacheOnly: true, baseKey: learnedBaseKey)
 					is { } generated)
 			{
 				image = temporary.Own(generated);
 				enhanced = true;
 			}
 
-			image = temporary.Own(AndroidTexUploadCache.Remember(upload, image, decodedAlpha));
+			image = temporary.Own(Engine_TexUploadCache.Remember(upload, image, decodedAlpha));
 			if (image is null || image.IsEmpty())
 			{
 				temporary.Dispose();
@@ -535,7 +545,8 @@ public static class Engine_TexLibrary
 			return;
 		}
 
-		if (Engine_TexSemantic.For(semantic).Filter == TexFilterClass.None)
+		if (!Engine_TexEnhance.Enabled || Engine_TexEnhance.Backend is null ||
+			Engine_TexSemantic.For(semantic).Filter == TexFilterClass.None)
 		{
 			return;
 		}
@@ -946,8 +957,8 @@ public static class Engine_TexLibrary
 			$"{System.Threading.Volatile.Read(ref _compressFailures):N0} uncompressed " +
 			$"(BC unavailable), backend {Engine_TexEnhance.BackendId}");
 		Engine_TexCache.Report();
-		AndroidTexSourceKeys.Report();
-		AndroidTexUploadCache.Report();
+		Engine_TexSourceKeys.Report();
+		Engine_TexUploadCache.Report();
 	}
 
 	/// <summary>
@@ -968,17 +979,57 @@ public static class Engine_TexLibrary
 		string virtualPath, TexSemantic semantic, Func<string, byte[]?> read, out bool hasAlpha) =>
 		Decode(virtualPath, semantic, read, out hasAlpha, out _);
 
-	/// <summary>The same decode, handing back the bytes it was decoded from: they are what an enhancement is keyed on.</summary>
 	private static Image? Decode(
 		string virtualPath, TexSemantic semantic, Func<string, byte[]?> read, out bool hasAlpha,
-		out byte[]? source)
+		out byte[]? source) =>
+		Decode(virtualPath, semantic, read, out hasAlpha, out source, out _, out _);
+
+	/// <summary>The same decode, handing back the bytes it was decoded from, any learned base key, and whether an enhanced image was already served.</summary>
+	private static Image? Decode(
+		string virtualPath, TexSemantic semantic, Func<string, byte[]?> read, out bool hasAlpha,
+		out byte[]? source, out string? learnedBaseKey, out bool preEnhanced)
 	{
 		hasAlpha = false;
 		source = null;
+		learnedBaseKey = null;
+		preEnhanced = false;
 
 		string path = Normalise(virtualPath);
+		bool enhancedSlot = Engine_TexEnhance.Enabled &&
+			Engine_TexSemantic.For(semantic).Filter != TexFilterClass.None;
 
-		if (AndroidTexSourceKeys.TryServe(path, read, out AndroidTexSourceKeys.Ticket ticket, out hasAlpha) is { } known)
+		Engine_TexSourceKeys.Ticket ticket;
+		if (enhancedSlot)
+		{
+			if (Engine_TexSourceKeys.TryKnownKey(path, read, out ticket, out string? knownBaseKey) &&
+				knownBaseKey is not null &&
+				Engine_TexEnhance.Backend is { } backend &&
+				Engine_TexCache.TryReadHeader(knownBaseKey, out int baseW, out int baseH, out bool baseHasAlpha))
+			{
+				learnedBaseKey = knownBaseKey;
+				int scale = Engine_TexSemantic.TargetScale(baseW, baseH, Engine_TexSemantic.For(semantic));
+				if (scale <= 1)
+				{
+					if (Engine_TexCache.TryLoad(knownBaseKey, out hasAlpha) is { } knownBase)
+					{
+						Engine_TexSourceKeys.RecordServedHit();
+						return knownBase;
+					}
+				}
+				else
+				{
+					string derivedKey = Engine_TexCache.KeyFromBaseKey(knownBaseKey, semantic, backend.Id, scale);
+					if (Engine_TexCache.TryLoad(derivedKey, out bool enhHasAlpha) is { } knownEnh)
+					{
+						hasAlpha = baseHasAlpha || enhHasAlpha;
+						preEnhanced = true;
+						Engine_TexSourceKeys.RecordServedHit();
+						return knownEnh;
+					}
+				}
+			}
+		}
+		else if (Engine_TexSourceKeys.TryServe(path, read, out ticket, out hasAlpha) is { } known)
 		{
 			return known;
 		}
@@ -1005,7 +1056,8 @@ public static class Engine_TexLibrary
 		// enhancement of it and has to survive a backend being registered, swapped or turned off
 		// — and it is the same bytes whichever slot asked, so the semantic stays out of the key.
 		string key = Engine_TexCache.BaseKey(source);
-		AndroidTexSourceKeys.Learn(ticket, key, source);
+		learnedBaseKey = key;
+		Engine_TexSourceKeys.Learn(ticket, key, source);
 
 		Image? cached = Engine_TexCache.TryLoad(key, out hasAlpha);
 		if (cached is not null)
@@ -1163,7 +1215,9 @@ public static class Engine_TexLibrary
 				entry.State = EnhancementState.None;
 			}
 
-			if (entry.State == EnhancementState.None)
+			if (entry.State == EnhancementState.None &&
+				Engine_TexEnhance.Enabled &&
+				Engine_TexEnhance.Backend is not null)
 			{
 				Enqueue(memKey, entry, JobKind.Enhance, TexPriority.Ui);
 			}
@@ -1485,7 +1539,15 @@ public static class Engine_TexLibrary
 				}
 				finally
 				{
-					createdFromPayload?.Dispose();
+					if (createdFromPayload is not null)
+					{
+						Engine_TextureUpload.RetireTransientImage(createdFromPayload);
+					}
+					else if (_cpuImage is not null)
+					{
+						Engine_TextureUpload.RetireTransientImage(_cpuImage);
+						_cpuImage = null;
+					}
 				}
 
 				bool height = HasHeight;
@@ -1559,6 +1621,11 @@ public static class Engine_TexLibrary
 
 			long dataBytes = _cpuImage is not null && built is not null ? Math.Max(256L, _cpuImage.GetDataSize()) : 0L;
 			ulong tracedId = built is not null ? built.GetRid().Id : 0UL;
+			Image? uploadedCpuImage = built is not null ? _cpuImage : null;
+			if (uploadedCpuImage is not null)
+			{
+				_cpuImage = null;
+			}
 
 			lock (Gate)
 			{
@@ -1568,11 +1635,12 @@ public static class Engine_TexLibrary
 					built?.Dispose();
 					HasHeight = raced.HasHeight;
 					Ready = raced.Texture;
+					Engine_TextureUpload.RetireTransientImage(uploadedCpuImage);
 					Dispose();
 					return Ready;
 				}
 
-				Held(built, _cpuImage);
+				Held(built, uploadedCpuImage);
 				LiveOrm[_ormCacheKey] = new OrmEntry
 				{
 					Texture = built,
@@ -1584,6 +1652,7 @@ public static class Engine_TexLibrary
 			}
 
 			Ready = built;
+			Engine_TextureUpload.RetireTransientImage(uploadedCpuImage);
 			Dispose();
 			return Ready;
 		}
@@ -2770,7 +2839,8 @@ public static class Engine_TexLibrary
 		// road segment — and without this each of them would queue its own run over the same
 		// image. A toggle flipped twice quickly would otherwise also queue two opposite jobs for
 		// the same texture and land on whichever finished last.
-		if (InFlight.ContainsKey(memKey))
+		if (InFlight.ContainsKey(memKey) ||
+			(kind == JobKind.Enhance && (!Engine_TexEnhance.Enabled || Engine_TexEnhance.Backend is null)))
 		{
 			return;
 		}
@@ -2860,7 +2930,10 @@ public static class Engine_TexLibrary
 				{
 					lock (Gate)
 					{
-						job.Entry.State = EnhancementState.Declined;
+						if (job.Entry.State == EnhancementState.None)
+						{
+							job.Entry.State = EnhancementState.Declined;
+						}
 					}
 				}
 
@@ -2870,57 +2943,70 @@ public static class Engine_TexLibrary
 			Image image = produced;
 			Entry entry = job.Entry;
 			JobKind kind = job.Kind;
-			Completions.Enqueue(Engine_TextureTemporaries.ReleaseAfter(image, uploaded =>
+			Completions.Enqueue(() =>
 			{
-				ImageTexture? target = entry.Target;
-				if (target is null || !GodotObject.IsInstanceValid(target) || image.IsEmpty())
+				bool retired = false;
+				try
 				{
-					// The UI texture was freed by Godot between the request and the apply. Not a
-					// fault: the work is in the cache, so if it is loaded again the re-request
-					// costs a disk read rather than another resample.
-					return;
-				}
+					ImageTexture? target = entry.Target;
+					if (target is null || !GodotObject.IsInstanceValid(target) || image.IsEmpty())
+					{
+						// The UI texture was freed by Godot between the request and the apply. Not a
+						// fault: the work is in the cache, so if it is loaded again the re-request
+						// costs a disk read rather than another resample.
+						return;
+					}
 
-				// Avoid in-place RD::Texture RID replacement (`RS::texture_replace`) on Direct3D 12
-				// whenever dimensions, format, or mipmaps differ (or on live UI textures whose dimensions
-				// change): replacing an active ImageTexture's underlying ID3D12Resource while bound to
-				// live shader descriptor tables can fault/TDR the D3D12 command queue. Matching-layout
-				// updates use `ImageTexture.Update` (`RS::texture_2d_update`), and layout-changing
-				// enhancements are already persisted to Engine_TexCache on disk for the next load.
-				bool skipLiveReplace =
-					(Engine_TextureUpload.IsD3D12Driver && !Engine_TextureUpload.CanUpdateInPlace(target, image)) ||
-					(entry.Semantic == TexSemantic.Ui &&
-						(target.GetWidth() != image.GetWidth() || target.GetHeight() != image.GetHeight()));
-				if (skipLiveReplace)
-				{
+					// Avoid in-place RD::Texture RID replacement (`RS::texture_replace`) on Direct3D 12
+					// whenever dimensions, format, or mipmaps differ (or on live UI textures whose dimensions
+					// change): replacing an active ImageTexture's underlying ID3D12Resource while bound to
+					// live shader descriptor tables can fault/TDR the D3D12 command queue. Matching-layout
+					// updates use `ImageTexture.Update` (`RS::texture_2d_update`), and layout-changing
+					// enhancements are already persisted to Engine_TexCache on disk for the next load.
+					bool skipLiveReplace =
+						(Engine_TextureUpload.IsD3D12Driver && !Engine_TextureUpload.CanUpdateInPlace(target, image)) ||
+						(entry.Semantic == TexSemantic.Ui &&
+							(target.GetWidth() != image.GetWidth() || target.GetHeight() != image.GetHeight()));
+					if (skipLiveReplace)
+					{
+						lock (Gate)
+						{
+							entry.State = kind == JobKind.Enhance
+								? EnhancementState.Enhanced
+								: EnhancementState.None;
+						}
+						return;
+					}
+
+					// The swap, and the reason nothing had to register a callback: every material
+					// holding this Texture2D is holding THIS object, so replacing its image updates
+					// all of them at once. SetImage rather than Update because the size changes.
+					if (entry.Semantic == TexSemantic.Ui && Refii.Ui.Engine_UiKeyGlyphs.NeedsSourceImage(entry.Path))
+					{
+						Refii.Ui.Engine_UiKeyGlyphs.RegisterSourceImage(target, (Image)image.Duplicate());
+					}
+
+					Engine_TextureUpload.SetImage(target, image, world: true);
+					Engine_TextureUpload.RetireTransientImage(image);
+					retired = true;
+					Interlocked.Add(ref _pumpedBytesThisFrame, image.GetDataSize());
+					Refii.Core.Engine_TracedMemory.Resize(TracedPool, target.GetRid().Id, (ulong)image.GetDataSize());
 					lock (Gate)
 					{
 						entry.State = kind == JobKind.Enhance
 							? EnhancementState.Enhanced
 							: EnhancementState.None;
+						Interlocked.Increment(ref entry.Version);
 					}
-					return;
 				}
-
-				// The swap, and the reason nothing had to register a callback: every material
-				// holding this Texture2D is holding THIS object, so replacing its image updates
-				// all of them at once. SetImage rather than Update because the size changes.
-				if (entry.Semantic == TexSemantic.Ui && Refii.Ui.Engine_UiKeyGlyphs.NeedsSourceImage(entry.Path))
+				finally
 				{
-					Refii.Ui.Engine_UiKeyGlyphs.RegisterSourceImage(target, (Image)image.Duplicate());
+					if (!retired)
+					{
+						image.Dispose();
+					}
 				}
-
-				Engine_TextureUpload.SetImage(target, image, world: true);
-				Interlocked.Add(ref _pumpedBytesThisFrame, image.GetDataSize());
-				Refii.Core.Engine_TracedMemory.Resize(TracedPool, target.GetRid().Id, (ulong)image.GetDataSize());
-				lock (Gate)
-				{
-					entry.State = kind == JobKind.Enhance
-						? EnhancementState.Enhanced
-						: EnhancementState.None;
-					Interlocked.Increment(ref entry.Version);
-				}
-			}));
+			});
 		}
 	}
 
@@ -2946,9 +3032,46 @@ public static class Engine_TexLibrary
 			return null;
 		}
 
+		if (Engine_TextureUpload.IsD3D12Driver || entry.Semantic == TexSemantic.Ui)
+		{
+			string baseKey = Engine_TexCache.BaseKey(source);
+			if (Engine_TexCache.TryPeek(baseKey, out int peekW, out int peekH) &&
+				Engine_TexSemantic.TargetScale(peekW, peekH, Engine_TexSemantic.For(entry.Semantic)) > 1 &&
+				EnhancementIsCached(source, peekW, peekH, entry.Semantic))
+			{
+				lock (Gate)
+				{
+					if (entry.State == EnhancementState.None)
+					{
+						entry.State = EnhancementState.Enhanced;
+					}
+				}
+				return null;
+			}
+		}
+
 		using Image? original = Engine_TexImage.TryCreateImage(source, out bool hasAlpha, out _);
 		if (original is null)
 		{
+			return null;
+		}
+
+		int scale = Engine_TexSemantic.TargetScale(
+			original.GetWidth(), original.GetHeight(), Engine_TexSemantic.For(entry.Semantic));
+		if (scale > 1 &&
+			(Engine_TextureUpload.IsD3D12Driver || entry.Semantic == TexSemantic.Ui) &&
+			EnhancementIsCached(source, original.GetWidth(), original.GetHeight(), entry.Semantic))
+		{
+			// On D3D12 and live UI textures, scaled replacements hit `skipLiveReplace` and drop the
+			// decoded image; when the upscaled entry is already cached on disk for the next load,
+			// mark Enhanced directly without allocating the throwaway image.
+			lock (Gate)
+			{
+				if (entry.State == EnhancementState.None)
+				{
+					entry.State = EnhancementState.Enhanced;
+				}
+			}
 			return null;
 		}
 
@@ -3002,7 +3125,8 @@ public static class Engine_TexLibrary
 		bool hasAlpha,
 		string label,
 		bool compress = true,
-		bool cacheOnly = false)
+		bool cacheOnly = false,
+		string? baseKey = null)
 	{
 		ITexUpscaler? backend = Engine_TexEnhance.Backend;
 		if (!Engine_TexEnhance.Enabled || backend is null)
@@ -3023,8 +3147,15 @@ public static class Engine_TexLibrary
 		// with a block-compressed surface would be serving the wrong one with no way to tell.
 		string backendId = compress ? backend.Id : backend.Id + "-raw";
 		string key = Engine_TexCache.Key(source, semantic, backendId, scale);
+		string? derivedKey = compress
+			? Engine_TexCache.KeyFromBaseKey(baseKey ?? Engine_TexCache.BaseKey(source), semantic, backendId, scale)
+			: null;
 
 		Image? result = Engine_TexCache.TryLoad(key, out _);
+		if (result is null && derivedKey is not null)
+		{
+			result = Engine_TexCache.TryLoad(derivedKey, out _);
+		}
 		if (result is null && compress && scale == 2)
 		{
 			// If a 4x enhanced entry already exists on disk (e.g. from a 4K prebuild), slice its
@@ -3051,9 +3182,19 @@ public static class Engine_TexLibrary
 			}
 		}
 
-		if (result is not null || cacheOnly)
+		if (result is not null)
 		{
+			if (derivedKey is not null && !Engine_TexCache.TryPeek(derivedKey, out _, out _))
+			{
+				Engine_TexCache.Store(derivedKey, result, hasAlpha, TexCacheCost.Enhanced);
+			}
+
 			return result;
+		}
+
+		if (cacheOnly)
+		{
+			return null;
 		}
 
 		// The backend is handed a plain RGBA8 surface with no mip chain, because every backend
@@ -3095,6 +3236,10 @@ public static class Engine_TexLibrary
 
 		// Enhanced: hundreds of milliseconds to rebuild, so the sweep keeps it longest.
 		Engine_TexCache.Store(key, upscaled, hasAlpha, TexCacheCost.Enhanced);
+		if (derivedKey is not null)
+		{
+			Engine_TexCache.Store(derivedKey, upscaled, hasAlpha, TexCacheCost.Enhanced);
+		}
 		return upscaled;
 	}
 

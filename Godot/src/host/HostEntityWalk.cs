@@ -24,7 +24,8 @@ public static class HostEntityWalk
 		uint Unknown,
 		HostBridge.UnknownPlacement[] UnknownVtables,
 		uint BeforeTick = 0u,
-		uint AfterTick = 0u);
+		uint AfterTick = 0u,
+		List<HostBridge.GuestAttachment>? Attachments = null);
 
 	/// <summary>Debug lever: false leaves the feed to walk synchronously.</summary>
 	public static bool Enabled = true;
@@ -64,6 +65,7 @@ public static class HostEntityWalk
 
 	/// <summary>Two lists, filled alternately: the one the main thread took last is never the one being filled.</summary>
 	private static readonly List<HostBridge.GuestEntity>[] _lists = { new(), new() };
+	private static readonly List<HostBridge.GuestAttachment>[] _attachmentLists = { new(), new() };
 	private static int _fill;
 
 	/// <summary>A completed walk is waiting to be consumed.</summary>
@@ -202,10 +204,12 @@ public static class HostEntityWalk
 		{
 			_kick.WaitOne();
 			List<HostBridge.GuestEntity> into;
+			List<HostBridge.GuestAttachment> attachmentsInto;
 			ulong gen;
 			lock (Gate)
 			{
 				into = _lists[_fill];
+				attachmentsInto = _attachmentLists[_fill];
 				_fill ^= 1;
 				gen = _kickedGen;
 			}
@@ -217,8 +221,8 @@ public static class HostEntityWalk
 				// Read live, not from the published stamp: both reads bracket the walk on this thread.
 				uint before = HostBridge.SimClock() is { } a ? a.Tick : 0u;
 				long walkFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-				List<HostBridge.GuestEntity> entities =
-					HostBridge.GetEntities(into, out uint unknown, out HostBridge.UnknownPlacement[] unknownVtables);
+				List<HostBridge.GuestEntity> entities = HostBridge.GetEntitiesWithAttachments(
+					into, attachmentsInto, out uint unknown, out HostBridge.UnknownPlacement[] unknownVtables);
 				LastWalkMs = System.Diagnostics.Stopwatch.GetElapsedTime(walkFrom).TotalMilliseconds;
 				uint after = HostBridge.SimClock() is { } b ? b.Tick : 0u;
 
@@ -235,7 +239,7 @@ public static class HostEntityWalk
 				Refii.Core.Engine_GcFrames.Note(ref Refii.Core.Engine_GcFrames.EntityWalkBytes,
 					System.GC.GetAllocatedBytesForCurrentThread() - allocFrom);
 
-				var built = new Walk(entities, unknown, unknownVtables, before, after);
+				var built = new Walk(entities, unknown, unknownVtables, before, after, attachmentsInto);
 				lock (Gate)
 				{
 					if (gen == _generation)

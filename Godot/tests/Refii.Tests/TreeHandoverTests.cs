@@ -110,4 +110,12 @@ public sealed class TreeHandoverTests
         AssertThat(scaled).IsSame(band);
         AssertThat(range).IsSame(stated);
     }
+
+    [TestCase]
+    public void OmittedConfigKeysKeepNeutralDesktopDefaults()
+    {
+        var empty = new System.Collections.Generic.Dictionary<string, string>();
+        AssertThat(Engine_TreeReach.ParseTreeLodBias(empty)).IsEqual(1f);
+        AssertThat(Engine_TreeReach.ParseTreeFarReach(empty)).IsEqual(0f);
+    }
 }

@@ -94,6 +94,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			Name = "WorldSprites",
 			ResolveTexture = ResolveTexture,
 			Place = PlaceSprite,
+			PlaceWorld = PlaceSpriteWorld,
 		};
 		root.AddChild(_sprites);
 
@@ -323,7 +324,10 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			? camera.GlobalPosition.DistanceSquaredTo(GameWorld.GuestToGodot(guest))
 			: null;
 
-	private Engine_HudWorldSprites.Placed? PlaceSprite(Vector3 guest, uint entity)
+	private Engine_HudWorldSprites.Placed? PlaceSprite(Vector3 guest, uint entity) =>
+		PlaceSpriteWorld(GameWorld.GuestToGodot(guest));
+
+	private Engine_HudWorldSprites.Placed? PlaceSpriteWorld(Vector3 world)
 	{
 		Camera3D? camera = GetWindow().GetCamera3D();
 		Vector2 size = GetViewportRect().Size;
@@ -332,7 +336,6 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			return null;
 		}
 
-		Vector3 world = GameWorld.GuestToGodot(guest);
 		if (!_projector.TryProject(world, out Vector2 pixel, out _))
 		{
 			return null;

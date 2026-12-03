@@ -4,7 +4,7 @@ shader_type sky;
 
 uniform sampler2D in_scatter_lut : hint_default_black, filter_linear, repeat_disable;
 #ifdef FABLE_SKY_GLOBALS
-// `sky_dome_globals` (android/AndroidSkyGlobals.cs): read from globals, so no material write
+// `sky_dome_globals` (Engine_SkyGlobals): read from globals, so no material write
 // marks the sky dirty and its radiance map is not re-filtered.
 global uniform vec3 atmos_sun;
 global uniform vec3 fable_sky_beta_rayleigh;

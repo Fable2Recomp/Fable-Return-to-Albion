@@ -6,9 +6,8 @@ using GdUnit4;
 using static GdUnit4.Assertions;
 
 /// <summary>
-/// Both game hosts run the mods' frame work through <c>ModFrame</c>: the desktop's GameSession
-/// and the Android host, which has no GameSession. The pumps need a live guest, so this holds the
-/// wiring at the source, where a host that pumped its own list would drift from the other's.
+/// Both hosts drive mod frame callbacks through <c>ModFrame</c> inside <c>GameSession</c>, ensuring one
+/// shared pump and stop path across platforms.
 /// </summary>
 [TestSuite]
 public class ModFrameTests
@@ -16,7 +15,7 @@ public class ModFrameTests
 	private static string Source(string relative, [CallerFilePath] string here = "") =>
 		File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "../../../src", relative)));
 
-	private static readonly string[] Hosts = { "game/GameSession.cs", "android/AndroidGameHost.cs" };
+	private static readonly string[] Hosts = { "game/GameSession.cs" };
 
 	[TestCase]
 	public void EveryHostPumpsAndStopsTheMods()

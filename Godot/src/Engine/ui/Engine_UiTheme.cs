@@ -200,7 +200,7 @@ public sealed class Engine_UiTheme
 			return null;
 		}
 
-		var clone = Refii.Core.Engine_Platform.IsAndroid ? Engine_UiArtClone.Clone(matches[variant]) : (Node3D)matches[variant].Duplicate();
+		var clone = Engine_UiArtClone.Clone(matches[variant]);
 		if (keepAuthoredBasis)
 		{
 			clone.Transform = new Transform3D(matches[variant].Transform.Basis, Vector3.Zero);
@@ -235,9 +235,9 @@ public sealed class Engine_UiTheme
 			Engine_UiSceneBuilder.MarkOwnedMaterial(mesh, copy);
 		}
 
-		foreach (Node child in node.GetChildren())
+		for (int i = 0, count = node.GetChildCount(); i < count; ++i)
 		{
-			OwnMaterials(child);
+			OwnMaterials(node.GetChild(i));
 		}
 	}
 
@@ -482,7 +482,7 @@ public sealed class Engine_UiTheme
 	/// VERBATIM rather than blanked, as the engine does (<see cref="Engine_UiScreen"/>).
 	/// </summary>
 	public string Resolve(string tag) =>
-		Strings is not null && Strings.TryGetString(tag, out string value) ? value : Refii.AndroidRuntime.AndroidMenuWords.ForPhone(tag);
+		Strings is not null && Strings.TryGetString(tag, out string value) ? value : Engine_UiHostLabels.Resolve(tag);
 
 	/// <summary>
 	/// Builds a text mesh in the game's own fonts, as a node ready to parent.
@@ -638,7 +638,7 @@ public sealed class Engine_UiTheme
 	public static bool SetIconOpacity(Node node, float alpha)
 	{
 		if (node is not MeshInstance3D icon || !IsInlineIcon(icon) ||
-			icon.MaterialOverride is not ShaderMaterial)
+			icon.MaterialOverride is not ShaderMaterial current)
 		{
 			return false;
 		}
@@ -649,7 +649,9 @@ public sealed class Engine_UiTheme
 			icon.Layers = wantLayers;
 		}
 
-		if (alpha > 0.001f && Engine_UiSceneBuilder.EnsureOwnedMaterial(icon) is { } material)
+		if (alpha > 0.001f &&
+			!Mathf.IsEqualApprox(current.GetShaderParameter(OpacityName).AsSingle(), alpha) &&
+			Engine_UiSceneBuilder.EnsureOwnedMaterial(icon) is { } material)
 		{
 			material.SetShaderParameter(OpacityName, alpha);
 		}

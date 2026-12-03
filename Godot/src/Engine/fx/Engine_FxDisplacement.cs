@@ -41,7 +41,7 @@ public partial class Engine_FxDisplacement : Node
     /// <summary>View 1's instance while the screen is split; held by view 0's.</summary>
     private Engine_FxDisplacement? _second;
 
-    private bool _enabled = true;
+    private bool _enabled = !Refii.Models.Engine_ShaderVariant.UltraLow;
 
     /// <summary>True only when the host window is BOTH assigned and still alive.</summary>
     /// <remarks>
@@ -54,7 +54,30 @@ public partial class Engine_FxDisplacement : Node
     private bool HostAlive => _host is not null && GodotObject.IsInstanceValid(_host);
     private Vector2I _size;
     private Vector2I _dispTargetSize;
+    private Vector2 _dispPixelScale;
+    private bool? _lastActive;
+    private bool _resizeDirty = true;
+    private Action? _onHostSizeChanged;
+    private Viewport? _sizedHost;
+    private Vector3 _copiedOrigin;
+    private Basis _copiedBasis;
+    private float _copiedFov;
     private static readonly bool[] _viewActive = new bool[2];
+
+    internal static ulong ActiveFrame => _activeFrame;
+    internal static ulong StaticFrame => _staticFrame;
+    internal bool IsEnabled => _enabled;
+    internal Viewport? HostViewport => _host;
+    internal ColorRect? ApplyRect => _rect;
+    internal Camera3D? DispCamera => _camera;
+    internal SubViewport? MapViewport => _viewport;
+    internal Vector2 DispPixelScale => _dispPixelScale;
+
+    /// <summary>True when this view's camera copy this frame matches <paramref name="live"/> without re-reading its frustum.</summary>
+    internal bool MatchesCopiedCamera(Camera3D live) =>
+        _copiedFov == live.Fov &&
+        _copiedOrigin == live.GlobalPosition &&
+        _copiedBasis.IsEqualApprox(live.GlobalBasis);
 
     /// <summary>Whether <paramref name="view"/>'s displacement SubViewport is actively rendering this frame.</summary>
     public static bool IsViewActive(int view) =>
@@ -81,6 +104,7 @@ public partial class Engine_FxDisplacement : Node
     public void SetEnabled(bool on)
     {
         _enabled = on;
+        _lastActive = null;
         if (_viewport is not null) _viewport.RenderTargetUpdateMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
         if (_layer is not null) _layer.Visible = on;
         if (_second is not null && GodotObject.IsInstanceValid(_second)) _second.SetEnabled(on);
@@ -125,9 +149,16 @@ public partial class Engine_FxDisplacement : Node
     {
         if (_staticOnlyFrame != frame || _rect is null || _camera is null || seen(_camera)) return;
         _staticOnlyFrame = ulong.MaxValue;
-        if ((uint)_view < 2u) System.Threading.Volatile.Write(ref _viewActive[_view], false);
-        _rect.Visible = false;
-        _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+        SetViewActive(false);
+    }
+
+    private void SetViewActive(bool active)
+    {
+        if ((uint)_view < 2u) System.Threading.Volatile.Write(ref _viewActive[_view], active);
+        if (_lastActive == active) return;
+        _lastActive = active;
+        _rect.Visible = active;
+        _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
     }
 
     public Image? CaptureMap() => _viewport?.GetTexture()?.GetImage();
@@ -151,7 +182,7 @@ public partial class Engine_FxDisplacement : Node
         {
             Name = "DispViewport",
             TransparentBg = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
+            RenderTargetUpdateMode = _enabled ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled,
             RenderTargetClearMode = SubViewport.ClearMode.Always,
             Msaa3D = Viewport.Msaa.Disabled,
             UseDebanding = false,
@@ -187,6 +218,7 @@ public partial class Engine_FxDisplacement : Node
         _layer.AddChild(_rect);
         AddChild(_layer);
         _layer.CustomViewport = _host;
+        if (_host is not null) AttachHostResize(_host);
         ProcessPriority = 1000;
         Resize();
 
@@ -199,6 +231,12 @@ public partial class Engine_FxDisplacement : Node
 
     public override void _ExitTree()
     {
+        if (_sizedHost is not null && GodotObject.IsInstanceValid(_sizedHost) && _onHostSizeChanged is not null)
+        {
+            _sizedHost.SizeChanged -= _onHostSizeChanged;
+        }
+        _sizedHost = null;
+
         if (_view == 0)
         {
             Refii.Core.Engine_Views.ViewsChanged -= FollowViews;
@@ -261,10 +299,28 @@ public partial class Engine_FxDisplacement : Node
         _second = null;
     }
 
+    internal void MarkResizeDirty() => _resizeDirty = true;
+
+    internal void MarkApplyRectHidden() => _lastActive = false;
+
+    private void AttachHostResize(Viewport host)
+    {
+        if (ReferenceEquals(_sizedHost, host)) return;
+        if (_sizedHost is not null && GodotObject.IsInstanceValid(_sizedHost) && _onHostSizeChanged is not null)
+        {
+            _sizedHost.SizeChanged -= _onHostSizeChanged;
+        }
+        _sizedHost = host;
+        _onHostSizeChanged ??= () => _resizeDirty = true;
+        host.SizeChanged += _onHostSizeChanged;
+        _resizeDirty = true;
+    }
+
     /// <summary>Draws over <paramref name="host"/> from now on, at its size.</summary>
     private void Host(Viewport host)
     {
         _host = host;
+        AttachHostResize(host);
         if (_layer is not null && _layer.CustomViewport != host)
         {
             _layer.CustomViewport = host;
@@ -275,11 +331,12 @@ public partial class Engine_FxDisplacement : Node
 
     private void Resize()
     {
+        _resizeDirty = false;
         if (!HostAlive) return;
         Vector2 v = _host!.GetVisibleRect().Size;
         var size = new Vector2I((int)MathF.Ceiling(v.X), (int)MathF.Ceiling(v.Y));
         if (size.X <= 0 || size.Y <= 0) return;
-        if (_rect is not null && !Refii.AndroidRuntime.AndroidDisplacementRect.Owns(_rect) && _rect.Size != v)
+        if (_rect is not null && !Engine_DisplacementRect.Owns(_rect) && _rect.Size != v)
         {
             _rect.Position = Vector2.Zero;
             _rect.Size = v;
@@ -298,19 +355,19 @@ public partial class Engine_FxDisplacement : Node
         if (size == _size) return;
         _size = size;
         float s = 0.5f * ((size.X / 1280f) + (size.Y / 720f)) * 255f * Strength;
-        _apply?.SetShaderParameter("disp_pixel_scale", new Vector2(s, s));
+        _dispPixelScale = new Vector2(s, s);
+        _apply?.SetShaderParameter("disp_pixel_scale", _dispPixelScale);
     }
 
     public override void _Process(double delta)
     {
     	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("fxdisplacement");
         if (!HostAlive || _apply is null) return;
-        Resize();
+        if (_resizeDirty) Resize();
         Camera3D? main = _host!.GetCamera3D();
         if (main is null)
         {
-            _rect.Visible = false;
-            if ((uint)_view < 2u) System.Threading.Volatile.Write(ref _viewActive[_view], false);
+            SetViewActive(false);
             return;
         }
 
@@ -322,13 +379,14 @@ public partial class Engine_FxDisplacement : Node
         // Awake for a static displacement mesh alone: the mesh pump tests it against the camera
         // copied below, in this frame, and may put the view back to sleep (SleepUnseen).
         _staticOnlyFrame = active && !stated ? frame : ulong.MaxValue;
-        if ((uint)_view < 2u) System.Threading.Volatile.Write(ref _viewActive[_view], active);
-        _rect.Visible = active;
-        _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        SetViewActive(active);
         if (!active) return;
+        _copiedOrigin = main.GlobalPosition;
+        _copiedBasis = main.GlobalBasis;
+        _copiedFov = main.Fov;
         _camera.GlobalTransform = main.GlobalTransform;
         _camera.Projection = main.Projection;
-        _camera.Fov = main.Fov;
+        _camera.Fov = _copiedFov;
         _camera.Size = main.Size;
         _camera.Near = main.Near;
         _camera.Far = main.Far;

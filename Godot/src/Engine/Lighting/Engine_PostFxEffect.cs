@@ -327,6 +327,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private bool _measuredAny;
     private bool _materialDisabledWritten;
     private double _lastFrameSeconds;
+    private float _meterDt;
     private readonly ColourLayerContract _colourContract = new();
     private Engine_PostFxModel.ColourRoute _colourRoute = Engine_PostFxModel.ColourRoute.Unusable;
 
@@ -350,6 +351,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     public Engine_PostFxEffect()
     {
         EffectCallbackType = EffectCallbackTypeEnum.PostTransparent;
+        AccessResolvedDepth = true;
 
         int period = 0;
         float trap = 0f;
@@ -1132,9 +1134,18 @@ public partial class Engine_PostFxEffect : CompositorEffect
         }
         Engine_PostFxSunSources.Snapshot(out Engine_PostFxSunSources.Sources sun);
 
-        bool bloomOn = Engine_PostFxParams.Bloom;
-        bool raysOn = Engine_PostFxParams.Rays;
-        bool dofOn = Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
+        bool ultraLowPost = Engine_PostFxParams.IsUltraLowPost;
+        bool bloomOn = Engine_PostFxParams.Bloom && !ultraLowPost;
+        bool raysOn = Engine_PostFxParams.Rays && !ultraLowPost;
+        bool dofOn = !ultraLowPost && Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
+        bool snap = _firstFrame || _historyResetSeen != _historyResetGeneration;
+        bool meterThisFrame = !ultraLowPost || ClassicPost || snap || (_frameIndex & 3) == 0;
+        _meterDt = MathF.Min(_meterDt + dt, 0.5f);
+        float reduceDt = meterThisFrame ? _meterDt : dt;
+        if (meterThisFrame)
+        {
+            _meterDt = 0.0f;
+        }
 
         RenderSceneData? sceneData = renderData.GetRenderSceneData();
         Basis camBasis = Basis.Identity;
@@ -1152,11 +1163,15 @@ public partial class Engine_PostFxEffect : CompositorEffect
         // masked pair (|SaturationMasked| or |BrightnessMasked| over 0.01, 0x821e5e60).
         _maskWanted = _satMask is not null && Refii.Entities.Engine_EntityAppearance.MaskedCount > 0 &&
             Engine_PostFxParams.RequiresSaturationMask(_derived.SaturationMasked, _derived.BrightnessMasked);
-        UpdateParams(dt, sun.SunDirection, camBasis, camProjection, bloomOn, raysOn, dofOn);
+        Projection camInvProjection = UpdateParams(
+            reduceDt, sun.SunDirection, camBasis, camProjection, bloomOn, raysOn, dofOn);
         _frameProjection = camProjection;
         _frameDof = dofOn;
-        Reduce();
-        _rd.BufferClear(_histogramBuffer, 0, HistogramBytes);
+        if (meterThisFrame)
+        {
+            Reduce();
+            _rd.BufferClear(_histogramBuffer, 0, HistogramBytes);
+        }
 
         bool staged = _colourRoute == Engine_PostFxModel.ColourRoute.Staged;
         if (staged && !_staging.IsValid)
@@ -1184,6 +1199,9 @@ public partial class Engine_PostFxEffect : CompositorEffect
             Rid depth = buffers.GetDepthLayer(view);
             if (!colour.IsValid || !depth.IsValid) continue;
             Projection projection = sceneData is not null ? sceneData.GetViewProjection(view) : camProjection;
+            Projection invProjection = view == 0 && projection == camProjection
+                ? camInvProjection
+                : projection.Inverse();
             bool sunOnScreen = TrySunScreenUv(
                 sun.SunDirection, camBasis, projection, out Vector2 sunUv);
 
@@ -1203,10 +1221,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 HighlightTargets(camBasis, camOrigin, projection))
             {
                 BeginBatch();
-                HighlightPrep(layer, depth, projection);
+                HighlightPrep(layer, depth, invProjection);
                 HighlightBlur(_glowHSet, _glow[0], _glow[1], new Vector2I(1, 0), scale);
                 HighlightBlur(_glowVSet, _glow[1], _glow[0], new Vector2I(0, 1), scale);
-                HighlightComposite(colour, depth, layer, size, projection);
+                HighlightComposite(colour, depth, layer, size, invProjection);
             }
 
             // The additive effects layer joins here, before anything reads the colour: the
@@ -1220,10 +1238,20 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 AddLayer(colour, size, additive);
             }
 
-            VolumetricShafts(colour, depth, size, camBasis, camOrigin, projection);
+            if (!ultraLowPost)
+            {
+                VolumetricShafts(colour, depth, size, camBasis, camOrigin, projection, invProjection);
+            }
+            else
+            {
+                _shaftHistoryValid = false;
+            }
 
-            BeginBatch();
-            Downscale4(colour, size);
+            if (meterThisFrame || bloomOn || dofOn || raysOn)
+            {
+                BeginBatch();
+                Downscale4(colour, size);
+            }
 
             // THE RAYS ARE A RADIAL BLUR OF THE SUN LAYER — not of the scene, and not of a
             // synthesized beams billboard. Decoded from the frame segment (sub_821CB750): the
@@ -1264,7 +1292,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             // The GLOW LAYER: every stated halo, rasterised with the scene depth in hand. Its
             // only consumer is the brightcut (the guest's off_8331A9CC feeds nothing else), so
             // with bloom off it need not exist at all.
-            if (!bloomOn || !HaloLayer(depth, camBasis, camOrigin, projection))
+            if (!bloomOn || !HaloLayer(depth, camBasis, camOrigin, projection, invProjection))
             {
                 ClearOcclIfDirty();
             }
@@ -1301,7 +1329,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 BeginBatch();
                 if (!ClassicPost)
                 {
-                    DofDownscale(colour, depth, size, projection.Inverse());
+                    DofDownscale(colour, depth, size, invProjection);
                 }
                 Gauss(_gaussDofHSet, _quarter, _dof[0], new Vector2I(1, 0), _dofWeightsH);
                 Gauss(_gaussDofVSet, _dof[0], _dof[1], new Vector2I(0, 1), _dofWeightsV);
@@ -1317,8 +1345,11 @@ public partial class Engine_PostFxEffect : CompositorEffect
             }
 
             BeginBatch();
-            Composite(colour, depth, size, projection.Inverse());
-            Histogram();
+            Composite(colour, depth, size, invProjection);
+            if (meterThisFrame)
+            {
+                Histogram();
+            }
             if (_trapRatio > 0f && view == 0)
             {
                 TrapCapture(colour, size);
@@ -1335,7 +1366,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
         _firstFrame = false;
         _historyResetSeen = _historyResetGeneration;
-        _histogramValid = true;
+        if (meterThisFrame)
+        {
+            _histogramValid = true;
+        }
 
         if (_trapRatio > 0f)
         {
@@ -1491,7 +1525,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         return dt;
     }
 
-    private void UpdateParams(
+    private Projection UpdateParams(
         float dt, Vector3 sunDirection, Basis camBasis, Projection camProjection,
         bool bloomOn, bool raysOn, bool dofOn)
     {
@@ -1559,6 +1593,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
         System.Buffer.BlockCopy(p, 0, _paramsBytes, 0, ParamsBytes);
         _rd!.BufferUpdate(_paramsBuffer, 0, ParamsBytes, _paramsBytes);
+        return inverse;
     }
 
     private static void Set(float[] p, int slot, float x, float y, float z, float w)
@@ -1576,7 +1611,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     }
 
     private void VolumetricShafts(
-        Rid colour, Rid depth, Vector2I size, Basis camBasis, Vector3 camOrigin, Projection projection)
+        Rid colour, Rid depth, Vector2I size, Basis camBasis, Vector3 camOrigin, Projection projection, in Projection inverse)
     {
         if (Engine_PostFxParams.VolumetricShaftScale <= 1e-4f ||
             !_volShaftsPipeline.IsValid || !_volUpsamplePipeline.IsValid ||
@@ -1617,7 +1652,6 @@ public partial class Engine_PostFxEffect : CompositorEffect
         Vector3 forward = (-camBasis.Z).Normalized();
         Vector3 right = camBasis.X.Normalized();
         Vector3 up = camBasis.Y.Normalized();
-        Projection inverse = projection.Inverse();
         float invAtlasSize = 1.0f / Math.Max(atlasRes, 1);
 
         float[] s = _shaftScratch;
@@ -1695,7 +1729,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             shaftSet.Replace(rd, depth, shadowAtlas, _volShaftsShader, new[]
             {
                 Sampler(_nearestSampler, depth, 0),
-                Sampler(_linearSampler, shadowAtlas, 1),
+                Sampler(_nearestSampler, shadowAtlas, 1),
                 Sampler(_linearSampler, _shaftHalf[prevIdx], 2),
                 Sampler(_nearestSampler, _shaftDepthHalf[prevIdx], 3),
                 Image(_shaftHalf[currIdx], 4),
@@ -1981,7 +2015,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         return _glow[0].IsValid && _glow[1].IsValid;
     }
 
-    private void HighlightPrep(Rid layer, Rid depth, Projection projection)
+    private void HighlightPrep(Rid layer, Rid depth, in Projection inverse)
     {
         RenderingDevice rd = _rd!;
         if (_highlightPrepDepth != depth || !_highlightPrepSet.Matches(rd, layer, _glow[0]))
@@ -1996,7 +2030,6 @@ public partial class Engine_PostFxEffect : CompositorEffect
             _highlightPrepDepth = depth;
         }
 
-        Projection inverse = projection.Inverse();
         byte[] push = _pushWide;
         BitConverter.TryWriteBytes(push.AsSpan(0), _glowSize.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), _glowSize.Y);
@@ -2042,7 +2075,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     /// per object at its nearest corner, blended ONE / INVSRCALPHA. See
     /// <c>fable_postfx_highlightcomposite.glsl</c>.
     /// </summary>
-    private void HighlightComposite(Rid colour, Rid depth, Rid layer, Vector2I size, Projection projection)
+    private void HighlightComposite(Rid colour, Rid depth, Rid layer, Vector2I size, in Projection inverse)
     {
         RenderingDevice rd = _rd!;
         if (!_highlightCompositeSet.Matches(rd, colour, layer))
@@ -2057,7 +2090,6 @@ public partial class Engine_PostFxEffect : CompositorEffect
             });
         }
 
-        Projection inverse = projection.Inverse();
         byte[] push = _pushWide;
         BitConverter.TryWriteBytes(push.AsSpan(0), size.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), size.Y);
@@ -2082,7 +2114,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         {
             _downscale4Set.Replace(rd, colour, default, _downscale4Shader, new RDUniform[]
             {
-                Image(colour, 0),
+                Sampler(_linearSampler, colour, 0),
                 Image(_quarter, 1),
                 Buffer(_stateBuffer, 2),
             });
@@ -2165,7 +2197,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     /// bright pass — a lamp's glow blooms but never brightens the scene draw, and a wall kills
     /// it per pixel. False = nothing visible; the caller clears the layer instead.
     /// </summary>
-    private bool HaloLayer(Rid depth, Basis camBasis, Vector3 camOrigin, Projection projection)
+    private bool HaloLayer(Rid depth, Basis camBasis, Vector3 camOrigin, Projection projection, in Projection inverse)
     {
         Refii.Fx.Engine_PostFxHalos.Snapshot(_haloSnapshot, out Rid spriteArray);
         if (_haloSnapshot.Count == 0)
@@ -2271,7 +2303,6 @@ public partial class Engine_PostFxEffect : CompositorEffect
             });
         }
 
-        Projection inverse = projection.Inverse();
         Engine_PostFxParams.GetVistaOcean(out bool oceanActive, out float oceanY);
         Vector4 waterPlane = Engine_PostFxParams.BuildWaterPlanePush(oceanActive, oceanY, camOrigin, camBasis, px, py);
         byte[] push = _pushHalo;
@@ -2456,7 +2487,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 FreeSet(ref _trapRingSets[i]);
                 _trapRingSets[i] = rd.UniformSet(new RDUniform[]
                 {
-                    Image(colour, 0),
+                    Sampler(_linearSampler, colour, 0),
                     Image(_trapRing[i], 1),
                     Buffer(_trapUnitState, 2),
                 }, _downscale4Shader, 0);

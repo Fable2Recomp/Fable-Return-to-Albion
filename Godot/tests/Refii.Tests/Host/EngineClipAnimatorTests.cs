@@ -609,4 +609,32 @@ public class EngineClipAnimatorTests
         AssertThat(Refii.Game.GameEntities.VisibleExtentCadence(heldStreak: 2, highlighted: false)).IsEqual(300);
         AssertThat(Refii.Game.GameEntities.VisibleExtentCadence(heldStreak: 1, highlighted: false)).IsEqual(30);
     }
+
+    [TestCase]
+    public void TestShadowDirtyBitsetCapacityAndMultiWordAccess()
+    {
+        ulong[] bits = System.Array.Empty<ulong>();
+        Engine_ClipAnimator.EnsureBitCapacity(ref bits, 0);
+        AssertThat(bits.Length).IsEqual(0);
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 0)).IsFalse();
+
+        Engine_ClipAnimator.EnsureBitCapacity(ref bits, 65);
+        AssertThat(bits.Length).IsEqual(2);
+        Engine_ClipAnimator.SetBit(bits, 0);
+        Engine_ClipAnimator.SetBit(bits, 63);
+        Engine_ClipAnimator.SetBit(bits, 64);
+
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 0)).IsTrue();
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 63)).IsTrue();
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 64)).IsTrue();
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 62)).IsFalse();
+
+        // Growing capacity preserves earlier dirty bits.
+        Engine_ClipAnimator.EnsureBitCapacity(ref bits, 130);
+        AssertThat(bits.Length).IsEqual(3);
+        Engine_ClipAnimator.SetBit(bits, 127);
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 0)).IsTrue();
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 64)).IsTrue();
+        AssertBool(Engine_ClipAnimator.HasBit(bits, 127)).IsTrue();
+    }
 }

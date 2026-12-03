@@ -69,7 +69,7 @@ public partial class Engine_PostFxHalos : Node
 	/// </summary>
 	public readonly record struct SkyHalo(
 		Vector3 Direction, float Distance, float WorldHalf, Vector3 Colour, Texture2D? Sprite, bool Active,
-		float SpriteU0 = 0f, float SpriteU1 = 1f, int LunarPhase = -1);
+		float SpriteU0 = 0f, float SpriteU1 = 1f, int LunarPhase = -1, Image? SpriteImage = null);
 
 	private static readonly Refii.Core.Engine_TracedLock Gate = new("post-FX halos");
 	private static readonly List<Halo> Entries = new();
@@ -182,6 +182,8 @@ public partial class Engine_PostFxHalos : Node
 	private Rid _arrayRd;
 	private bool _arrayDirty;
 
+	public override void _Ready() => ProcessPriority = 540;
+
 	public override void _ExitTree()
 	{
 		if (_current == this)
@@ -194,6 +196,36 @@ public partial class Engine_PostFxHalos : Node
 			Published.Clear();
 			_publishedArray = default;
 		}
+	}
+
+	/// <summary>
+	/// True when this frame's halos go unbuilt because the post chain does not composite or consume
+	/// bloom (<see cref="Refii.Lighting.Engine_PostFxParams.HalosConsumed"/>). Prunes freed lights and clears published state.
+	/// </summary>
+	private static bool SkipUnseen()
+	{
+		if (Refii.Lighting.Engine_PostFxParams.HalosConsumed)
+		{
+			return false;
+		}
+
+		using (Gate.Hold())
+		{
+			for (int i = Entries.Count - 1; i >= 0; i--)
+			{
+				if (!GodotObject.IsInstanceValid(Entries[i].Light))
+				{
+					Entries.RemoveAt(i);
+				}
+			}
+
+			if (Published.Count != 0)
+			{
+				Published.Clear();
+			}
+		}
+
+		return true;
 	}
 
 	public override void _Process(double delta)
@@ -345,7 +377,7 @@ public partial class Engine_PostFxHalos : Node
 
 			_build.Add(new WorldHalo(
 				eye + (direction.Normalized() * halo.Distance), colour, halo.WorldHalf,
-				LayerForSprite(halo.Sprite, halo.SpriteU0, halo.SpriteU1, halo.LunarPhase)));
+				LayerForSprite(halo.Sprite, halo.SpriteU0, halo.SpriteU1, halo.LunarPhase, halo.SpriteImage)));
 		}
 
 		if (_arrayDirty)
@@ -458,7 +490,7 @@ public partial class Engine_PostFxHalos : Node
 	/// <summary>The array layer for an already-loaded sprite (the celestial textures), cropped
 	/// to its horizontal window <paramref name="u0"/>..<paramref name="u1"/> first; −1 for none
 	/// or one that will not decode.</summary>
-	private float LayerForSprite(Texture2D? sprite, float u0, float u1, int lunarPhase = -1)
+	private float LayerForSprite(Texture2D? sprite, float u0, float u1, int lunarPhase = -1, Image? cpuImage = null)
 	{
 		if (sprite is null || !GodotObject.IsInstanceValid(sprite))
 		{
@@ -472,7 +504,9 @@ public partial class Engine_PostFxHalos : Node
 		}
 
 		float layer = -1f;
-		Image? image = Refii.Core.Engine_ServerSyncs.Image(sprite);
+		Image? image = cpuImage is not null && !cpuImage.IsEmpty()
+			? cpuImage.Duplicate() as Image
+			: Refii.Core.Engine_ServerSyncs.Image(sprite);
 		if (image is not null && !image.IsEmpty())
 		{
 			if (image.IsCompressed())

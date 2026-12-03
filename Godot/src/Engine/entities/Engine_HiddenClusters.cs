@@ -554,7 +554,7 @@ public static class Engine_HiddenClusters
 			if (!ReferenceEquals(shown, variant))
 			{
 				WriteOverrides(node, state, UInt128.Zero);
-				Refii.AndroidRuntime.AndroidCharacterLevers.BeforeMeshSwap(node);
+				Engine_CharacterLevers.BeforeMeshSwap(node);
 				node.Mesh = variant;
 				Engine_BodyVariants.NoteShown(node, source!, variant);
 				state.ShownSource = source;
@@ -570,7 +570,7 @@ public static class Engine_HiddenClusters
 		state.PresentedShows = source ?? shown;
 		if (source is not null && !ReferenceEquals(shown, source))
 		{
-			Refii.AndroidRuntime.AndroidCharacterLevers.BeforeMeshSwap(node);
+			Engine_CharacterLevers.BeforeMeshSwap(node);
 			node.Mesh = source;
 			state.Written = UInt128.Zero;
 			Refii.Models.Engine_ClassicTransfer.Apply(node);

@@ -39,14 +39,39 @@ public static class Engine_MdlSurfaceArrays
 	/// <summary>Serialises the metadata writes and reads; a mesh can be read on several workers at once.</summary>
 	private static readonly object Gate = new();
 
+	private sealed class TrackedMeshBytes
+	{
+		public readonly Dictionary<int, long> PerSurface = new();
+		public long Total;
+
+		public long ReleaseAll()
+		{
+			long removed = System.Threading.Interlocked.Exchange(ref Total, 0);
+			PerSurface.Clear();
+			System.GC.SuppressFinalize(this);
+			return removed;
+		}
+
+		~TrackedMeshBytes()
+		{
+			long remaining = System.Threading.Interlocked.Exchange(ref Total, 0);
+			if (remaining > 0)
+			{
+				System.Threading.Interlocked.Add(ref _recordedBytes, -remaining);
+			}
+		}
+	}
+
+	private static readonly ConditionalWeakTable<Mesh, TrackedMeshBytes> RecordedBytesByMesh = new();
+
 	private static long _recordedBytes;
 	private static int _readbacks;
 
 	/// <summary>Surfaces read back from the GPU because no builder recorded them. Run total.</summary>
 	public static int Readbacks => _readbacks;
 
-	/// <summary>Estimated bytes of surface arrays recorded this run, including meshes since freed.</summary>
-	public static long RecordedBytes => System.Threading.Interlocked.Read(ref _recordedBytes);
+	/// <summary>Estimated bytes of live surface arrays currently recorded (released on <see cref="Forget"/> and GC collection).</summary>
+	public static long RecordedBytes => System.Math.Max(0L, System.Threading.Interlocked.Read(ref _recordedBytes));
 
 	/// <summary>
 	/// Adds a surface to <paramref name="mesh"/> and records its arrays. The format carries the
@@ -68,7 +93,7 @@ public static class Engine_MdlSurfaceArrays
 		ArrayMesh mesh, Mesh.PrimitiveType primitive, Godot.Collections.Array arrays,
 		Godot.Collections.Dictionary? lods, float[]? levelTable)
 	{
-		Godot.Collections.Array built = Refii.AndroidRuntime.AndroidLeanTreeStreams.ForGodot(arrays);
+		Godot.Collections.Array built = Refii.Models.Engine_MdlTreeStreams.ForGodot(arrays);
 		int countBefore = mesh.GetSurfaceCount();
 		Refii.Core.Engine_ArrayMeshes.AddSurface(
 			mesh,
@@ -76,7 +101,7 @@ public static class Engine_MdlSurfaceArrays
 			built,
 			null,
 			lods,
-			Engine_MdlTransfer.FormatOf(built) | Refii.AndroidRuntime.AndroidMeshCompression.FlagFor(primitive, built));
+			Engine_MdlTransfer.FormatOf(built) | Engine_MeshCompression.FlagFor(primitive, built));
 		int countAfter = mesh.GetSurfaceCount();
 		if (countAfter <= countBefore)
 		{
@@ -120,7 +145,7 @@ public static class Engine_MdlSurfaceArrays
 		ArrayMesh mesh, Mesh.PrimitiveType primitive, Godot.Collections.Array arrays,
 		Godot.Collections.Dictionary? lods, float[]? levelTable = null)
 	{
-		Godot.Collections.Array built = Refii.AndroidRuntime.AndroidLeanTreeStreams.ForGodot(arrays);
+		Godot.Collections.Array built = Refii.Models.Engine_MdlTreeStreams.ForGodot(arrays);
 		int countBefore = mesh.GetSurfaceCount();
 		Refii.Core.Engine_ArrayMeshes.AddSurfaceDirect(
 			mesh,
@@ -128,7 +153,7 @@ public static class Engine_MdlSurfaceArrays
 			built,
 			null,
 			lods,
-			Engine_MdlTransfer.FormatOf(built) | Refii.AndroidRuntime.AndroidMeshCompression.FlagFor(primitive, built));
+			Engine_MdlTransfer.FormatOf(built) | Engine_MeshCompression.FlagFor(primitive, built));
 		int countAfter = mesh.GetSurfaceCount();
 		if (countAfter <= countBefore)
 		{
@@ -239,6 +264,36 @@ public static class Engine_MdlSurfaceArrays
 	}
 
 	/// <summary>
+	/// <summary>A surface's arrays, if already recorded on the mesh, as a shallow copy. Never reads back from the GPU.</summary>
+	public static bool TryGetRecorded(Mesh mesh, int surface, out Godot.Collections.Array arrays)
+	{
+		if (surface < 0)
+		{
+			arrays = new Godot.Collections.Array();
+			return false;
+		}
+
+		lock (Gate)
+		{
+			return TryGetRecordedLocked(mesh, surface, out arrays);
+		}
+	}
+
+	private static bool TryGetRecordedLocked(Mesh mesh, int surface, out Godot.Collections.Array arrays)
+	{
+		if (mesh.HasMeta(ArraysMeta) &&
+			mesh.GetMeta(ArraysMeta).AsGodotArray() is { } all &&
+			surface < all.Count && all[surface].VariantType == Variant.Type.Array)
+		{
+			arrays = all[surface].AsGodotArray().Duplicate(false);
+			return true;
+		}
+
+		arrays = new Godot.Collections.Array();
+		return false;
+	}
+
+	/// <summary>
 	/// A surface's arrays, as a copy the caller may modify. From the record when a builder made
 	/// one; otherwise read back from the GPU once and recorded.
 	/// </summary>
@@ -251,11 +306,9 @@ public static class Engine_MdlSurfaceArrays
 
 		lock (Gate)
 		{
-			if (mesh.HasMeta(ArraysMeta) &&
-				mesh.GetMeta(ArraysMeta).AsGodotArray() is { } all &&
-				surface < all.Count && all[surface].VariantType == Variant.Type.Array)
+			if (TryGetRecordedLocked(mesh, surface, out Godot.Collections.Array recorded))
 			{
-				return all[surface].AsGodotArray().Duplicate(false);
+				return recorded;
 			}
 		}
 
@@ -297,12 +350,24 @@ public static class Engine_MdlSurfaceArrays
 	/// <summary>Drops a mesh's recorded arrays and keeps its level table; a later <see cref="Of"/> reads back from the GPU.</summary>
 	public static void Forget(Mesh mesh)
 	{
+		long removed = 0;
 		lock (Gate)
 		{
 			if (mesh.HasMeta(ArraysMeta))
 			{
 				mesh.RemoveMeta(ArraysMeta);
 			}
+
+			if (RecordedBytesByMesh.TryGetValue(mesh, out TrackedMeshBytes? tracked))
+			{
+				removed = tracked.ReleaseAll();
+				RecordedBytesByMesh.Remove(mesh);
+			}
+		}
+
+		if (removed > 0)
+		{
+			System.Threading.Interlocked.Add(ref _recordedBytes, -removed);
 		}
 	}
 
@@ -373,6 +438,13 @@ public static class Engine_MdlSurfaceArrays
 			all[surface] = arrays;
 			mesh.SetMeta(ArraysMeta, all);
 
+			TrackedMeshBytes tracked = RecordedBytesByMesh.GetValue(mesh, static _ => new TrackedMeshBytes());
+			tracked.PerSurface.TryGetValue(surface, out long previousBytes);
+			tracked.PerSurface[surface] = bytes;
+			long delta = bytes - previousBytes;
+			tracked.Total += delta;
+			System.Threading.Interlocked.Add(ref _recordedBytes, delta);
+
 			if (lods is not null)
 			{
 				Godot.Collections.Array levels = mesh.HasMeta(LodsMeta)
@@ -387,8 +459,6 @@ public static class Engine_MdlSurfaceArrays
 				mesh.SetMeta(LodsMeta, levels);
 			}
 		}
-
-		System.Threading.Interlocked.Add(ref _recordedBytes, bytes);
 	}
 
 	/// <summary>The surface's arrays at their managed widths, from its format and lengths.</summary>

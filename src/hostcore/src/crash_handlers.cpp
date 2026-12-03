@@ -30,7 +30,6 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <set>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -53,12 +52,6 @@
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
-
-namespace rex {
-/// Defined in the runtime's logging.cpp and not declared by its header; the crash reporters
-/// need it, since a record left in spdlog's queue when the process dies is never written.
-void FlushLogging();
-}  // namespace rex
 #include <rex/system/kernel_state.h>
 
 #include "core/host_asset_reader.h"
@@ -154,17 +147,7 @@ void ResolvePath() {
     std::snprintf(g_path, sizeof(g_path), "%s", path.c_str());
 }
 
-void Append(int fd, const char* text) {
-    std::size_t left = std::strlen(text);
-    while (left > 0) {
-        const ssize_t written = ::write(fd, text, left);
-        if (written <= 0) {
-            return;
-        }
-        text += written;
-        left -= static_cast<std::size_t>(written);
-    }
-}
+void Append(int fd, const char* text) { refii_host_backtrace::WriteAll(fd, text); }
 
 /// Module and nearest symbol. A recompiled guest function names itself `sub_8XXXXXXX`,
 /// which is the address IDA wants; managed (JIT) code has no module at all.
@@ -205,23 +188,16 @@ void DescribeGuestThread(int fd) {
     std::snprintf(buffer, sizeof(buffer), "  guest tid=%u r1=%08X lr=%08X\n",
                   state->thread_id(), context->r1.u32, static_cast<uint32_t>(context->lr));
     Append(fd, buffer);
-    uint32_t sp = context->r1.u32;
-    for (int frame = 0; frame < 32 && sp >= 0x10000u && sp < 0xC0000000u; ++frame) {
-        uint32_t back = 0;
-        std::memcpy(&back, base + sp, sizeof(back));
-        back = __builtin_bswap32(back);
-        if (back == 0u || back <= sp || back >= 0xC0000000u) {
-            break;
-        }
-        uint32_t lr = 0;
-        std::memcpy(&lr, base + back - 8u, sizeof(lr));
-        lr = __builtin_bswap32(lr);
-        if (lr == 0u) {
-            break;
-        }
-        std::snprintf(buffer, sizeof(buffer), "  guest frame %08X\n", lr);
+    uint32_t frames[32];
+    const int count = RefiiWalkGuestStack(context->r1.u32, frames, 32, [base](uint32_t addr, uint32_t* out) {
+        uint32_t raw = 0;
+        std::memcpy(&raw, base + addr, sizeof(raw));
+        *out = __builtin_bswap32(raw);
+        return true;
+    });
+    for (int i = 0; i < count; ++i) {
+        std::snprintf(buffer, sizeof(buffer), "  guest frame %08X\n", frames[i]);
         Append(fd, buffer);
-        sp = back;
     }
 }
 
@@ -736,16 +712,13 @@ void WriteGuestThreadTableForHangReport(int fd) {
                               thread->main_thread() ? 'm' : '-', thread->is_running() ? 'r' : '-',
                               thread->thread() != nullptr ? thread->thread()->name().c_str() : "",
                               r1, lr);
-        uint32_t sp = r1;
-        for (int frame = 0; frame < 24 && n > 0 && static_cast<size_t>(n) + 12 < sizeof(line) &&
-                            sp >= 0x10000u && sp < 0xC0000000u;
-             ++frame) {
-            const uint32_t back = GuestWordAt(base, sp);
-            if (back == 0u || back <= sp || back >= 0xC0000000u) break;
-            const uint32_t saved = GuestWordAt(base, back - 8u);
-            if (saved == 0u) break;
-            n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), " %08X", saved);
-            sp = back;
+        uint32_t frames[24];
+        const int count = RefiiWalkGuestStack(r1, frames, 24, [base](uint32_t addr, uint32_t* out) {
+            *out = GuestWordAt(base, addr);
+            return *out != 0u;
+        });
+        for (int frame = 0; frame < count && n > 0 && static_cast<size_t>(n) + 12 < sizeof(line); ++frame) {
+            n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), " %08X", frames[frame]);
         }
         if (n > 0) {
             crash::Append(fd, line);

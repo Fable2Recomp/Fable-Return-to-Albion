@@ -31,11 +31,12 @@ public sealed class SprintCoherenceFeatureTests
 		public double MaxCameraSpeed;
 		public float MaxCameraOffsetError;
 		public long SnapsDelta;
+		public int MidStepTickBumpCount;
 	}
 
 	private sealed class GuestRamSim
 	{
-		private const double EvenStepWorkSeconds = 0.018;
+		private readonly double _evenStepWorkSeconds;
 		private const double OddStepWorkSeconds = 0.002;
 		private const double EarlyTickBumpOffsetSeconds = 0.004;
 		private const double LatePlacementWriteOffsetSeconds = 0.010;
@@ -57,9 +58,10 @@ public sealed class SprintCoherenceFeatureTests
 		private double _guestReadySec;
 		private ulong _startedSteps;
 
-		public GuestRamSim(double startSec)
+		public GuestRamSim(double startSec, double evenStepWorkSeconds = 0.018)
 		{
 			_guestReadySec = startSec;
+			_evenStepWorkSeconds = evenStepWorkSeconds;
 		}
 
 		public void EnqueueGrants(int granted, double atSec, bool holdInReadWindow)
@@ -103,7 +105,7 @@ public sealed class SprintCoherenceFeatureTests
 					StepInFlight = true;
 					_activeIsEven = (_startedSteps++ & 1UL) == 0UL;
 					_activeStartSec = _guestReadySec;
-					_activeEndSec = _activeStartSec + (_activeIsEven ? EvenStepWorkSeconds : OddStepWorkSeconds);
+					_activeEndSec = _activeStartSec + (_activeIsEven ? _evenStepWorkSeconds : OddStepWorkSeconds);
 					_bumpedTick = false;
 					_wrotePose = false;
 				}
@@ -153,7 +155,10 @@ public sealed class SprintCoherenceFeatureTests
 		bool holdReadWindow,
 		bool gateNoteRestated,
 		bool monotonicStamp,
-		double warmupSeconds = 2.0)
+		double warmupSeconds = 2.0,
+		double evenStepWorkSeconds = 0.018,
+		bool skipTornWalks = false,
+		bool periodicTornWalk = false)
 	{
 		ResetTimingSingletons();
 		long snapsBefore = Engine_TickTimeline.Snaps;
@@ -165,13 +170,13 @@ public sealed class SprintCoherenceFeatureTests
 			var camera = new Engine_TickTimeline();
 
 			double nowSec = 10.0;
-			var guest = new GuestRamSim(nowSec);
+			var guest = new GuestRamSim(nowSec, evenStepWorkSeconds);
 			var result = new SprintRunResult();
 
+			var sampleState = new HostBridge.GuestSampleState();
 			uint sampledGuestFrame = guest.RamGuestFrame;
 			uint sampledTick = guest.RamGameTick;
 			double sampledSimSeconds = guest.RamSimSeconds;
-			ulong lastQuiescentUsec = 0UL;
 
 			double simSeconds = 0.0;
 			double measuredStartSec = 0.0;
@@ -194,28 +199,46 @@ public sealed class SprintCoherenceFeatureTests
 				// the host read window is closed and the guest thread runs queued HF steps freely.
 				guest.AdvanceTo(frameStartSec, holdInReadWindow: false);
 
-				// 1. FrameStart: enter host read window and evaluate SampleGuestFrame().
-				bool defer = quiescentGate && HostBridge.ShouldDeferInFlightGuestSample(
-					isInGame: true,
-					guest.StepInFlight,
-					Engine_GuestFrame.Frame,
-					nowUsec,
-					lastQuiescentUsec);
-
-				if (defer)
+				// 1. FrameStart: enter host read window and evaluate production HostBridge.EvaluateGuestSample().
+				if (quiescentGate)
 				{
-					Engine_GuestFrame.Publish(Engine_GuestFrame.Frame);
+					HostBridge.GuestSampleDecision decision = HostBridge.EvaluateGuestSample(
+						ref sampleState,
+						inGame: true,
+						stepInFlight: guest.StepInFlight,
+						publishedGuestFrame: Engine_GuestFrame.Frame,
+						nowUsec: nowUsec,
+						readRawFrame: () => guest.RamGuestFrame,
+						readSimClock: () => (guest.RamSimSeconds, guest.RamGameTick));
+
+					if (decision.Deferred)
+					{
+						Engine_GuestFrame.Publish(Engine_GuestFrame.Frame);
+					}
+					else
+					{
+						sampledGuestFrame = decision.RawFrame;
+						if (!decision.KeepPreviousSimClock && decision.SimClock is { } sc)
+						{
+							sampledTick = sc.Tick;
+							sampledSimSeconds = sc.Seconds;
+						}
+
+						if (guest.StepInFlight && !decision.KeepPreviousSimClock &&
+							decision.SimClock is { } publishedSc &&
+							((2L * publishedSc.Tick) - sampledGuestFrame) > ((2L * 100u) - 200u) + 1L)
+						{
+							++result.MidStepTickBumpCount;
+						}
+
+						Engine_GuestFrame.Publish(sampledGuestFrame);
+					}
 				}
 				else
 				{
 					sampledGuestFrame = guest.RamGuestFrame;
 					sampledTick = guest.RamGameTick;
 					sampledSimSeconds = guest.RamSimSeconds;
-					if (!guest.StepInFlight)
-					{
-						lastQuiescentUsec = nowUsec;
-					}
-
 					Engine_GuestFrame.Publish(sampledGuestFrame);
 				}
 
@@ -235,28 +258,34 @@ public sealed class SprintCoherenceFeatureTests
 				Engine_TickClock.BeginFrame((long)nowUsec);
 				double drawTick = Engine_DrawnFrame.DrawTick;
 
-				// 2. HostEntityWalk + GameEntities.Drawn + GameWorld camera (~4 ms into frame).
+				// 2. HostEntityWalk + GameEntities.Drawn + GameWorld camera.
+				uint beforeWalkTick = guest.RamGameTick;
 				guest.AdvanceTo(frameWalkSec, holdReadWindow);
+				uint afterWalkTick = guest.RamGameTick;
+				bool tornWalk = skipTornWalks && (GameEntities.IsTornEntityWalk(beforeWalkTick, afterWalkTick) ||
+					(periodicTornWalk && (frame % 7 == 3)));
 				uint tick = Engine_TickClock.GuestGameTick;
 				bool stepComplete = Engine_GuestFrame.Changed;
 
 				if (stepComplete || body.Empty)
 				{
 					var statedHero = new Transform3D(Basis.Identity, new Vector3(guest.RamHeroX, 0f, 0f));
-					bool moved = !statedHero.Origin.IsEqualApprox(body.Newest.Origin) ||
-						!statedHero.Basis.IsEqualApprox(body.Newest.Basis);
-
 					if (body.Empty)
 					{
 						body.Reset(tick, statedHero);
 					}
-					else if (moved)
+					else if (!tornWalk)
 					{
-						double stamp = monotonicStamp
-							? GameEntities.ResolvePlacementStamp(tick, body.NewestTick, body.Empty, moved)
-							: tick;
-						body.Observe(stamp, statedHero);
-						Engine_DrawnFrame.NoteRestated();
+						bool moved = !statedHero.Origin.IsEqualApprox(body.Newest.Origin) ||
+							!statedHero.Basis.IsEqualApprox(body.Newest.Basis);
+						if (moved)
+						{
+							double stamp = monotonicStamp
+								? GameEntities.ResolvePlacementStamp(tick, body.NewestTick, body.Empty, moved)
+								: tick;
+							body.Observe(stamp, statedHero);
+							Engine_DrawnFrame.NoteRestated();
+						}
 					}
 				}
 
@@ -544,5 +573,142 @@ public sealed class SprintCoherenceFeatureTests
 		AssertThat(withFix.MinHeroSpeed).IsGreaterEqual(7.0);
 		AssertThat(withFix.MaxHeroSpeed).IsLessEqual(10.0);
 		AssertThat(withFix.SnapsDelta).IsEqual(0L);
+	}
+
+	/// <summary>
+	/// Reproduces the live Balanced Bowerstone cadence (44 ms / 25 ms frames against a 26 ms Even step)
+	/// where measuring deferral from the prior quiescent frame previously timed out immediately and
+	/// published mid-step <c>game + 0xFC</c> tick bumps (<c>skew = +2</c>).
+	/// </summary>
+	[TestCase]
+	public void SlowEvenStepAnd45MsHitch_DeferralStartsOnInFlightAndPreventsMidStepTickBump()
+	{
+		double[] pattern = { 0.044, 0.025, 0.025, 0.044, 0.037, 0.029 };
+		var frames = new double[360];
+		for (int i = 0; i < frames.Length; ++i)
+		{
+			frames[i] = pattern[i % pattern.Length];
+		}
+
+		SprintRunResult run = RunSprintSimulation(
+			frames,
+			quiescentGate: true,
+			holdReadWindow: true,
+			gateNoteRestated: true,
+			monotonicStamp: true,
+			evenStepWorkSeconds: 0.026,
+			skipTornWalks: true);
+
+		AssertThat(run.MidStepTickBumpCount).IsEqual(0);
+		AssertThat(run.MinHeroSpeed)
+			.OverrideFailureMessage($"SlowBalanced: MinHeroSpeed={run.MinHeroSpeed:F3}, MaxHeroSpeed={run.MaxHeroSpeed:F3}, Mean={run.MeanHeroSpeed:F3}, Snaps={run.SnapsDelta}")
+			.IsGreaterEqual(7.0);
+		AssertThat(run.MaxHeroSpeed).IsLessEqual(10.0);
+		AssertThat(run.SnapsDelta).IsEqual(0L);
+	}
+
+	/// <summary>
+	/// Exercises <see cref="HostBridge.EvaluateGuestSample"/> past <see cref="HostBridge.MaxInFlightSampleDeferUsec"/>
+	/// while <c>stepInFlight</c> remains true: unchanged <c>rawFrame</c> must keep the previous sim clock,
+	/// and an advanced <c>rawFrame</c> paired with an early <c>0x821c9044</c> tick bump must clamp down by 1 tick.
+	/// </summary>
+	[TestCase]
+	public void EmergencyFallbackWhileStepInFlight_ClampsEarlyTickBumpAndBlocksUnchangedFrameAdvance()
+	{
+		var state = new HostBridge.GuestSampleState();
+
+		// 1. Establish quiescent baseline: frame=72939, tick=2543562 (2*tick - frame == 5014185).
+		HostBridge.GuestSampleDecision q = HostBridge.EvaluateGuestSample(
+			ref state, inGame: true, stepInFlight: false, publishedGuestFrame: 0u,
+			nowUsec: 1_000_000UL, () => 72939u, () => (100.0, 2543562u));
+		AssertThat(q.Deferred).IsFalse();
+		AssertThat(q.KeepPreviousSimClock).IsFalse();
+		AssertThat(q.SimClock!.Value.Tick).IsEqual(2543562u);
+
+		// 2. Even step starts in flight 44 ms after quiescent frame: deferral begins NOW, so it defers!
+		HostBridge.GuestSampleDecision d1 = HostBridge.EvaluateGuestSample(
+			ref state, inGame: true, stepInFlight: true, publishedGuestFrame: 72939u,
+			nowUsec: 1_044_000UL, () => 72939u, () => (100.0, 2543563u));
+		AssertThat(d1.Deferred).IsTrue();
+
+		// 3. Past MaxInFlightSampleDeferUsec (70 ms) from first in-flight observation, rawFrame unchanged (#6/#18):
+		// must keep previous sim clock rather than publishing bumped game+0xFC tick 2543563.
+		HostBridge.GuestSampleDecision f1 = HostBridge.EvaluateGuestSample(
+			ref state, inGame: true, stepInFlight: true, publishedGuestFrame: 72939u,
+			nowUsec: 1_044_000UL + HostBridge.MaxInFlightSampleDeferUsec,
+			() => 72939u, () => (100.0 + (1.0 / 15.0), 2543563u));
+		AssertThat(f1.Deferred).IsFalse();
+		AssertThat(f1.KeepPreviousSimClock).IsTrue();
+		AssertThat(state.LastQuiescentRawFrame).IsEqual(72939u);
+		AssertThat(state.LastQuiescentTick).IsEqual(2543562u);
+
+		// 4. Past timeout with rawFrame advanced to 72941 (tick 2543563 completed) while next Even step
+		// already bumped game+0xFC to 2543564 (#3 live pattern): must clamp back down to 2543563!
+		HostBridge.GuestSampleDecision f2 = HostBridge.EvaluateGuestSample(
+			ref state, inGame: true, stepInFlight: true, publishedGuestFrame: 72939u,
+			nowUsec: 1_044_000UL + HostBridge.MaxInFlightSampleDeferUsec + 1_000UL,
+			() => 72941u, () => (100.0 + (2.0 / 15.0), 2543564u));
+		AssertThat(f2.Deferred).IsFalse();
+		AssertThat(f2.KeepPreviousSimClock).IsFalse();
+		AssertThat(f2.RawFrame).IsEqual(72941u);
+		AssertThat(f2.SimClock!.Value.Tick).IsEqual(2543563u);
+		AssertThat(state.LastQuiescentRawFrame).IsEqual(72939u);
+	}
+
+	/// <summary>
+	/// Verifies <see cref="GameEntities.IsTornEntityWalk"/> detects cross-tick walks and skipping
+	/// torn observations keeps drawn sprint velocity smooth without snaps.
+	/// </summary>
+	[TestCase]
+	public void TornEntityWalk_IsSkippedWithoutVelocitySpike()
+	{
+		AssertThat(GameEntities.IsTornEntityWalk(100u, 101u)).IsTrue();
+		AssertThat(GameEntities.IsTornEntityWalk(100u, 100u)).IsFalse();
+		AssertThat(GameEntities.IsTornEntityWalk(0u, 101u)).IsFalse();
+
+		SprintRunResult run = RunSprintSimulation(
+			BuildBowerstoneCadenceFrames(320),
+			quiescentGate: true,
+			holdReadWindow: true,
+			gateNoteRestated: true,
+			monotonicStamp: true,
+			skipTornWalks: true,
+			periodicTornWalk: true);
+
+		AssertThat(run.MinHeroSpeed).IsGreaterEqual(7.0);
+		AssertThat(run.MaxHeroSpeed).IsLessEqual(10.0);
+		AssertThat(run.SnapsDelta).IsEqual(0L);
+	}
+
+	/// <summary>
+	/// Guards native <c>HostReadActiveAt</c> in <c>rex_bridge_host.cpp</c> so the host read window
+	/// lasts up to two HF step periods (<c>2u * step</c>), keeping <c>GameEntities</c> (priority 500) protected.
+	/// </summary>
+	[TestCase]
+	public void NativeHostReadWindowExpiry_CoversProcessPriority500()
+	{
+		string? dir = AppContext.BaseDirectory;
+		string? path = null;
+		while (!string.IsNullOrEmpty(dir))
+		{
+			string candidate = System.IO.Path.Combine(dir, "src", "runtime", "src", "core", "rex_bridge_host.cpp");
+			if (System.IO.File.Exists(candidate))
+			{
+				path = candidate;
+				break;
+			}
+			dir = System.IO.Directory.GetParent(dir)?.FullName;
+		}
+
+		AssertThat(path).IsNotNull();
+		string src = System.IO.File.ReadAllText(path!);
+		int start = src.IndexOf("bool HostReadActiveAt(", StringComparison.Ordinal);
+		AssertThat(start).IsGreaterEqual(0);
+		int end = src.IndexOf("bool TryReleaseStepLocked(", start, StringComparison.Ordinal);
+		AssertThat(end).IsGreater(start);
+		string slice = src.Substring(start, end - start);
+
+		AssertThat(slice.Contains("2u * step", StringComparison.Ordinal)).IsTrue();
+		AssertThat(slice.Contains("step / 2u", StringComparison.Ordinal)).IsFalse();
 	}
 }

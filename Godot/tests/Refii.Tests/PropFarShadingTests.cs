@@ -59,12 +59,13 @@ public sealed class PropFarShadingTests
     [TestCase]
     public void TheHostTicksTheSweepEveryFrame()
     {
-        string host = File.ReadAllText(Path.GetFullPath(Path.Combine(Here(), "../../src/android/AndroidGameHost.cs")));
-        int process = host.IndexOf("public override void _Process(double delta)", System.StringComparison.Ordinal);
-        AssertThat(process).IsGreater(0);
-        int tick = host.IndexOf("Engine_PropFarShading.Tick(this);", process, System.StringComparison.Ordinal);
-        AssertThat(tick).IsGreater(process);
-        AssertThat(host.IndexOf("try", process, System.StringComparison.Ordinal)).IsGreater(tick);
+        string window = File.ReadAllText(Path.GetFullPath(Path.Combine(Here(), "../../src/game/GameWindow.cs")));
+        int winProcess = window.IndexOf("public override void _Process(double delta)", System.StringComparison.Ordinal);
+        AssertThat(winProcess).IsGreater(0);
+        int winFarTick = window.IndexOf("Engine_PropFarShading.Tick(this);", winProcess, System.StringComparison.Ordinal);
+        AssertThat(winFarTick).IsGreater(winProcess);
+        int winCardTick = window.IndexOf("Engine_TreeCards.Tick(this);", winProcess, System.StringComparison.Ordinal);
+        AssertThat(winCardTick).IsGreater(winFarTick);
     }
 
     private static string Here([CallerFilePath] string source = "") => Path.GetDirectoryName(source)!;

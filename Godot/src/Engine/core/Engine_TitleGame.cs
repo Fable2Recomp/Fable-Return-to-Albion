@@ -97,6 +97,9 @@ public abstract class Engine_TitleGame
 	/// </summary>
 	public virtual Godot.Node? CreateUi() => null;
 
+	/// <summary>Creates the title's touch controls overlay, or null when the title has none.</summary>
+	public virtual Godot.Control? CreateTouchControls() => null;
+
 	/// <summary>
 	/// Once the guest is up: the title's own nodes — its interactions, its feeds — added to the
 	/// session, and its UI pointed at the live guest.
@@ -454,6 +457,13 @@ public abstract class Engine_TitleGame
 
 	/// <summary>The title's string book in the running culture, for shared consumers resolving a Babel tag; null before it is read.</summary>
 	public virtual Refii.Text.Engine_BabelDatabase? Strings => null;
+
+	/// <summary>
+	/// Host-only menu labels that refer to a desktop, rewritten for mobile/handheld shells
+	/// that have no desktop to quit to (<see cref="Refii.Ui.Engine_UiHostLabels"/>).
+	/// </summary>
+	public virtual System.Collections.Generic.IReadOnlyDictionary<string, string> MobileHostLabels =>
+		Refii.Ui.Engine_UiHostLabels.None;
 
 	/// <summary>
 	/// A mod marker's icon names (<c>quest</c>, <c>gold</c>, <c>follow</c>…) to this title's own textures;

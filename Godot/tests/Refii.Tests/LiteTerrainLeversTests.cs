@@ -35,27 +35,26 @@ public sealed class LiteTerrainLeversTests
     {
         foreach (string key in Keys)
         {
-            RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == key);
+            RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == key);
             AssertThat(row).IsNotNull();
-            AssertThat(AndroidSettingNames.Keys.Contains(key)).IsTrue();
+            AssertThat(SettingMetadata.HasExplicit(key)).IsTrue();
         }
 
         // The picture-exact one defaults on, the rest off.
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainBitLoopKey).DefaultValue).IsEqual("true");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMaxLayersKey).DefaultValue).IsEqual("0");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMinWeightKey).DefaultValue).IsEqual("0");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainCliffSharpnessKey).DefaultValue).IsEqual("0");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainTrilinearKey).DefaultValue).IsEqual("false");
-        AssertThat(RuntimeCVarsAndroid.Tuning.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainVertexFogKey).DefaultValue).IsEqual("false");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainBitLoopKey).DefaultValue).IsEqual("true");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMaxLayersKey).DefaultValue).IsEqual("0");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainMinWeightKey).DefaultValue).IsEqual("0");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainCliffSharpnessKey).DefaultValue).IsEqual("0");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainTrilinearKey).DefaultValue).IsEqual("false");
+        AssertThat(RuntimeCVarSet.All.Single(d => d.Name == Engine_ShaderSpecialisation.TerrainVertexFogKey).DefaultValue).IsEqual("false");
     }
 
     [TestCase]
-    public void UnsetIsTheBitLoopAlone()
+    public void UnsetLeavesLeverDefinesEmpty()
     {
         Engine_ShaderSpecialisation.TerrainLevers levers = Read();
         AssertThat(levers).IsEqual(new Engine_ShaderSpecialisation.TerrainLevers(true, 0, 0.0, 0.0, false, false));
-        AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(true, levers))
-            .IsEqual(new[] { "FABLE_SPEC_TERRAIN_ONE_SAMPLE", "FABLE_LITE_TERRAIN_BIT_LOOP" });
+        AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(true, levers)).IsEmpty();
         AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(false, Read((Engine_ShaderSpecialisation.TerrainBitLoopKey, "false"))))
             .IsEmpty();
     }
@@ -85,8 +84,6 @@ public sealed class LiteTerrainLeversTests
             (Engine_ShaderSpecialisation.TerrainVertexFogKey, "true"));
         AssertThat(Engine_ShaderSpecialisation.TerrainLeverDefines(true, levers)).IsEqual(new[]
         {
-            "FABLE_SPEC_TERRAIN_ONE_SAMPLE",
-            "FABLE_LITE_TERRAIN_BIT_LOOP",
             "FABLE_LITE_TERRAIN_MAX_LAYERS",
             "FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE 2",
             "FABLE_LITE_TERRAIN_MIN_WEIGHT",
@@ -115,6 +112,6 @@ public sealed class LiteTerrainLeversTests
         AssertThat(code.Split("#define FABLE_LITE_TERRAIN_MAX_LAYERS\n").Length - 1).IsEqual(1);
         // A build stating a lever already (lite_extra_defines) is not given it twice.
         string again = Engine_ShaderSpecialisation.Compose(code, defines, false);
-        AssertThat(again.Split("#define FABLE_LITE_TERRAIN_BIT_LOOP").Length - 1).IsEqual(1);
+        AssertThat(again.Split("#define FABLE_LITE_TERRAIN_MAX_LAYERS\n").Length - 1).IsEqual(1);
     }
 }

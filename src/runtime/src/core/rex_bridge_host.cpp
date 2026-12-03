@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <filesystem>
@@ -116,6 +117,15 @@ uint64_t EffectiveReal(uint64_t real) {
 /// must stay lock-free; `g_locked_reads` shows whether it does.
 std::atomic<uint64_t> g_fast_reads{0};
 std::atomic<uint64_t> g_locked_reads{0};
+std::atomic<bool> g_trace_clock_reads{false};
+
+bool TraceClockReadsEnabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("REFII_TRACE_CLOCK_READS");
+    return value != nullptr && std::strcmp(value, "1") == 0;
+  }();
+  return enabled || g_trace_clock_reads.load(std::memory_order_relaxed);
+}
 
 /// A real-clock slice on this thread: while set, driven-mode reads answer the virtual tick
 /// plus the real time elapsed since the slice began, so a guest loop that runs "until now +
@@ -185,15 +195,16 @@ bool StepInFlightAt(uint64_t effective_real, uint64_t step) {
 }
 
 /// True while the host main thread is in its per-frame `_Process` read pass (`mode == -2`
-/// until `mode == -3` or `refii_bridge_rex_advance_time_base`), auto-expiring after half an
-/// HF step (`~16.7 ms`) so a stalled frame or exception never wedges deferred step release.
+/// until `mode == -3` or `refii_bridge_rex_advance_time_base`), auto-expiring after two HF
+/// step periods (`~66.7 ms`, matching `StepInFlightAt`) so a stalled frame or exception never
+/// wedges deferred step release while keeping `GameEntities` (`ProcessPriority = 500`) protected.
 bool HostReadActiveAt(uint64_t effective_real, uint64_t step) {
   if (!g_host_read_active.load(std::memory_order_relaxed)) {
     return false;
   }
 
   const uint64_t started = g_host_read_start_real.load(std::memory_order_relaxed);
-  const uint64_t expiry = step / 2u;
+  const uint64_t expiry = 2u * step;
   return expiry != 0u && (effective_real < started || (effective_real - started) < expiry);
 }
 
@@ -506,25 +517,26 @@ extern "C" uint64_t refii_bridge_rex_query_guest_tick_count(void) {
     const uint64_t seen_grant = g_last_grant_real.load(std::memory_order_relaxed);
     const uint64_t current = g_virtual_ticks.load(std::memory_order_relaxed);
     const bool watchdog_due = WatchdogDue(effective_real, real, seen_grant, step);
+    const uint64_t ceiling = effective_real + (kMaxLeadSteps * step);
     const bool drain_ready = g_pending_steps.load(std::memory_order_relaxed) != 0u &&
                              !StepInFlightAt(effective_real, step) &&
-                             !HostReadActiveAt(effective_real, step);
+                             !HostReadActiveAt(effective_real, step) &&
+                             (current + step <= ceiling);
     if (current != 0u && !watchdog_due && !drain_ready) {
-      if (!g_time_base_frozen.load(std::memory_order_relaxed)) {
+      if (!g_time_base_frozen.load(std::memory_order_relaxed) &&
+          g_last_seen_real.load(std::memory_order_relaxed) != effective_real) {
         g_last_seen_real.store(effective_real, std::memory_order_relaxed);
       }
-#if !defined(__ANDROID__)
-      // Diagnostics only, and a cache line every guest thread's clock read would write: not
-      // on Android, where the guest is CPU-bound (the read share then reports zero).
-      g_fast_reads.fetch_add(1u, std::memory_order_relaxed);
-#endif
+      if (TraceClockReadsEnabled()) {
+        g_fast_reads.fetch_add(1u, std::memory_order_relaxed);
+      }
       return current;
     }
   }
 
-#if !defined(__ANDROID__)
-  g_locked_reads.fetch_add(1u, std::memory_order_relaxed);
-#endif
+  if (TraceClockReadsEnabled()) {
+    g_locked_reads.fetch_add(1u, std::memory_order_relaxed);
+  }
   std::lock_guard lock(g_time_mutex);
   const uint64_t lock_raw = ::rex::chrono::Clock::QueryGuestTickCount();
   const uint64_t effective_real = EffectiveReal(lock_raw);

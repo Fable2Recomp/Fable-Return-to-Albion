@@ -145,20 +145,25 @@ public static class RuntimeConfig
     {
         error = string.Empty;
         SortedDictionary<string, string> values = ReadValues(configPath);
-        bool changed = !File.Exists(configPath);
+        bool existed = File.Exists(configPath);
+        bool changed = !existed;
+        bool forwardPlus = (SettingMetadata.ActiveCapabilities & SettingCapabilities.ForwardPlus) != 0;
 
         changed |= PopulateDefaultRoots(values, configPath);
-        changed |= AdoptFixtureShadowDefault(values);
-        changed |= AdoptVolumetricFogAndInteriorFogDefault(values);
+        changed |= AdoptFixtureShadowDefault(values, existed, forwardPlus);
+        changed |= AdoptVolumetricFogAndInteriorFogDefault(values, existed, forwardPlus);
 
-        if (!File.Exists(configPath))
+        if (!existed)
         {
-            DesktopGraphicsPresets.ApplyInitialPresetOnce(values);
-            DetectAndApplyHdrDefaults(values);
+            GraphicsPresets.ApplyInitialPresetOnce(values);
+            if ((SettingMetadata.ActiveCapabilities & SettingCapabilities.ForwardPlus) != 0)
+            {
+                DetectAndApplyHdrDefaults(values);
+            }
         }
         else
         {
-            changed |= DesktopGraphicsPresets.Upgrade(values);
+            changed |= GraphicsPresets.Upgrade(values);
         }
 
         return changed ? WriteValuesForTitle(title, configPath, values, out error) : true;
@@ -244,15 +249,18 @@ public static class RuntimeConfig
     /// triggers adds it, so its absence marks a file from before — a player who turns fixture
     /// shadows off afterwards keeps them off.
     /// </summary>
-    private static bool AdoptFixtureShadowDefault(IDictionary<string, string> values)
+    private static bool AdoptFixtureShadowDefault(IDictionary<string, string> values, bool existed, bool forwardPlus)
     {
-        if (values.Count == 0 || values.ContainsKey("placed_light_shadows_world"))
+        if (!existed || values.Count == 0 || values.ContainsKey("placed_light_shadows_world"))
         {
             return false;
         }
 
         values["placed_light_shadows_world"] = "false";
-        values["placed_light_shadows"] = "true";
+        if (forwardPlus)
+        {
+            values["placed_light_shadows"] = "true";
+        }
         return true;
     }
 
@@ -260,12 +268,12 @@ public static class RuntimeConfig
     /// `interior_fog_scale` was previously defaulted to 0.2 as a workaround for the GDB root
     /// schema prototype inheritance bug (`Fogging` record `0xD3516348` returning 0.0 for unstated
     /// distances). With authentic per-level fog extraction restored, the normalized default is 1.0.
-    /// ONE SHOT: `volumetric_fog` arrived in the same change, so its absence in an existing
+    /// ONE SHOT: `volumetric_fog` arrived in the same change, so its absence in an existing Forward+
     /// refii.toml marks a file from before and upgrades an untouched 0.2 to 1.0 once.
     /// </summary>
-    private static bool AdoptVolumetricFogAndInteriorFogDefault(IDictionary<string, string> values)
+    private static bool AdoptVolumetricFogAndInteriorFogDefault(IDictionary<string, string> values, bool existed, bool forwardPlus)
     {
-        if (values.Count == 0 || values.ContainsKey("volumetric_fog"))
+        if (!existed || !forwardPlus || values.Count == 0 || values.ContainsKey("volumetric_fog"))
         {
             return false;
         }
@@ -365,12 +373,7 @@ public static class RuntimeConfig
         }
 
         // Bookkeeping for the presets, not a choice.
-        if (definition.Name is GraphicsPresets.RevisionKey or DesktopGraphicsPresets.RevisionKey)
-        {
-            return false;
-        }
-
-        if (!Refii.AndroidRuntime.AndroidLauncherSettings.Shows(definition.Name))
+        if (definition.Name is GraphicsPresets.RevisionKey or GraphicsPresets.LegacyDesktopKey or GraphicsPresets.LegacyDesktopRevisionKey)
         {
             return false;
         }
@@ -383,8 +386,7 @@ public static class RuntimeConfig
     /// nobody can act on should not sit in the file implying it does something.
     /// </summary>
     public static bool ShouldWriteCVar(RuntimeCVarDefinition definition) =>
-        GraphicsPresets.ShouldWrite(definition.Name) &&
-        DesktopGraphicsPresets.ShouldWrite(definition.Name) &&
+        definition.IsSupportedBy(SettingMetadata.ActiveCapabilities) &&
         (!IsRetiredNativeCategory(definition.Category) || IsDisplayCVar(definition.Name));
 
     /// <summary>The settings panel's name for everything the player tunes about the picture.</summary>
@@ -542,6 +544,30 @@ public static class RuntimeConfig
         }
 
         return value is "true" or "false" ? value : "false";
+    }
+
+    internal static bool SameValue(string actual, string expected)
+    {
+        string a = actual.Trim().Trim('"').Trim();
+        string b = expected.Trim().Trim('"').Trim();
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if ((a is "true" or "false" or "1" or "0" or "on" or "off" or "yes" or "no") &&
+            (b is "true" or "false" or "1" or "0" or "on" or "off" or "yes" or "no"))
+        {
+            return NormalizeBoolValue(a) == NormalizeBoolValue(b);
+        }
+
+        if (double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out double da) &&
+            double.TryParse(b, NumberStyles.Float, CultureInfo.InvariantCulture, out double db))
+        {
+            return Math.Abs(da - db) < 1e-4;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -721,13 +747,103 @@ public static class RuntimeConfig
     internal static string FormatTomlValue(RuntimeCVarDefinition definition, string rawValue) =>
         definition.Type switch
         {
-            RuntimeCVarType.Bool => definition.Name == "occlusion_culling" &&
-                rawValue.Trim().Trim('"').Equals("auto", StringComparison.OrdinalIgnoreCase)
-                    ? EscapeTomlString("auto")
-                    : NormalizeBoolValue(rawValue),
+            RuntimeCVarType.Bool => NormalizeBoolValue(rawValue),
             RuntimeCVarType.String => EscapeTomlString(rawValue),
             _ => string.IsNullOrEmpty(rawValue) ? definition.DefaultValue : rawValue,
         };
+
+    internal static readonly HashSet<string> PerTitleSharedExclusions = new(StringComparer.Ordinal)
+    {
+        "game_data_root", "update_data_root", "cache_root", "user_data_root",
+    };
+
+    private static readonly string[] MigrationMarkers = { "placed_light_shadows_world" };
+
+    /// <summary>
+    /// Copies what changed in one title's runtime configuration to the other titles' beside it,
+    /// for every shared setting (excluding per-title roots). Also upgrades any sibling still on an
+    /// older preset revision.
+    /// </summary>
+    public static bool ShareWithOtherTitles(
+        string config,
+        IReadOnlyDictionary<string, string> before,
+        IReadOnlyDictionary<string, string> after)
+    {
+        string directory = Path.GetDirectoryName(Path.GetFullPath(config)) ?? string.Empty;
+        string fileName = Path.GetFileName(config);
+        if (!System.Linq.Enumerable.Any(
+                Refii.Core.Engine_Title.All,
+                title => string.Equals(title.ConfigFileName, fileName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        bool ok = true;
+        foreach (Refii.Core.Engine_Title title in Refii.Core.Engine_Title.All)
+        {
+            if (string.Equals(title.ConfigFileName, fileName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            bool Shared(string key) =>
+                !PerTitleSharedExclusions.Contains(key) &&
+                RuntimeCVarSet.TryGet(key, out RuntimeCVarDefinition? definition) &&
+                definition.OwnerTitle == null &&
+                definition.AppliesTo(title);
+
+            string other = Path.Combine(directory, title.ConfigFileName);
+            try
+            {
+                bool exists = File.Exists(other);
+                SortedDictionary<string, string> values = exists
+                    ? ReadValues(other)
+                    : new SortedDictionary<string, string>(StringComparer.Ordinal);
+                bool changed = !exists;
+                if (exists)
+                {
+                    changed |= GraphicsPresets.Upgrade(values);
+                }
+
+                foreach ((string key, string value) in after)
+                {
+                    if (!Shared(key))
+                    {
+                        continue;
+                    }
+
+                    bool changedHere = !exists || !before.TryGetValue(key, out string? was) || was != value;
+                    if (!changedHere || (values.TryGetValue(key, out string? there) && there == value))
+                    {
+                        continue;
+                    }
+
+                    values[key] = value;
+                    changed = true;
+                }
+
+                foreach (string marker in MigrationMarkers)
+                {
+                    if (after.TryGetValue(marker, out string? done) && !values.ContainsKey(marker))
+                    {
+                        values[marker] = done;
+                        changed = true;
+                    }
+                }
+
+                if (changed && !WriteValuesForTitle(title, other, values, out _))
+                {
+                    ok = false;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                ok = false;
+            }
+        }
+
+        return ok;
+    }
 
     private static string NormalizeGameDataRootValue(string value, string configPath)
     {

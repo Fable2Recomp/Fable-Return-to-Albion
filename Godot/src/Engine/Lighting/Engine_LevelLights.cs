@@ -333,9 +333,49 @@ public static class Engine_LevelLights
 	/// </summary>
 	private static readonly List<Light3D> FxRegistry = new();
 
+	private static readonly HashSet<string> RelevantConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+	{
+		"graphics_preset",
+		"placed_light_scale",
+		"placed_light_range",
+		"placed_light_reach_scale",
+		"placed_light_fade",
+		"placed_light_limit",
+		"placed_light_shadows",
+		"placed_shadow_limit",
+		"placed_shadow_range",
+		"building_interior_light_scale",
+		"building_interior_light_reach_scale",
+		"floating_light_softness",
+		"ambient_scale",
+		"interior_ambient_scale",
+		"building_interior_ambient_scale",
+		"screen_space_ao",
+		"baked_ao_enabled",
+		"baked_ao_strength",
+		"ao_light_affect",
+		"terrain_ao_strength",
+		"terrain_ao_resolution",
+		"static_shadow_resolution",
+		"android_baked_shadows",
+		"sun_shadow_distance",
+		"sun_shadow_splits",
+		"sun_shadow_map",
+		"sun_light_scale",
+		"gi_half_resolution",
+		"sdfgi_enabled",
+		Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey,
+	};
+
 	static Engine_LevelLights()
 	{
-		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (_, _) => ReloadConfig();
+		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (key, _) =>
+		{
+			if (string.IsNullOrEmpty(key) || RelevantConfigKeys.Contains(key))
+			{
+				ReloadConfig();
+			}
+		};
 	}
 
 	/// <summary>The fixture's reach as BUILT, before any live scaling, kept so a sweep can be
@@ -407,7 +447,7 @@ public static class Engine_LevelLights
 		bool isBuildingInterior = !isCaveLevel && isIndoorLight;
 
 		float modernBaseEnergy = Engine_LightingFrame.ModernModel ? ModernBaseEnergyScale : 1.0f;
-		float modernBaseReach = Engine_LightingFrame.ModernModel ? Refii.AndroidRuntime.AndroidLeanModern.LampReach(ModernBaseReachScale) : 1.0f;
+		float modernBaseReach = Engine_LightingFrame.ModernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f;
 		float energyScale = modernBaseEnergy * PlacedScale * (isBuildingInterior ? BuildingInteriorLightScale : 1.0f);
 		float reachScale = modernBaseReach * PlacedRange * (isBuildingInterior ? BuildingInteriorReachScale : 1.0f);
 
@@ -455,7 +495,7 @@ public static class Engine_LevelLights
 		{
 			authoredReach *= ModernBaseReachScale;
 		}
-		authoredReach *= Refii.AndroidRuntime.AndroidLeanModern.BakeReachLift(Engine_LightingFrame.ModernModel, ModernBaseReachScale);
+		authoredReach *= Engine_LeanModern.BakeReachLift(Engine_LightingFrame.ModernModel, ModernBaseReachScale);
 
 		float flickerEnvelope = 1.0f + MathF.Max(0.0f, item.Light.FlickerRadiusRange);
 		return authoredReach * flickerEnvelope * MathF.Max(1.0f, RangeScale);
@@ -533,14 +573,14 @@ public static class Engine_LevelLights
 					: (Engine_LightingFrame.ModernModel
 						? rawFadeDistance * 2.0f * PlacedRange * rangePresetScale
 						: rawFadeDistance);
-				cutoff = Refii.AndroidRuntime.AndroidLeanModern.LampFadeCutoff(cutoff, authored);
+				cutoff = Engine_LeanModern.LampFadeCutoff(cutoff, authored);
 				float ramp = authored ? MathF.Max(rawFadeRange, 0.01f) : 15.0f;
 				if (Engine_LightingFrame.ModernModel)
 				{
 					ramp = MathF.Max(ramp * 2.0f, cutoff * 0.5f);
 				}
 
-				ramp = Refii.AndroidRuntime.AndroidLeanModern.LampFadeRamp(cutoff, ramp);
+				ramp = Engine_LeanModern.LampFadeRamp(cutoff, ramp);
 
 				node.DistanceFadeEnabled = true;
 				node.DistanceFadeBegin = MathF.Max(cutoff - ramp, 0.0f);
@@ -1712,17 +1752,17 @@ public static class Engine_LevelLights
 		}
 	}
 
-	/// <summary>`placed_light_range`: metres from eye to fixture beyond which fixtures fade and cull; 60.0 default.</summary>
+	/// <summary>`placed_light_range`: metres from eye to fixture beyond which fixtures fade and cull; 65.0 default.</summary>
 	public static float PlacedLightRange()
 	{
 		try
 		{
 			return Math.Clamp(Refii.Core.Engine_RefiiConfig.Float(
-				Refii.Core.Engine_RefiiConfig.Read(out _), "placed_light_range", 60.0f), 10.0f, 300.0f);
+				Refii.Core.Engine_RefiiConfig.Read(out _), "placed_light_range", 65.0f), 10.0f, 300.0f);
 		}
 		catch (Exception)
 		{
-			return 60.0f;
+			return 65.0f;
 		}
 	}
 

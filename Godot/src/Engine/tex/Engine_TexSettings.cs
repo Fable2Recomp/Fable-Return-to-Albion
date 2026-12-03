@@ -311,8 +311,8 @@ public static class Engine_TexSettings
 	/// </remarks>
 	/// <summary>
 	/// Whether a pub-game board disposes its Flash timelines when it is freed instead of leaving
-	/// them to the finalizer. On by default on Android, where a Keystone board's timelines
-	/// outlived it; off on the desktop. See <see cref="Refii.Ui.Flash.SwfSceneUi.Release"/>.
+	/// them to the finalizer. On by default across platforms so a Keystone board's timelines do not
+	/// outlive it. See <see cref="Refii.Ui.Flash.SwfSceneUi.Release"/>.
 	/// </summary>
 	public static bool PubGameReleaseOnClose
 	{
@@ -517,7 +517,7 @@ public static class Engine_TexSettings
 			_pubGameVectorShapes =
 				Engine_RefiiConfig.Bool(values, "pubgame_vector_shapes", true);
 			_pubGameReleaseOnClose = Engine_RefiiConfig.Bool(
-				values, "pubgame_release_on_close", !Engine_AppRoot.IsTestHost && Engine_Platform.IsAndroid);
+				values, "pubgame_release_on_close", !Engine_AppRoot.IsTestHost);
 			// 0 means "decide for me", and the decision depends on whether upscaling is on, so it
 			// is resolved AFTER the environment overrides below rather than here.
 			_budgetMegabytes = Engine_RefiiConfig.Int(values, "texture_cache_max_mb", 0);

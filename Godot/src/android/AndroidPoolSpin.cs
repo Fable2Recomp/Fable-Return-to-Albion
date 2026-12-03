@@ -64,16 +64,17 @@ public static class AndroidPoolSpin
     /// <summary>The refii.toml the launcher writes for this app: the same file the GC preinit reads.</summary>
     /// <param name="cmdline">/proc/self/cmdline.</param>
     /// <returns>Null without a package name.</returns>
-    public static string? ConfigPathFor(string cmdline)
+    public static string? ConfigPathFor(string cmdline, string? configFileName = null)
     {
         int end = cmdline.IndexOfAny(new[] { '\0', ':' });
         string package = end < 0 ? cmdline : cmdline[..end];
         if (package.Length == 0 || package.Contains('/'))
             return null;
-        return $"/data/data/{package}/files/runtime/refii.toml";
+        string fileName = string.IsNullOrEmpty(configFileName) ? Engine_Title.Active.ConfigFileName : configFileName;
+        return $"/data/data/{package}/files/runtime/{fileName}";
     }
 
-    /// <summary>Sets the limit from refii.toml before any pool work; a phone build only.</summary>
+    /// <summary>Sets the limit from the title's runtime config before any pool work; a phone build only.</summary>
 #pragma warning disable CA2255 // Must precede the pool's first worker, which reads the value once.
     [ModuleInitializer]
 #pragma warning restore CA2255
@@ -84,14 +85,19 @@ public static class AndroidPoolSpin
 
         try
         {
-            string? path = ConfigPathFor(System.IO.File.ReadAllText("/proc/self/cmdline"));
+            string cmdline = System.IO.File.ReadAllText("/proc/self/cmdline");
+            string? path = ConfigPathFor(cmdline, Engine_Title.Active.ConfigFileName);
+            if (path is not null && !System.IO.File.Exists(path) && Engine_Title.Active != Engine_Title.Fable2)
+            {
+                string? fallback = ConfigPathFor(cmdline, Engine_Title.Fable2.ConfigFileName);
+                if (fallback is not null && System.IO.File.Exists(fallback))
+                    path = fallback;
+            }
             IReadOnlyDictionary<string, string> values = path is null
                 ? new Dictionary<string, string>()
                 : Refii.Launcher.Core.RuntimeConfig.ReadValues(path);
             values.TryGetValue(Key, out string? value);
-            values.TryGetValue(Refii.Game.AndroidMemoryRelease.LowRamModeKey, out string? tier);
-            bool low = Refii.Game.AndroidMemoryRelease.ResolveLowRamMode(
-                (tier ?? "auto").Trim().ToLowerInvariant(), Refii.Game.AndroidMemoryRelease.LowRamPhone());
+            bool low = Engine_MemoryTier.ResolveLowRamMode(values, Engine_MemoryTier.IsLowRamHardware());
             Applied = Resolve(value, low);
             if (Applied is int limit)
                 AppContext.SetData(RuntimeKnob, limit);

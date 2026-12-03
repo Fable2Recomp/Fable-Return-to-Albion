@@ -46,6 +46,18 @@ internal sealed class Engine_TextureTemporaries : IDisposable
         return resource;
     }
 
+    /// <summary>Transfers <paramref name="resource"/> without throwing if it was not owned by this scope.</summary>
+    internal bool TryTransfer<T>(T? resource) where T : class, IDisposable
+    {
+        if (resource is null) return false;
+        lock (_gate)
+        {
+            if (_disposed || !_seen.Remove(resource)) return false;
+            _owned.RemoveAll(candidate => ReferenceEquals(candidate, resource));
+            return true;
+        }
+    }
+
     /// <summary>Releases every registered resource in reverse order, even if one cleanup fails.</summary>
     public void Dispose()
     {

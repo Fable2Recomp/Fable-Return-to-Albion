@@ -133,27 +133,8 @@ public static class CompileScheduler
             return -1;
         }
 
-        try
-        {
-            if (File.Exists("/proc/meminfo"))
-            {
-                foreach (string line in File.ReadLines("/proc/meminfo"))
-                {
-                    if (!line.StartsWith("MemAvailable:", StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                    return parts.Length > 1 && long.TryParse(parts[1], out long kb) ? kb * 1024 : -1;
-                }
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-        }
-
-        return -1;
+        long availableKb = Refii.Core.Engine_MemoryTier.ReadProcMeminfoKilobytes("MemAvailable:");
+        return availableKb > 0 ? availableKb * 1024L : -1;
     }
 
     /// <summary>

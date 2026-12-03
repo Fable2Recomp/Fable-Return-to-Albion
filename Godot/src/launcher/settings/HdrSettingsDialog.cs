@@ -424,15 +424,10 @@ public partial class HdrSettingsDialog : Control
 			$"Unbounded Specular Headroom: ~{peak - flameNits:0} nits remaining for glints, sun, and bloom.";
 	}
 
-	private double ReadDouble(string key, double fallback)
-	{
-		if (_model.Values.TryGetValue(key, out string? str) &&
-		    double.TryParse(str, NumberStyles.Float, CultureInfo.InvariantCulture, out double val))
-		{
-			return val;
-		}
-		return fallback;
-	}
+	private double ReadDouble(string key, double fallback) =>
+		RuntimeSettingsModel.ParseDouble(
+			_model.GetValueOrDefault(key, ""),
+			fallback.ToString(CultureInfo.InvariantCulture));
 
 	public override void _UnhandledKeyInput(InputEvent @event)
 	{

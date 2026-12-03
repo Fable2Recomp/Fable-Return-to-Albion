@@ -1174,6 +1174,14 @@ public partial class Engine_GameAssets : Node
 	public BnkFileSystem? SharedMount(string gameDirectory) =>
 		SameDirectory(GameDirectory, gameDirectory) ? Snapshot() : null;
 
+	/// <summary>The file a read of this path would serve, and the mount it is in, from one snapshot.</summary>
+	internal bool TryGetMountedFile(string virtualPath, out BnkFileSystem? mount, out BnkFile? file)
+	{
+		mount = Snapshot();
+		file = null;
+		return mount is not null && mount.TryGetFile(Strip(virtualPath), out file!);
+	}
+
 	private static bool SameDirectory(string a, string b) =>
 		a.Length != 0 && b.Length != 0 && string.Equals(
 			System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(a)),

@@ -11,14 +11,15 @@ namespace Refii.Tests;
 [TestSuite]
 public sealed class BnkNestedCacheTests
 {
-    /// <summary>Only Android's default budget changes; the desktop keeps upstream's 1 GiB.</summary>
+    /// <summary>Nested-bank cache defaults scale with the resolved RAM tier.</summary>
     [TestCase]
     public void PlatformDefaults()
     {
-        AssertThat(BnkNestedCachePolicy.DefaultBytes(true)).IsEqual(256L << 20);
-        AssertThat(BnkNestedCachePolicy.DefaultBytes(false)).IsEqual(1024L << 20);
+        AssertThat(BnkNestedCachePolicy.DefaultBytes(Refii.Core.MemoryTier.Low)).IsEqual(256L << 20);
+        AssertThat(BnkNestedCachePolicy.DefaultBytes(Refii.Core.MemoryTier.Medium)).IsEqual(512L << 20);
+        AssertThat(BnkNestedCachePolicy.DefaultBytes(Refii.Core.MemoryTier.High)).IsEqual(1024L << 20);
         AssertThat(BnkNestedCacheSnapshot.Current().BudgetBytes)
-            .IsEqual(BnkNestedCachePolicy.DefaultBytes(OperatingSystem.IsAndroid()));
+            .IsEqual(BnkNestedCachePolicy.DefaultBytes(Refii.Core.Engine_MemoryTier.EffectiveTier));
     }
 
     /// <summary>Real parent and child banks resolve through the nested cache, aliases included, and the load is counted.</summary>

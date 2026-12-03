@@ -7,7 +7,7 @@ using Refii.Textures;
 
 namespace Refii.Lighting;
 
-public static partial class Engine_LevelBakedLighting
+public static class Engine_LevelBakedLighting
 {
 	public const string LightmapExtension = ".lmp";
 
@@ -644,6 +644,10 @@ public static partial class Engine_LevelBakedLighting
 
 				if (container.ObjectAtlas is not null && GodotObject.IsInstanceValid(container.ObjectAtlas))
 				{
+					if (ReferenceEquals(_boundObjectAtlas, container.ObjectAtlas))
+					{
+						_boundObjectAtlas = null;
+					}
 					container.ObjectAtlas.Dispose();
 					container.ObjectAtlas = null;
 				}
@@ -1592,7 +1596,7 @@ public static partial class Engine_LevelBakedLighting
 		lock (container.ObjectAtlasRects)
 		{
 			container.ObjectAtlasBuilt = true;
-			using Image? atlas = container.ObjectAtlasImage;
+			Image? atlas = container.ObjectAtlasImage;
 			container.ObjectAtlasImage = null;
 			if (atlas is null)
 			{
@@ -1600,6 +1604,7 @@ public static partial class Engine_LevelBakedLighting
 			}
 
 			container.ObjectAtlas = Refii.Textures.Engine_TextureUpload.CreateTexture(atlas);
+			Refii.Textures.Engine_TextureUpload.RetireTransientImage(atlas);
 			_boundObjectAtlas = container.ObjectAtlas;
 			RenderingServer.GlobalShaderParameterSet(
 				GlobalPropLightmapsName, container.ObjectAtlas);
@@ -2119,4 +2124,23 @@ public static partial class Engine_LevelBakedLighting
 	}
 
 	private static byte[]? MaybeGunzip(byte[]? data) => Refii.Core.Engine_GameGzip.MaybeGunzip(data);
+
+	/// <summary>Retires the departing region's borrowed probe data, owned relight iterator and object-atlas binding.</summary>
+	/// <remarks>Called on the main thread after outgoing producers stop. Native materials keep
+	/// their own references; no borrowed image, material, texture or node is disposed.</remarks>
+	public static void ReleaseRegionReferences() => ReleaseRegionReferences(() =>
+	{
+		_boundObjectAtlas = null;
+		RenderingServer.GlobalShaderParameterSet(GlobalPropLightmapsName, default(Variant));
+	});
+
+	/// <summary>Executes the same reference retirement through a native-free publication seam.</summary>
+	/// <param name="clearObjectAtlas">Clears the previous object-atlas global on the rendering main thread.</param>
+	internal static void ReleaseRegionReferences(Action clearObjectAtlas)
+	{
+		ArgumentNullException.ThrowIfNull(clearObjectAtlas);
+		LightProbeField? probe = CurrentProbes;
+		CurrentProbes = null;
+		Refii.Core.Engine_RegionReferences.Release(ref probe, ref _relightWalk, ref _relightFrame, clearObjectAtlas);
+	}
 }

@@ -101,8 +101,8 @@ public partial class GameInput
 	}
 
 	/// <summary>
-	/// One joypad's buttons and triggers through its player's remap (and, on Android, the phone's
-	/// own controller map after it). Nothing passes while a rebind row is capturing a press.
+	/// One joypad's buttons and triggers through its player's remap (<see cref="Engine_PadRemap"/>).
+	/// Nothing passes while a rebind row is capturing a press.
 	/// </summary>
 	private static void RemapPad(int joypad, ref uint buttons, ref uint leftTrigger, ref uint rightTrigger)
 	{
@@ -114,7 +114,6 @@ public partial class GameInput
 		}
 
 		Engine_PadRemap.For(PlayerOfJoypad(joypad)).Apply(ref buttons, ref leftTrigger, ref rightTrigger);
-		RemapPadAndroid(ref buttons, ref leftTrigger, ref rightTrigger);
 	}
 
 	/// <summary>

@@ -363,11 +363,7 @@ public static class AndroidTouchLayout
         {
             // The stick lands wherever the left thumb does on the left of the glass; the camera is
             // every other free inch of it.
-            float stickTop = h * 0.15f;
-            controls.Add(new TouchControl("Stick", TouchControlKind.Stick,
-                new Rect2(0f, stickTop, w * 0.45f, h - stickTop), false, 0u, TouchTrigger.None, "", "", Slate));
-            controls.Add(new TouchControl("Look", TouchControlKind.Look,
-                new Rect2(0f, 0f, w, h), false, 0u, TouchTrigger.None, "", "", Slate));
+            AddStickAndLook(controls, w, h);
         }
 
         return controls;
@@ -445,11 +441,7 @@ public static class AndroidTouchLayout
             controls.Add(SettingsDPad(size, u));
         }
 
-        float stickTop = h * 0.15f;
-        controls.Add(new TouchControl("Stick", TouchControlKind.Stick,
-            new Rect2(0f, stickTop, w * 0.45f, h - stickTop), false, 0u, TouchTrigger.None, "", "", Slate));
-        controls.Add(new TouchControl("Look", TouchControlKind.Look,
-            new Rect2(0f, 0f, w, h), false, 0u, TouchTrigger.None, "", "", Slate));
+        AddStickAndLook(controls, w, h);
         return controls;
     }
 
@@ -546,12 +538,18 @@ public static class AndroidTouchLayout
             TouchTrigger.Left, "Lower", "", Violet));
         controls.Add(Round("Raise", TouchControlKind.Button, pivot + Polar(178f * u, 250f), 58f * u, 0u,
             TouchTrigger.Right, "Raise", "", Violet));
+        AddStickAndLook(controls, w, h);
+        return controls;
+    }
+
+    /// <summary>Adds the floating move stick zone (bottom-left) and full-screen camera look surface.</summary>
+    private static void AddStickAndLook(List<TouchControl> controls, float w, float h)
+    {
         float stickTop = h * 0.15f;
         controls.Add(new TouchControl("Stick", TouchControlKind.Stick,
             new Rect2(0f, stickTop, w * 0.45f, h - stickTop), false, 0u, TouchTrigger.None, "", "", Slate));
         controls.Add(new TouchControl("Look", TouchControlKind.Look,
             new Rect2(0f, 0f, w, h), false, 0u, TouchTrigger.None, "", "", Slate));
-        return controls;
     }
 
     /// <summary>
@@ -574,8 +572,7 @@ public static class AndroidTouchLayout
 
     private static TouchControl Circle(string id, Vector2 centre, float radius, uint bits, string label,
         string caption, Color color, bool steers) =>
-        new(id, TouchControlKind.Button, new Rect2(centre - new Vector2(radius, radius), new Vector2(radius * 2f, radius * 2f)),
-            true, bits, TouchTrigger.None, label, caption, color, steers);
+        Round(id, TouchControlKind.Button, centre, radius, bits, TouchTrigger.None, label, caption, color, steers);
 
     private static TouchControl Round(string id, TouchControlKind kind, Vector2 centre, float radius, uint bits,
         TouchTrigger trigger, string label, string caption, Color color, bool steers = false) =>

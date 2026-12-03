@@ -180,18 +180,9 @@ char g_line[2048];
 char g_file_buffer[16384];
 
 /// `write(2)` the whole string; a short write ends the attempt rather than spinning.
-void Append(int fd, const char* text, size_t length) {
-    while (length > 0) {
-        const ssize_t written = ::write(fd, text, length);
-        if (written <= 0) {
-            return;
-        }
-        text += written;
-        length -= static_cast<size_t>(written);
-    }
-}
+inline void Append(int fd, const char* text, size_t length) { refii_host_backtrace::WriteAll(fd, text, length); }
 
-void Append(int fd, const char* text) { Append(fd, text, std::strlen(text)); }
+void Append(int fd, const char* text) { refii_host_backtrace::WriteAll(fd, text); }
 
 /// snprintf into the shared line buffer, then write it. Not for the signal handler.
 template <typename... Args>

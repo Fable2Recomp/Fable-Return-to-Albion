@@ -84,26 +84,49 @@ public partial class Engine_ShadowReach : Node
 		return (withinReach ? granted : GeometryInstance3D.ShadowCastingSetting.Off, null);
 	}
 
+	private static int _cachedScaleGen = int.MinValue;
+	private static float _cachedReachScale = 1.0f;
+
 	public static float ReadShadowReachScale()
 	{
+		int gen = Refii.Core.Engine_Switches.Generation;
+		if (gen == _cachedScaleGen)
+		{
+			return _cachedReachScale;
+		}
+
+		float scale = 1.0f;
 		try
 		{
-			return Mathf.Clamp(
+			scale = Mathf.Clamp(
 				Refii.Core.Engine_RefiiConfig.Float(
 					Refii.Core.Engine_RefiiConfig.Read(out _), "sun_shadow_reach_scale", 1.0f),
 				0.1f, 5.0f);
 		}
 		catch (System.Exception)
 		{
-			return 1.0f;
+			scale = 1.0f;
 		}
+
+		_cachedReachScale = scale;
+		_cachedScaleGen = gen;
+		return scale;
 	}
 
 	/// <summary>Seconds a full pass over the region takes: the work is a slice per frame.</summary>
 	private const double PassSeconds = 0.5;
 
-	/// <summary>Seconds between re-walks of the region tree for instances the streamer added.</summary>
-	private const double RecollectSeconds = 10.0;
+	/// <summary>O(1) unordered removal of an entry in the active list.</summary>
+	internal static void SwapRemoveAt<T>(List<T> list, int index)
+	{
+		int last = list.Count - 1;
+		if (index < last)
+		{
+			list[index] = list[last];
+		}
+
+		list.RemoveAt(last);
+	}
 
 	private sealed class Entry
 	{
@@ -187,14 +210,41 @@ public partial class Engine_ShadowReach : Node
 	private readonly List<Entry> _entries = new();
 	private readonly Dictionary<ulong, Entry> _known = new();
 	private int _cursor;
-	private double _recollectSince = double.MaxValue;
+	private bool _collectedInitial;
+	private Node? _watchedRegion;
 	private int _suppressedThisPass;
 	private readonly Vector3[] _eyes = new Vector3[2];
 
+	private void OnRegionChildEntered(Node child)
+	{
+		_instances.Clear();
+		if (child is GeometryInstance3D instance)
+		{
+			_instances.Add(instance);
+		}
+		if (child is not Skeleton3D)
+		{
+			Walk(child);
+		}
+		for (int i = 0; i < _instances.Count; i++)
+		{
+			Take(_instances[i]);
+		}
+	}
+
+	public override void _ExitTree()
+	{
+		if (_watchedRegion is not null && GodotObject.IsInstanceValid(_watchedRegion))
+		{
+			_watchedRegion.ChildEnteredTree -= OnRegionChildEntered;
+		}
+		_watchedRegion = null;
+	}
+
 	/// <summary>
 	/// A slice of the region per frame, never the whole of it. Bounds are measured once — the
-	/// region's props do not move — the tree is re-walked every <see cref="RecollectSeconds"/>
-	/// for what the streamer added, and the caster flag is written only when it changes.
+	/// region's props do not move — the tree is walked once on attach and updated incrementally via
+	/// <c>ChildEnteredTree</c> + <see cref="Adopt"/>, and the caster flag is written only when it changes.
 	/// </summary>
 	public override void _Process(double delta)
 	{
@@ -205,10 +255,11 @@ public partial class Engine_ShadowReach : Node
 			return;
 		}
 
-		_recollectSince += delta;
-		if (_recollectSince >= RecollectSeconds)
+		if (!_collectedInitial)
 		{
-			_recollectSince = 0;
+			_collectedInitial = true;
+			_watchedRegion = region;
+			region.ChildEnteredTree += OnRegionChildEntered;
 			Collect(region);
 			foreach (GeometryInstance3D instance in _instances)
 			{
@@ -268,7 +319,7 @@ public partial class Engine_ShadowReach : Node
 				_known.Remove(entry.Id);
 				_withdrawn.Remove(entry.Id);
 				_excluded.Remove(entry.Id);
-				_entries.RemoveAt(_cursor);
+				SwapRemoveAt(_entries, _cursor);
 				continue;
 			}
 

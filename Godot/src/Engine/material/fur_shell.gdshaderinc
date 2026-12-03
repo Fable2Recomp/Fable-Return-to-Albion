@@ -142,9 +142,14 @@ void fragment() {
 		} else if (has_normal) {
 			micro_ao = mix(1.0, ndotn * ndotn, 0.35 * fable_unified);
 		}
+#ifdef FABLE_LITE
+		float ground_ao = fable_evaluate_prop_baked_ao(1.0, fable_world);
+		float combined_ao = fable_apply_ao_strength(micro_ao * ground_ao);
+#else
 		float ground_ao = fable_evaluate_prop_baked_ao_normal(1.0, fable_world, mapped_world);
 		float screen_ao = mix(1.0, fable_sample_screen_ao(SCREEN_UV, CAMERA_VISIBLE_LAYERS), 0.75);
 		float combined_ao = fable_combine_ao(micro_ao, ground_ao, screen_ao);
+#endif
 		v_combined_ao = combined_ao;
 
 		// Suppress Godot's default 0.5 dielectric Fresnel sheen across stacked shells so shadowed fur stays shadowed.
@@ -243,12 +248,17 @@ void light() {
 		} else {
 			// Both the skin's N.L and the fur's gate are zero below N.L = -0.1.
 			float gate = clamp(2.0 * n_dot_l + 0.2, 0.0, 1.0);
-			float atten = gate > 0.0
+			float atten = FABLE_LIGHT_LIVE(gate > 0.0)
 				? fable_attenuation_weighted(ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, max(gate, 0.1))
 				  * fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL)
 				: 0.0;
 			if (atten > 0.0) {
 				vec3 colour = atten * (LIGHT_COLOR / PI);
+#ifdef FABLE_LITE
+				float wrapped_nl = clamp((n_dot_l + 0.18) * 0.8474576, 0.0, 1.0);
+				float fur_diffuse = gate * wrapped_nl * 0.85;
+				DIFFUSE_LIGHT += colour * mix(clamp(n_dot_l, 0.0, 1.0), fur_diffuse, v_fur_share);
+#else
 				// View-sign-invariant Kajiya-Kay strand scattering (`sin(T, L)`) blended with soft wrapped N.L
 				// so the coat receives full directional/point light and crisp cast shadows from every camera angle.
 				vec3 across = (-VIEW) - dot(NORMAL, -VIEW) * NORMAL;
@@ -266,6 +276,7 @@ void light() {
 						+ FUR_SECONDARY * pow(r_dot_v, 7.0);
 					SPECULAR_LIGHT += colour * gate * v_fur_spec * fable_specular_ao(v_combined_ao) * lobes;
 				}
+#endif
 			}
 		}
 	}

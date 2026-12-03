@@ -313,8 +313,7 @@ public class TitleBoundaryTests
 		AssertThat(root).OverrideFailureMessage("repo root not found").IsNotNull();
 
 		var bound = new HashSet<string>(StringComparer.Ordinal);
-		string bridge = File.ReadAllText(Path.Combine(root!, "Godot", "src", "host", "HostBridge.cs")) +
-			File.ReadAllText(Path.Combine(root!, "Godot", "src", "android", "HostBridge.Android.cs"));
+		string bridge = File.ReadAllText(Path.Combine(root!, "Godot", "src", "host", "HostBridge.cs"));
 		foreach (Match match in ManagedImport.Matches(bridge))
 		{
 			Match entry = Regex.Match(match.Groups["args"].Value, @"EntryPoint\s*=\s*""(\w+)""");

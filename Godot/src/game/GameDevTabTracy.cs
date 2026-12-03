@@ -67,7 +67,7 @@ public partial class GameDevTabTracy : GameDevTab
 				: Refii.Core.Engine_Platform.IsAndroid
 				? "The game's own profiler is not running in this session.\n\n" +
 					"It starts with the game when `tracy` is on in the runtime refii.toml, read once at\n" +
-					"launch, and when the Android game host starts it (GameTracy.Start).\n\n" +
+					"launch, and when the host starts the game (GameTracy.Start).\n\n" +
 					"Everything stays inside the game: no network, no other programs."
 				: "The game's own profiler is not running in this session.\n\n" +
 					"Turn on `tracy` in the launcher (Settings → Developer) and start the game again: it is\n" +

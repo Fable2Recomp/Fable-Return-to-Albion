@@ -495,7 +495,7 @@ public static partial class Engine_MdlMaterial
             authoredNormals ? "n" : "-",
             tangentBasis ? "t" : "-",
             explicitBothSides ? "2" : "-",
-            Refii.AndroidRuntime.AndroidTranslucentPass.KeyPart(info),
+            Engine_TranslucentPass.KeyPart(info),
             windPart);
     }
 
@@ -673,7 +673,7 @@ public static partial class Engine_MdlMaterial
 
             bool translucent = hasAlbedo &&
                 Refii.Textures.Engine_TexLibrary.IsTranslucent(material.Diffuse, Engine_BnkMeshLoader.ReadTextureHeader);
-            bool onePass = Refii.AndroidRuntime.AndroidTranslucentPass.SinglePass(translucent, info);
+            bool onePass = Engine_TranslucentPass.SinglePass(translucent, info);
 
             bool vegetation = info is not null && IsVegetationDrawPath(info);
             int diffuseFlags = hasAlbedo && !vegetation

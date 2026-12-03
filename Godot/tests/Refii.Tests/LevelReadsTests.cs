@@ -13,12 +13,12 @@ namespace Refii.Tests;
 [TestSuite]
 public sealed class LevelReadsTests
 {
-    /// <summary>The Android policy halves retained capacity while desktop keeps its previous capacity.</summary>
+    /// <summary>The low-RAM policy halves retained capacity while standard memory keeps 512 MiB.</summary>
     [TestCase]
     public void ProductionPoliciesKeepTheirDocumentedRetainedLimits()
     {
-        AssertThat(new LevelReads(_ => null, android: true).Snapshot().LimitBytes).IsEqual(256L << 20);
-        AssertThat(new LevelReads(_ => null, android: false).Snapshot().LimitBytes).IsEqual(512L << 20);
+        AssertThat(new LevelReads(_ => null, lowRam: true).Snapshot().LimitBytes).IsEqual(256L << 20);
+        AssertThat(new LevelReads(_ => null, lowRam: false).Snapshot().LimitBytes).IsEqual(512L << 20);
     }
 
     /// <summary>Small test budgets catch whole-file overshoot without allocating private or large game assets.</summary>

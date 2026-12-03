@@ -83,7 +83,7 @@ public static class Engine_LevelLighting
 
 	private static int ReadSunSplits()
 	{
-		int defaultSplits = Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake ? 2 : 4;
+		int defaultSplits = Refii.Core.Engine_Platform.IsMobileRenderer ? 2 : 4;
 		try
 		{
 			return Refii.Core.Engine_RefiiConfig.Int(
@@ -103,14 +103,15 @@ public static class Engine_LevelLighting
 
 	private static int ReadSunShadowMap()
 	{
+		int fallback = Refii.Core.Engine_Platform.IsMobileRenderer ? 1024 : 4096;
 		try
 		{
 			return Mathf.Clamp(Refii.Core.Engine_RefiiConfig.Int(
-				Refii.Core.Engine_RefiiConfig.Read(out _), "sun_shadow_map", 4096), 512, 16384);
+				Refii.Core.Engine_RefiiConfig.Read(out _), "sun_shadow_map", fallback), 512, 16384);
 		}
 		catch (System.Exception)
 		{
-			return 4096;
+			return fallback;
 		}
 	}
 
@@ -230,7 +231,7 @@ public static class Engine_LevelLighting
 
 	public static void UpdateSun(DirectionalLight3D light, LightingFrame frame)
 	{
-		Refii.AndroidRuntime.AndroidInteriorSun.Apply(light, frame.HasSky);
+		Engine_InteriorSun.Apply(light, frame.HasSky);
 		if (!Refii.Level.Engine_DynamicSkyLighting.OverridesSun)
 		{
 			// Linear (the theme's value through ToLinearInput), so it goes in encoded like every
@@ -329,7 +330,7 @@ public static class Engine_LevelLighting
 			else light.Transform = aimed;
 		}
 
-		ReportSun(frame);
+		ReportSun(frame, shadows);
 	}
 
 	private static float _reportedEnergy = float.NaN;
@@ -342,13 +343,13 @@ public static class Engine_LevelLighting
 	/// they only change as the day does. `direct` and `ambient` are the two halves of the guest's
 	/// `albedo * (direct + bake)` — if a street reads black, this says which half is missing.
 	/// </summary>
-	private static void ReportSun(LightingFrame frame)
+	private static void ReportSun(LightingFrame frame, bool effectiveShadows)
 	{
 		float ambient = frame.HasAmbient ? frame.AmbientEnergy : 0f;
 		bool moved = float.IsNaN(_reportedEnergy)
 			|| MathF.Abs(frame.SunEnergy - _reportedEnergy) > 0.05f
 			|| MathF.Abs(ambient - _reportedAmbient) > 0.02f
-			|| frame.SunShadow != _reportedShadow;
+			|| effectiveShadows != _reportedShadow;
 		if (!moved)
 		{
 			return;
@@ -356,11 +357,11 @@ public static class Engine_LevelLighting
 
 		_reportedEnergy = frame.SunEnergy;
 		_reportedAmbient = ambient;
-		_reportedShadow = frame.SunShadow;
+		_reportedShadow = effectiveShadows;
 		GD.Print(
 			$"[lighting] tod={frame.TimeOfDay:0.00}h sun=({frame.SunColour[0]:0.000}, " +
 			$"{frame.SunColour[1]:0.000}, {frame.SunColour[2]:0.000}) energy={frame.SunEnergy:0.000} " +
-			$"shadow={frame.SunShadow} dir=({frame.LightDirection[0]:0.00}, " +
+			$"shadow={effectiveShadows} dir=({frame.LightDirection[0]:0.00}, " +
 			$"{frame.LightDirection[1]:0.00}, {frame.LightDirection[2]:0.00})  " +
 			$"ambient={(frame.HasAmbient ? $"({frame.AmbientColour[0]:0.000}, {frame.AmbientColour[1]:0.000}, {frame.AmbientColour[2]:0.000}) x{frame.AmbientEnergy:0.000}" : "NONE")}");
 	}
@@ -487,8 +488,7 @@ public static class Engine_LevelLighting
 		{
 			new Refii.Fx.Engine_FxDepthCaptureEffect { View = view },
 		};
-		if (!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake &&
-			string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			effects.Add(new Engine_ScreenSpaceAoEffect { View = view });
 		}
@@ -659,13 +659,13 @@ public static class Engine_LevelLighting
 			!Engine_GiRefresh.ForcedOff &&
 			!Engine_GiRefresh.HoldForWorldLoad &&
 			!Engine_GiRefresh.SettlingAfterWorldLoad;
-		if (environment.SdfgiEnabled != sdfgiOn) environment.SdfgiEnabled = sdfgiOn;
+		if (environment.SdfgiEnabled != sdfgiOn) { environment.SdfgiEnabled = sdfgiOn; Engine_EnvironmentWrites.Touch(); }
 		if (!enableGi)
 		{
 			return;
 		}
 
-		if (Refii.AndroidRuntime.AndroidEnvironmentWrites.Unchanged(environment, 0, hasSky ? 1f : 2f)) return;
+		if (Engine_EnvironmentWrites.Unchanged(environment, 0, hasSky ? 1f : 2f)) return;
 		// Cascade 0 is 0.2 m cells over 25.6 m and each of the four doubles it (covering 204.8 m,
 		// matching SunFarDepth = 200 m) while avoiding culling the entire region two extra times
 		// into RENDER_LIST_SECONDARY for 409.6 m / 819.2 m cascades on Direct3D 12.
@@ -686,10 +686,10 @@ public static class Engine_LevelLighting
 	public static bool ShouldRunCustomScreenSpaceAo() =>
 		!Refii.Core.Engine_AppRoot.IsTestHost &&
 		!Refii.Models.Engine_ClassicMaterial.Active &&
-		!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake &&
+		!Refii.Models.Engine_ShaderVariant.Lite &&
 		string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal) &&
 		(SsaoOverride ?? (Engine_LightingFrame.ModernModel &&
-			Engine_LevelAmbientOcclusion.BakedAoEnabled &&
+			Engine_LevelAmbientOcclusion.ScreenSpaceAoEnabled &&
 			Engine_LevelAmbientOcclusion.BakedAoScale > 0.01f));
 
 	private static void ConfigureScreenSpaceAo(Godot.Environment environment, bool unified)
@@ -697,8 +697,7 @@ public static class Engine_LevelLighting
 		// On Forward+, Engine_ScreenSpaceAoEffect runs unified dual-scale GTAO in PreOpaque and folds
 		// directly into combined_ao (covering custom light(), EMISSION, depth_prepass_alpha cutouts,
 		// and Debug View 11). Disable Godot's opaque-only Environment SSAO so GPU work is never duplicated.
-		if (!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake &&
-		    string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			Engine_ScreenSpaceAoEffect.RegisterGlobals();
 			if (environment.SsaoEnabled) environment.SsaoEnabled = false;
@@ -706,9 +705,9 @@ public static class Engine_LevelLighting
 		}
 
 		bool enableSsao = SsaoOverride ?? (unified &&
-			Engine_LevelAmbientOcclusion.BakedAoEnabled &&
+			Engine_LevelAmbientOcclusion.ScreenSpaceAoEnabled &&
 			Engine_LevelAmbientOcclusion.BakedAoScale > 0.01f &&
-			!Refii.AndroidRuntime.AndroidBakedShadows.KeepsOneBake);
+			!Refii.Core.Engine_Platform.IsMobileRenderer);
 		if (environment.SsaoEnabled != enableSsao) environment.SsaoEnabled = enableSsao;
 		if (!enableSsao)
 		{
@@ -732,7 +731,7 @@ public static class Engine_LevelLighting
 				55.0f);
 		}
 
-		if (Refii.AndroidRuntime.AndroidEnvironmentWrites.Unchanged(environment, 1, Engine_LevelAmbientOcclusion.BakedAoScale)) return;
+		if (Engine_EnvironmentWrites.Unchanged(environment, 1, Engine_LevelAmbientOcclusion.BakedAoScale)) return;
 		if (environment.SsaoRadius != 0.52f) environment.SsaoRadius = 0.52f;
 		float ssaoIntensity = 1.65f * Math.Clamp(Engine_LevelAmbientOcclusion.BakedAoScale, 0.0f, 2.0f);
 		if (environment.SsaoIntensity != ssaoIntensity) environment.SsaoIntensity = ssaoIntensity;
@@ -779,7 +778,7 @@ public static class Engine_LevelLighting
 			out Vector3 themeAmbient);
 
 		// Sky reflections are not part of this: the materials carry their own environment map.
-		if (environment.ReflectedLightSource != Godot.Environment.ReflectionSource.Disabled) environment.ReflectedLightSource = Godot.Environment.ReflectionSource.Disabled;
+		if (environment.ReflectedLightSource != Godot.Environment.ReflectionSource.Disabled) { environment.ReflectedLightSource = Godot.Environment.ReflectionSource.Disabled; Engine_EnvironmentWrites.Touch(); }
 
 		// NO SKY, MODERN MODEL: interior dials apply where the theme states no main light.
 		// A painted day set is not a roof: painted sets author mood over OUTDOOR cells and the
@@ -811,22 +810,22 @@ public static class Engine_LevelLighting
 			if (frame.HasSky || !sdfgiActive)
 			{
 				float peak = MathF.Max(godotAmbient[0], MathF.Max(godotAmbient[1], godotAmbient[2]));
-				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Color) environment.AmbientLightSource = Godot.Environment.AmbientSource.Color;
+				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Color) { environment.AmbientLightSource = Godot.Environment.AmbientSource.Color; Engine_EnvironmentWrites.Touch(); }
 				Color skyColour = peak > 0f
 					? Engine_LightColour.ForGodot(new Color(godotAmbient[0] / peak, godotAmbient[1] / peak, godotAmbient[2] / peak))
 					: Colors.Black;
 				if (environment.AmbientLightColor != skyColour) environment.AmbientLightColor = skyColour;
 				float traced = 1f - floorShare;
 				float skyEnergy = peak * traced * ambientScale;
-				if (environment.AmbientLightEnergy != skyEnergy) environment.AmbientLightEnergy = skyEnergy;
+				if (environment.AmbientLightEnergy != skyEnergy) { environment.AmbientLightEnergy = skyEnergy; Engine_EnvironmentWrites.Touch(); }
 			}
 			else
 			{
 				// NONE MEANS NONE, not "whatever was here". The Environment outlives the region that
 				// last configured it, and a frame with no sky must not keep the previous region's
 				// sky ambient (b175). SDFGI in caves traces the dynamic lights alone.
-				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
-				if (environment.AmbientLightEnergy != 0f) environment.AmbientLightEnergy = 0f;
+				if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) { environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled; Engine_EnvironmentWrites.Touch(); }
+				if (environment.AmbientLightEnergy != 0f) { environment.AmbientLightEnergy = 0f; Engine_EnvironmentWrites.Touch(); }
 			}
 
 			float floor = floorShare * ambientScale;
@@ -834,12 +833,12 @@ public static class Engine_LevelLighting
 		}
 		else
 		{
-			if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
-			if (environment.AmbientLightEnergy != 0f) environment.AmbientLightEnergy = 0f;
+			if (environment.AmbientLightSource != Godot.Environment.AmbientSource.Disabled) { environment.AmbientLightSource = Godot.Environment.AmbientSource.Disabled; Engine_EnvironmentWrites.Touch(); }
+			if (environment.AmbientLightEnergy != 0f) { environment.AmbientLightEnergy = 0f; Engine_EnvironmentWrites.Touch(); }
 			LastFillFloor.Set(FableFillFloorName, Vector3.Zero);
 		}
 
-		Refii.AndroidRuntime.AndroidModernAmbientFold.Publish(environment);
+		Refii.Lighting.Engine_ModernAmbientFold.Publish(environment);
 
 		// THE PROBE FIELD'S SKY TETHER. Published in ambient_light_scale space because the
 		// probe L0 it mixes with carries the same scale. Every caller that moves the lighting
@@ -918,7 +917,7 @@ public static class Engine_LevelLighting
 				? MathF.Max(fs.ScatteringMisc[0], 0.0f)
 				: 0.0f;
 			float startAtten = 1.0f / (1.0f + fogStart * 0.045f);
-			if (!environment.VolumetricFogEnabled) environment.VolumetricFogEnabled = true;
+			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = true; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != volBaseDensity) environment.VolumetricFogDensity = volBaseDensity;
 			if (environment.VolumetricFogAlbedo != volAlbedo) environment.VolumetricFogAlbedo = volAlbedo;
 			if (environment.VolumetricFogEmission != volEmission) environment.VolumetricFogEmission = volEmission;
@@ -929,7 +928,7 @@ public static class Engine_LevelLighting
 		}
 		else if (activeVolumetric)
 		{
-			if (environment.VolumetricFogEnabled != hasMistVolumes) environment.VolumetricFogEnabled = hasMistVolumes;
+			if (environment.VolumetricFogEnabled != hasMistVolumes) { environment.VolumetricFogEnabled = hasMistVolumes; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
 			if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
 			ConfigureFogMedium(environment, interior);
@@ -937,13 +936,13 @@ public static class Engine_LevelLighting
 		}
 		else
 		{
-			if (environment.VolumetricFogEnabled) environment.VolumetricFogEnabled = false;
+			if (environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = false; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
 
-		LastVolumetricFogEnd.Set(FableVolumetricFogEndName, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));
-		Refii.AndroidRuntime.AndroidLeanShading.LevelFog(effectiveFogScale, Refii.AndroidRuntime.AndroidNearFog.Published(volBaseDensity));
+		LastVolumetricFogEnd.Set(FableVolumetricFogEndName, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
+		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 	}
 
 	/// <summary>
@@ -959,7 +958,7 @@ public static class Engine_LevelLighting
 		if (environment.VolumetricFogLength != VolumetricFogEndMetres) environment.VolumetricFogLength = VolumetricFogEndMetres;
 		if (environment.VolumetricFogDetailSpread != 2.0f) environment.VolumetricFogDetailSpread = 2.0f;
 		if (environment.VolumetricFogAnisotropy != 0.65f) environment.VolumetricFogAnisotropy = 0.65f;
-		if (environment.VolumetricFogAmbientInject != ambientInject) environment.VolumetricFogAmbientInject = ambientInject;
+		if (environment.VolumetricFogAmbientInject != ambientInject) { environment.VolumetricFogAmbientInject = ambientInject; Engine_EnvironmentWrites.Touch(); }
 		if (environment.VolumetricFogGIInject != giInject) environment.VolumetricFogGIInject = giInject;
 		if (environment.VolumetricFogSkyAffect != skyAffect) environment.VolumetricFogSkyAffect = skyAffect;
 		if (!environment.VolumetricFogTemporalReprojectionEnabled) environment.VolumetricFogTemporalReprojectionEnabled = true;

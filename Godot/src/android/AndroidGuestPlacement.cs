@@ -138,9 +138,9 @@ internal sealed class AndroidGuestPlacement
             _wanted[cpu / 64] |= 1UL << (cpu % 64);
     }
 
-    /// <summary>Whether refii.toml asks for the placement; off when unset.</summary>
+    /// <summary>Whether refii.toml asks for the placement; on when unset.</summary>
     public static bool Configured(IReadOnlyDictionary<string, string> values) =>
-        Refii.Core.Engine_RefiiConfig.Bool(values, Key, false);
+        Refii.Core.Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>
     /// Whether the game thread is pinned: the setting asks for it and the title is Fable 2. Pure.
@@ -314,43 +314,20 @@ internal sealed class AndroidGuestPlacement
     /// <summary>The CPUs as the log names them: "cpu7", "cpu6,7".</summary>
     public static string Describe(IReadOnlyList<int> cpus) => "cpu" + string.Join(",", cpus);
 
-    /// <summary>The placement for android-status.json.</summary>
-    public object Report() => new
-    {
-        prime_cpus = Describe(_prime), game_thread = _pinGame, others_off_prime = _offPrime,
-        placements = Volatile.Read(ref _placements), moved_off_prime = Volatile.Read(ref _movedOff),
-        follow_ceiling = _followCeiling, ceiling_moves = _ceilingMoves, last = _last,
-    };
-
     /// <summary>Each CPU's <c>cpuinfo_max_freq</c> in kHz, for the CPUs that report one.</summary>
-    internal static Dictionary<int, long> ReadMaxFrequencies()
-    {
-        var frequencies = new Dictionary<int, long>();
-        for (int cpu = 0; cpu < CpuSetWords * 64; cpu++)
-        {
-            string directory = $"{CpuRoot}/cpu{cpu}";
-            if (!Directory.Exists(directory))
-                break;
-            try
-            {
-                string path = directory + "/cpufreq/cpuinfo_max_freq";
-                if (File.Exists(path) && long.TryParse(File.ReadAllText(path).Trim(), out long khz))
-                    frequencies[cpu] = khz;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
+    internal static Dictionary<int, long> ReadMaxFrequencies() => ReadCpuFreqs("cpuinfo_max_freq");
 
-        return frequencies;
-    }
+    private volatile bool _stopped;
+
+    /// <summary>Signals the placement thread to stop.</summary>
+    public void Stop() => _stopped = true;
 
     /// <summary>Whether every placement asked for has been refused for want of permission.</summary>
     private bool Refused => (!_pinGame || _affinityRefused) && (!_offPrime || _offPrimeRefused);
 
     private void Run()
     {
-        while (!Refused)
+        while (!Refused && !_stopped)
         {
             try
             {
@@ -374,25 +351,28 @@ internal sealed class AndroidGuestPlacement
     public static int[] FastestNow(IReadOnlyDictionary<int, long> ceilings) => PrimeCpus(ceilings);
 
     /// <summary>Each CPU's current <c>scaling_max_freq</c> in kHz, for the CPUs that report one.</summary>
-    internal static Dictionary<int, long> ReadCeilings()
+    internal static Dictionary<int, long> ReadCeilings() => ReadCpuFreqs("scaling_max_freq");
+
+    private static Dictionary<int, long> ReadCpuFreqs(string file)
     {
-        var ceilings = new Dictionary<int, long>();
+        var values = new Dictionary<int, long>();
         for (int cpu = 0; cpu < CpuSetWords * 64; cpu++)
         {
-            string path = $"{CpuRoot}/cpu{cpu}/cpufreq/scaling_max_freq";
-            if (!Directory.Exists($"{CpuRoot}/cpu{cpu}"))
+            string directory = $"{CpuRoot}/cpu{cpu}";
+            if (!Directory.Exists(directory))
                 break;
             try
             {
+                string path = $"{directory}/cpufreq/{file}";
                 if (File.Exists(path) && long.TryParse(File.ReadAllText(path).Trim(), out long khz))
-                    ceilings[cpu] = khz;
+                    values[cpu] = khz;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
             }
         }
 
-        return ceilings;
+        return values;
     }
 
     /// <summary>With <see cref="FollowCeilingKey"/>, moves the wanted set to the cluster allowed to run fastest now.</summary>

@@ -36,8 +36,12 @@ public static class Engine_HeapCensus
 		if (collect)
 		{
 			long start = System.Diagnostics.Stopwatch.GetTimestamp();
-			System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
-				System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+			try
+			{
+				System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+					System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+			}
+			catch (PlatformNotSupportedException) { }
 			GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
 			reply["collectMs"] = Math.Round(
 				System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds, 1);

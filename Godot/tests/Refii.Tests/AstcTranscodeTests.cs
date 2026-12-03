@@ -210,13 +210,13 @@ public sealed class AstcTranscodeTests
     [TestCase]
     public void PolicyPrefersAstcForUnsupportedBc1AndBc3()
     {
-        var policy = AndroidTextureUploadPolicy.Capture(true,
+        var policy = Engine_TextureFormatPolicy.Capture(true,
             format => format == RenderingDevice.DataFormat.Astc4X4UnormBlock);
         AssertThat(policy.Target(Image.Format.Dxt1)).IsEqual(Image.Format.Astc4X4);
         AssertThat(policy.Target(Image.Format.Dxt5)).IsEqual(Image.Format.Astc4X4);
         AssertThat(policy.Target(Image.Format.Dxt3)).IsEqual(Image.Format.Rgba8);
         AssertThat(policy.Target(Image.Format.RgtcRg)).IsEqual(Image.Format.Rg8);
-        var off = AndroidTextureUploadPolicy.Capture(true,
+        var off = Engine_TextureFormatPolicy.Capture(true,
             format => format == RenderingDevice.DataFormat.Astc4X4UnormBlock, transcodeAstc: false);
         AssertThat(off.Target(Image.Format.Dxt1)).IsEqual(Image.Format.Rgba8);
         AssertThat(off.Target(Image.Format.Dxt5)).IsEqual(Image.Format.Rgba8);

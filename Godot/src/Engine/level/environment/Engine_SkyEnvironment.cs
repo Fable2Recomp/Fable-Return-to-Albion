@@ -70,7 +70,7 @@ public static class Engine_SkyEnvironment
         }
 
         string shaderPath = Engine_DynamicSky.Enabled ? Engine_DynamicSky.ShaderPath : ShaderPath;
-        var shader = Refii.AndroidRuntime.AndroidSkyGlobals.Load(shaderPath);
+        var shader = Engine_SkyGlobals.Load(shaderPath);
         if (shader is null)
         {
             GD.Print($"[sky] shader missing at {shaderPath}");
@@ -187,7 +187,7 @@ public static class Engine_SkyEnvironment
             BoundDomeLuts.AddOrUpdate(material, lut);
         }
 
-        if (Refii.AndroidRuntime.AndroidSkyGlobals.Publish(material, state.BetaRayleigh, state.BetaMie)) return;
+        if (Engine_SkyGlobals.Publish(material, state.BetaRayleigh, state.BetaMie)) return;
         material.SetShaderParameter(BetaRayleighName, new Vector3(
             state.BetaRayleigh[0], state.BetaRayleigh[1], state.BetaRayleigh[2]));
         material.SetShaderParameter(BetaMieName, new Vector3(
@@ -306,7 +306,8 @@ public static class Engine_SkyEnvironment
         Engine_NearFogKnots.Publish(nearFog,
             static (name, rgb) => RenderingServer.GlobalShaderParameterSet(name, new Vector3(rgb.Red, rgb.Green, rgb.Blue)),
             static (name, ready) => RenderingServer.GlobalShaderParameterSet(name, ready));
-        Refii.AndroidRuntime.AndroidLeanShading.Atmosphere(hasFog, beta, curve, range, nearFog);
+        Engine_AtmosphereExtinctionLut.EnsureDefaultTexture();
+        Engine_AtmosphereExtinctionLut.Atmosphere(hasFog, beta, curve, range, nearFog);
 
         if (report)
         {

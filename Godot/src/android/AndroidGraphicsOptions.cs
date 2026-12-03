@@ -34,11 +34,11 @@ public sealed record AndroidGraphicsOption(
 /// <summary>
 /// The graphics settings the in-game Options panel offers besides the preset: those that change the
 /// picture and that the running game picks up at once, or at the next loading screen where it says so.
-/// The host rereads the render scale and mesh LOD (AndroidGameHost.RefreshRenderScale); the rest reach
+/// The host rereads the render scale and mesh LOD (<see cref="Refii.Game.GameWindow"/>); the rest reach
 /// their readers through <see cref="Refii.Core.Engine_RefiiConfig.TrySetGodotCvar"/> (placed lights, the
 /// sun shadow's depth and reach, the props' draw ranges, the trees' far reach, hand-over and coarser levels, the
 /// ground's coarser levels, the bloom, and the undergrowth at its next build). The host also rereads the
-/// sun shadow's map size and edge filter (<see cref="AndroidSunShadows"/>). Settings read only at launch
+/// sun shadow's map size and edge filter (<see cref="Refii.Game.GameWindowSettings"/>). Settings read only at launch
 /// (the characters' draw distance, the trees' shadow reach and thinned crowns) are left to the launcher.
 /// </summary>
 /// <remarks>
@@ -106,14 +106,14 @@ public static class AndroidGraphicsOptions
         {
             Linked = new[] { ("sun_shadow_reach_scale", new[] { "0.5", "0.5", "0.5", "0.75", "1", "1", "1" }) },
         },
-        new(AndroidSunShadows.MapKey, "Shadow quality", AndroidGraphicsImpact.Low,
+        new(Refii.Game.GameWindowSettings.SunShadowMapKey, "Shadow quality", AndroidGraphicsImpact.Low,
             "How finely the sun's shadows are drawn. Higher shows smaller leaf and branch shadows and tighter edges, for a little more memory. Needs Shadow distance on.",
             new[] { "1024", "2048", "4096" },
             v => v switch { 1024 => "Low", 2048 => "Medium", 4096 => "High", _ => Number(v) })
         {
             Needs = "sun_shadow_distance",
         },
-        new(AndroidSunShadows.FilterKey, "Shadow softness", AndroidGraphicsImpact.Medium,
+        new(Refii.Game.GameWindowSettings.SunShadowFilterKey, "Shadow softness", AndroidGraphicsImpact.Medium,
             "How smooth the edges of the sun's shadows are. Off shows hard, stepped edges; Low is soft but grainy; Medium and High are smoother and cost more. Needs Shadow distance on.",
             new[] { "0", "1", "2", "3" },
             v => v switch { 0 => "Off", 1 => "Low", 2 => "Medium", 3 => "High", _ => Number(v) })

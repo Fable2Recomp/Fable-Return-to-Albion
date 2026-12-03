@@ -62,6 +62,7 @@ public sealed partial class Engine_FxDriver : Node
 
     public override void _EnterTree()
     {
+        ProcessPriority = 520;
         _current = this;
         SetSelfStepping(false);
     }
@@ -141,6 +142,6 @@ public sealed partial class Engine_FxDriver : Node
         // The frozen systems after the last one that lapped.
         FableFx.FrameWork.Lap(1, ref FableFx.LapAt);
         Engine_RemasterMagicCircle.Step(world);
-        Refii.AndroidRuntime.AndroidFxLightLimit.Tick(camera, delta);
+        Engine_FxLightLimit.Tick(camera, delta);
     }
 }

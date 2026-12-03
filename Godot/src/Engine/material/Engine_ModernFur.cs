@@ -187,7 +187,7 @@ public static class Engine_ModernFur
                 n = Math.Max(n, Math.Clamp((int)((furred.Length / dv) / tv * 142.85713f + 1f), 16, Engine_ClassicFur.MaxShells));
                 d = MathF.Min(d, dv);
             }
-            n = Refii.AndroidRuntime.AndroidFurShells.Cap(n);
+            n = Engine_FurShells.Cap(n);
             if (furred.LastShells != n)
             {
                 furred.LastShells = n;
@@ -224,7 +224,9 @@ public static class Engine_ModernFur
         {
             return;
         }
-        _shader ??= GD.Load<Shader>(ShaderPath);
+        _shader ??= Engine_ShaderVariant.UltraLow
+            ? Engine_ShaderSpecialisation.Load(ShaderPath, new[] { "FABLE_LITE" }, GD.Load<Shader>(ShaderPath))
+            : GD.Load<Shader>(ShaderPath);
         if (_shader is null)
         {
             return;
@@ -260,7 +262,7 @@ public static class Engine_ModernFur
             MaterialOverride = passes[0],
         };
         mesh.AddChild(shell);
-        Refii.AndroidRuntime.AndroidCharacterLevers.Shell(mesh, shell);
+        Refii.Entities.Engine_CharacterLevers.Shell(mesh, shell);
         if (mesh.GetNodeOrNull(mesh.Skeleton) is { } skeleton)
         {
             shell.Skeleton = shell.GetPathTo(skeleton);

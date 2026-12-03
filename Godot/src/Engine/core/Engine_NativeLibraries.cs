@@ -272,18 +272,10 @@ public static partial class Engine_NativeLibraries
 
 			string repoRoot = System.IO.Path.GetFullPath(
 				System.IO.Path.Combine(projectDir, ".."));
-			string builds = System.IO.Path.Combine(repoRoot, "out", "build");
-			if (!Directory.Exists(builds))
-				return;
-
-			foreach (string config in Directory.EnumerateDirectories(builds))
+			foreach (string directory in BuildOutputSubdirectories(repoRoot))
 			{
-				foreach (string sub in new[] { "lib", "bin", "" })
-				{
-					string directory = sub.Length == 0 ? config : System.IO.Path.Combine(config, sub);
-					if (Directory.Exists(directory))
-						AddSearchPath(directory);
-				}
+				if (Directory.Exists(directory))
+					AddSearchPath(directory);
 			}
 		}
 		catch (Exception)
@@ -350,11 +342,21 @@ public static partial class Engine_NativeLibraries
 		string? refiiRoot = Environment.GetEnvironmentVariable("REFII_ROOT");
 		if (!string.IsNullOrEmpty(refiiRoot))
 		{
-			string builds = Path.Combine(refiiRoot!, "out", "build");
-			if (Directory.Exists(builds))
-				foreach (string config in Directory.EnumerateDirectories(builds))
-					foreach (string sub in new[] { "lib", "bin", "" })
-						yield return sub.Length == 0 ? config : Path.Combine(config, sub);
+			foreach (string directory in BuildOutputSubdirectories(refiiRoot!))
+				yield return directory;
+		}
+	}
+
+	private static IEnumerable<string> BuildOutputSubdirectories(string root)
+	{
+		string builds = Path.Combine(root, "out", "build");
+		if (!Directory.Exists(builds))
+			yield break;
+
+		foreach (string config in Directory.EnumerateDirectories(builds))
+		{
+			foreach (string sub in new[] { "lib", "bin", "" })
+				yield return sub.Length == 0 ? config : Path.Combine(config, sub);
 		}
 	}
 }

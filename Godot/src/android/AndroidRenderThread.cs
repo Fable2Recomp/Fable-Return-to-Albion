@@ -47,9 +47,9 @@ internal static class AndroidRenderThread
     /// <summary>Godot's <c>OS::RENDER_SEPARATE_THREAD</c>.</summary>
     private const int Separate = 2;
 
-    /// <summary>Whether refii.toml asks for the separate render thread; off when unset.</summary>
+    /// <summary>Whether refii.toml asks for the separate render thread; on when unset.</summary>
     public static bool Configured(IReadOnlyDictionary<string, string> values) =>
-        Refii.Core.Engine_RefiiConfig.Bool(values, Key, false);
+        Refii.Core.Engine_RefiiConfig.Bool(values, Key, true);
 
     /// <summary>Whether this run renders on its own thread: the setting as the override file left it at start.</summary>
     public static bool Active =>
@@ -193,19 +193,5 @@ internal static class AndroidRenderThread
         }
 
         return string.Join("\n", lines) + "\n";
-    }
-
-    /// <summary>The status file's row: what runs, what the toml asks for, and whether a relaunch is pending.</summary>
-    public static object Describe(IReadOnlyDictionary<string, string> values)
-    {
-        bool configured = Configured(values);
-        bool active = Active;
-        return new
-        {
-            active = active ? "separate" : "main",
-            configured = configured ? "separate" : "main",
-            next_launch_differs = configured != active,
-            scope = "Godot's thread model is fixed at start; refii.toml android_render_thread is mirrored to user://renderer.cfg for the next launch",
-        };
     }
 }

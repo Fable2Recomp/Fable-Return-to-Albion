@@ -75,7 +75,7 @@ public static class Engine_RemasterMagicCircle
 		public GpuParticles3D Motes = null!;
 		public ShaderMaterial MoteProcessMaterial = null!;
 		public ShaderMaterial MoteRenderMaterial = null!;
-		public Image PerimeterHeightImage = null!;
+		public readonly byte[] PerimeterHeightBytes = new byte[AngularBins * sizeof(float)];
 		public ImageTexture PerimeterHeightTex = null!;
 		public OmniLight3D Light = null!;
 
@@ -881,7 +881,7 @@ public static class Engine_RemasterMagicCircle
 				rig.HasSmoothedColor = false;
 				if (rig.LastLightVisible)
 				{
-					Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(rig.Light, false);
+					Engine_FxLightLimit.SetShown(rig.Light, false);
 					rig.LastLightVisible = false;
 				}
 				continue;
@@ -913,12 +913,11 @@ public static class Engine_RemasterMagicCircle
 				rig.RingMesh.SurfaceSetMaterial(0, rig.RingMaterial);
 			}
 
-			// Upload exact terrain/floor heights around the perimeter to the mote process shader.
-			for (int s = 0; s < AngularBins; s++)
-			{
-				rig.PerimeterHeightImage.SetPixel(s, 0, new Color(rig.PerimeterLocalY[s], 0f, 0f, 1f));
-			}
-			rig.PerimeterHeightTex.Update(rig.PerimeterHeightImage);
+			// Upload exact terrain/floor heights around the perimeter without mutating an Image still
+			// queued on Godot's CommandQueueMT under `--render-thread separate`.
+			System.Buffer.BlockCopy(rig.PerimeterLocalY, 0, rig.PerimeterHeightBytes, 0, rig.PerimeterHeightBytes.Length);
+			Refii.Textures.Engine_TextureUpload.UpdateFromData(
+				rig.PerimeterHeightTex, AngularBins, 1, false, Image.Format.Rf, rig.PerimeterHeightBytes);
 
 			// Smoothly transition all rings, motes, and ground light to the current charge tier's spell colour.
 			SpellPalette targetPal = ResolveSpellPalette(activeSpellId);
@@ -1007,7 +1006,7 @@ public static class Engine_RemasterMagicCircle
 			bool showLight = Refii.Lighting.Engine_LightingFrame.ModernModel;
 			if (rig.LastLightVisible != showLight)
 			{
-				Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(rig.Light, showLight);
+				Engine_FxLightLimit.SetShown(rig.Light, showLight);
 				rig.LastLightVisible = showLight;
 			}
 
@@ -1043,7 +1042,7 @@ public static class Engine_RemasterMagicCircle
 				}
 				if (MathF.Abs(rig.LastLightEnergy - energy) > 2e-3f)
 				{
-					Refii.AndroidRuntime.AndroidFxLightLimit.SetEnergy(rig.Light, energy);
+					Engine_FxLightLimit.SetEnergy(rig.Light, energy);
 					rig.LastLightEnergy = energy;
 				}
 			}
@@ -1101,6 +1100,7 @@ public static class Engine_RemasterMagicCircle
 
 		Image perimImg = Image.CreateEmpty(AngularBins, 1, false, Image.Format.Rf);
 		ImageTexture perimTex = ImageTexture.CreateFromImage(perimImg);
+		Refii.Textures.Engine_TextureUpload.RetireTransientImage(perimImg);
 
 		var moteProc = new ShaderMaterial { Shader = _moteProcessShader };
 		moteProc.SetShaderParameter("perimeter_height_tex", perimTex);
@@ -1146,14 +1146,14 @@ public static class Engine_RemasterMagicCircle
 			DistanceFadeLength = 25f,
 			Visible = false,
 		};
-		Refii.AndroidRuntime.AndroidFxLightLimit.Track(light);
+		Engine_FxLightLimit.Track(light);
 
 		root.AddChild(ringNode);
 		root.AddChild(motes);
 		root.AddChild(light);
 		parent.AddChild(root);
 
-		return new CircleRig
+		var rig = new CircleRig
 		{
 			Root = root,
 			RingMeshNode = ringNode,
@@ -1162,17 +1162,17 @@ public static class Engine_RemasterMagicCircle
 			Motes = motes,
 			MoteProcessMaterial = moteProc,
 			MoteRenderMaterial = moteRender,
-			PerimeterHeightImage = perimImg,
 			PerimeterHeightTex = perimTex,
 			Light = light,
 		};
+		return rig;
 	}
 
 	private static void DestroyRig(CircleRig rig)
 	{
 		if (GodotObject.IsInstanceValid(rig.Light))
 		{
-			Refii.AndroidRuntime.AndroidFxLightLimit.SetShown(rig.Light, false);
+			Engine_FxLightLimit.SetShown(rig.Light, false);
 		}
 		if (GodotObject.IsInstanceValid(rig.Root))
 		{

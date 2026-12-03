@@ -17,6 +17,11 @@ layout(set = 0, binding = 3, std140) uniform BlurParams {
 	vec4 inv_sizes;   // (1/trace_w, 1/trace_h, 1/out_w, 1/out_h)
 } params;
 
+// 8x8 workgroup + 2-texel apron on both output depth and trace grid (12x12 shared tiles).
+shared float s_depth[12][12];
+shared float s_ao[12][12];
+shared float s_z[12][12];
+
 float linearize_depth(float raw_d) {
 	// View-space Z/W from column 2 and column 3 of inv_projection (clip x=0, y=0).
 	float vz = params.inv_projection[2].z * raw_d + params.inv_projection[3].z;
@@ -33,32 +38,59 @@ float spatial_weight_1d(int d) {
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 out_size = ivec2(params.sizes.zw);
+	ivec2 out_max = max(out_size - ivec2(1), ivec2(0));
+	ivec2 trace_size = ivec2(params.sizes.xy);
+	ivec2 trace_max = max(trace_size - ivec2(1), ivec2(0));
+
+	ivec2 wg_origin = ivec2(gl_WorkGroupID.xy) * ivec2(8);
+	ivec2 d_base = wg_origin - ivec2(2);
+	vec2 uv_wg = (vec2(wg_origin) + 0.5) * params.inv_sizes.zw;
+	ivec2 tp_base = clamp(ivec2(uv_wg * params.sizes.xy), ivec2(0), trace_max) - ivec2(2);
+
+	uint lid = gl_LocalInvocationIndex;
+	for (uint idx = lid; idx < 144u; idx += 64u) {
+		int lx = int(idx % 12u);
+		int ly = int(idx / 12u);
+
+		ivec2 gp = clamp(d_base + ivec2(lx, ly), ivec2(0), out_max);
+		s_depth[ly][lx] = texelFetch(depth_tex, gp, 0).r;
+
+		ivec2 tp_tap = clamp(tp_base + ivec2(lx, ly), ivec2(0), trace_max);
+		s_ao[ly][lx] = texelFetch(raw_ao_tex, tp_tap, 0).r;
+		vec2 tap_uv = (vec2(tp_tap) + 0.5) * params.inv_sizes.xy;
+		ivec2 fp_tap = clamp(ivec2(tap_uv * params.sizes.zw), ivec2(0), out_max);
+		float d_tap = texelFetch(depth_tex, fp_tap, 0).r;
+		s_z[ly][lx] = d_tap > 1e-6 ? linearize_depth(d_tap) : -1.0;
+	}
+
+	barrier();
+
 	if (px.x >= out_size.x || px.y >= out_size.y) {
 		return;
 	}
 
-	ivec2 out_max = out_size - ivec2(1);
-	float d_c = texelFetch(depth_tex, px, 0).r;
+	ivec2 lpx = ivec2(gl_LocalInvocationID.xy) + ivec2(2);
+	float d_c = s_depth[lpx.y][lpx.x];
 	if (d_c <= 1e-6) {
 		imageStore(out_ao_image, px, vec4(1.0, 0.0, 0.0, 0.0));
 		return;
 	}
 
 	float z_c = linearize_depth(d_c);
-	if (z_c <= 0.02) {
+	if (z_c <= 0.02 || z_c >= 87.0) {
 		imageStore(out_ao_image, px, vec4(1.0, 0.0, 0.0, 0.0));
 		return;
 	}
 
 	// 2nd-order affine-planar slope (dz/dx, dz/dy in linear metres per output pixel) so grazing eaves and chamfers filter smoothly.
-	float d_l = texelFetch(depth_tex, max(px - ivec2(1, 0), ivec2(0)), 0).r;
-	float d_r = texelFetch(depth_tex, min(px + ivec2(1, 0), out_max), 0).r;
-	float d_u = texelFetch(depth_tex, max(px - ivec2(0, 1), ivec2(0)), 0).r;
-	float d_d = texelFetch(depth_tex, min(px + ivec2(0, 1), out_max), 0).r;
-	float d_l2 = texelFetch(depth_tex, max(px - ivec2(2, 0), ivec2(0)), 0).r;
-	float d_r2 = texelFetch(depth_tex, min(px + ivec2(2, 0), out_max), 0).r;
-	float d_u2 = texelFetch(depth_tex, max(px - ivec2(0, 2), ivec2(0)), 0).r;
-	float d_d2 = texelFetch(depth_tex, min(px + ivec2(0, 2), out_max), 0).r;
+	float d_l = s_depth[lpx.y][lpx.x - 1];
+	float d_r = s_depth[lpx.y][lpx.x + 1];
+	float d_u = s_depth[lpx.y - 1][lpx.x];
+	float d_d = s_depth[lpx.y + 1][lpx.x];
+	float d_l2 = s_depth[lpx.y][lpx.x - 2];
+	float d_r2 = s_depth[lpx.y][lpx.x + 2];
+	float d_u2 = s_depth[lpx.y - 2][lpx.x];
+	float d_d2 = s_depth[lpx.y + 2][lpx.x];
 
 	float err_l = d_l > 1e-6 ? min(abs(d_c - d_l), d_l2 > 1e-6 ? abs((2.0 * d_l - d_l2) - d_c) : 1e9) : 1e9;
 	float err_r = d_r > 1e-6 ? min(abs(d_r - d_c), d_r2 > 1e-6 ? abs((2.0 * d_r - d_r2) - d_c) : 1e9) : 1e9;
@@ -77,8 +109,6 @@ void main() {
 	float dz_dx = (d_r > 1e-6 && (d_l <= 1e-6 || err_r < err_l)) ? dz_r : (d_l > 1e-6 ? dz_l : 0.0);
 	float dz_dy = (d_d > 1e-6 && (d_u <= 1e-6 || err_d < err_u)) ? dz_d : (d_u > 1e-6 ? dz_u : 0.0);
 
-	ivec2 trace_size = ivec2(params.sizes.xy);
-	ivec2 trace_max = trace_size - ivec2(1);
 	vec2 uv = (vec2(px) + 0.5) * params.inv_sizes.zw;
 	ivec2 tp_center = clamp(ivec2(uv * params.sizes.xy), ivec2(0), trace_max);
 
@@ -97,19 +127,29 @@ void main() {
 			vec2 tap_uv = (vec2(tp_tap) + 0.5) * params.inv_sizes.xy;
 			ivec2 fp_tap = clamp(ivec2(tap_uv * params.sizes.zw), ivec2(0), out_max);
 
-			float d_tap = texelFetch(depth_tex, fp_tap, 0).r;
-			if (d_tap <= 1e-6) {
+			ivec2 lt = tp_tap - tp_base;
+			bool in_tile = lt.x >= 0 && lt.x < 12 && lt.y >= 0 && lt.y < 12;
+			float z_tap;
+			float ao_tap;
+			if (in_tile) {
+				z_tap = s_z[lt.y][lt.x];
+				ao_tap = s_ao[lt.y][lt.x];
+			} else {
+				float d_tap = texelFetch(depth_tex, fp_tap, 0).r;
+				z_tap = d_tap > 1e-6 ? linearize_depth(d_tap) : -1.0;
+				ao_tap = texelFetch(raw_ao_tex, tp_tap, 0).r;
+			}
+
+			if (z_tap < 0.0) {
 				continue;
 			}
 
-			float z_tap = linearize_depth(d_tap);
 			vec2 delta_px = vec2(fp_tap - px);
 			float z_expected = z_c + dz_dx * delta_px.x + dz_dy * delta_px.y;
 			float plane_err = abs(z_tap - z_expected) * inv_plane_tol;
 			float w_depth = 1.0 / (1.0 + plane_err * plane_err * 6.0);
 			float w = wy * spatial_weight_1d(dx) * w_depth;
 
-			float ao_tap = texelFetch(raw_ao_tex, tp_tap, 0).r;
 			sum_ao += ao_tap * w;
 			sum_w += w;
 

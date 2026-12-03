@@ -88,7 +88,7 @@ public static class AndroidPhoneCompiler
             text.Append(entry.FullName).Append('\0').Append(entry.Length).Append('\0').Append(entry.Crc32).Append('\n');
         // Engine_Hash, never System.Security.Cryptography: the NativeAOT Android build has no OpenSSL,
         // and the launcher aborted at start ("libssl.so.10" not found) when this called SHA256.HashData.
-        return Convert.ToHexString(Refii.Core.Engine_Hash.Sha256(Encoding.UTF8.GetBytes(text.ToString()))).ToLowerInvariant();
+        return Refii.Core.Engine_Hash.Sha256Hex(Encoding.UTF8.GetBytes(text.ToString()));
     }
 
     /// <summary>The identity an extracted bundle was written with ("extracted.complete"), or empty.</summary>
@@ -371,7 +371,8 @@ public static class AndroidPhoneCompiler
             if (status != 0) throw new InvalidDataException($"{tool} exited {status}; diagnostic files: {attempt}");
         }
         progress("Generating game code on this phone");
-        await GenerateAsync(request, generated, () => Run("librefii_codegen.so", new[] { "--force", "codegen", manifestPath })).ConfigureAwait(false);
+        await Refii.Recompile.CodegenTransforms.RunWithPartitionSeedAsync(
+            request.ObjectCache, generated, () => Run("librefii_codegen.so", new[] { "--force", "codegen", manifestPath })).ConfigureAwait(false);
         string[] units = ReadSources(Path.Combine(generated, "sources.cmake"), generated);
         string header = Path.Combine(generated, "refii_pch.h");
         string generatedHeader = File.ReadAllText(header);
@@ -448,12 +449,15 @@ public static class AndroidPhoneCompiler
             objects[i] = Cacheable(i) ? cache?.Store(all[i], obj, obj + ".d", i < units.Length) ?? obj : obj;
             if (++finished < all.Length) progress($"Compiling game code {finished + 1}/{all.Length}");
         }
-        int jobs = request.Jobs > 0 ? request.Jobs : execute == null ? PlanJobs(Environment.ProcessorCount, AvailableMemory()) : 1;
+        int jobs = request.Jobs > 0 ? request.Jobs
+            : execute == null ? Refii.Recompile.CompileScheduler.PlanAndroidJobs(Environment.ProcessorCount, Refii.Recompile.CompileScheduler.AvailableMemoryBytes())
+            : 1;
         IReadOnlyList<int> scheduledUnits = jobs > 1
             ? Refii.Recompile.CompileScheduler.OrderUnitsLargestFirst(toCompile, all)
             : toCompile;
         File.WriteAllText(Path.Combine(attempt, "compile-plan.txt"), $"{all.Length - toCompile.Count} of {all.Length} units reused; {jobs} compilers at once\n");
-        await RunUnitsAsync(scheduledUnits, jobs, execute == null ? AvailableMemory : () => long.MaxValue, Compile, Compiled,
+        await Refii.Recompile.CompileScheduler.RunUnitsAsync(
+            scheduledUnits, jobs, execute == null ? Refii.Recompile.CompileScheduler.AvailableMemoryBytes : () => long.MaxValue, Compile, Compiled,
             (i, status) => new InvalidDataException($"librefii_clang.so exited {status}; diagnostic files: {attempt}"), cancellation).ConfigureAwait(false);
         progress("Linking game module");
         string module = Path.Combine(attempt, "librefii_generated.so");
@@ -496,57 +500,9 @@ public static class AndroidPhoneCompiler
         return result;
     }
 
-    /// <summary>The generator's file of which recompiled unit each guest function goes in.</summary>
-    internal const string PartitionFile = Refii.Recompile.CodegenTransforms.PartitionFile;
-
-    /// <summary>Runs the generator with the last build's function placement, and keeps this one's for the next.</summary>
-    /// <param name="request">The cache directory, if any, holds the placement.</param>
-    /// <param name="generated">The attempt's empty output folder.</param>
-    /// <param name="generate">Runs the generator.</param>
-    /// <remarks>The generator pins each function to a file across runs through this file, but an attempt's
-    /// folder is always new, so it divided the code afresh: with the desktop generator, adding one function
-    /// name to the config changed 271 of 295 sources, and only 5 with the placement kept. A first build has
-    /// none and is unchanged. A generator run that fails with one is retried without it, in case it is the cause.</remarks>
-    private static Task GenerateAsync(Request request, string generated, Func<Task> generate) =>
-        Refii.Recompile.CodegenTransforms.RunWithPartitionSeedAsync(request.ObjectCache, generated, generate);
-
     /// <summary>The arguments that make Clang report what a unit read, when the cache will use it.</summary>
     private static string[] Dependencies(AndroidCompileCache? cache, string file) =>
         cache == null ? Array.Empty<string>() : new[] { "-MD", "-MF", file };
-
-    /// <summary>Memory one compiler is planned at. Measured on the PC replica, whose Clang is the same LLVM:
-    /// 214 MB for a typical generated unit, 264 MB for a hook, 522 MB for the largest (refii_register.cpp).</summary>
-    internal const long JobMemoryBytes = Refii.Recompile.CompileScheduler.AndroidJobMemoryBytes;
-
-    /// <summary>Memory left to everything else while compilers run.</summary>
-    internal const long FreeMemoryFloorBytes = Refii.Recompile.CompileScheduler.AndroidFreeMemoryFloorBytes;
-
-    /// <summary>Most compilers at once; no phone has more cores worth using.</summary>
-    internal const int MostJobs = Refii.Recompile.CompileScheduler.AndroidMostJobs;
-
-    /// <summary>How many compilers to start with.</summary>
-    /// <param name="cores">CPUs this process may use.</param>
-    /// <param name="available">Free memory in bytes (MemAvailable); negative when unknown, which runs one.</param>
-    internal static int PlanJobs(int cores, long available) =>
-        Refii.Recompile.CompileScheduler.PlanAndroidJobs(cores, available);
-
-    /// <summary>/proc/meminfo's MemAvailable in bytes, or -1 when unreadable.</summary>
-    private static long AvailableMemory() => Refii.Recompile.CompileScheduler.AvailableMemoryBytes();
-
-    /// <summary>Compiles units side by side, holding back while memory is short and backing off if the system kills one.</summary>
-    /// <param name="units">The units to compile, started in this order.</param>
-    /// <param name="jobs">The most to run at once.</param>
-    /// <param name="memory">Free memory in bytes now; a job starts beside others only with room for it.</param>
-    /// <param name="compile">Starts a unit and yields its exit status.</param>
-    /// <param name="completed">Called for each success, one at a time.</param>
-    /// <param name="failure">The error for a unit's nonzero status.</param>
-    /// <param name="cancellation">Stops running children.</param>
-    /// <remarks>lmkd answers memory pressure with SIGKILL (exit 137), and a unit it stopped is not a
-    /// compile error, so it runs again with half the jobs. A real failure stops the rest.</remarks>
-    internal static Task RunUnitsAsync(IReadOnlyList<int> units, int jobs, Func<long> memory,
-        Func<int, CancellationToken, Task<int>> compile, Action<int> completed, Func<int, int, Exception> failure,
-        CancellationToken cancellation) =>
-        Refii.Recompile.CompileScheduler.RunUnitsAsync(units, jobs, memory, compile, completed, failure, cancellation);
 
     /// <summary>Linker options that hold for every module, before its objects.</summary>
     private static string[] LinkOptions(Request request) => new[] { "-shared", "-Wl,--no-undefined", "-Wl,-z,max-page-size=16384",
@@ -586,7 +542,7 @@ public static class AndroidPhoneCompiler
         foreach (var file in bundle.Files.Where(file => file.Key.StartsWith("sysroot/", StringComparison.Ordinal) ||
                      file.Key.StartsWith("resource/", StringComparison.Ordinal)).OrderBy(file => file.Key, StringComparer.Ordinal))
             text.Append(file.Key).Append(' ').Append(file.Value).Append('\n');
-        return AndroidCompileCache.HashText(text.ToString());
+        return Refii.Recompile.CompileCache.HashText(text.ToString());
     }
 
     /// <summary>Everything that decides a whole module beyond its units' bundle inputs and its native libraries.</summary>
@@ -603,7 +559,7 @@ public static class AndroidPhoneCompiler
         foreach (string option in LinkOptions(roots).Concat(LinkLibraries(roots))) text.Append(option).Append('\n');
         foreach (string hook in roots.IsFable3 ? bundle.Fable3Hooks : bundle.Hooks) text.Append(hook).Append('\n');
         text.Append(ProcessWideGuestLock).Append(ThreadLocalGuestLock);
-        return AndroidCompileCache.HashText(text.ToString());
+        return Refii.Recompile.CompileCache.HashText(text.ToString());
     }
 
     /// <summary>Placeholder folders for a recipe's flags; no file is read through them.</summary>
@@ -622,7 +578,7 @@ public static class AndroidPhoneCompiler
         var inputs = new SortedSet<string>(cache.BundleInputs, StringComparer.Ordinal);
         foreach (string name in new[] { "_config.toml", "_manifest.toml" }) inputs.Add("versions/" + version + "/" + key + name);
         var text = new StringBuilder().Append("recipe ").Append(ModuleRecipe(bundle, request.Title, version, lseAtomics)).Append('\n')
-            .Append("names ").Append(AndroidCompileCache.SameNames(inputs, AndroidCompileCache.FileNameIndex(bundle.Files),
+            .Append("names ").Append(Refii.Recompile.CompileCache.SameNames(inputs, Refii.Recompile.CompileCache.FileNameIndex(bundle.Files),
                 request.IsFable3 ? bundle.Fable3Includes : bundle.Includes)).Append('\n');
         foreach (string input in inputs)
         {
@@ -666,7 +622,7 @@ public static class AndroidPhoneCompiler
                 if (apk.Files.GetValueOrDefault(input) != line[5..space]) return false;
                 inputs.Add(input);
             }
-            if (AndroidCompileCache.SameNames(inputs, AndroidCompileCache.FileNameIndex(apk.Files),
+            if (Refii.Recompile.CompileCache.SameNames(inputs, Refii.Recompile.CompileCache.FileNameIndex(apk.Files),
                 title == Refii.Core.Engine_Title.Fable3 ? apk.Fable3Includes : apk.Includes) != lines[1][6..]) return false;
             foreach (string library in LinkLibraries(new Request("", "", "", "", title)))
                 if (!File.Exists(Path.Combine(nativeDirectory, "lib" + library[2..] + ".so"))) return false;
@@ -976,7 +932,7 @@ public static class AndroidPhoneCompiler
     private static string Hash(string path)
     {
         using var stream = File.OpenRead(path);
-        return Convert.ToHexString(Refii.Core.Engine_Hash.Sha256(stream)).ToLowerInvariant();
+        return Refii.Core.Engine_Hash.Sha256Hex(stream);
     }
 
     /// <summary>Rejects nested input/output roots using the host filesystem's case rules.</summary>

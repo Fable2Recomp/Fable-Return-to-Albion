@@ -46,9 +46,9 @@ float surface_track(vec3 world) {
 
 vec3 surface_weights(vec3 world, vec3 normal) {
     float gate = dynamic_surface_weather.w * surface_weather_response;
-    if (gate < 0.001) { return vec3(0); }
+    if (gate < 0.001 || max(dynamic_surface_weather.x, dynamic_surface_weather.y) < 0.001) { return vec3(0); }
     gate *= surface_exposure(world);
-    if (gate < 0.001 || max(dynamic_surface_weather.x, dynamic_surface_weather.y) < 0.001) return vec3(0);
+    if (gate < 0.001) return vec3(0);
     float broad = surface_noise(world.xz * 0.27);
     float snow = 0.0;
     if (dynamic_surface_weather.y > 0.001) {

@@ -22,19 +22,21 @@ co-op work, with the gaps listed at the end.
   `refii_app_android.h`, the shadow SDK's `threading_owner_lifetime_android.h`), and the
   shadow SDK gains POSIX/Android paths for threads, fibers, input and the window. Desktop
   builds take the same sources.
-- **C#.** Android code lives in `Godot/src/android` (Fable 2's own in
+- **C#.** Android-only code lives in `Godot/src/android` (Fable 2's own in
   `Godot/src/Titles/Fable2/android`), mostly as `partial` files of the shared classes it
-  extends; the shared file keeps a one-line call where the phone code was. Textures upload
-  through `Engine_TextureUpload`, which hands a phone's images to `AndroidTextureUpload`.
-  The NativeAOT export's MSBuild settings are in `Godot/src/android/Android.targets`. Shared
-  code asks
+  extends or `AndroidPlatformHost`; shared files keep at most a one-line platform hook.
+  Textures upload through the shared `Engine_TextureUpload` pipeline, which probes GPU
+  format support and runs ASTC transcoding when BC formats are unavailable. The NativeAOT
+  export's MSBuild settings are in `Godot/src/android/Android.targets`. Shared code asks
   `Engine_Platform.IsAndroid`, not `OperatingSystem.IsAndroid()`, which is false under
   NativeAOT's linux-bionic.
-- **Shaders.** The lite variants include the same shader bodies as the desktop; what they
-  leave out is behind `#ifdef FABLE_LITE` in those bodies, not in second copies.
-- **Settings.** Every setting the port added defaults to the desktop's existing behaviour.
-  The Android [graphics presets](#android-graphics-preset) turn them on, and a desktop
-  neither shows nor writes the presets.
+- **Shaders.** The `lite` and `ultra_low` variants include the same shader bodies as the
+  desktop; what they leave out is behind `#ifdef FABLE_LITE` and `FABLE_ULTRA_LOW` defines
+  in those bodies, not in second copies.
+- **Settings.** Lossless optimizations default ON across both desktop and Android. The
+  unified 5-tier `graphics_preset` (`Ultra Low`, `Low`, `Balanced`, `High`, `Ultra`, plus
+  `Custom`) in `Godot/src/launcher/settings/GraphicsPresets.cs` is shared across desktop and
+  mobile builds and adapts to renderer and touch capabilities (`SettingMetadata.ActiveCapabilities`).
 - **Godot.** The desktop keeps the official 4.7.1 editor and binaries. The Android
   templates carry seventeen engine patches (`tools/android/godot-patches/README.md`); the four
   C# binding races they fix (0004, 0005, 0007, 0008) are not Android-specific, only rarer on
@@ -166,14 +168,15 @@ or `AndroidPhoneCompiler.RecipeRevision` compiles every unit once.
 
 - **Settings** are the app's `files/runtime/refii.toml` (and Fable 3's `refiii.toml`), the same keys
   as the desktop's; the launcher's Launch options edit them in the desktop's tabs, and a setting both
-  games read is written to both files. On a phone each tab lists what a player sets (the graphics
-  preset, frame cap, FPS counter, render scale, baked lamp shadows, camera, vibration, RexNet and split
-  screen); everything else is under each tab's **Advanced** (`AndroidSettingsLayout`), and the
-  desktop's window, VSync, upscaler, anti-aliasing and Performance Preset settings, which a phone
-  ignores, are not listed. A row's reset goes back to the High preset's value. `debug_channel = true` opens the debug channel on
-  `127.0.0.1` (port in `files/runtime/debug/refii-debug.json`; forward it with adb).
-  `android_render_thread = true` runs Godot's renderer on its own thread from the next
-  launch; it needs the patched templates. Every graphics preset sets it. `android_tex_upload_cache`
+  games read is written to both files. On a touch layout each tab lists what a player sets (the
+  graphics preset, frame cap, FPS counter, render scale, baked lamp shadows, camera, vibration,
+  RexNet and split screen); everything else is under each tab's **Advanced** (`SettingMetadata`),
+  and desktop-only display/Forward+ settings (window mode, VSync, FSR upscaler, MSAA/TAA) are
+  hidden automatically when those capabilities are absent. A row's reset goes back to the
+  `Balanced` preset's value (and 30 FPS cap on touch). `debug_channel = true` opens the debug
+  channel on `127.0.0.1` (port in `files/runtime/debug/refii-debug.json`; forward it with adb).
+  `android_render_thread` defaults to `true` across the engine so Godot's renderer runs on its own
+  thread where supported. `android_tex_upload_cache`
   (on by default) keeps each texture's GPU-ready form on disk for a GPU without BC, for faster
   repeat loads; `android_eac_normals` (off) stores normal maps there as EAC RG11, at half the
   video memory and a slower load. `android_compress_mesh_attributes` (off) stores models that are
@@ -212,67 +215,56 @@ or `AndroidPhoneCompiler.RecipeRevision` compiles every unit once.
 
 ## Android graphics preset
 
-Launch options has a **Graphics preset** card at the top of its Display and Graphics tabs on a
-phone, in place of the desktop's Performance Preset: **Low**, **Medium**, **High**, **Ultra** or
-**Custom** (a preset setting changed by hand), with a line saying what the preset in use gives. A
-phone starts on High, or on Low if its GPU is an Adreno older than the 700s,
-with a 30 FPS cap either way. A 20 FPS cap is the player's choice in Options.
+Launch options has a unified **Graphics preset** card at the top of its Display and Graphics tabs:
+**Ultra Low**, **Low**, **Balanced**, **High**, **Ultra** or **Custom** (a preset setting changed
+by hand), with a line summarizing the active preset for the current renderer and input capabilities.
+A phone starts on **Balanced** (or **Ultra Low** if its GPU is an Adreno older than the 700s or
+under 7 GB RAM), with a 30 FPS cap either way. A 20 FPS cap is the player's choice in Options.
 
-| Preset | Render scale | Sun shadow | Also |
+| Preset | Render scale (Mobile) | Sun shadow (Mobile) | Also |
 |---|---|---|---|
-| Low | 40% | none | the nearest four placed lights, a quarter of the undergrowth, no normal maps, flat-lit leaves and cut-outs, props lit at their corners, trees thinned and swapped to far models early, the modern lighting without ground-contact shadows |
-| Medium | 45% | none | more lights and distance than Low, flat-lit cut-outs, trees thinned with distance |
-| High | 50% | where the theme casts one | 16 placed lights, three quarters of the undergrowth, trees thinned with distance |
-| Ultra | 67% | longer | the 360's model detail, the desktop's prop distances, 32 placed lights, the ground's bump |
+| Ultra Low | 40% | none | `ultra_low` shaders, 4 placed lights, 25% undergrowth, no normal maps, flat-lit leaves and cut-outs, vertex-lit props, early tree handover, modern lighting without ground-contact shadows, lean canvas |
+| Low | 45% | none | `lite` shaders with normal maps, 8 placed lights, flat-lit cut-outs, depth-first hedges (`android_cutout_depth_prepass`), thinned trees |
+| Balanced | 50% | where the theme casts one (80 m, 2048, Soft Low) | `lite` shaders, 16 placed lights, 75% undergrowth, thinned trees and far-tree billboards |
+| High | 67% | 120 m, Soft Medium | `lite` shaders, 32 placed lights, full undergrowth, terrain normal maps, far-tree billboards at 3x distance |
+| Ultra | 85% | 200 m, 4096, full tree reach | `full` shaders, HDR 2D color, High water quality, real distant trees without billboards |
 
-What a preset may trade for frame rate: Low, anything that doesn't look broken; Medium, small
-compromises that stay close to the Xbox 360's look; High, only what a player wouldn't notice in play;
-Ultra, only what shows in a side-by-side screenshot. A saving that leaves the picture unchanged goes in
-every preset: nearest-first drawing of solid surfaces (engine patch 0012), the sun-shadow and lamp skips
-(engine patch 0014, see [A mod's own light() on a phone](#a-mods-own-light-on-a-phone)), fog trims, a
-prop shader per bake mode, building occlusion in towns (`occlusion_culling` `auto`), a heat-haze layer
-that runs only while a haze source is on screen, and coarser generated levels for far scenery.
+Lossless optimizations (nearest-first drawing of solid surfaces `android_opaque_front_to_back`,
+sun-shadow and lamp skips, fog trims, bake-mode shader specialization, building occlusion in towns
+`occlusion_culling = auto`, viewport-bounded heat haze, coarser generated levels for far scenery,
+dedicated render thread `android_render_thread`, prime core affinity `android_guest_prime_core`,
+and LOH compaction `android_loh_compaction`) default ON across the engine and are not part of any
+preset.
 
-Every preset draws far trees as pictures of their models (`tree_billboards`), as the Xbox 360 game did;
-Ultra starts them at three times the usual distance. The pictures are captured once per area and again
-when the light changes, so they don't change as the camera turns. Medium draws hedges and other cut-outs
-depth first (`android_cutout_depth_prepass`, engine patch 0017) so the layers they hide aren't shaded.
+Every preset except Ultra draws far trees as pictures of their models (`tree_billboards`), as the
+Xbox 360 game did; High starts them at three times the usual distance. The pictures are captured
+once per area and again when the light changes, so they don't change as the camera turns.
 
-Each preset sets its lighting model (`android_modern_lighting`): the modern one for Low, the fable
-one for Medium, High and Ultra. It changes at the next start. A phone that stored the retired Low
-(lean) preset moves to Low.
+Only Ultra Low switches to the modern lighting model (`android_modern_lighting`); Low, Balanced,
+High, and Ultra keep the fable lighting model. Legacy stored names (`android_low`, `android_low_lean`,
+`android_mid`, `android`, `android_high`) and desktop `performance_preset` migrate automatically to
+the unified 5-tier system (`Revision = 22`).
 
 Game speed on these phones is limited by the guest's game thread. It runs on the fastest core at a
-raised priority (`android_guest_prime_core`), and every other thread is kept off that core
+raised priority (`android_guest_prime_core`, default ON), and every other thread is kept off that core
 (`android_host_off_prime`), including threads the game thread creates, which would otherwise inherit
 its one-core placement. Fable 3 is not pinned.
-
-Low and Medium suit a 5-6 GB phone such as the OnePlus 7 Pro, Medium and High an 8 GB Adreno 640
-phone such as the Galaxy S10e, High and Ultra a Snapdragon 8 Elite such as the Galaxy S25+. An
-Adreno 640 is limited by its GPU outdoors, so no preset holds 30 FPS there. High leaves out the
-ground's normal maps, as Low and Medium do.
-
-High softens the sun shadow's edges at Godot's Soft Low and Ultra at Soft Medium (`sun_shadow_filter`);
-Godot's own default on a phone is Hard, which stair-steps. Both draw the sun shadow on a 2048 map
-instead of 1024 (`sun_shadow_map`). Both are rows in Options' Graphics settings: **Shadow softness**
-and **Shadow quality**.
 
 The low-memory tier (`android_low_ram_mode`) trades a little picture and waiting for memory: normal
 maps and large colour maps one size smaller where the GPU has no BC formats, the pause and Items menus
 built when first opened, and a bound on the hero's decoded texture sources. Material shortcuts stay on
-(`lite_material_folds_low_ram` `all`). It is the phone's own setting, not part of a preset, so changing
+(`lite_material_folds_low_ram` `all`). It is the device's own setting, not part of a preset, so changing
 it doesn't make the preset read Custom: `auto` (the default) turns it on under 7 GB of memory, and
 **Low-memory mode** (Launch options, Advanced) sets it from the next start. A new install under 7 GB
-starts on Low.
+starts on Ultra Low.
 
 Finished character composites are kept in `cache/<Title>/composites/<build>` in the form they upload,
 up to 256 MB, longest unused first out. `android_composite_cache = false` turns that off.
 
-The values and the measurements behind them are in `Godot/src/android/GraphicsPresets.cs`;
-raising its `Revision` makes a phone still on a preset take the new values once. The stored names
-predate the labels (`android_low`, `android_mid`, `android`, `android_high`), so a phone on one
-stays on it. Picking Ultra, in Launch options or in-game, first warns that it isn't intended for
-casual use and has performance issues, and applies only if confirmed.
+The preset values are in `Godot/src/launcher/settings/GraphicsPresets.cs`; raising its `Revision`
+updates devices still on a named preset once. Picking Ultra on a touch layout, in Launch options or
+in-game, first warns that it isn't intended for casual use and has performance issues, and applies
+only if confirmed.
 
 ### In-game Options
 
@@ -284,7 +276,7 @@ casual use and has performance issues, and applies only if confirmed.
 - **Graphics rows:** Resolution, Distant detail, Object distance, Tree distance, Plant density,
   Shadow distance, Shadow quality, Shadow softness, Lamps, Lamp shadows and Bloom. A row the presets
   move with other settings steps them together. Plant density applies at the next loading screen.
-  The launcher's list uses the same names (`Godot/src/android/AndroidSettingNames.cs`).
+  The launcher's list uses the same names (`Godot/src/launcher/settings/SettingMetadata.cs`).
 - **Skip intro videos** (the launcher's Display settings, `android_skip_intro_videos`, off by
   default) skips the logo videos at startup. Later cutscenes are not affected.
 - **Baked lamp shadows** (the launcher's Graphics settings, `android_baked_shadows`, Off by default)
@@ -392,9 +384,9 @@ does not reach the game here. Give every key the screen offers a button to tap w
 
 ## A mod's own light() on a phone
 
-A mod's own `light()` function runs on a phone too, where every graphics preset skips two pieces of
-lighting work the game's own shaders never use (engine patch 0014). The rest of the lighting API is in
-the modding guide's [Lights](../Godot/docs/modding/effects.md#lights).
+A mod's own `light()` function runs on the Mobile renderer too, where two lossless optimizations
+default ON to skip lighting work the game's own shaders never use (engine patch 0014). The rest of
+the lighting API is in the modding guide's [Lights](../Godot/docs/modding/effects.md#lights).
 
 - **No sun shadow on faces turned away from the sun.** Where the surface's normal is turned more than about
   97 degrees from the sun (`dot(NORMAL, LIGHT) < -0.125`), the sun's shadow is not looked up, so the sun's
@@ -404,9 +396,9 @@ the modding guide's [Lights](../Godot/docs/modding/effects.md#lights).
   at the pixel is zero: past its range, or outside a spot's cone. A shader that adds light without multiplying
   by `ATTENUATION` gets nothing there.
 
-A desktop does neither. The settings that turn them back are `android_sun_shadow_skip_facing_away`
+Desktop Forward+ builds do neither. The settings that turn them off are `android_sun_shadow_skip_facing_away`
 (**Skip shadow on unlit sides**) and `android_lamp_skip_out_of_range` (**Lamps stop at their range**): set either
-to `false` in `refii.toml`, and the graphics preset then reads as Custom.
+to `false` in `refii.toml` (outside the graphics presets, so presets stay unaffected).
 
 ## A game module compiled on a PC
 

@@ -70,4 +70,53 @@ public sealed class GameFxRetireTests
             loopEndFrames: 15f,
             loopIter: 0)).IsTrue();
     }
+
+    [TestCase]
+    public void NeedsSlotClearAndShouldSkipEmitterSummaryPreserveTrails()
+    {
+        // NeedsSlotClear keeps slots needing GPU clear even when an initial empty clear wasn't uploaded yet.
+        AssertThat(Engine_FxSystem.NeedsSlotClear(lastWritten: 0, uploaded: true)).IsFalse();
+        AssertThat(Engine_FxSystem.NeedsSlotClear(lastWritten: 12, uploaded: true)).IsTrue();
+        AssertThat(Engine_FxSystem.NeedsSlotClear(lastWritten: 0, uploaded: false)).IsTrue();
+
+        // Ribbons never skip due to spawn-time SummaryDark while live intensity*alpha > 0, and
+        // host-driven double-span trails bypass BeyondFadeOut distance culling.
+        AssertThat(Engine_FxSystem.ShouldSkipEmitterSummary(
+            isRibbon: true,
+            summaryDark: true,
+            liveRibbonProduct: 0.75f,
+            fades: true,
+            fadeOut: true,
+            doubleSpanHostDriven: true,
+            beyondFadeOut: true)).IsFalse();
+
+        // Ribbons do skip when live intensity * liveAlpha drops to <= 0.
+        AssertThat(Engine_FxSystem.ShouldSkipEmitterSummary(
+            isRibbon: true,
+            summaryDark: false,
+            liveRibbonProduct: 0f,
+            fades: true,
+            fadeOut: true,
+            doubleSpanHostDriven: true,
+            beyondFadeOut: false)).IsTrue();
+
+        // Non-ribbon dark or faded-beyond-cutoff emitters still skip cleanly.
+        AssertThat(Engine_FxSystem.ShouldSkipEmitterSummary(
+            isRibbon: false,
+            summaryDark: true,
+            liveRibbonProduct: 1f,
+            fades: false,
+            fadeOut: false,
+            doubleSpanHostDriven: false,
+            beyondFadeOut: false)).IsTrue();
+
+        AssertThat(Engine_FxSystem.ShouldSkipEmitterSummary(
+            isRibbon: false,
+            summaryDark: false,
+            liveRibbonProduct: 1f,
+            fades: true,
+            fadeOut: true,
+            doubleSpanHostDriven: false,
+            beyondFadeOut: true)).IsTrue();
+    }
 }

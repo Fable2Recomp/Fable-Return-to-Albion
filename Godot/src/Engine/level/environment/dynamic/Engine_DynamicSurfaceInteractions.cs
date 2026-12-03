@@ -5,6 +5,13 @@ namespace Refii.Level;
 
 public partial class Engine_DynamicSurfaceInteractions : Node3D
 {
+    private static readonly StringName Param_impact_time = "impact_time";
+    private static readonly StringName Param_brightness = "brightness";
+    private static readonly StringName Param_erosion = "erosion";
+    private static readonly StringName Global_dynamic_track_projection = "dynamic_track_projection";
+    private static readonly StringName Global_dynamic_track_map = "dynamic_track_map";
+    private static readonly StringName Global_dynamic_track_height = "dynamic_track_height";
+
     public const int ImpactLimit = 128;
     private readonly Engine_DynamicInteractionState _state = new();
     private readonly Engine_DynamicRoofMap _roofMap = new();
@@ -61,6 +68,8 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
         _queuedDaylight = daylight;
     }
 
+    public override void _Ready() => ProcessPriority = 560;
+
     public override void _Process(double delta)
     {
         if (_queuedSurface is not { } surface) return;
@@ -80,7 +89,16 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
         if (!float.IsFinite(delta) || delta <= 0f) return;
         _enabled = true;
         Vector3 centre = actor is { } hero && hero.IsFinite() ? hero : eye;
-        PublishRoofs(new Vector2(centre.X, centre.Z));
+        if (weather.Rain > 0.001f || weather.SnowFall > 0.001f ||
+            surface.Wetness > 0.001f || surface.Snow > 0.001f || surface.Puddles > 0.001f)
+        {
+            PublishRoofs(new Vector2(centre.X, centre.Z));
+        }
+        else if (_roofPublished)
+        {
+            RenderingServer.GlobalShaderParameterSet(SurfaceWeatherNames.dynamic_roof_projection, Vector4.Zero);
+            _roofPublished = false;
+        }
         _time += delta;
         _state.Fade(delta, weather.SnowFall, surface.Snow);
         if (surface.Snow > 0.08f && _trackViewport is null) BuildTrackMap();
@@ -146,8 +164,8 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
             _impacts.Visible = ImpactCount > 0 || warmingImpacts;
             if (_impacts.Visible)
             {
-                _material!.SetShaderParameter("impact_time", _time);
-                _material.SetShaderParameter("brightness", 0.2f + 0.8f * Math.Clamp(daylight, 0f, 1f));
+                _material!.SetShaderParameter(Param_impact_time, _time);
+                _material.SetShaderParameter(Param_brightness, 0.2f + 0.8f * Math.Clamp(daylight, 0f, 1f));
             }
         }
     }
@@ -259,7 +277,7 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
     {
         if (_state.Tracks.Count == 0)
         {
-            if (_mapPublished) RenderingServer.GlobalShaderParameterSet("dynamic_track_projection", Vector4.Zero);
+            if (_mapPublished) RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_projection, Vector4.Zero);
             _mapPublished = false;
             _trackRevision = _state.Revision;
             return;
@@ -281,18 +299,18 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
         }
         if (_visibleTracks == 0)
         {
-            if (_mapPublished) RenderingServer.GlobalShaderParameterSet("dynamic_track_projection", Vector4.Zero);
+            if (_mapPublished) RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_projection, Vector4.Zero);
             _mapPublished = false;
             return;
         }
-        _trackMaterial!.SetShaderParameter("erosion", _state.Erosion);
+        _trackMaterial!.SetShaderParameter(Param_erosion, _state.Erosion);
         _trackViewport!.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
         if (!_mapPublished || moved)
         {
-            if (!_mapPublished) RenderingServer.GlobalShaderParameterSet("dynamic_track_map", _trackViewport.GetTexture());
-            RenderingServer.GlobalShaderParameterSet("dynamic_track_projection",
+            if (!_mapPublished) RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_map, _trackViewport.GetTexture());
+            RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_projection,
                 new Vector4(_trackOrigin.X, _trackOrigin.Z, Engine_DynamicInteractionState.MapExtent, 1f));
-            RenderingServer.GlobalShaderParameterSet("dynamic_track_height", _trackOrigin.Y);
+            RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_height, _trackOrigin.Y);
         }
         _mapPublished = true;
         MapUpdates++;
@@ -353,6 +371,7 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
 
     private void RefreshImpacts(Vector3 centre)
     {
+        if (!_impactsDirty && ImpactCount == 0) return;
         int count = 0;
         foreach (float expires in _expires) if (expires > _time) count++;
         if (!_impactsDirty && count == ImpactCount) return;

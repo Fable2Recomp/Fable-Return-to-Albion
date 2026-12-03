@@ -127,42 +127,93 @@ public partial class GameEntities : Node3D
                 : Vector3.Zero;
 
     /// <summary>
-    /// Computes the exact interpolated world anchor for a HUD marker or title over an entity.
-    /// Uses the entity's live node position plus the relative guest anchor offset, anchoring
-    /// smoothly at display rate (120-240 Hz) without tick desynchronization.
+    /// Resolves both the display-rate drawn world origin and the newest/previous stated world
+    /// origins for <paramref name="address"/>, even when off-screen for partner markers.
+    /// </summary>
+    public static bool TryEntityAnchorBasis(
+        uint address, out Vector3 drawnWorld, out Vector3 statedWorld, out Vector3 prevStatedWorld)
+    {
+        if (Current is { } current)
+        {
+            return current.TryEntityAnchorBasisCore(address, out drawnWorld, out statedWorld, out prevStatedWorld);
+        }
+
+        drawnWorld = Vector3.Zero;
+        statedWorld = Vector3.Zero;
+        prevStatedWorld = Vector3.Zero;
+        return false;
+    }
+
+    private bool TryEntityAnchorBasisCore(
+        uint address, out Vector3 drawnWorld, out Vector3 statedWorld, out Vector3 prevStatedWorld)
+    {
+        Transform3D toWorld = IsInsideTree() ? GlobalTransform : Transform;
+
+        if (!_attachedStated.TryGetValue(address, out Transform3D attachedStated) &&
+            _bodies.TryGetValue(address, out Refii.Core.Engine_TickTimeline? body) &&
+            !body.Empty)
+        {
+            Transform3D drawnLocal = body.DrawnTransform;
+            drawnWorld = toWorld * drawnLocal.Origin;
+            statedWorld = toWorld * body.Newest.Origin;
+            prevStatedWorld = toWorld * body.Previous.Origin;
+            return true;
+        }
+
+        if (_written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) w))
+        {
+            drawnWorld = toWorld * w.Drawn.Origin;
+            Transform3D statedLocal = StatedOf(address, w.Drawn);
+            statedWorld = toWorld * statedLocal.Origin;
+            prevStatedWorld = statedWorld;
+            return true;
+        }
+
+        if (NodeFor(address) is { } node && node.IsInsideTree())
+        {
+            drawnWorld = node.GlobalTransform.Origin;
+            Transform3D parentToWorld = node.GetParent() is Node3D parent ? parent.GlobalTransform : toWorld;
+            Transform3D statedLocal = StatedOf(address, node.Transform);
+            statedWorld = parentToWorld * statedLocal.Origin;
+            prevStatedWorld = statedWorld;
+            return true;
+        }
+
+        if (TryGuestPosition(address, out Vector3 guestPos))
+        {
+            Vector3 godotPos = GameWorld.GuestToGodot(guestPos);
+            drawnWorld = godotPos;
+            statedWorld = godotPos;
+            prevStatedWorld = godotPos;
+            return true;
+        }
+
+        drawnWorld = Vector3.Zero;
+        statedWorld = Vector3.Zero;
+        prevStatedWorld = Vector3.Zero;
+        return false;
+    }
+
+    /// <summary>
+    /// Computes the interpolated world anchor for a HUD marker or title over an entity in world
+    /// space without applying entity scale or body rotation to world-up HUD offsets.
     /// </summary>
     public Vector3 WorldAnchorFor(uint address, Vector3 guestAnchor)
     {
-        if (_written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) w))
-        {
-            Transform3D toWorld = IsInsideTree() ? GlobalTransform : Transform;
-            Transform3D worldTransform = toWorld * w.Drawn;
-            if (TryGuestPosition(address, out Vector3 guestPos))
-            {
-                Vector3 godotOffset = GameWorld.GuestToGodot(guestAnchor - guestPos);
-                Transform3D stated = StatedOf(address, w.Drawn);
-                Vector3 localOffset = stated.Basis.Inverse() * godotOffset;
-                return worldTransform.Origin + worldTransform.Basis * localOffset;
-            }
-
-            return worldTransform.Origin + (w.Drawn.Origin - StatedOf(address, w.Drawn).Origin);
-        }
-
-        // A node already lifted out of the tree (a level going down) has no world transform.
-        if (NodeFor(address) is { } node && node.IsInsideTree())
+        Vector3 godotAnchor = GameWorld.GuestToGodot(guestAnchor);
+        if (TryEntityAnchorBasisCore(address, out Vector3 drawnWorld, out Vector3 statedWorld, out Vector3 prevStatedWorld))
         {
             if (TryGuestPosition(address, out Vector3 guestPos))
             {
-                Vector3 godotOffset = GameWorld.GuestToGodot(guestAnchor - guestPos);
-                Transform3D stated = StatedOf(address, node.Transform);
-                Vector3 localOffset = stated.Basis.Inverse() * godotOffset;
-                return node.GlobalTransform.Origin + node.GlobalTransform.Basis * localOffset;
+                return drawnWorld + (godotAnchor - GameWorld.GuestToGodot(guestPos));
             }
 
-            return node.GlobalTransform.Origin + DrawnLead(address);
+            Vector3 matched = Refii.Ui.Engine_HudAnchorTracker.ResolveSkewMatchedOrigin(
+                godotAnchor, statedWorld, prevStatedWorld);
+            return drawnWorld + (godotAnchor - matched);
         }
 
-        return GameWorld.GuestToGodot(guestAnchor);
+        return godotAnchor;
     }
 
     /// <summary>
@@ -351,9 +402,17 @@ public partial class GameEntities : Node3D
 
     private int _inFlight;
     private List<HostBridge.GuestEntity> _lastEntities = new();
+    private List<HostBridge.GuestAttachment>? _lastAttachments;
     private uint _lastUnknown;
     private HostBridge.UnknownPlacement[] _lastUnknownVtables = System.Array.Empty<HostBridge.UnknownPlacement>();
     private int _postLoadScreenWalks;
+    internal const int MaxPromotionsPerWalk = 24;
+    internal const double MaxPromotionBudgetMs = 0.5;
+    private int _promotionsThisWalk;
+    private double _promotionMsThisWalk;
+
+    internal static bool CanPromoteInWalk(int promotedCount, double elapsedMs) =>
+        promotedCount < MaxPromotionsPerWalk && elapsedMs < MaxPromotionBudgetMs;
 
     /// <summary>Tracks producers independently of this departing node and closes its completion channel on exit.</summary>
     private readonly Refii.Core.Engine_RegionWorkers _retirementWorkers = new();
@@ -363,15 +422,22 @@ public partial class GameEntities : Node3D
     /// managed instance in Current would root its mesh/composite dictionaries through the next
     /// build, or indefinitely at the title screen. A departing older feed must not clear a newer
     /// one. In-flight workers may retain this instance until their asset work completes; they do
-    /// not publish Current. Android also closes and drains this owner's completion channel;
-    /// workers remain tracked through their final publication attempt, without disposing shared results.</remarks>
+    /// not publish Current. Closing and draining this owner's completion channel ensures workers
+    /// remain tracked through their final publication attempt without disposing shared results.</remarks>
     public override void _ExitTree()
     {
         _shuttingDown = true;
+        foreach (Mesh? mesh in _meshes.Values)
+        {
+            if (mesh is not null && GodotObject.IsInstanceValid(mesh))
+            {
+                Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
+            }
+        }
+        _meshes.Clear();
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
-        if (Refii.Core.Engine_Platform.IsAndroid)
-            _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
+        _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
     }
 
     /// <summary>The walk's refii.toml levers follow a live `cvar-set` from the first feed on.</summary>
@@ -558,7 +624,6 @@ public partial class GameEntities : Node3D
 		LastWalkRigs = _skeletons.Count;
 		LastWalkNodes = _nodes.Count;
 		LastWalkAttached = _attached.Count;
-		OffscreenDeferred = _offscreenDeferredThisWalk;
 		LastWalkRigPropsHeld = _rigPropsHeld;
 		LastWalkBuildingsHeld = _buildingsHeld;
 		LastWalkReparked = _reparked;
@@ -662,21 +727,27 @@ public partial class GameEntities : Node3D
         // completed worker meshes can be turned into nodes and reconciled every frame without
         // re-walking guest memory.
         List<HostBridge.GuestEntity> entities;
+        List<HostBridge.GuestAttachment>? walkAttachments;
         uint unknown;
         HostBridge.UnknownPlacement[] unknownVtables;
         bool worldActiveNow = !HostBridge.IsInGame || HostBridge.WorldIsActive();
+        _walkTornThisFrame = false;
         if (!guestFrameChanged && _lastEntities.Count > 0 && (!LoadHold || _walkedWhileWorldActive))
         {
             entities = _lastEntities;
+            walkAttachments = _lastAttachments;
             unknown = _lastUnknown;
             unknownVtables = _lastUnknownVtables;
         }
         else if (HostEntityWalk.TryTake(out HostEntityWalk.Walk walk))
         {
             entities = walk.Entities;
+            walkAttachments = walk.Attachments;
             unknown = walk.Unknown;
             unknownVtables = walk.UnknownVtables;
+            _walkTornThisFrame = IsTornEntityWalk(walk.BeforeTick, walk.AfterTick);
             _lastEntities = entities;
+            _lastAttachments = walkAttachments;
             _lastUnknown = unknown;
             _lastUnknownVtables = unknownVtables;
             if (worldActiveNow)
@@ -687,7 +758,9 @@ public partial class GameEntities : Node3D
         else
         {
             entities = HostBridge.GetEntities(out unknown, out unknownVtables);
+            walkAttachments = null;
             _lastEntities = entities;
+            _lastAttachments = null;
             _lastUnknown = unknown;
             _lastUnknownVtables = unknownVtables;
             if (worldActiveNow)
@@ -701,6 +774,8 @@ public partial class GameEntities : Node3D
             ++_postLoadScreenWalks;
         }
 
+        _promotionsThisWalk = 0;
+        _promotionMsThisWalk = 0;
         Refii.Core.Engine_FramePhases.Lap("ent.walk", ref lap);
 
         // "ent.setup": from here to the loop's first row, on its own clock so "ent.loop" keeps
@@ -881,13 +956,11 @@ public partial class GameEntities : Node3D
         bool restated = title.RestatesEntities;
         HostBridge.GuestEntity restatedEntity = default;
         BeginRowTiming();
-        _offscreenDeferredThisWalk = 0;
         _rigPropsHeld = 0;
         _buildingsHeld = 0;
         _reparked = 0;
         BeginRigPropHolds(haveEye, toWorld, nowMs);
         _stillTicksThisWalk = stillReconcileTicks;
-        int offscreenWalks = OffscreenRigWalks;
         Refii.Core.Engine_FramePhases.Lap("ent.setup", ref setupFrom);
         for (int row = 0; row < rows.Length; ++row)
         {
@@ -981,11 +1054,6 @@ public partial class GameEntities : Node3D
 
                 continue;
             }
-
-            // Android's off-screen rigs (`android_offscreen_rig_walks`, GameEntities.Android.cs):
-            // visited one walk in N, and taken as changed on the walk that visits one again.
-            if (offscreenWalks > 1 && TryDeferOffscreen(entity, offscreenWalks, toWorld, nowMs, haveEye)) continue;
-            if (_offscreenDeferred.Count != 0 && ResumesOffscreen(entity)) { restatedEntity = entity with { Changed = true }; entity = ref restatedEntity; }
 
             long prologueFrom = SectionClock();
             OpenRow(entity, prologueFrom);
@@ -1543,7 +1611,7 @@ public partial class GameEntities : Node3D
                     {
                         _awaitingRig.Add(entity.Address);
                     }
-                    Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, mesh);
+                    Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                     Refii.Lighting.Engine_ShadowReach.Adopt(node);
                 }
                 else
@@ -1660,7 +1728,7 @@ public partial class GameEntities : Node3D
                             {
                                 _awaitingRig.Add(entity.Address);
                             }
-                            Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, mesh);
+                            Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                             Refii.Lighting.Engine_ShadowReach.Adopt(node);
                         }
                         else
@@ -1690,7 +1758,7 @@ public partial class GameEntities : Node3D
                         // The cull range and the shadow reach are the mesh's extent: a new mesh,
                         // a new range, and the reach measured again from scratch.
                         node.VisibilityRangeEnd = 0f;
-                        Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, mesh);
+                        Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                         Refii.Lighting.Engine_ShadowReach.Release(node);
                         Refii.Lighting.Engine_ShadowReach.Adopt(node);
                         if (nextMdlRig is not null)
@@ -2206,6 +2274,7 @@ public partial class GameEntities : Node3D
                         }
                     }
                     else if (!holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp &&
+                        (_ticks & 3) == (int)(entity.Address & 3u) &&
                         _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? offscreenAnim) &&
                         offscreenAnim.IsCharacterRig)
                     {
@@ -2393,7 +2462,7 @@ public partial class GameEntities : Node3D
         // EVERY WALK. A weapon drawn from the back moves to the hand on one of the guest's
         // frames, as a re-attach with a new ticket; read every fifteenth walk, it hung on the back
         // for up to half a second and then snapped into the hand.
-        _attachments.Refresh();
+        _attachments.Refresh(walkAttachments);
 
         if (entities.Count != _lastCount)
         {
@@ -2553,7 +2622,7 @@ public partial class GameEntities : Node3D
             $"{HostBridge.TextureLayerStatements} texture composite(s), " +
             $"{Refii.Hero.Engine_HeroTextureMorph.CompositesBuilt} built here " +
             $"(saved {Refii.Hero.Engine_HeroTextureMorph.SavedWork}: joined, past the limit, from disk, decodes joined, sources decoded; " +
-            $"{Refii.Textures.AndroidCompositeCache.SourcesHashed} sources read to name one)");
+            $"{Refii.Textures.Engine_CompositeCache.SourcesHashed} sources read to name one)");
 
         GD.Print($"[game-entities] multi-mesh appearances: {_multiMesh} entity(s) drawn this " +
             $"frame from component 5, {_multiMeshParts} mesh record(s) stated — these used to " +
@@ -3660,7 +3729,7 @@ public partial class GameEntities : Node3D
         // skeleton itself never holds.
         node.Skeleton = node.GetPathTo(skeleton.Node);
         node.Skin = skeleton.Skin;
-        Refii.AndroidRuntime.AndroidCharacterLevers.Rigged(node);
+        Refii.Entities.Engine_CharacterLevers.Rigged(node);
         _skeletons[address] = skeleton;
 
         // A prop rigged late (RetryRigs) was a still verdict; it poses from the next walk.
@@ -4305,7 +4374,10 @@ public partial class GameEntities : Node3D
 
         for (int s = 0; s < array.GetSurfaceCount(); ++s)
         {
-            Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(array, s);
+            if (!Refii.Models.Engine_MdlSurfaceArrays.TryGetRecorded(array, s, out Godot.Collections.Array arrays))
+            {
+                return;
+            }
             if (arrays.Count <= (int)Mesh.ArrayType.Weights ||
                 arrays[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.Nil ||
                 arrays[(int)Mesh.ArrayType.Weights].VariantType == Variant.Type.Nil)
@@ -4366,12 +4438,11 @@ public partial class GameEntities : Node3D
 
     private void ReportRig(Mesh mesh, Refii.Entities.Engine_EntitySkeleton skeleton)
     {
-        if (_rigReports >= RigReportLimit || mesh is not ArrayMesh array || array.GetSurfaceCount() == 0)
+        if (_rigReports >= RigReportLimit || mesh is not ArrayMesh array || array.GetSurfaceCount() == 0 ||
+            !Refii.Models.Engine_MdlSurfaceArrays.TryGetRecorded(array, 0, out Godot.Collections.Array surface))
         {
             return;
         }
-
-        Godot.Collections.Array surface = Refii.Models.Engine_MdlSurfaceArrays.Of(array, 0);
         if (surface.Count <= (int)Mesh.ArrayType.Bones ||
             surface[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.Nil)
         {
@@ -4598,7 +4669,6 @@ public partial class GameEntities : Node3D
         _drawRanges.Remove(address);
         _entityLightZone.Remove(address);
         _entityLayers.Remove(address);
-        _offscreenDeferred.Remove(address);
     }
 
     private void ClearCorpseState()
@@ -5372,7 +5442,7 @@ public partial class GameEntities : Node3D
 
     private static int ReadStillReconcileScale() =>
         System.Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(
-            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_still_reconcile_scale", 1), 1, 8);
+            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_still_reconcile_scale", 4), 1, 8);
 
     /// <summary>The last walk's entities answered from the skip index, and the verdicts held after it.</summary>
     public static int SkipIndexHits;
@@ -5472,7 +5542,8 @@ public partial class GameEntities : Node3D
         _still[entity.Address] = still;
         if (still < Refii.Entities.Engine_EntityBatches.StillWalks ||
             !_written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) placed) ||
-            !ReferenceEquals(placed.Node, node))
+            !ReferenceEquals(placed.Node, node) ||
+            !CanPromoteInWalk(_promotionsThisWalk, _promotionMsThisWalk))
         {
             return false;
         }
@@ -5483,12 +5554,15 @@ public partial class GameEntities : Node3D
             AddChild(_batches);
         }
 
+        long promoteStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         uint layers = EntityLayers(entity);
         if (_batches.Promote(entity.Address, shape, layers, placed.Drawn,
             _drawRanges.GetValueOrDefault(entity.Address)))
         {
             node.Visible = false;
         }
+        ++_promotionsThisWalk;
+        _promotionMsThisWalk += System.Diagnostics.Stopwatch.GetElapsedTime(promoteStarted).TotalMilliseconds;
 
         return false;
     }
@@ -5507,7 +5581,7 @@ public partial class GameEntities : Node3D
     /// <summary>
     /// Whether the verdict <see cref="Refii.Entities.Engine_EntitySkipIndex.TryFind"/> found answers this
     /// walk: off the cadence its kind's own path re-asks on (Engine_EntitySkipIndex.RecheckTicks), and, for the
-    /// kinds Android holds (GameEntities.Android.cs), what their replay needs.
+    /// kinds held (GameEntities.SkipHolds.cs), what their replay needs.
     /// </summary>
     private bool HeldThisWalk(uint address, Refii.Entities.Engine_EntitySkipIndex.Kind kind, int tag) =>
         Due(address, RecheckFor(kind, tag)) ? HeldDue(kind) : HoldsKind(address, kind, tag);
@@ -5587,7 +5661,7 @@ public partial class GameEntities : Node3D
         {
             if (_nodes.TryGetValue(addr, out MeshInstance3D? node) && GodotObject.IsInstanceValid(node) && node.Mesh is not null)
             {
-                Refii.AndroidRuntime.AndroidEntityProps.ApplyVisibilityRange(node, node.Mesh);
+                Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, node.Mesh);
             }
         }
     }
@@ -7742,6 +7816,48 @@ public partial class GameEntities : Node3D
     /// </remarks>
     public static float PoseFullRateRadius = 55f;
 
+    /// <summary>Runtime config key controlling <see cref="PoseFullRateRadius"/>; 0 keeps the default 55 m.</summary>
+    public const string PoseFullRateRadiusKey = "android_pose_full_rate_m";
+
+    /// <summary>Default full-rate skeleton pose radius in metres.</summary>
+    public const float DefaultPoseFullRateRadius = 55f;
+
+    private static int _poseFullRateHooked;
+
+    /// <summary>Converts a configured distance into the effective pose full-rate radius.</summary>
+    public static float ResolvePoseFullRateRadius(float metres) =>
+        metres > 0f && float.IsFinite(metres) ? metres : DefaultPoseFullRateRadius;
+
+    /// <summary>Reads <see cref="PoseFullRateRadiusKey"/> from runtime config and tracks live changes.</summary>
+    public static void ApplyPoseFullRateRadius()
+    {
+        float metres = 0f;
+        if (!Refii.Core.Engine_AppRoot.IsTestHost)
+        {
+            try
+            {
+                metres = Refii.Core.Engine_RefiiConfig.Float(
+                    Refii.Core.Engine_RefiiConfig.Read(out _), PoseFullRateRadiusKey, 0f);
+            }
+            catch (System.Exception)
+            {
+                metres = 0f;
+            }
+        }
+
+        PoseFullRateRadius = ResolvePoseFullRateRadius(metres);
+        if (System.Threading.Interlocked.CompareExchange(ref _poseFullRateHooked, 1, 0) == 0)
+        {
+            Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+            {
+                if (string.Equals(name, PoseFullRateRadiusKey, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    ApplyPoseFullRateRadius();
+                }
+            };
+        }
+    }
+
     /// <summary>Entities drawn blended between consecutive stated transforms, and those taken live.</summary>
     public static long BlendedEntities;
 
@@ -7771,6 +7887,12 @@ public partial class GameEntities : Node3D
     /// <param name="bodyEmpty">True when the timeline has not yet been seeded.</param>
     /// <param name="moved">True when the placement changed relative to the timeline's newest sample.</param>
     /// <returns>The resolved monotonic tick stamp within <c>[frameTick, frameTick + 1]</c>.</returns>
+    /// <summary>True when an async entity walk straddled a guest tick boundary (<c>afterTick &gt; beforeTick</c>).</summary>
+    public static bool IsTornEntityWalk(uint beforeTick, uint afterTick) =>
+        beforeTick != 0u && afterTick > beforeTick;
+
+    private bool _walkTornThisFrame;
+
     public static double ResolvePlacementStamp(uint frameTick, double newestTick, bool bodyEmpty, bool moved)
     {
         if (!bodyEmpty && moved && frameTick <= newestTick)
@@ -7809,6 +7931,24 @@ public partial class GameEntities : Node3D
             _bodies[entity.Address] = body;
             ++LiveOnlyEntities;
             return stated;
+        }
+
+        if (_walkTornThisFrame && !body.Empty)
+        {
+            // A torn async walk mixed pre- and post-tick placements: hold off feeding Observe/NoteRestated
+            // for this single frame and let Advance extrapolate smoothly on stated velocity.
+            Transform3D carried = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
+                Refii.Entities.Engine_DrawnFrame.DrawTick);
+            if (body.Settled)
+            {
+                _movers.Remove(entity.Address);
+                ++LiveOnlyEntities;
+                return stated;
+            }
+
+            _movers.Add(entity.Address);
+            ++BlendedEntities;
+            return carried;
         }
 
         bool moved = !stated.Origin.IsEqualApprox(body.Newest.Origin) ||
@@ -8139,7 +8279,7 @@ public partial class GameEntities : Node3D
         var surfaces = new List<object?>();
         for (int surface = 0; surface < mesh.GetSurfaceCount(); ++surface)
         {
-            Godot.Collections.Array arrays = mesh.SurfaceGetArrays(surface);
+            Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(mesh, surface);
             Vector3[] positions = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
             int[] ids = arrays[(int)Mesh.ArrayType.Bones].AsInt32Array();
             float[] weights = arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array();

@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -276,19 +277,21 @@ REX_EXTERN(rex_luaD_precall) {
                 // `lua_touserdata(L, -10003)`, the same pointer chase already done here.
                 refii::vfs::NoteGuiNativeEntry(implementation);
 
-#if !defined(__ANDROID__)
-                // Diagnostics only: a mutex and a map write per GUI native call. Not on Android,
-                // where the guest is CPU-bound.
-                static std::mutex mutex;
-                static std::unordered_map<uint32_t, uint32_t> seen;
-                std::lock_guard<std::mutex> lock(mutex);
-                if (++seen[implementation] == 1u) {
-                    REXLOG_INFO("Refii UI cut: first GUI.{} impl=0x{:08X} "
-                                "({} distinct native(s) seen)",
-                                *name, implementation,
-                                static_cast<uint32_t>(seen.size()));
+                static const bool trace_gui_natives = [] {
+                    const char* value = std::getenv("REFII_TRACE_GUI_NATIVES");
+                    return value != nullptr && std::strcmp(value, "1") == 0;
+                }();
+                if (trace_gui_natives) {
+                    static std::mutex mutex;
+                    static std::unordered_map<uint32_t, uint32_t> seen;
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (++seen[implementation] == 1u) {
+                        REXLOG_INFO("Refii UI cut: first GUI.{} impl=0x{:08X} "
+                                    "({} distinct native(s) seen)",
+                                    *name, implementation,
+                                    static_cast<uint32_t>(seen.size()));
+                    }
                 }
-#endif
             }
         }
     }

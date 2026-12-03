@@ -84,16 +84,16 @@ public partial class GamePubGames : Node
 
 	private string _variation = string.Empty;
 
+	/// <summary>A board was torn down; its assets go on the next poll (Engine_SwfAssets.ReleaseBoards).</summary>
+	private bool _left;
+
 	public override void _Ready()
 	{
 		_layer = new CanvasLayer { Name = "PubGameLayer", Layer = LayerIndex };
 		AddChild(_layer);
-		// The phone's letterbox: GamePubGames.Android.cs. The touch controls reach the board as one
-		// more device on the core's pad 0 (PubGameInput).
-		if (Refii.Core.Engine_Platform.IsAndroid)
-		{
-			_layer.AddChild(new Letterbox { Name = "Letterbox" });
-		}
+		// Letterbox for screens wider than the board's 16:9 stage (ultrawides and phones).
+		// Touch controls reach the board as one more device on the core's pad 0 (PubGameInput).
+		_layer.AddChild(new Letterbox { Name = "Letterbox" });
 	}
 
 	public override void _ExitTree()
@@ -384,6 +384,83 @@ public partial class GamePubGames : Node
 		_session = null;
 		Showing = string.Empty;
 		DialogUp = false;
+	}
+
+	/// <summary>
+	/// A frame after a teardown, when the board's nodes are gone, and not between tutorial and table:
+	/// what the boards built goes when the board-release policy asks for it (Engine_SwfAssets.ReleaseBoards).
+	/// </summary>
+	private void ReleaseLeftBoard()
+	{
+		if (_host is null && _left)
+		{
+			_left = false;
+			Refii.Titles.Fable2.PubGames.Engine_SwfAssets.ReleaseBoards();
+		}
+	}
+
+	/// <summary>
+	/// Black at the sides of a wide screen past the board's stage. A screen wider than 16:9
+	/// (ultrawide monitor or phone) leaves strips beside the height-fitted stage where the loading
+	/// screen behind it shows. Drawn under the board, so whatever the board bleeds past its stage stays.
+	/// </summary>
+	private sealed partial class Letterbox : Control
+	{
+		private bool _wasVisible;
+		private Rect2 _lastStage;
+		private Vector2 _lastScreen;
+
+		public override void _Ready()
+		{
+			MouseFilter = MouseFilterEnum.Ignore;
+			SetAnchorsPreset(LayoutPreset.FullRect);
+			Visible = false;
+		}
+
+		public override void _Process(double delta)
+		{
+			bool show = Showing.Length != 0;
+			if (show != Visible)
+			{
+				Visible = show;
+			}
+
+			if (!show)
+			{
+				_wasVisible = false;
+				return;
+			}
+
+			Rect2 stage = Refii.Titles.Fable2.PubGames.Framework.PubGameStageFit.Placed;
+			Vector2 screen = GetViewportRect().Size;
+			if (!_wasVisible || stage != _lastStage || screen != _lastScreen)
+			{
+				_wasVisible = true;
+				_lastStage = stage;
+				_lastScreen = screen;
+				QueueRedraw();
+			}
+		}
+
+		public override void _Draw()
+		{
+			Rect2 stage = Refii.Titles.Fable2.PubGames.Framework.PubGameStageFit.Placed;
+			Vector2 screen = GetViewportRect().Size;
+			if (stage.Size.X <= 0f)
+			{
+				return;
+			}
+
+			if (stage.Position.X > 0f)
+			{
+				DrawRect(new Rect2(0f, 0f, stage.Position.X, screen.Y), Colors.Black);
+			}
+
+			if (stage.End.X < screen.X)
+			{
+				DrawRect(new Rect2(stage.End.X, 0f, screen.X - stage.End.X, screen.Y), Colors.Black);
+			}
+		}
 	}
 
 	/// <summary>

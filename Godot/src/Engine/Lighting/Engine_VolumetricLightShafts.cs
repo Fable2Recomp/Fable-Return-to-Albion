@@ -194,7 +194,8 @@ public static class Engine_VolumetricLightShafts
 		Vector3 SpotDir = default,
 		float SpotCosHalfAngle = -2.0f,
 		uint CasterMask = 0u,
-		float SoftCoreRadius = 0.0f);
+		float SoftCoreRadius = 0.0f,
+		bool HasPrecomputedMask = false);
 
 	public readonly record struct VolumetricCapsule(
 		Vector3 SegA,
@@ -477,10 +478,10 @@ public static class Engine_VolumetricLightShafts
 			for (int i = 0; i < lCount; i++)
 			{
 				ref readonly ShaftLightInput src = ref lSlice[i];
-				uint mask = src.CasterMask != 0u || cCount == 0
+				uint mask = src.HasPrecomputedMask || src.CasterMask != 0u || cCount == 0
 					? src.CasterMask
 					: ComputeLightCapsuleMask(src.Position, src.StatedRange, cSlice);
-				SnapshotLights[i] = src with { CasterMask = mask };
+				SnapshotLights[i] = src with { CasterMask = mask, HasPrecomputedMask = true };
 			}
 
 			_lightCount = lCount;

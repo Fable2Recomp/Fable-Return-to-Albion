@@ -16,7 +16,7 @@ public sealed class AndroidLauncherGlyphsTests
     public void CrossInksItsDiagonals()
     {
         const int size = 64;
-        byte[] c = AndroidLauncherGlyphs.Coverage(AndroidLauncherGlyphs.Glyph.Cross, size);
+        byte[] c = LauncherGlyphs.Coverage(LauncherGlyphs.Glyph.Cross, size);
         AssertThat(c.Length).IsEqual(size * size);
         AssertThat((int)At(c, size, 0f, 0f)).IsEqual(255);
         AssertThat((int)At(c, size, 0.2f, 0.2f)).IsEqual(255);
@@ -30,7 +30,7 @@ public sealed class AndroidLauncherGlyphsTests
     public void GearHasHoleRingAndTeeth()
     {
         const int size = 64;
-        byte[] c = AndroidLauncherGlyphs.Coverage(AndroidLauncherGlyphs.Glyph.Gear, size);
+        byte[] c = LauncherGlyphs.Coverage(LauncherGlyphs.Glyph.Gear, size);
         AssertThat((int)At(c, size, 0f, 0f)).IsEqual(0);
         AssertThat((int)At(c, size, 0.22f, 0f)).IsEqual(255);
         AssertThat((int)At(c, size, 0.4f, 0f)).IsEqual(255);

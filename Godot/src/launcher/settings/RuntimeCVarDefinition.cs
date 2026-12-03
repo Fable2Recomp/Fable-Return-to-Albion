@@ -1,3 +1,5 @@
+using System;
+
 namespace Refii.Launcher.Core;
 
 public enum RuntimeCVarType
@@ -6,6 +8,26 @@ public enum RuntimeCVarType
     Int,
     Double,
     String,
+}
+
+/// <summary>Hardware, OS, or renderer capabilities required for a setting to apply.</summary>
+[Flags]
+public enum SettingCapabilities
+{
+    None = 0,
+    DesktopWindow = 1 << 0,
+    ForwardPlus = 1 << 1,
+    MobileRenderer = 1 << 2,
+    Touch = 1 << 3,
+    AndroidOs = 1 << 4,
+}
+
+/// <summary>When a changed setting takes effect.</summary>
+public enum SettingApplyTiming
+{
+    Live = 0,
+    NextLevelLoad = 1,
+    NextLaunch = 2,
 }
 
 /// <summary>One runtime setting: its key in the title's config file, type, default and description.</summary>
@@ -25,11 +47,20 @@ public sealed record RuntimeCVarDefinition(
     string DefaultValue,
     string Description,
     string? AllowedValues = null,
-    string? OwnerTitle = null)
+    string? OwnerTitle = null,
+    SettingCapabilities Capabilities = SettingCapabilities.None,
+    SettingApplyTiming ApplyTiming = SettingApplyTiming.Live)
 {
     /// <summary>Whether <paramref name="title"/> reads this setting: it is shared, or it is that title's.</summary>
     public bool AppliesTo(Refii.Core.Engine_Title title) =>
-        OwnerTitle is null || string.Equals(OwnerTitle, title.Folder, System.StringComparison.Ordinal);
+        OwnerTitle is null || string.Equals(OwnerTitle, title.Folder, StringComparison.Ordinal);
+
+    /// <summary>Whether all capabilities required by this setting are present in <paramref name="active"/>.</summary>
+    public bool IsSupportedBy(SettingCapabilities active) =>
+        (Capabilities & active) == Capabilities;
+
+    /// <summary>Whether changing this setting requires restarting the game.</summary>
+    public bool NeedsRestart => ApplyTiming == SettingApplyTiming.NextLaunch;
 }
 
 /// <summary>

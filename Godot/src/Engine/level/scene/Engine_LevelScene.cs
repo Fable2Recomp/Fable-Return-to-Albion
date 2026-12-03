@@ -16,7 +16,7 @@ public static class Engine_LevelMesh
     /// </summary>
     public const int ChunkCells = 64;
 
-    public static ArrayMesh ToArrayMesh(TerrainMesh terrain, string surfaceName)
+    public static ArrayMesh ToArrayMesh(TerrainMesh terrain, string surfaceName, bool recordOccluder = true)
     {
         int count = terrain.VertexCount;
         var vertexIds = new int[count];
@@ -26,7 +26,7 @@ public static class Engine_LevelMesh
         }
 
         var mesh = new ArrayMesh();
-        AddSurface(mesh, terrain, vertexIds, terrain.Indices, surfaceName);
+        AddSurface(mesh, terrain, vertexIds, terrain.Indices, surfaceName, recordOccluder);
         return mesh;
     }
 
@@ -110,7 +110,7 @@ public static class Engine_LevelMesh
     /// <paramref name="indices"/> into that list.
     /// </summary>
     private static void AddSurface(
-        ArrayMesh mesh, TerrainMesh terrain, int[] vertexIds, int[] indices, string surfaceName)
+        ArrayMesh mesh, TerrainMesh terrain, int[] vertexIds, int[] indices, string surfaceName, bool recordOccluder = true)
     {
         int count = vertexIds.Length;
         var vertices = new Vector3[count];
@@ -172,6 +172,10 @@ public static class Engine_LevelMesh
         mesh.SurfaceSetName(mesh.GetSurfaceCount() - 1, surfaceName);
         // The level table alone (a few floats), so the lodcensus sees the ground's levels.
         Refii.Models.Engine_MdlSurfaceArrays.RecordLevels(mesh, mesh.GetSurfaceCount() - 1, lods);
+        if (recordOccluder && Engine_BuildingOccluders.Enabled)
+        {
+            Engine_BuildingOccluders.RecordTerrainShape(mesh, vertices, indices, lods);
+        }
     }
 
     /// <summary>Terrain surfaces given generated levels since start-up (Engine_TerrainLod).</summary>
@@ -905,7 +909,7 @@ public static class Engine_LevelScene
                 // and chunking a gridless mesh yields nothing.
                 built.Add(new BuiltLandscape(
                     landscape, vistaName, false,
-                    new List<ArrayMesh> { Engine_LevelMesh.ToArrayMesh(patchMesh, vistaName) }, material));
+                    new List<ArrayMesh> { Engine_LevelMesh.ToArrayMesh(patchMesh, vistaName, recordOccluder: false) }, material));
             }
 
             terrainDoneAt = clock.ElapsedMilliseconds;
@@ -1244,7 +1248,7 @@ public static class Engine_LevelScene
             bool captureBakeSnapshot = needLightingBake &&
                 !isEditor &&
                 !Refii.Models.Engine_ClassicMaterial.Active &&
-                !Refii.AndroidRuntime.AndroidBakedShadows.LevelsIgnoreBakes;
+                !Refii.Lighting.Engine_BakePolicy.LevelsIgnoreBakes;
             Node3D? props = Engine_LevelProps.Build(
                 level,
                 p => source(p),
@@ -1406,7 +1410,7 @@ public static class Engine_LevelScene
         // passes cull. Every full-grid landscape lands in the one `Terrain` container
         // (TerrainChunksOf), the scenario's own heightfield first; each patch-built landscape
         // has a container of its own.
-        List<MeshInstance3D> AddChunks(Node3D container, string name, List<ArrayMesh> chunks, Material? material)
+        List<MeshInstance3D> AddChunks(Node3D container, string name, List<ArrayMesh> chunks, Material? material, bool addOccluders)
         {
             var nodes = new List<MeshInstance3D>(chunks.Count);
             for (int i = 0; i < chunks.Count; i++)
@@ -1433,6 +1437,10 @@ public static class Engine_LevelScene
                 Engine_TerrainLodBias.Apply(chunk);
                 container.AddChild(chunk);
                 chunk.Owner = root;
+                if (addOccluders)
+                {
+                    Engine_BuildingOccluders.AddTerrainChunk(chunk, chunks[i]);
+                }
                 nodes.Add(chunk);
             }
 
@@ -1466,7 +1474,7 @@ public static class Engine_LevelScene
             }
 
             List<MeshInstance3D> nodes = AddChunks(
-                built.Grid ? terrainContainer : Container(built.Name), built.Name, built.Chunks, built.Material);
+                built.Grid ? terrainContainer : Container(built.Name), built.Name, built.Chunks, built.Material, built.Grid);
             allTerrainNodes.AddRange(nodes);
             if (built.Paged)
             {
@@ -2150,7 +2158,7 @@ public static class Engine_LevelScene
                 var node = new MeshInstance3D
                 {
                     Name = name,
-                    Mesh = Engine_LevelMesh.ToArrayMesh(mesh, name),
+                    Mesh = Engine_LevelMesh.ToArrayMesh(mesh, name, recordOccluder: false),
                 };
 
                 if (waterPath.Contains("/vistas/", StringComparison.OrdinalIgnoreCase) ||
@@ -2352,7 +2360,7 @@ public static class Engine_LevelScene
         var node = new MeshInstance3D
         {
             Name = VistaOceanNodeName,
-            Mesh = Engine_LevelMesh.ToArrayMesh(Engine_GhfTerrain.BuildMesh(sheet), VistaOceanNodeName),
+            Mesh = Engine_LevelMesh.ToArrayMesh(Engine_GhfTerrain.BuildMesh(sheet), VistaOceanNodeName, recordOccluder: false),
             MaterialOverride = material,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };

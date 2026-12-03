@@ -411,7 +411,7 @@ REX_EXTERN(rex_SwitchToThread) { // Lumen: SwitchToThread
   // conditional on the loose-asset backend.
   //
   // The game thread's "no game tick due yet" wait (lr 0x82277348, in sub_82276D10) may sleep
-  // longer: REFII_TICK_WAIT_SLEEP_US (Android's android_guest_tick_wait_us), 500-8000 us, so a
+  // longer: REFII_TICK_WAIT_SLEEP_US (`android_guest_tick_wait_us` in refii.toml), 500-8000 us, so a
   // tick may start that much later. Only this site: the drain wait (0x822DFF2C) holds the
   // GPU-access lock while it spins.
   {

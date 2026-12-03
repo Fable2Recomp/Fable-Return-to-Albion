@@ -134,6 +134,7 @@ public partial class Engine_ClassicScreenShadow : CompositorEffect
     public Engine_ClassicScreenShadow()
     {
         EffectCallbackType = EffectCallbackTypeEnum.PreOpaque;
+        AccessResolvedDepth = true;
         _ = Mask;
         RenderingServer.CallOnRenderThread(Callable.From(Initialise));
     }

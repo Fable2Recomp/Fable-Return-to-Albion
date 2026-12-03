@@ -25,11 +25,11 @@ public sealed class MeshAutoLodFarTests
     }
 
     [TestCase]
-    public void TheKeyIsRegisteredOffWithAPlayersName()
+    public void TheKeyIsRegisteredOnWithAPlayersName()
     {
-        RuntimeCVarDefinition? row = RuntimeCVarsAndroid.Tuning.SingleOrDefault(d => d.Name == Engine_MdlAutoLod.FarKey);
+        RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == Engine_MdlAutoLod.FarKey);
         AssertThat(row).IsNotNull();
-        AssertThat(row!.DefaultValue).IsEqual("false");
-        AssertThat(AndroidSettingNames.Keys.Contains(Engine_MdlAutoLod.FarKey)).IsTrue();
+        AssertThat(row!.DefaultValue).IsEqual("true");
+        AssertThat(SettingMetadata.HasExplicit(Engine_MdlAutoLod.FarKey)).IsTrue();
     }
 }

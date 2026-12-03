@@ -608,6 +608,7 @@ public partial class GameWorld : Node3D
 		if (!PumpRegionRetirement()) return;
 
 		FollowGuestIntoTheWorld();
+		Refii.Level.Engine_BuildingOccluders.TickAuto();
 		if (HasActiveWorld)
 		{
 			System.Threading.Interlocked.Increment(ref _activeWorldFrames);
@@ -1006,7 +1007,7 @@ public partial class GameWorld : Node3D
 		// THE CLASSIC SHADERS, last: every composition compiled and every light-group shape the
 		// placed fixtures can produce built, so play composes and compiles nothing.
 		string classicWait = Refii.Models.Engine_ClassicLoad.Pump(!propsPending && !entitiesPending);
-		// THEN THE LIGHT-COUNT PIPELINES (`android_pipeline_warmup`, Mobile only): every surface
+		// THEN THE PIPELINES (`android_pipeline_warmup`, Forward+ clustered or Mobile light counts): every surface
 		// the level holds drawn beside the camera under each light count play can give it.
 		bool uploadsPending = Refii.Core.Engine_ServerSyncs.PendingUploadCount > 0;
 		bool lightingBakePending = Refii.Lighting.Engine_LevelShadowPrebuild.IsLoadBakePending;
@@ -1125,6 +1126,10 @@ public partial class GameWorld : Node3D
 				(_entities?.DescribeHero() ?? "no entity feed"));
 		}
 
+		if (_region is not null && _propHoldFrames < PropHoldFrameLimit)
+		{
+			Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
+		}
 		CompactLargeObjectHeap();
 		Refii.Core.Engine_FramePhases.ResetMetrics();
 	}
@@ -1222,8 +1227,8 @@ public partial class GameWorld : Node3D
 	private static void CompactLargeObjectHeap()
 	{
 		long before = System.GC.GetTotalMemory(false);
-		// Android compacts only under `android_loh_compaction` (GameWorld.Android.cs).
-		if (Refii.Core.Engine_Platform.IsAndroid && CollectWithoutCompaction(before))
+		// Compacts only under `android_loh_compaction` (GameWorld.Retirement.cs).
+		if (CollectWithoutCompaction(before))
 		{
 			return;
 		}
@@ -1242,30 +1247,22 @@ public partial class GameWorld : Node3D
 		Compact(before);
 	}
 
+	private static bool CompactsLargeObjectsOnRetirement() =>
+		CompactsLargeObjects();
+
 	/// <summary>
 	/// `loh_compaction_defer_seconds` (default 30; 0 runs compaction at release): when above 0,
-	/// the release's compaction waits for a moment the player is not watching the world move —
-	/// the pause menu standing for <see cref="CompactionPauseFrames"/> frames (so it has been
-	/// drawn and the freeze lands on a still screen), or the next load's hold — and runs after
-	/// that many seconds of play at the latest, so the memory always comes back.
-	/// </summary>
-	private static void CompactImmediateOnTeardown()
-	{
-		long before = System.GC.GetTotalMemory(false);
-		_compactionDue = 0;
-		Compact(before);
-	}
 
 	private static int DeferSeconds()
 	{
 		try
 		{
 			return System.Math.Max(0, Refii.Core.Engine_RefiiConfig.Int(
-				Refii.Core.Engine_RefiiConfig.Read(out _), DeferSecondsKey, 30));
+				Refii.Core.Engine_RefiiConfig.Read(out _), DeferSecondsKey, 0));
 		}
 		catch (System.Exception)
 		{
-			return 30;
+			return 0;
 		}
 	}
 
@@ -1279,7 +1276,7 @@ public partial class GameWorld : Node3D
 
 	private static int _compactionPauseFrames;
 
-	/// <summary>One frame of play: the owed compaction, if the pause menu stands or its time is up.</summary>
+	/// <summary>One frame of play: the owed compaction, once paused under the pause menu.</summary>
 	private static void PumpDeferredCompaction()
 	{
 		if (_compactionDue == 0 || WorldBuildHeld)
@@ -1294,7 +1291,7 @@ public partial class GameWorld : Node3D
 		}
 		else if (System.Diagnostics.Stopwatch.GetTimestamp() >= _compactionDue)
 		{
-			RunDeferredCompaction("its deadline");
+			RunDeferredCompaction("the deferral deadline");
 		}
 	}
 
@@ -1310,6 +1307,20 @@ public partial class GameWorld : Node3D
 		Compact(System.GC.GetTotalMemory(false));
 	}
 
+	internal static bool TryArmLohCompactionOnce()
+	{
+		try
+		{
+			System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+				System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+			return true;
+		}
+		catch (System.PlatformNotSupportedException)
+		{
+			return false;
+		}
+	}
+
 	private static void Compact(long before)
 	{
 		long started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1319,8 +1330,7 @@ public partial class GameWorld : Node3D
 		// so moving everything in the first as well is a pause with no result of its own.
 		System.GC.Collect(2, System.GCCollectionMode.Forced, blocking: true, compacting: false);
 		System.GC.WaitForPendingFinalizers();
-		System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
-			System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+		_ = TryArmLohCompactionOnce();
 		System.GC.Collect(2, System.GCCollectionMode.Aggressive, blocking: true, compacting: true);
 		System.GC.WaitForPendingFinalizers();
 
@@ -1658,7 +1668,7 @@ public partial class GameWorld : Node3D
 		// different one.
 		if (!HostBridge.IsInGame)
 		{
-			if (Refii.Core.Engine_Platform.IsAndroid) ReleaseRetiredFence();
+			ReleaseRetiredFence();
 			if (_loaded || _build is not null)
 			{
 				GD.Print($"[game-world] the guest has left the game — taking " +
@@ -1781,8 +1791,8 @@ public partial class GameWorld : Node3D
 			GD.Print($"[game-world] the guest is in {here.World}/{here.Level} but {_standing} " +
 				$"is standing (key 0x{_standingKey:X8} -> 0x{here.Key:X8}) — taking it down");
 			TearDownRegion();
-			// Android builds the destination once the old region has retired (GameWorld.Android.cs).
-			if (Refii.Core.Engine_Platform.IsAndroid) return;
+			// Build the destination once the old region has retired (GameWorld.Retirement.cs).
+			return;
 		}
 
 		var start = new HostBridge.StartLevel(here.World, here.Level, here.Entrance);
@@ -2056,6 +2066,7 @@ public partial class GameWorld : Node3D
 			{
 				Name = "GameEntities",
 				Twins = twins,
+				ProcessPriority = 500,
 			};
 			AddChild(_entities);
 		}
@@ -2066,14 +2077,18 @@ public partial class GameWorld : Node3D
 		// It censuses by default and draws only under REFII_FX_LIVE=1; see GameFx.
 		if ((skip3d & Dx12Skip3dMask.Fx) == 0)
 		{
-			_fx = new GameFx { Name = "GameFx" };
+			_fx = new GameFx
+			{
+				Name = "GameFx",
+				ProcessPriority = 510,
+			};
 			AddChild(_fx);
 		}
 
 		// Zero-energy lights paired with every mesh, so Mobile's per-draw pipeline stops
 		// changing with the lamps in reach (`stable_light_counts`, off unless configured).
-		Refii.Lighting.Engine_StableLightCounts.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
-		Refii.Lighting.Engine_StableLightCounts.Mount(this);
+		Refii.Renderer.Mobile.MobileStableLightCounts.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
+		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(this);
 		GD.Print($"[game-world] built and mounted {start.World}/{start.Level} in " +
 			$"{System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds:0} ms (tree {mountTreeMs:0}, " +
 			$"static twins {twinsTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0}, " +
@@ -2093,16 +2108,14 @@ public partial class GameWorld : Node3D
 	/// to crash a Godot frame from managed code. The nodes are detached immediately so nothing
 	/// finds them again in the meantime, and reclaimed at the end of the frame.
 	///
-	/// THE TEARDOWN POLICY: desktop releases the region's caches and build hold here, in
-	/// <see cref="ReleaseRegionAtOnce"/>; Android retires the region over the next frames
-	/// instead, from <see cref="BeginRegionRetirement"/> (GameWorld.Android.cs).
+	/// THE TEARDOWN POLICY: retires the outgoing region over the next frames via
+	/// <see cref="BeginRegionRetirement"/> (GameWorld.Retirement.cs).
 	/// </summary>
 	private void TearDownRegion()
 	{
 		Refii.Level.Engine_PropStreamer.StopAll();
 
-		bool android = Refii.Core.Engine_Platform.IsAndroid;
-		if (android) BeginRegionRetirement();
+		BeginRegionRetirement();
 		if (_entities is not null)
 		{
 			RemoveChild(_entities);
@@ -2143,9 +2156,7 @@ public partial class GameWorld : Node3D
 			_region = null;
 		}
 
-		// QueueFree has not completed here. Android measures a separate retirement boundary;
-		// desktop retains its established timing. Dictionary clears do not guarantee GPU release.
-		if (!android) ReleaseRegionAtOnce();
+		// QueueFree has not completed here; PumpRegionRetirement waits for producers and queued deletion before clearing caches.
 
 		// REMEMBERED BEFORE IT IS CLEARED. Everything below forgets what was standing, and the
 		// one thing the next build must not do is recreate it.
@@ -2197,26 +2208,6 @@ public partial class GameWorld : Node3D
 		// Per region for the same reason: a run total cannot say whether the level now standing
 		// is the one whose models are not arriving.
 		Refii.Models.Engine_BnkMeshLoader.ResetEmptyMeshCounts();
-	}
-
-	/// <summary>
-	/// Desktop's teardown, in one place: the region's caches, its VRAM, and the build hold.
-	/// </summary>
-	private void ReleaseRegionAtOnce()
-	{
-		Refii.Core.Engine_LevelCaches.ReleaseRegion();
-
-		// QueueFree() destroys the native nodes at the end of the frame. Running a deferred GC +
-		// finalizer pass right after the delete queue flushes ensures the outgoing region's
-		// Texture2D, Texture2DArray, ArrayMesh and ShaderMaterial RefCounted wrappers release
-		// their VRAM before the incoming region mounts and streams.
-		Callable.From(CompactImmediateOnTeardown).CallDeferred();
-
-		// A teardown can land while a build is in flight — the guest changing its mind mid-load.
-		// The next StartBuild re-asserts it, so clearing here cannot let the guest through early
-		// but does guarantee no hold survives a region that no longer exists.
-		SetWorldBuildHeld(false);
-		_builtRegion = null;
 	}
 
 	/// <summary>

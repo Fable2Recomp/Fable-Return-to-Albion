@@ -1205,6 +1205,7 @@ public partial class Engine_FxRecipeLight : OmniLight3D
 {
 	public Engine_FxRecipeLight()
 	{
+		ProcessPriority = 535;
 		LightVolumetricFogEnergy = 0.0f;
 	}
 
@@ -1230,6 +1231,11 @@ public partial class Engine_FxRecipeLight : OmniLight3D
 /// <summary>A ring of attached effects turning about the base effect's origin.</summary>
 public partial class Engine_FxOrbit : Node3D
 {
+	public Engine_FxOrbit()
+	{
+		ProcessPriority = 535;
+	}
+
 	public float TurnsPerSecond { get; set; }
 
 	public override void _Process(double delta)

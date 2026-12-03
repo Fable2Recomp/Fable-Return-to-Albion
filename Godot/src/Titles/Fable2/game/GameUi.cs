@@ -347,9 +347,9 @@ public partial class GameUi : Node, IGameTitleUi
 
 	public override void _Ready()
 	{
-		// Run after GameWorld and GameEntities (ProcessPriority = 0) so camera transforms and
-		// interpolated NPC body/head anchors are already placed for this frame, and right before
-		// Engine_HudWorldSprites and Engine_HudReticule (ProcessPriority = 880).
+		// Run after GameEntities (ProcessPriority = 500) so camera transforms and
+		// interpolated NPC body/head anchors are already placed for this frame, and right after
+		// world-projected HUD children (ProcessPriority = 870) so DriveHudRate sees their updates.
 		ProcessPriority = 875;
 		PutPhotoModeOnModWheel();
 
@@ -1207,6 +1207,7 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		_pauseAddress = address;
+		_pauseMenuSourcesPrimed = false;
 
 		// The owned book — chrome, right page, minimap, money — built once from the pattern book.
 		// On the pause ROOT it draws instead of the mirrored tree; tab screens fall back to it.
@@ -2568,7 +2569,7 @@ public partial class GameUi : Node, IGameTitleUi
 		if (exported is { } result)
 			GD.Print($"[ui-components] {result} -> {Engine_UiComponentLibrary.Root}");
 		else
-			GD.Print("[ui-components] Android: authoring export skipped; screen art loads on demand");
+			GD.Print("[ui-components] authoring export skipped; screen art loads on demand");
 
 		// The mods' arrangement, then the player's, over the derived one — shipped < mods < the
 		// player's file. Both only move pieces, so the banks stay the source of what a piece IS.
@@ -3617,7 +3618,7 @@ public partial class GameUi : Node, IGameTitleUi
 	/// camera onto the HUD canvas. The anchor is guest space; entities go through the same
 	/// handedness flip `Engine_MdlPlacement.FromGuest` applies to their transforms.
 	/// </summary>
-	private void DriveWorldSprites(bool guestFrame = true)
+	private void DriveWorldSprites(bool guestFrame = true, double delta = 0.0)
 	{
 		if (_worldSprites is null || !GodotObject.IsInstanceValid(_worldSprites))
 		{
@@ -3633,6 +3634,7 @@ public partial class GameUi : Node, IGameTitleUi
 				_worldSpritesCleared = true;
 				_worldSpritesBuiltOnce = false;
 				_lastRawWorldSprites = null;
+				_pooledAnchorTracker.Clear();
 				// The mods' HUD state goes with the game: markers, meters and fades are a session's.
 				Engine_HudModMarkers.Clear();
 				Engine_HudModMeters.Clear();
@@ -3642,10 +3644,12 @@ public partial class GameUi : Node, IGameTitleUi
 				Refii.Lighting.Engine_ModLights.Clear();
 				_worldSprites.Feed(
 					new System.Collections.Generic.List<Engine_HudWorldSprites.Sprite>());
+				_worldSprites.PlaceNow(delta);
 				if (_worldSpritesTwoFed && _worldSpritesTwo is not null &&
 					GodotObject.IsInstanceValid(_worldSpritesTwo))
 				{
 					_worldSpritesTwo.Feed(System.Array.Empty<Engine_HudWorldSprites.Sprite>());
+					_worldSpritesTwo.PlaceNow(delta);
 					_worldSpritesTwoFed = false;
 				}
 			}
@@ -3728,6 +3732,11 @@ public partial class GameUi : Node, IGameTitleUi
 			}
 		}
 
+		uint trackerTick = Refii.Core.Engine_TickClock.GuestGameTick;
+		ulong trackerUsec = Refii.Entities.Engine_DrawnFrame.NowUsec;
+		double trackerDrawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
+		ulong trackerFrame = Engine.GetProcessFrames();
+
 		foreach (HostBridge.WorldSprite sprite in rawSprites)
 		{
 			if (sprite.Pooled)
@@ -3740,23 +3749,30 @@ public partial class GameUi : Node, IGameTitleUi
 				// carried into that seat's canvas. On split screen a use prompt is drawn in each
 				// half whose player sees its thing (Fable2Bridge.GetPlayerTwoPrompts /
 				// GetPlayerOneHiddenPrompts): player one's by their layer, player two's by theirs.
+				uint trackerKey = sprite.Object != 0u
+					? sprite.Object
+					: unchecked((uint)(sprite.Slot + 1) | 0x8000_0000u);
+				Vector3 pooledWorld = _pooledAnchorTracker.ResolveWorldPosition(
+					trackerKey, sprite.Anchor, sprite.Entity,
+					trackerTick, trackerUsec, trackerDrawTick, trackerFrame);
+
 				bool prompt = sprite.Type is not (52u or 53u);
 				Vector2? placed = split && sprite.Type == 52u
-					? ProjectOffScreenMarker(_spriteViews[1], sprite.Anchor, sprite.Entity) is { } theirs
+					? ProjectOffScreenMarkerWorld(_spriteViews[1], pooledWorld) is { } theirs
 						? (Vector2?)_spriteViews[0].Frame.FromCanvas(_spriteViews[1].Frame.ToCanvas(theirs))
 						: null
 					: sprite.Type is 52u or 53u
-						? ProjectOffScreenMarker(_spriteViews[0], sprite.Anchor, sprite.Entity)
+						? ProjectOffScreenMarkerWorld(_spriteViews[0], pooledWorld)
 						: split && _promptsOneHidden.Contains(sprite.Entity)
 							? null
-							: ProjectWorldSprite(sprite.Anchor, sprite.Entity);
+							: ProjectWorldSpriteInWorld(_spriteViews[0], pooledWorld);
 				if (sprite.Slot >= 0 && placed is { } canvas)
 				{
 					pooled[sprite.Slot] = canvas;
 				}
 
 				if (split && prompt && sprite.Slot >= 0 && _promptsTwo.Contains(sprite.Entity) &&
-					ProjectWorldSpriteIn(_spriteViews[1], sprite.Anchor, sprite.Entity) is { } theirsAt)
+					ProjectWorldSpriteInWorld(_spriteViews[1], pooledWorld) is { } theirsAt)
 				{
 					pooledTwo[sprite.Slot] = theirsAt;
 				}
@@ -3800,11 +3816,16 @@ public partial class GameUi : Node, IGameTitleUi
 
 		// PLAYER TWO'S OWN HOLD PROMPT (the guest's one hold slot is player one's): drawn by their
 		// layer's hold icon, in their half or on the shared screen.
-		if (_holdPromptTwo is { } hold &&
-			(split ? ProjectWorldSpriteIn(_spriteViews[1], hold.Anchor) : ProjectWorldSprite(hold.Anchor)) is { } holdAt)
+		if (_holdPromptTwo is { } hold)
 		{
-			pooledTwo[16] = holdAt;
+			Vector3 holdWorld = _pooledAnchorTracker.ResolveWorldPosition(
+				0x7FFF_FF10u, hold.Anchor, 0u, trackerTick, trackerUsec, trackerDrawTick, trackerFrame);
+			if (ProjectWorldSpriteInWorld(split ? _spriteViews[1] : _spriteViews[0], holdWorld) is { } holdAt)
+			{
+				pooledTwo[16] = holdAt;
+			}
 		}
+		_pooledAnchorTracker.PruneStale(trackerFrame);
 
 		if (_worldIconsTwo is not null && GodotObject.IsInstanceValid(_worldIconsTwo))
 		{
@@ -3818,15 +3839,18 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		_worldSprites.Place ??= PlaceWorldSprite;
+		_worldSprites.PlaceWorld ??= PlaceWorldSpriteWorld;
 		if (rebuildSprites)
 		{
 			_worldSprites.Feed(sprites);
 		}
+		_worldSprites.PlaceNow(delta);
 
 		// Player two's copy is fed only while it is drawn, and emptied once when the split ends.
 		if (_worldSpritesTwo is not null && GodotObject.IsInstanceValid(_worldSpritesTwo))
 		{
 			_worldSpritesTwo.Place ??= PlaceWorldSpriteTwo;
+			_worldSpritesTwo.PlaceWorld ??= PlaceWorldSpriteTwoWorld;
 			if (split && rebuildSprites)
 			{
 				_worldSpritesTwo.Feed(spritesTwo);
@@ -3837,12 +3861,15 @@ public partial class GameUi : Node, IGameTitleUi
 				_worldSpritesTwo.Feed(System.Array.Empty<Engine_HudWorldSprites.Sprite>());
 				_worldSpritesTwoFed = false;
 			}
+			_worldSpritesTwo.PlaceNow(delta);
 		}
 	}
 
 	/// <summary>Whether player two's sprite layer holds this split's sprites.</summary>
 	private bool _worldSpritesTwoFed;
 	private bool _worldSpritesBuiltOnce;
+	private readonly Engine_HudAnchorTracker _pooledAnchorTracker = new();
+	private ulong _lastWorldIconStandGen = ulong.MaxValue;
 
 	private System.Func<Vector3, float?>? _markerDistanceOne;
 	private System.Func<Vector3, float?>? _markerDistanceTwo;
@@ -4007,6 +4034,12 @@ public partial class GameUi : Node, IGameTitleUi
 	private Engine_HudWorldSprites.Placed? PlaceWorldSpriteTwo(Vector3 guest, uint entity) =>
 		PlaceIn(_spriteViews[1], guest, entity, clip: true);
 
+	private Engine_HudWorldSprites.Placed? PlaceWorldSpriteWorld(Vector3 world) =>
+		PlaceWorldIn(_spriteViews[0], world, clip: true);
+
+	private Engine_HudWorldSprites.Placed? PlaceWorldSpriteTwoWorld(Vector3 world) =>
+		PlaceWorldIn(_spriteViews[1], world, clip: true);
+
 	/// <summary>
 	/// A sprite's place in <paramref name="view"/>'s seat. A half has a neighbour, so with
 	/// <paramref name="clip"/> an anchor outside the half's view is not drawn rather than drawn
@@ -4014,15 +4047,19 @@ public partial class GameUi : Node, IGameTitleUi
 	/// </summary>
 	private Engine_HudWorldSprites.Placed? PlaceIn(SpriteView view, Vector3 guest, uint entity, bool clip)
 	{
+		Vector3 world = entity != 0u && GameEntities.Current is { } entities
+			? entities.WorldAnchorFor(entity, guest)
+			: GameWorld.GuestToGodot(guest);
+		return PlaceWorldIn(view, world, clip);
+	}
+
+	private static Engine_HudWorldSprites.Placed? PlaceWorldIn(SpriteView view, Vector3 world, bool clip)
+	{
 		if (view.Camera is not { } camera ||
 			!view.Projector.Update(camera, view.Viewport, Engine.GetProcessFrames()))
 		{
 			return null;
 		}
-
-		Vector3 world = entity != 0u && GameEntities.Current is { } entities
-			? entities.WorldAnchorFor(entity, guest)
-			: GameWorld.GuestToGodot(guest);
 
 		if (!view.Projector.TryProject(world, out Vector2 pixel, out float depth))
 		{
@@ -4054,18 +4091,20 @@ public partial class GameUi : Node, IGameTitleUi
 	/// <summary><see cref="ProjectWorldSprite"/> through one view's camera, into that view's seat.</summary>
 	private static Vector2? ProjectWorldSpriteIn(SpriteView view, Vector3 guest, uint entity = 0u)
 	{
+		Vector3 world = entity != 0u && GameEntities.Current is { } entities
+			? entities.WorldAnchorFor(entity, guest)
+			: GameWorld.GuestToGodot(guest);
+		return ProjectWorldSpriteInWorld(view, world);
+	}
+
+	private static Vector2? ProjectWorldSpriteInWorld(SpriteView view, Vector3 world)
+	{
 		if (view.Camera is not { } camera ||
 			!view.Projector.Update(camera, view.Viewport, Engine.GetProcessFrames()))
 		{
 			return null;
 		}
 
-		// The WORLD's conversion, not the model handedness: the anchor is a guest world
-		// point with its up-lift on guest Z, and `(x, y, -z)` put that lift into depth.
-		// When an entity is bound, ride its host-interpolated body and head bone (WorldAnchorFor).
-		Vector3 world = entity != 0u && GameEntities.Current is { } entities
-			? entities.WorldAnchorFor(entity, guest)
-			: GameWorld.GuestToGodot(guest);
 		if (!view.Projector.TryProject(world, out Vector2 pixel, out _))
 		{
 			return null;
@@ -4090,15 +4129,20 @@ public partial class GameUi : Node, IGameTitleUi
 	/// </summary>
 	private Vector2? ProjectOffScreenMarker(SpriteView view, Vector3 guest, uint entity = 0u)
 	{
+		Vector3 world = entity != 0u && GameEntities.Current is { } entities
+			? entities.WorldAnchorFor(entity, guest)
+			: GameWorld.GuestToGodot(guest);
+		return ProjectOffScreenMarkerWorld(view, world);
+	}
+
+	private static Vector2? ProjectOffScreenMarkerWorld(SpriteView view, Vector3 world)
+	{
 		if (view.Camera is not { } camera || !GodotObject.IsInstanceValid(camera) ||
 			view.Viewport.X <= 0f || view.Viewport.Y <= 0f)
 		{
 			return null;
 		}
 
-		Vector3 world = entity != 0u && GameEntities.Current is { } entities
-			? entities.WorldAnchorFor(entity, guest)
-			: GameWorld.GuestToGodot(guest);
 		Transform3D eye = camera.GlobalTransform;
 		Vector3 local = eye.AffineInverse() * world;
 		bool behind = local.Z > -0.01f;
@@ -4420,15 +4464,31 @@ public partial class GameUi : Node, IGameTitleUi
 	/// changes when the player equips something, and stays on the icons' cadence with the lit
 	/// set and the titles.
 	/// </summary>
-	private void DriveWorldIcons(bool guestFrame = true)
+	private void DriveWorldIcons(bool guestFrame = true, double delta = 0.0)
 	{
-		DriveWorldSprites(guestFrame);
+		DriveWorldSprites(guestFrame, delta);
 		DriveReticule(guestFrame);
+		if (_reticule is not null && GodotObject.IsInstanceValid(_reticule))
+		{
+			_reticule.PlaceNow(delta);
+		}
+		if (_reticuleTwo is not null && GodotObject.IsInstanceValid(_reticuleTwo))
+		{
+			_reticuleTwo.PlaceNow(delta);
+		}
 		if (guestFrame)
 		{
 			DriveSlowTimeDial();
 			DriveFullCutscene();
 			DriveCreditsRoll();
+		}
+		if (_slowTimeDial is not null && GodotObject.IsInstanceValid(_slowTimeDial))
+		{
+			_slowTimeDial.PlaceNow(delta);
+		}
+		if (_slowTimeDialTwo is not null && GodotObject.IsInstanceValid(_slowTimeDialTwo))
+		{
+			_slowTimeDialTwo.PlaceNow(delta);
 		}
 
 		if (_worldIcons is null || _hudAddress == 0 ||
@@ -4528,8 +4588,9 @@ public partial class GameUi : Node, IGameTitleUi
 			_hudResolve.Apply(slides, active, statedOpacity, _hudStand.SwitchedOn);
 			_hudResolveTicks += System.Diagnostics.Stopwatch.GetTimestamp() - resolveBegan;
 
-			if (cadence)
+			if (cadence || _hudStand.Generation != _lastWorldIconStandGen)
 			{
+				_lastWorldIconStandGen = _hudStand.Generation;
 				uint[]? iconTextures = HudTextures(_hudStand);
 				_worldIcons.Sample(_hudResolve.Drawn, _hudStand.Texts, iconTextures);
 				if ((Engine_Views.Split || _holdPromptTwo is not null) &&
@@ -6767,6 +6828,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>The pause state as read on the last guest frame.</summary>
 	private Engine_UiModel.PauseState? _modal;
+	private bool _pauseMenuSourcesPrimed;
 
 	/// <summary>Seconds until the hero's text suffix is read again.</summary>
 	private double _heroSuffixClock;
@@ -7154,9 +7216,6 @@ public partial class GameUi : Node, IGameTitleUi
 
 	private void ui_processBody(double delta)
 	{
-		// Idle the full-window UI SubViewport while the loading screen cover sits on top of it,
-		// and wake it immediately once the cover drops.
-		Engine_UiSceneBuilder.SetViewportActive(_viewport, IsRevealed && !GameWorld.CoverHeld);
 		ResetRowActionPrompt();
         WorldInteractionAllowed = IsRevealed && !ModalPanelUp && !_fullCutscene && !GameMorphMirror.OwnsInput && !GameDecorate.Active;
 		if (DriveGoldenCockMenu(delta)) return;
@@ -7538,7 +7597,7 @@ public partial class GameUi : Node, IGameTitleUi
 			TracePresentations();
 			TraceWorldIcons();
 		}
-		DriveWorldIcons(guestFrame);
+		DriveWorldIcons(guestFrame, delta);
 		DriveCoopHeroChannel(delta);
 		if (!GameWorld.CoverHeld)
 		{
@@ -9951,10 +10010,13 @@ public partial class GameUi : Node, IGameTitleUi
 			// THE PAUSE ROOT'S LABELS, from the guest's own `SpawnButton` statements. Its list is
 			// ours — the guest keeps no C++ item list — but the STRING in each row is the
 			// guest's, and it carries what a tag cannot: the unspent-ability count and the
-			// new-item marker, both appended at spawn time. Re-read on every sample because the
-			// decorations change as the player picks things up.
-			if (name == PausePresentation && _pauseMenu is not null)
+			// new-item marker, both appended at spawn time. Only needed while the pause/modal
+			// screen is open (or once on adoption to seed initial state), avoiding g_Menu Lua tree
+			// walks during active gameplay.
+			if (name == PausePresentation && _pauseMenu is not null &&
+				(IsPauseOrModalOpen(_pauseTreeUp, _modal) || !_pauseMenuSourcesPrimed))
 			{
+				_pauseMenuSourcesPrimed = true;
 				// NAMED FIRST, so the label join and the sub-tab source read the same capture.
 				Engine_UiMenuSources.StatedPresentation = address;
 

@@ -616,6 +616,19 @@ public partial class GameFx : Node3D
         return new[] { at.X, at.Y, at.Z };
     }
 
+    private readonly GameFxSpawnQueue _spawns = new();
+
+    /// <summary>Effects waiting for a node, for the debug channel.</summary>
+    public int SpawnsWaiting => _spawns.Waiting;
+
+    /// <summary>Requests the per-walk limit has put off so far. Run total.</summary>
+    public long SpawnsDeferred => _spawns.Deferred;
+
+    private void ConfigureSpawns(IReadOnlyDictionary<string, string> config) =>
+        _spawns.Limit = GameFxSpawns.Resolve(config);
+
+    private bool SpawnDeferred(uint key) => !_spawns.TryAdmit(key);
+
     public override void _Ready()
     {
         System.Collections.Generic.IReadOnlyDictionary<string, string> config =
@@ -794,6 +807,8 @@ public partial class GameFx : Node3D
         _keyByInstance.Clear();
         _boneRoots.Clear();
         _drawnSplineByKey.Clear();
+        uint cachedEmitterHash = 0u;
+        FxEmitter? cachedEmitter = null;
         foreach (HostBridge.ActiveFx fx in live)
         {
             uint rootKey = fx.Handle != 0 ? fx.Handle : fx.Instance;
@@ -839,7 +854,20 @@ public partial class GameFx : Node3D
                 snap.AliveInstances.Add(fx.Instance);
             }
 
-            FxEmitter? emitterDef = fx.NamesEffect ? null : bank?.EmitterForType(fx.NameHash);
+            FxEmitter? emitterDef;
+            if (fx.NamesEffect || bank is null)
+            {
+                emitterDef = null;
+            }
+            else
+            {
+                if (fx.NameHash != cachedEmitterHash)
+                {
+                    cachedEmitterHash = fx.NameHash;
+                    cachedEmitter = bank.EmitterForType(cachedEmitterHash);
+                }
+                emitterDef = cachedEmitter;
+            }
             if (fx.NamesEffect || emitterDef is { TypeId: 0 or 7 or 8 or 9 })
             {
                 snap.AnyEmitting |= fx.Emitting;
@@ -1158,10 +1186,6 @@ public partial class GameFx : Node3D
                         RequireDoubleTrailSpan = true,
                         RequireBeamSpline = true,
                     };
-                    if (!SpawnsUnnamed)
-                    {
-                        newNode.Name = $"LiveFx_{key:X8}";
-                    }
                     AddChild(newNode);
                     Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxNode, madeFrom);
 
@@ -2328,6 +2352,9 @@ public partial class GameFx : Node3D
         rows[1] == new Vector3(0f, 1f, 0f) &&
         rows[2] == new Vector3(0f, 0f, 1f);
 
+    private const float AttachedTeleportMetres = 4f;
+    private const float UnattachedTeleportMetres = 1.5f;
+
     private Transform3D Smoothed(TrackedEffect tracked, Transform3D stated, bool refreshed)
     {
         // Hold proper right-handed SO(3) (det = +1) transforms in Engine_TickTimeline so quaternion
@@ -2341,7 +2368,10 @@ public partial class GameFx : Node3D
             return stated;
         }
 
-        if (timeline.Newest.Origin.DistanceTo(entityStated.Origin) > 4f ||
+        float teleportMetres = (tracked.Owner == 0u && tracked.Attached == 0u)
+            ? UnattachedTeleportMetres
+            : AttachedTeleportMetres;
+        if (timeline.Newest.Origin.DistanceTo(entityStated.Origin) > teleportMetres ||
             (_tickNow > timeline.NewestTick && _tickNow - timeline.NewestTick > 8))
         {
             timeline.Reset(_tickNow, entityStated);

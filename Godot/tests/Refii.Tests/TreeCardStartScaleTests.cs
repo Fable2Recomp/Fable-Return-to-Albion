@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using GdUnit4;
 using Godot;
-using Refii.AndroidRuntime;
 using Refii.Level;
 using static GdUnit4.Assertions;
 
@@ -11,8 +10,8 @@ namespace Refii.Tests;
 /// `tree_billboard_start_scale`: what a tree draws where. Up to the card start a tree draws exactly what it
 /// draws without cards (the full model to its hand-over, its `_LOD1` beyond); only past the start does the
 /// card replace the `_LOD1`. Each case runs a tree through the real stamp (Engine_PropDrawRange.TreeBand),
-/// the cards' restamp (<see cref="AndroidTreeCardMaths.Restamped"/>) and the hand-over and far reach
-/// (Engine_TreeReach.Cap), as Engine_LevelProps, AndroidTreeCards.Register and Engine_PropDrawRange.Apply do.
+/// the cards' restamp (<see cref="Engine_TreeCardMaths.Restamped"/>) and the hand-over and far reach
+/// (Engine_TreeReach.Cap), as Engine_LevelProps, Engine_TreeCards.Register and Engine_PropDrawRange.Apply do.
 /// </summary>
 [TestSuite]
 public sealed class TreeCardStartScaleTests
@@ -47,9 +46,9 @@ public sealed class TreeCardStartScaleTests
             bool impostor = role == (hasLod ? PropRole.Lod : PropRole.Main);
             if (cards && impostor)
             {
-                (band, node) = AndroidTreeCardMaths.Restamped(band, node, f, cull, scale, true);
-                float start = AndroidTreeCardMaths.Start(f, cull, scale);
-                float end = AndroidTreeCardMaths.CardEnd(start, cull, reach);
+                (band, node) = Engine_TreeCardMaths.Restamped(band, node, f, cull, scale, true);
+                float start = Engine_TreeCardMaths.Start(f, cull, scale);
+                float end = Engine_TreeCardMaths.CardEnd(start, cull, reach);
                 card = end > 0f ? new Vector2(0.75f * start, end) : null;
             }
 
@@ -163,7 +162,7 @@ public sealed class TreeCardStartScaleTests
                     foreach (float scale in scales)
                     {
                         Spans on = Of(draw, f, lod, placed, true, scale, handover, reach);
-                        float start = AndroidTreeCardMaths.Start(f, Mathf.Max(draw, f), scale);
+                        float start = Engine_TreeCardMaths.Start(f, Mathf.Max(draw, f), scale);
                         // The full model exactly as without cards, never further.
                         Expect(on.Detailed, off.Detailed!.Value.X, off.Detailed.Value.Y);
                         // The far model: the same start, its end at the card start (never past its own end without cards).
@@ -198,20 +197,20 @@ public sealed class TreeCardStartScaleTests
     public void TheRegionLineGivesTheStartsOfTheCardsDrawn()
     {
         // Ultra in the graveyard: every card from 192 m.
-        AndroidTreeCardMaths.Spread ultra = AndroidTreeCardMaths.RegionSpread(
+        Engine_TreeCardMaths.Spread ultra = Engine_TreeCardMaths.RegionSpread(
             new[] { (192f, 1024f), (192f, 1024f), (210f, 1024f) }, 0f);
         AssertThat(ultra.Describe(2, 3f)).IsEqual(
             "region: 3 cards of 2 tree models, cards from 192-210 m (start scale 3), cull 1024-1024 m");
 
         // A kind whose cull is its start draws no card, so its start is not a card start.
-        AndroidTreeCardMaths.Spread one = AndroidTreeCardMaths.RegionSpread(new[] { (64f, 1024f), (70f, 70f) }, 0f);
+        Engine_TreeCardMaths.Spread one = Engine_TreeCardMaths.RegionSpread(new[] { (64f, 1024f), (70f, 70f) }, 0f);
         AssertThat(one.Describe(2, 1f)).IsEqual(
             "region: 1 cards of 2 tree models, cards from 64-64 m (start scale 1), cull 1024-1024 m, " +
             "1 placements without a card (cull within the start)");
 
         // tree_far_reach ends the cards nearer.
-        AssertThat(AndroidTreeCardMaths.RegionSpread(new[] { (64f, 1024f) }, 400f).MaxCull).IsEqual(400f);
-        AssertThat(AndroidTreeCardMaths.RegionSpread(new[] { (192f, 1024f) }, 100f).Describe(1, 3f)).IsEqual(
+        AssertThat(Engine_TreeCardMaths.RegionSpread(new[] { (64f, 1024f) }, 400f).MaxCull).IsEqual(400f);
+        AssertThat(Engine_TreeCardMaths.RegionSpread(new[] { (192f, 1024f) }, 100f).Describe(1, 3f)).IsEqual(
             "region: 0 cards of 1 tree models, no cards (start scale 3), 1 placements without a card (cull within the start)");
     }
 }

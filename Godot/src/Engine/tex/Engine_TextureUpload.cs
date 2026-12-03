@@ -6,15 +6,12 @@ namespace Refii.Textures;
 
 /// <summary>Creates and updates the engine's textures from decoded CPU images.</summary>
 /// <remarks>Each call is Godot's own. On a GPU that cannot sample a game format, the image is
-/// first prepared into one it can (<see cref="AndroidTextureUpload"/>, once its policy has been
+/// first prepared into one it can (<see cref="Engine_TexturePrepare"/>, once its policy has been
 /// captured); the caller's image is never modified either way.</remarks>
 public static class Engine_TextureUpload
 {
-    /// <summary>The captured upload policy; on desktop every format passes through unchanged.</summary>
-    public static AndroidTextureUploadPolicy Policy => AndroidTextureUpload.Policy;
-
-    /// <summary>Whether uploads go through <see cref="AndroidTextureUpload"/>'s preparation.</summary>
-    private static bool Prepares => Engine_Platform.IsAndroid && AndroidTextureUpload.Policy.Android;
+    /// <summary>The captured upload policy; when disabled every format passes through unchanged.</summary>
+    public static Engine_TextureFormatPolicy Policy => Engine_TexturePrepare.Policy;
 
     private sealed record UploadLayout(int Width, int Height, Image.Format Format, bool Mipmaps);
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ImageTexture, UploadLayout> Layouts = new();
@@ -184,21 +181,44 @@ public static class Engine_TextureUpload
             return new ImageTexture();
         }
 
-        if (Prepares)
+        Image prepared = Engine_TexturePrepare.PrepareForUpload(image, world, out bool converted);
+        try
         {
-            return AndroidTextureUpload.CreateTexture(image, world);
-        }
+            // A transcode or expand that came back empty would raise Godot's
+            // `p_image.is_null() || p_image->is_empty()` with no name attached; upload the
+            // decoded image as it is and say which one it was.
+            if (prepared.IsEmpty())
+            {
+                GD.PushWarning($"[tex] upload prepared an EMPTY image from {image.GetWidth()}x{image.GetHeight()} " +
+                    $"{image.GetFormat()} (mips {image.HasMipmaps()}); uploading the decoded image instead");
+                if (converted)
+                {
+                    prepared.Dispose();
+                    converted = false;
+                }
 
-        ImageTexture created = ImageTexture.CreateFromImage(image);
-        if (!Refii.Core.Engine_RdHealth.CheckTextureValid(
-                created.GetRid(), "Engine_TextureUpload.CreateTexture", verifyRdBacking: VerifyRdBackingOnCallerThread))
-        {
+                prepared = image;
+            }
+
+            ImageTexture created = ImageTexture.CreateFromImage(prepared);
+            Engine_TexturePrepare.RecordUpload(TextureUploadKind.Create2D, image, prepared);
+            if (!Refii.Core.Engine_RdHealth.CheckTextureValid(
+                    created.GetRid(), "Engine_TextureUpload.CreateTexture", verifyRdBacking: VerifyRdBackingOnCallerThread))
+            {
+                return created;
+            }
+
+            Layouts.AddOrUpdate(created, new UploadLayout(
+                prepared.GetWidth(), prepared.GetHeight(), prepared.GetFormat(), prepared.HasMipmaps()));
             return created;
         }
-
-        Layouts.AddOrUpdate(created, new UploadLayout(
-            image.GetWidth(), image.GetHeight(), image.GetFormat(), image.HasMipmaps()));
-        return created;
+        finally
+        {
+            if (converted)
+            {
+                RetireTransientImage(prepared);
+            }
+        }
     }
 
     /// <summary>
@@ -207,7 +227,51 @@ public static class Engine_TextureUpload
     /// </summary>
     /// <remarks>CPU work on a private image only, safe on any thread. The caller owns both images
     /// and disposes the source when a new one comes back.</remarks>
-    public static Image PrepareAhead(Image image) => Prepares ? AndroidTextureUpload.PrepareAhead(image) : image;
+    public static Image PrepareAhead(Image image, bool world = false) => Engine_TexturePrepare.PrepareAhead(image, world);
+
+    /// <summary>Whether an image refresh may update existing storage in place instead of replacing it.</summary>
+    public static bool CanUpdatePreparedInPlace(bool unconverted,
+        int currentWidth, int currentHeight, Image.Format currentFormat, bool currentMipmaps,
+        int newWidth, int newHeight, Image.Format newFormat, bool newMipmaps) =>
+        unconverted && currentWidth > 0 && currentHeight > 0 &&
+        MatchesStorageLayout(
+            currentWidth, currentHeight, currentFormat, currentMipmaps,
+            newWidth, newHeight, newFormat, newMipmaps);
+
+    /// <summary>
+    /// Writes <paramref name="prepared"/> into <paramref name="texture"/> inside an active
+    /// <see cref="Engine_ServerSyncs.RunGpuUpload"/> scope, updating in place when allowed or replacing
+    /// storage and recording its layout in <see cref="Layouts"/>.
+    /// </summary>
+    internal static bool WriteImage(ImageTexture texture, Image prepared, bool unconverted, bool allowD3D12Replace = true)
+    {
+        _ = unconverted;
+        if (prepared is null || !GodotObject.IsInstanceValid(prepared) || prepared.IsEmpty())
+        {
+            return false;
+        }
+        bool updatedInPlace = false;
+        if (CanUpdateInPlace(texture, prepared))
+        {
+            texture.Update(prepared);
+            updatedInPlace = true;
+        }
+        else if (!allowD3D12Replace && IsD3D12Driver && texture.GetWidth() > 0 && texture.GetHeight() > 0)
+        {
+            return false;
+        }
+        else
+        {
+            texture.SetImage(prepared);
+            Layouts.AddOrUpdate(texture, new UploadLayout(
+                prepared.GetWidth(), prepared.GetHeight(), prepared.GetFormat(), prepared.HasMipmaps()));
+        }
+
+        _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
+            texture.GetRid(), "Engine_TextureUpload.SetImage",
+            verifyRdBacking: ShouldVerifyRdBackingOnSetImage(updatedInPlace, VerifyRdBackingOnCallerThread));
+        return true;
+    }
 
     /// <summary>Replaces or updates a 2D image using the same policy as its initial upload.</summary>
     /// <param name="texture">Caller-owned GPU texture.</param>
@@ -235,45 +299,63 @@ public static class Engine_TextureUpload
                 return;
             }
 
-            if (Prepares)
+            Image prepared = Engine_TexturePrepare.PrepareForUpload(image, world, out bool converted);
+            bool uploaded = false;
+            try
             {
-                AndroidTextureUpload.SetImage(texture, image, world);
-                return;
-            }
+                // As in CreateTexture: an empty prepared image is named here, never handed to
+                // the server (`_texture_2d_update` refuses it without saying which texture).
+                if (prepared.IsEmpty())
+                {
+                    GD.PushWarning($"[tex] replace prepared an EMPTY image from {image.GetWidth()}x{image.GetHeight()} " +
+                        $"{image.GetFormat()} (mips {image.HasMipmaps()}); the texture keeps its previous image");
+                    if (image.IsEmpty())
+                    {
+                        return;
+                    }
 
-            bool updatedInPlace = false;
-            if (CanUpdateInPlace(texture, image))
-            {
-                texture.Update(image);
-                updatedInPlace = true;
-            }
-            else if (!allowD3D12Replace && IsD3D12Driver && texture.GetWidth() > 0 && texture.GetHeight() > 0)
-            {
-                return;
-            }
-            else
-            {
-                texture.SetImage(image);
-                Layouts.AddOrUpdate(texture, new UploadLayout(
-                    image.GetWidth(), image.GetHeight(), image.GetFormat(), image.HasMipmaps()));
-            }
+                    if (converted)
+                    {
+                        prepared.Dispose();
+                        converted = false;
+                    }
 
-            _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
-                texture.GetRid(), "Engine_TextureUpload.SetImage",
-                verifyRdBacking: ShouldVerifyRdBackingOnSetImage(updatedInPlace, VerifyRdBackingOnCallerThread));
+                    prepared = image;
+                }
+
+                uploaded = WriteImage(texture, prepared, unconverted: !converted, allowD3D12Replace);
+                if (uploaded)
+                {
+                    Engine_TexturePrepare.RecordUpload(TextureUploadKind.Replace2D, image, prepared);
+                }
+            }
+            finally
+            {
+                if (converted)
+                {
+                    if (uploaded)
+                    {
+                        RetireTransientImage(prepared);
+                    }
+                    else
+                    {
+                        prepared.Dispose();
+                    }
+                }
+            }
         });
     }
 
     /// <summary>Frames a transient <see cref="Image"/> passed to <c>texture.Update</c> is held before disposal.</summary>
-    private const ulong TransientImageHoldFrames = 2;
+    private const ulong TransientImageHoldFrames = 12;
 
     [ThreadStatic]
     private static System.Collections.Generic.Queue<(Image Image, ulong After)>? _retiredTransientImages;
 
     /// <summary>
-    /// Deterministically retires a transient <see cref="Image"/> wrapper two process frames after
+    /// Deterministically retires a transient <see cref="Image"/> wrapper twelve rendered frames after
     /// <c>ImageTexture.Update</c> queues its <c>Ref&lt;Image&gt;</c> onto Godot's render thread, avoiding
-    /// both premature disposal races and GC finalizer churn.
+    /// both premature disposal races during startup stalls and GC finalizer churn.
     /// </summary>
     /// <param name="image">Transient CPU image whose upload has already been submitted.</param>
     public static void RetireTransientImage(Image? image)
@@ -285,7 +367,7 @@ public static class Engine_TextureUpload
 
         System.Collections.Generic.Queue<(Image Image, ulong After)> retired =
             _retiredTransientImages ??= new System.Collections.Generic.Queue<(Image, ulong)>();
-        ulong now = Engine.GetProcessFrames();
+        ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
         while (retired.Count > 0 && retired.Peek().After <= now)
         {
             retired.Dequeue().Image.Dispose();
@@ -351,15 +433,57 @@ public static class Engine_TextureUpload
             {
                 return Error.Failed;
             }
-            if (Prepares) return AndroidTextureUpload.CreateLayered(texture, images, world);
-            Error created = texture.CreateFromImages(images);
-            if (created == Error.Ok)
+
+            Engine_TextureFormatPolicy policy = Policy;
+            if (!policy.RequiresPreparation)
             {
-                _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
-                    texture.GetRid(), "Engine_TextureUpload.CreateLayered", verifyRdBacking: VerifyRdBackingOnCallerThread);
+                Error direct = texture.CreateFromImages(images);
+                if (direct == Error.Ok)
+                {
+                    _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
+                        texture.GetRid(), "Engine_TextureUpload.CreateLayered", verifyRdBacking: VerifyRdBackingOnCallerThread);
+                    if (policy.Enabled)
+                    {
+                        for (int i = 0; i < images.Count; i++)
+                        {
+                            Engine_TexturePrepare.RecordUpload(TextureUploadKind.Layer, images[i], images[i]);
+                        }
+                    }
+                }
+
+                GC.KeepAlive(images);
+                return direct;
             }
-            GC.KeepAlive(images);
-            return created;
+
+            Engine_TexturePrepare.PrepareLayered(images, world,
+                out Godot.Collections.Array<Image> prepared,
+                out Godot.Collections.Array preparedStorage,
+                out System.Collections.Generic.List<Image> ownedCopies);
+            try
+            {
+                Error created = texture.CreateFromImages(prepared);
+                if (created == Error.Ok)
+                {
+                    _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
+                        texture.GetRid(), "Engine_TextureUpload.CreateLayered", verifyRdBacking: VerifyRdBackingOnCallerThread);
+                    for (int i = 0; i < images.Count; i++)
+                    {
+                        Engine_TexturePrepare.RecordUpload(TextureUploadKind.Layer, images[i], prepared[i]);
+                    }
+                }
+
+                GC.KeepAlive(images);
+                return created;
+            }
+            finally
+            {
+                foreach (Image copy in ownedCopies)
+                {
+                    copy.Dispose();
+                }
+
+                preparedStorage.Dispose();
+            }
         });
     }
 }

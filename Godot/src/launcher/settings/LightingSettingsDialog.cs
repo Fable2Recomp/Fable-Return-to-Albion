@@ -230,8 +230,8 @@ public partial class LightingSettingsDialog : Control
 		contentCol.AddChild(BuildSliderSpinRow(
 			"sun_shadow_distance",
 			"Sun Shadow Distance (metres)",
-			"Maximum distance in metres from the camera for directional sun and moon shadows (default: 200m).",
-			50.0, 600.0, 25.0));
+			"Maximum distance in metres from the camera for directional sun and moon shadows (default: 200m; 0 disables).",
+			0.0, 600.0, 25.0));
 
 		contentCol.AddChild(BuildSliderSpinRow(
 			"sun_shadow_reach_scale",
@@ -250,8 +250,8 @@ public partial class LightingSettingsDialog : Control
 			"sun_shadow_map",
 			"Sun Shadow Map Resolution",
 			"Resolution of the directional shadow map atlas (default: 4096).",
-			new[] { "2048", "4096", "8192" },
-			new[] { "2048 x 2048 (Performance)", "4096 x 4096 (Standard)", "8192 x 8192 (Ultra)" }));
+			new[] { "1024", "2048", "4096", "8192" },
+			new[] { "1024 x 1024 (Mobile)", "2048 x 2048 (Performance)", "4096 x 4096 (Standard)", "8192 x 8192 (Ultra)" }));
 
 		contentCol.AddChild(BuildSliderSpinRow(
 			"sun_light_scale",
@@ -341,18 +341,44 @@ public partial class LightingSettingsDialog : Control
 			new[] { "2048", "4096", "8192" },
 			new[] { "2048 (Performance)", "4096 (Balanced)", "8192 (Quality)" }));
 
+		contentCol.AddChild(BuildCheckBoxRow(
+			"screen_space_ao",
+			"Screen-Space AO (GTAO / SSAO)",
+			"Real-time dual-scale horizon GTAO contact and crevice darkening in Modern mode (default: on)."));
+
+		contentCol.AddChild(BuildCheckBoxRow(
+			"baked_ao_enabled",
+			"Baked Ambient Occlusion",
+			"Pre-baked per-vertex self-AO and cropped GPU ground contact AO in Modern mode (default: on)."));
+
+		contentCol.AddChild(BuildSliderSpinRow(
+			"baked_ao_strength",
+			"Ambient Occlusion Strength",
+			"Multiplier on ambient occlusion darkening in Modern mode (1.0=calibrated baseline, 0.0=off).",
+			0.0, 2.0, 0.05));
+
+		contentCol.AddChild(BuildSliderSpinRow(
+			"ao_light_affect",
+			"AO Direct Light Attenuation",
+			"How strongly ambient occlusion attenuates direct lights inside deep crevices (0.25=default, 0.0=indirect/ambient fill only).",
+			0.0, 1.0, 0.05));
+
 		// ==================== SECTION D: ILLUMINATION & TONE MAPPING ====================
 		contentCol.AddChild(MakeSectionHeader("Illumination & Tone Mapping"));
 
-		contentCol.AddChild(BuildCheckBoxRow(
-			"sdfgi_enabled",
-			"Global Illumination (SDFGI)",
-			"Real-time bounced sky and surface global illumination in Modern mode. Disabling keeps Modern direct lighting and AO while saving GPU time on integrated GPUs (default: on)."));
+		bool forwardPlus = (SettingMetadata.ActiveCapabilities & SettingCapabilities.ForwardPlus) != 0;
+		if (forwardPlus)
+		{
+			contentCol.AddChild(BuildCheckBoxRow(
+				"sdfgi_enabled",
+				"Global Illumination (SDFGI)",
+				"Real-time bounced sky and surface global illumination in Modern mode. Disabling keeps Modern direct lighting and AO while saving GPU time on integrated GPUs (default: on)."));
 
-		contentCol.AddChild(BuildCheckBoxRow(
-			"gi_half_resolution",
-			"Half-Resolution GI Resolve",
-			"Evaluate global illumination at half resolution for improved frame rates (default: on)."));
+			contentCol.AddChild(BuildCheckBoxRow(
+				"gi_half_resolution",
+				"Half-Resolution GI Resolve",
+				"Evaluate global illumination at half resolution for improved frame rates (default: on)."));
+		}
 
 		contentCol.AddChild(BuildSliderSpinRow(
 			"ambient_light_scale",
@@ -422,10 +448,13 @@ public partial class LightingSettingsDialog : Control
 		// ==================== SECTION E: FOG & LIGHT SHAFTS ====================
 		contentCol.AddChild(MakeSectionHeader("Fog & Light Shafts"));
 
-		contentCol.AddChild(BuildCheckBoxRow(
-			"volumetric_fog",
-			"3D Volumetric Fog & Light Rays",
-			"Enables Godot's 3D Volumetric Fog so sun shadows and dynamic lights scatter through the atmosphere (default: on)."));
+		if ((SettingMetadata.ActiveCapabilities & SettingCapabilities.ForwardPlus) != 0)
+		{
+			contentCol.AddChild(BuildCheckBoxRow(
+				"volumetric_fog",
+				"3D Volumetric Fog & Light Rays",
+				"Enables Godot's 3D Volumetric Fog so sun shadows and dynamic lights scatter through the atmosphere (default: on)."));
+		}
 
 		contentCol.AddChild(BuildSliderSpinRow(
 			"outdoor_fog_scale",
@@ -547,11 +576,8 @@ public partial class LightingSettingsDialog : Control
 		return col;
 	}
 
-	private static string GetCVarDefault(string cvarName, string fallback = "")
-	{
-		RuntimeCVarDefinition? def = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == cvarName);
-		return def?.DefaultValue ?? fallback;
-	}
+	private static string GetCVarDefault(string cvarName, string fallback = "") =>
+		RuntimeCVarSet.TryGet(cvarName, out RuntimeCVarDefinition? def) ? def!.DefaultValue : fallback;
 
 	private Control BuildSliderSpinRow(
 		string title,
@@ -647,7 +673,6 @@ public partial class LightingSettingsDialog : Control
 				_model.Values[cvarName] = step < 1.0
 					? val.ToString("0.00", CultureInfo.InvariantCulture)
 					: ((int)Math.Round(val)).ToString(CultureInfo.InvariantCulture);
-				_model.RefreshDesktopPreset(cvarName);
 				_model.RefreshGraphicsPreset(cvarName);
 				_model.Save();
 				_onSave();
@@ -685,13 +710,12 @@ public partial class LightingSettingsDialog : Control
 			Text = title,
 			ButtonPressed = current,
 		};
-		StyleCheckBox(cb);
+		Apply(cb);
 
 		cb.Toggled += state =>
 		{
 			if (_updating) return;
 			_model.Values[cvarName] = state ? "true" : "false";
-			_model.RefreshDesktopPreset(cvarName);
 			_model.RefreshGraphicsPreset(cvarName);
 			_model.Save();
 			_onSave();
@@ -753,7 +777,6 @@ public partial class LightingSettingsDialog : Control
 			if (idx >= 0 && idx < options.Length)
 			{
 				_model.Values[cvarName] = options[idx];
-				_model.RefreshDesktopPreset(cvarName);
 				_model.RefreshGraphicsPreset(cvarName);
 				_model.Save();
 				_onSave();
@@ -784,7 +807,6 @@ public partial class LightingSettingsDialog : Control
 		_model.Values["placed_light_range"] = _lightRangeSpin.Value.ToString("0.0", CultureInfo.InvariantCulture);
 		_model.Values["placed_shadow_range"] = _shadowRangeSpin.Value.ToString("0.0", CultureInfo.InvariantCulture);
 		_model.Values["lighting_preset"] = _model.CurrentLightingPreset();
-		_model.RefreshDesktopPreset();
 		_model.RefreshGraphicsPreset();
 
 		_model.Save();
@@ -840,6 +862,10 @@ public partial class LightingSettingsDialog : Control
 			"floating_light_softness",
 			"static_shadow_resolution",
 			"terrain_ao_resolution",
+			"screen_space_ao",
+			"baked_ao_enabled",
+			"baked_ao_strength",
+			"ao_light_affect",
 			"sdfgi_enabled",
 			"gi_half_resolution",
 			"ambient_light_scale",
@@ -869,7 +895,6 @@ public partial class LightingSettingsDialog : Control
 			}
 		}
 
-		_model.RefreshDesktopPreset();
 		_model.RefreshGraphicsPreset();
 		_model.Save();
 
@@ -1051,17 +1076,6 @@ public partial class LightingSettingsDialog : Control
 		button.AddThemeColorOverride("font_hover_color", LauncherTokens.Walnut);
 		button.AddThemeColorOverride("font_pressed_color", LauncherTokens.Walnut);
 		button.AddThemeColorOverride("font_focus_color", LauncherTokens.Walnut);
-	}
-
-	private void StyleCheckBox(CheckBox cb)
-	{
-		Apply(cb);
-		cb.AddThemeColorOverride("font_color", LauncherTokens.Walnut);
-		cb.AddThemeColorOverride("font_pressed_color", LauncherTokens.Walnut);
-		cb.AddThemeColorOverride("font_hover_color", LauncherTokens.Oak);
-		cb.AddThemeColorOverride("font_hover_pressed_color", LauncherTokens.Oak);
-		cb.AddThemeColorOverride("font_focus_color", LauncherTokens.Walnut);
-		cb.AddThemeColorOverride("font_disabled_color", LauncherTokens.Sepia);
 	}
 
 	private void Dismiss() => QueueFree();

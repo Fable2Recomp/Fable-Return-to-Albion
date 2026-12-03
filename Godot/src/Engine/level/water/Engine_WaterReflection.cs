@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Godot;
 
@@ -50,6 +51,8 @@ public sealed partial class Engine_WaterReflection : Node
 
         /// <summary>Surfaces on the same plane, drawn with this body's mirror.</summary>
         public readonly List<MeshInstance3D> Sharers = new();
+        public readonly List<Aabb> SharerBounds = new();
+        public Aabb SurfaceBounds;
 
         /// <summary>Every material that reads this body's mirror: its own, its sharers', the vista ocean's.</summary>
         public readonly List<ShaderMaterial> Readers = new();
@@ -67,19 +70,32 @@ public sealed partial class Engine_WaterReflection : Node
 
     private const float MinModernMirrorAreaMetresSq = 64f;
 
-    private static readonly StringName PlanarReflectionName = "planar_reflection";
-    private static readonly StringName ReflectionTexName = "reflection_tex";
-    private static readonly StringName SecondTextureName = "reflection_tex_second";
-    private static readonly StringName SecondEnabledName = "second_reflection";
-    private static readonly StringName FirstEyeName = "first_eye";
-    private static readonly StringName SecondEyeName = "second_eye";
-    private static readonly StringName ReflectionReprojName = "reflection_reproj";
-    private static readonly StringName ReflectionReprojSecondName = "reflection_reproj_second";
-    private static readonly StringName HasReflectionReprojName = "has_reflection_reproj";
-    private static readonly StringName MirrorClip0Global = "fable_mirror_clip0";
-    private static readonly StringName MirrorClip1Global = "fable_mirror_clip1";
-    private static readonly StringName MirrorAlphaGlobal = "fable_mirror_alpha";
-    private static readonly StringName VistaOceanGlobal = "fable_vista_ocean";
+    private static StringName? _planarReflectionName;
+    private static StringName PlanarReflectionName => _planarReflectionName ??= "planar_reflection";
+    private static StringName? _reflectionTexName;
+    private static StringName ReflectionTexName => _reflectionTexName ??= "reflection_tex";
+    private static StringName? _secondTextureName;
+    private static StringName SecondTextureName => _secondTextureName ??= "reflection_tex_second";
+    private static StringName? _secondEnabledName;
+    private static StringName SecondEnabledName => _secondEnabledName ??= "second_reflection";
+    private static StringName? _firstEyeName;
+    private static StringName FirstEyeName => _firstEyeName ??= "first_eye";
+    private static StringName? _secondEyeName;
+    private static StringName SecondEyeName => _secondEyeName ??= "second_eye";
+    private static StringName? _reflectionReprojName;
+    private static StringName ReflectionReprojName => _reflectionReprojName ??= "reflection_reproj";
+    private static StringName? _reflectionReprojSecondName;
+    private static StringName ReflectionReprojSecondName => _reflectionReprojSecondName ??= "reflection_reproj_second";
+    private static StringName? _hasReflectionReprojName;
+    private static StringName HasReflectionReprojName => _hasReflectionReprojName ??= "has_reflection_reproj";
+    private static StringName? _mirrorClip0Global;
+    private static StringName MirrorClip0Global => _mirrorClip0Global ??= "fable_mirror_clip0";
+    private static StringName? _mirrorClip1Global;
+    private static StringName MirrorClip1Global => _mirrorClip1Global ??= "fable_mirror_clip1";
+    private static StringName? _mirrorAlphaGlobal;
+    private static StringName MirrorAlphaGlobal => _mirrorAlphaGlobal ??= "fable_mirror_alpha";
+    private static StringName? _vistaOceanGlobal;
+    private static StringName VistaOceanGlobal => _vistaOceanGlobal ??= "fable_vista_ocean";
 
     private Vector4 _publishedClip0 = new(0f, 0f, 0f, -1e9f);
     private Vector4 _publishedClip1 = new(0f, 0f, 0f, -1e9f);
@@ -92,6 +108,7 @@ public sealed partial class Engine_WaterReflection : Node
     private static readonly List<Engine_WaterReflection> ActiveInstances = new();
 
     private readonly List<Body> _bodies = new();
+    private readonly Plane[] _frustumPlanes = new Plane[6];
 
     /// <summary>Metres between two water planes that one mirror serves.</summary>
     private const float SharePlaneMetres = 0.25f;
@@ -99,6 +116,7 @@ public sealed partial class Engine_WaterReflection : Node
     private int _shared;
 
     private Camera3D? _view;
+    private Godot.Environment? _mirrorEnvironment;
 
     /// <summary>Beyond this, a mirror is a few pixels of sky: leave its last frame.</summary>
     private const float ReachMetres = 160f;
@@ -138,9 +156,38 @@ public sealed partial class Engine_WaterReflection : Node
     private readonly int[] _turn = new int[2];
     private int _frame = -1;
 
-    /// <summary>Live levers: off, or one mirror every <see cref="Cadence"/> frames.</summary>
-    public static bool Enabled = true;
+    private static bool? _enabledOverride;
+
+    /// <summary>Resolves whether planar water reflections are active from an optional override and the shader variant.</summary>
+    internal static bool ResolveEnabled(bool? enabledOverride, bool ultraLow) =>
+        enabledOverride ?? !ultraLow;
+
+    /// <summary>
+    /// Live levers: off, or one mirror every <see cref="Cadence"/> frames. Follows
+    /// <see cref="Refii.Models.Engine_ShaderVariant.UltraLow"/> unless explicitly overridden.
+    /// </summary>
+    public static bool Enabled
+    {
+        get => ResolveEnabled(_enabledOverride, Refii.Models.Engine_ShaderVariant.UltraLow);
+        set => _enabledOverride = value;
+    }
+
+    /// <summary>Clears any explicit debug override so <see cref="Enabled"/> tracks the active preset again.</summary>
+    public static void ResetEnabledOverride() => _enabledOverride = null;
     public static int Cadence = 4;
+    private bool _lastEnabled = Enabled;
+
+    /// <summary>The process frame a mirror's water was last found in view.</summary>
+    private static ulong _seenFrame;
+
+    /// <summary>
+    /// Whether a water body was in view at the last mirror turns, so a mirror may render: what
+    /// the mirrors draw is not what the window's camera sees, and a sky element hidden because the
+    /// window cannot see it (fx_no_depth_reads) could still be reflected. Two turns of slack.
+    /// </summary>
+    public static bool WaterInView =>
+        Enabled && _seenFrame != 0 &&
+        Engine.GetProcessFrames() - _seenFrame <= (ulong)(2 * System.Math.Max(Cadence, 1) + 1);
 
     /// <summary>Notifies every mounted <see cref="Engine_WaterReflection"/> that <c>water_quality</c> changed.</summary>
     public static void SyncAllQuality()
@@ -202,6 +249,7 @@ public sealed partial class Engine_WaterReflection : Node
             // height has to be read through the node's own global transform rather than from the
             // authored BaseHeight, or a level whose root flips would place the mirror wrong.
             Aabb bounds = surface.GetAabb();
+            Aabb worldBounds = surface.GlobalTransform * bounds;
             float height = surface.GlobalTransform.Origin.Y +
                 (bounds.Position.Y + (bounds.Size.Y * 0.5f));
             float footprintArea = System.MathF.Abs(bounds.Size.X * bounds.Size.Z);
@@ -242,6 +290,7 @@ public sealed partial class Engine_WaterReflection : Node
                 if (!ocean)
                 {
                     same.Sharers.Add(surface);
+                    same.SharerBounds.Add(worldBounds);
                     if (!vistaBody)
                     {
                         same.Area += footprintArea;
@@ -267,6 +316,7 @@ public sealed partial class Engine_WaterReflection : Node
             var body = new Body
             {
                 Surface = surface,
+                SurfaceBounds = worldBounds,
                 Height = height,
                 Area = (!ocean && !vistaBody) ? footprintArea : 0f,
                 IsClassicOrGuest = classicOrGuest,
@@ -483,6 +533,7 @@ public sealed partial class Engine_WaterReflection : Node
             GuiDisableInput = true,
             HandleInputLocally = false,
             Msaa3D = Viewport.Msaa.Disabled,
+            UseOcclusionCulling = false,
 
             // LINEAR, NOT DISPLAY-ENCODED. An LDR viewport's 3D output is clamped to 1 and
             // sRGB-encoded into RGBA8; the water samples it as the linear colour the title's
@@ -504,6 +555,7 @@ public sealed partial class Engine_WaterReflection : Node
             Near = view.Near,
             Far = MirrorFar(view.Far, spec),
             KeepAspect = Camera3D.KeepAspectEnum.Height,
+            Environment = SyncMirrorEnvironment(view),
             Current = true,
 
             // No Compositor and no Attributes on purpose — see the class comment. This camera
@@ -514,6 +566,64 @@ public sealed partial class Engine_WaterReflection : Node
         viewport.AddChild(camera);
         AddChild(viewport);
         return new MirrorRig { Viewport = viewport, Camera = camera };
+    }
+
+    private Godot.Environment? SyncMirrorEnvironment(Camera3D source)
+    {
+        Godot.Environment? worldEnv = source.GetViewport()?.World3D?.Environment
+            ?? source.Environment
+            ?? GetViewport()?.World3D?.Environment;
+        if (worldEnv is null)
+        {
+            return null;
+        }
+
+        _mirrorEnvironment ??= new Godot.Environment();
+        if (_mirrorEnvironment.BackgroundMode != worldEnv.BackgroundMode)
+            _mirrorEnvironment.BackgroundMode = worldEnv.BackgroundMode;
+        if (!ReferenceEquals(_mirrorEnvironment.Sky, worldEnv.Sky))
+            _mirrorEnvironment.Sky = worldEnv.Sky;
+        if (_mirrorEnvironment.BackgroundColor != worldEnv.BackgroundColor)
+            _mirrorEnvironment.BackgroundColor = worldEnv.BackgroundColor;
+        if (MathF.Abs(_mirrorEnvironment.BackgroundEnergyMultiplier - worldEnv.BackgroundEnergyMultiplier) > 1e-4f)
+            _mirrorEnvironment.BackgroundEnergyMultiplier = worldEnv.BackgroundEnergyMultiplier;
+        if (_mirrorEnvironment.AmbientLightSource != worldEnv.AmbientLightSource)
+            _mirrorEnvironment.AmbientLightSource = worldEnv.AmbientLightSource;
+        if (_mirrorEnvironment.AmbientLightColor != worldEnv.AmbientLightColor)
+            _mirrorEnvironment.AmbientLightColor = worldEnv.AmbientLightColor;
+        if (MathF.Abs(_mirrorEnvironment.AmbientLightEnergy - worldEnv.AmbientLightEnergy) > 1e-4f)
+            _mirrorEnvironment.AmbientLightEnergy = worldEnv.AmbientLightEnergy;
+        if (MathF.Abs(_mirrorEnvironment.AmbientLightSkyContribution - worldEnv.AmbientLightSkyContribution) > 1e-4f)
+            _mirrorEnvironment.AmbientLightSkyContribution = worldEnv.AmbientLightSkyContribution;
+        if (_mirrorEnvironment.TonemapMode != worldEnv.TonemapMode)
+            _mirrorEnvironment.TonemapMode = worldEnv.TonemapMode;
+        if (MathF.Abs(_mirrorEnvironment.TonemapExposure - worldEnv.TonemapExposure) > 1e-4f)
+            _mirrorEnvironment.TonemapExposure = worldEnv.TonemapExposure;
+        if (_mirrorEnvironment.FogEnabled != worldEnv.FogEnabled)
+            _mirrorEnvironment.FogEnabled = worldEnv.FogEnabled;
+        if (_mirrorEnvironment.FogEnabled)
+        {
+            if (_mirrorEnvironment.FogMode != worldEnv.FogMode)
+                _mirrorEnvironment.FogMode = worldEnv.FogMode;
+            if (_mirrorEnvironment.FogLightColor != worldEnv.FogLightColor)
+                _mirrorEnvironment.FogLightColor = worldEnv.FogLightColor;
+            if (MathF.Abs(_mirrorEnvironment.FogLightEnergy - worldEnv.FogLightEnergy) > 1e-4f)
+                _mirrorEnvironment.FogLightEnergy = worldEnv.FogLightEnergy;
+            if (MathF.Abs(_mirrorEnvironment.FogDensity - worldEnv.FogDensity) > 1e-6f)
+                _mirrorEnvironment.FogDensity = worldEnv.FogDensity;
+            if (MathF.Abs(_mirrorEnvironment.FogAerialPerspective - worldEnv.FogAerialPerspective) > 1e-4f)
+                _mirrorEnvironment.FogAerialPerspective = worldEnv.FogAerialPerspective;
+            if (MathF.Abs(_mirrorEnvironment.FogSkyAffect - worldEnv.FogSkyAffect) > 1e-4f)
+                _mirrorEnvironment.FogSkyAffect = worldEnv.FogSkyAffect;
+        }
+
+        // Mirrors never run froxel volumetric fog, SDFGI, SSAO, SSIL, or glow passes.
+        if (_mirrorEnvironment.VolumetricFogEnabled) _mirrorEnvironment.VolumetricFogEnabled = false;
+        if (_mirrorEnvironment.SdfgiEnabled) _mirrorEnvironment.SdfgiEnabled = false;
+        if (_mirrorEnvironment.SsaoEnabled) _mirrorEnvironment.SsaoEnabled = false;
+        if (_mirrorEnvironment.SsilEnabled) _mirrorEnvironment.SsilEnabled = false;
+        if (_mirrorEnvironment.GlowEnabled) _mirrorEnvironment.GlowEnabled = false;
+        return _mirrorEnvironment;
     }
 
     /// <summary>Updates Modern water bodies when <c>water_quality</c> changes live at runtime.</summary>
@@ -538,7 +648,7 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            if (!modernSpec.Enabled || !body.EligibleForModernMirror)
+            if (!Enabled || !modernSpec.Enabled || !body.EligibleForModernMirror)
             {
                 DeactivateModernMirror(body);
                 continue;
@@ -551,6 +661,7 @@ public sealed partial class Engine_WaterReflection : Node
                 primary.Viewport.Size = targetSize;
             }
             primary.Viewport.MeshLodThreshold = modernSpec.LodPixels;
+            primary.Viewport.UseOcclusionCulling = false;
             primary.Camera.Far = MirrorFar(_view.Far, modernSpec);
             primary.RenderedFrame = int.MinValue;
             body.MirrorActiveOnReaders = false;
@@ -694,6 +805,12 @@ public sealed partial class Engine_WaterReflection : Node
             PublishEyes();
         }
 
+        if (_lastEnabled != Enabled)
+        {
+            _lastEnabled = Enabled;
+            SyncQuality();
+        }
+
         if (!Enabled || (++_frame % System.Math.Max(Cadence, 1)) != 0)
         {
             return;
@@ -775,6 +892,12 @@ public sealed partial class Engine_WaterReflection : Node
         Transform3D eye = source.GlobalTransform;
         float fov = source.Fov;
         Godot.Collections.Array<Plane> frustum = source.GetFrustum();
+        int frustumCount = System.Math.Min(frustum.Count, _frustumPlanes.Length);
+        for (int p = 0; p < frustumCount; ++p)
+        {
+            _frustumPlanes[p] = frustum[p];
+        }
+        ReadOnlySpan<Plane> planes = _frustumPlanes.AsSpan(0, frustumCount);
         Vector3 rawSun = Refii.Lighting.Engine_PostFxParams.SunDirection;
         Vector3 currentSun = rawSun.LengthSquared() > 1e-6f ? rawSun.Normalized() : Vector3.Up;
 
@@ -795,12 +918,12 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            bool seen = Seen(body.Surface, frustum, eye.Origin);
+            bool seen = Seen(body.Surface, body.SurfaceBounds, planes, eye.Origin);
             if (!seen)
             {
                 for (int s = 0; s < body.Sharers.Count; ++s)
                 {
-                    if (Seen(body.Sharers[s], frustum, eye.Origin))
+                    if (Seen(body.Sharers[s], body.SharerBounds[s], planes, eye.Origin))
                     {
                         seen = true;
                         break;
@@ -955,6 +1078,16 @@ public sealed partial class Engine_WaterReflection : Node
         {
             chosen.Viewport.MeshLodThreshold = spec.LodPixels;
         }
+        if (chosen.Viewport.UseOcclusionCulling)
+        {
+            chosen.Viewport.UseOcclusionCulling = false;
+        }
+
+        Godot.Environment? mirrorEnv = SyncMirrorEnvironment(source);
+        if (chosen.Camera.Environment != mirrorEnv)
+        {
+            chosen.Camera.Environment = mirrorEnv;
+        }
 
         // THE SCREEN'S ASPECT. Both water shaders address the mirror by the screen position, so
         // it has to cover what the screen covers: square, it held only the middle of a 16:9 view
@@ -971,8 +1104,8 @@ public sealed partial class Engine_WaterReflection : Node
         chosen.RenderedFrame = _frame;
     }
 
-    private static bool Seen(MeshInstance3D surface, Godot.Collections.Array<Plane> frustum, Vector3 eye) =>
-        GodotObject.IsInstanceValid(surface) && surface.IsVisibleInTree() && InView(surface, frustum, eye);
+    private static bool Seen(MeshInstance3D surface, in Aabb bounds, ReadOnlySpan<Plane> frustum, Vector3 eye) =>
+        GodotObject.IsInstanceValid(surface) && surface.IsVisibleInTree() && InView(bounds, frustum, eye);
 
     private bool Stale(MirrorRig mirror, in Transform3D eye, in Vector3 currentSun, int cadence)
     {
@@ -995,18 +1128,18 @@ public sealed partial class Engine_WaterReflection : Node
         return moved;
     }
 
-    /// <summary>Whether a surface's world bounds touch the frustum and lie within reach.</summary>
-    private static bool InView(MeshInstance3D surface, Godot.Collections.Array<Plane> frustum, Vector3 eye)
+    /// <summary>Whether a surface's cached world bounds touch the frustum and lie within reach.</summary>
+    private static bool InView(in Aabb bounds, ReadOnlySpan<Plane> frustum, Vector3 eye)
     {
-        Aabb bounds = surface.GlobalTransform * surface.GetAabb();
         Vector3 nearest = eye.Clamp(bounds.Position, bounds.End);
         if (nearest.DistanceTo(eye) > ReachMetres)
         {
             return false;
         }
 
-        foreach (Plane plane in frustum)
+        for (int p = 0; p < frustum.Length; ++p)
         {
+            Plane plane = frustum[p];
             bool allOutside = true;
             for (int c = 0; c < 8 && allOutside; ++c)
             {

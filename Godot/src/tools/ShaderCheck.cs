@@ -39,6 +39,10 @@ public partial class ShaderCheck : Node
 		"res://src/Engine/entities/shadow_caster.gdshader",
 		"res://src/Engine/entities/shadow_caster_solid.gdshader",
 		"res://src/Engine/entities/shadow_caster_cutout.gdshader",
+		"res://src/Engine/entities/shadow_caster_whole.gdshader",
+		"res://src/Engine/material/tree_cards.gdshader",
+		"res://src/Engine/entities/mobile_highlight_composite.gdshader",
+		"res://src/Engine/entities/mobile_highlight_composite_tested.gdshader",
 	};
 
 	public override void _Ready()
@@ -48,40 +52,59 @@ public partial class ShaderCheck : Node
 		foreach (string path in System.Linq.Enumerable.Concat(Shaders, Refii.Models.Engine_ShaderVariant.AllVariantPaths))
 		{
 			var shader = Refii.Models.Engine_ShaderSpecialisation.LoadFile(path);
-			if (shader is null)
+			if (!CheckShader(path, shader, ref bad))
 			{
-				GD.Print($"[shader] LOAD FAILED {path}");
-				++bad;
 				continue;
 			}
 
-			// Instantiating the material is what forces the compile.
-			var material = new ShaderMaterial { Shader = shader };
-
-			// A FAILED COMPILE STILL RETURNS A Shader. Godot prints `SHADER ERROR:` to stderr and
-			// hands back the resource anyway, so `!= null` reports success on a shader that will
-			// never draw — this check said "ok" to a deliberately broken file before the count was
-			// tested. What does change is the uniform list: compilation is what registers it, so a
-			// shader that failed reports zero. Every shader here declares uniforms, so zero is
-			// unambiguous rather than merely suspicious.
-			// A shader that declares no material uniform (e.g. `instance uniform`-only or empty
-			// overlays) has nothing for GetShaderUniformList() to count; parse errors still print.
-			int uniforms = shader.GetShaderUniformList().Count;
-			bool hasMaterialUniform = System.Text.RegularExpressions.Regex.IsMatch(
-				shader.Code,
-				@"(?m)^\s*uniform\b",
-				System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-			if (uniforms == 0 && hasMaterialUniform)
+			if (path == Refii.Level.Engine_WaterMaterial.ShaderPath)
 			{
-				GD.Print($"[shader] COMPILE FAILED {path} — see the SHADER ERROR above");
-				++bad;
-				continue;
+				CheckShader(path + " [FABLE_WATER_LOW]", Refii.Level.Engine_WaterZenith.Load(path, lowQuality: true), ref bad);
 			}
-
-			GD.Print($"[shader] ok {path} ({uniforms} uniforms)");
+			else if (path == Refii.Level.Engine_Clouds.ShaderPath)
+			{
+				CheckShader(path + " [FABLE_CLOUDS_LOW]", Refii.Level.Engine_Clouds.LoadShader(lowQuality: true), ref bad);
+			}
 		}
 
 		GD.Print($"[shader] done, {bad} failed to load");
 		GetTree().Quit(bad == 0 ? 0 : 1);
+	}
+
+	private static bool CheckShader(string label, Shader? shader, ref int bad)
+	{
+		if (shader is null)
+		{
+			GD.Print($"[shader] LOAD FAILED {label}");
+			++bad;
+			return false;
+		}
+
+		// Instantiating the material is what forces the compile.
+		var material = new ShaderMaterial { Shader = shader };
+		_ = material;
+
+		// A FAILED COMPILE STILL RETURNS A Shader. Godot prints `SHADER ERROR:` to stderr and
+		// hands back the resource anyway, so `!= null` reports success on a shader that will
+		// never draw — this check said "ok" to a deliberately broken file before the count was
+		// tested. What does change is the uniform list: compilation is what registers it, so a
+		// shader that failed reports zero. Every shader here declares uniforms, so zero is
+		// unambiguous rather than merely suspicious.
+		// A shader that declares no material uniform (e.g. `instance uniform`-only or empty
+		// overlays) has nothing for GetShaderUniformList() to count; parse errors still print.
+		int uniforms = shader.GetShaderUniformList().Count;
+		bool hasMaterialUniform = System.Text.RegularExpressions.Regex.IsMatch(
+			shader.Code,
+			@"(?m)^\s*uniform\b",
+			System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+		if (uniforms == 0 && hasMaterialUniform)
+		{
+			GD.Print($"[shader] COMPILE FAILED {label} — see the SHADER ERROR above");
+			++bad;
+			return false;
+		}
+
+		GD.Print($"[shader] ok {label} ({uniforms} uniforms)");
+		return true;
 	}
 }

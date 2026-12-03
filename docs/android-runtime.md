@@ -11,13 +11,13 @@ How the Android app is put together. Building and installing it are in
   extract the game and generate, compile and link the module on the phone inside a
   foreground service, so a paused frame loop or a backgrounded app does not stop it.
   Settings and Mods are the desktop's panels over the app's `refii.toml`.
-- **Game host.** `res://src/android/AndroidGame.tscn` (`AndroidGameHost`) runs the
-  production `GameUi`, `GameInput`, `GameWorld` and `GameAudio` without `GameSession`:
-  `AndroidNativeSession` is the one owner that initializes and steps the guest, on its own
-  thread. One `Engine_GameAssets` mount serves the guest, the UI and the world, and the
-  host does the per-frame mod work `GameSession` does on the desktop.
+- **Game host.** `res://src/android/AndroidGame.tscn` hosts the shared `GameWindow` scene
+  and `GameSession` alongside `AndroidPlatformHost` (`IPlatformHost`) for Android-specific
+  lifecycle, screen idle, `android-status.json`, touch controls, and diagnostics hooks.
+  Shared `Engine_GameAssets`, `GameUi`, `GameInput`, `GameWorld`, and `GameAudio` run
+  without a duplicated Android session loop.
 - **Idle.** With no input for `android_idle_screen_minutes` (10) play pauses and the screen goes
-  by the phone's own timeout; an untouched pause menu draws at 10 fps. The launcher runs in Godot's low-processor mode (`AndroidIdlePower`).
+  by the phone's own timeout; an untouched pause menu draws at 10 fps. The launcher runs in Godot's low-processor mode (`Engine_IdlePower`).
 - **C#.** Release builds compile it with NativeAOT (`export-apk.py --nativeaot`); without
   that flag it runs on .NET 9 Mono. See the guide for what shared code must avoid.
 
@@ -51,13 +51,12 @@ current save to Download as a backup export, and swaps the new save in, carrying
 own `rexnet/` across. It refuses once the native session has started in this process.
 
 A first boot writes `refii.toml` only if it is absent, and a file that has never had a
-`graphics_preset` takes the High preset and a 30 FPS cap once. Defaults that differ from
-the desktop's: `render_scale_percent` 50 when absent, a 1024 shadow map with two splits, no
-eager shader warm-up (older Adreno drivers hung compiling unused shader families), no
-MSAA/TAA or texture upscaling, and smaller caches: decoded level files 256 MiB (64 MiB a
-file), nested banks 256 MiB, textures on disk 512 MiB. `max_fps` and
-`render_scale_percent` are reread once a second, so the in-game Options panel changes
-them live.
+`graphics_preset` (or legacy `performance_preset`) takes the `Balanced` preset (or
+`Ultra Low` on an Adreno GPU older than the 700s or low-RAM hardware) and a 30 FPS cap once.
+Most optimizations that preserve visual fidelity (nearest-first opaque drawing, sun/lamp skips,
+fog trims, `occlusion_culling = auto`, far scenery auto-LOD, dedicated render thread) now
+default ON across both desktop and mobile builds; `max_fps` and `render_scale_percent` are
+reread once a second so the in-game Options panel changes them live.
 
 ## A PC-compiled module
 
@@ -92,7 +91,7 @@ be absolute filesystem paths; unknown or mistyped fields stop the boot with an e
   `RefiiGuestAudioEffect` on a `GuestAudio` bus takes the guest's frames on Godot's audio
   thread. Godot's Android driver is stereo at 44.1 kHz, so the effect folds 5.1 to stereo
   and resamples 48 to 44.1 kHz.
-- **Textures.** `AndroidTextureUpload` reads the GPU's formats once. Where BC is not
+- **Textures.** `Engine_TextureUpload` reads the GPU's format capabilities once. Where BC is not
   sampled but ASTC is (Adreno 6xx, the S10e), `Engine_AstcTranscode` rewrites BC1/BC3 as
   ASTC 4x4 on the CPU instead of expanding them to RGBA8. An optional PC-prepared ASTC
   albedo cache (`runtime/gpu-textures/astc4x4-v1`) is used when present and falls back to

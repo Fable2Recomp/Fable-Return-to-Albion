@@ -128,6 +128,13 @@ public partial class Engine_PropStreamer : Node3D
         lock (Cache)
         {
             _cacheGeneration++;
+            foreach (ArrayMesh mesh in Cache.Values)
+            {
+                if (GodotObject.IsInstanceValid(mesh))
+                {
+                    Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
+                }
+            }
             Cache.Clear();
             CacheAccess.Clear();
             Failed.Clear();
@@ -164,7 +171,11 @@ public partial class Engine_PropStreamer : Node3D
             for (int i = 0; i < windOrInvalid.Count; i++)
             {
                 string key = windOrInvalid[i];
-                Cache.Remove(key);
+                if (Cache.Remove(key, out ArrayMesh? removedMesh) &&
+                    removedMesh is not null && GodotObject.IsInstanceValid(removedMesh))
+                {
+                    Refii.Models.Engine_MdlSurfaceArrays.Forget(removedMesh);
+                }
                 CacheAccess.Remove(key);
             }
 
@@ -185,7 +196,11 @@ public partial class Engine_PropStreamer : Node3D
             for (int i = 0; i < removeCount; i++)
             {
                 string key = ordered[i].Path;
-                Cache.Remove(key);
+                if (Cache.Remove(key, out ArrayMesh? evictedMesh) &&
+                    evictedMesh is not null && GodotObject.IsInstanceValid(evictedMesh))
+                {
+                    Refii.Models.Engine_MdlSurfaceArrays.Forget(evictedMesh);
+                }
                 CacheAccess.Remove(key);
             }
         }
@@ -395,20 +410,35 @@ public partial class Engine_PropStreamer : Node3D
         }
     }
 
+    private static int _cullScaleGen = -1;
+    private static float _cullScale = 1f;
+
     public static float ReadCullDistanceScale()
     {
+        int gen = Refii.Core.Engine_Switches.Generation;
+        if (_cullScaleGen == gen)
+        {
+            return _cullScale;
+        }
+
+        float resolved = 1f;
         try
         {
-            return Refii.Core.Engine_RefiiConfig.Read(out _).TryGetValue("prop_cull_distance_scale", out string? v) &&
+            if (Refii.Core.Engine_RefiiConfig.Read(out _).TryGetValue("prop_cull_distance_scale", out string? v) &&
                 float.TryParse(v.Trim(), System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out float scale) && float.IsFinite(scale)
-                ? scale
-                : 1f;
+                    System.Globalization.CultureInfo.InvariantCulture, out float scale) && float.IsFinite(scale))
+            {
+                resolved = scale;
+            }
         }
         catch (Exception)
         {
-            return 1f;
+            resolved = 1f;
         }
+
+        _cullScale = resolved;
+        _cullScaleGen = gen;
+        return resolved;
     }
 
     /// <summary>
@@ -431,7 +461,6 @@ public partial class Engine_PropStreamer : Node3D
 
         // Building shells and major structures
         if (p.EndsWith("/exterior.mdl", StringComparison.Ordinal) ||
-            p.EndsWith("/interior.mdl", StringComparison.Ordinal) ||
             p.Contains("townhouse", StringComparison.Ordinal) ||
             p.Contains("clocktower", StringComparison.Ordinal) ||
             p.Contains("gatehouse", StringComparison.Ordinal) ||
@@ -441,19 +470,41 @@ public partial class Engine_PropStreamer : Node3D
             return true;
         }
 
-        // Large regional structures (walls, towers, platforms) >= 4m
-        if (extent >= 4.0f && (p.Contains("/buildings/", StringComparison.Ordinal) || p.Contains("/structures/", StringComparison.Ordinal)))
+        // Large regional structures (walls, arches, platforms, towers) >= 4m
+        if (extent >= 4.0f &&
+            (p.Contains("/buildings/", StringComparison.Ordinal) ||
+             p.Contains("/structures/", StringComparison.Ordinal) ||
+             p.Contains("wall", StringComparison.Ordinal) ||
+             p.Contains("arch", StringComparison.Ordinal) ||
+             p.Contains("platform", StringComparison.Ordinal)))
         {
             if (!p.Contains("stall", StringComparison.Ordinal) &&
                 !p.Contains("cart", StringComparison.Ordinal) &&
                 !p.Contains("crate", StringComparison.Ordinal) &&
-                !p.Contains("barrel", StringComparison.Ordinal))
+                !p.Contains("barrel", StringComparison.Ordinal) &&
+                !p.Contains("fence", StringComparison.Ordinal) &&
+                !p.Contains("railing", StringComparison.Ordinal) &&
+                !p.Contains("sign", StringComparison.Ordinal) &&
+                !p.Contains("tree", StringComparison.Ordinal))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>True when <paramref name="modelPath"/> is a building <c>interior.mdl</c> shell.</summary>
+    public static bool IsInteriorMeshPath(string? modelPath)
+    {
+        if (string.IsNullOrEmpty(modelPath))
+        {
+            return false;
+        }
+
+        string p = modelPath.Replace('\\', '/');
+        return p.EndsWith("/interior.mdl", StringComparison.OrdinalIgnoreCase) ||
+            p.Equals("interior", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -482,8 +533,7 @@ public partial class Engine_PropStreamer : Node3D
             name.Contains("clocktower", StringComparison.Ordinal) ||
             name.Contains("gatehouse", StringComparison.Ordinal) ||
             name.Contains("bridge", StringComparison.Ordinal) ||
-            name.Contains("exterior", StringComparison.Ordinal) ||
-            name.Contains("interior", StringComparison.Ordinal))
+            name.Contains("exterior", StringComparison.Ordinal))
         {
             return true;
         }
@@ -527,8 +577,8 @@ public partial class Engine_PropStreamer : Node3D
     /// The tiered cull is one test per node, so its edge is dithered per copy by
     /// <see cref="Engine_PropFade"/> at the same radius; a tree keeps its own stated band.
     /// <paramref name="reachScale"/> multiplies every distance this sets (the stated range, the
-    /// tiers, the pixel cull); 1, the default, is the rule above unchanged. Android's rigid entity
-    /// props pass `android_entity_prop_distance_scale` (AndroidEntityProps).
+    /// tiers, the pixel cull); 1, the default, is the rule above unchanged. Rigid entity
+    /// props pass `android_entity_prop_distance_scale` (Engine_EntityPropLevers).
     /// </summary>
     public static void ApplyVisibilityRange(GeometryInstance3D instance, Mesh mesh, float reachScale = 1f)
     {
@@ -566,10 +616,33 @@ public partial class Engine_PropStreamer : Node3D
             return 0f;
         }
 
+        float cullScale = ReadCullDistanceScale();
+        string modelPath = instance.HasMeta(ModelPathMeta)
+            ? instance.GetMeta(ModelPathMeta, string.Empty).AsString()
+            : mesh.ResourceName;
+        if (IsInteriorMeshPath(modelPath))
+        {
+            float doorRange = 45f * Math.Clamp(cullScale > 0f ? cullScale : 1f, 0.7f, 1.5f) * reachScale;
+            if (instance.VisibilityRangeEnd > 0f)
+            {
+                doorRange = MathF.Min(instance.VisibilityRangeEnd, doorRange);
+            }
+
+            instance.VisibilityRangeEnd = doorRange;
+            instance.VisibilityRangeEndMargin = 2f;
+            instance.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            return 0f;
+        }
+
         // Buildings are exempt from size-based distance culling
-        if (IsBuilding(instance, null, extent))
+        if (IsBuilding(instance, modelPath, extent))
         {
             return 0f;
+        }
+
+        if (extent > 0f && extent < 2.0f)
+        {
+            instance.Layers &= ~Refii.Level.Engine_ReflectionLayer.Mask;
         }
 
         float spread = 0f;
@@ -598,11 +671,11 @@ public partial class Engine_PropStreamer : Node3D
             }
         }
 
-        float cullScale = ReadCullDistanceScale();
+        float cappedSpread = MathF.Min(spread, 24f);
         float tieredEnd = CalculateTieredCullDistance(extent, cullScale) * reachScale;
         if (tieredEnd > 0f)
         {
-            float end = tieredEnd + spread;
+            float end = tieredEnd + cappedSpread;
 
             // If the node carried a stated range, clamp it so small objects cull earlier,
             // but never push it further than the stated range.
@@ -622,11 +695,33 @@ public partial class Engine_PropStreamer : Node3D
             instance.VisibilityRangeEndMargin = 0f;
             instance.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
             // The node cuts at end = radius + spread; each copy dithers to the radius itself.
-            return MathF.Max(end - spread, 0f);
+            return MathF.Max(end - cappedSpread, 0f);
         }
 
-        // For non-buildings with extent >= 2.5m (or when cullScale <= 0):
-        // If it already had a stated range from the guest, keep that stated range!
+        // Non-building props >= 2.5 m (stalls, carts, fences, mid-facades): when cullScale reduces reach
+        // (< 1.0), scale/cap stated or legacy distances instead of drawing them out to 550-850 m.
+        if (cullScale > 0f && cullScale < 0.99f && extent >= 2.5f)
+        {
+            float baseEnd = hasStated && instance.VisibilityRangeEnd > 0f
+                ? instance.VisibilityRangeEnd
+                : MathF.Min(extent * PixelsPerMetreAtOneMetre / MathF.Max(CullMinPixels, 1f) * reachScale, CullFarthestMetres);
+            float scaledEnd = MathF.Max(MathF.Min(baseEnd * cullScale, MathF.Max(65f, extent * 36f * cullScale)), MathF.Max(extent * 16f, 60f)) + cappedSpread;
+            if (instance.VisibilityRangeEnd > 0f)
+            {
+                scaledEnd = MathF.Min(instance.VisibilityRangeEnd, scaledEnd);
+            }
+            if (instance.VisibilityRangeBegin > 0f)
+            {
+                scaledEnd = MathF.Max(scaledEnd, instance.VisibilityRangeBegin + 1f);
+            }
+
+            instance.VisibilityRangeEnd = scaledEnd;
+            instance.VisibilityRangeEndMargin = 0f;
+            instance.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            return MathF.Max(scaledEnd - cappedSpread, 0f);
+        }
+
+        // When cullScale >= 1.0 or disabled, keep stated range for >= 2.5 m props.
         if (hasStated || CullMinPixels <= 0f)
         {
             return 0f;
@@ -698,17 +793,17 @@ public partial class Engine_PropStreamer : Node3D
     }
 
     /// <summary>
-    /// Resolves background worker concurrency for model prefetching: capped at 2 on Android,
-    /// scaled up to 8 on multi-core desktop CPUs to overlap CPU parsing/decompression with main-thread commits.
+    /// Resolves background worker concurrency for model prefetching: capped at 2 on constrained
+    /// platforms/configs, or scaled up to 6 on multi-core CPUs to overlap CPU parsing with commits.
     /// </summary>
-    public static int ResolvePrefetchWorkerCount(int processorCount, bool isAndroid, int itemCount)
+    public static int ResolvePrefetchWorkerCount(int processorCount, bool lowConcurrency, int itemCount)
     {
         if (itemCount <= 0)
         {
             return 0;
         }
 
-        int maxWorkers = isAndroid ? 2 : Math.Clamp(processorCount / 2, 2, 6);
+        int maxWorkers = lowConcurrency ? 2 : Math.Clamp(processorCount / 2, 2, 6);
         return Math.Min(maxWorkers, itemCount);
     }
 
@@ -1005,11 +1100,9 @@ public partial class Engine_PropStreamer : Node3D
 
         PublishProgress();
 
-        // Keep processing until every bake has drained and every ambient variant is bound: the
-        // applied/ambient/misfit counts are incremented in the drain, so reporting earlier
-        // undercounts, and a retry left queued would keep its prop on the base for good. And
-        // until the last arrival has dithered in, or it would stand half-drawn for good.
-        if (_bakesInFlight != 0 || _ambientRetries.Count != 0 || Engine_PropFade.Fading)
+        // Keep processing until every bake has drained, every ambient variant is bound,
+        // queued building occluders finish placing, and the last arrival has dithered in.
+        if (_bakesInFlight != 0 || _ambientRetries.Count != 0 || Engine_PropFade.Fading || Engine_BuildingOccluders.HasPending)
         {
             return;
         }
@@ -1591,7 +1684,7 @@ public partial class Engine_PropStreamer : Node3D
             ApplyVisibilityRange(instance, mesh);
             AddBuildingOccluder(instance, mesh, path);
             Refii.Models.Engine_ClassicBillboards.Register(instance, mesh);
-            Refii.AndroidRuntime.AndroidTreeCards.Register(instance, mesh);
+            Engine_TreeCards.Register(instance, mesh);
             Engine_PropFarShading.Register(instance, mesh);
             if (instance is MeshInstance3D displaced && displaced.HasMeta(RecordMeta))
             {
@@ -1856,9 +1949,17 @@ public partial class Engine_PropStreamer : Node3D
                 {
                     mesh.ResourcePath = fullPath;
                 }
-                if (!Refii.Models.Engine_ClassicMaterial.Active && !SwaysInWind(mesh))
+                if (!Refii.Models.Engine_ClassicMaterial.Active &&
+                    Refii.Entities.Engine_ShadowProxy.AnyShadowsEnabled(
+                        Refii.Entities.Engine_ShadowProxy.Enabled,
+                        Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled) &&
+                    !SwaysInWind(mesh))
                 {
                     Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out _);
+                }
+                if (Engine_BuildingOccluders.Enabled && !SwaysInWind(mesh))
+                {
+                    Engine_BuildingOccluders.PrepareForProp(mesh, virtualPath);
                 }
 
                 return mesh;
@@ -1894,5 +1995,59 @@ public partial class Engine_PropStreamer : Node3D
         {
             System.Threading.Monitor.Exit(gate);
         }
+    }
+
+    private static bool PreferLowPrefetchConcurrency =>
+        Refii.Core.Engine_MemoryTier.IsLowRam || System.Environment.ProcessorCount <= 4;
+
+    /// <summary>
+    /// Queues a streamed building prop for its occluders under <c>occlusion_culling</c>
+    /// (<see cref="Engine_BuildingOccluders"/>); anything else, or the setting off, does nothing.
+    /// </summary>
+    private static void AddBuildingOccluder(GeometryInstance3D instance, Mesh mesh, string path)
+    {
+        if (!Engine_BuildingOccluders.Enabled)
+        {
+            return;
+        }
+
+        // Guest-mutable MultiMesh batches (StaticTwins breakables/gates/walls) can hide individual
+        // instances at runtime without updating static child OccluderInstance3Ds.
+        if (instance.HasMeta(RecordsMeta))
+        {
+            return;
+        }
+
+        bool isFoliage = instance.Name.ToString().StartsWith("foliage", StringComparison.OrdinalIgnoreCase);
+        bool sways = mesh is ArrayMesh arrayMesh && SwaysInWind(arrayMesh);
+        IReadOnlyList<Transform3D>? placements = instance is MultiMeshInstance3D placed
+            ? Engine_PropShadow.StatedTransforms(placed.Multimesh) ?? BatchTransforms(placed.Multimesh)
+            : null;
+        Transform3D classifyTransform = placements is { Count: > 0 } ? placements[0] : instance.Transform;
+        Engine_BuildingOccluders.OccluderKind kind =
+            Engine_BuildingOccluders.ClassifyProp(path, mesh.GetAabb(), classifyTransform, isFoliage, sways);
+        if (kind != Engine_BuildingOccluders.OccluderKind.None)
+        {
+            Engine_BuildingOccluders.Add(instance, mesh, placements, kind);
+        }
+    }
+
+    /// <summary>A batch's instance transforms read back from its buffer (one render-thread sync).</summary>
+    private static Transform3D[] BatchTransforms(MultiMesh batch)
+    {
+        int count = batch.InstanceCount;
+        float[] buffer = count > 0 ? Refii.Core.Engine_ServerSyncs.Buffer(batch) : Array.Empty<float>();
+        int stride = count > 0 ? buffer.Length / count : 0;
+        var placed = new Transform3D[stride >= 12 ? count : 0];
+        for (int i = 0; i < placed.Length; i++)
+        {
+            int o = i * stride;
+            placed[i] = new Transform3D(
+                new Vector3(buffer[o], buffer[o + 4], buffer[o + 8]),
+                new Vector3(buffer[o + 1], buffer[o + 5], buffer[o + 9]),
+                new Vector3(buffer[o + 2], buffer[o + 6], buffer[o + 10]),
+                new Vector3(buffer[o + 3], buffer[o + 7], buffer[o + 11]));
+        }
+        return placed;
     }
 }

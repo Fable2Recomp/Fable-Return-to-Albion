@@ -113,10 +113,16 @@ vec3 fable_atmosphere_near_knot(int index) {
 	return atmos_near_t4;
 }
 
-#if defined(FABLE_LITE_FOG_LEAN) || defined(FABLE_LITE_LEAN_DARKEN)
-#include "res://src/android/fable_lite_lean.gdshaderinc"
+#ifdef FABLE_LITE_FOG_TABLE
+/// The transmittance against the distance past FoggingStart, per channel, before the volumetric
+/// cancel's clamp: texel j holds the curve at dl = j * FABLE_FOG_TABLE_STEP, with near knots,
+/// fog scale and volumetric cancel folded in.
+global uniform sampler2D atmos_extinction;
+/// Texels per knot (7.8125) and the table's width, 256 knots and the end texel.
+const float FABLE_FOG_TABLE_PER_KNOT = 4.0;
+const float FABLE_FOG_TABLE_TEXELS = 1025.0;
 #endif
-#ifndef FABLE_LITE_FOG_LEAN
+
 /// The two terms of the guest's line for this fragment. False when it takes no fog at all.
 ///
 /// `view_vertex` is the fragment's VIEW-space position, so its length is already the guest's
@@ -124,6 +130,11 @@ vec3 fable_atmosphere_near_knot(int index) {
 ///
 /// `close_fog` false is the TREE line: the tree vertex shader (blob 0536 1379-1411) takes the
 /// in-scatter table times the additive factor and never reads the close-fog colour.
+///
+/// Lean maths (always on): one inverse square root gives both radial distance and unit view
+/// direction; `atmos_sun` is published unit length (`Engine_SkyFrame.Normalise`) and rotated into
+/// view space via `vec3(-atmos_sun.x, atmos_sun.z, atmos_sun.y) * mat3(inv_view)`; `atmos_inscatter`
+/// is 64 texels wide (`half_texel = 0.5 / 64.0`); `atmos_factors` are constant 1.0.
 bool fable_atmosphere_terms_ex(
 		vec3 view_vertex,
 		mat4 inv_view,
@@ -138,50 +149,46 @@ bool fable_atmosphere_terms_ex(
 		return false;
 	}
 
-	float radial_dist = length(view_vertex);
+	float radial_sq = dot(view_vertex, view_vertex);
+	float inv_radial = inversesqrt(max(radial_sq, 1e-12));
+	float radial_dist = radial_sq * inv_radial;
 	float d = radial_dist - atmos_range.x;
 	if (d <= 0.0) {
 		return false;
 	}
 
-	float fog_scale = max(fable_interior_fog, 0.0);
+#if defined(FABLE_LITE) && defined(FABLE_LITE_FOG_UNIT_SCALE)
+	const float fog_scale = 1.0;
+#else
+	float fog_scale = fable_interior_fog;
 	if (fog_scale <= 0.0) {
 		return false;
 	}
+#endif
 
 	const float knot = 7.8125;
-	float dl = max(d - (0.5 * knot), 0.0);
 
-	// The world direction from the eye toward this fragment, then into the axes the dome works in.
-	// Godot (x, y, z) maps to the guest's dome axes as (-x, z, y) — matching sky.gdshader and sky_dome.gdshaderinc.
-	vec3 world_dir = normalize((inv_view * vec4(view_vertex, 0.0)).xyz);
-	float sun_dot = clamp(
-		dot(normalize(atmos_sun), vec3(-world_dir.x, world_dir.z, world_dir.y)), 0.0, 1.0);
-	// Clamped to the edge texel centres: a global sampler takes no hint and Godot's default
-	// REPEATS, so at u = 0 linear filtering would blend in the sun-facing end texel. The guest's
-	// tfetch1D addresses this LUT with clamp.
-	float half_texel = 0.5 / float(textureSize(atmos_inscatter, 0).x);
-	// D3D12 / Intel Arc DXIL warning: callers (e.g. post-discard material shaders) may invoke
-	// atmosphere evaluation under non-uniform quad control flow, so use explicit textureLod(..., 0.0).
+	// The world direction from the eye toward this fragment, in dome axes (-x, z, y).
+	// dot(s, R * v) == dot(s * R, v), rotating the uniform sun direction into view space once.
+	vec3 sun_view = vec3(-atmos_sun.x, atmos_sun.z, atmos_sun.y) * mat3(inv_view);
+	float sun_dot = dot(sun_view, view_vertex) * inv_radial;
+	// Clamped to the edge texel centres (LutWidth = 64): a global sampler takes no hint and Godot's
+	// default REPEATS. Explicit textureLod avoids implicit derivatives under non-uniform quad flow.
+	const float half_texel = 0.5 / 64.0;
 	vec3 sky = textureLod(atmos_inscatter,
 		vec2(clamp(sun_dot, half_texel, 1.0 - half_texel), 0.5), 0.0).rgb;
-	vec3 close_fog = atmos_close_fog;
 
-	// CLAMPED IN DISTANCE, NOT IN THE RATIO. The guest's LUT spans a fixed 2000 units and its
-	// clamp addressing freezes the curve past the end — but the ratio the power is taken of is
-	// against the FAR CONTROL POINT, which is usually nearer than that, so it legitimately exceeds
-	// one and the fog keeps thickening beyond the far distance. Clamping it to one instead caps
-	// the fog at whatever the theme happened to state as its far density.
-	//
-	// HALF A KNOT LATE, as the guest reads its table: each texel holds the curve at its LEFT edge
-	// (i x 7.8125, Engine_ClassicAtmosphere) and the fetch filters about texel CENTRES, so the
-	// guest's fog at distance d is the curve at d - 3.906 — exactly clear for the first 3.9 units
-	// past FoggingStart, where the unshifted curve already put up to a fifth too much depth.
 	vec3 raw;
+#if defined(FABLE_LITE_FOG_TABLE)
+	// Texel j's centre is dl = j * step with dl = d - knot / 2, so the coordinate is linear in d.
+	float texel = (d * (FABLE_FOG_TABLE_PER_KNOT / knot)) + (0.5 - (0.5 * FABLE_FOG_TABLE_PER_KNOT));
+	float u = clamp(texel, 0.5, FABLE_FOG_TABLE_TEXELS - 0.5) * (1.0 / FABLE_FOG_TABLE_TEXELS);
+	raw = min(textureLod(atmos_extinction, vec2(u, 0.5), 0.0).rgb, vec3(1.0));
+#else
+	float dl = max(d - (0.5 * knot), 0.0);
+
+	// CLAMPED IN DISTANCE, NOT IN THE RATIO, AND HALF A KNOT LATE, as the guest reads its table.
 #ifdef FABLE_LITE
-	// LITE: the published knots whenever they are ready (every supported curve), and the far
-	// curve alone otherwise. Only the analytic knot fallback for an unsupported curve, and the
-	// `fable_near_fog_precompute` diagnostic switch, are compiled out.
 	if (dl < knot * 4.0 && atmos_near_ready) {
 #else
 	if (dl < knot * 4.0 && fable_near_fog_precompute && atmos_near_ready) {
@@ -193,8 +200,6 @@ bool fable_atmosphere_terms_ex(
 			raw = pow(max(raw, vec3(1e-6)), vec3(fog_scale));
 		}
 	} else {
-		// Keep the original far expression and unsupported-state behavior. In particular,
-		// CPU/GPU pow(0,0) behavior is not repaired by the endpoint optimization.
 		float t = min(dl, atmos_range.y) * atmos_curve.y;
 		float optical_depth = atmos_curve.x * pow(max(t, 0.0), atmos_curve.z) * fog_scale;
 		raw = exp(-atmos_beta * optical_depth);
@@ -209,29 +214,20 @@ bool fable_atmosphere_terms_ex(
 #endif
 	}
 
-	// When Godot's built-in 3D Volumetric Fog uniform medium is active (`fable_volumetric_fog_end > 0.0`),
-	// `fable_volumetric_fog_end` stores the uniform 3D scattering medium's base density `sigma_vol`
-	// integrated across the `0 .. 128m` froxel frustum from the camera (`radial_dist`).
-	// Subtract the full froxel optical depth (`sigma_vol * min(radial_dist, 128.0)`) on surfaces that
-	// receive Godot froxel fog (`cancel_volumetric_froxels == true`); `fog_disabled` surfaces such as
-	// `water.gdshader` pass `false` so their `0 .. 8000m` analytical fog stays continuous.
+	// Subtract uniform 3D volumetric froxel optical depth on surfaces that receive froxel fog.
+#if !defined(FABLE_LITE) || !defined(FABLE_LITE_FOG_NO_VOLUMETRIC_CANCEL)
 	if (cancel_volumetric_froxels && fable_volumetric_fog_end > 0.0) {
 		float vol_dist = clamp(radial_dist, 0.0, 128.0);
-		vec3 cancel_depth = vec3(fable_volumetric_fog_end * vol_dist);
-		raw = min(raw * exp(cancel_depth), vec3(1.0));
+		raw = min(raw * exp(fable_volumetric_fog_end * vol_dist), vec3(1.0));
 	}
+#else
+	bool unused_cancel = cancel_volumetric_froxels;
+	if (unused_cancel) {}
+#endif
+#endif
 
-	// Fx AND Fy FOLDED IN HERE, so that `transmittance` is the EFFECTIVE one and every caller —
-	// including the ones attenuating a specular tint — takes the damping automatically. The guest's
-	// line is
-	//
-	//     colour + Fx*( (1-T)*Fy*alpha*C - (1-T)*colour )
-	//   = colour*(1 - Fx*(1-T)) + Fx*(1-T)*Fy*alpha*C
-	//
-	// so the surface's factor is `1 - Fx*(1-T)` and the added term carries Fy. Written this way the
-	// apply below is a plain lerp and no caller has to know the algebra.
-	transmittance = vec3(1.0) - (atmos_factors.x * (vec3(1.0) - raw));
-	fog_colour = (close_fog_blend ? mix(close_fog, sky, clamp(d * atmos_range.z, 0.0, 1.0)) : sky) * atmos_factors.y;
+	transmittance = raw;
+	fog_colour = close_fog_blend ? mix(atmos_close_fog, sky, clamp(d * atmos_range.z, 0.0, 1.0)) : sky;
 	return true;
 }
 
@@ -243,7 +239,6 @@ bool fable_atmosphere_terms_for(
 		out vec3 fog_colour) {
 	return fable_atmosphere_terms_ex(view_vertex, inv_view, close_fog_blend, true, transmittance, fog_colour);
 }
-#endif
 
 bool fable_atmosphere_terms(
 		vec3 view_vertex,

@@ -27,23 +27,22 @@ public static class Engine_ArrayMeshes
 	private static bool? _stripSurfaceLods;
 
 	/// <summary>
-	/// Returns true when runtime <see cref="ArrayMesh"/> surface LOD index dictionaries must be
-	/// omitted to avoid upstream Godot 4.7 / Intel Arc D3D12 GPU TDR (<c>0x887a0005</c>,
-	/// <c>godotengine/godot#120857</c>) when rendering alpha-scissor surfaces with runtime LODs.
-	/// Base-level geometry (LOD 0) is preserved in full; override with <c>REFII_D3D12_KEEP_SURFACE_LODS=1</c>.
+	/// Surface LODs are retained on all D3D12 GPUs (including Intel Arc) by default; opt-in kill-switch
+	/// <c>REFII_D3D12_STRIP_SURFACE_LODS=1</c> restores stripping for diagnostics.
 	/// </summary>
-	public static bool ShouldStripSurfaceLodsForD3d12(bool isD3d12, string? keepLodsEnv = null) =>
-		isD3d12 && !string.Equals(keepLodsEnv?.Trim(), "1", StringComparison.Ordinal);
+	public static bool ShouldStripSurfaceLodsForD3d12(bool isD3d12, string? stripLodsEnv = null) =>
+		isD3d12 && string.Equals(stripLodsEnv?.Trim(), "1", StringComparison.Ordinal);
 
-	private static bool StripSurfaceLods => _stripSurfaceLods ??= ShouldStripSurfaceLodsForD3d12(
+	internal static bool StripSurfaceLods => _stripSurfaceLods ??= ShouldStripSurfaceLodsForD3d12(
 		Refii.Textures.Engine_TextureUpload.IsD3D12Driver,
-		System.Environment.GetEnvironmentVariable("REFII_D3D12_KEEP_SURFACE_LODS"));
+		System.Environment.GetEnvironmentVariable("REFII_D3D12_STRIP_SURFACE_LODS"));
 
 	/// <summary>Adds a surface as <see cref="ArrayMesh.AddSurfaceFromArrays"/> does; see the class remarks.</summary>
 	public static void AddSurface(
 		ArrayMesh mesh, Mesh.PrimitiveType primitive, Godot.Collections.Array arrays,
 		Godot.Collections.Array<Godot.Collections.Array>? blendShapes = null,
-		Godot.Collections.Dictionary? lods = null, Mesh.ArrayFormat flags = 0)
+		Godot.Collections.Dictionary? lods = null, Mesh.ArrayFormat flags = 0,
+		long estimatedBytes = -1)
 	{
 		if (Engine_RdHealth.IsDeviceLost)
 		{
@@ -53,8 +52,8 @@ public static class Engine_ArrayMeshes
 
 		Godot.Collections.Array<Godot.Collections.Array> shapes = blendShapes ?? NoBlendShapes;
 		Godot.Collections.Dictionary levels = StripSurfaceLods || lods is null || lods.Count == 0 ? NoLods : lods;
-		long estimatedBytes = EstimateSurfaceBytes(arrays);
-		Engine_ServerSyncs.RunGpuUpload(estimatedBytes, () =>
+		long bytes = estimatedBytes >= 0 ? estimatedBytes : EstimateSurfaceBytes(arrays);
+		Engine_ServerSyncs.RunGpuUpload(bytes, () =>
 		{
 			if (Engine_RdHealth.IsDeviceLost)
 			{

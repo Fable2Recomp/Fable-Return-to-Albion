@@ -174,4 +174,17 @@ public sealed class ControllerReadReceiptTests
         new(0, true, physical | other, 0, 0, 0, 0, 0, 0)
         { Physical = new GameControllerPhysicalPublication(epoch, enabled, physical, other) };
     private static long Ticks(double milliseconds) => (long)(milliseconds * Stopwatch.Frequency / 1000);
+
+    [TestCase]
+    public void HostAppKeepsSingleDriverWithoutNopFallbackInGameplay()
+    {
+        string repoRoot = System.IO.Path.GetFullPath(System.IO.Path.Combine(
+            System.IO.Path.GetDirectoryName(SourcePath())!, "../../.."));
+        string refiiApp = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot, "src/host/refii_app.h"));
+        AssertThat(refiiApp).Contains("if (tool_mode)");
+        AssertThat(refiiApp.Contains("refii_app_android.h")).IsFalse();
+        AssertThat(System.IO.File.Exists(System.IO.Path.Combine(repoRoot, "src/host/refii_app_android.h"))).IsFalse();
+    }
+
+    private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string source = "") => source;
 }

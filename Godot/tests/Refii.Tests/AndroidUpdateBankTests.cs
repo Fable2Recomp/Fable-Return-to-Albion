@@ -31,7 +31,7 @@ public sealed class AndroidUpdateBankTests
             string extracted = Path.Combine(game, TitleUpdate.DataBankRelativePath);
             File.WriteAllBytes(extracted, Bank(2));
             File.WriteAllBytes(Path.Combine(mod, "mod.bnk"), Bank(3));
-            AndroidLauncherSettings.PrepareUpdateBank(game);
+            AndroidPhoneLauncher.PrepareUpdateBank(game);
             string update = Refii.Core.Engine_GameData.UpdateRootFor(game);
             string copied = Path.Combine(update, TitleUpdate.DataBankRelativePath);
             byte[] preserved = File.ReadAllBytes(copied);
@@ -43,7 +43,7 @@ public sealed class AndroidUpdateBankTests
             using (var mounted = BnkFileSystem.Mount(game, overlays: new[] { ("example", mod) }, updateRoot: update))
                 AssertThat(Read(mounted)).IsEqual("03");
             File.WriteAllBytes(extracted, Bank(9));
-            AndroidLauncherSettings.PrepareUpdateBank(game);
+            AndroidPhoneLauncher.PrepareUpdateBank(game);
             AssertThat(File.ReadAllBytes(copied).AsSpan().SequenceEqual(preserved)).IsTrue();
             using (var mounted = BnkFileSystem.Mount(game, updateRoot: update))
                 AssertThat(Read(mounted)).IsEqual("02");

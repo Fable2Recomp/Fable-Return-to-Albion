@@ -25,5 +25,9 @@ public sealed class AndroidLauncherProgressTests
             .IsEqual("Build Game Code");
         AssertThat(AndroidLauncherProgress.Label(true, true, "Generating game code on this phone", needsBuild: true))
             .Contains("Generating game code on this phone");
+        AssertThat(AndroidLauncherProgress.Label(false, false, "Choose ISO", title: Refii.Core.Engine_Title.Fable3))
+            .IsEqual("Install Fable 3");
+        AssertThat(AndroidLauncherProgress.Label(false, true, "Ready", title: Refii.Core.Engine_Title.Fable3))
+            .IsEqual("Play Fable 3");
     }
 }

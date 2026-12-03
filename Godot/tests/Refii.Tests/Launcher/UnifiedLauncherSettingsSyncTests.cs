@@ -68,9 +68,9 @@ public class UnifiedLauncherSettingsSyncTests
         var model = new RuntimeSettingsModel();
         model.ReloadFromPaths(f2Path, f3Path, ensureDefaults: false);
 
-        // Mutate shared settings (display, performance preset, keybinding) and Fable 2-owned settings:
+        // Mutate shared settings (display, graphics preset, keybinding) and Fable 2-owned settings:
         model.Values["display_resolution"] = "2560x1440";
-        model.ApplyDesktopPreset(DesktopGraphicsPresets.High);
+        model.ApplyGraphicsPreset(GraphicsPresets.High);
         model.Values["key_sprint"] = "Shift";
         model.Values["decorate_mode_enabled"] = "true";
         model.Values["padmap_p2_a"] = "B";
@@ -83,8 +83,8 @@ public class UnifiedLauncherSettingsSyncTests
         // Shared settings synced to both files:
         AssertThat(f2Saved["display_resolution"]).IsEqual("2560x1440");
         AssertThat(f3Saved["display_resolution"]).IsEqual("2560x1440");
-        AssertThat(f2Saved[DesktopGraphicsPresets.Key]).IsEqual(DesktopGraphicsPresets.High);
-        AssertThat(f3Saved[DesktopGraphicsPresets.Key]).IsEqual(DesktopGraphicsPresets.High);
+        AssertThat(f2Saved[GraphicsPresets.Key]).IsEqual(GraphicsPresets.High);
+        AssertThat(f3Saved[GraphicsPresets.Key]).IsEqual(GraphicsPresets.High);
         AssertThat(f2Saved["key_sprint"]).IsEqual("Shift");
         AssertThat(f3Saved["key_sprint"]).IsEqual("Shift");
 

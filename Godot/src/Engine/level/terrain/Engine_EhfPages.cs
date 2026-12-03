@@ -169,16 +169,21 @@ public static class Engine_EhfPages
                 continue;
             }
 
+            Vector3[] posArray = positions.ToArray();
+            Vector3[] normArray = normals.ToArray();
+            int[] idxArray = indices.ToArray();
             var arrays = new Godot.Collections.Array();
             arrays.Resize((int)Mesh.ArrayType.Max);
-            arrays[(int)Mesh.ArrayType.Vertex] = positions.ToArray();
-            arrays[(int)Mesh.ArrayType.Normal] = normals.ToArray();
+            arrays[(int)Mesh.ArrayType.Vertex] = posArray;
+            arrays[(int)Mesh.ArrayType.Normal] = normArray;
             arrays[(int)Mesh.ArrayType.TexUV] = uvs.ToArray();
             arrays[(int)Mesh.ArrayType.Custom0] = rects.ToArray();
-            arrays[(int)Mesh.ArrayType.Index] = indices.ToArray();
+            arrays[(int)Mesh.ArrayType.Index] = idxArray;
             var mesh = new ArrayMesh();
+            Godot.Collections.Dictionary? lods = Engine_TerrainLod.For(mesh, arrays, posArray, normArray, idxArray);
             Refii.Core.Engine_ArrayMeshes.AddSurface(mesh,
-                Mesh.PrimitiveType.Triangles, arrays, null, null, CustomRectFormat);
+                Mesh.PrimitiveType.Triangles, arrays, null, lods, CustomRectFormat);
+            Refii.Models.Engine_MdlSurfaceArrays.RecordLevels(mesh, 0, lods);
             mesh.SurfaceSetMaterial(0, ClassicPageMaterial(ehf, patch, heights) ?? PageMaterial(page, heights));
             meshes.Add(mesh);
         }
@@ -270,7 +275,7 @@ public static class Engine_EhfPages
         material.SetShaderParameter("mesh_xform", new Vector4(1f, 1f, 0f, 0f));
         material.SetShaderParameter("weight_size", new Vector4(1f, 1f, 1f, 1f));
         material.SetShaderParameter("splat_params", new Vector4(3f, 0.125f, 0f, 0f));
-        Refii.AndroidRuntime.AndroidOpaqueOrder.Terrain(material);
+        Refii.Models.Engine_MobileOpaqueOrder.Terrain(material);
         return material;
     }
 

@@ -12,7 +12,7 @@ public sealed class AndroidFailureTextTests
     public void TestAFailureNamesTheGameTheReportAndOnlyTheErrorsFirstLine()
     {
         string text = AndroidFailureText.For(
-            "System.IO.InvalidDataException: No files were mounted from game_root\n   at Refii.AndroidRuntime.AndroidGameHost.OnMountFailed()",
+            "System.IO.InvalidDataException: No files were mounted from game_root\n   at Refii.AndroidRuntime.AndroidPlatformHost.OnMountFailed()",
             "Fable 2");
         AssertThat(text).StartsWith("Fable 2 ran into a problem");
         AssertThat(text).Contains("File > Export logs and saves");

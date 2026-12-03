@@ -10,6 +10,27 @@ public static class Engine_Clouds
 {
     public const string ShaderPath = "res://src/Engine/level/environment/clouds.gdshader";
 
+    /// <summary>Ultra Low cloud shader define skipping finite-difference gradient taps and pow(..., 32).</summary>
+    public const string LowDefine = "FABLE_CLOUDS_LOW";
+
+    private static readonly object ShaderGate = new();
+    private static Shader? _lowShader;
+
+    /// <summary>Loads the cloud shader or its cached <see cref="LowDefine"/> single-tap variant.</summary>
+    internal static Shader? LoadShader(bool lowQuality)
+    {
+        Shader? file = GD.Load<Shader>(ShaderPath);
+        if (file is null || !lowQuality)
+        {
+            return file;
+        }
+
+        lock (ShaderGate)
+        {
+            return _lowShader ??= new Shader { Code = Refii.Fx.Engine_FxDepthReads.Compose(file.Code, LowDefine) };
+        }
+    }
+
     public const float VelocityScale = 0.001f;
 
     public const float AlphaTestThreshold = 5f / 255f;
@@ -34,7 +55,7 @@ public static class Engine_Clouds
             return null;
         }
 
-        var shader = GD.Load<Shader>(ShaderPath);
+        Shader? shader = LoadShader(Refii.Models.Engine_ShaderVariant.UltraLow);
         if (shader is null)
         {
             GD.Print($"[clouds] shader missing at {ShaderPath}");

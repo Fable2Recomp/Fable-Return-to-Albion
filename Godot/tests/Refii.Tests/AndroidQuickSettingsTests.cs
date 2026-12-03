@@ -13,10 +13,10 @@ using Refii.Launcher.Core;
 public class AndroidQuickSettingsTests
 {
     [BeforeTest]
-    public void StandInForAPhone() => GraphicsPresets.Offered = true;
+    public void StandInForAPhone() => SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
 
     [AfterTest]
-    public void BackToThisPlatform() => GraphicsPresets.Offered = Refii.Core.Engine_Platform.IsAndroid;
+    public void BackToThisPlatform() => SettingMetadata.CapabilitiesOverride = null;
 
     private static string Config(string text)
     {
@@ -58,12 +58,13 @@ public class AndroidQuickSettingsTests
     }
 
     [TestCase]
-    public void TestOptionsOffersLowMediumHighAndUltra()
+    public void TestOptionsOffersAllFivePresets()
     {
         AssertThat(AndroidQuickSettings.Presets).ContainsExactly(
-            GraphicsPresets.Low, GraphicsPresets.Medium, GraphicsPresets.High, GraphicsPresets.Ultra);
+            GraphicsPresets.UltraLow, GraphicsPresets.Low, GraphicsPresets.Balanced, GraphicsPresets.High, GraphicsPresets.Ultra);
+        AssertThat(AndroidQuickSettings.PresetLabel(GraphicsPresets.UltraLow)).IsEqual("Preset: Ultra Low");
         AssertThat(AndroidQuickSettings.PresetLabel(GraphicsPresets.Low)).IsEqual("Preset: Low");
-        AssertThat(AndroidQuickSettings.PresetLabel(GraphicsPresets.Medium)).IsEqual("Preset: Medium");
+        AssertThat(AndroidQuickSettings.PresetLabel(GraphicsPresets.Balanced)).IsEqual("Preset: Balanced");
         AssertThat(AndroidQuickSettings.PresetLabel(GraphicsPresets.High)).IsEqual("Preset: High");
         AssertThat(AndroidQuickSettings.PresetLabel(GraphicsPresets.Ultra)).IsEqual("Preset: Ultra");
     }
@@ -75,19 +76,19 @@ public class AndroidQuickSettingsTests
         try
         {
             var live = new Dictionary<string, string>();
-            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.Low, (k, v) => live[k] = v);
+            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.UltraLow, (k, v) => live[k] = v);
             AndroidQuickSettings.SetFrameCap(config, 60);
 
-            // A cap of 60 still reads as Low, and every preset setting went to the game.
-            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.Low);
+            // A cap of 60 still reads as Ultra Low, and every preset setting went to the game.
+            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.UltraLow);
             AssertThat(AndroidQuickSettings.FrameCap(config)).IsEqual(60);
-            AssertThat(live.Count).IsEqual(GraphicsPresets.LowValues.Count);
+            AssertThat(live.Count).IsEqual(GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.MobilePhone)!.Count);
             AssertThat(live["render_scale_percent"]).IsEqual("40");
 
             // Switching preset keeps the cap and the settings outside the preset.
-            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.High, (_, _) => { });
+            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.Balanced, (_, _) => { });
             var values = RuntimeConfig.ReadValues(config);
-            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.High);
+            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.Balanced);
             AssertThat(values["max_fps"]).IsEqual("60");
             AssertThat(values["sun_shadow_splits"]).IsEqual("2");
             AssertThat(values["log_file"]).IsEqual("x.log");
@@ -244,29 +245,24 @@ public class AndroidQuickSettingsTests
     [TestCase]
     public void TestAPhoneNamesItsSettingsInAPlayersWords()
     {
-        bool offered = GraphicsPresets.Offered;
-        try
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.MobilePhone;
+        RuntimeCVarDefinition scale = RuntimeCVarSet.All.First(d => d.Name == "render_scale_percent");
+        AssertThat(RuntimeSettingsModel.FormatDisplayName(scale)).IsEqual("Resolution");
+        AssertThat(RuntimeSettingsModel.FormatDescription(scale)).StartsWith("How sharp the world is drawn");
+        // Every setting a mobile preset decides has a phone name, and none of the names is a key's dev words.
+        foreach (string key in GraphicsPresets.MembersFor(SettingMetadata.MobilePhone))
         {
-            GraphicsPresets.Offered = true;
-            RuntimeCVarDefinition scale = RuntimeCVarSet.All.First(d => d.Name == "render_scale_percent");
-            AssertThat(RuntimeSettingsModel.FormatDisplayName(scale)).IsEqual("Resolution");
-            AssertThat(RuntimeSettingsModel.FormatDescription(scale)).StartsWith("How sharp the world is drawn");
-            // Every setting a preset decides has a phone name, and none of the names is a key's dev words.
-            foreach (string key in GraphicsPresets.Members)
+            string? name = SettingMetadata.Label(key);
+            AssertThat(name).OverrideFailureMessage(key + " has no phone name").IsNotNull();
+            foreach (string word in new[] { "LOD", "Prop", "Entity", "Fixture", "Atlas", "Cull", "Lite", "Android", "_" })
             {
-                string? name = AndroidSettingNames.Name(key);
-                AssertThat(name).OverrideFailureMessage(key + " has no phone name").IsNotNull();
-                foreach (string word in new[] { "LOD", "Prop", "Entity", "Fixture", "Atlas", "Cull", "Lite", "Android", "_" })
-                {
-                    AssertThat(name!.Contains(word, System.StringComparison.Ordinal))
-                        .OverrideFailureMessage($"{key}: \"{name}\" says {word}").IsFalse();
-                }
+                AssertThat(name!.Contains(word, System.StringComparison.Ordinal))
+                    .OverrideFailureMessage($"{key}: \"{name}\" says {word}").IsFalse();
             }
-
-            GraphicsPresets.Offered = false;
-            AssertThat(RuntimeSettingsModel.FormatDisplayName(scale)).IsEqual("Render scale percent");
         }
-        finally { GraphicsPresets.Offered = offered; }
+
+        SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
+        AssertThat(RuntimeSettingsModel.FormatDisplayName(scale)).IsEqual("Render scale percent");
     }
 
     [TestCase]
@@ -275,7 +271,7 @@ public class AndroidQuickSettingsTests
         string config = Config("max_fps = 30\n");
         try
         {
-            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.High, (_, _) => { });
+            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.Balanced, (_, _) => { });
             AssertThat(AndroidQuickSettings.Value(config, "render_scale_percent")).IsEqual("50");
             // A row goes to the file and the game, and the preset reads Custom, stored as the launcher stores it.
             var live = new Dictionary<string, string>();
@@ -286,10 +282,10 @@ public class AndroidQuickSettingsTests
             AssertThat(RuntimeConfig.ReadValues(config)[GraphicsPresets.Key].Trim('"')).IsEqual(GraphicsPresets.Custom);
             // Back to the preset's value, it is that preset again.
             AndroidQuickSettings.SetGraphics(config, "render_scale_percent", "50", (_, _) => { });
-            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.High);
+            AssertThat(AndroidQuickSettings.Preset(config)).IsEqual(GraphicsPresets.Balanced);
             // Stepping the preset moves every row it sets; the rest (bloom) and the cap stay.
             AndroidQuickSettings.SetGraphics(config, "bloom_scale", "0.5", (_, _) => { });
-            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.Low, (_, _) => { });
+            AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.UltraLow, (_, _) => { });
             AssertThat(AndroidQuickSettings.Value(config, "render_scale_percent")).IsEqual("40");
             AssertThat(AndroidQuickSettings.Value(config, "sun_shadow_distance")).IsEqual("0");
             AssertThat(AndroidQuickSettings.Value(config, "placed_light_limit")).IsEqual("4");

@@ -78,6 +78,8 @@ public partial class GameVideo : Node
 			return false;
 		}
 
+		bool wasAhead = _playingAhead;
+		_playingAhead = false;
 		_decoder.Dispose();
 		_decoder = null;
 		_view.Visible = false;
@@ -85,11 +87,13 @@ public partial class GameVideo : Node
 		StopSound();
 		++MoviesSkipped;
 
-		uint retired = HostBridge.FinishMovie();
-		GD.Print($"[game-video] skipped ({reason})" +
-			(retired != 0
-				? $"; retired the guest's player 0x{retired:X8}"
-				: "; NO LIVE GUEST PLAYER — the guest had already retired it"));
+		uint retired = wasAhead ? 0u : HostBridge.FinishMovie();
+		GD.Print(wasAhead
+			? $"[game-video] skipped ({reason}); pre-played startup video cleared"
+			: $"[game-video] skipped ({reason})" +
+				(retired != 0
+					? $"; retired the guest's player 0x{retired:X8}"
+					: "; NO LIVE GUEST PLAYER — the guest had already retired it"));
 		EmitSignal(SignalName.MovieFinished);
 		return true;
 	}
@@ -763,6 +767,8 @@ public partial class GameVideo : Node
 		{
 			// End of the movie: stop drawing rather than freezing on the last frame. The backdrop
 			// goes in the same frame: mirrored only at the top of the next one, it drew a black frame.
+			bool wasAhead = _playingAhead;
+			_playingAhead = false;
 			_decoder.Dispose();
 			_decoder = null;
 			_view.Visible = _backdrop.Visible = false;
@@ -770,9 +776,11 @@ public partial class GameVideo : Node
 
 			// Tell the guest, or it never advances: its startup sequence blocks until every
 			// movie has played, and it would otherwise decide that from its own Bink decode.
-			uint retired = HostBridge.FinishMovie();
-			GD.Print($"[game-video] finished" +
-				(retired != 0 ? $"; retired the guest's player 0x{retired:X8}" : string.Empty));
+			uint retired = wasAhead ? 0u : HostBridge.FinishMovie();
+			GD.Print(wasAhead
+				? "[game-video] finished pre-played startup video"
+				: $"[game-video] finished" +
+					(retired != 0 ? $"; retired the guest's player 0x{retired:X8}" : string.Empty));
 			EmitSignal(SignalName.MovieFinished);
 			return;
 		}
@@ -937,4 +945,50 @@ public partial class GameVideo : Node
 	}
 
 	public override void _ExitTree() => _decoder?.Dispose();
+
+	private readonly System.Collections.Generic.List<byte[]> _ahead = new();
+	private bool _startingAhead;
+	private bool _playingAhead;
+
+	/// <summary>Every movie the guest asks for, with the bytes it would play; the host learns its startup videos from these.</summary>
+	public Action<byte[]>? GuestRequested { get; set; }
+
+	/// <summary>Whether the movie on screen is one the host started ahead of the guest.</summary>
+	public bool PlayingAhead => _playingAhead && _decoder is not null;
+
+	/// <summary>The videos the host will play ahead, so a request of the guest's for one is not shown twice.</summary>
+	public void ExpectAhead(byte[] bik) => _ahead.Add(bik);
+
+	/// <summary>Plays <paramref name="bik"/> now, with its first sound track.</summary>
+	public void PlayAhead(byte[] bik)
+	{
+		_startingAhead = true;
+		StartVideo(bik);
+		_startingAhead = false;
+		_playingAhead = _decoder is not null;
+		if (_decoder is null || _soundPlayback is not null || _decoder.AudioTrackCount == 0) return;
+		_trackSelect[0] = 0;
+		if (_decoder.SelectAudio(_trackSelect, 1) == 0 || _decoder.AudioRate == 0) return;
+		_sound.Stream = new AudioStreamGenerator { MixRate = _decoder.AudioRate, BufferLength = SoundBufferSeconds };
+		_sound.Play();
+		_soundPlayback = _sound.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+	}
+
+	/// <summary>The hook in <see cref="StartVideo"/>: whether this request of the guest's is a video played ahead.</summary>
+	private bool TakenAhead(byte[]? requested)
+	{
+		if (_startingAhead || requested is null) return false;
+		GuestRequested?.Invoke(requested);
+		foreach (byte[] bik in _ahead)
+		{
+			if (bik.AsSpan().SequenceEqual(requested))
+			{
+				GD.Print($"[game-video] the guest asked for a video played ahead ({requested.Length} bytes); not shown again");
+				return true;
+			}
+		}
+
+		_playingAhead = false;
+		return false;
+	}
 }

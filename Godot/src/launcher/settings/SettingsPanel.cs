@@ -21,11 +21,6 @@ public partial class SettingsPanel : VBoxContainer
 	private SmartStyle _style = SmartStyle.FromTheme(
 		new Color(0.02f, 0.1f, 0.2f, 1f), new Color(0.2f, 0.8f, 0.4f, 1f));
 
-	// Retained for shared layout scaling and Android's SettingsPanel.GraphicsPreset.cs partial.
-	private const int BaseNameColumnWidth = 145;
-	private const int BaseDefaultColumnWidth = 75;
-	private const int BaseEditorColumnWidth = 80;
-
 	// Uniform right-hand control column width so dropdowns, sliders, inputs, toggles, and keycap slots align cleanly.
 	internal static int ControlColumnWidth => LauncherScale.Px(196);
 	private static int SliderReadoutWidth => LauncherScale.Px(62);
@@ -38,9 +33,11 @@ public partial class SettingsPanel : VBoxContainer
 	private HBoxContainer _tabBar = null!;
 	private PanelContainer _searchBanner = null!;
 	private Label _searchBannerLabel = null!;
+	private static bool ShowsConfigPath => !SettingMetadata.IsTouchLayout;
+
 	private OptionButton? _lookOption;
-	private OptionButton? _desktopPresetOption;
-	private Label? _desktopPresetSummary;
+	private OptionButton? _presetOption;
+	private Label? _presetSummary;
 	private VBoxContainer _list = null!;
 	private ScrollContainer _scroll = null!;
 	private bool _built;
@@ -276,14 +273,17 @@ public partial class SettingsPanel : VBoxContainer
 		PopupMenu popup = _actionsMenu.GetPopup();
 		popup.Clear();
 		popup.AddItem("Reload from disk", ActionReload);
-		popup.AddItem($"Reset {DesktopSettingMetadata.TabFullName(_model.ActiveTab)} tab", ActionResetTab);
+		popup.AddItem($"Reset {SettingMetadata.TabFullName(_model.ActiveTab)} tab", ActionResetTab);
 		popup.AddItem("Reset all settings to defaults", ActionResetAll);
-		popup.AddSeparator();
-		popup.AddCheckItem("Show Debug & Profiling Tab", ActionToggleDev);
-		int devIdx = popup.GetItemIndex(ActionToggleDev);
-		if (devIdx >= 0)
+		if (!SettingMetadata.HidesTab(SettingsTab.Developer))
 		{
-			popup.SetItemChecked(devIdx, _model.ShowDeveloperSettings);
+			popup.AddSeparator();
+			popup.AddCheckItem("Show Debug & Profiling Tab", ActionToggleDev);
+			int devIdx = popup.GetItemIndex(ActionToggleDev);
+			if (devIdx >= 0)
+			{
+				popup.SetItemChecked(devIdx, _model.ShowDeveloperSettings);
+			}
 		}
 		if (ShowsConfigPath)
 		{
@@ -306,7 +306,7 @@ public partial class SettingsPanel : VBoxContainer
 
 			case ActionResetTab:
 				_model.ResetTabToDefaults(_model.ActiveTab);
-				UpdateStatusText($"Reset {DesktopSettingMetadata.TabFullName(_model.ActiveTab)} settings to defaults.");
+				UpdateStatusText($"Reset {SettingMetadata.TabFullName(_model.ActiveTab)} settings to defaults.");
 				Rebuild();
 				break;
 
@@ -401,7 +401,7 @@ public partial class SettingsPanel : VBoxContainer
 			child.QueueFree();
 		}
 
-		if (Refii.AndroidRuntime.AndroidSettingsLayout.HidesTab(_model.ActiveTab)) _model.ActiveTab = SettingsTab.Display; // a phone hides Keys and Debug
+		if (SettingMetadata.HidesTab(_model.ActiveTab)) _model.ActiveTab = SettingsTab.Display;
 		SettingsTab active = _model.ActiveTab;
 		foreach (SettingsTab tab in Enum.GetValues<SettingsTab>())
 		{
@@ -410,13 +410,13 @@ public partial class SettingsPanel : VBoxContainer
 				continue;
 			}
 
-			if (Refii.AndroidRuntime.AndroidSettingsLayout.HidesTab(tab)) continue;
+			if (SettingMetadata.HidesTab(tab)) continue;
 
 			bool isSelected = tab == active;
 			var btn = new Button
 			{
-				Text = DesktopSettingMetadata.TabTitle(tab),
-				TooltipText = DesktopSettingMetadata.TabFullName(tab),
+				Text = SettingMetadata.TabTitle(tab),
+				TooltipText = SettingMetadata.TabFullName(tab),
 				SizeFlagsHorizontal = SizeFlags.ExpandFill,
 				ClipText = true,
 			};
@@ -455,8 +455,8 @@ public partial class SettingsPanel : VBoxContainer
 		}
 
 		_lookOption = null;
-		_desktopPresetOption = null;
-		_desktopPresetSummary = null;
+		_presetOption = null;
+		_presetSummary = null;
 
 		string query = (_model.Filter ?? string.Empty).Trim();
 		bool searching = query.Length != 0;
@@ -493,7 +493,7 @@ public partial class SettingsPanel : VBoxContainer
 			VBoxContainer card = BuildSectionCard(section);
 			if (activeTab == SettingsTab.Display &&
 			    section == "Window & Monitor" &&
-			    DesktopGraphicsPresets.Offered &&
+			    !SettingMetadata.IsTouchLayout &&
 			    !injectedWindowMode)
 			{
 				AddWindowModeRow(card);
@@ -534,7 +534,7 @@ public partial class SettingsPanel : VBoxContainer
 
 		foreach ((SettingsTab tab, string section, List<RuntimeCVarDefinition> rows) in results)
 		{
-			VBoxContainer card = BuildSectionCard($"{DesktopSettingMetadata.TabFullName(tab)} \u203A {section}");
+			VBoxContainer card = BuildSectionCard($"{SettingMetadata.TabFullName(tab)} \u203A {section}");
 			foreach (RuntimeCVarDefinition def in rows)
 			{
 				if (tab == SettingsTab.Keybindings && def.Name.StartsWith("key_", StringComparison.Ordinal))
@@ -553,13 +553,7 @@ public partial class SettingsPanel : VBoxContainer
 
 	private void BuildHeroPresetCard()
 	{
-		bool showLook = Refii.AndroidRuntime.AndroidLauncherSettings.ShowsLook;
-		bool showDesktopPreset = DesktopGraphicsPresets.Offered;
-		bool showPhonePreset = GraphicsPresets.Offered;
-		if (!showLook && !showDesktopPreset && !showPhonePreset)
-		{
-			return;
-		}
+		bool showLook = SettingMetadata.ShowsLook;
 
 		var card = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
 		var cardStyle = new StyleBoxFlat
@@ -637,78 +631,104 @@ public partial class SettingsPanel : VBoxContainer
 			RefreshLook();
 		}
 
-		if (showDesktopPreset)
+		var presetRow = new HBoxContainer();
+		presetRow.AddThemeConstantOverride("separation", 8);
+		col.AddChild(presetRow);
+
+		Label presetLabel = MakeLabel("Graphics Preset");
+		presetLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+		presetLabel.VerticalAlignment = VerticalAlignment.Center;
+		presetLabel.TooltipText =
+			"Adjusts shader tier, resolution scaling, GI, sun & lamp shadows, volumetric fog, and LOD distances together.\n" +
+			"Does NOT alter your Visual Look or HD Enhanced Textures.";
+		presetRow.AddChild(presetLabel);
+
+		_presetOption = new OptionButton
 		{
-			var presetRow = new HBoxContainer();
-			presetRow.AddThemeConstantOverride("separation", 8);
-			col.AddChild(presetRow);
-
-			Label presetLabel = MakeLabel("Performance Preset");
-			presetLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-			presetLabel.VerticalAlignment = VerticalAlignment.Center;
-			presetLabel.TooltipText =
-				"Adjusts resolution scaling, GI, sun & lamp shadows, volumetric fog, and LOD distances together.\n" +
-				"Does NOT alter your Visual Look or HD Enhanced Textures.";
-			presetRow.AddChild(presetLabel);
-
-			_desktopPresetOption = new OptionButton
-			{
-				FitToLongestItem = false,
-				TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-				CustomMinimumSize = new Vector2(heroDropdownWidth, 0),
-			};
-			StyleDropdown(_desktopPresetOption);
-			_desktopPresetOption.AddItem("Low (iGPU)", 0);
-			_desktopPresetOption.AddItem("Balanced", 1);
-			_desktopPresetOption.AddItem("High", 2);
-			_desktopPresetOption.AddItem("Ultra", 3);
-			_desktopPresetOption.AddItem("Custom", 4);
-			_desktopPresetOption.ItemSelected += index =>
-			{
-				if (_syncingHero)
-				{
-					return;
-				}
-
-				string? chosen = index switch
-				{
-					0 => DesktopGraphicsPresets.Low,
-					1 => DesktopGraphicsPresets.Balanced,
-					2 => DesktopGraphicsPresets.High,
-					3 => DesktopGraphicsPresets.Ultra,
-					_ => null,
-				};
-				if (chosen is null)
-				{
-					return;
-				}
-
-				_model.ApplyDesktopPreset(chosen);
-				UpdateStatusText($"Applied {DesktopGraphicsPresets.Label(chosen)} performance preset.");
-				Rebuild();
-			};
-			presetRow.AddChild(_desktopPresetOption);
-
-			_desktopPresetSummary = MakeLabel(string.Empty);
-			_desktopPresetSummary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-			_desktopPresetSummary.AddThemeFontSizeOverride("font_size", Math.Max(11, _fontSize - 3));
-			_desktopPresetSummary.AddThemeColorOverride("font_color", LauncherTokens.SepiaInk);
-			col.AddChild(_desktopPresetSummary);
-			RefreshDesktopPresetHero();
-		}
-		else if (showPhonePreset)
+			FitToLongestItem = false,
+			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+			CustomMinimumSize = new Vector2(heroDropdownWidth, 0),
+		};
+		StyleDropdown(_presetOption);
+		_presetOption.AddItem("Ultra Low", 0);
+		_presetOption.AddItem("Low", 1);
+		_presetOption.AddItem("Balanced", 2);
+		_presetOption.AddItem("High", 3);
+		_presetOption.AddItem("Ultra", 4);
+		_presetOption.AddItem("Custom", 5);
+		_presetOption.ItemSelected += index =>
 		{
-			RuntimeCVarDefinition? def = RuntimeCVarSet.Active.FirstOrDefault(d => d.Name == GraphicsPresets.Key);
-			if (def is not null)
+			if (_syncingHero)
 			{
-				var grid = new GridContainer { Columns = 3, SizeFlagsHorizontal = SizeFlags.ExpandFill };
-				grid.AddThemeConstantOverride("h_separation", 8);
-				col.AddChild(grid);
-				AddGraphicsPresetRow(grid, def);
+				return;
 			}
-		}
+
+			string? chosen = index switch
+			{
+				0 => GraphicsPresets.UltraLow,
+				1 => GraphicsPresets.Low,
+				2 => GraphicsPresets.Balanced,
+				3 => GraphicsPresets.High,
+				4 => GraphicsPresets.Ultra,
+				_ => null,
+			};
+			if (chosen is null)
+			{
+				return;
+			}
+
+			if (GraphicsPresets.PickWarning(chosen) is { } warning && chosen != _model.CurrentGraphicsPreset())
+			{
+				ConfirmGraphicsPreset(chosen, warning);
+				return;
+			}
+
+			ApplyGraphicsPresetChoice(chosen);
+		};
+		presetRow.AddChild(_presetOption);
+
+		_presetSummary = MakeLabel(string.Empty);
+		_presetSummary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+		_presetSummary.AddThemeFontSizeOverride("font_size", Math.Max(11, _fontSize - 3));
+		_presetSummary.AddThemeColorOverride("font_color", LauncherTokens.SepiaInk);
+		col.AddChild(_presetSummary);
+		RefreshPresetHero();
 
 		_list.AddChild(card);
+	}
+
+	private void ApplyGraphicsPresetChoice(string preset)
+	{
+		_model.ApplyGraphicsPreset(preset);
+		UpdateStatusText($"Applied {GraphicsPresets.Label(preset)} graphics preset.");
+		Rebuild();
+	}
+
+	private void ConfirmGraphicsPreset(string preset, string warning)
+	{
+		var dialog = new ConfirmationDialog
+		{
+			Title = "WARNING",
+			DialogText = warning,
+			OkButtonText = "Use anyway",
+			CancelButtonText = "Cancel",
+			DialogAutowrap = true,
+			MinSize = new Vector2I(LauncherScale.Px(560), 0),
+		};
+		dialog.GetLabel().AddThemeFontSizeOverride("font_size", LauncherScale.Px(22));
+		dialog.GetLabel().AddThemeColorOverride("font_color", new Color(1f, 0.55f, 0.5f));
+		dialog.Confirmed += () => ApplyGraphicsPresetChoice(preset);
+		dialog.Canceled += RefreshPresetHero;
+		dialog.VisibilityChanged += () =>
+		{
+			if (!dialog.Visible)
+			{
+				dialog.QueueFree();
+			}
+		};
+		Node top = (Node?)GetTree()?.Root.GetNodeOrNull("Launcher") ?? (Node?)GetWindow() ?? this;
+		top.AddChild(dialog);
+		dialog.PopupCentered();
 	}
 
 	/// <summary>The Look dropdown follows the switches; "Custom" shows only while they disagree.</summary>
@@ -733,28 +753,29 @@ public partial class SettingsPanel : VBoxContainer
 		_syncingHero = false;
 	}
 
-	private void RefreshDesktopPresetHero()
+	private void RefreshPresetHero()
 	{
-		if (_desktopPresetOption is null || !IsInstanceValid(_desktopPresetOption))
+		if (_presetOption is null || !IsInstanceValid(_presetOption))
 		{
 			return;
 		}
 
 		_syncingHero = true;
-		string preset = _model.CurrentDesktopPreset();
+		string preset = _model.CurrentGraphicsPreset();
 		int index = preset switch
 		{
-			DesktopGraphicsPresets.Low => 0,
-			DesktopGraphicsPresets.Balanced => 1,
-			DesktopGraphicsPresets.High => 2,
-			DesktopGraphicsPresets.Ultra => 3,
-			_ => 4,
+			GraphicsPresets.UltraLow => 0,
+			GraphicsPresets.Low => 1,
+			GraphicsPresets.Balanced => 2,
+			GraphicsPresets.High => 3,
+			GraphicsPresets.Ultra => 4,
+			_ => 5,
 		};
-		_desktopPresetOption.SetItemDisabled(4, preset != DesktopGraphicsPresets.Custom);
-		_desktopPresetOption.Selected = index;
-		if (_desktopPresetSummary is not null && IsInstanceValid(_desktopPresetSummary))
+		_presetOption.SetItemDisabled(5, preset != GraphicsPresets.Custom);
+		_presetOption.Selected = index;
+		if (_presetSummary is not null && IsInstanceValid(_presetSummary))
 		{
-			_desktopPresetSummary.Text = DesktopGraphicsPresets.Summary(preset);
+			_presetSummary.Text = SettingMetadata.PresetSummary(preset);
 		}
 		_syncingHero = false;
 	}
@@ -783,7 +804,7 @@ public partial class SettingsPanel : VBoxContainer
 
 		var toggleBtn = new Button
 		{
-			Text = $"{(expanded ? "\u25BE" : "\u25B8")} Advanced {DesktopSettingMetadata.TabFullName(tab)} Tuning ({totalCount})",
+			Text = $"{(expanded ? "\u25BE" : "\u25B8")} Advanced {SettingMetadata.TabFullName(tab)} Tuning ({totalCount})",
 			Alignment = HorizontalAlignment.Left,
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 		};
@@ -812,7 +833,7 @@ public partial class SettingsPanel : VBoxContainer
 				_expandedAdvancedTabs.Remove(tab);
 			}
 
-			toggleBtn.Text = $"{(nowExpanded ? "\u25BE" : "\u25B8")} Advanced {DesktopSettingMetadata.TabFullName(tab)} Tuning ({totalCount})";
+			toggleBtn.Text = $"{(nowExpanded ? "\u25BE" : "\u25B8")} Advanced {SettingMetadata.TabFullName(tab)} Tuning ({totalCount})";
 			body.Visible = nowExpanded;
 			if (nowExpanded && body.GetChildCount() == 0)
 			{
@@ -895,16 +916,7 @@ public partial class SettingsPanel : VBoxContainer
 
 	private void AddModernSettingRow(VBoxContainer parent, RuntimeCVarDefinition definition)
 	{
-		if (definition.Name == GraphicsPresets.Key)
-		{
-			var grid = new GridContainer { Columns = 3, SizeFlagsHorizontal = SizeFlags.ExpandFill };
-			grid.AddThemeConstantOverride("h_separation", 8);
-			parent.AddChild(grid);
-			AddGraphicsPresetRow(grid, definition);
-			return;
-		}
-
-		SettingPresentation meta = DesktopSettingMetadata.Classify(definition);
+		SettingPresentation meta = SettingMetadata.Classify(definition);
 		bool isContextualChild = meta.ContextualParentKey is not null && string.IsNullOrWhiteSpace(_model.Filter);
 
 		var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -927,7 +939,7 @@ public partial class SettingsPanel : VBoxContainer
 
 		string current = _model.Values.TryGetValue(definition.Name, out string? v) ? v : definition.DefaultValue;
 		string baseline = BaselineFor(definition);
-		bool isModified = !DesktopGraphicsPresets.SameValue(current, baseline);
+		bool isModified = !GraphicsPresets.SameValue(current, baseline);
 
 		Button resetBtn = BuildInlineResetButton(isModified, () =>
 		{
@@ -970,7 +982,6 @@ public partial class SettingsPanel : VBoxContainer
 		{
 			var dialog = new LightingSettingsDialog(_model, _style, _font, _fontSize, () =>
 			{
-				_model.RefreshDesktopPreset();
 				_model.RefreshGraphicsPreset();
 				UpdateStatusText(_model.StatusMessage);
 				Rebuild();
@@ -1097,8 +1108,8 @@ public partial class SettingsPanel : VBoxContainer
 			toggle.Toggled += pressed =>
 			{
 				string val = pressed ? "true" : "false";
-				resetBtn.Modulate = DesktopGraphicsPresets.SameValue(val, baseline) ? Colors.Transparent : Colors.White;
-				resetBtn.Disabled = DesktopGraphicsPresets.SameValue(val, baseline);
+				resetBtn.Modulate = GraphicsPresets.SameValue(val, baseline) ? Colors.Transparent : Colors.White;
+				resetBtn.Disabled = GraphicsPresets.SameValue(val, baseline);
 				Commit(definition, val);
 			};
 			toggleBox.AddChild(toggle);
@@ -1367,23 +1378,13 @@ public partial class SettingsPanel : VBoxContainer
 
 	private static void UpdateResetVisibility(Button resetBtn, string current, string baseline)
 	{
-		bool modified = !DesktopGraphicsPresets.SameValue(current, baseline);
+		bool modified = !GraphicsPresets.SameValue(current, baseline);
 		resetBtn.Disabled = !modified;
 		resetBtn.Modulate = modified ? Colors.White : Colors.Transparent;
 	}
 
-	private static string BaselineFor(RuntimeCVarDefinition definition)
-	{
-		if (Refii.AndroidRuntime.AndroidSettingsLayout.Baseline(definition.Name) is { } phone) return phone; // a phone's High preset and 30 FPS cap
-		if (DesktopGraphicsPresets.Offered &&
-		    DesktopGraphicsPresets.Values(DesktopGraphicsPresets.DefaultPreset) is { } presetVals &&
-		    presetVals.TryGetValue(definition.Name, out string? presetDefault))
-		{
-			return presetDefault;
-		}
-
-		return definition.DefaultValue;
-	}
+	private static string BaselineFor(RuntimeCVarDefinition definition) =>
+		SettingMetadata.Baseline(definition.Name) ?? definition.DefaultValue;
 
 	private static string BuildTooltip(RuntimeCVarDefinition definition, SettingPresentation meta)
 	{
@@ -1401,20 +1402,20 @@ public partial class SettingsPanel : VBoxContainer
 	{
 		_model.Values[definition.Name] = value;
 		_model.Save();
-		if (_model.RefreshDesktopPreset(definition.Name))
+		if (_model.RefreshGraphicsPreset(definition.Name))
 		{
-			RefreshDesktopPresetHero();
+			RefreshPresetHero();
 		}
 		if (definition.Name is "lighting_model" or "materials_modernized" or "modern_tone_curve")
 		{
 			RefreshLook();
 		}
-		RefreshGraphicsPreset(definition.Name); // SettingsPanel.GraphicsPreset.cs
 		RefreshSettingNote(definition.Name, value); // SettingsPanel.SettingNotes.cs
 		UpdateStatusText(_model.StatusMessage);
 
 		bool contextualTrigger = definition.Name is
-			"display_aspect" or "monitor" or "render_scaler" or "fsr_quality" or "dynamic_sky_and_weather";
+			"display_aspect" or "monitor" or "render_scaler" or "fsr_quality" or
+			"dynamic_sky_and_weather" or "placed_light_shadows";
 		if (forceRebuild || contextualTrigger)
 		{
 			Rebuild();
@@ -1620,5 +1621,44 @@ public partial class SettingsPanel : VBoxContainer
 		popup.AddThemeColorOverride("font_color", LauncherTokens.Walnut);
 		popup.AddThemeColorOverride("font_hover_color", LauncherTokens.Oak);
 		popup.AddThemeColorOverride("font_disabled_color", LauncherTokens.Sepia);
+	}
+
+	private readonly Dictionary<string, Label> _settingNotes = new();
+
+	private static string? ComposeSettingNote(string key, string value)
+	{
+		string? valueNote = SettingMetadata.ValueNote(key, value);
+		string? restartNote = SettingMetadata.NeedsRestart(key) ? SettingMetadata.RestartSettingNote : null;
+		if (valueNote is null)
+		{
+			return restartNote;
+		}
+
+		return restartNote is null ? valueNote : $"{valueNote} {restartNote}";
+	}
+
+	private void AddSettingNote(VBoxContainer parent, RuntimeCVarDefinition definition, string current)
+	{
+		if (ComposeSettingNote(definition.Name, current) is not { } text)
+		{
+			return;
+		}
+
+		Label note = MakeLabel(text);
+		note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+		note.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+		note.AddThemeFontSizeOverride("font_size", Math.Max(11, _fontSize - 3));
+		note.AddThemeColorOverride("font_color", LauncherTokens.SepiaInk);
+		parent.AddChild(note);
+		_settingNotes[definition.Name] = note;
+	}
+
+	private void RefreshSettingNote(string name, string value)
+	{
+		if (_settingNotes.TryGetValue(name, out Label? note) && IsInstanceValid(note) &&
+		    ComposeSettingNote(name, value) is { } text)
+		{
+			note.Text = text;
+		}
 	}
 }

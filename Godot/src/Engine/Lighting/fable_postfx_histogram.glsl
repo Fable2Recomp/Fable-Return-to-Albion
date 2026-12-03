@@ -49,9 +49,15 @@ void main() {
 	memoryBarrierShared();
 	barrier();
 
-	atomicAdd(histogram.bins[lid], local_bins[lid]);
-	atomicAdd(histogram.bins[lid + 256u], local_bins[lid + 256u]);
-	if (lid == 0u) {
+	uint c0 = local_bins[lid];
+	if (c0 != 0u) {
+		atomicAdd(histogram.bins[lid], c0);
+	}
+	uint c1 = local_bins[lid + 256u];
+	if (c1 != 0u) {
+		atomicAdd(histogram.bins[lid + 256u], c1);
+	}
+	if (lid == 0u && local_bins[512] != 0u) {
 		atomicAdd(histogram.bins[512], local_bins[512]);
 	}
 }

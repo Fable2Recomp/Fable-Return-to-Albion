@@ -460,7 +460,7 @@ public sealed class DynamicShadowsAndGpuBakeTests
 	{
 		string root = GodotRoot();
 		string gpuBaker = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_GpuBvhBaker.cs"));
-		string androidBake = File.ReadAllText(Path.Combine(root, "src/android/AndroidBakedShadows.cs"));
+		string androidBake = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_BakePolicy.cs"));
 		string prebuild = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_LevelShadowPrebuild.cs"));
 		string gameWorld = File.ReadAllText(Path.Combine(root, "src/game/GameWorld.cs"));
 		string framePhases = File.ReadAllText(Path.Combine(root, "src/Engine/core/Engine_FramePhases.cs"));
@@ -905,12 +905,13 @@ public sealed class DynamicShadowsAndGpuBakeTests
 
 		string shadowBlock = lightingInc.Substring(helperStart, helperEnd - helperStart);
 
-		// Must compare each of the 4 integer texel fetches against receiver BEFORE bilinearly mixing visibility
-		AssertThat(shadowBlock.Split("texelFetch(fable_static_shadow_atlas,").Length - 1).IsEqual(4);
-		AssertThat(shadowBlock.Split("smoothstep(edge0, receiver,").Length - 1).IsEqual(4);
-		AssertThat(shadowBlock.Contains("mix(mix(s00, s10, frac_uv.x), mix(s01, s11, frac_uv.x), frac_uv.y)", StringComparison.Ordinal)).IsTrue();
+		// Must compare all 4 gathered texels against receiver BEFORE bilinearly mixing visibility
+		AssertThat(shadowBlock.Split("textureGather(fable_static_shadow_atlas,").Length - 1).IsEqual(1);
+		AssertThat(shadowBlock.Contains("smoothstep(vec4(edge0), vec4(receiver), d4)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(shadowBlock.Contains("return dot(s4, w4);", StringComparison.Ordinal)).IsTrue();
 
 		// Must NOT linearly interpolate raw R16F depths or cut off multi-tap PCF at 7.5m, and must use zero implicit derivatives
+		AssertThat(shadowBlock.Contains("texelFetch(fable_static_shadow_atlas,", StringComparison.Ordinal)).IsFalse();
 		AssertThat(shadowBlock.Contains("textureLod(", StringComparison.Ordinal)).IsFalse();
 		AssertThat(shadowBlock.Contains("texture(", StringComparison.Ordinal)).IsFalse();
 		AssertThat(shadowBlock.Contains("dFdx(", StringComparison.Ordinal)).IsFalse();

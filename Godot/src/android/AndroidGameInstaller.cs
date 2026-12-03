@@ -217,7 +217,7 @@ public static class AndroidGameInstaller
     private static string Hash(string path)
     {
         using var stream = File.OpenRead(path);
-        return Convert.ToHexString(Refii.Core.Engine_Hash.Sha256(stream)).ToLowerInvariant();
+        return Refii.Core.Engine_Hash.Sha256Hex(stream);
     }
 
     /// <summary>Removes only a known temporary child of an installer-owned attempt, without following links.</summary>
@@ -233,20 +233,7 @@ public static class AndroidGameInstaller
             throw new InvalidDataException("Temporary directory is not owned by this installer");
         string path = Path.Combine(attempt, child);
         if (!Directory.Exists(path)) return;
-        RejectLinks(path);
+        AndroidInstallState.RejectLinks(path);
         Directory.Delete(path, recursive: true);
-    }
-
-    /// <summary>Checks every descendant before recursive removal so cleanup cannot escape through a link.</summary>
-    private static void RejectLinks(string path)
-    {
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidDataException("Installer cleanup does not follow symbolic links");
-        foreach (string entry in Directory.EnumerateFileSystemEntries(path))
-        {
-            if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("Installer cleanup does not follow symbolic links");
-            if (Directory.Exists(entry)) RejectLinks(entry);
-        }
     }
 }

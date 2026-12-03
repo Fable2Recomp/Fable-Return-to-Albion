@@ -275,8 +275,7 @@ public static class Engine_GameGdb
 
 	private static void LogPrint(string message)
 	{
-		if (AppDomain.CurrentDomain.FriendlyName.Contains("testhost", StringComparison.OrdinalIgnoreCase) ||
-			System.Environment.CommandLine.Contains("testhost", StringComparison.OrdinalIgnoreCase))
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
 		{
 			return;
 		}

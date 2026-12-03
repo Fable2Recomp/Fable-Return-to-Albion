@@ -286,19 +286,19 @@ public sealed class ShaderSpecialisationTests
         }
     }
 
-    /// <summary>The single-fetch splat has one layer fetch, inside the lite branch only.</summary>
+    /// <summary>The unified findLSB splat loop has one layer fetch per fragment iteration.</summary>
     [TestCase]
     public void TheSingleFetchSplatSamplesOnce()
     {
         string body = Source("res://src/Engine/level/terrain/terrain_splat_body.gdshaderinc");
-        const string open = "#elif defined(FABLE_LITE) && defined(FABLE_SPEC_TERRAIN_ONE_SAMPLE)\n";
+        const string open = "for (int pass = 0; pass <= 32; pass++) {";
         int start = body.IndexOf(open, StringComparison.Ordinal);
         AssertThat(start).IsGreater(-1);
-        int split = body.IndexOf("\n#else\n", start, StringComparison.Ordinal);
-        string branch = body[start..split];
-        int calls = branch.Split("sample_layer(").Length - 1;
+        int end = body.IndexOf("if (tl_dropped && weight_sum > 0.001)", start, StringComparison.Ordinal);
+        AssertThat(end).IsGreater(start);
+        string loop = body[start..end];
+        int calls = loop.Split("sample_layer(").Length - 1;
         AssertThat(calls).IsEqual(1);
-        AssertThat(branch.Contains("mat <= 32", StringComparison.Ordinal)).IsTrue();
     }
 
     /// <summary>

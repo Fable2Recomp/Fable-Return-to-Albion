@@ -85,6 +85,9 @@ public partial class Engine_EntityHighlightLayer : Node
     private SubViewport _viewport = null!;
     private Camera3D _camera = null!;
     private Viewport? _host;
+    private Viewport? _boundSizeHost;
+    private bool _sizeDirty = true;
+    private float _lastScale3D = -1f;
 
     /// <summary>The viewport Ensure was called from; view 0's host whenever the screen is whole.</summary>
     private Viewport? _windowHost;
@@ -99,8 +102,13 @@ public partial class Engine_EntityHighlightLayer : Node
     private bool _enabled = true;
     private bool _usable;
 
-    private Rid _layerRd;
-    private Vector2I _layerRdSize;
+    private readonly Refii.Core.Engine_ViewportRidRefresh<Rid> _ridRefresh = new(static r => r.IsValid);
+    private readonly Target[] _lastRenderedTargets = new Target[Slots];
+    private Transform3D _lastRenderedTransform;
+    private float _lastRenderedFov = -1f;
+    private Vector2I _lastRenderedSize;
+    private bool _wasActive;
+    private int _warmFrames;
 
     private bool HostAlive => _host is not null && GodotObject.IsInstanceValid(_host);
 
@@ -117,19 +125,21 @@ public partial class Engine_EntityHighlightLayer : Node
     /// <summary>
     /// Whether silhouettes should be built on the layer this frame: the layer is up and the post
     /// chain, its only reader, both runs and can reach the colour layer. On the Mobile renderer it
-    /// cannot (<see cref="Refii.Lighting.Engine_PostFxRoute"/>), so no proxy is built, the viewport
-    /// stays Disabled and nothing is drawn for the highlight: the game has no other outline path,
-    /// and the glow never reached the screen there anyway. On a phone it is drawn without the chain
-    /// (<see cref="Engine_MobileHighlight"/>).
+    /// cannot (<see cref="Refii.Lighting.Engine_PostFxRoute"/>), so without the fallback path no
+    /// proxy is built and the viewport stays Disabled. When Mobile fallback compositing is active
+    /// (<see cref="Engine_MobileHighlight"/>), silhouettes are drawn directly without PostFx.
     /// </summary>
     public static bool Present =>
         _current is not null && GodotObject.IsInstanceValid(_current) && _current.IsInsideTree() &&
         _current._enabled && _current._usable && (Refii.Lighting.Engine_PostFxParams.Enabled &&
-        Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || PhoneComposites) &&
+        Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
         RenderingServer.GetRenderingDevice() is not null;
 
-    /// <summary>The phone draws the highlight itself where the post chain cannot (Engine_MobileHighlight).</summary>
-    private static bool PhoneComposites => Refii.Core.Engine_Platform.IsAndroid && Engine_MobileHighlight.Composites;
+    /// <summary>Whether the Mobile/fallback renderer draws the highlight itself where the post chain cannot (<see cref="Engine_MobileHighlight"/>).</summary>
+    private static bool FallbackComposites =>
+        (Refii.Core.Engine_Platform.IsMobileRenderer ||
+         Refii.Lighting.Engine_PostFxRoute.Current == Refii.Lighting.Engine_PostFxRoute.State.Unusable) &&
+        Engine_MobileHighlight.Composites;
 
 
     /// <summary>Whether <paramref name="view"/>'s targeting highlight layer is actively rendering this frame.</summary>
@@ -251,7 +261,10 @@ public partial class Engine_EntityHighlightLayer : Node
             RenderTargetClearMode = SubViewport.ClearMode.Always,
             Msaa3D = Viewport.Msaa.Disabled,
             UseDebanding = false,
+            // Linear FP16 target: entity_highlight_silhouette.gdshader encodes linear slot/8.0 and
+            // -VERTEX.z/256.0 for fable_postfx_highlightprep.glsl (OcclusionTolerance = 0.15 m).
             UseHdr2D = true,
+            UseOcclusionCulling = false,
             PositionalShadowAtlasSize = 0,
             World3D = _host!.World3D,
         };
@@ -341,8 +354,32 @@ public partial class Engine_EntityHighlightLayer : Node
         }
     }
 
-    private Rid ViewportTexRid() =>
-        RenderingServer.ViewportGetTexture(_viewport.GetViewportRid());
+    private void QueueViewportRidRefresh()
+    {
+        if (_viewport is null || !GodotObject.IsInstanceValid(_viewport) ||
+            !_ridRefresh.TryBeginRefresh(out ulong generation, out Vector2I capturedSize))
+        {
+            return;
+        }
+
+        Rid vpRid = _viewport.GetViewportRid();
+        int viewIndex = _view;
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            Rid texRid = RenderingServer.ViewportGetTexture(vpRid);
+            bool valid = texRid.IsValid && RenderingServer.TextureGetRdTexture(texRid).IsValid;
+            bool accepted = _ridRefresh.CompleteOnRenderThread(generation, texRid, capturedSize, valid, out _);
+            if (accepted)
+            {
+                lock (Gate)
+                {
+                    _publishedTex[viewIndex] = texRid;
+                    _publishedSize[viewIndex] = capturedSize;
+                    ++_publishedGen[viewIndex];
+                }
+            }
+        }));
+    }
 
     /// <summary>
     /// Render thread: <paramref name="view"/>'s published texture is no longer a device texture.
@@ -361,8 +398,37 @@ public partial class Engine_EntityHighlightLayer : Node
         }
     }
 
+    private void OnHostSizeChanged() => _sizeDirty = true;
+
+    private void BindHostSizeSignal()
+    {
+        if (ReferenceEquals(_boundSizeHost, _host))
+        {
+            return;
+        }
+
+        if (_boundSizeHost is not null && GodotObject.IsInstanceValid(_boundSizeHost))
+        {
+            _boundSizeHost.SizeChanged -= OnHostSizeChanged;
+        }
+
+        _boundSizeHost = _host;
+        if (_boundSizeHost is not null && GodotObject.IsInstanceValid(_boundSizeHost))
+        {
+            _boundSizeHost.SizeChanged += OnHostSizeChanged;
+        }
+
+        _sizeDirty = true;
+    }
+
     public override void _ExitTree()
     {
+        if (_boundSizeHost is not null && GodotObject.IsInstanceValid(_boundSizeHost))
+        {
+            _boundSizeHost.SizeChanged -= OnHostSizeChanged;
+        }
+        _boundSizeHost = null;
+
         if (_current == this)
         {
             _current = null;
@@ -388,8 +454,16 @@ public partial class Engine_EntityHighlightLayer : Node
     private void Resize()
     {
         if (!HostAlive) return;
-        Vector2 v = _host!.GetVisibleRect().Size;
-        float scale3D = _host.Scaling3DScale > 0f ? _host.Scaling3DScale : 1f;
+        BindHostSizeSignal();
+        float scale3D = _host!.Scaling3DScale > 0f ? _host.Scaling3DScale : 1f;
+        if (!_sizeDirty && Mathf.IsEqualApprox(scale3D, _lastScale3D))
+        {
+            return;
+        }
+
+        _sizeDirty = false;
+        _lastScale3D = scale3D;
+        Vector2 v = _host.GetVisibleRect().Size;
         var size = new Vector2I(
             Math.Max((int)(v.X * scale3D) / 2, 1),
             Math.Max((int)(v.Y * scale3D) / 2, 1));
@@ -397,15 +471,15 @@ public partial class Engine_EntityHighlightLayer : Node
         _size = size;
         _widthPollCountdown = 0;
         _viewport.Size = size;
-        _layerRd = ViewportTexRid();
-        _layerRdSize = _layerRd.IsValid ? size : default;
+        _ridRefresh.InvalidateForResize(size);
         lock (Gate)
         {
-            _publishedTex[_view] = _layerRd;
+            _publishedTex[_view] = default;
             _publishedSize[_view] = size;
             _publishedActive[_view] = false;
             ++_publishedGen[_view];
         }
+        QueueViewportRidRefresh();
     }
 
     public override void _Process(double delta)
@@ -424,9 +498,52 @@ public partial class Engine_EntityHighlightLayer : Node
         // Active while any slot has a target, not while the walk last touched one: the walk
         // need not run every frame, and a highlight lasts until the guest clears it.
         Array.Clear(_targets, 0, Slots);
-        bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || PhoneComposites) &&
-            Gather(main.GlobalPosition, _targets);
-        _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        bool hasSkinnedTarget = false;
+        bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
+            Gather(main, main.GlobalPosition, _targets, out hasSkinnedTarget);
+        if (!active)
+        {
+            _wasActive = false;
+            _warmFrames = 0;
+            if (_viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            }
+        }
+        else
+        {
+            Vector2I currentSize = _viewport.Size;
+            bool targetsChanged = !_wasActive || TargetsDiffer(_targets, _lastRenderedTargets);
+            if (targetsChanged)
+            {
+                _warmFrames = 2;
+            }
+
+            bool dirty = _warmFrames > 0 ||
+                targetsChanged ||
+                hasSkinnedTarget ||
+                currentSize != _lastRenderedSize ||
+                !_lastRenderedTransform.IsEqualApprox(main.GlobalTransform) ||
+                System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f ||
+                Refii.Core.Engine_GuestFrame.Changed;
+            if (dirty)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+                _lastRenderedTransform = main.GlobalTransform;
+                _lastRenderedFov = main.Fov;
+                _lastRenderedSize = currentSize;
+                System.Array.Copy(_targets, _lastRenderedTargets, Slots);
+                _wasActive = true;
+                if (_warmFrames > 0)
+                {
+                    --_warmFrames;
+                }
+            }
+            else if (_viewport.RenderTargetUpdateMode == SubViewport.UpdateMode.Always)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            }
+        }
 
         // The stated width, read here because this is the main thread; the post chain runs on
         // the render thread and must not reach into the guest. Once read, refresh periodically or
@@ -450,9 +567,26 @@ public partial class Engine_EntityHighlightLayer : Node
 
         float scale = WidthScale(WidthTexels > 0 ? WidthTexels : 1);
 
-        Rid vpTex = default;
-        Vector2I vpSize = default;
-        bool refreshed = false;
+        bool stale;
+        lock (Gate)
+        {
+            stale = _stale[_view];
+            _stale[_view] = false;
+        }
+        if (stale)
+        {
+            _ridRefresh.MarkStale();
+        }
+
+        // Always drain and refresh the viewport RID unconditionally (even when active == false)
+        // so an inactive frame cannot strand _usable or _publishedTex after Resize/MarkStale.
+        bool ready = _ridRefresh.DrainOnMainThread(
+            _viewport.Size, out Rid readyRid, out Vector2I readySize, out bool refreshed, out bool needsRefresh);
+        if (needsRefresh)
+        {
+            QueueViewportRidRefresh();
+        }
+
         if (active)
         {
             _camera.GlobalTransform = main.GlobalTransform;
@@ -464,30 +598,15 @@ public partial class Engine_EntityHighlightLayer : Node
             _camera.KeepAspect = main.KeepAspect;
             _camera.HOffset = main.HOffset;
             _camera.VOffset = main.VOffset;
-            vpSize = _viewport.Size;
-            bool stale;
-            lock (Gate)
-            {
-                stale = _stale[_view];
-                _stale[_view] = false;
-            }
-            if (stale || !_layerRd.IsValid || vpSize != _layerRdSize)
-            {
-                _layerRd = ViewportTexRid();
-                _layerRdSize = vpSize;
-                refreshed = _layerRd.IsValid;
-            }
-            vpTex = _layerRd;
-            _usable = vpTex.IsValid;
         }
 
         lock (Gate)
         {
-            _publishedTex[_view] = vpTex;
-            _publishedSize[_view] = vpSize;
+            _publishedTex[_view] = ready ? readyRid : default;
+            _publishedSize[_view] = ready ? readySize : _size;
             _publishedScale[_view] = scale;
             System.Array.Copy(_targets, _published[_view], Slots);
-            _publishedActive[_view] = active && vpTex.IsValid;
+            _publishedActive[_view] = active && ready;
             if (refreshed)
             {
                 ++_publishedGen[_view];
@@ -495,6 +614,19 @@ public partial class Engine_EntityHighlightLayer : Node
         }
 
         Engine_MobileHighlight.Follow(this, _viewport, main, _targets, active, scale, _view == 1);
+    }
+
+    private static bool TargetsDiffer(Target[] a, Target[] b)
+    {
+        for (int i = 0; i < Slots; ++i)
+        {
+            if (a[i] != b[i])
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -522,19 +654,28 @@ public partial class Engine_EntityHighlightLayer : Node
     private static float Quantise(float v) => MathF.Round(Math.Clamp(v, 0f, 1f) * 255f) / 255f;
 
     /// <summary>Each lit slot's colour, alpha and world box, for this frame's camera. False
-    /// when no slot is lit.</summary>
-    private static bool Gather(Vector3 camera, Target[] targets)
+    /// when no slot is lit or visible inside the camera frustum.</summary>
+    private static bool Gather(Camera3D? cam, Vector3 camera, Target[] targets, out bool hasSkinnedTarget)
     {
         bool any = false;
+        hasSkinnedTarget = false;
+        Transform3D invView = cam is not null ? cam.GlobalTransform.AffineInverse() : Transform3D.Identity;
+        Projection proj = cam is not null ? cam.GetCameraProjection() : default;
+        float near = cam?.Near ?? 0f;
+        float far = cam?.Far ?? 0f;
+
         Engine_EntityHighlight.CopyActive(ActiveScratch);
         for (int i = 0; i < ActiveScratch.Count; ++i)
         {
             Engine_EntityHighlight.Lit lit = ActiveScratch[i];
-            if (lit.Slot < 1 || lit.Slot > Slots || !TryBounds(lit.Node, out Aabb box))
+            if (lit.Slot < 1 || lit.Slot > Slots ||
+                !TryBounds(lit.Node, out Aabb box, out bool skinned) ||
+                (cam is not null && !IsBoxVisibleInFrustum(invView, proj, near, far, box)))
             {
                 continue;
             }
 
+            hasSkinnedTarget |= skinned;
             uint w = lit.Word;
             float alpha = MathF.Max(1f - AlphaPerUnit * lit.Node.GlobalPosition.DistanceTo(camera), AlphaFloor);
             var colour = new Vector4(
@@ -549,6 +690,34 @@ public partial class Engine_EntityHighlightLayer : Node
         return any;
     }
 
+    private static bool IsBoxVisibleInFrustum(
+        in Transform3D invView, in Projection proj, float near, float far, Aabb box)
+    {
+        Aabb grown = Engine_EntityHighlight.GrowHighlightBounds(box);
+        Vector3 min = grown.Position;
+        Vector3 max = grown.End;
+
+        int outLeft = 0, outRight = 0, outBottom = 0, outTop = 0, outNear = 0, outFar = 0;
+        for (int c = 0; c < 8; c++)
+        {
+            var corner = new Vector3(
+                (c & 1) != 0 ? max.X : min.X,
+                (c & 2) != 0 ? max.Y : min.Y,
+                (c & 4) != 0 ? max.Z : min.Z);
+            Vector3 v = invView * corner;
+            float depth = -v.Z;
+            Vector4 clip = proj * new Vector4(v.X, v.Y, v.Z, 1f);
+            if (clip.X + clip.W < 0f) outLeft++;
+            if (clip.W - clip.X < 0f) outRight++;
+            if (clip.Y + clip.W < 0f) outBottom++;
+            if (clip.W - clip.Y < 0f) outTop++;
+            if (depth < near) outNear++;
+            if (depth > far) outFar++;
+        }
+
+        return outLeft < 8 && outRight < 8 && outBottom < 8 && outTop < 8 && outNear < 8 && outFar < 8;
+    }
+
     private const int WidthPollIntervalFrames = 30;
     private int _widthPollCountdown;
     private static readonly System.Collections.Generic.List<Engine_EntityHighlight.Lit> ActiveScratch = new(Slots);
@@ -557,10 +726,11 @@ public partial class Engine_EntityHighlightLayer : Node
     /// The world box of every visible body mesh under <paramref name="node"/> — the host's
     /// equivalent of the owner box `sub_82A69D40` projects (owner+80 min, +96 max).
     /// </summary>
-    private static bool TryBounds(Node3D node, out Aabb box)
+    private static bool TryBounds(Node3D node, out Aabb box, out bool hasSkinned)
     {
         box = default;
         bool any = false;
+        hasSkinned = false;
         System.Collections.Generic.Stack<Node> stack = BoundsStack;
         stack.Clear();
         stack.Push(node);
@@ -571,6 +741,10 @@ public partial class Engine_EntityHighlightLayer : Node
                 mesh.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly &&
                 (mesh.Layers & LayerMask) == 0)
             {
+                if (mesh.Skin is not null || !mesh.Skeleton.IsEmpty)
+                {
+                    hasSkinned = true;
+                }
                 Aabb world = mesh.GlobalTransform * mesh.GetAabb();
                 box = any ? box.Merge(world) : world;
                 any = true;

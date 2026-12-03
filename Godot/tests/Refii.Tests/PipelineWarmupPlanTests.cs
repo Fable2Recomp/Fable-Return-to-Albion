@@ -35,7 +35,7 @@ public sealed class PipelineWarmupPlanTests
 	/// is too (`shader_count_for`: 0 none, 1 single, otherwise multiple).
 	/// </summary>
 	[TestCase]
-	public void TheFillersReachSeveral() => AssertThat(Engine_StableLightCounts.PerType).IsGreaterEqual(2);
+	public void TheFillersReachSeveral() => AssertThat(Refii.Renderer.Mobile.MobileStableLightCounts.PerType).IsGreaterEqual(2);
 
 	/// <summary>On the logs' 66 sources: 3 frames placing, then the last copies' 2, inside the 10 settle frames.</summary>
 	[TestCase]
@@ -45,5 +45,22 @@ public sealed class PipelineWarmupPlanTests
 		int frames = (draws + Engine_PipelineWarmup.CellsPerFrame - 1) / Engine_PipelineWarmup.CellsPerFrame;
 		AssertThat(frames).IsEqual(3);
 		AssertThat(frames + Engine_PipelineWarmup.KeepFrames).IsLessEqual(10);
+	}
+
+	[TestCase]
+	public void SupportsMobileAndForwardPlusRenderingMethods()
+	{
+		AssertThat(Engine_PipelineWarmup.SupportsRenderingMethod("mobile")).IsTrue();
+		AssertThat(Engine_PipelineWarmup.SupportsRenderingMethod("forward_plus")).IsTrue();
+		AssertThat(Engine_PipelineWarmup.SupportsRenderingMethod("gl_compatibility")).IsFalse();
+		AssertThat(Engine_PipelineWarmup.SupportsRenderingMethod(string.Empty)).IsFalse();
+	}
+
+	[TestCase]
+	public void ForwardPlusUsesSingleClusteredComboAndMobileDependsOnFillers()
+	{
+		AssertThat(Engine_PipelineWarmup.IsSingleCombo("forward_plus", false)).IsTrue();
+		AssertThat(Engine_PipelineWarmup.IsSingleCombo("mobile", false)).IsFalse();
+		AssertThat(Engine_PipelineWarmup.IsSingleCombo("mobile", true)).IsTrue();
 	}
 }

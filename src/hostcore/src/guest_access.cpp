@@ -16,7 +16,6 @@
 #include <csignal>
 #ifndef _WIN32
 #include <dlfcn.h>
-#include <execinfo.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <sys/resource.h>
@@ -30,7 +29,6 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <set>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -53,12 +51,6 @@
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
-
-namespace rex {
-/// Defined in the runtime's logging.cpp and not declared by its header; the crash reporters
-/// need it, since a record left in spdlog's queue when the process dies is never written.
-void FlushLogging();
-}  // namespace rex
 #include <rex/system/kernel_state.h>
 
 #include "core/host_asset_reader.h"
@@ -186,9 +178,8 @@ HostedGuest& Hosted() {
 /// frame that also needs unwinding. The copy itself is out of line so the faulting instruction
 /// is a call the try range is guaranteed to cover, whatever the optimiser does with the body.
 #ifdef _WIN32
-__attribute__((noinline)) void CopyGuestBytesRaw(const uint8_t* source, void* out,
-                                                 std::size_t size) {
-    std::memcpy(out, source, size);
+__attribute__((noinline)) void GuardedMemcpyRaw(void* dst, const void* src, std::size_t size) {
+    std::memcpy(dst, src, size);
 }
 
 int GuestFaultFilter(unsigned long code) {
@@ -197,27 +188,21 @@ int GuestFaultFilter(unsigned long code) {
                : EXCEPTION_CONTINUE_SEARCH;
 }
 
-bool CopyGuestBytesGuarded(const uint8_t* source, void* out, std::size_t size) {
+bool GuardedMemcpy(void* dst, const void* src, std::size_t size) {
     __try {
-        CopyGuestBytesRaw(source, out, size);
+        GuardedMemcpyRaw(dst, src, size);
         return true;
     } __except (GuestFaultFilter(GetExceptionCode())) {
         return false;
     }
 }
 
-__attribute__((noinline)) void StoreGuestBytesRaw(uint8_t* target, const void* value,
-                                                  std::size_t size) {
-    std::memcpy(target, value, size);
+bool CopyGuestBytesGuarded(const uint8_t* source, void* out, std::size_t size) {
+    return GuardedMemcpy(out, source, size);
 }
 
 bool StoreGuestBytesGuarded(uint8_t* target, const void* value, std::size_t size) {
-    __try {
-        StoreGuestBytesRaw(target, value, size);
-        return true;
-    } __except (GuestFaultFilter(GetExceptionCode())) {
-        return false;
-    }
+    return GuardedMemcpy(target, value, size);
 }
 
 /// Non-zero while a guarded read is in flight, so the trace handler below does not report
@@ -282,10 +267,10 @@ bool StoreGuestBytesGuarded(uint8_t* target, const void* value, std::size_t size
     return refii_guarded_copy(target, value, size) != 0;
 }
 #else
-bool CopyGuestBytesGuarded(const uint8_t* source, void* out, std::size_t size) {
+bool GuardedMemcpy(void* dst, const void* src, std::size_t size) {
     GuardSlot* slot = GuardSlotForThisThread();
     if (slot == nullptr) {
-        std::memcpy(out, source, size);
+        std::memcpy(dst, src, size);
         return true;
     }
     sigjmp_buf guard;
@@ -293,29 +278,19 @@ bool CopyGuestBytesGuarded(const uint8_t* source, void* out, std::size_t size) {
     slot->guard = &guard;
     bool ok = false;
     if (sigsetjmp(guard, 0) == 0) {
-        std::memcpy(out, source, size);
+        std::memcpy(dst, src, size);
         ok = true;
     }
     slot->guard = previous;
     return ok;
 }
 
+bool CopyGuestBytesGuarded(const uint8_t* source, void* out, std::size_t size) {
+    return GuardedMemcpy(out, source, size);
+}
+
 bool StoreGuestBytesGuarded(uint8_t* target, const void* value, std::size_t size) {
-    GuardSlot* slot = GuardSlotForThisThread();
-    if (slot == nullptr) {
-        std::memcpy(target, value, size);
-        return true;
-    }
-    sigjmp_buf guard;
-    sigjmp_buf* previous = slot->guard;
-    slot->guard = &guard;
-    bool ok = false;
-    if (sigsetjmp(guard, 0) == 0) {
-        std::memcpy(target, value, size);
-        ok = true;
-    }
-    slot->guard = previous;
-    return ok;
+    return GuardedMemcpy(target, value, size);
 }
 #endif  // __aarch64__
 #endif

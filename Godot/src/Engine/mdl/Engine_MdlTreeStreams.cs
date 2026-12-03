@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using Godot;
 
 namespace Refii.Models;
 
@@ -108,5 +110,86 @@ public static class Engine_MdlTreeStreams
         into[to + 1] = data[at + 2] / 255f;
         into[to + 2] = data[at + 3] / 255f;
         into[to + 3] = data[at] / 255f;
+    }
+
+    public const string LeanKey = "android_lean_tree_streams";
+
+    private static int _leanState = -1; // -1 unread, 0 false, 1 true
+    private static int _leanHooked;
+
+    /// <summary>Whether <see cref="LeanKey"/> is on (default true), cached thread-safely and invalidated on live change.</summary>
+    public static bool LeanEnabled
+    {
+        get
+        {
+            int state = Volatile.Read(ref _leanState);
+            if (state >= 0) return state != 0;
+            bool on = true;
+            try
+            {
+                on = Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), LeanKey, true);
+            }
+            catch (Exception)
+            {
+                on = true;
+            }
+
+            if (Interlocked.CompareExchange(ref _leanHooked, 1, 0) == 0)
+            {
+                Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+                {
+                    if (string.Equals(name, LeanKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Volatile.Write(ref _leanState, -1);
+                    }
+                };
+            }
+
+            Volatile.Write(ref _leanState, on ? 1 : 0);
+            return on;
+        }
+    }
+
+    /// <summary>True when the key is enabled outside the classic renderer (its shaders read all three streams).</summary>
+    public static bool LeanWanted(bool keyOn, bool classicActive) => keyOn && !classicActive;
+
+    /// <summary>Whether lean tree streams are active for the current renderer state.</summary>
+    public static bool LeanWanted() => LeanWanted(LeanEnabled, Engine_ClassicMaterial.Active);
+
+    /// <summary>Floats in 0..1 as RGBA8_UNORM bytes, rounded to nearest: exact for D3DCOLOR / 255, and clamped otherwise.</summary>
+    public static byte[] ToRgba8(ReadOnlySpan<float> values)
+    {
+        var bytes = new byte[values.Length];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            float v = values[i];
+            bytes[i] = v <= 0f ? (byte)0 : v >= 1f ? (byte)255 : (byte)MathF.Round(v * 255f);
+        }
+
+        return bytes;
+    }
+
+    /// <summary>A tree surface's arrays by shape: CUSTOM1..3 floats and no CUSTOM0.</summary>
+    public static bool IsTreeShape(Godot.Collections.Array arrays) =>
+        arrays.Count > (int)Mesh.ArrayType.Custom3 &&
+        arrays[(int)Mesh.ArrayType.Custom0].VariantType == Variant.Type.Nil &&
+        arrays[(int)Mesh.ArrayType.Custom1].VariantType == Variant.Type.PackedFloat32Array &&
+        arrays[(int)Mesh.ArrayType.Custom2].VariantType == Variant.Type.PackedFloat32Array &&
+        arrays[(int)Mesh.ArrayType.Custom3].VariantType == Variant.Type.PackedFloat32Array &&
+        arrays[(int)Mesh.ArrayType.Custom1].AsFloat32Array().Length ==
+            arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length * 4;
+
+    /// <summary>
+    /// The arrays to hand Godot: <paramref name="arrays"/> itself unless this is a tree surface
+    /// and <see cref="LeanWanted()"/>, then a shallow copy with CUSTOM1 as bytes and CUSTOM2/3 gone.
+    /// </summary>
+    public static Godot.Collections.Array ForGodot(Godot.Collections.Array arrays)
+    {
+        if (!LeanWanted() || !IsTreeShape(arrays)) return arrays;
+        Godot.Collections.Array lean = arrays.Duplicate(false);
+        lean[(int)Mesh.ArrayType.Custom1] = ToRgba8(arrays[(int)Mesh.ArrayType.Custom1].AsFloat32Array());
+        lean[(int)Mesh.ArrayType.Custom2] = default(Variant);
+        lean[(int)Mesh.ArrayType.Custom3] = default(Variant);
+        return lean;
     }
 }

@@ -81,13 +81,13 @@ public static class Engine_WaterMaterial
             _initialized = true;
             _currentQuality = Engine_WaterQuality.ResolveFromValues(
                 Engine_RefiiConfig.Read(out _),
-                Refii.Launcher.Core.GraphicsPresets.Offered);
+                Refii.Core.Engine_Platform.IsMobileRenderer);
             _checkedGeneration = Engine_Switches.Generation;
 
             Engine_RefiiConfig.OnConfigChanged += static (name, _) =>
             {
                 if (string.Equals(name, Engine_WaterQuality.CVarName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, Refii.Launcher.Core.DesktopGraphicsPresets.Key, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(name, Refii.Launcher.Core.GraphicsPresets.Key, StringComparison.OrdinalIgnoreCase))
                 {
                     lock (StateGate)
                     {
@@ -118,7 +118,7 @@ public static class Engine_WaterMaterial
 
         WaterQualityTier next = Engine_WaterQuality.ResolveFromValues(
             Engine_RefiiConfig.Read(out _),
-            Refii.Launcher.Core.GraphicsPresets.Offered);
+            Refii.Core.Engine_Platform.IsMobileRenderer);
 
         bool changed;
         lock (StateGate)
@@ -134,6 +134,8 @@ public static class Engine_WaterMaterial
         }
 
         int tierValue = (int)next;
+        bool lowShader = !GuestMode && next == WaterQualityTier.Low;
+        Shader? targetShader = Engine_WaterZenith.Load(ShaderPath, lowShader);
         lock (StateGate)
         {
             for (int i = TrackedMaterials.Count - 1; i >= 0; i--)
@@ -143,6 +145,11 @@ public static class Engine_WaterMaterial
                 {
                     TrackedMaterials.RemoveAt(i);
                     continue;
+                }
+
+                if (targetShader is not null && !ReferenceEquals(mat.Shader, targetShader))
+                {
+                    mat.Shader = targetShader;
                 }
 
                 Phase phase = Phases.GetOrCreateValue(mat);
@@ -163,7 +170,8 @@ public static class Engine_WaterMaterial
         error = string.Empty;
         EnsureInitialized();
 
-        var shader = Refii.AndroidRuntime.AndroidWaterZenith.Load(ShaderPath);
+        bool lowShader = !GuestMode && CurrentQuality == WaterQualityTier.Low;
+        var shader = Engine_WaterZenith.Load(ShaderPath, lowShader);
         if (shader is null)
         {
             error = $"water shader missing at {ShaderPath}";

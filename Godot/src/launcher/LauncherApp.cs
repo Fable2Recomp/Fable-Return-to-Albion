@@ -207,6 +207,7 @@ public partial class LauncherApp : Control
 				child.QueueFree();
 			}
 
+			Visible = false;
 			Refii.Game.GameWindow.Open(this);
 			SetProcess(false);
 			SetProcessInput(false);
@@ -214,6 +215,7 @@ public partial class LauncherApp : Control
 			return;
 		}
 
+		Refii.Game.GameIdlePower.EnterLauncher();
 		LoadLauncherConfig();
 		LoadActiveTitle();
 		_selectedManageTitle = Refii.Core.Engine_Title.Active;
@@ -269,6 +271,10 @@ public partial class LauncherApp : Control
 		Resized += ApplyLayout;
 		ApplyLayout();
 		RefreshState();
+		if (!Engine.IsEditorHint() && !Unattended && TrySkipDesktopLauncher())
+		{
+			return;
+		}
 		CallDeferred(MethodName.PlayEntrance);
 
 		if (!Engine.IsEditorHint())
@@ -282,6 +288,31 @@ public partial class LauncherApp : Control
 			StartUpdateCheck("Update check: ");
 			StartFileCheck();
 		}
+	}
+
+	/// <summary>Runtime configuration key controlling whether the launcher skips straight into Play when ready.</summary>
+	public const string SkipLauncherKey = "android_skip_launcher";
+
+	/// <summary>Whether the configured settings ask to skip the launcher straight into the game.</summary>
+	public static bool ShouldSkipLauncher(IReadOnlyDictionary<string, string> values) =>
+		Refii.Core.Engine_RefiiConfig.Bool(values, SkipLauncherKey, false);
+
+	private bool TrySkipDesktopLauncher()
+	{
+		Refii.Core.Engine_Title title = Refii.Core.Engine_Title.Active;
+		if (!ShouldSkipLauncher(Refii.Core.Engine_RefiiConfig.ReadFor(title, out _)) ||
+			_recoveredUpdate.Length != 0 ||
+			_fileCheckFault.Length != 0 ||
+			!Installer.AssetsExist(title) ||
+			Recompile.GameCodeBuild.NeedsBuild(title, out _) ||
+			_launch.GameIsRunning)
+		{
+			return false;
+		}
+
+		Log("[launcher] skipped (skip launcher enabled)");
+		CallDeferred(MethodName.OnPrimaryPressed);
+		return true;
 	}
 
 	/// <summary>
@@ -772,6 +803,7 @@ public partial class LauncherApp : Control
 		_settingsClose.AddThemeFontSizeOverride("font_size", LauncherScale.Font(19));
 		_infoTab.AddThemeFontSizeOverride("font_size", LauncherScale.Font(16));
 		_settingsTab.AddThemeFontSizeOverride("font_size", LauncherScale.Font(16));
+		ApplyGlyphs();
 
 		// Panel content (settings, modding, reinstall) is uniform body text:
 		// refresh the panels' stored size and re-apply to existing nodes.
@@ -784,6 +816,14 @@ public partial class LauncherApp : Control
 		ScaleFonts(_settingsPanel, body);
 		ScaleFonts(_moddingPanel, body);
 		ScaleFonts(_reinstallPanel, body);
+	}
+
+	/// <summary>The close crosses and the settings gear as drawn icons, at the size of their text (<see cref="LauncherGlyphs"/>).</summary>
+	private void ApplyGlyphs()
+	{
+		LauncherGlyphs.Apply(_drawerClose, LauncherGlyphs.Glyph.Cross);
+		LauncherGlyphs.Apply(_settingsClose, LauncherGlyphs.Glyph.Cross);
+		LauncherGlyphs.Apply(_settingsTab, LauncherGlyphs.Glyph.Gear);
 	}
 
 	private static void ScaleFonts(Control root, int size)
@@ -1228,7 +1268,7 @@ public partial class LauncherApp : Control
 		// Drawer tabs on the window edges: grab handles that expand the drawer
 		// in. Hidden while their drawer is open.
 		StyleTab(_infoTab, "i", rightSide: false);
-		StyleTab(_settingsTab, "⚙", rightSide: true);
+		StyleTab(_settingsTab, string.Empty, rightSide: true);
 		_infoTab.Pressed += ToggleInfoDrawer;
 		_settingsTab.Pressed += ToggleSettingsDrawer;
 		// Each is hidden while its drawer is open.

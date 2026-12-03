@@ -12,8 +12,10 @@ uniform sampler2D normal_map_b : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform bool has_normal_map_b = false;
 uniform float normal_map_blend = 0.0;
 
+#ifndef FABLE_WATER_LOW
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+#endif
 
 uniform bool is_pbr = false;
 uniform bool guest_water = false;
@@ -96,6 +98,7 @@ varying vec3 v_local;
 varying vec3 v_world;
 varying vec3 v_eye_local;
 varying vec3 v_sun_local;
+varying flat vec4 v_inv_model_xz;
 varying vec4 v_shore; // xy = shore_dir, z = water depth above terrain, w = terrain slope
 varying float v_cloud_t;
 #ifdef FABLE_WATER_ZENITH_VERTEX
@@ -179,8 +182,10 @@ void add_swell_wave(vec2 p, float t, vec2 dir, float len_m, float amp_m, inout v
 
 void vertex() {
 	vec3 pos = VERTEX;
-	v_eye_local = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
-	v_sun_local = (inverse(MODEL_MATRIX) * vec4(fable_sun_toward, 0.0)).xyz;
+	mat4 inv_model = inverse(MODEL_MATRIX);
+	v_eye_local = (inv_model * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
+	v_sun_local = (inv_model * vec4(fable_sun_toward, 0.0)).xyz;
+	v_inv_model_xz = vec4(inv_model[0].x, inv_model[2].x, inv_model[0].z, inv_model[2].z);
 	v_shore = vec4(0.0, 0.0, 4.0, 0.0);
 #ifdef FABLE_WATER_ZENITH_VERTEX
 	v_zenith = has_dome ? fable_sky_overlaid(vec3(0.0, 1.0, 0.0), fable_sky_inscatter(
@@ -236,6 +241,7 @@ vec3 sample_water_normal(vec2 uv, vec2 ddx, vec2 ddy) {
 	return vec3(n, sqrt(clamp(1.0 - dot(n, n), 0.0, 1.0)));
 }
 
+#ifndef FABLE_WATER_LOW
 // Analytical expanding ring perturbations for active rainfall without branching array indexing.
 vec2 eval_rain_cell(vec2 xz, vec2 cell_scale, float time_s, float speed) {
 	vec2 p = xz * cell_scale;
@@ -423,6 +429,7 @@ vec2 sample_wader_wakes(vec2 world_xz, vec2 n_warp, int tier, float now_s, float
 	}
 	return g;
 }
+#endif
 
 vec3 dome_reflect(vec3 r_world) {
 	return fable_sky_overlaid(r_world, fable_sky_inscatter(
@@ -434,6 +441,7 @@ vec3 dome_reflect(vec3 r_world) {
 		horizon_distance));
 }
 
+#ifndef FABLE_WATER_LOW
 // Reconstructs positive view-space linear depth with explicit textureLod (DXIL-safe in loops).
 // In Forward+ reversed-Z, d == 0.0 is the infinite sky plane; return 1e6 so sky pixels never match SSR rays.
 float linear_depth_from_raw(float d, mat4 inv_proj) {
@@ -448,6 +456,7 @@ float linear_depth_from_raw(float d, mat4 inv_proj) {
 float linear_depth(vec2 uv, mat4 inv_proj) {
 	return linear_depth_from_raw(textureLod(depth_tex, uv, 0.0).r, inv_proj);
 }
+#endif
 
 // Pure-texelFetch octahedral static shadow sampling matching `fable_lighting.gdshaderinc` (DXIL-safe in `light()`).
 vec2 water_octahedral_uv(vec3 dir) {
@@ -577,6 +586,7 @@ float water_placed_light_attenuation(float godot_atten, float specular_amount, v
 	return atten;
 }
 
+#ifndef FABLE_WATER_LOW
 // Sparkle-gated 3D screen-space ray blocker check along a directional light ray (`rd` in view space).
 // Uses explicit `textureLod(depth_tex, ..., 0.0)` so it is DXIL-safe in both `fragment()` and `light()`.
 float water_directional_ray_vis(
@@ -647,6 +657,7 @@ float water_directional_ray_vis(
 	}
 	return 1.0;
 }
+#endif
 
 void fragment() {
 	// Evaluate local & world XZ derivatives unconditionally before any control flow (DXIL rule).
@@ -733,6 +744,104 @@ void fragment() {
 		vec3 t0 = sample_water_normal(uv0, local_xz_dx * w_scale.xy, local_xz_dy * w_scale.xy);
 		vec3 t1 = sample_water_normal(uv1, local_xz_dx * w_scale.zw, local_xz_dy * w_scale.zw);
 
+#ifdef FABLE_WATER_LOW
+		// Low-tier Forward+/Mobile path: zero hint_screen_texture or hint_depth_texture declarations,
+		// using vertex-interpolated terrain depth for shoreline blend and analytical Beer-Lambert colour.
+		vec3 n_detail = rnm_blend(t0, t1);
+		float uv_footprint = max(length(local_xz_dx * w_scale.x), length(local_xz_dy * w_scale.x));
+		float aa_damp = 1.0 / (1.0 + (uv_footprint * uv_footprint * 42.0));
+		float roughness = clamp(0.042 + clamp(uv_footprint * 2.8, 0.0, 0.105), 0.042, 0.147);
+
+		float z_scale = clamp(w_bias.z, 0.20, 2.0);
+		vec2 micro_xy = (n_detail.xy / z_scale) * aa_damp;
+		vec2 combined_xy = micro_xy + w_wave_n;
+		float xy_len = length(combined_xy);
+		if (xy_len > 0.85) {
+			combined_xy *= 0.85 / xy_len;
+		}
+		vec3 Nf = normalize(vec3(combined_xy.x, n_detail.z, combined_xy.y));
+		float refl_tilt = clamp(w_reflp.x * 0.34, 0.20, 0.56);
+		vec2 nr_xy = micro_xy * refl_tilt;
+		float nr_len = length(nr_xy);
+		if (nr_len > 0.58) {
+			nr_xy *= 0.58 / nr_len;
+		}
+		vec3 Nr = normalize(vec3(nr_xy.x, 1.0, nr_xy.y));
+
+		float approx_depth = ocean_mode ? 12.0 : max(dt, 0.0);
+		if (!ocean_mode && has_terrain_height) {
+			modern_alpha *= clamp(0.45 + ((1.0 - exp(-approx_depth * 1.15)) * 0.55), 0.18, 1.0);
+		}
+
+		float ndv_f = clamp(dot(V, Nf), 0.001, 1.0);
+		float one_minus_ndv = 1.0 - ndv_f;
+		float fres_curve = 0.04 + ((0.96 - (0.14 * roughness)) * pow(one_minus_ndv, 3.4));
+
+		float clarity = clamp(w_bias.w / 80.0, 0.0, 1.0);
+		float turbidity = mix(1.45, 0.78, clarity);
+		float deep_mix = 1.0 - exp(-approx_depth * 0.85 * turbidity);
+		vec3 volume_albedo = mix(w_surface.rgb, w_deep.rgb, deep_mix);
+
+		vec3 eye_dir_w = normalize(v_world - CAMERA_POSITION_WORLD);
+		vec3 world_nf = normalize((MODEL_MATRIX * vec4(Nf, 0.0)).xyz);
+		vec3 R_local = reflect(-V, Nr);
+		vec3 R_world = (MODEL_MATRIX * vec4(R_local, 0.0)).xyz;
+		R_world.y = max(R_world.y, 0.012);
+		R_world = normalize(R_world);
+
+		vec3 horizon_sky = sky_constant;
+		if (has_dome && (dist > 55.0 || ocean_mode)) {
+			vec3 horiz_dir_w = normalize(vec3(eye_dir_w.x, max(eye_dir_w.y, 0.004), eye_dir_w.z));
+			horizon_sky = dome_reflect(horiz_dir_w);
+		}
+
+		float refl_str = clamp(w_deep.w, 0.0, 1.0);
+		float artist_bias = clamp((w_bias.x * 0.22) + (w_bias.y * 0.30), -0.04, 0.28) * pow(one_minus_ndv, 1.4);
+		float shore_clear = ocean_mode ? 1.0 : mix(0.25, 1.0, clamp(approx_depth * 2.5, 0.0, 1.0));
+		float F = clamp((fres_curve + artist_bias) * refl_str * shore_clear, 0.0, 0.95);
+		float far_grazing = smoothstep(120.0, 850.0, dist) * pow(one_minus_ndv, 2.4);
+		F = mix(F, 0.98, far_grazing);
+
+		vec3 sky_refl = sky_constant;
+		if (has_dome) {
+			if (ocean_mode && dist >= 6800.0) {
+				sky_refl = horizon_sky;
+			} else {
+				sky_refl = dome_reflect(R_world);
+				if (ocean_mode && dist > 2200.0) {
+					sky_refl = mix(sky_refl, horizon_sky, smoothstep(2200.0, 6800.0, dist));
+				}
+			}
+		}
+
+		vec3 lit_emissive = sky_refl * F;
+		vec3 lit_albedo = volume_albedo * (1.0 - F);
+
+		vec3 fog_t = vec3(1.0);
+		vec3 fog_c = vec3(0.0);
+		if (fable_atmosphere_terms_uncompensated(VERTEX, INV_VIEW_MATRIX, fog_t, fog_c)) {
+			if (has_dome && (dist > 55.0 || ocean_mode)) {
+				float sky_fog_match = ocean_mode ? 1.0 : smoothstep(55.0, 260.0, dist);
+				fog_c = mix(fog_c, horizon_sky, sky_fog_match);
+			}
+			fable_atmosphere_apply(fog_t, fog_c, 1.0, lit_albedo, lit_emissive);
+		}
+		if (ocean_mode && dist > 2200.0) {
+			lit_albedo *= 1.0 - smoothstep(2200.0, 6800.0, dist);
+		}
+
+		NORMAL = normalize((VIEW_MATRIX * vec4(world_nf, 0.0)).xyz);
+		ROUGHNESS = roughness;
+		METALLIC = 0.0;
+		vec3 fog_clamped = clamp(fog_t, vec3(0.0), vec3(1.0));
+		BACKLIGHT = vec3(
+			(floor(1023.0 + 0.5) * 2.0) + (fog_clamped.r * 0.9995),
+			fog_clamped.g,
+			fog_clamped.b);
+		ALBEDO = max(lit_albedo, vec3(0.0));
+		EMISSION = max(lit_emissive, vec3(0.0));
+		ALPHA = modern_alpha;
+#else
 		if (guest_water) {
 			vec2 nxy = t0.xy + t1.xy;
 			float nz = t0.z + t1.z;
@@ -809,7 +918,9 @@ void fragment() {
 			float wake_max_dist = water_quality_tier >= 2 ? 32.0 : 24.0;
 			if (w_has_wakes && water_quality_tier >= 1 && !ocean_mode && dist < wake_max_dist) {
 				vec2 wake_world = sample_wader_wakes(v_world.xz, n_detail.xy, water_quality_tier, w_ripple_clock, TIME);
-				wake_local = (inverse(MODEL_MATRIX) * vec4(wake_world.x, 0.0, wake_world.y, 0.0)).xz
+				wake_local = vec2(
+					v_inv_model_xz.x * wake_world.x + v_inv_model_xz.y * wake_world.y,
+					v_inv_model_xz.z * wake_world.x + v_inv_model_xz.w * wake_world.y)
 					* (1.0 - smoothstep(wake_max_dist * 0.5, wake_max_dist, dist));
 			}
 
@@ -991,10 +1102,12 @@ void fragment() {
 				reproj_valid = (has_reflection_reproj
 					? smoothstep(0.004, 0.042, min(ob.x, ob.y))
 					: 0.0) * drift_fade * ocean_mirror_fade;
-				vec2 planar_uv = clamp(vec2(1.0 - raw_planar_uv.x, raw_planar_uv.y), vec2(0.001), vec2(0.999));
-				planar_col = max(second_view
-					? textureLod(reflection_tex_second, planar_uv, 0.0).rgb
-					: textureLod(reflection_tex, planar_uv, 0.0).rgb, vec3(0.0));
+				if (reproj_valid > 0.001) {
+					vec2 planar_uv = clamp(vec2(1.0 - raw_planar_uv.x, raw_planar_uv.y), vec2(0.001), vec2(0.999));
+					planar_col = max(second_view
+						? textureLod(reflection_tex_second, planar_uv, 0.0).rgb
+						: textureLod(reflection_tex, planar_uv, 0.0).rgb, vec3(0.0));
+				}
 			}
 
 			vec3 sky_refl = sky_constant;
@@ -1282,6 +1395,7 @@ void fragment() {
 			EMISSION = max(lit_emissive, vec3(0.0));
 			ALPHA = modern_alpha;
 		}
+#endif
 	}
 }
 
@@ -1309,6 +1423,7 @@ void light() {
 			float wrap_diff = clamp((ndl + 0.35) / 1.35, 0.0, 1.0);
 			DIFFUSE_LIGHT += radiance * wrap_diff;
 
+#ifndef FABLE_WATER_LOW
 			// Subsurface wave-crest scattering (SSS) gives backlit swells a translucent liquid interior.
 			if (LIGHT_IS_DIRECTIONAL && water_quality_tier >= 2) {
 				vec3 up_view = normalize(VIEW_MATRIX[1].xyz);
@@ -1320,6 +1435,7 @@ void light() {
 				vec3 sss_col = mix(w_deep.rgb, w_surface.rgb, 0.82) * 2.2;
 				SPECULAR_LIGHT += radiance * sss_col * (sss_phase * sss_crest * 0.65) * fog_trans;
 			}
+#endif
 
 			// Unified single-cone HDR solar & lunar wave-facet glitter + finite-bulb harbor/ship lamps.
 			// Placed lights carry their Engine_LightTable slot in SPECULAR_AMOUNT (`2 * (slot + 2) >= 4.0`),
@@ -1375,12 +1491,14 @@ void light() {
 						+ (D_g * cel_boost * hdr_cel_gain * clamp(w_reflp.w * 0.12, 0.22, 0.90) * mix(1.55, 1.0, is_moon_l))) * f_solar;
 
 					float dir_vis = refl_open_l;
+#ifndef FABLE_WATER_LOW
 					if ((spec_brdf * light_atten * dir_vis) > 0.004) {
 						vec3 ro_view = (VIEW_MATRIX * vec4(v_world, 1.0)).xyz;
 						dir_vis *= water_directional_ray_vis(
 							ro_view, LIGHT, v_world, FRAGCOORD.xy,
 							PROJECTION_MATRIX, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX);
 					}
+#endif
 					spec_brdf *= dir_vis;
 
 					float dist_view = distance(v_local, v_eye_local);
