@@ -178,11 +178,22 @@ public partial class Engine_PostFxSunSources : Node
         };
     }
 
+    private readonly object _readyGate = new();
+    private readonly System.Collections.Generic.HashSet<ulong> _readyRidIds = new();
+
     private Rid LoadTextureRid(uint hash)
     {
         if (_textures.TryGetValue(hash, out Texture2D? cached))
         {
-            return cached?.GetRid() ?? default;
+            if (cached is null)
+            {
+                return default;
+            }
+            Rid cachedRid = cached.GetRid();
+            lock (_readyGate)
+            {
+                return _readyRidIds.Contains(cachedRid.Id) ? cachedRid : default;
+            }
         }
 
         Texture2D? texture = Engine_EnvironmentTextures.Load(
@@ -190,7 +201,17 @@ public partial class Engine_PostFxSunSources : Node
         if (texture is not null)
         {
             _textures[hash] = texture;
-            return texture.GetRid();
+            Rid rid = texture.GetRid();
+            // Wait until CommandQueueMT drains texture_2d_initialize on the render thread
+            // so PostFx never queries TextureGetRdTexture on an uninitialized RID.
+            RenderingServer.CallOnRenderThread(Callable.From(() =>
+            {
+                lock (_readyGate)
+                {
+                    _readyRidIds.Add(rid.Id);
+                }
+            }));
+            return default;
         }
 
         if ((path.Length != 0 || _attempts >= TextureAttempts - 1) && _reported.Add(hash))

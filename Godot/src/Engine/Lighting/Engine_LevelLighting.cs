@@ -689,7 +689,7 @@ public static class Engine_LevelLighting
 		!Refii.Models.Engine_ShaderVariant.Lite &&
 		string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal) &&
 		(SsaoOverride ?? (Engine_LightingFrame.ModernModel &&
-			Engine_LevelAmbientOcclusion.BakedAoEnabled &&
+			Engine_LevelAmbientOcclusion.ScreenSpaceAoEnabled &&
 			Engine_LevelAmbientOcclusion.BakedAoScale > 0.01f));
 
 	private static void ConfigureScreenSpaceAo(Godot.Environment environment, bool unified)
@@ -705,7 +705,7 @@ public static class Engine_LevelLighting
 		}
 
 		bool enableSsao = SsaoOverride ?? (unified &&
-			Engine_LevelAmbientOcclusion.BakedAoEnabled &&
+			Engine_LevelAmbientOcclusion.ScreenSpaceAoEnabled &&
 			Engine_LevelAmbientOcclusion.BakedAoScale > 0.01f &&
 			!Refii.Core.Engine_Platform.IsMobileRenderer);
 		if (environment.SsaoEnabled != enableSsao) environment.SsaoEnabled = enableSsao;

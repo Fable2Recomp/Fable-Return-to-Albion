@@ -284,15 +284,18 @@ public static partial class RuntimeCVarsGodot
             + "Baked on-demand on the GPU when entering a level.",
             "2048|2048 (Performance),4096|4096 (Balanced),8192|8192 (Quality)"),
 
+        new("screen_space_ao", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Enable GTAO (Screen-Space Ambient Occlusion / SSAO) contact & crevice darkening in Modern mode."),
+
         new("baked_ao_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
-            "Enable pre-baked model self-AO, cropped GPU ground contact AO, and screen-space crevice AO in Modern mode."),
+            "Enable Baked Ambient Occlusion (pre-baked model self-AO and cropped GPU ground contact AO) in Modern mode."),
 
         new("baked_ao_strength", LightingCategory, RuntimeCVarType.Double, "1.0",
-            "Multiplier/exponent on pre-baked ambient occlusion in Modern mode (0.0 to 2.0). "
-            + "1.0 is the calibrated baseline; 0.0 disables baked AO darkening."),
+            "Multiplier/exponent on ambient occlusion darkening in Modern mode (0.0 to 2.0). "
+            + "1.0 is the calibrated baseline; 0.0 disables AO darkening."),
 
         new("ao_light_affect", LightingCategory, RuntimeCVarType.Double, "0.25",
-            "How strongly ambient occlusion attenuates direct lights in deep crevices in Modern mode (0.0 to 1.0). "
+            "How strongly ambient occlusion (GTAO and baked AO) attenuates direct lights in deep crevices in Modern mode (0.0 to 1.0). "
             + "0.25 is the subtle default; 0.0 affects indirect and ambient fill only."),
 
         new("lighting_model", LightingCategory, RuntimeCVarType.String, "modern",

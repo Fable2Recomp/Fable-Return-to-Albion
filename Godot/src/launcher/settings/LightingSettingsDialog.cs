@@ -341,6 +341,28 @@ public partial class LightingSettingsDialog : Control
 			new[] { "2048", "4096", "8192" },
 			new[] { "2048 (Performance)", "4096 (Balanced)", "8192 (Quality)" }));
 
+		contentCol.AddChild(BuildCheckBoxRow(
+			"screen_space_ao",
+			"Screen-Space AO (GTAO / SSAO)",
+			"Real-time dual-scale horizon GTAO contact and crevice darkening in Modern mode (default: on)."));
+
+		contentCol.AddChild(BuildCheckBoxRow(
+			"baked_ao_enabled",
+			"Baked Ambient Occlusion",
+			"Pre-baked per-vertex self-AO and cropped GPU ground contact AO in Modern mode (default: on)."));
+
+		contentCol.AddChild(BuildSliderSpinRow(
+			"baked_ao_strength",
+			"Ambient Occlusion Strength",
+			"Multiplier on ambient occlusion darkening in Modern mode (1.0=calibrated baseline, 0.0=off).",
+			0.0, 2.0, 0.05));
+
+		contentCol.AddChild(BuildSliderSpinRow(
+			"ao_light_affect",
+			"AO Direct Light Attenuation",
+			"How strongly ambient occlusion attenuates direct lights inside deep crevices (0.25=default, 0.0=indirect/ambient fill only).",
+			0.0, 1.0, 0.05));
+
 		// ==================== SECTION D: ILLUMINATION & TONE MAPPING ====================
 		contentCol.AddChild(MakeSectionHeader("Illumination & Tone Mapping"));
 
@@ -840,6 +862,10 @@ public partial class LightingSettingsDialog : Control
 			"floating_light_softness",
 			"static_shadow_resolution",
 			"terrain_ao_resolution",
+			"screen_space_ao",
+			"baked_ao_enabled",
+			"baked_ao_strength",
+			"ao_light_affect",
 			"sdfgi_enabled",
 			"gi_half_resolution",
 			"ambient_light_scale",

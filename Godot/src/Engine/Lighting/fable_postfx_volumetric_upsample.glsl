@@ -23,6 +23,7 @@ layout(push_constant, std430) uniform Push {
 
 shared vec3 s_shaft[6][6];
 shared float s_t_half[6][6];
+shared uint s_any_shaft;
 
 float linear_depth(float raw_z) {
 	float vz = push.depth_terms.x * raw_z + push.depth_terms.y;
@@ -40,11 +41,33 @@ void main() {
 	ivec2 base_min = ivec2(floor(uv0 * vec2(push.half_size) - 0.5));
 
 	uint lid = gl_LocalInvocationIndex;
+	if (lid == 0u) {
+		s_any_shaft = 0u;
+	}
+	barrier();
+
 	if (lid < 36u) {
 		int lx = int(lid % 6u);
 		int ly = int(lid / 6u);
 		ivec2 hc = clamp(base_min + ivec2(lx, ly), ivec2(0), max_c);
-		s_shaft[ly][lx] = texelFetch(shaft_half_tex, hc, 0).rgb;
+		vec3 sh = texelFetch(shaft_half_tex, hc, 0).rgb;
+		s_shaft[ly][lx] = sh;
+		if (max(sh.r, max(sh.g, sh.b)) > 1e-6) {
+			atomicOr(s_any_shaft, 1u);
+		}
+	}
+
+	barrier();
+
+	// Entire 8x8 workgroup exits in uniform control flow when all 6x6 half-res neighbors are unlit.
+	if (s_any_shaft == 0u) {
+		return;
+	}
+
+	if (lid < 36u) {
+		int lx = int(lid % 6u);
+		int ly = int(lid / 6u);
+		ivec2 hc = clamp(base_min + ivec2(lx, ly), ivec2(0), max_c);
 		s_t_half[ly][lx] = texelFetch(depth_half_tex, hc, 0).r;
 	}
 

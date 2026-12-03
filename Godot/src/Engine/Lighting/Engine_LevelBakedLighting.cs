@@ -644,6 +644,10 @@ public static class Engine_LevelBakedLighting
 
 				if (container.ObjectAtlas is not null && GodotObject.IsInstanceValid(container.ObjectAtlas))
 				{
+					if (ReferenceEquals(_boundObjectAtlas, container.ObjectAtlas))
+					{
+						_boundObjectAtlas = null;
+					}
 					container.ObjectAtlas.Dispose();
 					container.ObjectAtlas = null;
 				}
@@ -1592,7 +1596,7 @@ public static class Engine_LevelBakedLighting
 		lock (container.ObjectAtlasRects)
 		{
 			container.ObjectAtlasBuilt = true;
-			using Image? atlas = container.ObjectAtlasImage;
+			Image? atlas = container.ObjectAtlasImage;
 			container.ObjectAtlasImage = null;
 			if (atlas is null)
 			{
@@ -1600,6 +1604,7 @@ public static class Engine_LevelBakedLighting
 			}
 
 			container.ObjectAtlas = Refii.Textures.Engine_TextureUpload.CreateTexture(atlas);
+			Refii.Textures.Engine_TextureUpload.RetireTransientImage(atlas);
 			_boundObjectAtlas = container.ObjectAtlas;
 			RenderingServer.GlobalShaderParameterSet(
 				GlobalPropLightmapsName, container.ObjectAtlas);
@@ -2124,7 +2129,10 @@ public static class Engine_LevelBakedLighting
 	/// <remarks>Called on the main thread after outgoing producers stop. Native materials keep
 	/// their own references; no borrowed image, material, texture or node is disposed.</remarks>
 	public static void ReleaseRegionReferences() => ReleaseRegionReferences(() =>
-		RenderingServer.GlobalShaderParameterSet(GlobalPropLightmapsName, default(Variant)));
+	{
+		_boundObjectAtlas = null;
+		RenderingServer.GlobalShaderParameterSet(GlobalPropLightmapsName, default(Variant));
+	});
 
 	/// <summary>Executes the same reference retirement through a native-free publication seam.</summary>
 	/// <param name="clearObjectAtlas">Clears the previous object-atlas global on the rendering main thread.</param>

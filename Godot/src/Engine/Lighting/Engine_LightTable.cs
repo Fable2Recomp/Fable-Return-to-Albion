@@ -235,14 +235,6 @@ public static class Engine_LightTable
 		return false;
 	}
 
-	private const int RingSlots = 12;
-
-	private static readonly Image?[] RingImages = new Image?[RingSlots];
-
-	private static readonly ulong[] RingFrames = new ulong[RingSlots];
-
-	private static int _ringCursor;
-
 	private static ImageTexture? _texture;
 
 	private static int _live;
@@ -523,37 +515,14 @@ public static class Engine_LightTable
 			if (_texture is null)
 			{
 				var image = Image.CreateFromData(Capacity, 4, false, Image.Format.Rgbaf, Bytes);
-				RingImages[0] = image;
-				RingFrames[0] = (ulong)Math.Max(0, Engine.GetFramesDrawn());
-				_ringCursor = 1 % RingSlots;
 				_texture = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
+				Refii.Textures.Engine_TextureUpload.RetireTransientImage(image);
 				RenderingServer.GlobalShaderParameterSet(GlobalName, _texture);
 			}
 			else
 			{
-				ulong frame = (ulong)Math.Max(0, Engine.GetFramesDrawn());
-				int slot = _ringCursor;
-				Image? ringImage = RingImages[slot];
-				if (ringImage is null || !GodotObject.IsInstanceValid(ringImage))
-				{
-					ringImage = Image.CreateFromData(Capacity, 4, false, Image.Format.Rgbaf, Bytes);
-					RingImages[slot] = ringImage;
-					RingFrames[slot] = frame;
-					_ringCursor = (slot + 1) % RingSlots;
-					Refii.Textures.Engine_TextureUpload.SetImage(_texture, ringImage, allowD3D12Replace: false);
-				}
-				else if (frame >= RingFrames[slot] + RingSlots)
-				{
-					ringImage.SetData(Capacity, 4, false, Image.Format.Rgbaf, Bytes);
-					RingFrames[slot] = frame;
-					_ringCursor = (slot + 1) % RingSlots;
-					Refii.Textures.Engine_TextureUpload.SetImage(_texture, ringImage, allowD3D12Replace: false);
-				}
-				else
-				{
-					Refii.Textures.Engine_TextureUpload.UpdateFromData(
-						_texture, Capacity, 4, false, Image.Format.Rgbaf, Bytes);
-				}
+				Refii.Textures.Engine_TextureUpload.UpdateFromData(
+					_texture, Capacity, 4, false, Image.Format.Rgbaf, Bytes);
 			}
 		}
 	}

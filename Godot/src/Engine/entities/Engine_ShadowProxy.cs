@@ -654,9 +654,35 @@ public static class Engine_ShadowProxy
 		return taken;
 	}
 
+	/// <summary>Returns true when merging should be skipped before reading back unrecorded single-surface meshes.</summary>
+	internal static bool ShouldSkipUnrecordedMerge(int surfaceCount, UInt128 hidden, bool always)
+	{
+		if (always)
+		{
+			return false;
+		}
+
+		int unhidden = 0;
+		for (int s = 0; s < surfaceCount; s++)
+		{
+			if ((hidden & (UInt128.One << s)) == UInt128.Zero)
+			{
+				++unhidden;
+			}
+		}
+
+		return unhidden < 2;
+	}
+
 	/// <summary>The cast-only mesh, or null when a surface cannot be merged and the body must keep casting.</summary>
 	private static ArrayMesh? Build(ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always)
 	{
+		int surfaceCount = source.GetSurfaceCount();
+		if (ShouldSkipUnrecordedMerge(surfaceCount, hidden, always))
+		{
+			return null;
+		}
+
 		var positions = new List<Vector3>();
 		var bones = new List<int>();
 		var weights = new List<float>();
@@ -665,7 +691,7 @@ public static class Engine_ShadowProxy
 		var levels = new List<(int At, int[] Full, List<(float Edge, int[] Indices)> Lods)>();
 		int merged = 0;
 
-		for (int s = 0; s < source.GetSurfaceCount(); s++)
+		for (int s = 0; s < surfaceCount; s++)
 		{
 			if ((hidden & (UInt128.One << s)) != UInt128.Zero)
 			{
@@ -677,7 +703,10 @@ public static class Engine_ShadowProxy
 				return null;
 			}
 
-			Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(source, s);
+			if (!Refii.Models.Engine_MdlSurfaceArrays.TryGetRecorded(source, s, out Godot.Collections.Array arrays))
+			{
+				return null;
+			}
 			Vector3[] vertex = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
 			int[] index = arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
 			int[] bone = skinned ? arrays[(int)Mesh.ArrayType.Bones].AsInt32Array() : System.Array.Empty<int>();

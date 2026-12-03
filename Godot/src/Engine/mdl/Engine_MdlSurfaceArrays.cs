@@ -48,6 +48,7 @@ public static class Engine_MdlSurfaceArrays
 		{
 			long removed = System.Threading.Interlocked.Exchange(ref Total, 0);
 			PerSurface.Clear();
+			System.GC.SuppressFinalize(this);
 			return removed;
 		}
 

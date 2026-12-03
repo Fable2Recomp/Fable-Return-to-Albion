@@ -100,6 +100,9 @@ public sealed partial class Engine_TickTimeline
 	/// <summary>The newest stated transform.</summary>
 	public Transform3D Newest { get; private set; }
 
+	/// <summary>The previous stated transform before <see cref="Newest"/>.</summary>
+	public Transform3D Previous => _previous;
+
 	/// <summary>The newest stated companion value (the camera's field of view).</summary>
 	public float NewestScalar { get; private set; }
 

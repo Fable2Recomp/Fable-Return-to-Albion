@@ -33,7 +33,7 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 28;
+    public const int Revision = 29;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -173,7 +173,7 @@ public static class GraphicsPresets
             ["sun_shadow_distance"] = "150",
             ["sun_shadow_reach_scale"] = "1",
             ["tree_shadow_reach"] = "stated",
-            ["placed_light_limit"] = "24",
+            ["placed_light_limit"] = "32",
             ["placed_light_shadows"] = "true",
             ["placed_shadow_limit"] = "2",
             ["lighting_preset"] = "balanced",
@@ -183,7 +183,8 @@ public static class GraphicsPresets
             ["static_shadow_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "true",
             ["terrain_normal_maps"] = "true",
-            ["anisotropic_filtering"] = "4",
+            ["anisotropic_filtering"] = "8",
+            ["debanding"] = "true",
             [Refii.Level.Engine_TreeCards.Key] = "false",
             [Refii.Level.Engine_TreeCards.StartKey] = "1",
             ["tree_card_lod"] = "true",
@@ -263,8 +264,11 @@ public static class GraphicsPresets
             ["placed_shadow_range"] = "30.0",
             ["terrain_ao_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "false",
+            ["anisotropic_filtering"] = "4",
+            ["debanding"] = "false",
             ["terrain_normal_maps"] = "false",
             ["anisotropic_filtering"] = "4",
+            ["debanding"] = "false",
             [Refii.Level.Engine_TreeCards.Key] = "true",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
@@ -299,6 +303,8 @@ public static class GraphicsPresets
             ["placed_shadow_range"] = "30.0",
             ["terrain_ao_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "false",
+            ["anisotropic_filtering"] = "4",
+            ["debanding"] = "false",
             [Refii.Level.Engine_TreeCards.Key] = "true",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
@@ -322,9 +328,10 @@ public static class GraphicsPresets
             ["sun_shadow_filter"] = "4",
             ["sun_shadow_distance"] = "200",
             ["tree_shadow_reach"] = "full",
-            ["placed_light_limit"] = "32",
+            ["placed_light_limit"] = "48",
             ["placed_shadow_limit"] = "4",
-            ["anisotropic_filtering"] = "4",
+            ["anisotropic_filtering"] = "16",
+            ["debanding"] = "true",
             ["tree_card_lod"] = "false",
             ["mesh_lod_pixels"] = "1",
             ["prop_cull_distance_scale"] = "1",

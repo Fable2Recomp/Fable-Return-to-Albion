@@ -640,6 +640,11 @@ public partial class Engine_PropStreamer : Node3D
             return 0f;
         }
 
+        if (extent > 0f && extent < 2.0f)
+        {
+            instance.Layers &= ~Refii.Level.Engine_ReflectionLayer.Mask;
+        }
+
         float spread = 0f;
         if (instance is MultiMeshInstance3D batch)
         {
@@ -1952,6 +1957,10 @@ public partial class Engine_PropStreamer : Node3D
                 {
                     Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out _);
                 }
+                if (Engine_BuildingOccluders.Enabled && !SwaysInWind(mesh))
+                {
+                    Engine_BuildingOccluders.PrepareForProp(mesh, virtualPath);
+                }
 
                 return mesh;
             }
@@ -1997,15 +2006,29 @@ public partial class Engine_PropStreamer : Node3D
     /// </summary>
     private static void AddBuildingOccluder(GeometryInstance3D instance, Mesh mesh, string path)
     {
-        if (Engine_BuildingOccluders.Enabled)
+        if (!Engine_BuildingOccluders.Enabled)
         {
-            Vector3 size = mesh.GetAabb().Size;
-            if (IsBuilding(instance, path, MathF.Max(size.X, MathF.Max(size.Y, size.Z))))
-            {
-                Engine_BuildingOccluders.Add(instance, mesh, instance is MultiMeshInstance3D placed
-                    ? Engine_PropShadow.StatedTransforms(placed.Multimesh) ?? BatchTransforms(placed.Multimesh)
-                    : null);
-            }
+            return;
+        }
+
+        // Guest-mutable MultiMesh batches (StaticTwins breakables/gates/walls) can hide individual
+        // instances at runtime without updating static child OccluderInstance3Ds.
+        if (instance.HasMeta(RecordsMeta))
+        {
+            return;
+        }
+
+        bool isFoliage = instance.Name.ToString().StartsWith("foliage", StringComparison.OrdinalIgnoreCase);
+        bool sways = mesh is ArrayMesh arrayMesh && SwaysInWind(arrayMesh);
+        IReadOnlyList<Transform3D>? placements = instance is MultiMeshInstance3D placed
+            ? Engine_PropShadow.StatedTransforms(placed.Multimesh) ?? BatchTransforms(placed.Multimesh)
+            : null;
+        Transform3D classifyTransform = placements is { Count: > 0 } ? placements[0] : instance.Transform;
+        Engine_BuildingOccluders.OccluderKind kind =
+            Engine_BuildingOccluders.ClassifyProp(path, mesh.GetAabb(), classifyTransform, isFoliage, sways);
+        if (kind != Engine_BuildingOccluders.OccluderKind.None)
+        {
+            Engine_BuildingOccluders.Add(instance, mesh, placements, kind);
         }
     }
 

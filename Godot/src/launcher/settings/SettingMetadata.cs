@@ -1132,6 +1132,23 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Night Aurora",
                 Order: 247, ContextualParentKey: "dynamic_sky_and_weather"),
 
+            ["ao_light_affect"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "AO Direct Light Attenuation",
+                "How strongly ambient occlusion (GTAO / SSAO and baked AO) attenuates direct lights in crevices.",
+                new NumericRange(0.0, 1.0, 0.05), Order: 846, HandledByLightingModal: true),
+            ["baked_ao_enabled"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Baked Ambient Occlusion",
+                "Pre-baked model self-AO and terrain ground contact AO.",
+                Order: 847, HandledByLightingModal: true),
+            ["baked_ao_strength"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Ambient Occlusion Strength",
+                "Multiplier on GTAO (SSAO) and baked ambient occlusion darkening.",
+                new NumericRange(0.0, 2.0, 0.05), Order: 848, HandledByLightingModal: true),
+            ["screen_space_ao"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "GTAO (Screen-Space AO / SSAO)",
+                "Real-time screen-space horizon GTAO crevice darkening in Modern mode.",
+                Order: 849, HandledByLightingModal: true),
+
             // Graphics — Advanced
             ["texture_orm_height_enabled"] = new(
                 SettingsTab.Graphics, "Advanced Texture & Material Tuning", SettingTier.Advanced, "Surface Parallax Height Maps",

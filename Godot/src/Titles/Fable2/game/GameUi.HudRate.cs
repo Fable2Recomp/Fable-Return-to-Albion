@@ -87,7 +87,8 @@ public partial class GameUi
             return;
         }
 
-        Camera3D? camera = GetViewport()?.GetCamera3D();
+        Camera3D? camera = (_spriteViews[0].Camera is { } viewCam && GodotObject.IsInstanceValid(viewCam) ? viewCam : null)
+            ?? GetViewport()?.GetCamera3D();
         Vector3 forward = camera is not null ? -camera.GlobalBasis.Z : Vector3.Zero;
         Vector3 origin = camera is not null ? camera.GlobalPosition : Vector3.Zero;
         float fov = camera?.Fov ?? 0f;

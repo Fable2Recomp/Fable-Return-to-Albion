@@ -103,6 +103,7 @@ public sealed partial class Engine_WaterReflection : Node
     private int _shared;
 
     private Camera3D? _view;
+    private Godot.Environment? _mirrorEnvironment;
 
     /// <summary>Beyond this, a mirror is a few pixels of sky: leave its last frame.</summary>
     private const float ReachMetres = 160f;
@@ -503,7 +504,7 @@ public sealed partial class Engine_WaterReflection : Node
             GuiDisableInput = true,
             HandleInputLocally = false,
             Msaa3D = Viewport.Msaa.Disabled,
-            UseOcclusionCulling = Refii.Level.Engine_BuildingOccluders.Enabled,
+            UseOcclusionCulling = false,
 
             // LINEAR, NOT DISPLAY-ENCODED. An LDR viewport's 3D output is clamped to 1 and
             // sRGB-encoded into RGBA8; the water samples it as the linear colour the title's
@@ -525,6 +526,7 @@ public sealed partial class Engine_WaterReflection : Node
             Near = view.Near,
             Far = MirrorFar(view.Far, spec),
             KeepAspect = Camera3D.KeepAspectEnum.Height,
+            Environment = SyncMirrorEnvironment(view),
             Current = true,
 
             // No Compositor and no Attributes on purpose — see the class comment. This camera
@@ -535,6 +537,64 @@ public sealed partial class Engine_WaterReflection : Node
         viewport.AddChild(camera);
         AddChild(viewport);
         return new MirrorRig { Viewport = viewport, Camera = camera };
+    }
+
+    private Godot.Environment? SyncMirrorEnvironment(Camera3D source)
+    {
+        Godot.Environment? worldEnv = source.GetViewport()?.World3D?.Environment
+            ?? source.Environment
+            ?? GetViewport()?.World3D?.Environment;
+        if (worldEnv is null)
+        {
+            return null;
+        }
+
+        _mirrorEnvironment ??= new Godot.Environment();
+        if (_mirrorEnvironment.BackgroundMode != worldEnv.BackgroundMode)
+            _mirrorEnvironment.BackgroundMode = worldEnv.BackgroundMode;
+        if (!ReferenceEquals(_mirrorEnvironment.Sky, worldEnv.Sky))
+            _mirrorEnvironment.Sky = worldEnv.Sky;
+        if (_mirrorEnvironment.BackgroundColor != worldEnv.BackgroundColor)
+            _mirrorEnvironment.BackgroundColor = worldEnv.BackgroundColor;
+        if (MathF.Abs(_mirrorEnvironment.BackgroundEnergyMultiplier - worldEnv.BackgroundEnergyMultiplier) > 1e-4f)
+            _mirrorEnvironment.BackgroundEnergyMultiplier = worldEnv.BackgroundEnergyMultiplier;
+        if (_mirrorEnvironment.AmbientLightSource != worldEnv.AmbientLightSource)
+            _mirrorEnvironment.AmbientLightSource = worldEnv.AmbientLightSource;
+        if (_mirrorEnvironment.AmbientLightColor != worldEnv.AmbientLightColor)
+            _mirrorEnvironment.AmbientLightColor = worldEnv.AmbientLightColor;
+        if (MathF.Abs(_mirrorEnvironment.AmbientLightEnergy - worldEnv.AmbientLightEnergy) > 1e-4f)
+            _mirrorEnvironment.AmbientLightEnergy = worldEnv.AmbientLightEnergy;
+        if (MathF.Abs(_mirrorEnvironment.AmbientLightSkyContribution - worldEnv.AmbientLightSkyContribution) > 1e-4f)
+            _mirrorEnvironment.AmbientLightSkyContribution = worldEnv.AmbientLightSkyContribution;
+        if (_mirrorEnvironment.TonemapMode != worldEnv.TonemapMode)
+            _mirrorEnvironment.TonemapMode = worldEnv.TonemapMode;
+        if (MathF.Abs(_mirrorEnvironment.TonemapExposure - worldEnv.TonemapExposure) > 1e-4f)
+            _mirrorEnvironment.TonemapExposure = worldEnv.TonemapExposure;
+        if (_mirrorEnvironment.FogEnabled != worldEnv.FogEnabled)
+            _mirrorEnvironment.FogEnabled = worldEnv.FogEnabled;
+        if (_mirrorEnvironment.FogEnabled)
+        {
+            if (_mirrorEnvironment.FogMode != worldEnv.FogMode)
+                _mirrorEnvironment.FogMode = worldEnv.FogMode;
+            if (_mirrorEnvironment.FogLightColor != worldEnv.FogLightColor)
+                _mirrorEnvironment.FogLightColor = worldEnv.FogLightColor;
+            if (MathF.Abs(_mirrorEnvironment.FogLightEnergy - worldEnv.FogLightEnergy) > 1e-4f)
+                _mirrorEnvironment.FogLightEnergy = worldEnv.FogLightEnergy;
+            if (MathF.Abs(_mirrorEnvironment.FogDensity - worldEnv.FogDensity) > 1e-6f)
+                _mirrorEnvironment.FogDensity = worldEnv.FogDensity;
+            if (MathF.Abs(_mirrorEnvironment.FogAerialPerspective - worldEnv.FogAerialPerspective) > 1e-4f)
+                _mirrorEnvironment.FogAerialPerspective = worldEnv.FogAerialPerspective;
+            if (MathF.Abs(_mirrorEnvironment.FogSkyAffect - worldEnv.FogSkyAffect) > 1e-4f)
+                _mirrorEnvironment.FogSkyAffect = worldEnv.FogSkyAffect;
+        }
+
+        // Mirrors never run froxel volumetric fog, SDFGI, SSAO, SSIL, or glow passes.
+        if (_mirrorEnvironment.VolumetricFogEnabled) _mirrorEnvironment.VolumetricFogEnabled = false;
+        if (_mirrorEnvironment.SdfgiEnabled) _mirrorEnvironment.SdfgiEnabled = false;
+        if (_mirrorEnvironment.SsaoEnabled) _mirrorEnvironment.SsaoEnabled = false;
+        if (_mirrorEnvironment.SsilEnabled) _mirrorEnvironment.SsilEnabled = false;
+        if (_mirrorEnvironment.GlowEnabled) _mirrorEnvironment.GlowEnabled = false;
+        return _mirrorEnvironment;
     }
 
     /// <summary>Updates Modern water bodies when <c>water_quality</c> changes live at runtime.</summary>
@@ -572,7 +632,7 @@ public sealed partial class Engine_WaterReflection : Node
                 primary.Viewport.Size = targetSize;
             }
             primary.Viewport.MeshLodThreshold = modernSpec.LodPixels;
-            primary.Viewport.UseOcclusionCulling = Refii.Level.Engine_BuildingOccluders.Enabled;
+            primary.Viewport.UseOcclusionCulling = false;
             primary.Camera.Far = MirrorFar(_view.Far, modernSpec);
             primary.RenderedFrame = int.MinValue;
             body.MirrorActiveOnReaders = false;
@@ -989,10 +1049,15 @@ public sealed partial class Engine_WaterReflection : Node
         {
             chosen.Viewport.MeshLodThreshold = spec.LodPixels;
         }
-        bool occlEnabled = Refii.Level.Engine_BuildingOccluders.Enabled;
-        if (chosen.Viewport.UseOcclusionCulling != occlEnabled)
+        if (chosen.Viewport.UseOcclusionCulling)
         {
-            chosen.Viewport.UseOcclusionCulling = occlEnabled;
+            chosen.Viewport.UseOcclusionCulling = false;
+        }
+
+        Godot.Environment? mirrorEnv = SyncMirrorEnvironment(source);
+        if (chosen.Camera.Environment != mirrorEnv)
+        {
+            chosen.Camera.Environment = mirrorEnv;
         }
 
         // THE SCREEN'S ASPECT. Both water shaders address the mirror by the screen position, so

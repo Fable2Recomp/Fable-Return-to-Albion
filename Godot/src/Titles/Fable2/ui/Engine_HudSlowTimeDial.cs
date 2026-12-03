@@ -68,13 +68,14 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 	private readonly float[] _lastStatedAngle = { float.NaN, float.NaN };
 	private readonly Color[] _lastTint = new Color[Segments];
 	private readonly Texture2D?[] _lastTexture = new Texture2D?[Segments];
+	private ulong _lastPlacedFrame = ulong.MaxValue;
 
 	public ulong VisualGeneration { get; private set; }
 
 	public override void _Ready()
 	{
-		// After the camera and before GameUi.DriveHudRate (875).
-		ProcessPriority = 870;
+		// Fallback after GameUi (875); Fable 2 invokes PlaceNow directly before DriveHudRate.
+		ProcessPriority = 880;
 		for (int i = 0; i < Segments; ++i)
 		{
 			var material = new ShaderMaterial { Shader = MarkerShader };
@@ -116,8 +117,20 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 	/// </summary>
 	public float PieceScale { get; set; } = 1f;
 
-	public override void _Process(double delta)
+	public override void _Process(double delta) => PlaceNow(delta);
+
+	/// <summary>
+	/// Places and animates the Time Control dial once per process frame.
+	/// </summary>
+	public void PlaceNow(double delta)
 	{
+		ulong frame = Engine.GetProcessFrames();
+		if (_lastPlacedFrame == frame)
+		{
+			return;
+		}
+		_lastPlacedFrame = frame;
+
 		if (_dial is not { } dial || dial.Alpha <= 0.004f)
 		{
 			_drawnAngle[0] = float.NaN;

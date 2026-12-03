@@ -202,13 +202,15 @@ public sealed partial class Engine_HudReticule : Node3D
 	private readonly Vector2?[] _last = new Vector2?[2];
 	private readonly float[] _drawnIntro = new float[2];
 	private readonly float[] _drawnProgress = new float[2];
+	private ulong _lastPlacedFrame = ulong.MaxValue;
 
 	public ulong VisualGeneration { get; private set; }
 
 	public override void _Ready()
 	{
-		// After the camera and before GameUi.DriveHudRate (875) — see Engine_HudWorldSprites._Ready.
-		ProcessPriority = 870;
+		// Fallback after GameUi (875): Fable 2 invokes PlaceNow directly inside DriveWorldIcons
+		// right before DriveHudRate, while Fable 3 relies on this fallback after priority-0 _Process.
+		ProcessPriority = 880;
 		ArgumentNullException.ThrowIfNull(Look);
 		_quads = new MeshInstance3D[2, Petals];
 		_materials = new ShaderMaterial[2, Petals];
@@ -268,8 +270,20 @@ public sealed partial class Engine_HudReticule : Node3D
 	/// </summary>
 	public float PieceScale { get; set; } = 1f;
 
-	public override void _Process(double delta)
+	public override void _Process(double delta) => PlaceNow(delta);
+
+	/// <summary>
+	/// Places active aim reticules at interpolated host frame rate, once per process frame.
+	/// </summary>
+	public void PlaceNow(double delta)
 	{
+		ulong frame = Engine.GetProcessFrames();
+		if (_lastPlacedFrame == frame)
+		{
+			return;
+		}
+		_lastPlacedFrame = frame;
+
 		uint currentMouseSeq = Refii.Game.GameWorld.MouseLookSequence;
 		ulong nowUsec = Refii.Entities.Engine_DrawnFrame.NowUsec;
 		double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Godot;
 using Refii.Core;
 
@@ -58,11 +59,29 @@ public static class Engine_BuildingOccluders
 		}
 	});
 
-	private readonly record struct PendingTerrainMesh(Vector3[] Vertices, int[] Indices);
+	internal enum OccluderKind
+	{
+		None,
+		ArchitectureMesh,
+		ConservativeBoxOrSlabs,
+	}
 
-	private static readonly Dictionary<Mesh, ArrayOccluder3D[]> Shapes = new();
-	private static readonly Dictionary<Mesh, PendingTerrainMesh> PendingTerrain = new();
-	private static readonly Queue<(GeometryInstance3D Instance, Mesh Mesh, IReadOnlyList<Transform3D>? Placements, bool TrackForAuto)> Pending = new();
+	private sealed record PendingTerrainMesh(Vector3[] Vertices, int[] Indices);
+
+	private sealed class CachedOccluderShape
+	{
+		public readonly OccluderKind Kind;
+		public Aabb[]? InscribedBoxes;
+		public List<(Vector3[] Vertices, int[] Triangles, int SurfaceIndex)>? PreparedSurfaces;
+		public (Occluder3D Shape, Vector3 Offset)[]? NativeShapes;
+		public int TriangleCount;
+
+		public CachedOccluderShape(OccluderKind kind) => Kind = kind;
+	}
+
+	private static readonly ConditionalWeakTable<Mesh, CachedOccluderShape> ShapeCache = new();
+	private static readonly ConditionalWeakTable<Mesh, PendingTerrainMesh> PendingTerrain = new();
+	private static readonly Queue<(GeometryInstance3D Instance, Mesh Mesh, IReadOnlyList<Transform3D>? Placements, OccluderKind Kind, bool TrackForAuto)> Pending = new();
 	private static readonly List<(GeometryInstance3D Owner, Aabb[] Boxes)> PlacedBoxes = new();
 
 	/// <summary>Main-thread time per frame for making occluders: a region holds hundreds.</summary>
@@ -73,6 +92,9 @@ public static class Engine_BuildingOccluders
 	private static bool _active;
 	private static bool _tuned;
 	private static long _lastCheck;
+
+	/// <summary>Whether Auto or On mode currently activates occlusion culling on the viewports.</summary>
+	internal static bool IsActive => !Auto || _active;
 
 	/// <summary>Occluders made, and their triangles, for the debug channel.</summary>
 	public static int Placed;
@@ -149,7 +171,466 @@ public static class Engine_BuildingOccluders
 	public static void TickAuto() => Tick();
 
 	internal const int MinSimplifyTriangles = 120;
-	internal const float TerrainMinReliefMetres = 6.0f;
+	internal const float TerrainMinReliefMetres = 3.0f;
+	internal const float MinMicroSurfaceDiagonal = 1.5f;
+	private const int VoxelGridSize = 8;
+
+	private static readonly string[] NonOccluderTokens =
+	{
+		"water", "glass", "windowpane", "fx_", "particle", "decal",
+		"cloth", "banner", "flag", "lantern", "lamp", "torch", "candle",
+		"rope", "chain", "grate", "railing", "ladder", "sign", "ivy",
+		"vine", "shrub", "bush", "fern", "grass", "flower",
+	};
+
+	/// <summary>
+	/// Classifies a rigid prop into architectural border-locked mesh occluder,
+	/// conservative inscribed box/slab occluder, or none. Pure managed.
+	/// </summary>
+	internal static OccluderKind ClassifyProp(
+		string? modelPath,
+		Aabb localAabb,
+		Transform3D instanceTransform,
+		bool isFoliage,
+		bool swaysInWind)
+	{
+		if (isFoliage || swaysInWind)
+		{
+			return OccluderKind.None;
+		}
+
+		string path = modelPath ?? string.Empty;
+		if (Engine_PropStreamer.IsInteriorMeshPath(path))
+		{
+			return OccluderKind.None;
+		}
+
+		Vector3 absScale = new(
+			instanceTransform.Basis.Column0.Length(),
+			instanceTransform.Basis.Column1.Length(),
+			instanceTransform.Basis.Column2.Length());
+		Vector3 worldSize = localAabb.Size * absScale;
+		float maxExtent = MathF.Max(worldSize.X, MathF.Max(worldSize.Y, worldSize.Z));
+		if (!float.IsFinite(maxExtent) || maxExtent < 2.5f)
+		{
+			return OccluderKind.None;
+		}
+
+		if (Engine_PropStreamer.IsBuildingPath(path, maxExtent))
+		{
+			return OccluderKind.ArchitectureMesh;
+		}
+
+		string lower = path.Replace('\\', '/').ToLowerInvariant();
+		foreach (string token in NonOccluderTokens)
+		{
+			if (lower.Contains(token, StringComparison.Ordinal))
+			{
+				return OccluderKind.None;
+			}
+		}
+
+		return OccluderKind.ConservativeBoxOrSlabs;
+	}
+
+	/// <summary>
+	/// Builds up to <paramref name="maxBoxes"/> strictly inscribed local-space AABBs inside an
+	/// opaque triangle mesh using an 8x8x8 3-axis parity occupancy grid (plus open-bottom support),
+	/// greedy max-volume cuboid extraction, and inward margin shrinking so windows/arches/openings
+	/// are never sealed. Pure managed, zero native Godot calls.
+	/// </summary>
+	internal static Aabb[] BuildConservativeInscribedBoxes(
+		Vector3[] weldedVertices,
+		int[] weldedTriangles,
+		int maxBoxes = 3)
+	{
+		if (weldedVertices.Length < 4 || weldedTriangles.Length < 12 || maxBoxes <= 0)
+		{
+			return Array.Empty<Aabb>();
+		}
+
+		Vector3 min = weldedVertices[0];
+		Vector3 max = weldedVertices[0];
+		for (int i = 1; i < weldedVertices.Length; i++)
+		{
+			min = min.Min(weldedVertices[i]);
+			max = max.Max(weldedVertices[i]);
+		}
+
+		Vector3 size = max - min;
+		if (size.X < 0.35f || size.Y < 0.35f || size.Z < 0.35f ||
+			!size.IsFinite())
+		{
+			return Array.Empty<Aabb>();
+		}
+
+		const int n = VoxelGridSize;
+		Vector3 step = size / n;
+		float padX = step.X * 0.1f;
+		float padY = step.Y * 0.1f;
+		float padZ = step.Z * 0.1f;
+		float jitterY = step.Y * 0.00713f;
+		float jitterZ = step.Z * 0.00917f;
+		float jitterX = step.X * 0.00829f;
+
+		var hitsX = new List<float>(8);
+		var hitsY = new List<float>(8);
+		var hitsZ = new List<float>(8);
+
+		bool[,,] solidX = new bool[n, n, n];
+		bool[,,] solidZ = new bool[n, n, n];
+		bool[,] closedX = new bool[n, n];
+		bool[,] closedZ = new bool[n, n];
+
+		for (int gy = 0; gy < n; gy++)
+		{
+			float py = min.Y + ((gy + 0.5f) * step.Y) + jitterY;
+			for (int gz = 0; gz < n; gz++)
+			{
+				float pz = min.Z + ((gz + 0.5f) * step.Z) + jitterZ;
+				hitsX.Clear();
+				CollectAxisHits(weldedVertices, weldedTriangles, axis: 0, py, pz, hitsX);
+				if (hitsX.Count >= 2 && (hitsX.Count & 1) == 0)
+				{
+					hitsX.Sort();
+					closedX[gy, gz] = true;
+					for (int gx = 0; gx < n; gx++)
+					{
+						float u0 = min.X + (gx * step.X) + padX;
+						float u1 = min.X + ((gx + 1) * step.X) - padX;
+						solidX[gx, gy, gz] = IntervalContains(hitsX, u0, u1);
+					}
+				}
+			}
+		}
+
+		for (int gx = 0; gx < n; gx++)
+		{
+			float px = min.X + ((gx + 0.5f) * step.X) + jitterX;
+			for (int gy = 0; gy < n; gy++)
+			{
+				float py = min.Y + ((gy + 0.5f) * step.Y) + jitterY;
+				hitsZ.Clear();
+				CollectAxisHits(weldedVertices, weldedTriangles, axis: 2, px, py, hitsZ);
+				if (hitsZ.Count >= 2 && (hitsZ.Count & 1) == 0)
+				{
+					hitsZ.Sort();
+					closedZ[gx, gy] = true;
+					for (int gz = 0; gz < n; gz++)
+					{
+						float u0 = min.Z + (gz * step.Z) + padZ;
+						float u1 = min.Z + ((gz + 1) * step.Z) - padZ;
+						solidZ[gx, gy, gz] = IntervalContains(hitsZ, u0, u1);
+					}
+				}
+			}
+		}
+
+		byte[,] zBits = new byte[n, n];
+		for (int gx = 0; gx < n; gx++)
+		{
+			float px = min.X + ((gx + 0.5f) * step.X) + jitterX;
+			for (int gz = 0; gz < n; gz++)
+			{
+				float pz = min.Z + ((gz + 0.5f) * step.Z) + jitterZ;
+				hitsY.Clear();
+				CollectAxisHits(weldedVertices, weldedTriangles, axis: 1, pz, px, hitsY);
+				if (hitsY.Count == 0)
+				{
+					continue;
+				}
+
+				hitsY.Sort();
+				bool evenY = (hitsY.Count & 1) == 0;
+				bool openBottomTopCap = hitsY.Count == 1;
+				if (!evenY && !openBottomTopCap)
+				{
+					continue;
+				}
+
+				byte colMask = 0;
+				for (int gy = 0; gy < n; gy++)
+				{
+					if (!solidX[gx, gy, gz] || !solidZ[gx, gy, gz] ||
+						!closedX[gy, gz] || !closedZ[gx, gy])
+					{
+						continue;
+					}
+
+					float y0 = min.Y + (gy * step.Y) + padY;
+					float y1 = min.Y + ((gy + 1) * step.Y) - padY;
+					bool insideY = evenY
+						? IntervalContains(hitsY, y0, y1)
+						: (y1 <= hitsY[0] && y0 >= min.Y - 1e-4f);
+					if (insideY)
+					{
+						colMask |= (byte)(1 << gy);
+					}
+				}
+
+				// Transpose into zBits[gx, gy] so bit gz represents z.
+				for (int gy = 0; gy < n; gy++)
+				{
+					if ((colMask & (1 << gy)) != 0)
+					{
+						zBits[gx, gy] |= (byte)(1 << gz);
+					}
+				}
+			}
+		}
+
+		var result = new List<Aabb>(maxBoxes);
+		byte[] rowY = new byte[n];
+		for (int b = 0; b < maxBoxes; b++)
+		{
+			float bestVol = 0f;
+			Aabb bestBox = default;
+			int bx0 = 0, bx1 = -1, by0 = 0, by1 = -1, bz0 = 0, bz1 = -1;
+
+			for (int x0 = 0; x0 < n; x0++)
+			{
+				for (int y = 0; y < n; y++)
+				{
+					rowY[y] = zBits[x0, y];
+				}
+
+				for (int x1 = x0; x1 < n; x1++)
+				{
+					if (x1 > x0)
+					{
+						for (int y = 0; y < n; y++)
+						{
+							rowY[y] &= zBits[x1, y];
+						}
+					}
+
+					float sx = (x1 - x0 + 1) * step.X;
+					if (sx < 0.35f)
+					{
+						continue;
+					}
+
+					for (int y0 = 0; y0 < n; y0++)
+					{
+						byte mask = 0xFF;
+						for (int y1 = y0; y1 < n; y1++)
+						{
+							mask &= rowY[y1];
+							if (mask == 0)
+							{
+								break;
+							}
+
+							float sy = (y1 - y0 + 1) * step.Y;
+							if (sy < 0.35f)
+							{
+								continue;
+							}
+
+							if (!TryLongestRun(mask, out int z0, out int z1))
+							{
+								continue;
+							}
+
+							float sz = (z1 - z0 + 1) * step.Z;
+							if (!TryShrinkInscribed(
+								min, step, x0, x1, y0, y1, z0, z1, out Aabb candidate, out float vol))
+							{
+								continue;
+							}
+
+							if (vol > bestVol)
+							{
+								bestVol = vol;
+								bestBox = candidate;
+								bx0 = x0;
+								bx1 = x1;
+								by0 = y0;
+								by1 = y1;
+								bz0 = z0;
+								bz1 = z1;
+							}
+						}
+					}
+				}
+			}
+
+			if (bestVol <= 0f || bx1 < bx0)
+			{
+				break;
+			}
+
+			result.Add(bestBox);
+			byte clearMask = 0;
+			for (int z = bz0; z <= bz1; z++)
+			{
+				clearMask |= (byte)(1 << z);
+			}
+			clearMask = (byte)~clearMask;
+			for (int x = bx0; x <= bx1; x++)
+			{
+				for (int y = by0; y <= by1; y++)
+				{
+					zBits[x, y] &= clearMask;
+				}
+			}
+		}
+
+		return result.ToArray();
+	}
+
+	private static void CollectAxisHits(
+		Vector3[] vertices,
+		int[] triangles,
+		int axis,
+		float pV,
+		float pW,
+		List<float> hits)
+	{
+		for (int t = 0; t + 2 < triangles.Length; t += 3)
+		{
+			Vector3 a = vertices[triangles[t]];
+			Vector3 b = vertices[triangles[t + 1]];
+			Vector3 c = vertices[triangles[t + 2]];
+
+			float aU, aV, aW, bU, bV, bW, cU, cV, cW;
+			if (axis == 0)
+			{
+				aU = a.X; aV = a.Y; aW = a.Z;
+				bU = b.X; bV = b.Y; bW = b.Z;
+				cU = c.X; cV = c.Y; cW = c.Z;
+			}
+			else if (axis == 1)
+			{
+				// (V, W) = (Z, X)
+				aU = a.Y; aV = a.Z; aW = a.X;
+				bU = b.Y; bV = b.Z; bW = b.X;
+				cU = c.Y; cV = c.Z; cW = c.X;
+			}
+			else
+			{
+				// (V, W) = (X, Y)
+				aU = a.Z; aV = a.X; aW = a.Y;
+				bU = b.Z; bV = b.X; bW = b.Y;
+				cU = c.Z; cV = c.X; cW = c.Y;
+			}
+
+			float minV = MathF.Min(aV, MathF.Min(bV, cV));
+			float maxV = MathF.Max(aV, MathF.Max(bV, cV));
+			if (pV < minV || pV > maxV)
+			{
+				continue;
+			}
+
+			float minW = MathF.Min(aW, MathF.Min(bW, cW));
+			float maxW = MathF.Max(aW, MathF.Max(bW, cW));
+			if (pW < minW || pW > maxW)
+			{
+				continue;
+			}
+
+			float d0 = ((bV - aV) * (pW - aW)) - ((bW - aW) * (pV - aV));
+			float d1 = ((cV - bV) * (pW - bW)) - ((cW - bW) * (pV - bV));
+			float d2 = ((aV - cV) * (pW - cW)) - ((aW - cW) * (pV - cV));
+			float area = d0 + d1 + d2;
+			if (MathF.Abs(area) <= 1e-10f)
+			{
+				continue;
+			}
+
+			bool inside = area > 0f
+				? (d0 >= 0f && d1 >= 0f && d2 >= 0f)
+				: (d0 <= 0f && d1 <= 0f && d2 <= 0f);
+			if (!inside)
+			{
+				continue;
+			}
+
+			hits.Add(((d1 * aU) + (d2 * bU) + (d0 * cU)) / area);
+		}
+	}
+
+	private static bool IntervalContains(List<float> sortedHits, float u0, float u1)
+	{
+		for (int i = 0; i + 1 < sortedHits.Count; i += 2)
+		{
+			if (sortedHits[i] <= u0 && u1 <= sortedHits[i + 1])
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool TryLongestRun(byte mask, out int z0, out int z1)
+	{
+		int bestLen = 0;
+		z0 = 0;
+		z1 = -1;
+		int curStart = -1;
+		for (int z = 0; z < VoxelGridSize; z++)
+		{
+			if ((mask & (1 << z)) != 0)
+			{
+				if (curStart < 0)
+				{
+					curStart = z;
+				}
+				int len = z - curStart + 1;
+				if (len > bestLen)
+				{
+					bestLen = len;
+					z0 = curStart;
+					z1 = z;
+				}
+			}
+			else
+			{
+				curStart = -1;
+			}
+		}
+
+		return bestLen > 0;
+	}
+
+	private static bool TryShrinkInscribed(
+		Vector3 min, Vector3 step,
+		int x0, int x1, int y0, int y1, int z0, int z1,
+		out Aabb box, out float volume)
+	{
+		Vector3 bMin = new(min.X + (x0 * step.X), min.Y + (y0 * step.Y), min.Z + (z0 * step.Z));
+		Vector3 bMax = new(min.X + ((x1 + 1) * step.X), min.Y + ((y1 + 1) * step.Y), min.Z + ((z1 + 1) * step.Z));
+		Vector3 rawSize = bMax - bMin;
+		Vector3 shrink = new(
+			MathF.Max(0.05f, rawSize.X * 0.04f),
+			MathF.Max(0.05f, rawSize.Y * 0.04f),
+			MathF.Max(0.05f, rawSize.Z * 0.04f));
+		Vector3 shrunkPos = bMin + shrink;
+		Vector3 shrunkSize = rawSize - (shrink * 2f);
+		float minThickness = MathF.Min(shrunkSize.X, MathF.Min(shrunkSize.Y, shrunkSize.Z));
+		if (minThickness < 0.25f)
+		{
+			box = default;
+			volume = 0f;
+			return false;
+		}
+
+		float areaXY = shrunkSize.X * shrunkSize.Y;
+		float areaXZ = shrunkSize.X * shrunkSize.Z;
+		float areaYZ = shrunkSize.Y * shrunkSize.Z;
+		float maxFaceArea = MathF.Max(areaXY, MathF.Max(areaXZ, areaYZ));
+		if (maxFaceArea < 2.0f)
+		{
+			box = default;
+			volume = 0f;
+			return false;
+		}
+
+		box = new Aabb(shrunkPos, shrunkSize);
+		volume = shrunkSize.X * shrunkSize.Y * shrunkSize.Z;
+		return true;
+	}
 
 	/// <summary>
 	/// Builds a pure-managed conservative 4x4 grid lower-envelope occluder hull (32 triangles) from
@@ -300,13 +781,10 @@ public static class Engine_BuildingOccluders
 			return;
 		}
 
-		lock (PendingTerrain)
-		{
-			PendingTerrain[mesh] = new PendingTerrainMesh(hull.Vertices, hull.Indices);
-		}
+		PendingTerrain.AddOrUpdate(mesh, new PendingTerrainMesh(hull.Vertices, hull.Indices));
 	}
 
-	/// <summary>Queues a heightfield terrain chunk that already recorded an occluder shape (excluded from Auto proximity tracking).</summary>
+	/// <summary>Queues a heightfield terrain chunk that already recorded an occluder shape (participates in Auto proximity tracking).</summary>
 	public static void AddTerrainChunk(GeometryInstance3D instance, ArrayMesh mesh)
 	{
 		if (!Enabled)
@@ -314,71 +792,82 @@ public static class Engine_BuildingOccluders
 			return;
 		}
 
-		bool hasShape;
-		lock (PendingTerrain)
-		{
-			hasShape = PendingTerrain.ContainsKey(mesh);
-		}
-		if (!hasShape)
-		{
-			lock (Shapes)
-			{
-				hasShape = Shapes.ContainsKey(mesh);
-			}
-		}
-
+		bool hasShape = PendingTerrain.TryGetValue(mesh, out _) || ShapeCache.TryGetValue(mesh, out _);
 		if (hasShape)
 		{
-			Pending.Enqueue((instance, mesh, null, false));
+			Pending.Enqueue((instance, mesh, null, OccluderKind.ArchitectureMesh, true));
 		}
 	}
 
 	internal static bool ShouldOccludeTerrainRelief(float heightMetres, float footprintAreaSq) =>
 		heightMetres >= TerrainMinReliefMetres && footprintAreaSq >= 16f;
 
-	internal static int[] SelectCoarsestLod(Godot.Collections.Dictionary? lods, int[] fallbackIndices)
+	/// <summary>
+	/// Precomputes pure-managed occluder payloads (<see cref="CachedOccluderShape.InscribedBoxes"/> or
+	/// welded architectural surfaces) on prefetch workers while <see cref="Refii.Models.Engine_MdlSurfaceArrays"/>
+	/// still holds CPU surface arrays before region <c>ForgetMeshCopies</c> runs. Thread-safe.
+	/// </summary>
+	internal static void PrepareForProp(ArrayMesh mesh, string modelPath)
 	{
-		if (lods is null || lods.Count == 0)
-		{
-			return fallbackIndices;
-		}
-
-		float maxEdge = float.NegativeInfinity;
-		int[]? coarsest = null;
-		foreach (KeyValuePair<Variant, Variant> entry in lods)
-		{
-			float edge = entry.Key.AsSingle();
-			int[] indices = entry.Value.AsInt32Array();
-			if (indices.Length >= 36 && edge > maxEdge)
-			{
-				maxEdge = edge;
-				coarsest = indices;
-			}
-		}
-
-		return coarsest ?? fallbackIndices;
-	}
-
-	/// <summary>Queues a streamed building prop for its occluders, one per placement.</summary>
-	/// <param name="instance">The prop node, already holding <paramref name="mesh"/>.</param>
-	/// <param name="mesh">Its model.</param>
-	/// <param name="placements">A batch's instance transforms in its local space; null for a single node.</param>
-	public static void Add(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
-	{
-		if (!Enabled)
+		if (!Enabled || ShapeCache.TryGetValue(mesh, out _))
 		{
 			return;
 		}
 
+		OccluderKind kind = ClassifyProp(modelPath, mesh.GetAabb(), Transform3D.Identity, isFoliage: false, swaysInWind: false);
+		if (kind == OccluderKind.None)
+		{
+			return;
+		}
+
+		CachedOccluderShape cached = BuildManagedPayload(mesh, kind);
+		lock (ShapeCache)
+		{
+			if (!ShapeCache.TryGetValue(mesh, out _))
+			{
+				ShapeCache.AddOrUpdate(mesh, cached);
+			}
+		}
+	}
+
+	/// <summary>Queues a streamed prop for its occluders, one per placement.</summary>
+	public static void Add(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements)
+	{
 		string modelPath = instance.HasMeta(Engine_PropStreamer.ModelPathMeta)
 			? instance.GetMeta(Engine_PropStreamer.ModelPathMeta, string.Empty).AsString()
 			: mesh.ResourceName;
-		if (Engine_PropStreamer.IsInteriorMeshPath(modelPath))
+		Transform3D classifyTransform = placements is { Count: > 0 } ? MaxScaleTransform(placements) : instance.Transform;
+		OccluderKind kind = ClassifyProp(modelPath, mesh.GetAabb(), classifyTransform, isFoliage: false, swaysInWind: false);
+		Add(instance, mesh, placements, kind);
+	}
+
+	internal static void Add(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements, OccluderKind kind)
+	{
+		if (!Enabled || kind == OccluderKind.None)
 		{
 			return;
 		}
 
-		Pending.Enqueue((instance, mesh, placements, true));
+		Pending.Enqueue((instance, mesh, placements, kind, true));
+	}
+
+	private static Transform3D MaxScaleTransform(IReadOnlyList<Transform3D> placements)
+	{
+		Transform3D best = placements[0];
+		float bestSq = MaxAxisLenSq(best.Basis);
+		for (int i = 1; i < placements.Count; i++)
+		{
+			float sq = MaxAxisLenSq(placements[i].Basis);
+			if (sq > bestSq)
+			{
+				bestSq = sq;
+				best = placements[i];
+			}
+		}
+		return best;
+
+		static float MaxAxisLenSq(Basis b) =>
+			MathF.Max(b.Column0.LengthSquared(), MathF.Max(b.Column1.LengthSquared(), b.Column2.LengthSquared()));
 	}
 
 	/// <summary>Makes queued occluders within the frame's budget; the prop streamer calls it each frame.</summary>
@@ -389,18 +878,45 @@ public static class Engine_BuildingOccluders
 		while (Pending.Count > 0 &&
 			System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BudgetMs)
 		{
-			(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements, bool trackForAuto) = Pending.Dequeue();
+			(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements, OccluderKind kind, bool trackForAuto) = Pending.Dequeue();
 			if (GodotObject.IsInstanceValid(instance) && instance.IsInsideTree())
 			{
-				Place(instance, mesh, placements, trackForAuto);
+				Place(instance, mesh, placements, kind, trackForAuto);
 			}
 		}
 	}
 
-	private static void Place(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements, bool trackForAuto)
+	private static void SyncViewportOcclusion(Viewport? primary, bool enabled)
 	{
-		ArrayOccluder3D[] shapes = Shape(mesh);
-		if (shapes.Length == 0)
+		if (primary is not null && GodotObject.IsInstanceValid(primary) && primary.UseOcclusionCulling != enabled)
+		{
+			primary.UseOcclusionCulling = enabled;
+		}
+
+		if (Engine_Views.FirstViewport is { } first &&
+			GodotObject.IsInstanceValid(first) &&
+			first.UseOcclusionCulling != enabled)
+		{
+			first.UseOcclusionCulling = enabled;
+		}
+
+		if (Engine_Views.SecondViewport is { } second &&
+			GodotObject.IsInstanceValid(second) &&
+			second.UseOcclusionCulling != enabled)
+		{
+			second.UseOcclusionCulling = enabled;
+		}
+	}
+
+	private static void Place(
+		GeometryInstance3D instance,
+		Mesh mesh,
+		IReadOnlyList<Transform3D>? placements,
+		OccluderKind kind,
+		bool trackForAuto)
+	{
+		CachedOccluderShape cached = Shape(mesh, kind);
+		if (cached.NativeShapes is null || cached.NativeShapes.Length == 0)
 		{
 			return;
 		}
@@ -408,17 +924,25 @@ public static class Engine_BuildingOccluders
 		int count = placements?.Count ?? 1;
 		for (int i = 0; i < count; i++)
 		{
-			foreach (ArrayOccluder3D shape in shapes)
+			Transform3D instanceXform = placements?[i] ?? Transform3D.Identity;
+			foreach ((Occluder3D shape, Vector3 offset) in cached.NativeShapes)
 			{
+				Transform3D childXform = offset.IsZeroApprox()
+					? instanceXform
+					: instanceXform * new Transform3D(Basis.Identity, offset);
 				instance.AddChild(new OccluderInstance3D
 				{
 					Occluder = shape,
-					Transform = placements?[i] ?? Transform3D.Identity,
+					Transform = childXform,
 				});
 			}
 		}
 
 		Placed += count;
+		if (cached.TriangleCount > 0)
+		{
+			System.Threading.Interlocked.Add(ref Triangles, (long)count * cached.TriangleCount);
+		}
 		if (trackForAuto)
 		{
 			Track(instance, mesh, placements);
@@ -428,14 +952,14 @@ public static class Engine_BuildingOccluders
 			Tune();
 		}
 
-		// The window draws the world; the occluders mean nothing until its viewport tests them.
-		if (!Auto && instance.GetViewport() is { UseOcclusionCulling: false } viewport)
+		// The window (and split viewports) draw the world; occluders mean nothing until viewports test them.
+		if (!Auto)
 		{
-			viewport.UseOcclusionCulling = true;
+			SyncViewportOcclusion(instance.GetViewport(), true);
 		}
 	}
 
-	/// <summary>Tracks a building's occluders just placed for distance-based auto toggling.</summary>
+	/// <summary>Tracks an occluder owner just placed for distance-based auto toggling.</summary>
 	public static void Track(GeometryInstance3D owner, Mesh mesh, IReadOnlyList<Transform3D>? placements)
 	{
 		Tune();
@@ -485,7 +1009,18 @@ public static class Engine_BuildingOccluders
 	/// <summary>Auto's check, from Pump or TickAuto each frame; inspects every quarter second.</summary>
 	public static void Tick()
 	{
-		if (!Auto || _viewport is null)
+		if (!Auto)
+		{
+			return;
+		}
+
+		Viewport? primary = _viewport is not null && GodotObject.IsInstanceValid(_viewport)
+			? _viewport
+			: Engine_Views.FirstViewport;
+		Viewport? secondary = Engine_Views.SecondViewport is { } second && GodotObject.IsInstanceValid(second)
+			? second
+			: null;
+		if (primary is null && secondary is null)
 		{
 			return;
 		}
@@ -498,18 +1033,17 @@ public static class Engine_BuildingOccluders
 
 		_lastCheck = now;
 
-		if (!GodotObject.IsInstanceValid(_viewport))
-		{
-			_viewport = null;
-			return;
-		}
-
-		if (_viewport.GetCamera3D() is not { } camera)
+		Camera3D? cam1 = primary?.GetCamera3D();
+		Camera3D? cam2 = secondary?.GetCamera3D();
+		if (cam1 is null && cam2 is null)
 		{
 			return;
 		}
 
-		Vector3 eye = camera.GlobalPosition;
+		Vector3 eye1 = cam1?.GlobalPosition ?? Vector3.Zero;
+		Vector3 eye2 = cam2?.GlobalPosition ?? Vector3.Zero;
+		bool hasCam1 = cam1 is not null;
+		bool hasCam2 = cam2 is not null;
 		float nearest = float.PositiveInfinity;
 		for (int i = PlacedBoxes.Count - 1; i >= 0; i--)
 		{
@@ -519,10 +1053,15 @@ public static class Engine_BuildingOccluders
 				PlacedBoxes.RemoveAt(i);
 				continue;
 			}
+			if (!owner.IsVisibleInTree())
+			{
+				continue;
+			}
 
 			foreach (Aabb box in boxes)
 			{
-				nearest = MathF.Min(nearest, Distance(box, eye));
+				if (hasCam1) nearest = MathF.Min(nearest, Distance(box, eye1));
+				if (hasCam2) nearest = MathF.Min(nearest, Distance(box, eye2));
 			}
 		}
 
@@ -530,9 +1069,13 @@ public static class Engine_BuildingOccluders
 		if (want != _active)
 		{
 			_active = want;
-			_viewport.UseOcclusionCulling = want;
+			SyncViewportOcclusion(primary, want);
 			GD.Print($"[occlusion] auto {(want ? "on" : "off")}, nearest occluder "
 				+ (float.IsFinite(nearest) ? $"{nearest:0} m" : "none"));
+		}
+		else
+		{
+			SyncViewportOcclusion(primary, _active);
 		}
 	}
 
@@ -540,41 +1083,13 @@ public static class Engine_BuildingOccluders
 
 	internal static void SetActiveForTests(bool active) => _active = active;
 
-	/// <summary>The mesh's solid simplified border-locked triangles as occluders of at most <see cref="ChunkVertices"/> each. Main thread only.</summary>
-	private static ArrayOccluder3D[] Shape(Mesh mesh)
+	private static CachedOccluderShape BuildManagedPayload(Mesh mesh, OccluderKind kind)
 	{
-		lock (Shapes)
-		{
-			if (Shapes.TryGetValue(mesh, out ArrayOccluder3D[]? cached))
-			{
-				return cached;
-			}
-		}
+		var payload = new CachedOccluderShape(kind);
+		var allVertices = new List<Vector3>();
+		var allIndices = new List<int>();
+		var surfaces = new List<(Vector3[] Vertices, int[] Triangles, int SurfaceIndex)>();
 
-		PendingTerrainMesh pendingTerrain;
-		bool hasPendingTerrain;
-		lock (PendingTerrain)
-		{
-			hasPendingTerrain = PendingTerrain.Remove(mesh, out pendingTerrain);
-		}
-
-		if (hasPendingTerrain)
-		{
-			var hullShape = new ArrayOccluder3D();
-			hullShape.SetArrays(pendingTerrain.Vertices, pendingTerrain.Indices);
-			System.Threading.Interlocked.Add(ref Triangles, pendingTerrain.Indices.Length / 3);
-			ArrayOccluder3D[] hullResult = { hullShape };
-			lock (Shapes)
-			{
-				Shapes[mesh] = hullResult;
-			}
-			return hullResult;
-		}
-
-		var shapes = new List<ArrayOccluder3D>();
-		var chunkVertices = new List<Vector3>();
-		var chunkIndices = new List<int>();
-		var remap = new Dictionary<int, int>();
 		for (int s = 0; s < mesh.GetSurfaceCount(); s++)
 		{
 			if ((mesh is ArrayMesh arrayMesh && arrayMesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles) ||
@@ -583,10 +1098,23 @@ public static class Engine_BuildingOccluders
 				continue;
 			}
 
-			// The builder's own CPU copy: SurfaceGetArrays is a GPU readback (Engine_MdlSurfaceArrays).
-			Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(mesh, s);
-			if (arrays.Count <= (int)Mesh.ArrayType.Index ||
-				arrays[(int)Mesh.ArrayType.Vertex].Obj is not Vector3[] source)
+			if (!Refii.Models.Engine_MdlSurfaceArrays.TryGetRecorded(mesh, s, out Godot.Collections.Array? arrays) ||
+				arrays is null ||
+				arrays.Count <= (int)Mesh.ArrayType.Index ||
+				arrays[(int)Mesh.ArrayType.Vertex].Obj is not Vector3[] source ||
+				source.Length < 3)
+			{
+				continue;
+			}
+
+			Vector3 sMin = source[0], sMax = source[0];
+			for (int i = 1; i < source.Length; i++)
+			{
+				sMin = sMin.Min(source[i]);
+				sMax = sMax.Max(source[i]);
+			}
+
+			if ((sMax - sMin).Length() < MinMicroSurfaceDiagonal)
 			{
 				continue;
 			}
@@ -595,18 +1123,191 @@ public static class Engine_BuildingOccluders
 				? given
 				: Enumerable.Range(0, source.Length - source.Length % 3).ToArray();
 			(Vector3[] weldedVertices, int[] weldedTriangles) = WeldPositions(source, rawTriangles);
-			int[] triangles = SimplifySurfaceTriangles(weldedVertices, weldedTriangles, weldedTriangles.Length >= 4500 ? 0.06f : 0.04f);
-			AppendChunked(shapes, chunkVertices, chunkIndices, remap, weldedVertices, triangles, s);
+			if (weldedVertices.Length < 3 || weldedTriangles.Length < 3)
+			{
+				continue;
+			}
+
+			if (kind == OccluderKind.ConservativeBoxOrSlabs)
+			{
+				int vertexBase = allVertices.Count;
+				allVertices.AddRange(weldedVertices);
+				for (int i = 0; i < weldedTriangles.Length; i++)
+				{
+					allIndices.Add(vertexBase + weldedTriangles[i]);
+				}
+			}
+			else
+			{
+				surfaces.Add((weldedVertices, weldedTriangles, s));
+			}
+		}
+
+		if (kind == OccluderKind.ConservativeBoxOrSlabs)
+		{
+			payload.InscribedBoxes = BuildConservativeInscribedBoxes(allVertices.ToArray(), allIndices.ToArray(), maxBoxes: 3);
+		}
+		else
+		{
+			payload.PreparedSurfaces = surfaces;
+		}
+
+		return payload;
+	}
+
+	/// <summary>Builds or retrieves native occluders for <paramref name="mesh"/>. Main thread only.</summary>
+	private static CachedOccluderShape Shape(Mesh mesh, OccluderKind kind)
+	{
+		CachedOccluderShape? cached;
+		lock (ShapeCache)
+		{
+			if (ShapeCache.TryGetValue(mesh, out cached) && cached.NativeShapes is not null)
+			{
+				return cached;
+			}
+		}
+
+		if (PendingTerrain.TryGetValue(mesh, out PendingTerrainMesh? pendingTerrain) && pendingTerrain is not null)
+		{
+			PendingTerrain.Remove(mesh);
+			var hullShape = new ArrayOccluder3D();
+			hullShape.SetArrays(pendingTerrain.Vertices, pendingTerrain.Indices);
+			var hullCached = new CachedOccluderShape(OccluderKind.ArchitectureMesh)
+			{
+				NativeShapes = new (Occluder3D, Vector3)[] { (hullShape, Vector3.Zero) },
+				TriangleCount = pendingTerrain.Indices.Length / 3,
+			};
+			lock (ShapeCache)
+			{
+				ShapeCache.AddOrUpdate(mesh, hullCached);
+			}
+			return hullCached;
+		}
+
+		CachedOccluderShape payload = cached ?? BuildManagedPayloadFromLiveMesh(mesh, kind);
+		if (payload.Kind == OccluderKind.ConservativeBoxOrSlabs)
+		{
+			Aabb[] boxes = payload.InscribedBoxes ?? Array.Empty<Aabb>();
+			var nativeBoxes = new (Occluder3D, Vector3)[boxes.Length];
+			for (int i = 0; i < boxes.Length; i++)
+			{
+				nativeBoxes[i] = (new BoxOccluder3D { Size = boxes[i].Size }, boxes[i].GetCenter());
+			}
+			payload.NativeShapes = nativeBoxes;
+			payload.TriangleCount = boxes.Length * 12;
+			payload.InscribedBoxes = null;
+			lock (ShapeCache)
+			{
+				ShapeCache.AddOrUpdate(mesh, payload);
+			}
+			return payload;
+		}
+
+		var shapes = new List<ArrayOccluder3D>();
+		var chunkVertices = new List<Vector3>();
+		var chunkIndices = new List<int>();
+		var remap = new Dictionary<int, int>();
+		int triTotal = 0;
+
+		if (payload.PreparedSurfaces is { Count: > 0 } prepared)
+		{
+			foreach ((Vector3[] weldedVertices, int[] weldedTriangles, int s) in prepared)
+			{
+				int[] triangles = SimplifySurfaceTriangles(
+					weldedVertices, weldedTriangles, weldedTriangles.Length >= 4500 ? 0.06f : 0.04f);
+				triTotal += triangles.Length / 3;
+				AppendChunked(shapes, chunkVertices, chunkIndices, remap, weldedVertices, triangles, s);
+			}
 		}
 
 		FlushChunk(shapes, chunkVertices, chunkIndices, remap);
-
-		ArrayOccluder3D[] result = shapes.ToArray();
-		lock (Shapes)
+		payload.PreparedSurfaces = null;
+		payload.TriangleCount = triTotal;
+		payload.NativeShapes = new (Occluder3D, Vector3)[shapes.Count];
+		for (int i = 0; i < shapes.Count; i++)
 		{
-			Shapes[mesh] = result;
+			payload.NativeShapes[i] = (shapes[i], Vector3.Zero);
 		}
-		return result;
+		lock (ShapeCache)
+		{
+			ShapeCache.AddOrUpdate(mesh, payload);
+		}
+		return payload;
+	}
+
+	private static CachedOccluderShape BuildManagedPayloadFromLiveMesh(Mesh mesh, OccluderKind kind)
+	{
+		CachedOccluderShape payload = BuildManagedPayload(mesh, kind);
+		if ((payload.InscribedBoxes is { Length: > 0 }) || (payload.PreparedSurfaces is { Count: > 0 }))
+		{
+			return payload;
+		}
+
+		// Fallback only if surface arrays were never recorded (e.g. dynamically built non-recorded meshes).
+		var allVertices = new List<Vector3>();
+		var allIndices = new List<int>();
+		var surfaces = new List<(Vector3[] Vertices, int[] Triangles, int SurfaceIndex)>();
+		for (int s = 0; s < mesh.GetSurfaceCount(); s++)
+		{
+			if ((mesh is ArrayMesh arrayMesh && arrayMesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles) ||
+				SeeThrough(mesh.SurfaceGetMaterial(s)))
+			{
+				continue;
+			}
+
+			Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(mesh, s);
+			if (arrays.Count <= (int)Mesh.ArrayType.Index ||
+				arrays[(int)Mesh.ArrayType.Vertex].Obj is not Vector3[] source ||
+				source.Length < 3)
+			{
+				continue;
+			}
+
+			Vector3 sMin = source[0], sMax = source[0];
+			for (int i = 1; i < source.Length; i++)
+			{
+				sMin = sMin.Min(source[i]);
+				sMax = sMax.Max(source[i]);
+			}
+
+			if ((sMax - sMin).Length() < MinMicroSurfaceDiagonal)
+			{
+				continue;
+			}
+
+			int[] rawTriangles = arrays[(int)Mesh.ArrayType.Index].Obj is int[] given && given.Length >= 3
+				? given
+				: Enumerable.Range(0, source.Length - source.Length % 3).ToArray();
+			(Vector3[] weldedVertices, int[] weldedTriangles) = WeldPositions(source, rawTriangles);
+			if (weldedVertices.Length < 3 || weldedTriangles.Length < 3)
+			{
+				continue;
+			}
+
+			if (kind == OccluderKind.ConservativeBoxOrSlabs)
+			{
+				int vertexBase = allVertices.Count;
+				allVertices.AddRange(weldedVertices);
+				for (int i = 0; i < weldedTriangles.Length; i++)
+				{
+					allIndices.Add(vertexBase + weldedTriangles[i]);
+				}
+			}
+			else
+			{
+				surfaces.Add((weldedVertices, weldedTriangles, s));
+			}
+		}
+
+		if (kind == OccluderKind.ConservativeBoxOrSlabs)
+		{
+			payload.InscribedBoxes = BuildConservativeInscribedBoxes(allVertices.ToArray(), allIndices.ToArray(), maxBoxes: 3);
+		}
+		else
+		{
+			payload.PreparedSurfaces = surfaces;
+		}
+		return payload;
 	}
 
 	/// <summary>Welds vertices sharing the same spatial cell so UV/normal seams do not lock occluder simplification.</summary>
@@ -738,7 +1439,6 @@ public static class Engine_BuildingOccluders
 			var shape = new ArrayOccluder3D();
 			shape.SetArrays(chunkVertices.ToArray(), chunkIndices.ToArray());
 			shapes.Add(shape);
-			System.Threading.Interlocked.Add(ref Triangles, chunkIndices.Count / 3);
 		}
 
 		chunkVertices.Clear();
@@ -800,14 +1500,40 @@ public static class Engine_BuildingOccluders
 			path.Contains("transparent", StringComparison.OrdinalIgnoreCase));
 
 	private static StringName? _alphaScissorOnName;
+	private static StringName? _xrSpecConstantsName;
+	private static readonly StringName LiteFactsMeta = "lite_variant_facts";
 
 	/// <summary>A cutout, glass, or translucent surface, which something behind it shows through.</summary>
 	internal static bool SeeThrough(Material? material)
 	{
+		if (material is null)
+		{
+			return true;
+		}
+
 		if (material is not ShaderMaterial shader)
 		{
 			return material is not BaseMaterial3D std ||
-				std.Transparency != BaseMaterial3D.TransparencyEnum.Disabled;
+				std.Transparency != BaseMaterial3D.TransparencyEnum.Disabled ||
+				std.NextPass is not null;
+		}
+
+		if (shader.HasMeta(LiteFactsMeta))
+		{
+			int facts = shader.GetMeta(LiteFactsMeta).AsInt32();
+			return (facts & (Refii.Models.Engine_MdlMaterial.FactAlphaCut | Refii.Models.Engine_MdlMaterial.FactBlended)) != 0;
+		}
+
+		if (shader.HasMeta(Refii.Models.Engine_ClassicMaterial.ClassicMeta))
+		{
+			if (shader.HasMeta(Refii.Models.Engine_ClassicMaterial.TranslucentPassMeta) ||
+				shader.NextPass is not null)
+			{
+				return true;
+			}
+
+			uint spec = shader.GetShaderParameter(_xrSpecConstantsName ??= "xr_spec_constants").AsUInt32();
+			return (spec & 2u) != 0u;
 		}
 
 		if (shader.GetShaderParameter(_alphaScissorOnName ??= "alpha_scissor_on").AsBool())
@@ -818,26 +1544,15 @@ public static class Engine_BuildingOccluders
 		return shader.Shader is { } shaderRes && IsSeeThroughShaderPath(shaderRes.ResourcePath);
 	}
 
-	/// <summary>Forgets the shapes and resets auto culling state with the region that owned them.</summary>
+	/// <summary>Resets active level placement/culling state while keeping <see cref="ShapeCache"/> across region swaps.</summary>
 	public static void Clear()
 	{
-		lock (Shapes)
-		{
-			Shapes.Clear();
-		}
-		lock (PendingTerrain)
-		{
-			PendingTerrain.Clear();
-		}
 		Pending.Clear();
 		PlacedBoxes.Clear();
 		if (_active)
 		{
 			_active = false;
-			if (_viewport is not null && GodotObject.IsInstanceValid(_viewport))
-			{
-				_viewport.UseOcclusionCulling = false;
-			}
+			SyncViewportOcclusion(_viewport, false);
 		}
 
 		_viewport = null;

@@ -376,6 +376,10 @@ public static class Engine_TexLibrary
 					raced.LastAccess = NextAccess();
 					texture.Dispose();
 					Ready = raced.Texture;
+					if (_temporaries?.TryTransfer(_cpuImage) == true)
+					{
+						Engine_TextureUpload.RetireTransientImage(_cpuImage);
+					}
 					Dispose();
 					return Ready;
 				}
@@ -399,6 +403,10 @@ public static class Engine_TexLibrary
 			}
 
 			Ready = texture;
+			if (_temporaries?.TryTransfer(_cpuImage) == true)
+			{
+				Engine_TextureUpload.RetireTransientImage(_cpuImage);
+			}
 			Dispose();
 			return Ready;
 		}
@@ -1531,7 +1539,14 @@ public static class Engine_TexLibrary
 				}
 				finally
 				{
-					createdFromPayload?.Dispose();
+					if (createdFromPayload is not null)
+					{
+						Engine_TextureUpload.RetireTransientImage(createdFromPayload);
+					}
+					else if (_temporaries?.TryTransfer(_cpuImage) == true)
+					{
+						Engine_TextureUpload.RetireTransientImage(_cpuImage);
+					}
 				}
 
 				bool height = HasHeight;
@@ -2920,57 +2935,70 @@ public static class Engine_TexLibrary
 			Image image = produced;
 			Entry entry = job.Entry;
 			JobKind kind = job.Kind;
-			Completions.Enqueue(Engine_TextureTemporaries.ReleaseAfter(image, uploaded =>
+			Completions.Enqueue(() =>
 			{
-				ImageTexture? target = entry.Target;
-				if (target is null || !GodotObject.IsInstanceValid(target) || image.IsEmpty())
+				bool retired = false;
+				try
 				{
-					// The UI texture was freed by Godot between the request and the apply. Not a
-					// fault: the work is in the cache, so if it is loaded again the re-request
-					// costs a disk read rather than another resample.
-					return;
-				}
+					ImageTexture? target = entry.Target;
+					if (target is null || !GodotObject.IsInstanceValid(target) || image.IsEmpty())
+					{
+						// The UI texture was freed by Godot between the request and the apply. Not a
+						// fault: the work is in the cache, so if it is loaded again the re-request
+						// costs a disk read rather than another resample.
+						return;
+					}
 
-				// Avoid in-place RD::Texture RID replacement (`RS::texture_replace`) on Direct3D 12
-				// whenever dimensions, format, or mipmaps differ (or on live UI textures whose dimensions
-				// change): replacing an active ImageTexture's underlying ID3D12Resource while bound to
-				// live shader descriptor tables can fault/TDR the D3D12 command queue. Matching-layout
-				// updates use `ImageTexture.Update` (`RS::texture_2d_update`), and layout-changing
-				// enhancements are already persisted to Engine_TexCache on disk for the next load.
-				bool skipLiveReplace =
-					(Engine_TextureUpload.IsD3D12Driver && !Engine_TextureUpload.CanUpdateInPlace(target, image)) ||
-					(entry.Semantic == TexSemantic.Ui &&
-						(target.GetWidth() != image.GetWidth() || target.GetHeight() != image.GetHeight()));
-				if (skipLiveReplace)
-				{
+					// Avoid in-place RD::Texture RID replacement (`RS::texture_replace`) on Direct3D 12
+					// whenever dimensions, format, or mipmaps differ (or on live UI textures whose dimensions
+					// change): replacing an active ImageTexture's underlying ID3D12Resource while bound to
+					// live shader descriptor tables can fault/TDR the D3D12 command queue. Matching-layout
+					// updates use `ImageTexture.Update` (`RS::texture_2d_update`), and layout-changing
+					// enhancements are already persisted to Engine_TexCache on disk for the next load.
+					bool skipLiveReplace =
+						(Engine_TextureUpload.IsD3D12Driver && !Engine_TextureUpload.CanUpdateInPlace(target, image)) ||
+						(entry.Semantic == TexSemantic.Ui &&
+							(target.GetWidth() != image.GetWidth() || target.GetHeight() != image.GetHeight()));
+					if (skipLiveReplace)
+					{
+						lock (Gate)
+						{
+							entry.State = kind == JobKind.Enhance
+								? EnhancementState.Enhanced
+								: EnhancementState.None;
+						}
+						return;
+					}
+
+					// The swap, and the reason nothing had to register a callback: every material
+					// holding this Texture2D is holding THIS object, so replacing its image updates
+					// all of them at once. SetImage rather than Update because the size changes.
+					if (entry.Semantic == TexSemantic.Ui && Refii.Ui.Engine_UiKeyGlyphs.NeedsSourceImage(entry.Path))
+					{
+						Refii.Ui.Engine_UiKeyGlyphs.RegisterSourceImage(target, (Image)image.Duplicate());
+					}
+
+					Engine_TextureUpload.SetImage(target, image, world: true);
+					Engine_TextureUpload.RetireTransientImage(image);
+					retired = true;
+					Interlocked.Add(ref _pumpedBytesThisFrame, image.GetDataSize());
+					Refii.Core.Engine_TracedMemory.Resize(TracedPool, target.GetRid().Id, (ulong)image.GetDataSize());
 					lock (Gate)
 					{
 						entry.State = kind == JobKind.Enhance
 							? EnhancementState.Enhanced
 							: EnhancementState.None;
+						Interlocked.Increment(ref entry.Version);
 					}
-					return;
 				}
-
-				// The swap, and the reason nothing had to register a callback: every material
-				// holding this Texture2D is holding THIS object, so replacing its image updates
-				// all of them at once. SetImage rather than Update because the size changes.
-				if (entry.Semantic == TexSemantic.Ui && Refii.Ui.Engine_UiKeyGlyphs.NeedsSourceImage(entry.Path))
+				finally
 				{
-					Refii.Ui.Engine_UiKeyGlyphs.RegisterSourceImage(target, (Image)image.Duplicate());
+					if (!retired)
+					{
+						image.Dispose();
+					}
 				}
-
-				Engine_TextureUpload.SetImage(target, image, world: true);
-				Interlocked.Add(ref _pumpedBytesThisFrame, image.GetDataSize());
-				Refii.Core.Engine_TracedMemory.Resize(TracedPool, target.GetRid().Id, (ulong)image.GetDataSize());
-				lock (Gate)
-				{
-					entry.State = kind == JobKind.Enhance
-						? EnhancementState.Enhanced
-						: EnhancementState.None;
-					Interlocked.Increment(ref entry.Version);
-				}
-			}));
+			});
 		}
 	}
 

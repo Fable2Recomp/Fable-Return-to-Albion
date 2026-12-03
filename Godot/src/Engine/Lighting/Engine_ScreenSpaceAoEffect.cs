@@ -130,8 +130,31 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	public Engine_ScreenSpaceAoEffect()
 	{
 		EffectCallbackType = EffectCallbackTypeEnum.PreOpaque;
+		AccessResolvedDepth = true;
 		RegisterGlobals();
 		RenderingServer.CallOnRenderThread(Callable.From(Initialise));
+	}
+
+	/// <summary>
+	/// Ensures a camera perspective projection uses reversed-Z <c>[0, 1]</c> depth conventions
+	/// expected by <c>fable_ssao_trace.glsl</c>, converting OpenGL <c>[-1, 1]</c> projections
+	/// if supplied while leaving reversed-Z projections untouched.
+	/// </summary>
+	public static Projection EnsureReversedZeroToOne(in Projection proj)
+	{
+		if (proj.Z.Z < 0f && proj.W.Z < 0f && MathF.Abs(proj.Z.W + 1f) < 1e-3f && MathF.Abs(proj.W.W) < 1e-3f)
+		{
+			Projection converted = proj;
+			Vector4 zCol = converted.Z;
+			Vector4 wCol = converted.W;
+			zCol.Z = 0.5f * (-1f - proj.Z.Z);
+			wCol.Z = -0.5f * proj.W.Z;
+			converted.Z = zCol;
+			converted.W = wCol;
+			return converted;
+		}
+
+		return proj;
 	}
 
 	private void Initialise()
@@ -377,7 +400,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			return;
 		}
 
-		Projection proj = scene.GetCamProjection();
+		Projection proj = EnsureReversedZeroToOne(scene.GetCamProjection());
 		Projection invProj = proj.Inverse();
 
 		int tAt = 0;

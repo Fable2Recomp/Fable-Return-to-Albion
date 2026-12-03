@@ -351,6 +351,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     public Engine_PostFxEffect()
     {
         EffectCallbackType = EffectCallbackTypeEnum.PostTransparent;
+        AccessResolvedDepth = true;
 
         int period = 0;
         float trap = 0f;
@@ -1728,7 +1729,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             shaftSet.Replace(rd, depth, shadowAtlas, _volShaftsShader, new[]
             {
                 Sampler(_nearestSampler, depth, 0),
-                Sampler(_linearSampler, shadowAtlas, 1),
+                Sampler(_nearestSampler, shadowAtlas, 1),
                 Sampler(_linearSampler, _shaftHalf[prevIdx], 2),
                 Sampler(_nearestSampler, _shaftDepthHalf[prevIdx], 3),
                 Image(_shaftHalf[currIdx], 4),

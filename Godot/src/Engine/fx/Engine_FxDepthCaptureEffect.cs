@@ -101,6 +101,7 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
     public Engine_FxDepthCaptureEffect()
     {
         EffectCallbackType = CallbackType(RenderingServer.GetCurrentRenderingMethod());
+        AccessResolvedDepth = true;
         RegisterGlobals();
         RenderingServer.CallOnRenderThread(Callable.From(Initialise));
     }

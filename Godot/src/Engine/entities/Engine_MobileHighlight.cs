@@ -156,6 +156,11 @@ public sealed partial class Engine_MobileHighlight : Node
         if (!Composites || (!Refii.Core.Engine_Platform.IsMobileRenderer &&
             Refii.Lighting.Engine_PostFxRoute.Current != Refii.Lighting.Engine_PostFxRoute.State.Unusable))
         {
+            if (ByLayer.TryGetValue(layer, out Engine_MobileHighlight? existing) &&
+                GodotObject.IsInstanceValid(existing))
+            {
+                existing.DisablePasses();
+            }
             return;
         }
 
@@ -232,6 +237,23 @@ public sealed partial class Engine_MobileHighlight : Node
         };
         viewport.AddChild(new ColorRect { Name = "Pass", Material = material, MouseFilter = Control.MouseFilterEnum.Ignore });
         return viewport;
+    }
+
+    private void DisablePasses()
+    {
+        if (GodotObject.IsInstanceValid(_bleedH) && _bleedH.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+        {
+            _bleedH.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+        }
+        if (GodotObject.IsInstanceValid(_bleedV) && _bleedV.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+        {
+            _bleedV.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+        }
+        if (GodotObject.IsInstanceValid(_quad) && _quad.Visible)
+        {
+            _quad.Visible = false;
+        }
+        ShowTested(0);
     }
 
     private void Draw(SubViewport silhouettes, Camera3D camera,

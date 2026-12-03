@@ -127,42 +127,94 @@ public partial class GameEntities : Node3D
                 : Vector3.Zero;
 
     /// <summary>
-    /// Computes the exact interpolated world anchor for a HUD marker or title over an entity.
-    /// Uses the entity's live node position plus the relative guest anchor offset, anchoring
-    /// smoothly at display rate (120-240 Hz) without tick desynchronization.
+    /// Resolves both the display-rate drawn world origin and the newest/previous stated world
+    /// origins for <paramref name="address"/>, even when off-screen for partner markers.
+    /// </summary>
+    public static bool TryEntityAnchorBasis(
+        uint address, out Vector3 drawnWorld, out Vector3 statedWorld, out Vector3 prevStatedWorld)
+    {
+        if (Current is { } current)
+        {
+            return current.TryEntityAnchorBasisCore(address, out drawnWorld, out statedWorld, out prevStatedWorld);
+        }
+
+        drawnWorld = Vector3.Zero;
+        statedWorld = Vector3.Zero;
+        prevStatedWorld = Vector3.Zero;
+        return false;
+    }
+
+    private bool TryEntityAnchorBasisCore(
+        uint address, out Vector3 drawnWorld, out Vector3 statedWorld, out Vector3 prevStatedWorld)
+    {
+        Transform3D toWorld = IsInsideTree() ? GlobalTransform : Transform;
+
+        if (!_attachedStated.TryGetValue(address, out Transform3D attachedStated) &&
+            _bodies.TryGetValue(address, out Refii.Core.Engine_TickTimeline? body) &&
+            !body.Empty)
+        {
+            Transform3D drawnLocal = body.Advance(
+                Refii.Entities.Engine_DrawnFrame.NowUsec, Refii.Entities.Engine_DrawnFrame.DrawTick);
+            drawnWorld = toWorld * drawnLocal.Origin;
+            statedWorld = toWorld * body.Newest.Origin;
+            prevStatedWorld = toWorld * body.Previous.Origin;
+            return true;
+        }
+
+        if (_written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) w))
+        {
+            drawnWorld = toWorld * w.Drawn.Origin;
+            Transform3D statedLocal = StatedOf(address, w.Drawn);
+            statedWorld = toWorld * statedLocal.Origin;
+            prevStatedWorld = statedWorld;
+            return true;
+        }
+
+        if (NodeFor(address) is { } node && node.IsInsideTree())
+        {
+            drawnWorld = node.GlobalTransform.Origin;
+            Transform3D parentToWorld = node.GetParent() is Node3D parent ? parent.GlobalTransform : toWorld;
+            Transform3D statedLocal = StatedOf(address, node.Transform);
+            statedWorld = parentToWorld * statedLocal.Origin;
+            prevStatedWorld = statedWorld;
+            return true;
+        }
+
+        if (TryGuestPosition(address, out Vector3 guestPos))
+        {
+            Vector3 godotPos = GameWorld.GuestToGodot(guestPos);
+            drawnWorld = godotPos;
+            statedWorld = godotPos;
+            prevStatedWorld = godotPos;
+            return true;
+        }
+
+        drawnWorld = Vector3.Zero;
+        statedWorld = Vector3.Zero;
+        prevStatedWorld = Vector3.Zero;
+        return false;
+    }
+
+    /// <summary>
+    /// Computes the interpolated world anchor for a HUD marker or title over an entity in world
+    /// space without applying entity scale or body rotation to world-up HUD offsets.
     /// </summary>
     public Vector3 WorldAnchorFor(uint address, Vector3 guestAnchor)
     {
-        if (_written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) w))
-        {
-            Transform3D toWorld = IsInsideTree() ? GlobalTransform : Transform;
-            Transform3D worldTransform = toWorld * w.Drawn;
-            if (TryGuestPosition(address, out Vector3 guestPos))
-            {
-                Vector3 godotOffset = GameWorld.GuestToGodot(guestAnchor - guestPos);
-                Transform3D stated = StatedOf(address, w.Drawn);
-                Vector3 localOffset = stated.Basis.Inverse() * godotOffset;
-                return worldTransform.Origin + worldTransform.Basis * localOffset;
-            }
-
-            return worldTransform.Origin + (w.Drawn.Origin - StatedOf(address, w.Drawn).Origin);
-        }
-
-        // A node already lifted out of the tree (a level going down) has no world transform.
-        if (NodeFor(address) is { } node && node.IsInsideTree())
+        Vector3 godotAnchor = GameWorld.GuestToGodot(guestAnchor);
+        if (TryEntityAnchorBasisCore(address, out Vector3 drawnWorld, out Vector3 statedWorld, out Vector3 prevStatedWorld))
         {
             if (TryGuestPosition(address, out Vector3 guestPos))
             {
-                Vector3 godotOffset = GameWorld.GuestToGodot(guestAnchor - guestPos);
-                Transform3D stated = StatedOf(address, node.Transform);
-                Vector3 localOffset = stated.Basis.Inverse() * godotOffset;
-                return node.GlobalTransform.Origin + node.GlobalTransform.Basis * localOffset;
+                return drawnWorld + (godotAnchor - GameWorld.GuestToGodot(guestPos));
             }
 
-            return node.GlobalTransform.Origin + DrawnLead(address);
+            Vector3 matched = Refii.Ui.Engine_HudAnchorTracker.ResolveSkewMatchedOrigin(
+                godotAnchor, statedWorld, prevStatedWorld);
+            return drawnWorld + (godotAnchor - matched);
         }
 
-        return GameWorld.GuestToGodot(guestAnchor);
+        return godotAnchor;
     }
 
     /// <summary>

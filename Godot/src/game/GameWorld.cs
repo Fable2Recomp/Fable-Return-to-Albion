@@ -1126,6 +1126,10 @@ public partial class GameWorld : Node3D
 				(_entities?.DescribeHero() ?? "no entity feed"));
 		}
 
+		if (_region is not null && _propHoldFrames < PropHoldFrameLimit)
+		{
+			Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
+		}
 		CompactLargeObjectHeap();
 		Refii.Core.Engine_FramePhases.ResetMetrics();
 	}

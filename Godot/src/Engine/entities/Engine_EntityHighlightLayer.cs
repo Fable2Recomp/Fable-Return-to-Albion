@@ -356,6 +356,40 @@ public partial class Engine_EntityHighlightLayer : Node
     private Rid ViewportTexRid() =>
         RenderingServer.ViewportGetTexture(_viewport.GetViewportRid());
 
+    private Rid _pendingReadyRid;
+    private Vector2I _pendingReadySize;
+    private bool _ridRefreshQueued;
+
+    private void QueueViewportRidRefresh()
+    {
+        if (_ridRefreshQueued || _viewport is null || !GodotObject.IsInstanceValid(_viewport))
+        {
+            return;
+        }
+
+        _ridRefreshQueued = true;
+        Rid vpRid = _viewport.GetViewportRid();
+        Vector2I capturedSize = _size;
+        int viewIndex = _view;
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            Rid texRid = RenderingServer.ViewportGetTexture(vpRid);
+            bool valid = texRid.IsValid && RenderingServer.TextureGetRdTexture(texRid).IsValid;
+            lock (Gate)
+            {
+                _ridRefreshQueued = false;
+                if (valid)
+                {
+                    _pendingReadyRid = texRid;
+                    _pendingReadySize = capturedSize;
+                    _publishedTex[viewIndex] = texRid;
+                    _publishedSize[viewIndex] = capturedSize;
+                    ++_publishedGen[viewIndex];
+                }
+            }
+        }));
+    }
+
     /// <summary>
     /// Render thread: <paramref name="view"/>'s published texture is no longer a device texture.
     /// Invalidate the published publication generation so the next publish refreshes on the main thread
@@ -446,15 +480,18 @@ public partial class Engine_EntityHighlightLayer : Node
         _size = size;
         _widthPollCountdown = 0;
         _viewport.Size = size;
-        _layerRd = ViewportTexRid();
-        _layerRdSize = _layerRd.IsValid ? size : default;
+        _layerRd = default;
+        _layerRdSize = default;
         lock (Gate)
         {
-            _publishedTex[_view] = _layerRd;
+            _pendingReadyRid = default;
+            _pendingReadySize = default;
+            _publishedTex[_view] = default;
             _publishedSize[_view] = size;
             _publishedActive[_view] = false;
             ++_publishedGen[_view];
         }
+        QueueViewportRidRefresh();
     }
 
     public override void _Process(double delta)
@@ -562,15 +599,24 @@ public partial class Engine_EntityHighlightLayer : Node
             {
                 stale = _stale[_view];
                 _stale[_view] = false;
+                if (_pendingReadyRid.IsValid && _pendingReadySize == vpSize)
+                {
+                    _layerRd = _pendingReadyRid;
+                    _layerRdSize = _pendingReadySize;
+                    _pendingReadyRid = default;
+                    refreshed = _layerRd.IsValid;
+                }
             }
             if (stale || !_layerRd.IsValid || vpSize != _layerRdSize)
             {
-                _layerRd = ViewportTexRid();
-                _layerRdSize = vpSize;
-                refreshed = _layerRd.IsValid;
+                if (stale)
+                {
+                    _layerRd = default;
+                }
+                QueueViewportRidRefresh();
             }
             vpTex = _layerRd;
-            _usable = vpTex.IsValid;
+            _usable = vpTex.IsValid && vpSize == _layerRdSize;
         }
 
         lock (Gate)
