@@ -70,19 +70,32 @@ public sealed partial class Engine_WaterReflection : Node
 
     private const float MinModernMirrorAreaMetresSq = 64f;
 
-    private static readonly StringName PlanarReflectionName = "planar_reflection";
-    private static readonly StringName ReflectionTexName = "reflection_tex";
-    private static readonly StringName SecondTextureName = "reflection_tex_second";
-    private static readonly StringName SecondEnabledName = "second_reflection";
-    private static readonly StringName FirstEyeName = "first_eye";
-    private static readonly StringName SecondEyeName = "second_eye";
-    private static readonly StringName ReflectionReprojName = "reflection_reproj";
-    private static readonly StringName ReflectionReprojSecondName = "reflection_reproj_second";
-    private static readonly StringName HasReflectionReprojName = "has_reflection_reproj";
-    private static readonly StringName MirrorClip0Global = "fable_mirror_clip0";
-    private static readonly StringName MirrorClip1Global = "fable_mirror_clip1";
-    private static readonly StringName MirrorAlphaGlobal = "fable_mirror_alpha";
-    private static readonly StringName VistaOceanGlobal = "fable_vista_ocean";
+    private static StringName? _planarReflectionName;
+    private static StringName PlanarReflectionName => _planarReflectionName ??= "planar_reflection";
+    private static StringName? _reflectionTexName;
+    private static StringName ReflectionTexName => _reflectionTexName ??= "reflection_tex";
+    private static StringName? _secondTextureName;
+    private static StringName SecondTextureName => _secondTextureName ??= "reflection_tex_second";
+    private static StringName? _secondEnabledName;
+    private static StringName SecondEnabledName => _secondEnabledName ??= "second_reflection";
+    private static StringName? _firstEyeName;
+    private static StringName FirstEyeName => _firstEyeName ??= "first_eye";
+    private static StringName? _secondEyeName;
+    private static StringName SecondEyeName => _secondEyeName ??= "second_eye";
+    private static StringName? _reflectionReprojName;
+    private static StringName ReflectionReprojName => _reflectionReprojName ??= "reflection_reproj";
+    private static StringName? _reflectionReprojSecondName;
+    private static StringName ReflectionReprojSecondName => _reflectionReprojSecondName ??= "reflection_reproj_second";
+    private static StringName? _hasReflectionReprojName;
+    private static StringName HasReflectionReprojName => _hasReflectionReprojName ??= "has_reflection_reproj";
+    private static StringName? _mirrorClip0Global;
+    private static StringName MirrorClip0Global => _mirrorClip0Global ??= "fable_mirror_clip0";
+    private static StringName? _mirrorClip1Global;
+    private static StringName MirrorClip1Global => _mirrorClip1Global ??= "fable_mirror_clip1";
+    private static StringName? _mirrorAlphaGlobal;
+    private static StringName MirrorAlphaGlobal => _mirrorAlphaGlobal ??= "fable_mirror_alpha";
+    private static StringName? _vistaOceanGlobal;
+    private static StringName VistaOceanGlobal => _vistaOceanGlobal ??= "fable_vista_ocean";
 
     private Vector4 _publishedClip0 = new(0f, 0f, 0f, -1e9f);
     private Vector4 _publishedClip1 = new(0f, 0f, 0f, -1e9f);
@@ -143,8 +156,24 @@ public sealed partial class Engine_WaterReflection : Node
     private readonly int[] _turn = new int[2];
     private int _frame = -1;
 
-    /// <summary>Live levers: off, or one mirror every <see cref="Cadence"/> frames.</summary>
-    public static bool Enabled = !Refii.Models.Engine_ShaderVariant.UltraLow;
+    private static bool? _enabledOverride;
+
+    /// <summary>Resolves whether planar water reflections are active from an optional override and the shader variant.</summary>
+    internal static bool ResolveEnabled(bool? enabledOverride, bool ultraLow) =>
+        enabledOverride ?? !ultraLow;
+
+    /// <summary>
+    /// Live levers: off, or one mirror every <see cref="Cadence"/> frames. Follows
+    /// <see cref="Refii.Models.Engine_ShaderVariant.UltraLow"/> unless explicitly overridden.
+    /// </summary>
+    public static bool Enabled
+    {
+        get => ResolveEnabled(_enabledOverride, Refii.Models.Engine_ShaderVariant.UltraLow);
+        set => _enabledOverride = value;
+    }
+
+    /// <summary>Clears any explicit debug override so <see cref="Enabled"/> tracks the active preset again.</summary>
+    public static void ResetEnabledOverride() => _enabledOverride = null;
     public static int Cadence = 4;
     private bool _lastEnabled = Enabled;
 

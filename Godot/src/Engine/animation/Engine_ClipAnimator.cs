@@ -358,12 +358,27 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 	private readonly Skeleton3D _skeleton;
 
-	/// <summary>The shadow skeleton missed a bone write since it was last mirrored, so the next mirror writes every bone.</summary>
-	private bool _shadowStale = true;
-
 	private ulong[] _shadowDirty = System.Array.Empty<ulong>();
 	private bool _shadowNeedsFullSync = true;
 	private ulong _lastShadowId;
+
+	private bool HasPendingShadowSync()
+	{
+		if (_shadowNeedsFullSync)
+		{
+			return true;
+		}
+
+		for (int i = 0; i < _shadowDirty.Length; ++i)
+		{
+			if (_shadowDirty[i] != 0UL)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	internal static void EnsureBitCapacity(ref ulong[] bits, int count)
 	{
@@ -1325,7 +1340,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		// ThreadPool and calling Write() at display rate produces zero bone changes.
 		if (!IsCharacterRig && !_hasFacialRig && _hasWritten && !_scaleDirty && !_hasMorph && _postKinds == 0 &&
 			_channels.Count == _writtenChannelCount && _channels.Count > 0 &&
-			!(Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out _) && _shadowStale))
+			!(Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out _) && HasPendingShadowSync()))
 		{
 			bool allSettled = true;
 			foreach (Channel c in _channels.Values)
@@ -2315,11 +2330,6 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		{
 			Array.Clear(_shadowDirty);
 			_shadowNeedsFullSync = false;
-			_shadowStale = false;
-		}
-		else if (movedBones != 0)
-		{
-			_shadowStale = true;
 		}
 
 		if (watched && _hasWritten)
@@ -3304,7 +3314,6 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		// here and should not force a full shadow catch-up.
 		if (_hasWritten)
 		{
-			_shadowStale = true;
 			_shadowNeedsFullSync = true;
 		}
 		_hasWritten = false;
@@ -3840,6 +3849,22 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		return shared;
 	}
 
+	/// <summary>
+	/// Decides whether an uncached clip decode should be deferred onto a background worker.
+	/// During live play, allows the first clip on a frame (<paramref name="decodeBudgetTicks"/> == 0)
+	/// to decode synchronously so first transitions do not pop to guest pose, while deferring
+	/// subsequent large clips once any decode budget has been spent.
+	/// </summary>
+	internal static bool ShouldDeferClipDecode(
+		long decodeBudgetTicks,
+		bool loadCoverActive,
+		int trackCount,
+		uint tocFrameCount) =>
+		decodeBudgetTicks >= MaxSyncDecodeTicksPerFrame ||
+		(!loadCoverActive &&
+			decodeBudgetTicks > 0 &&
+			(trackCount > 24 || tocFrameCount > 15u));
+
 	private static SharedClip? SharedFor(AnimClip clip, uint key, out bool pending)
 	{
 		pending = false;
@@ -3869,9 +3894,11 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				_decodeBudgetTicks = 0;
 			}
 
-			if (_decodeBudgetTicks >= MaxSyncDecodeTicksPerFrame ||
-				(!Refii.Core.Engine_ServerSyncs.LoadCoverActive &&
-					((clip.TrackMap?.Count ?? 0) > 24 || clip.TocFrameCount > 15)))
+			if (ShouldDeferClipDecode(
+				_decodeBudgetTicks,
+				Refii.Core.Engine_ServerSyncs.LoadCoverActive,
+				clip.TrackMap?.Count ?? 0,
+				clip.TocFrameCount))
 			{
 				SharedPending.Add(id);
 				pending = true;

@@ -109,6 +109,10 @@ public sealed partial class Engine_TickTimeline
 	/// <summary>The companion value as last drawn.</summary>
 	public float DrawnScalar => _drawnScalar;
 
+	/// <summary>The transform most recently drawn without mutating timeline state or advancing clocks.</summary>
+	public Transform3D DrawnTransform =>
+		_started ? new Transform3D(new Basis(_rotation) * Basis.FromScale(Newest.Basis.Scale), _position) : Newest;
+
 	public bool Empty => !_started;
 
 	public double NewestTick => _started ? _stamp : 0.0;

@@ -195,15 +195,16 @@ bool StepInFlightAt(uint64_t effective_real, uint64_t step) {
 }
 
 /// True while the host main thread is in its per-frame `_Process` read pass (`mode == -2`
-/// until `mode == -3` or `refii_bridge_rex_advance_time_base`), auto-expiring after half an
-/// HF step (`~16.7 ms`) so a stalled frame or exception never wedges deferred step release.
+/// until `mode == -3` or `refii_bridge_rex_advance_time_base`), auto-expiring after two HF
+/// step periods (`~66.7 ms`, matching `StepInFlightAt`) so a stalled frame or exception never
+/// wedges deferred step release while keeping `GameEntities` (`ProcessPriority = 500`) protected.
 bool HostReadActiveAt(uint64_t effective_real, uint64_t step) {
   if (!g_host_read_active.load(std::memory_order_relaxed)) {
     return false;
   }
 
   const uint64_t started = g_host_read_start_real.load(std::memory_order_relaxed);
-  const uint64_t expiry = step / 2u;
+  const uint64_t expiry = 2u * step;
   return expiry != 0u && (effective_real < started || (effective_real - started) < expiry);
 }
 

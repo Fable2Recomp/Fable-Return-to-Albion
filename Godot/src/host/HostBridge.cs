@@ -4162,12 +4162,49 @@ public static class HostBridge
 	public static (double Seconds, uint Tick)? LastSampledSimClock { get; private set; }
 
 	/// <summary>
-	/// Maximum duration (in microseconds) a guest-frame sample may be deferred while an in-flight
-	/// HF step completes before falling back to a live read.
+	/// Maximum duration (in microseconds) a guest-frame sample may be deferred from the first
+	/// in-flight observation while an HF step completes before falling back to a live read.
+	/// Aligned with native <c>StepInFlightAt</c>'s 2-step (<c>66.7 ms</c>) expiry ceiling.
 	/// </summary>
-	public const ulong MaxInFlightSampleDeferUsec = 40_000UL;
+	public const ulong MaxInFlightSampleDeferUsec = 70_000UL;
 
-	private static ulong _lastQuiescentSampleUsec;
+	internal struct GuestSampleState
+	{
+		public ulong InFlightDeferStartUsec;
+		public uint LastRawGuestFrame;
+		public uint LastQuiescentRawFrame;
+		public uint LastQuiescentTick;
+		public bool HaveQuiescentSkew;
+	}
+
+	internal readonly record struct GuestSampleDecision(
+		bool Deferred,
+		uint RawFrame,
+		(double Seconds, uint Tick)? SimClock,
+		bool KeepPreviousSimClock);
+
+	private static GuestSampleState _guestSampleState;
+	private static readonly System.Func<uint> CachedReadRawGuestFrame = ReadRawGuestFrameForSample;
+	private static readonly System.Func<uint> CachedZeroRawGuestFrame = static () => 0u;
+	private static readonly System.Func<(double Seconds, uint Tick)?> CachedReadSimClock = SimClock;
+
+	private static uint ReadRawGuestFrameForSample()
+	{
+		if (_guestFrameExportMissing)
+		{
+			return 0u;
+		}
+
+		try
+		{
+			return RefiiHostGetGuestFrame();
+		}
+		catch (EntryPointNotFoundException)
+		{
+			_guestFrameExportMissing = true;
+			return 0u;
+		}
+	}
 
 	/// <summary>
 	/// Returns true when <see cref="SampleGuestFrame"/> should defer reading guest RAM for this
@@ -4178,7 +4215,7 @@ public static class HostBridge
 	/// <param name="stepInFlight">True when bit 63 indicates an HF step is currently executing.</param>
 	/// <param name="publishedGuestFrame">Current published <see cref="Engine_GuestFrame.Frame"/>.</param>
 	/// <param name="nowUsec">Current host monotonic timestamp in microseconds.</param>
-	/// <param name="lastQuiescentSampleUsec">Timestamp of the last quiescent guest sample.</param>
+	/// <param name="deferStartUsec">Timestamp when the current in-flight deferral streak began (0 until first in-flight observation).</param>
 	/// <param name="maxDeferUsec">Safety ceiling in microseconds before sampling anyway.</param>
 	/// <returns>True if sampling should be deferred so readers interpolate smoothly on existing state.</returns>
 	public static bool ShouldDeferInFlightGuestSample(
@@ -4186,14 +4223,100 @@ public static class HostBridge
 		bool stepInFlight,
 		uint publishedGuestFrame,
 		ulong nowUsec,
-		ulong lastQuiescentSampleUsec,
+		ulong deferStartUsec,
 		ulong maxDeferUsec = MaxInFlightSampleDeferUsec) =>
 		isInGame &&
 		stepInFlight &&
 		publishedGuestFrame != 0u &&
-		lastQuiescentSampleUsec != 0UL &&
-		nowUsec >= lastQuiescentSampleUsec &&
-		(nowUsec - lastQuiescentSampleUsec) < maxDeferUsec;
+		deferStartUsec != 0UL &&
+		nowUsec >= deferStartUsec &&
+		(nowUsec - deferStartUsec) < maxDeferUsec;
+
+	/// <summary>
+	/// Evaluates whether the current frame should defer mid-step guest sampling or read/clamp
+	/// guest frame &amp; simulation clock consistently against the last quiescent snapshot.
+	/// </summary>
+	internal static GuestSampleDecision EvaluateGuestSample(
+		ref GuestSampleState state,
+		bool inGame,
+		bool stepInFlight,
+		uint publishedGuestFrame,
+		ulong nowUsec,
+		System.Func<uint> readRawFrame,
+		System.Func<(double Seconds, uint Tick)?> readSimClock,
+		ulong maxDeferUsec = MaxInFlightSampleDeferUsec)
+	{
+		if (!inGame || !stepInFlight)
+		{
+			state.InFlightDeferStartUsec = 0UL;
+		}
+		else if (publishedGuestFrame != 0u)
+		{
+			if (state.InFlightDeferStartUsec == 0UL)
+			{
+				state.InFlightDeferStartUsec = nowUsec;
+			}
+
+			if (ShouldDeferInFlightGuestSample(
+				inGame, stepInFlight, publishedGuestFrame, nowUsec, state.InFlightDeferStartUsec, maxDeferUsec))
+			{
+				return new GuestSampleDecision(Deferred: true, 0u, null, KeepPreviousSimClock: true);
+			}
+		}
+
+		uint rawFrame = readRawFrame();
+		(double Seconds, uint Tick)? simClock = readSimClock();
+
+		if (!inGame)
+		{
+			state.LastRawGuestFrame = rawFrame;
+			state.LastQuiescentRawFrame = 0u;
+			state.LastQuiescentTick = 0u;
+			state.HaveQuiescentSkew = false;
+			return new GuestSampleDecision(Deferred: false, rawFrame, simClock, KeepPreviousSimClock: false);
+		}
+
+		if (!stepInFlight)
+		{
+			state.LastRawGuestFrame = rawFrame;
+			if (rawFrame != 0u && simClock is { Tick: > 0u } q)
+			{
+				state.LastQuiescentRawFrame = rawFrame;
+				state.LastQuiescentTick = q.Tick;
+				state.HaveQuiescentSkew = true;
+			}
+
+			return new GuestSampleDecision(Deferred: false, rawFrame, simClock, KeepPreviousSimClock: false);
+		}
+
+		// Emergency fallback while inGame && stepInFlight past maxDeferUsec: never overwrite the
+		// quiescent skew baseline, suppress raw game+0xFC tick bumps when rawFrame did not advance,
+		// and clamp an early 0x821c9044 tick bump when liveSkew outruns completed rawFrame.
+		if (rawFrame != 0u && rawFrame == state.LastRawGuestFrame)
+		{
+			return new GuestSampleDecision(Deferred: false, rawFrame, null, KeepPreviousSimClock: true);
+		}
+
+		if (rawFrame != 0u)
+		{
+			state.LastRawGuestFrame = rawFrame;
+		}
+
+		if (state.HaveQuiescentSkew && rawFrame != 0u && simClock is { Tick: > 0u } live)
+		{
+			long liveSkew = (2L * live.Tick) - rawFrame;
+			long baseSkew = (2L * state.LastQuiescentTick) - state.LastQuiescentRawFrame;
+			if (liveSkew >= baseSkew + 2L)
+			{
+				uint completedTick = live.Tick - 1u;
+				double completedSeconds = System.Math.Max(
+					0.0, live.Seconds - (1.0 / Engine_TickClock.GameTicksPerSecond));
+				simClock = (completedSeconds, completedTick);
+			}
+		}
+
+		return new GuestSampleDecision(Deferred: false, rawFrame, simClock, KeepPreviousSimClock: false);
+	}
 
 	/// <summary>
 	/// Samples the guest's render-frame counter into <see cref="Engine_GuestFrame"/>. Once per
@@ -4209,7 +4332,16 @@ public static class HostBridge
 		_ = TryBeginTimeBaseReadWindow(out bool stepInFlight);
 		bool inGame = hasAbi && IsInGame;
 
-		if (ShouldDeferInFlightGuestSample(inGame, stepInFlight, Engine_GuestFrame.Frame, nowUsec, _lastQuiescentSampleUsec))
+		GuestSampleDecision decision = EvaluateGuestSample(
+			ref _guestSampleState,
+			inGame,
+			stepInFlight,
+			Engine_GuestFrame.Frame,
+			nowUsec,
+			hasAbi ? CachedReadRawGuestFrame : CachedZeroRawGuestFrame,
+			CachedReadSimClock);
+
+		if (decision.Deferred)
 		{
 			// An HF step is mid-mutation on the guest thread: keep the last quiescent tick/pose
 			// pair and re-publish Changed = false so timelines advance smoothly at display rate.
@@ -4217,31 +4349,17 @@ public static class HostBridge
 			return;
 		}
 
-		_lastQuiescentSampleUsec = inGame ? nowUsec : 0UL;
-
-		uint frame = 0u;
-		if (!_guestFrameExportMissing && hasAbi)
+		uint frame = decision.RawFrame;
+		if (!decision.KeepPreviousSimClock)
 		{
-			try
+			(double Seconds, uint Tick)? simClock = decision.SimClock;
+			LastSampledSimClock = simClock;
+			uint tick = simClock is { } clock ? clock.Tick : 0u;
+			Engine_TickClock.PublishGuestGameTick(tick);
+			if (!_guestFrameExportMissing)
 			{
-				frame = RefiiHostGetGuestFrame();
+				Engine_TickClock.PublishGuestFrame(frame, tick);
 			}
-			catch (EntryPointNotFoundException)
-			{
-				_guestFrameExportMissing = true;
-			}
-		}
-
-		// THE FRAME'S STAMP, read in the same instant as the frame counter: every sample this
-		// frame reads is stamped from this one pair (Engine_TickClock.FrameStamp), never from a
-		// read taken later while the guest may already be in its next step.
-		(double Seconds, uint Tick)? simClock = SimClock();
-		LastSampledSimClock = simClock;
-		uint tick = simClock is { } clock ? clock.Tick : 0u;
-		Engine_TickClock.PublishGuestGameTick(tick);
-		if (!_guestFrameExportMissing)
-		{
-			Engine_TickClock.PublishGuestFrame(frame, tick);
 		}
 
 		if (_guestFrameExportMissing)

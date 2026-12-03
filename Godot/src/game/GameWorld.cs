@@ -1289,6 +1289,10 @@ public partial class GameWorld : Node3D
 		{
 			RunDeferredCompaction("the pause menu");
 		}
+		else if (System.Diagnostics.Stopwatch.GetTimestamp() >= _compactionDue)
+		{
+			RunDeferredCompaction("the deferral deadline");
+		}
 	}
 
 	private static void RunDeferredCompaction(string when)

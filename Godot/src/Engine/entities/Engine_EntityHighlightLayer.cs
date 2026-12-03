@@ -102,8 +102,7 @@ public partial class Engine_EntityHighlightLayer : Node
     private bool _enabled = true;
     private bool _usable;
 
-    private Rid _layerRd;
-    private Vector2I _layerRdSize;
+    private readonly Refii.Core.Engine_ViewportRidRefresh<Rid> _ridRefresh = new(static r => r.IsValid);
     private readonly Target[] _lastRenderedTargets = new Target[Slots];
     private Transform3D _lastRenderedTransform;
     private float _lastRenderedFov = -1f;
@@ -262,7 +261,9 @@ public partial class Engine_EntityHighlightLayer : Node
             RenderTargetClearMode = SubViewport.ClearMode.Always,
             Msaa3D = Viewport.Msaa.Disabled,
             UseDebanding = false,
-            UseHdr2D = false,
+            // Linear FP16 target: entity_highlight_silhouette.gdshader encodes linear slot/8.0 and
+            // -VERTEX.z/256.0 for fable_postfx_highlightprep.glsl (OcclusionTolerance = 0.15 m).
+            UseHdr2D = true,
             UseOcclusionCulling = false,
             PositionalShadowAtlasSize = 0,
             World3D = _host!.World3D,
@@ -353,35 +354,25 @@ public partial class Engine_EntityHighlightLayer : Node
         }
     }
 
-    private Rid ViewportTexRid() =>
-        RenderingServer.ViewportGetTexture(_viewport.GetViewportRid());
-
-    private Rid _pendingReadyRid;
-    private Vector2I _pendingReadySize;
-    private bool _ridRefreshQueued;
-
     private void QueueViewportRidRefresh()
     {
-        if (_ridRefreshQueued || _viewport is null || !GodotObject.IsInstanceValid(_viewport))
+        if (_viewport is null || !GodotObject.IsInstanceValid(_viewport) ||
+            !_ridRefresh.TryBeginRefresh(out ulong generation, out Vector2I capturedSize))
         {
             return;
         }
 
-        _ridRefreshQueued = true;
         Rid vpRid = _viewport.GetViewportRid();
-        Vector2I capturedSize = _size;
         int viewIndex = _view;
         RenderingServer.CallOnRenderThread(Callable.From(() =>
         {
             Rid texRid = RenderingServer.ViewportGetTexture(vpRid);
             bool valid = texRid.IsValid && RenderingServer.TextureGetRdTexture(texRid).IsValid;
-            lock (Gate)
+            bool accepted = _ridRefresh.CompleteOnRenderThread(generation, texRid, capturedSize, valid, out _);
+            if (accepted)
             {
-                _ridRefreshQueued = false;
-                if (valid)
+                lock (Gate)
                 {
-                    _pendingReadyRid = texRid;
-                    _pendingReadySize = capturedSize;
                     _publishedTex[viewIndex] = texRid;
                     _publishedSize[viewIndex] = capturedSize;
                     ++_publishedGen[viewIndex];
@@ -480,12 +471,9 @@ public partial class Engine_EntityHighlightLayer : Node
         _size = size;
         _widthPollCountdown = 0;
         _viewport.Size = size;
-        _layerRd = default;
-        _layerRdSize = default;
+        _ridRefresh.InvalidateForResize(size);
         lock (Gate)
         {
-            _pendingReadyRid = default;
-            _pendingReadySize = default;
             _publishedTex[_view] = default;
             _publishedSize[_view] = size;
             _publishedActive[_view] = false;
@@ -579,9 +567,26 @@ public partial class Engine_EntityHighlightLayer : Node
 
         float scale = WidthScale(WidthTexels > 0 ? WidthTexels : 1);
 
-        Rid vpTex = default;
-        Vector2I vpSize = default;
-        bool refreshed = false;
+        bool stale;
+        lock (Gate)
+        {
+            stale = _stale[_view];
+            _stale[_view] = false;
+        }
+        if (stale)
+        {
+            _ridRefresh.MarkStale();
+        }
+
+        // Always drain and refresh the viewport RID unconditionally (even when active == false)
+        // so an inactive frame cannot strand _usable or _publishedTex after Resize/MarkStale.
+        bool ready = _ridRefresh.DrainOnMainThread(
+            _viewport.Size, out Rid readyRid, out Vector2I readySize, out bool refreshed, out bool needsRefresh);
+        if (needsRefresh)
+        {
+            QueueViewportRidRefresh();
+        }
+
         if (active)
         {
             _camera.GlobalTransform = main.GlobalTransform;
@@ -593,39 +598,15 @@ public partial class Engine_EntityHighlightLayer : Node
             _camera.KeepAspect = main.KeepAspect;
             _camera.HOffset = main.HOffset;
             _camera.VOffset = main.VOffset;
-            vpSize = _viewport.Size;
-            bool stale;
-            lock (Gate)
-            {
-                stale = _stale[_view];
-                _stale[_view] = false;
-                if (_pendingReadyRid.IsValid && _pendingReadySize == vpSize)
-                {
-                    _layerRd = _pendingReadyRid;
-                    _layerRdSize = _pendingReadySize;
-                    _pendingReadyRid = default;
-                    refreshed = _layerRd.IsValid;
-                }
-            }
-            if (stale || !_layerRd.IsValid || vpSize != _layerRdSize)
-            {
-                if (stale)
-                {
-                    _layerRd = default;
-                }
-                QueueViewportRidRefresh();
-            }
-            vpTex = _layerRd;
-            _usable = vpTex.IsValid && vpSize == _layerRdSize;
         }
 
         lock (Gate)
         {
-            _publishedTex[_view] = vpTex;
-            _publishedSize[_view] = vpSize;
+            _publishedTex[_view] = ready ? readyRid : default;
+            _publishedSize[_view] = ready ? readySize : _size;
             _publishedScale[_view] = scale;
             System.Array.Copy(_targets, _published[_view], Slots);
-            _publishedActive[_view] = active && vpTex.IsValid;
+            _publishedActive[_view] = active && ready;
             if (refreshed)
             {
                 ++_publishedGen[_view];

@@ -1825,4 +1825,151 @@ public sealed class Dx12AndMemoryOptimizationTests
 		AssertThat(body.Contains("ao = orm.r;", StringComparison.Ordinal)).IsTrue();
 		AssertThat(body.Contains("if (FABLE_HAS_ORM && has_height && parallax_scale > 0.0)", StringComparison.Ordinal)).IsTrue();
 	}
+
+	/// <summary>
+	/// Verifies <see cref="Engine_ViewportRidRefresh{TTexture}"/> adopts refreshed viewport RIDs
+	/// on inactive frames, rejects stale resize generations, and recovers cleanly from <see cref="Engine_ViewportRidRefresh{TTexture}.MarkStale"/>,
+	/// while neither layer overwrites <c>_usable</c> inside <c>_Process</c>.
+	/// </summary>
+	[TestCase]
+	public void ViewportRidRefresh_RecoversAfterResizeWithoutDeadlockingPresentOrPublishingStaleSize()
+	{
+		var state = new Engine_ViewportRidRefresh<int>(static id => id != 0);
+
+		state.InvalidateForResize(new Godot.Vector2I(640, 360));
+		AssertThat(state.TryBeginRefresh(out ulong gen1, out Godot.Vector2I size1)).IsTrue();
+		AssertThat(size1).IsEqual(new Godot.Vector2I(640, 360));
+
+		// Simulate a second resize while the first render-thread callback is still in flight.
+		state.InvalidateForResize(new Godot.Vector2I(960, 540));
+		AssertThat(state.TryBeginRefresh(out _, out _)).IsFalse(); // still queued
+
+		// Stale callback completes for gen1 / 640x360: must be rejected with needsRequeue == true.
+		bool acceptedStale = state.CompleteOnRenderThread(gen1, 101, size1, valid: true, out bool needsRequeue);
+		AssertThat(acceptedStale).IsFalse();
+		AssertThat(needsRequeue).IsTrue();
+
+		// Next main-thread inactive drain requests refresh for current size 960x540.
+		bool readyBefore = state.DrainOnMainThread(new Godot.Vector2I(960, 540), out _, out _, out _, out bool needsRefresh);
+		AssertThat(readyBefore).IsFalse();
+		AssertThat(needsRefresh).IsTrue();
+
+		AssertThat(state.TryBeginRefresh(out ulong gen2, out Godot.Vector2I size2)).IsTrue();
+		AssertThat(size2).IsEqual(new Godot.Vector2I(960, 540));
+		AssertThat(state.CompleteOnRenderThread(gen2, 202, size2, valid: true, out _)).IsTrue();
+
+		// Drain while inactive must still adopt 202 / 960x540 so activation immediately works.
+		bool readyAfter = state.DrainOnMainThread(new Godot.Vector2I(960, 540), out int readyRid, out Godot.Vector2I readySize, out bool changed, out bool needsMore);
+		AssertThat(readyAfter).IsTrue();
+		AssertThat(readyRid).IsEqual(202);
+		AssertThat(readySize).IsEqual(new Godot.Vector2I(960, 540));
+		AssertThat(changed).IsTrue();
+		AssertThat(needsMore).IsFalse();
+
+		// MarkStale clears ready RID and triggers a clean refresh on next drain.
+		state.MarkStale();
+		bool readyStale = state.DrainOnMainThread(new Godot.Vector2I(960, 540), out _, out _, out bool staleChanged, out bool needsStaleRefresh);
+		AssertThat(readyStale).IsFalse();
+		AssertThat(staleChanged).IsTrue();
+		AssertThat(needsStaleRefresh).IsTrue();
+
+		// Verify neither layer transiently sets _usable = false inside _Process.
+		string godotRoot = FindRepoRoot();
+		string highlightProcess = ExtractSourceSlice(
+			File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "entities", "Engine_EntityHighlightLayer.cs")),
+			"public override void _Process(",
+			"private static bool TargetsDiffer(");
+		string additiveSource = File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "fx", "Engine_FxAdditiveLayer.cs"));
+		int additiveStart = additiveSource.IndexOf("public override void _Process(", StringComparison.Ordinal);
+		AssertThat(additiveStart >= 0).IsTrue();
+		string additiveProcess = additiveSource.Substring(additiveStart);
+		AssertThat(highlightProcess.Contains("_usable =", StringComparison.Ordinal)).IsFalse();
+		AssertThat(additiveProcess.Contains("_usable =", StringComparison.Ordinal)).IsFalse();
+	}
+
+	/// <summary>
+	/// Guards <see cref="Refii.Entities.Engine_EntityHighlightLayer"/>'s linear FP16 (<c>UseHdr2D = true</c>)
+	/// contract matching <c>entity_highlight_silhouette.gdshader</c> and <c>fable_postfx_highlightprep.glsl</c>.
+	/// </summary>
+	[TestCase]
+	public void EntityHighlightLayer_UsesHdr2DLinearTargetForDepthAndSlotPrecision()
+	{
+		string godotRoot = FindRepoRoot();
+		string highlightSource = File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "entities", "Engine_EntityHighlightLayer.cs"));
+		string vpInit = ExtractSourceSlice(highlightSource, "_viewport = new SubViewport", "_camera = new Camera3D");
+		AssertThat(vpInit.Contains("UseHdr2D = true", StringComparison.Ordinal)).IsTrue();
+	}
+
+	/// <summary>
+	/// Verifies reading <see cref="Engine_TickTimeline.DrawnTransform"/> is side-effect free and does
+	/// not mutate overdue velocity or subsequent <see cref="Engine_TickTimeline.Advance"/> integration.
+	/// </summary>
+	[TestCase]
+	public void TickTimelineDrawnTransform_DoesNotMutateAdvanceOrOverdueState()
+	{
+		var a = new Engine_TickTimeline();
+		var b = new Engine_TickTimeline();
+		var p0 = new Godot.Transform3D(Godot.Basis.Identity, Godot.Vector3.Zero);
+		var p1 = new Godot.Transform3D(Godot.Basis.Identity, new Godot.Vector3(1.0f, 0f, 0f));
+
+		a.Reset(10.0, p0);
+		b.Reset(10.0, p0);
+		a.Observe(11.0, p1);
+		b.Observe(11.0, p1);
+
+		Godot.Transform3D dA = a.Advance(1_000_000UL, 10.5);
+		Godot.Transform3D dB = b.Advance(1_000_000UL, 10.5);
+		AssertThat(a.DrawnTransform.Origin.IsEqualApprox(dA.Origin)).IsTrue();
+
+		// Reading DrawnTransform repeatedly must not affect Settled or later Advance results.
+		_ = a.DrawnTransform;
+		_ = a.DrawnTransform;
+		Godot.Transform3D nextA = a.Advance(1_016_667UL, 10.75);
+		Godot.Transform3D nextB = b.Advance(1_016_667UL, 10.75);
+		AssertThat(nextA.Origin.IsEqualApprox(nextB.Origin)).IsTrue();
+		AssertThat(a.Settled).IsEqual(b.Settled);
+	}
+
+	/// <summary>
+	/// Verifies <see cref="Refii.Level.Engine_WaterReflection.Enabled"/> follows dynamic preset changes
+	/// unless explicitly overridden, and <see cref="Refii.Level.Engine_WaterReflection.ResetEnabledOverride"/> restores tracking.
+	/// </summary>
+	[TestCase]
+	public void WaterReflectionEnabled_TracksLiveUltraLowPresetSwitchUnlessOverridden()
+	{
+		AssertThat(Refii.Level.Engine_WaterReflection.ResolveEnabled(null, ultraLow: true)).IsFalse();
+		AssertThat(Refii.Level.Engine_WaterReflection.ResolveEnabled(null, ultraLow: false)).IsTrue();
+		AssertThat(Refii.Level.Engine_WaterReflection.ResolveEnabled(true, ultraLow: true)).IsTrue();
+
+		try
+		{
+			Refii.Level.Engine_WaterReflection.Enabled = false;
+			AssertThat(Refii.Level.Engine_WaterReflection.Enabled).IsFalse();
+			Refii.Level.Engine_WaterReflection.Enabled = true;
+			AssertThat(Refii.Level.Engine_WaterReflection.Enabled).IsTrue();
+			Refii.Level.Engine_WaterReflection.ResetEnabledOverride();
+			AssertThat(Refii.Level.Engine_WaterReflection.Enabled).IsEqual(!Refii.Models.Engine_ShaderVariant.UltraLow);
+		}
+		finally
+		{
+			Refii.Level.Engine_WaterReflection.ResetEnabledOverride();
+		}
+	}
+
+	/// <summary>
+	/// Verifies <see cref="Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode"/> allows the first
+	/// uncached clip on a frame to decode synchronously when budget is unused while deferring subsequent large clips.
+	/// </summary>
+	[TestCase]
+	public void ClipAnimatorDecodeBudget_AllowsFirstClipSyncAndDefersSubsequentLargeClips()
+	{
+		// First clip on frame (decodeBudgetTicks == 0) decodes synchronously even if > 24 tracks / > 15 frames.
+		AssertThat(Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode(0, false, 64, 120)).IsFalse();
+
+		// Subsequent large clips defer outside LoadCover once any decode budget was spent.
+		AssertThat(Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode(1, false, 25, 10)).IsTrue();
+		AssertThat(Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode(1, false, 10, 16)).IsTrue();
+		AssertThat(Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode(1, false, 24, 15)).IsFalse();
+		AssertThat(Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode(1, true, 64, 120)).IsFalse();
+	}
 }

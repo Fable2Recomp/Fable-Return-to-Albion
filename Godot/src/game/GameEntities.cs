@@ -153,8 +153,7 @@ public partial class GameEntities : Node3D
             _bodies.TryGetValue(address, out Refii.Core.Engine_TickTimeline? body) &&
             !body.Empty)
         {
-            Transform3D drawnLocal = body.Advance(
-                Refii.Entities.Engine_DrawnFrame.NowUsec, Refii.Entities.Engine_DrawnFrame.DrawTick);
+            Transform3D drawnLocal = body.DrawnTransform;
             drawnWorld = toWorld * drawnLocal.Origin;
             statedWorld = toWorld * body.Newest.Origin;
             prevStatedWorld = toWorld * body.Previous.Origin;
@@ -732,6 +731,7 @@ public partial class GameEntities : Node3D
         uint unknown;
         HostBridge.UnknownPlacement[] unknownVtables;
         bool worldActiveNow = !HostBridge.IsInGame || HostBridge.WorldIsActive();
+        _walkTornThisFrame = false;
         if (!guestFrameChanged && _lastEntities.Count > 0 && (!LoadHold || _walkedWhileWorldActive))
         {
             entities = _lastEntities;
@@ -745,6 +745,7 @@ public partial class GameEntities : Node3D
             walkAttachments = walk.Attachments;
             unknown = walk.Unknown;
             unknownVtables = walk.UnknownVtables;
+            _walkTornThisFrame = IsTornEntityWalk(walk.BeforeTick, walk.AfterTick);
             _lastEntities = entities;
             _lastAttachments = walkAttachments;
             _lastUnknown = unknown;
@@ -7886,6 +7887,12 @@ public partial class GameEntities : Node3D
     /// <param name="bodyEmpty">True when the timeline has not yet been seeded.</param>
     /// <param name="moved">True when the placement changed relative to the timeline's newest sample.</param>
     /// <returns>The resolved monotonic tick stamp within <c>[frameTick, frameTick + 1]</c>.</returns>
+    /// <summary>True when an async entity walk straddled a guest tick boundary (<c>afterTick &gt; beforeTick</c>).</summary>
+    public static bool IsTornEntityWalk(uint beforeTick, uint afterTick) =>
+        beforeTick != 0u && afterTick > beforeTick;
+
+    private bool _walkTornThisFrame;
+
     public static double ResolvePlacementStamp(uint frameTick, double newestTick, bool bodyEmpty, bool moved)
     {
         if (!bodyEmpty && moved && frameTick <= newestTick)
@@ -7924,6 +7931,24 @@ public partial class GameEntities : Node3D
             _bodies[entity.Address] = body;
             ++LiveOnlyEntities;
             return stated;
+        }
+
+        if (_walkTornThisFrame && !body.Empty)
+        {
+            // A torn async walk mixed pre- and post-tick placements: hold off feeding Observe/NoteRestated
+            // for this single frame and let Advance extrapolate smoothly on stated velocity.
+            Transform3D carried = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
+                Refii.Entities.Engine_DrawnFrame.DrawTick);
+            if (body.Settled)
+            {
+                _movers.Remove(entity.Address);
+                ++LiveOnlyEntities;
+                return stated;
+            }
+
+            _movers.Add(entity.Address);
+            ++BlendedEntities;
+            return carried;
         }
 
         bool moved = !stated.Origin.IsEqualApprox(body.Newest.Origin) ||

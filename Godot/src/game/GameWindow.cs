@@ -529,7 +529,8 @@ public partial class GameWindow : Node
 		{
 			HostBridge.SampleGuestFrame();
 		}
-		if (GameEntities.Current is not null && (Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
+		if (_onAfterGuestFrameSampled is null && GameEntities.Current is not null &&
+			(Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
 		{
 			HostEntityWalk.Kick();
 		}
