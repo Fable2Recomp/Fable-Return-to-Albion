@@ -1543,9 +1543,10 @@ public static class Engine_TexLibrary
 					{
 						Engine_TextureUpload.RetireTransientImage(createdFromPayload);
 					}
-					else if (_temporaries?.TryTransfer(_cpuImage) == true)
+					else if (_cpuImage is not null)
 					{
 						Engine_TextureUpload.RetireTransientImage(_cpuImage);
+						_cpuImage = null;
 					}
 				}
 
@@ -1620,6 +1621,11 @@ public static class Engine_TexLibrary
 
 			long dataBytes = _cpuImage is not null && built is not null ? Math.Max(256L, _cpuImage.GetDataSize()) : 0L;
 			ulong tracedId = built is not null ? built.GetRid().Id : 0UL;
+			Image? uploadedCpuImage = built is not null ? _cpuImage : null;
+			if (uploadedCpuImage is not null)
+			{
+				_cpuImage = null;
+			}
 
 			lock (Gate)
 			{
@@ -1629,11 +1635,12 @@ public static class Engine_TexLibrary
 					built?.Dispose();
 					HasHeight = raced.HasHeight;
 					Ready = raced.Texture;
+					Engine_TextureUpload.RetireTransientImage(uploadedCpuImage);
 					Dispose();
 					return Ready;
 				}
 
-				Held(built, _cpuImage);
+				Held(built, uploadedCpuImage);
 				LiveOrm[_ormCacheKey] = new OrmEntry
 				{
 					Texture = built,
@@ -1645,6 +1652,7 @@ public static class Engine_TexLibrary
 			}
 
 			Ready = built;
+			Engine_TextureUpload.RetireTransientImage(uploadedCpuImage);
 			Dispose();
 			return Ready;
 		}

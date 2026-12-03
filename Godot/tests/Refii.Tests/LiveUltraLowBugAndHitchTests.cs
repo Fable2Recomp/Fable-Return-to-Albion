@@ -453,7 +453,8 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/window_glass.gdshader")).IsTrue();
         AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/lite/standard_material_lite.gdshader")).IsFalse();
 
-        AssertThat(Engine_BuildingOccluders.TerrainMinReliefMetres).IsEqual(6.0f);
+        AssertThat(Engine_BuildingOccluders.TerrainMinReliefMetres).IsEqual(3.0f);
+        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(3.5f, 64f)).IsTrue();
         AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(6.5f, 64f)).IsTrue();
         AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(2.5f, 64f)).IsFalse();
         AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(7.0f, 9f)).IsFalse();

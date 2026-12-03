@@ -953,6 +953,10 @@ public static class Engine_BuildingOccluders
 		}
 
 		// The window (and split viewports) draw the world; occluders mean nothing until viewports test them.
+		if (!Auto && instance.GetViewport() is { UseOcclusionCulling: false } viewport)
+		{
+			viewport.UseOcclusionCulling = true;
+		}
 		if (!Auto)
 		{
 			SyncViewportOcclusion(instance.GetViewport(), true);
@@ -1501,7 +1505,7 @@ public static class Engine_BuildingOccluders
 
 	private static StringName? _alphaScissorOnName;
 	private static StringName? _xrSpecConstantsName;
-	private static readonly StringName LiteFactsMeta = "lite_variant_facts";
+	private static StringName? _liteFactsMetaName;
 
 	/// <summary>A cutout, glass, or translucent surface, which something behind it shows through.</summary>
 	internal static bool SeeThrough(Material? material)
@@ -1518,9 +1522,9 @@ public static class Engine_BuildingOccluders
 				std.NextPass is not null;
 		}
 
-		if (shader.HasMeta(LiteFactsMeta))
+		if (shader.HasMeta(_liteFactsMetaName ??= "lite_variant_facts"))
 		{
-			int facts = shader.GetMeta(LiteFactsMeta).AsInt32();
+			int facts = shader.GetMeta(_liteFactsMetaName).AsInt32();
 			return (facts & (Refii.Models.Engine_MdlMaterial.FactAlphaCut | Refii.Models.Engine_MdlMaterial.FactBlended)) != 0;
 		}
 

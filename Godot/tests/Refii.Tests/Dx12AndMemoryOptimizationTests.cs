@@ -1791,13 +1791,13 @@ public sealed class Dx12AndMemoryOptimizationTests
 
 		string highlightSource = File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "entities", "Engine_EntityHighlightLayer.cs"));
 		string highlightResizeSlice = ExtractSourceSlice(highlightSource, "private void Resize()", "public override void _Process(");
-		AssertThat(highlightResizeSlice.Contains("_layerRd = ViewportTexRid();", StringComparison.Ordinal)).IsTrue();
-		AssertThat(highlightResizeSlice.Contains("_publishedTex[_view] = _layerRd;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(highlightResizeSlice.Contains("QueueViewportRidRefresh();", StringComparison.Ordinal)).IsTrue();
+		AssertThat(highlightSource.Contains("RenderingServer.CallOnRenderThread(", StringComparison.Ordinal)).IsTrue();
 
 		string additiveSource = File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "fx", "Engine_FxAdditiveLayer.cs"));
 		string additiveResizeSlice = ExtractSourceSlice(additiveSource, "private void Resize()", "public override void _Process(");
-		AssertThat(additiveResizeSlice.Contains("_layerRd = ViewportTexRid();", StringComparison.Ordinal)).IsTrue();
-		AssertThat(additiveResizeSlice.Contains("_publishedTex[_view] = _layerRd;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(additiveResizeSlice.Contains("QueueViewportRidRefresh();", StringComparison.Ordinal)).IsTrue();
+		AssertThat(additiveSource.Contains("RenderingServer.CallOnRenderThread(", StringComparison.Ordinal)).IsTrue();
 	}
 
 	/// <summary>
