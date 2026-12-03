@@ -98,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(27);
+        AssertThat(GraphicsPresets.Revision).IsEqual(28);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {
@@ -649,9 +649,31 @@ public sealed class LiveUltraLowBugAndHitchTests
             [Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey] = "false",
         };
         AssertThat(GraphicsPresets.Upgrade(legacyRev26, SettingMetadata.DesktopForwardPlus)).IsTrue();
-        AssertThat(legacyRev26[GraphicsPresets.RevisionKey]).IsEqual("27");
+        AssertThat(legacyRev26[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
         AssertThat(legacyRev26.ContainsKey(Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey)).IsFalse();
         AssertThat(legacyRev26[Refii.Fx.Engine_FxDepthReads.HardAllKey]).IsEqual("true");
         AssertThat(legacyRev26["hdr_2d"]).IsEqual("false");
+    }
+
+    [TestCase]
+    public void BodyVariantShouldAbortUnrecordedMergeAndRevision28RaisesBalancedAnisotropy()
+    {
+        AssertThat(Engine_BodyVariants.ShouldAbortUnrecordedMerge(UInt128.Zero, surfaceRecorded: false)).IsTrue();
+        AssertThat(Engine_BodyVariants.ShouldAbortUnrecordedMerge(UInt128.Zero, surfaceRecorded: true)).IsFalse();
+        AssertThat(Engine_BodyVariants.ShouldAbortUnrecordedMerge(UInt128.One, surfaceRecorded: false)).IsFalse();
+
+        IReadOnlyDictionary<string, string>? balanced =
+            GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus);
+        AssertThat(balanced!["anisotropic_filtering"]).IsEqual("4");
+
+        var rev27Balanced = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [GraphicsPresets.Key] = GraphicsPresets.Balanced,
+            [GraphicsPresets.RevisionKey] = "27",
+            ["anisotropic_filtering"] = "2",
+        };
+        AssertThat(GraphicsPresets.Upgrade(rev27Balanced, SettingMetadata.DesktopForwardPlus)).IsTrue();
+        AssertThat(rev27Balanced[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
+        AssertThat(rev27Balanced["anisotropic_filtering"]).IsEqual("4");
     }
 }

@@ -66,11 +66,15 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 	private readonly Dictionary<uint, Texture2D?> _textures = new();
 	private readonly float[] _drawnAngle = { float.NaN, float.NaN };
 	private readonly float[] _lastStatedAngle = { float.NaN, float.NaN };
+	private readonly Color[] _lastTint = new Color[Segments];
+	private readonly Texture2D?[] _lastTexture = new Texture2D?[Segments];
+
+	public ulong VisualGeneration { get; private set; }
 
 	public override void _Ready()
 	{
-		// After the camera, as the world sprites and the reticule are.
-		ProcessPriority = 880;
+		// After the camera and before GameUi.DriveHudRate (875).
+		ProcessPriority = 870;
 		for (int i = 0; i < Segments; ++i)
 		{
 			var material = new ShaderMaterial { Shader = MarkerShader };
@@ -130,7 +134,11 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 			if (stated is not { } segment || segment.HalfExtent <= 0f)
 			{
 				_drawnAngle[i] = float.NaN;
-				quad.Visible = false;
+				if (quad.Visible)
+				{
+					quad.Visible = false;
+					++VisualGeneration;
+				}
 				continue;
 			}
 
@@ -153,17 +161,32 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 
 			// Guest screen space is y down; the canvas is y up, so y and the turn both flip.
 			float angle = Mathf.DegToRad(BaseDegrees[i]) + _drawnAngle[i];
-			quad.Position = new Vector3(segment.Centre.X * scale, -segment.Centre.Y * scale, 0f);
-			quad.Rotation = new Vector3(0f, 0f, -angle);
-			quad.Scale = new Vector3(2f * segment.HalfExtent * scale, 2f * segment.HalfExtent * scale, 1f);
-			quad.Visible = true;
+			var pos = new Vector3(segment.Centre.X * scale, -segment.Centre.Y * scale, 0f);
+			var rot = new Vector3(0f, 0f, -angle);
+			var scl = new Vector3(2f * segment.HalfExtent * scale, 2f * segment.HalfExtent * scale, 1f);
+			if (!quad.Visible || !quad.Position.IsEqualApprox(pos) || !quad.Rotation.IsEqualApprox(rot) || !quad.Scale.IsEqualApprox(scl))
+			{
+				quad.Position = pos;
+				quad.Rotation = rot;
+				quad.Scale = scl;
+				quad.Visible = true;
+				++VisualGeneration;
+			}
 
 			ShaderMaterial material = _materials[i];
-			material.SetShaderParameter(Param_tint, new Color(1f, 1f, 1f, dial.Alpha));
-			Texture2D? texture = TextureFor(segment.Texture);
-			if (texture is not null)
+			var tint = new Color(1f, 1f, 1f, dial.Alpha);
+			if (!_lastTint[i].IsEqualApprox(tint))
 			{
+				_lastTint[i] = tint;
+				material.SetShaderParameter(Param_tint, tint);
+				++VisualGeneration;
+			}
+			Texture2D? texture = TextureFor(segment.Texture);
+			if (texture is not null && !ReferenceEquals(_lastTexture[i], texture))
+			{
+				_lastTexture[i] = texture;
 				material.SetShaderParameter(Param_tex, texture);
+				++VisualGeneration;
 			}
 		}
 	}
@@ -172,7 +195,11 @@ public sealed partial class Engine_HudSlowTimeDial : Node3D
 	{
 		for (int i = 0; i < Segments; ++i)
 		{
-			_quads[i].Visible = false;
+			if (_quads[i].Visible)
+			{
+				_quads[i].Visible = false;
+				++VisualGeneration;
+			}
 		}
 	}
 }

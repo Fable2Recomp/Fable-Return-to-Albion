@@ -410,20 +410,35 @@ public partial class Engine_PropStreamer : Node3D
         }
     }
 
+    private static int _cullScaleGen = -1;
+    private static float _cullScale = 1f;
+
     public static float ReadCullDistanceScale()
     {
+        int gen = Refii.Core.Engine_Switches.Generation;
+        if (_cullScaleGen == gen)
+        {
+            return _cullScale;
+        }
+
+        float resolved = 1f;
         try
         {
-            return Refii.Core.Engine_RefiiConfig.Read(out _).TryGetValue("prop_cull_distance_scale", out string? v) &&
+            if (Refii.Core.Engine_RefiiConfig.Read(out _).TryGetValue("prop_cull_distance_scale", out string? v) &&
                 float.TryParse(v.Trim(), System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out float scale) && float.IsFinite(scale)
-                ? scale
-                : 1f;
+                    System.Globalization.CultureInfo.InvariantCulture, out float scale) && float.IsFinite(scale))
+            {
+                resolved = scale;
+            }
         }
         catch (Exception)
         {
-            return 1f;
+            resolved = 1f;
         }
+
+        _cullScale = resolved;
+        _cullScaleGen = gen;
+        return resolved;
     }
 
     /// <summary>
@@ -1930,7 +1945,9 @@ public partial class Engine_PropStreamer : Node3D
                     mesh.ResourcePath = fullPath;
                 }
                 if (!Refii.Models.Engine_ClassicMaterial.Active &&
-                    Refii.Entities.Engine_ShadowProxy.Enabled &&
+                    Refii.Entities.Engine_ShadowProxy.AnyShadowsEnabled(
+                        Refii.Entities.Engine_ShadowProxy.Enabled,
+                        Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled) &&
                     !SwaysInWind(mesh))
                 {
                     Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out _);

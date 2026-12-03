@@ -85,6 +85,9 @@ public partial class Engine_EntityHighlightLayer : Node
     private SubViewport _viewport = null!;
     private Camera3D _camera = null!;
     private Viewport? _host;
+    private Viewport? _boundSizeHost;
+    private bool _sizeDirty = true;
+    private float _lastScale3D = -1f;
 
     /// <summary>The viewport Ensure was called from; view 0's host whenever the screen is whole.</summary>
     private Viewport? _windowHost;
@@ -370,8 +373,37 @@ public partial class Engine_EntityHighlightLayer : Node
         }
     }
 
+    private void OnHostSizeChanged() => _sizeDirty = true;
+
+    private void BindHostSizeSignal()
+    {
+        if (ReferenceEquals(_boundSizeHost, _host))
+        {
+            return;
+        }
+
+        if (_boundSizeHost is not null && GodotObject.IsInstanceValid(_boundSizeHost))
+        {
+            _boundSizeHost.SizeChanged -= OnHostSizeChanged;
+        }
+
+        _boundSizeHost = _host;
+        if (_boundSizeHost is not null && GodotObject.IsInstanceValid(_boundSizeHost))
+        {
+            _boundSizeHost.SizeChanged += OnHostSizeChanged;
+        }
+
+        _sizeDirty = true;
+    }
+
     public override void _ExitTree()
     {
+        if (_boundSizeHost is not null && GodotObject.IsInstanceValid(_boundSizeHost))
+        {
+            _boundSizeHost.SizeChanged -= OnHostSizeChanged;
+        }
+        _boundSizeHost = null;
+
         if (_current == this)
         {
             _current = null;
@@ -397,8 +429,16 @@ public partial class Engine_EntityHighlightLayer : Node
     private void Resize()
     {
         if (!HostAlive) return;
-        Vector2 v = _host!.GetVisibleRect().Size;
-        float scale3D = _host.Scaling3DScale > 0f ? _host.Scaling3DScale : 1f;
+        BindHostSizeSignal();
+        float scale3D = _host!.Scaling3DScale > 0f ? _host.Scaling3DScale : 1f;
+        if (!_sizeDirty && Mathf.IsEqualApprox(scale3D, _lastScale3D))
+        {
+            return;
+        }
+
+        _sizeDirty = false;
+        _lastScale3D = scale3D;
+        Vector2 v = _host.GetVisibleRect().Size;
         var size = new Vector2I(
             Math.Max((int)(v.X * scale3D) / 2, 1),
             Math.Max((int)(v.Y * scale3D) / 2, 1));
@@ -433,8 +473,9 @@ public partial class Engine_EntityHighlightLayer : Node
         // Active while any slot has a target, not while the walk last touched one: the walk
         // need not run every frame, and a highlight lasts until the guest clears it.
         Array.Clear(_targets, 0, Slots);
+        bool hasSkinnedTarget = false;
         bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
-            Gather(main, main.GlobalPosition, _targets);
+            Gather(main, main.GlobalPosition, _targets, out hasSkinnedTarget);
         if (!active)
         {
             _wasActive = false;
@@ -455,6 +496,7 @@ public partial class Engine_EntityHighlightLayer : Node
 
             bool dirty = _warmFrames > 0 ||
                 targetsChanged ||
+                hasSkinnedTarget ||
                 currentSize != _lastRenderedSize ||
                 !_lastRenderedTransform.IsEqualApprox(main.GlobalTransform) ||
                 System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f ||
@@ -586,20 +628,27 @@ public partial class Engine_EntityHighlightLayer : Node
 
     /// <summary>Each lit slot's colour, alpha and world box, for this frame's camera. False
     /// when no slot is lit or visible inside the camera frustum.</summary>
-    private static bool Gather(Camera3D? cam, Vector3 camera, Target[] targets)
+    private static bool Gather(Camera3D? cam, Vector3 camera, Target[] targets, out bool hasSkinnedTarget)
     {
         bool any = false;
+        hasSkinnedTarget = false;
+        Transform3D invView = cam is not null ? cam.GlobalTransform.AffineInverse() : Transform3D.Identity;
+        Projection proj = cam is not null ? cam.GetCameraProjection() : default;
+        float near = cam?.Near ?? 0f;
+        float far = cam?.Far ?? 0f;
+
         Engine_EntityHighlight.CopyActive(ActiveScratch);
         for (int i = 0; i < ActiveScratch.Count; ++i)
         {
             Engine_EntityHighlight.Lit lit = ActiveScratch[i];
             if (lit.Slot < 1 || lit.Slot > Slots ||
-                !TryBounds(lit.Node, out Aabb box) ||
-                !IsBoxVisibleInFrustum(cam, box))
+                !TryBounds(lit.Node, out Aabb box, out bool skinned) ||
+                (cam is not null && !IsBoxVisibleInFrustum(invView, proj, near, far, box)))
             {
                 continue;
             }
 
+            hasSkinnedTarget |= skinned;
             uint w = lit.Word;
             float alpha = MathF.Max(1f - AlphaPerUnit * lit.Node.GlobalPosition.DistanceTo(camera), AlphaFloor);
             var colour = new Vector4(
@@ -614,20 +663,12 @@ public partial class Engine_EntityHighlightLayer : Node
         return any;
     }
 
-    private static bool IsBoxVisibleInFrustum(Camera3D? cam, Aabb box)
+    private static bool IsBoxVisibleInFrustum(
+        in Transform3D invView, in Projection proj, float near, float far, Aabb box)
     {
-        if (cam is null)
-        {
-            return true;
-        }
-
         Aabb grown = Engine_EntityHighlight.GrowHighlightBounds(box);
         Vector3 min = grown.Position;
         Vector3 max = grown.End;
-        Transform3D invView = cam.GlobalTransform.AffineInverse();
-        Projection proj = cam.GetCameraProjection();
-        float near = cam.Near;
-        float far = cam.Far;
 
         int outLeft = 0, outRight = 0, outBottom = 0, outTop = 0, outNear = 0, outFar = 0;
         for (int c = 0; c < 8; c++)
@@ -658,10 +699,11 @@ public partial class Engine_EntityHighlightLayer : Node
     /// The world box of every visible body mesh under <paramref name="node"/> — the host's
     /// equivalent of the owner box `sub_82A69D40` projects (owner+80 min, +96 max).
     /// </summary>
-    private static bool TryBounds(Node3D node, out Aabb box)
+    private static bool TryBounds(Node3D node, out Aabb box, out bool hasSkinned)
     {
         box = default;
         bool any = false;
+        hasSkinned = false;
         System.Collections.Generic.Stack<Node> stack = BoundsStack;
         stack.Clear();
         stack.Push(node);
@@ -672,6 +714,10 @@ public partial class Engine_EntityHighlightLayer : Node
                 mesh.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly &&
                 (mesh.Layers & LayerMask) == 0)
             {
+                if (mesh.Skin is not null || !mesh.Skeleton.IsEmpty)
+                {
+                    hasSkinned = true;
+                }
                 Aabb world = mesh.GlobalTransform * mesh.GetAabb();
                 box = any ? box.Merge(world) : world;
                 any = true;

@@ -144,12 +144,14 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		GD.Load<Shader>("res://src/Engine/ui/ui_world_marker.gdshader");
 
 	/// <summary>
-	/// AFTER THE CAMERA. The world camera is written in GameWorld's process, which runs after
-	/// the UI's; icons projected from the UI's own process were a frame behind every turn of
-	/// the camera and swam against the world. The additive layer follows the camera the same
-	/// way, at 900.
+	/// AFTER THE CAMERA, BEFORE <c>GameUi.DriveHudRate</c> (875). The world camera is written in
+	/// GameWorld's process (before 870); placing world sprites at 870 ensures <c>GameUi</c>'s
+	/// <c>DriveHudRate</c> sees up-to-date positions and <see cref="VisualGeneration"/> the same frame.
 	/// </summary>
-	public override void _Ready() => ProcessPriority = 880;
+	public override void _Ready() => ProcessPriority = 870;
+
+	/// <summary>Monotonically increments whenever any marker's visibility, transform, text, or tint changes.</summary>
+	public ulong VisualGeneration { get; private set; }
 
 	/// <summary>Resolved once per hash — a miss is remembered too, so it is never retried per frame.</summary>
 	private readonly Dictionary<uint, Texture2D?> _textures = new();
@@ -199,7 +201,11 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		{
 			foreach (Drawn drawn in _drawn.Values)
 			{
-				drawn.Node.Visible = false;
+				if (drawn.Node.Visible)
+				{
+					drawn.Node.Visible = false;
+					++VisualGeneration;
+				}
 			}
 			return;
 		}
@@ -214,6 +220,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			{
 				drawn = Build(sprite, key);
 				_drawn[key] = drawn;
+				++VisualGeneration;
 			}
 
 			drawn.Used = true;
@@ -225,12 +232,14 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				{
 					drawn.ShownOwn = own;
 					drawn.IconMaterial.SetShaderParameter(Param_tex, own);
+					++VisualGeneration;
 				}
 			}
 			else if (sprite.TextureHash != drawn.ShownTexture && TextureFor(sprite.TextureHash) is { } texture)
 			{
 				drawn.ShownTexture = sprite.TextureHash;
 				drawn.IconMaterial.SetShaderParameter(Param_tex, texture);
+				++VisualGeneration;
 			}
 
 			// Re-meshed on a change of STRING or RGB only. The fade is the tint's alpha, written
@@ -241,18 +250,21 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			{
 				drawn.ShownTitle = sprite.Title;
 				drawn.TitleMaterial = Text(drawn.Title, sprite.Title, rgb, horizontalAlign: 1, iconText: true);
+				++VisualGeneration;
 			}
 
 			if (Theme is not null && (sprite.Opinion != drawn.ShownOpinion || rgb != drawn.ShownRgb))
 			{
 				drawn.ShownOpinion = sprite.Opinion;
 				drawn.OpinionMaterial = Text(drawn.Opinion, sprite.Opinion, rgb, horizontalAlign: 0, iconText: true);
+				++VisualGeneration;
 			}
 
 			if (Theme is not null && sprite.Badge != drawn.ShownBadge)
 			{
 				drawn.ShownBadge = sprite.Badge;
 				drawn.BadgeMaterial = Text(drawn.Badge, sprite.Badge, Colors.White, horizontalAlign: 1);
+				++VisualGeneration;
 			}
 
 			drawn.ShownRgb = rgb;
@@ -264,6 +276,10 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		{
 			if (!drawn.Used)
 			{
+				if (drawn.Node.Visible)
+				{
+					++VisualGeneration;
+				}
 				drawn.Node.QueueFree();
 				_stale.Add(key);
 			}
@@ -361,6 +377,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				if (drawn.Node.Visible)
 				{
 					drawn.Node.Visible = false;
+					++VisualGeneration;
 				}
 				continue;
 			}
@@ -370,22 +387,26 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			if (!drawn.Node.Visible)
 			{
 				drawn.Node.Visible = true;
+				++VisualGeneration;
 			}
 			if (!drawn.LastCanvas.IsEqualApprox(at.Canvas))
 			{
 				drawn.LastCanvas = at.Canvas;
 				drawn.Node.Position = new Vector3(at.Canvas.X, at.Canvas.Y, 0f);
+				++VisualGeneration;
 			}
 			if (!Mathf.IsEqualApprox(drawn.LastPieceScale, PieceScale))
 			{
 				drawn.LastPieceScale = PieceScale;
 				drawn.Node.Scale = new Vector3(PieceScale, PieceScale, 1f);
+				++VisualGeneration;
 			}
 
 			bool iconVisible = sprite.Texture is not null || sprite.TextureHash != 0u;
 			if (drawn.Icon.Visible != iconVisible)
 			{
 				drawn.Icon.Visible = iconVisible;
+				++VisualGeneration;
 			}
 
 			float size = Mathf.Max(IconSize * sprite.Scale, 0.001f);
@@ -395,6 +416,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			if (drawn.Badge.Visible != badgeVisible)
 			{
 				drawn.Badge.Visible = badgeVisible;
+				++VisualGeneration;
 			}
 
 			if (!Mathf.IsEqualApprox(drawn.LastSize, size) || !Mathf.IsEqualApprox(drawn.LastTitleHeight, titleHeight + barLift))
@@ -410,6 +432,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				float badgeScale = size / IconSize;
 				drawn.Badge.Position = new Vector3(0f, barLift + titleHeight + (size * 0.5f), 2f);
 				drawn.Badge.Scale = new Vector3(badgeScale, badgeScale, 1f);
+				++VisualGeneration;
 			}
 
 			bool colourChanged = !drawn.LastColour.IsEqualApprox(sprite.Colour);
@@ -418,11 +441,13 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			{
 				drawn.LastColour = sprite.Colour;
 				drawn.IconMaterial.SetShaderParameter(Param_tint, new Color(0.7f, 0.7f, 0.7f, sprite.Colour.A));
+				++VisualGeneration;
 			}
 			if (sightChanged)
 			{
 				drawn.LastSight = at.Sight;
 				drawn.IconMaterial.SetShaderParameter(Param_sight, at.Sight);
+				++VisualGeneration;
 			}
 
 			// The marker material carries the text's colour: `Paint`'s own material, which held
@@ -471,7 +496,11 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			{
 				foreach (MeshInstance3D quad in idle)
 				{
-					quad.Visible = false;
+					if (quad.Visible)
+					{
+						quad.Visible = false;
+						++VisualGeneration;
+					}
 				}
 			}
 
@@ -518,15 +547,25 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			(float from, float to, Color tint, float z) = parts[i];
 			float span = to - from;
 			bool shown = span > 0.01f;
-			quad.Visible = shown;
+			if (quad.Visible != shown)
+			{
+				quad.Visible = shown;
+				++VisualGeneration;
+			}
 			if (!shown)
 			{
 				continue;
 			}
 
 			float tall = i == 0 ? height + 2f : height;
-			quad.Scale = new Vector3(span, tall, 1f);
-			quad.Position = new Vector3(from + (span * 0.5f), height * 0.5f, z);
+			var barScale = new Vector3(span, tall, 1f);
+			var barPos = new Vector3(from + (span * 0.5f), height * 0.5f, z);
+			if (!quad.Scale.IsEqualApprox(barScale) || !quad.Position.IsEqualApprox(barPos))
+			{
+				quad.Scale = barScale;
+				quad.Position = barPos;
+				++VisualGeneration;
+			}
 			material.SetShaderParameter(Param_tint, new Color(tint.R, tint.G, tint.B, tint.A * alpha));
 			material.SetShaderParameter(Param_sight, sight);
 		}

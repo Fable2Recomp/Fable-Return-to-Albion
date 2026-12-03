@@ -98,6 +98,7 @@ varying vec3 v_local;
 varying vec3 v_world;
 varying vec3 v_eye_local;
 varying vec3 v_sun_local;
+varying flat vec4 v_inv_model_xz;
 varying vec4 v_shore; // xy = shore_dir, z = water depth above terrain, w = terrain slope
 varying float v_cloud_t;
 #ifdef FABLE_WATER_ZENITH_VERTEX
@@ -181,8 +182,10 @@ void add_swell_wave(vec2 p, float t, vec2 dir, float len_m, float amp_m, inout v
 
 void vertex() {
 	vec3 pos = VERTEX;
-	v_eye_local = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
-	v_sun_local = (inverse(MODEL_MATRIX) * vec4(fable_sun_toward, 0.0)).xyz;
+	mat4 inv_model = inverse(MODEL_MATRIX);
+	v_eye_local = (inv_model * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
+	v_sun_local = (inv_model * vec4(fable_sun_toward, 0.0)).xyz;
+	v_inv_model_xz = vec4(inv_model[0].x, inv_model[2].x, inv_model[0].z, inv_model[2].z);
 	v_shore = vec4(0.0, 0.0, 4.0, 0.0);
 #ifdef FABLE_WATER_ZENITH_VERTEX
 	v_zenith = has_dome ? fable_sky_overlaid(vec3(0.0, 1.0, 0.0), fable_sky_inscatter(
@@ -915,7 +918,9 @@ void fragment() {
 			float wake_max_dist = water_quality_tier >= 2 ? 32.0 : 24.0;
 			if (w_has_wakes && water_quality_tier >= 1 && !ocean_mode && dist < wake_max_dist) {
 				vec2 wake_world = sample_wader_wakes(v_world.xz, n_detail.xy, water_quality_tier, w_ripple_clock, TIME);
-				wake_local = (inverse(MODEL_MATRIX) * vec4(wake_world.x, 0.0, wake_world.y, 0.0)).xz
+				wake_local = vec2(
+					v_inv_model_xz.x * wake_world.x + v_inv_model_xz.y * wake_world.y,
+					v_inv_model_xz.z * wake_world.x + v_inv_model_xz.w * wake_world.y)
 					* (1.0 - smoothstep(wake_max_dist * 0.5, wake_max_dist, dist));
 			}
 
@@ -1097,10 +1102,12 @@ void fragment() {
 				reproj_valid = (has_reflection_reproj
 					? smoothstep(0.004, 0.042, min(ob.x, ob.y))
 					: 0.0) * drift_fade * ocean_mirror_fade;
-				vec2 planar_uv = clamp(vec2(1.0 - raw_planar_uv.x, raw_planar_uv.y), vec2(0.001), vec2(0.999));
-				planar_col = max(second_view
-					? textureLod(reflection_tex_second, planar_uv, 0.0).rgb
-					: textureLod(reflection_tex, planar_uv, 0.0).rgb, vec3(0.0));
+				if (reproj_valid > 0.001) {
+					vec2 planar_uv = clamp(vec2(1.0 - raw_planar_uv.x, raw_planar_uv.y), vec2(0.001), vec2(0.999));
+					planar_col = max(second_view
+						? textureLod(reflection_tex_second, planar_uv, 0.0).rgb
+						: textureLod(reflection_tex, planar_uv, 0.0).rgb, vec3(0.0));
+				}
 			}
 
 			vec3 sky_refl = sky_constant;

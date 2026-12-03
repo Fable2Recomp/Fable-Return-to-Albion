@@ -246,6 +246,10 @@ public static class Engine_TextureUpload
     internal static bool WriteImage(ImageTexture texture, Image prepared, bool unconverted, bool allowD3D12Replace = true)
     {
         _ = unconverted;
+        if (prepared is null || !GodotObject.IsInstanceValid(prepared) || prepared.IsEmpty())
+        {
+            return false;
+        }
         bool updatedInPlace = false;
         if (CanUpdateInPlace(texture, prepared))
         {
@@ -343,15 +347,15 @@ public static class Engine_TextureUpload
     }
 
     /// <summary>Frames a transient <see cref="Image"/> passed to <c>texture.Update</c> is held before disposal.</summary>
-    private const ulong TransientImageHoldFrames = 4;
+    private const ulong TransientImageHoldFrames = 12;
 
     [ThreadStatic]
     private static System.Collections.Generic.Queue<(Image Image, ulong After)>? _retiredTransientImages;
 
     /// <summary>
-    /// Deterministically retires a transient <see cref="Image"/> wrapper four rendered frames after
+    /// Deterministically retires a transient <see cref="Image"/> wrapper twelve rendered frames after
     /// <c>ImageTexture.Update</c> queues its <c>Ref&lt;Image&gt;</c> onto Godot's render thread, avoiding
-    /// both premature disposal races and GC finalizer churn.
+    /// both premature disposal races during startup stalls and GC finalizer churn.
     /// </summary>
     /// <param name="image">Transient CPU image whose upload has already been submitted.</param>
     public static void RetireTransientImage(Image? image)

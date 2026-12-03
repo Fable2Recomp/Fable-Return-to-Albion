@@ -347,9 +347,9 @@ public partial class GameUi : Node, IGameTitleUi
 
 	public override void _Ready()
 	{
-		// Run after GameWorld and GameEntities (ProcessPriority = 0) so camera transforms and
-		// interpolated NPC body/head anchors are already placed for this frame, and right before
-		// Engine_HudWorldSprites and Engine_HudReticule (ProcessPriority = 880).
+		// Run after GameEntities (ProcessPriority = 500) so camera transforms and
+		// interpolated NPC body/head anchors are already placed for this frame, and right after
+		// world-projected HUD children (ProcessPriority = 870) so DriveHudRate sees their updates.
 		ProcessPriority = 875;
 		PutPhotoModeOnModWheel();
 

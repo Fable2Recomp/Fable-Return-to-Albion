@@ -4149,6 +4149,19 @@ public sealed partial class Engine_FxSystem
         return slots;
     }
 
+    /// <summary>
+    /// Returns true when an unused retained surface slot must be overwritten with an empty span:
+    /// either non-empty geometry was written previously or an unuploaded empty clear is still pending.
+    /// </summary>
+    internal static bool NeedsSlotClear(int lastWritten, bool uploaded) => lastWritten > 0 || !uploaded;
+
+    /// <summary>
+    /// Returns true when <paramref name="mesh"/> currently holds at least one live emitted surface,
+    /// ignoring empty slots held alive solely by trim hysteresis.
+    /// </summary>
+    internal bool HasUsedSurfaces(ArrayMesh? mesh) =>
+        mesh is not null && (_slots.TryGetValue(mesh, out SurfaceSlots? slots) ? slots.Used > 0 : mesh.GetSurfaceCount() > 0);
+
     private void BeginSurfaces(ArrayMesh mesh)
     {
         // The bounds are tracked on both build paths: the rebuilt surface's own box covers only
@@ -4200,7 +4213,7 @@ public sealed partial class Engine_FxSystem
             {
                 for (int i = slots.Used; i < slots.Capacity.Count; i++)
                 {
-                    if (slots.LastWritten[i] > 0)
+                    if (NeedsSlotClear(slots.LastWritten[i], slots.Uploaded[i]))
                     {
                         UploadInPlaceSpan(mesh, slots, i, slots.Capacity[i],
                             ReadOnlySpan<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)>.Empty);

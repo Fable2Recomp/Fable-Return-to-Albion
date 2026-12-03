@@ -80,6 +80,8 @@ const int S_TRAP_PREV_MEAN = 1568;
 const int S_TRAP_HIT_FRAME = 1569;
 const int S_TRAP_HIT_MEAN = 1570;
 const int S_TRAP_HIT_PREV = 1571;
+const int S_CDF_INV_P99_BINS = 1572;
+const int S_CDF_DEV_SCALE = 1573;
 
 shared float s_cdf[512];
 shared float s_curve[512];
@@ -219,6 +221,8 @@ void main() {
 		// so dividing by `s_scalar[2]` (`p99_bins`) converts the parabolic band half-width into `[0, 1]` CDF space.
 		s_scalar[2] = max((float(CURVE_SIZE) / RANGE) * eff_p99 * prev_exp, 256.0);
 		s_scalar[1] = (max(eff_p99, 0.2) * params.contrast.z) / s_scalar[2];
+		state.v[S_CDF_INV_P99_BINS] = 1.0 / s_scalar[2];
+		state.v[S_CDF_DEV_SCALE] = s_scalar[1];
 		s_scalar[3] = inv_white_sq;
 		s_scalar[4] = state.v[S_CURVE_VALID] > 0.5 ? fade : 1.0;
 		s_scalar[5] = state.v[S_CURVE_VALID];

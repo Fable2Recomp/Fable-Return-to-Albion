@@ -311,7 +311,14 @@ public static class Engine_ShadowSkeletons
 			return;
 		}
 
-		entry.Proxy.GlobalTransform = entry.Body.GlobalTransform;
+		if (ReferenceEquals(entry.Proxy.GetParent(), entry.Body.GetParent()))
+		{
+			entry.Proxy.Transform = entry.Body.Transform;
+		}
+		else
+		{
+			entry.Proxy.GlobalTransform = entry.Body.GlobalTransform;
+		}
 		entry.PlacePending = false;
 	}
 

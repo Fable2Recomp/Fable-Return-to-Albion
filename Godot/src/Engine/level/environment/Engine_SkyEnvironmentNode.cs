@@ -355,7 +355,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
             {
                 if (_surfaceInteractions is null && Engine_DynamicSurfaceWeather.Enabled)
                 {
-                    _surfaceInteractions = new Engine_DynamicSurfaceInteractions { Name = "DynamicSurfaceInteractions", ProcessPriority = 100 };
+                    _surfaceInteractions = new Engine_DynamicSurfaceInteractions { Name = "DynamicSurfaceInteractions", ProcessPriority = 560 };
                     AddChild(_surfaceInteractions);
                 }
                 if (_surfaceInteractions is { } interactions)

@@ -270,9 +270,14 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 	// for a macro map the guest samples elsewhere.
 	float cliff_w = slope_w * clamp(mp.z, 0.0, 1.0);
 #ifdef FABLE_LITE
-	bool live = cliff_live && mp.z > 0.0;
+	bool live = cliff_live && mp.z > 0.0 && cliff_w > 1e-4;
 #else
-	bool live = !fable_zero_cliff_work || (cliff_live && mp.z > 0.0);
+	bool live = (!fable_zero_cliff_work || (cliff_live && mp.z > 0.0)) && (cliff_w > 1e-4);
+#endif
+#ifdef FABLE_LITE_NO_CLIFF
+	bool skip_ground = false;
+#else
+	bool skip_ground = live && (cliff_w >= 0.9999);
 #endif
 
 	// The cavity's R and the height's B share the undisplaced ground coordinate: one fetch.
@@ -287,14 +292,14 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 #ifdef FABLE_LITE_FLAT_TERRAIN
 	vec4 aoh = vec4(0.0);
 #else
-	vec4 aoh = has_ao ? textureGrad(lod_ao_array, vec3(buv, fs), buv_dx, buv_dy) : vec4(0.0);
+	vec4 aoh = (!skip_ground && has_ao) ? textureGrad(lod_ao_array, vec3(buv, fs), buv_dx, buv_dy) : vec4(0.0);
 #endif
 
 	// One-tap offset mapping in this layer's own UV space, exactly the props' line. The cliff
 	// projections stay unoffset — a near-vertical face under the ground's tangent frame would
 	// smear, not displace. The normal uses the same displaced coordinate as the colour.
 #ifndef FABLE_LITE
-	if (dot(par_dir, par_dir) > 0.0) {
+	if (!skip_ground && dot(par_dir, par_dir) > 0.0) {
 		buv += par_dir * (aoh.b - 0.5);
 	}
 #endif
@@ -305,8 +310,11 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 	// weighted sum of SQUARED colours. Squaring the blended result instead computes
 	// (sum w*c)^2 where the guest computes sum w*c^2, and those differ wherever two layers
 	// overlap — which is every transition in the region.
-	vec3 base = textureGrad(lod_array, vec3(buv, fs), buv_dx, buv_dy).rgb;
-	base *= base;
+	vec3 base = vec3(0.0);
+	if (!skip_ground) {
+		base = textureGrad(lod_array, vec3(buv, fs), buv_dx, buv_dy).rgb;
+		base *= base;
+	}
 	colour = base;
 
 	// Z IS RECONSTRUCTED rather than read. The guest's landscape normals are two-channel — it
@@ -314,7 +322,7 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 	// gives the same answer for a three-channel map.
 	normal = vec3(0.0, 0.0, 1.0);
 #ifndef FABLE_LITE_FLAT_TERRAIN
-	if (has_normals) {
+	if (!skip_ground && has_normals) {
 		vec2 gxy = textureGrad(lod_normal_array, vec3(buv, fs), buv_dx, buv_dy).xy * 2.0 - 1.0;
 		normal = vec3(gxy, sqrt(max(1.0 - dot(gxy, gxy), 0.0)));
 	}
@@ -991,7 +999,8 @@ void light() {
 #endif
 	if (FABLE_LIGHT_LIVE(ndotl > 1e-4)) {
 		// Facing away the term is exactly zero (saturate(NdotL) scales finite factors): skipped.
-		FABLE_LITE_MP float atten = fable_attenuation_weighted(ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, ndotl) * fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL);
+		float spec_amb;
+		FABLE_LITE_MP float atten = fable_attenuation_weighted_spec(ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, ndotl, spec_amb) * fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL);
 		if (atten > 0.0) {
 			FABLE_LITE_MP float gate = LIGHT_IS_DIRECTIONAL
 				? clamp(8.0 * ndotl, 0.0, 1.0)
@@ -1002,7 +1011,6 @@ void light() {
 				LIGHT_COLOR);
 #ifndef FABLE_LITE
 			if (v_weather_specular > 0.001) {
-				float spec_amb = fable_specular_ambient_weight(LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world);
 				SPECULAR_LIGHT += fable_specular(NORMAL, LIGHT, VIEW,
 					atten * spec_amb * fable_specular_ao(v_combined_ao),
 					LIGHT_COLOR, vec3(0.04 * v_weather_specular), v_weather_power);

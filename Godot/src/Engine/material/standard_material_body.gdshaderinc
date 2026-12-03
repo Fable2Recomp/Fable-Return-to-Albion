@@ -431,11 +431,7 @@ void vertex() {
     vec3 world_at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 #endif
 #ifdef FABLE_WORLD_VARYING
-#if defined(FABLE_WORLD_VERTEX) || defined(FABLE_LITE)
     fable_world = world_at;
-#else
-    fable_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-#endif
 #endif
 #ifdef FABLE_LITE_VERTEX_FOG
     vec3 fog_t = vec3(1.0);
@@ -751,8 +747,7 @@ void fragment() {
         lite_plant_terr_ao = inherited_terr_ao;
         lite_plant_root_ao = root_ao;
 #else
-        float plant_ground_ao = fable_evaluate_prop_baked_ao_normal(COLOR.a, fable_world, vec3(0.0, 1.0, 0.0));
-        baked_ao = min(baked_ao, min(plant_ground_ao, inherited_terr_ao)) * root_ao;
+        baked_ao = min(baked_ao, inherited_terr_ao) * root_ao;
 #endif
     }
 #endif
@@ -892,7 +887,7 @@ void fragment() {
 
 #ifndef FABLE_LITE_NO_SPEC
 #ifndef FABLE_LITE_NO_ENVMAP
-    if (has_envmap) {
+    if (has_envmap && any(greaterThan(spec_colour, vec3(0.0)))) {
         // THE REFLECTION, exactly as the guest builds it:
         //
         //     r6.x   = dot(D, N);                    // D = -r8.wyz, camera TO surface
@@ -1095,7 +1090,8 @@ void light() {
         // FACING AWAY, BOTH TERMS ARE EXACTLY ZERO — the diffuse's saturate(NdotL) and the
         // specular's saturate(4 NdotL) gate scale finite factors — so the light is skipped there,
         // and wherever its attenuation is zero, without changing a bit of the sum.
-        FABLE_LITE_MP float atten = fable_attenuation_weighted(ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, ndotl) * fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL);
+        float spec_amb;
+        FABLE_LITE_MP float atten = fable_attenuation_weighted_spec(ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, ndotl, spec_amb) * fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL);
         if (atten > 0.0) {
             // Plain Lambert, no specular, on foliage: every shipped tree draws the TRUNK1 pair,
             // leaves included (blob 0559 `saturate(dot(L, N))` x the shadow; the canopy wrap of
@@ -1108,7 +1104,6 @@ void light() {
 #else
             if (!FABLE_FOLIAGE && (!fable_zero_specular_work || any(notEqual(v_specular, vec3(0.0))))) {
 #endif
-                float spec_amb = fable_specular_ambient_weight(LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world);
                 SPECULAR_LIGHT += fable_specular(
                     NORMAL, LIGHT, VIEW, atten * spec_amb * fable_specular_ao(v_combined_ao), LIGHT_COLOR, v_specular, v_specular_power);
             }

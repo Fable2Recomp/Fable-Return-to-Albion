@@ -51,6 +51,8 @@ const int S_CURVE_SCALE = 29;
 const int S_INV_WHITE_SQ = 30;
 const int S_LUT = 544;
 const int S_CDF = 1056;
+const int S_CDF_INV_P99_BINS = 1572;
+const int S_CDF_DEV_SCALE = 1573;
 const int LUT_SIZE = 512;
 
 /// The title's tone map texture T(L)/L (`sub_8217E428`, 512 x 1, built into the state by the
@@ -126,12 +128,16 @@ float fable_cdf_pw(float l_exp) {
 	int i0 = clamp(int(floor(pos)), 0, LUT_SIZE - 2);
 	float f = pos - float(i0);
 	float cdf = mix(state.v[S_CDF + i0], state.v[S_CDF + i0 + 1], f);
-	float knee_n = params.pct.w / max(state.v[S_SM_MID] - state.v[S_SM_BLACK], 1e-4);
-	float white_lum = max(state.v[S_SM_WHITE], 2.0 / max(knee_n, 1e-4));
-	float p99 = max(state.v[S_SM_P99], white_lum);
-	float p99_bins = max(float(LUT_SIZE) * params.misc.w * p99 * max(state.v[S_PREV], 1e-4), 256.0);
-	float dev_scale = (max(p99, 0.2) * params.contrast.z) / p99_bins;
-	float t = clamp(pos / p99_bins, 0.0, 1.0);
+	float inv_p99_bins = state.v[S_CDF_INV_P99_BINS];
+	float dev_scale = state.v[S_CDF_DEV_SCALE];
+	if (inv_p99_bins <= 0.0) {
+		float knee_n = params.pct.w / max(state.v[S_SM_MID] - state.v[S_SM_BLACK], 1e-4);
+		float white_lum = max(state.v[S_SM_WHITE], 2.0 / max(knee_n, 1e-4));
+		float p99 = max(state.v[S_SM_P99], white_lum);
+		inv_p99_bins = 1.0 / max(float(LUT_SIZE) * params.misc.w * p99 * max(state.v[S_PREV], 1e-4), 256.0);
+		dev_scale = (max(p99, 0.2) * params.contrast.z) * inv_p99_bins;
+	}
+	float t = clamp(pos * inv_p99_bins, 0.0, 1.0);
 	float dev = (1.0 - t) * t * dev_scale;
 	float eq = clamp(cdf, t - dev, t + dev);
 	return abs(params.contrast.y - 2.0) < 0.003 ? eq * eq : pow(max(eq, 0.0), params.contrast.y);

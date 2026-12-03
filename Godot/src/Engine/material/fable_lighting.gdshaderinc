@@ -76,11 +76,7 @@
 #define FABLE_TERRAIN_LOD_FILTER filter_linear_mipmap_anisotropic
 #endif
 
-#ifdef FABLE_LITE_SKIP_BLACK_LIGHTS
-#define FABLE_LIGHT_LIVE(c) any(greaterThan(LIGHT_COLOR, vec3(0.0))) && c
-#else
-#define FABLE_LIGHT_LIVE(c) c
-#endif
+#define FABLE_LIGHT_LIVE(c) (any(greaterThan(LIGHT_COLOR, vec3(0.0))) && (c))
 
 instance uniform vec4 probe_r = vec4(0.0);
 // Opt-in cost diagnostic: 1 terrain, 2 standard fragment, 4 canopy fragment, 8 vertex PRT; 0 is normal.
@@ -498,6 +494,19 @@ float fable_sample_terrain_ao(vec3 world_pos) {
 #endif
 }
 
+/// The map's 2x2 block from texel base_f (its lower corner, in texels): G and the decoded floor height
+/// of each tap, in textureGather's order x = (0, 1), y = (1, 1), z = (1, 0), w = (0, 0). The gather
+/// point is the block's centre, half a texel from any edge of the footprint's choice, so the hardware
+/// picks the block floor() picked; at the map's last row or column the clamp-to-edge sampler repeats
+/// the edge texel, as the texelFetch readers' min() does.
+void fable_gather_ground_taps(vec2 base_f, out vec4 g, out vec4 h) {
+	vec2 uv = (base_f + 1.0) / fable_terrain_ao_height.zw;
+	g = textureGather(fable_terrain_contact_ao, uv, 1);
+	vec4 lo = textureGather(fable_terrain_contact_ao, uv, 2);
+	vec4 hi = textureGather(fable_terrain_contact_ao, uv, 3);
+	h = fable_terrain_ao_height.x + (lo * 255.0 + hi * 65280.0) * (fable_terrain_ao_height.y * (1.0 / 65535.0));
+}
+
 float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
 #if defined(FABLE_LITE) && defined(FABLE_LITE_NO_BAKED_AO)
 	return 1.0;
@@ -526,43 +535,17 @@ float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
 		return vertex_ao * inst_ao;
 	}
 
-	vec2 max_coord_f = fable_terrain_ao_height.zw - vec2(1.0);
-	vec2 st = grid_uv * max_coord_f;
+	vec2 st = grid_uv * (fable_terrain_ao_height.zw - vec2(1.0));
 	vec2 base_f = floor(st);
 	vec2 f = st - base_f;
-	ivec2 max_c = ivec2(max_coord_f);
-	ivec2 c00 = max(ivec2(0), min(ivec2(base_f), max_c));
-	ivec2 c10 = min(c00 + ivec2(1, 0), max_c);
-	ivec2 c01 = min(c00 + ivec2(0, 1), max_c);
-	ivec2 c11 = min(c00 + ivec2(1, 1), max_c);
+	vec4 g;
+	vec4 h;
+	fable_gather_ground_taps(base_f, g, h);
 
-	vec4 t00 = texelFetch(fable_terrain_contact_ao, c00, 0);
-	vec4 t10 = texelFetch(fable_terrain_contact_ao, c10, 0);
-	vec4 t01 = texelFetch(fable_terrain_contact_ao, c01, 0);
-	vec4 t11 = texelFetch(fable_terrain_contact_ao, c11, 0);
-
-	float h_scale = span_h * (1.0 / 65535.0);
-	float h00 = min_h + (t00.b * 255.0 + t00.a * 65280.0) * h_scale;
-	float h10 = min_h + (t10.b * 255.0 + t10.a * 65280.0) * h_scale;
-	float h01 = min_h + (t01.b * 255.0 + t01.a * 65280.0) * h_scale;
-	float h11 = min_h + (t11.b * 255.0 + t11.a * 65280.0) * h_scale;
-
-	float hw00 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h00));
-	float hw10 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h10));
-	float hw01 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h01));
-	float hw11 = 1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h11));
-
-	float b00 = (1.0 - f.x) * (1.0 - f.y);
-	float b10 = f.x * (1.0 - f.y);
-	float b01 = (1.0 - f.x) * f.y;
-	float b11 = f.x * f.y;
-
-	float sum_w = b00 * hw00 + b10 * hw10 + b01 * hw01 + b11 * hw11;
-	float occ00 = (1.0 - t00.g) * hw00;
-	float occ10 = (1.0 - t10.g) * hw10;
-	float occ01 = (1.0 - t01.g) * hw01;
-	float occ11 = (1.0 - t11.g) * hw11;
-	float bilin_occ = b00 * occ00 + b10 * occ10 + b01 * occ01 + b11 * occ11;
+	vec4 hw = vec4(1.0) - smoothstep(vec4(0.06), vec4(0.42), abs(vec4(world_pos.y) - h));
+	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+	float sum_w = dot(b, hw);
+	float bilin_occ = dot(b, (vec4(1.0) - g) * hw);
 	float boost = mix(1.18, 1.0, min(sum_w, 1.0));
 	float ground_contact_ao = max(1.0 - bilin_occ * boost, 0.08);
 	return vertex_ao * min(inst_ao, ground_contact_ao);
@@ -619,52 +602,23 @@ float fable_evaluate_prop_baked_ao_normal(float color_alpha, vec3 world_pos, vec
 		return vertex_ao * inst_ao;
 	}
 
-	vec2 max_coord_f = fable_terrain_ao_height.zw - vec2(1.0);
-	vec2 st = grid_uv * max_coord_f;
+	vec2 st = grid_uv * (fable_terrain_ao_height.zw - vec2(1.0));
 	vec2 base_f = floor(st);
 	vec2 f = st - base_f;
-	ivec2 max_c = ivec2(max_coord_f);
-	ivec2 c00 = max(ivec2(0), min(ivec2(base_f), max_c));
-	ivec2 c10 = min(c00 + ivec2(1, 0), max_c);
-	ivec2 c01 = min(c00 + ivec2(0, 1), max_c);
-	ivec2 c11 = min(c00 + ivec2(1, 1), max_c);
-
-	vec4 t00 = texelFetch(fable_terrain_contact_ao, c00, 0);
-	vec4 t10 = texelFetch(fable_terrain_contact_ao, c10, 0);
-	vec4 t01 = texelFetch(fable_terrain_contact_ao, c01, 0);
-	vec4 t11 = texelFetch(fable_terrain_contact_ao, c11, 0);
-
-	float h_scale = span_h * (1.0 / 65535.0);
-	float h00 = min_h + (t00.b * 255.0 + t00.a * 65280.0) * h_scale;
-	float h10 = min_h + (t10.b * 255.0 + t10.a * 65280.0) * h_scale;
-	float h01 = min_h + (t01.b * 255.0 + t01.a * 65280.0) * h_scale;
-	float h11 = min_h + (t11.b * 255.0 + t11.a * 65280.0) * h_scale;
+	vec4 g;
+	vec4 h;
+	fable_gather_ground_taps(base_f, g, h);
 
 	// Signed elevation above support floor: reject taps that jumped onto a ledge >26 cm above this fragment,
 	// and blend per-tap occlusion strictly bilinearly (C0 continuous across height steps, zero texel stamps).
 	float inner_h = mix(0.03, 0.05, horiz_share);
 	float outer_h = mix(0.42, 0.32, horiz_share);
-	float dy00 = world_pos.y - h00;
-	float dy10 = world_pos.y - h10;
-	float dy01 = world_pos.y - h01;
-	float dy11 = world_pos.y - h11;
-
-	float hw00 = (1.0 - smoothstep(0.05, 0.26, max(-dy00, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy00, 0.0)));
-	float hw10 = (1.0 - smoothstep(0.05, 0.26, max(-dy10, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy10, 0.0)));
-	float hw01 = (1.0 - smoothstep(0.05, 0.26, max(-dy01, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy01, 0.0)));
-	float hw11 = (1.0 - smoothstep(0.05, 0.26, max(-dy11, 0.0))) * (1.0 - smoothstep(inner_h, outer_h, max(dy11, 0.0)));
-
-	float b00 = (1.0 - f.x) * (1.0 - f.y);
-	float b10 = f.x * (1.0 - f.y);
-	float b01 = (1.0 - f.x) * f.y;
-	float b11 = f.x * f.y;
-
-	float sum_w = b00 * hw00 + b10 * hw10 + b01 * hw01 + b11 * hw11;
-	float occ00 = (1.0 - t00.g) * hw00;
-	float occ10 = (1.0 - t10.g) * hw10;
-	float occ01 = (1.0 - t01.g) * hw01;
-	float occ11 = (1.0 - t11.g) * hw11;
-	float bilin_occ = (b00 * occ00 + b10 * occ10 + b01 * occ01 + b11 * occ11) * down_reject;
+	vec4 dy = vec4(world_pos.y) - h;
+	vec4 hw = (vec4(1.0) - smoothstep(vec4(0.05), vec4(0.26), max(-dy, vec4(0.0))))
+		* (vec4(1.0) - smoothstep(vec4(inner_h), vec4(outer_h), max(dy, vec4(0.0))));
+	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+	float sum_w = dot(b, hw);
+	float bilin_occ = dot(b, (vec4(1.0) - g) * hw) * down_reject;
 	float boost = mix(1.22, 1.0, min(sum_w, 1.0));
 	float min_wall_floor = mix(0.18, 0.05, horiz_share);
 	float ground_contact_ao = max(1.0 - bilin_occ * boost, min_wall_floor);
@@ -880,27 +834,23 @@ float fable_sample_static_shadow_bilinear_pcf(
 ) {
 	vec2 tile_uv = fable_octahedral_uv(sample_dir);
 	vec2 uv = atlas_rect.xy + tile_uv * atlas_rect.z;
-	vec2 texel_pos = uv * atlas_size - vec2(0.5);
+	vec2 uv_min = (vec2(tile_min) + vec2(0.501)) / atlas_size;
+	vec2 uv_max = (vec2(tile_max) - vec2(0.499)) / atlas_size;
+	vec2 gather_uv = clamp(uv, uv_min, uv_max);
+	vec2 texel_pos = gather_uv * atlas_size - vec2(0.5);
 	vec2 base_f = floor(texel_pos);
-	vec2 frac_uv = texel_pos - base_f;
+	vec2 frac_uv = clamp(texel_pos - base_f, vec2(0.0), vec2(1.0));
+	vec2 center_uv = (base_f + vec2(1.0)) / atlas_size;
 
-	ivec2 p00 = clamp(ivec2(base_f), tile_min, tile_max);
-	ivec2 p10 = clamp(p00 + ivec2(1, 0), tile_min, tile_max);
-	ivec2 p01 = clamp(p00 + ivec2(0, 1), tile_min, tile_max);
-	ivec2 p11 = clamp(p00 + ivec2(1, 1), tile_min, tile_max);
-
-	float d00 = texelFetch(fable_static_shadow_atlas, ivec3(p00, layer_i), 0).r;
-	float d10 = texelFetch(fable_static_shadow_atlas, ivec3(p10, layer_i), 0).r;
-	float d01 = texelFetch(fable_static_shadow_atlas, ivec3(p01, layer_i), 0).r;
-	float d11 = texelFetch(fable_static_shadow_atlas, ivec3(p11, layer_i), 0).r;
-
+	vec4 d4 = textureGather(fable_static_shadow_atlas, vec3(center_uv, float(layer_i)), 0);
 	float edge0 = receiver - tap_softness;
-	float s00 = smoothstep(edge0, receiver, d00);
-	float s10 = smoothstep(edge0, receiver, d10);
-	float s01 = smoothstep(edge0, receiver, d01);
-	float s11 = smoothstep(edge0, receiver, d11);
-
-	return mix(mix(s00, s10, frac_uv.x), mix(s01, s11, frac_uv.x), frac_uv.y);
+	vec4 s4 = smoothstep(vec4(edge0), vec4(receiver), d4);
+	vec4 w4 = vec4(
+		(1.0 - frac_uv.x) * frac_uv.y,
+		frac_uv.x * frac_uv.y,
+		frac_uv.x * (1.0 - frac_uv.y),
+		(1.0 - frac_uv.x) * (1.0 - frac_uv.y));
+	return dot(s4, w4);
 }
 
 float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atten, vec3 atlas_rect, float layer) {
@@ -964,8 +914,19 @@ float fable_sample_static_shadow(vec3 light_to_world, float d, vec3 atlas_rect, 
 	return fable_sample_static_shadow_tiered(light_to_world, d, 1.0, atlas_rect, layer);
 }
 
-float fable_attenuation_weighted(float godot_attenuation, bool directional, float specular_amount, vec3 world, float surface_weight) {
+float fable_attenuation_weighted_spec(
+	float godot_attenuation,
+	bool directional,
+	float specular_amount,
+	vec3 world,
+	float surface_weight,
+	out float spec_amb
+) {
+	spec_amb = 1.0;
 	if (directional) {
+		if (godot_attenuation <= 1e-4) {
+			return 0.0;
+		}
 #ifdef FABLE_LITE
 		return godot_attenuation;
 #else
@@ -989,29 +950,35 @@ float fable_attenuation_weighted(float godot_attenuation, bool directional, floa
 		vec4 record = vec4(packed_record.xyz, range_stated.x);
 		float d = distance(world, record.xyz);
 		float stated = range_stated.y;
+		if (d >= stated) {
+			return 0.0;
+		}
 		vec4 row2 = vec4(0.0);
 #else
 		vec4 record = texelFetch(fable_light_table, ivec2(slot, 0), 0);
 		float d = distance(world, record.xyz);
 		vec4 row1 = texelFetch(fable_light_table, ivec2(slot, 1), 0);
 		float stated = row1.x;
-		vec4 row2 = texelFetch(fable_light_table, ivec2(slot, 2), 0);
-#endif
 		if (d >= stated) {
 			return 0.0;
 		}
+		vec4 row2 = texelFetch(fable_light_table, ivec2(slot, 2), 0);
+#endif
 
 		// Floating ambient lights (`row2.y > 0.0`) replace Godot's `1 / max(d, 1e-4)` point-source
 		// singularity with a volume-conserving soft-core profile (`1.35 / sqrt(d^2 + soft_r^2)`),
 		// while preserving dynamic entity shadow maps, spotlight cone ramps, and outer range.
 		if (row2.y > 0.0) {
 			float soft_r = row2.y;
-			float inv_soft_d = inversesqrt(d * d + soft_r * soft_r);
+			float d2 = d * d;
+			float soft_d2 = d2 + soft_r * soft_r;
+			float inv_soft_d = inversesqrt(soft_d2);
 			float soft_gain = 1.35 * inv_soft_d;
 			atten = min(max(godot_attenuation, 0.0) * max(d, 1e-4) * soft_gain, soft_gain);
 			if (atten <= 1e-4 || atten * surface_weight <= 1e-4) {
 				return 0.0;
 			}
+			spec_amb = d2 / max(soft_d2, 1e-4);
 		}
 
 		// When a flickering light breathes inward below its node range (`stated < record.w`),
@@ -1041,6 +1008,11 @@ float fable_attenuation_weighted(float godot_attenuation, bool directional, floa
 	}
 
 	return atten;
+}
+
+float fable_attenuation_weighted(float godot_attenuation, bool directional, float specular_amount, vec3 world, float surface_weight) {
+	float unused_spec_amb;
+	return fable_attenuation_weighted_spec(godot_attenuation, directional, specular_amount, world, surface_weight, unused_spec_amb);
 }
 
 float fable_attenuation(float godot_attenuation, bool directional, float specular_amount, vec3 world) {

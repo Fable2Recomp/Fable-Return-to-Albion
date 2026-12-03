@@ -80,6 +80,9 @@ public partial class Engine_FxAdditiveLayer : Node
     /// <summary>View 1's instance while the screen is split; held by view 0's.</summary>
     private Engine_FxAdditiveLayer? _second;
     private Vector2I _size;
+    private Viewport? _sizedHost;
+    private bool _sizeDirty = true;
+    private float _lastScale3D = -1f;
     private bool _enabled = true;
 
     /// <summary>Whether the viewport's texture resolved to a render-device texture the post
@@ -188,7 +191,11 @@ public partial class Engine_FxAdditiveLayer : Node
         _enabled = on;
         if (_viewport is not null)
         {
-            _viewport.RenderTargetUpdateMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+            var wantMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+            if (_viewport.RenderTargetUpdateMode != wantMode)
+            {
+                _viewport.RenderTargetUpdateMode = wantMode;
+            }
         }
 
         if (_second is not null && GodotObject.IsInstanceValid(_second))
@@ -256,6 +263,7 @@ public partial class Engine_FxAdditiveLayer : Node
         // After the systems have emitted (default priority under GameFx) and before the
         // displacement pass at 1000: the published texture must be this frame's.
         ProcessPriority = 900;
+        BindHostSizeSignal();
         Resize();
         _usable = RenderingServer.GetRenderingDevice() is not null;
         if (!_usable)
@@ -286,6 +294,7 @@ public partial class Engine_FxAdditiveLayer : Node
             Refii.Core.Engine_Views.SecondViewport is { } second && GodotObject.IsInstanceValid(second))
         {
             _host = first;
+            BindHostSizeSignal();
             if (_second is null || !GodotObject.IsInstanceValid(_second))
             {
                 _second = new Engine_FxAdditiveLayer
@@ -307,6 +316,7 @@ public partial class Engine_FxAdditiveLayer : Node
         }
 
         _host = _windowHost;
+        BindHostSizeSignal();
         if (_second is not null && GodotObject.IsInstanceValid(_second))
         {
             _second.QueueFree();
@@ -355,6 +365,12 @@ public partial class Engine_FxAdditiveLayer : Node
             Refii.Core.Engine_Views.ViewsChanged -= FollowViews;
         }
 
+        if (_sizedHost is not null && GodotObject.IsInstanceValid(_sizedHost))
+        {
+            _sizedHost.SizeChanged -= OnHostSizeChanged;
+        }
+        _sizedHost = null;
+
         lock (Gate)
         {
             _publishedTex[_view] = default;
@@ -364,11 +380,42 @@ public partial class Engine_FxAdditiveLayer : Node
         }
     }
 
+    private void OnHostSizeChanged() => _sizeDirty = true;
+
+    private void BindHostSizeSignal()
+    {
+        if (ReferenceEquals(_sizedHost, _host))
+        {
+            return;
+        }
+
+        if (_sizedHost is not null && GodotObject.IsInstanceValid(_sizedHost))
+        {
+            _sizedHost.SizeChanged -= OnHostSizeChanged;
+        }
+
+        _sizedHost = HostAlive ? _host : null;
+        if (_sizedHost is not null)
+        {
+            _sizedHost.SizeChanged += OnHostSizeChanged;
+        }
+
+        _sizeDirty = true;
+    }
+
     private void Resize()
     {
         if (!HostAlive) return;
-        Vector2 v = _host!.GetVisibleRect().Size;
-        float scale3D = _host.Scaling3DScale > 0f ? _host.Scaling3DScale : 1f;
+        BindHostSizeSignal();
+        float scale3D = _host!.Scaling3DScale > 0f ? _host.Scaling3DScale : 1f;
+        if (!_sizeDirty && scale3D == _lastScale3D && _size != Vector2I.Zero)
+        {
+            return;
+        }
+
+        _sizeDirty = false;
+        _lastScale3D = scale3D;
+        Vector2 v = _host.GetVisibleRect().Size;
         var size = new Vector2I(
             Math.Max((int)MathF.Ceiling(v.X * scale3D * 0.5f), 1),
             Math.Max((int)MathF.Ceiling(v.Y * scale3D * 0.5f), 1));
@@ -403,7 +450,11 @@ public partial class Engine_FxAdditiveLayer : Node
         // on the frame the route closed must not keep it rendering.
         bool active = _enabled && Refii.Lighting.Engine_PostFxRoute.LayersReachScreen &&
             Engine.GetProcessFrames() - _activeFrame <= 1;
-        _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        var wantMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        if (_viewport.RenderTargetUpdateMode != wantMode)
+        {
+            _viewport.RenderTargetUpdateMode = wantMode;
+        }
 
         Rid vpTex = default;
         Vector2I vpSize = default;

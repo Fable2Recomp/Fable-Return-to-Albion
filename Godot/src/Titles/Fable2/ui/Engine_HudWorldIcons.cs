@@ -125,6 +125,9 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// <summary>How many slots the guest currently lights.</summary>
 	public int Lit { get; private set; }
 
+	/// <summary>Monotonically increments whenever any world icon's visibility, art, text, position, or meter changes.</summary>
+	public ulong VisualGeneration { get; private set; }
+
 	/// <summary>
 	/// A hold prompt this layer draws whatever the guest's one hold slot shows: player two's own
 	/// (HostBridge.GetPlayerTwoHoldPrompt), its title; null for none. It lights the hold icon
@@ -365,13 +368,18 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// <summary>Unlights every slot — the feed is gone (the guest left the game).</summary>
 	public void Clear()
 	{
+		if (Lit != 0)
+		{
+			++VisualGeneration;
+		}
 		Lit = 0;
 		foreach (Slot slot in _slots)
 		{
 			slot.Lit = false;
-			if (slot.Node is not null)
+			if (slot.Node is not null && slot.Node.Visible)
 			{
 				slot.Node.Visible = false;
+				++VisualGeneration;
 			}
 		}
 	}
@@ -392,6 +400,7 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 			return;
 		}
 
+		int prevLit = Lit;
 		Lit = 0;
 		bool fillStated = false;
 		foreach (Slot slot in _slots)
@@ -402,16 +411,25 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 			slot.Lit = statedFill || (slot.LitOrdinal < drawn.Count && drawn[slot.LitOrdinal]);
 			if (!slot.Lit)
 			{
-				if (slot.Node is not null)
+				if (slot.Node is not null && slot.Node.Visible)
 				{
 					slot.Node.Visible = false;
+					++VisualGeneration;
 				}
 				continue;
 			}
 
 			++Lit;
-			slot.Node ??= Build(slot);
-			slot.Node.Visible = true;
+			if (slot.Node is null)
+			{
+				slot.Node = Build(slot);
+				++VisualGeneration;
+			}
+			if (!slot.Node.Visible)
+			{
+				slot.Node.Visible = true;
+				++VisualGeneration;
+			}
 
 			// The guest's stated art, per sample: quest icon, trader icon and region marker all
 			// ride the same pooled quad and only the hash says which. The file's own hash is
@@ -427,6 +445,7 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 				// Advanced only on success, so an unresolvable hash is asked for again.
 				slot.ShownTexture = stated;
 				material.AlbedoTexture = texture;
+				++VisualGeneration;
 			}
 
 			// The title, through the same glyph path as every owned surface. Live text only:
@@ -452,6 +471,7 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 					slot.Title?.Size is > 0 and var size ? size : 18, colour,
 					horizontalAlign: 1, verticalAlign: 1,
 					boxWidth: 0f, boxHeight: 0f, wrapMode: 0);
+				++VisualGeneration;
 			}
 
 			// The amount line, live only, exactly like the title.
@@ -466,7 +486,13 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 					slot.Opinion?.Size is > 0 and var opinionSize ? opinionSize : 18, colour,
 					horizontalAlign: 1, verticalAlign: 1,
 					boxWidth: 0f, boxHeight: 0f, wrapMode: 0);
+				++VisualGeneration;
 			}
+		}
+
+		if (Lit != prevLit)
+		{
+			++VisualGeneration;
 		}
 
 		Report();
@@ -503,11 +529,13 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 				{
 					slot.LastOrigin = origin;
 					slot.Node.Position = new Vector3(origin.X, origin.Y, 0f);
+					++VisualGeneration;
 				}
 				if (!Mathf.IsEqualApprox(slot.LastPieceScale, PieceScale))
 				{
 					slot.LastPieceScale = PieceScale;
 					slot.Node.Scale = new Vector3(PieceScale, PieceScale, 1f);
+					++VisualGeneration;
 				}
 			}
 		}
@@ -559,6 +587,7 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 				if (hideUntracked && slot.Node.Visible)
 				{
 					slot.Node.Visible = false;
+					++VisualGeneration;
 				}
 
 				continue;
@@ -567,6 +596,7 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 			if (hideUntracked && !slot.Node.Visible)
 			{
 				slot.Node.Visible = true;
+				++VisualGeneration;
 			}
 
 			Vector2 origin = at - (PieceScale * slot.Scale * slot.Pivot);
@@ -576,11 +606,13 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 				{
 					slot.LastOrigin = origin;
 					slot.Node.Position = new Vector3(origin.X, origin.Y, 0f);
+					++VisualGeneration;
 				}
 				if (!Mathf.IsEqualApprox(slot.LastPieceScale, PieceScale))
 				{
 					slot.LastPieceScale = PieceScale;
 					slot.Node.Scale = new Vector3(PieceScale, PieceScale, 1f);
+					++VisualGeneration;
 				}
 			}
 		}
@@ -683,15 +715,18 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 			// `sub_821C5BB0` publishes `fraction x 100` on meter registry 1 whenever it moves;
 			// unpublished is the ring at rest.
 			float value = meter ?? Values?.Meter(slot.Meter) ?? 0f;
-			Scrub(slot, Mathf.Clamp(value, 0f, 100f) * 10f, pressed);
+			if (Scrub(slot, Mathf.Clamp(value, 0f, 100f) * 10f, pressed))
+			{
+				++VisualGeneration;
+			}
 		}
 	}
 
-	private static void Scrub(Slot slot, float t, bool pressed)
+	private static bool Scrub(Slot slot, float t, bool pressed)
 	{
 		if (Mathf.IsEqualApprox(slot.LastScrubT, t) && slot.LastScrubPressed == pressed)
 		{
-			return;
+			return false;
 		}
 		slot.LastScrubT = t;
 		slot.LastScrubPressed = pressed;
@@ -713,6 +748,7 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 		{
 			slot.Pressed.Visible = pressed;
 		}
+		return true;
 	}
 
 	/// <summary>One slot's scene: a textured quad and a title label at their authored offsets.</summary>

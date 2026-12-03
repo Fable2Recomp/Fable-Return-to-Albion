@@ -4745,7 +4745,23 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
             }
         }
 
-        if (!is_root && !alive) {
+        // Whether this node owns a guest render twin (`CParticleGroup` at `*(node+0x16C)` for
+        // `0x82006718` billboard emitters, or `CTrailGroup` at `*(node+0x1CC)` for `0x82006CD0`
+        // trail emitters), even on frames where the twin currently holds 0 active quads.
+        const uint32_t node_vt = swap_u32(hdr[0]);
+        bool has_guest_twin = false;
+        if (node_vt == refii::guest::Address(0x82006718u)) {
+            const uint32_t holder = swap_u32(ext[(0x16Cu - 0x14Cu) >> 2]);
+            has_guest_twin = plausible(holder) &&
+                             read32(holder) == refii::guest::Address(0x82001AC0u) &&
+                             plausible(read32(holder + 8u));
+        } else if (node_vt == refii::guest::Address(0x82006CD0u)) {
+            const uint32_t trail = read32(node + 0x1CCu);
+            has_guest_twin = plausible(trail) &&
+                             read32(trail) == refii::guest::Address(0x82001AA8u);
+        }
+
+        if (!is_root && !alive && !has_guest_twin) {
             continue;
         }
 
@@ -4786,22 +4802,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
         // all share this handle, and without it the host draws the whole effect once per node.
         const uint32_t handle = node_handle;
         row[16] = handle;
-
-        // Whether this node owns a guest render twin (`CParticleGroup` at `*(node+0x16C)` for
-        // `0x82006718` billboard emitters, or `CTrailGroup` at `*(node+0x1CC)` for `0x82006CD0`
-        // trail emitters), even on frames where the twin currently holds 0 active quads.
-        const uint32_t node_vt = swap_u32(hdr[0]);
-        bool has_guest_twin = false;
-        if (node_vt == refii::guest::Address(0x82006718u)) {
-            const uint32_t holder = swap_u32(ext[(0x16Cu - 0x14Cu) >> 2]);
-            has_guest_twin = plausible(holder) &&
-                             read32(holder) == refii::guest::Address(0x82001AC0u) &&
-                             plausible(read32(holder + 8u));
-        } else if (node_vt == refii::guest::Address(0x82006CD0u)) {
-            const uint32_t trail = read32(node + 0x1CCu);
-            has_guest_twin = plausible(trail) &&
-                             read32(trail) == refii::guest::Address(0x82001AA8u);
-        }
 
         row[2] = (alive || is_root ? 1u : 0u) | (hdr_bytes[0xB0u] != 0u ? 2u : 0u) |
                  (emitting ? 4u : 0u) | (is_root ? 8u : 0u) | (has_guest_twin ? 16u : 0u);

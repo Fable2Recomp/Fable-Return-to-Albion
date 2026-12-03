@@ -203,10 +203,12 @@ public sealed partial class Engine_HudReticule : Node3D
 	private readonly float[] _drawnIntro = new float[2];
 	private readonly float[] _drawnProgress = new float[2];
 
+	public ulong VisualGeneration { get; private set; }
+
 	public override void _Ready()
 	{
-		// After the camera, as the world sprites are — see Engine_HudWorldSprites._Ready.
-		ProcessPriority = 880;
+		// After the camera and before GameUi.DriveHudRate (875) — see Engine_HudWorldSprites._Ready.
+		ProcessPriority = 870;
 		ArgumentNullException.ThrowIfNull(Look);
 		_quads = new MeshInstance3D[2, Petals];
 		_materials = new ShaderMaterial[2, Petals];
@@ -370,10 +372,12 @@ public sealed partial class Engine_HudReticule : Node3D
 					_lastTransform[player, i] = tx;
 					_hasTransform[player, i] = true;
 					quad.Transform = tx;
+					++VisualGeneration;
 				}
 				if (quad.Visible != visible)
 				{
 					quad.Visible = visible;
+					++VisualGeneration;
 				}
 
 				ShaderMaterial material = _materials[player, i];
@@ -381,11 +385,13 @@ public sealed partial class Engine_HudReticule : Node3D
 				{
 					_lastTint[player, i] = tint;
 					material.SetShaderParameter(Param_tint, tint);
+					++VisualGeneration;
 				}
 				if (texture is not null && !ReferenceEquals(_lastTexture[player, i], texture))
 				{
 					_lastTexture[player, i] = texture;
 					material.SetShaderParameter(Param_tex, texture);
+					++VisualGeneration;
 				}
 			}
 		}
@@ -398,6 +404,7 @@ public sealed partial class Engine_HudReticule : Node3D
 			return;
 		}
 		_hidden[player] = true;
+		++VisualGeneration;
 		for (int i = 0; i < Petals; ++i)
 		{
 			_quads[player, i].Visible = false;

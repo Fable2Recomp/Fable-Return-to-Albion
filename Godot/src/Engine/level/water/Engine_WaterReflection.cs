@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Godot;
 
@@ -50,6 +51,8 @@ public sealed partial class Engine_WaterReflection : Node
 
         /// <summary>Surfaces on the same plane, drawn with this body's mirror.</summary>
         public readonly List<MeshInstance3D> Sharers = new();
+        public readonly List<Aabb> SharerBounds = new();
+        public Aabb SurfaceBounds;
 
         /// <summary>Every material that reads this body's mirror: its own, its sharers', the vista ocean's.</summary>
         public readonly List<ShaderMaterial> Readers = new();
@@ -92,6 +95,7 @@ public sealed partial class Engine_WaterReflection : Node
     private static readonly List<Engine_WaterReflection> ActiveInstances = new();
 
     private readonly List<Body> _bodies = new();
+    private readonly Plane[] _frustumPlanes = new Plane[6];
 
     /// <summary>Metres between two water planes that one mirror serves.</summary>
     private const float SharePlaneMetres = 0.25f;
@@ -215,6 +219,7 @@ public sealed partial class Engine_WaterReflection : Node
             // height has to be read through the node's own global transform rather than from the
             // authored BaseHeight, or a level whose root flips would place the mirror wrong.
             Aabb bounds = surface.GetAabb();
+            Aabb worldBounds = surface.GlobalTransform * bounds;
             float height = surface.GlobalTransform.Origin.Y +
                 (bounds.Position.Y + (bounds.Size.Y * 0.5f));
             float footprintArea = System.MathF.Abs(bounds.Size.X * bounds.Size.Z);
@@ -255,6 +260,7 @@ public sealed partial class Engine_WaterReflection : Node
                 if (!ocean)
                 {
                     same.Sharers.Add(surface);
+                    same.SharerBounds.Add(worldBounds);
                     if (!vistaBody)
                     {
                         same.Area += footprintArea;
@@ -280,6 +286,7 @@ public sealed partial class Engine_WaterReflection : Node
             var body = new Body
             {
                 Surface = surface,
+                SurfaceBounds = worldBounds,
                 Height = height,
                 Area = (!ocean && !vistaBody) ? footprintArea : 0f,
                 IsClassicOrGuest = classicOrGuest,
@@ -496,6 +503,7 @@ public sealed partial class Engine_WaterReflection : Node
             GuiDisableInput = true,
             HandleInputLocally = false,
             Msaa3D = Viewport.Msaa.Disabled,
+            UseOcclusionCulling = Refii.Level.Engine_BuildingOccluders.Enabled,
 
             // LINEAR, NOT DISPLAY-ENCODED. An LDR viewport's 3D output is clamped to 1 and
             // sRGB-encoded into RGBA8; the water samples it as the linear colour the title's
@@ -564,6 +572,7 @@ public sealed partial class Engine_WaterReflection : Node
                 primary.Viewport.Size = targetSize;
             }
             primary.Viewport.MeshLodThreshold = modernSpec.LodPixels;
+            primary.Viewport.UseOcclusionCulling = Refii.Level.Engine_BuildingOccluders.Enabled;
             primary.Camera.Far = MirrorFar(_view.Far, modernSpec);
             primary.RenderedFrame = int.MinValue;
             body.MirrorActiveOnReaders = false;
@@ -794,6 +803,12 @@ public sealed partial class Engine_WaterReflection : Node
         Transform3D eye = source.GlobalTransform;
         float fov = source.Fov;
         Godot.Collections.Array<Plane> frustum = source.GetFrustum();
+        int frustumCount = System.Math.Min(frustum.Count, _frustumPlanes.Length);
+        for (int p = 0; p < frustumCount; ++p)
+        {
+            _frustumPlanes[p] = frustum[p];
+        }
+        ReadOnlySpan<Plane> planes = _frustumPlanes.AsSpan(0, frustumCount);
         Vector3 rawSun = Refii.Lighting.Engine_PostFxParams.SunDirection;
         Vector3 currentSun = rawSun.LengthSquared() > 1e-6f ? rawSun.Normalized() : Vector3.Up;
 
@@ -814,12 +829,12 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            bool seen = Seen(body.Surface, frustum, eye.Origin);
+            bool seen = Seen(body.Surface, body.SurfaceBounds, planes, eye.Origin);
             if (!seen)
             {
                 for (int s = 0; s < body.Sharers.Count; ++s)
                 {
-                    if (Seen(body.Sharers[s], frustum, eye.Origin))
+                    if (Seen(body.Sharers[s], body.SharerBounds[s], planes, eye.Origin))
                     {
                         seen = true;
                         break;
@@ -974,6 +989,11 @@ public sealed partial class Engine_WaterReflection : Node
         {
             chosen.Viewport.MeshLodThreshold = spec.LodPixels;
         }
+        bool occlEnabled = Refii.Level.Engine_BuildingOccluders.Enabled;
+        if (chosen.Viewport.UseOcclusionCulling != occlEnabled)
+        {
+            chosen.Viewport.UseOcclusionCulling = occlEnabled;
+        }
 
         // THE SCREEN'S ASPECT. Both water shaders address the mirror by the screen position, so
         // it has to cover what the screen covers: square, it held only the middle of a 16:9 view
@@ -990,8 +1010,8 @@ public sealed partial class Engine_WaterReflection : Node
         chosen.RenderedFrame = _frame;
     }
 
-    private static bool Seen(MeshInstance3D surface, Godot.Collections.Array<Plane> frustum, Vector3 eye) =>
-        GodotObject.IsInstanceValid(surface) && surface.IsVisibleInTree() && InView(surface, frustum, eye);
+    private static bool Seen(MeshInstance3D surface, in Aabb bounds, ReadOnlySpan<Plane> frustum, Vector3 eye) =>
+        GodotObject.IsInstanceValid(surface) && surface.IsVisibleInTree() && InView(bounds, frustum, eye);
 
     private bool Stale(MirrorRig mirror, in Transform3D eye, in Vector3 currentSun, int cadence)
     {
@@ -1014,18 +1034,18 @@ public sealed partial class Engine_WaterReflection : Node
         return moved;
     }
 
-    /// <summary>Whether a surface's world bounds touch the frustum and lie within reach.</summary>
-    private static bool InView(MeshInstance3D surface, Godot.Collections.Array<Plane> frustum, Vector3 eye)
+    /// <summary>Whether a surface's cached world bounds touch the frustum and lie within reach.</summary>
+    private static bool InView(in Aabb bounds, ReadOnlySpan<Plane> frustum, Vector3 eye)
     {
-        Aabb bounds = surface.GlobalTransform * surface.GetAabb();
         Vector3 nearest = eye.Clamp(bounds.Position, bounds.End);
         if (nearest.DistanceTo(eye) > ReachMetres)
         {
             return false;
         }
 
-        foreach (Plane plane in frustum)
+        for (int p = 0; p < frustum.Length; ++p)
         {
+            Plane plane = frustum[p];
             bool allOutside = true;
             for (int c = 0; c < 8 && allOutside; ++c)
             {

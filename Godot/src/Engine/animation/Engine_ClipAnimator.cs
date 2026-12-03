@@ -361,6 +361,41 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	/// <summary>The shadow skeleton missed a bone write since it was last mirrored, so the next mirror writes every bone.</summary>
 	private bool _shadowStale = true;
 
+	private ulong[] _shadowDirty = System.Array.Empty<ulong>();
+	private bool _shadowNeedsFullSync = true;
+	private ulong _lastShadowId;
+
+	internal static void EnsureBitCapacity(ref ulong[] bits, int count)
+	{
+		int words = (count + 63) >> 6;
+		if (bits.Length >= words)
+		{
+			return;
+		}
+
+		ulong[] next = new ulong[words];
+		if (bits.Length > 0)
+		{
+			System.Array.Copy(bits, next, bits.Length);
+		}
+		bits = next;
+	}
+
+	internal static void SetBit(ulong[] bits, int index)
+	{
+		int word = index >> 6;
+		if ((uint)word < (uint)bits.Length)
+		{
+			bits[word] |= 1UL << (index & 63);
+		}
+	}
+
+	internal static bool HasBit(ulong[] bits, int index)
+	{
+		int word = index >> 6;
+		return (uint)word < (uint)bits.Length && (bits[word] & (1UL << (index & 63))) != 0UL;
+	}
+
 	/// <summary>Number of channels present when <see cref="Write"/> last committed a pose.</summary>
 	private int _writtenChannelCount = -1;
 
@@ -2186,10 +2221,20 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		bool watched = Address != 0u && Address == WatchAddress;
 
 		// THE SHADOW SKELETON TAKES THE SAME BONES, ON GUEST FRAMES (every frame for a principal).
-		// Between guest frames the body takes writes the shadow does not, so the first mirror
-		// after any of those writes every bone, not only the ones that moved this frame.
+		// Between guest frames the body takes interpolated writes the shadow skips, so a per-bone
+		// dirty bitset tracks which bones actually diverged since the last shadow mirror.
 		bool shadowNow = Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out Skeleton3D? shadow);
-		bool shadowAll = shadowNow && _shadowStale;
+		if (shadowNow)
+		{
+			ulong shadowId = shadow!.GetInstanceId();
+			if (shadowId != _lastShadowId)
+			{
+				_lastShadowId = shadowId;
+				_shadowNeedsFullSync = true;
+			}
+		}
+		bool shadowAll = shadowNow && _shadowNeedsFullSync;
+		EnsureBitCapacity(ref _shadowDirty, bones);
 		// The skeleton takes rotation and translation; the scale binds through the skin (see
 		// ApplyMorph), and only when the record was re-read. See SkinScale for which of the
 		// morph factor (`_finalScale`) and the guest's stated lane (Engine_EntitySkeleton.GuestScale)
@@ -2218,18 +2263,25 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 		for (int b = 0; b < bones; ++b)
 		{
+			bool dirtyShadowBone = shadowNow && (shadowAll || HasBit(_shadowDirty, b));
 			// The same rotation and translation the written pose was built from build the same
 			// pose, which IsEqualApprox would find unchanged: skipped without building it.
-			if (_hasWritten && !shadowAll &&
-				SameRawPose(_finalRotation[b], _finalPosition[b], _writtenRotation[b], _writtenPosition[b]))
+			if (_hasWritten && SameRawPose(_finalRotation[b], _finalPosition[b], _writtenRotation[b], _writtenPosition[b]))
 			{
-				++SkippedBoneWrites;
+				if (dirtyShadowBone)
+				{
+					shadow!.SetBonePose(b, _written[b]);
+				}
+				else
+				{
+					++SkippedBoneWrites;
+				}
 				continue;
 			}
 
 			var pose = new Transform3D(new Basis(_finalRotation[b]), _finalPosition[b]);
 			bool unchanged = _hasWritten && pose.IsEqualApprox(_written[b]);
-			if (unchanged && !shadowAll)
+			if (unchanged && !dirtyShadowBone)
 			{
 				++SkippedBoneWrites;
 				continue;
@@ -2247,6 +2299,10 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				_writtenPosition[b] = _finalPosition[b];
 				++movedBones;
 				_skeleton.SetBonePose(b, pose);
+				if (!shadowNow)
+				{
+					SetBit(_shadowDirty, b);
+				}
 			}
 
 			if (shadowNow)
@@ -2257,6 +2313,8 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 		if (shadowNow)
 		{
+			Array.Clear(_shadowDirty);
+			_shadowNeedsFullSync = false;
 			_shadowStale = false;
 		}
 		else if (movedBones != 0)
@@ -3247,6 +3305,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		if (_hasWritten)
 		{
 			_shadowStale = true;
+			_shadowNeedsFullSync = true;
 		}
 		_hasWritten = false;
 		_writtenChannelCount = -1;

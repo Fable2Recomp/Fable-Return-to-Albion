@@ -182,6 +182,8 @@ public partial class Engine_PostFxHalos : Node
 	private Rid _arrayRd;
 	private bool _arrayDirty;
 
+	public override void _Ready() => ProcessPriority = 540;
+
 	public override void _ExitTree()
 	{
 		if (_current == this)

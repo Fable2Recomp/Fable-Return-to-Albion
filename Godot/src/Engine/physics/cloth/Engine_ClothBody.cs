@@ -635,6 +635,8 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     public override void _Ready()
     {
+        // Run after GameEntities (500) so character transforms/bones are posed this frame.
+        ProcessPriority = 530;
         lock (Registry)
         {
             Registry.Add(new WeakReference<Engine_ClothBody>(this));

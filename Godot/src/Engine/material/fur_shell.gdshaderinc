@@ -248,7 +248,7 @@ void light() {
 		} else {
 			// Both the skin's N.L and the fur's gate are zero below N.L = -0.1.
 			float gate = clamp(2.0 * n_dot_l + 0.2, 0.0, 1.0);
-			float atten = gate > 0.0
+			float atten = FABLE_LIGHT_LIVE(gate > 0.0)
 				? fable_attenuation_weighted(ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, max(gate, 0.1))
 				  * fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL)
 				: 0.0;

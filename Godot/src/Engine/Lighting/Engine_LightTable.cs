@@ -162,6 +162,9 @@ public static class Engine_LightTable
 	private static readonly float[] Stated = new float[Capacity];
 
 	/// <summary>States <paramref name="light"/>'s radius for the shader's ramp. Main thread.</summary>
+	/// <summary>
+	/// Updates the stated range of <paramref name="light"/> and marks its slot dirty when changed. Main thread.
+	/// </summary>
 	public static void SetStatedRange(Light3D light, float range)
 	{
 		int slot = (int)MathF.Round(light.LightSpecular - SlotBase);
@@ -171,6 +174,7 @@ public static class Engine_LightTable
 			    MathF.Abs(Stated[slot] - range) > 1e-3f)
 			{
 				Stated[slot] = range;
+				MarkSlotDirty(slot);
 			}
 		}
 	}
@@ -231,7 +235,7 @@ public static class Engine_LightTable
 		return false;
 	}
 
-	private const int RingSlots = 4;
+	private const int RingSlots = 12;
 
 	private static readonly Image?[] RingImages = new Image?[RingSlots];
 
@@ -245,6 +249,49 @@ public static class Engine_LightTable
 
 	private static int _highWaterSlot = -1;
 
+	private static readonly ulong[] DirtyBits = new ulong[(Capacity + 63) >> 6];
+
+	private static readonly bool[] SlotWasLive = new bool[Capacity];
+
+	private static bool _fullRefresh = true;
+
+	private static bool _lastPacked;
+
+	private static bool _lastUseStaticShadows;
+
+	private static void MarkSlotDirty(int slot) =>
+		DirtyBits[slot >> 6] |= 1UL << (slot & 63);
+
+	private static void ClearSlotDirty(int slot) =>
+		DirtyBits[slot >> 6] &= ~(1UL << (slot & 63));
+
+	private static bool HasDirtyBit(int slot) =>
+		(DirtyBits[slot >> 6] & (1UL << (slot & 63))) != 0UL;
+
+	private static bool AnyDirtyBits()
+	{
+		for (int w = 0; w < DirtyBits.Length; w++)
+		{
+			if (DirtyBits[w] != 0UL)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void OnLightExiting(int slot, Light3D light)
+	{
+		lock (Gate)
+		{
+			if ((uint)slot < (uint)Capacity && ReferenceEquals(Slots[slot], light))
+			{
+				HasCachedTransform[slot] = false;
+				MarkSlotDirty(slot);
+			}
+		}
+	}
+
 	/// <summary>Registered lights still alive at the last refresh.</summary>
 	public static int Live => _live;
 
@@ -257,6 +304,7 @@ public static class Engine_LightTable
 		lock (Gate)
 		{
 			_boundShadowMap = container;
+			_fullRefresh = true;
 			for (int slot = 0; slot <= _highWaterSlot; slot++)
 			{
 				ulong key = Keys[slot];
@@ -298,6 +346,10 @@ public static class Engine_LightTable
 					_highWaterSlot = slot;
 				}
 
+				MarkSlotDirty(slot);
+				int capturedSlot = slot;
+				light.TreeExiting += () => OnLightExiting(capturedSlot, light);
+
 				light.LightSpecular = slot + SlotBase;
 				return true;
 			}
@@ -315,7 +367,6 @@ public static class Engine_LightTable
 		}
 
 		bool changed = false;
-		int live = 0;
 		bool packed = OneRowOn;
 		bool useStaticShadows = !Refii.Models.Engine_ClassicMaterial.Active && !packed;
 		int metaGen = Engine_LevelLights.LightMetaGeneration;
@@ -324,11 +375,24 @@ public static class Engine_LightTable
 		{
 			bool metaChanged = metaGen != _lastMetaGeneration;
 			_lastMetaGeneration = metaGen;
+			bool full = _fullRefresh || _texture is null || metaChanged ||
+				packed != _lastPacked || useStaticShadows != _lastUseStaticShadows;
+			if (!full && !AnyDirtyBits())
+			{
+				return;
+			}
+
 			int maxActiveSlot = -1;
 			for (int slot = 0; slot <= _highWaterSlot; slot++)
 			{
+				if (!full && !HasDirtyBit(slot))
+				{
+					continue;
+				}
+
 				Light3D? light = Slots[slot];
 				float x = 0f, y = 0f, z = 0f, range = 0f, softCore = 0f;
+				bool isLive = false;
 
 				if (light is not null)
 				{
@@ -343,6 +407,7 @@ public static class Engine_LightTable
 						CachedRanges[slot] = 0f;
 						CachedSoftCores[slot] = 0f;
 						AtlasRects[slot] = Vector4.Zero;
+						ClearSlotDirty(slot);
 					}
 					else
 					{
@@ -355,7 +420,8 @@ public static class Engine_LightTable
 							z = at.Z;
 							range = CachedRanges[slot];
 							softCore = CachedSoftCores[slot];
-							live++;
+							isLive = true;
+							ClearSlotDirty(slot);
 						}
 						else if (light.IsInsideTree())
 						{
@@ -370,9 +436,32 @@ public static class Engine_LightTable
 							CachedRanges[slot] = range;
 							CachedSoftCores[slot] = softCore;
 							HasCachedTransform[slot] = true;
-							live++;
+							isLive = true;
+							if (FixedPlacement[slot])
+							{
+								ClearSlotDirty(slot);
+							}
+							else
+							{
+								MarkSlotDirty(slot);
+							}
+						}
+						else
+						{
+							HasCachedTransform[slot] = false;
+							MarkSlotDirty(slot);
 						}
 					}
+				}
+				else
+				{
+					ClearSlotDirty(slot);
+				}
+
+				if (isLive != SlotWasLive[slot])
+				{
+					_live += isLive ? 1 : -1;
+					SlotWasLive[slot] = isLive;
 				}
 
 				float stated = range > 0f && Stated[slot] > 0f ? Stated[slot] : range;
@@ -418,8 +507,13 @@ public static class Engine_LightTable
 				}
 			}
 
-			_highWaterSlot = maxActiveSlot;
-			_live = live;
+			if (full)
+			{
+				_highWaterSlot = maxActiveSlot;
+			}
+			_fullRefresh = false;
+			_lastPacked = packed;
+			_lastUseStaticShadows = useStaticShadows;
 			if (!changed && _texture is not null)
 			{
 				return;

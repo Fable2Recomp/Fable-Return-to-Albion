@@ -2352,6 +2352,9 @@ public partial class GameFx : Node3D
         rows[1] == new Vector3(0f, 1f, 0f) &&
         rows[2] == new Vector3(0f, 0f, 1f);
 
+    private const float AttachedTeleportMetres = 4f;
+    private const float UnattachedTeleportMetres = 1.5f;
+
     private Transform3D Smoothed(TrackedEffect tracked, Transform3D stated, bool refreshed)
     {
         // Hold proper right-handed SO(3) (det = +1) transforms in Engine_TickTimeline so quaternion
@@ -2365,7 +2368,10 @@ public partial class GameFx : Node3D
             return stated;
         }
 
-        if (timeline.Newest.Origin.DistanceTo(entityStated.Origin) > 4f ||
+        float teleportMetres = (tracked.Owner == 0u && tracked.Attached == 0u)
+            ? UnattachedTeleportMetres
+            : AttachedTeleportMetres;
+        if (timeline.Newest.Origin.DistanceTo(entityStated.Origin) > teleportMetres ||
             (_tickNow > timeline.NewestTick && _tickNow - timeline.NewestTick > 8))
         {
             timeline.Reset(_tickNow, entityStated);

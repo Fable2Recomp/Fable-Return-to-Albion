@@ -54,6 +54,7 @@ void accumulate_direction_step(
 	ivec2 depth_max,
 	vec3 p_c,
 	vec3 n_v,
+	float r_macro_sq,
 	float inv_tight,
 	float inv_macro,
 	float slope_bias,
@@ -73,7 +74,7 @@ void accumulate_direction_step(
 	vec3 p_s = reconstruct_view_pos(tap_px, tap_d);
 	vec3 delta = p_s - p_c;
 	float dist_sq = dot(delta, delta);
-	if (dist_sq <= 1e-7) {
+	if (dist_sq <= 1e-7 || dist_sq >= r_macro_sq) {
 		return;
 	}
 
@@ -170,13 +171,14 @@ void main() {
 
 	float r_tight = params.radii.x;
 	float r_macro = params.radii.y;
+	float r_macro_sq = r_macro * r_macro;
 	float inv_tight = 1.0 / max(r_tight, 0.05);
 	float inv_macro = 1.0 / max(r_macro, 0.10);
 
 	// Screen-space UV radius corresponding to r_macro at p_c, capped to keep cache locality high when right up against a wall.
-	vec2 uv_edge_x = project_view_to_uv(p_c + vec3(r_macro, 0.0, 0.0)) - uv_c;
-	vec2 uv_edge_y = project_view_to_uv(p_c + vec3(0.0, r_macro, 0.0)) - uv_c;
-	vec2 max_radius_uv = min(vec2(abs(uv_edge_x.x), abs(uv_edge_y.y)), vec2(0.14, 0.14 * (params.sizes.z * params.inv_sizes.w)));
+	vec2 max_radius_uv = min(
+		vec2(abs(params.projection[0].x), abs(params.projection[1].y)) * (r_macro * 0.5 / max(lin_z, 0.02)),
+		vec2(0.14, 0.14 * (params.sizes.z * params.inv_sizes.w)));
 	vec2 min_step_uv = params.inv_sizes.zw * 1.5;
 	if (max(max_radius_uv.x, max_radius_uv.y) <= max(min_step_uv.x, min_step_uv.y)) {
 		imageStore(raw_ao_image, tp, vec4(1.0, 0.0, 0.0, 0.0));
@@ -207,8 +209,8 @@ void main() {
 			float t = mix(0.06, 1.0, frac_s * frac_s);
 			vec2 step_uv = dir * max(max_radius_uv * t, min_step_uv * float(s + 1));
 
-			accumulate_direction_step(uv_c, step_uv, depth_max, p_c, n_v, inv_tight, inv_macro, slope_bias, pos_tight, pos_macro);
-			accumulate_direction_step(uv_c, -step_uv, depth_max, p_c, n_v, inv_tight, inv_macro, slope_bias, neg_tight, neg_macro);
+			accumulate_direction_step(uv_c, step_uv, depth_max, p_c, n_v, r_macro_sq, inv_tight, inv_macro, slope_bias, pos_tight, pos_macro);
+			accumulate_direction_step(uv_c, -step_uv, depth_max, p_c, n_v, r_macro_sq, inv_tight, inv_macro, slope_bias, neg_tight, neg_macro);
 		}
 
 		sum_tight += 0.5 * (pos_tight + neg_tight);

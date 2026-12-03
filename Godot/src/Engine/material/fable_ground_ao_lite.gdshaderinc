@@ -15,75 +15,9 @@
 #endif
 
 #ifdef FABLE_GATHER_GROUND_AO
-/// The map's 2x2 block from texel base_f (its lower corner, in texels): G and the decoded floor height
-/// of each tap, in textureGather's order x = (0, 1), y = (1, 1), z = (1, 0), w = (0, 0). The gather
-/// point is the block's centre, half a texel from any edge of the footprint's choice, so the hardware
-/// picks the block floor() picked; at the map's last row or column the clamp-to-edge sampler repeats
-/// the edge texel, as the texelFetch readers' min() does.
-void fable_gather_ground_taps(vec2 base_f, out vec4 g, out vec4 h) {
-	vec2 uv = (base_f + 1.0) / fable_terrain_ao_height.zw;
-	g = textureGather(fable_terrain_contact_ao, uv, 1);
-	vec4 lo = textureGather(fable_terrain_contact_ao, uv, 2);
-	vec4 hi = textureGather(fable_terrain_contact_ao, uv, 3);
-	h = fable_terrain_ao_height.x + (lo * 255.0 + hi * 65280.0) * (fable_terrain_ao_height.y * (1.0 / 65535.0));
-}
-
-/// fable_evaluate_prop_baked_ao_normal with its four taps gathered: outward wall push, underside reject, and asymmetric ledge weighting.
+/// Delegates to the shared gathered ground AO evaluator defined in fable_lighting.gdshaderinc.
 float fable_gather_prop_baked_ao(float color_alpha, vec3 world_pos, vec3 world_normal) {
-	if (FABLE_UNIFIED <= 0.5 || FABLE_AO_STRENGTH <= 0.001) {
-		return 1.0;
-	}
-	float vertex_ao = color_alpha > 0.001 ? color_alpha : 1.0;
-	float inst_ao = instance_baked_ao > 0.001 ? instance_baked_ao : 1.0;
-	if (fable_terrain_ao_height.z <= 1.5 ||
-	    fable_terrain_ao_rect.z <= 0.0 || fable_terrain_ao_rect.w <= 0.0) {
-		return vertex_ao * inst_ao;
-	}
-	float min_h = fable_terrain_ao_height.x;
-	float span_h = fable_terrain_ao_height.y;
-	if (world_pos.y < min_h - 0.55 || world_pos.y > min_h + span_h + 0.65) {
-		return vertex_ao * inst_ao;
-	}
-	float down_reject = smoothstep(-0.45, -0.05, world_normal.y);
-	if (down_reject <= 0.001) {
-		return vertex_ao * inst_ao;
-	}
-	float up_ny = clamp(world_normal.y, 0.0, 1.0);
-	float horiz_share = smoothstep(0.15, 0.65, up_ny);
-	vec2 n_xz = vec2(world_normal.x, world_normal.z);
-	float n_xz_len = length(n_xz);
-	vec2 texel_metres = vec2(
-		1.0 / max(fable_terrain_ao_height.z * fable_terrain_ao_rect.z, 2.0),
-		1.0 / max(fable_terrain_ao_height.w * fable_terrain_ao_rect.w, 2.0));
-	vec2 outward_reach = clamp(texel_metres * 1.15, vec2(0.09), vec2(0.14));
-	vec2 sample_xz = world_pos.xz;
-	if (n_xz_len > 1e-3) {
-		sample_xz += (n_xz / n_xz_len) * outward_reach * (1.0 - 0.65 * horiz_share);
-	}
-	vec2 grid_uv = vec2(
-		(-sample_xz.x - fable_terrain_ao_rect.x) * fable_terrain_ao_rect.z,
-		(sample_xz.y - fable_terrain_ao_rect.y) * fable_terrain_ao_rect.w);
-	if (grid_uv.x < 0.0 || grid_uv.x > 1.0 || grid_uv.y < 0.0 || grid_uv.y > 1.0) {
-		return vertex_ao * inst_ao;
-	}
-	vec2 st = grid_uv * (fable_terrain_ao_height.zw - vec2(1.0));
-	vec2 base_f = floor(st);
-	vec2 f = st - base_f;
-	vec4 g;
-	vec4 h;
-	fable_gather_ground_taps(base_f, g, h);
-	float inner_h = mix(0.03, 0.05, horiz_share);
-	float outer_h = mix(0.42, 0.32, horiz_share);
-	vec4 dy = vec4(world_pos.y) - h;
-	vec4 hw = (vec4(1.0) - smoothstep(vec4(0.05), vec4(0.26), max(-dy, vec4(0.0))))
-		* (vec4(1.0) - smoothstep(vec4(inner_h), vec4(outer_h), max(dy, vec4(0.0))));
-	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
-	float sum_w = dot(b, hw);
-	float bilin_occ = dot(b, (vec4(1.0) - g) * hw) * down_reject;
-	float boost = mix(1.22, 1.0, min(sum_w, 1.0));
-	float min_wall_floor = mix(0.18, 0.05, horiz_share);
-	float ground_contact_ao = max(1.0 - bilin_occ * boost, min_wall_floor);
-	return vertex_ao * min(inst_ao, ground_contact_ao);
+	return fable_evaluate_prop_baked_ao_normal(color_alpha, world_pos, world_normal);
 }
 #endif
 

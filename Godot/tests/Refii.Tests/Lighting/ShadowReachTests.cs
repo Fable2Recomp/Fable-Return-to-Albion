@@ -94,4 +94,20 @@ public class ShadowReachTests
         AssertThat(activeMesh.CastShadow).IsEqual(GeometryInstance3D.ShadowCastingSetting.On);
         AssertThat(activeMesh.Visible.HasValue).IsFalse();
     }
+
+    [TestCase]
+    public void TestSwapRemoveAtRemovesMiddleAndTailInConstantTime()
+    {
+        var list = new System.Collections.Generic.List<int> { 10, 20, 30, 40 };
+        Engine_ShadowReach.SwapRemoveAt(list, 1);
+        AssertThat(list.Count).IsEqual(3);
+        AssertThat(list[0]).IsEqual(10);
+        AssertThat(list[1]).IsEqual(40);
+        AssertThat(list[2]).IsEqual(30);
+
+        Engine_ShadowReach.SwapRemoveAt(list, 2);
+        AssertThat(list.Count).IsEqual(2);
+        AssertThat(list[0]).IsEqual(10);
+        AssertThat(list[1]).IsEqual(40);
+    }
 }

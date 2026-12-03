@@ -1168,9 +1168,9 @@ public partial class FableFx : Node3D
 		_system.EmitGeometry(
 			_mesh, _lookupMaterial, cameraPos, Vector3.Right, Vector3.Up, _meshData, _dispMesh, GuestDrawn ? null : addMesh, !GuestDrawn, groundConform);
 		lapAt = System.Diagnostics.Stopwatch.GetTimestamp();
-		_emitMainActive = !GuestDrawn && _mesh.GetSurfaceCount() > 0;
-		_emitDispActive = _dispMesh is not null && _dispMesh.GetSurfaceCount() > 0;
-		_emitAddActive = !GuestDrawn && addMesh is not null && addMesh.GetSurfaceCount() > 0;
+		_emitMainActive = !GuestDrawn && _system.HasUsedSurfaces(_mesh);
+		_emitDispActive = _dispMesh is not null && _system.HasUsedSurfaces(_dispMesh);
+		_emitAddActive = !GuestDrawn && addMesh is not null && _system.HasUsedSurfaces(addMesh);
 		if (!fast) PublishStepAlpha();
 		if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
 		if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();

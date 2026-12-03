@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using GdUnit4;
+using Godot;
 using Refii.Game;
 using Refii.Ui;
 using static GdUnit4.Assertions;
@@ -138,5 +139,27 @@ public sealed class GameUiDiagnosticsSnapshotTests
             native_pause = GameUiDiagnosticsSnapshot.CaptureNativePause(new Engine_UiModel.PauseState(14, 0, 1, 3)) }));
         AssertThat(json.RootElement.GetProperty("screen_menu").GetProperty("model_screen_id").GetUInt32()).IsEqual(14u);
         AssertThat(json.RootElement.GetProperty("native_pause").GetProperty("screen_id").GetUInt32()).IsEqual(14u);
+    }
+
+    [TestCase]
+    public void BareHudUpdateModeReArmsConsecutiveDirtyFrames()
+    {
+        AssertThat(Refii.Titles.Fable2.GameUi.ShouldAssignBareUpdateMode(
+            SubViewport.UpdateMode.Disabled, dirty: true, out SubViewport.UpdateMode next)).IsTrue();
+        AssertThat(next).IsEqual(SubViewport.UpdateMode.Once);
+
+        // Once-latched bare viewports must still re-arm on consecutive dirty frames.
+        AssertThat(Refii.Titles.Fable2.GameUi.ShouldAssignBareUpdateMode(
+            SubViewport.UpdateMode.Once, dirty: true, out next)).IsTrue();
+        AssertThat(next).IsEqual(SubViewport.UpdateMode.Once);
+
+        // First clean frame switches Once -> Disabled; subsequent clean frames no-op.
+        AssertThat(Refii.Titles.Fable2.GameUi.ShouldAssignBareUpdateMode(
+            SubViewport.UpdateMode.Once, dirty: false, out next)).IsTrue();
+        AssertThat(next).IsEqual(SubViewport.UpdateMode.Disabled);
+
+        AssertThat(Refii.Titles.Fable2.GameUi.ShouldAssignBareUpdateMode(
+            SubViewport.UpdateMode.Disabled, dirty: false, out next)).IsFalse();
+        AssertThat(next).IsEqual(SubViewport.UpdateMode.Disabled);
     }
 }

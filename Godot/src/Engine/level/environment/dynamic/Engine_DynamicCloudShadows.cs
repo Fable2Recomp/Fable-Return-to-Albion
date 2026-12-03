@@ -30,7 +30,7 @@ public partial class Engine_DynamicCloudShadows : Node
     public int DensityUpdateCount { get; private set; }
     private readonly Variant[] _values = new Variant[Parameters.Length];
     private readonly Resource?[] _resources = new Resource?[Parameters.Length];
-    private static readonly string[] Parameters =
+    private static readonly StringName[] Parameters =
     {
         "volumetric_clouds", "cloud_volume_shape", "cloud_volume_detail", "cloud_shape", "cloud_detail",
         "cloud_coverage", "cloud_density", "cloud_softness", "cloud_scale", "cloud_height",
@@ -40,8 +40,13 @@ public partial class Engine_DynamicCloudShadows : Node
     public static void Sync(Node owner, ref Engine_DynamicCloudShadows? caster, ShaderMaterial? sky,
         bool enabled, Camera3D? camera, DirectionalLight3D? sun = null)
     {
-        Vector3 sunEngine = sky is not null ? sky.GetShaderParameter(CloudShadowNames.sun_engine).AsVector3() : Vector3.Zero;
-        if (!enabled || sky is null || sunEngine.Z <= 0.03f)
+        if (!enabled || sky is null)
+        {
+            caster?.Disable();
+            return;
+        }
+        Vector3 sunEngine = sky.GetShaderParameter(CloudShadowNames.sun_engine).AsVector3();
+        if (sunEngine.Z <= 0.03f)
         {
             caster?.Disable();
             return;

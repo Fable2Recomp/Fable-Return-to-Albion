@@ -132,7 +132,8 @@ public sealed class LeanVaryingsTests
         {
             string code = Engine_ShaderCeilingSource.Preprocess(Source(full), full, Include);
             AssertThat(code.Contains("fable_terrain_local_from_world", StringComparison.Ordinal)).OverrideFailureMessage(full).IsFalse();
-            AssertThat(Stage(code, "vertex").Contains("fable_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;", StringComparison.Ordinal)).OverrideFailureMessage(full).IsTrue();
+            AssertThat(Stage(code, "vertex").Contains("(MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz", StringComparison.Ordinal)).OverrideFailureMessage(full).IsTrue();
+            AssertThat(Stage(code, "vertex").Contains("fable_world = ", StringComparison.Ordinal)).OverrideFailureMessage(full).IsTrue();
             AssertThat(code.Contains("src/android/", StringComparison.Ordinal)).OverrideFailureMessage(full).IsFalse();
         }
 

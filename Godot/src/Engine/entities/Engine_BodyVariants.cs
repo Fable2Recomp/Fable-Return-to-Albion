@@ -108,6 +108,13 @@ public static class Engine_BodyVariants
 	public static void NoteShown(MeshInstance3D node, ArrayMesh source, ArrayMesh variant) =>
 		Shown.AddOrUpdate(node, new StrongBox<(ArrayMesh Source, ArrayMesh Variant)>((source, variant)));
 
+	/// <summary>
+	/// Returns true when an unhidden mesh variant build must abort instead of stalling the
+	/// render thread on a GPU <c>SurfaceGetArrays</c> readback after CPU arrays were released.
+	/// </summary>
+	internal static bool ShouldAbortUnrecordedMerge(UInt128 hidden, bool surfaceRecorded) =>
+		hidden == UInt128.Zero && !surfaceRecorded;
+
 	private static ArrayMesh? Build(ArrayMesh source, UInt128 hidden)
 	{
 		int count = source.GetSurfaceCount();
@@ -133,6 +140,11 @@ public static class Engine_BodyVariants
 				MergeableShaders.Contains(Refii.Models.Engine_ShaderVariant.FullPathOf(Refii.Models.Engine_ShaderSpecialisation.PathOf(shader))) &&
 				source.SurfaceGetPrimitiveType(s) == Mesh.PrimitiveType.Triangles)
 			{
+				if (ShouldAbortUnrecordedMerge(hidden, Refii.Models.Engine_MdlSurfaceArrays.TryGetRecorded(source, s, out _)))
+				{
+					return null;
+				}
+
 				string layout = LayoutOf(source, s);
 				if (!layout.Contains($"i{(int)Variant.Type.PackedInt32Array};", StringComparison.Ordinal) ||
 					layout.Contains(":-1;", StringComparison.Ordinal))

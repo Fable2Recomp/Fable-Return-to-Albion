@@ -241,6 +241,15 @@ public partial class Engine_LightShadowBudget : Node
 	private static int _zoneGeneration = -1;
 	private static int _shaftMediumGen = -1;
 	private static int _shaftAtlasGen = -1;
+	private static readonly int[] _cachedShaftFixtures = new int[Engine_VolumetricLightShafts.MaxShaftLights];
+	private static int _cachedShaftCount;
+	private static bool _cachedShaftValid;
+	private static int _cachedShaftMax = -1;
+	private static int _cachedShaftFixtureCount = -1;
+	private static int _cachedShaftMetaGen = -1;
+	private static int _cachedShaftZoneGen = -1;
+	private static bool _cachedShaftInterior;
+	private static uint _cachedShaftHeroZone;
 
 	private static readonly Dictionary<Light3D, float> _fading = new();
 	private static readonly Dictionary<Light3D, float> _visibilityTarget = new();
@@ -284,6 +293,8 @@ public partial class Engine_LightShadowBudget : Node
 		light.HasMeta(BaseEnergyName)
 			? (float)light.GetMeta(BaseEnergyName).AsDouble()
 			: light.LightEnergy;
+
+	public override void _Ready() => ProcessPriority = 550;
 
 	public override void _Process(double delta)
 	{
@@ -351,7 +362,7 @@ public partial class Engine_LightShadowBudget : Node
 
 		if (!cameraMovedOrTurned && _since < Interval)
 		{
-			UpdateVolumetricLightShafts(camera);
+			UpdateVolumetricLightShafts(camera, reuseRanking: true);
 			return;
 		}
 
@@ -373,9 +384,6 @@ public partial class Engine_LightShadowBudget : Node
 		}
 
 		_viewsLast = views;
-
-		_shaftMediumGen = Engine_VolumetricLightShafts.MediumGeneration;
-		_shaftAtlasGen = Engine_LevelShadowMaps.AtlasGeneration;
 
 		for (int v = 0; v < views; v++)
 		{
@@ -401,15 +409,16 @@ public partial class Engine_LightShadowBudget : Node
 		using (Refii.Core.Engine_FramePhases.Measure("budget.apply"))
 		{
 			Apply();
-			UpdateVolumetricLightShafts(camera);
+			UpdateVolumetricLightShafts(camera, reuseRanking: false);
 		}
 	}
 
-	private void UpdateVolumetricLightShafts(Camera3D camera)
+	private void UpdateVolumetricLightShafts(Camera3D camera, bool reuseRanking)
 	{
 		bool hasMist = (Refii.Level.Engine_ModernMist.Instance?.Drawn ?? 0) > 0;
 		if (!Engine_VolumetricLightShafts.HasActiveMedium && !hasMist)
 		{
+			_cachedShaftValid = false;
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
@@ -417,13 +426,12 @@ public partial class Engine_LightShadowBudget : Node
 		bool classic = Refii.Models.Engine_ClassicMaterial.Active;
 		if (classic || !LightsEnabled || _count == 0)
 		{
+			_cachedShaftValid = false;
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
 
 		Vector3 eye = camera.GlobalPosition;
-		Plane[] frustum = _frustumPlanes[0];
-		FrustumOf(camera, frustum);
 		uint heroZone = ZoneOfView(0);
 		bool interior = Engine_LightingFrame.CurrentInterior;
 		bool viewerIndoors = interior || Engine_LightZones.IsIndoors(heroZone);
@@ -434,9 +442,117 @@ public partial class Engine_LightShadowBudget : Node
 			Engine_VolumetricLightShafts.MaxShaftLights);
 		if (maxShafts <= 0)
 		{
+			_cachedShaftValid = false;
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
+
+		int metaGen = Engine_LevelLights.LightMetaGeneration;
+		int zoneGen = Engine_LightZones.Generation;
+		int mediumGen = Engine_VolumetricLightShafts.MediumGeneration;
+		int atlasGen = Engine_LevelShadowMaps.AtlasGeneration;
+
+		int mistCount = 0;
+		int capsuleCount = 0;
+		ReadOnlySpan<Engine_VolumetricLightShafts.VolumetricCapsule> capsuleSpan = default;
+
+		if (reuseRanking &&
+			_cachedShaftValid &&
+			_cachedShaftMax == maxShafts &&
+			_cachedShaftFixtureCount == _count &&
+			_cachedShaftMetaGen == metaGen &&
+			_cachedShaftZoneGen == zoneGen &&
+			_shaftMediumGen == mediumGen &&
+			_shaftAtlasGen == atlasGen &&
+			_cachedShaftInterior == interior &&
+			_cachedShaftHeroZone == heroZone)
+		{
+			if (_cachedShaftCount == 0)
+			{
+				Engine_VolumetricLightShafts.HideVolume();
+				return;
+			}
+
+			mistCount = Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0;
+			capsuleCount = Refii.Game.GameEntities.SnapshotVolumetricCasters(
+				eye, Engine_VolumetricLightShafts.MaxFogRangeMetres, _capsuleInputs);
+			capsuleSpan = _capsuleInputs.AsSpan(0, capsuleCount);
+
+			int fastOut = 0;
+			bool cacheStale = false;
+			for (int s = 0; s < _cachedShaftCount; s++)
+			{
+				int fi = _cachedShaftFixtures[s];
+				if ((uint)fi >= (uint)_count)
+				{
+					cacheStale = true;
+					break;
+				}
+
+				ref Fixture f = ref _fixtures[fi];
+				f.ShaftActive = false;
+				if (!GodotObject.IsInstanceValid(f.Node) || !f.InTree || !f.Shown)
+				{
+					cacheStale = true;
+					break;
+				}
+
+				float dist = eye.DistanceTo(f.At);
+				float maxDist = Engine_VolumetricLightShafts.MaxFogRangeMetres + f.Range;
+				float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
+				float liveEnergy = f.Node.LightEnergy * distFade;
+				if (liveEnergy <= 0.0001f)
+				{
+					continue;
+				}
+
+				Engine_LightTable.TryGetLightShaftData(f.Node, f.Range, out float statedRange, out Vector4 atlasRect);
+				bool indoorFromOutside = !interior && !viewerIndoors && f.IndoorBit;
+				if (indoorFromOutside && atlasRect.Z <= 0.0f)
+				{
+					continue;
+				}
+
+				uint casterMask = capsuleCount > 0
+					? Engine_VolumetricLightShafts.ComputeLightCapsuleMask(f.At, statedRange, capsuleSpan, f.FloatingAmbient)
+					: 0u;
+
+				f.ShaftActive = true;
+				_shaftInputs[fastOut++] = new Engine_VolumetricLightShafts.ShaftLightInput(
+					Position: f.At,
+					StatedRange: statedRange,
+					NodeRange: f.Range,
+					LinearColor: f.LinearColor,
+					Energy: liveEnergy,
+					FogEnergyScale: f.VolumetricFogScale,
+					AtlasRect: atlasRect,
+					IndoorFromOutside: indoorFromOutside,
+					SpotDir: f.SpotDir,
+					SpotCosHalfAngle: f.SpotCosHalfAngle,
+					CasterMask: casterMask,
+					SoftCoreRadius: f.VolumetricSoftCore,
+					HasPrecomputedMask: true);
+			}
+
+			if (!cacheStale)
+			{
+				if (fastOut == 0)
+				{
+					Engine_VolumetricLightShafts.HideVolume();
+					return;
+				}
+
+				Engine_VolumetricLightShafts.Update(
+					eye,
+					_shaftInputs.AsSpan(0, fastOut),
+					_mistInputs.AsSpan(0, mistCount),
+					capsuleSpan);
+				return;
+			}
+		}
+
+		Plane[] frustum = _frustumPlanes[0];
+		FrustumOf(camera, frustum);
 
 		int candidateCount = 0;
 		for (int i = 0; i < _count; i++)
@@ -485,8 +601,19 @@ public partial class Engine_LightShadowBudget : Node
 			}
 		}
 
+		_shaftMediumGen = mediumGen;
+		_shaftAtlasGen = atlasGen;
+		_cachedShaftMax = maxShafts;
+		_cachedShaftFixtureCount = _count;
+		_cachedShaftMetaGen = metaGen;
+		_cachedShaftZoneGen = zoneGen;
+		_cachedShaftInterior = interior;
+		_cachedShaftHeroZone = heroZone;
+
 		if (candidateCount == 0)
 		{
+			_cachedShaftCount = 0;
+			_cachedShaftValid = true;
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
@@ -496,16 +623,17 @@ public partial class Engine_LightShadowBudget : Node
 			Array.Sort(_shaftCandidates, 0, candidateCount, CandidateOrder.Instance);
 		}
 
-		int mistCount = Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0;
-		int capsuleCount = Refii.Game.GameEntities.SnapshotVolumetricCasters(
+		mistCount = Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0;
+		capsuleCount = Refii.Game.GameEntities.SnapshotVolumetricCasters(
 			eye, Engine_VolumetricLightShafts.MaxFogRangeMetres, _capsuleInputs);
-		ReadOnlySpan<Engine_VolumetricLightShafts.VolumetricCapsule> capsuleSpan =
-			_capsuleInputs.AsSpan(0, capsuleCount);
+		capsuleSpan = _capsuleInputs.AsSpan(0, capsuleCount);
 
 		int outCount = 0;
+		int cachedOut = 0;
 		for (int c = 0; c < candidateCount && outCount < maxShafts; c++)
 		{
-			ref Fixture f = ref _fixtures[_shaftCandidates[c].Fixture];
+			int fi = _shaftCandidates[c].Fixture;
+			ref Fixture f = ref _fixtures[fi];
 			if (!GodotObject.IsInstanceValid(f.Node))
 			{
 				continue;
@@ -532,6 +660,7 @@ public partial class Engine_LightShadowBudget : Node
 				: 0u;
 
 			f.ShaftActive = true;
+			_cachedShaftFixtures[cachedOut++] = fi;
 			_shaftInputs[outCount++] = new Engine_VolumetricLightShafts.ShaftLightInput(
 				Position: f.At,
 				StatedRange: statedRange,
@@ -544,8 +673,12 @@ public partial class Engine_LightShadowBudget : Node
 				SpotDir: f.SpotDir,
 				SpotCosHalfAngle: f.SpotCosHalfAngle,
 				CasterMask: casterMask,
-				SoftCoreRadius: f.VolumetricSoftCore);
+				SoftCoreRadius: f.VolumetricSoftCore,
+				HasPrecomputedMask: true);
 		}
+
+		_cachedShaftCount = cachedOut;
+		_cachedShaftValid = true;
 
 		if (outCount == 0)
 		{

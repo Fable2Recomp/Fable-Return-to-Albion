@@ -226,6 +226,10 @@ public sealed class Engine_EntityAttachments
 		List<HostBridge.GuestAttachment> source;
 		if (prefetched is not null)
 		{
+			if (_stated.Count != 0)
+			{
+				_stated.Clear();
+			}
 			if (prefetched.Count == 0 && _byChild.Count == 0)
 			{
 				return;
@@ -241,8 +245,10 @@ public sealed class Engine_EntityAttachments
 			source = _stated;
 		}
 
+		_liveChildren.Clear();
 		foreach (HostBridge.GuestAttachment stated in source)
 		{
+			_liveChildren.Add(stated.Child);
 			if (_byChild.TryGetValue(stated.Child, out Record? record))
 			{
 				// A RE-ATTACH IS A NEW TICKET. Same child, same parent, different dummy — a
@@ -269,6 +275,30 @@ public sealed class Engine_EntityAttachments
 					: null,
 				SwitchTick = Refii.Core.Engine_TickClock.GuestGameTick,
 			};
+		}
+
+		// Detached children go back to their own placement: the guest stops writing them from
+		// the parent and starts moving them itself (the dropped weapon falls).
+		if (_byChild.Count != _liveChildren.Count)
+		{
+			_goneChildren.Clear();
+			foreach (uint child in _byChild.Keys)
+			{
+				if (!_liveChildren.Contains(child))
+				{
+					_goneChildren.Add(child);
+				}
+			}
+
+			foreach (uint child in _goneChildren)
+			{
+				_byChild.Remove(child);
+			}
+
+			if (_goneChildren.Count != 0)
+			{
+				++Version;
+			}
 		}
 
 		// The stated offsets, for every record that has not taken one for its current ticket —
@@ -301,38 +331,6 @@ public sealed class Engine_EntityAttachments
 					held.HaveGrip = held.Grip.Origin.IsFinite();
 				}
 			}
-		}
-
-		if (_byChild.Count == _stated.Count)
-		{
-			return;
-		}
-
-		// Detached children go back to their own placement: the guest stops writing them from
-		// the parent and starts moving them itself (the dropped weapon falls).
-		_liveChildren.Clear();
-		foreach (HostBridge.GuestAttachment stated in _stated)
-		{
-			_liveChildren.Add(stated.Child);
-		}
-
-		_goneChildren.Clear();
-		foreach (uint child in _byChild.Keys)
-		{
-			if (!_liveChildren.Contains(child))
-			{
-				_goneChildren.Add(child);
-			}
-		}
-
-		foreach (uint child in _goneChildren)
-		{
-			_byChild.Remove(child);
-		}
-
-		if (_goneChildren.Count != 0)
-		{
-			++Version;
 		}
 	}
 

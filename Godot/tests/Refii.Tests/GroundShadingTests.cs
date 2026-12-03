@@ -119,7 +119,7 @@ public sealed class GroundShadingTests
 
         // The match weight the skipped pixels stand past: 0 from 0.42 m off a tap's height, under the reach.
         string evaluate = LiteAoDefinesTests.Function(prop, "float fable_evaluate_prop_baked_ao(");
-        AssertThat(evaluate.Contains("1.0 - smoothstep(0.06, 0.42, abs(world_pos.y - h00))", StringComparison.Ordinal)).IsTrue();
+        AssertThat(evaluate.Contains("vec4(1.0) - smoothstep(vec4(0.06), vec4(0.42), abs(vec4(world_pos.y) - h))", StringComparison.Ordinal)).IsTrue();
     }
 
     /// <summary>Near yields to the vertex path, to the prop switch and to the fable model; it leaves the terrain alone.</summary>
@@ -185,7 +185,7 @@ public sealed class GroundShadingTests
 
         string taps = LiteAoDefinesTests.Function(near, "void fable_gather_ground_taps(");
         AssertThat(taps.Contains("vec2 uv = (base_f + 1.0) / fable_terrain_ao_height.zw;", StringComparison.Ordinal)).IsTrue();
-        string pixel = LiteAoDefinesTests.Function(near, "float fable_gather_prop_baked_ao(");
+        string pixel = LiteAoDefinesTests.Function(near, "float fable_evaluate_prop_baked_ao_normal(");
         AssertThat(pixel.Contains("down_reject", StringComparison.Ordinal)).IsTrue();
         AssertThat(pixel.Contains("outward_reach", StringComparison.Ordinal)).IsTrue();
         AssertThat(pixel.Contains("float bilin_occ = dot(b, (vec4(1.0) - g) * hw) * down_reject;", StringComparison.Ordinal)).IsTrue();

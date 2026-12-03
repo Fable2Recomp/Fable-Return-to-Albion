@@ -85,9 +85,9 @@ public sealed class LiteAoDefinesTests
 
     private static string Without(string code, string signature) => code.Replace(Function(code, signature), string.Empty, StringComparison.Ordinal);
 
-    /// <summary>A read of the ground-contact map: filtered, at a level, or one texel.</summary>
+    /// <summary>A read of the ground-contact map: filtered, gathered, at a level, or one texel.</summary>
     private static readonly System.Text.RegularExpressions.Regex ContactFetch = new(
-        @"\b(?:texture|textureLod|texelFetch)\(fable_terrain_contact_ao\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        @"\b(?:texture|textureLod|textureGather|texelFetch)\(fable_terrain_contact_ao\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static bool Fetches(string code) => ContactFetch.IsMatch(code);
 

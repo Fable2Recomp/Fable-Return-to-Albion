@@ -228,7 +228,7 @@ public static class Engine_MdlAutoLod
 			// SurfaceTool.GenerateLod is intentionally used here for direct index-array simplification
 			// per error threshold without round-tripping through ImporterMesh.GenerateLods.
 #pragma warning disable CS0618
-			int[] level = tool.GenerateLod(errors[e], 3);
+			int[] level = tool.GenerateLod(errors[e], 36);
 #pragma warning restore CS0618
 			generated[e] = level;
 			if (level is null || level.Length <= 36)

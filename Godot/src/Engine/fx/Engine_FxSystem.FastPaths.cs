@@ -152,6 +152,34 @@ public sealed partial class Engine_FxSystem
     /// Dark: every intensity zero against a finite fade. Past the fade-out: the box's nearest point
     /// beyond the far fade with rounding to spare.
     /// </summary>
+    /// <summary>
+    /// Shared whole-emitter summary skip test: ribbons shade via live <c>_intensity * _liveAlpha</c>
+    /// (ignoring spawn-time <see cref="EmitterRuntime.SummaryDark"/>) and host-driven double-span trails
+    /// bypass <c>BeyondFadeOut</c> culling.
+    /// </summary>
+    internal static bool ShouldSkipEmitterSummary(
+        bool isRibbon,
+        bool summaryDark,
+        float liveRibbonProduct,
+        bool fades,
+        bool fadeOut,
+        bool doubleSpanHostDriven,
+        bool beyondFadeOut)
+    {
+        bool darkSkip = isRibbon ? liveRibbonProduct <= 0f : summaryDark;
+        if (darkSkip)
+        {
+            return true;
+        }
+
+        if (doubleSpanHostDriven)
+        {
+            return false;
+        }
+
+        return fades && fadeOut && beyondFadeOut;
+    }
+
     private bool DrawsNothing(EmitterRuntime rt, Vector3 cam, float ceiling)
     {
         if (!rt.SummaryValid || rt.SummaryCount != rt.Particles.Count || rt.SummaryCount == 0 ||
@@ -162,8 +190,15 @@ public sealed partial class Engine_FxSystem
         float[] fade = rt.Fade;
         if (fades && !(float.IsFinite(fade[0]) && float.IsFinite(fade[1]) && float.IsFinite(fade[2]) && float.IsFinite(fade[3])))
             return false;
-        if (rt.SummaryDark) return true;
-        return fades && FadeOut && Engine_FxFastPaths.BeyondFadeOut(rt.SummaryLo, rt.SummaryHi, cam, fade[3]);
+        bool beyondFadeOut = fades && FadeOut && Engine_FxFastPaths.BeyondFadeOut(rt.SummaryLo, rt.SummaryHi, cam, fade[3]);
+        return ShouldSkipEmitterSummary(
+            rt.Ribbon,
+            rt.SummaryDark,
+            _intensity * _liveAlpha,
+            fades,
+            FadeOut,
+            _doubleSpanHostDriven,
+            beyondFadeOut);
     }
 
     /// <summary>

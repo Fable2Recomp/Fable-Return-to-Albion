@@ -27,12 +27,6 @@ public static class Engine_ArrayMeshes
 	private static bool? _stripSurfaceLods;
 
 	/// <summary>
-	/// Returns true when runtime <see cref="ArrayMesh"/> surface LOD index dictionaries must be
-	/// omitted to avoid upstream Godot 4.7 / Intel Arc D3D12 GPU TDR (<c>0x887a0005</c>,
-	/// <c>godotengine/godot#120857</c>) when rendering alpha-scissor surfaces with runtime LODs.
-	/// Base-level geometry (LOD 0) is preserved in full; override with <c>REFII_D3D12_KEEP_SURFACE_LODS=1</c>.
-	/// </summary>
-	/// <summary>
 	/// Surface LODs are retained on all D3D12 GPUs (including Intel Arc) by default; opt-in kill-switch
 	/// <c>REFII_D3D12_STRIP_SURFACE_LODS=1</c> restores stripping for diagnostics.
 	/// </summary>

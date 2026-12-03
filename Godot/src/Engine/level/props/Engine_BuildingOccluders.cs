@@ -676,9 +676,37 @@ public static class Engine_BuildingOccluders
 		}
 	}
 
+	private static int CountNonDegenerateTriangles(Vector3[] vertices, int[] triangles)
+	{
+		int count = 0;
+		for (int t = 0; t + 2 < triangles.Length; t += 3)
+		{
+			int i0 = triangles[t];
+			int i1 = triangles[t + 1];
+			int i2 = triangles[t + 2];
+			if (i0 == i1 || i1 == i2 || i2 == i0 ||
+				(uint)i0 >= (uint)vertices.Length ||
+				(uint)i1 >= (uint)vertices.Length ||
+				(uint)i2 >= (uint)vertices.Length)
+			{
+				continue;
+			}
+
+			Vector3 e1 = vertices[i1] - vertices[i0];
+			Vector3 e2 = vertices[i2] - vertices[i0];
+			if (e1.Cross(e2).LengthSquared() > 1e-10f)
+			{
+				++count;
+			}
+		}
+
+		return count;
+	}
+
 	private static int[] SimplifySurfaceTriangles(Vector3[] vertices, int[] triangles, float error)
 	{
-		if (vertices.Length < 4 || triangles.Length < MinSimplifyTriangles * 3 || triangles.Length % 3 != 0)
+		if (vertices.Length < 4 || triangles.Length < MinSimplifyTriangles * 3 || triangles.Length % 3 != 0 ||
+			CountNonDegenerateTriangles(vertices, triangles) < 12)
 		{
 			return triangles;
 		}
@@ -692,7 +720,7 @@ public static class Engine_BuildingOccluders
 		tool.CreateFromArrays(input);
 		GC.KeepAlive(input);
 #pragma warning disable CS0618
-		int[] simplified = tool.GenerateLod(error, 3);
+		int[] simplified = tool.GenerateLod(error, 36);
 #pragma warning restore CS0618
 		return simplified is not null && simplified.Length >= 36 && simplified.Length <= triangles.Length * 9 / 10
 			? simplified
@@ -771,6 +799,8 @@ public static class Engine_BuildingOccluders
 			path.Contains("glass", StringComparison.OrdinalIgnoreCase) ||
 			path.Contains("transparent", StringComparison.OrdinalIgnoreCase));
 
+	private static StringName? _alphaScissorOnName;
+
 	/// <summary>A cutout, glass, or translucent surface, which something behind it shows through.</summary>
 	internal static bool SeeThrough(Material? material)
 	{
@@ -780,7 +810,7 @@ public static class Engine_BuildingOccluders
 				std.Transparency != BaseMaterial3D.TransparencyEnum.Disabled;
 		}
 
-		if (shader.GetShaderParameter("alpha_scissor_on").AsBool())
+		if (shader.GetShaderParameter(_alphaScissorOnName ??= "alpha_scissor_on").AsBool())
 		{
 			return true;
 		}

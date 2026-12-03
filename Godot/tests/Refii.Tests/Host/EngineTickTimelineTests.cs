@@ -168,4 +168,24 @@ public class EngineTickTimelineTests
         AssertThat(timeline.Newest.Origin.IsEqualApprox(fresh.Origin)).IsTrue();
         AssertThat(timeline.NewestScalar).IsEqual(75f);
     }
+
+    [TestCase]
+    public void TestUnattachedFxTimelineDoesNotExtrapolateBeyondTargetWhileCharacterLeadPersists()
+    {
+        // FX timelines (stillWhenUnchanged: false) must clamp alpha <= 1.0 so unattached trails never overshoot and snap back.
+        var fxTimeline = new Engine_TickTimeline(stillWhenUnchanged: false);
+        fxTimeline.Reset(10.0, new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0f)));
+        fxTimeline.Advance(1_000_000UL, 10.0);
+        fxTimeline.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(1.0f, 0f, 0f)));
+        Transform3D fxDrawn = fxTimeline.Advance(1_066_666UL, 11.4);
+        AssertThat(fxDrawn.Origin.X).IsBetween(0.85f, 1.0001f);
+
+        // Moving entity timelines (stillWhenUnchanged: true) retain extrapolation up to 1.0 + Lead.
+        var entityTimeline = new Engine_TickTimeline(stillWhenUnchanged: true);
+        entityTimeline.Reset(10.0, new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0f)));
+        entityTimeline.Advance(1_000_000UL, 10.0);
+        entityTimeline.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(1.0f, 0f, 0f)));
+        Transform3D entityDrawn = entityTimeline.Advance(1_066_666UL, 11.4);
+        AssertThat(entityDrawn.Origin.X).IsGreater(1.1f);
+    }
 }

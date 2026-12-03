@@ -33,7 +33,7 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 27;
+    public const int Revision = 28;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -183,7 +183,7 @@ public static class GraphicsPresets
             ["static_shadow_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "true",
             ["terrain_normal_maps"] = "true",
-            ["anisotropic_filtering"] = "2",
+            ["anisotropic_filtering"] = "4",
             [Refii.Level.Engine_TreeCards.Key] = "false",
             [Refii.Level.Engine_TreeCards.StartKey] = "1",
             ["tree_card_lod"] = "true",
