@@ -44,7 +44,13 @@ public sealed class Engine_FxLayerInstance
 
 	public void SetTransform(Transform3D transform) => RenderingServer.InstanceSetTransform(Rid, transform);
 
-	public void SetVisible(bool visible) => RenderingServer.InstanceSetVisible(Rid, visible);
+	public void SetVisible(bool visible)
+	{
+		if (Rid.IsValid)
+		{
+			RenderingServer.InstanceSetVisible(Rid, visible);
+		}
+	}
 
 	public void SetShaderParameter(StringName name, Variant value) =>
 		RenderingServer.InstanceGeometrySetShaderParameter(Rid, name, value);

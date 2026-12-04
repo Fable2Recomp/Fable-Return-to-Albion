@@ -46,10 +46,7 @@ public static class Engine_VisibilityOracle
             lock (Sync)
             {
                 _freezeCamera = value;
-                if (!value)
-                {
-                    Views[0].HasFrozenSnapshot = false;
-                }
+                Views[0].HasFrozenSnapshot = value && Views[0].Active;
             }
         }
     }
@@ -250,13 +247,21 @@ public static class Engine_VisibilityOracle
     {
         if (Engine_AppRoot.IsTestHost)
         {
-            _frameCounter++;
-            _currentTimeSec += Math.Max(0.0, deltaSec);
-            if (_hiZBypassFrames > 0)
+            if (!_freezeCamera)
             {
-                _hiZBypassFrames--;
+                _frameCounter++;
+                _currentTimeSec += Math.Max(0.0, deltaSec);
+                if (_hiZBypassFrames > 0)
+                {
+                    _hiZBypassFrames--;
+                }
             }
 
+            return;
+        }
+
+        if (_freezeCamera && Views[0].HasFrozenSnapshot)
+        {
             return;
         }
 
@@ -378,6 +383,11 @@ public static class Engine_VisibilityOracle
     internal static void SetTestView(int index, bool active, Vector3 eye, Vector3 forward, Plane[]? planes, double timeStepSec = 1.0 / 60.0)
     {
         if (index is < 0 or >= 2)
+        {
+            return;
+        }
+
+        if (_freezeCamera && Views[0].HasFrozenSnapshot)
         {
             return;
         }
@@ -600,7 +610,7 @@ public static class Engine_VisibilityOracle
     /// <summary>Consumes async GPU Hi-Z bitmask readback (`uint[64]`) and updates asymmetric sleep/wake streaks.</summary>
     public static void PublishGpuReadback(int viewIndex, ReadOnlySpan<uint> visibleBits, int activeViewCount)
     {
-        if (viewIndex is < 0 or >= 2)
+        if (viewIndex is < 0 or >= 2 || _freezeCamera)
         {
             return;
         }
@@ -663,6 +673,25 @@ public static class Engine_VisibilityOracle
         return false;
     }
 
+    /// <summary>Tests an axis-aligned world box against outward-facing frustum planes (exact positive-vertex projection).</summary>
+    public static bool AabbIntersectsFrustum(ReadOnlySpan<Plane> planes, Vector3 center, Vector3 halfExtents, float margin = 0.15f)
+    {
+        for (int i = 0; i < planes.Length; i++)
+        {
+            Plane plane = planes[i];
+            Vector3 n = plane.Normal;
+            float r = (MathF.Abs(n.X) * halfExtents.X) +
+                      (MathF.Abs(n.Y) * halfExtents.Y) +
+                      (MathF.Abs(n.Z) * halfExtents.Z);
+            if (plane.DistanceTo(center) > r + margin)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public static VisibilityTier Query(int slot) => Query(slot, out _);
 
     /// <summary>Returns current visibility tier and signals <paramref name="justWokeUp"/> on 0-frame wake transitions.</summary>
@@ -683,6 +712,12 @@ public static class Engine_VisibilityOracle
                 return VisibilityTier.VisibleNear;
             }
 
+            if (_freezeCamera)
+            {
+                justWokeUp = false;
+                return s.LastTier;
+            }
+
             bool anyView = false;
             bool inFrustum = false;
             float minDistSq = float.PositiveInfinity;
@@ -701,7 +736,7 @@ public static class Engine_VisibilityOracle
                     minDistSq = dSq;
                 }
 
-                if (Engine_ViewSphere.InsideAll(view.Planes, s.Center, s.BoundingRadius, 0.25f))
+                if (AabbIntersectsFrustum(view.Planes, s.Center, s.HalfExtents, 0.15f))
                 {
                     inFrustum = true;
                 }

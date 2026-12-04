@@ -34,7 +34,7 @@ void main() {
 		ivec2 s0 = ivec2(floor(vec2(dst) * ratio));
 		ivec2 s1 = max(s0, ivec2(ceil(vec2(dst + ivec2(1)) * ratio)) - ivec2(1));
 		s0 = clamp(s0, ivec2(0), max_src);
-		s1 = clamp(s1, s0, min(s0 + ivec2(3), max_src));
+		s1 = clamp(s1, s0, min(s0 + ivec2(7), max_src));
 		for (int y = s0.y; y <= s1.y; y++) {
 			for (int x = s0.x; x <= s1.x; x++) {
 				float d = texelFetch(u_src_depth, ivec2(x, y), 0).r;

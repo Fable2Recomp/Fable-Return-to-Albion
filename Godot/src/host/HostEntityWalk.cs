@@ -35,6 +35,8 @@ public static class HostEntityWalk
 
 	public static long Waited;
 
+	public static long Deferred;
+
 	/// <summary>
 	/// Walks during which the guest advanced a game tick, and the worst number of ticks one
 	/// walk spanned.
@@ -139,11 +141,42 @@ public static class HostEntityWalk
 		}
 	}
 
+	/// <summary>True when an async walk snapshot for the current region generation is ready to consume without waiting.</summary>
+	public static bool HasPending
+	{
+		get
+		{
+			lock (Gate)
+			{
+				return _pending && _resultGen == _generation;
+			}
+		}
+	}
+
+	/// <summary>True when an async walk for the current region generation is currently executing on the worker thread.</summary>
+	public static bool IsInFlight
+	{
+		get
+		{
+			lock (Gate)
+			{
+				return _inFlight && _kickedGen == _generation;
+			}
+		}
+	}
+
 	/// <summary>
 	/// The walk kicked this frame, waiting for it if it has not finished. False when none was
 	/// kicked (or it was discarded), in which case the caller walks synchronously.
 	/// </summary>
-	public static bool TryTake(out Walk walk)
+	public static bool TryTake(out Walk walk) => TryTake(out walk, allowDefer: false);
+
+	/// <summary>
+	/// Consumes the ready worker walk; when <paramref name="allowDefer"/> is true and the worker is still
+	/// running, returns <c>false</c> immediately without blocking the main thread so the caller can reuse
+	/// the previous frame's snapshot and consume the completed walk on the next render frame.
+	/// </summary>
+	public static bool TryTake(out Walk walk, bool allowDefer)
 	{
 		ulong expectedGen;
 		lock (Gate)
@@ -167,6 +200,13 @@ public static class HostEntityWalk
 
 			if (!_inFlight || _kickedGen != _generation)
 			{
+				walk = default;
+				return false;
+			}
+
+			if (allowDefer && !_done.IsSet)
+			{
+				++Deferred;
 				walk = default;
 				return false;
 			}

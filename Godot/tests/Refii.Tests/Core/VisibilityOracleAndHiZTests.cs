@@ -23,10 +23,10 @@ public class VisibilityOracleAndHiZTests
     [TestCase]
     public void HiZReversedZMath_ReducesWithMinAndTestsNearestGreaterOrEqualFarthest()
     {
-        // Pyramid caps at 128 x 64 (7 mip levels down to 1 x 1) for 1080p render size.
+        // Pyramid caps at 512 x 256 (10 mip levels down to 1 x 1) for 1080p render size.
         (Vector2I size, int mips) = Engine_HiZPyramidEffect.ResolvePyramidDimensions(new Vector2I(1920, 1080));
-        AssertThat(size).IsEqual(new Vector2I(128, 64));
-        AssertThat(mips).IsEqual(8); // 128->64->32->16->8->4->2->1
+        AssertThat(size).IsEqual(new Vector2I(512, 256));
+        AssertThat(mips).IsEqual(10); // 512->256->128->64->32->16->8->4->2->1
 
         // Reversed-Z: near = 1.0, far = 0.0. Conservative farthest depth in tile is min().
         float tileFarthest = Engine_VisibilityOracle.ConservativeMinDepth(0.85f, 0.72f, 0.60f, 0.90f);
@@ -231,6 +231,56 @@ public class VisibilityOracleAndHiZTests
         }
         finally
         {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void VisibilityOracle_FreezeCameraLocksOccludedTiersAndAabbRejectsBehindNearSphereFalsePositive()
+    {
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+
+            int slot = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -20f),
+                new Vector3(0.85f, 1.25f, 0.85f),
+                nearGuardMetres: 5.0f,
+                farDistanceMetres: 40.0f);
+
+            var allHiddenBits = new uint[Engine_VisibilityOracle.BitWordCount];
+            for (int f = 0; f < Engine_VisibilityOracle.SleepAfterFrames; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                Engine_VisibilityOracle.PublishGpuReadback(0, allHiddenBits, 1);
+            }
+
+            AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+
+            // Freeze Camera locks frozen tier across > 20 BeginFrame/Query ticks with no readbacks.
+            Engine_VisibilityOracle.FreezeCamera = true;
+            for (int f = 0; f < 25; f++)
+            {
+                Engine_VisibilityOracle.BeginFrame(1.0 / 60.0);
+                AssertThat(Engine_VisibilityOracle.Query(slot, out bool justWokeUp))
+                    .IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+                AssertThat(justWokeUp).IsFalse();
+            }
+
+            // Elongated wall/building behind the near plane (z = +5..+25, half-X = 20):
+            // center is at z = +15 (radius = ~22.36 m, so a bounding sphere crosses z = -0.05),
+            // whereas exact 6-plane AABB intersection cleanly rejects it as outside the frustum.
+            Vector3 behindCenter = new(0f, 0f, 15f);
+            Vector3 behindHalf = new(20f, 10f, 10f);
+            AssertThat(Refii.Entities.Engine_ViewSphere.InsideAll(frustum, behindCenter, behindHalf.Length(), 0.25f)).IsTrue();
+            AssertThat(Engine_VisibilityOracle.AabbIntersectsFrustum(frustum, behindCenter, behindHalf, 0.15f)).IsFalse();
+        }
+        finally
+        {
+            Engine_VisibilityOracle.FreezeCamera = false;
             Engine_VisibilityOracle.Clear();
         }
     }

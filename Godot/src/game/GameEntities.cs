@@ -284,6 +284,7 @@ public partial class GameEntities : Node3D
     private Transform3D[] _restGlobalsScratch = new Transform3D[HostBridge.MaxBones];
     private float _lastFrameDelta = 1f / 60f;
     private double _guestWalkElapsed;
+    private int _deferredWalkFrames;
     private bool _shuttingDown;
     private readonly Refii.Entities.Engine_CorpseManager _corpses = new();
     private readonly HashSet<uint> _sawEtherealAlive = new();
@@ -419,7 +420,10 @@ public partial class GameEntities : Node3D
             Refii.Core.Engine_VisibilityOracle.Unregister(slot);
         }
         _visibilitySlots.Clear();
+        _nonSkeletonVisAddrs.Clear();
         _oracleShadowCulled.Clear();
+        _oracleMeshCulled.Clear();
+        _deferredWalkFrames = 0;
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
@@ -742,40 +746,55 @@ public partial class GameEntities : Node3D
         HostBridge.UnknownPlacement[] unknownVtables;
         bool worldActiveNow = !HostBridge.IsInGame || HostBridge.WorldIsActive();
         _walkTornThisFrame = false;
-        if (!guestFrameChanged && _lastEntities.Count > 0 && (!LoadHold || _walkedWhileWorldActive))
+        bool wantWalk = guestFrameChanged || HostEntityWalk.HasPending || _deferredWalkFrames > 0;
+        if (!wantWalk && _lastEntities.Count > 0 && (!LoadHold || _walkedWhileWorldActive))
         {
             entities = _lastEntities;
             walkAttachments = _lastAttachments;
             unknown = _lastUnknown;
             unknownVtables = _lastUnknownVtables;
         }
-        else if (HostEntityWalk.TryTake(out HostEntityWalk.Walk walk))
-        {
-            entities = walk.Entities;
-            walkAttachments = walk.Attachments;
-            unknown = walk.Unknown;
-            unknownVtables = walk.UnknownVtables;
-            _walkTornThisFrame = IsTornEntityWalk(walk.BeforeTick, walk.AfterTick);
-            _lastEntities = entities;
-            _lastAttachments = walkAttachments;
-            _lastUnknown = unknown;
-            _lastUnknownVtables = unknownVtables;
-            if (worldActiveNow)
-            {
-                _walkedWhileWorldActive = true;
-            }
-        }
         else
         {
-            entities = HostBridge.GetEntities(out unknown, out unknownVtables);
-            walkAttachments = null;
-            _lastEntities = entities;
-            _lastAttachments = null;
-            _lastUnknown = unknown;
-            _lastUnknownVtables = unknownVtables;
-            if (worldActiveNow)
+            bool canDefer = !LoadHold && _lastEntities.Count > 0 && _deferredWalkFrames < 1;
+            if (HostEntityWalk.TryTake(out HostEntityWalk.Walk walk, allowDefer: canDefer))
             {
-                _walkedWhileWorldActive = true;
+                _deferredWalkFrames = 0;
+                entities = walk.Entities;
+                walkAttachments = walk.Attachments;
+                unknown = walk.Unknown;
+                unknownVtables = walk.UnknownVtables;
+                _walkTornThisFrame = IsTornEntityWalk(walk.BeforeTick, walk.AfterTick);
+                _lastEntities = entities;
+                _lastAttachments = walkAttachments;
+                _lastUnknown = unknown;
+                _lastUnknownVtables = unknownVtables;
+                if (worldActiveNow)
+                {
+                    _walkedWhileWorldActive = true;
+                }
+            }
+            else if (canDefer && HostEntityWalk.IsInFlight)
+            {
+                _deferredWalkFrames++;
+                entities = _lastEntities;
+                walkAttachments = _lastAttachments;
+                unknown = _lastUnknown;
+                unknownVtables = _lastUnknownVtables;
+            }
+            else
+            {
+                _deferredWalkFrames = 0;
+                entities = HostBridge.GetEntities(out unknown, out unknownVtables);
+                walkAttachments = null;
+                _lastEntities = entities;
+                _lastAttachments = null;
+                _lastUnknown = unknown;
+                _lastUnknownVtables = unknownVtables;
+                if (worldActiveNow)
+                {
+                    _walkedWhileWorldActive = true;
+                }
             }
         }
 
@@ -943,6 +962,7 @@ public partial class GameEntities : Node3D
         for (int row = 0; row < rows.Length; ++row)
         {
             CloseRow();
+        ApplyNonSkeletonOracleVisibility();
             ref readonly HostBridge.GuestEntity entity = ref restatedEntity;
             if (restated)
             {
@@ -1598,6 +1618,12 @@ public partial class GameEntities : Node3D
                 ResolveEffectiveAppearance(in entity, title, out DeadCorpseTrack? corpseTrack);
 
             Refii.Entities.Engine_EntityAppearance.Apply(node, effectiveAppearance, IsPrincipal(entity.Address));
+            if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive &&
+                _oracleMeshCulled.Contains(entity.Address) &&
+                node.Visible)
+            {
+                node.Visible = false;
+            }
             if (SkipHeroRendering && IsHero(entity.Address) && node.Visible)
             {
                 node.Visible = false;
@@ -1643,6 +1669,32 @@ public partial class GameEntities : Node3D
             // reconcile cadence; a married twin keeps the transform it was last driven to. The
             // walk compared the stated words itself.
             prologueTicks += SectionClock() - prologueFrom;
+
+            if (!_skeletons.ContainsKey(entity.Address) &&
+                _attachments.ParentOf(entity.Address) == 0u &&
+                !IsPrincipal(entity.Address) &&
+                !_visibilitySlots.ContainsKey(entity.Address) &&
+                node.Mesh is { } staticPropMesh &&
+                node.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+            {
+                Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
+                Aabb wb = propWorld * staticPropMesh.GetAabb();
+                float maxExt = System.MathF.Max(wb.Size.X, System.MathF.Max(wb.Size.Y, wb.Size.Z));
+                if (float.IsFinite(maxExt) && maxExt >= Refii.Level.Engine_StaticHiZCuller.MinCullableExtentMetres)
+                {
+                    int dynSlot = Refii.Core.Engine_VisibilityOracle.Register(
+                        Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop,
+                        wb.GetCenter(),
+                        (wb.Size * 0.5f) + new Vector3(0.35f, 0.35f, 0.35f),
+                        nearGuardMetres: 6.0f,
+                        farDistanceMetres: 10_000.0f);
+                    if (dynSlot >= 0)
+                    {
+                        _visibilitySlots[entity.Address] = dynSlot;
+                        _nonSkeletonVisAddrs.Add(entity.Address);
+                    }
+                }
+            }
 
             if (!_justDetached.Contains(entity.Address) &&
                 !entity.Changed && !created && !Due(entity.Address, ReconcileTicks) &&
@@ -1745,6 +1797,17 @@ public partial class GameEntities : Node3D
                         }
 
                         Place(entity.Address, node!, placed);
+                    }
+
+                    if (!hasSkeleton &&
+                        _nonSkeletonVisAddrs.Contains(entity.Address) &&
+                        _visibilitySlots.TryGetValue(entity.Address, out int dynMovedSlot) &&
+                        node!.Mesh is { } movedMesh)
+                    {
+                        Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
+                        Aabb wb = propWorld * movedMesh.GetAabb();
+                        Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                            dynMovedSlot, wb.GetCenter(), (wb.Size * 0.5f) + new Vector3(0.35f, 0.35f, 0.35f));
                     }
                 }
 
@@ -1957,37 +2020,14 @@ public partial class GameEntities : Node3D
                         }
                     }
 
-                    // Cull shadows on Hi-Z occluded or frustum-culled non-principal NPCs outside the CVar-scaled bleed radius.
+                    // Cull meshes & shadows on Hi-Z occluded or frustum-culled non-principal NPCs (shadows outside CVar bleed radius).
                     if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
                     {
+                        bool cullMesh = !principal && (oracleOccluded || oracleFrustumCulled);
                         bool withinBleed = visSlot >= 0 && outdoorsInSunlight && shadowBleedRadius > 0f &&
                             Refii.Core.Engine_VisibilityOracle.IsWithinShadowBleedRadius(visSlot, shadowBleedRadius);
                         bool cullShadow = !principal && (oracleOccluded || oracleFrustumCulled) && !withinBleed;
-                        if (cullShadow)
-                        {
-                            if (_oracleShadowCulled.Add(entity.Address))
-                            {
-                                if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
-                                {
-                                    proxy.Visible = false;
-                                }
-                                else if (node.CastShadow == GeometryInstance3D.ShadowCastingSetting.On)
-                                {
-                                    node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-                                }
-                            }
-                        }
-                        else if (_oracleShadowCulled.Remove(entity.Address))
-                        {
-                            if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
-                            {
-                                proxy.Visible = node.Visible;
-                            }
-                            else if (node.Visible && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
-                            {
-                                node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
-                            }
-                        }
+                        SetOracleCullState(entity.Address, node, cullMesh, cullShadow);
                     }
 
                     writeBones = !holdingForPendingCrumbleBuild &&
@@ -2150,6 +2190,7 @@ public partial class GameEntities : Node3D
         }
 
         CloseRow();
+        ApplyNonSkeletonOracleVisibility();
 
         // THE WALK'S POSES, TOGETHER. Each rig's fold is independent of every other's, so the
         // rigs folded on the thread pool during the loop and are written now, in walk order; then what reads a finished
@@ -2787,6 +2828,12 @@ public partial class GameEntities : Node3D
             _attachedStated[child] = stated;
             Place(child, node, placed);
             _bodies.Remove(child);  // it is not being blended; do not blend back to it
+
+            if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+            {
+                bool parentCulled = !principalHolder && !IsPrincipal(child) && _oracleMeshCulled.Contains(parent);
+                SetOracleCullState(child, node, cullMesh: parentCulled, cullShadow: parentCulled);
+            }
         }
 
         // DROPPED, NOT MISSED. A follower stops following when the guest's attachment record says
@@ -4304,7 +4351,9 @@ public partial class GameEntities : Node3D
         {
             Refii.Core.Engine_VisibilityOracle.Unregister(visSlot);
         }
+        _nonSkeletonVisAddrs.Remove(address);
         _oracleShadowCulled.Remove(address);
+        _oracleMeshCulled.Remove(address);
         _boneWriteAskedMs.Remove(address);
         _lastLit.Remove(address);
         _eyes.Remove(address);
@@ -7096,10 +7145,116 @@ public partial class GameEntities : Node3D
     }
 
     private readonly Dictionary<uint, int> _visibilitySlots = new();
+    private readonly HashSet<uint> _nonSkeletonVisAddrs = new();
+    private readonly List<uint> _staleNonSkeletonVisScratch = new();
     private readonly HashSet<uint> _oracleShadowCulled = new();
+    private readonly HashSet<uint> _oracleMeshCulled = new();
 
     /// <summary>Live count of non-principal skinned NPCs currently shadow-culled by the Hi-Z oracle.</summary>
     public static int OracleShadowCulledCount => Current is { } current ? current._oracleShadowCulled.Count : 0;
+
+    /// <summary>Live count of non-principal NPCs and dynamic props currently mesh-culled by the Hi-Z oracle.</summary>
+    public static int OracleMeshCulledCount => Current is { } current ? current._oracleMeshCulled.Count : 0;
+
+    private void SetOracleCullState(uint address, MeshInstance3D node, bool cullMesh, bool cullShadow)
+    {
+        if (cullMesh)
+        {
+            if (_oracleMeshCulled.Add(address) && node.Visible)
+            {
+                node.Visible = false;
+            }
+        }
+        else if (_oracleMeshCulled.Remove(address))
+        {
+            bool guestDrawn = !_lastLook.TryGetValue(address, out HostBridge.EntityAppearance look) ||
+                look.VisualOnly.Drawn(IsPrincipal(address));
+            bool heroHidden = SkipHeroRendering && IsHero(address);
+            bool wantVisible = guestDrawn && !heroHidden;
+            if (node.Visible != wantVisible)
+            {
+                node.Visible = wantVisible;
+            }
+        }
+
+        if (cullShadow)
+        {
+            if (_oracleShadowCulled.Add(address))
+            {
+                if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
+                {
+                    proxy.Visible = false;
+                }
+                else if (node.CastShadow == GeometryInstance3D.ShadowCastingSetting.On)
+                {
+                    node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                }
+            }
+        }
+        else if (_oracleShadowCulled.Remove(address))
+        {
+            if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
+            {
+                proxy.Visible = node.Visible;
+            }
+            else if (node.Visible && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
+            {
+                node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
+            }
+        }
+    }
+
+    private void ApplyNonSkeletonOracleVisibility()
+    {
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || _nonSkeletonVisAddrs.Count == 0)
+        {
+            return;
+        }
+
+        bool outdoorsInSunlight = Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f &&
+            !Refii.Lighting.Engine_LightingFrame.CurrentInterior &&
+            !Refii.Lighting.Engine_LightZones.IsIndoors(_heroZone);
+        float shadowBleedRadius = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(
+            Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale(),
+            Refii.Lighting.Engine_LevelLighting.SunFarDepth);
+
+        _staleNonSkeletonVisScratch.Clear();
+        foreach (uint addr in _nonSkeletonVisAddrs)
+        {
+            if (!_visibilitySlots.TryGetValue(addr, out int slot) || slot < 0 ||
+                !_nodes.TryGetValue(addr, out MeshInstance3D? node) ||
+                !GodotObject.IsInstanceValid(node))
+            {
+                _staleNonSkeletonVisScratch.Add(addr);
+                continue;
+            }
+
+            if (IsPrincipal(addr) || _attachments.ParentOf(addr) != 0u || _skeletons.ContainsKey(addr))
+            {
+                continue;
+            }
+
+            Refii.Core.Engine_VisibilityOracle.VisibilityTier tier = Refii.Core.Engine_VisibilityOracle.Query(slot);
+            bool hideMesh = tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+            bool withinBleed = outdoorsInSunlight && shadowBleedRadius > 0f &&
+                Refii.Core.Engine_VisibilityOracle.IsWithinShadowBleedRadius(slot, shadowBleedRadius);
+            bool hideShadow = hideMesh && !withinBleed;
+            SetOracleCullState(addr, node, hideMesh, hideShadow);
+        }
+
+        for (int i = 0; i < _staleNonSkeletonVisScratch.Count; i++)
+        {
+            uint dead = _staleNonSkeletonVisScratch[i];
+            _nonSkeletonVisAddrs.Remove(dead);
+            if (_visibilitySlots.Remove(dead, out int deadSlot))
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(deadSlot);
+            }
+            _oracleMeshCulled.Remove(dead);
+            _oracleShadowCulled.Remove(dead);
+        }
+    }
 
     /// <summary>Returns the <see cref="Refii.Core.Engine_VisibilityOracle"/> slot shared by <paramref name="address"/>, or -1.</summary>
     public static int TryGetVisibilitySlot(uint address) =>

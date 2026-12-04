@@ -6,6 +6,7 @@
 //         and conservative Reversed-Z Hi-Z pyramid, compacting visible 16-float slots
 //         into Godot's MultimeshGetBufferRdRid and atomically incrementing cmd[1].
 // Mode 1: copies cmd[1] (instanceCount) to additional surfaces cmd[s * 5 + 1].
+// Mode 2: clears cmd[s * 5 + 1] = 0 on GPU (avoids non-zero-offset BufferClear D3D12 faults).
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -40,7 +41,7 @@ layout(std140, set = 0, binding = 4) uniform CullParams {
 } params;
 
 layout(push_constant, std430) uniform PushConstants {
-	uint mode; // 0 = cull & compact, 1 = fixup secondary surfaces
+	uint mode; // 0 = cull & compact, 1 = fixup secondary surfaces, 2 = clear command counts
 	uint pad0;
 	uint pad1;
 	uint pad2;
@@ -93,6 +94,16 @@ bool test_hiz_visible(vec3 center, float radius) {
 
 void main() {
 	uint gid = gl_GlobalInvocationID.x;
+	if (pc.mode == 2u) {
+		if (gid == 0u) {
+			uint surf_count = max(params.counts.y, 1u);
+			for (uint s = 0u; s < surf_count; s++) {
+				cmd[s * 5u + 1u] = 0u;
+			}
+		}
+		return;
+	}
+
 	if (pc.mode == 1u) {
 		if (gid == 0u) {
 			uint visible_count = cmd[1];
@@ -134,9 +145,11 @@ void main() {
 	}
 
 	uint dst_idx = atomicAdd(cmd[1], 1u);
-	uint base_vec = dst_idx * 4u;
-	dst[base_vec + 0u] = inst.m0;
-	dst[base_vec + 1u] = inst.m1;
-	dst[base_vec + 2u] = inst.m2;
-	dst[base_vec + 3u] = inst.color;
+	if (dst_idx < instance_count) {
+		uint base_vec = dst_idx * 4u;
+		dst[base_vec + 0u] = inst.m0;
+		dst[base_vec + 1u] = inst.m1;
+		dst[base_vec + 2u] = inst.m2;
+		dst[base_vec + 3u] = inst.color;
+	}
 }

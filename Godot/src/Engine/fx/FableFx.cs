@@ -885,7 +885,14 @@ public partial class FableFx : Node3D
 		Camera3D? cullCamera = sharedCamera ?? GetViewport()?.GetCamera3D();
 		// A far effect in view freezes only once it has something to show: one that has never
 		// been near would otherwise keep its empty first frame however long it is looked at.
-		bool frozen = cullCamera is not null && !InAnyView(cullCamera, sharedCameraPos, out bool farOnly) && (!farOnly || _emitted || HasGeometry || lightsOnly);
+		bool hideRender = false;
+		bool frozen = cullCamera is not null &&
+			!InAnyView(cullCamera, sharedCameraPos, out bool farOnly, out hideRender) &&
+			(!farOnly || _emitted || HasGeometry || lightsOnly);
+		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+		{
+			SetRenderHidden(frozen && hideRender);
+		}
 		if (frozen)
 		{
 			++FrozenThisFrame;
@@ -1320,14 +1327,56 @@ public partial class FableFx : Node3D
 		}
 	}
 
+	private bool _renderHidden;
+
+	private void SetRenderHidden(bool hidden)
+	{
+		if (hidden == _renderHidden)
+		{
+			return;
+		}
+
+		_renderHidden = hidden;
+		bool vis = !hidden;
+		if (_surface is not null && IsInstanceValid(_surface) && _surface.Visible != vis)
+		{
+			_surface.Visible = vis;
+		}
+
+		_addInstance?.SetVisible(vis);
+		_dispInstance?.SetVisible(vis);
+		foreach (MultiMeshInstance3D node in _meshNodes.Values)
+		{
+			if (IsInstanceValid(node) && node.Visible != vis)
+			{
+				node.Visible = vis;
+			}
+		}
+
+		foreach (Engine_FxLayerInstance inst in _meshInstances.Values)
+		{
+			inst.SetVisible(vis);
+		}
+
+		for (int i = 0; i < _pieces.Count; i++)
+		{
+			if (IsInstanceValid(_pieces[i]) && _pieces[i].Visible != vis)
+			{
+				_pieces[i].Visible = vis;
+			}
+		}
+	}
+
 	/// <summary>
 	/// Visibility test via the unified <see cref="Refii.Core.Engine_VisibilityOracle"/> (frustum +
 	/// behind-wall Hi-Z occlusion + freeze reach). Sets <paramref name="farOnly"/> when visible in a
-	/// view's frustum & unoccluded but beyond freeze distance.
+	/// view's frustum & unoccluded but beyond freeze distance, and <paramref name="hideRender"/> when
+	/// Hi-Z occluded or outside the camera frustum.
 	/// </summary>
-	private bool InAnyView(Camera3D primary, Vector3? primaryPos, out bool farOnly)
+	private bool InAnyView(Camera3D primary, Vector3? primaryPos, out bool farOnly, out bool hideRender)
 	{
 		farOnly = false;
+		hideRender = false;
 		PrepareFrame(primary);
 		Vector3 origin = CachedGlobalTransform.Origin;
 		float cullRadius = MathF.Max(FreezeRadius, _system.ActiveBoundRadius);
@@ -1355,6 +1404,7 @@ public partial class FableFx : Node3D
 		if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
 			or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
 		{
+			hideRender = true;
 			return false;
 		}
 

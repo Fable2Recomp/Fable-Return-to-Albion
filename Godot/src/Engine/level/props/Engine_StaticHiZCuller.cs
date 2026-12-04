@@ -14,8 +14,10 @@ namespace Refii.Level;
 public static class Engine_StaticHiZCuller
 {
     public const float PropAabbPadMetres = 0.40f;
+    public const float BuildingAabbPadMetres = 0.60f;
     public const float TerrainAabbPadMetres = 1.00f;
     public const float PropNearGuardMetres = 8.0f;
+    public const float BuildingNearGuardMetres = 15.0f;
     public const float PrimaryTerrainNearGuardMetres = 100.0f;
     public const float AdjacentTerrainNearGuardMetres = 60.0f;
     public const float MinCullableExtentMetres = 0.50f;
@@ -56,8 +58,8 @@ public static class Engine_StaticHiZCuller
     private static int _hiddenCount;
 
     /// <summary>
-    /// Returns true when a static node must stay exempt from Hi-Z hiding so it remains in the depth
-    /// pre-pass as an occluder (preventing depth-buffer feedback oscillation) or uses another culler.
+    /// Returns true when a static node must stay exempt from Hi-Z hiding (ShadowsOnly proxies,
+    /// indirect compute-culled foliage, or tiny clutter below 0.50 m).
     /// </summary>
     public static bool ShouldExemptFromStaticHiZ(
         string? modelPath,
@@ -82,24 +84,7 @@ public static class Engine_StaticHiZCuller
             return true;
         }
 
-        string lower = (modelPath ?? string.Empty).Replace('\\', '/').ToLowerInvariant();
-        if (lower.Length == 0)
-        {
-            return false;
-        }
-
-        // Interior shells live behind outer walls and should be culled when standing outdoors.
-        if (Engine_PropStreamer.IsInteriorMeshPath(lower))
-        {
-            return false;
-        }
-
-        // Primary building exteriors stay in the depth buffer to occlude everything behind them.
-        if (Engine_PropStreamer.IsBuildingPath(lower, maxExtent))
-        {
-            return true;
-        }
-
+        _ = modelPath;
         return false;
     }
 
@@ -123,11 +108,17 @@ public static class Engine_StaticHiZCuller
             return;
         }
 
+        float maxExtent = MathF.Max(worldAabb.Size.X, MathF.Max(worldAabb.Size.Y, worldAabb.Size.Z));
+        string lower = (modelPath ?? string.Empty).Replace('\\', '/').ToLowerInvariant();
+        bool isBuilding = lower.Length > 0 &&
+            !Engine_PropStreamer.IsInteriorMeshPath(lower) &&
+            Engine_PropStreamer.IsBuildingPath(lower, maxExtent);
+
         RegisterCore(
             node,
             worldAabb,
-            PropAabbPadMetres,
-            PropNearGuardMetres,
+            isBuilding ? BuildingAabbPadMetres : PropAabbPadMetres,
+            isBuilding ? BuildingNearGuardMetres : PropNearGuardMetres,
             recordHash,
             isBatch: isBatch,
             isTerrain: false);

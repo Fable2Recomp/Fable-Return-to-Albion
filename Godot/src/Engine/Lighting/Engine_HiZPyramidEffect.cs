@@ -102,11 +102,11 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         RenderingServer.CallOnRenderThread(Callable.From(Initialise));
     }
 
-    /// <summary>Computes power-of-two Hi-Z top mip size <= fullSize / 2, clamped to 128 x 64.</summary>
+    /// <summary>Computes power-of-two Hi-Z top mip size <= fullSize / 2, clamped to 512 x 256.</summary>
     public static (Vector2I Size, int MipCount) ResolvePyramidDimensions(Vector2I fullSize)
     {
-        int w = LargestPow2AtMost(Math.Clamp(fullSize.X / 2, 1, 128));
-        int h = LargestPow2AtMost(Math.Clamp(fullSize.Y / 2, 1, 64));
+        int w = LargestPow2AtMost(Math.Clamp(fullSize.X / 2, 1, 512));
+        int h = LargestPow2AtMost(Math.Clamp(fullSize.Y / 2, 1, 256));
         int mips = 1;
         int mw = w;
         int mh = h;

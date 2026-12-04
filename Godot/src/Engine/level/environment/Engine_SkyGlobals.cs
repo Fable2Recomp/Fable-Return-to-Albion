@@ -37,6 +37,46 @@ public static class Engine_SkyGlobals
 
     private static readonly StringName HorizonDistanceName = "horizon_distance";
 
+    public const float RadianceSunDotThreshold = 0.9999905f; // ~0.25 degrees
+    public const double RadianceRefreshMaxIntervalSec = 1.0;
+
+    private sealed class PublishedSkyState
+    {
+        public bool Initialized;
+        public float LastHorizon;
+        public Vector3 LastSunDir;
+        public long LastRefreshTicks;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderMaterial, PublishedSkyState> PublishedMaterials = new();
+
+    /// <summary>
+    /// Returns true when the sky material uniform <c>horizon_distance</c> should be dirtied to trigger a
+    /// Godot radiance cubemap rebuild: on first publish, horizon change, or while radiance is read and the
+    /// sun moved &gt;= 0.25 degrees or 1.0 s elapsed. Pure.
+    /// </summary>
+    public static bool ShouldRefreshRadiance(
+        bool initialized,
+        float lastHorizon,
+        float horizon,
+        Vector3 lastSun,
+        Vector3 sun,
+        double elapsedSec,
+        bool radianceKnownUnread)
+    {
+        if (!initialized || lastHorizon != horizon)
+        {
+            return true;
+        }
+
+        if (radianceKnownUnread)
+        {
+            return false;
+        }
+
+        return lastSun.Dot(sun) < RadianceSunDotThreshold || elapsedSec >= RadianceRefreshMaxIntervalSec;
+    }
+
     /// <summary>Whether the values ask for it; on when unset. Pure.</summary>
     public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, true);
 
@@ -96,7 +136,11 @@ public static class Engine_SkyGlobals
     /// The dome's hook (Engine_SkyEnvironment.ApplyDomeUniforms): for this class's build, publishes the
     /// betas as globals and writes the material only when needed; true when it did the dome's writes.
     /// </summary>
-    public static bool Publish(ShaderMaterial material, float[] betaRayleigh, float[] betaMie)
+    public static bool Publish(ShaderMaterial material, float[] betaRayleigh, float[] betaMie) =>
+        Publish(material, betaRayleigh, betaMie, Vector3.Up);
+
+    /// <inheritdoc cref="Publish(ShaderMaterial, float[], float[])"/>
+    public static bool Publish(ShaderMaterial material, float[] betaRayleigh, float[] betaMie, Vector3 sunDirection)
     {
         if (!Drives(material))
         {
@@ -106,8 +150,26 @@ public static class Engine_SkyGlobals
         RenderingServer.GlobalShaderParameterSet(BetaRayleighGlobal, new Vector3(betaRayleigh[0], betaRayleigh[1], betaRayleigh[2]));
         RenderingServer.GlobalShaderParameterSet(BetaMieGlobal, new Vector3(betaMie[0], betaMie[1], betaMie[2]));
         float horizon = Refii.Level.Engine_SkyAtmosphere.HorizonDistance;
-        if (KeepsRefreshing(Refii.Level.Engine_SkyCosts.RadianceKnownUnread) || material.GetShaderParameter(HorizonDistanceName).AsSingle() != horizon)
+        Vector3 normSun = sunDirection.LengthSquared() > 1e-6f ? sunDirection.Normalized() : Vector3.Up;
+        PublishedSkyState state = PublishedMaterials.GetOrCreateValue(material);
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        double elapsedSec = state.Initialized && state.LastRefreshTicks > 0
+            ? System.Diagnostics.Stopwatch.GetElapsedTime(state.LastRefreshTicks, nowTicks).TotalSeconds
+            : double.PositiveInfinity;
+
+        if (ShouldRefreshRadiance(
+                state.Initialized,
+                state.LastHorizon,
+                horizon,
+                state.LastSunDir,
+                normSun,
+                elapsedSec,
+                Refii.Level.Engine_SkyCosts.RadianceKnownUnread))
         {
+            state.Initialized = true;
+            state.LastHorizon = horizon;
+            state.LastSunDir = normSun;
+            state.LastRefreshTicks = nowTicks;
             material.SetShaderParameter(HorizonDistanceName, horizon);
         }
 

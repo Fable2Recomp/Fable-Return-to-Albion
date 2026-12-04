@@ -45,6 +45,14 @@ public sealed partial class Engine_WaterReflection : Node
         public int RenderedFrame = int.MinValue;
     }
 
+    private sealed class WaterTile
+    {
+        public MeshInstance3D Surface = null!;
+        public Aabb WorldBounds;
+        public int VisibilitySlot = -1;
+        public bool LastHiZHidden;
+    }
+
     private sealed class Body
     {
         public MeshInstance3D Surface = null!;
@@ -66,7 +74,7 @@ public sealed partial class Engine_WaterReflection : Node
         public bool IsOcean;
         public bool EligibleForModernMirror;
         public bool MirrorActiveOnReaders;
-        public int VisibilitySlot = -1;
+        public readonly List<WaterTile> Tiles = new();
     }
 
     public static int TotalWaterBodies { get; private set; }
@@ -373,19 +381,11 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            Aabb merged = body.SurfaceBounds;
-            for (int i = 0; i < body.SharerBounds.Count; i++)
+            RegisterWaterTile(body, body.Surface, body.SurfaceBounds);
+            for (int i = 0; i < body.Sharers.Count; i++)
             {
-                merged = merged.Merge(body.SharerBounds[i]);
+                RegisterWaterTile(body, body.Sharers[i], body.SharerBounds[i]);
             }
-
-            Vector3 halfExt = (merged.Size * 0.5f) + new Vector3(0.5f, 1.5f, 0.5f);
-            body.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
-                Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Water,
-                merged.GetCenter(),
-                halfExt,
-                nearGuardMetres: 10.0f,
-                farDistanceMetres: 400.0f);
         }
         TotalWaterBodies = _bodies.Count;
 
@@ -425,11 +425,21 @@ public sealed partial class Engine_WaterReflection : Node
         Refii.Core.Engine_Views.ViewsChanged -= SyncViews;
         foreach (Body body in _bodies)
         {
-            if (body.VisibilitySlot >= 0)
+            for (int t = 0; t < body.Tiles.Count; t++)
             {
-                Refii.Core.Engine_VisibilityOracle.Unregister(body.VisibilitySlot);
-                body.VisibilitySlot = -1;
+                WaterTile tile = body.Tiles[t];
+                if (tile.VisibilitySlot >= 0)
+                {
+                    Refii.Core.Engine_VisibilityOracle.Unregister(tile.VisibilitySlot);
+                    tile.VisibilitySlot = -1;
+                }
+                if (tile.LastHiZHidden && GodotObject.IsInstanceValid(tile.Surface))
+                {
+                    tile.Surface.Visible = true;
+                }
+                tile.LastHiZHidden = false;
             }
+            body.Tiles.Clear();
             foreach (ShaderMaterial reader in body.Readers)
             {
                 if (!GodotObject.IsInstanceValid(reader))
@@ -846,6 +856,8 @@ public sealed partial class Engine_WaterReflection : Node
             SyncQuality();
         }
 
+        UpdateWaterTileHiZVisibility();
+
         if (!Enabled || (++_frame % System.Math.Max(Cadence, 1)) != 0)
         {
             return;
@@ -858,6 +870,78 @@ public sealed partial class Engine_WaterReflection : Node
                 RenderTurn(view, camera, screen);
             }
         }
+    }
+
+    private static void RegisterWaterTile(Body body, MeshInstance3D surface, Aabb worldBounds)
+    {
+        if (!GodotObject.IsInstanceValid(surface))
+        {
+            return;
+        }
+
+        Vector3 halfExt = (worldBounds.Size * 0.5f) + new Vector3(0.5f, 1.0f, 0.5f);
+        int slot = Refii.Core.Engine_VisibilityOracle.Register(
+            Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Water,
+            worldBounds.GetCenter(),
+            halfExt,
+            nearGuardMetres: 10.0f,
+            farDistanceMetres: 400.0f);
+        body.Tiles.Add(new WaterTile
+        {
+            Surface = surface,
+            WorldBounds = worldBounds,
+            VisibilitySlot = slot,
+            LastHiZHidden = false,
+        });
+    }
+
+    private void UpdateWaterTileHiZVisibility()
+    {
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+        {
+            return;
+        }
+
+        int hiddenCount = 0;
+        for (int b = 0; b < _bodies.Count; b++)
+        {
+            Body body = _bodies[b];
+            if (body.IsOcean)
+            {
+                continue;
+            }
+
+            for (int t = 0; t < body.Tiles.Count; t++)
+            {
+                WaterTile tile = body.Tiles[t];
+                if (tile.VisibilitySlot < 0)
+                {
+                    continue;
+                }
+
+                Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                    Refii.Core.Engine_VisibilityOracle.Query(tile.VisibilitySlot);
+                bool shouldHide = tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                    or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+                if (shouldHide)
+                {
+                    hiddenCount++;
+                }
+
+                if (shouldHide == tile.LastHiZHidden)
+                {
+                    continue;
+                }
+
+                tile.LastHiZHidden = shouldHide;
+                if (GodotObject.IsInstanceValid(tile.Surface))
+                {
+                    tile.Surface.Visible = !shouldHide;
+                }
+            }
+        }
+
+        HiZCulledWaterBodies = hiddenCount;
     }
 
     /// <summary>
@@ -949,7 +1033,6 @@ public sealed partial class Engine_WaterReflection : Node
         // rendering them all every frame cost more than the frame itself. `Once` renders on
         // the next frame and keeps the texture, so the others show their last mirror.
         int candidates = 0;
-        int hiZCulled = 0;
         MirrorRig? chosen = null;
         Body? chosenBody = null;
         for (int i = 0; i < _bodies.Count; ++i)
@@ -962,24 +1045,42 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            bool seen = Seen(body.Surface, body.SurfaceBounds, planes, eye.Origin);
-            if (!seen)
+            bool seen = false;
+            if (body.IsOcean)
             {
-                for (int s = 0; s < body.Sharers.Count; ++s)
+                seen = Seen(body.Surface, body.SurfaceBounds, planes, eye.Origin);
+                if (!seen)
                 {
-                    if (Seen(body.Sharers[s], body.SharerBounds[s], planes, eye.Origin))
+                    for (int s = 0; s < body.Sharers.Count; ++s)
                     {
-                        seen = true;
-                        break;
+                        if (Seen(body.Sharers[s], body.SharerBounds[s], planes, eye.Origin))
+                        {
+                            seen = true;
+                            break;
+                        }
                     }
                 }
             }
-            if (seen && view == 0 && !body.IsOcean && body.VisibilitySlot >= 0 &&
-                Refii.Core.Engine_VisibilityOracle.Query(body.VisibilitySlot) ==
-                    Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+            else
             {
-                seen = false;
-                hiZCulled++;
+                for (int t = 0; t < body.Tiles.Count; ++t)
+                {
+                    WaterTile tile = body.Tiles[t];
+                    if (!Seen(tile.Surface, tile.WorldBounds, planes, eye.Origin))
+                    {
+                        continue;
+                    }
+
+                    if (view == 0 && tile.VisibilitySlot >= 0 &&
+                        Refii.Core.Engine_VisibilityOracle.Query(tile.VisibilitySlot) ==
+                            Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+                    {
+                        continue;
+                    }
+
+                    seen = true;
+                    break;
+                }
             }
             if (!seen)
             {
@@ -1027,7 +1128,6 @@ public sealed partial class Engine_WaterReflection : Node
         {
             TotalWaterBodies = _bodies.Count;
             ActivePlanarReflectionPasses = chosen is not null ? 1 : 0;
-            HiZCulledWaterBodies = hiZCulled;
         }
         if (chosen is null || chosenBody is null)
         {

@@ -17,7 +17,6 @@ public partial class GameUi
     private float _hudLastTwoFov = -1f;
     private int _hudLastMarks = -1;
     private ulong _hudLastVisualGen;
-    private long _hudLastWalks = -1;
     private Vector2I _hudLastViewportSize;
     private int _hudWarmFrames = 2;
 
@@ -123,7 +122,6 @@ public partial class GameUi
         bool toastVisible = _toast is not null && GodotObject.IsInstanceValid(_toast) && _toast.Visible;
         if (bare && !mods && !toastVisible)
         {
-            long walks = Engine_HudView.Walks;
             Vector2I vpSize = _viewport.Size;
             ulong visualGen = unchecked(
                 (_worldIcons?.VisualGeneration ?? 0ul) +
@@ -133,7 +131,9 @@ public partial class GameUi
                 ((_reticule?.VisualGeneration ?? 0ul) * 2053ul) +
                 ((_reticuleTwo is { Visible: true } ? _reticuleTwo.VisualGeneration : 0ul) * 4099ul) +
                 ((_slowTimeDial?.VisualGeneration ?? 0ul) * 8209ul) +
-                ((_slowTimeDialTwo is { Visible: true } ? _slowTimeDialTwo.VisualGeneration : 0ul) * 16411ul));
+                ((_slowTimeDialTwo is { Visible: true } ? _slowTimeDialTwo.VisualGeneration : 0ul) * 16411ul) +
+                ((_hud?.VisualGeneration ?? 0ul) * 32771ul) +
+                ((_hudTwo is { Visible: true } ? _hudTwo.VisualGeneration : 0ul) * 65537ul));
             Camera3D? twoCam = Refii.Core.Engine_Views.Split
                 ? Refii.Core.Engine_Views.SecondViewport?.GetCamera3D()
                 : null;
@@ -152,14 +152,11 @@ public partial class GameUi
                 marks != _hudLastMarks ||
                 visualGen != _hudLastVisualGen ||
                 marksMoved ||
-                walks != _hudLastWalks ||
-                vpSize != _hudLastViewportSize ||
-                Refii.Core.Engine_GuestFrame.Changed;
+                vpSize != _hudLastViewportSize;
             if (_hudWarmFrames > 0)
             {
                 --_hudWarmFrames;
             }
-            _hudLastWalks = walks;
             _hudLastViewportSize = vpSize;
             _hudLastMarks = marks;
             _hudLastVisualGen = visualGen;
@@ -183,7 +180,6 @@ public partial class GameUi
             return;
         }
 
-        _hudLastWalks = -1;
         _hudLastMarks = -1;
         _hudLastVisualGen = 0;
         if (_viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Always)

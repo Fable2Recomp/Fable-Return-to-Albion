@@ -251,6 +251,30 @@ public static partial class Engine_CullingAudit
         return 0;
     }
 
+    /// <summary>Exact 6-plane AABB-vs-frustum and distance classifier for scene snapshots and deep audits.</summary>
+    public static int ClassifyDistanceAndFrustum(
+        Aabb worldBounds,
+        float distToEye,
+        float visibilityRangeEnd,
+        float visibilityRangeMargin,
+        Plane[]? frustumPlanes)
+    {
+        Vector3 center = worldBounds.GetCenter();
+        float boundingRadius = worldBounds.Size.Length() * 0.5f;
+        if (visibilityRangeEnd > 0f && distToEye - boundingRadius > visibilityRangeEnd + MathF.Max(0f, visibilityRangeMargin))
+        {
+            return 1;
+        }
+
+        if (frustumPlanes is { Length: >= 6 } &&
+            !Engine_VisibilityOracle.AabbIntersectsFrustum(frustumPlanes, center, worldBounds.Size * 0.5f, 0.15f))
+        {
+            return 2;
+        }
+
+        return 0;
+    }
+
     /// <summary>Pure diagnostic reason classifier for objects whose AABB is hidden behind Hi-Z walls.</summary>
     public static string InferLeakReason(bool isGuestEntity, bool isMultiMesh, float boxDiagonalMetres, bool nearOccluder)
     {
@@ -491,9 +515,8 @@ public static partial class Engine_CullingAudit
                 : (mm.Mesh?.GetAabb() ?? new Aabb(Vector3.Zero, Vector3.One));
             Aabb wb = mmi.GlobalTransform * local;
             Vector3 center = wb.GetCenter();
-            float radius = wb.Size.Length() * 0.5f;
             float dist = eye.DistanceTo(center);
-            int cls = ClassifyDistanceAndFrustum(center, radius, dist, mmi.VisibilityRangeEnd, mmi.VisibilityRangeEndMargin, planes);
+            int cls = ClassifyDistanceAndFrustum(wb, dist, mmi.VisibilityRangeEnd, mmi.VisibilityRangeEndMargin, planes);
             if (cls == 1) { distCulled++; RecordAuditBox(_culledAuditAabbScratch, wb, dist); return; }
             if (cls == 2) { frustumCulled++; RecordAuditBox(_culledAuditAabbScratch, wb, dist); return; }
 
@@ -531,9 +554,8 @@ public static partial class Engine_CullingAudit
 
             Aabb wb = mi.GlobalTransform * mesh.GetAabb();
             Vector3 center = wb.GetCenter();
-            float radius = wb.Size.Length() * 0.5f;
             float dist = eye.DistanceTo(center);
-            int cls = ClassifyDistanceAndFrustum(center, radius, dist, mi.VisibilityRangeEnd, mi.VisibilityRangeEndMargin, planes);
+            int cls = ClassifyDistanceAndFrustum(wb, dist, mi.VisibilityRangeEnd, mi.VisibilityRangeEndMargin, planes);
             if (cls == 1) { distCulled++; RecordAuditBox(_culledAuditAabbScratch, wb, dist); return; }
             if (cls == 2) { frustumCulled++; RecordAuditBox(_culledAuditAabbScratch, wb, dist); return; }
 
@@ -874,9 +896,8 @@ public static partial class Engine_CullingAudit
         List<Vector3> oracleOccludedCenters)
     {
         Vector3 center = worldBounds.GetCenter();
-        float radius = worldBounds.Size.Length() * 0.5f;
         float dist = frozenEye.DistanceTo(center);
-        int cls = ClassifyDistanceAndFrustum(center, radius, dist, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin, frozenPlanes);
+        int cls = ClassifyDistanceAndFrustum(worldBounds, dist, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin, frozenPlanes);
         bool occluded = _lastKnownOccludedIds.Contains(node.GetInstanceId());
         if (!occluded && isGuestEntity)
         {

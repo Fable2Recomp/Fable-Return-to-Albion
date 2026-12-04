@@ -36,13 +36,13 @@ public sealed class CullingDiagnosticsAndP4aTests
         AssertThat(Engine_VisibilityOracle.BitWordCount).IsEqual(128);
         AssertThat(Engine_Views.FrozenPrimaryOverride).IsNull();
 
-        // Building exteriors, shadows-only proxies, indirect foliage, and <0.5m clutter are exempt from static Hi-Z hiding.
-        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/buildings/bw/exterior.mdl", new Vector3(10f, 8f, 10f), false, false)).IsTrue();
+        // Shadows-only proxies, indirect foliage, and <0.5m clutter remain exempt from static Hi-Z hiding.
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/buildings/bw/exterior.mdl", new Vector3(10f, 8f, 10f), false, false)).IsFalse();
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/barrel.mdl", new Vector3(1f, 1f, 1f), isShadowsOnly: true, false)).IsTrue();
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/foliage/fern.mdl", new Vector3(1f, 1f, 1f), false, isIndirectFoliage: true)).IsTrue();
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/cup.mdl", new Vector3(0.2f, 0.2f, 0.2f), false, false)).IsTrue();
 
-        // Building interiors, standard props, and terrain chunks participate in static GPU Hi-Z culling.
+        // Building exteriors (> 15 m guard), building interiors, standard props, and terrain chunks participate in static GPU Hi-Z culling.
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/buildings/bw/interior.mdl", new Vector3(8f, 4f, 8f), false, false)).IsFalse();
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/market_stall.mdl", new Vector3(3f, 2.5f, 2f), false, false)).IsFalse();
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ(null, new Vector3(32f, 12f, 32f), false, false, isTerrain: true)).IsFalse();
@@ -315,5 +315,42 @@ public sealed class CullingDiagnosticsAndP4aTests
         // GameInput blocks hero control when FreezeFreeCamActive is active even when dev menu is pinned
         AssertThat(GameInput.ShouldBlockGuestInput(devMenuBlocks: false, photoModeActive: false, freezeFreeCamActive: true)).IsTrue();
         AssertThat(GameInput.ShouldBlockGuestInput(devMenuBlocks: false, photoModeActive: false, freezeFreeCamActive: false)).IsFalse();
+    }
+
+    [TestCase]
+    public void PhaseF_SkyRadianceThrottleAndHostEntityWalkNonBlockingDeferral()
+    {
+        Vector3 sun0 = new Vector3(0.2f, 0.9f, 0.3f).Normalized();
+        Vector3 tinyMoveSun = new Basis(Vector3.Right, Mathf.DegToRad(0.05f)) * sun0;
+        Vector3 bigMoveSun = new Basis(Vector3.Right, Mathf.DegToRad(0.5f)) * sun0;
+
+        // First publish & horizon change always refresh
+        AssertThat(Refii.Level.Engine_SkyGlobals.ShouldRefreshRadiance(
+            initialized: false, 100f, 100f, sun0, sun0, 0.0, radianceKnownUnread: false)).IsTrue();
+        AssertThat(Refii.Level.Engine_SkyGlobals.ShouldRefreshRadiance(
+            initialized: true, 100f, 120f, sun0, sun0, 0.05, radianceKnownUnread: true)).IsTrue();
+
+        // When radianceKnownUnread is true, same horizon skips rebuilds
+        AssertThat(Refii.Level.Engine_SkyGlobals.ShouldRefreshRadiance(
+            initialized: true, 100f, 100f, sun0, bigMoveSun, 5.0, radianceKnownUnread: true)).IsFalse();
+
+        // When radiance may be read (volumetric_fog=true), tiny sub-0.25 deg tick skips until >= 0.25 deg or >= 1.0 s
+        AssertThat(Refii.Level.Engine_SkyGlobals.ShouldRefreshRadiance(
+            initialized: true, 100f, 100f, sun0, tinyMoveSun, 0.1, radianceKnownUnread: false)).IsFalse();
+        AssertThat(Refii.Level.Engine_SkyGlobals.ShouldRefreshRadiance(
+            initialized: true, 100f, 100f, sun0, bigMoveSun, 0.1, radianceKnownUnread: false)).IsTrue();
+        AssertThat(Refii.Level.Engine_SkyGlobals.ShouldRefreshRadiance(
+            initialized: true, 100f, 100f, sun0, tinyMoveSun, 1.05, radianceKnownUnread: false)).IsTrue();
+
+        // HostEntityWalk HasPending + TryTake(allowDefer: true) contract
+        HostEntityWalk.Discard();
+        AssertThat(HostEntityWalk.HasPending).IsFalse();
+        var dummy = new HostEntityWalk.Walk(
+            new System.Collections.Generic.List<HostBridge.GuestEntity>(), 0u, Array.Empty<HostBridge.UnknownPlacement>());
+        HostEntityWalk.InjectPendingForTest(dummy);
+        AssertThat(HostEntityWalk.HasPending).IsTrue();
+        AssertThat(HostEntityWalk.TryTake(out _, allowDefer: true)).IsTrue();
+        AssertThat(HostEntityWalk.HasPending).IsFalse();
+        HostEntityWalk.Discard();
     }
 }

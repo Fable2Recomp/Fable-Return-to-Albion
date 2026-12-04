@@ -48,10 +48,11 @@ public static class Engine_GpuIndirectFoliage
     private sealed class BatchEntry
     {
         public required string Label;
-        public required Rid SourceBuffer;
-        public required Rid DestBuffer;
-        public required Rid CommandBuffer;
-        public required Rid ParamsBuffer;
+        public Rid SourceBuffer;
+        public Rid DestBuffer;
+        public Rid CommandBuffer;
+        public Rid ParamsBuffer;
+        public byte[]? PendingSourceBytes;
         public required int InstanceCount;
         public required int SurfaceCount;
         public required float MaxDrawDist;
@@ -90,12 +91,13 @@ public static class Engine_GpuIndirectFoliage
     private static readonly float[] _paramsFloats = new float[CullParamsBytes / 4];
     private static readonly byte[] _paramsBytes = new byte[CullParamsBytes];
     private static readonly byte[] _pushMode0 = new byte[PushBytesSize];
-    private static readonly byte[] _pushMode1 = CreateMode1Push();
+    private static readonly byte[] _pushMode1 = CreateModePush(1u);
+    private static readonly byte[] _pushMode2 = CreateModePush(2u);
 
-    private static byte[] CreateMode1Push()
+    private static byte[] CreateModePush(uint mode)
     {
         var b = new byte[PushBytesSize];
-        BitConverter.TryWriteBytes(b.AsSpan(0, 4), 1u);
+        BitConverter.TryWriteBytes(b.AsSpan(0, 4), mode);
         return b;
     }
 
@@ -324,20 +326,6 @@ public static class Engine_GpuIndirectFoliage
 
         byte[] srcBytes = new byte[count * SourceInstanceBytes];
         Buffer.BlockCopy(srcFloats, 0, srcBytes, 0, srcBytes.Length);
-        Rid srcBuf = rd.StorageBufferCreate((uint)srcBytes.Length, srcBytes);
-        if (!Engine_RdHealth.CheckRdValid(srcBuf, "Engine_GpuIndirectFoliage.SourceBuffer"))
-        {
-            indirectMm.Dispose();
-            return false;
-        }
-
-        Rid paramsBuf = rd.UniformBufferCreate(CullParamsBytes, new byte[CullParamsBytes]);
-        if (!Engine_RdHealth.CheckRdValid(paramsBuf, "Engine_GpuIndirectFoliage.ParamsBuffer"))
-        {
-            Engine_RdRetire.Retire(srcBuf);
-            indirectMm.Dispose();
-            return false;
-        }
 
         // Preserve tight batch CustomAabb and disable coarse node-center VisibilityRangeEnd so
         // consolidated region foliage is culled strictly per plant by fable_multimesh_cull.glsl.
@@ -350,13 +338,16 @@ public static class Engine_GpuIndirectFoliage
         node.VisibilityRangeEnd = 0f;
         node.VisibilityRangeEndMargin = 0f;
 
+        // Defer StorageBuffer/UniformBuffer creation onto the render thread inside DispatchCore
+        // so separate-render-thread D3D12 never allocates/uploads RD buffers from the main thread.
         var entry = new BatchEntry
         {
             Label = !string.IsNullOrWhiteSpace(label) ? label : node.Name.ToString(),
-            SourceBuffer = srcBuf,
+            SourceBuffer = default,
             DestBuffer = dstBuf,
             CommandBuffer = cmdBuf,
-            ParamsBuffer = paramsBuf,
+            ParamsBuffer = default,
+            PendingSourceBytes = srcBytes,
             InstanceCount = count,
             SurfaceCount = surfaceCount,
             MaxDrawDist = maxDrawDist,
@@ -382,15 +373,24 @@ public static class Engine_GpuIndirectFoliage
 
     private static void DetachBatch(BatchEntry entry)
     {
-        entry.Detached = true;
         lock (Sync)
         {
+            entry.Detached = true;
+            entry.PendingSourceBytes = null;
             if (Batches.Remove(entry))
             {
                 ActiveBatchCount = Batches.Count;
                 TotalIndirectInstances = Math.Max(0, TotalIndirectInstances - entry.InstanceCount);
-                if (entry.SourceBuffer.IsValid) Engine_RdRetire.Retire(entry.SourceBuffer);
-                if (entry.ParamsBuffer.IsValid) Engine_RdRetire.Retire(entry.ParamsBuffer);
+            }
+            if (entry.SourceBuffer.IsValid)
+            {
+                Engine_RdRetire.Retire(entry.SourceBuffer);
+                entry.SourceBuffer = default;
+            }
+            if (entry.ParamsBuffer.IsValid)
+            {
+                Engine_RdRetire.Retire(entry.ParamsBuffer);
+                entry.ParamsBuffer = default;
             }
         }
     }
@@ -407,8 +407,17 @@ public static class Engine_GpuIndirectFoliage
             {
                 BatchEntry b = Batches[i];
                 b.Detached = true;
-                if (b.SourceBuffer.IsValid) Engine_RdRetire.Retire(b.SourceBuffer);
-                if (b.ParamsBuffer.IsValid) Engine_RdRetire.Retire(b.ParamsBuffer);
+                b.PendingSourceBytes = null;
+                if (b.SourceBuffer.IsValid)
+                {
+                    Engine_RdRetire.Retire(b.SourceBuffer);
+                    b.SourceBuffer = default;
+                }
+                if (b.ParamsBuffer.IsValid)
+                {
+                    Engine_RdRetire.Retire(b.ParamsBuffer);
+                    b.ParamsBuffer = default;
+                }
             }
 
             Batches.Clear();
@@ -564,14 +573,50 @@ public static class Engine_GpuIndirectFoliage
         for (int b = 0; b < snapshot.Length; b++)
         {
             BatchEntry entry = snapshot[b];
-            if (entry.Detached || !entry.CommandBuffer.IsValid || !entry.DestBuffer.IsValid ||
-                !entry.SourceBuffer.IsValid || !entry.ParamsBuffer.IsValid)
+            if (entry.Detached || !entry.CommandBuffer.IsValid || !entry.DestBuffer.IsValid)
             {
                 continue;
             }
 
-            // Reset cmd[0].instanceCount (byte offset 4) before Mode 0 atomic compaction.
-            rd.BufferClear(entry.CommandBuffer, 4u, 4u);
+            if (entry.PendingSourceBytes is { } pending)
+            {
+                Rid srcBuf = rd.StorageBufferCreate((uint)pending.Length, pending);
+                if (!Engine_RdHealth.CheckRdValid(srcBuf, "Engine_GpuIndirectFoliage.SourceBuffer"))
+                {
+                    entry.PendingSourceBytes = null;
+                    entry.Detached = true;
+                    continue;
+                }
+
+                Rid paramsBuf = rd.UniformBufferCreate(CullParamsBytes, new byte[CullParamsBytes]);
+                if (!Engine_RdHealth.CheckRdValid(paramsBuf, "Engine_GpuIndirectFoliage.ParamsBuffer"))
+                {
+                    Engine_RdRetire.Retire(srcBuf);
+                    entry.PendingSourceBytes = null;
+                    entry.Detached = true;
+                    continue;
+                }
+
+                lock (Sync)
+                {
+                    if (entry.Detached)
+                    {
+                        Engine_RdRetire.Retire(srcBuf);
+                        Engine_RdRetire.Retire(paramsBuf);
+                        entry.PendingSourceBytes = null;
+                        continue;
+                    }
+
+                    entry.SourceBuffer = srcBuf;
+                    entry.ParamsBuffer = paramsBuf;
+                    entry.PendingSourceBytes = null;
+                }
+            }
+
+            if (entry.Detached || !entry.SourceBuffer.IsValid || !entry.ParamsBuffer.IsValid)
+            {
+                continue;
+            }
 
             int at = 0;
             WriteProjection(_paramsFloats, ref at, in viewProj);
@@ -643,19 +688,18 @@ public static class Engine_GpuIndirectFoliage
             long cl = rd.ComputeListBegin();
             rd.ComputeListBindComputePipeline(cl, _pipeline);
             rd.ComputeListBindUniformSet(cl, set, 0);
+            rd.ComputeListSetPushConstant(cl, _pushMode2, PushBytesSize);
+            rd.ComputeListDispatch(cl, 1, 1, 1);
+            rd.ComputeListAddBarrier(cl);
             rd.ComputeListSetPushConstant(cl, _pushMode0, PushBytesSize);
             rd.ComputeListDispatch(cl, (uint)((entry.InstanceCount + 63) / 64), 1, 1);
-            rd.ComputeListEnd();
-
             if (entry.SurfaceCount > 1 && !entry.Detached)
             {
-                long fcl = rd.ComputeListBegin();
-                rd.ComputeListBindComputePipeline(fcl, _pipeline);
-                rd.ComputeListBindUniformSet(fcl, set, 0);
-                rd.ComputeListSetPushConstant(fcl, _pushMode1, PushBytesSize);
-                rd.ComputeListDispatch(fcl, 1, 1, 1);
-                rd.ComputeListEnd();
+                rd.ComputeListAddBarrier(cl);
+                rd.ComputeListSetPushConstant(cl, _pushMode1, PushBytesSize);
+                rd.ComputeListDispatch(cl, 1, 1, 1);
             }
+            rd.ComputeListEnd();
 
             if (sampleDiag && !entry.Detached)
             {
