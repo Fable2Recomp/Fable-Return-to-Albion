@@ -39,10 +39,13 @@ public static class Engine_PostFxModel
     /// Picks the route from the colour layer's actual format and usage bits rather than from
     /// what the renderer is expected to allocate.
     ///
-    /// WHY THE USAGE BITS, NOT JUST THE FORMAT: with MSAA on, the colour layer Godot hands a
-    /// compositor effect is the MSAA resolve target. On the Windows D3D12 build it arrived as
-    /// rgba16f without STORAGE, so a format-only check passed, every <c>Image(colour, ...)</c>
-    /// uniform set came back null, and the next dispatch took the process down.
+    /// Callers must pass <c>msaa: false</c> to <c>RenderSceneBuffersRD.GetColorLayer(view, false)</c>
+    /// so Godot returns the resolved single-sample <c>RB_TEX_COLOR</c> target (<c>StorageBit</c> ->
+    /// <see cref="ColourRoute.Direct"/> on Forward+, or <c>CanCopyToBit</c> without <c>StorageBit</c>
+    /// -> <see cref="ColourRoute.Staged"/> on Mobile/drivers without storage on resolve targets).
+    /// Note: the legacy 1-arg <c>GetColorLayer(view)</c> compat overload returns
+    /// <c>RB_TEX_COLOR_MSAA</c> whenever MSAA is enabled, which lacks both <c>StorageBit</c> and
+    /// <c>CanCopyToBit</c> and falsely forces <see cref="ColourRoute.Unusable"/>.
     /// </summary>
     /// <param name="format">The colour layer's data format.</param>
     /// <param name="colourUsage">The colour layer's usage bits.</param>

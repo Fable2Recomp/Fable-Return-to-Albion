@@ -385,7 +385,9 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			return;
 		}
 
-		Rid depth = buffers.GetDepthLayer(0);
+		// Explicit msaa: false is required on Godot 4.7+: the 1-arg compat overload
+		// (_get_depth_layer_compat_80214) returns RB_TEX_DEPTH_MSAA whenever MSAA is active.
+		Rid depth = buffers.GetDepthLayer(0, false);
 		if (!depth.IsValid)
 		{
 			return;

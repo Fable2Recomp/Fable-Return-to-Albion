@@ -263,6 +263,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private readonly KeyedSet _highlightPrepSet = new();
     private Rid _highlightPrepDepth;
     private readonly KeyedSet _highlightCompositeSet = new();
+    private Rid _highlightCompositeDepth;
     private readonly KeyedSet[] _volShaftsSets = { new(), new() };
     private readonly KeyedSet[] _volUpsampleSets = { new(), new() };
     private readonly float[] _highlightScratch = new float[Refii.Entities.Engine_EntityHighlightLayer.Slots * HighlightFloats];
@@ -869,6 +870,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             _highlightPrepSet.Release(_rd);
             _highlightPrepDepth = default;
             _highlightCompositeSet.Release(_rd);
+            _highlightCompositeDepth = default;
             for (int i = 0; i < 2; i++)
             {
                 _volShaftsSets[i].Release(_rd);
@@ -1186,7 +1188,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
         for (uint view = 0; view < views; view++)
         {
-            Rid sceneColour = buffers.GetColorLayer(view);
+            Rid sceneColour = buffers.GetColorLayer(view, false);
             Rid colour = sceneColour;
             if (staged)
             {
@@ -1196,7 +1198,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 colour = _staging;
             }
 
-            Rid depth = buffers.GetDepthLayer(view);
+            Rid depth = buffers.GetDepthLayer(view, false);
             if (!colour.IsValid || !depth.IsValid) continue;
             Projection projection = sceneData is not null ? sceneData.GetViewProjection(view) : camProjection;
             Projection invProjection = view == 0 && projection == camProjection
@@ -1338,7 +1340,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
             if (_maskWanted)
             {
                 EndBatch();
-                if (!_satMask!.Build(depth))
+                Rid stencilDepth = buffers.GetMsaa3D() != RenderingServer.ViewportMsaa.Disabled
+                    ? buffers.GetDepthLayer(view, true)
+                    : depth;
+                if (!_satMask!.Build(stencilDepth))
                 {
                     Clear(_satMask.Texture);
                 }
@@ -1455,7 +1460,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     /// <returns>Whether dispatch is permitted; otherwise the callback writes neutral exposure.</returns>
     private bool ColourLayerUsable(RenderSceneBuffersRD buffers)
     {
-        Rid colour = buffers.GetColorLayer(0);
+        Rid colour = buffers.GetColorLayer(0, false);
         Rid msaa = colour.IsValid && buffers.GetMsaa3D() != RenderingServer.ViewportMsaa.Disabled
             ? buffers.GetColorLayer(0, true) : default;
         if (_colourContract.TryGetRoute(colour.Id, msaa.Id, out var cached))
@@ -2003,6 +2008,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         _highlightPrepSet.Release(rd);
         _highlightPrepDepth = default;
         _highlightCompositeSet.Release(rd);
+        _highlightCompositeDepth = default;
         _glowHSet.Release(rd);
         _glowVSet.Release(rd);
         for (int i = 0; i < 2; i++)
@@ -2078,7 +2084,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private void HighlightComposite(Rid colour, Rid depth, Rid layer, Vector2I size, in Projection inverse)
     {
         RenderingDevice rd = _rd!;
-        if (!_highlightCompositeSet.Matches(rd, colour, layer))
+        if (_highlightCompositeDepth != depth || !_highlightCompositeSet.Matches(rd, colour, layer))
         {
             _highlightCompositeSet.Replace(rd, colour, layer, _highlightCompositeShader, new RDUniform[]
             {
@@ -2088,6 +2094,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 Sampler(_nearestSampler, layer, 3),
                 Buffer(_highlightBuffer, 4),
             });
+            _highlightCompositeDepth = depth;
         }
 
         byte[] push = _pushWide;

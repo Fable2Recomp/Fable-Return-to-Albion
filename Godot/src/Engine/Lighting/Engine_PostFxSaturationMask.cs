@@ -24,6 +24,10 @@ public sealed class Engine_PostFxSaturationMask
     private Rid _framebuffer;
     private Rid _framebufferMask;
     private Rid _framebufferDepth;
+    private Rid _msaaMask;
+    private Vector2I _msaaMaskSize;
+    private RenderingDevice.TextureSamples _msaaMaskSamples = RenderingDevice.TextureSamples.Samples1;
+    private RenderingDevice.TextureSamples _pipelineSamples = RenderingDevice.TextureSamples.Samples1;
     private bool _warned;
 
     public Engine_PostFxSaturationMask(RenderingDevice rd)
@@ -77,10 +81,16 @@ public sealed class Engine_PostFxSaturationMask
         _rd.TextureClear(Texture, new Color(0.0f, 0.0f, 0.0f, 0.0f), 0, 1, 0, 1);
     }
 
+    /// <summary>Returns true when <paramref name="format"/> includes a stencil plane.</summary>
+    public static bool SupportsStencilFormat(RenderingDevice.DataFormat format) =>
+        format is RenderingDevice.DataFormat.D24UnormS8Uint
+            or RenderingDevice.DataFormat.D32SfloatS8Uint
+            or RenderingDevice.DataFormat.D16UnormS8Uint;
+
     /// <summary>
-    /// Fills <see cref="Texture"/> from the stencil of <paramref name="depth"/>. False when the
-    /// depth carries no stencil the pass can test (an MSAA resolve does not), and the composite
-    /// then treats every pixel as unmasked.
+    /// Fills <see cref="Texture"/> from the stencil of <paramref name="depth"/>. When
+    /// <paramref name="depth"/> is multisampled, renders into a matching multisampled R8 mask
+    /// attachment and resolves it into <see cref="Texture"/>.
     /// </summary>
     public bool Build(Rid depth)
     {
@@ -90,10 +100,7 @@ public sealed class Engine_PostFxSaturationMask
         }
 
         RDTextureFormat depthFormat = _rd.TextureGetFormat(depth);
-        bool stencil = depthFormat.Format is RenderingDevice.DataFormat.D24UnormS8Uint
-            or RenderingDevice.DataFormat.D32SfloatS8Uint
-            or RenderingDevice.DataFormat.D16UnormS8Uint;
-        if (!stencil || depthFormat.Samples != RenderingDevice.TextureSamples.Samples1)
+        if (!SupportsStencilFormat(depthFormat.Format))
         {
             if (!_warned)
             {
@@ -105,12 +112,66 @@ public sealed class Engine_PostFxSaturationMask
             return false;
         }
 
-        if (!_framebuffer.IsValid || _framebufferMask != Texture || _framebufferDepth != depth ||
+        bool isMsaa = depthFormat.Samples != RenderingDevice.TextureSamples.Samples1;
+        Rid colorAttachment;
+        if (!isMsaa)
+        {
+            if (_msaaMask.IsValid)
+            {
+                FreeFramebuffer();
+                _framebufferMask = default;
+                _framebufferDepth = default;
+                Rid oldMsaa = _msaaMask;
+                Free(ref oldMsaa);
+                _msaaMask = default;
+                _msaaMaskSize = default;
+                _msaaMaskSamples = RenderingDevice.TextureSamples.Samples1;
+            }
+            colorAttachment = Texture;
+        }
+        else
+        {
+            var maskSize = new Vector2I(
+                System.Math.Max((int)depthFormat.Width, 1),
+                System.Math.Max((int)depthFormat.Height, 1));
+            if (!_msaaMask.IsValid || _msaaMaskSize != maskSize || _msaaMaskSamples != depthFormat.Samples)
+            {
+                FreeFramebuffer();
+                _framebufferMask = default;
+                _framebufferDepth = default;
+                Rid oldMsaa = _msaaMask;
+                Free(ref oldMsaa);
+                _msaaMask = _rd.Texture(
+                    new RDTextureFormat
+                    {
+                        Width = (uint)maskSize.X,
+                        Height = (uint)maskSize.Y,
+                        Format = RenderingDevice.DataFormat.R8Unorm,
+                        TextureType = RenderingDevice.TextureType.Type2D,
+                        Samples = depthFormat.Samples,
+                        UsageBits = RenderingDevice.TextureUsageBits.ColorAttachmentBit |
+                            RenderingDevice.TextureUsageBits.CanCopyFromBit,
+                    },
+                    new RDTextureView());
+                if (!Engine_RdHealth.CheckRdValid(_msaaMask, "Engine_PostFxSaturationMask.MsaaMask"))
+                {
+                    _msaaMask = default;
+                    _msaaMaskSize = default;
+                    _msaaMaskSamples = RenderingDevice.TextureSamples.Samples1;
+                    return false;
+                }
+                _msaaMaskSize = maskSize;
+                _msaaMaskSamples = depthFormat.Samples;
+            }
+            colorAttachment = _msaaMask;
+        }
+
+        if (!_framebuffer.IsValid || _framebufferMask != colorAttachment || _framebufferDepth != depth ||
             !_rd.FramebufferIsValid(_framebuffer))
         {
             FreeFramebuffer();
-            _framebuffer = _rd.Framebuffer(Texture, depth);
-            _framebufferMask = Texture;
+            _framebuffer = _rd.Framebuffer(colorAttachment, depth);
+            _framebufferMask = colorAttachment;
             _framebufferDepth = depth;
             if (!_framebuffer.IsValid)
             {
@@ -119,7 +180,7 @@ public sealed class Engine_PostFxSaturationMask
         }
 
         long format = _rd.FramebufferGetFormat(_framebuffer);
-        if (!_pipeline.IsValid || format != _pipelineFormat)
+        if (!_pipeline.IsValid || format != _pipelineFormat || depthFormat.Samples != _pipelineSamples)
         {
             Free(ref _pipeline);
             var test = new RDPipelineDepthStencilState
@@ -144,10 +205,12 @@ public sealed class Engine_PostFxSaturationMask
             };
             var blend = new RDPipelineColorBlendState();
             blend.Attachments.Add(new RDPipelineColorBlendStateAttachment());
+            var multisample = new RDPipelineMultisampleState { SampleCount = depthFormat.Samples };
             _pipeline = _rd.RenderPipeline(
                 _shader, format, RenderingDevice.InvalidFormatId, RenderingDevice.RenderPrimitive.Triangles,
-                new RDPipelineRasterizationState(), new RDPipelineMultisampleState(), test, blend);
+                new RDPipelineRasterizationState(), multisample, test, blend);
             _pipelineFormat = format;
+            _pipelineSamples = depthFormat.Samples;
             if (!_pipeline.IsValid)
             {
                 return false;
@@ -159,6 +222,12 @@ public sealed class Engine_PostFxSaturationMask
         _rd.DrawListBindRenderPipeline(list, _pipeline);
         _rd.DrawListDraw(list, false, 1, 3);
         _rd.DrawListEnd();
+
+        if (isMsaa)
+        {
+            _rd.TextureResolveMultisample(_msaaMask, Texture);
+        }
+
         return true;
     }
 
@@ -166,6 +235,8 @@ public sealed class Engine_PostFxSaturationMask
     {
         ReleaseTargets();
         Free(ref _pipeline);
+        _pipelineFormat = RenderingDevice.InvalidFormatId;
+        _pipelineSamples = RenderingDevice.TextureSamples.Samples1;
         Free(ref _shader);
     }
 
@@ -185,6 +256,11 @@ public sealed class Engine_PostFxSaturationMask
         FreeFramebuffer();
         _framebufferMask = default;
         _framebufferDepth = default;
+        Rid msaaMask = _msaaMask;
+        Free(ref msaaMask);
+        _msaaMask = default;
+        _msaaMaskSize = default;
+        _msaaMaskSamples = RenderingDevice.TextureSamples.Samples1;
         Rid texture = Texture;
         Free(ref texture);
         Texture = default;

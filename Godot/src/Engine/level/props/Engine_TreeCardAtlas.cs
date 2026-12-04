@@ -103,7 +103,7 @@ public partial class Engine_TreeCardAtlas : CompositorEffect
         if (_job is { } job && renderData.GetRenderSceneBuffers() is RenderSceneBuffersRD buffers)
         {
             _job = null;
-            Rid source = buffers.GetColorLayer(0);
+            Rid source = buffers.GetColorLayer(0, false);
             if (source.IsValid && _rd.TextureGetFormat(source) is { Format: RenderingDevice.DataFormat.R16G16B16A16Sfloat })
             {
                 if (EnsureTarget(job.Rows, out Rid resizedTarget))

@@ -100,16 +100,28 @@ public partial class GameSplitView : CanvasLayer
 
 		Refii.Core.Engine_Views.SetStacked(stacked);
 
-		Vector2 size = GetViewport().GetVisibleRect().Size;
+		Viewport window = GetViewport();
+		Vector2 size = window.GetVisibleRect().Size;
 		var half = stacked
 			? new Vector2I(Mathf.Max(1, (int)size.X), Mathf.Max(1, (int)size.Y / 2))
 			: new Vector2I(Mathf.Max(1, (int)size.X / 2), Mathf.Max(1, (int)size.Y));
 		foreach (SubViewport? view in _views)
 		{
-			if (view is not null && view.Size != half)
+			if (view is null)
+			{
+				continue;
+			}
+			if (view.Size != half)
 			{
 				view.Size = half;
 			}
+			if (view.Msaa3D != window.Msaa3D) view.Msaa3D = window.Msaa3D;
+			if (view.ScreenSpaceAA != window.ScreenSpaceAA) view.ScreenSpaceAA = window.ScreenSpaceAA;
+			if (view.UseTaa != window.UseTaa) view.UseTaa = window.UseTaa;
+			if (view.UseDebanding != window.UseDebanding) view.UseDebanding = window.UseDebanding;
+			if (view.Scaling3DMode != window.Scaling3DMode) view.Scaling3DMode = window.Scaling3DMode;
+			if (!Mathf.IsEqualApprox(view.Scaling3DScale, window.Scaling3DScale)) view.Scaling3DScale = window.Scaling3DScale;
+			if (!Mathf.IsEqualApprox(view.MeshLodThreshold, window.MeshLodThreshold)) view.MeshLodThreshold = window.MeshLodThreshold;
 		}
 
 		bool narrow = half.X * 3 < half.Y * 4;

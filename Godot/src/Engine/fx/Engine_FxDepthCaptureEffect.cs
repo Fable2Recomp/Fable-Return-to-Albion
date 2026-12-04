@@ -301,7 +301,7 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
         if (size.X <= 0 || size.Y <= 0) return;
         if (!HasActiveDepthConsumer(View)) return;
         EnsureTarget(size);
-        Rid depth = buffers.GetDepthLayer(0);
+        Rid depth = buffers.GetDepthLayer(0, false);
         if (Refii.Core.Engine_RdHealth.IsDeviceLost || !_target.IsValid || !depth.IsValid) return;
         // The set is held by the resources it binds: the RDUniforms and their Array were three
         // finalizable wrappers per frame for a set the cache already had.
