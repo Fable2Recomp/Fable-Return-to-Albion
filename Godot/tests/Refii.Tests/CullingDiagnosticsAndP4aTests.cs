@@ -3,6 +3,7 @@ using GdUnit4;
 using Godot;
 using Refii.Core;
 using Refii.Entities;
+using Refii.Game;
 using Refii.Host;
 using Refii.Level;
 using static GdUnit4.Assertions;
@@ -34,7 +35,7 @@ public sealed class CullingDiagnosticsAndP4aTests
         AssertThat(Engine_BuildingOccluders.MaxArchitectureOccluderTriangles).IsEqual(64_000L);
         AssertThat(Engine_BuildingOccluders.MaxTerrainOccluderTriangles).IsEqual(16_000L);
         AssertThat(Engine_BuildingOccluders.MaxRegionOccluderTriangles).IsEqual(80_000L);
-        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(280);
+        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(180);
     }
 
     [TestCase]
@@ -128,7 +129,7 @@ public sealed class CullingDiagnosticsAndP4aTests
             visibilityRangeEnd: 60f, visibilityRangeMargin: 4f, frustumPlanes: planes);
         AssertThat(passed).IsEqual(0);
 
-        AssertThat(Engine_CullingAudit.InferLeakReason(true, false, 2f, true)).IsEqual("Guest entity (pre-P4A)");
+        AssertThat(Engine_CullingAudit.InferLeakReason(true, false, 2f, true)).IsEqual("Dynamic guest entity");
         AssertThat(Engine_CullingAudit.InferLeakReason(false, true, 42f, true)).IsEqual("Coarse MultiMesh bounds");
         AssertThat(Engine_CullingAudit.InferLeakReason(false, false, 4f, true)).IsEqual("Occluder gap / hole");
         AssertThat(Engine_CullingAudit.InferLeakReason(false, false, 4f, false)).IsEqual("No nearby occluder");
@@ -269,5 +270,50 @@ public sealed class CullingDiagnosticsAndP4aTests
             Engine_StaticWorldRegistry.Mode = prevMode;
             Engine_StaticWorldRegistry.Clear();
         }
+    }
+
+    [TestCase]
+    public void CullingAudit_BoxFiltersDebugNodeExclusionAndFallbackInscribedBoxWork()
+    {
+        AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("DebugEmbreeOccluderWireframe")).IsTrue();
+        AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("DebugCullingLeakBoxes")).IsTrue();
+        AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("CullingAuditFreeCamInput")).IsTrue();
+        AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("BowerstoneTownhouse")).IsFalse();
+
+        float prevRange = Engine_CullingAudit.BoxRangeMetres;
+        try
+        {
+            Engine_CullingAudit.BoxRangeMetres = 1f;
+            AssertThat(Engine_CullingAudit.BoxRangeMetres).IsEqual(5.0f);
+            Engine_CullingAudit.BoxRangeMetres = 20f;
+            AssertThat(Engine_CullingAudit.BoxRangeMetres).IsEqual(20.0f);
+            Engine_CullingAudit.BoxRangeMetres = 999f;
+            AssertThat(Engine_CullingAudit.BoxRangeMetres).IsEqual(300.0f);
+
+            Engine_CullingAudit.DeepAuditEnabled = true;
+            Engine_CullingAudit.DeepAuditEnabled = false;
+            AssertThat(Engine_CullingAudit.GetReport().Summary.TotalNodes).IsEqual(0);
+        }
+        finally
+        {
+            Engine_CullingAudit.BoxRangeMetres = prevRange;
+            Engine_CullingAudit.Clear();
+        }
+
+        // Large building produces conservative inset box
+        Aabb? bldg = Engine_BuildingOccluders.TryBuildFallbackInscribedBox(
+            new Aabb(new Vector3(0f, 0f, 0f), new Vector3(10f, 8f, 6f)));
+        AssertThat(bldg.HasValue).IsTrue();
+        AssertThat(bldg!.Value.Size.X).IsEqual(9.7f);
+        AssertThat(bldg.Value.Position.X).IsEqual(0.15f);
+
+        // Tiny clutter returns null (never wastes occluder triangles)
+        Aabb? clutter = Engine_BuildingOccluders.TryBuildFallbackInscribedBox(
+            new Aabb(Vector3.Zero, new Vector3(0.4f, 0.4f, 0.4f)));
+        AssertThat(clutter.HasValue).IsFalse();
+
+        // GameInput blocks hero control when FreezeFreeCamActive is active even when dev menu is pinned
+        AssertThat(GameInput.ShouldBlockGuestInput(devMenuBlocks: false, photoModeActive: false, freezeFreeCamActive: true)).IsTrue();
+        AssertThat(GameInput.ShouldBlockGuestInput(devMenuBlocks: false, photoModeActive: false, freezeFreeCamActive: false)).IsFalse();
     }
 }

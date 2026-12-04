@@ -19,14 +19,33 @@ public partial class GameDevTabCulling : GameDevTab
     public override string Title => "Culling";
 
     private readonly GameDevMenu _menu;
+    private readonly Label _healthBanner = new() { Modulate = new Color(0.75f, 0.92f, 0.75f) };
     private readonly Label _summary = Readout();
     private readonly Label _abResult = new() { Modulate = new Color(0.75f, 0.92f, 0.75f) };
     private readonly CheckBox _deepAuditCheck = new() { Text = "Deep Scene Audit & Hi-Z Leak Detector (2 Hz)" };
     private readonly CheckBox _wireframeCheck = new() { Text = "Embree Wireframe" };
-    private readonly CheckBox _leakBoxesCheck = new() { Text = "Leak / Occl AABBs" };
+    private readonly CheckBox _leakBoxesCheck = new() { Text = "3D Boxes" };
     private readonly CheckBox _freezeCamCheck = new() { Text = "Freeze Culling View (WASD+QE+RMB)" };
     private readonly CheckBox _hizPipCheck = new() { Text = "Hi-Z Depth PiP" };
     private readonly Button _abButton = new() { Text = "A/B Embree ON/OFF" };
+    private readonly CheckBox _visBoxCheck = new() { Text = "Visible (Blue)", ButtonPressed = true };
+    private readonly CheckBox _culledBoxCheck = new() { Text = "Culled (Green)", ButtonPressed = true };
+    private readonly CheckBox _leakFilterCheck = new() { Text = "Leaks (Red)", ButtonPressed = true };
+    private readonly CheckBox _lightBoxCheck = new() { Text = "Lights (Purple)", ButtonPressed = false };
+    private readonly SpinBox _boxRangeSpin = new()
+    {
+        MinValue = 5,
+        MaxValue = 300,
+        Step = 5,
+        Value = 30,
+        Suffix = " m",
+        CustomMinimumSize = new Vector2(86, 0),
+    };
+    private readonly Label _legend = new()
+    {
+        Modulate = new Color(0.78f, 0.82f, 0.88f),
+        Text = "Legend: BLUE = Visible (should draw) | GREEN = Culled (good) | RED = Behind-wall leak (bad) | PURPLE = Light radius | CYAN/ORANGE = Embree occluders | YELLOW = Frozen camera",
+    };
     private readonly TextureRect _hizPip = new()
     {
         CustomMinimumSize = new Vector2(256, 128),
@@ -44,11 +63,14 @@ public partial class GameDevTabCulling : GameDevTab
         new[] { "indirect foliage", "total inst", "drawn inst", "culled %" }, sortColumn: 1);
 
     private ImageTexture? _pipTexture;
+    private Image? _lastPipImage;
     private bool _abRunning;
 
     public GameDevTabCulling(GameDevMenu menu)
     {
         _menu = menu;
+
+        AddChild(_healthBanner);
 
         var topRow = new HBoxContainer();
         topRow.AddThemeConstantOverride("separation", 12);
@@ -67,15 +89,34 @@ public partial class GameDevTabCulling : GameDevTab
         controls.AddChild(_hizPipCheck);
         controls.AddChild(_abButton);
         AddChild(controls);
+
+        var boxFilters = new HFlowContainer();
+        boxFilters.AddThemeConstantOverride("h_separation", 10);
+        boxFilters.AddThemeConstantOverride("v_separation", 4);
+        boxFilters.AddChild(new Label { Text = "Box Filters:" });
+        boxFilters.AddChild(_visBoxCheck);
+        boxFilters.AddChild(_culledBoxCheck);
+        boxFilters.AddChild(_leakFilterCheck);
+        boxFilters.AddChild(_lightBoxCheck);
+        boxFilters.AddChild(new Label { Text = "Range:" });
+        boxFilters.AddChild(_boxRangeSpin);
+        AddChild(boxFilters);
+        AddChild(_legend);
         AddChild(_abResult);
 
         _deepAuditCheck.Toggled += on => Engine_CullingAudit.DeepAuditEnabled = on;
         _wireframeCheck.Toggled += on => Engine_CullingAudit.ShowOccluderWireframe = on;
         _leakBoxesCheck.Toggled += on => Engine_CullingAudit.ShowLeakBoxes = on;
+        _visBoxCheck.Toggled += on => Engine_CullingAudit.ShowVisibleBoxes = on;
+        _culledBoxCheck.Toggled += on => Engine_CullingAudit.ShowCulledBoxes = on;
+        _leakFilterCheck.Toggled += on => Engine_CullingAudit.ShowLeakBoxesFilter = on;
+        _lightBoxCheck.Toggled += on => Engine_CullingAudit.ShowLightBoxes = on;
+        _boxRangeSpin.ValueChanged += v => Engine_CullingAudit.BoxRangeMetres = (float)v;
         _freezeCamCheck.Toggled += on =>
         {
             if (on)
             {
+                GameInput.ReleaseForPhotoMode();
                 _menu.PinForFreeCam();
             }
             Engine_CullingAudit.FreezeFreeCamActive = on;
@@ -163,12 +204,24 @@ public partial class GameDevTabCulling : GameDevTab
             _hizPipCheck.SetPressedNoSignal(Engine_CullingAudit.HiZPreviewEnabled);
             _hizPip.Visible = Engine_CullingAudit.HiZPreviewEnabled;
         }
+        if (_visBoxCheck.ButtonPressed != Engine_CullingAudit.ShowVisibleBoxes)
+            _visBoxCheck.SetPressedNoSignal(Engine_CullingAudit.ShowVisibleBoxes);
+        if (_culledBoxCheck.ButtonPressed != Engine_CullingAudit.ShowCulledBoxes)
+            _culledBoxCheck.SetPressedNoSignal(Engine_CullingAudit.ShowCulledBoxes);
+        if (_leakFilterCheck.ButtonPressed != Engine_CullingAudit.ShowLeakBoxesFilter)
+            _leakFilterCheck.SetPressedNoSignal(Engine_CullingAudit.ShowLeakBoxesFilter);
+        if (_lightBoxCheck.ButtonPressed != Engine_CullingAudit.ShowLightBoxes)
+            _lightBoxCheck.SetPressedNoSignal(Engine_CullingAudit.ShowLightBoxes);
+        if (Math.Abs(_boxRangeSpin.Value - Engine_CullingAudit.BoxRangeMetres) > 0.5)
+            _boxRangeSpin.SetValueNoSignal(Engine_CullingAudit.BoxRangeMetres);
 
         Viewport vp = GameViewportNode;
         Engine_RenderStats.Sample render = Engine_RenderStats.Of(vp);
         Engine_VisibilityOracle.OracleStats oracle = Engine_VisibilityOracle.GetStats();
         Engine_StaticWorldRegistry.Stats p4a = Engine_StaticWorldRegistry.GetStats();
         Engine_CullingAudit.DebugReport audit = Engine_CullingAudit.GetReport();
+
+        UpdateHealthBanner(render, oracle, audit);
 
         string occlState = vp.UseOcclusionCulling ? "ON" : "OFF";
         string nearStr = float.IsFinite(Engine_BuildingOccluders.NearestOccluderMetres)
@@ -194,7 +247,8 @@ public partial class GameDevTabCulling : GameDevTab
         var oracleRows = new List<string[]>(cats.Length);
         foreach (Engine_VisibilityOracle.CategoryBreakdown c in cats)
         {
-            if (c.Total == 0 && c.Category == Engine_VisibilityOracle.VisibilityCategory.Prop)
+            if (c.Total == 0 && (c.Category == Engine_VisibilityOracle.VisibilityCategory.Prop ||
+                                  c.Category == Engine_VisibilityOracle.VisibilityCategory.Cloth))
             {
                 continue;
             }
@@ -249,9 +303,16 @@ public partial class GameDevTabCulling : GameDevTab
             _foliageTable.Show(Array.Empty<string[]>());
         }
 
-        if (Engine_CullingAudit.HiZPreviewEnabled && Engine_HiZPyramidEffect.GetLatestPreviewImage() is { } img)
+        if (Engine_CullingAudit.HiZPreviewEnabled &&
+            Engine_HiZPyramidEffect.GetLatestPreviewImage() is { } img &&
+            !ReferenceEquals(img, _lastPipImage) &&
+            GodotObject.IsInstanceValid(img) &&
+            !img.IsEmpty() && img.GetWidth() > 0 && img.GetHeight() > 0)
         {
-            if (_pipTexture is null || _pipTexture.GetSize() != img.GetSize())
+            _lastPipImage = img;
+            if (_pipTexture is null || _pipTexture.GetWidth() != img.GetWidth() ||
+                _pipTexture.GetHeight() != img.GetHeight() ||
+                _pipTexture.GetImage()?.GetFormat() != img.GetFormat())
             {
                 _pipTexture = ImageTexture.CreateFromImage(img);
             }
@@ -261,5 +322,45 @@ public partial class GameDevTabCulling : GameDevTab
             }
             _hizPip.Texture = _pipTexture;
         }
+    }
+
+    private void UpdateHealthBanner(
+        in Engine_RenderStats.Sample render,
+        in Engine_VisibilityOracle.OracleStats oracle,
+        in Engine_CullingAudit.DebugReport audit)
+    {
+        long totalPrims = render.VisiblePrims + render.ShadowPrims;
+        if (render.ShadowPrims > 0 && totalPrims > 0 && render.ShadowPrims * 100 > totalPrims * 60)
+        {
+            long pct = render.ShadowPrims * 100 / totalPrims;
+            _healthBanner.Modulate = new Color(1.0f, 0.72f, 0.30f);
+            _healthBanner.Text = $"WATCH — Shadow pass uses {pct}% of triangles ({render.ShadowPrims / 1000}k shd vs {render.VisiblePrims / 1000}k vis)";
+            return;
+        }
+
+        if (Engine_BuildingOccluders.DroppedByBudget > 0)
+        {
+            _healthBanner.Modulate = new Color(1.0f, 0.72f, 0.30f);
+            _healthBanner.Text = $"WATCH — {Engine_BuildingOccluders.DroppedByBudget} building occluders dropped at {Engine_BuildingOccluders.MaxArchitectureOccluderTriangles / 1000}k budget";
+            return;
+        }
+
+        if (Engine_GpuIndirectFoliage.ActiveBatchCount == 0 && Engine_GpuIndirectFoliage.IsRuntimeSupported)
+        {
+            _healthBanner.Modulate = new Color(1.0f, 0.72f, 0.30f);
+            _healthBanner.Text = "INFO — GPU indirect foliage: 0 batches in this region";
+            return;
+        }
+
+        if (audit.DeepAuditEnabled && audit.Summary.BehindWallLeakPrims > 50_000)
+        {
+            _healthBanner.Modulate = new Color(1.0f, 0.55f, 0.45f);
+            _healthBanner.Text = $"LEAKS — {audit.Summary.BehindWallLeaks} objects ({audit.Summary.BehindWallLeakPrims / 1000}k prims) drawn behind Hi-Z walls";
+            return;
+        }
+
+        int occludedTotal = oracle.OccludedRigs + oracle.OccludedLights + oracle.OccludedFx;
+        _healthBanner.Modulate = new Color(0.55f, 0.95f, 0.62f);
+        _healthBanner.Text = $"HEALTHY — Hi-Z sleeping {occludedTotal} dynamic objects | Embree {Engine_BuildingOccluders.MergedChunkCount} chunks ({Engine_BuildingOccluders.Triangles / 1000}k tris)";
     }
 }

@@ -85,6 +85,43 @@ public partial class Engine_ShadowReach : Node
 	}
 
 	/// <summary>
+	/// Computes the CVar-scaled shadow range for skinned entity proxies (NPCs/creatures) from
+	/// <c>sun_shadow_reach_scale</c> and <c>sun_shadow_distance</c>. Pure.
+	/// </summary>
+	public static float ComputeSkinnedShadowRange(float reachScale, float sunFarDepth)
+	{
+		float scale = System.Math.Clamp(float.IsFinite(reachScale) ? reachScale : 1.0f, 0.1f, 5.0f);
+		float scaled = 75.0f * scale;
+		return sunFarDepth > 0f ? System.MathF.Min(sunFarDepth, scaled) : scaled;
+	}
+
+	/// <summary>
+	/// Conservative shadow-caster visibility decision combining distance reach, camera frustum,
+	/// and CVar-scaled shadow-bleed radius. Large structures (&gt;= 8 m: buildings, cliffs, hills)
+	/// always keep 360-degree shadow casting within reach so long shadows from behind the camera never pop;
+	/// small/medium clutter (&lt; 8 m) outside both the expanded frustum and bleed radius skips shadow cascades. Pure.
+	/// </summary>
+	public static bool ShouldCastShadowWithFrustum(
+		float itemExtent,
+		float distanceToEye,
+		float reachThreshold,
+		bool inExpandedFrustum,
+		float bleedRadius)
+	{
+		if (distanceToEye > reachThreshold)
+		{
+			return false;
+		}
+
+		if (itemExtent >= 8.0f)
+		{
+			return true;
+		}
+
+		return inExpandedFrustum || distanceToEye <= bleedRadius;
+	}
+
+	/// <summary>
 	/// Computes the native <see cref="GeometryInstance3D.VisibilityRangeEnd"/> and margin for a
 	/// cast-only proxy twin so Godot C++ <c>VIS_CHECK</c> handles sun-shadow cascade culling
 	/// directly without per-frame C# polling. Pure.
@@ -306,6 +343,11 @@ public partial class Engine_ShadowReach : Node
 	/// </summary>
 	public override void _Process(double delta)
 	{
+		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+		{
+			return;
+		}
+
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("shadowreach");
 		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
 		if (camera is null || GetParent() is not Node region)
@@ -354,6 +396,8 @@ public partial class Engine_ShadowReach : Node
 		}
 
 		float reachScale = ReadShadowReachScale();
+		float sunFarDepth = Engine_LevelLighting.SunFarDepth;
+		float bleedRadius = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(reachScale, sunFarDepth);
 		int slice = System.Math.Max(1, (int)System.Math.Ceiling(_entries.Count * delta / PassSeconds));
 		for (int n = 0; n < slice && _entries.Count != 0; n++)
 		{
@@ -404,7 +448,16 @@ public partial class Engine_ShadowReach : Node
 				entry.Applied != (GeometryInstance3D.ShadowCastingSetting)(-1)
 				? baseReach + HysteresisMetres
 				: baseReach;
-			bool withinReach = !Enabled || distance <= reachThreshold;
+			bool inExpandedFrustum = true;
+			if (Enabled && entry.ItemExtent < 8.0f && distance <= reachThreshold && distance > bleedRadius)
+			{
+				float shadowPad = System.MathF.Max(entry.ItemExtent * 3.0f, 8.0f);
+				inExpandedFrustum = Refii.Core.Engine_VisibilityOracle.IsSphereInAnyView(
+					entry.Bounds.GetCenter(),
+					entry.Bounds.Size.Length() * 0.5f + shadowPad);
+			}
+			bool withinReach = !Enabled || ShouldCastShadowWithFrustum(
+				entry.ItemExtent, distance, reachThreshold, inExpandedFrustum, bleedRadius);
 			GeometryInstance3D.ShadowCastingSetting wanted =
 				withinReach
 					? entry.Granted

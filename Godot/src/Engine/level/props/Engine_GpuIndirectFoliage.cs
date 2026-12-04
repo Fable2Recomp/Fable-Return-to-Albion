@@ -31,6 +31,7 @@ public static class Engine_GpuIndirectFoliage
     public static bool DiagnosticsReadbackEnabled { get; set; }
 
     private static bool? _runtimeSupported;
+    private static bool _setMeshBeforeAllocate;
     public static bool IsRuntimeSupported =>
         _runtimeSupported ?? (!Engine_AppRoot.IsTestHost && !Engine_Platform.IsMobileRenderer);
 
@@ -113,18 +114,64 @@ public static class Engine_GpuIndirectFoliage
             return false;
         }
 
+        // Godot's indirect command buffer is sized per mesh surface: a probe MultiMesh MUST have
+        // a mesh attached or MultimeshGetCommandBufferRdRid returns an invalid RID.
+        var probeMesh = new ArrayMesh();
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = new Vector3[] { Vector3.Zero, Vector3.Right, Vector3.Up };
+        arrays[(int)Mesh.ArrayType.Index] = new int[] { 0, 1, 2 };
+        Engine_ArrayMeshes.AddSurface(probeMesh, Mesh.PrimitiveType.Triangles, arrays);
+
+        try
+        {
+            if (TryProbeOrder(probeMesh.GetRid(), setMeshFirst: false))
+            {
+                _setMeshBeforeAllocate = false;
+                _runtimeSupported = true;
+            }
+            else if (TryProbeOrder(probeMesh.GetRid(), setMeshFirst: true))
+            {
+                _setMeshBeforeAllocate = true;
+                _runtimeSupported = true;
+            }
+            else
+            {
+                _runtimeSupported = false;
+            }
+
+            GD.Print($"[indirect-foliage] probe: supported={_runtimeSupported.Value}, setMeshBeforeAllocate={_setMeshBeforeAllocate}");
+            return _runtimeSupported.Value;
+        }
+        finally
+        {
+            probeMesh.Dispose();
+        }
+    }
+
+    private static bool TryProbeOrder(Rid meshRid, bool setMeshFirst)
+    {
         Rid mm = RenderingServer.MultimeshCreate();
         try
         {
-            // CRITICAL Godot 4.7 ordering invariant: MultimeshAllocateData(..., useIndirect: true)
-            // MUST precede MultimeshSetMesh so RenderingServer creates the indirect command buffer.
-            RenderingServer.MultimeshAllocateData(
-                mm, 1, RenderingServer.MultimeshTransformFormat.Transform3D,
-                colorFormat: true, customDataFormat: false, useIndirect: true);
+            if (setMeshFirst)
+            {
+                RenderingServer.MultimeshSetMesh(mm, meshRid);
+                RenderingServer.MultimeshAllocateData(
+                    mm, 1, RenderingServer.MultimeshTransformFormat.Transform3D,
+                    colorFormat: true, customDataFormat: false, useIndirect: true);
+            }
+            else
+            {
+                RenderingServer.MultimeshAllocateData(
+                    mm, 1, RenderingServer.MultimeshTransformFormat.Transform3D,
+                    colorFormat: true, customDataFormat: false, useIndirect: true);
+                RenderingServer.MultimeshSetMesh(mm, meshRid);
+            }
+
             Rid dst = RenderingServer.MultimeshGetBufferRdRid(mm);
             Rid cmd = RenderingServer.MultimeshGetCommandBufferRdRid(mm);
-            _runtimeSupported = dst.IsValid && cmd.IsValid;
-            return _runtimeSupported.Value;
+            return dst.IsValid && cmd.IsValid;
         }
         finally
         {
@@ -179,19 +226,50 @@ public static class Engine_GpuIndirectFoliage
         var indirectMm = new MultiMesh();
         Rid mmRid = indirectMm.GetRid();
 
-        // CRITICAL Godot 4.7 ordering invariant: MultimeshAllocateData(..., useIndirect: true)
-        // MUST precede MultimeshSetMesh; calling SetMesh first leaves cmdBuf invalid on D3D12/RD.
-        RenderingServer.MultimeshAllocateData(
-            mmRid,
-            count,
-            RenderingServer.MultimeshTransformFormat.Transform3D,
-            colorFormat: true,
-            customDataFormat: false,
-            useIndirect: true);
-        RenderingServer.MultimeshSetMesh(mmRid, mesh.GetRid());
+        static (Rid Dst, Rid Cmd) InitIndirectMultiMesh(Rid rid, Rid meshRid, int instanceCount, bool setMeshFirst)
+        {
+            if (setMeshFirst)
+            {
+                RenderingServer.MultimeshSetMesh(rid, meshRid);
+                RenderingServer.MultimeshAllocateData(
+                    rid,
+                    instanceCount,
+                    RenderingServer.MultimeshTransformFormat.Transform3D,
+                    colorFormat: true,
+                    customDataFormat: false,
+                    useIndirect: true);
+            }
+            else
+            {
+                RenderingServer.MultimeshAllocateData(
+                    rid,
+                    instanceCount,
+                    RenderingServer.MultimeshTransformFormat.Transform3D,
+                    colorFormat: true,
+                    customDataFormat: false,
+                    useIndirect: true);
+                RenderingServer.MultimeshSetMesh(rid, meshRid);
+            }
 
-        Rid dstBuf = RenderingServer.MultimeshGetBufferRdRid(mmRid);
-        Rid cmdBuf = RenderingServer.MultimeshGetCommandBufferRdRid(mmRid);
+            return (
+                RenderingServer.MultimeshGetBufferRdRid(rid),
+                RenderingServer.MultimeshGetCommandBufferRdRid(rid));
+        }
+
+        (Rid dstBuf, Rid cmdBuf) = InitIndirectMultiMesh(mmRid, mesh.GetRid(), count, _setMeshBeforeAllocate);
+        if (!dstBuf.IsValid || !cmdBuf.IsValid)
+        {
+            indirectMm.Dispose();
+            indirectMm = new MultiMesh();
+            mmRid = indirectMm.GetRid();
+            bool altOrder = !_setMeshBeforeAllocate;
+            (dstBuf, cmdBuf) = InitIndirectMultiMesh(mmRid, mesh.GetRid(), count, altOrder);
+            if (dstBuf.IsValid && cmdBuf.IsValid)
+            {
+                _setMeshBeforeAllocate = altOrder;
+            }
+        }
+
         if (!dstBuf.IsValid || !cmdBuf.IsValid)
         {
             _runtimeSupported = false;

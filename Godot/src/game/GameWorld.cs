@@ -608,7 +608,7 @@ public partial class GameWorld : Node3D
 		if (!PumpRegionRetirement()) return;
 
 		FollowGuestIntoTheWorld();
-		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta);
+		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta, _camera);
 		Refii.Level.Engine_GpuIndirectFoliage.ProbeIndirectSupport();
 		Refii.Level.Engine_BuildingOccluders.TickAuto();
 		if (Refii.Core.Engine_CullingAudit.AnyActive)

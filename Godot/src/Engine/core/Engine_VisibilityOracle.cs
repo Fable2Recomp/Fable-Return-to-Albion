@@ -26,7 +26,8 @@ public static class Engine_VisibilityOracle
     public const int RapidTurnBypassFrames = 3;
     public const float DefaultNearGuardMetres = 5.0f;
     public const float DefaultFarDistanceMetres = 40.0f;
-    public const float SunShadowBleedRadiusMetres = 18.0f;
+    public const float DefaultSunShadowBleedRadiusMetres = 18.0f;
+    public const float SunShadowBleedRadiusMetres = DefaultSunShadowBleedRadiusMetres;
     public const double SunShadowBleedIntervalSec = 1.0 / 8.0;
 
     /// <summary>
@@ -169,6 +170,7 @@ public static class Engine_VisibilityOracle
 
     private static readonly bool[] HasReadbackForView = new bool[2];
     private static ulong _frameCounter;
+    private static ulong _lastBeginProcessFrame = ulong.MaxValue;
     private static ulong _lastEvalFrame;
     private static ulong _lastReadbackFrame;
     private static int _hiZBypassFrames;
@@ -241,21 +243,39 @@ public static class Engine_VisibilityOracle
     /// <summary>Extracts active camera eyes, forwards, velocity bypasses, and 6 frustum planes once per frame.</summary>
     public static void BeginFrame(double deltaSec, Camera3D? fallbackCamera = null)
     {
-        _frameCounter++;
-        _currentTimeSec += Math.Max(0.0, deltaSec);
-        if (_hiZBypassFrames > 0)
-        {
-            _hiZBypassFrames--;
-        }
-
         if (Engine_AppRoot.IsTestHost)
         {
+            _frameCounter++;
+            _currentTimeSec += Math.Max(0.0, deltaSec);
+            if (_hiZBypassFrames > 0)
+            {
+                _hiZBypassFrames--;
+            }
+
             return;
         }
 
+        ulong procFrame = Engine.GetProcessFrames();
+        if (procFrame != _lastBeginProcessFrame)
+        {
+            _lastBeginProcessFrame = procFrame;
+            _frameCounter++;
+            _currentTimeSec += Math.Max(0.0, deltaSec);
+            if (_hiZBypassFrames > 0)
+            {
+                _hiZBypassFrames--;
+            }
+        }
+
         System.Collections.Generic.IReadOnlyList<Camera3D> cameras = Engine_Views.Cameras(fallbackCamera);
-        UpdateCameraView(0, cameras.Count > 0 ? cameras[0] : Engine_Views.FirstViewport?.GetCamera3D());
-        UpdateCameraView(1, cameras.Count > 1 ? cameras[1] : Engine_Views.SecondViewport?.GetCamera3D());
+        Camera3D? cam0 = cameras.Count > 0 ? cameras[0] : Engine_Views.FirstViewport?.GetCamera3D();
+        if (cam0 is not null || fallbackCamera is not null || !Views[0].Active)
+        {
+            UpdateCameraView(0, cam0);
+        }
+
+        Camera3D? cam1 = cameras.Count > 1 ? cameras[1] : Engine_Views.SecondViewport?.GetCamera3D();
+        UpdateCameraView(1, cam1);
         _activeViewCount = (Views[0].Active ? 1 : 0) + (Views[1].Active ? 1 : 0);
     }
 
@@ -736,13 +756,67 @@ public static class Engine_VisibilityOracle
     }
 
     /// <summary>
-    /// AAA Gold Standard shadow-bleed gate: returns true when an occluded NPC standing within
-    /// <see cref="SunShadowBleedRadiusMetres"/> (18 m) outdoors in sunlight should update its
+    /// Computes the dynamic shadow-bleed radius around the camera from the user's shadow CVars
+    /// (<c>sun_shadow_reach_scale</c> and <c>sun_shadow_distance</c>) instead of using a fixed cutoff. Pure.
+    /// </summary>
+    public static float ComputeEffectiveShadowBleedRadius(float shadowReachScale, float sunFarDepth)
+    {
+        if (sunFarDepth <= 0f)
+        {
+            return 0f;
+        }
+
+        float scale = Math.Clamp(float.IsFinite(shadowReachScale) ? shadowReachScale : 1f, 0.1f, 5f);
+        return MathF.Min(sunFarDepth, Math.Clamp(DefaultSunShadowBleedRadiusMetres * scale, 10f, 90f));
+    }
+
+    /// <summary>Returns true when <paramref name="slot"/> sits within <paramref name="radiusMetres"/> of any active view eye.</summary>
+    public static bool IsWithinShadowBleedRadius(int slot, float radiusMetres)
+    {
+        if (radiusMetres <= 0f || (uint)slot >= MaxSlots)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            ref readonly SlotEntry s = ref Slots[slot];
+            if (!s.Active)
+            {
+                return false;
+            }
+
+            float maxDistSq = radiusMetres * radiusMetres;
+            for (int v = 0; v < Views.Length; v++)
+            {
+                if (Views[v].Active && Views[v].Eye.DistanceSquaredTo(s.Center) <= maxDistSq)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// AAA shadow-bleed gate: returns true when an occluded NPC standing within
+    /// <paramref name="bleedRadiusMetres"/> (scaled from shadow CVars) outdoors in sunlight should update its
     /// <c>ShadowBones</c> at 8 Hz so cast shadows around corners stay coherent without full rig/cloth cost.
     /// </summary>
-    public static bool ShouldUpdateOccludedShadow(int slot, bool outdoorsInSunlight, double nowSec = -1.0)
+    public static bool ShouldUpdateOccludedShadow(
+        int slot,
+        bool outdoorsInSunlight,
+        double nowSec = -1.0,
+        float bleedRadiusMetres = -1.0f)
     {
         if (!outdoorsInSunlight || (uint)slot >= MaxSlots)
+        {
+            return false;
+        }
+
+        float effectiveRadius = bleedRadiusMetres >= 0f ? bleedRadiusMetres : DefaultSunShadowBleedRadiusMetres;
+        if (effectiveRadius <= 0f)
         {
             return false;
         }
@@ -756,7 +830,7 @@ public static class Engine_VisibilityOracle
                 return false;
             }
 
-            float maxDistSq = SunShadowBleedRadiusMetres * SunShadowBleedRadiusMetres;
+            float maxDistSq = effectiveRadius * effectiveRadius;
             bool inRadius = false;
             for (int v = 0; v < Views.Length; v++)
             {
@@ -890,6 +964,8 @@ public static class Engine_VisibilityOracle
         }
     }
 
+    public readonly record struct SlotVisualBox(Aabb Bounds, VisibilityCategory Category, VisibilityTier Tier);
+
     /// <summary>On-demand copy of world AABBs for slots currently Hi-Z occluded (used only by X-Ray visualizer).</summary>
     public static void CopyOccludedSlotBoxes(System.Collections.Generic.List<Aabb> destination)
     {
@@ -905,6 +981,40 @@ public static class Engine_VisibilityOracle
                 }
 
                 destination.Add(new Aabb(s.Center - s.HalfExtents, s.HalfExtents * 2f));
+            }
+        }
+    }
+
+    /// <summary>
+    /// On-demand copy of categorized world AABBs within <paramref name="maxRangeMetres"/> of
+    /// <paramref name="referenceEye"/> for Culling tab box filters (visible vs culled vs lights).
+    /// </summary>
+    public static void CopySlotBoxes(
+        System.Collections.Generic.List<SlotVisualBox> destination,
+        Vector3 referenceEye,
+        float maxRangeMetres)
+    {
+        destination.Clear();
+        float maxRangeSq = maxRangeMetres > 0f ? maxRangeMetres * maxRangeMetres : float.PositiveInfinity;
+        lock (Sync)
+        {
+            for (int i = 0; i < _highWater; i++)
+            {
+                ref readonly SlotEntry s = ref Slots[i];
+                if (!s.Active)
+                {
+                    continue;
+                }
+
+                if (float.IsFinite(maxRangeSq) && referenceEye.DistanceSquaredTo(s.Center) > maxRangeSq)
+                {
+                    continue;
+                }
+
+                destination.Add(new SlotVisualBox(
+                    new Aabb(s.Center - s.HalfExtents, s.HalfExtents * 2f),
+                    s.Category,
+                    s.LastTier));
             }
         }
     }
@@ -990,6 +1100,7 @@ public static class Engine_VisibilityOracle
             HasReadbackForView[0] = false;
             HasReadbackForView[1] = false;
             _hiZBypassFrames = 0;
+            _lastBeginProcessFrame = ulong.MaxValue;
             _lastEvalFrame = 0;
             _lastReadbackFrame = 0;
             Views[0].Active = false;

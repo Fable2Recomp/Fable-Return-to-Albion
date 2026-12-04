@@ -591,13 +591,18 @@ public static class Engine_ShadowProxy
 
 		// The body's screen-size cull is the caster's too: a range is per instance, not inherited.
 		// For skinned proxies (NPCs, doors, chests, tables) whose body has no explicit draw cutoff,
-		// cap the shadow proxy at 75 m so distant entities do not render into the far sun cascade.
+		// scale the shadow proxy range from sun_shadow_reach_scale and sun_shadow_distance CVars.
+		float skinnedRange = skinned
+			? Refii.Lighting.Engine_ShadowReach.ComputeSkinnedShadowRange(
+				Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale(),
+				Refii.Lighting.Engine_LevelLighting.SunFarDepth)
+			: 0f;
 		proxy.VisibilityRangeEnd = body.VisibilityRangeEnd > 0f
 			? body.VisibilityRangeEnd
-			: (skinned ? 75f : 0f);
+			: skinnedRange;
 		proxy.VisibilityRangeEndMargin = body.VisibilityRangeEnd > 0f
 			? body.VisibilityRangeEndMargin
-			: (skinned ? 8f : 0f);
+			: (skinned && skinnedRange > 0f ? MathF.Min(8f, skinnedRange * 0.1f) : 0f);
 		proxy.VisibilityRangeFadeMode = body.VisibilityRangeEnd > 0f
 			? body.VisibilityRangeFadeMode
 			: GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;

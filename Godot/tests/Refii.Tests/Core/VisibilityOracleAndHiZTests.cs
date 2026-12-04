@@ -194,4 +194,44 @@ public class VisibilityOracleAndHiZTests
             Engine_VisibilityOracle.Clear();
         }
     }
+
+    [TestCase]
+    public void VisibilityOracle_CvarScaledBleedRadiusAndBoxRangeCopy()
+    {
+        AssertThat(Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(1.0f, 0f)).IsEqual(0f);
+        AssertThat(Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(0.5f, 150f)).IsEqual(10f);
+        AssertThat(Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(1.0f, 150f)).IsEqual(18f);
+        AssertThat(Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(2.0f, 150f)).IsEqual(36f);
+        AssertThat(Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(2.0f, 25f)).IsEqual(25f);
+
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+
+            int nearNpc = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -15f),
+                new Vector3(0.85f, 1.25f, 0.85f));
+            int farNpc = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -35f),
+                new Vector3(0.85f, 1.25f, 0.85f));
+            _ = Engine_VisibilityOracle.Query(nearNpc);
+            _ = Engine_VisibilityOracle.Query(farNpc);
+
+            AssertThat(Engine_VisibilityOracle.IsWithinShadowBleedRadius(nearNpc, 20f)).IsTrue();
+            AssertThat(Engine_VisibilityOracle.IsWithinShadowBleedRadius(farNpc, 20f)).IsFalse();
+
+            var boxes = new System.Collections.Generic.List<Engine_VisibilityOracle.SlotVisualBox>();
+            Engine_VisibilityOracle.CopySlotBoxes(boxes, Vector3.Zero, maxRangeMetres: 20f);
+            AssertThat(boxes.Count).IsEqual(1);
+            AssertThat(boxes[0].Tier).IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
 }

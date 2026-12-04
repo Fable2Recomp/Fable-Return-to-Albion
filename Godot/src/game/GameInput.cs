@@ -99,25 +99,26 @@ public partial class GameInput : Node
 		}
 
 		bool devices = HasInputFocus();
+		bool guestDevices = devices && !HostCameraOwnsInput;
 		// Physical-button edge capture follows the devices and the screen.
-		RefreshButtonCapture(devices);
+		RefreshButtonCapture(guestDevices);
 		using (Refii.Core.Engine_FramePhases.Measure("input.kbm"))
 		{
-			UpdateKeyboardMouse(devices);
+			UpdateKeyboardMouse(guestDevices);
 		}
 
 		using (Refii.Core.Engine_FramePhases.Measure("input.pads"))
 		{
-			AssignPads(devices);
+			AssignPads(guestDevices);
 			for (int pad = 0; pad < MaxControllers; ++pad)
 			{
-				PublishPad(pad, devices);
+				PublishPad(pad, guestDevices);
 			}
 		}
 
 		using (Refii.Core.Engine_FramePhases.Measure("input.rumble"))
 		{
-			DriveRumble(devices);
+			DriveRumble(guestDevices);
 		}
 
 		// The mods' own actions, on the keyboard and on the pads as just assigned, under the
@@ -125,7 +126,7 @@ public partial class GameInput : Node
 		// button while it is up, so the mods see releases then.
 		using (Refii.Core.Engine_FramePhases.Measure("input.mods"))
 		{
-			Refii.Mods.ModInput.Pump(devices && !GameDevMenu.BlocksInput && !GamePhotoMode.Active && !Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && !Engine_TitleGame.Active.InteractionOwnsDevices);
+			Refii.Mods.ModInput.Pump(devices && !GameDevMenu.BlocksInput && !HostCameraOwnsInput && !Engine_TitleGame.Active.InteractionOwnsDevices);
 		}
 	}
 
@@ -260,6 +261,14 @@ public partial class GameInput : Node
 	public static int JoypadForPad(int pad) =>
 		pad >= 0 && pad < MaxControllers ? _padDevice[pad] : -1;
 
+	/// <summary>True when a host-owned free camera owns input and must keep the guest hero stationary.</summary>
+	public static bool HostCameraOwnsInput =>
+		GamePhotoMode.Active || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive;
+
+	/// <summary>Pure guest-input blocking check (DRY across GameInput and tests).</summary>
+	internal static bool ShouldBlockGuestInput(bool devMenuBlocks, bool photoModeActive, bool freezeFreeCamActive) =>
+		devMenuBlocks || photoModeActive || freezeFreeCamActive;
+
 	/// <summary>Mouse events go to the UI pointer, which resolves them against the UI camera.</summary>
 	public override void _Input(InputEvent @event)
 	{
@@ -278,8 +287,9 @@ public partial class GameInput : Node
 			return;
 		}
 
-		// While the F6 dev menu owns input, block mouse and keyboard events from the game UI and camera.
-		if (GameDevMenu.BlocksInput && @event is InputEventMouse or InputEventKey)
+		// While the F6 dev menu or Freeze Free-Cam owns input, block mouse and keyboard events from the game UI and camera.
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive) &&
+			@event is InputEventMouse or InputEventKey)
 		{
 			return;
 		}

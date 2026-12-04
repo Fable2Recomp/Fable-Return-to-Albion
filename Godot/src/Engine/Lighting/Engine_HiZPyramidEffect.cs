@@ -670,6 +670,10 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         }
 
         var img = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgb8, rgb);
+        if (img is null || img.IsEmpty())
+        {
+            return;
+        }
         lock (PreviewSync)
         {
             _latestPreviewImage = img;

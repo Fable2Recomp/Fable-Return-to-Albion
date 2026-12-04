@@ -539,7 +539,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseMotion(InputEvent @event)
 	{
-		if (!MouseInput || GameDevMenu.BlocksInput)
+		if (!MouseInput || ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
 		{
 			return;
 		}
@@ -584,7 +584,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseWheel(InputEvent @event)
 	{
-		if (GameDevMenu.BlocksInput)
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
 		{
 			return;
 		}
@@ -630,9 +630,10 @@ public partial class GameInput
 	/// <summary>The keyboard as pad 0's buttons, triggers and left stick.</summary>
 	private static void KeyboardMouseState(ref PadState state)
 	{
-		// Typing into or interacting with the dev menu is not play; nor is the key a rebind row is
-		// capturing, nor a name typed into the host's text entry.
-		if (GameDevMenu.BlocksInput || GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
+		// Typing into or interacting with the dev menu, or flying Culling Free-Cam, is not play;
+		// nor is the key a rebind row is capturing, nor a name typed into the host's text entry.
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive) ||
+			GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
 		{
 			return;
 		}

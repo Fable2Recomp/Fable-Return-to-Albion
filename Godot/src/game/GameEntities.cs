@@ -419,6 +419,7 @@ public partial class GameEntities : Node3D
             Refii.Core.Engine_VisibilityOracle.Unregister(slot);
         }
         _visibilitySlots.Clear();
+        _oracleShadowCulled.Clear();
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
@@ -1882,6 +1883,7 @@ public partial class GameEntities : Node3D
                     int visSlot = -1;
                     bool justWokeUp = false;
                     bool oracleOccluded = false;
+                    bool oracleFrustumCulled = false;
                     bool shadowBleedPose = false;
                     if (measurable && !principal)
                     {
@@ -1910,6 +1912,7 @@ public partial class GameEntities : Node3D
                             Refii.Core.Engine_VisibilityOracle.VisibilityTier visTier =
                                 Refii.Core.Engine_VisibilityOracle.Query(visSlot, out justWokeUp);
                             oracleOccluded = visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
+                            oracleFrustumCulled = visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
                         }
                     }
 
@@ -1938,15 +1941,52 @@ public partial class GameEntities : Node3D
                         !_reblending.Contains(entity.Address) &&
                         _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? existingAnim) &&
                         !existingAnim.IsCharacterRig && existingAnim.IsSettled;
+                    bool outdoorsInSunlight = Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f &&
+                        !Refii.Lighting.Engine_LightingFrame.CurrentInterior &&
+                        !Refii.Lighting.Engine_LightZones.IsIndoors(_heroZone);
+                    float shadowBleedRadius = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(
+                        Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale(),
+                        Refii.Lighting.Engine_LevelLighting.SunFarDepth);
                     if (oracleOccluded && !holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp && visSlot >= 0)
                     {
-                        bool outdoorsInSunlight = Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f &&
-                            !Refii.Lighting.Engine_LightingFrame.CurrentInterior &&
-                            !Refii.Lighting.Engine_LightZones.IsIndoors(_heroZone);
-                        if (Refii.Core.Engine_VisibilityOracle.ShouldUpdateOccludedShadow(visSlot, outdoorsInSunlight))
+                        if (Refii.Core.Engine_VisibilityOracle.ShouldUpdateOccludedShadow(
+                                visSlot, outdoorsInSunlight, bleedRadiusMetres: shadowBleedRadius))
                         {
                             Refii.Entities.Engine_ShadowSkeletons.RequestShadowBleedWrite(rig.Node);
                             shadowBleedPose = true;
+                        }
+                    }
+
+                    // Cull shadows on Hi-Z occluded or frustum-culled non-principal NPCs outside the CVar-scaled bleed radius.
+                    if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+                    {
+                        bool withinBleed = visSlot >= 0 && outdoorsInSunlight && shadowBleedRadius > 0f &&
+                            Refii.Core.Engine_VisibilityOracle.IsWithinShadowBleedRadius(visSlot, shadowBleedRadius);
+                        bool cullShadow = !principal && (oracleOccluded || oracleFrustumCulled) && !withinBleed;
+                        if (cullShadow)
+                        {
+                            if (_oracleShadowCulled.Add(entity.Address))
+                            {
+                                if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
+                                {
+                                    proxy.Visible = false;
+                                }
+                                else if (node.CastShadow == GeometryInstance3D.ShadowCastingSetting.On)
+                                {
+                                    node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                                }
+                            }
+                        }
+                        else if (_oracleShadowCulled.Remove(entity.Address))
+                        {
+                            if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
+                            {
+                                proxy.Visible = node.Visible;
+                            }
+                            else if (node.Visible && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
+                            {
+                                node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
+                            }
                         }
                     }
 
@@ -4264,6 +4304,7 @@ public partial class GameEntities : Node3D
         {
             Refii.Core.Engine_VisibilityOracle.Unregister(visSlot);
         }
+        _oracleShadowCulled.Remove(address);
         _boneWriteAskedMs.Remove(address);
         _lastLit.Remove(address);
         _eyes.Remove(address);
@@ -7048,6 +7089,7 @@ public partial class GameEntities : Node3D
     }
 
     private readonly Dictionary<uint, int> _visibilitySlots = new();
+    private readonly HashSet<uint> _oracleShadowCulled = new();
 
     /// <summary>Returns the <see cref="Refii.Core.Engine_VisibilityOracle"/> slot shared by <paramref name="address"/>, or -1.</summary>
     public static int TryGetVisibilitySlot(uint address) =>

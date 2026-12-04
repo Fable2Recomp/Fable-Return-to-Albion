@@ -203,7 +203,7 @@ public class OcclusionBatchingAndBoundsTests
         AssertThat(Engine_BuildingOccluders.MaxRegionOccluderTriangles).IsEqual(80_000L);
         AssertThat(Engine_BuildingOccluders.MaxArchitectureOccluderTriangles).IsEqual(64_000L);
         AssertThat(Engine_BuildingOccluders.MaxTerrainOccluderTriangles).IsEqual(16_000L);
-        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(280);
+        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(180);
     }
 
     [TestCase]

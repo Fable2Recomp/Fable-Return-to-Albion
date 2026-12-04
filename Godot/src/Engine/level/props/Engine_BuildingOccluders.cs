@@ -293,10 +293,45 @@ public static class Engine_BuildingOccluders
 	public static bool? ManualOverride { get; set; }
 
 	/// <summary>Maximum simplified triangles per architectural surface before falling back to inscribed boxes.</summary>
-	public const int MaxSurfaceOccluderTriangles = 280;
+	public const int MaxSurfaceOccluderTriangles = 180;
 
 	/// <summary>Dedicated triangle budget for static architecture (drained before props/terrain).</summary>
 	public const long MaxArchitectureOccluderTriangles = 64_000;
+
+	/// <summary>Safety triangle reserve strictly for 12-triangle fallback inscribed boxes so no building is dropped.</summary>
+	public const long FallbackBoxReserveTriangles = 4_000;
+
+	/// <summary>
+	/// Builds a conservative inset 12-triangle occluder box for a building whose full simplified surface
+	/// would overflow <see cref="MaxArchitectureOccluderTriangles"/>. Returns null for tiny props. Pure.
+	/// </summary>
+	internal static Aabb? TryBuildFallbackInscribedBox(Aabb localBounds)
+	{
+		Vector3 size = localBounds.Size;
+		if (size.X <= 0.3f || size.Y <= 0.3f || size.Z <= 0.3f)
+		{
+			return null;
+		}
+
+		// Inset each axis conservatively by 15 cm (or 15% of thickness for thin walls) so it never pokes outside.
+		var inset = new Vector3(
+			MathF.Min(0.15f, size.X * 0.15f),
+			MathF.Min(0.15f, size.Y * 0.15f),
+			MathF.Min(0.15f, size.Z * 0.15f));
+		Vector3 innerSize = size - inset * 2f;
+		if (innerSize.X < 0.25f || innerSize.Y < 0.25f || innerSize.Z < 0.25f)
+		{
+			return null;
+		}
+
+		int majorAxes = (innerSize.X >= 1.5f ? 1 : 0) + (innerSize.Y >= 1.5f ? 1 : 0) + (innerSize.Z >= 1.5f ? 1 : 0);
+		if (majorAxes < 2 && (innerSize.X < 0.8f || innerSize.Y < 0.8f || innerSize.Z < 0.8f))
+		{
+			return null;
+		}
+
+		return new Aabb(localBounds.Position + inset, innerSize);
+	}
 
 	/// <summary>Dedicated triangle budget for high-relief terrain chunks.</summary>
 	public const long MaxTerrainOccluderTriangles = 16_000;
@@ -1261,6 +1296,7 @@ public static class Engine_BuildingOccluders
 
 		int count = placements?.Count ?? 1;
 		long addedTris = (long)count * cached.TriangleCount;
+		Aabb? fallbackBox = null;
 		if (cached.TriangleCount > 0)
 		{
 			long currentBucket = isTerrain
@@ -1269,8 +1305,22 @@ public static class Engine_BuildingOccluders
 			long bucketCap = isTerrain ? MaxTerrainOccluderTriangles : MaxArchitectureOccluderTriangles;
 			if (currentBucket + addedTris > bucketCap)
 			{
-				System.Threading.Interlocked.Add(ref DroppedByBudget, count);
-				return;
+				if (!isTerrain)
+				{
+					Aabb? box = TryBuildFallbackInscribedBox(mesh.GetAabb());
+					long boxTris = (long)count * 12L;
+					if (box.HasValue && currentBucket + boxTris <= bucketCap + FallbackBoxReserveTriangles)
+					{
+						fallbackBox = box.Value;
+						addedTris = boxTris;
+					}
+				}
+
+				if (!fallbackBox.HasValue)
+				{
+					System.Threading.Interlocked.Add(ref DroppedByBudget, count);
+					return;
+				}
 			}
 		}
 
@@ -1281,6 +1331,12 @@ public static class Engine_BuildingOccluders
 		{
 			Transform3D instanceXform = placements?[i] ?? Transform3D.Identity;
 			Transform3D worldXform = toWorld * instanceXform;
+			if (fallbackBox.HasValue)
+			{
+				ChunkBuilder.AddBox(fallbackBox.Value, worldXform, layerHash);
+				continue;
+			}
+
 			if (hasBoxes)
 			{
 				foreach (Aabb box in cached.InscribedBoxes!)
