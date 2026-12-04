@@ -172,10 +172,6 @@ public static class Engine_LevelMesh
         mesh.SurfaceSetName(mesh.GetSurfaceCount() - 1, surfaceName);
         // The level table alone (a few floats), so the lodcensus sees the ground's levels.
         Refii.Models.Engine_MdlSurfaceArrays.RecordLevels(mesh, mesh.GetSurfaceCount() - 1, lods);
-        if (recordOccluder && Engine_BuildingOccluders.Enabled)
-        {
-            Engine_BuildingOccluders.RecordTerrainShape(mesh, vertices, indices, lods);
-        }
     }
 
     /// <summary>Terrain surfaces given generated levels since start-up (Engine_TerrainLod).</summary>
@@ -1437,10 +1433,6 @@ public static class Engine_LevelScene
                 Engine_TerrainLodBias.Apply(chunk);
                 container.AddChild(chunk);
                 chunk.Owner = root;
-                if (addOccluders)
-                {
-                    Engine_BuildingOccluders.AddTerrainChunk(chunk, chunks[i]);
-                }
                 nodes.Add(chunk);
             }
 

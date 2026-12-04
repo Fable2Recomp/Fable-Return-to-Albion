@@ -455,6 +455,8 @@ public partial class Engine_LightShadowBudget : Node
 		if (maxShafts <= 0)
 		{
 			_cachedShaftValid = false;
+			ActiveVolumetricShafts = 0;
+			HiZCulledVolumetricShafts = 0;
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
@@ -481,6 +483,8 @@ public partial class Engine_LightShadowBudget : Node
 		{
 			if (_cachedShaftCount == 0)
 			{
+				ActiveVolumetricShafts = 0;
+				HiZCulledVolumetricShafts = 0;
 				Engine_VolumetricLightShafts.HideVolume();
 				return;
 			}
@@ -491,6 +495,7 @@ public partial class Engine_LightShadowBudget : Node
 			capsuleSpan = _capsuleInputs.AsSpan(0, capsuleCount);
 
 			int fastOut = 0;
+			int fastHiZCulled = 0;
 			bool cacheStale = false;
 			for (int s = 0; s < _cachedShaftCount; s++)
 			{
@@ -507,6 +512,12 @@ public partial class Engine_LightShadowBudget : Node
 				{
 					cacheStale = true;
 					break;
+				}
+
+				if (IsFixtureOccludedByOracle(f.VisibilitySlot))
+				{
+					fastHiZCulled++;
+					continue;
 				}
 
 				float dist = eye.DistanceTo(f.At);
@@ -548,6 +559,8 @@ public partial class Engine_LightShadowBudget : Node
 
 			if (!cacheStale)
 			{
+				ActiveVolumetricShafts = fastOut;
+				HiZCulledVolumetricShafts = fastHiZCulled;
 				if (fastOut == 0)
 				{
 					Engine_VolumetricLightShafts.HideVolume();
@@ -571,6 +584,7 @@ public partial class Engine_LightShadowBudget : Node
 		Plane[] frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(0) ?? _emptyFrustum;
 
 		int candidateCount = 0;
+		int hiZCulled = 0;
 		for (int i = 0; i < _count; i++)
 		{
 			ref Fixture f = ref _fixtures[i];
@@ -584,6 +598,7 @@ public partial class Engine_LightShadowBudget : Node
 
 			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
 			{
+				hiZCulled++;
 				continue;
 			}
 
@@ -635,6 +650,8 @@ public partial class Engine_LightShadowBudget : Node
 		{
 			_cachedShaftCount = 0;
 			_cachedShaftValid = true;
+			ActiveVolumetricShafts = 0;
+			HiZCulledVolumetricShafts = hiZCulled;
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
@@ -700,6 +717,8 @@ public partial class Engine_LightShadowBudget : Node
 
 		_cachedShaftCount = cachedOut;
 		_cachedShaftValid = true;
+		ActiveVolumetricShafts = outCount;
+		HiZCulledVolumetricShafts = hiZCulled;
 
 		if (outCount == 0)
 		{
@@ -713,6 +732,10 @@ public partial class Engine_LightShadowBudget : Node
 			_mistInputs.AsSpan(0, mistCount),
 			capsuleSpan);
 	}
+
+	/// <summary>Gets or resets live volumetric shaft Hi-Z culling counts for telemetry.</summary>
+	public static int ActiveVolumetricShafts { get; private set; }
+	public static int HiZCulledVolumetricShafts { get; private set; }
 
 	/// <summary>
 	/// Brings <see cref="_fixtures"/> up to the registry: rebuilt when the set, a stated light

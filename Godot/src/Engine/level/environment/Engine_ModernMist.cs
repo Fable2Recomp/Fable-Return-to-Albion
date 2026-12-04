@@ -42,6 +42,8 @@ public partial class Engine_ModernMist : Node3D
         public float Flatten;
         public double NoisePhase;
         public float PublishedNoisePhase = float.NaN;
+        public int VisibilitySlot = -1;
+        public bool HiZHidden;
     }
 
     private readonly float[] _raw = new float[MaxVolumes * Refii.Host.HostBridge.ClassicMistStride];
@@ -55,6 +57,12 @@ public partial class Engine_ModernMist : Node3D
 
     /// <summary>Volumes drawn at the last pump.</summary>
     public int Drawn { get; private set; }
+
+    /// <summary>Currently active non-culled mist volumes (telemetry).</summary>
+    public static int ActiveMistVolumes { get; private set; }
+
+    /// <summary>Mist volumes currently Hi-Z or frustum culled (telemetry).</summary>
+    public static int HiZCulledMistVolumes { get; private set; }
 
     /// <summary>
     /// Copies up to <see cref="MaxVolumes"/> currently visible mist volumes into <paramref name="dst"/>
@@ -72,7 +80,7 @@ public partial class Engine_ModernMist : Node3D
         for (int i = 0; i < limit && outCount < dst.Length; i++)
         {
             DrawnMist d = _drawn[i];
-            if (!d.Visible || d.Extinction <= 1e-5f)
+            if (!d.Visible || d.HiZHidden || d.Extinction <= 1e-5f)
             {
                 continue;
             }
@@ -104,6 +112,16 @@ public partial class Engine_ModernMist : Node3D
 
     public override void _ExitTree()
     {
+        for (int i = 0; i < _drawn.Count; i++)
+        {
+            if (_drawn[i].VisibilitySlot >= 0)
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(_drawn[i].VisibilitySlot);
+                _drawn[i].VisibilitySlot = -1;
+            }
+        }
+        ActiveMistVolumes = 0;
+        HiZCulledMistVolumes = 0;
         if (ReferenceEquals(Instance, this))
         {
             Instance = null;
@@ -201,10 +219,15 @@ public partial class Engine_ModernMist : Node3D
 
         if (Drawn <= 0)
         {
+            ActiveMistVolumes = 0;
+            HiZCulledMistVolumes = 0;
             return;
         }
 
         double dt = Engine_PhaseIntegrator.SanitizeDelta(worldDelta);
+        bool frozen = Refii.Core.Engine_CullingAudit.FreezeFreeCamActive;
+        int activeMist = 0;
+        int culledMist = 0;
         for (int i = 0, limit = System.Math.Min(Drawn, _drawn.Count); i < limit; i++)
         {
             DrawnMist d = _drawn[i];
@@ -213,6 +236,26 @@ public partial class Engine_ModernMist : Node3D
                 continue;
             }
 
+            if (!frozen && d.VisibilitySlot >= 0)
+            {
+                Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                    Refii.Core.Engine_VisibilityOracle.Query(d.VisibilitySlot);
+                bool hide = tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                    or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+                if (hide != d.HiZHidden)
+                {
+                    d.HiZHidden = hide;
+                    d.Node.Visible = !hide;
+                }
+            }
+
+            if (d.HiZHidden)
+            {
+                culledMist++;
+                continue;
+            }
+
+            activeMist++;
             if (dt > 0.0 && d.Motion.Z != 0f)
             {
                 d.NoisePhase = Engine_PhaseIntegrator.AdvanceLinear(d.NoisePhase, d.Motion.Z, dt);
@@ -225,6 +268,9 @@ public partial class Engine_ModernMist : Node3D
                 d.Material.SetShaderParameter(NoisePhaseName, phaseF);
             }
         }
+
+        ActiveMistVolumes = activeMist;
+        HiZCulledMistVolumes = culledMist;
     }
 
     private static void Place(DrawnMist entry, Refii.Models.Engine_ClassicMist.Volume v, float strength)
@@ -242,11 +288,31 @@ public partial class Engine_ModernMist : Node3D
         }
         if (!shown)
         {
+            if (entry.VisibilitySlot >= 0)
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(entry.VisibilitySlot);
+                entry.VisibilitySlot = -1;
+            }
+            entry.HiZHidden = false;
             entry.Applied = true;
             return;
         }
 
         Vector3 pos = (min + max) * 0.5f;
+        Vector3 padHalf = (size * 0.5f) + Vector3.One;
+        if (entry.VisibilitySlot < 0)
+        {
+            entry.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
+                Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric,
+                pos,
+                padHalf,
+                nearGuardMetres: 10.0f,
+                farDistanceMetres: 250.0f);
+        }
+        else
+        {
+            Refii.Core.Engine_VisibilityOracle.UpdateBounds(entry.VisibilitySlot, pos, padHalf, 10.0f);
+        }
         if (!entry.Applied || entry.Size.DistanceSquaredTo(size) > 1e-4f)
         {
             entry.Node.Size = size;

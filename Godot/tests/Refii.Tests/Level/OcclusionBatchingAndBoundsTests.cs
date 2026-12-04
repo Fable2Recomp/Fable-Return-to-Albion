@@ -116,42 +116,6 @@ public class OcclusionBatchingAndBoundsTests
     }
 
     [TestCase]
-    public void MergedOccluderChunkBuilder_Splits64mChunksIsolatesLayersAndFlipsMirroredWinding()
-    {
-        var builder = new Engine_BuildingOccluders.StaticOccluderChunkBuilder(64f);
-        Vector3[] triVerts =
-        {
-            new(0f, 0f, 0f),
-            new(1f, 0f, 0f),
-            new(0f, 1f, 0f),
-        };
-        int[] triIndices = { 0, 1, 2 };
-
-        // Chunk (0, 0) static unflipped
-        builder.AddTriangles(triVerts, triIndices, new Transform3D(Basis.Identity, new Vector3(10f, 0f, 10f)), layerHash: 0u);
-        // Same chunk (0, 0) static mirrored negative-determinant transform -> flips indices (0, 2, 1)
-        Basis mirroredBasis = Basis.Identity.Scaled(new Vector3(-1f, 1f, 1f));
-        builder.AddTriangles(triVerts, triIndices, new Transform3D(mirroredBasis, new Vector3(12f, 0f, 12f)), layerHash: 0u);
-        // Distant chunk (1, 0) static
-        builder.AddTriangles(triVerts, triIndices, new Transform3D(Basis.Identity, new Vector3(70f, 0f, 10f)), layerHash: 0u);
-        // Same spatial location (0, 0) but isolated toggleable layerHash != 0
-        builder.AddTriangles(triVerts, triIndices, new Transform3D(Basis.Identity, new Vector3(10f, 0f, 10f)), layerHash: 0xABCD1234u);
-
-        List<Engine_BuildingOccluders.MergedChunkData> chunks = builder.BuildDirtyChunks();
-        AssertThat(chunks.Count).IsEqual(3);
-
-        var staticOrigin = chunks.Find(c => c.Key == new Engine_BuildingOccluders.OccluderChunkKey(0, 0, 0u));
-        AssertThat(staticOrigin.Triangles.Length).IsEqual(6);
-        // First triangle unflipped: (0, 1, 2); second triangle flipped: (3, 5, 4)
-        AssertThat(staticOrigin.Triangles[0]).IsEqual(0);
-        AssertThat(staticOrigin.Triangles[1]).IsEqual(1);
-        AssertThat(staticOrigin.Triangles[2]).IsEqual(2);
-        AssertThat(staticOrigin.Triangles[3]).IsEqual(3);
-        AssertThat(staticOrigin.Triangles[4]).IsEqual(5);
-        AssertThat(staticOrigin.Triangles[5]).IsEqual(4);
-    }
-
-    [TestCase]
     public void PropBatchTierPolicy_RespectsHeroUnbatchingAndBatchesRepeatedProps()
     {
         // Hero buildings remain individual on Forward+ when under unbatched cap (256)
@@ -188,22 +152,6 @@ public class OcclusionBatchingAndBoundsTests
             isFoliage: false, isTree: false, cellInstanceCount: 2,
             forwardPlus: false, occlusionEnabled: true, unbatchedCountSoFar: 0))
             .IsEqual(Engine_LevelProps.PropBatchDecision.SpatialMultiMesh);
-    }
-
-    [TestCase]
-    public void MergedOccluderWorldBounds_FlipsRegionMirroredXAndCapsRegionTriangles()
-    {
-        var localChunk = new Aabb(new Vector3(130f, 38f, 280f), new Vector3(16f, 12f, 20f));
-        var regionRootXform = new Transform3D(Basis.Identity.Scaled(new Vector3(-1f, 1f, 1f)), Vector3.Zero);
-
-        Aabb worldBounds = Engine_BuildingOccluders.TransformBoundsToWorld(localChunk, regionRootXform);
-        // Local [+130..+146] mirrors to World [-146..-130] matching camera GlobalPosition X = -135!
-        AssertThat(worldBounds.Position.X).IsEqual(-146f);
-        AssertThat(worldBounds.End.X).IsEqual(-130f);
-        AssertThat(Engine_BuildingOccluders.MaxRegionOccluderTriangles).IsEqual(80_000L);
-        AssertThat(Engine_BuildingOccluders.MaxArchitectureOccluderTriangles).IsEqual(64_000L);
-        AssertThat(Engine_BuildingOccluders.MaxTerrainOccluderTriangles).IsEqual(16_000L);
-        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(180);
     }
 
     [TestCase]

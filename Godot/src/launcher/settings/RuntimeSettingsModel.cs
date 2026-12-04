@@ -96,7 +96,7 @@ public sealed class RuntimeSettingsModel
         if (definition.Name is "renderdoc" or "renderdoc_path" or "gc_heaps" or "perf_overlay"
             or "gpu_profile" or "render_thread" or "android_render_thread" or "draw_latency_ticks" or "mesh_lod_pixels"
             or "prop_cull_min_pixels" or "prop_fade_fraction" or "texture_mipmap_bias"
-            or "cull_back_faces" or "video_skip_after" or "debanding" or "occlusion_culling")
+            or "cull_back_faces" or "video_skip_after" or "debanding")
         {
             return true;
         }

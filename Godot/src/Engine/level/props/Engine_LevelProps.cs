@@ -219,7 +219,7 @@ public static partial class Engine_LevelProps
         Dictionary<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>> cells,
         PropBuildStats stats)
     {
-        if (Engine_BuildingOccluders.Enabled || block.ModelClass == PropModelClass.Tree || FoliageKeepsOwnCells(block))
+        if (Engine_StaticHiZCuller.Enabled || block.ModelClass == PropModelClass.Tree || FoliageKeepsOwnCells(block))
         {
             return;
         }
@@ -881,7 +881,7 @@ public static partial class Engine_LevelProps
         }
 
         bool forwardPlus = !Refii.Core.Engine_Platform.IsMobileRenderer;
-        bool occlusionEnabled = Engine_BuildingOccluders.Enabled;
+        bool occlusionEnabled = Engine_StaticHiZCuller.Enabled;
         int unbatchedForwardProps = 0;
         int singleInstances = 0;
 

@@ -19,7 +19,7 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     public const string QueryShaderPath = "res://src/Engine/Lighting/fable_hiz_query.glsl";
 
     private const int ReadbackRingCount = 3;
-    private const int ReadbackBytes = Engine_VisibilityOracle.BitWordCount * sizeof(uint); // 256 bytes
+    private const int ReadbackBytes = Engine_VisibilityOracle.BitWordCount * sizeof(uint); // 512 bytes
     private const int AuditReadbackBytes = Engine_VisibilityOracle.AuditBitWordCount * sizeof(uint); // 128 bytes
     private const int QueryParamsBytes = 16 * 4 + 16; // mat4 + vec4 = 80 bytes
     private const int DownsamplePushBytes = 32;       // ivec2 + ivec2 + 4 uints = 32 bytes

@@ -79,7 +79,7 @@ public static class Engine_LevelCaches
 		Refii.Level.Engine_PropFarShading.Forget();
 		Refii.Entities.Engine_CharacterLevers.Forget();
 		Refii.Fx.Engine_FxLightLimit.Prune();
-		Refii.Level.Engine_BuildingOccluders.Clear();
+		Refii.Level.Engine_StaticHiZCuller.Clear();
 		Refii.Level.Engine_GpuIndirectFoliage.Clear();
 		Refii.Entities.Engine_StaticWorldRegistry.Clear();
 		Refii.Core.Engine_CullingAudit.Clear();

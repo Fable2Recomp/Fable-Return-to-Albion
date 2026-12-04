@@ -9,16 +9,16 @@ namespace Refii.Core;
 /// Unified single-source-of-truth CPU+GPU visibility oracle (DRY across Fable 2 and Fable 3):
 /// <list type="bullet">
 /// <item><description>Extracts View 0 (+ split-screen View 1) frustums, eyes, and camera velocities once per frame.</description></item>
-/// <item><description>Tracks up to 2,048 dynamic bounding volumes (characters, cloth, FX, lights) in a zero-alloc slot pool.</description></item>
+/// <item><description>Tracks up to 4,096 bounding volumes (characters, cloth, FX, lights, props, volumetrics, water) in a zero-alloc slot pool.</description></item>
 /// <item><description>Consumes asynchronous Reversed-Z GPU Hi-Z readbacks from <see cref="Refii.Lighting.Engine_HiZPyramidEffect"/>.</description></item>
 /// <item><description>Enforces AAA anti-popping hysteresis: 0-frame instant wake-up, 5-frame conservative sleep, rapid-turn/teleport bypass, near-corner guard, and 8 Hz / 18 m outdoor shadow-bleed permission.</description></item>
 /// </list>
 /// </summary>
 public static class Engine_VisibilityOracle
 {
-    public const int MaxSlots = 2048;
+    public const int MaxSlots = 4096;
     public const int MaxAuditSlots = 1024;
-    public const int BitWordCount = MaxSlots / 32; // 64 uints = 256 bytes
+    public const int BitWordCount = MaxSlots / 32; // 128 uints = 512 bytes
     public const int AuditBitWordCount = MaxAuditSlots / 32; // 32 uints = 128 bytes
     public const int SleepAfterFrames = 5;
     public const float RapidTurnDegrees = 12.0f;
@@ -76,7 +76,7 @@ public static class Engine_VisibilityOracle
     /// <summary>Gated 2 Hz Hi-Z depth pyramid PiP texture readback toggle (0.00 ms overhead when false).</summary>
     public static bool HiZPreviewEnabled { get; set; }
 
-    public static bool Enabled => !Engine_AppRoot.IsTestHost && !Engine_Platform.IsMobileRenderer;
+    public static bool Enabled => !Engine_AppRoot.IsTestHost;
 
     public readonly record struct CategoryBreakdown(
         VisibilityCategory Category,
@@ -94,6 +94,8 @@ public static class Engine_VisibilityOracle
         Fx = 2,
         Light = 3,
         Prop = 4,
+        Volumetric = 5,
+        Water = 6,
     }
 
     public enum VisibilityTier : byte
@@ -111,7 +113,10 @@ public static class Engine_VisibilityOracle
         int OccludedLights,
         int OccludedFx,
         bool HiZActive,
-        int BypassFrames);
+        int BypassFrames,
+        int OccludedProps = 0,
+        int OccludedVolumetrics = 0,
+        int OccludedWater = 0);
 
     private struct ViewState
     {
@@ -863,6 +868,9 @@ public static class Engine_VisibilityOracle
             int occludedRigs = 0;
             int occludedLights = 0;
             int occludedFx = 0;
+            int occludedProps = 0;
+            int occludedVolumetrics = 0;
+            int occludedWater = 0;
             bool hasFreshHiZ = (HasReadbackForView[0] || HasReadbackForView[1]) &&
                                (_frameCounter - _lastReadbackFrame) <= 12UL;
             bool checkOcc = !IsHiZBypassed && hasFreshHiZ;
@@ -886,6 +894,15 @@ public static class Engine_VisibilityOracle
                     case VisibilityCategory.Fx:
                         occludedFx++;
                         break;
+                    case VisibilityCategory.Prop:
+                        occludedProps++;
+                        break;
+                    case VisibilityCategory.Volumetric:
+                        occludedVolumetrics++;
+                        break;
+                    case VisibilityCategory.Water:
+                        occludedWater++;
+                        break;
                 }
             }
 
@@ -896,7 +913,10 @@ public static class Engine_VisibilityOracle
                 occludedLights,
                 occludedFx,
                 hasFreshHiZ && !IsHiZBypassed,
-                _hiZBypassFrames);
+                _hiZBypassFrames,
+                occludedProps,
+                occludedVolumetrics,
+                occludedWater);
         }
     }
 
@@ -908,7 +928,7 @@ public static class Engine_VisibilityOracle
     {
         lock (Sync)
         {
-            int catCount = 5;
+            int catCount = 7;
             Span<int> total = stackalloc int[catCount];
             Span<int> visNear = stackalloc int[catCount];
             Span<int> visFar = stackalloc int[catCount];

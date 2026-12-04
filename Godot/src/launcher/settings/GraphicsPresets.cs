@@ -57,7 +57,6 @@ public static class GraphicsPresets
         ("lite_terrain_single_fetch", "false"),
         ("lite_vegetation_folds", "false"),
         ("mesh_auto_lod_far", "false"),
-        ("occlusion_culling", "false"),
         ("prop_shadow_twin_whole", "false"),
         ("android_cloth_land_predraw", "false"),
         ("android_interior_no_sun", "false"),

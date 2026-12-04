@@ -38,7 +38,7 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		foreach (string promoted in new[]
 		{
 			"fps_counter", Refii.Game.GameStartup.SkipVideosKey, "vibration_strength", "shader_variant",
-			"occlusion_culling", "tree_billboards", "android_composite_cache",
+			"tree_billboards", "android_composite_cache",
 		})
 		{
 			RuntimeCVarDefinition def = RuntimeCVarSet.All.First(d => d.Name == promoted);

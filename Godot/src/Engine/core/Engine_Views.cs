@@ -29,6 +29,12 @@ public static class Engine_Views
 	/// <summary>Player one's view while the screen is split, else null (the window draws).</summary>
 	public static SubViewport? FirstViewport { get; private set; }
 
+	/// <summary>
+	/// When set (e.g. during Dev Menu Freeze Culling View), pins all culling, lighting, water, and
+	/// LOD queries to the stationary gameplay camera while a secondary Free-Cam renders the viewport.
+	/// </summary>
+	public static Camera3D? FrozenPrimaryOverride { get; set; }
+
 	/// <summary>Whether the world is drawn through two views right now.</summary>
 	public static bool Split => Second is { } camera && GodotObject.IsInstanceValid(camera);
 
@@ -70,9 +76,14 @@ public static class Engine_Views
 	public static IReadOnlyList<Camera3D> Cameras(Camera3D? primary)
 	{
 		Scratch.Clear();
+		Camera3D? frozen = FrozenPrimaryOverride is { } ov && GodotObject.IsInstanceValid(ov) ? ov : null;
 		if (Split)
 		{
-			if (FirstViewport?.GetCamera3D() is { } first && GodotObject.IsInstanceValid(first))
+			if (frozen is not null)
+			{
+				Scratch.Add(frozen);
+			}
+			else if (FirstViewport?.GetCamera3D() is { } first && GodotObject.IsInstanceValid(first))
 			{
 				Scratch.Add(first);
 			}
@@ -85,9 +96,10 @@ public static class Engine_Views
 			return Scratch;
 		}
 
-		if (primary is not null && GodotObject.IsInstanceValid(primary))
+		Camera3D? effective = frozen ?? primary;
+		if (effective is not null && GodotObject.IsInstanceValid(effective))
 		{
-			Scratch.Add(primary);
+			Scratch.Add(effective);
 		}
 
 		return Scratch;
@@ -98,8 +110,17 @@ public static class Engine_Views
 	/// window camera, but a half of the window at the split view's angle rule), else the window's.
 	/// Anything that culls by a frustum or projects through player one's camera uses this.
 	/// </summary>
-	public static Camera3D? Primary(Camera3D? window) =>
-		Split && FirstViewport?.GetCamera3D() is { } first && GodotObject.IsInstanceValid(first) ? first : window;
+	public static Camera3D? Primary(Camera3D? window)
+	{
+		if (FrozenPrimaryOverride is { } frozen && GodotObject.IsInstanceValid(frozen))
+		{
+			return frozen;
+		}
+
+		return Split && FirstViewport?.GetCamera3D() is { } first && GodotObject.IsInstanceValid(first)
+			? first
+			: window;
+	}
 
 	/// <summary>The squared distance from <paramref name="point"/> to the nearest view's eye.</summary>
 	public static float NearestEyeDistanceSquared(Camera3D? primary, Vector3 point)

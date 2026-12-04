@@ -6,32 +6,6 @@ public static partial class RuntimeCVarsGodot
 {
     private static IEnumerable<RuntimeCVarDefinition> PerformanceDefinitions() =>
     [
-        new(Refii.Level.Engine_BuildingOccluders.Key, DisplayCategory, RuntimeCVarType.String, "auto",
-            "Experimental: skip drawing what the town's buildings hide, using each building's "
-            + "own solid walls as the occluder. Saves geometry in a dense town at the cost of "
-            + "some CPU on worker threads; windows and cutouts never hide anything. 'auto' turns it "
-            + "on only while a building is within occlusion_auto_metres of the camera, so places "
-            + "without buildings pay nothing. Applies the next time you start the game.",
-            "false|Off,true|On,auto|Auto",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Level.Engine_BuildingOccluders.MetresKey, DisplayCategory, RuntimeCVarType.Double, "50",
-            "With occlusion_culling = auto: culling turns on while a building's occluder is within "
-            + "this many metres of the camera and off past 1.5 times that (5 to 500). Applies the next time you start the game.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Level.Engine_BuildingOccluders.RaysKey, DisplayCategory, RuntimeCVarType.Int, "512",
-            "With occlusion culling: Godot's occlusion rays per worker thread, which sets the occlusion "
-            + "buffer's resolution (never under the window's pixels / 1024). Fewer cost less CPU each "
-            + "frame but cull less. Applies the next time you start the game.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Level.Engine_BuildingOccluders.BuildQualityKey, DisplayCategory, RuntimeCVarType.Int, "2",
-            "With occlusion culling: how carefully Godot builds the occluders' ray tree, 0 low to "
-            + "2 high. Lower builds faster on its own thread as town buildings stream in, but its "
-            + "rays run a little slower. Applies the next time you start the game.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
         new("mesh_auto_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Generate medium-detail mesh LODs automatically for models that shipped without any. "
             + "Reduces geometry load with negligible visual difference (skipped automatically on Direct3D 12). "

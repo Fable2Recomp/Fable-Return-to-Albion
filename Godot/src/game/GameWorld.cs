@@ -610,7 +610,7 @@ public partial class GameWorld : Node3D
 		FollowGuestIntoTheWorld();
 		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta, _camera);
 		Refii.Level.Engine_GpuIndirectFoliage.ProbeIndirectSupport();
-		Refii.Level.Engine_BuildingOccluders.TickAuto();
+		Refii.Level.Engine_StaticHiZCuller.Tick();
 		if (Refii.Core.Engine_CullingAudit.AnyActive)
 		{
 			Refii.Core.Engine_CullingAudit.Tick(delta, _camera, _region, _entities);
@@ -637,7 +637,7 @@ public partial class GameWorld : Node3D
 		PumpDeferredCompaction();
 		PumpLohHighWatermark();
 		TraceEntities();
-		if (Engine_TitleGame.Active.ApplyCamera(_camera))
+		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && Engine_TitleGame.Active.ApplyCamera(_camera))
 		{
 			_cameraDirty = true;
 			EndHostAim(forwardResidualDelta: false);
@@ -2007,6 +2007,7 @@ public partial class GameWorld : Node3D
 		Dx12Skip3dMask skip3d = ResolveDx12Skip3d();
 		ApplyDx12Skip3d(region, skip3d);
 		AddChild(region);
+		Refii.Level.Engine_StaticHiZCuller.RegisterRegionTerrain(region);
 		Refii.Core.Engine_FramePhases.ArmDrawTrace("mount", 2);
 		double mountTreeMs = System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds;
 		Refii.Models.Engine_ClassicLoad.Begin(region);

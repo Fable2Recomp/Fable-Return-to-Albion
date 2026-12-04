@@ -114,6 +114,16 @@ public static class Engine_GpuIndirectFoliage
             return false;
         }
 
+        // Pre-verify that the cull compute shader resource can be loaded so batches never upgrade to 0-drawn indirect buffers.
+        bool shaderAvailable = (ResourceLoader.Exists(CullShaderPath) && GD.Load<RDShaderFile>(CullShaderPath)?.GetSpirV()?.CompileErrorCompute.Length == 0) ||
+            FileAccess.FileExists(CullShaderPath);
+        if (!shaderAvailable)
+        {
+            _runtimeSupported = false;
+            GD.PrintErr($"[indirect-foliage] probe: cull compute shader unavailable at '{CullShaderPath}'; indirect foliage disabled");
+            return false;
+        }
+
         // Godot's indirect command buffer is sized per mesh surface: a probe MultiMesh MUST have
         // a mesh attached or MultimeshGetCommandBufferRdRid returns an invalid RID.
         var probeMesh = new ArrayMesh();
@@ -420,23 +430,34 @@ public static class Engine_GpuIndirectFoliage
         }
 
         _initAttempted = true;
-        string raw = FileAccess.GetFileAsString(CullShaderPath);
-        if (string.IsNullOrEmpty(raw))
+        RDShaderSpirV? spirv = null;
+        if (ResourceLoader.Exists(CullShaderPath) && GD.Load<RDShaderFile>(CullShaderPath) is { } imported)
         {
-            return false;
+            spirv = imported.GetSpirV();
         }
 
-        int nl = raw.IndexOf('\n');
-        if (raw.StartsWith("#[compute]", StringComparison.Ordinal) && nl >= 0)
+        if (spirv is null || spirv.CompileErrorCompute.Length != 0)
         {
-            raw = raw[(nl + 1)..];
+            string raw = FileAccess.GetFileAsString(CullShaderPath);
+            if (string.IsNullOrEmpty(raw))
+            {
+                GD.PrintErr($"[indirect-foliage] could not load compute shader '{CullShaderPath}'");
+                return false;
+            }
+
+            int nl = raw.IndexOf('\n');
+            if (raw.StartsWith("#[compute]", StringComparison.Ordinal) && nl >= 0)
+            {
+                raw = raw[(nl + 1)..];
+            }
+
+            spirv = rd.ShaderCompileSpirVFromSource(new RDShaderSource
+            {
+                Language = RenderingDevice.ShaderLanguage.Glsl,
+                SourceCompute = raw,
+            });
         }
 
-        RDShaderSpirV spirv = rd.ShaderCompileSpirVFromSource(new RDShaderSource
-        {
-            Language = RenderingDevice.ShaderLanguage.Glsl,
-            SourceCompute = raw,
-        });
         if (spirv.CompileErrorCompute.Length != 0)
         {
             GD.PrintErr($"[indirect-foliage] shader compile failed: {spirv.CompileErrorCompute}");
@@ -444,7 +465,13 @@ public static class Engine_GpuIndirectFoliage
         }
 
         _shader = rd.Shader(spirv);
-        _pipeline = _shader.IsValid ? rd.ComputePipeline(_shader) : default;
+        if (!_shader.IsValid)
+        {
+            GD.PrintErr("[indirect-foliage] failed to create RD shader");
+            return false;
+        }
+
+        _pipeline = rd.ComputePipeline(_shader);
         _nearestSampler = rd.Sampler(new RDSamplerState
         {
             MinFilter = RenderingDevice.SamplerFilter.Nearest,
@@ -454,6 +481,10 @@ public static class Engine_GpuIndirectFoliage
             RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
         });
         _ready = _pipeline.IsValid && _nearestSampler.IsValid;
+        if (!_ready)
+        {
+            GD.PrintErr($"[indirect-foliage] failed to create compute pipeline (pipeline={_pipeline.IsValid}, sampler={_nearestSampler.IsValid})");
+        }
         return _ready;
     }
 

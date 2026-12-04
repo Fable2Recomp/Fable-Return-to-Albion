@@ -193,8 +193,6 @@ public sealed class GraphicsPresetTests
                 AssertThat(members.Contains(key)).OverrideFailureMessage($"{profile} still contains lossless key {key}").IsFalse();
             }
 
-            AssertThat(members.Contains("occlusion_culling")).IsFalse();
-            AssertThat(DefaultOf("occlusion_culling")).IsEqual("auto");
             AssertThat(members.Contains(Refii.Core.Engine_MemoryTier.LowRamModeKey)).IsFalse();
             AssertThat(members.Contains(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey)).IsFalse();
         }
@@ -222,7 +220,6 @@ public sealed class GraphicsPresetTests
             AssertThat(read["sdfgi_enabled"]).IsEqual("false");
             AssertThat(read["placed_shadow_limit"]).IsEqual("2");
             AssertThat(read["water_quality"]).IsEqual("balanced");
-            AssertThat(read["occlusion_culling"]).IsEqual("auto");
             AssertThat(read[Refii.Lighting.Engine_LeanModern.Key]).IsEqual("false");
             AssertThat(read.ContainsKey("omni_shadow_mode")).IsFalse();
             AssertThat(read.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();

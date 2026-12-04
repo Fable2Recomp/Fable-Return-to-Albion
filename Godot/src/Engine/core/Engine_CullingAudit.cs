@@ -70,7 +70,6 @@ public static partial class Engine_CullingAudit
     private static float _boxRangeMetres = 30.0f;
 
     private static bool _deepAuditEnabled;
-    private static bool _showOccluderWireframe;
     private static bool _showLeakBoxes;
     private static bool _freezeFreeCamActive;
     private static bool _hiZPreviewEnabled;
@@ -125,23 +124,6 @@ public static partial class Engine_CullingAudit
         }
     }
 
-    public static bool ShowOccluderWireframe
-    {
-        get => _showOccluderWireframe;
-        set
-        {
-            _showOccluderWireframe = value;
-            if (!value)
-            {
-                RetireNode(ref _occluderWireNode);
-            }
-            else
-            {
-                _occluderWireDirty = true;
-            }
-        }
-    }
-
     public static bool ShowLeakBoxes
     {
         get => _showLeakBoxes;
@@ -169,8 +151,13 @@ public static partial class Engine_CullingAudit
             Engine_VisibilityOracle.FreezeCamera = value;
             if (!value)
             {
+                Engine_Views.FrozenPrimaryOverride = null;
                 RestoreFrozenVisibilitySnapshot();
-                RestoreCameraTransform();
+                if (_boundCamera is not null && GodotObject.IsInstanceValid(_boundCamera))
+                {
+                    _boundCamera.Current = true;
+                }
+                RetireNode(ref _freezeFreeCam);
                 RetireNode(ref _mouseCaptureNode);
                 Input.MouseMode = Input.MouseModeEnum.Visible;
                 if (!_showLeakBoxes)
@@ -197,7 +184,7 @@ public static partial class Engine_CullingAudit
     }
 
     public static bool AnyActive =>
-        _deepAuditEnabled || _showOccluderWireframe || _showLeakBoxes || _freezeFreeCamActive || _hiZPreviewEnabled;
+        _deepAuditEnabled || _showLeakBoxes || _freezeFreeCamActive || _hiZPreviewEnabled;
 
     private readonly record struct FrozenNodeSnapshot(
         GeometryInstance3D Node,
@@ -219,7 +206,7 @@ public static partial class Engine_CullingAudit
 
     /// <summary>True when <paramref name="name"/> belongs to a Culling Audit debug visualizer node.</summary>
     internal static bool IsDebugOverlayNodeName(string name) =>
-        name is "DebugEmbreeOccluderWireframe" or "DebugCullingLeakBoxes" or "CullingAuditFreeCamInput" or "DebugFreezeFrustum";
+        name is "DebugCullingLeakBoxes" or "CullingAuditFreeCamInput" or "DebugFreezeFrustum" or "DebugFreezeFreeCam";
 
     private static ClassificationSummary _summary;
     private static LeakEntry[] _topLeaks = Array.Empty<LeakEntry>();
@@ -227,16 +214,12 @@ public static partial class Engine_CullingAudit
     private static long _lastVisTicks;
     private static ulong _lastProcessedAuditGen;
 
-    private static MeshInstance3D? _occluderWireNode;
-    private static bool _occluderWireDirty;
-    private static int _lastChunkCountSeen = -1;
     private static MeshInstance3D? _leakBoxesNode;
     private static ImmediateMesh? _leakImmediateMesh;
     private static FreeCamMouseCapture? _mouseCaptureNode;
 
     private static Camera3D? _boundCamera;
-    private static Transform3D _savedCameraTransform;
-    private static bool _hasSavedCameraTransform;
+    private static Camera3D? _freezeFreeCam;
     private static bool _freeCamNeedsCapture;
     private static Vector3 _freeCamPos;
     private static float _freeCamYaw;
@@ -324,13 +307,6 @@ public static partial class Engine_CullingAudit
             ConsumeAuditReadback();
         }
 
-        if (_showOccluderWireframe &&
-            (_occluderWireDirty || _lastChunkCountSeen != Engine_BuildingOccluders.MergedChunkCount ||
-             _occluderWireNode is null || !GodotObject.IsInstanceValid(_occluderWireNode)))
-        {
-            RebuildOccluderWireframe(regionRoot ?? (Node?)camera?.GetTree()?.Root);
-        }
-
         if ((_showLeakBoxes || _freezeFreeCamActive) &&
             (_lastVisTicks == 0 ||
              System.Diagnostics.Stopwatch.GetElapsedTime(_lastVisTicks, now).TotalSeconds >= VisualizerRefreshSec))
@@ -347,19 +323,45 @@ public static partial class Engine_CullingAudit
             return;
         }
 
+        Engine_Views.FrozenPrimaryOverride = camera;
+
         if (_mouseCaptureNode is null || !GodotObject.IsInstanceValid(_mouseCaptureNode))
         {
             _mouseCaptureNode = new FreeCamMouseCapture { Name = "CullingAuditFreeCamInput" };
             camera.GetTree().Root.AddChild(_mouseCaptureNode);
         }
 
+        if (_freezeFreeCam is null || !GodotObject.IsInstanceValid(_freezeFreeCam))
+        {
+            _freezeFreeCam = new Camera3D
+            {
+                Name = "DebugFreezeFreeCam",
+                TopLevel = true,
+                Fov = camera.Fov,
+                Near = camera.Near,
+                Far = camera.Far,
+                CullMask = camera.CullMask,
+                Environment = camera.Environment,
+                Attributes = camera.Attributes,
+                KeepAspect = camera.KeepAspect,
+                GlobalTransform = camera.GlobalTransform,
+            };
+            Node parent = camera.GetParent() ?? camera.GetTree().Root;
+            parent.AddChild(_freezeFreeCam);
+            _freezeFreeCam.Current = true;
+            _freeCamNeedsCapture = true;
+        }
+        else if (!_freezeFreeCam.Current)
+        {
+            _freezeFreeCam.Current = true;
+        }
+
         if (_freeCamNeedsCapture)
         {
             _freeCamNeedsCapture = false;
-            _savedCameraTransform = camera.GlobalTransform;
-            _hasSavedCameraTransform = true;
-            _freeCamPos = _savedCameraTransform.Origin;
-            Vector3 euler = _savedCameraTransform.Basis.GetEuler();
+            Transform3D startXform = camera.GlobalTransform;
+            _freeCamPos = startXform.Origin;
+            Vector3 euler = startXform.Basis.GetEuler();
             _freeCamYaw = euler.Y;
             _freeCamPitch = Math.Clamp(euler.X, -1.55f, 1.55f);
         }
@@ -378,18 +380,9 @@ public static partial class Engine_CullingAudit
         Vector2 mouseDelta = _mouseCaptureNode.AccumulatedMotion;
         _mouseCaptureNode.AccumulatedMotion = Vector2.Zero;
 
-        camera.GlobalTransform = Engine_FreeCamera.Step(
+        _freezeFreeCam.GlobalTransform = Engine_FreeCamera.Step(
             ref _freeCamPos, ref _freeCamYaw, ref _freeCamPitch,
             new Vector3(moveX, moveY, moveZ), Vector2.Zero, mouseDelta, delta, speed);
-    }
-
-    private static void RestoreCameraTransform()
-    {
-        if (_hasSavedCameraTransform && _boundCamera is not null && GodotObject.IsInstanceValid(_boundCamera))
-        {
-            _boundCamera.GlobalTransform = _savedCameraTransform;
-        }
-        _hasSavedCameraTransform = false;
     }
 
     private static void RunDeepSceneAudit(Node3D? regionRoot, Node? entitiesRoot)
@@ -517,7 +510,7 @@ public static partial class Engine_CullingAudit
                 Instances = mm.InstanceCount,
                 IsGuestEntity = guestSubtree,
                 IsMultiMesh = true,
-                NearOccluder = Engine_BuildingOccluders.Triangles > 0,
+                NearOccluder = Engine_VisibilityOracle.GetStats().HiZActive,
             });
             return;
         }
@@ -556,7 +549,7 @@ public static partial class Engine_CullingAudit
                 Instances = 1,
                 IsGuestEntity = guestSubtree,
                 IsMultiMesh = false,
-                NearOccluder = Engine_BuildingOccluders.Triangles > 0,
+                NearOccluder = Engine_VisibilityOracle.GetStats().HiZActive,
             });
             return;
         }
@@ -667,76 +660,6 @@ public static partial class Engine_CullingAudit
             BehindWallLeaks = leakCount,
             BehindWallLeakPrims = leakPrims,
         };
-    }
-
-    private static void RebuildOccluderWireframe(Node? parent)
-    {
-        _occluderWireDirty = false;
-        _lastChunkCountSeen = Engine_BuildingOccluders.MergedChunkCount;
-        RetireNode(ref _occluderWireNode);
-        if (parent is null || !GodotObject.IsInstanceValid(parent))
-        {
-            return;
-        }
-
-        List<(Engine_BuildingOccluders.OccluderChunkKey Key, Vector3[] Vertices, int[] Triangles)> chunks =
-            Engine_BuildingOccluders.GetMergedChunkGeometrySnapshot();
-        if (chunks.Count == 0)
-        {
-            return;
-        }
-
-        var st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Lines);
-        foreach ((Engine_BuildingOccluders.OccluderChunkKey key, Vector3[] verts, int[] tris) in chunks)
-        {
-            Color col = key.LayerHash != 0u
-                ? new Color(1.0f, 0.72f, 0.2f, 0.55f)
-                : new Color(0.15f, 0.88f, 1.0f, 0.45f);
-            st.SetColor(col);
-            for (int t = 0; t + 2 < tris.Length; t += 3)
-            {
-                int i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
-                if ((uint)i0 >= (uint)verts.Length || (uint)i1 >= (uint)verts.Length || (uint)i2 >= (uint)verts.Length)
-                {
-                    continue;
-                }
-
-                Vector3 v0 = verts[i0], v1 = verts[i1], v2 = verts[i2];
-                st.AddVertex(v0); st.AddVertex(v1);
-                st.AddVertex(v1); st.AddVertex(v2);
-                st.AddVertex(v2); st.AddVertex(v0);
-            }
-        }
-
-        ArrayMesh? lineMesh = st.Commit();
-        if (lineMesh is null)
-        {
-            return;
-        }
-
-        var mat = new StandardMaterial3D
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            VertexColorUseAsAlbedo = true,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            NoDepthTest = true,
-            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
-            RenderPriority = 1,
-            DistanceFadeMode = BaseMaterial3D.DistanceFadeModeEnum.PixelAlpha,
-            DistanceFadeMinDistance = 85.0f,
-            DistanceFadeMaxDistance = 40.0f,
-        };
-
-        _occluderWireNode = new MeshInstance3D
-        {
-            Name = "DebugEmbreeOccluderWireframe",
-            TopLevel = true,
-            Mesh = lineMesh,
-            MaterialOverride = mat,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        parent.AddChild(_occluderWireNode);
     }
 
     private static void RedrawLeakBoxes(Node? parent)
@@ -1041,14 +964,19 @@ public static partial class Engine_CullingAudit
     public static void Clear()
     {
         DeepAuditEnabled = false;
-        ShowOccluderWireframe = false;
         ShowLeakBoxes = false;
         FreezeFreeCamActive = false;
         HiZPreviewEnabled = false;
+        Engine_Views.FrozenPrimaryOverride = null;
+        if (_boundCamera is not null && GodotObject.IsInstanceValid(_boundCamera))
+        {
+            _boundCamera.Current = true;
+        }
+        RetireNode(ref _freezeFreeCam);
+        RetireNode(ref _mouseCaptureNode);
         _boundCamera = null;
         _lastAuditTicks = 0;
         _lastVisTicks = 0;
-        _lastChunkCountSeen = -1;
         _needsFreezeSnapshot = false;
         RestoreFrozenVisibilitySnapshot();
         _lastKnownOccludedIds.Clear();

@@ -663,8 +663,6 @@ public static class SettingMetadata
         Refii.Models.Engine_MobileCutoutPrepass.Key,
         Refii.Models.Engine_VertexLitProps.NoSpecularKey, Refii.Models.Engine_VertexLitProps.Key,
         "stable_light_counts", "stable_light_counts_sentinel",
-        Refii.Level.Engine_BuildingOccluders.MetresKey, Refii.Level.Engine_BuildingOccluders.RaysKey,
-        Refii.Level.Engine_BuildingOccluders.BuildQualityKey,
     };
 
     /// <summary>Player-friendly labels and plain descriptions used on touch layouts and in shared queries.</summary>
@@ -892,14 +890,6 @@ public static class SettingMetadata
         [Refii.Core.Engine_MemoryTier.NonBlockingKey] = ("Background memory clean-up", "Cleans up memory without pausing the game where it can."),
         [Refii.Core.Engine_MemoryTier.CeilingKey] = ("Loading memory ceiling", "Megabytes the memory manager may hold during a load before it cleans up."),
         ["stable_light_counts_sentinel"] = ("Steady lamp shaders (check)", "A check for the steady lamp shaders. Leave as it is."),
-        [Refii.Level.Engine_BuildingOccluders.Key] = ("Hide what buildings block",
-            "Skips drawing what town walls hide. On costs some processor time everywhere; Auto only near buildings. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.MetresKey] = ("Building culling distance",
-            "With Auto, hiding starts when a building is this many metres away. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.RaysKey] = ("Building culling detail",
-            "How finely hidden things are found. Lower costs less processor time but hides less. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.BuildQualityKey] = ("Building culling build",
-            "How carefully buildings are prepared for hiding, 0 to 2. Applies the next time you start the game."),
         ["prop_draw_distance_scale"] = ("Scenery draw distance", "How far placed scenery is drawn, against the original game's distances."),
         ["prop_fade_fraction"] = ("Scenery fade", "The last share of a scenery object's distance over which it fades out instead of popping."),
         ["prop_cull_min_pixels"] = ("Smallest object drawn", "Objects smaller than this many pixels tall stop drawing. 0 draws them all. Takes effect at the next start."),
@@ -1233,19 +1223,6 @@ public static class SettingMetadata
             ["cull_back_faces"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Solid Surface Back-Face Culling",
                 Order: 820),
-            [Refii.Level.Engine_BuildingOccluders.Key] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Town Building Occlusion Culling",
-                "Experimental: skips geometry hidden behind solid town walls.",
-                Order: 830),
-            [Refii.Level.Engine_BuildingOccluders.MetresKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Distance",
-                null, new NumericRange(5, 500, 5, " m"), Order: 831),
-            [Refii.Level.Engine_BuildingOccluders.RaysKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Detail",
-                null, new NumericRange(32, 2048, 32), Order: 832),
-            [Refii.Level.Engine_BuildingOccluders.BuildQualityKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Build Quality",
-                null, new NumericRange(0, 2, 1), Order: 833),
             ["fx_live_effects"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Dynamic Combat & Spell Particle FX",
                 Order: 840),

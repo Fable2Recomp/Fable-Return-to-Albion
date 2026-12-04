@@ -230,7 +230,7 @@ public static partial class Engine_LevelProps
 
     /// <summary>The cell a block's placements batch by: the foliage cell for ground foliage when set,
     /// the prop cell (<see cref="PropCellKey"/>) for everything else when set, or
-    /// <see cref="UrbanPropCellMetres"/> (16 m) when Embree occlusion culling is enabled on rigid props.</summary>
+    /// <see cref="UrbanPropCellMetres"/> (16 m) when unified GPU Hi-Z culling is enabled on rigid props.</summary>
     private static float CellMetresFor(PropBlockBuild block, float foliageCells, float propCells = 0f)
     {
         if (block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(block.ModelPath))
@@ -243,7 +243,7 @@ public static partial class Engine_LevelProps
             return propCells;
         }
 
-        return Engine_BuildingOccluders.Enabled && block.ModelClass != PropModelClass.Tree
+        return Engine_StaticHiZCuller.Enabled && block.ModelClass != PropModelClass.Tree
             ? UrbanPropCellMetres
             : BatchCellMetres;
     }

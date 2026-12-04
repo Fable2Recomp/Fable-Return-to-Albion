@@ -1015,7 +1015,6 @@ public partial class Engine_PropStreamer : Node3D
 
         Engine_PropFade.Tick();
         Engine_PropFarShading.Tick(GetViewport()?.GetCamera3D());
-        Engine_BuildingOccluders.Pump();
 
         long drainFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         DrainVertexBakes();
@@ -1158,8 +1157,8 @@ public partial class Engine_PropStreamer : Node3D
         PublishProgress();
 
         // Keep processing until every bake has drained, every ambient variant is bound,
-        // queued building occluders finish placing, and the last arrival has dithered in.
-        if (_bakesInFlight != 0 || _ambientRetries.Count != 0 || Engine_PropFade.Fading || Engine_BuildingOccluders.HasPending)
+        // and the last arrival has dithered in.
+        if (_bakesInFlight != 0 || _ambientRetries.Count != 0 || Engine_PropFade.Fading)
         {
             return;
         }
@@ -1738,19 +1737,21 @@ public partial class Engine_PropStreamer : Node3D
 
             long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
             ApplyVisibilityRange(instance, mesh);
+            bool upgradedToIndirect = false;
             if (instance is MultiMeshInstance3D indirectCandidate &&
                 indirectCandidate.HasMeta(Engine_LevelProps.IndirectFoliageEligibleMeta) &&
                 Engine_PropShadow.StatedTransforms(indirectCandidate.Multimesh) is { } statedLocal)
             {
                 float[]? stagedSlots = Engine_GpuIndirectFoliage.ConsumeStagedBuffer(indirectCandidate.Multimesh);
-                if (!Engine_GpuIndirectFoliage.TryUpgradeBatch(
+                upgradedToIndirect = Engine_GpuIndirectFoliage.TryUpgradeBatch(
                         indirectCandidate, mesh, statedLocal, stagedSlots, indirectCandidate.VisibilityRangeEnd,
-                        indirectCandidate.Name.ToString()))
+                        indirectCandidate.Name.ToString());
+                if (!upgradedToIndirect)
                 {
                     GD.PushWarning($"[indirect-foliage] upgrade failed for {indirectCandidate.Name} ({statedLocal.Length} instances); falling back to static MultiMesh.");
                 }
             }
-            AddBuildingOccluder(instance, mesh, path);
+            RegisterStaticHiZProp(instance, mesh, path, upgradedToIndirect);
             Refii.Models.Engine_ClassicBillboards.Register(instance, mesh);
             Engine_TreeCards.Register(instance, mesh);
             Engine_PropFarShading.Register(instance, mesh);
@@ -2025,10 +2026,6 @@ public partial class Engine_PropStreamer : Node3D
                 {
                     Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out _);
                 }
-                if (Engine_BuildingOccluders.Enabled && !SwaysInWind(mesh))
-                {
-                    Engine_BuildingOccluders.PrepareForProp(mesh, virtualPath);
-                }
 
                 return mesh;
             }
@@ -2069,80 +2066,46 @@ public partial class Engine_PropStreamer : Node3D
         Refii.Core.Engine_MemoryTier.IsLowRam || System.Environment.ProcessorCount <= 4;
 
     /// <summary>
-    /// Queues a streamed building prop for its occluders under <c>occlusion_culling</c>
-    /// (<see cref="Engine_BuildingOccluders"/>); anything else, or the setting off, does nothing.
+    /// Registers a streamed prop single or MultiMesh batch with unified GPU Hi-Z culling
+    /// (<see cref="Engine_StaticHiZCuller"/>).
     /// </summary>
-    private static void AddBuildingOccluder(GeometryInstance3D instance, Mesh mesh, string path)
+    private static void RegisterStaticHiZProp(
+        GeometryInstance3D instance,
+        Mesh mesh,
+        string path,
+        bool upgradedToIndirect)
     {
-        if (!Engine_BuildingOccluders.Enabled)
+        if (upgradedToIndirect || !Engine_StaticHiZCuller.Enabled)
         {
             return;
         }
 
-        bool? uniformEligible = null;
-        byte[]? perInstanceMask = null;
-        if (instance.HasMeta(StaticOccluderEligibleMeta))
+        Transform3D worldXform = instance.IsInsideTree() ? instance.GlobalTransform : instance.Transform;
+        bool isBatch = instance is MultiMeshInstance3D;
+        Aabb localAabb;
+        if (instance is MultiMeshInstance3D multi && multi.Multimesh is { } mm)
         {
-            Variant meta = instance.GetMeta(StaticOccluderEligibleMeta);
-            if (meta.VariantType == Variant.Type.Bool)
-            {
-                uniformEligible = meta.AsBool();
-                if (!uniformEligible.Value)
-                {
-                    return;
-                }
-            }
-            else if (meta.VariantType == Variant.Type.PackedByteArray)
-            {
-                perInstanceMask = meta.AsByteArray();
-            }
+            localAabb = mm.CustomAabb.Size.LengthSquared() > 1e-4f
+                ? mm.CustomAabb
+                : mesh.GetAabb();
         }
-        else if (instance.HasMeta(RecordsMeta))
+        else
         {
-            // Guest-mutable MultiMesh batches without eligibility metadata remain excluded.
+            localAabb = mesh.GetAabb();
+        }
+
+        if (localAabb.Size.LengthSquared() <= 1e-6f)
+        {
             return;
         }
 
-        bool isFoliage = instance.Name.ToString().StartsWith("foliage", StringComparison.OrdinalIgnoreCase);
-        bool sways = mesh is ArrayMesh arrayMesh && SwaysInWind(arrayMesh);
-        IReadOnlyList<Transform3D>? placements = instance is MultiMeshInstance3D placed
-            ? Engine_PropShadow.StatedTransforms(placed.Multimesh) ?? BatchTransforms(placed.Multimesh)
-            : null;
-        if (placements is not null)
+        uint recordHash = 0u;
+        if (instance is MeshInstance3D && instance.HasMeta(RecordMeta))
         {
-            placements = FilterOccluderPlacements(
-                placements, uniformEligible, perInstanceMask, instance.HasMeta(RecordsMeta));
-            if (placements is null || placements.Count == 0)
-            {
-                return;
-            }
+            recordHash = (uint)instance.GetMeta(RecordMeta).AsInt64();
         }
 
-        Transform3D classifyTransform = placements is { Count: > 0 } ? placements[0] : instance.Transform;
-        Engine_BuildingOccluders.OccluderKind kind =
-            Engine_BuildingOccluders.ClassifyProp(path, mesh.GetAabb(), classifyTransform, isFoliage, sways);
-        if (kind != Engine_BuildingOccluders.OccluderKind.None)
-        {
-            Engine_BuildingOccluders.Add(instance, mesh, placements, kind);
-        }
-    }
-
-    /// <summary>A batch's instance transforms read back from its buffer (one render-thread sync).</summary>
-    private static Transform3D[] BatchTransforms(MultiMesh batch)
-    {
-        int count = batch.InstanceCount;
-        float[] buffer = count > 0 ? Refii.Core.Engine_ServerSyncs.Buffer(batch) : Array.Empty<float>();
-        int stride = count > 0 ? buffer.Length / count : 0;
-        var placed = new Transform3D[stride >= 12 ? count : 0];
-        for (int i = 0; i < placed.Length; i++)
-        {
-            int o = i * stride;
-            placed[i] = new Transform3D(
-                new Vector3(buffer[o], buffer[o + 4], buffer[o + 8]),
-                new Vector3(buffer[o + 1], buffer[o + 5], buffer[o + 9]),
-                new Vector3(buffer[o + 2], buffer[o + 6], buffer[o + 10]),
-                new Vector3(buffer[o + 3], buffer[o + 7], buffer[o + 11]));
-        }
-        return placed;
+        Aabb worldAabb = worldXform * localAabb;
+        Engine_StaticHiZCuller.RegisterProp(instance, path, worldAabb, isBatch, recordHash, upgradedToIndirect);
     }
 }

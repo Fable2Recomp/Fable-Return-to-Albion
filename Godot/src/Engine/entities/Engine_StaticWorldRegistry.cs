@@ -382,17 +382,12 @@ public static class Engine_StaticWorldRegistry
         return true;
     }
 
-    /// <summary>Forwards layer activation changes cleanly to both VFS props and isolated Embree occluder chunks.</summary>
+    /// <summary>Applies layer activation changes to tracked VFS static props.</summary>
     public static void NotifyLayerStateChanged(uint layerHash, bool active)
     {
         if (layerHash == 0u || AlwaysOnLayers.Contains(layerHash))
         {
             return;
-        }
-
-        if (!Engine_AppRoot.IsTestHost)
-        {
-            Engine_BuildingOccluders.SetLayerOccluderActive(layerHash, active);
         }
 
         if (!RecordsByLayer.TryGetValue(layerHash, out List<uint>? recs))

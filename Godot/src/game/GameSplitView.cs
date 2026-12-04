@@ -235,7 +235,7 @@ public partial class GameSplitView : CanvasLayer
 				ScreenSpaceAA = window.ScreenSpaceAA,
 				UseTaa = window.UseTaa,
 				UseDebanding = window.UseDebanding,
-				UseOcclusionCulling = Refii.Level.Engine_BuildingOccluders.Enabled && Refii.Level.Engine_BuildingOccluders.IsActive,
+				UseOcclusionCulling = false,
 				Scaling3DMode = window.Scaling3DMode,
 				Scaling3DScale = window.Scaling3DScale,
 				PositionalShadowAtlasSize = window.PositionalShadowAtlasSize,

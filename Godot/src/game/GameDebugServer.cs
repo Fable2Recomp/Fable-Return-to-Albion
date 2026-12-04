@@ -2142,19 +2142,9 @@ public partial class GameDebugServer : Node
 					Refii.Core.Engine_CullingAudit.DeepAuditEnabled = da.GetBoolean();
 				}
 
-				// Occlusion culling from the buildings' occluders (`occlusion_culling`), off and back on.
-				if (root.TryGetProperty("occlusionCulling", out JsonElement oc))
+				if (root.TryGetProperty("staticHiZ", out JsonElement shz) && shz.ValueKind != JsonValueKind.Null)
 				{
-					if (oc.ValueKind == JsonValueKind.True || oc.ValueKind == JsonValueKind.False)
-					{
-						bool on = oc.ValueKind == JsonValueKind.True;
-						Refii.Level.Engine_BuildingOccluders.ManualOverride = on;
-						GetViewport().UseOcclusionCulling = on;
-					}
-					else if (oc.ValueKind == JsonValueKind.Null)
-					{
-						Refii.Level.Engine_BuildingOccluders.ManualOverride = null;
-					}
+					Refii.Level.Engine_StaticHiZCuller.Enabled = shz.GetBoolean();
 				}
 
 				if (root.TryGetProperty("reflections", out JsonElement rf) && rf.ValueKind != JsonValueKind.Null)
@@ -2408,15 +2398,10 @@ public partial class GameDebugServer : Node
 					["vrs"] = GetViewport().VrsMode.ToString(),
 					["hdr2d"] = GetViewport().UseHdr2D,
 					["reflections"] = Refii.Level.Engine_WaterReflection.Enabled,
-					["occlusionCulling"] = GetViewport().UseOcclusionCulling,
 					["mipBias"] = GetViewport().TextureMipmapBias,
 					["aniso"] = GetViewport().AnisotropicFilteringLevel.ToString(),
-					["occluders"] = Refii.Level.Engine_BuildingOccluders.Placed,
-					["occluderChunks"] = Refii.Level.Engine_BuildingOccluders.MergedChunkCount,
-					["occluderTriangles"] = Refii.Level.Engine_BuildingOccluders.Triangles,
-					["occluderArchTriangles"] = Refii.Level.Engine_BuildingOccluders.ArchitectureTriangles,
-					["occluderTerrainTriangles"] = Refii.Level.Engine_BuildingOccluders.TerrainTriangles,
-					["occluderDroppedByBudget"] = Refii.Level.Engine_BuildingOccluders.DroppedByBudget,
+					["staticHiZ"] = Refii.Level.Engine_StaticHiZCuller.GetStats(),
+					["deepAudit"] = Refii.Core.Engine_CullingAudit.DeepAuditEnabled,
 					["indirectFoliageBatches"] = Refii.Level.Engine_GpuIndirectFoliage.ActiveBatchCount,
 					["indirectFoliageInstances"] = Refii.Level.Engine_GpuIndirectFoliage.TotalIndirectInstances,
 					["indirectFoliageDiagnostics"] = Refii.Level.Engine_GpuIndirectFoliage.DiagnosticsReadbackEnabled
@@ -2433,6 +2418,152 @@ public partial class GameDebugServer : Node
 					["refreshHz"] = DisplayServer.ScreenGetRefreshRate(
 						DisplayServer.WindowGetCurrentScreen((int)DisplayServer.MainWindowId)),
 				}));
+			}
+
+			case "culling":
+			{
+				if (root.TryGetProperty("deepAudit", out JsonElement daEl) && daEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_CullingAudit.DeepAuditEnabled = daEl.GetBoolean();
+				if (root.TryGetProperty("freezeFreeCam", out JsonElement ffEl) && ffEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_CullingAudit.FreezeFreeCamActive = ffEl.GetBoolean();
+				if (root.TryGetProperty("showBoxes", out JsonElement sbEl) && sbEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_CullingAudit.ShowLeakBoxes = sbEl.GetBoolean();
+				if (root.TryGetProperty("showVisible", out JsonElement svEl) && svEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_CullingAudit.ShowVisibleBoxes = svEl.GetBoolean();
+				if (root.TryGetProperty("showCulled", out JsonElement scEl) && scEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_CullingAudit.ShowCulledBoxes = scEl.GetBoolean();
+				if (root.TryGetProperty("showLeaks", out JsonElement slEl) && slEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_CullingAudit.ShowLeakBoxesFilter = slEl.GetBoolean();
+				if (root.TryGetProperty("showLights", out JsonElement sltEl) && sltEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_CullingAudit.ShowLightBoxes = sltEl.GetBoolean();
+				if (root.TryGetProperty("boxRangeMetres", out JsonElement brEl) && brEl.ValueKind == JsonValueKind.Number)
+					Refii.Core.Engine_CullingAudit.BoxRangeMetres = (float)brEl.GetDouble();
+				if (root.TryGetProperty("staticHiZ", out JsonElement stEl) && stEl.ValueKind != JsonValueKind.Null)
+					Refii.Level.Engine_StaticHiZCuller.Enabled = stEl.GetBoolean();
+				if (root.TryGetProperty("indirectFoliage", out JsonElement ifEl) && ifEl.ValueKind != JsonValueKind.Null)
+					Refii.Level.Engine_GpuIndirectFoliage.Enabled = ifEl.GetBoolean();
+				if (root.TryGetProperty("hiZDisable", out JsonElement hzEl) && hzEl.ValueKind != JsonValueKind.Null)
+					Refii.Core.Engine_VisibilityOracle.DebugDisableHiZ = hzEl.GetBoolean();
+
+				Viewport vp = GetViewport();
+				Refii.Core.Engine_RenderStats.Sample renderStats = Refii.Core.Engine_RenderStats.Of(vp);
+
+				Refii.Core.Engine_VisibilityOracle.OracleStats oracle = Refii.Core.Engine_VisibilityOracle.GetStats();
+				Refii.Core.Engine_VisibilityOracle.CategoryBreakdown[] categories = Refii.Core.Engine_VisibilityOracle.GetCategoryBreakdowns();
+				Refii.Level.Engine_StaticHiZCuller.StaticHiZStats staticHiZ = Refii.Level.Engine_StaticHiZCuller.GetStats();
+				Refii.Core.Engine_CullingAudit.DebugReport audit = Refii.Core.Engine_CullingAudit.GetReport();
+				List<Refii.Level.Engine_GpuIndirectFoliage.BatchDiagnostic> foliageBatches =
+					Refii.Level.Engine_GpuIndirectFoliage.DiagnosticsReadbackEnabled
+						? Refii.Level.Engine_GpuIndirectFoliage.GetBatchDiagnostics()
+						: new List<Refii.Level.Engine_GpuIndirectFoliage.BatchDiagnostic>();
+
+				int folTotal = 0, folDrawn = 0;
+				for (int i = 0; i < foliageBatches.Count; i++)
+				{
+					folTotal += foliageBatches[i].TotalInstances;
+					folDrawn += foliageBatches[i].DrawnInstances;
+				}
+				float folCulledPct = folTotal > 0 ? System.MathF.Max(0f, (folTotal - folDrawn) * 100f / folTotal) : 0f;
+
+				var topLeaks = new List<Dictionary<string, object?>>(System.Math.Min(audit.TopLeaks.Length, 10));
+				for (int i = 0; i < audit.TopLeaks.Length && i < 10; i++)
+				{
+					Refii.Core.Engine_CullingAudit.LeakEntry l = audit.TopLeaks[i];
+					topLeaks.Add(new Dictionary<string, object?>
+					{
+						["name"] = l.Name,
+						["category"] = l.Category,
+						["distanceMetres"] = l.DistanceMetres,
+						["estimatedPrims"] = l.EstimatedPrims,
+						["instances"] = l.Instances,
+						["reason"] = l.Reason,
+					});
+				}
+
+				return Ok(new Dictionary<string, object?>
+				{
+					["cullingMode"] = "unified_gpu_hiz",
+					["renderer"] = RenderingServer.GetCurrentRenderingMethod(),
+					["render"] = new Dictionary<string, object?>
+					{
+						["drawCalls"] = renderStats.VisibleCalls,
+						["primitives"] = renderStats.VisiblePrims,
+						["objectsInFrame"] = renderStats.VisibleObjects,
+						["shadowCalls"] = renderStats.ShadowCalls,
+						["shadowPrimitives"] = renderStats.ShadowPrims,
+						["shadowObjects"] = renderStats.ShadowObjects,
+						["gpuMs"] = renderStats.GpuMs,
+					},
+					["hiZ"] = new Dictionary<string, object?>
+					{
+						["enabled"] = Refii.Core.Engine_VisibilityOracle.Enabled,
+						["active"] = oracle.HiZActive,
+						["bypassFrames"] = oracle.BypassFrames,
+						["debugDisabled"] = Refii.Core.Engine_VisibilityOracle.DebugDisableHiZ,
+						["registered"] = oracle.Registered,
+						["highWater"] = oracle.HighWaterSlot,
+						["maxSlots"] = Refii.Core.Engine_VisibilityOracle.MaxSlots,
+						["categories"] = categories,
+					},
+					["staticHiZ"] = new Dictionary<string, object?>
+					{
+						["enabled"] = staticHiZ.Enabled,
+						["trackedTotal"] = staticHiZ.TrackedTotal,
+						["trackedProps"] = staticHiZ.TrackedProps,
+						["trackedBatches"] = staticHiZ.TrackedBatches,
+						["trackedTerrain"] = staticHiZ.TrackedTerrain,
+						["hiddenCount"] = staticHiZ.HiddenCount,
+					},
+					["indirectFoliage"] = new Dictionary<string, object?>
+					{
+						["enabled"] = Refii.Level.Engine_GpuIndirectFoliage.Enabled,
+						["supported"] = Refii.Level.Engine_GpuIndirectFoliage.IsRuntimeSupported,
+						["activeBatches"] = Refii.Level.Engine_GpuIndirectFoliage.ActiveBatchCount,
+						["totalInstances"] = Refii.Level.Engine_GpuIndirectFoliage.TotalIndirectInstances,
+						["drawnInstances"] = folDrawn,
+						["culledPercent"] = folCulledPct,
+						["batches"] = foliageBatches,
+					},
+					["volumetrics"] = new Dictionary<string, object?>
+					{
+						["activeShafts"] = Refii.Lighting.Engine_LightShadowBudget.ActiveVolumetricShafts,
+						["hiZCulledShafts"] = Refii.Lighting.Engine_LightShadowBudget.HiZCulledVolumetricShafts,
+						["activeMist"] = Refii.Level.Engine_ModernMist.ActiveMistVolumes,
+						["hiZCulledMist"] = Refii.Level.Engine_ModernMist.HiZCulledMistVolumes,
+					},
+					["waterReflections"] = new Dictionary<string, object?>
+					{
+						["totalBodies"] = Refii.Level.Engine_WaterReflection.TotalWaterBodies,
+						["activePasses"] = Refii.Level.Engine_WaterReflection.ActivePlanarReflectionPasses,
+						["hiZCulledBodies"] = Refii.Level.Engine_WaterReflection.HiZCulledWaterBodies,
+					},
+					["shadows"] = new Dictionary<string, object?>
+					{
+						["oracleShadowCulled"] = GameEntities.OracleShadowCulledCount,
+						["casterReachSuppressed"] = Refii.Lighting.Engine_ShadowReach.Suppressed,
+						["casterReachConsidered"] = Refii.Lighting.Engine_ShadowReach.Considered,
+					},
+					["deepAudit"] = new Dictionary<string, object?>
+					{
+						["enabled"] = audit.DeepAuditEnabled,
+						["trackedCount"] = audit.Summary.AuditedCount,
+						["totalNodes"] = audit.Summary.TotalNodes,
+						["leakCount"] = audit.Summary.BehindWallLeaks,
+						["leakPrimitives"] = audit.Summary.BehindWallLeakPrims,
+						["topLeaks"] = topLeaks,
+					},
+					["visualizers"] = new Dictionary<string, object?>
+					{
+						["freezeFreeCam"] = Refii.Core.Engine_CullingAudit.FreezeFreeCamActive,
+						["showBoxes"] = Refii.Core.Engine_CullingAudit.ShowLeakBoxes,
+						["showVisible"] = Refii.Core.Engine_CullingAudit.ShowVisibleBoxes,
+						["showCulled"] = Refii.Core.Engine_CullingAudit.ShowCulledBoxes,
+						["showLeaks"] = Refii.Core.Engine_CullingAudit.ShowLeakBoxesFilter,
+						["showLights"] = Refii.Core.Engine_CullingAudit.ShowLightBoxes,
+						["boxRangeMetres"] = Refii.Core.Engine_CullingAudit.BoxRangeMetres,
+						["hiZPreview"] = Refii.Core.Engine_CullingAudit.HiZPreviewEnabled,
+					},
+				});
 			}
 
 			case "guestrender":

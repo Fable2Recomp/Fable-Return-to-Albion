@@ -6054,6 +6054,13 @@ public partial class GameEntities : Node3D
                     continue;
                 }
 
+                if (!isPrincipal &&
+                    _visibilitySlots.TryGetValue(addr, out int visSlot) && visSlot >= 0 &&
+                    Refii.Core.Engine_VisibilityOracle.Query(visSlot) == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+                {
+                    continue;
+                }
+
                 if (!_written.TryGetValue(addr, out (MeshInstance3D Node, Transform3D Drawn) written))
                 {
                     continue;
@@ -7090,6 +7097,9 @@ public partial class GameEntities : Node3D
 
     private readonly Dictionary<uint, int> _visibilitySlots = new();
     private readonly HashSet<uint> _oracleShadowCulled = new();
+
+    /// <summary>Live count of non-principal skinned NPCs currently shadow-culled by the Hi-Z oracle.</summary>
+    public static int OracleShadowCulledCount => Current is { } current ? current._oracleShadowCulled.Count : 0;
 
     /// <summary>Returns the <see cref="Refii.Core.Engine_VisibilityOracle"/> slot shared by <paramref name="address"/>, or -1.</summary>
     public static int TryGetVisibilitySlot(uint address) =>

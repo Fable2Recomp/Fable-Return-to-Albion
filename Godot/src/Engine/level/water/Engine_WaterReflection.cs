@@ -66,7 +66,12 @@ public sealed partial class Engine_WaterReflection : Node
         public bool IsOcean;
         public bool EligibleForModernMirror;
         public bool MirrorActiveOnReaders;
+        public int VisibilitySlot = -1;
     }
+
+    public static int TotalWaterBodies { get; private set; }
+    public static int ActivePlanarReflectionPasses { get; private set; }
+    public static int HiZCulledWaterBodies { get; private set; }
 
     private const float MinModernMirrorAreaMetresSq = 64f;
 
@@ -361,6 +366,28 @@ public sealed partial class Engine_WaterReflection : Node
 
         SyncQuality();
         SyncVistaOceanClip();
+        foreach (Body body in _bodies)
+        {
+            if (body.IsOcean)
+            {
+                continue;
+            }
+
+            Aabb merged = body.SurfaceBounds;
+            for (int i = 0; i < body.SharerBounds.Count; i++)
+            {
+                merged = merged.Merge(body.SharerBounds[i]);
+            }
+
+            Vector3 halfExt = (merged.Size * 0.5f) + new Vector3(0.5f, 1.5f, 0.5f);
+            body.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
+                Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Water,
+                merged.GetCenter(),
+                halfExt,
+                nearGuardMetres: 10.0f,
+                farDistanceMetres: 400.0f);
+        }
+        TotalWaterBodies = _bodies.Count;
 
         if (_bodies.Count != 0)
         {
@@ -398,6 +425,11 @@ public sealed partial class Engine_WaterReflection : Node
         Refii.Core.Engine_Views.ViewsChanged -= SyncViews;
         foreach (Body body in _bodies)
         {
+            if (body.VisibilitySlot >= 0)
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(body.VisibilitySlot);
+                body.VisibilitySlot = -1;
+            }
             foreach (ShaderMaterial reader in body.Readers)
             {
                 if (!GodotObject.IsInstanceValid(reader))
@@ -426,6 +458,9 @@ public sealed partial class Engine_WaterReflection : Node
 
         ClearMirrorClipGlobals();
         _bodies.Clear();
+        TotalWaterBodies = 0;
+        ActivePlanarReflectionPasses = 0;
+        HiZCulledWaterBodies = 0;
         _vistaOcean = null;
         _vistaOceanHeight = 0f;
         _view = null;
@@ -835,6 +870,14 @@ public sealed partial class Engine_WaterReflection : Node
         screen = new Vector2(TileSize, TileSize);
         if (view == 0)
         {
+            if (Refii.Core.Engine_Views.FrozenPrimaryOverride is { } frozen &&
+                GodotObject.IsInstanceValid(frozen))
+            {
+                camera = frozen;
+                screen = frozen.GetViewport()?.GetVisibleRect().Size ?? screen;
+                return true;
+            }
+
             if (Refii.Core.Engine_Views.FirstViewport is { } first && first.GetCamera3D() is { } own)
             {
                 camera = own;
@@ -906,6 +949,7 @@ public sealed partial class Engine_WaterReflection : Node
         // rendering them all every frame cost more than the frame itself. `Once` renders on
         // the next frame and keeps the texture, so the others show their last mirror.
         int candidates = 0;
+        int hiZCulled = 0;
         MirrorRig? chosen = null;
         Body? chosenBody = null;
         for (int i = 0; i < _bodies.Count; ++i)
@@ -929,6 +973,13 @@ public sealed partial class Engine_WaterReflection : Node
                         break;
                     }
                 }
+            }
+            if (seen && view == 0 && !body.IsOcean && body.VisibilitySlot >= 0 &&
+                Refii.Core.Engine_VisibilityOracle.Query(body.VisibilitySlot) ==
+                    Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+            {
+                seen = false;
+                hiZCulled++;
             }
             if (!seen)
             {
@@ -972,6 +1023,12 @@ public sealed partial class Engine_WaterReflection : Node
         }
 
         _turn[view] = candidates == 0 ? _turn[view] : (_turn[view] + 1) % _bodies.Count;
+        if (view == 0)
+        {
+            TotalWaterBodies = _bodies.Count;
+            ActivePlanarReflectionPasses = chosen is not null ? 1 : 0;
+            HiZCulledWaterBodies = hiZCulled;
+        }
         if (chosen is null || chosenBody is null)
         {
             return;

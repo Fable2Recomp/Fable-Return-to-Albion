@@ -30,12 +30,22 @@ public sealed class CullingDiagnosticsAndP4aTests
         };
 
     [TestCase]
-    public void OccluderBudgets_SplitArchitectureAndTerrainAndTightenSimplify()
+    public void VisibilityOracle_UnifiedPoolAnd7CategoriesWorkAcrossPlatforms()
     {
-        AssertThat(Engine_BuildingOccluders.MaxArchitectureOccluderTriangles).IsEqual(64_000L);
-        AssertThat(Engine_BuildingOccluders.MaxTerrainOccluderTriangles).IsEqual(16_000L);
-        AssertThat(Engine_BuildingOccluders.MaxRegionOccluderTriangles).IsEqual(80_000L);
-        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(180);
+        AssertThat(Engine_VisibilityOracle.MaxSlots).IsEqual(4096);
+        AssertThat(Engine_VisibilityOracle.BitWordCount).IsEqual(128);
+        AssertThat(Engine_Views.FrozenPrimaryOverride).IsNull();
+
+        // Building exteriors, shadows-only proxies, indirect foliage, and <0.5m clutter are exempt from static Hi-Z hiding.
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/buildings/bw/exterior.mdl", new Vector3(10f, 8f, 10f), false, false)).IsTrue();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/barrel.mdl", new Vector3(1f, 1f, 1f), isShadowsOnly: true, false)).IsTrue();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/foliage/fern.mdl", new Vector3(1f, 1f, 1f), false, isIndirectFoliage: true)).IsTrue();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/cup.mdl", new Vector3(0.2f, 0.2f, 0.2f), false, false)).IsTrue();
+
+        // Building interiors, standard props, and terrain chunks participate in static GPU Hi-Z culling.
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/buildings/bw/interior.mdl", new Vector3(8f, 4f, 8f), false, false)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/market_stall.mdl", new Vector3(3f, 2.5f, 2f), false, false)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ(null, new Vector3(32f, 12f, 32f), false, false, isTerrain: true)).IsFalse();
     }
 
     [TestCase]
@@ -65,11 +75,13 @@ public sealed class CullingDiagnosticsAndP4aTests
             _ = Engine_VisibilityOracle.Query(slotLight);
 
             Engine_VisibilityOracle.CategoryBreakdown[] rows = Engine_VisibilityOracle.GetCategoryBreakdowns();
-            AssertThat(rows.Length).IsEqual(5);
+            AssertThat(rows.Length).IsEqual(7);
             AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Character].Total).IsEqual(1);
             AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Character].VisibleNear).IsEqual(1);
             AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Light].Total).IsEqual(1);
             AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Light].VisibleFar).IsEqual(1);
+            AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Volumetric].Category).IsEqual(Engine_VisibilityOracle.VisibilityCategory.Volumetric);
+            AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Water].Category).IsEqual(Engine_VisibilityOracle.VisibilityCategory.Water);
 
             // Audit buffer stays off when DeepAuditEnabled == false
             Span<Engine_VisibilityOracle.GpuQueryBounds> queries = stackalloc Engine_VisibilityOracle.GpuQueryBounds[2];
@@ -273,9 +285,9 @@ public sealed class CullingDiagnosticsAndP4aTests
     }
 
     [TestCase]
-    public void CullingAudit_BoxFiltersDebugNodeExclusionAndFallbackInscribedBoxWork()
+    public void CullingAudit_BoxFiltersDebugNodeExclusionAndInputIsolationWork()
     {
-        AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("DebugEmbreeOccluderWireframe")).IsTrue();
+        AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("DebugFreezeFreeCam")).IsTrue();
         AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("DebugCullingLeakBoxes")).IsTrue();
         AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("CullingAuditFreeCamInput")).IsTrue();
         AssertThat(Engine_CullingAudit.IsDebugOverlayNodeName("BowerstoneTownhouse")).IsFalse();
@@ -299,18 +311,6 @@ public sealed class CullingDiagnosticsAndP4aTests
             Engine_CullingAudit.BoxRangeMetres = prevRange;
             Engine_CullingAudit.Clear();
         }
-
-        // Large building produces conservative inset box
-        Aabb? bldg = Engine_BuildingOccluders.TryBuildFallbackInscribedBox(
-            new Aabb(new Vector3(0f, 0f, 0f), new Vector3(10f, 8f, 6f)));
-        AssertThat(bldg.HasValue).IsTrue();
-        AssertThat(bldg!.Value.Size.X).IsEqual(9.7f);
-        AssertThat(bldg.Value.Position.X).IsEqual(0.15f);
-
-        // Tiny clutter returns null (never wastes occluder triangles)
-        Aabb? clutter = Engine_BuildingOccluders.TryBuildFallbackInscribedBox(
-            new Aabb(Vector3.Zero, new Vector3(0.4f, 0.4f, 0.4f)));
-        AssertThat(clutter.HasValue).IsFalse();
 
         // GameInput blocks hero control when FreezeFreeCamActive is active even when dev menu is pinned
         AssertThat(GameInput.ShouldBlockGuestInput(devMenuBlocks: false, photoModeActive: false, freezeFreeCamActive: true)).IsTrue();
