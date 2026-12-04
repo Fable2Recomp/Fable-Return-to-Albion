@@ -53,3 +53,22 @@ def elements(args):
     if not match:
         return {"ok": False, "error": "elements needs a match — it will not dump every book"}
     return ask({"op": "elements", "match": match, "limit": args.get("limit", 40)}, timeout=15.0)
+
+
+@tool(
+    "refii_hud",
+    "The in-game HUD as the HUD view built it (the channel's `hud` op): every built piece whose "
+    "id contains `match` (case-insensitive) — id, visible, position, scale, text bounds, the "
+    "texts it shows and its bound tracks — plus the guest's stated health meters (0..100), the "
+    "spell-assign state and the guest's own meter. LIMITS (until the per-player readout lands): "
+    "ONE view only (the current HUD view, not each player's half); positions are the HUD "
+    "canvas's 3D global coordinates (centre origin, +Y up), NOT window pixels; mod pieces, world "
+    "icons (badges), wheels and boxes are not in it. Side effect: reading resets the HUD walk's "
+    "timing counters (bindProfile / walkProfile), so the first reply's times are zero.",
+    {
+        "match": {"type": "string",
+                  "description": "Substring of the piece id (default: every piece)."},
+    },
+)
+def hud(args):
+    return ask({"op": "hud", "match": str(args.get("match", ""))}, timeout=15.0)

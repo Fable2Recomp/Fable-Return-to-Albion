@@ -15,7 +15,7 @@ namespace Refii.Host;
 /// P/Invoke over <c>refii_hostbridge</c>, the C ABI that hosts the recompiled guest in
 /// Godot's own process: Godot renders, the guest is a simulation server behind a null D3D9 device.
 /// </summary>
-public static class HostBridge
+public static partial class HostBridge
 {
 	internal const string Library = "refii_hostbridge";
 

@@ -25,14 +25,33 @@ HANDSHAKE = os.environ.get(
     "REFII_DEBUG_HANDSHAKE", os.path.expanduser("~/.cache/refii-scratch/refii-debug.json")
 )
 
+# The second package of a two-instance run (the twin, `out/package/<name> P2`) is launched with its
+# own REFII_DEBUG_HANDSHAKE, so it never overwrites the main package's file. These are the places
+# a twin is told to publish to, the conventional one first; the instance is resolved by which of
+# them names a live game running from a twin package.
+TWIN_HANDSHAKES = [path for path in (
+    os.environ.get("REFII_DEBUG_HANDSHAKE_TWIN"),
+    os.path.expanduser("~/.cache/refii-scratch/refii-debug-twin.json"),
+    os.path.expanduser("~/.cache/refii-scratch/d3d12heap/int7/twin-debug.json"),
+    os.path.expanduser("~/.cache/refii-scratch/d3d12heap/twin1/twin-debug.json"),
+) if path]
+
+MAIN_INSTANCES = ("main", "1")
+TWIN_INSTANCES = ("twin", "2")
+
+# The handshake this call reads: None is HANDSHAKE, as it always was. Set for the length of one
+# tool call by registry.call when the call names an `instance`.
+_selected = None
+
 # Where `shot` frames go. NEVER the repo or the package — they are frames of the player's own
 # game data. The scratch directory is on /home; / is small and has hit ENOSPC in this project.
 SHOTS = os.environ.get(
     "REFII_MCP_SHOTS", os.path.expanduser("~/.cache/refii-scratch/mcp-shots")
 )
 
-# The boot id last seen, so "the game restarted under you" can be SAID rather than missed.
-_last_boot = None
+# The boot id last seen per handshake, so "the game restarted under you" can be SAID rather than
+# missed — and so alternating between two instances is not mistaken for a restart.
+_last_boot = {}
 
 
 def alive(pid):
@@ -70,6 +89,84 @@ def alive(pid):
         return False
 
 
+def handshake_path():
+    """The handshake file this call reads: the selected instance's, else HANDSHAKE."""
+    return _selected or HANDSHAKE
+
+
+def package_of(pid):
+    """The folder the game with this pid runs from (its executable's directory), or None.
+
+    Linux only (/proc); elsewhere the instance check is skipped, not failed.
+    """
+    try:
+        return os.path.dirname(os.readlink(f"/proc/{int(pid)}/exe"))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def is_twin_package(folder):
+    """Whether a package folder is the twin's: the main package's name with ' P2' after it."""
+    return bool(folder) and os.path.basename(folder.rstrip("/")).endswith(" P2")
+
+
+def _read_pid(path):
+    try:
+        with open(path) as handle:
+            return json.load(handle).get("pid")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def resolve_instance(instance):
+    """(handshake path, error) for a tool call's `instance`. None/'' keeps today's HANDSHAKE.
+
+    'main' / 1 is HANDSHAKE, refused when the live game it names runs from the twin's package (a
+    twin launched without its own REFII_DEBUG_HANDSHAKE overwrites the main file). 'twin' / 2 is
+    the first of TWIN_HANDSHAKES that names a live game running from a twin package; with none
+    live, the first that exists (so the error says 'stale'), else the conventional path.
+    """
+    if instance is None or str(instance).strip() == "":
+        return HANDSHAKE, None
+    name = str(instance).strip().lower()
+    if name in MAIN_INSTANCES:
+        pid = _read_pid(HANDSHAKE)
+        if pid is not None and alive(pid) and is_twin_package(package_of(pid)):
+            return None, (f"the main handshake {HANDSHAKE} names pid {pid}, which runs from the "
+                          f"twin package {package_of(pid)} — the main instance is not publishing; "
+                          "launch the twin with its own REFII_DEBUG_HANDSHAKE")
+        return HANDSHAKE, None
+    if name in TWIN_INSTANCES:
+        existing = [path for path in TWIN_HANDSHAKES if os.path.exists(path)]
+        for path in existing:
+            pid = _read_pid(path)
+            if pid is not None and alive(pid):
+                folder = package_of(pid)
+                if folder is None or is_twin_package(folder):
+                    return path, None
+        return (existing[0] if existing else TWIN_HANDSHAKES[0]), None
+    return None, f"instance is main (1) or twin (2), not {instance!r}"
+
+
+class selected:
+    """`with selected(path):` — the handshake the calls inside read."""
+
+    def __init__(self, path):
+        self.path = path
+        self.before = None
+
+    def __enter__(self):
+        global _selected
+        self.before = _selected
+        _selected = self.path
+        return self
+
+    def __exit__(self, *_exc):
+        global _selected
+        _selected = self.before
+        return False
+
+
 def handshake_info():
     """The handshake content plus whether its pid is alive — WITHOUT requiring it to be.
 
@@ -77,13 +174,14 @@ def handshake_info():
     corpse. The arena readers need the opposite: a dead run handshake still names the
     leaked arena that IS its post-mortem image.
     """
-    if not os.path.exists(HANDSHAKE):
-        return None, "no handshake at " + HANDSHAKE
+    path = handshake_path()
+    if not os.path.exists(path):
+        return None, "no handshake at " + path
     try:
-        with open(HANDSHAKE) as handle:
+        with open(path) as handle:
             info = json.load(handle)
     except (OSError, ValueError) as error:
-        return None, "handshake at " + HANDSHAKE + " is unreadable: " + str(error)
+        return None, "handshake at " + path + " is unreadable: " + str(error)
 
     info["alive"] = alive(info.get("pid"))
     return info, None
@@ -91,16 +189,17 @@ def handshake_info():
 
 def endpoint():
     """The CURRENT game's port, or an error saying precisely which part is missing."""
-    if not os.path.exists(HANDSHAKE):
+    path = handshake_path()
+    if not os.path.exists(path):
         return None, (
             "no game is publishing a debug channel (no handshake at "
-            f"{HANDSHAKE}) — start a run with REFII_DEBUG_PORT=1"
+            f"{path}) — start a run with REFII_DEBUG_PORT=1"
         )
     try:
-        with open(HANDSHAKE) as handle:
+        with open(path) as handle:
             info = json.load(handle)
     except (OSError, ValueError) as error:
-        return None, f"handshake at {HANDSHAKE} is unreadable: {error}"
+        return None, f"handshake at {path} is unreadable: {error}"
 
     if not alive(info.get("pid")):
         # SIGKILL leaves the file behind. Say so plainly rather than connecting to whatever
@@ -119,8 +218,6 @@ def ask(payload, timeout=5.0):
     A fresh connection and a fresh handshake read every time: this process outlives any number
     of games, and caching either is how a dead run gets mistaken for a live one.
     """
-    global _last_boot
-
     info, error = endpoint()
     if info is None:
         return {"ok": False, "error": error}
@@ -154,12 +251,13 @@ def ask(payload, timeout=5.0):
     # anything concluded from an earlier one no longer applies.
     boot = reply.get("boot")
     if boot is not None:
-        if _last_boot is not None and boot != _last_boot:
+        last = _last_boot.get(handshake_path())
+        if last is not None and boot != last:
             reply["restarted"] = True
             reply["note"] = (
-                f"the game restarted since the last call (was {_last_boot}, now {boot}) — "
+                f"the game restarted since the last call (was {last}, now {boot}) — "
                 "earlier screenshots and state are from a different run"
             )
-        _last_boot = boot
+        _last_boot[handshake_path()] = boot
 
     return reply

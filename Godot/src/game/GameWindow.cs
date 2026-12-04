@@ -535,7 +535,7 @@ public partial class GameWindow : Node
 		Engine_UiModel.FrontEndScreen screen = Engine_UiModel.FrontEndScreen.None;
 		bool canPressA = false;
 		bool found = useStartup && HostBridge.TryGetFrontEnd(
-			out screen, out _, out canPressA, out _, out _, out _);
+			out screen, out _, out canPressA, out _);
 		bool guiUp = HostBridge.FrontEndGuiIsUp;
 
 		if (_ui.IsRevealed)

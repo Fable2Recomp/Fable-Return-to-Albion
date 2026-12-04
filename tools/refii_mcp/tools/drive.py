@@ -1,6 +1,7 @@
 """Driving the run: the pad, and waiting for the state a press was meant to reach."""
 from ..channel import ask
 from ..registry import tool
+from .logs import wait_guest
 
 # The guest's own button bits, as XInput numbers them.
 BUTTONS = {
@@ -245,23 +246,33 @@ def mouse(args):
     "frame it holds: 'frontend' (title or menu exists), 'frontend-armed' (the title takes A: armed "
     "and not in its idle attract movie, title state 8, where A only skips the movie), "
     "'world' (the in-game screen manager exists), 'gameplay' (no screen up), or 'screen' with "
-    "a screen id (0 = the pause root). Replaces polling loops that could not see what they "
-    "waited for.",
+    "a screen id (0 = the pause root), 'log' (a NEW godot.log line containing `match`), or "
+    "'guestlog' (a NEW line of the guest's own log containing `match`, case-insensitive, read "
+    "from the files: pass `since` — a cursor taken BEFORE the action — so a line written in "
+    "between is not missed; the reply carries the line and the cursor after it). Replaces "
+    "polling loops that could not see what they waited for.",
     {
         "for": {
             "type": "string",
-            "enum": ["frontend", "frontend-armed", "world", "gameplay", "screen", "log"],
+            "enum": ["frontend", "frontend-armed", "world", "gameplay", "screen", "log",
+                     "guestlog"],
         },
         "screen": {"type": "integer", "description": "With for='screen': the id."},
         "match": {"type": "string",
-                  "description": "With for='log': waits for a NEW godot.log line containing "
-                                 "this (history never satisfies it)."},
+                  "description": "With for='log' (godot.log) or 'guestlog' (the guest log): "
+                                 "waits for a NEW line containing this (history never "
+                                 "satisfies it)."},
+        "since": {"type": "string",
+                  "description": "With for='guestlog': the cursor to wait from (from "
+                                 "refii_guestlog or an earlier wait); default the end of the log now."},
         "timeout": {"type": "integer", "description": "Seconds (default 120, max 570)."},
     },
     ["for"],
 )
 def wait(args):
     timeout = max(1, min(int(args.get("timeout", 120)), 570))
+    if args.get("for") == "guestlog":
+        return wait_guest(str(args.get("match", "")), args.get("since"), float(timeout))
     return ask(
         {
             "op": "wait",

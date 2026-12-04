@@ -563,7 +563,8 @@ public sealed class CompileCache
                         + (PchFailure ?? "the header was not recorded this build");
                 }
 
-                if (failure != null)
+                // A null id always carries its failure (the first branch above).
+                if (failure != null || id == null)
                 {
                     StoreFailure ??= failure;
                     NotKept++;

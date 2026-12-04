@@ -50,7 +50,6 @@ public static class Fable2Bridge
 	private static readonly byte[] _estateIntent = new byte[128];
 	private static float[]? _exitRequestAt;
 	private static readonly byte[] _properties = new byte[32768];
-	private static byte[]? _topBoxLiteral;
 
 	public static (uint Generation, ulong Result) GetNewGameState()
 	{
