@@ -33,16 +33,16 @@ public sealed class EntityPropLeversTests
         AssertThat(Engine_EntityPropLevers.Mode(With(Engine_EntityPropLevers.BatchesKey, "sometimes"))).IsEqual(Engine_EntityPropLevers.Auto);
     }
 
-    /// <summary>Auto tracks lean modern: off under lean modern, upstream's 64 m batching otherwise.</summary>
+    /// <summary>Entity batching is permanently retired under P4A Host VFS ownership.</summary>
     [TestCase]
-    public void AutoKeepsThePhonesFormerBatching()
+    public void EntityBatchingRetiresUnderP4A()
     {
-        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Auto, true, 8f) == (false, 64f)).IsTrue();
-        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Auto, false, 8f) == (true, 64f)).IsTrue();
-        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.On, true, 8f) == (true, 64f)).IsTrue();
-        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Off, false, 8f) == (false, 64f)).IsTrue();
-        AssertThat(Engine_EntityPropLevers.Batching(Engine_EntityPropLevers.Cells, true, 8f) == (true, 8f)).IsTrue();
-        AssertThat(Engine_EntityPropLevers.MaxCellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
+        (bool enabled, _, int minInstances) = Engine_EntityPropLevers.Batching(
+            Engine_EntityPropLevers.Auto, leanModern: false, cellMetres: 16f,
+            occlusionEnabled: true, forwardPlus: true, retiredByP4A: Engine_StaticWorldRegistry.ShouldRetireEntityBatches);
+        AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
+        AssertThat(enabled).IsFalse();
+        AssertThat(minInstances).IsEqual(1);
     }
 
     /// <summary>The cell defaults to 24 m and is held to 4..64; the bias to 0.1..4 and the distance to 0.25..2, 1 unless set.</summary>
@@ -63,13 +63,13 @@ public sealed class EntityPropLeversTests
         AssertThat(Engine_EntityPropLevers.WantedDistance(With(Engine_EntityPropLevers.DistanceKey, "5"))).IsEqual(2f);
     }
 
-    /// <summary>With defaults both prop levers are neutral and the batches keep upstream's cell.</summary>
+    /// <summary>With defaults both prop levers are neutral.</summary>
     [TestCase]
     public void TheDesktopKeepsTheSharedRule()
     {
         AssertThat(Engine_EntityPropLevers.LodBias).IsEqual(1f);
         AssertThat(Engine_EntityPropLevers.DistanceScale).IsEqual(1f);
-        AssertThat(Engine_EntityBatches.CellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
+        AssertThat(Engine_EntityPropLevers.MaxCellMetres).IsEqual(Refii.Level.Engine_LevelProps.BatchCellMetres * 2f);
     }
 
     /// <summary>The reach scale multiplies a stated range and its margin; 1 leaves the shared rule exactly as it was.</summary>
@@ -146,23 +146,17 @@ public sealed class EntityPropLeversTests
     }
 
     /// <summary>
-    /// The hooks: both hosts wire the batching and tick through Engine_EntityPropLevers,
-    /// the feed's rigid props and the batches take their range through it, interiors keep the shared one.
+    /// The hooks: GameWindow ticks Engine_EntityPropLevers, and GameEntities applies range levers
+    /// while interior submeshes keep the shared streamer range.
     /// </summary>
     [TestCase]
     public void TheHooksAreInPlace()
     {
         string window = FileText("Godot/src/game/GameWindow.cs");
-        AssertThat(window).Contains("Refii.Entities.Engine_EntityPropLevers.ApplyBatching();");
         AssertThat(window).Contains("Refii.Entities.Engine_EntityPropLevers.Tick();");
 
         string feed = FileText("Godot/src/game/GameEntities.cs");
         AssertThat(feed).NotContains("Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(node,");
         AssertThat(feed).Contains("Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(intNode, intMesh);");
-
-        string batches = FileText("Godot/src/Engine/entities/Engine_EntityBatches.cs");
-        AssertThat(batches).Contains("float cellMetres = CellMetres;");
-        AssertThat(batches).Contains("Engine_EntityPropLevers.ApplyVisibilityRange(batch.Node, batch.Mesh.Mesh);");
-        AssertThat(batches).Contains("Cover(batch, ranges: true);");
     }
 }

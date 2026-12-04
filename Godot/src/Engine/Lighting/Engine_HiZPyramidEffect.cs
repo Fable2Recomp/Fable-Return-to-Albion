@@ -20,6 +20,7 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
 
     private const int ReadbackRingCount = 3;
     private const int ReadbackBytes = Engine_VisibilityOracle.BitWordCount * sizeof(uint); // 256 bytes
+    private const int AuditReadbackBytes = Engine_VisibilityOracle.AuditBitWordCount * sizeof(uint); // 128 bytes
     private const int QueryParamsBytes = 16 * 4 + 16; // mat4 + vec4 = 80 bytes
     private const int DownsamplePushBytes = 32;       // ivec2 + ivec2 + 4 uints = 32 bytes
 
@@ -67,6 +68,25 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         new(5),
         new(5),
     };
+
+    // Frozen pyramid & viewProj state when Engine_VisibilityOracle.FreezeCamera is active
+    private bool _hasFrozenPyramid;
+    private Projection _frozenViewProj;
+
+    // Lazily allocated gated Deep-Audit query resources (0 allocations unless DeepAuditEnabled == true)
+    private Rid _auditBoundsBuffer;
+    private Rid _auditParamsBuffer;
+    private Rid[]? _auditReadbackBuffers;
+    private Engine_UniformSetKey[]? _auditQuerySets;
+    private Engine_VisibilityOracle.GpuQueryBounds[]? _auditStagingBounds;
+    private byte[]? _auditStagingBoundsBytes;
+    private int _auditRingCursor;
+
+    // Lazily captured 2 Hz Hi-Z preview image for the Dev Menu Culling tab PiP
+    private static readonly object PreviewSync = new();
+    private static Image? _latestPreviewImage;
+    private static long _lastPreviewReadbackTicks;
+    private static bool _previewReadPending;
 
     public Engine_HiZPyramidEffect()
     {
@@ -235,7 +255,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             Format = RenderingDevice.DataFormat.R32Sfloat,
             TextureType = RenderingDevice.TextureType.Type2D,
             UsageBits = RenderingDevice.TextureUsageBits.SamplingBit |
-                        RenderingDevice.TextureUsageBits.StorageBit,
+                        RenderingDevice.TextureUsageBits.StorageBit |
+                        RenderingDevice.TextureUsageBits.CanCopyFromBit,
         }, new RDTextureView());
 
         if (!Engine_RdHealth.CheckRdValid(_hizTex, "Engine_HiZPyramidEffect.HiZTex"))
@@ -287,6 +308,15 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
 
         _hizSize = default;
         _mipCount = 0;
+        _hasFrozenPyramid = false;
+    }
+
+    public static Image? GetLatestPreviewImage()
+    {
+        lock (PreviewSync)
+        {
+            return _latestPreviewImage;
+        }
     }
 
     public override void _RenderCallback(int effectCallbackType, RenderData renderData)
@@ -303,7 +333,9 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         }
 
         if (Engine_VisibilityOracle.ActiveCount == 0 &&
-            Refii.Level.Engine_GpuIndirectFoliage.ActiveBatchCount == 0)
+            Refii.Level.Engine_GpuIndirectFoliage.ActiveBatchCount == 0 &&
+            (!Engine_VisibilityOracle.DeepAuditEnabled || Engine_VisibilityOracle.AuditQueryCount == 0) &&
+            !Engine_VisibilityOracle.HiZPreviewEnabled)
         {
             return;
         }
@@ -347,77 +379,148 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             return;
         }
 
-        // 1. Build Reversed-Z conservative min-depth mip pyramid.
-        Vector2I srcSize = fullSize;
-        Span<Rid> dsKeyRids = stackalloc Rid[3];
-        for (int m = 0; m < _mipCount; m++)
+        bool freezeActive = View == 0 && Engine_VisibilityOracle.FreezeCamera;
+        if (!freezeActive)
         {
-            Vector2I dstSize = new(Math.Max(1, _hizSize.X >> m), Math.Max(1, _hizSize.Y >> m));
-            Rid srcTex = m == 0 ? depth : _mipViews[m - 1];
-            Rid dstImg = _mipViews[m];
-
-            int dsIdx = Math.Min(m, _downsampleSets.Length - 1);
-            dsKeyRids[0] = _nearestSampler;
-            dsKeyRids[1] = srcTex;
-            dsKeyRids[2] = dstImg;
-            Rid dsSet = _downsampleSets[dsIdx].For(_rd, dsKeyRids);
-            if (!dsSet.IsValid)
-            {
-                var uniforms = new Array<RDUniform>();
-                var uSrc = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 0 };
-                uSrc.AddId(_nearestSampler);
-                uSrc.AddId(srcTex);
-                uniforms.Add(uSrc);
-
-                var uDst = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 1 };
-                uDst.AddId(dstImg);
-                uniforms.Add(uDst);
-
-                dsSet = _downsampleSets[dsIdx].Hold(UniformSetCacheRD.GetCache(_downsampleShader, 0, uniforms));
-                GC.KeepAlive(uniforms);
-            }
-
-            if (!Engine_RdHealth.CheckRdValid(dsSet, "Engine_HiZPyramidEffect.DownsampleSet"))
-            {
-                return;
-            }
-
-            BitConverter.TryWriteBytes(_pushBytes.AsSpan(0, 4), srcSize.X);
-            BitConverter.TryWriteBytes(_pushBytes.AsSpan(4, 4), srcSize.Y);
-            BitConverter.TryWriteBytes(_pushBytes.AsSpan(8, 4), dstSize.X);
-            BitConverter.TryWriteBytes(_pushBytes.AsSpan(12, 4), dstSize.Y);
-            BitConverter.TryWriteBytes(_pushBytes.AsSpan(16, 4), m == 0 ? 1u : 0u);
-
-            long cl = _rd.ComputeListBegin();
-            _rd.ComputeListBindComputePipeline(cl, _downsamplePipeline);
-            _rd.ComputeListBindUniformSet(cl, dsSet, 0);
-            _rd.ComputeListSetPushConstant(cl, _pushBytes, DownsamplePushBytes);
-            _rd.ComputeListDispatch(cl, (uint)((dstSize.X + 7) / 8), (uint)((dstSize.Y + 7) / 8), 1);
-            _rd.ComputeListEnd();
-
-            srcSize = dstSize;
+            _hasFrozenPyramid = false;
         }
 
-        // Build world -> clip Projection matrix (no Y-flip, matching fable_ssao_trace & fable_hiz_query).
-        Projection proj = Engine_ScreenSpaceAoEffect.EnsureReversedZeroToOne(scene.GetCamProjection());
-        Projection viewProj = proj * new Projection(scene.GetCamTransform().AffineInverse());
+        // 1. Build Reversed-Z conservative min-depth mip pyramid (unless frozen at View 0).
+        if (!(freezeActive && _hasFrozenPyramid))
+        {
+            Vector2I srcSize = fullSize;
+            Span<Rid> dsKeyRids = stackalloc Rid[3];
+            for (int m = 0; m < _mipCount; m++)
+            {
+                Vector2I dstSize = new(Math.Max(1, _hizSize.X >> m), Math.Max(1, _hizSize.Y >> m));
+                Rid srcTex = m == 0 ? depth : _mipViews[m - 1];
+                Rid dstImg = _mipViews[m];
+
+                int dsIdx = Math.Min(m, _downsampleSets.Length - 1);
+                dsKeyRids[0] = _nearestSampler;
+                dsKeyRids[1] = srcTex;
+                dsKeyRids[2] = dstImg;
+                Rid dsSet = _downsampleSets[dsIdx].For(_rd, dsKeyRids);
+                if (!dsSet.IsValid)
+                {
+                    var uniforms = new Array<RDUniform>();
+                    var uSrc = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 0 };
+                    uSrc.AddId(_nearestSampler);
+                    uSrc.AddId(srcTex);
+                    uniforms.Add(uSrc);
+
+                    var uDst = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 1 };
+                    uDst.AddId(dstImg);
+                    uniforms.Add(uDst);
+
+                    dsSet = _downsampleSets[dsIdx].Hold(UniformSetCacheRD.GetCache(_downsampleShader, 0, uniforms));
+                    GC.KeepAlive(uniforms);
+                }
+
+                if (!Engine_RdHealth.CheckRdValid(dsSet, "Engine_HiZPyramidEffect.DownsampleSet"))
+                {
+                    return;
+                }
+
+                BitConverter.TryWriteBytes(_pushBytes.AsSpan(0, 4), srcSize.X);
+                BitConverter.TryWriteBytes(_pushBytes.AsSpan(4, 4), srcSize.Y);
+                BitConverter.TryWriteBytes(_pushBytes.AsSpan(8, 4), dstSize.X);
+                BitConverter.TryWriteBytes(_pushBytes.AsSpan(12, 4), dstSize.Y);
+                BitConverter.TryWriteBytes(_pushBytes.AsSpan(16, 4), m == 0 ? 1u : 0u);
+
+                long cl = _rd.ComputeListBegin();
+                _rd.ComputeListBindComputePipeline(cl, _downsamplePipeline);
+                _rd.ComputeListBindUniformSet(cl, dsSet, 0);
+                _rd.ComputeListSetPushConstant(cl, _pushBytes, DownsamplePushBytes);
+                _rd.ComputeListDispatch(cl, (uint)((dstSize.X + 7) / 8), (uint)((dstSize.Y + 7) / 8), 1);
+                _rd.ComputeListEnd();
+
+                srcSize = dstSize;
+            }
+        }
+
+        // Build world -> clip Projection matrix (or reuse frozen matrix when FreezeCamera is active on View 0).
+        Projection viewProj;
+        if (freezeActive && _hasFrozenPyramid)
+        {
+            viewProj = _frozenViewProj;
+        }
+        else
+        {
+            Projection proj = Engine_ScreenSpaceAoEffect.EnsureReversedZeroToOne(scene.GetCamProjection());
+            viewProj = proj * new Projection(scene.GetCamTransform().AffineInverse());
+            if (freezeActive)
+            {
+                _frozenViewProj = viewProj;
+                _hasFrozenPyramid = true;
+            }
+        }
 
         // Notify R4 GPU indirect foliage subscriber for primary view.
         if (View == 0)
         {
             OnHiZPyramidReady?.Invoke(_rd, _hizTex, _hizSize, _mipCount, viewProj);
+
+            if (Engine_VisibilityOracle.HiZPreviewEnabled && !_previewReadPending)
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (_lastPreviewReadbackTicks == 0 ||
+                    System.Diagnostics.Stopwatch.GetElapsedTime(_lastPreviewReadbackTicks, now).TotalSeconds >= 0.5)
+                {
+                    _lastPreviewReadbackTicks = now;
+                    _previewReadPending = true;
+                    Vector2I previewSize = _hizSize;
+                    _rd.TextureGetDataAsync(_hizTex, 0u, Callable.From<byte[]>(raw => OnPreviewTextureReadback(previewSize, raw)));
+                }
+            }
         }
 
         // 2. Dispatch batched AABB queries into ring readback SSBO and request async readback.
         int queryCount = Engine_VisibilityOracle.CopyQueryBuffer(_stagingBounds);
-        if (queryCount <= 0)
+        if (queryCount > 0)
+        {
+            DispatchQueryBatch(
+                queryCount,
+                _stagingBounds,
+                _stagingBoundsBytes,
+                _queryBoundsBuffer,
+                _queryParamsBuffer,
+                _readbackBuffers,
+                _querySets,
+                ReadbackBytes,
+                ref _ringCursor,
+                in viewProj,
+                isAudit: false);
+        }
+
+        // 3. Opt-in Deep Audit slice for Dev Menu Behind-Wall Leak Detector (0 cost when OFF).
+        if (View == 0 && Engine_VisibilityOracle.DeepAuditEnabled && Engine_VisibilityOracle.AuditQueryCount > 0)
+        {
+            DispatchAuditQueries(in viewProj);
+        }
+    }
+
+    private void DispatchQueryBatch(
+        int queryCount,
+        Engine_VisibilityOracle.GpuQueryBounds[] boundsArray,
+        byte[] stagingBytes,
+        Rid boundsBuffer,
+        Rid paramsBuffer,
+        Rid[] readbackRing,
+        Engine_UniformSetKey[] setKeys,
+        uint readbackByteCount,
+        ref int ringCursor,
+        in Projection viewProj,
+        bool isAudit)
+    {
+        if (_rd is null)
         {
             return;
         }
 
         int boundsByteLen = queryCount * Marshal.SizeOf<Engine_VisibilityOracle.GpuQueryBounds>();
-        MemoryMarshal.AsBytes(_stagingBounds.AsSpan(0, queryCount)).CopyTo(_stagingBoundsBytes);
-        _rd.BufferUpdate(_queryBoundsBuffer, 0u, (uint)boundsByteLen, _stagingBoundsBytes.AsSpan(0, boundsByteLen));
+        MemoryMarshal.AsBytes(boundsArray.AsSpan(0, queryCount)).CopyTo(stagingBytes);
+        _rd.BufferUpdate(boundsBuffer, 0u, (uint)boundsByteLen, stagingBytes.AsSpan(0, boundsByteLen));
 
         int pAt = 0;
         WriteProjection(_queryParamsFloats, ref pAt, in viewProj);
@@ -426,19 +529,19 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         _queryParamsFloats[pAt++] = Math.Max(0, _mipCount - 1);
         _queryParamsFloats[pAt++] = queryCount;
         Buffer.BlockCopy(_queryParamsFloats, 0, _queryParamsBytes, 0, QueryParamsBytes);
-        _rd.BufferUpdate(_queryParamsBuffer, 0u, QueryParamsBytes, _queryParamsBytes);
+        _rd.BufferUpdate(paramsBuffer, 0u, QueryParamsBytes, _queryParamsBytes);
 
-        int slotIdx = _ringCursor;
-        _ringCursor = (_ringCursor + 1) % ReadbackRingCount;
-        Rid readbackRid = _readbackBuffers[slotIdx];
-        _rd.BufferClear(readbackRid, 0u, ReadbackBytes);
+        int slotIdx = ringCursor;
+        ringCursor = (ringCursor + 1) % ReadbackRingCount;
+        Rid readbackRid = readbackRing[slotIdx];
+        _rd.BufferClear(readbackRid, 0u, readbackByteCount);
 
-        Rid querySet = _querySets[slotIdx].For(_rd, stackalloc Rid[] { _queryBoundsBuffer, readbackRid, _nearestSampler, _hizTex, _queryParamsBuffer });
+        Rid querySet = setKeys[slotIdx].For(_rd, stackalloc Rid[] { boundsBuffer, readbackRid, _nearestSampler, _hizTex, paramsBuffer });
         if (!querySet.IsValid)
         {
             var uniforms = new Array<RDUniform>();
             var uBounds = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 0 };
-            uBounds.AddId(_queryBoundsBuffer);
+            uBounds.AddId(boundsBuffer);
             uniforms.Add(uBounds);
 
             var uBits = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
@@ -451,14 +554,14 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             uniforms.Add(uHiz);
 
             var uParams = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 3 };
-            uParams.AddId(_queryParamsBuffer);
+            uParams.AddId(paramsBuffer);
             uniforms.Add(uParams);
 
-            querySet = _querySets[slotIdx].Hold(UniformSetCacheRD.GetCache(_queryShader, 0, uniforms));
+            querySet = setKeys[slotIdx].Hold(UniformSetCacheRD.GetCache(_queryShader, 0, uniforms));
             GC.KeepAlive(uniforms);
         }
 
-        if (!Engine_RdHealth.CheckRdValid(querySet, "Engine_HiZPyramidEffect.QuerySet"))
+        if (!Engine_RdHealth.CheckRdValid(querySet, isAudit ? "Engine_HiZPyramidEffect.AuditQuerySet" : "Engine_HiZPyramidEffect.QuerySet"))
         {
             return;
         }
@@ -469,8 +572,108 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         _rd.ComputeListDispatch(qcl, (uint)((queryCount + 63) / 64), 1, 1);
         _rd.ComputeListEnd();
 
-        int viewIdx = View;
-        _rd.BufferGetDataAsync(readbackRid, Callable.From<byte[]>(data => OnAsyncReadback(viewIdx, data)));
+        if (isAudit)
+        {
+            _rd.BufferGetDataAsync(readbackRid, Callable.From<byte[]>(OnAuditAsyncReadback));
+        }
+        else
+        {
+            int viewIdx = View;
+            _rd.BufferGetDataAsync(readbackRid, Callable.From<byte[]>(data => OnAsyncReadback(viewIdx, data)));
+        }
+    }
+
+    private void DispatchAuditQueries(in Projection viewProj)
+    {
+        if (_rd is null)
+        {
+            return;
+        }
+
+        if (_auditStagingBounds is null || _auditStagingBoundsBytes is null || !_auditBoundsBuffer.IsValid)
+        {
+            int stride = Marshal.SizeOf<Engine_VisibilityOracle.GpuQueryBounds>();
+            _auditStagingBounds = new Engine_VisibilityOracle.GpuQueryBounds[Engine_VisibilityOracle.MaxAuditSlots];
+            _auditStagingBoundsBytes = new byte[Engine_VisibilityOracle.MaxAuditSlots * stride];
+            _auditBoundsBuffer = _rd.StorageBufferCreate((uint)_auditStagingBoundsBytes.Length);
+            _auditParamsBuffer = _rd.UniformBufferCreate(QueryParamsBytes, _queryParamsBytes);
+            _auditReadbackBuffers = new Rid[ReadbackRingCount];
+            _auditQuerySets = new Engine_UniformSetKey[ReadbackRingCount];
+            for (int i = 0; i < ReadbackRingCount; i++)
+            {
+                _auditReadbackBuffers[i] = _rd.StorageBufferCreate(AuditReadbackBytes);
+                _auditQuerySets[i] = new Engine_UniformSetKey(5);
+            }
+        }
+
+        if (!_auditBoundsBuffer.IsValid || !_auditParamsBuffer.IsValid || _auditReadbackBuffers is null || _auditQuerySets is null)
+        {
+            return;
+        }
+
+        int auditCount = Engine_VisibilityOracle.CopyAuditQueryBuffer(_auditStagingBounds);
+        if (auditCount <= 0)
+        {
+            return;
+        }
+
+        DispatchQueryBatch(
+            auditCount,
+            _auditStagingBounds,
+            _auditStagingBoundsBytes,
+            _auditBoundsBuffer,
+            _auditParamsBuffer,
+            _auditReadbackBuffers,
+            _auditQuerySets,
+            AuditReadbackBytes,
+            ref _auditRingCursor,
+            in viewProj,
+            isAudit: true);
+    }
+
+    private void OnAuditAsyncReadback(byte[] data)
+    {
+        if (_released || data is null || data.Length == 0)
+        {
+            return;
+        }
+
+        Engine_VisibilityOracle.SubmitAuditReadback(data);
+    }
+
+    private void OnPreviewTextureReadback(Vector2I size, byte[] raw)
+    {
+        _previewReadPending = false;
+        if (_released || !Engine_VisibilityOracle.HiZPreviewEnabled || raw is null || size.X <= 0 || size.Y <= 0)
+        {
+            return;
+        }
+
+        int pixelCount = size.X * size.Y;
+        if (raw.Length < pixelCount * sizeof(float))
+        {
+            return;
+        }
+
+        var rgb = new byte[pixelCount * 3];
+        ReadOnlySpan<float> depths = MemoryMarshal.Cast<byte, float>(raw.AsSpan(0, pixelCount * sizeof(float)));
+        for (int i = 0; i < pixelCount; i++)
+        {
+            // Log-boost Reversed-Z [0=far..1=near] so mid-range walls/streets read clearly in PiP.
+            float d = Math.Clamp(depths[i], 0f, 1f);
+            float vis = MathF.Pow(d, 0.25f);
+            byte c = (byte)Math.Clamp((int)(vis * 255f), 0, 255);
+            int p = i * 3;
+            rgb[p] = c;
+            rgb[p + 1] = (byte)(c * 4 / 5);
+            rgb[p + 2] = (byte)Math.Min(255, c / 2 + 24);
+        }
+
+        var img = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgb8, rgb);
+        lock (PreviewSync)
+        {
+            _latestPreviewImage = img;
+        }
     }
 
     private void OnAsyncReadback(int viewIdx, byte[] data)
@@ -531,6 +734,24 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
                 _readbackBuffers[i] = default;
             }
         }
+
+        if (_auditReadbackBuffers is not null)
+        {
+            for (int i = 0; i < _auditReadbackBuffers.Length; i++)
+            {
+                if (_auditReadbackBuffers[i].IsValid)
+                {
+                    Engine_RdRetire.Retire(_auditReadbackBuffers[i]);
+                }
+            }
+            _auditReadbackBuffers = null;
+        }
+
+        if (_auditBoundsBuffer.IsValid) Engine_RdRetire.Retire(_auditBoundsBuffer);
+        if (_auditParamsBuffer.IsValid) Engine_RdRetire.Retire(_auditParamsBuffer);
+        _auditBoundsBuffer = default;
+        _auditParamsBuffer = default;
+        _auditQuerySets = null;
 
         if (_queryBoundsBuffer.IsValid) Engine_RdRetire.Retire(_queryBoundsBuffer);
         if (_queryParamsBuffer.IsValid) Engine_RdRetire.Retire(_queryParamsBuffer);

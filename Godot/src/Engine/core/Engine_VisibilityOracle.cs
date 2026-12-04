@@ -17,7 +17,9 @@ namespace Refii.Core;
 public static class Engine_VisibilityOracle
 {
     public const int MaxSlots = 2048;
+    public const int MaxAuditSlots = 1024;
     public const int BitWordCount = MaxSlots / 32; // 64 uints = 256 bytes
+    public const int AuditBitWordCount = MaxAuditSlots / 32; // 32 uints = 128 bytes
     public const int SleepAfterFrames = 5;
     public const float RapidTurnDegrees = 12.0f;
     public const float TeleportMetres = 3.0f;
@@ -33,7 +35,56 @@ public static class Engine_VisibilityOracle
     /// </summary>
     public static bool DebugDisableHiZ { get; set; }
 
+    /// <summary>Freeze Camera Pose for Dev Menu inspection: locks View 0 frustum &amp; Hi-Z pyramid while Free-Cam moves.</summary>
+    private static bool _freezeCamera;
+    public static bool FreezeCamera
+    {
+        get => _freezeCamera;
+        set
+        {
+            lock (Sync)
+            {
+                _freezeCamera = value;
+                if (!value)
+                {
+                    Views[0].HasFrozenSnapshot = false;
+                }
+            }
+        }
+    }
+
+    /// <summary>Gated 2 Hz behind-wall leak audit toggle (0.00 ms overhead when false).</summary>
+    private static bool _deepAuditEnabled;
+    public static bool DeepAuditEnabled
+    {
+        get => _deepAuditEnabled;
+        set
+        {
+            lock (Sync)
+            {
+                _deepAuditEnabled = value;
+                if (!value)
+                {
+                    _auditCount = 0;
+                    _hasAuditReadback = false;
+                }
+            }
+        }
+    }
+
+    /// <summary>Gated 2 Hz Hi-Z depth pyramid PiP texture readback toggle (0.00 ms overhead when false).</summary>
+    public static bool HiZPreviewEnabled { get; set; }
+
     public static bool Enabled => !Engine_AppRoot.IsTestHost && !Engine_Platform.IsMobileRenderer;
+
+    public readonly record struct CategoryBreakdown(
+        VisibilityCategory Category,
+        int Total,
+        int VisibleNear,
+        int VisibleFar,
+        int DistanceCulled,
+        int FrustumCulled,
+        int HiZOccluded);
 
     public enum VisibilityCategory : byte
     {
@@ -68,6 +119,9 @@ public static class Engine_VisibilityOracle
         public Vector3 Forward;
         public Plane[] Planes;
         public bool HasPrevious;
+        public bool HasFrozenSnapshot;
+        public Transform3D CamTransform;
+        public Projection CamProjection;
     }
 
     private struct SlotEntry
@@ -82,6 +136,7 @@ public static class Engine_VisibilityOracle
         public byte OccludedFrames;
         public bool WasCulled;
         public bool WasOutsideFrustum;
+        public VisibilityTier LastTier;
         public double LastShadowPoseSec;
     }
 
@@ -119,6 +174,14 @@ public static class Engine_VisibilityOracle
     private static int _hiZBypassFrames;
     private static double _currentTimeSec;
     private static int _activeViewCount;
+    private static GpuQueryBounds[]? _auditBounds;
+    private static uint[]? _auditReadbackBits;
+    private static int _auditCount;
+    private static bool _hasAuditReadback;
+    private static ulong _auditGeneration;
+
+    public static int AuditQueryCount => _deepAuditEnabled ? _auditCount : 0;
+    public static ulong AuditGeneration => _auditGeneration;
 
     public static int ActiveCount => _activeCount;
     public static int ViewCount => _activeViewCount;
@@ -199,6 +262,11 @@ public static class Engine_VisibilityOracle
     private static void UpdateCameraView(int index, Camera3D? camera)
     {
         ref ViewState view = ref Views[index];
+        if (index == 0 && _freezeCamera && view.HasFrozenSnapshot)
+        {
+            return;
+        }
+
         if (camera is null || !GodotObject.IsInstanceValid(camera) || !camera.IsInsideTree())
         {
             view.Active = false;
@@ -226,6 +294,12 @@ public static class Engine_VisibilityOracle
         // Zero-alloc outward frustum plane extraction (matching GameEntities.CapturePoseViews).
         Projection projection = camera.GetCameraProjection();
         Transform3D camTransform = camera.GetCameraTransform();
+        view.CamTransform = camTransform;
+        view.CamProjection = projection;
+        if (index == 0 && _freezeCamera)
+        {
+            view.HasFrozenSnapshot = true;
+        }
         Plane[] planes = view.Planes;
         planes[0] = camTransform * projection.GetProjectionPlane(Projection.Planes.Near);
         planes[1] = camTransform * projection.GetProjectionPlane(Projection.Planes.Far);
@@ -233,6 +307,46 @@ public static class Engine_VisibilityOracle
         planes[3] = camTransform * projection.GetProjectionPlane(Projection.Planes.Top);
         planes[4] = camTransform * projection.GetProjectionPlane(Projection.Planes.Right);
         planes[5] = camTransform * projection.GetProjectionPlane(Projection.Planes.Bottom);
+    }
+
+    /// <summary>Computes the 8 world-space corners of View 0's camera frustum (useful when frozen for wireframe visualization).</summary>
+    public static bool TryGetViewFrustumCorners(Vector3[] corners8)
+    {
+        if (corners8.Length < 8)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            ref readonly ViewState view = ref Views[0];
+            if (!view.Active)
+            {
+                return false;
+            }
+
+            float zNear = MathF.Max(0.05f, view.CamProjection.GetZNear());
+            float zFar = MathF.Min(MathF.Max(zNear + 1f, view.CamProjection.GetZFar()), 160f);
+            float halfFovY = Mathf.DegToRad(Math.Clamp(view.CamProjection.GetFov() * 0.5f, 1f, 89f));
+            float aspect = MathF.Max(0.1f, view.CamProjection.GetAspect());
+            float tanY = MathF.Tan(halfFovY);
+
+            float nh = zNear * tanY;
+            float nw = nh * aspect;
+            float fh = zFar * tanY;
+            float fw = fh * aspect;
+
+            Transform3D xform = view.CamTransform;
+            corners8[0] = xform * new Vector3(-nw, -nh, -zNear);
+            corners8[1] = xform * new Vector3(nw, -nh, -zNear);
+            corners8[2] = xform * new Vector3(nw, nh, -zNear);
+            corners8[3] = xform * new Vector3(-nw, nh, -zNear);
+            corners8[4] = xform * new Vector3(-fw, -fh, -zFar);
+            corners8[5] = xform * new Vector3(fw, -fh, -zFar);
+            corners8[6] = xform * new Vector3(fw, fh, -zFar);
+            corners8[7] = xform * new Vector3(-fw, fh, -zFar);
+            return true;
+        }
     }
 
     /// <summary>Test seam: sets camera state and 6 outward-facing frustum planes without Godot nodes.</summary>
@@ -574,6 +688,7 @@ public static class Engine_VisibilityOracle
                 justWokeUp = s.WasCulled;
                 s.WasCulled = false;
                 s.WasOutsideFrustum = false;
+                s.LastTier = VisibilityTier.VisibleNear;
                 return VisibilityTier.VisibleNear;
             }
 
@@ -582,6 +697,7 @@ public static class Engine_VisibilityOracle
                 s.WasOutsideFrustum = true;
                 s.WasCulled = true;
                 justWokeUp = false;
+                s.LastTier = VisibilityTier.FrustumCulled;
                 return VisibilityTier.FrustumCulled;
             }
 
@@ -607,12 +723,15 @@ public static class Engine_VisibilityOracle
             {
                 s.WasCulled = true;
                 justWokeUp = false;
+                s.LastTier = VisibilityTier.Occluded;
                 return VisibilityTier.Occluded;
             }
 
             justWokeUp = s.WasCulled;
             s.WasCulled = false;
-            return minDistSq > s.FarDistanceSq ? VisibilityTier.VisibleFar : VisibilityTier.VisibleNear;
+            VisibilityTier resolved = minDistSq > s.FarDistanceSq ? VisibilityTier.VisibleFar : VisibilityTier.VisibleNear;
+            s.LastTier = resolved;
+            return resolved;
         }
     }
 
@@ -707,6 +826,157 @@ public static class Engine_VisibilityOracle
         }
     }
 
+    /// <summary>
+    /// Computes per-category VisibilityOracle breakdowns strictly on demand (for Dev Menu / debug server).
+    /// Zero per-frame cost when closed.
+    /// </summary>
+    public static CategoryBreakdown[] GetCategoryBreakdowns()
+    {
+        lock (Sync)
+        {
+            int catCount = 5;
+            Span<int> total = stackalloc int[catCount];
+            Span<int> visNear = stackalloc int[catCount];
+            Span<int> visFar = stackalloc int[catCount];
+            Span<int> frustum = stackalloc int[catCount];
+            Span<int> hiZ = stackalloc int[catCount];
+
+            for (int i = 0; i < _highWater; i++)
+            {
+                ref readonly SlotEntry s = ref Slots[i];
+                if (!s.Active)
+                {
+                    continue;
+                }
+
+                int ci = (int)s.Category;
+                if ((uint)ci >= (uint)catCount)
+                {
+                    continue;
+                }
+
+                total[ci]++;
+                switch (s.LastTier)
+                {
+                    case VisibilityTier.VisibleNear:
+                        visNear[ci]++;
+                        break;
+                    case VisibilityTier.VisibleFar:
+                        visFar[ci]++;
+                        break;
+                    case VisibilityTier.FrustumCulled:
+                        frustum[ci]++;
+                        break;
+                    case VisibilityTier.Occluded:
+                        hiZ[ci]++;
+                        break;
+                }
+            }
+
+            var result = new CategoryBreakdown[catCount];
+            for (int c = 0; c < catCount; c++)
+            {
+                result[c] = new CategoryBreakdown(
+                    (VisibilityCategory)c,
+                    total[c],
+                    visNear[c],
+                    visFar[c],
+                    visFar[c],
+                    frustum[c],
+                    hiZ[c]);
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>On-demand copy of world AABBs for slots currently Hi-Z occluded (used only by X-Ray visualizer).</summary>
+    public static void CopyOccludedSlotBoxes(System.Collections.Generic.List<Aabb> destination)
+    {
+        destination.Clear();
+        lock (Sync)
+        {
+            for (int i = 0; i < _highWater; i++)
+            {
+                ref readonly SlotEntry s = ref Slots[i];
+                if (!s.Active || s.LastTier != VisibilityTier.Occluded)
+                {
+                    continue;
+                }
+
+                destination.Add(new Aabb(s.Center - s.HalfExtents, s.HalfExtents * 2f));
+            }
+        }
+    }
+
+    /// <summary>Submits gated Deep-Audit AABBs (allocated &amp; run only while <see cref="DeepAuditEnabled"/> is true).</summary>
+    public static void SetAuditQueries(ReadOnlySpan<GpuQueryBounds> bounds)
+    {
+        lock (Sync)
+        {
+            if (!_deepAuditEnabled)
+            {
+                _auditCount = 0;
+                return;
+            }
+
+            _auditBounds ??= new GpuQueryBounds[MaxAuditSlots];
+            int count = Math.Min(bounds.Length, MaxAuditSlots);
+            bounds.Slice(0, count).CopyTo(_auditBounds);
+            _auditCount = count;
+            _hasAuditReadback = false;
+            _auditGeneration++;
+        }
+    }
+
+    public static int CopyAuditQueryBuffer(Span<GpuQueryBounds> destination)
+    {
+        lock (Sync)
+        {
+            if (!_deepAuditEnabled || _auditCount <= 0 || _auditBounds is null)
+            {
+                return 0;
+            }
+
+            int count = Math.Min(_auditCount, destination.Length);
+            _auditBounds.AsSpan(0, count).CopyTo(destination);
+            return count;
+        }
+    }
+
+    public static void SubmitAuditReadback(ReadOnlySpan<byte> data)
+    {
+        lock (Sync)
+        {
+            if (!_deepAuditEnabled)
+            {
+                return;
+            }
+
+            _auditReadbackBits ??= new uint[AuditBitWordCount];
+            int copyBytes = Math.Min(data.Length, AuditBitWordCount * sizeof(uint));
+            Array.Clear(_auditReadbackBits, 0, AuditBitWordCount);
+            MemoryMarshal.Cast<byte, uint>(data.Slice(0, copyBytes)).CopyTo(_auditReadbackBits);
+            _hasAuditReadback = true;
+        }
+    }
+
+    public static bool TryIsAuditSlotOccluded(int index, out bool isOccluded)
+    {
+        lock (Sync)
+        {
+            if (!_deepAuditEnabled || !_hasAuditReadback || _auditReadbackBits is null || (uint)index >= (uint)_auditCount)
+            {
+                isOccluded = false;
+                return false;
+            }
+
+            bool visible = (_auditReadbackBits[index >> 5] & (1u << (index & 31))) != 0u;
+            isOccluded = !visible;
+            return true;
+        }
+    }
+
     public static void Clear()
     {
         lock (Sync)
@@ -724,9 +994,13 @@ public static class Engine_VisibilityOracle
             _lastReadbackFrame = 0;
             Views[0].Active = false;
             Views[0].HasPrevious = false;
+            Views[0].HasFrozenSnapshot = false;
             Views[1].Active = false;
             Views[1].HasPrevious = false;
             _activeViewCount = 0;
+            _freezeCamera = false;
+            _auditCount = 0;
+            _hasAuditReadback = false;
         }
     }
 }

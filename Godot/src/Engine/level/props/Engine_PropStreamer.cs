@@ -1743,8 +1743,12 @@ public partial class Engine_PropStreamer : Node3D
                 Engine_PropShadow.StatedTransforms(indirectCandidate.Multimesh) is { } statedLocal)
             {
                 float[]? stagedSlots = Engine_GpuIndirectFoliage.ConsumeStagedBuffer(indirectCandidate.Multimesh);
-                Engine_GpuIndirectFoliage.TryUpgradeBatch(
-                    indirectCandidate, mesh, statedLocal, stagedSlots, indirectCandidate.VisibilityRangeEnd);
+                if (!Engine_GpuIndirectFoliage.TryUpgradeBatch(
+                        indirectCandidate, mesh, statedLocal, stagedSlots, indirectCandidate.VisibilityRangeEnd,
+                        indirectCandidate.Name.ToString()))
+                {
+                    GD.PushWarning($"[indirect-foliage] upgrade failed for {indirectCandidate.Name} ({statedLocal.Length} instances); falling back to static MultiMesh.");
+                }
             }
             AddBuildingOccluder(instance, mesh, path);
             Refii.Models.Engine_ClassicBillboards.Register(instance, mesh);

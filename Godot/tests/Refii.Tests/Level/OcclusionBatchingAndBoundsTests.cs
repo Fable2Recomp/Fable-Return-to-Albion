@@ -77,26 +77,14 @@ public class OcclusionBatchingAndBoundsTests
     }
 
     [TestCase]
-    public void EntityBatches_ComputeUnionBoundsShrinksAfterDemote()
+    public void P4A_RetiredEntityBatches_NeverCreatesSplitBatches()
     {
-        var transforms = new Transform3D[]
-        {
-            new(Basis.Identity, new Vector3(0f, 0f, 0f)),
-            new(Basis.Identity, new Vector3(50f, 0f, 0f)),
-            new(Basis.Identity, new Vector3(4f, 0f, 0f)),
-        };
-
-        Aabb local = new(new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(1f, 1f, 1f));
-        Aabb beforeDemote = Engine_EntityBatches.ComputeUnionBounds(transforms.AsSpan(0, 3), local);
-        AssertThat(beforeDemote.Size.X).IsGreater(50f);
-
-        // Simulate swap-back removing slot 1 (at x = 50)
-        transforms[1] = transforms[2];
-        Aabb afterDemote = Engine_EntityBatches.ComputeUnionBounds(transforms.AsSpan(0, 2), local);
-        AssertThat(afterDemote.Size.X).IsLess(6f);
-
-        Aabb empty = Engine_EntityBatches.ComputeUnionBounds(ReadOnlySpan<Transform3D>.Empty, local);
-        AssertThat(empty).IsEqual(new Aabb(Vector3.Zero, Vector3.One));
+        AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
+        (bool enabled, _, int minInstances) = Engine_EntityPropLevers.Batching(
+            Engine_EntityPropLevers.Auto, leanModern: false, cellMetres: 16f,
+            occlusionEnabled: true, forwardPlus: true, retiredByP4A: true);
+        AssertThat(enabled).IsFalse();
+        AssertThat(minInstances).IsEqual(1);
     }
 
     [TestCase]
@@ -212,7 +200,10 @@ public class OcclusionBatchingAndBoundsTests
         // Local [+130..+146] mirrors to World [-146..-130] matching camera GlobalPosition X = -135!
         AssertThat(worldBounds.Position.X).IsEqual(-146f);
         AssertThat(worldBounds.End.X).IsEqual(-130f);
-        AssertThat(Engine_BuildingOccluders.MaxRegionOccluderTriangles).IsEqual(60_000L);
+        AssertThat(Engine_BuildingOccluders.MaxRegionOccluderTriangles).IsEqual(80_000L);
+        AssertThat(Engine_BuildingOccluders.MaxArchitectureOccluderTriangles).IsEqual(64_000L);
+        AssertThat(Engine_BuildingOccluders.MaxTerrainOccluderTriangles).IsEqual(16_000L);
+        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(280);
     }
 
     [TestCase]
@@ -226,7 +217,9 @@ public class OcclusionBatchingAndBoundsTests
     [TestCase]
     public void StaticWorldRegistry_TracksOwnershipAndP4aEntityBatchRetirement()
     {
+        Engine_StaticWorldRegistry.Mode = Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned;
         Engine_StaticWorldRegistry.Clear();
+        Engine_StaticWorldRegistry.RegionOwnershipMode originalMode = Engine_StaticWorldRegistry.Mode;
         Engine_StaticWorldRegistry.Mode = Engine_StaticWorldRegistry.RegionOwnershipMode.GuestLegacy;
         try
         {
@@ -250,7 +243,7 @@ public class OcclusionBatchingAndBoundsTests
         }
         finally
         {
-            Engine_StaticWorldRegistry.Mode = Engine_StaticWorldRegistry.RegionOwnershipMode.GuestLegacy;
+            Engine_StaticWorldRegistry.Mode = originalMode;
             Engine_StaticWorldRegistry.Clear();
         }
     }
@@ -258,23 +251,27 @@ public class OcclusionBatchingAndBoundsTests
     [TestCase]
     public void IndirectFoliageEligibility_RequiresForwardPlusNonShadowedFoliageAndThreshold()
     {
-        AssertThat(Engine_GpuIndirectFoliage.IsEligible(
+        AssertThat(Engine_GpuIndirectFoliage.IsCandidateEligible(
             forwardPlus: true, isFoliage: true, castsShadow: false, instanceCount: 64)).IsTrue();
 
         // Below 64 threshold -> static MultiMesh
-        AssertThat(Engine_GpuIndirectFoliage.IsEligible(
+        AssertThat(Engine_GpuIndirectFoliage.IsCandidateEligible(
             forwardPlus: true, isFoliage: true, castsShadow: false, instanceCount: 63)).IsFalse();
 
         // Shadow casters -> excluded (preserve shadow pass compatibility)
-        AssertThat(Engine_GpuIndirectFoliage.IsEligible(
+        AssertThat(Engine_GpuIndirectFoliage.IsCandidateEligible(
             forwardPlus: true, isFoliage: true, castsShadow: true, instanceCount: 256)).IsFalse();
 
         // Non-foliage -> excluded
-        AssertThat(Engine_GpuIndirectFoliage.IsEligible(
+        AssertThat(Engine_GpuIndirectFoliage.IsCandidateEligible(
             forwardPlus: true, isFoliage: false, castsShadow: false, instanceCount: 256)).IsFalse();
 
         // Mobile -> excluded by default
-        AssertThat(Engine_GpuIndirectFoliage.IsEligible(
+        AssertThat(Engine_GpuIndirectFoliage.IsCandidateEligible(
             forwardPlus: false, isFoliage: true, castsShadow: false, instanceCount: 256)).IsFalse();
+
+        // In pure-managed test host without RD runtime, IsEligible fails closed cleanly
+        AssertThat(Engine_GpuIndirectFoliage.IsEligible(
+            forwardPlus: true, isFoliage: true, castsShadow: false, instanceCount: 128)).IsFalse();
     }
 }

@@ -1,0 +1,273 @@
+using System;
+using GdUnit4;
+using Godot;
+using Refii.Core;
+using Refii.Entities;
+using Refii.Host;
+using Refii.Level;
+using static GdUnit4.Assertions;
+
+namespace Refii.Tests;
+
+/// <summary>
+/// Pure-managed unit tests covering Phase C1 (Embree split budgets), Phase C2 (VisibilityOracle
+/// category breakdown, Audit query round-trip, Engine_CullingAudit pure classifiers), and Phase C3
+/// (P4A multi-handle Engine_StaticWorldRegistry event transitions).
+/// </summary>
+[TestSuite]
+public sealed class CullingDiagnosticsAndP4aTests
+{
+    private static Plane[] MakeUnitBoxFrustum() =>
+        new[]
+        {
+            new Plane(new Vector3(0f, 0f, 1f), 1f),    // near (+Z <= 1 => z >= -100, etc.)
+            new Plane(new Vector3(0f, 0f, -1f), 100f), // far (-Z <= 100)
+            new Plane(new Vector3(-1f, 0f, 0f), 20f),
+            new Plane(new Vector3(1f, 0f, 0f), 20f),
+            new Plane(new Vector3(0f, -1f, 0f), 20f),
+            new Plane(new Vector3(0f, 1f, 0f), 20f),
+        };
+
+    [TestCase]
+    public void OccluderBudgets_SplitArchitectureAndTerrainAndTightenSimplify()
+    {
+        AssertThat(Engine_BuildingOccluders.MaxArchitectureOccluderTriangles).IsEqual(64_000L);
+        AssertThat(Engine_BuildingOccluders.MaxTerrainOccluderTriangles).IsEqual(16_000L);
+        AssertThat(Engine_BuildingOccluders.MaxRegionOccluderTriangles).IsEqual(80_000L);
+        AssertThat(Engine_BuildingOccluders.MaxSurfaceOccluderTriangles).IsEqual(280);
+    }
+
+    [TestCase]
+    public void VisibilityOracle_CategoryBreakdownAndAuditQueryRoundTrip()
+    {
+        Engine_VisibilityOracle.Clear();
+        Engine_VisibilityOracle.DeepAuditEnabled = false;
+        try
+        {
+            Plane[] planes = MakeUnitBoxFrustum();
+            Engine_VisibilityOracle.SetTestView(0, true, Vector3.Zero, Vector3.Forward, planes);
+
+            int slotChar = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 0f, -10f),
+                new Vector3(0.5f, 1.0f, 0.5f),
+                nearGuardMetres: 2f,
+                farDistanceMetres: 40f);
+            int slotLight = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Light,
+                new Vector3(0f, 0f, -60f),
+                new Vector3(1f, 1f, 1f),
+                nearGuardMetres: 2f,
+                farDistanceMetres: 40f);
+
+            _ = Engine_VisibilityOracle.Query(slotChar);
+            _ = Engine_VisibilityOracle.Query(slotLight);
+
+            Engine_VisibilityOracle.CategoryBreakdown[] rows = Engine_VisibilityOracle.GetCategoryBreakdowns();
+            AssertThat(rows.Length).IsEqual(5);
+            AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Character].Total).IsEqual(1);
+            AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Character].VisibleNear).IsEqual(1);
+            AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Light].Total).IsEqual(1);
+            AssertThat(rows[(int)Engine_VisibilityOracle.VisibilityCategory.Light].VisibleFar).IsEqual(1);
+
+            // Audit buffer stays off when DeepAuditEnabled == false
+            Span<Engine_VisibilityOracle.GpuQueryBounds> queries = stackalloc Engine_VisibilityOracle.GpuQueryBounds[2];
+            queries[0] = new Engine_VisibilityOracle.GpuQueryBounds { CenterX = 1f, HalfX = 0.5f, Radius = 1f };
+            queries[1] = new Engine_VisibilityOracle.GpuQueryBounds { CenterX = 5f, HalfX = 0.5f, Radius = 1f };
+            Engine_VisibilityOracle.SetAuditQueries(queries);
+            AssertThat(Engine_VisibilityOracle.AuditQueryCount).IsEqual(0);
+
+            // Enable DeepAudit -> round-trip query bounds & bitmask readback
+            Engine_VisibilityOracle.DeepAuditEnabled = true;
+            Engine_VisibilityOracle.SetAuditQueries(queries);
+            AssertThat(Engine_VisibilityOracle.AuditQueryCount).IsEqual(2);
+
+            Span<Engine_VisibilityOracle.GpuQueryBounds> copied = stackalloc Engine_VisibilityOracle.GpuQueryBounds[4];
+            AssertThat(Engine_VisibilityOracle.CopyAuditQueryBuffer(copied)).IsEqual(2);
+            AssertThat(copied[1].CenterX).IsEqual(5f);
+
+            // Slot 0 visible (bit 0 = 1), slot 1 occluded (bit 1 = 0)
+            ReadOnlySpan<byte> readback = new byte[] { 0b0000_0001, 0, 0, 0 };
+            Engine_VisibilityOracle.SubmitAuditReadback(readback);
+            AssertThat(Engine_VisibilityOracle.TryIsAuditSlotOccluded(0, out bool occ0)).IsTrue();
+            AssertThat(occ0).IsFalse();
+            AssertThat(Engine_VisibilityOracle.TryIsAuditSlotOccluded(1, out bool occ1)).IsTrue();
+            AssertThat(occ1).IsTrue();
+
+            Engine_VisibilityOracle.FreezeCamera = true;
+            AssertThat(Engine_VisibilityOracle.FreezeCamera).IsTrue();
+            Engine_VisibilityOracle.FreezeCamera = false;
+        }
+        finally
+        {
+            Engine_VisibilityOracle.DeepAuditEnabled = false;
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void CullingAudit_ClassifiesDistanceFrustumAndLeakReasons()
+    {
+        Plane[] planes = MakeUnitBoxFrustum();
+
+        // Distance culled (center at 50m - radius 1m = 49m > range 40 + margin 2)
+        int dist = Engine_CullingAudit.ClassifyDistanceAndFrustum(
+            new Vector3(0f, 0f, -50f), boundingRadius: 1f, distToEye: 50f,
+            visibilityRangeEnd: 40f, visibilityRangeMargin: 2f, frustumPlanes: planes);
+        AssertThat(dist).IsEqual(1);
+
+        // Frustum culled (X = +35 outside +-20 plane)
+        int frustum = Engine_CullingAudit.ClassifyDistanceAndFrustum(
+            new Vector3(35f, 0f, -10f), boundingRadius: 1f, distToEye: 36f,
+            visibilityRangeEnd: 0f, visibilityRangeMargin: 0f, frustumPlanes: planes);
+        AssertThat(frustum).IsEqual(2);
+
+        // Passed to renderer
+        int passed = Engine_CullingAudit.ClassifyDistanceAndFrustum(
+            new Vector3(0f, 0f, -10f), boundingRadius: 1f, distToEye: 10f,
+            visibilityRangeEnd: 60f, visibilityRangeMargin: 4f, frustumPlanes: planes);
+        AssertThat(passed).IsEqual(0);
+
+        AssertThat(Engine_CullingAudit.InferLeakReason(true, false, 2f, true)).IsEqual("Guest entity (pre-P4A)");
+        AssertThat(Engine_CullingAudit.InferLeakReason(false, true, 42f, true)).IsEqual("Coarse MultiMesh bounds");
+        AssertThat(Engine_CullingAudit.InferLeakReason(false, false, 4f, true)).IsEqual("Occluder gap / hole");
+        AssertThat(Engine_CullingAudit.InferLeakReason(false, false, 4f, false)).IsEqual("No nearby occluder");
+    }
+
+    [TestCase]
+    public void StaticWorldRegistry_AppliesAllSparseP4aEventsAndMultiHandleRecords()
+    {
+        Engine_StaticWorldRegistry.RegionOwnershipMode prevMode = Engine_StaticWorldRegistry.Mode;
+        Engine_StaticWorldRegistry.Clear();
+        try
+        {
+            Engine_StaticWorldRegistry.BeginRegion("BWSMarket", Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned);
+            AssertThat(Engine_StaticWorldRegistry.Mode).IsEqual(Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned);
+            AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
+
+            const uint buildingRec = 0x10010001u;
+            const uint alwaysOnRec = 0x10010002u;
+            const uint toggleLayer = 0xAA000001u;
+            const uint alwaysOnLayer = 0xAA000002u;
+
+            // Register exterior + interior handles under the same building .save record hash
+            Engine_StaticWorldRegistry.RegisterAlwaysOnLayer(alwaysOnLayer);
+            Engine_StaticWorldRegistry.RegisterStaticSingle(buildingRec, node: null, layerHash: toggleLayer);
+            Engine_StaticWorldRegistry.RegisterStaticSingle(buildingRec, node: null, layerHash: toggleLayer);
+            Engine_StaticWorldRegistry.RegisterStaticSingle(alwaysOnRec, node: null, layerHash: alwaysOnLayer);
+
+            AssertThat(Engine_StaticWorldRegistry.TryGetHandles(buildingRec, out var handles)).IsTrue();
+            AssertThat(handles.Count).IsEqual(2);
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsFalse();
+
+            int oneBits = BitConverter.SingleToInt32Bits(1.0f);
+            int zeroBits = BitConverter.SingleToInt32Bits(0.0f);
+
+            // 1. Deactivate toggleLayer (hides building) & try deactivating alwaysOnLayer (must stay visible!)
+            var evs = new[]
+            {
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.LayerStateChanged,
+                    Flags = 0,
+                    Param0 = toggleLayer,
+                },
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.LayerStateChanged,
+                    Flags = 0,
+                    Param0 = alwaysOnLayer,
+                },
+            };
+            AssertThat(Engine_StaticWorldRegistry.ApplyEvents(evs)).IsEqual(2);
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsTrue();
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(alwaysOnRec)).IsFalse();
+
+            // 2. Mark destroyed while layer is hidden; reactivate layer -> still hidden until DeadEntityChanged(restored)
+            Engine_StaticWorldRegistry.ApplyEvents(new[]
+            {
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.DeadEntityChanged,
+                    Flags = 1,
+                    RecordUid = 0x5566778800000001ul,
+                    RecordHash = buildingRec,
+                },
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.LayerStateChanged,
+                    Flags = 1,
+                    Param0 = toggleLayer,
+                },
+            });
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsTrue();
+
+            Engine_StaticWorldRegistry.ApplyEvents(new[]
+            {
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.DeadEntityChanged,
+                    Flags = 0,
+                    RecordUid = 0x5566778800000001ul,
+                    RecordHash = buildingRec,
+                },
+            });
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsFalse();
+
+            // 3. StaticAppearanceChanged: highlight + alpha=0 hides, alpha=1 restores
+            Engine_StaticWorldRegistry.ApplyEvents(new[]
+            {
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.StaticAppearanceChanged,
+                    Flags = (byte)HostBridge.EntityAppearance.DrawableFlag,
+                    RecordHash = buildingRec,
+                    Param0 = 0x112233FFu,
+                    Param1 = unchecked((uint)oneBits),
+                    Param2 = unchecked((uint)oneBits),
+                },
+            });
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsFalse();
+            AssertThat(Engine_StaticWorldRegistry.GetActiveHighlight(buildingRec)).IsEqual(0x112233FFu);
+
+            Engine_StaticWorldRegistry.ApplyEvents(new[]
+            {
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.StaticAppearanceChanged,
+                    Flags = (byte)HostBridge.EntityAppearance.DrawableFlag,
+                    RecordHash = buildingRec,
+                    Param0 = 0x000000FFu,
+                    Param1 = unchecked((uint)zeroBits),
+                    Param2 = unchecked((uint)oneBits),
+                },
+            });
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsTrue();
+            AssertThat(Engine_StaticWorldRegistry.GetActiveHighlight(buildingRec)).IsEqual(0x000000FFu);
+
+            // 4. EntityBecameDynamic permanently hides static slot & ends VFS ownership
+            Engine_StaticWorldRegistry.ApplyEvents(new[]
+            {
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.EntityBecameDynamic,
+                    EntityAddr = 0x42001234u,
+                    RecordUid = 0x0000000010010002ul,
+                    RecordHash = alwaysOnRec,
+                },
+            });
+            AssertThat(Engine_StaticWorldRegistry.IsOwnedByStaticWorld(alwaysOnRec)).IsFalse();
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(alwaysOnRec)).IsTrue();
+
+            Engine_StaticWorldRegistry.Stats stats = Engine_StaticWorldRegistry.GetStats();
+            AssertThat(stats.TrackedRecords).IsEqual(2);
+            AssertThat(stats.DynamicPromotions).IsEqual(1);
+            AssertThat(stats.EventsApplied).IsEqual(8L);
+        }
+        finally
+        {
+            Engine_StaticWorldRegistry.Mode = prevMode;
+            Engine_StaticWorldRegistry.Clear();
+        }
+    }
+}

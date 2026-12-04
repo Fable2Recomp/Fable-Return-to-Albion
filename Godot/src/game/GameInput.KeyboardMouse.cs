@@ -382,16 +382,19 @@ public partial class GameInput
 		// the cursor while blocking input (unpinned, or pinned and focused). Its own flag, not
 		// `GetEmbeddedSubwindows()`: that builds a Godot Array every frame, a finalizable handle
 		// for the collector.
-		bool blocksInput = GameDevMenu.BlocksInput;
+		bool blocksInput = GameDevMenu.BlocksInput || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive;
 		// A finger is not a mouse to capture: the touch controls own the screen in play.
 		// A guest map's cursor is a stick the mouse drives: captured there too (FeedMouseMotion).
 		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) && !InOverlay && !blocksInput &&
 			!GameDevMenu.KeyboardCaptured && !Engine_UiInputMode.Touch;
-		Godot.Input.MouseModeEnum wanted =
-			capture ? Godot.Input.MouseModeEnum.Captured : Godot.Input.MouseModeEnum.Visible;
-		if (Godot.Input.MouseMode != wanted)
+		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
 		{
-			Godot.Input.MouseMode = wanted;
+			Godot.Input.MouseModeEnum wanted =
+				capture ? Godot.Input.MouseModeEnum.Captured : Godot.Input.MouseModeEnum.Visible;
+			if (Godot.Input.MouseMode != wanted)
+			{
+				Godot.Input.MouseMode = wanted;
+			}
 		}
 
 		if (devices)

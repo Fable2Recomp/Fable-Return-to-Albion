@@ -79,25 +79,7 @@ public partial class GameEntities : Node3D
     public bool TryDecorationGeometry(uint address, out Mesh mesh, out Transform3D transform, out uint layers)
     {
         mesh = null!; transform = default; layers = 0;
-        if (_adoptions.TryGetValue(address, out var adopted) && IsInstanceValid(adopted.Twin.Node) &&
-            adopted.Twin.Node.IsInsideTree() && adopted.Twin.Node.IsVisibleInTree())
-        {
-            if (adopted.Twin.Node is MultiMeshInstance3D { Multimesh: { Mesh: { } batchedMesh } instances } batch &&
-                adopted.Twin.Instance >= 0 && adopted.Twin.Instance < instances.InstanceCount)
-            {
-                mesh = batchedMesh;
-                transform = batch.GlobalTransform * instances.GetInstanceTransform(adopted.Twin.Instance);
-                layers = batch.Layers;
-                return true;
-            }
-            if (adopted.Twin.Node is MeshInstance3D { Mesh: { } drawnMesh } drawn)
-            {
-                mesh = drawnMesh; transform = drawn.GlobalTransform; layers = drawn.Layers;
-                return true;
-            }
-        }
-        if (NodeFor(address) is not { Mesh: { } body } node || !node.IsInsideTree() ||
-            !node.IsVisibleInTree() && !(_batches?.Contains(address) ?? false)) return false;
+        if (NodeFor(address) is not { Mesh: { } body } node || !node.IsInsideTree() || !node.IsVisibleInTree()) return false;
         mesh = body; transform = node.GlobalTransform; layers = node.Layers;
         return true;
     }
@@ -387,6 +369,9 @@ public partial class GameEntities : Node3D
     /// </remarks>
     private const int MaxInFlightBuilds = 3;
 
+    private static int EffectiveMaxInFlightLoadBuilds =>
+        System.Math.Clamp(System.Environment.ProcessorCount - 2, 4, 12);
+
     /// <summary>Under the loading screen the builds are all that is left to wait for.</summary>
     private int InFlightLimit => LoadHold ? EffectiveMaxInFlightLoadBuilds : MaxInFlightBuilds;
 
@@ -406,13 +391,7 @@ public partial class GameEntities : Node3D
     private uint _lastUnknown;
     private HostBridge.UnknownPlacement[] _lastUnknownVtables = System.Array.Empty<HostBridge.UnknownPlacement>();
     private int _postLoadScreenWalks;
-    internal const int MaxPromotionsPerWalk = 24;
-    internal const double MaxPromotionBudgetMs = 0.5;
-    private int _promotionsThisWalk;
-    private double _promotionMsThisWalk;
-
-    internal static bool CanPromoteInWalk(int promotedCount, double elapsedMs) =>
-        promotedCount < MaxPromotionsPerWalk && elapsedMs < MaxPromotionBudgetMs;
+    private readonly HostBridge.StaticWorldEvent[] _staticEventScratch = new HostBridge.StaticWorldEvent[256];
 
     /// <summary>Tracks producers independently of this departing node and closes its completion channel on exit.</summary>
     private readonly Refii.Core.Engine_RegionWorkers _retirementWorkers = new();
@@ -466,9 +445,6 @@ public partial class GameEntities : Node3D
         {
             case Refii.Core.Engine_TickTimeline.ArrivalFitKey:
                 Refii.Core.Engine_TickTimeline.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
-                break;
-            case "entity_still_reconcile_scale":
-                StillReconcileScale = ReadStillReconcileScale();
                 break;
             case "far_rig_pose_hz":
                 FarRigPoseHz = Refii.Entities.Engine_FarRigPoseRate.Clamp(Refii.Core.Engine_RefiiConfig.Float(
@@ -573,7 +549,7 @@ public partial class GameEntities : Node3D
 			kind = entity.Changed ? RowChanged : RowStill;
 			if (kind == RowStill)
 			{
-				int still = Due(entity.Address, _stillTicksThisWalk) ? 0
+				int still = Due(entity.Address, ReconcileTicks) ? 0
 					: !_nodes.ContainsKey(entity.Address) ? 1
 					: entity.ModelHash == 0u && _reports < 10 ? 2
 					: 3;
@@ -629,33 +605,61 @@ public partial class GameEntities : Node3D
 		LastWalkRigs = _skeletons.Count;
 		LastWalkNodes = _nodes.Count;
 		LastWalkAttached = _attached.Count;
-		LastWalkRigPropsHeld = _rigPropsHeld;
-		LastWalkBuildingsHeld = _buildingsHeld;
-		LastWalkReparked = _reparked;
-		PublishRigPropMiss();
+	}
+
+	private static readonly string[] DuePhaseNames =
+	{
+		"ent.due.resolve", "ent.due.drawn", "ent.due.sync", "ent.due.hidden",
+		"ent.due.look", "ent.due.zone", "ent.due.relight", "ent.due.tail",
+	};
+
+	private const int DueResolve = 0, DueDrawn = 1, DueSync = 2, DueHidden = 3, DueLook = 4,
+		DueZone = 5, DueRelight = 6, DueTail = 7;
+
+	private readonly long[] _dueTicks = new long[DuePhaseNames.Length];
+	private bool _dueRow;
+	private long _dueAt;
+
+	private void OpenDueRow(bool due, long from)
+	{
+		_dueRow = due;
+		_dueAt = from;
+	}
+
+	private void DueLap(int phase)
+	{
+		if (!_dueRow)
+		{
+			return;
+		}
+
+		long now = System.Diagnostics.Stopwatch.GetTimestamp();
+		_dueTicks[phase] += now - _dueAt;
+		_dueAt = now;
+	}
+
+	private void CloseDueRow()
+	{
+		DueLap(DueTail);
+		_dueRow = false;
+	}
+
+	private void RecordDuePhases(double toMs)
+	{
+		for (int phase = 0; phase < DuePhaseNames.Length; ++phase)
+		{
+			Refii.Core.Engine_FramePhases.Record(DuePhaseNames[phase], _dueTicks[phase] * toMs, plot: false);
+		}
+
+		System.Array.Clear(_dueTicks);
 	}
 
 	/// <summary>
-	/// The last walk's rigged props answered from the skip index (their pose gate asked there), its
-	/// buildings answered there while the reports count them, and the verdicts parked at the end of
-	/// the row that took the full path rather than on the walk after it.
-	/// </summary>
-	public static int LastWalkRigPropsHeld, LastWalkBuildingsHeld, LastWalkReparked;
-
-	private int _rigPropsHeld, _buildingsHeld, _reparked;
-
-	/// <summary>
-	/// The last timed walk's still rows (<see cref="TimedRowCounts"/>[3]) by why they were past the
-	/// index: due on the still re-check (the reconcile cadence times `entity_still_reconcile_scale`),
-	/// no node (nothing drawn yet, or a model that has none), a multi-mesh appearance on its full
-	/// prologue while the reports count it, and the rest (re-parks, movers, attached, faded).
+	/// The last timed walk's still rows (<see cref="TimedRowCounts"/>[3]).
 	/// </summary>
 	public static readonly int[] TimedStillRows = new int[4];
 
 	private readonly int[] _stillRows = new int[4];
-
-	/// <summary>This walk's still re-check cadence, for the still-row census.</summary>
-	private int _stillTicksThisWalk = ReconcileTicks;
 
 	private void entities_processBody(double delta)
 	{
@@ -779,8 +783,17 @@ public partial class GameEntities : Node3D
             ++_postLoadScreenWalks;
         }
 
-        _promotionsThisWalk = 0;
-        _promotionMsThisWalk = 0;
+        // P4A: drain sparse static-world events emitted by C++ StaticWorldState before processing dynamic entities.
+        if (Refii.Entities.Engine_StaticWorldRegistry.Mode == Refii.Entities.Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned)
+        {
+            int drained;
+            while ((drained = HostBridge.DrainStaticWorldEvents(_staticEventScratch)) > 0)
+            {
+                Refii.Entities.Engine_StaticWorldRegistry.ApplyEvents(
+                    new System.ReadOnlySpan<HostBridge.StaticWorldEvent>(_staticEventScratch, 0, drained));
+            }
+        }
+
         Refii.Core.Engine_FramePhases.Lap("ent.walk", ref lap);
 
         // "ent.setup": from here to the loop's first row, on its own clock so "ent.loop" keeps
@@ -868,42 +881,6 @@ public partial class GameEntities : Node3D
         _compositePartsUnresolved = 0;
         Refii.Entities.Engine_EntitySkeleton.BeginFrame();
 
-        _batches?.Refresh();
-        if (_batches is not null && !Refii.Entities.Engine_EntityBatches.Enabled && Refii.Entities.Engine_EntityBatches.Batched != 0)
-        {
-            UnbatchAll();
-        }
-
-        // THE SKIP INDEX (`entity_skip_index`): the last walk's skip verdicts answer this one's
-        // unchanged entities without the lookups their paths are made of. Started afresh when the
-        // lever or a global the paths read moves; a parent bone taken since the last walk undoes
-        // its child's verdict, the one input that changes outside the child's own path every walk.
-        bool skipIndex = SkipIndexEnabled;
-        int skipEpoch = !skipIndex ? 0 : 1 |
-            (Refii.Entities.Engine_EntityBatches.Enabled ? 2 : 0) |
-            (Refii.Lighting.Engine_LightingFrame.ModernModel ? 4 : 0);
-        if (skipEpoch != _skipEpoch)
-        {
-            _skipEpoch = skipEpoch;
-            _skipIndex.Clear();
-        }
-
-        if (skipIndex && _attachments.Version != _skipAttachmentsVersion)
-        {
-            _skipAttachmentsVersion = _attachments.Version;
-            foreach (uint child in _attachments.Children)
-            {
-                _skipIndex.Invalidate(child);
-            }
-        }
-
-        _skipIndex.BeginWalk();
-
-        // An indexed verdict's re-check, on the reconcile cadence or a multiple of it
-        // (`entity_still_reconcile_scale`). A multiple: every walk due on it is due on the cadence
-        // too, so the walk that re-checks takes the full path exactly as a reconcile would.
-        int stillReconcileTicks = ReconcileTicks * StillReconcileScale;
-
         Transform3D toWorld = GlobalTransform;
         uint heroAddress = HostBridge.HeroEntityAddress();
         Engine_TitleGame title = Engine_TitleGame.Active;
@@ -961,11 +938,6 @@ public partial class GameEntities : Node3D
         bool restated = title.RestatesEntities;
         HostBridge.GuestEntity restatedEntity = default;
         BeginRowTiming();
-        _rigPropsHeld = 0;
-        _buildingsHeld = 0;
-        _reparked = 0;
-        BeginRigPropHolds(haveEye, toWorld, nowMs);
-        _stillTicksThisWalk = stillReconcileTicks;
         Refii.Core.Engine_FramePhases.Lap("ent.setup", ref setupFrom);
         for (int row = 0; row < rows.Length; ++row)
         {
@@ -1018,58 +990,11 @@ public partial class GameEntities : Node3D
 
             ObserveCorpseLiveness(in entity, walkDelta);
 
-            // ANSWERED BY THE LAST WALK'S VERDICT. Unchanged, off its reconcile cadence and no
-            // principal is everything the three skip paths below ask of the statement (the empty
-            // path's longer cadence divides by this one); what else they read is the verdict's to
-            // keep (Engine_EntitySkipIndex). Its counts are the path's; what it owns and draws is
-            // asked of the index by Retire and the reconcile. Untimed: it lands in "rest".
-            // Each kind on the cadence its own path next does something on (Engine_EntitySkipIndex.
-            // RecheckTicks): the empty path's longer one, a rigged prop's settled-prop check, the
-            // still paths' reconcile. A held rigged prop's pose gate is still asked here, as its
-            // row would ask it; a held building replays what its full prologue repeats.
-            if (skipIndex && !entity.Changed && entity.Address != _morphPreviewHero &&
-                !IsPrincipal(entity.Address) && !entity.Appearance.IsDeadCreature &&
-                !_disarticulated.ContainsKey(entity.Address) &&
-                !_pendingCrumble.ContainsKey(entity.Address) &&
-                _skipIndex.TryFind(entity.Address, entity.UniqueId, row,
-                    out Refii.Entities.Engine_EntitySkipIndex.Kind verdict, out int verdictTag) &&
-                HeldThisWalk(entity.Address, verdict, verdictTag))
-            {
-                _skipIndex.Take();
-                if (verdict == Refii.Entities.Engine_EntitySkipIndex.Kind.RigProp)
-                {
-                    CountHeldRigProp(entity.Address, verdictTag, haveEye, toWorld, nowMs, ref posed, ref farHeld);
-                    continue;
-                }
-
-                ++_prologueSkipped;
-                if (verdict != Refii.Entities.Engine_EntitySkipIndex.Kind.Nothing)
-                {
-                    ++_withModel;
-                }
-
-                if (verdict == Refii.Entities.Engine_EntitySkipIndex.Kind.Still)
-                {
-                    ++_unchangedSkipped;
-                    if (verdictTag != 0)
-                    {
-                        ReplayHeldBuilding(entity, verdictTag);
-                    }
-                }
-
-                continue;
-            }
-
             long prologueFrom = SectionClock();
             OpenRow(entity, prologueFrom);
 
             // NOTHING TO DRAW, ALREADY KNOWN. Most entities are triggers, markers and
-            // sound emitters: no model hash, no composite parts, no mesh records. The two part
-            // resolvers below only re-read the guest on the reconcile cadence and answer from a
-            // cache between, so for such an entity the prologue was three dictionary lookups per
-            // guest frame to reach the same `continue`. The
-            // verdict is keyed on the entity's unique id (an address recycles) and lasts until the
-            // same cadence re-asks the guest, when it is confirmed or dropped.
+            // sound emitters: no model hash, no composite parts, no mesh records.
             if (entity.ModelHash == 0 &&
                 _nothingToDraw.TryGetValue(entity.Address, out ulong knownId) &&
                 knownId == entity.UniqueId &&
@@ -1080,75 +1005,14 @@ public partial class GameEntities : Node3D
                 {
                     _guestPlacements[entity.Address] = (entity.Position, entity.Rotation);
                 }
-                if (skipIndex)
-                {
-                    _skipIndex.Park(entity.Address, entity.UniqueId,
-                        Refii.Entities.Engine_EntitySkipIndex.Kind.Nothing, 0u, null);
-                }
                 ++_prologueSkipped;
                 skipTicks += SectionClock() - prologueFrom;
                 continue;
-            }
-
-            // STILL AND ADOPTED. Many entities are static props adopted into the level's
-            // batches: a hidden node here, a slot in a batch there. Unchanged (the walk compares
-            // every stated word, placement and look alike) and not due for a reconcile, the whole
-            // prologue below is lookups that end at the still-entity `continue`; the twin slot
-            // keeps the transform it has. The node stays owned (`_seen`) so Retire keeps it.
-            // The same for a still prop already promoted into an entity batch: hidden node, slot
-            // in a batch, nothing to re-apply while unchanged. A change of placement or look
-            // (both in `Changed`) takes the full path, which unbatches it.
-            // A batched prop is still DRAWN by us: its record and place go into the drawn sets
-            // exactly as on the full path, or the reconcile reads the record as undrawn and
-            // stands the region's copy back up inside it.
-            bool adoptedStill = _adoptions.ContainsKey(entity.Address);
-            if (!_justDetached.Contains(entity.Address) &&
-                !entity.Changed && !Due(entity.Address, ReconcileTicks) &&
-                (adoptedStill || (_batches?.Contains(entity.Address) ?? false)))
-            {
-                string? stillKey = null;
-                if (!adoptedStill)
-                {
-                    if (entity.RecordHash != 0)
-                    {
-                        _drawnRecords.Add(entity.RecordHash);
-                    }
-                    stillKey = ModelKeyFor(entity.ModelHash);
-                    if (stillKey is not null)
-                    {
-                        _drawnKeys.Add((entity.Address, stillKey));
-                    }
-                }
-
-                if (skipIndex)
-                {
-                    _skipIndex.Park(entity.Address, entity.UniqueId,
-                        adoptedStill ? Refii.Entities.Engine_EntitySkipIndex.Kind.Adopted : Refii.Entities.Engine_EntitySkipIndex.Kind.Batched,
-                        adoptedStill ? 0u : entity.RecordHash, stillKey);
-                }
-
-                _seen.Add(entity.Address);
-                ++_withModel;
-                ++_prologueSkipped;
-                skipTicks += SectionClock() - prologueFrom;
-                continue;
-            }
-
-            // Past the skips that need nothing of the node: the still-node skip below writes its
-            // own verdict, and anything else has none.
-            if (skipIndex)
-            {
-                _skipIndex.Unpark(entity.Address);
             }
 
             Mesh mesh = null!;
             MeshInstance3D node = null!;
-            bool adopted = adoptedStill;
             bool created = false;
-            // The row took the fast path below (a rigged prop off it parks only what its next fast row
-            // would); the full prologue resolved a multi-mesh appearance.
-            bool fastRow = false;
-            bool multiRoute = false;
             bool holdingForPendingCrumbleBuild = false;
             if (entity.Address != _morphPreviewHero && !entity.Changed && !Due(entity.Address, ReconcileTicks) &&
                 entity.Appearance.IsConstructed && !entity.Highlighted &&
@@ -1162,26 +1026,18 @@ public partial class GameEntities : Node3D
             {
                 node = fastNode;
                 mesh = fastMesh;
-                fastRow = true;
 
-                // Unchanged, this is what the walk that last changed it stored; stored here only when
-                // that walk's placement was not usable.
                 if (!_guestPlacements.ContainsKey(entity.Address) && IsUsablePlacement(entity.Position))
                 {
                     _guestPlacements[entity.Address] = (entity.Position, entity.Rotation);
                 }
-                string? fastKey = null;
-                if (!adopted)
+                if (entity.RecordHash != 0)
                 {
-                    if (entity.RecordHash != 0)
-                    {
-                        _drawnRecords.Add(entity.RecordHash);
-                    }
-                    fastKey = ModelKeyFor(entity.ModelHash);
-                    if (fastKey is not null)
-                    {
-                        _drawnKeys.Add((entity.Address, fastKey));
-                    }
+                    _drawnRecords.Add(entity.RecordHash);
+                }
+                if (ModelKeyFor(entity.ModelHash) is { } fastKey)
+                {
+                    _drawnKeys.Add((entity.Address, fastKey));
                 }
 
                 _seen.Add(entity.Address);
@@ -1193,13 +1049,6 @@ public partial class GameEntities : Node3D
                 {
                     ++_unchangedSkipped;
                     ++_prologueSkipped;
-                    // A verdict only while NoteStill has nothing to count: a prop walking toward its
-                    // batch is counted every walk, and is indexed once it is batched.
-                    if (NoteStill(entity, node, mesh, adopted) && skipIndex)
-                    {
-                        _skipIndex.Park(entity.Address, entity.UniqueId, Refii.Entities.Engine_EntitySkipIndex.Kind.Still,
-                            adopted ? 0u : entity.RecordHash, fastKey);
-                    }
                     skipTicks += SectionClock() - prologueFrom;
                     continue;
                 }
@@ -1228,7 +1077,6 @@ public partial class GameEntities : Node3D
                     _compositeParts.Remove(entity.Address);
                     _eyes.Remove(entity.Address);
                     _bodyAndEyes.Remove(entity.Address);
-                    _skipIndex.Invalidate(entity.Address);
                     if (entity.ModelHash != 0u &&
                         !_disarticulated.ContainsKey(entity.Address) &&
                         _skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? liveRig) &&
@@ -1325,7 +1173,6 @@ public partial class GameEntities : Node3D
                 else if (ResolveMultiMesh(entity.Address, out bool hasMultiParts) is { } multiple)
                 {
                     resolvedMesh = multiple;
-                    multiRoute = true;
                     ++_withModel;
                     ++_multiMesh;
                     _nothingToDraw.Remove(entity.Address);
@@ -1343,15 +1190,6 @@ public partial class GameEntities : Node3D
                     if (!hasCompositeParts && !hasMultiParts)
                     {
                         _nothingToDraw[entity.Address] = entity.UniqueId;
-
-                        // What the empty path parks on the next walk, parked now: its next walk
-                        // reads this same verdict (the empty path re-asks only on RecheckTicks).
-                        if (skipIndex)
-                        {
-                            _skipIndex.Park(entity.Address, entity.UniqueId,
-                                Refii.Entities.Engine_EntitySkipIndex.Kind.Nothing, 0u, null);
-                            ++_reparked;
-                        }
                     }
                     else
                     {
@@ -1495,42 +1333,21 @@ public partial class GameEntities : Node3D
                 }
             }
 
-            adopted = _adoptions.ContainsKey(entity.Address);
-            // UNRIGGED MODELS ONLY, for now. A rigged twin would have to follow its dominant
-            // bone's pose relative to its rest, and the first cut of that displaced the
-            // market's double doors; until that delta is verified against a door offline, a
-            // rigged entity keeps the hide-and-draw path, which is right but for the seam.
-            if (!adopted && !hasExistingNode && Twins is { } adoptable &&
-                Refii.Models.Engine_MdlRig.TryFrom(mesh) is null &&
-                !MeshHasCloth(mesh) &&
-                (EntityLayers(entity) & (Refii.Lighting.Engine_LightZones.IndoorMask | Refii.Lighting.Engine_LightZones.IndoorLampHostMask)) == 0u &&
-                ModelKeyFor(entity.ModelHash) is { } adoptKey && IsUsablePlacement(entity.Position) &&
-                adoptable.TryAdopt(entity.RecordHash, adoptKey,
-                    ToGlobal(ToGodot(entity.Position, entity.Rotation).Origin))
-                    is { } adoption)
+            if (entity.RecordHash != 0)
             {
-                _adoptions[entity.Address] = (adoption, entity.UniqueId);
-                adopted = true;
+                _drawnRecords.Add(entity.RecordHash);
             }
-
-            if (!adopted)
+            if (ModelKeyFor(entity.ModelHash) is { } modelKey)
             {
-                if (entity.RecordHash != 0)
+                _drawnKeys.Add((entity.Address, modelKey));
+            }
+            else if (entity.ModelHash == 0u && _meshParts.TryGetValue(entity.Address, out uint[]? partHashes))
+            {
+                for (int p = 0; p < partHashes.Length; p++)
                 {
-                    _drawnRecords.Add(entity.RecordHash);
-                }
-                if (ModelKeyFor(entity.ModelHash) is { } modelKey)
-                {
-                    _drawnKeys.Add((entity.Address, modelKey));
-                }
-                else if (entity.ModelHash == 0u && _meshParts.TryGetValue(entity.Address, out uint[]? partHashes))
-                {
-                    for (int p = 0; p < partHashes.Length; p++)
+                    if (ModelKeyFor(partHashes[p]) is { } partKey)
                     {
-                        if (ModelKeyFor(partHashes[p]) is { } partKey)
-                        {
-                            _drawnKeys.Add((entity.Address, partKey));
-                        }
+                        _drawnKeys.Add((entity.Address, partKey));
                     }
                 }
             }
@@ -1564,20 +1381,9 @@ public partial class GameEntities : Node3D
                 node.SetMeta(MetaEntityRecord, entity.RecordHash);
                 node.SetMeta(MetaEntityModel, entity.ModelHash);
 
-                // HERE, on the frame the live copy is created, and not merely when it is
-                // reported — hiding on the report would take the region's copy away for an
-                // entity whose mesh never loaded, turning a duplicate into a hole. The periodic
-                // reconcile below enforces the same invariant for everything else.
-                if (adopted)
-                {
-                    // The region's copy is the drawable; this node only carries the rig.
-                    node.Visible = false;
-                }
-                else
-                {
-                    Twins?.Claim(entity.RecordHash);
-                    _dirtyPlaceHides = true;
-                }
+                Twins?.Claim(entity.RecordHash);
+                Refii.Entities.Engine_StaticWorldRegistry.NotifyEntityBecameDynamic(entity.RecordHash);
+                _dirtyPlaceHides = true;
                 if (IsUsablePlacement(entity.Position) && _attachments.ParentOf(entity.Address) == 0u)
                 {
                     Transform3D initialTransform = Refii.Entities.Engine_EntityAppearance.Scaled(
@@ -1635,10 +1441,7 @@ public partial class GameEntities : Node3D
                     LightEntity(cloth);
                 }
 
-                if (!adopted)
-                {
-                    Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
-                }
+                Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
                 AttachDisplacementParts(entity.Address, node, mesh);
                 if (Refii.Models.Engine_ClassicMaterial.Active)
                 {
@@ -1649,7 +1452,7 @@ public partial class GameEntities : Node3D
                     Refii.Fx.Engine_DisplacementMeshes.Adopt(entity.RecordHash, node, mesh);
                 }
                 Refii.Entities.Engine_ShadowProxy.Sync(node);
-                SyncInteriorMesh(entity, node, adopted);
+                SyncInteriorMesh(entity, node);
                 long createTicks = System.Diagnostics.Stopwatch.GetTimestamp() - createFrom;
                 _createTicksThisFrame += createTicks;
                 Refii.Core.Engine_LoadTimeline.Add(Refii.Core.Engine_LoadTimeline.Category.EntityCreate,
@@ -1660,7 +1463,7 @@ public partial class GameEntities : Node3D
             {
                 node = existingNode!;
                 DueLap(DueDrawn);
-                SyncInteriorMesh(entity, node, adopted);
+                SyncInteriorMesh(entity, node);
                 DueLap(DueSync);
                 if (!_nodeMesh.TryGetValue(entity.Address, out Mesh? drawnMesh) || !ReferenceEquals(drawnMesh, mesh))
                 {
@@ -1669,7 +1472,6 @@ public partial class GameEntities : Node3D
                     // node's property: that read is a crossing per entity per frame.
                     _dirtyPlaceHides = true;
                     _extentHeldStreak.Remove(entity.Address);
-                    Unbatch(entity.Address, node);
                     node.Mesh = mesh;
                     node.CustomAabb = new Aabb();
                     _nodeMesh[entity.Address] = mesh;
@@ -1780,8 +1582,7 @@ public partial class GameEntities : Node3D
                     Refii.Entities.Engine_ShadowProxy.Sync(node);
                     Refii.Entities.Engine_EntityHighlight.Sync(node);
                 }
-                else if (!adopted && Due(entity.Address, ReconcileTicks) &&
-                         !(_batches?.Contains(entity.Address) ?? false))
+                else if (Due(entity.Address, ReconcileTicks))
                 {
                     // Clothes change without the model changing: the hero dresses, an NPC's outfit
                     // is re-committed. The garment set is re-read on the reconcile cadence.
@@ -1792,26 +1593,8 @@ public partial class GameEntities : Node3D
                 DueLap(DueHidden);
             }
 
-            // THE STATED LOOK — alpha, drawable — also ABOVE the skip: an entity can fade without
-            // moving (a dying hollow man). A look other than the constructor's needs the
-            // node itself: a batch draws every instance alike, and a married twin may be one
-            // instance of a MultiMesh. The marriage ends for good; the region's copy goes, as
-            // it would for an entity destroyed, and this node draws from now on.
             HostBridge.EntityAppearance effectiveAppearance =
                 ResolveEffectiveAppearance(in entity, title, out DeadCorpseTrack? corpseTrack);
-
-            if (Refii.Entities.Engine_EntityAppearance.NeedsOwnNode(effectiveAppearance) || Engine_TitleGame.Active.WantsOwnNode(entity))
-            {
-                if (adopted && _adoptions.TryGetValue(entity.Address, out var marriage))
-                {
-                    Twins?.Release(marriage.Twin, hide: true);
-                    _adoptions.Remove(entity.Address);
-                    adopted = false;
-                    node.Visible = true;
-                }
-
-                Unbatch(entity.Address, node);
-            }
 
             Refii.Entities.Engine_EntityAppearance.Apply(node, effectiveAppearance, IsPrincipal(entity.Address));
             if (SkipHeroRendering && IsHero(entity.Address) && node.Visible)
@@ -1868,29 +1651,13 @@ public partial class GameEntities : Node3D
                 _attachments.ParentOf(entity.Address) == 0u)
             {
                 ++_unchangedSkipped;
-                if (NoteStill(entity, node!, mesh!, adopted) && skipIndex && multiRoute && !adopted && HoldBuildings)
-                {
-                    ParkHeldBuilding(entity);
-                }
                 continue;
             }
             }
 
-            // The guest has stated something new, or the prop has become more than a prop: it
-            // is a node again before anything below places or poses it.
-            // Asked once for the rest of this entity's pass: nothing below changes its rig or its
-            // parent, and the mover set only in `Drawn`, after its one reader here.
             bool hasSkeleton = _skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? rig);
             bool isMover = _movers.Contains(entity.Address);
             uint parentAddress = _attachments.ParentOf(entity.Address);
-            if (entity.Changed || created || entity.Highlighted ||
-                !entity.Appearance.IsConstructed ||
-                hasSkeleton || isMover ||
-                parentAddress != 0u ||
-                _justDetached.Contains(entity.Address))
-            {
-                Unbatch(entity.Address, node!);
-            }
 
             ++pastPrologue;
 
@@ -1987,65 +1754,37 @@ public partial class GameEntities : Node3D
                 {
                     uint newZone = RefreshEntityLightZone(entity.Address, out uint prevZone);
                     zoneChanged = newZone != prevZone;
-                    if (adopted && _adoptions.TryGetValue(entity.Address, out var marriage) &&
-                        (EntityLayers(entity) & (Refii.Lighting.Engine_LightZones.IndoorMask | Refii.Lighting.Engine_LightZones.IndoorLampHostMask)) != 0u)
-                    {
-                        Twins?.Release(marriage.Twin, hide: true);
-                        _adoptions.Remove(entity.Address);
-                        adopted = false;
-                        node.Visible = true;
-                        if (entity.RecordHash != 0)
-                        {
-                            _drawnRecords.Add(entity.RecordHash);
-                            Twins?.Claim(entity.RecordHash);
-                        }
-                    }
                 }
 
                 DueLap(DueZone);
 
-                // LIT FROM THE LEVEL'S PROBE FIELD where it stands, as the guest lights every
-                // dynamic object; re-sampled on the reconcile cadence (it moves) and at once
-                // when it has no sample yet.
-                // And only when the answer can have changed: the sample depends on position and
-                // theme, so it is redone when the entity has moved half a metre or the region's
-                // lighting generation has changed. Each sample allocates Godot wrappers.
-                if (!adopted && (zoneChanged || dueReconcile || _relit.Add(entity.Address)))
+                if (zoneChanged || dueReconcile || _relit.Add(entity.Address))
                 {
-                    // A region's lights can spawn after the entity that hosts one, or its building
-                    // zone can resolve after the entity was promoted to a batch.
-                    // Its dynamic-caster standing is asked once for the row: nothing below changes
-                    // what it reads (the movers were stated above), and the pose section asks it too.
                     rowDynamic = IsDynamicShadowEntity(entity.Address);
                     uint layers = EntityLayers(entity, rowDynamic.Value);
                     if (!_entityLayers.TryGetValue(entity.Address, out uint curLayers) || curLayers != layers)
                     {
                         _entityLayers[entity.Address] = layers;
-                        // A batch is keyed by its layers; the prop rejoins one under the new ones.
-                        Unbatch(entity.Address, node);
                         node.Layers = layers;
                         Refii.Entities.Engine_ShadowProxy.Sync(node);
                     }
 
-                    if (!(_batches?.Contains(entity.Address) ?? false))
+                    Vector3 at = Vector3.Zero;
+                    if (_written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) written))
                     {
-                        Vector3 at = Vector3.Zero;
-                        if (_written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) written))
-                        {
-                            at = toWorld * written.Drawn.Origin;
-                        }
-                        else if (node.IsInsideTree())
-                        {
-                            at = toWorld * node.Transform.Origin;
-                        }
-                        long generation = Refii.Lighting.Engine_LevelBakedLighting.LightingGeneration;
-                        if (!_lastLit.TryGetValue(entity.Address, out (Vector3 At, long Gen) last) ||
-                            last.Gen != generation ||
-                            last.At.DistanceSquaredTo(at) > 0.25f)
-                        {
-                            _lastLit[entity.Address] = (at, generation);
-                            RelightEntity(node);
-                        }
+                        at = toWorld * written.Drawn.Origin;
+                    }
+                    else if (node.IsInsideTree())
+                    {
+                        at = toWorld * node.Transform.Origin;
+                    }
+                    long generation = Refii.Lighting.Engine_LevelBakedLighting.LightingGeneration;
+                    if (!_lastLit.TryGetValue(entity.Address, out (Vector3 At, long Gen) last) ||
+                        last.Gen != generation ||
+                        last.At.DistanceSquaredTo(at) > 0.25f)
+                    {
+                        _lastLit[entity.Address] = (at, generation);
+                        RelightEntity(node);
                     }
                 }
 
@@ -2348,7 +2087,7 @@ public partial class GameEntities : Node3D
                     _afterPose.Add((entity.Address, node, rig));
                 }
             }
-            else if (!adopted && (rowDynamic ?? IsDynamicShadowEntity(entity.Address)))
+            else if (rowDynamic ?? IsDynamicShadowEntity(entity.Address))
             {
                 bool principal = IsPrincipal(entity.Address) || IsPrincipal(parentAddress);
                 bool wasWritten = _written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) written);
@@ -2368,32 +2107,6 @@ public partial class GameEntities : Node3D
 
             long afterPoseEntity = SectionClock();
             poseTicks += afterPoseEntity - poseFrom;
-
-            if ((moved || writeBones) && _adoptions.TryGetValue(entity.Address, out var married))
-            {
-                long twinFrom = SectionClock();
-                Refii.Entities.Engine_StaticTwins.Drive(married.Twin, AdoptedWorld(entity.Address, node));
-                placeTicks += SectionClock() - twinFrom;
-            }
-
-            // THE VERDICT THE NEXT WALK WOULD PARK, parked now (Engine_EntitySkipIndex): a still
-            // entity on its reconcile walk takes the full path and parks again only on the walk
-            // after, which repeated its skip path once per period for nothing; a settled rigged
-            // prop is held until its settled-prop check. Timed with its row ("ent.rows.*").
-            bool parkable = skipIndex && !entity.Changed && !created && !wasJustDetached && parentAddress == 0u &&
-                entity.Address != _morphPreviewHero && !IsPrincipal(entity.Address) &&
-                IsUsablePlacement(entity.Position);
-            if (hasSkeleton)
-            {
-                if (skipIndex && rig is not null)
-                {
-                    ParkRigProp(entity, parkable, fastRow, writeBones);
-                }
-            }
-            else if (parkable)
-            {
-                ParkAsNextWalk(entity, node!, multiRoute);
-            }
         }
 
         CloseRow();
@@ -2484,15 +2197,11 @@ public partial class GameEntities : Node3D
                 $"place {placeMs:0.00}ms, rest {System.Math.Max(0.0, LastLoopMs - loopMs):0.00}ms " +
                 $"— of {LastLoopMs:0.00}ms in the loop | " +
                 $"clip {clipTicks * toMs:0.00} | " +
-                $"prologue {prologueTicks * toMs:0.00} ({entities.Count - _prologueSkipped} walked) + {skipTicks * toMs:0.00} ({_prologueSkipped} skipped: nothing to draw, or still and adopted/batched) " +
-                $"{pastPrologue} past it | drawn {drawnTicks * toMs:0.00}" +
-                (skipIndex ? $" | skip index {_skipIndex.Hits} of the skipped ({_skipIndex.Count} held), in rest" : string.Empty));
+                $"prologue {prologueTicks * toMs:0.00} ({entities.Count - _prologueSkipped} walked) + {skipTicks * toMs:0.00} ({_prologueSkipped} skipped) " +
+                $"{pastPrologue} past it | drawn {drawnTicks * toMs:0.00}");
         }
         FarRigsWritten = posedHalfRate;
         FarRigsHeld = farHeld;
-        SkipIndexHits = _skipIndex.Hits;
-        SkipIndexHeld = _skipIndex.Count;
-        _skipIndex.EndWalk();
         Retire();
         Refii.Core.Engine_FramePhases.Lap("ent.retire", ref lap);
         RetryRigs();
@@ -2565,36 +2274,7 @@ public partial class GameEntities : Node3D
                 }
             }
 
-            // AND THE GUEST'S OWN LAYER STATE, which is what decides visibility now.
-            //
-            // THE DEACTIVATED LIST, not the active one. Every prop the region built came from a
-            // layer whose `load` is `AlwaysOn` or `InitiallyOn`, and the guest gates exactly one
-            // of those: `InitiallyOn` spawns unless its hash is in worldMgr+72. The activated
-            // list at +60 governs the `InitiallyOff` layers we never build, and it is EMPTY on a
-            // new game — gating on it would have hidden the whole level.
-            //
-            // Rebuilt per reconcile rather than cached: `Layers.ActivateLayer` and
-            // `DeactivateLayer` move layers while you play, and a set sampled once at mount would
-            // freeze the region into whatever the world looked like on that frame.
-            //
-            // Null is "cannot ask" and is NOT the same as empty, which is the ordinary answer for
-            // a world where nothing has been deactivated. `Reconcile` gates nothing on null.
-            uint[]? deactivated = HostBridge.GetDeactivatedLayers();
-            if (deactivated is not null)
-            {
-                _deactivatedLayers.Clear();
-                foreach (uint layer in deactivated)
-                {
-                    _deactivatedLayers.Add(layer);
-                }
-            }
-
-            // The gate is a method group over a set whose contents change, not the field, so
-            // one cached delegate serves the whole run. The skip index's hits are drawn too.
-            _skipIndex.AddDrawn(_drawnRecords, _drawnKeys);
-            Twins.Reconcile(
-                _liveRecords, _drawnRecords, !HostBridge.EntitiesTruncated,
-                deactivated is null ? null : _layerIsDeactivated ??= _deactivatedLayers.Contains);
+            Twins.Reconcile(_liveRecords, _drawnRecords, !HostBridge.EntitiesTruncated, null);
             // RECORD-LESS TWINS — companion props and engine_level placements have no .save
             // record of their own, so only the model and the place can name them.
             if (_dirtyPlaceHides || !_everSettled)
@@ -3097,7 +2777,6 @@ public partial class GameEntities : Node3D
             _childFacts.Remove(child);
             _written.Remove(child);
             _justDetached.Add(child);
-            _skipIndex.Invalidate(child);
         }
 
         _unfollowed.Clear();
@@ -3786,9 +3465,6 @@ public partial class GameEntities : Node3D
         Refii.Entities.Engine_CharacterLevers.Rigged(node);
         _skeletons[address] = skeleton;
 
-        // A prop rigged late (RetryRigs) was a still verdict; it poses from the next walk.
-        _skipIndex.Invalidate(address);
-
         // The proxy casts on THIS skeleton and skin, or its shadow stands in the bind pose.
         // A creation syncs it once, after the rest of its setup.
         if (syncProxy)
@@ -4065,12 +3741,6 @@ public partial class GameEntities : Node3D
     /// <summary>Scratch for the reconcile, reused so a twice-a-second pass allocates nothing.</summary>
     private readonly HashSet<uint> _liveRecords = new();
 
-    /// <summary>The guest's deactivated-layer set, refreshed each reconcile. See the note there.</summary>
-    private readonly HashSet<uint> _deactivatedLayers = new();
-
-    /// <summary>The layer gate handed to <c>Reconcile</c>, built once. See the call site.</summary>
-    private System.Func<uint, bool>? _layerIsDeactivated;
-
     /// <summary>Records we have a live node for THIS frame, filled as the entities are drawn.</summary>
     private readonly HashSet<uint> _drawnRecords = new();
 
@@ -4085,7 +3755,6 @@ public partial class GameEntities : Node3D
     /// </summary>
     private void FillDrawnPlaces()
     {
-        _skipIndex.AddDrawn(_drawnRecords, _drawnKeys);
         _drawnPlaces.Clear();
         foreach ((uint address, string modelKey) in _drawnKeys)
         {
@@ -4097,84 +3766,6 @@ public partial class GameEntities : Node3D
     }
     private readonly List<(uint Address, string ModelKey)> _drawnKeys = new();
 
-    /// <summary>
-    /// THE MARRIED ENTITIES: the region's own copy is the drawable, driven by the guest's
-    /// placement (and for a rigged model, by its dominant bone's pose), and the entity's own
-    /// node stays invisible so the rig still poses. See Engine_StaticTwins.Adoption.
-    /// </summary>
-    private readonly Dictionary<uint, (Refii.Entities.Engine_StaticTwins.Adoption Twin, ulong Uid)> _adoptions = new();
-
-    private readonly Dictionary<Mesh, int> _dominantBones = new();
-
-    public int AdoptedEntities => _adoptions.Count;
-
-    /// <summary>
-    /// The bone that carries most of a skinned mesh's weight — a rigid door is one bone of
-    /// its rig, and the static copy follows that bone's pose relative to its rest.
-    /// </summary>
-    private int DominantBone(Mesh mesh)
-    {
-        if (_dominantBones.TryGetValue(mesh, out int cached))
-        {
-            return cached;
-        }
-
-        int best = 0;
-        if (mesh is ArrayMesh array && array.GetSurfaceCount() > 0)
-        {
-            var weights = new Dictionary<int, float>();
-            for (int surface = 0; surface < array.GetSurfaceCount(); surface++)
-            {
-                Godot.Collections.Array arrays = Refii.Models.Engine_MdlSurfaceArrays.Of(array, surface);
-                Variant bonesVariant = arrays[(int)Mesh.ArrayType.Bones];
-                Variant weightsVariant = arrays[(int)Mesh.ArrayType.Weights];
-                if (bonesVariant.VariantType == Variant.Type.Nil ||
-                    weightsVariant.VariantType == Variant.Type.Nil)
-                {
-                    continue;
-                }
-
-                int[] bones = bonesVariant.AsInt32Array();
-                float[] w = weightsVariant.AsFloat32Array();
-                for (int i = 0; i < bones.Length && i < w.Length; i++)
-                {
-                    weights.TryGetValue(bones[i], out float had);
-                    weights[bones[i]] = had + w[i];
-                }
-            }
-
-            float top = -1f;
-            foreach (KeyValuePair<int, float> pair in weights)
-            {
-                if (pair.Value > top)
-                {
-                    top = pair.Value;
-                    best = pair.Key;
-                }
-            }
-        }
-
-        _dominantBones[mesh] = best;
-        return best;
-    }
-
-    /// <summary>Where the married copy stands this tick, in world space.</summary>
-    private Transform3D AdoptedWorld(uint address, MeshInstance3D node)
-    {
-        Transform3D world = node.GlobalTransform;
-        if (_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig) &&
-            Refii.Entities.Engine_BodyVariants.SourceMesh(node) is { } mesh)
-        {
-            Skeleton3D sk = rig.Node;
-            int bone = DominantBone(mesh);
-            if (bone >= 0 && bone < sk.GetBoneCount())
-            {
-                world *= sk.GetBoneGlobalPose(bone) * sk.GetBoneGlobalRest(bone).AffineInverse();
-            }
-        }
-
-        return world;
-    }
     /// <summary>
     /// The live entities whose model key contains <paramref name="needle"/> and the static
     /// twins of the same models, side by side: the join HideAtPlaces makes, laid out to read.
@@ -4210,8 +3801,8 @@ public partial class GameEntities : Node3D
                 ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
                 ["visible"] = node.Visible,
                 ["rigged"] = _skeletons.ContainsKey(address),
-                ["adopted"] = _adoptions.ContainsKey(address),
-                ["seen"] = _seen.Contains(address) || _skipIndex.Owns(address),
+                ["adopted"] = false,
+                ["seen"] = _seen.Contains(address),
             });
         }
 
@@ -4313,7 +3904,7 @@ public partial class GameEntities : Node3D
                                 ["entityModel"] = key,
                                 ["entityRecord"] = $"{record:X8}",
                                 ["rigged"] = _skeletons.ContainsKey(address),
-                                ["adopted"] = _adoptions.ContainsKey(address),
+                                ["adopted"] = false,
                                 ["twinModel"] = drawn[i].Model,
                                 ["twinNode"] = drawn[i].Node,
                                 ["twinRecord"] = drawn[i].Record == 0u ? null : $"{drawn[i].Record:X8}",
@@ -4333,7 +3924,7 @@ public partial class GameEntities : Node3D
         var ownNodes = new List<Dictionary<string, object?>>();
         foreach ((uint address, MeshInstance3D node) in _nodes)
         {
-            if (!node.Visible || _adoptions.ContainsKey(address))
+            if (!node.Visible)
             {
                 continue;
             }
@@ -4616,8 +4207,7 @@ public partial class GameEntities : Node3D
     /// <summary>Drops nodes for entities the guest no longer reports.</summary>
     private void Retire()
     {
-        // The skip index's owned hits are this walk's too; they are not in `_seen`.
-        if (_nodes.Count == _seen.Count + _skipIndex.OwnedHits)
+        if (_nodes.Count == _seen.Count)
         {
             return;
         }
@@ -4627,7 +4217,7 @@ public partial class GameEntities : Node3D
         _gone.Clear();
         foreach (KeyValuePair<uint, MeshInstance3D> pair in _nodes)
         {
-            if (!_seen.Contains(pair.Key) && !_skipIndex.Owns(pair.Key))
+            if (!_seen.Contains(pair.Key))
             {
                 _gone.Add(pair.Key);
             }
@@ -4657,30 +4247,8 @@ public partial class GameEntities : Node3D
         _nodes.Remove(address);
         _nodeUid.Remove(address);
         _seen.Remove(address);
-        if (SkipIndexEnabled)
-        {
-            _skipIndex.Unpark(address);
-        }
         _guestPlacements.Remove(address);
         _lastLook.Remove(address);
-        _batches?.Demote(address);
-        _still.Remove(address);
-        if (_adoptions.TryGetValue(address, out var married))
-        {
-            // Destroyed by the guest (a key taken, a door broken): the copy goes with it.
-            // Merely unreported (streamed out, walk truncated): it stays where it stood.
-            bool destroyed = false;
-            foreach (ulong dead in HostBridge.GetDeadEntities())
-            {
-                if (dead == married.Uid)
-                {
-                    destroyed = true;
-                    break;
-                }
-            }
-            Twins?.Release(married.Twin, destroyed);
-            _adoptions.Remove(address);
-        }
 
         // The rig goes with the node it hung under; leaving the entry behind would keep
         // a freed skeleton reachable and pose it every frame.
@@ -5069,7 +4637,6 @@ public partial class GameEntities : Node3D
             return false;
         }
 
-        Unbatch(address, node);
         _corpses.Adopt(node, rig, shatter, track.LastDeadLook, track.DeathAge);
         return true;
     }
@@ -5402,7 +4969,7 @@ public partial class GameEntities : Node3D
     private readonly Dictionary<uint, Mesh> _interiorMeshesPending = new();
     private readonly Dictionary<uint, MeshInstance3D> _interiorNodes = new();
 
-    private void SyncInteriorMesh(in HostBridge.GuestEntity entity, MeshInstance3D node, bool adopted)
+    private void SyncInteriorMesh(in HostBridge.GuestEntity entity, MeshInstance3D node)
     {
         if (!_interiorMeshesPending.TryGetValue(entity.Address, out Mesh? intMesh))
         {
@@ -5429,10 +4996,7 @@ public partial class GameEntities : Node3D
             LightEntity(intNode);
             Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(intNode, intMesh);
             Refii.Lighting.Engine_ShadowReach.Adopt(intNode);
-            if (!adopted)
-            {
-                Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
-            }
+            Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
             Refii.Entities.Engine_ShadowProxy.Sync(intNode);
             return;
         }
@@ -5451,13 +5015,10 @@ public partial class GameEntities : Node3D
             Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(intNode, intMesh);
             Refii.Lighting.Engine_ShadowReach.Release(intNode);
             Refii.Lighting.Engine_ShadowReach.Adopt(intNode);
-            if (!adopted)
-            {
-                Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
-            }
+            Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
             Refii.Entities.Engine_ShadowProxy.Sync(intNode);
         }
-        else if (!adopted && Due(entity.Address, ReconcileTicks))
+        else if (Due(entity.Address, ReconcileTicks))
         {
             Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
             Refii.Entities.Engine_ShadowProxy.SyncHidden(intNode);
@@ -5474,46 +5035,6 @@ public partial class GameEntities : Node3D
     private int _prologueSkipped;
 
     private System.Func<HostBridge.GuestEntity, Transform3D>? _entityRecipeTransform;
-
-    /// <summary>
-    /// Static entity skip index (<see cref="Refii.Entities.Engine_EntitySkipIndex"/>), always enabled
-    /// so unchanged scenery answers from the previous walk's verdicts; the debug channel's
-    /// <c>render entitySkipIndex=</c> still toggles it live for diagnostics.
-    /// </summary>
-    public static bool SkipIndexEnabled = true;
-
-    /// <summary>
-    /// `entity_still_reconcile_scale`: how many reconcile periods an entity answered from the skip
-    /// index waits before it is re-checked against the game (1, the default, is every period;
-    /// clamped to 1-8). Live through the config hook.
-    /// </summary>
-    /// <remarks>
-    /// Only what the index answers: entities with no rig, unchanged since the last walk, not a
-    /// principal. Anything the game states anew (a move, a look) still takes the full path at once;
-    /// what waits longer is what only the reconcile reads, for scenery standing still: a garment or
-    /// part list changed without a stated change, its light zone, its relight after the level's
-    /// lighting changes. At 4 that is two seconds where one is now. Each reconcile of a still prop
-    /// is the whole prologue and placement (guest reads among them), ~1 in 30 of ~4,000 props per
-    /// walk in Bowerstone.
-    /// </remarks>
-    public static int StillReconcileScale = ReadStillReconcileScale();
-
-    private static int ReadStillReconcileScale() =>
-        System.Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(
-            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_still_reconcile_scale", 4), 1, 8);
-
-    /// <summary>The last walk's entities answered from the skip index, and the verdicts held after it.</summary>
-    public static int SkipIndexHits;
-
-    public static int SkipIndexHeld;
-
-    private readonly Refii.Entities.Engine_EntitySkipIndex _skipIndex = new();
-
-    /// <summary>The lever and the batching globals the index was filled under; a change clears it.</summary>
-    private int _skipEpoch;
-
-    /// <summary>The attachment table the index last undid children for.</summary>
-    private int _skipAttachmentsVersion = -1;
 
     /// <summary>Entities the loop left alone because their statement had not moved; run total.</summary>
     public static long UnchangedSkipped => _unchangedSkippedTotal;
@@ -5542,193 +5063,15 @@ public partial class GameEntities : Node3D
     /// <summary>Set by the world while it holds the guest for the region build.</summary>
     public bool LoadHold { get; set; }
 
-    /// <summary>The batches standing for still props; made on first use, a child of this feed.</summary>
-    private Refii.Entities.Engine_EntityBatches? _batches;
-
-    /// <summary>Consecutive walks each unrigged prop has gone unchanged.</summary>
-    private readonly Dictionary<uint, int> _still = new();
-
-    private readonly Dictionary<Mesh, bool> _meshHasCloth = new();
-
-    private bool MeshHasCloth(Mesh mesh)
-    {
-        if (_meshHasCloth.TryGetValue(mesh, out bool cached))
-        {
-            return cached;
-        }
-
-        bool any = false;
-        foreach (string path in PartPathsOf(mesh))
-        {
-            if (Refii.Physics.Engine_PhysicsIndex.HasCloth(path))
-            {
-                any = true;
-                break;
-            }
-        }
-
-        _meshHasCloth[mesh] = any;
-        return any;
-    }
-
-    /// <summary>
-    /// One more unchanged walk for a prop; at <see cref="Refii.Entities.Engine_EntityBatches.StillWalks"/>
-    /// it is drawn from a batch and its node hidden. Only what is nothing but a prop: no rig, not
-    /// married to a static twin (that node is hidden already), not highlighted, and only under the
-    /// unified lighting model.
-    /// </summary>
-    /// <returns>
-    /// True when it did nothing and will keep doing nothing while the prop, its node and the
-    /// batching levers stay as they are: the skip index may answer the prop's next walks.
-    /// </returns>
-    private bool NoteStill(in HostBridge.GuestEntity entity, MeshInstance3D node, Mesh mesh, bool adopted)
-    {
-        // A target's silhouette is drawn from its node, and this branch is where an unchanged
-        // prop that has just been targeted is seen.
-        if (entity.Highlighted || !entity.Appearance.IsConstructed)
-        {
-            Unbatch(entity.Address, node);
-            return false;
-        }
-
-        if (StaysAsIs(entity.Address, node, mesh, adopted) || mesh is not ArrayMesh shape)
-        {
-            return true;
-        }
-
-        int still = _still.GetValueOrDefault(entity.Address) + 1;
-        _still[entity.Address] = still;
-        if (still < Refii.Entities.Engine_EntityBatches.StillWalks ||
-            !_written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) placed) ||
-            !ReferenceEquals(placed.Node, node) ||
-            !CanPromoteInWalk(_promotionsThisWalk, _promotionMsThisWalk))
-        {
-            return false;
-        }
-
-        if (_batches is null)
-        {
-            _batches = new Refii.Entities.Engine_EntityBatches { Name = Refii.Entities.Engine_EntityBatches.NodeName };
-            AddChild(_batches);
-        }
-
-        long promoteStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        uint layers = EntityLayers(entity);
-        if (_batches.Promote(entity.Address, shape, layers, placed.Drawn,
-            _drawRanges.GetValueOrDefault(entity.Address)))
-        {
-            node.Visible = false;
-        }
-        ++_promotionsThisWalk;
-        _promotionMsThisWalk += System.Diagnostics.Stopwatch.GetElapsedTime(promoteStarted).TotalMilliseconds;
-
-        return false;
-    }
-
-    /// <summary>
-    /// <see cref="NoteStill"/>'s answer for a constructed, unhighlighted prop that it leaves as it
-    /// is (true), asked without its count: nothing to batch it into, or nothing it may be batched as.
-    /// </summary>
-    private bool StaysAsIs(uint address, MeshInstance3D node, Mesh mesh, bool adopted) =>
-        adopted || !Refii.Entities.Engine_EntityBatches.Enabled ||
-        !Refii.Lighting.Engine_LightingFrame.ModernModel || !_unrigged.Contains(address) ||
-        mesh is not ArrayMesh || (_batches?.Contains(address) ?? false) ||
-        _interiorNodes.ContainsKey(address) ||
-        MeshHasCloth(mesh) || Refii.Physics.Engine_ClothBody.Of(node) is not null;
-
-    /// <summary>
-    /// Whether the verdict <see cref="Refii.Entities.Engine_EntitySkipIndex.TryFind"/> found answers this
-    /// walk: off the cadence its kind's own path re-asks on (Engine_EntitySkipIndex.RecheckTicks), and, for the
-    /// kinds held (GameEntities.SkipHolds.cs), what their replay needs.
-    /// </summary>
-    private bool HeldThisWalk(uint address, Refii.Entities.Engine_EntitySkipIndex.Kind kind, int tag) =>
-        Due(address, RecheckFor(kind, tag)) ? HeldDue(kind) : HoldsKind(address, kind, tag);
-
-    /// <summary>
-    /// At the end of the row of an unchanged entity without a rig that took the full path (its
-    /// reconcile walk): parks the verdict its next walk's skip path would park, in that path's order
-    /// (the empty path's, the still-and-adopted or batched one, the still node's), so the next walk
-    /// is a hit rather than a repeat of that path. Nothing when the next walk would not skip.
-    /// </summary>
-    /// <remarks>
-    /// EXACT: what the next walk's skip path reads is this row's result, and what could change it
-    /// between here and there is what already undoes a verdict (the statement, the cadence, a rig
-    /// built, a parent taken, the batching levers). The next walk is never due on the cadence that
-    /// made this row take the full path, as no period is shorter than two walks.
-    /// </remarks>
-    private void ParkAsNextWalk(in HostBridge.GuestEntity entity, MeshInstance3D node, bool multiRoute)
-    {
-        uint address = entity.Address;
-        if (entity.ModelHash == 0u && _nothingToDraw.ContainsKey(address))
-        {
-            return;
-        }
-
-        bool adopted = _adoptions.ContainsKey(address);
-        if (adopted || (_batches?.Contains(address) ?? false))
-        {
-            _skipIndex.Park(address, entity.UniqueId,
-                adopted ? Refii.Entities.Engine_EntitySkipIndex.Kind.Adopted : Refii.Entities.Engine_EntitySkipIndex.Kind.Batched,
-                adopted ? 0u : entity.RecordHash, adopted ? null : ModelKeyFor(entity.ModelHash));
-            ++_reparked;
-            return;
-        }
-
-        if (!entity.Appearance.IsConstructed || entity.Highlighted ||
-            _skeletons.ContainsKey(address) || _movers.Contains(address) ||
-            !_nodes.TryGetValue(address, out MeshInstance3D? held) || !ReferenceEquals(held, node) ||
-            !_nodeMesh.TryGetValue(address, out Mesh? mesh) || mesh is null ||
-            !_lastLook.TryGetValue(address, out HostBridge.EntityAppearance look) || !look.IsConstructed ||
-            !StaysAsIs(address, node, mesh, adopted: false))
-        {
-            return;
-        }
-
-        if (entity.ModelHash == 0u && _reports < 10)
-        {
-            // Its next walk takes the full prologue (the reports count it), which parks a building.
-            if (multiRoute && HoldBuildings)
-            {
-                ParkHeldBuilding(entity);
-                ++_reparked;
-            }
-
-            return;
-        }
-
-        _skipIndex.Park(address, entity.UniqueId, Refii.Entities.Engine_EntitySkipIndex.Kind.Still,
-            entity.RecordHash, ModelKeyFor(entity.ModelHash));
-        ++_reparked;
-    }
-
-    /// <summary>Back to a node, if it was batched; the still count starts again either way.</summary>
-    private void Unbatch(uint address, MeshInstance3D node)
-    {
-        _still.Remove(address);
-        if (_batches is not null && _batches.Demote(address) && GodotObject.IsInstanceValid(node))
-        {
-            node.Visible = true;
-        }
-    }
-
-    /// <summary>Re-evaluates visibility ranges across all entity batches and unrigged dressing entity nodes.</summary>
+    /// <summary>Re-evaluates visibility ranges across unrigged dressing entity nodes.</summary>
     public void UpdateAllVisibilityRanges()
     {
-        _batches?.UpdateVisibilityRanges();
         foreach (uint addr in _unrigged)
         {
             if (_nodes.TryGetValue(addr, out MeshInstance3D? node) && GodotObject.IsInstanceValid(node) && node.Mesh is not null)
             {
                 Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, node.Mesh);
             }
-        }
-    }
-
-    private void UnbatchAll()
-    {
-        foreach (KeyValuePair<uint, MeshInstance3D> pair in _nodes)
-        {
-            Unbatch(pair.Key, pair.Value);
         }
     }
 
@@ -7739,43 +7082,9 @@ public partial class GameEntities : Node3D
 
 
     /// <summary>
-    /// Re-drives the static twin of every entity that is moving, on the frames between walks.
-    /// </summary>
-    /// <remarks>
-    /// The walk drives married twins at tick rate; this keeps them with their bodies every
-    /// frame. Only the movers: a twin married to something standing still needs no re-drive.
-    /// </remarks>
-    private void ResampleAdopted()
-    {
-        if (_adoptions.Count == 0 || _movers.Count == 0)
-        {
-            return;
-        }
-
-        foreach (uint address in _movers)
-        {
-            if (_adoptions.TryGetValue(address, out (Refii.Entities.Engine_StaticTwins.Adoption Twin, ulong Uid) married) &&
-                _nodes.TryGetValue(address, out MeshInstance3D? node) &&
-                IsInstanceValid(node))
-            {
-                Refii.Entities.Engine_StaticTwins.Drive(married.Twin, AdoptedWorld(address, node));
-            }
-        }
-    }
-
-    /// <summary>
     /// Everything that turns the guest's stated pairs into what is on screen, in the one order
     /// it must happen in, run EVERY frame.
     /// </summary>
-    /// <remarks>
-    /// On a walk frame (<paramref name="fromWalk"/> = true), the walk loop has already placed
-    /// every mover, posed every rig, and driven every married twin for this frame; re-running
-    /// <see cref="ResampleMovers"/>, <see cref="ResampleAnimation"/>, and
-    /// <see cref="ResampleAdopted"/> on the same frame duplicated that work and caused far rigs
-    /// whose bones were intentionally skipped on the half-tick (<c>WroteThisFrame == false</c>)
-    /// to be posed anyway. Only <see cref="PlaceAttached"/> and
-    /// <see cref="Refii.Entities.Engine_ShadowSkeletons.EndWalk"/> need to run after the walk.
-    /// </remarks>
     private void ApplyDrawn(bool fromWalk = false)
     {
         ++Refii.Entities.Engine_DrawnFrame.Frames;
@@ -7789,11 +7098,6 @@ public partial class GameEntities : Node3D
         }
         PlaceAttached();
         Refii.Core.Engine_FramePhases.Lap("ent.drawn.attached", ref lap);
-        if (!fromWalk)
-        {
-            ResampleAdopted();
-            Refii.Core.Engine_FramePhases.Lap("ent.drawn.adopted", ref lap);
-        }
         Refii.Entities.Engine_ShadowSkeletons.EndWalk();
         Refii.Core.Engine_FramePhases.Lap("ent.drawn.shadows", ref lap);
 

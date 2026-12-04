@@ -1888,21 +1888,6 @@ public partial class GameDebugServer : Node
 					Refii.Lighting.Engine_GiRefresh.ForcedOff = giLever.ValueKind == JsonValueKind.False;
 				}
 
-				if (root.TryGetProperty("entityBatches", out JsonElement entityBatchLever) &&
-					(entityBatchLever.ValueKind == JsonValueKind.True || entityBatchLever.ValueKind == JsonValueKind.False))
-				{
-					Refii.Entities.Engine_EntityBatches.Enabled = entityBatchLever.ValueKind == JsonValueKind.True;
-				}
-
-				// The entity walk's skip index (`entity_skip_index`): unchanged entities answered from the
-				// last walk's skip verdicts. The same entities are drawn either way; the next walk starts
-				// the index afresh.
-				if (root.TryGetProperty("entitySkipIndex", out JsonElement skipIndexLever) &&
-					(skipIndexLever.ValueKind == JsonValueKind.True || skipIndexLever.ValueKind == JsonValueKind.False))
-				{
-					GameEntities.SkipIndexEnabled = skipIndexLever.ValueKind == JsonValueKind.True;
-				}
-
 				if (root.TryGetProperty("fxVisible", out JsonElement fxVisibleLever) &&
 					(fxVisibleLever.ValueKind == JsonValueKind.True || fxVisibleLever.ValueKind == JsonValueKind.False))
 				{
@@ -2152,6 +2137,11 @@ public partial class GameDebugServer : Node
 					};
 				}
 
+				if (root.TryGetProperty("deepAudit", out JsonElement da) && da.ValueKind != JsonValueKind.Null)
+				{
+					Refii.Core.Engine_CullingAudit.DeepAuditEnabled = da.GetBoolean();
+				}
+
 				// Occlusion culling from the buildings' occluders (`occlusion_culling`), off and back on.
 				if (root.TryGetProperty("occlusionCulling", out JsonElement oc))
 				{
@@ -2345,14 +2335,16 @@ public partial class GameDebugServer : Node
 					["fillFloor"] = Refii.Lighting.Engine_LightingFrame.ModernFloorShare,
 					["giRebuilds"] = Refii.Lighting.Engine_GiRefresh.Rebuilds,
 					["shadowProxy"] = Refii.Entities.Engine_ShadowProxy.Enabled,
-					["entityBatches"] = Refii.Entities.Engine_EntityBatches.Enabled,
-					["entityBatched"] = Refii.Entities.Engine_EntityBatches.Batched,
-					["entityBatchCount"] = Refii.Entities.Engine_EntityBatches.Batches,
-					["entityBatchPromotions"] = Refii.Entities.Engine_EntityBatches.Promotions,
-					["entityBatchDemotions"] = Refii.Entities.Engine_EntityBatches.Demotions,
-					["entitySkipIndex"] = GameEntities.SkipIndexEnabled,
-					["entitySkipIndexHits"] = GameEntities.SkipIndexHits,
-					["entitySkipIndexHeld"] = GameEntities.SkipIndexHeld,
+					["staticWorld"] = new Dictionary<string, object?>
+					{
+						["mode"] = Refii.Entities.Engine_StaticWorldRegistry.Mode.ToString(),
+						["trackedRecords"] = Refii.Entities.Engine_StaticWorldRegistry.GetStats().TrackedRecords,
+						["dynamicPromotions"] = Refii.Entities.Engine_StaticWorldRegistry.GetStats().DynamicPromotions,
+						["hiddenByGuest"] = Refii.Entities.Engine_StaticWorldRegistry.GetStats().HiddenByGuest,
+						["hiddenByLayer"] = Refii.Entities.Engine_StaticWorldRegistry.GetStats().HiddenByLayer,
+						["hiddenByAppearance"] = Refii.Entities.Engine_StaticWorldRegistry.GetStats().HiddenByAppearance,
+						["eventsApplied"] = Refii.Entities.Engine_StaticWorldRegistry.GetStats().EventsApplied,
+					},
 					["bodyVariants"] = Refii.Entities.Engine_BodyVariants.Enabled,
 					["bodyVariantsBuilt"] = Refii.Entities.Engine_BodyVariants.Built,
 					["bodyVariantSurfacesRemoved"] = Refii.Entities.Engine_BodyVariants.SurfacesRemoved,
@@ -2422,9 +2414,16 @@ public partial class GameDebugServer : Node
 					["occluders"] = Refii.Level.Engine_BuildingOccluders.Placed,
 					["occluderChunks"] = Refii.Level.Engine_BuildingOccluders.MergedChunkCount,
 					["occluderTriangles"] = Refii.Level.Engine_BuildingOccluders.Triangles,
+					["occluderArchTriangles"] = Refii.Level.Engine_BuildingOccluders.ArchitectureTriangles,
+					["occluderTerrainTriangles"] = Refii.Level.Engine_BuildingOccluders.TerrainTriangles,
+					["occluderDroppedByBudget"] = Refii.Level.Engine_BuildingOccluders.DroppedByBudget,
 					["indirectFoliageBatches"] = Refii.Level.Engine_GpuIndirectFoliage.ActiveBatchCount,
 					["indirectFoliageInstances"] = Refii.Level.Engine_GpuIndirectFoliage.TotalIndirectInstances,
+					["indirectFoliageDiagnostics"] = Refii.Level.Engine_GpuIndirectFoliage.DiagnosticsReadbackEnabled
+						? Refii.Level.Engine_GpuIndirectFoliage.GetBatchDiagnostics() : null,
 					["visibilityOracle"] = Refii.Core.Engine_VisibilityOracle.GetStats(),
+					["visibilityOracleCategories"] = Refii.Core.Engine_VisibilityOracle.GetCategoryBreakdowns(),
+					["cullingAudit"] = Refii.Core.Engine_CullingAudit.GetReport(),
 					["reflectionCadence"] = Refii.Level.Engine_WaterReflection.Cadence,
 					["vsync"] = DisplayServer.WindowGetVsyncMode((int)DisplayServer.MainWindowId).ToString(),
 					["maxFps"] = Engine.MaxFps,
@@ -3317,17 +3316,9 @@ public partial class GameDebugServer : Node
 					["entityWalk"] = new Dictionary<string, object?>
 					{
 						["unchangedSkipped"] = GameEntities.UnchangedSkipped,
-						// The last walk's entities answered from the skip index, and the verdicts it holds.
-						["skipIndex"] = GameEntities.SkipIndexEnabled,
-						["skipIndexHits"] = GameEntities.SkipIndexHits,
-						["skipIndexHeld"] = GameEntities.SkipIndexHeld,
-						// The last walk's far rigs (beyond poseFullRate) written, and those in view held.
 						["farRigPoseHz"] = GameEntities.FarRigPoseHz,
 						["farRigsWritten"] = GameEntities.FarRigsWritten,
 						["farRigsHeld"] = GameEntities.FarRigsHeld,
-						// The last walk's rows: entities, rows posed, rigs written, rows past the
-						// prologue; the last timed walk's rows past the skip index by kind (their time is
-						// the "ent.rows.*" frame phases).
 						["entities"] = GameEntities.LastWalkEntities,
 						["posed"] = GameEntities.LastWalkPosed,
 						["posedWritten"] = GameEntities.LastWalkPosedWritten,
@@ -3336,19 +3327,10 @@ public partial class GameDebugServer : Node
 						["rowsRigProp"] = GameEntities.TimedRowCounts[1],
 						["rowsChanged"] = GameEntities.TimedRowCounts[2],
 						["rowsStill"] = GameEntities.TimedRowCounts[3],
-						// The still rows by why: due on the still re-check, no node, a building on its
-						// full prologue while the reports count it, the rest. Then the last walk's rigged
-						// props and buildings held by the index (android_skip_index_rig_props/_buildings)
-						// and the verdicts parked at the end of a full-path row instead of the walk after.
 						["rowsStillDue"] = GameEntities.TimedStillRows[0],
 						["rowsStillNodeless"] = GameEntities.TimedStillRows[1],
 						["rowsStillBuilding"] = GameEntities.TimedStillRows[2],
 						["rowsStillOther"] = GameEntities.TimedStillRows[3],
-						["rigPropsHeld"] = GameEntities.LastWalkRigPropsHeld,
-						// The last walk's rigged props by what their row parked or why not, and each verdict found by why it answered or not.
-						["rigPropMiss"] = GameEntities.RigPropMissCounts(),
-						["buildingsHeld"] = GameEntities.LastWalkBuildingsHeld,
-						["reparked"] = GameEntities.LastWalkReparked,
 						["movers"] = GameEntities.LastWalkMovers,
 						["rigs"] = GameEntities.LastWalkRigs,
 						["nodes"] = GameEntities.LastWalkNodes,

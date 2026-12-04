@@ -109,8 +109,7 @@ public static class Engine_EntityPropLevers
     }
 
     private static float _bias = float.NaN, _distance = float.NaN;
-    private static bool _hooked, _rangesOwed, _batchingOwed, _biasNonNeutral;
-    private static (bool Enabled, float CellMetres)? _pendingBatching;
+    private static bool _hooked, _rangesOwed, _biasNonNeutral;
     private static ulong _tickedFrame = ulong.MaxValue;
 
     /// <summary>The rigid props' lod_bias in force (default 1).</summary>
@@ -181,47 +180,10 @@ public static class Engine_EntityPropLevers
                 _bias = _distance = float.NaN;
                 _rangesOwed = true;
             }
-            else if (string.Equals(name, BatchesKey, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, CellKey, StringComparison.OrdinalIgnoreCase))
-            {
-                _batchingOwed = true;
-            }
         };
     }
 
-    /// <summary>
-    /// The batching the configuration asks for, at start (where lean modern used to turn batches off). Main thread.
-    /// </summary>
-    public static void ApplyBatching()
-    {
-        (bool enabled, float cell, int minInstances) = WantedBatching();
-        Engine_EntityBatches.Enabled = enabled;
-        Engine_EntityBatches.CellMetres = cell;
-        Engine_EntityBatches.MinInstancesPerCell = minInstances;
-        Hook();
-    }
-
-    private static (bool Enabled, float CellMetres, int MinInstances) WantedBatching()
-    {
-        bool occlusion = Refii.Level.Engine_BuildingOccluders.Enabled;
-        bool forwardPlus = !Refii.Core.Engine_Platform.IsMobileRenderer;
-        bool retired = Engine_EntityBatches.RetiredByStaticWorldOwnership ||
-            Engine_StaticWorldRegistry.ShouldRetireEntityBatches;
-        try
-        {
-            IReadOnlyDictionary<string, string> values = Engine_RefiiConfig.Read(out _);
-            return Batching(Mode(values), Refii.Lighting.Engine_LeanModern.Fx, WantedCell(values), occlusion, forwardPlus, retired);
-        }
-        catch (Exception)
-        {
-            return Batching(Auto, Refii.Lighting.Engine_LeanModern.Fx, DefaultCellMetres, occlusion, forwardPlus, retired);
-        }
-    }
-
-    /// <summary>
-    /// A rigid prop's (or its batch's) range and level bias: the shared range rule at
-    /// <see cref="DistanceScale"/>, then <see cref="LodBias"/> on it and its cast-only twin. Main thread.
-    /// </summary>
+    /// <summary>A rigid prop's range and level bias: the shared range rule at <see cref="DistanceScale"/>, then <see cref="LodBias"/>. Main thread.</summary>
     public static void ApplyVisibilityRange(GeometryInstance3D node, Mesh mesh)
     {
         Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(node, mesh, DistanceScale);
@@ -247,7 +209,7 @@ public static class Engine_EntityPropLevers
     /// <summary>One frame's catch-up after a live change, from the host's per-frame tick. Main thread.</summary>
     public static void Tick()
     {
-        if (!_rangesOwed && !_batchingOwed && _pendingBatching is null)
+        if (!_rangesOwed)
         {
             return;
         }
@@ -264,56 +226,20 @@ public static class Engine_EntityPropLevers
             _rangesOwed = false;
             Refii.Game.GameEntities.Current?.UpdateAllVisibilityRanges();
         }
-
-        if (_batchingOwed)
-        {
-            _batchingOwed = false;
-            (bool enabled, float cell, int minInstances) = WantedBatching();
-            Engine_EntityBatches.MinInstancesPerCell = minInstances;
-            if (!enabled || Engine_EntityBatches.Batched == 0 ||
-                cell == Engine_EntityBatches.CellMetres)
-            {
-                // Off (the feed empties the batches at its next walk), or nothing batched at the old size.
-                Engine_EntityBatches.Enabled = enabled;
-                Engine_EntityBatches.CellMetres = cell;
-                _pendingBatching = null;
-            }
-            else
-            {
-                // A new size: every prop back to its node first, then batched again at the new size.
-                Engine_EntityBatches.Enabled = false;
-                _pendingBatching = (enabled, cell);
-            }
-        }
-        else if (_pendingBatching is { } pending && Engine_EntityBatches.Batched == 0)
-        {
-            Engine_EntityBatches.CellMetres = pending.CellMetres;
-            Engine_EntityBatches.Enabled = pending.Enabled;
-            _pendingBatching = null;
-        }
     }
 
-    /// <summary>For `charcensus`: the rigid levers and the batches standing.</summary>
+    /// <summary>For <c>charcensus</c>: the rigid props' LOD and distance levers (entity batching retired by P4A).</summary>
     public static Dictionary<string, object?> Census()
     {
-        string mode = Auto;
-        try
-        {
-            mode = Mode(Engine_RefiiConfig.Read(out _));
-        }
-        catch (Exception)
-        {
-        }
-
         return new Dictionary<string, object?>
         {
-            [BatchesKey] = mode,
-            ["batchesEnabled"] = Engine_EntityBatches.Enabled,
-            [CellKey] = Engine_EntityBatches.CellMetres,
-            ["batched"] = Engine_EntityBatches.Batched,
-            ["batches"] = Engine_EntityBatches.Batches,
-            ["promotions"] = Engine_EntityBatches.Promotions,
-            ["demotions"] = Engine_EntityBatches.Demotions,
+            [BatchesKey] = Off,
+            ["batchesEnabled"] = false,
+            [CellKey] = 0f,
+            ["batched"] = 0,
+            ["batches"] = 0,
+            ["promotions"] = 0,
+            ["demotions"] = 0,
             [LodBiasKey] = LodBias,
             [DistanceKey] = DistanceScale,
         };

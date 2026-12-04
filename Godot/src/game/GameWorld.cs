@@ -609,7 +609,12 @@ public partial class GameWorld : Node3D
 
 		FollowGuestIntoTheWorld();
 		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta);
+		Refii.Level.Engine_GpuIndirectFoliage.ProbeIndirectSupport();
 		Refii.Level.Engine_BuildingOccluders.TickAuto();
+		if (Refii.Core.Engine_CullingAudit.AnyActive)
+		{
+			Refii.Core.Engine_CullingAudit.Tick(delta, _camera, _region, _entities);
+		}
 		if (HasActiveWorld)
 		{
 			System.Threading.Interlocked.Increment(ref _activeWorldFrames);
@@ -639,9 +644,8 @@ public partial class GameWorld : Node3D
 			return;
 		}
 
-		// Photo mode owns the camera: it places it first each frame and restores the guest's
-		// transform when it closes, so the statement below is read again from then on.
-		if (GamePhotoMode.Active)
+		// Photo mode and Culling Free-Cam own the camera: place it each frame and restore when closed.
+		if (GamePhotoMode.Active || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
 		{
 			_cameraDirty = true;
 			EndHostAim(forwardResidualDelta: false);
@@ -2049,6 +2053,7 @@ public partial class GameWorld : Node3D
 		// node on the next statement leaves nothing for the one-at-a-time retirement to do —
 		// `IsInstanceValid` is already false when the first entity arrives.
 		Refii.Core.Engine_LoadTimeline.Mark("mounted");
+		Refii.Entities.Engine_StaticWorldRegistry.MountRegion(start.Level, region);
 		long twinsFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 		var twins = Refii.Entities.Engine_StaticTwins.Build(region);
 		long twinsTicks = System.Diagnostics.Stopwatch.GetTimestamp() - twinsFrom;

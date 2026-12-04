@@ -23,7 +23,7 @@ public static class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 248;
+	public const int ExpectedAbiVersion = 249;
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetSaveRoot(byte[] output, uint capacity);
@@ -2607,6 +2607,69 @@ public static class HostBridge
 		}
 
 		return RefiiHostGetSubtitles() switch { 1 => true, 0 => false, _ => null };
+	}
+
+	/// <summary>Sparse P4A lifecycle event emitted by C++ <c>StaticWorldState</c>.</summary>
+	public enum StaticWorldEventKind : byte
+	{
+		LayerStateChanged = 1,
+		DeadEntityChanged = 2,
+		EntityBecameDynamic = 3,
+		StaticAppearanceChanged = 4,
+	}
+
+	/// <summary>Compact 32-byte native static world event struct (ABI 249+).</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct StaticWorldEvent
+	{
+		public byte Kind;
+		public byte Flags;
+		public ushort Pad;
+		public uint EntityAddr;
+		public ulong RecordUid;
+		public uint RecordHash;
+		public uint Param0;
+		public uint Param1;
+		public uint Param2;
+	}
+
+	/// <summary>Publishes the mounted region's VFS-owned <c>.save</c> record hashes to native P4A tracking.</summary>
+	public static void SetStaticOwnedRecords(uint[]? hashes)
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+
+		if (hashes is null || hashes.Length == 0)
+		{
+			RefiiHostSetStaticOwnedRecords(null, 0u);
+			return;
+		}
+
+		RefiiHostSetStaticOwnedRecords(hashes, (uint)hashes.Length);
+	}
+
+	/// <summary>Drains queued sparse P4A static world events into <paramref name="scratch"/>.</summary>
+	public static int DrainStaticWorldEvents(StaticWorldEvent[] scratch)
+	{
+		if (scratch is null || scratch.Length == 0 || TryGetAbiVersion() is null)
+		{
+			return 0;
+		}
+
+		return (int)RefiiHostDrainStaticWorldEvents(scratch, (uint)scratch.Length);
+	}
+
+	/// <summary>Clears native P4A static world tracking state during region teardown.</summary>
+	public static void ClearStaticWorldState()
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+
+		RefiiHostClearStaticWorldState();
 	}
 
 	/// <summary>
@@ -9952,6 +10015,16 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityDisplacementParts(uint entity, [Out] uint[] outHashes, uint maxHashes);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern void RefiiHostSetStaticOwnedRecords(uint[]? recordHashes, uint count);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern uint RefiiHostDrainStaticWorldEvents(
+		[Out] StaticWorldEvent[] outEvents, uint maxEvents);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern void RefiiHostClearStaticWorldState();
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityWornItems(uint entity, [Out] uint[] outWords, uint wordCapacity);

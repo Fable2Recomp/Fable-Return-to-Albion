@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include "core/guest_build.h"
+#include "static_world_events.h"
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -6443,6 +6444,9 @@ static void WriteAttachmentRecord(uint8_t* base, uint32_t* out_words, char* out_
 }
 }  // extern "C++"
 
+extern "C" REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeactivatedLayers(uint32_t* out, uint32_t capacity);
+extern "C" REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeadEntities(uint64_t* out_uids, uint32_t max_uids);
+
 static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
                                  uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
                                  uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
@@ -6704,6 +6708,21 @@ static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t*
             ++unknown_vtable_count;
         }
     };
+
+    // P4A: sync sparse deactivated-layer and dead-entity deltas when armed.
+    if (refii::hostcore::StaticWorld().ShouldSyncAuxiliaries(walk_serial)) {
+        uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+        const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
+            layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+        const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
+            ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
+        refii::hostcore::StaticWorld().SyncDeactivatedLayers(layers_buf, clamped_layers);
+
+        uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+        const uint32_t dead_count = RefiiHostGetDeadEntities(
+            dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+        refii::hostcore::StaticWorld().SyncDeadEntities(dead_buf, dead_count);
+    }
 
     uint32_t node = read32(manager + 8u);
 
@@ -7151,6 +7170,19 @@ static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t*
             const uint32_t creature = EntityComponentOf(base, fields, 20u);
             if (refii::hostcore::IsDeadCreature(refii::hostcore::GuestReader{base}, creature)) {
                 appearance[kAppearanceFlags] |= refii::hostcore::kAppearanceDeadCreature;
+            }
+        }
+
+        // P4A: skip unchanged stationary `.save` entities owned by VFS; emit sparse dynamic/appearance deltas.
+        const uint32_t p4a_record_hash = fields.Word(0x1Cu);
+        if (p4a_record_hash != 0u) {
+            const bool p4a_dynamic = EntityComponentOf(base, fields, 20u) != 0u ||
+                                     EntityComponentOf(base, fields, 6u) != 0u;
+            const uint64_t p4a_uid = (static_cast<uint64_t>(fields.Word(0x14u)) << 32) | fields.Word(0x18u);
+            if (refii::hostcore::StaticWorld().TryConsumeStationaryStatic(
+                    p4a_record_hash, p4a_uid, entity, position, orientation, p4a_dynamic,
+                    row[20], appearance[0], appearance[2], appearance[kAppearanceFlags])) {
+                continue;
             }
         }
 
@@ -9052,6 +9084,23 @@ static uint32_t ForEachStatedAttachment(uint8_t* base, uint32_t max_records, Vis
     }
 
     uint32_t written = 0u;
+    // P4A: sync sparse deactivated-layer and dead-entity deltas when armed.
+    static uint32_t walk_serial = 0u;
+    ++walk_serial;
+    if (refii::hostcore::StaticWorld().ShouldSyncAuxiliaries(walk_serial)) {
+        uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+        const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
+            layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+        const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
+            ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
+        refii::hostcore::StaticWorld().SyncDeactivatedLayers(layers_buf, clamped_layers);
+
+        uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+        const uint32_t dead_count = RefiiHostGetDeadEntities(
+            dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+        refii::hostcore::StaticWorld().SyncDeadEntities(dead_buf, dead_count);
+    }
+
     uint32_t node = read32(manager + 8u);
     const uint32_t counted = read32(manager + 0x10u);
     const uint32_t guard = counted > 0u && counted < 65536u ? counted + 16u : 65536u;

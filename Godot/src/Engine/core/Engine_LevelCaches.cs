@@ -82,6 +82,7 @@ public static class Engine_LevelCaches
 		Refii.Level.Engine_BuildingOccluders.Clear();
 		Refii.Level.Engine_GpuIndirectFoliage.Clear();
 		Refii.Entities.Engine_StaticWorldRegistry.Clear();
+		Refii.Core.Engine_CullingAudit.Clear();
 		Refii.Core.Engine_VisibilityOracle.Clear();
 		Refii.Entities.Engine_EntityAttachments.ClearCaches();
 		Refii.Hero.Engine_HeroTextureMorph.ReleaseRegionTextures();

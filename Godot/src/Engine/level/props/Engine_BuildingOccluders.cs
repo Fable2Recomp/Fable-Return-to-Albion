@@ -258,9 +258,19 @@ public static class Engine_BuildingOccluders
 		public CachedOccluderShape(OccluderKind kind) => Kind = kind;
 	}
 
+	private sealed record QueueItem(
+		GeometryInstance3D Instance,
+		Mesh Mesh,
+		IReadOnlyList<Transform3D>? Placements,
+		OccluderKind Kind,
+		uint LayerHash,
+		bool TrackForAuto,
+		bool IsTerrain);
+
 	private static readonly ConditionalWeakTable<Mesh, CachedOccluderShape> ShapeCache = new();
 	private static readonly ConditionalWeakTable<Mesh, PendingTerrainMesh> PendingTerrain = new();
-	private static readonly Queue<(GeometryInstance3D Instance, Mesh Mesh, IReadOnlyList<Transform3D>? Placements, OccluderKind Kind, uint LayerHash, bool TrackForAuto)> Pending = new();
+	private static readonly Queue<QueueItem> PendingArchitecture = new();
+	private static readonly Queue<QueueItem> PendingOther = new();
 	private static readonly List<(Node3D? Owner, Aabb[] Boxes)> PlacedBoxes = new();
 	private static readonly StaticOccluderChunkBuilder ChunkBuilder = new(ChunkSizeMetres);
 	private static readonly Dictionary<OccluderChunkKey, (OccluderInstance3D Node, Aabb Bounds)> MergedChunkNodes = new();
@@ -282,11 +292,17 @@ public static class Engine_BuildingOccluders
 	/// <summary>Manual runtime override (e.g. debug server A/B testing); null lets Auto/Config decide.</summary>
 	public static bool? ManualOverride { get; set; }
 
-	/// <summary>Maximum simplified triangles per mesh before falling back to inscribed boxes.</summary>
-	public const int MaxSurfaceOccluderTriangles = 600;
+	/// <summary>Maximum simplified triangles per architectural surface before falling back to inscribed boxes.</summary>
+	public const int MaxSurfaceOccluderTriangles = 280;
 
-	/// <summary>Region-wide Embree static triangle budget so CPU occlusion stays well under 1 ms.</summary>
-	public const long MaxRegionOccluderTriangles = 60_000;
+	/// <summary>Dedicated triangle budget for static architecture (drained before props/terrain).</summary>
+	public const long MaxArchitectureOccluderTriangles = 64_000;
+
+	/// <summary>Dedicated triangle budget for high-relief terrain chunks.</summary>
+	public const long MaxTerrainOccluderTriangles = 16_000;
+
+	/// <summary>Combined region-wide Embree static triangle budget so CPU occlusion stays well under 1 ms.</summary>
+	public const long MaxRegionOccluderTriangles = MaxArchitectureOccluderTriangles + MaxTerrainOccluderTriangles;
 
 	/// <summary>Transforms region-local chunk bounds into true global world space (handling mirrored region roots). Pure.</summary>
 	public static Aabb TransformBoundsToWorld(Aabb localBounds, Transform3D worldTransform) =>
@@ -298,6 +314,10 @@ public static class Engine_BuildingOccluders
 	/// <summary>Occluders staged, triangles merged, and active spatial chunk count for telemetry.</summary>
 	public static int Placed;
 	public static long Triangles;
+	public static long ArchitectureTriangles;
+	public static long TerrainTriangles;
+	public static int DroppedByBudget;
+	public static float NearestOccluderMetres = float.PositiveInfinity;
 	public static int MergedChunkCount;
 
 	/// <summary>A setting's mode: true, 1 or on is on; auto is auto; anything else off. Pure.</summary>
@@ -365,7 +385,7 @@ public static class Engine_BuildingOccluders
 	public static bool Enabled => _enabled ??= Builds;
 
 	/// <summary>True while queued building occluders still await placement.</summary>
-	internal static bool HasPending => Pending.Count > 0;
+	internal static bool HasPending => PendingArchitecture.Count > 0 || PendingOther.Count > 0;
 
 	/// <summary>Pumps distance-based auto occlusion culling even after prop streaming has settled.</summary>
 	public static void TickAuto() => Tick();
@@ -995,7 +1015,7 @@ public static class Engine_BuildingOccluders
 		bool hasShape = PendingTerrain.TryGetValue(mesh, out _) || ShapeCache.TryGetValue(mesh, out _);
 		if (hasShape)
 		{
-			Pending.Enqueue((instance, mesh, null, OccluderKind.ArchitectureMesh, 0u, true));
+			PendingOther.Enqueue(new QueueItem(instance, mesh, null, OccluderKind.ArchitectureMesh, 0u, true, true));
 		}
 	}
 
@@ -1048,7 +1068,15 @@ public static class Engine_BuildingOccluders
 			return;
 		}
 
-		Pending.Enqueue((instance, mesh, placements, kind, layerHash, true));
+		var item = new QueueItem(instance, mesh, placements, kind, layerHash, true, false);
+		if (kind == OccluderKind.ArchitectureMesh)
+		{
+			PendingArchitecture.Enqueue(item);
+		}
+		else
+		{
+			PendingOther.Enqueue(item);
+		}
 	}
 
 	private static Transform3D MaxScaleTransform(IReadOnlyList<Transform3D> placements)
@@ -1070,23 +1098,23 @@ public static class Engine_BuildingOccluders
 			MathF.Max(b.Column0.LengthSquared(), MathF.Max(b.Column1.LengthSquared(), b.Column2.LengthSquared()));
 	}
 
-	/// <summary>Stages queued occluders into spatial buckets and commits merged Embree chunks once on settle.</summary>
+	/// <summary>Stages queued occluders into spatial buckets (draining architecture before props/terrain) and commits merged Embree chunks once on settle.</summary>
 	public static void Pump()
 	{
 		Tick();
 		long start = System.Diagnostics.Stopwatch.GetTimestamp();
-		while (Pending.Count > 0 &&
+		while ((PendingArchitecture.Count > 0 || PendingOther.Count > 0) &&
 			System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BudgetMs)
 		{
-			(GeometryInstance3D instance, Mesh mesh, IReadOnlyList<Transform3D>? placements, OccluderKind kind, uint layerHash, bool trackForAuto) = Pending.Dequeue();
-			if (GodotObject.IsInstanceValid(instance) && instance.IsInsideTree())
+			QueueItem item = PendingArchitecture.Count > 0 ? PendingArchitecture.Dequeue() : PendingOther.Dequeue();
+			if (GodotObject.IsInstanceValid(item.Instance) && item.Instance.IsInsideTree())
 			{
-				Place(instance, mesh, placements, kind, layerHash, trackForAuto);
+				Place(item.Instance, item.Mesh, item.Placements, item.Kind, item.LayerHash, item.TrackForAuto, item.IsTerrain);
 			}
 		}
 
 		if (ChunkBuilder.HasDirtyChunks &&
-			(Pending.Count == 0 ||
+			((PendingArchitecture.Count == 0 && PendingOther.Count == 0) ||
 			 _lastChunkFlush == 0 ||
 			 System.Diagnostics.Stopwatch.GetElapsedTime(_lastChunkFlush, start).TotalSeconds >= CoarseFlushSeconds))
 		{
@@ -1128,7 +1156,12 @@ public static class Engine_BuildingOccluders
 		}
 
 		Node parent = referenceInstance.GetParent() ?? referenceInstance;
-		var root = new Node3D { Name = "StaticOccluders" };
+		var root = new Node3D
+		{
+			Name = "StaticOccluders",
+			TopLevel = true,
+			Transform = Transform3D.Identity,
+		};
 		parent.AddChild(root);
 		_chunkRoot = root;
 		return root;
@@ -1215,7 +1248,8 @@ public static class Engine_BuildingOccluders
 		IReadOnlyList<Transform3D>? placements,
 		OccluderKind kind,
 		uint layerHash,
-		bool trackForAuto)
+		bool trackForAuto,
+		bool isTerrain)
 	{
 		CachedOccluderShape cached = Shape(mesh, kind);
 		bool hasBoxes = cached.InscribedBoxes is { Length: > 0 };
@@ -1227,26 +1261,31 @@ public static class Engine_BuildingOccluders
 
 		int count = placements?.Count ?? 1;
 		long addedTris = (long)count * cached.TriangleCount;
-		if (cached.TriangleCount > 0 &&
-			System.Threading.Interlocked.Read(ref Triangles) + addedTris > MaxRegionOccluderTriangles)
+		if (cached.TriangleCount > 0)
 		{
-			return;
+			long currentBucket = isTerrain
+				? System.Threading.Interlocked.Read(ref TerrainTriangles)
+				: System.Threading.Interlocked.Read(ref ArchitectureTriangles);
+			long bucketCap = isTerrain ? MaxTerrainOccluderTriangles : MaxArchitectureOccluderTriangles;
+			if (currentBucket + addedTris > bucketCap)
+			{
+				System.Threading.Interlocked.Add(ref DroppedByBudget, count);
+				return;
+			}
 		}
 
-		Node3D chunkRoot = EnsureChunkRoot(instance);
-		Transform3D toChunkRoot = chunkRoot.IsInsideTree() && instance.IsInsideTree()
-			? chunkRoot.GlobalTransform.AffineInverse() * instance.GlobalTransform
-			: instance.Transform;
+		EnsureChunkRoot(instance);
+		Transform3D toWorld = instance.IsInsideTree() ? instance.GlobalTransform : instance.Transform;
 
 		for (int i = 0; i < count; i++)
 		{
 			Transform3D instanceXform = placements?[i] ?? Transform3D.Identity;
-			Transform3D relXform = toChunkRoot * instanceXform;
+			Transform3D worldXform = toWorld * instanceXform;
 			if (hasBoxes)
 			{
 				foreach (Aabb box in cached.InscribedBoxes!)
 				{
-					ChunkBuilder.AddBox(box, relXform, layerHash);
+					ChunkBuilder.AddBox(box, worldXform, layerHash);
 				}
 			}
 
@@ -1254,7 +1293,7 @@ public static class Engine_BuildingOccluders
 			{
 				foreach ((Vector3[] verts, int[] tris) in cached.SimplifiedSurfaces!)
 				{
-					ChunkBuilder.AddTriangles(verts, tris, relXform, layerHash);
+					ChunkBuilder.AddTriangles(verts, tris, worldXform, layerHash);
 				}
 			}
 		}
@@ -1262,7 +1301,15 @@ public static class Engine_BuildingOccluders
 		Placed += count;
 		if (cached.TriangleCount > 0)
 		{
-			System.Threading.Interlocked.Add(ref Triangles, (long)count * cached.TriangleCount);
+			System.Threading.Interlocked.Add(ref Triangles, addedTris);
+			if (isTerrain)
+			{
+				System.Threading.Interlocked.Add(ref TerrainTriangles, addedTris);
+			}
+			else
+			{
+				System.Threading.Interlocked.Add(ref ArchitectureTriangles, addedTris);
+			}
 		}
 		if (trackForAuto)
 		{
@@ -1426,6 +1473,7 @@ public static class Engine_BuildingOccluders
 			}
 		}
 
+		NearestOccluderMetres = nearest;
 		bool want = Decide(_active, nearest, Read.Value.Metres);
 		if (want != _active)
 		{
@@ -1568,6 +1616,10 @@ public static class Engine_BuildingOccluders
 			{
 				int[] triangles = SimplifySurfaceTriangles(
 					weldedVertices, weldedTriangles, weldedTriangles.Length >= 3000 ? 0.16f : 0.12f);
+				if (triangles.Length / 3 > MaxSurfaceOccluderTriangles)
+				{
+					triangles = SimplifySurfaceTriangles(weldedVertices, weldedTriangles, 0.32f);
+				}
 				triTotal += triangles.Length / 3;
 				simplified.Add((weldedVertices, triangles));
 			}
@@ -1921,10 +1973,31 @@ public static class Engine_BuildingOccluders
 		return shader.Shader is { } shaderRes && IsSeeThroughShaderPath(shaderRes.ResourcePath);
 	}
 
+	/// <summary>On-demand snapshot of merged Embree chunk geometry for the Dev Menu wireframe visualizer.</summary>
+	public static List<(OccluderChunkKey Key, Vector3[] Vertices, int[] Triangles)> GetMergedChunkGeometrySnapshot()
+	{
+		var result = new List<(OccluderChunkKey, Vector3[], int[])>(MergedChunkNodes.Count);
+		foreach (KeyValuePair<OccluderChunkKey, (OccluderInstance3D Node, Aabb Bounds)> pair in MergedChunkNodes)
+		{
+			if (!GodotObject.IsInstanceValid(pair.Value.Node) || !pair.Value.Node.Visible)
+			{
+				continue;
+			}
+
+			if (pair.Value.Node.Occluder is ArrayOccluder3D ao)
+			{
+				result.Add((pair.Key, ao.Vertices, ao.Indices));
+			}
+		}
+
+		return result;
+	}
+
 	/// <summary>Resets active level placement/culling state while keeping <see cref="ShapeCache"/> across region swaps.</summary>
 	public static void Clear()
 	{
-		Pending.Clear();
+		PendingArchitecture.Clear();
+		PendingOther.Clear();
 		PlacedBoxes.Clear();
 		ChunkBuilder.Clear();
 		MergedChunkNodes.Clear();
@@ -1943,5 +2016,9 @@ public static class Engine_BuildingOccluders
 		_lastChunkFlush = 0;
 		Placed = 0;
 		Triangles = 0;
+		ArchitectureTriangles = 0;
+		TerrainTriangles = 0;
+		DroppedByBudget = 0;
+		NearestOccluderMetres = float.PositiveInfinity;
 	}
 }

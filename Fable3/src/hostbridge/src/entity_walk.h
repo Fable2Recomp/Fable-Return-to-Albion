@@ -440,11 +440,18 @@ inline uint32_t HighlightWord(const RenderableFields& look) {
     return lit ? (bytes[2] << 24) | (bytes[1] << 16) | (bytes[0] << 8) | 0xFFu : 0x000000FFu;
 }
 
+struct DefaultStaticFilter {
+    bool operator()(uint32_t, uint64_t, uint32_t, const uint32_t*, const uint32_t*, bool, uint32_t, uint32_t,
+                    uint32_t, uint32_t) const {
+        return false;
+    }
+};
+
 /// Every live entity with a renderable on the list at `em+4`, in the shell's 29-word record (see
 /// RefiiHostGetEntities); `note_unknown(vtable)` for each one whose placement class is not known.
-template <typename Memory, typename NoteUnknown>
+template <typename Memory, typename NoteUnknown, typename StaticFilter = DefaultStaticFilter>
 uint32_t WalkEntities(const Memory& memory, uint32_t em, uint32_t* out, uint32_t max_entities,
-                      NoteUnknown&& note_unknown) {
+                      NoteUnknown&& note_unknown, StaticFilter&& static_filter = {}) {
     uint32_t written = 0u;
     uint32_t node = WordAt(memory, em + 4u);
     for (uint32_t walked = 0; Plausible(node) && walked < kMaxListed && written < max_entities; ++walked) {
@@ -510,6 +517,12 @@ uint32_t WalkEntities(const Memory& memory, uint32_t em, uint32_t* out, uint32_t
         const uint32_t creature = components.Find(kCreatureComponent);
         if (refii::hostcore::IsDeadCreature(memory, creature)) {
             appearance[7] |= refii::hostcore::kAppearanceDeadCreature;
+        }
+        const bool has_dynamic = creature != 0u || components.Find(6u) != 0u;
+        const uint64_t uid = (static_cast<uint64_t>(row[9]) << 32) | row[10];
+        if (static_filter(row[11], uid, entity, row, row + 3, has_dynamic, row[20],
+                          appearance[0], appearance[2], appearance[7])) {
+            continue;
         }
         ++written;
     }

@@ -84,6 +84,7 @@
 #include "host_core.h"
 #include "host_tracy.h"
 #include "hang_watchdog.h"
+#include "static_world_events.h"
 #include "core/traced_mutex.h"
 #include "core/audio_state.h"
 #include "core/mod_values.h"
@@ -705,7 +706,22 @@ extern "C" {
 /// 248 adds RefiiHostNoteEngineError and RefiiHostNoteEngineState — Godot's reported errors and
 ///     its own state line, kept for the crash record, which also gains the machine's free memory
 ///     and commit on Windows.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 248; }
+/// 249 adds RefiiHostSetStaticOwnedRecords, RefiiHostDrainStaticWorldEvents, and
+///     RefiiHostClearStaticWorldState for P4A VFS-owned static world sparse lifecycle events.
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 249; }
+
+REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
+    refii::hostcore::StaticWorld().SetStaticOwnedRecords(record_hashes, count);
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainStaticWorldEvents(refii::hostcore::RefiiStaticWorldEvent* out_events,
+                                                                 uint32_t max_events) {
+    return refii::hostcore::StaticWorld().DrainEvents(out_events, max_events);
+}
+
+REFII_HOST_ABI_EXPORT void RefiiHostClearStaticWorldState(void) {
+    refii::hostcore::StaticWorld().Clear();
+}
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSaveRoot(char* output, uint32_t capacity) {
     auto* state = rex::system::kernel_state();

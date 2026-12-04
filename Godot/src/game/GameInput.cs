@@ -125,7 +125,7 @@ public partial class GameInput : Node
 		// button while it is up, so the mods see releases then.
 		using (Refii.Core.Engine_FramePhases.Measure("input.mods"))
 		{
-			Refii.Mods.ModInput.Pump(devices && !GameDevMenu.BlocksInput && !GamePhotoMode.Active && !Engine_TitleGame.Active.InteractionOwnsDevices);
+			Refii.Mods.ModInput.Pump(devices && !GameDevMenu.BlocksInput && !GamePhotoMode.Active && !Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && !Engine_TitleGame.Active.InteractionOwnsDevices);
 		}
 	}
 

@@ -335,14 +335,6 @@ public static partial class RuntimeCVarsGodot
             "People and creatures within this many metres of the camera are posed every "
             + "frame; farther ones only on the game's tick or far_rig_pose_hz. 0 keeps 55 m. Takes effect live."),
 
-        new(Refii.Game.GameEntities.RigPropsHoldKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "With entity_skip_index: doors, signs and lamps whose animation has settled skip "
-            + "idle scene updates between periodic checks. The same picture; less main-thread time. Takes effect live."),
-
-        new(Refii.Game.GameEntities.BuildingsHoldKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "With entity_skip_index: static buildings made of several models skip scene updates "
-            + "immediately in a level's first minutes too. The same picture; less main-thread time. Takes effect live."),
-
         new(Refii.Entities.Engine_CharacterLevers.LodBiasKey, DisplayCategory, RuntimeCVarType.Double, "1",
             "When people and creatures switch to their simpler versions, as a multiple of "
             + "mesh_lod_pixels (0.1 to 4). Takes effect live."),

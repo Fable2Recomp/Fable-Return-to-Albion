@@ -55,6 +55,7 @@
 
 #include "appearance_sublist.h"
 #include "entity_walk.h"
+#include "static_world_events.h"
 #include "host_abi.h"
 #include "host_core.h"
 #include "presented_world.h"
@@ -284,6 +285,9 @@ bool AwaitingCopy(const uint8_t* base, uint32_t skeleton, uint32_t count, const 
 
 extern "C" {
 
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeactivatedLayers(uint32_t* out, uint32_t capacity);
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeadEntities(uint64_t* out_uids, uint32_t max_uids);
+
 /// Every live entity with a renderable, in the shell's 29-word record: words 0..6 the live
 /// placement, 7..11 model and identity, 12..18 the renderable's per-tick latch (the previous
 /// transform), 19 the interpolation enable, 20 the highlight, 21..28 the appearance — alpha,
@@ -325,7 +329,30 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
         }
     };
 
-    const uint32_t written = walk::WalkEntities(GuestReader{base}, em, out, max_entities, note_unknown);
+    static uint32_t walk_serial = 0u;
+    ++walk_serial;
+    auto& sw = refii::hostcore::StaticWorld();
+    if (sw.ShouldSyncAuxiliaries(walk_serial)) {
+        uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+        const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
+            layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+        const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
+            ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
+        sw.SyncDeactivatedLayers(layers_buf, clamped_layers);
+
+        uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+        const uint32_t dead_count = RefiiHostGetDeadEntities(
+            dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+        sw.SyncDeadEntities(dead_buf, dead_count);
+    }
+
+    const uint32_t written = walk::WalkEntities(
+        GuestReader{base}, em, out, max_entities, note_unknown,
+        [&sw](uint32_t record_hash, uint64_t uid, uint32_t entity_addr, const uint32_t* pos, const uint32_t* ori,
+              bool has_dynamic, uint32_t highlight, uint32_t alpha, uint32_t scale, uint32_t flags) {
+            return sw.TryConsumeStationaryStatic(
+                record_hash, uid, entity_addr, pos, ori, has_dynamic, highlight, alpha, scale, flags);
+        });
 
     if (out_unknown != nullptr) *out_unknown = unknown;
     if (out_unknown_vtable_count != nullptr) *out_unknown_vtable_count = unknown_vtable_count;

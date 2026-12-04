@@ -254,7 +254,6 @@ public partial class GameWindow : Node
 		// its output, so this must be up for the whole life of the session.
 		AddChild(new GameAudio { Name = "GameAudio" });
 
-		Refii.Entities.Engine_EntityPropLevers.ApplyBatching();
 		_video = new GameVideo { Name = "GameVideo" };
 
 		if (useStartup)
@@ -939,7 +938,6 @@ public partial class GameWindow : Node
 	{
 		System.Collections.Generic.IReadOnlyDictionary<string, string> config = Engine_RefiiConfig.Read(out _);
 		Refii.Core.Engine_TickClock.Pin = settings.DrawLatencyTicks;
-		GameEntities.ApplySkipIndexHolds();
 		GameEntities.ApplyPoseFullRateRadius();
 		Refii.Physics.Engine_ClothLand.Apply(config);
 		if (_idlePower is not null && IsInstanceValid(_idlePower))

@@ -97,165 +97,7 @@ public sealed class Engine_StaticTwins
 
     public int HiddenByPlace => _hiddenByPlace.Count;
 
-    /// <summary>
-    /// THE MARRIAGE. A twin a live entity has adopted is neither hidden nor drawn twice: the
-    /// region's copy — with its baked lighting, in the wall it was painted into — stays on
-    /// screen and the guest's placement drives it, so no second mesh is built for the entity
-    /// at all. Hide and Show leave adopted twins alone; the entity releases the twin when the
-    /// guest stops reporting it, hiding it if the guest destroyed the entity (a key taken, a
-    /// door broken) and leaving it where it stood otherwise.
-    /// </summary>
-    public readonly struct Adoption
-    {
-        public Adoption(Node3D node, int instance, Transform3D standing)
-        {
-            Node = node;
-            Instance = instance;
-            Standing = standing;
-        }
-
-        public Node3D Node { get; }
-        public int Instance { get; }
-        public Transform3D Standing { get; }
-    }
-
-    private readonly HashSet<(Node3D Node, int Instance)> _adopted = new();
-
-    public int Adopted => _adopted.Count;
-
-    private bool IsAdopted(Twin twin) => _adopted.Contains((twin.Node, twin.Instance));
-
-    /// <summary>The nearest free twin of this model within <paramref name="tolerance"/> of the place, adopted.</summary>
-    /// <summary>
-    /// BY RECORD FIRST. An entity that states a .save record is that placement, and its copy is
-    /// the twin indexed under that record — taken whenever the twin is the same model, even if
-    /// a neighbour's drawn place had hidden it, because identity outranks proximity. On a table
-    /// of five goblets the nearest free copy was routinely a neighbour's, and the mis-pairing
-    /// walked down the table one goblet at a time. Model and place is the fallback for an
-    /// entity with no record, or whose record copy is a different variant (then the entity
-    /// draws its own node and the record join hides the copy).
-    /// </summary>
-    public Adoption? TryAdopt(uint record, string modelKey, Vector3 origin, float tolerance = 0.75f)
-    {
-        if (record != 0u && _byRecord.TryGetValue(record, out List<Twin>? own))
-        {
-            foreach (Twin twin in own)
-            {
-                if (IsAdopted(twin) || !GodotObject.IsInstanceValid(twin.Node) ||
-                    !twin.Node.IsInsideTree() ||
-                    !_modelOf.TryGetValue((twin.Node, twin.Instance), out string? key) ||
-                    key != modelKey)
-                {
-                    continue;
-                }
-
-                _hiddenByPlace.Remove((twin.Node, twin.Instance));
-                _adopted.Add((twin.Node, twin.Instance));
-                ShowTwin(twin);
-                return new Adoption(twin.Node, twin.Instance, twin.Standing);
-            }
-
-            return null;
-        }
-
-        if (!_byModel.TryGetValue(modelKey, out List<Twin>? twins))
-        {
-            return null;
-        }
-
-        float best = tolerance * tolerance;
-        Twin? found = null;
-        foreach (Twin twin in twins)
-        {
-            if (IsAdopted(twin) || _hiddenByPlace.Contains((twin.Node, twin.Instance)) ||
-                _withRecord.Contains((twin.Node, twin.Instance)) ||
-                !GodotObject.IsInstanceValid(twin.Node) || !twin.Node.IsInsideTree())
-            {
-                continue;
-            }
-
-            Vector3 at = twin.Instance < 0
-                ? twin.Node.GlobalTransform.Origin
-                : (twin.Node.GlobalTransform * twin.Standing).Origin;
-            float d = at.DistanceSquaredTo(origin);
-            if (d <= best)
-            {
-                best = d;
-                found = twin;
-            }
-        }
-
-        if (found is not { } chosen)
-        {
-            return null;
-        }
-
-        _adopted.Add((chosen.Node, chosen.Instance));
-        ShowTwin(chosen);
-        return new Adoption(chosen.Node, chosen.Instance, chosen.Standing);
-    }
-
-    /// <summary>Puts the adopted twin where the entity says it stands, in world space.</summary>
-    public static void Drive(Adoption adoption, Transform3D world)
-    {
-        if (!GodotObject.IsInstanceValid(adoption.Node) || !adoption.Node.IsInsideTree())
-        {
-            return;
-        }
-
-        if (adoption.Node is Refii.Level.SilverKeyNode key)
-        {
-            // The key keeps its bob and spin; the guest's placement moves the base it rides.
-            Transform3D parent = key.GetParent() is Node3D above
-                ? above.GlobalTransform
-                : Transform3D.Identity;
-            key.BaseTransform = parent.AffineInverse() * world;
-            return;
-        }
-
-        if (adoption.Instance < 0)
-        {
-            // An unchanged transform is not written: Node3D has no equality check, so the write
-            // would update the instance and redraw every shadow map it is paired with.
-            if (adoption.Node.GlobalTransform.IsEqualApprox(world))
-            {
-                return;
-            }
-
-            Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.TwinDriven);
-            adoption.Node.GlobalTransform = world;
-            Refii.Models.Engine_ClassicCasters.Moved(adoption.Node);
-            return;
-        }
-
-        if (adoption.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
-            adoption.Instance < mesh.InstanceCount)
-        {
-            Transform3D local = batched.GlobalTransform.AffineInverse() * world;
-            if (Refii.Level.Engine_PropShadow.StatedTransforms(mesh) is { } stated &&
-                (uint)adoption.Instance < (uint)stated.Length &&
-                stated[adoption.Instance].IsEqualApprox(local))
-            {
-                return;
-            }
-
-            Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.TwinDriven);
-            Refii.Level.Engine_PropShadow.SetInstanceTransform(mesh, adoption.Instance, local);
-            Refii.Level.Engine_LevelProps.CoverInstance(mesh, local);
-        }
-    }
-
-    /// <summary>The entity is gone: hide the twin if the guest destroyed it, else leave it standing.</summary>
-    public void Release(Adoption adoption, bool hide)
-    {
-        var twin = new Twin(adoption.Node, adoption.Instance, adoption.Standing);
-        _adopted.Remove((adoption.Node, adoption.Instance));
-        if (hide)
-        {
-            _hiddenByPlace.Add((adoption.Node, adoption.Instance));
-            HideTwin(twin);
-        }
-    }
+    public int Adopted => 0;
 
     /// <summary>The model name a prop node or an entity resolves to: file name, no extension, lower case.</summary>
     public static string ModelKey(string path)
@@ -318,7 +160,7 @@ public sealed class Engine_StaticTwins
                 // RECORD-LESS ONLY. A twin with a record answers to the record join: hidden when
                 // its entity is drawn, standing when the entity is one we cannot draw. Hiding it
                 // by a neighbour's place would open a hole where the guest still has a thing.
-                if (IsAdopted(twin) || _hiddenByPlace.Contains((twin.Node, twin.Instance)) ||
+                if (_hiddenByPlace.Contains((twin.Node, twin.Instance)) ||
                     _withRecord.Contains((twin.Node, twin.Instance)) ||
                     !GodotObject.IsInstanceValid(twin.Node) || !twin.Node.IsInsideTree())
                 {
@@ -341,12 +183,6 @@ public sealed class Engine_StaticTwins
 
     /// <summary>Records currently hidden. Membership IS the state; nothing is destroyed.</summary>
     private readonly HashSet<uint> _hidden = new();
-
-    /// <summary>
-    /// Records whose twin would be shown again, waiting on a second pass to agree. See the
-    /// restore in <see cref="Reconcile"/> for why one pass is not evidence.
-    /// </summary>
-    private readonly HashSet<uint> _restorable = new();
 
     /// <summary>Records held hidden because the guest says the placement is destroyed.</summary>
     public int HiddenAsDestroyed { get; private set; }
@@ -484,10 +320,6 @@ public sealed class Engine_StaticTwins
             {
                 uint layer = (uint)keys[i];
                 _layerOf[(uint)records[i]] = layer;
-                if (layer != 0u)
-                {
-                    _distinctLayers.Add(layer);
-                }
             }
         }
 
@@ -705,9 +537,6 @@ public sealed class Engine_StaticTwins
     /// cannot be asked. THIS IS THE GATE — see <see cref="GatedOff"/> for why it is this list
     /// and not the activated one.
     /// </param>
-    private readonly HashSet<ulong> _destroyed = new();
-    private readonly Dictionary<uint, bool> _knownLayerActiveStates = new();
-    private readonly HashSet<uint> _distinctLayers = new();
     private readonly Dictionary<string, int> _standing = new();
     private readonly List<KeyValuePair<string, int>> _ranked = new();
     private (int Live, int Layer, int Destroyed, int Restored) _lastStandingCounts = (-1, -1, -1, -1);
@@ -726,67 +555,11 @@ public sealed class Engine_StaticTwins
         HiddenAsDestroyed = 0;
         RestorePending = 0;
 
-        if (layerIsDeactivated is not null && _distinctLayers.Count > 0)
-        {
-            foreach (uint layerHash in _distinctLayers)
-            {
-                if (_alwaysOnLayers.Contains(layerHash))
-                {
-                    continue;
-                }
-
-                bool active = !layerIsDeactivated(layerHash);
-                if (!_knownLayerActiveStates.TryGetValue(layerHash, out bool prev) || prev != active)
-                {
-                    _knownLayerActiveStates[layerHash] = active;
-                    Engine_StaticWorldRegistry.NotifyLayerStateChanged(layerHash, active);
-                }
-            }
-        }
-
-        // READ FRESH EVERY PASS, never cached. Deactivating a layer purges that layer's entries
-        // from the guest's set, which is how broken props legitimately come back when a layer
-        // cycles; a cached copy would keep them hidden for the rest of the session.
-        _destroyed.Clear();
-        foreach (ulong deadId in Refii.Host.HostBridge.GetDeadEntities())
-        {
-            _destroyed.Add(deadId);
-        }
-
         foreach (KeyValuePair<uint, List<Twin>> pair in _byRecord)
         {
             bool ours = drawn.Contains(pair.Key);
-
-            // THE GATE IS THE LAYER, NOT THE ENTITY'S ABSENCE FROM A WALK.
-            //
-            // This used to read `live.Contains(record)` and hide anything the guest had not
-            // reported. Two separate things made that wrong. The entity walk TRUNCATES — it stops
-            // at its buffer's end and returns a plain count — so absence often just meant "past
-            // the cap"; that alone cost Ravenscar 1497 drawables against HobbeCave's 0, the only
-            // difference between them being whether the population fit. And even with a complete
-            // list it inferred a gate the guest states outright: the guest instantiates from a
-            // deferred store on demand, so a record it has not built yet is not a record it has
-            // gated off.
-            //
-            // So ask the question the level and the guest both answer. Layer membership is
-            // positional in the `.save` and the guest keeps the runtime layer state itself; a
-            // record outside an inactive layer is not gated, whatever the entity walk did or did
-            // not return. `live` is no longer consulted for visibility at all — only `drawn` is,
-            // and that is a positive statement that we put geometry on screen for this record.
             bool gated = GatedOff(pair.Key, layerIsDeactivated);
-
-            // THE THIRD TERM. "The guest has no live entity for this record" is not "show the
-            // region's copy" — destroying a breakable produces exactly that state, and the copy
-            // reappearing where the smashed one stood is the ghost. The guest states destruction
-            // outright and persists it to its own save, so this asks rather than infers.
-            //
-            // A PLACED ENTITY'S UID IS ITS RECORD, zero-extended: the guest keys its entity map
-            // and DeadEntities by `0:record` for every `.save` placement (entity+0x14 == 0,
-            // +0x18 == +0x1C). The set persists in the save, so a placement can be dead before
-            // any live entity for it was ever reported — the join cannot wait to be learned.
-            bool gone = _destroyed.Contains(pair.Key);
-
-            bool shouldShow = !ours && !gated && !gone;
+            bool shouldShow = !ours && !gated;
 
             if (!shouldShow)
             {
@@ -794,22 +567,9 @@ public sealed class Engine_StaticTwins
                 {
                     ++HiddenForLive;
                 }
-                else if (gone)
-                {
-                    ++HiddenAsDestroyed;
-                }
                 else
                 {
                     ++HiddenByLayer;
-
-                    // THE CONTRADICTION, AND THE ONLY THING THAT CAN CATCH A WRONG GATE.
-                    //
-                    // We just hid a record because its layer reads as off, and the guest is
-                    // reporting a live entity for that same record. Both cannot be true. A
-                    // non-zero count here means the layer state is being read wrongly — the wrong
-                    // world-manager list, or the right one with inverted polarity — and it is the
-                    // failure that would otherwise look exactly like the bug this replaced:
-                    // props quietly disappearing with every counter claiming to be correct.
                     if (live.Contains(pair.Key))
                     {
                         ++GatedButLive;
@@ -820,33 +580,10 @@ public sealed class Engine_StaticTwins
                 continue;
             }
 
-            if (_hidden.Contains(pair.Key))
+            if (_hidden.Remove(pair.Key))
             {
-                // A RESTORE NEEDS TWO PASSES TO AGREE. Picking an item up puts the record in
-                // exactly this state for one pass: the live entity is gone, so `ours` is false,
-                // and the guest has not published the destruction yet, so `gone` is false too.
-                // Restoring on that pass brought the item back — through `ShowTwin`, whose
-                // `EnsureStreamed` decodes the prop ON THE MAIN THREAD — and the next pass hid
-                // it again. That is the hitch and the second of standing there after a pickup.
-                //
-                // The two states a restore is FOR both persist: a layer that was activated stays
-                // activated, and an entity destroyed under us stays destroyed. So a single pass
-                // of disagreement is not evidence, and waiting one more costs a restore nothing.
-                if (!_restorable.Add(pair.Key))
-                {
-                    _restorable.Remove(pair.Key);
-                    _hidden.Remove(pair.Key);
-
-                    // THE GUEST GAVE ONE BACK. Counted loudly: a non-zero Restored is a layer
-                    // having been activated or an entity having been destroyed under us, which is
-                    // exactly the behaviour the one-shot version could not produce.
-                    ++Restored;
-                    Show(pair.Value);
-                }
-                else
-                {
-                    ++RestorePending;
-                }
+                ++Restored;
+                Show(pair.Value);
             }
         }
 
@@ -888,10 +625,6 @@ public sealed class Engine_StaticTwins
 
     private void Hide(uint record)
     {
-        // A record being hidden is the disagreement resolving the other way: forget any restore
-        // that was waiting on a second pass, so a later one starts its two passes over.
-        _restorable.Remove(record);
-
         if (!_hidden.Add(record) || !_byRecord.TryGetValue(record, out List<Twin>? twins))
         {
             return;  // already hidden
@@ -899,10 +632,7 @@ public sealed class Engine_StaticTwins
 
         foreach (Twin twin in twins)
         {
-            if (!IsAdopted(twin))
-            {
-                HideTwin(twin);
-            }
+            HideTwin(twin);
         }
     }
 
@@ -974,7 +704,7 @@ public sealed class Engine_StaticTwins
                     ["record"] = record == 0u ? null : $"{record:X8}",
                     ["hiddenByRecord"] = record != 0u && _hidden.Contains(record),
                     ["hiddenByPlace"] = _hiddenByPlace.Contains((twin.Node, twin.Instance)),
-                    ["adopted"] = IsAdopted(twin),
+                    ["adopted"] = false,
                 });
             }
         }
@@ -1035,7 +765,7 @@ public sealed class Engine_StaticTwins
                     ? twin.Node.GlobalTransform.Origin
                     : (twin.Node.GlobalTransform * twin.Standing).Origin;
                 recordOf.TryGetValue((twin.Node, twin.Instance), out uint record);
-                rows.Add((entry.Key, at, record, IsAdopted(twin), twin.Node.Name.ToString()));
+                rows.Add((entry.Key, at, record, false, twin.Node.Name.ToString()));
             }
         }
 
@@ -1073,10 +803,7 @@ public sealed class Engine_StaticTwins
     {
         foreach (Twin twin in twins)
         {
-            if (!IsAdopted(twin))
-            {
-                ShowTwin(twin);
-            }
+            ShowTwin(twin);
         }
     }
 

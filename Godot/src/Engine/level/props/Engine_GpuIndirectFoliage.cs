@@ -27,11 +27,26 @@ public static class Engine_GpuIndirectFoliage
     /// <summary>Automatic feature toggle (enabled by default on Forward+; falls back cleanly if RD unsupported).</summary>
     public static bool Enabled { get; set; } = true;
 
+    /// <summary>Opt-in 2 Hz readback of GPU indirect command buffers (0.00 ms overhead when false).</summary>
+    public static bool DiagnosticsReadbackEnabled { get; set; }
+
+    private static bool? _runtimeSupported;
+    public static bool IsRuntimeSupported =>
+        _runtimeSupported ?? (!Engine_AppRoot.IsTestHost && !Engine_Platform.IsMobileRenderer);
+
+    public readonly record struct BatchDiagnostic(string Label, int TotalInstances, int DrawnInstances)
+    {
+        public float CulledPercent => TotalInstances > 0
+            ? MathF.Max(0f, (TotalInstances - DrawnInstances) * 100f / TotalInstances)
+            : 0f;
+    }
+
     public static int ActiveBatchCount { get; private set; }
     public static long TotalIndirectInstances { get; private set; }
 
     private sealed class BatchEntry
     {
+        public required string Label;
         public required Rid SourceBuffer;
         public required Rid DestBuffer;
         public required Rid CommandBuffer;
@@ -40,8 +55,11 @@ public static class Engine_GpuIndirectFoliage
         public required int SurfaceCount;
         public required float MaxDrawDist;
         public volatile bool Detached;
+        public int LastDrawnInstances;
         public readonly Engine_UniformSetKey UniformSet = new(6);
     }
+
+    private static long _lastDiagReadbackTicks;
 
     private static readonly object Sync = new();
     private static readonly List<BatchEntry> Batches = new();
@@ -80,9 +98,50 @@ public static class Engine_GpuIndirectFoliage
         return b;
     }
 
-    /// <summary>Pure eligibility check: Forward+ only, foliage only, non-shadowed only, &gt;= 64 instances.</summary>
+    /// <summary>Probes Godot 4.7 indirect MultiMesh RD buffer support once on the main thread.</summary>
+    public static bool ProbeIndirectSupport()
+    {
+        if (_runtimeSupported.HasValue)
+        {
+            return _runtimeSupported.Value;
+        }
+
+        if (!Enabled || Engine_AppRoot.IsTestHost || Engine_Platform.IsMobileRenderer ||
+            Engine_RdHealth.IsDeviceLost || RenderingServer.GetRenderingDevice() is null)
+        {
+            _runtimeSupported = false;
+            return false;
+        }
+
+        Rid mm = RenderingServer.MultimeshCreate();
+        try
+        {
+            // CRITICAL Godot 4.7 ordering invariant: MultimeshAllocateData(..., useIndirect: true)
+            // MUST precede MultimeshSetMesh so RenderingServer creates the indirect command buffer.
+            RenderingServer.MultimeshAllocateData(
+                mm, 1, RenderingServer.MultimeshTransformFormat.Transform3D,
+                colorFormat: true, customDataFormat: false, useIndirect: true);
+            Rid dst = RenderingServer.MultimeshGetBufferRdRid(mm);
+            Rid cmd = RenderingServer.MultimeshGetCommandBufferRdRid(mm);
+            _runtimeSupported = dst.IsValid && cmd.IsValid;
+            return _runtimeSupported.Value;
+        }
+        finally
+        {
+            if (mm.IsValid)
+            {
+                RenderingServer.FreeRid(mm);
+            }
+        }
+    }
+
+    /// <summary>Pure geometric/policy eligibility check independent of GPU/RD probe state.</summary>
+    public static bool IsCandidateEligible(bool forwardPlus, bool isFoliage, bool castsShadow, int instanceCount) =>
+        forwardPlus && isFoliage && !castsShadow && instanceCount >= MinInstances;
+
+    /// <summary>Runtime eligibility check: Forward+ with verified RD indirect support, foliage, non-shadowed, &gt;= 64 instances.</summary>
     public static bool IsEligible(bool forwardPlus, bool isFoliage, bool castsShadow, int instanceCount) =>
-        Enabled && forwardPlus && isFoliage && !castsShadow && instanceCount >= MinInstances;
+        Enabled && IsRuntimeSupported && IsCandidateEligible(forwardPlus, isFoliage, castsShadow, instanceCount);
 
     /// <summary>
     /// Attempts to upgrade <paramref name="node"/>'s static <see cref="MultiMesh"/> to a Godot 4.7
@@ -94,7 +153,8 @@ public static class Engine_GpuIndirectFoliage
         ArrayMesh mesh,
         IReadOnlyList<Transform3D> localTransforms,
         float[]? sourceBuffer16,
-        float maxDrawDist)
+        float maxDrawDist,
+        string? label = null)
     {
         if (!Enabled || Engine_AppRoot.IsTestHost || Engine_Platform.IsMobileRenderer ||
             Engine_RdHealth.IsDeviceLost || localTransforms.Count < MinInstances)
@@ -105,6 +165,7 @@ public static class Engine_GpuIndirectFoliage
         RenderingDevice? rd = RenderingServer.GetRenderingDevice();
         if (rd is null)
         {
+            _runtimeSupported = false;
             return false;
         }
 
@@ -118,8 +179,8 @@ public static class Engine_GpuIndirectFoliage
         var indirectMm = new MultiMesh();
         Rid mmRid = indirectMm.GetRid();
 
-        // CRITICAL Godot 4.7 ordering invariant: SetMesh MUST precede MultimeshAllocateData(..., useIndirect: true).
-        RenderingServer.MultimeshSetMesh(mmRid, mesh.GetRid());
+        // CRITICAL Godot 4.7 ordering invariant: MultimeshAllocateData(..., useIndirect: true)
+        // MUST precede MultimeshSetMesh; calling SetMesh first leaves cmdBuf invalid on D3D12/RD.
         RenderingServer.MultimeshAllocateData(
             mmRid,
             count,
@@ -127,14 +188,18 @@ public static class Engine_GpuIndirectFoliage
             colorFormat: true,
             customDataFormat: false,
             useIndirect: true);
+        RenderingServer.MultimeshSetMesh(mmRid, mesh.GetRid());
 
         Rid dstBuf = RenderingServer.MultimeshGetBufferRdRid(mmRid);
         Rid cmdBuf = RenderingServer.MultimeshGetCommandBufferRdRid(mmRid);
         if (!dstBuf.IsValid || !cmdBuf.IsValid)
         {
+            _runtimeSupported = false;
             indirectMm.Dispose();
             return false;
         }
+
+        _runtimeSupported = true;
 
         Aabb localAabb = mesh.GetAabb();
         Vector3 localCenter = localAabb.GetCenter();
@@ -199,6 +264,7 @@ public static class Engine_GpuIndirectFoliage
 
         var entry = new BatchEntry
         {
+            Label = !string.IsNullOrWhiteSpace(label) ? label : node.Name.ToString(),
             SourceBuffer = srcBuf,
             DestBuffer = dstBuf,
             CommandBuffer = cmdBuf,
@@ -374,6 +440,18 @@ public static class Engine_GpuIndirectFoliage
         bool useHiZ = Engine_VisibilityOracle.ViewCount <= 1 && !Engine_VisibilityOracle.IsHiZBypassed;
 
         Span<Rid> keyRids = stackalloc Rid[6];
+        bool sampleDiag = false;
+        if (DiagnosticsReadbackEnabled)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_lastDiagReadbackTicks == 0 ||
+                System.Diagnostics.Stopwatch.GetElapsedTime(_lastDiagReadbackTicks, now).TotalSeconds >= 0.5)
+            {
+                _lastDiagReadbackTicks = now;
+                sampleDiag = true;
+            }
+        }
+
         for (int b = 0; b < snapshot.Length; b++)
         {
             BatchEntry entry = snapshot[b];
@@ -469,6 +547,40 @@ public static class Engine_GpuIndirectFoliage
                 rd.ComputeListDispatch(fcl, 1, 1, 1);
                 rd.ComputeListEnd();
             }
+
+            if (sampleDiag && !entry.Detached)
+            {
+                BatchEntry diagEntry = entry;
+                rd.BufferGetDataAsync(entry.CommandBuffer, Callable.From<byte[]>(data =>
+                {
+                    if (diagEntry.Detached || data is null || data.Length < 8)
+                    {
+                        return;
+                    }
+
+                    uint drawn = BitConverter.ToUInt32(data, 4);
+                    diagEntry.LastDrawnInstances = (int)Math.Min(drawn, (uint)diagEntry.InstanceCount);
+                }), 0u, 8u);
+            }
+        }
+    }
+
+    /// <summary>Snapshot of active indirect foliage batches and their last sampled drawn counts (for Dev Menu).</summary>
+    public static List<BatchDiagnostic> GetBatchDiagnostics()
+    {
+        lock (Sync)
+        {
+            var result = new List<BatchDiagnostic>(Batches.Count);
+            for (int i = 0; i < Batches.Count; i++)
+            {
+                BatchEntry b = Batches[i];
+                if (!b.Detached)
+                {
+                    result.Add(new BatchDiagnostic(b.Label, b.InstanceCount, b.LastDrawnInstances));
+                }
+            }
+
+            return result;
         }
     }
 

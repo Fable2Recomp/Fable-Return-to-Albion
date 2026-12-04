@@ -548,17 +548,13 @@ public sealed class LiveUltraLowBugAndHitchTests
     }
 
     [TestCase]
-    public void ShadowProxyAndEntityPromotionBudgetPreventHitches()
+    public void ShadowProxyAndP4aStaticOwnershipPreventHitches()
     {
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(false, false)).IsFalse();
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(true, false)).IsTrue();
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(false, true)).IsTrue();
 
-        AssertThat(Refii.Game.GameEntities.MaxPromotionsPerWalk).IsEqual(24);
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(0, 0.0)).IsTrue();
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(23, 0.4)).IsTrue();
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(24, 0.1)).IsFalse();
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(4, 0.5)).IsFalse();
+        AssertThat(Refii.Entities.Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
     }
 
     [TestCase]
