@@ -608,6 +608,7 @@ public partial class GameWorld : Node3D
 		if (!PumpRegionRetirement()) return;
 
 		FollowGuestIntoTheWorld();
+		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta);
 		Refii.Level.Engine_BuildingOccluders.TickAuto();
 		if (HasActiveWorld)
 		{
@@ -2114,6 +2115,7 @@ public partial class GameWorld : Node3D
 	private void TearDownRegion()
 	{
 		Refii.Level.Engine_PropStreamer.StopAll();
+		Refii.Level.Engine_GpuIndirectFoliage.DetachAllOnMainThread();
 
 		BeginRegionRetirement();
 		if (_entities is not null)

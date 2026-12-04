@@ -63,6 +63,12 @@ public static class Engine_EntityPropLevers
     }
 
     /// <summary>
+    /// Tight cell edge used in Auto mode when occlusion culling is enabled so runtime entity
+    /// batches never span entire streets and defeat occlusion culling.
+    /// </summary>
+    public const float OcclusionCellMetres = 16f;
+
+    /// <summary>
     /// Whether batches are on and the cell they key by, for a mode and the lean-modern state:
     /// auto is off under lean modern and upstream's otherwise; on is upstream's 64 m. Pure.
     /// </summary>
@@ -73,6 +79,34 @@ public static class Engine_EntityPropLevers
         Cells => (true, cellMetres),
         _ => (!leanModern, MaxCellMetres),
     };
+
+    /// <summary>
+    /// Renderer- and occlusion-aware batching policy: permanently disabled once P4A retires
+    /// <see cref="Engine_EntityBatches"/>; otherwise tightens Auto cells to 16 m when occlusion
+    /// culling is active so batches stay occlusion-friendly. Pure.
+    /// </summary>
+    public static (bool Enabled, float CellMetres, int MinInstances) Batching(
+        string mode, bool leanModern, float cellMetres, bool occlusionEnabled, bool forwardPlus, bool retiredByP4A = false)
+    {
+        if (retiredByP4A)
+        {
+            return (false, DefaultCellMetres, 1);
+        }
+
+        (bool enabled, float cell) = Batching(mode, leanModern, cellMetres);
+        if (!enabled)
+        {
+            return (false, cell, 1);
+        }
+
+        if (mode == Auto && occlusionEnabled)
+        {
+            cell = OcclusionCellMetres;
+        }
+
+        int minInstances = forwardPlus && occlusionEnabled ? 4 : 1;
+        return (true, cell, minInstances);
+    }
 
     private static float _bias = float.NaN, _distance = float.NaN;
     private static bool _hooked, _rangesOwed, _batchingOwed, _biasNonNeutral;
@@ -160,22 +194,27 @@ public static class Engine_EntityPropLevers
     /// </summary>
     public static void ApplyBatching()
     {
-        (bool enabled, float cell) = WantedBatching();
+        (bool enabled, float cell, int minInstances) = WantedBatching();
         Engine_EntityBatches.Enabled = enabled;
         Engine_EntityBatches.CellMetres = cell;
+        Engine_EntityBatches.MinInstancesPerCell = minInstances;
         Hook();
     }
 
-    private static (bool Enabled, float CellMetres) WantedBatching()
+    private static (bool Enabled, float CellMetres, int MinInstances) WantedBatching()
     {
+        bool occlusion = Refii.Level.Engine_BuildingOccluders.Enabled;
+        bool forwardPlus = !Refii.Core.Engine_Platform.IsMobileRenderer;
+        bool retired = Engine_EntityBatches.RetiredByStaticWorldOwnership ||
+            Engine_StaticWorldRegistry.ShouldRetireEntityBatches;
         try
         {
             IReadOnlyDictionary<string, string> values = Engine_RefiiConfig.Read(out _);
-            return Batching(Mode(values), Refii.Lighting.Engine_LeanModern.Fx, WantedCell(values));
+            return Batching(Mode(values), Refii.Lighting.Engine_LeanModern.Fx, WantedCell(values), occlusion, forwardPlus, retired);
         }
         catch (Exception)
         {
-            return Batching(Auto, Refii.Lighting.Engine_LeanModern.Fx, DefaultCellMetres);
+            return Batching(Auto, Refii.Lighting.Engine_LeanModern.Fx, DefaultCellMetres, occlusion, forwardPlus, retired);
         }
     }
 
@@ -229,7 +268,8 @@ public static class Engine_EntityPropLevers
         if (_batchingOwed)
         {
             _batchingOwed = false;
-            (bool enabled, float cell) = WantedBatching();
+            (bool enabled, float cell, int minInstances) = WantedBatching();
+            Engine_EntityBatches.MinInstancesPerCell = minInstances;
             if (!enabled || Engine_EntityBatches.Batched == 0 ||
                 cell == Engine_EntityBatches.CellMetres)
             {

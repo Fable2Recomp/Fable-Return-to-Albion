@@ -130,6 +130,9 @@ public static partial class Engine_LevelProps
 
     public const float ModelReach = 64.0f;
 
+    /// <summary>Meta marker on non-shadowed dense foliage MultiMeshes eligible for Godot 4.7 GPU Indirect culling.</summary>
+    public const string IndirectFoliageEligibleMeta = "gpu_indirect_foliage_eligible";
+
     /// <summary>Edge of the cube a model's placements are batched by.</summary>
     /// <remarks>
     /// 32 m re-measured 2026-09-22 in the level viewer (Bowerstone Market, one camera): 48 / 64 / 96 m
@@ -138,6 +141,61 @@ public static partial class Engine_LevelProps
     /// culled less often and drawn by more passes. The draws were not the cost.
     /// </remarks>
     public const float BatchCellMetres = 32.0f;
+
+    /// <summary>24 m spatial batch cell used for rigid urban props when Embree occlusion culling is active.</summary>
+    public const float UrbanPropCellMetres = 24.0f;
+
+    /// <summary>Maximum unbatched hero architecture nodes per region before falling back to spatial MultiMesh.</summary>
+    public const int ForwardMaxUnbatchedProps = 256;
+
+    /// <summary>Minimum cell instances before batching rigid props on Forward+ (keeps 2+ copies batched into shadow twins).</summary>
+    public const int MinBatchInstancesForward = 2;
+
+    /// <summary>Minimum cell instances before batching rigid props on Mobile (no auto-instancing).</summary>
+    public const int MinBatchInstancesMobile = 2;
+
+    public enum PropBatchDecision : byte
+    {
+        Individual = 0,
+        SpatialMultiMesh = 1,
+        GpuIndirectFoliage = 2,
+    }
+
+    /// <summary>
+    /// 3-Tier occlusion-friendly batching policy: keeps large hero buildings as individual
+    /// <c>MeshInstance3D</c>s for tight Embree occlusion + Forward+ auto-instancing, while keeping
+    /// repeated props (&gt;= 2 copies) in 24 m zone-split <c>MultiMesh</c> cells so <see cref="Engine_PropShadow"/>
+    /// merges their shadow draws instead of spawning thousands of individual proxies.
+    /// </summary>
+    public static PropBatchDecision ResolveBatchingPolicy(
+        string modelPath,
+        bool isFoliage,
+        bool isTree,
+        int cellInstanceCount,
+        bool forwardPlus,
+        bool occlusionEnabled,
+        int unbatchedCountSoFar,
+        bool indirectFoliageEligible = false)
+    {
+        if (isFoliage && indirectFoliageEligible)
+        {
+            return PropBatchDecision.GpuIndirectFoliage;
+        }
+
+        string lower = (modelPath ?? string.Empty).Replace('\\', '/').ToLowerInvariant();
+        bool isHeroArchitecture = Engine_PropStreamer.IsBuildingPath(lower, extent: 6.0f) ||
+                                  Engine_PropStreamer.IsInteriorMeshPath(lower);
+        if (isHeroArchitecture &&
+            ((forwardPlus && unbatchedCountSoFar < ForwardMaxUnbatchedProps) || (!forwardPlus && cellInstanceCount <= 4)))
+        {
+            return PropBatchDecision.Individual;
+        }
+
+        int minBatch = forwardPlus ? MinBatchInstancesForward : MinBatchInstancesMobile;
+        return cellInstanceCount >= minBatch
+            ? PropBatchDecision.SpatialMultiMesh
+            : PropBatchDecision.Individual;
+    }
 
     /// <summary>
     /// A cell with this many members or fewer is folded into the <see cref="SparseCellMetres"/>
@@ -158,7 +216,7 @@ public static partial class Engine_LevelProps
     /// </summary>
     private static void MergeSparseCells(
         PropBlockBuild block,
-        Dictionary<(Vector3I Cell, StatedRange? Range, byte Casting), List<int>> cells,
+        Dictionary<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>> cells,
         PropBuildStats stats)
     {
         if (Engine_BuildingOccluders.Enabled || block.ModelClass == PropModelClass.Tree || FoliageKeepsOwnCells(block))
@@ -178,8 +236,8 @@ public static partial class Engine_LevelProps
             return;
         }
 
-        var sparse = new List<(Vector3I Cell, StatedRange? Range, byte Casting)>();
-        foreach (KeyValuePair<(Vector3I Cell, StatedRange? Range, byte Casting), List<int>> cell in cells)
+        var sparse = new List<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket)>();
+        foreach (KeyValuePair<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>> cell in cells)
         {
             if (cell.Value.Count <= SparseCellMembers)
             {
@@ -193,7 +251,7 @@ public static partial class Engine_LevelProps
         }
 
         int before = cells.Count;
-        foreach ((Vector3I Cell, StatedRange? Range, byte Casting) key in sparse)
+        foreach ((Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket) key in sparse)
         {
             List<int> members = cells[key];
             cells.Remove(key);
@@ -201,7 +259,7 @@ public static partial class Engine_LevelProps
             var coarse = (new Vector3I(
                 Mathf.FloorToInt(key.Cell.X / 2f) + SparseCellKeyOffset,
                 Mathf.FloorToInt(key.Cell.Y / 2f) + SparseCellKeyOffset,
-                Mathf.FloorToInt(key.Cell.Z / 2f) + SparseCellKeyOffset), key.Range, key.Casting);
+                Mathf.FloorToInt(key.Cell.Z / 2f) + SparseCellKeyOffset), key.Range, key.Casting, key.ZoneBucket);
             if (!cells.TryGetValue(coarse, out List<int>? merged))
             {
                 cells[coarse] = merged = new List<int>();
@@ -799,6 +857,32 @@ public static partial class Engine_LevelProps
             }
         }
 
+        var alwaysOnRecords = new HashSet<uint>();
+        var recordLayerMap = new Dictionary<uint, uint>(saveEntities.Count);
+        foreach (SaveEntity entity in saveEntities)
+        {
+            if (entity.Record != 0)
+            {
+                if (entity.LayerAlwaysOn)
+                {
+                    alwaysOnRecords.Add(entity.Record);
+                }
+
+                if (entity.LayerHash != 0)
+                {
+                    recordLayerMap[entity.Record] = entity.LayerHash;
+                }
+            }
+        }
+
+        if (editorHierarchy is null)
+        {
+            Refii.Entities.Engine_StaticWorldRegistry.BeginRegion(level.ToString());
+        }
+
+        bool forwardPlus = !Refii.Core.Engine_Platform.IsMobileRenderer;
+        bool occlusionEnabled = Engine_BuildingOccluders.Enabled;
+        int unbatchedForwardProps = 0;
         int singleInstances = 0;
 
         void AddSingle(PropBlockBuild block, int index)
@@ -849,6 +933,17 @@ public static partial class Engine_LevelProps
             if (hash != 0)
             {
                 single.SetMeta(RecordMetaName, (long)hash);
+            }
+
+            if (role == PropRole.Main && IsImmutableStaticOccluderCandidate(modelPath, hash, alwaysOnRecords))
+            {
+                single.SetMeta(StaticOccluderEligibleMetaName, true);
+            }
+
+            if (editorHierarchy is null && role == PropRole.Main && hash != 0)
+            {
+                recordLayerMap.TryGetValue(hash, out uint layerHash);
+                Refii.Entities.Engine_StaticWorldRegistry.RegisterStaticSingle(hash, single, layerHash);
             }
 
             // The guest's order: the `.lmp`'s baked vertex-colour buffer (map manager+4), then the
@@ -1019,7 +1114,6 @@ public static partial class Engine_LevelProps
                 }
             }
 
-            stats.BatchedInstances += batched.Count;
             if (batched.Count == 0)
             {
                 stats.Blocks++;
@@ -1033,18 +1127,35 @@ public static partial class Engine_LevelProps
             //
             // AND ONE PER STATED RANGE: a batch switches as one node, so placements the file gives
             // different distances cannot share one.
-            var cells = new Dictionary<(Vector3I Cell, StatedRange? Range, byte Casting), List<int>>();
+            var cells = new Dictionary<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>>();
             float cellMetres = CellMetresFor(block, foliageCells, propCells);
+            bool blockInterior = Engine_PropStreamer.IsInteriorMeshPath(block.ModelPath);
+            bool consolidateIndirectFoliage = editorHierarchy is null &&
+                Engine_GpuIndirectFoliage.IsEligible(
+                    forwardPlus,
+                    block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(block.ModelPath),
+                    castsShadow: !block.Foliage,
+                    batched.Count);
             foreach (int index in batched)
             {
                 if (!KeepsFoliageCopy(block, index, foliageDensity)) continue;
                 Vector3 at = block.Instances[index].Origin;
-                var cell = (new Vector3I(Mathf.FloorToInt(at.X / cellMetres),
-                    Mathf.FloorToInt(at.Y / cellMetres),
-                    Mathf.FloorToInt(at.Z / cellMetres)),
+                uint recHash = index < block.InstanceHashes.Count ? block.InstanceHashes[index] : 0u;
+                byte zoneBucket = consolidateIndirectFoliage
+                    ? (byte)0
+                    : (blockInterior
+                        ? (byte)1
+                        : (recHash != 0u && !alwaysOnRecords.Contains(recHash) ? (byte)2 : (byte)0));
+                Vector3I spatialCell = consolidateIndirectFoliage
+                    ? Vector3I.Zero
+                    : new Vector3I(Mathf.FloorToInt(at.X / cellMetres),
+                        Mathf.FloorToInt(at.Y / cellMetres),
+                        Mathf.FloorToInt(at.Z / cellMetres));
+                var cell = (spatialCell,
                     index < block.Ranges.Count ? block.Ranges[index] : null,
                     index < block.InstanceCasting.Count ? block.InstanceCasting[index]
-                        : Refii.Models.Engine_ClassicShadows.CastsDefault);
+                        : Refii.Models.Engine_ClassicShadows.CastsDefault,
+                    zoneBucket);
                 if (!cells.TryGetValue(cell, out List<int>? indices))
                 {
                     cells[cell] = indices = new List<int>();
@@ -1053,7 +1164,7 @@ public static partial class Engine_LevelProps
             }
 
             var distinctCells = new HashSet<Vector3I>();
-            foreach ((Vector3I cellOnly, StatedRange? _, byte _) in cells.Keys)
+            foreach ((Vector3I cellOnly, StatedRange? _, byte _, byte _) in cells.Keys)
             {
                 distinctCells.Add(cellOnly);
             }
@@ -1061,10 +1172,31 @@ public static partial class Engine_LevelProps
             stats.RangeSplitBatches += cells.Count - distinctCells.Count;
             MergeSparseCells(block, cells, stats);
 
-            foreach (KeyValuePair<(Vector3I Cell, StatedRange? Range, byte Casting), List<int>> celled in cells)
-            foreach ((PropRole role, string rolePath) in block.Roles(celled.Key.Range))
+            foreach (KeyValuePair<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>> celled in cells)
             {
-                List<int> spatialBatch = celled.Value;
+                List<int> cellIndices = celled.Value;
+                if (editorHierarchy is null &&
+                    ResolveBatchingPolicy(
+                        block.ModelPath,
+                        block.Foliage,
+                        block.ModelClass == PropModelClass.Tree,
+                        cellIndices.Count,
+                        forwardPlus,
+                        occlusionEnabled,
+                        unbatchedForwardProps) == PropBatchDecision.Individual)
+                {
+                    for (int i = 0; i < cellIndices.Count; i++)
+                    {
+                        AddSingle(block, cellIndices[i]);
+                        unbatchedForwardProps++;
+                    }
+
+                    continue;
+                }
+
+                foreach ((PropRole role, string rolePath) in block.Roles(celled.Key.Range))
+                {
+                    List<int> spatialBatch = cellIndices;
 
                 // UseColors BEFORE InstanceCount — Godot fixes the buffer format when the count is
                 // set, and turning colours on afterwards silently does nothing.
@@ -1110,7 +1242,7 @@ public static partial class Engine_LevelProps
                 {
                     bounds = bounds.Expand(toBatch * block.Instances[spatialBatch[i]].Origin);
                 }
-                multiMesh.CustomAabb = bounds.Grow(ModelReach);
+                multiMesh.CustomAabb = bounds.Grow(8.0f);
 
                 // THE WHOLE BATCH IS WRITTEN IN C# AND UPLOADED ONCE, below, after the colours: a
                 // `SetInstanceTransform` and a `SetInstanceColor` per copy were two native calls,
@@ -1215,6 +1347,18 @@ public static partial class Engine_LevelProps
                     node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                 }
 
+                if (editorHierarchy is null &&
+                    role == PropRole.Main &&
+                    Engine_GpuIndirectFoliage.IsEligible(
+                        forwardPlus,
+                        block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(rolePath),
+                        node.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off,
+                        spatialBatch.Count))
+                {
+                    node.SetMeta(IndirectFoliageEligibleMeta, true);
+                    Engine_GpuIndirectFoliage.StageSourceBuffer(multiMesh, slots);
+                }
+
                 // The placements' spread about the batch's centre: Godot measures the range there.
                 block.Configure(node, role, celled.Key.Range, bounds.Size.Length() * 0.5f);
                 block.MarkCasting(node, role, celled.Key.Casting, celled.Key.Range);
@@ -1228,19 +1372,47 @@ public static partial class Engine_LevelProps
                 // list would name the wrong record for every instance after the first pulled one,
                 // and retiring by it would delete a prop that is still the guest's only copy.
                 var records = new long[spatialBatch.Count];
+                byte[]? occluderMask = role == PropRole.Main ? new byte[spatialBatch.Count] : null;
                 bool anyRecord = false;
+                int eligibleOccluders = 0;
                 for (int i = 0; i < spatialBatch.Count; i++)
                 {
                     int index = spatialBatch[i];
-                    records[i] = index < block.InstanceHashes.Count
+                    uint hash = index < block.InstanceHashes.Count
                         ? block.InstanceHashes[index]
-                        : 0L;
+                        : 0u;
+                    records[i] = hash;
                     anyRecord |= records[i] != 0L;
+                    if (occluderMask is not null &&
+                        IsImmutableStaticOccluderCandidate(rolePath, hash, alwaysOnRecords))
+                    {
+                        occluderMask[i] = 1;
+                        eligibleOccluders++;
+                    }
                 }
 
                 if (anyRecord)
                 {
                     node.SetMeta(Engine_PropStreamer.RecordsMeta, records);
+                    if (editorHierarchy is null && role == PropRole.Main)
+                    {
+                        Refii.Entities.Engine_StaticWorldRegistry.RegisterStaticBatch(
+                            node,
+                            records,
+                            h => recordLayerMap.TryGetValue(h, out uint lh) ? lh : 0u);
+                    }
+                }
+
+                if (occluderMask is not null && eligibleOccluders > 0)
+                {
+                    if (eligibleOccluders == spatialBatch.Count)
+                    {
+                        node.SetMeta(StaticOccluderEligibleMetaName, true);
+                    }
+                    else
+                    {
+                        node.SetMeta(StaticOccluderEligibleMetaName, occluderMask);
+                    }
                 }
 
                 if (coloured)
@@ -1253,6 +1425,11 @@ public static partial class Engine_LevelProps
                         node, bounds.GetCenter(), probes);
                 }
 
+                if (role == PropRole.Main)
+                {
+                    stats.BatchedInstances += spatialBatch.Count;
+                }
+
                 if (editorHierarchy is not null)
                 {
                     editorHierarchy.AttachBatchedNode(container, node, batchName);
@@ -1261,6 +1438,7 @@ public static partial class Engine_LevelProps
                 {
                     container.AddChild(node);
                     names.Placed(node);
+                }
                 }
             }
 
@@ -2674,12 +2852,84 @@ public static partial class Engine_LevelProps
     // The per-single meta names as StringNames made once: a `const string` passed to SetMeta is
     // a new native StringName (a lookup in the global table under its lock) on every call. Made
     // on first use, not in the static initialiser: the tests touch this type with no engine.
-    private static StringName? _modelPathMetaName, _recordMetaName, _bakeKeyMetaName;
+    private static StringName? _modelPathMetaName, _recordMetaName, _bakeKeyMetaName, _staticOccluderEligibleMetaName;
     private static StringName ModelPathMetaName =>
         _modelPathMetaName ??= Engine_PropStreamer.ModelPathMeta;
     private static StringName RecordMetaName => _recordMetaName ??= Engine_PropStreamer.RecordMeta;
     private static StringName BakeKeyMetaName =>
         _bakeKeyMetaName ??= Refii.Lighting.Engine_LevelBakedLighting.BakeKeyMeta;
+    private static StringName StaticOccluderEligibleMetaName =>
+        _staticOccluderEligibleMetaName ??= Engine_PropStreamer.StaticOccluderEligibleMeta;
+
+    /// <summary>
+    /// Returns true when a static placement is safe to bake into immutable Embree occlusion geometry:
+    /// unrecorded engine props (`recordHash == 0`) or `.save` records sitting in an <c>AlwaysOn</c>
+    /// layer whose model path is not a mutable door, gate, breakable, container, or moving prop.
+    /// </summary>
+    public static bool IsImmutableStaticOccluderCandidate(
+        string modelPath,
+        uint recordHash,
+        IReadOnlySet<uint> alwaysOnRecords)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath))
+        {
+            return false;
+        }
+
+        if (recordHash != 0 && !alwaysOnRecords.Contains(recordHash))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> path = modelPath.AsSpan();
+        if (path.Contains("breakable", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("destruct", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("portcullis", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("shutter", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("barricade", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("drawbridge", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("trapdoor", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !ContainsTokenIgnoreCase(path, "door") &&
+               !ContainsTokenIgnoreCase(path, "gate") &&
+               !ContainsTokenIgnoreCase(path, "chest") &&
+               !ContainsTokenIgnoreCase(path, "crate") &&
+               !ContainsTokenIgnoreCase(path, "barrel") &&
+               !ContainsTokenIgnoreCase(path, "lever") &&
+               !ContainsTokenIgnoreCase(path, "switch");
+    }
+
+    private static bool ContainsTokenIgnoreCase(ReadOnlySpan<char> path, ReadOnlySpan<char> token)
+    {
+        int start = 0;
+        while (start <= path.Length - token.Length)
+        {
+            int rel = path.Slice(start).IndexOf(token, StringComparison.OrdinalIgnoreCase);
+            if (rel < 0)
+            {
+                return false;
+            }
+
+            int idx = start + rel;
+            bool leftOk = idx == 0 || IsPathDelimiter(path[idx - 1]);
+            int after = idx + token.Length;
+            bool rightOk = after >= path.Length || IsPathDelimiter(path[after]) || char.IsDigit(path[after]);
+            if (leftOk && rightOk)
+            {
+                return true;
+            }
+
+            start = idx + 1;
+        }
+
+        return false;
+    }
+
+    private static bool IsPathDelimiter(char c) =>
+        c is '/' or '\\' or '_' or '-' or '.';
 
     /// <summary>
     /// The names taken under the build's container, kept in C#. <see cref="UniqueName"/> asks the

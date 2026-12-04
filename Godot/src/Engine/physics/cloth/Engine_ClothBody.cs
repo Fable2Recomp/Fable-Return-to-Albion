@@ -1161,25 +1161,21 @@ public partial class Engine_ClothBody : MeshInstance3D
         CustomAabb = _bounds;
     }
 
-    /// <summary>Each view's frustum, read once per drawn frame (a view is a slot of Engine_Views.Cameras).</summary>
-    private static readonly ulong[] _frustumFrame = { ulong.MaxValue, ulong.MaxValue };
-    private static readonly ulong[] _frustumCamera = new ulong[2];
-    private static readonly Plane[][] _frustum = { Array.Empty<Plane>(), Array.Empty<Plane>() };
+    private bool _wasCulledByOracle;
 
-    private static Plane[] FrameFrustum(Camera3D camera, int view)
+    private void DampVelocitiesOnWake()
     {
-        ulong frame = Engine.GetProcessFrames();
-        ulong id = camera.GetInstanceId();
-        if (frame != _frustumFrame[view] || id != _frustumCamera[view])
+        for (int i = 0; i < _instances.Count; i++)
         {
-            Godot.Collections.Array<Plane> planes = camera.GetFrustum();
-            if (_frustum[view].Length != planes.Count) _frustum[view] = new Plane[planes.Count];
-            for (int i = 0; i < planes.Count; i++) _frustum[view][i] = planes[i];
-            _frustumFrame[view] = frame;
-            _frustumCamera[view] = id;
-        }
+            ClothInstance inst = _instances[i];
+            int len = Math.Min(inst.PosCur.Length, inst.PosPrev.Length);
+            if (len > 0)
+            {
+                Array.Copy(inst.PosCur, inst.PosPrev, len);
+            }
 
-        return _frustum[view];
+            inst.XformPrev = inst.XformCur;
+        }
     }
 
     /// <summary>
@@ -1197,9 +1193,35 @@ public partial class Engine_ClothBody : MeshInstance3D
             return 0.0f;
         }
 
+        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
+        int oracleSlot = entity != 0u ? Refii.Game.GameEntities.TryGetVisibilitySlot(entity) : -1;
+        if (oracleSlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                Refii.Core.Engine_VisibilityOracle.Query(oracleSlot, out bool justWokeUp);
+            if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+            {
+                _wasCulledByOracle = true;
+                inView = false;
+                return 0.0f;
+            }
+
+            if (justWokeUp || _wasCulledByOracle)
+            {
+                _wasCulledByOracle = false;
+                DampVelocitiesOnWake();
+            }
+        }
+
         inView = true;
-        IReadOnlyList<Camera3D> cameras = Refii.Core.Engine_Views.Cameras(GetViewport()?.GetCamera3D());
-        if (cameras.Count == 0)
+        if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(0, GetViewport()?.GetCamera3D());
+        }
+
+        int views = Refii.Core.Engine_VisibilityOracle.ViewCount;
+        if (views == 0)
         {
             return 1.0f;
         }
@@ -1213,10 +1235,12 @@ public partial class Engine_ClothBody : MeshInstance3D
 
         Vector3 origin = parent.GlobalPosition;
         float minDistanceSq = float.MaxValue;
-        int views = Math.Min(cameras.Count, _frustum.Length);
-        for (int v = 0; v < views; v++)
+        for (int v = 0; v < 2; v++)
         {
-            minDistanceSq = MathF.Min(minDistanceSq, origin.DistanceSquaredTo(cameras[v].GlobalPosition));
+            if (Refii.Core.Engine_VisibilityOracle.TryGetViewEye(v, out Vector3 eye))
+            {
+                minDistanceSq = MathF.Min(minDistanceSq, origin.DistanceSquaredTo(eye));
+            }
         }
 
         float outerCutoff = max + 6.0f;
@@ -1227,7 +1251,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         float distance = MathF.Sqrt(minDistanceSq);
-        inView = InView(cameras, views, parent);
+        inView = InView(parent);
         if (!inView || distance >= max)
         {
             return 0.0f;
@@ -1249,39 +1273,32 @@ public partial class Engine_ClothBody : MeshInstance3D
             : DefaultMaxClothDistance;
     }
 
-    /// <summary>The union of the pieces' bounding spheres against every view's frustum.</summary>
-    private bool InView(IReadOnlyList<Camera3D> cameras, int views, MeshInstance3D parent)
+    /// <summary>The union of the pieces' bounding spheres against every active shared frustum.</summary>
+    private bool InView(MeshInstance3D parent)
     {
         Transform3D world = parent.GlobalTransform;
         float scale = world.Basis.Scale.Length() * 0.577350269f;
-        bool anyVisible = false;
-        for (int v = 0; v < views; v++)
+        for (int v = 0; v < 2; v++)
         {
-            Camera3D camera = cameras[v];
-            Plane[] planes = FrameFrustum(camera, v);
+            Plane[]? planes = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(v);
+            if (planes is null)
+            {
+                continue;
+            }
+
             foreach (ClothInstance inst in _instances)
             {
                 PhysVec4 sphere = inst.BoundsSphere;
                 Vector3 center = world * new Vector3(sphere.X, sphere.Y, sphere.Z);
                 float radius = MathF.Max(sphere.W * scale, 0.5f);
-                bool inside = true;
-                for (int p = 0; p < planes.Length; p++)
+                if (Refii.Entities.Engine_ViewSphere.InsideAll(planes, center, radius, 0.0f))
                 {
-                    if (planes[p].DistanceTo(center) > radius)
-                    {
-                        inside = false;
-                        break;
-                    }
-                }
-
-                if (inside)
-                {
-                    anyVisible = true;
+                    return true;
                 }
             }
         }
 
-        return anyVisible;
+        return false;
     }
 
     private bool _skeletonChecked;

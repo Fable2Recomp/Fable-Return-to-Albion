@@ -1,0 +1,142 @@
+#[compute]
+#version 450
+
+// Godot 4.7 GPU-Driven Indirect MultiMesh Foliage Culler.
+// Mode 0: culls each foliage source instance against camera distance, 6 frustum planes,
+//         and conservative Reversed-Z Hi-Z pyramid, compacting visible 16-float slots
+//         into Godot's MultimeshGetBufferRdRid and atomically incrementing cmd[1].
+// Mode 1: copies cmd[1] (instanceCount) to additional surfaces cmd[s * 5 + 1].
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SourceInstance {
+	vec4 m0;
+	vec4 m1;
+	vec4 m2;
+	vec4 color;
+	vec4 world_sphere; // xyz = world center, w = world bounding radius
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer SourceInstances {
+	SourceInstance src[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer DestInstances {
+	vec4 dst[];
+};
+
+layout(std430, set = 0, binding = 2) buffer DrawCommands {
+	uint cmd[];
+};
+
+layout(set = 0, binding = 3) uniform sampler2D u_hiz_pyramid;
+
+layout(std140, set = 0, binding = 4) uniform CullParams {
+	mat4 view_proj;
+	vec4 frustum_planes[6]; // xyz = outward normal, w = d (dot(n, p) - d > r => outside)
+	vec4 cam_pos_max_dist;  // xyz = camera world pos, w = max draw distance (<= 0 disables)
+	vec4 hiz_info;          // x = mip0 width, y = mip0 height, z = max_mip, w = use_hiz (> 0.5)
+	uvec4 counts;           // x = instance_count, y = surface_count, z = reserved, w = reserved
+} params;
+
+layout(push_constant, std430) uniform PushConstants {
+	uint mode; // 0 = cull & compact, 1 = fixup secondary surfaces
+	uint pad0;
+	uint pad1;
+	uint pad2;
+} pc;
+
+bool test_hiz_visible(vec3 center, float radius) {
+	vec3 ext = vec3(max(radius, 0.1));
+	float min_x = 1e9;
+	float max_x = -1e9;
+	float min_y = 1e9;
+	float max_y = -1e9;
+	float z_nearest = -1e9;
+
+	for (uint c = 0u; c < 8u; c++) {
+		vec3 s = vec3(
+			(c & 1u) != 0u ? 1.0 : -1.0,
+			(c & 2u) != 0u ? 1.0 : -1.0,
+			(c & 4u) != 0u ? 1.0 : -1.0);
+		vec4 clip = params.view_proj * vec4(center + s * ext, 1.0);
+		if (clip.w <= 0.05) {
+			return true;
+		}
+
+		vec3 ndc = clip.xyz / clip.w;
+		min_x = min(min_x, ndc.x);
+		max_x = max(max_x, ndc.x);
+		min_y = min(min_y, ndc.y);
+		max_y = max(max_y, ndc.y);
+		z_nearest = max(z_nearest, ndc.z);
+	}
+
+	if (max_x < -1.0 || min_x > 1.0 || max_y < -1.0 || min_y > 1.0 || z_nearest < 0.0) {
+		return false;
+	}
+
+	vec2 uv_min = clamp(vec2(min_x, min_y), vec2(-1.0), vec2(1.0)) * 0.5 + 0.5;
+	vec2 uv_max = clamp(vec2(max_x, max_y), vec2(-1.0), vec2(1.0)) * 0.5 + 0.5;
+
+	vec2 rect_px = max((uv_max - uv_min) * params.hiz_info.xy, vec2(1.0));
+	float mip = clamp(ceil(log2(max(rect_px.x, rect_px.y))), 0.0, params.hiz_info.z);
+
+	float t00 = textureLod(u_hiz_pyramid, vec2(uv_min.x, uv_min.y), mip).r;
+	float t10 = textureLod(u_hiz_pyramid, vec2(uv_max.x, uv_min.y), mip).r;
+	float t01 = textureLod(u_hiz_pyramid, vec2(uv_min.x, uv_max.y), mip).r;
+	float t11 = textureLod(u_hiz_pyramid, vec2(uv_max.x, uv_max.y), mip).r;
+	float hiz_farthest = min(min(t00, t10), min(t01, t11));
+
+	return z_nearest >= hiz_farthest - 1e-4;
+}
+
+void main() {
+	uint gid = gl_GlobalInvocationID.x;
+	if (pc.mode == 1u) {
+		if (gid == 0u) {
+			uint visible_count = cmd[1];
+			uint surf_count = params.counts.y;
+			for (uint s = 1u; s < surf_count; s++) {
+				cmd[s * 5u + 1u] = visible_count;
+			}
+		}
+		return;
+	}
+
+	uint instance_count = params.counts.x;
+	if (gid >= instance_count) {
+		return;
+	}
+
+	SourceInstance inst = src[gid];
+	vec3 center = inst.world_sphere.xyz;
+	float radius = inst.world_sphere.w;
+
+	float max_dist = params.cam_pos_max_dist.w;
+	if (max_dist > 0.0) {
+		vec3 delta = center - params.cam_pos_max_dist.xyz;
+		float limit = max_dist + radius;
+		if (dot(delta, delta) > limit * limit) {
+			return;
+		}
+	}
+
+	for (int p = 0; p < 6; p++) {
+		vec4 pl = params.frustum_planes[p];
+		if (dot(pl.xyz, center) - pl.w > radius) {
+			return;
+		}
+	}
+
+	if (params.hiz_info.w > 0.5 && !test_hiz_visible(center, radius)) {
+		return;
+	}
+
+	uint dst_idx = atomicAdd(cmd[1], 1u);
+	uint base_vec = dst_idx * 4u;
+	dst[base_vec + 0u] = inst.m0;
+	dst[base_vec + 1u] = inst.m1;
+	dst[base_vec + 2u] = inst.m2;
+	dst[base_vec + 3u] = inst.color;
+}

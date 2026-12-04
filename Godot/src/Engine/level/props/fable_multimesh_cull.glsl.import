@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://duc0o4svu23vh"
+path="res://.godot/imported/fable_multimesh_cull.glsl-5f979077feaca68f4687005f5487b47d.res"
+
+[deps]
+
+source_file="res://src/Engine/level/props/fable_multimesh_cull.glsl"
+dest_files=["res://.godot/imported/fable_multimesh_cull.glsl-5f979077feaca68f4687005f5487b47d.res"]
+
+[params]
+

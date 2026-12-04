@@ -482,7 +482,12 @@ public sealed class Engine_StaticTwins
         {
             if (records[i] != 0L)
             {
-                _layerOf[(uint)records[i]] = (uint)keys[i];
+                uint layer = (uint)keys[i];
+                _layerOf[(uint)records[i]] = layer;
+                if (layer != 0u)
+                {
+                    _distinctLayers.Add(layer);
+                }
             }
         }
 
@@ -701,6 +706,8 @@ public sealed class Engine_StaticTwins
     /// and not the activated one.
     /// </param>
     private readonly HashSet<ulong> _destroyed = new();
+    private readonly Dictionary<uint, bool> _knownLayerActiveStates = new();
+    private readonly HashSet<uint> _distinctLayers = new();
     private readonly Dictionary<string, int> _standing = new();
     private readonly List<KeyValuePair<string, int>> _ranked = new();
     private (int Live, int Layer, int Destroyed, int Restored) _lastStandingCounts = (-1, -1, -1, -1);
@@ -718,6 +725,24 @@ public sealed class Engine_StaticTwins
         LayerGateRan = layerIsDeactivated is not null && _layerOf.Count != 0;
         HiddenAsDestroyed = 0;
         RestorePending = 0;
+
+        if (layerIsDeactivated is not null && _distinctLayers.Count > 0)
+        {
+            foreach (uint layerHash in _distinctLayers)
+            {
+                if (_alwaysOnLayers.Contains(layerHash))
+                {
+                    continue;
+                }
+
+                bool active = !layerIsDeactivated(layerHash);
+                if (!_knownLayerActiveStates.TryGetValue(layerHash, out bool prev) || prev != active)
+                {
+                    _knownLayerActiveStates[layerHash] = active;
+                    Engine_StaticWorldRegistry.NotifyLayerStateChanged(layerHash, active);
+                }
+            }
+        }
 
         // READ FRESH EVERY PASS, never cached. Deactivating a layer purges that layer's entries
         // from the guest's set, which is how broken props legitimately come back when a layer

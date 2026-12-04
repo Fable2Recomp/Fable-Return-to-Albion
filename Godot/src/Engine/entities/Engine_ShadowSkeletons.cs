@@ -41,6 +41,7 @@ public static class Engine_ShadowSkeletons
 		public required MeshInstance3D Proxy;
 		public bool EveryFrame;
 		public bool PlacePending;
+		public bool ShadowBleedWrite;
 		public bool? LastVisible;
 	}
 
@@ -182,6 +183,15 @@ public static class Engine_ShadowSkeletons
 		}
 	}
 
+	/// <summary>Triggers a one-shot shadow-only pose sync (8 Hz outdoor shadow-bleed for occluded NPCs).</summary>
+	public static void RequestShadowBleedWrite(Skeleton3D live)
+	{
+		if (ByLive.TryGetValue(live, out Entry? entry))
+		{
+			entry.ShadowBleedWrite = true;
+		}
+	}
+
 	private static bool DueNow(Entry entry) =>
 		(entry.EveryFrame && PrincipalEveryFrame) || !GuestRate || Refii.Core.Engine_GuestFrame.HalfRate;
 
@@ -208,6 +218,13 @@ public static class Engine_ShadowSkeletons
 
 		hasShadow = true;
 		shadow = entry.Shadow;
+		if (entry.ShadowBleedWrite)
+		{
+			entry.ShadowBleedWrite = false;
+			++GuestFrameWrites;
+			return true;
+		}
+
 		if ((entry.EveryFrame && PrincipalEveryFrame) || !GuestRate)
 		{
 			++EveryFrameWrites;

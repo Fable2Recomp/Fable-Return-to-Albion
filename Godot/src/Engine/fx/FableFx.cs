@@ -616,9 +616,16 @@ public partial class FableFx : Node3D
 
 	public override void _EnterTree() => Engine_FxDriver.Register(this);
 
+	private int _visibilitySlot = -1;
+
 	public override void _ExitTree()
 	{
 		Engine_FxDriver.Unregister(this);
+		if (_visibilitySlot >= 0)
+		{
+			Refii.Core.Engine_VisibilityOracle.Unregister(_visibilitySlot);
+			_visibilitySlot = -1;
+		}
 		_system.Clear();
 		FreeLayerInstances();
 	}
@@ -1304,170 +1311,92 @@ public partial class FableFx : Node3D
 	/// of the view keeps simulating.</summary>
 	public const float FreezeRadius = 14f;
 
-	/// <summary>Each view's frustum (a view is a slot of Engine_Views.Cameras), read once per frame.</summary>
-	private static readonly ulong[] _frustumFrame = { ulong.MaxValue, ulong.MaxValue };
-	private static readonly ulong[] _frustumCamera = new ulong[2];
-	private static readonly Camera3D?[] _frustumCameraRef = new Camera3D?[2];
-	private static readonly Plane[][] _frustum = { new Plane[6], new Plane[6] };
-	private static readonly Vector3[] _frustumEye = new Vector3[2];
-	private static int _frustumViewCount;
-	private static ulong _driverFrame = ulong.MaxValue;
-
-	private static void ExtractFrustumPlanes(Camera3D cam, Plane[] dst)
-	{
-		Projection proj = cam.GetCameraProjection();
-		Transform3D xform = cam.GetCameraTransform();
-		dst[0] = xform * proj.GetProjectionPlane(Projection.Planes.Near);
-		dst[1] = xform * proj.GetProjectionPlane(Projection.Planes.Far);
-		dst[2] = xform * proj.GetProjectionPlane(Projection.Planes.Left);
-		dst[3] = xform * proj.GetProjectionPlane(Projection.Planes.Top);
-		dst[4] = xform * proj.GetProjectionPlane(Projection.Planes.Right);
-		dst[5] = xform * proj.GetProjectionPlane(Projection.Planes.Bottom);
-	}
-
-	/// <summary>Pre-fetches the frame's camera frustum planes once per frame from <see cref="Engine_FxDriver"/>.</summary>
+	/// <summary>Pre-fetches shared camera frustum state once per frame via <see cref="Refii.Core.Engine_VisibilityOracle"/>.</summary>
 	internal static void PrepareFrame(Camera3D? primary)
 	{
-		_driverFrame = Engine.GetProcessFrames();
-		if (primary is null)
+		if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0 && primary is not null)
 		{
-			_frustumViewCount = 0;
-			return;
+			Refii.Core.Engine_VisibilityOracle.BeginFrame(0, primary);
 		}
-
-		IReadOnlyList<Camera3D> cameras = Refii.Core.Engine_Views.Cameras(primary);
-		int views = Math.Min(cameras.Count, _frustum.Length);
-		_frustumViewCount = views;
-		for (int v = 0; v < views; v++)
-		{
-			Camera3D cam = cameras[v];
-			_frustumEye[v] = cam.GlobalPosition;
-			ulong id = cam.GetInstanceId();
-			if (_driverFrame != _frustumFrame[v] || id != _frustumCamera[v])
-			{
-				ExtractFrustumPlanes(cam, _frustum[v]);
-				_frustumFrame[v] = _driverFrame;
-				_frustumCamera[v] = id;
-				_frustumCameraRef[v] = cam;
-			}
-		}
-	}
-
-	/// <summary>One view's frustum planes, read once per frame for every system: extracted
-	/// directly from projection + transform without allocating a wrapper array.</summary>
-	private static Plane[] FrameFrustum(Camera3D camera, int view)
-	{
-		if (ReferenceEquals(camera, _frustumCameraRef[view]) && _frustumFrame[view] == _driverFrame)
-		{
-			return _frustum[view];
-		}
-
-		ulong frame = Engine.GetProcessFrames();
-		ulong id = camera.GetInstanceId();
-		if (frame != _frustumFrame[view] || id != _frustumCamera[view])
-		{
-			ExtractFrustumPlanes(camera, _frustum[view]);
-			_frustumFrame[view] = frame;
-			_frustumCamera[view] = id;
-			_frustumCameraRef[view] = camera;
-		}
-
-		return _frustum[view];
 	}
 
 	/// <summary>
-	/// <see cref="InView"/> for any view drawing the world (<paramref name="primary"/>, then player
-	/// two's on split screen); <paramref name="farOnly"/> when no view sees it near and one has it
-	/// in its frustum and only too far. <paramref name="primaryPos"/> is the primary's position
-	/// when the caller already read it this frame.
+	/// Visibility test via the unified <see cref="Refii.Core.Engine_VisibilityOracle"/> (frustum +
+	/// behind-wall Hi-Z occlusion + freeze reach). Sets <paramref name="farOnly"/> when visible in a
+	/// view's frustum & unoccluded but beyond freeze distance.
 	/// </summary>
 	private bool InAnyView(Camera3D primary, Vector3? primaryPos, out bool farOnly)
 	{
 		farOnly = false;
-		if (_frustumViewCount > 0 && ReferenceEquals(primary, _frustumCameraRef[0]))
+		PrepareFrame(primary);
+		Vector3 origin = CachedGlobalTransform.Origin;
+		float cullRadius = MathF.Max(FreezeRadius, _system.ActiveBoundRadius);
+		float halfExtent = MathF.Max(2.0f, MathF.Min(cullRadius, 16.0f));
+		var extents = new Vector3(halfExtent, halfExtent, halfExtent);
+
+		if (_visibilitySlot < 0)
 		{
-			for (int v = 0; v < _frustumViewCount; v++)
-			{
-				Vector3 eye = v == 0 && primaryPos.HasValue ? primaryPos.Value : _frustumEye[v];
-				if (InPreparedView(v, eye, out bool far))
-				{
-					farOnly = false;
-					return true;
-				}
+			_visibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
+				Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Fx,
+				origin,
+				extents,
+				nearGuardMetres: 4.0f,
+				farDistanceMetres: FreezeDistance);
+		}
+		else
+		{
+			Refii.Core.Engine_VisibilityOracle.UpdateBounds(_visibilitySlot, origin, extents);
+		}
 
-				farOnly |= far;
-			}
+		Refii.Core.Engine_VisibilityOracle.VisibilityTier tier = _visibilitySlot >= 0
+			? Refii.Core.Engine_VisibilityOracle.Query(_visibilitySlot)
+			: Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear;
 
+		if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+			or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+		{
 			return false;
 		}
 
-		IReadOnlyList<Camera3D> cameras = Refii.Core.Engine_Views.Cameras(primary);
-		int views = Math.Min(cameras.Count, _frustum.Length);
-		for (int v = 0; v < views; v++)
+		float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel) +
+			MathF.Max(0f, cullRadius - FreezeRadius);
+		float freezeReachSq = freezeReach * freezeReach;
+
+		bool anyViewInReach = false;
+		bool anyViewBeyondReach = false;
+		for (int v = 0; v < 2; v++)
 		{
-			if (InView(cameras[v], v, v == 0 ? primaryPos : null, out bool far))
+			Plane[]? planes = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(v);
+			if (planes is null)
 			{
-				farOnly = false;
-				return true;
+				continue;
 			}
 
-			farOnly |= far;
+			if (!Refii.Entities.Engine_ViewSphere.InsideAll(planes, origin, cullRadius, 0.0f))
+			{
+				continue;
+			}
+
+			Vector3 camPos = v == 0 && primaryPos.HasValue
+				? primaryPos.Value
+				: (Refii.Core.Engine_VisibilityOracle.TryGetViewEye(v, out Vector3 eye) ? eye : origin);
+			if (origin.DistanceSquaredTo(camPos) <= freezeReachSq)
+			{
+				anyViewInReach = true;
+				break;
+			}
+
+			anyViewBeyondReach = true;
 		}
 
+		if (anyViewInReach)
+		{
+			farOnly = false;
+			return true;
+		}
+
+		farOnly = anyViewBeyondReach;
 		return false;
-	}
-
-	private bool InPreparedView(int view, Vector3 camPos, out bool farOnly)
-	{
-		farOnly = false;
-		Vector3 origin = CachedGlobalTransform.Origin;
-		float cullRadius = MathF.Max(FreezeRadius, _system.ActiveBoundRadius);
-		Plane[] planes = _frustum[view];
-		for (int i = 0; i < planes.Length; i++)
-		{
-			if (planes[i].DistanceTo(origin) > cullRadius)
-			{
-				return false;
-			}
-		}
-
-		float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel) +
-			MathF.Max(0f, cullRadius - FreezeRadius);
-		if (origin.DistanceSquaredTo(camPos) > freezeReach * freezeReach)
-		{
-			farOnly = true;
-			return false;
-		}
-
-		return true;
-	}
-
-	/// <summary>In one view's frustum and within <see cref="FreezeDistance"/> of its eye;
-	/// <paramref name="farOnly"/> when it is in the frustum and only too far.</summary>
-	private bool InView(Camera3D camera, int view, Vector3? cameraPos, out bool farOnly)
-	{
-		farOnly = false;
-		Vector3 origin = CachedGlobalTransform.Origin;
-		float cullRadius = MathF.Max(FreezeRadius, _system.ActiveBoundRadius);
-		Plane[] planes = FrameFrustum(camera, view);
-		for (int i = 0; i < planes.Length; i++)
-		{
-			if (planes[i].DistanceTo(origin) > cullRadius)
-			{
-				return false;
-			}
-		}
-
-		Vector3 camPos = cameraPos ?? camera.GlobalPosition;
-		float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel) +
-			MathF.Max(0f, cullRadius - FreezeRadius);
-		if (origin.DistanceSquaredTo(camPos) > freezeReach * freezeReach)
-		{
-			farOnly = true;
-			return false;
-		}
-
-		return true;
 	}
 
 	/// <summary>Whether the last emit left anything to draw, in the scene or the additive layer.</summary>

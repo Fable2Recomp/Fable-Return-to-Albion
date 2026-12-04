@@ -33,6 +33,19 @@ public partial class Engine_EntityBatches : Node3D
 	public static bool Enabled = true;
 
 	/// <summary>
+	/// Set to true by P4A (<see cref="Engine_StaticWorldRegistry.StaticWorldOwnershipActive"/>) once
+	/// stationary `.save` props are 100% VFS-owned, permanently retiring runtime entity batching.
+	/// </summary>
+	public static bool RetiredByStaticWorldOwnership { get; set; }
+
+	/// <summary>
+	/// Minimum entities of the same (mesh, layers, cell, range) required before promoting into a
+	/// MultiMesh batch. On Forward+, keeping sparse cells (&lt; 4) as individual MeshInstance3D nodes
+	/// preserves per-prop Embree occlusion culling while Forward+ automatic instancing merges draws.
+	/// </summary>
+	public static int MinInstancesPerCell = 1;
+
+	/// <summary>
 	/// The square edge a batch gathers its props over: twice the props' 32 m cell. Android's
 	/// `android_entity_batches = "cells"` sets a finer one, only while nothing is batched.
 	/// </summary>
@@ -56,6 +69,7 @@ public partial class Engine_EntityBatches : Node3D
 		public readonly List<Transform3D> Transforms = new();
 		public Aabb Bounds;
 		public Aabb Local;
+		public bool BoundsDirty;
 
 		/// <summary>The range its entities state (all alike: it is in the key), or null.</summary>
 		public float[]? Range;
@@ -67,11 +81,30 @@ public partial class Engine_EntityBatches : Node3D
 	/// </summary>
 	private readonly Dictionary<(Mesh Mesh, uint Layers, Vector3I Cell, int RangeEnd), Batch> _batches = new();
 
+	private readonly Dictionary<(Mesh Mesh, uint Layers, Vector3I Cell, int RangeEnd), HashSet<uint>> _pendingCandidates = new();
+
 	private readonly Dictionary<uint, (Batch Batch, int Slot)> _slots = new();
 
 	private long _litGeneration = long.MinValue;
 
 	public bool Contains(uint entity) => _slots.ContainsKey(entity);
+
+	/// <summary>Computes the tight union world-space AABB of <paramref name="transforms"/> over <paramref name="localAabb"/>. Pure.</summary>
+	public static Aabb ComputeUnionBounds(System.ReadOnlySpan<Transform3D> transforms, Aabb localAabb)
+	{
+		if (transforms.Length == 0)
+		{
+			return new Aabb(Vector3.Zero, Vector3.One);
+		}
+
+		Aabb merged = transforms[0] * localAabb;
+		for (int i = 1; i < transforms.Length; i++)
+		{
+			merged = merged.Merge(transforms[i] * localAabb);
+		}
+
+		return merged;
+	}
 
 	/// <summary>
 	/// Draws <paramref name="entity"/> from a batch at <paramref name="local"/>, this node's space,
@@ -79,7 +112,7 @@ public partial class Engine_EntityBatches : Node3D
 	/// </summary>
 	public bool Promote(uint entity, ArrayMesh mesh, uint layers, Transform3D local, float[]? range)
 	{
-		if (!Enabled || _slots.ContainsKey(entity))
+		if (!Enabled || RetiredByStaticWorldOwnership || _slots.ContainsKey(entity))
 		{
 			return false;
 		}
@@ -91,6 +124,23 @@ public partial class Engine_EntityBatches : Node3D
 		var key = (mesh, layers, cell, rangeKey);
 		if (!_batches.TryGetValue(key, out Batch? batch))
 		{
+			if (MinInstancesPerCell > 1)
+			{
+				if (!_pendingCandidates.TryGetValue(key, out HashSet<uint>? candidates))
+				{
+					candidates = new HashSet<uint>();
+					_pendingCandidates[key] = candidates;
+				}
+
+				candidates.Add(entity);
+				if (candidates.Count < MinInstancesPerCell)
+				{
+					return false;
+				}
+
+				_pendingCandidates.Remove(key);
+			}
+
 			batch = Create(mesh, layers);
 			batch.Range = range;
 			_batches[key] = batch;
@@ -149,14 +199,50 @@ public partial class Engine_EntityBatches : Node3D
 			batch.Caster.VisibleInstanceCount = batch.Owners.Count;
 		}
 
+		if (batch.Owners.Count == 0)
+		{
+			batch.Bounds = default;
+			batch.BoundsDirty = false;
+			batch.Mesh.CustomAabb = new Aabb(Vector3.Zero, Vector3.One);
+			if (batch.Caster is not null)
+			{
+				batch.Caster.CustomAabb = new Aabb(Vector3.Zero, Vector3.One);
+			}
+		}
+		else
+		{
+			batch.BoundsDirty = true;
+		}
+
 		--Batched;
 		++Demotions;
 		return true;
 	}
 
-	/// <summary>Once a walk: the theme's lighting reaches the batches when it moves, as it reaches the nodes.</summary>
+	/// <summary>
+	/// Recomputes tight bounds on batches that lost slots via <see cref="Demote"/> so empty or
+	/// shrunk batches never retain oversized occlusion/frustum AABBs.
+	/// </summary>
+	public void TrimDirtyBounds()
+	{
+		foreach (Batch batch in _batches.Values)
+		{
+			if (!batch.BoundsDirty || batch.Transforms.Count == 0)
+			{
+				continue;
+			}
+
+			batch.BoundsDirty = false;
+			batch.Bounds = ComputeUnionBounds(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(batch.Transforms), batch.Local);
+			Cover(batch, ranges: true);
+		}
+	}
+
+	/// <summary>Once a walk: the theme's lighting reaches the batches when it moves, and shrunk bounds tighten.</summary>
 	public void Refresh()
 	{
+		TrimDirtyBounds();
+
 		long generation = Refii.Lighting.Engine_LevelBakedLighting.LightingGeneration;
 		if (generation == _litGeneration)
 		{
@@ -177,6 +263,7 @@ public partial class Engine_EntityBatches : Node3D
 		Batches -= _batches.Count;
 		_slots.Clear();
 		_batches.Clear();
+		_pendingCandidates.Clear();
 	}
 
 	private Batch Create(ArrayMesh mesh, uint layers)

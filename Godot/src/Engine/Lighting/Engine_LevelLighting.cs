@@ -488,6 +488,10 @@ public static class Engine_LevelLighting
 		{
 			new Refii.Fx.Engine_FxDepthCaptureEffect { View = view },
 		};
+		if (Refii.Core.Engine_VisibilityOracle.Enabled)
+		{
+			effects.Add(new Engine_HiZPyramidEffect { View = view });
+		}
 		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			effects.Add(new Engine_ScreenSpaceAoEffect { View = view });
@@ -545,6 +549,9 @@ public static class Engine_LevelLighting
 						break;
 					case Engine_ScreenSpaceAoEffect ssaoEffect:
 						ssaoEffect.ReleaseNow(releaseStaticFallbacks);
+						break;
+					case Engine_HiZPyramidEffect hizEffect:
+						hizEffect.ReleaseNow(releaseStaticFallbacks);
 						break;
 					case Refii.Models.Engine_ClassicScreenShadow classicShadow:
 						classicShadow.ReleaseNow(releaseStaticFallbacks);

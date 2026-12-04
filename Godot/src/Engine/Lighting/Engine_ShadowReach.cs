@@ -84,11 +84,68 @@ public partial class Engine_ShadowReach : Node
 		return (withinReach ? granted : GeometryInstance3D.ShadowCastingSetting.Off, null);
 	}
 
+	/// <summary>
+	/// Computes the native <see cref="GeometryInstance3D.VisibilityRangeEnd"/> and margin for a
+	/// cast-only proxy twin so Godot C++ <c>VIS_CHECK</c> handles sun-shadow cascade culling
+	/// directly without per-frame C# polling. Pure.
+	/// </summary>
+	public static (float End, float Margin) ComputeNativeShadowRange(
+		float drawRangeEnd, float itemLongestAxis, float batchSpread, float reachScale)
+	{
+		float shadowReach = CalculateShadowReach(itemLongestAxis, reachScale);
+		float effectiveShadow = float.IsFinite(shadowReach)
+			? shadowReach + System.MathF.Max(0f, batchSpread)
+			: float.PositiveInfinity;
+		float combined = drawRangeEnd > 0f
+			? (float.IsFinite(effectiveShadow) ? System.MathF.Min(drawRangeEnd, effectiveShadow) : drawRangeEnd)
+			: (float.IsFinite(effectiveShadow) ? effectiveShadow : 0f);
+		float margin = combined > 0f ? System.MathF.Min(4f, combined * 0.1f) : 0f;
+		return (combined, margin);
+	}
+
+	private static readonly HashSet<ulong> _nativeRangeGoverned = new();
+
+	/// <summary>Marks a cast-only twin whose sun shadow reach is enforced natively via Godot VisibilityRangeEnd.</summary>
+	public static void MarkNativeRangeGoverned(ulong id) => _nativeRangeGoverned.Add(id);
+
+	/// <summary>True when <paramref name="id"/> is culled natively via VisibilityRangeEnd and must skip C# polling.</summary>
+	public static bool IsNativeRangeGoverned(ulong id) => _nativeRangeGoverned.Contains(id);
+
+	/// <summary>Clears region-scoped shadow reach tracking caches.</summary>
+	public static void ClearCaches()
+	{
+		_offered.Clear();
+		_withdrawn.Clear();
+		_excluded.Clear();
+		_nativeRangeGoverned.Clear();
+	}
+
+	private static bool _scaleHooked;
+
+	private static void EnsureScaleHook()
+	{
+		if (_scaleHooked || Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		_scaleHooked = true;
+		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+		{
+			if (string.Equals(name, "sun_shadow_reach_scale", System.StringComparison.OrdinalIgnoreCase))
+			{
+				Refii.Level.Engine_PropShadow.RefreshNativeShadowRanges();
+				Refii.Entities.Engine_ShadowProxy.RefreshStaticNativeShadowRanges();
+			}
+		};
+	}
+
 	private static int _cachedScaleGen = int.MinValue;
 	private static float _cachedReachScale = 1.0f;
 
 	public static float ReadShadowReachScale()
 	{
+		EnsureScaleHook();
 		int gen = Refii.Core.Engine_Switches.Generation;
 		if (gen == _cachedScaleGen)
 		{
@@ -161,7 +218,8 @@ public partial class Engine_ShadowReach : Node
 	public static void Adopt(GeometryInstance3D instance)
 	{
 		// Not mounted under classic (GameWorld): nothing would drain the list.
-		if (!Refii.Models.Engine_ClassicMaterial.Active && GodotObject.IsInstanceValid(instance))
+		if (!Refii.Models.Engine_ClassicMaterial.Active && GodotObject.IsInstanceValid(instance) &&
+			!_nativeRangeGoverned.Contains(instance.GetInstanceId()))
 		{
 			_offered.Add(instance);
 		}
@@ -432,6 +490,10 @@ public partial class Engine_ShadowReach : Node
 		}
 
 		ulong id = instance.GetInstanceId();
+		if (_nativeRangeGoverned.Contains(id))
+		{
+			return;
+		}
 
 		// Taking back cancels a withdrawal, and this runs before the pass that acts on one.
 		// A prop that changes mesh releases and re-offers itself on the same frame; without

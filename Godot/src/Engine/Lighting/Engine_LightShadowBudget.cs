@@ -196,6 +196,9 @@ public partial class Engine_LightShadowBudget : Node
 		/// <summary>Cosine of spotlight half-angle; -2.0f for omni lights.</summary>
 		public float SpotCosHalfAngle;
 
+		/// <summary>Visibility oracle slot tracking this light's influence sphere, or -1 if unregistered.</summary>
+		public int VisibilitySlot;
+
 		// This pass.
 		public bool InTree;
 		public Vector3 At;
@@ -264,7 +267,7 @@ public partial class Engine_LightShadowBudget : Node
 		new(float.MaxValue, float.MaxValue, float.MaxValue), new(float.MaxValue, float.MaxValue, float.MaxValue),
 	};
 	private static readonly Vector3[] _lastCameraDir = new Vector3[2];
-	private static readonly Plane[][] _frustumPlanes = { new Plane[6], new Plane[6] };
+	private static readonly Plane[] _emptyFrustum = Array.Empty<Plane>();
 
 	private static ulong _tableFrame = ulong.MaxValue;
 	private static ulong _passFrame = ulong.MaxValue;
@@ -396,6 +399,15 @@ public partial class Engine_LightShadowBudget : Node
 			Engine_LevelLights.SnapshotLights(_lights);
 			if (_lights.Count == 0)
 			{
+				for (int i = 0; i < _count; i++)
+				{
+					if (_fixtures[i].VisibilitySlot >= 0)
+					{
+						Refii.Core.Engine_VisibilityOracle.Unregister(_fixtures[i].VisibilitySlot);
+						_fixtures[i].VisibilitySlot = -1;
+					}
+				}
+
 				_count = 0;
 				_index.Clear();
 				Engine_VolumetricLightShafts.HideVolume();
@@ -551,8 +563,12 @@ public partial class Engine_LightShadowBudget : Node
 			}
 		}
 
-		Plane[] frustum = _frustumPlanes[0];
-		FrustumOf(camera, frustum);
+		if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0)
+		{
+			Refii.Core.Engine_VisibilityOracle.BeginFrame(0, camera);
+		}
+
+		Plane[] frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(0) ?? _emptyFrustum;
 
 		int candidateCount = 0;
 		for (int i = 0; i < _count; i++)
@@ -566,6 +582,11 @@ public partial class Engine_LightShadowBudget : Node
 				continue;
 			}
 
+			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
+			{
+				continue;
+			}
+
 			bool isIndoorLight = f.IndoorBit;
 			if (ShouldCullForBuildingZone(viewerIndoors, interior, isIndoorLight, f.Zone, heroZone))
 			{
@@ -575,7 +596,7 @@ public partial class Engine_LightShadowBudget : Node
 			float dist = eye.DistanceTo(f.At);
 			float maxDist = Engine_VolumetricLightShafts.MaxFogRangeMetres + f.Range;
 			bool inFrustum = NearEligible(dist, f.Range) ||
-				SphereInView(frustum, frustum.Length, f.At, f.Range + LightFrustumMargin);
+				(frustum.Length >= 6 && SphereInView(frustum, frustum.Length, f.At, f.Range + LightFrustumMargin));
 			if (dist > maxDist || !inFrustum)
 			{
 				continue;
@@ -736,7 +757,7 @@ public partial class Engine_LightShadowBudget : Node
 			for (int i = 0; i < _lights.Count; i++)
 			{
 				Light3D light = _lights[i];
-				var fixture = new Fixture { Node = light };
+				var fixture = new Fixture { Node = light, VisibilitySlot = -1 };
 				if (_index.TryGetValue(light, out int slot) && slot < _count && ReferenceEquals(was[slot].Node, light))
 				{
 					fixture.LightSeen0 = was[slot].LightSeen0;
@@ -744,6 +765,8 @@ public partial class Engine_LightShadowBudget : Node
 					fixture.ShadowSeen0 = was[slot].ShadowSeen0;
 					fixture.ShadowSeen1 = was[slot].ShadowSeen1;
 					fixture.ShaftActive = was[slot].ShaftActive;
+					fixture.VisibilitySlot = was[slot].VisibilitySlot;
+					was[slot].VisibilitySlot = -1;
 				}
 
 				fixture.Omni = light is OmniLight3D;
@@ -780,6 +803,15 @@ public partial class Engine_LightShadowBudget : Node
 				next[i] = fixture;
 			}
 
+			for (int old = 0; old < _count; old++)
+			{
+				if (was[old].VisibilitySlot >= 0)
+				{
+					Refii.Core.Engine_VisibilityOracle.Unregister(was[old].VisibilitySlot);
+					was[old].VisibilitySlot = -1;
+				}
+			}
+
 			_fixtures = next;
 			_spare = was;
 			Array.Clear(_spare, 0, _spare.Length);
@@ -798,6 +830,21 @@ public partial class Engine_LightShadowBudget : Node
 			if (f.InTree)
 			{
 				f.At = f.Node.GlobalPosition;
+				float r = MathF.Max(0.5f, f.Range);
+				var halfExt = new Vector3(r, r, r);
+				if (f.VisibilitySlot < 0)
+				{
+					f.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
+						Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Light,
+						f.At,
+						halfExt,
+						nearGuardMetres: r + 2.0f);
+				}
+				else
+				{
+					Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, f.At, halfExt, r + 2.0f);
+				}
+
 				// Treat a light whose budget eviction fade target is 0 as not currently held on, so
 				// looking back at it triggers `Apply` to immediately ramp it back up to 1.
 				f.Shown = f.Node.Visible &&
@@ -829,16 +876,17 @@ public partial class Engine_LightShadowBudget : Node
 		bool classic = Refii.Models.Engine_ClassicMaterial.Active;
 		ulong nowMs = Time.GetTicksMsec();
 
-		for (int v = 0; v < views; v++)
+		if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0 && views > 0)
 		{
-			FrustumOf(_views[v], _frustumPlanes[v]);
+			Refii.Core.Engine_VisibilityOracle.BeginFrame(0, _views[0]);
 		}
 
 		for (int v = 0; v < views; v++)
 		{
 			uint zone = ZoneOfView(v);
 			bool viewerIndoors = Engine_LightingFrame.CurrentInterior || Engine_LightZones.IsIndoors(zone);
-			ChooseVisible(v, _views[v].GlobalPosition, _frustumPlanes[v], viewerIndoors, zone, classic, nowMs);
+			Plane[] frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(v) ?? _emptyFrustum;
+			ChooseVisible(v, _views[v].GlobalPosition, frustum, viewerIndoors, zone, classic, nowMs);
 		}
 
 		// Shadows: range and view-frustum governed. Placed lights cast dynamic entities only (static world is baked).
@@ -851,7 +899,8 @@ public partial class Engine_LightShadowBudget : Node
 			Vector3 eye = _views[v].GlobalPosition;
 			Vector3 refPos = (v == 0 ? Refii.Game.GameEntities.HeroPosition : Refii.Game.GameEntities.PlayerTwoPosition) ?? eye;
 			uint zone = ZoneOfView(v);
-			ChooseShadowed(v, eye, refPos, _frustumPlanes[v], Engine_LightingFrame.CurrentInterior || Engine_LightZones.IsIndoors(zone),
+			Plane[] frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(v) ?? _emptyFrustum;
+			ChooseShadowed(v, eye, refPos, frustum, Engine_LightingFrame.CurrentInterior || Engine_LightZones.IsIndoors(zone),
 				zone, classic, nowMs, maxShadows);
 		}
 
@@ -1031,7 +1080,12 @@ public partial class Engine_LightShadowBudget : Node
 				continue;
 			}
 
-			if (!IsPlacedLightEligibleForView(frustum, frustum.Length, f.At, f.Range))
+			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
+			{
+				continue;
+			}
+
+			if (frustum.Length >= 6 && !IsPlacedLightEligibleForView(frustum, frustum.Length, f.At, f.Range))
 			{
 				continue;
 			}
@@ -1128,6 +1182,11 @@ public partial class Engine_LightShadowBudget : Node
 
 			float eyeDist = eye.DistanceTo(f.At);
 			if (eyeDist > MaxShadowDistance)
+			{
+				continue;
+			}
+
+			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
 			{
 				continue;
 			}
@@ -1303,23 +1362,13 @@ public partial class Engine_LightShadowBudget : Node
 	private static ref ulong ShadowSeenOf(ref Fixture f, int view) =>
 		ref (view == 0 ? ref f.ShadowSeen0 : ref f.ShadowSeen1);
 
-	private static int SaturatingAdd(int a, int b) => a > int.MaxValue - b ? int.MaxValue : a + b;
+	/// <summary>Returns true when a fixture's light influence sphere is confirmed behind solid walls by the Hi-Z oracle.</summary>
+	public static bool IsFixtureOccludedByOracle(int visibilitySlot) =>
+		visibilitySlot >= 0 &&
+		Refii.Core.Engine_VisibilityOracle.Query(visibilitySlot) ==
+		Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
 
-	/// <summary>
-	/// The camera's six frustum planes, outward-facing in world space, into <paramref name="planes"/>
-	/// — what <c>Camera3D.GetFrustum</c> returns, without the array it returns it in.
-	/// </summary>
-	private static void FrustumOf(Camera3D camera, Plane[] planes)
-	{
-		Projection projection = camera.GetCameraProjection();
-		Transform3D transform = camera.GetCameraTransform();
-		planes[0] = transform * projection.GetProjectionPlane(Projection.Planes.Near);
-		planes[1] = transform * projection.GetProjectionPlane(Projection.Planes.Far);
-		planes[2] = transform * projection.GetProjectionPlane(Projection.Planes.Left);
-		planes[3] = transform * projection.GetProjectionPlane(Projection.Planes.Top);
-		planes[4] = transform * projection.GetProjectionPlane(Projection.Planes.Right);
-		planes[5] = transform * projection.GetProjectionPlane(Projection.Planes.Bottom);
-	}
+	private static int SaturatingAdd(int a, int b) => a > int.MaxValue - b ? int.MaxValue : a + b;
 
 	/// <summary>Whether a light <paramref name="distance"/> metres from the eye with reach <paramref name="range"/> is in view whatever the frustum says.</summary>
 	public static bool NearEligible(float distance, float range) =>

@@ -114,8 +114,67 @@ public static class Engine_ShadowProxy
 		return caster;
 	}
 
+	/// <summary>Static rigid proxies whose shadow reach is enforced natively via VisibilityRangeEnd, keyed by proxy ID.</summary>
+	private static readonly Dictionary<ulong, (MeshInstance3D Body, MeshInstance3D Proxy, float LongestAxis)> StaticNativeProxies = new();
+
 	/// <summary>For a level change, where the bodies go away.</summary>
-	public static void Forget() => Proxied.Clear();
+	public static void Forget()
+	{
+		Proxied.Clear();
+		StaticNativeProxies.Clear();
+	}
+
+	/// <summary>Re-stamps native shadow reach on all static rigid proxies after a <c>sun_shadow_reach_scale</c> change.</summary>
+	public static void RefreshStaticNativeShadowRanges()
+	{
+		float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
+		List<ulong>? stale = null;
+		foreach (KeyValuePair<ulong, (MeshInstance3D Body, MeshInstance3D Proxy, float LongestAxis)> kv in StaticNativeProxies)
+		{
+			(MeshInstance3D body, MeshInstance3D proxy, float longestAxis) = kv.Value;
+			if (!GodotObject.IsInstanceValid(body) || !GodotObject.IsInstanceValid(proxy))
+			{
+				(stale ??= new List<ulong>()).Add(kv.Key);
+				continue;
+			}
+
+			ApplyStaticNativeShadowRange(body, proxy, longestAxis, reachScale);
+		}
+
+		if (stale is not null)
+		{
+			for (int i = 0; i < stale.Count; i++)
+			{
+				StaticNativeProxies.Remove(stale[i]);
+			}
+		}
+	}
+
+	private static void ApplyStaticNativeShadowRange(MeshInstance3D body, MeshInstance3D proxy, float longestAxis, float reachScale)
+	{
+		(float end, float margin) = Refii.Lighting.Engine_ShadowReach.ComputeNativeShadowRange(
+			body.VisibilityRangeEnd, longestAxis, 0f, reachScale);
+		if (proxy.VisibilityRangeEnd != end)
+		{
+			proxy.VisibilityRangeEnd = end;
+		}
+
+		float appliedMargin = body.VisibilityRangeEnd > 0f && end == body.VisibilityRangeEnd
+			? body.VisibilityRangeEndMargin
+			: margin;
+		if (proxy.VisibilityRangeEndMargin != appliedMargin)
+		{
+			proxy.VisibilityRangeEndMargin = appliedMargin;
+		}
+
+		var fadeMode = body.VisibilityRangeEnd > 0f && end == body.VisibilityRangeEnd
+			? body.VisibilityRangeFadeMode
+			: GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+		if (proxy.VisibilityRangeFadeMode != fadeMode)
+		{
+			proxy.VisibilityRangeFadeMode = fadeMode;
+		}
+	}
 
 	/// <summary>Bodies casting through a proxy NOW; then merged meshes built and the surfaces they stand for, as run totals.</summary>
 	public static int Active;
@@ -584,12 +643,19 @@ public static class Engine_ShadowProxy
 		body.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
 		Proxied.Add(bodyId);
 
-		// A static rigid prop's shadow is withdrawn by size and distance; a character and any
-		// moving attached follower (held/sheathed weapons) keep their own. A prop that rigs or
-		// follows later takes its proxy back, cast-only and visibility-synced as it was.
+		// A static rigid prop's shadow is withdrawn by size and distance via native Godot VisibilityRangeEnd;
+		// a character and any moving attached follower (held/sheathed weapons) keep their own. A prop that
+		// rigs or follows later takes its proxy back, cast-only and visibility-synced as it was.
 		if (UsesStaticShadowReach(skinned, follows))
 		{
-			Refii.Lighting.Engine_ShadowReach.Adopt(proxy);
+			Vector3 localSize = source!.GetAabb().Size;
+			Vector3 worldScale = body.GlobalTransform.Basis.Scale.Abs();
+			Vector3 scaledSize = localSize * worldScale;
+			float longestAxis = System.MathF.Max(scaledSize.X, System.MathF.Max(scaledSize.Y, scaledSize.Z));
+			ulong proxyId = proxy.GetInstanceId();
+			Refii.Lighting.Engine_ShadowReach.MarkNativeRangeGoverned(proxyId);
+			ApplyStaticNativeShadowRange(body, proxy, longestAxis, Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale());
+			StaticNativeProxies[proxyId] = (body, proxy, longestAxis);
 		}
 		else
 		{

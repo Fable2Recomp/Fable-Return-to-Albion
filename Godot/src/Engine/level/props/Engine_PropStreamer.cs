@@ -27,14 +27,71 @@ public partial class Engine_PropStreamer : Node3D
     /// </summary>
     public const string RecordMeta = "record_hash";
 
-    /// <summary>
-    /// The `.save` records behind a batched node, parallel to its MultiMesh instances.
+    /// <summary>The `.save` records behind a batched node, parallel to its MultiMesh instances.
     ///
     /// A MultiMesh instance is not a node and cannot carry metadata of its own, so the whole
     /// column rides on the node and is indexed by instance. Zero means the same thing it means
     /// on a single: this instance came from something other than an entity placement.
     /// </summary>
     public const string RecordsMeta = "record_hashes";
+
+    /// <summary>
+    /// Marks static placements safe for immutable Embree occluder generation: either <c>bool</c>
+    /// (<c>true</c> when every instance in the node/batch is eligible) or a <c>byte[]</c> per-instance
+    /// eligibility mask for mixed MultiMesh batches.
+    /// </summary>
+    public const string StaticOccluderEligibleMeta = "static_occluder_eligible";
+
+    private const string ExactBoundsMeta = "exact_batch_bounds";
+
+    /// <summary>Bounded wind-sway vertex displacement margin (metres) used instead of +64m ModelReach.</summary>
+    public const float WindSwayBoundsPadMetres = 1.5f;
+
+    /// <summary>Conservative rigid static MultiMesh AABB padding (metres).</summary>
+    public const float RigidBoundsPadMetres = 0.25f;
+
+    /// <summary>Returns exact CustomAabb padding for swaying vs rigid MultiMesh batches.</summary>
+    public static float BoundsMarginFor(bool swaysInWind) =>
+        swaysInWind ? WindSwayBoundsPadMetres : RigidBoundsPadMetres;
+
+    /// <summary>Computes tight CustomAabb padding from union bounds without inflating by +64m.</summary>
+    public static Aabb ComputeTightBatchBounds(Aabb unionBounds, bool swaysInWind) =>
+        unionBounds.Grow(BoundsMarginFor(swaysInWind));
+
+    /// <summary>Filters a placement transform list according to an eligibility boolean or per-slot mask.</summary>
+    public static IReadOnlyList<Transform3D>? FilterOccluderPlacements(
+        IReadOnlyList<Transform3D>? placements,
+        bool? uniformEligible,
+        byte[]? perInstanceMask,
+        bool hasRecordsMeta)
+    {
+        if (perInstanceMask is not null)
+        {
+            if (placements is null || placements.Count == 0)
+            {
+                return Array.Empty<Transform3D>();
+            }
+
+            int n = Math.Min(placements.Count, perInstanceMask.Length);
+            var filtered = new List<Transform3D>(n);
+            for (int i = 0; i < n; i++)
+            {
+                if (perInstanceMask[i] != 0)
+                {
+                    filtered.Add(placements[i]);
+                }
+            }
+
+            return filtered;
+        }
+
+        if (uniformEligible.HasValue)
+        {
+            return uniformEligible.Value ? placements : Array.Empty<Transform3D>();
+        }
+
+        return hasRecordsMeta ? Array.Empty<Transform3D>() : placements;
+    }
 
     private static readonly Dictionary<string, ArrayMesh> Cache = new();
     private static readonly Dictionary<string, long> CacheAccess = new();
@@ -653,7 +710,7 @@ public partial class Engine_PropStreamer : Node3D
                 return 0f;
             }
 
-            if (batch.HasMeta(BatchBoundsMeta))
+            if (!batch.HasMeta(ExactBoundsMeta) && batch.HasMeta(BatchBoundsMeta))
             {
                 Aabb rawBounds = (Aabb)batch.GetMeta(BatchBoundsMeta);
                 float meshRadius = extent * 0.5f;
@@ -1623,8 +1680,8 @@ public partial class Engine_PropStreamer : Node3D
                     }
 
                     Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.PropBounds);
-                    multi.Multimesh.CustomAabb = bounds.Grow(SwaysInWind(mesh)
-                        ? Engine_LevelProps.ModelReach : 1f);
+                    multi.Multimesh.CustomAabb = ComputeTightBatchBounds(bounds, SwaysInWind(mesh));
+                    multi.SetMeta(ExactBoundsMeta, true);
                     count = 0;
                 }
 
@@ -1651,10 +1708,9 @@ public partial class Engine_PropStreamer : Node3D
                         bounds = i == 0 ? box : bounds.Merge(box);
                     }
 
-                    // A wind-bent plant leaves its mesh box; it keeps the wide margin.
                     Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.PropBounds);
-                    multi.Multimesh.CustomAabb = bounds.Grow(SwaysInWind(mesh)
-                        ? Engine_LevelProps.ModelReach : 1f);
+                    multi.Multimesh.CustomAabb = ComputeTightBatchBounds(bounds, SwaysInWind(mesh));
+                    multi.SetMeta(ExactBoundsMeta, true);
                 }
                 _stepBoundsMs = Ms(tm);
             }
@@ -1682,6 +1738,14 @@ public partial class Engine_PropStreamer : Node3D
 
             long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
             ApplyVisibilityRange(instance, mesh);
+            if (instance is MultiMeshInstance3D indirectCandidate &&
+                indirectCandidate.HasMeta(Engine_LevelProps.IndirectFoliageEligibleMeta) &&
+                Engine_PropShadow.StatedTransforms(indirectCandidate.Multimesh) is { } statedLocal)
+            {
+                float[]? stagedSlots = Engine_GpuIndirectFoliage.ConsumeStagedBuffer(indirectCandidate.Multimesh);
+                Engine_GpuIndirectFoliage.TryUpgradeBatch(
+                    indirectCandidate, mesh, statedLocal, stagedSlots, indirectCandidate.VisibilityRangeEnd);
+            }
             AddBuildingOccluder(instance, mesh, path);
             Refii.Models.Engine_ClassicBillboards.Register(instance, mesh);
             Engine_TreeCards.Register(instance, mesh);
@@ -2011,10 +2075,27 @@ public partial class Engine_PropStreamer : Node3D
             return;
         }
 
-        // Guest-mutable MultiMesh batches (StaticTwins breakables/gates/walls) can hide individual
-        // instances at runtime without updating static child OccluderInstance3Ds.
-        if (instance.HasMeta(RecordsMeta))
+        bool? uniformEligible = null;
+        byte[]? perInstanceMask = null;
+        if (instance.HasMeta(StaticOccluderEligibleMeta))
         {
+            Variant meta = instance.GetMeta(StaticOccluderEligibleMeta);
+            if (meta.VariantType == Variant.Type.Bool)
+            {
+                uniformEligible = meta.AsBool();
+                if (!uniformEligible.Value)
+                {
+                    return;
+                }
+            }
+            else if (meta.VariantType == Variant.Type.PackedByteArray)
+            {
+                perInstanceMask = meta.AsByteArray();
+            }
+        }
+        else if (instance.HasMeta(RecordsMeta))
+        {
+            // Guest-mutable MultiMesh batches without eligibility metadata remain excluded.
             return;
         }
 
@@ -2023,6 +2104,16 @@ public partial class Engine_PropStreamer : Node3D
         IReadOnlyList<Transform3D>? placements = instance is MultiMeshInstance3D placed
             ? Engine_PropShadow.StatedTransforms(placed.Multimesh) ?? BatchTransforms(placed.Multimesh)
             : null;
+        if (placements is not null)
+        {
+            placements = FilterOccluderPlacements(
+                placements, uniformEligible, perInstanceMask, instance.HasMeta(RecordsMeta));
+            if (placements is null || placements.Count == 0)
+            {
+                return;
+            }
+        }
+
         Transform3D classifyTransform = placements is { Count: > 0 } ? placements[0] : instance.Transform;
         Engine_BuildingOccluders.OccluderKind kind =
             Engine_BuildingOccluders.ClassifyProp(path, mesh.GetAabb(), classifyTransform, isFoliage, sways);

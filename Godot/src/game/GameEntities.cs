@@ -435,6 +435,11 @@ public partial class GameEntities : Node3D
             }
         }
         _meshes.Clear();
+        foreach (int slot in _visibilitySlots.Values)
+        {
+            Refii.Core.Engine_VisibilityOracle.Unregister(slot);
+        }
+        _visibilitySlots.Clear();
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
@@ -2135,7 +2140,41 @@ public partial class GameEntities : Node3D
                         }
                     }
 
-                    bool inView = ShouldPoseInView(principal, entity.Highlighted, PosedThisTick(entity.Address, measurable, rigWorld, nowMs));
+                    int visSlot = -1;
+                    bool justWokeUp = false;
+                    bool oracleOccluded = false;
+                    bool shadowBleedPose = false;
+                    if (measurable && !principal)
+                    {
+                        Vector3 boundsCenter = rigAt + Vector3.Up;
+                        var boundsHalf = new Vector3(0.85f, 1.25f, 0.85f);
+                        if (!_visibilitySlots.TryGetValue(entity.Address, out visSlot) || visSlot < 0)
+                        {
+                            visSlot = Refii.Core.Engine_VisibilityOracle.Register(
+                                Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Character,
+                                boundsCenter,
+                                boundsHalf,
+                                nearGuardMetres: Refii.Core.Engine_VisibilityOracle.DefaultNearGuardMetres,
+                                farDistanceMetres: PoseFullRateRadius);
+                            if (visSlot >= 0)
+                            {
+                                _visibilitySlots[entity.Address] = visSlot;
+                            }
+                        }
+                        else
+                        {
+                            Refii.Core.Engine_VisibilityOracle.UpdateBounds(visSlot, boundsCenter, boundsHalf);
+                        }
+
+                        if (visSlot >= 0)
+                        {
+                            Refii.Core.Engine_VisibilityOracle.VisibilityTier visTier =
+                                Refii.Core.Engine_VisibilityOracle.Query(visSlot, out justWokeUp);
+                            oracleOccluded = visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
+                        }
+                    }
+
+                    bool inView = !oracleOccluded && ShouldPoseInView(principal, entity.Highlighted, PosedThisTick(entity.Address, measurable, rigWorld, nowMs));
 
                     if ((inView || principal) && IsDynamicShadowEntity(entity.Address))
                     {
@@ -2160,7 +2199,22 @@ public partial class GameEntities : Node3D
                         !_reblending.Contains(entity.Address) &&
                         _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? existingAnim) &&
                         !existingAnim.IsCharacterRig && existingAnim.IsSettled;
-                    writeBones = !holdingForPendingCrumbleBuild && (disarticulated || (!settledStaticProp && ((inView && (fullRate || FarRigPosesThisStep(entity.Address, nowMs - askedMs))) || neverPosed)));
+                    if (oracleOccluded && !holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp && visSlot >= 0)
+                    {
+                        bool outdoorsInSunlight = Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f &&
+                            !Refii.Lighting.Engine_LightingFrame.CurrentInterior &&
+                            !Refii.Lighting.Engine_LightZones.IsIndoors(_heroZone);
+                        if (Refii.Core.Engine_VisibilityOracle.ShouldUpdateOccludedShadow(visSlot, outdoorsInSunlight))
+                        {
+                            Refii.Entities.Engine_ShadowSkeletons.RequestShadowBleedWrite(rig.Node);
+                            shadowBleedPose = true;
+                        }
+                    }
+
+                    writeBones = !holdingForPendingCrumbleBuild &&
+                        (disarticulated || shadowBleedPose ||
+                         (!settledStaticProp &&
+                          ((inView && (justWokeUp || fullRate || FarRigPosesThisStep(entity.Address, nowMs - askedMs))) || neverPosed)));
                     if (inView && !writeBones)
                     {
                         ++farHeld;
@@ -4638,6 +4692,10 @@ public partial class GameEntities : Node3D
         _sawEtherealAlive.Remove(address);
         _rigSeenMs.Remove(address);
         _viewSpheres.Remove(address);
+        if (_visibilitySlots.Remove(address, out int visSlot))
+        {
+            Refii.Core.Engine_VisibilityOracle.Unregister(visSlot);
+        }
         _boneWriteAskedMs.Remove(address);
         _lastLit.Remove(address);
         _eyes.Remove(address);
@@ -7608,38 +7666,31 @@ public partial class GameEntities : Node3D
     }
 
     /// <summary>
-    /// Reads every view drawing the world (Engine_Views) into <see cref="_poseViews"/>: its eye
-    /// now, and its frustum planes once per drawn frame. Returns the number of views.
+    /// Reads active shared views from <see cref="Refii.Core.Engine_VisibilityOracle"/> into
+    /// <see cref="_poseViews"/> without duplicating frustum plane extraction.
     /// </summary>
     private int ReadPoseViews()
     {
-        IReadOnlyList<Camera3D> cameras = Refii.Core.Engine_Views.Cameras(GetViewport()?.GetCamera3D());
-        int count = System.Math.Min(cameras.Count, _poseViews.Length);
-        ulong frame = Engine.GetProcessFrames();
-        for (int i = 0; i < count; ++i)
+        if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0)
         {
-            Camera3D camera = cameras[i];
-            PoseView view = _poseViews[i];
-            view.Eye = camera.GlobalPosition;
-            if (frame == view.PlanesFrame && ReferenceEquals(view.Camera, camera))
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(0, GetViewport()?.GetCamera3D());
+        }
+
+        int count = 0;
+        for (int i = 0; i < _poseViews.Length; ++i)
+        {
+            if (!Refii.Core.Engine_VisibilityOracle.TryGetViewEye(i, out Vector3 eye) ||
+                Refii.Core.Engine_VisibilityOracle.GetViewPlanes(i) is not { Length: >= 6 } srcPlanes)
             {
                 continue;
             }
 
-            // Extract the six outward-facing frustum planes directly from projection + transform
-            // without allocating a Godot.Collections.Array<Plane> wrapper via GetFrustum().
-            Projection projection = camera.GetCameraProjection();
-            Transform3D camTransform = camera.GetCameraTransform();
-            Plane[] planes = view.Planes;
-            planes[0] = camTransform * projection.GetProjectionPlane(Projection.Planes.Near);
-            planes[1] = camTransform * projection.GetProjectionPlane(Projection.Planes.Far);
-            planes[2] = camTransform * projection.GetProjectionPlane(Projection.Planes.Left);
-            planes[3] = camTransform * projection.GetProjectionPlane(Projection.Planes.Top);
-            planes[4] = camTransform * projection.GetProjectionPlane(Projection.Planes.Right);
-            planes[5] = camTransform * projection.GetProjectionPlane(Projection.Planes.Bottom);
-
-            view.Camera = camera;
-            view.PlanesFrame = frame;
+            PoseView view = _poseViews[count++];
+            view.Eye = eye;
+            for (int p = 0; p < 6; ++p)
+            {
+                view.Planes[p] = srcPlanes[p];
+            }
         }
 
         _poseViewCount = count;
@@ -7651,9 +7702,13 @@ public partial class GameEntities : Node3D
     {
         public Vector3 Eye;
         public readonly Plane[] Planes = new Plane[6];
-        public Camera3D? Camera;
-        public ulong PlanesFrame = ulong.MaxValue;
     }
+
+    private readonly Dictionary<uint, int> _visibilitySlots = new();
+
+    /// <summary>Returns the <see cref="Refii.Core.Engine_VisibilityOracle"/> slot shared by <paramref name="address"/>, or -1.</summary>
+    public static int TryGetVisibilitySlot(uint address) =>
+        Current is { } current && current._visibilitySlots.TryGetValue(address, out int slot) ? slot : -1;
 
     /// <summary>The views read by the latest <see cref="ReadPoseViews"/>; the window's first.</summary>
     private readonly PoseView[] _poseViews = { new(), new() };

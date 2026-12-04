@@ -2153,10 +2153,18 @@ public partial class GameDebugServer : Node
 				}
 
 				// Occlusion culling from the buildings' occluders (`occlusion_culling`), off and back on.
-				if (root.TryGetProperty("occlusionCulling", out JsonElement oc) &&
-					(oc.ValueKind == JsonValueKind.True || oc.ValueKind == JsonValueKind.False))
+				if (root.TryGetProperty("occlusionCulling", out JsonElement oc))
 				{
-					GetViewport().UseOcclusionCulling = oc.ValueKind == JsonValueKind.True;
+					if (oc.ValueKind == JsonValueKind.True || oc.ValueKind == JsonValueKind.False)
+					{
+						bool on = oc.ValueKind == JsonValueKind.True;
+						Refii.Level.Engine_BuildingOccluders.ManualOverride = on;
+						GetViewport().UseOcclusionCulling = on;
+					}
+					else if (oc.ValueKind == JsonValueKind.Null)
+					{
+						Refii.Level.Engine_BuildingOccluders.ManualOverride = null;
+					}
 				}
 
 				if (root.TryGetProperty("reflections", out JsonElement rf) && rf.ValueKind != JsonValueKind.Null)
@@ -2412,7 +2420,11 @@ public partial class GameDebugServer : Node
 					["mipBias"] = GetViewport().TextureMipmapBias,
 					["aniso"] = GetViewport().AnisotropicFilteringLevel.ToString(),
 					["occluders"] = Refii.Level.Engine_BuildingOccluders.Placed,
+					["occluderChunks"] = Refii.Level.Engine_BuildingOccluders.MergedChunkCount,
 					["occluderTriangles"] = Refii.Level.Engine_BuildingOccluders.Triangles,
+					["indirectFoliageBatches"] = Refii.Level.Engine_GpuIndirectFoliage.ActiveBatchCount,
+					["indirectFoliageInstances"] = Refii.Level.Engine_GpuIndirectFoliage.TotalIndirectInstances,
+					["visibilityOracle"] = Refii.Core.Engine_VisibilityOracle.GetStats(),
 					["reflectionCadence"] = Refii.Level.Engine_WaterReflection.Cadence,
 					["vsync"] = DisplayServer.WindowGetVsyncMode((int)DisplayServer.MainWindowId).ToString(),
 					["maxFps"] = Engine.MaxFps,

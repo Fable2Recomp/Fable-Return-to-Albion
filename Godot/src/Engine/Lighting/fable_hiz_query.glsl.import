@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://ce4b04fq6neo8"
+path="res://.godot/imported/fable_hiz_query.glsl-c1324e8237ce8241222385ceb72e6d7e.res"
+
+[deps]
+
+source_file="res://src/Engine/Lighting/fable_hiz_query.glsl"
+dest_files=["res://.godot/imported/fable_hiz_query.glsl-c1324e8237ce8241222385ceb72e6d7e.res"]
+
+[params]
+

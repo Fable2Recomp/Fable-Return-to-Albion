@@ -1,0 +1,197 @@
+using GdUnit4;
+using Godot;
+using Refii.Core;
+using Refii.Lighting;
+using static GdUnit4.Assertions;
+
+namespace Refii.Tests.Core;
+
+[TestSuite]
+public class VisibilityOracleAndHiZTests
+{
+    private static Plane[] FrontViewFrustum() =>
+        new[]
+        {
+            new Plane(new Vector3(0, 0, 1), -0.05f),   // Near
+            new Plane(new Vector3(0, 0, -1), 100.0f),  // Far
+            new Plane(new Vector3(-1, 0, 0), 30.0f),   // Left
+            new Plane(new Vector3(1, 0, 0), 30.0f),    // Right
+            new Plane(new Vector3(0, -1, 0), 20.0f),   // Bottom
+            new Plane(new Vector3(0, 1, 0), 20.0f),    // Top
+        };
+
+    [TestCase]
+    public void HiZReversedZMath_ReducesWithMinAndTestsNearestGreaterOrEqualFarthest()
+    {
+        // Pyramid caps at 128 x 64 (7 mip levels down to 1 x 1) for 1080p render size.
+        (Vector2I size, int mips) = Engine_HiZPyramidEffect.ResolvePyramidDimensions(new Vector2I(1920, 1080));
+        AssertThat(size).IsEqual(new Vector2I(128, 64));
+        AssertThat(mips).IsEqual(8); // 128->64->32->16->8->4->2->1
+
+        // Reversed-Z: near = 1.0, far = 0.0. Conservative farthest depth in tile is min().
+        float tileFarthest = Engine_VisibilityOracle.ConservativeMinDepth(0.85f, 0.72f, 0.60f, 0.90f);
+        AssertThat(tileFarthest).IsEqual(0.60f);
+
+        // Object closer than farthest tile occluder (larger Z) is visible.
+        AssertThat(Engine_VisibilityOracle.IsReversedZVisible(zNearest: 0.65f, hizFarthest: tileFarthest)).IsTrue();
+        // Equal within epsilon is visible.
+        AssertThat(Engine_VisibilityOracle.IsReversedZVisible(zNearest: 0.60f, hizFarthest: tileFarthest)).IsTrue();
+        // Behind all occluders in tile (smaller Z) is occluded.
+        AssertThat(Engine_VisibilityOracle.IsReversedZVisible(zNearest: 0.55f, hizFarthest: tileFarthest)).IsFalse();
+    }
+
+    [TestCase]
+    public void VisibilityOracle_Enforces5FrameSleep0FrameWakeRapidTurnBypassAndNearGuard()
+    {
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+
+            // Far NPC at z = -20 (outside 5m near guard)
+            int farNpc = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -20f),
+                new Vector3(0.85f, 1.25f, 0.85f),
+                nearGuardMetres: 5.0f,
+                farDistanceMetres: 40.0f);
+
+            // Near NPC / light at z = -4 (inside 5m near guard)
+            int nearNpc = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -4f),
+                new Vector3(0.85f, 1.25f, 0.85f),
+                nearGuardMetres: 5.0f,
+                farDistanceMetres: 40.0f);
+
+            var allHiddenBits = new uint[Engine_VisibilityOracle.BitWordCount];
+
+            // Frames 1..4 occluded -> STILL visible (hysteresis sleep threshold = 5)
+            for (int f = 1; f < Engine_VisibilityOracle.SleepAfterFrames; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                Engine_VisibilityOracle.PublishGpuReadback(0, allHiddenBits, 1);
+                AssertThat(Engine_VisibilityOracle.Query(farNpc, out _))
+                    .IsNotEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+            }
+
+            // Frame 5 occluded -> transitions to Occluded
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+            Engine_VisibilityOracle.PublishGpuReadback(0, allHiddenBits, 1);
+            AssertThat(Engine_VisibilityOracle.Query(farNpc, out _))
+                .IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+
+            // Near-guard entity was NEVER put to sleep even after 5 hidden GPU frames
+            AssertThat(Engine_VisibilityOracle.Query(nearNpc, out _))
+                .IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+
+            // Occluded light budget helper reports true when behind wall
+            AssertThat(Engine_LightShadowBudget.IsFixtureOccludedByOracle(farNpc)).IsTrue();
+            AssertThat(Engine_LightShadowBudget.IsFixtureOccludedByOracle(nearNpc)).IsFalse();
+
+            // 0-frame instant wake-up when GPU bit flips back to visible
+            var wakeBits = new uint[Engine_VisibilityOracle.BitWordCount];
+            wakeBits[farNpc >> 5] |= 1u << (farNpc & 31);
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+            Engine_VisibilityOracle.PublishGpuReadback(0, wakeBits, 1);
+            AssertThat(Engine_VisibilityOracle.Query(farNpc, out bool justWokeUp))
+                .IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+            AssertThat(justWokeUp).IsTrue();
+
+            // Put back to sleep for 5 frames, then test rapid-turn (> 12 deg) immediate bypass
+            for (int f = 0; f < Engine_VisibilityOracle.SleepAfterFrames; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                Engine_VisibilityOracle.PublishGpuReadback(0, allHiddenBits, 1);
+            }
+            AssertThat(Engine_VisibilityOracle.Query(farNpc, out _))
+                .IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+
+            // Rotate 25 degrees in one frame -> triggers rapid-turn bypass immediately
+            Vector3 turnedFwd = new Vector3(Mathf.Sin(Mathf.DegToRad(25f)), 0f, -Mathf.Cos(Mathf.DegToRad(25f))).Normalized();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, turnedFwd, frustum);
+            AssertThat(Engine_VisibilityOracle.IsHiZBypassed).IsTrue();
+            AssertThat(Engine_VisibilityOracle.Query(farNpc, out bool wakeOnTurn))
+                .IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+            AssertThat(wakeOnTurn).IsTrue();
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void VisibilityOracle_SplitScreenUnionPreventsFalseOcclusionInPlayerTwoView()
+    {
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+            Engine_VisibilityOracle.SetTestView(1, active: true, new Vector3(2f, 0f, 0f), Vector3.Forward, frustum);
+
+            int slot = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -20f),
+                new Vector3(0.85f, 1.25f, 0.85f),
+                nearGuardMetres: 5.0f,
+                farDistanceMetres: 40.0f);
+
+            var p1Hidden = new uint[Engine_VisibilityOracle.BitWordCount];
+            var p2Visible = new uint[Engine_VisibilityOracle.BitWordCount];
+            p2Visible[slot >> 5] |= 1u << (slot & 31);
+
+            for (int f = 0; f < 6; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                Engine_VisibilityOracle.SetTestView(1, active: true, new Vector3(2f, 0f, 0f), Vector3.Forward, frustum);
+                Engine_VisibilityOracle.PublishGpuReadback(0, p1Hidden, 2);
+                Engine_VisibilityOracle.PublishGpuReadback(1, p2Visible, 2);
+            }
+
+            // Visible to Player 2 -> never culled globally
+            AssertThat(Engine_VisibilityOracle.Query(slot, out _))
+                .IsNotEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void VisibilityOracle_ShadowBleedUpdatesAt8HzWithin18mOutdoorsOnly()
+    {
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum, timeStepSec: 1.0);
+
+            int nearWallNpc = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -15f),
+                new Vector3(0.85f, 1.25f, 0.85f));
+            int farAwayNpc = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Character,
+                new Vector3(0f, 1f, -25f),
+                new Vector3(0.85f, 1.25f, 0.85f));
+
+            // Indoors: shadow-bleed never triggers
+            AssertThat(Engine_VisibilityOracle.ShouldUpdateOccludedShadow(nearWallNpc, outdoorsInSunlight: false, nowSec: 10.0)).IsFalse();
+            // Beyond 18m outdoors: never triggers
+            AssertThat(Engine_VisibilityOracle.ShouldUpdateOccludedShadow(farAwayNpc, outdoorsInSunlight: true, nowSec: 10.0)).IsFalse();
+
+            // Within 18m outdoors: first call succeeds, 50 ms later (< 125 ms) throttled, 130 ms later fires again (~8 Hz)
+            AssertThat(Engine_VisibilityOracle.ShouldUpdateOccludedShadow(nearWallNpc, outdoorsInSunlight: true, nowSec: 10.00)).IsTrue();
+            AssertThat(Engine_VisibilityOracle.ShouldUpdateOccludedShadow(nearWallNpc, outdoorsInSunlight: true, nowSec: 10.05)).IsFalse();
+            AssertThat(Engine_VisibilityOracle.ShouldUpdateOccludedShadow(nearWallNpc, outdoorsInSunlight: true, nowSec: 10.13)).IsTrue();
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+}
