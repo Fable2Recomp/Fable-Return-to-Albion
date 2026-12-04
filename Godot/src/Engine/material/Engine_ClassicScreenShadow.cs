@@ -292,7 +292,7 @@ public partial class Engine_ClassicScreenShadow : CompositorEffect
         Buffer.BlockCopy(_floats, 0, _bytes, 0, ParamsBytes);
         _rd.BufferUpdate(_params, 0, ParamsBytes, _bytes);
 
-        Rid depth = buffers.GetDepthLayer(0), near = c0.TextureRdRid, far = c1.TextureRdRid;
+        Rid depth = buffers.GetDepthLayer(0, false), near = c0.TextureRdRid, far = c1.TextureRdRid;
         Rid set = _set.For(_rd, stackalloc Rid[] { depth, near, far, _target, _params, _rotation });
         if (!set.IsValid)
         {

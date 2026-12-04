@@ -111,7 +111,7 @@ public partial class Engine_ClassicImpostorMips : CompositorEffect
             return;
         }
         // The capture's own colour, linear and unexposed (the atlas renders without MSAA).
-        Rid source = buffers.GetColorLayer(0);
+        Rid source = buffers.GetColorLayer(0, false);
         if (!source.IsValid || _rd.TextureGetFormat(source) is not { } format ||
             format.Format != RenderingDevice.DataFormat.R16G16B16A16Sfloat)
         {

@@ -671,7 +671,7 @@ public partial class Engine_ClassicShadows : Node
             }
             Source = output;
             SourceSize = size;
-            Rid depth = buffers.GetDepthLayer(0);
+            Rid depth = buffers.GetDepthLayer(0, false);
             Rid set = _set.For(_rd, stackalloc Rid[] { depth, output });
             if (!set.IsValid)
             {
