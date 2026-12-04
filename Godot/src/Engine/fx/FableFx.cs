@@ -1389,7 +1389,7 @@ public partial class FableFx : Node3D
 				Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Fx,
 				origin,
 				extents,
-				nearGuardMetres: 4.0f,
+				nearGuardMetres: 1.5f,
 				farDistanceMetres: FreezeDistance);
 		}
 		else

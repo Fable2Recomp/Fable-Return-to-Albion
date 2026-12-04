@@ -70,6 +70,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     };
 
     // Frozen pyramid & viewProj state when Engine_VisibilityOracle.FreezeCamera is active
+    private bool _hasValidPyramid;
+    private Projection _lastValidViewProj;
     private bool _hasFrozenPyramid;
     private Projection _frozenViewProj;
 
@@ -308,6 +310,7 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
 
         _hizSize = default;
         _mipCount = 0;
+        _hasValidPyramid = false;
         _hasFrozenPyramid = false;
     }
 
@@ -384,13 +387,20 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         {
             _hasFrozenPyramid = false;
         }
+        else if (!_hasFrozenPyramid && _hasValidPyramid)
+        {
+            _frozenViewProj = _lastValidViewProj;
+            _hasFrozenPyramid = true;
+        }
 
-        // 1. Build Reversed-Z conservative min-depth mip pyramid (unless frozen at View 0).
+        // 1. Build Reversed-Z conservative min-depth mip pyramid in one batched ComputeList (unless frozen at View 0).
         if (!(freezeActive && _hasFrozenPyramid))
         {
             Vector2I srcSize = fullSize;
             Span<Rid> dsKeyRids = stackalloc Rid[3];
-            for (int m = 0; m < _mipCount; m++)
+            Span<Rid> dsSets = stackalloc Rid[12];
+            int mipCount = Math.Min(_mipCount, dsSets.Length);
+            for (int m = 0; m < mipCount; m++)
             {
                 Vector2I dstSize = new(Math.Max(1, _hizSize.X >> m), Math.Max(1, _hizSize.Y >> m));
                 Rid srcTex = m == 0 ? depth : _mipViews[m - 1];
@@ -422,21 +432,32 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
                     return;
                 }
 
+                dsSets[m] = dsSet;
+            }
+
+            long cl = _rd.ComputeListBegin();
+            _rd.ComputeListBindComputePipeline(cl, _downsamplePipeline);
+            for (int m = 0; m < mipCount; m++)
+            {
+                if (m > 0)
+                {
+                    _rd.ComputeListAddBarrier(cl);
+                }
+
+                Vector2I dstSize = new(Math.Max(1, _hizSize.X >> m), Math.Max(1, _hizSize.Y >> m));
                 BitConverter.TryWriteBytes(_pushBytes.AsSpan(0, 4), srcSize.X);
                 BitConverter.TryWriteBytes(_pushBytes.AsSpan(4, 4), srcSize.Y);
                 BitConverter.TryWriteBytes(_pushBytes.AsSpan(8, 4), dstSize.X);
                 BitConverter.TryWriteBytes(_pushBytes.AsSpan(12, 4), dstSize.Y);
                 BitConverter.TryWriteBytes(_pushBytes.AsSpan(16, 4), m == 0 ? 1u : 0u);
 
-                long cl = _rd.ComputeListBegin();
-                _rd.ComputeListBindComputePipeline(cl, _downsamplePipeline);
-                _rd.ComputeListBindUniformSet(cl, dsSet, 0);
+                _rd.ComputeListBindUniformSet(cl, dsSets[m], 0);
                 _rd.ComputeListSetPushConstant(cl, _pushBytes, DownsamplePushBytes);
                 _rd.ComputeListDispatch(cl, (uint)((dstSize.X + 7) / 8), (uint)((dstSize.Y + 7) / 8), 1);
-                _rd.ComputeListEnd();
 
                 srcSize = dstSize;
             }
+            _rd.ComputeListEnd();
         }
 
         // Build world -> clip Projection matrix (or reuse frozen matrix when FreezeCamera is active on View 0).
@@ -449,6 +470,11 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         {
             Projection proj = Engine_ScreenSpaceAoEffect.EnsureReversedZeroToOne(scene.GetCamProjection());
             viewProj = proj * new Projection(scene.GetCamTransform().AffineInverse());
+            if (View == 0)
+            {
+                _lastValidViewProj = viewProj;
+                _hasValidPyramid = true;
+            }
             if (freezeActive)
             {
                 _frozenViewProj = viewProj;
@@ -475,22 +501,25 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             }
         }
 
-        // 2. Dispatch batched AABB queries into ring readback SSBO and request async readback.
-        int queryCount = Engine_VisibilityOracle.CopyQueryBuffer(_stagingBounds);
-        if (queryCount > 0)
+        // 2. Dispatch batched AABB queries into ring readback SSBO and request async readback (skip while frozen since PublishGpuReadback ignores it).
+        if (!freezeActive)
         {
-            DispatchQueryBatch(
-                queryCount,
-                _stagingBounds,
-                _stagingBoundsBytes,
-                _queryBoundsBuffer,
-                _queryParamsBuffer,
-                _readbackBuffers,
-                _querySets,
-                ReadbackBytes,
-                ref _ringCursor,
-                in viewProj,
-                isAudit: false);
+            int queryCount = Engine_VisibilityOracle.CopyQueryBuffer(_stagingBounds);
+            if (queryCount > 0)
+            {
+                DispatchQueryBatch(
+                    queryCount,
+                    _stagingBounds,
+                    _stagingBoundsBytes,
+                    _queryBoundsBuffer,
+                    _queryParamsBuffer,
+                    _readbackBuffers,
+                    _querySets,
+                    ReadbackBytes,
+                    ref _ringCursor,
+                    in viewProj,
+                    isAudit: false);
+            }
         }
 
         // 3. Opt-in Deep Audit slice for Dev Menu Behind-Wall Leak Detector (0 cost when OFF).

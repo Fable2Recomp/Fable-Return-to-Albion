@@ -41,6 +41,7 @@ void main() {
 	ivec2 out_max = max(out_size - ivec2(1), ivec2(0));
 	ivec2 trace_size = ivec2(params.sizes.xy);
 	ivec2 trace_max = max(trace_size - ivec2(1), ivec2(0));
+	bool same_res = (trace_size.x == out_size.x && trace_size.y == out_size.y);
 
 	ivec2 wg_origin = ivec2(gl_WorkGroupID.xy) * ivec2(8);
 	ivec2 d_base = wg_origin - ivec2(2);
@@ -53,14 +54,20 @@ void main() {
 		int ly = int(idx / 12u);
 
 		ivec2 gp = clamp(d_base + ivec2(lx, ly), ivec2(0), out_max);
-		s_depth[ly][lx] = texelFetch(depth_tex, gp, 0).r;
+		float d_gp = texelFetch(depth_tex, gp, 0).r;
+		s_depth[ly][lx] = d_gp;
 
-		ivec2 tp_tap = clamp(tp_base + ivec2(lx, ly), ivec2(0), trace_max);
-		s_ao[ly][lx] = texelFetch(raw_ao_tex, tp_tap, 0).r;
-		vec2 tap_uv = (vec2(tp_tap) + 0.5) * params.inv_sizes.xy;
-		ivec2 fp_tap = clamp(ivec2(tap_uv * params.sizes.zw), ivec2(0), out_max);
-		float d_tap = texelFetch(depth_tex, fp_tap, 0).r;
-		s_z[ly][lx] = d_tap > 1e-6 ? linearize_depth(d_tap) : -1.0;
+		if (same_res) {
+			s_ao[ly][lx] = texelFetch(raw_ao_tex, gp, 0).r;
+			s_z[ly][lx] = d_gp > 1e-6 ? linearize_depth(d_gp) : -1.0;
+		} else {
+			ivec2 tp_tap = clamp(tp_base + ivec2(lx, ly), ivec2(0), trace_max);
+			s_ao[ly][lx] = texelFetch(raw_ao_tex, tp_tap, 0).r;
+			vec2 tap_uv = (vec2(tp_tap) + 0.5) * params.inv_sizes.xy;
+			ivec2 fp_tap = clamp(ivec2(tap_uv * params.sizes.zw), ivec2(0), out_max);
+			float d_tap = texelFetch(depth_tex, fp_tap, 0).r;
+			s_z[ly][lx] = d_tap > 1e-6 ? linearize_depth(d_tap) : -1.0;
+		}
 	}
 
 	barrier();
@@ -118,10 +125,11 @@ void main() {
 	float best_dz = 1e9;
 	float nearest_ao = 1.0;
 
-	for (int dy = -2; dy <= 2; ++dy) {
+	int radius = same_res ? 2 : 1;
+	for (int dy = -radius; dy <= radius; ++dy) {
 		int ty = clamp(tp_center.y + dy, 0, trace_max.y);
 		float wy = spatial_weight_1d(dy);
-		for (int dx = -2; dx <= 2; ++dx) {
+		for (int dx = -radius; dx <= radius; ++dx) {
 			int tx = clamp(tp_center.x + dx, 0, trace_max.x);
 			ivec2 tp_tap = ivec2(tx, ty);
 			vec2 tap_uv = (vec2(tp_tap) + 0.5) * params.inv_sizes.xy;

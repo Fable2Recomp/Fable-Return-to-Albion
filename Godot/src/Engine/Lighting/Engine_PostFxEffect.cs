@@ -1141,7 +1141,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         bool raysOn = Engine_PostFxParams.Rays && !ultraLowPost;
         bool dofOn = !ultraLowPost && Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
         bool snap = _firstFrame || _historyResetSeen != _historyResetGeneration;
-        bool meterThisFrame = !ultraLowPost || ClassicPost || snap || (_frameIndex & 3) == 0;
+        bool meterThisFrame = ClassicPost || snap || (ultraLowPost ? (_frameIndex & 3) == 0 : (_frameIndex & 1) == 0);
         _meterDt = MathF.Min(_meterDt + dt, 0.5f);
         float reduceDt = meterThisFrame ? _meterDt : dt;
         if (meterThisFrame)

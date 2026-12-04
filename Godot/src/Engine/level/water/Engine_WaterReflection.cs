@@ -299,7 +299,10 @@ public sealed partial class Engine_WaterReflection : Node
 
             if (same is not null)
             {
-                same.Readers.Add(material);
+                if (!same.Readers.Contains(material))
+                {
+                    same.Readers.Add(material);
+                }
                 if (!ocean)
                 {
                     same.Sharers.Add(surface);
@@ -879,12 +882,12 @@ public sealed partial class Engine_WaterReflection : Node
             return;
         }
 
-        Vector3 halfExt = (worldBounds.Size * 0.5f) + new Vector3(0.5f, 1.0f, 0.5f);
+        Vector3 halfExt = (worldBounds.Size * 0.5f) + new Vector3(0.25f, 0.20f, 0.25f);
         int slot = Refii.Core.Engine_VisibilityOracle.Register(
             Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Water,
             worldBounds.GetCenter(),
             halfExt,
-            nearGuardMetres: 10.0f,
+            nearGuardMetres: 1.5f,
             farDistanceMetres: 400.0f);
         body.Tiles.Add(new WaterTile
         {

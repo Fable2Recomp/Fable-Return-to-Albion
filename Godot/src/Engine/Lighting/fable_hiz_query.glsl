@@ -79,13 +79,24 @@ void main() {
 	vec2 uv_max = ndc_max * 0.5 + 0.5;
 
 	vec2 rect_px = max((uv_max - uv_min) * params.hiz_info.xy, vec2(1.0));
-	float mip = clamp(ceil(log2(max(rect_px.x, rect_px.y))), 0.0, params.hiz_info.z);
+	int max_mip_i = int(params.hiz_info.z);
+	int mip = clamp(int(ceil(log2(max(rect_px.x, rect_px.y) * 0.25))), 0, max_mip_i);
+	ivec2 mip_size = max(ivec2(params.hiz_info.xy) >> mip, ivec2(1));
+	ivec2 tmin = clamp(ivec2(floor(uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+	ivec2 tmax = clamp(ivec2(floor(uv_max * vec2(mip_size))), tmin, mip_size - ivec2(1));
+	if ((tmax.x - tmin.x) >= 4 || (tmax.y - tmin.y) >= 4) {
+		mip = min(mip + 1, max_mip_i);
+		mip_size = max(ivec2(params.hiz_info.xy) >> mip, ivec2(1));
+		tmin = clamp(ivec2(floor(uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+		tmax = clamp(ivec2(floor(uv_max * vec2(mip_size))), tmin, mip_size - ivec2(1));
+	}
 
-	float t00 = textureLod(u_hiz_pyramid, vec2(uv_min.x, uv_min.y), mip).r;
-	float t10 = textureLod(u_hiz_pyramid, vec2(uv_max.x, uv_min.y), mip).r;
-	float t01 = textureLod(u_hiz_pyramid, vec2(uv_min.x, uv_max.y), mip).r;
-	float t11 = textureLod(u_hiz_pyramid, vec2(uv_max.x, uv_max.y), mip).r;
-	float hiz_farthest = min(min(t00, t10), min(t01, t11));
+	float hiz_farthest = 1.0;
+	for (int ty = tmin.y; ty <= tmax.y; ty++) {
+		for (int tx = tmin.x; tx <= tmax.x; tx++) {
+			hiz_farthest = min(hiz_farthest, texelFetch(u_hiz_pyramid, ivec2(tx, ty), mip).r);
+		}
+	}
 
 	if (z_nearest >= hiz_farthest - 1e-4) {
 		mark_visible(gid);

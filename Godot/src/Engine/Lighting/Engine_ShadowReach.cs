@@ -456,8 +456,9 @@ public partial class Engine_ShadowReach : Node
 					entry.Bounds.GetCenter(),
 					entry.Bounds.Size.Length() * 0.5f + shadowPad);
 			}
-			bool withinReach = !Enabled || ShouldCastShadowWithFrustum(
-				entry.ItemExtent, distance, reachThreshold, inExpandedFrustum, bleedRadius);
+			bool withinReach = !Refii.Level.Engine_StaticHiZCuller.IsShadowSuppressedByHiZ(entry.Id) &&
+				(!Enabled || ShouldCastShadowWithFrustum(
+					entry.ItemExtent, distance, reachThreshold, inExpandedFrustum, bleedRadius));
 			GeometryInstance3D.ShadowCastingSetting wanted =
 				withinReach
 					? entry.Granted

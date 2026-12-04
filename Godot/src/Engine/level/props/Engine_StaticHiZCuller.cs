@@ -13,13 +13,13 @@ namespace Refii.Level;
 /// </summary>
 public static class Engine_StaticHiZCuller
 {
-    public const float PropAabbPadMetres = 0.40f;
-    public const float BuildingAabbPadMetres = 0.60f;
-    public const float TerrainAabbPadMetres = 1.00f;
-    public const float PropNearGuardMetres = 8.0f;
-    public const float BuildingNearGuardMetres = 15.0f;
-    public const float PrimaryTerrainNearGuardMetres = 100.0f;
-    public const float AdjacentTerrainNearGuardMetres = 60.0f;
+    public const float PropAabbPadMetres = 0.08f;
+    public const float BuildingAabbPadMetres = 0.20f;
+    public const float TerrainAabbPadMetres = 0.35f;
+    public const float PropNearGuardMetres = 1.0f;
+    public const float BuildingNearGuardMetres = 1.5f;
+    public const float PrimaryTerrainNearGuardMetres = 8.0f;
+    public const float AdjacentTerrainNearGuardMetres = 8.0f;
     public const float MinCullableExtentMetres = 0.50f;
     public const float StaticFarDistanceMetres = 10_000.0f;
 
@@ -46,16 +46,41 @@ public static class Engine_StaticHiZCuller
         public bool IsBatch;
         public bool IsTerrain;
         public bool LastHiZHidden;
+        public GeometryInstance3D? ShadowProxyNode;
+        public ulong ShadowProxyId;
+        public bool ProxyLookedUp;
+        public bool HasOriginalCastShadow;
+        public GeometryInstance3D.ShadowCastingSetting OriginalCastShadow;
+        public bool LastShadowSuppressed;
     }
 
     private static readonly object Sync = new();
     private static readonly List<Entry> Entries = new(1024);
     private static readonly HashSet<ulong> RegisteredInstanceIds = new();
+    private static readonly HashSet<ulong> ShadowSuppressedIds = new();
 
     private static int _trackedProps;
     private static int _trackedBatches;
     private static int _trackedTerrain;
     private static int _hiddenCount;
+    private static int _shadowSuppressedCount;
+
+    /// <summary>Live count of static entries whose shadows are suppressed because their sun-swept volume is outside view or distance.</summary>
+    public static int ShadowSuppressedCount => _shadowSuppressedCount;
+
+    /// <summary>True when <paramref name="instanceId"/> currently has its shadow suppressed by <see cref="Engine_StaticHiZCuller"/>.</summary>
+    public static bool IsShadowSuppressedByHiZ(ulong instanceId)
+    {
+        if (instanceId == 0ul)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            return ShadowSuppressedIds.Contains(instanceId);
+        }
+    }
 
     /// <summary>
     /// Returns true when a static node must stay exempt from Hi-Z hiding (ShadowsOnly proxies,
@@ -249,8 +274,8 @@ public static class Engine_StaticHiZCuller
     }
 
     /// <summary>
-    /// Applies conservative Hi-Z occlusion results to tracked static nodes via dirty-only <see cref="Node3D.Visible"/> writes.
-    /// Pauses automatically during Freeze Culling View and never unhides P4A guest-hidden records.
+    /// Applies conservative Hi-Z occlusion results to tracked static nodes via dirty-only <see cref="Node3D.Visible"/>
+    /// and physical sun-swept frustum shadow suppression. Pauses automatically during Freeze Culling View.
     /// </summary>
     public static void Tick()
     {
@@ -259,16 +284,25 @@ public static class Engine_StaticHiZCuller
             return;
         }
 
+        float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+        float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
+        Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
+        float localBleed = MathF.Min(
+            Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(reachScale, sunFarDepth) * 0.35f,
+            8.0f);
+
         lock (Sync)
         {
             if (Entries.Count == 0)
             {
                 _hiddenCount = 0;
+                _shadowSuppressedCount = 0;
                 return;
             }
 
             bool bypass = !Enabled || Engine_VisibilityOracle.DebugDisableHiZ || Engine_VisibilityOracle.IsHiZBypassed;
             int hidden = 0;
+            int shadowSuppressed = 0;
             int i = 0;
             while (i < Entries.Count)
             {
@@ -277,6 +311,11 @@ public static class Engine_StaticHiZCuller
                 {
                     Engine_VisibilityOracle.Unregister(e.OracleSlot);
                     RegisteredInstanceIds.Remove(e.InstanceId);
+                    ShadowSuppressedIds.Remove(e.InstanceId);
+                    if (e.ShadowProxyId != 0ul)
+                    {
+                        ShadowSuppressedIds.Remove(e.ShadowProxyId);
+                    }
                     DecrementCategoryCount(in e);
                     int last = Entries.Count - 1;
                     Entries[i] = Entries[last];
@@ -287,9 +326,11 @@ public static class Engine_StaticHiZCuller
                 // Never interfere with P4A guest-hidden or dynamic-promoted static records.
                 if (e.StaticRecordHash != 0u && Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash))
                 {
-                    if (e.LastHiZHidden)
+                    if (e.LastHiZHidden || e.LastShadowSuppressed)
                     {
+                        ApplyShadowSuppression(ref e, suppress: false);
                         e.LastHiZHidden = false;
+                        e.LastShadowSuppressed = false;
                         Entries[i] = e;
                     }
 
@@ -298,20 +339,50 @@ public static class Engine_StaticHiZCuller
                 }
 
                 bool shouldHide;
+                bool shouldSuppressShadow;
                 if (bypass)
                 {
                     shouldHide = false;
+                    shouldSuppressShadow = false;
                 }
                 else
                 {
                     Engine_VisibilityOracle.VisibilityTier tier = Engine_VisibilityOracle.Query(e.OracleSlot);
-                    shouldHide = tier == Engine_VisibilityOracle.VisibilityTier.Occluded;
+                    if (tier == Engine_VisibilityOracle.VisibilityTier.Occluded)
+                    {
+                        shouldHide = true;
+                        shouldSuppressShadow = false;
+                    }
+                    else if (tier == Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+                    {
+                        shouldHide = false;
+                        shouldSuppressShadow = !Engine_VisibilityOracle.IsSunShadowPotentiallyVisible(
+                            e.OracleSlot, lightTravel, sunFarDepth, localBleed);
+                    }
+                    else
+                    {
+                        shouldHide = false;
+                        shouldSuppressShadow = false;
+                    }
                 }
 
+                bool dirty = false;
                 if (shouldHide != e.LastHiZHidden)
                 {
                     e.Node.Visible = !shouldHide;
                     e.LastHiZHidden = shouldHide;
+                    dirty = true;
+                }
+
+                if (shouldSuppressShadow != e.LastShadowSuppressed)
+                {
+                    ApplyShadowSuppression(ref e, shouldSuppressShadow);
+                    e.LastShadowSuppressed = shouldSuppressShadow;
+                    dirty = true;
+                }
+
+                if (dirty)
+                {
                     Entries[i] = e;
                 }
 
@@ -319,11 +390,82 @@ public static class Engine_StaticHiZCuller
                 {
                     hidden++;
                 }
+                if (shouldSuppressShadow)
+                {
+                    shadowSuppressed++;
+                }
 
                 i++;
             }
 
             _hiddenCount = hidden;
+            _shadowSuppressedCount = shadowSuppressed;
+        }
+    }
+
+    private static void ApplyShadowSuppression(ref Entry e, bool suppress)
+    {
+        if (!e.ProxyLookedUp)
+        {
+            e.ProxyLookedUp = true;
+            if (e.Node is MeshInstance3D mi && Engine_ShadowProxy.ProxyOf(mi) is { } rigidProxy &&
+                GodotObject.IsInstanceValid(rigidProxy))
+            {
+                e.ShadowProxyNode = rigidProxy;
+                e.ShadowProxyId = rigidProxy.GetInstanceId();
+            }
+            else if (e.Node is MultiMeshInstance3D mmi &&
+                mmi.GetNodeOrNull<GeometryInstance3D>(Engine_PropShadow.NodeName) is { } batchTwin &&
+                GodotObject.IsInstanceValid(batchTwin))
+            {
+                e.ShadowProxyNode = batchTwin;
+                e.ShadowProxyId = batchTwin.GetInstanceId();
+            }
+        }
+
+        if (e.ShadowProxyNode is { } proxy && GodotObject.IsInstanceValid(proxy))
+        {
+            if (proxy.Visible == suppress)
+            {
+                proxy.Visible = !suppress;
+            }
+            if (suppress)
+            {
+                ShadowSuppressedIds.Add(e.ShadowProxyId);
+            }
+            else
+            {
+                ShadowSuppressedIds.Remove(e.ShadowProxyId);
+            }
+            return;
+        }
+
+        if (e.Node is GeometryInstance3D gi)
+        {
+            if (suppress)
+            {
+                if (!e.HasOriginalCastShadow &&
+                    gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off &&
+                    gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+                {
+                    e.OriginalCastShadow = gi.CastShadow;
+                    e.HasOriginalCastShadow = true;
+                }
+
+                if (e.HasOriginalCastShadow && gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
+                {
+                    gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                }
+                ShadowSuppressedIds.Add(e.InstanceId);
+            }
+            else
+            {
+                if (e.HasOriginalCastShadow && gi.CastShadow != e.OriginalCastShadow)
+                {
+                    gi.CastShadow = e.OriginalCastShadow;
+                }
+                ShadowSuppressedIds.Remove(e.InstanceId);
+            }
         }
     }
 
@@ -371,16 +513,22 @@ public static class Engine_StaticHiZCuller
                         e.Node.Visible = true;
                     }
                 }
+                if (e.LastShadowSuppressed && GodotObject.IsInstanceValid(e.Node))
+                {
+                    ApplyShadowSuppression(ref e, suppress: false);
+                }
 
                 Engine_VisibilityOracle.Unregister(e.OracleSlot);
             }
 
             Entries.Clear();
             RegisteredInstanceIds.Clear();
+            ShadowSuppressedIds.Clear();
             _trackedProps = 0;
             _trackedBatches = 0;
             _trackedTerrain = 0;
             _hiddenCount = 0;
+            _shadowSuppressedCount = 0;
         }
     }
 }

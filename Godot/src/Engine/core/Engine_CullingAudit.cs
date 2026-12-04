@@ -157,6 +157,10 @@ public static partial class Engine_CullingAudit
                 {
                     _boundCamera.Current = true;
                 }
+                if (_freezeFreeCam is not null && GodotObject.IsInstanceValid(_freezeFreeCam))
+                {
+                    _freezeFreeCam.Compositor = null;
+                }
                 RetireNode(ref _freezeFreeCam);
                 RetireNode(ref _mouseCaptureNode);
                 Input.MouseMode = Input.MouseModeEnum.Visible;
@@ -367,6 +371,7 @@ public static partial class Engine_CullingAudit
                 CullMask = camera.CullMask,
                 Environment = camera.Environment,
                 Attributes = camera.Attributes,
+                Compositor = camera.Compositor,
                 KeepAspect = camera.KeepAspect,
                 GlobalTransform = camera.GlobalTransform,
             };
@@ -375,9 +380,24 @@ public static partial class Engine_CullingAudit
             _freezeFreeCam.Current = true;
             _freeCamNeedsCapture = true;
         }
-        else if (!_freezeFreeCam.Current)
+        else
         {
-            _freezeFreeCam.Current = true;
+            if (!_freezeFreeCam.Current)
+            {
+                _freezeFreeCam.Current = true;
+            }
+            if (!ReferenceEquals(_freezeFreeCam.Compositor, camera.Compositor))
+            {
+                _freezeFreeCam.Compositor = camera.Compositor;
+            }
+            if (!ReferenceEquals(_freezeFreeCam.Environment, camera.Environment))
+            {
+                _freezeFreeCam.Environment = camera.Environment;
+            }
+            if (!ReferenceEquals(_freezeFreeCam.Attributes, camera.Attributes))
+            {
+                _freezeFreeCam.Attributes = camera.Attributes;
+            }
         }
 
         if (_freeCamNeedsCapture)
@@ -822,42 +842,27 @@ public static partial class Engine_CullingAudit
         Plane[]? frozenPlanes)
     {
         RestoreFrozenVisibilitySnapshot();
-        var oracleOccludedCenters = new List<Vector3>();
-        Engine_VisibilityOracle.CopySlotBoxes(_oracleSlotBoxesScratch, frozenEye, 1000f);
-        for (int i = 0; i < _oracleSlotBoxesScratch.Count; i++)
-        {
-            Engine_VisibilityOracle.SlotVisualBox s = _oracleSlotBoxesScratch[i];
-            if (s.Category == Engine_VisibilityOracle.VisibilityCategory.Character &&
-                s.Tier == Engine_VisibilityOracle.VisibilityTier.Occluded)
-            {
-                oracleOccludedCenters.Add(s.Bounds.GetCenter());
-            }
-        }
 
         if (regionRoot is not null && GodotObject.IsInstanceValid(regionRoot))
         {
-            SnapshotSubtree(regionRoot, isGuestEntity: false, in frozenEye, frozenPlanes, oracleOccludedCenters);
+            SnapshotSubtree(regionRoot, in frozenEye, frozenPlanes);
         }
         if (entitiesRoot is not null && GodotObject.IsInstanceValid(entitiesRoot))
         {
-            SnapshotSubtree(entitiesRoot, isGuestEntity: true, in frozenEye, frozenPlanes, oracleOccludedCenters);
+            SnapshotSubtree(entitiesRoot, in frozenEye, frozenPlanes);
         }
     }
 
     private static void SnapshotSubtree(
         Node root,
-        bool isGuestEntity,
         in Vector3 frozenEye,
-        Plane[]? frozenPlanes,
-        List<Vector3> oracleOccludedCenters)
+        Plane[]? frozenPlanes)
     {
         string name = root.Name.ToString();
         if (IsDebugOverlayNodeName(name))
         {
             return;
         }
-
-        bool guest = isGuestEntity || name.Equals("GameEntities", StringComparison.OrdinalIgnoreCase);
 
         if (root is MultiMeshInstance3D mmi && mmi.Multimesh is { } mm && mm.InstanceCount > 0)
         {
@@ -866,7 +871,7 @@ public static partial class Engine_CullingAudit
                 Aabb local = mm.CustomAabb.Size.LengthSquared() > 1e-4f
                     ? mm.CustomAabb
                     : (mm.Mesh?.GetAabb() ?? new Aabb(Vector3.Zero, Vector3.One));
-                ApplyNodeFrozenSnapshot(mmi, mmi.GlobalTransform * local, guest, in frozenEye, frozenPlanes, oracleOccludedCenters);
+                ApplyNodeFrozenSnapshot(mmi, mmi.GlobalTransform * local, in frozenEye, frozenPlanes);
             }
             return;
         }
@@ -875,7 +880,7 @@ public static partial class Engine_CullingAudit
         {
             if (mi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly && mi.Visible)
             {
-                ApplyNodeFrozenSnapshot(mi, mi.GlobalTransform * mesh.GetAabb(), guest, in frozenEye, frozenPlanes, oracleOccludedCenters);
+                ApplyNodeFrozenSnapshot(mi, mi.GlobalTransform * mesh.GetAabb(), in frozenEye, frozenPlanes);
             }
             return;
         }
@@ -883,36 +888,22 @@ public static partial class Engine_CullingAudit
         int childCount = root.GetChildCount();
         for (int i = 0; i < childCount; i++)
         {
-            SnapshotSubtree(root.GetChild(i), guest, in frozenEye, frozenPlanes, oracleOccludedCenters);
+            SnapshotSubtree(root.GetChild(i), in frozenEye, frozenPlanes);
         }
     }
 
     private static void ApplyNodeFrozenSnapshot(
         GeometryInstance3D node,
         Aabb worldBounds,
-        bool isGuestEntity,
         in Vector3 frozenEye,
-        Plane[]? frozenPlanes,
-        List<Vector3> oracleOccludedCenters)
+        Plane[]? frozenPlanes)
     {
         Vector3 center = worldBounds.GetCenter();
         float dist = frozenEye.DistanceTo(center);
         int cls = ClassifyDistanceAndFrustum(worldBounds, dist, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin, frozenPlanes);
-        bool occluded = _lastKnownOccludedIds.Contains(node.GetInstanceId());
-        if (!occluded && isGuestEntity)
-        {
-            for (int i = 0; i < oracleOccludedCenters.Count; i++)
-            {
-                if (center.DistanceSquaredTo(oracleOccludedCenters[i]) <= 2.25f)
-                {
-                    occluded = true;
-                    break;
-                }
-            }
-        }
 
         _frozenSnapshots.Add(new FrozenNodeSnapshot(node, node.Visible, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin));
-        if (cls != 0 || occluded)
+        if (cls != 0)
         {
             node.Visible = false;
         }
@@ -992,6 +983,10 @@ public static partial class Engine_CullingAudit
         if (_boundCamera is not null && GodotObject.IsInstanceValid(_boundCamera))
         {
             _boundCamera.Current = true;
+        }
+        if (_freezeFreeCam is not null && GodotObject.IsInstanceValid(_freezeFreeCam))
+        {
+            _freezeFreeCam.Compositor = null;
         }
         RetireNode(ref _freezeFreeCam);
         RetireNode(ref _mouseCaptureNode);

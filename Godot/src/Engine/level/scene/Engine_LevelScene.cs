@@ -2127,36 +2127,28 @@ public static class Engine_LevelScene
                     continue;
                 }
 
-                TerrainMesh? mesh = Engine_WaterMesh.BuildBody(body, fullPatches: Refii.Models.Engine_ClassicMaterial.Active);
-                if (mesh is null)
+                bool classicWater = Refii.Models.Engine_ClassicMaterial.Active;
+                TerrainMesh? classicMesh = classicWater ? Engine_WaterMesh.BuildBody(body, fullPatches: true) : null;
+                List<TerrainMesh>? modernChunks = !classicWater ? Engine_WaterMesh.BuildBodyChunks(body) : null;
+                if ((classicWater && classicMesh is null) || (!classicWater && (modernChunks is null || modernChunks.Count == 0)))
                 {
                     continue;
                 }
 
                 string name = $"WaterBody{emitted}";
+                bool isVistaWater = waterPath.Contains("/vistas/", StringComparison.OrdinalIgnoreCase) ||
+                    waterPath.Contains("\\vistas\\", StringComparison.OrdinalIgnoreCase);
 
                 // The classic renderer draws the body with the title's own pair; the mesh's
                 // texture coordinates become the body mask's before the mesh is built.
                 string classicError = string.Empty;
-                ShaderMaterial? classic = Engine_ClassicWater.Available
+                ShaderMaterial? classic = classicWater && classicMesh is not null && Engine_ClassicWater.Available
                     ? Engine_ClassicWater.Build(
-                        body, mesh, p => source(p), findByName is null ? null : n => findByName(n), out classicError)
+                        body, classicMesh, p => source(p), findByName is null ? null : n => findByName(n), out classicError)
                     : null;
-                if (Engine_ClassicWater.Available && classic is null)
+                if (classicWater && Engine_ClassicWater.Available && classic is null)
                 {
                     GD.Print($"[water] {level}: {classicError}; the modern water shader stands in");
-                }
-
-                var node = new MeshInstance3D
-                {
-                    Name = name,
-                    Mesh = Engine_LevelMesh.ToArrayMesh(mesh, name, recordOccluder: false),
-                };
-
-                if (waterPath.Contains("/vistas/", StringComparison.OrdinalIgnoreCase) ||
-                    waterPath.Contains("\\vistas\\", StringComparison.OrdinalIgnoreCase))
-                {
-                    node.SetMeta(VistaWaterBodyMeta, true);
                 }
 
                 bool coastalSurf = AllowsVistaOcean(level);
@@ -2172,36 +2164,101 @@ public static class Engine_LevelScene
                 {
                     GD.Print($"[water] {level}: {materialError}");
                 }
-                else if (classic is not null)
+
+                if (classicWater && classicMesh is not null)
                 {
-                    node.MaterialOverride = classic;
-                    Engine_ClassicWater.Attach(classic, node);
-                }
-                else
-                {
-                    if (terrainTexture is not null)
+                    var node = new MeshInstance3D
                     {
-                        material.SetShaderParameter("terrain_height_tex", terrainTexture);
-                        material.SetShaderParameter("terrain_bounds", terrainBounds);
-                        material.SetShaderParameter("has_terrain_height", true);
+                        Name = name,
+                        Mesh = Engine_LevelMesh.ToArrayMesh(classicMesh, name, recordOccluder: false),
+                    };
+                    if (isVistaWater)
+                    {
+                        node.SetMeta(VistaWaterBodyMeta, true);
                     }
 
-                    Aabb bodyAabb = node.Mesh.GetAabb();
-                    material.SetShaderParameter("w_body_bounds", new Vector4(
-                        bodyAabb.Position.X,
-                        bodyAabb.Position.Z,
-                        bodyAabb.Position.X + bodyAabb.Size.X,
-                        bodyAabb.Position.Z + bodyAabb.Size.Z));
-                    material.SetShaderParameter("has_body_bounds", true);
+                    if (classic is not null)
+                    {
+                        node.MaterialOverride = classic;
+                        Engine_ClassicWater.Attach(classic, node);
+                    }
+                    else if (material is not null)
+                    {
+                        if (terrainTexture is not null)
+                        {
+                            material.SetShaderParameter("terrain_height_tex", terrainTexture);
+                            material.SetShaderParameter("terrain_bounds", terrainBounds);
+                            material.SetShaderParameter("has_terrain_height", true);
+                        }
 
-                    node.MaterialOverride = material;
+                        Aabb bodyAabb = node.Mesh.GetAabb();
+                        material.SetShaderParameter("w_body_bounds", new Vector4(
+                            bodyAabb.Position.X,
+                            bodyAabb.Position.Z,
+                            bodyAabb.Position.X + bodyAabb.Size.X,
+                            bodyAabb.Position.Z + bodyAabb.Size.Z));
+                        material.SetShaderParameter("has_body_bounds", true);
+                        node.MaterialOverride = material;
+                    }
+
+                    container.AddChild(node);
+                    Aabb nodeBox = node.Mesh.GetAabb();
+                    waterBounds = waterBounds is { } so_far ? so_far.Merge(nodeBox) : nodeBox;
+                }
+                else if (modernChunks is not null)
+                {
+                    var arrayChunks = new ArrayMesh[modernChunks.Count];
+                    Aabb bodyAabb = default;
+                    for (int c = 0; c < modernChunks.Count; c++)
+                    {
+                        string chunkName = modernChunks.Count == 1 ? name : $"{name}_c{c}";
+                        ArrayMesh chunkArrayMesh = Engine_LevelMesh.ToArrayMesh(modernChunks[c], chunkName, recordOccluder: false);
+                        arrayChunks[c] = chunkArrayMesh;
+                        Aabb chunkBox = chunkArrayMesh.GetAabb();
+                        bodyAabb = c == 0 ? chunkBox : bodyAabb.Merge(chunkBox);
+                    }
+
+                    if (material is not null)
+                    {
+                        if (terrainTexture is not null)
+                        {
+                            material.SetShaderParameter("terrain_height_tex", terrainTexture);
+                            material.SetShaderParameter("terrain_bounds", terrainBounds);
+                            material.SetShaderParameter("has_terrain_height", true);
+                        }
+
+                        material.SetShaderParameter("w_body_bounds", new Vector4(
+                            bodyAabb.Position.X,
+                            bodyAabb.Position.Z,
+                            bodyAabb.Position.X + bodyAabb.Size.X,
+                            bodyAabb.Position.Z + bodyAabb.Size.Z));
+                        material.SetShaderParameter("has_body_bounds", true);
+                    }
+
+                    for (int c = 0; c < arrayChunks.Length; c++)
+                    {
+                        var node = new MeshInstance3D
+                        {
+                            Name = arrayChunks.Length == 1 ? name : $"{name}_c{c}",
+                            Mesh = arrayChunks[c],
+                        };
+                        if (isVistaWater)
+                        {
+                            node.SetMeta(VistaWaterBodyMeta, true);
+                        }
+                        if (material is not null)
+                        {
+                            node.MaterialOverride = material;
+                        }
+                        container.AddChild(node);
+                    }
+
+                    waterBounds = waterBounds is { } so_far ? so_far.Merge(bodyAabb) : bodyAabb;
                 }
 
-                container.AddChild(node);
                 emitted++;
                 fromFile++;
                 lowest = MathF.Min(lowest, body.BaseHeight);
-                waterBounds = waterBounds is { } so_far ? so_far.Merge(node.Mesh.GetAabb()) : node.Mesh.GetAabb();
 
             }
 

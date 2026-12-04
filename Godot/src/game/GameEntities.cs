@@ -1685,8 +1685,8 @@ public partial class GameEntities : Node3D
                     int dynSlot = Refii.Core.Engine_VisibilityOracle.Register(
                         Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop,
                         wb.GetCenter(),
-                        (wb.Size * 0.5f) + new Vector3(0.35f, 0.35f, 0.35f),
-                        nearGuardMetres: 6.0f,
+                        (wb.Size * 0.5f) + new Vector3(0.08f, 0.08f, 0.08f),
+                        nearGuardMetres: 1.0f,
                         farDistanceMetres: 10_000.0f);
                     if (dynSlot >= 0)
                     {
@@ -1807,7 +1807,7 @@ public partial class GameEntities : Node3D
                         Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
                         Aabb wb = propWorld * movedMesh.GetAabb();
                         Refii.Core.Engine_VisibilityOracle.UpdateBounds(
-                            dynMovedSlot, wb.GetCenter(), (wb.Size * 0.5f) + new Vector3(0.35f, 0.35f, 0.35f));
+                            dynMovedSlot, wb.GetCenter(), (wb.Size * 0.5f) + new Vector3(0.08f, 0.08f, 0.08f));
                     }
                 }
 
@@ -1950,8 +1950,11 @@ public partial class GameEntities : Node3D
                     bool shadowBleedPose = false;
                     if (measurable && !principal)
                     {
-                        Vector3 boundsCenter = rigAt + Vector3.Up;
-                        var boundsHalf = new Vector3(0.85f, 1.25f, 0.85f);
+                        bool isCharacterRig = !_clipAnimators.TryGetValue(
+                            entity.Address, out Refii.Animations.Engine_ClipAnimator? animForBounds) ||
+                            animForBounds.IsCharacterRig;
+                        (Vector3 boundsCenter, Vector3 boundsHalf) = ComputeSkinnedEntityWorldBounds(
+                            rigWorld, node.Mesh?.GetAabb(), isCharacterRig);
                         if (!_visibilitySlots.TryGetValue(entity.Address, out visSlot) || visSlot < 0)
                         {
                             visSlot = Refii.Core.Engine_VisibilityOracle.Register(
@@ -2020,13 +2023,18 @@ public partial class GameEntities : Node3D
                         }
                     }
 
-                    // Cull meshes & shadows on Hi-Z occluded or frustum-culled non-principal NPCs (shadows outside CVar bleed radius).
+                    // Cull meshes only when confirmed Hi-Z occluded behind solid geometry (Godot's native frustum
+                    // handles view-edge culling without false positives on swinging hanging signs), while suppressing
+                    // shadows on both occluded and frustum-culled casters whose sun-swept volume cannot reach view.
                     if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
                     {
-                        bool cullMesh = !principal && (oracleOccluded || oracleFrustumCulled);
-                        bool withinBleed = visSlot >= 0 && outdoorsInSunlight && shadowBleedRadius > 0f &&
-                            Refii.Core.Engine_VisibilityOracle.IsWithinShadowBleedRadius(visSlot, shadowBleedRadius);
-                        bool cullShadow = !principal && (oracleOccluded || oracleFrustumCulled) && !withinBleed;
+                        bool cullMesh = !principal && oracleOccluded;
+                        Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
+                        float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+                        bool sunShadowVisible = outdoorsInSunlight && visSlot >= 0 &&
+                            Refii.Core.Engine_VisibilityOracle.IsSunShadowPotentiallyVisible(
+                                visSlot, lightTravel, sunFarDepth, System.MathF.Min(shadowBleedRadius * 0.35f, 6.0f));
+                        bool cullShadow = !principal && (oracleOccluded || oracleFrustumCulled) && !sunShadowVisible;
                         SetOracleCullState(entity.Address, node, cullMesh, cullShadow);
                     }
 
@@ -2832,6 +2840,17 @@ public partial class GameEntities : Node3D
             if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
             {
                 bool parentCulled = !principalHolder && !IsPrincipal(child) && _oracleMeshCulled.Contains(parent);
+                if (parentCulled && node.Mesh is { } attachedMesh &&
+                    Refii.Core.Engine_VisibilityOracle.TryGetViewEye(0, out Vector3 camEye))
+                {
+                    Transform3D worldXform = node.IsInsideTree() ? node.GlobalTransform : placed;
+                    Aabb childWb = worldXform * attachedMesh.GetAabb();
+                    if (Refii.Core.Engine_VisibilityOracle.AabbSurfaceDistanceSquared(
+                            camEye, childWb.GetCenter(), childWb.Size * 0.5f) <= 2.25f)
+                    {
+                        parentCulled = false;
+                    }
+                }
                 SetOracleCullState(child, node, cullMesh: parentCulled, cullShadow: parentCulled);
             }
         }
@@ -7156,6 +7175,43 @@ public partial class GameEntities : Node3D
     /// <summary>Live count of non-principal NPCs and dynamic props currently mesh-culled by the Hi-Z oracle.</summary>
     public static int OracleMeshCulledCount => Current is { } current ? current._oracleMeshCulled.Count : 0;
 
+    /// <summary>
+    /// Computes conservative world-space bounds for a skinned entity from its actual mesh AABB
+    /// (merged with the standard humanoid capsule for character rigs, or padded +0.35 m for
+    /// non-character swinging props like shop signs, banners, and gates). Pure.
+    /// </summary>
+    public static (Vector3 Center, Vector3 HalfExtents) ComputeSkinnedEntityWorldBounds(
+        Transform3D rigWorld,
+        Aabb? meshLocalAabb,
+        bool isCharacterRig)
+    {
+        Vector3 rigAt = rigWorld.Origin;
+        Aabb? worldBox = null;
+        if (meshLocalAabb is { } local && local.Size.LengthSquared() > 1e-6f)
+        {
+            Aabb wb = rigWorld * local;
+            if (float.IsFinite(wb.Position.X) && float.IsFinite(wb.Size.X) && wb.Size.LengthSquared() < 1e6f)
+            {
+                worldBox = wb;
+            }
+        }
+
+        if (isCharacterRig)
+        {
+            var humanoid = new Aabb(rigAt + new Vector3(-0.85f, -0.25f, -0.85f), new Vector3(1.70f, 2.50f, 1.70f));
+            Aabb merged = worldBox.HasValue ? worldBox.Value.Merge(humanoid) : humanoid;
+            return (merged.GetCenter(), (merged.Size * 0.5f).Max(new Vector3(0.25f, 0.25f, 0.25f)));
+        }
+
+        if (worldBox.HasValue)
+        {
+            Aabb padded = worldBox.Value.Grow(0.35f);
+            return (padded.GetCenter(), (padded.Size * 0.5f).Max(new Vector3(0.25f, 0.25f, 0.25f)));
+        }
+
+        return (rigAt + Vector3.Up, new Vector3(0.85f, 1.25f, 0.85f));
+    }
+
     private void SetOracleCullState(uint address, MeshInstance3D node, bool cullMesh, bool cullShadow)
     {
         if (cullMesh)
@@ -7218,6 +7274,10 @@ public partial class GameEntities : Node3D
             Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale(),
             Refii.Lighting.Engine_LevelLighting.SunFarDepth);
 
+        Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
+        float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+        float localShadowBleed = System.MathF.Min(shadowBleedRadius * 0.35f, 6.0f);
+
         _staleNonSkeletonVisScratch.Clear();
         foreach (uint addr in _nonSkeletonVisAddrs)
         {
@@ -7235,11 +7295,11 @@ public partial class GameEntities : Node3D
             }
 
             Refii.Core.Engine_VisibilityOracle.VisibilityTier tier = Refii.Core.Engine_VisibilityOracle.Query(slot);
-            bool hideMesh = tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
-                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
-            bool withinBleed = outdoorsInSunlight && shadowBleedRadius > 0f &&
-                Refii.Core.Engine_VisibilityOracle.IsWithinShadowBleedRadius(slot, shadowBleedRadius);
-            bool hideShadow = hideMesh && !withinBleed;
+            bool hideMesh = tier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
+            bool sunShadowVisible = outdoorsInSunlight &&
+                Refii.Core.Engine_VisibilityOracle.IsSunShadowPotentiallyVisible(slot, lightTravel, sunFarDepth, localShadowBleed);
+            bool hideShadow = (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible;
             SetOracleCullState(addr, node, hideMesh, hideShadow);
         }
 

@@ -24,7 +24,7 @@ public static class Engine_VisibilityOracle
     public const float RapidTurnDegrees = 12.0f;
     public const float TeleportMetres = 3.0f;
     public const int RapidTurnBypassFrames = 3;
-    public const float DefaultNearGuardMetres = 5.0f;
+    public const float DefaultNearGuardMetres = 1.5f;
     public const float DefaultFarDistanceMetres = 40.0f;
     public const float DefaultSunShadowBleedRadiusMetres = 18.0f;
     public const float SunShadowBleedRadiusMetres = DefaultSunShadowBleedRadiusMetres;
@@ -647,14 +647,21 @@ public static class Engine_VisibilityOracle
                 }
 
                 bool gpuVisible = (wordBits & (1u << (i & 31))) != 0u;
-                bool nearGuard = IsWithinNearGuard(s.Center, s.NearGuardMetres);
+                bool nearGuard = IsWithinNearGuard(s.Center, s.HalfExtents, s.NearGuardMetres);
                 (s.OccludedFrames, _) = EvaluateHysteresisStep(
                     s.OccludedFrames, gpuVisible, nearGuard, bypassHiZ, SleepAfterFrames);
             }
         }
     }
 
-    private static bool IsWithinNearGuard(Vector3 center, float nearGuardMetres)
+    /// <summary>Squared distance from <paramref name="point"/> to the closest point on an axis-aligned box (0 when inside). Pure.</summary>
+    public static float AabbSurfaceDistanceSquared(Vector3 point, Vector3 center, Vector3 halfExtents)
+    {
+        Vector3 closest = point.Clamp(center - halfExtents, center + halfExtents);
+        return point.DistanceSquaredTo(closest);
+    }
+
+    private static bool IsWithinNearGuard(Vector3 center, Vector3 halfExtents, float nearGuardMetres)
     {
         if (nearGuardMetres <= 0f)
         {
@@ -664,13 +671,34 @@ public static class Engine_VisibilityOracle
         float guardSq = nearGuardMetres * nearGuardMetres;
         for (int v = 0; v < Views.Length; v++)
         {
-            if (Views[v].Active && Views[v].Eye.DistanceSquaredTo(center) <= guardSq)
+            if (Views[v].Active && AabbSurfaceDistanceSquared(Views[v].Eye, center, halfExtents) <= guardSq)
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>Tests a world AABB against all active shared frustums.</summary>
+    public static bool IsAabbInAnyView(Vector3 center, Vector3 halfExtents, float margin = 0.25f)
+    {
+        bool anyActive = false;
+        for (int v = 0; v < Views.Length; v++)
+        {
+            if (!Views[v].Active)
+            {
+                continue;
+            }
+
+            anyActive = true;
+            if (AabbIntersectsFrustum(Views[v].Planes, center, halfExtents, margin))
+            {
+                return true;
+            }
+        }
+
+        return !anyActive;
     }
 
     /// <summary>Tests an axis-aligned world box against outward-facing frustum planes (exact positive-vertex projection).</summary>
@@ -720,7 +748,8 @@ public static class Engine_VisibilityOracle
 
             bool anyView = false;
             bool inFrustum = false;
-            float minDistSq = float.PositiveInfinity;
+            float minCenterDistSq = float.PositiveInfinity;
+            float minSurfaceDistSq = float.PositiveInfinity;
             for (int v = 0; v < Views.Length; v++)
             {
                 ref readonly ViewState view = ref Views[v];
@@ -730,13 +759,19 @@ public static class Engine_VisibilityOracle
                 }
 
                 anyView = true;
-                float dSq = view.Eye.DistanceSquaredTo(s.Center);
-                if (dSq < minDistSq)
+                float centerDistSq = view.Eye.DistanceSquaredTo(s.Center);
+                if (centerDistSq < minCenterDistSq)
                 {
-                    minDistSq = dSq;
+                    minCenterDistSq = centerDistSq;
                 }
 
-                if (AabbIntersectsFrustum(view.Planes, s.Center, s.HalfExtents, 0.15f))
+                float surfaceDistSq = AabbSurfaceDistanceSquared(view.Eye, s.Center, s.HalfExtents);
+                if (surfaceDistSq < minSurfaceDistSq)
+                {
+                    minSurfaceDistSq = surfaceDistSq;
+                }
+
+                if (AabbIntersectsFrustum(view.Planes, s.Center, s.HalfExtents, 0.35f))
                 {
                     inFrustum = true;
                 }
@@ -770,7 +805,7 @@ public static class Engine_VisibilityOracle
                 }
             }
 
-            bool nearGuard = s.NearGuardMetres > 0f && minDistSq <= s.NearGuardMetres * s.NearGuardMetres;
+            bool nearGuard = s.NearGuardMetres > 0f && minSurfaceDistSq <= s.NearGuardMetres * s.NearGuardMetres;
             if (nearGuard)
             {
                 s.OccludedFrames = 0;
@@ -789,7 +824,7 @@ public static class Engine_VisibilityOracle
 
             justWokeUp = s.WasCulled;
             s.WasCulled = false;
-            VisibilityTier resolved = minDistSq > s.FarDistanceSq ? VisibilityTier.VisibleFar : VisibilityTier.VisibleNear;
+            VisibilityTier resolved = minCenterDistSq > s.FarDistanceSq ? VisibilityTier.VisibleFar : VisibilityTier.VisibleNear;
             s.LastTier = resolved;
             return resolved;
         }
@@ -829,13 +864,123 @@ public static class Engine_VisibilityOracle
             float maxDistSq = radiusMetres * radiusMetres;
             for (int v = 0; v < Views.Length; v++)
             {
-                if (Views[v].Active && Views[v].Eye.DistanceSquaredTo(s.Center) <= maxDistSq)
+                if (Views[v].Active && AabbSurfaceDistanceSquared(Views[v].Eye, s.Center, s.HalfExtents) <= maxDistSq)
                 {
                     return true;
                 }
             }
 
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Computes the world AABB of an object's cast directional shadow extruded along <paramref name="lightTravelWorld"/>
+    /// (normalized direction from sun/moon toward ground; Y &lt; 0 when the light is above the horizon). Pure.
+    /// </summary>
+    public static Aabb ComputeSunSweptShadowAabb(
+        Vector3 center,
+        Vector3 halfExtents,
+        Vector3 lightTravelWorld,
+        float maxShadowLengthMetres)
+    {
+        Vector3 min = center - halfExtents;
+        Vector3 max = center + halfExtents;
+        Aabb baseBox = new(min, max - min);
+        if (maxShadowLengthMetres <= 0f || lightTravelWorld.LengthSquared() < 1e-6f)
+        {
+            return baseBox;
+        }
+
+        Vector3 dir = lightTravelWorld.Normalized();
+        float boxHeight = MathF.Max(halfExtents.Y * 2.0f, 1.0f);
+        float sinElev = MathF.Max(-dir.Y, 0.20f);
+        float castLen = MathF.Min(maxShadowLengthMetres, MathF.Max(boxHeight / sinElev, boxHeight * 1.5f));
+        Vector3 offset = dir * castLen;
+        return baseBox.Merge(new Aabb(min + offset, max - min));
+    }
+
+    /// <summary>
+    /// Pure test of whether a directional shadow cast by an AABB can reach a camera frustum
+    /// within <paramref name="sunFarDepth"/>.
+    /// </summary>
+    public static bool IsSunShadowPotentiallyVisibleForFrustum(
+        ReadOnlySpan<Plane> frustumPlanes,
+        Vector3 eye,
+        Vector3 center,
+        Vector3 halfExtents,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float localBleedMetres)
+    {
+        if (sunFarDepth <= 0f)
+        {
+            return false;
+        }
+
+        float surfaceDistSq = AabbSurfaceDistanceSquared(eye, center, halfExtents);
+        if (surfaceDistSq > sunFarDepth * sunFarDepth)
+        {
+            return false;
+        }
+
+        if (localBleedMetres > 0f && surfaceDistSq <= localBleedMetres * localBleedMetres)
+        {
+            return true;
+        }
+
+        float maxExtent = MathF.Max(halfExtents.X, MathF.Max(halfExtents.Y, halfExtents.Z));
+        float maxCast = MathF.Min(sunFarDepth, MathF.Max(20f, maxExtent * 10.0f));
+        Aabb swept = ComputeSunSweptShadowAabb(center, halfExtents, lightTravelWorld, maxCast);
+        return AabbIntersectsFrustum(frustumPlanes, swept.GetCenter(), swept.Size * 0.5f, 0.5f);
+    }
+
+    /// <summary>
+    /// Returns true if the directional shadow cast by <paramref name="slot"/> can possibly reach any
+    /// active camera view within CVar <paramref name="sunFarDepth"/>.
+    /// </summary>
+    public static bool IsSunShadowPotentiallyVisible(
+        int slot,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float localBleedMetres)
+    {
+        if (sunFarDepth <= 0f || (uint)slot >= MaxSlots)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            ref readonly SlotEntry s = ref Slots[slot];
+            if (!s.Active)
+            {
+                return false;
+            }
+
+            bool anyView = false;
+            for (int v = 0; v < Views.Length; v++)
+            {
+                if (!Views[v].Active)
+                {
+                    continue;
+                }
+
+                anyView = true;
+                if (IsSunShadowPotentiallyVisibleForFrustum(
+                        Views[v].Planes,
+                        Views[v].Eye,
+                        s.Center,
+                        s.HalfExtents,
+                        lightTravelWorld,
+                        sunFarDepth,
+                        localBleedMetres))
+                {
+                    return true;
+                }
+            }
+
+            return !anyView;
         }
     }
 

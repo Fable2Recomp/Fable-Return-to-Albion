@@ -470,6 +470,10 @@ public partial class Engine_LightShadowBudget : Node
 		int capsuleCount = 0;
 		ReadOnlySpan<Engine_VolumetricLightShafts.VolumetricCapsule> capsuleSpan = default;
 
+		float fogRangeCap = MaxLightDistance > 0f
+			? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
+			: Engine_VolumetricLightShafts.MaxFogRangeMetres;
+
 		if (reuseRanking &&
 			_cachedShaftValid &&
 			_cachedShaftMax == maxShafts &&
@@ -521,7 +525,7 @@ public partial class Engine_LightShadowBudget : Node
 				}
 
 				float dist = eye.DistanceTo(f.At);
-				float maxDist = Engine_VolumetricLightShafts.MaxFogRangeMetres + f.Range;
+				float maxDist = fogRangeCap + f.Range;
 				float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
 				float liveEnergy = f.Node.LightEnergy * distFade;
 				if (liveEnergy <= 0.0001f)
@@ -609,9 +613,8 @@ public partial class Engine_LightShadowBudget : Node
 			}
 
 			float dist = eye.DistanceTo(f.At);
-			float maxDist = Engine_VolumetricLightShafts.MaxFogRangeMetres + f.Range;
-			bool inFrustum = NearEligible(dist, f.Range) ||
-				(frustum.Length >= 6 && SphereInView(frustum, frustum.Length, f.At, f.Range + LightFrustumMargin));
+			float maxDist = fogRangeCap + f.Range;
+			bool inFrustum = frustum.Length < 6 || IsPlacedLightEligibleForView(frustum, frustum.Length, f.At, f.Range);
 			if (dist > maxDist || !inFrustum)
 			{
 				continue;
@@ -678,7 +681,7 @@ public partial class Engine_LightShadowBudget : Node
 			}
 
 			float dist = eye.DistanceTo(f.At);
-			float maxDist = Engine_VolumetricLightShafts.MaxFogRangeMetres + f.Range;
+			float maxDist = fogRangeCap + f.Range;
 			float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
 			float liveEnergy = f.Node.LightEnergy * distFade;
 			if (liveEnergy <= 0.0001f)
@@ -853,19 +856,19 @@ public partial class Engine_LightShadowBudget : Node
 			if (f.InTree)
 			{
 				f.At = f.Node.GlobalPosition;
-				float r = MathF.Max(0.5f, f.Range);
-				var halfExt = new Vector3(r, r, r);
+				(float probeHalf, float nearGuard) = ComputeLightHiZProbe(f.Range);
+				var halfExt = new Vector3(probeHalf, probeHalf, probeHalf);
 				if (f.VisibilitySlot < 0)
 				{
 					f.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
 						Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Light,
 						f.At,
 						halfExt,
-						nearGuardMetres: r + 2.0f);
+						nearGuardMetres: nearGuard);
 				}
 				else
 				{
-					Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, f.At, halfExt, r + 2.0f);
+					Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, f.At, halfExt, nearGuard);
 				}
 
 				// Treat a light whose budget eviction fade target is 0 as not currently held on, so
@@ -1385,7 +1388,18 @@ public partial class Engine_LightShadowBudget : Node
 	private static ref ulong ShadowSeenOf(ref Fixture f, int view) =>
 		ref (view == 0 ? ref f.ShadowSeen0 : ref f.ShadowSeen1);
 
-	/// <summary>Returns true when a fixture's light influence sphere is confirmed behind solid walls by the Hi-Z oracle.</summary>
+	/// <summary>
+	/// Computes tight physical Hi-Z probe half-extents and AABB-surface near-guard for a placed light
+	/// without arbitrary indoor/outdoor restrictions (lights behind open windows/doorways pass Hi-Z,
+	/// while lights behind solid windowless walls stay occluded even when near the exterior wall). Pure.
+	/// </summary>
+	public static (float ProbeHalfExtent, float NearGuardMetres) ComputeLightHiZProbe(float range)
+	{
+		float probeHalf = Math.Clamp(MathF.Max(0.5f, range) * 0.30f, 0.65f, 2.25f);
+		return (probeHalf, 0.75f);
+	}
+
+	/// <summary>Returns true when a fixture's light core probe is confirmed behind solid walls by the Hi-Z oracle.</summary>
 	public static bool IsFixtureOccludedByOracle(int visibilitySlot) =>
 		visibilitySlot >= 0 &&
 		Refii.Core.Engine_VisibilityOracle.Query(visibilitySlot) ==

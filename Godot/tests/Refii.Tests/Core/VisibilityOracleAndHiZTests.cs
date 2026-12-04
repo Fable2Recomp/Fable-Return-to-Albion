@@ -1,6 +1,8 @@
 using GdUnit4;
 using Godot;
 using Refii.Core;
+using Refii.Game;
+using Refii.Level;
 using Refii.Lighting;
 using static GdUnit4.Assertions;
 
@@ -283,5 +285,93 @@ public class VisibilityOracleAndHiZTests
             Engine_VisibilityOracle.FreezeCamera = false;
             Engine_VisibilityOracle.Clear();
         }
+    }
+
+    [TestCase]
+    public void AabbSurfaceNearGuard_ProtectsTouchingLargeBoxesWhileAllowingBehindWallInteriorCulling()
+    {
+        // Large building center is 10 m away, yet its front wall surface is only 0.5 m from eye.
+        float touchingSq = Engine_VisibilityOracle.AabbSurfaceDistanceSquared(
+            Vector3.Zero,
+            new Vector3(0f, 0f, -10f),
+            new Vector3(12f, 8f, 9.5f));
+        AssertThat(touchingSq).IsLessEqual(0.26f);
+
+        // Interior chair 3 m behind an exterior wall: surface is 3.0 m away (> 1.0 m prop near-guard).
+        float interiorSq = Engine_VisibilityOracle.AabbSurfaceDistanceSquared(
+            Vector3.Zero,
+            new Vector3(0f, 0f, -4.0f),
+            new Vector3(0.5f, 0.5f, 1.0f));
+        AssertThat(interiorSq).IsGreater(8.9f);
+
+        AssertThat(Engine_StaticHiZCuller.PropAabbPadMetres).IsLessEqual(0.15f);
+        AssertThat(Engine_StaticHiZCuller.PropNearGuardMetres).IsLessEqual(1.5f);
+        AssertThat(Engine_StaticHiZCuller.PrimaryTerrainNearGuardMetres).IsLessEqual(10.0f);
+    }
+
+    [TestCase]
+    public void SunSweptShadowCulling_PreservesShadowsEnteringFrustumAndRejectsOutOfViewCasters()
+    {
+        Plane[] frustum = FrontViewFrustum();
+        Vector3 eye = Vector3.Zero;
+
+        // Building behind near plane at z = +12 m (center), height 10 m; sun shining -Z toward frustum -> shadow enters frustum.
+        bool entersView = Engine_VisibilityOracle.IsSunShadowPotentiallyVisibleForFrustum(
+            frustum,
+            eye,
+            center: new Vector3(0f, 5f, 12f),
+            halfExtents: new Vector3(4f, 5f, 2f),
+            lightTravelWorld: new Vector3(0f, -0.5f, -0.866f),
+            sunFarDepth: 120f,
+            localBleedMetres: 4f);
+        AssertThat(entersView).IsTrue();
+
+        // Same behind-camera prop with sun shining +Z away from frustum -> shadow travels away -> culled!
+        bool leavesView = Engine_VisibilityOracle.IsSunShadowPotentiallyVisibleForFrustum(
+            frustum,
+            eye,
+            center: new Vector3(0f, 2f, 15f),
+            halfExtents: new Vector3(1.5f, 2f, 1.5f),
+            lightTravelWorld: new Vector3(0f, -0.5f, 0.866f),
+            sunFarDepth: 120f,
+            localBleedMetres: 4f);
+        AssertThat(leavesView).IsFalse();
+
+        // Outside sun_shadow_distance CVar -> always culled.
+        bool beyondSunDistance = Engine_VisibilityOracle.IsSunShadowPotentiallyVisibleForFrustum(
+            frustum,
+            eye,
+            center: new Vector3(0f, 2f, -150f),
+            halfExtents: new Vector3(2f, 2f, 2f),
+            lightTravelWorld: new Vector3(0f, -1f, 0f),
+            sunFarDepth: 120f,
+            localBleedMetres: 4f);
+        AssertThat(beyondSunDistance).IsFalse();
+
+        // Disabled sun shadows (sunFarDepth <= 0) -> always culled.
+        AssertThat(Engine_VisibilityOracle.IsSunShadowPotentiallyVisibleForFrustum(
+            frustum, eye, new Vector3(0f, 0f, -10f), Vector3.One, Vector3.Down, 0f, 10f)).IsFalse();
+    }
+
+    [TestCase]
+    public void SkinnedEntityWorldBounds_CapturesHangingSignGeometryBelowPivotAndCharacterCapsule()
+    {
+        Transform3D pivotAt = new(Basis.Identity, new Vector3(10f, 4f, -5f));
+        // Swinging hanging sign mesh extends 3.2 m DOWN below its top bracket pivot (y = -3.2 .. -0.2).
+        var signLocal = new Aabb(new Vector3(-0.6f, -3.2f, -0.2f), new Vector3(1.2f, 3.0f, 0.4f));
+
+        (Vector3 signCenter, Vector3 signHalf) = GameEntities.ComputeSkinnedEntityWorldBounds(
+            pivotAt, signLocal, isCharacterRig: false);
+        // Bottom of sign must reach below y = 0.8 m (well below the old hardcoded rigAt + 1m box!)
+        AssertThat(signCenter.Y - signHalf.Y).IsLess(0.6f);
+        AssertThat(signCenter.Y + signHalf.Y).IsGreater(3.9f);
+
+        // Character rig merges real mesh with standard humanoid capsule so tiny pose AABBs stay safe.
+        var tinyLocal = new Aabb(new Vector3(-0.1f, 0.0f, -0.1f), new Vector3(0.2f, 0.2f, 0.2f));
+        (Vector3 npcCenter, Vector3 npcHalf) = GameEntities.ComputeSkinnedEntityWorldBounds(
+            pivotAt, tinyLocal, isCharacterRig: true);
+        AssertThat(npcHalf.X).IsGreaterEqual(0.84f);
+        AssertThat(npcHalf.Y).IsGreaterEqual(1.24f);
+        AssertThat(npcCenter.Y).IsGreater(4.5f);
     }
 }

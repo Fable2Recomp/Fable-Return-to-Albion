@@ -318,6 +318,8 @@ public static class Engine_LevelLighting
 			? Basis.LookingAt(-toward, MathF.Abs(toward.Y) > 0.99f ? Vector3.Forward : Vector3.Up)
 			: SunBasis(frame.LightDirection);
 		var aimed = new Transform3D(basis, Vector3.Zero);
+		Vector3 travelWorld = -aimed.Basis.Z;
+		ActiveDirectionalLightTravelWorld = travelWorld.LengthSquared() > 1e-8f ? travelWorld.Normalized() : Vector3.Down;
 		bool inTree = light.IsInsideTree();
 		Transform3D currentTransform = inTree ? light.GlobalTransform : light.Transform;
 		// Smooth display-rate sun rotation driven by SunClockInterpolator (zero 0.085 deg step jumps;
@@ -336,6 +338,9 @@ public static class Engine_LevelLighting
 	private static float _reportedEnergy = float.NaN;
 	private static bool _reportedShadow;
 	private static float _reportedAmbient = float.NaN;
+
+	/// <summary>Normalized world-space travel vector of the active directional sun/moon light (points from sky toward ground).</summary>
+	public static Vector3 ActiveDirectionalLightTravelWorld { get; private set; } = Vector3.Down;
 
 	/// <summary>
 	/// Prints the directional light and the ambient floor whenever either moves materially.
