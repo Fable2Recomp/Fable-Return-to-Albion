@@ -19,17 +19,31 @@ namespace Refii.Game;
 public partial class GameDevMenu : CanvasLayer
 {
 	/// <summary>
-	/// True while a dev-menu text field has the keyboard, so typing a filter does not walk the
-	/// hero — <see cref="GameInput"/> drops its keyboard buttons while this holds.
+	/// True while a dev-menu text field or interactive menu window has the keyboard, so typing or
+	/// clicking controls does not walk the hero — <see cref="GameInput"/> drops keyboard buttons while this holds.
 	/// </summary>
 	public static bool KeyboardCaptured { get; private set; }
+
+	/// <summary>
+	/// True while the dev menu is capturing all mouse and keyboard input away from the game
+	/// (whenever open and unpinned, or open, pinned, and focused).
+	/// </summary>
+	public static bool BlocksInput { get; private set; }
 
 	/// <summary>Whether the menu's window is open — the one embedded window, which wants the cursor.</summary>
 	public static bool WindowOpen { get; private set; }
 
+	/// <summary>Pure input-blocking policy for headless unit testing.</summary>
+	public static bool ShouldBlockGameInput(bool windowOpen, bool pinned, bool windowHasFocus) =>
+		windowOpen && (!pinned || windowHasFocus);
+
 	private readonly List<GameDevTab> _tabs = new();
 	private readonly Dictionary<GameDevTab, double> _sinceRefresh = new();
 	private TabContainer? _container;
+	private Control? _clickCatcher;
+	private CheckBox? _pin;
+	private Label? _hint;
+	private bool _pinned;
 
 	/// <summary>
 	/// A real (embedded) window: dragged by its title bar, resized from any edge or corner,
@@ -55,6 +69,27 @@ public partial class GameDevMenu : CanvasLayer
 		}
 
 		Vector2I screen = (Vector2I)GetViewport().GetVisibleRect().Size;
+
+		_clickCatcher = new Control
+		{
+			AnchorLeft = 0f, AnchorTop = 0f, AnchorRight = 1f, AnchorBottom = 1f,
+			MouseFilter = Control.MouseFilterEnum.Stop,
+			Visible = false,
+		};
+		_clickCatcher.GuiInput += @event =>
+		{
+			if (@event is InputEventMouseButton
+				{
+					Pressed: true,
+					ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle,
+				})
+			{
+				Close();
+				_clickCatcher.AcceptEvent();
+			}
+		};
+		AddChild(_clickCatcher);
+
 		_window = new Window
 		{
 			Title = "Dev menu   ·   F6 close   ·   F5 spot check",
@@ -74,6 +109,19 @@ public partial class GameDevMenu : CanvasLayer
 			if (IsToggle(@event))
 			{
 				Close();
+				_window.SetInputAsHandled();
+			}
+			else if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
+			{
+				if (_window.GuiGetFocusOwner() is Control focused && focused is LineEdit or TextEdit or CodeEdit)
+				{
+					focused.ReleaseFocus();
+				}
+				else
+				{
+					Close();
+				}
+
 				_window.SetInputAsHandled();
 			}
 		};
@@ -97,8 +145,35 @@ public partial class GameDevMenu : CanvasLayer
 		margin.AddThemeConstantOverride("margin_bottom", 8);
 		_window.AddChild(margin);
 
+		var rootCol = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+		rootCol.AddThemeConstantOverride("separation", 4);
+		margin.AddChild(rootCol);
+
+		var headerBar = new HBoxContainer();
+		headerBar.AddThemeConstantOverride("separation", 8);
+		_pin = new CheckBox
+		{
+			Text = "Pin (keep open while playing)",
+			ButtonPressed = _pinned,
+		};
+		_pin.Toggled += pressed =>
+		{
+			_pinned = pressed;
+			UpdateChromeState();
+		};
+		headerBar.AddChild(_pin);
+		headerBar.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+		_hint = new Label
+		{
+			Modulate = new Color(0.68f, 0.74f, 0.8f),
+		};
+		_hint.AddThemeFontSizeOverride("font_size", 12);
+		headerBar.AddChild(_hint);
+		rootCol.AddChild(headerBar);
+
 		_container = new TabContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
-		margin.AddChild(_container);
+		rootCol.AddChild(_container);
+		UpdateChromeState();
 
 		Add(new GameDevTabFrame());
 		Add(new GameDevTabPhases());
@@ -115,7 +190,8 @@ public partial class GameDevMenu : CanvasLayer
 		Add(new GameDevTabScene());
 		Add(new GameDevTabErrors());
 		Add(new GameDevTabLog());
-		Add(new GameDevTabCvars());
+		Add(new GameDevTabSettings());
+		Add(new GameDevTabLua());
 
 		// The game's own Tracy capture. With `tracy` off the one tab says how to turn it on;
 		// GameSession, an earlier sibling, has already read the setting by now.
@@ -145,6 +221,26 @@ public partial class GameDevMenu : CanvasLayer
 
 	private bool Open => IsOpen;
 
+	private void UpdateChromeState()
+	{
+		if (_clickCatcher is not null)
+		{
+			_clickCatcher.Visible = IsOpen && !_pinned;
+		}
+
+		if (_hint is not null)
+		{
+			_hint.Text = _pinned
+				? "Pinned — click game to play, F6 to close"
+				: "Click outside, Esc, or F6 to close";
+		}
+
+		bool hasFocus = _window is not null && _window.HasFocus();
+		BlocksInput = ShouldBlockGameInput(IsOpen, _pinned, hasFocus);
+		KeyboardCaptured = BlocksInput ||
+			(IsOpen && hasFocus && _window!.GuiGetFocusOwner() is LineEdit or TextEdit or CodeEdit);
+	}
+
 	private void Close()
 	{
 		if (_window is null)
@@ -153,8 +249,15 @@ public partial class GameDevMenu : CanvasLayer
 		}
 
 		_window.Hide();
+		if (_clickCatcher is not null)
+		{
+			_clickCatcher.Visible = false;
+		}
+
 		WindowOpen = false;
+		BlocksInput = false;
 		KeyboardCaptured = false;
+		GameInput.ReleasePlayButtons();
 	}
 
 	public override void _Input(InputEvent @event)
@@ -180,7 +283,17 @@ public partial class GameDevMenu : CanvasLayer
 		else
 		{
 			_window.Show();
+			_window.GrabFocus();
 			WindowOpen = true;
+			if (_clickCatcher is not null)
+			{
+				_clickCatcher.Visible = !_pinned;
+			}
+
+			BlocksInput = ShouldBlockGameInput(true, _pinned, true);
+			KeyboardCaptured = BlocksInput;
+			GameInput.ReleasePlayButtons();
+			UpdateChromeState();
 			foreach (GameDevTab tab in _tabs)
 			{
 				_sinceRefresh[tab] = double.MaxValue;
@@ -190,7 +303,12 @@ public partial class GameDevMenu : CanvasLayer
 	}
 
 	/// <summary>Releases keyboard capture when the scene owning the diagnostic window ends.</summary>
-	public override void _ExitTree() => KeyboardCaptured = false;
+	public override void _ExitTree()
+	{
+		WindowOpen = false;
+		BlocksInput = false;
+		KeyboardCaptured = false;
+	}
 
 	public override void _Process(double delta)
 	{
@@ -199,8 +317,10 @@ public partial class GameDevMenu : CanvasLayer
 			return;
 		}
 
-		KeyboardCaptured = _window!.HasFocus() &&
-			_window.GuiGetFocusOwner() is LineEdit or TextEdit;
+		bool hasFocus = _window!.HasFocus();
+		BlocksInput = ShouldBlockGameInput(true, _pinned, hasFocus);
+		KeyboardCaptured = BlocksInput ||
+			(hasFocus && _window.GuiGetFocusOwner() is LineEdit or TextEdit or CodeEdit);
 
 		foreach (GameDevTab tab in _tabs)
 		{

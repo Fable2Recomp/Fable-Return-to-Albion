@@ -399,7 +399,7 @@ public static class RuntimeConfig
     /// they must not be written either: retiring them hides them AND stops them being written,
     /// because `ShouldWriteCVar` is this same predicate.
     /// </summary>
-    private static bool IsRetiredNativeCategory(string category) =>
+    internal static bool IsRetiredNativeCategory(string category) =>
         category is "UI/Window" or "UI/Presenter" or "UI/D3D12"
             or "GPU" or "GPU/Shader" or "GPU/D3D12"
             or "Input" or "Input/Keybinds" or "Audio";

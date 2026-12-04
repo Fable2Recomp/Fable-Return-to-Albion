@@ -350,6 +350,103 @@ public sealed class Fable2Title : Engine_TitleGame
 		yield return new GameDevTabGuest();
 	}
 
+	public override Refii.Game.GameDevLuaTitleKit DevLuaKit() => DevKit;
+
+	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = new(
+		Presets: new Refii.Game.GameDevLuaPreset[]
+		{
+			new(
+				"god_mode", "Hero & Combat", "God Mode",
+				"Toggle invulnerability on the hero (Debug.SetHeroGodMode).",
+				"Debug.SetHeroGodMode(true); return 'Hero God Mode ON'",
+				"Debug.SetHeroGodMode(false); return 'Hero God Mode OFF'"),
+			new(
+				"full_heal", "Hero & Combat", "Full Heal",
+				"Restore hero health to maximum.",
+				"local h = Refii.player_hero(1) or (QuestManager and QuestManager.HeroEntity and Refii.handle(QuestManager.HeroEntity))\n" +
+				"assert(h, 'no active hero')\n" +
+				"local _, max = Refii.health(h)\n" +
+				"assert(max, 'health unavailable')\n" +
+				"Refii.set_health(h, max)\n" +
+				"return 'Healed to ' .. tostring(max)"),
+			new(
+				"give_gold", "Hero & Combat", "+10,000 Gold",
+				"Add 10,000 gold to player 1's hero.",
+				"local h = Refii.player_hero(1); assert(h, 'no active hero'); Refii.give_gold(h, 10000); return 'Gold: ' .. tostring(Refii.gold(h))"),
+			new(
+				"give_xp", "Hero & Combat", "+10,000 All XP",
+				"Add 10,000 General, Strength, Skill, and Will experience.",
+				"local h = Refii.player_hero(1); assert(h, 'no active hero')\n" +
+				"for pool = 0, 3 do Refii.give_experience(h, pool, 10000) end\n" +
+				"return 'Added 10,000 XP to all 4 pools'"),
+			new(
+				"hero_pos", "Hero & Combat", "Print Hero Position",
+				"Print the hero entity address and current coordinates.",
+				"local h = QuestManager.HeroEntity; assert(h, 'no QuestManager.HeroEntity')\n" +
+				"local p = h:GetPosition()\n" +
+				"print(string.format('hero=0x%X pos=(%.3f, %.3f, %.3f)', Refii.handle(h) or 0, p:GetX(), p:GetY(), p:GetZ()))"),
+			new(
+				"time_dawn", "World & Time", "Dawn (06:00)",
+				"Set world time of day to 06:00.",
+				"Refii.set_time_of_day(6); return 'Time set to 06:00'"),
+			new(
+				"time_noon", "World & Time", "Noon (12:00)",
+				"Set world time of day to 12:00.",
+				"Refii.set_time_of_day(12); return 'Time set to 12:00'"),
+			new(
+				"time_dusk", "World & Time", "Dusk (18:00)",
+				"Set world time of day to 18:00.",
+				"Refii.set_time_of_day(18); return 'Time set to 18:00'"),
+			new(
+				"time_night", "World & Time", "Midnight (00:00)",
+				"Set world time of day to 00:00.",
+				"Refii.set_time_of_day(0); return 'Time set to 00:00'"),
+			new(
+				"free_cam", "World & Time", "Free Camera",
+				"Toggle debug free camera (Debug.SetUseFreeCamera).",
+				"Debug.SetUseFreeCamera(true); return 'Free Camera ON'",
+				"Debug.SetUseFreeCamera(false); return 'Free Camera OFF'"),
+			new(
+				"ai_scripts", "World & Time", "AI Scripts",
+				"Toggle NPC AI script updates (Debug.SetUpdateAIScripts).",
+				"Debug.SetUpdateAIScripts(true); return 'AI Scripts ON'",
+				"Debug.SetUpdateAIScripts(false); return 'AI Scripts OFF'",
+				DefaultOn: true),
+		},
+		Spawns: new Refii.Game.GameDevLuaSpawnOption[]
+		{
+			new("CreatureBalverine", "Balverine"),
+			new("CreatureBandit", "Bandit"),
+			new("CreatureHobbe", "Hobbe"),
+			new("CreatureLuciensGuard", "Lucien's Guard"),
+			new("CreatureHollowMan", "Hollow Man"),
+			new("CreatureBeetle", "Beetle"),
+			new("CreatureTroll", "Troll"),
+			new("CreatureBanshee", "Banshee"),
+		},
+		BuildSpawnChunk: recordName =>
+		{
+			string literal = Refii.Mods.ModLuaLane.Literal(recordName.Trim());
+			return
+				"local h = QuestManager.HeroEntity; assert(h, 'no QuestManager.HeroEntity')\n" +
+				"local p = h:GetPosition()\n" +
+				"local rec = " + literal + "\n" +
+				"_G._RefiiDevSpawns = _G._RefiiDevSpawns or {}\n" +
+				"local idx = #_G._RefiiDevSpawns + 1\n" +
+				"local ent = Debug.CreateEntityAtPosition(rec, 'RefiiDevSpawn_' .. idx, CVector3(p:GetX() + 3.0, p:GetY() + 2.0, p:GetZ()))\n" +
+				"assert(ent, 'spawn failed for ' .. rec)\n" +
+				"_G._RefiiDevSpawns[idx] = ent\n" +
+				"return 'Spawned ' .. rec .. ' #' .. idx";
+		},
+		ClearSpawnsChunk:
+			"local list = _G._RefiiDevSpawns or {}\n" +
+			"local n = 0\n" +
+			"for _, ent in ipairs(list) do\n" +
+			"\tif ent and ent:IsAlive() then ent:Destroy(); n = n + 1 end\n" +
+			"end\n" +
+			"_G._RefiiDevSpawns = {}\n" +
+			"return 'Despawned ' .. n .. ' dev entity(ies)'");
+
 	public override uint? PlayerBuilding(int player) =>
 		player == 2 ? Fable2Bridge.PlayerTwoBuilding() : Fable2Bridge.HeroBuilding();
 

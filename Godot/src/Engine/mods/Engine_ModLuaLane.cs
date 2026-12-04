@@ -36,6 +36,13 @@ public static class ModLuaLane
 	public const string Answer = "answer";
 	public const string Watch = "watch";
 	public const string Hello = "hello";
+	public const string Console = "console";
+
+	/// <summary>Raised on the main thread when the game VM's F6 Lua console emits output via <c>refii.console</c>.</summary>
+	public static event Action<string>? ConsoleReceived;
+
+	/// <summary>Dispatches a <c>refii.console</c> payload received by <see cref="RefiiHost"/>.</summary>
+	public static void DispatchConsole(string payload) => ConsoleReceived?.Invoke(payload);
 
 	/// <summary>How many values one answer carries (the preamble's <c>_godot_call</c> keeps five).</summary>
 	public const int AnswerValues = 5;

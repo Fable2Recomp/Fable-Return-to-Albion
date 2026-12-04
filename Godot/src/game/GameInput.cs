@@ -125,9 +125,12 @@ public partial class GameInput : Node
 		// button while it is up, so the mods see releases then.
 		using (Refii.Core.Engine_FramePhases.Measure("input.mods"))
 		{
-			Refii.Mods.ModInput.Pump(devices && !GamePhotoMode.Active && !Engine_TitleGame.Active.InteractionOwnsDevices);
+			Refii.Mods.ModInput.Pump(devices && !GameDevMenu.BlocksInput && !GamePhotoMode.Active && !Engine_TitleGame.Active.InteractionOwnsDevices);
 		}
 	}
+
+	/// <summary>Releases any mouse buttons held during play so closing an overlay cannot trigger an attack.</summary>
+	public static void ReleasePlayButtons() => PlayButtons.ReleaseAll();
 
 	public static void ReleaseForPhotoMode()
 	{
@@ -271,6 +274,12 @@ public partial class GameInput : Node
 
 		// A rebind row capturing a press takes it before the menus, the pointer and the guest.
 		if (ObserveControllerEvent(@event))
+		{
+			return;
+		}
+
+		// While the F6 dev menu owns input, block mouse and keyboard events from the game UI and camera.
+		if (GameDevMenu.BlocksInput && @event is InputEventMouse or InputEventKey)
 		{
 			return;
 		}

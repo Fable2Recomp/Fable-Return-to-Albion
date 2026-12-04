@@ -295,6 +295,77 @@ public sealed class Fable3Title : Engine_TitleGame
 	public override Refii.Level.DynamicWeatherRule? WeatherRule(Refii.Level.LevelEntry level) =>
 		Refii.Level.DynamicWeatherRule.Theme with { Reason = "fable 3 states precipitation in its theme block" };
 
+	public override Refii.Game.GameDevLuaTitleKit DevLuaKit() => DevKit;
+
+	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = new(
+		Presets: new Refii.Game.GameDevLuaPreset[]
+		{
+			new(
+				"god_mode", "Hero & Combat", "God Mode (Invulnerable)",
+				"Toggle invulnerability on the local hero (Refii.set_invulnerable).",
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.set_invulnerable(h, true); return 'God Mode ON'",
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.set_invulnerable(h, false); return 'God Mode OFF'"),
+			new(
+				"full_heal", "Hero & Combat", "Full Heal",
+				"Restore local hero health to maximum.",
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); local _, max = Refii.health(h); Refii.set_health(h, max); return 'Healed to ' .. tostring(max)"),
+			new(
+				"give_gold", "Hero & Combat", "+10,000 Gold",
+				"Add 10,000 gold to the local hero.",
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_gold(h, 10000); return 'Gold: ' .. tostring(Refii.gold(h))"),
+			new(
+				"give_seals", "Hero & Combat", "+100 Guild Seals",
+				"Add 100 Guild Seals to the local hero.",
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_guild_seals(h, 100); return 'Guild Seals: ' .. tostring(Refii.guild_seals(h))"),
+			new(
+				"hero_pos", "Hero & Combat", "Print Hero Position",
+				"Print the local hero's world coordinates.",
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); local x, y, z = Refii.position(h); print(string.format('hero=%s pos=(%.3f, %.3f, %.3f)', tostring(h), x, y, z))"),
+			new(
+				"time_dawn", "World & Time", "Dawn (06:00)",
+				"Set time of day to 06:00.",
+				"Refii.set_time_of_day(6); return 'Time set to 06:00'"),
+			new(
+				"time_noon", "World & Time", "Noon (12:00)",
+				"Set time of day to 12:00.",
+				"Refii.set_time_of_day(12); return 'Time set to 12:00'"),
+			new(
+				"time_dusk", "World & Time", "Dusk (18:00)",
+				"Set time of day to 18:00.",
+				"Refii.set_time_of_day(18); return 'Time set to 18:00'"),
+			new(
+				"time_night", "World & Time", "Midnight (00:00)",
+				"Set time of day to 00:00.",
+				"Refii.set_time_of_day(0); return 'Time set to 00:00'"),
+		},
+		Spawns: new Refii.Game.GameDevLuaSpawnOption[]
+		{
+			new("CreatureHobbe", "Hobbe"),
+			new("CreatureBalverine", "Balverine"),
+			new("CreatureHollowMan", "Hollow Man"),
+			new("CreatureMercenary", "Mercenary"),
+		},
+		BuildSpawnChunk: recordName =>
+		{
+			string literal = Refii.Mods.ModLuaLane.Literal(recordName.Trim());
+			return
+				"local h = Refii.local_hero(); assert(h, 'no local hero')\n" +
+				"local x, y, z = Refii.position(h)\n" +
+				"local rec = " + literal + "\n" +
+				"_G._RefiiDevSpawns = _G._RefiiDevSpawns or {}\n" +
+				"local idx = #_G._RefiiDevSpawns + 1\n" +
+				"local ent = Debug.CreateEntityAtPosition(rec, 'RefiiDevSpawn_' .. idx, CVector3(x + 3.0, y + 2.0, z))\n" +
+				"assert(ent, 'spawn failed for ' .. rec)\n" +
+				"_G._RefiiDevSpawns[idx] = ent\n" +
+				"return 'Spawned ' .. rec .. ' #' .. idx";
+		},
+		ClearSpawnsChunk:
+			"local list = _G._RefiiDevSpawns or {}\n" +
+			"local n = 0\n" +
+			"for _, ent in ipairs(list) do if ent and ent.Destroy then pcall(function() ent:Destroy() end) n = n + 1 end end\n" +
+			"_G._RefiiDevSpawns = {}\n" +
+			"return 'Despawned ' .. n .. ' dev entity(ies)'");
+
 	public override bool HandleBusLine(int kind, string fields)
 	{
 		if (kind != Fable3Splash.StateKind)

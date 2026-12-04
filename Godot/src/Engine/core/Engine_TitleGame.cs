@@ -144,6 +144,10 @@ public abstract class Engine_TitleGame
 	public virtual System.Collections.Generic.IEnumerable<Refii.Game.GameDevTab> GuestDevTabs() =>
 		System.Array.Empty<Refii.Game.GameDevTab>();
 
+	/// <summary>Common Lua testing presets and spawn definitions for the F6 Lua tab.</summary>
+	public virtual Refii.Game.GameDevLuaTitleKit DevLuaKit() =>
+		Refii.Game.GameDevLuaTitleKit.Empty;
+
 	/// <summary>The guest's own controller-vibration switch, or null when the title states none.</summary>
 	public virtual bool? GuestVibrationEnabled => null;
 

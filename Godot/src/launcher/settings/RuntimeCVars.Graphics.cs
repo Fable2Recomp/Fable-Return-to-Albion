@@ -138,13 +138,15 @@ public static partial class RuntimeCVarsGodot
             "How many cascades the sun's shadow map is split into by day, 2 or 4. Every "
             + "cascade draws every caster in its slice again: four measured four times the "
             + "visible geometry in the shadow passes. Two keeps a sharp near cascade to 35 m "
-            + "and one beyond; four is finer past that at twice the shadow cost."),
+            + "and one beyond; four is finer past that at twice the shadow cost.",
+            "2|2 Cascades (Lower GPU load),4|4 Cascades (Crisper near shadows)"),
 
         new("sun_shadow_map", LightingCategory, RuntimeCVarType.Int, "4096",
             "The sun's shadow map size in pixels, split four ways into cascades. 4096 is "
             + "Godot's default; the shadow bias follows the texel, so 2048 trades edge "
             + "sharpness for fill on a slow GPU without striping the ground, and 8192 suits "
-            + "a 4K display."),
+            + "a 4K display.",
+            "1024|1024 x 1024 (Mobile),2048|2048 x 2048 (Performance),4096|4096 x 4096 (Standard),8192|8192 x 8192 (Ultra)"),
 
         new("sun_shadow_filter", LightingCategory, RuntimeCVarType.Int, "3",
             "Directional sun shadow edge filtering quality: 0 is Hard, 1 Soft Very Low, "
@@ -162,7 +164,7 @@ public static partial class RuntimeCVarsGodot
             + "cascades reach; 'stated' stops it at the tree's own shadow distance from the "
             + "level file, as the 360 did, which leaves distant trees unshadowed. Applies "
             + "at the next launch.",
-            "full,stated",
+            "full|Full Cascade Depth (recommended),stated|Stated Range (authentic 360)",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.35",
@@ -338,7 +340,8 @@ public static partial class RuntimeCVarsGodot
             + "Extended Reinhard + smoothed CDF local contrast + HDR/SDR highlight shoulder "
             + "+ shadow toe everywhere; 'filmic' applies an ACES curve where there is no sky "
             + "(caves, rooms); 'all' applies the ACES curve outdoors too. The original's "
-            + "exposure, key and floors are kept either way."),
+            + "exposure, key and floors are kept either way.",
+            "fable|Fable (Stylised HDR + CDF contrast),filmic|Filmic (Interiors only),all|All (Filmic everywhere)"),
 
         new("modern_depth_of_field", LightingCategory, RuntimeCVarType.Bool, "false",
             "Whether the modern model applies the original's depth of field. The "

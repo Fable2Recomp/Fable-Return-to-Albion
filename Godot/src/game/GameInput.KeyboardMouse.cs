@@ -379,12 +379,13 @@ public partial class GameInput
 		Playing = Engine_TitleGame.Active.Input.WorldHasInput;
 
 		// The open dev menu (F6, the one embedded window; its Tracy panels are its tabs) wants
-		// the cursor. Its own flag, not `GetEmbeddedSubwindows()`: that builds a Godot Array
-		// every frame, a finalizable handle for the collector.
-		bool windowOpen = GameDevMenu.WindowOpen;
+		// the cursor while blocking input (unpinned, or pinned and focused). Its own flag, not
+		// `GetEmbeddedSubwindows()`: that builds a Godot Array every frame, a finalizable handle
+		// for the collector.
+		bool blocksInput = GameDevMenu.BlocksInput;
 		// A finger is not a mouse to capture: the touch controls own the screen in play.
 		// A guest map's cursor is a stick the mouse drives: captured there too (FeedMouseMotion).
-		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) && !InOverlay && !windowOpen &&
+		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) && !InOverlay && !blocksInput &&
 			!GameDevMenu.KeyboardCaptured && !Engine_UiInputMode.Touch;
 		Godot.Input.MouseModeEnum wanted =
 			capture ? Godot.Input.MouseModeEnum.Captured : Godot.Input.MouseModeEnum.Visible;
@@ -419,17 +420,20 @@ public partial class GameInput
 			Engine_UiKeyGlyphs.Update();
 		}
 
-		foreach (KeyAction action in KeyActions)
+		if (!blocksInput && !GameDevMenu.KeyboardCaptured)
 		{
-			if (action.Press is KeyPress.MeleeMode or KeyPress.RangedMode or KeyPress.MagicMode && Down(action.Name))
+			foreach (KeyAction action in KeyActions)
 			{
-				_attackMode = action.Press switch
+				if (action.Press is KeyPress.MeleeMode or KeyPress.RangedMode or KeyPress.MagicMode && Down(action.Name))
 				{
-					KeyPress.RangedMode => AttackMode.Ranged,
-					KeyPress.MagicMode => AttackMode.Magic,
-					_ => AttackMode.Melee,
-				};
-				break;
+					_attackMode = action.Press switch
+					{
+						KeyPress.RangedMode => AttackMode.Ranged,
+						KeyPress.MagicMode => AttackMode.Magic,
+						_ => AttackMode.Melee,
+					};
+					break;
+				}
 			}
 		}
 
@@ -532,7 +536,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseMotion(InputEvent @event)
 	{
-		if (!MouseInput)
+		if (!MouseInput || GameDevMenu.BlocksInput)
 		{
 			return;
 		}
@@ -577,6 +581,11 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseWheel(InputEvent @event)
 	{
+		if (GameDevMenu.BlocksInput)
+		{
+			return;
+		}
+
 		if (@event is InputEventMouseButton { Pressed: true } button &&
 			button.ButtonIndex is MouseButton.WheelDown or MouseButton.WheelUp &&
 			Godot.Input.MouseMode == Godot.Input.MouseModeEnum.Captured)
@@ -618,9 +627,9 @@ public partial class GameInput
 	/// <summary>The keyboard as pad 0's buttons, triggers and left stick.</summary>
 	private static void KeyboardMouseState(ref PadState state)
 	{
-		// Typing into the dev menu is not play; nor is the key a rebind row is capturing, nor a
-		// name typed into the host's text entry.
-		if (GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
+		// Typing into or interacting with the dev menu is not play; nor is the key a rebind row is
+		// capturing, nor a name typed into the host's text entry.
+		if (GameDevMenu.BlocksInput || GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
 		{
 			return;
 		}

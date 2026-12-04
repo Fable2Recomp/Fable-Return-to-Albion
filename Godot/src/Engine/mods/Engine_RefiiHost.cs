@@ -1352,6 +1352,9 @@ public partial class RefiiHost : Node
 				ModScreen.ReleaseLua(this);
 				RestateToLua();
 				break;
+			case ModLuaLane.Console:
+				ModLuaLane.DispatchConsole(payload);
+				break;
 			default:
 				GD.PushWarning($"[mods] godot: a Lua lane record the host does not read: {op}");
 				break;

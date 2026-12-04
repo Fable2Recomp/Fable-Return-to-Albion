@@ -1479,4 +1479,44 @@ public static class SettingMetadata
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Lean Sky Radiance Reflection Map",
                 Order: 320),
         };
+
+    private static readonly Dictionary<string, NumericRange> LightingRanges =
+        new(StringComparer.Ordinal)
+        {
+            ["placed_light_range"] = new(20.0, 150.0, 5.0, " m", AllowGreater: true),
+            ["placed_shadow_range"] = new(2.0, 100.0, 5.0, " m", AllowGreater: true),
+            ["sun_shadow_distance"] = new(0.0, 600.0, 25.0, " m", "Off", AllowGreater: true),
+            ["sun_shadow_reach_scale"] = new(0.2, 3.0, 0.05, "x"),
+            ["sun_light_scale"] = new(0.2, 3.0, 0.05, "x"),
+            ["placed_light_limit"] = new(0, 64, 1, "", "All", AllowGreater: true),
+            ["placed_light_scale"] = new(0.2, 3.0, 0.05, "x"),
+            ["placed_light_reach_scale"] = new(0.25, 3.0, 0.05, "x"),
+            ["building_interior_ambient_scale"] = new(0.0, 2.0, 0.05, "x"),
+            ["building_interior_light_scale"] = new(0.0, 3.0, 0.05, "x"),
+            ["building_interior_reach_scale"] = new(0.25, 3.0, 0.05, "x"),
+            ["floating_light_softness"] = new(0.0, 2.0, 0.05),
+            ["ambient_light_scale"] = new(0.2, 3.0, 0.1, "x"),
+            ["modern_dark_lift"] = new(1.0, 16.0, 0.5),
+            ["interior_ambient_scale"] = new(0.1, 4.0, 0.1, "x"),
+            ["interior_ambient_neutral"] = new(0.0, 1.0, 0.05),
+            ["interior_dark_lift"] = new(0.25, 8.0, 0.05),
+            ["fx_additive_gain"] = new(0.2, 3.0, 0.1, "x"),
+            ["baked_light_weight"] = new(0.0, 1.5, 0.05),
+            ["baked_ao_strength"] = new(0.0, 2.0, 0.05),
+            ["ao_light_affect"] = new(0.0, 1.0, 0.05),
+            ["outdoor_fog_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
+            ["interior_fog_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
+            ["outdoor_volumetric_shaft_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
+            ["interior_volumetric_shaft_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
+            ["hdr_reference_nits"] = new(0, 500, 10, " nits", "OS Default"),
+            ["hdr_peak_nits"] = new(0, 4000, 50, " nits", "Auto"),
+        };
+
+    /// <summary>
+    /// Returns the bounded numeric slider range for <paramref name="definition"/>, including
+    /// lighting modal dials surfaced in the in-game F6 Settings tab.
+    /// </summary>
+    public static NumericRange? NumericRangeOf(RuntimeCVarDefinition definition) =>
+        Classify(definition).Range ??
+        (LightingRanges.TryGetValue(definition.Name, out NumericRange range) ? range : null);
 }
