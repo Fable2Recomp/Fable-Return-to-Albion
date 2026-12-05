@@ -258,4 +258,18 @@ void refii_bridge_forget_twin(uint32_t handle) {
   }
 }
 
+void refii_bridge_clear_fx_meshes(void) {
+  using namespace refii::vfs;
+  {
+    std::lock_guard<std::mutex> guard(g_lock);
+    g_descriptors.clear();
+    g_descriptor_count.store(0u, std::memory_order_relaxed);
+  }
+  for (StatedTwin& slot : g_twins) {
+    slot.key.store(kEmpty, std::memory_order_relaxed);
+    slot.alpha_number.store(0u, std::memory_order_relaxed);
+    slot.tint_number.store(0u, std::memory_order_relaxed);
+  }
+}
+
 }  // extern "C"

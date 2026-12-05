@@ -41,8 +41,6 @@ set(REFII_VFS_RUNTIME_SOURCES
     ${REFII_VFS_ROOT}/src/core/entity_appearance_state.cpp
     # Each character's texture composites, filled by Fable2/src/vfs/src/hooks/texture_layers.cpp.
     ${REFII_VFS_ROOT}/src/core/texture_layer_state.cpp
-    # The decals the guest states, filled by Fable2/src/vfs/src/hooks/decals.cpp.
-    ${REFII_VFS_ROOT}/src/core/decal_state.cpp
     # The FX mesh particle descriptors, filled by Fable2/src/vfs/src/hooks/fx_meshes.cpp.
     ${REFII_VFS_ROOT}/src/core/fx_mesh_state.cpp
     ${REFII_VFS_ROOT}/src/core/item_dye_layer_state.cpp
@@ -137,6 +135,8 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/lua_gc_slice.cpp
     ${REFII_VFS_ROOT}/src/hooks/frontend_video_handoff.cpp
     ${REFII_VFS_ROOT}/src/hooks/particle_transform.cpp
+    # Push-driven Modern FX lifecycle, splines, and emitter attachment/toggle hooks.
+    ${REFII_VFS_ROOT}/src/hooks/fx_event_hooks.cpp
     # Which spell a spell's effects belong to, as its own update states it; plays ride that update.
     ${REFII_VFS_ROOT}/src/hooks/spell_fx_owner.cpp
     # Mod effects' scale and tint on the guest's instances, the bank reloaded on a remount.
@@ -149,6 +149,8 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/target_highlight.cpp
     ${REFII_VFS_ROOT}/src/hooks/entity_appearance.cpp
     ${REFII_VFS_ROOT}/src/hooks/texture_layers.cpp
+    ${REFII_VFS_ROOT}/src/hooks/lighting_world_hooks.cpp
+    ${REFII_VFS_ROOT}/src/hooks/anim_cloth_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/decals.cpp
     # The mouse's turn handed to the active camera's own ProcessGameAction before each update.
     ${REFII_VFS_ROOT}/src/hooks/mouse_look.cpp

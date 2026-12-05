@@ -70,9 +70,27 @@ uint32_t HeldParent(const uint8_t* base, uint32_t emitter) {
   return Plausible(parent) ? parent : 0u;
 }
 
-void StateOwner(const uint8_t* base, uint32_t emitter, uint32_t parent) {
+void StateOwner(const uint8_t* base, uint32_t emitter, uint32_t parent, bool created) {
   const uint32_t handle = LoadGuestU32(base, emitter + kEmitterHandle);
   const uint32_t entity = LoadGuestU32(base, emitter + kEmitterEntity);
+  const uint32_t record_hash = Plausible(entity) ? LoadGuestU32(base, entity + 0x20u) : 0u;
+  if (refii_bridge_is_classic_renderer() == 0) {
+    if (created && record_hash != 0u && Plausible(entity)) {
+      refii_bridge_fx_ev_entity_active(record_hash, entity, 1);
+    }
+    const uint32_t resolved_parent = Plausible(parent) ? parent : 0u;
+    if (resolved_parent == 0u && record_hash != 0u &&
+        refii_bridge_fx_ev_is_host_owned_record(record_hash) != 0) {
+      if (handle != 0u) {
+        refii_bridge_fx_ev_suppress_handle(handle);
+      }
+      return;
+    }
+    if (handle != 0u && Plausible(entity)) {
+      refii_bridge_fx_ev_attach(handle, entity, resolved_parent, record_hash);
+    }
+    return;
+  }
   if (handle != 0u && Plausible(entity)) {
     refii_bridge_fx_owner(handle, entity, Plausible(parent) ? parent : 0u);
   }
@@ -85,7 +103,7 @@ REX_EXTERN(rex_ParticleEmitter_CreateEffect) {
   const uint32_t before = LoadGuestU32(base, emitter + kEmitterHandle);
   __imp__rex_ParticleEmitter_CreateEffect(ctx, base);
   if (Plausible(emitter) && before == 0u) {
-    StateOwner(base, emitter, HeldParent(base, emitter));
+    StateOwner(base, emitter, HeldParent(base, emitter), true);
   }
 }
 
@@ -94,6 +112,6 @@ REX_EXTERN(rex_ParticleEmitter_AttachToEntity) {
   const uint32_t parent = ctx.r4.u32;
   __imp__rex_ParticleEmitter_AttachToEntity(ctx, base);
   if (Plausible(emitter)) {
-    StateOwner(base, emitter, parent);
+    StateOwner(base, emitter, parent, false);
   }
 }

@@ -47,12 +47,12 @@ public abstract class Engine_TitleGame
 	public abstract Engine_Title Title { get; }
 
 	/// <summary>
-	/// The running guest creates and places every standing effect its level places, so the level
-	/// build spawns none of them from the level data (<see cref="Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects"/>).
-	/// Both Fable 2 and Fable 3 guests create and publish their level-placed <c>CECParticleEmitter</c>
-	/// and <c>CECParticleAttacher</c> effects through the live particle wrappers.
+	/// Under Classic, the guest creates and places every standing effect its level places
+	/// (<see cref="Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects"/>). Under Modern, standing level
+	/// effects are host-owned by <see cref="Refii.Level.Engine_LevelFx"/> while the guest states
+	/// dynamic, attached, and scripted FX toggles.
 	/// </summary>
-	public virtual bool GuestStatesLevelEffects => true;
+	public virtual bool GuestStatesLevelEffects => Engine_RendererMode.ClassicActive;
 
 	/// <summary>
 	/// A morph-blended model keeps its cloth. Fable 2's guest drops it: its MorphTarget blend copies

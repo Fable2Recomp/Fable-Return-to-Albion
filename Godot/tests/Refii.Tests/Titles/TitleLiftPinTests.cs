@@ -231,10 +231,22 @@ public class TitleLiftPinTests
 	}
 
 	[TestCase]
-	public void BothFable2AndFable3GuestsOwnStandingLevelEffects()
+	public void BothFable2AndFable3GuestsOwnStandingLevelEffectsOnlyInClassic()
 	{
-		AssertThat(Engine_TitleGame.For(Engine_Title.Fable2).GuestStatesLevelEffects).IsTrue();
-		AssertThat(Engine_TitleGame.For(Engine_Title.Fable3).GuestStatesLevelEffects).IsTrue();
+		try
+		{
+			Engine_RendererMode.ForceLatchForTest(modernModel: true, classicActive: false);
+			AssertThat(Engine_TitleGame.For(Engine_Title.Fable2).GuestStatesLevelEffects).IsFalse();
+			AssertThat(Engine_TitleGame.For(Engine_Title.Fable3).GuestStatesLevelEffects).IsFalse();
+
+			Engine_RendererMode.ForceLatchForTest(modernModel: false, classicActive: true);
+			AssertThat(Engine_TitleGame.For(Engine_Title.Fable2).GuestStatesLevelEffects).IsTrue();
+			AssertThat(Engine_TitleGame.For(Engine_Title.Fable3).GuestStatesLevelEffects).IsTrue();
+		}
+		finally
+		{
+			Engine_RendererMode.ResetForTest();
+		}
 	}
 
 	private static string? RepoRoot()

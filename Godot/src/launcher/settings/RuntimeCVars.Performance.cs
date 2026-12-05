@@ -405,10 +405,18 @@ public static partial class RuntimeCVarsGodot
             + "Live.",
             ApplyTiming: SettingApplyTiming.Live),
 
-        new("f2_keep_animated_in_view", DisplayCategory, RuntimeCVarType.Bool, "true",
+        new("f2_keep_animated_in_view", DisplayCategory, RuntimeCVarType.Bool, "false",
             "Compatibility: forces Fable 2 live visibility components always-in-view alongside the widened widescreen "
-            + "visibility cone. Turn off to A/B test pure widened cone animation gating. Live.",
+            + "visibility cone. Default false for P2B native PoseGate evaluation. Live.",
             OwnerTitle: Refii.Core.Engine_Title.Fable2.Folder,
+            ApplyTiming: SettingApplyTiming.Live),
+
+        new("fx_freeze_distance", DisplayCategory, RuntimeCVarType.Double, "50",
+            "Distance in metres beyond which particle effects in view freeze simulation and hide when occluded. Live.",
+            ApplyTiming: SettingApplyTiming.Live),
+
+        new("decal_fade_distance", DisplayCategory, RuntimeCVarType.Double, "64",
+            "Distance in metres where Modern world decals finish fading out. Live.",
             ApplyTiming: SettingApplyTiming.Live),
     ];
 }

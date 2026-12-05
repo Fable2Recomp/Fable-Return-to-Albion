@@ -208,6 +208,9 @@ int32_t refii_bridge_level_is_up(uint32_t manager) {
 }
 
 void refii_bridge_fx_created(uint32_t handle, uint32_t name_hash) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_create(handle, name_hash, 0u, 0u, 0u);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     slot->name_hash = name_hash;
@@ -230,6 +233,9 @@ void refii_bridge_fx_created(uint32_t handle, uint32_t name_hash) {
 }
 
 void refii_bridge_fx_started(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_create(handle, 0u, 0u, 0u, REFII_FX_EVENT_FLAG_STARTED);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     slot->flags |= REFII_STATED_FX_STARTED;
@@ -238,6 +244,9 @@ void refii_bridge_fx_started(uint32_t handle) {
 }
 
 void refii_bridge_fx_scene(uint32_t handle, uint32_t scene) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_scene(handle, scene);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     slot->scene = scene;
@@ -248,6 +257,10 @@ void refii_bridge_fx_scene(uint32_t handle, uint32_t scene) {
 void refii_bridge_fx_position(uint32_t handle, const float* lanes) {
   if (lanes == nullptr) {
     return;
+  }
+  if (refii_bridge_is_classic_renderer() == 0) {
+    const float xyz[3] = {lanes[3], lanes[2], lanes[1]};
+    refii_bridge_fx_ev_transform_xyz(handle, xyz, nullptr, REFII_FX_EVENT_FLAG_HAS_POS);
   }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
@@ -261,6 +274,14 @@ void refii_bridge_fx_orientation(uint32_t handle, const float* lanes) {
   if (lanes == nullptr) {
     return;
   }
+  if (refii_bridge_is_classic_renderer() == 0) {
+    const float quat[4] = {lanes[3], lanes[2], lanes[1], lanes[0]};
+    const bool id = quat[0] == 0.0f && quat[1] == 0.0f && quat[2] == 0.0f &&
+                    (quat[3] == 1.0f || quat[3] == -1.0f);
+    refii_bridge_fx_ev_transform_xyz(
+        handle, nullptr, quat,
+        REFII_FX_EVENT_FLAG_HAS_ORIENT | (id ? REFII_FX_EVENT_FLAG_IDENTITY_ROT : 0u));
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     std::memcpy(slot->orientation, lanes, sizeof(slot->orientation));
@@ -270,6 +291,9 @@ void refii_bridge_fx_orientation(uint32_t handle, const float* lanes) {
 }
 
 void refii_bridge_fx_killed(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_kill(handle);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     // Cleared, not flagged: the guest erases the handle once the kill has run, and a slot kept
@@ -280,6 +304,9 @@ void refii_bridge_fx_killed(uint32_t handle) {
 }
 
 void refii_bridge_fx_fade(uint32_t handle, float seconds) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_fade(handle, seconds);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   // Found, not claimed: a fade ends an effect a create already stated.
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
@@ -291,6 +318,9 @@ void refii_bridge_fx_fade(uint32_t handle, float seconds) {
 }
 
 void refii_bridge_fx_colour(uint32_t handle, float red, float green, float blue) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_color(handle, red, green, blue);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->colour[0] = red;
@@ -301,6 +331,9 @@ void refii_bridge_fx_colour(uint32_t handle, float red, float green, float blue)
 }
 
 void refii_bridge_fx_alpha(uint32_t handle, float alpha) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_alpha(handle, alpha);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->colour[3] = alpha;
@@ -309,6 +342,9 @@ void refii_bridge_fx_alpha(uint32_t handle, float alpha) {
 }
 
 void refii_bridge_fx_scale(uint32_t handle, float scale) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_scale(handle, scale);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->scale = scale;
@@ -319,6 +355,9 @@ void refii_bridge_fx_scale(uint32_t handle, float scale) {
 void refii_bridge_fx_spline(uint32_t handle, const float* points, uint32_t count) {
   if (points == nullptr || count < 2u) {
     return;
+  }
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_spline(handle, points, count, 0u);
   }
   if (count > REFII_STATED_FX_SPLINE_POINTS) {
     count = REFII_STATED_FX_SPLINE_POINTS;
@@ -347,6 +386,9 @@ uint32_t refii_bridge_fx_spline_read(uint32_t handle, float* out, uint32_t max_p
 }
 
 void refii_bridge_fx_flush(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_flush(handle);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     ++slot->flushes;
@@ -355,6 +397,9 @@ void refii_bridge_fx_flush(uint32_t handle) {
 }
 
 void refii_bridge_fx_saturation_mask(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_saturation_mask(handle);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->flags |= REFII_STATED_FX_SATURATION;
@@ -363,6 +408,9 @@ void refii_bridge_fx_saturation_mask(uint32_t handle) {
 }
 
 void refii_bridge_fx_scene_killed(uint32_t scene) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_scene_kill(scene);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   // An erase can move a later slot of the scene back onto an index already passed, so the
   // sweep repeats until a pass finds none.
@@ -379,6 +427,9 @@ void refii_bridge_fx_scene_killed(uint32_t scene) {
 }
 
 void refii_bridge_fx_owner(uint32_t handle, uint32_t owner, uint32_t attached) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_attach(handle, owner, attached, 0u);
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   // Found, not claimed: an owner is stated for an effect its create already stated.
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
@@ -565,6 +616,52 @@ uint32_t refii_bridge_world_decals_read(uint32_t* out, uint32_t capacity, uint32
     ++count;
   }
   return count;
+}
+
+void refii_bridge_world_decals_meta(uint32_t* out_serial, uint32_t* out_owned_count) {
+  std::lock_guard<std::mutex> lock(g_decal_lock);
+  if (out_serial != nullptr) {
+    *out_serial = g_decal_serial;
+  }
+  if (out_owned_count != nullptr) {
+    uint32_t owned = 0u;
+    for (const StatedDecal& decal : g_decals) {
+      if (decal.live && decal.words[1] != 0u) {
+        ++owned;
+      }
+    }
+    *out_owned_count = owned;
+  }
+}
+
+void refii_bridge_world_clear(void) {
+  refii_bridge_fx_ev_clear();
+  refii_bridge_drunk_clear();
+  {
+    std::lock_guard<std::mutex> lock(g_fx_lock);
+    for (StatedEffect& slot : g_fx) {
+      slot = StatedEffect{};
+    }
+    g_fx_sequence.store(0u, std::memory_order_relaxed);
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_decal_lock);
+    for (StatedDecal& decal : g_decals) {
+      decal = StatedDecal{};
+    }
+    g_decal_next = 0u;
+    ++g_decal_serial;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_quad_lock);
+    for (StatedQuad& quad : g_quads) {
+      quad = StatedQuad{};
+    }
+  }
+  const uint32_t ceiling = g_fx_mesh_ceiling.exchange(0u, std::memory_order_acq_rel);
+  for (uint32_t id = 0u; id < ceiling && id < REFII_WORLD_FX_MESH_IDS; ++id) {
+    g_fx_meshes[id].store(0u, std::memory_order_relaxed);
+  }
 }
 
 }  // extern "C"

@@ -76,6 +76,30 @@ public partial class GameEntities : Node3D
     public MeshInstance3D? NodeFor(uint address) =>
         _nodes.TryGetValue(address, out MeshInstance3D? node) && GodotObject.IsInstanceValid(node) ? node : null;
 
+    /// <summary>
+    /// Zero-alloc lookup matching a guest twin origin against live entity nodes within
+    /// <paramref name="maxDistSq"/> (used to parent owned Modern decals directly onto entity nodes).
+    /// </summary>
+    public bool TryFindEntityNodeNear(Vector3 worldPos, float maxDistSq, out Node3D? matched)
+    {
+        matched = null;
+        float bestSq = maxDistSq;
+        foreach (MeshInstance3D candidate in _nodes.Values)
+        {
+            if (!GodotObject.IsInstanceValid(candidate) || !candidate.IsInsideTree())
+            {
+                continue;
+            }
+            float distSq = candidate.GlobalPosition.DistanceSquaredTo(worldPos);
+            if (distSq <= bestSq)
+            {
+                bestSq = distSq;
+                matched = candidate;
+            }
+        }
+        return matched is not null;
+    }
+
     public bool TryDecorationGeometry(uint address, out Mesh mesh, out Transform3D transform, out uint layers)
     {
         mesh = null!; transform = default; layers = 0;
@@ -1107,6 +1131,7 @@ public partial class GameEntities : Node3D
                 if (knownModelHash != entity.ModelHash)
                 {
                     _compositeParts.Remove(entity.Address);
+                    _compositeDisplacedMasks.Remove(entity.Address);
                     _eyes.Remove(entity.Address);
                     _bodyAndEyes.Remove(entity.Address);
                     if (entity.ModelHash != 0u &&
@@ -1473,8 +1498,8 @@ public partial class GameEntities : Node3D
                     LightEntity(cloth);
                 }
 
-                Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
                 AttachDisplacementParts(entity.Address, node, mesh);
+                Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
                 if (Refii.Models.Engine_ClassicMaterial.Active)
                 {
                     Refii.Models.Engine_ClassicDisplacement.AdoptRecord(entity.RecordHash, node, mesh);
@@ -1593,6 +1618,7 @@ public partial class GameEntities : Node3D
 
                     Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh));
                     LightEntity(node);
+                    AttachDisplacementParts(entity.Address, node, mesh);
                     Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
                     if (_unrigged.Contains(entity.Address))
                     {
@@ -3518,8 +3544,8 @@ public partial class GameEntities : Node3D
         Refii.Entities.Engine_EntityAttachments.IsFurnitureModelPath(path);
 
     /// <summary>
-    /// A composite's displacement-only parts (GDB DisplacementMeshes,
-    /// <see cref="HostBridge.GetEntityDisplacementParts"/>): the guest draws them only into the
+    /// A composite's displacement-only parts (GDB DisplacementMeshes, piggybacked on
+    /// <see cref="HostBridge.GetEntityMorphParts"/>): the guest draws them only into the
     /// displacement target (flag 0x800, `sub_8220DE88`), so their surfaces leave the body
     /// (<see cref="Refii.Entities.Engine_HiddenClusters.SetDisplacedSurfaces"/>) and draw on the same
     /// skeleton into the displacement layer with their own diffuse: under classic a child on the
@@ -3528,6 +3554,20 @@ public partial class GameEntities : Node3D
     private void AttachDisplacementParts(uint address, MeshInstance3D node, Mesh mesh)
     {
         bool classic = Refii.Models.Engine_ClassicMaterial.Active;
+        if (classic)
+        {
+            if (node.GetNodeOrNull<Node>("DisplacementParts") is { } staleChild)
+            {
+                node.RemoveChild(staleChild);
+                staleChild.QueueFree();
+            }
+        }
+        else
+        {
+            Refii.Fx.Engine_DisplacementMeshes.DetachParts(node);
+        }
+        Refii.Entities.Engine_HiddenClusters.SetDisplacedSurfaces(node, System.UInt128.Zero);
+
         if (mesh is not ArrayMesh source ||
             node.Skin is null || node.GetNodeOrNull(node.Skeleton) is not Node skeleton ||
             !source.HasMeta(Refii.Models.Engine_MdlComposite.SurfacePartsMetaName) ||
@@ -3535,8 +3575,10 @@ public partial class GameEntities : Node3D
         {
             return;
         }
-        uint[] displaced = HostBridge.GetEntityDisplacementParts(address);
-        if (displaced.Length == 0)
+        ulong displacedMask = _compositeDisplacedMasks.GetValueOrDefault(address);
+        if (displacedMask == 0ul ||
+            !_compositeParts.TryGetValue(address, out uint[]? compositeParts) ||
+            compositeParts.Length == 0)
         {
             return;
         }
@@ -3548,7 +3590,8 @@ public partial class GameEntities : Node3D
         for (int s = 0; s < source.GetSurfaceCount() && s < 128 && s < surfaceParts.Length; s++)
         {
             int part = surfaceParts[s];
-            if (part < 0 || part >= partHashes.Length || System.Array.IndexOf(displaced, partHashes[part]) < 0)
+            if (part < 0 || part >= partHashes.Length ||
+                !IsDisplacedPartHash(compositeParts, displacedMask, partHashes[part]))
             {
                 continue;
             }
@@ -3586,6 +3629,21 @@ public partial class GameEntities : Node3D
         child.Skeleton = child.GetPathTo(skeleton);
         Refii.Models.Engine_ClassicDisplacement.Track(child);
         Refii.Entities.Engine_HiddenClusters.SetDisplacedSurfaces(node, mask);
+    }
+
+    private static bool IsDisplacedPartHash(uint[] parts, ulong displacedMask, uint hash)
+    {
+        ulong bits = displacedMask;
+        while (bits != 0ul)
+        {
+            int bit = System.Numerics.BitOperations.TrailingZeroCount(bits);
+            bits &= bits - 1ul;
+            if ((uint)bit < (uint)parts.Length && parts[bit] == hash)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private bool TryRig(uint address, MeshInstance3D node, Mesh mesh, bool syncProxy = true)
@@ -4460,6 +4518,7 @@ public partial class GameEntities : Node3D
         _movers.Remove(address);
         _written.Remove(address);
         _compositeParts.Remove(address);
+        _compositeDisplacedMasks.Remove(address);
         _partMorphs.Remove(address);
         _textureLayers.Remove(address);
         HostBridge.ForgetEntityTextureLayers(address);
@@ -4984,8 +5043,9 @@ public partial class GameEntities : Node3D
         }
         else
         {
-            parts = HostBridge.GetEntityMorphParts(address, out built);
+            parts = HostBridge.GetEntityMorphParts(address, out built, out ulong displacedMask);
             _compositeParts[address] = parts;
+            _compositeDisplacedMasks[address] = displacedMask;
         }
 
         if (parts.Length == 0)
@@ -5215,6 +5275,7 @@ public partial class GameEntities : Node3D
 
     /// <summary>Morph part lists per entity, re-read on the reconcile cadence.</summary>
     private readonly Dictionary<uint, uint[]> _compositeParts = new();
+    private readonly Dictionary<uint, ulong> _compositeDisplacedMasks = new();
 
     /// <summary>Entities with no model, no composite parts and no mesh records, by unique id. See the walk.</summary>
     private readonly Dictionary<uint, ulong> _nothingToDraw = new();

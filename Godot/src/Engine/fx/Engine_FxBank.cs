@@ -466,6 +466,7 @@ public sealed class FxVisual
     public bool HasTexture;
 
     public bool HasMesh;
+    internal uint MeshHash;
     public string MeshPath = string.Empty;
 
     public bool HasRandScale;
@@ -1216,8 +1217,10 @@ public static class Engine_FxBank
         }
         else if (sys.MaterialType == 4)
         {
-            v.HasMesh = r.MeshPath.Length != 0;
+            v.MeshHash = r.MeshId;
             v.MeshPath = r.MeshPath;
+            v.HasMesh = r.MeshPath.Length != 0 ||
+                (r.MeshId != 0u && r.MeshId != Xex.XexBankParser.Fnv1LowerResourceName("ILLEGAL_MESH_PARTICLE_ID"));
             if (r.IsDispMesh != 0) v.Displacement = true;
             v.HasTrailWidth = true;
             v.TrailWidth = r.MeshScale;

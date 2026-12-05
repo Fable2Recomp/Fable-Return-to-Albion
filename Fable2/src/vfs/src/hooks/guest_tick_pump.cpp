@@ -10299,7 +10299,9 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   CheckGuestHeaps(base, g_coop_ticks);
   CoopRedress(ctx, base);
   SamplePlayerTwoHud(ctx, base);
-  DrivePlayerTwoDrunk(ctx, base);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    DrivePlayerTwoDrunk(ctx, base);
+  }
 
   MaybeArmInGameSimulation(ctx, base);
 
@@ -10350,6 +10352,10 @@ void OnMenuSpawn(PPCContext& ctx, uint8_t* base, bool stack_rating) {
 
 REX_EXTERN(rex_lhTickDelegate_ForwardToInner) {
   REX_FUNC_PROLOGUE();
+
+  if (refii_bridge_is_classic_renderer() == 0 && base != nullptr) {
+    base[refii::guest::Address(0x833194A9u)] = 0u;
+  }
 
   refii::vfs::OnGuestTick(ctx, base);
 

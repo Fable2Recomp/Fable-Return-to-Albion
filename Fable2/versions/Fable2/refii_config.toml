@@ -11178,6 +11178,13 @@
 0x8222AB20 = { name = "rex_lhRenderCommandStream_PostModelCommand" }
 0x82A3A820 = { name = "rex_lhDecal_ExecuteRenderCommand" }
 0x82A3A8F8 = { name = "rex_lhDecal_ExecuteClearCommand" }
+0x8255EC08 = { name = "rex_CECGraphicAppearanceLight_SetAsActive" }
+0x8255F5B0 = { name = "rex_CECGraphicAppearanceLight_MarkDirty" }
+0x82A74DB8 = { name = "rex_Weather_AddSnowPush" }
+0x821E2D40 = { name = "rex_lhClothSim_FrameDispatch" }
+0x8222E300 = { name = "rex_lhSkinning_BuildGpuPalette" }
+0x82205128 = { name = "rex_lhSkeleton_FoldAndPublishPose" }
+0x8246B7B0 = { name = "rex_CECGraphicAppearanceMorph_CommitSkeletalMorphs" }
 0x82A997F0 = { name = "rex_lhRenderTwin_ReleaseDecals" }
 0x8241BE78 = { name = "rex_lhFx_CreateMeshDescriptor" }
 0x821756E0 = { name = "rex_lhRenderTwin_Destroy" }
@@ -11422,6 +11429,18 @@
 0x8322CA88 = { name = "rex_CParticleSystemEntityInstance_Ctor" }
 0x8322BA18 = { name = "rex_CParticleSystemEntityInstance_SetScale" }
 0x8322B890 = { name = "rex_CParticleSystemEntityInstance_GetScale" }
+0x8322E500 = { name = "rex_ParticleSystem_RegisterInstance" }
+0x8322B788 = { name = "rex_ParticleSystem_Kill" }
+0x8322B7D0 = { name = "rex_ParticleSystem_KillWithFadeOutFrames" }
+0x8322BB68 = { name = "rex_ParticleSystem_SetAlpha" }
+0x8322DAC0 = { name = "rex_ParticleSystem_RetirePass" }
+0x8322AC90 = { name = "rex_CSplineEntity_SetPoints" }
+0x82A05E38 = { name = "rex_CSplineParticleEmitter_SubmitBeamMode2" }
+0x8247F750 = { name = "rex_CECParticleEmitter_SetSpline" }
+0x8247E870 = { name = "rex_CECParticleEmitter_CreateEffect" }
+0x8247F1F8 = { name = "rex_CECParticleEmitter_SetEnabled" }
+0x8247ED38 = { name = "rex_CECParticleEmitter_AttachToEntity" }
+0x83227960 = { name = "rex_CParticleEmitter_SimulateAndWriteVB" }
 # Spin and mesh alignment the bank cannot state (particle_motion.cpp): one particle's integrator
 # step, and a mesh particle's visual born.
 0x83229378 = { name = "rex_CParticleEmitter_StepParticle" }

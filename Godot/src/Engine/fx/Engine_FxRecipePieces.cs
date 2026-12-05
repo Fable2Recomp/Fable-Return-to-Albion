@@ -380,7 +380,8 @@ public partial class Engine_FxArcs : MeshInstance3D
 		// that sees them largest.
 		Vector3 eye = new(0f, 1f, 10f);
 		float nearest = float.MaxValue;
-		foreach (Camera3D camera in Refii.Core.Engine_Views.Cameras(GetViewport()?.GetCamera3D()))
+		Camera3D? primary = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
+		foreach (Camera3D camera in Refii.Core.Engine_Views.Cameras(primary))
 		{
 			float d = camera.GlobalPosition.DistanceSquaredTo(GlobalPosition);
 			if (d < nearest)

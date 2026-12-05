@@ -557,12 +557,21 @@ public partial class GameSession : Node
 	private double _classicStatusTimer;
 	private int _p2ConfigGen = -1;
 	private float _lastViewportAspect = -1f;
+	private bool _weaponHookAttempted;
 
 	private void SyncNativeVisibilityConeAndKeepAnimatedInView()
 	{
 		if (!Refii.Host.HostBridge.IsGuestUp)
 		{
 			return;
+		}
+		if (!_weaponHookAttempted)
+		{
+			_weaponHookAttempted = true;
+			if (Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable2)
+			{
+				Refii.Host.HostBridge.InstallWeaponAugmentHook();
+			}
 		}
 
 		Vector2 vpSize = GetViewport()?.GetVisibleRect().Size ?? Vector2.Zero;
@@ -583,7 +592,7 @@ public partial class GameSession : Node
 			System.Collections.Generic.IReadOnlyDictionary<string, string> cfg =
 				Refii.Core.Engine_RefiiConfig.Read(out _);
 			bool keepInView = Refii.Core.Engine_RefiiConfig.Bool(
-				cfg, "f2_keep_animated_in_view", true);
+				cfg, "f2_keep_animated_in_view", false);
 			Refii.Host.HostBridge.SetKeepAnimatedInView(keepInView);
 		}
 	}
@@ -619,23 +628,17 @@ public partial class GameSession : Node
 					// The roofs around every view's eye: a drop under any of them is dry in either view.
 					Refii.Level.Engine_RoofCut.Pump(modernEye.GlobalPosition,
 						Refii.Models.Engine_ClassicViews.Count > 1 ? (Vector3?)Refii.Models.Engine_ClassicViews.Eye(1) : null);
-					if (guestFrame && Refii.Level.Engine_DynamicSky.Enabled)
+					if (Refii.Level.Engine_DynamicSky.Enabled)
 					{
-						Refii.Level.Engine_SnowPushes.Pump();
+						Refii.Level.Engine_SnowPushes.Pump(
+							Refii.Core.Engine_DrawAdvance.Seconds(delta), drainEvents: guestFrame);
 					}
-					// The guest's FX mesh twins, drawn on the modern materials; FableFx's simulated copies stand down.
-					if (Refii.Fx.Engine_FxMeshTwins.Instance is null)
-					{
-						AddChild(new Refii.Fx.Engine_FxMeshTwins());
-					}
-					Refii.Fx.Engine_FxMeshTwins.Instance?.Pump(modernEye);
-					Refii.Fx.FableFx.GuestMeshTwins = Refii.Fx.Engine_FxMeshTwins.FeedLive;
 					// SEPARATION OF CONCERNS BETWEEN MODERN AND CLASSIC PARTICLE SYSTEMS:
 					// - Modern mode (!ClassicActive) uses FableFx + Engine_FxSystem exclusively
 					//   across the entire 0..200m range (simulated at 30 Hz with GPU sub-step interpolation and
-					//   unclamped linear HDR colours).
-					// - Classic mode (ClassicActive) uses Engine_ClassicParticles exclusively,
-					//   pumped below via Engine_ClassicPath.Pump.
+					//   unclamped linear HDR colours), including mesh particles directly via FableFx.
+					// - Classic mode (ClassicActive) uses Engine_ClassicParticles + Engine_FxMeshTwins,
+					//   pumped via Engine_ClassicPath.Pump.
 					// Keeping the two runtime systems separate by launch-locked renderer mode prevents cross-pipeline bleed
 					// while sharing pure static math/table helpers on Engine_FxSystem.
 					Refii.Models.Engine_ModernFur.Pump(modernEye);

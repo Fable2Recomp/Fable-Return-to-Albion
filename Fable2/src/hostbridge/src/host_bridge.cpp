@@ -137,8 +137,6 @@ uint32_t StatedPartMorphs(uint32_t entity, uint32_t* out, uint32_t capacity,
 // Fable2/src/vfs/src/core/texture_layer_state.cpp.
 uint32_t StatedTextureLayers(uint32_t entity, uint32_t* out, uint32_t capacity,
                              uint32_t* out_generation, uint64_t* out_statements);
-// Fable2/src/vfs/src/core/decal_state.cpp.
-uint32_t StatedDecals(uint32_t* out, uint32_t capacity, uint32_t* out_serial);
 uint32_t StatedFxMeshesWithSince(uint32_t* out_descriptors, uint64_t* out_since,
                                  uint32_t capacity);
 void StatedFxMeshLookSince(uint64_t since, uint32_t handle, float* out);
@@ -7894,8 +7892,53 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityOwnLightZone(uint32_t entity) {
 /// entity with the component, so the gate answers our own write and its view terms are frozen:
 /// reading it back would state the bridge, not the guest. Fable 3 answers from its gate
 /// (Fable3/src/hostbridge/src/pose_gate_feed.cpp).
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPoseGate(uint32_t) {
-    return 2u;
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPoseGate(uint32_t entity) {
+    if (refii_bridge_keep_animated_in_view() != 0) {
+        return 2u;
+    }
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    if (base == nullptr || entity < 0x10000u || entity >= 0xC0000000u) {
+        return 2u;
+    }
+    const uint32_t renderable = EntityComponent(base, entity, 3u);
+    if (renderable == 0u) {
+        return 2u;
+    }
+    if (GuestByteAt(base, renderable + 0xCAu) != 0u) {
+        return 1u;
+    }
+    const auto read_f32 = [base](uint32_t at) {
+        const uint32_t bits = GuestWordAt(base, at);
+        float value = 0.0f;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    };
+    const float max_dist = read_f32(renderable + 0x28u);
+    const float dist_sq = read_f32(renderable + 0x68u);
+    const bool within =
+        std::isfinite(max_dist) && std::isfinite(dist_sq) && dist_sq < (max_dist * max_dist);
+    if (GuestByteAt(base, refii::guest::Address(0x833194A9u)) != 0u) {
+        const uint32_t proxy = GuestWordAt(base, renderable + 0x18u);
+        const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
+        if (plausible(proxy)) {
+            const uint32_t root = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
+            const uint32_t game = plausible(root) ? GuestWordAt(base, root + 0xCu) : 0u;
+            const uint32_t comp = plausible(game) ? GuestWordAt(base, game + 0x68u) : 0u;
+            const uint32_t engine = plausible(comp) ? GuestWordAt(base, comp + 4u) : 0u;
+            if (plausible(engine)) {
+                const int32_t since = static_cast<int32_t>(
+                    GuestWordAt(base, engine + 0x70u) - GuestWordAt(base, proxy + 8u));
+                if (since > 30) {
+                    return 0u;
+                }
+                if (since < 4 && within) {
+                    return 1u;
+                }
+            }
+        }
+    }
+    return GuestByteAt(base, renderable + 0xCBu) != 0u && within ? 1u : 0u;
 }
 
 /// THE GUEST'S CLOTH: not stated (0xFFFFFFFF), so the shell keeps its own solver for Fable 2.
@@ -10253,52 +10296,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityInteriorMeshes(uint32_t entity,
     return written;
 }
 
-/// The DISPLACEMENT parts of a composite character: the model hashes of component 17's built
-/// records (+0x38 begin, +0x3C end, +0x40 capacity, stride 24) whose +0x15 byte is set — the
-/// definition's GDB `DisplacementMeshes` (`sub_8217FA50`). The model create for such a record
-/// carries flag 0x800 (`sub_8220DE88` 0x8220E09C), which moves its twin to the displacement
-/// renderer's layer alone (`sub_82AA3C78`): drawn only as distortion. Returns the hashes written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityDisplacementParts(uint32_t entity, uint32_t* out_hashes,
-                                                                 uint32_t max_hashes) {
-    if (out_hashes == nullptr || max_hashes == 0u) {
-        return 0u;
-    }
-    auto* memory = SafeKernelMemory();
-    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
-    if (base == nullptr || entity < 0x10000u || entity >= 0xC0000000u) {
-        return 0u;
-    }
-    const uint32_t morph = EntityComponent(base, entity, 17u);
-    if (morph < 0x10000u || morph >= 0xC0000000u) {
-        return 0u;
-    }
-    const uint32_t renderable = EntityComponent(base, entity, 3u);
-    if (!refii::hostcore::IsAppearanceSubcomponentActive(
-            refii::hostcore::GuestReader{base}, renderable,
-            refii::hostcore::kFable2AppearanceSublistOffset, morph + 0x0Cu)) {
-        return 0u;
-    }
-    const uint32_t begin = GuestWordAt(base, morph + 0x38u);
-    const uint32_t end = GuestWordAt(base, morph + 0x3Cu);
-    const uint32_t capacity = GuestWordAt(base, morph + 0x40u);
-    if (begin < 0x10000u || end <= begin || capacity < end || ((end - begin) % 24u) != 0u ||
-        ((capacity - begin) % 24u) != 0u || (end - begin) > 0x18000u) {
-        return 0u;
-    }
-    uint32_t written = 0u;
-    for (uint32_t at = begin; at + 24u <= end && written < max_hashes; at += 24u) {
-        const uint32_t hash = GuestWordAt(base, at);
-        if (hash != 0u && GuestByteAt(base, at + 0x15u) != 0u) {
-            out_hashes[written++] = hash;
-        }
-    }
-    return written;
-}
-
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uint32_t* out_hashes,
-                                      uint32_t max_hashes, uint32_t* out_built) {
+                                      uint32_t max_hashes, uint32_t* out_built,
+                                      uint64_t* out_displaced_mask) {
     if (out_built != nullptr) {
         *out_built = 0u;
+    }
+    if (out_displaced_mask != nullptr) {
+        *out_displaced_mask = 0ull;
     }
 
     if (out_hashes == nullptr || max_hashes == 0u) {
@@ -10429,12 +10434,24 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uin
         }
 
         uint32_t written = 0u;
+        uint64_t displaced_mask = 0ull;
         for (uint32_t at = built_begin; at + 24u <= built_end && written < max_hashes;
              at += 24u) {
-            const uint32_t hash = read32(at);
+            uint8_t rec[24]{};
+            CopyGuest(base, at, rec, sizeof(rec));
+            const uint32_t hash = (static_cast<uint32_t>(rec[0]) << 24) |
+                                  (static_cast<uint32_t>(rec[1]) << 16) |
+                                  (static_cast<uint32_t>(rec[2]) << 8) |
+                                  static_cast<uint32_t>(rec[3]);
             if (hash != 0u) {
+                if (written < 64u && rec[0x15] != 0u) {
+                    displaced_mask |= (1ull << written);
+                }
                 out_hashes[written++] = hash;
             }
+        }
+        if (out_displaced_mask != nullptr) {
+            *out_displaced_mask = displaced_mask;
         }
 
         if (written != 0u) {
@@ -12049,6 +12066,20 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicMists(float* out, uint32_t cap
 /// `v24[4] = v21`). A class without the component reads past its end here, so a link counts
 /// only when the holder's vtable and the table's twin both agree. Child components (the 496-byte
 /// class's map at +460) are not walked: their twins have no owner.
+static void ParticleTwinOwners(uint8_t* base, std::unordered_map<uint32_t, uint32_t>& owners);
+
+static const std::unordered_map<uint32_t, uint32_t>& CachedParticleTwinOwners(uint8_t* base) {
+    static thread_local std::unordered_map<uint32_t, uint32_t> owners;
+    static thread_local uint32_t cached_frame = 0xFFFFFFFFu;
+    const uint32_t frame = refii_bridge_guest_frame();
+    if (frame == cached_frame && !owners.empty()) {
+        return owners;
+    }
+    ParticleTwinOwners(base, owners);
+    cached_frame = frame;
+    return owners;
+}
+
 static void ParticleTwinOwners(uint8_t* base, std::unordered_map<uint32_t, uint32_t>& owners) {
     owners.clear();
     const auto plausible = [](uint32_t pointer) { return pointer >= 0x10000u && pointer < 0xC0000000u; };
@@ -12172,8 +12203,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicParticles(float* out, uint32_t
         : 0u;
 
     uint32_t used = 2u;
-    static thread_local std::unordered_map<uint32_t, uint32_t> owners;
-    ParticleTwinOwners(base, owners);
+    const auto& owners = CachedParticleTwinOwners(base);
     uint32_t groups = 0u;
     for (uint32_t node = nodes_begin; node + 24u <= nodes_end; node += 24u) {
         const uint32_t type = read32(node);
@@ -12348,8 +12378,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicTrails(float* out, uint32_t ca
         : 0u;
 
     uint32_t used = 2u;
-    static thread_local std::unordered_map<uint32_t, uint32_t> owners;
-    ParticleTwinOwners(base, owners);
+    const auto& owners = CachedParticleTwinOwners(base);
     uint32_t groups = 0u;
     for (uint32_t node = nodes_begin; node + 24u <= nodes_end; node += 24u) {
         const uint32_t type = read32(node);
@@ -12518,34 +12547,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicTrails(float* out, uint32_t ca
     out[0] = static_cast<float>(groups);
     out[1] = static_cast<float>(used);
     return groups == 0u ? 0u : used;
-}
-
-/// THE DECALS the guest stated (`sub_82A40610`, taken by Fable2/src/vfs/src/hooks/decals.cpp), oldest first, 27
-/// words each: [0..14] as core/payload_bridge.h states them (serial, owner twin, texture name
-/// hash, position, direction, half sizes, life, flag), [15..26] the owner twin's world matrix as
-/// `sub_8220B490` loads it from twin+336: three rows (axis.xyz, translation) of floats, zeros when
-/// the decal has no owner. `out_serial` moves whenever the set changed. Returns the count.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDecals(uint32_t* out, uint32_t capacity, uint32_t* out_serial) {
-    constexpr uint32_t kOut = kDecalWords + 12u;
-    uint32_t stated[50u * kDecalWords];
-    const uint32_t count = refii::vfs::StatedDecals(stated, 50u * kDecalWords, out_serial);
-    if (out == nullptr) {
-        return 0u;
-    }
-    auto* memory = SafeKernelMemory();
-    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
-    uint32_t written = 0u;
-    for (uint32_t i = 0u; i < count && (written + 1u) * kOut <= capacity; ++i) {
-        uint32_t* row = out + written * kOut;
-        std::memcpy(row, stated + i * kDecalWords, kDecalWords * sizeof(uint32_t));
-        const uint32_t owner = row[1];
-        for (uint32_t k = 0u; k < 12u; ++k) {
-            row[kDecalWords + k] =
-                (base != nullptr && owner >= 0x10000u && owner < 0xC0000000u) ? GuestWordAt(base, owner + 336u + k * 4u) : 0u;
-        }
-        ++written;
-    }
-    return written;
 }
 
 /// What the title's RAIN (`0x822803D0`) and SNOW (`0x821BDE68`) draws read beyond the theme block
@@ -12751,6 +12752,17 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDrunkPlayers(void) {
         }
     }
     return bits;
+}
+
+/// Sparse 8-byte drunk state for Modern host drunk warp: skips guest component reads when sober.
+REFII_HOST_ABI_EXPORT void RefiiHostGetDrunkState(RefiiDrunkState* out) {
+    if (out == nullptr) {
+        return;
+    }
+    if (refii_bridge_drunk_needs_poll() != 0) {
+        refii_bridge_drunk_set_mask(RefiiHostGetDrunkPlayers());
+    }
+    refii_bridge_drunk_read(out);
 }
 
 /// The render scene's DISPLACEMENT QUADS (typed list type 29, ctor `sub_82A4B9A8`, vtable

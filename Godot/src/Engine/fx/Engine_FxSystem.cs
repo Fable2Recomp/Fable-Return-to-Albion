@@ -39,6 +39,9 @@ public sealed class FxPlacement
 /// </remarks>
 public sealed partial class Engine_FxSystem
 {
+    /// <summary>The classic particle render layer bit (22), excluded by Modern decals.</summary>
+    public const uint ClassicParticleLayer = 1u << 21;
+
     public const int TrailHistory = 48;
     public const float RateToPerSec = 30f;
     public const float MinLife = 0.02f;
@@ -71,12 +74,14 @@ public sealed partial class Engine_FxSystem
         public int Seg = 1;
         public int LoopIter;
         public float Rot;
+        public float PrevRot;
         public float Spin;
         public float SpinNext;
         public float Seed;
         public float HueShift;
         public float IntensityScale = 1f;
         public float FlickX = 1f;
+        public float PrevFlickX = 1f;
         public float FlickY = 1f;
         public float[] TexFrame = new float[4];
         public float[] Axis = new float[3];
@@ -149,6 +154,7 @@ public sealed partial class Engine_FxSystem
         public float[] AxisU = { 0f, 1f, 0f };
 
         public bool IsMesh;
+        public uint MeshHash;
         public string MeshPath = string.Empty;
 
         /// <summary>
@@ -1664,6 +1670,7 @@ public sealed partial class Engine_FxSystem
         if (vis.HasMesh)
         {
             v.IsMesh = true;
+            v.MeshHash = vis.MeshHash;
             v.MeshPath = vis.MeshPath;
             v.MeshScale = (vis.HasTrailWidth ? vis.TrailWidth : 1f) * sc;
             v.HasRandScale = vis.HasRandScale;
@@ -2255,6 +2262,8 @@ public sealed partial class Engine_FxSystem
             pt.HasBase = true;
 
             pt.FlickX = v0.HasRandScale ? v0.RsMin + (Frand() * v0.RsRange) : 1f;
+            pt.PrevFlickX = pt.FlickX;
+            pt.PrevRot = pt.Rot;
             pt.FlickY = pt.FlickX;
             float w = (step * v0.OrSpeed) + (Frand() * v0.OrSpread * spreadScale);
             pt.Spin = w;
@@ -2968,6 +2977,8 @@ public sealed partial class Engine_FxSystem
                 // particles is a cache miss per particle.
                 float[] from = p.Pos, prev = p.PrevPos;
                 prev[0] = from[0]; prev[1] = from[1]; prev[2] = from[2];
+                p.PrevRot = p.Rot;
+                p.PrevFlickX = p.FlickX;
                 if (p.HasDoubleEdge)
                 {
                     p.PrevEdgeB[0] = p.EdgeB[0]; p.PrevEdgeB[1] = p.EdgeB[1]; p.PrevEdgeB[2] = p.EdgeB[2];
@@ -3629,6 +3640,7 @@ public sealed partial class Engine_FxSystem
 
     public sealed class MeshInstanceData
     {
+        public uint MeshHash;
         public string MeshPath = string.Empty;
         public bool Displacement;
         /// <summary>
@@ -3636,6 +3648,8 @@ public sealed partial class Engine_FxSystem
         /// the rate class in w — placed between steps every frame (`FableFx.PlaceMeshParticles`).
         /// </summary>
         public List<(Transform3D Transform, Color Colour, Vector4 Motion)> Instances { get; } = new();
+        /// <summary>Parallel previous-step transforms for smooth display-rate Slerp and scale interpolation.</summary>
+        public List<Transform3D> PrevTransforms { get; } = new();
     }
 
     private readonly struct DrawKey : IEquatable<DrawKey>
@@ -3792,7 +3806,11 @@ public sealed partial class Engine_FxSystem
         bool fast,
         Engine_FxGroundConform.GroundContext? groundConform = null)
     {
-        foreach (MeshInstanceData data in meshOut.Values) data.Instances.Clear();
+        foreach (MeshInstanceData data in meshOut.Values)
+        {
+            data.Instances.Clear();
+            data.PrevTransforms.Clear();
+        }
 
         // Pooled: the batch lists, the trail scratch and the key order live with the system.
         foreach (List<(Vector3 Pos, Vector2 Uv, Color Col, Vector2 Off, Vector4 Motion)> pooled in _batches.Values) pooled.Clear();
@@ -3962,9 +3980,20 @@ public sealed partial class Engine_FxSystem
                     // One scratch, not one per particle: both emitters copy it into a Color
                     // before returning, so reuse is safe.
                     float[] col = _emitCol;
-                    col[0] = litR + (((vb is not null ? Lerp(va.Colour[0], vb.Colour[0]) : va.Colour[0]) - litR) * si);
-                    col[1] = litG + (((vb is not null ? Lerp(va.Colour[1], vb.Colour[1]) : va.Colour[1]) - litG) * si);
-                    col[2] = litB + (((vb is not null ? Lerp(va.Colour[2], vb.Colour[2]) : va.Colour[2]) - litB) * si);
+                    if (va.IsMesh && va.BlendMode != "disp")
+                    {
+                        // Non-displacement mesh particles render with standard PBR materials lit by Godot;
+                        // bypass the guest's inst.Lit ambient term so scene lighting is not double-applied.
+                        col[0] = vb is not null ? Lerp(va.Colour[0], vb.Colour[0]) : va.Colour[0];
+                        col[1] = vb is not null ? Lerp(va.Colour[1], vb.Colour[1]) : va.Colour[1];
+                        col[2] = vb is not null ? Lerp(va.Colour[2], vb.Colour[2]) : va.Colour[2];
+                    }
+                    else
+                    {
+                        col[0] = litR + (((vb is not null ? Lerp(va.Colour[0], vb.Colour[0]) : va.Colour[0]) - litR) * si);
+                        col[1] = litG + (((vb is not null ? Lerp(va.Colour[1], vb.Colour[1]) : va.Colour[1]) - litG) * si);
+                        col[2] = litB + (((vb is not null ? Lerp(va.Colour[2], vb.Colour[2]) : va.Colour[2]) - litB) * si);
+                    }
                     col[0] *= _tint[0] * inst.Tint[0];
                     col[1] *= _tint[1] * inst.Tint[1];
                     col[2] *= _tint[2] * inst.Tint[2];
@@ -4161,6 +4190,9 @@ public sealed partial class Engine_FxSystem
     /// </summary>
     internal bool HasUsedSurfaces(ArrayMesh? mesh) =>
         mesh is not null && (_slots.TryGetValue(mesh, out SurfaceSlots? slots) ? slots.Used > 0 : mesh.GetSurfaceCount() > 0);
+
+    internal Aabb? StatedLocalBox(ArrayMesh? mesh) =>
+        mesh is not null && _slots.TryGetValue(mesh, out SurfaceSlots? slots) ? slots.StatedBox : null;
 
     private void BeginSurfaces(ArrayMesh mesh)
     {
@@ -4686,21 +4718,108 @@ public sealed partial class Engine_FxSystem
         verts.AddRange(sorted);
     }
 
+    /// <summary>
+    /// Converts a guest mesh-particle rotation matrix (<paramref name="drawn"/>, row-major 3x3) into a
+    /// <see cref="FableFx"/> local-space <see cref="Basis"/> whose Column 2 is negated so
+    /// <c>det(FxGuestIdentity * basis) &gt; 0</c> matches <c>EntityMesh</c> handedness without inside-out faces.
+    /// </summary>
+    public static Basis BuildMeshParticleBasis(ReadOnlySpan<float> drawn, float scale) =>
+        new Basis(
+            new Vector3(drawn[0], drawn[6], drawn[3]),
+            new Vector3(drawn[2], drawn[8], drawn[5]),
+            new Vector3(-drawn[1], -drawn[7], -drawn[4])).Scaled(new Vector3(scale, scale, scale));
+
+    /// <summary>
+    /// Fallback mesh-particle <see cref="Basis"/> when spinning about a single axis without a birth matrix,
+    /// preserving <c>det(FxGuestIdentity * basis) &gt; 0</c> via <c>(s, s, -s)</c>.
+    /// </summary>
+    public static Basis BuildMeshParticleAxisBasis(Vector3 guestAxis, float rot, float scale)
+    {
+        Vector3 axis = guestAxis.LengthSquared() < 1e-6f ? Vector3.Up : guestAxis.Normalized();
+        return new Basis(axis, rot).Scaled(new Vector3(scale, scale, -scale));
+    }
+
+    /// <summary>
+    /// Sub-step interpolates a mesh particle transform (translation, orthonormalized rotation slerp, and
+    /// signed per-column scale) while preserving negative-determinant <see cref="FableFx"/> Column 2 mirroring.
+    /// </summary>
+    public static Transform3D InterpolateMeshParticleTransform(
+        in Transform3D prevTransform,
+        in Transform3D currTransform,
+        float alpha)
+    {
+        alpha = Math.Clamp(alpha, 0f, 1f);
+        if (alpha >= 0.9999f || prevTransform == currTransform)
+        {
+            return currTransform;
+        }
+        if (alpha <= 0.0001f)
+        {
+            return prevTransform;
+        }
+
+        Vector3 origin = prevTransform.Origin.Lerp(currTransform.Origin, alpha);
+
+        static void Decompose(in Basis b, out Quaternion rot, out Vector3 scale, out bool negDet)
+        {
+            float sx = b.Column0.Length();
+            float sy = b.Column1.Length();
+            float sz = b.Column2.Length();
+            if (sx < 1e-5f || sy < 1e-5f || sz < 1e-5f)
+            {
+                rot = Quaternion.Identity;
+                scale = new Vector3(sx, sy, sz);
+                negDet = false;
+                return;
+            }
+            Vector3 c0 = b.Column0 / sx;
+            Vector3 c1 = b.Column1 / sy;
+            Vector3 c2 = b.Column2 / sz;
+            negDet = c0.Cross(c1).Dot(c2) < 0f;
+            if (negDet)
+            {
+                c2 = -c2;
+            }
+            Basis ortho = new Basis(c0, c1, c2).Orthonormalized();
+            rot = ortho.GetRotationQuaternion();
+            scale = new Vector3(sx, sy, sz);
+        }
+
+        Decompose(prevTransform.Basis, out Quaternion q0, out Vector3 s0, out _);
+        Decompose(currTransform.Basis, out Quaternion q1, out Vector3 s1, out bool negDet);
+        if (s1.X < 1e-5f || s1.Y < 1e-5f || s1.Z < 1e-5f)
+        {
+            return new Transform3D(currTransform.Basis, origin);
+        }
+
+        Vector3 s = s0.Lerp(s1, alpha);
+        if (q0.Dot(q1) < 0f)
+        {
+            q1 = -q1;
+        }
+        Basis interp = new Basis(q0.Slerp(q1, alpha)).Scaled(new Vector3(s.X, s.Y, negDet ? -s.Z : s.Z));
+        return new Transform3D(interp, origin);
+    }
+
     private void EmitMeshParticle(VisualRuntime va, VisualRuntime? vb, float w, ParticleState pt, float alpha, float[] col, Dictionary<string, MeshInstanceData> meshOut, Vector4 motion)
     {
         bool disp = va.BlendMode == "disp";
-        string meshKey = va.MeshKey ??= disp ? va.MeshPath + "|disp" : va.MeshPath;
+        string baseKey = va.MeshPath.Length != 0 ? va.MeshPath : $"hash:{va.MeshHash:X8}";
+        string meshKey = va.MeshKey ??= disp ? baseKey + "|disp" : baseKey;
         if (!meshOut.TryGetValue(meshKey, out MeshInstanceData? data))
         {
-            data = new MeshInstanceData { MeshPath = va.MeshPath, Displacement = disp };
+            data = new MeshInstanceData { MeshHash = va.MeshHash, MeshPath = va.MeshPath, Displacement = disp };
             meshOut[meshKey] = data;
         }
-        if (disp) Engine_DisplacementGate.WakeMeshParticle(this, va.MeshPath, _previousGlobal, ToGodot(pt.Pos), va.MeshScale * _sizeScale);
+        if (disp) Engine_DisplacementGate.WakeMeshParticle(this, baseKey, _previousGlobal, ToGodot(pt.Pos), va.MeshScale * _sizeScale);
 
         float ms = vb is not null && vb.IsMesh ? va.MeshScale + ((vb.MeshScale - va.MeshScale) * w) : va.MeshScale;
         float s = ms * pt.FlickX * _sizeScale;
         if (s <= 1e-5f) return;
-        Basis basis;
+
+        Basis currBasis;
+        Basis prevBasis;
+        float prevS = MathF.Max(1e-5f, ms * pt.PrevFlickX * _sizeScale);
         if (pt.HasBase && pt.Base is not null)
         {
             // The guest's draw (FxVisual.MeshAlign): spin(axis, Σrate) × birth × angle(axis, initial),
@@ -4710,21 +4829,41 @@ public sealed partial class Engine_FxSystem
             AxisAngleMat(pt.AxisBody, pt.Rot0, initial);
             MatMul(spin, pt.Base, drawn);
             MatMul(drawn, initial, drawn);
-            basis = new Basis(
-                new Vector3(drawn[0], drawn[6], drawn[3]),
-                new Vector3(drawn[2], drawn[8], drawn[5]),
-                new Vector3(drawn[1], drawn[7], drawn[4])).Scaled(new Vector3(s, s, s));
+            currBasis = BuildMeshParticleBasis(drawn, s);
+
+            if (pt.HasPrev && MathF.Abs(pt.PrevRot - pt.Rot) > 1e-5f)
+            {
+                AxisAngleMat(pt.Axis, pt.PrevRot - pt.Rot0, spin);
+                MatMul(spin, pt.Base, drawn);
+                MatMul(drawn, initial, drawn);
+                prevBasis = BuildMeshParticleBasis(drawn, prevS);
+            }
+            else if (pt.HasPrev && MathF.Abs(prevS - s) > 1e-5f)
+            {
+                prevBasis = BuildMeshParticleBasis(drawn, prevS);
+            }
+            else
+            {
+                prevBasis = currBasis;
+            }
         }
         else
         {
             // Born under a sprite visual and drawn as a mesh by a later segment: it has no birth
             // orientation, so it turns about its axis alone.
             Vector3 axis = ToGodot(pt.Axis);
-            if (axis.LengthSquared() < 1e-6f) axis = Vector3.Up;
-            basis = new Basis(axis.Normalized(), pt.Rot).Scaled(new Vector3(s, s, s));
+            currBasis = BuildMeshParticleAxisBasis(axis, pt.Rot, s);
+            prevBasis = pt.HasPrev
+                ? BuildMeshParticleAxisBasis(axis, pt.PrevRot, prevS)
+                : currBasis;
         }
 
-        data.Instances.Add((new Transform3D(basis, ToGodot(pt.Pos)), new Color(col[0], col[1], col[2], alpha), motion));
+        Vector3 currPos = ToGodot(pt.Pos);
+        Vector3 prevPos = pt.HasPrev ? ToGodot(pt.PrevPos) : currPos;
+        var currTf = new Transform3D(currBasis, currPos);
+        var prevTf = new Transform3D(prevBasis, prevPos);
+        data.Instances.Add((currTf, new Color(col[0], col[1], col[2], alpha), motion));
+        data.PrevTransforms.Add(prevTf);
     }
 
     private static void EmitGroundConformingAlignedQuad(
@@ -5389,26 +5528,12 @@ public sealed partial class Engine_FxSystem
     /// <summary>Whether the guest has faded this effect's emitters out by distance.</summary>
     public static bool ShouldCullByFade(float lightFade) => lightFade <= 0.001f;
 
-    /// <summary>
-    /// Whether this effect should skip host particle geometry emission (either because the guest
-    /// faded it out by distance or because the guest is drawing its particles and no displacement
-    /// or un-twinned mesh particles remain on the host).
-    /// </summary>
-    public static bool ShouldRunLightsOnly(
-        bool guestDrawn,
-        bool hasDisplacement,
-        bool guestMeshTwins,
-        bool hasMeshParticles,
-        float lightFade) =>
-        ShouldCullByFade(lightFade) || (guestDrawn && !hasDisplacement && (guestMeshTwins || !hasMeshParticles));
+    /// <summary>Whether this effect is completely faded out by distance (`lightFade <= 0.001f`).</summary>
+    public static bool ShouldRunLightsOnly(float lightFade) => ShouldCullByFade(lightFade);
 
-    /// <summary>
-    /// Whether `_addMesh` may be populated on this step. When `guestDrawn` is true (even if
-    /// `_hasDisplacement` keeps `FableFx` stepping for `_dispMesh`), `_addMesh` must be treated as
-    /// null and cleared so no frame-0 fallback additive surfaces remain frozen on screen.
-    /// </summary>
-    public static bool ShouldUseAdditiveMesh(bool guestDrawn, bool hasAddMesh, bool additiveLayerPresent) =>
-        !guestDrawn && hasAddMesh && additiveLayerPresent;
+    /// <summary>Whether `_addMesh` may be populated on this step (`hasAddMesh && additiveLayerPresent`).</summary>
+    public static bool ShouldUseAdditiveMesh(bool hasAddMesh, bool additiveLayerPresent) =>
+        hasAddMesh && additiveLayerPresent;
 
     /// <summary>
     /// Fills the 20-entry shader keyframe tables from the up-to-19 keyframes in the material header,
@@ -5449,18 +5574,67 @@ public sealed partial class Engine_FxSystem
         }
     }
 
+    public const string FreezeDistanceKey = "fx_freeze_distance";
+
     /// <summary>Near freeze distance used under Classic or when Modern lighting is inactive.</summary>
     public const float ClassicFreezeDistance = 50f;
 
     /// <summary>
-    /// Extended in-frustum simulation reach under Modern lighting so distant flames in view (50..200 m)
-    /// keep animating instead of freezing after the guest withdraws its 50 m render twin.
+    /// Extended in-frustum simulation reach default ceiling (adjustable via <see cref="FreezeDistanceKey"/>).
     /// </summary>
     public const float ModernFreezeDistance = 200f;
 
+    private static float? _configuredFreezeDistance;
+    private static bool _freezeDistanceHooked;
+
+    /// <summary>Cached distance cutoff from Live CVar <see cref="FreezeDistanceKey"/> (default 50 m).</summary>
+    public static float ConfiguredFreezeDistance
+    {
+        get
+        {
+            if (_configuredFreezeDistance is { } known)
+            {
+                return known;
+            }
+            float dist = ClassicFreezeDistance;
+            try
+            {
+                IReadOnlyDictionary<string, string> cfg = Refii.Core.Engine_RefiiConfig.Read(out _);
+                if (cfg.TryGetValue(FreezeDistanceKey, out string? raw) &&
+                    float.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsed) &&
+                    float.IsFinite(parsed) && parsed > 0f)
+                {
+                    dist = Math.Clamp(parsed, 5f, 1000f);
+                }
+            }
+            catch
+            {
+                dist = ClassicFreezeDistance;
+            }
+            if (!_freezeDistanceHooked)
+            {
+                _freezeDistanceHooked = true;
+                Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+                {
+                    if (string.Equals(name, FreezeDistanceKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _configuredFreezeDistance = null;
+                    }
+                };
+            }
+            _configuredFreezeDistance = dist;
+            return dist;
+        }
+    }
+
+    internal static void ResetFreezeDistanceCacheForTests() => _configuredFreezeDistance = null;
+
     /// <summary>Active in-frustum simulation distance for <see cref="FableFx"/>.</summary>
-    public static float EffectiveFreezeDistance(bool modernModel) =>
-        modernModel && !Refii.Lighting.Engine_LeanModern.Fx ? ModernFreezeDistance : ClassicFreezeDistance;
+    public static float EffectiveFreezeDistance(bool modernModel)
+    {
+        _ = modernModel;
+        return ConfiguredFreezeDistance;
+    }
 
     /// <summary>
     /// Computes tight world-space bounds for an FX system from its emitted geometry meshes (main,
@@ -5472,13 +5646,19 @@ public sealed partial class Engine_FxSystem
         Aabb? mainLocalAabb,
         Aabb? addLocalAabb,
         Aabb? dispLocalAabb,
-        float activeBoundRadius)
+        float activeBoundRadius,
+        Aabb? meshParticleWorldBox = null)
     {
         Vector3 origin = worldTransform.Origin;
         Aabb? merged = null;
         MergeFxLocalBox(ref merged, worldTransform, mainLocalAabb);
         MergeFxLocalBox(ref merged, worldTransform, addLocalAabb);
         MergeFxLocalBox(ref merged, worldTransform, dispLocalAabb);
+
+        if (meshParticleWorldBox is { } mpBox && mpBox.Size.IsFinite() && mpBox.Size.LengthSquared() > 1e-6f)
+        {
+            merged = merged.HasValue ? merged.Value.Merge(mpBox) : mpBox;
+        }
 
         if (activeBoundRadius > 0.05f && float.IsFinite(activeBoundRadius))
         {

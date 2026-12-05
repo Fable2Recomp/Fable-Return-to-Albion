@@ -260,7 +260,7 @@ public partial class Engine_PostFxHalos : Node
 		// ONE LIST FOR EVERY VIEW. The post-FX projects each halo through the camera it is
 		// rendering, but what is published here is shared: the distance fade is taken from the
 		// nearest view's eye, and a sky halo hangs off the window camera's.
-		Camera3D? camera = GetViewport()?.GetCamera3D();
+		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
 		Vector3 eye = camera is not null && GodotObject.IsInstanceValid(camera) && camera.IsInsideTree()
 			? camera.GlobalPosition
 			: Vector3.Zero;

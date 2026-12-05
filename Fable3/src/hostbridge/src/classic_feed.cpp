@@ -387,14 +387,29 @@ constexpr uint32_t kMaxStatedGroups = 4096u;
 const std::unordered_map<uint32_t, uint32_t>& StatedGroupTwins(const uint8_t* base) {
     static thread_local uint32_t ids[kMaxStatedGroups];
     static thread_local std::unordered_map<uint32_t, uint32_t> twins;
-    twins.clear();
+    static thread_local uint32_t cached_frame = 0xFFFFFFFFu;
+    static thread_local uint32_t cached_count = 0u;
+    static thread_local uint32_t cached_xor = 0u;
     const uint32_t count = refii_bridge_classic_particle_ids(ids, kMaxStatedGroups);
+    uint32_t ids_xor = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        ids_xor = (ids_xor * 16777619u) ^ ids[i];
+    }
+    const uint32_t frame = refii_bridge_guest_frame();
+    if (frame == cached_frame && count == cached_count && ids_xor == cached_xor &&
+        count > 0u && !twins.empty()) {
+        return twins;
+    }
+    twins.clear();
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t twin = TableEntry(base, kTwins, kTwinsEnd, ids[i]);
         if (twin != 0u) {
             twins[twin] = ids[i];
         }
     }
+    cached_frame = frame;
+    cached_count = count;
+    cached_xor = ids_xor;
     return twins;
 }
 

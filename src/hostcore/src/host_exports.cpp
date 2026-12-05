@@ -714,7 +714,11 @@ extern "C" {
 ///     converts RefiiHostSetRendererMode to a launch-locked write-once latch.
 /// 252 adds batched RefiiHostGetDirtyAnimStates, RefiiHostGetPoseDeltas, RefiiHostGetEntitySkeletonKey,
 ///     RefiiHostGetEntityMorphState, RefiiHostSetKeepAnimatedInView, and RefiiHostSetViewportAspect (P2A).
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 252; }
+/// 253 adds RefiiHostDrainFxEvents for unified push-driven FX lifecycle, transforms, splines, and
+///     entity active toggles across Fable 2 and Fable 3, adds RefiiHostGetDrunkState,
+///     RefiiHostGetDecalStateMeta + unified RefiiHostGetDecals, piggybacks out_displaced_mask onto
+///     RefiiHostGetEntityMorphParts, and retires RefiiHostGetEntityDisplacementParts.
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 253; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii::hostcore::StaticWorld().SetStaticOwnedRecords(record_hashes, count);
@@ -730,6 +734,7 @@ REFII_HOST_ABI_EXPORT void RefiiHostClearStaticWorldState(void) {
     refii::hostcore::AnimBatchCache().Clear();
     refii_bridge_lighting_clear();
     refii_bridge_morph_clear();
+    refii_bridge_world_clear();
 }
 
 /// Sets the Fable 2 off-screen animated visibility workaround flag (`f2_keep_animated_in_view`).
@@ -746,6 +751,53 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetViewportAspect(float aspect) {
 REFII_HOST_ABI_EXPORT void RefiiHostRegisterFacialBones(
     uint64_t skeleton_key, const refii::hostcore::RefiiFacialBonePair* pairs, uint32_t count) {
     refii::hostcore::AnimBatchCache().RegisterFacialBones(skeleton_key, pairs, count);
+}
+
+/// Drains up to `max_events` unified FX lifecycle/transform/spline/entity events (Fable 2 & 3).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainFxEvents(RefiiFxEvent* out_events,
+                                                          uint32_t max_events,
+                                                          float* out_points,
+                                                          uint32_t max_points,
+                                                          uint32_t* out_point_count) {
+    return refii_bridge_fx_ev_drain(out_events, max_events, out_points, max_points, out_point_count);
+}
+
+/// Registers level-placed FX record hashes owned by the host so Modern guest emits no duplicates.
+REFII_HOST_ABI_EXPORT void RefiiHostSetHostOwnedFxRecords(const uint32_t* records, uint32_t count) {
+    refii_bridge_fx_ev_set_host_owned_records(records, count);
+}
+
+/// Returns the current decal ring change serial and active owned-decal count for fast skip.
+REFII_HOST_ABI_EXPORT void RefiiHostGetDecalStateMeta(uint32_t* out_serial, uint32_t* out_owned_count) {
+    refii_bridge_world_decals_meta(out_serial, out_owned_count);
+}
+
+/// Unified decal ring export for both Fable 2 and Fable 3, oldest first (27 words per row:
+/// [0..14] stated decal words, [15..26] owner twin's 3x4 matrix at owner + 336).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDecals(uint32_t* out, uint32_t capacity, uint32_t* out_serial) {
+    constexpr uint32_t kDecalRowWords = REFII_WORLD_DECAL_WORDS + 12u;
+    uint32_t stated[50u * REFII_WORLD_DECAL_WORDS];
+    const uint32_t count = refii_bridge_world_decals_read(stated, 50u * REFII_WORLD_DECAL_WORDS, out_serial);
+    if (out == nullptr) {
+        return 0u;
+    }
+    auto* memory = SafeKernelMemory();
+    const uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    uint32_t written = 0u;
+    for (uint32_t i = 0u; i < count && (written + 1u) * kDecalRowWords <= capacity; ++i) {
+        uint32_t* row = out + written * kDecalRowWords;
+        std::memcpy(row, stated + i * REFII_WORLD_DECAL_WORDS, REFII_WORLD_DECAL_WORDS * sizeof(uint32_t));
+        const uint32_t owner = row[1];
+        if (base != nullptr && owner >= 0x10000u && owner < 0xC0000000u) {
+            CopyGuest(base, owner + 336u, row + REFII_WORLD_DECAL_WORDS, 12u * sizeof(uint32_t));
+            rex::memory::copy_and_swap_32_unaligned(
+                row + REFII_WORLD_DECAL_WORDS, row + REFII_WORLD_DECAL_WORDS, 12u);
+        } else {
+            std::memset(row + REFII_WORLD_DECAL_WORDS, 0, 12u * sizeof(uint32_t));
+        }
+        ++written;
+    }
+    return written;
 }
 
 /// Drains up to `max_events` sparse light-state change events pushed by guest light setters.

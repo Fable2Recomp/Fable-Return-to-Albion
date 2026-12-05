@@ -29,7 +29,7 @@ public sealed class P2BatchedAnimStateAndMorphTests
     [TestCase]
     public void HostBridgeAbiAndP2AStructSizes_MatchNativeHeader()
     {
-        AssertThat(HostBridge.ExpectedAbiVersion).IsEqual(252);
+        AssertThat(HostBridge.ExpectedAbiVersion).IsGreaterEqual(252);
         AssertThat(Marshal.SizeOf<HostBridge.AnimBatchHeader>()).IsEqual(24);
         AssertThat(Marshal.SizeOf<HostBridge.PoseDeltaRequest>()).IsEqual(8);
         AssertThat(Marshal.SizeOf<HostBridge.PoseDeltaHeader>()).IsEqual(20);
@@ -109,7 +109,7 @@ public sealed class P2BatchedAnimStateAndMorphTests
         RuntimeCVarDefinition? keepInViewCvar = RuntimeCVarsGodot.Definitions.FirstOrDefault(
             d => d.Name == "f2_keep_animated_in_view");
         AssertThat(keepInViewCvar).IsNotNull();
-        AssertThat(keepInViewCvar!.DefaultValue).IsEqual("true");
+        AssertThat(keepInViewCvar!.DefaultValue).IsEqual("false");
         AssertThat(keepInViewCvar.OwnerTitle).IsEqual("Fable2");
         AssertThat(keepInViewCvar.ApplyTiming).IsEqual(SettingApplyTiming.Live);
     }

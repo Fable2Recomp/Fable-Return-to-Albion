@@ -23,7 +23,7 @@ public static class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 252;
+	public const int ExpectedAbiVersion = 253;
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetSaveRoot(byte[] output, uint capacity);
@@ -2730,39 +2730,6 @@ public static class HostBridge
 		}
 	}
 
-	private static uint[]? _displacementParts;
-	private static bool _displacementPartsMissing;
-
-	/// <summary>
-	/// A composite character's displacement-only parts (component 17's built records with +0x15,
-	/// from GDB DisplacementMeshes): drawn only as distortion. Empty when none.
-	/// </summary>
-	public static uint[] GetEntityDisplacementParts(uint entity)
-	{
-		if (_displacementPartsMissing || TryGetAbiVersion() is null)
-		{
-			return System.Array.Empty<uint>();
-		}
-		_displacementParts ??= new uint[64];
-		uint written;
-		try
-		{
-			written = RefiiHostGetEntityDisplacementParts(entity, _displacementParts, (uint)_displacementParts.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			_displacementPartsMissing = true;
-			return System.Array.Empty<uint>();
-		}
-		if (written == 0)
-		{
-			return System.Array.Empty<uint>();
-		}
-		var hashes = new uint[written];
-		System.Array.Copy(_displacementParts, hashes, written);
-		return hashes;
-	}
-
 	private static uint[]? _interiorParts;
 	private static bool _interiorMissing;
 
@@ -2836,11 +2803,13 @@ public static class HostBridge
 	/// drawn from a LIST on <c>CECGraphicAppearanceMorph</c> (component 17) instead. Returns
 	/// that component's BUILT list, the only one carrying WORN CLOTHING — garments are appended
 	/// to it from CECAppearanceModifierManager (component 15) and never appear in the source
-	/// list. <paramref name="builtParts"/> is that list's length.
+	/// list. <paramref name="builtParts"/> is that list's length and <paramref name="displacedMask"/>
+	/// has bit <c>i</c> set when part <c>i</c> is marked as a displacement mesh.
 	/// </summary>
-	public static uint[] GetEntityMorphParts(uint entity, out int builtParts)
+	public static uint[] GetEntityMorphParts(uint entity, out int builtParts, out ulong displacedMask)
 	{
 		builtParts = 0;
+		displacedMask = 0ul;
 		if (TryGetAbiVersion() is null)
 		{
 			return System.Array.Empty<uint>();
@@ -2848,11 +2817,12 @@ public static class HostBridge
 
 		_morphParts ??= new uint[MaxMorphParts];
 		uint written = RefiiHostGetEntityMorphParts(
-			entity, _morphParts, MaxMorphParts, out uint built);
+			entity, _morphParts, MaxMorphParts, out uint built, out displacedMask);
 		builtParts = (int)built;
 
 		if (written == 0)
 		{
+			displacedMask = 0ul;
 			return System.Array.Empty<uint>();
 		}
 
@@ -2860,6 +2830,9 @@ public static class HostBridge
 		System.Array.Copy(_morphParts, hashes, written);
 		return hashes;
 	}
+
+	public static uint[] GetEntityMorphParts(uint entity, out int builtParts) =>
+		GetEntityMorphParts(entity, out builtParts, out _);
 
 	/// <summary>
 	/// Parts read per composite character. A layered appearance is a head, a torso, legs, eyes
@@ -4418,6 +4391,117 @@ public static class HostBridge
 	/// The guest has written the node's transform but not yet recomposed its cached matrix.
 	/// At most one tick old.
 	/// </param>
+	public enum FxEventKind : uint
+	{
+		None = 0u,
+		Create = 1u,
+		Transform = 2u,
+		Color = 3u,
+		Alpha = 4u,
+		Scale = 5u,
+		Spline = 6u,
+		Fade = 7u,
+		Kill = 8u,
+		Flush = 9u,
+		SaturationMask = 10u,
+		Attach = 11u,
+		SceneKill = 12u,
+		EntityFxActive = 13u,
+		ResyncBegin = 14u,
+		ResyncDone = 15u,
+	}
+
+	[Flags]
+	public enum FxEventFlags : uint
+	{
+		None = 0u,
+		HasPos = 1u << 0,
+		HasOrient = 1u << 1,
+		IdentityRot = 1u << 2,
+		SplineBeam = 1u << 3,
+		Saturation = 1u << 4,
+		Started = 1u << 5,
+		EntityActive = 1u << 6,
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	public struct FxEvent
+	{
+		public ulong Uid;
+		public uint Handle;
+		public FxEventKind Kind;
+		public uint NameHash;
+		public uint OwnerEntity;
+		public uint AttachedEntity;
+		public uint Scene;
+		public FxEventFlags Flags;
+		public float PosX;
+		public float PosY;
+		public float PosZ;
+		public float OrientX;
+		public float OrientY;
+		public float OrientZ;
+		public float OrientW;
+		public float ColorR;
+		public float ColorG;
+		public float ColorB;
+		public float ColorA;
+		public float Scalar;
+		public uint PointOffset;
+		public uint PointCount;
+		public uint Reserved;
+	}
+
+	/// <summary>
+	/// Drains up to <paramref name="events"/>.Length push-driven FX events and any associated spline
+	/// point triplets into <paramref name="points"/> across both Fable 2 and Fable 3.
+	/// </summary>
+	public static int DrainFxEvents(FxEvent[] events, float[] points, out int pointCount)
+	{
+		pointCount = 0;
+		if (events is null || events.Length == 0 || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0;
+		}
+
+		try
+		{
+			uint writtenPoints = 0u;
+			uint writtenEvents = RefiiHostDrainFxEvents(
+				events,
+				(uint)events.Length,
+				points,
+				points is not null ? (uint)points.Length : 0u,
+				out writtenPoints);
+			pointCount = (int)writtenPoints;
+			return (int)writtenEvents;
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return 0;
+		}
+	}
+
+	/// <summary>
+	/// Publishes level-placed FX record hashes owned by the host (<see cref="Refii.Level.Engine_LevelFx"/>)
+	/// so Modern guest particle hooks suppress standing duplicate effects.
+	/// </summary>
+	public static void SetHostOwnedFxRecords(uint[]? records)
+	{
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return;
+		}
+		try
+		{
+			uint count = records is not null ? (uint)records.Length : 0u;
+			RefiiHostSetHostOwnedFxRecords(records, count);
+		}
+		catch (EntryPointNotFoundException)
+		{
+		}
+	}
+
 	public readonly record struct ActiveFx(
 		uint Instance,
 
@@ -7954,6 +8038,47 @@ public static class HostBridge
 		}
 	}
 
+	private static readonly uint[] _spellAssignScratch = new uint[14];
+
+	/// <summary>
+	/// Zero-allocation read of assigned spell slot hashes into <paramref name="outAssigned"/>.
+	/// Returns true when known.
+	/// </summary>
+	public static bool TryGetSpellAssign(Span<int> outAssigned)
+	{
+		int slots = Math.Min(outAssigned.Length, SpellAssignState.Slots);
+		for (int i = 0; i < slots; ++i)
+		{
+			outAssigned[i] = -1;
+		}
+
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return false;
+		}
+
+		try
+		{
+			RefiiHostGetSpellAssign(_spellAssignScratch);
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return false;
+		}
+
+		if (_spellAssignScratch[0] == 0u)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < slots; ++i)
+		{
+			uint v = _spellAssignScratch[1 + i];
+			outAssigned[i] = v == uint.MaxValue ? -1 : (int)v;
+		}
+		return true;
+	}
+
 	/// <summary>Reads the will assignment state. Never null; unknown reads as an empty state.</summary>
 	public static SpellAssignState GetSpellAssign()
 	{
@@ -8620,6 +8745,13 @@ public static class HostBridge
 	private static extern uint RefiiHostGetGuestFrame();
 
 	[DllImport(Library)]
+	private static extern uint RefiiHostDrainFxEvents(
+		[Out] FxEvent[] outEvents, uint maxEvents, [Out] float[]? outPoints, uint maxPoints, out uint outPointCount);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern void RefiiHostSetHostOwnedFxRecords(uint[]? records, uint count);
+
+	[DllImport(Library)]
 	private static extern uint RefiiHostGetActiveFx(uint[]? outWords, uint maxEffects);
 
 	[DllImport(Library)]
@@ -8636,6 +8768,16 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetExpressionMeter([Out] float[] values, uint capacity);
+
+	[StructLayout(LayoutKind.Sequential)]
+	public struct DrunkState
+	{
+		public uint Generation;
+		public uint DrunkMask;
+	}
+
+	[DllImport(Library)]
+	private static extern void RefiiHostGetDrunkState(out DrunkState outState);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetDrunkPlayers();
@@ -8654,6 +8796,31 @@ public static class HostBridge
 		catch (DllNotFoundException)
 		{
 			return 0u;
+		}
+	}
+
+	/// <summary>Sparse 8-byte drunk state for Modern host drunk warp: zero guest reads when sober.</summary>
+	public static void GetDrunkState(out uint generation, out uint drunkMask)
+	{
+		generation = 0u;
+		drunkMask = 0u;
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return;
+		}
+		try
+		{
+			RefiiHostGetDrunkState(out DrunkState state);
+			generation = state.Generation;
+			drunkMask = state.DrunkMask;
+		}
+		catch (EntryPointNotFoundException)
+		{
+			drunkMask = GetDrunkPlayers();
+		}
+		catch (DllNotFoundException)
+		{
+			drunkMask = 0u;
 		}
 	}
 
@@ -8906,7 +9073,7 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityMorphParts(
-		uint entity, uint[] outHashes, uint maxHashes, out uint outBuilt);
+		uint entity, uint[] outHashes, uint maxHashes, out uint outBuilt, out ulong outDisplacedMask);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityMeshParts(
@@ -9035,6 +9202,29 @@ public static class HostBridge
 			return 0;
 		}
 	}
+
+	/// <summary>Returns current decal serial and active owned-decal count for fast no-op skip.</summary>
+	public static void GetDecalStateMeta(out uint serial, out uint ownedCount)
+	{
+		serial = 0u;
+		ownedCount = 0u;
+		if (_decalsMissing || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return;
+		}
+		try
+		{
+			RefiiHostGetDecalStateMeta(out serial, out ownedCount);
+		}
+		catch (EntryPointNotFoundException)
+		{
+			serial = 0u;
+			ownedCount = 1u;
+		}
+	}
+
+	[DllImport(Library)]
+	private static extern void RefiiHostGetDecalStateMeta(out uint outSerial, out uint outOwnedCount);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetDecals([Out] uint[] outWords, uint capacity, out uint outSerial);
@@ -9957,9 +10147,6 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetClassicShadowSpheres([Out] float[] outFloats, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetEntityDisplacementParts(uint entity, [Out] uint[] outHashes, uint maxHashes);
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern void RefiiHostSetStaticOwnedRecords(uint[]? recordHashes, uint count);

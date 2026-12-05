@@ -72,8 +72,6 @@ float FadeLeft(const uint32_t* row) {
     return std::fmax(0.0f, (frames - elapsed) / frames);
 }
 constexpr uint32_t kStatedFxWords = 10u;
-constexpr uint32_t kDecalWords = REFII_WORLD_DECAL_WORDS;
-constexpr uint32_t kDecalRowWords = kDecalWords + 12u;
 constexpr uint32_t kTwinMatrix = 336u;
 /// The twin table: a std::vector of twin pointers indexed by render object id (begin, end).
 const refii::guest::Addr kTwinTable{0x835A0080u};
@@ -305,33 +303,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFxDoubleTrailRing(
     return 0u;
 }
 
-/// The decals the guest handed its renderer (world_hooks.cpp's take of sub_82C73BF8), oldest
-/// first, Fable 2's 27 words: [0..14] serial, owner twin, texture name hash, position, direction,
-/// half sizes, life, flag; [15..26] the owner twin's world matrix, the three float4 rows at
-/// twin+336, zeros without an owner. `out_serial` moves whenever the set changed.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDecals(uint32_t* out, uint32_t capacity, uint32_t* out_serial) {
-    uint32_t stated[50u * kDecalWords];
-    const uint32_t count = refii_bridge_world_decals_read(stated, 50u * kDecalWords, out_serial);
-    if (out == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = GuestBase();
-    uint32_t written = 0u;
-    for (uint32_t i = 0u; i < count && (written + 1u) * kDecalRowWords <= capacity; ++i) {
-        uint32_t* row = out + written * kDecalRowWords;
-        std::memcpy(row, stated + i * kDecalWords, kDecalWords * sizeof(uint32_t));
-        const uint32_t owner = row[1];
-        for (uint32_t k = 0u; k < 12u; ++k) {
-            row[kDecalWords + k] =
-                base != nullptr && Plausible(owner) ? GuestWordAt(base, owner + kTwinMatrix + k * 4u) : 0u;
-        }
-        ++written;
-    }
-
-    return written;
-}
-
 /// The render scene's DISPLACEMENT QUADS, Fable 2's row for row: the type-29 objects the guest
 /// added (world_hooks.cpp's take of sub_82256458 with the full-screen FXT message, until their
 /// remove) — as shipped only the drunk warp. Per quad 16 floats from message 35's fields: [0..3]
@@ -484,6 +455,17 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDrunkPlayers(void) {
         }
     }
     return bits;
+}
+
+/// Sparse 8-byte drunk state for Modern host drunk warp: skips guest component reads when sober.
+REFII_HOST_ABI_EXPORT void RefiiHostGetDrunkState(RefiiDrunkState* out) {
+    if (out == nullptr) {
+        return;
+    }
+    if (refii_bridge_drunk_needs_poll() != 0) {
+        refii_bridge_drunk_set_mask(RefiiHostGetDrunkPlayers());
+    }
+    refii_bridge_drunk_read(out);
 }
 
 }  // extern "C"

@@ -2015,6 +2015,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Drink) {
     }
   }
   __imp__rex_CECPlayerDrunkenness_Drink(ctx, base);
+  refii_bridge_drunk_note_activity();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2829,6 +2830,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Vomit) {
   const uint32_t component = ctx.r3.u32;
   const uint32_t before = Word(base, component + 0x20u);
   __imp__rex_CECPlayerDrunkenness_Vomit(ctx, base);
+  refii_bridge_drunk_note_activity();
   const uint32_t after = Word(base, component + 0x20u);
   if (after == before || !Plausible(component) || !modlua::Wants(kVomit)) {
     return;

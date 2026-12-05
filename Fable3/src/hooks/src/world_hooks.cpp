@@ -123,6 +123,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 #include <rex/ppc.h>
 
@@ -154,10 +156,13 @@ REX_EXTERN(__imp__rex_RenderTwin_ReleaseDecals);
 REX_EXTERN(__imp__rex_Decal_ClearAll);
 REX_EXTERN(__imp__rex_RenderScene_AddObject);
 REX_EXTERN(__imp__rex_RenderScene_RemoveObject);
+REX_EXTERN(__imp__rex_CECGraphicAppearanceLight_SyncToRender);
+REX_EXTERN(__imp__rex_Weather_AddSnowPush);
 
 namespace {
 
 const refii::guest::Addr kTwinTable{0x835A0080u};
+const refii::guest::Addr kWeatherClock{0x83597318u};
 /// The full-screen FXT message class (vtable off_820C3F74): slot 1 message 35, slot 2 a type 29.
 const refii::guest::Addr kFullscreenFxtMessage{0x820C3F74u};
 /// The FX mesh particle descriptor (vtable off_820A3934); the scene is handed its message at +16.
@@ -179,7 +184,57 @@ float LoadGuestF32(const uint8_t* base, uint32_t address) {
   return value;
 }
 
+double LoadGuestF64(const uint8_t* base, uint32_t address) {
+  uint64_t raw = 0u;
+  std::memcpy(&raw, base + address, sizeof(raw));
+  const uint64_t swapped = __builtin_bswap64(raw);
+  double value = 0.0;
+  std::memcpy(&value, &swapped, sizeof(value));
+  return value;
+}
+
 bool PlausibleGuest(uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; }
+
+struct TrackedLight {
+  uint32_t record_hash = 0u;
+  uint32_t entity = 0u;
+};
+
+std::mutex g_lights_mutex;
+std::unordered_map<uint32_t, TrackedLight> g_tracked_lights;
+
+void TrackLightRenderId(uint32_t render_id, uint32_t record_hash, uint32_t entity) {
+  if (render_id == 0u || render_id == 0xFFFFFFFFu || record_hash == 0u) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_lights_mutex);
+  g_tracked_lights[render_id] = TrackedLight{record_hash, entity};
+}
+
+void UntrackLightRenderId(uint32_t render_id) {
+  TrackedLight removed{};
+  {
+    std::lock_guard<std::mutex> lock(g_lights_mutex);
+    const auto it = g_tracked_lights.find(render_id);
+    if (it == g_tracked_lights.end()) {
+      return;
+    }
+    removed = it->second;
+    g_tracked_lights.erase(it);
+  }
+  if (refii_bridge_is_classic_renderer() == 0 && removed.record_hash != 0u) {
+    RefiiLightStateChangeEvent ev{};
+    ev.record_hash = removed.record_hash;
+    ev.entity_addr = removed.entity;
+    ev.active = 0u;
+    refii_bridge_lighting_push_light_state(&ev);
+  }
+}
+
+void ClearTrackedLights() {
+  std::lock_guard<std::mutex> lock(g_lights_mutex);
+  g_tracked_lights.clear();
+}
 
 }  // namespace
 
@@ -193,6 +248,10 @@ REX_EXTERN(rex_LevelManager_LevelLoaded) {
 REX_EXTERN(rex_LevelManager_Unload) {
   const uint32_t manager = ctx.r3.u32;
   if (manager != 0u && LoadGuestU32(base, manager + 40u) != 0u) {
+    ClearTrackedLights();
+    refii_bridge_lighting_clear();
+    refii_bridge_morph_clear();
+    refii_bridge_world_clear();
     refii_bridge_level_stated(manager, 0);
     refii::fable3::modlua::NoteLevel(base, manager, false);
   }
@@ -385,33 +444,91 @@ REX_EXTERN(rex_RenderScene_AddObject) {
                        LoadGuestU32(base, descriptor) == kFxMeshDescriptor;
   __imp__rex_RenderScene_AddObject(ctx, base);
   const uint32_t id = ctx.r3.u32;
-  if (fx_mesh && id != 0xFFFFFFFFu) {
-    refii_bridge_world_fx_mesh_stated(id, descriptor);
-  }
-  if (quad && id != 0xFFFFFFFFu) {
-    uint32_t words[REFII_WORLD_QUAD_WORDS];
-    for (uint32_t i = 0u; i < REFII_WORLD_QUAD_WORDS; ++i) {
-      // msg+8..+20 the corners, +24 z, +28 rotation, (+32 the texture), +36..+67 the uv.
-      const uint32_t at = i < 6u ? 8u + i * 4u : 36u + (i - 6u) * 4u;
-      words[i] = LoadGuestU32(base, message + at);
+  if (refii_bridge_is_classic_renderer() != 0 && id != 0xFFFFFFFFu) {
+    if (fx_mesh) {
+      refii_bridge_world_fx_mesh_stated(id, descriptor);
     }
-    refii_bridge_world_quad_stated(id, scene, words);
+    if (quad) {
+      uint32_t words[REFII_WORLD_QUAD_WORDS];
+      for (uint32_t i = 0u; i < REFII_WORLD_QUAD_WORDS; ++i) {
+        // msg+8..+20 the corners, +24 z, +28 rotation, (+32 the texture), +36..+67 the uv.
+        const uint32_t at = i < 6u ? 8u + i * 4u : 36u + (i - 6u) * 4u;
+        words[i] = LoadGuestU32(base, message + at);
+      }
+      refii_bridge_world_quad_stated(id, scene, words);
+    }
   }
 }
 
 REX_EXTERN(rex_RenderScene_RemoveObject) {
   const uint32_t id = ctx.r3.u32;
   const int32_t ring = static_cast<int32_t>(ctx.r4.u32);
-  if (ring > 0 && id != 0xFFFFFFFFu) {
-    refii_bridge_world_quad_removed(id);
-  }
-  refii_bridge_world_fx_mesh_removed(id);
+  UntrackLightRenderId(id);
   if (refii_bridge_is_classic_renderer() != 0) {
+    if (ring > 0 && id != 0xFFFFFFFFu) {
+      refii_bridge_world_quad_removed(id);
+    }
+    refii_bridge_world_fx_mesh_removed(id);
     refii_bridge_classic_particle_removed(id);
   }
   // A map table's object (map_table_hooks.cpp): its holder's remove sub_82984740 posts it here.
   refii::fable3::MapTableObjectRemoved(id);
   __imp__rex_RenderScene_RemoveObject(ctx, base);
+}
+
+REX_EXTERN(rex_CECGraphicAppearanceLight_SyncToRender) {
+  const uint32_t light = ctx.r3.u32;
+  const uint32_t slot_index = ctx.r4.u32;
+  __imp__rex_CECGraphicAppearanceLight_SyncToRender(ctx, base);
+  if (refii_bridge_is_classic_renderer() != 0 || base == nullptr || !PlausibleGuest(light)) {
+    return;
+  }
+  const uint32_t entity = LoadGuestU32(base, light + 4u);
+  if (!PlausibleGuest(entity)) {
+    return;
+  }
+  const uint32_t record_hash = LoadGuestU32(base, entity + 0x20u);
+  if (record_hash == 0u) {
+    return;
+  }
+
+  const uint8_t active = LoadGuestU8(base, light + 152u) != 0u ? 1u : 0u;
+  if (slot_index < 16u) {
+    const uint32_t render_ids = LoadGuestU32(base, light + 120u);
+    if (PlausibleGuest(render_ids)) {
+      const uint32_t render_id = LoadGuestU32(base, render_ids + slot_index * 4u);
+      TrackLightRenderId(render_id, record_hash, entity);
+    }
+  }
+
+  constexpr float kInv255 = 1.0f / 255.0f;
+  RefiiLightStateChangeEvent ev{};
+  ev.record_hash = record_hash;
+  ev.entity_addr = entity;
+  ev.active = active;
+  ev.flags = static_cast<uint8_t>(REFII_LIGHT_EVENT_HAS_COLOR | REFII_LIGHT_EVENT_HAS_RADIUS);
+  ev.b = static_cast<float>(LoadGuestU8(base, light + 16u)) * kInv255;
+  ev.g = static_cast<float>(LoadGuestU8(base, light + 17u)) * kInv255;
+  ev.r = static_cast<float>(LoadGuestU8(base, light + 18u)) * kInv255;
+  ev.radius = LoadGuestF32(base, light + 24u);
+  refii_bridge_lighting_push_light_state(&ev);
+}
+
+REX_EXTERN(rex_Weather_AddSnowPush) {
+  const uint32_t weather = ctx.r3.u32;
+  __imp__rex_Weather_AddSnowPush(ctx, base);
+  if (refii_bridge_is_classic_renderer() != 0 || base == nullptr || !PlausibleGuest(weather)) {
+    return;
+  }
+  RefiiSnowPushEvent ev{};
+  ev.clock_seconds = static_cast<float>(LoadGuestF64(base, kWeatherClock));
+  for (uint32_t i = 0u; i < 64u; ++i) {
+    ev.slots[i] = LoadGuestF32(base, weather + 0xB0u + i * 4u);
+  }
+  for (uint32_t i = 0u; i < 8u; ++i) {
+    ev.slots[64u + i] = LoadGuestF32(base, weather + 0x1B0u + i * 4u);
+  }
+  refii_bridge_lighting_push_snow_pushes(&ev);
 }
 
 REX_EXTERN(rex_RenderTwin_ReleaseDecals) {

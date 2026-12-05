@@ -46,7 +46,7 @@ public partial class Engine_ClassicParticles : Node
     private const string VertexEntry = "FACE_ME_VERTEX_SHADER";
     private const string Family = "PARTICLEMATERIAL";
     /// <summary>The particles' own render layer (22), which the cascade cameras exclude.</summary>
-    public const uint Layer = 1u << 21;
+    public const uint Layer = Refii.Fx.Engine_FxSystem.ClassicParticleLayer;
     private const int MaxKeyframes = 20;
     private const int Header = Refii.Host.HostBridge.ClassicParticleHeader;
     private const int Record = Refii.Host.HostBridge.ClassicParticleRecord;
@@ -661,9 +661,9 @@ public partial class Engine_ClassicParticles : Node
             return true;
         }
         group.Key = key;
-        if (!Engine_ClassicMaterial.Active)
+        if (!Refii.Core.Engine_RendererMode.ClassicActive)
         {
-            return !group.Displacement && ComposeModern(group, at, textures, blend, oneOne, alphaRef16, soft);
+            return false;
         }
 
         var tokens = new List<string>();
@@ -734,81 +734,6 @@ public partial class Engine_ClassicParticles : Node
         return true;
     }
 
-    private const string ModernParticleInclude = "res://src/Engine/fx/fx_guest_particle.gdshaderinc";
-    private const string ModernTrailInclude = "res://src/Engine/fx/fx_guest_trail.gdshaderinc";
-    private static readonly Dictionary<string, Shader> ModernShaders = new();
-    private static readonly StringName ModernTexturesName = "particle_textures";
-    private static readonly StringName ModernAlphaOutName = "particle_alpha_out";
-    private static readonly StringName AlphaThresholdName = "xr_alpha_threshold";
-
-    /// <summary>
-    /// Our own particle or trail shader (fx_guest_particle / fx_guest_trail) in a stated blend,
-    /// lit by Godot's lights; one per (stage, blend), shared by every group that states it.
-    /// </summary>
-    private static Shader ModernShader(string include, string defines, string blend)
-    {
-        string key = include + "|" + defines + "|" + blend;
-        if (!ModernShaders.TryGetValue(key, out Shader? shader))
-        {
-            shader = new Shader
-            {
-                Code = Refii.Fx.Engine_ParticleVertexLighting.Apply("shader_type spatial;\nrender_mode " + blend +
-                    ", cull_disabled, depth_draw_never, fog_disabled, shadows_disabled, specular_disabled, skip_vertex_transform;\n" +
-                    defines + "#include \"" + include + "\"\n"),
-            };
-            ModernShaders[key] = shader;
-        }
-        return shader;
-    }
-
-    /// <summary>A modern material over <paramref name="shader"/> with the draw's textures, from the entries at <paramref name="entries"/>.</summary>
-    private ShaderMaterial ModernMaterial(Shader shader, float[] buffer, int entries, int textures, bool oneOne, bool alphaRef16)
-    {
-        var material = new ShaderMaterial
-        {
-            Shader = shader,
-            // The title draws its ONE/ONE groups after the translucent bucket.
-            RenderPriority = oneOne ? 10 : 0,
-        };
-        material.SetShaderParameter(ModernTexturesName, Math.Max(textures, 1));
-        material.SetShaderParameter(ModernAlphaOutName, oneOne ? 0f : 1f);
-        material.SetShaderParameter(AlphaThresholdName, (alphaRef16 ? 16f : 1f) / 255f);
-        for (int t = 0; t < textures; t++)
-        {
-            Texture2D? texture = Texture(buffer, entries + t * 20);
-            if (texture is not null)
-            {
-                material.SetShaderParameter(t == 0 ? "ps_g_ParticleTextureSamplers" : "ps_s" + t, texture);
-            }
-        }
-        return material;
-    }
-
-    /// <summary>
-    /// The modern stages' define for a draw without a depth fade: under <c>fx_no_depth_reads</c> the
-    /// build has no depth texture (fx_soft's FX_HARD), whose declaration alone splits Mobile's
-    /// render pass. Read when the material is composed; a live change reaches groups composed after it.
-    /// </summary>
-    internal static string HardDefines(bool soft) =>
-        Refii.Fx.Engine_FxDepthReads.ShouldBeHard(Refii.Fx.Engine_FxDepthReads.Enabled, Refii.Fx.Engine_FxDepthReads.HardAll, soft)
-            ? "#define " + Refii.Fx.Engine_FxDepthReads.HardDefine + "\n"
-            : string.Empty;
-
-    /// <summary>A group's modern material: the quads on our own particle shader, the same constants as the classic stages.</summary>
-    private bool ComposeModern(Group group, int at, int textures, string blend, bool oneOne, bool alphaRef16, bool soft)
-    {
-        ShaderMaterial material = ModernMaterial(ModernShader(ModernParticleInclude, HardDefines(soft), blend), _buffer, at + 254, textures, oneOne, alphaRef16);
-        group.Material = material;
-        group.Node.SetSurfaceOverrideMaterial(0, material);
-        return true;
-    }
-
-    /// <summary>
-    /// The title's blend enums (`Render_MapBlendFactorToD3D`: 0 ZERO, 1 ONE, 2 SRCCOLOR,
-    /// 3 INVSRCCOLOR, 4 SRCALPHA, 5 INVSRCALPHA, 6 DESTCOLOR, 7 INVDESTCOLOR, 8 DESTALPHA,
-    /// 9 INVDESTALPHA; ops 0 ADD, 1 SUBTRACT, 2 REVSUBTRACT, 3 MIN, 4 MAX) as Godot's modes.
-    /// ONE/ONE is premultiplied with the alpha held at zero.
-    /// </summary>
     /// <summary>A composition's inputs as one number, compared each frame instead of its key string.</summary>
     private static long ShapeOf(int textures, bool soft, bool anim, bool alphaRef16, bool doubled, bool displaces, int src, int dst, int op) =>
         (uint)textures | (soft ? 8L : 0L) | (anim ? 16L : 0L) | (alphaRef16 ? 32L : 0L) | (doubled ? 64L : 0L) | (displaces ? 128L : 0L) |
@@ -1041,9 +966,9 @@ public partial class Engine_ClassicParticles : Node
 
         uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
         if (group.HasWorldSample &&
-            Refii.Game.GameFx.Current?.TryResolveBoneAttachedWorld(
+            Engine_ClassicFxBoneRoots.TryResolveBoneAttachedWorld(
                 owner, group.RawEntityWorld, group.RawIdentityBasis, group.ExactIdentity4x4,
-                out Transform3D boneEntity) == true)
+                out Transform3D boneEntity))
         {
             group.BoneAttached = true;
             if (group.Node.SortingOffset != 0f)
@@ -1131,9 +1056,9 @@ public partial class Engine_ClassicParticles : Node
 
             if (group.BoneAttached)
             {
-                if (Refii.Game.GameFx.Current?.TryResolveBoneAttachedWorld(
+                if (Engine_ClassicFxBoneRoots.TryResolveBoneAttachedWorld(
                         group.Owner, group.RawEntityWorld, group.RawIdentityBasis, group.ExactIdentity4x4,
-                        out Transform3D boneEntity) == true)
+                        out Transform3D boneEntity))
                 {
                     ApplyGroupWorld(group, boneEntity, forceUpload: false);
                 }

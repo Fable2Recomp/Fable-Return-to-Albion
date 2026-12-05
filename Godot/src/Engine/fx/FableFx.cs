@@ -129,6 +129,25 @@ public partial class FableFx : Node3D
 	private readonly Dictionary<string, Engine_FxSystem.MeshInstanceData> _meshData = new();
 	private readonly Dictionary<string, MultiMeshInstance3D> _meshNodes = new();
 
+	private sealed class PooledMeshSlot
+	{
+		public MeshInstance3D Node = null!;
+		public Transform3D Transform;
+		public Vector4 Tint;
+		public float Transparency = -1f;
+		public bool Visible;
+		public bool Applied;
+	}
+
+	private readonly Dictionary<string, List<PooledMeshSlot>> _pooledMeshNodes = new();
+	private int _activePooledMeshCount;
+	private Aabb? _meshParticleWorldBox;
+	private bool _hasActiveMeshParticles;
+	private static readonly StringName EntityTintName = new("entity_tint");
+	private static readonly System.Collections.Concurrent.ConcurrentQueue<(long Generation, string Key, ArrayMesh? Mesh)> LoadedMeshes = new();
+	private static readonly HashSet<string> PendingMeshLoads = new(StringComparer.OrdinalIgnoreCase);
+	private static long _meshRegionGeneration;
+
 	/// <summary>How many of <see cref="_meshNodes"/> are displacement meshes: the only ones given a layer instance.</summary>
 	private int _dispMeshNodes;
 
@@ -146,18 +165,6 @@ public partial class FableFx : Node3D
 	private bool _emitAddActive;
 	private Engine_FxLayerInstance? _dispInstance;
 	private ArrayMesh? _dispMesh;
-
-	/// <summary>Set while the guest's FX mesh twins are drawn (Engine_FxMeshTwins, modern renderer).</summary>
-	public static bool GuestMeshTwins;
-
-	/// <summary>
-	/// Set while the guest draws this effect's particle groups itself (Engine_ClassicParticles,
-	/// modern renderer; GameFx joins them by owner): its quads, ribbons and additive batch stand
-	/// down, its lights and displacement stay. An effect the guest is not drawing — every one
-	/// past its own reach — keeps drawing here.
-	/// </summary>
-	public bool GuestDrawn { get; set; }
-	private bool _emitGuest;
 
 	private Engine_FxLayerInstance? _addInstance;
 	private ArrayMesh? _addMesh;
@@ -838,10 +845,10 @@ public partial class FableFx : Node3D
 		}
 
 		bool culledByFade = Engine_FxSystem.ShouldCullByFade(LightFade);
-		bool lightsOnly = Engine_FxSystem.ShouldRunLightsOnly(GuestDrawn, _hasDisplacement, GuestMeshTwins, _hasMeshParticles, LightFade);
+		bool lightsOnly = Engine_FxSystem.ShouldRunLightsOnly(LightFade);
 		if (lightsOnly)
 		{
-			if (!_emitGuest || _emitMainActive || _emitAddActive || _emitDispActive)
+			if (_emitMainActive || _emitAddActive || _emitDispActive || _hasActiveMeshParticles)
 			{
 				if (_emitMainActive && _mesh.GetSurfaceCount() > 0) _mesh.ClearSurfaces();
 				if (_emitAddActive && _addMesh is not null && _addMesh.GetSurfaceCount() > 0) _addMesh.ClearSurfaces();
@@ -850,10 +857,12 @@ public partial class FableFx : Node3D
 				{
 					if (node.Multimesh is MultiMesh multi) multi.VisibleInstanceCount = 0;
 				}
+				HideAllPooledMeshNodes();
 				_emitMainActive = false;
 				_emitAddActive = false;
 				_emitDispActive = false;
-				_emitGuest = true;
+				_hasActiveMeshParticles = false;
+				_meshParticleWorldBox = null;
 			}
 			bool hideLights = culledByFade || SuppressLights;
 			if (_lights.Count == 0 || hideLights)
@@ -1106,26 +1115,17 @@ public partial class FableFx : Node3D
 			PublishStepAlpha();
 		}
 
-		// The additive layer takes the ONE/ONE batches only while it can reach the screen —
-		// the post chain composites it. Otherwise they draw into the scene. When the guest draws
-		// this effect's particles (`GuestDrawn`), only displacement stays here and `_addMesh`
-		// must be cleared so no earlier fallback frame stays frozen on the additive layer.
-		ArrayMesh? addMesh = Engine_FxSystem.ShouldUseAdditiveMesh(GuestDrawn, _addMesh is not null, Engine_FxAdditiveLayer.Present)
+		ArrayMesh? addMesh = Engine_FxSystem.ShouldUseAdditiveMesh(_addMesh is not null, Engine_FxAdditiveLayer.Present)
 			? _addMesh
 			: null;
 
-		// Geometry only when it can differ: a particle frame is 1/30 s, so the last emit stands
-		// until a simulation step, a detached-particle rebase (`LastRebased`, when an attached
-		// weapon or character node moves between simulation steps), a camera move past half a
-		// metre, or the additive layer coming or going. Rotation is not a trigger: facing is the
-		// vertex shader's job, and what is still built against the camera (a ribbon's side vector
-		// `tan.Cross(eye - pos)` and the back-to-front sort) reads only the camera's position.
 		bool turned = !_emitted || cameraPos.DistanceSquaredTo(_emitPos) > 0.25f;
 		float liveRibbonIntensity = Intensity * RecipeIntensity * StatedColour.A;
 		bool ribbonDirty = (_system.HasRibbon &&
 			(MathF.Abs(liveRibbonIntensity - _emitRibbonIntensity) > 1e-3f || _system.ConsumeLiveWeaponTipDirty())) ||
 			_system.ConsumeBeamDirty();
-		if (_system.LastSteps == 0 && !_system.LastRebased && !turned && !ribbonDirty && (addMesh is null) == _emitAddNull && GuestDrawn == _emitGuest)
+		bool meshArrived = DrainLoadedMeshes();
+		if (_system.LastSteps == 0 && !_system.LastRebased && !turned && !ribbonDirty && (addMesh is null) == _emitAddNull && !meshArrived)
 		{
 			if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
 			if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();
@@ -1136,13 +1136,12 @@ public partial class FableFx : Node3D
 			return;
 		}
 
-		if (!_emitMainActive && !_emitAddActive && !_emitDispActive && _meshData.Count == 0 &&
+		if (!_emitMainActive && !_emitAddActive && !_emitDispActive && _meshData.Count == 0 && !_hasActiveMeshParticles &&
 			_system.AliveCount() == 0 && !_system.HasDoubleTrailRing)
 		{
 			_emitted = true;
 			_emitPos = cameraPos;
 			_emitAddNull = addMesh is null;
-			_emitGuest = GuestDrawn;
 			_emitRibbonIntensity = liveRibbonIntensity;
 			FrameWork.Lap(4, ref lapAt);
 			FrameWork.Lap(5, ref lapAt);
@@ -1152,16 +1151,8 @@ public partial class FableFx : Node3D
 		_emitted = true;
 		_emitPos = cameraPos;
 		_emitAddNull = addMesh is null;
-		_emitGuest = GuestDrawn;
 		_emitRibbonIntensity = liveRibbonIntensity;
-		if (GuestDrawn)
-		{
-			if (_emitMainActive && _mesh.GetSurfaceCount() > 0) _mesh.ClearSurfaces();
-			if (_emitAddActive && _addMesh is not null && _addMesh.GetSurfaceCount() > 0) _addMesh.ClearSurfaces();
-			_emitMainActive = false;
-			_emitAddActive = false;
-		}
-		else if (addMesh is null && _emitAddActive && _addMesh is not null && _addMesh.GetSurfaceCount() > 0)
+		if (addMesh is null && _emitAddActive && _addMesh is not null && _addMesh.GetSurfaceCount() > 0)
 		{
 			_addMesh.ClearSurfaces();
 			_emitAddActive = false;
@@ -1171,7 +1162,7 @@ public partial class FableFx : Node3D
 		_lookupMaterial ??= LookupMaterial;
 		FrameWork.Lap(4, ref lapAt);
 		Engine_FxGroundConform.GroundContext? groundConform = null;
-		if (_system.GroundConform && !Refii.Models.Engine_ClassicMaterial.Active)
+		if (_system.GroundConform)
 		{
 			Engine_FxGroundConform.GroundHeightSampler? sampler = Engine_FxGroundConform.TryGetLiveGroundSampler();
 			if (sampler is not null)
@@ -1180,21 +1171,32 @@ public partial class FableFx : Node3D
 			}
 		}
 		_system.EmitGeometry(
-			_mesh, _lookupMaterial, cameraPos, Vector3.Right, Vector3.Up, _meshData, _dispMesh, GuestDrawn ? null : addMesh, !GuestDrawn, groundConform);
+			_mesh, _lookupMaterial, cameraPos, Vector3.Right, Vector3.Up, _meshData, _dispMesh, addMesh, true, groundConform);
 		lapAt = System.Diagnostics.Stopwatch.GetTimestamp();
-		_emitMainActive = !GuestDrawn && _system.HasUsedSurfaces(_mesh);
+		_emitMainActive = _system.HasUsedSurfaces(_mesh);
 		_emitDispActive = _dispMesh is not null && _system.HasUsedSurfaces(_dispMesh);
-		_emitAddActive = !GuestDrawn && addMesh is not null && _system.HasUsedSurfaces(addMesh);
+		_emitAddActive = addMesh is not null && _system.HasUsedSurfaces(addMesh);
 		if (!fast) PublishStepAlpha();
 		if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
 		if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();
 		if (fast) PublishStepAlphaFast();
 
+		bool anyActiveMeshParticle = false;
+		Aabb? meshWorldBox = null;
+		_activePooledMeshCount = 0;
+
 		foreach ((string path, Engine_FxSystem.MeshInstanceData data) in _meshData)
 		{
+			int count = data.Instances.Count;
+			if (!data.Displacement)
+			{
+				UpdatePooledMeshParticles(path, data, ref anyActiveMeshParticle, ref meshWorldBox);
+				continue;
+			}
+
 			if (!_meshNodes.TryGetValue(path, out MultiMeshInstance3D? node))
 			{
-				node = BuildMeshNode(data.MeshPath, data.Displacement);
+				node = BuildMeshNode(data.MeshPath, data.MeshHash, data.Displacement);
 				if (data.Displacement) Engine_FxDisplacement.Ensure(this);
 				if (node is null)
 				{
@@ -1202,14 +1204,7 @@ public partial class FableFx : Node3D
 				}
 
 				_meshNodes[path] = node;
-				if (data.Displacement)
-				{
-					++_dispMeshNodes;
-				}
-				else
-				{
-					AddChild(node);
-				}
+				++_dispMeshNodes;
 			}
 
 			if (node.Multimesh is not MultiMesh multi)
@@ -1217,18 +1212,6 @@ public partial class FableFx : Node3D
 				continue;
 			}
 
-			int count = data.Instances.Count;
-			// The guest's own mesh twins are drawn (Engine_FxMeshTwins): these simulated copies stand
-			// down, displacement meshes excepted (no modern displacement twin yet).
-			if (GuestMeshTwins && !data.Displacement)
-			{
-				if (MeshBufferStandsDown(path, fast))
-				{
-					multi.VisibleInstanceCount = 0;
-				}
-
-				continue;
-			}
 			int capacity = multi.InstanceCount;
 			if (capacity < count)
 			{
@@ -1237,6 +1220,11 @@ public partial class FableFx : Node3D
 			}
 
 			multi.VisibleInstanceCount = count;
+			if (count > 0)
+			{
+				anyActiveMeshParticle = true;
+				MergeMeshParticleWorldBounds(ref meshWorldBox, multi.Mesh, data);
+			}
 			if (fast)
 			{
 				WriteMeshBuffer(multi, path, data, capacity, count);
@@ -1247,13 +1235,39 @@ public partial class FableFx : Node3D
 			for (int i = 0; i < count; i++)
 			{
 				(Transform3D transform, Color colour, Vector4 motion) = data.Instances[i];
+				Transform3D prevTf = i < data.PrevTransforms.Count ? data.PrevTransforms[i] : transform;
 				Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.Fx);
-				multi.SetInstanceTransform(i, Between(transform, motion));
+				multi.SetInstanceTransform(i, BetweenMesh(prevTf, transform, motion));
 				multi.SetInstanceColor(i, colour);
 			}
 		}
 
+		foreach ((string key, List<PooledMeshSlot> slots) in _pooledMeshNodes)
+		{
+			if (_meshData.ContainsKey(key))
+			{
+				continue;
+			}
+			for (int i = 0; i < slots.Count; i++)
+			{
+				PooledMeshSlot slot = slots[i];
+				if (IsInstanceValid(slot.Node) && slot.Visible)
+				{
+					slot.Node.Visible = false;
+					slot.Visible = false;
+				}
+			}
+		}
+
+		_hasActiveMeshParticles = anyActiveMeshParticle;
+		_meshParticleWorldBox = meshWorldBox;
 		FrameWork.Lap(5, ref lapAt);
+	}
+
+	private Transform3D BetweenMesh(in Transform3D prevTransform, in Transform3D transform, Vector4 motion)
+	{
+		float alpha = motion.W > 0.5f ? _system.StepAlphaHalf : _system.StepAlpha;
+		return Engine_FxSystem.InterpolateMeshParticleTransform(prevTransform, transform, alpha);
 	}
 
 	/// <summary>A mesh particle between its last two steps, as the billboard shader draws one.</summary>
@@ -1269,19 +1283,182 @@ public partial class FableFx : Node3D
 		return transform;
 	}
 
+	private void MergeMeshParticleWorldBounds(ref Aabb? worldBox, Mesh? mesh, Engine_FxSystem.MeshInstanceData data)
+	{
+		if (data.Instances.Count == 0)
+		{
+			return;
+		}
+		Aabb localBox = mesh is not null && mesh.GetSurfaceCount() > 0
+			? mesh.GetAabb()
+			: new Aabb(new Vector3(-0.5f, -0.5f, -0.5f), Vector3.One);
+		Transform3D fxWorld = CachedGlobalTransform;
+		for (int i = 0; i < data.Instances.Count; i++)
+		{
+			Aabb instWorld = (fxWorld * data.Instances[i].Transform) * localBox;
+			if (!instWorld.Position.IsFinite() || !instWorld.Size.IsFinite())
+			{
+				continue;
+			}
+			worldBox = worldBox.HasValue ? worldBox.Value.Merge(instWorld) : instWorld;
+		}
+	}
+
+	private void UpdatePooledMeshParticles(
+		string key,
+		Engine_FxSystem.MeshInstanceData data,
+		ref bool anyActiveMeshParticle,
+		ref Aabb? meshWorldBox)
+	{
+		ArrayMesh? mesh = GetOrQueueMesh(data.MeshPath, data.MeshHash);
+		if (mesh is null || mesh.GetSurfaceCount() == 0)
+		{
+			if (_pooledMeshNodes.TryGetValue(key, out List<PooledMeshSlot>? pendingSlots))
+			{
+				for (int i = 0; i < pendingSlots.Count; i++)
+				{
+					PooledMeshSlot slot = pendingSlots[i];
+					if (IsInstanceValid(slot.Node) && slot.Visible)
+					{
+						slot.Node.Visible = false;
+						slot.Visible = false;
+					}
+				}
+			}
+			return;
+		}
+
+		if (!_pooledMeshNodes.TryGetValue(key, out List<PooledMeshSlot>? slots))
+		{
+			slots = new List<PooledMeshSlot>();
+			_pooledMeshNodes[key] = slots;
+		}
+
+		int count = data.Instances.Count;
+		while (slots.Count < count)
+		{
+			var node = new MeshInstance3D
+			{
+				Name = $"FxMeshP_{slots.Count}",
+				Mesh = mesh,
+				Layers = 1u,
+				GIMode = GeometryInstance3D.GIModeEnum.Dynamic,
+				CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+				ExtraCullMargin = 1f,
+				Visible = false,
+			};
+			AddChild(node);
+			slots.Add(new PooledMeshSlot { Node = node });
+		}
+
+		if (count > 0)
+		{
+			anyActiveMeshParticle = true;
+			MergeMeshParticleWorldBounds(ref meshWorldBox, mesh, data);
+		}
+
+		for (int i = 0; i < slots.Count; i++)
+		{
+			PooledMeshSlot slot = slots[i];
+			if (!IsInstanceValid(slot.Node))
+			{
+				continue;
+			}
+			if (slot.Node.Mesh != mesh)
+			{
+				slot.Node.Mesh = mesh;
+				slot.Applied = false;
+			}
+			bool visible = i < count && !_renderHidden;
+			if (!slot.Applied || slot.Visible != visible)
+			{
+				slot.Node.Visible = visible;
+				slot.Visible = visible;
+			}
+			if (i >= count)
+			{
+				slot.Applied = true;
+				continue;
+			}
+
+			(Transform3D currTf, Color colour, Vector4 motion) = data.Instances[i];
+			Transform3D prevTf = i < data.PrevTransforms.Count ? data.PrevTransforms[i] : currTf;
+			Transform3D drawnTf = BetweenMesh(prevTf, currTf, motion);
+			if (!slot.Applied || slot.Transform != drawnTf)
+			{
+				Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.Fx);
+				slot.Node.Transform = drawnTf;
+				slot.Transform = drawnTf;
+			}
+			var tint = new Vector4(colour.R, colour.G, colour.B, 1f);
+			if (!slot.Applied || slot.Tint != tint)
+			{
+				slot.Node.SetInstanceShaderParameter(EntityTintName, tint);
+				slot.Tint = tint;
+			}
+			float transparency = colour.A < 0.99609375f ? 1f - Math.Clamp(colour.A, 0f, 1f) : 0f;
+			if (!slot.Applied || MathF.Abs(slot.Transparency - transparency) > 1e-3f)
+			{
+				slot.Node.Transparency = transparency;
+				slot.Transparency = transparency;
+			}
+			slot.Applied = true;
+			++_activePooledMeshCount;
+		}
+	}
+
+	private void HideAllPooledMeshNodes()
+	{
+		foreach (List<PooledMeshSlot> slots in _pooledMeshNodes.Values)
+		{
+			for (int i = 0; i < slots.Count; i++)
+			{
+				PooledMeshSlot slot = slots[i];
+				if (IsInstanceValid(slot.Node) && slot.Visible)
+				{
+					slot.Node.Visible = false;
+					slot.Visible = false;
+				}
+			}
+		}
+		_activePooledMeshCount = 0;
+	}
+
 	/// <summary>
 	/// Mesh particles moved between steps on the frames that do not re-emit: their transforms are
-	/// the MultiMesh's own, so the draw between steps is written here rather than in a shader.
-	/// Only instances that moved on their last step are touched.
+	/// updated between simulation steps at display rate.
 	/// </summary>
-	/// <param name="fast">
-	/// The fast paths: a buffer the last emit sent whole is updated in place and sent once,
-	/// with no call for the drawn count; any other node is placed as before.
-	/// </param>
 	private void PlaceMeshParticles(bool fast = false)
 	{
 		foreach ((string path, Engine_FxSystem.MeshInstanceData data) in _meshData)
 		{
+			if (!data.Displacement)
+			{
+				if (!_pooledMeshNodes.TryGetValue(path, out List<PooledMeshSlot>? slots))
+				{
+					continue;
+				}
+				int pCount = Math.Min(data.Instances.Count, slots.Count);
+				for (int i = 0; i < pCount; i++)
+				{
+					PooledMeshSlot slot = slots[i];
+					if (!slot.Visible || !IsInstanceValid(slot.Node))
+					{
+						continue;
+					}
+					(Transform3D currTf, _, Vector4 motion) = data.Instances[i];
+					Transform3D prevTf = i < data.PrevTransforms.Count ? data.PrevTransforms[i] : currTf;
+					Transform3D drawnTf = BetweenMesh(prevTf, currTf, motion);
+					if (slot.Transform != drawnTf)
+					{
+						Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.Fx);
+						slot.Node.Transform = drawnTf;
+						slot.Transform = drawnTf;
+					}
+				}
+				continue;
+			}
+
 			if (!_meshNodes.TryGetValue(path, out MultiMeshInstance3D? node) || node.Multimesh is not MultiMesh multi)
 			{
 				continue;
@@ -1296,13 +1473,14 @@ public partial class FableFx : Node3D
 			for (int i = 0; i < count; i++)
 			{
 				(Transform3D transform, _, Vector4 motion) = data.Instances[i];
-				if (motion.X == 0f && motion.Y == 0f && motion.Z == 0f)
+				Transform3D prevTf = i < data.PrevTransforms.Count ? data.PrevTransforms[i] : transform;
+				if (prevTf == transform && motion.X == 0f && motion.Y == 0f && motion.Z == 0f)
 				{
 					continue;
 				}
 
 				Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.Fx);
-				multi.SetInstanceTransform(i, Between(transform, motion));
+				multi.SetInstanceTransform(i, BetweenMesh(prevTf, transform, motion));
 			}
 		}
 	}
@@ -1358,11 +1536,55 @@ public partial class FableFx : Node3D
 			inst.SetVisible(vis);
 		}
 
+		foreach ((string key, List<PooledMeshSlot> slots) in _pooledMeshNodes)
+		{
+			int liveCount = _meshData.TryGetValue(key, out Engine_FxSystem.MeshInstanceData? data) ? data.Instances.Count : 0;
+			for (int i = 0; i < slots.Count; i++)
+			{
+				PooledMeshSlot slot = slots[i];
+				if (!IsInstanceValid(slot.Node))
+				{
+					continue;
+				}
+				bool targetVis = vis && i < liveCount;
+				if (slot.Node.Visible != targetVis)
+				{
+					slot.Node.Visible = targetVis;
+					slot.Visible = targetVis;
+				}
+			}
+		}
+
 		for (int i = 0; i < _pieces.Count; i++)
 		{
 			if (IsInstanceValid(_pieces[i]) && _pieces[i].Visible != vis)
 			{
 				_pieces[i].Visible = vis;
+			}
+		}
+
+		for (int i = 0; i < _lights.Count; i++)
+		{
+			OmniLight3D light = _lights[i];
+			if (!IsInstanceValid(light))
+			{
+				continue;
+			}
+			FxLightCache cache = _lightCache[i];
+			if (hidden)
+			{
+				if (cache.Visible)
+				{
+					Engine_FxLightLimit.SetShown(light, false);
+					cache.Visible = false;
+					cache.Applied = true;
+					_lightCache[i] = cache;
+				}
+			}
+			else
+			{
+				cache.Applied = false;
+				_lightCache[i] = cache;
 			}
 		}
 	}
@@ -1377,9 +1599,10 @@ public partial class FableFx : Node3D
 		Aabb? mainLocalAabb,
 		Aabb? addLocalAabb,
 		Aabb? dispLocalAabb,
-		float activeBoundRadius) =>
+		float activeBoundRadius,
+		Aabb? meshParticleWorldBox = null) =>
 		Engine_FxSystem.ComputeFxOracleWorldBounds(
-			worldTransform, mainLocalAabb, addLocalAabb, dispLocalAabb, activeBoundRadius);
+			worldTransform, mainLocalAabb, addLocalAabb, dispLocalAabb, activeBoundRadius, meshParticleWorldBox);
 
 	/// <summary>Enforces frozen Hi-Z/frustum visibility on this FX system at Freeze Free-Cam capture.</summary>
 	internal void EnforceFrozenVisibility()
@@ -1411,11 +1634,11 @@ public partial class FableFx : Node3D
 		hideRender = false;
 		PrepareFrame(primary);
 
-		Aabb? mainBox = _emitMainActive && _mesh is not null ? _mesh.CustomAabb : null;
-		Aabb? addBox = _emitAddActive && _addMesh is not null ? _addMesh.CustomAabb : null;
-		Aabb? dispBox = _emitDispActive && _dispMesh is not null ? _dispMesh.CustomAabb : null;
+		Aabb? mainBox = _emitMainActive ? _system.StatedLocalBox(_mesh) : null;
+		Aabb? addBox = _emitAddActive ? _system.StatedLocalBox(_addMesh) : null;
+		Aabb? dispBox = _emitDispActive ? _system.StatedLocalBox(_dispMesh) : null;
 		(Vector3 center, Vector3 extents) = ComputeOracleWorldBounds(
-			CachedGlobalTransform, mainBox, addBox, dispBox, _system.ActiveBoundRadius);
+			CachedGlobalTransform, mainBox, addBox, dispBox, _system.ActiveBoundRadius, _meshParticleWorldBox);
 
 		float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel) +
 			MathF.Max(0f, extents.Length() - 1.0f);
@@ -1457,7 +1680,7 @@ public partial class FableFx : Node3D
 	}
 
 	/// <summary>Whether the last emit left anything to draw, in the scene or the additive layer.</summary>
-	private bool HasGeometry => _emitMainActive || _emitAddActive || _emitDispActive;
+	private bool HasGeometry => _emitMainActive || _emitAddActive || _emitDispActive || _hasActiveMeshParticles;
 
 	/// <summary>Where the scene light was last sampled for a node without a bake probe.</summary>
 	private Vector3 _litSampledAt = new(float.NaN, float.NaN, float.NaN);
@@ -1756,6 +1979,20 @@ public partial class FableFx : Node3D
 
 		_meshInstances.Clear();
 		_meshNodes.Clear();
+		foreach (List<PooledMeshSlot> slots in _pooledMeshNodes.Values)
+		{
+			for (int i = 0; i < slots.Count; i++)
+			{
+				if (IsInstanceValid(slots[i].Node))
+				{
+					slots[i].Node.QueueFree();
+				}
+			}
+		}
+		_pooledMeshNodes.Clear();
+		_activePooledMeshCount = 0;
+		_hasActiveMeshParticles = false;
+		_meshParticleWorldBox = null;
 		_dispMeshNodes = 0;
 		_meshData.Clear();
 		_meshBuffers.Clear();
@@ -1873,7 +2110,89 @@ public partial class FableFx : Node3D
 	/// </summary>
 	public static void ClearRegionCaches()
 	{
+		System.Threading.Interlocked.Increment(ref _meshRegionGeneration);
 		SharedMeshes.Clear();
+		PendingMeshLoads.Clear();
+		while (LoadedMeshes.TryDequeue(out _))
+		{
+		}
+	}
+
+	private static string NormalizeMeshCacheKey(string meshPath, uint meshHash) =>
+		meshPath.Length != 0 ? meshPath.Replace('\\', '/') : $"hash:{meshHash:X8}";
+
+	private static bool DrainLoadedMeshes()
+	{
+		bool arrived = false;
+		long gen = System.Threading.Interlocked.Read(ref _meshRegionGeneration);
+		while (LoadedMeshes.TryDequeue(out (long Generation, string Key, ArrayMesh? Mesh) item))
+		{
+			PendingMeshLoads.Remove(item.Key);
+			if (item.Generation != gen)
+			{
+				continue;
+			}
+			SharedMeshes[item.Key] = item.Mesh;
+			arrived = true;
+		}
+		return arrived;
+	}
+
+	private static ArrayMesh? GetOrQueueMesh(string meshPath, uint meshHash)
+	{
+		string key = NormalizeMeshCacheKey(meshPath, meshHash);
+		if (SharedMeshes.TryGetValue(key, out ArrayMesh? cached))
+		{
+			if (cached is null || IsInstanceValid(cached))
+			{
+				return cached;
+			}
+		}
+		if (PendingMeshLoads.Contains(key))
+		{
+			return null;
+		}
+		PendingMeshLoads.Add(key);
+		long gen = System.Threading.Interlocked.Read(ref _meshRegionGeneration);
+		string virtualPath = meshPath.Replace('\\', '/');
+		System.Threading.Tasks.Task.Run(() =>
+		{
+			ArrayMesh? loaded = null;
+			try
+			{
+				string? resolvePath = null;
+				byte[]? bytes = null;
+				if (virtualPath.Length != 0)
+				{
+					bytes = Engine_BnkMeshLoader.ReadBytes(virtualPath) ??
+						Engine_BnkMeshLoader.ReadBytes("data/" + virtualPath);
+					if (bytes is not null)
+					{
+						resolvePath = virtualPath;
+					}
+				}
+				if (bytes is null && meshHash != 0u &&
+					Refii.Level.Engine_PropModelIndex.Resolve(meshHash, Array.Empty<string>()) is string propPath)
+				{
+					bytes = Engine_BnkMeshLoader.ReadBytes(propPath);
+					resolvePath = propPath;
+				}
+				if (bytes is not null && resolvePath is not null)
+				{
+					loaded = Engine_MdlMesh.TryCreateMesh(bytes, resolvePath, out _, out _);
+					if (loaded is not null && loaded.GetSurfaceCount() <= 0)
+					{
+						loaded = null;
+					}
+				}
+			}
+			catch (Exception)
+			{
+				loaded = null;
+			}
+			LoadedMeshes.Enqueue((gen, key, loaded));
+		});
+		return null;
 	}
 
 	private static Shader? LoadSharedShader(string shaderPath)
@@ -2201,34 +2520,14 @@ public partial class FableFx : Node3D
 
 	public const string MeshDispShaderPath = "res://src/Engine/fx/fx_mesh_disp.gdshader";
 
-	private static MultiMeshInstance3D? BuildMeshNode(string meshPath, bool displacement = false)
+	private static MultiMeshInstance3D? BuildMeshNode(string meshPath, uint meshHash, bool displacement = false)
 	{
-		string virtualPath = meshPath.Replace('\\', '/');
-		if (!SharedMeshes.TryGetValue(virtualPath, out ArrayMesh? mesh) || (mesh is not null && !IsInstanceValid(mesh)))
-		{
-			byte[]? bytes = Engine_BnkMeshLoader.ReadBytes(virtualPath) ??
-							Engine_BnkMeshLoader.ReadBytes("data/" + virtualPath);
-			if (bytes is null)
-			{
-				SharedMeshes[virtualPath] = null;
-				GD.Print($"[fx] mesh '{meshPath}' unresolved");
-				return null;
-			}
-
-			mesh = Engine_MdlMesh.TryCreateMesh(
-				bytes, virtualPath, out string error, out _);
-			SharedMeshes[virtualPath] = mesh;
-			if (mesh is null)
-			{
-				GD.Print($"[fx] mesh '{meshPath}' failed: {error}");
-				return null;
-			}
-		}
-
+		ArrayMesh? mesh = GetOrQueueMesh(meshPath, meshHash);
 		if (mesh is null)
 		{
 			return null;
 		}
+		string virtualPath = NormalizeMeshCacheKey(meshPath, meshHash);
 
 		var multi = new MultiMesh
 		{

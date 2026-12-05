@@ -2087,7 +2087,7 @@ public partial class GameWorld : Node3D
 		// the region's own FX are the ones the level STATES, and every effect that starts because
 		// something happened — a spell, an impact, a fire catching — exists only in the guest.
 		// It censuses by default and draws only under REFII_FX_LIVE=1; see GameFx.
-		if ((skip3d & Dx12Skip3dMask.Fx) == 0)
+		if (!Refii.Core.Engine_RendererMode.ClassicActive && (skip3d & Dx12Skip3dMask.Fx) == 0)
 		{
 			_fx = new GameFx
 			{

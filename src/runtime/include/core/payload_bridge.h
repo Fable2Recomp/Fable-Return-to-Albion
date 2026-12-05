@@ -487,7 +487,18 @@ uint32_t refii_bridge_fx_statement_count(void);
 void refii_bridge_world_decal_stated(const uint32_t* words);
 void refii_bridge_world_decals_cleared(void);
 void refii_bridge_world_decals_dropped(uint32_t owner);
+void refii_bridge_world_decals_meta(uint32_t* out_serial, uint32_t* out_owned_count);
 uint32_t refii_bridge_world_decals_read(uint32_t* out, uint32_t capacity, uint32_t* out_serial);
+
+typedef struct RefiiDrunkState {
+  uint32_t generation;
+  uint32_t drunk_mask;
+} RefiiDrunkState;
+void refii_bridge_drunk_set_mask(uint32_t mask);
+void refii_bridge_drunk_note_activity(void);
+int32_t refii_bridge_drunk_needs_poll(void);
+void refii_bridge_drunk_read(RefiiDrunkState* out);
+void refii_bridge_drunk_clear(void);
 // - a displacement quad: a render object of type 29 (the drunk warp's full-screen quad in both
 //   titles), in the 14 words its message 35 carries — [0..3] x0 y0 x1 y1 (ints, pixels), [4] z,
 //   [5] rotation, [6..13] the four corners' uv — keyed by the id the scene allotted the object,
@@ -505,6 +516,7 @@ uint32_t refii_bridge_world_quads_read(uint32_t* out, uint32_t capacity);
 void refii_bridge_world_fx_mesh_stated(uint32_t id, uint32_t descriptor);
 void refii_bridge_world_fx_mesh_removed(uint32_t id);
 uint32_t refii_bridge_world_fx_meshes_read(uint32_t* out_pairs, uint32_t pair_capacity);
+void refii_bridge_world_clear(void);
 // GUI scenes: a scene the guest presents in place of the world (Fable 3's map tables), keyed by an
 // opaque holder the title's hooks choose. Implemented in src/core/stated_scene_objects.cpp.
 // - an object: a mesh render object added to the holder's scene, keyed by the id the scene allotted
@@ -735,6 +747,84 @@ uint32_t refii_bridge_culture_code_read(char* out, uint32_t capacity);
 void refii_bridge_option_applied(uint32_t option, float value);
 void refii_bridge_option_profiled(uint32_t option, float value);
 uint32_t refii_bridge_options_read(float* out_values, uint32_t capacity);
+
+// PUSH-DRIVEN UNIFIED FX EVENT BUS (src/runtime/src/core/stated_fx_events.cpp):
+// Monotonic 64-bit uids, unread event coalescing, host-attached transform suppression, spline
+// point arena, and overflow snapshot resync (RESYNC_BEGIN..RESYNC_DONE), shared by Fable 2 & 3.
+typedef enum RefiiFxEventKind {
+  REFII_FX_EVENT_NONE = 0u,
+  REFII_FX_EVENT_CREATE = 1u,
+  REFII_FX_EVENT_TRANSFORM = 2u,
+  REFII_FX_EVENT_COLOR = 3u,
+  REFII_FX_EVENT_ALPHA = 4u,
+  REFII_FX_EVENT_SCALE = 5u,
+  REFII_FX_EVENT_SPLINE = 6u,
+  REFII_FX_EVENT_FADE = 7u,
+  REFII_FX_EVENT_KILL = 8u,
+  REFII_FX_EVENT_FLUSH = 9u,
+  REFII_FX_EVENT_SATURATION_MASK = 10u,
+  REFII_FX_EVENT_ATTACH = 11u,
+  REFII_FX_EVENT_SCENE_KILL = 12u,
+  REFII_FX_EVENT_ENTITY_FX_ACTIVE = 13u,
+  REFII_FX_EVENT_RESYNC_BEGIN = 14u,
+  REFII_FX_EVENT_RESYNC_DONE = 15u
+} RefiiFxEventKind;
+
+enum {
+  REFII_FX_EVENT_FLAG_HAS_POS = 1u << 0,
+  REFII_FX_EVENT_FLAG_HAS_ORIENT = 1u << 1,
+  REFII_FX_EVENT_FLAG_IDENTITY_ROT = 1u << 2,
+  REFII_FX_EVENT_FLAG_SPLINE_BEAM = 1u << 3,
+  REFII_FX_EVENT_FLAG_SATURATION = 1u << 4,
+  REFII_FX_EVENT_FLAG_STARTED = 1u << 5,
+  REFII_FX_EVENT_FLAG_ENTITY_ACTIVE = 1u << 6
+};
+
+typedef struct RefiiFxEvent {
+  uint64_t uid;
+  uint32_t handle;
+  uint32_t kind;
+  uint32_t name_hash;
+  uint32_t owner_entity;
+  uint32_t attached_entity;
+  uint32_t scene;
+  uint32_t flags;
+  float pos[3];
+  float orient[4];
+  float color[4];
+  float scalar;
+  uint32_t point_offset;
+  uint32_t point_count;
+  uint32_t reserved;
+} RefiiFxEvent;
+
+void refii_bridge_fx_ev_create(uint32_t handle, uint32_t name_hash, uint32_t owner_entity,
+                               uint32_t attached_entity, uint32_t flags);
+void refii_bridge_fx_ev_mark_registered(uint32_t handle);
+void refii_bridge_fx_ev_scene(uint32_t handle, uint32_t scene);
+void refii_bridge_fx_ev_transform_xyz(uint32_t handle, const float* pos_xyz, const float* quat_xyzw,
+                                      uint32_t flags);
+void refii_bridge_fx_ev_attach(uint32_t handle, uint32_t owner_entity, uint32_t attached_entity,
+                               uint32_t owner_record_hash);
+void refii_bridge_fx_ev_color(uint32_t handle, float r, float g, float b);
+void refii_bridge_fx_ev_alpha(uint32_t handle, float a);
+void refii_bridge_fx_ev_scale(uint32_t handle, float scale);
+void refii_bridge_fx_ev_spline(uint32_t handle, const float* points_xyz, uint32_t point_count,
+                               uint32_t flags);
+void refii_bridge_fx_ev_fade(uint32_t handle, float seconds);
+void refii_bridge_fx_ev_kill(uint32_t handle);
+void refii_bridge_fx_ev_flush(uint32_t handle);
+void refii_bridge_fx_ev_saturation_mask(uint32_t handle);
+void refii_bridge_fx_ev_scene_kill(uint32_t scene);
+void refii_bridge_fx_ev_entity_active(uint32_t record_hash, uint32_t entity_addr, int32_t active);
+void refii_bridge_fx_ev_set_host_owned_records(const uint32_t* records, uint32_t count);
+int32_t refii_bridge_fx_ev_is_host_owned_record(uint32_t record_hash);
+void refii_bridge_fx_ev_suppress_handle(uint32_t handle);
+void refii_bridge_fx_ev_reconcile_live_handles(const uint32_t* handles, uint32_t count);
+void refii_bridge_fx_ev_clear(void);
+uint32_t refii_bridge_fx_ev_drain(RefiiFxEvent* out_events, uint32_t max_events,
+                                   float* out_points, uint32_t max_points,
+                                   uint32_t* out_point_count);
 
 #ifdef __cplusplus
 }  // extern "C"

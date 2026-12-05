@@ -117,7 +117,8 @@ public sealed class MainThreadFrameCostTests
         string fx = FileText("Godot/src/Engine/fx/FableFx.cs");
         AssertThat(fx).Contains("bool needMesh = _meshInstances.Count < _dispMeshNodes;");
         AssertThat(fx).Contains("++_dispMeshNodes;");
-        AssertThat(fx).Contains("_meshNodes.Clear();\n\t\t_dispMeshNodes = 0;");
+        AssertThat(fx).Contains("_meshNodes.Clear();");
+        AssertThat(fx).Contains("_dispMeshNodes = 0;");
         // The one place a mesh node is given the displacement layer is the one counted.
         AssertThat(fx.Split("node.Layers = Engine_FxDisplacement.LayerMask;").Length - 1).IsEqual(1);
     }

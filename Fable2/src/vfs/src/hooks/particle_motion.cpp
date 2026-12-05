@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "core/guest_build.h"
+#include "core/payload_bridge.h"
 #include "core/refii_mod.h"
 #include "hooks/ppc_externs.h"
 
@@ -95,7 +96,8 @@ REX_EXTERN(rex_CParticleEmitter_StepParticle) {
   const uint32_t position = ctx.r4.u32;
   const uint32_t velocity = ctx.r5.u32;
   __imp__rex_CParticleEmitter_StepParticle(ctx, base);
-  if (!refii::vfs::FxMotionStated() || !Plausible(element) || !Plausible(position) || !Plausible(velocity)) {
+  if (refii_bridge_is_classic_renderer() == 0 || !refii::vfs::FxMotionStated() ||
+      !Plausible(element) || !Plausible(position) || !Plausible(velocity)) {
     return;
   }
   const uint32_t type = LoadU32(base, element + kElementType);
@@ -134,7 +136,8 @@ REX_EXTERN(rex_CMeshParticle_InitVisual) {
   REX_FUNC_PROLOGUE();
   const uint32_t system = ctx.r8.u32;
   float a[4];
-  if (refii::vfs::FxMotionStated() && Plausible(system) &&
+  if (refii_bridge_is_classic_renderer() != 0 && refii::vfs::FxMotionStated() &&
+      Plausible(system) &&
       refii::vfs::FxSystemMeshAlign(LoadU32(base, system + kRegistryKey), a)) {
     // r6:r7 is the quaternion as the caller spilled it: x y in r6, z w in r7 (0x83220ae4/0x83220aec).
     const float q[4] = {FloatOf(static_cast<uint32_t>(ctx.r6.u64 >> 32)), FloatOf(static_cast<uint32_t>(ctx.r6.u64)),

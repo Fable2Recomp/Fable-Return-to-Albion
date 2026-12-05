@@ -54,7 +54,13 @@ public sealed class DisplacementGateTests
         AssertThat(body.Size).IsEqual(Vector3.One * (1 + 2 * Engine_DisplacementGate.BodyPad));
         Aabb mesh = Engine_DisplacementGate.MeshParticleBox(placed, new Vector3(1, 0, 0), 0.5f);
         AssertThat(mesh.GetCenter()).IsEqual(new Vector3(21, 0, 0));
-        AssertThat(mesh.Size.X).IsEqual(2 * Refii.Fx.FableFx.FreezeRadius);
+        AssertThat(mesh.Size.X).IsEqual(2.5f);
+
+        Aabb minClamped = Engine_DisplacementGate.MeshParticleBox(placed, new Vector3(1, 0, 0), 0.1f);
+        AssertThat(minClamped.Size.X).IsEqual(2.0f);
+
+        Aabb large = Engine_DisplacementGate.MeshParticleBox(placed, new Vector3(1, 0, 0), 2.0f);
+        AssertThat(large.Size.X).IsEqual(10.0f);
     }
 
     /// <summary>Off, every wake is outright; on, a wake with a box is gated, the drunk warp never.</summary>

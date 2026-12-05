@@ -4406,6 +4406,8 @@ REX_EXTERN(rex_lhWorld_UnloadLevel) {
   refii::vfs::detail::ResetDrawnLightsEpoch();
   refii_bridge_lighting_clear();
   refii_bridge_morph_clear();
+  refii_bridge_clear_fx_meshes();
+  refii_bridge_world_clear();
   const uint32_t manager = ctx.r3.u32;
   if (manager != 0 && Load32(base, manager + 0x24u) != 0 && AnySubscriber(REFII_EVENT_LEVEL_UNLOADING)) {
     LevelUnloadingEvent e{};
@@ -9495,6 +9497,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Drink) {
     ctx.f1.f64 = e.amount;
   }
   __imp__rex_CECPlayerDrunkenness_Drink(ctx, base);
+  refii_bridge_drunk_note_activity();
 }
 
 // The dog, the dive spots, vomiting, the job HUD and the guild voice (wave 3; Fable 3 raises the shared
@@ -9704,6 +9707,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Vomit) {
   const uint32_t component = ctx.r3.u32;
   const uint32_t before = component != 0u ? Load32(base, component + 0x20u) : 0u;
   __imp__rex_CECPlayerDrunkenness_Vomit(ctx, base);
+  refii_bridge_drunk_note_activity();
   const uint32_t after = component != 0u ? Load32(base, component + 0x20u) : 0u;
   if (after == before || !AnySubscriber(REFII_EVENT_VOMIT)) {
     return;

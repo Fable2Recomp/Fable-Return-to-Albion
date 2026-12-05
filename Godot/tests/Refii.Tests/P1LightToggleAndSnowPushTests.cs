@@ -13,10 +13,10 @@ using Refii.Lighting;
 using static GdUnit4.Assertions;
 
 /// <summary>
-/// Headless unit tests for P1.5A: ABI 251 native struct sizes, <see cref="InitialActive"/> == false
+/// Headless unit tests for P1.5A/B: ABI struct sizes, <see cref="InitialActive"/> == false
 /// light placement retention in Modern vs Classic, active-vs-inactive clustering isolation,
 /// <see cref="Engine_LevelLights.ClusterActiveState"/> multi-member toggles, and
-/// <see cref="Engine_SnowPushes"/> trimmed 80-float header fallback.
+/// <see cref="Engine_SnowPushes"/> push clock expiry math.
 /// </summary>
 [TestSuite]
 public sealed class P1LightToggleAndSnowPushTests
@@ -37,8 +37,16 @@ public sealed class P1LightToggleAndSnowPushTests
         AssertThat(HostBridge.ExpectedAbiVersion).IsGreaterEqual(251);
         AssertThat(Marshal.SizeOf<HostBridge.LightStateChangeEvent>()).IsEqual(28);
         AssertThat(Marshal.SizeOf<HostBridge.SnowPushEvent>()).IsEqual(292);
-        AssertThat(Engine_SnowPushes.WeatherFallbackLength).IsEqual(HostBridge.ClassicWeatherHeader);
-        AssertThat(Engine_SnowPushes.WeatherFallbackLength).IsEqual(80);
+        var slots = new float[72];
+        slots[3] = 10.0f;
+        slots[7] = 14.5f;
+        slots[11] = 12.0f;
+        float maxEnd = Engine_SnowPushes.ComputeMaxPushEnd(slots);
+        AssertThat(maxEnd).IsEqual(14.5f);
+        float clock = 12.0f;
+        AssertThat(Engine_SnowPushes.AdvanceClockAndCheckExpired(ref clock, maxEnd, 5.0)).IsFalse();
+        AssertThat(clock).IsEqual(17.0f);
+        AssertThat(Engine_SnowPushes.AdvanceClockAndCheckExpired(ref clock, maxEnd, 8.0)).IsTrue();
     }
 
     [TestCase]

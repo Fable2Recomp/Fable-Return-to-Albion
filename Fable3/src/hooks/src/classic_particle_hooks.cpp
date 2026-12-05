@@ -119,6 +119,10 @@ void StateTrail(const uint8_t* base, uint32_t kind, uint32_t writer, uint32_t da
 
 // (W, D + 4, n) -> the byte offset of n vertices, -1 when there was no room.
 REX_EXTERN(rex_ParticleQuads_WriteStream) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u32 = kNoOffset;
+    return;
+  }
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
   __imp__rex_ParticleQuads_WriteStream(ctx, base);
@@ -139,6 +143,10 @@ REX_EXTERN(rex_ParticleQuads_WriteStream) {
 
 // (W, D + 4, n) -> the byte offset of c + 3 points, -1 when refused or out of room.
 REX_EXTERN(rex_ParticleTrail_WriteStream) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u32 = kNoOffset;
+    return;
+  }
   const uint32_t writer = ctx.r3.u32;
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
@@ -152,6 +160,10 @@ REX_EXTERN(rex_ParticleTrail_WriteStream) {
 }
 
 REX_EXTERN(rex_ParticleDoubleTrail_WriteStream) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u32 = kNoOffset;
+    return;
+  }
   const uint32_t writer = ctx.r3.u32;
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;

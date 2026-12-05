@@ -156,6 +156,7 @@ public static class Engine_StaticWorldRegistry
         }
 
         PublishStaticRecordsToHost();
+        Refii.Level.Engine_LevelFx.MountRegion(region);
     }
 
     public static void PublishStaticRecordsToHost()
@@ -444,6 +445,7 @@ public static class Engine_StaticWorldRegistry
         {
             HostBridge.ClearStaticWorldState();
         }
+        Refii.Level.Engine_LevelFx.ClearLevelFx();
     }
 
     private static uint ResolveRecordHash(uint explicitHash, ulong recordUid) =>
@@ -613,7 +615,12 @@ public static class Engine_StaticWorldRegistry
         bool changed = shouldHide
             ? CurrentlyHiddenSet.Add(recordHash)
             : CurrentlyHiddenSet.Remove(recordHash);
-        if (!changed || !HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
+        if (!changed)
+        {
+            return;
+        }
+        Refii.Level.Engine_LevelFx.SyncRecordVisibility(recordHash, shouldHide);
+        if (!HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
         {
             return;
         }

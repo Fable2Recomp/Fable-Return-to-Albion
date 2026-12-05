@@ -696,7 +696,7 @@ public static partial class Engine_LevelProps
             stats.Instances++;
             if (createSilverKeyNodes && Engine_GdbPlacements.UsesDisplacement(view, placement.Hash))
             {
-                Refii.Models.Engine_ClassicDisplacement.NoteRecord(placement.Hash);
+                Refii.Fx.Engine_DisplacementMeshes.NoteRecord(placement.Hash);
             }
 
             if (collectBuildingVolumes && placement.Hash != 0u)

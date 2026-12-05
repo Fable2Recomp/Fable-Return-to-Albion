@@ -5,8 +5,12 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include "anim_batch_cache.h"
 #include "core/mod_values.h"
@@ -233,6 +237,223 @@ void TestMorphGenerationAndBatchCache() {
   assert(cache.GetFacialBones(0x8888000000000010ULL, out_pairs, 4u) == 0u);
 }
 
+void Require(bool cond, const char* msg) {
+  if (!cond) {
+    std::fprintf(stderr, "p0_runtime_test FAILED: %s\n", msg);
+    std::fflush(stderr);
+    std::_Exit(1);
+  }
+}
+
+void TestFxEventBusLifecycleAndOverflow() {
+  static_assert(sizeof(RefiiFxEvent) == 96u, "RefiiFxEvent ABI size must stay 96 bytes");
+  refii_bridge_fx_ev_clear();
+  refii_bridge_fx_ev_set_host_owned_records(nullptr, 0u);
+
+  const uint32_t handle = 0x1001u;
+  const uint32_t owner = 0x10001000u;
+  const uint32_t record_hash = 0xCAFEBABEu;
+  refii_bridge_fx_ev_create(handle, 0x12345678u, owner, 0u, 0u);
+  refii_bridge_fx_ev_mark_registered(handle);
+  const float pos1[3] = {1.0f, 2.0f, 3.0f};
+  const float quat1[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  refii_bridge_fx_ev_transform_xyz(handle, pos1, quat1, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  const float pos2[3] = {4.0f, 5.0f, 6.0f};
+  refii_bridge_fx_ev_transform_xyz(handle, pos2, quat1, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  refii_bridge_fx_ev_color(handle, 0.25f, 0.5f, 0.75f);
+  refii_bridge_fx_ev_alpha(handle, 0.8f);
+  refii_bridge_fx_ev_scale(handle, 2.0f);
+
+  RefiiFxEvent evs[64] = {};
+  float pts[64] = {};
+  uint32_t pt_count = 0u;
+  uint32_t count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  Require(count >= 2u, "initial drain count >= 2");
+  Require(evs[0].kind == REFII_FX_EVENT_CREATE, "first event is CREATE");
+  const uint64_t uid1 = evs[0].uid;
+  Require(uid1 > 0u, "first FX instance uid > 0");
+  for (uint32_t i = 1u; i < count; ++i) {
+    Require(evs[i].uid == uid1, "all events for active FX carry its instance uid");
+  }
+
+  // Reusing the same handle after KILL allocates a strictly greater monotonic 64-bit uid.
+  const uint32_t reuse_h = 0x1009u;
+  refii_bridge_fx_ev_create(reuse_h, 0x99887766u, owner, 0u, 0u);
+  refii_bridge_fx_ev_kill(reuse_h);
+  refii_bridge_fx_ev_create(reuse_h, 0x99887766u, owner, 0u, 0u);
+  RefiiFxEvent reuse_evs[16] = {};
+  uint32_t reuse_count = refii_bridge_fx_ev_drain(reuse_evs, 16u, pts, 64u, &pt_count);
+  Require(reuse_count == 3u, "reuse lifecycle emits CREATE, KILL, CREATE");
+  Require(reuse_evs[0].kind == REFII_FX_EVENT_CREATE && reuse_evs[1].kind == REFII_FX_EVENT_KILL &&
+              reuse_evs[2].kind == REFII_FX_EVENT_CREATE,
+          "reuse event kinds match CREATE, KILL, CREATE");
+  Require(reuse_evs[0].uid > uid1 && reuse_evs[1].uid == reuse_evs[0].uid &&
+              reuse_evs[2].uid > reuse_evs[0].uid,
+          "monotonic 64-bit uids never collide across handle reuse");
+  uint32_t tf_count = 0u;
+  float last_tf_x = 0.0f;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_TRANSFORM) {
+      ++tf_count;
+      last_tf_x = evs[i].pos[0];
+    }
+  }
+  Require(tf_count == 1u, "unread transform coalesced to 1");
+  Require(last_tf_x == 4.0f, "coalesced transform keeps latest position");
+
+  // Attached transform suppression vs free-moving (owner != 0, attached == 0).
+  const uint32_t attached_target = 0x10002000u;
+  refii_bridge_fx_ev_attach(handle, owner, attached_target, 0u);
+  const float pos3[3] = {7.0f, 8.0f, 9.0f};
+  refii_bridge_fx_ev_transform_xyz(handle, pos3, quat1, REFII_FX_EVENT_FLAG_HAS_POS);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  for (uint32_t i = 0u; i < count; ++i) {
+    Require(evs[i].kind != REFII_FX_EVENT_TRANSFORM, "attached handle suppresses TRANSFORM");
+  }
+  refii_bridge_fx_ev_attach(handle, owner, 0u, 0u);
+  refii_bridge_fx_ev_transform_xyz(handle, pos3, quat1, REFII_FX_EVENT_FLAG_HAS_POS);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  bool saw_tf_after_detach = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_TRANSFORM && evs[i].pos[0] == 7.0f) {
+      saw_tf_after_detach = true;
+    }
+  }
+  Require(saw_tf_after_detach, "detached free-moving handle resumes TRANSFORM");
+
+  // Host-owned standing record suppression preserves ENTITY_FX_ACTIVE events.
+  refii_bridge_fx_ev_set_host_owned_records(&record_hash, 1u);
+  Require(refii_bridge_fx_ev_is_host_owned_record(record_hash) == 1, "host-owned record registered");
+  Require(refii_bridge_fx_ev_is_host_owned_record(0xDEADBEEFu) == 0, "unrelated record not host-owned");
+  const uint32_t static_handle = 0x2002u;
+  refii_bridge_fx_ev_create(static_handle, 0x22223333u, owner, 0u, 0u);
+  refii_bridge_fx_ev_attach(static_handle, owner, 0u, record_hash);
+  refii_bridge_fx_ev_suppress_handle(static_handle);
+  refii_bridge_fx_ev_entity_active(record_hash, owner, 0);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  bool saw_entity_active = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_ENTITY_FX_ACTIVE) {
+      saw_entity_active = (evs[i].name_hash == record_hash &&
+                           evs[i].owner_entity == owner &&
+                           (evs[i].flags & REFII_FX_EVENT_FLAG_ENTITY_ACTIVE) == 0u);
+    }
+  }
+  Require(saw_entity_active, "ENTITY_FX_ACTIVE preserved across suppression");
+
+  // Reconcile kills handle absent from live set.
+  const uint32_t live_only = static_handle;
+  refii_bridge_fx_ev_reconcile_live_handles(&live_only, 1u);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  bool saw_reconcile_kill = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].handle == handle && evs[i].kind == REFII_FX_EVENT_KILL) {
+      saw_reconcile_kill = true;
+    }
+  }
+  Require(saw_reconcile_kill, "reconcile emits KILL for absent handle");
+
+  // Repeated unread updates on one handle coalesce cleanly without overflowing.
+  refii_bridge_fx_ev_clear();
+  refii_bridge_fx_ev_set_host_owned_records(nullptr, 0u);
+  const uint32_t live_h = 0x3003u;
+  refii_bridge_fx_ev_create(live_h, 0x44445555u, owner, 0u, 0u);
+  refii_bridge_fx_ev_mark_registered(live_h);
+  for (uint32_t i = 0u; i < 128u; ++i) {
+    refii_bridge_fx_ev_color(live_h, 1.0f, 0.5f, static_cast<float>(i) / 128.0f);
+  }
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  Require(count == 2u, "unread color updates coalesce into 2 total events");
+
+  // Genuine ring overflow (> kMaxQueuedEvents = 4096) emits RESYNC_BEGIN..RESYNC_DONE snapshot.
+  for (uint32_t i = 0u; i < 4200u; ++i) {
+    refii_bridge_fx_ev_create(0x10000u + i, 0x55556666u, owner, 0u, 0u);
+  }
+  std::vector<RefiiFxEvent> resync_evs(512u);
+  bool saw_resync_begin = false;
+  bool saw_resync_create = false;
+  bool saw_resync_done = false;
+  for (uint32_t pass = 0u; pass < 32u; ++pass) {
+    count = refii_bridge_fx_ev_drain(resync_evs.data(), 512u, pts, 64u, &pt_count);
+    if (count == 0u) {
+      break;
+    }
+    if (pass == 0u) {
+      saw_resync_begin = (resync_evs[0].kind == REFII_FX_EVENT_RESYNC_BEGIN);
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+      if (resync_evs[i].kind == REFII_FX_EVENT_CREATE && resync_evs[i].handle == live_h) {
+        saw_resync_create = true;
+      }
+      if (resync_evs[i].kind == REFII_FX_EVENT_RESYNC_DONE) {
+        saw_resync_done = true;
+      }
+    }
+  }
+  Require(saw_resync_begin, "overflow starts with RESYNC_BEGIN");
+  Require(saw_resync_create, "overflow snapshot includes live handle CREATE");
+  Require(saw_resync_done, "overflow ends with RESYNC_DONE");
+  refii_bridge_fx_ev_clear();
+  Require(refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count) == 0u, "clear drains empty");
+}
+
+void TestUnifiedDecalsAndDrunkState() {
+  static_assert(sizeof(RefiiDrunkState) == 8u, "RefiiDrunkState ABI size must stay 8 bytes");
+  refii_bridge_world_clear();
+
+  RefiiDrunkState drunk = {};
+  refii_bridge_drunk_read(&drunk);
+  const uint32_t gen0 = drunk.generation;
+  Require(gen0 >= 1u && drunk.drunk_mask == 0u, "drunk starts with mask 0");
+  refii_bridge_drunk_set_mask(0u);
+  Require(refii_bridge_drunk_needs_poll() == 0, "sober set_mask(0) clears drunk_needs_poll");
+
+  refii_bridge_drunk_note_activity();
+  Require(refii_bridge_drunk_needs_poll() == 1, "activity enables drunk poll");
+  refii_bridge_drunk_set_mask(0x01u);
+  refii_bridge_drunk_read(&drunk);
+  Require(drunk.generation > gen0 && drunk.drunk_mask == 0x01u, "drunk mask increments generation");
+
+  const uint32_t decal_owner = 0x10009000u;
+  uint32_t words[REFII_WORLD_DECAL_WORDS] = {};
+  words[1] = decal_owner;
+  words[2] = 0x11112222u;
+  refii_bridge_world_decal_stated(words);
+
+  uint32_t serial1 = 0u;
+  uint32_t owned1 = 0u;
+  refii_bridge_world_decals_meta(&serial1, &owned1);
+  Require(serial1 >= 1u && owned1 == 1u, "decal stated updates serial and owned count");
+
+  uint32_t out_decals[REFII_WORLD_DECAL_WORDS * 4u] = {};
+  uint32_t read_serial = 0u;
+  uint32_t decal_count = refii_bridge_world_decals_read(
+      out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial);
+  Require(decal_count == 1u, "reads 1 stated decal");
+  Require(read_serial == serial1, "decal read serial matches meta");
+  Require(out_decals[0] == serial1 && out_decals[2] == 0x11112222u, "decal words round-trip");
+
+  refii_bridge_world_decals_dropped(decal_owner);
+  uint32_t serial2 = 0u;
+  uint32_t owned2 = 99u;
+  refii_bridge_world_decals_meta(&serial2, &owned2);
+  Require(serial2 > serial1 && owned2 == 0u, "dropped removes owned decals and advances serial");
+
+  refii_bridge_world_decal_stated(words);
+  refii_bridge_world_decals_cleared();
+  Require(refii_bridge_world_decals_read(
+              out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial) == 0u,
+          "decals_cleared empties decal ring");
+
+  refii_bridge_world_decal_stated(words);
+  refii_bridge_world_clear();
+  refii_bridge_drunk_read(&drunk);
+  Require(drunk.drunk_mask == 0u, "world_clear resets drunk state");
+  Require(refii_bridge_world_decals_read(
+              out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial) == 0u,
+          "world_clear empties decal ring");
+}
+
 }  // namespace
 
 int main() {
@@ -243,5 +464,7 @@ int main() {
   TestModErrorsAtomicDrain();
   TestPlayerStoreGeneration();
   TestMorphGenerationAndBatchCache();
+  TestFxEventBusLifecycleAndOverflow();
+  TestUnifiedDecalsAndDrunkState();
   return 0;
 }

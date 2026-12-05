@@ -27,6 +27,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		public Animation? Animation;
 		public int[] RotationTrack = System.Array.Empty<int>();
 		public int[] PositionTrack = System.Array.Empty<int>();
+		public int[] ScaleTrack = System.Array.Empty<int>();
 		public float Length;
 		public bool Failed;
 
@@ -45,6 +46,8 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		public Keys[] RotationKeys = System.Array.Empty<Keys>();
 
 		public Keys[] PositionKeys = System.Array.Empty<Keys>();
+
+		public Keys[] ScaleKeys = System.Array.Empty<Keys>();
 
 		public bool KeysLifted;
 
@@ -65,6 +68,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		public float Length;
 		public Keys[] Rotations = System.Array.Empty<Keys>();
 		public Keys[] Positions = System.Array.Empty<Keys>();
+		public Keys[]? Scales;
 		public long LastTaken;
 		public bool IsStatic;
 	}
@@ -107,6 +111,15 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 					{
 						bytes += position.Times.LongLength * 4;
 					}
+
+					if (clip.Scales is not null && i < clip.Scales.Length && clip.Scales[i] is { } scaleKeys)
+					{
+						bytes += scaleKeys.Scales.LongLength * 12;
+						if (times.Add(scaleKeys.Times))
+						{
+							bytes += scaleKeys.Times.LongLength * 4;
+						}
+					}
 				}
 			}
 
@@ -120,6 +133,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		public float[] Times = System.Array.Empty<float>();
 		public Quaternion[] Rotations = System.Array.Empty<Quaternion>();
 		public Vector3[] Positions = System.Array.Empty<Vector3>();
+		public Vector3[] Scales = System.Array.Empty<Vector3>();
 		public int Cursor;
 
 		/// <summary>The track was decoded with more than one key, before any collapse: what
@@ -290,6 +304,23 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		return i >= keys.Times.Length - 1
 			? keys.Positions[i]
 			: keys.Positions[i].Lerp(keys.Positions[i + 1], c);
+	}
+
+	/// <summary>The clip's local bone scale for one bone, or <see cref="Vector3.One"/> when unscaled.</summary>
+	private static Vector3 SampleScale(Built built, int bone, float time)
+	{
+		Keys? keys = ManagedClipSampling && bone < built.ScaleKeys.Length
+			? built.ScaleKeys[bone]
+			: null;
+		if (keys is null || keys.Times.Length == 0 || keys.Scales.Length == 0)
+		{
+			return Vector3.One;
+		}
+
+		int i = keys.Span(time, out float c);
+		return i >= keys.Times.Length - 1
+			? keys.Scales[i]
+			: keys.Scales[i].Lerp(keys.Scales[i + 1], c);
 	}
 
 	/// <summary>One clip playing on this rig. The guest's leaf states the record's clip time
@@ -722,6 +753,12 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		_layerPosition = new Vector3[bones];
 		_layerRotationWeight = new float[bones];
 		_layerPositionWeight = new float[bones];
+		_scale = new Vector3[bones];
+		_scaleWeight = new float[bones];
+		_layerScale = new Vector3[bones];
+		_layerScaleWeight = new float[bones];
+		_clipScale = new Vector3[bones];
+		System.Array.Fill(_clipScale, Vector3.One);
 		_restRotation = new Quaternion[bones];
 		_restPosition = new Vector3[bones];
 		_parents = new int[bones];
@@ -1813,8 +1850,9 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 					_haveLastShare = true;
 					System.Array.Clear(_rotationWeight, 0, bones);
 					System.Array.Clear(_positionWeight, 0, bones);
+					System.Array.Clear(_scaleWeight, 0, bones);
 					_overlays.Clear();
-					Sample(only.Built, only.Time, 1f, false, _rotation, _rotationWeight, _position, _positionWeight, bones);
+					Sample(only.Built, only.Time, 1f, false, _rotation, _rotationWeight, _position, _positionWeight, bones, _scale, _scaleWeight);
 					PostOpsApplied = ApplyPostOpsForRecord(only.Leaf.Uid, _rotation, _rotationWeight, bones);
 					goto FinalizePose;
 				}
@@ -2010,10 +2048,12 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 		System.Array.Clear(_rotationWeight, 0, bones);
 		System.Array.Clear(_positionWeight, 0, bones);
+		System.Array.Clear(_scaleWeight, 0, bones);
 		if (runnerUid != 0 && topShare < 1f)
 		{
 			System.Array.Clear(_layerRotationWeight, 0, bones);
 			System.Array.Clear(_layerPositionWeight, 0, bones);
+			System.Array.Clear(_layerScaleWeight, 0, bones);
 		}
 		_overlays.Clear();
 		bool partnerSampled = false;
@@ -2108,7 +2148,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				float weight = topRecordWeight > 1e-5f ? c.Weight / topRecordWeight : c.SmoothedShare;
 				if (weight > 1e-5f)
 				{
-					Sample(built, time, weight, false, _rotation, _rotationWeight, _position, _positionWeight, bones);
+					Sample(built, time, weight, false, _rotation, _rotationWeight, _position, _positionWeight, bones, _scale, _scaleWeight);
 				}
 			}
 			else if ((leaf.Uid == runnerUid || _extraRunners.Contains(leaf.Uid)) && topShare < 1f)
@@ -2119,7 +2159,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				float weight = runnerRecordWeight > 1e-5f ? c.Weight / runnerRecordWeight : c.SmoothedShare;
 				if (weight > 1e-5f)
 				{
-					Sample(built, time, weight, false, _layerRotation, _layerRotationWeight, _layerPosition, _layerPositionWeight, bones);
+					Sample(built, time, weight, false, _layerRotation, _layerRotationWeight, _layerPosition, _layerPositionWeight, bones, _layerScale, _layerScaleWeight);
 					partnerSampled = true;
 				}
 			}
@@ -2158,6 +2198,13 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 						_layerPositionWeight[b], _layerPosition[b],
 						_restPosition[b], topShare);
 					_positionWeight[b] = 1f;
+					if (_scaleWeight[b] > 1e-5f || _layerScaleWeight[b] > 1e-5f)
+					{
+						Vector3 topScale = _scaleWeight[b] > 1e-5f ? _scale[b] / _scaleWeight[b] : Vector3.One;
+						Vector3 partnerScale = _layerScaleWeight[b] > 1e-5f ? _layerScale[b] / _layerScaleWeight[b] : Vector3.One;
+						_scale[b] = partnerScale.Lerp(topScale, topShare);
+						_scaleWeight[b] = 1f;
+					}
 				}
 			}
 		}
@@ -2200,11 +2247,12 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 			System.Array.Clear(_layerRotationWeight, 0, bones);
 			System.Array.Clear(_layerPositionWeight, 0, bones);
+			System.Array.Clear(_layerScaleWeight, 0, bones);
 			for (int k = i; k < j; ++k)
 			{
 				Channel c = _overlays[k];
 				Sample(c.Built, c.Time, (c.Weight * c.OverlayFade) / Mathf.Max(layerWeight, 1e-5f), false,
-					_layerRotation, _layerRotationWeight, _layerPosition, _layerPositionWeight, bones);
+					_layerRotation, _layerRotationWeight, _layerPosition, _layerPositionWeight, bones, _layerScale, _layerScaleWeight);
 			}
 
 			byte[] mask = MaskTaken(uid, maskNode);
@@ -2248,6 +2296,14 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 					Vector3 layerPosition = _layerPositionWeight[b] > 1e-5f ? _layerPosition[b] / _layerPositionWeight[b] : _restPosition[b];
 					_position[b] = currentPosition.Lerp(layerPosition, wb);
 					_positionWeight[b] = 1f;
+
+					if (_scaleWeight[b] > 1e-5f || _layerScaleWeight[b] > 1e-5f)
+					{
+						Vector3 currentScale = _scaleWeight[b] > 1e-5f ? _scale[b] / _scaleWeight[b] : Vector3.One;
+						Vector3 layerScale = _layerScaleWeight[b] > 1e-5f ? _layerScale[b] / _layerScaleWeight[b] : Vector3.One;
+						_scale[b] = currentScale.Lerp(layerScale, wb);
+						_scaleWeight[b] = 1f;
+					}
 				}
 			}
 
@@ -2277,6 +2333,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		LastOverlays = _overlays.Count;
 
 		int restBones = 0;
+		bool anyClipScale = false;
 		for (int b = 0; b < bones; ++b)
 		{
 			if (_rotationWeight[b] <= 0f)
@@ -2293,7 +2350,15 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 			Vector3 position = _positionWeight[b] > 1e-5f ? _position[b] / _positionWeight[b] : _restPosition[b];
 			_finalRotation[b] = rotation;
 			_finalPosition[b] = position;
+
+			Vector3 clipScale = _scaleWeight[b] > 1e-5f ? _scale[b] / _scaleWeight[b] : Vector3.One;
+			_clipScale[b] = clipScale;
+			if ((clipScale - Vector3.One).LengthSquared() > 1e-10f)
+			{
+				anyClipScale = true;
+			}
 		}
+		_hasClipScale = anyClipScale;
 
 		ApplyMorph(bones);
 		_foldTopShare = topShare;
@@ -2607,8 +2672,10 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 
 	/// <summary>One clip's contribution at one weight into an accumulation buffer.</summary>
 	private void Sample(Built built, float time, float weight, bool additive,
-		Quaternion[] rotation, float[] rotationWeight, Vector3[] position, float[] positionWeight, int bones)
+		Quaternion[] rotation, float[] rotationWeight, Vector3[] position, float[] positionWeight, int bones,
+		Vector3[]? scale = null, float[]? scaleWeight = null)
 	{
+		bool hasScale = !additive && scale is not null && scaleWeight is not null && built.ScaleKeys.Length > 0;
 		for (int b = 0; b < bones; ++b)
 		{
 			// BONE 0 IS IDENTITY IN THE GUEST'S POSE — rotation, translation AND scale. After
@@ -2645,6 +2712,13 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				Vector3 p = SamplePosition(built, b, pt, time);
 				position[b] = positionWeight[b] > 0f ? position[b] + p * weight : p * weight;
 				positionWeight[b] += weight;
+			}
+
+			if (hasScale && !isRoot && built.ScaleTrack[b] >= 0)
+			{
+				Vector3 s = SampleScale(built, b, time);
+				scale![b] = scaleWeight![b] > 0f ? scale[b] + s * weight : s * weight;
+				scaleWeight[b] += weight;
 			}
 		}
 	}
@@ -2697,6 +2771,14 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	private Quaternion[] _finalRotation = System.Array.Empty<Quaternion>();
 
 	private Vector3[] _finalScale = System.Array.Empty<Vector3>();
+
+	private Vector3[] _scale = System.Array.Empty<Vector3>();
+	private float[] _scaleWeight = System.Array.Empty<float>();
+	private Vector3[] _layerScale = System.Array.Empty<Vector3>();
+	private float[] _layerScaleWeight = System.Array.Empty<float>();
+	private Vector3[] _clipScale = System.Array.Empty<Vector3>();
+	private bool _hasClipScale;
+	private bool _lastHadClipScale;
 
 	private bool _hasMorph;
 
@@ -3310,7 +3392,20 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	{
 		if (!_hasMorph)
 		{
-			if (_morphWasApplied)
+			if (_hasClipScale || _lastHadClipScale)
+			{
+				for (int b = 0; b < bones; ++b)
+				{
+					Vector3 nextScale = _clipScale[b];
+					if (_finalScale[b] != nextScale)
+					{
+						_finalScale[b] = nextScale;
+						_scaleDirty = true;
+					}
+				}
+				_lastHadClipScale = _hasClipScale;
+			}
+			else if (_morphWasApplied)
 			{
 				System.Array.Fill(_finalScale, Vector3.One);
 				_scaleDirty = true;
@@ -3346,9 +3441,15 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				_finalPosition[b] = (t * parentScale) + offset;
 			}
 
-			_finalScale[b] = _morphScale[b];
+			Vector3 combined = _hasClipScale ? _morphScale[b] * _clipScale[b] : _morphScale[b];
+			if (_finalScale[b] != combined)
+			{
+				_finalScale[b] = combined;
+				_scaleDirty = true;
+			}
 		}
 
+		_lastHadClipScale = _hasClipScale;
 		_morphWasApplied = true;
 	}
 
@@ -3885,8 +3986,15 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		built.PositionTrack = new int[bones];
 		built.RotationKeys = new Keys[bones];
 		built.PositionKeys = new Keys[bones];
+		bool hasSharedScales = shared.Scales is not null;
+		built.ScaleTrack = hasSharedScales ? new int[bones] : System.Array.Empty<int>();
+		built.ScaleKeys = hasSharedScales ? new Keys[bones] : System.Array.Empty<Keys>();
 		System.Array.Fill(built.RotationTrack, -1);
 		System.Array.Fill(built.PositionTrack, -1);
+		if (hasSharedScales)
+		{
+			System.Array.Fill(built.ScaleTrack, -1);
+		}
 		bool mappedStatic = true;
 		for (int track = 0; track < map.Length; ++track)
 		{
@@ -3911,6 +4019,15 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				if (shared.Positions[track].Animated)
 				{
 					mappedStatic = false;
+				}
+				if (hasSharedScales && shared.Scales![track] is { Scales.Length: > 0 } scaleKeys)
+				{
+					built.ScaleTrack[b] = track;
+					built.ScaleKeys[b] = scaleKeys;
+					if (scaleKeys.Animated)
+					{
+						mappedStatic = false;
+					}
 				}
 			}
 		}
@@ -4031,6 +4148,51 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 			else
 			{
 				shared.Positions[i] = new Keys { Times = times, Positions = positions, Animated = animated };
+			}
+		}
+
+		if (decoded.Scales is not null)
+		{
+			var scaleKeys = new Keys[tracks];
+			bool anyNonIdentityScale = false;
+			for (int i = 0; i < tracks; ++i)
+			{
+				Vector3[] scales = decoded.Scales[i];
+				if (scales.Length == 0)
+				{
+					continue;
+				}
+				float[] times = decoded.Times[i];
+				bool animated = times.Length > 1;
+				bool allOne = true;
+				for (int k = 0; k < scales.Length; ++k)
+				{
+					if ((scales[k] - Vector3.One).LengthSquared() > 1e-10f)
+					{
+						allOne = false;
+						break;
+					}
+				}
+				if (allOne)
+				{
+					continue;
+				}
+				anyNonIdentityScale = true;
+				if (collapse && animated && Constant(scales))
+				{
+					scaleKeys[i] = new Keys
+					{
+						Times = firstTime ??= new[] { times[0] }, Scales = new[] { scales[0] }, Animated = true,
+					};
+				}
+				else
+				{
+					scaleKeys[i] = new Keys { Times = times, Scales = scales, Animated = animated };
+				}
+			}
+			if (anyNonIdentityScale)
+			{
+				shared.Scales = scaleKeys;
 			}
 		}
 

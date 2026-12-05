@@ -774,12 +774,21 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetEntityDrawRange(uint32_t entity, float* ou
     return 1;
 }
 
-/// Fable 3 cloth runs natively on the host solver; per-entity MaxClothDistance offset in
-/// Fable 3's reversed component 3 layout is not yet mapped, so return 0 (host uses DefaultMaxClothDistance).
+/// Fable 3 cloth runs natively on the host solver; comp3+0x3Cu carries MaxClothDistance
+/// (verified in Fable 3 Disc IDA `0x826873F0`). Returns 1 with `*out_distance`, else 0.
 REFII_HOST_ABI_EXPORT int RefiiHostGetEntityClothDistance(uint32_t entity, float* out_distance) {
-    (void)entity;
-    (void)out_distance;
-    return 0;
+    if (out_distance == nullptr) {
+        return 0;
+    }
+
+    const uint8_t* base = GuestBase();
+    const uint32_t renderable = base == nullptr || !Plausible(entity) ? 0u : Component(base, entity, 3u);
+    if (renderable == 0u) {
+        return 0;
+    }
+
+    *out_distance = Float(base, renderable + 0x3Cu);
+    return 1;
 }
 
 /// The FNV-1 hashes of the activated layers: the world manager's list at +0x40 (head) / +0x44
@@ -1234,9 +1243,13 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroVitals(uint32_t* words, uint32_t 
 /// alpha 0 is therefore invisible and is left out: the hero's fire gauntlet sits in his list at
 /// layer 80, alpha 0, until the game gives it to him.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uint32_t* out_hashes,
-                                                           uint32_t max_hashes, uint32_t* out_built) {
+                                                           uint32_t max_hashes, uint32_t* out_built,
+                                                           uint64_t* out_displaced_mask) {
     if (out_built != nullptr) {
         *out_built = 0u;
+    }
+    if (out_displaced_mask != nullptr) {
+        *out_displaced_mask = 0ull;
     }
     if (out_hashes == nullptr || max_hashes == 0u) {
         return 0u;
@@ -1265,11 +1278,31 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uin
             if (out_built != nullptr) {
                 *out_built = (end - begin) / kMorphPartBytes;
             }
+            uint64_t displaced_mask = 0ull;
             for (uint32_t at = begin; at + kMorphPartBytes <= end && written < max_hashes; at += kMorphPartBytes) {
-                const uint32_t hash = GuestWordAt(base, at);
-                if (hash != 0u && Float(base, at + 0x38u) > 0.0f) {
+                uint8_t rec[kMorphPartBytes]{};
+                if (!refii::hostcore::CopyGuest(base, at, rec, sizeof(rec))) {
+                    continue;
+                }
+                const uint32_t hash = (static_cast<uint32_t>(rec[0]) << 24) |
+                                      (static_cast<uint32_t>(rec[1]) << 16) |
+                                      (static_cast<uint32_t>(rec[2]) << 8) |
+                                      static_cast<uint32_t>(rec[3]);
+                const uint32_t alpha_bits = (static_cast<uint32_t>(rec[0x38]) << 24) |
+                                            (static_cast<uint32_t>(rec[0x39]) << 16) |
+                                            (static_cast<uint32_t>(rec[0x3A]) << 8) |
+                                            static_cast<uint32_t>(rec[0x3B]);
+                float alpha = 0.0f;
+                std::memcpy(&alpha, &alpha_bits, sizeof(alpha));
+                if (hash != 0u && alpha > 0.0f) {
+                    if (written < 64u && rec[0x71] != 0u) {
+                        displaced_mask |= (1ull << written);
+                    }
                     out_hashes[written++] = hash;
                 }
+            }
+            if (out_displaced_mask != nullptr) {
+                *out_displaced_mask = displaced_mask;
             }
         } else {
             const uint32_t first = Word(base, morph + 0x28u);
@@ -1294,44 +1327,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uin
             if (hash != 0u && written < max_hashes) {
                 out_hashes[written++] = hash;
             }
-        }
-    }
-
-    return written;
-}
-
-/// The built parts the guest draws as displacement meshes: records whose +0x71 byte is set (the
-/// draw ORs 0x840 into the part's flags for them, 0x8222B41C); alpha 0 draws nothing, as in
-/// RefiiHostGetEntityMorphParts.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityDisplacementParts(uint32_t entity, uint32_t* out_hashes,
-                                                                  uint32_t max_hashes) {
-    if (out_hashes == nullptr || max_hashes == 0u) {
-        return 0u;
-    }
-
-    const uint8_t* base = GuestBase();
-    const uint32_t morph = base == nullptr || !Plausible(entity) ? 0u : Component(base, entity, kMorphComponent);
-    if (morph == 0u) {
-        return 0u;
-    }
-    const uint32_t renderable = Component(base, entity, 3u);
-    if (!refii::hostcore::IsAppearanceSubcomponentActive(
-            GuestReader{base}, renderable, refii::hostcore::kFable3AppearanceSublistOffset, morph + 0x0Cu)) {
-        return 0u;
-    }
-
-    const uint32_t begin = Word(base, morph + 0x38u);
-    const uint32_t end = Word(base, morph + 0x3Cu);
-    if (!Plausible(begin) || end <= begin || ((end - begin) % kMorphPartBytes) != 0u ||
-        (end - begin) > kMorphPartBytes * 256u) {
-        return 0u;
-    }
-
-    uint32_t written = 0u;
-    for (uint32_t at = begin; at + kMorphPartBytes <= end && written < max_hashes; at += kMorphPartBytes) {
-        const uint32_t hash = GuestWordAt(base, at);
-        if (hash != 0u && GuestByteAt(base, at + 0x71u) != 0u && Float(base, at + 0x38u) > 0.0f) {
-            out_hashes[written++] = hash;
         }
     }
 

@@ -589,6 +589,8 @@
 0x82CA79C8 = { name = "rex_Decal_ClearAll" }
 0x82256458 = { name = "rex_RenderScene_AddObject" }
 0x82C708C8 = { name = "rex_RenderScene_RemoveObject" }
+0x827CF990 = { name = "rex_CECGraphicAppearanceLight_SyncToRender" }
+0x82CC31B0 = { name = "rex_Weather_AddSnowPush" }
 # The classic particle streams (Fable3/src/hooks/src/classic_particle_hooks.cpp): the particle
 # system's stream writers (W, D + 4, n; return the byte offset in the frame's vertex buffer, -1
 # when nothing was written) for quads, trails and double trails, and the render object message

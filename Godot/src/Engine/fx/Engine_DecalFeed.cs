@@ -27,47 +27,61 @@ public sealed class Engine_DecalFeed
         public Vector3 Position;
         public Vector3 Direction;
         public Vector2 Half;
+        public Vector3 OwnerGuestPosition;
         internal Vector3 LocalPosition;
         internal Vector3 LocalDirection;
     }
 
     private readonly uint[] _words = new uint[Slots * Words];
     private readonly Decal?[] _slots = new Decal?[Slots];
-    private uint _serial = uint.MaxValue;
+    private readonly HashSet<uint> _liveSerials = new(Slots);
+    private bool _hasSerial;
+    private uint _serial;
     private int _count;
 
     /// <summary>The ring as last pumped; a slot keeps its decal until the guest drops it.</summary>
     public ReadOnlySpan<Decal?> Ring => _slots;
 
     /// <summary>Reads the guest's decals; owned ones follow their owners. Main thread, once a frame.</summary>
-    public void Pump()
+    public void Pump(bool skipOwnedFollow = false)
     {
-        _count = (int)Refii.Host.HostBridge.GetDecals(_words, out uint serial);
-        if (serial != _serial)
+        Refii.Host.HostBridge.GetDecalStateMeta(out uint metaSerial, out uint ownedCount);
+        if (_hasSerial && metaSerial == _serial && (ownedCount == 0u || skipOwnedFollow))
         {
+            return;
+        }
+
+        _count = (int)Refii.Host.HostBridge.GetDecals(_words, out uint serial);
+        if (!_hasSerial || serial != _serial)
+        {
+            _hasSerial = true;
             _serial = serial;
             Restate();
         }
-        foreach (Decal? decal in _slots)
+        if (skipOwnedFollow)
         {
-            if (decal is not null)
+            return;
+        }
+        for (int s = 0; s < _slots.Length; s++)
+        {
+            if (_slots[s] is { } decal)
             {
                 Follow(decal);
             }
         }
     }
 
-    /// <summary>The decal set moved: keep each one that is still stated, add the new ones.</summary>
+    /// <summary>The decal set moved: keep each one that is still stated, add the new ones (zero-alloc).</summary>
     private void Restate()
     {
-        var stated = new HashSet<uint>();
+        _liveSerials.Clear();
         for (int i = 0; i < _count; i++)
         {
-            stated.Add(_words[i * Words]);
+            _liveSerials.Add(_words[i * Words]);
         }
         for (int s = 0; s < Slots; s++)
         {
-            if (_slots[s] is { } decal && !stated.Contains(decal.Serial))
+            if (_slots[s] is { } decal && !_liveSerials.Contains(decal.Serial))
             {
                 _slots[s] = null;
             }
@@ -75,14 +89,27 @@ public sealed class Engine_DecalFeed
         for (int i = 0; i < _count; i++)
         {
             uint serial = _words[i * Words];
-            if (Array.Exists(_slots, d => d is not null && d.Serial == serial))
+            bool exists = false;
+            int free = -1;
+            for (int s = 0; s < Slots; s++)
+            {
+                Decal? cur = _slots[s];
+                if (cur is null)
+                {
+                    if (free < 0)
+                    {
+                        free = s;
+                    }
+                }
+                else if (cur.Serial == serial)
+                {
+                    exists = true;
+                    break;
+                }
+            }
+            if (exists || free < 0)
             {
                 continue;
-            }
-            int free = Array.FindIndex(_slots, d => d is null);
-            if (free < 0)
-            {
-                break;
             }
             int o = i * Words;
             var decal = new Decal
@@ -96,7 +123,9 @@ public sealed class Engine_DecalFeed
             };
             if (decal.Owner != 0u)
             {
-                Transform3D inverse = OwnerMatrix(o).AffineInverse();
+                Transform3D ownerMatrix = OwnerMatrix(o);
+                decal.OwnerGuestPosition = ownerMatrix.Origin;
+                Transform3D inverse = ownerMatrix.AffineInverse();
                 decal.LocalPosition = inverse * decal.Position;
                 decal.LocalDirection = inverse.Basis * decal.Direction;
             }

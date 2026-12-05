@@ -331,12 +331,26 @@ public static class Engine_VisibilityOracle
             view.HasFrozenSnapshot = true;
         }
         Plane[] planes = view.Planes;
-        planes[0] = camTransform * projection.GetProjectionPlane(Projection.Planes.Near);
-        planes[1] = camTransform * projection.GetProjectionPlane(Projection.Planes.Far);
-        planes[2] = camTransform * projection.GetProjectionPlane(Projection.Planes.Left);
-        planes[3] = camTransform * projection.GetProjectionPlane(Projection.Planes.Top);
-        planes[4] = camTransform * projection.GetProjectionPlane(Projection.Planes.Right);
-        planes[5] = camTransform * projection.GetProjectionPlane(Projection.Planes.Bottom);
+        ExtractFrustumPlanes(camera, planes);
+    }
+
+    /// <summary>Extracts 6 outward-facing frustum planes from <paramref name="camera"/> with zero allocations.</summary>
+    public static bool ExtractFrustumPlanes(Camera3D? camera, Plane[] into)
+    {
+        if (camera is null || !GodotObject.IsInstanceValid(camera) || into.Length < 6)
+        {
+            return false;
+        }
+
+        Projection projection = camera.GetCameraProjection();
+        Transform3D camTransform = camera.GetCameraTransform();
+        into[0] = camTransform * projection.GetProjectionPlane(Projection.Planes.Near);
+        into[1] = camTransform * projection.GetProjectionPlane(Projection.Planes.Far);
+        into[2] = camTransform * projection.GetProjectionPlane(Projection.Planes.Left);
+        into[3] = camTransform * projection.GetProjectionPlane(Projection.Planes.Top);
+        into[4] = camTransform * projection.GetProjectionPlane(Projection.Planes.Right);
+        into[5] = camTransform * projection.GetProjectionPlane(Projection.Planes.Bottom);
+        return true;
     }
 
     /// <summary>Computes the 8 world-space corners of View 0's camera frustum (useful when frozen for wireframe visualization).</summary>
@@ -452,6 +466,24 @@ public static class Engine_VisibilityOracle
 
     public static Plane[]? GetViewPlanes(int viewIndex) =>
         viewIndex is >= 0 and < 2 && Views[viewIndex].Active ? Views[viewIndex].Planes : null;
+
+    public static bool TryGetViewPlanes(int viewIndex, out Plane[] planes)
+    {
+        if (viewIndex is >= 0 and < 2 && Views[viewIndex].Active)
+        {
+            planes = Views[viewIndex].Planes;
+            return true;
+        }
+
+        planes = Array.Empty<Plane>();
+        return false;
+    }
+
+    public static bool IsAabbInView(Aabb worldBox, Plane[] planes, float margin = 0f) =>
+        AabbIntersectsFrustum(planes, worldBox.GetCenter(), worldBox.Size * 0.5f, margin);
+
+    public static bool IsAabbInView(Aabb localBox, Transform3D placed, Plane[] planes, float margin = 0f) =>
+        IsAabbInView(placed * localBox, planes, margin);
 
     /// <summary>Tests a world bounding sphere against all active shared frustums (no duplicate plane extraction).</summary>
     public static bool IsSphereInAnyView(Vector3 center, float radius, float margin = 0.25f)

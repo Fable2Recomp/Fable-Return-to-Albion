@@ -1,3 +1,4 @@
+using System;
 using Godot;
 using Refii.Host;
 
@@ -5,12 +6,14 @@ namespace Refii.Level;
 
 /// <summary>
 /// The spells' pushes on the modern snow (dynamic_precip.gdshaderinc): the eight slots the guest's
-/// weather primitive holds (header [8..79] of the weather export, Engine_ClassicWeather.StatePushes)
-/// and its clock (header [4]), as a small texture and a global the snow reads.
+/// weather primitive pushes on `Weather_AddSnowPush` (`RefiiSnowPushEvent`) and the shader clock,
+/// integrated frame-by-frame in Modern without polling `GetClassicWeather`.
 /// </summary>
 public static class Engine_SnowPushes
 {
     private const int Texels = 18;
+    private const int SlotCount = 8;
+    private const float PushExpiryMarginSeconds = 10.0f;
 
     private static class ShaderNames
     {
@@ -18,17 +21,54 @@ public static class Engine_SnowPushes
         public static readonly StringName PushName = "fable_snow_push";
     }
 
-    private static readonly float[] _weather = new float[HostBridge.ClassicWeatherHeader];
     private static readonly float[] _held = new float[Texels * 4];
     private static readonly byte[] _bytes = new byte[Texels * 16];
     private static readonly HostBridge.SnowPushEvent[] _events = new HostBridge.SnowPushEvent[4];
     private static ImageTexture? _texture;
     private static bool _on;
+    private static float _clockSeconds;
+    private static float _maxPushEnd;
 
-    internal static int WeatherFallbackLength => _weather.Length;
+    internal static float ComputeMaxPushEnd(ReadOnlySpan<float> slots)
+    {
+        float maxEnd = float.NegativeInfinity;
+        int limit = Math.Min(slots.Length, SlotCount * 8);
+        for (int baseIndex = 0; baseIndex + 7 < limit; baseIndex += 8)
+        {
+            float t1 = slots[baseIndex + 3];
+            float t2 = slots[baseIndex + 7];
+            if (float.IsFinite(t1) && t1 > maxEnd)
+            {
+                maxEnd = t1;
+            }
+            if (float.IsFinite(t2) && t2 > maxEnd)
+            {
+                maxEnd = t2;
+            }
+        }
+        return float.IsFinite(maxEnd) ? maxEnd : 0.0f;
+    }
 
-    /// <summary>Publishes the slots when they change and the clock every frame. Main thread, once a frame.</summary>
-    public static void Pump()
+    internal static bool AdvanceClockAndCheckExpired(
+        ref float clockSeconds, float maxPushEnd, double deltaSeconds)
+    {
+        if (deltaSeconds > 0.0 && double.IsFinite(deltaSeconds))
+        {
+            clockSeconds += (float)deltaSeconds;
+        }
+        return clockSeconds > maxPushEnd + PushExpiryMarginSeconds;
+    }
+
+    internal static void ResetForTest()
+    {
+        Array.Clear(_held);
+        _on = false;
+        _clockSeconds = 0.0f;
+        _maxPushEnd = 0.0f;
+    }
+
+    /// <summary>Drains push events, updates the push texture, and advances the snow push clock while active.</summary>
+    public static void Pump(double deltaSeconds = 0.0, bool drainEvents = true)
     {
         if (!Engine_DynamicSky.Enabled)
         {
@@ -40,63 +80,61 @@ public static class Engine_SnowPushes
             return;
         }
 
-        float clockSeconds = 0f;
-        bool live = false;
+        int drained = 0;
         unsafe
         {
-            int drained = HostBridge.DrainSnowPushEvents(_events);
+            if (drainEvents)
+            {
+                drained = HostBridge.DrainSnowPushEvents(_events);
+            }
             if (drained > 0)
             {
                 HostBridge.SnowPushEvent latest = _events[drained - 1];
-                clockSeconds = latest.ClockSeconds;
+                _clockSeconds = latest.ClockSeconds;
+
+                bool changed = _texture is null;
                 for (int i = 0; i < _held.Length; i++)
                 {
-                    _weather[8 + i] = latest.Slots[i];
+                    float v = latest.Slots[i];
+                    changed |= v != _held[i];
+                    _held[i] = v;
                 }
-                live = true;
-            }
-        }
-
-        // P1A header-only fallback (80 floats): skips walking 64 scene lights in GetClassicWeather
-        // until P1B native hooks emit RefiiSnowPushEvent directly.
-        if (!live)
-        {
-            live = HostBridge.GetClassicWeather(_weather) >= HostBridge.ClassicWeatherHeader;
-            if (!live)
-            {
-                if (_on)
+                _maxPushEnd = ComputeMaxPushEnd(_held);
+                if (changed)
                 {
-                    _on = false;
-                    RenderingServer.GlobalShaderParameterSet(ShaderNames.PushName, Vector2.Zero);
+                    Buffer.BlockCopy(_held, 0, _bytes, 0, _bytes.Length);
+                    if (_texture is null)
+                    {
+                        var image = Image.CreateFromData(Texels, 1, false, Image.Format.Rgbaf, _bytes);
+                        _texture = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
+                        RenderingServer.GlobalShaderParameterSet(ShaderNames.PushesName, _texture);
+                    }
+                    else
+                    {
+                        Refii.Textures.Engine_TextureUpload.UpdateFromData(
+                            _texture, Texels, 1, false, Image.Format.Rgbaf, _bytes);
+                    }
                 }
+                _on = true;
+                RenderingServer.GlobalShaderParameterSet(
+                    ShaderNames.PushName, new Vector2(_clockSeconds, 1.0f));
                 return;
             }
-            clockSeconds = _weather[4];
         }
 
-        bool changed = _texture is null;
-        for (int i = 0; i < _held.Length; i++)
+        if (!_on)
         {
-            float v = _weather[8 + i];
-            changed |= v != _held[i];
-            _held[i] = v;
+            return;
         }
-        if (changed)
+
+        if (AdvanceClockAndCheckExpired(ref _clockSeconds, _maxPushEnd, deltaSeconds))
         {
-            System.Buffer.BlockCopy(_held, 0, _bytes, 0, _bytes.Length);
-            if (_texture is null)
-            {
-                var image = Image.CreateFromData(Texels, 1, false, Image.Format.Rgbaf, _bytes);
-                _texture = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
-                RenderingServer.GlobalShaderParameterSet(ShaderNames.PushesName, _texture);
-            }
-            else
-            {
-                Refii.Textures.Engine_TextureUpload.UpdateFromData(
-                    _texture, Texels, 1, false, Image.Format.Rgbaf, _bytes);
-            }
+            _on = false;
+            RenderingServer.GlobalShaderParameterSet(ShaderNames.PushName, Vector2.Zero);
+            return;
         }
-        _on = true;
-        RenderingServer.GlobalShaderParameterSet(ShaderNames.PushName, new Vector2(clockSeconds, 1f));
+
+        RenderingServer.GlobalShaderParameterSet(
+            ShaderNames.PushName, new Vector2(_clockSeconds, 1.0f));
     }
 }

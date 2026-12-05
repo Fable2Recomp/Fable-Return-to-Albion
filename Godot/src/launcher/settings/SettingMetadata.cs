@@ -911,6 +911,8 @@ public static class SettingMetadata
         ["lite_extra_defines"] = ("Extra lite shader defines", "Comma-separated preprocessor defines added to lite shader builds. Applies at the next start."),
         ["water_quality"] = ("Water quality", "Controls lake and ocean reflections, wave detail, and shoreline clarity. Applies immediately."),
         ["anisotropic_filtering"] = ("Texture sharpness at angles", "Keeps roads, cobbles, and floors sharp when viewed at shallow angles."),
+        ["fx_freeze_distance"] = ("Particle simulation distance", "How far away particle effects keep simulating before freezing."),
+        ["decal_fade_distance"] = ("Decal fade distance", "How far away world decals fade out completely."),
     };
 
     private static readonly Dictionary<string, SettingPresentation> Explicit =
@@ -1082,6 +1084,14 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Corpse Persistence Time",
                 "How long fallen enemy and creature corpses remain visible before fading out (0 = original game; no upper cap in config).",
                 new NumericRange(0, 3600, 5, "s", ZeroLabel: "Default", AllowGreater: true), Order: 225),
+            ["fx_freeze_distance"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Particle Freeze Distance",
+                "Distance in metres at which distant particle effects freeze simulation.",
+                new NumericRange(10, 200, 5, "m", AllowGreater: true), Order: 227),
+            ["decal_fade_distance"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Decal Fade Distance",
+                "Distance in metres where Modern world decals finish fading out.",
+                new NumericRange(16, 256, 8, "m", AllowGreater: true), Order: 228),
             ["fx_weapon_augment_always_active"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Continuous Weapon Augment Glow",
                 "Keeps elemental weapon augment particles active while walking and running.",
