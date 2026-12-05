@@ -13,14 +13,14 @@ namespace Refii.Level;
 /// </summary>
 public static class Engine_StaticHiZCuller
 {
-    public const float PropAabbPadMetres = 0.08f;
-    public const float BuildingAabbPadMetres = 0.20f;
-    public const float TerrainAabbPadMetres = 0.35f;
-    public const float PropNearGuardMetres = 1.0f;
-    public const float BuildingNearGuardMetres = 1.5f;
+    public const float PropAabbPadMetres = 0.0f;
+    public const float BuildingAabbPadMetres = 0.04f;
+    public const float TerrainAabbPadMetres = 0.15f;
+    public const float PropNearGuardMetres = 0.50f;
+    public const float BuildingNearGuardMetres = 0.75f;
     public const float PrimaryTerrainNearGuardMetres = 8.0f;
     public const float AdjacentTerrainNearGuardMetres = 8.0f;
-    public const float MinCullableExtentMetres = 0.50f;
+    public const float MinCullableExtentMetres = 0.10f;
     public const float StaticFarDistanceMetres = 10_000.0f;
 
     /// <summary>
@@ -45,6 +45,8 @@ public static class Engine_StaticHiZCuller
         public uint StaticRecordHash;
         public bool IsBatch;
         public bool IsTerrain;
+        public bool IsInterior;
+        public float ItemLongestExtent;
         public bool LastHiZHidden;
         public GeometryInstance3D? ShadowProxyNode;
         public ulong ShadowProxyId;
@@ -120,7 +122,8 @@ public static class Engine_StaticHiZCuller
         Aabb worldAabb,
         bool isBatch,
         uint recordHash = 0,
-        bool isIndirectFoliage = false)
+        bool isIndirectFoliage = false,
+        float itemLongestExtent = 0f)
     {
         if (Engine_AppRoot.IsTestHost || !GodotObject.IsInstanceValid(node))
         {
@@ -135,9 +138,12 @@ public static class Engine_StaticHiZCuller
 
         float maxExtent = MathF.Max(worldAabb.Size.X, MathF.Max(worldAabb.Size.Y, worldAabb.Size.Z));
         string lower = (modelPath ?? string.Empty).Replace('\\', '/').ToLowerInvariant();
+        bool isInterior = Engine_PropStreamer.IsInteriorMeshPath(lower) ||
+            node.Name.ToString().Contains("interior", StringComparison.OrdinalIgnoreCase);
         bool isBuilding = lower.Length > 0 &&
-            !Engine_PropStreamer.IsInteriorMeshPath(lower) &&
+            !isInterior &&
             Engine_PropStreamer.IsBuildingPath(lower, maxExtent);
+        float effectiveExtent = itemLongestExtent > 0f ? itemLongestExtent : maxExtent;
 
         RegisterCore(
             node,
@@ -146,7 +152,9 @@ public static class Engine_StaticHiZCuller
             isBuilding ? BuildingNearGuardMetres : PropNearGuardMetres,
             recordHash,
             isBatch: isBatch,
-            isTerrain: false);
+            isTerrain: false,
+            isInterior: isInterior,
+            itemLongestExtent: effectiveExtent);
     }
 
     /// <summary>Registers a single terrain or adjacent-vista chunk with large near-guard safety.</summary>
@@ -168,6 +176,7 @@ public static class Engine_StaticHiZCuller
         }
 
         float nearGuard = isAdjacentVista ? AdjacentTerrainNearGuardMetres : PrimaryTerrainNearGuardMetres;
+        float terrainExtent = MathF.Max(worldAabb.Size.X, MathF.Max(worldAabb.Size.Y, worldAabb.Size.Z));
         RegisterCore(
             chunk,
             worldAabb,
@@ -175,7 +184,9 @@ public static class Engine_StaticHiZCuller
             nearGuard,
             recordHash: 0u,
             isBatch: false,
-            isTerrain: true);
+            isTerrain: true,
+            isInterior: false,
+            itemLongestExtent: terrainExtent);
     }
 
     /// <summary>Registers all terrain and adjacent vista chunks under a newly mounted level region.</summary>
@@ -224,7 +235,9 @@ public static class Engine_StaticHiZCuller
         float nearGuardMetres,
         uint recordHash,
         bool isBatch,
-        bool isTerrain)
+        bool isTerrain,
+        bool isInterior,
+        float itemLongestExtent)
     {
         ulong id = node.GetInstanceId();
         lock (Sync)
@@ -255,6 +268,8 @@ public static class Engine_StaticHiZCuller
                 StaticRecordHash = recordHash,
                 IsBatch = isBatch,
                 IsTerrain = isTerrain,
+                IsInterior = isInterior,
+                ItemLongestExtent = itemLongestExtent,
                 LastHiZHidden = false,
             });
 
@@ -287,9 +302,7 @@ public static class Engine_StaticHiZCuller
         float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
         float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
         Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
-        float localBleed = MathF.Min(
-            Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(reachScale, sunFarDepth) * 0.35f,
-            8.0f);
+        bool outdoorsInSunlight = sunFarDepth > 0f && !Refii.Lighting.Engine_LightingFrame.CurrentInterior;
 
         lock (Sync)
         {
@@ -348,21 +361,28 @@ public static class Engine_StaticHiZCuller
                 else
                 {
                     Engine_VisibilityOracle.VisibilityTier tier = Engine_VisibilityOracle.Query(e.OracleSlot);
-                    if (tier == Engine_VisibilityOracle.VisibilityTier.Occluded)
+                    shouldHide = tier == Engine_VisibilityOracle.VisibilityTier.Occluded;
+                    bool sunShadowVisible = Engine_VisibilityOracle.EvaluateSunShadowVisibility(
+                        e.OracleSlot,
+                        lightTravel,
+                        sunFarDepth,
+                        reachScale,
+                        e.ItemLongestExtent,
+                        e.IsInterior,
+                        outdoorsInSunlight,
+                        tier);
+                    if (e.IsTerrain)
                     {
-                        shouldHide = true;
-                        shouldSuppressShadow = false;
-                    }
-                    else if (tier == Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
-                    {
-                        shouldHide = false;
-                        shouldSuppressShadow = !Engine_VisibilityOracle.IsSunShadowPotentiallyVisible(
-                            e.OracleSlot, lightTravel, sunFarDepth, localBleed);
+                        shouldSuppressShadow =
+                            (tier is Engine_VisibilityOracle.VisibilityTier.Occluded
+                                or Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible;
                     }
                     else
                     {
-                        shouldHide = false;
-                        shouldSuppressShadow = false;
+                        shouldSuppressShadow =
+                            ((tier is Engine_VisibilityOracle.VisibilityTier.Occluded
+                                or Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible) ||
+                            (!e.IsInterior && outdoorsInSunlight && !sunShadowVisible);
                     }
                 }
 

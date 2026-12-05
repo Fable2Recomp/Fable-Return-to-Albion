@@ -199,6 +199,9 @@ public partial class Engine_LightShadowBudget : Node
 		/// <summary>Visibility oracle slot tracking this light's influence sphere, or -1 if unregistered.</summary>
 		public int VisibilitySlot;
 
+		/// <summary>Visibility oracle slot tracking this light's volumetric fog envelope under <c>VisibilityCategory.Volumetric</c>.</summary>
+		public int VolumetricSlot;
+
 		// This pass.
 		public bool InTree;
 		public Vector3 At;
@@ -406,6 +409,11 @@ public partial class Engine_LightShadowBudget : Node
 						Refii.Core.Engine_VisibilityOracle.Unregister(_fixtures[i].VisibilitySlot);
 						_fixtures[i].VisibilitySlot = -1;
 					}
+					if (_fixtures[i].VolumetricSlot >= 0)
+					{
+						Refii.Core.Engine_VisibilityOracle.Unregister(_fixtures[i].VolumetricSlot);
+						_fixtures[i].VolumetricSlot = -1;
+					}
 				}
 
 				_count = 0;
@@ -512,15 +520,32 @@ public partial class Engine_LightShadowBudget : Node
 
 				ref Fixture f = ref _fixtures[fi];
 				f.ShaftActive = false;
-				if (!GodotObject.IsInstanceValid(f.Node) || !f.InTree || !f.Shown)
+				if (!GodotObject.IsInstanceValid(f.Node) || !f.InTree || f.BaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f)
 				{
 					cacheStale = true;
 					break;
 				}
 
-				if (IsFixtureOccludedByOracle(f.VisibilitySlot))
+				Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = f.VolumetricSlot >= 0
+					? Refii.Core.Engine_VisibilityOracle.Query(f.VolumetricSlot)
+					: (f.VisibilitySlot >= 0
+						? Refii.Core.Engine_VisibilityOracle.Query(f.VisibilitySlot)
+						: Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+				if (volTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded ||
+					IsFixtureOccludedByOracle(f.VisibilitySlot))
 				{
 					fastHiZCulled++;
+					continue;
+				}
+
+				if (volTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled
+					or Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar)
+				{
+					continue;
+				}
+
+				if (!f.Shown)
+				{
 					continue;
 				}
 
@@ -585,8 +610,6 @@ public partial class Engine_LightShadowBudget : Node
 			Refii.Core.Engine_VisibilityOracle.BeginFrame(0, camera);
 		}
 
-		Plane[] frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(0) ?? _emptyFrustum;
-
 		int candidateCount = 0;
 		int hiZCulled = 0;
 		for (int i = 0; i < _count; i++)
@@ -595,14 +618,31 @@ public partial class Engine_LightShadowBudget : Node
 			bool wasShaftActive = f.ShaftActive;
 			f.ShaftActive = false;
 
-			if (!f.InTree || !f.Shown || f.BaseEnergy <= 0.0001f)
+			if (!f.InTree || f.BaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f)
 			{
 				continue;
 			}
 
-			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
+			Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = f.VolumetricSlot >= 0
+				? Refii.Core.Engine_VisibilityOracle.Query(f.VolumetricSlot)
+				: (f.VisibilitySlot >= 0
+					? Refii.Core.Engine_VisibilityOracle.Query(f.VisibilitySlot)
+					: Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+			if (volTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded ||
+				IsFixtureOccludedByOracle(f.VisibilitySlot))
 			{
 				hiZCulled++;
+				continue;
+			}
+
+			if (volTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled
+				or Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar)
+			{
+				continue;
+			}
+
+			if (!f.Shown)
+			{
 				continue;
 			}
 
@@ -614,8 +654,7 @@ public partial class Engine_LightShadowBudget : Node
 
 			float dist = eye.DistanceTo(f.At);
 			float maxDist = fogRangeCap + f.Range;
-			bool inFrustum = frustum.Length < 6 || IsPlacedLightEligibleForView(frustum, frustum.Length, f.At, f.Range);
-			if (dist > maxDist || !inFrustum)
+			if (dist > maxDist)
 			{
 				continue;
 			}
@@ -783,7 +822,7 @@ public partial class Engine_LightShadowBudget : Node
 			for (int i = 0; i < _lights.Count; i++)
 			{
 				Light3D light = _lights[i];
-				var fixture = new Fixture { Node = light, VisibilitySlot = -1 };
+				var fixture = new Fixture { Node = light, VisibilitySlot = -1, VolumetricSlot = -1 };
 				if (_index.TryGetValue(light, out int slot) && slot < _count && ReferenceEquals(was[slot].Node, light))
 				{
 					fixture.LightSeen0 = was[slot].LightSeen0;
@@ -792,7 +831,9 @@ public partial class Engine_LightShadowBudget : Node
 					fixture.ShadowSeen1 = was[slot].ShadowSeen1;
 					fixture.ShaftActive = was[slot].ShaftActive;
 					fixture.VisibilitySlot = was[slot].VisibilitySlot;
+					fixture.VolumetricSlot = was[slot].VolumetricSlot;
 					was[slot].VisibilitySlot = -1;
+					was[slot].VolumetricSlot = -1;
 				}
 
 				fixture.Omni = light is OmniLight3D;
@@ -836,6 +877,11 @@ public partial class Engine_LightShadowBudget : Node
 					Refii.Core.Engine_VisibilityOracle.Unregister(was[old].VisibilitySlot);
 					was[old].VisibilitySlot = -1;
 				}
+				if (was[old].VolumetricSlot >= 0)
+				{
+					Refii.Core.Engine_VisibilityOracle.Unregister(was[old].VolumetricSlot);
+					was[old].VolumetricSlot = -1;
+				}
 			}
 
 			_fixtures = next;
@@ -869,6 +915,35 @@ public partial class Engine_LightShadowBudget : Node
 				else
 				{
 					Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, f.At, halfExt, nearGuard);
+				}
+
+				if (f.VolumetricFogScale > 0.0f && f.BaseEnergy > 0.0001f)
+				{
+					(float volHalf, float volGuard) = ComputeVolumetricHiZProbe(f.Range);
+					var volExt = new Vector3(volHalf, volHalf, volHalf);
+					float fogCap = MaxLightDistance > 0f
+						? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
+						: Engine_VolumetricLightShafts.MaxFogRangeMetres;
+					float volFar = fogCap + f.Range;
+					if (f.VolumetricSlot < 0)
+					{
+						f.VolumetricSlot = Refii.Core.Engine_VisibilityOracle.Register(
+							Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric,
+							f.At,
+							volExt,
+							nearGuardMetres: volGuard,
+							farDistanceMetres: volFar);
+					}
+					else
+					{
+						Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+							f.VolumetricSlot, f.At, volExt, volGuard, volFar);
+					}
+				}
+				else if (f.VolumetricSlot >= 0)
+				{
+					Refii.Core.Engine_VisibilityOracle.Unregister(f.VolumetricSlot);
+					f.VolumetricSlot = -1;
 				}
 
 				// Treat a light whose budget eviction fade target is 0 as not currently held on, so
@@ -1397,6 +1472,16 @@ public partial class Engine_LightShadowBudget : Node
 	{
 		float probeHalf = Math.Clamp(MathF.Max(0.5f, range) * 0.30f, 0.65f, 2.25f);
 		return (probeHalf, 0.75f);
+	}
+
+	/// <summary>
+	/// Computes tight volumetric shaft Hi-Z probe half-extents and surface near-guard for a volumetric
+	/// light fixture under <see cref="Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric"/>. Pure.
+	/// </summary>
+	public static (float ProbeHalfExtent, float NearGuardMetres) ComputeVolumetricHiZProbe(float range)
+	{
+		float probeHalf = Math.Clamp(MathF.Max(0.5f, range) * 0.45f, 1.0f, 4.0f);
+		return (probeHalf, 1.0f);
 	}
 
 	/// <summary>Returns true when a fixture's light core probe is confirmed behind solid walls by the Hi-Z oracle.</summary>

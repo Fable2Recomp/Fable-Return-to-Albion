@@ -698,6 +698,11 @@ public partial class Engine_ClothBody : MeshInstance3D
     public override void _ExitTree()
     {
         Collect();
+        if (_clothVisibilitySlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.Unregister(_clothVisibilitySlot);
+            _clothVisibilitySlot = -1;
+        }
         lock (Registry)
         {
             Registry.RemoveAll(r => !r.TryGetTarget(out Engine_ClothBody? b) || ReferenceEquals(b, this));
@@ -765,6 +770,11 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         EnsureSkeleton(parent);
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && _wasCulledByOracle)
+        {
+            System.Threading.Interlocked.Increment(ref _slept);
+            return;
+        }
         bool inView = true;
         float weight = Simulate ? FadeWeight(parent, out inView) : 0.0f;
         bool step = weight > 0.0f;
@@ -1162,6 +1172,7 @@ public partial class Engine_ClothBody : MeshInstance3D
     }
 
     private bool _wasCulledByOracle;
+    private int _clothVisibilitySlot = -1;
 
     private void DampVelocitiesOnWake()
     {
@@ -1178,11 +1189,37 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
     }
 
+    /// <summary>Computes tight world bounds from cloth instances' spheres for Oracle registration.</summary>
+    private void ComputeWorldBounds(MeshInstance3D parent, out Vector3 center, out Vector3 halfExtents)
+    {
+        Transform3D world = parent.GlobalTransform;
+        float scale = world.Basis.Scale.Length() * 0.577350269f;
+        Aabb? merged = null;
+        for (int i = 0; i < _instances.Count; i++)
+        {
+            PhysVec4 sphere = _instances[i].BoundsSphere;
+            Vector3 c = world * new Vector3(sphere.X, sphere.Y, sphere.Z);
+            float r = MathF.Max(sphere.W * scale, 0.35f);
+            var box = new Aabb(c - new Vector3(r, r, r), new Vector3(r * 2f, r * 2f, r * 2f));
+            merged = merged.HasValue ? merged.Value.Merge(box) : box;
+        }
+
+        if (merged is { } wb)
+        {
+            center = wb.GetCenter();
+            halfExtents = (wb.Size * 0.5f).Max(new Vector3(0.35f, 0.35f, 0.35f));
+            return;
+        }
+
+        center = world.Origin;
+        halfExtents = new Vector3(0.5f, 0.5f, 0.5f);
+    }
+
     /// <summary>
     /// <c>sub_821E34B0</c>: d = |twin+0x150 translation − view+0x50 eye|; 0 when d is at or beyond
     /// the twin's distance (<c>lfs f31, 0x128(r30)</c> / <c>fcmpu f30, f31</c> / <c>bge</c>) or the
-    /// pieces' sphere is outside the frustum (<c>sub_821FF138</c>), 1 within 85% of it, a ramp
-    /// between. Every view counts: in view is in any view's frustum, d is to the nearest eye.
+    /// pieces are occluded/out of frustum via <see cref="Refii.Core.Engine_VisibilityOracle"/>, 1 within 85% of it, a ramp
+    /// between. Every view counts: in view is in any view's frustum &amp; unoccluded, d is to the nearest eye.
     /// </summary>
     private float FadeWeight(MeshInstance3D parent, out bool inView)
     {
@@ -1193,37 +1230,10 @@ public partial class Engine_ClothBody : MeshInstance3D
             return 0.0f;
         }
 
-        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
-        int oracleSlot = entity != 0u ? Refii.Game.GameEntities.TryGetVisibilitySlot(entity) : -1;
-        if (oracleSlot >= 0)
-        {
-            Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
-                Refii.Core.Engine_VisibilityOracle.Query(oracleSlot, out bool justWokeUp);
-            if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
-                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
-            {
-                _wasCulledByOracle = true;
-                inView = false;
-                return 0.0f;
-            }
-
-            if (justWokeUp || _wasCulledByOracle)
-            {
-                _wasCulledByOracle = false;
-                DampVelocitiesOnWake();
-            }
-        }
-
-        inView = true;
         if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0)
         {
-            Refii.Core.Engine_VisibilityOracle.BeginFrame(0, GetViewport()?.GetCamera3D());
-        }
-
-        int views = Refii.Core.Engine_VisibilityOracle.ViewCount;
-        if (views == 0)
-        {
-            return 1.0f;
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(
+                0, Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D()));
         }
 
         float max = EffectiveMaxDistance(StatedMaxDistance(parent), scale);
@@ -1231,6 +1241,67 @@ public partial class Engine_ClothBody : MeshInstance3D
         {
             inView = false;
             return 0.0f;
+        }
+
+        float outerCutoff = max + 6.0f;
+        ComputeWorldBounds(parent, out Vector3 clothCenter, out Vector3 clothHalf);
+        if (_clothVisibilitySlot < 0)
+        {
+            _clothVisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
+                Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth,
+                clothCenter,
+                clothHalf,
+                nearGuardMetres: 1.0f,
+                farDistanceMetres: outerCutoff);
+        }
+        else
+        {
+            Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                _clothVisibilitySlot, clothCenter, clothHalf, nearGuardMetres: 1.0f, farDistanceMetres: outerCutoff);
+        }
+
+        bool justWokeUp = false;
+        if (_clothVisibilitySlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.VisibilityTier clothTier =
+                Refii.Core.Engine_VisibilityOracle.Query(_clothVisibilitySlot, out justWokeUp);
+            if (clothTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar)
+            {
+                _wasCulledByOracle = clothTier != Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar;
+                inView = false;
+                return 0.0f;
+            }
+        }
+
+        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
+        int oracleSlot = entity != 0u ? Refii.Game.GameEntities.TryGetVisibilitySlot(entity) : -1;
+        if (oracleSlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                Refii.Core.Engine_VisibilityOracle.Query(oracleSlot, out bool parentWokeUp);
+            justWokeUp |= parentWokeUp;
+            if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+            {
+                _wasCulledByOracle = true;
+                inView = false;
+                return 0.0f;
+            }
+        }
+
+        if (justWokeUp || _wasCulledByOracle)
+        {
+            _wasCulledByOracle = false;
+            DampVelocitiesOnWake();
+        }
+
+        inView = true;
+        int views = Refii.Core.Engine_VisibilityOracle.ViewCount;
+        if (views == 0)
+        {
+            return 1.0f;
         }
 
         Vector3 origin = parent.GlobalPosition;
@@ -1243,7 +1314,6 @@ public partial class Engine_ClothBody : MeshInstance3D
             }
         }
 
-        float outerCutoff = max + 6.0f;
         if (minDistanceSq >= outerCutoff * outerCutoff)
         {
             inView = false;
@@ -1251,8 +1321,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         float distance = MathF.Sqrt(minDistanceSq);
-        inView = InView(parent);
-        if (!inView || distance >= max)
+        if (distance >= max)
         {
             return 0.0f;
         }
@@ -1271,34 +1340,6 @@ public partial class Engine_ClothBody : MeshInstance3D
         return entity != 0u && Refii.Host.HostBridge.GetEntityClothDistance(entity, out float stated)
             ? stated
             : DefaultMaxClothDistance;
-    }
-
-    /// <summary>The union of the pieces' bounding spheres against every active shared frustum.</summary>
-    private bool InView(MeshInstance3D parent)
-    {
-        Transform3D world = parent.GlobalTransform;
-        float scale = world.Basis.Scale.Length() * 0.577350269f;
-        for (int v = 0; v < 2; v++)
-        {
-            Plane[]? planes = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(v);
-            if (planes is null)
-            {
-                continue;
-            }
-
-            foreach (ClothInstance inst in _instances)
-            {
-                PhysVec4 sphere = inst.BoundsSphere;
-                Vector3 center = world * new Vector3(sphere.X, sphere.Y, sphere.Z);
-                float radius = MathF.Max(sphere.W * scale, 0.5f);
-                if (Refii.Entities.Engine_ViewSphere.InsideAll(planes, center, radius, 0.0f))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 
     private bool _skeletonChecked;

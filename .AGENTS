@@ -134,4 +134,22 @@ Refii supports two distinct rendering modes controlled by `Engine_ClassicMateria
    - **Global Exposure & Display Transfer**: Auto-exposure (`S_APPLIED_FRAME`), bloom composition, Fable CDF/Reinhard/filmic tone mapping, and the final display gamma toe happen **once globally** at the end of the post-processing compute chain (`fable_postfx_reduce.glsl` -> `fable_postfx_composite.glsl`).
    - *Refer to the `refii-shaders` skill (`.agent/skills/refii-shaders/SKILL.md`) and standing DXIL rule (`.agent/rules/shader-dxil-safety.md`) for single-tail-`discard;` + `if (!should_discard)` math-skipping, derivative hoisting, DXIL indexing/math safety, legacy gamma-2.0 texture decoding (`texel.rgb * texel.rgb`), and PBR mod asset isolation (`is_pbr`).*
 
+---
+
+## 7. Unified DRY GPU Hi-Z & Variable-Distance Culling Strategy (Fable 2 & Fable 3)
+
+All visibility, occlusion, distance, LOD/simulation-gating, and directional shadow culling across both **Fable 2** and **Fable 3** MUST follow a single DRY strategy built exclusively on **GPU Hi-Z occlusion + CVar-driven variable distance**:
+
+1. **Single GPU Visibility Authority (`Engine_VisibilityOracle` + `Engine_HiZPyramidEffect`)**:
+   - Route all cullable subsystems (`Character`, `Cloth`, `Fx`, `Light`, `Prop`, `Volumetric`, `Water`) through the shared **8,192-slot** GPU Hi-Z oracle (`Engine_VisibilityOracle`, queried against the `512 x 256` Reversed-Z min-depth pyramid via `fable_hiz_query.glsl`), or `Engine_VisibilityOracle.IsAabbInAnyView` for un-slotted transient AABBs, and `Engine_GpuIndirectFoliage` (`fable_multimesh_cull.glsl`) for indirect foliage batches.
+   - Drive every range cutoff (`farDistanceMetres`, freeze distances, volumetric fog reach, `Engine_ShadowReach.CalculateShadowReach`) from CVars / quality presets rather than hardcoded constants.
+2. **Forbidden Culling Patterns**:
+   - **No Custom Frustum Cullers**: Never write per-subsystem frustum plane tests, `Camera3D.GetFrustum()` checks, or `Engine_ViewSphere.InsideAll` / `IsSphereInAnyView` loops.
+   - **No CPU or Embree Occlusion Fallbacks**: CPU Embree occlusion is permanently retired across all platforms (desktop and mobile). Never reintroduce CPU visibility raycasts.
+   - **No Blanket Indoor Light Bans**: Keep indoor omni/spot lamp shadows enabled on visible (`VisibleNear` / `VisibleFar`) indoor entities; only suppress directional sun/moon casting via `EvaluateSunShadowVisibility*`.
+3. **Unified Directional Sun/Moon Shadows & Freeze View Contracts**:
+   - Route directional sun/moon shadow culling exclusively through `Engine_VisibilityOracle.EvaluateSunShadowVisibilityForBounds` / `EvaluateSunShadowVisibility` (`IsSunSweptPrismInFrustum` with per-item scaled extent) and sync NPC shadow proxies through `Engine_ShadowSkeletons.SetOracleShadowSuppressed`.
+   - Always resolve the gameplay/frozen camera via `Engine_Views.Primary(GetViewport())` (never `GetViewport().GetCamera3D()`), and respect `Engine_CullingAudit.FreezeFreeCamActive` / `IsNodeFrozenHidden` guards when updating entity appearances, animations, cloth, or FX.
+   - *Refer to the `refii-culling` skill (`.agent/skills/refii-culling/SKILL.md`) before adding or modifying any culling, shadow, FX, cloth, volumetric, or Free-Cam code.*
+
 

@@ -5463,6 +5463,60 @@ public sealed partial class Engine_FxSystem
         modernModel && !Refii.Lighting.Engine_LeanModern.Fx ? ModernFreezeDistance : ClassicFreezeDistance;
 
     /// <summary>
+    /// Computes tight world-space bounds for an FX system from its emitted geometry meshes (main,
+    /// additive, displacement) plus any off-root trails/beams/chains (<paramref name="activeBoundRadius"/>).
+    /// Falls back to a compact 0.75 m half-extent before first emit instead of inflating candles/ripples to 28 m cubes. Pure.
+    /// </summary>
+    public static (Vector3 Center, Vector3 HalfExtents) ComputeFxOracleWorldBounds(
+        Transform3D worldTransform,
+        Aabb? mainLocalAabb,
+        Aabb? addLocalAabb,
+        Aabb? dispLocalAabb,
+        float activeBoundRadius)
+    {
+        Vector3 origin = worldTransform.Origin;
+        Aabb? merged = null;
+        MergeFxLocalBox(ref merged, worldTransform, mainLocalAabb);
+        MergeFxLocalBox(ref merged, worldTransform, addLocalAabb);
+        MergeFxLocalBox(ref merged, worldTransform, dispLocalAabb);
+
+        if (activeBoundRadius > 0.05f && float.IsFinite(activeBoundRadius))
+        {
+            float r = MathF.Min(activeBoundRadius + 0.5f, 16.0f);
+            var chainBox = new Aabb(origin - new Vector3(r, r, r), new Vector3(r * 2f, r * 2f, r * 2f));
+            merged = merged.HasValue ? merged.Value.Merge(chainBox) : chainBox;
+        }
+
+        if (merged is { } worldBox)
+        {
+            Vector3 half = (worldBox.Size * 0.5f) + new Vector3(0.20f, 0.20f, 0.20f);
+            var clampedHalf = new Vector3(
+                Math.Clamp(half.X, 0.45f, 14.0f),
+                Math.Clamp(half.Y, 0.45f, 14.0f),
+                Math.Clamp(half.Z, 0.45f, 14.0f));
+            return (worldBox.GetCenter(), clampedHalf);
+        }
+
+        return (origin, new Vector3(0.75f, 0.75f, 0.75f));
+    }
+
+    private static void MergeFxLocalBox(ref Aabb? merged, in Transform3D worldTransform, Aabb? localBox)
+    {
+        if (localBox is not { } box || box.Size.LengthSquared() <= 1e-6f)
+        {
+            return;
+        }
+
+        Aabb world = worldTransform * box;
+        if (!world.Position.IsFinite() || !world.Size.IsFinite() || world.Size.LengthSquared() >= 1e6f)
+        {
+            return;
+        }
+
+        merged = merged.HasValue ? merged.Value.Merge(world) : world;
+    }
+
+    /// <summary>
     /// Builds <c>vs_g_FadeOutDistanceInfo</c> (<c>R+384</c> slots <c>f2, f3, f4</c>). When
     /// <paramref name="disableDistanceFade"/> is true (Modern renderer + Modern lighting, matching
     /// <c>Engine_FxSystem.FadeOut == false</c>), disables the Xbox 360 pre-50 m alpha ramp while

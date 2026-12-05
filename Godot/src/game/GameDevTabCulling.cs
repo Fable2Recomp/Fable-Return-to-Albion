@@ -205,7 +205,7 @@ public partial class GameDevTabCulling : GameDevTab
             $"vol {Engine_LightShadowBudget.ActiveVolumetricShafts} shafts ({Engine_LightShadowBudget.HiZCulledVolumetricShafts} culled), " +
             $"mist {Engine_ModernMist.ActiveMistVolumes} ({Engine_ModernMist.HiZCulledMistVolumes} culled)\n" +
             $"water   {Engine_WaterReflection.ActivePlanarReflectionPasses}/{Engine_WaterReflection.TotalWaterBodies} planar ({Engine_WaterReflection.HiZCulledWaterBodies} culled)   " +
-            $"shd-cull {GameEntities.OracleShadowCulledCount} npcs / {Engine_ShadowReach.Suppressed} reach   " +
+            $"shd-cull {GameEntities.OracleShadowCulledCount} npcs / {Engine_StaticHiZCuller.ShadowSuppressedCount} static / {Engine_ShadowReach.Suppressed} reach   " +
             $"p4a vfs={p4a.TrackedRecords}" +
             (audit.DeepAuditEnabled
                 ? $"\naudit   nodes {audit.Summary.TotalNodes} (hidden {audit.Summary.HiddenNodes}, dist {audit.Summary.DistanceCulled}, frustum {audit.Summary.FrustumCulled}, passed {audit.Summary.PassedToRenderer})   " +

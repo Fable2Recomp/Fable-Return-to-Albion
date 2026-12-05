@@ -882,7 +882,7 @@ public partial class FableFx : Node3D
 		// view-culled). 209 systems in the market cost ~20 ms a frame simulating and rebuilding
 		// billboards for effects behind the camera. A frozen system keeps its last geometry.
 		// Every view counts: on split screen an effect in either player's view simulates.
-		Camera3D? cullCamera = sharedCamera ?? GetViewport()?.GetCamera3D();
+		Camera3D? cullCamera = sharedCamera ?? Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
 		// A far effect in view freezes only once it has something to show: one that has never
 		// been near would otherwise keep its empty first frame however long it is looked at.
 		bool hideRender = false;
@@ -1368,33 +1368,71 @@ public partial class FableFx : Node3D
 	}
 
 	/// <summary>
+	/// Computes tight world-space bounds for an FX system from its emitted geometry meshes (main,
+	/// additive, displacement) plus any off-root trails/beams/chains (<paramref name="activeBoundRadius"/>).
+	/// Falls back to a compact 0.75 m half-extent before first emit instead of inflating candles/ripples to 28 m cubes. Pure.
+	/// </summary>
+	public static (Vector3 Center, Vector3 HalfExtents) ComputeOracleWorldBounds(
+		Transform3D worldTransform,
+		Aabb? mainLocalAabb,
+		Aabb? addLocalAabb,
+		Aabb? dispLocalAabb,
+		float activeBoundRadius) =>
+		Engine_FxSystem.ComputeFxOracleWorldBounds(
+			worldTransform, mainLocalAabb, addLocalAabb, dispLocalAabb, activeBoundRadius);
+
+	/// <summary>Enforces frozen Hi-Z/frustum visibility on this FX system at Freeze Free-Cam capture.</summary>
+	internal void EnforceFrozenVisibility()
+	{
+		if (_visibilitySlot < 0)
+		{
+			return;
+		}
+
+		Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+			Refii.Core.Engine_VisibilityOracle.Query(_visibilitySlot);
+		if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+			or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+		{
+			SetRenderHidden(true);
+		}
+	}
+
+	/// <summary>
 	/// Visibility test via the unified <see cref="Refii.Core.Engine_VisibilityOracle"/> (frustum +
 	/// behind-wall Hi-Z occlusion + freeze reach). Sets <paramref name="farOnly"/> when visible in a
-	/// view's frustum & unoccluded but beyond freeze distance, and <paramref name="hideRender"/> when
+	/// view's frustum &amp; unoccluded but beyond freeze distance, and <paramref name="hideRender"/> when
 	/// Hi-Z occluded or outside the camera frustum.
 	/// </summary>
 	private bool InAnyView(Camera3D primary, Vector3? primaryPos, out bool farOnly, out bool hideRender)
 	{
+		_ = primaryPos;
 		farOnly = false;
 		hideRender = false;
 		PrepareFrame(primary);
-		Vector3 origin = CachedGlobalTransform.Origin;
-		float cullRadius = MathF.Max(FreezeRadius, _system.ActiveBoundRadius);
-		float halfExtent = MathF.Max(2.0f, MathF.Min(cullRadius, 16.0f));
-		var extents = new Vector3(halfExtent, halfExtent, halfExtent);
+
+		Aabb? mainBox = _emitMainActive && _mesh is not null ? _mesh.CustomAabb : null;
+		Aabb? addBox = _emitAddActive && _addMesh is not null ? _addMesh.CustomAabb : null;
+		Aabb? dispBox = _emitDispActive && _dispMesh is not null ? _dispMesh.CustomAabb : null;
+		(Vector3 center, Vector3 extents) = ComputeOracleWorldBounds(
+			CachedGlobalTransform, mainBox, addBox, dispBox, _system.ActiveBoundRadius);
+
+		float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel) +
+			MathF.Max(0f, extents.Length() - 1.0f);
 
 		if (_visibilitySlot < 0)
 		{
 			_visibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
 				Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Fx,
-				origin,
+				center,
 				extents,
-				nearGuardMetres: 1.5f,
-				farDistanceMetres: FreezeDistance);
+				nearGuardMetres: 0.75f,
+				farDistanceMetres: freezeReach);
 		}
 		else
 		{
-			Refii.Core.Engine_VisibilityOracle.UpdateBounds(_visibilitySlot, origin, extents);
+			Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+				_visibilitySlot, center, extents, nearGuardMetres: 0.75f, farDistanceMetres: freezeReach);
 		}
 
 		Refii.Core.Engine_VisibilityOracle.VisibilityTier tier = _visibilitySlot >= 0
@@ -1408,45 +1446,14 @@ public partial class FableFx : Node3D
 			return false;
 		}
 
-		float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel) +
-			MathF.Max(0f, cullRadius - FreezeRadius);
-		float freezeReachSq = freezeReach * freezeReach;
-
-		bool anyViewInReach = false;
-		bool anyViewBeyondReach = false;
-		for (int v = 0; v < 2; v++)
+		if (tier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar)
 		{
-			Plane[]? planes = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(v);
-			if (planes is null)
-			{
-				continue;
-			}
-
-			if (!Refii.Entities.Engine_ViewSphere.InsideAll(planes, origin, cullRadius, 0.0f))
-			{
-				continue;
-			}
-
-			Vector3 camPos = v == 0 && primaryPos.HasValue
-				? primaryPos.Value
-				: (Refii.Core.Engine_VisibilityOracle.TryGetViewEye(v, out Vector3 eye) ? eye : origin);
-			if (origin.DistanceSquaredTo(camPos) <= freezeReachSq)
-			{
-				anyViewInReach = true;
-				break;
-			}
-
-			anyViewBeyondReach = true;
+			farOnly = true;
+			return false;
 		}
 
-		if (anyViewInReach)
-		{
-			farOnly = false;
-			return true;
-		}
-
-		farOnly = anyViewBeyondReach;
-		return false;
+		farOnly = false;
+		return true;
 	}
 
 	/// <summary>Whether the last emit left anything to draw, in the scene or the additive layer.</summary>

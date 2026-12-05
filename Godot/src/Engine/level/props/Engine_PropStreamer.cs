@@ -561,7 +561,8 @@ public partial class Engine_PropStreamer : Node3D
 
         string p = modelPath.Replace('\\', '/');
         return p.EndsWith("/interior.mdl", StringComparison.OrdinalIgnoreCase) ||
-            p.Equals("interior", StringComparison.OrdinalIgnoreCase);
+            p.Equals("interior", StringComparison.OrdinalIgnoreCase) ||
+            p.Contains("interior", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -2105,7 +2106,16 @@ public partial class Engine_PropStreamer : Node3D
             recordHash = (uint)instance.GetMeta(RecordMeta).AsInt64();
         }
 
+        Vector3 itemSize = localAabb.Size * worldXform.Basis.Scale.Abs();
+        float itemLongestExtent = MathF.Max(itemSize.X, MathF.Max(itemSize.Y, itemSize.Z));
+        if (instance is MultiMeshInstance3D)
+        {
+            Vector3 singleItemSize = mesh.GetAabb().Size * worldXform.Basis.Scale.Abs();
+            itemLongestExtent = MathF.Max(singleItemSize.X, MathF.Max(singleItemSize.Y, singleItemSize.Z));
+        }
+
         Aabb worldAabb = worldXform * localAabb;
-        Engine_StaticHiZCuller.RegisterProp(instance, path, worldAabb, isBatch, recordHash, upgradedToIndirect);
+        Engine_StaticHiZCuller.RegisterProp(
+            instance, path, worldAabb, isBatch, recordHash, upgradedToIndirect, itemLongestExtent);
     }
 }

@@ -42,6 +42,7 @@ public static class Engine_ShadowSkeletons
 		public bool EveryFrame;
 		public bool PlacePending;
 		public bool ShadowBleedWrite;
+		public bool OracleShadowSuppressed;
 		public bool? LastVisible;
 	}
 
@@ -183,6 +184,29 @@ public static class Engine_ShadowSkeletons
 		}
 	}
 
+	/// <summary>Records Oracle shadow suppression so <see cref="EndWalk"/> never un-hides suppressed proxies.</summary>
+	public static void SetOracleShadowSuppressed(MeshInstance3D body, bool suppressed)
+	{
+		if (ByBody.TryGetValue(body, out Entry? entry))
+		{
+			entry.OracleShadowSuppressed = suppressed;
+			if (GodotObject.IsInstanceValid(entry.Proxy))
+			{
+				bool want = !suppressed && entry.Body.IsVisibleInTree();
+				if (entry.Proxy.Visible != want)
+				{
+					entry.Proxy.Visible = want;
+				}
+
+				entry.LastVisible = want;
+			}
+		}
+	}
+
+	/// <summary>True when <paramref name="body"/> has its shadow proxy suppressed by the visibility oracle.</summary>
+	public static bool IsOracleShadowSuppressed(MeshInstance3D body) =>
+		ByBody.TryGetValue(body, out Entry? entry) && entry.OracleShadowSuppressed;
+
 	/// <summary>Triggers a one-shot shadow-only pose sync (8 Hz outdoor shadow-bleed for occluded NPCs).</summary>
 	public static void RequestShadowBleedWrite(Skeleton3D live)
 	{
@@ -300,7 +324,7 @@ public static class Engine_ShadowSkeletons
 
 			if (checkVisible)
 			{
-				bool visible = entry.Body.IsVisibleInTree();
+				bool visible = !entry.OracleShadowSuppressed && entry.Body.IsVisibleInTree();
 				if (entry.LastVisible != visible)
 				{
 					entry.LastVisible = visible;

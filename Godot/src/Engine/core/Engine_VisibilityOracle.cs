@@ -16,9 +16,9 @@ namespace Refii.Core;
 /// </summary>
 public static class Engine_VisibilityOracle
 {
-    public const int MaxSlots = 4096;
+    public const int MaxSlots = 8192;
     public const int MaxAuditSlots = 1024;
-    public const int BitWordCount = MaxSlots / 32; // 128 uints = 512 bytes
+    public const int BitWordCount = MaxSlots / 32; // 256 uints = 1024 bytes
     public const int AuditBitWordCount = MaxAuditSlots / 32; // 32 uints = 128 bytes
     public const int SleepAfterFrames = 5;
     public const float RapidTurnDegrees = 12.0f;
@@ -517,7 +517,12 @@ public static class Engine_VisibilityOracle
         }
     }
 
-    public static void UpdateBounds(int slot, Vector3 center, Vector3 halfExtents, float nearGuardMetres = -1f)
+    public static void UpdateBounds(
+        int slot,
+        Vector3 center,
+        Vector3 halfExtents,
+        float nearGuardMetres = -1f,
+        float farDistanceMetres = -1f)
     {
         if ((uint)slot >= MaxSlots)
         {
@@ -547,6 +552,13 @@ public static class Engine_VisibilityOracle
             if (nearGuardMetres >= 0f)
             {
                 entry.NearGuardMetres = nearGuardMetres;
+            }
+
+            if (farDistanceMetres >= 0f)
+            {
+                entry.FarDistanceSq = farDistanceMetres > 0f
+                    ? farDistanceMetres * farDistanceMetres
+                    : float.PositiveInfinity;
             }
         }
     }
@@ -679,6 +691,10 @@ public static class Engine_VisibilityOracle
 
         return false;
     }
+
+    /// <summary>Tests a world <see cref="Aabb"/> against all active shared frustums.</summary>
+    public static bool IsAabbInAnyView(in Aabb worldBounds, float margin = 0.25f) =>
+        IsAabbInAnyView(worldBounds.GetCenter(), worldBounds.Size * 0.5f, margin);
 
     /// <summary>Tests a world AABB against all active shared frustums.</summary>
     public static bool IsAabbInAnyView(Vector3 center, Vector3 halfExtents, float margin = 0.25f)
@@ -901,6 +917,44 @@ public static class Engine_VisibilityOracle
     }
 
     /// <summary>
+    /// Exact 16-vertex convex swept-prism frustum test along <paramref name="lightTravelWorld"/>:
+    /// projects both the base box and extruded <c>baseBox + dir * castLen</c> directly against
+    /// each outward frustum plane, avoiding oblique axis-aligned AABB diagonal bloat. Pure.
+    /// </summary>
+    public static bool IsSunSweptPrismInFrustum(
+        ReadOnlySpan<Plane> planes,
+        Vector3 center,
+        Vector3 halfExtents,
+        Vector3 lightTravelWorld,
+        float maxShadowLengthMetres,
+        float margin = 0.25f)
+    {
+        Vector3 dir = lightTravelWorld.LengthSquared() >= 1e-6f ? lightTravelWorld.Normalized() : Vector3.Down;
+        float boxHeight = MathF.Max(halfExtents.Y * 2.0f, 1.0f);
+        float sinElev = MathF.Max(-dir.Y, 0.20f);
+        float castLen = maxShadowLengthMetres > 0f
+            ? MathF.Min(maxShadowLengthMetres, MathF.Max(boxHeight / sinElev, boxHeight * 1.5f))
+            : 0f;
+        Vector3 extrudedCenter = center + (dir * castLen);
+
+        for (int i = 0; i < planes.Length; i++)
+        {
+            Plane plane = planes[i];
+            Vector3 n = plane.Normal;
+            float r = (MathF.Abs(n.X) * halfExtents.X) +
+                      (MathF.Abs(n.Y) * halfExtents.Y) +
+                      (MathF.Abs(n.Z) * halfExtents.Z);
+            float minDist = MathF.Min(plane.DistanceTo(center), plane.DistanceTo(extrudedCenter));
+            if (minDist > r + margin)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Pure test of whether a directional shadow cast by an AABB can reach a camera frustum
     /// within <paramref name="sunFarDepth"/>.
     /// </summary>
@@ -931,8 +985,178 @@ public static class Engine_VisibilityOracle
 
         float maxExtent = MathF.Max(halfExtents.X, MathF.Max(halfExtents.Y, halfExtents.Z));
         float maxCast = MathF.Min(sunFarDepth, MathF.Max(20f, maxExtent * 10.0f));
-        Aabb swept = ComputeSunSweptShadowAabb(center, halfExtents, lightTravelWorld, maxCast);
-        return AabbIntersectsFrustum(frustumPlanes, swept.GetCenter(), swept.Size * 0.5f, 0.5f);
+        return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.5f);
+    }
+
+    /// <summary>
+    /// Single-source-of-truth DRY directional sun/moon shadow visibility decision combining
+    /// indoor zone filtering, CVar size-tiered reach, compact occluded corner bleed, and the exact
+    /// 16-vertex swept-prism frustum test. Pure.
+    /// </summary>
+    public static bool EvaluateSunShadowVisibilityForBounds(
+        ReadOnlySpan<Plane> frustumPlanes,
+        Vector3 eye,
+        Vector3 center,
+        Vector3 halfExtents,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float reachScale,
+        float itemLongestExtent,
+        bool casterIndoors,
+        bool outdoorsInSunlight,
+        VisibilityTier tier)
+    {
+        if (!outdoorsInSunlight || sunFarDepth <= 0f || casterIndoors)
+        {
+            return false;
+        }
+
+        float tieredReach = Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemLongestExtent, reachScale);
+        float effectiveReach = float.IsFinite(tieredReach) ? MathF.Min(sunFarDepth, tieredReach) : sunFarDepth;
+        float surfaceDistSq = AabbSurfaceDistanceSquared(eye, center, halfExtents);
+        if (surfaceDistSq > effectiveReach * effectiveReach)
+        {
+            return false;
+        }
+
+        if (tier is VisibilityTier.VisibleNear or VisibilityTier.VisibleFar)
+        {
+            return true;
+        }
+
+        float bleedRadius = ComputeEffectiveShadowBleedRadius(reachScale, sunFarDepth);
+        float maxCast = MathF.Min(
+            effectiveReach,
+            MathF.Max(12f, MathF.Max(halfExtents.X, MathF.Max(halfExtents.Y, halfExtents.Z)) * 8.0f));
+
+        if (tier == VisibilityTier.Occluded)
+        {
+            if (itemLongestExtent < 0.6f)
+            {
+                return false;
+            }
+
+            float occludedBleed = itemLongestExtent >= 8.0f
+                ? MathF.Min(bleedRadius, 16.0f)
+                : MathF.Min(bleedRadius * 0.45f, 8.0f);
+            if (surfaceDistSq > occludedBleed * occludedBleed)
+            {
+                return false;
+            }
+
+            return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f);
+        }
+
+        return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f);
+    }
+
+    /// <summary>
+    /// Evaluates <see cref="EvaluateSunShadowVisibilityForBounds(ReadOnlySpan{Plane}, Vector3, Vector3, Vector3, Vector3, float, float, float, bool, bool, VisibilityTier)"/>
+    /// across all active camera views (preserving split-screen support).
+    /// </summary>
+    public static bool EvaluateSunShadowVisibilityForBounds(
+        Vector3 center,
+        Vector3 halfExtents,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float reachScale,
+        float itemLongestExtent,
+        bool casterIndoors,
+        bool outdoorsInSunlight,
+        VisibilityTier tier)
+    {
+        if (!outdoorsInSunlight || sunFarDepth <= 0f || casterIndoors)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            bool anyView = false;
+            for (int v = 0; v < Views.Length; v++)
+            {
+                if (!Views[v].Active)
+                {
+                    continue;
+                }
+
+                anyView = true;
+                if (EvaluateSunShadowVisibilityForBounds(
+                        Views[v].Planes,
+                        Views[v].Eye,
+                        center,
+                        halfExtents,
+                        lightTravelWorld,
+                        sunFarDepth,
+                        reachScale,
+                        itemLongestExtent,
+                        casterIndoors,
+                        outdoorsInSunlight,
+                        tier))
+                {
+                    return true;
+                }
+            }
+
+            return !anyView;
+        }
+    }
+
+    /// <summary>
+    /// Evaluates directional sun/moon shadow visibility for registered Oracle <paramref name="slot"/>
+    /// across all active camera views.
+    /// </summary>
+    public static bool EvaluateSunShadowVisibility(
+        int slot,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float reachScale,
+        float itemLongestExtent,
+        bool casterIndoors,
+        bool outdoorsInSunlight,
+        VisibilityTier tier)
+    {
+        if (!outdoorsInSunlight || sunFarDepth <= 0f || casterIndoors || (uint)slot >= MaxSlots)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            ref readonly SlotEntry s = ref Slots[slot];
+            if (!s.Active)
+            {
+                return false;
+            }
+
+            bool anyView = false;
+            for (int v = 0; v < Views.Length; v++)
+            {
+                if (!Views[v].Active)
+                {
+                    continue;
+                }
+
+                anyView = true;
+                if (EvaluateSunShadowVisibilityForBounds(
+                        Views[v].Planes,
+                        Views[v].Eye,
+                        s.Center,
+                        s.HalfExtents,
+                        lightTravelWorld,
+                        sunFarDepth,
+                        reachScale,
+                        itemLongestExtent,
+                        casterIndoors,
+                        outdoorsInSunlight,
+                        tier))
+                {
+                    return true;
+                }
+            }
+
+            return !anyView;
+        }
     }
 
     /// <summary>

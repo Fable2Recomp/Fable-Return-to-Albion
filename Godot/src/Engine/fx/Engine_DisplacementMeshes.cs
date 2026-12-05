@@ -112,32 +112,23 @@ public static class Engine_DisplacementMeshes
         return true;
     }
 
-    private static readonly Plane[] Frustum = new Plane[6];
     private static readonly System.Func<Camera3D, bool> SeenBy = AnyStaticShownIn;
 
     /// <summary>
     /// Whether a shown static mesh, as this frame's pump left its instance, touches the frustum of
-    /// <paramref name="camera"/> (a layer view's own camera). True when the frustum cannot be read.
+    /// active shared views via <see cref="Refii.Core.Engine_VisibilityOracle"/>. Zero allocations.
     /// </summary>
     private static bool AnyStaticShownIn(Camera3D camera)
     {
-        Godot.Collections.Array<Plane> planes = camera.GetFrustum();
-        // Freed here, not left to the finalizer: one array a frame while a static mesh stands.
-        using (var handle = (Godot.Collections.Array)planes)
+        if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0)
         {
-            if (planes.Count != Frustum.Length)
-            {
-                return true;
-            }
-            for (int i = 0; i < Frustum.Length; i++)
-            {
-                Frustum[i] = planes[i];
-            }
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(0, camera);
         }
+
         foreach (Held held in Meshes)
         {
             if (!held.Skinned && held.Instance is not null && held.Visible &&
-                BoxTouchesFrustum(held.Bounds, held.Placed, Frustum))
+                Refii.Core.Engine_VisibilityOracle.IsAabbInAnyView(held.Placed * held.Bounds, FrustumSlack))
             {
                 return true;
             }

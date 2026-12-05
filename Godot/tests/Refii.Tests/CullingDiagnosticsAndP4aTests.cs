@@ -32,15 +32,16 @@ public sealed class CullingDiagnosticsAndP4aTests
     [TestCase]
     public void VisibilityOracle_UnifiedPoolAnd7CategoriesWorkAcrossPlatforms()
     {
-        AssertThat(Engine_VisibilityOracle.MaxSlots).IsEqual(4096);
-        AssertThat(Engine_VisibilityOracle.BitWordCount).IsEqual(128);
+        AssertThat(Engine_VisibilityOracle.MaxSlots).IsEqual(8192);
+        AssertThat(Engine_VisibilityOracle.BitWordCount).IsEqual(256);
         AssertThat(Engine_Views.FrozenPrimaryOverride).IsNull();
 
-        // Shadows-only proxies, indirect foliage, and <0.5m clutter remain exempt from static Hi-Z hiding.
+        // Shadows-only proxies, indirect foliage, and <0.10m tiny specks remain exempt from static Hi-Z hiding.
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/buildings/bw/exterior.mdl", new Vector3(10f, 8f, 10f), false, false)).IsFalse();
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/barrel.mdl", new Vector3(1f, 1f, 1f), isShadowsOnly: true, false)).IsTrue();
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/foliage/fern.mdl", new Vector3(1f, 1f, 1f), false, isIndirectFoliage: true)).IsTrue();
-        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/cup.mdl", new Vector3(0.2f, 0.2f, 0.2f), false, false)).IsTrue();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/cup.mdl", new Vector3(0.2f, 0.2f, 0.2f), false, false)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/props/pebble.mdl", new Vector3(0.05f, 0.05f, 0.05f), false, false)).IsTrue();
 
         // Building exteriors (> 15 m guard), building interiors, standard props, and terrain chunks participate in static GPU Hi-Z culling.
         AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ("art/buildings/bw/interior.mdl", new Vector3(8f, 4f, 8f), false, false)).IsFalse();

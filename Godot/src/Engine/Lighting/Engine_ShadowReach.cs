@@ -397,7 +397,8 @@ public partial class Engine_ShadowReach : Node
 
 		float reachScale = ReadShadowReachScale();
 		float sunFarDepth = Engine_LevelLighting.SunFarDepth;
-		float bleedRadius = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(reachScale, sunFarDepth);
+		Vector3 lightTravel = Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
+		bool outdoorsInSunlight = sunFarDepth > 0f && !Engine_LightingFrame.CurrentInterior;
 		int slice = System.Math.Max(1, (int)System.Math.Ceiling(_entries.Count * delta / PassSeconds));
 		for (int n = 0; n < slice && _entries.Count != 0; n++)
 		{
@@ -448,17 +449,33 @@ public partial class Engine_ShadowReach : Node
 				entry.Applied != (GeometryInstance3D.ShadowCastingSetting)(-1)
 				? baseReach + HysteresisMetres
 				: baseReach;
-			bool inExpandedFrustum = true;
-			if (Enabled && entry.ItemExtent < 8.0f && distance <= reachThreshold && distance > bleedRadius)
+			bool withinReach = !Refii.Level.Engine_StaticHiZCuller.IsShadowSuppressedByHiZ(entry.Id);
+			if (withinReach && Enabled)
 			{
-				float shadowPad = System.MathF.Max(entry.ItemExtent * 3.0f, 8.0f);
-				inExpandedFrustum = Refii.Core.Engine_VisibilityOracle.IsSphereInAnyView(
-					entry.Bounds.GetCenter(),
-					entry.Bounds.Size.Length() * 0.5f + shadowPad);
+				if (distance > reachThreshold)
+				{
+					withinReach = false;
+				}
+				else if (outdoorsInSunlight)
+				{
+					Vector3 boxCenter = entry.Bounds.GetCenter();
+					Vector3 boxHalf = entry.Bounds.Size * 0.5f;
+					Refii.Core.Engine_VisibilityOracle.VisibilityTier approxTier =
+						Refii.Core.Engine_VisibilityOracle.IsAabbInAnyView(boxCenter, boxHalf, 0.25f)
+							? Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear
+							: Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+					withinReach = Refii.Core.Engine_VisibilityOracle.EvaluateSunShadowVisibilityForBounds(
+						boxCenter,
+						boxHalf,
+						lightTravel,
+						sunFarDepth,
+						reachScale,
+						entry.ItemExtent,
+						casterIndoors: false,
+						outdoorsInSunlight: true,
+						approxTier);
+				}
 			}
-			bool withinReach = !Refii.Level.Engine_StaticHiZCuller.IsShadowSuppressedByHiZ(entry.Id) &&
-				(!Enabled || ShouldCastShadowWithFrustum(
-					entry.ItemExtent, distance, reachThreshold, inExpandedFrustum, bleedRadius));
 			GeometryInstance3D.ShadowCastingSetting wanted =
 				withinReach
 					? entry.Granted

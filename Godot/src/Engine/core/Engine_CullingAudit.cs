@@ -206,11 +206,24 @@ public static partial class Engine_CullingAudit
     private static readonly List<FrozenNodeSnapshot> _frozenSnapshots = new(2048);
     private static readonly Vector3[] _frustumCornersScratch = new Vector3[8];
     private static Engine_VisibilityOracle.GpuQueryBounds[]? _queryScratch;
+    private static readonly HashSet<ulong> _frozenHiddenIds = new();
     private static bool _needsFreezeSnapshot;
+
+    /// <summary>True while Freeze Free-Cam is active and <paramref name="instanceId"/> was hidden at freeze capture.</summary>
+    public static bool IsNodeFrozenHidden(ulong instanceId) =>
+        _freezeFreeCamActive && instanceId != 0ul && _frozenHiddenIds.Contains(instanceId);
 
     /// <summary>True when <paramref name="name"/> belongs to a Culling Audit debug visualizer node.</summary>
     internal static bool IsDebugOverlayNodeName(string name) =>
         name is "DebugCullingLeakBoxes" or "CullingAuditFreeCamInput" or "DebugFreezeFrustum" or "DebugFreezeFreeCam";
+
+    /// <summary>True when <paramref name="name"/> is a debug overlay or celestial sky billboard exempt from wall-leak audits.</summary>
+    internal static bool IsAuditExemptNodeName(string name) =>
+        IsDebugOverlayNodeName(name) ||
+        name is "SunDisc" or "SunBeams" ||
+        name.StartsWith("Moon", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("SkyDome", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("SkyMesh", StringComparison.OrdinalIgnoreCase);
 
     private static ClassificationSummary _summary;
     private static LeakEntry[] _topLeaks = Array.Empty<LeakEntry>();
@@ -508,7 +521,7 @@ public static partial class Engine_CullingAudit
         ref int passed)
     {
         string nodeName = root.Name.ToString();
-        if (IsDebugOverlayNodeName(nodeName))
+        if (IsAuditExemptNodeName(nodeName))
         {
             return;
         }
@@ -851,6 +864,7 @@ public static partial class Engine_CullingAudit
         {
             SnapshotSubtree(entitiesRoot, in frozenEye, frozenPlanes);
         }
+        Refii.Fx.Engine_FxDriver.EnforceFrozenVisibilityAll();
     }
 
     private static void SnapshotSubtree(
@@ -866,23 +880,36 @@ public static partial class Engine_CullingAudit
 
         if (root is MultiMeshInstance3D mmi && mmi.Multimesh is { } mm && mm.InstanceCount > 0)
         {
-            if (mmi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly && mmi.Visible)
+            if (mmi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
             {
-                Aabb local = mm.CustomAabb.Size.LengthSquared() > 1e-4f
-                    ? mm.CustomAabb
-                    : (mm.Mesh?.GetAabb() ?? new Aabb(Vector3.Zero, Vector3.One));
-                ApplyNodeFrozenSnapshot(mmi, mmi.GlobalTransform * local, in frozenEye, frozenPlanes);
+                if (!mmi.Visible)
+                {
+                    _frozenHiddenIds.Add(mmi.GetInstanceId());
+                }
+                else
+                {
+                    Aabb local = mm.CustomAabb.Size.LengthSquared() > 1e-4f
+                        ? mm.CustomAabb
+                        : (mm.Mesh?.GetAabb() ?? new Aabb(Vector3.Zero, Vector3.One));
+                    ApplyNodeFrozenSnapshot(mmi, mmi.GlobalTransform * local, in frozenEye, frozenPlanes);
+                }
             }
             return;
         }
 
         if (root is MeshInstance3D mi && mi.Mesh is { } mesh)
         {
-            if (mi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly && mi.Visible)
+            if (mi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
             {
-                ApplyNodeFrozenSnapshot(mi, mi.GlobalTransform * mesh.GetAabb(), in frozenEye, frozenPlanes);
+                if (!mi.Visible)
+                {
+                    _frozenHiddenIds.Add(mi.GetInstanceId());
+                }
+                else
+                {
+                    ApplyNodeFrozenSnapshot(mi, mi.GlobalTransform * mesh.GetAabb(), in frozenEye, frozenPlanes);
+                }
             }
-            return;
         }
 
         int childCount = root.GetChildCount();
@@ -906,6 +933,7 @@ public static partial class Engine_CullingAudit
         if (cls != 0)
         {
             node.Visible = false;
+            _frozenHiddenIds.Add(node.GetInstanceId());
         }
         else if (node.VisibilityRangeEnd > 0f)
         {
@@ -927,6 +955,7 @@ public static partial class Engine_CullingAudit
             }
         }
         _frozenSnapshots.Clear();
+        _frozenHiddenIds.Clear();
     }
 
     private static void DrawAabbLines(ImmediateMesh mesh, Aabb box, Color col)
@@ -996,6 +1025,7 @@ public static partial class Engine_CullingAudit
         _needsFreezeSnapshot = false;
         RestoreFrozenVisibilitySnapshot();
         _lastKnownOccludedIds.Clear();
+        _frozenHiddenIds.Clear();
         _leakAabbScratch.Clear();
         _visibleAuditAabbScratch.Clear();
         _culledAuditAabbScratch.Clear();

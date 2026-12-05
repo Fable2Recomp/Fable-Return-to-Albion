@@ -2540,6 +2540,7 @@ public partial class GameDebugServer : Node
 					["shadows"] = new Dictionary<string, object?>
 					{
 						["oracleShadowCulled"] = GameEntities.OracleShadowCulledCount,
+						["staticShadowSuppressed"] = Refii.Level.Engine_StaticHiZCuller.ShadowSuppressedCount,
 						["casterReachSuppressed"] = Refii.Lighting.Engine_ShadowReach.Suppressed,
 						["casterReachConsidered"] = Refii.Lighting.Engine_ShadowReach.Considered,
 					},

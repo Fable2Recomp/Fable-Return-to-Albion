@@ -1,6 +1,7 @@
 using GdUnit4;
 using Godot;
 using Refii.Core;
+using Refii.Fx;
 using Refii.Game;
 using Refii.Level;
 using Refii.Lighting;
@@ -362,16 +363,124 @@ public class VisibilityOracleAndHiZTests
 
         (Vector3 signCenter, Vector3 signHalf) = GameEntities.ComputeSkinnedEntityWorldBounds(
             pivotAt, signLocal, isCharacterRig: false);
-        // Bottom of sign must reach below y = 0.8 m (well below the old hardcoded rigAt + 1m box!)
-        AssertThat(signCenter.Y - signHalf.Y).IsLess(0.6f);
-        AssertThat(signCenter.Y + signHalf.Y).IsGreater(3.9f);
+        // Bottom of sign must reach below y = 0.8 m (tight +0.06 m pad around real geometry).
+        AssertThat(signCenter.Y - signHalf.Y).IsLess(0.8f);
+        AssertThat(signCenter.Y + signHalf.Y).IsGreater(3.8f);
+        AssertThat(signHalf.Z).IsLess(0.30f);
 
-        // Character rig merges real mesh with standard humanoid capsule so tiny pose AABBs stay safe.
+        // Character rig with tiny bind pose AABB stays protected by compact torso clamp (not forced 2.5 m standing box).
         var tinyLocal = new Aabb(new Vector3(-0.1f, 0.0f, -0.1f), new Vector3(0.2f, 0.2f, 0.2f));
         (Vector3 npcCenter, Vector3 npcHalf) = GameEntities.ComputeSkinnedEntityWorldBounds(
             pivotAt, tinyLocal, isCharacterRig: true);
-        AssertThat(npcHalf.X).IsGreaterEqual(0.84f);
-        AssertThat(npcHalf.Y).IsGreaterEqual(1.24f);
+        AssertThat(npcHalf.X).IsGreaterEqual(0.37f);
+        AssertThat(npcHalf.Y).IsGreaterEqual(0.64f);
         AssertThat(npcCenter.Y).IsGreater(4.5f);
+    }
+
+    [TestCase]
+    public void FableFx_ComputeOracleWorldBounds_Avoids28mCubeInflationOnSmallFx()
+    {
+        var origin = new Transform3D(Basis.Identity, new Vector3(-119.6f, 40.8f, 310.8f));
+
+        // Before first emit with no chains/splines: compact 0.75 m fallback instead of 14 m half-extent.
+        (Vector3 initCenter, Vector3 initHalf) = Engine_FxSystem.ComputeFxOracleWorldBounds(origin, null, null, null, 0f);
+        AssertThat(initCenter).IsEqual(origin.Origin);
+        AssertThat(initHalf.X).IsEqual(0.75f);
+        AssertThat(initHalf.Y).IsEqual(0.75f);
+        AssertThat(initHalf.Z).IsEqual(0.75f);
+
+        // Emitted small candle/fireplace/ripple (0.6 x 0.9 x 0.6 m): stays tight (< 0.6 m half-extent, zero wall poking).
+        var smallLocal = new Aabb(new Vector3(-0.3f, 0f, -0.3f), new Vector3(0.6f, 0.9f, 0.6f));
+        (Vector3 fxCenter, Vector3 fxHalf) = Engine_FxSystem.ComputeFxOracleWorldBounds(origin, null, smallLocal, null, 0f);
+        AssertThat(fxCenter.Y).IsEqual(41.25f);
+        AssertThat(fxHalf.X).IsLess(0.6f);
+        AssertThat(fxHalf.Y).IsLess(0.7f);
+
+        // Large active spline/magic circle expands bounds appropriately via ActiveBoundRadius.
+        (_, Vector3 spellHalf) = Engine_FxSystem.ComputeFxOracleWorldBounds(origin, null, smallLocal, null, activeBoundRadius: 10.0f);
+        AssertThat(spellHalf.X).IsGreater(10.0f);
+    }
+
+    [TestCase]
+    public void SunSweptPrism_AndDryShadowEvaluator_RejectObliqueBlindedAndIndoorCasters()
+    {
+        Plane[] frustum = FrontViewFrustum();
+        Vector3 eye = Vector3.Zero;
+
+        // Tall tower behind-right of frustum: AABB diagonal could overshoot, while 16-vertex swept prism
+        // travelling further +X away from frustum stays strictly outside (+X = 32..36 -> +36..44).
+        bool awayFromFrustum = Engine_VisibilityOracle.IsSunSweptPrismInFrustum(
+            frustum,
+            center: new Vector3(34f, 4f, -15f),
+            halfExtents: new Vector3(1.5f, 4f, 1.5f),
+            lightTravelWorld: new Vector3(0.707f, -0.707f, 0f),
+            maxShadowLengthMetres: 40f);
+        AssertThat(awayFromFrustum).IsFalse();
+
+        // Strictly indoor caster never casts outdoor sun/moon shadows regardless of position or size.
+        AssertThat(Engine_VisibilityOracle.EvaluateSunShadowVisibilityForBounds(
+            frustum,
+            eye,
+            center: new Vector3(0f, 1f, -10f),
+            halfExtents: new Vector3(1f, 1f, 1f),
+            lightTravelWorld: Vector3.Down,
+            sunFarDepth: 150f,
+            reachScale: 1.0f,
+            itemLongestExtent: 2.0f,
+            casterIndoors: true,
+            outdoorsInSunlight: true,
+            Engine_VisibilityOracle.VisibilityTier.FrustumCulled)).IsFalse();
+
+        // Small clutter (< 0.6 m, 18 m reach) at 22 m exceeds size-tiered reach even if in view.
+        AssertThat(Engine_VisibilityOracle.EvaluateSunShadowVisibilityForBounds(
+            frustum,
+            eye,
+            center: new Vector3(0f, 1f, -22f),
+            halfExtents: new Vector3(0.2f, 0.2f, 0.2f),
+            lightTravelWorld: Vector3.Down,
+            sunFarDepth: 150f,
+            reachScale: 1.0f,
+            itemLongestExtent: 0.4f,
+            casterIndoors: false,
+            outdoorsInSunlight: true,
+            Engine_VisibilityOracle.VisibilityTier.VisibleNear)).IsFalse();
+    }
+
+    [TestCase]
+    public void PhaseH_StaticInteriorVolumetricAndUpdateBoundsContractsHold()
+    {
+        AssertThat(Engine_PropStreamer.IsInteriorMeshPath("art/buildings/BS_Market_Tavern interior.mdl")).IsTrue();
+        AssertThat(Engine_PropStreamer.IsInteriorMeshPath("art/buildings/BS_Market_Tavern/exterior.mdl")).IsFalse();
+
+        AssertThat(Engine_CullingAudit.IsAuditExemptNodeName("SunDisc")).IsTrue();
+        AssertThat(Engine_CullingAudit.IsAuditExemptNodeName("SunBeams")).IsTrue();
+        AssertThat(Engine_CullingAudit.IsAuditExemptNodeName("prop BS_Market_Tavern interior")).IsFalse();
+
+        (float volHalfSmall, float volGuardSmall) = Engine_LightShadowBudget.ComputeVolumetricHiZProbe(0.2f);
+        (float volHalfLarge, _) = Engine_LightShadowBudget.ComputeVolumetricHiZProbe(20.0f);
+        AssertThat(volHalfSmall).IsEqual(1.0f);
+        AssertThat(volGuardSmall).IsEqual(1.0f);
+        AssertThat(volHalfLarge).IsEqual(4.0f);
+
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+            int slot = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Fx,
+                new Vector3(0f, 0f, -30f),
+                Vector3.One,
+                nearGuardMetres: 0.75f,
+                farDistanceMetres: 20f);
+            AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleFar);
+
+            Engine_VisibilityOracle.UpdateBounds(slot, new Vector3(0f, 0f, -30f), Vector3.One, nearGuardMetres: 0.75f, farDistanceMetres: 50f);
+            AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
     }
 }
