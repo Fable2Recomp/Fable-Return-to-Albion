@@ -264,6 +264,8 @@ public static class Engine_WaterMaterial
         public Texture2D? FallbackNormal;
         public ReadAsset? ReadFallback;
         public uint ThemeNormalHash;
+        public uint ThemeNormalHash1;
+        public float ThemeNormalBlend;
         public uint BoundHash0 = uint.MaxValue;
         public uint BoundHash1 = uint.MaxValue;
         public float BoundBlend = -1f;
@@ -604,6 +606,8 @@ public static class Engine_WaterMaterial
         bool first = !phase.HasTheme;
 
         phase.ThemeNormalHash = theme.HasNormalMap ? theme.NormalMapHash : 0u;
+        phase.ThemeNormalHash1 = theme.HasNormalMap ? theme.NormalMapHash1 : 0u;
+        phase.ThemeNormalBlend = theme.HasNormalMap ? theme.NormalMapBlend : 0f;
         int tierValue = (int)CurrentQuality;
         if (phase.QualityTier != tierValue)
         {
@@ -706,7 +710,7 @@ public static class Engine_WaterMaterial
         uint hash1 = 0u;
         float blend = 0f;
 
-        if (Refii.Models.Engine_ClassicTheme.TexturesLive)
+        if (Refii.Core.Engine_RendererMode.ClassicActive && Refii.Models.Engine_ClassicTheme.TexturesLive)
         {
             Span<(float Weight, uint Hash)> pair = stackalloc (float, uint)[2];
             Refii.Models.Engine_ClassicTheme.Pick(Refii.Models.Engine_ClassicTheme.SlotWaterNormal, pair);
@@ -717,6 +721,8 @@ public static class Engine_WaterMaterial
         else if (phase.ThemeNormalHash != 0u)
         {
             hash0 = phase.ThemeNormalHash;
+            hash1 = phase.ThemeNormalHash1;
+            blend = phase.ThemeNormalBlend;
         }
 
         if (hash0 != phase.BoundHash0)

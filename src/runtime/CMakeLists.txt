@@ -65,6 +65,8 @@ add_library(refii_runtime SHARED
     # The world a title states between its hooks and its host bridge: its levels' up and down,
     # its effects by handle, its decals.
     ${REFII_RUNTIME_ROOT}/src/core/stated_world.cpp
+    # Sparse Modern lighting state toggles and snow-push event rings.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_lighting_world.cpp
     # The appearance a title states between its hooks and its host bridge: each character part's
     # morph targets and each original texture's layers.
     ${REFII_RUNTIME_ROOT}/src/core/stated_appearance.cpp

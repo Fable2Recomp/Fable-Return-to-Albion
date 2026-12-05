@@ -112,7 +112,11 @@ public static class Engine_UiScreenActions
 		}
 
 		Refii.Core.Engine_Switches.Invalidate();
-		Godot.GD.Print($"[screen-actions] settings written to {path}");
+		bool restartRequired = Refii.Core.Engine_RendererMode.IsLatched &&
+			settings.ContainsKey("lighting_model");
+		Godot.GD.Print(restartRequired
+			? $"[screen-actions] settings written to {path} (lighting_model change takes effect on next launch)"
+			: $"[screen-actions] settings written to {path}");
 		return true;
 	}
 

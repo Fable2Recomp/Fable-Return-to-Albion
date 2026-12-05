@@ -12,28 +12,68 @@ public static class Engine_SnowPushes
 {
     private const int Texels = 18;
 
-    private static readonly StringName PushesName = "fable_snow_pushes";
-    private static readonly StringName PushName = "fable_snow_push";
+    private static class ShaderNames
+    {
+        public static readonly StringName PushesName = "fable_snow_pushes";
+        public static readonly StringName PushName = "fable_snow_push";
+    }
 
-    private static readonly float[] _weather = new float[HostBridge.ClassicWeatherHeader + 64 * 8];
+    private static readonly float[] _weather = new float[HostBridge.ClassicWeatherHeader];
     private static readonly float[] _held = new float[Texels * 4];
     private static readonly byte[] _bytes = new byte[Texels * 16];
+    private static readonly HostBridge.SnowPushEvent[] _events = new HostBridge.SnowPushEvent[4];
     private static ImageTexture? _texture;
     private static bool _on;
+
+    internal static int WeatherFallbackLength => _weather.Length;
 
     /// <summary>Publishes the slots when they change and the clock every frame. Main thread, once a frame.</summary>
     public static void Pump()
     {
-        bool live = HostBridge.GetClassicWeather(_weather) >= HostBridge.ClassicWeatherHeader;
-        if (!live)
+        if (!Engine_DynamicSky.Enabled)
         {
             if (_on)
             {
                 _on = false;
-                RenderingServer.GlobalShaderParameterSet(PushName, Vector2.Zero);
+                RenderingServer.GlobalShaderParameterSet(ShaderNames.PushName, Vector2.Zero);
             }
             return;
         }
+
+        float clockSeconds = 0f;
+        bool live = false;
+        unsafe
+        {
+            int drained = HostBridge.DrainSnowPushEvents(_events);
+            if (drained > 0)
+            {
+                HostBridge.SnowPushEvent latest = _events[drained - 1];
+                clockSeconds = latest.ClockSeconds;
+                for (int i = 0; i < _held.Length; i++)
+                {
+                    _weather[8 + i] = latest.Slots[i];
+                }
+                live = true;
+            }
+        }
+
+        // P1A header-only fallback (80 floats): skips walking 64 scene lights in GetClassicWeather
+        // until P1B native hooks emit RefiiSnowPushEvent directly.
+        if (!live)
+        {
+            live = HostBridge.GetClassicWeather(_weather) >= HostBridge.ClassicWeatherHeader;
+            if (!live)
+            {
+                if (_on)
+                {
+                    _on = false;
+                    RenderingServer.GlobalShaderParameterSet(ShaderNames.PushName, Vector2.Zero);
+                }
+                return;
+            }
+            clockSeconds = _weather[4];
+        }
+
         bool changed = _texture is null;
         for (int i = 0; i < _held.Length; i++)
         {
@@ -48,7 +88,7 @@ public static class Engine_SnowPushes
             {
                 var image = Image.CreateFromData(Texels, 1, false, Image.Format.Rgbaf, _bytes);
                 _texture = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
-                RenderingServer.GlobalShaderParameterSet(PushesName, _texture);
+                RenderingServer.GlobalShaderParameterSet(ShaderNames.PushesName, _texture);
             }
             else
             {
@@ -57,6 +97,6 @@ public static class Engine_SnowPushes
             }
         }
         _on = true;
-        RenderingServer.GlobalShaderParameterSet(PushName, new Vector2(_weather[4], 1f));
+        RenderingServer.GlobalShaderParameterSet(ShaderNames.PushName, new Vector2(clockSeconds, 1f));
     }
 }

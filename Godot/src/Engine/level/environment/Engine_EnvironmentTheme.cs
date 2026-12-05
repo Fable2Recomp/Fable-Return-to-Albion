@@ -102,11 +102,102 @@ public sealed class SkyTheme
     public float SourceTimeOfDay { get; set; } = -1.0f;
 
     public uint SkyOverlayTextureHash { get; set; }
+    public uint SkyOverlayTextureHash1 { get; set; }
+    public float SkyOverlayBlend { get; set; }
     public uint MoonTextureHash { get; set; }
     public uint MoonGlareTextureHash { get; set; }
     public uint SunDiscTextureHash { get; set; }
     public uint SunBeamsTextureHash { get; set; }
     public uint SunGlareTextureHash { get; set; }
+
+    /// <summary>Copies all values from <paramref name="src"/> into this instance in place (zero allocations).</summary>
+    public void CopyFrom(SkyTheme src)
+    {
+        HasAny = src.HasAny;
+        HasSkyColour = src.HasSkyColour;
+        HasComplementaryColour = src.HasComplementaryColour;
+        HasSunsetColour = src.HasSunsetColour;
+        HasFogColour = src.HasFogColour;
+        HasSunIntensity = src.HasSunIntensity;
+        HasRayleigh = src.HasRayleigh;
+        HasMie = src.HasMie;
+        HasComplementaryBias = src.HasComplementaryBias;
+        HasNearFog = src.HasNearFog;
+        HasFarFog = src.HasFarFog;
+        HasNearDistance = src.HasNearDistance;
+        HasNearDensity = src.HasNearDensity;
+        HasFarDistance = src.HasFarDistance;
+        HasFarDensity = src.HasFarDensity;
+        HasCloseFogMaxDistance = src.HasCloseFogMaxDistance;
+        HasFoggingStart = src.HasFoggingStart;
+        HasSunAxis = src.HasSunAxis;
+        HasMoonAxis = src.HasMoonAxis;
+        HasMoonParams = src.HasMoonParams;
+        HasStarBrightness = src.HasStarBrightness;
+        HasMainLightColour = src.HasMainLightColour;
+        HasSkyOverlayTexture = src.HasSkyOverlayTexture;
+        HasMoonTexture = src.HasMoonTexture;
+        HasMoonGlareTexture = src.HasMoonGlareTexture;
+        HasSunDiscTexture = src.HasSunDiscTexture;
+        HasSunBeamsTexture = src.HasSunBeamsTexture;
+        HasSunGlareTexture = src.HasSunGlareTexture;
+        HasSunDiscParams = src.HasSunDiscParams;
+        HasSunDiscColour = src.HasSunDiscColour;
+        HasSunBeams = src.HasSunBeams;
+        HasSunGlare = src.HasSunGlare;
+        HasMainLightElevation = src.HasMainLightElevation;
+
+        Array.Copy(src.SkyColour, SkyColour, 3);
+        Array.Copy(src.ComplementaryColour, ComplementaryColour, 3);
+        Array.Copy(src.SunsetColour, SunsetColour, 3);
+        Array.Copy(src.FogColour, FogColour, 3);
+        Array.Copy(src.MainLightColour, MainLightColour, 3);
+        Array.Copy(src.SunDiscColour, SunDiscColour, 3);
+        Array.Copy(src.MainLightElevation, MainLightElevation, 4);
+
+        SunIntensity = src.SunIntensity;
+        Rayleigh = src.Rayleigh;
+        Mie = src.Mie;
+        ComplementaryBias = src.ComplementaryBias;
+        NearDistance = src.NearDistance;
+        NearDensity = src.NearDensity;
+        FarDistance = src.FarDistance;
+        FarDensity = src.FarDensity;
+        CloseFogMaxDistance = src.CloseFogMaxDistance;
+        FoggingStart = src.FoggingStart;
+        SunAxisElevation = src.SunAxisElevation;
+        SunAxisZOffset = src.SunAxisZOffset;
+        SunAxisXyRotation = src.SunAxisXyRotation;
+        MainLightTimeFactor = src.MainLightTimeFactor;
+        LightRigXyRotation = src.LightRigXyRotation;
+        MoonIntensity = src.MoonIntensity;
+        MoonSize = src.MoonSize;
+        MoonGlareIntensity = src.MoonGlareIntensity;
+        MoonGlareSize = src.MoonGlareSize;
+        MoonTransparency = src.MoonTransparency;
+        MoonAxisElevation = src.MoonAxisElevation;
+        MoonAxisZOffset = src.MoonAxisZOffset;
+        MoonAxisXyRotation = src.MoonAxisXyRotation;
+        StarBrightness = src.StarBrightness;
+        SunDiscSize = src.SunDiscSize;
+        SunDiscIntensity = src.SunDiscIntensity;
+        SunBeamsWidth = src.SunBeamsWidth;
+        SunBeamsHeight = src.SunBeamsHeight;
+        SunBeamsIntensity = src.SunBeamsIntensity;
+        SunGlareIntensity = src.SunGlareIntensity;
+        SunGlareSize = src.SunGlareSize;
+        SourceTimeOfDay = src.SourceTimeOfDay;
+
+        SkyOverlayTextureHash = src.SkyOverlayTextureHash;
+        SkyOverlayTextureHash1 = src.SkyOverlayTextureHash1;
+        SkyOverlayBlend = src.SkyOverlayBlend;
+        MoonTextureHash = src.MoonTextureHash;
+        MoonGlareTextureHash = src.MoonGlareTextureHash;
+        SunDiscTextureHash = src.SunDiscTextureHash;
+        SunBeamsTextureHash = src.SunBeamsTextureHash;
+        SunGlareTextureHash = src.SunGlareTextureHash;
+        Revision++;
+    }
 
     /// <summary>
     /// Bumped each time a kept instance is blended over in place
@@ -143,6 +234,31 @@ public sealed class WeatherTheme
 
     public float GroundMistStrength { get; set; }
     public float SourceTimeOfDay { get; set; } = -1.0f;
+
+    public void CopyFrom(WeatherTheme src)
+    {
+        HasAny = src.HasAny;
+        HasRain = src.HasRain;
+        HasSnow = src.HasSnow;
+        HasWind = src.HasWind;
+        HasGroundMist = src.HasGroundMist;
+        RainDensity = src.RainDensity;
+        RainSize = src.RainSize;
+        SnowFallSpeed = src.SnowFallSpeed;
+        SnowSize = src.SnowSize;
+        WindStrengthMin = src.WindStrengthMin;
+        WindStrengthMax = src.WindStrengthMax;
+        WindStrengthVariation = src.WindStrengthVariation;
+        WindXyRotationMin = src.WindXyRotationMin;
+        WindXyRotationMax = src.WindXyRotationMax;
+        WindElevationMin = src.WindElevationMin;
+        WindElevationMax = src.WindElevationMax;
+        WindChangeFrequency = src.WindChangeFrequency;
+        WindChangeDuration = src.WindChangeDuration;
+        WindDirectionVariation = src.WindDirectionVariation;
+        GroundMistStrength = src.GroundMistStrength;
+        SourceTimeOfDay = src.SourceTimeOfDay;
+    }
 }
 
 public sealed class CloudLayerTheme
@@ -177,6 +293,37 @@ public sealed class CloudLayerTheme
     public float TranslucencyStrength { get; set; }
 
     public CloudLayerTheme Clone() => (CloudLayerTheme)MemberwiseClone();
+
+    public void CopyFrom(CloudLayerTheme src)
+    {
+        Enabled = src.Enabled;
+        HasDensityMap = src.HasDensityMap;
+        HasPosition = src.HasPosition;
+        HasSize = src.HasSize;
+        HasTextureScale = src.HasTextureScale;
+        HasVelocity = src.HasVelocity;
+        HasHeight = src.HasHeight;
+        HasTransparency = src.HasTransparency;
+        HasBrightness = src.HasBrightness;
+        HasAmbient = src.HasAmbient;
+        HasNormalStrength = src.HasNormalStrength;
+        HasTranslucencyStrength = src.HasTranslucencyStrength;
+        DensityMapHash = src.DensityMapHash;
+        PositionX = src.PositionX;
+        PositionY = src.PositionY;
+        SizeX = src.SizeX;
+        SizeY = src.SizeY;
+        TextureScaleX = src.TextureScaleX;
+        TextureScaleY = src.TextureScaleY;
+        VelocityX = src.VelocityX;
+        VelocityY = src.VelocityY;
+        Height = src.Height;
+        Transparency = src.Transparency;
+        Brightness = src.Brightness;
+        AmbientLight = src.AmbientLight;
+        NormalStrength = src.NormalStrength;
+        TranslucencyStrength = src.TranslucencyStrength;
+    }
 }
 
 public sealed class CloudTheme
@@ -191,6 +338,17 @@ public sealed class CloudTheme
     };
 
     public float SourceTimeOfDay { get; set; } = -1.0f;
+
+    public void CopyFrom(CloudTheme src)
+    {
+        HasAny = src.HasAny;
+        LayerCount = src.LayerCount;
+        SourceTimeOfDay = src.SourceTimeOfDay;
+        for (int i = 0; i < 4; i++)
+        {
+            Layers[i].CopyFrom(src.Layers[i]);
+        }
+    }
 }
 
 public static class EnvHash
@@ -458,13 +616,27 @@ public static class Engine_EnvironmentTheme
                 SunGlareSize = FoldScalar(into.SunGlareSize, painted.SunGlareSize, painted.HasSunGlare, w),
                 LightRigXyRotation = into.LightRigXyRotation,
 
-                SkyOverlayTextureHash = painted.HasSkyOverlayTexture && w >= 0.5f ? painted.SkyOverlayTextureHash : into.SkyOverlayTextureHash,
+                SkyOverlayTextureHash = into.SkyOverlayTextureHash,
+                SkyOverlayTextureHash1 = into.SkyOverlayTextureHash1,
+                SkyOverlayBlend = into.SkyOverlayBlend,
                 MoonTextureHash = painted.HasMoonTexture && w >= 0.5f ? painted.MoonTextureHash : into.MoonTextureHash,
                 MoonGlareTextureHash = painted.HasMoonGlareTexture && w >= 0.5f ? painted.MoonGlareTextureHash : into.MoonGlareTextureHash,
                 SunDiscTextureHash = painted.HasSunDiscTexture && w >= 0.5f ? painted.SunDiscTextureHash : into.SunDiscTextureHash,
                 SunBeamsTextureHash = painted.HasSunBeamsTexture && w >= 0.5f ? painted.SunBeamsTextureHash : into.SunBeamsTextureHash,
                 SunGlareTextureHash = painted.HasSunGlareTexture && w >= 0.5f ? painted.SunGlareTextureHash : into.SunGlareTextureHash,
             };
+
+            if (painted.HasSkyOverlayTexture)
+            {
+                Engine_ThemeTimeline.ResolveTexturePair(
+                    into.SkyOverlayTextureHash, into.HasSkyOverlayTexture,
+                    painted.SkyOverlayTextureHash, true,
+                    w, out uint h0, out uint h1, out float blend);
+                o.HasSkyOverlayTexture = h0 != 0u;
+                o.SkyOverlayTextureHash = h0;
+                o.SkyOverlayTextureHash1 = h1;
+                o.SkyOverlayBlend = blend;
+            }
 
             FoldColour(into.SkyColour, painted.SkyColour, painted.HasSkyColour, w, o.SkyColour);
             FoldColour(into.ComplementaryColour, painted.ComplementaryColour, painted.HasComplementaryColour, w, o.ComplementaryColour);
@@ -492,12 +664,59 @@ public static class Engine_EnvironmentTheme
             }
         }
 
-    public static bool TryExtractWeather(IReadOnlyList<byte[]> gdbs, out WeatherTheme theme)
+    public static bool TryExtractWeather(IReadOnlyList<byte[]> gdbs, out WeatherTheme theme) =>
+        TryExtractWeather(gdbs, 0.5f, out theme);
+
+    public static bool TryExtractWeather(
+        IReadOnlyList<byte[]> gdbs, float targetTime, out WeatherTheme theme)
     {
         theme = new WeatherTheme();
         var extractor = Extractor.Create(gdbs);
-        return extractor is not null && extractor.ExtractWeather(theme);
+        if (extractor is null)
+        {
+            return false;
+        }
+
+        extractor.TargetTime = targetTime;
+        return extractor.ExtractWeather(theme);
     }
+
+    /// <summary>Extracts a single named sky theme record (Fable 2 pushed/scripted override).</summary>
+    public static bool TryExtractSkyRecord(
+        IReadOnlyList<byte[]> gdbs, uint recordHash, out SkyTheme theme, bool overridesOnly = true)
+    {
+        theme = new SkyTheme();
+        var extractor = Extractor.Create(gdbs);
+        return extractor is not null && extractor.ExtractSkyRecord(recordHash, theme, overridesOnly);
+    }
+
+    /// <summary>Extracts a Fable 3 <c>.envtheme</c> sky block at <paramref name="time"/>.</summary>
+    public static bool TryExtractSkyEnvTheme(Engine_EnvThemeFile file, float time, SkyTheme theme) =>
+        Extractor.ApplyEnvThemeSky(Engine_EnvThemeFile.Evaluate(new[] { file }, time), time, theme);
+
+    /// <summary>Extracts a single named weather theme record (Fable 2 pushed/scripted override).</summary>
+    public static bool TryExtractWeatherRecord(IReadOnlyList<byte[]> gdbs, uint recordHash, out WeatherTheme theme)
+    {
+        theme = new WeatherTheme();
+        var extractor = Extractor.Create(gdbs);
+        return extractor is not null && extractor.ExtractWeatherRecord(recordHash, theme);
+    }
+
+    /// <summary>Extracts a Fable 3 <c>.envtheme</c> weather block at <paramref name="time"/>.</summary>
+    public static bool TryExtractWeatherEnvTheme(Engine_EnvThemeFile file, float time, WeatherTheme theme) =>
+        Extractor.ApplyEnvThemeWeather(Engine_EnvThemeFile.Evaluate(new[] { file }, time), time, theme);
+
+    /// <summary>Extracts a single named cloud theme record (Fable 2 pushed/scripted override).</summary>
+    public static bool TryExtractCloudsRecord(IReadOnlyList<byte[]> gdbs, uint recordHash, out CloudTheme theme)
+    {
+        theme = new CloudTheme();
+        var extractor = Extractor.Create(gdbs);
+        return extractor is not null && extractor.ExtractCloudsRecord(recordHash, theme);
+    }
+
+    /// <summary>Extracts a Fable 3 <c>.envtheme</c> cloud block at <paramref name="time"/>.</summary>
+    public static bool TryExtractCloudsEnvTheme(Engine_EnvThemeFile file, float time, CloudTheme theme) =>
+        Extractor.ApplyEnvThemeClouds(Engine_EnvThemeFile.Evaluate(new[] { file }, time), time, theme);
 
     public static bool TryExtractClouds(IReadOnlyList<byte[]> gdbs, out CloudTheme theme) =>
         TryExtractClouds(gdbs, 0.5f, out theme);
@@ -715,6 +934,67 @@ public static class Engine_EnvironmentTheme
                 applied = ApplyFirstMatching(r => ApplySkyThemeRecord(r, theme));
             }
 
+            theme.HasAny = applied;
+            return applied;
+        }
+
+        public bool ExtractSkyRecord(uint recordHash, SkyTheme theme, bool overridesOnly = true)
+        {
+            if (_envThemes.Count != 0)
+            {
+                return false;
+            }
+
+            bool applied = false;
+            foreach (RecordRef record in LookupAll(recordHash))
+            {
+                applied |= ApplySkyThemeRecord(record, theme, overridesOnly);
+            }
+
+            theme.HasAny = applied;
+            return applied;
+        }
+
+        public bool ExtractWeatherRecord(uint recordHash, WeatherTheme theme)
+        {
+            if (_envThemes.Count != 0)
+            {
+                return false;
+            }
+
+            bool applied = false;
+            foreach (RecordRef record in LookupAll(recordHash))
+            {
+                applied |= ApplyWeatherThemeRecord(record, theme);
+            }
+
+            theme.HasAny = applied;
+            return applied;
+        }
+
+        public bool ExtractCloudsRecord(uint recordHash, CloudTheme theme)
+        {
+            if (_envThemes.Count != 0)
+            {
+                return false;
+            }
+
+            bool applied = false;
+            foreach (RecordRef record in LookupAll(recordHash))
+            {
+                applied |= ApplyCloudThemeRecord(record, theme);
+            }
+
+            int count = 0;
+            foreach (CloudLayerTheme layer in theme.Layers)
+            {
+                if (layer.Enabled)
+                {
+                    count++;
+                }
+            }
+
+            theme.LayerCount = count;
             theme.HasAny = applied;
             return applied;
         }
@@ -1343,18 +1623,33 @@ public static class Engine_EnvironmentTheme
                 theme.MainLightTimeFactor = timeFactor;
             }
 
-            if (!overridesOnly)
+            if (!overridesOnly || CountField(sky, EnvHash.SkyOverlayTexture, 0xFF) >= 2)
             {
                 any |= Texture(sky, EnvHash.SkyOverlayTexture,
                     h => { theme.HasSkyOverlayTexture = true; theme.SkyOverlayTextureHash = h; });
+            }
+            if (!overridesOnly || CountField(sky, EnvHash.MoonTexture, 0xFF) >= 2)
+            {
                 any |= Texture(sky, EnvHash.MoonTexture,
                     h => { theme.HasMoonTexture = true; theme.MoonTextureHash = h; });
+            }
+            if (!overridesOnly || CountField(sky, EnvHash.MoonGlareTexture, 0xFF) >= 2)
+            {
                 any |= Texture(sky, EnvHash.MoonGlareTexture,
                     h => { theme.HasMoonGlareTexture = true; theme.MoonGlareTextureHash = h; });
+            }
+            if (!overridesOnly || CountField(sky, EnvHash.DiscTexture, 0xFF) >= 2)
+            {
                 any |= Texture(sky, EnvHash.DiscTexture,
                     h => { theme.HasSunDiscTexture = true; theme.SunDiscTextureHash = h; });
+            }
+            if (!overridesOnly || CountField(sky, EnvHash.SunBeamsTexture, 0xFF) >= 2)
+            {
                 any |= Texture(sky, EnvHash.SunBeamsTexture,
                     h => { theme.HasSunBeamsTexture = true; theme.SunBeamsTextureHash = h; });
+            }
+            if (!overridesOnly || CountField(sky, EnvHash.GlareTexture, 0xFF) >= 2)
+            {
                 any |= Texture(sky, EnvHash.GlareTexture,
                     h => { theme.HasSunGlareTexture = true; theme.SunGlareTextureHash = h; });
             }
@@ -2113,9 +2408,10 @@ public static class Engine_EnvironmentTheme
             return true;
         }
 
-        private bool ApplyEnvThemeSky(SkyTheme theme)
+        private bool ApplyEnvThemeSky(SkyTheme theme) => ApplyEnvThemeSky(EnvBlock(), TargetTime, theme);
+
+        internal static bool ApplyEnvThemeSky(Engine_EnvThemeFile.Block b, float time, SkyTheme theme)
         {
-            Engine_EnvThemeFile.Block b = EnvBlock();
 
             theme.HasSkyColour = EnvColour(b, "Sky Colour", theme.SkyColour);
             theme.HasComplementaryColour = EnvColour(b, "Sky Complementary Colour", theme.ComplementaryColour);
@@ -2178,14 +2474,15 @@ public static class Engine_EnvironmentTheme
             theme.HasSunBeamsTexture = EnvTexture(b, "Sun Beams Texture", h => theme.SunBeamsTextureHash = h);
             theme.HasSunGlareTexture = EnvTexture(b, "Sun Glare Texture", h => theme.SunGlareTextureHash = h);
 
-            theme.SourceTimeOfDay = TargetTime - MathF.Floor(TargetTime);
+            theme.SourceTimeOfDay = time - MathF.Floor(time);
             theme.HasAny = true;
             return true;
         }
 
-        private bool ApplyEnvThemeWeather(WeatherTheme theme)
+        private bool ApplyEnvThemeWeather(WeatherTheme theme) => ApplyEnvThemeWeather(EnvBlock(), TargetTime, theme);
+
+        internal static bool ApplyEnvThemeWeather(Engine_EnvThemeFile.Block b, float time, WeatherTheme theme)
         {
-            Engine_EnvThemeFile.Block b = EnvBlock();
 
             theme.HasRain = EnvFloat(b, "Rain Density", v => theme.RainDensity = v) |
                 EnvFloat(b, "Rain Size", v => theme.RainSize = v);
@@ -2204,16 +2501,17 @@ public static class Engine_EnvironmentTheme
             // "Strength" (block +708) sits where F2's GroundMist group's Strength sits.
             theme.HasGroundMist = EnvFloat(b, "Strength", v => theme.GroundMistStrength = v);
 
-            theme.SourceTimeOfDay = TargetTime - MathF.Floor(TargetTime);
+            theme.SourceTimeOfDay = time - MathF.Floor(time);
             theme.HasAny = theme.HasRain || theme.HasSnow || theme.HasWind || theme.HasGroundMist;
             return theme.HasAny;
         }
 
         /// <summary>F3 carries two cloud layers, "… 1" and "… 2"; no position, and no
         /// translucency the guest registers.</summary>
-        private bool ApplyEnvThemeClouds(CloudTheme theme)
+        private bool ApplyEnvThemeClouds(CloudTheme theme) => ApplyEnvThemeClouds(EnvBlock(), TargetTime, theme);
+
+        internal static bool ApplyEnvThemeClouds(Engine_EnvThemeFile.Block b, float time, CloudTheme theme)
         {
-            Engine_EnvThemeFile.Block b = EnvBlock();
             int count = 0;
             for (int i = 0; i < 2; i++)
             {
@@ -2241,7 +2539,7 @@ public static class Engine_EnvironmentTheme
             }
 
             theme.LayerCount = count;
-            theme.SourceTimeOfDay = TargetTime - MathF.Floor(TargetTime);
+            theme.SourceTimeOfDay = time - MathF.Floor(time);
             theme.HasAny = count != 0;
             return theme.HasAny;
         }

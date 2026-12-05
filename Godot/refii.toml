@@ -342,9 +342,7 @@ d3d12_tiled_shared_memory = true
 # Lua
 
 # Textures
-# The remaster switch: modernized textures and materials, or the game exactly as it shipped. Off restores the original look — no upscaling, no occlusion, no metallic, no parallax. Everything below follows this unless set explicitly.
-materials_modernized = true
-# Enhance textures at runtime. Off keeps the original assets exactly as shipped. Follows materials_modernized unless set.
+# Enhance textures at runtime. Off keeps the original assets exactly as shipped.
 texture_upscaling_enabled = true
 # Which upscaler to use: 'resample' is the built-in classical filter, 'realesrgan' the neural one (falls back to resample if unavailable).
 texture_upscaling_model = "resample"
@@ -352,7 +350,7 @@ texture_upscaling_model = "resample"
 texture_upscaling_workers = 0
 # Base name of the neural weights beside the build (.param/.bin). The scale is read from this name.
 texture_upscaling_weights = "realesr-general-x4v3"
-# Modernized materials: occlusion, roughness, metallic and height packed into one ORM texture, all four derived from the shipped maps. Off falls back to the original specular-only shading. Follows materials_modernized unless set. Applies at the next level load, not immediately.
+# Modernized materials: occlusion, roughness, metallic and height packed into one ORM texture, all four derived from the shipped maps. Off falls back to the original specular-only shading. Modern lighting model only. Applies at the next level load, not immediately.
 texture_orm_enabled = true
 # How strongly cavity occlusion derived from the normal map fills the ORM's red channel. 0 disables it; the original game applies no occlusion at all.
 texture_orm_ao_strength_percent = 50

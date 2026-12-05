@@ -2476,14 +2476,20 @@ public static class Engine_LevelScene
         Func<string, byte[]?>? source,
         Node3D root)
     {
+        if (!Engine.IsEditorHint())
+        {
+            Engine_ModernMist.SetLevelVolumes(null);
+        }
+
         // Under classic the mist is the title's own (Engine_ClassicMist, the guest's volumes on
         // its shaders), and every title shader is fog_disabled: Godot's volumes would only cost.
-        if (source is null || Refii.Models.Engine_ClassicMaterial.Active)
+        if (source is null || Refii.Core.Engine_RendererMode.ClassicActive)
         {
             return false;
         }
 
-        var container = new Node3D { Name = "Mist" };
+        var runtimeVolumes = new List<MistVolume>();
+        Node3D? container = Engine.IsEditorHint() ? new Node3D { Name = "Mist" } : null;
         int emitted = 0;
         int records = 0;
 
@@ -2514,32 +2520,39 @@ public static class Engine_LevelScene
                     continue;
                 }
 
-                float centreX = vol.BoxMin[0] + vol.BoxSize[0] * 0.5f;
-                float centreY = vol.BoxMin[1] + vol.BoxSize[1] * 0.5f;
-                float centreZ = vol.BoxMin[2] + vol.BoxSize[2] * 0.5f;
-
-                var material = new FogMaterial();
-                material.Density = vol.Density;
-                material.EdgeFade = 0.22f;
-                material.Albedo = Refii.Lighting.Engine_LightColour.ForGodot(
-                    new Color(vol.Colour[0], vol.Colour[1], vol.Colour[2]));
-                material.Emission = Refii.Lighting.Engine_LightColour.ForGodot(
-                    new Color(vol.Colour[0] * 0.25f, vol.Colour[1] * 0.25f, vol.Colour[2] * 0.25f));
-                if (vol.Falloff > 0f)
+                if (container is not null)
                 {
-                    material.HeightFalloff = vol.Falloff;
+                    float centreX = vol.BoxMin[0] + vol.BoxSize[0] * 0.5f;
+                    float centreY = vol.BoxMin[1] + vol.BoxSize[1] * 0.5f;
+                    float centreZ = vol.BoxMin[2] + vol.BoxSize[2] * 0.5f;
+
+                    var material = new FogMaterial();
+                    material.Density = vol.Density;
+                    material.EdgeFade = 0.22f;
+                    material.Albedo = Refii.Lighting.Engine_LightColour.ForGodot(
+                        new Color(vol.Colour[0], vol.Colour[1], vol.Colour[2]));
+                    material.Emission = Refii.Lighting.Engine_LightColour.ForGodot(
+                        new Color(vol.Colour[0] * 0.25f, vol.Colour[1] * 0.25f, vol.Colour[2] * 0.25f));
+                    if (vol.Falloff > 0f)
+                    {
+                        material.HeightFalloff = vol.Falloff;
+                    }
+
+                    var fog = new FogVolume
+                    {
+                        Name = $"MistVolume{emitted}",
+                        Position = new Vector3(centreX, centreY, centreZ),
+                        Size = new Vector3(sizeX, sizeY, sizeZ),
+                        Shape = RenderingServer.FogVolumeShape.Box,
+                        Material = material,
+                    };
+
+                    container.AddChild(fog);
                 }
-
-                var fog = new FogVolume
+                else
                 {
-                    Name = $"MistVolume{emitted}",
-                    Position = new Vector3(centreX, centreY, centreZ),
-                    Size = new Vector3(sizeX, sizeY, sizeZ),
-                    Shape = RenderingServer.FogVolumeShape.Box,
-                    Material = material,
-                };
-
-                container.AddChild(fog);
+                    runtimeVolumes.Add(vol);
+                }
                 emitted++;
                 GD.Print($"[mist] volume {i}: min=({vol.BoxMin[0]:0.#},{vol.BoxMin[1]:0.#},{vol.BoxMin[2]:0.#}) " +
                     $"size=({vol.BoxSize[0]:0.#},{vol.BoxSize[1]:0.#},{vol.BoxSize[2]:0.#}) density={vol.Density:0.####} " +
@@ -2549,17 +2562,25 @@ public static class Engine_LevelScene
 
         if (emitted == 0)
         {
-            container.QueueFree();
+            container?.QueueFree();
             return false;
         }
 
-        root.AddChild(container);
-        container.Owner = root;
-        BakedMist = container;
-
-        foreach (Node child in container.GetChildren())
+        if (container is not null)
         {
-            child.Owner = root;
+            root.AddChild(container);
+            container.Owner = root;
+            BakedMist = container;
+
+            foreach (Node child in container.GetChildren())
+            {
+                child.Owner = root;
+            }
+        }
+        else
+        {
+            BakedMist = null;
+            Engine_ModernMist.SetLevelVolumes(runtimeVolumes);
         }
 
         GD.Print(

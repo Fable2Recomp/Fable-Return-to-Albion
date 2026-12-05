@@ -86,7 +86,14 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
     public ToneMapTheme? ToneMap => _toneMapTheme;
 
+    public WeatherTheme? CurrentWeather => _weatherTheme;
+
     public SkyFrame? Frame => _frame;
+
+    private WeatherTheme? _weatherStepStart;
+    private WeatherTheme? _weatherStepEnd;
+    private WeatherTheme? _weatherTheme;
+    private readonly WeatherTheme _weatherBlended = new();
 
     /// <summary>
     /// The environment node for the world currently standing, or null before one is loaded.
@@ -274,13 +281,59 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     public override void _Process(double delta)
     {
     	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("skyenvironmentnode");
-        long lap = System.Diagnostics.Stopwatch.GetTimestamp();
         _frameParent = GetParent();
         Camera3D? activeCamera = ResolveCamera();
         Camera3D? primaryCamera = Refii.Core.Engine_Views.Primary(activeCamera);
         _frameCamera = activeCamera;
         try
         {
+            float world = (float)Refii.Core.Engine_DrawAdvance.Seconds(delta);
+            if (Refii.Core.Engine_RendererMode.ClassicActive)
+            {
+                ProcessClassic(world);
+                return;
+            }
+
+            ProcessModern(delta, world, primaryCamera);
+        }
+        finally
+        {
+            _frameCamera = null;
+            _frameParent = null;
+        }
+    }
+
+    private void ProcessClassic(float world)
+    {
+        FollowGuestClockClassic(world);
+        if (Theme is not null && float.IsFinite(_dayFraction))
+        {
+            SkyFrame frame = Engine_SkyFrame.EvaluateInto(
+                Theme, _dayFraction, NextSlot(_frameRing, ref _frameSlot));
+            _frame = frame;
+            if (ResolveCelestialNode() is { } celestial)
+            {
+                Engine_CelestialElements.Update(celestial, Theme, frame, null, MoonPhaseNow);
+            }
+        }
+
+        if (ResolveCloudsNode() is { } clouds && _cloudTheme is { } cloudTheme)
+        {
+            AdvanceCloudLayers(clouds, cloudTheme, world);
+        }
+
+        if (ResolveWaterNode() is { } water)
+        {
+            Engine_LevelScene.ApplyVistaOceanGate(water, _waterStepStart ?? WaterTheme.Default);
+        }
+
+        PublishPostFx();
+        SyncEditorCompositor();
+    }
+
+    private void ProcessModern(double delta, float world, Camera3D? primaryCamera)
+    {
+        long lap = System.Diagnostics.Stopwatch.GetTimestamp();
         if (Current == this)
         {
             Refii.Lighting.Engine_GiRefresh.Tick(Environment, primaryCamera, delta);
@@ -288,17 +341,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
         Refii.Core.Engine_FramePhases.Lap("sky.gi", ref lap);
 
-        // THE WORLD'S DELTA, ONCE. Water, clouds, bodies, weather and thunder animate the guest's
-        // world, so they advance by the frame at the guest's pace and hold under its stated pause
-        // (Engine_DrawAdvance.Seconds). The GI refresh budget and the painted blend are the host's
-        // own transitions and stay on real time.
-        float world = (float)Refii.Core.Engine_DrawAdvance.Seconds(delta);
         Engine_WaterMaterial.AdvancePhases(ResolveWaterNode(), world);
-        if (Current == this)
-        {
-            Refii.Models.Engine_SceneWind.Pump(world);
-        }
-
         if (Lighting is null && _attempts <= MountAttempts)
         {
             if (++_attempts > MountAttempts)
@@ -316,7 +359,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Refii.Core.Engine_FramePhases.Lap("sky.clock", ref lap);
         Engine_LevelBakedLighting.PumpRefresh(RelightBudgetMs);
         Refii.Core.Engine_FramePhases.Lap("sky.relight", ref lap);
-        TickPainted((float)delta);
+        TickPainted(world);
         Refii.Core.Engine_FramePhases.Lap("sky.painted", ref lap);
         TrackBodies(world);
         Refii.Core.Engine_FramePhases.Lap("sky.bodies", ref lap);
@@ -324,6 +367,10 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Engine_WeatherShelter.Tick(world);
         FollowSkyChoice();
         Engine_DynamicWeatherChoice.Tick(world);
+        if (Current == this)
+        {
+            Refii.Models.Engine_SceneWind.Pump(world);
+        }
         Refii.Core.Engine_FramePhases.Lap("sky.choice", ref lap);
         if (Engine_DynamicSky.Enabled &&
             Environment?.Sky?.SkyMaterial is ShaderMaterial dynamicMaterial)
@@ -418,12 +465,6 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         PublishPostFx();
         SyncEditorCompositor();
         Refii.Core.Engine_FramePhases.Lap("sky.postfx", ref lap);
-        }
-        finally
-        {
-            _frameCamera = null;
-            _frameParent = null;
-        }
     }
 
     /// <summary>
@@ -561,6 +602,14 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
             Theme = skyNow;
         }
 
+        WeatherTheme weatherNow = WeatherNow(w);
+        _weatherTheme = weatherNow;
+        Engine_ModernMist.SetGroundMistStrength(weatherNow.HasGroundMist ? weatherNow.GroundMistStrength : 1f);
+        if (Engine_DynamicSky.Enabled && _dynamicSky is not null)
+        {
+            _dynamicSky.FollowTheme(weatherNow);
+        }
+
         SkyFrame frame = Engine_SkyFrame.EvaluateInto(
             Theme, _dayFraction, NextSlot(_frameRing, ref _frameSlot));
         _frame = frame;
@@ -668,7 +717,17 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
             }
         }
 
-        return now;
+        return WithGuestSky(now);
+    }
+
+    private WeatherTheme WeatherNow(float w)
+    {
+        WeatherTheme now = _weatherStepStart is { } start
+            ? (_weatherStepEnd is { } end && w > 0f
+                ? Engine_ThemeTimeline.BlendWeatherInto(start, end, w, _weatherBlended)
+                : start)
+            : (_weatherTheme ?? new WeatherTheme());
+        return WithGuestWeather(now);
     }
 
     /// <summary>
@@ -701,7 +760,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
             }
         }
 
-        return now;
+        return WithGuestLighting(now);
     }
 
     /// <summary>
@@ -766,11 +825,12 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Node3D? water = ResolveWaterNode();
         if (water is not null)
         {
-            WaterTheme waterTheme = _waterStepStart is { } waterStart
+            WaterTheme baseWater = _waterStepStart is { } waterStart
                 ? (_waterStepEnd is { } waterEnd && w > 0f
                     ? Engine_ThemeTimeline.BlendWaterInto(waterStart, waterEnd, w, _waterBlended)
                     : waterStart)
                 : WaterTheme.Default;
+            WaterTheme waterTheme = WithGuestWater(baseWater);
 
             ReadOnlySpan<ShaderMaterial> uniqueWaterMats = Engine_WaterMaterial.GetUniqueMaterials(water);
             for (int i = 0; i < uniqueWaterMats.Length; i++)
@@ -786,9 +846,10 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
         if (_cloudStepStart is { } cloudStart)
         {
-            CloudTheme cloudTheme = _cloudStepEnd is { } cloudEnd && w > 0f
+            CloudTheme baseCloud = _cloudStepEnd is { } cloudEnd && w > 0f
                 ? Engine_ThemeTimeline.BlendClouds(cloudStart, cloudEnd, w)
                 : cloudStart;
+            CloudTheme cloudTheme = WithGuestClouds(baseCloud);
             if (ResolveCloudsNode() is { } clouds)
             {
                 Engine_Clouds.Update(clouds, cloudTheme, frame.MainLightDirection, frame.MainLightColour);
@@ -846,6 +907,38 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     private int _lastOptionSlidersSwitchGen = int.MinValue;
     private double _optionSlidersElapsed;
     private int _moonPhaseIndex = Refii.Level.Engine_CelestialElements.DefaultMoonPhase;
+
+    private void FollowGuestClockClassic(float worldDelta)
+    {
+        if (!_hasGuestClock || Refii.Core.Engine_GuestFrame.Changed)
+        {
+            if (HostBridge.TimeOfDay() is { } current)
+            {
+                _hasGuestClock = true;
+                _statedDayFraction = current.Fraction;
+                _guestClockFrozen = current.Frozen;
+                _guestDay = current.DayCount;
+                if (current.MoonPhase is >= 0 and <= 7)
+                {
+                    _moonPhaseIndex = current.MoonPhase;
+                }
+            }
+        }
+
+        if (_hasGuestClock)
+        {
+            _guestDayFraction = _sunClock.Step(_statedDayFraction, _guestClockFrozen, worldDelta);
+            _dayFraction = _guestDayFraction;
+        }
+    }
+
+    internal void RefreshFogState()
+    {
+        if (Environment is not null && Lighting is not null)
+        {
+            Engine_LevelLighting.ConfigureEnvironment(Environment, Lighting);
+        }
+    }
 
     private void FollowGuestClock(float worldDelta)
     {
@@ -973,6 +1066,8 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         _cloudStepEnd = null;
         _toneMapStepStart = null;
         _toneMapStepEnd = null;
+        _weatherStepStart = null;
+        _weatherStepEnd = null;
         if (restartStep || float.IsNaN(_stepStart))
         {
             _stepStart = _dayFraction;
@@ -1057,6 +1152,18 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
                         LightingGdbs, stepEndTime, out ToneMapTheme toneEnd))
                 {
                     _toneMapStepEnd = toneEnd;
+                }
+            }
+
+            if (Engine_ThemeTimeline.TryExtractWeatherBlended(
+                    LightingGdbs, stepStartTime, out WeatherTheme weatherStart))
+            {
+                _weatherStepStart = weatherStart;
+                _weatherTheme = weatherStart;
+                if (Engine_ThemeTimeline.TryExtractWeatherBlended(
+                        LightingGdbs, stepEndTime, out WeatherTheme weatherEnd))
+                {
+                    _weatherStepEnd = weatherEnd;
                 }
             }
         }
@@ -1372,13 +1479,35 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Engine_PostFxParams.Publish(WithGuestThemes(live ?? _toneMapTheme, live is not null), Theme, _frame, ResolveCamera());
     }
 
+    private sealed class GuestThemeBundle
+    {
+        public int DayStep = -1;
+        public ToneMapTheme? ToneMap;
+        public SkyTheme? Sky;
+        public LightingTheme? Lighting;
+        public WaterTheme? Water;
+        public CloudTheme? Clouds;
+        public WeatherTheme? Weather;
+    }
+
     private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestBlendLayers = new();
     private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestStackLayers = new();
     private bool _hasGuestThemeLayers;
-    private readonly System.Collections.Generic.Dictionary<uint, ToneMapTheme?> _guestLayerThemes = new();
+    private bool _guestIsEnvThemes;
+    private readonly System.Collections.Generic.Dictionary<uint, GuestThemeBundle?> _guestBundles = new();
     private readonly System.Collections.Generic.Dictionary<uint, Engine_EnvThemeFile?> _guestLayerFiles = new();
     private ToneMapTheme? _guestBlend;
     private ToneMapTheme? _guestScripted;
+    private SkyTheme? _guestSkyBlend;
+    private SkyTheme? _guestSkyScripted;
+    private LightingTheme? _guestLightingBlend;
+    private LightingTheme? _guestLightingScripted;
+    private WaterTheme? _guestWaterBlend;
+    private WaterTheme? _guestWaterScripted;
+    private CloudTheme? _guestCloudBlend;
+    private CloudTheme? _guestCloudScripted;
+    private WeatherTheme? _guestWeatherBlend;
+    private WeatherTheme? _guestWeatherScripted;
 
     /// <summary>
     /// The host's tone map with the themes the guest has PUSHED blended over it at the guest's
@@ -1425,53 +1554,185 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         return _liveToneMap;
     }
 
-    private ToneMapTheme? WithGuestThemes(ToneMapTheme? baseTheme, bool baseIsGuestFolded)
+    private void RefreshGuestLayers()
     {
-        if (baseTheme is null || baseIsGuestFolded || Engine.IsEditorHint() || !Refii.Host.HostBridge.IsInGame)
+        _guestIsEnvThemes = Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs);
+        if (_hasGuestThemeLayers && !Refii.Core.Engine_GuestFrame.Changed)
         {
-            _hasGuestThemeLayers = false;
-            return baseTheme;
+            return;
         }
 
-        bool refresh = !_hasGuestThemeLayers || Refii.Core.Engine_GuestFrame.Changed;
-        // FABLE 3 FOLDS GROUP BY GROUP. Its stack rows arrive in `sub_82228D38`'s order — base,
-        // level, painted, the fixed layers — each at the weight it reaches the fold at, and the
-        // guest lerps the running value to each group's value at the GROUP weight (0x82228e58),
-        // never averaging the groups together. The base and level rows are the chain this node
-        // already evaluated (Engine_EnvThemeFile.IsLevelStackTheme), so only the layers above
-        // them fold here, in order. Fable 3 has no separate script list (ThemeBlends is empty).
-        if (Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs))
+        _hasGuestThemeLayers = true;
+        if (_guestIsEnvThemes)
         {
-            if (refresh)
-            {
-                Refii.Host.HostBridge.ThemeStack(_guestStackLayers);
-                _hasGuestThemeLayers = true;
-            }
-            _guestBlend ??= new ToneMapTheme();
-            return ComposeGuestStack(baseTheme, _guestStackLayers, _guestBlend);
+            _guestBlendLayers.Clear();
+            Refii.Host.HostBridge.ThemeStack(_guestStackLayers);
         }
-
-        if (refresh)
+        else
         {
             Refii.Host.HostBridge.ThemeBlends(_guestBlendLayers);
             Refii.Host.HostBridge.ThemeStack(_guestStackLayers);
-            _hasGuestThemeLayers = true;
         }
-        _guestScripted ??= new ToneMapTheme();
-        ToneMapTheme composed = ComposeGuestLayer(baseTheme, _guestBlendLayers, _guestScripted);
-
-        _guestBlend ??= new ToneMapTheme();
-        return ComposeGuestLayer(composed, _guestStackLayers, _guestBlend);
     }
 
-    /// <summary>
-    /// Fable 3's stack over <paramref name="baseTheme"/>: each row above the base and level
-    /// layers, in fold order, lerps every parameter its theme states to the theme's value at the
-    /// row's weight (`sub_82228D38` 0x82228e58; exact for a one-theme group, a multi-theme group
-    /// taken theme after theme as lighting_feed.cpp states). Returns the base itself when no
-    /// row folds, else <paramref name="into"/>.
-    /// </summary>
-    private ToneMapTheme ComposeGuestStack(
+    private bool GuestOverrideActive =>
+        !Engine.IsEditorHint() && Refii.Host.HostBridge.IsInGame;
+
+    private static void NormalizeGuestLayers(
+        System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
+        bool envThemes, out float totalWeight)
+    {
+        totalWeight = 0f;
+        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
+        {
+            if (layer.Weight <= 0f) continue;
+            if (envThemes && Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash)) continue;
+            totalWeight += layer.Weight;
+        }
+    }
+
+    private ToneMapTheme? WithGuestThemes(ToneMapTheme? baseTheme, bool baseIsGuestFolded)
+    {
+        if (baseTheme is null || baseIsGuestFolded || !GuestOverrideActive)
+        {
+            if (baseIsGuestFolded || !GuestOverrideActive) _hasGuestThemeLayers = false;
+            return baseTheme;
+        }
+
+        RefreshGuestLayers();
+        if (_guestIsEnvThemes)
+        {
+            _guestBlend ??= new ToneMapTheme();
+            return ComposeGuestToneStack(baseTheme, _guestStackLayers, _guestBlend);
+        }
+
+        _guestScripted ??= new ToneMapTheme();
+        ToneMapTheme composed = ComposeGuestToneLayer(baseTheme, _guestBlendLayers, _guestScripted);
+        _guestBlend ??= new ToneMapTheme();
+        return ComposeGuestToneLayer(composed, _guestStackLayers, _guestBlend);
+    }
+
+    private SkyTheme WithGuestSky(SkyTheme baseTheme)
+    {
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return baseTheme;
+        }
+
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
+        {
+            return baseTheme;
+        }
+
+        _guestSkyScripted ??= new SkyTheme();
+        _guestSkyBlend ??= new SkyTheme();
+        if (_guestIsEnvThemes)
+        {
+            return FoldGuestSky(baseTheme, _guestStackLayers, envThemes: true, _guestSkyBlend);
+        }
+
+        SkyTheme mid = FoldGuestSky(baseTheme, _guestBlendLayers, envThemes: false, _guestSkyScripted);
+        return FoldGuestSky(mid, _guestStackLayers, envThemes: false, _guestSkyBlend);
+    }
+
+    private LightingTheme WithGuestLighting(LightingTheme baseTheme)
+    {
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return baseTheme;
+        }
+
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
+        {
+            return baseTheme;
+        }
+
+        _guestLightingScripted ??= new LightingTheme();
+        _guestLightingBlend ??= new LightingTheme();
+        if (_guestIsEnvThemes)
+        {
+            return FoldGuestLighting(baseTheme, _guestStackLayers, envThemes: true, _guestLightingBlend);
+        }
+
+        LightingTheme mid = FoldGuestLighting(baseTheme, _guestBlendLayers, envThemes: false, _guestLightingScripted);
+        return FoldGuestLighting(mid, _guestStackLayers, envThemes: false, _guestLightingBlend);
+    }
+
+    private WaterTheme WithGuestWater(WaterTheme baseTheme)
+    {
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return baseTheme;
+        }
+
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
+        {
+            return baseTheme;
+        }
+
+        _guestWaterScripted ??= new WaterTheme();
+        _guestWaterBlend ??= new WaterTheme();
+        if (_guestIsEnvThemes)
+        {
+            return FoldGuestWater(baseTheme, _guestStackLayers, envThemes: true, _guestWaterBlend);
+        }
+
+        WaterTheme mid = FoldGuestWater(baseTheme, _guestBlendLayers, envThemes: false, _guestWaterScripted);
+        return FoldGuestWater(mid, _guestStackLayers, envThemes: false, _guestWaterBlend);
+    }
+
+    private CloudTheme WithGuestClouds(CloudTheme baseTheme)
+    {
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return baseTheme;
+        }
+
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
+        {
+            return baseTheme;
+        }
+
+        _guestCloudScripted ??= new CloudTheme();
+        _guestCloudBlend ??= new CloudTheme();
+        if (_guestIsEnvThemes)
+        {
+            return FoldGuestClouds(baseTheme, _guestStackLayers, envThemes: true, _guestCloudBlend);
+        }
+
+        CloudTheme mid = FoldGuestClouds(baseTheme, _guestBlendLayers, envThemes: false, _guestCloudScripted);
+        return FoldGuestClouds(mid, _guestStackLayers, envThemes: false, _guestCloudBlend);
+    }
+
+    private WeatherTheme WithGuestWeather(WeatherTheme baseTheme)
+    {
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return baseTheme;
+        }
+
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
+        {
+            return baseTheme;
+        }
+
+        _guestWeatherScripted ??= new WeatherTheme();
+        _guestWeatherBlend ??= new WeatherTheme();
+        if (_guestIsEnvThemes)
+        {
+            return FoldGuestWeather(baseTheme, _guestStackLayers, envThemes: true, _guestWeatherBlend);
+        }
+
+        WeatherTheme mid = FoldGuestWeather(baseTheme, _guestBlendLayers, envThemes: false, _guestWeatherScripted);
+        return FoldGuestWeather(mid, _guestStackLayers, envThemes: false, _guestWeatherBlend);
+    }
+
+    private ToneMapTheme ComposeGuestToneStack(
         ToneMapTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
         ToneMapTheme into)
     {
@@ -1479,7 +1740,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
         {
             if (layer.Weight <= 0f || Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash) ||
-                GuestThemeFor(layer.RecordHash) is not { } theme)
+                GuestBundleFor(layer.RecordHash)?.ToneMap is not { } theme)
             {
                 continue;
             }
@@ -1512,22 +1773,11 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         return into;
     }
 
-    /// <summary>
-    /// One guest group over <paramref name="baseTheme"/>, as `sub_82197938` folds it: the group
-    /// at `clamp(Σw, 0, 1)`, its themes normalised by Σw, and each slot
-    /// `dst·(1 − present·W) + src·W` (`sub_821D8588`). Returns the base itself when the group is
-    /// empty, else <paramref name="into"/>.
-    /// </summary>
-    private ToneMapTheme ComposeGuestLayer(
+    private ToneMapTheme ComposeGuestToneLayer(
         ToneMapTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
         ToneMapTheme into)
     {
-        float sum = 0f;
-        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
-        {
-            sum += Mathf.Max(layer.Weight, 0f);
-        }
-
+        NormalizeGuestLayers(layers, envThemes: false, out float sum);
         if (sum <= 1e-4f)
         {
             return baseTheme;
@@ -1541,7 +1791,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
             float value = 0f;
             foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
             {
-                if (layer.Weight <= 0f || GuestThemeFor(layer.RecordHash) is not { } theme || !theme.Present[field])
+                if (layer.Weight <= 0f || GuestBundleFor(layer.RecordHash)?.ToneMap is not { } theme || !theme.Present[field])
                 {
                     continue;
                 }
@@ -1562,14 +1812,175 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         return into;
     }
 
-    /// <summary>
-    /// One pushed theme's stated tone mapping. Fable 2: a gdb record by its hash, extracted once.
-    /// Fable 3: the row is an <c>EnvironmentThemeMap.txt</c> id (Engine_EnvThemeFile.TryMapTheme —
-    /// the theme stack holds map entries, never gdb records), and its <c>.envtheme</c> is
-    /// keyframed over the day, so it is re-evaluated at the current day fraction on every call;
-    /// the file is resolved once per id.
-    /// </summary>
-    private ToneMapTheme? GuestThemeFor(uint recordHash)
+    private SkyTheme FoldGuestSky(
+        SkyTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
+        bool envThemes, SkyTheme into)
+    {
+        bool any = false;
+        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
+        {
+            if (layer.Weight <= 0f || (envThemes && Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash)) ||
+                GuestBundleFor(layer.RecordHash)?.Sky is not { HasAny: true } sky)
+            {
+                continue;
+            }
+
+            SkyTheme running = any ? into : baseTheme;
+            SkyTheme folded = Engine_EnvironmentTheme.FoldPaintedSky(running, sky, Mathf.Clamp(layer.Weight, 0f, 1f));
+            if (!ReferenceEquals(folded, running))
+            {
+                into.CopyFrom(folded);
+                any = true;
+            }
+        }
+
+        return any ? into : baseTheme;
+    }
+
+    private LightingTheme FoldGuestLighting(
+        LightingTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
+        bool envThemes, LightingTheme into)
+    {
+        bool any = false;
+        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
+        {
+            if (layer.Weight <= 0f || (envThemes && Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash)) ||
+                GuestBundleFor(layer.RecordHash)?.Lighting is not { HasAny: true } lit)
+            {
+                continue;
+            }
+
+            LightingTheme running = any ? into : baseTheme;
+            into.CopyFrom(Engine_LightingTheme.FoldPainted(running, lit, Mathf.Clamp(layer.Weight, 0f, 1f)));
+            any = true;
+        }
+
+        return any ? into : baseTheme;
+    }
+
+    private WaterTheme FoldGuestWater(
+        WaterTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
+        bool envThemes, WaterTheme into)
+    {
+        bool any = false;
+        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
+        {
+            if (layer.Weight <= 0f || (envThemes && Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash)) ||
+                GuestBundleFor(layer.RecordHash)?.Water is not { HasAny: true } water)
+            {
+                continue;
+            }
+
+            if (!any)
+            {
+                into.CopyFrom(baseTheme);
+                any = true;
+            }
+
+            float w = Mathf.Clamp(layer.Weight, 0f, 1f);
+            for (int f = 0; f < WaterThemeParam.Count; f++)
+            {
+                if (!water.Stated[f]) continue;
+                into.Values[f] = Mathf.Lerp(into.Values[f], water.Values[f], w);
+                into.Stated[f] = true;
+            }
+
+            if (water.HasNormalMap)
+            {
+                Engine_ThemeTimeline.ResolveTexturePair(
+                    into.NormalMapHash, into.HasNormalMap,
+                    water.NormalMapHash, true,
+                    w, out uint n0, out uint n1, out float nb);
+                into.HasNormalMap = n0 != 0u;
+                into.NormalMapHash = n0;
+                into.NormalMapHash1 = n1;
+                into.NormalMapBlend = nb;
+            }
+            into.HasAny = true;
+        }
+
+        return any ? into : baseTheme;
+    }
+
+    private CloudTheme FoldGuestClouds(
+        CloudTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
+        bool envThemes, CloudTheme into)
+    {
+        bool any = false;
+        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
+        {
+            if (layer.Weight <= 0f || (envThemes && Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash)) ||
+                GuestBundleFor(layer.RecordHash)?.Clouds is not { HasAny: true } clouds)
+            {
+                continue;
+            }
+
+            CloudTheme running = any ? into : baseTheme;
+            into.CopyFrom(Engine_ThemeTimeline.BlendClouds(running, clouds, Mathf.Clamp(layer.Weight, 0f, 1f)));
+            any = true;
+        }
+
+        return any ? into : baseTheme;
+    }
+
+    private WeatherTheme FoldGuestWeather(
+        WeatherTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
+        bool envThemes, WeatherTheme into)
+    {
+        bool any = false;
+        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
+        {
+            if (layer.Weight <= 0f || (envThemes && Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash)) ||
+                GuestBundleFor(layer.RecordHash)?.Weather is not { HasAny: true } weather)
+            {
+                continue;
+            }
+
+            if (!any)
+            {
+                into.CopyFrom(baseTheme);
+                any = true;
+            }
+
+            float w = Mathf.Clamp(layer.Weight, 0f, 1f);
+            if (weather.HasRain)
+            {
+                into.HasRain = true;
+                into.RainDensity = Mathf.Lerp(into.RainDensity, weather.RainDensity, w);
+                into.RainSize = Mathf.Lerp(into.RainSize, weather.RainSize, w);
+            }
+            if (weather.HasSnow)
+            {
+                into.HasSnow = true;
+                into.SnowFallSpeed = Mathf.Lerp(into.SnowFallSpeed, weather.SnowFallSpeed, w);
+                into.SnowSize = Mathf.Lerp(into.SnowSize, weather.SnowSize, w);
+            }
+            if (weather.HasWind)
+            {
+                into.HasWind = true;
+                into.WindStrengthMin = Mathf.Lerp(into.WindStrengthMin, weather.WindStrengthMin, w);
+                into.WindStrengthMax = Mathf.Lerp(into.WindStrengthMax, weather.WindStrengthMax, w);
+                into.WindStrengthVariation = Mathf.Lerp(into.WindStrengthVariation, weather.WindStrengthVariation, w);
+                into.WindXyRotationMin = Mathf.Lerp(into.WindXyRotationMin, weather.WindXyRotationMin, w);
+                into.WindXyRotationMax = Mathf.Lerp(into.WindXyRotationMax, weather.WindXyRotationMax, w);
+                into.WindElevationMin = Mathf.Lerp(into.WindElevationMin, weather.WindElevationMin, w);
+                into.WindElevationMax = Mathf.Lerp(into.WindElevationMax, weather.WindElevationMax, w);
+                into.WindChangeFrequency = Mathf.Lerp(into.WindChangeFrequency, weather.WindChangeFrequency, w);
+                into.WindChangeDuration = Mathf.Lerp(into.WindChangeDuration, weather.WindChangeDuration, w);
+                into.WindDirectionVariation = Mathf.Lerp(into.WindDirectionVariation, weather.WindDirectionVariation, w);
+            }
+            if (weather.HasGroundMist)
+            {
+                into.HasGroundMist = true;
+                into.GroundMistStrength = Mathf.Lerp(into.GroundMistStrength, weather.GroundMistStrength, w);
+            }
+            into.HasAny = true;
+        }
+
+        return any ? into : baseTheme;
+    }
+
+    private GuestThemeBundle? GuestBundleFor(uint recordHash)
     {
         if (Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs))
         {
@@ -1581,7 +1992,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
                 _guestLayerFiles[recordHash] = file;
                 GD.Print(file is null
                     ? $"[postfx] guest pushed theme {recordHash:X8}: no EnvironmentThemeMap.txt entry loads for it, not blended"
-                    : $"[postfx] guest pushed theme {recordHash:X8} is the map's {name}: tone mapping follows its keys");
+                    : $"[postfx] guest pushed theme {recordHash:X8} is the map's {name}: unified themes follow its keys");
             }
 
             if (file is null)
@@ -1589,27 +2000,61 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
                 return null;
             }
 
-            if (!_guestLayerThemes.TryGetValue(recordHash, out ToneMapTheme? evaluated) || evaluated is null)
+            int dayStep = Math.Clamp((int)(_dayFraction * 288f), 0, 287);
+            if (!_guestBundles.TryGetValue(recordHash, out GuestThemeBundle? bundle) || bundle is null)
             {
-                evaluated = new ToneMapTheme();
-                _guestLayerThemes[recordHash] = evaluated;
+                bundle = new GuestThemeBundle();
+                _guestBundles[recordHash] = bundle;
             }
 
-            return Engine_EnvironmentTheme.TryExtractToneMapEnvTheme(file, _dayFraction, evaluated) ? evaluated : null;
+            if (bundle.DayStep != dayStep)
+            {
+                bundle.DayStep = dayStep;
+                bundle.ToneMap ??= new ToneMapTheme();
+                if (!Engine_EnvironmentTheme.TryExtractToneMapEnvTheme(file, _dayFraction, bundle.ToneMap))
+                {
+                    bundle.ToneMap.HasAny = false;
+                }
+                bundle.Sky ??= new SkyTheme();
+                Engine_EnvironmentTheme.TryExtractSkyEnvTheme(file, _dayFraction, bundle.Sky);
+                bundle.Lighting ??= new LightingTheme();
+                Engine_LightingTheme.TryExtractEnvTheme(file, _dayFraction, bundle.Lighting);
+                bundle.Clouds ??= new CloudTheme();
+                Engine_EnvironmentTheme.TryExtractCloudsEnvTheme(file, _dayFraction, bundle.Clouds);
+                bundle.Weather ??= new WeatherTheme();
+                Engine_EnvironmentTheme.TryExtractWeatherEnvTheme(file, _dayFraction, bundle.Weather);
+            }
+
+            return bundle;
         }
 
-        if (!_guestLayerThemes.TryGetValue(recordHash, out ToneMapTheme? theme))
+        if (!_guestBundles.TryGetValue(recordHash, out GuestThemeBundle? cachedBundle))
         {
-            theme = Engine_EnvironmentTheme.TryExtractToneMapRecord(LightingGdbs, recordHash, out ToneMapTheme stated)
-                ? stated
-                : null;
-            _guestLayerThemes[recordHash] = theme;
-            GD.Print(theme is null
+            cachedBundle = new GuestThemeBundle
+            {
+                ToneMap = Engine_EnvironmentTheme.TryExtractToneMapRecord(LightingGdbs, recordHash, out ToneMapTheme statedTone)
+                    ? statedTone : null,
+                Sky = Engine_EnvironmentTheme.TryExtractSkyRecord(LightingGdbs, recordHash, out SkyTheme statedSky)
+                    ? statedSky : null,
+                Lighting = Engine_LightingTheme.TryExtractRecord(LightingGdbs, recordHash, out LightingTheme statedLit)
+                    ? statedLit : null,
+                Water = Engine_WaterTheme.TryExtractRecord(LightingGdbs, recordHash, out WaterTheme statedWater)
+                    ? statedWater : null,
+                Clouds = Engine_EnvironmentTheme.TryExtractCloudsRecord(LightingGdbs, recordHash, out CloudTheme statedClouds)
+                    ? statedClouds : null,
+                Weather = Engine_EnvironmentTheme.TryExtractWeatherRecord(LightingGdbs, recordHash, out WeatherTheme statedWeather)
+                    ? statedWeather : null,
+            };
+            bool any = cachedBundle.ToneMap is not null || cachedBundle.Sky is not null ||
+                       cachedBundle.Lighting is not null || cachedBundle.Water is not null ||
+                       cachedBundle.Clouds is not null || cachedBundle.Weather is not null;
+            _guestBundles[recordHash] = any ? cachedBundle : null;
+            GD.Print(!any
                 ? $"[postfx] guest pushed theme {recordHash:X8}: not in the lighting GDBs, not blended"
-                : $"[postfx] guest pushed theme {recordHash:X8}: saturation={stated[ToneMapParam.Saturation]:0.###} brightness={stated[ToneMapParam.Brightness]:0.###} exposure={stated[ToneMapParam.MiddleGray]:0.###}");
+                : $"[postfx] guest pushed theme {recordHash:X8}: extracted unified overrides");
         }
 
-        return theme;
+        return cachedBundle;
     }
 
     private void SyncEditorCompositor()

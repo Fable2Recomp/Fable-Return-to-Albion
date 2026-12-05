@@ -4404,6 +4404,7 @@ REX_EXTERN(rex_lhLuaScriptSystem_OnLevelLoad) {
 REX_EXTERN(rex_lhWorld_UnloadLevel) {
   REX_FUNC_PROLOGUE();
   refii::vfs::detail::ResetDrawnLightsEpoch();
+  refii_bridge_lighting_clear();
   const uint32_t manager = ctx.r3.u32;
   if (manager != 0 && Load32(base, manager + 0x24u) != 0 && AnySubscriber(REFII_EVENT_LEVEL_UNLOADING)) {
     LevelUnloadingEvent e{};

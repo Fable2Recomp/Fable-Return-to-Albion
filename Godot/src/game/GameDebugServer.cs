@@ -1096,10 +1096,13 @@ public partial class GameDebugServer : Node
 				bool nativeAccepted = Refii.Host.HostBridge.SetCvar(name, value);
 				bool godotAccepted = Refii.Core.Engine_RefiiConfig.TrySetGodotCvar(name, value);
 				bool accepted = nativeAccepted || godotAccepted;
+				bool restartRequired = Refii.Core.Engine_RendererMode.IsLatched &&
+					string.Equals(name, "lighting_model", System.StringComparison.Ordinal);
 				return Ok(new Dictionary<string, object?>
 				{
 					["name"] = name,
 					["accepted"] = accepted,
+					["restartRequired"] = restartRequired,
 				});
 			}
 

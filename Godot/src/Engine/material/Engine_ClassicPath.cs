@@ -138,7 +138,6 @@ public static class Engine_ClassicPath
         {
             return;
         }
-        Engine_ClassicViews.Begin(camera);
         Engine_ClassicConstants.EnsureRegistered();
         using (Refii.Core.Engine_FramePhases.Measure("classic.feed"))
         {

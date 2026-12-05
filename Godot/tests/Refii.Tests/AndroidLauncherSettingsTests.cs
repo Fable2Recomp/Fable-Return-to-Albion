@@ -29,7 +29,7 @@ public sealed class AndroidLauncherSettingsTests
             string config = Path.Combine(root, "refii.toml");
             string game = Path.Combine(root, "prepared-game");
             Directory.CreateDirectory(game);
-            File.WriteAllText(config, "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\nmaterials_modernized = false\nlog_file = \"\"\n");
+            File.WriteAllText(config, "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\ntexture_orm_enabled = false\nlog_file = \"\"\n");
             AndroidPhoneLauncher.Prepare(root, game);
             AssertThat(RuntimeConfig.EnsureDefaults(config, out _)).IsTrue();
             var values = RuntimeConfig.ReadValues(config);
@@ -40,7 +40,7 @@ public sealed class AndroidLauncherSettingsTests
             AssertThat(values[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
             AssertThat(values["max_fps"]).IsEqual("30");
             AssertThat(values["sun_shadow_splits"]).IsEqual("2");
-            AssertThat(values["materials_modernized"]).IsEqual("false");
+            AssertThat(values["texture_orm_enabled"]).IsEqual("false");
             values["sun_shadow_map"] = "2048";
             values["log_file"] = Path.Combine(root, "custom.log");
             AssertThat(RuntimeConfig.WriteValues(config, values, out _)).IsTrue();

@@ -923,12 +923,8 @@ public static class SettingMetadata
                 Order: 1, HandledByHeroOrComposite: true),
             ["lighting_model"] = new(
                 SettingsTab.Graphics, "Presets", SettingTier.Advanced, "Lighting Pipeline",
-                "Modern PBR lighting or Classic 2008 shader lighting (set together by Look).",
+                "Modern PBR lighting or Classic 2008 shader lighting (set together by Look; requires restart).",
                 Order: 705),
-            ["materials_modernized"] = new(
-                SettingsTab.Graphics, "Textures & Materials", SettingTier.Advanced, "Modernized Materials Master Switch",
-                "Master remaster material switch (set together by Look).",
-                Order: 710),
 
             // ==================== DISPLAY TAB ====================
             ["fullscreen"] = new(

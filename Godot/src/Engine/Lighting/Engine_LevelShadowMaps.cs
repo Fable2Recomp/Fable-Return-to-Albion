@@ -742,7 +742,7 @@ public static class Engine_LevelShadowMaps
 			return true;
 		}
 
-		if (Engine_BakePolicy.LevelsIgnoreBakes)
+		if (Refii.Core.Engine_RendererMode.ClassicActive || Engine_BakePolicy.LevelsIgnoreBakes)
 		{
 			Clear();
 			return true;
@@ -2419,7 +2419,7 @@ public static class Engine_LevelShadowMaps
 		// Filter to active placed lights and compute their world-space origins & ranges.
 		foreach (Engine_LevelLights.ResolvedLightInstance item in resolvedLights)
 		{
-			if (item.Light.Range <= 0.05f || item.Light.Intensity <= 0.0f)
+			if (!item.Light.Active || item.Light.Range <= 0.05f || item.Light.Intensity <= 0.0f)
 			{
 				continue;
 			}

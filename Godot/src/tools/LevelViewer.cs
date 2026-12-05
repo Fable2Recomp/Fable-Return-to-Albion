@@ -147,6 +147,9 @@ public partial class LevelViewer : Node3D
 		layer.AddChild(_caption);
 		_caption.Text = "mounting banks...";
 
+		string dataRoot = Engine_GameData.Resolve();
+		Refii.Core.Engine_RendererMode.Latch();
+
 		// THE CLASSIC LAB. With REFII_LIGHTING_MODEL=classic the region builds on the title's own
 		// shaders, and REFII_CLASSIC_FRAME=<json> replays a frame recorded from a live run (the
 		// debug channel's `classic` op: frame, lightsRaw, mistsRaw) in place of the guest.
@@ -169,7 +172,6 @@ public partial class LevelViewer : Node3D
 		}
 		LabReady();
 
-		string dataRoot = Engine_GameData.Resolve();
 		if (dataRoot.Length == 0)
 		{
 			GD.PrintErr("[level-viewer] no game data found; set REFII_GAME_DATA.");

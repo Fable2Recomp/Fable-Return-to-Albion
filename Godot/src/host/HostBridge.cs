@@ -23,7 +23,7 @@ public static class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 250;
+	public const int ExpectedAbiVersion = 251;
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetSaveRoot(byte[] output, uint capacity);
@@ -10218,6 +10218,92 @@ public static class HostBridge
 			return 0u;
 		}
 	}
+
+	/// <summary>Matches native <c>RefiiLightStateChangeEvent</c> (32 bytes) in <c>payload_bridge.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct LightStateChangeEvent
+	{
+		public uint RecordHash;
+		public uint EntityAddress;
+		public byte Active;
+		public byte Flags;
+		public ushort Reserved;
+		public float ColorR;
+		public float ColorG;
+		public float ColorB;
+		public float Radius;
+
+		public const byte HasColorFlag = 1;
+		public const byte HasRadiusFlag = 2;
+	}
+
+	/// <summary>Matches native <c>RefiiSnowPushEvent</c> (292 bytes) in <c>payload_bridge.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public unsafe struct SnowPushEvent
+	{
+		public float ClockSeconds;
+		public fixed float Slots[72];
+	}
+
+	private static bool _lightDrainMissing;
+	private static bool _snowDrainMissing;
+
+	/// <summary>
+	/// Drains sparse guest light active/color/radius events from the native ring into
+	/// <paramref name="dst"/> (0 native calls when ring empty after draining).
+	/// </summary>
+	public static unsafe int DrainLightStateChanges(Span<LightStateChangeEvent> dst)
+	{
+		if (dst.IsEmpty || _lightDrainMissing || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0;
+		}
+
+		try
+		{
+			fixed (LightStateChangeEvent* ptr = dst)
+			{
+				return (int)RefiiHostDrainLightStateChanges(ptr, (uint)dst.Length);
+			}
+		}
+		catch (EntryPointNotFoundException)
+		{
+			_lightDrainMissing = true;
+			return 0;
+		}
+	}
+
+	/// <summary>
+	/// Drains sparse snow-push events from the native ring into <paramref name="dst"/>.
+	/// </summary>
+	public static unsafe int DrainSnowPushEvents(Span<SnowPushEvent> dst)
+	{
+		if (dst.IsEmpty || _snowDrainMissing || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0;
+		}
+
+		try
+		{
+			fixed (SnowPushEvent* ptr = dst)
+			{
+				return (int)RefiiHostDrainSnowPushEvents(ptr, (uint)dst.Length);
+			}
+		}
+		catch (EntryPointNotFoundException)
+		{
+			_snowDrainMissing = true;
+			return 0;
+		}
+	}
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static unsafe extern uint RefiiHostDrainLightStateChanges(
+		LightStateChangeEvent* outEvents, uint maxEvents);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static unsafe extern uint RefiiHostDrainSnowPushEvents(
+		SnowPushEvent* outEvents, uint maxEvents);
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern void RefiiHostSetRendererMode(int classic);

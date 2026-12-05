@@ -140,6 +140,9 @@ internal static class DynamicSkyNames
     public static readonly StringName sun_intensity = "sun_intensity";
     public static readonly StringName volumetric_clouds = "volumetric_clouds";
     public static readonly StringName wind_dir = "wind_dir";
+    public static readonly StringName moon_dir_world = "moon_dir_world";
+    public static readonly StringName dynamic_sky_time = "dynamic_sky_time";
+    public static readonly StringName dynamic_sky_lightning = "dynamic_sky_lightning";
 }
 
 public static class Engine_DynamicSky
@@ -193,6 +196,11 @@ public static class Engine_DynamicSky
     {
         get
         {
+            if (Refii.Core.Engine_RendererMode.ClassicActive)
+            {
+                return false;
+            }
+
             int generation = Refii.Core.Engine_Switches.Generation;
             if (generation != _enabledGeneration)
             {
@@ -234,10 +242,6 @@ public static class Engine_DynamicSky
     public static readonly float FogDensityMax =
         Refii.Core.Engine_Switches.Float("dynamic_sky_fog_density", 0.02f);
 
-    private static readonly StringName MoonDirName = "moon_dir_world";
-    private static readonly StringName SkyTimeGlobal = "dynamic_sky_time";
-    private static readonly StringName LightningGlobal = "dynamic_sky_lightning";
-
     public static bool TryParsePreset(string text, out DynamicWeatherPreset preset)
     {
         foreach (DynamicWeatherPreset candidate in Enum.GetValues<DynamicWeatherPreset>())
@@ -273,21 +277,21 @@ public static class Engine_DynamicSky
         bool hasLightning = false;
         foreach (StringName name in Refii.Core.Engine_ServerSyncs.GlobalParameters())
         {
-            hasTime |= name == SkyTimeGlobal;
-            hasLightning |= name == LightningGlobal;
+            hasTime |= name == DynamicSkyNames.dynamic_sky_time;
+            hasLightning |= name == DynamicSkyNames.dynamic_sky_lightning;
         }
 
         if (!hasTime)
         {
             RenderingServer.GlobalShaderParameterAdd(
-                SkyTimeGlobal, RenderingServer.GlobalShaderParameterType.Float, 0f);
+                DynamicSkyNames.dynamic_sky_time, RenderingServer.GlobalShaderParameterType.Float, 0f);
             _globalsAdded = true;
         }
 
         if (!hasLightning)
         {
             RenderingServer.GlobalShaderParameterAdd(
-                LightningGlobal, RenderingServer.GlobalShaderParameterType.Vec4,
+                DynamicSkyNames.dynamic_sky_lightning, RenderingServer.GlobalShaderParameterType.Vec4,
                 new Vector4(0f, 0.3f, 1f, 0f));
             _globalsAdded = true;
         }
@@ -369,7 +373,7 @@ public static class Engine_DynamicSky
     public static void ApplyFrame(ShaderMaterial material, SkyFrame frame, SkyTheme? theme)
     {
         material.SetShaderParameter(DynamicSkyNames.sun_engine, Engine_SkyFrame.ToDome(frame.SunDirection));
-        material.SetShaderParameter(MoonDirName, Engine_SkyFrame.ToGodot(frame.MoonDirection));
+        material.SetShaderParameter(DynamicSkyNames.moon_dir_world, Engine_SkyFrame.ToGodot(frame.MoonDirection));
         material.SetShaderParameter(DynamicSkyNames.sun_intensity, MathF.Max(frame.SkyParams[0], 0.05f));
 
         if (!ThemeColours)
@@ -409,8 +413,8 @@ public static class Engine_DynamicSky
         ShaderMaterial? material = null)
     {
         material?.SetShaderParameter(DynamicSkyNames.cloud_time, skyTime);
-        RenderingServer.GlobalShaderParameterSet(SkyTimeGlobal, skyTime);
-        RenderingServer.GlobalShaderParameterSet(LightningGlobal,
+        RenderingServer.GlobalShaderParameterSet(DynamicSkyNames.dynamic_sky_time, skyTime);
+        RenderingServer.GlobalShaderParameterSet(DynamicSkyNames.dynamic_sky_lightning,
             new Vector4(lightningDir.X, lightningDir.Y, lightningDir.Z, lightning));
     }
 

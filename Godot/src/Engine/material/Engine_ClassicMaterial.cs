@@ -307,8 +307,7 @@ public static class Engine_ClassicMaterial
     /// shaders are present. Without the shaders, "classic" is the authored-ambient model over the
     /// modern materials, which is what it was before the shaders existed.
     /// </summary>
-    public static bool Active =>
-        !Refii.Lighting.Engine_LightingFrame.ModernModel && Engine_ClassicShaders.Available;
+    public static bool Active => Refii.Core.Engine_RendererMode.ClassicActive;
 
     private static int _built;
     private static int _fellBack;

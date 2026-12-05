@@ -654,7 +654,7 @@ public partial class AndroidPhoneLauncher : Control
         if (!File.Exists(configPath))
         {
             File.WriteAllText(configPath,
-                "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\nshader_warmup_enabled = false\nmaterials_modernized = false\n");
+                "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\nshader_warmup_enabled = false\ntexture_orm_enabled = false\n");
         }
     }
 

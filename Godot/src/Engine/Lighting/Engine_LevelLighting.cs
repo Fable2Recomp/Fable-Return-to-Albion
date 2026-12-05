@@ -497,7 +497,8 @@ public static class Engine_LevelLighting
 		{
 			effects.Add(new Engine_HiZPyramidEffect { View = view });
 		}
-		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		if (!Refii.Core.Engine_RendererMode.ClassicActive &&
+		    string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			effects.Add(new Engine_ScreenSpaceAoEffect { View = view });
 		}
@@ -922,14 +923,15 @@ public static class Engine_LevelLighting
 				out volEmissionEnergy);
 		}
 
-		bool hasMistVolumes = (Refii.Level.Engine_ModernMist.Instance?.Drawn ?? 0) > 0;
+		bool hasMistVolumes = unified && Refii.Level.Engine_ModernMist.HasActiveVolumes;
+		bool fogEnabled = ResolveVolumetricFogEnabled(unified, volBaseDensity, hasMistVolumes);
 		if (volBaseDensity > 1e-5f)
 		{
 			float fogStart = Refii.Level.Engine_SkyEnvironment.LastAtmosphereState is { HasFog: true } fs
 				? MathF.Max(fs.ScatteringMisc[0], 0.0f)
 				: 0.0f;
 			float startAtten = 1.0f / (1.0f + fogStart * 0.045f);
-			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = true; Engine_EnvironmentWrites.Touch(); }
+			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != volBaseDensity) environment.VolumetricFogDensity = volBaseDensity;
 			if (environment.VolumetricFogAlbedo != volAlbedo) environment.VolumetricFogAlbedo = volAlbedo;
 			if (environment.VolumetricFogEmission != volEmission) environment.VolumetricFogEmission = volEmission;
@@ -940,7 +942,7 @@ public static class Engine_LevelLighting
 		}
 		else if (activeVolumetric)
 		{
-			if (environment.VolumetricFogEnabled != hasMistVolumes) { environment.VolumetricFogEnabled = hasMistVolumes; Engine_EnvironmentWrites.Touch(); }
+			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
 			if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
 			ConfigureFogMedium(environment, interior);
@@ -948,8 +950,13 @@ public static class Engine_LevelLighting
 		}
 		else
 		{
-			if (environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = false; Engine_EnvironmentWrites.Touch(); }
+			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
+			if (hasMistVolumes)
+			{
+				if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
+				ConfigureFogMedium(environment, interior);
+			}
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
 
@@ -957,13 +964,17 @@ public static class Engine_LevelLighting
 		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 	}
 
+	internal static bool ResolveVolumetricFogEnabled(bool unified, float volBaseDensity, bool hasMistVolumes) =>
+		unified && (volBaseDensity > 1e-5f || hasMistVolumes);
+
+	public const float VolumetricFogEndMetres = 128.0f;
+
 	/// <summary>
 	/// The fixed part of the volumetric medium, common to both lit branches. Each property is
 	/// written only when it differs: Godot's setters carry no equality check.
 	/// </summary>
 	private static void ConfigureFogMedium(Godot.Environment environment, bool interior)
 	{
-		const float VolumetricFogEndMetres = 128.0f;
 		float ambientInject = interior ? 0.15f : 0.20f;
 		float giInject = interior ? 0.85f : 0.30f;
 		float skyAffect = interior ? 1.0f : 0.45f;

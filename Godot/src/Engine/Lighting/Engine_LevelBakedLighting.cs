@@ -1160,22 +1160,30 @@ public static class Engine_LevelBakedLighting
 
 		// The classic renderer lights per draw from the same seam: every lit instance passes here,
 		// and one with a transfer and a probe sample takes the title's AMB2 pair.
-		long from = System.Diagnostics.Stopwatch.GetTimestamp();
-		Refii.Models.Engine_ClassicLitInstances.Attach(node);
-		Refii.Models.Engine_ModernFur.Attach(node);
-		long attached = System.Diagnostics.Stopwatch.GetTimestamp();
-		long find = Refii.Models.Engine_ClassicMaterial.AmbientFindTicks, compose = Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks;
-		long duplicate = Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks, bind = Refii.Models.Engine_ClassicMaterial.AmbientBindTicks;
-		using (Refii.Core.Engine_FramePhases.Measure("classic.transfer"))
+		if (Refii.Core.Engine_RendererMode.ClassicActive)
 		{
-			Refii.Models.Engine_ClassicTransfer.Apply(node);
+			long from = System.Diagnostics.Stopwatch.GetTimestamp();
+			Refii.Models.Engine_ClassicLitInstances.Attach(node);
+			Refii.Models.Engine_ModernFur.Attach(node);
+			long attached = System.Diagnostics.Stopwatch.GetTimestamp();
+			long find = Refii.Models.Engine_ClassicMaterial.AmbientFindTicks, compose = Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks;
+			long duplicate = Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks, bind = Refii.Models.Engine_ClassicMaterial.AmbientBindTicks;
+			using (Refii.Core.Engine_FramePhases.Measure("classic.transfer"))
+			{
+				Refii.Models.Engine_ClassicTransfer.Apply(node);
+			}
+			long classicTransferred = System.Diagnostics.Stopwatch.GetTimestamp();
+			_split = new LightSplit(attached - from, classicTransferred - attached,
+				Refii.Models.Engine_ClassicMaterial.AmbientFindTicks - find,
+				Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks - compose,
+				Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks - duplicate,
+				Refii.Models.Engine_ClassicMaterial.AmbientBindTicks - bind, -1);
+			return;
 		}
-		long transferred = System.Diagnostics.Stopwatch.GetTimestamp();
-		_split = new LightSplit(attached - from, transferred - attached,
-			Refii.Models.Engine_ClassicMaterial.AmbientFindTicks - find,
-			Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks - compose,
-			Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks - duplicate,
-			Refii.Models.Engine_ClassicMaterial.AmbientBindTicks - bind, -1);
+
+		long modernFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+		Refii.Models.Engine_ModernFur.Attach(node);
+		_split = new LightSplit(0, 0, 0, 0, 0, 0, -1);
 
 		// HasMeta FIRST, AND IT IS NOT BELT-AND-BRACES. `GetMeta(name, default)` reads as a safe
 		// lookup with a fallback and is not one: Godot returns the fallback only when the fallback
@@ -1244,7 +1252,7 @@ public static class Engine_LevelBakedLighting
 				? (float)storedAo.AsDouble()
 				: 1.0f;
 		Refii.Core.Engine_InstanceParams.Set(node, Param_instance_baked_ao, instanceAo);
-		_split = _split with { Params = System.Diagnostics.Stopwatch.GetTimestamp() - transferred };
+		_split = _split with { Params = System.Diagnostics.Stopwatch.GetTimestamp() - modernFrom };
 	}
 
 	/// <summary>

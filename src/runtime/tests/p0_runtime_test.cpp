@@ -13,13 +13,73 @@
 namespace {
 
 void TestRendererMode() {
+  refii_bridge_reset_classic_renderer_for_test();
+  assert(refii_bridge_is_renderer_mode_latched() == 0);
   assert(refii_bridge_is_classic_renderer() == 0);
+
+  // First call latches Classic mode for the session; conflicting subsequent writes are ignored.
   refii_bridge_set_classic_renderer(1);
-  assert(refii_bridge_is_classic_renderer() == 1);
-  refii_bridge_set_classic_renderer(42);
+  assert(refii_bridge_is_renderer_mode_latched() == 1);
   assert(refii_bridge_is_classic_renderer() == 1);
   refii_bridge_set_classic_renderer(0);
+  assert(refii_bridge_is_classic_renderer() == 1);
+
+  refii_bridge_reset_classic_renderer_for_test();
+  assert(refii_bridge_is_renderer_mode_latched() == 0);
   assert(refii_bridge_is_classic_renderer() == 0);
+
+  // First call latching Modern rejects conflicting Classic write until reset in tests.
+  refii_bridge_set_classic_renderer(0);
+  assert(refii_bridge_is_renderer_mode_latched() == 1);
+  assert(refii_bridge_is_classic_renderer() == 0);
+  refii_bridge_set_classic_renderer(42);
+  assert(refii_bridge_is_classic_renderer() == 0);
+
+  refii_bridge_reset_classic_renderer_for_test();
+}
+
+void TestStatedLightingWorld() {
+  refii_bridge_lighting_clear();
+
+  RefiiLightStateChangeEvent drained_lights[8] = {};
+  RefiiSnowPushEvent drained_snow[4] = {};
+  assert(refii_bridge_lighting_drain_light_states(drained_lights, 8u) == 0u);
+  assert(refii_bridge_lighting_drain_snow_pushes(drained_snow, 4u) == 0u);
+
+  // Verify overflow wraps oldest out so latest 256 survive in FIFO order.
+  for (uint32_t i = 1u; i <= 260u; ++i) {
+    RefiiLightStateChangeEvent ev{};
+    ev.record_hash = 0x1000u + i;
+    ev.entity_addr = 0x80000000u + i;
+    ev.active = static_cast<uint8_t>(i & 1u);
+    ev.flags = REFII_LIGHT_EVENT_HAS_COLOR;
+    ev.r = static_cast<float>(i);
+    refii_bridge_lighting_push_light_state(&ev);
+  }
+  RefiiLightStateChangeEvent batch[260] = {};
+  const uint32_t got_lights = refii_bridge_lighting_drain_light_states(batch, 260u);
+  assert(got_lights == 256u);
+  assert(batch[0].record_hash == 0x1005u);
+  assert(batch[255].record_hash == 0x1000u + 260u);
+  assert(refii_bridge_lighting_drain_light_states(drained_lights, 8u) == 0u);
+
+  for (uint32_t i = 1u; i <= 10u; ++i) {
+    RefiiSnowPushEvent snow{};
+    snow.clock_seconds = static_cast<float>(i) * 0.5f;
+    snow.slots[0] = static_cast<float>(i);
+    refii_bridge_lighting_push_snow_pushes(&snow);
+  }
+  RefiiSnowPushEvent snow_batch[10] = {};
+  const uint32_t got_snow = refii_bridge_lighting_drain_snow_pushes(snow_batch, 10u);
+  assert(got_snow == 8u);
+  assert(snow_batch[0].clock_seconds == 1.5f);
+  assert(snow_batch[7].clock_seconds == 5.0f);
+
+  RefiiLightStateChangeEvent clear_ev{};
+  clear_ev.record_hash = 42u;
+  refii_bridge_lighting_push_light_state(&clear_ev);
+  refii_bridge_lighting_clear();
+  assert(refii_bridge_lighting_drain_light_states(drained_lights, 8u) == 0u);
 }
 
 void TestAppearanceForgetAndRecyclePastCap() {
@@ -115,6 +175,7 @@ void TestPlayerStoreGeneration() {
 
 int main() {
   TestRendererMode();
+  TestStatedLightingWorld();
   TestAppearanceForgetAndRecyclePastCap();
   TestWorldIconsOrderAndEmptyFastPath();
   TestModErrorsAtomicDrain();

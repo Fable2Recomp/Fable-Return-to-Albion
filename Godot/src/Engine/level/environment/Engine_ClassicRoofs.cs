@@ -48,15 +48,31 @@ public static class Engine_ClassicRoofs
         public readonly List<(Vector3 WMin, Vector3 WMax, Roof Roof)> CachedRoofs = new();
     }
 
+    private sealed class StaticBuilding
+    {
+        public readonly List<(Vector3 WMin, Vector3 WMax, Roof Roof)> CachedRoofs = new();
+    }
+
+    private static readonly object Gate = new();
     private static readonly Dictionary<uint, Building> Buildings = new();
+    private static readonly Dictionary<uint, StaticBuilding> StaticBuildings = new();
     private static readonly Dictionary<uint, (Vector3 Min, Vector3 Max)?> ModelBoxes = new();
     private static readonly List<uint> Gone = new();
 
     /// <summary>The roof list of the last <see cref="Build"/>.</summary>
     public static readonly List<Roof> Roofs = new();
 
-    /// <summary>Buildings known.</summary>
-    public static int Count => Buildings.Count;
+    /// <summary>Buildings known (dynamic entity-tracked plus VFS static).</summary>
+    public static int Count
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return Buildings.Count + StaticBuildings.Count;
+            }
+        }
+    }
 
     /// <summary>Monotonically incremented whenever buildings are added, removed, or moved.</summary>
     public static int Version { get; private set; }
@@ -68,9 +84,12 @@ public static class Engine_ClassicRoofs
         uint[] interiors = Refii.Host.HostBridge.GetEntityInteriorMeshes(entity);
         if (interiors.Length == 0)
         {
-            if (Buildings.Remove(entity))
+            lock (Gate)
             {
-                ++Version;
+                if (Buildings.Remove(entity))
+                {
+                    ++Version;
+                }
             }
             return;
         }
@@ -84,17 +103,71 @@ public static class Engine_ClassicRoofs
         }
         if (building.Boxes.Count != 0)
         {
-            Buildings[entity] = building;
+            lock (Gate)
+            {
+                Buildings[entity] = building;
+                ++Version;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Registers VFS/GDB-derived interior roof boxes at <paramref name="worldTransformGodot"/> so
+    /// <see cref="Build"/> and <see cref="CollectRoofsInBox"/> work without guest entity notifications
+    /// (e.g. under P4A <c>HostVfsOwned</c>). Thread-safe during background region builds.
+    /// </summary>
+    public static void TrackStatic(
+        uint key,
+        Transform3D worldTransformGodot,
+        ReadOnlySpan<(Vector3 Min, Vector3 Max)> boxes)
+    {
+        if (key == 0u || boxes.IsEmpty)
+        {
+            return;
+        }
+
+        var compiled = new List<(Vector3 WMin, Vector3 WMax, Roof Roof)>(boxes.Length);
+        BuildRoofsInto(worldTransformGodot, boxes, compiled);
+        if (compiled.Count == 0)
+        {
+            return;
+        }
+
+        lock (Gate)
+        {
+            if (!StaticBuildings.TryGetValue(key, out StaticBuilding? sb))
+            {
+                sb = new StaticBuilding();
+                StaticBuildings[key] = sb;
+            }
+            sb.CachedRoofs.AddRange(compiled);
+            ++Version;
+        }
+    }
+
+    /// <summary>Clears all VFS/GDB-registered static roofs on region change.</summary>
+    public static void ClearStatic()
+    {
+        lock (Gate)
+        {
+            if (StaticBuildings.Count == 0)
+            {
+                return;
+            }
+            StaticBuildings.Clear();
             ++Version;
         }
     }
 
     /// <summary>A model's own box from its file header (min xyz, max xyz), in the file's axes.</summary>
-    private static (Vector3 Min, Vector3 Max)? BoxOf(uint hash)
+    internal static (Vector3 Min, Vector3 Max)? BoxOf(uint hash)
     {
-        if (ModelBoxes.TryGetValue(hash, out (Vector3, Vector3)? known))
+        lock (Gate)
         {
-            return known;
+            if (ModelBoxes.TryGetValue(hash, out (Vector3, Vector3)? known))
+            {
+                return known;
+            }
         }
         (Vector3, Vector3)? box = null;
         string? path = Engine_PropModelIndex.Resolve(hash, Array.Empty<string>());
@@ -108,7 +181,10 @@ public static class Engine_ClassicRoofs
             box = (new Vector3(MathF.Min(a.X, c.X), MathF.Min(a.Y, c.Y), MathF.Min(a.Z, c.Z)),
                 new Vector3(MathF.Max(a.X, c.X), MathF.Max(a.Y, c.Y), MathF.Max(a.Z, c.Z)));
         }
-        ModelBoxes[hash] = box;
+        lock (Gate)
+        {
+            ModelBoxes[hash] = box;
+        }
         return box;
     }
 
@@ -122,36 +198,37 @@ public static class Engine_ClassicRoofs
         queryMin -= new Vector3(Widen, Widen, Widen);
         queryMax += new Vector3(Widen, Widen, Widen);
         Gone.Clear();
-        foreach ((uint entity, Building building) in Buildings)
+        lock (Gate)
         {
-            if (!GodotObject.IsInstanceValid(building.Node) || !building.Node.IsInsideTree())
+            foreach ((uint entity, Building building) in Buildings)
             {
-                Gone.Add(entity);
-                continue;
-            }
-            EnsureCachedWorld(building);
-            for (int r = 0; r < building.CachedRoofs.Count; r++)
-            {
-                if (Roofs.Count >= MaxRoofs)
+                if (!GodotObject.IsInstanceValid(building.Node) || !building.Node.IsInsideTree())
                 {
-                    break;
-                }
-                (Vector3 wMin, Vector3 wMax, Roof roof) = building.CachedRoofs[r];
-                if (wMax.X < queryMin.X || wMin.X > queryMax.X || wMax.Y < queryMin.Y || wMin.Y > queryMax.Y ||
-                    wMax.Z < queryMin.Z || wMin.Z > queryMax.Z)
-                {
+                    Gone.Add(entity);
                     continue;
                 }
-                Roofs.Add(roof);
+                EnsureCachedWorld(building);
+                AppendRoofsInBox(building.CachedRoofs, queryMin, queryMax, Roofs, MaxRoofs);
             }
-        }
-        if (Gone.Count != 0)
-        {
-            foreach (uint entity in Gone)
+            if (Gone.Count != 0)
             {
-                Buildings.Remove(entity);
+                foreach (uint entity in Gone)
+                {
+                    Buildings.Remove(entity);
+                }
+                ++Version;
             }
-            ++Version;
+            if (Roofs.Count < MaxRoofs)
+            {
+                foreach ((_, StaticBuilding staticBuilding) in StaticBuildings)
+                {
+                    if (Roofs.Count >= MaxRoofs)
+                    {
+                        break;
+                    }
+                    AppendRoofsInBox(staticBuilding.CachedRoofs, queryMin, queryMax, Roofs, MaxRoofs);
+                }
+            }
         }
 
         // The roof over the eye leads (from index 1: slot 0 is already the first).
@@ -187,24 +264,45 @@ public static class Engine_ClassicRoofs
     public static void CollectRoofsInBox(Vector3 queryMin, Vector3 queryMax, List<Roof> destination)
     {
         destination.Clear();
-        foreach ((_, Building building) in Buildings)
+        lock (Gate)
         {
-            if (!GodotObject.IsInstanceValid(building.Node) || !building.Node.IsInsideTree())
+            foreach ((_, Building building) in Buildings)
             {
-                continue;
-            }
-            EnsureCachedWorld(building);
-            for (int r = 0; r < building.CachedRoofs.Count; r++)
-            {
-                (Vector3 wMin, Vector3 wMax, Roof roof) = building.CachedRoofs[r];
-                if (wMax.X < queryMin.X || wMin.X > queryMax.X ||
-                    wMax.Y < queryMin.Y || wMin.Y > queryMax.Y ||
-                    wMax.Z < queryMin.Z || wMin.Z > queryMax.Z)
+                if (!GodotObject.IsInstanceValid(building.Node) || !building.Node.IsInsideTree())
                 {
                     continue;
                 }
-                destination.Add(roof);
+                EnsureCachedWorld(building);
+                AppendRoofsInBox(building.CachedRoofs, queryMin, queryMax, destination, int.MaxValue);
             }
+            foreach ((_, StaticBuilding staticBuilding) in StaticBuildings)
+            {
+                AppendRoofsInBox(staticBuilding.CachedRoofs, queryMin, queryMax, destination, int.MaxValue);
+            }
+        }
+    }
+
+    private static void AppendRoofsInBox(
+        List<(Vector3 WMin, Vector3 WMax, Roof Roof)> source,
+        Vector3 queryMin,
+        Vector3 queryMax,
+        List<Roof> destination,
+        int maxCount)
+    {
+        for (int r = 0; r < source.Count; r++)
+        {
+            if (destination.Count >= maxCount)
+            {
+                break;
+            }
+            (Vector3 wMin, Vector3 wMax, Roof roof) = source[r];
+            if (wMax.X < queryMin.X || wMin.X > queryMax.X ||
+                wMax.Y < queryMin.Y || wMin.Y > queryMax.Y ||
+                wMax.Z < queryMin.Z || wMin.Z > queryMax.Z)
+            {
+                continue;
+            }
+            destination.Add(roof);
         }
     }
 
@@ -219,8 +317,16 @@ public static class Engine_ClassicRoofs
         building.HasCachedWorld = true;
         building.CachedRoofs.Clear();
         ++Version;
+        BuildRoofsInto(world, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(building.Boxes), building.CachedRoofs);
+    }
+
+    private static void BuildRoofsInto(
+        Transform3D world,
+        ReadOnlySpan<(Vector3 Min, Vector3 Max)> boxes,
+        List<(Vector3 WMin, Vector3 WMax, Roof Roof)> destination)
+    {
         ReadOnlySpan<int> order = stackalloc int[] { 0, 1, 3, 2 };
-        foreach ((Vector3 min, Vector3 max) in building.Boxes)
+        foreach ((Vector3 min, Vector3 max) in boxes)
         {
             Vector3 d = max - min;
             if (d.X < MinSide || d.Y < MinSide || d.Z < MinSide || d.X > MaxSide || d.Y > MaxSide || d.Z > MaxSide)
@@ -265,7 +371,7 @@ public static class Engine_ClassicRoofs
                     roof.Max = roof.Max.Max(p);
                 }
             }
-            building.CachedRoofs.Add((wMin, wMax, roof));
+            destination.Add((wMin, wMax, roof));
         }
     }
 

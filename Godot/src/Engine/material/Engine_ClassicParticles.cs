@@ -297,31 +297,8 @@ public partial class Engine_ClassicParticles : Node
 
         // Separation of concerns: Engine_ClassicParticles only runs in Classic mode.
         // Modern mode uses FableFx + Engine_FxSystem exclusively. If the user toggles from
-        // Classic mode to Modern mode at runtime, retire any live classic groups/trails.
-        if (!Engine_ClassicMaterial.Active)
+        if (!Refii.Core.Engine_RendererMode.ClassicActive)
         {
-            if (_groups.Count != 0 || _trails.Count != 0)
-            {
-                foreach (Group group in _groups.Values)
-                {
-                    group.Node.QueueFree();
-                    group.Release();
-                }
-                _groups.Clear();
-                _movingGroups.Clear();
-                foreach (Trail trail in _trails.Values)
-                {
-                    trail.Node.QueueFree();
-                    trail.Colours.Dispose();
-                    trail.SelfIllum.Dispose();
-                    trail.World.Dispose();
-                    trail.UvScales.Dispose();
-                }
-                _trails.Clear();
-                _movingTrails.Clear();
-                _particles = 0;
-                _skippedDisplacement = 0;
-            }
             return;
         }
 

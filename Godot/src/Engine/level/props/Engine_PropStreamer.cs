@@ -1467,17 +1467,20 @@ public partial class Engine_PropStreamer : Node3D
             _finishSwapMs = Ms(swapFrom);
             // The title's shader for a vertex-baked instance is the AMB1 pair, reading the bake
             // as its vertex colour: here from the placement's block of the shared texture.
-            long ambientFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-            long f0 = Refii.Models.Engine_ClassicMaterial.AmbientFindTicks, c0 = Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks,
-                d0 = Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks, b0 = Refii.Models.Engine_ClassicMaterial.AmbientBindTicks;
-            if (!ApplyClassicAmbient(node, 1, null, bakeStarts))
+            if (Refii.Core.Engine_RendererMode.ClassicActive)
             {
-                _ambientRetries.Enqueue((node.GetInstanceId(), 1, null, bakeStarts));
+                long ambientFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+                long f0 = Refii.Models.Engine_ClassicMaterial.AmbientFindTicks, c0 = Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks,
+                    d0 = Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks, b0 = Refii.Models.Engine_ClassicMaterial.AmbientBindTicks;
+                if (!ApplyClassicAmbient(node, 1, null, bakeStarts))
+                {
+                    _ambientRetries.Enqueue((node.GetInstanceId(), 1, null, bakeStarts));
+                }
+                _finishAmbientMs = Ms(ambientFrom);
+                double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                _ambientSplit = $"find {(Refii.Models.Engine_ClassicMaterial.AmbientFindTicks - f0) * k:0.0}, compose {(Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks - c0) * k:0.0}, " +
+                    $"duplicate {(Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks - d0) * k:0.0}, bind {(Refii.Models.Engine_ClassicMaterial.AmbientBindTicks - b0) * k:0.0}";
             }
-            _finishAmbientMs = Ms(ambientFrom);
-            double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            _ambientSplit = $"find {(Refii.Models.Engine_ClassicMaterial.AmbientFindTicks - f0) * k:0.0}, compose {(Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks - c0) * k:0.0}, " +
-                $"duplicate {(Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks - d0) * k:0.0}, bind {(Refii.Models.Engine_ClassicMaterial.AmbientBindTicks - b0) * k:0.0}";
             return;
         }
 

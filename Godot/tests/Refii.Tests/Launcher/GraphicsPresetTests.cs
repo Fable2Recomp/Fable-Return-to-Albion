@@ -119,7 +119,6 @@ public sealed class GraphicsPresetTests
         SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
         var model = new RuntimeSettingsModel();
         model.Values["lighting_model"] = "modern";
-        model.Values["materials_modernized"] = "true";
         model.Values["modern_tone_curve"] = "all";
         model.Values["texture_upscaling_enabled"] = "false";
         model.Values["hdr_output"] = "true";

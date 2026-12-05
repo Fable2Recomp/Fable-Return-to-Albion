@@ -470,6 +470,15 @@ public static partial class Engine_LevelProps
 
         string savePath = Engine_LevelGdb.SiblingWithExtension(gdbPath, ".save");
         bool isEditor = createSilverKeyNodes && (Engine.IsEditorHint() || Engine_LevelScene.ForceEditorMode);
+        bool collectBuildingVolumes = createSilverKeyNodes && !isEditor;
+        if (collectBuildingVolumes)
+        {
+            Refii.Level.Engine_BuildingVolumes.Clear();
+            Refii.Level.Engine_ClassicRoofs.ClearStatic();
+        }
+        var interiorModelHashes = collectBuildingVolumes ? new HashSet<uint>() : null;
+        var roofBoxScratch = collectBuildingVolumes ? new List<(Vector3 Min, Vector3 Max)>() : null;
+        Transform3D regionMirror = new(Basis.FromScale(new Vector3(-1f, 1f, 1f)), Vector3.Zero);
         byte[]? saveBytes = read(savePath);
         SaveLayerStats layers;
 
@@ -688,6 +697,53 @@ public static partial class Engine_LevelProps
             if (createSilverKeyNodes && Engine_GdbPlacements.UsesDisplacement(view, placement.Hash))
             {
                 Refii.Models.Engine_ClassicDisplacement.NoteRecord(placement.Hash);
+            }
+
+            if (collectBuildingVolumes && placement.Hash != 0u)
+            {
+                interiorModelHashes!.Clear();
+                Engine_GdbPlacements.CollectInteriorModelPathHashes(view, placement.Hash, interiorModelHashes);
+                if (interiorModelHashes.Count == 0 && supplementalViews.Count > 0)
+                {
+                    for (int sv = 0; sv < supplementalViews.Count; sv++)
+                    {
+                        Engine_GdbPlacements.CollectInteriorModelPathHashes(
+                            supplementalViews[sv], placement.Hash, interiorModelHashes);
+                    }
+                }
+                if (Engine_PropStreamer.IsInteriorMeshPath(modelPath))
+                {
+                    interiorModelHashes.Add(Engine_PropModelIndex.PathHash(modelPath));
+                }
+                string interiorCompanion = CompanionPath(modelPath);
+                if (interiorCompanion.Length > 0 &&
+                    Engine_PropStreamer.IsInteriorMeshPath(interiorCompanion) &&
+                    Engine_PropModelIndex.ResolveByPath(interiorCompanion) is string resolvedCompanion)
+                {
+                    interiorModelHashes.Add(Engine_PropModelIndex.PathHash(resolvedCompanion));
+                }
+
+                if (interiorModelHashes.Count > 0)
+                {
+                    Transform3D godotWorldTransform = regionMirror * transform;
+                    roofBoxScratch!.Clear();
+                    foreach (uint intHash in interiorModelHashes)
+                    {
+                        if (Refii.Level.Engine_ClassicRoofs.BoxOf(intHash) is { } intBox)
+                        {
+                            Refii.Level.Engine_BuildingVolumes.Register(
+                                placement.Hash, godotWorldTransform, intBox.Min, intBox.Max);
+                            roofBoxScratch.Add(intBox);
+                        }
+                    }
+                    if (roofBoxScratch.Count > 0)
+                    {
+                        Refii.Level.Engine_ClassicRoofs.TrackStatic(
+                            placement.Hash,
+                            godotWorldTransform,
+                            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(roofBoxScratch));
+                    }
+                }
             }
 
             if (props.CompanionParts(modelPath, out string partsTag) is { Count: > 0 } parts)

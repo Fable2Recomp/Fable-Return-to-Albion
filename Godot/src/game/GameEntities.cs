@@ -922,10 +922,30 @@ public partial class GameEntities : Node3D
             }
         }
         uint heroZone = _heroZone != 0u ? _heroZone : Refii.Models.Engine_ClassicZones.Outdoors;
-        _secondViewZone = Refii.Core.Engine_Views.Split && playerTwo != 0u
-            ? HostBridge.GetEntityLightZone(playerTwo)
-            : heroZone;
+        if (!Refii.Core.Engine_Views.Split || playerTwo == 0u)
+        {
+            _secondViewZone = heroZone;
+            _lastSecondViewZoneAddress = 0u;
+        }
+        else
+        {
+            bool secondZoneDue = playerTwo != _lastSecondViewZoneAddress ||
+                _secondViewZone == 0u ||
+                (_ticks % ReconcileTicks == 0) ||
+                (PlayerTwoPosition is { } p2p && (!_lastSecondViewZonePos.IsFinite() || p2p.DistanceSquaredTo(_lastSecondViewZonePos) > 0.0625f));
+            if (secondZoneDue)
+            {
+                uint queriedTwo = HostBridge.GetEntityLightZone(playerTwo);
+                _secondViewZone = queriedTwo != 0u ? queriedTwo : heroZone;
+                _lastSecondViewZoneAddress = playerTwo;
+                if (PlayerTwoPosition is { } curP2p)
+                {
+                    _lastSecondViewZonePos = curP2p;
+                }
+            }
+        }
         SecondViewZone = _secondViewZone;
+        Refii.Lighting.Engine_LightZones.SecondViewZone = _secondViewZone;
         if (playerTwo == 0u)
         {
             PlayerTwoPosition = null;
@@ -1795,8 +1815,9 @@ public partial class GameEntities : Node3D
 
                 bool dueReconcile = Due(entity.Address, ReconcileTicks);
                 bool zoneChanged = false;
-                if (entity.Changed || created || IsPrincipal(entity.Address) ||
-                    (attachedChild && IsPrincipal(_attachments.ParentOf(entity.Address))) || dueReconcile)
+                if (!Refii.Core.Engine_RendererMode.ClassicActive &&
+                    (entity.Changed || created || IsPrincipal(entity.Address) ||
+                     (attachedChild && IsPrincipal(_attachments.ParentOf(entity.Address))) || dueReconcile))
                 {
                     uint newZone = RefreshEntityLightZone(entity.Address, out uint prevZone);
                     zoneChanged = newZone != prevZone;
@@ -2948,6 +2969,10 @@ public partial class GameEntities : Node3D
     private uint _lastHeroZoneAddress;
 
     private Vector3 _lastHeroZonePos = new(float.NaN, float.NaN, float.NaN);
+
+    private uint _lastSecondViewZoneAddress;
+
+    private Vector3 _lastSecondViewZonePos = new(float.NaN, float.NaN, float.NaN);
 
     /// <summary>
     /// Maps an attached effect's stated placement (<paramref name="effectStated"/>) from its

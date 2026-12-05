@@ -709,7 +709,9 @@ extern "C" {
 /// 249 adds RefiiHostSetStaticOwnedRecords, RefiiHostDrainStaticWorldEvents, and
 ///     RefiiHostClearStaticWorldState for P4A VFS-owned static world sparse lifecycle events.
 /// 250 adds RefiiHostSetRendererMode (P0.1) and RefiiHostGetPlayerStoreGeneration (P0.6).
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 250; }
+/// 251 adds RefiiHostDrainLightStateChanges and RefiiHostDrainSnowPushEvents (P1.5A), and
+///     converts RefiiHostSetRendererMode to a launch-locked write-once latch.
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 251; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii::hostcore::StaticWorld().SetStaticOwnedRecords(record_hashes, count);
@@ -722,6 +724,19 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainStaticWorldEvents(refii::hostcore::
 
 REFII_HOST_ABI_EXPORT void RefiiHostClearStaticWorldState(void) {
     refii::hostcore::StaticWorld().Clear();
+    refii_bridge_lighting_clear();
+}
+
+/// Drains up to `max_events` sparse light-state change events pushed by guest light setters.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainLightStateChanges(RefiiLightStateChangeEvent* out_events,
+                                                                 uint32_t max_events) {
+    return refii_bridge_lighting_drain_light_states(out_events, max_events);
+}
+
+/// Drains up to `max_events` sparse snow-push events pushed by guest weather msg 24.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainSnowPushEvents(RefiiSnowPushEvent* out_events,
+                                                              uint32_t max_events) {
+    return refii_bridge_lighting_drain_snow_pushes(out_events, max_events);
 }
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSaveRoot(char* output, uint32_t capacity) {

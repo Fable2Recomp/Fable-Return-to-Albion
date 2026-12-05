@@ -166,6 +166,9 @@ public partial class Engine_LightShadowBudget : Node
 		/// <summary>Whether the data states CastShadows.</summary>
 		public bool Authored;
 
+		/// <summary>Whether the light is currently enabled by initial/runtime state (<c>refii_runtime_active</c>).</summary>
+		public bool RuntimeActive;
+
 		/// <summary>The light zone the fixture was resolved into, 0 unresolved.</summary>
 		public uint Zone;
 
@@ -280,6 +283,7 @@ public partial class Engine_LightShadowBudget : Node
 	private const string AuthoredShadowName = Engine_LevelLights.AuthoredShadowMeta;
 	private const string BaseEnergyName = Engine_LevelLights.BaseEnergyMeta;
 	private const string VolumetricFogScaleName = Engine_LevelLights.VolumetricFogScaleMeta;
+	private const string RuntimeActiveName = Engine_LevelLights.RuntimeActiveMeta;
 
 	/// <summary>Current smooth visibility fade factor in [0, 1] for <paramref name="light"/>.</summary>
 	public static float VisibilityFactorOf(Light3D light) =>
@@ -304,6 +308,11 @@ public partial class Engine_LightShadowBudget : Node
 
 	public override void _Process(double delta)
 	{
+		if (Refii.Core.Engine_RendererMode.ClassicActive)
+		{
+			return;
+		}
+
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("lightshadowbudget");
 
 		// One node does a frame's work; the others mounted by other regions walk the same registry.
@@ -843,6 +852,7 @@ public partial class Engine_LightShadowBudget : Node
 					: float.MaxValue;
 				fixture.BaseEnergy = ReadBaseEnergy(light);
 				fixture.Authored = light.HasMeta(AuthoredShadowName) && light.GetMeta(AuthoredShadowName).AsBool();
+				fixture.RuntimeActive = !light.HasMeta(RuntimeActiveName) || light.GetMeta(RuntimeActiveName).AsBool();
 				fixture.Zone = Engine_LightZones.ZoneOf(light);
 				uint cullMask = light.LightCullMask;
 				fixture.IndoorBit = (cullMask & 1u) == 0u;
@@ -1027,17 +1037,24 @@ public partial class Engine_LightShadowBudget : Node
 		{
 			ref Fixture f = ref _fixtures[i];
 			Light3D light = f.Node;
-			bool show = f.VisibleBy != 0;
-			if (classic)
+			bool show = f.VisibleBy != 0 && f.RuntimeActive;
+			if (classic || !f.RuntimeActive)
 			{
 				if (f.Shown || light.Visible)
 				{
 					light.Visible = false;
 					f.Shown = false;
 				}
+				if (f.Casting || light.ShadowEnabled)
+				{
+					light.ShadowOpacity = 0.0f;
+					light.ShadowEnabled = false;
+					f.Casting = false;
+				}
 
 				_visibilityTarget.Remove(light);
 				VisibilityLevel.Remove(light);
+				continue;
 			}
 			else if (f.InFrustumBy == 0)
 			{
@@ -1163,7 +1180,7 @@ public partial class Engine_LightShadowBudget : Node
 		for (int i = 0; i < _count; i++)
 		{
 			ref Fixture f = ref _fixtures[i];
-			if (!f.InTree)
+			if (!f.InTree || !f.RuntimeActive)
 			{
 				continue;
 			}

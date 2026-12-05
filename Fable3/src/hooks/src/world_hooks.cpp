@@ -406,7 +406,9 @@ REX_EXTERN(rex_RenderScene_RemoveObject) {
     refii_bridge_world_quad_removed(id);
   }
   refii_bridge_world_fx_mesh_removed(id);
-  refii_bridge_classic_particle_removed(id);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    refii_bridge_classic_particle_removed(id);
+  }
   // A map table's object (map_table_hooks.cpp): its holder's remove sub_82984740 posts it here.
   refii::fable3::MapTableObjectRemoved(id);
   __imp__rex_RenderScene_RemoveObject(ctx, base);

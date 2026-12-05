@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Godot;
 using Refii.Gdb;
+using Refii.Host;
 using Refii.Level;
 
 namespace Refii.Lighting;
@@ -919,7 +920,8 @@ public static class Engine_LevelLights
 		ulong LightKey,
 		LightPlacement Light,
 		Transform3D Transform,
-		string? EntityName);
+		string? EntityName,
+		uint[]? MemberEntities = null);
 
 	private readonly record struct SyntheticFlameCandidate(
 		uint PlacementHash,
@@ -995,13 +997,19 @@ public static class Engine_LevelLights
 			return false;
 		}
 
+		bool classic = Refii.Core.Engine_RendererMode.ClassicActive;
 		foreach (GdbPlacement placement in placements)
 		{
-			bool hasAuthored = TryRead(placement.Hash, views, out LightPlacement light) && light.Active;
+			bool foundPlacementLight = TryRead(placement.Hash, views, out LightPlacement light);
+			bool hasAuthored = foundPlacementLight && (light.Active || !classic);
 			if (!hasAuthored)
 			{
-				// Placements that lack GraphicAppearanceLightComponent in GDB (e.g. market stall lanterns,
-				// hanging lanterns, wall braziers) but carry visual flame particle attachments.
+				// Placements that lack GraphicAppearanceLightComponent in GDB (or are inactive under
+				// Classic) may still carry visual flame particle attachments.
+				if (foundPlacementLight && classic)
+				{
+					continue;
+				}
 				List<Engine_LevelFx.FxAttachment> fxList = Engine_LevelFx.HuntFxAttachments(placement.Hash, views);
 				if (fxList.Count == 0)
 				{
@@ -1277,7 +1285,7 @@ public static class Engine_LevelLights
 			return false;
 		}
 
-		if (a.CastShadows != b.CastShadows || a.IgnoreZoning != b.IgnoreZoning)
+		if (a.CastShadows != b.CastShadows || a.IgnoreZoning != b.IgnoreZoning || a.Active != b.Active)
 		{
 			return false;
 		}
@@ -1421,14 +1429,17 @@ public static class Engine_LevelLights
 			}
 
 			Vector3 centroid = Vector3.Zero;
+			var memberEntities = new uint[clusterIndices.Count];
 			for (int k = 0; k < clusterIndices.Count; k++)
 			{
-				centroid += resolved[clusterIndices[k]].Transform.Origin;
+				ResolvedLightInstance member = resolved[clusterIndices[k]];
+				centroid += member.Transform.Origin;
+				memberEntities[k] = member.Entity;
 			}
 			centroid /= clusterIndices.Count;
 
 			Transform3D clusterXform = new Transform3D(seedInst.Transform.Basis, centroid);
-			compacted.Add(seedInst with { Transform = clusterXform });
+			compacted.Add(seedInst with { Transform = clusterXform, MemberEntities = memberEntities });
 		}
 
 		resolved.Clear();
@@ -1474,10 +1485,19 @@ public static class Engine_LevelLights
 		resolvedLightHosts = hosts;
 
 		int spawned = 0;
+		bool classic = Refii.Core.Engine_RendererMode.ClassicActive;
 		foreach (ResolvedLightInstance item in resolved)
 		{
 			Light3D node = Build(item.Light, item.Transform, item.EntityName, item.Index, item.Entity);
+			bool runtimeActive = item.Light.Active;
+			node.SetMeta(RuntimeActiveMeta, runtimeActive);
+			node.SetMeta(InitialActiveMeta, runtimeActive);
+			if (classic || !runtimeActive)
+			{
+				node.Visible = false;
+			}
 			container.AddChild(node);
+			RegisterRuntimeLightTarget(item, node);
 			Engine_LightZones.AddLight(node, item.Entity, item.Light.IgnoreZoning);
 			flicker.Add(node, item.Light);
 			lock (FxRegistry)
@@ -1858,6 +1878,214 @@ public static class Engine_LevelLights
 	public const uint IndoorEntityCasterMask = 1u << (IndoorEntityCasterLayer - 1);
 
 	public const string BaseEnergyMeta = "base_energy";
+	public const string RuntimeActiveMeta = "refii_runtime_active";
+	public const string InitialActiveMeta = "refii_initial_active";
+
+	internal sealed class ClusterActiveState
+	{
+		public readonly Dictionary<uint, bool> MemberActive = new();
+
+		public bool SetMemberActive(uint memberHash, bool active)
+		{
+			MemberActive[memberHash] = active;
+			foreach (bool memberOn in MemberActive.Values)
+			{
+				if (memberOn)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	private readonly record struct RuntimeLightTarget(
+		Light3D Node,
+		uint MemberRecordHash,
+		ClusterActiveState? Cluster);
+
+	private static readonly Dictionary<uint, List<RuntimeLightTarget>> RuntimeLightsByRecord = new();
+	private static readonly HostBridge.LightStateChangeEvent[] LightDrainBuffer =
+		new HostBridge.LightStateChangeEvent[64];
+
+	/// <summary>Clears the runtime placed-light toggle index across region teardown.</summary>
+	public static void ResetRuntimeLightIndex() => RuntimeLightsByRecord.Clear();
+
+	internal static void RegisterRuntimeLightForTest(
+		uint recordHash, Light3D node, bool initialActive, uint[]? clusterMembers = null)
+	{
+		node.SetMeta(RuntimeActiveMeta, initialActive);
+		node.SetMeta(InitialActiveMeta, initialActive);
+		if (clusterMembers is { Length: > 1 })
+		{
+			var state = new ClusterActiveState();
+			for (int i = 0; i < clusterMembers.Length; i++)
+			{
+				uint memberHash = clusterMembers[i];
+				state.MemberActive[memberHash] = initialActive;
+				AddRuntimeLightTarget(memberHash, new RuntimeLightTarget(node, memberHash, state));
+			}
+			return;
+		}
+
+		AddRuntimeLightTarget(recordHash, new RuntimeLightTarget(node, recordHash, null));
+	}
+
+	private static void RegisterRuntimeLightTarget(in ResolvedLightInstance item, Light3D node)
+	{
+		if (item.MemberEntities is { Length: > 1 } members)
+		{
+			var state = new ClusterActiveState();
+			var seen = new HashSet<uint>();
+			for (int i = 0; i < members.Length; i++)
+			{
+				uint memberHash = members[i];
+				state.MemberActive[memberHash] = item.Light.Active;
+				if (seen.Add(memberHash))
+				{
+					AddRuntimeLightTarget(memberHash, new RuntimeLightTarget(node, memberHash, state));
+				}
+			}
+			return;
+		}
+
+		if (item.Entity != 0u)
+		{
+			AddRuntimeLightTarget(item.Entity, new RuntimeLightTarget(node, item.Entity, null));
+		}
+	}
+
+	private static void AddRuntimeLightTarget(uint recordHash, RuntimeLightTarget target)
+	{
+		if (recordHash == 0u)
+		{
+			return;
+		}
+		if (!RuntimeLightsByRecord.TryGetValue(recordHash, out List<RuntimeLightTarget>? list))
+		{
+			list = new List<RuntimeLightTarget>(1);
+			RuntimeLightsByRecord[recordHash] = list;
+		}
+		list.Add(target);
+	}
+
+	/// <summary>
+	/// Drains sparse light state change events published by guest hooks (Modern mode only).
+	/// Zero native calls when guest is not running or Modern mode is inactive.
+	/// </summary>
+	public static void PumpRuntimeLightStates()
+	{
+		if (Refii.Core.Engine_RendererMode.ClassicActive || RuntimeLightsByRecord.Count == 0)
+		{
+			return;
+		}
+
+		int drained;
+		while ((drained = HostBridge.DrainLightStateChanges(LightDrainBuffer)) > 0)
+		{
+			for (int i = 0; i < drained; i++)
+			{
+				ApplyLightStateChange(in LightDrainBuffer[i]);
+			}
+			if (drained < LightDrainBuffer.Length)
+			{
+				break;
+			}
+		}
+	}
+
+	/// <summary>
+	/// Applies one guest light state change to matching placed Godot <see cref="Light3D"/> node(s),
+	/// handling clustered point lights and Freeze View locks safely.
+	/// </summary>
+	public static bool ApplyLightStateChange(in HostBridge.LightStateChangeEvent ev)
+	{
+		if (ev.RecordHash == 0u ||
+			!RuntimeLightsByRecord.TryGetValue(ev.RecordHash, out List<RuntimeLightTarget>? targets))
+		{
+			return false;
+		}
+
+		bool reqActive = ev.Active != 0;
+		bool hasColor = (ev.Flags & HostBridge.LightStateChangeEvent.HasColorFlag) != 0;
+		bool hasRadius = (ev.Flags & HostBridge.LightStateChangeEvent.HasRadiusFlag) != 0 &&
+		                 float.IsFinite(ev.Radius) && ev.Radius > 0.01f;
+		bool anyApplied = false;
+		bool metaChanged = false;
+
+		for (int i = targets.Count - 1; i >= 0; i--)
+		{
+			RuntimeLightTarget target = targets[i];
+			Light3D node = target.Node;
+			if (!GodotObject.IsInstanceValid(node))
+			{
+				targets.RemoveAt(i);
+				continue;
+			}
+
+			bool effectiveActive = reqActive;
+			if (target.Cluster is { } cluster)
+			{
+				effectiveActive = cluster.SetMemberActive(target.MemberRecordHash, reqActive);
+			}
+
+			bool prevActive = !node.HasMeta(RuntimeActiveMeta) || node.GetMeta(RuntimeActiveMeta).AsBool();
+			if (prevActive != effectiveActive)
+			{
+				node.SetMeta(RuntimeActiveMeta, effectiveActive);
+				metaChanged = true;
+			}
+
+			if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId()))
+			{
+				if (node.Visible != effectiveActive)
+				{
+					node.Visible = effectiveActive;
+				}
+				if (!effectiveActive && node.ShadowEnabled)
+				{
+					node.ShadowEnabled = false;
+					node.ShadowOpacity = 0.0f;
+				}
+			}
+
+			if (hasColor)
+			{
+				Engine_LightColour.Apply(node, new Color(ev.ColorR, ev.ColorG, ev.ColorB));
+			}
+
+			if (hasRadius)
+			{
+				node.SetMeta(RawRangeMeta, ev.Radius);
+				ComputeEffectiveLightValues(node, out float newEnergy, out float newAuthoredRange);
+				float scaled = newAuthoredRange * RangeScale;
+				if (node is OmniLight3D omni)
+				{
+					omni.OmniRange = scaled;
+				}
+				else if (node is SpotLight3D spot)
+				{
+					spot.SpotRange = scaled;
+				}
+				Engine_LightTable.SetStatedRange(node, scaled);
+				UpdateSoftCoreMetas(node, scaled);
+				node.LightEnergy = newEnergy;
+				metaChanged = true;
+			}
+
+			anyApplied = true;
+		}
+
+		if (targets.Count == 0)
+		{
+			RuntimeLightsByRecord.Remove(ev.RecordHash);
+		}
+		if (metaChanged)
+		{
+			BumpLightMetaGeneration();
+		}
+		return anyApplied;
+	}
 
 	/// <summary>
 	/// Bumped whenever a placed light's stated values change in place — its base energy, its
@@ -2054,9 +2282,12 @@ public static class Engine_LevelLights
 		}
 		UpdateSoftCoreMetas(node, scaledInitialRange);
 		// The component as authored, for the classic light list where no guest states one.
-		Refii.Models.Engine_ClassicPlacedLights.Stamp(node, light.ColourLinear, light.Intensity, light.Range,
-			light.Type == LightTypeSpot, light.HalfAngleRadians, light.FadeDistance, light.FadeRange,
-			light.FlickerBrightnessRange, light.FlickerRadiusRange, light.FlickerRate, light.CastShadows);
+		if (Refii.Core.Engine_RendererMode.ClassicActive)
+		{
+			Refii.Models.Engine_ClassicPlacedLights.Stamp(node, light.ColourLinear, light.Intensity, light.Range,
+				light.Type == LightTypeSpot, light.HalfAngleRadians, light.FadeDistance, light.FadeRange,
+				light.FlickerBrightnessRange, light.FlickerRadiusRange, light.FlickerRate, light.CastShadows);
+		}
 		Engine_LightColour.Apply(node, colour);
 
 		// The remaster's `placed_light_scale` (and `building_interior_light_scale`).
@@ -2072,8 +2303,8 @@ public static class Engine_LevelLights
 		node.ShadowOpacity = 0.0f;
 		node.SetMeta(AuthoredShadowMeta, light.CastShadows);
 		node.ShadowCasterMask = CasterMaskOf(
-			includeDynamicEntities: !Refii.Models.Engine_ClassicMaterial.Active && !light.IsFloatingAmbient,
-			includeStaticWorld: Refii.Models.Engine_ClassicMaterial.Active);
+			includeDynamicEntities: !Refii.Core.Engine_RendererMode.ClassicActive && !light.IsFloatingAmbient,
+			includeStaticWorld: Refii.Core.Engine_RendererMode.ClassicActive);
 		ApplyShadowTuning(node);
 
 		// Dynamic GI injection avoids Godot 4's SDFGI static-light scroll accumulation bug

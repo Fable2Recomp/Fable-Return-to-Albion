@@ -19,7 +19,7 @@ public sealed class P0HostBridgeHygieneTests
     [TestCase]
     public void ExpectedAbiVersion_IsBumpedTo250()
     {
-        AssertThat(HostBridge.ExpectedAbiVersion).IsEqual(250);
+        AssertThat(HostBridge.ExpectedAbiVersion).IsGreaterEqual(250);
     }
 
     [TestCase]

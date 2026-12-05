@@ -404,8 +404,7 @@ public static class Engine_RemasterMagicCircle
 
 	/// <summary>
 	/// Evaluates whether the remaster magic circle enhancement is enabled for the given config and
-	/// renderer state. Defaults to <c>materials_modernized</c> when <c>fx_remaster_magic_circle</c>
-	/// is not explicitly set, and is strictly off whenever Classic materials are active.
+	/// renderer state. Strictly off whenever Classic materials are active, and defaults to on in Modern mode.
 	/// </summary>
 	public static bool ResolveEnabled(
 		IReadOnlyDictionary<string, string>? config,
@@ -425,11 +424,10 @@ public static class Engine_RemasterMagicCircle
 
 		if (config is null)
 		{
-			return Engine_TexSettings.Modernized;
+			return true;
 		}
 
-		bool modernizedDefault = Refii.Core.Engine_RefiiConfig.Bool(config, Engine_TexSettings.ModernizedKey, true);
-		return Refii.Core.Engine_RefiiConfig.Bool(config, SettingKey, modernizedDefault);
+		return Refii.Core.Engine_RefiiConfig.Bool(config, SettingKey, true);
 	}
 
 	public static void Configure(IReadOnlyDictionary<string, string> config)
@@ -443,7 +441,7 @@ public static class Engine_RemasterMagicCircle
 		}
 	}
 
-	public static bool Active => !Engine_ClassicMaterial.Active && (_configured ? _enabled : Engine_TexSettings.Modernized);
+	public static bool Active => !Engine_ClassicMaterial.Active && (!_configured || _enabled);
 
 	/// <summary>
 	/// Pure geometric solver: extracts the live world center, horizontal radius, and 96-bin terrain

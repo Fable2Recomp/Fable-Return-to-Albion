@@ -46,17 +46,24 @@ public partial class Engine_ModernMist : Node3D
         public bool HiZHidden;
     }
 
-    private readonly float[] _raw = new float[MaxVolumes * Refii.Host.HostBridge.ClassicMistStride];
-    private readonly Refii.Models.Engine_ClassicMist.Volume _volume = new();
     private readonly List<DrawnMist> _drawn = new();
     private Shader? _shader;
-    private bool _pumpedOnce;
+
+    private static readonly List<Refii.Models.Engine_ClassicMist.Volume> _levelVolumes = new();
+    private static int _levelVolumesVersion;
+    private static float _groundMistStrength = 1f;
+    private static int _strengthVersion;
+    private int _appliedVolumesVersion = -1;
+    private int _appliedStrengthVersion = -1;
 
     /// <summary>The live instance.</summary>
     public static Engine_ModernMist? Instance { get; private set; }
 
     /// <summary>Volumes drawn at the last pump.</summary>
     public int Drawn { get; private set; }
+
+    /// <summary>True when at least one Modern mist volume is active (single fog-writer authority input).</summary>
+    public static bool HasActiveVolumes => (Instance?.Drawn ?? 0) > 0;
 
     /// <summary>Currently active non-culled mist volumes (telemetry).</summary>
     public static int ActiveMistVolumes { get; private set; }
@@ -146,21 +153,101 @@ public partial class Engine_ModernMist : Node3D
         return mist;
     }
 
-    /// <summary>Follows the guest's mist objects and advances host noise phases. Main thread, once a frame.</summary>
+    /// <summary>
+    /// Replaces runtime VFS mist volumes for the loaded region (displacing Classic <c>GetClassicMists</c>).
+    /// </summary>
+    public static void SetLevelVolumes(IReadOnlyList<MistVolume>? volumes)
+    {
+        _levelVolumes.Clear();
+        if (volumes is not null)
+        {
+            int limit = System.Math.Min(volumes.Count, MaxVolumes);
+            for (int i = 0; i < limit; i++)
+            {
+                MistVolume src = volumes[i];
+                _levelVolumes.Add(FromMistFileVolume(src));
+            }
+        }
+        _levelVolumesVersion++;
+    }
+
+    internal static Refii.Models.Engine_ClassicMist.Volume FromMistFileVolume(MistVolume src)
+    {
+        float x0 = src.BoxMin[0];
+        float y0 = src.BoxMin[1];
+        float z0 = src.BoxMin[2];
+        float x1 = x0 + src.BoxSize[0];
+        float y1 = y0 + src.BoxSize[1];
+        float z1 = z0 + src.BoxSize[2];
+        float minX = Mathf.Min(x0, x1);
+        float maxX = Mathf.Max(x0, x1);
+        float minY = Mathf.Min(y0, y1);
+        float maxY = Mathf.Max(y0, y1);
+        float minZ = Mathf.Min(z0, z1);
+        float maxZ = Mathf.Max(z0, z1);
+        float extX = Mathf.Abs(src.BoxSize[0]);
+        float extY = Mathf.Abs(src.BoxSize[1]);
+        float extZ = Mathf.Abs(src.BoxSize[2]);
+        float speed = Mathf.Abs(src.GenScalar2) > 1e-6f
+            ? src.GenScalar2
+            : Mathf.Sqrt((src.ScrollU * src.ScrollU) + (src.ScrollV * src.ScrollV));
+        return new Refii.Models.Engine_ClassicMist.Volume
+        {
+            Min = new Vector3(minX, minY, minZ),
+            Max = new Vector3(maxX, maxY, maxZ),
+            Origin = new Vector3(minX, minY, minZ),
+            Extents = new Vector3(extX, extY, extZ),
+            Colour = new Vector3(src.Colour[0], src.Colour[1], src.Colour[2]),
+            Density = src.Density,
+            NoiseOffset = Mathf.Clamp(src.GenScalar1, 0f, 1f),
+            Speed = speed,
+            TilingX = src.PackedX > 0f ? src.PackedX : 1f,
+            TilingY = src.PackedY > 0f ? src.PackedY : 1f,
+            Weight = 1f,
+            Inv316 = src.Reciprocal,
+            Remap352 = new Vector4(
+                extX > 1e-3f ? 1f / extX : 1f,
+                extY > 1e-3f ? 1f / extY : 1f,
+                extX > 1e-3f ? -minX / extX : 0f,
+                extY > 1e-3f ? -minY / extY : 0f),
+        };
+    }
+
+    /// <summary>Updates the host WeatherTheme <c>GroundMistStrength</c> multiplier cleanly.</summary>
+    public static void SetGroundMistStrength(float strength)
+    {
+        float clamped = float.IsFinite(strength) ? Mathf.Max(strength, 0f) : 1f;
+        if (Mathf.Abs(clamped - _groundMistStrength) > 1e-4f)
+        {
+            _groundMistStrength = clamped;
+            _strengthVersion++;
+        }
+    }
+
+    internal static float CurrentFarDistanceMetres() =>
+        Mathf.Max(
+            Refii.Lighting.Engine_LevelLighting.VolumetricFogEndMetres,
+            Mathf.Max(
+                Refii.Lighting.Engine_VolumetricLightShafts.MaxFogRangeMetres,
+                Refii.Lighting.Engine_LightShadowBudget.MaxLightDistance));
+
+    /// <summary>Applies VFS mist volumes and advances host noise phases. Main thread, once a frame.</summary>
     public void Pump(double worldDelta = 0.0)
     {
-        if (!_pumpedOnce || Refii.Core.Engine_GuestFrame.Changed)
+        if (_appliedVolumesVersion != _levelVolumesVersion ||
+            _appliedStrengthVersion != _strengthVersion)
         {
-            _pumpedOnce = true;
+            _appliedVolumesVersion = _levelVolumesVersion;
+            _appliedStrengthVersion = _strengthVersion;
 
-            Engine_GuestAtmosphere.Read();
-            int count = System.Math.Min((int)Refii.Host.HostBridge.GetClassicMists(_raw), MaxVolumes);
-            _shader ??= GD.Load<Shader>(ShaderPath);
-            float strength = Engine_GuestAtmosphere.MistStrength;
-            int stride = Refii.Host.HostBridge.ClassicMistStride;
+            int count = System.Math.Min(_levelVolumes.Count, MaxVolumes);
+            if (count > 0)
+            {
+                _shader ??= GD.Load<Shader>(ShaderPath);
+            }
+            float strength = _groundMistStrength;
             for (int i = 0; i < count; i++)
             {
-                Refii.Models.Engine_ClassicMist.Read(_raw, i * stride, _volume);
                 if (i >= _drawn.Count)
                 {
                     var material = new ShaderMaterial { Shader = _shader };
@@ -174,45 +261,35 @@ public partial class Engine_ModernMist : Node3D
                     AddChild(node);
                     _drawn.Add(new DrawnMist { Node = node, Material = material });
                 }
-                Place(_drawn[i], _volume, strength);
+                Place(_drawn[i], _levelVolumes[i], strength);
             }
             for (int i = count; i < _drawn.Count; i++)
             {
-                if (!_drawn[i].Applied || _drawn[i].Visible)
+                DrawnMist excess = _drawn[i];
+                if (excess.VisibilitySlot >= 0)
                 {
-                    _drawn[i].Node.Visible = false;
-                    _drawn[i].Visible = false;
-                    _drawn[i].Applied = true;
+                    Refii.Core.Engine_VisibilityOracle.Unregister(excess.VisibilitySlot);
+                    excess.VisibilitySlot = -1;
+                }
+                if (!excess.Applied || excess.Visible)
+                {
+                    if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(excess.Node.GetInstanceId()))
+                    {
+                        excess.Node.Visible = false;
+                    }
+                    excess.Visible = false;
+                    excess.HiZHidden = false;
+                    excess.Applied = true;
                 }
             }
 
             if (count != Drawn)
             {
+                int prevDrawn = Drawn;
                 Drawn = count;
-                // The level's baked mist stands aside while the guest states its own set.
-                if (Engine_LevelScene.BakedMist is { } baked && GodotObject.IsInstanceValid(baked))
+                if ((prevDrawn == 0) != (count == 0))
                 {
-                    baked.Visible = count == 0;
-                }
-                if (count != 0 && Engine_SkyEnvironmentNode.Current?.Environment is { } environment)
-                {
-                    bool worldVolumetric = Refii.Lighting.Engine_LightingFrame.ModernModel &&
-                                           Refii.Lighting.Engine_LightingFrame.VolumetricFogEnabled;
-                    environment.VolumetricFogEnabled = true;
-                    if (!worldVolumetric)
-                    {
-                        // The volumes are the only fog when world volumetric fog is off; global density stays at zero.
-                        environment.VolumetricFogDensity = 0f;
-                    }
-                }
-                else if (count == 0 && Engine_SkyEnvironmentNode.Current?.Environment is { } envOff)
-                {
-                    bool worldVolumetric = Refii.Lighting.Engine_LightingFrame.ModernModel &&
-                                           Refii.Lighting.Engine_LightingFrame.VolumetricFogEnabled;
-                    if (!worldVolumetric)
-                    {
-                        envOff.VolumetricFogEnabled = false;
-                    }
+                    Engine_SkyEnvironmentNode.Current?.RefreshFogState();
                 }
             }
         }
@@ -283,7 +360,10 @@ public partial class Engine_ModernMist : Node3D
         bool shown = size.X > 0.01f && size.Y > 0.01f && size.Z > 0.01f && v.Density > 0f;
         if (!entry.Applied || entry.Visible != shown)
         {
-            entry.Node.Visible = shown;
+            if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(entry.Node.GetInstanceId()))
+            {
+                entry.Node.Visible = shown;
+            }
             entry.Visible = shown;
         }
         if (!shown)
@@ -300,6 +380,9 @@ public partial class Engine_ModernMist : Node3D
 
         Vector3 pos = (min + max) * 0.5f;
         Vector3 padHalf = (size * 0.5f) + Vector3.One;
+        bool boundsDirty = !entry.Applied ||
+                           entry.Position.DistanceSquaredTo(pos) > 1e-4f ||
+                           entry.Size.DistanceSquaredTo(size) > 1e-4f;
         if (entry.VisibilitySlot < 0)
         {
             entry.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
@@ -307,9 +390,9 @@ public partial class Engine_ModernMist : Node3D
                 pos,
                 padHalf,
                 nearGuardMetres: 10.0f,
-                farDistanceMetres: 250.0f);
+                farDistanceMetres: CurrentFarDistanceMetres());
         }
-        else
+        else if (boundsDirty)
         {
             Refii.Core.Engine_VisibilityOracle.UpdateBounds(entry.VisibilitySlot, pos, padHalf, 10.0f);
         }

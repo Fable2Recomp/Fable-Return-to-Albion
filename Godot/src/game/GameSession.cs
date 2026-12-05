@@ -77,7 +77,6 @@ public partial class GameSession : Node
 	private System.Collections.Generic.IReadOnlySet<uint>? _aheadSizes;
 
 	private volatile bool _driving;
-	private bool? _pushedClassicMode;
 	private long _steps;
 	private volatile bool _stopping;
 	private volatile bool _stoppedByWorker;
@@ -190,6 +189,7 @@ public partial class GameSession : Node
 	public override void _Ready()
 	{
 		Current = this;
+		Refii.Core.Engine_RendererMode.Latch();
 
 		// Frame lifecycle boundaries: FrameStart (priority int.MinValue) samples GPU passes,
 		// clocks, and advances FramePhases.FrameIndex; FrameEnd (priority int.MaxValue) marks frame end.
@@ -352,7 +352,8 @@ public partial class GameSession : Node
 			return;
 		}
 
-		SyncRendererModeToNative(force: true);
+		Refii.Core.Engine_RendererMode.Latch();
+		HostBridge.SetRendererMode(Refii.Core.Engine_RendererMode.ClassicActive);
 
 		// Synchronous (loads the XEX, runs guest init) and on the main thread: SDL requires it.
 		GD.Print("[game] initialising guest...");
@@ -433,7 +434,8 @@ public partial class GameSession : Node
 					$"Host bridge ABI {abi?.ToString() ?? "unavailable"}, expected {HostBridge.ExpectedAbiVersion}");
 			}
 
-			SyncRendererModeToNative(force: true);
+			Refii.Core.Engine_RendererMode.Latch();
+			HostBridge.SetRendererMode(Refii.Core.Engine_RendererMode.ClassicActive);
 
 			Engine_TickClock.HostOwnsClock = false;
 			Engine_TickClock.UseStatedClock = true;
@@ -554,31 +556,19 @@ public partial class GameSession : Node
 
 	private double _classicStatusTimer;
 
-	private void SyncRendererModeToNative(bool force = false)
-	{
-		bool classic = Refii.Models.Engine_ClassicMaterial.Active;
-		if (!force && _pushedClassicMode == classic)
-		{
-			return;
-		}
-
-		_pushedClassicMode = classic;
-		HostBridge.SetRendererMode(classic);
-	}
-
 	private void session_processBody(double delta)
 	{
 		GameCrashContext.Tick(this, delta);
-		SyncRendererModeToNative();
 
 		// The mods' settings, abilities and errors, and their godot/*.gd scripts under this node.
 		Refii.Mods.ModFrame.Pump(this, Refii.Host.HostBridge.IsGuestUp, _driving);
 
-		// The views drawn this frame (split screen's two cameras), for the feeds that follow a camera.
-		Refii.Models.Engine_ClassicViews.Begin(GetViewport()?.GetCamera3D());
+		// Canonical primary view respecting Freeze View (refii-culling / Engine_Views.Primary).
+		Camera3D? primaryCamera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
+		Refii.Models.Engine_ClassicViews.Begin(primaryCamera);
 
-		// The modern renderer's decals: the guest's stated ring as Godot decals.
-		if (!Refii.Models.Engine_ClassicMaterial.Active && Refii.Host.HostBridge.IsGuestUp)
+		// The modern renderer's state: decals, VFS mist, light zones/toggles, host sky overlays, roofs, and FX.
+		if (!Refii.Core.Engine_RendererMode.ClassicActive && Refii.Host.HostBridge.IsGuestUp)
 		{
 			using (Refii.Core.Engine_FramePhases.Measure("session.modern"))
 			{
@@ -588,16 +578,15 @@ public partial class GameSession : Node
 				Refii.Lighting.Engine_LightZones.Pump();
 				if (guestFrame)
 				{
-					// The guest's live theme block: its texture slots give the modern dome its overlays.
-					Refii.Models.Engine_ClassicTheme.Pump();
+					Refii.Lighting.Engine_LevelLights.PumpRuntimeLightStates();
 					Refii.Level.Engine_SkyOverlay.Pump();
 				}
-				if (GetViewport()?.GetCamera3D() is { } modernEye)
+				if (primaryCamera is { } modernEye)
 				{
 					// The roofs around every view's eye: a drop under any of them is dry in either view.
 					Refii.Level.Engine_RoofCut.Pump(modernEye.GlobalPosition,
 						Refii.Models.Engine_ClassicViews.Count > 1 ? (Vector3?)Refii.Models.Engine_ClassicViews.Eye(1) : null);
-					if (guestFrame)
+					if (guestFrame && Refii.Level.Engine_DynamicSky.Enabled)
 					{
 						Refii.Level.Engine_SnowPushes.Pump();
 					}
@@ -609,12 +598,12 @@ public partial class GameSession : Node
 					Refii.Fx.Engine_FxMeshTwins.Instance?.Pump(modernEye);
 					Refii.Fx.FableFx.GuestMeshTwins = Refii.Fx.Engine_FxMeshTwins.FeedLive;
 					// SEPARATION OF CONCERNS BETWEEN MODERN AND CLASSIC PARTICLE SYSTEMS:
-					// - Modern mode (!Engine_ClassicMaterial.Active) uses FableFx + Engine_FxSystem exclusively
+					// - Modern mode (!ClassicActive) uses FableFx + Engine_FxSystem exclusively
 					//   across the entire 0..200m range (simulated at 30 Hz with GPU sub-step interpolation and
 					//   unclamped linear HDR colours).
-					// - Classic mode (Engine_ClassicMaterial.Active) uses Engine_ClassicParticles exclusively,
+					// - Classic mode (ClassicActive) uses Engine_ClassicParticles exclusively,
 					//   pumped below via Engine_ClassicPath.Pump.
-					// Keeping the two runtime systems separate by renderer mode avoids split-brain 50m handoffs
+					// Keeping the two runtime systems separate by launch-locked renderer mode prevents cross-pipeline bleed
 					// while sharing pure static math/table helpers on Engine_FxSystem.
 					Refii.Models.Engine_ModernFur.Pump(modernEye);
 					if (guestFrame)
@@ -632,10 +621,9 @@ public partial class GameSession : Node
 		}
 
 		// The classic renderer's frame constants: registered once, pushed when they changed.
-		if (Refii.Models.Engine_ClassicMaterial.Active)
+		if (Refii.Core.Engine_RendererMode.ClassicActive)
 		{
-			Camera3D? camera = GetViewport()?.GetCamera3D();
-			Refii.Models.Engine_ClassicPath.Pump(this, camera, GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920f, 1080f));
+			Refii.Models.Engine_ClassicPath.Pump(this, primaryCamera, GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920f, 1080f));
 
 			// The path's liveness, every ten seconds: which feeds ran and what they drew.
 			_classicStatusTimer += delta;

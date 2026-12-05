@@ -105,10 +105,43 @@ void refii_bridge_ensure_alternate_signal_stack(void);
 // 0 off, 1 on. Read by the DrawScene hook; the state is in src/core/guest_render_state.cpp.
 int32_t refii_bridge_guest_render_override(void);
 
-// Renderer mode switch (0 = Modern, 1 = Classic): set by the host on boot and mode toggle;
-// payload hooks skip Classic-only scene/particle work when Modern is active.
+// Renderer mode switch (0 = Modern, 1 = Classic): latched once per game session by the host
+// before guest boot so payload hooks can safely skip Classic-only scene/particle work in Modern.
 int32_t refii_bridge_is_classic_renderer(void);
 void refii_bridge_set_classic_renderer(int32_t classic);
+int32_t refii_bridge_is_renderer_mode_latched(void);
+void refii_bridge_reset_classic_renderer_for_test(void);
+
+// Sparse Modern lighting & snow-push event streams (src/runtime/src/core/stated_lighting_world.cpp).
+// ABI-safe POD records exported to hostcore via RefiiHostDrainLightStateChanges /
+// RefiiHostDrainSnowPushEvents.
+typedef struct RefiiLightStateChangeEvent {
+  uint32_t record_hash;
+  uint32_t entity_addr;
+  uint8_t active;
+  uint8_t flags;
+  uint16_t reserved;
+  float r;
+  float g;
+  float b;
+  float radius;
+} RefiiLightStateChangeEvent;
+
+#define REFII_LIGHT_EVENT_HAS_COLOR 1u
+#define REFII_LIGHT_EVENT_HAS_RADIUS 2u
+
+typedef struct RefiiSnowPushEvent {
+  float clock_seconds;
+  float slots[72];
+} RefiiSnowPushEvent;
+
+void refii_bridge_lighting_push_light_state(const RefiiLightStateChangeEvent* ev);
+uint32_t refii_bridge_lighting_drain_light_states(RefiiLightStateChangeEvent* out_events,
+                                                  uint32_t max_events);
+void refii_bridge_lighting_push_snow_pushes(const RefiiSnowPushEvent* ev);
+uint32_t refii_bridge_lighting_drain_snow_pushes(RefiiSnowPushEvent* out_events,
+                                                 uint32_t max_events);
+void refii_bridge_lighting_clear(void);
 
 // Monotonic generation bumped whenever any player store entry or ownership changes.
 uint32_t refii_bridge_player_store_generation(void);

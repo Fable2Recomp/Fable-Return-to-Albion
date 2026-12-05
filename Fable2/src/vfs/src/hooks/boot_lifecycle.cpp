@@ -923,8 +923,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
 
   if (refii_bridge_is_classic_renderer() != 0) {
     StateDrawnLights(base, ctx.r3.u32);
-  } else {
-    ClearDrawnLightsOnEngineThread();
   }
 
   // THE TWO QUESTIONS THE DRAW USED TO ANSWER, ANSWERED BY THE HOST. Nothing in the guest

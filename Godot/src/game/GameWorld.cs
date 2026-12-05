@@ -2195,6 +2195,11 @@ public partial class GameWorld : Node3D
 		Refii.Models.Engine_ClassicLoad.Abandon();
 		Refii.Models.Engine_ClassicVertexBakes.Clear();
 		Refii.Models.Engine_ClassicPrtRows.Clear();
+		Refii.Level.Engine_ModernMist.SetLevelVolumes(null);
+		Refii.Level.Engine_BuildingVolumes.Clear();
+		Refii.Level.Engine_ClassicRoofs.ClearStatic();
+		Refii.Lighting.Engine_LevelLights.ResetRuntimeLightIndex();
+		Refii.Level.Engine_WeatherShelter.Reset();
 		if (_entities is { } tornDown)
 		{
 			tornDown.LoadHold = false;

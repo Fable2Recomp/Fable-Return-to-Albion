@@ -504,8 +504,8 @@ public partial class Engine_ShaderWarmup : Node
 			}
 
 			// Only the surface shader set this process draws (and dynamic weather shaders only when
-			// dynamic weather is enabled).
-			if (ShouldWarmShader(full, Refii.Level.Engine_DynamicSky.Enabled))
+			// dynamic weather is enabled in Modern mode).
+			if (ShouldWarmShader(full, Refii.Level.Engine_DynamicSky.Enabled, Refii.Core.Engine_RendererMode.ClassicActive))
 			{
 				_paths.Add(full);
 			}
@@ -518,14 +518,53 @@ public partial class Engine_ShaderWarmup : Node
 	public static bool IsDynamicWeatherShader(string path) =>
 		path.Replace('\\', '/').Contains("/level/environment/dynamic/", System.StringComparison.Ordinal);
 
+	/// <summary>True for shaders exclusive to the Modern pipeline.</summary>
+	public static bool IsModernPipelineShader(string path)
+	{
+		string p = path.Replace('\\', '/');
+		return p.Contains("/material/standard_material", System.StringComparison.Ordinal) ||
+			p.EndsWith("/material/families/tree_canopy.gdshader", System.StringComparison.Ordinal) ||
+			p.Contains("/material/fur_shell", System.StringComparison.Ordinal) ||
+			p.EndsWith("/material/tree_cards.gdshader", System.StringComparison.Ordinal) ||
+			p.EndsWith("/level/environment/modern_mist.gdshader", System.StringComparison.Ordinal) ||
+			p.EndsWith("/level/environment/sky.gdshader", System.StringComparison.Ordinal) ||
+			p.EndsWith("/level/environment/weather.gdshader", System.StringComparison.Ordinal) ||
+			p.EndsWith("/level/water/water.gdshader", System.StringComparison.Ordinal) ||
+			p.Contains("/fx/fx_particle", System.StringComparison.Ordinal) ||
+			p.EndsWith("/fx/fx_mesh_disp.gdshader", System.StringComparison.Ordinal) ||
+			p.EndsWith("/fx/fx_magic_circle_remaster.gdshader", System.StringComparison.Ordinal);
+	}
+
+	/// <summary>True for shaders exclusive to the Classic pipeline.</summary>
+	public static bool IsClassicPipelineShader(string path) =>
+		path.Replace('\\', '/').Contains("/material/classic_caster_depth", System.StringComparison.Ordinal);
+
 	/// <summary>
 	/// Returns whether <paramref name="path"/> should be pre-warmed at startup for this process.
-	/// Dynamic sky/weather shaders are skipped whenever dynamic weather is disabled.
+	/// Dynamic sky/weather shaders are skipped whenever dynamic weather is disabled, and
+	/// Modern/Classic pipeline-exclusive shaders are filtered by launch-locked mode.
 	/// </summary>
-	public static bool ShouldWarmShader(string path, bool dynamicWeatherEnabled) =>
-		path.EndsWith(".gdshader", System.StringComparison.Ordinal) &&
-		!Engine_ShaderVariant.SkipWarm(path) &&
-		(dynamicWeatherEnabled || !IsDynamicWeatherShader(path));
+	public static bool ShouldWarmShader(string path, bool dynamicWeatherEnabled, bool classicActive = false)
+	{
+		if (!path.EndsWith(".gdshader", System.StringComparison.Ordinal) ||
+		    Engine_ShaderVariant.SkipWarm(path))
+		{
+			return false;
+		}
+		if (!dynamicWeatherEnabled && IsDynamicWeatherShader(path))
+		{
+			return false;
+		}
+		if (classicActive && IsModernPipelineShader(path))
+		{
+			return false;
+		}
+		if (!classicActive && IsClassicPipelineShader(path))
+		{
+			return false;
+		}
+		return true;
+	}
 
 	/// <summary>The backdrop behind the preparation text — the seal art, our own, shipped with
 	/// the app rather than read from the banks, which are still mounting while this is up.</summary>

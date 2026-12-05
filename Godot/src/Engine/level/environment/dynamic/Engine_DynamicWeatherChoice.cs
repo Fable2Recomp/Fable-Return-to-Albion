@@ -80,9 +80,13 @@ public static class Engine_DynamicWeatherChoice
         _stated = statement[(bar + 1)..];
     }
 
-    /// <summary>Once a frame, drawn or not.</summary>
+    /// <summary>Once a frame, drawn or not in Modern mode (disabled under Classic).</summary>
     public static void Tick(float delta)
     {
+        if (Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return;
+        }
         delta = float.IsFinite(delta) ? MathF.Max(delta, 0f) : 0f;
         string token;
         float blend = Engine_DynamicSky.BlendSeconds;
