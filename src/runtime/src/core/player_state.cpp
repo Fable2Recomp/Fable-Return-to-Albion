@@ -42,6 +42,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+std::atomic<uint32_t> g_player_store_gen{1u};
+
 constexpr size_t kMaxKeyLength = 128;
 /// A text value's bytes (REFII_MOD_PLAYER_TEXT_MAX): its base64 keeps an entry well inside a datagram.
 constexpr size_t kMaxTextLength = 256;
@@ -531,6 +533,7 @@ void TakeState(State& s, int index, std::string_view head, std::string_view body
   assembly = Assembly{};
   const Entries before = store.entries;
   Rebuild(store);
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   if (SavedDiffer(before, store.entries)) {
     refii_bridge_ui_data_changed();
   }
@@ -587,6 +590,7 @@ void TakeOperations(State& s, int index, std::string_view head, std::string_view
   }
   if (changed) {
     ++store.version;
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
   }
 }
 
@@ -688,6 +692,7 @@ extern "C" void refii_bridge_player_write(int32_t player, const char* key, size_
     }
     Apply(store.entries, op);
     ++store.version;
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
     if (op.saved) {
       refii_bridge_ui_data_changed();
     }
@@ -697,6 +702,7 @@ extern "C" void refii_bridge_player_write(int32_t player, const char* key, size_
   op.seq = ++s.op_seq;
   store.pending.push_back(std::move(op));
   Rebuild(store);
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   if (saved_op) {
     refii_bridge_ui_data_changed();
   }
@@ -724,6 +730,7 @@ extern "C" void refii_bridge_player_write_text(int32_t player, const char* key, 
     }
     Apply(store.entries, op);
     ++store.version;
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
     if (op.saved) {
       refii_bridge_ui_data_changed();
     }
@@ -733,6 +740,7 @@ extern "C" void refii_bridge_player_write_text(int32_t player, const char* key, 
   op.seq = ++s.op_seq;
   store.pending.push_back(std::move(op));
   Rebuild(store);
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   if (saved_op) {
     refii_bridge_ui_data_changed();
   }
@@ -768,11 +776,16 @@ extern "C" void refii_bridge_player_set_owned(uint32_t mask) {
   REXLOG_INFO("Refii player state: this machine plays {}{}", (mask & 1u) != 0u ? "player one " : "",
               (mask & 2u) != 0u ? "player two" : (mask == 0u ? "no player" : ""));
   s.owned = mask;
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   g_owned_mirror.store(mask, std::memory_order_release);
 }
 
 extern "C" uint32_t refii_bridge_player_owned(void) {
   return g_owned_mirror.load(std::memory_order_acquire);
+}
+
+extern "C" uint32_t refii_bridge_player_store_generation(void) {
+  return g_player_store_gen.load(std::memory_order_acquire);
 }
 
 extern "C" void refii_bridge_player_new_hero(int32_t player) {
@@ -790,6 +803,7 @@ extern "C" void refii_bridge_player_new_hero(int32_t player) {
   std::erase_if(entries, [](const auto& item) { return !item.second.saved; });
   if (entries.size() != before) {
     ++s.stores[index].version;
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
   }
 }
 
@@ -812,6 +826,7 @@ extern "C" void refii_bridge_player_clear(int32_t player, int32_t fresh) {
   }
   store.entries.clear();
   ++store.version;
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   REXLOG_INFO("Refii player state: player {}'s values cleared here ({})", player,
               fresh != 0 ? "a new hero" : "the player left");
 }
@@ -860,6 +875,7 @@ extern "C" void refii_bridge_player_load_saved(int32_t player, const char* save_
     store.entries[key] = entry;
   }
   ++store.version;
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   store.trusted = true;
   store.loaded_from = save_name;
   store.blobs.clear();

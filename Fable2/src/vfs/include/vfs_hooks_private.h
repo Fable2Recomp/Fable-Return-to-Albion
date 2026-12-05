@@ -346,6 +346,7 @@ inline void DropDecalsOf(uint32_t twin) { refii_bridge_drop_decals_of(twin); }
 inline void NoteFxMesh(uint32_t descriptor) { refii_bridge_note_fx_mesh(descriptor); }
 inline void DropFxMesh(uint32_t descriptor) { refii_bridge_drop_fx_mesh(descriptor); }
 inline uint32_t FxMeshes(uint32_t* out, uint32_t capacity) { return refii_bridge_fx_meshes(out, capacity); }
+inline uint32_t FxMeshCount() { return refii_bridge_fx_mesh_count(); }
 inline void NoteTwinAlpha(uint32_t handle, uint32_t alpha_bits) { refii_bridge_note_twin_alpha(handle, alpha_bits); }
 inline void NoteTwinTint(uint32_t handle, const uint32_t* tint) { refii_bridge_note_twin_tint(handle, tint); }
 inline void ForgetTwin(uint32_t handle) { refii_bridge_forget_twin(handle); }

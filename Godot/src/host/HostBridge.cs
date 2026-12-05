@@ -23,7 +23,7 @@ public static class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 249;
+	public const int ExpectedAbiVersion = 250;
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetSaveRoot(byte[] output, uint capacity);
@@ -423,7 +423,10 @@ public static class HostBridge
 
 	public static GuestPostOps? GetAnimPostOps(uint entity)
 	{
-		if (entity == 0 || TryGetAbiVersion() is null || !IsGuestUp)
+		if (entity == 0 ||
+			Refii.Core.Engine_Title.Active != Refii.Core.Engine_Title.Fable2 ||
+			TryGetAbiVersion() is null ||
+			!IsGuestUp)
 		{
 			return null;
 		}
@@ -638,7 +641,11 @@ public static class HostBridge
 	/// </summary>
 	public static bool? GetEntityPoseGate(uint entity)
 	{
-		if (entity == 0 || _poseGateMissing || TryGetAbiVersion() is null || !IsGuestUp)
+		if (entity == 0 ||
+			_poseGateMissing ||
+			Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable2 ||
+			TryGetAbiVersion() is null ||
+			!IsGuestUp)
 		{
 			return null;
 		}
@@ -1050,6 +1057,12 @@ public static class HostBridge
 	private static readonly Dictionary<uint, (uint Generation, uint Written, GuestTextureComposite[] Composites)>
 		_entityTextureLayers = new();
 
+	/// <summary>Evicts cached texture-layer composites for a retired guest entity.</summary>
+	public static void ForgetEntityTextureLayers(uint entity) => _entityTextureLayers.Remove(entity);
+
+	/// <summary>Clears all cached texture-layer composites across region teardown.</summary>
+	public static void ClearEntityTextureLayers() => _entityTextureLayers.Clear();
+
 	/// <summary>
 	/// Row kind 3, Fable 3's dye (`sub_827771B0`: command +4 original, +8 "ColourMask" texture,
 	/// +12..15 colour 1, +16 strength 1, +20..23 colour 2, +24 strength 2). The hook stages it as
@@ -1236,6 +1249,9 @@ public static class HostBridge
 		return result;
 	}
 
+	[System.ThreadStatic]
+	private static byte[]? _animMaskScratch;
+
 	public static byte[] GetAnimMask(uint node, out uint skeletonId)
 	{
 		skeletonId = 0;
@@ -1244,14 +1260,16 @@ public static class HostBridge
 			return System.Array.Empty<byte>();
 		}
 
-		var bytes = new byte[MaxBones];
-		uint count = RefiiHostGetAnimMask(node, bytes, (uint)bytes.Length, out skeletonId);
+		byte[] scratch = _animMaskScratch ??= new byte[MaxBones];
+		uint count = RefiiHostGetAnimMask(node, scratch, (uint)scratch.Length, out skeletonId);
 		if (count == 0)
 		{
 			return System.Array.Empty<byte>();
 		}
 
-		System.Array.Resize(ref bytes, (int)count);
+		int exact = (int)System.Math.Min(count, (uint)scratch.Length);
+		var bytes = new byte[exact];
+		System.Array.Copy(scratch, bytes, exact);
 		return bytes;
 	}
 
@@ -1275,7 +1293,13 @@ public static class HostBridge
 
 	private static byte[]? _attachmentNames;
 
+	private static readonly ByteStrings SharedUtf8Strings = new(Encoding.UTF8);
+
+	internal static string InternUtf8(byte[] buffer, int at, int length) => SharedUtf8Strings.Get(buffer, at, length);
+
 	private static readonly ByteStrings AttachmentDummies = new(Encoding.ASCII);
+	private static readonly ByteStrings LocomotionNames = new(Encoding.ASCII);
+	private static readonly ByteStrings LevelNames = new(Encoding.UTF8);
 
 	/// <summary>
 	/// Strings decoded from a host byte buffer, kept across reads. The same bone name or sprite
@@ -2130,7 +2154,7 @@ public static class HostBridge
 		}
 
 		distinct = System.Math.Min(distinct, MaxUnknownVtables);
-		unknownVtables = new UnknownPlacement[distinct];
+		unknownVtables = distinct > 0 ? new UnknownPlacement[distinct] : System.Array.Empty<UnknownPlacement>();
 		for (uint i = 0; i < distinct; ++i)
 		{
 			unknownVtables[i] = new UnknownPlacement(pairs[i * 2], pairs[(i * 2) + 1]);
@@ -2219,6 +2243,8 @@ public static class HostBridge
 		{
 			_statedWords?.Clear();
 		}
+		_heroEntityFrame = -1L;
+		_heroEntityCached = 0u;
 	}
 
 	/// <summary>The most bones a character rig is read at. Fable's rigs are well under this.</summary>
@@ -2469,9 +2495,11 @@ public static class HostBridge
 		uint[] w = _locomotionWords;
 
 		int length = System.Array.IndexOf(_locomotionName, (byte)0);
-		string state = length <= 0
-			? string.Empty
-			: System.Text.Encoding.ASCII.GetString(_locomotionName, 0, length);
+		if (length < 0)
+		{
+			length = _locomotionName.Length;
+		}
+		string state = LocomotionNames.Get(_locomotionName, 0, length);
 
 		return new GuestLocomotion(
 			w[0], w[1], w[2],
@@ -5187,7 +5215,13 @@ public static class HostBridge
 		}
 
 		return new LevelChange(
-			Decode(world), Decode(level), Decode(entrance), state, travel, fullLoad != 0);
+			DecodeLevelName(world), DecodeLevelName(level), DecodeLevelName(entrance), state, travel, fullLoad != 0);
+	}
+
+	private static string DecodeLevelName(byte[] buffer)
+	{
+		int length = System.Array.IndexOf(buffer, (byte)0);
+		return LevelNames.Get(buffer, 0, length < 0 ? buffer.Length : length);
 	}
 
 	private static byte[]? _levelWorld;
@@ -5215,7 +5249,8 @@ public static class HostBridge
 			return null;
 		}
 
-		return new CurrentLevel(Decode(world), Decode(level), Decode(entrance), key);
+		return new CurrentLevel(
+			DecodeLevelName(world), DecodeLevelName(level), DecodeLevelName(entrance), key);
 	}
 
 	/// <summary>
@@ -5255,6 +5290,8 @@ public static class HostBridge
 	/// hide every `InitiallyOn` layer. Returns null, not empty, when the native library predates
 	/// ABI 55; empty is a real answer meaning nothing is deactivated.
 	/// </summary>
+	private static uint[]? _layerScratch;
+
 	public static uint[]? GetDeactivatedLayers()
 	{
 		if (_deactivatedLayersMissing)
@@ -5262,7 +5299,7 @@ public static class HostBridge
 			return null;
 		}
 
-		var hashes = new uint[256];
+		uint[] hashes = _layerScratch ??= new uint[256];
 		uint count;
 		try
 		{
@@ -5282,8 +5319,10 @@ public static class HostBridge
 			return System.Array.Empty<uint>();
 		}
 
-		System.Array.Resize(ref hashes, (int)System.Math.Min(count, (uint)hashes.Length));
-		return hashes;
+		int exact = (int)System.Math.Min(count, (uint)hashes.Length);
+		var result = new uint[exact];
+		System.Array.Copy(hashes, result, exact);
+		return result;
 	}
 
 	private static bool _deactivatedLayersMissing;
@@ -5295,15 +5334,22 @@ public static class HostBridge
 	/// </summary>
 	public static uint[] GetActiveLayers()
 	{
-		var hashes = new uint[256];
+		if (TryGetAbiVersion() is null)
+		{
+			return System.Array.Empty<uint>();
+		}
+
+		uint[] hashes = _layerScratch ??= new uint[256];
 		uint count = RefiiHostGetActiveLayers(hashes, (uint)hashes.Length);
 		if (count == 0)
 		{
 			return System.Array.Empty<uint>();
 		}
 
-		System.Array.Resize(ref hashes, (int)System.Math.Min(count, (uint)hashes.Length));
-		return hashes;
+		int exact = (int)System.Math.Min(count, (uint)hashes.Length);
+		var result = new uint[exact];
+		System.Array.Copy(hashes, result, exact);
+		return result;
 	}
 
 	/// <summary>
@@ -7647,17 +7693,27 @@ public static class HostBridge
 	}
 
 	private static byte[]? _modErrorBuffer;
+	private static char[]? _modErrorChars;
 
 	/// <summary>The mods' Lua errors (init and handlers) since the last drain, oldest first.</summary>
 	public static List<string> DrainModErrors()
 	{
 		var errors = new List<string>();
+		DrainModErrors(errors);
+		return errors;
+	}
+
+	/// <summary><see cref="DrainModErrors()"/> into a kept list, replacing what it held. Main thread only.</summary>
+	public static void DrainModErrors(List<string> errors)
+	{
+		errors.Clear();
 		if (TryGetAbiVersion() is null || !IsGuestUp)
 		{
-			return errors;
+			return;
 		}
 
 		_modErrorBuffer ??= new byte[32 * 1024];
+		_modErrorChars ??= new char[System.Text.Encoding.UTF8.GetMaxCharCount(_modErrorBuffer.Length)];
 		try
 		{
 			for (int round = 0; round < 8; round++)
@@ -7668,15 +7724,28 @@ public static class HostBridge
 					break;
 				}
 
-				string text = System.Text.Encoding.UTF8.GetString(_modErrorBuffer, 0, (int)written);
-				errors.AddRange(text.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+				int count = System.Text.Encoding.UTF8.GetChars(_modErrorBuffer, 0, (int)written, _modErrorChars, 0);
+				ReadModErrorLines(_modErrorChars.AsSpan(0, count), errors);
 			}
 		}
 		catch (EntryPointNotFoundException)
 		{
 		}
+	}
 
-		return errors;
+	/// <summary>Splits drained newline-separated error lines without intermediate substring allocations.</summary>
+	internal static void ReadModErrorLines(ReadOnlySpan<char> text, List<string> errors)
+	{
+		while (text.Length != 0)
+		{
+			int end = text.IndexOf('\n');
+			ReadOnlySpan<char> line = end < 0 ? text : text[..end];
+			text = end < 0 ? default : text[(end + 1)..];
+			if (!line.IsEmpty)
+			{
+				errors.Add(new string(line));
+			}
+		}
 	}
 
 	/// <summary>
@@ -7793,20 +7862,34 @@ public static class HostBridge
 	/// <summary>
 	/// The player hero's entity address, or 0 — the handle every hero read resolves first.
 	/// </summary>
+	private static long _heroEntityFrame = -1L;
+	private static uint _heroEntityCached;
+
+	/// <summary>
+	/// The player hero's entity address, or 0 — the handle every hero read resolves first.
+	/// Cached per frame and uses the native null-buffer fast path to skip component reads.
+	/// </summary>
 	public static uint HeroEntityAddress()
 	{
 		if (TryGetAbiVersion() is null || !IsGuestUp)
 		{
+			_heroEntityFrame = -1L;
+			_heroEntityCached = 0u;
 			return 0;
 		}
 
-		// The two buffers are write-only here: this call wants the return value. Per-thread
-		// scratch, because two threads asking at once must not share one; see `_poseTransforms`.
-		uint[] words = _heroVitalWords ??= new uint[17];
-		float[] values = _heroVitalValues ??= new float[20];
+		long frame = Refii.Core.Engine_FramePhases.FrameIndex;
+		if (frame == _heroEntityFrame)
+		{
+			return _heroEntityCached;
+		}
+
 		try
 		{
-			return RefiiHostGetHeroVitals(words, (uint)words.Length, values, (uint)values.Length);
+			uint hero = RefiiHostGetHeroVitals(null, 0u, null, 0u);
+			_heroEntityFrame = frame;
+			_heroEntityCached = hero;
+			return hero;
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -7978,6 +8061,9 @@ public static class HostBridge
 		return worn;
 	}
 
+	[System.ThreadStatic]
+	private static float[]? _screenFadeRgba;
+
 	/// <summary>Reads the live fade. See <see cref="ScreenFade"/>.</summary>
 	public static ScreenFade GetScreenFade()
 	{
@@ -7986,7 +8072,7 @@ public static class HostBridge
 			return default;
 		}
 
-		float[] rgba = new float[4];
+		float[] rgba = _screenFadeRgba ??= new float[4];
 		try
 		{
 			uint address = RefiiHostGetScreenFade(rgba, out float progress, out uint locked);
@@ -10100,6 +10186,44 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern ulong RefiiHostGetControllerReadReceipt(uint userIndex);
+
+	/// <summary>
+	/// States the active renderer pipeline (<c>0</c> = Modern, <c>1</c> = Classic) to the native
+	/// runtime so guest payload hooks skip Classic-only scene/particle work in Modern mode.
+	/// </summary>
+	public static void SetRendererMode(bool classic)
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+
+		RefiiHostSetRendererMode(classic ? 1 : 0);
+	}
+
+	/// <summary>Monotonic player store generation counter; 0 when the native bridge is unavailable.</summary>
+	public static uint GetPlayerStoreGeneration()
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return 0u;
+		}
+
+		try
+		{
+			return RefiiHostGetPlayerStoreGeneration();
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return 0u;
+		}
+	}
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern void RefiiHostSetRendererMode(int classic);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern uint RefiiHostGetPlayerStoreGeneration();
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern int RefiiHostSetGameModulePath(

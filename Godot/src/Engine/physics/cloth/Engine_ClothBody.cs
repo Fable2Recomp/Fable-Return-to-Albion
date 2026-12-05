@@ -551,6 +551,10 @@ public partial class Engine_ClothBody : MeshInstance3D
         _usedBones.Clear();
         _statedPoses.Clear();
         _statedDrawn = UInt128.Zero;
+        _cachedDistanceParent = null;
+        _cachedEntityAddress = 0u;
+        _cachedStatedMaxDistance = DefaultMaxClothDistance;
+        _hasOracleBounds = false;
 
         if (stated)
         {
@@ -703,6 +707,8 @@ public partial class Engine_ClothBody : MeshInstance3D
             Refii.Core.Engine_VisibilityOracle.Unregister(_clothVisibilitySlot);
             _clothVisibilitySlot = -1;
         }
+        _hasOracleBounds = false;
+        _cachedDistanceParent = null;
         lock (Registry)
         {
             Registry.RemoveAll(r => !r.TryGetTarget(out Engine_ClothBody? b) || ReferenceEquals(b, this));
@@ -856,7 +862,9 @@ public partial class Engine_ClothBody : MeshInstance3D
             return;
         }
 
-        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
+        uint entity = _cachedEntityAddress != 0u && ReferenceEquals(_cachedDistanceParent, parent)
+            ? _cachedEntityAddress
+            : (parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u);
         int rows = entity != 0u ? Refii.Host.HostBridge.GetEntityClothPieces(entity, _statedRows) : 0;
         double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
 
@@ -1173,6 +1181,13 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     private bool _wasCulledByOracle;
     private int _clothVisibilitySlot = -1;
+    private bool _hasOracleBounds;
+    private Vector3 _lastOracleCenter;
+    private Vector3 _lastOracleHalfExtents;
+    private float _lastOracleFar;
+    private MeshInstance3D? _cachedDistanceParent;
+    private uint _cachedEntityAddress;
+    private float _cachedStatedMaxDistance = DefaultMaxClothDistance;
 
     private void DampVelocitiesOnWake()
     {
@@ -1253,11 +1268,22 @@ public partial class Engine_ClothBody : MeshInstance3D
                 clothHalf,
                 nearGuardMetres: 1.0f,
                 farDistanceMetres: outerCutoff);
+            _lastOracleCenter = clothCenter;
+            _lastOracleHalfExtents = clothHalf;
+            _lastOracleFar = outerCutoff;
+            _hasOracleBounds = true;
         }
-        else
+        else if (!_hasOracleBounds ||
+            _lastOracleCenter.DistanceSquaredTo(clothCenter) > 1e-8f ||
+            _lastOracleHalfExtents.DistanceSquaredTo(clothHalf) > 1e-8f ||
+            MathF.Abs(_lastOracleFar - outerCutoff) > 1e-4f)
         {
             Refii.Core.Engine_VisibilityOracle.UpdateBounds(
                 _clothVisibilitySlot, clothCenter, clothHalf, nearGuardMetres: 1.0f, farDistanceMetres: outerCutoff);
+            _lastOracleCenter = clothCenter;
+            _lastOracleHalfExtents = clothHalf;
+            _lastOracleFar = outerCutoff;
+            _hasOracleBounds = true;
         }
 
         bool justWokeUp = false;
@@ -1275,7 +1301,7 @@ public partial class Engine_ClothBody : MeshInstance3D
             }
         }
 
-        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
+        uint entity = _cachedEntityAddress;
         int oracleSlot = entity != 0u ? Refii.Game.GameEntities.TryGetVisibilitySlot(entity) : -1;
         if (oracleSlot >= 0)
         {
@@ -1333,13 +1359,25 @@ public partial class Engine_ClothBody : MeshInstance3D
     /// <summary>
     /// The guest's twin+0x128 for this body's entity (<see cref="Refii.Host.HostBridge.GetEntityClothDistance"/>);
     /// <see cref="DefaultMaxClothDistance"/>, the twin constructor's own, where none is stated.
+    /// Cached once per bound parent so display frames never cross Godot meta or P/Invoke repeatedly.
     /// </summary>
-    private static float StatedMaxDistance(MeshInstance3D parent)
+    private float StatedMaxDistance(MeshInstance3D parent)
     {
-        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
-        return entity != 0u && Refii.Host.HostBridge.GetEntityClothDistance(entity, out float stated)
+        if (ReferenceEquals(_cachedDistanceParent, parent) &&
+            (_cachedEntityAddress != 0u || !parent.HasMeta(EntityAddressMeta)))
+        {
+            return _cachedStatedMaxDistance;
+        }
+
+        _cachedDistanceParent = parent;
+        _cachedEntityAddress = parent.HasMeta(EntityAddressMeta)
+            ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64()
+            : 0u;
+        _cachedStatedMaxDistance = _cachedEntityAddress != 0u &&
+            Refii.Host.HostBridge.GetEntityClothDistance(_cachedEntityAddress, out float stated)
             ? stated
             : DefaultMaxClothDistance;
+        return _cachedStatedMaxDistance;
     }
 
     private bool _skeletonChecked;
@@ -1351,19 +1389,19 @@ public partial class Engine_ClothBody : MeshInstance3D
     public void RefreshSkeleton(MeshInstance3D parent)
     {
         _skeletonChecked = false;
+        _skeleton = null;
+        _cachedDistanceParent = null;
+        _cachedEntityAddress = 0u;
+        _cachedStatedMaxDistance = DefaultMaxClothDistance;
+        _hasOracleBounds = false;
         EnsureSkeleton(parent);
     }
 
     private void EnsureSkeleton(MeshInstance3D parent)
     {
-        if (_skeleton is not null && IsInstanceValid(_skeleton))
+        if (_skeleton is not null && IsInstanceValid(_skeleton) && _skeleton.IsInsideTree())
         {
-            using NodePath currentPath = parent.Skeleton;
-            Skeleton3D? current = currentPath.IsEmpty ? null : parent.GetNodeOrNull<Skeleton3D>(currentPath);
-            if (ReferenceEquals(current, _skeleton))
-            {
-                return;
-            }
+            return;
         }
 
         if (_skeletonChecked && _skeleton is null && (Refii.Core.Engine_FramePhases.FrameIndex & 31) != 0)

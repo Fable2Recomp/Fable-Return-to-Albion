@@ -618,12 +618,14 @@ public static class Engine_LevelScene
     /// <param name="source">The committed asset reader, or null for imported editor resources.</param>
     /// <param name="findByName">An optional mounted-path resolver for environment textures.</param>
     /// <param name="error">The reason a required landscape could not be built.</param>
+    /// <param name="includeStaticEntities">True to build static entity creatures for editor/viewer tools; runtime skips them.</param>
     /// <returns>The detached region, or null when its required terrain is unavailable.</returns>
     public static Node3D? Build(
         LevelEntry level,
         Func<string, byte[]?>? source,
         Func<string, string?>? findByName,
-        out string error)
+        out string error,
+        bool includeStaticEntities = true)
     {
         error = string.Empty;
 
@@ -1285,18 +1287,22 @@ public static class Engine_LevelScene
             GD.Print($"[props] {level}: {propStats}");
             Mark("props");
 
-            Node3D? entities = Refii.Entities.Engine_LevelEntities.Build(
-                level, p => source(p), probeField, lightingFrame, inspect,
-                out Refii.Entities.EntityPlaceStats entityStats);
-
-            if (entities is not null)
+            Node3D? entities = null;
+            if (includeStaticEntities)
             {
-                root.AddChild(entities);
-                SetOwnerRecursive(entities, root);
-            }
+                entities = Refii.Entities.Engine_LevelEntities.Build(
+                    level, p => source(p), probeField, lightingFrame, inspect,
+                    out Refii.Entities.EntityPlaceStats entityStats);
 
-            GD.Print($"[entities] {level}: {entityStats}");
-            Mark("entities");
+                if (entities is not null)
+                {
+                    root.AddChild(entities);
+                    SetOwnerRecursive(entities, root);
+                }
+
+                GD.Print($"[entities] {level}: {entityStats}");
+                Mark("entities");
+            }
 
             if (isEditor && inspect is not null)
             {

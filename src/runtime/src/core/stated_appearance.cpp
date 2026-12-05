@@ -118,8 +118,8 @@ std::mutex g_layer_lock;
 EntityLayers* g_layers = nullptr;
 uint64_t g_layer_statements = 0u;
 uint64_t g_layer_dropped = 0u;
-EntityLayers g_staging;
-bool g_staging_active = false;
+thread_local EntityLayers t_staging;
+thread_local bool t_staging_active = false;
 
 EntityLayers* LayerRecords() {
   if (g_layers == nullptr) {
@@ -209,20 +209,20 @@ bool SameContent(const EntityLayers& a, const EntityLayers& b) {
 /// Replaces the live record with the staged one in one step; the generation moves only when the
 /// content did. Caller holds g_layer_lock.
 void Commit() {
-  if (!g_staging_active) {
+  if (!t_staging_active) {
     return;
   }
-  g_staging_active = false;
-  EntityLayers* live = ClaimLayers(g_staging.entity);
+  t_staging_active = false;
+  EntityLayers* live = ClaimLayers(t_staging.entity);
   if (live == nullptr) {
     ++g_layer_dropped;
     return;
   }
-  if (SameContent(*live, g_staging)) {
+  if (SameContent(*live, t_staging)) {
     return;
   }
-  live->used = g_staging.used;
-  std::memcpy(live->textures, g_staging.textures, sizeof(Composite) * g_staging.used);
+  live->used = t_staging.used;
+  std::memcpy(live->textures, t_staging.textures, sizeof(Composite) * t_staging.used);
   ++live->generation;
 }
 
@@ -330,17 +330,17 @@ uint32_t refii_bridge_part_morphs_read(uint32_t entity, uint32_t* out, uint32_t 
 
 void refii_bridge_texture_layers_begin(uint32_t entity) {
   std::lock_guard<std::mutex> guard(g_layer_lock);
-  if (g_staging_active && g_staging.entity != entity) {
+  if (t_staging_active && t_staging.entity != entity) {
     Commit();  // a rebuild that never ended: publish what it stated
   }
-  g_staging.entity = entity;
-  g_staging.used = 0u;
-  g_staging_active = true;
+  t_staging.entity = entity;
+  t_staging.used = 0u;
+  t_staging_active = true;
 }
 
 void refii_bridge_texture_layers_end(uint32_t entity) {
   std::lock_guard<std::mutex> guard(g_layer_lock);
-  if (g_staging_active && g_staging.entity == entity) {
+  if (t_staging_active && t_staging.entity == entity) {
     Commit();
   }
 }
@@ -362,8 +362,8 @@ void refii_bridge_texture_layers_stated(uint32_t entity, uint32_t original, uint
   }
 
   bool changed = false;
-  if (g_staging_active && g_staging.entity == entity) {
-    Append(g_staging, original, kind, layers, count, &changed);
+  if (t_staging_active && t_staging.entity == entity) {
+    Append(t_staging, original, kind, layers, count, &changed);
     return;
   }
 
@@ -417,6 +417,34 @@ uint32_t refii_bridge_texture_layers_read(uint32_t entity, uint32_t* out, uint32
     written += texture.count * REFII_TEXTURE_LAYER_WORDS;
   }
   return written;
+}
+
+void refii_bridge_appearance_forget(uint32_t entity) {
+  if (entity == 0u) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> guard(g_morph_lock);
+    if (EntityParts* record = FindMorphs(entity); record != nullptr) {
+      record->entity = 0u;
+      for (PartEntry& part : record->parts) {
+        part.count = 0u;
+      }
+      ++record->generation;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> guard(g_layer_lock);
+    if (t_staging_active && t_staging.entity == entity) {
+      t_staging_active = false;
+      t_staging.used = 0u;
+    }
+    if (EntityLayers* record = FindLayers(entity); record != nullptr) {
+      record->entity = 0u;
+      record->used = 0u;
+      ++record->generation;
+    }
+  }
 }
 
 }  // extern "C"

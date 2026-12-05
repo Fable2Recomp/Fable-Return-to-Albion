@@ -130,10 +130,8 @@ REX_EXTERN(rex_Camera_Blend) {
 // stamp it gives the render queue's batch (sub_82195F88(dword_835A0270, f31) at 0x82255D28): kept
 // with the frame, it turns a render-side time back into a guest frame (cloth_hooks.cpp).
 REX_EXTERN(rex_GameLoop_HighFrequencyUpdate) {
-  const double step_time = ctx.f1.f64;
   __imp__rex_GameLoop_HighFrequencyUpdate(ctx, base);
   refii_bridge_note_guest_frame();
-  refii_bridge_note_guest_step_time(step_time);
 }
 
 REX_EXTERN(rex_Engine_IsPreLoading) {

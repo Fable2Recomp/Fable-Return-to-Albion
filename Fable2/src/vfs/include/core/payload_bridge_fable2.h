@@ -140,6 +140,7 @@ void refii_bridge_drop_decals_of(uint32_t owner);
 void refii_bridge_note_fx_mesh(uint32_t descriptor);
 void refii_bridge_drop_fx_mesh(uint32_t descriptor);
 uint32_t refii_bridge_fx_meshes(uint32_t* out, uint32_t capacity);
+uint32_t refii_bridge_fx_mesh_count(void);
 // The ALPHA (model command 16) and TINT (model command 17) the guest states to one render twin,
 // taken where the command reaches the twin (`Render_ApplyCommandToHandle(handle, command)`, same
 // file); forgotten when the twin is destroyed. `alpha_bits` float bits; `tint` 4 lanes of float bits.

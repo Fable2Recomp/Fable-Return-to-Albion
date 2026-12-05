@@ -68,6 +68,10 @@ public sealed class Engine_EntityAttachments
 
 		public bool HaveLastGuestBone;
 
+		public int SolvedGuestFrames;
+
+		public uint LastReCheckGuestFrame;
+
 		/// <summary>The child's offset as the guest states it — record+0x50, the rigid inverse of the
 		/// child's own grip dummy — in Godot's axes. Present once RefiiHostGetAttachmentGrips
 		/// has answered for this ticket.</summary>
@@ -556,8 +560,16 @@ public sealed class Engine_EntityAttachments
 
 				return false;
 			}
+			record.SolvedGuestFrames = 0;
+			record.LastReCheckGuestFrame = 0u;
 		}
 		else if (record.Bone >= 0 &&
+			ShouldReCheckSettledBone(
+				Refii.Core.Engine_GuestFrame.Frame,
+				Refii.Core.Engine_GuestFrame.Changed,
+				record.Disagreements,
+				ref record.LastReCheckGuestFrame,
+				ref record.SolvedGuestFrames) &&
 			parentRig.TryGuestBoneGlobal(record.Parent, record.Bone, out Transform3D guestBone))
 		{
 			// RE-SOLVE ON A CANDIDATE, NOT ON A RESIDUAL. The child's placement is written on the
@@ -620,6 +632,28 @@ public sealed class Engine_EntityAttachments
 		placed = parentPlacement * parentRig.Node.GetBoneGlobalPose(record.Bone) * record.Offset;
 		++Placed;
 		return true;
+	}
+
+	/// <summary>
+	/// Returns true when a settled attachment without a guest grip should re-read the guest bone pose:
+	/// only on guest frame transitions, on every guest frame during the first 4 post-solve frames or
+	/// while confirming a disagreement, and every 30 guest frames thereafter.
+	/// </summary>
+	internal static bool ShouldReCheckSettledBone(
+		uint guestFrame,
+		bool guestFrameChanged,
+		int disagreements,
+		ref uint lastCheckGuestFrame,
+		ref int solvedGuestFrames)
+	{
+		if (!guestFrameChanged || lastCheckGuestFrame == guestFrame)
+		{
+			return false;
+		}
+
+		lastCheckGuestFrame = guestFrame;
+		int count = solvedGuestFrames++;
+		return disagreements > 0 || count < 4 || ((count - 4) % 30) == 0;
 	}
 
 	private static bool Solve(Record record, Transform3D childStated,

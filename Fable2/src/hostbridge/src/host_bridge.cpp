@@ -138,8 +138,9 @@ uint32_t StatedTextureLayers(uint32_t entity, uint32_t* out, uint32_t capacity,
                              uint32_t* out_generation, uint64_t* out_statements);
 // Fable2/src/vfs/src/core/decal_state.cpp.
 uint32_t StatedDecals(uint32_t* out, uint32_t capacity, uint32_t* out_serial);
-uint32_t StatedFxMeshes(uint32_t* out, uint32_t capacity);
-void StatedFxMeshLook(uint32_t descriptor, uint32_t handle, float* out);
+uint32_t StatedFxMeshesWithSince(uint32_t* out_descriptors, uint64_t* out_since,
+                                 uint32_t capacity);
+void StatedFxMeshLookSince(uint64_t since, uint32_t handle, float* out);
 // Fable2/src/vfs/src/core/item_dye_layer_state.cpp.
 uint32_t StatedItemDyeLayers(uint32_t item_address, uint32_t* out, uint32_t capacity,
                              uint32_t* out_generation);
@@ -2173,8 +2174,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroVitals(uint32_t* words, uint32_t 
     }
 
     const uint32_t hero = ResolvePlayerHero(base);
-    if (hero == 0u) {
-        return 0;
+    if (hero == 0u || (words == nullptr && values == nullptr)) {
+        return hero;
     }
 
     const auto word = [&](uint32_t index, uint32_t value) {
@@ -10539,8 +10540,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityBoneNames(uint32_t entity, char
         return 0u;
     }
 
-    std::memset(out_names, 0, (size_t)max_bones * stride);
-
     auto* memory = SafeKernelMemory();
     if (memory == nullptr) {
         return 0u;
@@ -10582,6 +10581,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityBoneNames(uint32_t entity, char
     if (bones > max_bones) {
         bones = max_bones;
     }
+    if (bones == 0u) {
+        return 0u;
+    }
+    std::memset(out_names, 0, (size_t)bones * stride);
 
     for (uint32_t i = 0u; i < bones; ++i) {
         char* slot = out_names + ((size_t)i * stride);
@@ -12136,7 +12139,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFxMeshes(float* out, uint32_t capacit
         return 1u;
     }
     uint32_t descriptors[1024];
-    const uint32_t stated = refii::vfs::StatedFxMeshes(descriptors, 1024u);
+    uint64_t since[1024];
+    const uint32_t stated = refii::vfs::StatedFxMeshesWithSince(descriptors, since, 1024u);
     uint32_t used = 1u;
     uint32_t meshes = 0u;
     for (uint32_t i = 0; i < stated && used + 24u <= capacity; ++i) {
@@ -12155,7 +12159,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFxMeshes(float* out, uint32_t capacit
         std::memcpy(m + 1, &hash, sizeof(float));
         m[2] = static_cast<float>(GuestWordAt(base, descriptor + 20u));
         read_floats(twin + 336u, m + 3, 12u);
-        refii::vfs::StatedFxMeshLook(descriptor, handle, m + 15);
+        refii::vfs::StatedFxMeshLookSince(since[i], handle, m + 15);
         read_floats(twin + 284u, m + 20, 3u);
         m[23] = static_cast<float>(GuestWordAt(base, twin + 4u));
         used += 24u;

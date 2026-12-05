@@ -53,7 +53,7 @@ using refii::hostcore::GuestBlockWord;
 using refii::hostcore::GuestSpan;
 using refii::hostcore::ReadGuestWords;
 
-constexpr uint32_t kMaxListed = 8192u;
+constexpr uint32_t kMaxListed = 32768u;
 
 /// Words per entity record, the shell's layout (HostBridge.EntityStride): 12 stated, the previous
 /// transform and its interpolation flag, the highlight, and eight of appearance.
@@ -447,14 +447,55 @@ struct DefaultStaticFilter {
     }
 };
 
+struct NoAttachmentVisit {
+    void operator()(uint32_t, uint32_t, uint32_t, uint32_t) const {}
+};
+
+/// Collects live attachment records from one entity's component 26 list, updating `written`.
+template <typename Memory, typename Visit>
+void CollectEntityAttachments(const Memory& memory, uint32_t entity, const ComponentPairs& components,
+                              uint32_t* written, uint32_t max_records, Visit&& visit) {
+    if (*written >= max_records) {
+        return;
+    }
+
+    const uint32_t attachment = components.Find(kAttachmentComponent);
+    const uint32_t sentinel = attachment == 0u ? 0u : WordAt(memory, attachment + 0xCu);
+    if (!Plausible(sentinel)) {
+        return;
+    }
+
+    uint32_t link = memory.Word(sentinel);
+    for (uint32_t depth = 0u; depth < 64u && *written < max_records && link != sentinel && Plausible(link); ++depth) {
+        uint32_t record = 0u;
+        ListNode(memory, link, &record, &link);
+        const uint32_t child = Plausible(record) ? WordAt(memory, WordAt(memory, record + 4u)) : 0u;
+        if (!Plausible(child) || (memory.Byte(child + 0x94u) & 0x40u) == 0u) {
+            continue;
+        }
+
+        visit(entity, record, child, *written);
+        ++(*written);
+    }
+}
+
 /// Every live entity with a renderable on the list at `em+4`, in the shell's 29-word record (see
 /// RefiiHostGetEntities); `note_unknown(vtable)` for each one whose placement class is not known.
-template <typename Memory, typename NoteUnknown, typename StaticFilter = DefaultStaticFilter>
+/// Optionally collects component 26 attachments in the same pass before component 3 / P4A filters.
+template <typename Memory, typename NoteUnknown, typename StaticFilter = DefaultStaticFilter,
+          typename AttachmentVisit = NoAttachmentVisit>
 uint32_t WalkEntities(const Memory& memory, uint32_t em, uint32_t* out, uint32_t max_entities,
-                      NoteUnknown&& note_unknown, StaticFilter&& static_filter = {}) {
+                      NoteUnknown&& note_unknown, StaticFilter&& static_filter = {},
+                      uint32_t* out_att_count = nullptr, uint32_t max_attachments = 0u,
+                      AttachmentVisit&& attachment_visit = {}) {
+    const bool want_entities = out != nullptr && max_entities > 0u;
+    const bool want_attachments = out_att_count != nullptr && max_attachments > 0u;
     uint32_t written = 0u;
+    uint32_t att_written = 0u;
     uint32_t node = WordAt(memory, em + 4u);
-    for (uint32_t walked = 0; Plausible(node) && walked < kMaxListed && written < max_entities; ++walked) {
+    for (uint32_t walked = 0; Plausible(node) && walked < kMaxListed &&
+         ((want_entities && written < max_entities) || (want_attachments && att_written < max_attachments));
+         ++walked) {
         uint32_t entity = 0u;
         ListNode(memory, node, &entity, &node);
         if (!Plausible(entity)) {
@@ -467,6 +508,14 @@ uint32_t WalkEntities(const Memory& memory, uint32_t em, uint32_t* out, uint32_t
         }
 
         const ComponentPairs components(memory, fields, entity);
+        if (want_attachments && att_written < max_attachments) {
+            CollectEntityAttachments(memory, entity, components, &att_written, max_attachments, attachment_visit);
+        }
+
+        if (!want_entities || written >= max_entities) {
+            continue;
+        }
+
         const uint32_t renderable = components.Find(3u);
         if (renderable == 0u) {
             continue;
@@ -527,6 +576,9 @@ uint32_t WalkEntities(const Memory& memory, uint32_t em, uint32_t* out, uint32_t
         ++written;
     }
 
+    if (out_att_count != nullptr) {
+        *out_att_count = att_written;
+    }
     return written;
 }
 
@@ -550,25 +602,7 @@ uint32_t ForEachAttachment(const Memory& memory, uint32_t em, uint32_t max_recor
             continue;
         }
 
-        const uint32_t attachment = ComponentPairs(memory, fields, entity).Find(kAttachmentComponent);
-        const uint32_t sentinel = attachment == 0u ? 0u : WordAt(memory, attachment + 0xCu);
-        if (!Plausible(sentinel)) {
-            continue;
-        }
-
-        uint32_t link = memory.Word(sentinel);
-        for (uint32_t depth = 0u; depth < 64u && written < max_records && link != sentinel && Plausible(link);
-             ++depth) {
-            uint32_t record = 0u;
-            ListNode(memory, link, &record, &link);
-            const uint32_t child = Plausible(record) ? WordAt(memory, WordAt(memory, record + 4u)) : 0u;
-            if (!Plausible(child) || (memory.Byte(child + 0x94u) & 0x40u) == 0u) {
-                continue;
-            }
-
-            visit(entity, record, child, written);
-            ++written;
-        }
+        CollectEntityAttachments(memory, entity, ComponentPairs(memory, fields, entity), &written, max_records, visit);
     }
 
     return written;

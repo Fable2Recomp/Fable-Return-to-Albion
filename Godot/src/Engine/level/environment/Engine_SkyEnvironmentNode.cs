@@ -276,13 +276,14 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("skyenvironmentnode");
         long lap = System.Diagnostics.Stopwatch.GetTimestamp();
         _frameParent = GetParent();
-        Camera3D? frameCamera = ResolveCamera();
-        _frameCamera = frameCamera;
+        Camera3D? activeCamera = ResolveCamera();
+        Camera3D? primaryCamera = Refii.Core.Engine_Views.Primary(activeCamera);
+        _frameCamera = activeCamera;
         try
         {
         if (Current == this)
         {
-            Refii.Lighting.Engine_GiRefresh.Tick(Environment, frameCamera, delta);
+            Refii.Lighting.Engine_GiRefresh.Tick(Environment, primaryCamera, delta);
         }
 
         Refii.Core.Engine_FramePhases.Lap("sky.gi", ref lap);
@@ -344,8 +345,16 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
                     AddChild(_dynamicThunder);
                 }
                 _dynamicThunder.Bind(_dynamicSky);
-                var volume = HostBridge.GetOptionSliders();
-                if (volume.Known) _thunderSfx = volume.Sfx;
+                int switchGen = Refii.Core.Engine_Switches.Generation;
+                _optionSlidersElapsed += delta;
+                if (!_optionSlidersPolled || switchGen != _lastOptionSlidersSwitchGen || _optionSlidersElapsed >= 1.0)
+                {
+                    _optionSlidersPolled = true;
+                    _lastOptionSlidersSwitchGen = switchGen;
+                    _optionSlidersElapsed = 0.0;
+                    var volume = HostBridge.GetOptionSliders();
+                    if (volume.Known) _thunderSfx = volume.Sfx;
+                }
                 _dynamicThunder.Advance(world, Engine_WeatherShelter.Exposure, _thunderSfx);
             }
             _dynamicSky.Tick(world, dynamicMaterial,
@@ -362,7 +371,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
                 {
                     interactions.Ground = InteractionGround;
                     interactions.GroundRoot = _frameParent as Node3D;
-                    interactions.QueueAdvance(frameCamera?.GlobalPosition ?? Vector3.Zero, _dynamicSky.Weather,
+                    interactions.QueueAdvance(primaryCamera?.GlobalPosition ?? Vector3.Zero, _dynamicSky.Weather,
                         _dynamicSky.SurfaceState, Engine_DynamicSurfaceWeather.Enabled,
                         _frame is { } contactFrame ? Engine_DynamicSky.Daylight(contactFrame) : 0f);
                 }
@@ -398,7 +407,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Engine_DynamicCloudShadows.Sync(this, ref _dynamicCloudShadowCaster,
             Engine_DynamicSky.Enabled ? Environment?.Sky?.SkyMaterial as ShaderMaterial : null,
             Engine_DynamicSky.LightingOverride && Engine_DynamicSky.CloudShadows,
-            frameCamera, ResolveSun());
+            primaryCamera, ResolveSun());
 
         Refii.Core.Engine_FramePhases.Lap("sky.anim", ref lap);
         if (Engine_PostFxParams.SunSourcesRequested)
@@ -833,14 +842,34 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     }
 
     private SunClockInterpolator _sunClock;
+    private bool _hasGuestClock;
+    private float _statedDayFraction;
+    private bool _guestClockFrozen;
+    private bool _optionSlidersPolled;
+    private int _lastOptionSlidersSwitchGen = int.MinValue;
+    private double _optionSlidersElapsed;
+    private int _moonPhaseIndex = Refii.Level.Engine_CelestialElements.DefaultMoonPhase;
 
     private void FollowGuestClock(float worldDelta)
     {
-        var clock = HostBridge.TimeOfDay();
-        if (clock is { } current)
+        if (!_hasGuestClock || Refii.Core.Engine_GuestFrame.Changed)
         {
-            _guestDayFraction = _sunClock.Step(current.Fraction, current.Frozen, worldDelta);
-            _guestDay = current.DayCount;
+            if (HostBridge.TimeOfDay() is { } current)
+            {
+                _hasGuestClock = true;
+                _statedDayFraction = current.Fraction;
+                _guestClockFrozen = current.Frozen;
+                _guestDay = current.DayCount;
+                if (current.MoonPhase is >= 0 and <= 7)
+                {
+                    _moonPhaseIndex = current.MoonPhase;
+                }
+            }
+        }
+
+        if (_hasGuestClock)
+        {
+            _guestDayFraction = _sunClock.Step(_statedDayFraction, _guestClockFrozen, worldDelta);
         }
         _dayFraction = Engine_DynamicNightSky.ResolveTime(_guestDayFraction, Engine_DynamicSky.Enabled,
             Refii.Core.Engine_Switches.String(Engine_DynamicNightSky.TimeKey, "auto"));
@@ -858,7 +887,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
         _lastEvaluated = _dayFraction;
         GD.Print($"[sky-clock] tod={_dayFraction * 24f:0.00}h (fraction {_dayFraction:0.000}) " +
-            $"day {_guestDay}{(clock?.Frozen == true ? ", FROZEN" : string.Empty)}");
+            $"day {_guestDay}{(_guestClockFrozen ? ", FROZEN" : string.Empty)}");
 
         // WHERE THE SUN IS, in world space — the one direction every consumer takes.
         //
@@ -1197,12 +1226,9 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
     /// <summary>
     /// The moon phase the guest states (0..7, a frame of the eight-frame moon atlas), or the host
-    /// default when it has not been read.
+    /// default when it has not been read. Updated when the guest frame steps.
     /// </summary>
-    private static int MoonPhaseNow =>
-        Refii.Host.HostBridge.TimeOfDay() is { MoonPhase: >= 0 and <= 7 } clock
-            ? clock.MoonPhase
-            : Refii.Level.Engine_CelestialElements.DefaultMoonPhase;
+    private int MoonPhaseNow => _moonPhaseIndex;
 
     private CloudTheme? _cloudTheme;
     private SkyFrame? _frame;
@@ -1349,7 +1375,9 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Engine_PostFxParams.Publish(WithGuestThemes(live ?? _toneMapTheme, live is not null), Theme, _frame, ResolveCamera());
     }
 
-    private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestLayers = new();
+    private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestBlendLayers = new();
+    private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestStackLayers = new();
+    private bool _hasGuestThemeLayers;
     private readonly System.Collections.Generic.Dictionary<uint, ToneMapTheme?> _guestLayerThemes = new();
     private readonly System.Collections.Generic.Dictionary<uint, Engine_EnvThemeFile?> _guestLayerFiles = new();
     private ToneMapTheme? _guestBlend;
@@ -1404,9 +1432,11 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     {
         if (baseTheme is null || baseIsGuestFolded || Engine.IsEditorHint() || !Refii.Host.HostBridge.IsInGame)
         {
+            _hasGuestThemeLayers = false;
             return baseTheme;
         }
 
+        bool refresh = !_hasGuestThemeLayers || Refii.Core.Engine_GuestFrame.Changed;
         // FABLE 3 FOLDS GROUP BY GROUP. Its stack rows arrive in `sub_82228D38`'s order — base,
         // level, painted, the fixed layers — each at the weight it reaches the fold at, and the
         // guest lerps the running value to each group's value at the GROUP weight (0x82228e58),
@@ -1415,18 +1445,26 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         // them fold here, in order. Fable 3 has no separate script list (ThemeBlends is empty).
         if (Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs))
         {
-            Refii.Host.HostBridge.ThemeStack(_guestLayers);
+            if (refresh)
+            {
+                Refii.Host.HostBridge.ThemeStack(_guestStackLayers);
+                _hasGuestThemeLayers = true;
+            }
             _guestBlend ??= new ToneMapTheme();
-            return ComposeGuestStack(baseTheme, _guestLayers, _guestBlend);
+            return ComposeGuestStack(baseTheme, _guestStackLayers, _guestBlend);
         }
 
-        Refii.Host.HostBridge.ThemeBlends(_guestLayers);
+        if (refresh)
+        {
+            Refii.Host.HostBridge.ThemeBlends(_guestBlendLayers);
+            Refii.Host.HostBridge.ThemeStack(_guestStackLayers);
+            _hasGuestThemeLayers = true;
+        }
         _guestScripted ??= new ToneMapTheme();
-        ToneMapTheme composed = ComposeGuestLayer(baseTheme, _guestLayers, _guestScripted);
+        ToneMapTheme composed = ComposeGuestLayer(baseTheme, _guestBlendLayers, _guestScripted);
 
-        Refii.Host.HostBridge.ThemeStack(_guestLayers);
         _guestBlend ??= new ToneMapTheme();
-        return ComposeGuestLayer(composed, _guestLayers, _guestBlend);
+        return ComposeGuestLayer(composed, _guestStackLayers, _guestBlend);
     }
 
     /// <summary>

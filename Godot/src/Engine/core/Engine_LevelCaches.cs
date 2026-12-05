@@ -89,5 +89,6 @@ public static class Engine_LevelCaches
 		Refii.Physics.Engine_ClothPieces.Invalidate();
 		Refii.Lighting.Engine_LevelBakedLighting.ReleaseRegionReferences();
 		Refii.Level.Engine_TreeCards.Forget();
+		Refii.Host.HostBridge.ClearEntityTextureLayers();
 	}
 }

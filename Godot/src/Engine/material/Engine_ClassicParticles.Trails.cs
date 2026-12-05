@@ -147,13 +147,7 @@ public partial class Engine_ClassicParticles
             }
             if (ComposeTrail(trail, at, changed))
             {
-                // The trail's particle-system instance (header [38]): its effect stands down in FableFx
-                // only if this trail is a visible material (displacement trails must not suppress visible flame geometry).
                 uint owner = BitConverter.SingleToUInt32Bits(_trailBuffer[at + 38]);
-                if (!Engine_ClassicMaterial.Active && owner != 0u && !trail.Displaces)
-                {
-                    DrawnOwners.Add(owner);
-                }
                 if (trail.Displaces)
                 {
                     ++Engine_ClassicDisplacement.Drawn;

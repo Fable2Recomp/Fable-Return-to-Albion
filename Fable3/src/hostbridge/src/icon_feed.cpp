@@ -226,6 +226,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFable3EmotionChoices(uint32_t* words,
   const uint32_t count = refii_bridge_emotion_choices_read(records.data(), choice_words.data(), choice_values.data(),
                                                            choice_text.data(),
                                                            static_cast<uint32_t>(choice_text.size()), kMaxChoices);
+  if (count == 0u) {
+    return 0u;
+  }
   const IconSnapshot& icons = Snapshot();
 
   TextWriter writer{text, text_capacity};

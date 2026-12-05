@@ -856,14 +856,15 @@ public partial class Engine_GameAssets : Node
 		TryResolveLevel(world, name, out entry, out error);
 
 	/// <summary>Builds a level and returns the live node; no disk trip (`res://` is read-only when exported).</summary>
-	public Node3D? BuildLevelNode(string world, string name, out string error)
+	public Node3D? BuildLevelNode(string world, string name, out string error, bool includeStaticEntities = true)
 	{
 		if (!TryResolveLevel(world, name, out Refii.Level.LevelEntry entry, out error))
 		{
 			return null;
 		}
 
-		return Refii.Level.Engine_LevelScene.Build(entry, ReadAllBytes, FindByFileName, out error);
+		return Refii.Level.Engine_LevelScene.Build(
+			entry, ReadAllBytes, FindByFileName, out error, includeStaticEntities);
 	}
 
 	/// <summary>Resolves the guest's level: scenario first, then the dev override, then name with world as tiebreak.</summary>

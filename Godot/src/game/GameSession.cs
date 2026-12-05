@@ -77,6 +77,7 @@ public partial class GameSession : Node
 	private System.Collections.Generic.IReadOnlySet<uint>? _aheadSizes;
 
 	private volatile bool _driving;
+	private bool? _pushedClassicMode;
 	private long _steps;
 	private volatile bool _stopping;
 	private volatile bool _stoppedByWorker;
@@ -351,6 +352,8 @@ public partial class GameSession : Node
 			return;
 		}
 
+		SyncRendererModeToNative(force: true);
+
 		// Synchronous (loads the XEX, runs guest init) and on the main thread: SDL requires it.
 		GD.Print("[game] initialising guest...");
 		HostBridge.ProbeResult init = ExtraGuestArgs.Length > 0
@@ -429,6 +432,8 @@ public partial class GameSession : Node
 				throw new InvalidOperationException(
 					$"Host bridge ABI {abi?.ToString() ?? "unavailable"}, expected {HostBridge.ExpectedAbiVersion}");
 			}
+
+			SyncRendererModeToNative(force: true);
 
 			Engine_TickClock.HostOwnsClock = false;
 			Engine_TickClock.UseStatedClock = true;
@@ -549,9 +554,22 @@ public partial class GameSession : Node
 
 	private double _classicStatusTimer;
 
+	private void SyncRendererModeToNative(bool force = false)
+	{
+		bool classic = Refii.Models.Engine_ClassicMaterial.Active;
+		if (!force && _pushedClassicMode == classic)
+		{
+			return;
+		}
+
+		_pushedClassicMode = classic;
+		HostBridge.SetRendererMode(classic);
+	}
+
 	private void session_processBody(double delta)
 	{
 		GameCrashContext.Tick(this, delta);
+		SyncRendererModeToNative();
 
 		// The mods' settings, abilities and errors, and their godot/*.gd scripts under this node.
 		Refii.Mods.ModFrame.Pump(this, Refii.Host.HostBridge.IsGuestUp, _driving);

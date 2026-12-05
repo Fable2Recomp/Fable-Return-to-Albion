@@ -62,9 +62,6 @@ set(REFIII_HOOK_SOURCES
     # Each character's appearance: the morph target lists and texture commands its draw virtual
     # hands the renderer, stated per entity.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/appearance_hooks.cpp
-    # Each cloth piece's drawn vertices as the guest's draw publishes them to its vertex buffer,
-    # and the piece's end.
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/cloth_hooks.cpp
     # Each particle group's and trail's stream as the particle system's own writers lay it into
     # the frame's vertex buffer, and the render object each group's message is posted to.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/classic_particle_hooks.cpp

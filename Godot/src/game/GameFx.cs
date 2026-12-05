@@ -230,7 +230,7 @@ public partial class GameFx : Node3D
     private bool _everSawAny;
 
     private readonly List<(FableFx Node, double RetireTime)> _retiringNodes = new();
-    private bool _weaponHookInstalled;
+    private bool _weaponHookAttempted;
 
     /// <summary>Roughly ten seconds at 60fps.</summary>
     private const int SilenceTicks = 600;
@@ -728,9 +728,13 @@ public partial class GameFx : Node3D
         _ticks++;
         _tickNow = Refii.Core.Engine_TickClock.GuestGameTick;
 
-        if (!_weaponHookInstalled && HostBridge.IsGuestUp)
+        if (!_weaponHookAttempted && HostBridge.IsGuestUp)
         {
-            _weaponHookInstalled = HostBridge.InstallWeaponAugmentHook();
+            _weaponHookAttempted = true;
+            if (Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable2)
+            {
+                HostBridge.InstallWeaponAugmentHook();
+            }
         }
 
         // Clean up retired nodes that have completed particle decay (or if the tick clock reset backwards on load)
@@ -779,9 +783,15 @@ public partial class GameFx : Node3D
                 "0x8349E48C and the pointer validity range in RefiiHostGetActiveFx.");
         }
 
-        FxBank? bank = FableFx.SharedBank();
-        Engine_FxRecipes.Begin();
-        Engine_RemasterMagicCircle.BeginWalk();
+        FxBank? bank = (_draw || _report) ? FableFx.SharedBank() : null;
+        if (!Refii.Models.Engine_ClassicMaterial.Active)
+        {
+            Engine_FxRecipes.Begin();
+        }
+        if (_draw)
+        {
+            Engine_RemasterMagicCircle.BeginWalk();
+        }
         _seen.Clear();
         _counted.Clear();
         _spawns.BeginWalk();
@@ -795,12 +805,9 @@ public partial class GameFx : Node3D
         // - Classic mode (`Engine_ClassicMaterial.Active`) uses `Engine_ClassicParticles` exclusively
         //   (pumped from `Engine_ClassicPath.Pump`), while sharing pure static math/table helpers
         //   on `Engine_FxSystem`.
-        HashSet<uint>? classicOwners = Refii.Models.Engine_ClassicMaterial.Active
-            ? Refii.Models.Engine_ClassicParticles.DrawnOwners
-            : null;
 
         // Stage 1: Gather per-handle walk snapshots (root transform, alive non-root nodes,
-        // owner/attachment targets, active spline overrides, and Classic drawn-owner state).
+        // owner/attachment targets, and active spline overrides).
         // Non-root rows with `fx.Alive == false` are skipped so pooled/dying guest nodes cannot
         // pollute snapshots or resurrect stale attachments.
         ReleaseWalkSnapshots();
@@ -818,10 +825,6 @@ public partial class GameFx : Node3D
             }
 
             WalkEffectSnapshot snap = GetOrRentSnapshot(rootKey);
-            if (classicOwners is { Count: > 0 } && classicOwners.Contains(fx.Instance))
-            {
-                snap.AnyGuestDrawn = true;
-            }
 
             if (fx.Root)
             {
@@ -882,11 +885,16 @@ public partial class GameFx : Node3D
                 snap.ObservedAttached = fx.Attached;
             }
 
+            if (!_draw && !_report)
+            {
+                continue;
+            }
+
             // Runtime spline override endpoints on a Type 5 `CParticleSplineNode` (`sub_8322E858`),
             // exported by `RefiiHostGetActiveFx` with flag 32 (`fx.SplineOverride`) in `fx.Rows[0..count-1]`
             // and `fx.Scale = count`. Requiring `fx.SplineOverride` prevents regular Type 5 rotation
             // matrices from ever being misread as world-space spline points.
-            if (fx.SplineOverride &&
+            if (_draw && fx.SplineOverride &&
                 emitterDef is { TypeId: 5 } &&
                 float.IsFinite(fx.Scale) && fx.Scale is >= 2f and <= 3.5f &&
                 !snap.HasStatedSpline)
@@ -917,7 +925,7 @@ public partial class GameFx : Node3D
             // Current-frame double-trail endpoints on a `Mode == 3` double-trail emitter node,
             // exported by `RefiiHostGetActiveFx` with flag 512 (`fx.DoubleTrailSpan`) in
             // `fx.Rows[0]` (EdgeA) and `fx.Rows[1]` (EdgeB) in raw guest world coordinates.
-            if (fx.DoubleTrailSpan && !snap.HasStatedDoubleSpan && fx.Rows.Length >= 2)
+            if (_draw && fx.DoubleTrailSpan && !snap.HasStatedDoubleSpan && fx.Rows.Length >= 2)
             {
                 Vector3 rawA = fx.Rows[0];
                 Vector3 rawB = fx.Rows[1];
@@ -935,7 +943,7 @@ public partial class GameFx : Node3D
             // Full guest `Mode == 3` double-trail ring (`(EdgeA, EdgeB, KeyTime)`, oldest to newest),
             // exported when flag 4096 (`fx.DoubleTrailRing`) is set so fast-moving unlatched trails
             // (such as flying Blades swords, `FX_B2848F7C`) match the guest's exact taper and fade.
-            if (fx.DoubleTrailRing && snap.DoubleTrailRingCount == 0)
+            if (_draw && fx.DoubleTrailRing && snap.DoubleTrailRingCount == 0)
             {
                 uint ringQueryId = fx.Instance != 0u ? fx.Instance : fx.Handle;
                 int rawCount = HostBridge.GetFxDoubleTrailRing(ringQueryId, _guestDoubleRingRead);
@@ -966,7 +974,7 @@ public partial class GameFx : Node3D
 
             // Current-frame head point on a guest-driven `Mode == 2` single-trail emitter node
             // (e.g., `FX_DAD44F56`), exported with flag 1024 (`fx.SingleTrailHead`) in `fx.Rows[0]`.
-            if (fx.SingleTrailHead && !snap.HasStatedSingleHead && fx.Rows.Length >= 1)
+            if (_draw && fx.SingleTrailHead && !snap.HasStatedSingleHead && fx.Rows.Length >= 1)
             {
                 Vector3 rawHead = fx.Rows[0];
                 if (rawHead.IsFinite() && rawHead.Length() < MaxFxReach)
@@ -986,7 +994,7 @@ public partial class GameFx : Node3D
             // A spline setter's points: Type 9 `CParticleSplineEmitterNode` beams/spell circles in
             // Fable 2 (up to 512 world points per beam emitter via `fx.Instance`), or handle-level
             // stated splines in Fable 3.
-            if (fx.SplineStated)
+            if (_draw && fx.SplineStated)
             {
                 uint splineQueryId = emitterDef is { TypeId: 9 } && fx.Instance != 0u ? fx.Instance : fx.Handle;
                 int count = HostBridge.GetFxSpline(splineQueryId, _guestSplineRead);
@@ -1471,7 +1479,9 @@ public partial class GameFx : Node3D
                 float scale = snap.HasEmitterState ? snap.Scale : 1f;
                 float fade = snap.HasEmitterState ? snap.Fade : 1f;
                 bool suppressOriginalCircle = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(snap.EffectHash);
-                if (node.Visible == suppressOriginalCircle)
+                bool frozenHidden = Refii.Core.Engine_CullingAudit.FreezeFreeCamActive &&
+                    Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId());
+                if (!frozenHidden && node.Visible == suppressOriginalCircle)
                 {
                     node.Visible = !suppressOriginalCircle;
                 }
@@ -1486,7 +1496,6 @@ public partial class GameFx : Node3D
                 node.StatedColour = snap.StatedColour;
                 node.StatedFlushes = snap.StatedFlushes;
                 node.StatedSaturationMask = snap.SaturationMask;
-                node.GuestDrawn |= snap.AnyGuestDrawn;
                 Engine_FxRecipes.Apply(node, snap.EffectHash, tracked.Owner, tracked.Attached, key);
                 if (snap.EffectHash == Engine_RemasterMagicCircle.MagicCircleEffectHash && snap.BeamSplineCount > 0)
                 {

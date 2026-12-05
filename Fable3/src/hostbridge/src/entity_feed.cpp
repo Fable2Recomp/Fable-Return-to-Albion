@@ -288,17 +288,17 @@ extern "C" {
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeactivatedLayers(uint32_t* out, uint32_t capacity);
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeadEntities(uint64_t* out_uids, uint32_t max_uids);
 
-/// Every live entity with a renderable, in the shell's 29-word record: words 0..6 the live
-/// placement, 7..11 model and identity, 12..18 the renderable's per-tick latch (the previous
-/// transform), 19 the interpolation enable, 20 the highlight, 21..28 the appearance — alpha,
-/// camera alpha, scale, tint RGBA, flags. An entity whose placement class is not known keeps the
-/// latch for both transforms with interpolation off, and the class is reported.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
-                                                    uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
-                                                    uint32_t* out_unknown_vtable_count) {
+static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+                                 uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+                                 uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
+                                 uint32_t max_attachments, char* out_att_names, uint32_t* out_att_count) {
     if (out_unknown != nullptr) *out_unknown = 0u;
     if (out_unknown_vtable_count != nullptr) *out_unknown_vtable_count = 0u;
-    if (out == nullptr || max_entities == 0u) {
+    if (out_att_count != nullptr) *out_att_count = 0u;
+
+    const bool want_entities = out != nullptr && max_entities > 0u;
+    const bool want_attachments = out_att_words != nullptr && max_attachments > 0u;
+    if (!want_entities && !want_attachments) {
         return 0u;
     }
 
@@ -329,34 +329,62 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_
         }
     };
 
-    static uint32_t walk_serial = 0u;
-    ++walk_serial;
     auto& sw = refii::hostcore::StaticWorld();
-    if (sw.ShouldSyncAuxiliaries(walk_serial)) {
-        uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-        const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
-            layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-        const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
-            ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
-        sw.SyncDeactivatedLayers(layers_buf, clamped_layers);
+    if (want_entities) {
+        static uint32_t walk_serial = 0u;
+        ++walk_serial;
+        if (sw.ShouldSyncAuxiliaries(walk_serial)) {
+            uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+            const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
+                layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+            const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
+                ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
+            sw.SyncDeactivatedLayers(layers_buf, clamped_layers);
 
-        uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-        const uint32_t dead_count = RefiiHostGetDeadEntities(
-            dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-        sw.SyncDeadEntities(dead_buf, dead_count);
+            uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
+            const uint32_t dead_count = RefiiHostGetDeadEntities(
+                dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
+            sw.SyncDeadEntities(dead_buf, dead_count);
+        }
     }
 
+    uint32_t att_written = 0u;
     const uint32_t written = walk::WalkEntities(
         GuestReader{base}, em, out, max_entities, note_unknown,
         [&sw](uint32_t record_hash, uint64_t uid, uint32_t entity_addr, const uint32_t* pos, const uint32_t* ori,
               bool has_dynamic, uint32_t highlight, uint32_t alpha, uint32_t scale, uint32_t flags) {
             return sw.TryConsumeStationaryStatic(
                 record_hash, uid, entity_addr, pos, ori, has_dynamic, highlight, alpha, scale, flags);
+        },
+        want_attachments ? &att_written : nullptr,
+        want_attachments ? max_attachments : 0u,
+        [&](uint32_t parent, uint32_t record, uint32_t child, uint32_t at) {
+            uint32_t* words = out_att_words + (at * 4u);
+            words[0] = child;
+            words[1] = parent;
+            words[2] = GuestWordAt(base, record + 0xCu);
+            words[3] = GuestWordAt(base, record + 0x90u);
+            if (out_att_names != nullptr) {
+                walk::ReadRep(GuestReader{base}, record + 8u, out_att_names + (at * kAttachmentName), kAttachmentName, false);
+            }
         });
 
     if (out_unknown != nullptr) *out_unknown = unknown;
     if (out_unknown_vtable_count != nullptr) *out_unknown_vtable_count = unknown_vtable_count;
+    if (out_att_count != nullptr) *out_att_count = att_written;
     return written;
+}
+
+/// Every live entity with a renderable, in the shell's 29-word record: words 0..6 the live
+/// placement, 7..11 model and identity, 12..18 the renderable's per-tick latch (the previous
+/// transform), 19 the interpolation enable, 20 the highlight, 21..28 the appearance — alpha,
+/// camera alpha, scale, tint RGBA, flags. An entity whose placement class is not known keeps the
+/// latch for both transforms with interpolation off, and the class is reported.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntities(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
+                                                    uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
+                                                    uint32_t* out_unknown_vtable_count) {
+    return WalkEntitiesImpl(out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables,
+                            out_unknown_vtable_count, nullptr, 0u, nullptr, nullptr);
 }
 
 /// The live pose: the block the guest last published, model space (2).
@@ -624,8 +652,8 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetEntityDrawRange(uint32_t entity, float* ou
     return 1;
 }
 
-/// Fable 3 states its cloth poses (RefiiHostGetEntityClothPieces), so the shell never gates a
-/// solve of its own on a distance: 0, not stated.
+/// Fable 3 cloth runs natively on the host solver; per-entity MaxClothDistance offset in
+/// Fable 3's reversed component 3 layout is not yet mapped, so return 0 (host uses DefaultMaxClothDistance).
 REFII_HOST_ABI_EXPORT int RefiiHostGetEntityClothDistance(uint32_t entity, float* out_distance) {
     (void)entity;
     (void)out_distance;
@@ -765,15 +793,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntitiesWithAttachments(
     uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
     uint32_t* out_unknown_vtable_count, uint32_t* out_att_words,
     uint32_t max_attachments, char* out_att_names, uint32_t* out_att_count) {
-    uint32_t att_count = 0u;
-    if (out_att_words != nullptr && max_attachments > 0u) {
-        att_count = RefiiHostGetAttachments(out_att_words, max_attachments, out_att_names);
-    }
-    if (out_att_count != nullptr) {
-        *out_att_count = att_count;
-    }
-    return RefiiHostGetEntities(
-        out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables, out_unknown_vtable_count);
+    return WalkEntitiesImpl(out, max_entities, out_unknown, out_unknown_vtables, max_unknown_vtables,
+                            out_unknown_vtable_count, out_att_words, max_attachments, out_att_names, out_att_count);
 }
 
 /// Each live attachment's grip: [child, ticket, record+0x50 as 16 floats] — the rigid inverse of
@@ -1021,8 +1042,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroVitals(uint32_t* words, uint32_t 
     const uint8_t* base = GuestBase();
     const uint32_t em = base == nullptr ? 0u : EntityManager(base);
     const uint32_t hero = em == 0u ? 0u : Hero(base, em, 0x80u);
-    if (hero == 0u) {
-        return 0u;
+    if (hero == 0u || (words == nullptr && values == nullptr)) {
+        return hero;
     }
 
     const auto word = [&](uint32_t index, uint32_t value) {

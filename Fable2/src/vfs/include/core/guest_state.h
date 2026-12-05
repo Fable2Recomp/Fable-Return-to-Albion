@@ -32,6 +32,8 @@ inline void LogLooseStatsMilestone(std::string_view label, uint64_t value) {
   LogLooseStatsMilestone(label, value, 0);
 }
 void RecordRefiiOwnedStreamLifecycleOpen(std::string_view provider_name);
+/// Bumps the light-visibility epoch so StateDrawnLights clears stale addresses on the 3D Engine thread.
+void ResetDrawnLightsEpoch();
 
 uint32_t CallVirtualAlloc(PPCContext& source_ctx,
                           uint8_t* base,

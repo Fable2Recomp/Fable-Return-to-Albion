@@ -796,6 +796,68 @@ void CheckAttachments(uint32_t seed, World& world) {
     }
 }
 
+/// Single-pass entity + attachment walk matches separate reference entity and attachment walks,
+/// including under small caps (`max = 3u`, `max_entities = 0u`) and with P4A filtering.
+void CheckCombinedWalk(uint32_t seed, World& world) {
+    const SyntheticMemory& m = world.memory;
+    reference::g = &m;
+    using Visit = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, std::string, bool, std::vector<uint32_t>>;
+    constexpr uint32_t kMax = 512u;
+    std::vector<uint32_t> expected(kMax * walk::kEntityStride, 0xA5A5A5A5u);
+    std::vector<uint32_t> actual(kMax * walk::kEntityStride, 0xA5A5A5A5u);
+
+    for (uint32_t max_entities : {kMax, 3u, 0u}) {
+        const uint32_t max_att = max_entities == 3u ? 2u : 256u;
+        std::vector<uint32_t> expected_unknown, actual_unknown;
+        std::vector<Visit> expected_att, actual_att;
+
+        const uint32_t want_entities = max_entities == 0u ? 0u : reference::WalkEntities(
+            world.em, expected.data(), max_entities, [&](uint32_t v) { expected_unknown.push_back(v); });
+        const uint32_t want_att = reference::ForEachAttachment(
+            world.em, max_att, [&](uint32_t p, uint32_t r, uint32_t c, uint32_t at) {
+                char name[64];
+                const bool ok = reference::ReadRep(r + 8u, name, sizeof(name), false);
+                char whole[24];
+                const bool fits = reference::ReadRep(r + 8u, whole, sizeof(whole), true);
+                std::vector<uint32_t> grip(16);
+                for (uint32_t i = 0; i < 16u; ++i) grip[i] = reference::GuestWordAt(r + 0x50u + 4u * i);
+                expected_att.emplace_back(p, r, c, at, std::string(name, sizeof(name)) + std::string(whole, sizeof(whole)),
+                                          ok && fits, grip);
+            });
+
+        uint32_t got_att = 0u;
+        const uint32_t got_entities = walk::WalkEntities(
+            m, world.em, max_entities == 0u ? nullptr : actual.data(), max_entities,
+            [&](uint32_t v) { actual_unknown.push_back(v); },
+            walk::DefaultStaticFilter{}, &got_att, max_att,
+            [&](uint32_t p, uint32_t r, uint32_t c, uint32_t at) {
+                char name[64];
+                const bool ok = walk::ReadRep(m, r + 8u, name, sizeof(name), false);
+                char whole[24];
+                const bool fits = walk::ReadRep(m, r + 8u, whole, sizeof(whole), true);
+                std::vector<uint32_t> grip(16);
+                refii::hostcore::ReadGuestWords(m, r + 0x50u, grip.data(), 16u);
+                actual_att.emplace_back(p, r, c, at, std::string(name, sizeof(name)) + std::string(whole, sizeof(whole)),
+                                        ok && fits, grip);
+            });
+
+        if (want_entities != got_entities || want_att != got_att) {
+            Fail(seed, "combined walk count mismatch");
+            return;
+        }
+        for (uint32_t i = 0; i < want_entities * walk::kEntityStride; ++i) {
+            if (expected[i] != actual[i]) {
+                Fail(seed, "combined walk entity word differs");
+                return;
+            }
+        }
+        if (expected_unknown != actual_unknown || expected_att != actual_att) {
+            Fail(seed, "combined walk attachments or unknown vtables differ");
+            return;
+        }
+    }
+}
+
 /// The pose and rest-pose copies: a block of words against the words one at a time.
 void CheckWords(uint32_t seed, World& world) {
     const SyntheticMemory& m = world.memory;
@@ -988,6 +1050,7 @@ int main() {
         }
         CheckWalk(seed, world);
         CheckAttachments(seed, world);
+        CheckCombinedWalk(seed, world);
         CheckWords(seed, world);
         walked += 1u + seed % 160u;
     }

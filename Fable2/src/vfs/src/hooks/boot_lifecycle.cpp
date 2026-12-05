@@ -797,10 +797,26 @@ bool GuestRenderWanted() {
 // ============================================================================================
 namespace {
 // The draw each light was last seen in, by light address; draws counted here.
+// Owned exclusively by the 3D Engine thread executing StateDrawnLights; level unloads bump
+// g_light_draw_epoch atomically so the next Classic pass clears stale entries without a lock.
 std::unordered_map<uint32_t, uint32_t> g_light_last_drawn;
 uint32_t g_light_draws = 0;
+std::atomic<uint32_t> g_light_draw_epoch{0};
+uint32_t g_seen_light_draw_epoch = 0;
+
+void ClearDrawnLightsOnEngineThread() {
+  if (!g_light_last_drawn.empty()) {
+    g_light_last_drawn.clear();
+  }
+  g_light_draws = 0;
+}
 
 void StateDrawnLights(uint8_t* base, uint32_t view) {
+  const uint32_t epoch = g_light_draw_epoch.load(std::memory_order_acquire);
+  if (epoch != g_seen_light_draw_epoch) {
+    g_seen_light_draw_epoch = epoch;
+    ClearDrawnLightsOnEngineThread();
+  }
   ++g_light_draws;
   const auto load32 = [base](uint32_t at) {
     uint32_t raw;
@@ -894,6 +910,10 @@ void StateDrawnLights(uint8_t* base, uint32_t view) {
 }
 }  // namespace
 
+void refii::vfs::detail::ResetDrawnLightsEpoch() {
+  g_light_draw_epoch.fetch_add(1u, std::memory_order_release);
+}
+
 REX_EXTERN(rex_lhRenderer_DrawScene) {
   REX_FUNC_PROLOGUE();
   if (GuestRenderWanted()) {
@@ -901,7 +921,11 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
     return;
   }
 
-  StateDrawnLights(base, ctx.r3.u32);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    StateDrawnLights(base, ctx.r3.u32);
+  } else {
+    ClearDrawnLightsOnEngineThread();
+  }
 
   // THE TWO QUESTIONS THE DRAW USED TO ANSWER, ANSWERED BY THE HOST. Nothing in the guest
   // draws any more, so "are this view's textures resident?" has one honest answer: yes,

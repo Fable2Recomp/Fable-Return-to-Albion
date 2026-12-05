@@ -135,8 +135,8 @@ namespace {
 // (drawing a weapon, an interaction) and came back dyed one reconcile later, once the read
 // caught the finished list. So statements accumulate here and replace the live record in one
 // step when the virtual returns (`refii_bridge_end_texture_layers`).
-EntityLayers g_staging;
-bool g_staging_active = false;
+thread_local EntityLayers t_staging;
+thread_local bool t_staging_active = false;
 
 void Append(EntityLayers& record, uint32_t original, uint32_t kind, const uint32_t* layers,
             uint32_t count, bool* changed) {
@@ -187,20 +187,20 @@ bool SameContent(const EntityLayers& a, const EntityLayers& b) {
 // Replaces the live record with the staged one, in one step, bumping the generation only when
 // the content moved. Called with the lock held.
 void Commit() {
-  if (!g_staging_active) {
+  if (!t_staging_active) {
     return;
   }
-  g_staging_active = false;
-  EntityLayers* live = Claim(g_staging.entity);
+  t_staging_active = false;
+  EntityLayers* live = Claim(t_staging.entity);
   if (live == nullptr) {
     ++g_dropped;
     return;
   }
-  if (SameContent(*live, g_staging)) {
+  if (SameContent(*live, t_staging)) {
     return;
   }
-  live->used = g_staging.used;
-  std::memcpy(live->textures, g_staging.textures, sizeof(Composite) * g_staging.used);
+  live->used = t_staging.used;
+  std::memcpy(live->textures, t_staging.textures, sizeof(Composite) * t_staging.used);
   ++live->generation;
 }
 
@@ -212,18 +212,18 @@ extern "C" {
 void refii_bridge_begin_texture_layers(uint32_t entity) {
   using namespace refii::vfs;
   std::lock_guard<std::mutex> guard(g_lock);
-  if (g_staging_active && g_staging.entity != entity) {
+  if (t_staging_active && t_staging.entity != entity) {
     Commit();  // a rebuild that never ended: publish what it stated
   }
-  g_staging.entity = entity;
-  g_staging.used = 0u;
-  g_staging_active = true;
+  t_staging.entity = entity;
+  t_staging.used = 0u;
+  t_staging_active = true;
 }
 
 void refii_bridge_end_texture_layers(uint32_t entity) {
   using namespace refii::vfs;
   std::lock_guard<std::mutex> guard(g_lock);
-  if (g_staging_active && g_staging.entity == entity) {
+  if (t_staging_active && t_staging.entity == entity) {
     Commit();
   }
 }
@@ -246,8 +246,8 @@ void refii_bridge_note_texture_layers(uint32_t entity, uint32_t original, uint32
   }
 
   bool changed = false;
-  if (g_staging_active && g_staging.entity == entity) {
-    Append(g_staging, original, kind, layers, count, &changed);
+  if (t_staging_active && t_staging.entity == entity) {
+    Append(t_staging, original, kind, layers, count, &changed);
     return;
   }
 
@@ -270,9 +270,9 @@ void refii_bridge_forget_texture_layers(uint32_t entity) {
     return;
   }
   std::lock_guard<std::mutex> guard(g_lock);
-  if (g_staging_active && g_staging.entity == entity) {
-    g_staging_active = false;
-    g_staging.used = 0u;
+  if (t_staging_active && t_staging.entity == entity) {
+    t_staging_active = false;
+    t_staging.used = 0u;
   }
   if (EntityLayers* record = Find(entity); record != nullptr) {
     record->entity = 0u;

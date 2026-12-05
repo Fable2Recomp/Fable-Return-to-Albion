@@ -56,11 +56,13 @@ REX_EXTERN(rex_lhRenderTwin_Destroy) {
   REX_FUNC_PROLOGUE();
   const uint32_t handle = ctx.r3.u32;
   refii::vfs::ForgetTwin(handle);
-  uint32_t descriptors[256];
-  const uint32_t count = refii::vfs::FxMeshes(descriptors, 256u);
-  for (uint32_t i = 0u; i < count; ++i) {
-    if (refii::vfs::LoadGuestU32(base, descriptors[i] + 4u) == handle) {
-      refii::vfs::DropFxMesh(descriptors[i]);
+  if (refii::vfs::FxMeshCount() != 0u) {
+    uint32_t descriptors[1024];
+    const uint32_t count = refii::vfs::FxMeshes(descriptors, 1024u);
+    for (uint32_t i = 0u; i < count; ++i) {
+      if (refii::vfs::LoadGuestU32(base, descriptors[i] + 4u) == handle) {
+        refii::vfs::DropFxMesh(descriptors[i]);
+      }
     }
   }
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhRenderTwin_Destroy);

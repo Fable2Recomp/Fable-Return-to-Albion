@@ -122,7 +122,7 @@ REX_EXTERN(rex_ParticleQuads_WriteStream) {
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
   __imp__rex_ParticleQuads_WriteStream(ctx, base);
-  if (!PlausibleGuest(data)) {
+  if (refii_bridge_is_classic_renderer() == 0 || !PlausibleGuest(data)) {
     return;
   }
   const uint32_t offset = ctx.r3.u32;
@@ -142,9 +142,11 @@ REX_EXTERN(rex_ParticleTrail_WriteStream) {
   const uint32_t writer = ctx.r3.u32;
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
-  const uint32_t c = PlausibleGuest(data) ? Word(base, data + 36u) : 0u;
+  const uint32_t c = (refii_bridge_is_classic_renderer() != 0 && PlausibleGuest(data))
+      ? Word(base, data + 36u)
+      : 0u;
   __imp__rex_ParticleTrail_WriteStream(ctx, base);
-  if (PlausibleGuest(data)) {
+  if (refii_bridge_is_classic_renderer() != 0 && PlausibleGuest(data)) {
     StateTrail(base, kTrail, writer, data, n, c, ctx.r3.u32);
   }
 }
@@ -153,23 +155,27 @@ REX_EXTERN(rex_ParticleDoubleTrail_WriteStream) {
   const uint32_t writer = ctx.r3.u32;
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
-  const uint32_t c = PlausibleGuest(data) ? Word(base, data + 36u) : 0u;
+  const uint32_t c = (refii_bridge_is_classic_renderer() != 0 && PlausibleGuest(data))
+      ? Word(base, data + 36u)
+      : 0u;
   __imp__rex_ParticleDoubleTrail_WriteStream(ctx, base);
-  if (PlausibleGuest(data)) {
+  if (refii_bridge_is_classic_renderer() != 0 && PlausibleGuest(data)) {
     StateTrail(base, kDoubleTrail, writer, data, n, c, ctx.r3.u32);
   }
 }
 
 // (id, message, ring): a group's message names the sim data its stream is written from.
 REX_EXTERN(rex_RenderObject_PostMessage) {
-  const uint32_t id = ctx.r3.u32;
-  const uint32_t message = ctx.r4.u32;
-  if (id != kNoOffset && PlausibleGuest(message)) {
-    const uint32_t type = LoadGuestU32(base, message);
-    if (type == kGroupMessage || type == kDisplacementGroupMessage) {
-      const uint32_t data = LoadGuestU32(base, message + 12u);
-      if (PlausibleGuest(data)) {
-        refii_bridge_classic_particle_bound(id, data);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    const uint32_t id = ctx.r3.u32;
+    const uint32_t message = ctx.r4.u32;
+    if (id != kNoOffset && PlausibleGuest(message)) {
+      const uint32_t type = LoadGuestU32(base, message);
+      if (type == kGroupMessage || type == kDisplacementGroupMessage) {
+        const uint32_t data = LoadGuestU32(base, message + 12u);
+        if (PlausibleGuest(data)) {
+          refii_bridge_classic_particle_bound(id, data);
+        }
       }
     }
   }

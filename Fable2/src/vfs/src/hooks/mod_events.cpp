@@ -4403,6 +4403,7 @@ REX_EXTERN(rex_lhLuaScriptSystem_OnLevelLoad) {
 // holder, 0 when nothing is loaded. TU1 0x8231CB90.
 REX_EXTERN(rex_lhWorld_UnloadLevel) {
   REX_FUNC_PROLOGUE();
+  refii::vfs::detail::ResetDrawnLightsEpoch();
   const uint32_t manager = ctx.r3.u32;
   if (manager != 0 && Load32(base, manager + 0x24u) != 0 && AnySubscriber(REFII_EVENT_LEVEL_UNLOADING)) {
     LevelUnloadingEvent e{};

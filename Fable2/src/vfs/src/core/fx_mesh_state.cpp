@@ -31,6 +31,7 @@ constexpr size_t kMaxDescriptors = 1024u;
 
 std::mutex g_lock;
 std::vector<std::pair<uint32_t, uint64_t>> g_descriptors;  // {descriptor, number}
+std::atomic<uint32_t> g_descriptor_count{0u};
 
 std::atomic<uint64_t> g_number{1u};
 
@@ -109,26 +110,29 @@ uint32_t StatedFxMeshes(uint32_t* out, uint32_t capacity) {
   return count;
 }
 
-/// The tint (out[0..3]) and alpha (out[4]) stated to `handle` since `descriptor` was noted; a
-/// lane not stated since keeps the twin's constructed 1.0 (`sub_82AA2658`: +240 = splat 1.0).
-void StatedFxMeshLook(uint32_t descriptor, uint32_t handle, float* out) {
+uint32_t StatedFxMeshesWithSince(uint32_t* out_descriptors, uint64_t* out_since,
+                                 uint32_t capacity) {
+  if (g_descriptor_count.load(std::memory_order_relaxed) == 0u ||
+      out_descriptors == nullptr || out_since == nullptr || capacity == 0u) {
+    return 0u;
+  }
+  std::lock_guard<std::mutex> guard(g_lock);
+  uint32_t count = 0u;
+  for (const auto& [descriptor, number] : g_descriptors) {
+    if (count >= capacity) {
+      break;
+    }
+    out_descriptors[count] = descriptor;
+    out_since[count] = number;
+    ++count;
+  }
+  return count;
+}
+
+/// Lock-free tint (out[0..3]) and alpha (out[4]) read using a snapshot `since` sequence.
+void StatedFxMeshLookSince(uint64_t since, uint32_t handle, float* out) {
   for (uint32_t i = 0u; i < 5u; ++i) {
     out[i] = 1.0f;
-  }
-  uint64_t since = 0u;
-  {
-    std::lock_guard<std::mutex> guard(g_lock);
-    bool known = false;
-    for (const auto& [noted, number] : g_descriptors) {
-      if (noted == descriptor) {
-        since = number;
-        known = true;
-        break;
-      }
-    }
-    if (!known) {
-      return;
-    }
   }
   const StatedTwin* twin = IsHandle(handle) ? FindTwin(KeyOf(handle)) : nullptr;
   if (twin == nullptr) {
@@ -144,6 +148,30 @@ void StatedFxMeshLook(uint32_t descriptor, uint32_t handle, float* out) {
     const uint32_t bits = twin->alpha.load(std::memory_order_relaxed);
     std::memcpy(out + 4, &bits, sizeof(float));
   }
+}
+
+/// The tint (out[0..3]) and alpha (out[4]) stated to `handle` since `descriptor` was noted; a
+/// lane not stated since keeps the twin's constructed 1.0 (`sub_82AA2658`: +240 = splat 1.0).
+void StatedFxMeshLook(uint32_t descriptor, uint32_t handle, float* out) {
+  uint64_t since = 0u;
+  {
+    std::lock_guard<std::mutex> guard(g_lock);
+    bool known = false;
+    for (const auto& [noted, number] : g_descriptors) {
+      if (noted == descriptor) {
+        since = number;
+        known = true;
+        break;
+      }
+    }
+    if (!known) {
+      for (uint32_t i = 0u; i < 5u; ++i) {
+        out[i] = 1.0f;
+      }
+      return;
+    }
+  }
+  StatedFxMeshLookSince(since, handle, out);
 }
 
 }  // namespace refii::vfs
@@ -167,21 +195,33 @@ void refii_bridge_note_fx_mesh(uint32_t descriptor) {
     g_descriptors.erase(g_descriptors.begin());
   }
   g_descriptors.emplace_back(descriptor, number);
+  g_descriptor_count.store(static_cast<uint32_t>(g_descriptors.size()), std::memory_order_relaxed);
 }
 
 void refii_bridge_drop_fx_mesh(uint32_t descriptor) {
   using namespace refii::vfs;
+  if (g_descriptor_count.load(std::memory_order_relaxed) == 0u) {
+    return;
+  }
   std::lock_guard<std::mutex> guard(g_lock);
   for (size_t i = 0; i < g_descriptors.size(); ++i) {
     if (g_descriptors[i].first == descriptor) {
       g_descriptors.erase(g_descriptors.begin() + static_cast<std::ptrdiff_t>(i));
+      g_descriptor_count.store(static_cast<uint32_t>(g_descriptors.size()), std::memory_order_relaxed);
       return;
     }
   }
 }
 
 uint32_t refii_bridge_fx_meshes(uint32_t* out, uint32_t capacity) {
+  if (refii::vfs::g_descriptor_count.load(std::memory_order_relaxed) == 0u) {
+    return 0u;
+  }
   return refii::vfs::StatedFxMeshes(out, capacity);
+}
+
+uint32_t refii_bridge_fx_mesh_count(void) {
+  return refii::vfs::g_descriptor_count.load(std::memory_order_relaxed);
 }
 
 void refii_bridge_note_twin_alpha(uint32_t handle, uint32_t alpha_bits) {

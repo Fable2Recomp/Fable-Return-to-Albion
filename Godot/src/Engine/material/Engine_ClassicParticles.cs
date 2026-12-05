@@ -189,12 +189,6 @@ public partial class Engine_ClassicParticles : Node
     /// <summary>The live instance.</summary>
     public static Engine_ClassicParticles? Instance { get; private set; }
 
-    /// <summary>
-    /// The owners (quad header [7], trail header [38]: the particle-system instance) of the groups drawn at the last pump,
-    /// for GameFx to stand those effects' simulated copies down. Empty under classic.
-    /// </summary>
-    public static readonly HashSet<uint> DrawnOwners = new();
-
     /// <summary>Groups drawn last frame, particles among them, displacement groups skipped.</summary>
     /// <summary>
     /// For the debug channel: each group's guest address, world box (Godot), the stated blend
@@ -306,9 +300,8 @@ public partial class Engine_ClassicParticles : Node
         // Classic mode to Modern mode at runtime, retire any live classic groups/trails.
         if (!Engine_ClassicMaterial.Active)
         {
-            if (_groups.Count != 0 || _trails.Count != 0 || DrawnOwners.Count != 0)
+            if (_groups.Count != 0 || _trails.Count != 0)
             {
-                DrawnOwners.Clear();
                 foreach (Group group in _groups.Values)
                 {
                     group.Node.QueueFree();
@@ -383,7 +376,6 @@ public partial class Engine_ClassicParticles : Node
         _particles = 0;
         _skippedDisplacement = 0;
         uint used = _lastUsed = Refii.Host.HostBridge.GetClassicParticles(_buffer);
-        DrawnOwners.Clear();
         int groups = used == 0 ? 0 : (int)_buffer[0];
         Vector2 viewport = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920f, 1080f);
 
@@ -437,10 +429,6 @@ public partial class Engine_ClassicParticles : Node
                 uint owner = BitConverter.SingleToUInt32Bits(_buffer[at + 7]);
                 Constants(address, group, owner, at, viewport, changed);
                 _particles += count;
-                if (guestStepped && modern && owner != 0u && count > 0 && !group.Displacement)
-                {
-                    DrawnOwners.Add(owner);
-                }
                 if (group.Displacement)
                 {
                     ++displaced;

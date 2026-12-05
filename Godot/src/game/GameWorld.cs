@@ -1580,7 +1580,7 @@ public partial class GameWorld : Node3D
 			long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			try
 			{
-				_builtRegion = assets.BuildLevelNode(world, level, out string error);
+				_builtRegion = assets.BuildLevelNode(world, level, out string error, includeStaticEntities: false);
 				_buildError = error;
 				Refii.Core.Engine_LoadTimeline.Add(Refii.Core.Engine_LoadTimeline.Category.RegionBuild,
 					System.Diagnostics.Stopwatch.GetTimestamp() - buildFrom);
@@ -1703,6 +1703,11 @@ public partial class GameWorld : Node3D
 		// load, and the teardown is not reachable from it. That is a reposition inside the
 		// resident level, so the region must stay standing; freeing it would rebuild a world the
 		// guest never unloaded.
+		if (_loaded && _build is null && _torndownKey == 0u && !Refii.Core.Engine_GuestFrame.Changed)
+		{
+			return;
+		}
+
 		HostBridge.LevelChange? inFlight = HostBridge.GetLevelChange();
 
 		// ONLY IF WHAT IS STANDING IS NOT WHERE THE GUEST IS GOING.
@@ -2136,6 +2141,7 @@ public partial class GameWorld : Node3D
 		// entities captured from the outgoing region cannot feed into the incoming region.
 		HostEntityWalk.Discard();
 		HostBridge.ResetEntityWalkState();
+		HostBridge.ClearEntityTextureLayers();
 
 		// Alongside the entity feed, and for its reason: this holds one node per LIVE guest
 		// effect keyed on a guest pointer, and the guest reuses those addresses. Left standing
@@ -2234,7 +2240,8 @@ public partial class GameWorld : Node3D
 	/// </summary>
 	private void TraceEntities()
 	{
-		if (!_loaded || ++_entityTicks % EntityReportFrames != 0 || _entityReports >= EntityReportLimit)
+		if (!Refii.Core.Engine_Switches.Flag("trace_entities", false) ||
+			!_loaded || ++_entityTicks % EntityReportFrames != 0 || _entityReports >= EntityReportLimit)
 		{
 			return;
 		}

@@ -3801,6 +3801,7 @@ REX_EXTERN(rex_lhEntity_Destroy) {
   const uint32_t entity = ctx.r3.u32;
   if (Plausible(entity)) {
     QueueEdge(kEventEntityRemoved, entity);
+    refii_bridge_appearance_forget(entity);
   }
   __imp__rex_lhEntity_Destroy(ctx, base);
   if (Plausible(entity)) {

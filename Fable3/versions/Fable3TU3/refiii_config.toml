@@ -784,11 +784,6 @@
 0x82C80340 = { name = "rex_MorphDescriptor_Ctor" }
 0x82C7FB48 = { name = "rex_TextureCommand_Serialise" }
 0x82C808B0 = { name = "rex_ColourMaskCommand_Serialise" }
-# Cloth (Fable3/src/hooks/src/cloth_hooks.cpp): the publish of one cloth piece's simulated pose to
-# its vertex buffer (item: waits for the step, lerps by the fade, builds normals and tangents,
-# writes the buffer) and the sim item's destroy (item).
-0x82267EE8 = { name = "rex_ClothItem_Publish" }
-0x82CE8480 = { name = "rex_ClothItem_Destroy" }
 # The CRT's double-precision math, answered by the host's libm (Fable3/src/hooks/src/crt_math.cpp;
 # each matched to Fable 2's routine by entry signature and size, see that file).
 0x821EED90 = { name = "rex_pow" }

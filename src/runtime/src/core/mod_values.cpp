@@ -65,6 +65,8 @@ constexpr size_t kMaxQueuedInputs = 256;
 constexpr size_t kMaxFieldsLength = 2048;
 /// The host's event mask, word w holding kinds 64w..64w+63 (core/mod_values.h kHostMaskWords).
 std::atomic<uint64_t> g_host_event_mask[refii::mods::kHostMaskWords] = {};
+std::atomic<size_t> g_event_count{0};
+std::atomic<size_t> g_error_count{0};
 
 ModValueTables& Tables() {
   static ModValueTables tables;
@@ -198,6 +200,7 @@ extern "C" void refii_bridge_mod_event_post(int32_t kind, const char* fields, si
     tables.events.erase(victim != tables.events.end() ? victim : tables.events.begin());
   }
   tables.events.emplace_back(kind, std::string(fields, length));
+  g_event_count.store(tables.events.size(), std::memory_order_relaxed);
 }
 
 extern "C" uint64_t refii_bridge_mod_host_event_mask_word(int32_t word) {
@@ -301,12 +304,13 @@ extern "C" void refii_bridge_mod_error_post(const char* text, size_t length) {
     tables.errors.pop_front();
   }
   tables.errors.push_back(std::move(line));
+  g_error_count.store(tables.errors.size(), std::memory_order_relaxed);
 }
 
 namespace refii::mods {
 
 size_t DrainErrorsForHost(char* out, size_t capacity) {
-  if (out == nullptr || capacity == 0) {
+  if (out == nullptr || capacity == 0 || g_error_count.load(std::memory_order_relaxed) == 0) {
     return 0;
   }
   ModValueTables& tables = Tables();
@@ -322,6 +326,7 @@ size_t DrainErrorsForHost(char* out, size_t capacity) {
     out[written++] = '\n';
     tables.errors.pop_front();
   }
+  g_error_count.store(tables.errors.size(), std::memory_order_relaxed);
   return written;
 }
 
@@ -338,7 +343,7 @@ void PostCommandFromHost(std::string_view line) {
 }
 
 size_t DrainEventsForHost(char* out, size_t capacity) {
-  if (out == nullptr || capacity == 0) {
+  if (out == nullptr || capacity == 0 || g_event_count.load(std::memory_order_relaxed) == 0) {
     return 0;
   }
   ModValueTables& tables = Tables();
@@ -359,6 +364,7 @@ size_t DrainEventsForHost(char* out, size_t capacity) {
     out[written++] = '\n';
     tables.events.pop_front();
   }
+  g_event_count.store(tables.events.size(), std::memory_order_relaxed);
   return written;
 }
 
@@ -376,6 +382,7 @@ void SetHostEventMaskWord(int32_t word, uint64_t mask) {
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
   tables.events.clear();
+  g_event_count.store(0u, std::memory_order_relaxed);
 }
 
 void PostInputFromHost(std::string_view action, int32_t player, bool pressed) {

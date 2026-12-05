@@ -112,19 +112,14 @@ public static class CoopHeroKit
 	/// </param>
 	public static void Sample(bool appearanceOnly = false)
 	{
-		uint entity = HostBridge.HeroEntityAddress();
-		if (entity == 0u)
-		{
-			return;
-		}
-
-		Kit before = Local;
-
 		HostBridge.HeroVitals vitals = HostBridge.GetHeroVitals();
 		if (!vitals.Known)
 		{
 			return;
 		}
+
+		uint entity = vitals.Hero;
+		Kit before = Local;
 
 		List<HostBridge.GuestWornItem> worn = HostBridge.GetEntityWornItems(entity);
 

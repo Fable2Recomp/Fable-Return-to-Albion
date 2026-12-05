@@ -5454,7 +5454,11 @@ public partial class GameUi : Node, IGameTitleUi
 	/// </summary>
 	private void TraceWorldIcons()
 	{
-		if (!HostBridge.IsInGame || HostBridge.GetWorldIcons() is not { } icons)
+		if (!Refii.Core.Engine_Switches.Flag("trace_world_icons", false) || !HostBridge.IsInGame)
+		{
+			return;
+		}
+		if (HostBridge.GetWorldIcons() is not { } icons)
 		{
 			return;
 		}

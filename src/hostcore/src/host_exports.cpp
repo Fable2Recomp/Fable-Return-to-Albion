@@ -708,7 +708,8 @@ extern "C" {
 ///     and commit on Windows.
 /// 249 adds RefiiHostSetStaticOwnedRecords, RefiiHostDrainStaticWorldEvents, and
 ///     RefiiHostClearStaticWorldState for P4A VFS-owned static world sparse lifecycle events.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 249; }
+/// 250 adds RefiiHostSetRendererMode (P0.1) and RefiiHostGetPlayerStoreGeneration (P0.6).
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 250; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii::hostcore::StaticWorld().SetStaticOwnedRecords(record_hashes, count);
@@ -1178,6 +1179,17 @@ extern "C" void RefiiVfsSetGuestRender(int32_t on);
 /// setters fill the device shadow. Additive and optional (the binding tolerates its absence),
 /// so the ABI number is unchanged.
 REFII_HOST_ABI_EXPORT void RefiiHostSetGuestRender(int32_t on) { RefiiVfsSetGuestRender(on); }
+
+/// States the host's active renderer pipeline (0 = Modern, non-zero = Classic) so guest payload
+/// hooks can skip Classic-only scene light culling and particle vertex-stream copies in Modern.
+REFII_HOST_ABI_EXPORT void RefiiHostSetRendererMode(int32_t classic) {
+    refii_bridge_set_classic_renderer(classic != 0 ? 1 : 0);
+}
+
+/// Monotonic generation bumped on every player-store state/entry/ownership mutation.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerStoreGeneration(void) {
+    return refii_bridge_player_store_generation();
+}
 
 /// Installs Godot's asset reader, so the guest's loaders resolve through it and one mount
 /// serves both sides.

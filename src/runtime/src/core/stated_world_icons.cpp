@@ -8,6 +8,7 @@
 // the order the entries were first stated.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -44,6 +45,12 @@ constexpr uint32_t kMaxText = 4096u;
 std::mutex g_lock;
 std::unordered_map<uint32_t, Icon>* g_icons = nullptr;
 std::unordered_map<uint32_t, Choice>* g_choices = nullptr;
+std::vector<std::pair<uint32_t, const Icon*>> g_icon_order;
+std::vector<std::pair<uint32_t, const Choice*>> g_choice_order;
+bool g_icon_order_dirty = false;
+bool g_choice_order_dirty = false;
+std::atomic<uint32_t> g_icon_count{0u};
+std::atomic<uint32_t> g_choice_count{0u};
 uint64_t g_sequence = 0u;
 
 std::unordered_map<uint32_t, Icon>& Icons() {
@@ -70,39 +77,47 @@ std::string Text(const char* text, uint32_t length) {
 /// Appends `text` (NUL-separated strings, `strings` of them) to `out` at `*at`, NUL-terminating
 /// each; false, writing nothing, when they do not all fit.
 bool PutText(const std::string& text, uint32_t strings, char* out, uint32_t capacity, uint32_t* at) {
-  std::vector<std::pair<size_t, size_t>> parts;
+  constexpr uint32_t kMaxStrings = 4u;
+  std::pair<size_t, size_t> parts[kMaxStrings];
+  const uint32_t count = std::min(strings, kMaxStrings);
   size_t from = 0u;
-  for (uint32_t i = 0; i < strings; ++i) {
+  size_t need = 0u;
+  for (uint32_t i = 0; i < count; ++i) {
     const size_t end = from <= text.size() ? text.find('\0', from) : std::string::npos;
     const size_t stop = end == std::string::npos ? text.size() : end;
-    parts.emplace_back(std::min(from, text.size()), stop >= from ? stop - from : 0u);
-    from = stop + 1u;
-  }
-  size_t need = 0u;
-  for (const auto& [start, length] : parts) {
+    const size_t start = std::min(from, text.size());
+    const size_t length = stop >= from ? stop - from : 0u;
+    parts[i] = {start, length};
     need += length + 1u;
+    from = stop + 1u;
   }
   if (static_cast<size_t>(*at) + need > capacity) {
     return false;
   }
-  for (const auto& [start, length] : parts) {
-    std::memcpy(out + *at, text.data() + start, length);
-    *at += static_cast<uint32_t>(length);
+  for (uint32_t i = 0; i < count; ++i) {
+    std::memcpy(out + *at, text.data() + parts[i].first, parts[i].second);
+    *at += static_cast<uint32_t>(parts[i].second);
     out[(*at)++] = '\0';
   }
   return true;
 }
 
 template <typename Entry>
-std::vector<std::pair<uint32_t, const Entry*>> Ordered(const std::unordered_map<uint32_t, Entry>& table) {
-  std::vector<std::pair<uint32_t, const Entry*>> order;
-  order.reserve(table.size());
-  for (const auto& [key, entry] : table) {
-    order.emplace_back(key, &entry);
+const std::vector<std::pair<uint32_t, const Entry*>>& EnsureOrder(
+    const std::unordered_map<uint32_t, Entry>& table,
+    std::vector<std::pair<uint32_t, const Entry*>>& cache,
+    bool& dirty) {
+  if (dirty) {
+    cache.clear();
+    cache.reserve(table.size());
+    for (const auto& [key, entry] : table) {
+      cache.emplace_back(key, &entry);
+    }
+    std::sort(cache.begin(), cache.end(),
+              [](const auto& a, const auto& b) { return a.second->sequence < b.second->sequence; });
+    dirty = false;
   }
-  std::sort(order.begin(), order.end(),
-            [](const auto& a, const auto& b) { return a.second->sequence < b.second->sequence; });
-  return order;
+  return cache;
 }
 
 }  // namespace
@@ -123,6 +138,8 @@ void refii_bridge_world_icon_stated(uint32_t icon, int32_t visible, const uint32
     }
     it = icons.emplace(icon, Icon{}).first;
     it->second.sequence = ++g_sequence;
+    g_icon_order_dirty = true;
+    g_icon_count.store(static_cast<uint32_t>(icons.size()), std::memory_order_relaxed);
   }
   Icon& entry = it->second;
   if (visible >= 0) {
@@ -134,16 +151,26 @@ void refii_bridge_world_icon_stated(uint32_t icon, int32_t visible, const uint32
 }
 
 void refii_bridge_world_icon_removed(uint32_t icon) {
+  if (g_icon_count.load(std::memory_order_relaxed) == 0u) {
+    return;
+  }
   std::lock_guard<std::mutex> guard(g_lock);
-  Icons().erase(icon);
+  auto& icons = Icons();
+  if (icons.erase(icon) != 0u) {
+    g_icon_order_dirty = true;
+    g_icon_count.store(static_cast<uint32_t>(icons.size()), std::memory_order_relaxed);
+  }
 }
 
 uint32_t refii_bridge_world_icons_read(uint32_t* out_icons, uint32_t* out_words, float* out_values, char* out_text,
                                        uint32_t text_capacity, uint32_t max_icons) {
+  if (g_icon_count.load(std::memory_order_relaxed) == 0u) {
+    return 0u;
+  }
   std::lock_guard<std::mutex> guard(g_lock);
   uint32_t written = 0u;
   uint32_t text_at = 0u;
-  for (const auto& [icon, entry] : Ordered(Icons())) {
+  for (const auto& [icon, entry] : EnsureOrder(Icons(), g_icon_order, g_icon_order_dirty)) {
     if (written >= max_icons) {
       break;
     }
@@ -181,6 +208,8 @@ void refii_bridge_emotion_choice_stated(uint32_t record, const uint32_t* words, 
     }
     it = choices.emplace(record, Choice{}).first;
     it->second.sequence = ++g_sequence;
+    g_choice_order_dirty = true;
+    g_choice_count.store(static_cast<uint32_t>(choices.size()), std::memory_order_relaxed);
   }
   Choice& entry = it->second;
   std::memcpy(entry.words, words, sizeof(entry.words));
@@ -189,16 +218,26 @@ void refii_bridge_emotion_choice_stated(uint32_t record, const uint32_t* words, 
 }
 
 void refii_bridge_emotion_choice_removed(uint32_t record) {
+  if (g_choice_count.load(std::memory_order_relaxed) == 0u) {
+    return;
+  }
   std::lock_guard<std::mutex> guard(g_lock);
-  Choices().erase(record);
+  auto& choices = Choices();
+  if (choices.erase(record) != 0u) {
+    g_choice_order_dirty = true;
+    g_choice_count.store(static_cast<uint32_t>(choices.size()), std::memory_order_relaxed);
+  }
 }
 
 uint32_t refii_bridge_emotion_choices_read(uint32_t* out_records, uint32_t* out_words, float* out_values,
                                            char* out_text, uint32_t text_capacity, uint32_t max_choices) {
+  if (g_choice_count.load(std::memory_order_relaxed) == 0u) {
+    return 0u;
+  }
   std::lock_guard<std::mutex> guard(g_lock);
   uint32_t written = 0u;
   uint32_t text_at = 0u;
-  for (const auto& [record, entry] : Ordered(Choices())) {
+  for (const auto& [record, entry] : EnsureOrder(Choices(), g_choice_order, g_choice_order_dirty)) {
     if (written >= max_choices) {
       break;
     }
