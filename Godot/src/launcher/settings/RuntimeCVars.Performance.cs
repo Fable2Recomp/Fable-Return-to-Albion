@@ -398,5 +398,17 @@ public static partial class RuntimeCVarsGodot
             "CPU: how often, in milliseconds, a waiting game thread looks again as a safety net (1 to 100). "
             + "Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new("anim_facial_distance", DisplayCategory, RuntimeCVarType.Double, "15",
+            "Distance in metres from the primary camera within which Fable 2 facial rigs stream live eye/jaw "
+            + "quaternions. Beyond this distance characters freeze facial micro-expressions with zero bridge traffic. "
+            + "Live.",
+            ApplyTiming: SettingApplyTiming.Live),
+
+        new("f2_keep_animated_in_view", DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Compatibility: forces Fable 2 live visibility components always-in-view alongside the widened widescreen "
+            + "visibility cone. Turn off to A/B test pure widened cone animation gating. Live.",
+            OwnerTitle: Refii.Core.Engine_Title.Fable2.Folder,
+            ApplyTiming: SettingApplyTiming.Live),
     ];
 }

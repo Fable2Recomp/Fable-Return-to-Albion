@@ -453,6 +453,60 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	private uint _readEntity;
 	private int _readCount;
 	private uint _readFlags;
+	private bool _batchAnimPrimed;
+	private bool _batchPoseDeltaPrimed;
+	private ulong _lastMorphState = ulong.MaxValue;
+
+	public const string FacialDistanceKey = "anim_facial_distance";
+	public const float DefaultFacialDistance = 15.0f;
+	internal static float? FacialDistanceOverride;
+	private static int _facialDistGen = -1;
+	private static float _cachedFacialDistance = DefaultFacialDistance;
+
+	/// <summary>Distance cutoff (metres) for streaming F2 facial bone quaternions.</summary>
+	public static float ReadFacialDistance()
+	{
+		if (FacialDistanceOverride is { } forced)
+		{
+			return Math.Clamp(forced, 0f, 60f);
+		}
+
+		int gen = Refii.Core.Engine_Switches.Generation;
+		if (gen == _facialDistGen)
+		{
+			return _cachedFacialDistance;
+		}
+
+		float dist = DefaultFacialDistance;
+		try
+		{
+			dist = Math.Clamp(
+				Refii.Core.Engine_RefiiConfig.Float(
+					Refii.Core.Engine_RefiiConfig.Read(out _), FacialDistanceKey, DefaultFacialDistance),
+				0f, 60f);
+		}
+		catch (Exception)
+		{
+			dist = DefaultFacialDistance;
+		}
+
+		_cachedFacialDistance = dist;
+		System.Threading.Volatile.Write(ref _facialDistGen, gen);
+		return dist;
+	}
+
+	/// <summary>Pure distance cutoff predicate against <see cref="Refii.Core.Engine_Views.Primary"/> eye.</summary>
+	public static bool ShouldStreamFacialQuats(bool hasFacialRig, float distanceSqToPrimaryEye, float facialDistance) =>
+		hasFacialRig &&
+		facialDistance > 0f &&
+		float.IsFinite(distanceSqToPrimaryEye) &&
+		distanceSqToPrimaryEye <= facialDistance * facialDistance;
+
+	public bool HasFacialRig => _hasFacialRig;
+
+	public bool NeedsBatchAnimRefresh(uint entity) => entity != _readEntity || !_batchAnimPrimed;
+
+	public bool NeedsPoseDeltaRefresh(uint entity) => entity != _faceEntity || !_batchPoseDeltaPrimed;
 	private Quaternion[] _rotation = System.Array.Empty<Quaternion>();
 	private Vector3[] _position = System.Array.Empty<Vector3>();
 	private float[] _rotationWeight = System.Array.Empty<float>();
@@ -702,6 +756,47 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		_boneCandidates = Engine_AnimBuilder.BoneCandidates(skeleton);
 	}
 
+	private void RegisterFacialBonesIfNeeded(Refii.Entities.Engine_EntitySkeleton? rig)
+	{
+		if (!_hasFacialRig || rig is null || rig.SkeletonKey == 0ul ||
+			rig.GuestParents is not { } gp ||
+			!Refii.Entities.Engine_EntitySkeleton.TryMarkFacialSkeletonRegistered(rig.SkeletonKey))
+		{
+			return;
+		}
+
+		int bones = _parents?.Length ?? _skeleton.GetBoneCount();
+		Span<HostBridge.FacialBonePair> pairs = stackalloc HostBridge.FacialBonePair[64];
+		int pairCount = 0;
+		for (int b = 0; b < bones && pairCount < pairs.Length; ++b)
+		{
+			if (!_isFacialBone[b])
+			{
+				continue;
+			}
+			int gb = b < _modelToGuest.Length ? _modelToGuest[b] : -1;
+			if (gb <= 0 || gb >= gp.Length)
+			{
+				continue;
+			}
+			int p = gp[gb];
+			if (p < 0 || p >= gp.Length)
+			{
+				continue;
+			}
+			pairs[pairCount++] = new HostBridge.FacialBonePair
+			{
+				GuestBone = (ushort)gb,
+				ParentGuestBone = (short)p,
+			};
+		}
+
+		if (pairCount > 0)
+		{
+			HostBridge.RegisterFacialBones(rig.SkeletonKey, pairs[..pairCount]);
+		}
+	}
+
 	/// <summary>The guest's hip-child slots: six words from skeleton+116 (Fable 2) / +128 (Fable 3).</summary>
 	public const int HipChildSlots = 6;
 
@@ -861,6 +956,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 				_readCount = HostBridge.GetEntityAnimState(entity, _read, out _readFlags);
 				_readFrame = guestFrame;
 				_readEntity = entity;
+				_batchAnimPrimed = true;
 				if (_readCount == 0 && (_readFlags & 10u) == 0u)
 				{
 					_emptySkipRemaining = NextEmptySkipFrames(IsCharacterRig, ++_emptyControllerStreak);
@@ -2988,88 +3084,155 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	/// guest frames.</para>
 	/// A torn or absent block keeps the last statement.
 	/// </summary>
+	public void ApplyBatchAnimState(
+		uint entity,
+		in HostBridge.AnimBatchHeader header,
+		ReadOnlySpan<uint> leafWords,
+		ReadOnlySpan<uint> postOpWords)
+	{
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (entity != _readEntity)
+		{
+			_transientEmptyTicks = 0;
+			_transientEmptyGuestFrame = 0u;
+		}
+
+		_readFlags = header.AnimFlags;
+		if ((header.Status & HostBridge.AnimBatchHeader.StatusAnimUnchanged) == 0)
+		{
+			_readCount = HostBridge.DecodeAnimLeaves(leafWords, header.LeafCount, _read);
+			if (_readCount == 0 && (_readFlags & 10u) == 0u)
+			{
+				_emptySkipRemaining = NextEmptySkipFrames(IsCharacterRig, ++_emptyControllerStreak);
+			}
+			else
+			{
+				_emptyControllerStreak = 0;
+				_emptySkipRemaining = 0;
+			}
+		}
+
+		_readFrame = guestFrame;
+		_readEntity = entity;
+		_batchAnimPrimed = true;
+
+		if (IsCharacterRig && (header.Status & HostBridge.AnimBatchHeader.StatusPostOpsUnchanged) == 0)
+		{
+			if ((header.Status & HostBridge.AnimBatchHeader.StatusHasPostOpHeader) != 0)
+			{
+				_heldPostOps.Take(HostBridge.DecodePostOps(postOpWords, header.PostOpCount));
+			}
+			else
+			{
+				_heldPostOps.Take(null);
+			}
+
+			_postOpsFrame = guestFrame;
+			_postOpsEntity = entity;
+		}
+	}
+
+	public void ApplyBatchPoseDelta(
+		uint entity,
+		in HostBridge.PoseDeltaHeader header,
+		ReadOnlySpan<HostBridge.SparseScale> scales,
+		ReadOnlySpan<HostBridge.FacialQuat> facialQuats,
+		bool withinFacialDistance)
+	{
+		if ((header.Status & HostBridge.PoseDeltaHeader.StatusInvalidRig) != 0)
+		{
+			return;
+		}
+
+		if (_hasFacialRig)
+		{
+			int bones = _skeleton.GetBoneCount();
+			if (_faceRotation.Length != bones)
+			{
+				_faceRotation = new Quaternion[bones];
+				_faceTarget = new Quaternion[bones];
+				_faceHas = new bool[bones];
+				_faceStated = false;
+			}
+		}
+
+		if (entity != _faceEntity)
+		{
+			_faceEntity = entity;
+			_faceStated = false;
+			if (_faceHas.Length > 0)
+			{
+				System.Array.Fill(_faceHas, false);
+			}
+		}
+
+		if ((header.Status & HostBridge.PoseDeltaHeader.StatusUnchanged) == 0)
+		{
+			Rig?.TakeSparseStatedLanes(entity, scales);
+			if (_hasFacialRig)
+			{
+				if (!withinFacialDistance)
+				{
+					_faceStated = false;
+				}
+				else if (!facialQuats.IsEmpty)
+				{
+					bool first = !_faceStated;
+					int bones = _faceTarget.Length;
+					for (int i = 0; i < facialQuats.Length; ++i)
+					{
+						ref readonly HostBridge.FacialQuat fq = ref facialQuats[i];
+						int gb = fq.GuestBone;
+						int b = gb >= 0 && gb < _guestToModel.Length ? _guestToModel[gb] : -1;
+						if (b < 0 || b >= bones || !_isFacialBone[b])
+						{
+							continue;
+						}
+
+						Godot.Quaternion local = Refii.Entities.Engine_EntitySkeleton.GuestRotation(
+							new Godot.Quaternion(fq.Qx, fq.Qy, fq.Qz, fq.Qw));
+						if (!local.IsFinite() || local.LengthSquared() < 1e-8f)
+						{
+							continue;
+						}
+
+						_faceTarget[b] = local;
+						if (first || !_faceHas[b])
+						{
+							_faceRotation[b] = local;
+						}
+						_faceHas[b] = true;
+					}
+
+					_faceStated = true;
+				}
+			}
+		}
+		else if (_hasFacialRig && !withinFacialDistance)
+		{
+			_faceStated = false;
+		}
+
+		_faceFrame = Refii.Core.Engine_GuestFrame.Frame;
+		_batchPoseDeltaPrimed = true;
+	}
+
 	private void TakeStatedPose(float dt, int bones)
 	{
 		if (!_hasFacialRig)
 		{
 			_faceStated = false;
-		}
-		else if (_faceRotation.Length != bones)
-		{
-			_faceRotation = new Quaternion[bones];
-			_faceTarget = new Quaternion[bones];
-			_faceHas = new bool[bones];
-			_faceStated = false;
+			return;
 		}
 
-		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
-		if (guestFrame == 0u || guestFrame != _faceFrame || _entity != _faceEntity)
-		{
-			_faceFrame = guestFrame;
-			if (_entity != _faceEntity)
-			{
-				_faceEntity = _entity;
-				_faceStated = false;
-				System.Array.Fill(_faceHas, false);
-			}
-
-			HostBridge.BonePose? stated = HostBridge.GetEntityPose(_entity);
-			if (stated is { Torn: false } lanes)
-			{
-				Rig?.TakeStatedLanes(_entity, lanes);
-			}
-
-			if (_hasFacialRig && stated is { Torn: false, IsModelSpace: true } pose)
-			{
-				bool first = !_faceStated;
-				for (int b = 0; b < bones; ++b)
-				{
-					if (!_isFacialBone[b])
-					{
-						continue;
-					}
-
-					int g = b < _modelToGuest.Length ? _modelToGuest[b] : -1;
-					if (g <= 0 || g >= pose.BoneCount)
-					{
-						continue;
-					}
-
-					int parent = pose.Parents[g];
-					if (parent < 0 || parent >= pose.BoneCount)
-					{
-						continue;
-					}
-
-					Quaternion own = pose.Rotation(g);
-					Quaternion above = pose.Rotation(parent);
-					if (!own.IsFinite() || !above.IsFinite() || own.LengthSquared() < 1e-8f || above.LengthSquared() < 1e-8f)
-					{
-						continue;
-					}
-
-					Quaternion local = Refii.Entities.Engine_EntitySkeleton.GuestRotation(
-						above.Normalized().Inverse() * own.Normalized());
-					_faceTarget[b] = local;
-					if (first || !_faceHas[b])
-					{
-						_faceRotation[b] = local;
-					}
-
-					_faceHas[b] = true;
-				}
-
-				_faceStated = true;
-			}
-		}
-
-		if (!_hasFacialRig || !_faceStated || dt <= 0f)
+		if (!_faceStated || dt <= 0f || _faceEntity != _entity)
 		{
 			return;
 		}
 
+		int count = Math.Min(bones, _faceRotation.Length);
 		float blend = Mathf.Clamp(1f - Mathf.Exp(-18f * dt), 0f, 1f);
-		for (int b = 0; b < bones; ++b)
+		for (int b = 0; b < count; ++b)
 		{
 			if (_faceHas[b])
 			{
@@ -3078,45 +3241,60 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 		}
 	}
 
-	/// <summary>The morph record, re-read every <see cref="MorphRefreshSeconds"/> on the main thread.</summary>
+	/// <summary>The morph record, re-read when dirty or every <see cref="MorphRefreshSeconds"/>.</summary>
 	private void RefreshMorph(int bones)
 	{
 		double now = Time.GetTicksMsec() / 1000.0;
-		if (now - _morphReadAt >= MorphRefreshSeconds)
+		if (now - _morphReadAt < MorphRefreshSeconds)
 		{
-			_morphReadAt = now;
-			if (_morphOffset.Length != bones)
+			return;
+		}
+
+		_morphReadAt = now;
+		ulong morphState = HostBridge.GetEntityMorphState(_entity, out float morphHeight);
+		if (morphState == _lastMorphState && _morphOffset.Length == bones)
+		{
+			return;
+		}
+
+		_lastMorphState = morphState;
+		if (_morphOffset.Length != bones)
+		{
+			_morphOffset = new Vector3[bones];
+			_morphScale = new Vector3[bones];
+		}
+
+		System.Array.Fill(_morphOffset, Vector3.Zero);
+		System.Array.Fill(_morphScale, Vector3.One);
+		_hasMorph = false;
+		_scaleDirty = true;
+		_morphHeightBone = -1;
+		if (morphState == 0ul)
+		{
+			_morphHeight = 0f;
+			return;
+		}
+
+		_morphHeight = morphHeight;
+		foreach (HostBridge.GuestBoneMorph m in HostBridge.GetBoneMorph(_entity))
+		{
+			int model = m.Bone >= 0 && m.Bone < _guestToModel.Length ? _guestToModel[m.Bone] : -1;
+			if (model < 0 || model >= bones)
 			{
-				_morphOffset = new Vector3[bones];
-				_morphScale = new Vector3[bones];
+				continue;
 			}
 
-			System.Array.Fill(_morphOffset, Vector3.Zero);
-			System.Array.Fill(_morphScale, Vector3.One);
-			_hasMorph = false;
-			_scaleDirty = true;
-			_morphHeight = HostBridge.GetBoneMorphHeight(_entity);
-			_morphHeightBone = -1;
-			foreach (HostBridge.GuestBoneMorph m in HostBridge.GetBoneMorph(_entity))
+			if (m.Bone == 1 && _morphHeight > 0f)
 			{
-				int model = m.Bone >= 0 && m.Bone < _guestToModel.Length ? _guestToModel[m.Bone] : -1;
-				if (model < 0 || model >= bones)
-				{
-					continue;
-				}
+				_morphHeightBone = model;
+				_hasMorph = true;
+			}
 
-				if (m.Bone == 1 && _morphHeight > 0f)
-				{
-					_morphHeightBone = model;
-					_hasMorph = true;
-				}
-
-				_morphOffset[model] = Engine_AnimSkeleton.ToYUp(m.Offset);
-				_morphScale[model] = Engine_AnimSkeleton.ToYUp(m.Scale).Abs();
-				if (m.Offset.LengthSquared() > 1e-10f || (m.Scale - Vector3.One).LengthSquared() > 1e-10f)
-				{
-					_hasMorph = true;
-				}
+			_morphOffset[model] = Engine_AnimSkeleton.ToYUp(m.Offset);
+			_morphScale[model] = Engine_AnimSkeleton.ToYUp(m.Scale).Abs();
+			if (m.Offset.LengthSquared() > 1e-10f || (m.Scale - Vector3.One).LengthSquared() > 1e-10f)
+			{
+				_hasMorph = true;
 			}
 		}
 	}
@@ -3124,6 +3302,7 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	public void InvalidateMorph()
 	{
 		_morphReadAt = double.NegativeInfinity;
+		_lastMorphState = ulong.MaxValue;
 		_scaleDirty = true;
 	}
 
@@ -3205,11 +3384,21 @@ public sealed class Engine_ClipAnimator : System.Threading.IThreadPoolWorkItem, 
 	/// <summary>Set when <see cref="_finalScale"/> was re-read, so the rig's skin takes it once.</summary>
 	private bool _scaleDirty;
 
+	private Refii.Entities.Engine_EntitySkeleton? _rig;
+
 	/// <summary>
 	/// The rig this animator poses, when it has one: the bone scales go to its skin. Null
 	/// when the animator drives a bare skeleton (the editor), where the scale has nowhere to go.
 	/// </summary>
-	public Refii.Entities.Engine_EntitySkeleton? Rig { get; set; }
+	public Refii.Entities.Engine_EntitySkeleton? Rig
+	{
+		get => _rig;
+		set
+		{
+			_rig = value;
+			RegisterFacialBonesIfNeeded(value);
+		}
+	}
 
 	/// <summary>The record's height factor (rec+36) and the model bone it rewrites, -1 for none.</summary>
 	private float _morphHeight;

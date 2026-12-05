@@ -53,7 +53,10 @@
 #include <cstdio>
 #include <cstring>
 
+#include "anim_batch_cache.h"
 #include "appearance_sublist.h"
+#include "core/payload_bridge.h"
+#include "entity_anim_helpers.h"
 #include "entity_walk.h"
 #include "static_world_events.h"
 #include "host_abi.h"
@@ -471,14 +474,133 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityBoneNames(uint32_t entity, char
     return count;
 }
 
-/// The guest skeleton's parent indices. Not read yet for Fable 3 (its records at skeleton+0x38
-/// are {name hash, ?}); 0 tells the host to match the model's bones by name alone.
+/// The guest skeleton's parent indices ({u32 name_hash, i32 parent} at skeleton+0x38), clamped
+/// cleanly to [-1, count - 1].
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityBoneParents(uint32_t entity, int32_t* out_parents,
                                                              uint32_t max_bones) {
-    (void)entity;
-    (void)out_parents;
-    (void)max_bones;
-    return 0u;
+    const uint8_t* base = GuestBase();
+    uint32_t skeleton = 0u, block = 0u, count = 0u;
+    if (base == nullptr || out_parents == nullptr || !Plausible(entity) ||
+        !Rig(base, entity, &skeleton, &block, &count) || count > max_bones) {
+        return 0u;
+    }
+
+    refii::fable3::anim::ReadAndClampBoneParents(GuestReader{base}, skeleton, count, out_parents);
+    return count;
+}
+
+/// Stable topology key for CSkeleton caching: `(uint64_t(skeleton_ptr) << 32) | bone_count`.
+REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetEntitySkeletonKey(uint32_t entity) {
+    const uint8_t* base = GuestBase();
+    uint32_t skeleton = 0u, block = 0u, count = 0u;
+    if (base == nullptr || !Plausible(entity) || !Rig(base, entity, &skeleton, &block, &count)) {
+        return 0u;
+    }
+    return (static_cast<uint64_t>(skeleton) << 32) | count;
+}
+
+/// Batched sparse non-unit bone scales (+0x20 lane) for active F3 clip-driven rigs, replacing
+/// full 12-24 KB RefiiHostGetEntityPose copies in Engine_ClipAnimator.TakeStatedPose.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
+    const refii::hostcore::RefiiPoseDeltaRequest* requests,
+    uint32_t request_count,
+    refii::hostcore::RefiiPoseDeltaHeader* out_headers,
+    refii::hostcore::RefiiSparseScale* out_scales,
+    uint32_t scale_capacity,
+    refii::hostcore::RefiiFacialQuat* /*out_facial_quats*/,
+    uint32_t /*facial_capacity*/) {
+    if (requests == nullptr || out_headers == nullptr || request_count == 0u) {
+        return 0u;
+    }
+
+    const uint8_t* base = GuestBase();
+    auto& cache = refii::hostcore::AnimBatchCache();
+    static thread_local uint32_t first[kMaxBones * 12u];
+    static thread_local uint32_t second[kMaxBones * 12u];
+    static thread_local refii::hostcore::RefiiSparseScale scratch_scales[kMaxBones];
+
+    uint32_t scale_used = 0u;
+    for (uint32_t i = 0u; i < request_count; ++i) {
+        const uint32_t entity = requests[i].entity;
+        const uint32_t req_flags = requests[i].request_flags;
+        const bool want_scales = (req_flags & refii::hostcore::kRefiiPoseRequestSparseScales) != 0u;
+        const bool force_refresh = (req_flags & refii::hostcore::kRefiiPoseRequestForceRefresh) != 0u;
+
+        refii::hostcore::RefiiPoseDeltaHeader& hdr = out_headers[i];
+        hdr = refii::hostcore::RefiiPoseDeltaHeader{};
+        hdr.entity = entity;
+
+        uint32_t skeleton = 0u, block = 0u, count = 0u;
+        if (base == nullptr || !Plausible(entity) || !Rig(base, entity, &skeleton, &block, &count)) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+            continue;
+        }
+
+        const uint32_t holder = Word(base, Component(base, entity, 6u) + 0x1Cu);
+        if (!want_scales) {
+            const uint32_t published = Word(base, holder);
+            if (!force_refresh &&
+                cache.IsPoseDeltaUnchanged(entity, published, refii::hostcore::kRefiiFnv1aOffsetBasis, req_flags)) {
+                hdr.status = refii::hostcore::kRefiiPoseDeltaStatusUnchanged;
+            } else {
+                cache.CommitPoseDelta(entity, published, refii::hostcore::kRefiiFnv1aOffsetBasis, req_flags);
+            }
+            continue;
+        }
+
+        const uint32_t words = count * 12u;
+        uint32_t published = 0u;
+        bool coherent = false;
+        for (int attempt = 0; attempt < 4 && !coherent; ++attempt) {
+            published = Word(base, holder);
+            const uint32_t bones = Word(base, published + 0x10u);
+            if (!Plausible(published) || !Plausible(bones)) {
+                published = 0u;
+                break;
+            }
+            ReadGuestWords(GuestReader{base}, bones, first, words);
+            ReadGuestWords(GuestReader{base}, bones, second, words);
+            coherent = Word(base, holder) == published &&
+                       std::memcmp(first, second, words * sizeof(uint32_t)) == 0 &&
+                       !AwaitingCopy(base, skeleton, count, first);
+        }
+        if (published == 0u) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+            continue;
+        }
+
+        uint64_t hash = refii::hostcore::kRefiiFnv1aOffsetBasis;
+        const uint32_t sparse_total = refii::fable3::anim::ExtractSparseNonUnitScales(
+            first, count, scratch_scales, kMaxBones, &hash);
+
+        if (!force_refresh && cache.IsPoseDeltaUnchanged(entity, published, hash, req_flags)) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusUnchanged;
+            continue;
+        }
+
+        if (sparse_total > 0u) {
+            if (out_scales != nullptr && sparse_total <= scale_capacity &&
+                scale_used <= scale_capacity - sparse_total) {
+                std::memcpy(out_scales + scale_used, scratch_scales,
+                            sparse_total * sizeof(refii::hostcore::RefiiSparseScale));
+                hdr.scale_offset = scale_used;
+                hdr.scale_count = static_cast<uint16_t>(sparse_total);
+                scale_used += sparse_total;
+                if (coherent) {
+                    cache.CommitPoseDelta(entity, published, hash, req_flags);
+                }
+            } else {
+                hdr.status |= refii::hostcore::kRefiiPoseDeltaStatusScalesTruncated;
+            }
+        } else {
+            hdr.scale_count = 0u;
+            if (coherent) {
+                cache.CommitPoseDelta(entity, published, hash, req_flags);
+            }
+        }
+    }
+
+    return request_count;
 }
 
 REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetEntityUid(uint32_t entity) {
@@ -904,8 +1026,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPartHides(uint32_t entity, char
 }
 
 /// The body's proportions: the record *(comp6+0xAC) holds a dense vector at +0x10..+0x14, one
-/// 32-byte entry per skeleton bone (offset float4 +0, scale float4 +16). Writes [bone, offset xyz,
-/// scale xyz] for each bone that is not identity. Returns the entry count.
+/// 32-byte entry per skeleton bone (offset float4 +0, scale float4 +16). Bulk-copies all bone entries
+/// via ReadGuestWords and writes [bone, offset xyz, scale xyz] for each bone that is not identity.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetBoneMorph(uint32_t entity, uint32_t* out_words, uint32_t word_capacity) {
     if (out_words == nullptr || word_capacity < kBoneMorphWords) {
         return 0u;
@@ -927,31 +1049,42 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetBoneMorph(uint32_t entity, uint32_t* 
         return 0u;
     }
 
-    const uint32_t max_entries = word_capacity / kBoneMorphWords;
-    uint32_t written = 0u;
-    for (uint32_t bone = 0u; bone < bones && written < max_entries; ++bone) {
-        const uint32_t at = first + (bone * kBoneMorphBytes);
-        bool identity = true;
-        for (uint32_t lane = 0u; lane < 3u; ++lane) {
-            identity = identity && Float(base, at + (lane * 4u)) == 0.0f &&
-                       Float(base, at + 16u + (lane * 4u)) == 1.0f;
-        }
+    return refii::fable3::anim::BulkScanBoneMorph(GuestReader{base}, first, bones, out_words, word_capacity);
+}
 
-        if (identity) {
-            continue;
-        }
-
-        uint32_t* out = out_words + (written * kBoneMorphWords);
-        out[0] = bone;
-        for (uint32_t lane = 0u; lane < 3u; ++lane) {
-            out[1u + lane] = GuestWordAt(base, at + (lane * 4u));
-            out[4u + lane] = GuestWordAt(base, at + 16u + (lane * 4u));
-        }
-
-        ++written;
+/// Dirty-checked morph fingerprint combining hook-bumped morphGeneration, record/vector pointers,
+/// and guest morph weights so unchanged stationary rigs skip C# GetBoneMorph P/Invokes.
+REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetEntityMorphState(uint32_t entity, uint32_t* out_height_bits) {
+    if (out_height_bits != nullptr) {
+        *out_height_bits = 0u;
+    }
+    const uint8_t* base = GuestBase();
+    const uint32_t gen = refii_bridge_morph_generation(entity);
+    const uint32_t mesh = base == nullptr || !Plausible(entity) ? 0u : Component(base, entity, 6u);
+    const uint32_t record = mesh == 0u ? 0u : Word(base, mesh + 0xACu);
+    if (!Plausible(record)) {
+        return gen == 0u ? 0ULL : refii::hostcore::Fnv1aMixU32(refii::hostcore::kRefiiFnv1aOffsetBasis, gen);
     }
 
-    return written;
+    const uint32_t first = Word(base, record + 0x10u);
+    const uint32_t last = Word(base, record + 0x14u);
+    const uint32_t skeleton = Word(base, mesh + 0xA8u);
+    uint64_t hash = refii::hostcore::kRefiiFnv1aOffsetBasis;
+    hash = refii::hostcore::Fnv1aMixU32(hash, gen);
+    hash = refii::hostcore::Fnv1aMixU32(hash, record);
+    hash = refii::hostcore::Fnv1aMixU32(hash, first);
+    hash = refii::hostcore::Fnv1aMixU32(hash, last);
+
+    if (Plausible(skeleton) && Plausible(first) && last > first &&
+        ((last - first) % kBoneMorphBytes) == 0u) {
+        const uint32_t bones = (Word(base, skeleton + 0x3Cu) - Word(base, skeleton + 0x38u)) / 8u;
+        if (bones > 0u && bones <= kMaxBones && (last - first) / kBoneMorphBytes == bones) {
+            static thread_local uint32_t scratch[kMaxBones * 8u];
+            ReadGuestWords(GuestReader{base}, first, scratch, bones * 8u);
+            hash = refii::hostcore::Fnv1aMixWords(hash, scratch, bones * 8u);
+        }
+    }
+    return hash == 0ULL ? 1ULL : hash;
 }
 
 /// 0: Fable 3's morph record carries no height factor.

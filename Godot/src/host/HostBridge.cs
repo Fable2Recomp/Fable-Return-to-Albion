@@ -23,7 +23,7 @@ public static class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 251;
+	public const int ExpectedAbiVersion = 252;
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetSaveRoot(byte[] output, uint capacity);
@@ -443,12 +443,17 @@ public static class HostBridge
 			return null;
 		}
 
-		if (words[0] == 0 && words[1] == 0 && words[2] == 0 && words[7] == 0)
+		return DecodePostOps(words, (int)count);
+	}
+
+	/// <summary>Decodes a packed post-op buffer (13-word header + <paramref name="opCount"/> ops) into shared scratch.</summary>
+	public static GuestPostOps? DecodePostOps(ReadOnlySpan<uint> words, int opCount)
+	{
+		if (words.Length < 13 || (words[0] == 0 && words[1] == 0 && words[2] == 0 && words[7] == 0))
 		{
 			return null;
 		}
 
-		// One set of buffers, refilled per call: the result is read at once by its caller.
 		int[] aim = _postAim;
 		int[] look = _postLook;
 		for (int i = 0; i < 5; i++)
@@ -464,7 +469,7 @@ public static class HostBridge
 		List<GuestPostOp> ops = _postOps;
 		ops.Clear();
 		int at = 13;
-		for (uint i = 0; i < count; i++)
+		for (int i = 0; i < opCount; i++)
 		{
 			if (at + 5 > words.Length)
 			{
@@ -667,151 +672,6 @@ public static class HostBridge
 	}
 
 	private static bool _poseGateMissing;
-
-	/// <summary>
-	/// One cloth piece the guest states for an entity (RefiiHostGetEntityClothPieces): its key for
-	/// <see cref="GetClothPieceVertices"/>, the model hash of the part it belongs to, its proxy's
-	/// slot in that model's rigid list or, <see cref="Skinned"/>, skinned list, whether the guest
-	/// drew it as cloth in its current or last render frame (otherwise the record draws its own
-	/// skinned submesh), its vertex count, a sequence that moves with every publish, and how many
-	/// poses are kept (<see cref="GetClothPieceVertices"/>' indices, newest first).
-	/// </summary>
-	public readonly record struct GuestClothPiece(
-		uint Key, uint Model, int Slot, bool Skinned, bool Drawn, int VertexCount, uint Sequence,
-		int PoseCount);
-
-	/// <summary>Words per piece in RefiiHostGetEntityClothPieces' rows.</summary>
-	public const int ClothPieceWords = 8;
-
-	/// <summary>Floats per vertex in RefiiHostGetClothPieceVertices: position, normal, tangent.</summary>
-	public const int ClothVertexFloats = 12;
-
-	private const uint ClothNotStated = 0xFFFFFFFFu;
-
-	private static bool? _clothStated;
-
-	private static uint[] _clothWords = new uint[32 * ClothPieceWords];
-
-	/// <summary>
-	/// Whether the title's bridge states its guest's cloth (Fable 3) or leaves it to the shell's own
-	/// solver (Fable 2 answers "not stated"). Asked once; a bridge that cannot be asked, or that
-	/// predates the call, states nothing.
-	/// </summary>
-	public static bool ClothStated
-	{
-		get
-		{
-			if (_clothStated is { } known)
-			{
-				return known;
-			}
-
-			if (TryGetAbiVersion() is null)
-			{
-				return false;
-			}
-
-			try
-			{
-				_clothStated = RefiiHostGetEntityClothPieces(0u, _clothWords, 1u) != ClothNotStated;
-			}
-			catch (EntryPointNotFoundException)
-			{
-				_clothStated = false;
-			}
-
-			return _clothStated.Value;
-		}
-	}
-
-	/// <summary>
-	/// The cloth pieces the guest states for <paramref name="entity"/>, written into
-	/// <paramref name="into"/>; returns how many. 0 when the title states none.
-	/// </summary>
-	public static int GetEntityClothPieces(uint entity, GuestClothPiece[] into)
-	{
-		if (entity == 0 || into.Length == 0 || !ClothStated || !IsGuestUp)
-		{
-			return 0;
-		}
-
-		if (_clothWords.Length < into.Length * ClothPieceWords)
-		{
-			_clothWords = new uint[into.Length * ClothPieceWords];
-		}
-
-		uint rows = RefiiHostGetEntityClothPieces(entity, _clothWords, (uint)into.Length);
-		return rows == ClothNotStated ? 0 : DecodeClothPieces(_clothWords, (int)rows, into);
-	}
-
-	/// <summary>RefiiHostGetEntityClothPieces' rows, decoded. Pure: the unit tests drive it.</summary>
-	public static int DecodeClothPieces(ReadOnlySpan<uint> words, int rows, Span<GuestClothPiece> into)
-	{
-		int count = Math.Min(Math.Min(rows, into.Length), words.Length / ClothPieceWords);
-		for (int i = 0; i < count; i++)
-		{
-			ReadOnlySpan<uint> row = words.Slice(i * ClothPieceWords, ClothPieceWords);
-			into[i] = new GuestClothPiece(
-				Key: row[0],
-				Model: row[1],
-				Slot: (int)row[2],
-				Skinned: (row[3] & 1u) != 0u,
-				Drawn: (row[3] & 2u) != 0u,
-				VertexCount: (int)row[4],
-				Sequence: row[5],
-				PoseCount: (int)row[6]);
-		}
-
-		return count;
-	}
-
-	/// <summary>
-	/// One stated piece's vertices, <see cref="ClothVertexFloats"/> floats each, in the model's own
-	/// space (the file's Z-up): the pose at <paramref name="index"/> (0 the newest), with the guest
-	/// frame, fractional, of the instant the guest posed it for
-	/// (<see cref="Refii.Core.Engine_TickClock.StampOfGuestFrame"/> puts it on the draw timeline).
-	/// Returns the vertex count, 0 when the piece or pose is not there.
-	/// </summary>
-	public static int GetClothPieceVertices(uint key, int index, float[] into, out double frame)
-	{
-		frame = 0.0;
-		if (key == 0 || index < 0 || !ClothStated || !IsGuestUp)
-		{
-			return 0;
-		}
-
-		return (int)RefiiHostGetClothPieceVertices(
-			key, (uint)index, into, (uint)(into.Length / ClothVertexFloats), out frame);
-	}
-
-	/// <summary>
-	/// The sphere around the guest's published pose of this entity's rig
-	/// (RefiiHostGetEntityViewSphere): centre in the rig's model space, radius in metres, the model
-	/// origin always inside. Null when the title states none (Fable 3, whose pose gate is stated
-	/// instead), the rig has no published pose, or the native library predates the call.
-	/// </summary>
-	public static (Vector3 Centre, float Radius)? GetEntityViewSphere(uint entity)
-	{
-		if (entity == 0 || _viewSphereMissing || TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		try
-		{
-			return RefiiHostGetEntityViewSphere(entity, _viewSphere) == 1u
-				? (new Vector3(_viewSphere[0], _viewSphere[1], _viewSphere[2]), _viewSphere[3])
-				: null;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			_viewSphereMissing = true;
-			return null;
-		}
-	}
-
-	private static bool _viewSphereMissing;
-	private static readonly float[] _viewSphere = new float[4];
 
 	/// <summary>One built part of a composite character: its model hash, its cluster sort
 	/// layer, whether it is a body part, and the cluster names it covers.</summary>
@@ -1462,30 +1322,39 @@ public static class HostBridge
 
 		_animWords ??= new uint[AnimLeafWords * 64];
 		uint leaves = RefiiHostGetEntityAnimState(entity, _animWords, (uint)_animWords.Length, out flags);
-		for (int i = 0; i < leaves; ++i)
+		return DecodeAnimLeaves(_animWords, (int)leaves, into);
+	}
+
+	/// <summary>Decodes <paramref name="leafCount"/> 12-word leaves from <paramref name="words"/> into <paramref name="into"/>.</summary>
+	public static int DecodeAnimLeaves(ReadOnlySpan<uint> words, int leafCount, List<GuestAnimLeaf> into)
+	{
+		into.Clear();
+		int maxByCapacity = words.Length / AnimLeafWords;
+		int count = Math.Min(leafCount, maxByCapacity);
+		for (int i = 0; i < count; ++i)
 		{
 			int at = i * AnimLeafWords;
-			uint f = _animWords[at + 4];
+			uint f = words[at + 4];
 			into.Add(new GuestAnimLeaf(
-				_animWords[at],
-				System.BitConverter.Int32BitsToSingle((int)_animWords[at + 1]),
-				System.BitConverter.Int32BitsToSingle((int)_animWords[at + 2]),
-				System.BitConverter.Int32BitsToSingle((int)_animWords[at + 3]),
+				words[at],
+				System.BitConverter.Int32BitsToSingle((int)words[at + 1]),
+				System.BitConverter.Int32BitsToSingle((int)words[at + 2]),
+				System.BitConverter.Int32BitsToSingle((int)words[at + 3]),
 				(f & 1) != 0, (f & 2) != 0, (int)((f >> 8) & 0xFF), (int)((f >> 16) & 0xFF),
-				_animWords[at + 5],
-				System.BitConverter.Int32BitsToSingle((int)_animWords[at + 6]),
-				System.BitConverter.Int32BitsToSingle((int)_animWords[at + 7]),
+				words[at + 5],
+				System.BitConverter.Int32BitsToSingle((int)words[at + 6]),
+				System.BitConverter.Int32BitsToSingle((int)words[at + 7]),
 				(f & 4) != 0,
-				_animWords[at + 8],
-				_animWords[at + 9],
-				System.BitConverter.Int32BitsToSingle((int)_animWords[at + 10]),
-				System.BitConverter.Int32BitsToSingle((int)_animWords[at + 11]),
+				words[at + 8],
+				words[at + 9],
+				System.BitConverter.Int32BitsToSingle((int)words[at + 10]),
+				System.BitConverter.Int32BitsToSingle((int)words[at + 11]),
 				(f & 8) != 0,
 				(f & 16) != 0,
 				(f & 32) != 0));
 		}
 
-		return (int)leaves;
+		return count;
 	}
 
 	/// <summary>One effect's transform AS THE GUEST STATED IT, keyed by particle instance.</summary>
@@ -10069,16 +9938,6 @@ public static class HostBridge
 	private static extern uint RefiiHostGetEntityPoseGate(uint entity);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetEntityClothPieces(uint entity, [Out] uint[] outWords, uint maxPieces);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetClothPieceVertices(
-		uint key, uint index, [Out] float[] outFloats, uint maxVertices, out double outFrame);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetEntityViewSphere(uint entity, [Out] float[] sphere);
-
-	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityCasterFlags(uint entity);
 
 	[DllImport(Library)]
@@ -10296,6 +10155,233 @@ public static class HostBridge
 			return 0;
 		}
 	}
+
+	/// <summary>Matches native <c>RefiiAnimBatchHeader</c> (24 bytes) in <c>anim_batch_cache.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct AnimBatchHeader
+	{
+		public uint Entity;
+		public uint AnimFlags;
+		public uint LeafOffset;
+		public uint PostOpOffset;
+		public ushort LeafCount;
+		public ushort PostOpCount;
+		public byte PoseGate;
+		public byte Status;
+		public ushort Reserved;
+
+		public const byte StatusAnimUnchanged = 1 << 0;
+		public const byte StatusPostOpsUnchanged = 1 << 1;
+		public const byte StatusHasPostOpHeader = 1 << 2;
+		public const byte StatusLeavesTruncated = 1 << 3;
+		public const byte StatusPostOpsTruncated = 1 << 4;
+
+		public const uint RequestWantPostOps = 1u << 0;
+		public const uint RequestForceRefresh = 1u << 1;
+	}
+
+	/// <summary>Matches native <c>RefiiPoseDeltaRequest</c> (8 bytes) in <c>anim_batch_cache.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct PoseDeltaRequest
+	{
+		public uint Entity;
+		public uint RequestFlags;
+
+		public const uint RequestSparseScales = 1u << 0;
+		public const uint RequestFacialQuats = 1u << 1;
+		public const uint RequestForceRefresh = 1u << 2;
+	}
+
+	/// <summary>Matches native <c>RefiiPoseDeltaHeader</c> (20 bytes) in <c>anim_batch_cache.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct PoseDeltaHeader
+	{
+		public uint Entity;
+		public uint ScaleOffset;
+		public uint FacialOffset;
+		public ushort ScaleCount;
+		public ushort FacialCount;
+		public byte Status;
+		public byte Reserved0;
+		public ushort Reserved1;
+
+		public const byte StatusUnchanged = 1 << 0;
+		public const byte StatusScalesTruncated = 1 << 1;
+		public const byte StatusFacialTruncated = 1 << 2;
+		public const byte StatusInvalidRig = 1 << 3;
+	}
+
+	/// <summary>Matches native <c>RefiiSparseScale</c> (16 bytes) in <c>anim_batch_cache.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct SparseScale
+	{
+		public ushort GuestBone;
+		public ushort Pad;
+		public float Sx;
+		public float Sy;
+		public float Sz;
+	}
+
+	/// <summary>Matches native <c>RefiiFacialQuat</c> (20 bytes) in <c>anim_batch_cache.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct FacialQuat
+	{
+		public ushort GuestBone;
+		public ushort Pad;
+		public float Qx;
+		public float Qy;
+		public float Qz;
+		public float Qw;
+	}
+
+	/// <summary>Matches native <c>RefiiFacialBonePair</c> (4 bytes) in <c>anim_batch_cache.h</c>.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	public struct FacialBonePair
+	{
+		public ushort GuestBone;
+		public short ParentGuestBone;
+	}
+
+	public static unsafe uint GetDirtyAnimStates(
+		ReadOnlySpan<uint> entities,
+		ReadOnlySpan<uint> requestFlags,
+		Span<AnimBatchHeader> outHeaders,
+		Span<uint> outLeafWords,
+		Span<uint> outPostOpWords)
+	{
+		if (entities.IsEmpty || outHeaders.Length < entities.Length ||
+			(!requestFlags.IsEmpty && requestFlags.Length < entities.Length) ||
+			TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0u;
+		}
+
+		fixed (uint* entPtr = entities)
+		fixed (uint* reqPtr = requestFlags)
+		fixed (AnimBatchHeader* hdrPtr = outHeaders)
+		fixed (uint* leafPtr = outLeafWords)
+		fixed (uint* postPtr = outPostOpWords)
+		{
+			return RefiiHostGetDirtyAnimStates(
+				entPtr,
+				requestFlags.IsEmpty ? null : reqPtr,
+				(uint)entities.Length,
+				hdrPtr,
+				outLeafWords.IsEmpty ? null : leafPtr,
+				(uint)outLeafWords.Length,
+				outPostOpWords.IsEmpty ? null : postPtr,
+				(uint)outPostOpWords.Length);
+		}
+	}
+
+	public static unsafe uint GetPoseDeltas(
+		ReadOnlySpan<PoseDeltaRequest> requests,
+		Span<PoseDeltaHeader> outHeaders,
+		Span<SparseScale> outScales,
+		Span<FacialQuat> outFacialQuats)
+	{
+		if (requests.IsEmpty || outHeaders.Length < requests.Length ||
+			TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0u;
+		}
+
+		fixed (PoseDeltaRequest* reqPtr = requests)
+		fixed (PoseDeltaHeader* hdrPtr = outHeaders)
+		fixed (SparseScale* scalePtr = outScales)
+		fixed (FacialQuat* facePtr = outFacialQuats)
+		{
+			return RefiiHostGetPoseDeltas(
+				reqPtr,
+				(uint)requests.Length,
+				hdrPtr,
+				outScales.IsEmpty ? null : scalePtr,
+				(uint)outScales.Length,
+				outFacialQuats.IsEmpty ? null : facePtr,
+				(uint)outFacialQuats.Length);
+		}
+	}
+
+	public static ulong GetEntitySkeletonKey(uint entity)
+	{
+		if (entity == 0u || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0ul;
+		}
+		return RefiiHostGetEntitySkeletonKey(entity);
+	}
+
+	public static ulong GetEntityMorphState(uint entity, out float height)
+	{
+		height = 0f;
+		if (entity == 0u || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0ul;
+		}
+		ulong state = RefiiHostGetEntityMorphState(entity, out uint heightBits);
+		height = BitConverter.Int32BitsToSingle((int)heightBits);
+		return state;
+	}
+
+	public static unsafe void RegisterFacialBones(ulong skeletonKey, ReadOnlySpan<FacialBonePair> pairs)
+	{
+		if (skeletonKey == 0ul || pairs.IsEmpty || TryGetAbiVersion() is null)
+		{
+			return;
+		}
+		fixed (FacialBonePair* ptr = pairs)
+		{
+			RefiiHostRegisterFacialBones(skeletonKey, ptr, (uint)pairs.Length);
+		}
+	}
+
+	public static void SetKeepAnimatedInView(bool enabled)
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+		RefiiHostSetKeepAnimatedInView(enabled ? 1 : 0);
+	}
+
+	public static void SetViewportAspect(float aspect)
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+		RefiiHostSetViewportAspect(aspect);
+	}
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static unsafe extern uint RefiiHostGetDirtyAnimStates(
+		uint* entities, uint* requestFlags, uint count,
+		AnimBatchHeader* outHeaders,
+		uint* outLeafWords, uint leafWordCapacity,
+		uint* outPostOpWords, uint postOpWordCapacity);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static unsafe extern uint RefiiHostGetPoseDeltas(
+		PoseDeltaRequest* requests, uint requestCount,
+		PoseDeltaHeader* outHeaders,
+		SparseScale* outScales, uint scaleCapacity,
+		FacialQuat* outFacialQuats, uint facialCapacity);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern ulong RefiiHostGetEntitySkeletonKey(uint entity);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern ulong RefiiHostGetEntityMorphState(uint entity, out uint outHeightBits);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static unsafe extern void RefiiHostRegisterFacialBones(
+		ulong skeletonKey, FacialBonePair* pairs, uint count);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern void RefiiHostSetKeepAnimatedInView(int enabled);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern void RefiiHostSetViewportAspect(float aspect);
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static unsafe extern uint RefiiHostDrainLightStateChanges(

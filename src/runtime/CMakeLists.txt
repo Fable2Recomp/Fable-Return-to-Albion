@@ -67,6 +67,8 @@ add_library(refii_runtime SHARED
     ${REFII_RUNTIME_ROOT}/src/core/stated_world.cpp
     # Sparse Modern lighting state toggles and snow-push event rings.
     ${REFII_RUNTIME_ROOT}/src/core/stated_lighting_world.cpp
+    # Per-entity morph generations and P2A animation/visibility cone flags.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_morph_state.cpp
     # The appearance a title states between its hooks and its host bridge: each character part's
     # morph targets and each original texture's layers.
     ${REFII_RUNTIME_ROOT}/src/core/stated_appearance.cpp
@@ -120,7 +122,11 @@ set(REFII_RUNTIME_INCLUDE_DIRS
 )
 
 if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(refii_p0_runtime_test ${REFII_RUNTIME_ROOT}/tests/p0_runtime_test.cpp)
+    add_executable(refii_p0_runtime_test
+        ${REFII_RUNTIME_ROOT}/tests/p0_runtime_test.cpp
+        ${REFII_RUNTIME_ROOT}/../hostcore/src/anim_batch_cache.cpp)
+    target_include_directories(refii_p0_runtime_test PRIVATE
+        ${REFII_RUNTIME_ROOT}/../hostcore/include)
     target_link_libraries(refii_p0_runtime_test PRIVATE refii_runtime)
     set_target_properties(refii_p0_runtime_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     if(WIN32)

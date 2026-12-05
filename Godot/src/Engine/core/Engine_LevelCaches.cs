@@ -74,6 +74,7 @@ public static class Engine_LevelCaches
 		Refii.Entities.Engine_EntityHighlight.Forget();
 		Refii.Core.Engine_TitleGame.Active.ClearStatedHighlights();
 		Refii.Entities.Engine_EntityAppearance.ForgetAll();
+		Refii.Entities.Engine_EntitySkeleton.ClearTopologyCache();
 		Refii.Entities.Engine_ShadowProxy.Forget();
 		Refii.Level.Engine_PropShadow.Forget();
 		Refii.Level.Engine_PropFarShading.Forget();

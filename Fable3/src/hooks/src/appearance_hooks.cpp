@@ -116,12 +116,16 @@ REX_EXTERN(rex_GraphicAppearanceMorph_Draw) {
   __imp__rex_GraphicAppearanceMorph_Draw(ctx, base);
   if (t_begun) {
     refii_bridge_texture_layers_end(t_entity);
+    refii_bridge_morph_touch(t_entity);
   }
   t_entity = outer;
   t_begun = outer_begun;
 }
 
 REX_EXTERN(rex_GraphicAppearanceMorph_RebuildParts) {
+  if (t_entity != 0u) {
+    refii_bridge_morph_touch(t_entity);
+  }
   Begin();
   __imp__rex_GraphicAppearanceMorph_RebuildParts(ctx, base);
 }
@@ -129,6 +133,7 @@ REX_EXTERN(rex_GraphicAppearanceMorph_RebuildParts) {
 REX_EXTERN(rex_MorphDescriptor_Ctor) {
   const uint32_t list = ctx.r5.u32;
   if (t_entity != 0u && PlausibleGuest(list)) {
+    refii_bridge_morph_touch(t_entity);
     const uint32_t begin = LoadGuestU32(base, list + 4u);
     const uint32_t end = LoadGuestU32(base, list + 8u);
     if (PlausibleGuest(begin) && end > begin && ((end - begin) & 7u) == 0u && (end - begin) <= 8u * 64u) {

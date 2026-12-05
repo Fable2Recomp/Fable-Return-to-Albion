@@ -172,6 +172,7 @@ extern "C" {
 void refii_bridge_level_stated(uint32_t manager, int32_t up) {
   if (up == 0) {
     refii_bridge_lighting_clear();
+    refii_bridge_morph_clear();
   }
   if (manager == 0u) {
     return;

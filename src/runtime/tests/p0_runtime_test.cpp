@@ -3,10 +3,12 @@
 // world-icon cached ordering & empty fast-path, mod-error atomic drain, and player-store generation.
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
 
+#include "anim_batch_cache.h"
 #include "core/mod_values.h"
 #include "core/payload_bridge.h"
 
@@ -171,6 +173,66 @@ void TestPlayerStoreGeneration() {
   assert(g2 > g1);
 }
 
+void TestMorphGenerationAndBatchCache() {
+  static_assert(sizeof(refii::hostcore::RefiiAnimBatchHeader) == 24u);
+  static_assert(sizeof(refii::hostcore::RefiiPoseDeltaRequest) == 8u);
+  static_assert(sizeof(refii::hostcore::RefiiPoseDeltaHeader) == 20u);
+  static_assert(sizeof(refii::hostcore::RefiiSparseScale) == 16u);
+  static_assert(sizeof(refii::hostcore::RefiiFacialQuat) == 20u);
+  static_assert(sizeof(refii::hostcore::RefiiFacialBonePair) == 4u);
+
+  refii_bridge_morph_clear();
+  const uint32_t entity = 0x84001234u;
+  assert(refii_bridge_morph_generation(entity) == 0u);
+  refii_bridge_morph_touch(entity);
+  const uint32_t m1 = refii_bridge_morph_generation(entity);
+  assert(m1 == 1u);
+  refii_bridge_morph_touch(entity);
+  assert(refii_bridge_morph_generation(entity) == 2u);
+  refii_bridge_morph_clear();
+  assert(refii_bridge_morph_generation(entity) == 0u);
+
+  assert(refii_bridge_keep_animated_in_view() == 1);
+  refii_bridge_set_keep_animated_in_view(0);
+  assert(refii_bridge_keep_animated_in_view() == 0);
+  refii_bridge_set_keep_animated_in_view(1);
+  assert(refii_bridge_keep_animated_in_view() == 1);
+
+  refii_bridge_set_viewport_aspect(16.0f / 9.0f);
+  assert(std::fabs(refii_bridge_viewport_aspect() - (16.0f / 9.0f)) < 1e-4f);
+  refii_bridge_set_viewport_aspect(0.0f);
+
+  refii::hostcore::RefiiAnimBatchCache cache;
+  assert(!cache.IsAnimUnchanged(entity, 0x1234ULL, 1u, 2u));
+  cache.CommitAnim(entity, 0x1234ULL, 1u, 2u);
+  assert(cache.IsAnimUnchanged(entity, 0x1234ULL, 1u, 2u));
+  assert(!cache.IsAnimUnchanged(entity, 0x1235ULL, 1u, 2u));
+  assert(!cache.IsAnimUnchanged(entity, 0x1234ULL, 9u, 2u));
+
+  // Simulated truncation must not overwrite cache until retry commits cleanly.
+  cache.CommitPostOps(entity, 0xAAAULL, 1u, true);
+  assert(cache.IsPostOpsUnchanged(entity, 0xAAAULL, 1u, true));
+  assert(!cache.IsPostOpsUnchanged(entity, 0xBBBULL, 2u, true));
+
+  // Pose delta request_flags transitions (e.g., entering anim_facial_distance) must miss cache.
+  cache.CommitPoseDelta(entity, 0x85000000u, 0x777ULL, refii::hostcore::kRefiiPoseRequestSparseScales);
+  assert(cache.IsPoseDeltaUnchanged(entity, 0x85000000u, 0x777ULL, refii::hostcore::kRefiiPoseRequestSparseScales));
+  assert(!cache.IsPoseDeltaUnchanged(
+      entity, 0x85000000u, 0x777ULL,
+      refii::hostcore::kRefiiPoseRequestSparseScales | refii::hostcore::kRefiiPoseRequestFacialQuats));
+
+  const refii::hostcore::RefiiFacialBonePair pairs[2] = {{12u, 3u}, {14u, 12u}};
+  cache.RegisterFacialBones(0x8888000000000010ULL, pairs, 2u);
+  refii::hostcore::RefiiFacialBonePair out_pairs[4]{};
+  assert(cache.GetFacialBones(0x8888000000000010ULL, out_pairs, 4u) == 2u);
+  assert(out_pairs[0].guest_bone == 12u && out_pairs[0].parent_guest_bone == 3);
+  assert(out_pairs[1].guest_bone == 14u && out_pairs[1].parent_guest_bone == 12);
+
+  cache.Clear();
+  assert(!cache.IsAnimUnchanged(entity, 0x1234ULL, 1u, 2u));
+  assert(cache.GetFacialBones(0x8888000000000010ULL, out_pairs, 4u) == 0u);
+}
+
 }  // namespace
 
 int main() {
@@ -180,5 +242,6 @@ int main() {
   TestWorldIconsOrderAndEmptyFastPath();
   TestModErrorsAtomicDrain();
   TestPlayerStoreGeneration();
+  TestMorphGenerationAndBatchCache();
   return 0;
 }

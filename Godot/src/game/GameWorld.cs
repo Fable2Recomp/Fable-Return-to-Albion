@@ -2142,6 +2142,7 @@ public partial class GameWorld : Node3D
 		HostEntityWalk.Discard();
 		HostBridge.ResetEntityWalkState();
 		HostBridge.ClearEntityTextureLayers();
+		Refii.Entities.Engine_EntitySkeleton.ClearTopologyCache();
 
 		// Alongside the entity feed, and for its reason: this holds one node per LIVE guest
 		// effect keyed on a guest pointer, and the guest reuses those addresses. Left standing

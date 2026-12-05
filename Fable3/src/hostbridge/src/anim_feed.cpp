@@ -85,11 +85,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 
+#include "anim_batch_cache.h"
 #include "anim_walk.h"
 #include "core/rex_payload_bridge.h"
 #include "host_abi.h"
 #include "host_core.h"
+#include "pose_gate_eval.h"
 
 namespace {
 
@@ -184,7 +187,106 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAnimPostOps(uint32_t /*entity*/, uint
     return 0u;
 }
 
-/// Fable 2's five counters (host_bridge.cpp RefiiHostGetAnimWalkStats): [0] rigs without the
+/// Single-pass batched animation state + pose-gate walk for `count` entities.
+/// Shares a single EntitySpan + Components read per entity across both leaves and pose_gate,
+/// checks `RefiiAnimBatchCache` dirty hashes to skip unchanged leaf copies, and signals buffer
+/// truncation via `kRefiiAnimStatusLeavesTruncated` without overwriting the cache.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDirtyAnimStates(
+    const uint32_t* entities,
+    const uint32_t* request_flags,
+    uint32_t count,
+    refii::hostcore::RefiiAnimBatchHeader* out_headers,
+    uint32_t* out_leaf_words,
+    uint32_t leaf_word_capacity,
+    uint32_t* /*out_post_op_words*/,
+    uint32_t /*post_op_word_capacity*/) {
+    if (entities == nullptr || out_headers == nullptr || count == 0u) {
+        return 0u;
+    }
+
+    const uint8_t* base = GuestBase();
+    const uint32_t game = base == nullptr ? 0u : refii::fable3::PresentedGame(base);
+    const AnimReader reader{{base}};
+    auto& cache = refii::hostcore::AnimBatchCache();
+
+    static constexpr uint32_t kMaxEntityLeaves = 128u;
+    static thread_local uint32_t scratch_leaves[kMaxEntityLeaves * anim::kLeafWords];
+    uint32_t leaf_used = 0u;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t entity = entities[i];
+        const uint32_t req = request_flags != nullptr ? request_flags[i] : 0u;
+        const bool force_refresh = (req & refii::hostcore::kRefiiAnimRequestForceRefresh) != 0u;
+
+        refii::hostcore::RefiiAnimBatchHeader& hdr = out_headers[i];
+        hdr = refii::hostcore::RefiiAnimBatchHeader{};
+        hdr.entity = entity;
+        hdr.pose_gate = static_cast<uint8_t>(refii::fable3::pose_gate::kNotStated);
+        hdr.status = refii::hostcore::kRefiiAnimStatusPostOpsUnchanged;
+
+        if (base == nullptr || !anim::Plausible(entity)) {
+            continue;
+        }
+
+        const anim::EntitySpan<AnimReader> entity_fields(reader, entity);
+        const anim::Components components(reader, entity_fields);
+
+        const uint8_t flags94 = entity_fields.Byte(0x94u);
+        const uint32_t entity_2c = (flags94 & 0x70u) == 0x70u ? anim::WordAt(reader, entity + 0x2Cu) : 0u;
+        hdr.pose_gate = static_cast<uint8_t>(
+            refii::fable3::pose_gate::EvalPoseGateFromComp3(
+                base, game, entity, flags94, entity_2c, components.Find(3u)));
+
+        uint32_t anim_flags = 0u;
+        const anim::AnimState state = anim::EntityAnimStateResolved(
+            reader, entity_fields, components, scratch_leaves, kMaxEntityLeaves * anim::kLeafWords, &anim_flags);
+        hdr.anim_flags = anim_flags;
+
+        if ((state.counts & anim::kCountNoManager) != 0u) {
+            gNoManager.fetch_add(1u, std::memory_order_relaxed);
+        }
+        if ((state.counts & anim::kCountManagerFound) != 0u) {
+            gManagerFound.fetch_add(1u, std::memory_order_relaxed);
+        }
+        if ((state.counts & anim::kCountEmptyList) != 0u) {
+            gEmptyList.fetch_add(1u, std::memory_order_relaxed);
+        }
+        if ((state.counts & anim::kCountLinked) != 0u) {
+            gLinked.fetch_add(1u, std::memory_order_relaxed);
+        }
+
+        const uint16_t leaves = static_cast<uint16_t>(
+            state.leaves < kMaxEntityLeaves ? state.leaves : kMaxEntityLeaves);
+        const uint32_t words_needed = static_cast<uint32_t>(leaves) * anim::kLeafWords;
+        const uint64_t hash = refii::hostcore::Fnv1aMixWords(
+            refii::hostcore::kRefiiFnv1aOffsetBasis, scratch_leaves, words_needed);
+
+        if (!force_refresh && cache.IsAnimUnchanged(entity, hash, anim_flags, leaves)) {
+            hdr.status |= refii::hostcore::kRefiiAnimStatusAnimUnchanged;
+            continue;
+        }
+
+        if (leaves > 0u) {
+            if (out_leaf_words != nullptr && words_needed <= leaf_word_capacity &&
+                leaf_used <= leaf_word_capacity - words_needed) {
+                std::memcpy(out_leaf_words + leaf_used, scratch_leaves, words_needed * sizeof(uint32_t));
+                hdr.leaf_offset = leaf_used;
+                hdr.leaf_count = leaves;
+                leaf_used += words_needed;
+                cache.CommitAnim(entity, hash, anim_flags, leaves);
+            } else {
+                hdr.status |= refii::hostcore::kRefiiAnimStatusLeavesTruncated;
+            }
+        } else {
+            hdr.leaf_count = 0u;
+            cache.CommitAnim(entity, hash, anim_flags, 0u);
+        }
+    }
+
+    return count;
+}
+
+/// Fable 3's five counters (host_bridge.cpp RefiiHostGetAnimWalkStats): [0] rigs without the
 /// animation component (and no linked clip), [1] component bit set but unresolved (never, here:
 /// the vector is walked), [2] managers found, [3] managers whose lists gave no leaf, [4] rigs posed
 /// by a linked animation (component 215).

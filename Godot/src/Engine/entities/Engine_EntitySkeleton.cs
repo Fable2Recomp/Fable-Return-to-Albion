@@ -1053,19 +1053,71 @@ public sealed class Engine_EntitySkeleton
 			$"guest bone {(guest < 0 ? "NONE — holding rest" : guest.ToString())}";
 	}
 
-	/// <summary>
-	/// Builds a rig for one entity, or null when it carries no animated mesh or the guest has
-	/// not named its bones yet.
-	///
-	/// The MODEL supplies the bone TABLE — the numbering, the parents, the names — because that
-	/// is what the mesh's BLENDINDICES address. The GUEST supplies the BIND POSE, because that
-	/// is what its live pose is measured against.
-	/// </summary>
-	public static Engine_EntitySkeleton? TryBuild(uint entity, Engine_MdlRig? rig) =>
-		rig is { } model && HostBridge.GetEntityBoneNames(entity) is { Length: > 0 } guestNames
-			? Build(model, guestNames, HostBridge.GetEntityRestPose(entity),
-				HostBridge.GetEntityBoneParents(entity))
-			: null;
+	/// <summary>Stable native skeleton pointer+count key from <see cref="HostBridge.GetEntitySkeletonKey"/>.</summary>
+	public ulong SkeletonKey { get; private init; }
+
+	/// <summary>Guest skeleton bone parent indices cached alongside bone names.</summary>
+	public int[]? GuestParents { get; private init; }
+
+	private readonly record struct CachedSkeletonTopology(
+		string[] GuestNames, int[]? GuestParents, HostBridge.BonePose? GuestRest);
+
+	private static readonly Dictionary<ulong, CachedSkeletonTopology> TopologyCache = new();
+	private static readonly HashSet<ulong> RegisteredFacialSkeletonKeys = new();
+	private static readonly HashSet<string> ReportedTreeFallbacks = new();
+
+	private static readonly bool RigDiagnosticsEnabled =
+		string.Equals(System.Environment.GetEnvironmentVariable("REFII_RIG_DIAGNOSTICS"), "1", StringComparison.Ordinal);
+
+	internal static int TopologyCacheCount => TopologyCache.Count;
+
+	/// <summary>Drops all cached CSkeleton topologies and facial registrations at region teardown.</summary>
+	public static void ClearTopologyCache()
+	{
+		TopologyCache.Clear();
+		RegisteredFacialSkeletonKeys.Clear();
+		ReportedTreeFallbacks.Clear();
+	}
+
+	/// <summary>Records a unique facial <paramref name="skeletonKey"/> once per region.</summary>
+	public static bool TryMarkFacialSkeletonRegistered(ulong skeletonKey) =>
+		skeletonKey != 0ul && RegisteredFacialSkeletonKeys.Add(skeletonKey);
+
+	/// <summary>Skips F2 runtime rest-pose read when <c>!ReachIncludesGuestRest</c> unless diagnostics are enabled.</summary>
+	internal static bool ShouldReadRestPose(bool reachIncludesGuestRest, bool diagnosticsEnabled) =>
+		reachIncludesGuestRest || diagnosticsEnabled;
+
+	/// <summary>Builds a rig for one entity, or null when it carries no animated mesh or bones yet.</summary>
+	public static Engine_EntitySkeleton? TryBuild(uint entity, Engine_MdlRig? rig)
+	{
+		if (rig is not { } model)
+		{
+			return null;
+		}
+
+		ulong skeletonKey = HostBridge.GetEntitySkeletonKey(entity);
+		CachedSkeletonTopology topo;
+		if (skeletonKey == 0ul || !TopologyCache.TryGetValue(skeletonKey, out topo))
+		{
+			if (HostBridge.GetEntityBoneNames(entity) is not { Length: > 0 } guestNames)
+			{
+				return null;
+			}
+
+			bool readRest = ShouldReadRestPose(
+				Refii.Core.Engine_TitleGame.Active.Rig.ReachIncludesGuestRest,
+				RigDiagnosticsEnabled);
+			HostBridge.BonePose? guestRest = readRest ? HostBridge.GetEntityRestPose(entity) : null;
+			int[]? guestParents = HostBridge.GetEntityBoneParents(entity);
+			topo = new CachedSkeletonTopology(guestNames, guestParents, guestRest);
+			if (skeletonKey != 0ul)
+			{
+				TopologyCache[skeletonKey] = topo;
+			}
+		}
+
+		return Build(model, topo.GuestNames, topo.GuestRest, topo.GuestParents, skeletonKey);
+	}
 
 	/// <summary>
 	/// Builds a rig from a model and a guest bone-name list, WHEREVER THEY CAME FROM.
@@ -1077,7 +1129,7 @@ public sealed class Engine_EntitySkeleton
 	/// </summary>
 	public static Engine_EntitySkeleton? Build(
 		Engine_MdlRig rig, string[] guestNames, HostBridge.BonePose? guestRest = null,
-		int[]? guestParents = null)
+		int[]? guestParents = null, ulong skeletonKey = 0ul)
 	{
 		// MANUAL MODIFIER PROCESSING: no Godot modifier ever drives these bones (poses are the
 		// guest's, ragdolls included), but every Skeleton3D gets an inactive compatibility
@@ -1151,30 +1203,21 @@ public sealed class Engine_EntitySkeleton
 		// one, so "the guest bone called X" is not guaranteed unique — taking the first keeps
 		// the map a function and keeps it stable between frames, which matters more here than
 		// resolving a duplicate cleverly.
-		var byName = new Dictionary<string, int>(guestNames.Length);
-		for (int g = 0; g < guestNames.Length; ++g)
+		int[] modelToGuest = SelectBoneMap(rig, guestNames, guestParents, out bool fellBackToByName, out int mapped);
+		if (fellBackToByName)
 		{
-			if (guestNames[g].Length != 0)
+			string warn = $"[rig] MapByTree fell back to byName on '{string.Join("/", rig.Names[..Math.Min(3, rig.Names.Length)])}' " +
+				$"({rig.BoneCount} bones): hierarchy wrapper mismatch dropped tree matches below 50% of name matches";
+			if (ReportedTreeFallbacks.Add(warn))
 			{
-				byName.TryAdd(guestNames[g], g);
+				GD.PushWarning(warn);
 			}
 		}
 
-		int[]? byTree = guestParents is { } parents && parents.Length == guestNames.Length
-			? MapByTree(rig, guestNames, parents)
-			: null;
-		var modelToGuest = new int[rig.BoneCount];
 		var unmapped = new List<string>();
-		int mapped = 0;
 		for (int m = 0; m < rig.BoneCount; ++m)
 		{
-			modelToGuest[m] = byTree is not null ? byTree[m]
-				: byName.TryGetValue(rig.Names[m], out int g) ? g : -1;
-			if (modelToGuest[m] >= 0)
-			{
-				++mapped;
-			}
-			else if (rig.Parents[m] >= 0)
+			if (modelToGuest[m] < 0 && rig.Parents[m] >= 0)
 			{
 				// A model ROOT is not a miss. The guest pins it to its skeleton's root before
 				// comparing any name (`sub_82B7F648` → `sub_82B7F4C8`: `stw r8, 8(r29)` stores
@@ -1242,7 +1285,71 @@ public sealed class Engine_EntitySkeleton
 			BindGap = bindGap,
 			BindGapBone = bindGapBone,
 			GuestRestReach = guestReach,
+			SkeletonKey = skeletonKey,
+			GuestParents = guestParents,
 		};
+	}
+
+	/// <summary>
+	/// Selects between <see cref="MapByTree"/> and flat name matching. Falls back to flat name matching
+	/// when an `.mdl` intermediate wrapper bone drops <see cref="MapByTree"/> matches below 50% of flat
+	/// name matches. Pure helper for headless unit tests.
+	/// </summary>
+	internal static int[] SelectBoneMap(
+		Engine_MdlRig rig,
+		string[] guestNames,
+		int[]? guestParents,
+		out bool fellBackToByName,
+		out int mapped)
+	{
+		var byName = new Dictionary<string, int>(guestNames.Length);
+		for (int g = 0; g < guestNames.Length; ++g)
+		{
+			if (guestNames[g].Length != 0)
+			{
+				byName.TryAdd(guestNames[g], g);
+			}
+		}
+
+		var nameMap = new int[rig.BoneCount];
+		int nameMapped = 0;
+		for (int m = 0; m < rig.BoneCount; ++m)
+		{
+			int g = byName.TryGetValue(rig.Names[m], out int found) ? found : -1;
+			nameMap[m] = g;
+			if (g >= 0)
+			{
+				++nameMapped;
+			}
+		}
+
+		if (guestParents is { } parents && parents.Length == guestNames.Length)
+		{
+			int[] treeMap = MapByTree(rig, guestNames, parents);
+			int treeMapped = 0;
+			for (int m = 0; m < treeMap.Length; ++m)
+			{
+				if (treeMap[m] >= 0)
+				{
+					++treeMapped;
+				}
+			}
+
+			if (treeMapped < nameMapped && treeMapped * 2 < nameMapped)
+			{
+				fellBackToByName = true;
+				mapped = nameMapped;
+				return nameMap;
+			}
+
+			fellBackToByName = false;
+			mapped = treeMapped;
+			return treeMap;
+		}
+
+		fellBackToByName = false;
+		mapped = nameMapped;
+		return nameMap;
 	}
 
 	/// <summary>
@@ -1765,6 +1872,98 @@ public sealed class Engine_EntitySkeleton
 		}
 
 		TakeFoldedLanes(entity);
+	}
+
+	private bool _hasNonUnitStatedLanes;
+
+	/// <summary>
+	/// Sparse P2A equivalent of <see cref="TakeStatedLanes"/> fed by batched
+	/// <c>RefiiHostGetPoseDeltas</c>. Fast-paths to zero native morph calls and zero allocations
+	/// when all lanes remain unit <c>(1,1,1)</c>.
+	/// </summary>
+	public void TakeSparseStatedLanes(uint entity, ReadOnlySpan<HostBridge.SparseScale> sparseScales)
+	{
+		if (sparseScales.IsEmpty && !_hasNonUnitStatedLanes)
+		{
+			return;
+		}
+
+		int bones = _rig.BoneCount;
+		if (_newestScale.Length != bones)
+		{
+			_newestScale = new Vector3[bones];
+			System.Array.Fill(_newestScale, Vector3.One);
+		}
+		if (_recordByGuest.Length != _guestBones)
+		{
+			_recordByGuest = new Vector3[_guestBones];
+		}
+
+		ApplySparseScaleDeltas(
+			sparseScales, _modelToGuest, _guestBones, _recordByGuest, _newestScale, ref _hasNonUnitStatedLanes);
+		TakeFoldedLanes(entity);
+	}
+
+	/// <summary>
+	/// Applies sparse non-unit guest bone scales onto <paramref name="newestScale"/> without heap
+	/// allocations and reports whether any non-unit lane remains active.
+	/// </summary>
+	internal static bool ApplySparseScaleDeltas(
+		ReadOnlySpan<HostBridge.SparseScale> sparseScales,
+		ReadOnlySpan<int> modelToGuest,
+		int guestBoneCount,
+		Vector3[] guestScratch,
+		Vector3[] newestScale,
+		ref bool hasNonUnitLanes)
+	{
+		if (sparseScales.IsEmpty)
+		{
+			if (!hasNonUnitLanes)
+			{
+				return false;
+			}
+
+			System.Array.Fill(newestScale, Vector3.One);
+			hasNonUnitLanes = false;
+			return true;
+		}
+
+		System.Array.Fill(guestScratch, Vector3.One);
+		bool anyNonUnit = false;
+		for (int i = 0; i < sparseScales.Length; ++i)
+		{
+			ref readonly HostBridge.SparseScale s = ref sparseScales[i];
+			int gb = s.GuestBone;
+			if ((uint)gb >= (uint)guestBoneCount)
+			{
+				continue;
+			}
+
+			// Permuted into mesh axes without sign flip, preserving < 1e-6f -> 1f guard on 3e-5f helpers.
+			var scale = new Vector3(s.Sx, s.Sz, s.Sy);
+			if (!scale.IsFinite())
+			{
+				scale = Vector3.One;
+			}
+
+			guestScratch[gb] = scale;
+			if (Mathf.Abs(scale.X - 1f) > 1e-6f ||
+				Mathf.Abs(scale.Y - 1f) > 1e-6f ||
+				Mathf.Abs(scale.Z - 1f) > 1e-6f)
+			{
+				anyNonUnit = true;
+			}
+		}
+
+		int count = Math.Min(modelToGuest.Length, newestScale.Length);
+		for (int m = 0; m < count; ++m)
+		{
+			int g = modelToGuest[m];
+			newestScale[m] = (uint)g < (uint)guestBoneCount ? guestScratch[g] : Vector3.One;
+		}
+
+		hasNonUnitLanes = anyNonUnit;
+		return true;
 	}
 
 	/// <summary>

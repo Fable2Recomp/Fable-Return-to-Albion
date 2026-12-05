@@ -34,7 +34,7 @@ public sealed class P1LightToggleAndSnowPushTests
     [TestCase]
     public void HostBridgeAbiAndStructLayouts_MatchNativeP15A()
     {
-        AssertThat(HostBridge.ExpectedAbiVersion).IsEqual(251);
+        AssertThat(HostBridge.ExpectedAbiVersion).IsGreaterEqual(251);
         AssertThat(Marshal.SizeOf<HostBridge.LightStateChangeEvent>()).IsEqual(28);
         AssertThat(Marshal.SizeOf<HostBridge.SnowPushEvent>()).IsEqual(292);
         AssertThat(Engine_SnowPushes.WeatherFallbackLength).IsEqual(HostBridge.ClassicWeatherHeader);

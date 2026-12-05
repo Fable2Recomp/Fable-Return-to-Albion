@@ -78,6 +78,7 @@
 #endif
 
 #include "host_input.h"
+#include "anim_batch_cache.h"
 #include "refii_host.h"
 
 #include "host_abi.h"
@@ -711,7 +712,9 @@ extern "C" {
 /// 250 adds RefiiHostSetRendererMode (P0.1) and RefiiHostGetPlayerStoreGeneration (P0.6).
 /// 251 adds RefiiHostDrainLightStateChanges and RefiiHostDrainSnowPushEvents (P1.5A), and
 ///     converts RefiiHostSetRendererMode to a launch-locked write-once latch.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 251; }
+/// 252 adds batched RefiiHostGetDirtyAnimStates, RefiiHostGetPoseDeltas, RefiiHostGetEntitySkeletonKey,
+///     RefiiHostGetEntityMorphState, RefiiHostSetKeepAnimatedInView, and RefiiHostSetViewportAspect (P2A).
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 252; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii::hostcore::StaticWorld().SetStaticOwnedRecords(record_hashes, count);
@@ -724,7 +727,25 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainStaticWorldEvents(refii::hostcore::
 
 REFII_HOST_ABI_EXPORT void RefiiHostClearStaticWorldState(void) {
     refii::hostcore::StaticWorld().Clear();
+    refii::hostcore::AnimBatchCache().Clear();
     refii_bridge_lighting_clear();
+    refii_bridge_morph_clear();
+}
+
+/// Sets the Fable 2 off-screen animated visibility workaround flag (`f2_keep_animated_in_view`).
+REFII_HOST_ABI_EXPORT void RefiiHostSetKeepAnimatedInView(int enabled) {
+    refii_bridge_set_keep_animated_in_view(enabled);
+}
+
+/// Updates the host viewport aspect ratio so Fable 2's visibility cone widens beyond 4:3 cleanly.
+REFII_HOST_ABI_EXPORT void RefiiHostSetViewportAspect(float aspect) {
+    refii_bridge_set_viewport_aspect(aspect);
+}
+
+/// Registers the facial bone/parent pairs for a guest skeleton key once per archetype/region.
+REFII_HOST_ABI_EXPORT void RefiiHostRegisterFacialBones(
+    uint64_t skeleton_key, const refii::hostcore::RefiiFacialBonePair* pairs, uint32_t count) {
+    refii::hostcore::AnimBatchCache().RegisterFacialBones(skeleton_key, pairs, count);
 }
 
 /// Drains up to `max_events` sparse light-state change events pushed by guest light setters.

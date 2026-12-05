@@ -668,7 +668,7 @@ public static class Engine_ShadowProxy
 			proxy.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
 			if (beside)
 			{
-				proxy.Visible = !Engine_ShadowSkeletons.IsOracleShadowSuppressed(body) && body.IsVisibleInTree();
+				proxy.Visible = Engine_ShadowSkeletons.IsProxyVisible(body);
 			}
 		}
 	}

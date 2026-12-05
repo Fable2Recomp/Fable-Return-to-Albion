@@ -4,6 +4,7 @@
 
 #include "hooks/ppc_externs.h"
 #include "core/guest_build.h"
+#include "core/payload_bridge.h"
 
 // Each character's texture composites, taken where the guest states them.
 //
@@ -61,6 +62,7 @@ REX_EXTERN(rex_lhGraphicAppearanceMorph_ApplyTextureLayers) {
   // host never composes from the half of a rebuild (the dye that reverted on each interaction).
   if (t_begun) {
     refii::vfs::EndTextureLayers(t_entity);
+    refii_bridge_morph_touch(t_entity);
   }
   t_entity = outer;
   t_begun = outer_begun;
@@ -69,6 +71,9 @@ REX_EXTERN(rex_lhGraphicAppearanceMorph_ApplyTextureLayers) {
 REX_EXTERN(rex_lhGraphicAppearanceMorph_RebuildParts) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
+  if (t_entity != 0u) {
+    refii_bridge_morph_touch(t_entity);
+  }
   Begin();
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhGraphicAppearanceMorph_RebuildParts);
 }
@@ -78,6 +83,7 @@ REX_EXTERN(rex_lhMorphDescriptor_Ctor) {
   REX_FUNC_PROLOGUE();
   const uint32_t list = ctx.r5.u32;
   if (t_entity != 0u && list != 0u) {
+    refii_bridge_morph_touch(t_entity);
     const uint32_t begin = refii::vfs::LoadGuestU32(base, list + 4u);
     const uint32_t end = refii::vfs::LoadGuestU32(base, list + 8u);
     if (begin != 0u && end > begin && ((end - begin) & 7u) == 0u && (end - begin) <= 8u * 64u) {

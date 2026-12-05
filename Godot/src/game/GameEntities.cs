@@ -422,6 +422,7 @@ public partial class GameEntities : Node3D
         _nonSkeletonVisAddrs.Clear();
         _oracleShadowCulled.Clear();
         _oracleMeshCulled.Clear();
+        _cachedPoseGates.Clear();
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
@@ -886,6 +887,10 @@ public partial class GameEntities : Node3D
         Refii.Entities.Engine_EntitySkeleton.BeginFrame();
 
         Transform3D toWorld = GlobalTransform;
+        if (guestFrameChanged)
+        {
+            PrepareGuestFrameAnimBatches(in toWorld);
+        }
         uint heroAddress = HostBridge.HeroEntityAddress();
         Engine_TitleGame title = Engine_TitleGame.Active;
         if (_morphPreviewGeneration != title.HeroMorphPreviewGeneration)
@@ -2009,9 +2014,18 @@ public partial class GameEntities : Node3D
                     bool fullRate = !measurable || principal ||
                         eyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius;
                     bool disarticulated = _disarticulated.ContainsKey(entity.Address);
+                    bool everyFrame = principal || disarticulated || (_movers.Contains(entity.Address) && fullRate);
                     Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(
-                        rig.Node, principal || disarticulated || (_movers.Contains(entity.Address) && fullRate),
-                        isPrincipal: principal);
+                        rig.Node, everyFrame, isPrincipal: principal);
+                    bool isCharRig = (_clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? existingCharAnim) &&
+                        existingCharAnim.IsCharacterRig) || rig.BoneCount >= 20;
+                    bool useDedicatedShadowSkel = Refii.Entities.Engine_ShadowSkeletons.ShouldUseDedicatedShadowSkeleton(
+                        hasHiddenParts: Refii.Entities.Engine_HiddenPartModifier.HasActiveHiddenParts(rig.Node),
+                        everyFrame: everyFrame,
+                        isFarRig: !fullRate,
+                        placedShadowsEnabled: Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled,
+                        isCharacter: isCharRig);
+                    Refii.Entities.Engine_ShadowSkeletons.SyncSkeletonSharing(rig.Node, useDedicatedShadowSkel);
                     bool neverPosed = !_boneWriteAskedMs.TryGetValue(entity.Address, out ulong askedMs);
                     bool settledStaticProp = !principal && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
                         !_movers.Contains(entity.Address) &&
@@ -6884,7 +6898,12 @@ public partial class GameEntities : Node3D
     /// </summary>
     private bool PosedThisTick(uint address, bool measurable, Transform3D rigWorld)
     {
-        if (HostBridge.GetEntityPoseGate(address) is bool stated)
+        if (_cachedPoseGates.TryGetValue(address, out byte cachedGate))
+        {
+            if (cachedGate == 0) return false;
+            if (cachedGate == 1) return true;
+        }
+        else if (HostBridge.GetEntityPoseGate(address) is bool stated)
         {
             return stated;
         }
@@ -7180,6 +7199,240 @@ public partial class GameEntities : Node3D
         bool isCharacterRig) =>
         Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(rigWorld, meshLocalAabb, isCharacterRig);
 
+    private readonly List<uint> _batchAnimEntities = new();
+    private readonly List<uint> _batchAnimReqFlags = new();
+    private readonly List<Refii.Animations.Engine_ClipAnimator?> _batchAnimators = new();
+    private HostBridge.AnimBatchHeader[] _batchAnimHeaders = new HostBridge.AnimBatchHeader[128];
+    private uint[] _batchLeafWords = new uint[128 * 48];
+    private uint[] _batchPostOpWords = new uint[128 * 64];
+
+    private readonly List<HostBridge.PoseDeltaRequest> _poseDeltaRequests = new();
+    private readonly List<Refii.Animations.Engine_ClipAnimator> _poseDeltaAnimators = new();
+    private readonly List<bool> _poseDeltaWithinFaceDist = new();
+    private HostBridge.PoseDeltaHeader[] _poseDeltaHeaders = new HostBridge.PoseDeltaHeader[128];
+    private HostBridge.SparseScale[] _poseDeltaScales = new HostBridge.SparseScale[256];
+    private HostBridge.FacialQuat[] _poseDeltaFacial = new HostBridge.FacialQuat[1024];
+    private readonly Dictionary<uint, byte> _cachedPoseGates = new();
+
+    private void PrepareGuestFrameAnimBatches(in Transform3D toWorld)
+    {
+        _cachedPoseGates.Clear();
+        if (_skeletons.Count == 0 && _clipAnimators.Count == 0)
+        {
+            return;
+        }
+
+        Refii.Animations.Engine_TitleRig activeRig = Refii.Core.Engine_TitleGame.Active.Rig;
+        bool wantPostOpsCap = activeRig.StatesPostOps;
+        bool titleHasFacialRig = activeRig.Face is not null;
+        _batchAnimEntities.Clear();
+        _batchAnimReqFlags.Clear();
+        _batchAnimators.Clear();
+
+        foreach (System.Collections.Generic.KeyValuePair<uint, Refii.Entities.Engine_EntitySkeleton> kvp in _skeletons)
+        {
+            uint addr = kvp.Key;
+            if (addr == 0u || _disarticulated.ContainsKey(addr))
+            {
+                continue;
+            }
+
+            _clipAnimators.TryGetValue(addr, out Refii.Animations.Engine_ClipAnimator? animator);
+            bool wantPostOps = wantPostOpsCap && (animator is null || animator.IsCharacterRig);
+            uint reqFlags = (wantPostOps ? HostBridge.AnimBatchHeader.RequestWantPostOps : 0u) |
+                ((animator is null || animator.NeedsBatchAnimRefresh(addr))
+                    ? HostBridge.AnimBatchHeader.RequestForceRefresh
+                    : 0u);
+            _batchAnimEntities.Add(addr);
+            _batchAnimReqFlags.Add(reqFlags);
+            _batchAnimators.Add(animator);
+        }
+
+        int count = _batchAnimEntities.Count;
+        if (count == 0)
+        {
+            return;
+        }
+
+        float facialDist = Refii.Animations.Engine_ClipAnimator.ReadFacialDistance();
+        Vector3 primaryEye = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D())?.GlobalPosition
+            ?? (_poseViewCount > 0 ? _poseViews[0].Eye : Vector3.Zero);
+
+        _poseDeltaRequests.Clear();
+        _poseDeltaAnimators.Clear();
+        _poseDeltaWithinFaceDist.Clear();
+
+        if (_batchAnimHeaders.Length < count)
+        {
+            _batchAnimHeaders = new HostBridge.AnimBatchHeader[System.Math.Max(count, _batchAnimHeaders.Length * 2)];
+        }
+
+        int remaining = count;
+        for (int attempt = 0; attempt < 5 && remaining > 0; ++attempt)
+        {
+            System.Span<uint> entitiesSpan =
+                System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_batchAnimEntities).Slice(0, remaining);
+            System.Span<uint> reqSpan =
+                System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_batchAnimReqFlags).Slice(0, remaining);
+            System.Span<HostBridge.AnimBatchHeader> headersSpan =
+                new System.Span<HostBridge.AnimBatchHeader>(_batchAnimHeaders, 0, remaining);
+
+            uint polled = HostBridge.GetDirtyAnimStates(entitiesSpan, reqSpan, headersSpan, _batchLeafWords, _batchPostOpWords);
+            if (polled == 0u)
+            {
+                break;
+            }
+
+            bool anyLeavesTrunc = false;
+            bool anyPostsTrunc = false;
+            int nextRemaining = 0;
+
+            for (int i = 0; i < (int)polled; ++i)
+            {
+                ref readonly HostBridge.AnimBatchHeader hdr = ref headersSpan[i];
+                byte st = hdr.Status;
+                bool lTrunc = (st & HostBridge.AnimBatchHeader.StatusLeavesTruncated) != 0;
+                bool pTrunc = (st & HostBridge.AnimBatchHeader.StatusPostOpsTruncated) != 0;
+                if (lTrunc || pTrunc)
+                {
+                    anyLeavesTrunc |= lTrunc;
+                    anyPostsTrunc |= pTrunc;
+                    _batchAnimEntities[nextRemaining] = _batchAnimEntities[i];
+                    _batchAnimReqFlags[nextRemaining] = _batchAnimReqFlags[i] | HostBridge.AnimBatchHeader.RequestForceRefresh;
+                    _batchAnimators[nextRemaining] = _batchAnimators[i];
+                    ++nextRemaining;
+                    continue;
+                }
+
+                uint entity = _batchAnimEntities[i];
+                _cachedPoseGates[entity] = hdr.PoseGate;
+
+                Refii.Animations.Engine_ClipAnimator? animator = _batchAnimators[i];
+                if (animator is null)
+                {
+                    continue;
+                }
+
+                int leafWords = (int)hdr.LeafCount * 12;
+                System.ReadOnlySpan<uint> leafSlice = leafWords > 0 && (int)hdr.LeafOffset + leafWords <= _batchLeafWords.Length
+                    ? new System.ReadOnlySpan<uint>(_batchLeafWords, (int)hdr.LeafOffset, leafWords)
+                    : System.ReadOnlySpan<uint>.Empty;
+                int postSliceLen = ((hdr.Status & HostBridge.AnimBatchHeader.StatusHasPostOpHeader) != 0 &&
+                    (hdr.Status & HostBridge.AnimBatchHeader.StatusPostOpsUnchanged) == 0 &&
+                    (int)hdr.PostOpOffset < _batchPostOpWords.Length)
+                    ? _batchPostOpWords.Length - (int)hdr.PostOpOffset
+                    : 0;
+                System.ReadOnlySpan<uint> postSlice = postSliceLen > 0
+                    ? new System.ReadOnlySpan<uint>(_batchPostOpWords, (int)hdr.PostOpOffset, postSliceLen)
+                    : System.ReadOnlySpan<uint>.Empty;
+                animator.ApplyBatchAnimState(entity, in hdr, leafSlice, postSlice);
+
+                if ((hdr.AnimFlags & 8u) != 0u)
+                {
+                    continue;  // active physics ragdoll
+                }
+
+                bool withinFacialDist = false;
+                if (titleHasFacialRig && animator.HasFacialRig)
+                {
+                    float distSq = _written.TryGetValue(entity, out (MeshInstance3D Node, Transform3D Drawn) placed)
+                        ? (toWorld * placed.Drawn).Origin.DistanceSquaredTo(primaryEye)
+                        : 0f;
+                    withinFacialDist = Refii.Animations.Engine_ClipAnimator.ShouldStreamFacialQuats(true, distSq, facialDist);
+                }
+
+                uint deltaReq = HostBridge.PoseDeltaRequest.RequestSparseScales |
+                    (withinFacialDist ? HostBridge.PoseDeltaRequest.RequestFacialQuats : 0u) |
+                    (animator.NeedsPoseDeltaRefresh(entity) ? HostBridge.PoseDeltaRequest.RequestForceRefresh : 0u);
+                _poseDeltaRequests.Add(new HostBridge.PoseDeltaRequest { Entity = entity, RequestFlags = deltaReq });
+                _poseDeltaAnimators.Add(animator);
+                _poseDeltaWithinFaceDist.Add(withinFacialDist);
+            }
+
+            if (anyLeavesTrunc)
+            {
+                _batchLeafWords = new uint[_batchLeafWords.Length * 2];
+            }
+            if (anyPostsTrunc)
+            {
+                _batchPostOpWords = new uint[_batchPostOpWords.Length * 2];
+            }
+            remaining = nextRemaining;
+        }
+
+        int deltaCount = _poseDeltaRequests.Count;
+        if (deltaCount == 0)
+        {
+            return;
+        }
+
+        if (_poseDeltaHeaders.Length < deltaCount)
+        {
+            _poseDeltaHeaders = new HostBridge.PoseDeltaHeader[System.Math.Max(deltaCount, _poseDeltaHeaders.Length * 2)];
+        }
+
+        int deltaRemaining = deltaCount;
+        for (int attempt = 0; attempt < 5 && deltaRemaining > 0; ++attempt)
+        {
+            System.Span<HostBridge.PoseDeltaRequest> deltaReqSpan =
+                System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_poseDeltaRequests).Slice(0, deltaRemaining);
+            System.Span<HostBridge.PoseDeltaHeader> deltaHdrSpan =
+                new System.Span<HostBridge.PoseDeltaHeader>(_poseDeltaHeaders, 0, deltaRemaining);
+
+            uint polled = HostBridge.GetPoseDeltas(deltaReqSpan, deltaHdrSpan, _poseDeltaScales, _poseDeltaFacial);
+            if (polled == 0u)
+            {
+                break;
+            }
+
+            bool scalesTrunc = false;
+            bool facialTrunc = false;
+            int nextDeltaRemaining = 0;
+
+            for (int i = 0; i < (int)polled; ++i)
+            {
+                ref readonly HostBridge.PoseDeltaHeader dh = ref deltaHdrSpan[i];
+                byte st = dh.Status;
+                bool sT = (st & HostBridge.PoseDeltaHeader.StatusScalesTruncated) != 0;
+                bool fT = (st & HostBridge.PoseDeltaHeader.StatusFacialTruncated) != 0;
+                if (sT || fT)
+                {
+                    scalesTrunc |= sT;
+                    facialTrunc |= fT;
+                    HostBridge.PoseDeltaRequest retryReq = deltaReqSpan[i];
+                    retryReq.RequestFlags |= HostBridge.PoseDeltaRequest.RequestForceRefresh;
+                    deltaReqSpan[nextDeltaRemaining] = retryReq;
+                    _poseDeltaAnimators[nextDeltaRemaining] = _poseDeltaAnimators[i];
+                    _poseDeltaWithinFaceDist[nextDeltaRemaining] = _poseDeltaWithinFaceDist[i];
+                    ++nextDeltaRemaining;
+                    continue;
+                }
+
+                System.ReadOnlySpan<HostBridge.SparseScale> scaleSlice =
+                    dh.ScaleCount > 0 && (int)dh.ScaleOffset + dh.ScaleCount <= _poseDeltaScales.Length
+                        ? new System.ReadOnlySpan<HostBridge.SparseScale>(_poseDeltaScales, (int)dh.ScaleOffset, dh.ScaleCount)
+                        : System.ReadOnlySpan<HostBridge.SparseScale>.Empty;
+                System.ReadOnlySpan<HostBridge.FacialQuat> faceSlice =
+                    dh.FacialCount > 0 && (int)dh.FacialOffset + dh.FacialCount <= _poseDeltaFacial.Length
+                        ? new System.ReadOnlySpan<HostBridge.FacialQuat>(_poseDeltaFacial, (int)dh.FacialOffset, dh.FacialCount)
+                        : System.ReadOnlySpan<HostBridge.FacialQuat>.Empty;
+
+                _poseDeltaAnimators[i].ApplyBatchPoseDelta(
+                    dh.Entity, in dh, scaleSlice, faceSlice, _poseDeltaWithinFaceDist[i]);
+            }
+
+            if (scalesTrunc)
+            {
+                _poseDeltaScales = new HostBridge.SparseScale[_poseDeltaScales.Length * 2];
+            }
+            if (facialTrunc)
+            {
+                _poseDeltaFacial = new HostBridge.FacialQuat[_poseDeltaFacial.Length * 2];
+            }
+            deltaRemaining = nextDeltaRemaining;
+        }
+    }
+
     private void SetOracleCullState(uint address, MeshInstance3D node, bool cullMesh, bool cullShadow)
     {
         if (cullMesh)
@@ -7201,11 +7454,12 @@ public partial class GameEntities : Node3D
             }
         }
 
+        Refii.Entities.Engine_ShadowSkeletons.SetOracleCullVisibility(node, cullShadow, cullMesh);
+
         if (cullShadow)
         {
             if (_oracleShadowCulled.Add(address))
             {
-                Refii.Entities.Engine_ShadowSkeletons.SetOracleShadowSuppressed(node, true);
                 if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
                 {
                     proxy.Visible = false;
@@ -7216,14 +7470,14 @@ public partial class GameEntities : Node3D
                 }
             }
         }
-        else if (_oracleShadowCulled.Remove(address))
+        else
         {
-            Refii.Entities.Engine_ShadowSkeletons.SetOracleShadowSuppressed(node, false);
+            bool removedShadowCull = _oracleShadowCulled.Remove(address);
             if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
             {
-                proxy.Visible = node.Visible;
+                proxy.Visible = Refii.Entities.Engine_ShadowSkeletons.IsProxyVisible(node);
             }
-            else if (node.Visible && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
+            else if (removedShadowCull && node.Visible && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
             {
                 node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
             }

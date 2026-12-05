@@ -30,6 +30,7 @@ add_library(refii_hostcore STATIC
     # GDExtension Godot loads for it — the same file .NET holds — so the effect reads the ring
     # in-process.
     ${REFII_HOSTCORE_ROOT}/src/godot_audio_effect.cpp
+    ${REFII_HOSTCORE_ROOT}/src/anim_batch_cache.cpp
 )
 if(ANDROID)
     # The platform services readied for the guest Godot hosts on a phone, and the host backtrace

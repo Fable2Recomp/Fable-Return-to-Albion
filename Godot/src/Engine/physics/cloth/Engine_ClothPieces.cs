@@ -36,8 +36,7 @@ public sealed class ClothPiece
     public int Record { get; init; } = -1;
 
     /// <summary>
-    /// The model's rigid record count (its first LOD's): the records after them are the skinned
-    /// list, which a guest's skinned instance numbers from zero (<see cref="Engine_ClothStated.Record"/>).
+    /// The model's rigid record count (its first LOD's): the records after them are the skinned list.
     /// </summary>
     public int RigidRecords { get; init; }
 }

@@ -88,6 +88,11 @@ public partial class Engine_HiddenPartModifier : SkeletonModifier3D
 		_headBone = bone;
 	}
 
+	/// <summary>True when <paramref name="skeleton"/> currently hides any mod or first-person head bones.</summary>
+	public static bool HasActiveHiddenParts(Skeleton3D skeleton) =>
+		skeleton.GetNodeOrNull<Engine_HiddenPartModifier>(NodeName) is { } modifier &&
+		(modifier._handle != 0u || modifier._headPlayer != 0);
+
 	/// <summary>The handle of the entity at <paramref name="address"/> when a part of it is hidden, else 0; the map is built once a frame.</summary>
 	private static uint HandleOf(uint address)
 	{

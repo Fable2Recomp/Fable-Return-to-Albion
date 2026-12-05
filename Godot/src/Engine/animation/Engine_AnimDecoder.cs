@@ -732,7 +732,7 @@ public sealed class Engine_AnimDecoder
 
         uint cursorBits = segmentPos + currentSegment * (valueBits + 17u);
         int written = 0;
-        var frameWritten = new bool[SamplesPerBlock];
+        uint frameWrittenMask = 0u;
 
         while (currentSegment < segmentCount &&
                cursorBits + 17u <= finalPos &&
@@ -770,9 +770,10 @@ public sealed class Engine_AnimDecoder
                     block.Data[((int)bone * SamplesPerBlock + (int)f) * FloatsPerBoneFrame + channel] = value;
                 }
 
-                if (!frameWritten[f])
+                uint bit = 1u << (int)f;
+                if ((frameWrittenMask & bit) == 0u)
                 {
-                    frameWritten[f] = true;
+                    frameWrittenMask |= bit;
                     written++;
                 }
             }
@@ -791,7 +792,7 @@ public sealed class Engine_AnimDecoder
             for (uint f = 0; f < SamplesPerBlock; f++)
             {
                 uint absFrame = blockStart + f;
-                if (absFrame >= header.FrameCount || frameWritten[f])
+                if (absFrame >= header.FrameCount || (frameWrittenMask & (1u << (int)f)) != 0u)
                 {
                     continue;
                 }

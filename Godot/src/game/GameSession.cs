@@ -555,10 +555,43 @@ public partial class GameSession : Node
 	}
 
 	private double _classicStatusTimer;
+	private int _p2ConfigGen = -1;
+	private float _lastViewportAspect = -1f;
+
+	private void SyncNativeVisibilityConeAndKeepAnimatedInView()
+	{
+		if (!Refii.Host.HostBridge.IsGuestUp)
+		{
+			return;
+		}
+
+		Vector2 vpSize = GetViewport()?.GetVisibleRect().Size ?? Vector2.Zero;
+		if (vpSize.Y > 0f && vpSize.X > 0f)
+		{
+			float aspect = vpSize.X / vpSize.Y;
+			if (Mathf.Abs(aspect - _lastViewportAspect) > 0.005f)
+			{
+				_lastViewportAspect = aspect;
+				Refii.Host.HostBridge.SetViewportAspect(aspect);
+			}
+		}
+
+		int gen = Refii.Core.Engine_Switches.Generation;
+		if (gen != _p2ConfigGen)
+		{
+			_p2ConfigGen = gen;
+			System.Collections.Generic.IReadOnlyDictionary<string, string> cfg =
+				Refii.Core.Engine_RefiiConfig.Read(out _);
+			bool keepInView = Refii.Core.Engine_RefiiConfig.Bool(
+				cfg, "f2_keep_animated_in_view", true);
+			Refii.Host.HostBridge.SetKeepAnimatedInView(keepInView);
+		}
+	}
 
 	private void session_processBody(double delta)
 	{
 		GameCrashContext.Tick(this, delta);
+		SyncNativeVisibilityConeAndKeepAnimatedInView();
 
 		// The mods' settings, abilities and errors, and their godot/*.gd scripts under this node.
 		Refii.Mods.ModFrame.Pump(this, Refii.Host.HostBridge.IsGuestUp, _driving);

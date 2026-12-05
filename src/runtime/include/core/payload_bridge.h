@@ -143,6 +143,18 @@ uint32_t refii_bridge_lighting_drain_snow_pushes(RefiiSnowPushEvent* out_events,
                                                  uint32_t max_events);
 void refii_bridge_lighting_clear(void);
 
+// Per-entity monotonic morph generation (src/runtime/src/core/stated_morph_state.cpp).
+// Bumped by appearance/morph hooks and cleared on region/world unload.
+void refii_bridge_morph_touch(uint32_t entity);
+uint32_t refii_bridge_morph_generation(uint32_t entity);
+void refii_bridge_morph_clear(void);
+
+// Runtime CVar bridge toggles for P2A animation/visibility cone calibration.
+void refii_bridge_set_keep_animated_in_view(int32_t enabled);
+int32_t refii_bridge_keep_animated_in_view(void);
+void refii_bridge_set_viewport_aspect(float aspect);
+float refii_bridge_viewport_aspect(void);
+
 // Monotonic generation bumped whenever any player store entry or ownership changes.
 uint32_t refii_bridge_player_store_generation(void);
 

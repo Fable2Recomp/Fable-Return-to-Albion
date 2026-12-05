@@ -363,50 +363,12 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     private Aabb _bounds;
 
-    /// <summary>Whether the guest states this body's pose (<see cref="Refii.Host.HostBridge.ClothStated"/>).</summary>
-    private bool _stated;
-
     /// <summary>Whether this cloth body casts its own shadow rather than delegating garment shadows to the parent's shadow proxy.</summary>
     private bool _castsOwnShadow;
-
-    /// <summary>Per piece, the guest's stated pose as last read, in the stated mode.</summary>
-    private readonly List<StatedPose> _statedPoses = new();
-
-    /// <summary>The surfaces of the pieces the guest draws as cloth now, in the stated mode.</summary>
-    private UInt128 _statedDrawn;
-
-    /// <summary>Whether this body logged the guest's statement: its first drawn piece, an unjoined one.</summary>
-    private bool _statedLogged;
-
-    private bool _unjoinedLogged;
-
-    private static Refii.Host.HostBridge.GuestClothPiece[] _statedRows =
-        new Refii.Host.HostBridge.GuestClothPiece[32];
 
     /// <summary>The entity a body's parent stands for: GameEntities' meta on the entity node.</summary>
     private static StringName? _entityAddressMeta;
     private static StringName EntityAddressMeta => _entityAddressMeta ??= "entity_address";
-
-    /// <summary>One piece's stated poses: the published buffers newest first, the guest frame each
-    /// was posed for, the pair last drawn and the drawn arrays.</summary>
-    private sealed class StatedPose
-    {
-        public uint Model;
-        public uint Key;
-        public uint Sequence;
-        public float Fraction = -1.0f;
-        public int Older = -1;
-        public int Newer = -1;
-        public bool Drawn;
-        public readonly float[][] Poses = { Array.Empty<float>(), Array.Empty<float>(), Array.Empty<float>(), Array.Empty<float>() };
-        public readonly double[] Frames = new double[4];
-        public int PoseCount;
-        public PhysVec4[] Positions = Array.Empty<PhysVec4>();
-        public PhysVec4[] Normals = Array.Empty<PhysVec4>();
-        public PhysVec4[] Tangents = Array.Empty<PhysVec4>();
-        public PhysVec4 Min;
-        public PhysVec4 Max;
-    }
 
     [Export]
     public bool Simulate { get; set; } = true;
@@ -448,10 +410,8 @@ public partial class Engine_ClothBody : MeshInstance3D
 
         // A morphed model carries no cloth definition in Fable 2's guest (its record copies drop
         // the pointer), so its garments draw GPU-skinned; the same here, for a title whose guest
-        // does that (Engine_TitleGame.MorphedModelsKeepCloth). A title whose guest states its cloth
-        // says itself which pieces it draws.
-        bool stated = Refii.Host.HostBridge.ClothStated;
-        if (!stated && !Refii.Core.Engine_TitleGame.Active.MorphedModelsKeepCloth &&
+        // does that (Engine_TitleGame.MorphedModelsKeepCloth).
+        if (!Refii.Core.Engine_TitleGame.Active.MorphedModelsKeepCloth &&
             source.HasMeta(Refii.Hero.Engine_HeroBodyMorph.MorphedMeta))
         {
             return null;
@@ -508,7 +468,7 @@ public partial class Engine_ClothBody : MeshInstance3D
             VisibilityRangeFadeMode = node.VisibilityRangeFadeMode,
         };
 
-        body.Bind(source, pieces, patch, stated);
+        body.Bind(source, pieces, patch);
         node.AddChild(body);
         body.Owner = node.Owner ?? node;
         if (!rigged)
@@ -520,8 +480,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         // Under classic the cloth casts into the guest's cascades with the body it is part of.
         Refii.Models.Engine_ClassicCasters.Register(body, dynamic: true);
 
-        // A stated body drives no surface until the guest draws a piece as cloth.
-        Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(node, stated ? UInt128.Zero : patch.DrivenMask, castsOwnShadow);
+        Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(node, patch.DrivenMask, castsOwnShadow);
         return body;
     }
 
@@ -539,44 +498,19 @@ public partial class Engine_ClothBody : MeshInstance3D
         body.QueueFree();
     }
 
-    private void Bind(ArrayMesh source, List<ClothPiece> pieces, ClothPatch patch, bool stated)
+    private void Bind(ArrayMesh source, List<ClothPiece> pieces, ClothPatch patch)
     {
         _source = source;
         _patch = patch;
-        _stated = stated;
         _pieces.Clear();
         _instances.Clear();
         _drawn.Clear();
         _inverseRest.Clear();
         _usedBones.Clear();
-        _statedPoses.Clear();
-        _statedDrawn = UInt128.Zero;
         _cachedDistanceParent = null;
         _cachedEntityAddress = 0u;
         _cachedStatedMaxDistance = DefaultMaxClothDistance;
         _hasOracleBounds = false;
-
-        if (stated)
-        {
-            foreach (ClothPiece piece in pieces)
-            {
-                int count = piece.Asset.VertexCount;
-                _pieces.Add(piece);
-                _statedPoses.Add(new StatedPose
-                {
-                    Model = Refii.Level.Engine_PropModelIndex.PathHash(piece.ModelPath),
-                    Positions = new PhysVec4[count],
-                    Normals = new PhysVec4[count],
-                    Tangents = new PhysVec4[count],
-                });
-            }
-
-            Mesh = patch.Built;
-            Visible = false;
-            GD.Print($"[cloth] {source.ResourceName}: {_pieces.Count} piece(s) bound to the guest's own cloth " +
-                $"(no host solve), standing in for {PopCount(patch.DrivenMask)} body surface(s) while it draws them");
-            return;
-        }
 
         foreach (ClothPiece piece in pieces)
         {
@@ -733,19 +667,12 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
     }
 
+    public static bool ShouldRemainVisible(bool parentVisibleInTree, bool frozenHidden) =>
+        !frozenHidden && parentVisibleInTree;
+
     public override void _Process(double delta)
     {
         long mainFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-
-        if (_stated)
-        {
-            if (_patch is not null && GetParent() is MeshInstance3D statedParent)
-            {
-                DrawStated(statedParent);
-            }
-
-            return;
-        }
 
         if (_patch is null || _instances.Count == 0 || GetParent() is not MeshInstance3D parent)
         {
@@ -769,7 +696,9 @@ public partial class Engine_ClothBody : MeshInstance3D
             return;
         }
 
-        Visible = parent.IsVisibleInTree();
+        Visible = ShouldRemainVisible(
+            parent.IsVisibleInTree(),
+            Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(GetInstanceId()));
         if (!Visible)
         {
             return;
@@ -839,205 +768,6 @@ public partial class Engine_ClothBody : MeshInstance3D
         (_solveGate ??= new ClothSolveGate(Solve)).Schedule();
         System.Threading.Interlocked.Increment(ref _stepped);
         System.Threading.Interlocked.Add(ref _mainTicks, System.Diagnostics.Stopwatch.GetTimestamp() - mainFrom);
-    }
-
-    /// <summary>
-    /// The stated mode's frame: the guest's pieces for this body's entity, each matched to a body
-    /// piece by its model hash, record and vertex count; a piece the guest drew as cloth is blended
-    /// at the draw tick and packed, one the guest did not leaves its surfaces to the parent.
-    /// Main thread; nothing runs off it.
-    /// </summary>
-    private void DrawStated(MeshInstance3D parent)
-    {
-        if (!Bound(Refii.Entities.Engine_BodyVariants.SourceMesh(parent)))
-        {
-            // The mesh this body was built for is gone: give its surfaces back to the parent.
-            Visible = false;
-            if (_statedDrawn != UInt128.Zero)
-            {
-                _statedDrawn = UInt128.Zero;
-                Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(parent, UInt128.Zero);
-            }
-
-            return;
-        }
-
-        uint entity = _cachedEntityAddress != 0u && ReferenceEquals(_cachedDistanceParent, parent)
-            ? _cachedEntityAddress
-            : (parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u);
-        int rows = entity != 0u ? Refii.Host.HostBridge.GetEntityClothPieces(entity, _statedRows) : 0;
-        double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
-
-        UInt128 drawn = UInt128.Zero;
-        bool packed = false;
-        int joined = 0;
-        Span<double> stamps = stackalloc double[4];
-        for (int i = 0; i < _pieces.Count; i++)
-        {
-            ClothPiece piece = _pieces[i];
-            StatedPose pose = _statedPoses[i];
-            int row = -1;
-            for (int r = 0; r < rows; r++)
-            {
-                Refii.Host.HostBridge.GuestClothPiece candidate = _statedRows[r];
-                if (candidate.Model == pose.Model && candidate.VertexCount == piece.Asset.VertexCount &&
-                    Engine_ClothStated.Record(candidate.Skinned, candidate.Slot, piece.RigidRecords) == piece.Record)
-                {
-                    row = r;
-                    break;
-                }
-            }
-
-            joined += row >= 0 ? 1 : 0;
-            pose.Drawn = row >= 0 && _statedRows[row].Drawn &&
-                ((pose.Key == _statedRows[row].Key && pose.Sequence != 0u) || Fetch(pose, _statedRows[row]));
-            if (!pose.Drawn)
-            {
-                continue;
-            }
-
-            Refii.Host.HostBridge.GuestClothPiece stated = _statedRows[row];
-            bool fresh = (stated.Key != pose.Key || stated.Sequence != pose.Sequence) && Fetch(pose, stated);
-
-            // Sampled at the draw point between the two poses stamped around it, as a body's ring is.
-            for (int p = 0; p < pose.PoseCount; p++)
-            {
-                stamps[p] = Refii.Core.Engine_TickClock.StampOfGuestFrame(pose.Frames[p]);
-            }
-
-            (int older, int newer, float t) = Engine_ClothStated.Locate(stamps[..pose.PoseCount], drawTick);
-            if (newer >= 0 && (fresh || t != pose.Fraction || older != pose.Older || newer != pose.Newer))
-            {
-                int floats = piece.Asset.VertexCount * Refii.Host.HostBridge.ClothVertexFloats;
-                ReadOnlySpan<float> from = older != newer ? pose.Poses[older].AsSpan(0, floats) : ReadOnlySpan<float>.Empty;
-                (pose.Min, pose.Max) = Engine_ClothStated.Blend(
-                    from, pose.Poses[newer], older != newer ? t : 1.0f, piece.Asset.VertexCount,
-                    pose.Positions, pose.Normals, pose.Tangents);
-                _patch!.Pack(i, pose.Positions, pose.Normals, pose.Tangents);
-                pose.Fraction = t;
-                pose.Older = older;
-                pose.Newer = newer;
-                packed = true;
-            }
-
-            drawn |= piece.HiddenSurfaces;
-        }
-
-        if (joined < rows && !_unjoinedLogged)
-        {
-            _unjoinedLogged = true;
-            for (int r = 0; r < rows; r++)
-            {
-                Refii.Host.HostBridge.GuestClothPiece p = _statedRows[r];
-                GD.Print($"[cloth] {_source?.ResourceName}: entity 0x{entity:X8} states piece model 0x{p.Model:X8} " +
-                    $"{(p.Skinned ? "skinned" : "rigid")} slot {p.Slot}, {p.VertexCount} verts — " +
-                    $"{joined} of {rows} joined to the body's {_pieces.Count} block(s)");
-            }
-        }
-
-        if (drawn != UInt128.Zero && !_statedLogged)
-        {
-            _statedLogged = true;
-            int count = 0;
-            foreach (StatedPose pose in _statedPoses)
-            {
-                count += pose.Drawn ? 1 : 0;
-            }
-
-            GD.Print($"[cloth] {_source?.ResourceName}: the guest states {rows} piece(s) for entity 0x{entity:X8}, " +
-                $"{count} drawn as cloth from its own simulation");
-        }
-
-        if (drawn != _statedDrawn)
-        {
-            _statedDrawn = drawn;
-            Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(parent, drawn, _castsOwnShadow);
-        }
-
-        if (packed)
-        {
-            _patch!.Upload();
-            ApplyStatedBounds();
-        }
-
-        Visible = drawn != UInt128.Zero && parent.IsVisibleInTree();
-        SyncCollapse();
-    }
-
-    /// <summary>Reads a piece's published poses, newest first; false when the bridge no longer has them.</summary>
-    private static bool Fetch(StatedPose pose, in Refii.Host.HostBridge.GuestClothPiece stated)
-    {
-        int floats = stated.VertexCount * Refii.Host.HostBridge.ClothVertexFloats;
-        int wanted = Math.Min(stated.PoseCount, pose.Poses.Length);
-        int count = 0;
-        for (int p = 0; p < wanted; p++)
-        {
-            if (pose.Poses[p].Length < floats)
-            {
-                pose.Poses[p] = new float[floats];
-            }
-
-            if (Refii.Host.HostBridge.GetClothPieceVertices(stated.Key, p, pose.Poses[p], out double frame) != stated.VertexCount)
-            {
-                break;
-            }
-
-            pose.Frames[p] = frame;
-            count++;
-        }
-
-        if (count == 0)
-        {
-            return false;
-        }
-
-        pose.PoseCount = count;
-        pose.Key = stated.Key;
-        pose.Sequence = stated.Sequence;
-        pose.Fraction = -1.0f;
-        pose.Older = -1;
-        pose.Newer = -1;
-        return true;
-    }
-
-    /// <summary>The stated mode's bounds: the drawn pieces' positions, in the model's space.</summary>
-    private void ApplyStatedBounds()
-    {
-        bool any = false;
-        var min = Vector3.Zero;
-        var max = Vector3.Zero;
-        foreach (StatedPose pose in _statedPoses)
-        {
-            if (!pose.Drawn)
-            {
-                continue;
-            }
-
-            var lo = new Vector3(pose.Min.X, pose.Min.Y, pose.Min.Z);
-            var hi = new Vector3(pose.Max.X, pose.Max.Y, pose.Max.Z);
-            if (!lo.IsFinite() || !hi.IsFinite() || lo.X > hi.X)
-            {
-                continue;
-            }
-
-            min = any ? min.Min(lo) : lo;
-            max = any ? max.Max(hi) : hi;
-            any = true;
-        }
-
-        if (!any)
-        {
-            return;
-        }
-
-        var bounds = new Aabb(min, (max - min).Max(new Vector3(0.01f, 0.01f, 0.01f)));
-        if (_bounds.Size != Vector3.Zero && _bounds.Encloses(bounds))
-        {
-            return;
-        }
-
-        _bounds = bounds.Grow(0.25f);
-        CustomAabb = _bounds;
     }
 
     /// <summary>The whole step for every piece, on a worker: pure C# over this body's own arrays.</summary>
@@ -1527,8 +1257,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         for (int s = 0; s < _patch.SurfaceCount && s < _pieces.Count && s < 128; s++)
         {
             UInt128 mine = _pieces[s].HiddenSurfaces;
-            bool hide = (mine != UInt128.Zero && (collapsed & mine) == mine) ||
-                (_stated && !_statedPoses[s].Drawn);
+            bool hide = mine != UInt128.Zero && (collapsed & mine) == mine;
             if (hide)
             {
                 hidden |= UInt128.One << s;
@@ -1556,12 +1285,6 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     public void ResetToSkinned()
     {
-        if (_stated)
-        {
-            // The guest resets its own pieces; the next publish carries the reset pose.
-            return;
-        }
-
         Collect();
         foreach (ClothInstance instance in _instances)
         {
@@ -1611,15 +1334,6 @@ public partial class Engine_ClothBody : MeshInstance3D
                 float residual = 0f;
                 float weight = 0f;
                 var models = new List<string>();
-                int statedDrawn = 0;
-                for (int i = 0; i < body._statedPoses.Count; i++)
-                {
-                    bodyVerts += body._pieces[i].Asset.VertexCount;
-                    statedDrawn += body._statedPoses[i].Drawn ? 1 : 0;
-                    string leaf = body._pieces[i].ModelPath;
-                    int slash = leaf.LastIndexOf('/');
-                    models.Add(slash < 0 ? leaf : leaf[(slash + 1)..]);
-                }
 
                 for (int i = 0; i < body._instances.Count; i++)
                 {
@@ -1645,8 +1359,6 @@ public partial class Engine_ClothBody : MeshInstance3D
                     ["node"] = body.GetParent()?.Name.ToString() ?? string.Empty,
                     ["models"] = models,
                     ["pieces"] = body._pieces.Count,
-                    ["stated"] = body._stated,
-                    ["statedDrawn"] = statedDrawn,
                     ["vertices"] = bodyVerts,
                     ["visible"] = body.Visible,
                     ["rigged"] = body._skeleton is not null,
@@ -1734,13 +1446,6 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         ClothAsset asset = _pieces[index - 1].Asset;
-        if (_stated)
-        {
-            StatedPose pose = _statedPoses[index - 1];
-            return $"{asset.VertexCount} verts, record {_pieces[index - 1].Record}, stated by the guest, " +
-                (pose.Drawn ? $"drawn as cloth (publish {pose.Sequence}, {pose.PoseCount} pose(s), newest at guest frame {pose.Frames[0]:0.00})" : "drawn skinned by the body");
-        }
-
         ClothInstance instance = _instances[index - 1];
 
         return $"{asset.VertexCount} verts, {asset.EdgeCount} edges, sim [{asset.SimBegin}..{asset.SimEnd}), " +

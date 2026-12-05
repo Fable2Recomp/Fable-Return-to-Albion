@@ -65,6 +65,7 @@
 
 #include <rex/system/kernel_state.h>
 
+#include "anim_batch_cache.h"
 #include "appearance_sublist.h"
 #include "core/host_asset_reader.h"
 #include "core/precise_sleep.h"
@@ -6764,7 +6765,9 @@ static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t*
         }
 
         // Every thirtieth walk: the byte sticks once set, and a spawn waits a second at most.
-        if ((walk_serial % 30u) == 0u) {
+        // Gated behind `f2_keep_animated_in_view` (default true in P2A) so the widened primary cone
+        // in coop_hero_hooks.cpp can be A/B tested live before P2B deletes this override.
+        if ((walk_serial % 30u) == 0u && refii_bridge_keep_animated_in_view() != 0) {
             KeepAnimatedInView(base, entity);
         }
 
@@ -8146,19 +8149,70 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetBoneMorph(uint32_t entity, uint32_t* 
         return 0u;
     }
     const uint32_t max_entries = word_capacity / REFII_BONE_MORPH_WORDS;
-    uint32_t written = 0u;
-    for (uint32_t at = entries; at + 48u <= entries_end && written < max_entries; at += 48u) {
-        uint32_t* out = out_words + (written * REFII_BONE_MORPH_WORDS);
-        out[0] = read32(at + 0u);
-        out[1] = read32(at + 16u);
-        out[2] = read32(at + 20u);
-        out[3] = read32(at + 24u);
-        out[4] = read32(at + 32u);
-        out[5] = read32(at + 36u);
-        out[6] = read32(at + 40u);
-        ++written;
+    const uint32_t available = (entries_end - entries) / 48u;
+    const uint32_t count = std::min(available, max_entries);
+    if (count == 0u) {
+        return 0u;
     }
-    return written;
+    static thread_local uint32_t raw_morph[512u * 12u];
+    CopyGuest(base, entries, raw_morph, static_cast<size_t>(count) * 48u);
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t* src = raw_morph + (i * 12u);
+        uint32_t* out = out_words + (i * REFII_BONE_MORPH_WORDS);
+        out[0] = __builtin_bswap32(src[0]);
+        out[1] = __builtin_bswap32(src[4]);
+        out[2] = __builtin_bswap32(src[5]);
+        out[3] = __builtin_bswap32(src[6]);
+        out[4] = __builtin_bswap32(src[8]);
+        out[5] = __builtin_bswap32(src[9]);
+        out[6] = __builtin_bswap32(src[10]);
+    }
+    return count;
+}
+
+/// Dirty-checked morph fingerprint combining hook-bumped morphGeneration, record/vector pointers,
+/// height factor, and bulk guest morph bytes so stationary unchanged NPCs skip GetBoneMorph + GetBoneMorphHeight.
+REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetEntityMorphState(uint32_t entity, uint32_t* out_height_bits) {
+    if (out_height_bits != nullptr) {
+        *out_height_bits = 0u;
+    }
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory == nullptr ? nullptr : memory->virtual_membase();
+    const uint32_t gen = refii_bridge_morph_generation(entity);
+    if (base == nullptr || entity < 0x10000u || entity >= 0xE0000000u) {
+        return gen == 0u ? 0ULL : refii::hostcore::Fnv1aMixU32(refii::hostcore::kRefiiFnv1aOffsetBasis, gen);
+    }
+
+    constexpr uint32_t kMeshId = 6u;
+    if (((GuestWordAt(base, entity + 0x24u) >> kMeshId) & 1u) == 0u) {
+        return gen == 0u ? 0ULL : refii::hostcore::Fnv1aMixU32(refii::hostcore::kRefiiFnv1aOffsetBasis, gen);
+    }
+    const uint32_t mesh = EntityComponent(base, entity, kMeshId);
+    const uint32_t record = mesh >= 0x10000u && mesh < 0xE0000000u ? GuestWordAt(base, mesh + 152u) : 0u;
+    if (record < 0x10000u || record >= 0xE0000000u) {
+        return gen == 0u ? 0ULL : refii::hostcore::Fnv1aMixU32(refii::hostcore::kRefiiFnv1aOffsetBasis, gen);
+    }
+
+    const uint32_t entries = GuestWordAt(base, record + 20u);
+    const uint32_t entries_end = GuestWordAt(base, record + 24u);
+    const uint32_t height_bits = GuestWordAt(base, record + 36u);
+    if (out_height_bits != nullptr) {
+        *out_height_bits = height_bits;
+    }
+
+    uint64_t hash = refii::hostcore::kRefiiFnv1aOffsetBasis;
+    hash = refii::hostcore::Fnv1aMixU32(hash, gen);
+    hash = refii::hostcore::Fnv1aMixU32(hash, record);
+    hash = refii::hostcore::Fnv1aMixU32(hash, entries);
+    hash = refii::hostcore::Fnv1aMixU32(hash, entries_end);
+    hash = refii::hostcore::Fnv1aMixU32(hash, height_bits);
+    if (entries >= 0x10000u && entries < 0xE0000000u && entries_end > entries && (entries_end - entries) <= 48u * 512u) {
+        const uint32_t byte_len = entries_end - entries;
+        static thread_local uint8_t scratch[512u * 48u];
+        CopyGuest(base, entries, scratch, byte_len);
+        hash = refii::hostcore::Fnv1aMixBytes(hash, scratch, byte_len);
+    }
+    return hash == 0ULL ? 1ULL : hash;
 }
 
 /// The morph record's height factor `h` (rec+36, float bits), 0 when there is none. With
@@ -8495,20 +8549,23 @@ static uint32_t EntityLinkedAnimLeaf(const uint8_t* base, uint32_t entity, uint3
     return 1u;
 }
 
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint32_t* out_words, uint32_t word_capacity,
-                                                            uint32_t* out_flags) {
+static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* out_words, uint32_t word_capacity,
+                                    uint32_t* out_flags, uint32_t* out_post_op_words, uint32_t post_op_capacity,
+                                    uint16_t* out_post_op_count, uint8_t* out_has_post_op_header,
+                                    bool* out_post_op_truncated) {
     if (out_flags != nullptr) {
         *out_flags = 0u;
     }
-    if (out_words == nullptr || word_capacity < REFII_ANIM_LEAF_WORDS) {
-        return 0u;
+    if (out_post_op_count != nullptr) {
+        *out_post_op_count = 0u;
     }
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
+    if (out_has_post_op_header != nullptr) {
+        *out_has_post_op_header = 0u;
     }
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
+    if (out_post_op_truncated != nullptr) {
+        *out_post_op_truncated = false;
+    }
+    if (base == nullptr || out_words == nullptr || word_capacity < REFII_ANIM_LEAF_WORDS) {
         return 0u;
     }
     // The same bound `EntityComponent` enforces (below 0xC0000000), so the walk-stats split
@@ -8609,6 +8666,40 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
         *out_flags = flags;
     }
 
+    uint32_t aim_on = 0u;
+    uint32_t look_on = 0u;
+    uint32_t post_op_written = 0u;
+    uint32_t post_ops = 0u;
+    bool collect_post_ops = false;
+    if (out_post_op_words != nullptr && post_op_capacity >= 13u && ((present_word >> 6u) & 1u) != 0u) {
+        const uint32_t mesh = EntityComponent(base, entity, 6u);
+        const uint32_t skeleton = plausible(mesh) ? read32(mesh + 148u) : 0u;
+        if (plausible(skeleton)) {
+            uint8_t skel_hdr[47]{};
+            CopyGuest(base, skeleton + 57u, skel_hdr, sizeof(skel_hdr));
+            aim_on = skel_hdr[0];
+            look_on = skel_hdr[1];
+            out_post_op_words[0] = aim_on;
+            out_post_op_words[1] = look_on;
+            for (uint32_t i = 0u; i < 5u; ++i) {
+                uint32_t w = 0u;
+                std::memcpy(&w, skel_hdr + 3u + (4u * i), sizeof(w));
+                out_post_op_words[2u + i] = __builtin_bswap32(w);
+            }
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                uint32_t w = 0u;
+                std::memcpy(&w, skel_hdr + 23u + (4u * i), sizeof(w));
+                out_post_op_words[7u + i] = __builtin_bswap32(w);
+            }
+            post_op_written = 13u;
+            if (out_has_post_op_header != nullptr) {
+                *out_has_post_op_header = 1u;
+            }
+            // Early-out all post-op traversal when skeleton+57 (aim) and skeleton+58 (look) are both off.
+            collect_post_ops = (aim_on != 0u || look_on != 0u);
+        }
+    }
+
     const uint32_t max_leaves = word_capacity / REFII_ANIM_LEAF_WORDS;
     uint32_t leaves = 0u;
     uint32_t ramp_in_bits = 0u;
@@ -8661,6 +8752,31 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
     // A looping pair that wrapped (`+32 < +28`) keeps the guest's own step, 1/15 s.
     bool net_extrapolate = false;
     float net_alpha = 0.0f;
+    const auto emit_post_op = [&](uint32_t kind, uint32_t post_rec, uint32_t uid, uint32_t rec_weight_bits) {
+        if (!collect_post_ops || !plausible(post_rec)) {
+            return;
+        }
+        const uint32_t bones = kind == 0u ? 5u : 6u;
+        const uint32_t words = 5u + (4u * bones);
+        if (post_op_written + words > post_op_capacity) {
+            if (out_post_op_truncated != nullptr) {
+                *out_post_op_truncated = true;
+            }
+            return;
+        }
+        uint32_t raw_post[4u + (4u * 6u)]{};
+        CopyGuest(base, post_rec, raw_post, static_cast<size_t>(4u + (4u * bones)) * sizeof(uint32_t));
+        out_post_op_words[post_op_written++] = uid;
+        out_post_op_words[post_op_written++] = kind;
+        out_post_op_words[post_op_written++] = __builtin_bswap32(raw_post[0]);
+        out_post_op_words[post_op_written++] = __builtin_bswap32(raw_post[1]);
+        out_post_op_words[post_op_written++] = rec_weight_bits;
+        for (uint32_t k = 0u; k < (4u * bones); ++k) {
+            out_post_op_words[post_op_written++] = __builtin_bswap32(raw_post[4u + k]);
+        }
+        ++post_ops;
+    };
+
     const auto flatten = [&](uint32_t root, float weight, uint32_t priority, uint32_t track, uint32_t uid,
                              bool is_winner = false, bool is_runner = false) {
         int depth = 0;
@@ -8670,6 +8786,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
             const Frame frame = stack[--depth];
             if (!plausible(frame.node)) {
                 continue;
+            }
+            if (collect_post_ops) {
+                if (aim_on != 0u) {
+                    emit_post_op(0u, read32(frame.node + 8u), uid, record_cur_bits);
+                }
+                if (look_on != 0u) {
+                    emit_post_op(1u, read32(frame.node + 12u), uid, record_cur_bits);
+                }
             }
             const uint32_t type = read32(frame.node + 20u);
             const auto push = [&](uint32_t child, float w, bool add, uint32_t mask) {
@@ -8976,6 +9100,13 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
         const double frequency = read_double(refii::guest::Address(0x834970A8u));
         for (int attempt = 0; attempt < 2; ++attempt) {
             leaves = 0u;
+            if (collect_post_ops) {
+                post_op_written = 13u;
+                post_ops = 0u;
+                if (out_post_op_truncated != nullptr) {
+                    *out_post_op_truncated = false;
+                }
+            }
             net_extrapolate = false;
             const float receipt = readf(controller + 164u);
             if (std::isfinite(frequency) && frequency > 0.0 && std::isfinite(time_base) &&
@@ -8998,6 +9129,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
         // by the packet alpha.
         net_extrapolate = false;
         walk_list(controller + 108u, true);
+        if (out_post_op_count != nullptr) {
+            *out_post_op_count = static_cast<uint16_t>(post_ops);
+        }
         return leaves;
     }
 
@@ -9007,7 +9141,145 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
         RefiiAnimEmptyList.fetch_add(1u, std::memory_order_relaxed);
     }
 
+    if (out_post_op_count != nullptr) {
+        *out_post_op_count = static_cast<uint16_t>(post_ops);
+    }
     return leaves;
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint32_t* out_words, uint32_t word_capacity,
+                                                            uint32_t* out_flags) {
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    return EntityAnimStateWalk(base, entity, out_words, word_capacity, out_flags,
+                               nullptr, 0u, nullptr, nullptr, nullptr);
+}
+
+/// Single-pass batched animation state + inline aim/look post-op walk for `count` entities.
+/// Reuses the comp-19 flatten pass to extract aim/look post-ops (skipping post-op walking
+/// entirely when skeleton+57 and skeleton+58 are both 0) and skips unchanged payloads via
+/// `RefiiAnimBatchCache`.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDirtyAnimStates(
+    const uint32_t* entities,
+    const uint32_t* request_flags,
+    uint32_t count,
+    refii::hostcore::RefiiAnimBatchHeader* out_headers,
+    uint32_t* out_leaf_words,
+    uint32_t leaf_word_capacity,
+    uint32_t* out_post_op_words,
+    uint32_t post_op_word_capacity) {
+    if (entities == nullptr || out_headers == nullptr || count == 0u) {
+        return 0u;
+    }
+
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    auto& cache = refii::hostcore::AnimBatchCache();
+
+    static constexpr uint32_t kMaxEntityLeaves = 128u;
+    static constexpr uint32_t kMaxEntityPostOpWords = 4096u;
+    static thread_local uint32_t scratch_leaves[kMaxEntityLeaves * REFII_ANIM_LEAF_WORDS];
+    static thread_local uint32_t scratch_post_ops[kMaxEntityPostOpWords];
+
+    uint32_t leaf_used = 0u;
+    uint32_t post_op_used = 0u;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t entity = entities[i];
+        const uint32_t req = request_flags != nullptr ? request_flags[i] : 0u;
+        const bool want_post_ops = (req & refii::hostcore::kRefiiAnimRequestWantPostOps) != 0u;
+        const bool force_refresh = (req & refii::hostcore::kRefiiAnimRequestForceRefresh) != 0u;
+
+        refii::hostcore::RefiiAnimBatchHeader& hdr = out_headers[i];
+        hdr = refii::hostcore::RefiiAnimBatchHeader{};
+        hdr.entity = entity;
+        hdr.pose_gate = 2u;  // Fable 2 does not state a pose gate.
+
+        if (base == nullptr || entity < 0x10000u || entity >= 0xC0000000u) {
+            hdr.status = refii::hostcore::kRefiiAnimStatusAnimUnchanged |
+                         refii::hostcore::kRefiiAnimStatusPostOpsUnchanged;
+            continue;
+        }
+
+        uint32_t anim_flags = 0u;
+        uint16_t raw_post_op_count = 0u;
+        uint8_t has_post_op_header = 0u;
+        bool raw_post_op_truncated = false;
+        const uint32_t raw_leaves = EntityAnimStateWalk(
+            base, entity, scratch_leaves, kMaxEntityLeaves * REFII_ANIM_LEAF_WORDS, &anim_flags,
+            want_post_ops ? scratch_post_ops : nullptr,
+            want_post_ops ? kMaxEntityPostOpWords : 0u,
+            &raw_post_op_count, &has_post_op_header, &raw_post_op_truncated);
+
+        hdr.anim_flags = anim_flags;
+        const uint16_t leaves = static_cast<uint16_t>(
+            raw_leaves < kMaxEntityLeaves ? raw_leaves : kMaxEntityLeaves);
+        const uint32_t leaf_words = static_cast<uint32_t>(leaves) * REFII_ANIM_LEAF_WORDS;
+        const uint64_t anim_hash = refii::hostcore::Fnv1aMixWords(
+            refii::hostcore::kRefiiFnv1aOffsetBasis, scratch_leaves, leaf_words);
+
+        if (!force_refresh && cache.IsAnimUnchanged(entity, anim_hash, anim_flags, leaves)) {
+            hdr.status |= refii::hostcore::kRefiiAnimStatusAnimUnchanged;
+        } else if (leaves > 0u) {
+            if (out_leaf_words != nullptr && leaf_words <= leaf_word_capacity &&
+                leaf_used <= leaf_word_capacity - leaf_words) {
+                std::memcpy(out_leaf_words + leaf_used, scratch_leaves, leaf_words * sizeof(uint32_t));
+                hdr.leaf_offset = leaf_used;
+                hdr.leaf_count = leaves;
+                leaf_used += leaf_words;
+                cache.CommitAnim(entity, anim_hash, anim_flags, leaves);
+            } else {
+                hdr.status |= refii::hostcore::kRefiiAnimStatusLeavesTruncated;
+            }
+        } else {
+            hdr.leaf_count = 0u;
+            cache.CommitAnim(entity, anim_hash, anim_flags, 0u);
+        }
+
+        if (!want_post_ops) {
+            hdr.status |= refii::hostcore::kRefiiAnimStatusPostOpsUnchanged;
+            continue;
+        }
+
+        if (has_post_op_header != 0u) {
+            hdr.status |= refii::hostcore::kRefiiAnimStatusHasPostOpHeader;
+        }
+
+        uint32_t post_words = has_post_op_header != 0u ? 13u : 0u;
+        for (uint32_t op = 0u; op < raw_post_op_count && post_words + 2u <= kMaxEntityPostOpWords; ++op) {
+            const uint32_t op_kind = scratch_post_ops[post_words + 1u];
+            const uint32_t op_words = 5u + 4u * (op_kind == 0u ? 5u : 6u);
+            if (post_words + op_words > kMaxEntityPostOpWords) {
+                raw_post_op_truncated = true;
+                break;
+            }
+            post_words += op_words;
+        }
+
+        const uint64_t post_hash = refii::hostcore::Fnv1aMixWords(
+            refii::hostcore::kRefiiFnv1aOffsetBasis, scratch_post_ops, post_words);
+        if (!force_refresh && !raw_post_op_truncated &&
+            cache.IsPostOpsUnchanged(entity, post_hash, raw_post_op_count, has_post_op_header != 0u)) {
+            hdr.status |= refii::hostcore::kRefiiAnimStatusPostOpsUnchanged;
+        } else if (raw_post_op_truncated) {
+            hdr.status |= refii::hostcore::kRefiiAnimStatusPostOpsTruncated;
+        } else if (post_words > 0u) {
+            if (out_post_op_words != nullptr && post_words <= post_op_word_capacity &&
+                post_op_used <= post_op_word_capacity - post_words) {
+                std::memcpy(out_post_op_words + post_op_used, scratch_post_ops, post_words * sizeof(uint32_t));
+                hdr.post_op_offset = post_op_used;
+                hdr.post_op_count = raw_post_op_count;
+                post_op_used += post_words;
+                cache.CommitPostOps(entity, post_hash, raw_post_op_count, has_post_op_header != 0u);
+            } else {
+                hdr.status |= refii::hostcore::kRefiiAnimStatusPostOpsTruncated;
+            }
+        } else {
+            cache.CommitPostOps(entity, post_hash, 0u, false);
+        }
+    }
+
+    return count;
 }
 
 /// Why rigs are not clip-driven, split by cause. Four counters: the entity has no component-19
@@ -10451,10 +10723,14 @@ static uint32_t RefiiHostReadEntityRig(uint32_t entity, float* out_transforms,
                 }
             }
         }
+    } else if (rest) {
+        // The rest pose at `skeleton+0x90` is immutable bind data; a single guarded copy suffices.
+        CopyGuest(base, pose, first, span);
+        coherent = true;
     } else {
         // The working array at `comp+0x30` is rewritten in place, and during `sub_821F57D0` it
         // holds two different spaces at once. No generation to lean on: read it twice and
-        // require agreement. Reached for the rest pose, physics rigs and components that never publish.
+        // require agreement. Reached for physics rigs and components that never publish.
         for (int attempt = 0; attempt < 4 && !coherent; ++attempt) {
             CopyGuest(base, pose, first, span);
             CopyGuest(base, pose, second, span);
@@ -10586,16 +10862,21 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityBoneNames(uint32_t entity, char
     }
     std::memset(out_names, 0, (size_t)bones * stride);
 
+    static thread_local uint32_t bone_table_words[256u * 2u];
+    CopyGuest(base, table, bone_table_words, static_cast<size_t>(bones) * 8u);
+
     for (uint32_t i = 0u; i < bones; ++i) {
         char* slot = out_names + ((size_t)i * stride);
-        const uint32_t node = read32(table + (i * 8u) + 4u);
+        const uint32_t node = __builtin_bswap32(bone_table_words[(i * 2u) + 1u]);
         if (!plausible(node)) {
             continue;  // unnamed — the guest's own empty-string case, not an error
         }
 
-        const uint32_t chars = read32(node);
-        uint32_t length = read32(node + 4u);
-        if (!plausible(chars)) {
+        uint32_t node_words[2]{};
+        CopyGuest(base, node, node_words, sizeof(node_words));
+        const uint32_t chars = __builtin_bswap32(node_words[0]);
+        uint32_t length = __builtin_bswap32(node_words[1]);
+        if (!plausible(chars) || length == 0u) {
             continue;
         }
 
@@ -10605,14 +10886,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityBoneNames(uint32_t entity, char
             length = stride - 1u;
         }
 
-        for (uint32_t c = 0u; c < length; ++c) {
-            const uint8_t byte = read8(chars + c);
-            if (byte == 0u) {
-                break;
-            }
-
-            slot[c] = (char)byte;
-        }
+        CopyGuest(base, chars, slot, length);
+        slot[length] = '\0';
     }
 
     return bones;
@@ -10664,13 +10939,293 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityBoneParents(uint32_t entity, in
     if (bones > max_bones) {
         bones = max_bones;
     }
+    if (bones > 512u) {
+        bones = 512u;
+    }
 
+    static thread_local uint32_t parent_words[512u * 2u];
+    CopyGuest(base, table, parent_words, static_cast<size_t>(bones) * 8u);
     for (uint32_t i = 0u; i < bones; ++i) {
-        const int32_t parent = static_cast<int32_t>(read32(table + (i * 8u)));
+        const int32_t parent = static_cast<int32_t>(__builtin_bswap32(parent_words[i * 2u]));
         out_parents[i] = parent >= 0 && static_cast<uint32_t>(parent) < bones ? parent : -1;
     }
 
     return bones;
+}
+
+/// Stable topology key for CSkeleton caching: `(uint64_t(skeleton_ptr) << 32) | bone_count`.
+REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetEntitySkeletonKey(uint32_t entity) {
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    if (base == nullptr || entity < 0x10000u || entity >= 0xC0000000u) {
+        return 0u;
+    }
+    constexpr uint8_t kAnimatedMeshId = 6u;
+    if (((GuestWordAt(base, entity + 0x24u) >> kAnimatedMeshId) & 1u) == 0u) {
+        return 0u;
+    }
+    const uint32_t component = EntityComponent(base, entity, kAnimatedMeshId);
+    if (component < 0x10000u || component >= 0xC0000000u) {
+        return 0u;
+    }
+    const uint32_t skeleton = GuestWordAt(base, component + 0x94u);
+    if (skeleton < 0x10000u || skeleton >= 0xC0000000u) {
+        return 0u;
+    }
+    const uint32_t table = GuestWordAt(base, skeleton + 0x2Cu);
+    const uint32_t table_end = GuestWordAt(base, skeleton + 0x30u);
+    if (table < 0x10000u || table >= 0xC0000000u || table_end <= table) {
+        return 0u;
+    }
+    const uint32_t bones = (table_end - table) / 8u;
+    if (bones == 0u || bones > 512u) {
+        return 0u;
+    }
+    return (static_cast<uint64_t>(skeleton) << 32) | bones;
+}
+
+/// Batched sparse non-unit bone scales (+0x20 lane) and distance-gated facial local quaternions
+/// for Fable 2 clip-driven rigs, replacing RefiiHostGetEntityPose in Engine_ClipAnimator.TakeStatedPose.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
+    const refii::hostcore::RefiiPoseDeltaRequest* requests,
+    uint32_t request_count,
+    refii::hostcore::RefiiPoseDeltaHeader* out_headers,
+    refii::hostcore::RefiiSparseScale* out_scales,
+    uint32_t scale_capacity,
+    refii::hostcore::RefiiFacialQuat* out_facial_quats,
+    uint32_t facial_capacity) {
+    if (requests == nullptr || out_headers == nullptr || request_count == 0u) {
+        return 0u;
+    }
+
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    auto& cache = refii::hostcore::AnimBatchCache();
+
+    constexpr uint32_t kMaxDeltaBones = 256u;
+    constexpr uint32_t kMaxFacialBones = 64u;
+    static thread_local uint32_t first[kMaxDeltaBones * 12u];
+    static thread_local uint32_t second[kMaxDeltaBones * 12u];
+    static thread_local float bone_floats[kMaxDeltaBones * 12u];
+    static thread_local refii::hostcore::RefiiSparseScale scratch_scales[kMaxDeltaBones];
+    static thread_local refii::hostcore::RefiiFacialBonePair facial_pairs[kMaxFacialBones];
+    static thread_local refii::hostcore::RefiiFacialQuat scratch_facial[kMaxFacialBones];
+
+    const auto plausible = [](uint32_t address) {
+        return address >= 0x10000u && address < 0xC0000000u;
+    };
+
+    uint32_t scale_used = 0u;
+    uint32_t facial_used = 0u;
+
+    for (uint32_t i = 0u; i < request_count; ++i) {
+        const uint32_t entity = requests[i].entity;
+        const uint32_t req_flags = requests[i].request_flags;
+        const bool want_scales = (req_flags & refii::hostcore::kRefiiPoseRequestSparseScales) != 0u;
+        const bool want_facial = (req_flags & refii::hostcore::kRefiiPoseRequestFacialQuats) != 0u;
+        const bool force_refresh = (req_flags & refii::hostcore::kRefiiPoseRequestForceRefresh) != 0u;
+
+        refii::hostcore::RefiiPoseDeltaHeader& hdr = out_headers[i];
+        hdr = refii::hostcore::RefiiPoseDeltaHeader{};
+        hdr.entity = entity;
+
+        if (base == nullptr || !plausible(entity) || ((GuestWordAt(base, entity + 0x24u) >> 6u) & 1u) == 0u) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+            continue;
+        }
+        const uint32_t component = EntityComponent(base, entity, 6u);
+        const uint32_t skeleton = plausible(component) ? GuestWordAt(base, component + 0x94u) : 0u;
+        if (!plausible(skeleton)) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+            continue;
+        }
+        const uint32_t table_begin = GuestWordAt(base, skeleton + 0x2Cu);
+        const uint32_t table_finish = GuestWordAt(base, skeleton + 0x30u);
+        if (!plausible(table_begin) || table_finish <= table_begin) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+            continue;
+        }
+        const uint32_t bones = (table_finish - table_begin) / 8u;
+        if (bones == 0u || bones > kMaxDeltaBones) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+            continue;
+        }
+
+        uint32_t pose = 0u;
+        uint32_t published = 0u;
+        uint32_t holder = GuestWordAt(base, component + 0x24u);
+        bool from_block = false;
+        const bool physics = EntityPhysicsOwnsPose(base, entity);
+        if (!physics && plausible(holder)) {
+            published = GuestWordAt(base, holder);
+            if (plausible(published) && GuestWordAt(base, published + 8u) == GuestWordAt(base, skeleton + 0x14u)) {
+                const uint32_t buffer = GuestWordAt(base, published + 0x10u);
+                if (plausible(buffer)) {
+                    pose = buffer;
+                    from_block = true;
+                }
+            }
+        }
+        if (!from_block) {
+            const uint32_t pose_end = GuestWordAt(base, component + 0x34u);
+            pose = GuestWordAt(base, component + 0x30u);
+            if (!plausible(pose) || pose_end < pose + (bones * 48u)) {
+                hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+                continue;
+            }
+            published = pose;
+        }
+
+        if (!want_scales && !want_facial) {
+            if (!force_refresh && cache.IsPoseDeltaUnchanged(
+                    entity, published, refii::hostcore::kRefiiFnv1aOffsetBasis, req_flags)) {
+                hdr.status = refii::hostcore::kRefiiPoseDeltaStatusUnchanged;
+            } else {
+                cache.CommitPoseDelta(entity, published, refii::hostcore::kRefiiFnv1aOffsetBasis, req_flags);
+            }
+            continue;
+        }
+
+        const size_t span = static_cast<size_t>(bones) * 48u;
+        const uint32_t latch_before = physics ? GuestWordAt(base, component + 0x10u) : 0u;
+        bool coherent = false;
+        if (from_block) {
+            for (int attempt = 0; attempt < 4 && !coherent; ++attempt) {
+                CopyGuest(base, pose, first, span);
+                coherent = GuestWordAt(base, holder) == published;
+                if (!coherent) {
+                    published = GuestWordAt(base, holder);
+                    if (!plausible(published) ||
+                        GuestWordAt(base, published + 8u) != GuestWordAt(base, skeleton + 0x14u)) {
+                        pose = 0u;
+                        break;
+                    }
+                    pose = GuestWordAt(base, published + 0x10u);
+                    if (!plausible(pose)) {
+                        pose = 0u;
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (int attempt = 0; attempt < 4 && !coherent; ++attempt) {
+                CopyGuest(base, pose, first, span);
+                CopyGuest(base, pose, second, span);
+                coherent = std::memcmp(first, second, span) == 0;
+            }
+        }
+        if (pose == 0u) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusInvalidRig;
+            continue;
+        }
+        if (physics && (latch_before != 2u || GuestWordAt(base, component + 0x10u) != 2u)) {
+            coherent = false;
+        }
+
+        rex::memory::copy_and_swap_32_unaligned(bone_floats, first, static_cast<size_t>(bones) * 12u);
+
+        uint64_t hash = refii::hostcore::kRefiiFnv1aOffsetBasis;
+        uint32_t sparse_total = 0u;
+        if (want_scales) {
+            for (uint32_t b = 0u; b < bones; ++b) {
+                const float* bf = bone_floats + (b * 12u);
+                const float sx = bf[8];
+                const float sy = bf[9];
+                const float sz = bf[10];
+                if (std::fabs(sx - 1.0f) > 1e-5f ||
+                    std::fabs(sy - 1.0f) > 1e-5f ||
+                    std::fabs(sz - 1.0f) > 1e-5f) {
+                    scratch_scales[sparse_total++] = refii::hostcore::RefiiSparseScale{
+                        static_cast<uint16_t>(b), 0u, sx, sy, sz};
+                    hash = refii::hostcore::Fnv1aMixU32(hash, b);
+                    hash = refii::hostcore::Fnv1aMixBytes(hash, bf + 8, 12u);
+                }
+            }
+        }
+
+        uint32_t facial_total = 0u;
+        if (want_facial && coherent && GuestWordAt(base, component + 0x14u) == 2u) {
+            const uint64_t skel_key = (static_cast<uint64_t>(skeleton) << 32) | bones;
+            const uint32_t pair_count = cache.GetFacialBones(skel_key, facial_pairs, kMaxFacialBones);
+            for (uint32_t f = 0u; f < pair_count; ++f) {
+                const uint16_t gb = facial_pairs[f].guest_bone;
+                const int16_t gp = facial_pairs[f].parent_guest_bone;
+                if (gb == 0u || gb >= bones || gp < 0 || static_cast<uint32_t>(gp) >= bones) {
+                    continue;
+                }
+                const float* ob = bone_floats + (gb * 12u);
+                const float* pb = bone_floats + (gp * 12u);
+                const float ox = ob[0], oy = ob[1], oz = ob[2], ow = ob[3];
+                const float px = pb[0], py = pb[1], pz = pb[2], pw = pb[3];
+                if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) || !std::isfinite(ow) ||
+                    !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) || !std::isfinite(pw)) {
+                    continue;
+                }
+                const float olenSq = ox * ox + oy * oy + oz * oz + ow * ow;
+                const float plenSq = px * px + py * py + pz * pz + pw * pw;
+                if (olenSq < 1e-8f || plenSq < 1e-8f) {
+                    continue;
+                }
+                const float oinv = 1.0f / std::sqrt(olenSq);
+                const float pinv = 1.0f / std::sqrt(plenSq);
+                const float bx = ox * oinv, by = oy * oinv, bz = oz * oinv, bw = ow * oinv;
+                const float ax = -px * pinv, ay = -py * pinv, az = -pz * pinv, aw = pw * pinv;
+                float lx = aw * bx + ax * bw + ay * bz - az * by;
+                float ly = aw * by - ax * bz + ay * bw + az * bx;
+                float lz = aw * bz + ax * by - ay * bx + az * bw;
+                float lw = aw * bw - ax * bx - ay * by - az * bz;
+                const float llenSq = lx * lx + ly * ly + lz * lz + lw * lw;
+                if (llenSq > 1e-8f) {
+                    const float linv = 1.0f / std::sqrt(llenSq);
+                    lx *= linv;
+                    ly *= linv;
+                    lz *= linv;
+                    lw *= linv;
+                }
+                scratch_facial[facial_total++] = refii::hostcore::RefiiFacialQuat{gb, 0u, lx, ly, lz, lw};
+                hash = refii::hostcore::Fnv1aMixU32(hash, gb);
+                hash = refii::hostcore::Fnv1aMixBytes(hash, &lx, 16u);
+            }
+        }
+
+        if (!force_refresh && coherent && cache.IsPoseDeltaUnchanged(entity, published, hash, req_flags)) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusUnchanged;
+            continue;
+        }
+
+        bool truncated = false;
+        if (sparse_total > 0u) {
+            if (out_scales != nullptr && sparse_total <= scale_capacity &&
+                scale_used <= scale_capacity - sparse_total) {
+                std::memcpy(out_scales + scale_used, scratch_scales,
+                            sparse_total * sizeof(refii::hostcore::RefiiSparseScale));
+                hdr.scale_offset = scale_used;
+                hdr.scale_count = static_cast<uint16_t>(sparse_total);
+                scale_used += sparse_total;
+            } else {
+                hdr.status |= refii::hostcore::kRefiiPoseDeltaStatusScalesTruncated;
+                truncated = true;
+            }
+        }
+        if (facial_total > 0u) {
+            if (out_facial_quats != nullptr && facial_total <= facial_capacity &&
+                facial_used <= facial_capacity - facial_total) {
+                std::memcpy(out_facial_quats + facial_used, scratch_facial,
+                            facial_total * sizeof(refii::hostcore::RefiiFacialQuat));
+                hdr.facial_offset = facial_used;
+                hdr.facial_count = static_cast<uint16_t>(facial_total);
+                facial_used += facial_total;
+            } else {
+                hdr.status |= refii::hostcore::kRefiiPoseDeltaStatusFacialTruncated;
+                truncated = true;
+            }
+        }
+        if (coherent && !truncated) {
+            cache.CommitPoseDelta(entity, published, hash, req_flags);
+        }
+    }
+
+    return request_count;
 }
 
 /// The command-stream rings, read-only. `sub_8222ABE0` blocks when the reader traps the
