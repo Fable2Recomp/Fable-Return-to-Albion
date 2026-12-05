@@ -817,7 +817,12 @@ public sealed class Engine_StaticTwins
 
             if (twin.Instance < 0)
             {
-                twin.Node.Visible = true;
+                ulong id = twin.Node.GetInstanceId();
+                if (!Refii.Level.Engine_StaticHiZCuller.IsHiddenByHiZ(id) &&
+                    !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(id))
+                {
+                    twin.Node.Visible = true;
+                }
 
                 // Its mesh may never have been streamed — the streamer skips hidden props, so a
                 // prop that was hidden before its turn came up has no geometry yet.

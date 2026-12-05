@@ -16,8 +16,8 @@ public static class Engine_StaticHiZCuller
     public const float PropAabbPadMetres = 0.0f;
     public const float BuildingAabbPadMetres = 0.04f;
     public const float TerrainAabbPadMetres = 0.15f;
-    public const float PropNearGuardMetres = 0.50f;
-    public const float BuildingNearGuardMetres = 0.75f;
+    public const float PropNearGuardMetres = 0.20f;
+    public const float BuildingNearGuardMetres = 0.35f;
     public const float PrimaryTerrainNearGuardMetres = 8.0f;
     public const float AdjacentTerrainNearGuardMetres = 8.0f;
     public const float MinCullableExtentMetres = 0.10f;
@@ -59,6 +59,7 @@ public static class Engine_StaticHiZCuller
     private static readonly object Sync = new();
     private static readonly List<Entry> Entries = new(1024);
     private static readonly HashSet<ulong> RegisteredInstanceIds = new();
+    private static readonly HashSet<ulong> HiddenInstanceIds = new();
     private static readonly HashSet<ulong> ShadowSuppressedIds = new();
 
     private static int _trackedProps;
@@ -69,6 +70,53 @@ public static class Engine_StaticHiZCuller
 
     /// <summary>Live count of static entries whose shadows are suppressed because their sun-swept volume is outside view or distance.</summary>
     public static int ShadowSuppressedCount => _shadowSuppressedCount;
+
+    /// <summary>True when <paramref name="instanceId"/> is currently hidden by <see cref="Engine_StaticHiZCuller"/>.</summary>
+    public static bool IsHiddenByHiZ(ulong instanceId)
+    {
+        if (instanceId == 0ul)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            return HiddenInstanceIds.Contains(instanceId);
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="modelPath"/> names a static or skeletal cloth-type prop
+    /// (banners, bunting, flags, awnings, curtains, tapestries, washing, pennants, drapes)
+    /// routed to <see cref="Engine_VisibilityOracle.VisibilityCategory.Cloth"/>.
+    /// </summary>
+    public static bool IsClothPropPath(string? modelPath)
+    {
+        if (string.IsNullOrEmpty(modelPath) ||
+            modelPath.Contains("flagstone", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return modelPath.Contains("banner", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("bunting", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("awning", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("curtain", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("tapestry", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("washing", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("pennant", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("drape", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("clothesline", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("_flag", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("/flag", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("\\flag", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("flag_", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("_cloth", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("/cloth_", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("\\cloth_", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("/cloth.", StringComparison.OrdinalIgnoreCase) ||
+            modelPath.Contains("\\cloth.", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>True when <paramref name="instanceId"/> currently has its shadow suppressed by <see cref="Engine_StaticHiZCuller"/>.</summary>
     public static bool IsShadowSuppressedByHiZ(ulong instanceId)
@@ -144,6 +192,9 @@ public static class Engine_StaticHiZCuller
             !isInterior &&
             Engine_PropStreamer.IsBuildingPath(lower, maxExtent);
         float effectiveExtent = itemLongestExtent > 0f ? itemLongestExtent : maxExtent;
+        Engine_VisibilityOracle.VisibilityCategory category = IsClothPropPath(lower)
+            ? Engine_VisibilityOracle.VisibilityCategory.Cloth
+            : Engine_VisibilityOracle.VisibilityCategory.Prop;
 
         RegisterCore(
             node,
@@ -151,6 +202,7 @@ public static class Engine_StaticHiZCuller
             isBuilding ? BuildingAabbPadMetres : PropAabbPadMetres,
             isBuilding ? BuildingNearGuardMetres : PropNearGuardMetres,
             recordHash,
+            category,
             isBatch: isBatch,
             isTerrain: false,
             isInterior: isInterior,
@@ -183,6 +235,7 @@ public static class Engine_StaticHiZCuller
             TerrainAabbPadMetres,
             nearGuard,
             recordHash: 0u,
+            Engine_VisibilityOracle.VisibilityCategory.Prop,
             isBatch: false,
             isTerrain: true,
             isInterior: false,
@@ -234,6 +287,7 @@ public static class Engine_StaticHiZCuller
         float padMetres,
         float nearGuardMetres,
         uint recordHash,
+        Engine_VisibilityOracle.VisibilityCategory category,
         bool isBatch,
         bool isTerrain,
         bool isInterior,
@@ -249,7 +303,7 @@ public static class Engine_StaticHiZCuller
 
             Vector3 halfExtents = (worldAabb.Size * 0.5f) + new Vector3(padMetres, padMetres, padMetres);
             int slot = Engine_VisibilityOracle.Register(
-                Engine_VisibilityOracle.VisibilityCategory.Prop,
+                category,
                 worldAabb.GetCenter(),
                 halfExtents,
                 nearGuardMetres,
@@ -324,6 +378,7 @@ public static class Engine_StaticHiZCuller
                 {
                     Engine_VisibilityOracle.Unregister(e.OracleSlot);
                     RegisteredInstanceIds.Remove(e.InstanceId);
+                    HiddenInstanceIds.Remove(e.InstanceId);
                     ShadowSuppressedIds.Remove(e.InstanceId);
                     if (e.ShadowProxyId != 0ul)
                     {
@@ -342,6 +397,7 @@ public static class Engine_StaticHiZCuller
                     if (e.LastHiZHidden || e.LastShadowSuppressed)
                     {
                         ApplyShadowSuppression(ref e, suppress: false);
+                        HiddenInstanceIds.Remove(e.InstanceId);
                         e.LastHiZHidden = false;
                         e.LastShadowSuppressed = false;
                         Entries[i] = e;
@@ -390,6 +446,14 @@ public static class Engine_StaticHiZCuller
                 if (shouldHide != e.LastHiZHidden)
                 {
                     e.Node.Visible = !shouldHide;
+                    if (shouldHide)
+                    {
+                        HiddenInstanceIds.Add(e.InstanceId);
+                    }
+                    else
+                    {
+                        HiddenInstanceIds.Remove(e.InstanceId);
+                    }
                     e.LastHiZHidden = shouldHide;
                     dirty = true;
                 }
@@ -543,6 +607,7 @@ public static class Engine_StaticHiZCuller
 
             Entries.Clear();
             RegisteredInstanceIds.Clear();
+            HiddenInstanceIds.Clear();
             ShadowSuppressedIds.Clear();
             _trackedProps = 0;
             _trackedBatches = 0;

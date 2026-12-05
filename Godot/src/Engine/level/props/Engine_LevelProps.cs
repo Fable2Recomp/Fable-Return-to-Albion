@@ -142,8 +142,11 @@ public static partial class Engine_LevelProps
     /// </remarks>
     public const float BatchCellMetres = 32.0f;
 
-    /// <summary>24 m spatial batch cell used for rigid urban props when Embree occlusion culling is active.</summary>
-    public const float UrbanPropCellMetres = 24.0f;
+    /// <summary>12 m horizontal batch cell used for rigid urban props when GPU Hi-Z occlusion culling is active.</summary>
+    public const float UrbanPropCellMetres = 12.0f;
+
+    /// <summary>5 m vertical cell height used for rigid urban props so river docks and multi-story interiors stay in separate cells.</summary>
+    public const float UrbanPropCellHeightMetres = 5.0f;
 
     /// <summary>Maximum unbatched hero architecture nodes per region before falling back to spatial MultiMesh.</summary>
     public const int ForwardMaxUnbatchedProps = 256;
@@ -1129,6 +1132,7 @@ public static partial class Engine_LevelProps
             // different distances cannot share one.
             var cells = new Dictionary<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>>();
             float cellMetres = CellMetresFor(block, foliageCells, propCells);
+            float cellHeightMetres = CellHeightMetresFor(block, foliageCells, propCells);
             bool blockInterior = Engine_PropStreamer.IsInteriorMeshPath(block.ModelPath);
             bool consolidateIndirectFoliage = editorHierarchy is null &&
                 Engine_GpuIndirectFoliage.IsEligible(
@@ -1149,7 +1153,7 @@ public static partial class Engine_LevelProps
                 Vector3I spatialCell = consolidateIndirectFoliage
                     ? Vector3I.Zero
                     : new Vector3I(Mathf.FloorToInt(at.X / cellMetres),
-                        Mathf.FloorToInt(at.Y / cellMetres),
+                        Mathf.FloorToInt(at.Y / cellHeightMetres),
                         Mathf.FloorToInt(at.Z / cellMetres));
                 var cell = (spatialCell,
                     index < block.Ranges.Count ? block.Ranges[index] : null,

@@ -277,18 +277,151 @@ public static class Engine_WaterMaterial
         public bool HadActiveWakes;
         public Vector4 Celestial = new(float.NaN, 0f, 0f, 0f);
         public Vector3 CelestialDir = new(float.NaN, 0f, 0f);
+        public Aabb CombinedLocalBounds;
+        public bool HasCombinedLocalBounds;
+    }
+
+    private struct UniqueWaterEntry
+    {
+        public ShaderMaterial Material;
+        public MeshInstance3D RepresentativeMesh;
+        public Aabb CombinedLocalBounds;
+        public bool IsVistaOcean;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderMaterial, Phase> Phases = new();
+    private static readonly List<UniqueWaterEntry> CachedUniqueEntries = new(8);
+    private static readonly Dictionary<ShaderMaterial, int> UniqueIndexScratch = new(8);
+    private static ShaderMaterial[] _cachedUniqueMaterials = new ShaderMaterial[8];
+    private static int _cachedUniqueMaterialCount;
+    private static ulong _cachedWaterInstanceId;
+    private static int _cachedWaterChildCount = -1;
+
+    /// <summary>Records the combined local-space bounds of all chunks sharing <paramref name="material"/>.</summary>
+    public static void SetBodyBounds(ShaderMaterial? material, Aabb localBodyBounds)
+    {
+        if (material is null)
+        {
+            return;
+        }
+
+        Phase phase = Phases.GetOrCreateValue(material);
+        phase.CombinedLocalBounds = localBodyBounds;
+        phase.HasCombinedLocalBounds = true;
+    }
+
+    private static int EnsureUniqueEntries(Node3D? water)
+    {
+        if (water is null || !GodotObject.IsInstanceValid(water))
+        {
+            return 0;
+        }
+
+        ulong waterId = water.GetInstanceId();
+        int childCount = water.GetChildCount();
+        bool cacheValid = waterId == _cachedWaterInstanceId && childCount == _cachedWaterChildCount;
+        if (cacheValid)
+        {
+            for (int i = 0; i < CachedUniqueEntries.Count; i++)
+            {
+                UniqueWaterEntry existing = CachedUniqueEntries[i];
+                if (!GodotObject.IsInstanceValid(existing.Material) ||
+                    !GodotObject.IsInstanceValid(existing.RepresentativeMesh))
+                {
+                    cacheValid = false;
+                    break;
+                }
+            }
+        }
+
+        if (cacheValid)
+        {
+            return CachedUniqueEntries.Count;
+        }
+
+        CachedUniqueEntries.Clear();
+        UniqueIndexScratch.Clear();
+        _cachedWaterInstanceId = waterId;
+        _cachedWaterChildCount = childCount;
+
+        // By index: GetChildren() allocates a Godot Array handle every call.
+        for (int i = 0; i < childCount; i++)
+        {
+            if (water.GetChild(i) is not MeshInstance3D mesh ||
+                mesh.MaterialOverride is not ShaderMaterial material ||
+                !Phases.TryGetValue(material, out _))
+            {
+                continue;
+            }
+
+            Aabb chunkBounds = mesh.GetAabb();
+            bool isVista = mesh.Name == VistaOceanName;
+            if (!UniqueIndexScratch.TryGetValue(material, out int entryIndex))
+            {
+                entryIndex = CachedUniqueEntries.Count;
+                UniqueIndexScratch[material] = entryIndex;
+                CachedUniqueEntries.Add(new UniqueWaterEntry
+                {
+                    Material = material,
+                    RepresentativeMesh = mesh,
+                    CombinedLocalBounds = chunkBounds,
+                    IsVistaOcean = isVista,
+                });
+            }
+            else
+            {
+                UniqueWaterEntry merged = CachedUniqueEntries[entryIndex];
+                merged.CombinedLocalBounds = merged.CombinedLocalBounds.Merge(chunkBounds);
+                merged.IsVistaOcean &= isVista;
+                CachedUniqueEntries[entryIndex] = merged;
+            }
+        }
+
+        UniqueIndexScratch.Clear();
+        int uniqueCount = CachedUniqueEntries.Count;
+        if (uniqueCount > _cachedUniqueMaterials.Length)
+        {
+            _cachedUniqueMaterials = new ShaderMaterial[uniqueCount];
+        }
+        else if (uniqueCount < _cachedUniqueMaterialCount)
+        {
+            Array.Clear(_cachedUniqueMaterials, uniqueCount, _cachedUniqueMaterialCount - uniqueCount);
+        }
+
+        for (int i = 0; i < uniqueCount; i++)
+        {
+            _cachedUniqueMaterials[i] = CachedUniqueEntries[i].Material;
+        }
+
+        _cachedUniqueMaterialCount = uniqueCount;
+        return uniqueCount;
+    }
 
     /// <summary>
-    /// Advances every water surface's normal-map scroll by its current speed, syncs live theme
-    /// normal maps, and checks live quality switches. Main thread, once a frame.
+    /// Returns a cached zero-allocation span of unique registered <see cref="ShaderMaterial"/>s
+    /// shared across chunks under <paramref name="water"/>.
+    /// </summary>
+    internal static ReadOnlySpan<ShaderMaterial> GetUniqueMaterials(Node3D? water)
+    {
+        int count = EnsureUniqueEntries(water);
+        return count > 0 ? _cachedUniqueMaterials.AsSpan(0, count) : ReadOnlySpan<ShaderMaterial>.Empty;
+    }
+
+    /// <summary>
+    /// Advances each unique water material's normal-map scroll by its current speed, syncs live
+    /// theme normal maps, updates swimmer wakes across combined body bounds, and checks live
+    /// quality switches. Main thread, once a frame.
     /// </summary>
     public static void AdvancePhases(Node3D? water, float delta)
     {
         SyncConfigIfNeeded();
         if (water is null)
+        {
+            return;
+        }
+
+        int uniqueCount = EnsureUniqueEntries(water);
+        if (uniqueCount == 0)
         {
             return;
         }
@@ -300,7 +433,7 @@ public static class Engine_WaterMaterial
         int waderCandidateCount = 0;
         if (sampleWakes)
         {
-            Vector3 eye = water.GetViewport()?.GetCamera3D()?.GlobalPosition
+            Vector3 eye = Refii.Core.Engine_Views.Primary(water.GetViewport()?.GetCamera3D())?.GlobalPosition
                 ?? Refii.Game.GameEntities.HeroPosition
                 ?? Vector3.Zero;
             waderCandidateCount = Refii.Game.GameEntities.CopyNearbyWaders(eye, 36f, waderCandidates);
@@ -308,113 +441,107 @@ public static class Engine_WaterMaterial
 
         Span<WaderSample> bodyWaders = stackalloc WaderSample[8];
 
-        // By index: GetChildren() is a Godot Array, a finalizable handle per frame.
-        for (int i = 0, count = water.GetChildCount(); i < count; i++)
+        for (int i = 0; i < uniqueCount; i++)
         {
-            Node child = water.GetChild(i);
-            if (child is MeshInstance3D mesh && mesh.MaterialOverride is ShaderMaterial material &&
-                Phases.TryGetValue(material, out Phase? phase))
+            UniqueWaterEntry entry = CachedUniqueEntries[i];
+            ShaderMaterial material = entry.Material;
+            if (!Phases.TryGetValue(material, out Phase? phase))
             {
-                if (phase.QualityTier != tierValue)
-                {
-                    phase.QualityTier = tierValue;
-                    material.SetShaderParameter(WaterQualityTierName, tierValue);
-                }
+                continue;
+            }
 
-                FollowThemeNormal(material, phase);
+            if (phase.QualityTier != tierValue)
+            {
+                phase.QualityTier = tierValue;
+                material.SetShaderParameter(WaterQualityTierName, tierValue);
+            }
 
-                if (advance && phase.Speed != Vector4.Zero)
-                {
-                    Vector4 v = phase.Value + (phase.Speed * delta);
-                    phase.Value = new Vector4(
-                        v.X - Mathf.Floor(v.X),
-                        v.Y - Mathf.Floor(v.Y),
-                        v.Z - Mathf.Floor(v.Z),
-                        v.W - Mathf.Floor(v.W));
-                    material.SetShaderParameter(WPhaseName, phase.Value);
-                }
+            FollowThemeNormal(material, phase);
 
-                if (sampleWakes && mesh.Name != VistaOceanName)
+            if (advance && phase.Speed != Vector4.Zero)
+            {
+                Vector4 v = phase.Value + (phase.Speed * delta);
+                phase.Value = new Vector4(
+                    v.X - Mathf.Floor(v.X),
+                    v.Y - Mathf.Floor(v.Y),
+                    v.Z - Mathf.Floor(v.Z),
+                    v.W - Mathf.Floor(v.W));
+                material.SetShaderParameter(WPhaseName, phase.Value);
+            }
+
+            if (sampleWakes && !entry.IsVistaOcean)
+            {
+                int bodyWaderCount = 0;
+                float waterY = 0f;
+                if (waderCandidateCount > 0)
                 {
-                    int bodyWaderCount = 0;
-                    float waterY = 0f;
-                    if (waderCandidateCount > 0)
+                    Aabb localBounds = phase.HasCombinedLocalBounds ? phase.CombinedLocalBounds : entry.CombinedLocalBounds;
+                    Aabb worldBounds = entry.RepresentativeMesh.GlobalTransform * localBounds;
+                    Vector3 p0 = worldBounds.Position;
+                    Vector3 p1 = worldBounds.End;
+                    waterY = 0.5f * (p0.Y + p1.Y);
+                    float minX = p0.X - 1f;
+                    float maxX = p1.X + 1f;
+                    float minZ = p0.Z - 1f;
+                    float maxZ = p1.Z + 1f;
+                    for (int w = 0; w < waderCandidateCount; w++)
                     {
-                        Aabb bounds = mesh.GetAabb();
-                        Transform3D xform = mesh.GlobalTransform;
-                        Vector3 p0 = xform * bounds.Position;
-                        Vector3 p1 = xform * bounds.End;
-                        waterY = 0.5f * (p0.Y + p1.Y);
-                        float minX = MathF.Min(p0.X, p1.X) - 1f;
-                        float maxX = MathF.Max(p0.X, p1.X) + 1f;
-                        float minZ = MathF.Min(p0.Z, p1.Z) - 1f;
-                        float maxZ = MathF.Max(p0.Z, p1.Z) + 1f;
-                        for (int w = 0; w < waderCandidateCount; w++)
+                        WaderSample sample = waderCandidates[w];
+                        Vector3 pos = sample.Position;
+                        if (pos.X >= minX && pos.X <= maxX &&
+                            pos.Z >= minZ && pos.Z <= maxZ &&
+                            pos.Y >= (waterY - 2.1f) && pos.Y <= (waterY + 0.12f))
                         {
-                            WaderSample sample = waderCandidates[w];
-                            Vector3 pos = sample.Position;
-                            if (pos.X >= minX && pos.X <= maxX &&
-                                pos.Z >= minZ && pos.Z <= maxZ &&
-                                pos.Y >= (waterY - 2.1f) && pos.Y <= (waterY + 0.12f))
-                            {
-                                bodyWaders[bodyWaderCount++] = sample;
-                            }
+                            bodyWaders[bodyWaderCount++] = sample;
                         }
                     }
+                }
 
-                    bool active = phase.Wakes.Step(
-                        delta, bodyWaders[..bodyWaderCount], waterY,
-                        out Projection ripplesA, out Projection ripplesB,
-                        out Vector4 wader0, out Vector4 wader1,
-                        out Vector4 wader0Vel, out Vector4 wader1Vel);
-                    if (active || phase.HadActiveWakes)
-                    {
-                        if (phase.HadActiveWakes != active)
-                        {
-                            phase.HadActiveWakes = active;
-                            material.SetShaderParameter(WHasWakesName, active);
-                        }
-                        material.SetShaderParameter(WRipplesAName, ripplesA);
-                        material.SetShaderParameter(WRipplesBName, ripplesB);
-                        material.SetShaderParameter(WWader0Name, wader0);
-                        material.SetShaderParameter(WWader1Name, wader1);
-                        material.SetShaderParameter(WWader0VelName, wader0Vel);
-                        material.SetShaderParameter(WWader1VelName, wader1Vel);
-                        material.SetShaderParameter(WRippleClockName, phase.Wakes.Clock);
-                    }
-                }
-                else if (phase.HadActiveWakes)
+                bool active = phase.Wakes.Step(
+                    delta, bodyWaders[..bodyWaderCount], waterY,
+                    out Projection ripplesA, out Projection ripplesB,
+                    out Vector4 wader0, out Vector4 wader1,
+                    out Vector4 wader0Vel, out Vector4 wader1Vel);
+                if (active || phase.HadActiveWakes)
                 {
-                    phase.HadActiveWakes = false;
-                    material.SetShaderParameter(WHasWakesName, false);
-                    material.SetShaderParameter(WRipplesAName, default(Projection));
-                    material.SetShaderParameter(WRipplesBName, default(Projection));
-                    material.SetShaderParameter(WWader0Name, Vector4.Zero);
-                    material.SetShaderParameter(WWader1Name, Vector4.Zero);
-                    material.SetShaderParameter(WWader0VelName, Vector4.Zero);
-                    material.SetShaderParameter(WWader1VelName, Vector4.Zero);
+                    if (phase.HadActiveWakes != active)
+                    {
+                        phase.HadActiveWakes = active;
+                        material.SetShaderParameter(WHasWakesName, active);
+                    }
+                    material.SetShaderParameter(WRipplesAName, ripplesA);
+                    material.SetShaderParameter(WRipplesBName, ripplesB);
+                    material.SetShaderParameter(WWader0Name, wader0);
+                    material.SetShaderParameter(WWader1Name, wader1);
+                    material.SetShaderParameter(WWader0VelName, wader0Vel);
+                    material.SetShaderParameter(WWader1VelName, wader1Vel);
+                    material.SetShaderParameter(WRippleClockName, phase.Wakes.Clock);
                 }
+            }
+            else if (phase.HadActiveWakes)
+            {
+                phase.HadActiveWakes = false;
+                material.SetShaderParameter(WHasWakesName, false);
+                material.SetShaderParameter(WRipplesAName, default(Projection));
+                material.SetShaderParameter(WRipplesBName, default(Projection));
+                material.SetShaderParameter(WWader0Name, Vector4.Zero);
+                material.SetShaderParameter(WWader1Name, Vector4.Zero);
+                material.SetShaderParameter(WWader0VelName, Vector4.Zero);
+                material.SetShaderParameter(WWader1VelName, Vector4.Zero);
             }
         }
     }
 
     /// <summary>
-    /// Updates active celestial disc angular sizing and world direction on every surface under <paramref name="water"/>,
+    /// Updates active celestial disc angular sizing and world direction on each unique material under <paramref name="water"/>,
     /// writing shader parameters only when values change beyond a small epsilon.
     /// </summary>
     public static void ApplyCelestialToWater(Node3D? water, Vector4 celestial, Vector3 celestialDir)
     {
-        if (water is null)
+        ReadOnlySpan<ShaderMaterial> unique = GetUniqueMaterials(water);
+        for (int i = 0; i < unique.Length; i++)
         {
-            return;
-        }
-
-        for (int i = 0, count = water.GetChildCount(); i < count; i++)
-        {
-            if (water.GetChild(i) is MeshInstance3D mesh && mesh.MaterialOverride is ShaderMaterial material)
-            {
-                ApplyCelestial(material, celestial, celestialDir);
-            }
+            ApplyCelestial(unique[i], celestial, celestialDir);
         }
     }
 

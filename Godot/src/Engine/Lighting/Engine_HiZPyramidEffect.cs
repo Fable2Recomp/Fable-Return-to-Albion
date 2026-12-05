@@ -21,7 +21,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     private const int ReadbackRingCount = 3;
     private const int ReadbackBytes = Engine_VisibilityOracle.BitWordCount * sizeof(uint); // 512 bytes
     private const int AuditReadbackBytes = Engine_VisibilityOracle.AuditBitWordCount * sizeof(uint); // 128 bytes
-    private const int QueryParamsBytes = 16 * 4 + 16; // mat4 + vec4 = 80 bytes
+    private const int QueryParamsFloats = 16 + 4 + 16 + 16; // mat4 + hiz_info + near_c[4] + ray_d[4] = 52 floats
+    private const int QueryParamsBytes = QueryParamsFloats * sizeof(float); // 208 bytes
     private const int DownsamplePushBytes = 32;       // ivec2 + ivec2 + 4 uints = 32 bytes
 
     /// <summary>
@@ -56,8 +57,13 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         new Engine_VisibilityOracle.GpuQueryBounds[Engine_VisibilityOracle.MaxSlots];
     private readonly byte[] _stagingBoundsBytes =
         new byte[Engine_VisibilityOracle.MaxSlots * Marshal.SizeOf<Engine_VisibilityOracle.GpuQueryBounds>()];
-    private readonly float[] _queryParamsFloats = new float[QueryParamsBytes / 4];
+    private readonly float[] _queryParamsFloats = new float[QueryParamsFloats];
     private readonly byte[] _queryParamsBytes = new byte[QueryParamsBytes];
+    private bool _hasReadbackCallables;
+    private Callable _auditReadbackCallable;
+    private Callable _viewReadbackCallable;
+    private Callable _previewReadbackCallable;
+    private Vector2I _pendingPreviewSize;
     private readonly byte[] _pushBytes = new byte[DownsamplePushBytes];
     private readonly uint[] _readbackWords = new uint[Engine_VisibilityOracle.BitWordCount];
 
@@ -493,10 +499,11 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
                 if (_lastPreviewReadbackTicks == 0 ||
                     System.Diagnostics.Stopwatch.GetElapsedTime(_lastPreviewReadbackTicks, now).TotalSeconds >= 0.5)
                 {
+                    EnsureReadbackCallables();
                     _lastPreviewReadbackTicks = now;
                     _previewReadPending = true;
-                    Vector2I previewSize = _hizSize;
-                    _rd.TextureGetDataAsync(_hizTex, 0u, Callable.From<byte[]>(raw => OnPreviewTextureReadback(previewSize, raw)));
+                    _pendingPreviewSize = _hizSize;
+                    _rd.TextureGetDataAsync(_hizTex, 0u, _previewReadbackCallable);
                 }
             }
         }
@@ -557,6 +564,23 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         _queryParamsFloats[pAt++] = _hizSize.Y;
         _queryParamsFloats[pAt++] = Math.Max(0, _mipCount - 1);
         _queryParamsFloats[pAt++] = queryCount;
+        Span<Vector3> nearCorners = stackalloc Vector3[4];
+        Span<Vector3> rayDirs = stackalloc Vector3[4];
+        ComputeFrustumCornersAndRays(in viewProj, nearCorners, rayDirs);
+        for (int k = 0; k < 4; k++)
+        {
+            _queryParamsFloats[pAt++] = nearCorners[k].X;
+            _queryParamsFloats[pAt++] = nearCorners[k].Y;
+            _queryParamsFloats[pAt++] = nearCorners[k].Z;
+            _queryParamsFloats[pAt++] = 0f;
+        }
+        for (int k = 0; k < 4; k++)
+        {
+            _queryParamsFloats[pAt++] = rayDirs[k].X;
+            _queryParamsFloats[pAt++] = rayDirs[k].Y;
+            _queryParamsFloats[pAt++] = rayDirs[k].Z;
+            _queryParamsFloats[pAt++] = 0f;
+        }
         Buffer.BlockCopy(_queryParamsFloats, 0, _queryParamsBytes, 0, QueryParamsBytes);
         _rd.BufferUpdate(paramsBuffer, 0u, QueryParamsBytes, _queryParamsBytes);
 
@@ -601,14 +625,14 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         _rd.ComputeListDispatch(qcl, (uint)((queryCount + 63) / 64), 1, 1);
         _rd.ComputeListEnd();
 
+        EnsureReadbackCallables();
         if (isAudit)
         {
-            _rd.BufferGetDataAsync(readbackRid, Callable.From<byte[]>(OnAuditAsyncReadback));
+            _rd.BufferGetDataAsync(readbackRid, _auditReadbackCallable);
         }
         else
         {
-            int viewIdx = View;
-            _rd.BufferGetDataAsync(readbackRid, Callable.From<byte[]>(data => OnAsyncReadback(viewIdx, data)));
+            _rd.BufferGetDataAsync(readbackRid, _viewReadbackCallable);
         }
     }
 
@@ -709,6 +733,23 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         }
     }
 
+    private void EnsureReadbackCallables()
+    {
+        if (_hasReadbackCallables)
+        {
+            return;
+        }
+
+        _auditReadbackCallable = Callable.From<byte[]>(OnAuditAsyncReadback);
+        _viewReadbackCallable = Callable.From<byte[]>(OnViewAsyncReadback);
+        _previewReadbackCallable = Callable.From<byte[]>(OnCachedPreviewTextureReadback);
+        _hasReadbackCallables = true;
+    }
+
+    private void OnViewAsyncReadback(byte[] data) => OnAsyncReadback(View, data);
+
+    private void OnCachedPreviewTextureReadback(byte[] data) => OnPreviewTextureReadback(_pendingPreviewSize, data);
+
     private void OnAsyncReadback(int viewIdx, byte[] data)
     {
         if (_released || data is null || data.Length < ReadbackBytes)
@@ -719,6 +760,273 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         Buffer.BlockCopy(data, 0, _readbackWords, 0, ReadbackBytes);
         Engine_VisibilityOracle.PublishGpuReadback(viewIdx, _readbackWords, Engine_VisibilityOracle.ViewCount);
     }
+
+    /// <summary>
+    /// Computes the 4 world-space reversed-Z near-plane corners and corresponding unit corner rays
+    /// from <paramref name="viewProj"/> (<c>(-1,-1), (+1,-1), (+1,+1), (-1,+1)</c>). Pure.
+    /// </summary>
+    public static void ComputeFrustumCornersAndRays(
+        in Projection viewProj,
+        Span<Vector3> nearCorners,
+        Span<Vector3> rayDirs)
+    {
+        Projection invVp = viewProj.Inverse();
+        for (int k = 0; k < 4; k++)
+        {
+            float sx = (k == 1 || k == 2) ? 1f : -1f;
+            float sy = (k == 2 || k == 3) ? 1f : -1f;
+            Vector3 nearPt = UnprojectNdc(in invVp, sx, sy, 1.0f);
+            Vector3 midPt = UnprojectNdc(in invVp, sx, sy, 0.01f);
+            nearCorners[k] = nearPt;
+            Vector3 delta = midPt - nearPt;
+            rayDirs[k] = delta.LengthSquared() > 1e-12f ? delta.Normalized() : Vector3.Forward;
+        }
+    }
+
+    /// <summary>
+    /// Exact pure-managed CPU mirror of <c>fable_hiz_query.glsl</c> frustum/near-plane AABB clipping
+    /// used for deterministic unit testing of straddling and near-plane occlusion edge cases.
+    /// </summary>
+    public static bool TryProjectClippedAabb(
+        in Projection viewProj,
+        Vector3 center,
+        Vector3 halfExtents,
+        out Vector2 ndcMin,
+        out Vector2 ndcMax,
+        out float zNearest,
+        out bool hitsNearPlane)
+    {
+        Vector3 he = halfExtents.Max(new Vector3(0.05f, 0.05f, 0.05f));
+        Vector3 bmin = center - he;
+        Vector3 bmax = center + he;
+
+        Span<Vector4> corners = stackalloc Vector4[8];
+        Span<uint> masks = stackalloc uint[8];
+        uint allOut = 0x3Fu;
+        uint anyOut = 0u;
+        for (int i = 0; i < 8; i++)
+        {
+            float wx = (i & 1) != 0 ? bmax.X : bmin.X;
+            float wy = (i & 2) != 0 ? bmax.Y : bmin.Y;
+            float wz = (i & 4) != 0 ? bmax.Z : bmin.Z;
+            Vector4 clip = TransformClip(in viewProj, wx, wy, wz);
+            corners[i] = clip;
+            uint m = ClipOutcode(clip);
+            masks[i] = m;
+            allOut &= m;
+            anyOut |= m;
+        }
+
+        if (allOut != 0u)
+        {
+            ndcMin = Vector2.Zero;
+            ndcMax = Vector2.Zero;
+            zNearest = -1f;
+            hitsNearPlane = false;
+            return false;
+        }
+
+        float minX = 1e9f;
+        float maxX = -1e9f;
+        float minY = 1e9f;
+        float maxY = -1e9f;
+        zNearest = -1e9f;
+        bool hasPt = false;
+        hitsNearPlane = false;
+
+        if (anyOut == 0u)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                AccumClip(corners[i], ref minX, ref maxX, ref minY, ref maxY, ref zNearest, ref hasPt);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                if (masks[i] == 0u)
+                {
+                    AccumClip(corners[i], ref minX, ref maxX, ref minY, ref maxY, ref zNearest, ref hasPt);
+                }
+            }
+
+            ReadOnlySpan<int> edges = stackalloc int[24]
+            {
+                0, 1, 2, 3, 4, 5, 6, 7,
+                0, 2, 1, 3, 4, 6, 5, 7,
+                0, 4, 1, 5, 2, 6, 3, 7
+            };
+            for (int e = 0; e < 24; e += 2)
+            {
+                AccumClippedEdge(corners[edges[e]], corners[edges[e + 1]],
+                    ref minX, ref maxX, ref minY, ref maxY, ref zNearest, ref hasPt);
+            }
+
+            Span<Vector3> nearC = stackalloc Vector3[4];
+            Span<Vector3> rayD = stackalloc Vector3[4];
+            ComputeFrustumCornersAndRays(in viewProj, nearC, rayD);
+
+            for (int k = 0; k < 4; k++)
+            {
+                if (TestNearSegment(nearC[k], nearC[(k + 1) & 3], bmin, bmax))
+                {
+                    ndcMin = new Vector2(-1f, -1f);
+                    ndcMax = new Vector2(1f, 1f);
+                    zNearest = 1f;
+                    hitsNearPlane = true;
+                    return true;
+                }
+            }
+
+            for (int k = 0; k < 4; k++)
+            {
+                if (AabbSlabHit(nearC[k], rayD[k], bmin, bmax, out float tEnter, out float tExit) && tExit >= 0f)
+                {
+                    if (tEnter <= 0f)
+                    {
+                        ndcMin = new Vector2(-1f, -1f);
+                        ndcMax = new Vector2(1f, 1f);
+                        zNearest = 1f;
+                        hitsNearPlane = true;
+                        return true;
+                    }
+
+                    Vector3 ep = nearC[k] + rayD[k] * tEnter;
+                    Vector4 enterClip = TransformClip(in viewProj, ep.X, ep.Y, ep.Z);
+                    if (enterClip.W > 1e-4f && enterClip.Z >= -1e-4f && enterClip.Z <= enterClip.W + 1e-4f)
+                    {
+                        AccumClip(enterClip, ref minX, ref maxX, ref minY, ref maxY, ref zNearest, ref hasPt);
+                    }
+                    Vector3 xp = nearC[k] + rayD[k] * tExit;
+                    Vector4 exitClip = TransformClip(in viewProj, xp.X, xp.Y, xp.Z);
+                    if (exitClip.W > 1e-4f && exitClip.Z >= -1e-4f && exitClip.Z <= exitClip.W + 1e-4f)
+                    {
+                        AccumClip(exitClip, ref minX, ref maxX, ref minY, ref maxY, ref zNearest, ref hasPt);
+                    }
+                }
+            }
+        }
+
+        if (!hasPt || maxX < -1f || minX > 1f || maxY < -1f || minY > 1f || zNearest < 0f)
+        {
+            ndcMin = Vector2.Zero;
+            ndcMax = Vector2.Zero;
+            return false;
+        }
+
+        ndcMin = new Vector2(Math.Clamp(minX, -1f, 1f), Math.Clamp(minY, -1f, 1f));
+        ndcMax = new Vector2(Math.Clamp(maxX, -1f, 1f), Math.Clamp(maxY, -1f, 1f));
+        return true;
+    }
+
+    private static Vector4 TransformClip(in Projection p, float x, float y, float z) =>
+        p.X * x + p.Y * y + p.Z * z + p.W;
+
+    private static Vector3 UnprojectNdc(in Projection invVp, float x, float y, float z)
+    {
+        Vector4 h = invVp.X * x + invVp.Y * y + invVp.Z * z + invVp.W;
+        float invW = MathF.Abs(h.W) > 1e-7f ? 1f / h.W : 1e7f;
+        return new Vector3(h.X * invW, h.Y * invW, h.Z * invW);
+    }
+
+    private static uint ClipOutcode(Vector4 p)
+    {
+        uint m = 0u;
+        if (p.W + p.X < 0f) m |= 1u;
+        if (p.W - p.X < 0f) m |= 2u;
+        if (p.W + p.Y < 0f) m |= 4u;
+        if (p.W - p.Y < 0f) m |= 8u;
+        if (p.Z < 0f)       m |= 16u;
+        if (p.W - p.Z < 0f) m |= 32u;
+        return m;
+    }
+
+    private static void AccumClip(
+        Vector4 p,
+        ref float minX,
+        ref float maxX,
+        ref float minY,
+        ref float maxY,
+        ref float zNearest,
+        ref bool hasPt)
+    {
+        float invW = 1f / MathF.Max(p.W, 1e-4f);
+        float nx = p.X * invW;
+        float ny = p.Y * invW;
+        float nz = p.Z * invW;
+        minX = MathF.Min(minX, nx);
+        maxX = MathF.Max(maxX, nx);
+        minY = MathF.Min(minY, ny);
+        maxY = MathF.Max(maxY, ny);
+        zNearest = MathF.Max(zNearest, nz);
+        hasPt = true;
+    }
+
+    private static bool ClipPlaneSeg(float da, float db, ref float t0, ref float t1)
+    {
+        if (da < 0f && db < 0f) return false;
+        if (da < 0f)
+        {
+            float denom = da - db;
+            if (MathF.Abs(denom) > 1e-7f) t0 = MathF.Max(t0, da / denom);
+        }
+        else if (db < 0f)
+        {
+            float denom = da - db;
+            if (MathF.Abs(denom) > 1e-7f) t1 = MathF.Min(t1, da / denom);
+        }
+        return t0 <= t1;
+    }
+
+    private static void AccumClippedEdge(
+        Vector4 a,
+        Vector4 b,
+        ref float minX,
+        ref float maxX,
+        ref float minY,
+        ref float maxY,
+        ref float zNearest,
+        ref bool hasPt)
+    {
+        float t0 = 0f;
+        float t1 = 1f;
+        if (!ClipPlaneSeg(a.W + a.X, b.W + b.X, ref t0, ref t1)) return;
+        if (!ClipPlaneSeg(a.W - a.X, b.W - b.X, ref t0, ref t1)) return;
+        if (!ClipPlaneSeg(a.W + a.Y, b.W + b.Y, ref t0, ref t1)) return;
+        if (!ClipPlaneSeg(a.W - a.Y, b.W - b.Y, ref t0, ref t1)) return;
+        if (!ClipPlaneSeg(a.Z,       b.Z,       ref t0, ref t1)) return;
+        if (!ClipPlaneSeg(a.W - a.Z, b.W - b.Z, ref t0, ref t1)) return;
+
+        Vector4 p0 = a + (b - a) * t0;
+        Vector4 p1 = a + (b - a) * t1;
+        if (p0.W > 1e-4f) AccumClip(p0, ref minX, ref maxX, ref minY, ref maxY, ref zNearest, ref hasPt);
+        if (p1.W > 1e-4f) AccumClip(p1, ref minX, ref maxX, ref minY, ref maxY, ref zNearest, ref hasPt);
+    }
+
+    private static bool SlabAxis(float origin, float dir, float bmin, float bmax, ref float tEnter, ref float tExit)
+    {
+        if (MathF.Abs(dir) < 1e-6f) return origin >= bmin && origin <= bmax;
+        float inv = 1f / dir;
+        float ta = (bmin - origin) * inv;
+        float tb = (bmax - origin) * inv;
+        tEnter = MathF.Max(tEnter, MathF.Min(ta, tb));
+        tExit = MathF.Min(tExit, MathF.Max(ta, tb));
+        return tEnter <= tExit;
+    }
+
+    private static bool AabbSlabHit(Vector3 origin, Vector3 dir, Vector3 bmin, Vector3 bmax, out float tEnter, out float tExit)
+    {
+        tEnter = -1e20f;
+        tExit = 1e20f;
+        if (!SlabAxis(origin.X, dir.X, bmin.X, bmax.X, ref tEnter, ref tExit)) return false;
+        if (!SlabAxis(origin.Y, dir.Y, bmin.Y, bmax.Y, ref tEnter, ref tExit)) return false;
+        if (!SlabAxis(origin.Z, dir.Z, bmin.Z, bmax.Z, ref tEnter, ref tExit)) return false;
+        return true;
+    }
+
+    private static bool TestNearSegment(Vector3 a, Vector3 b, Vector3 bmin, Vector3 bmax) =>
+        AabbSlabHit(a, b - a, bmin, bmax, out float tEnter, out float tExit) && tExit >= 0f && tEnter <= 1f;
 
     private static void WriteProjection(float[] dst, ref int at, in Projection p)
     {

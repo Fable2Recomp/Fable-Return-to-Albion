@@ -230,7 +230,7 @@ public static partial class Engine_LevelProps
 
     /// <summary>The cell a block's placements batch by: the foliage cell for ground foliage when set,
     /// the prop cell (<see cref="PropCellKey"/>) for everything else when set, or
-    /// <see cref="UrbanPropCellMetres"/> (16 m) when unified GPU Hi-Z culling is enabled on rigid props.</summary>
+    /// <see cref="UrbanPropCellMetres"/> (12 m) when unified GPU Hi-Z culling is enabled on rigid props.</summary>
     private static float CellMetresFor(PropBlockBuild block, float foliageCells, float propCells = 0f)
     {
         if (block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(block.ModelPath))
@@ -245,6 +245,27 @@ public static partial class Engine_LevelProps
 
         return Engine_StaticHiZCuller.Enabled && block.ModelClass != PropModelClass.Tree
             ? UrbanPropCellMetres
+            : BatchCellMetres;
+    }
+
+    /// <summary>
+    /// Vertical cell height for spatial batching: uses <see cref="UrbanPropCellHeightMetres"/> (5 m)
+    /// for rigid urban props when GPU Hi-Z culling is active so cliffs and multi-story interiors separate.
+    /// </summary>
+    private static float CellHeightMetresFor(PropBlockBuild block, float foliageCells, float propCells = 0f)
+    {
+        if (block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(block.ModelPath))
+        {
+            return foliageCells > 0f ? foliageCells : BatchCellMetres;
+        }
+
+        if (propCells > 0f)
+        {
+            return propCells;
+        }
+
+        return Engine_StaticHiZCuller.Enabled && block.ModelClass != PropModelClass.Tree
+            ? UrbanPropCellHeightMetres
             : BatchCellMetres;
     }
 

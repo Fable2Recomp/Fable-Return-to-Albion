@@ -630,8 +630,12 @@ public static class Engine_StaticWorldRegistry
 
             if (h.MultiMeshSlot < 0)
             {
-                h.Node.Visible = !shouldHide;
-                if (!shouldHide && h.Node is MeshInstance3D single &&
+                ulong id = h.Node.GetInstanceId();
+                bool allowShow = !shouldHide &&
+                    !Refii.Level.Engine_StaticHiZCuller.IsHiddenByHiZ(id) &&
+                    !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(id);
+                h.Node.Visible = allowShow;
+                if (allowShow && h.Node is MeshInstance3D single &&
                     single.GetParent() is Engine_PropStreamer streamer)
                 {
                     streamer.EnsureStreamed(single);

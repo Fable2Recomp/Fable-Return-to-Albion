@@ -1538,4 +1538,64 @@ public static class Engine_VisibilityOracle
             _hasAuditReadback = false;
         }
     }
+
+    /// <summary>
+    /// Computes tight world-space bounds for a skinned entity from its mesh AABB, trimming
+    /// outstretched T-pose bind-pose arm width on upright humanoids while padding rigid props
+    /// minimally (+0.06 m). Pure managed helper (safe in headless unit tests).
+    /// </summary>
+    public static (Vector3 Center, Vector3 HalfExtents) ComputeSkinnedEntityWorldBounds(
+        Transform3D rigWorld,
+        Aabb? meshLocalAabb,
+        bool isCharacterRig)
+    {
+        Vector3 rigAt = rigWorld.Origin;
+        Aabb? worldBox = null;
+        if (meshLocalAabb is { } local && local.Size.LengthSquared() > 1e-6f)
+        {
+            Aabb wb = rigWorld * local;
+            if (float.IsFinite(wb.Position.X) && float.IsFinite(wb.Size.X) && wb.Size.LengthSquared() < 1e6f)
+            {
+                worldBox = wb;
+            }
+        }
+
+        if (isCharacterRig)
+        {
+            if (worldBox is { } box)
+            {
+                Vector3 center = box.GetCenter();
+                if (box.Size.Y < 0.6f)
+                {
+                    center.Y = MathF.Max(center.Y, rigAt.Y + 0.75f);
+                }
+
+                Vector3 half = box.Size * 0.5f;
+                // Trim outstretched T-pose bind-pose arm width on upright humanoids so wall-adjacent
+                // indoor NPCs do not poke ~0.8 m through masonry walls into visible street views.
+                if (box.Size.Y >= 1.1f && box.Size.Y <= 2.3f)
+                {
+                    float maxXZ = MathF.Max(half.X, half.Z);
+                    if (maxXZ > 0.48f && maxXZ <= 1.25f && (maxXZ * 2f) / box.Size.Y < 1.35f)
+                    {
+                        half.X = MathF.Min(half.X, 0.48f);
+                        half.Z = MathF.Min(half.Z, 0.48f);
+                    }
+                }
+
+                half = half.Max(new Vector3(0.38f, 0.65f, 0.38f));
+                return (center, half);
+            }
+
+            return (rigAt + new Vector3(0f, 0.90f, 0f), new Vector3(0.48f, 0.95f, 0.48f));
+        }
+
+        if (worldBox.HasValue)
+        {
+            Aabb padded = worldBox.Value.Grow(0.06f);
+            return (padded.GetCenter(), (padded.Size * 0.5f).Max(new Vector3(0.15f, 0.15f, 0.15f)));
+        }
+
+        return (rigAt + new Vector3(0f, 0.90f, 0f), new Vector3(0.55f, 0.95f, 0.55f));
+    }
 }

@@ -2204,6 +2204,7 @@ public static class Engine_LevelScene
                             bodyAabb.Position.X + bodyAabb.Size.X,
                             bodyAabb.Position.Z + bodyAabb.Size.Z));
                         material.SetShaderParameter("has_body_bounds", true);
+                        Engine_WaterMaterial.SetBodyBounds(material, bodyAabb);
                         node.MaterialOverride = material;
                     }
 
@@ -2239,6 +2240,7 @@ public static class Engine_LevelScene
                             bodyAabb.Position.X + bodyAabb.Size.X,
                             bodyAabb.Position.Z + bodyAabb.Size.Z));
                         material.SetShaderParameter("has_body_bounds", true);
+                        Engine_WaterMaterial.SetBodyBounds(material, bodyAabb);
                     }
 
                     for (int c = 0; c < arrayChunks.Length; c++)

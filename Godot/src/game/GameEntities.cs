@@ -284,7 +284,6 @@ public partial class GameEntities : Node3D
     private Transform3D[] _restGlobalsScratch = new Transform3D[HostBridge.MaxBones];
     private float _lastFrameDelta = 1f / 60f;
     private double _guestWalkElapsed;
-    private int _deferredWalkFrames;
     private bool _shuttingDown;
     private readonly Refii.Entities.Engine_CorpseManager _corpses = new();
     private readonly HashSet<uint> _sawEtherealAlive = new();
@@ -423,7 +422,6 @@ public partial class GameEntities : Node3D
         _nonSkeletonVisAddrs.Clear();
         _oracleShadowCulled.Clear();
         _oracleMeshCulled.Clear();
-        _deferredWalkFrames = 0;
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
@@ -700,7 +698,7 @@ public partial class GameEntities : Node3D
         uint feedTick = Refii.Core.Engine_TickClock.GuestGameTick;
         bool guestFrameChanged = Refii.Core.Engine_GuestFrame.Changed;
         bool loadHoldPump = LoadHold && !ReadyForRelease;
-        if (!guestFrameChanged && !FeedEveryFrame && !loadHoldPump)
+        if (!guestFrameChanged && !FeedEveryFrame && !loadHoldPump && !HostEntityWalk.HasPending)
         {
             ++FeedFramesSkipped;
 
@@ -746,7 +744,7 @@ public partial class GameEntities : Node3D
         HostBridge.UnknownPlacement[] unknownVtables;
         bool worldActiveNow = !HostBridge.IsInGame || HostBridge.WorldIsActive();
         _walkTornThisFrame = false;
-        bool wantWalk = guestFrameChanged || HostEntityWalk.HasPending || _deferredWalkFrames > 0;
+        bool wantWalk = guestFrameChanged || HostEntityWalk.HasPending;
         if (!wantWalk && _lastEntities.Count > 0 && (!LoadHold || _walkedWhileWorldActive))
         {
             entities = _lastEntities;
@@ -754,47 +752,33 @@ public partial class GameEntities : Node3D
             unknown = _lastUnknown;
             unknownVtables = _lastUnknownVtables;
         }
+        else if (HostEntityWalk.TryTake(out HostEntityWalk.Walk walk, allowDefer: false))
+        {
+            entities = walk.Entities;
+            walkAttachments = walk.Attachments;
+            unknown = walk.Unknown;
+            unknownVtables = walk.UnknownVtables;
+            _walkTornThisFrame = IsTornEntityWalk(walk.BeforeTick, walk.AfterTick);
+            _lastEntities = entities;
+            _lastAttachments = walkAttachments;
+            _lastUnknown = unknown;
+            _lastUnknownVtables = unknownVtables;
+            if (worldActiveNow)
+            {
+                _walkedWhileWorldActive = true;
+            }
+        }
         else
         {
-            bool canDefer = !LoadHold && _lastEntities.Count > 0 && _deferredWalkFrames < 1;
-            if (HostEntityWalk.TryTake(out HostEntityWalk.Walk walk, allowDefer: canDefer))
+            entities = HostBridge.GetEntities(out unknown, out unknownVtables);
+            walkAttachments = null;
+            _lastEntities = entities;
+            _lastAttachments = null;
+            _lastUnknown = unknown;
+            _lastUnknownVtables = unknownVtables;
+            if (worldActiveNow)
             {
-                _deferredWalkFrames = 0;
-                entities = walk.Entities;
-                walkAttachments = walk.Attachments;
-                unknown = walk.Unknown;
-                unknownVtables = walk.UnknownVtables;
-                _walkTornThisFrame = IsTornEntityWalk(walk.BeforeTick, walk.AfterTick);
-                _lastEntities = entities;
-                _lastAttachments = walkAttachments;
-                _lastUnknown = unknown;
-                _lastUnknownVtables = unknownVtables;
-                if (worldActiveNow)
-                {
-                    _walkedWhileWorldActive = true;
-                }
-            }
-            else if (canDefer && HostEntityWalk.IsInFlight)
-            {
-                _deferredWalkFrames++;
-                entities = _lastEntities;
-                walkAttachments = _lastAttachments;
-                unknown = _lastUnknown;
-                unknownVtables = _lastUnknownVtables;
-            }
-            else
-            {
-                _deferredWalkFrames = 0;
-                entities = HostBridge.GetEntities(out unknown, out unknownVtables);
-                walkAttachments = null;
-                _lastEntities = entities;
-                _lastAttachments = null;
-                _lastUnknown = unknown;
-                _lastUnknownVtables = unknownVtables;
-                if (worldActiveNow)
-                {
-                    _walkedWhileWorldActive = true;
-                }
+                _walkedWhileWorldActive = true;
             }
         }
 
@@ -1066,6 +1050,10 @@ public partial class GameEntities : Node3D
                     !_movers.Contains(entity.Address) &&
                     _attachments.ParentOf(entity.Address) == 0u)
                 {
+                    if (!_visibilitySlots.ContainsKey(entity.Address))
+                    {
+                        TryRegisterNonSkeletonVisibility(entity.Address, entity.ModelHash, node, in toWorld);
+                    }
                     ++_unchangedSkipped;
                     ++_prologueSkipped;
                     skipTicks += SectionClock() - prologueFrom;
@@ -1679,32 +1667,6 @@ public partial class GameEntities : Node3D
             // walk compared the stated words itself.
             prologueTicks += SectionClock() - prologueFrom;
 
-            if (!_skeletons.ContainsKey(entity.Address) &&
-                _attachments.ParentOf(entity.Address) == 0u &&
-                !IsPrincipal(entity.Address) &&
-                !_visibilitySlots.ContainsKey(entity.Address) &&
-                node.Mesh is { } staticPropMesh &&
-                node.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
-            {
-                Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
-                Aabb wb = propWorld * staticPropMesh.GetAabb();
-                float maxExt = System.MathF.Max(wb.Size.X, System.MathF.Max(wb.Size.Y, wb.Size.Z));
-                if (float.IsFinite(maxExt) && maxExt >= Refii.Level.Engine_StaticHiZCuller.MinCullableExtentMetres)
-                {
-                    int dynSlot = Refii.Core.Engine_VisibilityOracle.Register(
-                        Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop,
-                        wb.GetCenter(),
-                        wb.Size * 0.5f,
-                        nearGuardMetres: 0.50f,
-                        farDistanceMetres: 10_000.0f);
-                    if (dynSlot >= 0)
-                    {
-                        _visibilitySlots[entity.Address] = dynSlot;
-                        _nonSkeletonVisAddrs.Add(entity.Address);
-                    }
-                }
-            }
-
             if (!_justDetached.Contains(entity.Address) &&
                 !entity.Changed && !created && !Due(entity.Address, ReconcileTicks) &&
                 entity.Appearance.IsConstructed &&
@@ -1712,6 +1674,10 @@ public partial class GameEntities : Node3D
                 !_movers.Contains(entity.Address) &&
                 _attachments.ParentOf(entity.Address) == 0u)
             {
+                if (!_visibilitySlots.ContainsKey(entity.Address))
+                {
+                    TryRegisterNonSkeletonVisibility(entity.Address, entity.ModelHash, node, in toWorld);
+                }
                 ++_unchangedSkipped;
                 continue;
             }
@@ -1807,16 +1773,23 @@ public partial class GameEntities : Node3D
 
                         Place(entity.Address, node!, placed);
                     }
+                }
 
-                    if (!hasSkeleton &&
-                        _nonSkeletonVisAddrs.Contains(entity.Address) &&
-                        _visibilitySlots.TryGetValue(entity.Address, out int dynMovedSlot) &&
-                        node!.Mesh is { } movedMesh)
+                if (!attachedChild &&
+                    !hasSkeleton &&
+                    !IsPrincipal(entity.Address) &&
+                    node!.Mesh is { } placedPropMesh)
+                {
+                    if (!_visibilitySlots.TryGetValue(entity.Address, out int dynMovedSlot) || dynMovedSlot < 0)
+                    {
+                        TryRegisterNonSkeletonVisibility(entity.Address, entity.ModelHash, node, in toWorld);
+                    }
+                    else if (moved && _nonSkeletonVisAddrs.Contains(entity.Address))
                     {
                         Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
-                        Aabb wb = propWorld * movedMesh.GetAabb();
+                        Aabb wb = propWorld * placedPropMesh.GetAabb();
                         Refii.Core.Engine_VisibilityOracle.UpdateBounds(
-                            dynMovedSlot, wb.GetCenter(), wb.Size * 0.5f);
+                            dynMovedSlot, wb.GetCenter(), wb.Size * 0.5f, 0.20f);
                     }
                 }
 
@@ -1967,11 +1940,16 @@ public partial class GameEntities : Node3D
                         (Vector3 boundsCenter, Vector3 computedHalf) = ComputeSkinnedEntityWorldBounds(
                             rigWorld, node.Mesh?.GetAabb(), isCharacterRig);
                         boundsHalf = computedHalf;
-                        float nearGuard = isCharacterRig ? 1.0f : 0.75f;
+                        float nearGuard = isCharacterRig ? 0.35f : 0.25f;
+                        Refii.Core.Engine_VisibilityOracle.VisibilityCategory category = isCharacterRig
+                            ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Character
+                            : (Refii.Level.Engine_StaticHiZCuller.IsClothPropPath(ModelKeyFor(entity.ModelHash))
+                                ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth
+                                : Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop);
                         if (!_visibilitySlots.TryGetValue(entity.Address, out visSlot) || visSlot < 0)
                         {
                             visSlot = Refii.Core.Engine_VisibilityOracle.Register(
-                                Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Character,
+                                category,
                                 boundsCenter,
                                 boundsHalf,
                                 nearGuardMetres: nearGuard,
@@ -7174,44 +7152,8 @@ public partial class GameEntities : Node3D
     public static (Vector3 Center, Vector3 HalfExtents) ComputeSkinnedEntityWorldBounds(
         Transform3D rigWorld,
         Aabb? meshLocalAabb,
-        bool isCharacterRig)
-    {
-        Vector3 rigAt = rigWorld.Origin;
-        Aabb? worldBox = null;
-        if (meshLocalAabb is { } local && local.Size.LengthSquared() > 1e-6f)
-        {
-            Aabb wb = rigWorld * local;
-            if (float.IsFinite(wb.Position.X) && float.IsFinite(wb.Size.X) && wb.Size.LengthSquared() < 1e6f)
-            {
-                worldBox = wb;
-            }
-        }
-
-        if (isCharacterRig)
-        {
-            if (worldBox is { } box)
-            {
-                Vector3 center = box.GetCenter();
-                if (box.Size.Y < 0.6f)
-                {
-                    center.Y = System.MathF.Max(center.Y, rigAt.Y + 0.75f);
-                }
-
-                Vector3 half = (box.Size * 0.5f).Max(new Vector3(0.38f, 0.65f, 0.38f));
-                return (center, half);
-            }
-
-            return (rigAt + new Vector3(0f, 0.90f, 0f), new Vector3(0.55f, 0.95f, 0.55f));
-        }
-
-        if (worldBox.HasValue)
-        {
-            Aabb padded = worldBox.Value.Grow(0.06f);
-            return (padded.GetCenter(), (padded.Size * 0.5f).Max(new Vector3(0.15f, 0.15f, 0.15f)));
-        }
-
-        return (rigAt + new Vector3(0f, 0.90f, 0f), new Vector3(0.55f, 0.95f, 0.55f));
-    }
+        bool isCharacterRig) =>
+        Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(rigWorld, meshLocalAabb, isCharacterRig);
 
     private void SetOracleCullState(uint address, MeshInstance3D node, bool cullMesh, bool cullShadow)
     {
@@ -7260,6 +7202,48 @@ public partial class GameEntities : Node3D
             {
                 node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
             }
+        }
+    }
+
+    private void TryRegisterNonSkeletonVisibility(
+        uint address,
+        uint modelHash,
+        MeshInstance3D node,
+        in Transform3D toWorld)
+    {
+        if (_skeletons.ContainsKey(address) ||
+            _attachments.ParentOf(address) != 0u ||
+            IsPrincipal(address) ||
+            _visibilitySlots.ContainsKey(address) ||
+            node.Mesh is not { } staticPropMesh ||
+            node.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+        {
+            return;
+        }
+
+        Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
+        Aabb wb = propWorld * staticPropMesh.GetAabb();
+        float maxExt = System.MathF.Max(wb.Size.X, System.MathF.Max(wb.Size.Y, wb.Size.Z));
+        if (!float.IsFinite(maxExt) || maxExt < Refii.Level.Engine_StaticHiZCuller.MinCullableExtentMetres)
+        {
+            return;
+        }
+
+        Refii.Core.Engine_VisibilityOracle.VisibilityCategory category =
+            Refii.Level.Engine_StaticHiZCuller.IsClothPropPath(ModelKeyFor(modelHash))
+                ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth
+                : Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop;
+
+        int dynSlot = Refii.Core.Engine_VisibilityOracle.Register(
+            category,
+            wb.GetCenter(),
+            wb.Size * 0.5f,
+            nearGuardMetres: 0.20f,
+            farDistanceMetres: 10_000.0f);
+        if (dynSlot >= 0)
+        {
+            _visibilitySlots[address] = dynSlot;
+            _nonSkeletonVisAddrs.Add(address);
         }
     }
 

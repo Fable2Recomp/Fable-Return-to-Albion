@@ -772,16 +772,13 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
                     : waterStart)
                 : WaterTheme.Default;
 
-            // By index: GetChildren() is a Godot Array, a finalizable handle per tick.
-            for (int i = 0, count = water.GetChildCount(); i < count; i++)
+            ReadOnlySpan<ShaderMaterial> uniqueWaterMats = Engine_WaterMaterial.GetUniqueMaterials(water);
+            for (int i = 0; i < uniqueWaterMats.Length; i++)
             {
-                if (water.GetChild(i) is MeshInstance3D waterMesh &&
-                    waterMesh.MaterialOverride is ShaderMaterial waterMaterial)
-                {
-                    Engine_SkyEnvironment.ApplyWaterFrame(
-                        waterMaterial, frame, Theme, domeState, domeLut);
-                    Engine_WaterMaterial.Apply(waterMaterial, waterTheme);
-                }
+                ShaderMaterial waterMaterial = uniqueWaterMats[i];
+                Engine_SkyEnvironment.ApplyWaterFrame(
+                    waterMaterial, frame, Theme, domeState, domeLut);
+                Engine_WaterMaterial.Apply(waterMaterial, waterTheme);
             }
 
             Engine_LevelScene.ApplyVistaOceanGate(water, waterTheme);

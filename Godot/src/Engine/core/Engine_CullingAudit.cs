@@ -35,11 +35,11 @@ public static partial class Engine_CullingAudit
         ClassificationSummary Summary,
         LeakEntry[] TopLeaks);
 
-    private sealed class AuditCandidate
+    private struct AuditCandidate
     {
         public ulong InstanceId;
-        public string Name = string.Empty;
-        public string Category = string.Empty;
+        public string Name;
+        public string Category;
         public Aabb WorldBounds;
         public float DistanceMetres;
         public long EstimatedPrims;
@@ -47,6 +47,14 @@ public static partial class Engine_CullingAudit
         public bool IsGuestEntity;
         public bool IsMultiMesh;
         public bool NearOccluder;
+    }
+
+    private sealed class AuditCandidateDescComparer : IComparer<AuditCandidate>
+    {
+        public static readonly AuditCandidateDescComparer Instance = new();
+
+        public int Compare(AuditCandidate a, AuditCandidate b) =>
+            b.EstimatedPrims.CompareTo(a.EstimatedPrims);
     }
 
     private sealed partial class FreeCamMouseCapture : Node
@@ -66,7 +74,7 @@ public static partial class Engine_CullingAudit
     private const double VisualizerRefreshSec = 0.1;
     private const int LeakStreakRequired = 3;
     private const float NearLeakGuardMetres = 3.0f;
-    private const int MaxAuditVisualizerBoxes = 160;
+    private const int MaxAuditVisualizerBoxes = 512;
     private static float _boxRangeMetres = 30.0f;
 
     private static bool _deepAuditEnabled;
@@ -108,6 +116,7 @@ public static partial class Engine_CullingAudit
             if (!value)
             {
                 _candidates.Clear();
+                _nodeNameCache.Clear();
                 _occludedStreaks.Clear();
                 _lastKnownOccludedIds.Clear();
                 _leakAabbScratch.Clear();
@@ -197,8 +206,10 @@ public static partial class Engine_CullingAudit
         float OriginalVisRangeMargin);
 
     private static readonly List<AuditCandidate> _candidates = new(1024);
+    private static readonly Dictionary<ulong, string> _nodeNameCache = new(4096);
     private static readonly Dictionary<ulong, int> _occludedStreaks = new();
     private static readonly HashSet<ulong> _lastKnownOccludedIds = new();
+    private static readonly List<LeakEntry> _leaksScratch = new(25);
     private static readonly List<Engine_VisibilityOracle.SlotVisualBox> _oracleSlotBoxesScratch = new(128);
     private static readonly List<Aabb> _leakAabbScratch = new(64);
     private static readonly List<(Aabb Box, float DistSq)> _visibleAuditAabbScratch = new(256);
@@ -452,6 +463,7 @@ public static partial class Engine_CullingAudit
         }
 
         Plane[]? planes = Engine_VisibilityOracle.GetViewPlanes(0);
+        bool hizActive = Engine_VisibilityOracle.GetStats().HiZActive;
 
         int total = 0, hidden = 0, distCulled = 0, frustumCulled = 0, passed = 0;
         _candidates.Clear();
@@ -460,16 +472,16 @@ public static partial class Engine_CullingAudit
 
         if (regionRoot is not null && GodotObject.IsInstanceValid(regionRoot))
         {
-            ScanSubtree(regionRoot, isGuestEntity: false, in eye, planes, ref total, ref hidden, ref distCulled, ref frustumCulled, ref passed);
+            ScanSubtree(regionRoot, isGuestEntity: false, hizActive, in eye, planes, ref total, ref hidden, ref distCulled, ref frustumCulled, ref passed);
         }
 
         if (entitiesRoot is not null && GodotObject.IsInstanceValid(entitiesRoot))
         {
-            ScanSubtree(entitiesRoot, isGuestEntity: true, in eye, planes, ref total, ref hidden, ref distCulled, ref frustumCulled, ref passed);
+            ScanSubtree(entitiesRoot, isGuestEntity: true, hizActive, in eye, planes, ref total, ref hidden, ref distCulled, ref frustumCulled, ref passed);
         }
 
         // Audit the heaviest passed renderables first within the 1,024-slot GPU query slice.
-        _candidates.Sort((a, b) => b.EstimatedPrims.CompareTo(a.EstimatedPrims));
+        _candidates.Sort(AuditCandidateDescComparer.Instance);
         int auditCount = Math.Min(_candidates.Count, Engine_VisibilityOracle.MaxAuditSlots);
         if (_candidates.Count > auditCount)
         {
@@ -509,9 +521,27 @@ public static partial class Engine_CullingAudit
             _summary.BehindWallLeakPrims);
     }
 
+    private static string GetCachedNodeName(Node node)
+    {
+        ulong id = node.GetInstanceId();
+        if (_nodeNameCache.TryGetValue(id, out string? cached))
+        {
+            return cached;
+        }
+
+        string name = node.Name.ToString();
+        if (_nodeNameCache.Count > 16384)
+        {
+            _nodeNameCache.Clear();
+        }
+        _nodeNameCache[id] = name;
+        return name;
+    }
+
     private static void ScanSubtree(
         Node root,
         bool isGuestEntity,
+        bool hizActive,
         in Vector3 eye,
         Plane[]? planes,
         ref int total,
@@ -520,7 +550,7 @@ public static partial class Engine_CullingAudit
         ref int frustumCulled,
         ref int passed)
     {
-        string nodeName = root.Name.ToString();
+        string nodeName = GetCachedNodeName(root);
         if (IsAuditExemptNodeName(nodeName))
         {
             return;
@@ -566,7 +596,7 @@ public static partial class Engine_CullingAudit
                 Instances = mm.InstanceCount,
                 IsGuestEntity = guestSubtree,
                 IsMultiMesh = true,
-                NearOccluder = Engine_VisibilityOracle.GetStats().HiZActive,
+                NearOccluder = hizActive,
             });
             return;
         }
@@ -604,7 +634,7 @@ public static partial class Engine_CullingAudit
                 Instances = 1,
                 IsGuestEntity = guestSubtree,
                 IsMultiMesh = false,
-                NearOccluder = Engine_VisibilityOracle.GetStats().HiZActive,
+                NearOccluder = hizActive,
             });
             return;
         }
@@ -612,7 +642,7 @@ public static partial class Engine_CullingAudit
         int childCount = root.GetChildCount();
         for (int i = 0; i < childCount; i++)
         {
-            ScanSubtree(root.GetChild(i), guestSubtree, in eye, planes, ref total, ref hidden, ref distCulled, ref frustumCulled, ref passed);
+            ScanSubtree(root.GetChild(i), guestSubtree, hizActive, in eye, planes, ref total, ref hidden, ref distCulled, ref frustumCulled, ref passed);
         }
     }
 
@@ -659,7 +689,7 @@ public static partial class Engine_CullingAudit
         }
 
         _lastProcessedAuditGen = Engine_VisibilityOracle.AuditGeneration;
-        var leaks = new List<LeakEntry>(25);
+        _leaksScratch.Clear();
         _leakAabbScratch.Clear();
         _visibleAuditAabbScratch.Clear();
         _lastKnownOccludedIds.Clear();
@@ -697,9 +727,9 @@ public static partial class Engine_CullingAudit
                 _leakAabbScratch.Add(c.WorldBounds);
             }
 
-            if (leaks.Count < 25)
+            if (_leaksScratch.Count < 25)
             {
-                leaks.Add(new LeakEntry(
+                _leaksScratch.Add(new LeakEntry(
                     c.Name,
                     c.Category,
                     c.DistanceMetres,
@@ -709,7 +739,7 @@ public static partial class Engine_CullingAudit
             }
         }
 
-        _topLeaks = leaks.ToArray();
+        _topLeaks = _leaksScratch.Count == 0 ? Array.Empty<LeakEntry>() : _leaksScratch.ToArray();
         _summary = _summary with
         {
             BehindWallLeaks = leakCount,
@@ -747,9 +777,11 @@ public static partial class Engine_CullingAudit
         _leakImmediateMesh.ClearSurfaces();
         _leakImmediateMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
 
-        Vector3 refEye = Engine_VisibilityOracle.TryGetViewEye(0, out Vector3 eye)
-            ? eye
-            : (_boundCamera is not null && GodotObject.IsInstanceValid(_boundCamera) ? _boundCamera.GlobalPosition : Vector3.Zero);
+        Vector3 refEye = (_freezeFreeCamActive && _freezeFreeCam is not null && GodotObject.IsInstanceValid(_freezeFreeCam))
+            ? _freezeFreeCam.GlobalPosition
+            : (Engine_VisibilityOracle.TryGetViewEye(0, out Vector3 eye)
+                ? eye
+                : (_boundCamera is not null && GodotObject.IsInstanceValid(_boundCamera) ? _boundCamera.GlobalPosition : Vector3.Zero));
         float maxRangeSq = _boxRangeMetres * _boxRangeMetres;
 
         if (_showLeakBoxes)
@@ -1024,6 +1056,9 @@ public static partial class Engine_CullingAudit
         _lastVisTicks = 0;
         _needsFreezeSnapshot = false;
         RestoreFrozenVisibilitySnapshot();
+        _occludedStreaks.Clear();
+        _nodeNameCache.Clear();
+        _leaksScratch.Clear();
         _lastKnownOccludedIds.Clear();
         _frozenHiddenIds.Clear();
         _leakAabbScratch.Clear();
