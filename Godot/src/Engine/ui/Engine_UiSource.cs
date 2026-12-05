@@ -116,10 +116,13 @@ public abstract class Engine_UiSource
 	/// <summary>The title's XDBF resource, or null before the module has launched.</summary>
 	public virtual byte[]? GetTitleXdbf() => null;
 
-	/// <summary>States the unlocked set (ids with unlock FILETIMEs) for the guest's own enumerator.</summary>
-	public virtual void SetAchievementUnlocks(uint[] ids, ulong[] unlockFiletimes)
+	/// <summary>States every save's unlocked set (<c>save\tid:filetime,...</c> lines) for the guest's per-user enumerator.</summary>
+	public virtual void SetSaveAchievementUnlocks(string table)
 	{
 	}
+
+	/// <summary>The guest's adoption points' bindings newer than <paramref name="afterSerial"/>.</summary>
+	public virtual System.Collections.Generic.List<Engine_UiModel.AchievementBinding> GetAchievementBindings(ulong afterSerial) => new();
 
 	/// <summary>How many times the guest has called `XamShowAchievementsUI` this session.</summary>
 	public virtual uint GetAchievementsUiRequests() => 0;
@@ -142,6 +145,20 @@ public abstract class Engine_UiSource
 
 	/// <summary>Asks for a front-end action by name.</summary>
 	public virtual uint PostFrontEndAction(string name) => 0;
+
+	/// <summary>
+	/// The player (1 or 2) whose pad drove the press a lever answers. The guest hands every screen,
+	/// modal and box handler this number as r5: its GUI input object's vf+16 (player one's
+	/// `sub_822A4E38`: 2 on an online joiner, else 1; local player two's `sub_828EDC88`: 2), read
+	/// at 0x82404A90 (modal router) and 0x82404AC4 (box chain). 1 where no co-op exists.
+	/// </summary>
+	public virtual int ActingPlayer => 1;
+
+	/// <summary>Posts `lever:&lt;player&gt;:rest` with <see cref="ActingPlayer"/>.</summary>
+	public uint PostPlayerLever(string lever, string rest) => PostFrontEndAction(PlayerLever(lever, ActingPlayer, rest));
+
+	/// <summary>`lever:&lt;player&gt;:rest` — the form of every lever that carries the acting player.</summary>
+	public static string PlayerLever(string lever, int player, string rest) => $"{lever}:{player}:{rest}";
 
 	/// <summary>
 	/// Answers the guest's menu box: 0 cancels, 1..N pick that option. Runs the guest's commit
@@ -181,8 +198,8 @@ public abstract class Engine_UiSource
 	/// </summary>
 	public uint DisplayBoxAction(BoxAction action) =>
 		DisplayBoxAddress() is var box && box != 0
-			? PostFrontEndAction($"BoxAction:{(int)action}@{box:X8}")
-			: PostFrontEndAction($"BoxAction:{(int)action}");
+			? PostPlayerLever("BoxAction", $"{(int)action}@{box:X8}")
+			: PostPlayerLever("BoxAction", $"{(int)action}");
 
 	/// <summary>One action code to the current in-game screen's own input method.</summary>
 	public virtual uint ScreenAction(uint code) => 0;

@@ -116,6 +116,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "coop_camera.h"
 #include "core/mouse_look_common.h"
 #include "core/payload_bridge.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -1105,9 +1106,9 @@ void AfterCameraUpdate(PPCContext& ctx, uint8_t* base, uint32_t manager) {
 
     if (update.draw == kModeOrbit) {
       // The camera looks at RollingFocalPos from its placed position: the turn's vertical axis
-      // lies on the level line of sight, this far out. The position is the camera the view feed
-      // last stated (view_feed.cpp, the manager's final block each high-frequency step); the
-      // focus moves metres per second, so last step's camera places the pivot to within the
+      // lies on the level line of sight, this far out. The position is the camera the shell last
+      // drew (its rebuild of the manager's block, stated back by RefiiHostStateCamera); the
+      // focus moves metres per second, so last frame's camera places the pivot to within the
       // frame's motion.
       float stated[11];
       float focus[3] = {0.0f, 0.0f, 0.0f};
@@ -1193,9 +1194,14 @@ void StateWheel(const uint8_t* base, uint32_t hero, int32_t mode) {
 }  // namespace refii::fable3::mouselook
 
 // The camera manager's update (r3 the manager): the mouse's turn handed before, its account
-// stated after.
+// stated after. Player two's manager in a couch game (coop_camera_hooks.cpp) takes no mouse: the mouse
+// is player one's.
 REX_EXTERN(rex_CameraManager_Update) {
   const uint32_t manager = ctx.r3.u32;
+  if (manager != 0u && manager == refii::fable3::coopcam::PartnerManagerTicking()) {
+    __imp__rex_CameraManager_Update(ctx, base);
+    return;
+  }
   BeforeCameraUpdate(ctx, base, manager);
   __imp__rex_CameraManager_Update(ctx, base);
   AfterCameraUpdate(ctx, base, manager);

@@ -18,12 +18,56 @@ public sealed class Fable3Input : GameTitleInput
 {
 	public static Fable3Input Instance { get; } = new();
 
-	/// <summary>Per pad: buttons hidden from the guest until they are released.</summary>
-	private readonly uint[] _held = new uint[4];
-	private readonly bool[] _holdNext = new bool[4];
+	/// <summary>
+	/// Per pad: the buttons hidden from the guest until they are released — those down when the
+	/// world got the input back from anything that had it (<see cref="WorldHasInput"/>: a guest
+	/// screen, box or menu, a map, one of ours), and after the host's text entry and boxes.
+	/// </summary>
+	private readonly Refii.Core.Engine_HandBackHold _handBack = new(4);
+
+	/// <summary>The HUD's levers, made from each pad as it is published to the guest (<see cref="Fable3HudInput"/>).</summary>
+	private readonly Fable3HudInput _hud = new();
+	private readonly System.Collections.Generic.List<string> _hudLevers = new();
 
 	public override Published PublishPad(int pad, bool connected, GameInput.PadState seen, GameInput.PadState guest)
 	{
+		Published published = Masked(pad, connected, seen, guest);
+		if (Refii.Host.HostBridge.IsGuestUp)
+		{
+			Fable3UiStatements.TopBoxMessage? top = Fable3UiStatements.TopBox.Current;
+			_hudLevers.Clear();
+			_hud.Step(pad,
+				Fable3HudInput.Mask(published.Packet.Buttons, published.Packet.LeftTrigger, published.Packet.RightTrigger),
+				new Fable3HudInput.Surfaces(Fable3WorldIcons.ChoicesUp, top is { ShowA: true }, top is { ShowY: true },
+					Fable3UiStatements.InteractionPad.Owned, PlayOf(pad), Fable3PointerStatements.GuestHoldsThePad,
+					Fable3HudInput.SanctuaryHolds(Fable3ActingPlayer.OfPad(pad), Fable3GuiWorld.ListUp, Fable3GuiWorld.Player)),
+				_hudLevers,
+				new Fable3HudInput.Thumbs(published.Packet.LeftX, published.Packet.LeftY, published.Packet.RightX,
+					published.Packet.RightY));
+			foreach (string lever in _hudLevers)
+			{
+				Refii.Host.HostBridge.PostFrontEndAction(lever);
+			}
+		}
+
+		return published;
+	}
+
+	/// <summary>The pad as the guest is to see it, behind this title's masks.</summary>
+	private Published Masked(int pad, bool connected, GameInput.PadState seen, GameInput.PadState guest)
+	{
+		// THE HAND-BACK MASK, for every surface at once: a button that went down while anything but
+		// the world had the input is not the world's when the world has it again (Engine_HandBackHold).
+		// Followed before every mask below, so a surface that returns early is still a hand-back.
+		_handBack.Follow(WorldHasInput);
+
+		// A NETWORK TOAST TAKES BACK while it stands, in the world (as the mods' wheel takes it only while
+		// something is on it): Back opens the Invitations to answer it, and the game does not see that Back.
+		if (TakeBackForInvitations(pad, guest.Buttons))
+		{
+			return new(new GameControllerPacket(pad, connected, 0u, 0u, 0u, 0, 0, 0, 0), guest.Buttons, 0u, 0u);
+		}
+
 		// The mods' wheel (Fable3BoxesModWheel): Back while it has it, the whole pad while it stands.
 		if (Fable3Boxes.FollowModWheel(ModPlayer(pad), ref guest, WorldHasInput))
 		{
@@ -42,16 +86,14 @@ public sealed class Fable3Input : GameTitleInput
 			return new(new GameControllerPacket(pad, connected, 0u, 0u, 0u, 0, 0, 0, 0), guest.Buttons, 0u, 0u);
 		}
 
-		if (_holdNext[pad])
-		{
-			_holdNext[pad] = false;
-			_held[pad] = guest.Buttons;
-		}
+		uint hidden = _handBack.Hidden(pad, guest.Buttons);
+		guest.Buttons &= ~hidden;
+		guest.PhysicalButtons &= ~hidden;
+		guest.OtherButtons &= ~hidden;
 
-		_held[pad] &= guest.Buttons;
-		guest.Buttons &= ~_held[pad];
-		guest.PhysicalButtons &= ~_held[pad];
-		guest.OtherButtons &= ~_held[pad];
+		// The world map's buttons are Godot's levers, as the map's owner (Fable3MapInput) — player one's
+		// hands when the owner has no pad here; the pad stays published for the map's analog actions.
+		Fable3MapInput.Drive(pad, connected, guest.Buttons, lever => Refii.Host.HostBridge.PostFrontEndAction(lever));
 
 		// The mouse's pick on a guest menu, walked by the guest's own cursor (Fable3PointerSteps).
 		if (pad == 0)
@@ -69,26 +111,82 @@ public sealed class Fable3Input : GameTitleInput
 			}
 		}
 
+		// The Sanctuary's pad is Godot's: its presses become `guiworld:` levers (the guest's pad reaches
+		// the mode's handlers and is answered there without a consequence, interaction_guiworld.cpp) —
+		// only while nothing of the guest's is ahead of the mode (Fable3HudInput.SanctuaryTakesPad); a
+		// pad not fed starts again from what it holds, with no edge.
+		if (Fable3HudInput.SanctuaryTakesPad(Fable3GuiWorld.Up, Fable3ScreenBoxes.Showing, Fable3PointerStatements.GuestHoldsThePad))
+		{
+			Fable3GuiWorld.Feed(pad, guest);
+		}
 		return base.PublishPad(pad, connected, seen, guest);
 	}
 
-	public override void HoldUntilReleased()
+	/// <summary>
+	/// Guest pad 0 is player one's and pad 1 the local player two's (<see cref="Fable3ActingPlayer"/>):
+	/// the mods' claims and presses, the pad chords, the remap and the mods' wheel follow it, and the
+	/// host surfaces read that pad for player two (GameInput.PadOfPlayer).
+	/// </summary>
+	public override int ModPlayer(int pad) => Fable3ActingPlayer.LocalOfPad(pad);
+
+	public override void HoldUntilReleased() => _handBack.HoldAll();
+
+	/// <summary>Per pad: Back was down last frame, so only its press opens the Invitations.</summary>
+	private readonly bool[] _backWas = new bool[4];
+
+	/// <summary>
+	/// Back pressed by a local player while a network notice is on the toast and the world has the input: the
+	/// Invitations open (<see cref="Fable3Invitations"/>). True on that press; the surface then has the pad.
+	/// </summary>
+	private bool TakeBackForInvitations(int pad, uint buttons)
 	{
-		for (int pad = 0; pad < _holdNext.Length; ++pad)
+		bool back = (buttons & GameInput.Back) != 0;
+		bool was = pad >= 0 && pad < _backWas.Length && _backWas[pad];
+		if (pad >= 0 && pad < _backWas.Length)
 		{
-			_holdNext[pad] = true;
+			_backWas[pad] = back;
 		}
+
+		if (!back || was || !Fable3Achievements.NoticeUp || !WorldHasInput || ModPlayer(pad) is not (1 or 2))
+		{
+			return false;
+		}
+
+		Fable3Invitations.Open();
+		_handBack.HoldAll();
+		return true;
 	}
 
 	/// <summary>
-	/// The world has the input in play with nothing of the guest's or ours over it: the HUD root at
-	/// state 2 is the guest's own word that a box-manager screen has the pad (every box's Show hides
-	/// it through sub_825C1CB0, its hide shows it through sub_825C1D28; `@Hud.Root`) — Options among
-	/// them. Under one the keys take their menu meanings and the cursor is free for the menus.
+	/// The world has the input in play with nothing of the guest's or ours over it — THE gate of every
+	/// world lever (<see cref="Fable3HudInput"/>). The guest's own words that one of its surfaces has
+	/// the pad (<see cref="Fable3PointerStatements"/>): the UI mode on top of the presented game (a
+	/// box's pause form, the menu box, the save menu), the GUI's pause (a GUI screen: the epilogue,
+	/// the credits) and a box's hold on the heroes ("DisBox", the tail of its Show). The HUD root at state 2 (`@Hud.Root`,
+	/// TU3 sub_824CD7E8 / disc sub_825C1CB0) stays a term: 17 Shows make that call, some with neither
+	/// hold (the box types 5..8 hold nothing). Under any of them the keys take their menu meanings and
+	/// the cursor is free for the menus (<see cref="Refii.Ui.Engine_UiPointer.Free"/>). An interaction
+	/// list with the stick (<see cref="Fable3InteractionList.HasPad"/>) is one more.
 	/// </summary>
-	public override bool WorldHasInput => base.WorldHasInput && !Fable3Elements.HudHidden && !Fable3MapTable.Presented &&
+	public override bool WorldHasInput => WorldHasInputBesidesTheLists && !Fable3InteractionList.HasPad;
+
+	/// <summary><see cref="WorldHasInput"/> without its last term, a list with the stick: the terms that hold every player's pad.</summary>
+	private bool WorldHasInputBesidesTheLists => base.WorldHasInput && !Fable3PointerStatements.GuestHoldsThePad &&
+		!Fable3Elements.HudHidden && !MapHasInput &&
 		!Fable3Keyboard.IsOpen && !Fable3HostOptions.IsOpen && !Fable3Boxes.RefiiUp && !Fable3Boxes.ModMenuUp &&
 		!Refii.Mods.ModScreen.Owned;
+
+	/// <summary>
+	/// The world has guest pad <paramref name="pad"/>'s player's input (<see cref="Fable3HudInput.PlayOf"/>): as
+	/// <see cref="WorldHasInput"/>, except that a Sanctuary list standing for the OTHER player takes nothing of
+	/// this one's — both players are principals.
+	/// </summary>
+	private bool PlayOf(int pad) => Fable3HudInput.PlayOf(Fable3ActingPlayer.OfPad(pad), WorldHasInputBesidesTheLists,
+		Fable3InteractionList.HasPad, Fable3GuiWorld.ListUp,
+		Fable3UiStatements.InteractionListUp && Fable3UiStatements.InteractionList.Count > 0, Fable3GuiWorld.Player);
+
+	/// <summary>The seat's player's own play rule (<see cref="PlayOf"/>): a list standing for the other player holds nothing of theirs.</summary>
+	public override bool MenuHolds(int seat) => !PlayOf(Fable3ActingPlayer.PadOf(seat));
 
 	public override bool PointerOverlay => Fable3Keyboard.IsOpen || Fable3HostOptions.IsOpen;
 
@@ -97,7 +195,13 @@ public sealed class Fable3Input : GameTitleInput
 	/// the map has the pad, its cursor on the left stick (GameActionWorldMapMoveCursorXBOX, InputType 4),
 	/// so the mouse drives that stick and the keys take the map's meanings.
 	/// </summary>
-	public override bool MapUp => Fable3MapTable.Presented && !Fable3Keyboard.IsOpen && !Fable3HostOptions.IsOpen;
+	public override bool MapUp => MapHasInput && !Fable3Keyboard.IsOpen && !Fable3HostOptions.IsOpen;
+
+	/// <summary>
+	/// A presented map table reads the input — unless it is the world map's scene left standing after
+	/// its game mode was popped (<see cref="Fable3MapTable.Stranded"/>), which nothing reads.
+	/// </summary>
+	private static bool MapHasInput => Fable3MapTable.Presented && !Fable3MapTable.Stranded;
 
 	/// <summary>Expression choices take the keys only while the world has the input: a screen over them has its own.</summary>
 	public override bool ChoicesUp => Fable3WorldIcons.ChoicesUp && WorldHasInput;
@@ -147,6 +251,21 @@ public sealed class Fable3Input : GameTitleInput
 		new("camera_mode", "V", "Toggle the camera mode (right stick click).") { Press = KeyPress.RightThumb, When = KeyContext.Play },
 		new("nickname", "Backspace", "The Back button: change your nickname; in co-op, return to the host.")
 			{ Press = KeyPress.Back, When = KeyContext.Play },
+		// TWO FUNCTIONS THE PC BUILD PUTS ON KEYS AND THE 360 SCHEME DOES NOT BIND (GameControlsPC:
+		// `QuickSavePC`, `ToggleSafetyMode`), each run on the 360 guest's own function
+		// (Fable3/src/hooks/src/pc_extras.cpp). The keys are ours: the PC's F5 is this host's
+		// performance overlay and its Backspace is the Back button here. The key is player one's (the
+		// keyboard is player one's device); each also takes a pad chord, unbound by default, which acts
+		// for the player whose pad pressed it (GameInput.PadActions.cs).
+		new("quick_save", "F9", "Save the game now, where the game allows a save.")
+			{ Press = KeyPress.HostAction, HostAction = Fable3PcExtras.QuickSave(Fable3ActingPlayer.One), When = KeyContext.Play,
+				PadBindable = true, HostActionFor = Fable3PcExtras.QuickSave },
+		new("safety_mode", "G", "Turn the safety on or off: with it on, your attacks cannot hurt the innocent.")
+			{ Press = KeyPress.HostAction, HostAction = Fable3PcExtras.Safety(Fable3ActingPlayer.One), When = KeyContext.Play,
+				PadBindable = true, HostActionFor = Fable3PcExtras.Safety },
+		// The PC's `LiteMenuPause` (P): the host stops stepping the simulation (Fable3LitePause reads it).
+		new(Fable3LitePause.Action, "P", "Pause the game where it stands (not online). Press again to go on.")
+			{ Press = KeyPress.None, PadBindable = true },
 		new("photo_mode", "F11", "Open or close Photo Mode (L3 + R3 on controller).") { Press = KeyPress.PhotoMode },
 		new("pause", "Escape", "The Sanctuary (Start). Escape is back in menus.") { Press = KeyPress.Pause },
 		// Fable III PC: F1 right, F2 left, F3 down, F4 up (`GUIRightPC` 59, `GUILeftPC` 60, `GUIDownPC` 61,

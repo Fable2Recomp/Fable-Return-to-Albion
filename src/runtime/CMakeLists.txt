@@ -45,6 +45,8 @@ add_library(refii_runtime SHARED
     ${REFII_RUNTIME_ROOT}/src/core/coop_consent.cpp
     # The names the game shows for players, by RexNet's rule.
     ${REFII_RUNTIME_ROOT}/src/core/coop_names.cpp
+    # Refii's co-op channel told that the peer left the title's session.
+    ${REFII_RUNTIME_ROOT}/src/core/coop_channel.cpp
     # The host's asset reader: Godot's bank reads, called by the payload.
     ${REFII_RUNTIME_ROOT}/src/core/host_asset_reader.cpp
     # The movie the guest states: a title's Bink hooks write it, the host bridge's movie
@@ -60,6 +62,8 @@ add_library(refii_runtime SHARED
     # The camera a title states and the host's world-build hold, between its hooks and its
     # host bridge.
     ${REFII_RUNTIME_ROOT}/src/core/stated_view.cpp
+    # Player two's camera's fades, stated by the core camera chunk, drawn in player two's half.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_camera_fade.cpp
     # The world a title states between its hooks and its host bridge: its levels' up and down,
     # its effects by handle, its decals.
     ${REFII_RUNTIME_ROOT}/src/core/stated_world.cpp
@@ -75,6 +79,8 @@ add_library(refii_runtime SHARED
     # The HUD element registries (texts, meters, pulsers), the screen fade and the aim reticules a
     # title states.
     ${REFII_RUNTIME_ROOT}/src/core/stated_hud.cpp
+    # The HUD sprites a title states: each owner's screen sprites as its draw pass posted them.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_hud_sprites.cpp
     # The loading screen, the game mode stacks and GUI screen, and the installed cultures a title
     # states for the shell.
     ${REFII_RUNTIME_ROOT}/src/core/stated_game_state.cpp

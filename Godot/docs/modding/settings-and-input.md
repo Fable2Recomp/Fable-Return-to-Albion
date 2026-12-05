@@ -107,6 +107,7 @@ game scopes it `<mod>.<action>`:
 | `touch` | optional: how a touchscreen presses it — a pill of its own, or a caption on the on-screen button it is bound to (see [On a touchscreen](#on-a-touchscreen)); its text is a `{KEY}` like `label` |
 | `wheel` | optional: puts the action on the controller's [mod wheel](#the-controllers-mod-wheel), showing its `label` (`true`) or this text |
 | `wheel_icon` | optional: the picture on its wedge, a PNG the mod ships (128 by 128, transparent) or a game texture |
+| `wheel_players` | optional: the players whose wheel offers it — `1`, `2` or `[1, 2]` (the default, both). An entry your mod acts on for one player only is left off the other's wheel (an online joiner's own player is player two), and their page closes up over it |
 
 - A list field also takes a single string.
 - An action with nothing bound is ignored with a warning.
@@ -151,15 +152,55 @@ pad, or a key (`Shift`, `Alt`, …) on the keyboard. While a chord's modifier is
 keyboard reads player 1's pad for its trigger); a key chord gates the keyboard alone. The chord is
 not rebound; the keys and buttons under it are, as usual.
 
+### Whose device is it
+
+A Godot script that reads input itself (`_input`, `_unhandled_input`) sees every device on the machine.
+For a screen it opens for one player, read only that player's:
+
+```gdscript
+func _input(event: InputEvent) -> void:
+	if host.input_player(event) != player:   # player two's pad never drives player one's screen
+		return
+```
+
+`host.pad_device(p)` is the joypad (`InputEvent.device`) that drives player p on this machine, -1 for
+none (p is played on the other machine, or has no pad now); `host.keyboard_player()` is the player
+the first pad, the keyboard, the mouse and the touchscreen are (player two on an online joiner, else
+player one); `host.input_player(event)` answers the player an event is from (0 for a joypad that drives
+nobody). Lua has no InputEvents: a Lua mod hears its actions per player (`input_action`'s `player`).
+
 ### The controller's mod wheel
 
 Actions with `wheel` appear on a wheel a controller opens with Back, each taking the next free wedge in
 load order. The stick points, A chooses, B or Back closes, and LB and RB turn the page. Every player
 has one: player one's pad (online, each machine's own player) and local co-op player two's pad, each
 with its own page. Choosing a wedge sends the action's `input_action` press and release for the
-player who chose it, as their own button would, so a handler needs nothing new. An action may have `wheel` and nothing else bound. Close and the Dog wedge stay the game's, and
-the top wedge is Photo Mode on every page, so a page holds five mod entries around it. On the keyboard
-or a touchscreen Back holds the expression wheel as usual.
+player who chose it, as their own button would, so a handler needs nothing new. An action may have `wheel` and nothing else bound. An entry
+your mod acts on for one player only states `wheel_players` (`1` or `2`): the other player's wheel leaves it out, so no
+wedge there chooses nothing. Close and the Dog wedge stay the game's, and
+the top wedge is Photo Mode on every page, so alone a page holds five mod entries around it. In co-op
+the core's Go to Partner stands beside it (north-west) on each player's wheel, so a page holds four, and
+the mod entries run on past every core wedge: an entry after the north-west one sits one wedge further
+round (and may move to the next page) in co-op than alone. Fable III's wheel has no core wedge: six a page. On the keyboard or a touchscreen Back holds the
+expression wheel as usual: there Photo Mode is its own key (F11) and Go to Partner its own (P, in play). A
+mods' wheel opened from a pad stays open when the keyboard or mouse is picked up — the mouse points, the
+interact key (E) or a left click chooses.
+
+The wheel is the game's, so the game may refuse it: while a look-at or target lock holds, the hero is knocked
+out or out of the world, or the hero is in a mode that is not a walking one. Each refused ask raises
+`wheel_refused` for the player who asked. If your mod's own state is the cause — a lock it holds sticky, a mode
+it pushed — end it for that player in the handler and set `e.ask_again = true` (Godot: `on_verdict`); the core
+then asks the game again for up to ten guest ticks, and the wheel opens once the game lets it, while the player
+is still asking. Souls Combat does this for its lock: asking for the wheel ends the lock.
+
+```lua
+Refii.on("wheel_refused", function(e)
+	if e.reason == 1 and MyLockHolds(e.player) then
+		EndMyLock(e.player)
+		e.ask_again = true
+	end
+end)
+```
 
 ```json
 { "toggle": { "label": "Skateboard on or off", "keys": ["K"], "wheel": "{SKATE_TOUCH_TOGGLE}", "wheel_icon": "art/gui/wheel/skateboard.png" } }
@@ -175,6 +216,13 @@ too — and a chord's modifier goes with it while the chord is held (claim an LT
 does not see LT while LT + the button is down, so the lock-on does not fire under your chord). Your
 own `input_action` events still fire; the guest's edge detection never sees a release it was not
 shown a press for.
+
+A MENU ALWAYS GETS THE BUTTONS. While a player has a menu or a box up — the pause book, any of the
+game's or Refii's screens and lists, a message or question box, a mod's own menu — that player's
+claims (and presses, below) are suspended: the buttons reach the menu as if nothing were claimed,
+and the claims come back by themselves when it closes. It is per player: player two's pause book
+leaves player one's claims standing. The mod wheel is not a menu here. You need not release a claim
+around a menu yourself.
 
 | Surface | Call |
 |---|---|
@@ -198,8 +246,8 @@ end)
 The mirror of a claim: a PRESS puts a pad button down on a player's pad. Godot ORs it into that
 player's pad state after the claims are withheld — on both pad paths, so player two's pad as well
 as player one's — and the guest reads it as the player's own pad. It is a scripted source, not a
-device, so it reaches the guest whether the window has focus or not, and a menu that owns the
-game's buttons masks it as it masks the devices. Never fake a key event (`Input.parse_input_event`)
+device, so it reaches the guest whether the window has focus or not; while that player has a menu
+or a box up the press is suspended, as the claims are, and held presses come back when it closes. Never fake a key event (`Input.parse_input_event`)
 instead: that is player one's keyboard only, lost without focus.
 
 | Surface | Hold / release | Tap |

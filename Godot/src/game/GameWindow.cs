@@ -160,36 +160,8 @@ public partial class GameWindow : Node
 		{
 			DisplayServer.WindowSetTitle(Engine_Title.Active.RemakeName, Main);
 			Engine_TitleIcon.Apply();
-			DisplayServer.WindowSetSize(settings.Size, Main);
-
-			// Centre on the configured monitor; an out-of-range index falls back to the primary.
-			int monitor = settings.Monitor < DisplayServer.GetScreenCount() ? settings.Monitor : 0;
-			Vector2I screen = DisplayServer.ScreenGetSize(monitor);
-			Vector2I effectiveUiSize = settings.Fullscreen && screen.X > 0 && screen.Y > 0 ? screen : settings.Size;
-			Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(effectiveUiSize.X, effectiveUiSize.Y);
-			DisplayServer.WindowSetPosition(
-				((screen - settings.Size) / 2) + DisplayServer.ScreenGetPosition(monitor), Main);
-
-			if (settings.Fullscreen)
-			{
-				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen, Main);
-			}
-			else
-			{
-				// The shell came up minimised so the launcher's blank scene never flashed; the
-				// game's window has to undo that.
-				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed, Main);
-			}
-
+			Vector2I screen = ApplyWindowShape(root, settings);
 			DisplayServer.WindowMoveToForeground(Main);
-
-			root.ContentScaleMode = Window.ContentScaleModeEnum.Disabled;
-			root.ContentScaleAspect = Window.ContentScaleAspectEnum.Ignore;
-			root.ContentScaleSize = settings.Size;
-			root.Size = settings.Size;
-
-			DisplayServer.WindowSetFlag(
-				DisplayServer.WindowFlags.Borderless, settings.Borderless, Main);
 			initialWindowSize = settings.Fullscreen && screen.Y > settings.Size.Y ? screen : root.Size;
 		}
 		else
@@ -563,7 +535,7 @@ public partial class GameWindow : Node
 		Engine_UiModel.FrontEndScreen screen = Engine_UiModel.FrontEndScreen.None;
 		bool canPressA = false;
 		bool found = useStartup && HostBridge.TryGetFrontEnd(
-			out screen, out _, out canPressA, out _, out _, out _);
+			out screen, out _, out canPressA, out _);
 		bool guiUp = HostBridge.FrontEndGuiIsUp;
 
 		if (_ui.IsRevealed)
@@ -785,79 +757,32 @@ public partial class GameWindow : Node
 	{
 		TraceLevelLoad();
 
-		if (HostBridge.TryGetAbiVersion() is null ||
-			!HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen,
-				out uint state, out bool canPressA, out uint cursor,
-				out int sceneSlide, out _))
+		if (HostBridge.TryGetAbiVersion() is null)
 		{
 			return;
 		}
 
-		// Called every frame: a widget changing state does not show up in the screen-level
-		// fields below, and FollowGuest is a no-op when the live slide table has not moved.
-		_ui?.FollowGuest(screen, sceneSlide);
+		bool up = HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen,
+			out uint state, out bool canPressA, out uint cursor);
 
-		var now = (screen, state, canPressA, cursor);
+		// Every frame, up or not: with the front end gone the screen is None and FollowGuest takes
+		// the built front end down.
+		_ui?.FollowGuest(screen);
+
+		var now = (up, screen, state, canPressA, cursor);
 		if (now == _lastFrontEnd)
 		{
 			return;
 		}
 
 		_lastFrontEnd = now;
-
-		// dword_83496B08 is written by two constructions through the same base (0x8237132C):
-		// the front-end GUI, and a base-only instance from Game_InitDatabases whose
-		// +180/+184/+188 are not screen pointers. The vtable is what tells them apart.
-		string where = string.Empty;
-		if (screen == Engine_UiModel.FrontEndScreen.None &&
-			HostBridge.GetFrontEndRaw() is { } words)
-		{
-			where = $" gui=0x{words[0]:X8} guiVtable=0x{words[9]:X8}" +
-				$" active=0x{words[1]:X8} activeVtable=0x{words[8]:X8}";
-
-			// Say which of the two it is, or every later reader has to know this trap.
-			where += HostBridge.FrontEndGuiIsUp
-				? " (front-end GUI, no screen active)"
-				: " (NOT the front-end GUI — the game has taken it over)";
-		}
-
-		// No slide: the root's +43/+42 of a headless presentation are never written.
-		GD.Print($"[guest-ui] {screen} state={state}" +
-			(screen == Engine_UiModel.FrontEndScreen.Title ? $" canPressA={canPressA}" : $" cursor={cursor}") +
-			where);
-
-		ReportFrontEndInit();
+		GD.Print(!up
+			? "[guest-ui] no front end"
+			: $"[guest-ui] {screen} state={state}" +
+				(screen == Engine_UiModel.FrontEndScreen.Title ? $" canPressA={canPressA}" : $" cursor={cursor}"));
 	}
 
-	/// <summary>
-	/// Says which of the front end's failure modes is in play, on change: never activated,
-	/// activated into a gated-off tick, or ticking with nothing to draw. `InitRan` and
-	/// `TickGatePasses` separate them; see <see cref="HostBridge.FrontEndInit"/> for the bases.
-	/// </summary>
-	private void ReportFrontEndInit()
-	{
-		if (HostBridge.TryGetFrontEndInit() is not { } init)
-		{
-			return;
-		}
-
-		var now = (init.InitRan, init.TickGatePasses, init.Presentation != 0u, init.Stamped);
-		if (now == _lastFrontEndInit)
-		{
-			return;
-		}
-
-		_lastFrontEndInit = now;
-		GD.Print($"[guest-ui] front end: Init {(init.InitRan ? "RAN" : "NEVER RAN")}, " +
-			$"tick gate {(init.TickGatePasses ? "passes" : "BLOCKS the whole front-end frame")} " +
-			$"(logo {init.LogoReady}, button {init.ButtonReady}), " +
-			$"presentation 0x{init.Presentation:X8}, " +
-			$"input stamp {(init.Stamped ? "written" : "never — this is the CONSTRUCTED state")}");
-	}
-
-	private (bool, bool, bool, bool) _lastFrontEndInit = (true, true, true, true);
-
-	private (Engine_UiModel.FrontEndScreen, uint, bool, uint) _lastFrontEnd;
+	private (bool, Engine_UiModel.FrontEndScreen, uint, bool, uint) _lastFrontEnd;
 
 	private static readonly System.Collections.Generic.HashSet<string> RelevantWindowConfigKeys =
 		new(System.StringComparer.OrdinalIgnoreCase)
@@ -1117,6 +1042,93 @@ public partial class GameWindow : Node
 			? configuredMaxFps
 			: (configuredMaxFps > 0 ? System.Math.Min(configuredMaxFps, UnfocusedMaxFps) : UnfocusedMaxFps);
 		return loadCoverHeld ? cap : GameIdlePower.Capped(idleMenuCapped, cap);
+	}
+
+	/// <summary>
+	/// THE WINDOW'S SHAPE from the config: its size, centred on the configured monitor (an
+	/// out-of-range index falls back to the primary), fullscreen or windowed, the root viewport drawn
+	/// 1:1 at the size, the borderless flag. The opening and the in-game Display rows
+	/// (<see cref="ApplyDisplaySettings"/>) both shape it here. Answers the monitor's size.
+	/// </summary>
+	private static Vector2I ApplyWindowShape(Window root, GameWindowSettings settings)
+	{
+		const int Main = (int)DisplayServer.MainWindowId;
+		DisplayServer.WindowSetSize(settings.Size, Main);
+
+		// Centre on the configured monitor; an out-of-range index falls back to the primary.
+		int monitor = settings.Monitor < DisplayServer.GetScreenCount() ? settings.Monitor : 0;
+		Vector2I screen = DisplayServer.ScreenGetSize(monitor);
+		Vector2I effectiveUiSize = settings.Fullscreen && screen.X > 0 && screen.Y > 0 ? screen : settings.Size;
+		Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(effectiveUiSize.X, effectiveUiSize.Y);
+		DisplayServer.WindowSetPosition(
+			((screen - settings.Size) / 2) + DisplayServer.ScreenGetPosition(monitor), Main);
+
+		if (settings.Fullscreen)
+		{
+			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen, Main);
+		}
+		else
+		{
+			// The shell came up minimised so the launcher's blank scene never flashed; the
+			// game's window has to undo that.
+			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed, Main);
+		}
+
+		// AND THE ROOT VIEWPORT DRAWS 1:1, which a child Window gave us for free and the main
+		// window does not.
+		//
+		// `project.godot` sets the base viewport to 1280x760 with `stretch/mode=canvas_items`
+		// — sized for the LAUNCHER, whose chrome needs the extra forty pixels. The game asks
+		// for 1280x720, so the moment it draws into the root instead of its own window that
+		// mismatch is stretched across the frame and everything sits low. Disabling the stretch
+		// makes the viewport match the window exactly, which is what the child window did.
+		// THE BASE SIZE HAS TO MOVE TOO, not just the scale mode.
+		//
+		// `project.godot` sets the base viewport to 1280x760 for the LAUNCHER's chrome. Turning
+		// the stretch off was not enough on its own: the root viewport kept reporting 760 while
+		// the OS window was 720, so the frame was composed 40 rows taller than the window and
+		// everything sat low with the bottom cropped. The run said so plainly — the UI logged
+		// `window=(1280, 760)` against a 720-tall window.
+		//
+		// Set through the root WINDOW rather than DisplayServer: the node's `Size` moves the
+		// viewport and the OS window together, where `DisplayServer.WindowSetSize` moves only
+		// the latter and leaves the viewport on the project's base.
+		root.ContentScaleMode = Window.ContentScaleModeEnum.Disabled;
+		root.ContentScaleAspect = Window.ContentScaleAspectEnum.Ignore;
+		root.ContentScaleSize = settings.Size;
+		root.Size = settings.Size;
+
+		DisplayServer.WindowSetFlag(
+			DisplayServer.WindowFlags.Borderless, settings.Borderless, Main);
+		return screen;
+	}
+
+	/// <summary>
+	/// The Display rows' commit in game (<see cref="Refii.Ui.Engine_UiDisplayOptions"/>): the config
+	/// the launcher's own model just wrote, taken by the open window at once — its shape, then the
+	/// frame cap, vsync and the 3D scale for the new size — as the opening took it.
+	/// </summary>
+	public static void ApplyDisplaySettings()
+	{
+		if (_current is not { } window || !IsInstanceValid(window) || !window.IsInsideTree() ||
+			window.GetTree()?.Root is not { } root || !IsInstanceValid(root))
+		{
+			return;
+		}
+
+		GameWindowSettings settings = GameWindowSettings.Load();
+		GD.Print($"[game] window from the Display rows: {settings}");
+		window._windowSettings = settings;
+		if (window.PlatformHost?.ManagesNativeWindow != true)
+		{
+			ApplyWindowShape(root, settings);
+		}
+
+		Viewport view = window.GetViewport();
+		if (IsInstanceValid(view))
+		{
+			window.ApplyViewportQualityAndVsync(root, view, settings, root.Size, scheduleMailboxSettle: true);
+		}
 	}
 
 	private void UpdateEffectiveMaxFps()

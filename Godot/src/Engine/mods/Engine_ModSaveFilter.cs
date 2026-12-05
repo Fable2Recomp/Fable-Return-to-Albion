@@ -24,7 +24,8 @@ namespace Refii.Mods;
 /// Removing an item shifts every unit index after it, so the modifiers are rewritten against the
 /// kept list; a modifier whose item went is held with the item and restored pointing at it.
 /// Every entity in the world is filtered (a chest can hold a mod's item too); the HERO's removals
-/// (UniqueID {1,0}) are the ones held for restore.
+/// (UniqueID {1,0}) are held as the hold's own items, every other entity's under its UniqueID
+/// (<see cref="SaveSidecar.HeldEntity"/>), and each goes back to the entity it came from.
 /// </remarks>
 public static class ModSaveFilter
 {
@@ -36,8 +37,8 @@ public static class ModSaveFilter
 
 	/// <summary>
 	/// Removes every item, modifier and weapon id among <paramref name="records"/> from every entity
-	/// of <paramref name="stream"/>; the hero's removals come back in the result. Nothing is
-	/// removed when <paramref name="records"/> is empty.
+	/// of <paramref name="stream"/>; the removals come back in the result, the hero's as its items and
+	/// every other entity's under its UniqueID. Nothing is removed when <paramref name="records"/> is empty.
 	/// </summary>
 	public static SaveSidecar.HeldRecords Filter(SaveStream stream, ISet<uint> records)
 	{
@@ -54,6 +55,12 @@ public static class ModSaveFilter
 			{
 				continue;
 			}
+
+			// Where this entity's removals are held: the hero's as the hold's own, another's under its UniqueID.
+			SaveSidecar.HeldEntity? other = !hero && Uid(entity) is { } owner
+				? new SaveSidecar.HeldEntity { Game = owner.Game, Editor = owner.Editor }
+				: null;
+			SaveSidecar.HeldRecords? into = hero ? held : other?.Held;
 
 			SaveNode? inventory = Component(components, InventoryHash);
 			SaveNode? modifiers = Component(components, ModifierHash);
@@ -82,10 +89,7 @@ public static class ModSaveFilter
 					{
 						removedUnits.Add((unit, count, child, record));
 						removed += count;
-						if (hero)
-						{
-							held.Inventory.Add(child);
-						}
+						into?.Inventory.Add(child);
 					}
 					else
 					{
@@ -116,10 +120,7 @@ public static class ModSaveFilter
 					var gone = removedUnits.Find(r => index >= r.First && index < r.First + r.Count);
 					if (gone.Item is not null)
 					{
-						if (hero)
-						{
-							held.Worn.Add((gone.Record, child));
-						}
+						into?.Worn.Add((gone.Record, child));
 
 						continue;
 					}
@@ -146,8 +147,8 @@ public static class ModSaveFilter
 				{
 					if (field.Text is uint id && id != 0u && records.Contains(id))
 					{
-						if (hero && field.Name == "LastMeleeWeaponID") held.Melee = id;
-						if (hero && field.Name == "LastRangedWeaponID") held.Ranged = id;
+						if (into != null && field.Name == "LastMeleeWeaponID") into.Melee = id;
+						if (into != null && field.Name == "LastRangedWeaponID") into.Ranged = id;
 						field.Text = 0u;
 					}
 
@@ -161,15 +162,21 @@ public static class ModSaveFilter
 					}
 				}
 			}
+
+			if (other is { Held.IsEmpty: false })
+			{
+				held.Entities.Add(other);
+			}
 		}
 
 		return held;
 	}
 
 	/// <summary>
-	/// Puts <paramref name="held"/> back on the hero: the items appended to the inventory, the
-	/// worn modifiers re-pointed at them, the weapon ids restored where the slot is empty.
-	/// False when the stream has no hero to give them to.
+	/// Puts <paramref name="held"/> back on the hero, and each other entity's part on the entity with
+	/// its UniqueID (one no longer in the world has nothing to take it back): the items appended to the
+	/// inventory, the worn modifiers re-pointed at them, the weapon ids restored where the slot is empty.
+	/// False when the stream has no hero to give the hero's part to.
 	/// </summary>
 	public static bool Restore(SaveStream stream, SaveSidecar.HeldRecords held)
 	{
@@ -179,11 +186,25 @@ public static class ModSaveFilter
 		}
 
 		SaveNode? hero = entities.All("Entity").FirstOrDefault(IsHero);
-		if (hero?.Child("EntityComponents") is not { } components)
+		if (hero?.Child("EntityComponents") is not { } components || !RestoreInto(components, held))
 		{
 			return false;
 		}
 
+		foreach (SaveSidecar.HeldEntity other in held.Entities)
+		{
+			SaveNode? owner = entities.All("Entity").FirstOrDefault(e => Uid(e) is { } id && id.Game == other.Game && id.Editor == other.Editor);
+			if (owner?.Child("EntityComponents") is { } theirs)
+			{
+				RestoreInto(theirs, other.Held);
+			}
+		}
+
+		return true;
+	}
+
+	private static bool RestoreInto(SaveNode components, SaveSidecar.HeldRecords held)
+	{
 		SaveNode? inventory = Component(components, InventoryHash);
 		if (inventory is null && held.Inventory.Count != 0)
 		{
@@ -346,6 +367,67 @@ public static class ModSaveFilter
 	// ---------------------------------------------------------------- a kit's hero
 
 	// ---------------------------------------------------------------- helpers
+
+	private static (uint Game, uint Editor)? Uid(SaveNode entity) =>
+		entity.Child("UniqueID") is { } uid && uid.Child("UIDGameID")?.Text is uint game && uid.Child("UIDEditorID")?.Text is uint editor
+			? (game, editor)
+			: null;
+
+	/// <summary>The part of <paramref name="held"/> among <paramref name="records"/> (one mod's share of a hold).</summary>
+	public static SaveSidecar.HeldRecords Part(SaveSidecar.HeldRecords held, ISet<uint> records)
+	{
+		var part = new SaveSidecar.HeldRecords();
+		foreach (SaveNode item in held.Inventory)
+		{
+			if (item.Child("RecordID")?.Text is uint r && records.Contains(r)) part.Inventory.Add(item);
+		}
+
+		foreach ((uint record, SaveNode modifier) in held.Worn)
+		{
+			if (records.Contains(record)) part.Worn.Add((record, modifier));
+		}
+
+		if (records.Contains(held.Melee)) part.Melee = held.Melee;
+		if (records.Contains(held.Ranged)) part.Ranged = held.Ranged;
+		foreach (SaveSidecar.HeldEntity other in held.Entities)
+		{
+			SaveSidecar.HeldRecords theirs = Part(other.Held, records);
+			if (!theirs.IsEmpty) part.Entities.Add(new SaveSidecar.HeldEntity { Game = other.Game, Editor = other.Editor, Held = theirs });
+		}
+
+		if (held.FailQuest is { } failQuest && Part(failQuest, records) is { IsEmpty: false } fromFailQuest)
+		{
+			part.FailQuest = fromFailQuest;
+		}
+
+		return part;
+	}
+
+	/// <summary>An earlier hold of the same mod kept with a new one: its items first, its weapon ids where the new one has none.</summary>
+	public static void Merge(SaveSidecar.HeldRecords into, SaveSidecar.HeldRecords before)
+	{
+		into.Inventory.InsertRange(0, before.Inventory);
+		into.Worn.InsertRange(0, before.Worn);
+		if (into.Melee == 0) into.Melee = before.Melee;
+		if (into.Ranged == 0) into.Ranged = before.Ranged;
+		into.Entities.InsertRange(0, before.Entities);
+		if (before.FailQuest is { } failQuest)
+		{
+			if (into.FailQuest is null) into.FailQuest = failQuest;
+			else Merge(into.FailQuest, failQuest);
+		}
+
+		foreach ((string player, Dictionary<string, string> kept) in before.Player)
+		{
+			if (!into.Player.TryGetValue(player, out Dictionary<string, string>? mine))
+			{
+				into.Player[player] = kept;
+				continue;
+			}
+
+			foreach ((string key, string value) in kept) mine.TryAdd(key, value);
+		}
+	}
 
 	private static bool IsHero(SaveNode entity) =>
 		entity.Child("UniqueID") is { } uid &&

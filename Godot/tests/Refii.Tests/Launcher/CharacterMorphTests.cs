@@ -669,6 +669,18 @@ public class CharacterMorphTests
         AssertThat(text.Count).IsEqual(3);
         AssertThat(text["TEXT_QUEST_REFII_MURGOS_MIRROR_NAME"]).IsEqual("Murgo's Mirror");
         AssertThat(text.Values.All(value => value.Length != 0)).IsTrue();
+
+        // Every tag the quest states has its line in every language the table holds: a book without one
+        // leaves the game's quest box with no title or no objective.
+        foreach (string culture in Refii.Text.Engine_OwnWords.Cultures)
+        {
+            foreach ((string tag, string key) in Engine_MorphMirrorQuest.Text)
+            {
+                string value = Engine_MorphMirrorQuest.Rows(culture).Single(row => row.Key == tag).Value;
+                AssertThat(value.Length != 0 && value != key).IsTrue();
+                AssertThat(value).IsEqual(Refii.Text.Engine_OwnWords.Fable2.Get(key, culture)!);
+            }
+        }
         var bare = new GdbPatchDatabase();
         bare.Entries.Add(new GdbPatchEntry(purse, 0));
         var none = new GdbPatchDatabase();

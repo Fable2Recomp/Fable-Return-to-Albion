@@ -30,11 +30,11 @@ public static class Fable2FrontEndRoot
 	public const string HeroCardScreen = "HeroCard";
 
 	/// <summary>
-	/// The saved-game slot cap, for a caller with no guest to read it from. Six, not the 150 at
-	/// `dword_83319620`: `sub_82378618` (front-end enter, vtable slot 0x820A9260) stores 6 over
-	/// it unconditionally before the menu can dispatch.
+	/// The saved-game slot cap, for a caller with no guest to read it from: the title's
+	/// <see cref="Refii.Core.Engine_Title.SaveSlots"/>, 10 — the value our post-hook on `sub_82378618`
+	/// (front-end enter, vtable slot 0x820A9260) stores over the game's 6 at `dword_83319620`.
 	/// </summary>
-	public const int DefaultSaveLimit = 6;
+	public static int DefaultSaveLimit => Refii.Core.Engine_Title.Fable2.SaveSlots;
 
 	/// <summary>The guest's own text tag for a New Game with no profile signed in.</summary>
 	public const string NoProfileWarning = "GUI_NO_PROFILE_SELECTED_WARNING";
@@ -90,7 +90,7 @@ public static class Fable2FrontEndRoot
 	/// yet" from "none" — see <see cref="Engine_UiModel.SaveState"/>.
 	/// </summary>
 	public static void ApplyAvailability(Engine_FrontEndMenu menu,
-		Engine_UiModel.FrontEndModel model, Engine_UiModel.SaveState saves,
+		int languageCount, Engine_UiModel.SaveState saves,
 		System.Collections.Generic.IReadOnlyList<Engine_UiModel.Language>? languages = null)
 	{
 		foreach (Item item in menu.Roots)
@@ -99,7 +99,9 @@ public static class Fable2FrontEndRoot
 			{
 				// Held back until the pump has answered, rather than asserting no saves.
 				"Load Game" => saves.CanLoad,
-				"Language" => model.HasLanguageEntry,
+				// Spawned only above one installed language (`lwz r11, dword_83319934` /
+				// `cmplwi r11, 1` / `ble` past the spawn).
+				"Language" => languageCount > 1,
 				_ => item.Available,
 			};
 		}

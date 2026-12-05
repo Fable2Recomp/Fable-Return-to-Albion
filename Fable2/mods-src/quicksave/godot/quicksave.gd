@@ -32,14 +32,24 @@ func _ready() -> void:
 	host.level_loaded.connect(_on_level_loaded)
 
 
+# Quicksave and quickload are player one's. Player two (a couch partner, an online joiner's own keys and pills) is told
+# so on their own screen or half; their wheel does not offer the two (input.json's wheel_players). Player one in co-op
+# is told the keys work alone only (_quicksave, _quickload).
 func _on_input_action(e: Dictionary) -> void:
-	if e.get("replica", false) or not e.get("pressed", false) or int(e.get("player", 1)) != 1:
+	if e.get("replica", false) or not e.get("pressed", false):
 		return
+	var from := int(e.get("player", 1))
 	match e.get("name", ""):
 		"quicksave.quicksave":
-			_quicksave()
+			if from == 1:
+				_quicksave()
+			else:
+				_notice("QUICKSAVE_SAVE_PLAYER_ONE_ONLY", [], from)
 		"quicksave.quickload":
-			_quickload()
+			if from == 1:
+				_quickload()
+			else:
+				_notice("QUICKSAVE_LOAD_PLAYER_ONE_ONLY", [], from)
 
 
 func _busy() -> bool:
@@ -106,9 +116,9 @@ func _on_level_loaded(_e: Dictionary) -> void:
 	_notice("QUICKSAVE_LOADED", [_clock(host.snapshot_time(KEY))])
 
 
-# A notice: `key` a text key, %1 ... filled from `args`.
-func _notice(key: String, args: Array = []) -> void:
-	host.notice(TITLE, host.text(key, args), 3.0)
+# A notice: `key` a text key, %1 ... filled from `args`; for `player` (0: whoever owns the menus).
+func _notice(key: String, args: Array = [], player: int = 0) -> void:
+	host.notice(TITLE, host.text(key, args), 3.0, player)
 
 
 # A unix time as the local hour and minute.

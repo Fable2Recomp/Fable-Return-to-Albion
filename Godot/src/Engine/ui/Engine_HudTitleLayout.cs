@@ -52,9 +52,78 @@ public class Engine_HudTitleLayout
     /// <summary>The timing meter, which belongs to whichever player armed it.</summary>
     public virtual bool IsExpressionMeter(Engine_HudLayout.Piece piece) => false;
 
+    /// <summary>
+    /// Where a piece stands in a view seated in one player's half (<see cref="Engine_HudView.Seat"/> not
+    /// Whole): the piece as it is, unless the title places it otherwise in a half. The whole window always
+    /// places the piece as it is.
+    /// </summary>
+    public virtual Engine_HudLayout.Piece SeatedPiece(Engine_HudLayout.Piece piece) => piece;
+
     /// <summary>The id of the piece stating player two's version of player one's piece <paramref name="id"/>, or null.</summary>
     public virtual string? PlayerTwoSourceId(string id) => null;
 
     /// <summary>The id of player one's piece that player two's source <paramref name="id"/> keys, or null.</summary>
     public virtual string? PlayerOneIdOf(string id) => null;
+
+    /// <summary>
+    /// Whether a view seated in one player's half draws nothing outside that half
+    /// (<see cref="Engine_HudView"/>, the UI shaders' `seat_rect`): the half is that player's screen,
+    /// and art the file authors past a 1280-wide screen's edge (a slid-off alert, an edge highlight)
+    /// stays off it instead of landing in the other player's half.
+    /// </summary>
+    public virtual bool KeepsToSeat => false;
+
+    /// <summary>
+    /// Whether player two's half of a SIDE-BY-SIDE split mirrors player one's: the title's shared couch
+    /// screen keeps player one's HUD at the left edge and player two's at the right, so the split looks
+    /// like the one picture cut down the middle (<see cref="Engine_HudLayout.MirrorsSeat"/>).
+    /// </summary>
+    public virtual bool MirrorsSideBySide => false;
+
+    /// <summary>
+    /// A side-anchored piece a mirrored half moves without turning it over, keeping its parts' order
+    /// (the d-pad: its left slot stays left of its right one); the rest are mirror images.
+    /// </summary>
+    public virtual bool KeepsReadingOrder(Engine_HudLayout.Piece piece) => false;
+
+    /// <summary>
+    /// An element of a turned-over piece whose pictures keep their own orientation: its place mirrors with
+    /// the piece, its art reads as authored (a readout's icon, a column's spell icons). The whole subtree
+    /// under such an element reads upright.
+    /// </summary>
+    public virtual bool ReadsUpright(string element) => false;
+
+    /// <summary>
+    /// The screen's one top-centre notification (the quest / info box): on split couch screen it is drawn
+    /// once, where the shared screen has it, unless it is addressed to one player
+    /// (<see cref="Engine_HudLayout.AdmitsOnce"/>).
+    /// </summary>
+    public virtual bool OnceForTheWindow(Engine_HudLayout.Piece piece) => false;
+
+    /// <summary>
+    /// The once-for-the-window piece a notice can be addressed to one player in (the quest / info box); any other
+    /// <see cref="OnceForTheWindow"/> piece is always the window's.
+    /// </summary>
+    public virtual bool TakesAddressedNotice(Engine_HudLayout.Piece piece) => OnceForTheWindow(piece);
+
+    /// <summary>
+    /// A piece of the running job (the corner box's readouts, the job multiplier): while the job's worker is stated
+    /// it stands only on that player's screen (<see cref="Engine_HudLayout.AdmitsJob"/>); otherwise it is the
+    /// screen's piece it always is.
+    /// </summary>
+    public virtual bool IsJobPiece(Engine_HudLayout.Piece piece) => false;
+
+    /// <summary>
+    /// The text box a piece's text is laid in by Godot (<see cref="Engine_HudTextBlock"/>): the subtitle line, the corner
+    /// box's counters. The guest's text is re-wrapped at the box's measure and the box stands at its rule's corner. Null
+    /// for a piece laid otherwise — every piece of a title that states none (Fable 3 lays its boxes through
+    /// Engine_UiTextBoxStack).
+    /// </summary>
+    public virtual Engine_HudTextBlock.Rule? TextBlock(Engine_HudLayout.Piece piece) => null;
+
+    /// <summary>
+    /// A piece the title's original raised above its subtitle box (it rides the box's height meter in the file): drawn
+    /// where it stands, it is moved straight up past the subtitle block while it would meet it (Engine_HudView).
+    /// </summary>
+    public virtual bool RidesSubtitle(Engine_HudLayout.Piece piece) => false;
 }

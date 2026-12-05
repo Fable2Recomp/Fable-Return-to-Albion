@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -41,6 +42,9 @@
 #include <rex/ppc.h>
 
 #include "box_answers.h"
+#include "coop_camera.h"
+#include "gui_statements.h"
+#include "interaction_guiworld.h"
 #include "core/payload_bridge.h"
 #include "keyboard_ui.h"
 #include "mod_lua.h"
@@ -78,10 +82,73 @@ void FormatFrames(const uint32_t* frames, uint32_t count, char* out, size_t capa
   out[used < capacity ? used : capacity - 1] = '\0';
 }
 
+void NoteDebugCall(uint32_t addr, uint64_t r3, const char* note) {
+  refiii_vfs_note_debug_result(addr, r3, note, std::strlen(note));
+}
+
+/// `debug-call:ADDR[:r3[:r4[:r5[:r6]]]]` (all hex, live addresses): one recompiled guest function
+/// called on the tick's own context with the registers stated, r3 recorded for the host's
+/// RefiiHostGetDebugCallResult; the context is restored afterwards. Fable 2's twin is in
+/// Fable2/src/vfs/src/hooks/guest_tick_pump.cpp; only the loopback debug channel posts these.
+void DebugCall(PPCContext& ctx, uint8_t* base, const char* args) {
+  const std::string text(args);
+  std::vector<uint64_t> values;
+  std::size_t from = 0u;
+  bool parsed = true;
+  while (from <= text.size()) {
+    const std::size_t colon = text.find(':', from);
+    const std::string part = text.substr(from, colon == std::string::npos ? std::string::npos : colon - from);
+    char* end = nullptr;
+    values.push_back(std::strtoull(part.c_str(), &end, 16));
+    if (end == part.c_str() || *end != '\0') {
+      parsed = false;
+      break;
+    }
+    if (colon == std::string::npos) {
+      break;
+    }
+    from = colon + 1u;
+  }
+  if (!parsed || values.empty() || values.size() > 5u) {
+    NoteDebugCall(0u, 0u, "debug-call needs ADDR[:r3[:r4[:r5[:r6]]]], all hex");
+    return;
+  }
+  const uint32_t target = static_cast<uint32_t>(values[0]);
+  PPCFunc* function = nullptr;
+  for (PPCFuncMapping* mapping = PPCFuncMappings; target != 0u && mapping != nullptr && mapping->host != nullptr;
+       ++mapping) {
+    if (static_cast<uint32_t>(mapping->guest) == target) {
+      function = mapping->host;
+      break;
+    }
+  }
+  if (function == nullptr) {
+    NoteDebugCall(target, 0u, "no recompiled function at that address");
+    return;
+  }
+  const PPCContext saved = ctx;
+  if (values.size() > 1u) ctx.r3.u64 = values[1];
+  if (values.size() > 2u) ctx.r4.u64 = values[2];
+  if (values.size() > 3u) ctx.r5.u64 = values[3];
+  if (values.size() > 4u) ctx.r6.u64 = values[4];
+  function(ctx, base);
+  const uint64_t result = ctx.r3.u64;
+  ctx = saved;
+  NoteDebugCall(target, result, "ok");
+}
+
 /// Actions the host posted (core/guest_tick_queue.h): the keyboard's answer (keyboard_ui.cpp),
-/// a box's and the menu box's answers (display_box_hooks.cpp) and the Options screen's actions
-/// (options_hooks.cpp). Any other is named in the log and dropped, never deferred, so the queue
-/// cannot hold a name forever. `ctx` is the tick's, the frame the answers call the guest below.
+/// a box's and the menu box's answers (display_box_hooks.cpp), the epilogue's close and the credits'
+/// skip (end_screen_hooks.cpp), the world map's buttons (map_input.cpp), the TopBox's presses and hold fill
+/// (topbox_answer.cpp), the HUD's levers (emotion_choice_answer.cpp, world_icon_hold.cpp,
+/// hud_dpad_use.cpp, interaction_mode_input.cpp), the Sanctuary's input (interaction_guiworld.cpp), the Options
+/// screen's actions,
+/// row and working values (options_hooks.cpp), the save menu's row (save_menu_row.cpp), the PC build's extras
+/// (pc_extras.cpp) and the debug channel's `debug-gamelua:` / `debug-call:`. Any other is
+/// named in the log and dropped, never deferred, so the queue cannot hold a name forever. `ctx`
+/// is the tick's, the frame the answers call the guest below.
+/// One more: the world map's close, `world-map:close:<p>` (world_map_close.cpp); and the couch screen's
+/// split, `CoopSplitScreen:<0|1>` (coop_camera_hooks.cpp).
 void DrainPostedActions(PPCContext& ctx, uint8_t* base) {
   const uint32_t taken = refii_bridge_guest_tick_pump_begin_drain();
   for (uint32_t i = 0; i < taken; ++i) {
@@ -102,8 +169,85 @@ void DrainPostedActions(PPCContext& ctx, uint8_t* base) {
       refii::fable3::AnswerBoxAction(ctx, base, name);
       continue;
     }
+    if (std::strncmp(name, refii::fable3::kUiReaderAction, sizeof(refii::fable3::kUiReaderAction) - 1u) == 0) {
+      std::vector<char> whole(needed + 1u, '\0');
+      refii_bridge_guest_tick_pump_taken_action(i, whole.data(), whole.size());
+      refii::fable3::AnswerUiReaderAction(whole.data());
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kEpilogueAction, sizeof(refii::fable3::kEpilogueAction) - 1u) == 0 ||
+        std::strncmp(name, refii::fable3::kCreditsAction, sizeof(refii::fable3::kCreditsAction) - 1u) == 0) {
+      refii::fable3::AnswerEndScreen(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kWorldMapAction, sizeof(refii::fable3::kWorldMapAction) - 1u) == 0 ||
+        std::strncmp(name, refii::fable3::kWorldMapHeldAction, sizeof(refii::fable3::kWorldMapHeldAction) - 1u) == 0) {
+      refii::fable3::AnswerWorldMap(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kTopBoxAction, sizeof(refii::fable3::kTopBoxAction) - 1u) == 0) {
+      refii::fable3::AnswerTopBox(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kPcExtraAction, sizeof(refii::fable3::kPcExtraAction) - 1u) == 0) {
+      refii::fable3::AnswerPcExtra(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kWorldMapCloseAction, sizeof(refii::fable3::kWorldMapCloseAction) - 1u) == 0) {
+      refii::fable3::AnswerWorldMapClose(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kInteractionListAction, sizeof(refii::fable3::kInteractionListAction) - 1u) == 0) {
+      refii::fable3::AnswerInteractionListStep(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::coopcam::kCoopSplitAction, sizeof(refii::fable3::coopcam::kCoopSplitAction) - 1u) == 0) {
+      refii::fable3::coopcam::AnswerCoopSplit(name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kEmotionChoiceAction, sizeof(refii::fable3::kEmotionChoiceAction) - 1u) == 0) {
+      refii::fable3::AnswerEmotionChoice(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kWorldIconAction, sizeof(refii::fable3::kWorldIconAction) - 1u) == 0) {
+      refii::fable3::AnswerWorldIconHold(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kHudDpadAction, sizeof(refii::fable3::kHudDpadAction) - 1u) == 0) {
+      refii::fable3::AnswerHudDpad(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kInteractionAction, sizeof(refii::fable3::kInteractionAction) - 1u) == 0) {
+      refii::fable3::AnswerInteractionInput(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kInteractionStickAction,
+                     sizeof(refii::fable3::kInteractionStickAction) - 1u) == 0) {
+      refii::fable3::AnswerInteractionStick(name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kRealEstateAction, sizeof(refii::fable3::kRealEstateAction) - 1u) == 0) {
+      refii::fable3::AnswerRealEstateRow(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kGuiWorldAction, sizeof(refii::fable3::kGuiWorldAction) - 1u) == 0) {
+      refii::fable3::AnswerGuiWorld(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kSaveMenuRowAction, sizeof(refii::fable3::kSaveMenuRowAction) - 1u) == 0) {
+      refii::fable3::AnswerSaveMenuRow(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kOptionsRowAction, sizeof(refii::fable3::kOptionsRowAction) - 1u) == 0) {
+      refii::fable3::AnswerOptionsRow(ctx, base, name);
+      continue;
+    }
     if (std::strncmp(name, refii::fable3::kOptionsAction, sizeof(refii::fable3::kOptionsAction) - 1u) == 0) {
       refii::fable3::AnswerOptionsAction(ctx, base, name);
+      continue;
+    }
+    if (std::strncmp(name, refii::fable3::kOptionsValueAction, sizeof(refii::fable3::kOptionsValueAction) - 1u) == 0) {
+      refii::fable3::AnswerOptionsValue(ctx, base, name);
       continue;
     }
     // The debug channel's probe of the game VM (GameDebugServer "lua" with "@game "): the chunk runs
@@ -117,6 +261,13 @@ void DrainPostedActions(PPCContext& ctx, uint8_t* base) {
                                                   "=refii/debug", &error);
       const std::string note = ran ? std::string("ok") : error;
       refiii_vfs_note_debug_result(0u, ran ? 1u : 0u, note.c_str(), note.size());
+      continue;
+    }
+    constexpr const char kDebugCall[] = "debug-call:";
+    if (std::strncmp(name, kDebugCall, sizeof(kDebugCall) - 1u) == 0) {
+      std::vector<char> whole(needed + 1u, '\0');
+      refii_bridge_guest_tick_pump_taken_action(i, whole.data(), whole.size());
+      DebugCall(ctx, base, whole.data() + sizeof(kDebugCall) - 1u);
       continue;
     }
     REXLOG_WARN("Refii guest-tick pump: action '{}'{} has no Fable 3 implementation; dropped",
@@ -192,6 +343,10 @@ REX_EXTERN(rex_App_TickInput) {
   const bool from_game_loop = ctx.lr == kGameLoopReturn;
 
   const uint64_t tick = refii_bridge_guest_tick_pump_observe_tick();
+  // The step the world icons' Updates are stamped with: this step's HF update (lhGameLoop_Tick's
+  // `bl GameLoop_HighFrequencyUpdate` at 0x821CBFF4, after this call at 0x821CBE80 on every path)
+  // runs the registry's tick (0x82255DF8, or through the GUI's slot 2 to 0x8225922C) after it.
+  refii_bridge_world_icons_step(tick);
   if (tick == 0u || tick == 600u || tick == 6000u || tick == 60000u) {
     REXLOG_INFO("Refii guest-tick pump: tick {} on the guest tick thread (drained {})", tick + 1,
                 refii_bridge_guest_tick_pump_drained());
@@ -201,6 +356,11 @@ REX_EXTERN(rex_App_TickInput) {
   refii_bridge_ensure_alternate_signal_stack();
 
   DrainPostedActions(ctx, base);
+  refii::fable3::PumpSaveMenuRow(ctx, base);
+  refii::fable3::PumpTopBox(ctx, base);
+  refii::fable3::PumpWorldMap(ctx, base);
+  refii::fable3::PumpWorldIconHold(ctx, base);
+  refii::fable3::PumpGuiWorld(ctx, base);
   refii::fable3::modlua::Tick(ctx, base);
 
   const Clock::time_point before = Clock::now();

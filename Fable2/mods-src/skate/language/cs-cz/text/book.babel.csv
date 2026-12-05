@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Ostrá rána
 SKATE_INPUT_GRAB,Chyt
 SKATE_INPUT_NO_LOCK,"Zaměření, vypnuto při jízdě"
 SKATE_TOUCH_TOGGLE,Skate
+SKATE_BOARD_TAKEN,Skateboard teď používá druhý hráč.
 SKATE_TOUCH_HOP,Skok
 SKATE_TOUCH_FLOURISH,Ostrá rána
 SKATE_TOUCH_GRAB,Chyt

@@ -4,6 +4,8 @@
 
 #include "vfs_hooks_private.h"
 #include "gui/gui_menu_chunks.h"
+#include "core/payload_bridge_fable2.h"
+#include "hooks/item_rows_stated.h"
 
 // Open → OpenInternal → FindAndCreateStream → Submit each have silent fail paths ending in a
 // NULL manifest; these hooks log each stage's verdict.
@@ -162,10 +164,6 @@ REX_EXTERN(rex_lhResourceManager_OpenInternal) {
 REX_EXTERN(rex_lhGui_RunLuaString) {
   REX_FUNC_PROLOGUE();
 
-  // A Float1 answer is for the read that follows its own chunk; a reader that skipped its read
-  // (`sub_826CE230` reads only off the current presentation, 0x826ce754) leaves it for no one.
-  refii::vfs::DisarmFloat1();
-
   // r4 == 0 is a chunk the original discards outright (`beq cr6` at 0x82426488).
   const uint32_t presentation = ctx.r4.u32;
   if (presentation == 0) {
@@ -197,7 +195,31 @@ REX_EXTERN(rex_lhGui_RunLuaString) {
                                      /*is_number=*/false);
     }
 
-    refii::vfs::RunMenuChunk(chunk, presentation);
+    // The row marks, onto the captured rows (guest_tick_pump_state.cpp), from what the stagers staged
+    // for these two statements. `SetItemEmphasisByIndex` inside the row builder `sub_826CE230` is the
+    // mark `sub_826D0890` states for the row that call just spawned (`Float1`, 0x826D0B84 / disc
+    // 0x8240A6BC; item_rows_stated.cpp); `SetItemEmphasis` (`sub_823DFA98`, 0x823DFAFC / 0x823DFB30:
+    // `Float1`, `String1`) marks the row so named — the clothing book's None rows (0x829B349C ..).
+    if (chunk.find("g_Menu:SetItemEmphasisByIndex") != std::string::npos) {
+      float level = 0.0f;
+      if (refii::vfs::StagedMenuAttributeNow("Float1", nullptr, &level)) {
+        refii::vfs::NoteItemRowEmphasis(static_cast<int32_t>(level));
+      }
+    } else if (chunk.find("g_Menu:SetItemEmphasis") != std::string::npos) {
+      std::string named;
+      float level = 0.0f;
+      if (refii::vfs::StagedMenuAttributeNow("String1", &named, nullptr) &&
+          refii::vfs::StagedMenuAttributeNow("Float1", nullptr, &level)) {
+        refii_bridge_menu_row_emphasis_named(named.c_str(), static_cast<int32_t>(level));
+      }
+    }
+
+    // The host's run of the shop for an online joiner (coop_shop_for_joiner.cpp) records nothing into this
+    // machine's presentation: its rows and marks went to the joiner's statement (the spawn sink).
+    const bool for_joiner = refii::vfs::JoinerShopRunning();
+    if (!for_joiner) {
+      refii::vfs::RunMenuChunk(chunk, presentation);
+    }
 
     // The capture's list boundary, keyed by the screen the guest states. `sub_826CE110` is the
     // class-level clear the pause and inventory paths reach; the logbook submits its
@@ -205,7 +227,7 @@ REX_EXTERN(rex_lhGui_RunLuaString) {
     if (chunk.find("g_Menu:DeleteAllSpawnedMenuItems") != std::string::npos) {
       uint32_t screen_id = 0;
       refii_bridge_menu_spawn_begin_for(
-          refii::vfs::InGameScreenRoots(base, nullptr, &screen_id) ? screen_id : 0xFFFFFFFFu);
+          refii::vfs::StatedInGameScreen(&screen_id) ? screen_id : 0xFFFFFFFFu);
     }
 
     // `g_Menu:CountSpawnedItems()` — the real-estate populate `sub_82998300` (disc
@@ -219,16 +241,28 @@ REX_EXTERN(rex_lhGui_RunLuaString) {
     // (`SetItemEmphasisByIndex`, 0x826d0be4). The script answers `NumberOfItems - 1`, the index
     // of the row just spawned; the answer is that row's place in this presentation's populate.
     if (chunk.find("g_Menu:GetLastItemIndex") != std::string::npos) {
-      refii::vfs::AnswerNextFloat1(
-          static_cast<double>(refii::vfs::MenuLastSpawnOrdinal(presentation)));
+      refii::vfs::AnswerParamNumber(
+          presentation, "Float1",
+          static_cast<float>(for_joiner ? refii::vfs::JoinerShopLastSpawnOrdinal()
+                                        : refii::vfs::MenuLastSpawnOrdinal(presentation)));
     }
 
     // `g_Menu:GetMenuItemDataByName()` — `sub_823DF660` (disc `sub_8283F948`) runs it at
     // 0x823df7ac (disc 0x8283fa94) and reads `String2` at 0x823df7e4 (disc 0x8283facc): the named
-    // row's text tag, which the recorder answered from this presentation's populate.
+    // row's text tag, which the recorder answered from this presentation's populate; a name it has
+    // not got gets the script's own miss, "No Text Tag" (`expandablemenu.lua`).
     if (chunk.find("g_Menu:GetMenuItemDataByName") != std::string::npos) {
       std::string text_tag;
-      if (refii::vfs::MenuByNameTextTag(presentation, &text_tag)) {
+      if (for_joiner || !refii::vfs::MenuByNameTextTag(presentation, &text_tag)) {
+        static std::atomic<uint64_t> missed{0};
+        const uint64_t m = missed.fetch_add(1, std::memory_order_relaxed) + 1u;
+        if (m <= 16u || (m & (m - 1u)) == 0u) {
+          REXLOG_INFO("Refii menu: GetMenuItemDataByName on presentation 0x{:08X} names no row — "
+                      "String2 'No Text Tag' (#{})",
+                      presentation, m);
+        }
+        refii::vfs::AnswerParamText(presentation, "String2", "No Text Tag");
+      } else {
         static std::atomic<uint64_t> answered{0};
         const uint64_t a = answered.fetch_add(1, std::memory_order_relaxed) + 1u;
         if (a <= 16u || (a & (a - 1u)) == 0u) {
@@ -236,13 +270,13 @@ REX_EXTERN(rex_lhGui_RunLuaString) {
                       "natively — text tag '{}' (#{})",
                       presentation, text_tag, a);
         }
-        refii::vfs::AnswerNextString2(std::move(text_tag));
+        refii::vfs::AnswerParamText(presentation, "String2", text_tag);
       }
     }
 
     if (chunk.find("g_Menu:CountSpawnedItems") != std::string::npos) {
       const uint32_t rows = refii::vfs::MenuRootRows(presentation);
-      refii::vfs::AnswerNextFloat1(static_cast<double>(rows));
+      refii::vfs::AnswerParamNumber(presentation, "Float1", static_cast<float>(rows));
       REXLOG_INFO("Refii menu: CountSpawnedItems on presentation 0x{:08X} answered natively — "
                   "{} root row(s)",
                   presentation, rows);

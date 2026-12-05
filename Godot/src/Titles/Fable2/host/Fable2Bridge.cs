@@ -23,11 +23,7 @@ public static class Fable2Bridge
 {
 	static Fable2Bridge() => Refii.Core.Engine_NativeLibraries.Install();
 
-	[ThreadStatic]
-	private static uint[]? _topBoxFrontWords;
 
-	[ThreadStatic]
-	private static uint[]? _targetedQueryWords;
 
 	[ThreadStatic]
 	private static uint[]? _playerTwoQueryWords;
@@ -45,34 +41,15 @@ public static class Fable2Bridge
 	[System.ThreadStatic]
 	private static uint[]? _minimapWords;
 
-	[ThreadStatic]
-	private static uint[]? _realEstateWords;
-
-	[ThreadStatic]
-	private static byte[]? _realEstateOccupant;
-
-	[DllImport("refii_hostbridge")]
-	private static extern int RefiiHostGetLoadingScreenLayout(uint[] outWords);
-
 	[DllImport("refii_hostbridge")]
 	private static extern int RefiiHostGetLoadingScreenText(
 		uint[] outWords, byte[] text, uint capacity);
 
 	private static uint[]? _coopSessionWords;
 	private static uint[]? _coopWords;
-	private static readonly uint[] _dyeStateWords = new uint[160 * DyeStateWords];
-
-	/// <summary>Words per entry of <c>RefiiHostGetDyeStates</c>: item, record, flags.</summary>
-	private const int DyeStateWords = 3;
 	private static readonly byte[] _estateIntent = new byte[128];
 	private static float[]? _exitRequestAt;
-	private static uint[]? _frontEndModelWords;
-	private static uint[]? _furnitureWords;
 	private static readonly byte[] _properties = new byte[32768];
-	private static uint[]? _queryCardWords;
-	private static byte[]? _shopFrontText;
-	private static uint[]? _shopFrontWords;
-	private static byte[]? _topBoxLiteral;
 
 	public static (uint Generation, ulong Result) GetNewGameState()
 	{
@@ -124,37 +101,11 @@ public static class Fable2Bridge
 		TryGetAbiVersion() is null ? AllPauseTabs : RefiiHostPauseTabsAvailable();
 
 	/// <summary>
-	/// True while the abilities screen's spell-assignment blade is up — the guest's own mode
-	/// byte at `screen14+620`, whose only writers are the enter/exit pair. False on the normal
-	/// list AND when the screen object does not exist; the caller needs no distinction, both
-	/// mean "drive the list, not the blade".
+	/// True while the abilities screen's spell-assignment blade is up: between the guest's own
+	/// enter (`sub_826C2480`) and exit (`sub_826C25C0`) of that mode.
 	/// </summary>
 	public static bool AbilitiesAssignmentOpen() =>
-		TryGetAbiVersion() is not null && RefiiHostGetAbilitiesMode() == 1;
-
-	/// <summary>
-	/// The front-end model, or null when the front-end GUI is not up — including once the game
-	/// starts, where the guest republishes its GUI global as a base-only instance with no
-	/// screens.
-	/// </summary>
-	public static FrontEndModel? GetFrontEndModel()
-	{
-		if (TryGetAbiVersion() is null)
-		{
-			return null;
-		}
-
-		_frontEndModelWords ??= new uint[11];
-		if (RefiiHostGetFrontEndModel(_frontEndModelWords) == 0)
-		{
-			return null;
-		}
-
-		uint[] w = _frontEndModelWords;
-		return new FrontEndModel(
-			w[0] != 0, w[1], w[2], w[3], w[4] != 0, w[5] != 0, w[6], w[7], w[8] != 0, w[9],
-			w[10]);
-	}
+		HostBridge.Stated(HostBridge.StatedValue.AbilitiesAssignMode) == 1u;
 
 	/// <summary>
 	/// The player who owns the open in-game GUI (1 or 2) — the guest's own owner of its pause and
@@ -210,6 +161,34 @@ public static class Fable2Bridge
 	/// <summary>The things whose use prompt only player two sees this frame (player one's half hides them).</summary>
 	public static int GetPlayerOneHiddenPrompts(uint[] into) =>
 		TryGetAbiVersion() is null || !IsGuestUp ? 0 : RefiiHostGetPlayerOneHiddenPrompts(into, into.Length);
+
+	private static readonly uint[] _targetedPairs = new uint[64 * 2];
+	private static readonly Dictionary<uint, int> _targetedBy = new();
+	private static ulong _targetedFrame = ulong.MaxValue;
+
+	/// <summary>
+	/// The players targeting <paramref name="thing"/> as the guest's targeted setter left them
+	/// (lhECTargeted_SetTargetedByPlayer, target_highlight.cpp): bit 0 player one, bit 1 player two,
+	/// 0 when no player targets it. Read once per process frame.
+	/// </summary>
+	public static int TargetedBy(uint thing)
+	{
+		ulong frame = Godot.Engine.GetProcessFrames();
+		if (frame != _targetedFrame)
+		{
+			_targetedFrame = frame;
+			_targetedBy.Clear();
+			int pairs = TryGetAbiVersion() is null || !IsGuestUp
+				? 0
+				: RefiiHostGetTargetedBy(_targetedPairs, _targetedPairs.Length / 2);
+			for (int i = 0; i < pairs; ++i)
+			{
+				_targetedBy[_targetedPairs[i * 2]] = (int)(_targetedPairs[i * 2 + 1] & 3u);
+			}
+		}
+
+		return thing != 0u && _targetedBy.TryGetValue(thing, out int mask) ? mask : 0;
+	}
 
 	/// <summary>Player two's own hold-to-use meter: the fraction 0..1 and whether they hold A.</summary>
 	public static (float Fraction, bool Pressed) GetPlayerTwoHold()
@@ -410,36 +389,14 @@ public static class Fable2Bridge
 		Vector3 Translation, Vector3 Rotation, float Scale, int RotationAxis,
 		uint Item = 0);
 
-	public static UiPreviewObject? GetUiPreviewObject()
-	{
-		if (TryGetAbiVersion() is null)
-		{
-			return null;
-		}
-
-		var values = new float[8];
-		uint screen = RefiiHostGetUiPreviewObject(
-			out uint hash, out uint entity, values, (uint)values.Length);
-		if (screen == 0 || hash == 0)
-		{
-			return null;
-		}
-
-		return new UiPreviewObject(
-			screen, hash, entity,
-			new Vector3(values[0], values[1], values[2]),
-			new Vector3(values[3], values[4], values[5]),
-			values[6], (int)values[7]);
-	}
-
 	/// <summary>
 	/// Which of the three ways the guest lays its loading art out. A normal level load packs the
 	/// 1280x720 image into a square texture in two pieces with the right-hand strip stored
 	/// ROTATED; a fixed-art screen is one plain full-bleed quad.
 	/// </summary>
-	/// <param name="FixedArt">`screen+315` — one quad, plain UVs (inset on 4:3).</param>
-	/// <param name="QuitFade">`screen+310` — the quit-without-save fade; one quad, plain UVs.</param>
-	/// <param name="Narrow">`screen+320` — the 4:3 inset variant.</param>
+	/// <param name="FixedArt">The screen constructor's fixed-art argument — one quad, plain UVs (inset on 4:3).</param>
+	/// <param name="QuitFade">Set by the art decision — the quit-without-save fade; one quad, plain UVs.</param>
+	/// <param name="Narrow">The text-only constructor made the screen (`screen+320`).</param>
 	public readonly record struct LoadingLayout(bool FixedArt, bool QuitFade, bool Narrow)
 	{
 		/// <summary>
@@ -454,24 +411,24 @@ public static class Fable2Bridge
 	/// The loading screen's TEXT and its spinner clock.
 	/// </summary>
 	/// <param name="TipKey">
-	/// The Babel key of the tip currently up, or 0 when the list is empty. It is a KEY, not a
-	/// string: the guest keeps a list of tag hashes and localises on the fly, so the host
-	/// resolves it through its own Babel database rather than calling into the guest.
+	/// The Babel key of the tip the guest last drew (the tag its DrawTip resolved), or 0 before
+	/// it has drawn one. It is a KEY, not a string: the host resolves it through its own Babel
+	/// database. The guest rotates the tip on its own ten-second clock.
 	/// </param>
 	/// <param name="TipIndex">Which tip, and <paramref name="TipCount"/> how many there are.</param>
 	/// <param name="SpinnerFrame">
-	/// The screen's frame counter. The spinner is `counter % 25` into a 5x5 grid — a timed
-	/// flipbook, NOT load progress. The game has no progress bar at all.
+	/// The screen's frame counter, counted from its spinner draws. The spinner is `counter % 25`
+	/// into a 5x5 grid — a timed flipbook, NOT load progress. The game has no progress bar at all.
 	/// </param>
-	/// <param name="TipsEnabled">`screen+313`.</param>
-	/// <param name="BannerEnabled">`screen+314`.</param>
-	/// <param name="LevelName">The level the banner names.</param>
-	/// <param name="Overlay">Host-set overlay text, usually empty.</param>
+	/// <param name="TipsEnabled">On for every screen its constructor states.</param>
+	/// <param name="BannerEnabled">On for the level screen, off for the text-only one.</param>
+	/// <param name="LevelName">The level the banner names, the level screen's constructor argument.</param>
+	/// <param name="Overlay">The text-only screen's text, or the manager's set text; usually empty.</param>
 	public readonly record struct LoadingText(
 		uint TipKey, int TipIndex, int TipCount, uint SpinnerFrame,
 		bool TipsEnabled, bool BannerEnabled, string LevelName, string Overlay);
 
-	/// <summary>Reads the loading screen's text state, or null when there is no screen.</summary>
+	/// <summary>The loading screen's text as its own calls state it, or null when there is no screen.</summary>
 	public static LoadingText? GetLoadingScreenText()
 	{
 		uint[] words = new uint[6];
@@ -496,23 +453,13 @@ public static class Fable2Bridge
 	}
 
 	/// <summary>The loading screen's art layout, or null when no screen object exists.</summary>
-	public static LoadingLayout? GetLoadingScreenLayout()
-	{
-		uint[] words = new uint[3];
-		try
-		{
-			if (RefiiHostGetLoadingScreenLayout(words) == 0)
-			{
-				return null;
-			}
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return null;
-		}
-
-		return new LoadingLayout(words[0] != 0, words[1] != 0, words[2] != 0);
-	}
+	public static LoadingLayout? GetLoadingScreenLayout() =>
+		HostBridge.GetLoadingScreen() is { Screen: not 0u }
+			? new LoadingLayout(
+				HostBridge.Stated(HostBridge.StatedValue.LoadingFixedArt) != 0u,
+				HostBridge.Stated(HostBridge.StatedValue.LoadingQuitFade) != 0u,
+				HostBridge.Stated(HostBridge.StatedValue.LoadingTextOnly) != 0u)
+			: null;
 
 	/// <summary>
 	/// This player's role in a co-op session, as the network manager states it: 0 no session,
@@ -615,8 +562,9 @@ public static class Fable2Bridge
 	}
 
 	/// <summary>
-	/// The weapon switches the menu has pending (ABI 236), as record ids — what the weapons list
-	/// emphasises before the weapon in hand until play resumes and the swap lands. 0 for none.
+	/// The weapon switches the menu has pending, as record ids — what the weapons list emphasises
+	/// before the weapon in hand until the menu closes and the swap is applied. 0 for none. Stated
+	/// by the menu's pick and clear (pending_weapons_stated.cpp).
 	/// </summary>
 	public static (uint Melee, uint Ranged)? PendingWeapons()
 	{
@@ -625,15 +573,14 @@ public static class Fable2Bridge
 			return null;
 		}
 
-		RefiiHostGetPendingWeapons(out uint melee, out uint ranged);
-		return (melee, ranged);
+		return (HostBridge.Stated(HostBridge.StatedValue.PendingMelee), HostBridge.Stated(HostBridge.StatedValue.PendingRanged));
 	}
 
 	/// <summary>The co-op session's raw words off the authoritative network manager (ABI 134).</summary>
 	public readonly record struct CoopSessionWords(
 		bool ManagerPresent, bool Session, bool Host, bool Client, bool Lost, bool ClientJoined,
 		uint PeerCount, uint PlayerOne, uint PlayerTwo, bool GameCopyPresent,
-		uint GameMode, uint PlayerTwoPad)
+		uint GameMode, uint PlayerTwoPad, bool SplitInEffect)
 	{
 		/// <summary>`game+284 == 2` — the guest's own `IsLocalCoopGame` (`sub_82340300`).</summary>
 		public bool LocalCoop => GameMode == 2u;
@@ -646,7 +593,7 @@ public static class Fable2Bridge
 			return null;
 		}
 
-		_coopSessionWords ??= new uint[12];
+		_coopSessionWords ??= new uint[13];
 		uint count = RefiiHostGetCoopSession(_coopSessionWords, (uint)_coopSessionWords.Length);
 		if (count == 0)
 		{
@@ -657,96 +604,8 @@ public static class Fable2Bridge
 		return new CoopSessionWords(
 			w[0] != 0, w[1] != 0, w[2] != 0, w[3] != 0, w[4] != 0, w[5] != 0, w[6], w[7], w[8],
 			w[9] != 0,
-			count >= 12 ? w[10] : 0u, count >= 12 ? w[11] : 0xFFFFFFFFu);
-	}
-
-	/// <summary>
-	/// The clothing screen's (16) preview mannequin entity — spawned by the guest at screen open
-	/// in the hero's clothes — or null when the screen is not up.
-	/// </summary>
-	public static uint? ClothingMannequin()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		try
-		{
-			uint entity = RefiiHostGetClothingMannequin();
-			return entity != 0u ? entity : null;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return null;
-		}
-	}
-
-	/// <summary>The co-op screen's own state — see <see cref="CoopScreen"/>.</summary>
-	/// <param name="LeftFocus">Player one's focused row (`+44`).</param>
-	/// <param name="LeftAccepted">Player one has accepted (`+48`).</param>
-	/// <param name="RightFocus">Player two's focused pickbox, 0..2 (`+156`).</param>
-	/// <param name="RightAccepted">Player two has accepted (`+160`).</param>
-	/// <param name="PickerOpen">Player two's save picker is up (`+304`).</param>
-	/// <param name="PickerCursor">The picked save, 0-based (`+392`).</param>
-	/// <param name="Saves">The picker's cards, in save order: the guest's finished text and whether
-	/// the save's header parsed (A is refused on one that did not).</param>
-	/// <param name="Closing">The screen is closing (`+268`); it takes no input.</param>
-	public readonly record struct CoopScreenState(
-		int LeftFocus, bool LeftAccepted, int RightFocus, bool RightAccepted, bool PickerOpen,
-		int PickerCursor, IReadOnlyList<(string Text, bool Valid)> Saves, bool Closing);
-
-	/// <summary>
-	/// The co-op screen's state, or null when screen 24 is not up. <paramref name="withText"/>
-	/// reads the picker's card text too, which only matters when the picker opens.
-	/// </summary>
-	public static CoopScreenState? CoopScreen(bool withText)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		uint[] words = new uint[10];
-		byte[]? text = withText ? new byte[8192] : null;
-		if (RefiiHostGetCoopScreen(words, (uint)words.Length, text, (uint)(text?.Length ?? 0)) < 10u)
-		{
-			return null;
-		}
-
-		var saves = new List<(string Text, bool Valid)>();
-		int at = 0;
-		for (int i = 0; i < (int)words[7]; ++i)
-		{
-			string line = string.Empty;
-			if (text is not null && at < text.Length && Array.IndexOf(text, (byte)0, at) is var end and >= 0)
-			{
-				line = Encoding.UTF8.GetString(text, at, end - at);
-				at = end + 1;
-			}
-
-			saves.Add((line, i < 32 && (words[8] & (1u << i)) != 0u));
-		}
-
-		return new CoopScreenState(
-			(int)words[0], words[1] != 0u, (int)words[2], words[3] != 0u, words[4] != 0u,
-			(int)words[5], saves, words[9] != 0u);
-	}
-
-	/// <summary>
-	/// Both co-op screen figures: player two's henchman (`screen+276`) and the player-one mannequin
-	/// the original spawns for the left page (`screen+280`'s preview ticket). An entity is 0 for a
-	/// figure not standing; null when screen 24 is not up.
-	/// </summary>
-	public static (uint Henchman, uint PlayerOne)? CoopFigures()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		uint[] words = new uint[4];
-		return RefiiHostGetCoopFigures(words, (uint)words.Length) >= 4u ? (words[0], words[2]) : null;
+			count >= 12 ? w[10] : 0u, count >= 12 ? w[11] : 0xFFFFFFFFu,
+			count >= 13 && w[12] != 0);
 	}
 
 	/// <summary>
@@ -868,46 +727,6 @@ public static class Fable2Bridge
 	}
 
 	/// <summary>
-	/// The load fan's save FILE names in card order (ABI 218): the folder names under the
-	/// content root the cards were enumerated from, so index N of <see cref="GetSaveCards"/> and of
-	/// <see cref="LoadSave"/> is the save named here at N. Empty when the fan is not up.
-	/// </summary>
-	public static List<string> GetSaveCardNames()
-	{
-		var names = new List<string>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return names;
-		}
-
-		byte[] buffer = new byte[4096];
-		uint count;
-		try
-		{
-			count = RefiiHostGetSaveCardNames(buffer, (uint)buffer.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return names;
-		}
-
-		int at = 0;
-		for (uint i = 0; i < count && at < buffer.Length; i++)
-		{
-			int end = Array.IndexOf(buffer, (byte)0, at);
-			if (end < 0)
-			{
-				break;
-			}
-
-			names.Add(System.Text.Encoding.UTF8.GetString(buffer, at, end - at));
-			at = end + 1;
-		}
-
-		return names;
-	}
-
-	/// <summary>
 	/// One record in the hero's inventory. NOT one item — see <see cref="Fable2Bridge.GetHeroInventory"/>.
 	/// </summary>
 	/// <param name="RecordId">The FNV-1 GDB key. NOT unique across records.</param>
@@ -919,94 +738,6 @@ public static class Fable2Bridge
 	/// Meaningful only until the next inventory sample.</param>
 	public readonly record struct InventoryRecord(
 		uint RecordId, int Count, int Category, bool Viewed, uint Item = 0);
-
-	/// <summary>
-	/// One options page as the GUEST holds it while the screen is open: the row its cursor is on
-	/// (<see cref="Cursor"/>, -1 before the page has been shown) and each row widget's own state —
-	/// a pickbox's index in <see cref="Indices"/>, a slider's 0..1 value in <see cref="Values"/>;
-	/// the other kind's slot is noise, the caller knows which rows are which. Pages are in the
-	/// screen's order: 0 Game, 1 Controls, 2 Video, 3 Audio. <see cref="Known"/> false when the
-	/// screen or the page is not live. See `RefiiHostGetOptionsPage` for the guest's layout.
-	/// </summary>
-	public readonly record struct GuestOptionsPage(bool Known, int Cursor, int[] Indices, float[] Values)
-	{
-		public static readonly GuestOptionsPage None =
-			new(false, -1, Array.Empty<int>(), Array.Empty<float>());
-	}
-
-	/// <summary>Reads one options page's cursor and row widgets. See <see cref="GuestOptionsPage"/>.</summary>
-	public static GuestOptionsPage GetOptionsPage(int page)
-	{
-		if (page < 0 || TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return GuestOptionsPage.None;
-		}
-
-		try
-		{
-			const uint capacity = 8u;
-			var indices = new int[capacity];
-			var values = new float[capacity];
-			uint rows = RefiiHostGetOptionsPage((uint)page, out int cursor, indices, values, capacity);
-			if (rows == 0u)
-			{
-				return GuestOptionsPage.None;
-			}
-
-			int count = (int)Math.Min(rows, capacity);
-			return new GuestOptionsPage(true, cursor, indices[..count], values[..count]);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return GuestOptionsPage.None;
-		}
-	}
-
-	/// <summary>Reads the options screen's settings. See <see cref="GameOptions"/>.</summary>
-	public static GameOptions GetOptions()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		var words = new uint[6];
-		try
-		{
-			if (RefiiHostGetOptions(words, (uint)words.Length, out float breadcrumb) == 0)
-			{
-				return default;
-			}
-
-			return new GameOptions(
-				true, words[1] != 0u, words[2] != 0u, unchecked((int)words[3]),
-				words[4] != 0u, words[5] != 0u, breadcrumb);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-	}
-
-	/// <summary>
-	/// Names the region to sample. The pump answers one tick later — it cannot know which row
-	/// is highlighted, and sampling calls eleven guest providers so it has to run over there.
-	/// </summary>
-	public static void SetWorldMapRegion(uint index)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return;
-		}
-
-		try
-		{
-			RefiiHostSetWorldMapRegion(index);
-		}
-		catch (EntryPointNotFoundException)
-		{
-		}
-	}
 
 	/// <summary>
 	/// What the world map's minimap page plots from live state — see RefiiHostGetMinimapLive.
@@ -1052,169 +783,6 @@ public static class Fable2Bridge
 			unchecked((int)words[3]), unchecked((int)words[4]),
 			words[5], words[6] != 0u, new Vector3(F(words[7]), F(words[8]), F(words[9])),
 			words[10] != 0u, words[11], merchants);
-	}
-
-	/// <summary>
-	/// Screen 28's one building. The screen's left column is a list of COMMANDS, not of
-	/// properties: there is a single building, resolved when it opens, and nothing to select.
-	///
-	/// Every number is the guest's own answer, because each walks something the host has no
-	/// business reproducing — a prosperity term off a world component, a GDB adjustment array
-	/// matched against <see cref="TypeMask"/>, an occupant-opinion term weighted over five
-	/// personality axes. The PRESENTATION is entirely ours: the star bin, the gold prefix, the
-	/// negative recolour, which Variable row stands and which legend Page 2 carries.
-	///
-	/// <paramref name="Record"/> is the GDB record the text hangs off — NOT the building
-	/// entity's own record. `sub_821DA3B0` takes the entity's def handle, then a property named
-	/// after the component's class, and the entry-ref that yields is this hash.
-	///
-	/// <paramref name="TitleRecord"/> is the hero's current title record (`heroComponent57+92`),
-	/// which is how the guest names the owner of a building the hero owns and is not renting
-	/// out: `HeroTitleComponent.TextTag` through Babel. <paramref name="Occupant"/> is the
-	/// creature name of the tenant, or of the owner when that is not the hero — empty in the
-	/// hero-owned case, because the hero has no creature name.
-	/// </summary>
-	public readonly record struct RealEstate(
-		bool Known, uint Record, uint TypeMask, bool Owned, bool HasTenant,
-		int Value, int Economy, int Decoration, int Income, int SalePrice, int SellingFees,
-		int NotVacant, int OwnerKilled, int HeroOpinion, uint BonusesRecord, string Occupant,
-		uint TitleRecord)
-	{
-		/// <summary>The guest's own "is a business" test — `mask &amp; 0xEFE` at 0x82999CF8.
-		/// Every type but HOME and UNIQUE.</summary>
-		public bool IsBusiness => (TypeMask & 0xEFEu) != 0u;
-
-		/// <summary>Which BuildingType this is: the FIRST set bit, as `sub_8299A550` decodes it.
-		/// 0 HOME, 1 DOCK, 2 FARM, 3 TOWNHALL, 4 WAREHOUSE, 5 SHOP, 6 BAR, 7 BORDELLO, 8 UNIQUE,
-		/// 9 STALL, 10 HOUSE, 11 TEMPLE; -1 when nothing is set.</summary>
-		public int Type
-		{
-			get
-			{
-				for (int bit = 0; bit < 12; ++bit)
-				{
-					if ((TypeMask & (1u << bit)) != 0u)
-					{
-						return bit;
-					}
-				}
-
-				return -1;
-			}
-		}
-
-		/// <summary>`sub_8299AF88`'s bins, over the building's current value.</summary>
-		public int Stars => Value <= 0 ? 0
-			: Value < 5000 ? 1
-			: Value < 12000 ? 2
-			: Value < 26000 ? 3
-			: Value < 55000 ? 4
-			: 5;
-	}
-
-	/// <summary>Names the property under the world map's cursor (0 for none); the pump samples it.</summary>
-	public static void RequestPropertyEstate(ulong uid)
-	{
-		if (TryGetAbiVersion() is null)
-		{
-			return;
-		}
-
-		try
-		{
-			RefiiHostRequestPropertyEstate(uid);
-		}
-		catch (EntryPointNotFoundException)
-		{
-		}
-	}
-
-	/// <summary>
-	/// Screen 28's numbers for the property <paramref name="uid"/>, sampled while its building's
-	/// region is loaded; not <see cref="RealEstate.Known"/> otherwise, or before the pump answers.
-	/// </summary>
-	public static RealEstate GetPropertyEstate(ulong uid)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp || uid == 0ul)
-		{
-			return default;
-		}
-
-		uint[] words = _realEstateWords ??= new uint[15];
-		byte[] occupant = _realEstateOccupant ??= new byte[128];
-		occupant[0] = 0;
-		uint known;
-		try
-		{
-			known = RefiiHostGetPropertyEstate(uid, words, (uint)words.Length, occupant, (uint)occupant.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		return known == 0u ? default : DecodeRealEstate(true, words, occupant);
-	}
-
-	/// <summary>Reads screen 28's building. See <see cref="RealEstate"/>.</summary>
-	public static RealEstate GetRealEstate()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		uint[] words = _realEstateWords ??= new uint[15];
-		byte[] occupant = _realEstateOccupant ??= new byte[128];
-		occupant[0] = 0;
-		uint known;
-		try
-		{
-			known = RefiiHostGetRealEstate(words, (uint)words.Length,
-				occupant, (uint)occupant.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		return DecodeRealEstate(known != 0u, words, occupant);
-	}
-
-	private static RealEstate DecodeRealEstate(bool known, uint[] words, byte[] occupant) =>
-		new(
-			known, words[0], words[1], words[2] != 0u, words[3] != 0u,
-			(int)words[4], (int)words[5], (int)words[6], (int)words[7], (int)words[8],
-			(int)words[9], (int)words[10], (int)words[11], (int)words[12], words[13],
-			occupant[0] == 0 ? string.Empty : Utf8(occupant), words[14]);
-
-	/// <summary>Reads the crime screen. See <see cref="CrimeScreen"/>.</summary>
-	public static CrimeScreen GetCrimeScreen()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		var charge = new byte[512];
-		var service = new byte[512];
-		try
-		{
-			if (RefiiHostGetCrimeScreen(
-					out int fine, out uint flags, charge, (uint)charge.Length,
-					service, (uint)service.Length) == 0)
-			{
-				return default;
-			}
-
-			return new CrimeScreen(
-				true, fine, (flags & 1u) != 0u, (flags & 2u) != 0u,
-				Utf8(charge), Utf8(service));
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
 	}
 
 	/// <summary>
@@ -1267,80 +835,7 @@ public static class Fable2Bridge
 		bool Known, bool Present, int Class, uint Key, uint Second, uint Third, uint Fourth,
 		uint TitleTag, uint NameHash, string Literal);
 
-	public static TopBoxBody GetTopBoxBody()
-	{
-		var words = new uint[8];
-		_topBoxLiteral ??= new byte[1024];
-		uint count;
-		try
-		{
-			count = RefiiHostGetTopBoxBody(words, (uint)words.Length, _topBoxLiteral, (uint)_topBoxLiteral.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
 
-		if (count < 8u)
-		{
-			return default;
-		}
-
-		int length = System.Array.IndexOf(_topBoxLiteral, (byte)0);
-		string literal = length > 0
-			? System.Text.Encoding.UTF8.GetString(_topBoxLiteral, 0, length)
-			: string.Empty;
-		return new TopBoxBody(true, words[0] != 0u, (int)words[1], words[2], words[3], words[4],
-			words[5], words[6], words[7], literal);
-	}
-
-	public static TopBoxFront GetTopBoxFront()
-	{
-		uint[] words = _topBoxFrontWords ??= new uint[9];
-		uint count;
-		try
-		{
-			count = RefiiHostGetTopBoxFront(words, (uint)words.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		if (count < 9u)
-		{
-			return default;
-		}
-
-		return new TopBoxFront(
-			true, words[0] != 0u, words[1], words[2] != 0u, words[3] != 0u, words[4] != 0u,
-			words[5] != 0u, (int)words[6], words[7], unchecked((int)words[8]));
-	}
-
-	public static TargetedQuery GetTargetedQuery()
-	{
-		uint[] words = _targetedQueryWords ??= new uint[12];
-		uint count;
-		try
-		{
-			count = RefiiHostGetTargetedQuery(words, (uint)words.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		if (count < 12u)
-		{
-			return default;
-		}
-
-		static float Bits(uint value) => BitConverter.Int32BitsToSingle(unchecked((int)value));
-		return new TargetedQuery(
-			true, words[0] != 0u, words[1], words[3] != 0u, Bits(words[4]), words[5] != 0u,
-			unchecked((int)words[6]), words[7] != 0u, Bits(words[8]), words[9] != 0u,
-			Bits(words[10]), Bits(words[11]));
-	}
 
 	/// <summary>
 	/// PLAYER TWO'S targeted-citizen readout on split screen, in <see cref="TargetedQuery"/>'s
@@ -1461,154 +956,13 @@ public static class Fable2Bridge
 			words[11]);
 	}
 
-	/// <summary>Every live sale and shortage, in the guest's own order — sales first.</summary>
-	public static List<Sale> GetSaleDetails()
-	{
-		var sales = new List<Sale>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return sales;
-		}
-
-		const int max = 32;
-		const int stride = 5;
-		uint[] words = new uint[max * stride];
-		uint found;
-		try
-		{
-			found = RefiiHostGetSales(words, (uint)words.Length);
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return sales;
-		}
-
-		for (uint i = 0; i < found && i < max; ++i)
-		{
-			uint at = i * stride;
-			sales.Add(new Sale(
-				words[at], words[at + 1], words[at + 2], (int)words[at + 3],
-				System.BitConverter.Int32BitsToSingle((int)words[at + 4])));
-		}
-
-		return sales;
-	}
-
-	public static List<(uint NameKey, bool IsShortage)> GetSales()
-	{
-		var sales = new List<(uint, bool)>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return sales;
-		}
-
-		const int max = 32;
-		const int stride = 5;
-		uint[] words = new uint[max * stride];
-		uint found;
-		try
-		{
-			found = RefiiHostGetSales(words, (uint)words.Length);
-		}
-		catch (System.DllNotFoundException)
-		{
-			return sales;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return sales;
-		}
-
-		for (uint i = 0; i < found && i < max; ++i)
-		{
-			float multiplier =
-				System.BitConverter.Int32BitsToSingle((int)words[(i * stride) + 4]);
-			sales.Add((words[i * stride], multiplier > 1f));
-		}
-
-		return sales;
-	}
-
-	/// <summary>The other player the logbook is showing: their 124 counters and their name.</summary>
-	public sealed record LogbookOrbView(int[] Stats, string Name);
-
 	/// <summary>
-	/// The player the logbook was opened on from an orb's View Stats, or null when it shows the
-	/// hero — RefiiHostGetLogbookOrbView: the stats object the orb box handed the screen.
-	/// </summary>
-	public static LogbookOrbView? GetLogbookOrbView()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		try
-		{
-			var stats = new int[124];
-			var name = new byte[64];
-			if (RefiiHostGetLogbookOrbView(stats, (uint)stats.Length, name, (uint)name.Length) == 0)
-			{
-				return null;
-			}
-
-			int end = System.Array.IndexOf(name, (byte)0);
-			return new LogbookOrbView(stats, System.Text.Encoding.UTF8.GetString(name, 0, end < 0 ? name.Length : end));
-		}
-		catch (System.DllNotFoundException)
-		{
-			return null;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return null;
-		}
-	}
-
-	public static List<(uint NameHash, uint Ordinal)> GetFastTravelRegions()
-	{
-		var regions = new List<(uint, uint)>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return regions;
-		}
-
-		const int max = 64;
-		uint[] words = new uint[max * 2];
-		uint found;
-		try
-		{
-			found = RefiiHostGetFastTravelRegions(words, (uint)words.Length);
-		}
-		catch (System.DllNotFoundException)
-		{
-			return regions;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return regions;
-		}
-
-		for (uint i = 0; i < found && i < max; ++i)
-		{
-			regions.Add((words[i * 2], words[(i * 2) + 1]));
-		}
-
-		return regions;
-	}
-
-	/// <summary>One entry in the hero's quest log. `RecordId` is the quest DEFINITION's GDB key —
-	/// the same currency the item lists use — and the flags are the guest's own state bytes.</summary>
-	/// <summary>
-	/// One quest as the world map's pages need it. Every number is a plain field on the quest
-	/// object, named by the save serialiser `sub_825237C8`: `Rating` at +28 (the star strip's
-	/// slide, written unclamped), `RewardRenown` +32, `RewardMoney` +36,
-	/// `CurrentObjectiveParameter` +40 (the `%1` every task line substitutes) and
-	/// `DaysRemaining` +44.
-	///
-	/// <paramref name="Primary"/> and <paramref name="Active"/> choose the banner the quest
-	/// page opens with; <paramref name="TaskCount"/> is the length of the task vector at
-	/// +104/+108, whose tags come across separately — see <see cref="GetQuestTasks"/>.
+	/// One entry in the hero's quest log. `RecordId` is the quest DEFINITION's GDB key and the flags
+	/// are the guest's own state bytes; every number is a plain field on the quest object, named by
+	/// the save serialiser `sub_825237C8`: `Rating` +28, `RewardRenown` +32, `RewardMoney` +36,
+	/// `CurrentObjectiveParameter` +40, `DaysRemaining` +44; <paramref name="TaskCount"/> is the length
+	/// of the task vector at +104/+108. Read for the minimaps' quest markers (the world map's minimap
+	/// page and the minimap mod).
 	/// </summary>
 	public readonly record struct QuestEntry(
 		uint RecordId, bool Unlocked, bool Completed, bool Failed, bool OnWorldMap, bool Viewed,
@@ -1621,158 +975,8 @@ public static class Fable2Bridge
 		uint ObjectiveEntity = 0);
 
 	/// <summary>
-	/// One job's journey — distance and travel time, already worded by the guest's own
-	/// providers. <paramref name="Record"/> says which quest the answer is FOR: the pump replies
-	/// a tick after the ask, so a page that has moved on must not draw the previous row's numbers.
-	/// An empty <paramref name="Travel"/> is a real answer for a job under an hour away.
-	/// </summary>
-	public readonly record struct QuestJourney(
-		bool Known, uint Record, string Distance, string Travel, string Region, string Prompt,
-		string Days)
-	{
-		public bool IsFor(uint record) => Known && Record == record && record != 0u;
-	}
-
-	/// <summary>
-	/// Whether the trail is following a sale or a family member instead of the primary quest —
-	/// the quest log's TrailOverrideInfo at +40. While it is, the world map shows the primary
-	/// quest as merely active (`sub_829A3260`). See RefiiHostGetQuestTrailOverride.
-	/// </summary>
-	public static bool QuestTrailOverridden()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return false;
-		}
-
-		try
-		{
-			return RefiiHostGetQuestTrailOverride() != 0u;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return false;
-		}
-	}
-
-	/// <summary>Names the quest whose journey the pump should answer for next.</summary>
-	public static void SetQuestTravel(uint record)
-	{
-		if (TryGetAbiVersion() is null)
-		{
-			return;
-		}
-
-		try
-		{
-			RefiiHostSetQuestTravel(record);
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-		}
-	}
-
-	/// <summary>Reads back the journey — see <see cref="QuestJourney"/>.</summary>
-	public static QuestJourney GetQuestTravel()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		var distance = new byte[64];
-		var travel = new byte[64];
-		var region = new byte[64];
-		var prompt = new byte[64];
-		var days = new byte[64];
-		try
-		{
-			uint known = RefiiHostGetQuestTravel(
-				out uint record, distance, (uint)distance.Length, travel, (uint)travel.Length,
-				region, (uint)region.Length, prompt, (uint)prompt.Length, days, (uint)days.Length);
-			return new QuestJourney(
-				known != 0u, record, Utf8(distance), Utf8(travel), Utf8(region), Utf8(prompt),
-			Utf8(days));
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return default;
-		}
-	}
-
-	/// <summary>
-	/// One quest's task lines, as Babel TAGS in the guest's own order — the LAST is the current
-	/// task and everything before it is completed. Position is what decides that; the
-	/// `Succeeded` byte beside each tag is stored and never read by the page.
-	/// </summary>
-	public static List<string> GetQuestTasks(uint recordId)
-	{
-		var tasks = new List<string>();
-		if (TryGetAbiVersion() is null || !IsGuestUp || recordId == 0u)
-		{
-			return tasks;
-		}
-
-		var packed = new byte[2048];
-		try
-		{
-			if (RefiiHostGetQuestTasks(recordId, packed, (uint)packed.Length) == 0u)
-			{
-				return tasks;
-			}
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return tasks;
-		}
-
-		foreach (string tag in Utf8(packed).Split('\t'))
-		{
-			if (tag.Length != 0)
-			{
-				tasks.Add(tag);
-			}
-		}
-
-		return tasks;
-	}
-
-	public static Furniture GetFurniture()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		uint[] words = _furnitureWords ??= new uint[15];
-		try
-		{
-			if (RefiiHostGetFurniture(words, (uint)words.Length) == 0u)
-			{
-				return default;
-			}
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		int count = (int)System.Math.Min(words[5], 8u);
-		var values = new int[count];
-		for (int i = 0; i < count; ++i)
-		{
-			values[i] = unchecked((int)words[7 + i]);
-		}
-
-		return new Furniture(
-			true, words[1] != 0u, unchecked((int)words[2]), unchecked((int)words[3]),
-			unchecked((int)words[4]), values,
-			System.BitConverter.Int32BitsToSingle(unchecked((int)words[6])));
-	}
-
-	/// <summary>
-	/// One quest's task lines' completed flags, index-parallel with <see cref="GetQuestTasks"/>
-	/// (`quest+104` entries, byte +4). Empty when the quest has none or the guest is down.
+	/// One quest's task lines' completed flags, in the task vector's order (`quest+104` entries,
+	/// byte +4). Empty when the quest has none or the guest is down.
 	/// </summary>
 	public static bool[] GetQuestTaskStates(uint recordId)
 	{
@@ -1864,252 +1068,6 @@ public static class Fable2Bridge
 
 	[System.ThreadStatic]
 	private static uint[]? _questWords;
-
-	/// <summary>
-	/// The items the hero is WEARING, by GDB record id — what a clothing list must not offer
-	/// again. Empty when nothing is worn, when the guest is down, and also when the walk saw the
-	/// container move under it (a push reallocates); see the native side.
-	/// </summary>
-	/// <summary>
-	/// One shop row's ASKING PRICE — what the shop charges, which is not the item's worth.
-	/// </summary>
-	/// <param name="Record">The item's GDB record — what the ticket names, read where the price reads it.</param>
-	public readonly record struct ShopPrice(bool Known, uint Ticket, int Price, uint Record)
-	{
-		public bool IsFor(uint ticket) => Known && Ticket == ticket && ticket != 0u;
-	}
-
-	/// <summary>Names the row whose price the pump should answer for next.</summary>
-	public static void SetShopPrice(uint ticket, bool sell)
-	{
-		if (TryGetAbiVersion() is null)
-		{
-			return;
-		}
-
-		try
-		{
-			RefiiHostSetShopPrice(ticket, sell ? 1u : 0u);
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-		}
-	}
-
-	/// <summary>Reads back the asking price — see <see cref="ShopPrice"/>.</summary>
-	public static ShopPrice GetShopPrice()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		try
-		{
-			uint known = RefiiHostGetShopPrice(out uint ticket, out int price, out uint record);
-			return new ShopPrice(known != 0u, ticket, price, record);
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return default;
-		}
-	}
-
-	/// <summary>
-	/// ONE family member's page, in the guest's own field order.
-	///
-	/// Ten of the eleven are already-formatted text the collector wrote into the record —
-	/// `sub_829B04E0` sets them with `sub_82425DD0`, which takes formatted text rather than a
-	/// tag — so they are shown as they arrive. <see cref="Region"/> is the exception and IS a
-	/// Babel tag, because the page sets it with `sub_82425F40`.
-	/// </summary>
-	public readonly record struct FamilyDetails(
-		bool Known, string Name, string Children, string Region, string Distance, string Travel,
-		string Note, string DailyUpkeep, string TotalUpkeep, string Happiness,
-		string HomeHappiness, string UpkeepHappiness, string Prompt);
-
-	/// <summary>
-	/// The page for the family member at <paramref name="index"/> — the row's own id, which is
-	/// the ordinal the guest's page indexes by.
-	/// </summary>
-	public static FamilyDetails GetFamilyDetails(uint index)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		const int fields = 12;
-		const int stride = 192;
-		byte[] block = new byte[fields * stride];
-		uint found;
-		try
-		{
-			found = RefiiHostGetFamilyDetails(index, block, stride, fields);
-		}
-		catch (System.DllNotFoundException)
-		{
-			return default;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		if (found == 0u)
-		{
-			return default;
-		}
-
-		string Field(int at)
-		{
-			if (at >= found)
-			{
-				return string.Empty;
-			}
-
-			int start = at * stride;
-			int end = System.Array.IndexOf(block, (byte)0, start, stride);
-			int length = (end < 0 ? start + stride : end) - start;
-			return length > 0 ? Encoding.UTF8.GetString(block, start, length) : string.Empty;
-		}
-
-		return new FamilyDetails(
-			true, Field(0), Field(1), Field(2), Field(3), Field(4), Field(5), Field(6),
-			Field(7), Field(8), Field(9), Field(10), Field(11));
-	}
-
-	/// <summary>
-	/// The world map's family members, in the order the guest's own collector produced them.
-	///
-	/// Sampled by the pump while the world map is up (`sub_8246F020`, freed with
-	/// `sub_826C9450`) rather than walked here — the read goes through an entity-UID map and a
-	/// component-20 name fallback, and the guest already has the function for it.
-	/// </summary>
-	public static List<string> GetFamily()
-	{
-		var family = new List<string>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return family;
-		}
-
-		const int max = 32;
-		const int stride = 64;
-		byte[] names = new byte[max * stride];
-		uint found;
-		try
-		{
-			found = RefiiHostGetFamily(names, stride, max);
-		}
-		catch (System.DllNotFoundException)
-		{
-			return family;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return family;
-		}
-
-		for (uint i = 0; i < found && i < max; ++i)
-		{
-			int start = (int)i * stride;
-			int end = System.Array.IndexOf(names, (byte)0, start, stride);
-			int length = (end < 0 ? start + stride : end) - start;
-			if (length > 0)
-			{
-				family.Add(Encoding.UTF8.GetString(names, start, length));
-			}
-		}
-
-		return family;
-	}
-
-	/// <summary>
-	/// One garment's dye state, by the guest's own test (<c>sub_826CAFA8</c>), and the item
-	/// instance it was read off (<see cref="InventoryRecord.Item"/>).
-	/// </summary>
-	public readonly record struct DyeState(bool Slot1, bool Slot2, bool Worn, uint Item = 0);
-
-	/// <summary>
-	/// Which of the hero's garments are dyed, keyed by item record: for each record, the instance
-	/// a dye press acts on — the worn one, else the first the inventory lists (the pump's
-	/// `Inventory:dye` takes the worn target first, else `sub_824F1C90`'s find). The sampler
-	/// reports per instance, worn first then the inventory in list order, so the first entry of
-	/// a record is that one. Sampled on the guest's GUI tick, so it is current while a book is
-	/// open; a record not listed has not been sampled.
-	/// </summary>
-	public static Dictionary<uint, DyeState> GetDyeStates()
-	{
-		var states = new Dictionary<uint, DyeState>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return states;
-		}
-
-		uint found;
-		try
-		{
-			found = RefiiHostGetDyeStates(_dyeStateWords, (uint)_dyeStateWords.Length);
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return states;
-		}
-
-		for (uint i = 0; i < found && (i * DyeStateWords) + 2 < _dyeStateWords.Length; ++i)
-		{
-			uint flags = _dyeStateWords[(i * DyeStateWords) + 2];
-			states.TryAdd(_dyeStateWords[(i * DyeStateWords) + 1],
-				new DyeState((flags & 1u) != 0, (flags & 2u) != 0, (flags & 4u) != 0,
-					_dyeStateWords[i * DyeStateWords]));
-		}
-
-		return states;
-	}
-
-	/// <summary>
-	/// The augment pairs socketed into one inventory record — (PrimaryType, SecondaryType) GDB
-	/// record ids, secondary 0 when there is none — off the item's own instance record, which
-	/// is what `sub_82469AE8` prints on the weapon page. Null when no record of that id carries
-	/// one: the item was never seeded, and the definition's `InitialAugmentations` stand.
-	/// </summary>
-	public static (uint Primary, uint Secondary)[]? GetItemAugments(uint recordId)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp || recordId == 0u)
-		{
-			return null;
-		}
-
-		const int max = 16;
-		uint[] words = new uint[max * 2];
-		uint found;
-		try
-		{
-			found = RefiiHostGetItemAugments(recordId, words, (uint)words.Length);
-		}
-		catch (System.DllNotFoundException)
-		{
-			return null;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return null;
-		}
-
-		if (found == uint.MaxValue)
-		{
-			return null;
-		}
-
-		var pairs = new (uint, uint)[System.Math.Min(found, max)];
-		for (int i = 0; i < pairs.Length; ++i)
-		{
-			pairs[i] = (words[i * 2], words[(i * 2) + 1]);
-		}
-
-		return pairs;
-	}
 
 	public static List<InventoryRecord> GetHeroInventory()
 	{
@@ -2299,63 +1257,12 @@ public static class Fable2Bridge
 		return records;
 	}
 
-	/// <summary>The shop's front page as its writer computes it — see <c>ShopFront</c> in hero_derived.h.</summary>
-	public readonly record struct ShopFront(
-		bool Known, bool Trader, bool Crier, bool HasKeeperName, bool Owner, bool SaleKnown,
-		float Stars, float Wealth, float OwnerDiscount, float Love, float Hate, float Fear,
-		float Special, float SaleFactor, int SaleDays,
-		string NameKey, string AnecdoteKey, string KeeperName, string TitleKey);
-
-	public static ShopFront GetShopFront()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		uint[] w = _shopFrontWords ??= new uint[11];
-		byte[] text = _shopFrontText ??= new byte[512];
-		System.Array.Clear(text);
-		try
-		{
-			if (RefiiHostGetShopFront(w, (uint)w.Length, text, (uint)text.Length) == 0u)
-			{
-				return default;
-			}
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		var pieces = new string[4];
-		int at = 0;
-		for (int i = 0; i < 4; ++i)
-		{
-			int end = System.Array.IndexOf(text, (byte)0, at);
-			if (end < 0)
-			{
-				end = text.Length;
-			}
-
-			pieces[i] = Encoding.UTF8.GetString(text, at, end - at);
-			at = System.Math.Min(end + 1, text.Length);
-		}
-
-		static float F(uint bits) => System.BitConverter.Int32BitsToSingle(unchecked((int)bits));
-		uint flags = w[1];
-		return new ShopFront(
-			true, (flags & 1u) != 0u, (flags & 2u) != 0u, (flags & 4u) != 0u, (flags & 8u) != 0u,
-			(flags & 16u) != 0u, F(w[2]), F(w[3]), F(w[4]), F(w[5]), F(w[6]), F(w[7]), F(w[8]),
-			F(w[9]), unchecked((int)w[10]), pieces[0], pieces[1], pieces[2], pieces[3]);
-	}
-
 	/// <summary>The co-op screen's decision state (screen 24) — see <c>CoopScreen</c> in hero_derived.h.
-	/// Words 13..15 (the pickboxes' indices) are not read: each caption is stated by its SetIndex
+	/// Words 11..13 (the pickboxes' indices) are not read: each caption is stated by its SetIndex
 	/// (<see cref="Engine_UiPickBoxes"/>).</summary>
 	public readonly record struct CoopPageState(
 		bool Known, int Session, bool OnlineClient, bool RightSignedIn,
-		bool AcceptedLeft, bool AcceptedRight, bool PeerReady, bool Flag297, bool Flag298,
+		bool PeerReady, bool Flag297, bool Flag298,
 		bool Child, bool ChildLevel, int UserRightSave, bool SaveChosen,
 		bool[] PickEnabled, int[] PickState, int ProfileLeft, int ProfileRight);
 
@@ -2366,7 +1273,7 @@ public static class Fable2Bridge
 			return default;
 		}
 
-		uint[] w = _coopWords ??= new uint[22];
+		uint[] w = _coopWords ??= new uint[20];
 		try
 		{
 			if (RefiiHostGetCoopState(w, (uint)w.Length) == 0u)
@@ -2380,33 +1287,11 @@ public static class Fable2Bridge
 		}
 
 		return new CoopPageState(
-			true, unchecked((int)w[1]), w[2] != 0u, w[3] != 0u, w[4] != 0u, w[5] != 0u, w[6] != 0u,
-			w[7] != 0u, w[8] != 0u, w[9] != 0u, w[10] != 0u, unchecked((int)w[11]), w[12] != 0u,
-			new[] { (w[16] & 1u) != 0u, (w[16] & 2u) != 0u, (w[16] & 4u) != 0u },
-			new[] { unchecked((int)w[17]), unchecked((int)w[18]), unchecked((int)w[19]) },
-			unchecked((int)w[20]), unchecked((int)w[21]));
-	}
-
-	/// <summary>The villager card's subject: its component-20 name key and rename byte, or
-	/// unknown — see RefiiHostGetQueryCard.</summary>
-	public static (bool Known, uint NameKey, bool RenameByte) GetQueryCard()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		uint[] words = _queryCardWords ??= new uint[3];
-		try
-		{
-			return RefiiHostGetQueryCard(words, (uint)words.Length) != 0u
-				? (true, words[1], words[2] != 0u)
-				: default;
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return default;
-		}
+			true, unchecked((int)w[1]), w[2] != 0u, w[3] != 0u, w[4] != 0u,
+			w[5] != 0u, w[6] != 0u, w[7] != 0u, w[8] != 0u, unchecked((int)w[9]), w[10] != 0u,
+			new[] { (w[14] & 1u) != 0u, (w[14] & 2u) != 0u, (w[14] & 4u) != 0u },
+			new[] { unchecked((int)w[15]), unchecked((int)w[16]), unchecked((int)w[17]) },
+			unchecked((int)w[18]), unchecked((int)w[19]));
 	}
 
 	/// <summary>
@@ -2633,9 +1518,6 @@ public static class Fable2Bridge
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetGoldenCockInteraction();
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetUiPreviewObject(
-		out uint modelHash, out uint entity, [Out] float[] values, uint valueCount);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetMenuOwner();
@@ -2651,6 +1533,9 @@ public static class Fable2Bridge
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetPlayerOneHiddenPrompts(uint[] outThings, int capacity);
+
+	[DllImport(Library)]
+	private static extern int RefiiHostGetTargetedBy(uint[] outPairs, int capacityPairs);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetPlayerTwoHold(out float fraction, out int pressed);
@@ -2692,9 +1577,6 @@ public static class Fable2Bridge
 	private static extern uint RefiiHostGetCoopHeroSaveName(byte[] outText, uint capacity);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetSaveCardNames(byte[] outText, uint capacity);
-
-	[DllImport(Library)]
 	private static extern uint RefiiHostGetCoopSession(uint[] outWords, uint capacity);
 
 	[DllImport(Library)]
@@ -2706,29 +1588,14 @@ public static class Fable2Bridge
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHeroWeapons(out uint melee, out uint ranged);
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetPendingWeapons(out uint melee, out uint ranged);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetCoopHeldUids(uint player, out ulong melee, out ulong ranged);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetCoopFigures([Out] uint[] outWords, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetCoopScreen([Out] uint[] outWords, uint capacity, [Out] byte[]? text, uint textCapacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetClothingMannequin();
-
-	[DllImport(Library)]
 	private static extern uint RefiiHostGetHeroStateApplied(uint player);
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetTopBoxFront([Out] uint[] words, uint capacity);
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetTargetedQuery([Out] uint[] words, uint capacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetPlayerTwoTargetedQuery([Out] uint[] words, uint capacity);
@@ -2737,101 +1604,20 @@ public static class Fable2Bridge
 	private static extern uint RefiiHostGetPlayerTwoHud(ref uint target, [Out] byte[] text, uint capacity);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetDyeStates([Out] uint[] outWords, uint wordCapacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetFamily([Out] byte[]? outNames, uint stride, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetFamilyDetails(
-		uint index, [Out] byte[] outFields, uint stride, uint count);
-
-	[DllImport(Library)]
-	private static extern void RefiiHostSetShopPrice(uint ticket, uint sell);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetShopPrice(out uint outTicket, out int outPrice, out uint outRecord);
-
-	[DllImport(Library)]
-	private static extern int RefiiHostGetLogbookOrbView(int[] stats, uint statsCapacity, byte[] name, uint nameCapacity);
-
-	[DllImport(Library)]
 	private static extern uint RefiiHostGetQuestLog(uint[] outWords, uint wordCapacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetQuestTrailOverride();
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetFastTravelRegions([Out] uint[]? outWords, uint wordCapacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetSales(uint[] outWords, uint wordCapacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostPauseTabsAvailable();
 
-	[DllImport(Library)]
-	private static extern int RefiiHostGetAbilitiesMode();
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetFrontEndModel(uint[] outWords);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetMinimapLive(uint[] outWords, uint capacity);
 
 	[DllImport(Library)]
-	private static extern void RefiiHostSetWorldMapRegion(uint index);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetQuestTasks(uint recordId, byte[] packed, uint capacity);
-
-	[DllImport(Library)]
 	private static extern uint RefiiHostGetQuestTaskStates(uint recordId, byte[] completed, uint capacity);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetFurniture(uint[] words, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetQueryCard(uint[] words, uint capacity);
-
-	[DllImport(Library)]
 	private static extern uint RefiiHostGetCoopState(uint[] words, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetShopFront(uint[] words, uint capacity, byte[] text, uint textCapacity);
-
-	[DllImport(Library)]
-	private static extern void RefiiHostSetQuestTravel(uint record);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetQuestTravel(
-		out uint outRecord, byte[] distance, uint distanceCapacity, byte[] travel,
-		uint travelCapacity, byte[] region, uint regionCapacity, byte[] prompt,
-		uint promptCapacity, byte[] days, uint daysCapacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetRealEstate(
-		uint[] words, uint wordCapacity, byte[] occupant, uint occupantCapacity);
-
-	[DllImport(Library)]
-	private static extern void RefiiHostRequestPropertyEstate(ulong uid);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetPropertyEstate(
-		ulong uid, uint[] words, uint wordCapacity, byte[] occupant, uint occupantCapacity);
-
-	[DllImport(Library)]
-	private static extern int RefiiHostGetOptions(
-		uint[] words, uint wordCapacity, out float outBreadcrumb);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetOptionsPage(
-		uint page, out int outCursor, int[] indices, float[] values, uint capacity);
-
-	[DllImport(Library)]
-	private static extern int RefiiHostGetCrimeScreen(
-		out int outFine, out uint outFlags, byte[] charge, uint chargeCapacity,
-		byte[] service, uint serviceCapacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetCompletedQuests(
@@ -2866,9 +1652,6 @@ public static class Fable2Bridge
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetPlayerInventory(int player, uint[]? outWords, uint wordCapacity);
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetItemAugments(uint recordId, uint[] outWords, uint wordCapacity);
-
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern int RefiiHostGetPubGame(
 		[Out] uint[] values,
@@ -2897,9 +1680,6 @@ public static class Fable2Bridge
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostTakePubGameEvents();
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetTopBoxBody(
-		[Out] uint[] outWords, uint capacity, [Out] byte[] outText, uint textCapacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetItemDyeLayers(

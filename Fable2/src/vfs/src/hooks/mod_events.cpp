@@ -25,25 +25,35 @@
 #include <cstring>
 #include <string>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 #include <rex/logging.h>
 
+#include "core/camera_views.h"
 #include "core/cast_pairing.h"
+#include "core/coop_item_receivers.h"
+#include "core/estate_owner_rule.h"
+#include "core/joiner_use_text.h"
 #include "core/guest_build.h"
 #include "core/guest_state.h"
 #include "core/mod_values.h"
+#include "core/payload_bridge.h"
 #include "core/refii_mod.h"
+#include "core/refii_coop_role.h"
 #include "core/refii_mod_bus.h"
 #include "core/refii_mod_events.h"
+#include "hooks/gui_screen_stub_support.h"
+#include "hooks/gui_screen_stubs.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
 PPC_EXTERN_FUNC(__imp__rex_CPlayerActionReceiver_ProcessAction);
 PPC_EXTERN_FUNC(__imp__rex_CECCrime_Add);
 PPC_EXTERN_FUNC(__imp__rex_CECOpinionReaction_Update);
+PPC_EXTERN_FUNC(__imp__rex_lhHero_HenchmanDefersToHeroOne);
 PPC_EXTERN_FUNC(__imp__rex_CECOpinionReaction_Shutdown);
 PPC_EXTERN_FUNC(__imp__rex_CECOpinionReaction_Reset);
 PPC_EXTERN_FUNC(__imp__rex_CECOpinionReaction_SendIcon);
@@ -56,6 +66,8 @@ PPC_EXTERN_FUNC(__imp__rex_CECMood_HeroPresence);
 PPC_EXTERN_FUNC(__imp__rex_CECFollow_Start);
 PPC_EXTERN_FUNC(__imp__rex_CECFollow_Stop);
 PPC_EXTERN_FUNC(__imp__rex_CECRewardGiver_GiveReward);
+PPC_EXTERN_FUNC(__imp__rex_CECRewardGiver_TryGiveReward);
+PPC_EXTERN_FUNC(__imp__rex_CECRewardGiver_GiveQuestReward);
 PPC_EXTERN_FUNC(__imp__rex_CECShopkeeper_BuyPrice);
 PPC_EXTERN_FUNC(__imp__rex_CECShopkeeper_SellPrice);
 PPC_EXTERN_FUNC(__imp__rex_CECShopkeeper_FrontPage);
@@ -69,10 +81,6 @@ PPC_EXTERN_FUNC(__imp__rex_CECFollow_AnySexPartner);
 PPC_EXTERN_FUNC(__imp__rex_CECFollow_AnyOtherSexPartner);
 PPC_EXTERN_FUNC(__imp__rex_CECFollow_FirstEngaged);
 PPC_EXTERN_FUNC(__imp__rex_CECFollow_FirstMarried);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstateScreen_Update);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstateScreen_OnMenuEvent);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstateScreen_OnScreenAction);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstateScreen_Confirm);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstateScreen_Buy);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstateScreen_Clear);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstateScreen_Sell);
@@ -115,6 +123,8 @@ PPC_EXTERN_FUNC(__imp__rex_CECHitReceiver_OnHit);
 PPC_EXTERN_FUNC(__imp__rex_CECHitResponsePlayAction_OnHit);
 PPC_EXTERN_FUNC(__imp__rex_CAbilityActionMagicCharge_CanStart);
 PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_ChargeLevelFromTime);
+// The held charge's tier (spell_charge_level while the button is held): named in both configs.
+PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_AdvanceChargeTier);
 PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_LaunchSlot);
 PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_OnSpellLaunched);
 PPC_EXTERN_FUNC(__imp__rex_CSpellRegistry_Create);
@@ -148,6 +158,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_OpenExpressionWheel);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_CloseExpressionWheel);
 PPC_EXTERN_FUNC(__imp__rex_CECLocomotion_LoadData);
 PPC_EXTERN_FUNC(__imp__rex_lhEntity_UseInventoryItem);
+PPC_EXTERN_FUNC(rex_CECOnActionUse_Use);
 PPC_EXTERN_FUNC(__imp__rex_CECHeldItems_AttachItemToSlot);
 PPC_EXTERN_FUNC(__imp__rex_CECHeldItems_ReleaseSlot);
 PPC_EXTERN_FUNC(__imp__rex_CECWeaponSet_RecordDrawnItem);
@@ -167,6 +178,9 @@ PPC_EXTERN_FUNC(__imp__rex_lhHeroStats_ModifyPurity);
 PPC_EXTERN_FUNC(__imp__rex_CECPlayerFamily_Marry);
 PPC_EXTERN_FUNC(__imp__rex_CECDog_PerformCommand);
 PPC_EXTERN_FUNC(__imp__rex_CECFirearm_Fire);
+PPC_EXTERN_FUNC(__imp__rex_CAbilityActionRangedAimSet_Start);
+PPC_EXTERN_FUNC(__imp__rex_CAbilityActionRangedAimSetFailsafe_Start);
+PPC_EXTERN_FUNC(__imp__rex_CAbilityActionRangedAttackFailsafe_Start);
 PPC_EXTERN_FUNC(__imp__rex_lhEntity_AddComponent);
 PPC_EXTERN_FUNC(__imp__rex_lhEntity_RemoveComponent);
 PPC_EXTERN_FUNC(__imp__rex_CECTargetingPlayer_SetTarget);
@@ -184,6 +198,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_SetScreen);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_EnterGuiModeQuiet);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_ExitGuiModeQuiet);
 PPC_EXTERN_FUNC(rex_lhGameFlow_IsGuiActive);
+PPC_EXTERN_FUNC(rex_lhNetManager_FindEntityByNetId);
 PPC_EXTERN_FUNC(__imp__rex_lhPaintMap_DaySetAt);
 PPC_EXTERN_FUNC(__imp__rex_lhMenuBox_Close);
 PPC_EXTERN_FUNC(__imp__rex_SpellSlowTime_SetWorldScale);
@@ -207,8 +222,13 @@ PPC_EXTERN_FUNC(__imp__rex_CECHealth_CalculateDamage);
 
 // guest_tick_pump.cpp: a player's dog (players+196's for player one, the co-op record for two).
 extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
+/// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
+extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" int RefiiCoopRefusesHeldAttach(void* ctx, uint8_t* base, uint32_t carrying, uint32_t item);
+extern "C" int RefiiCoopGivingKit(void);
 // coop_hero_hooks.cpp: local player two's shop is up (set by the shopkeeper path that opens it).
 extern "C" int RefiiCoopShoppingPlayerTwo(void);
+extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
 
 using namespace refii::mods;
 
@@ -245,6 +265,16 @@ constexpr uint32_t kManagerCaster = 0x4;
 constexpr uint32_t kManagerState = 0x70;
 constexpr uint32_t kManagerSlotTable = 0x80;
 constexpr uint32_t kManagerSlotsToCome = 0x170;
+/// The manager's charge (base: the spell manager, component 56, as kManagerCaster): the tier charging
+/// now (+0x15C, -1 once every tier is reached; AdvanceChargeTier `stw r4,0x15C(r3)` 0x8253ef28 /
+/// `stw r11,0x15C(r3)` 0x8253ef68), the slots charged so far (+0x16C, AdvanceChargeTier's count loop
+/// `stw r31,0x16C(r3)` 0x8253efac; the release's own ChargeLevelFromTime writes its count there, r6 =
+/// `addi r6,r31,0x16C` 0x8253e608) and the release's first slot (+0x168, r7 `addi r7,r31,0x168` 0x8253e604).
+constexpr uint32_t kManagerChargedCount = 0x16C;
+constexpr uint32_t kManagerFirstSlot = 0x168;
+/// CECSpellManager_SetState's charging state: case 2 runs the charge's entry (`li r4,0; bl sub_8253EB40`
+/// 0x8253e8c0..c8 / disc 0x82429300..08), which states the first tier (AdvanceChargeTier).
+constexpr int32_t kStateCharging = 2;
 constexpr uint32_t kStateCascade = 5;
 constexpr uint32_t kSpellSerial = 0x44;
 /// The spell registry's cast counter: the serial the factory gives its next spell (`lwz r19,0xC(r18)`
@@ -380,6 +410,11 @@ void PumpLuaMask(PPCContext& ctx, uint8_t* base, float seconds) {
 bool g_lua_cancelled = false;
 
 namespace refii::vfs {
+// gui_stated_screens.cpp: brackets an exit, whose last unload states that no screen is up.
+void StatedScreenExiting(int32_t delta);
+// gui_stated_screens.cpp: true inside a box opener, which puts the screen it set back before it
+// returns (display_box_hooks.cpp).
+bool StatedScreenKeptByBox();
 void NoteLuaCancelled() { g_lua_cancelled = true; }
 }  // namespace refii::vfs
 
@@ -1414,6 +1449,77 @@ void LuaFields(int32_t kind, const void* event, char* out, size_t size) {
       std::snprintf(out, size, "level='%s',player=%d", level, e.player);
       return;
     }
+    case REFII_EVENT_CAMERA_CUT: {
+      const auto& e = *static_cast<const CameraCutEvent*>(event);
+      std::snprintf(out, size, "player=%d", e.player);
+      return;
+    }
+    case REFII_EVENT_CAMERA_BLEND: {
+      const auto& e = *static_cast<const CameraBlendEvent*>(event);
+      std::snprintf(out, size, "player=%d,ticks=%d", e.player, e.ticks);
+      return;
+    }
+    case REFII_EVENT_CAMERA_SCREEN_CHANGED: {
+      const auto& e = *static_cast<const CameraScreenChangedEvent*>(event);
+      std::snprintf(out, size, "mode=%d,split=%s,previous=%d,reason=%d", e.mode, e.split ? "true" : "false", e.previous,
+                    e.reason);
+      return;
+    }
+    case REFII_EVENT_CAMERA_ZOOM_CHANGED: {
+      const auto& e = *static_cast<const CameraZoomChangedEvent*>(event);
+      char set[64];
+      char previous[64];
+      LuaString(e.set, set, sizeof(set));
+      LuaString(e.previous_set, previous, sizeof(previous));
+      std::snprintf(out, size,
+                    "player=%d,set='%s',previous_set='%s',level=%d,combat=%.9g,string_length=%.9g,cage_radius=%.9g,"
+                    "max_cage_radius=%.9g,height=%.9g,focal_offset=%.9g,fov=%.9g,max_coop_distance=%.9g",
+                    e.player, set, previous, e.level, Fin(e.combat), Fin(e.string_length), Fin(e.cage_radius),
+                    Fin(e.max_cage_radius), Fin(e.height), Fin(e.focal_offset), Fin(e.fov), Fin(e.max_coop_distance));
+      return;
+    }
+    case REFII_EVENT_CAMERA_TICK: {
+      const auto& e = *static_cast<const CameraTickEvent*>(event);
+      std::snprintf(out, size, "player=%d,x=%.9g,y=%.9g,z=%.9g,fx=%.9g,fy=%.9g,fz=%.9g,ux=%.9g,uy=%.9g,uz=%.9g,fov=%.9g,cut=%s",
+                    e.player, Fin(e.x), Fin(e.y), Fin(e.z), Fin(e.fx), Fin(e.fy), Fin(e.fz), Fin(e.ux), Fin(e.uy), Fin(e.uz),
+                    Fin(e.fov), e.cut ? "true" : "false");
+      return;
+    }
+    case REFII_EVENT_PARTNER_CHANGED: {
+      const auto& e = *static_cast<const PartnerChangedEvent*>(event);
+      std::snprintf(out, size, "present=%s,was_present=%s,is_hero=%s,online=%s,here=%s,hero=%u,player=%d",
+                    e.present ? "true" : "false", e.was_present ? "true" : "false", e.is_hero ? "true" : "false",
+                    e.online ? "true" : "false", e.here ? "true" : "false", H(e.hero), e.player);
+      return;
+    }
+    case REFII_EVENT_ITEM_RULE: {
+      const auto& e = *static_cast<const ItemRuleEvent*>(event);
+      std::snprintf(out, size, "record='0x%08x',receiver=%d,to=%d,copy=%d,copies=%d,story=%d,source=%d,by_mod=%s,player=%d",
+                    e.record, e.receiver, e.to, e.copy, e.copies, e.story, e.source, e.by_mod ? "true" : "false", e.player);
+      return;
+    }
+    case REFII_EVENT_RECEIVED_CARD: {
+      const auto& e = *static_cast<const ReceivedCardEvent*>(event);
+      std::snprintf(out, size, "record='0x%08x',owner_stated=%s,player=%d", e.record, e.owner_stated ? "true" : "false",
+                    e.player);
+      return;
+    }
+    case REFII_EVENT_WHEEL_REFUSED: {
+      const auto& e = *static_cast<const WheelRefusedEvent*>(event);
+      std::snprintf(out, size, "reason=%d,button=%d,ask_again=%s,player=%d", e.reason, e.button,
+                    e.ask_again ? "true" : "false", e.player);
+      return;
+    }
+    case REFII_EVENT_RANGED_AIM_READY: {
+      const auto& e = *static_cast<const RangedAimReadyEvent*>(event);
+      std::snprintf(out, size, "entity=%u,aimed=%s,player=%d", H(e.entity), e.aimed ? "true" : "false", e.player);
+      return;
+    }
+    case REFII_EVENT_RANGED_DECLINED: {
+      const auto& e = *static_cast<const RangedDeclinedEvent*>(event);
+      std::snprintf(out, size, "entity=%u,player=%d", H(e.entity), e.player);
+      return;
+    }
     case REFII_EVENT_MORPH_CHANGED: {
       const auto& e = *static_cast<const MorphChangedEvent*>(event);
       std::snprintf(out, size, "player=%d,morph='0x%08x',weight=%.9g,hero=%u", e.player, e.morph, static_cast<double>(e.weight),
@@ -1484,6 +1590,7 @@ bool HasWritableFields(int32_t kind) {
     case REFII_EVENT_TRACKED_STAT:
     case REFII_EVENT_VORTEX_STARTED:
     case REFII_EVENT_WEATHER_THEME:
+    case REFII_EVENT_WHEEL_REFUSED:
       return true;
     default:
       return false;
@@ -1520,7 +1627,7 @@ void DrainLuaDeferred(PPCContext& ctx, uint8_t* base) {
 /// A Lua `cancel` lands in the event's flag; a writable number a handler changed comes back
 /// through Refii._write while the chunk runs (the preamble diffs the fields after the handlers).
 /// Every kind goes the moment it fires — the tick every guest tick with that tick's seconds, the
-/// charge level every frame of a held charge — as native handlers get them.
+/// charge level as a held charge reaches each tier and at its release — as native handlers get them.
 void DispatchLua(int32_t kind, void* event) {
   if (!LuaWants(kind)) {
     return;
@@ -1906,7 +2013,10 @@ constexpr std::pair<const char*, int32_t> kBusNames[] = {
     {"job_worked", 146}, {"job_multiplier", 147}, {"job_summary", 148}, {"guild_message", 149}, {"title_changed", 150},
     {"title_unlocked", 151}, {"chapter_progress", 152}, {"scar_added", 153}, {"scar_removed", 154}, {"age_changed", 155},
     {"hero_stage", 156}, {"clothing_worn", 157}, {"clothing_removed", 158}, {"clothing_dyed", 159}, {"pub_game_started", 160},
-    {"pub_game_finished", 161}, {"village_wealth", 162}, {"gargoyle_destroyed", 163},
+    {"pub_game_finished", 161}, {"village_wealth", 162}, {"gargoyle_destroyed", 163}, {"camera_cut", 164},
+    {"camera_blend", 165}, {"camera_screen_changed", 166}, {"camera_zoom_changed", 167}, {"camera_tick", 168},
+    {"partner_changed", 169}, {"item_rule", 170}, {"received_card", 171}, {"wheel_refused", 172},
+    {"ranged_aim_ready", 173}, {"ranged_declined", 174},
 };
 
 /// The native text bus, after the typed subscribers and before Lua: a hard mod's handler by event
@@ -2223,6 +2333,12 @@ bool WriteEventField(int32_t kind, void* event, const char* field, double value)
         return true;
       }
       return false;
+    case REFII_EVENT_WHEEL_REFUSED:
+      if (is("ask_again")) {
+        static_cast<WheelRefusedEvent*>(event)->ask_again = value != 0.0;
+        return true;
+      }
+      return false;
     default:
       return false;
   }
@@ -2236,6 +2352,88 @@ bool WriteLuaField(int32_t kind, const char* field, double value) {
 namespace refii::vfs {
 bool WriteModEventField(int32_t kind, const char* field, double value) { return WriteLuaField(kind, field, value); }
 }  // namespace refii::vfs
+
+namespace {
+
+/// THE CHARGE'S WORDS, per player 1..2, for a charge played on this machine (the machine that decides
+/// it; spell_charge_ended is raised there only).
+/// - spell_charge_level WHILE HELD: the game states the charge's tier in the spell manager
+///   (rex_CECSpellManager_AdvanceChargeTier, the only writer of the tier while held; the HUD's spells
+///   column reads it, `lwz r30,0x15C(r10)` 0x822c1458). Raised when the level it means changes.
+/// - THE RELEASE reads the charge time three times (rex_CECSpellManager_ChargeLevelFromTime, which the
+///   game calls at no other time): the release ability's animation pick (CAbilityActionMagicCast_Start
+///   0x8298aa24), then — after that ability's push has ended the charge action (CAction_End 0x822a4910,
+///   inside sub_822A4888) — the release action's Start reads it for the cascade (sub_8253E568 0x8253e618,
+///   outputs +0x16C / +0x168: the read a cap must reach) and for a tutorial right after (sub_8260A150
+///   0x8260a37c, stack outputs). A RELEASED end is therefore held until the cascade's read has been
+///   raised, and the release's reads after it are not raised: spell_charge_ended is the charge's last word.
+struct ChargeWords {
+  /// The level last raised while held, -1 before the hold's first.
+  int32_t held_level = -1;
+  /// A released end waiting for the cascade's read, its hero and the tick it ended on.
+  bool end_pending = false;
+  uint32_t end_caster = 0;
+  uint32_t end_tick = 0;
+  /// The release whose end was raised (its manager, on this tick): its later reads say nothing new.
+  uint32_t spoken_manager = 0;
+  uint32_t spoken_tick = 0;
+};
+ChargeWords g_charge_words[2];
+
+/// Guest ticks a released end waits for the cascade's read before it is raised regardless (a release
+/// action ended before it started never reads).
+constexpr uint32_t kChargeEndWaitTicks = 8;
+
+/// The level a held charge means: the slots charged so far (the manager's +0x16C), floored at one slot
+/// as ChargeLevelFromTime floors its count (`cmpwi cr6,r11,1; bge; stw r10,0(r31)` 0x8253e534..3c),
+/// as the top slot 0..4 — the slot a release now would cast at full power.
+int32_t HeldChargeLevel(int32_t charged) {
+  const int32_t count = charged < 1 ? 1 : (charged > 5 ? 5 : charged);
+  return count - 1;
+}
+
+/// Raises the charge's end for `player` (1 or 2) and closes its words.
+void RaiseChargeEnded(PPCContext& ctx, uint8_t* base, int32_t player, uint32_t caster, bool released) {
+  ChargeWords& words = g_charge_words[player - 1];
+  words.held_level = -1;
+  words.end_pending = false;
+  words.end_caster = 0;
+  if (!AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED)) {
+    return;
+  }
+  SpellChargeEndedEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.player = player;
+  e.caster = caster;
+  e.released = released;
+  Dispatch(e);
+}
+
+/// A released end still held is raised now: the next charge began, or its wait ran out.
+void FlushChargeEnded(PPCContext& ctx, uint8_t* base, int32_t player) {
+  if (g_charge_words[player - 1].end_pending) {
+    RaiseChargeEnded(ctx, base, player, g_charge_words[player - 1].end_caster, true);
+  }
+}
+
+/// Each tick: a released end whose cascade read never came.
+void PumpChargeWords(PPCContext& ctx, uint8_t* base) {
+  for (int32_t p = 1; p <= 2; ++p) {
+    const ChargeWords& words = g_charge_words[p - 1];
+    if (words.end_pending && g_tick - words.end_tick >= kChargeEndWaitTicks) {
+      FlushChargeEnded(ctx, base, p);
+    }
+  }
+}
+
+/// The charge's words of player `player` when its hero is played here, else null.
+ChargeWords* ChargeWordsOf(int32_t player) {
+  return (player == 1 || player == 2) && refii_mod_player_here(player) != 0 ? &g_charge_words[player - 1] : nullptr;
+}
+
+}  // namespace
 
 namespace refii::vfs {
 
@@ -2335,6 +2533,75 @@ void RaiseExpressionWheel(const PPCContext& ctx, uint8_t* base, int32_t player, 
 
 /// THE WHEEL'S HIGHLIGHT (ExpressionWheelEvent): while an open stated a wheel, the expression it
 /// highlights (refii_mod_selected_expression) compared with the last one raised; one event per change.
+// THE CAMERA EVENTS from the statements and the shell's views (refii_mod_events.h, 164..168), raised here
+// at the guest tick: outside every camera update and Lua call, so a handler meets the camera at rest.
+int32_t g_camera_screen_raised = -1;
+bool g_camera_split_raised = false;
+
+void DispatchCameraEvents(PPCContext& ctx, uint8_t* base) {
+  namespace cam = refii::camera;
+  std::array<uint32_t, 32u * cam::kEventWords> words{};
+  const uint32_t taken = refii_bridge_camera_events_take(words.data(), 32u);
+  for (uint32_t i = 0; i < taken; ++i) {
+    const uint32_t* w = &words[i * cam::kEventWords];
+    const auto f = [w](uint32_t at) {
+      float value = 0.0f;
+      std::memcpy(&value, &w[3u + at], sizeof(value));
+      return value;
+    };
+    PPCContext e_ctx = ctx;
+    const int32_t player = static_cast<int32_t>(w[1]);
+    if (w[0] == cam::kEventCut) {
+      CameraCutEvent e{};
+      e.ctx = &e_ctx;
+      e.base = base;
+      e.player = player;
+      Dispatch(e);
+    } else if (w[0] == cam::kEventBlend) {
+      CameraBlendEvent e{};
+      e.ctx = &e_ctx;
+      e.base = base;
+      e.player = player;
+      e.ticks = static_cast<int32_t>(w[2]);
+      Dispatch(e);
+    } else if (w[0] == cam::kEventTick) {
+      CameraTickEvent e{};
+      e.ctx = &e_ctx;
+      e.base = base;
+      e.player = player;
+      e.x = f(0);
+      e.y = f(1);
+      e.z = f(2);
+      e.fx = f(3);
+      e.fy = f(4);
+      e.fz = f(5);
+      e.ux = f(6);
+      e.uy = f(7);
+      e.uz = f(8);
+      e.fov = f(9) * (180.0f / 3.14159265f);
+      e.cut = f(10) != 0.0f;
+      Dispatch(e);
+    }
+  }
+
+  int32_t split = 0;
+  const int32_t mode = refii_bridge_camera_screen_read(&split);
+  if (mode >= 0 && (mode != g_camera_screen_raised || (split != 0) != g_camera_split_raised)) {
+    CameraScreenChangedEvent e{};
+    PPCContext e_ctx = ctx;
+    e.ctx = &e_ctx;
+    e.base = base;
+    e.mode = mode;
+    e.split = split != 0;
+    e.previous = g_camera_screen_raised;
+    // Hybrid's own split or rejoin (the mode unchanged, only the split): 1; the players' choice: 0.
+    e.reason = mode == g_camera_screen_raised && mode == cam::kScreenHybrid ? 1 : 0;
+    g_camera_screen_raised = mode;
+    g_camera_split_raised = split != 0;
+    Dispatch(e);
+  }
+}
+
 void DispatchWheelHighlight(PPCContext& ctx, uint8_t* base) {
   if (g_wheel_player == 0) {
     return;
@@ -2416,7 +2683,9 @@ void RunModEventsTick(PPCContext& ctx, uint8_t* base, float seconds) {
   DrainPartnerMessages(ctx, base);
   DispatchCutsceneEdges(ctx, base);
   refii::vfs::PumpChargeLend(ctx, base, seconds);
+  PumpChargeWords(ctx, base);
   DispatchWheelHighlight(ctx, base);
+  DispatchCameraEvents(ctx, base);
 
   TickEvent tick{};
   PPCContext tick_ctx = ctx;
@@ -2468,14 +2737,21 @@ void DispatchLuaEvent(PPCContext& ctx, uint8_t* base, bool save_loaded) {
 // The seams
 // ---------------------------------------------------------------------------------------------
 
+extern "C" int RefiiCoopPartnerCameraFor(uint8_t* base, uint32_t entity);
+extern "C" void RefiiCoopPartnerScreen(int on);
+
 // The hero's GameAction receiver: r3 = the receiver, r4 = the 24-byte action message whose
 // first word is the GameAction (`lwz r11,0(r4)`); the receiver's entity is the weak handle at
 // +8 resolved as *(*(r3+0xC)) (sub_82173E38). TU1 0x826E5B30 / disc 0x827428B0.
+// Player two's actions read player two's camera: the stick's turn into the world (sub_8283DF30 /
+// sub_827ECDA0, `bl sub_821F87C8` 0x8283DFC8 / 0x827ECE38) and every other camera read inside run
+// under RefiiCoopPartnerScreen when player two's view is on this machine (coop_camera_readers.cpp).
 REX_EXTERN(rex_CPlayerActionReceiver_ProcessAction) {
   REX_FUNC_PROLOGUE();
+  const uint32_t receiver_control = Load32(base, ctx.r3.u32 + 0xCu);
+  const uint32_t receiver_hero = receiver_control != 0 ? Load32(base, receiver_control) : 0u;
   if (AnySubscriber(REFII_EVENT_GAME_ACTION)) {
-    const uint32_t control = Load32(base, ctx.r3.u32 + 0xCu);
-    const uint32_t hero = control != 0 ? Load32(base, control) : 0u;
+    const uint32_t hero = receiver_hero;
     const int32_t player = PlayerOf(base, hero);
     if (player != 0) {
       GameActionEvent e{};
@@ -2492,7 +2768,14 @@ REX_EXTERN(rex_CPlayerActionReceiver_ProcessAction) {
       }
     }
   }
+  const bool partner_camera = RefiiCoopPartnerCameraFor(base, receiver_hero) != 0;
+  if (partner_camera) {
+    RefiiCoopPartnerScreen(1);
+  }
   __imp__rex_CPlayerActionReceiver_ProcessAction(ctx, base);
+  if (partner_camera) {
+    RefiiCoopPartnerScreen(0);
+  }
 }
 
 // Every ability request any creature makes: r3 = the entity, r4 = the request, whose vtable
@@ -3106,22 +3389,34 @@ REX_EXTERN(rex_CAbilityActionMagicCharge_CanStart) {
 // is set (0x8253e544: `*r7 = *r6 - 1; *r6 = 1`). The release reads both: the count becomes the
 // slots still to come (+0x16C -> +0x170, 0x8253e62c) and the cascade starts at the first
 // (+0x168, 0x8253ee3c), so the top slot cast is first + count - 1 in either mode. r3 = the spell
-// manager (component 56, caster at +4). TU1 0x8253E4B8 / disc 0x82428EF8.
+// manager (component 56, caster at +4). TU1 0x8253E4B8 / disc 0x82428EF8. The game calls it at the
+// RELEASE only (three callers: CAbilityActionMagicCast_Start 0x8298aa24, sub_8253E568 0x8253e618,
+// sub_8260A150 0x8260a37c); the held charge is stated by rex_CECSpellManager_AdvanceChargeTier.
 REX_EXTERN(rex_CECSpellManager_ChargeLevelFromTime) {
   REX_FUNC_PROLOGUE();
   const uint32_t manager = ctx.r3.u32;
   const uint32_t count_out = ctx.r6.u32;
   const uint32_t first_out = ctx.r7.u32;
   __imp__rex_CECSpellManager_ChargeLevelFromTime(ctx, base);
-  if (count_out != 0 && first_out != 0 && manager != 0 && AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL)) {
+  if (count_out == 0 || first_out == 0 || manager == 0) {
+    return;
+  }
+  const uint32_t caster = Load32(base, manager + kManagerCaster);
+  const int32_t player = PlayerOf(base, caster);
+  ChargeWords* words = ChargeWordsOf(player);
+  // A read of a release whose end was already raised (its tutorial check) says nothing new.
+  if (words != nullptr && words->spoken_manager == manager && words->spoken_tick == g_tick) {
+    return;
+  }
+  if (AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL)) {
     const int32_t count = static_cast<int32_t>(Load32(base, count_out));
     const int32_t first = static_cast<int32_t>(Load32(base, first_out));
     SpellChargeLevelEvent e{};
     PPCContext e_ctx = ctx;
     e.ctx = &e_ctx;
     e.base = base;
-    e.caster = Load32(base, manager + kManagerCaster);
-    e.player = PlayerOf(base, e.caster);
+    e.caster = caster;
+    e.player = player;
     e.level = first + count - 1;
     const int32_t level = e.level;
     Dispatch(e);
@@ -3137,6 +3432,53 @@ REX_EXTERN(rex_CECSpellManager_ChargeLevelFromTime) {
       }
     }
   }
+  // The cascade's own read (into the manager, `addi r6,r31,0x16C` / `addi r7,r31,0x168` 0x8253e608 /
+  // 0x8253e604, disc 0x82429048 / 0x82429044) is the release's last that counts: the end held for it
+  // is the charge's last word, and the release's reads after it on this tick are not raised.
+  if (words != nullptr && words->end_pending && count_out == manager + kManagerChargedCount &&
+      first_out == manager + kManagerFirstSlot) {
+    RaiseChargeEnded(ctx, base, player, words->end_caster, true);
+    words->spoken_manager = manager;
+    words->spoken_tick = g_tick;
+  }
+}
+
+// THE HELD CHARGE'S TIER: r3 = the spell manager (component 56, caster at +4), f1 the time carried
+// over. The only writer of the tier while the button is held: the charge state's entry (SetState 2 ->
+// sub_8253EB40(m, 0) 0x8253ed48) states the first, and the charge state's update (sub_8253E990 case 2 ->
+// sub_8253EB40(m, 1) 0x8253eb98) each next once a tier's time is spent. It moves the tier
+// (`lwz r11,0x15C(r3)` / `stw r11,0x160(r3)` 0x8253eef0..f00, `stw r4,0x15C(r3)` 0x8253ef28, or -1
+// `stw r11,0x15C(r3)` 0x8253ef68 once every tier is reached) and counts the slots charged before it into
+// +0x16C (from `stw r31,0x16C(r3)` 0x8253efac). spell_charge_level is raised after it, where the hero is
+// played, when the level that count means changes (HeldChargeLevel). A write to `level` here reaches
+// nothing: the release reads the charge time again and a cap is taken there. TU1 0x8253EEE0 / disc
+// 0x82429920 (same body and offsets).
+REX_EXTERN(rex_CECSpellManager_AdvanceChargeTier) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t manager = ctx.r3.u32;
+  __imp__rex_CECSpellManager_AdvanceChargeTier(ctx, base);
+  if (manager == 0 || !AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL)) {
+    return;
+  }
+  const uint32_t caster = Load32(base, manager + kManagerCaster);
+  const int32_t player = PlayerOf(base, caster);
+  ChargeWords* words = ChargeWordsOf(player);
+  if (words == nullptr) {
+    return;
+  }
+  const int32_t level = HeldChargeLevel(static_cast<int32_t>(Load32(base, manager + kManagerChargedCount)));
+  if (level == words->held_level) {
+    return;
+  }
+  words->held_level = level;
+  SpellChargeLevelEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.caster = caster;
+  e.player = player;
+  e.level = level;
+  Dispatch(e);
 }
 
 // Launches one slot: r3 = the spell manager (component 56; the caster at +4), r4 = targeted
@@ -3998,8 +4340,8 @@ REX_EXTERN(rex_CAction_End) {
   const bool live = Plausible(action) && Load8(base, action + kActionStarted) != 0 && Load8(base, action + kActionEnded) == 0;
   const uint32_t vtable = live ? Load32(base, action) : 0u;
   const bool charge = (vtable == refii::guest::Address(kQuickChargeAction) || vtable == refii::guest::Address(kFullChargeAction)) &&
-                      (AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED) || refii::vfs::ModChargeLendActive(1) ||
-                       refii::vfs::ModChargeLendActive(2));
+                      (AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED) || AnySubscriber(REFII_EVENT_SPELL_CHARGE_LEVEL) ||
+                       refii::vfs::ModChargeLendActive(1) || refii::vfs::ModChargeLendActive(2));
   if (swing == nullptr && !charge) {
     __imp__rex_CAction_End(ctx, base);
     return;
@@ -4016,15 +4358,19 @@ REX_EXTERN(rex_CAction_End) {
     // The charge is decided where the hero is played; the other machine's clone ends through the
     // network's push, outside the release.
     refii::vfs::ModChargeLendEnded(player, released);
-    if ((player == 1 || player == 2) && refii_mod_player_here(player) != 0 && AnySubscriber(REFII_EVENT_SPELL_CHARGE_ENDED)) {
-      SpellChargeEndedEvent e{};
-      PPCContext e_ctx = ctx;
-      e.ctx = &e_ctx;
-      e.base = base;
-      e.player = player;
-      e.caster = entity;
-      e.released = released;
-      Dispatch(e);
+    if (ChargeWords* words = ChargeWordsOf(player)) {
+      // An earlier release still waiting speaks first.
+      FlushChargeEnded(ctx, base, player);
+      if (released) {
+        // Released: the release action's Start reads the charge for its cascade after this end; the
+        // end is raised after that read (rex_CECSpellManager_ChargeLevelFromTime), or after
+        // kChargeEndWaitTicks if it never comes (PumpChargeWords).
+        words->end_pending = true;
+        words->end_caster = entity;
+        words->end_tick = g_tick;
+      } else {
+        RaiseChargeEnded(ctx, base, player, entity, false);
+      }
     }
   }
   if (ended.action != 0 && AnySubscriber(REFII_EVENT_MELEE_SWING_ENDED)) {
@@ -4087,6 +4433,14 @@ REX_EXTERN(rex_CECSpellManager_SetState) {
   REX_FUNC_PROLOGUE();
   const uint32_t manager = ctx.r3.u32;
   const int32_t state = static_cast<int32_t>(ctx.r4.u32);
+  if (state == kStateCharging && manager != 0) {
+    // A new hold: the last charge's end first, then this one's levels from its first tier.
+    const int32_t player = PlayerOf(base, Load32(base, manager + kManagerCaster));
+    if (ChargeWords* words = ChargeWordsOf(player)) {
+      FlushChargeEnded(ctx, base, player);
+      words->held_level = -1;
+    }
+  }
   __imp__rex_CECSpellManager_SetState(ctx, base);
   refii::vfs::ModChargeLendState(base, manager, state);
 }
@@ -4268,6 +4622,10 @@ REX_EXTERN(rex_CECCreature_FinishDeath) {
   const uint32_t creature = ctx.r3.u32;
   const bool was_alive = creature != 0 && Load8(base, creature + kCreatureAlive) != 0;
   __imp__rex_CECCreature_FinishDeath(ctx, base);
+  // The body stays: the host's corpse may extend it (creature_corpse_state.cpp).
+  if (creature != 0 && Load8(base, creature + kCreatureAlive) == 0) {
+    refii::vfs::NoteCreatureCorpse(creature);
+  }
   if (was_alive && Load8(base, creature + kCreatureAlive) == 0 && AnySubscriber(REFII_EVENT_ENTITY_DIED)) {
     EntityDiedEvent e{};
     PPCContext e_ctx = ctx;
@@ -4538,12 +4896,24 @@ REX_EXTERN(rex_CECLocomotion_LoadData) {
 // Uses an inventory item: r3 = the entity, r4 = the item's shared pointer (item at *r4,
 // definition at item+4, count at item+12), r5 = a script name override. Returns 1 when used.
 // TU1 0x823E0FF8.
+namespace {
+// The host's run of a joiner's carried use (UseCarriedForTwo): the joiner raised ItemUsed for it already,
+// on the machine that plays the hero.
+thread_local bool t_carry_for_joiner = false;
+}  // namespace
+
 REX_EXTERN(rex_lhEntity_UseInventoryItem) {
   REX_FUNC_PROLOGUE();
+  // Only player one moves the session: player two's level-changing carried use is refused here, before it
+  // is used or raised (coop_world_state.cpp) — on a joiner at its own use, so nothing reaches the host.
+  if (refii::vfs::SessionTravelItemRefused(ctx, base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32)) {
+    ctx.r3.u64 = 0;
+    return;
+  }
   refii_bridge_ui_data_changed();
   const uint32_t holder = ctx.r4.u32;
   const uint32_t item = holder != 0 ? Load32(base, holder) : 0u;
-  if (item != 0 && AnySubscriber(REFII_EVENT_ITEM_USED)) {
+  if (item != 0 && !t_carry_for_joiner && AnySubscriber(REFII_EVENT_ITEM_USED)) {
     ItemUsedEvent e{};
     PPCContext e_ctx = ctx;
     e.ctx = &e_ctx;
@@ -4564,9 +4934,13 @@ REX_EXTERN(rex_lhEntity_UseInventoryItem) {
 
 // Held items (component 24): attach r3 = the component (owner at +4), r4 = the slot name
 // (LHString), r5 = the item entity; release r3, r4, returning the item released or 0.
-// TU1 0x824FB5D8 / 0x824FCB20.
+// TU1 0x824FB5D8 / 0x824FCB20. A joiner's own weapon for a player body is refused before anything
+// else sees it (guest_tick_pump.cpp RefiiCoopRefusesHeldAttach): the host arms player bodies.
 REX_EXTERN(rex_CECHeldItems_AttachItemToSlot) {
   REX_FUNC_PROLOGUE();
+  if (RefiiCoopRefusesHeldAttach(&ctx, base, ctx.r3.u32, ctx.r5.u32) != 0) {
+    return;
+  }
   if (ctx.r3.u32 != 0 && AnySubscriber(REFII_EVENT_HELD_ITEM)) {
     HeldItemEvent e{};
     PPCContext e_ctx = ctx;
@@ -5164,6 +5538,12 @@ REX_EXTERN(rex_VortexComponent_Release) {
 // started (the can-perform check refuses with 0). TU1 0x82413698.
 REX_EXTERN(rex_CECExpressionPerformer_StartExpression) {
   REX_FUNC_PROLOGUE();
+  // A co-op kit being given is a hero package, not items received: the inventory add's trophy celebration
+  // (guest_tick_pump.cpp CoopGivePlayer) does not start. The guest's "not started" answer is 0.
+  if (RefiiCoopGivingKit() != 0) {
+    ctx.r3.u64 = 0;
+    return;
+  }
   if (AnySubscriber(REFII_EVENT_EXPRESSION_STARTED) && ctx.r4.u32 != 0) {
     ExpressionStartedEvent e{};
     PPCContext e_ctx = ctx;
@@ -5193,10 +5573,7 @@ constexpr float kMultiplayerRenownMultiplier = 1.05f;
 constexpr float kRemoteHeroRenownMultiplier = 1.0f;
 
 bool RenownDecidedHere(uint8_t* base, uint32_t owner) {
-  const uint32_t root = Load32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? Load32(base, root + 12u) : 0u;
-  const uint32_t net = game >= 0x10000u && game < 0xC0000000u ? Load32(base, game + 140u) : 0u;
-  if (net >= 0x10000u && net < 0xC0000000u && Load8(base, net + 52u) != 0 && Load8(base, net + 54u) != 0) {
+  if (RefiiCoopIsJoiner(base) != 0) {
     return false;  // a joiner: the host decides and replicates
   }
   const uint32_t network = refii_mod_component(base, owner, 91u);
@@ -5213,7 +5590,8 @@ REX_EXTERN(rex_lhHeroStats_ModifyRenown) {
     const uint32_t owner = Owner(base, ctx.r3.u32);
     const int32_t player = PlayerOf(base, owner);
     const uint32_t partner = player == 1 ? refii_mod_player_hero(base, 2) : (player == 2 ? refii_mod_player_hero(base, 1) : 0u);
-    if (partner != 0u && RenownDecidedHere(base, owner)) {
+    // Fable 3's rule is between two heroes: with the plain henchman the shipped pool and split stand.
+    if (partner != 0u && RefiiCoopGetOwnHero() != 0 && RenownDecidedHere(base, owner)) {
       partner_stats = refii_mod_component(base, partner, 57u);
       const int32_t delta = static_cast<int32_t>(ctx.r4.u32);
       if (delta > 0) {
@@ -5362,6 +5740,51 @@ REX_EXTERN(rex_CECFirearm_Fire) {
     }
   }
   __imp__rex_CECFirearm_Fire(ctx, base);
+}
+
+// THE RANGED RELEASE'S GATES, as the game states them (refii_mod_events.h RangedAimReadyEvent / RangedDeclinedEvent).
+// Each is an ability action's Start (vtable slot 2), r3 = the action, r4 = the hero; raised after it.
+static void RaiseRangedAimReady(const PPCContext& ctx, uint8_t* base, uint32_t entity, bool aimed) {
+  if (!AnySubscriber(REFII_EVENT_RANGED_AIM_READY)) {
+    return;
+  }
+  RangedAimReadyEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.entity = entity;
+  e.aimed = aimed;
+  e.player = PlayerOf(base, entity);
+  Dispatch(e);
+}
+
+REX_EXTERN(rex_CAbilityActionRangedAimSet_Start) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t entity = ctx.r4.u32;
+  __imp__rex_CAbilityActionRangedAimSet_Start(ctx, base);
+  RaiseRangedAimReady(ctx, base, entity, true);
+}
+
+REX_EXTERN(rex_CAbilityActionRangedAimSetFailsafe_Start) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t entity = ctx.r4.u32;
+  __imp__rex_CAbilityActionRangedAimSetFailsafe_Start(ctx, base);
+  RaiseRangedAimReady(ctx, base, entity, false);
+}
+
+REX_EXTERN(rex_CAbilityActionRangedAttackFailsafe_Start) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t entity = ctx.r4.u32;
+  __imp__rex_CAbilityActionRangedAttackFailsafe_Start(ctx, base);
+  if (AnySubscriber(REFII_EVENT_RANGED_DECLINED)) {
+    RangedDeclinedEvent e{};
+    PPCContext e_ctx = ctx;
+    e.ctx = &e_ctx;
+    e.base = base;
+    e.entity = entity;
+    e.player = PlayerOf(base, entity);
+    Dispatch(e);
+  }
 }
 
 // r3 = the entity, r4 = the registry key (resolved by sub_82630218), r5 = replace; returns the new component (its id is its own
@@ -5568,15 +5991,20 @@ bool OpinionScopedTwo(uint32_t comp) {
   return false;
 }
 
+/// A VILLAGER FEELS ABOUT A HERO, NOT A HIRED HAND. The opinion and household scopes below make hero two
+/// a hero of their own to the world (their own set of every villager's feelings, their own family and
+/// followers); only a player two who brought a hero (RefiiCoopGetOwnHero) is one. For the plain henchman
+/// both scopes do nothing, so every villager answers them exactly as shipped.
 struct OpinionHeroScope {
   uint8_t* base = nullptr;
   uint32_t component = 0u;
   uint8_t main[REFII_OPINION_BLOCK_BYTES] = {};
   bool lent_here = false;
 
-  /// Enters when `hero` is hero two (and hero one exists); otherwise does nothing.
+  /// Enters when `hero` is hero two, a hero player two brought (and hero one exists); otherwise does
+  /// nothing.
   OpinionHeroScope(PPCContext& ctx, uint8_t* guest, uint32_t comp, uint32_t hero) {
-    if (comp < 0x10000u || hero == 0u || hero != refii_mod_player_hero(guest, 2) ||
+    if (comp < 0x10000u || hero == 0u || RefiiCoopGetOwnHero() == 0 || hero != refii_mod_player_hero(guest, 2) ||
         refii_mod_player_hero(guest, 1) == 0u || t_opinion_depth >= kOpinionScopes) {
       return;
     }
@@ -5627,6 +6055,26 @@ struct OpinionHeroScope {
   OpinionHeroScope(const OpinionHeroScope&) = delete;
   OpinionHeroScope& operator=(const OpinionHeroScope&) = delete;
 };
+
+// THE HENCHMAN DEFERS TO THE REAL HERO ONE. `sub_821EE348` (disc `sub_821EE210`; r3 a hero's
+// component 33) is a loop: in local co-op (`821EE3EC cmpwi r10, 2` on game+284) a component owned
+// by hero two (`821EE3F8 cmplw r11, r4`, players+116) is replaced by hero one's (players+108) and
+// the test runs again (`821EE510 mr r28, r11` / `821EE514 b loc_821EE364`). While the slot is lent
+// (+108 holds hero two's holder) hero one's component IS hero two's and the loop never ends: the
+// opinion rebuild `sub_8278B948` calls it at 0x8278BD60 inside player two's scope, on the first
+// world tick after a local join. The call runs with hero one's own holder in the slot.
+REX_EXTERN(rex_lhHero_HenchmanDefersToHeroOne) {
+  const uint32_t real = refii_bridge_hero_slot_lent_here();
+  const uint32_t players = real != 0u ? OpinionPlayers(base) : 0u;
+  if (players < 0x10000u) {
+    __imp__rex_lhHero_HenchmanDefersToHeroOne(ctx, base);
+    return;
+  }
+  const uint32_t lent = Load32(base, players + 108u);
+  refii::mods::StoreU32(base, players + 108u, real);
+  __imp__rex_lhHero_HenchmanDefersToHeroOne(ctx, base);
+  refii::mods::StoreU32(base, players + 108u, lent);
+}
 
 /// The hero a villager's opinion concerns when the caller names none: the nearer hero, the
 /// game's own rule for whom a villager notices (GetEntityToNoticeExpressionsOf `sub_82798578`).
@@ -5947,9 +6395,7 @@ bool PlayerTwoShops(uint8_t* base) {
 // opinion of their focused villager. TU1 0x822BA8D8.
 REX_EXTERN(rex_lhInteraction_Suggestions) {
   const uint32_t component = ctx.r3.u32;
-  const uint32_t root = Load32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u ? Load32(base, root + 12u) : 0u;
-  const bool for_two = component >= 0x10000u && game >= 0x10000u && Load32(base, game + 0x11Cu) == 2u &&
+  const bool for_two = component >= 0x10000u && RefiiCoopIsLocalGame(base) != 0 &&
                        Load8(base, component + 34u) != 0u && Load8(base, component + 33u) == 0u;
   if (!for_two) {
     __imp__rex_lhInteraction_Suggestions(ctx, base);
@@ -6050,6 +6496,32 @@ REX_EXTERN(rex_CECRewardGiver_GiveReward) {
   __imp__rex_CECRewardGiver_GiveReward(ctx, base);
 }
 
+// The reward a villager hands over when a hero interacts with them (`sub_825DF728`, disc
+// `sub_82452F38`: r3 the reward component, the villager at +4, r4 the interacting hero; called by
+// the player-interact ability with its own hero, 0x82976CB4 `mr r4, r22`). It asks whether a reward
+// is ready (`sub_825DD3C8` -> the threshold `sub_82840170`, comp47 +0x2C + 4*axis) and gives it only
+// when hero one is the interacting hero (0x825DF7AC `bl sub_8222C1B8`, 0x825DF7E0 `cmplw r4, r30`).
+// For hero two it runs in their opinion scope: their own axes decide, and the lent slot answers the
+// hero-one test with them. TU1 0x825DF728.
+REX_EXTERN(rex_CECRewardGiver_TryGiveReward) {
+  PPCContext entry = ctx;
+  OpinionHeroScope scope(entry, base, OpinionOf(base, ComponentOwner(base, ctx.r3.u32)), ctx.r4.u32);
+  __imp__rex_CECRewardGiver_TryGiveReward(ctx, base);
+  if (scope.active()) {
+    REXLOG_INFO("coop opinion: player two asked villager 0x{:08X} for its reward: {}",
+                ComponentOwner(base, entry.r3.u32), (ctx.r3.u32 & 0xFFu) != 0u ? "given" : "not ready");
+  }
+}
+
+// NPCRewardGiver.GiveQuestReward (`sub_825DD8C0`, disc `sub_824510D0`: r3 the reward component, the
+// villager at +4, r4 the hero rewarded, handed to the reward at 0x825DD988 `mr r4, r27`): the
+// reward's opinion threshold (0x825DD940 `bl sub_82840170`) is the rewarded hero's. TU1 0x825DD8C0.
+REX_EXTERN(rex_CECRewardGiver_GiveQuestReward) {
+  PPCContext entry = ctx;
+  OpinionHeroScope scope(entry, base, OpinionOf(base, ComponentOwner(base, ctx.r3.u32)), ctx.r4.u32);
+  __imp__rex_CECRewardGiver_GiveQuestReward(ctx, base);
+}
+
 // A shopkeeper's prices and greeting follow their love and fear for the customer
 // (`sub_828727B8` buy, `sub_82872910` sell, `sub_82873F18` front page: r3 the shopkeeper component,
 // the shopkeeper at +4; `sub_828731A8` greeting: r4 it). The customer is not passed; in local co-op
@@ -6125,7 +6597,7 @@ struct HouseholdScope {
 
   HouseholdScope(PPCContext& ctx, uint8_t* guest, uint32_t hero) {
     two = refii_mod_player_hero(guest, 2);
-    if (hero == 0u || hero != two || refii_mod_player_hero(guest, 1) == 0u || t_slot_lent || t_opinion_depth != 0) {
+    if (hero == 0u || RefiiCoopGetOwnHero() == 0 || hero != two || refii_mod_player_hero(guest, 1) == 0u || t_slot_lent || t_opinion_depth != 0) {
       return;
     }
     players = OpinionPlayers(guest);
@@ -6196,6 +6668,18 @@ struct HouseholdScope {
   HouseholdScope(const HouseholdScope&) = delete;
   HouseholdScope& operator=(const HouseholdScope&) = delete;
 };
+
+// `body` run as `hero`'s household, for code outside this file (coop_estate_statements.cpp: the
+// host asks the building getters as the screen does for player two).
+extern "C" void refii_household_scoped(PPCContext* ctx, uint8_t* base, uint32_t hero,
+                                       void (*body)(PPCContext* ctx, uint8_t* base, void* arg), void* arg) {
+  if (ctx == nullptr || base == nullptr || body == nullptr) {
+    return;
+  }
+  PPCContext entry = *ctx;
+  HouseholdScope scope(entry, base, hero);
+  body(ctx, base, arg);
+}
 
 // The family's per-frame update (`sub_827AB848`: r3 the family, owner at +4): once a game day it
 // ticks every household (`sub_827A8A48`: upkeep from the purse, the spouse's and children's
@@ -6307,11 +6791,12 @@ REFII_FOLLOW_SCAN(rex_CECFollow_FirstMarried, 4u, 0u, true)
 
 // The real-estate screen (vtable 0x820CEA58) caches its buyer at screen+144 when it opens
 // (`sub_826B1A08`, player two's when it was their sale sign: coop_ui_hooks.cpp RefiiCoopEstateBuyer)
-// and works for it: its update and menu builder (`sub_82998300`, hero one at 0x8299836C), its
-// menu event (`sub_826B2210`), screen action (`sub_826B2A18`) and confirm (`sub_826B25E0`) — the
-// purchase, the rent and budget, and the wedding (`sub_826B35B8` → `sub_826B3778`, the engaged
-// follower and hero one's JustMarriedHero at 0x826B3F2C). Player two's screen runs as their
-// household. TU1 0x826B1EF0 / 0x826B2210 / 0x826B2A18 / 0x826B25E0.
+// and works for it: its update (the page tick's income reader, gui_screen_stub_real_estate.cpp), its
+// menu builder (`sub_82998300`, hero one at 0x8299836C), its menu event (`sub_826B2210`) and confirm
+// (`sub_826B25E0`) — the purchase, the rent and budget, and the wedding (`sub_826B35B8` →
+// `sub_826B3778`, the engaged follower and hero one's JustMarriedHero at 0x826B3F2C). Player two's
+// screen runs as their household. TU1 0x826B1EF0 / 0x826B2210 / 0x826B25E0. Its screen action
+// (`sub_826B2A18`) is a stub that reads no hero (gui_screen_stub_real_estate.cpp).
 //
 // ONLINE, A JOINER'S ESTATE ACTIONS ARE THE HOST'S. Player two's household lives on the host's copy
 // of hero two (household_persist.cpp); the joiner's screen runs on its mirror, where a client's money
@@ -6341,11 +6826,13 @@ struct EstateScreenScope {
   EstateScreenScope& operator=(const EstateScreenScope&) = delete;
 };
 
-/// On an online joiner, inside the estate screen bound to its hero two: the change is the host's.
+/// On an online joiner, inside an estate screen bound to either hero (its own hero two, or the copy
+/// of the host's hero one for a partner, coop_estate_owner.cpp): the change is the host's.
 bool EstateForwards(uint8_t* base, uint32_t screen) {
   const uint32_t two = refii_mod_player_hero(base, 2);
-  return screen >= 0x10000u && two != 0u && refii_mod_player_here(1) == 0 && refii_mod_player_here(2) != 0 &&
-         Load32(base, screen + 0x90u) == two;
+  const uint32_t bound = screen >= 0x10000u ? Load32(base, screen + 0x90u) : 0u;
+  return two != 0u && bound != 0u && refii_mod_player_here(1) == 0 && refii_mod_player_here(2) != 0 &&
+         (bound == two || bound == refii_mod_player_hero(base, 1));
 }
 
 void PostEstate(uint8_t* base, uint32_t screen, const char* action, int32_t value) {
@@ -6362,29 +6849,253 @@ void PostEstate(uint8_t* base, uint32_t screen, const char* action, int32_t valu
 }
 }  // namespace
 
-#define REFII_ESTATE_SCREEN(name)                                                                 \
-  REX_EXTERN(name) {                                                                              \
-    const uint32_t screen = ctx.r3.u32;                                                           \
-    PPCContext entry = ctx;                                                                       \
-    EstateScreenScope screen_scope(screen);                                                       \
-    HouseholdScope scope(entry, base, screen >= 0x10000u ? Load32(base, screen + 144u) : 0u);     \
-    __imp__##name(ctx, base);                                                                     \
-  }
-REFII_ESTATE_SCREEN(rex_lhGuiRealEstateScreen_Update)
-REFII_ESTATE_SCREEN(rex_lhGuiRealEstateScreen_OnMenuEvent)
-REFII_ESTATE_SCREEN(rex_lhGuiRealEstateScreen_OnScreenAction)
-#undef REFII_ESTATE_SCREEN
+// The ported OnEnter (gui_screen_stub_real_estate.cpp), under the screen's household. TU1 0x826B18D0 /
+// disc 0x82596B80. The screen's hero h+144 is written only by the binding `sub_826B1A08` INSIDE OnEnter
+// (0x826B1A68, its one caller 0x826B19B0), after the fills and the rows, which read the hero through the
+// players' record (`sub_82998300` 0x82998360); so the household here is the buyer the sale sign's
+// script stated (`Refii._estate_buyer`, taken later by the binding's own hook RefiiCoopEstateBuyer),
+// by that hook's own rule: hero two only when it carries the properties (69), the use target (77) and the
+// purse (81) the screen reads (coop_ui_hooks.cpp). Under the lend the binding's own read of players+108
+// (0x826B1A38..0x826B1A4C / disc 0x82596CE8..0x82596D1C) is hero two, so the rows, the fills and the
+// binding name one hero; refused, all three are hero one's, as the binding hook leaves them. The same
+// buyer owns the GUI in local co-op (coop mode 1): player two's pad drives the screen it opened. On an
+// online joiner the bound hero two is the machine's own player, whose input object is App+0x14, so the
+// owner stays player one there.
+namespace refii::vfs {
+extern int g_coop_estate_buyer;
+}
+namespace {
+/// Hero two, when it carries what the screen reads of its buyer: the properties (69), the use target
+/// (77) and the purse (81) — the binding hook's rule (coop_ui_hooks.cpp RefiiCoopEstateBuyer). Else 0.
+uint32_t EstateHeroTwo(uint8_t* base) {
+  const uint32_t two = RefiiCoopGetOwnHero() != 0 ? refii_mod_player_hero(base, 2) : 0u;
+  return two != 0u && refii_mod_component(base, two, 69u) != 0u && refii_mod_component(base, two, 77u) != 0u &&
+                 refii_mod_component(base, two, 81u) != 0u
+             ? two
+             : 0u;
+}
+}  // namespace
 
-// The confirm (`sub_826B25E0`) also writes the rent/profit level itself (comp67+0x5C, pickers
-// 36/37); on a joiner that value goes to the host as well. TU1 0x826B25E0.
+REX_EXTERN(rex_lhGuiRealEstateScreen_OnEnter) {
+  const uint32_t screen = ctx.r3.u32;
+  PPCContext entry = ctx;
+  EstateScreenScope screen_scope(screen);
+  // The session RefiiEstateBuyerOpens decided: the viewer owns the GUI, the bound hero (the owner, for
+  // a partner) is the household, and a partner's owner stands at the viewer's sign.
+  refii::vfs::EstateSessionBegin(screen);
+  const refii::vfs::EstateSession* session = refii::vfs::EstateSessionOf(screen);
+  refii::vfs::EstateTargetScope target_scope(screen);
+  const uint32_t two = refii::vfs::g_coop_estate_buyer == 2 ? EstateHeroTwo(base) : 0u;
+  HouseholdScope scope(entry, base, two);
+  const bool viewer_two = session != nullptr ? session->viewer == 2 : two != 0u;
+  refii::vfs::RealEstateScreenOnEnter(ctx, base, viewer_two && refii_mod_coop_mode(base) == 1);
+}
+
+// WHOSE SCREEN A SALE SIGN OPENS, asked before `GUI.DisplayRealEstateScreen` (TU1 0x82305218 / disc
+// 0x82906E40, no arguments: SetScreen 0x1C / 0x1B, then OnEnter inside SetActiveScreen) by the core Lua
+// wrapper (`Refii._estate_buyer`, CoopHeroLua.cs). `stated` is the player the opener's script runs as.
+// Returns the buyer the binding will be given (1 or 2), or 0: the screen is not opened.
+//
+// An online joiner's buyer is always hero two, its own player: the guest numbers the joiner player two
+// on its own machine as on the host (its local player is the players map's record 2, `sub_821C7CE0`
+// `li r4, 2` 0x821C7D28 when not host; its GUI input answers 2, `sub_822A4E38` 0x822A4E9C..0x822A4EA4).
+// On the joiner the hero-one slot players+0x6C holds the host's hero as that machine has it, and the
+// joiner's own hero is players+0x74 (`refii_mod_player_hero`, `HouseholdIsMirror`); the host hero's
+// household and use target are the host's, and the joiner's estate actions forward only for hero two
+// (`EstateForwards`). So no screen on a joiner is the host hero's, whichever player a script states.
+// The joiner's hero two carries its properties (69) only because the client build keeps them
+// (hooks/src/coop_client_components_hooks.cpp); without them no screen can be bound for it.
+//
+// The screen opens only when its binding `sub_826B1A08` (TU1 / disc 0x82596CB8) will find a building
+// for that buyer — the binding's own tests, through the same getters: the hero's +0x90 & 0x40
+// (0x826B1A7C / 0x82596D2C), its comp77 (`extrwi r10,r11,1,18` of +0x2C, 0x826B1AA4 / 0x82596D54), the
+// use target comp77 vf+68 (`lwz r10,0x44(r11)` / `bctrl` 0x826B1CC8 / 0x826B1CD0; disc 0x82596F78 /
+// 0x82596F80; `sub_821E66F0`, the target record's weak holder), the target's comp142 (`extrwi
+// r8,r9,1,17` of +0x34, 0x826B1CDC / disc 0x82596F8C), the building `sub_8229EE78(comp142)` (0x826B1DE8 /
+// disc `sub_82455F20` 0x82597098) not null (0x826B1DF4). The binding dereferences the target with no
+// null test (0x826B1CD8), and the two pages read the same target (page 2 0x8299B210 / disc 0x828EFB28);
+// shipped, the one opener (`OnActionUseSaleSign:Update`) ran only for the user of a live, available
+// sale sign, whose target it is. Any other open — a script with no sign, a hero with no target — showed
+// the file's placeholders or faulted; it is refused here.
+extern "C" int32_t RefiiEstateBuyerOpens(PPCContext* ctx, uint8_t* base, int32_t stated) {
+  if (ctx == nullptr || base == nullptr) {
+    return 0;
+  }
+  const bool joiner = refii_mod_coop_mode(base) == 3;
+  const uint32_t two = stated == 2 || joiner ? EstateHeroTwo(base) : 0u;
+  if (joiner && two == 0u) {
+    const uint32_t own = refii_mod_player_hero(base, 2);
+    REXLOG_INFO("Refii estate: no real-estate screen for player 2 (stated {}) on this joiner: its hero {:08X} lacks "
+                "{}{}{}",
+                stated, own, refii_mod_component(base, own, 69u) == 0u ? "its properties (69) " : "",
+                refii_mod_component(base, own, 77u) == 0u ? "its use target (77) " : "",
+                refii_mod_component(base, own, 81u) == 0u ? "its purse (81)" : "");
+    return 0;
+  }
+  const int32_t buyer = two != 0u ? 2 : 1;
+  const uint32_t hero = two != 0u ? two : refii_mod_player_hero(base, 1);
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const uint32_t aim = plausible(hero) && (base[hero + 0x90u] & 0x40u) != 0u ? refii_mod_component(base, hero, 77u) : 0u;
+  uint32_t target = 0u;
+  if (aim != 0u) {
+    PPCContext work = Frame(*ctx);
+    work.r3.u64 = aim;
+    if (CallGuest(work, base, Load32(base, Load32(base, aim) + 0x44u))) {
+      target = work.r3.u32;
+    }
+  }
+  const uint32_t sign = plausible(target) ? refii_mod_component(base, target, 142u) : 0u;
+  uint32_t building = 0u;
+  if (sign != 0u) {
+    PPCContext work = Frame(*ctx);
+    work.r3.u64 = sign;
+    if (CallGuest(work, base, refii::guest::Address(0x8229EE78u))) {
+      building = work.r3.u32;
+    }
+  }
+  if (!plausible(building)) {
+    REXLOG_INFO("Refii estate: no real-estate screen for player {} (stated {}): hero {:08X}'s use target {:08X} "
+                "is no sale sign with a building",
+                buyer, stated, hero, target);
+    return 0;
+  }
+  // WHO MAY ACT HERE (core/estate_owner_rule.h, coop_estate_owner.cpp): the building's owner, or the
+  // other hero while the two are partners — then the screen is the owner's, bound to their hero as this
+  // machine has it; else the page is the viewer's with Back alone. A building no hero owns is the guest's
+  // as shipped. The partnership is the one this machine decides by (on an online joiner the host's,
+  // EstatePartnership). The owner's hero must carry what a screen bound to it reads (EstateOwnerCopyServes):
+  // its properties, the binding's `lbz r10,0x45(r11)` (TU1 0x826B1BCC / disc 0x82596E7C, comp69), and its
+  // targeting, `lbz r10,0x4D(r11)` (0x826B1ABC / 0x82596D6C, comp77; both pages and the rows read the same
+  // target). Its purse (81) is read only by the purchase helper `sub_826B2F20` / disc `sub_825981C0`
+  // (`lwz r11,0x90(r31)` then `lbz r10,0x51(r10)`, 0x826B2F3C / 0x826B2F64, disc 0x825981DC / 0x82598204),
+  // which OnMenuEvent calls only to buy (111 at 0x826B23CC, and 112 / 116 when the bound hero does not own
+  // the building, 0x826B2458 / 0x826B24E8; disc 0x82597678 / 0x82597700 / 0x82597790) — refused for a
+  // building a hero owns — and by Update's gold readout `sub_8246B5E8` / disc `sub_82837218` (0x826B1F2C /
+  // 0x825971DC), which tests for it first (`extrwi r9,r10,1,14` 0x8246B690 / 0x828372C0). So the purse is not
+  // asked of the owner: an online joiner's copy of the host's hero is the only owner's hero that is not this
+  // machine's own.
+  const int32_t owner = refii::vfs::EstateOwnerPlayer(*ctx, base, building);
+  const int32_t partnership = owner != 0 && owner != buyer ? refii::vfs::EstatePartnership() : 0;
+  refii::coop::EstateAccess access = refii::coop::EstateAccessFor(buyer, owner, partnership);
+  int32_t acts_for = buyer;
+  uint32_t owner_use = 0u;
+  uint32_t owner_hero = 0u;
+  bool owner_props = false;
+  uint32_t lend_props = 0u;
+  if (access == refii::coop::EstateAccess::kPartner) {
+    owner_hero = owner == 2 ? (RefiiCoopGetOwnHero() != 0 ? refii_mod_player_hero(base, 2) : 0u)
+                            : refii_mod_player_hero(base, 1);
+    owner_use = owner_hero != 0u ? refii_mod_component(base, owner_hero, 77u) : 0u;
+    owner_props = owner_hero != 0u && refii_mod_component(base, owner_hero, 69u) != 0u;
+    // AN OWNER'S HERO WITH NO TARGETING (the run's line: an online joiner's copy of the host's hero has no
+    // comp77). The binding cannot be the owner's: it reads the bound hero's targeting (`lbz r10,0x4D(r11)`
+    // 0x826B1ABC / disc 0x82596D6C, stored at h+0x98; its vf+68 the target 0x826B1CD0, stored at h+0x9C),
+    // and so do the rows (0x829983D4 / disc 0x828ECCE4) and both pages (0x82999060 / 0x828ED970, 0x8299B110 /
+    // 0x828EFA28), each behind the component's presence bit. The viewer's own hero has it,
+    // and its target IS the sign the viewer used (`target`, from the same call above). So the screen is
+    // bound to the viewer, and the owner's properties are lent in place of the viewer's comp69 while the
+    // screen runs (coop_estate_owner.cpp EstateTargetScope): every read of "the bound hero's properties"
+    // — the binding's h+0x94 (`lbz r10,0x45(r11)` 0x826B1BCC / 0x82596E7C), the rows' and page 1's owned
+    // tests and records (0x82998734 / 0x828ED044, 0x829993EC / 0x828EDCFC), the helpers' `sub_828D14E8(h+0x94,
+    // …)` — is the owner's
+    // list, which this machine holds as the host states it. The actions forward from the viewer's bound
+    // hero (EstateForwards) and the host runs them for the owner (ReplayEstateIntent's EstateActsFor).
+    const bool viewer_props = refii_mod_component(base, hero, 69u) != 0u;
+    switch (refii::coop::EstatePartnerBindingFor(owner_props, owner_use != 0u, viewer_props, aim != 0u)) {
+      case refii::coop::EstatePartnerBinding::kOwner:
+        acts_for = owner;
+        break;
+      case refii::coop::EstatePartnerBinding::kViewerOwnersProperties:
+        lend_props = refii_mod_component(base, owner_hero, 69u);
+        owner_use = 0u;
+        break;
+      case refii::coop::EstatePartnerBinding::kNone:
+        access = refii::coop::EstateAccess::kRefused;
+        owner_use = 0u;
+        break;
+    }
+  }
+  refii::vfs::EstateSession session;
+  session.viewer = buyer;
+  session.acts_for = acts_for;
+  session.owner = owner;
+  session.access = static_cast<uint8_t>(access);
+  session.target = target;
+  session.owner_use = owner_use;
+  session.lend_hero = lend_props != 0u ? hero : 0u;
+  session.lend_props = lend_props;
+  refii::vfs::EstateSessionPending(session);
+  if (owner != 0 && owner != buyer) {
+    // Which test decided it, with the words behind the partnership.
+    std::string why;
+    if (access == refii::coop::EstateAccess::kPartner && lend_props != 0u) {
+      char lent[192];
+      std::snprintf(lent, sizeof(lent),
+                    "partners (%d); player %d's hero %08X here has no targeting (77): the screen is player %d's own "
+                    "hero %08X with player %d's properties %08X lent, every action the host's for the owner",
+                    partnership, owner, owner_hero, buyer, hero, owner, lend_props);
+      why = lent;
+    } else if (access == refii::coop::EstateAccess::kPartner) {
+      why = "partners, the screen acts for its owner";
+    } else if (partnership == 0) {
+      why = "not partners, the page only";
+    } else {
+      char lacks[160];
+      std::snprintf(lacks, sizeof(lacks),
+                    "partners (%d), but player %d's hero %08X here has %s%s%s — the page only", partnership, owner,
+                    owner_hero, owner_hero == 0u ? "no hero" : "", owner_hero != 0u && !owner_props ? "no properties (69)" : "",
+                    owner_hero != 0u && owner_props && owner_use == 0u ? "no targeting (77)" : "");
+      why = lacks;
+    }
+    REXLOG_INFO("Refii estate: player {} opens building {:08X}, player {}'s: {} ({})", buyer, building, owner, why,
+                refii::vfs::EstatePartnershipWords());
+  }
+  return acts_for;
+}
+
+// The ported Update (gui_screen_stub_real_estate.cpp), under the screen's household. TU1 0x826B1EF0.
+REX_EXTERN(rex_lhGuiRealEstateScreen_Update) {
+  const uint32_t screen = ctx.r3.u32;
+  PPCContext entry = ctx;
+  EstateScreenScope screen_scope(screen);
+  refii::vfs::EstateTargetScope target_scope(screen);
+  HouseholdScope scope(entry, base, screen >= 0x10000u ? Load32(base, screen + 144u) : 0u);
+  refii::vfs::RealEstateScreenUpdate(ctx, base);
+}
+
+// The ported OnMenuEvent, under the screen's household. TU1 0x826B2210 / disc 0x825974C0. A viewer
+// refused at another hero's property (coop_estate_owner.cpp) has Back alone: any other event (110 sell
+// .. 119 evict, the type `lwz r4, 4(r4)` 0x826B2224 / 0x825974D4 reads) is dropped here.
+REX_EXTERN(rex_lhGuiRealEstateScreen_OnMenuEvent) {
+  const uint32_t screen = ctx.r3.u32;
+  PPCContext entry = ctx;
+  const refii::vfs::EstateSession* session = refii::vfs::EstateSessionOf(screen);
+  const uint32_t type = ctx.r4.u32 >= 0x10000u ? Load32(base, ctx.r4.u32 + 4u) : 0u;
+  if (session != nullptr && session->access == static_cast<uint8_t>(refii::coop::EstateAccess::kRefused) &&
+      type >= 110u && type < 120u) {
+    REXLOG_INFO("Refii estate: player {}'s real-estate event {} is refused: player {} owns the building and "
+                "they are not partners",
+                session->viewer, type, session->owner);
+    return;
+  }
+  EstateScreenScope screen_scope(screen);
+  refii::vfs::EstateTargetScope target_scope(screen);
+  HouseholdScope scope(entry, base, screen >= 0x10000u ? Load32(base, screen + 144u) : 0u);
+  refii::vfs::RealEstateScreenOnMenuEvent(ctx, base);
+}
+
+// The ported OnModalAnswer (the confirm `sub_826B25E0`) also writes the rent/profit level itself
+// (comp67+0x5C, pickers 36/37); on a joiner that value goes to the host as well. TU1 0x826B25E0 / disc
+// 0x82597880.
 REX_EXTERN(rex_lhGuiRealEstateScreen_Confirm) {
   const uint32_t screen = ctx.r3.u32;
   PPCContext entry = ctx;
   EstateScreenScope screen_scope(screen);
+  refii::vfs::EstateTargetScope target_scope(screen);
   HouseholdScope scope(entry, base, screen >= 0x10000u ? Load32(base, screen + 144u) : 0u);
   const uint32_t building = screen >= 0x10000u ? Load32(base, screen + 0xA8u) : 0u;
   const uint32_t level = building >= 0x10000u ? Load32(base, building + 0x5Cu) : 0u;
-  __imp__rex_lhGuiRealEstateScreen_Confirm(ctx, base);
+  refii::vfs::RealEstateScreenOnModalAnswer(ctx, base);
   if (building >= 0x10000u && Load32(base, building + 0x5Cu) != level && EstateForwards(base, screen)) {
     PostEstate(base, screen, "rent", static_cast<int32_t>(Load32(base, building + 0x5Cu)));
   }
@@ -6464,9 +7175,8 @@ REX_EXTERN(rex_lhGuiRealEstateScreen_Sell) {
 // Rented out or not (`sub_828D28D8`: r3 the hero's comp69, r4 the building, r5 on). The confirm
 // calls it for 32/33; inside the clear and marital helpers it runs on the host. TU1 0x828D28D8.
 REX_EXTERN(rex_CECPlayerProperties_SetRentedOut) {
-  const uint32_t two = refii_mod_player_hero(base, 2);
-  if (t_estate_screen != 0u && EstateForwards(base, t_estate_screen) && two != 0u &&
-      ctx.r3.u32 == refii_mod_component(base, two, 69u)) {
+  if (t_estate_screen != 0u && EstateForwards(base, t_estate_screen) &&
+      ctx.r3.u32 == Load32(base, t_estate_screen + 0x94u)) {
     PostEstate(base, t_estate_screen, "rentout", ctx.r5.u8 != 0 ? 1 : 0);
     return;
   }
@@ -6484,7 +7194,15 @@ REX_EXTERN(rex_CECPlayerProperties_SetRentedOut) {
       return;
     }
   }
+  const uint32_t props = ctx.r3.u32;
+  const uint32_t building = ctx.r4.u32;
+  const int32_t rented = ctx.r5.u8 != 0 ? 1 : 0;
   __imp__rex_CECPlayerProperties_SetRentedOut(ctx, base);
+  // The owner's stated property follows (`stb r5,0xD(record)` 0x828D29B8; core/property_list_state.cpp).
+  if (Plausible(building)) {
+    const uint64_t uid = (static_cast<uint64_t>(Load32(base, building + 20u)) << 32) | Load32(base, building + 24u);
+    refii_bridge_property_list_flag(props, uid, REFII_PROPERTY_RENTED, rented);
+  }
 }
 
 // Presentation the host never shows for the joiner's replayed action: the screen's message (here)
@@ -6512,6 +7230,41 @@ REX_EXTERN(rex_lhGuiRealEstateScreen_Message) {
 // host's acceptance (RemoveGiftPermanently for hero two) is sent back (`giftkept:0:<hash>`), and
 // the joiner drops its entry, so the gift stays given.
 namespace {
+/// The entity `uid` names here. The manager's UniqueID lookup (`sub_82264488`), and on a network client
+/// the replica map: an entity the host made at run time (a villager, the partner's dog, an item it
+/// instantiated) is on a client only as the replica of the host's, keyed by its net id, and on the host
+/// the net id IS the UID — `lhNetManager_FindEntityByNetId` (TU1 0x82334A60 / disc 0x82317438) answers it
+/// by `sub_82264488` there (`lbz r11,0x34` / `lbz r11,0x35` / `bl sub_82264488`, 0x82334A7C..0x82334AD0;
+/// disc 0x82317454..0x823174A8 `bl sub_82264448`) and from the map at net+0x80 on a client (0x82334AF4). A host UID reaches this machine through
+/// Refii.uid's text (THE ROUTE's `u` tokens, the statements), so the joiner resolved none of the host's
+/// run-time entities: the dog of the collar's rename (RefiiCoop.JoinerRenameDog) and the spade of a dig
+/// (RefiiCoop.JoinerAct) came back "no such entity". The replica is taken only when it carries that UID —
+/// its net id (comp 91 +120/+124, coop_player_hooks.cpp IsReplicaHere) or its own UniqueID (+20/+24) —
+/// because the lookup's not-found path answers a player when the id's low word is 2 (its
+/// `(low == 2) → players' hero` tail).
+uint32_t ReplicaOfUid(PPCContext& ctx, uint8_t* base, uint64_t uid) {
+  const uint32_t root = Load32(base, refii::guest::Address(0x83496AB8u));
+  const uint32_t game = root >= 0x10000u ? Load32(base, root + 12u) : 0u;
+  const uint32_t net = game >= 0x10000u ? Load32(base, game + 0x8Cu) : 0u;
+  if (net < 0x10000u || (Load8(base, net + 0x34u) != 0u && Load8(base, net + 0x35u) != 0u)) {
+    return 0u;  // no session, or this machine is the host: the UID lookup above was the answer
+  }
+  PPCContext find = Frame(ctx, 0x200u);
+  find.r3.u64 = net;
+  find.r4.u64 = uid;
+  rex_lhNetManager_FindEntityByNetId(find, base);
+  const uint32_t entity = find.r3.u32;
+  if (refii_mod_entity_alive(base, entity) == 0) {
+    return 0u;
+  }
+  const uint32_t network = refii_mod_component(base, entity, 91u);
+  const uint64_t id = network != 0u
+                          ? (static_cast<uint64_t>(Load32(base, network + 120u)) << 32) | Load32(base, network + 124u)
+                          : 0u;
+  const uint64_t own = (static_cast<uint64_t>(Load32(base, entity + 20u)) << 32) | Load32(base, entity + 24u);
+  return id == uid || own == uid ? entity : 0u;
+}
+
 uint32_t ResolveUid(PPCContext& ctx, uint8_t* base, uint64_t uid) {
   const uint32_t players = OpinionPlayers(base);
   if (players < 0x10000u || uid == 0u) {
@@ -6524,7 +7277,10 @@ uint32_t ResolveUid(PPCContext& ctx, uint8_t* base, uint64_t uid) {
   work.r3.u64 = players;
   work.r4.u64 = at;
   const uint32_t entity = CallGuest(work, base, refii::guest::Address(0x82264488u)) ? work.r3.u32 : 0u;
-  return refii_mod_entity_alive(base, entity) != 0 ? entity : 0u;
+  if (refii_mod_entity_alive(base, entity) != 0) {
+    return entity;
+  }
+  return ReplicaOfUid(ctx, base, uid);
 }
 
 uint64_t EntityUid(uint8_t* base, uint32_t entity) {
@@ -6532,6 +7288,28 @@ uint64_t EntityUid(uint8_t* base, uint32_t entity) {
 }
 
 bool OnlineJoiner() { return refii_mod_player_here(1) == 0 && refii_mod_player_here(2) != 0; }
+
+/// THE UID THE OTHER MACHINE KNOWS AN ENTITY BY: the guest's own net id of it, as `sub_821B2390` (disc
+/// `sub_821B25A8`, the same body; what the interact action sends with 0x9E, TU1 0x8297675C) reads it: on the
+/// session host (net +0x34 and +0x35) its UniqueID (+20/+24, `__ROL4__(e[5],32) | e[6]`), else its comp 91's
+/// 64-bit id at +120 (a replica's net id: the host's UID), else its UniqueID. A replica's own UniqueID is this
+/// client's (the joiner stated a coach driver as 0000008B00000000 and the host resolved nothing), so every UID a
+/// joiner states about a thing goes through here; ResolveUid takes it back on either machine.
+uint64_t SharedUid(uint8_t* base, uint32_t entity) {
+  if (refii_mod_entity_alive(base, entity) == 0) {
+    return 0u;
+  }
+  const uint32_t root = Load32(base, refii::guest::Address(0x83496AB8u));
+  const uint32_t game = root >= 0x10000u ? Load32(base, root + 12u) : 0u;
+  const uint32_t net = game >= 0x10000u ? Load32(base, game + 0x8Cu) : 0u;
+  const bool host = net >= 0x10000u && Load8(base, net + 0x34u) != 0u && Load8(base, net + 0x35u) != 0u;
+  const uint32_t network = host ? 0u : refii_mod_component(base, entity, 91u);
+  if (network == 0u) {
+    return EntityUid(base, entity);
+  }
+  const uint64_t id = (static_cast<uint64_t>(Load32(base, network + 120u)) << 32) | Load32(base, network + 124u);
+  return id != 0u ? id : EntityUid(base, entity);
+}
 
 void PostHousehold(const char* action, uint64_t uid, int32_t value) {
   char text[96];
@@ -6623,7 +7401,8 @@ REX_EXTERN(rex_CECStats_ModifyTrackedStat) {
 REX_EXTERN(rex_lhGiftComponent_GiveGift) {
   const uint32_t gifts = ctx.r3.u32;
   const uint32_t two = refii_mod_player_hero(base, 2);
-  const bool forward = two != 0u && OnlineJoiner() && ComponentOwner(base, gifts) == two;
+  // A gift of a hero player two brought (the henchman's is the shipped one, on this machine).
+  const bool forward = two != 0u && RefiiCoopGetOwnHero() != 0 && OnlineJoiner() && ComponentOwner(base, gifts) == two;
   uint32_t target = 0u;
   if (forward) {
     PPCContext work = Frame(ctx);
@@ -6657,7 +7436,7 @@ REX_EXTERN(rex_lhGiftComponent_GiveGift) {
   __imp__rex_lhGiftComponent_GiveGift(ctx, base);
   const uint32_t added = sentinel >= 0x10000u ? Load32(base, sentinel + 4u) : 0u;
   if (forward && refii_mod_entity_alive(base, target) != 0 && added != newest && added != sentinel) {
-    PostHousehold("gift", EntityUid(base, target), static_cast<int32_t>(Load32(base, added + 8u)));
+    PostHousehold("gift", SharedUid(base, target), static_cast<int32_t>(Load32(base, added + 8u)));
     REXLOG_INFO("Refii household: the joiner's gift goes to the host");
   }
 }
@@ -6665,7 +7444,7 @@ REX_EXTERN(rex_lhGiftComponent_GiveGift) {
 // TU1 0x823F3028.
 REX_EXTERN(rex_CECHeroGifts_RemovePermanently) {
   const uint32_t two = refii_mod_player_hero(base, 2);
-  if (two != 0u && ComponentOwner(base, ctx.r3.u32) == two && refii_mod_coop_mode(base) == 2) {
+  if (two != 0u && RefiiCoopGetOwnHero() != 0 && ComponentOwner(base, ctx.r3.u32) == two && refii_mod_coop_mode(base) == 2) {
     PPCContext work = Frame(ctx);
     work.r3.u64 = ctx.r4.u32;
     work.r4.u64 = 1u;
@@ -6725,6 +7504,9 @@ REX_EXTERN(rex_CECOpinionReaction_SetEngaged) {
 // 0xD5 goes host → joiner only), so an online joiner's upgrade is sent to the host as well.
 namespace {
 std::unordered_map<uint32_t, int32_t> g_redecorating;  // building comp67 → player, guest thread
+// Inside the building's own update (`sub_8282EF80`), whose `SetRedecorating(this, 0)` ends it when the
+// redecorating hero's whereabouts (comp128, `sub_821D8508(…, 1)`) is no longer this building.
+thread_local bool t_redecorate_update = false;
 }  // namespace
 
 // TU1 0x8282DFC0.
@@ -6748,6 +7530,12 @@ REX_EXTERN(rex_CECBuilding_SetRedecorating) {
   if (ctx.r4.u8 != 0) {
     g_redecorating[building] = player;
   } else {
+    if (found != g_redecorating.end() || t_redecorate_update) {
+      REXLOG_INFO("Refii estate: building {:08X}'s redecorating by player {} ends {}", ComponentOwner(base, building),
+                  player,
+                  t_redecorate_update ? "by its own update: that hero's whereabouts is not this building here"
+                                      : "as asked (the property screen's row, or the hero went)");
+    }
     g_redecorating.erase(building);
   }
   const PPCContext entry = ctx;
@@ -6769,22 +7557,71 @@ REX_EXTERN(rex_CECBuilding_RedecorateUpdate) {
   const auto found = g_redecorating.find(ctx.r3.u32);
   PPCContext entry = ctx;
   HouseholdScope scope(entry, base, found != g_redecorating.end() && found->second == 2 ? refii_mod_player_hero(base, 2) : 0u);
+  const bool previous = t_redecorate_update;
+  t_redecorate_update = true;
   __imp__rex_CECBuilding_RedecorateUpdate(ctx, base);
+  t_redecorate_update = previous;
 }
 
 namespace {
-// An upgrade is hero two's when player two started the redecorating and the menus are player two's.
-bool FurnitureForTwo(uint8_t* base) {
+// Player two started a redecorating that still stands.
+bool TwoRedecorates() {
   bool two_redecorates = false;
   for (const auto& [building, player] : g_redecorating) {
     two_redecorates = two_redecorates || player == 2;
   }
-  return two_redecorates && refii_mod_menu_player(base) == 2;
+  return two_redecorates;
 }
+
+// An upgrade is hero two's when player two started the redecorating and the menus are player two's.
+bool FurnitureForTwo(uint8_t* base) { return TwoRedecorates() && refii_mod_menu_player(base) == 2; }
+
+// WHOSE FURNITURE (core/estate_owner_rule.h). A piece is upgradeable only while its building is
+// being redecorated (`sub_8282DFC0` makes the comp68 pieces among the building's contents, comp63,
+// usable), and redecorating starts only from the property screen's owner rows (113). So `player`
+// may upgrade while a building being redecorated is theirs or, the two being partners, the other
+// hero's, or is no hero's and they started it; the upgrade then belongs to that building's owner's
+// household (`household`: 1 hero one, 2 hero two). With nothing being redecorated, player one's
+// upgrade runs as shipped and player two's is refused, as before.
+bool FurnitureMayUpgrade(PPCContext& ctx, uint8_t* base, int32_t player, int32_t* household) {
+  int32_t chosen = 0;
+  int32_t refusing = 0;
+  for (const auto& [building, starter] : g_redecorating) {
+    const int32_t owner = refii::vfs::EstateOwnerPlayer(ctx, base, ComponentOwner(base, building));
+    const int32_t partnership = owner != 0 && owner != player ? refii::vfs::EstatePartnership() : 0;
+    const refii::coop::EstateAccess access = refii::coop::EstateAccessFor(player, owner, partnership);
+    if (access == refii::coop::EstateAccess::kRefused || (access == refii::coop::EstateAccess::kOpen && starter != player)) {
+      refusing = owner != 0 ? owner : starter;
+      continue;
+    }
+    if (chosen == 0 || starter == player) {
+      chosen = owner != 0 ? owner : starter;
+    }
+  }
+  if (chosen == 0 && g_redecorating.empty() && player != 2) {
+    chosen = 1;
+  }
+  if (chosen == 0) {
+    REXLOG_INFO("Refii estate: player {}'s furniture upgrade is refused: {}", player,
+                refusing != 0 ? "the building being redecorated is the other hero's and they are not partners"
+                              : "nothing of theirs is being redecorated");
+    return false;
+  }
+  if (household != nullptr) {
+    *household = chosen;
+  }
+  return true;
+}
+
+// The household a joiner's upgrade belongs to, stated with its level to the host (SetLevel below).
+thread_local int32_t t_furniture_household = 2;
 }  // namespace
 
 // TU1 0x826B6A18 (r3 the furniture screen).
 REX_EXTERN(rex_lhGuiFurnitureScreen_Upgrade) {
+  if (refii_mod_player_hero(base, 2) != 0u && !FurnitureMayUpgrade(ctx, base, refii_mod_menu_player(base) == 2 ? 2 : 1, nullptr)) {
+    return;
+  }
   const bool for_two = FurnitureForTwo(base);
   PPCContext entry = ctx;
   HouseholdScope scope(entry, base, for_two ? refii_mod_player_hero(base, 2) : 0u);
@@ -6794,15 +7631,20 @@ REX_EXTERN(rex_lhGuiFurnitureScreen_Upgrade) {
   t_furniture_for_two = previous;
 }
 
-// `Furniture:upgrade:<level>` (guest_tick_pump.cpp): the transaction of the furniture screen's A,
+// `Furniture:<p>:upgrade:<level>` (guest_tick_pump.cpp): the transaction of the furniture screen's A,
 // `sub_826B6A18` (disc `sub_8259BB80`), on the STATED level instead of the highlight
-// (`lhGuiMenu_GetHighlightedItemData` 0x826B6AC0 / 0x8259BC28), under the same household scope.
+// (`lhGuiMenu_GetHighlightedItemData` 0x826B6AC0 / 0x8259BC28), for the player the lever names: hero
+// two's household when player two started the redecorating, else refused for player two. Player two's
+// upgrade also makes "the local player" theirs (RefiiCoopLocalPlayerTwoCall), so the piece is THEIR
+// use target: `sub_826B61C8` picks the record inline (0x826B622C / disc 0x8259B41C,
+// coop_hero_hooks.cpp RefiiCoopInlineLocalPlayer). The guest's handler takes player one's A alone
+// (0x826B6DAC / disc 0x8259BF14); the screen's owner drives it here (gui_screen_stub_furniture.cpp).
 // The two emphasis statements `sub_826C1A50` makes (0x826B6B70, 0x826B6BCC) are made here from
 // the spawned rows' names; not called: the label lookups `sub_826B6678`, `sub_82764688` and
 // `this+348 = -1` (0x826B6D5C / 0x8259BEC4).
 //
 //   sub_826B61C8(_, &F)                 0x826B6A34 / 0x8259BB9C   r3 unused; F = comp68 of the
-//                                                                 menu player's comp77 target
+//                                                                 local player's comp77 target
 //   !*(u8*)(F+12) -> stop               0x826B6A48 / 0x8259BBB0
 //   L == *(F+16) -> stop                0x826B6AD8 / 0x8259BC40
 //   sub_825CC2F0(F, L, &card)           0x826B6AEC / 0x8259BC54   (disc sub_82561F10); false ->
@@ -6820,14 +7662,27 @@ REX_EXTERN(rex_lhGuiFurnitureScreen_Upgrade) {
 // read the hero through; HouseholdScope lends hero two into it for hero two's upgrade.
 // Returns 0 done, 1 no targeted piece, 2 the piece is not upgradeable, 3 the level is installed,
 // 4 the hero holds no unlock card for it, 5 the level was not set (a mod cancelled it, or SetLevel
-// refused it).
-extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t level) {
+// refused it), 6 player two with no redecorating of their own.
+extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t level, int32_t player) {
   if (ctx == nullptr || base == nullptr) return 1;
-  const bool for_two = FurnitureForTwo(base);
+  // The ACTING hero's card pays for it (a partner spends their own unlock card on the other's piece — the
+  // card is the player's, the house the owner's); the owner's household takes the level and the
+  // revaluation. The piece is the upgrader's use target.
+  int32_t household = 1;
+  if (!FurnitureMayUpgrade(*ctx, base, player == 2 ? 2 : 1, &household)) return 6;
+  const bool for_two = player == 2;
   PPCContext entry = *ctx;
-  HouseholdScope scope(entry, base, for_two ? refii_mod_player_hero(base, 2) : 0u);
+  std::optional<HouseholdScope> scope;
+  scope.emplace(entry, base, for_two ? refii_mod_player_hero(base, 2) : 0u);
   const bool previous = t_furniture_for_two;
+  const int32_t previous_household = t_furniture_household;
   t_furniture_for_two = for_two;
+  t_furniture_household = household;
+  struct LocalPlayerTwo {
+    bool on;
+    explicit LocalPlayerTwo(bool two) : on(two) { if (on) RefiiCoopLocalPlayerTwoCall(1); }
+    ~LocalPlayerTwo() { if (on) RefiiCoopLocalPlayerTwoCall(0); }
+  } local_two(for_two);
 
   const PPCContext saved = *ctx;
   const uint32_t frame = refii::mods::Frame(saved, 0x200u).r1.u32;
@@ -6862,7 +7717,16 @@ extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t
       }
       const uint32_t cost = call(0x825CBFC8u, piece, static_cast<uint32_t>(stated));
       const uint32_t previous_level = Load32(base, piece + 16u);
+      // The card is found (above) and taken from the acting hero, through the hero slot the scope lends:
+      // `lhEntity_GetModel(**(*(*(G+12)+88)+4))` then its comp 13 (sub_825CC2F0 0x825CC32C, sub_825CC5B0
+      // 0x825CC5E8; disc sub_82561F10 / sub_825621D0).
       call(0x825CC5B0u, piece, card);
+      if ((household == 2) != for_two) {
+        scope.reset();
+        scope.emplace(entry, base, household == 2 ? refii_mod_player_hero(base, 2) : 0u);
+        REXLOG_INFO("Refii estate: player {}'s furniture upgrade on player {}'s house: their own card paid, the "
+                    "level is the owner's household's", player == 2 ? 2 : 1, household);
+      }
       call(0x825CB860u, piece, static_cast<uint32_t>(stated), cost);
       // SetLevel's `sub_825CBEB0` stores the level back in row terms at F+16 (0x825CBF44).
       result = static_cast<int32_t>(Load32(base, piece + 16u)) == level ? 0 : 5;
@@ -6911,13 +7775,16 @@ extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t
   }
 
   t_furniture_for_two = previous;
+  t_furniture_household = previous_household;
   return result;
 }
 
 // TU1 0x825CB860 (r3 the piece's comp68, r4 the level).
 REX_EXTERN(rex_CECUpgradeableFurniture_SetLevel) {
   if (t_furniture_for_two && OnlineJoiner()) {
-    PostHousehold("furniture", EntityUid(base, ComponentOwner(base, ctx.r3.u32)), static_cast<int32_t>(ctx.r4.u32));
+    // The level, and above it whose household the upgrade is (1 the host's hero, a partner's).
+    PostHousehold("furniture", SharedUid(base, ComponentOwner(base, ctx.r3.u32)),
+                  static_cast<int32_t>((ctx.r4.u32 & 0xFFu) | (t_furniture_household == 1 ? 0x100u : 0u)));
   } else if (AnySubscriber(REFII_EVENT_FURNITURE_UPGRADED)) {
     // Raised where the level is the world's: on the host (a joiner's upgrade is raised there).
     FurnitureUpgradedEvent e{};
@@ -6980,6 +7847,229 @@ bool JoinerFollowScan(PPCContext& ctx, uint8_t* base, uint32_t want, uint32_t re
   return true;
 }
 
+// AN ONLINE JOINER'S USE RUNS ON THE HOST. A client builds none of what the use scripts drive — Health
+// 36, Bed 182, Readable 187, Switch 220, Mana 93, BonusContainer 184 go to the default arm of the
+// client's component switch (TU1 0x8238DF3C, disc 0x8239370C; coop_client_components_hooks.cpp, which
+// now builds every use 78 and a hero's 157 and 189 there) — and its script system runs no Lua (TU1
+// 0x8228208C). The 360's client asks the host instead: its interact sends net message 0x9E for its
+// player (CAbilityActionPlayerInteract vf2, TU1 0x82976588: the user is players+0x74 and the net
+// context's +0x34/+0x36 bytes are set → `sub_82545D20(net, {off_820A62B8}, net id)`), and the host's
+// receive (`sub_82392250` case 0x9E) performs the same interact request (off_820CF144, what
+// CInputProcessInteract makes) for its copy of hero two. A carried item is the core Lua's `carry`
+// (RefiiCoop.AddScript): the 360's own item request (0xE1, sent only for the shared quick slot,
+// 0x828059C8..0x82805A38) finds the item in hero ONE's inventory (the receive's
+// `CECInventory_FindItemByRecordHash` at 0x82396284 takes players+0x6C's comp13), so here the host uses
+// it from its copy of hero two's own inventory. No inventory change is sent by the guest (no net
+// message is built by any CECInventory function), so what the host's run gives or takes from hero two
+// is restated to the joiner's own hero (`invadd` / `invdel`, from the core Lua); the rest of what the
+// run shows its user goes on THE ROUTE (core Lua).
+
+// THE JOINER'S TARGETS. The client's interact request (0x9E) names nobody: the host's run of it reads
+// its own copy of hero two's use target (comp77 vf+68, `sub_821E66F0`, called by the interact action at
+// TU1 0x82976588's `(*(*comp77 + 68))(comp77)`; coop_estate_owner.cpp hooks it). So the joiner states its
+// own use target whenever it changes (`usetarget:<uid>:0`, uid 1 for none; RefiiCoop.JoinerTargetTick)
+// and here hero two's use target answers it. A thing's use itself goes by name (`useat:<uid>:<icon>`,
+// from the joiner's own CECOnActionUse_Use, press or full hold): the host runs exactly the thing the
+// joiner used, and no other use of hero two's.
+//
+// THE ICON IS THE USER'S. The use routine's first gate refuses a thing that shows a world icon
+// (+0x19, the template's DisplayWorldIcon) while its icon is not up: `lbz r11,0x18(r24)` / `bne` /
+// `bl sub_828230C0` / `bne` → return (TU1 0x82821A2C..0x82821A48, disc 0x827534AC..0x827534C8). The
+// icon bytes (+0x18..) are the viewer's the update ran for: on the host the hero (an online host
+// tests hero one, coop_hero_hooks.cpp NearerPlayerTwo), on the joiner its own hero. So the joiner's
+// use states its own +0x18 (`<icon>`), and for the host's run of it the gate reads that byte
+// (RefiiCoopUseIconOfUser, TU1 0x82821A30 / disc 0x827534B0) — without it every such use the host's
+// hero was not standing at was refused before the script.
+uint64_t g_joiner_use_target = 0u;   // the uid the joiner states; 0 none stated yet
+// What the joiner's hero targeted when it used a carried item (the `carry` statement's), for the
+// script that use makes here (core Lua: Targeting.GetTarget of hero two in that run). 0 none.
+uint64_t g_carry_target = 0u;
+thread_local bool t_useat_replay = false;
+// The host's run of the joiner's use: the thing's use component and the joiner's own icon byte.
+thread_local uint32_t t_useat_use = 0u;
+thread_local uint8_t t_useat_icon = 0u;
+
+/// The item of hero two's inventory with record `hash` into the handle at `handle` (16 bytes), the
+/// guest's own lookup (`sub_824F1C90(out, comp13, hash)`). The item, or 0.
+uint32_t FindHeroTwoItem(PPCContext& frame, uint8_t* base, uint32_t inventory, uint32_t handle, uint32_t hash) {
+  for (uint32_t word = 0; word < 4u; ++word) {
+    refii::mods::StoreU32(base, handle + word * 4u, 0u);
+  }
+  PPCContext work = frame;
+  work.r3.u64 = handle;
+  work.r4.u64 = inventory;
+  work.r5.u64 = hash;
+  CallGuest(work, base, refii::guest::Address(0x824F1C90u));
+  return Load32(base, handle);
+}
+
+/// The handle's reference released on the item it names now, if any: a use that spent the last unit
+/// destroys the item and zeroes the handle (guest_tick_pump.cpp PerformQuickslot, the beta 6a fault).
+void ReleaseHandle(PPCContext& frame, uint8_t* base, uint32_t handle) {
+  const uint32_t item = Load32(base, handle);
+  if (item >= 0x10000u && item < 0xC0000000u) {
+    PPCContext work = frame;
+    work.r3.u64 = item;
+    work.r4.u64 = handle;
+    CallGuest(work, base, refii::guest::Address(0x82764DC0u));
+  }
+}
+
+/// The host's run of a joiner's carried use: the item with record `hash` in its copy of hero two's
+/// inventory — one added first when the copy has none, the joiner's inventory being the joiner's own —
+/// used for hero two through the guest's own `lhEntity_UseInventoryItem(hero, handle, script)`
+/// (TU1 0x823E0FF8), the script `name` the joiner's use made. Its Create and AddScript run here, so
+/// the host's script system runs it (core Lua RefiiCoop.AddScript states the run as the joiner's).
+bool UseCarriedForTwo(PPCContext& ctx, uint8_t* base, uint32_t hash, const std::string& name) {
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  const uint32_t inventory = two != 0u ? refii_mod_component(base, two, 13u) : 0u;
+  if (refii_mod_player_here(1) == 0 || inventory == 0u || (Load8(base, two + 144u) & 0x40u) == 0u) {
+    return false;
+  }
+  PPCContext frame = Frame(ctx, 0x400u);
+  const uint32_t area = (frame.r1.u32 + 0x100u) & ~0xFu;
+  const uint32_t handle = area;
+  const uint32_t text = area + 0x20u;
+  const uint32_t chars = area + 0x40u;
+  if (FindHeroTwoItem(frame, base, inventory, handle, hash) == 0u) {
+    refii::vfs::AddItemsAsShipped(&frame, base, two, hash, 1, nullptr);
+    if (FindHeroTwoItem(frame, base, inventory, handle, hash) == 0u) {
+      REXLOG_WARN("Refii co-op use: the joiner's item 0x{:08X} cannot be held by hero two here", hash);
+      return false;
+    }
+  }
+  std::memcpy(base + chars, name.c_str(), name.size() + 1u);
+  PPCContext make = frame;
+  make.r3.u64 = text;
+  make.r4.u64 = chars;
+  make.r5.s64 = -1;
+  rex_lhCharString_CtorFromCStr(make, base);
+  PPCContext use = frame;
+  use.r3.u64 = two;
+  use.r4.u64 = handle;
+  use.r5.u64 = text;
+  t_carry_for_joiner = true;
+  rex_lhEntity_UseInventoryItem(use, base);
+  t_carry_for_joiner = false;
+  const bool used = (use.r3.u32 & 0xFFu) != 0u;
+  PPCContext drop = frame;
+  drop.r3.u64 = text;
+  rex_lhCharString_Dtor(drop, base);
+  ReleaseHandle(frame, base, handle);
+  REXLOG_INFO("Refii co-op use: the joiner's {} (item 0x{:08X}) {} here for hero two", name, hash,
+              used ? "runs" : "is refused");
+  return used;
+}
+
+}  // namespace
+
+// The received card for this joiner's own item of record `hash` (core Lua's `item` statement, a host
+// run's GUI.DisplayReceivedItem): opened as `GUI.DisplayReceivedItem` opens it — its core
+// `sub_82304EF8` tests the GUI enabled byte (0x83319409, TU1 0x82304F00 / disc 0x8331930E) and the
+// handle's item, then `sub_823C4340(*(*(0x83496B08)+0x1C)+0x30, handle)` (0x82304F18..0x82304F28; disc
+// `sub_824F9570`, 0x82906B40..0x82906B50). 1 when opened.
+extern "C" int32_t refii_household_received_item(PPCContext* ctx, uint8_t* base, uint32_t hash) {
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  const uint32_t inventory = two != 0u ? refii_mod_component(base, two, 13u) : 0u;
+  if (ctx == nullptr || inventory == 0u || hash == 0u || !OnlineJoiner()) {
+    return 0;
+  }
+  PPCContext frame = Frame(*ctx, 0x400u);
+  const uint32_t handle = (frame.r1.u32 + 0x100u) & ~0xFu;
+  const uint32_t root = Load32(base, refii::guest::Address(0x83496B08u));
+  const uint32_t gui = root >= 0x10000u ? Load32(base, root + 0x1Cu) : 0u;
+  int32_t opened = 0;
+  bool made = false;
+  if (FindHeroTwoItem(frame, base, inventory, handle, hash) == 0u) {
+    // Not held here (a money item the host's AddItem turned into gold, or an item whose `invadd` has
+    // not landed yet): the card's item is made the guest's own way, as Inventory.AddItem's money branch
+    // makes the one it returns for the card — `Render_AllocD3DObject(0x34)`, `sub_82763E88(item,
+    // inventory, record)`, `sub_82452B20(handle, item, 0)` (TU1 0x824F0C90..0x824F0CBC, disc
+    // 0x8261A978..0x8261A9A4: sub_82740CA0, sub_8241D160). It is in no inventory; the handle's release
+    // below drops it once the card lets go.
+    PPCContext alloc = frame;
+    alloc.r3.u64 = 0x34u;
+    const uint32_t fresh =
+        CallGuest(alloc, base, refii::guest::Address(0x8221F258u)) && alloc.r3.u32 >= 0x10000u ? alloc.r3.u32 : 0u;
+    if (fresh != 0u) {
+      PPCContext make = frame;
+      make.r3.u64 = fresh;
+      make.r4.u64 = inventory;
+      make.r5.u64 = hash;
+      CallGuest(make, base, refii::guest::Address(0x82763E88u));
+      PPCContext wrap = frame;
+      wrap.r3.u64 = handle;
+      wrap.r4.u64 = fresh;
+      wrap.r5.u64 = 0u;
+      CallGuest(wrap, base, refii::guest::Address(0x82452B20u));
+      made = Load32(base, handle) == fresh;
+    }
+  }
+  if (Load32(base, handle) != 0u && gui >= 0x10000u && Load8(base, refii::guest::Address(0x83319409u)) != 0u) {
+    PPCContext work = frame;
+    work.r3.u64 = Load32(base, gui + 0x30u);
+    work.r4.u64 = handle;
+    opened = CallGuest(work, base, refii::guest::Address(0x823C4340u)) ? 1 : 0;
+  }
+  REXLOG_INFO("Refii co-op use: the received card of item 0x{:08X} {} here ({})", hash, opened != 0 ? "opens" : "does not open",
+              made ? "made for the card: not held here" : "this hero's own item");
+  ReleaseHandle(frame, base, handle);
+  return opened;
+}
+
+// What the joiner's hero targeted when it used the carried item whose run is being made here, as
+// "0x…" (Refii.uid's text) into `out`; 0 when none (core Lua keeps it for Targeting.GetTarget).
+extern "C" int32_t refii_household_carry_target(char* out, uint32_t capacity) {
+  if (g_carry_target == 0u || out == nullptr || capacity < 20u) {
+    return 0;
+  }
+  std::snprintf(out, capacity, "0x%016llX", static_cast<unsigned long long>(g_carry_target));
+  return 1;
+}
+
+// THE JOINER STATES ITS USE TARGET (once a world frame, core Lua RefiiCoop.JoinerTargetTick): its own
+// hero two's comp77 vf+68 — the guest's own `sub_821E66F0`, through the component's vtable — sent to
+// the host when it changes (`usetarget`, uid 1 for none).
+extern "C" void refii_household_state_use_target(PPCContext* ctx, uint8_t* base) {
+  static uint64_t s_last = 0u;
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  const uint32_t comp77 = two != 0u ? refii_mod_component(base, two, 77u) : 0u;
+  if (ctx == nullptr || comp77 == 0u || !OnlineJoiner() || RefiiCoopGetOwnHero() == 0) {
+    return;
+  }
+  PPCContext work = Frame(*ctx, 0x200u);
+  work.r3.u64 = comp77;
+  const uint32_t target = CallGuest(work, base, Load32(base, Load32(base, comp77) + 68u)) ? work.r3.u32 : 0u;
+  const uint64_t uid = refii_mod_entity_alive(base, target) != 0 ? SharedUid(base, target) : 1u;
+  if (uid != s_last && uid != 0u) {
+    s_last = uid;
+    PostHousehold("usetarget", uid, 0);
+  }
+}
+
+// The UID the other machine knows `entity` by (SharedUid), for Refii.uid and the villager use.
+extern "C" uint64_t refii_household_shared_uid(uint8_t* base, uint32_t entity) { return SharedUid(base, entity); }
+
+// The use target the joiner last stated (its UID, 1 none, 0 nothing stated), for the host's statement of the
+// villager prompt (coop_villager_use.cpp).
+extern "C" uint64_t refii_household_joiner_target_uid(void) { return g_joiner_use_target; }
+
+// The host's answer for hero two's use target (coop_estate_owner.cpp, rex_CECUseTarget_Target): the
+// entity the joiner states, 0 for none; false when nothing applies (not the online host, not hero
+// two's comp77, nothing stated yet).
+extern "C" int32_t refii_household_joiner_use_target(PPCContext* ctx, uint8_t* base, uint32_t comp77, uint32_t* out) {
+  if (ctx == nullptr || g_joiner_use_target == 0u || refii_mod_coop_mode(base) != 2 || RefiiCoopGetOwnHero() == 0) {
+    return 0;
+  }
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  if (two == 0u || comp77 == 0u || refii_mod_component(base, two, 77u) != comp77) {
+    return 0;
+  }
+  *out = g_joiner_use_target == 1u ? 0u : ResolveUid(*ctx, base, g_joiner_use_target);
+  return 1;
+}
+
+namespace {
 // The household intents that are not the estate screen's: a joiner's gift and furniture level run
 // on the host, the host's acceptance of a gift on the joiner. True when `action` was one of them.
 bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view action, uint64_t uid, int32_t value) {
@@ -6999,18 +8089,105 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
     return CallGuest(work, base, refii::guest::Address(address)) ? work.r3.u32 : 0u;
   };
   const uint32_t gifts = two != 0u ? refii_mod_component(base, two, 33u) : 0u;
+  // The online joiner's shop, both ways (coop_shop_for_joiner.cpp).
+  if (refii::vfs::JoinerShopIntent(ctx, base, action, uid, value)) {
+    return true;
+  }
+  if (action == "usetarget") {
+    if (refii_mod_player_here(1) != 0) {
+      g_joiner_use_target = uid;
+    }
+    return true;
+  }
+  if (action == "cardask") {
+    // The joiner's villager card asks for its target's opinion block (coop_villager_use.cpp).
+    refii::vfs::CardForJoiner(ctx, base, uid);
+    return true;
+  }
+  if (action == "villuse") {
+    // The joiner's hero used a villager its own copy cannot (coop_villager_use.cpp): run here for hero two.
+    refii::vfs::VillagerUseForJoiner(ctx, base, uid);
+    return true;
+  }
+  if (action == "useat") {
+    // The joiner's use of a thing, run here for hero two through the guest's own use routine
+    // (`sub_828219F8(thing's comp78, hero two)`, what the interact action calls at 0x82977900).
+    const uint32_t thing = refii_mod_player_here(1) != 0 && two != 0u ? ResolveUid(ctx, base, uid) : 0u;
+    const uint32_t use = thing != 0u ? refii_mod_component(base, thing, 78u) : 0u;
+    if (use == 0u) {
+      REXLOG_WARN("Refii co-op use: the joiner's use of {:016X} names nothing usable here", uid);
+      return true;
+    }
+    PPCContext work = frame;
+    work.r3.u64 = use;
+    work.r4.u64 = two;
+    t_useat_replay = true;
+    t_useat_use = use;
+    t_useat_icon = value != 0 ? 1u : 0u;
+    rex_CECOnActionUse_Use(work, base);
+    t_useat_replay = false;
+    t_useat_use = 0u;
+    t_useat_icon = 0u;
+    // The thing's script name (`lwz r11,0xC(r24)` / `lwz r3,0(r11)`, the string the use routine compares
+    // with "OnActionUseDiveSpot", TU1 0x82821C28..0x82821C2C).
+    const uint32_t name_cell = Load32(base, use + 0xCu);
+    const uint32_t name_text = name_cell >= 0x10000u ? Load32(base, name_cell) : 0u;
+    std::string script;
+    for (uint32_t i = 0; name_text >= 0x10000u && i < 64u; ++i) {
+      const char c = static_cast<char>(Load8(base, name_text + i));
+      if (c == 0) {
+        break;
+      }
+      script.push_back(c);
+    }
+    REXLOG_INFO("Refii co-op use: the joiner used {:08X} ({}) here for hero two (its icon {})", thing,
+                script.empty() ? "no script" : script, value != 0 ? "up" : "down");
+    return true;
+  }
+  if (action == "invadd" || action == "invdel") {
+    // What the host's run of this joiner's use gave or took from hero two, on its own hero here: one
+    // added through the guest's own add (AddItemsAsShipped: the rule placed it on the host), one taken
+    // through `Inventory.RemoveItemOfType`'s core `sub_824F14B8(comp13, record)`.
+    const uint32_t hash = static_cast<uint32_t>(uid);
+    const uint32_t inventory = two != 0u ? refii_mod_component(base, two, 13u) : 0u;
+    if (!OnlineJoiner() || inventory == 0u || hash == 0u) {
+      return true;
+    }
+    const int32_t count = std::clamp(value, 1, 99);
+    if (action == "invadd") {
+      refii::vfs::AddItemsAsShipped(&frame, base, two, hash, count, nullptr);
+    } else {
+      for (int32_t i = 0; i < count; ++i) {
+        call(0x824F14B8u, inventory, hash);
+      }
+    }
+    refii_bridge_ui_data_changed();
+    return true;
+  }
   if (action == "giftkept") {
     if (!OnlineJoiner() || gifts == 0u) {
       return true;
     }
     const uint32_t sentinel = Load32(base, gifts + 0x108u);
     uint32_t node = sentinel >= 0x10000u ? Load32(base, sentinel) : 0u;
+    bool kept = false;
     for (uint32_t n = 0; node >= 0x10000u && node != sentinel && n < 64u; ++n, node = Load32(base, node)) {
       if (Load32(base, node + 8u) == static_cast<uint32_t>(value)) {
         call(0x821D9EE8u, area, gifts + 0x104u, (static_cast<uint64_t>(gifts + 0x104u) << 32) | node);
         REXLOG_INFO("Refii household: the host kept the joiner's gift");
+        kept = true;
         break;
       }
+    }
+    // No refund pending here: the gift was given by the host's run of this joiner's use (a ring), or
+    // its refund came back here first. It is kept, so it leaves this hero's own inventory now, through
+    // `Inventory.RemoveItemOfType`'s core `sub_824F14B8(comp13, record)`. A refused gift is refunded on
+    // the host's copy and never left this inventory.
+    const uint32_t inventory = two != 0u ? refii_mod_component(base, two, 13u) : 0u;
+    if (!kept && inventory != 0u) {
+      call(0x824F14B8u, inventory, static_cast<uint32_t>(value));
+      refii_bridge_ui_data_changed();
+      REXLOG_INFO("Refii household: the host kept a gift given in its run of this player's use; it leaves here");
     }
     return true;
   }
@@ -7028,40 +8205,12 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
     return true;
   }
   if (action == "say") {
-    // A partner's line in the host's run of this joiner's bed scene: the same key, spoken here by
-    // this machine's copy of the speaker to its hero two.
+    // A line in the host's run of this joiner's use (a partner in its bed, the one who answers its
+    // knock): the same key, spoken here by this machine's copy of the speaker to its hero two.
     const uint32_t speaker = OnlineJoiner() ? ResolveUid(ctx, base, uid) : 0u;
     const uint32_t talk = speaker != 0u ? refii_mod_component(base, speaker, 100u) : 0u;
     if (talk != 0u) {
       call(0x825D7F78u, talk, static_cast<uint32_t>(value), 0u, two);
-    }
-    return true;
-  }
-  if (action == "sexdone") {
-    // The host's verdict on the joiner's bed (core Lua RefiiCoop.SexVerdict): the partner, 1 a
-    // child was born, 2 it is player two's first.
-    if (OnlineJoiner()) {
-      char chunk[256];
-      std::snprintf(chunk, sizeof(chunk),
-                    "if RefiiCoop and Refii and Refii._by_uid then RefiiCoop.SexVerdict = { partner = "
-                    "Refii.entity(Refii._by_uid(\"0x%016llX\")), born = %s, first = %s } end",
-                    static_cast<unsigned long long>(uid), (value & 1) != 0 ? "true" : "false",
-                    (value & 2) != 0 ? "true" : "false");
-      refii::vfs::RunGameLua(ctx, base, chunk);
-    }
-    return true;
-  }
-  if (action == "sex") {
-    // The joiner's bed for its hero two, run on the host (core Lua RefiiCoop.HostBedSex): the
-    // payment and SexFunction.Begin in a silent thread; value 1 when a condom was chosen.
-    if (refii_mod_player_here(1) != 0 && two != 0u) {
-      char chunk[256];
-      std::snprintf(chunk, sizeof(chunk),
-                    "if RefiiCoop and RefiiCoop.HostBedSex and Refii and Refii._by_uid then "
-                    "RefiiCoop.HostBedSex(Refii.entity(Refii._by_uid(\"0x%016llX\")), %d) end",
-                    static_cast<unsigned long long>(uid), value);
-      refii::vfs::RunGameLua(ctx, base, chunk);
-      REXLOG_INFO("Refii household: the joiner's bed runs here for player two");
     }
     return true;
   }
@@ -7115,16 +8264,43 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
     REXLOG_INFO("Refii household: the joiner's gift reached its villager here");
     return true;
   }
-  // furniture: the level set as the upgrade screen sets it, for hero two.
+  // furniture: the level set as the upgrade screen sets it, for the household of the building the piece
+  // is in, decided HERE (core/estate_owner_rule.h) — the joiner's 0x100 ("player one's house") is only its
+  // own statement. The piece names its building: its OwnedEntity component (comp 64,
+  // Lua_OwnedEntity_GetECType `li r3,64`) holds its owner as a weak ref at +0xC — the field
+  // Lua_OwnedEntity_SetOwner (TU1 0x828C7210 / disc 0x828AB818: `addi r27,r26,0xC` 0x828C7224 /
+  // 0x828AB82C) replaces, taking the piece off the old owner's OwnerEntity (comp 63) list and onto the
+  // new one's — the list sub_8282DFC0 walks to make a redecorated building's pieces usable
+  // (Lua_OwnerEntity_GetOwnedEntityByIndex on the building's comp 63, 0x8282E114).
+  const uint32_t owned = refii_mod_component(base, target, 64u);
+  const uint32_t building = owned != 0u ? Deref(frame, base, owned + 0xCu) : 0u;
+  const int32_t owner = building != 0u && refii_mod_component(base, building, 67u) != 0u
+                            ? refii::vfs::EstateOwnerPlayer(frame, base, building)
+                            : 0;
+  const int32_t partnership = owner == 1 ? refii_bridge_partnership() : 0;
+  const refii::coop::EstateAccess access = refii::coop::EstateAccessFor(2, owner, partnership);
+  if (access != refii::coop::EstateAccess::kOwner && access != refii::coop::EstateAccess::kPartner) {
+    REXLOG_INFO("Refii estate: the joiner's furniture upgrade is refused here: the piece's building {} ({})",
+                building != 0u ? "is player one's and they are not partners" : "is no building here",
+                owner == 0 ? "no hero owns it" : "player one's");
+    return true;
+  }
+  const bool ones = owner == 1;
+  if (ones != ((static_cast<uint32_t>(value) & 0x100u) != 0u)) {
+    REXLOG_INFO("Refii estate: the joiner's furniture upgrade named the other household; the piece's building is "
+                "player {}'s", owner);
+  }
+  const uint32_t acting = ones ? refii_mod_player_hero(base, 1) : two;
+  const uint32_t level = static_cast<uint32_t>(value) & 0xFFu;
   const uint32_t piece = refii_mod_component(base, target, 68u);
-  const uint32_t props = refii_mod_component(base, two, 69u);
+  const uint32_t props = refii_mod_component(base, acting, 69u);
   if (piece == 0u) {
     return true;
   }
   PPCContext scoped = frame;
-  HouseholdScope scope(scoped, base, two);
-  const uint32_t worth = call(0x825CBFC8u, piece, static_cast<uint32_t>(value));
-  call(0x825CB860u, piece, static_cast<uint32_t>(value), worth);
+  HouseholdScope scope(scoped, base, acting == two ? two : 0u);
+  const uint32_t worth = call(0x825CBFC8u, piece, level);
+  call(0x825CB860u, piece, level, worth);
   if (props != 0u) {
     call(0x828D4218u, props);
   }
@@ -7140,11 +8316,38 @@ namespace refii::vfs {
 // under hero two's household scope (the wedding reads hero one inline: its event, its movie gate),
 // the presentation suppressed, and the household stashed at once so the joiner's mirror follows.
 bool ReplayEstateIntent(PPCContext& ctx, uint8_t* base, const std::string& text) {
+  // A joiner's carried use, run here for hero two. Player two's as a hero; the plain henchman's uses
+  // stay the 360's.
+  if (text.rfind("carry|", 0) == 0) {
+    uint32_t hash = 0u;
+    uint64_t target = 0u;
+    std::string name;
+    if (RefiiCoopGetOwnHero() != 0 && refii_mod_player_here(1) != 0 &&
+        refii::coop::UseCarryParse(std::string_view(text).substr(6), &hash, &name, &target)) {
+      g_carry_target = target;
+      UseCarriedForTwo(ctx, base, hash, name);
+      g_carry_target = 0u;
+    }
+    return true;
+  }
   char action[16] = {};
   unsigned long long uid = 0;
   int value = 0;
   if (std::sscanf(text.c_str(), "%15[a-z]:%llx:%d", action, &uid, &value) != 3 || uid == 0u) {
     return false;
+  }
+  // Every intent is hero two's household: the plain henchman has none.
+  if (RefiiCoopGetOwnHero() == 0) {
+    REXLOG_INFO("Refii estate: '{}' dropped — player two is the henchman, with no household of their own", action);
+    return false;
+  }
+  // The joiner is about to open a sale sign: its building's book is stated to them
+  // (coop_estate_statements.cpp).
+  if (std::string_view(action) == "look") {
+    if (refii_mod_player_here(1) != 0) {
+      refii::vfs::EstateLook(ctx, base, uid);
+    }
+    return true;
   }
   if (ReplayHouseholdOnline(ctx, base, action, uid, value)) {
     return true;
@@ -7175,21 +8378,44 @@ bool ReplayEstateIntent(PPCContext& ctx, uint8_t* base, const std::string& text)
   const uint32_t sign_link = refii_mod_entity_alive(base, sign) != 0 ? refii_mod_component(base, sign, 142u) : 0u;
   const uint32_t building = sign_link != 0u ? call(0x8229EE78u, sign_link) : 0u;
   const uint32_t record = building >= 0x10000u ? refii_mod_component(base, building, 67u) : 0u;
-  const uint32_t props = refii_mod_component(base, two, 69u);
-  if (record == 0u || props == 0u) {
+  if (record == 0u) {
     REXLOG_WARN("Refii estate: the joiner's {} names no building here", text);
     return false;
   }
-  const uint32_t fields[7] = {two, props, refii_mod_component(base, two, 77u), sign, sign_link, building, record};
+  // WHO MAY ACT (core/estate_owner_rule.h), decided here where the books are kept: player two buys
+  // only what no hero owns, and does anything else only on their own property or, while the two are
+  // partners, on player one's — then as player one, on player one's household and purse, as the
+  // joiner's screen was (coop_estate_owner.cpp). The joiner's own screen already offered nothing
+  // else (its copy of the host's properties, household_persist.cpp); this is the host's word on it.
+  const std::string_view what(action);
+  const int32_t owner = refii::vfs::EstateOwnerPlayer(frame, base, building);
+  const int32_t partnership = owner == 1 ? refii_bridge_partnership() : 0;
+  if (!refii::coop::EstateActionAllowed(what == "buy", 2, owner, partnership)) {
+    REXLOG_INFO("Refii estate: the joiner's {} is refused here: {}", text,
+                owner == 0   ? "no hero owns the building"
+                : owner == 2 ? "player two already owns it"
+                             : "player one owns it and they are not partners");
+    return true;
+  }
+  const uint32_t acting = refii::coop::EstateActsFor(2, owner, partnership) == 1 ? refii_mod_player_hero(base, 1) : two;
+  const uint32_t props = refii_mod_component(base, acting, 69u);
+  if (props == 0u) {
+    REXLOG_WARN("Refii estate: the joiner's {} finds no properties on hero {:08X}", text, acting);
+    return false;
+  }
+  const uint32_t fields[7] = {acting, props, refii_mod_component(base, acting, 77u), sign, sign_link, building, record};
   for (uint32_t i = 0; i < 7u; ++i) {
     refii::mods::StoreU32(base, fake + 0x90u + 4u * i, fields[i]);
   }
   {
     PPCContext scoped = frame;
-    HouseholdScope scope(scoped, base, two);
+    HouseholdScope scope(scoped, base, acting == two ? two : 0u);
     t_estate_replay = true;
-    const std::string_view what(action);
     if (what == "buy") {
+      // The price CECPlayerProperties_Buy charges is CECBuilding_BuyPrice of the building's comp67
+      // (TU1 0x828D03B0 / disc 0x828AFA00, then CECMoney_Modify), asked here under the same scope —
+      // the number the joiner's page was stated (coop_estate_statements.cpp).
+      REXLOG_INFO("Refii estate: the joiner's {} is charged {} here", text, static_cast<int32_t>(call(0x8282BA48u, record)));
       call(0x826B32B0u, fake);
     } else if (what == "clear") {
       call(0x826B3258u, fake);
@@ -7202,12 +8428,16 @@ bool ReplayEstateIntent(PPCContext& ctx, uint8_t* base, const std::string& text)
     } else if (what == "rentout") {
       call(0x828D28D8u, props, building, value != 0 ? 1u : 0u);
     } else if (what == "rent") {
-      refii::mods::StoreU32(base, record + 0x5Cu, static_cast<uint32_t>(std::clamp(value, -100, 100)));
+      // The confirm's own write (0x826B29CC..0x826B2A08 / disc ..0x82597CA8): the floor is -100 for a
+      // home (`(type & 0xEFE) == 0`, type at comp67+0x1C) and -60 for a business, the ceiling 100.
+      const int floor = (Load32(base, record + 0x1Cu) & 0xEFEu) == 0u ? -100 : -60;
+      refii::mods::StoreU32(base, record + 0x5Cu, static_cast<uint32_t>(std::clamp(value, floor, 100)));
     }
     t_estate_replay = false;
   }
   HouseholdChanged();
-  REXLOG_INFO("Refii estate: the joiner's {} ran for player two", text);
+  EstateStatementsChanged();
+  REXLOG_INFO("Refii estate: the joiner's {} ran for player {}", text, acting == two ? 2 : 1);
   return true;
 }
 
@@ -7292,7 +8522,37 @@ REX_EXTERN(rex_CECCrime_Add) {
       return;
     }
   }
+  const uint32_t manager = ctx.r3.u32;
+  const uint32_t criminal = ctx.r4.u32;
+  const int32_t type = static_cast<int32_t>(ctx.r6.u32);
   __imp__rex_CECCrime_Add(ctx, base);
+  // PLAYER TWO'S CRIMES, SAID. The add files a crime in the manager's crime list (+20, `sub_8261DAE8(a1+20, …)`
+  // after `sub_827C6288`, TU1 0x827C9C10's tail) or into an already-known criminal's record (`sub_827CB758`: the
+  // criminal list +36/+40, `**(a1+36)` walk, record +4 the criminal's weak ref); a NEW criminal reaches the
+  // criminal list only when a witness reports it (Villager.ReportCrimesToGuards `sub_827DC950` →
+  // Lua_VillageCrimeManager_AssociateCrimeWithCriminal `sub_827CBBF0`), and the guards' chase and
+  // DisplayCrimeScreen read only that list (Lua_VillageCrimeManager_GetCriminal: `*(a1+40)`, `**(a1+36)` +8).
+  // One line per change of (type, answer, listed) for player two, so a run names the step that stops.
+  if (criminal != 0u && PlayerOf(base, criminal) == 2 && manager >= 0x10000u) {
+    bool listed = false;
+    const uint32_t head = Load32(base, manager + 36u);
+    uint32_t node = head >= 0x10000u ? Load32(base, head) : 0u;
+    for (uint32_t steps = 0u; node >= 0x10000u && node != head && steps < 256u; ++steps, node = Load32(base, node)) {
+      const uint32_t record = Load32(base, node + 8u);
+      const uint32_t holder = record >= 0x10000u ? Load32(base, record + 4u) : 0u;
+      if (holder >= 0x10000u && Load32(base, holder) == criminal) {
+        listed = true;
+        break;
+      }
+    }
+    static uint64_t s_said = ~0ull;
+    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(type)) << 8) | ((ctx.r3.u32 & 1u) << 1) | (listed ? 1u : 0u);
+    if (key != s_said) {
+      s_said = key;
+      REXLOG_INFO("Refii crime: a crime by player 2 (type {}) {}; player 2 {} on the criminal list", type,
+                  (ctx.r3.u32 & 0xFFu) != 0u ? "is filed" : "is refused", listed ? "is" : "is not yet (until a witness reports it)");
+    }
+  }
 }
 
 // An achievement unlocked: r3 = the stats component (owner at +4), r4 = the id (1..50). The body
@@ -7441,11 +8701,72 @@ int32_t g_sleeper = 0;
 REX_EXTERN(rex_CECOnActionUse_Use) {
   REX_FUNC_PROLOGUE();
   const uint32_t thing = Owner(base, ctx.r3.u32);
+  // ONLINE, THE JOINER'S USES ARE THE HOST'S (the joiner's use, mod_events.cpp above): on the joiner its
+  // hero two's use of anything but a sale sign is stated by name (`useat`) and runs on the host; on the
+  // host hero two uses only what the joiner stated (t_useat_replay) — the interact request the client
+  // also sends (0x9E) reaches this routine through the host's copy and would use it a second time.
+  const uint32_t two = RefiiCoopGetOwnHero() != 0 ? refii_mod_player_hero(base, 2) : 0u;
+  if (two != 0u && thing != 0u && ctx.r4.u32 == two && refii_mod_component(base, thing, 142u) == 0u) {
+    if (OnlineJoiner()) {
+      // An upgradeable piece in a building being redecorated never reaches this use: the interact opens
+      // the furniture screen instead (TU1 0x82977600 `bl sub_825CC050` — comp68 +12, its comp64 owner's
+      // comp67 +85 — then `bl sub_825CC7A8` 0x82977614 the card entity, SetScreen 26 at 0x82977654; disc
+      // 0x829A6C18 `bl sub_82561C70`, 0x829A6C2C `bl sub_825623C8`, SetScreen 25 at 0x829A6C6C), and the use
+      // (0x82977900 / disc 0x829A6F18) runs only when that did not. A piece here: which said no on this machine.
+      if (const uint32_t piece = refii_mod_component(base, thing, 68u)) {
+        const uint32_t owned = refii_mod_component(base, thing, 64u);
+        const uint32_t building = owned != 0u ? Deref(Frame(ctx), base, owned + 0xCu) : 0u;
+        const uint32_t estate = building != 0u ? refii_mod_component(base, building, 67u) : 0u;
+        const auto started = estate != 0u ? g_redecorating.find(estate) : g_redecorating.end();
+        REXLOG_INFO("Refii estate: this joiner's use of furniture {:08X} (upgradeable {}): its building {:08X} "
+                    "{} here{}",
+                    thing, Load8(base, piece + 12u) != 0u ? "yes" : "no", building,
+                    estate == 0u                         ? "is not a building"
+                    : Load8(base, estate + 85u) != 0u     ? "is being redecorated"
+                                                          : "is not being redecorated",
+                    started != g_redecorating.end() ? fmt::format(" (started by player {})", started->second)
+                                                    : std::string());
+      }
+      // The thing's icon byte here is this hero's own (the joiner's update tests its own hero); the
+      // host's use gate reads it for this use (RefiiCoopUseIconOfUser).
+      const bool icon = Load8(base, ctx.r3.u32 + 0x18u) != 0u;
+      PostHousehold("useat", SharedUid(base, thing), icon ? 1 : 0);
+      REXLOG_INFO("Refii co-op use: this player's use of {:08X} goes to the host (its icon {})", thing,
+                  icon ? "up" : "down");
+      return;
+    }
+    if (refii_mod_coop_mode(base) == 2 && !t_useat_replay) {
+      return;
+    }
+  }
   if (thing != 0u && ctx.r4.u32 != 0u) {
     g_uses[g_use_next] = UseRecord{thing, ctx.r4.u32};
     g_use_next = (g_use_next + 1u) % kUseRecords;
   }
+  // A sale sign's use (the thing carries comp142), every one: the real-estate screen opens once per
+  // script its use creates, so two uses in one frame are a second OnExit/OnEnter of screen 28.
+  if (thing != 0u && refii_mod_component(base, thing, 142u) != 0u) {
+    REXLOG_INFO("Refii estate: sale sign {:08X} used by player {} (user {:08X}) from 0x{:08X}, frame {}", thing,
+                PlayerOf(base, ctx.r4.u32), ctx.r4.u32, static_cast<uint32_t>(ctx.lr),
+                Load32(base, refii::guest::Address(0x83319650u)));
+  }
   __imp__rex_CECOnActionUse_Use(ctx, base);
+}
+
+// The use routine's icon gate, before `cmplwi cr6,r11,0` on `lbz r11,0x18(r24)` (TU1 0x82821A30,
+// disc 0x827534B0; r24 the use component, r27 the user): for the host's run of the joiner's use of
+// that component by hero two, the byte is the joiner's own (`useat`'s `<icon>`); then the guest's own
+// gate decides (an icon wanted, `sub_828230C0`, and not up → no use). Every other use reads the
+// thing's byte as shipped, and so does the routine's second pass for hero one (0x82821CF0).
+void RefiiCoopUseIconOfUser(PPCRegister& r11, PPCRegister& r24, PPCRegister& r27) {
+  if (!t_useat_replay || t_useat_use == 0u || r24.u32 != t_useat_use) {
+    return;
+  }
+  uint8_t* base = RefiiGuestBase();
+  if (base == nullptr || r27.u32 == 0u || r27.u32 != refii_mod_player_hero(base, 2)) {
+    return;
+  }
+  r11.u64 = t_useat_icon;
 }
 
 // SleepMenu.ShowSleepMenu(bed): builds the SLEEP_LENGTH choices and marks the menu visible; r3 =
@@ -7584,20 +8905,23 @@ bool GuiActive(PPCContext& ctx, uint8_t* base) {
   return (work.r3.u32 & 0xFFu) != 0;
 }
 
-/// The screen the GUI manager states it shows: *(*(0x83496B08)+56)+4.
-int32_t CurrentScreen(uint8_t* base) {
-  const uint32_t gui = Load32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t screens = gui >= 0x10000u && gui < 0xC0000000u ? Load32(base, gui + 56u) : 0u;
-  return screens >= 0x10000u && screens < 0xC0000000u ? static_cast<int32_t>(Load32(base, screens + 4u)) : -1;
+/// The in-game screen that is up as the screen setter stated it, TU1 numbering: 31 none, -1 while
+/// the in-game screen set is not up (the front end's GUI, or none).
+int32_t CurrentScreen() {
+  if (refii_bridge_stated_pause(nullptr, nullptr, nullptr) == 0u) {
+    return -1;
+  }
+  const uint32_t stated = refii_bridge_stated_screen_now();
+  return stated == 0xFFFFFFFFu ? 31 : static_cast<int32_t>(stated);
 }
 
-/// Whose menu it is now, 1 or 2. refii_mod_menu_player is the owner sampled at the tick's start
-/// (SampleMenuOwner: the guest's own `sub_8236E400`, which answers only while the GUI command is
-/// up); this also answers while a menu is being entered. In local co-op the pause screen's owner
-/// is its +4 (map[gui+68][0] by `sub_8236FFC0`; written by its vtable slot 8, `stw r4,4(r3)`
-/// `sub_82EC34C8`, which `sub_826A2C88` calls BEFORE SetScreen and EnterGuiMode — 1 from player
-/// two's opener `sub_829C1DB0`, 0 from player one's `sub_82403308`), or local player two's shop.
-int32_t MenuOwnerNow(PPCContext& ctx, uint8_t* base) {
+/// Whose menu it is now, 1 or 2. refii_mod_menu_player is the owner stated at the tick's start
+/// (StateMenuOwner: the guest's own `sub_8236E400` test, which answers only while the GUI command
+/// is up); this also answers while a menu is being entered. In local co-op the pause screen's
+/// owner is the player its setter stated (StatedPausePlayerTwo, gui_stated_screens.cpp:
+/// `sub_826A2C88` calls it BEFORE SetScreen and EnterGuiMode — 1 from player two's opener
+/// `sub_829C1DB0`, 0 from player one's `sub_82403308`), or local player two's shop.
+int32_t MenuOwnerNow(uint8_t* base) {
   if (refii_mod_menu_player(base) == 2) {
     return 2;
   }
@@ -7607,19 +8931,7 @@ int32_t MenuOwnerNow(PPCContext& ctx, uint8_t* base) {
   if (RefiiCoopShoppingPlayerTwo() != 0) {
     return 2;
   }
-  const uint32_t manager = Load32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t gui = manager >= 0x10000u && manager < 0xC0000000u ? Load32(base, manager + 0x1Cu) : 0u;
-  if (gui < 0x10000u || gui >= 0xC0000000u) {
-    return 1;
-  }
-  PPCContext work = refii::mods::Frame(ctx);
-  work.r3.u64 = gui;
-  work.r4.u64 = 0u;
-  if (!CallGuest(work, base, refii::guest::Address(0x8236FFC0u))) {
-    return 1;
-  }
-  const uint32_t pause = work.r3.u32;
-  return pause >= 0x10000u && pause < 0xC0000000u && Load32(base, pause + 4u) == 1u ? 2 : 1;
+  return refii::vfs::StatedPausePlayerTwo() ? 2 : 1;
 }
 
 void RaiseMenuOpened(PPCContext& ctx, uint8_t* base) {
@@ -7628,7 +8940,7 @@ void RaiseMenuOpened(PPCContext& ctx, uint8_t* base) {
   e.ctx = &e_ctx;
   e.base = base;
   e.seen = true;
-  e.player = MenuOwnerNow(ctx, base);
+  e.player = MenuOwnerNow(base);
   Dispatch(e);
 }
 }  // namespace
@@ -7640,8 +8952,15 @@ void RaiseMenuOpened(PPCContext& ctx, uint8_t* base) {
 // level, r4 the stop. TU1 0x8246B9E0.
 REX_EXTERN(rex_lhGuiWorldMap_FastTravel) {
   REX_FUNC_PROLOGUE();
+  // Only player one fast-travels (coop_world_state.cpp): the map's own permission already refuses the
+  // others with the game's box, so this never runs for them; if it is reached anyway nothing travels.
+  if (refii::vfs::MapTravelRefusedNow(base)) {
+    REXLOG_WARN("Refii co-op world: a fast travel reached the map's travel for a player who is not player one — "
+                "not taken");
+    return;
+  }
   const int32_t previous = g_world_map_traveller;
-  g_world_map_traveller = MenuOwnerNow(ctx, base);
+  g_world_map_traveller = MenuOwnerNow(base);
   __imp__rex_lhGuiWorldMap_FastTravel(ctx, base);
   g_world_map_traveller = previous;
 }
@@ -7684,8 +9003,10 @@ REX_EXTERN(rex_lhGuiManager_ExitScreen) {
   const uint32_t manager = ctx.r3.u32;
   const bool closing = AnySubscriber(REFII_EVENT_MENU_CLOSED) && manager != 0 &&
                        Load32(base, manager + 40u) == 1u && GuiActive(ctx, base);
-  const int32_t player = closing ? MenuOwnerNow(ctx, base) : 0;
+  const int32_t player = closing ? MenuOwnerNow(base) : 0;
+  refii::vfs::StatedScreenExiting(1);
   __imp__rex_lhGuiManager_ExitScreen(ctx, base);
+  refii::vfs::StatedScreenExiting(-1);
   if (closing) {
     MenuClosedEvent e{};
     PPCContext e_ctx = ctx;
@@ -7708,8 +9029,10 @@ REX_EXTERN(rex_lhGuiManager_ExitGuiModeQuiet) {
   const uint32_t gate = refii::guest::Pick(38u, 37u);
   const bool closing = AnySubscriber(REFII_EVENT_MENU_CLOSED) && manager != 0 && Load8(base, manager + gate) != 0 &&
                        GuiActive(ctx, base);
-  const int32_t player = closing ? MenuOwnerNow(ctx, base) : 0;
+  const int32_t player = closing ? MenuOwnerNow(base) : 0;
+  refii::vfs::StatedScreenExiting(1);
   __imp__rex_lhGuiManager_ExitGuiModeQuiet(ctx, base);
+  refii::vfs::StatedScreenExiting(-1);
   if (closing) {
     MenuClosedEvent e{};
     PPCContext e_ctx = ctx;
@@ -7728,15 +9051,29 @@ REX_EXTERN(rex_lhGuiManager_ExitGuiModeQuiet) {
 REX_EXTERN(rex_lhGuiManager_SetScreen) {
   REX_FUNC_PROLOGUE();
   const int32_t screen = static_cast<int32_t>(ctx.r4.u32);
-  const bool changed = AnySubscriber(REFII_EVENT_MENU_SCREEN) && screen != CurrentScreen(base);
+  const bool changed = AnySubscriber(REFII_EVENT_MENU_SCREEN) &&
+                       static_cast<int32_t>(refii::guest::ScreenIdToTu1(static_cast<uint32_t>(screen))) != CurrentScreen();
+  refii::vfs::stub::SaidAnew();
   __imp__rex_lhGuiManager_SetScreen(ctx, base);
+  // The setter writes its argument as the screen that is up (`stw r28,4(r9)` 0x8236eb20, disc
+  // 0x82336d28), whatever it loaded — except inside a box opener, which writes the screen it
+  // saved back before returning, so the screen up across the call never changes.
+  const uint32_t stated = refii::guest::ScreenIdToTu1(static_cast<uint32_t>(screen));
+  if (!refii::vfs::StatedScreenKeptByBox()) {
+    refii_bridge_stated_screen(stated);
+  }
+  // The setter also drops the modal latch for every screen but the boxes' own (`if ( !v9 )`
+  // 0x8236e71c: 19 query, 4 adjuster, 5, 3 message, 9).
+  if (stated != 19u && stated != 4u && stated != 5u && stated != 3u && stated != 9u) {
+    refii_bridge_stated_modal(1u, 0u);
+  }
   if (changed) {
     MenuScreenEvent e{};
     PPCContext e_ctx = ctx;
     e.ctx = &e_ctx;
     e.base = base;
     e.screen = static_cast<int32_t>(refii::guest::ScreenIdToTu1(static_cast<uint32_t>(screen)));
-    e.player = MenuOwnerNow(ctx, base);
+    e.player = MenuOwnerNow(base);
     Dispatch(e);
   }
 }
@@ -7762,18 +9099,6 @@ int32_t ModeId(PPCContext& ctx, uint8_t* base, uint32_t command) {
   return refii::mods::CallVirtual(work, base, command, 1) ? static_cast<int32_t>(work.r3.u32) : 0;
 }
 
-/// The in-game GUI manager's screen id in TU1 numbering, -1 when the GUI object up is not the
-/// in-game one (`dword_83496B08` has two writers; the in-game vtable is 0x82001610, as the host's
-/// RefiiHostGetPauseState tests it).
-int32_t MenuScreenNow(uint8_t* base) {
-  const uint32_t gui = Load32(base, refii::guest::Address(0x83496B08u));
-  if (gui < 0x10000u || gui >= 0xC0000000u || Load32(base, gui) != refii::guest::Address(0x82001610u)) {
-    return -1;
-  }
-  const int32_t raw = CurrentScreen(base);
-  return raw >= 0 ? static_cast<int32_t>(refii::guest::ScreenIdToTu1(static_cast<uint32_t>(raw))) : -1;
-}
-
 void RaisePaused(PPCContext& ctx, uint8_t* base, uint32_t command, bool paused) {
   if (!AnySubscriber(REFII_EVENT_PAUSED)) {
     return;
@@ -7784,9 +9109,9 @@ void RaisePaused(PPCContext& ctx, uint8_t* base, uint32_t command, bool paused) 
   e.base = base;
   e.paused = paused;
   e.mode = ModeId(ctx, base, command);
-  e.screen = MenuScreenNow(base);
+  e.screen = CurrentScreen();
   // 31 is the id ExitScreen writes to the screen manager's +4 when it has left: no screen up.
-  e.player = e.mode == 1 && e.screen >= 0 && e.screen != 31 ? MenuOwnerNow(ctx, base) : 0;
+  e.player = e.mode == 1 && e.screen >= 0 && e.screen != 31 ? MenuOwnerNow(base) : 0;
   Dispatch(e);
 }
 }  // namespace
@@ -7819,6 +9144,8 @@ REX_EXTERN(rex_lhGameFlowGuiMode_Remove) {
 // `commit` is the pump action this start is running under (GuestTickPumpDispatching): the
 // root's Continue row is dispatched by its bare name, the fan's pick as `LoadSave:N`.
 // ---------------------------------------------------------------------------------------------
+extern "C" uint64_t RefiiAchievementBindUser(uint32_t user_index, const char* save);
+
 REX_EXTERN(rex_lhFrontEnd_SetStartGameTarget) {
   REX_FUNC_PROLOGUE();
   const bool front_end_lua = !refii::vfs::GameLuaUp(base);
@@ -7851,6 +9178,15 @@ REX_EXTERN(rex_lhFrontEnd_SetStartGameTarget) {
     // same commit again (Engine_ModSaveGate).
     if (e.cancel) {
       return;
+    }
+  }
+  // A new game (no save): player one's hero is one no save holds yet, so its achievements start
+  // empty (achievement/achievement_runtime.h); a save's start is bound by its load,
+  // SaveGame_LoadFromDevice (player_state_hooks.cpp).
+  if (ctx.r4.u32 == 0 || refii::vfs::ReadGuestLhString(base, ctx.r4.u32).empty()) {
+    const uint32_t user = Load32(base, refii::guest::Address(0x83496AF8u));
+    if (user < 4u) {
+      RefiiAchievementBindUser(user, "");
     }
   }
   __imp__rex_lhFrontEnd_SetStartGameTarget(ctx, base);

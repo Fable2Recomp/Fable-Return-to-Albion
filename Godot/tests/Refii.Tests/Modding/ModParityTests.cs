@@ -346,7 +346,7 @@ public class ModParityTests
     /// <summary>
     /// A Godot verdict reads at the call as a Lua handler does (RefiiHost.read): the verbs it may read are
     /// mod_commands.cpp's kReadOnlyVerbs, the catalog's VerdictReads in the same order — every query verb
-    /// but the two that change something — the result codes are payload_bridge.h's, and both sides refuse
+    /// but the three that change something — the result codes are payload_bridge.h's, and both sides refuse
     /// a read outside the verdict before anything runs.
     /// </summary>
     [TestCase]
@@ -364,7 +364,7 @@ public class ModParityTests
         List<string> guest = Regex.Matches(table.Groups[1].Value, "\"([a-z_]+)\"").Select(m => m.Groups[1].Value).ToList();
         AssertThat(guest).IsEqual(ModApi.VerdictReads.Select(r => r.Verb).ToList());
         AssertThat(guest.Distinct().Count()).IsEqual(guest.Count);
-        AssertThat(QueryVerbs(root).Except(guest).OrderBy(v => v, StringComparer.Ordinal).ToList()).IsEqual(new List<string> { "lua_int", "spawn" });
+        AssertThat(QueryVerbs(root).Except(guest).OrderBy(v => v, StringComparer.Ordinal).ToList()).IsEqual(new List<string> { "go_to_partner", "lua_int", "spawn" });
         AssertThat(guest.All(QueryVerbs(root).Contains)).IsTrue();
         AssertThat(ModApi.Twins.Count(t => t.GodotTokens.Contains("read")) == 1 && ModApi.Twins.Single(t => t.GodotTokens.Contains("read")).Lua == ModApi.VerdictReadLua).IsTrue();
 
@@ -486,6 +486,57 @@ public class ModParityTests
         store.Set(8, "x", 1L, clear: false);
         store.Forget(8);
         AssertThat(store.Value(8, "x", null)).IsNull();
+    }
+
+    /// <summary>Lua names Fable 3 deliberately leaves undefined (a call there is nil). Empty while every
+    /// Fable 2 name has a Fable 3 form or stub; a name lands here only with a line in fable3.md.</summary>
+    private static readonly HashSet<string> Fable2OnlyLua = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// THE FABLE 3 SURFACE: every Fable 2 Lua name (<see cref="LuaSurface"/>) is defined on Fable 3 — the
+    /// shared preamble, Fable3CoreLua's chunk, or Fable 3's natives table (mod_lua_hooks.cpp) — or is listed
+    /// in <see cref="Fable2OnlyLua"/>. A Fable 2 call a mod makes must never be nil on Fable 3.
+    /// </summary>
+    [TestCase]
+    public void EveryFable2LuaNameIsDefinedOnFable3()
+    {
+        string? root = RepoRoot();
+        if (root == null)
+        {
+            return;
+        }
+
+        var f3 = new HashSet<string>(StringComparer.Ordinal);
+        string natives = Read(root, "Fable3", "src", "hooks", "src", "mod_lua_hooks.cpp");
+        foreach (Match m in Regex.Matches(natives, "\\{\"([a-z][a-z0-9_]*)\", &Native"))
+        {
+            f3.Add(m.Groups[1].Value);
+        }
+
+        AssertThat(f3.Count > 50).OverrideFailureMessage($"only {f3.Count} Fable 3 Lua natives read").IsTrue();
+        foreach (string chunk in new[] { Preamble, Refii.Titles.Fable3.Fable3CoreLua.Source })
+        {
+            foreach (Match m in Regex.Matches(chunk, @"function Refii\.([a-z][a-z0-9_]*)\("))
+            {
+                f3.Add(m.Groups[1].Value);
+            }
+
+            foreach (Match m in Regex.Matches(chunk, @"(?m)^\s*Refii\.([a-z][a-z0-9_]*) = "))
+            {
+                f3.Add(m.Groups[1].Value);
+            }
+        }
+
+        // The camera calls the shared preamble makes per mod from its own list (ModLuaCamera), on both titles.
+        f3.UnionWith(ModLuaCamera.Calls);
+        f3.UnionWith(ModLuaCamera.Reads);
+        List<string> missing = LuaSurface(root)
+            .Where(n => !n.StartsWith("event:", StringComparison.Ordinal) && !f3.Contains(n) && !Fable2OnlyLua.Contains(n)).ToList();
+        AssertThat(missing.Count == 0)
+            .OverrideFailureMessage($"Fable 2 Lua names with no Fable 3 form (stub them in Fable3CoreLua as set_parry is, or list them as Fable 2 only with a fable3.md line): {Missing(missing)}")
+            .IsTrue();
+        AssertThat(Fable2OnlyLua.Where(f3.Contains).ToList().Count == 0)
+            .OverrideFailureMessage("a name listed as Fable 2 only is defined on Fable 3").IsTrue();
     }
 
     [TestCase]

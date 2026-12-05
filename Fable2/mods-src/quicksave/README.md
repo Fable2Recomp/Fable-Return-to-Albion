@@ -12,8 +12,10 @@ can't save right now." where the game itself would not save, "There is no quicks
 work in play only, not in menus, a cutscene or a loading screen. Both are rebindable in
 Options › Controls.
 
-**Single-player only.** A quicksave is a copy of player one's save on this machine, and a quickload
-reloads the world for one hero; in co-op both keys say so and do nothing.
+**Single-player only, and player one's.** A quicksave is a copy of player one's save on this machine,
+and a quickload reloads the world for one hero; in co-op player one's keys say they work alone only and do
+nothing. Player two's keys and pills (a couch partner's, an online joiner's own) say "Only Player One
+can quicksave." / "…quickload." on that player's screen or half, and do nothing.
 
 **Your own save is safe.** F8 is the game's normal save, so it updates your save as an autosave
 would. F9 leaves your save as it was: the quicksave stands in for it only while it loads, and your
@@ -24,7 +26,8 @@ your last real save, not the quicksave.
 There is one quicksave per hero, replaced by each F8. It is kept beside the save, in
 `<save root>/<profile>/refii-snapshots/<hero>/quicksave.quick/`, and never shows in Load Game.
 
-On a controller both are on the mod wheel: press **Back** and choose one.
+On a controller both are on player one's mod wheel: press **Back** and choose one. They are not on player two's
+wheel (a couch partner's or an online joiner's), since only player one's save is quicksaved.
 
 On a phone the **Quicksave** and **Quickload** pills in the top row of the touch controls are F8
 and F9.

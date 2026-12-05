@@ -1284,6 +1284,43 @@ extern "C" int32_t refii_mod_sprinting(uint8_t* base, int32_t player);
 /// False when the hero was not sprinting. Guest tick thread only.
 extern "C" int32_t refii_mod_end_sprint(PPCContext* ctx, uint8_t* base, int32_t player);
 
+/// refii_mod_go_to_partner's answers.
+#define REFII_PARTNER_MOVING 1     /* on its way: player two's teleport timed, player one placed */
+#define REFII_PARTNER_REFUSED 0    /* the game's own gates said no (a menu, an action, falling, already timed) */
+#define REFII_PARTNER_ABSENT (-1)  /* no partner in this world: alone, or the other hero not in the level */
+#define REFII_PARTNER_NOT_HERE (-2) /* `player`'s hero is simulated on the other machine (online) */
+#define REFII_PARTNER_CUTSCENE (-3) /* a cutscene for either player */
+
+/// GO TO PARTNER: player `player`'s hero (1 or 2) brought beside the other player's, in the same level, by
+/// the game's own teleport — never a level change, never the other hero moved. Player two goes as the
+/// henchman's shipped teleport goes (the GUI input arm `sub_82403920` event type 6, disc `sub_823B4B60`: its
+/// own gates, `sub_8239D810(net, 0, 0)`, then CECNetwork's tick places the body a moment later (15 counts of the
+/// game's clock) with the teleport FX); player one through the same finish's placement, `sub_824B3AF8(hero one, hero two)`
+/// (what Creature.PlaceAllyNearHero binds; disc `sub_8256B248`), under the same gates with the roles swapped,
+/// at once. Only where that hero is simulated (`sub_82214AF8` on its network component, 91): player two on an
+/// online joiner or in local co-op, player one alone, in local co-op or on an online host. REFII_PARTNER_*.
+/// Guest tick thread only.
+extern "C" int32_t refii_mod_go_to_partner(PPCContext* ctx, uint8_t* base, int32_t player);
+
+/// PLAYER TWO'S STANDING (refii_mod_partner's flags; the partner_changed event's fields).
+#define REFII_PARTNER_STATE_PRESENT 1u  /* a player two is in the game: their hero stands */
+#define REFII_PARTNER_STATE_HERO 2u     /* they brought a hero (a save's character), not the plain henchman */
+#define REFII_PARTNER_STATE_ONLINE 4u   /* an online session (this machine hosts or joined), not the couch */
+#define REFII_PARTNER_STATE_HERE 8u     /* player two is played on this machine (refii_mod_player_here(2)) */
+
+/// Player two's hero (0 while there is none) and, in `out_flags` (may be null), REFII_PARTNER_STATE_*: the
+/// co-op partner in every mode, the same answer on both machines but HERE. Fable 3 states no hero /
+/// henchman distinction yet (its HERO bit is never set). Guest tick thread only.
+extern "C" uint32_t refii_mod_partner(uint8_t* base, uint32_t* out_flags);
+
+/// THE HOST-ONLY CO-OP RULES (core/joiner_world_rule.h), for a mod to show the right refusal: whether the
+/// co-op rules let player `player` (1 or 2) fast-travel or move the session (a world map travel, a carried
+/// use that changes level) — player one only — and choose the primary quest — player one only. Alone,
+/// player one may. The game's own gates (the fast-travel manager, a quest's own state) still apply on
+/// top. Fable 3 states no such rule: both answer 1 for players 1 and 2. Any thread.
+extern "C" int32_t refii_mod_can_travel(int32_t player);
+extern "C" int32_t refii_mod_can_select_quest(int32_t player);
+
 /// PER-HERO LOCOMOTION. Each hero's locomotion component (110) holds the LocomotionData table it
 /// loaded as a map of CRC-32 name -> float at +0x64 (`sub_8283E408`, disc `sub_827ED278`: cleared,
 /// then one insert per field — MinControlMagForMovement, MinVelMagForMovement, MaxTurnSpeedStatic,

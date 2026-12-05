@@ -55,4 +55,15 @@ public class HudLiveTextTests
 		// A text the guest did write to it still paints.
 		AssertThat(Engine_HudView.LiveTextToPaint(piece, "Accept", "More Info", null)).IsEqual("Accept");
 	}
+
+	/// <summary>Fable 3's epilogue A prompt: its authored, localised `GUI_ACCEPT` label, bound to no TextName.</summary>
+	[TestCase]
+	public void TheEpilogueButtonRowKeepsItsAuthoredText()
+	{
+		const string piece = "group.EpilogueButtons.Buttons";
+		AssertThat(Engine_HudView.LiveTextToPaint(piece, null, "Accept", null)).IsEqual("Accept");
+		AssertThat(Engine_HudView.LiveTextToPaint(piece, "Accept", "Accept", null)).IsEqual("Accept");
+		// Any other piece still paints the unwritten placeholder blank.
+		AssertThat(Engine_HudView.LiveTextToPaint("group.Epilogue.elements", "Reward", "Reward", null)).IsEqual(string.Empty);
+	}
 }

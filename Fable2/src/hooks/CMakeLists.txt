@@ -9,15 +9,26 @@ set(REFII_HOOK_SOURCES
     ${REFII_VFS_HOOK_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/src/xstorage_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/unlock_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_held_attach_rule.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_player_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_hero_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_achievement_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/player_mode_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_camera_readers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_particle_view.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_player_icons.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/camera_statements.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_dog_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_ui_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/xsession_leave_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/lua_binding_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/property_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/property_list_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/character_morph_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_world_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_chest_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_client_components_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/firearm_hooks.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/receive_items_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/exp_orb_hooks.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/exp_orb_hooks.cpp
 )
@@ -34,6 +45,20 @@ set(REFII_HOOK_LIBRARIES
     ${REFII_LUA_LIBRARIES}
     ${REFII_VFS_LIBRARIES}
 )
+
+# The front end's Lua interpreter: included by mod_frontend_lua_vm.cpp, never compiled on its own,
+# and that one unit takes the vendored sources' warnings as they are (as the oracle's does).
+set_source_files_properties(${REFII_LUA_FRONTEND_VM_PARTS} PROPERTIES HEADER_FILE_ONLY TRUE)
+list(APPEND REFII_HOOK_SOURCES ${REFII_LUA_FRONTEND_VM_PARTS})
+foreach(_refii_vm_unit IN LISTS REFII_VFS_HOOK_SOURCES)
+    if(_refii_vm_unit MATCHES "/mod_frontend_lua_vm\\.cpp$")
+        if(MSVC)
+            set_source_files_properties(${_refii_vm_unit} PROPERTIES COMPILE_OPTIONS "/w")
+        else()
+            set_source_files_properties(${_refii_vm_unit} PROPERTIES COMPILE_OPTIONS "-w")
+        endif()
+    endif()
+endforeach()
 
 list(FILTER REFII_HOOK_SOURCES EXCLUDE REGEX "^$")
 

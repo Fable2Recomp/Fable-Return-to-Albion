@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,빠른 저장
 QUICKSAVE_INPUT_QUICKLOAD,빠른 불러오기
 QUICKSAVE_SAVE_ALONE_ONLY,빠른 저장은 싱글 플레이 게임에서만 작동합니다.
 QUICKSAVE_LOAD_ALONE_ONLY,빠른 불러오기는 싱글 플레이 게임에서만 작동합니다.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,빠른 저장은 플레이어 1만 사용할 수 있습니다.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,빠른 불러오기는 플레이어 1만 사용할 수 있습니다.
 QUICKSAVE_NONE_YET,아직 빠른 저장이 없습니다. 빠른 저장으로 만드십시오.
 QUICKSAVE_CANT_LOAD_NOW,지금은 빠른 불러오기를 할 수 없습니다.
 QUICKSAVE_LOAD_FAILED,빠른 저장을 불러올 수 없습니다.

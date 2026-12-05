@@ -15,7 +15,10 @@ using Refii.Ui;
 /// A chooses for the player who chose, B closes, LB and RB turn the page. Each player has their own: pad 0
 /// and a couch partner's pad (<see cref="Fable3Input.ModPlayer"/>). The wedges keep the shared numbering —
 /// sector i at −45° + i·45° counter-clockwise from the south-east, 0 the first (empty) wedge and 7 the
-/// south's Close — so <see cref="ModWheel.EntryAt"/> places each entry as on Fable 2.
+/// south's Close — so <see cref="ModWheel.EntryAt"/> places each entry as on Fable 2. A wedge the core holds
+/// on that player's wheel (<see cref="ModWheel.CoreAt"/>, <see cref="ModWheel.CoreMask"/>) is drawn as the
+/// core's, and the mods' entries run on past it: the wedges drawn are the wedges <see cref="ModWheel.Choose"/>
+/// and <see cref="ModWheel.StepPage"/> answer.
 /// </summary>
 public partial class Fable3Boxes
 {
@@ -129,9 +132,10 @@ public partial class Fable3Boxes
 			return;
 		}
 
-		List<ModInput.Action> entries = ModWheel.Entries();
+		List<ModInput.Action> entries = ModWheel.Entries(player);
 		int page = ModWheel.PageOf(player);
-		int pages = ModWheel.PageCount(entries.Count, ModWheel.TopTaken);
+		uint core = ModWheel.CoreMask(player);
+		int pages = ModWheel.PageCount(entries.Count, core);
 		int pointed = _wheelSector[player - 1];
 		float radius = WheelRadius * scale;
 		float lineHeight = _font.Font.LineHeight * scale;
@@ -147,14 +151,14 @@ public partial class Fable3Boxes
 			{
 				label = Label(null, "GUI_DIALOG_BACK", strings);
 			}
-			else if (ModWheel.Top is { } top && sector == ModWheel.TopSector)
+			else if (ModWheel.CoreAt(player, sector) is { } fixedEntry)
 			{
-				label = ModText.Game(top.Label);
-				icon = top.Icon;
+				label = ModText.Game(fixedEntry.Label);
+				icon = fixedEntry.Icon;
 			}
 			else
 			{
-				int entry = ModWheel.EntryAt(page, sector, entries.Count, ModWheel.TopTaken);
+				int entry = ModWheel.EntryAt(page, sector, entries.Count, core);
 				if (entry < 0)
 				{
 					continue;

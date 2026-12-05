@@ -98,9 +98,37 @@ std::string ReadBestEffortGuestString(uint8_t* base,
 /// screen as a menu label.
 std::string ReadGuestLhString(uint8_t* base, uint32_t handle);
 
+/// The same two hops for a string the guest STATES as a call argument (a menu row's name, a
+/// string parameter's value): every byte to the NUL, none refused. A row name is its localised
+/// label cut to one byte per character (`sub_826CE848` -> `sub_82B3F898`: `82B3F904 lhzx` /
+/// `82B3F910 stbx`; disc `sub_82408338` -> `sub_82B398A8`), so Cyrillic names are control bytes
+/// and accented ones are bytes above 0x7F, which ReadGuestLhString's path whitelist blanks.
+std::string ReadStatedLhBytes(uint8_t* base, uint32_t handle);
+
+/// Bytes as Latin-1, in UTF-8: what the host is handed for a stated narrow string, so a cut
+/// accented character reads as itself and no two byte strings share a text.
+std::string Latin1ToUtf8(const std::string& bytes);
+
+/// A stated narrow string parameter in UTF-8. Two producers state them: the guest's UTF-8 converter
+/// `sub_823DF4B0` (`WideCharToMultiByte(65001, …)` 0x823DF508 / 0x823DF540 — a menu row's String2, its
+/// label, at 0x826CE950) and the one-byte cut of a row's name (String1, see ReadStatedLhBytes). Bytes
+/// that are well-formed UTF-8 are kept as stated; any other byte string is the cut, read as Latin-1.
+std::string StatedBytesToUtf8(const std::string& bytes);
+
 /// The same handle shape read as WIDE UTF-16 — the guest's display-text class. See the
 /// implementation for why reading one with the other returns an empty string rather than noise.
 std::string ReadGuestWideString(uint8_t* base, uint32_t handle);
+
+/// The GUI's preview figures as the preview scene files them (preview_figures_stated.cpp).
+/// SetPreviewFigureRole names the figure the calling thread's guest function is about to file
+/// ("clothing", "playerone", "henchman") and returns the role it replaces, to be put back on the
+/// way out. StatedPreviewFigure is the entity of the newest live figure filed under a role, 0 once
+/// destroyed (StatedClothingMannequin: the clothing screen's); StatedPreviewFigures lists every
+/// figure filed and not yet destroyed, with its role, and returns how many it wrote.
+const char* SetPreviewFigureRole(const char* role);
+uint32_t StatedPreviewFigure(const char* role);
+uint32_t StatedPreviewFigures(uint32_t* out_entities, const char** out_roles, uint32_t capacity);
+uint32_t StatedClothingMannequin();
 std::string FormatGuestObjectVTable(uint8_t* base,
                                     uint32_t object_guest,
                                     uint32_t slot_count);

@@ -21,8 +21,12 @@ public sealed class Engine_DecorateCatalog
     public readonly Dictionary<uint, int> FurnitureTypes = new();
     public readonly Dictionary<uint, string[]> Movable = new();
     public static Engine_DecorateCatalog? Current { get; private set; }
-    public static readonly string[] Types = { "Object", "Single bed", "Double bed", "Wardrobe", "Armchair",
-        "Cupboard", "Drawers", "Dresser", "Sink", "Stove", "Dining table", "Bedside table", "Table", "Decoration" };
+    /// <summary>The furniture kinds by number, as our own words' keys (<see cref="Refii.Text.Engine_OwnWords"/>).</summary>
+    public static readonly string[] Types = { "REFII_F2_DECORATE_KIND_OBJECT", "REFII_F2_DECORATE_KIND_SINGLE_BED",
+        "REFII_F2_DECORATE_KIND_DOUBLE_BED", "REFII_F2_DECORATE_KIND_WARDROBE", "REFII_F2_DECORATE_KIND_ARMCHAIR",
+        "REFII_F2_DECORATE_KIND_CUPBOARD", "REFII_F2_DECORATE_KIND_DRAWERS", "REFII_F2_DECORATE_KIND_DRESSER",
+        "REFII_F2_DECORATE_KIND_SINK", "REFII_F2_DECORATE_KIND_STOVE", "REFII_F2_DECORATE_KIND_DINING_TABLE",
+        "REFII_F2_DECORATE_KIND_BEDSIDE_TABLE", "REFII_F2_DECORATE_KIND_TABLE", "REFII_F2_DECORATE_KIND_DECORATION" };
     private static readonly string[] Physics = { "PhysicsSimulationStaticComponent", "PhysicsSimulationKeyframedComponent", "PhysicsSimulationDynamicComponent" };
     private static readonly string[] FixedComponents = { "BuildingComponent", "DoorComponent", "BuildingSaleSignComponent",
         "LevelExitComponent", "CreatureComponent", "SwitchComponent", "TriggerComponent", "WorkplaceComponent",

@@ -808,13 +808,13 @@ public static class ArchonToolbox
 	}
 
 	/// <summary>The heading of the toolbox's part of the "Mods in this save" page.</summary>
-	public const string NoticeHeading = "Made with these " + Title + " mods:";
+	public static string NoticeHeading => Refii.Text.Engine_OwnWords.Say("REFII_F2_ARCHON_MADE_WITH_THESE", Title);
 
 	/// <summary>The line a stamped mod carries when the toolbox itself is not applied now.</summary>
-	public const string NotPresentMark = " — " + Title + " not present";
+	public static string NotPresentMark => Refii.Text.Engine_OwnWords.Say("REFII_F2_ARCHON_NOT_PRESENT", Title);
 
 	/// <summary>The line a stamped mod carries when the toolbox is applied but the mod is not enabled in it.</summary>
-	public const string NotEnabledMark = " — not enabled in " + Title;
+	public static string NotEnabledMark => Refii.Text.Engine_OwnWords.Say("REFII_F2_ARCHON_NOT_ENABLED", Title);
 
 	/// <summary>
 	/// The toolbox's part of the notice: its mods one per line, the ones not running now marked,
@@ -833,7 +833,7 @@ public static class ArchonToolbox
 		}
 
 		var text = new StringBuilder();
-		text.Append(stamp.Mods.Count == 0 ? "Made with " + Title + " applied.\n" : NoticeHeading + "\n");
+		text.Append(stamp.Mods.Count == 0 ? Refii.Text.Engine_OwnWords.Say("REFII_F2_ARCHON_MADE_WITH", Title) : NoticeHeading).Append('\n');
 		foreach (ArchonMod mod in stamp.Mods)
 		{
 			text.Append(mod.Label);
@@ -847,12 +847,11 @@ public static class ArchonToolbox
 
 		if (!diff.Present)
 		{
-			text.Append('\n').Append(Title).Append(" is not applied to this install. The mod manager and its mods' state stay inside the save as they were; apply ")
-				.Append(Title).Append(" to this install to manage them.\n");
+			text.Append('\n').Append(Refii.Text.Engine_OwnWords.Say("REFII_F2_ARCHON_NOT_APPLIED", Title)).Append('\n');
 		}
 		else if (missing.Count != 0)
 		{
-			text.Append("\nA mod not enabled keeps its state inside the save; the mod manager will ask about mods whose files are gone.\n");
+			text.Append('\n').Append(Refii.Text.Engine_OwnWords.Say("REFII_F2_ARCHON_STATE_KEPT")).Append('\n');
 		}
 
 		return text.ToString();

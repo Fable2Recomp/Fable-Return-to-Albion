@@ -84,6 +84,12 @@ int32_t refii_bridge_safe_name_for_xuid(uint64_t xuid, char* out, uint32_t capac
 // name by the same rule); 0 when it names no known player. And this player's own name.
 int32_t refii_bridge_safe_name_for_sent(const char* sent, char* out, uint32_t capacity);
 int32_t refii_bridge_own_name(char* out, uint32_t capacity);
+// This player's own pseudonym (the profile name the game sends), for another machine to show by the rule above.
+int32_t refii_bridge_own_pseudonym(char* out, uint32_t capacity);
+
+// A member left the title's session (core/coop_channel.cpp): Refii's co-op channel forgets the
+// peer it learned, so nothing restates to an address whose player has gone.
+void refii_bridge_coop_channel_forget(void);
 
 //
 int32_t refii_bridge_read_host_asset(const char* path, size_t length,
@@ -346,6 +352,12 @@ void refii_bridge_note_gui_native_entry(uint32_t implementation);
 uint32_t refii_bridge_current_gui_native_entry(void);
 // - one intercepted call, flattened by core/gui_native_calls.h's blob codec.
 void refii_bridge_post_gui_native_call(const uint8_t* blob, size_t length);
+// - a capture on this thread: while it is open every posted call is kept (each as a 16-bit little-endian
+//   length and its flattened bytes) instead of reaching this machine's host; end copies them into `out`
+//   when `capacity` holds them and returns their size, 0 when none was open.
+void refii_bridge_gui_capture_begin(void);
+int32_t refii_bridge_gui_capturing(void);
+uint32_t refii_bridge_gui_capture_end(uint8_t* out, uint32_t capacity);
 
 // WHAT A TITLE'S GUEST TELLS ITS PRESENTATIONS' ELEMENTS (src/runtime/src/core/told_statements.cpp;
 // the host side's C++ API core/told_statements.h). `kind` 1 slide entry, 2 paused, 3 attribute,
@@ -362,10 +374,57 @@ void refii_bridge_told_headless_presentation(uint32_t presentation, uint32_t ser
 void refii_bridge_told_headless_element(uint32_t presentation, uint32_t serial, uint32_t id,
                                         uint32_t parent_id, uint32_t name_hash);
 void refii_bridge_told_headless_gone(uint32_t presentation, uint32_t serial);
+// The guest's write through one of a presentation's two gates: `gate` 0 the scene draw, 1 the
+// per-frame update; `parked` non-zero when the guest switched it off. Ignored for a presentation
+// that is not on the live list.
+void refii_bridge_told_headless_parked(uint32_t presentation, uint32_t gate, uint32_t parked);
+// The screen id the guest loaded a live presentation for, in the title's own numbering.
+void refii_bridge_told_headless_screen(uint32_t presentation, uint32_t screen);
+// The screen the guest's screen setter says is up now, in the title's own numbering; 0xFFFFFFFF
+// (refii::vfs::kNoStatedScreen) when it says none is. `_now` reads the last one stated.
+void refii_bridge_stated_screen(uint32_t screen);
+uint32_t refii_bridge_stated_screen_now(void);
+// The rest of a title's screen-set state, as its own calls state it: whether the in-game screen
+// set exists at all, the modal latch and id its openers set (1 and 0 when no box is up), and the
+// tab its tab strip was last shown on. `_pause` reads them back and returns whether the set is up.
+void refii_bridge_stated_screens_up(uint32_t up);
+void refii_bridge_stated_modal(uint32_t mode, uint32_t id);
+void refii_bridge_stated_tab(uint32_t tab);
+uint32_t refii_bridge_stated_pause(uint32_t* modal_mode, uint32_t* modal_id, uint32_t* tab);
+// ONE WORD A TITLE'S OWN CALL STATED, by key (0..31); 0 until stated. The keys are the shell's
+// (Godot/src/host/HostBridge.cs StatedValue): 1 the abilities screen's assignment mode (0|1),
+// 2 the vtable of the game-flow command on top of the stack, 3 that stack's depth; the loading
+// screen's 4 fixed art, 5 text-only variant, 6 quit fade.
+// The option levels (Fable 2): 7 gamma, 8 sfx, 9 music, 10 speech as float bits, 11 the speaker
+// mode, 12 which of 7..11 are stated (bit 0 gamma .. bit 4 speaker).
+// The front end (Fable 2): 13, one word — bit 0 the front-end GUI exists, bits 1-2 its active
+// screen (0 none, 1 title, 2 main menu), bit 3 the title takes A, bits 4-5 the screen whose
+// warning is raised (0 none), bits 6-7 the pad the title took A from, bits 8-15 the title's mode,
+// 16-23 the main menu's, 24-31 the Load Game card.
+// The rumble switch (Fable 2): 14 — bit 1 the setter has run, bit 0 the switch it set.
+// The weapon switches the menu has pending (Fable 2): 15 the melee item, 16 the ranged item (record
+// ids, 0 none). The HUD experience counter (Fable 2): 17 — bit 0 shown for hero one, bit 1 hero two.
+// The front-end game-flow mode (Fable 2): 18 — 1 from its enter to its exit.
+// The world held (Fable 2): 19 — 1 when the last game-flow tick ran no world sim tick; 2 when the world
+// ran under a pause all the same (the player's own pause in an online session); 0 in play.
+// The abilities book's discard gate (Fable 2): 20 — the highlighted row's record id with bit 0 replaced by
+// the guest's gate `sub_826C3A30` for it (1 open); 0 when no row has been gated.
+// The co-op leash (both titles, refii_bridge_coop_tether_stated): 21 the distance the camera last stated
+// to Debug.SetLimitCharacterDistance and 22 the heroes' head-to-head separation, float bits; 23 a serial,
+// one more each statement (0 before the first). Fable 3's couch: 24 — 1 while player two plays on this
+// screen (a shared-screen session with a key-2 Player, Fable3/src/hooks/src/coop_camera_hooks.cpp).
+// Player two's half's GUI.SetShouldDrawPlayerIcons (both titles, Refii._partner_player_icons): 25 — 1 off, 2 on,
+// 0 before one was stated; stated by player two's camera and, in local co-op, by every statement that is no
+// camera's (a quest's). The hero marker's record update takes it while split (each title's coop_player_icons.cpp).
+void refii_bridge_stated_value(uint32_t key, uint32_t value);
+uint32_t refii_bridge_stated_value_now(uint32_t key);
+// The core camera chunk's statement of the co-op leash each camera tick (Refii._coop_tether_stated):
+// writes keys 22, 21, then 23.
+void refii_bridge_coop_tether_stated(float distance, float separation);
 
-// THE VIEW A TITLE STATES (src/runtime/src/core/stated_view.cpp). A title whose hook sees the
-// camera the guest renders the world with states it here, every step; its host bridge reads it
-// back for the shell.
+// THE VIEW THE SHELL DRAWS (src/runtime/src/core/stated_view.cpp): the camera the shell rebuilt
+// from the statements below, stated back every frame (RefiiHostStateCamera) for a title's hooks
+// that read it natively.
 // - position, up and forward (the guest's world axes) and the horizontal field of view in
 //   radians, `snap` non-zero when the guest cut rather than blended;
 void refii_bridge_camera_stated(const float* position, const float* up, const float* forward,
@@ -373,14 +432,64 @@ void refii_bridge_camera_stated(const float* position, const float* up, const fl
 // - the last stated camera, 11 floats (position, up, forward, horizontal fov, snap); 0 before
 //   any was stated.
 int32_t refii_bridge_camera_read(float* out);
-// - the two cameras the guest blends each step, both in the stated 11-float layout: `live` the
-//   camera this step and `previous` the one latched last step; read back as 22 floats, live first.
-void refii_bridge_camera_pair_stated(const float* live, const float* previous);
-int32_t refii_bridge_camera_pair_read(float* out);
 // THE HOST'S WORLD BUILD: set while Godot builds the level the guest is loading; a title's hook
 // on the guest's own preload gate reads it, so the guest waits in its loading screen.
 void refii_bridge_set_world_build_pending(int32_t pending);
 int32_t refii_bridge_world_build_pending(void);
+
+// THE CAMERA A TITLE STATES (src/runtime/include/core/camera_statements.h for the record and the
+// call ids): its hooks state each camera setter, activation, easing step and push in the guest's
+// order; the shell reads them back by sequence.
+// - one record of refii::camera::kRecordWords words; the runtime writes word 0 (the sequence) and
+//   word 22 (the guest frame), the rest is copied;
+void refii_bridge_camera_statement(const uint32_t* words);
+// - the depth of the camera hook the calling thread is inside (0 outside any), raised by enter and
+//   lowered by leave; a statement made inside another names the outer's depth plus one;
+uint32_t refii_bridge_camera_enter(void);
+void refii_bridge_camera_leave(void);
+// - up to `max_records` records whose sequence is after `after`, oldest first, into `out_words`;
+//   returns how many. A first record more than one past `after` means older ones were overwritten.
+uint32_t refii_bridge_camera_statements_read(uint32_t after, uint32_t* out_words, uint32_t max_records);
+
+// WHAT THE STATEMENTS SAY PER PLAYER (stated_view.cpp, taken as each record is stated, guest thread):
+// - the block the guest's own getter last built for player `player`'s manager (the kGuestBlock records,
+//   keyed by the kPush that names the manager's player-map key): position, forward, up (guest axes),
+//   horizontal fov in radians, the cut byte; with no manager keyed `player` the manager this machine
+//   draws (one shared camera). 1 when one is held.
+int32_t refii_bridge_camera_stated_block(int32_t player, float* out11);
+// - the camera events the statements carry, oldest first, refii::camera::kEventWords words each, up to
+//   `max_events`; returns how many and forgets them. Kinds refii::camera::kEventCut (the block's cut byte
+//   rose), kEventBlend (an InterpolateFor with ticks > 0 in the update), kEventTick (the update's push,
+//   with the block the readers see); each is the player of the push that ends the update.
+uint32_t refii_bridge_camera_events_take(uint32_t* out_words, uint32_t max_events);
+
+// THE VIEWS THE SHELL DRAWS (stated_view.cpp; RefiiHostStateCameraViews, every drawn frame): the screen
+// (mode REFII camera screen 0 shared, 1 split side by side, 2 split stacked, 3 hybrid; split 1 while two
+// views are drawn) and per player the pose drawn and the part of the window it fills,
+// refii::camera::kViewWords words (core/camera_views.h lays them out, and the events' words).
+void refii_bridge_camera_views_stated(const float* words, uint32_t count);
+// - player `player`'s view, kViewWords floats; 0 when no picture of that player is drawn here.
+int32_t refii_bridge_camera_view_read(int32_t player, float* out_words);
+// - the screen mode; `split` (may be null) 1 while two views are drawn. -1 before the shell stated one.
+int32_t refii_bridge_camera_screen_read(int32_t* split);
+
+// THE DISPLAY OFFSET A MOD STATES (camera_offset, resolved in the game VM by the camera store): player
+// `player`'s, seven floats (right, up, back in metres along the drawn camera's own axes; yaw, pitch,
+// roll and fov in degrees); `on` 0 clears it. Read by the shell for the drawn frame only: never stated
+// to the guest, never saved.
+void refii_bridge_camera_offset_set(int32_t player, const float* seven, int32_t on);
+int32_t refii_bridge_camera_offset_read(int32_t player, float* out7);
+
+// PLAYER TWO'S CAMERA FADE (src/runtime/src/core/stated_camera_fade.cpp): the entities player two's camera has
+// faded and the camera alpha it gives each, as the core camera chunk states its own book whole at the end of
+// each of player two's fade-ups (Refii._partner_camera_alphas, both titles). The guest's field (the
+// renderable's camera alpha) keeps player one's camera's fades; this is player two's half's. Read by the shell.
+// - replaces the book: `count` entities (guest addresses) and their alphas; 0 empties it;
+void refii_bridge_partner_camera_alphas_set(const uint32_t* entities, const float* alphas, uint32_t count);
+// - up to `capacity` entries into the arrays; returns how many the book holds (may exceed capacity), and
+//   `serial` (may be null) one more at every statement.
+uint32_t refii_bridge_partner_camera_alphas_read(uint32_t* entities, float* alphas, uint32_t capacity,
+                                                 uint32_t* serial);
 
 // THE WORLD A TITLE STATES (src/runtime/src/core/stated_world.cpp): what its hooks see the guest's
 // own entry points called with; its host bridge reads each back for the shell.
@@ -572,19 +681,25 @@ int32_t refii_bridge_classic_particle_read(uint32_t id, uint32_t* out_meta, floa
 // stated.
 // - an icon stated: its Init, Update or ring tick returned. `visible` is the Update's own argument
 //   (1 drawn, 0 hidden this tick), -1 to keep the last one (an Init or ring tick: not drawn until
-//   an Update says so). Words: REFII_WORLD_ICON_CLASS_*, type, texture id, colour 0xRRGGBBAA,
+//   an Update says so); an Update also takes the step last stated. Words: REFII_WORLD_ICON_CLASS_*,
+//   type, texture id, colour 0xRRGGBBAA,
 //   entity, flags (REFII_WORLD_ICON_*; bit 31 is the table's), ring progress 0..300 (Fable 2: a
 //   pooled icon's slot, else 0xFFFFFFFF), player.
 //   Values: anchor x y z, scale, seconds left, age, ring speed, 0. Text: name NUL title NUL
 //   opinion, `text_length` bytes.
 // - an icon removed: the registry erased it, or it was destroyed.
+// - a step stated: the title's guest began HF step `step` (any increasing count), stated by its
+//   tick pump before that step's registry tick.
 // - a choice stated: created, or restated after the input handler. Words: action, player uid
 //   words +8 and +12, entity, kind, flags (REFII_EMOTION_CHOICE_*). Values: position x y z, manual
 //   speed. Text: Name NUL Text NUL RecordName.
 // - a choice removed: its deleter ran.
 //   Read back: rows of words, values and three NUL-terminated strings per entry, stopping at the
 //   first entry whose strings do not fit `text_capacity` (a null `out_text` reads no strings and
-//   never stops); returns the rows written. Any null out pointer skips that part.
+//   never stops); returns the rows written. Any null out pointer skips that part. An icon's
+//   REFII_WORLD_ICON_VISIBLE is set when an Update drew it in the step last stated or the one
+//   before: the guest draws an icon only inside such an Update, and its tick runs none while a GUI
+//   is up.
 #define REFII_WORLD_ICON_WORDS 8u
 #define REFII_WORLD_ICON_VALUES 8u
 #define REFII_WORLD_ICON_FLAGS_WORD 5u
@@ -606,6 +721,7 @@ int32_t refii_bridge_classic_particle_read(uint32_t id, uint32_t* out_meta, floa
 void refii_bridge_world_icon_stated(uint32_t icon, int32_t visible, const uint32_t* words,
                                     const float* values, const char* text, uint32_t text_length);
 void refii_bridge_world_icon_removed(uint32_t icon);
+void refii_bridge_world_icons_step(uint64_t step);
 uint32_t refii_bridge_world_icons_read(uint32_t* out_icons, uint32_t* out_words, float* out_values,
                                        char* out_text, uint32_t text_capacity, uint32_t max_icons);
 void refii_bridge_emotion_choice_stated(uint32_t record, const uint32_t* words, const float* values,
@@ -662,6 +778,34 @@ uint32_t refii_bridge_screen_fade_read(uint8_t* out_from, uint8_t* out_to, float
 void refii_bridge_reticle_stated(uint32_t player, uint32_t slot, int32_t active, const float* values,
                                  const uint32_t* words);
 int32_t refii_bridge_reticle_read(uint32_t player, uint32_t slot, float* out_values, uint32_t* out_words);
+
+// THE HUD SPRITES A TITLE STATES (src/runtime/src/core/stated_hud_sprites.cpp): each screen sprite a HUD
+// draw posts to the guest's render command stream, as the post's command states it, grouped by OWNER — the
+// record one draw pass draws (`kind` and `key` are the title's: Fable 2's are in hud_sprites_stated.cpp).
+// - stated: one pass of one owner ended. `count` sprites, each REFII_HUD_SPRITE_WORDS words (its index in
+//   the owner, the texture's resource hash, the command's flags word) and REFII_HUD_SPRITE_VALUES values
+//   (left, top, right, bottom in the guest's backbuffer pixels, y down; the rotation in radians; red,
+//   green, blue, alpha), and REFII_HUD_SPRITE_PASS_VALUES pass values (the point the pass placed its
+//   sprites about, x y in the same pixels; the backbuffer width and height). `frame` is
+//   refii_bridge_guest_frame() at the pass. The pass replaces the owner's set whole, and the set it
+//   replaced (one of an earlier frame) is kept as the owner's previous; a pass of no sprite removes the
+//   owner. At most REFII_HUD_SPRITE_MAX sprites an owner.
+// - read: per owner, in key order, REFII_HUD_SPRITE_OWNER_WORDS words (kind, key, frame, count, previous
+//   frame, previous count — 0 when there is none) and twice REFII_HUD_SPRITE_PASS_VALUES values (the
+//   current pass's, then the previous pass's), and its sprites: `count` current rows then `previous
+//   count` previous rows. Stops at the first owner whose sprites do not fit `max_sprites`; returns the
+//   owners written. Any null out pointer reads nothing and returns the owners held. `out_serial` (may be
+//   null) is one more at every statement.
+#define REFII_HUD_SPRITE_MAX 8u
+#define REFII_HUD_SPRITE_WORDS 3u
+#define REFII_HUD_SPRITE_VALUES 9u
+#define REFII_HUD_SPRITE_PASS_VALUES 4u
+#define REFII_HUD_SPRITE_OWNER_WORDS 6u
+void refii_bridge_hud_sprites_stated(uint32_t kind, uint32_t key, uint32_t frame, const float* pass_values,
+                                     uint32_t count, const uint32_t* words, const float* values);
+uint32_t refii_bridge_hud_sprites_read(uint32_t* out_owner_words, float* out_owner_values, uint32_t max_owners,
+                                       uint32_t* out_sprite_words, float* out_sprite_values,
+                                       uint32_t max_sprites, uint32_t* out_serial);
 
 // THE GAME STATE A TITLE STATES FOR THE SHELL (src/runtime/src/core/stated_game_state.cpp).
 // THE LOADING SCREEN, one at a time:

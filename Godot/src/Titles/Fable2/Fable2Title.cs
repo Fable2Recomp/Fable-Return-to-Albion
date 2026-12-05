@@ -31,6 +31,58 @@ public sealed class Fable2Title : Engine_TitleGame
 	public override System.Collections.Generic.IReadOnlyList<Refii.Mods.ModGuideCard> ModGuideCards(string page, bool closing) =>
 		Fable2ModGuideCards.For(page, closing);
 
+	// ---------------------------------------------------------------- an earlier build's save, loaded
+
+	private static Engine_SaveLuaCheck.Names? _saveNames;
+	private static readonly object SaveCheckLock = new();
+
+	private static Engine_SaveLuaCheck.Names SaveNames()
+	{
+		lock (SaveCheckLock)
+		{
+			if (_saveNames == null)
+			{
+				string? mods = null;
+				try
+				{
+					mods = Refii.Mods.ModWorkspace.GetDefaultModsRoot(Refii.Core.Engine_Title.Active.AssetsDirectory);
+				}
+				catch (System.Exception e) when (e is System.IO.IOException or System.InvalidOperationException
+					or System.UnauthorizedAccessException or System.ArgumentException)
+				{
+				}
+
+				_saveNames = Engine_SaveLuaCheck.RunningNames(mods);
+			}
+
+			return _saveNames;
+		}
+	}
+
+	/// <summary>
+	/// Before the guest reads a save (the load gate): what an earlier build left in the game's own files is
+	/// converted once (Engine_SaveLuaCheck.ConvertForLoad). A save of this build is not touched; the game's
+	/// own code writes every save as it always has.
+	/// </summary>
+	public override void PrepareSaveForLoad(string directory)
+	{
+		lock (SaveCheckLock)
+		{
+			try
+			{
+				foreach (string line in Engine_SaveLuaCheck.ConvertForLoad(directory, SaveNames()))
+				{
+					Godot.GD.Print($"[save-compat] {System.IO.Path.GetFileName(directory)}/{line}");
+				}
+			}
+			catch (System.Exception e) when (e is System.IO.IOException or System.IO.InvalidDataException
+				or System.UnauthorizedAccessException)
+			{
+				Godot.GD.PushWarning($"[save-compat] {System.IO.Path.GetFileName(directory)} could not be read before the load: {e.Message}");
+			}
+		}
+	}
+
 	protected override void Install()
 	{
 		Fable2PageProviders.Register();
@@ -73,6 +125,11 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override System.Collections.Generic.IReadOnlyList<string> DebugOps => Fable2Debug.Ops;
 
+	/// <summary>The row pressed as a player's A on the Godot list that holds it (GameUi.RequestRow) — the
+	/// ported screens' OnMenuEvent stubs answer nothing a posted event says.</summary>
+	public override System.Collections.Generic.Dictionary<string, object?>? DebugMenuEvent(string name, int type, uint id) =>
+		GameUi.RequestRow(name, type, id);
+
 	public override bool? GuestVibrationEnabled => Engine_UiVibrationOptions.GuestEnabled();
 
 	public override bool LocalCoop => CoopSession.LocalCoop;
@@ -101,18 +158,6 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override string? FindSaveDirectory(string saveRoot, string save) => Engine_SaveHero.FindSaveDirectory(saveRoot, save);
 
-	/// <summary>
-	/// A Fable 2 save's own files, the ones a 360 writes inside its STFS package: what a console or
-	/// Xenia reads, and all a copy for one carries.
-	/// </summary>
-	private static readonly string[] GuestSaveFiles =
-	{
-		"mainsave.bin", "herosave.bin", "chaptersave.bin", "saveuid.bin", "texturemorphs.bin",
-		"failquestsave.bin", "Fable2PubInfo.xml",
-	};
-
-	public override System.Collections.Generic.IReadOnlyList<string> SaveGuestFiles => GuestSaveFiles;
-
 	public override Refii.Text.Engine_BabelDatabase? Strings => Engine_UiInventorySource.Strings;
 
 	public override bool InteractionDialogUp => GamePubGames.DialogUp;
@@ -131,6 +176,9 @@ public sealed class Fable2Title : Engine_TitleGame
 	public override bool WantsOwnNode(Refii.Host.HostBridge.GuestEntity entity) => GameDecorate.Targeted(entity.UniqueId);
 
 	public override uint CompanionEntityAddress => Fable2Bridge.GetMinimapLive().Dog;
+
+	/// <summary>The bridge reports CECCreature_FinishDeath (TU1 0x823A4290, disc 0x82432848).</summary>
+	public override bool StatesCorpses => true;
 
 	public override Godot.Collections.Dictionary ModMinimap(uint hero) => Engine_UiMinimapMod.State(hero);
 
@@ -231,33 +279,6 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override Refii.Ui.Engine_UiPopulationTable? PopulationTable(string script) => Engine_UiMenuPopulation.For(script);
 
-	public override string? HeldMenuScript =>
-		Engine_UiDyeFlow.Active ? Engine_UiDyeFlow.MenuScript
-		: Engine_UiAugmentFlow.HeldScript;
-
-	public override string? OverrideMenuScript(uint screenId)
-	{
-		string? held = HeldMenuScript;
-		if (held is null)
-		{
-			return null;
-		}
-
-		// Both held lists live on the items screen.
-		if (screenId == Engine_UiDyeFlow.ItemsScreen)
-		{
-			return held;
-		}
-
-		if (screenId != 0)
-		{
-			Engine_UiDyeFlow.End();
-			Engine_UiAugmentFlow.End();
-		}
-
-		return null;
-	}
-
 	public override bool IsModAbilityRow(string command) =>
 		command.StartsWith(Engine_UiModAbilities.BuyAction, System.StringComparison.Ordinal);
 
@@ -274,9 +295,9 @@ public sealed class Fable2Title : Engine_TitleGame
 	private static readonly System.Collections.Generic.IReadOnlyDictionary<string, string> Fable2MobileHostLabels =
 		new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.Ordinal)
 		{
-			["Quit to Desktop"] = "Quit Game",
-			["Save and Quit to Desktop"] = "Save and Quit Game",
-			["Quit to Desktop and Don't Save"] = "Quit Game and Don't Save",
+			["REFII_QUIT_TO_DESKTOP"] = "REFII_F2_QUIT_GAME",
+			["REFII_F2_SAVE_QUIT_DESKTOP"] = "REFII_F2_SAVE_QUIT_GAME",
+			["REFII_F2_QUIT_DESKTOP_NO_SAVE"] = "REFII_F2_QUIT_GAME_NO_SAVE",
 		};
 
 	public override System.Collections.Generic.IReadOnlyDictionary<string, string> MobileHostLabels => Fable2MobileHostLabels;
@@ -303,6 +324,9 @@ public sealed class Fable2Title : Engine_TitleGame
 			: string.Empty;
 
 	public override int MenuPlayer => Engine_UiPropertySource.MenuPlayer();
+
+	/// <summary>The owner of what is up now (GameUi.StatedMenuOwner: consent, boxes, the spells wheel, the pause), 0 for none.</summary>
+	public override int OpenMenuPlayer => Fable2Input.MenuOwner;
 
 	public override int OptionsCursorRow => Engine_UiOptionsPending.Row;
 
@@ -453,6 +477,8 @@ public sealed class Fable2Title : Engine_TitleGame
 	public override int HighlightWidthTexels => Fable2Bridge.HighlightWidthTexels();
 
 	public override void ClearStatedHighlights() => Fable2Bridge.ClearStatedHighlights();
+
+	public override int TargetedBy(uint entity) => Fable2Bridge.TargetedBy(entity);
 
 	// The pub games' SWF assets: bitmaps, shapes and fonts under game://FlashGames/.
 

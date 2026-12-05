@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Gyorsmentés
 QUICKSAVE_INPUT_QUICKLOAD,Gyorsbetöltés
 QUICKSAVE_SAVE_ALONE_ONLY,A gyorsmentés csak egyjátékos játékban működik.
 QUICKSAVE_LOAD_ALONE_ONLY,A gyorsbetöltés csak egyjátékos játékban működik.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Gyorsmentést csak az 1-es játékos végezhet.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Gyorsbetöltést csak az 1-es játékos végezhet.
 QUICKSAVE_NONE_YET,Még nincs gyorsmentés. Készíts egyet gyorsmentéssel.
 QUICKSAVE_CANT_LOAD_NOW,Most nem lehet gyorsbetölteni.
 QUICKSAVE_LOAD_FAILED,A gyorsmentést nem sikerült betölteni.

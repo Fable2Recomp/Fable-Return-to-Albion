@@ -22,6 +22,7 @@ public sealed class Engine_UiTheme
 	// change: one StringName each, never a literal (a literal is a weak handle per call).
 	private static readonly StringName ClipRectName = "clip_rect";
 	private static readonly StringName ClipSeatName = "clip_seat";
+	private static readonly StringName SeatRectName = "seat_rect";
 	private static readonly StringName OpacityName = "opacity";
 
 	/// <summary>The bitmap fonts. Without them <see cref="Label"/> produces nothing.</summary>
@@ -216,6 +217,10 @@ public sealed class Engine_UiTheme
 		if (ownMaterials)
 		{
 			OwnMaterials(clone);
+			if (Engine_UiKeyGlyphs.SurfacePlayer == 2)
+			{
+				Engine_UiKeyGlyphs.TakePlayerTwo(clone);
+			}
 		}
 		return clone;
 	}
@@ -300,11 +305,13 @@ public sealed class Engine_UiTheme
 		Variant? clip = null;
 		Variant? opacity = null;
 		Variant? seat = null;
+		Variant? seatRect = null;
 		if (node.MaterialOverride is ShaderMaterial previous)
 		{
 			clip = previous.GetShaderParameter(ClipRectName);
 			opacity = previous.GetShaderParameter(OpacityName);
 			seat = previous.GetShaderParameter(ClipSeatName);
+			seatRect = previous.GetShaderParameter(SeatRectName);
 		}
 
 		node.MaterialOverride = Engine_UiSceneBuilder.TextMaterial(opaque, selection.Font.Atlas);
@@ -324,6 +331,11 @@ public sealed class Engine_UiTheme
 			if (seat is { } st && st.VariantType != Variant.Type.Nil)
 			{
 				fresh.SetShaderParameter(ClipSeatName, st);
+			}
+
+			if (seatRect is { } sr && sr.VariantType != Variant.Type.Nil)
+			{
+				fresh.SetShaderParameter(SeatRectName, sr);
 			}
 		}
 
@@ -369,16 +381,24 @@ public sealed class Engine_UiTheme
 		Variant? clip = null;
 		Variant? opacity = null;
 		Variant? seat = null;
+		Variant? seatRect = null;
 		if (node.MaterialOverride is ShaderMaterial previous)
 		{
 			clip = previous.GetShaderParameter(ClipRectName);
 			opacity = previous.GetShaderParameter(OpacityName);
 			seat = previous.GetShaderParameter(ClipSeatName);
+			seatRect = previous.GetShaderParameter(SeatRectName);
 		}
 
-		float iconAlpha = opacity is { } carried && carried.VariantType == Variant.Type.Float
-			? carried.AsSingle()
-			: 1f;
+		// A label the binding has culled (`Layers` 0 at opacity 0, Engine_UiCloneBinding) keeps no
+		// current `opacity` on its material — the culled write is skipped — and the binding refades
+		// its icons only when the opacity next changes. Its new icons start culled with it, or a
+		// re-texted invisible label stands its button glyph alone at full alpha (#59: the title's
+		// "Press <a_img> to start" icon over the quit fade before the text faded in).
+		float iconAlpha = node.Layers == 0u ? 0f
+			: opacity is { } carried && carried.VariantType == Variant.Type.Float
+				? carried.AsSingle()
+				: 1f;
 
 		Engine_UiTextMesh.Built built = Layout(
 			display, size, opaque, horizontal, vertical, box.X, box.Y, wrap,
@@ -439,6 +459,11 @@ public sealed class Engine_UiTheme
 			{
 				fresh.SetShaderParameter(ClipSeatName, st);
 			}
+
+			if (seatRect is { } sr && sr.VariantType != Variant.Type.Nil)
+			{
+				fresh.SetShaderParameter(SeatRectName, sr);
+			}
 		}
 
 		return mesh is null
@@ -478,11 +503,15 @@ public sealed class Engine_UiTheme
 			: System.Array.Empty<Node3D>();
 
 	/// <summary>
-	/// A tag to its display string, through the game's own book. An unresolved tag is returned
-	/// VERBATIM rather than blanked, as the engine does (<see cref="Engine_UiScreen"/>).
+	/// A tag to its display string, through the game's own book, then our own words for the rows the
+	/// book has no line for (<see cref="Refii.Text.Engine_OwnWords"/>, asked after it so the game's lines
+	/// always win). An unresolved tag is returned VERBATIM rather than blanked, as the engine does
+	/// (<see cref="Engine_UiScreen"/>).
 	/// </summary>
 	public string Resolve(string tag) =>
-		Strings is not null && Strings.TryGetString(tag, out string value) ? value : Engine_UiHostLabels.Resolve(tag);
+		Strings is not null && Strings.TryGetString(tag, out string value)
+			? value
+			: Refii.Text.Engine_OwnWords.Say(Engine_UiHostLabels.Resolve(tag));
 
 	/// <summary>
 	/// Builds a text mesh in the game's own fonts, as a node ready to parent.
@@ -574,14 +603,16 @@ public sealed class Engine_UiTheme
 				continue;
 			}
 
-			ShaderMaterial iconMat = IconMaterial(art, colour.A);
+			// Culled with a culled label, as SetMeshText's icons are.
+			float iconAlpha = label.Layers == 0u ? 0f : colour.A;
+			ShaderMaterial iconMat = IconMaterial(art, iconAlpha);
 			var quad = MarkInlineIcon(new MeshInstance3D
 			{
 				Mesh = IconQuad(icon.Size),
 				// Top-left anchored, drawing down in -Y, matching the glyph cells.
 				Position = new Vector3(icon.TopLeft.X, icon.TopLeft.Y, 0f),
 				MaterialOverride = iconMat,
-				Layers = colour.A > 0.001f ? 1u : 0u,
+				Layers = iconAlpha > 0.001f ? 1u : 0u,
 			});
 			Engine_UiSceneBuilder.MarkOwnedMaterial(quad, iconMat);
 
@@ -589,6 +620,23 @@ public sealed class Engine_UiTheme
 		}
 
 		return built.Mesh is not null || built.Icons.Count != 0;
+	}
+
+	/// <summary>
+	/// The block <see cref="Paint"/> would lay <paramref name="display"/> out as, without building it: the rows after the
+	/// same wrap, the widest row and the height, in the units the label's mesh is built in
+	/// (<see cref="Engine_UiTextMesh.Measure"/> through the same font choice). Zero with no fonts or no text.
+	/// </summary>
+	public (int Lines, float Width, float Height) Measure(string display, int pointSize, float boxWidth, int wrapMode)
+	{
+		if (display.Length == 0 || Fonts?.For(pointSize) is not { } selection)
+		{
+			return (0, 0f, 0f);
+		}
+
+		(UiFont font, float scale) = selection;
+		var text = new UiText { Display = display, Size = pointSize, WrapMode = wrapMode, BoxWidth = boxWidth };
+		return Engine_UiTextMesh.Measure(text, font.Font, scale, Fonts?.Contract);
 	}
 
 	/// <summary>The amber of a selected settings row's band: see-through, so the parchment shows.</summary>

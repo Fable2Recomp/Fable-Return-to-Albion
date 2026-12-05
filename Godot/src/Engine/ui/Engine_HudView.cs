@@ -49,6 +49,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// registry-9 BOOL for visibility — and no text writer exists for it, while `hud.bgf` binds
     /// it to two text elements authoring `GUI_DIALOG_MORE_INFO` and `GUI_SCREEN_GIFT_ACCEPT`,
     /// which the guest shows.
+    ///
+    /// Fable 3's epilogue button row (`EpilogueButtons`, questcompletion.bgf `Layer.Buttons`) keeps its
+    /// authored text too: the A prompt's label is the authored `TextID` `GUI_ACCEPT`, bound to no
+    /// TextName, and the show's one button write (`EpilogueButton`, TU3 0x827A279C) names no element of
+    /// Fable 3's questcompletion.bgf.
     /// </summary>
     public static string LiveTextToPaint(string pieceId, string? element, string? authored, string? stated)
     {
@@ -64,7 +69,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         if (live.Length == 0 && authored is { Length: > 0 } &&
-            pieceId.Contains(".TargetedQueryButton.", System.StringComparison.Ordinal))
+            (pieceId.Contains(".TargetedQueryButton.", System.StringComparison.Ordinal) ||
+             pieceId.Contains(".EpilogueButtons.", System.StringComparison.Ordinal)))
         {
             live = authored;
         }
@@ -92,6 +98,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     public Engine_UiSeats.Seat Seat { get; set; }
 
     /// <summary>
+    /// Every piece is the seat's: a presentation the guest runs for ONE player at a time (Fable 3's
+    /// interaction mode), whole in that player's half while split (<see cref="Seat"/> PlayerOne or
+    /// PlayerTwo) and on the whole window otherwise. No piece is keyed to player two (the elements are
+    /// what the guest wrote for the player it runs it for); the glyphs are the seat's player's.
+    /// </summary>
+    public bool SeatOwnsAll { get; set; }
+
+    /// <summary>The player a <see cref="SeatOwnsAll"/> view is for: its glyph set, on the whole window too (1 or 2).</summary>
+    public int SeatOwner { get; set; } = 1;
+
+    /// <summary>
     /// Which players' views the timing meter stands in while split: bit 0 player one, bit 1
     /// player two — whose pip the guest armed. Ignored on the whole window.
     /// </summary>
@@ -100,6 +117,23 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>Whose expression wheel is open (the guest's wheel+24): 1 or 2. Split screen draws
     /// it in that player's half only.</summary>
     public int WheelPlayer { get; set; } = 1;
+
+    /// <summary>
+    /// Whose the top-centre notification is (<see cref="Engine_HudLayout.NoticeSeat"/>): 0 the window's,
+    /// 1 or 2 the one player a notice is addressed to. A split screen draws the window's once, the
+    /// addressed one in that player's half (<see cref="Engine_HudLayout.AdmitsOnce"/>).
+    /// </summary>
+    public int NoticeSeat { get; set; }
+
+    /// <summary>
+    /// Where the running job's pieces stand (<see cref="Engine_HudLayout.JobSeat"/>): 0 no job stated (they are the
+    /// screen's), 1 or 2 that player's half, -1 on no screen of this machine (<see cref="Engine_HudLayout.AdmitsJob"/>).
+    /// </summary>
+    public int JobPlayer { get; set; }
+
+    /// <summary>The seat a once-for-the-window piece is addressed to: the notice's for the quest box, else the window's (0).</summary>
+    private int OnceSeat(Engine_HudLayout.Piece piece) =>
+        Engine_HudLayout.TakesAddressedNotice(piece) ? NoticeSeat : 0;
 
     /// <summary>
     /// The whole window belongs to ONE player (an online session): the partner's pieces — the
@@ -143,11 +177,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// piece with a player-two source (<see cref="Engine_HudLayout.PlayerTwoSourceOf"/>) takes
     /// that source's element state and values, and the source is not drawn.
     /// </summary>
-    private bool ForPlayerTwo => Seat == Engine_UiSeats.Seat.PlayerTwo || LocalPlayerTwo;
+    private bool ForPlayerTwo => (Seat == Engine_UiSeats.Seat.PlayerTwo && !SeatOwnsAll) || LocalPlayerTwo;
 
     /// <summary>Whether a piece is drawn in this view's seat.</summary>
     private bool Admits(Engine_HudLayout.Piece piece)
     {
+        // A job piece while the job's worker is stated: that player's screen only.
+        if (JobPlayer != 0 && Engine_HudLayout.IsJobPiece(piece))
+        {
+            return Engine_HudLayout.AdmitsJob(Seat, JobPlayer);
+        }
+
         if (Seat == Engine_UiSeats.Seat.Whole)
         {
             Engine_UiSeats.Seat whose = Engine_HudLayout.OwnerOf(piece);
@@ -157,6 +197,22 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             }
 
             return !HidesPartner || whose != Engine_UiSeats.Seat.PlayerTwo;
+        }
+
+        if (SeatOwnsAll)
+        {
+            return true;
+        }
+
+        if (Engine_HudLayout.OnceForTheWindow(piece))
+        {
+            return Engine_HudLayout.AdmitsOnce(Seat, OnceSeat(piece));
+        }
+
+        // A text box of the window's (the one subtitle line): player one's view draws it, placed on the whole window.
+        if (TextBlockOf(piece) is { OnceForTheWindow: true })
+        {
+            return Engine_HudLayout.AdmitsOnce(Seat, 0);
         }
 
         if (Engine_HudLayout.IsExpressionMeter(piece))
@@ -207,8 +263,28 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>This view's seat on the current <see cref="Window"/>.</summary>
     private Engine_UiSeats.Frame SeatFrame => Engine_UiSeats.Of(Window, Seat);
 
+    /// <summary>
+    /// The button glyphs this view draws (Engine_UiKeyGlyphs.Surface): player two's own pad in player
+    /// two's half; the shared set on the whole window and in player one's half; a view one player owns
+    /// (<see cref="SeatOwnsAll"/>), that player's.
+    /// </summary>
+    private int GlyphSurface => SeatOwnsAll ? (SeatOwner == 2 ? 2 : 1) : Seat == Engine_UiSeats.Seat.PlayerTwo ? 2 : 1;
+
     /// <summary>Whether the node carries a seat transform that a return to the whole window must undo.</summary>
     private bool _seated;
+
+    /// <summary>The seat rect last written on this view's materials (`seat_rect`), null when unbounded.</summary>
+    private Vector4? _seatRect;
+
+    /// <summary>The build the seat rect was written over; a rebuild makes new materials.</summary>
+    private int _seatRectBuild = -1;
+
+    /// <summary>Counts <see cref="Build"/> calls, so a rebuilt view is clipped again.</summary>
+    private int _builds;
+
+    private static readonly StringName SeatRectName = "seat_rect";
+
+    private static readonly Vector4 Unbounded = new(-1e9f, -1e9f, 1e9f, 1e9f);
 
     /// <summary>The shipped look, for text pieces.</summary>
     public Engine_UiTheme? Theme { get; set; }
@@ -478,6 +554,36 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         /// <summary>A mod's size factor for this piece, on top of the canvas scale.</summary>
         public float ExtraScale { get; set; } = 1f;
 
+        /// <summary>
+        /// The art's horizontal span about the piece's origin as built, in design units before the
+        /// layout's scale and <see cref="ExtraScale"/> (a bar at its authored zero length counts as its
+        /// pivot): what a mirrored half moves a reading-order cluster by (<see cref="MirrorShifts"/>).
+        /// </summary>
+        public float ArtLeft { get; set; }
+
+        public float ArtRight { get; set; }
+
+        /// <summary>The piece holds an element that paints text: a mirrored half never turns it over (<see cref="Engine_HudLayout.Turns"/>).</summary>
+        public bool HoldsText { get; set; }
+
+        /// <summary>A clone's stated picture element (<see cref="Engine_HudModPieces.Clone.IconElement"/>), which reads upright in a turned copy.</summary>
+        public Node3D? IconNode { get; set; }
+
+        /// <summary>
+        /// The elements whose pictures keep their orientation when the piece is turned over
+        /// (<see cref="Engine_HudLayout.ReadsUpright"/>, and a clone's <see cref="IconNode"/>), found at the first turn.
+        /// </summary>
+        public List<Node3D>? Upright { get; set; }
+
+        /// <summary>Whether <see cref="Upright"/>'s quads are read across the other way now (the shader's <c>flip_u</c>).</summary>
+        public bool UprightFlipped { get; set; }
+
+        /// <summary>The measure a text box's member was last painted at (<see cref="PaintBlockMember"/>), in point-size units; 0 before any.</summary>
+        public float BlockWrap { get; set; }
+
+        /// <summary>How far a piece riding the subtitle stands raised now (<see cref="RaiseRiders"/>), in this view's canvas units.</summary>
+        public float Lift { get; set; }
+
         private bool? _slab;
 
         /// <summary>Whether the modern panels hide this piece whole (<see cref="Slabs"/>), asked of its id once.</summary>
@@ -576,9 +682,13 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>The <see cref="Engine_HudModMeters.Generation"/> the meter pieces were built from.</summary>
     private int _modMetersGeneration = -1;
 
+    /// <summary>Whether the meter pieces were built for a shared couch screen (<see cref="Engine_HudModMeters.SharedScreenView"/>).</summary>
+    private bool _modMetersShared;
+
     /// <summary>
     /// The meters a call put on the HUD (<c>meter</c> on every surface), as mod pieces of this
-    /// view: rebuilt when the set changes, their values read live. A view for player two builds
+    /// view: rebuilt when the set changes or the view becomes or stops being a shared couch screen
+    /// (<see cref="Engine_HudModMeters.Rebuilds"/>), their values read live. A view for player two builds
     /// player two's; a shared couch screen (one window, local co-op) both players'.
     /// </summary>
     private void DriveModMeters(Engine_UiSeats.Frame frame)
@@ -596,13 +706,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         _modMeters.Window = frame.Window;
-        if (generation == _modMetersGeneration)
+        bool shared = Engine_HudModMeters.SharedScreenView(
+            Seat == Engine_UiSeats.Seat.Whole, LocalPlayerTwo, Refii.Core.Engine_TitleGame.Active.LocalCoop);
+        if (!Engine_HudModMeters.Rebuilds(generation, _modMetersGeneration, shared, _modMetersShared))
         {
             return;
         }
 
         _modMetersGeneration = generation;
-        bool shared = Seat == Engine_UiSeats.Seat.Whole && !LocalPlayerTwo && Refii.Core.Engine_TitleGame.Active.LocalCoop;
+        _modMetersShared = shared;
         _modMeters.Theme = Theme;
         _modMeters.StringBook = Values.Strings;
         _modMeters.Sources = Sources with
@@ -634,6 +746,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// </summary>
     public void Build()
     {
+        using Engine_UiKeyGlyphs.SurfaceScope glyphs = Engine_UiKeyGlyphs.Surface(GlyphSurface);
+
         // The layout from the document AS IT STANDS: a mod that changed `hud.bgf`'s structure, or
         // a mod set whose `layout` blocks changed, is a new arrangement, not the old one rebuilt.
         if (Derive?.Invoke() is { } derived)
@@ -650,6 +764,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _built.Clear();
         ClearAndroidCutoutClearance();
         _builtOnce = true;
+        ++_builds;
         _sources = null;
         // The meter copies went with the pieces: built again on the next drive.
         _modMetersGeneration = -1;
@@ -780,7 +895,62 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         FinishBuild(missing, unplaced);
+        TrackGlints();
         Rebuilt?.Invoke(this);
+    }
+
+    /// <summary>
+    /// THE GUI GLINTS this view draws (<see cref="Engine_UiParticles"/>): the title's opacity
+    /// channel, or null for a view that draws none (the editor's previews, the labs). Set before
+    /// <see cref="Build"/>.
+    /// </summary>
+    public Engine_UiParticles.OpacityChannel? Glints { get; init; }
+
+    private Engine_UiParticles? _glints;
+
+    /// <summary>The view's glint driver once a build found a glint element, else null — where a title's one-shots go.</summary>
+    public Engine_UiParticles? GlintDriver => _glints;
+
+    /// <summary>
+    /// Hands the glint driver every piece cut from the guest's own document, each with the element
+    /// its state is keyed to — a player-two view's pieces included: they are the document's widgets
+    /// keyed to player two's elements, the guest's own. NOT a copy (<see cref="Built.Origin"/>: a mod's
+    /// copy of a shipped piece, a mod meter in the game's art): a glint is the guest's CHUDParticle
+    /// component, which exists for the guest's elements only; a copy carries the original's
+    /// `ParticleEffect` attribute but no component, and re-dressed (the health orb as the will or
+    /// stamina orb) it would put the heart's glint on art that is not the heart.
+    /// </summary>
+    private void TrackGlints()
+    {
+        if (Glints is not { } channel || Screen is not { } screen)
+        {
+            return;
+        }
+
+        if (_glints is null)
+        {
+            if (System.Array.TrueForAll(Engine_UiParticles.EffectsOf(screen), effect => effect is null))
+            {
+                return;
+            }
+
+            _glints = new Engine_UiParticles { Name = "Glints", Channel = channel, Label = Name, Resolve = () => Resolve };
+            AddChild(_glints);
+        }
+
+        var roots = new List<(Node3D Root, System.Func<int, int>? StateOf)>(_built.Count);
+        foreach (Built built in _built)
+        {
+            if (built.Origin is not null)
+            {
+                continue;
+            }
+
+            System.Func<int, int>? stateOf = built.Keys is null ? null : built.StateOf;
+            roots.Add((built.Node, stateOf));
+        }
+
+        _glints.Track(screen, roots);
     }
 
     /// <summary>
@@ -931,6 +1101,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         if (clone.IconElement.Length != 0 &&
             built.Node.FindChild(clone.IconElement, recursive: true, owned: false) is { } icon)
         {
+            built.IconNode = icon as Node3D;
             built.IconMaterials.AddRange(OwnMaterials(icon));
             foreach (string candidate in clone.IconTextures)
             {
@@ -1510,6 +1681,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     built.Binding.Key(document, built.Keys);
                 }
 
+                foreach ((MeshInstance3D _, int _) in built.Binding.TextNodes(document))
+                {
+                    built.HoldsText = true;
+                    break;
+                }
+
                 if (piece.LiveText)
                 {
                     built.LiveTextNodes.AddRange(built.Binding.TextNodes(document));
@@ -1522,6 +1699,14 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                         }
                     }
                 }
+            }
+
+            if (MergedBounds(node) is { } art)
+            {
+                float a = built.Authored.X.X * art.Position.X;
+                float b = built.Authored.X.X * art.End.X;
+                built.ArtLeft = Mathf.Min(a, b);
+                built.ArtRight = Mathf.Max(a, b);
             }
 
             BindTracks(built);
@@ -1934,7 +2119,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 ? $"{built.Piece.Id} @({built.Piece.Offset.X:0},{built.Piece.Offset.Y:0}) " +
                   $"anchor({built.Piece.Anchor.X:0.0},{built.Piece.Anchor.Y:0.0}) " +
                   $"rect {g.Position.X:0},{g.Position.Y:0} {g.Size.X:0}x{g.Size.Y:0}"
-                : $"{built.Piece.Id} NOT DRAWN";
+                : built.Node.Visible && ScreenSizedArt(built.Node) is { } wide
+                    ? $"{built.Piece.Id} screen-sized art only, rect {wide.Position.X:0},{wide.Position.Y:0} {wide.Size.X:0}x{wide.Size.Y:0}"
+                    : $"{built.Piece.Id} NOT DRAWN";
         }
 
         if (spanFrame)
@@ -2188,16 +2375,19 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>A visible, non-empty label's bounds in the HUD's space, or null.</summary>
     private static Rect2? TextBounds(MeshInstance3D label)
     {
-        if (!GodotObject.IsInstanceValid(label) || label.Mesh is null || !label.IsVisibleInTree())
+        if (!GodotObject.IsInstanceValid(label) || label.Mesh is null)
         {
             return null;
         }
 
         // An unset uniform reads back as nil, which is the shader's default 1 — a freshly
-        // painted label has never had its opacity written and is fully visible.
-        if (label.MaterialOverride is ShaderMaterial m &&
-            m.GetShaderParameter(OpacityParameter) is { VariantType: Variant.Type.Float } op &&
-            op.AsSingle() < 0.05f)
+        // painted label has never had its opacity written and is fully visible, unless the binding
+        // culled it (Engine_HudOnScreen.TextDrawn).
+        float? opacity = label.MaterialOverride is ShaderMaterial m &&
+            m.GetShaderParameter(OpacityParameter) is { VariantType: Variant.Type.Float } op
+            ? op.AsSingle()
+            : null;
+        if (!Engine_HudOnScreen.TextDrawn(label.IsVisibleInTree(), label.Layers, opacity))
         {
             return null;
         }
@@ -2363,9 +2553,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>A node's move by <paramref name="by"/> in this view's space.</summary>
     /// <summary>
     /// THE TOPBOX WRAPS ITS LINES AT THE BOX'S MAXIMUM WIDTH — the title's own figure, stated by
-    /// it (Fable 2: Engine_UiHudTopBox.WrapWidth); 0 leaves the lines' records alone.
+    /// it (Fable 2: Engine_UiHudTopBox.WrapWidth), kept to the same share of a view narrower than
+    /// 16:9, a split-screen half among them (<see cref="Engine_UiTopBoxLayout.WrapWidthIn"/>); 0 leaves
+    /// the lines' records alone.
     /// </summary>
     public float TopBoxWrapWidth { get; init; }
+
+    /// <summary>The visible canvas width of a 16:9 view, which the titles' wrap widths are measured on.</summary>
+    private static readonly float WideCanvasWidth =
+        Engine_HudLayout.CanvasExtent(new Vector2(Engine_HudLayout.DesignWidth, Engine_HudLayout.DesignHeight)).X;
 
 
     /// <summary>
@@ -2433,7 +2629,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         Engine_UiBindings? bindings = Bindings;
-        var wrapBox = new Vector2(TopBoxWrapWidth, 0f);
+        var wrapBox = new Vector2(
+            Engine_UiTopBoxLayout.WrapWidthIn(TopBoxWrapWidth, SeatFrame.Extent.X, WideCanvasWidth), 0f);
         foreach ((MeshInstance3D label, int ordinal) in built.LiveTextNodes)
         {
             if (!GodotObject.IsInstanceValid(label) ||
@@ -2611,6 +2808,108 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// The screen bounds of every drawn mesh under a node, and the nearest depth among them —
     /// <see cref="TextBounds"/> answers for one label, and this widget is a subtree of art.
     /// </summary>
+    /// <summary>
+    /// A seated view of a title that keeps to its seat (<see cref="Engine_HudLayout.KeepsToSeat"/>)
+    /// draws nothing outside its half: the half's rect, in world space, is written as `seat_rect` on
+    /// every UI material under the view (each made the view's own first, so player one's view and
+    /// player two's never share the write). Written when the rect changes and after a rebuild; a text
+    /// re-mesh carries it (Engine_UiTheme). Back on the whole window the rect is unbounded again.
+    /// </summary>
+    private void KeepToSeat(Engine_UiSeats.Frame frame)
+    {
+        Vector4? want = null;
+        if (!frame.IsWhole && Engine_HudLayout.KeepsToSeat)
+        {
+            Transform3D parent = GetParent() is Node3D above ? above.GlobalTransform : Transform3D.Identity;
+            Vector2 half = frame.Extent * frame.Scale * 0.5f;
+            Vector3 a = parent * new Vector3(frame.Centre.X - half.X, frame.Centre.Y - half.Y, 0f);
+            Vector3 b = parent * new Vector3(frame.Centre.X + half.X, frame.Centre.Y + half.Y, 0f);
+            want = new Vector4(Mathf.Min(a.X, b.X), Mathf.Min(a.Y, b.Y), Mathf.Max(a.X, b.X), Mathf.Max(a.Y, b.Y));
+        }
+
+        if (want == _seatRect && (want is null || _seatRectBuild == _builds))
+        {
+            return;
+        }
+
+        int painted = PaintSeatRect(this, want ?? Unbounded);
+        if (want is { } rect && _seatRect is null)
+        {
+            GD.Print($"{Tag} kept to its seat: {painted} UI material(s) clipped to " +
+                $"({rect.X:0},{rect.Y:0})..({rect.Z:0},{rect.W:0})");
+        }
+
+        _seatRect = want;
+        _seatRectBuild = _builds;
+    }
+
+    /// <summary>
+    /// A label this view re-meshed after it was seated keeps to the seat. The theme carries `seat_rect` from the
+    /// material it replaces, but a label emptied to no glyphs has no material (DriveText, `Engine_UiTheme.SetMeshText`
+    /// with an empty string), so its next string starts unbounded; and <see cref="KeepToSeat"/> repaints only on a
+    /// new rect or a rebuild. Painted again here, with the label's inline icons. Inert while unseated.
+    /// </summary>
+    private void KeepReMeshedToSeat(MeshInstance3D label)
+    {
+        if (_seatRect is { } seat)
+        {
+            PaintSeatRect(label, seat);
+        }
+    }
+
+    /// <summary>Writes `seat_rect` on every UI material under <paramref name="node"/>; how many took it.</summary>
+    private static int PaintSeatRect(Node node, Vector4 rect)
+    {
+        int painted = 0;
+        if (node is MeshInstance3D mesh && mesh.MaterialOverride is ShaderMaterial existing &&
+            Engine_UiSceneBuilder.IsUiShader(existing.Shader))
+        {
+            Variant current = existing.GetShaderParameter(SeatRectName);
+            bool same = current.VariantType == Variant.Type.Vector4
+                ? current.AsVector4().IsEqualApprox(rect)
+                : rect == Unbounded;
+            if (!same && Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh) is { } own)
+            {
+                own.SetShaderParameter(SeatRectName, rect);
+            }
+
+            ++painted;
+        }
+
+        for (int i = 0, count = node.GetChildCount(); i < count; ++i)
+        {
+            painted += PaintSeatRect(node.GetChild(i), rect);
+        }
+
+        return painted;
+    }
+
+    /// <summary>
+    /// For the group report only: the union of the drawn meshes <see cref="SubtreeBounds"/> leaves out as
+    /// containers (wider than half the design box), so a group whose only art is screen-sized — the credits'
+    /// `Background` (13 x 8) and `credits_logos` (10.24 x 5.12) — is not reported as not drawn. Null when there is
+    /// none, or when every such mesh is culled (`Layers` 0).
+    /// </summary>
+    private static Rect2? ScreenSizedArt(Node node)
+    {
+        Rect2? bounds = null;
+        if (node is MeshInstance3D mesh && mesh.Mesh is not null && mesh.Layers != 0u && mesh.IsVisibleInTree())
+        {
+            Aabb box = mesh.GlobalTransform * mesh.Mesh.GetAabb();
+            if (box.Size.X > Engine_HudLayout.DesignWidth * 0.5f || box.Size.Y > Engine_HudLayout.DesignHeight * 0.5f)
+            {
+                bounds = new Rect2(box.Position.X, box.Position.Y, box.Size.X, box.Size.Y);
+            }
+        }
+
+        for (int i = 0, count = node.GetChildCount(); i < count; i++)
+        {
+            bounds = Union(bounds, ScreenSizedArt(node.GetChild(i)));
+        }
+
+        return bounds;
+    }
+
     private static Rect2? SubtreeBounds(Node node, ref float behind)
     {
         Rect2? bounds = null;
@@ -3168,13 +3467,32 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 continue;
             }
 
+            // The drawn labels only (TextBounds): a culled label holds its string and its mesh and is not on screen.
             Aabb? bounds = null;
-            foreach ((MeshInstance3D label, int _) in built.LiveTextNodes)
+            var labels = new List<string>();
+            foreach ((MeshInstance3D label, int ordinal) in built.LiveTextNodes)
             {
-                if (GodotObject.IsInstanceValid(label) && label.Mesh is not null && label.IsVisibleInTree())
+                if (!GodotObject.IsInstanceValid(label))
+                {
+                    continue;
+                }
+
+                bool drawn = TextBounds(label) is not null;
+                if (drawn)
                 {
                     Aabb box = label.GlobalTransform * label.Mesh.GetAabb();
                     bounds = bounds is null ? box : bounds.Value.Merge(box);
+                }
+
+                if (label.Mesh is not null)
+                {
+                    string opacity = label.MaterialOverride is ShaderMaterial m &&
+                        m.GetShaderParameter(OpacityParameter) is { VariantType: Variant.Type.Float } op
+                        ? op.AsSingle().ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+                        : "unset";
+                    labels.Add($"#{ordinal} {TextBindingName(Bindings, ordinal)} {(drawn ? "drawn" : "not drawn")} " +
+                        $"layers={label.Layers} opacity={opacity} " +
+                        $"inTree={label.IsVisibleInTree()}");
                 }
             }
 
@@ -3192,6 +3510,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 ["scale"] = new[] { built.Node.Scale.X, built.Node.Scale.Y },
                 ["textBounds"] = bounds is { } b ? new[] { b.Position.X, b.Position.Y, b.Size.X, b.Size.Y } : null,
                 ["texts"] = texts,
+                ["labels"] = labels,
                 ["children"] = built.Node.GetChildCount(),
                 ["tracks"] = DescribeTracks(built),
             });
@@ -3235,6 +3554,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
     	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("hudview");
+        using Engine_UiKeyGlyphs.SurfaceScope glyphs = Engine_UiKeyGlyphs.Surface(GlyphSurface);
 
         // A bisect lever, like `render lights=` and `render entities=`: switching the walk off
         // separates its cost from the render queue behind it, which the phase timer cannot.
@@ -3252,6 +3572,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             Transform = frame.IsWhole ? Transform3D.Identity : frame.Transform(0f);
             _seated = !frame.IsWhole;
         }
+
+        KeepToSeat(frame);
 
         if (_modPieces is not null)
         {
@@ -3274,9 +3596,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // running pulser, an active expression pip): the guest publishes per HF tick, and the walk
         // below crosses into every piece's node.
         // A resized window re-places every piece even while the guest is not stepping.
-        if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking &&
+        if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking && !_lifting &&
             ExpressionPip == _placedPip &&
-            Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame &&
+            Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame && NoticeSeat == _placedNotice &&
+            JobPlayer == _placedJob &&
             (Seat == Engine_UiSeats.Seat.Whole ||
                 (Suppressed == _placedSuppressed && ExpressionPlayers == _placedExpression)))
         {
@@ -3289,6 +3612,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _placedWindow = Window;
         _placedSeat = Seat;
         _placedFrame = frame;
+        _placedNotice = NoticeSeat;
+        _placedJob = JobPlayer;
         _placedSuppressed = Suppressed;
         _placedExpression = ExpressionPlayers;
         _placedPip = ExpressionPip;
@@ -3313,11 +3638,27 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         Vector2 extent = frame.Extent;
         float scale = Engine_HudLayout.Scale(extent);
 
+        // PLAYER TWO'S HALF OF A SIDE-BY-SIDE SPLIT MIRRORS PLAYER ONE'S (Engine_HudLayout.MirrorsSeat).
+        bool mirrored = Engine_HudLayout.MirrorsSeat(Seat) && !frame.IsWhole;
+        if (mirrored)
+        {
+            MirrorShifts(extent, scale);
+        }
+
+        // A mod's own pieces stand down while this view's player is in a cutscene (Engine_HudCutscene).
+        bool modsDown = Engine_HudCutscene.HidesMods(ForPlayerTwo ? 2 : 1);
+        if (_modPieces is not null)
+        {
+            _modPieces.Mirrored = mirrored;
+            _modPieces.Visible = !modsDown;
+        }
+
         // Counted over this pass; reset here rather than beside the report, which would zero them
         // before they are read.
         _hiddenByState = 0;
         _hiddenByValue = 0;
         _hiddenByDrive = 0;
+        _hiddenByFade = 0;
         _why.Clear();
         _culprits.Clear();
         _coloured.Clear();
@@ -3353,6 +3694,16 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             // Another seat's piece: player two's health in player one's half, or the reverse.
             if (!Admits(built.Rules))
+            {
+                built.Node.Visible = false;
+                continue;
+            }
+
+            // A mod's copy stands down while its player is in a cutscene; the piece it copies keeps the guest's show.
+            if (built.Origin is not null &&
+                (ForPlayerTwo || Engine_HudLayout.OwnerOf(built.Rules) == Engine_UiSeats.Seat.PlayerTwo
+                    ? Engine_HudCutscene.HidesMods(2)
+                    : modsDown))
             {
                 built.Node.Visible = false;
                 continue;
@@ -3478,13 +3829,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     if (GodotObject.IsInstanceValid(label))
                     {
                         Theme.SetMeshText(label, live);
+                        KeepReMeshedToSeat(label);
                     }
                 }
             }
 
             Engine_UiCloneBinding.Lap(ref TicksTexts, ref mark);
 
-            Vector2 at = Engine_HudLayout.Place(built.Piece, extent);
+            // A half places a piece as the title says a half does (Engine_HudLayout.SeatedPiece); the whole
+            // window as it is.
+            Vector2 at = Engine_HudLayout.Place(
+                Seat == Engine_UiSeats.Seat.Whole ? built.Piece : Engine_HudLayout.SeatedPiece(built.Piece), extent);
 
             // The guest's own move of a piece root. A layout offset derives from the authored
             // canvas position, but the guest restates a root's position (quest text, the health
@@ -3509,6 +3864,47 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 at.X += _centreDelta * scale;
             }
 
+            // A ONCE-FOR-THE-WINDOW PIECE (the one top-centre notification, the boss bar) on a split screen is placed on
+            // the WHOLE window, where the
+            // shared screen has it (Engine_HudLayout.AdmitsOnce: only player one's view draws it), and
+            // drawn at the whole window's scale: splitting the screen does not move it.
+            float drawScale = scale;
+            if (!frame.IsWhole && Engine_HudLayout.OnceForTheWindow(built.Rules) && OnceSeat(built.Rules) == 0)
+            {
+                Vector2 window = Engine_HudLayout.CanvasExtent(Window);
+                float windowScale = Engine_HudLayout.Scale(window);
+                at = frame.FromCanvas(Engine_HudLayout.Place(built.Piece, window) + (StatedDelta(built) * windowScale));
+                drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
+            }
+
+            // A TEXT BOX GODOT LAYS (the subtitle, the counters): painted and placed after the walk, as one block
+            // (LayTextBlocks); the walk only gates it.
+            bool member = TextBlockOf(built.Rules) is not null;
+
+            // A piece the original raised above the subtitle box stands raised past the block while it would meet it.
+            at.Y += built.Lift;
+
+            // A MIRRORED HALF: a side-anchored piece ends as far from the right edge as player one's
+            // starts from the left. A readout or column is its mirror image (Turns: the art turned over,
+            // so a bar fills from the outer edge toward the middle) with its pictures read upright in
+            // their mirrored places (SetUpright); the d-pad and the other pieces that
+            // keep their parts' order move as one block with their anchor-mates (MirrorShifts).
+            bool turned = false;
+            if (mirrored && Engine_HudLayout.SideAnchored(built.Piece))
+            {
+                if (Turns(built))
+                {
+                    at.X = -at.X;
+                    turned = true;
+                }
+                else if (_mirrorShift.TryGetValue(AnchorKey(built.Piece), out float shift))
+                {
+                    at.X += shift;
+                }
+            }
+
+            SetUpright(built, turned);
+
             // The canvas factor multiplies the authored size, never replaces it. Composed from
             // the remembered basis rather than accumulated onto the live one, so the write stays
             // absolute across frames.
@@ -3518,8 +3914,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // so a write walks the piece's subtree and restates every instance under it to the
             // renderer. A bar places its own origin, in DriveBar.
             Transform3D standing = built.Node.Transform;
+            Basis drawn = built.Authored.Scaled(new Vector3(drawScale * built.ExtraScale, drawScale * built.ExtraScale, 1f));
             var placed = new Transform3D(
-                built.Authored.Scaled(new Vector3(scale * built.ExtraScale, scale * built.ExtraScale, 1f)),
+                turned ? MirrorX * drawn : drawn,
                 built.Piece.Driven == Engine_HudLayout.Drive.Bar && built.Tracks.Count == 0
                     ? standing.Origin
                     : new Vector3(at.X, at.Y, built.Piece.Depth));
@@ -3528,7 +3925,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // position, were three restatements a walk of a bar that had not moved).
             bool barHeld = built.Piece.Driven == Engine_HudLayout.Drive.Bar && built.Tracks.Count == 0 &&
                 built.LastBar is { } lastBar && lastBar.From == placed && lastBar.To == standing;
-            if (placed != standing && !barHeld)
+            if (placed != standing && !barHeld && !member)
             {
                 built.Node.Transform = placed;
             }
@@ -3556,11 +3953,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     break;
 
                 case Engine_HudLayout.Drive.Bar:
-                    DriveBar(built, at, scale, placed, standing, barHeld);
+                    DriveBar(built, at, drawScale, placed, standing, barHeld);
                     break;
 
-                case Engine_HudLayout.Drive.Text:
+                case Engine_HudLayout.Drive.Text when !member:
                     DriveText(built);
+                    break;
+
+                // A text box's member is painted with its box (LayTextBlocks).
+                case Engine_HudLayout.Drive.Text:
                     break;
 
                 default:
@@ -3582,6 +3983,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 if (_explain)
                 {
                     Note(built, $"the drive found no value for '{built.Piece.Value}'");
+                }
+            }
+
+            // Up, and nothing of it drawn: every mesh its binding holds is culled at opacity 0 — a
+            // stated fade below its root (Engine_HudOnScreen). Not on screen, so not in the visible line.
+            else if (Engine_HudOnScreen.FadedOut(built.Node.Visible, built.Binding.MeshCount, built.Binding.LitCount))
+            {
+                ++_hiddenByFade;
+                if (_explain)
+                {
+                    Note(built, $"up, every one of its {built.Binding.MeshCount} mesh(es) faded to opacity 0 below its root");
                 }
             }
         }
@@ -3622,15 +4034,20 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             GD.Print($"{Layout.Describe(extent)}; {Values.Describe(wanted)}");
         }
 
+        LayTextBlocks(frame);
+
         DrawModernPanels();
 
+        RaiseRiders((float)delta, extent);
+
         // Who is on screen, named by id on change; the names are gathered only when the key
-        // moves.
+        // moves. On screen is the node standing AND something of it drawn (OnScreen): a piece faded
+        // to nothing below its root is counted apart, in the hidden line.
         long visibleKey = 17L;
         int visibleCount = 0;
         foreach (Built built in _built)
         {
-            if (built.Node.Visible)
+            if (OnScreen(built))
             {
                 ++visibleCount;
                 visibleKey = (visibleKey * 1000003L) ^ built.Piece.Id.GetHashCode();
@@ -3643,7 +4060,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             var visible = new List<string>(visibleCount);
             foreach (Built built in _built)
             {
-                if (built.Node.Visible)
+                if (OnScreen(built))
                 {
                     visible.Add(built.Piece.Id);
                 }
@@ -3663,7 +4080,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // host-side, and the count alone cannot tell a parked element from a broken join.
             GD.Print($"{Tag} hidden — {_hiddenByState} by the guest's element state, " +
                 $"{_hiddenByValue} by an unpublished channel before the drive (should be 0), " +
-                $"{_hiddenByDrive} by the drive itself; " +
+                $"{_hiddenByDrive} by the drive itself, " +
+                $"{_hiddenByFade} up but faded to opacity 0 below their root; " +
                 $"{(_why.Count < WhyCap ? "all" : $"first {WhyCap}")} {_why.Count}: " +
                 string.Join("  ", _why));
 
@@ -3701,6 +4119,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// side to stacked moves the half without changing the seat or the window.</summary>
     private Engine_UiSeats.Frame _placedFrame;
 
+    private int _placedNotice;
+    private int _placedJob;
+
     private bool _placedSuppressed;
 
     private int _placedExpression = 1;
@@ -3714,6 +4135,27 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// restates <see cref="Node3D.Visible"/> every guest frame, so a bare hide does not hold.</summary>
     public bool Suppressed { get; set; }
 
+    /// <summary>
+    /// Parks the view (suppressed, not processed, hidden this frame) or brings it back (processed;
+    /// its next walk restates <see cref="Node3D.Visible"/>). The walk is the only writer of
+    /// <see cref="Node3D.Visible"/>, so a view whose processing stops must be hidden here: player
+    /// two's half when the screen stops being split keeps nothing it drew.
+    /// </summary>
+    public void Park(bool parked)
+    {
+        Suppressed = parked;
+        ProcessModeEnum mode = parked ? ProcessModeEnum.Disabled : ProcessModeEnum.Inherit;
+        if (ProcessMode != mode)
+        {
+            ProcessMode = mode;
+        }
+
+        if (parked && Visible)
+        {
+            Visible = false;
+        }
+    }
+
     private readonly List<Engine_HudValues.Handle> _wanted = new();
 
     /// <summary>Why the hidden pieces are hidden, counted over the last pass.</summary>
@@ -3722,6 +4164,123 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private int _hiddenByValue;
 
     private int _hiddenByDrive;
+
+    /// <summary>Pieces whose node stands with every mesh faded to opacity 0 (<see cref="Engine_HudOnScreen.FadedOut"/>).</summary>
+    private int _hiddenByFade;
+
+    /// <summary>The report's "on screen": the node stands and something of it is drawn (<see cref="Engine_HudOnScreen.Shows"/>).</summary>
+    private static bool OnScreen(Built built) =>
+        Engine_HudOnScreen.Shows(built.Node.Visible, built.Binding.MeshCount, built.Binding.LitCount);
+
+    /// <summary>A turn about the vertical axis: a mirrored half's readouts are player one's turned over.</summary>
+    private static readonly Basis MirrorX = Basis.Identity.Scaled(new Vector3(-1f, 1f, 1f));
+
+    /// <summary>Per anchor, how far a mirrored half moves its reading-order pieces this pass (<see cref="MirrorShifts"/>).</summary>
+    private readonly Dictionary<(float X, float Y), float> _mirrorShift = new();
+
+    private static (float X, float Y) AnchorKey(Engine_HudLayout.Piece piece) => (piece.Anchor.X, piece.Anchor.Y);
+
+    /// <summary>
+    /// A side-anchored piece a mirrored half turns over: a group cut from the file (a readout, the spells
+    /// column) or a mod's copy of one, unless the title keeps its parts' order (the d-pad) or it holds text.
+    /// </summary>
+    private static bool Turns(Built built) =>
+        Engine_HudLayout.Turns(built.Rules.Id, Engine_HudLayout.KeepsReadingOrder(built.Rules), built.HoldsText);
+
+    private static readonly StringName FlipUName = "flip_u";
+
+    /// <summary>
+    /// A turned piece's pictures read upright (<see cref="Engine_HudLayout.ReadsUpright"/>): each quad under
+    /// an upright element keeps the place the turn gives it and has its art read across the other way, so
+    /// only its position is mirrored. Written when the turn changes, on each quad's own material.
+    /// </summary>
+    private static void SetUpright(Built built, bool turned)
+    {
+        if (built.UprightFlipped == turned || (!turned && built.Upright is null))
+        {
+            return;
+        }
+
+        if (built.Upright is null)
+        {
+            built.Upright = new List<Node3D>();
+            CollectUpright(built.Node, built.Upright);
+            if (built.IconNode is { } icon && GodotObject.IsInstanceValid(icon) &&
+                !built.Upright.Exists(found => found == icon || found.IsAncestorOf(icon)))
+            {
+                built.Upright.Add(icon);
+            }
+        }
+
+        built.UprightFlipped = turned;
+        foreach (Node3D element in built.Upright)
+        {
+            if (GodotObject.IsInstanceValid(element))
+            {
+                FlipQuads(element, turned);
+            }
+        }
+    }
+
+    private static void CollectUpright(Node node, List<Node3D> found)
+    {
+        for (int i = 0, count = node.GetChildCount(); i < count; ++i)
+        {
+            Node child = node.GetChild(i);
+            if (child is Node3D element && Engine_HudLayout.ReadsUpright(element.Name))
+            {
+                found.Add(element);
+                continue;
+            }
+
+            CollectUpright(child, found);
+        }
+    }
+
+    private static void FlipQuads(Node node, bool flipped)
+    {
+        if (node is MeshInstance3D mesh && Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh) is { } material)
+        {
+            material.SetShaderParameter(FlipUName, flipped);
+        }
+
+        for (int i = 0, count = node.GetChildCount(); i < count; ++i)
+        {
+            FlipQuads(node.GetChild(i), flipped);
+        }
+    }
+
+    /// <summary>
+    /// The block shift of every anchor's reading-order pieces in a mirrored half: their joint span as
+    /// built, at this pass's places, reflected across the half's centre line (Engine_HudLayout.Reflect) —
+    /// so the d-pad cluster lands at the right edge as far in as player one's stands from the left, its
+    /// slots in their order. From the built art span, not the drawn one: nothing in such a block fills.
+    /// </summary>
+    private void MirrorShifts(Vector2 extent, float scale)
+    {
+        _mirrorShift.Clear();
+        var spans = new Dictionary<(float X, float Y), (float Left, float Right)>();
+        foreach (Built built in _built)
+        {
+            if (built.StandsIn || !Engine_HudLayout.SideAnchored(built.Piece) || Turns(built) || !Admits(built.Rules))
+            {
+                continue;
+            }
+
+            float x = Engine_HudLayout.Place(Engine_HudLayout.SeatedPiece(built.Piece), extent).X;
+            float k = scale * built.ExtraScale;
+            (float X, float Y) key = AnchorKey(built.Piece);
+            (float left, float right) = (x + (built.ArtLeft * k), x + (built.ArtRight * k));
+            spans[key] = spans.TryGetValue(key, out var seen)
+                ? (Mathf.Min(seen.Left, left), Mathf.Max(seen.Right, right))
+                : (left, right);
+        }
+
+        foreach (((float X, float Y) key, (float left, float right)) in spans)
+        {
+            _mirrorShift[key] = Engine_HudLayout.Reflect(left, right - left) - left;
+        }
+    }
 
     /// <summary>A sample of hidden pieces with the reason, capped.</summary>
     private readonly List<string> _why = new();
@@ -3983,6 +4542,331 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             horizontalAlign: record?.HorzAlign ?? 0, verticalAlign: record?.VertAlign ?? 1,
             boxWidth: record?.BoxWidth ?? 0f, boxHeight: record?.BoxHeight ?? 0f,
             wrapMode: record?.WrapMode ?? 0);
+
+        KeepReMeshedToSeat(label);
+    }
+
+    /// <summary>The text box this view lays <paramref name="piece"/> in, or null: the title's rule, in a title that draws its own text-box art.</summary>
+    private Engine_HudTextBlock.Rule? TextBlockOf(Engine_HudLayout.Piece piece) =>
+        AuthoredTextBoxPanels ? null : Engine_HudLayout.TextBlock(piece);
+
+    /// <summary>One block's members this walk, reused across walks.</summary>
+    private readonly List<Built> _blockMembers = new();
+    private readonly List<string> _blockTexts = new();
+    private readonly List<float?> _blockStated = new();
+
+    /// <summary>The rect each laid block stands in now, this view's canvas units, by rule name — a later block clears an earlier one.</summary>
+    private readonly Dictionary<string, Rect2> _blockRects = new();
+
+    /// <summary>What each block last reported (the `[hud-textblock]` line), by rule name.</summary>
+    private readonly Dictionary<string, string> _blockReports = new();
+
+    /// <summary>
+    /// THE TEXT BOXES GODOT LAYS (Engine_HudTextBlock), after the walk has gated their pieces: for each rule, its members
+    /// drawn now in the guest's order (Engine_HudTextBlock.Order, by the line heights the guest stated), each text with
+    /// the guest's wrap breaks joined (Reflow), one measure for the block (Lay over all of them), each member painted at
+    /// it and stacked from the block's bottom up — left edges together at a right corner, centred at the bottom centre —
+    /// with the block placed at its rule's corner of the view (the whole window for a box of the window's). A block that
+    /// would meet one laid before it (the counters a subtitle, on a narrow screen or a split half) is raised past it.
+    /// </summary>
+    private void LayTextBlocks(Engine_UiSeats.Frame frame)
+    {
+        _blockRects.Clear();
+        if (AuthoredTextBoxPanels || Theme is null)
+        {
+            return;
+        }
+
+        foreach (Engine_HudTextBlock.Rule rule in new[] { Engine_HudTextBlock.Subtitle, Engine_HudTextBlock.Corner })
+        {
+            _blockMembers.Clear();
+            _blockTexts.Clear();
+            _blockStated.Clear();
+            foreach (Built built in _built)
+            {
+                if (!ReferenceEquals(TextBlockOf(built.Rules), rule) || !built.Node.Visible || built.Node is not MeshInstance3D)
+                {
+                    continue;
+                }
+
+                string text = Engine_HudTextBlock.Reflow(Values.Text(built.Value) ?? string.Empty);
+                if (text.Length == 0)
+                {
+                    PaintBlockMember(built, string.Empty, 0f);
+                    continue;
+                }
+
+                _blockMembers.Add(built);
+                _blockTexts.Add(text);
+                _blockStated.Add(StatedLineY(built));
+            }
+
+            if (_blockMembers.Count != 0)
+            {
+                LayBlock(rule, frame);
+            }
+        }
+    }
+
+    /// <summary>One block's members (gathered by <see cref="LayTextBlocks"/>) measured, painted and placed.</summary>
+    private void LayBlock(Engine_HudTextBlock.Rule rule, Engine_UiSeats.Frame frame)
+    {
+        // The view it stands in: the whole window for a box of the window's, else this view's seat.
+        Vector2 extent = rule.OnceForTheWindow || frame.IsWhole ? Engine_HudLayout.CanvasExtent(Window) : frame.Extent;
+        float unit = Engine_HudLayout.Scale(extent);
+        float drawScale = rule.OnceForTheWindow && !frame.IsWhole ? (frame.Scale > 0f ? unit / frame.Scale : unit) : unit;
+
+        List<int> order = Engine_HudTextBlock.Order(_blockStated);
+        var sizes = new int[_blockMembers.Count];
+        var colours = new Color[_blockMembers.Count];
+        float authored = 1f;
+        for (int i = 0; i < _blockMembers.Count; i++)
+        {
+            UiText? record = RecordOf(_blockMembers[i]);
+            sizes[i] = record?.Size is > 0 and var stated ? stated : TextSize;
+            colours[i] = record is not null ? new Color(record.R, record.G, record.B, 1f) : new Color(1f, 224f / 255f, 128f / 255f, 1f);
+            authored = Mathf.Max(authored, _blockMembers[i].Authored.X.Length());
+        }
+
+        // The view in the labels' own units: an element authored at another scale draws its text that much larger.
+        // Measured only when the texts or the view change: the walk runs on every guest frame.
+        Engine_UiTheme theme = Theme!;
+        Vector2 view = extent / Mathf.Max(unit * authored, 0.0001f);
+        string key = $"{view.X:0.#}|{view.Y:0.#}|{string.Join('\u001f', _blockTexts)}|{string.Join(',', sizes)}";
+        if (!_blockLaid.TryGetValue(rule.Name, out (string Key, Engine_HudTextBlock.Laid Laid) known) || known.Key != key)
+        {
+            known = (key, LayMeasured(rule, view, sizes, theme));
+            _blockLaid[rule.Name] = known;
+        }
+
+        Engine_HudTextBlock.Laid laid = known.Laid;
+        for (int i = 0; i < _blockMembers.Count; i++)
+        {
+            PaintBlockMember(_blockMembers[i], _blockTexts[i], laid.WrapWidth, sizes[i], colours[i]);
+        }
+
+        // The block's size in canvas units, from the glyph meshes as painted.
+        float blockWidth = 0f, blockHeight = 0f;
+        foreach (Built member in _blockMembers)
+        {
+            if (member.Node is MeshInstance3D { Mesh: { } mesh })
+            {
+                Aabb box = mesh.GetAabb();
+                blockWidth = Mathf.Max(blockWidth, box.Size.X * member.Authored.X.Length() * unit);
+                blockHeight += box.Size.Y * member.Authored.Y.Length() * unit;
+            }
+        }
+
+        // Clear of the blocks laid before it, compared in this view's own canvas (a box of the window's is laid in the
+        // window's, a half's own box in the half's).
+        Vector2 corner = Engine_HudTextBlock.Place(rule, extent, new Vector2(blockWidth, blockHeight));
+        bool onWindow = rule.OnceForTheWindow && !frame.IsWhole;
+
+        // A MIRRORED HALF (Engine_HudLayout.MirrorsSeat) holds a box of its own at the mirrored corner: the counters at
+        // player two's bottom left as player one's stand at the bottom right. The lines keep their reading order.
+        if (!onWindow && !frame.IsWhole && rule.At == Engine_HudTextBlock.Anchor.BottomRight && Engine_HudLayout.MirrorsSeat(Seat))
+        {
+            corner.X = Engine_HudLayout.Reflect(corner.X, blockWidth);
+        }
+
+        float toLocal = onWindow && frame.Scale > 0f ? 1f / frame.Scale : 1f;
+        Rect2 InView(Vector2 at) => new(onWindow ? frame.FromCanvas(at) : at, new Vector2(blockWidth, blockHeight) * toLocal);
+        foreach (Rect2 before in _blockRects.Values)
+        {
+            corner.Y += Engine_HudTextBlock.Lift(InView(corner), before, Engine_HudTextBlock.ClearGap * frame.Extent.Y) / toLocal;
+        }
+
+        _blockRects[rule.Name] = InView(corner);
+
+        // Stacked from the bottom: the last line in the guest's order lowest.
+        float y = corner.Y;
+        for (int k = order.Count - 1; k >= 0; k--)
+        {
+            Built member = _blockMembers[order[k]];
+            if (member.Node is not MeshInstance3D { Mesh: { } mesh })
+            {
+                continue;
+            }
+
+            // In the block's canvas (the window's for a box of the window's), then into this view's own.
+            Basis drawn = member.Authored.Scaled(new Vector3(unit * member.ExtraScale, unit * member.ExtraScale, 1f));
+            Aabb box = mesh.GetAabb();
+            Vector3 low = drawn * new Vector3(
+                rule.At == Engine_HudTextBlock.Anchor.BottomCentre ? box.Position.X + (box.Size.X * 0.5f) : box.Position.X,
+                box.Position.Y, 0f);
+            float x = rule.At == Engine_HudTextBlock.Anchor.BottomCentre ? 0f : corner.X;
+            var at = new Vector2(x - low.X, y - low.Y);
+            Basis basis = drawn;
+            if (rule.OnceForTheWindow && !frame.IsWhole)
+            {
+                at = frame.FromCanvas(at);
+                basis = member.Authored.Scaled(new Vector3(drawScale * member.ExtraScale, drawScale * member.ExtraScale, 1f));
+            }
+
+            var placed = new Transform3D(basis, new Vector3(at.X, at.Y, member.Piece.Depth));
+            if (member.Node.Transform != placed)
+            {
+                member.Node.Transform = placed;
+            }
+
+            y += (drawn * new Vector3(0f, box.Size.Y, 0f)).Y;
+        }
+
+        string report = $"{_blockMembers.Count} item(s), {laid.Rows} row(s) at {laid.WrapWidth:0} of {view.X:0} units, " +
+            $"block {blockWidth:0}x{blockHeight:0} at ({corner.X:0},{corner.Y:0})";
+        if (!_blockReports.TryGetValue(rule.Name, out string? said) || said != report)
+        {
+            _blockReports[rule.Name] = report;
+            GD.Print($"[hud-textblock] {rule.Name}: {report}");
+        }
+    }
+
+    /// <summary>A block's measure: <see cref="Engine_HudTextBlock.Lay"/> over every member's text, each at its own size.</summary>
+    private Engine_HudTextBlock.Laid LayMeasured(Engine_HudTextBlock.Rule rule, Vector2 view, int[] sizes, Engine_UiTheme theme) =>
+        Engine_HudTextBlock.Lay(view, sizes[0], _blockTexts.Count, rule, width =>
+        {
+            int rows = 0;
+            float widest = 0f, height = 0f;
+            for (int i = 0; i < _blockTexts.Count; i++)
+            {
+                (int r, float w, float h) = theme.Measure(_blockTexts[i], sizes[i], width, 1);
+                rows += r;
+                widest = Mathf.Max(widest, w);
+                height += h;
+            }
+
+            return (rows, widest, height);
+        });
+
+    /// <summary>Each block's last measure and what it was measured from, by rule name.</summary>
+    private readonly Dictionary<string, (string Key, Engine_HudTextBlock.Laid Laid)> _blockLaid = new();
+
+    /// <summary>A text piece's `.fac` record (size, colour, alignment), or null.</summary>
+    private UiText? RecordOf(Built built) =>
+        Screen is { } doc && built.Piece.ElementOrdinal >= 0 && built.Piece.ElementOrdinal < doc.Nodes.Length
+            ? doc.Nodes[built.Piece.ElementOrdinal].Text
+            : null;
+
+    /// <summary>
+    /// The height the guest stated for a member's line (the fit's `sub_824251E0` per line, Engine_UiTextBoxFit), as its
+    /// root's authored height plus the stated move, or null when it has stated none: the members' order.
+    /// </summary>
+    private float? StatedLineY(Built built)
+    {
+        int ordinal = built.StateOrdinal;
+        if (LiveTransform is null || ordinal < 0 || ordinal >= LiveTransform.Count ||
+            LiveTransform[ordinal] is not { } stated || stated.Length < 2 || stated[1] is null)
+        {
+            return null;
+        }
+
+        return StatedDelta(built).Y;
+    }
+
+    /// <summary>
+    /// Paints one member's text at the block's measure, only when the text or the measure changed; an empty text
+    /// clears the label. Size, colour and the rows' alignment are the record's.
+    /// </summary>
+    private void PaintBlockMember(Built built, string text, float wrap, int size = TextSize, Color colour = default)
+    {
+        if (built.Node is not MeshInstance3D label || Theme is null)
+        {
+            return;
+        }
+
+        if (text == built.Shown && Mathf.IsEqualApprox(wrap, built.BlockWrap))
+        {
+            return;
+        }
+
+        built.Shown = text;
+        built.BlockWrap = wrap;
+        if (text.Length == 0)
+        {
+            label.Mesh = null;
+            label.MaterialOverride = null;
+            Engine_UiCloneBinding.NoteMaterialCleared();
+            return;
+        }
+
+        // Every re-mesh keeps to the seat (KeepReMeshedToSeat below), as DriveText's does.
+        UiText? record = RecordOf(built);
+        Engine_UiTheme theme = Theme;
+        theme.Paint(
+            label, text, size, colour,
+            horizontalAlign: record?.HorzAlign ?? 0, verticalAlign: record?.VertAlign ?? 1,
+            boxWidth: wrap, boxHeight: 0f, wrapMode: 1);
+        KeepReMeshedToSeat(label);
+    }
+
+    /// <summary>Whether a piece riding the subtitle is still easing to its place: the walk runs on until it settles.</summary>
+    private bool _lifting;
+
+    /// <summary>How fast a raised piece eases to its place, per second.</summary>
+    private const float LiftEase = 12f;
+
+    /// <summary>
+    /// THE PIECES THAT RIDE THE SUBTITLE (<see cref="Engine_HudLayout.RidesSubtitle"/>): each is raised straight up past
+    /// the subtitle block's backdrop, a gap beyond, while it would meet it, and eases back down when the line goes
+    /// (<see cref="Engine_HudTextBlock.Lift"/>).
+    /// </summary>
+    private void RaiseRiders(float delta, Vector2 extent)
+    {
+        _lifting = false;
+        Rect2? block = SubtitleBlock();
+        foreach (Built built in _built)
+        {
+            if (!Engine_HudLayout.RidesSubtitle(built.Rules))
+            {
+                continue;
+            }
+
+            float target = 0f;
+            if (block is { } blocked && built.Node.Visible && LocalBounds(built.Node) is { } now)
+            {
+                var rest = new Rect2(now.Position.X, now.Position.Y - built.Lift, now.Size.X, now.Size.Y);
+                target = Engine_HudTextBlock.Lift(rest, blocked, Engine_HudTextBlock.ClearGap * extent.Y);
+            }
+
+            float next = !built.Node.Visible ? target : Engine_HudTextBlock.Ease(built.Lift, target, delta, LiftEase);
+            if (next != built.Lift)
+            {
+                built.Lift = next;
+                _lifting = true;
+            }
+        }
+    }
+
+    /// <summary>The subtitle block's backdrop as this view draws it now, in this view's canvas units; null with none up.</summary>
+    private Rect2? SubtitleBlock()
+    {
+        foreach (Built built in _built)
+        {
+            if (ReferenceEquals(TextBlockOf(built.Rules), Engine_HudTextBlock.Subtitle) &&
+                _panels.TryGetValue(built.Piece.Id, out Engine_UiRoundedPanel? panel) &&
+                GodotObject.IsInstanceValid(panel) && panel.IsVisibleInTree())
+            {
+                return panel.Mesh is { } mesh ? Local(panel.GlobalTransform * mesh.GetAabb()) : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>What a piece's subtree draws now (<see cref="SubtreeBounds"/>, world space), in this view's canvas units; null for nothing.</summary>
+    private Rect2? LocalBounds(Node3D node)
+    {
+        float behind = 1.5f;
+        return SubtreeBounds(node, ref behind) is { } world
+            ? Local(new Aabb(new Vector3(world.Position.X, world.Position.Y, 0f), new Vector3(world.Size.X, world.Size.Y, 0f)))
+            : null;
+    }
+
+    /// <summary>A world-space box in this view's canvas units (a seat's transform taken off), as a rectangle.</summary>
+    private Rect2? Local(Aabb world)
+    {
+        Aabb box = GlobalTransform.AffineInverse() * world;
+        return box.Size.X > 0f && box.Size.Y > 0f ? new Rect2(box.Position.X, box.Position.Y, box.Size.X, box.Size.Y) : null;
     }
 
     /// <summary>Point size for HUD text, at the layout's reference height.</summary>

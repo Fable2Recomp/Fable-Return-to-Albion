@@ -32,7 +32,7 @@ public static class Engine_UiGuiText
 
 		if (strings is null)
 		{
-			return Engine_UiHostLabels.Resolve(tag);
+			return Refii.Text.Engine_OwnWords.Say(Engine_UiHostLabels.Resolve(tag));
 		}
 
 		if (strings.TryGetString(tag, out string direct))
@@ -48,7 +48,7 @@ public static class Engine_UiGuiText
 			return prefixed;
 		}
 
-		return Engine_UiHostLabels.Resolve(tag);
+		return Refii.Text.Engine_OwnWords.Say(Engine_UiHostLabels.Resolve(tag));
 	}
 
 	/// <summary>The display string, discarding whether it resolved.</summary>

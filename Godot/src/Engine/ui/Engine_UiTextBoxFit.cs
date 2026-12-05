@@ -99,6 +99,53 @@ public static class Engine_UiTextBoxFit
 		return (x, y);
 	}
 
+	/// <summary>
+	/// THE PLACES A SLIDE WRITES, as <see cref="ChainPosition"/>'s per-ordinal statement: an element the
+	/// <paramref name="slide"/> carries a `position.x` / `position.y` command for stands there (the slide's
+	/// write replaces the file's own attribute, as entering the slide does), every other element keeps
+	/// what <paramref name="under"/> states (or the file's). So a page that moves its rows on its slide is
+	/// read where that page stands them, by the one chain rule. A null slide states nothing new.
+	/// </summary>
+	public static System.Func<int, (float? X, float? Y)> SlideStated(BgfSlide? slide, System.Func<int, (float? X, float? Y)>? under)
+	{
+		System.Func<int, (float? X, float? Y)> beneath = under ?? (_ => default);
+		if (slide is null)
+		{
+			return beneath;
+		}
+
+		var moved = new System.Collections.Generic.Dictionary<int, (float? X, float? Y)>();
+		foreach (BgfSlideEntry entry in slide.Entries)
+		{
+			float? x = null, y = null;
+			foreach (BgfAttribute command in entry.Commands ?? System.Array.Empty<BgfAttribute>())
+			{
+				float? value = command.Type == BgfValueType.Float ? command.AsFloat()
+					: command.Type is BgfValueType.Int1 or BgfValueType.Int2 ? command.AsInt()
+					: null;
+				if (command.Id == PositionX)
+				{
+					x = value;
+				}
+				else if (command.Id == PositionY)
+				{
+					y = value;
+				}
+			}
+
+			if (x is not null || y is not null)
+			{
+				moved[entry.ElementOrdinal] = (x, y);
+			}
+		}
+
+		return ordinal =>
+		{
+			(float? X, float? Y) below = beneath(ordinal);
+			return moved.TryGetValue(ordinal, out (float? X, float? Y) on) ? (on.X ?? below.X, on.Y ?? below.Y) : below;
+		};
+	}
+
 	/// <summary>The pivot summed up the chain over the running scale (`sub_82818C30`).</summary>
 	public static (float X, float Y) ChainPivot(Engine_BgfDocument document, int ordinal)
 	{
@@ -210,6 +257,76 @@ public static class Engine_UiTextBoxFit
 		}
 
 		return moved;
+	}
+
+	/// <summary>
+	/// THE BOX'S EXTENT RANGE, as an expandable box calibrates it (Fable 3 `CHUDExpandableBox`
+	/// vf+12, `sub_8227AEB0`): the box element's `scale` multiplied up its chain — every element
+	/// with `scale.x` gives (scale.x, scale.y) (`sub_82876768`, `sub_82876620`) — times 100 (the
+	/// splat at 0x8227AF70), with the box's meter components at time 1000 (both meters at 100,
+	/// 0x8227AF30 / 0x8227AF4C) for the maximum and at 0 for the minimum. The slides play as the
+	/// document plays them (<see cref="Engine_UiSlidePlayback"/>), every component on its slide 1.
+	/// </summary>
+	/// <param name="meters">The ordinals the box's X and Y meter names bind (MeterName `&lt;box&gt;X` / `&lt;box&gt;Y`).</param>
+	public static (float MinX, float MinY, float MaxX, float MaxY) Extents(
+		Engine_UiScreen screen, int box, System.Collections.Generic.IReadOnlyCollection<int> meters)
+	{
+		(float maxX, float maxY) = ChainScaleAt(screen, box, meters, MeterEndTime);
+		(float minX, float minY) = ChainScaleAt(screen, box, meters, 0);
+		return (minX, minY, maxX, maxY);
+	}
+
+	/// <summary>A meter at 100 stands its component at `100 × 10` (sub_82975A58, flt_820E99E0).</summary>
+	public const int MeterEndTime = 1000;
+
+	private static (float X, float Y) ChainScaleAt(
+		Engine_UiScreen screen, int box, System.Collections.Generic.IReadOnlyCollection<int> meters, int time)
+	{
+		Engine_BgfDocument document = screen.Document;
+		var playback = new Engine_UiSlidePlayback(screen);
+		var stated = new int[screen.Nodes.Length];
+		foreach (BgfSlide slide in document.Slides)
+		{
+			if (!slide.IsMaster && slide.OwnerElement >= 0 && slide.OwnerElement < stated.Length)
+			{
+				stated[slide.OwnerElement] = 1;
+			}
+		}
+
+		playback.Step(stated, null, 0L, null, now =>
+		{
+			foreach (int meter in meters)
+			{
+				playback.GoToTime(meter, time, now);
+			}
+		});
+		float[] values = playback.Values;
+		float x = 1f, y = 1f;
+		int steps = 0;
+		for (int at = box; at >= 0 && at < document.Elements.Length && steps < MaxChain; ++steps)
+		{
+			BgfElement element = document.Elements[at];
+			if (Read(element, ScaleX) is { } fileX)
+			{
+				float sx = Played(values, at, Engine_UiSlidePlayback.Channel.ScaleX) ?? fileX;
+				float sy = Played(values, at, Engine_UiSlidePlayback.Channel.ScaleY) ?? Read(element, ScaleY) ?? sx;
+				x *= sx;
+				y *= sy;
+			}
+
+			at = element.ParentOrdinal;
+		}
+
+		return (x * ExtentScale, y * ExtentScale);
+	}
+
+	/// <summary>The extent's scale to the box's units (flt_8206D228, splatted at 0x8227AF70).</summary>
+	public const float ExtentScale = 100f;
+
+	private static float? Played(float[] values, int ordinal, Engine_UiSlidePlayback.Channel channel)
+	{
+		int at = (ordinal * Engine_UiSlidePlayback.Channels) + (int)channel;
+		return at < values.Length && !float.IsNaN(values[at]) ? values[at] : null;
 	}
 
 	private static float? Read(BgfElement element, uint id) =>

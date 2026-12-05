@@ -40,6 +40,7 @@
 #include "core/traced_mutex.h"
 #include "core/hero_derived.h"
 #include "core/guest_build.h"
+#include "core/joiner_shop_statement.h"
 
 namespace refii::vfs {
 
@@ -78,6 +79,9 @@ std::atomic<int32_t> g_subtitles{-1};
 /// missing is unusable, whereas an extra tab merely pushes a screen the guest would have
 /// skipped.
 std::atomic<uint32_t> g_pause_tabs{0};
+
+/// See CoopSplitInEffect().
+std::atomic<int32_t> g_coop_split_in_effect{0};
 
 /// Set to ask for a fresh sample. Starts true so the first front-end tick takes one, and is set
 /// again whenever the host knows the answer has changed — after a game is started, say.
@@ -178,6 +182,12 @@ int32_t FrontEndSubtitles() { return g_subtitles.load(std::memory_order_relaxed)
 /// them. Bit N = tab N available for N in 2..8; 0 until the first sample.
 uint32_t PauseTabsMask() { return g_pause_tabs.load(std::memory_order_relaxed); }
 
+/// Local co-op split screen IN EFFECT as the pump last stated it (guest_tick_pump.cpp
+/// `RefiiCoopSplitScreen`): 1 when the switch is on, the game is local co-op and player two's
+/// Player was built with its own camera manager. The pump's state is the payload's; this is
+/// the copy the host bridge reads.
+int32_t CoopSplitInEffect() { return g_coop_split_in_effect.load(std::memory_order_relaxed); }
+
 /// The saved-game count as last sampled, or -1 if it has not been sampled yet.
 int32_t GuestSavedGameCount() { return g_save_count.load(std::memory_order_relaxed); }
 
@@ -211,16 +221,10 @@ uint32_t ResolveInGameLoadingScreen(uint8_t* base) {
   return 0;
 }
 
+/// DELIBERATE REPLACEMENT, with its writes: the take-down `sub_8235E5A0` makes inline at
+/// 0x8235E7C4 (disc `sub_8235ABA0` 0x8235ADD0), on the render side this build does not run.
 void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   if (base == nullptr) {
-    return;
-  }
-
-  static const bool enabled = [] {
-    const char* value = std::getenv("REFII_FINISH_INGAME_LOADSCREEN");
-    return value == nullptr || value[0] != '0';
-  }();
-  if (!enabled) {
     return;
   }
 
@@ -293,6 +297,7 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   WriteU32(base, screen + 172u, 0u);
   WriteU8(base, screen + 176u, 0u);
   WriteU8(base, screen + 177u, 1u);
+  refii_bridge_loading_screen_updated(screen, 0.0f, 0, 1);
 
   // The take-down `sub_8235E5A0` performs at 0x8235E7C4: clear requested, latch done, release
   // the game thread parked in `sub_82361458`'s WaitForSingleObjectEx(+180, INFINITE). Set
@@ -334,6 +339,21 @@ struct MenuRow {
   // 0..10, 11 meaning empty); 100 and above a five-digit base-10 pip word, each digit 1 for an
   // empty augment slot and 2 for a filled one.
   int32_t rating = 0;
+
+  // String3, the icon path (SpawnButton's r6).
+  std::string icon;
+
+  // The guest's mark: `SetItemEmphasisByIndex` for an item row (`sub_826D0890`), `SetItemEmphasis`
+  // by name (`sub_823DFA98`) for the rest. 0 none.
+  int32_t emphasis = 0;
+
+  // An item row's item (refii_bridge_menu_spawn_row_item): kMenuRow* flags, record, instance, count,
+  // category.
+  uint32_t item_flags = 0;
+  uint32_t record = 0;
+  uint32_t item = 0;
+  uint32_t count = 0;
+  uint32_t category = 0;
 };
 
 refii::TracedMutex g_menu_mutex{"guest menu state"};
@@ -379,35 +399,12 @@ namespace {
 refii::TracedMutex g_hero_mutex{"guest hero snapshot"};
 HeroDerived g_hero;
 
-std::mutex g_region_mutex;
-WorldMapRegion g_region;
-std::mutex g_estate_mutex;
-RealEstate g_estate;
-std::mutex g_furniture_mutex;
-Furniture g_furniture;
 std::mutex g_coop_mutex;
 CoopScreen g_coop;
-std::mutex g_shop_front_mutex;
-ShopFront g_shop_front;
-std::mutex g_journey_mutex;
-QuestTravel g_journey;
-std::atomic<uint32_t> g_journey_wanted{0};
-
-std::mutex g_shop_price_mutex;
-ShopPrice g_shop_price;
-
-/// Ticket in the low 31 bits, the sell flag in the top — one atomic, so the pump can never
-/// read a ticket paired with the other operation's flag.
-std::atomic<uint32_t> g_shop_price_wanted{0};
-std::atomic<uint32_t> g_region_wanted{0};
 
 std::mutex g_quest_mutex;
 QuestEntry g_quests[kMaxCompletedQuests];
 uint32_t g_quest_count = 0;
-
-std::mutex g_family_mutex;
-FamilyMember g_family[kMaxFamilyMembers];
-uint32_t g_family_count = 0;
 
 }  // namespace
 
@@ -450,19 +447,6 @@ extern "C" void refii_bridge_publish_hero_inventory(const uint32_t* words, uint3
   if (changed) {
     refii_bridge_ui_data_changed();
   }
-}
-
-extern "C" uint32_t refii_bridge_hero_inventory_snapshot(uint32_t* out, uint32_t word_capacity) {
-  std::lock_guard lock(g_inventory_mutex);
-  const uint32_t words = static_cast<uint32_t>(g_inventory.size());
-  if (out != nullptr && word_capacity != 0u) {
-    const uint32_t whole = word_capacity - (word_capacity % 4u);
-    const uint32_t n = std::min(words, whole);
-    if (n != 0u) {
-      std::memcpy(out, g_inventory.data(), n * sizeof(uint32_t));
-    }
-  }
-  return words / 4u;
 }
 
 extern "C" void refii_bridge_publish_hero_inventory_items(const uint32_t* words, uint32_t count) {
@@ -529,103 +513,6 @@ extern "C" uint32_t refii_bridge_player_inventory_snapshot(int32_t player, uint3
     }
   }
   return words / 4u;
-}
-
-void RequestQuestTravel(uint32_t record) { g_journey_wanted.store(record); }
-
-extern "C" uint32_t refii_bridge_requested_quest_travel() {
-  return g_journey_wanted.load();
-}
-
-extern "C" void refii_bridge_publish_quest_travel(const void* travel) {
-  if (travel == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_journey_mutex);
-  g_journey = *static_cast<const QuestTravel*>(travel);
-}
-
-QuestTravel QuestTravelSnapshot() {
-  std::lock_guard<std::mutex> lock(g_journey_mutex);
-  return g_journey;
-}
-
-void RequestShopPrice(uint32_t ticket, bool sell) {
-  g_shop_price_wanted.store((ticket & 0x7FFFFFFFu) | (sell ? 0x80000000u : 0u));
-}
-
-extern "C" uint32_t refii_bridge_requested_shop_price(int32_t* sell) {
-  const uint32_t wanted = g_shop_price_wanted.load();
-  if (sell != nullptr) {
-    *sell = (wanted & 0x80000000u) != 0u ? 1 : 0;
-  }
-  return wanted & 0x7FFFFFFFu;
-}
-
-extern "C" void refii_bridge_publish_shop_price(const void* price) {
-  if (price == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_shop_price_mutex);
-  g_shop_price = *static_cast<const ShopPrice*>(price);
-}
-
-std::atomic<uint32_t> g_clothing_mannequin{0};
-
-extern "C" void refii_bridge_publish_clothing_mannequin(uint32_t entity) {
-  g_clothing_mannequin.store(entity);
-}
-
-uint32_t ClothingMannequinSnapshot() { return g_clothing_mannequin.load(); }
-
-ShopPrice ShopPriceSnapshot() {
-  std::lock_guard<std::mutex> lock(g_shop_price_mutex);
-  return g_shop_price;
-}
-
-void RequestWorldMapRegion(uint32_t index) { g_region_wanted.store(index); }
-
-extern "C" uint32_t refii_bridge_requested_world_map_region() {
-  return g_region_wanted.load();
-}
-
-extern "C" void refii_bridge_publish_world_map_region(const void* region) {
-  if (region == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_region_mutex);
-  g_region = *static_cast<const WorldMapRegion*>(region);
-}
-
-WorldMapRegion WorldMapRegionSnapshot() {
-  std::lock_guard<std::mutex> lock(g_region_mutex);
-  return g_region;
-}
-
-extern "C" void refii_bridge_publish_real_estate(const void* estate) {
-  if (estate == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_estate_mutex);
-  g_estate = *static_cast<const RealEstate*>(estate);
-}
-
-RealEstate RealEstateSnapshot() {
-  std::lock_guard<std::mutex> lock(g_estate_mutex);
-  return g_estate;
-}
-
-extern "C" void refii_bridge_publish_furniture(const void* furniture) {
-  if (furniture == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_furniture_mutex);
-  g_furniture = *static_cast<const Furniture*>(furniture);
-}
-
-Furniture FurnitureSnapshot() {
-  std::lock_guard<std::mutex> lock(g_furniture_mutex);
-  return g_furniture;
 }
 
 extern "C" void refii_bridge_publish_coop_screen(const void* coop) {
@@ -712,47 +599,6 @@ extern "C" uint32_t refii_bridge_list_fold_depth(uint32_t screen) {
   return found == g_fold_depth.end() ? 0u : found->second;
 }
 
-extern "C" void refii_bridge_publish_shop_front(const void* front) {
-  if (front == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_shop_front_mutex);
-  g_shop_front = *static_cast<const ShopFront*>(front);
-}
-
-ShopFront ShopFrontSnapshot() {
-  std::lock_guard<std::mutex> lock(g_shop_front_mutex);
-  return g_shop_front;
-}
-
-namespace {
-std::atomic<uint64_t> g_property_estate_wanted{0};
-std::mutex g_property_estate_mutex;
-RealEstate g_property_estate;
-uint64_t g_property_estate_uid = 0u;
-}  // namespace
-
-void RequestPropertyEstate(uint64_t uid) { g_property_estate_wanted.store(uid); }
-
-extern "C" uint64_t refii_bridge_requested_property_estate(void) { return g_property_estate_wanted.load(); }
-
-extern "C" void refii_bridge_publish_property_estate(uint64_t uid, const void* estate) {
-  if (estate == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_property_estate_mutex);
-  g_property_estate = *static_cast<const RealEstate*>(estate);
-  g_property_estate_uid = uid;
-}
-
-RealEstate PropertyEstateSnapshot(uint64_t* uid) {
-  std::lock_guard<std::mutex> lock(g_property_estate_mutex);
-  if (uid != nullptr) {
-    *uid = g_property_estate_uid;
-  }
-  return g_property_estate;
-}
-
 extern "C" void refii_bridge_publish_quests(const void* entries, uint32_t count) {
   const QuestEntry* typed = static_cast<const QuestEntry*>(entries);
   std::lock_guard<std::mutex> lock(g_quest_mutex);
@@ -777,29 +623,6 @@ uint32_t QuestSnapshot(QuestEntry* out, uint32_t capacity) {
   return g_quest_count;
 }
 
-extern "C" void refii_bridge_publish_family(const void* members, uint32_t count) {
-  const FamilyMember* typed = static_cast<const FamilyMember*>(members);
-  std::lock_guard<std::mutex> lock(g_family_mutex);
-  g_family_count = count < kMaxFamilyMembers ? count : kMaxFamilyMembers;
-  if (typed == nullptr) {
-    g_family_count = 0;
-    return;
-  }
-  for (uint32_t i = 0; i < g_family_count; ++i) {
-    g_family[i] = typed[i];
-  }
-}
-
-uint32_t FamilySnapshot(FamilyMember* out, uint32_t capacity) {
-  std::lock_guard<std::mutex> lock(g_family_mutex);
-  const uint32_t copied = capacity < g_family_count ? capacity : g_family_count;
-  for (uint32_t i = 0; i < copied; ++i) {
-    out[i] = g_family[i];
-  }
-
-  return g_family_count;
-}
-
 /// The screen the published capture belongs to. See `g_menu_screen_id`.
 uint32_t MenuScreenId() {
   std::lock_guard lock(g_menu_mutex);
@@ -819,6 +642,43 @@ uint32_t MenuRowLabel(uint32_t index, char* out_label, size_t label_capacity) {
     }
   }
 
+  return static_cast<uint32_t>(g_menu_rows.size());
+}
+
+}  // namespace refii::vfs
+
+extern "C" int32_t refii_bridge_menu_rows_hold_item(uint32_t item) {
+  using namespace refii::vfs;
+  std::lock_guard lock(g_menu_mutex);
+  for (const MenuRow& row : g_menu_rows) {
+    if (row.item == item && (row.item_flags & kMenuRowItem) != 0u) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+namespace refii::vfs {
+
+uint32_t MenuRowItem(uint32_t index, char* out_icon, size_t icon_capacity, int32_t* out_emphasis,
+                     uint32_t* out_words, size_t word_capacity) {
+  std::lock_guard lock(g_menu_mutex);
+  if (index >= g_menu_rows.size()) {
+    return static_cast<uint32_t>(g_menu_rows.size());
+  }
+  const MenuRow& row = g_menu_rows[index];
+  if (out_icon != nullptr && icon_capacity > 0) {
+    const size_t take = row.icon.size() < icon_capacity - 1 ? row.icon.size() : icon_capacity - 1;
+    std::memcpy(out_icon, row.icon.data(), take);
+    out_icon[take] = '\0';
+  }
+  if (out_emphasis != nullptr) {
+    *out_emphasis = row.emphasis;
+  }
+  const uint32_t words[5] = {row.item_flags, row.record, row.item, row.count, row.category};
+  for (size_t i = 0; out_words != nullptr && i < word_capacity && i < 5u; ++i) {
+    out_words[i] = words[i];
+  }
   return static_cast<uint32_t>(g_menu_rows.size());
 }
 
@@ -895,7 +755,42 @@ uint32_t PauseMarkers(uint32_t* out_tokens, float* out_world, uint32_t capacity)
   return count;
 }
 
+// THE SPAWN SINK. While the sink is open on this thread, a population's boundary, rows, items and marks
+// go into it and not into the capture: the host's run of the shop screen's own population for an online
+// joiner's hero two (hooks/coop_shop_for_joiner.cpp), whose rows are the joiner's to show, never the
+// host's. The payload reaches it through the C entries refii_bridge_menu_sink_begin / _end / _read
+// (core/payload_bridge_fable2.h); the rows cross as core/joiner_shop_statement.h's wire text.
+namespace {
+thread_local std::vector<refii::coop::ShopRow> t_menu_sunk;
+thread_local std::vector<refii::coop::ShopRow>* t_menu_sink = nullptr;
+thread_local std::string t_menu_sunk_wire;
+}  // namespace
+
 }  // namespace refii::vfs
+
+extern "C" void refii_bridge_menu_sink_begin(void) {
+  refii::vfs::t_menu_sunk.clear();
+  refii::vfs::t_menu_sunk_wire.clear();
+  refii::vfs::t_menu_sink = &refii::vfs::t_menu_sunk;
+}
+
+extern "C" uint32_t refii_bridge_menu_sink_end(void) {
+  refii::vfs::t_menu_sink = nullptr;
+  refii::coop::ShopStatement rows;
+  rows.rows = std::move(refii::vfs::t_menu_sunk);
+  refii::vfs::t_menu_sunk.clear();
+  refii::vfs::t_menu_sunk_wire = refii::coop::Encode(rows);
+  return static_cast<uint32_t>(refii::vfs::t_menu_sunk_wire.size());
+}
+
+extern "C" uint32_t refii_bridge_menu_sink_read(char* out, uint32_t capacity) {
+  const std::string& wire = refii::vfs::t_menu_sunk_wire;
+  const uint32_t n = out != nullptr ? std::min<uint32_t>(capacity, static_cast<uint32_t>(wire.size())) : 0u;
+  if (n != 0u) {
+    std::memcpy(out, wire.data(), n);
+  }
+  return n;
+}
 
 // --- The payload's side. C only; see core/payload_bridge.h. --------------------------------
 
@@ -929,7 +824,15 @@ void refii_bridge_note_pause_tabs(uint32_t mask) {
   refii::vfs::g_pause_tabs.store(mask, std::memory_order_relaxed);
 }
 
+void refii_bridge_note_coop_split_in_effect(int32_t in_effect) {
+  refii::vfs::g_coop_split_in_effect.store(in_effect, std::memory_order_relaxed);
+}
+
 void refii_bridge_menu_spawn_begin_for(uint32_t screen_id) {
+  if (refii::vfs::t_menu_sink != nullptr) {
+    refii::vfs::t_menu_sink->clear();
+    return;
+  }
   std::lock_guard lock(refii::vfs::g_menu_mutex);
   refii::vfs::g_menu_building.clear();
   refii::vfs::g_menu_screen_id = screen_id;
@@ -951,7 +854,7 @@ namespace {
 std::atomic<int32_t> g_menu_owner_two{0};
 }  // namespace
 
-/// The payload's per-tick sample of the GUI's owner (guest_tick_pump.cpp SampleMenuOwner).
+/// The GUI's owner as the payload states it each tick (guest_tick_pump.cpp StateMenuOwner).
 void refii_bridge_set_menu_owner_two(int32_t two) {
   g_menu_owner_two.store(two != 0 ? 1 : 0, std::memory_order_relaxed);
 }
@@ -1039,12 +942,40 @@ uint32_t refii_bridge_exit_request(float* out_xyz) {
 }
 
 namespace {
+/// The use prompts' masks with the targeted things' "Interact" icons folded in: that icon is one
+/// per target, raised for whichever player targets it (lhECTargeted_SetTargetedByPlayer, TU1
+/// 0x8242817C / disc 0x82397F54), so its players are the ones targeting it. A thing with both
+/// sees each player who sees either.
 int32_t PromptsWith(uint32_t* out, int32_t capacity, uint8_t want, uint8_t value) {
-  std::lock_guard<std::mutex> lock(g_prompts_two_mutex);
+  constexpr int32_t kTargeted = 64;
+  std::array<uint32_t, kPromptsTwo + kTargeted> things{};
+  std::array<uint8_t, kPromptsTwo + kTargeted> masks{};
+  int32_t count = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_prompts_two_mutex);
+    for (; count < g_prompts_two_count; ++count) {
+      things[static_cast<std::size_t>(count)] = g_prompts_two[static_cast<std::size_t>(count)];
+      masks[static_cast<std::size_t>(count)] = g_prompt_masks[static_cast<std::size_t>(count)];
+    }
+  }
+  std::array<uint32_t, kTargeted * 2> pairs{};
+  const int32_t targeted = refii_bridge_targeted_by(pairs.data(), kTargeted, 1);
+  for (int32_t t = 0; t < targeted; ++t) {
+    const uint32_t thing = pairs[static_cast<std::size_t>(t * 2)];
+    const uint8_t mask = static_cast<uint8_t>(pairs[static_cast<std::size_t>(t * 2 + 1)]);
+    int32_t at = 0;
+    while (at < count && things[static_cast<std::size_t>(at)] != thing) {
+      ++at;
+    }
+    if (at == count) {
+      things[static_cast<std::size_t>(count++)] = thing;
+    }
+    masks[static_cast<std::size_t>(at)] |= mask;
+  }
   int32_t written = 0;
-  for (int32_t i = 0; out != nullptr && i < g_prompts_two_count && written < capacity; ++i) {
-    if ((g_prompt_masks[static_cast<std::size_t>(i)] & want) == value) {
-      out[written++] = g_prompts_two[static_cast<std::size_t>(i)];
+  for (int32_t i = 0; out != nullptr && i < count && written < capacity; ++i) {
+    if ((masks[static_cast<std::size_t>(i)] & want) == value) {
+      out[written++] = things[static_cast<std::size_t>(i)];
     }
   }
   return written;
@@ -1191,18 +1122,107 @@ void refii_bridge_menu_spawn_row_labelled(const char* name, const char* parent, 
   row.event_type = event_type;
   row.rating = rating;
 
-  std::lock_guard lock(refii::vfs::g_menu_mutex);
-
-  // Ceiling: nothing tells the payload a population has finished, so a screen that spawns
-  // without ever clearing would grow this without bound. The guest's pool is 26 buttons.
-  if (refii::vfs::g_menu_building.size() < 104u) {
-    refii::vfs::g_menu_building.push_back(std::move(row));
+  if (refii::vfs::t_menu_sink != nullptr) {
+    refii::coop::ShopRow sunk;
+    sunk.name = row.name;
+    sunk.parent = row.parent;
+    sunk.label = row.label;
+    sunk.id = id;
+    sunk.event_type = event_type;
+    sunk.rating = rating;
+    refii::vfs::t_menu_sink->push_back(std::move(sunk));
+    return;
   }
 
+  std::lock_guard lock(refii::vfs::g_menu_mutex);
+
+  // Every row the guest spawns is kept: a population is bounded by its own boundary
+  // (`refii_bridge_menu_spawn_begin_for` clears both lists), and a list longer than any fixed
+  // count is ordinary — the shop spawns every sell row before its first buy row
+  // (`sub_82994218` 0x8299491C then 0x82994938 / disc `sub_828DF1A8`).
+  //
   // Published per row, not at the end: the in-game lists never call `UpdateAfterSpawning`,
-  // so there is no end marker to wait for.
-  refii::vfs::g_menu_rows = refii::vfs::g_menu_building;
+  // so there is no end marker to wait for. The published list is the builder row for row (both
+  // are cleared together and restated together), so the row is appended to each.
+  refii::vfs::g_menu_rows.push_back(row);
+  refii::vfs::g_menu_building.push_back(std::move(row));
   refii::vfs::g_menu_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+void refii_bridge_menu_spawn_row_item(const char* icon, uint32_t item_flags, uint32_t record,
+                                      uint32_t item, uint32_t count, uint32_t category) {
+  if (refii::vfs::t_menu_sink != nullptr) {
+    if (!refii::vfs::t_menu_sink->empty()) {
+      refii::coop::ShopRow& row = refii::vfs::t_menu_sink->back();
+      row.icon = icon != nullptr ? icon : "";
+      row.item_flags = item_flags;
+      row.record = record;
+      row.count = count;
+      row.category = category;
+    }
+    (void)item;  // the host's own address: nothing on the joiner's side
+    return;
+  }
+  std::lock_guard lock(refii::vfs::g_menu_mutex);
+  for (std::vector<refii::vfs::MenuRow>* rows : {&refii::vfs::g_menu_building, &refii::vfs::g_menu_rows}) {
+    if (rows->empty()) {
+      continue;
+    }
+    refii::vfs::MenuRow& row = rows->back();
+    row.icon = icon != nullptr ? icon : "";
+    row.item_flags = item_flags;
+    row.record = record;
+    row.item = item;
+    row.count = count;
+    row.category = category;
+  }
+}
+
+void refii_bridge_menu_row_emphasis_last(int32_t level) {
+  if (refii::vfs::t_menu_sink != nullptr) {
+    if (!refii::vfs::t_menu_sink->empty()) {
+      refii::vfs::t_menu_sink->back().emphasis = level;
+    }
+    return;
+  }
+  std::lock_guard lock(refii::vfs::g_menu_mutex);
+  bool moved = false;
+  for (std::vector<refii::vfs::MenuRow>* rows : {&refii::vfs::g_menu_building, &refii::vfs::g_menu_rows}) {
+    if (!rows->empty() && rows->back().emphasis != level) {
+      rows->back().emphasis = level;
+      moved = true;
+    }
+  }
+  if (moved) {
+    refii::vfs::g_menu_generation.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+void refii_bridge_menu_row_emphasis_named(const char* name, int32_t level) {
+  if (name == nullptr || name[0] == '\0') {
+    return;
+  }
+  if (refii::vfs::t_menu_sink != nullptr) {
+    for (refii::coop::ShopRow& row : *refii::vfs::t_menu_sink) {
+      if (row.name == name) {
+        row.emphasis = level;
+      }
+    }
+    return;
+  }
+  std::lock_guard lock(refii::vfs::g_menu_mutex);
+  bool moved = false;
+  for (std::vector<refii::vfs::MenuRow>* rows : {&refii::vfs::g_menu_building, &refii::vfs::g_menu_rows}) {
+    for (refii::vfs::MenuRow& row : *rows) {
+      if (row.name == name && row.emphasis != level) {
+        row.emphasis = level;
+        moved = true;
+      }
+    }
+  }
+  if (moved) {
+    refii::vfs::g_menu_generation.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 // C++ linkage: this sits inside the file's `extern "C"` block, and its caller declares it mangled.

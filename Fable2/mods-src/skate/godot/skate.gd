@@ -278,6 +278,7 @@ var marker := RegEx.create_from_string("%(\\d)")   # a pattern's %N
 var interactive := 2                # the cutscene kind that also takes the player's hands
 var board: MeshInstance3D
 var canvas: Control
+var mirrored := false               # the right half of a side-by-side split: side-anchored bits on its right
 var face: Font
 var stick := Vector2.ZERO
 var mouse_ours := false
@@ -477,6 +478,7 @@ func _input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	var riding := _value("skate.on") >= 0.5
 	player = maxi(1, int(_value("skate.player")))
+	_fit_view()
 	# The claims in init.lua take what the buttons would press: X, Y and B, the attack button, and LT.
 	mouse_ours = riding and _in_play() and host.attack_mode(player) != 0
 	if not riding:
@@ -686,13 +688,21 @@ func _board_transform(feet: Vector3, delta: float) -> Transform3D:
 	return Transform3D(basis, feet + Vector3.UP * (lift - drop))
 
 
-func _draw_controls(scale: float) -> void:
+## The controls panel, clear of the HUD as it stands and of the score's box <score> (a panel at its place that meets the
+## readout's bars goes straight down below them).
+func _draw_controls(scale: float, score: Rect2) -> void:
 	var corner := PANEL_AT * scale
+	if mirrored:
+		# The panel's left edge set so its right edge keeps the solo inset from the half's right edge.
+		corner.x = canvas.size.x - PANEL_AT.x * scale - ((PANEL_WIDTH_PAD if on_pad else PANEL_WIDTH) - 24.0) * scale
 	# Larger on a pad, where a row carries the game's button pictures.
 	var row := (PANEL_ROW_PAD if on_pad else PANEL_ROW) * scale
 	var size := int((24 if on_pad else 20) * scale)
 	var keys_at := (PANEL_KEYS_AT_PAD if on_pad else PANEL_KEYS_AT) * scale
 	var panel := Rect2(corner - Vector2(12.0, 28.0) * scale, Vector2((PANEL_WIDTH_PAD if on_pad else PANEL_WIDTH) * scale, row * (CONTROLS.size() + 1.25)))
+	var placed := _below_hud(panel, 8.0 * scale, [score])
+	corner.y += placed.position.y - panel.position.y
+	panel = placed
 	canvas.draw_rect(panel, Color(0.0, 0.0, 0.0, 0.38))
 	canvas.draw_string(face, corner, host.text("SKATE_CONTROLS_HINT"), HORIZONTAL_ALIGNMENT_LEFT, -1, int(16 * scale), Color(GOLD, 0.8))
 	for i in CONTROLS.size():
@@ -739,6 +749,58 @@ func _bound(at: Vector2, name: String, size: int, colour: Color) -> float:
 	return wide
 
 
+## The score, the trick line and the balance stand in the skater's own view (camera_view: their half on a split
+## screen, the whole window alone, on a shared couch screen or on an online joiner); the canvas's anchors are that
+## rect, so every place and size below is of the view. A skater not drawn on this machine shows nothing here.
+func _fit_view() -> void:
+	var view: Rect2 = host.camera_view(player)
+	canvas.visible = view.has_area()
+	if not view.has_area():
+		return
+	# The right half of a side-by-side split (full height, starting past the window's left): the HUD mirrors there,
+	# and so do the score and the panel, away from the divider and the window's one top-centre objective box.
+	mirrored = view.size.y >= 0.99 and view.position.x > 0.0
+	if canvas.anchor_left != view.position.x or canvas.anchor_top != view.position.y \
+			or canvas.anchor_right != view.end.x or canvas.anchor_bottom != view.end.y:
+		canvas.anchor_left = view.position.x
+		canvas.anchor_top = view.position.y
+		canvas.anchor_right = view.end.x
+		canvas.anchor_bottom = view.end.y
+		canvas.offset_left = 0
+		canvas.offset_top = 0
+		canvas.offset_right = 0
+		canvas.offset_bottom = 0
+		canvas.queue_redraw()
+
+
+## The HUD's pieces drawn now in the skater's view (hud_occupied), in this canvas's own pixels; a backdrop (a quarter
+## of the view or more) is left out.
+func _hud_rects() -> Array[Rect2]:
+	var rects: Array[Rect2] = []
+	var origin := canvas.get_global_rect().position
+	var backdrop := canvas.size.x * canvas.size.y * 0.25
+	for piece: Dictionary in host.hud_occupied(player):
+		var rect: Rect2 = piece.get("rect", Rect2())
+		if rect.has_area() and rect.get_area() < backdrop:
+			rects.append(Rect2(rect.position - origin, rect.size))
+	return rects
+
+
+## <wanted> moved straight down, past every HUD piece (and each of <also>) it meets, gap below the lowest.
+func _below_hud(wanted: Rect2, gap: float, also: Array[Rect2] = []) -> Rect2:
+	var rects := _hud_rects()
+	rects.append_array(also)
+	for _pass in rects.size():
+		var moved := false
+		for rect: Rect2 in rects:
+			if rect.intersects(wanted):
+				wanted.position.y = rect.end.y + gap
+				moved = true
+		if not moved:
+			break
+	return wanted
+
+
 ## How much larger a score shows, from 1 up to half as big again.
 func _grown(points: float) -> float:
 	return 1.0 + 0.5 * clampf(points / BIG_COMBO, 0.0, 1.0)
@@ -754,9 +816,6 @@ func _draw_score() -> void:
 	if _value("skate.on") < 0.5 or not _in_play():
 		return
 	var scale := canvas.size.y / 1080.0
-	# On a touchscreen the pad's own buttons are captioned with the tricks (input.json's "touch").
-	if not host.touch_mode():
-		_draw_controls(scale)
 	# Top left, clear of the objective above the middle and the map on the right. On a touchscreen the
 	# health stands there (lower still under a corner's camera) and the objective under the top row: the
 	# score goes down the left edge, between the touch controls' Lock and the HUD's items.
@@ -765,8 +824,24 @@ func _draw_score() -> void:
 		score_at = TOUCH_SCORE_AT * canvas.size.y / 720.0
 	var score_size := int(34 * scale)
 	var score := "%d" % int(_value("skate.total"))
-	canvas.draw_string_outline(face, score_at, score, HORIZONTAL_ALIGNMENT_LEFT, -1, score_size, maxi(2, score_size / 8), Color.BLACK)
-	canvas.draw_string(face, score_at, score, HORIZONTAL_ALIGNMENT_LEFT, -1, score_size, GOLD)
+	var align := HORIZONTAL_ALIGNMENT_LEFT
+	var width := -1.0
+	if not host.touch_mode():
+		# Clear of the HUD as it stands: the readout is higher without the objective box, where the score would sit on
+		# its heart; the score then goes below it, and the controls panel below both. On a touchscreen the pad's own
+		# buttons are captioned with the tricks (input.json's "touch"): no panel.
+		var wide := face.get_string_size(score, HORIZONTAL_ALIGNMENT_LEFT, -1, score_size).x
+		var left := canvas.size.x - score_at.x - wide if mirrored else score_at.x
+		var box := _below_hud(Rect2(left, score_at.y - score_size, wide, score_size * 1.15), 8.0 * scale)
+		score_at.y = box.position.y + score_size
+		_draw_controls(scale, box)
+	if mirrored:
+		# The same inset from the half's right edge, right-aligned: above the mirrored bars, clear of the box.
+		align = HORIZONTAL_ALIGNMENT_RIGHT
+		width = canvas.size.x - score_at.x
+		score_at.x = 0.0
+	canvas.draw_string_outline(face, score_at, score, align, width, score_size, maxi(2, score_size / 8), Color.BLACK)
+	canvas.draw_string(face, score_at, score, align, width, score_size, GOLD)
 	var count := int(_value("skate.count"))
 	if not line.is_empty():
 		var from := maxi(0, line.size() - SHOWN)

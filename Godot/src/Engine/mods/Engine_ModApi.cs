@@ -258,8 +258,8 @@ public static class ModApi
 			"A hero pressed B to charge a spell. Also asked to continue a charge already held.",
 			"the charge does not start",
 			new[] { F("entity", "uint32_t", "the caster"), F("player", "int32_t", "1 or 2 for a hero, else 0") }),
-		new ModApiEvent("SpellChargeLevel", "spell_charge_level", 16, "rex_CECSpellManager_ChargeLevelFromTime (r3 spell manager; r6 int* charged-slot count, r7 int* first slot), after it",
-			"The charge time became the top slot to cast (first + count - 1); the release's cascade launches slots 0..level, each at its own power. Raised every frame of a held charge, to every surface alike: a cap written here is re-evaluated each frame (a pool refilling mid-hold raises it), and a repeat charge to the same slot is reported again.",
+		new ModApiEvent("SpellChargeLevel", "spell_charge_level", 16, "rex_CECSpellManager_AdvanceChargeTier (r3 spell manager; the slots charged so far at +0x16C), after it, while held; rex_CECSpellManager_ChargeLevelFromTime (r3 spell manager; r6 int* charged-slot count, r7 int* first slot), after it, at the release",
+			"The charge became a new top slot to cast; the release's cascade launches slots 0..level, each at its own power. Raised to every surface alike. WHILE HELD, on the machine that plays the hero, once per change: at the hold's first tier (level 0) and each time a tier is charged (the level a release now would cast); a write there reaches nothing. AT THE RELEASE, when the game reads the charge time: the release ability's animation pick, then the release action's cascade read — the read a cap written to level reaches (a pool that refilled mid-hold is taken there). Never after the charge's spell_charge_ended; a repeat charge to the same slot is reported again.",
 			string.Empty,
 			new[]
 			{
@@ -758,7 +758,7 @@ public static class ModApi
 				F("type", "int32_t", "the game's crime type (2 murder, 3 assault, 6 trespass, 11 vandalism among them)"),
 			}),
 		new ModApiEvent("Achievement", "achievement", 65, "rex_CECStats_UnlockAchievement (r3 stats component, owner at +4; r4 id)",
-			"An achievement unlocks, for both heroes (scripts and the stats code both unlock here).",
+			"An achievement unlocks, for both heroes (scripts and the stats code both unlock here). Each hero earns its own: an unlock is the hero's (its character's) and also counts on the profile's total. Query a player's with achievement_unlocked / achievements / character_id.",
 			"it stays locked",
 			new[]
 			{
@@ -1234,7 +1234,7 @@ public static class ModApi
 				F("level", "int32_t", "the spell's level, 0..4"),
 			}),
 		new ModApiEvent("SpellChargeEnded", "spell_charge_ended", 109, "rex_CAction_End (r3 the action), before it, for the magic charge's two actions (quick / full charge) once started and not yet ended; released when inside rex_CAbilityActionMagicCast_Start (r4 the entity)",
-			"A hero's magic charge ended — released into a cast (the magic release ability took the charge over: its spell_launch / spell_launched follow) or not (a hit's reaction, a roll, the charge refused). Raised once per charge, on the machine that plays the hero. Read-only.",
+			"A hero's magic charge ended — released into a cast (the magic release ability took the charge over: its spell_launch / spell_launched follow) or not (a hit's reaction, a roll, the charge refused). Raised once per charge, on the machine that plays the hero. Read-only. The charge's last word: a released end comes after the release's cascade read of the charge (its spell_charge_level), and no spell_charge_level of that charge follows it.",
 			string.Empty,
 			new[]
 			{
@@ -1821,6 +1821,128 @@ public static class ModApi
 				F("level", "const char* / string", "the current level, whose region the kill is counted for"),
 				F("player", "int32_t", "always 0: the game does not state who"),
 			}),
+		new ModApiEvent("CameraCut", "camera_cut", 164, "the camera statements (src/runtime/src/core/stated_view.cpp): the block the manager's getter built (rex_lhCameraManager_Block) carries the cut byte set where its previous block had it clear; raised at the guest tick for the player of the push (rex_lhCameraManager_Push) that ends the update",
+			"The game CUT player p's camera: the camera its readers see jumped to a new place instead of blending (a cutscene's shot, a load, a canned camera's start). " + CameraEventsMeaning + " Read-only.",
+			string.Empty,
+			new[] { F("player", "int32_t", "1 or 2: whose camera") }),
+		new ModApiEvent("CameraBlend", "camera_blend", 165, "the camera statements: Camera.InterpolateFor (rex_Camera_InterpolateFor) with ticks above 0 stated since the previous push; raised at the guest tick for the player of the push (rex_lhCameraManager_Push) that ends the update",
+			"Player p's camera started a BLEND to its new place over ticks guest ticks (a camera script's transition: aiming in and out, a spell's charge, a canned camera's end). " + CameraEventsMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("player", "int32_t", "1 or 2"),
+				F("ticks", "int32_t", "the blend's length in guest ticks (15 a second), the longest stated in the update"),
+			}),
+		new ModApiEvent("CameraScreenChanged", "camera_screen_changed", 166, "the views the shell states every drawn frame (RefiiHostStateCameraViews): raised at the guest tick when the screen mode or the split differs from the last raised",
+			"The co-op SCREEN changed: the mode the player chose (camera_screen_mode) or whether two views are drawn (camera_split). " + CameraScreenModeMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("mode", "int32_t", "0 shared, 1 split_vertical, 2 split_horizontal, 3 hybrid"),
+				F("split", "bool", "two views are drawn now"),
+				F("previous", "int32_t", "the mode before, -1 for none raised yet"),
+				F("reason", "int32_t", "0 the player's choice or a player joining or leaving, 1 hybrid's distance"),
+			}),
+		new ModApiEvent("CameraZoomChanged", "camera_zoom_changed", 167, "the game VM: the core camera chunk after each SACCamera:CalculateActiveZoomLevel, when the camera's zoom set (CurrentZoomSet.Name) or whether it blends toward combat (ZoomLevelCombatWeight > 0) differs from the last stated for its player",
+			"Player p's exploring camera changed ZOOM: another set (exterior, interior, vanity; Fable 3 also sprint, vault, falling ...) or into or out of the combat blend. " + CameraZoomMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("player", "int32_t", "1 or 2"),
+				F("set", "const char* / string", "the zoom set's name, \"\" for an unnamed one"),
+				F("previous_set", "const char* / string", "the set before, \"\" for none"),
+				F("level", "int32_t", "the index in the set"),
+				F("combat", "float", "the weight toward the combat camera, 0..1"),
+				F("string_length", "float", "metres"),
+				F("cage_radius", "float", "metres"),
+				F("max_cage_radius", "float", "metres, 0 for none"),
+				F("height", "float", "the camera's height over the focus, metres"),
+				F("focal_offset", "float", "the focus's height over the feet, metres"),
+				F("fov", "float", "degrees, horizontal"),
+				F("max_coop_distance", "float", "the co-op leash the level states, metres, 0 for none"),
+			}),
+		new ModApiEvent("CameraTick", "camera_tick", 168, "the camera statements: each push (rex_lhCameraManager_Push), the end of one camera manager's update; raised at the guest tick with the block its getter built (rex_lhCameraManager_Block)",
+			"Once per guest tick per player, after the camera's update and before it is drawn: the block the game's readers see. A handler that wants the picture moved states camera_offset. " + CameraEventsMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("player", "int32_t", "1 or 2"),
+				F("x", "float", "the position, guest axes"),
+				F("y", "float", "the position"),
+				F("z", "float", "the position"),
+				F("fx", "float", "forward"),
+				F("fy", "float", "forward"),
+				F("fz", "float", "forward"),
+				F("ux", "float", "up"),
+				F("uy", "float", "up"),
+				F("uz", "float", "up"),
+				F("fov", "float", "degrees, horizontal"),
+				F("cut", "bool", "the block's cut byte"),
+			}),
+		new ModApiEvent("PartnerChanged", "partner_changed", 169, "derived in the mods' tick from refii_mod_partner (player two's hero, the co-op hero kit, the online session, player_here), when it differs from the last raised",
+			"Player two's standing changed: a partner joined (present rose) or left (present fell), or what they are changed — a hero they brought or the plain henchman, online or on the couch, played here or on the other machine. " + PartnerStandingMeaning + ". Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("present", "bool", "a player two stands now; false at a leave, when is_hero, online, here and hero describe the partner that LEFT"),
+				F("was_present", "bool", "one stood at the last raise"),
+				F("is_hero", "bool", "they brought a hero (a save's character), not the plain henchman"),
+				F("online", "bool", "an online session"),
+				F("here", "bool", "player two is played on this machine"),
+				F("hero", "uint32_t", "player two's hero (0 while absent)"),
+				F("player", "int32_t", "2"),
+			}),
+		new ModApiEvent("ItemRule", "item_rule", 170, "the co-op item rule (core/coop_item_rule.h): the core Lua's inventory add wrappers (Refii._item_rule_stated) for a shipped script's add, refii_mod_add_items for a mod's",
+			"The co-op item rule placed an add elsewhere than its receiver, or gave the other hero their own copy, while player two plays a hero they brought: a story item went to player one, a unique item (a legendary weapon, any Rating-5 item from a placed source) was copied. Raised where the world runs, after the add. Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("record", "uint32_t", "the item definition's GDB record hash"),
+				F("receiver", "int32_t", "the player the add named"),
+				F("to", "int32_t", "the player whose hero took it (1 for a story item)"),
+				F("copy", "int32_t", "the player given their own copy, 0 none"),
+				F("copies", "int32_t", "how many copies were made"),
+				F("story", "int32_t", "1 a story item, 0 not, -1 the story table not resolved yet"),
+				F("source", "int32_t", "1 a placed source (a container, a spot, a pickup), 2 a grant, 3 a silver-key chest"),
+				F("by_mod", "bool", "a mod's add (add_item), not a shipped script's"),
+				F("player", "int32_t", "= to"),
+			}),
+		new ModApiEvent("ReceivedCard", "received_card", 171, "the core Lua's GUI.DisplayReceivedItem wrapper (Refii._received_card_stated), after the card opened; an online joiner's own card (Refii._received_item)",
+			"The received-item card opened for its holder: the hero whose bag holds the item. In local co-op with player two a hero the card's input is that player's (owner_stated). Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("record", "uint32_t", "the item definition's GDB record hash"),
+				F("owner_stated", "bool", "the card's input was stated the holder's"),
+				F("player", "int32_t", "the holder, 1 or 2"),
+			}),
+		new ModApiEvent("WheelRefused", "wheel_refused", 172, "the guest-tick pump's wheel levers (Back's QuickWheel:open, RB's QuickWheel:rb:press): rex_lhGuiManager_CanPlayerOpenQuickMenu (r3 the quick menu, r4 the player record) answering 0, or rex_lhGuiManager_OpenExpressionWheel leaving the menu's open byte clear; after the refusal",
+			"A player asked for the expression wheel (Back, which the mods' wheel stands on, or RB) and the game refused it. " + WheelRefusedMeaning,
+			string.Empty,
+			new[]
+			{
+				F("reason", "int32_t", "1 CanPlayerOpenQuickMenu refused (a look-at or target lock held, knocked out, out of the world, or a top player mode that is not a walking one), 2 OpenExpressionWheel opened nothing"),
+				F("button", "int32_t", "1 Back, 2 RB"),
+				F("ask_again", "bool", "false as raised; a handler that ended what refused it (its own lock, its own mode) sets it true (writable): the core asks the game again for that player's wheel, once its next guest ticks let it", true),
+				F("player", "int32_t", "1 or 2: the player who asked"),
+			}),
+		new ModApiEvent("RangedAimReady", "ranged_aim_ready", 173, "rex_CAbilityActionRangedAimSet_Start / rex_CAbilityActionRangedAimSetFailsafe_Start (r3 the ability action, r4 the hero), after each",
+			"A hero's ranged aim is set: the game has just written the byte its ranged release requires when no target is held. " + RangedReleaseMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("entity", "uint32_t", "the hero"),
+				F("aimed", "bool", "the aim's own route (RangedAimSet: the aim mode); false the hip route (its failsafe: the aim could not start, e.g. the skill not learned)"),
+				F("player", "int32_t", "1 or 2 for a hero, else 0"),
+			}),
+		new ModApiEvent("RangedDeclined", "ranged_declined", 174, "rex_CAbilityActionRangedAttackFailsafe_Start (r3 the ability action, r4 the hero), after it",
+			"A hero's ranged release made no shot: the game's release refused to start and its failsafe ran instead, which queues no shot, leaves the aim and clears the aim-set byte. " + RangedReleaseMeaning + " Read-only.",
+			string.Empty,
+			new[]
+			{
+				F("entity", "uint32_t", "the hero"),
+				F("player", "int32_t", "1 or 2 for a hero, else 0"),
+			}),
 	};
 
 	/// <summary>
@@ -1989,6 +2111,11 @@ public static class ModApi
 		[158] = "an item another wear replaces is removed here too",
 		[159] = "every dye is decided (the partner's packet is not raised); dye is 0",
 		[162] = "decided only for a change sent to the co-op partner (r5 = 0), else reported; unscaled is r6",
+		[164] = "player 1, and player 2 on a couch screen drawn split (player two's own camera manager, keyed 2 by its push); on a shared couch screen player 1 alone, the one camera drawn",
+		[165] = "as camera_cut",
+		[166] = "the couch co-op screen (shared, split, hybrid) as on Fable 2; outside a couch game shared and split false",
+		[167] = "the sets of Fable 3's SACCamera (Sprint, Vault, Falling, ICS ... besides Exterior and Interior)",
+		[168] = "as camera_cut",
 	};
 
 	/// <summary>Whether <paramref name="title"/> (its folder, <c>Fable2</c> / <c>Fable3</c>) raises the event.</summary>
@@ -2027,6 +2154,7 @@ public static class ModApi
 		("RELATION_NEUTRAL", 1), ("RELATION_ALLY", 2), ("RELATION_ENEMY", 4),
 		("ATTACK_MODE_MELEE", 1), ("ATTACK_MODE_RANGED", 2), ("ATTACK_MODE_MAGIC", 3),
 		("CREATURE_ELITE", 1), ("CREATURE_LIEUTENANT", 2),
+		("PARTNER_MOVING", 1), ("PARTNER_REFUSED", 0), ("PARTNER_ABSENT", -1), ("PARTNER_NOT_HERE", -2), ("PARTNER_CUTSCENE", -3),
 		("CAMERA_DEFAULT", 0), ("CAMERA_SIMPLE", 1), ("CAMERA_GAME", 2), ("CAMERA_RANGED_AIM", 3), ("CAMERA_MAGIC_AIM", 4),
 		("CAMERA_ICS", 7), ("CAMERA_FIRST_PERSON", 8), ("CAMERA_COMBAT_CANNED_ACTION", 9), ("CAMERA_CANNED_ACTION", 10),
 		("CAMERA_CUTSCENE", 11), ("CAMERA_TRACKING", 12), ("CAMERA_FREE", 13), ("CAMERA_FREEZE", 14),
@@ -2082,8 +2210,8 @@ public static class ModApi
 	private const string QuickActionMeaning =
 		"the quick menu's own actions for player 1 or 2's hero, gated as the game gates its quick menu (the hero alive, the d-pad up, CanPlayerOpenQuickMenu for that player), " +
 		"true when performed: use_item uses an inventory item by definition (the item handle by record, the game's Use, the handle released; the UI data generation moves); " +
-		"equip_weapon is the weapon set's own EquipWeaponByRecord for a weapon the inventory holds — on an online joiner the pick crosses to the co-op kit (REFII_MOD_HOST_HERO_KIND, CoopHeroKit.SetLocalWeapon), " +
-		"whose kit the host equips from and replicates back, so the caller never cares; perform_expression is StartExpression on the performer (component 154) for an expression it knows, released at once (a tap: the basic form); " +
+		"equip_weapon is the weapon set's own EquipWeaponByRecord for a weapon the inventory holds — on an online joiner the pick for player two crosses to the co-op kit (REFII_MOD_HOST_HERO_KIND, CoopHeroKit.SetLocalWeapon), " +
+		"whose kit the host equips from and replicates back: true there means SENT, not yet equipped, and player one (the host's hero) is refused; perform_expression is StartExpression on the performer (component 154) for an expression it knows, released at once (a tap: the basic form); " +
 		"assign_spell puts spell type 0..7 on every tier the hero knows (the spell manager's known and offered tables) through the game's own assign. Definitions and expressions are \"0x…\" record hashes. Guest tick";
 
 	private const string QuickOptionsMeaning =
@@ -2091,6 +2219,16 @@ public static class ModApi
 		"held (perform_expression) leaves the expression unreleased — an extendable one extends when the game's own one-second countdown (the expression action's +0x90, set in its constructor sub_8284F380) runs out and plays on until release_expression; " +
 		"release_expression is the performer's own end of a held expression (sub_82414A50), the call GameAction 25 (the extend release) makes from the hero's action receiver: released before the countdown the basic form plays, released while extending the extension ends. " +
 		"Natively flags are REFII_QUICK_UNGATED 1 and REFII_QUICK_HELD 2. Guest tick";
+
+	/// <summary>Go to partner, the same on every surface.</summary>
+	private const string GoToPartnerMeaning =
+		"brings player 1 or 2's hero beside the other player's, in the same level, by the game's own teleport — never a level change, never the other hero moved: " +
+		"player two goes as the henchman's shipped teleport goes (its own gates, then the body placed on walkable ground beside the hero a moment later, with the teleport FX), " +
+		"player one through the same placement at once (Creature.PlaceAllyNearHero's), under the same gates with the roles swapped. " +
+		"Only where that hero is simulated: player two on an online joiner or in local co-op, player one alone, in local co-op or on an online host. " +
+		"The outcome: PARTNER_MOVING 1 on its way; PARTNER_REFUSED 0 the game said no (a menu flow, an action under way, falling, a teleport already timed); " +
+		"PARTNER_ABSENT -1 no partner in this world; PARTNER_NOT_HERE -2 that hero is simulated on the other machine; PARTNER_CUTSCENE -3 a cutscene for either player. Guest tick. " +
+		"Fable 3: not ported yet; every call answers PARTNER_ABSENT (Fable3CoreLua)";
 
 	private const string SprintMeaning =
 		"the sprint as the game holds it, by player: sprinting is the sprint component's (146) flag +0x24, the byte the action receiver tests before it ends a sprint on GameAction 67 (sprint release); " +
@@ -2233,7 +2371,7 @@ public static class ModApi
 		new ModApiHelper("float refii_mod_player_value(player, key, fallback)", "a player's value, the same on both co-op machines (fallback when unset)"),
 		new ModApiHelper("int32_t refii_mod_player_get(player, key, float* out)", "whether the player has a value under key, written to out when not null"),
 		new ModApiHelper("void refii_mod_player_set(player, key, v) / refii_mod_player_add(player, key, d, saved)", "writes a player's value on either machine; the hero's owner applies it (an add merges)"),
-		new ModApiHelper("void refii_mod_player_save(player, key, v)", "a SAVED player value: kept with that hero's own save, back when it loads"),
+		new ModApiHelper("void refii_mod_player_save(player, key, v)", "a SAVED player value: " + PlayerSaveMeaning),
 		new ModApiHelper("int32_t refii_mod_player_text(player, key, out, capacity) / refii_mod_player_set_text(player, key, text) / refii_mod_player_save_text(player, key, text) / refii_mod_player_hash(player, key, uint32_t* out) / refii_mod_player_save_hash(player, key, hash)",
 			PlayerTextMeaning + " player_text answers the length (-1 for none); REFII_MOD_PLAYER_TEXT_MAX"),
 		new ModApiHelper("int32_t refii_mod_player_here(player)", "whether this machine plays that hero: run a per-player refill or timer only there"),
@@ -2245,12 +2383,12 @@ public static class ModApi
 		new ModApiHelper("int32_t refii_mod_entity_alive(base, entity)", "whether the entity is in the world"),
 		new ModApiHelper("int32_t refii_mod_entity_position(ctx, base, entity, float out[3])", "the entity's position through its own placement getter"),
 		new ModApiHelper("int32_t refii_mod_health(base, entity, float* current, float* max)", "current and maximum health"),
-		new ModApiHelper("int32_t refii_mod_set_health(base, entity, value)", "writes current health, clamped to [0, max]"),
+		new ModApiHelper("int32_t refii_mod_set_health(base, entity, value)", "writes current health, clamped to [0, max]. " + HeroWriteOwnerMeaning),
 		new ModApiHelper("int32_t refii_mod_ability_level(base, entity, type)", "the level of ability 1..14 (1 Heavy Weapons, 2 Physique, 3 Toughness, 4 Ranged Weapons, 5 Accuracy, 6 Speed, 7 Lightning .. 14 Raise Dead), or -1"),
 		new ModApiHelper("int32_t refii_mod_experience(base, entity, pool, float* out)", "the experience in a pool: 0 General 1 Strength 2 Skill 3 Will"),
 		new ModApiHelper("int32_t refii_mod_ability_cost(ctx, base, entity, type, level)", "the game's own price of an ability level"),
-		new ModApiHelper("int32_t refii_mod_give_experience(ctx, base, entity, pool, amount)", "adds (or takes, negative) experience through the game's Modify, outside the lifetime total"),
-		new ModApiHelper("int32_t refii_mod_spend_experience(ctx, base, entity, pool, amount)", "spends through the game's Spend: a shortfall comes from General, unchecked"),
+		new ModApiHelper("int32_t refii_mod_give_experience(ctx, base, entity, pool, amount)", "adds (or takes, negative) experience through the game's Modify, outside the lifetime total. " + HeroWriteOwnerMeaning),
+		new ModApiHelper("int32_t refii_mod_spend_experience(ctx, base, entity, pool, amount)", "spends through the game's Spend: a shortfall comes from General, unchecked. " + HeroWriteOwnerMeaning),
 		new ModApiHelper("uint32_t refii_mod_cast_spell(ctx, base, caster, type, targeted, target, level, pos, dir)", "a real spell through the game's spell factory, no will cost; pos/dir may be null"),
 		new ModApiHelper("uint32_t refii_mod_spell_serial(base, spell)", "a spell object's cast number"),
 		new ModApiHelper("uint32_t refii_mod_live_spell(ctx, base, type, caster)", "the caster's live spell object of a type (never a Vortex)"),
@@ -2282,16 +2420,16 @@ public static class ModApi
 		new ModApiHelper("int32_t refii_mod_modify_opinion(ctx, base, villager, hero, axis, delta) / refii_mod_add_deed(ctx, base, villager, hero, deed)", OpinionSetMeaning),
 		new ModApiHelper("int32_t refii_mod_npc_follow(ctx, base, entity, target, radius) / refii_mod_npc_go_to(ctx, base, entity, xyz) / refii_mod_npc_flee(ctx, base, entity, from) / refii_mod_npc_attack(ctx, base, entity, target) / refii_mod_npc_set_hostile(ctx, base, entity, other, on) / refii_mod_npc_stop(ctx, base, entity)", NpcMeaning),
 		new ModApiHelper("int32_t refii_mod_set_time_of_day(ctx, base, hours) / refii_mod_time_of_day(base, hours) / refii_mod_set_weather(ctx, base, theme, weight, seconds)", TimeWeatherMeaning),
-		new ModApiHelper("int32_t refii_mod_modify_health(ctx, base, entity, delta, attacker)", "heals or hurts through the game's own Modify (death included)"),
+		new ModApiHelper("int32_t refii_mod_modify_health(ctx, base, entity, delta, attacker)", "heals or hurts through the game's own Modify (death included). " + HeroWriteOwnerMeaning),
 		new ModApiHelper("int32_t refii_mod_level_name(base, char* out, size)", "the loaded level's name"),
-		new ModApiHelper("int32_t refii_mod_gold(base, entity, int32_t* out) / refii_mod_give_gold(ctx, base, entity, delta)", "a purse, read and changed through the game's own Modify"),
-		new ModApiHelper("int32_t refii_mod_item_count(base, entity, definition) / uint32_t refii_mod_add_item(ctx, base, entity, definition)", "an inventory, counted and added to through the game's own add"),
+		new ModApiHelper("int32_t refii_mod_gold(base, entity, int32_t* out) / refii_mod_give_gold(ctx, base, entity, delta)", "a purse, read and changed through the game's own Modify. " + HeroWriteOwnerMeaning),
+		new ModApiHelper("int32_t refii_mod_item_count(base, entity, definition) / uint32_t refii_mod_add_item(ctx, base, entity, definition)", "an inventory, counted and added to through the game's own add (AddItemsMeaning's rules)"),
 		new ModApiHelper("int32_t refii_mod_add_items(ctx, base, entity, definition, count, uint32_t* out_last)", AddItemsMeaning + ". Guest tick"),
 		new ModApiHelper("int32_t refii_mod_run_game_lua(ctx, base, chunk)", "runs a Lua chunk in the game VM"),
-		new ModApiHelper("int32_t refii_mod_run_frontend_lua(ctx, base, chunk)", "runs a Lua chunk in the mods' front-end Lua (the title and the front end: the current Gameface presentation's own state, every mod's mod/frontend.lua run in it first); 0 when no presentation has one"),
+		new ModApiHelper("int32_t refii_mod_run_frontend_lua(ctx, base, chunk)", "runs a Lua chunk in the mods' front-end Lua (the title and the front end: the host's state for the current front-end presentation, every mod's mod/frontend.lua run in it first); 0 when no presentation is current"),
 		new ModApiHelper("int32_t refii_mod_game_lua_int(ctx, base, expr, lo, hi, int32_t* out)", "an integer Lua expression's value, by a search of assertions"),
 		new ModApiHelper("uint32_t refii_mod_lua_generation()", "steps on every Lua rebuild and save load"),
-		new ModApiHelper("int32_t refii_mod_save_set_int(ctx, base, key, value)", "RefiiModSave.<key> = value: persists with the save game"),
+		new ModApiHelper("int32_t refii_mod_save_set_int(ctx, base, key, value)", "RefiiModSave.<key> = value: persists with the save game. " + ModSaveMeaning),
 		new ModApiHelper("int32_t refii_mod_save_get_int(ctx, base, key, lo, hi, int32_t* out)", "reads RefiiModSave.<key>; do it on a generation change"),
 		new ModApiHelper("refii::mods::Publish(key, value) / Published(key, out) / Setting(key, fallback)", "mod values to Godot (\"mod:<key>\" in the UI), another mod's values, and settings.json"),
 		new ModApiHelper("refii::mods::LoadU8/U16/U32/F32, StoreU8/U32/F32 (base, address)", "big-endian guest memory"),
@@ -2305,7 +2443,7 @@ public static class ModApi
 		new ModApiHelper("int32_t refii_mod_renown / refii_mod_morality / refii_mod_purity(ctx, base, entity, out)", "the game's own getters: renown (with bonuses), morality and purity (clamped)"),
 		new ModApiHelper("uint32_t refii_mod_cast_spell_with(ctx, base, caster, type, targeted, target, level, pos, dir, const refii_mod_cast_options* options)", "refii_mod_cast_spell with { tag, damage_scale, at_kind, at_entity, at_point }: the tag rides the cast's spell_created, vortex_started, hit, hit_landed, fireball_impact and status_applying by its serial (the registry's counter, read before the factory builds the spell, so a hit inside the factory carries it); its hits deal damage × damage_scale for that delivery, where the hit is decided; at_kind REFII_MOD_CAST_AT_ENTITY / _POINT: at casts the Targeted class by the class's own rule for that place, from pos as the origin (the caster's when absent) and dir as the facing when the origin stands on the place: Lightning at an entity starts on the point its bolt strikes (sub_825FEFC8 with the power's CreateImpactFX and 0.25: a bolt of zero length), at a point one 15.0 reach above it facing down (outside the re-acquire's 1.35 height); Fireball at an entity within the 1.0 its Start impacts at once, set back toward the origin; Blades at the entity's position or the point (its swords are made there); Vortex set back 1.25 along the facing (its twister spawns on the place); Chaos at an entity on the point its stream strikes; Force Push from the origin toward the place; Fireball and Chaos at a point, and Slow Time and Raise Dead, are refused with a mod error"),
 		new ModApiHelper("int32_t refii_mod_can_save(ctx, base, player) / refii_mod_save_game(ctx, base, player)", "the game's own save, by player: can_save is Player.IsAbleToSaveGame for that player's hero (saving enabled and the player's user holding a storage device); save_game is AutoSaveGame(true, true) where can_save allows it — the game's whole save on the next world update, each hero into its own package, save_written following per package"),
-		new ModApiHelper("int32_t refii_mod_modify_renown(ctx, base, entity, int32_t delta) / refii_mod_modify_morality / refii_mod_modify_purity(ctx, base, entity, float delta)", "the game's own Stats.ModifyRenown / ModifyMorality / ModifyPurity bodies (rex_lhHeroStats_Modify*): the renown / morality / purity events fire, the game clamps, unlocks and splits renown with a co-op partner; morality and purity change only where the session is decided (the host)"),
+		new ModApiHelper("int32_t refii_mod_modify_renown(ctx, base, entity, int32_t delta) / refii_mod_modify_morality / refii_mod_modify_purity(ctx, base, entity, float delta)", "the game's own Stats.ModifyRenown / ModifyMorality / ModifyPurity bodies (rex_lhHeroStats_Modify*): the renown / morality / purity events fire, the game clamps, unlocks and splits renown with a co-op partner; morality and purity change only where the session is decided (the host). " + HeroWriteOwnerMeaning),
 		new ModApiHelper("int32_t refii_mod_physique(base, entity, float* fat, float* height) / refii_mod_age(base, entity, float* years)", "physique from the stats component, age from the age component (122)"),
 		new ModApiHelper("uint32_t refii_mod_morph_id(\"<mod>.<name>\") / int32_t refii_mod_morph_list(uint32_t* out, capacity) / int32_t refii_mod_morph_registered(id, float* default, float* min, float* max) / int32_t refii_mod_morph_weight(player, id, float* out) / int32_t refii_mod_set_morph_weight(player, id, weight)", ModMorphMeaning),
 		new ModApiHelper("int32_t refii_mod_appearance(ctx, base, player, refii_mod_appearance_t* out) / void refii_mod_set_appearance(ctx, base, player, const refii_mod_appearance_t* inputs) / void refii_mod_set_appearance_automatic(ctx, base, player, on)", "Murgo's Mirror: the look in force for player's hero (automatic, tan, fat, height, strength, skill, will, morality, purity, age — manual the stated inputs, automatic the game's own) · switch to manual with the inputs that are not NaN, the rest as the hero looks · back to the game's own (1) or the held manual inputs (0); the player store's character_morphs.* set, kept in the owning player's Mirror settings"),
@@ -2314,6 +2452,7 @@ public static class ModApi
 		new ModApiHelper("int32_t refii_mod_use_item(ctx, base, player, definition) / refii_mod_equip_weapon(ctx, base, player, definition) / refii_mod_perform_expression(ctx, base, player, expression) / refii_mod_assign_spell(ctx, base, player, spell)", QuickActionMeaning),
 		new ModApiHelper("int32_t refii_mod_quick_action(ctx, base, player, kind, record, flags) / refii_mod_release_expression(ctx, base, player)", QuickOptionsMeaning + "; kind 1 use_item, 2 perform_expression, 3 equip_weapon, 4 assign_spell"),
 		new ModApiHelper("int32_t refii_mod_sprinting(base, player) / refii_mod_end_sprint(ctx, base, player)", SprintMeaning),
+		new ModApiHelper("int32_t refii_mod_go_to_partner(ctx, base, player)", GoToPartnerMeaning + "; REFII_PARTNER_*"),
 		new ModApiHelper("int32_t refii_mod_inventory_usable(ctx, base, entity, index)", "whether stack index of the entity's inventory (refii_mod_inventory_stack's order) is usable from the inventory, by the item's own test (sub_827649C8: the definition's InventoryItemComponent's UsableFromInventory — what the Items page's use and A button ask). Guest tick"),
 		new ModApiHelper("int32_t refii_mod_set_locomotion(ctx, base, player, const char* key, float value) / refii_mod_locomotion(ctx, base, player, key, float* out)", LocomotionMeaning),
 		new ModApiHelper("int32_t refii_mod_set_parry(ctx, base, player, float window_seconds, float wedge_degrees) / refii_mod_parry(ctx, base, player, float* window, float* wedge)", ParryMeaning),
@@ -2342,6 +2481,15 @@ public static class ModApi
 		new ModApiHelper("int32_t refii_mod_camera_mode(player)", CameraModeMeaning + " REFII_CAMERA_*; stated from the game VM by the core camera chunk after each CameraManager:FrameUpdate. Guest thread"),
 		new ModApiHelper("int32_t refii_mod_camera_override(player, mode, fov, pitch_limit, blend, flags)", CameraOverrideMeaning + " fov / pitch_limit 0 or less and blend below 0 are the camera's own; flags REFII_CAMERA_HOLD_AIM (1) is the aim option. Guest thread"),
 		new ModApiHelper("float refii_mod_camera_fov(base, player)", CameraFovMeaning + " Guest thread"),
+		new ModApiHelper("int32_t refii_mod_camera_state(ctx, base, player, call, arguments)", CameraShapeMeaning + " The native form of every shape call: call its name (\"camera_tune\" ...), arguments what follows the player as the Lua call writes it (\"{pitch_speed=0.09}\", \"0\", \"true,{shared=true}\", \"nil\"); owner \"native\"; camera_offset and camera_shake go the same way (\"{right=0.3,up=0.1}\", \"{kind='quake',level=0.6,seconds=0.4}\"). 1 when the call ran. Guest tick thread"),
+		new ModApiHelper("int32_t refii_mod_camera_pose(player, out12)", CameraPoseMeaning + " out12: position, forward, up, fov, vfov (degrees), cut. 1 when drawn. Any thread"),
+		new ModApiHelper("int32_t refii_mod_camera_stated(player, out11)", CameraStatedMeaning + " out11: position, forward, up, fov (degrees), cut. 1 when stated. Any thread"),
+		new ModApiHelper("int32_t refii_mod_camera_view(player, out4)", CameraViewMeaning + " out4: x, y, width, height. 1 when drawn. Any thread"),
+		new ModApiHelper("int32_t refii_mod_camera_screen_mode(split)", CameraScreenModeMeaning + " REFII_CAMERA_SCREEN_* (0 shared, 1 split_vertical, 2 split_horizontal, 3 hybrid), -1 before the shell stated one; split (may be null) " + CameraSplitMeaning + " Any thread"),
+		new ModApiHelper("int32_t refii_mod_camera_ray(player, x, y, out6)", CameraRayMeaning + " out6: origin, direction. 1 when drawn. Any thread"),
+		new ModApiHelper("int32_t refii_mod_camera_project(player, x, y, z, out7)", CameraProjectMeaning + " out7: x, y, window x, window y, depth, visible, behind. 1 when drawn. Any thread"),
+		new ModApiHelper("uint32_t refii_mod_partner(base, uint32_t* out_flags)", PartnerStandingMeaning + "; the hero, out_flags REFII_PARTNER_STATE_PRESENT / _HERO / _ONLINE / _HERE. Guest tick"),
+		new ModApiHelper("int32_t refii_mod_can_travel(player) / int32_t refii_mod_can_select_quest(player)", HostOnlyRulesMeaning + ". Any thread"),
 		new ModApiHelper("int32_t refii_mod_hide_part(entity, part, on) / refii_mod_hide_part_for(entity, part, on, player)", HidePartMeaning + " refii_mod_hide_part is player 0. Posted to Godot. Any thread"),
 		new ModApiHelper("int32_t refii_mod_hud_icon(player, element, texture) / refii_mod_hud_slide(player, element, slide) / refii_mod_hud_hold(player, piece, on)", HudOverrideMeaning),
 		new ModApiHelper("uint32_t refii_mod_light(entity, xyz, rgb, energy, range, options) / refii_mod_light_remove(id)",
@@ -2434,7 +2582,20 @@ public static class ModApi
 		"the bytes the creature component's init reads from the definition and the game's own Creature.IsElite / Creature.IsLieutenant answer";
 
 	public const string AddItemsMeaning =
-		"n of a definition (1..100) through the game's own add, once per item — each add's notifications and item_added event as one add's — answering how many were added and the last item";
+		"n of a definition (1..100) through the game's own add, once per item — each add's notifications and item_added event as one add's — answering how many were added and the last item. " +
+		"An add to a hero keeps the co-op item rules while player two plays a hero they brought (as a script's grant): a story item goes to player one's hero, a unique item gives the other hero their own copy; " +
+		"on an online host an add to the joiner's hero reaches the joiner's own hero (invadd). " + HeroWriteOwnerMeaning;
+
+	/// <summary>
+	/// THE HERO WRITERS' OWNER RULE (mod_api.cpp JoinerRefuses), the same on every surface: where a write to a hero applies, and what an
+	/// online joiner refuses.
+	/// </summary>
+	public const string HeroWriteOwnerMeaning =
+		"Owner rule: a hero's write applies on the machine that makes it (world_here: alone, local co-op, an online host); on an ONLINE JOINER " +
+		"a write to player one's hero (the host's) is refused (false / 0, one log line), and so is a story item player one would take; gold, renown, morality, purity and give_experience are HOST ONLY " +
+		"(the game's own writers change them only on the session host — net +0x34 and +0x35 — so on a joiner they are refused with one line, never a silent no-op); " +
+		"a joiner builds no Health component (kind 36), so set_health / modify_health answer false there for both heroes, health of player one's hero is nil, and health of the joiner's own hero (player two) answers what the host states to its HUD (whole numbers; nil before the first statement); spend_experience and add_item change the joiner's own hero; " +
+		"gold of player one's hero on a joiner answers nothing (the host's purse is not kept there)";
 
 	public const string WheelStickyMeaning =
 		"the wheel-switched lock made STICKY: on true states it and the guest tick restates it every tick until on false or that hero's player no longer holds a lock " +
@@ -2532,6 +2693,180 @@ public static class ModApi
 		"live block the player's view is drawn from (manager+0x90, +0x30 copied from the active camera each frame), 0 with no camera. Every camera writes its own FOV each update, " +
 		"so there is no per-player FOV to set: camera_override's fov is the stated way.";
 
+	/// <summary>The camera's shape, the rule every shape call keeps, the same on every surface.</summary>
+	public const string CameraShapeMeaning =
+		"THE CAMERA'S SHAPE IS STATED, NOT WRAPPED. A mod states VALUES for player p's camera (1 or 2) and the engine applies them where the camera reads its own, on both titles, " +
+		"so the same mod code keeps working when the camera's implementation changes. Each statement belongs to its owner (the mod; a Godot script's is the host's, or the owner it names); " +
+		"the value IN FORCE is the one stated last among the owners still stating it, and letting a statement go (nil / null) gives the slot back to the mod under it. " +
+		"camera_frame, camera_focus, camera_combat_blend, camera_interest, camera_lock_frame and camera_mode_allow apply to a camera that frames ONE hero (single player, online co-op, split screen): " +
+		"a shared couch screen keeps the game's own camera, which frames two heroes; camera_pitch_hold too unless stated shared; camera_tune applies to every camera of that player. " +
+		"NEVER SAVED: the values live in the game VM beside Refii, outside every table the save writes. Made new when the mods' Lua loads (each session, each reload): state them from init.lua, camera.lua or on lua_ready. " +
+		"Fable 3 answers every call and key as Fable 2 does (fp_* over its own FirstPersonCamera: only GAME_ACTION_CAMERA_ROTATION turns the held view).";
+
+	/// <summary>The camera's tunables, the same on every surface.</summary>
+	public const string CameraTuneMeaning =
+		"TUNES player p's cameras by name, each key a number (false lets that key go; nil instead of the table lets go every key this owner stated): " +
+		"pitch_speed (how fast the stick's Y moves the manual height; the game's 0.05), pitch_max / pitch_min (how far up / down the manual height goes; 0.7 each), " +
+		"move_damping (the rolling average of the camera's height and focus; 1 follows at once), lock_strength (the cosine of the cone a lock holds its target inside; 0.9), " +
+		"lock_turn_speed (degrees a second the camera turns to a lock; 250); the gun aim: ranged_tightness (the share of the field of view the aim point may wander in before the camera follows), " +
+		"ranged_offset (degrees the aim sits off to the side), ranged_pitch_limit (degrees of elevation; 30); the held first-person view (a camera_override hold of CAMERA_FIRST_PERSON): " +
+		"fp_view 1 makes it the free-look view — only the look input turns it, the hero is turned to it by fp_face (0 never, 1 while standing, 2 always), the body is not faded, " +
+		"a scene's framed point is faced until the player looks away — with fp_fov, fp_pitch_limit (degrees), fp_eye_forward and fp_eye_height (metres from the head) and " +
+		"fp_scenes 1 (a scene's own SIMPLE or GAME camera is shown through the held view, never in a full cutscene). The orbit keys are the camera class's own fields, written for the player whose camera updates next.";
+
+	/// <summary>The explore framing, the same on every surface.</summary>
+	public const string CameraFrameMeaning =
+		"FRAMES player p's exploring camera: distance (metres: the string, the cage and its maximum, so the camera orbits at one distance), interior_scale (the distance indoors is distance times it), " +
+		"height (the camera's height over the focus), focus_height (the focus's height over the hero's feet), slot (how far the focus may wander from the hero; 0 pins it), " +
+		"track (how much the camera is carried by the hero's movement), levels \"first\" (the game's first exterior and first interior zoom level; the default) or \"all\". " +
+		"A key left out stays the game's. The game's own values are kept and put back when the frame is let go (nil).";
+
+	/// <summary>The focus slide, the same on every surface.</summary>
+	public const string CameraFocusMeaning =
+		"SLIDES the focus of player p's exploring camera right metres to the camera's right and up metres up — an over-the-shoulder frame — moving ease of the way there each camera update " +
+		"(1 at once) and back the same way when let go (nil).";
+
+	/// <summary>The combat blend, the same on every surface.</summary>
+	public const string CameraCombatBlendMeaning =
+		"the weight (0..1) player p's exploring camera blends toward the game's high combat camera with, instead of the game's own (which rises as a foe nears); 0 is no combat camera; nil the game's own.";
+
+	/// <summary>What pulls the frame, the same on every surface.</summary>
+	public const string CameraInterestMeaning =
+		"WHAT PULLS player p's exploring camera's frame: foes false hides nearby foes from it, passers false nearby villagers and creatures; a quest's own interesting entities always count. nil the game's own.";
+
+	/// <summary>The held pitch, the same on every surface.</summary>
+	public const string CameraPitchHoldMeaning =
+		"HOLDS the manual pitch of player p's exploring camera where the stick or mouse put it (the game springs it back to level every update). Options: min / max (the pitch range while held, " +
+		"down and up; the camera's own bounds when absent), shared true (also on a shared couch screen).";
+
+	/// <summary>The framed lock, the same on every surface.</summary>
+	public const string CameraLockFrameMeaning =
+		"FRAMES the target player p's hero is locked on (lock_target, the game's own lock) without the look-at button held, as the game frames a held lock: the camera turns to keep the target inside its cone. " +
+		"Options: strength (the cone's cosine; the camera's lock_strength when absent), tilt false (do not pitch toward the target). Stated while the mod's own lock stands; false lets it go.";
+
+	/// <summary>Whether a mode may be picked, the same on every surface.</summary>
+	public const string CameraModeAllowMeaning =
+		"whether the game may PICK camera mode (CAMERA_*) for player p by itself: allow false and the mode's own validity test answers no for that player (CAMERA_MAGIC_AIM: charging and casting keep the exploring camera); " +
+		"a quest's or a hold's stated camera of that mode still runs. true gives the game's own test back.";
+
+	/// <summary>The display offset, the same on every surface.</summary>
+	public const string CameraOffsetMeaning =
+		"OFFSETS the picture drawn for player p: { right, up, back } metres along the drawn camera's own axes, { yaw, pitch, roll } degrees about its up, right and back, fov degrees added to the drawn angle; " +
+		"nil lets it go. DISPLAY ONLY: the game's camera, every reader of it (aim, movement, the AI) and the save never see it; the camera_* reads answer the stated camera, camera_pose the picture with the offset. " +
+		"Owners stand as the shape calls' do (the last stated among those still stating). Handy from camera_tick for a hit's kick or a photo-style lean.";
+
+	/// <summary>A shake of one player's camera, through the game's own screen shake.</summary>
+	public const string CameraShakeMeaning =
+		"SHAKES player p's camera through the game's own screen shake (Player.AddScreenShake: a timed source on the camera manager, the largest of a kind's sources in force, added to the camera's shake as it eases): " +
+		"{ kind (banshee, troll, explosion, quake, magic_charge, magic_cast, combat or the game's number; quake when left out), level (1), attack, decay (0.5) and seconds (1) in seconds, add (true adds to that kind's level instead of replacing it), open (true holds it until faded) }; " +
+		"{ kind, fade = seconds } fades that kind out (Player.FadeScreenShake). The game gives every shake to player one's camera; for player two the call runs inside player two's camera bracket, so on a split screen player two's own camera shakes " +
+		"and on a shared screen the one shared camera does. False when player p's picture is not drawn on this machine (an online partner) or the game has no hero. The game's camera, its readers and the save see the shake as they see the game's own.";
+
+	/// <summary>The drawn pose, the same on every surface.</summary>
+	public const string CameraPoseMeaning =
+		"the pose player p's picture is DRAWN with this frame (the shell's camera, eased between the game's ticks, with any camera_offset): position, forward and up (guest axes), fov (the horizontal angle the game states, degrees), " +
+		"vfov (the drawn view's vertical angle, degrees), cut (the frame's camera was cut to, not blended); on a shared couch screen both players' is the one picture; nothing for a player not drawn on this machine (an online partner, no player two). " +
+		"In photo mode the last game pose.";
+
+	/// <summary>The stated block, the same on every surface.</summary>
+	public const string CameraStatedMeaning =
+		"the camera the GAME'S READERS SEE for player p at its last tick — the block its own camera getter built for that player's camera manager (movement, aim, the AI and the save read this one): position, forward, up (guest axes), fov (horizontal, degrees), cut (the cut byte). " +
+		"A player with no camera of their own (a shared couch screen) sees the shared camera's. Fable 2 and Fable 3.";
+
+	/// <summary>The active zoom level, the same on every surface.</summary>
+	public const string CameraZoomMeaning =
+		"the ZOOM LEVEL player p's exploring camera uses now, after its blends: set (the game's name of the zoom set: \"Exterior\", \"Interior\", \"Vanity\" ...; Fable 3 also \"Sprint\", \"Vault\", \"Falling\" ...; \"\" for an unnamed one), " +
+		"level (the index in it), combat (the weight toward the combat camera, 0..1), string_length, cage_radius, max_cage_radius, height, focal_offset, fov, max_coop_distance (the leash the camera states in co-op; 0 for none). " +
+		"Nothing while the player's camera is not the exploring one. camera_zoom_changed follows a change of set or of combat.";
+
+	/// <summary>The screen mode, the same on every surface.</summary>
+	public const string CameraScreenModeMeaning =
+		"the CO-OP SCREEN the player chose: \"shared\" (one view of both heroes), \"split_vertical\" (side by side), \"split_horizontal\" (stacked), \"hybrid\" (shared until the heroes part); " +
+		"camera_split says whether two views are drawn now. Both titles: Fable 3's couch co-op takes the same three screens. camera_screen_changed follows each change.";
+
+	/// <summary>Whether two views are drawn, the same on every surface.</summary>
+	public const string CameraSplitMeaning =
+		"true while TWO VIEWS are drawn (local co-op on a split screen, or hybrid while split): Godot's drawn views, what a mod drawing per view follows. " +
+		"Not split_screen, the guest's answer (split screen wanted and player two's camera built), which can differ while hybrid swaps and before that camera stands.";
+
+	/// <summary>The guest's split-screen answer, the same on every surface.</summary>
+	public const string SplitScreenMeaning =
+		"the GUEST's answer: local co-op on split screen is wanted and player two's camera is built (each local player their own camera). " +
+		"Not camera_split, Godot's drawn views: the two can differ while hybrid swaps and before player two's camera stands; place anything per view by camera_split / camera_view";
+
+	/// <summary>The saved player values' life, the same on every surface.</summary>
+	public const string PlayerSaveMeaning =
+		"per-player values, the same on both co-op machines; saved ones go home with the hero (player one's main save, a local player two's own save, an online joiner's own save) and are read back when the game loads that hero. " +
+		"A NEW GAME empties player one's saved values at the front end's New Game commit; player two leaving the session empties player two's values";
+
+	/// <summary>RefiiModSave, the same on every surface.</summary>
+	public const string ModSaveMeaning =
+		"RefiiModSave.<key>: the world save's table, PLAYER ONE's save — player two's hero package never carries it. Per-player data goes in player_save";
+
+	/// <summary>A player's part of the window, the same on every surface.</summary>
+	public const string CameraViewMeaning =
+		"the part of the window player p's picture fills: x, y, width, height, each 0..1 from the window's top left (the whole window on a shared screen); nothing for a player not drawn here.";
+
+	/// <summary>A ray through a player's view, the same on every surface.</summary>
+	public const string CameraRayMeaning =
+		"the LINE through point (x, y) of player p's view — each 0..1 from the view's top left, the centre when left out — from the drawn camera: origin (its position) and direction (unit length), guest axes, " +
+		"through the picture exactly as drawn (its own vertical and horizontal angles). What an aim line or a click picks along; nothing for a player not drawn here.";
+
+	/// <summary>A point in a player's drawn view, the same on every surface.</summary>
+	public const string CameraProjectMeaning =
+		"WHERE a point (guest axes) stands in player p's DRAWN view — camera_ray's inverse, from the same drawn camera, right in every screen: alone, a shared couch screen (both players the one view), " +
+		"either half of a split (side by side or stacked), hybrid's swap (its off-centre halves) and an online joiner's window: x, y 0..1 from the view's top left, the window's x, y (the view's rect applied), " +
+		"depth along the camera's forward (metres, negative behind), visible (in front and inside the view), behind (behind the camera: the point keeps its side, where a marker points to turn); nothing for a player not drawn here. " +
+		"A script's own canvas places a thing for player p by it (Godot adds the window's canvas pixels: point_px, rect_px); get_viewport().get_camera_3d() is the window's camera, player one's on split screen.";
+
+	/// <summary>Where the HUD stands in a player's view, Godot's.</summary>
+	public const string HudOccupiedMeaning =
+		"WHERE THE HUD STANDS NOW in player p's view: each piece the game's HUD draws this frame (the health readout, the objective box and the hint line, the d-pad, " +
+		"the hotbar, a mod's own HUD pieces and copies), by piece id, as a rectangle in the window's canvas pixels — read off the drawn pieces, so it follows the game's moves " +
+		"(the readout stands lower while the objective box is up) and every screen (alone, a shared couch screen, either half of a split, an online joiner's window); nothing for a player " +
+		"not drawn here. A script's own canvas places its pieces clear of these rather than at fixed corners; a rectangle as large as a quarter of the view is a backdrop, not a neighbour. " +
+		"Lua draws no canvas: Godot only";
+
+	/// <summary>Player two's standing, the same on every surface.</summary>
+	public const string PartnerStandingMeaning =
+		"PLAYER TWO'S STANDING, the co-op partner in every mode: present (their hero stands), player 2, hero (the handle; nil / 0 while absent), is_hero (they brought a hero, a save's character) and henchman (the plain henchman: " +
+		"the 360's partner rules, no hero-only features), online (an online session, not the couch), here (player two is played on this machine). Fable 3 states no hero / henchman kind yet: is_hero and henchman are absent there. " +
+		"partner_changed follows each change: a join is present rising, a leave present falling";
+
+	/// <summary>A refused wheel and its ask again, the same on every surface.</summary>
+	public const string WheelRefusedMeaning =
+		"Raised once per ask, where the asking player is played (an online joiner hears its own). A mod whose own state is what the game refused " +
+		"(Souls Combat's sticky lock: the game refuses the wheel while a look-at or target lock holds) ends that state for the player and sets ask_again; the core then asks the game " +
+		"again on each of its next 10 guest ticks until the wheel opens (the game drops its target-lock mode only on every eighth targeting update) and stops at that player's close " +
+		"(Back let go or the mods' wheel closed, RB let go in hold mode). The asks again raise nothing. Lua: e.ask_again = true in the handler; Godot: on_verdict; native: the field. " +
+		"Fable 2; not raised on Fable 3";
+
+	/// <summary>The ranged release's two statements, the same on every surface.</summary>
+	public const string RangedReleaseMeaning =
+		"THE RANGED RELEASE: the game fires a gun when the ranged button comes UP, and only if its release may start — the hero's current action lets the next one in " +
+		"(an action reaches ALLOW_ACTION_INTERRUPT, anim_event) and, with no target, the aim is set (ranged_aim_ready, stated when the button goes down and the aim starts — " +
+		"before a long gun is drawn off the back). A release that may not start makes no shot (ranged_declined); one that may starts the shoot animation, and the gun goes off at its " +
+		"SHOOT marker (ranged_shot). A mod pressing the button for a player: let it go after ranged_aim_ready, keep it up until ranged_shot or ranged_declined, and on " +
+		"ranged_declined press it again — the aim is stated again — and let go again. Raised where the hero's ability runs (on an online joiner for its own hero: not yet seen in a run). Fable 2; not raised on Fable 3";
+
+	/// <summary>The host-only co-op rules, the same on every surface.</summary>
+	public const string HostOnlyRulesMeaning =
+		"the HOST-ONLY CO-OP RULES for a mod to show the right refusal: can_travel(p) whether the co-op rules let player p fast-travel or move the session (a world map travel, a carried use that changes level) — " +
+		"player one only, on every machine; can_select_quest(p) whether they let p choose the primary quest — player one only (player two views quests). Alone, player one may. The game's own gates still apply on top. " +
+		"Fable 3 states no such rule: both answer true for players 1 and 2";
+
+	/// <summary>Player p's input devices, Godot's.</summary>
+	public const string PadDeviceMeaning =
+		"WHICH DEVICES ARE PLAYER p's on this machine: pad_device(p) the joypad (InputEvent.device) that drives p, -1 for none (p is played on the other machine, or has no pad now); " +
+		"keyboard_player() the player this machine's first pad, keyboard, mouse and touchscreen are (player two on an online joiner, else player one); input_player(event) the player an InputEvent is from " +
+		"(a joypad's by its device, 0 for one that drives nobody; a key, mouse or touch event keyboard_player()). A screen a script opens for player p reads only events input_player answers p for. " +
+		"Lua has no InputEvents: a Lua mod hears its actions per player (input_action's player)";
+
+	/// <summary>The camera events, the same on every surface.</summary>
+	public const string CameraEventsMeaning =
+		"camera_cut (the game cut player p's camera: its block's cut byte rose), camera_blend (an InterpolateFor started a blend of ticks guest ticks), camera_tick (once per guest tick per player, after the camera's update, with the block its readers see), " +
+		"camera_zoom_changed (the zoom set or combat changed), camera_screen_changed (the co-op screen or the split changed): read off the game's own camera statements, at the guest tick.";
+
 	/// <summary>A hidden part, the same on every surface.</summary>
 	public const string HidePartMeaning =
 		"HIDES a part of an entity in the drawing (on) or shows it again: part a bone of the entity's rig by its rig name, the same in either title (Shadow_Neck: the bone and every bone " +
@@ -2609,7 +2944,7 @@ public static class ModApi
 	public const string VerdictReadMeaning =
 		"a guest read answered AT ONCE from inside an on_verdict handler — the verdict runs on the game's thread inside the seam, so the read runs there too, " +
 		"through the same answer as query: the Dictionary ask's callback would get ({ ok, <fields> }), the Lua handler's synchronous Refii.* read. " +
-		"Only the query verbs that change nothing (ModApi.VerdictReads: not spawn, not lua_int); outside a verdict handler, or for any other verb, " +
+		"Only the query verbs that change nothing (ModApi.VerdictReads: not spawn, not lua_int, not go_to_partner); outside a verdict handler, or for any other verb, " +
 		"{ ok = false, error } and nothing is read — use ask there. A read runs guest code: an event it raises gets no verdict";
 
 	public const string CallLuaMeaning =
@@ -2641,7 +2976,7 @@ public static class ModApi
 		new ModApiHelper("Refii.publish(key, number) / Refii.value(key)", "a mod value Godot reads as \"mod:<key>\" (HUD pieces, FX recipes), and the last value under a key"),
 		new ModApiHelper("Refii.log(text)", "a line in the guest log, prefixed [mod lua]"),
 		new ModApiHelper("Refii.hash(name)", "the game's FNV-1 of a name as a \"0x…\" string: a GDB record's hash, a text tag's key"),
-		new ModApiHelper("Refii.health(e) -> current, max / Refii.set_health(e, v) / Refii.modify_health(e, delta, attacker)", "health, read, written, or changed through the game's own Modify (death included)"),
+		new ModApiHelper("Refii.health(e) -> current, max / Refii.set_health(e, v) / Refii.modify_health(e, delta, attacker)", "health, read, written, or changed through the game's own Modify (death included). " + HeroWriteOwnerMeaning),
 		new ModApiHelper("Refii.position(e) -> x, y, z / Refii.set_position(e, x, y, z)", "a position through the entity's own placement"),
 		new ModApiHelper("Refii.facing(e) -> x, y, z / Refii.velocity(e) -> x, y, z / Refii.set_facing(e, x, y [, z]) -> bool", "the game's own Physics.GetFacingVector / GetVelocity / SetFacingVector (a hero's Player.SetFacingVector); guest axes, z up — the game keeps a facing level (it drops z); nil / false for an entity not in the world"),
 		new ModApiHelper("Refii.entity_tint(e, r, g, b [, a]) / Refii.entity_untint(e)", EntityTintMeaning),
@@ -2665,24 +3000,25 @@ public static class ModApi
 		new ModApiHelper("Refii.modify_opinion(villager, hero, axis, delta) / Refii.add_deed(villager, hero, deed)", OpinionSetMeaning + "; deed is a \"0x…\" string (Refii.hash of the Deed record's name)"),
 		new ModApiHelper("Refii.npc_follow(e, target [, radius]) / Refii.npc_go_to(e, x, y, z) / Refii.npc_flee(e, from) / Refii.npc_attack(e, target) / Refii.npc_set_hostile(e, other, on) / Refii.npc_stop(e)", NpcMeaning),
 		new ModApiHelper("Refii.set_time_of_day(hours) / Refii.time_of_day() -> hours / Refii.set_weather(theme [, weight [, seconds]])", TimeWeatherMeaning + "; weight defaults to 1, seconds to 1"),
-		new ModApiHelper("Refii.gold(e) / Refii.give_gold(e, delta)", "a purse, read and changed through the game's own Modify"),
-		new ModApiHelper("Refii.item_count(e, definition) / Refii.add_item(e, definition)", "an inventory: definitions are \"0x…\" strings (Refii.hash of the record's name)"),
+		new ModApiHelper("Refii.gold(e) / Refii.give_gold(e, delta)", "a purse, read and changed through the game's own Modify. " + HeroWriteOwnerMeaning),
+		new ModApiHelper("Refii.item_count(e, definition) / Refii.add_item(e, definition)", "an inventory: definitions are \"0x…\" strings (Refii.hash of the record's name); the add keeps AddItemsMeaning's rules"),
 		new ModApiHelper("Refii.add_item(e, definition, n) -> item, added", AddItemsMeaning + "; item a handle, nil for none"),
-		new ModApiHelper("Refii.experience(e, pool) / Refii.give_experience(e, pool, amount) / Refii.spend_experience(e, pool, amount)", "experience: pools 0 General 1 Strength 2 Skill 3 Will"),
+		new ModApiHelper("Refii.experience(e, pool) / Refii.give_experience(e, pool, amount) / Refii.spend_experience(e, pool, amount)", "experience: pools 0 General 1 Strength 2 Skill 3 Will. " + HeroWriteOwnerMeaning),
 		new ModApiHelper("Refii.ability_level(e, type)", "the level of ability 1..14, or nil"),
 		new ModApiHelper("Refii.cast_spell(caster, type, targeted, target, level [, pos [, dir [, options]]]) -> spell, serial / Refii.spell_serial(spell) -> serial", "a real spell through the game's spell factory, no will cost, started at pos = {x, y, z} facing dir (the caster's own when absent: Fable 2's targeted classes place from the position along the facing — Lightning draws its bolt from there, Fireball spawns its shot there, Force Push shoves away from there); options = { tag = n, damage_scale = f, at = e or {x, y, z} }: the cast's tag, carried as `tag` by its spell_created, vortex_started, hit, hit_landed, fireball_impact and status_applying (as a launch's spell_launch tag is), and every hit carrying its serial deals damage × damage_scale where the hit is decided (refii_mod_cast_options); at casts the Targeted class by the class's own rule for that place, from pos as the origin (the caster's when absent) and dir as the facing when the origin stands on the place: Lightning at an entity starts on the point its bolt strikes (sub_825FEFC8 with the power's CreateImpactFX and 0.25: a bolt of zero length), at a point one 15.0 reach above it facing down (outside the re-acquire's 1.35 height); Fireball at an entity within the 1.0 its Start impacts at once, set back toward the origin; Blades at the entity's position or the point (its swords are made there); Vortex set back 1.25 along the facing (its twister spawns on the place); Chaos at an entity on the point its stream strikes; Force Push from the origin toward the place; Fireball and Chaos at a point, and Slow Time and Raise Dead, are refused with a mod error; the spell object's handle and its cast serial (the number its hits and spell_created carry), nil for no cast; spell_serial reads the serial of a spell handle — the serial, not the handle, is a cast's identity (a spell handle is never forgotten)"),
 		new ModApiHelper("Refii.relation(a, b) / Refii.alive(e) / Refii.definition(e) / Refii.name(e) / Refii.player_of(e)", "the faction rule (1 neutral 2 ally 4 enemy), liveness, the definition hash, the instance name, 1/2/0"),
 		new ModApiHelper("Refii.level_name() / Refii.player_hero(p) / Refii.local_hero() / Refii.menu_player()", "the loaded level, a player's hero, the local hero (in local co-op: the hero of whoever owns the open menus), whose menus are open (1/2)"),
-		new ModApiHelper("Refii.player_value(p, key [, fallback]) / Refii.player_set(p, key, v) / Refii.player_add(p, key, d [, saved]) / Refii.player_save(p, key, v) / Refii.player_here(p) / Refii.event_replica()", "per-player values, the same on both co-op machines; saved ones go home with the hero"),
+		new ModApiHelper("Refii.player_value(p, key [, fallback]) / Refii.player_set(p, key, v) / Refii.player_add(p, key, d [, saved]) / Refii.player_save(p, key, v) / Refii.player_here(p) / Refii.event_replica()", PlayerSaveMeaning),
+		new ModApiHelper("Refii.achievement_unlocked(p, id) / Refii.achievements(p) -> \"id,id,…\" / Refii.character_id(p) -> \"…\"", "whether the hero player p plays has unlocked achievement id, every id it has (ascending, \"\" for none), and its character id (the one its saves carry in refii_save.json, \"\" before the game bound one): achievements are per character; the answer is what the machine playing that hero states on the co-op channel, so both machines answer alike, the partner's hero included"),
 		new ModApiHelper("Refii.player_value_text(p, key) / Refii.player_set_text(p, key, text) / Refii.player_save_text(p, key, text) / Refii.player_value_hash(p, key) -> \"0x…\" / Refii.player_save_hash(p, key, \"0x…\")", PlayerTextMeaning + " The readers answer nil for none"),
 		new ModApiHelper("Refii.player_for(e)", PlayerForMeaning + " — the core co-op layer's own rule for who an NPC acts toward"),
-		new ModApiHelper("Refii.acting_player()", "1 or 2: who \"the hero\" (GetPlayerHero) means right now — 2 inside Refii.run_as_player(2, …) and in AI acting for player two, else 1"),
+		new ModApiHelper("Refii.acting_player()", "1 or 2: who \"the hero\" (GetPlayerHero) means right now — 2 inside Refii.run_as_player(2, …) and in AI acting for player two, and outside any scope on an online joiner (its own player is player two there), else 1"),
 		new ModApiHelper("Refii.run_as_player(p, fn, ...)", "runs fn with GetPlayerHero(), GetPlayerHenchman() and QuestManager.HeroEntity as player p's (the partner as the henchman): a shipped script acts for either hero"),
 		new ModApiHelper("Refii.combat_state(p) -> midst, close_to_combat, in_any_combat", "player p's combat state, kept per hero (the shipped global is one state)"),
 		new ModApiHelper("Refii.show_to_player(p, name, ...)", "runs the function a global path names (\"GUI.DisplayMessageBox\", \"GUI.AskYesNoQuestion\", \"TutorialManager.DisplayTutorial\", any) for player p on player p's screen: on the other machine when p is played there (a question waits and returns p's answer), else here as p (split screen: p's half). The game's own box, camera, HUD and Player.* calls made while acting as player p (Refii.run_as_player) follow p by themselves"),
 		new ModApiHelper("Refii.forgive_crimes(villager, p) / Refii.discovered_crime(villager, p) / Refii.perceived_renown(villager, p)", "a villager's crimes and renown for player p's hero: forgives only p's crimes it knows of (how many), whether it discovered one of p's, the renown it credits p with (nil for no villager). Villager.ForgiveHerosCrimes / HasHeroCommittedCrimeIHaveDiscovered / GetPerceivedRenownOfHero answer for the acting player through these"),
 		new ModApiHelper("Refii.world_here()", "true where the shared world runs (alone, local co-op, the online host): make world effects only there"),
-		new ModApiHelper("Refii.split_screen()", "true when local co-op runs on split screen (each local player their own camera)"),
+		new ModApiHelper("Refii.split_screen()", SplitScreenMeaning),
 		new ModApiHelper("Refii.player_dog(p)", "a player's dog: player one's, or player two's co-op dog bound to them; nil when none. Use this, never the game's GetDog(): inside player two's dog's own AI and item use, GetDog() answers that dog"),
 		new ModApiHelper("Refii.opinion(villager, p) -> love, fear, attractiveness, morality, respect", "how a villager feels about player p's hero (-1..1); a set per hero; nil when it holds no opinions"),
 		new ModApiHelper("Refii.uid(e)", "the entity's own 64-bit UniqueID as \"0x…\": the same on both co-op machines and across saves (a handle is neither) — a key for per-thing player values"),
@@ -2695,12 +3031,13 @@ public static class ModApi
 		new ModApiHelper("Refii.morph_get(p, morph) -> weight or nil / Refii.morph_set(p, morph, w) -> ok / Refii.morph_id(\"<mod>.<name>\") -> \"0x…\"", ModMorphMeaning + " A morph is \"<mod>.<name>\" or its id \"0x…\" (a Lua number cannot hold one)."),
 		new ModApiHelper("Refii.appearance(p) -> {automatic, tan, fat, height, strength, skill, will, morality, purity, age} / Refii.set_appearance(p, {tan = .., ..}) / Refii.set_appearance_automatic(p, on)", "Murgo's Mirror for player p: the look in force (manual the stated inputs, automatic the game's own), or nil · manual with the named inputs, the rest as the hero looks (height -1..1, age 18..60, the rest 0..1) · the game's own look again (true) or the held manual one (false); written where p is played and kept in that player's Mirror settings, the same as the Mirror's Apply"),
 		new ModApiHelper("Refii.can_save(p) / Refii.save_game(p) -> bool", "the game's own save for player p: can_save is Player.IsAbleToSaveGame for p's hero; save_game is AutoSaveGame(true, true) where can_save allows it (false otherwise) — the whole save on the next world update, save_written following per package"),
-		new ModApiHelper("Refii.modify_renown(e, delta) / Refii.modify_morality(e, delta) / Refii.modify_purity(e, delta) -> bool", "the hero stats changed through the game's own Stats.Modify* (the renown / morality / purity events fire, the game clamps and splits renown with a co-op partner); false for an entity without stats"),
+		new ModApiHelper("Refii.modify_renown(e, delta) / Refii.modify_morality(e, delta) / Refii.modify_purity(e, delta) -> bool", "the hero stats changed through the game's own Stats.Modify* (the renown / morality / purity events fire, the game clamps and splits renown with a co-op partner); false for an entity without stats. " + HeroWriteOwnerMeaning),
 		new ModApiHelper("Refii.inventory(e)", "{ {definition = \"0x…\", count = n, usable = bool}, … } in the game's order; usable is the item's own UsableFromInventory test (sub_827649C8, what the Items page's use and A button ask) — definition is the item ENTITY record, which carries none of the item's own properties: the category, name and icon are on its InventoryItemComponent, c = Refii.record_ref(def, \"InventoryItemComponent\"), then Refii.record_int(c, \"Category\") / record_string(c, \"NameTag\" / \"IconGraphic\")"),
 		new ModApiHelper("Refii.equipped(e) -> melee, ranged", "the weapon set's definition hashes, nil for an empty hand"),
 		new ModApiHelper("Refii.use_item(p, def) / Refii.equip_weapon(p, def) / Refii.perform_expression(p, expression) / Refii.assign_spell(p, spell)", QuickActionMeaning),
 		new ModApiHelper("Refii.use_item(p, def [, opts]) / Refii.equip_weapon(p, def [, opts]) / Refii.perform_expression(p, expression [, held [, opts]]) / Refii.assign_spell(p, spell [, opts]) / Refii.release_expression(p) -> bool", QuickOptionsMeaning + "; opts is {ungated = true}"),
 		new ModApiHelper("Refii.sprinting(p) / Refii.end_sprint(p) -> bool", SprintMeaning),
+		new ModApiHelper("Refii.go_to_partner(p) -> outcome", GoToPartnerMeaning + "; Refii.PARTNER_*"),
 		new ModApiHelper("Refii.set_locomotion(p, {key = value, ..}) or (p, key, value) -> bool / Refii.locomotion(p, key) -> number or nil", LocomotionMeaning),
 		new ModApiHelper("Refii.set_parry(p, window, wedge) -> bool / Refii.parry(p) -> window, wedge", ParryMeaning),
 		new ModApiHelper("Refii.expressions(p) / Refii.spells_known(p) / Refii.selected_expression(p)", ExpressionsMeaning + "; expressions is { {record = \"0x…\", id = \"0x…\", uses = n}, … } (nil without a performer), spells_known { type, … } (nil without a spell manager), selected_expression the record \"0x…\" or nil"),
@@ -2729,6 +3066,25 @@ public static class ModApi
 		new ModApiHelper("Refii.camera_mode(p)", CameraModeMeaning),
 		new ModApiHelper("Refii.camera_override(p, mode [, {fov, pitch_limit, blend, aim}])", CameraOverrideMeaning + " Returns true when stated"),
 		new ModApiHelper("Refii.fov(p)", CameraFovMeaning),
+		new ModApiHelper("Refii.camera_tune(p, {key = number, ..})", CameraTuneMeaning + " " + CameraShapeMeaning),
+		new ModApiHelper("Refii.camera_frame(p, {distance, interior_scale, height, focus_height, slot, track, levels})", CameraFrameMeaning),
+		new ModApiHelper("Refii.camera_focus(p, {right, up, ease})", CameraFocusMeaning),
+		new ModApiHelper("Refii.camera_combat_blend(p, weight)", CameraCombatBlendMeaning),
+		new ModApiHelper("Refii.camera_interest(p, {foes, passers})", CameraInterestMeaning),
+		new ModApiHelper("Refii.camera_pitch_hold(p, on [, {min, max, shared}])", CameraPitchHoldMeaning),
+		new ModApiHelper("Refii.camera_lock_frame(p, on [, {strength, tilt}])", CameraLockFrameMeaning),
+		new ModApiHelper("Refii.camera_mode_allow(p, mode, allow)", CameraModeAllowMeaning),
+		new ModApiHelper("Refii.camera_offset(p, {right, up, back, yaw, pitch, roll, fov})", CameraOffsetMeaning),
+		new ModApiHelper("Refii.camera_shake(p, {kind, level, attack, decay, seconds, add, open} | {kind, fade})", CameraShakeMeaning + " Returns true when the game took it"),
+		new ModApiHelper("Refii.camera_pose(p)", CameraPoseMeaning + " A table { x, y, z, fx, fy, fz, ux, uy, uz, fov, vfov, cut }, or nil"),
+		new ModApiHelper("Refii.camera_stated(p)", CameraStatedMeaning + " A table { x, y, z, fx, fy, fz, ux, uy, uz, fov, cut }, or nil"),
+		new ModApiHelper("Refii.camera_zoom(p)", CameraZoomMeaning + " A table, or nil"),
+		new ModApiHelper("Refii.camera_screen_mode() / Refii.camera_split()", CameraScreenModeMeaning + " " + CameraSplitMeaning),
+		new ModApiHelper("Refii.camera_view(p)", CameraViewMeaning + " x, y, w, h, or nil"),
+		new ModApiHelper("Refii.camera_ray(p [, x, y])", CameraRayMeaning + " ox, oy, oz, dx, dy, dz, or nil"),
+		new ModApiHelper("Refii.camera_project(p, x, y, z)", CameraProjectMeaning + " {x, y, wx, wy, depth, visible, behind}, or nil"),
+		new ModApiHelper("Refii.partner() -> {present, player, hero, is_hero, henchman, online, here}", PartnerStandingMeaning),
+		new ModApiHelper("Refii.can_travel(p) / Refii.can_select_quest(p) -> bool", HostOnlyRulesMeaning),
 		new ModApiHelper("Refii.hide_part(e, part, on [, p])", HidePartMeaning + " Returns true when posted"),
 		new ModApiHelper("Refii.hud_icon(p, element, texture) / Refii.hud_slide(p, element, slide) / Refii.hud_hold(p, piece, on)", HudOverrideMeaning + " True when posted"),
 		new ModApiHelper("Refii.light(target, color, energy, range [, o]) / Refii.light_remove(id)",
@@ -2760,7 +3116,7 @@ public static class ModApi
 		new ModApiHelper("require(name)", "a mod's own module: mod/<name>.lua of the same mod (the path under mod/ without .lua; . or / between folders), composed into the init chunk and run once on the first require, its return value cached (nil as true); an error names a missing file. Only the three entry points (init.lua, camera.lua, frontend.lua) run on their own"),
 		new ModApiHelper("Refii.hero(player)", "the player's hero handle as the bus last stated it, or nil"),
 		new ModApiHelper("Refii.api_version", "the API version the chunk was composed for"),
-		new ModApiHelper("RefiiModSave.<key>", "state that persists with the save game"),
+		new ModApiHelper("RefiiModSave.<key>", "state that persists with the save game. " + ModSaveMeaning),
 		new ModApiHelper("RefiiModErrors", "every handler and init error, appended"),
 	};
 
@@ -2778,9 +3134,10 @@ public static class ModApi
 		new ModApiHelper("signal <event>(e) / signal mod_event(name, e)", "every catalog event, by its Lua name, with a Dictionary of its fields"),
 		new ModApiHelper("on_verdict(event, handler) / remove_verdict(event, handler)", "a handler run inside the game's seam: change a writable field of e or set e.cancel (return true) to refuse; read(what, args) reads the game there at once"),
 		new ModApiHelper("hero(player)", "the player's hero handle as the bus last stated it (hero_ready / hero_gone), or 0 — player 1 is the host's hero on BOTH machines, so on a joiner hero(1) is the partner"),
+		new ModApiHelper("achievement_unlocked(player, id) -> bool / achievements(player) -> int[] / character_id(player) -> String", "Refii.achievement_unlocked / Refii.achievements / Refii.character_id: whether the hero that player plays has unlocked an achievement, its unlocked ids (ascending), its character id (\"\" before the game bound one) — the same statement Lua reads, on both co-op machines alike"),
 		new ModApiHelper("local_hero() / coop_mode() / menu_player() / world_here() / player_here(player)", "the guest's last answers (asked every frame while a script is loaded, one guest tick behind): the local player's hero handle (in local co-op the menu owner's), 0 alone 1 local co-op 2 hosting 3 joined, whose menus are open (1/2), whether this machine runs the shared world, whether this machine plays that player's hero (Refii.player_here: both alone and in local co-op, player one hosting, player two joined)"),
 		new ModApiHelper("e.replica", "true in a signal's (or verdict's) dictionary when the event is a copy of the other co-op machine's — the game's own copy or a RELAYED one; absent otherwise"),
-		new ModApiHelper("player_set(p, key, v) / player_add(p, key, d, saved) / player_save(p, key, v)", "per-player values, written to the store Refii.player_set / _add / _save write: the same on both co-op machines; saved ones go home with the hero"),
+		new ModApiHelper("player_set(p, key, v) / player_add(p, key, d, saved) / player_save(p, key, v)", "written to the store Refii.player_set / _add / _save write: " + PlayerSaveMeaning),
 		new ModApiHelper("node_for(handle)", "the Node3D Godot draws that entity with, or null: parent to it, never move it"),
 		new ModApiHelper("get_value(key) / setting(key, default) / set_setting(key, v) / run_lua(chunk) / frontend_lua(chunk) / mods()", "a mod's published value, a settings.json value, a live override (in force for native code at once and for the running Lua's Refii.setting at the next guest tick), a Lua chunk in the game VM, a Lua chunk in the mods' front-end Lua (the title and the front end, every mod's mod/frontend.lua in scope), the enabled mods"),
 		new ModApiHelper("publish(key, value)", "sets a mod value (\"mod:<key>\" in the UI) on the guest's next tick, for every reader: HUD pieces, menus, Lua and native"),
@@ -2792,7 +3149,7 @@ public static class ModApi
 		new ModApiHelper("notice(title, text, seconds = 0, player = 0) -> id / signal notice_done(id, outcome)", "a notice on the channel the game's co-op notices use — in game the HUD's info box for seconds (0: its own length), on the front end its dialog — queued behind the others; outcome 0 once shown, -1 when it never showed. The mod_notice event carries the same, on every surface"),
 		new ModApiHelper("text(text, args = []) -> String", TextMeaning + " %1, %2 … take args. Any thread"),
 		new ModApiHelper("menu_box(title, text, options, player = 0, cancelable = true) -> id / signal menu_box_answered(id, option)", "the game's own menu box (the Golden Cock's) on the front end and in game, for player 1 or 2 (0: the menu owner here): up to 16 options, paged past six; option is the index chosen, -1 for B, a box replacing it or a player played on the other machine. The mod_menu_box event carries the same, on every surface"),
-		new ModApiHelper("give_gold / modify_health / set_health / add_item / give_experience / spend_experience / cast_spell / cast_spell_at(caster, type, targeted, target, level, pos, dir) / set_position / save_set", "helper calls, run in the guest tick with the real context; silent when there is nothing to act on; cast_spell_at starts the spell at pos (Vector3, guest axes) facing dir, as refii_mod_cast_spell's pos / dir"),
+		new ModApiHelper("give_gold / modify_health / set_health / add_item / give_experience / spend_experience / cast_spell / cast_spell_at(caster, type, targeted, target, level, pos, dir) / set_position / save_set", "helper calls, run in the guest tick with the real context; silent when there is nothing to act on (or refused by the hero writers' owner rule, HeroWriteOwnerMeaning); cast_spell_at starts the spell at pos (Vector3, guest axes) facing dir, as refii_mod_cast_spell's pos / dir"),
 		new ModApiHelper("use_item(definition) -> bool", "uses one of an item definition (\"0x…\" or a number) from this machine's hero's inventory, as the Items page's Use does, with no menu open: a potion drinks, food is eaten, item_used fires; nothing when the hero carries none or the item states no use. False when the definition does not parse"),
 		new ModApiHelper("save_snapshot(key) -> bool / snapshot_time(key) -> int / load_snapshot(key) -> bool / signal save_written(e)", "a copy of this machine's player-one save under key (\"<mod>.<name>\"), kept beside the save and never in the load list: save_snapshot copies the save as it stands on disk (take it on save_written — save, player — after the game's own save), snapshot_time answers when it was taken (unix seconds, 0 for none), load_snapshot loads it back in the running game through the game's own fail-quest reload, loading screen and all, and puts the save folder's own files back once the level stands, so the main save and the quest's fail-quest save stay as they were. False before a save is started or written, for a bad key or no snapshot; load_snapshot also in co-op and while a load is in flight"),
 		new ModApiHelper("entity_tint(handle, r, g, b, a = 1) / entity_untint(handle)", EntityTintMeaning),
@@ -2837,7 +3194,7 @@ public static class ModApi
 		new ModApiHelper("set_appearance(player, inputs) (the command appearance_set) / set_appearance_automatic(player, on) (the command appearance_automatic)", "Murgo's Mirror: the player's look to manual with the Dictionary's named inputs (tan, fat, height, strength, skill, will, morality, purity, age), the rest as the hero looks · the game's own look again (true) or the held manual one (false); kept in that player's Mirror settings like the Mirror's Apply (the lines appearance_set P NAME=V... and appearance_automatic P ON): Refii.set_appearance / set_appearance_automatic"),
 		new ModApiHelper("query inventory P [OFFSET]", "player P's hero's stacks in the game's order, up to 40 a reply from stack OFFSET: total, offset, next, count, d1..dk (definitions \"0x…\"), n1..nk (counts), c1..ck (categories), v1..vk (viewed 0/1), u1..uk (usable 0/1: the item's own UsableFromInventory test, Refii.inventory's usable); ask again from next while next < total"),
 		new ModApiHelper("save_game(player) · query can_save P", "the game's own save where player P may save (AutoSaveGame(true, true); save_written follows per package) · able: Player.IsAbleToSaveGame for P's hero"),
-		new ModApiHelper("modify_renown(entity, delta) / modify_morality(entity, delta) / modify_purity(entity, delta)", "the hero stats changed through the game's own Stats.Modify*, run in the guest tick (the lines `modify_renown E D` ..); the renown / morality / purity events fire"),
+		new ModApiHelper("modify_renown(entity, delta) / modify_morality(entity, delta) / modify_purity(entity, delta)", "the hero stats changed through the game's own Stats.Modify*, run in the guest tick (the lines `modify_renown E D` ..); the renown / morality / purity events fire. " + HeroWriteOwnerMeaning),
 		new ModApiHelper("inventory_items(player) -> Array / inventory_action(player, operation, definition) -> bool", "what player 1 or 2's hero carries (0 the player whose menus are open here) as the game's own inventory pages show it, one Dictionary per stack (definition, count, category, name, description, icon, model, pieces, value, rating, usable, worn, weapon_class, new, lines), and what those pages do to an item: use, equip, wear, outfit, or remove, which empties its clothing slot; either player's, whoever's menus are open: the hero's own inventory as this machine's guest holds it, and an action for the player whose menus are not open is taken on their own hero in local co-op (false for another machine's player)"),
 		new ModApiHelper("dress_model(node, mesh)", "gives a MeshInstance3D in a script's own world this mesh and the lit material the game's item previews use: the world's shaders read the level's lighting and draw nothing there"),
 		new ModApiHelper("item_pose(item, yaw)", "how the game's item page holds an item of inventory_items(player) after yaw radians of its spin, as a Basis: at 0 its front faces a camera looking down -Z"),
@@ -2850,6 +3207,7 @@ public static class ModApi
 		new ModApiHelper("use_item(player, definition) / equip_weapon(player, definition) / perform_expression(player, expression) / assign_spell(player, spell)", QuickActionMeaning),
 		new ModApiHelper("use_item(player, definition, options) / equip_weapon(player, definition, options) / perform_expression(player, expression, held [, options]) / perform_expression(player, expression, held, options, callback) -> bool / assign_spell(player, spell, options) / release_expression(player)", QuickOptionsMeaning + "; options is {\"ungated\": true}; use_item(player, definition, {\"ungated\": true}) is the per-player form of the Items page's use_item(definition); with callback it runs Lua's own Refii.perform_expression and callback(performed) follows on a later frame"),
 		new ModApiHelper("end_sprint(player) · query sprinting P", SprintMeaning + " · sprinting=true|false"),
+		new ModApiHelper("go_to_partner(player) · query go_to_partner P", GoToPartnerMeaning + "; constants() PARTNER_* · outcome=N (ok only when 1)"),
 		new ModApiHelper("set_locomotion(player, values) · query locomotion P KEY", LocomotionMeaning + " · value"),
 		new ModApiHelper("set_parry(player, window, wedge) · query parry P", ParryMeaning + " · window, wedge"),
 		new ModApiHelper("query expressions P / spells_known P / selected_expression P / record_string DEF FIELD", ExpressionsMeaning + " — count, e1..eN (records), u1..uN (uses) · mask, count · expression (ok false with no wheel up) · value (exact but for a quote or a line break, read as _): " + RecordStringMeaning),
@@ -2878,6 +3236,27 @@ public static class ModApi
 		new ModApiHelper("camera_mode(player) -> int · query camera_mode P", CameraModeMeaning + " As the bus last stated it (camera_changed), a guest tick behind; the query asks the guest now (mode, fov)"),
 		new ModApiHelper("camera_override(player, mode [, {fov, pitch_limit, blend, aim}]) · camera_override P MODE [FOV [PITCH [BLEND [FLAGS]]]]", CameraOverrideMeaning + " Posted, stated on the guest's next tick"),
 		new ModApiHelper("fov(player) -> float", CameraFovMeaning + " Read at the call from the block this machine draws the player's view from"),
+		new ModApiHelper("camera_tune(player, values, owner = \"\") -> bool", CameraTuneMeaning + " " + CameraShapeMeaning + " Posted, stated on the guest's next tick"),
+		new ModApiHelper("camera_frame(player, values, owner = \"\") -> bool", CameraFrameMeaning + " Posted"),
+		new ModApiHelper("camera_focus(player, values, owner = \"\") -> bool", CameraFocusMeaning + " Posted"),
+		new ModApiHelper("camera_combat_blend(player, weight, owner = \"\") -> bool", CameraCombatBlendMeaning + " Posted"),
+		new ModApiHelper("camera_interest(player, values, owner = \"\") -> bool", CameraInterestMeaning + " Posted"),
+		new ModApiHelper("camera_pitch_hold(player, on, options = {}, owner = \"\") -> bool", CameraPitchHoldMeaning + " Posted"),
+		new ModApiHelper("camera_lock_frame(player, on, options = {}, owner = \"\") -> bool", CameraLockFrameMeaning + " Posted"),
+		new ModApiHelper("camera_mode_allow(player, mode, allow, owner = \"\") -> bool", CameraModeAllowMeaning + " Posted"),
+		new ModApiHelper("camera_offset(player, values, owner = \"\") -> bool", CameraOffsetMeaning + " Posted"),
+		new ModApiHelper("camera_shake(player, values) -> bool", CameraShakeMeaning + " Posted; true when the line was posted"),
+		new ModApiHelper("camera_pose(player) -> Dictionary", CameraPoseMeaning + " { position, forward, up: Vector3; fov, vfov; cut }, empty where not drawn; read at the call"),
+		new ModApiHelper("camera_stated(player) -> Dictionary", CameraStatedMeaning + " { position, forward, up; fov; cut }, from the block this machine rebuilt for the player's manager"),
+		new ModApiHelper("camera_zoom(player) -> Dictionary", CameraZoomMeaning + " As the bus last stated it (camera_zoom_changed)"),
+		new ModApiHelper("camera_screen_mode() -> String / camera_split() -> bool", CameraScreenModeMeaning + " " + CameraSplitMeaning),
+		new ModApiHelper("camera_view(player) -> Rect2", CameraViewMeaning + " An empty Rect2 where not drawn"),
+		new ModApiHelper("camera_ray(player) / camera_ray(player, x, y) -> Dictionary", CameraRayMeaning + " { origin, direction: Vector3 }, empty where not drawn"),
+		new ModApiHelper("camera_project(player, point: Vector3) / camera_project(player, x, y, z) -> Dictionary", CameraProjectMeaning + " { x, y, window: Vector2, depth, visible, behind, rect: Rect2, point_px: Vector2, rect_px: Rect2 }, empty where not drawn"),
+		new ModApiHelper("partner() -> Dictionary", PartnerStandingMeaning + "; as the guest last answered (coop_state)"),
+		new ModApiHelper("can_travel(player) / can_select_quest(player) -> bool", HostOnlyRulesMeaning + "; as the guest last answered (coop_state)"),
+		new ModApiHelper("pad_device(player) -> int / keyboard_player() -> int / input_player(event) -> int", PadDeviceMeaning),
+		new ModApiHelper("hud_occupied(player) -> Array", HudOccupiedMeaning + " [{ id: String, rect: Rect2 }], read once per frame; empty where not drawn"),
 		new ModApiHelper("hide_part(handle, part, on, player = 0) -> bool", HidePartMeaning),
 		new ModApiHelper("hud_icon(player, element, texture) -> bool / hud_slide(player, element, slide) -> bool / hud_hold(player, piece, on = true) -> bool / hud_overrides(player)", HudOverrideMeaning + " hud_overrides answers icons, slides, holds"),
 		new ModApiHelper("light(target, color, energy, range, options = null) -> id / light_remove(id) / lights()",
@@ -2895,11 +3274,11 @@ public static class ModApi
 		new ModApiHelper("call_lua(expression, callback) -> bool", CallLuaMeaning),
 		new ModApiHelper("signal_lua(name, payload = \"\") -> bool", SignalLuaMeaning),
 		new ModApiHelper("hash(name) -> String", "the game's FNV-1 of a name (its UTF-8 bytes) as a \"0x…\" string, as Refii.hash: a GDB record's hash, a text tag's key — computed at the call"),
-		new ModApiHelper("split_screen() -> bool", "Refii.split_screen as the guest last answered (coop_state, asked every frame while a script is loaded): local co-op drawn as two halves"),
+		new ModApiHelper("split_screen() -> bool", "Refii.split_screen as the guest last answered (coop_state, asked every frame while a script is loaded): " + SplitScreenMeaning),
 		new ModApiHelper("forgive_crimes(villager, player)", "Refii.forgive_crimes: the villager forgets player 1 or 2's crimes (the line forgive_crimes E P, on the guest tick)"),
 		new ModApiHelper("ask_partner(asker, question, callback) -> bool / partner_answer(ticket, callback) -> bool / key_taken(handle, player, callback) -> bool / spell_serial(spell, callback) -> bool / save_get(key, callback) -> bool",
 			"Refii.ask_partner / partner_answer / key_taken / spell_serial and a RefiiModSave value, run once in the game VM through call_lua: callback(value) on a later frame — the ticket (null when not asked), " +
-			"null while pending then true or false, whether that player took the collectable, the cast serial (null for none), RefiiModSave[key] (what save_set writes; null for none)"),
+			"null while pending then true or false, whether that player took the collectable, the cast serial (null for none), RefiiModSave[key] (what save_set writes; null for none). " + ModSaveMeaning),
 		new ModApiHelper("api_version()", "REFII_MOD_API_VERSION, as Refii.api_version"),
 		new ModApiHelper("register_source(name, rows) -> bool / register_condition(name, holds) -> bool", "a row SOURCE a list's template may name (\"source\": \"<name>[:<argument>]\"; rows(argument) answers an Array of row Dictionaries: name, label, icon, command, rating, ghosted, group, emphasised, counted, unviewed) and a row CONDITION its entries may name in \"when\" (holds() answers whether they show), each called by the UI while it builds a list; the game's own names stay the game's (false)"),
 		new ModApiHelper("query player_text P KEY", "text (a quote, backslash, comma or line break as '_'), hash (\"0x…\" when the text reads as one), has: the typed text player_set_text / player_save_text / Refii.player_save_hash wrote (ok false for none)"),
@@ -2921,8 +3300,8 @@ public static class ModApi
 	/// <summary>
 	/// THE QUERY VERBS A VERDICT MAY READ AT ONCE (<c>RefiiHost.read</c>, <see cref="VerdictReadMeaning"/>):
 	/// every verb that changes nothing, with the synchronous Lua read of the same meaning — mod_commands.cpp's
-	/// <c>kReadOnlyVerbs</c>, in its order. Refused: <c>spawn</c> (makes an entity) and <c>lua_int</c> (runs
-	/// any game Lua expression).
+	/// <c>kReadOnlyVerbs</c>, in its order. Refused: <c>spawn</c> (makes an entity), <c>lua_int</c> (runs
+	/// any game Lua expression) and <c>go_to_partner</c> (moves a hero).
 	/// </summary>
 	public static readonly IReadOnlyList<(string Verb, string Lua)> VerdictReads = new[]
 	{
@@ -3041,10 +3420,14 @@ public static class ModApi
 		T("local_hero menu_player coop_mode world_here split_screen",
 			"local_hero menu_player coop_mode world_here split_screen query:local_hero query:menu_player query:coop_mode query:world_here query:coop_state"),
 		T("player_here event_replica", "player_here query:player_here e.replica"),
+		T("achievement_unlocked achievements character_id", "achievement_unlocked achievements character_id"),
 		T("player_value player_set player_add player_save", "player_value player_set player_add player_save query:player_value"),
 		T("player_value_text player_set_text player_save_text player_value_hash player_save_hash",
 			"player_text player_set_text player_save_text player_value_hash player_save_hash query:player_text"),
 		T("ask_partner partner_answer key_taken", "ask_partner partner_answer key_taken"),
+		T("partner can_travel can_select_quest", "partner can_travel can_select_quest"),
+		T(string.Empty, "pad_device keyboard_player input_player", "Lua has no InputEvents: a Lua mod hears its actions per player (input_action's player)"),
+		T(string.Empty, "hud_occupied", "Lua draws no canvas: where the HUD stands is a canvas's question"),
 		T("send_to_partner", "send_to_partner"),
 		T("can_save save_game", "query:can_save save_game"),
 		T("save_snapshot load_snapshot ask_host:snapshot_time", "save_snapshot load_snapshot snapshot_time"),
@@ -3053,10 +3436,16 @@ public static class ModApi
 		T("use_item equip_weapon perform_expression assign_spell release_expression", "use_item equip_weapon perform_expression assign_spell release_expression"),
 		T("expressions spells_known selected_expression", "query:expressions query:spells_known query:selected_expression"),
 		T("sprinting end_sprint set_locomotion locomotion set_parry parry", "query:sprinting end_sprint set_locomotion query:locomotion set_parry query:parry"),
+		T("go_to_partner", "go_to_partner query:go_to_partner"),
 		T("input_claim ask_host:input_claimed ask_host:input_claims", "claim_input input_claimed input_claims"),
 		T("press tap ask_host:presses", "press tap presses"),
 		T("attack_mode", "attack_mode"),
 		T("camera_mode camera_override fov", "camera_mode camera_override fov query:camera_mode"),
+		T("camera_tune camera_frame camera_focus camera_combat_blend camera_interest camera_pitch_hold camera_lock_frame camera_mode_allow",
+			"camera_tune camera_frame camera_focus camera_combat_blend camera_interest camera_pitch_hold camera_lock_frame camera_mode_allow"),
+		T("camera_offset camera_pose camera_stated camera_zoom camera_screen_mode camera_split camera_view camera_ray camera_project",
+			"camera_offset camera_pose camera_stated camera_zoom camera_screen_mode camera_split camera_view camera_ray camera_project"),
+		T("camera_shake", "camera_shake"),
 		T("hide_part", "hide_part"),
 		// What is drawn: effects, lights, the HUD, menus and boxes.
 		T("play_fx play_fx_on stop_fx", "play_fx play_fx_on stop_fx"),

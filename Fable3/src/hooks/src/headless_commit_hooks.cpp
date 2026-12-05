@@ -21,13 +21,9 @@
 //   crime timer   fine sub_8260C4D0 0x8260C524 r11, r4; seconds sub_8260C568 0x8260C5BC r11, r4
 //   job           sub_82973E00 0x82973E70 r11, r4 (prefix + level, sub_82DA5E00 at 0x82973E54)
 //   look-at       sub_829739D8 0x82973B68 r31, r27
-//   quest summary sub_829BCA18 0x829BCC0C r3, r29; 0x829BCC60 r3, r1+0x54; 0x829BCCAC r3, r1+0x58
-//   stats         sub_829B7458 0x829B75C0 r31, r1+0x50; sub_829B76A0 0x829B7D68 r3, r1+0x7C,
-//                 0x829B7DE4 r31, r1+0x64, 0x829B7F30 r30, r3, 0x829B7F68 r27, r1+0x70,
-//                 0x829B7FD4 r30, r1+0x80, 0x829B8018 r27, r1+0x84; sub_829B8C48 0x829B8D20
-//                 r31, r23, 0x829B8D94 r31, r27, 0x829B8E08 r31, r24; sub_829B8FC0 0x829B9498
-//                 r31, r1+0x50, 0x829B9634 r31, r1+0x54, 0x829B968C r31, r3
-//   promise       CPromiseMessageBox_Show sub_827DA840 0x827DA8E0 r30, r3
+//   (quest summary: its row texts are stated before its Pres, owned_screen_texts.cpp)
+//   (stats: its writers are replaced and state their rows, stats_screen_stubs.cpp)
+//   (promise: its gamer name is stated after its Show, owned_screen_texts.cpp)
 //   divorce       sub_8297F7F8 0x8297F84C / 0x8297F8A4 r3, r30; sub_8297F8D8 0x8297F97C r31, r4,
 //                 0x8297FB90 r3, r1+0x50; sub_8297FBC0 0x8297FCA0 r3, r1+0x50, 0x8297FCFC r3,
 //                 r30, 0x8297FDC0 r30, r4, 0x8297FE00 r28, r4, 0x8297FED4 r27, r1+0x5C,
@@ -36,7 +32,6 @@
 //                 0x82980260 r3, r1+0x58; sub_82980460 0x829804C8 r31, r4; sub_82980578
 //                 0x829805CC r31, r3
 //   food          CFoodItemQueryBox_Show sub_82B8C618 0x82B8C860 r29, r1+0x50, 0x82B8CA3C r31, r3
-//   bed           CBedInteractionMessageBox_vf5 sub_82B8DEF0 0x82B8DF5C r11, r1+0x50
 //   interaction   the text box sub_82C203B8 0x82C206E4 r30, r26 (the child it resolved: `+44` + "1",
 //   text          else `+44` — CrimeInfo's `Contents.Crimes`)
 //   received item sub_82452530 (CECReceivedItemQueue_vf18 0x82456F40): `ReceivedItems.ReceivedItemAlert.
@@ -45,10 +40,7 @@
 //   HUD icon      the pooled icon's slot 3 sub_82B86CF8(icon, title, opinion): `Contents.Title`
 //                 (slot+16, 0x82B86D14) 0x82B86D34 r11, r4; `Contents.Opinion` (slot+12, 0x82B86D54)
 //                 0x82B86D74 r11, r29 (`mr r29,r5` 0x82B86D0C)
-//   credits       the roll's init sub_82B74BA8 0x82B74E18 r31, r1+0x50; its tick sub_82B74F98
-//                 0x82B750B0 r30, r1+0x50 (the empty line past the end) and 0x82B75068 r30 —
-//                 the next line, `*(roll+0x1C) + 4 * roll+0x14` (0x82B75080..0x82B75088), r31 the
-//                 roll and r11 its index (0x82B75040).
+//   (credits: the roll is replaced and states its lines and positions, end_screen_hooks.cpp)
 //   mini-game     the counter sub_82716470 (bar, player, text): `Bar.Elements.Text.Counter<n>.Counter.
 //   counter       Text` (dword_8359ACD8 joined 0x82716504, resolved 0x8271650C) 0x82716524 r3, r30
 //                 (`mr r30,r5` 0x82716480)
@@ -120,49 +112,9 @@ REFII_F3_STACK_COMMIT(5C)
 REFII_F3_STACK_COMMIT(64)
 REFII_F3_STACK_COMMIT(68)
 REFII_F3_STACK_COMMIT(6C)
-REFII_F3_STACK_COMMIT(70)
-REFII_F3_STACK_COMMIT(7C)
-REFII_F3_STACK_COMMIT(80)
-REFII_F3_STACK_COMMIT(84)
 #undef REFII_F3_STACK_COMMIT
 
-/// The credits roll's next line: `*(roll+0x1C) + 4 * index` (sub_82B74F98 at 0x82B75080..0x82B75088).
-void RefiiF3StateCreditsLine(PPCRegister& element, PPCRegister& roll, PPCRegister& index) {
-  uint8_t* base = GuestBase();
-  if (base == nullptr || !Plausible(roll.u32)) {
-    return;
-  }
-  const uint32_t lines = LoadGuestU32(base, roll.u32 + 0x1Cu);
-  if (!Plausible(lines)) {
-    return;
-  }
-  StateCommit(element.u32, lines + 4u * index.u32);
-}
 
-/// THE CREDITS' POSITIONS, stated at the roll's own SetPosition calls (sub_82876288: r3 the
-/// element, r4 the presentation, f1..f3 x, y, z): each row at the roll's init (0x82B74E78, y
-/// stepping down by 32, `fsubs f31,f31,f29` 0x82B74E80) and tick (0x82B750F8, y = the read-back
-/// plus the step, `fadds f31,f13,f30` 0x82B75020), the logo sheet at init (0x82B74F10) and as it
-/// scrolls once the lines ran out (0x82B75144, +0x8C its y). `@Ui.Position(pres, elem, path, x,
-/// y, z, via)`: Godot takes the credits' positions from these alone (Fable3Elements' cut drops
-/// the setter's own `@Element.Position` for the credits document).
-void RefiiF3CreditsPosition(PPCRegister& element, PPCRegister& presentation, PPCRegister& x, PPCRegister& y,
-                            PPCRegister& z) {
-  uint32_t named_in = 0u;
-  std::string path;
-  if (!Plausible(element.u32) || !ElementName(element.u32, named_in, path)) {
-    return;
-  }
-  Statement("@Ui.Position")
-      .Add(Text(PresentationKey(presentation.u32 != 0u ? presentation.u32 : named_in)))
-      .Add(Text(Hex(element.u32)))
-      .Add(Text(path))
-      .Add(Number(static_cast<float>(x.f64)))
-      .Add(Number(static_cast<float>(y.f64)))
-      .Add(Number(static_cast<float>(z.f64)))
-      .Add(Text("82B3FD70"))
-      .Post();
-}
 
 /// THE LOOK-AT ALERT'S SLIDE, as its writer sub_829739D8(LA, record, hero) chose it from the
 /// record the HUD tick sub_82268C78 polled (0x82268D8C): 2 for type 0, 4 for 1, 5 for 2 (`lwz

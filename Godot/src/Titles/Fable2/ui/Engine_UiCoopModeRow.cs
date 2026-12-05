@@ -5,20 +5,22 @@ namespace Refii.Titles.Fable2;
 using Refii.Ui;
 
 /// <summary>
-/// Player one's screen row on the co-op screen in local co-op: shared screen, split side by
-/// side, or split top and bottom. The guest has no such row — the choice is the remaster's
-/// split screen (<c>coop_split_screen</c> and its orientation) — so it is drawn in the screen's
-/// own pickbox art, cloned from the pattern book's `RightPage.Pickbox.pickbox1`, on player one's
-/// page where the shipped gold and experience sliders stood.
+/// Player one's screen row on the co-op screen in local co-op: shared screen, split side by side or top
+/// and bottom, or hybrid side by side or top and bottom (Refii.Camera.Engine_CameraScreens.Row). The guest
+/// has no such row — the choice is the remaster's co-op screen (<c>coop_screen_mode</c> and the orientation)
+/// — so it is drawn in the screen's own pickbox art, cloned from the pattern book's
+/// `RightPage.Pickbox.pickbox1`, on player one's page where the shipped gold and experience sliders stood.
 /// </summary>
 public partial class Engine_UiCoopModeRow : Node3D
 {
-	/// <summary>What each mode reads as: 0 shared, 1 side by side, 2 top and bottom.</summary>
+	/// <summary>What each row reads as, in Engine_CameraScreens.Row order.</summary>
 	public static readonly string[] Labels =
 	{
-		"Shared Screen",
-		"Split Screen: Side by Side",
-		"Split Screen: Top and Bottom",
+		"REFII_F2_COOP_MODE_SHARED",
+		"REFII_F2_COOP_MODE_SIDE",
+		"REFII_F2_COOP_MODE_STACKED",
+		"REFII_F2_COOP_MODE_HYBRID_SIDE",
+		"REFII_F2_COOP_MODE_HYBRID_STACKED",
 	};
 
 	/// <summary>The pickbox the row is cloned from, by its art name.</summary>
@@ -54,10 +56,10 @@ public partial class Engine_UiCoopModeRow : Node3D
 		return row;
 	}
 
-	/// <summary>Paints the label for <paramref name="mode"/>; free when it already reads so.</summary>
-	public void Show(int mode)
+	/// <summary>Paints the label for <paramref name="row"/>; free when it already reads so.</summary>
+	public void Show(int row)
 	{
-		string display = Labels[Mathf.Clamp(mode, 0, Labels.Length - 1)];
+		string display = Refii.Text.Engine_OwnWords.Say(Labels[Mathf.Clamp(row, 0, Labels.Length - 1)]);
 		if (display == _painted || _label is null || Theme is null)
 		{
 			return;

@@ -51,6 +51,7 @@
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 
+#include "core/told_statements.h"
 #include "core/host_asset_reader.h"
 #include "core/precise_sleep.h"
 #include "core/payload_bridge.h"
@@ -91,6 +92,7 @@
 #include "core/player_state.h"
 #include "core/guest_tick_queue.h"
 #include "core/gui_native_calls.h"
+#include "core/queue_put_back.h"
 #include "refii_payload/payload.h"
 #include "core/mouse_look_state.h"
 #include "core/movie_state.h"
@@ -705,7 +707,274 @@ extern "C" {
 /// 248 adds RefiiHostNoteEngineError and RefiiHostNoteEngineState — Godot's reported errors and
 ///     its own state line, kept for the crash record, which also gains the machine's free memory
 ///     and commit on Windows.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 248; }
+/// 249 RefiiHostGetPresentations is the shell's, for every title: the presentations the guest's
+///     own create and destroy state are live, with the two gates as the guest last wrote them. No
+///     guest memory is read; the root word and the active count are 0. Adds
+///     RefiiHostPresentationsGeneration, which moves when that list changes, and
+///     RefiiHostStatedScreen, the screen the guest's setter last said is up. The list's fifth
+///     word is the screen id the guest loaded the presentation for, plus one. Removes
+///     RefiiHostGetInGameScreen, which read the screen manager out of guest memory, and (Fable 2)
+///     RefiiHostGetTargetedQuery: the readout's toggles and slide set are the registry writers'
+///     statements and its entity the publisher's (`@Hud.Targeted`); and RefiiHostGetTopBoxFront
+///     and RefiiHostGetTopBoxBody: the TopBox composer states its front record
+///     (`@Hud.TopBoxFront`, `@Hud.TopBoxHidden`) and its texts (`@Gui.TextGroup`). Removes
+///     RefiiHostGetMenuBox from the shell: a menu box is its populate, its cursor write and its
+///     close (`@MenuBox.Open`, `@MenuBox.Select`, `@MenuBox.Close`).
+/// 250 adds RefiiHostStatedValue, one word a title's own call stated, by key. Removes (Fable 2
+///     read them out of guest memory) RefiiHostGetAbilitiesMode: the abilities screen's enter and
+///     exit of spell assignment state it (key 1); RefiiHostGetInventoryScreenMode: the items
+///     screen's enter shows its tab strip on 4 (items) or 5 (weapons), the stated tab;
+///     RefiiHostGetUiAttributes; RefiiHostGetWorldIcons; and RefiiHostPauseTabSelect, which wrote
+///     the tab strip's request fields: the pump action `PauseTab:<n>` calls the guest's own push;
+///     and RefiiHostGetDisplayBox: a display box is its class's Open and Close.
+///     RefiiHostGetLoadingScreen and RefiiHostGetLoadingScreenArt are the shell's, answered for
+///     every title from the stated loading screen. Removes (Fable 2) RefiiHostGetLoadingScreenLayout:
+///     fixed art and the text-only variant are the screen constructors' arguments and the quit fade
+///     the art decision's (stated values 4, 5, 6).
+///     Removes RefiiHostGetExpressionMeter: the meter's own tick, arm, judge, start and off state
+///     its fields (`@Hud.ExpressionMeter`); and RefiiHostGetSpellWheel and RefiiHostGetSpellBlade:
+///     the widget's open, show, move and close state its cursor and lists (`@Spell.Widget`).
+/// 251 removes (Fable 2) RefiiHostGetOptionsPage: an options page's row cursor is its widgets'
+///     SetSelected (`@Widget.Select`), a pickbox's index its SetIndex (`@PickBox.Set`) and a
+///     slider's value its SetValue (`@Slider.Set`), each under the path the widget's Init was
+///     handed. Fable 2's RefiiHostGetOptionsSliders answers from the profile's gamma getter and
+///     setter and the audio manager's four level setters (stated values 7..12), not the screen.
+/// 252 removes (Fable 2) RefiiHostGetQueryCard, RefiiHostGetCrimeScreen,
+///     RefiiHostGetLogbookOrbView, RefiiHostGetClothingMannequin and RefiiHostGetCoopFigures: the
+///     villager card's rename prompt is the guest's told slide; the crime screen is its opener's
+///     arguments (`@CrimeScreen.Open`); another player's logbook is the stats fill's argument
+///     (`@Logbook.Stats`); the preview figures are the preview scene's filing and destroying of
+///     their records (`@Preview.Add` / `@Preview.Remove`).
+/// 253 removes RefiiHostFrontEndGuiIsUp, RefiiHostGetFrontEnd, RefiiHostGetFrontEndInit,
+///     RefiiHostFrontEndPresentation and RefiiHostGetSaveCards, and (Fable 2)
+///     RefiiHostGetFrontEndModel and RefiiHostGetSaveCardNames: the front end is stated value 13,
+///     kept from the front-end GUI's constructor and destructor, its screen switch, the screens'
+///     activates, the posted presentation events and the screens' input slots; the save list is
+///     the text builder's own pushes (`@FrontEnd.SaveList` / `@FrontEnd.SaveText`); the front-end
+///     presentation is the stated live list's entry of that file.
+/// 254 removes RefiiHostGetHudScriptMeters and RefiiHostGetHudScriptTexts (no caller: the script
+///     store's setters state every meter and text through the registry writers) and (Fable 2)
+///     RefiiHostGetHeroInventory, which RefiiHostGetHeroInventoryItems replaced; Fable 3 answers
+///     RefiiNetHostState and RefiiNetSetJoinable, which the shared NetBridge binds.
+/// 255 removes (Fable 2) RefiiHostGetUiPreviewObject and RefiiHostGetPendingWeapons: the previewed
+///     item is stated from the preview's set and hide (`@PreviewItem.*`), the pending weapons from
+///     the menu's pick and clear (stated values 15 and 16).
+/// 256 removes (Fable 2) RefiiHostGetOptions: the options list's captions are the pickboxes the
+///     screen's pages populate on its enter (`@PickBox.Set`).
+/// 257 removes (Fable 2) RefiiHostGetCoopScreen and RefiiHostGetCoopState's two accepted words: the
+///     co-op screen's enter, SetAccepted, finish and save picker state them (`@Coop.*`).
+/// 258 adds RefiiHostGetCameraStatements: what each title's camera setters, activation, easing
+///     step and push are called with, in the guest's order (src/runtime/include/core/
+///     camera_statements.h); the shell rebuilds the camera from them.
+/// 259 removes RefiiHostGetCamera, RefiiHostGetCameraPair and RefiiHostGetPlayerCamera: the shell
+///     rebuilds every manager's camera from the statements of 258 (Godot/src/Engine/camera/
+///     Engine_CameraFeed.cs); Fable 3 no longer reads the finished block at the view's fill or the
+///     frame blend. Adds RefiiHostStateCamera: the shell states the drawn camera back for the hooks
+///     that read it natively (Fable 3's mouse look and Refii.fov).
+/// 260 removes (Fable 2) RefiiHostGetShopFront, RefiiHostSetShopPrice, RefiiHostGetShopPrice and
+///     RefiiHostGetFurniture: the shop's front page, its asking price and the upgrade-furniture pages
+///     are stated by the guest's own page fills (`@PageFill`, page_fills_stated.cpp).
+/// 261 removes (Fable 2) RefiiHostGetRealEstate: screen 28's pages are stated by their own fills
+///     (`@PageFill` scopes page1 / page2 / tick); the map's property row keeps RefiiHostGetPropertyEstate.
+/// 262 narrows RefiiHostGetWorldMapRegion to the minimap's keys (index, name, first level, level key,
+///     scenario; Fable 3 answers the same empty shape): the world map's region, quest, job, sale and
+///     family pages are stated by their own fills (`@PageFill` scopes row.region .. row.family) and its
+///     rows are the guest's own population. Removes (Fable 2) RefiiHostGetSales,
+///     RefiiHostGetFastTravelRegions, RefiiHostGetFamily, RefiiHostGetFamilyDetails,
+///     RefiiHostGetQuestTrailOverride, RefiiHostSetQuestTravel, RefiiHostGetQuestTravel and
+///     RefiiHostGetQuestTasks.
+/// 270 adds RefiiHostGetMenuRowItem — a captured row's icon, its stated mark and the item its row builder
+///     was handed (Fable 2: the item books' rows are the guest's own, hooks/item_rows_stated.cpp; Fable 3
+///     answers no row). Removes RefiiHostGetWornItems (both titles) and (Fable 2) RefiiHostGetDyeStates:
+///     the lists' worn, held and empty-slot marks are the guest's statements; RefiiHostGetItemDyeLayers now
+///     names the one item it reads.
+/// 271 removes (Fable 2) RefiiHostGetItemAugments: the item books' pages are stated by their own fills
+///     (`@PageFill` scope row on screens 15 / 16 / 25, with the quad colour kind `tint`), the augment lines in
+///     the stated description.
+/// 272 adds RefiiHostStateCameraViews — the shell states the screen and, per player, the pose it draws
+///     and the part of the window it fills, every drawn frame (core/camera_views.h), for the camera mod
+///     API's read calls — and RefiiHostGetCameraOffset: the display offset a mod stated (camera_offset).
+/// 273 adds RefiiHostGetSystemMessageBox and RefiiHostAnswerSystemMessageBox: the guest's
+///     XamShowMessageBoxUI is shown by the shell and answered with a button's index (rexglue shadow
+///     xam_ui.cpp), for every title.
+/// 274 makes achievements per character: RefiiHostGetAchievementUnlocks also gives each write's
+///     binding serial; RefiiHostGetAchievementBindings gives the guest's adoption points' bindings
+///     (user -> save); RefiiHostSetSaveAchievementUnlocks states every save's unlocked set for the
+///     per-user enumerator and replaces RefiiHostSetAchievementUnlocks, which is removed.
+/// 275 adds RefiiHostGetHeroSaveChoice and RefiiHostAnswerHeroSaveChoice: the save a joining player's
+///     hero comes from is that player's choice, asked by the guest's join and answered by the shell
+///     (achievement/hero_save_choice.h).
+/// 276 adds (Fable 2) RefiiHostGetTargetedBy — who targets each thing, as the guest's targeted setter
+///     leaves it — so each split view draws its own player's targeting highlight; and
+///     RefiiHostGetPlayerTwoPrompts / RefiiHostGetPlayerOneHiddenPrompts now also attribute a targeted
+///     thing's "Interact" icon (a villager's job title) to the players targeting it.
+/// 277 adds RefiiHostSetPlayerText: the shell writes a player's session TEXT (core/player_state.h) — the
+///     achievements statement (core/achievement_statement.h) both mod surfaces and the co-op partner read.
+///     RefiiHostAnswerHeroSaveChoice also takes -3: the joining player cancels the join.
+/// 278 removes RefiiHostGetWorldMapRegion (both titles; Fable 3 answered it empty) and (Fable 2)
+///     RefiiHostSetWorldMapRegion: the world map's minimap page is stated by its own fill (`@PageFill` scope
+///     row.minimap — its image, rotation, legend, projection and icons; minimap_page_stated.cpp).
+/// 279 removes (Fable 2) RefiiHostRequestPropertyEstate and RefiiHostGetPropertyEstate: the world map's
+///     Properties rows and pages are each hero's OWNED properties as the guest's own calls state them (the
+///     purchases, the loader's per-record read, the removal and the per-property setters; Fable 2
+///     hooks/src/property_list_hooks.cpp), which RefiiHostGetProperties now answers from; a property's page is
+///     its record, no sign's numbers sampled for it.
+/// 280 adds RefiiHostGetPartnerCameraAlphas (both titles): player two's camera's fades, its own book, stated by
+///     the core camera chunk (Refii._partner_camera_alphas; core/payload_bridge.h). Player two's camera no longer
+///     writes the renderable's camera alpha, which holds player one's camera's fades; the shell draws player
+///     two's book in player two's half alone.
+/// 281 adds RefiiHostGetHudSprites (both titles): the screen sprites a HUD draw posted, each as its post's command
+///     stated it, by owner (core/payload_bridge.h; Fable 2: the aim reticule's petals and Time Control's dial,
+///     hud_sprites_stated.cpp). The shell no longer reads the reticule's record or recomputes its petals, and
+///     `@SlowTime.Draw` / `@SlowTime.End` are gone.
+/// 282 adds RefiiNetPlayerPage: the guide player page the guest asked for (XamShowGameInviteUI,
+///     XamShowCommunitySessionsUI, XamShowPartyUI; rexglue shadow xam_ui.cpp), which the shell draws and
+///     answers through RexNet (Fable 3's friends channel rows).
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 282; }
+
+/// The HUD sprites as their owners' last draw passes posted them, and each owner's pass before
+/// (refii_bridge_hud_sprites_read's rows, in key order); returns the owners written, or the owners held when
+/// an out pointer is null. `out_serial` (may be null) is one more at every statement.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHudSprites(uint32_t* out_owner_words, float* out_owner_values,
+                                                      uint32_t max_owners, uint32_t* out_sprite_words,
+                                                      float* out_sprite_values, uint32_t max_sprites,
+                                                      uint32_t* out_serial) {
+    return refii_bridge_hud_sprites_read(out_owner_words, out_owner_values, max_owners, out_sprite_words,
+                                         out_sprite_values, max_sprites, out_serial);
+}
+
+/// Player two's camera's fade book: up to `capacity` guest entity addresses and the camera alpha it gives each;
+/// returns how many the book holds (may exceed `capacity`), `out_serial` (may be null) one more at every
+/// statement.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPartnerCameraAlphas(uint32_t* out_entities, float* out_alphas,
+                                                               uint32_t capacity, uint32_t* out_serial) {
+    return refii_bridge_partner_camera_alphas_read(out_entities, out_alphas, capacity, out_serial);
+}
+
+extern "C" uint32_t RefiiSystemMessageBoxFront(char* out, uint32_t capacity);
+extern "C" void RefiiXamNotePad(uint32_t user, int32_t connected);
+extern "C" int RefiiSystemMessageBoxAnswer(uint32_t id, int32_t button);
+extern "C" uint32_t RefiiHeroSaveChoiceFront(char* out, uint32_t capacity);
+extern "C" int32_t RefiiHeroSaveChoiceAnswer(uint32_t id, int32_t choice);
+
+/// The oldest system message box the guest waits on (XamShowMessageBoxUI), fields split by 0x1F:
+/// id, user, flags, focused button, button count, title, text, the captions. 0 when none waits.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSystemMessageBox(char* out, uint32_t capacity) {
+    return RefiiSystemMessageBoxFront(out, capacity);
+}
+
+/// The shell's answer to system message box `id`: a button's index, -1 to cancel it. 0 when the
+/// box is gone or has no such button.
+REFII_HOST_ABI_EXPORT int RefiiHostAnswerSystemMessageBox(uint32_t id, int32_t button) {
+    return RefiiSystemMessageBoxAnswer(id, button);
+}
+
+/// The save choice a joining player's hero waits on (the guest's join, achievement/hero_save_choice.h),
+/// fields split by 0x1F: id, user, the profile's save count, the choice count, each save's name in the
+/// guest's own order of preference. The record's length; 0 when none waits. Copied when it fits.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroSaveChoice(char* out, uint32_t capacity) {
+    return RefiiHeroSaveChoiceFront(out, capacity);
+}
+
+/// The shell's answer to save choice `id`: a save's index, or -1 for a new hero. 0 when the question is
+/// gone or the index is out of range.
+REFII_HOST_ABI_EXPORT int RefiiHostAnswerHeroSaveChoice(uint32_t id, int32_t choice) {
+    return RefiiHeroSaveChoiceAnswer(id, choice);
+}
+
+/// The loading screen, as the title's own calls state it: made by its manager, the fade its tick
+/// leaves, the take-down requested and finished. Returns 1 while a screen exists.
+REFII_HOST_ABI_EXPORT int RefiiHostGetLoadingScreen(uint32_t* out_manager, uint32_t* out_screen, float* out_fade,
+                                                   uint32_t* out_requested, uint32_t* out_done) {
+    return refii_bridge_loading_screen_read(out_manager, out_screen, out_fade, out_requested, out_done, nullptr,
+                                            nullptr, nullptr, 0u);
+}
+
+/// The art the guest chose for its loading screen and the screen's kind, each in the title's own
+/// terms, as its art decision stated them. Returns 1 when a name is held.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLoadingScreenArt(uint32_t* out_type, uint32_t* out_body, char* name,
+                                                           uint32_t capacity) {
+    if (out_type != nullptr) *out_type = 0u;
+    if (out_body != nullptr) *out_body = 0u;
+    if (name != nullptr && capacity > 0u) name[0] = '\0';
+
+    uint32_t kind = 0u;
+    uint32_t body = 0u;
+    if (refii_bridge_loading_screen_read(nullptr, nullptr, nullptr, nullptr, nullptr, &kind, &body, name,
+                                         capacity) == 0) {
+        if (name != nullptr && capacity > 0u) name[0] = '\0';
+        return 0u;
+    }
+
+    if (out_type != nullptr) *out_type = kind;
+    if (out_body != nullptr) *out_body = body;
+    return name != nullptr && capacity > 0u && name[0] != '\0' ? 1u : 0u;
+}
+
+/// The camera statements after sequence `after`, oldest first, refii::camera::kRecordWords words
+/// each, up to `max_records`; returns how many (src/runtime/include/core/camera_statements.h).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCameraStatements(uint32_t after, uint32_t* out_words,
+                                                            uint32_t max_records) {
+    return refii_bridge_camera_statements_read(after, out_words, max_records);
+}
+
+/// The camera the shell draws, as the guest's block (position, up, forward, horizontal FOV in
+/// radians, cut), stated back each frame for the hooks that read it natively.
+REFII_HOST_ABI_EXPORT void RefiiHostStateCamera(const float* eleven) {
+    if (eleven != nullptr) {
+        refii_bridge_camera_stated(eleven, eleven + 3, eleven + 6, eleven[9], eleven[10] != 0.0f ? 1 : 0);
+    }
+}
+
+/// The screen and the views the shell draws this frame, refii::camera::kViewsWords floats
+/// (src/runtime/include/core/camera_views.h).
+REFII_HOST_ABI_EXPORT void RefiiHostStateCameraViews(const float* words, uint32_t count) {
+    refii_bridge_camera_views_stated(words, count);
+}
+
+/// The display offset stated for `player` (1 or 2): seven floats into `out7` (right, up, back in metres
+/// along the drawn camera's axes; yaw, pitch, roll, fov in degrees). 1 while one is stated.
+REFII_HOST_ABI_EXPORT int32_t RefiiHostGetCameraOffset(int32_t player, float* out7) {
+    return refii_bridge_camera_offset_read(player, out7);
+}
+
+/// The word a title's own call last stated under `key` (payload_bridge.h lists the keys); 0 until
+/// one is.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostStatedValue(uint32_t key) { return refii_bridge_stated_value_now(key); }
+
+/// The presentations the guest has live, five words each: address, its creation serial (a later
+/// one is larger), name offset, state, and the screen id the guest loaded it for plus one (0 for
+/// none). State bit 0 is set (live), bit 1 the
+/// update gate is parked, bit 2 the draw gate is parked, bit 3 is set (stated, not read from a
+/// tree). The names go NUL-separated into `names`. Returns how many there are, which may be more
+/// than fitted.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPresentations(uint32_t* words, uint32_t word_capacity, char* names,
+                                                         uint32_t name_capacity) {
+    constexpr uint32_t kMost = 256u;
+    uint32_t told[kMost * 5u] = {};
+    const uint32_t count = refii::vfs::ToldHeadlessList(told, kMost * 5u, names, name_capacity);
+    const uint32_t listed = count < kMost ? count : kMost;
+    for (uint32_t i = 0; i < listed; ++i) {
+        if (words == nullptr || i * 5u + 4u >= word_capacity) {
+            break;
+        }
+        const uint32_t gates = told[i * 5u + 3u];
+        words[i * 5u] = told[i * 5u];
+        words[i * 5u + 1u] = told[i * 5u + 1u];
+        words[i * 5u + 2u] = told[i * 5u + 2u];
+        words[i * 5u + 3u] = 9u | ((gates & 2u) != 0u ? 2u : 0u) | ((gates & 1u) != 0u ? 4u : 0u);
+        words[i * 5u + 4u] = told[i * 5u + 4u];
+    }
+    return count;
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostPresentationsGeneration(void) {
+    return refii::vfs::ToldHeadlessGeneration();
+}
+
+/// The screen the guest's screen setter last said is up, in the title's numbering; 0xFFFFFFFF when
+/// it said none is.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostStatedScreen(void) { return refii_bridge_stated_screen_now(); }
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSaveRoot(char* output, uint32_t capacity) {
     auto* state = rex::system::kernel_state();
@@ -879,6 +1148,18 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetHostAim(int32_t active, float fwd_x, floa
 }
 
 
+/// Writes a player's session TEXT (core/player_state.h) for `player` (1 or 2): never saved, the same on
+/// both co-op machines (the owner's write goes to the peer, a peer's to the owner). Returns 1 when written.
+REFII_HOST_ABI_EXPORT int32_t RefiiHostSetPlayerText(int32_t player, const char* key, const char* text) {
+    if (key == nullptr || (player != 1 && player != 2)) {
+        return 0;
+    }
+    const char* value = text != nullptr ? text : "";
+    refii_bridge_player_write_text(player, key, std::strlen(key), value, std::strlen(value), 0);
+    return 1;
+}
+
+
 /// Writes a SAVED player value (core/player_state.h) for `player` (1 or 2), as a mod's would: kept
 /// with that player's save, the same on both machines. Returns 1 when written.
 REFII_HOST_ABI_EXPORT int32_t RefiiHostSetPlayerValue(int32_t player, const char* key, float value) {
@@ -1023,6 +1304,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostTakeGuiNativeCalls(char* out_utf8, uint3
         return true;
     };
 
+    // The first call NOT handed over; it and everything after go back to the front of the queue.
+    std::size_t handed = 0;
     for (const refii::vfs::GuiNativeCall& call : calls) {
         if (written >= max_records) {
             break;
@@ -1099,7 +1382,19 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostTakeGuiNativeCalls(char* out_utf8, uint3
         }
 
         ++written;
+        ++handed;
     }
+
+    // NOTHING IS DROPPED. The caller drains again while calls wait; a first record that fits no
+    // buffer makes it grow its buffers, and only one that still does not fit at the ceiling is
+    // dropped, by name.
+    if (handed < calls.size() && written == 0u &&
+        (utf8_capacity >= refii::vfs::kDrainTextCeiling || kinds_capacity >= refii::vfs::kDrainKindCeiling)) {
+        REXLOG_WARN("Refii UI cut: GUI call '{}' ({} argument(s)) fits no drain buffer ({} text bytes, {} kind bytes) — dropped",
+                    calls[handed].name, calls[handed].arguments.size(), utf8_capacity, kinds_capacity);
+        ++handed;
+    }
+    refii::vfs::PutBackGuiNativeCalls(calls, handed);
 
     return written;
 }
@@ -1469,6 +1764,8 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetControllerState(uint32_t user_index, int 
                                  int32_t thumb_ry) {
     refii::host::PublishControllerState(user_index, HostControllerState(connected, buttons,
         left_trigger, right_trigger, thumb_lx, thumb_ly, thumb_rx, thumb_ry));
+    // A user signed in to the shared profile is signed out once its pad has gone (shadow xam_user.cpp).
+    RefiiXamNotePad(user_index, connected);
 }
 
 /// Android's physical-phase publication. The tag is independent of analog packet updates; it is
@@ -1479,6 +1776,7 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetControllerStateTracked(uint32_t user_inde
                                  int32_t thumb_ry, uint64_t receipt_token) {
     refii::host::PublishControllerStateTracked(user_index, HostControllerState(connected, buttons,
         left_trigger, right_trigger, thumb_lx, thumb_ly, thumb_rx, thumb_ry), receipt_token);
+    RefiiXamNotePad(user_index, connected);
 }
 
 /// The last successful non-null state-copy receipt (capabilities, vibration, NULL queries and
@@ -1506,9 +1804,9 @@ REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetControllerReadReceipt(uint32_t user_i
 /// 2. COHERENCE. Read before and after a pose copy it brackets the read. The rig arrays are
 ///    memcpy'd out of guest memory from Godot's thread while the simulation thread writes
 ///    them, with no lock on either side — so a straddled read is possible by construction,
-///    and this is the cheapest thing that can DETECT one. `RefiiHostGetCamera` solves the
-///    same problem by reading twice and comparing, which costs a second copy of the payload;
-///    a rig is up to 160 bones of 48 bytes and does not deserve that.
+///    and this is the cheapest thing that can DETECT one. Reading twice and comparing would
+///    cost a second copy of the payload; a rig is up to 160 bones of 48 bytes and does not
+///    deserve that.
 ///
 /// Zero means the guest is absent. Callers must compare for INEQUALITY and must not assume
 /// the value only ever grows, or grows by one: whether a level load resets it is not settled,
@@ -1555,7 +1853,7 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetTimeBaseFrozen(uint32_t frozen) {
 //
 // Godot owns achievements (Engine_Achievements): the definitions parsed from the title's XDBF,
 // the unlock store and its file, the toast and the page. `refii_achievement` is the guest-facing
-// seam only, and these four exports are its two directions: the guest's writes and its UI
+// seam only, and these exports are its two directions: the guest's writes and its UI
 // requests come up; the XDBF comes up once; the unlocked set the host states goes down for the
 // guest's own enumerator to read back.
 //----------------------------------------------------------------------------------
@@ -1564,10 +1862,13 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetTimeBaseFrozen(uint32_t frozen) {
 ///
 /// A sequence, not a flushing queue: the seam keeps every write of the session stamped with a
 /// monotonic sequence, so the read is idempotent and two readers cannot lose one between them.
+/// `out_bindings` takes the serial of the writing user's binding (RefiiHostGetAchievementBindings),
+/// 0 when the user was never bound.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAchievementUnlocks(uint64_t after_sequence,
                                                              uint32_t* out_ids,
                                                              uint32_t* out_users,
                                                              uint64_t* out_sequences,
+                                                             uint64_t* out_bindings,
                                                              uint32_t max_unlocks) {
     const std::vector<refii::achievement::AchievementUnlock> writes =
         refii::achievement::GetAchievementWritesSnapshot();
@@ -1580,6 +1881,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAchievementUnlocks(uint64_t after_seq
         if (out_ids != nullptr) out_ids[written] = write.achievement_id;
         if (out_users != nullptr) out_users[written] = write.user_index;
         if (out_sequences != nullptr) out_sequences[written] = write.sequence;
+        if (out_bindings != nullptr) out_bindings[written] = write.binding;
         ++written;
     }
 
@@ -1598,20 +1900,52 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTitleXdbf(uint8_t* out_bytes, uint32_
     return static_cast<uint32_t>(xdbf.size());
 }
 
-/// The unlocked set as the host's store has it — ids with unlock FILETIMEs — for the guest's
-/// `XamUserCreateAchievementEnumerator` to answer from. Replaces the previous statement.
-REFII_HOST_ABI_EXPORT void RefiiHostSetAchievementUnlocks(const uint32_t* ids,
-                                                          const uint64_t* unlock_filetimes,
-                                                          uint32_t count) {
-    if (ids == nullptr || count == 0) {
-        refii::achievement::SetUnlockedAchievements({}, {});
-        return;
+/// The guest's adoption points' bindings with a serial above `after_serial`, oldest first, one per
+/// line: `serial<TAB>user<TAB>save<LF>` (save empty: a hero no save holds yet). Returns the bytes the
+/// whole answer needs; writes it only when `capacity` holds it all (plus the null).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAchievementBindings(uint64_t after_serial, char* out, uint32_t capacity) {
+    std::string text;
+    for (const auto& binding : refii::achievement::GetBindingsSnapshot()) {
+        if (binding.serial <= after_serial) continue;
+        text += std::to_string(binding.serial) + '\t' + std::to_string(binding.user_index) + '\t' + binding.save + '\n';
     }
+    if (out != nullptr && capacity > text.size()) {
+        std::memcpy(out, text.data(), text.size());
+        out[text.size()] = 0;
+    }
+    return static_cast<uint32_t>(text.size());
+}
 
-    refii::achievement::SetUnlockedAchievements(
-        std::span<const uint32_t>(ids, count),
-        unlock_filetimes == nullptr ? std::span<const uint64_t>()
-                                    : std::span<const uint64_t>(unlock_filetimes, count));
+/// Every save's unlocked set, as the host's per-character stores have it, for the guest's per-user
+/// `XamUserCreateAchievementEnumerator`: one save per line, `save<TAB>id:filetime,id:filetime,...<LF>`
+/// (a filetime of 0: unlocked, time unknown). Replaces the previous statement.
+REFII_HOST_ABI_EXPORT void RefiiHostSetSaveAchievementUnlocks(const char* table) {
+    std::vector<refii::achievement::SaveUnlocks> saves;
+    const std::string_view text = table != nullptr ? std::string_view(table) : std::string_view();
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string_view::npos) end = text.size();
+        const std::string_view line = text.substr(at, end - at);
+        at = end + 1;
+        const size_t tab = line.find('\t');
+        if (tab == std::string_view::npos || tab == 0) continue;
+        refii::achievement::SaveUnlocks save;
+        save.save = std::string(line.substr(0, tab));
+        const std::string list(line.substr(tab + 1));
+        for (size_t p = 0; p < list.size();) {
+            size_t comma = list.find(',', p);
+            if (comma == std::string::npos) comma = list.size();
+            const std::string item = list.substr(p, comma - p);
+            p = comma + 1;
+            const size_t colon = item.find(':');
+            const uint32_t id = static_cast<uint32_t>(std::strtoul(item.substr(0, colon).c_str(), nullptr, 10));
+            if (id == 0) continue;
+            save.ids.push_back(id);
+            save.filetimes.push_back(colon == std::string::npos ? 0ull : std::strtoull(item.substr(colon + 1).c_str(), nullptr, 10));
+        }
+        saves.push_back(std::move(save));
+    }
+    refii::achievement::SetSaveUnlocks(std::move(saves));
 }
 
 /// How many times the guest has called `XamShowAchievementsUI` this session; the host opens

@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Sauvegarde rapide
 QUICKSAVE_INPUT_QUICKLOAD,Chargement rapide
 QUICKSAVE_SAVE_ALONE_ONLY,La sauvegarde rapide ne fonctionne qu'en partie solo.
 QUICKSAVE_LOAD_ALONE_ONLY,Le chargement rapide ne fonctionne qu'en partie solo.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Seul le joueur 1 peut faire une sauvegarde rapide.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Seul le joueur 1 peut faire un chargement rapide.
 QUICKSAVE_NONE_YET,Aucune sauvegarde rapide pour l'instant. Faites une sauvegarde rapide pour en créer une.
 QUICKSAVE_CANT_LOAD_NOW,Impossible de charger rapidement pour le moment.
 QUICKSAVE_LOAD_FAILED,La sauvegarde rapide n'a pas pu être chargée.

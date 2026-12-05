@@ -49,6 +49,9 @@ public static class Engine_PostFxState
     public const int CdfDevScale = TrapPrevMean + 5;
     public const int Floats = TrapPrevMean + 6;
     public const int Bytes = Floats * sizeof(float);
+    /// <summary>The tone history a co-op view hands on (Engine_PostFxEffect.Continue): everything before the
+    /// flicker trap's scalars, which belong to the chain that measured them.</summary>
+    public const int ToneBytes = TrapPrevMean * sizeof(float);
 
     public static readonly string[] FieldNames =
     {

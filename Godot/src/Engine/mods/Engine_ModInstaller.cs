@@ -604,6 +604,12 @@ public static class ModInstaller
 		foreach (F2ModEntry entry in package.Entries)
 		{
 			string path = entry.Path.Replace('\\', '/');
+			// A mod's Lua and Godot scripts: the core's own Refii._ names they use (ModValidate.CoreNameIssues).
+			foreach (ModIssue issue in ModValidate.CoreNameIssues(path, () => System.Text.Encoding.UTF8.GetString(package.ReadEntryBytes(entry))))
+			{
+				issues.Add("warning: " + issue);
+			}
+
 			if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
 			{
 				continue;

@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Schnellspeichern
 QUICKSAVE_INPUT_QUICKLOAD,Schnellladen
 QUICKSAVE_SAVE_ALONE_ONLY,Schnellspeichern funktioniert nur im Einzelspielermodus.
 QUICKSAVE_LOAD_ALONE_ONLY,Schnellladen funktioniert nur im Einzelspielermodus.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Nur Spieler 1 kann schnellspeichern.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Nur Spieler 1 kann schnellladen.
 QUICKSAVE_NONE_YET,"Es gibt noch keinen Schnellspeicherstand. Speichere schnell, um einen anzulegen."
 QUICKSAVE_CANT_LOAD_NOW,Schnellladen ist gerade nicht möglich.
 QUICKSAVE_LOAD_FAILED,Der Schnellspeicherstand konnte nicht geladen werden.

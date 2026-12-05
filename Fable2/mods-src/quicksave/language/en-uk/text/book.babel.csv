@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Quicksave
 QUICKSAVE_INPUT_QUICKLOAD,Quickload
 QUICKSAVE_SAVE_ALONE_ONLY,Quicksave works in a single-player game only.
 QUICKSAVE_LOAD_ALONE_ONLY,Quickload works in a single-player game only.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Only Player One can quicksave.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Only Player One can quickload.
 QUICKSAVE_NONE_YET,There is no quicksave yet. Quicksave to make one.
 QUICKSAVE_CANT_LOAD_NOW,You can't quickload right now.
 QUICKSAVE_LOAD_FAILED,The quicksave could not be loaded.

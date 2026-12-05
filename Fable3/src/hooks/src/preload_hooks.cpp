@@ -13,21 +13,22 @@
 //       (sub_826B5758, mode 0) and Lua Breakable.PreloadPieces (sub_827C1CC8, mode 0).
 //
 // WHERE THE GUEST COMPLETES IT. The render twin create (sub_821F0E70) makes the engine-side
-// instance (vtable 0x82005498, type 46) and applies the primitive through its slot 5,
-// sub_82CB8940(inst, prim), which keeps the handle at inst+0x50 (`stw r28,0x50(r31)` at
-// 0x82CB8C48). The only writer of handle+8 is that instance's slot 2, sub_82194F30, which stores
-// `status == 2` (`stwcx. r10,0,r7` at 0x82194F84, r7 = handle+8) — and it runs only as the "Main
-// Scene" layer renderer's CRenderLayerTraversePrimitives(46) pass over a scene a view draws
-// (Render_BuildMainScenePipeline 0x82CDB1E8, `li r4,0x2E` at 0x82CDB2CC). Godot draws; the 3D
-// Engine thread takes its no-view branch every frame (sub_821989D8, the counter dword_832E542C
-// rises with the frame counter), so that pass never runs and no preload completes — the icon's
-// texture is never even requested (texture +76 stays 0x7FFFFFFF, no load outstanding).
+// instance (vtable 0x82005498 / disc 0x82005518, type 46) and applies the primitive through its
+// slot 5, sub_82CB8940(inst, prim) / disc sub_82C75C90, which keeps the handle at inst+0x50 (`stw
+// r28,0x50(r31)` at 0x82CB8C48). The only writer of handle+8 is that instance's slot 2,
+// sub_82194F30 / disc sub_82194C68, which stores `status == 2` (`stwcx. r10,0,r7` at 0x82194F84 /
+// disc 0x82194CBC, r7 = handle+8) on every CRenderLayerTraversePrimitives(46) pass
+// (NEngine::CRenderLayerTraversePrimitives_vf3, `bctrl` 0x82257B88). Godot draws, so the
+// instance's own status never reaches 2 (its texture +76 stays 0x7FFFFFFF, no load outstanding).
+// The pass does not run in every scene (the front end takes the 3D Engine thread's no-view
+// branch, sub_821989D8) and does run in others (Bowerstone Castle: 19 calls a second on the
+// outfit statue's icon), where it stores 0 again each pass.
 //
 // THE ANSWER. Godot builds every mesh and texture from the banks itself, so the resource the guest
 // asks to have resident is the host's, and it is resident: the completion is the value the
 // guest's own pass would have stored once the resource was usable, written as the primitive is
-// applied. Fable 2's bridge gives the same answer for its type-46 holders
-// (Fable2/src/vfs/src/hooks/boot_lifecycle.cpp, rex_lhRenderer_DrawScene).
+// applied and again after each run of the one writer. Fable 2's bridge gives the same answer for
+// its type-46 holders (Fable2/src/vfs/src/hooks/boot_lifecycle.cpp, rex_lhRenderer_DrawScene).
 
 #include <atomic>
 #include <cstdint>
@@ -37,6 +38,7 @@
 #include <rex/ppc.h>
 
 REX_EXTERN(__imp__rex_PreloadInstance_Apply);
+REX_EXTERN(__imp__rex_PreloadInstance_Traverse);
 
 namespace {
 
@@ -73,5 +75,16 @@ REX_EXTERN(rex_PreloadInstance_Apply) {
   const uint32_t n = g_completed.fetch_add(1u, std::memory_order_relaxed) + 1u;
   if (n <= 4u || (n & (n - 1u)) == 0u) {
     REXLOG_INFO("[preload] #{} complete as applied: instance 0x{:08X}, handle 0x{:08X}", n, inst, handle);
+  }
+}
+
+// int CEnginePreloadInstance::Traverse(inst, pass): the instance's slot 2, the one writer of handle+8.
+REX_EXTERN(rex_PreloadInstance_Traverse) {
+  const uint32_t inst = ctx.r3.u32;
+  __imp__rex_PreloadInstance_Traverse(ctx, base);
+
+  const uint32_t handle = Plausible(inst) ? LoadGuestU32(base, inst + kInstHandle) : 0u;
+  if (Plausible(handle)) {
+    StoreGuestU32(base, handle + kHandleDone, 1u);
   }
 }

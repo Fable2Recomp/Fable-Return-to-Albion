@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,Rozlišení pohledu skrz portál vzhledem
 PORTAL_GUN_SETTING_VIEW_RANGE,Dohled
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,Za tímto počtem metrů portál přestane kreslit svůj pohled.
 PORTAL_GUN_EQUIP_A_GUN,Nejdřív si vybav střelnou zbraň
+PORTAL_GUN_TAKEN,Portal Gun teď používá druhý hráč.

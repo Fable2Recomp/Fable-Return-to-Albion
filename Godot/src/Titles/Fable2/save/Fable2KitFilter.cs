@@ -13,7 +13,8 @@ public static class Fable2KitFilter
 {
 	/// <summary>
 	/// Player two's hero read off a picked save: the records of the mods its stamp names that are
-	/// not enabled now go. Returns how many entries went.
+	/// not enabled now go, and an enabled mod's held beside the save (the save's files hold none,
+	/// ModSaveGate.HoldOnSave) come back. Returns how many entries went.
 	/// </summary>
 	public static int FilterKit(string saveDirectory, Engine_SaveHero.Hero hero)
 	{
@@ -23,8 +24,38 @@ public static class Fable2KitFilter
 			return 0;
 		}
 
-		ModSaveStamp.Diff diff = ModSaveStamp.Compare(stamp, ModFingerprint.Current());
-		return diff.Missing.Count == 0 ? 0 : FilterHero(hero, diff.MissingRecords());
+		ModFingerprint current = ModFingerprint.Current();
+		ModSaveStamp.Diff diff = ModSaveStamp.Compare(stamp, current);
+		int removed = diff.Missing.Count == 0 ? 0 : FilterHero(hero, diff.MissingRecords());
+		foreach (ModFingerprint.Mod mod in current.Mods)
+		{
+			if (stamp.Held.TryGetValue(mod.Name, out SaveSidecar.HeldRecords? held))
+			{
+				PutHeldOn(hero, held);
+			}
+		}
+
+		return removed;
+	}
+
+	/// <summary>The hero's part of a hold back in the kit: its items, what it wore of them, its weapon ids where none is set.</summary>
+	public static void PutHeldOn(Engine_SaveHero.Hero hero, SaveSidecar.HeldRecords held)
+	{
+		foreach (SaveNode item in held.Inventory)
+		{
+			if (item.Child("RecordID")?.Text is uint record && record != 0u)
+			{
+				hero.Inventory.Add((record, System.Math.Max(1, item.Child("Count")?.Text is int count ? count : 1)));
+			}
+		}
+
+		foreach ((uint record, _) in held.Worn)
+		{
+			hero.Worn.Add(record);
+		}
+
+		if (hero.Melee == 0u) hero.Melee = held.Melee;
+		if (hero.Ranged == 0u) hero.Ranged = held.Ranged;
 	}
 
 	/// <summary>

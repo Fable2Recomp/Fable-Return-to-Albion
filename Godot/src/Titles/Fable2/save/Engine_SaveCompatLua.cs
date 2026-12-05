@@ -54,7 +54,7 @@ public static class Engine_SaveCompatLua
 	/// </summary>
 	public static void Attach(BnkFileSystem mounted, string coreChunk)
 	{
-		foreach ((string name, string text) in new[] { ("@refii/save-compat", Source), ("@refii/core_tail", TailSource) })
+		foreach ((string name, string text) in new[] { ("@refii/save-compat-first", Prologue), ("@refii/save-compat", Source), ("@refii/core_tail", TailSource) })
 		{
 			if (Refii.Lua.Engine_LuaDecompiler.Available &&
 				!Refii.Lua.Engine_LuaDecompiler.TryCheckSource(text, name, out string error))
@@ -67,11 +67,149 @@ public static class Engine_SaveCompatLua
 		string previous = mounted.TryGetFile(coreChunk, out var core)
 			? Encoding.UTF8.GetString(core.ReadAllBytes())
 			: string.Empty;
-		byte[] bytes = Encoding.UTF8.GetBytes(previous + "\n" + Source);
+		byte[] bytes = Encoding.UTF8.GetBytes(Prologue + "\n" + previous + "\n" + Source);
 		mounted.AddVirtualFile(coreChunk, coreChunk, bytes.Length, () => bytes, "Refii");
 		byte[] tail = Encoding.UTF8.GetBytes(TailSource);
 		mounted.AddVirtualFile(TailKey, TailKey, tail.Length, () => tail, "Refii");
 	}
+
+	/// <summary>
+	/// WHAT A STOCK GAME CAN RESOLVE, run first in the core chunk, before any function of ours exists.
+	/// <list type="bullet">
+	/// <item>Every permanent the shipped startup scripts registered is in <c>PlutoPermanentsSaveTable</c>
+	/// by now (<c>postscriptsloaded.lua</c> names <c>Fable2Scripts</c> / <c>BaseObjects</c>, the classes
+	/// register as they are made): that set, by value and by hash, is the stock one.</item>
+	/// <item>Later registrations go through the global <c>AddToPermanentsTables</c> (saveloadsystem.lua:8;
+	/// <c>AddFunctionsInTableToPermanentsTables</c> and the quest modules' <c>AddQuestToPermanentsTables</c>
+	/// call it by name): a name that holds "Refii" is ours (<c>C.Permanent</c>'s "Refii.", Decorate's), any
+	/// other a shipped one (the quest modules load on demand).</item>
+	/// <item>A function of ours that replaces a shipped one is written, where the save reaches it, under
+	/// the shipped function's hash (<see cref="TailSource"/>): the one given to <c>C.Permanent</c>, else
+	/// the shipped function at the same path ("Refii.&lt;path&gt;" / "RefiiPatch.&lt;path&gt;" →
+	/// "Lua_F2S.&lt;path&gt;", "RefiiPatch.BO.&lt;path&gt;" → "Lua_BO.&lt;path&gt;"), and put back after the load
+	/// where the loaded tables hold that shipped function at its key (<c>Reapply</c>).</item>
+	/// <item>THE SIDECAR: every key of the save table that is not the game's goes beside the save, into
+	/// player one's store blob "refii.lua.save" (objects of the save by their path in it, the heroes by
+	/// player, our functions by name), and comes back into the loaded table before the save chain reads it.</item>
+	/// </list>
+	/// </summary>
+	public const string Prologue = """
+		-- Refii save compatibility, first (Engine_SaveCompatLua.cs Prologue): the stock permanents, and
+		-- the save's sidecar for everything of ours.
+		if RefiiSaveCompat == nil and PlutoPermanentsSaveTable ~= nil and FNVHash ~= nil then
+			local S = { stock_value = {}, stock_hash = {}, stock_by_hash = {}, ours = {}, names = {}, by_name = {},
+				shipped_of = {}, key_of = {} }
+			RefiiSaveCompat = S
+			for value, hash in pairs(PlutoPermanentsSaveTable) do
+				S.stock_value[value] = true
+				S.stock_hash[hash] = true
+				S.stock_by_hash[hash] = value
+			end
+
+			function S.Mark(value, name, hash)
+				S.ours[value] = hash
+				S.names[value] = name
+				S.by_name[name] = value
+			end
+
+			local shipped_add = AddToPermanentsTables
+			if shipped_add ~= nil then
+				AddToPermanentsTables = function(value, name)
+					if type(name) == "string" then
+						local hash = FNVHash(name)
+						if string.find(name, "Refii", 1, true) ~= nil then
+							S.Mark(value, name, hash)
+						else
+							S.stock_value[value] = true
+							S.stock_hash[hash] = true
+							S.stock_by_hash[hash] = value
+						end
+					end
+					return shipped_add(value, name)
+				end
+			end
+
+			-- A permanent a stock game does not define.
+			function S.IsOurs(value)
+				if S.stock_value[value] then
+					return false
+				end
+				if S.ours[value] ~= nil then
+					return true
+				end
+				local hash = PlutoPermanentsSaveTable[value]
+				return hash ~= nil and not S.stock_hash[hash]
+			end
+
+			local function stock(hash)
+				local value = hash ~= nil and S.stock_by_hash[hash] or nil
+				return value ~= nil and S.ours[value] == nil
+			end
+
+			-- The stock hash a function of ours is written under where it replaces a shipped one, or nil.
+			-- A wrapper over a wrapper of ours answers the shipped function under both.
+			function S.StockAlias(value)
+				local shipped = S.shipped_of[value]
+				while shipped ~= nil and S.ours[shipped] ~= nil do
+					shipped = S.shipped_of[shipped]
+				end
+				if shipped ~= nil then
+					local hash = PlutoPermanentsSaveTable[shipped]
+					if hash ~= nil and S.stock_hash[hash] then
+						return hash
+					end
+				end
+				local name = S.names[value]
+				if type(name) ~= "string" then
+					return nil
+				end
+				local candidates = {}
+				local core = string.match(name, "^Refii%.(.+)$")
+				local base = string.match(name, "^RefiiPatch%.BO%.(.+)$")
+				local patch = string.match(name, "^RefiiPatch%.(.+)$")
+				if core ~= nil then
+					candidates = { "Lua_F2S." .. core, "Lua_BO." .. core }
+				elseif base ~= nil then
+					candidates = { "Lua_BO." .. base }
+				elseif patch ~= nil then
+					candidates = { "Lua_F2S." .. patch }
+				end
+				for _, candidate in ipairs(candidates) do
+					local hash = FNVHash(candidate)
+					if stock(hash) then
+						return hash
+					end
+				end
+				return nil
+			end
+
+			-- Which of our functions to put back where a load gives the shipped one it replaced: by the
+			-- shipped function and the key it sits at (S.key_of, else the last part of our function's name).
+			-- Of a wrapper over a wrapper of ours, the outer one goes back.
+			function S.Reapply()
+				local map, inner = {}, {}
+				for value in pairs(S.ours) do
+					local shipped = S.shipped_of[value]
+					if shipped ~= nil and S.ours[shipped] ~= nil then
+						inner[shipped] = true
+					end
+				end
+				for value in pairs(S.ours) do
+					local hash = type(value) == "function" and not inner[value] and S.StockAlias(value) or nil
+					local shipped = hash ~= nil and S.stock_by_hash[hash] or nil
+					local key = shipped ~= nil and (S.key_of[value] or string.match(S.names[value] or "", "([^%.]+)$")) or nil
+					if key ~= nil then
+						map[shipped] = map[shipped] or {}
+						map[shipped][key] = value
+					end
+				end
+				return map
+			end
+
+		""" + Engine_SaveSidecarLua.Functions + """
+		end
+
+		""";
 
 	/// <summary>
 	/// The core level of the save chain, marked: <c>RefiiSaveCore.get</c>/<c>.load</c> are the game's own
@@ -110,6 +248,10 @@ public static class Engine_SaveCompatLua
 	/// walked the way Pluto walks it, and any C function that is not a permanent is named
 	/// "RefiiCFn" + its path: written by name, it loads as the stub, where by value it ended the
 	/// game part-way through the write.</item>
+	/// <item>THE GAME'S OWN TABLE, AS IT ALWAYS WAS (issue #120). Our keys go to the sidecar (one info line
+	/// when any moved); then the table is walked as Pluto walks it and our functions that replace shipped
+	/// ones are written under the shipped names. No frame of ours is on a coroutine the game persists
+	/// (CoopHeroLua); the save is not checked after it is written.</item>
 	/// <item>LoadScriptSave. A wrapper that throws skipped <c>SetQuestUpdateFunction</c>,
 	/// <c>SetGeneralScriptManager</c>, <c>SetAIManager</c>, <c>SetCombatRegister</c> and
 	/// <c>SetXPBonusTable</c> and every NPC stood still. The chain is protected; on a failure the core
@@ -156,9 +298,14 @@ public static class Engine_SaveCompatLua
 				return PlutoPermanentsLoadTable ~= nil and IsLoadedFromSaveGame ~= nil and IsLoadedFromSaveGame()
 			end
 
+			local SC = RefiiSaveCompat
+
 			local function permanent(value, name)
 				local hash = FNVHash(name)
 				PlutoPermanentsSaveTable[value] = hash
+				if SC ~= nil then
+					SC.Mark(value, name, hash)
+				end
 				if loading() and rawget(PlutoPermanentsLoadTable, hash) == nil then
 					rawset(PlutoPermanentsLoadTable, hash, value)
 				end
@@ -171,8 +318,14 @@ public static class Engine_SaveCompatLua
 				end
 				local alias = loading()
 				local seen, named, aliased = {}, 0, 0
-				local function visit(t, path)
+				-- Below our own tables (RefiiSaveCompat holds the stock set, _G among it) and below a table
+				-- that is itself a permanent (written by name: nothing in it is written by value), a function
+				-- is the game's or reached by a path that is not its own: it is never named, only its old name
+				-- answers on a load (a build before this one named some there: Timing.Wait under
+				-- RefiiSaveCompat.stock_by_hash.Lua_Globals, which then went into a save as a frame by that name).
+				local function visit(t, path, foreign)
 					seen[t] = true
+					foreign = foreign or t == RefiiSaveCompat or (t ~= Fable2Scripts and t ~= BaseObjects and save[t] ~= nil)
 					local keys = {}
 					for k, v in pairs(t) do
 						local kind = type(v)
@@ -185,7 +338,7 @@ public static class Engine_SaveCompatLua
 						local v = rawget(t, k)
 						local name = path .. "." .. k
 						if type(v) == "function" then
-							if save[v] == nil then
+							if save[v] == nil and not foreign then
 								permanent(v, "RefiiPatch" .. name)
 								named = named + 1
 							elseif alias then
@@ -195,8 +348,18 @@ public static class Engine_SaveCompatLua
 									aliased = aliased + 1
 								end
 							end
+							-- A function of ours standing where the game names a shipped one ("Lua_F2S" / "Lua_BO" +
+							-- this path, postscriptsloaded.lua) is saved as that one, whoever installed it.
+							if SC ~= nil and SC.ours[v] ~= nil and SC.StockAlias(v) == nil then
+								local stock = string.sub(name, 1, 4) == ".BO." and ("Lua_BO" .. string.sub(name, 4)) or ("Lua_F2S" .. name)
+								local shipped = SC.stock_by_hash[FNVHash(stock)]
+								if shipped ~= nil and SC.ours[shipped] == nil then
+									SC.shipped_of[v] = shipped
+									SC.key_of[v] = k
+								end
+							end
 						elseif type(v) == "table" and not seen[v] then
-							visit(v, name)
+							visit(v, name, foreign)
 						end
 					end
 				end
@@ -226,13 +389,33 @@ public static class Engine_SaveCompatLua
 				end
 			end
 
-			-- Walks the table to be written as Pluto does; a C function that is not a permanent is named.
-			local function name_c_functions(root)
+			-- THE GAME'S OWN TABLE, AS IT ALWAYS WAS. Before the table is written: every key that is not the
+			-- game's goes to the save's sidecar (RefiiSaveCompat.Write); then the table is walked as Pluto will
+			-- walk it (tables: keys, values, metatables; Lua functions: environment, upvalues; threads: each
+			-- frame's function and locals) and:
+			--   a C function that is not a permanent is named "RefiiCFn.<path>" (by value it ended the game
+			--   part-way through the write);
+			--   a function of ours that replaces a shipped function is written under the shipped function's
+			--   hash (RefiiSaveCompat.StockAlias) and put back after the load where the loaded tables hold
+			--   that shipped function at its key: EVERY such function, reached by this walk or not, because
+			--   the walk is blind where Pluto is not: a shipped closure whose debug info is stripped shows no
+			--   upvalue (TU1 aux_upvalue 0x82BCCDD0 answers by the prototype's upvalue NAMES, of which a
+			--   stripped one has none), and Pluto writes them (a talk micro-behaviour's Callback holds its
+			--   behaviour, whose coroutine holds ReactionHelpers as a frame's self). Only one this walk
+			--   finds as a frame's function or a table's key keeps our name.
+			local function prepare(root)
 				local save = PlutoPermanentsSaveTable
+				local result = { cfn = 0, aliased = 0 }
 				if save == nil or FNVHash == nil or debug == nil or debug.getinfo == nil then
-					return 0
+					return result
 				end
-				local seen, values, parents, keys, count, fixed = {}, { root }, { 0 }, { "save" }, 1, 0
+				if SC ~= nil then
+					for value, hash in pairs(SC.ours) do
+						save[value] = hash
+					end
+				end
+				local seen, values, parents, keys, count = {}, {}, {}, {}, 0
+				local uses = {}
 				local function path_of(i)
 					local parts = {}
 					while i > 0 do
@@ -241,49 +424,66 @@ public static class Engine_SaveCompatLua
 					end
 					return table.concat(parts, ".")
 				end
-				local function push(value, parent, key)
-					local kind = type(value)
-					if (kind == "table" or kind == "function" or kind == "thread" or kind == "userdata")
-						and not seen[value] and save[value] == nil then
+				local function push(value, parent, key, kind)
+					local vt = type(value)
+					if vt ~= "table" and vt ~= "function" and vt ~= "thread" and vt ~= "userdata" then
+						return
+					end
+					if save[value] ~= nil then
+						if SC ~= nil and SC.IsOurs(value) then
+							local list = uses[value]
+							if list == nil then
+								list = {}
+								uses[value] = list
+							end
+							list[#list + 1] = { kind = kind, parent = parent, key = key }
+						end
+						return
+					end
+					if not seen[value] then
 						count = count + 1
 						values[count], parents[count], keys[count] = value, parent, key
 					end
 				end
+				count = 1
+				values[1], parents[1], keys[1] = root, 0, "save"
 				local top = 1
 				while top <= count do
 					local i = top
 					top = top + 1
 					local v = values[i]
 					values[i] = false
-					if not seen[v] and save[v] == nil then
+					if v and not seen[v] and save[v] == nil then
 						seen[v] = true
 						local kind = type(v)
-						if kind == "table" then
+						local mt = (kind == "table" or kind == "userdata") and debug.getmetatable(v) or nil
+						local special = type(mt) == "table" and type(rawget(mt, "__persist")) == "function"
+						if special then
+							-- Pluto writes what __persist gives (pluto_persistspecialobject 0x82BF3A98), not the
+							-- object, its metatable or the function itself (CTypesSerialiseFunctions.*Persist)
+						elseif kind == "table" then
 							for a, b in next, v do
-								push(a, i, "{}")
-								push(b, i, tostring(a))
+								push(a, i, "{}", "k")
+								push(b, i, tostring(a), "v")
 							end
-							push(debug.getmetatable(v), i, "<mt>")
+							push(mt, i, "<mt>", "v")
 						elseif kind == "userdata" then
-							push(debug.getmetatable(v), i, "<mt>")
+							push(mt, i, "<mt>", "v")
 						elseif kind == "function" then
 							local info = debug.getinfo(v, "S")
 							if info ~= nil and info.what == "C" then
 								local path = path_of(i)
 								permanent(v, "RefiiCFn." .. path)
-								fixed = fixed + 1
-								if fixed <= 8 then
-									log("a C function in the save at " .. path .. " was not a permanent; it is written by name")
-								end
+								result.cfn = result.cfn + 1
 							else
-								push(getfenv(v), i, "<env>")
+								push(getfenv(v), i, "<env>", "v")
 								local u = 1
 								while true do
 									local name, value = debug.getupvalue(v, u)
 									if name == nil then
 										break
 									end
-									push(value, i, "^" .. name)
+									push(value, i, "^" .. name, "v")
 									u = u + 1
 								end
 							end
@@ -294,14 +494,14 @@ public static class Engine_SaveCompatLua
 								if info == nil then
 									break
 								end
-								push(info.func, i, "@" .. level)
+								push(info.func, i, "@" .. level, "f")
 								local l = 1
 								while true do
 									local name, value = debug.getlocal(v, level, l)
 									if name == nil then
 										break
 									end
-									push(value, i, "@" .. level .. "/" .. name)
+									push(value, i, "@" .. level .. "/" .. name, "v")
 									l = l + 1
 								end
 								level = level + 1
@@ -309,7 +509,23 @@ public static class Engine_SaveCompatLua
 						end
 					end
 				end
-				return fixed
+
+				if SC ~= nil then
+					for value in pairs(SC.ours) do
+						local plain = type(value) == "function"
+						for _, use in ipairs(uses[value] or {}) do
+							if use.kind ~= "v" then
+								plain = false
+							end
+						end
+						local alias = plain and SC.StockAlias(value) or nil
+						if alias ~= nil then
+							save[value] = alias
+							result.aliased = result.aliased + 1
+						end
+					end
+				end
+				return result
 			end
 
 			local outer_get = GetSaveTable
@@ -326,11 +542,23 @@ public static class Engine_SaveCompatLua
 						error(t, 0)
 					end
 				end
-				local checked, fixed = pcall(name_c_functions, t)
-				if not checked then
-					log("checking the save before it is written failed: " .. tostring(fixed))
-				elseif fixed > 8 then
-					log(fixed .. " C functions in the save were named")
+				local moved_ok, moved, kept = pcall(SC ~= nil and SC.Write or function() return {}, false end, t, log)
+				if not moved_ok then
+					log("keeping our keys beside the save failed (" .. tostring(moved) .. "); they are left out of the save")
+					for k in pairs(t) do
+						if type(k) ~= "string" or not SC.ShippedKeys[k] then
+							rawset(t, k, nil)
+						end
+					end
+					moved = {}
+				end
+				local prepared, found = pcall(prepare, t)
+				if not prepared then
+					log("naming our functions in the save failed: " .. tostring(found))
+				end
+				if #moved > 0 then
+					log(#moved .. " keys of ours moved to the sidecar (" .. table.concat(moved, ", ") .. ")"
+						.. (moved_ok and not kept and " NOT KEPT (no sidecar here)" or ""))
 				end
 				return t
 			end
@@ -362,8 +590,52 @@ public static class Engine_SaveCompatLua
 				end
 			end
 
+			-- After a load: our keys back from the sidecar, then our functions back where the save wrote the
+			-- shipped one they replace (tables only: a frame's local or an upvalue keeps the shipped one).
+			local function put_back(loaded_table)
+				if SC == nil then
+					return
+				end
+				SC.Read(loaded_table, log)
+				local map = SC.Reapply()
+				if next(map) == nil then
+					return
+				end
+				local seen, stack, back = {}, { loaded_table }, 0
+				local permanents = PlutoPermanentsSaveTable
+				while #stack > 0 do
+					local t = stack[#stack]
+					stack[#stack] = nil
+					if not seen[t] and not (permanents ~= nil and permanents[t] ~= nil) then
+						seen[t] = true
+						for k, v in next, t do
+							local ours = map[v]
+							if ours ~= nil and type(k) == "string" and ours[k] ~= nil then
+								rawset(t, k, ours[k])
+								back = back + 1
+							elseif type(v) == "table" then
+								stack[#stack + 1] = v
+							end
+						end
+						local mt = debug.getmetatable(t)
+						if type(mt) == "table" then
+							stack[#stack + 1] = mt
+						end
+					end
+				end
+				if back > 0 then
+					log(back .. " of our functions put back where the save holds the shipped ones they replace")
+				end
+			end
+
 			local outer_load = LoadScriptSave
 			LoadScriptSave = function(loaded_table)
+				if type(loaded_table) == "table" then
+					local put_ok, put_err = pcall(put_back, loaded_table)
+					if not put_ok then
+						log("putting our keys and functions back failed: " .. tostring(put_err))
+					end
+				end
 				core.reached = false
 				local ok, err = pcall(outer_load, loaded_table)
 				if not ok then

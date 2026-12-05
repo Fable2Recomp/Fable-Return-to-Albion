@@ -25,4 +25,4 @@ require("poise")          -- flinch only past a damage threshold
 require("commitment")     -- the hero's strike plays out
 require("cast_recovery")  -- a launched spell holds the caster in the cast
 require("lockon")         -- LT toggles the lock
-require("bars")           -- health, mana and stamina shown together while any is short
+require("bars")           -- health, mana and stamina always on screen while the player is in play

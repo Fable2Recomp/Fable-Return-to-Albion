@@ -45,7 +45,10 @@ public sealed class Engine_UiMenuBoxSurface : Engine_UiModalSurface<Engine_UiMen
 	{
 		_joins = Engine_UiMenuBox.Resolve(document);
 		_rootHash = document.Nodes.Length > 0 ? document.Nodes[0].Element.NameHash : 0u;
+		_document = document;
 	}
+
+	private Engine_UiScreen? _document;
 
 	/// <summary>The document root's name hash — how told statements key this presentation.</summary>
 	private uint _rootHash;
@@ -139,7 +142,7 @@ public sealed class Engine_UiMenuBoxSurface : Engine_UiModalSurface<Engine_UiMen
 		}
 
 		View.ShowStated(title, labels, _box.Count, _box.Selected,
-			_box.EnabledMask, _box.Cancelable, gamerTag, gamerName, gamerScore);
+			_box.EnabledMask, _box.Cancelable, gamerTag, gamerName, gamerScore, _document?.Document);
 		GD.Print($"[game-ui] menu box up — '{title}', {_box.Count} option(s), " +
 			$"selected {_box.Selected}, enabled 0x{_box.EnabledMask:X} (populate of 0x{stated.Address:X8})" +
 			(gamerTag ? $", card '{gamerName}' (stated) score '{gamerScore}' (told)" : string.Empty));
@@ -350,8 +353,8 @@ public sealed class Engine_UiMessageSurface : Engine_UiModalSurface<Engine_UiMes
 
 		if (_display != 0)
 		{
-			Engine_UiSource.Current.PostFrontEndAction(
-				$"BoxAction:{(int)Engine_UiSource.BoxAction.Dismiss}@{_display:X8}");
+			Engine_UiSource.Current.PostPlayerLever("BoxAction",
+				$"{(int)Engine_UiSource.BoxAction.Dismiss}@{_display:X8}");
 			GD.Print($"[game-ui] display message box {_display:X8} dismissed (code 36)");
 			return;
 		}
@@ -361,7 +364,7 @@ public sealed class Engine_UiMessageSurface : Engine_UiModalSurface<Engine_UiMes
 			return;
 		}
 
-		Engine_UiSource.Current.PostFrontEndAction($"QueryAnswer:{code}@{_modalId}");
+		Engine_UiSource.Current.PostPlayerLever("QueryAnswer", $"{code}@{_modalId}");
 		GD.Print($"[game-ui] message box {_modalId} dismissed (code {code})");
 	}
 }
@@ -422,25 +425,25 @@ public sealed class Engine_UiQuerySurface : Engine_UiModalSurface<Engine_UiQuery
 
 	private Engine_UiScreen? _document;
 
+	/// <summary>The file's slide numbered <paramref name="number"/> on the box's root; null when the
+	/// art carries none (the box then stands its row by name).</summary>
+	private BgfSlide? RootSlide(int number) =>
+		Engine_UiCloneSlide.Numbered(_document?.Document, Engine_BgfDocument.SceneOwnerElement, number);
+
 	/// <summary>
-	/// The row the opener stands up, by modal id: the router's `sub_8236FA68` slides the root for
-	/// two ids only — 20 to slide 3, `XAChoices` (0x8236fb00..18), 13 to slide 5, `ReloadChoices`
-	/// (0x8236fb28..40) — and every other box, and the display query (`sub_823CF228`, slide 1),
-	/// keeps the default `Choices` pair. No code writes a caption: each row's are the file's.
+	/// The row the slide stands: the one whose root it switches on. No code writes a caption: each
+	/// row's are the file's. Without the slide, the default `Choices` pair.
 	/// </summary>
-	private Engine_UiQueryBox.RowJoin RowFor(uint modalId)
+	private Engine_UiQueryBox.RowJoin RowFor(BgfSlide? slide)
 	{
-		string wanted = _display is not null ? Engine_UiQueryBox.ChoiceRows[0].Row : modalId switch
-		{
-			20u => Engine_UiQueryBox.ChoiceRows[1].Row,
-			13u => Engine_UiQueryBox.ChoiceRows[2].Row,
-			_ => Engine_UiQueryBox.ChoiceRows[0].Row,
-		};
 		foreach (Engine_UiQueryBox.RowJoin row in _joins!.Rows)
 		{
-			if (row.Name == wanted)
+			foreach (BgfSlideEntry entry in slide?.Entries ?? System.Array.Empty<BgfSlideEntry>())
 			{
-				return row;
+				if (entry.ElementOrdinal == row.Row && entry.Active)
+				{
+					return row;
+				}
 			}
 		}
 
@@ -513,7 +516,8 @@ public sealed class Engine_UiQuerySurface : Engine_UiModalSurface<Engine_UiQuery
 		string? cancel = _notice ? null : Engine_UiHostBoxes.CancelCaption;
 		if (Changed($"host:{(_notice ? "N" : "Q")}\u0001{body}\u0001{accept}\u0001{cancel}"))
 		{
-			View!.ShowStated(body, _joins.Rows[0].Name, accept, cancel, single: _notice);
+			View!.ShowStated(body, _joins.Rows[0].Name, accept, cancel, single: _notice,
+				slide: RootSlide(Engine_UiBoxConstants.QueryBoxIntroSlide));
 			GD.Print($"[game-ui] host {(_notice ? "notice" : "query")} up — {View.LastReport}");
 		}
 
@@ -535,7 +539,9 @@ public sealed class Engine_UiQuerySurface : Engine_UiModalSurface<Engine_UiQuery
 			return false;
 		}
 
-		Engine_UiQueryBox.RowJoin row = RowFor(_modalId);
+		int number = Engine_UiBoxConstants.QueryBoxSlideFor(_modalId, _display is not null);
+		BgfSlide? slide = RootSlide(number);
+		Engine_UiQueryBox.RowJoin row = RowFor(slide);
 		string? first = Authored(row.First);
 		string? second = Authored(row.Second);
 		if (!Changed($"{_display?.Address:X8}\u0001{_modalId}\u0001{row.Name}\u0001{body}\u0001{first}\u0001{second}"))
@@ -543,11 +549,11 @@ public sealed class Engine_UiQuerySurface : Engine_UiModalSurface<Engine_UiQuery
 			return true;
 		}
 
-		View.ShowStated(body, row.Name, first, second);
+		View.ShowStated(body, row.Name, first, second, slide: slide);
 		GD.Print((_display is { } shown
 				? $"[game-ui] display query 0x{shown.Address:X8} up "
 				: $"[game-ui] query box {_modalId} up over screen {_screenId} ") +
-			$"({row.Name}) — {View.LastReport}");
+			$"({row.Name}, slide {number}{(slide is null ? " not in the art" : $" {slide.Name}")}) — {View.LastReport}");
 		return true;
 	}
 
@@ -595,7 +601,7 @@ public sealed class Engine_UiQuerySurface : Engine_UiModalSurface<Engine_UiQuery
 				Engine_UiSource.BoxAction code = input.Accept
 					? Engine_UiSource.BoxAction.Confirm
 					: Engine_UiSource.BoxAction.Cancel;
-				Engine_UiSource.Current.PostFrontEndAction($"BoxAction:{(int)code}@{box.Address:X8}");
+				Engine_UiSource.Current.PostPlayerLever("BoxAction", $"{(int)code}@{box.Address:X8}");
 				GD.Print($"[game-ui] display query 0x{box.Address:X8} {(input.Accept ? "CONFIRMED" : "cancelled")}");
 			}
 
@@ -609,17 +615,17 @@ public sealed class Engine_UiQuerySurface : Engine_UiModalSurface<Engine_UiQuery
 
 		if (input.Accept)
 		{
-			Engine_UiSource.Current.PostFrontEndAction($"QueryAnswer:{codes.Confirm}@{_modalId}");
+			Engine_UiSource.Current.PostPlayerLever("QueryAnswer", $"{codes.Confirm}@{_modalId}");
 			GD.Print($"[game-ui] query box {_modalId} CONFIRMED (code {codes.Confirm})");
 		}
 		else if (input.Back && codes.Cancel is { } cancel)
 		{
-			Engine_UiSource.Current.PostFrontEndAction($"QueryAnswer:{cancel}@{_modalId}");
+			Engine_UiSource.Current.PostPlayerLever("QueryAnswer", $"{cancel}@{_modalId}");
 			GD.Print($"[game-ui] query box {_modalId} cancelled (code {cancel})");
 		}
 		else if (input.Equip && codes.Alternate is { } alternate)
 		{
-			Engine_UiSource.Current.PostFrontEndAction($"QueryAnswer:{alternate}@{_modalId}");
+			Engine_UiSource.Current.PostPlayerLever("QueryAnswer", $"{alternate}@{_modalId}");
 			GD.Print($"[game-ui] query box {_modalId} answered the alternate (code {alternate})");
 		}
 	}
@@ -788,40 +794,41 @@ public sealed class Engine_UiNumericSurface : Engine_UiModalSurface<Engine_UiNum
 	{
 		if (_display is { } box)
 		{
-			Engine_UiSource.Current.PostFrontEndAction($"BoxAction:{code}@{box.Address:X8}");
+			Engine_UiSource.Current.PostPlayerLever("BoxAction", $"{code}@{box.Address:X8}");
 		}
 		else
 		{
-			Engine_UiSource.Current.PostFrontEndAction($"QueryAnswer:{code}@{_modalId}");
+			Engine_UiSource.Current.PostPlayerLever("QueryAnswer", $"{code}@{_modalId}");
 		}
 	}
 }
 
 /// <summary>
 /// The owned received-item card (screen id 8), drawn from what the guest STATES at its own
-/// entry points. The handler's set-item (`sub_82537F38`, and `sub_82538268` for the co-op
-/// partner's card), its input handler and its leave are hooked (receive_items_hooks.cpp) and post
-/// the handler's fields as a host-only record: the title and description TEXT KEYS, the icon's
-/// resource hash, the NameAndIcon line, the usable flag, the side and the peer flag. Nothing here
-/// reads the presentation's elements — the guest rebuilds that presentation under a sampler
-/// between the items of one chest, which is how the card stood invisible. The answers go through
-/// the handler's own screen-input method (`ReceiveItemsAction`), as before.
+/// entry points. The card's draw (`sub_82538910(handler)`, run for an item, the co-op partner's
+/// item, money, a discount and "work harder" alike) is replaced by its statement
+/// (gui_screen_stub_receive_items.cpp): the handler it is handed, as a host-only record — the title
+/// and description TEXT KEYS, the icon's resource hash, the NameAndIcon line, the extra line and its
+/// amount, the usable flag and the peer flag; the handler's leave states the card down. Nothing here
+/// reads the presentation's elements. Done and Equip are the levers `Card:&lt;player&gt;:dismiss|equip`
+/// (the guest's own dismiss behind its one-second gate); the side is turned here, the guest's card
+/// has none.
 /// </summary>
 public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_UiReceiveItems>
 {
-	/// <summary>The host-only record kind the hooks post (receive_items_hooks.cpp kCardKind).</summary>
+	/// <summary>The host-only record kind the draw posts (gui_screen_stub_receive_items.cpp kCardKind).</summary>
 	public const int StateKind = 1006;
 
 	/// <summary>The guest's screen id for the card, read beside the stated record as the sanity
 	/// that the screen the record belongs to is still the current one.</summary>
 	private const uint CardScreen = 8;
 
-	/// <summary>The screen handler's own codes: done, turn the card over, equip.</summary>
-	private const uint DoneCode = 36;
+	/// <summary>The card's lever and its two verbs (guest_tick_pump.cpp `Card:&lt;p&gt;:…`).</summary>
+	public const string Lever = "Card";
 
-	private const uint FlipCode = 39;
+	public const string Dismiss = "dismiss";
 
-	private const uint EquipCode = 75;
+	public const string Equip = "equip";
 
 	/// <summary>The prompt tags the card's file authors (`receiveitemsscreen.bgf`: GUI_USE,
 	/// GUI_INFO, GUI_FLIP, GUI_TAKE); the partner's card captions Done as GUI_DONE (+324).</summary>
@@ -835,7 +842,7 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 
 	private const string DoneTag = "GUI_DONE";
 
-	/// <summary>One stated card: the handler's fields after set-item, the side after each input.</summary>
+	/// <summary>One stated card: the handler's fields at its draw; the side is the surface's own.</summary>
 	public sealed record CardState(
 		bool Up, bool Peer, bool Front, bool Usable,
 		uint Record, uint Model, uint Icon, uint Title, uint Description, uint Extra, uint Amount,
@@ -845,6 +852,12 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 
 	/// <summary>What the guest last stated; read by the drive each frame.</summary>
 	public static CardState State { get; private set; } = Down;
+
+	/// <summary>The card shows its back: turned by the player, front again with every card stated.</summary>
+	public static bool Reversed { get; private set; }
+
+	/// <summary>Turns the standing card over; nothing to turn when none stands.</summary>
+	public static void Turn() => Reversed = State.Up && !Reversed;
 
 	/// <summary>A record from the hooks: `up=1,peer=,front=,usable=,record=,model=,icon=,title=,desc=,extra=,amount=,name='…'` or `up=0`.</summary>
 	public static void Stated(string fields)
@@ -859,13 +872,15 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 		bool B(string key) => U(key) != 0u;
 		if (!B("up"))
 		{
+			Reversed = false;
 			State = Down;
 			GD.Print("[game-ui] received-item card stated DOWN");
 			return;
 		}
 
+		Reversed = false;
 		State = new CardState(
-			true, B("peer"), B("front"), B("usable"),
+			true, B("peer"), true, B("usable"),
 			U("record"), U("model"), U("icon"), U("title"), U("desc"), U("extra"), U("amount"),
 			values.TryGetValue("name", out object? name) ? name as string ?? name?.ToString() ?? string.Empty : string.Empty);
 		GD.Print($"[game-ui] received-item card stated UP — record 0x{State.Record:X8} title 0x{State.Title:X8} " +
@@ -886,8 +901,13 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 	protected override Engine_UiReceiveItems Build(Engine_UiTheme? art) =>
 		Engine_UiReceiveItems.FromPatternBook(art);
 
-	protected override void Join(Engine_UiScreen document) =>
+	protected override void Join(Engine_UiScreen document)
+	{
 		_joins = Engine_UiReceiveItems.Resolve(document);
+		_document = document;
+	}
+
+	private Engine_UiScreen? _document;
 
 	/// <summary>Open while the guest's set-item has stated a card and its leave has not taken it
 	/// down, and the card is the current screen: a latch over it (a box) does not close it.</summary>
@@ -898,7 +918,7 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 	/// resource hash, the prompts by the file's tags.</summary>
 	protected override bool ApplyHost(Engine_UiPresentationHost host)
 	{
-		CardState s = State;
+		CardState s = State with { Front = !Reversed };
 		if (!s.Up || View is null)
 		{
 			return false;
@@ -939,7 +959,8 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 		};
 
 		View.BackClip = _joins?.BackClip;
-		View.ShowStated(title, name, back, s.Icon, icon, up: true, reverse: !s.Front, usable: s.Usable, labels);
+		View.ShowStated(title, name, back, s.Icon, icon, up: true, reverse: !s.Front, usable: s.Usable, labels,
+			_document?.Document);
 		GD.Print($"[game-ui] received-item card up — '{title}' " +
 			$"(icon {(icon is null ? $"0x{s.Icon:X8} unresolved" : "resolved")}, " +
 			$"{(s.Front ? "front" : "back")}, {(s.Usable ? "usable" : "NOT usable")})");
@@ -969,19 +990,19 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 
 		if (input.Accept)
 		{
-			Engine_UiSource.Current.PostFrontEndAction($"ReceiveItemsAction:{DoneCode}");
+			Engine_UiSource.Current.PostPlayerLever(Lever, Dismiss);
 			GD.Print("[game-ui] received-item card DONE");
 		}
 		else if (input.Flip)
 		{
-			Engine_UiSource.Current.PostFrontEndAction($"ReceiveItemsAction:{FlipCode}");
-			GD.Print("[game-ui] received-item card flipped");
+			Turn();
+			GD.Print($"[game-ui] received-item card turned to its {(Reversed ? "back" : "front")}");
 		}
-		else if (input.Equip)
+		else if (input.Equip && State.Usable)
 		{
-			// `sub_82537128` code 75: honoured only while `+80` (equippable) is set — it equips
-			// through `sub_8246FFF0` and then takes the same close path as 36.
-			Engine_UiSource.Current.PostFrontEndAction($"ReceiveItemsAction:{EquipCode}");
+			// `sub_82537128` code 75: honoured only while `+80` (usable now) is set — it activates the
+			// item through `sub_8246FFF0` and then takes the same close path as Done.
+			Engine_UiSource.Current.PostPlayerLever(Lever, Equip);
 			GD.Print("[game-ui] received-item card EQUIP");
 		}
 	}
