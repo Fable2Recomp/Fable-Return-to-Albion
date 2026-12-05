@@ -143,6 +143,8 @@ constexpr const char* kInitKey = "refii/mod_init.lua";
 /// Fable 3's helper calls (Godot/src/Titles/Fable3/Fable3CoreLua.cs), run before any mod's chunk.
 constexpr const char* kCoreKey = "refii/core_init.lua";
 constexpr const char* kCameraKey = "refii/mod_camera.lua";
+/// The save chain's outermost level (Godot/src/Titles/Fable3/Fable3SaveCompatLua.cs), run after every other.
+constexpr const char* kCoreTailKey = "refii/core_tail.lua";
 
 /// The event kinds this runtime raises (Fable2/src/vfs/include/core/refii_mod_events.h).
 constexpr int32_t kEventTick = 0;
@@ -538,6 +540,45 @@ REFII_F3_NATIVE(NativePlayerLoadSaved) {
   if (!package.empty() && (player == 1 || player == 2)) {
     refii_bridge_player_load_saved(player, package.c_str());
   }
+}
+
+/// THE SAVE'S SIDECAR for script state (Engine_SaveSidecarLua: every key of ours a save's Lua table would
+/// carry): player one's store blob `key`, refii_blob_<key>.bin beside the save, written with the save's
+/// other files after the package write (mod_events_hooks.cpp RaiseSaveWritten) and read at
+/// lhLuaScriptSystem_LoadScriptSave's entry, before the unpersist (rex_lhLuaScriptSystem_LoadScriptSave).
+///   _lua_state_put(key, text)         the text, under 1 MiB (empty: none)
+///   _lua_state_get(key, offset) -> s  up to kLuaStatePiece bytes of it from `offset` ("" past its end)
+constexpr size_t kLuaStateMax = 1u << 20;
+constexpr size_t kLuaStatePiece = 0x10000u;
+
+REFII_F3_NATIVE(NativeLuaStatePut) {
+  const std::string key = lua.String(1, 96u);
+  const std::string text = lua.String(2, kLuaStateMax);
+  if (key.empty() || text.size() >= kLuaStateMax) {
+    REXLOG_WARN("Refii save sidecar: '{}' not kept ({} bytes, 1 MiB at most)", key, text.size());
+    return;
+  }
+  refii_bridge_player_blob_set(1, key.c_str(), text.empty() ? nullptr : reinterpret_cast<const uint8_t*>(text.data()),
+                               static_cast<uint32_t>(text.size()));
+}
+
+REFII_F3_NATIVE(NativeLuaStateGet) {
+  const std::string key = lua.String(1, 96u);
+  const double at = lua.Number(2);
+  const int32_t size = key.empty() ? -1 : refii_bridge_player_blob_get(1, key.c_str(), nullptr, 0u);
+  if (size <= 0 || !(at >= 0.0) || at >= static_cast<double>(size)) {
+    lua.PushString("");
+    g_results = 1;
+    return;
+  }
+  const size_t offset = static_cast<size_t>(at);
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  refii_bridge_player_blob_get(1, key.c_str(), bytes.data(), static_cast<uint32_t>(bytes.size()));
+  const size_t count = std::min<size_t>(kLuaStatePiece, bytes.size() - offset);
+  std::string piece(reinterpret_cast<const char*>(bytes.data()) + offset, count);
+  piece.erase(std::find(piece.begin(), piece.end(), '\0'), piece.end());
+  lua.PushString(piece);
+  g_results = 1;
 }
 
 int32_t IntArgument(GuestLua& lua, int32_t index);
@@ -2708,6 +2749,8 @@ Native g_natives[] = {
     {"_view_fov", &NativeViewFov, 0u},
     {"_query_reply", &NativeHostReply, 0u},
     {"_player_load_saved", &NativePlayerLoadSaved, 0u},
+    {"_lua_state_put", &NativeLuaStatePut, 0u},
+    {"_lua_state_get", &NativeLuaStateGet, 0u},
     {"_expression", &NativeExpression, 0u},
     {"locomotion", &NativeLocomotion, 0u},
     {"_set_locomotion", &NativeSetLocomotion, 0u},
@@ -3593,11 +3636,10 @@ void OnLuaReady(PPCContext& ctx, uint8_t* base, uint32_t state, bool save_loaded
   char fields[32];
   std::snprintf(fields, sizeof(fields), "generation=%u", generation);
   if (save_loaded) {
-    // The players' saved mod values, from the packages the guest states it loaded, before any mod hears
-    // save_loaded (Fable 2 reads them in its LoadFromDevice / LoadCoopHero hooks).
+    // Player two's saved mod values, from the package the guest states it loaded, before any mod hears
+    // save_loaded (Fable 2 reads them in its LoadCoopHero hook); player one's were read before the unpersist
+    // (rex_lhLuaScriptSystem_LoadScriptSave).
     lua.Run("if Refii and Refii._player_load_saved then "
-            "local m = GetCurrentMainSaveGameName and GetCurrentMainSaveGameName() "
-            "if type(m) == 'string' and m ~= '' then Refii._player_load_saved(1, m) end "
             "local h = GetCurrentHenchmanSaveGameName and GetCurrentHenchmanSaveGameName() "
             "if type(h) == 'string' and h ~= '' then Refii._player_load_saved(2, h) end end",
             "=refii/load_saved", nullptr);
@@ -3847,6 +3889,17 @@ int32_t PlayerOf(const uint8_t* base, uint32_t entity) {
 
 std::string Quoted(std::string_view text) { return LuaQuoted(text); }
 
+void AfterScriptSave(PPCContext& ctx, uint8_t* base) {
+  const uint32_t state = g_state.load(std::memory_order_relaxed);
+  if (state == 0u) {
+    return;
+  }
+  PPCContext frame = Frame(ctx, kNativeFrame);
+  GuestLua lua(frame, base, state);
+  lua.Run("if RefiiSaveCompat and RefiiSaveCompat.Saved then RefiiSaveCompat.Saved() end", "=refii/save_written",
+          nullptr);
+}
+
 bool Run(PPCContext& ctx, uint8_t* base, std::string_view chunk, const char* name, std::string* error) {
   const uint32_t state = g_state.load(std::memory_order_relaxed);
   if (state == 0u) {
@@ -4007,11 +4060,32 @@ REX_EXTERN(rex_lhLuaScriptSystem_LoadStartupScripts) {
   RunComposed(work, base, state, kCoreKey);
   RunComposed(work, base, state, kInitKey);
   RunComposed(work, base, state, kCameraKey);
+  RunComposed(work, base, state, kCoreTailKey);
   OnLuaReady(work, base, state, false);
 }
 
+/// A save read into the VM. BEFORE it (the Lua section is unpersisted inside, sub_82320690 at the end of
+/// TU3 0x82320140 / disc 0x82319248): player one's store from the package the guest is loading, its sidecar
+/// blob among it — the name is the manager's +0, stored by the load from device before it reads (TU3
+/// sub_822FB3E0 `bl sub_82228298` 0x822FB404 / disc sub_822F7A80 0x822F7AA4) and read back by
+/// GetCurrentMainSaveGameName (TU3 0x822F7D38 / disc 0x822F44C8) — and RefiiSaveCompat.BeforeLoad
+/// (Fable3SaveCompatLua). After it: the ready event.
 REX_EXTERN(rex_lhLuaScriptSystem_LoadScriptSave) {
   const PPCContext entry = ctx;
+  {
+    const uint32_t system = ctx.r3.u32;
+    const uint32_t state = Plausible(system) ? LoadU32(base, system) : 0u;
+    if (state != 0u && state == g_state.load(std::memory_order_relaxed)) {
+      PPCContext work = entry;
+      PPCContext frame = Frame(work, kNativeFrame);
+      GuestLua lua(frame, base, state);
+      lua.Run("if Refii and Refii._player_load_saved then "
+              "local m = GetCurrentMainSaveGameName and GetCurrentMainSaveGameName() "
+              "if type(m) == 'string' and m ~= '' then Refii._player_load_saved(1, m) end end "
+              "if RefiiSaveCompat and RefiiSaveCompat.BeforeLoad then RefiiSaveCompat.BeforeLoad() end",
+              "=refii/before_load", nullptr);
+    }
+  }
   __imp__rex_lhLuaScriptSystem_LoadScriptSave(ctx, base);
   const uint32_t system = entry.r3.u32;
   const uint32_t state = Plausible(system) ? LoadU32(base, system) : 0u;

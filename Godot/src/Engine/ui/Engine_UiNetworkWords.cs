@@ -41,6 +41,18 @@ public static class Engine_UiNetworkWords
 		"REFII_MP_GREET_WAVE", "REFII_MP_GREET_JOIN", "REFII_MP_GREET_THANKS", "REFII_MP_GREET_WELL_MET",
 		"REFII_MP_HEARD_WAVE", "REFII_MP_HEARD_JOIN", "REFII_MP_HEARD_THANKS", "REFII_MP_HEARD_WELL_MET",
 		"REFII_MP_A_FRIEND", "REFII_MP_DISCORD_PLAYER", "REFII_MP_STATUS_NOW",
+		"REFII_MP_STATE_NOT_MUTUAL", "REFII_MP_FRIEND_NOT_MUTUAL", "REFII_MP_WANTS_TO_JOIN", "REFII_MP_TOAST_ANSWER",
+		"REFII_MP_ABOUT_JOINREQ", "REFII_MP_ABOUT_JOINREQ_NO", "REFII_MP_ASK_WAITING", "REFII_MP_ASK_ACCEPTED",
+		"REFII_MP_ASK_DECLINED", "REFII_MP_ASK_LAPSED", "REFII_MP_ASK_UNDELIVERED", "REFII_MP_ASK_NOT_PLAYING",
+		"REFII_MP_INVITE_WAS_DECLINED", "REFII_MP_ASK_ALREADY_IN", "REFII_MP_OTHER_GAME",
+		"REFII_MP_ASK_NOT_SENT", "REFII_MP_LET_IN", "REFII_MP_LET_IN_NOT_HOSTING", "REFII_MP_LET_IN_FULL",
+		"REFII_MP_ASK_TURNED_DOWN", "REFII_MP_ASK_GONE",
+		"REFII_MP_INVITE_TO_GAME", "REFII_MP_ABOUT_INVITE_FRIEND", "REFII_MP_INVITE_SENT", "REFII_MP_INVITE_NOT_HOSTING",
+		"REFII_MP_INVITE_NOT_SENT", "REFII_MP_JOINMODE_ANYONE_NOW", "REFII_MP_JOINMODE_INVITES_NOW",
+		"REFII_MP_JOINMODE_NO_ONE_NOW",
+		"REFII_MP_TOAST_ANSWER_F3", "REFII_MP_REQUEST_ACCEPTED", "REFII_MP_REQUEST_NOT_ACCEPTED", "REFII_MP_REQUEST_DISMISSED",
+		"REFII_MP_REQUEST_NOT_DISMISSED", "REFII_MP_INVITE_ACCEPTED", "REFII_MP_INVITE_NOT_ACCEPTED", "REFII_MP_INVITE_DECLINED",
+		"REFII_MP_INVITE_GONE", "REFII_MP_ABOUT_INVITE_DENY",
 	};
 
 	/// <summary>
@@ -122,33 +134,58 @@ public static class Engine_UiNetworkWords
 	public static string DiscordName(string? name) =>
 		string.IsNullOrEmpty(name) ? Engine_OwnWords.Say("REFII_MP_DISCORD_PLAYER") : name;
 
-	/// <summary>The key of a friend's state: hosting (in a game / in a named title), online, offline.</summary>
-	public static string FriendStateKey(bool joinable, bool online, string? title) =>
+	/// <summary>
+	/// The key of a friend's state: hosting (in a game / in a named title), online, online with no presence
+	/// heard, offline.
+	/// </summary>
+	/// <remarks>
+	/// <paramref name="heard"/>: their presence has reached us. RexNet carries presence between MUTUAL friends
+	/// only (the receiver drops it from anyone it does not list), so a friend who is online — the link is up —
+	/// and has never stated presence is one whose own list does not hold us: nothing they do can be shown, and
+	/// "not in a game" would be a guess.
+	/// </remarks>
+	public static string FriendStateKey(bool joinable, bool online, string? title, bool heard = true) =>
 		joinable
 			? (string.IsNullOrEmpty(title) ? "REFII_MP_STATE_IN_A_GAME" : "REFII_MP_STATE_IN_TITLE")
-			: online ? "REFII_MP_STATE_ONLINE" : "REFII_MP_STATE_OFFLINE";
+			: !online ? "REFII_MP_STATE_OFFLINE" : heard ? "REFII_MP_STATE_ONLINE" : "REFII_MP_STATE_NOT_MUTUAL";
 
 	/// <summary>
 	/// A friend row's state text: the state, then the friend's status (<see cref="DrawnStatus"/>) while
 	/// they are online and stated one.
 	/// </summary>
-	public static string FriendState(bool joinable, bool online, string? title, string? status)
+	public static string FriendState(bool joinable, bool online, string? title, string? status, bool heard = true)
 	{
-		string state = Engine_OwnWords.Say(FriendStateKey(joinable, online, title), title ?? string.Empty);
+		string state = Engine_OwnWords.Say(FriendStateKey(joinable, online, title, heard), title ?? string.Empty);
 		return online && !string.IsNullOrEmpty(status) ? $"{state} — {DrawnStatus(status)}" : state;
 	}
 
 	/// <summary>A friend's (or a friend's game's) page: their status quoted, then where they are and what A does.</summary>
-	public static string FriendPage(bool joinable, bool online, string? title, string? status)
+	public static string FriendPage(bool joinable, bool online, string? title, string? status, bool heard = true)
 	{
 		string stated = string.IsNullOrEmpty(status) ? string.Empty : $"\"{DrawnStatus(status)}\"\n\n";
 		string where = joinable
 			? (string.IsNullOrEmpty(title)
 				? Engine_OwnWords.Say("REFII_MP_FRIEND_HOSTING_GAME")
 				: Engine_OwnWords.Say("REFII_MP_FRIEND_HOSTING_TITLE", title))
-			: Engine_OwnWords.Say(online ? "REFII_MP_FRIEND_ONLINE" : "REFII_MP_FRIEND_OFFLINE");
+			: Engine_OwnWords.Say(!online ? "REFII_MP_FRIEND_OFFLINE"
+				: heard ? "REFII_MP_FRIEND_ONLINE" : "REFII_MP_FRIEND_NOT_MUTUAL");
 		return stated + where;
 	}
+
+	/// <summary>The key of what became of an ask to join <c>(Engine_UiJoinAsks.State)</c>, or null for none.</summary>
+	public static string? AskKey(Engine_UiJoinAsks.Outcome outcome) => outcome switch
+	{
+		Engine_UiJoinAsks.Outcome.Waiting => "REFII_MP_ASK_WAITING",
+		Engine_UiJoinAsks.Outcome.Accepted => "REFII_MP_ASK_ACCEPTED",
+		Engine_UiJoinAsks.Outcome.Declined => "REFII_MP_ASK_DECLINED",
+		Engine_UiJoinAsks.Outcome.Lapsed => "REFII_MP_ASK_LAPSED",
+		Engine_UiJoinAsks.Outcome.Undelivered => "REFII_MP_ASK_UNDELIVERED",
+		_ => null,
+	};
+
+	/// <summary>What became of an ask to join <paramref name="name"/>, as the friend's page says it; empty for none.</summary>
+	public static string AskLine(Engine_UiJoinAsks.Outcome outcome, string name) =>
+		AskKey(outcome) is { } key ? Engine_OwnWords.Say(key, name) : string.Empty;
 
 	/// <summary>The key of the who-can-join option: 0 anyone, 1 invites only, anything else no one.</summary>
 	public static string JoinModeKey(int mode) => mode switch

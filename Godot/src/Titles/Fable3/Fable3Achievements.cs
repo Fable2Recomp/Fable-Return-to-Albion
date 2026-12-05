@@ -21,9 +21,17 @@ public partial class Fable3Achievements : Fable3Canvas
 	private Engine_AchievementToast _toast = null!;
 	private readonly Engine_UiViewportIdle _idle = new();
 	private Node3D _mount = null!;
+	private double _netClock;
+
+	/// <summary>Whether a network notice is on the toast now: Back then opens the Invitations (<see cref="Fable3Input"/>).</summary>
+	public static bool NoticeUp { get; private set; }
 
 	protected override void Build()
 	{
+		// An ask or invitation points at Fable 3's Invitations page: Back while the toast is up, or the Settings hub.
+		Engine_UiNetworkSource.AnswerKey = "REFII_MP_TOAST_ANSWER_F3";
+		// An invitation is told once, in Fable 3's box (Fable3PlayerPages), not also on the shared toast.
+		Engine_UiNetworkSource.TitleTellsInvites = true;
 		_toast = new Engine_AchievementToast { Name = "AchievementToast", Theme = Theme };
 		_mount = new Node3D { Name = "ToastMount", Position = new Vector3(0f, 0f, 9000f) };
 		_mount.AddChild(_toast);
@@ -43,6 +51,21 @@ public partial class Fable3Achievements : Fable3Canvas
 			GD.Print($"[achievements] the guest asked for the achievements UI ({requests}x)");
 		}
 
+		// THE NODE'S NEWS, the shared reader Fable 2 runs: asks to join this game, the answers to ours, new
+		// invitations. On a half-second clock; each is toasted here.
+		_netClock -= delta;
+		if (_netClock <= 0d)
+		{
+			_netClock = 0.5d;
+			Engine_UiNetworkSource.PollNode(Time.GetTicksMsec());
+			foreach ((string headline, string detail) in Engine_UiNetworkSource.TakeToasts())
+			{
+				GD.Print($"[fable3-net] toast: {headline}");
+				_toast.Notify(headline, detail);
+			}
+		}
+
+		NoticeUp = _toast.ShowingNotice;
 		Vector2 window = GetViewportRect().Size;
 		if (window.Y > 0f)
 		{

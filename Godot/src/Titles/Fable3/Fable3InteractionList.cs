@@ -108,6 +108,20 @@ public partial class Fable3InteractionList : Control
 	/// <summary>The selection tab's box in canvas units.</summary>
 	public static (float X, float Y, float Width, float Height) TabBox => (TabX + ((CursorBarWidth - BarWidth) * 0.5f), TabY, CursorBarWidth, BarHeight);
 
+	/// <summary>
+	/// THE LIST IN ITS OWNER'S HALF. The list is the interaction mode's, which the guest runs for one hero at a time
+	/// (<see cref="Fable3InteractionOwner"/>; the Sanctuary's, its stated player, <see cref="Fable3GuiWorld.Player"/>),
+	/// so while split it stands in that player's half (<see cref="Engine_UiSeats.For"/>) laid out as on a window
+	/// that size — the seat's canvas (<see cref="Engine_HudLayout.CanvasExtent"/>), and the arrangement kept at its
+	/// 16:9 distance from the left edge, as the money alert keeps its own from its edge
+	/// (Fable3HudLayout.SeatedPiece): <see cref="SeatShift"/> canvas units to the right of the half's centre.
+	/// </summary>
+	public static float SeatShift(float extentX) => (Engine_HudLayout.DesignWidth - extentX) * 0.5f;
+
+	/// <summary>The player the list is for: the Sanctuary's stated player while its list is up, else the interaction mode's owner.</summary>
+	public static int OwnerOf(bool sanctuaryList, int sanctuaryPlayer, int modeOwner) =>
+		sanctuaryList ? sanctuaryPlayer : modeOwner;
+
 	/// <summary>An arrow's box in canvas units: above the tab, or below the last of <paramref name="rows"/> rows.</summary>
 	public static (float X, float Y, float Width, float Height) ArrowBox(bool up, int rows) =>
 		(RowX, up ? TabY + BarHeight + ArrowGap : FirstRowY - (Math.Max(rows, 1) * RowPitch) + (RowPitch - BarHeight) - ArrowGap, ArrowWidth, BarHeight);
@@ -228,12 +242,33 @@ public partial class Fable3InteractionList : Control
 
 	public override void _Ready()
 	{
-		SetAnchorsPreset(LayoutPreset.FullRect);
+		// Placed each frame on its seat (Seat): the whole window, or its owner's half.
+		SetAnchorsPreset(LayoutPreset.TopLeft);
 		MouseFilter = MouseFilterEnum.Ignore;
+		ClipContents = true;
+	}
+
+	/// <summary>The seat the list stands in and the player it is for (its glyphs).</summary>
+	private Engine_UiSeats.Seat _seat;
+	private int _owner = Fable3ActingPlayer.One;
+
+	/// <summary>Takes the owner's seat on the window: the control covers that seat's rect.</summary>
+	private void TakeSeat()
+	{
+		_owner = OwnerOf(Fable3GuiWorld.ListUp, Fable3GuiWorld.Player, Fable3InteractionOwner.Player);
+		_seat = Fable3InteractionOwner.SeatOf(_owner, Engine_Views.Split);
+		Engine_UiSeats.Frame frame = Engine_UiSeats.Of(GetViewportRect().Size, _seat);
+		if (Position != frame.Origin || Size != frame.Window)
+		{
+			Position = frame.Origin;
+			Size = frame.Window;
+			QueueRedraw();
+		}
 	}
 
 	public override void _Process(double delta)
 	{
+		TakeSeat();
 		Fable3PopulatedRows.Observe(Fable3UiStatements.InteractionListUp);
 		bool shown = HostBridge.IsInGame && HasPad;
 		bool world = Fable3GuiWorld.ListUp;
@@ -446,8 +481,11 @@ public partial class Fable3InteractionList : Control
 	}
 
 	/// <summary>A canvas box (centre and size, y up) as this control's pixels.</summary>
-	private static Rect2 Pixels((float X, float Y, float Width, float Height) box, Vector2 size, float scale) =>
-		new(new Vector2((size.X * 0.5f) + ((box.X - (box.Width * 0.5f)) * scale), (size.Y * 0.5f) - ((box.Y + (box.Height * 0.5f)) * scale)),
+	/// <summary>This draw's seat shift (<see cref="SeatShift"/>), 0 on the whole window.</summary>
+	private float _shift;
+
+	private Rect2 Pixels((float X, float Y, float Width, float Height) box, Vector2 size, float scale) =>
+		new(new Vector2((size.X * 0.5f) + ((box.X + _shift - (box.Width * 0.5f)) * scale), (size.Y * 0.5f) - ((box.Y + (box.Height * 0.5f)) * scale)),
 			new Vector2(box.Width * scale, box.Height * scale));
 
 	private static string Label(string element) =>
@@ -497,6 +535,15 @@ public partial class Fable3InteractionList : Control
 
 	public override void _Draw()
 	{
+		// The owner's glyph set (Engine_UiKeyGlyphs.Surface): player two's on player two's list.
+		using (Engine_UiKeyGlyphs.Surface(_owner))
+		{
+			DrawList();
+		}
+	}
+
+	private void DrawList()
+	{
 		Fable3Prompts.Begin(this);
 		_upRect = _downRect = default;
 		if (!_shown || _rows <= 0)
@@ -515,8 +562,12 @@ public partial class Fable3InteractionList : Control
 			return;
 		}
 
-		Vector2 size = GetViewportRect().Size;
-		float scale = size.Y / Fable3Canvas.CanvasHeight * Fable3Canvas.PixelsPerUnit;
+		// The control's own size: the window, or the seat's half. A seat lays the list out on the seat's canvas.
+		Vector2 size = Size;
+		bool seated = _seat != Engine_UiSeats.Seat.Whole;
+		Vector2 extent = Engine_HudLayout.CanvasExtent(size);
+		float scale = seated && extent.Y > 0f ? size.Y / extent.Y : size.Y / Fable3Canvas.CanvasHeight * Fable3Canvas.PixelsPerUnit;
+		_shift = seated ? SeatShift(extent.X) : 0f;
 		float line = _font.Font.LineHeight;
 		// The cursor row's text is the file's 16 pt on its 32-unit bar; the font's own line fits it.
 		float text = BarHeight * 0.62f * scale / line;

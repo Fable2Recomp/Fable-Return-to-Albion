@@ -670,12 +670,44 @@ void RequestGamerCard(uint32_t user_index, uint64_t xuid) {
   g_gamer_card_requests.fetch_add(1u, std::memory_order_release);
 }
 
-u32 XamShowPartyUI_entry(u32 r3, u32 r4) {
-  return X_ERROR_FUNCTION_FAILED;
+// THE GUIDE'S PLAYER PAGES ARE GODOT'S TOO. Fable III's friends channel (TU3 0x829C0600 / disc
+// 0x82977B78, A on its three rows) asks the guide for the game-invite picker (`XamShowGameInviteUI(user,
+// NULL, 0, NULL)`, TU3 sub_8236BA78 / disc sub_82365190), the joinable sessions (`XamShowCommunitySessionsUI
+// (user, 1)`, ordinal 0x30B through TU3 sub_8313EC10 / disc sub_8310D100) and the party
+// (`XamShowPartyUI(user)`, ordinal 0x305 through TU3 sub_8313EBE8 / disc sub_8310D0D8), ignores each answer
+// and closes the box. On the console a pick there invited a friend or raised XN_LIVE_INVITE_ACCEPTED for
+// the title's own join; here the host draws the page and the pick goes through RexNet (an invite, or the
+// accept its join is armed on). The page asked for and its user are kept with a count, as the gamer
+// card's are; nothing blocks.
+std::atomic<uint32_t> g_player_page{0};  // kind << 8 | user
+std::atomic<uint32_t> g_player_page_requests{0};
+
+enum PlayerPage : uint32_t { kPlayerPageInvite = 1, kPlayerPageSessions = 2, kPlayerPageParty = 3 };
+
+void RequestPlayerPage(PlayerPage kind, uint32_t user_index, const char* what) {
+  REXKRNL_INFO("{}(user {}): asked of the host", what, user_index);
+  g_player_page.store((static_cast<uint32_t>(kind) << 8) | (user_index & 0xFFu), std::memory_order_relaxed);
+  g_player_page_requests.fetch_add(1u, std::memory_order_release);
 }
 
-u32 XamShowCommunitySessionsUI_entry(u32 r3, u32 r4) {
-  return X_ERROR_FUNCTION_FAILED;
+u32 XamShowGameInviteUI_entry(u32 user_index, u32 recipients, u32 recipient_count, u32 text) {
+  (void)recipients;
+  (void)recipient_count;
+  (void)text;
+  RequestPlayerPage(kPlayerPageInvite, user_index, "XamShowGameInviteUI");
+  return X_ERROR_SUCCESS;
+}
+
+u32 XamShowPartyUI_entry(u32 user_index, u32 r4) {
+  (void)r4;
+  RequestPlayerPage(kPlayerPageParty, user_index, "XamShowPartyUI");
+  return X_ERROR_SUCCESS;
+}
+
+u32 XamShowCommunitySessionsUI_entry(u32 user_index, u32 flags) {
+  (void)flags;
+  RequestPlayerPage(kPlayerPageSessions, user_index, "XamShowCommunitySessionsUI");
+  return X_ERROR_SUCCESS;
 }
 
 uint32_t XamShowMessageBoxUIEx_entry() {
@@ -701,6 +733,7 @@ REX_EXPORT(__imp__XamShowPartyUI, rex::kernel::xam::XamShowPartyUI_entry)
 REX_EXPORT(__imp__XamShowAchievementsUI, rex::kernel::xam::XamShowAchievementsUI_entry)
 REX_EXPORT(__imp__XamShowAchievementsUIEx, rex::kernel::xam::XamShowAchievementsUIEx_entry)
 REX_EXPORT(__imp__XamShowCommunitySessionsUI, rex::kernel::xam::XamShowCommunitySessionsUI_entry)
+REX_EXPORT(__imp__XamShowGameInviteUI, rex::kernel::xam::XamShowGameInviteUI_entry)
 REX_EXPORT(__imp__XamShowMessageBoxUIEx, rex::kernel::xam::XamShowMessageBoxUIEx_entry)
 // RAW, NOT REX_EXPORT: the export glue reads every integer argument as its register's low word
 // (`ArgTranslator::GetIntegerArgumentValue`), and the XUID is all 64 bits of r4 — through the
@@ -720,6 +753,22 @@ extern "C" uint32_t RefiiGamerCardRequest(uint64_t* xuid) {
       rex::kernel::xam::g_gamer_card_requests.load(std::memory_order_acquire);
   if (xuid != nullptr) {
     *xuid = rex::kernel::xam::g_gamer_card_xuid.load(std::memory_order_relaxed);
+  }
+  return requests;
+}
+
+/// How many guide player pages the guest has asked for this run, and the latest one: `kind` 1 the
+/// game-invite picker, 2 the joinable sessions, 3 the party; `user` the user index it passed. The host
+/// keeps the count it last answered and acts on a larger one.
+extern "C" uint32_t RefiiPlayerPageRequest(uint32_t* kind, uint32_t* user) {
+  const uint32_t requests =
+      rex::kernel::xam::g_player_page_requests.load(std::memory_order_acquire);
+  const uint32_t page = rex::kernel::xam::g_player_page.load(std::memory_order_relaxed);
+  if (kind != nullptr) {
+    *kind = page >> 8;
+  }
+  if (user != nullptr) {
+    *user = page & 0xFFu;
   }
   return requests;
 }
@@ -844,7 +893,6 @@ REX_EXPORT_STUB(__imp__XamShowForcedNameChangeUI);
 REX_EXPORT_STUB(__imp__XamShowFriendRequestUI);
 REX_EXPORT_STUB(__imp__XamShowFriendsUI);
 REX_EXPORT_STUB(__imp__XamShowFriendsUIp);
-REX_EXPORT_STUB(__imp__XamShowGameInviteUI);
 REX_EXPORT_STUB(__imp__XamShowGameVoiceChannelUI);
 REX_EXPORT_STUB(__imp__XamShowGamerCardUI);
 REX_EXPORT_STUB(__imp__XamShowGamerCardUIForXUIDp);

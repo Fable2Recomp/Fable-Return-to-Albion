@@ -29,4 +29,8 @@ bool IsGuiWorld(const uint8_t* base, uint32_t mode);
 /// it answered (r3 set), false for any other class.
 bool GuiWorldListInput(PPCContext& ctx, uint8_t* base);
 
+/// The game's current component after a completed switch (mod_events_hooks.cpp, the switch manager's
+/// arrival): 1 the GUI's (the Sanctuary), 0 the world's. Stated to Godot as `@Game.Component(side)`.
+void StateCurrentComponent(int side);
+
 }  // namespace refii::fable3

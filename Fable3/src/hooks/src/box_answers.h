@@ -124,21 +124,35 @@ inline constexpr char kWorldIconAction[] = "worldicon:";
 bool AnswerWorldIconHold(PPCContext& ctx, uint8_t* base, const char* action);
 /// One guest tick of the world icon's held button.
 void PumpWorldIconHold(PPCContext& ctx, uint8_t* base);
+/// An A code (74 / 82 / 79) the interaction mode's input answered 0, handed on to the icons as the
+/// dispatcher walks on (interaction_mode_input.cpp); and an A release the mode took: the held pump ends.
+void HandOnWorldIcons(PPCContext& ctx, uint8_t* base, uint32_t code, uint32_t player);
+void EndWorldIconHold();
 
 /// `dpad:<p>:<code>` — a HUD d-pad direction for local player p, as the game's own action code
 /// (GAME_ACTION_GUI_UP / _DOWN / _LEFT / _RIGHT 29..32 going down, their _RELEASED 33..36 going up),
 /// through the d-pad widget's own input (hud_dpad_use.cpp).
 inline constexpr char kHudDpadAction[] = "dpad:";
 bool AnswerHudDpad(PPCContext& ctx, uint8_t* base, const char* action);
+/// A direction (29..36) the interaction mode's input answered 0, handed on to the d-pad widgets as the
+/// dispatcher walks on (interaction_mode_input.cpp); the widgets' answer.
+uint32_t HandOnHudDpad(PPCContext& ctx, uint8_t* base, uint32_t code, uint32_t player);
 
-/// `interaction:<p>:<code>[:<value>]` — a game action (EGameAction code; `value` the stick's for 26 /
-/// 27) for local player p through the interaction manager's own input (interaction_mode_input.cpp).
+/// `interaction:<p>:<code>` — a game action (EGameAction code) for local player p through the
+/// interaction manager's own input; a direction or an A it answers 0 goes on to the d-pad or the world
+/// icons (interaction_mode_input.cpp).
 inline constexpr char kInteractionAction[] = "interaction:";
 bool AnswerInteractionInput(PPCContext& ctx, uint8_t* base, const char* action);
+/// `interaction-stick:<p>:<26|27>:<x>:<y>` — local player p's left (GAME_ACTION_GUI_MOVEMENT 26) or
+/// right (GAME_ACTION_GUI_SCROLLING 27) stick as the game's input map makes it; handed to the interaction
+/// manager's input once a pass of the map while it is off centre and once more at rest
+/// (interaction_mode_input.cpp).
+inline constexpr char kInteractionStickAction[] = "interaction-stick:";
+bool AnswerInteractionStick(const char* action);
 /// The interaction mode as its openers and close state it: the mode set's second argument once its
-/// clear ran, a dedicated opener's clear, the close's entry. `im` is their first argument.
+/// clear ran, a dedicated opener's own mode once its clear ran, the close's entry. `im` is their first
+/// argument.
 void NoteInteractionModeSet(uint32_t im, int32_t mode);
-void NoteInteractionModeOpenedByOpener(uint32_t im);
 void NoteInteractionModeClosed(uint32_t im);
 
 /// The pause screen's message box came up on `manager` with `text` (sub_825F9F38's arguments).

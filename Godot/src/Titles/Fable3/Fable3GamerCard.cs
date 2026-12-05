@@ -19,7 +19,8 @@ using Refii.Text;
 /// hero's and their profile's achievement counts as their machine states them over RexNet presence
 /// (<see cref="Engine_Achievements.PeerView"/>), and a row that opens their list
 /// (<see cref="Fable3AchievementsPage.OpenPeer"/>), and first the card's own question — Join Game while they host,
-/// Invite to Game while this game hosts with its seat free (<see cref="Refii.Ui.Engine_UiCardOffer"/>). Either local
+/// Invite to Game while this game hosts with its seat free (<see cref="Refii.Ui.Engine_UiCardOffer"/>); Join sends an ask
+/// (<see cref="NetBridge.Act.AskToJoin"/>), never a direct join. Either local
 /// player's pad drives it; B leaves.
 /// </summary>
 public partial class Fable3GamerCard : Fable3HostSurface
@@ -101,7 +102,8 @@ public partial class Fable3GamerCard : Fable3HostSurface
 	/// </summary>
 	private static Refii.Ui.Engine_UiCardOffer.Offer Offer(NetBridge.GamerCard card) =>
 		Refii.Ui.Engine_UiCardOffer.Decide(card,
-			NetBridge.HostState() is { Hosting: true } && !Refii.Core.Engine_TitleGame.Active.PeerJoined);
+			Refii.Ui.Engine_UiNetworkSource.HostsSession && !Refii.Core.Engine_TitleGame.Active.PeerJoined,
+			Refii.Ui.Engine_UiNetworkSource.OtherGameLine(card.PeerId) is not null);
 
 	/// <summary>Fable 3's own line for <paramref name="key"/> when its text has one, else ours.</summary>
 	private static string GameWord(string key, string own)
@@ -124,12 +126,19 @@ public partial class Fable3GamerCard : Fable3HostSurface
 		string name = row >= 0 && row < _rows.Count ? _rows[row].Name : string.Empty;
 		if (name is JoinRow or InviteRow)
 		{
+			// JOIN IS AN ASK, never a direct join (the user, 2026-12-05): the host's player answers, and only their
+			// yes — an invite our node accepts because we asked — starts the join, as on Fable 2's card.
 			bool join = name == JoinRow;
-			bool sent = NetBridge.PeerAction(card.PeerId, join ? NetBridge.Act.Join : NetBridge.Act.Invite);
-			GD.Print($"[fable3-gamer-card] {(join ? "join" : "invite")} {card.Name}: {(sent ? "sent" : "refused by the node")}");
+			bool sent = NetBridge.PeerAction(card.PeerId, join ? NetBridge.Act.AskToJoin : NetBridge.Act.Invite);
+			GD.Print($"[fable3-gamer-card] {(join ? "ask to join" : "invite")} {card.Name}: {(sent ? "sent" : "refused by the node")}");
+			if (join && sent)
+			{
+				Refii.Ui.Engine_UiJoinAsks.Sent(card.PeerId, Time.GetTicksMsec());
+			}
+
 			_card = null;
 			Refii.Ui.Engine_UiHostBoxes.Tell(Engine_OwnWords.Say(
-				join ? sent ? "REFII_F3_CARD_JOINING" : "REFII_F3_CARD_NOT_JOINED"
+				join ? sent ? "REFII_MP_ASK_WAITING" : "REFII_MP_ASK_NOT_SENT"
 				: sent ? "REFII_F3_CARD_INVITED" : "REFII_F3_CARD_NOT_INVITED", card.Name));
 			return;
 		}

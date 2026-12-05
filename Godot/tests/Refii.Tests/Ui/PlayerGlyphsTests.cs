@@ -86,7 +86,7 @@ public class PlayerGlyphsTests
 
 		// The player-two surfaces open the scope: player two's HUD half and their world icons.
 		string view = File.ReadAllText(Path.Combine(root, "Godot", "src", "Engine", "ui", "Engine_HudView.cs"));
-		AssertThat(view.Contains("private int GlyphSurface => Seat == Engine_UiSeats.Seat.PlayerTwo ? 2 : 1;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(view.Contains("private int GlyphSurface => SeatOwnsAll ? (SeatOwner == 2 ? 2 : 1) : Seat == Engine_UiSeats.Seat.PlayerTwo ? 2 : 1;", StringComparison.Ordinal)).IsTrue();
 		string ui = File.ReadAllText(Path.Combine(root, "Godot", "src", "Titles", "Fable2", "game", "GameUi.cs"));
 		AssertThat(ui.Contains("GlyphPlayer = 2,", StringComparison.Ordinal)).IsTrue();
 	}

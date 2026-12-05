@@ -25,6 +25,10 @@
 # called once per HF step by the game loop at 0x821CBE80; Fable3/src/hooks/src/game_tick_pump.cpp
 # drains the host's posted work there and times the step.
 0x82188640 = { name = "rex_App_TickInput" }
+# The game's input step (game component), called by the loop on a GameTick only; its pass of the
+# input map hands the frame's actions out. Fable3/src/hooks/src/interaction_mode_input.cpp hands the
+# players' stated sticks to the interaction mode after it, as that pass makes 26 / 27.
+0x821C58F8 = { name = "rex_Game_InputStep" }
 # The "Press START" splash's per-frame update (F); Fable3/src/hooks/src/splash_screen.cpp states
 # the transitions F's own build, timers and teardown make there to the host, which draws the screen.
 0x825324F8 = { name = "rex_Splash_Update" }
@@ -196,6 +200,9 @@
 # screen manager's credits start and end (SM) (Fable3/src/hooks/src/end_screen_hooks.cpp).
 0x827A24D0 = { name = "rex_Epilogue_Show" }
 0x827A2A90 = { name = "rex_Epilogue_Hide" }
+# The epilogue's gold (gold) and item (E, name) bodies: their text writes are stated while they run.
+0x827A28E0 = { name = "rex_Epilogue_SetGold" }
+0x827A2A10 = { name = "rex_Epilogue_AddItem" }
 0x825FA1B0 = { name = "rex_ScreenManager_StartCredits" }
 0x825FA2F8 = { name = "rex_ScreenManager_EndCredits" }
 # The two end screens' pad handlers (screen, action, player), slot 5 of their vtables: Godot owns
@@ -973,6 +980,12 @@
 # (Fable3/src/hooks/src/screen_cut_hooks.cpp, owned_screen_texts.cpp).
 0x82958000 = { name = "rex_DisplayBox_Construct" }
 0x827DA840 = { name = "rex_PromiseBox_Show" }
+# THE CREDITS WITH NO DOCUMENT (Fable3/src/hooks/src/end_screen_hooks.cpp): the roll's init (screen),
+# wrapped, its rows' y seeded; the roll's update (screen), replaced by its own arithmetic and ending
+# itself; the screen base update (screen) it calls, named.
+0x82B74BA8 = { name = "rex_CreditsRoll_Init" }
+0x82B74F98 = { name = "rex_CreditsScreen_Update" }
+0x82B75330 = { name = "rex_GuiScreen_Update" }
 # The session boxes (session_boxes.cpp): the join / visibility options' and the friends channel's
 # Show and Update (box), replaced — their setting stated, no presentation made; the in-live-game
 # test the friends channel's Show calls (TU3) and the bed's cancel calls; the partners' window
@@ -1078,8 +1091,10 @@
 # "user ready for the Live leaderboard" (stats r3, int* user r4), answered not ready.
 0x8227D400 = { name = "rex_StatsSync_UserReady" }
 # Engine preloads (Fable3/src/hooks/src/preload_hooks.cpp): the type-46 preload instance's apply
-# (inst, prim), slot 5 of vtable 0x82005498; the handle at inst+0x50 is answered complete.
+# (inst, prim), slot 5 of vtable 0x82005498; the handle at inst+0x50 is answered complete,
+# and again after its slot 2 (inst, pass), the one writer of handle+8 on each traverse pass.
 0x82CB8940 = { name = "rex_PreloadInstance_Apply" }
+0x82194F30 = { name = "rex_PreloadInstance_Traverse" }
 # The file system (Fable3/src/hooks/src/vfs_hooks.cpp): the root CCompositeFileSystem's Open
 # (out, fs, name, mode; vtable 0x820FDC04 slot 4) and Exists (fs, name; slot 11), which every
 # named and hashed open reaches; the name object's hash (name; cached at +0x1C), the
@@ -1691,6 +1706,19 @@ labels = [
 # (Fable3/src/hooks/src/screen_stated_hooks.cpp).
 # The quest summary row writer's texts before its Pres: box r29, slot r30, quest r28, the frame r1
 # (Fable3/src/hooks/src/owned_screen_texts.cpp).
+# The epilogue with no document (Fable3/src/hooks/src/end_screen_hooks.cpp): its Show over the slot's
+# null test and the HUD attach to its screen set; its Hide past the detach when the slot is empty.
+[[midasm_hook]]
+name = "RefiiF3EpilogueNoDocument"
+address = 0x827A2528
+jump_address = 0x827A2540
+
+[[midasm_hook]]
+name = "RefiiF3EpilogueNoDetach"
+address = 0x827A2B30
+registers = ["r31"]
+jump_address_on_true = 0x827A2B3C
+
 [[midasm_hook]]
 name = "RefiiF3QuestRowTexts"
 address = 0x829BCB70
@@ -1742,10 +1770,6 @@ registers = ["r11", "r4"]
 name = "RefiiF3StateCommit"
 address = 0x82973B68
 registers = ["r31", "r27"]
-
-
-
-
 
 [[midasm_hook]]
 name = "RefiiF3StateCommit"
@@ -1848,16 +1872,6 @@ name = "RefiiF3StateCommit"
 address = 0x82B8CA3C
 registers = ["r31", "r3"]
 
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt50"
-address = 0x82B74E18
-registers = ["r31", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt50"
-address = 0x82B750B0
-registers = ["r30", "r1"]
-
 # The interaction modes that store their info panel IM+64 themselves, not through the stager
 # sub_82963040: `stw rX,0x40(r11)` with IM = `lwz r11,0x14(r31)` — decoration, sub_82B2AB28, the
 # shop and the pawn shop (Fable3/src/hooks/src/interaction_hooks.cpp).
@@ -1955,10 +1969,6 @@ name = "RefiiF3StateCommit"
 address = 0x82C206E4
 registers = ["r30", "r26"]
 
-[[midasm_hook]]
-name = "RefiiF3StateCreditsLine"
-address = 0x82B75068
-registers = ["r30", "r31", "r11"]
 
 # The crime timer shown (2) or hidden (1) as the crime manager's tick decides it: each
 # `stw r9,0(r11)` into CT+0 (Fable3/src/hooks/src/screen_stated_hooks.cpp).
@@ -2086,12 +2096,12 @@ name = "RefiiF3InteractionRowEmptied"
 address = 0x82972E84
 registers = ["r30", "r1", "r24", "r29"]
 
-# The epilogue's screenshot texture hash, after sub_826EFBD8 wrote it to r1+0x58
+# The epilogue's screenshot texture hash, after sub_826EFBD8 wrote it to r1+0x58, and its path (r26)
 # (Fable3/src/hooks/src/end_screen_hooks.cpp).
 [[midasm_hook]]
 name = "RefiiF3EpilogueScreenshot"
 address = 0x827A27FC
-registers = ["r1"]
+registers = ["r1", "r26"]
 
 # The world map mode's enter: the receiver it is about to register, r4 at the instruction after the
 # choice of player one's or player two's (Fable3/src/hooks/src/map_input.cpp).
@@ -2106,28 +2116,6 @@ registers = ["r4"]
 name = "RefiiF3WorldMapBoxGate"
 address = 0x824EDA54
 registers = ["r3"]
-
-# The credits' positions at the roll's SetPosition calls (Fable3/src/hooks/src/headless_commit_hooks.cpp):
-# rows at init and tick, the logo sheet at init and as it scrolls.
-[[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B74E78
-registers = ["r3", "r4", "f1", "f2", "f3"]
-
-[[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B74F10
-registers = ["r3", "r4", "f1", "f2", "f3"]
-
-[[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B750F8
-registers = ["r3", "r4", "f1", "f2", "f3"]
-
-[[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B75144
-registers = ["r3", "r4", "f1", "f2", "f3"]
 
 # The look-at alert's slide as its writer chose it (r29 at 0x82973A50, the record in r27) and the
 # HUD tick's hide (0x82268DA8) (Fable3/src/hooks/src/headless_commit_hooks.cpp).

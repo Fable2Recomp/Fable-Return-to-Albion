@@ -70,6 +70,34 @@ public static class Fable3ActingPlayer
 	/// <summary>The player of guest pad <paramref name="pad"/> (0-based): 1 for pad 0, 2 for any other.</summary>
 	public static int OfPad(int pad) => pad == 0 ? One : Two;
 
+	/// <summary>
+	/// The glyph set of a surface the pads <paramref name="pads"/> drive: player two's when player two's pad is
+	/// the only one, else player one's (the shared set: the pointer and the keyboard are player one's).
+	/// </summary>
+	public static int GlyphsOfPads(System.Collections.Generic.IReadOnlyList<int> pads) =>
+		pads.Count == 1 && LocalOfPad(pads[0]) == Two ? Two : One;
+
+	/// <summary>
+	/// Where `@Box.Queued` states a box's owner, by kind (display_box_hooks.cpp PostQueued: the message box's
+	/// +0x1C after its download and action tag, the adjuster's +0xC8 after its four numbers); -1 for a kind
+	/// whose handler takes any player's pad.
+	/// </summary>
+	public static int BoxOwnerArgument(string kind) => kind switch
+	{
+		"message" => 7,
+		"adjuster" => 9,
+		_ => -1,
+	};
+
+	/// <summary>
+	/// The glyph set of a surface whose own rule says whose presses it takes: player two's when it takes player
+	/// two's and not player one's, else player one's (the shared set).
+	/// </summary>
+	public static int OnlyTaker(System.Func<int, bool> takes) => takes(Two) && !takes(One) ? Two : One;
+
+	/// <summary>A box owner as the guest stores it (-1 any player, else 1 or 2) as a local player: 0 for any.</summary>
+	public static int OfBoxOwner(int owner) => owner is One or Two ? owner : 0;
+
 	/// <summary>The lever field for <paramref name="player"/>: any value but 2 is player one.</summary>
 	public static string Field(int player) => player == Two ? "2" : "1";
 }

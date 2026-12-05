@@ -310,12 +310,21 @@ public sealed class Engine_UiMenuTemplate
 				current[i].Instance = rows[i].Instance;
 
 				// The rest of what a row states can change under an unchanged name and label
-				// (a viewed flag, a new ticket in its command); restated in place. Not `Ghosted`:
-				// the guest's by-name ghosting writes that after the source has spoken.
+				// (a viewed flag, a new ticket in its command); restated in place. `Ghosted` only when
+				// the SOURCE's statement moved: the guest's by-name ghosting writes it after the source has spoken.
 				Engine_UiMenuSources.Row row = rows[i];
 				if (row.IsHeader)
 				{
 					continue;
+				}
+
+				// The source's own ghosting, when the source changes it (a friend coming online, a
+				// session starting): followed here, since the rows are restated and never respawned.
+				if (current[i].SourceGhosted != row.Ghosted)
+				{
+					current[i].SourceGhosted = row.Ghosted;
+					current[i].Ghosted = row.Ghosted;
+					restated = true;
 				}
 
 				// The label against what the SPAWN would have set: a header is spawned with no
@@ -396,6 +405,7 @@ public sealed class Engine_UiMenuTemplate
 			sourced.HostOnly = row.HostOnly;
 			sourced.FromMod = row.FromMod;
 			sourced.Ghosted = row.Ghosted;
+			sourced.SourceGhosted = row.Ghosted;
 			sourced.Emphasis = row.Emphasis != Engine_UiMenuConstants.Emphasis.None
 				? row.Emphasis
 				: row.Emphasised ? Engine_UiMenuConstants.Emphasis.PrimaryQuest : Engine_UiMenuConstants.Emphasis.None;

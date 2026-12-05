@@ -26,6 +26,10 @@
 // own order — so the widget's own player test picks the one. The use itself stays the widget's tick
 // and the guest's (sub_82B7D130 → sub_828BD968 / disc sub_82B48848 → sub_82867338). A direction a
 // showing box takes first (hud_levers.h) is not handed.
+//
+// THE HAND-ON. While the interaction mode's pad is Godot's the d-pad is the `interaction:` lever's (channel
+// 8 is ahead of 12 / 13); a direction the mode's input answers 0 goes on to the widgets here, as the
+// dispatcher walks on (interaction_mode_input.cpp).
 
 #include <atomic>
 #include <cstdint>
@@ -69,6 +73,15 @@ bool AnswerHudDpad(PPCContext& ctx, uint8_t* base, const char* action) {
     REXLOG_INFO("[fable3-dpad] action {} for player {}: a showing box has the d-pad", code, player);
     return true;
   }
+  const uint32_t took = HandOnHudDpad(ctx, base, code, player);
+  REXLOG_INFO("[fable3-dpad] action {} for player {}: the d-pad's input answered {}", code, player, took);
+  return true;
+}
+
+uint32_t HandOnHudDpad(PPCContext& ctx, uint8_t* base, uint32_t code, uint32_t player) {
+  if (code < kFirstDirection || code > kLastDirection) {
+    return 0u;
+  }
   uint32_t took = 0u;
   for (const uint32_t offset : {kHudDpadOne, kHudDpadTwo}) {
     const uint32_t widget = HudObject(base, offset);
@@ -76,8 +89,7 @@ bool AnswerHudDpad(PPCContext& ctx, uint8_t* base, const char* action) {
       took = CallWithAction(ctx, base, __imp__rex_HudDpad_Input, widget, code, player);
     }
   }
-  REXLOG_INFO("[fable3-dpad] action {} for player {}: the d-pad's input answered {}", code, player, took);
-  return true;
+  return took;
 }
 
 }  // namespace refii::fable3

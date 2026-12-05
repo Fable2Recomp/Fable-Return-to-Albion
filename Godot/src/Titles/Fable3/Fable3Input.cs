@@ -38,11 +38,12 @@ public sealed class Fable3Input : GameTitleInput
 			_hudLevers.Clear();
 			_hud.Step(pad,
 				Fable3HudInput.Mask(published.Packet.Buttons, published.Packet.LeftTrigger, published.Packet.RightTrigger),
-				System.Environment.TickCount64,
 				new Fable3HudInput.Surfaces(Fable3WorldIcons.ChoicesUp, top is { ShowA: true }, top is { ShowY: true },
 					Fable3UiStatements.InteractionPad.Owned, PlayOf(pad), Fable3PointerStatements.GuestHoldsThePad,
 					Fable3HudInput.SanctuaryHolds(Fable3ActingPlayer.OfPad(pad), Fable3GuiWorld.ListUp, Fable3GuiWorld.Player)),
-				_hudLevers);
+				_hudLevers,
+				new Fable3HudInput.Thumbs(published.Packet.LeftX, published.Packet.LeftY, published.Packet.RightX,
+					published.Packet.RightY));
 			foreach (string lever in _hudLevers)
 			{
 				Refii.Host.HostBridge.PostFrontEndAction(lever);
@@ -59,6 +60,13 @@ public sealed class Fable3Input : GameTitleInput
 		// the world had the input is not the world's when the world has it again (Engine_HandBackHold).
 		// Followed before every mask below, so a surface that returns early is still a hand-back.
 		_handBack.Follow(WorldHasInput);
+
+		// A NETWORK TOAST TAKES BACK while it stands, in the world (as the mods' wheel takes it only while
+		// something is on it): Back opens the Invitations to answer it, and the game does not see that Back.
+		if (TakeBackForInvitations(pad, guest.Buttons))
+		{
+			return new(new GameControllerPacket(pad, connected, 0u, 0u, 0u, 0, 0, 0, 0), guest.Buttons, 0u, 0u);
+		}
 
 		// The mods' wheel (Fable3BoxesModWheel): Back while it has it, the whole pad while it stands.
 		if (Fable3Boxes.FollowModWheel(ModPlayer(pad), ref guest, WorldHasInput))
@@ -122,6 +130,32 @@ public sealed class Fable3Input : GameTitleInput
 	public override int ModPlayer(int pad) => Fable3ActingPlayer.LocalOfPad(pad);
 
 	public override void HoldUntilReleased() => _handBack.HoldAll();
+
+	/// <summary>Per pad: Back was down last frame, so only its press opens the Invitations.</summary>
+	private readonly bool[] _backWas = new bool[4];
+
+	/// <summary>
+	/// Back pressed by a local player while a network notice is on the toast and the world has the input: the
+	/// Invitations open (<see cref="Fable3Invitations"/>). True on that press; the surface then has the pad.
+	/// </summary>
+	private bool TakeBackForInvitations(int pad, uint buttons)
+	{
+		bool back = (buttons & GameInput.Back) != 0;
+		bool was = pad >= 0 && pad < _backWas.Length && _backWas[pad];
+		if (pad >= 0 && pad < _backWas.Length)
+		{
+			_backWas[pad] = back;
+		}
+
+		if (!back || was || !Fable3Achievements.NoticeUp || !WorldHasInput || ModPlayer(pad) is not (1 or 2))
+		{
+			return false;
+		}
+
+		Fable3Invitations.Open();
+		_handBack.HoldAll();
+		return true;
+	}
 
 	/// <summary>
 	/// The world has the input in play with nothing of the guest's or ours over it — THE gate of every

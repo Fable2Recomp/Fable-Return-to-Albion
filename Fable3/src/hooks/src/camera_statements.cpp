@@ -6,8 +6,10 @@
 // position (physics vt+0x50) and orientation (vt+0x54), the current horizontal FOV (+0x18), the cut
 // byte (+0x64) and the last shake (+0xC4, block +0x38). That state is written only by
 //   - the component's setters, the Lua Camera natives (r3 the component): MoveTo +0x90, MoveToCut,
-//     the direction bodies sub_82179AF8 (v1 the direction, v2 world Z; SetDirection is a thunk to it
-//     and SetTarget calls it) and sub_826A0578 (the Cut form), SetAngles / SetAnglesCut (degrees),
+//     the direction bodies sub_82179AF8 (v1 the direction, v2 the up it is squared against: world Z
+//     from the Lua thunks, the animated bone's up from the cutscene camera, `vmr128 v2,v125` TU3
+//     0x829D6534 / 0x829D6554; SetDirection is a thunk to it and SetTarget calls it) and sub_826A0578
+//     (the Cut form), both stated with that up, SetAngles / SetAnglesCut (degrees),
 //     SetFOV +0x1C (Cut +0x18), SetRoll +0x6C (Cut +0x68), SetDOF (seven floats), the shake natives
 //     (+0xC0), InterpolateFor (+0xD0/+0xD4, the factor +0xD8), SetCutThisFrame +0x64 (folded with
 //     Villager.HideOccupation: a statement on a component that is never eased is not a camera's),
@@ -182,6 +184,19 @@ uint32_t BlockSource(const uint8_t* base, uint32_t manager) {
     State(statement);                                                    \
   }
 
+// (comp, v1 direction, v2 up): values 0..2 the direction, 3..5 the up.
+#define REFII_CAMERA_DIRECTION(name, call)                               \
+  REX_EXTERN(name) {                                                     \
+    const Depth depth;                                                   \
+    cam::Statement statement = Setter(call, depth, ctx);                 \
+    Vector(statement, ctx)                                               \
+        .Value(3, ctx.v2.f32[3])                                         \
+        .Value(4, ctx.v2.f32[2])                                         \
+        .Value(5, ctx.v2.f32[1]);                                        \
+    __imp__##name(ctx, base);                                            \
+    State(statement);                                                    \
+  }
+
 #define REFII_CAMERA_FLOATS(name, call, count)                           \
   REX_EXTERN(name) {                                                     \
     const Depth depth;                                                   \
@@ -207,8 +222,8 @@ uint32_t BlockSource(const uint8_t* base, uint32_t manager) {
 
 REFII_CAMERA_VECTOR(rex_Camera_MoveTo, cam::kMoveTo)
 REFII_CAMERA_VECTOR(rex_Camera_MoveToCut, cam::kMoveToCut)
-REFII_CAMERA_VECTOR(rex_Camera_SetDirection, cam::kSetDirection)
-REFII_CAMERA_VECTOR(rex_Camera_SetDirectionCut, cam::kSetDirectionCut)
+REFII_CAMERA_DIRECTION(rex_Camera_SetDirection, cam::kSetDirection)
+REFII_CAMERA_DIRECTION(rex_Camera_SetDirectionCut, cam::kSetDirectionCut)
 REFII_CAMERA_VECTOR(rex_Camera_SetTarget, cam::kSetTarget)
 REFII_CAMERA_VECTOR(rex_Camera_SetTargetCut, cam::kSetTargetCut)
 REFII_CAMERA_FLOATS(rex_Camera_SetAngles, cam::kSetAngles, 3u)

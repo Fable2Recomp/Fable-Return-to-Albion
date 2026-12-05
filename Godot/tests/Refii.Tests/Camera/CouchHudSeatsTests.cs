@@ -98,9 +98,9 @@ public class CouchHudSeatsTests
 			"View.Seat = split ? Engine_UiSeats.Seat.PlayerOne : Engine_UiSeats.Seat.Whole;",
 			"Seat = Engine_UiSeats.Seat.PlayerTwo,",
 			"Values = new Engine_HudValues { Under = View.Values },",
-			"ViewTwo.Suppressed = !split;",
+			"ViewTwo.Suppressed = !split || held;",
 			"ViewTwo.LiveSlides = View.LiveSlides;",
-			"if (View is null || Document != Fable3Elements.HudDocument)",
+			"if (Document != Fable3Elements.HudDocument)",
 		})
 		{
 			AssertThat(document.Contains(line, StringComparison.Ordinal)).OverrideFailureMessage(line).IsTrue();

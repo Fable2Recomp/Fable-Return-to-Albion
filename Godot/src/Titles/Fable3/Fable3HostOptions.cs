@@ -122,13 +122,21 @@ public partial class Fable3HostOptions : Fable3ListScreen
 		// While a capture listens (and until its input is let go) the page does not have the pad.
 		uint down = GameInput.Pad0.Buttons;
 		uint pressed = 0u;
-		if (Engine_UiInputCapture.Blocking)
+		// A host surface opened from this page (the hub's Invitations) has the pad and the pointer; this page
+		// is not drawn under it and comes back, cursor kept, when the surface closes.
+		bool under = Fable3HostSurface.AnyUp;
+		if (Engine_UiInputCapture.Blocking || under)
 		{
 			_edges.Hold();
 		}
 		else
 		{
 			pressed = _edges.Take(down);
+		}
+
+		if (under)
+		{
+			return null;
 		}
 
 		if (Engine_UiHostOptionsPage.Current is not { } page)
@@ -151,7 +159,7 @@ public partial class Fable3HostOptions : Fable3ListScreen
 		}
 
 		// A capture is listening for the next press: the page waits.
-		if (!Engine_UiInputCapture.Blocking)
+		if (!Engine_UiInputCapture.Blocking && !under)
 		{
 			Drive(page, pressed, down, delta);
 		}

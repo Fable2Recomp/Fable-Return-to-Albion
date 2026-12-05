@@ -198,6 +198,11 @@ uint32_t TopBoxName(const uint8_t* base);
 /// (game_state_hooks.cpp): every writer that is not the screen set calls this as it returns.
 void StateGuiScreen(const uint8_t* base);
 
+/// True while this thread runs one of the epilogue's writers (end_screen_hooks.cpp): Epilogue_Show,
+/// its gold body or its item body. Their text writes (rex_HudText_Set) name questcompletion.bgf's
+/// TextNames, which no registry files (the document is Godot's), and are stated as `@Hud.Text`.
+bool EpilogueWriting();
+
 /// The live headless presentation whose load named `document` (PresentationKey without its `=`), or 0.
 uint32_t PresentationOfDocument(const std::string& document);
 

@@ -311,9 +311,13 @@ constexpr uint32_t kTypeVisibility = 19u;
 /// disc 0x8281B048 / disc 0x8281B07C); X (76) is taken only while +33 is set (sub_82878F88, disc 0x8281B410).
 constexpr uint32_t kMessageDownload = 33u;
 constexpr uint32_t kMessageActionTag = 36u;
+/// The player whose pad the message box takes, -1 any (PostQueued).
+constexpr uint32_t kMessageOwner = 0x1Cu;
 
 /// The adjuster's answer reads its value at +112 (`box[28]`, 0x8287A3F0).
 constexpr uint32_t kAdjusterValue = 112u;
+/// The player whose pad the adjuster takes, -1 any (PostQueued).
+constexpr uint32_t kAdjusterOwner = 0xC8u;
 /// Every box's shown byte (base ctor sub_82958000: +12 = 0; each Show sets it, each Hide clears it).
 constexpr uint32_t kBoxShown = 12u;
 
@@ -426,8 +430,12 @@ int32_t QueueIndex(const uint8_t* base, uint32_t queue) {
 }
 
 /// `@Box.Queued(queue, box, kind, name, text, …)` — the creator's fields as the push receives
-/// the box, by kind: message download, actionTag; question yesTag, noTag; adjuster min, max,
-/// increment, value; card title, acceptTag, helpTag, showA, showY.
+/// the box, by kind: message download, actionTag, owner; question yesTag, noTag; adjuster min, max,
+/// increment, value, owner; card title, acceptTag, helpTag, showA, showY. The OWNER is the player whose
+/// pad the box's handler takes (-1 any): the message box's +0x1C (`lwz r11,0x1C(r3)` / `cmpwi r11,-1` /
+/// `cmpw r11,r5` CMessageBox_HandleInput 0x82878F94..0x82878FB0, disc 0x8281B3A4..0x8281B3B8), the
+/// adjuster's +0xC8 (`lwz r11,0xC8(r3)` .. `cmpw r11,r5` sub_8287A1B0 0x8287A1C4..0x8287A1DC, disc
+/// sub_8281C448 0x8281C45C..0x8281C474); Godot draws the box in that player's glyphs.
 void PostQueued(const uint8_t* base, int32_t queue, uint32_t box) {
   const uint32_t vtable = LoadGuestU32(base, box);
   Statement queued("@Box.Queued");
@@ -438,6 +446,10 @@ void PostQueued(const uint8_t* base, int32_t queue, uint32_t box) {
       .Add(Text(ReadLhString(base, box + kBoxText)));
   switch (refii::guest::ToTu3(vtable)) {
     case kVtMessage:
+      queued.Add(Boolean(base[box + kMessageDownload] != 0u))
+          .Add(Text(ReadCharString(base, box + kMessageActionTag)))
+          .Add(Number(static_cast<float>(static_cast<int32_t>(LoadGuestU32(base, box + kMessageOwner)))));
+      break;
     case kVtNonInteractive:
       queued.Add(Boolean(base[box + kMessageDownload] != 0u)).Add(Text(ReadCharString(base, box + kMessageActionTag)));
       break;
@@ -449,7 +461,8 @@ void PostQueued(const uint8_t* base, int32_t queue, uint32_t box) {
       queued.Add(Number(static_cast<float>(static_cast<int32_t>(LoadGuestU32(base, box + 100u)))))
           .Add(Number(static_cast<float>(static_cast<int32_t>(LoadGuestU32(base, box + 104u)))))
           .Add(Number(static_cast<float>(static_cast<int32_t>(LoadGuestU32(base, box + 108u)))))
-          .Add(Number(static_cast<float>(static_cast<int32_t>(LoadGuestU32(base, box + kAdjusterValue)))));
+          .Add(Number(static_cast<float>(static_cast<int32_t>(LoadGuestU32(base, box + kAdjusterValue)))))
+          .Add(Number(static_cast<float>(static_cast<int32_t>(LoadGuestU32(base, box + kAdjusterOwner)))));
       break;
     case kVtInfoCard:
       queued.Add(Text(ReadCharString(base, box + 36u)))

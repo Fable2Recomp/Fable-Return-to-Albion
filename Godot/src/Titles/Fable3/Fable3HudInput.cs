@@ -5,8 +5,9 @@ using Refii.Ui;
 
 /// <summary>
 /// THE HUD'S PAD IS GODOT'S: the guest's own pad no longer reaches the emotion choices, the HUD d-pad,
-/// the world icons' hold, or the interaction mode while it is the NPC's or the dog's (their channel
-/// handlers answer the dispatcher 0 without running), so each button going down or coming up on a pad
+/// the world icons' hold, or the interaction mode while its pad is Godot's — every mode but the
+/// Sanctuary's and the world map's (their channel handlers answer the dispatcher 0 without running,
+/// interaction_mode_input.cpp) — so each button going down or coming up on a pad
 /// as the guest is published it becomes the lever of the surface the guest's dispatcher would have
 /// handed it to, for the player of that pad (<see cref="Fable3ActingPlayer"/>), named by the game's
 /// own action codes (<see cref="Fable3GameActions"/>):
@@ -15,10 +16,15 @@ using Refii.Ui;
 /// binds that button to — its pressed code going down, its released code coming up
 /// (emotion_choice_answer.cpp). The guest's handler finds the record and applies its own owner test.</item>
 /// <item>While the interaction mode's pad is Godot's (`@Interaction.Input`): every face button, bumper
-/// and trigger as its GUI code — pressed going down, held about once a guest step while it stays
-/// down, released coming up (interaction_mode_input.cpp): B leaves, LT is follow, RT held keeps the
-/// weapons pane, A / X / Y drive the script's mini-game bar. A choice's released code goes there too,
-/// after the choices got it: the mini-game controller watches for it.</item>
+/// and trigger as its GUI code — pressed going down, released coming up; the held codes are the guest's
+/// input step's, one a pass of its input map while the button is down, as the map makes them
+/// (interaction_mode_input.cpp): B leaves, the list's A takes a row, LT is follow, RT held keeps the
+/// weapons pane, the triggers turn a rug, A / X / Y drive the script's mini-game bar. A choice's released
+/// code goes there too, after the choices got it: the mini-game controller watches for it. The d-pad
+/// goes there as well, and what the mode answers 0 the native side walks on to the d-pad, and an A to the
+/// world icons, as the dispatcher does: the podium's offers, the orphan's adopt and the orb's options are
+/// icons. The two sticks are stated as the input map makes them (<see cref="Fable3GuiStick"/>), whenever
+/// they change: the list's step, the shop's weapon page, the rug's moves.</item>
 /// <item>A otherwise in play: the world icon's hold, down and up (world_icon_hold.cpp); the guest's
 /// handler keeps every gate (icons may draw, the hero still, player one's controller) and its tick the
 /// fill and the use.</item>
@@ -28,7 +34,8 @@ using Refii.Ui;
 /// The order is the dispatcher's: the TopBox (channel 4) takes player one's A and Y while its message
 /// shows them (<see cref="Fable3Boxes"/> hands those), so they are no GUI code behind it then; the
 /// choices are a code of their own and get the press either way; the interaction mode (channel 8) is
-/// ahead of the world icons (channel 14), so A is the mode's while its pad is Godot's. A button handed
+/// ahead of the d-pad (12 / 13) and the world icons (14), so the d-pad and A are the mode's while its pad
+/// is Godot's. A button handed
 /// down is handed up to the same surfaces whatever changed meanwhile. The pad read is the one the
 /// title publishes to the guest, so a surface of ours that holds the pad neutral releases everything.
 /// Pure — no Godot type — so the tests drive it; <see cref="Fable3Input"/> feeds it each published pad.
@@ -109,28 +116,25 @@ public sealed class Fable3HudInput
 	/// <summary>A trigger past this (of 255) is down, as the shell's own menus read it.</summary>
 	public const uint TriggerThreshold = 30u;
 
-	/// <summary>How often a held button's held code goes to the interaction mode: the guest's 30 Hz step.</summary>
-	public const long HeldEveryMsec = 33;
-
 	private const int ToEmotion = 1, ToWorldIcon = 2, ToDpad = 4, ToInteraction = 8;
 
-	/// <summary>A button: its bit, its GUI codes, and the emotion choice the shipped scheme binds it to (0 none).</summary>
-	private readonly record struct Button(uint Bit, int Pressed, int Held, int Released, int Choice);
+	/// <summary>A button: its bit, its pressed and released GUI codes, and the emotion choice the shipped scheme binds it to (0 none).</summary>
+	private readonly record struct Button(uint Bit, int Pressed, int Released, int Choice);
 
 	// The shipped scheme's choices: 1 A, 2 X, 3 Y, 4 RB, 5 LB (Fable3Input's table).
 	private static readonly Button[] Buttons =
 	{
-		new(Refii.Game.GameInput.PadA, Fable3GameActions.GuiA, Fable3GameActions.GuiAHeld, Fable3GameActions.GuiAReleased, 1),
-		new(Refii.Game.GameInput.PadB, Fable3GameActions.GuiB, Fable3GameActions.GuiBHeld, Fable3GameActions.GuiBReleased, 0),
-		new(Refii.Game.GameInput.PadX, Fable3GameActions.GuiX, Fable3GameActions.GuiXHeld, Fable3GameActions.GuiXReleased, 2),
-		new(Refii.Game.GameInput.PadY, Fable3GameActions.GuiY, Fable3GameActions.GuiYHeld, Fable3GameActions.GuiYReleased, 3),
-		new(Refii.Game.GameInput.PadRightShoulder, Fable3GameActions.GuiRightBumper, Fable3GameActions.GuiRightBumperHeld,
+		new(Refii.Game.GameInput.PadA, Fable3GameActions.GuiA, Fable3GameActions.GuiAReleased, 1),
+		new(Refii.Game.GameInput.PadB, Fable3GameActions.GuiB, Fable3GameActions.GuiBReleased, 0),
+		new(Refii.Game.GameInput.PadX, Fable3GameActions.GuiX, Fable3GameActions.GuiXReleased, 2),
+		new(Refii.Game.GameInput.PadY, Fable3GameActions.GuiY, Fable3GameActions.GuiYReleased, 3),
+		new(Refii.Game.GameInput.PadRightShoulder, Fable3GameActions.GuiRightBumper,
 			Fable3GameActions.GuiRightBumperReleased, 4),
-		new(Refii.Game.GameInput.PadLeftShoulder, Fable3GameActions.GuiLeftBumper, Fable3GameActions.GuiLeftBumperHeld,
+		new(Refii.Game.GameInput.PadLeftShoulder, Fable3GameActions.GuiLeftBumper,
 			Fable3GameActions.GuiLeftBumperReleased, 5),
-		new(LeftTriggerBit, Fable3GameActions.GuiLeftTrigger, Fable3GameActions.GuiLeftTriggerHeld,
+		new(LeftTriggerBit, Fable3GameActions.GuiLeftTrigger,
 			Fable3GameActions.GuiLeftTriggerReleased, 0),
-		new(RightTriggerBit, Fable3GameActions.GuiRightTrigger, Fable3GameActions.GuiRightTriggerHeld,
+		new(RightTriggerBit, Fable3GameActions.GuiRightTrigger,
 			Fable3GameActions.GuiRightTriggerReleased, 0),
 	};
 
@@ -143,7 +147,12 @@ public sealed class Fable3HudInput
 	};
 
 	private readonly Engine_UiPadEdges[] _pads = { new(), new(), new(), new() };
-	private readonly long[] _heldAt = new long[4];
+
+	/// <summary>Per pad, the two sticks as last stated (<see cref="Fable3GuiStick"/>): left, right.</summary>
+	private readonly (float X, float Y)[,] _sticks = new (float X, float Y)[4, 2];
+
+	/// <summary>A published pad's two thumbs, XInput's range with y up.</summary>
+	public readonly record struct Thumbs(int LeftX = 0, int LeftY = 0, int RightX = 0, int RightY = 0);
 
 	/// <summary>The published pad as one mask: its buttons and a bit per trigger past the threshold.</summary>
 	public static uint Mask(uint buttons, uint leftTrigger, uint rightTrigger) =>
@@ -151,11 +160,11 @@ public sealed class Fable3HudInput
 		(rightTrigger > TriggerThreshold ? RightTriggerBit : 0u);
 
 	/// <summary>
-	/// One published sample of guest pad <paramref name="pad"/> (0-based) at <paramref name="nowMsec"/>:
-	/// appends the levers its edges and held buttons make to <paramref name="levers"/>, in the order they
-	/// are to be posted.
+	/// One published sample of guest pad <paramref name="pad"/> (0-based) with its <paramref name="thumbs"/>:
+	/// appends the levers its edges and its sticks make to <paramref name="levers"/>, in the order they are
+	/// to be posted.
 	/// </summary>
-	public void Step(int pad, uint mask, long nowMsec, in Surfaces surfaces, List<string> levers)
+	public void Step(int pad, uint mask, in Surfaces surfaces, List<string> levers, Thumbs thumbs = default)
 	{
 		if (pad < 0 || pad >= _pads.Length)
 		{
@@ -165,8 +174,7 @@ public sealed class Fable3HudInput
 		Engine_UiPadEdges edges = _pads[pad];
 		(uint pressed, uint released) = edges.Step(mask);
 		int player = Fable3ActingPlayer.OfPad(pad);
-		bool repeat = nowMsec - _heldAt[pad] >= HeldEveryMsec;
-		bool repeated = false;
+		bool toMode = surfaces.InteractionOwned && !surfaces.GuestHasPad;
 		foreach (Button button in Buttons)
 		{
 			if ((pressed & button.Bit) != 0u)
@@ -180,11 +188,10 @@ public sealed class Fable3HudInput
 
 				bool topBox = pad == 0 && ((button.Bit == Refii.Game.GameInput.PadA && surfaces.TopBoxShowsA) ||
 					(button.Bit == Refii.Game.GameInput.PadY && surfaces.TopBoxShowsY));
-				if (!topBox && surfaces.InteractionOwned && !surfaces.GuestHasPad)
+				if (!topBox && toMode)
 				{
 					levers.Add(Fable3BoxAnswers.Interaction(button.Pressed, player));
 					to |= ToInteraction;
-					_heldAt[pad] = nowMsec;
 				}
 				else if (!topBox && button.Bit == Refii.Game.GameInput.PadA && surfaces.World)
 				{
@@ -201,7 +208,7 @@ public sealed class Fable3HudInput
 				{
 					int code = Fable3GameActions.EmotionReleased(button.Choice);
 					levers.Add(Fable3BoxAnswers.Emotion(code, player));
-					if (surfaces.InteractionOwned && !surfaces.GuestHasPad)
+					if (toMode)
 					{
 						levers.Add(Fable3BoxAnswers.Interaction(code, player));
 					}
@@ -217,30 +224,55 @@ public sealed class Fable3HudInput
 					levers.Add(Fable3BoxAnswers.WorldIconHold(false, player));
 				}
 			}
-			else if (repeat && surfaces.InteractionOwned && !surfaces.GuestHasPad && (mask & button.Bit) != 0u &&
-				(edges.Owner(button.Bit) & ToInteraction) != 0)
-			{
-				levers.Add(Fable3BoxAnswers.Interaction(button.Held, player));
-				repeated = true;
-			}
-		}
-
-		if (repeated)
-		{
-			_heldAt[pad] = nowMsec;
 		}
 
 		foreach ((uint bit, int down, int up) in Directions)
 		{
-			if ((pressed & bit) != 0u && surfaces.World)
+			if ((pressed & bit) != 0u)
 			{
-				levers.Add(Fable3BoxAnswers.Dpad(down, player));
-				edges.Own(bit, ToDpad);
+				if (toMode)
+				{
+					levers.Add(Fable3BoxAnswers.Interaction(down, player));
+					edges.Own(bit, ToInteraction);
+				}
+				else if (surfaces.World)
+				{
+					levers.Add(Fable3BoxAnswers.Dpad(down, player));
+					edges.Own(bit, ToDpad);
+				}
 			}
-			else if ((released & bit) != 0u && (edges.Release(bit) & ToDpad) != 0)
+			else if ((released & bit) != 0u)
 			{
-				levers.Add(Fable3BoxAnswers.Dpad(up, player));
+				int to = edges.Release(bit);
+				if ((to & ToDpad) != 0)
+				{
+					levers.Add(Fable3BoxAnswers.Dpad(up, player));
+				}
+
+				if ((to & ToInteraction) != 0)
+				{
+					levers.Add(Fable3BoxAnswers.Interaction(up, player));
+				}
 			}
 		}
+
+		// The sticks: stated while the mode's pad is Godot's, rest once it is not (the native side then
+		// hands the last stick at rest and stops).
+		StateStick(pad, 0, Fable3GuiStick.Movement, toMode ? Fable3GuiStick.Map(thumbs.LeftX, thumbs.LeftY) : (0f, 0f),
+			player, levers);
+		StateStick(pad, 1, Fable3GuiStick.Scrolling, toMode ? Fable3GuiStick.Map(thumbs.RightX, thumbs.RightY) : (0f, 0f),
+			player, levers);
+	}
+
+	private void StateStick(int pad, int index, int code, (float X, float Y) at, int player, List<string> levers)
+	{
+		(float X, float Y) rounded = (Fable3GuiStick.Rounded(at.X), Fable3GuiStick.Rounded(at.Y));
+		if (rounded == _sticks[pad, index])
+		{
+			return;
+		}
+
+		_sticks[pad, index] = rounded;
+		levers.Add(Fable3GuiStick.Lever(code, rounded.X, rounded.Y, player));
 	}
 }

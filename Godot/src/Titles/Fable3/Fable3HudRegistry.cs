@@ -237,8 +237,8 @@ public static class Fable3HudRegistry
 		SetPath(InteractionDocument, "LowerElements.InfoBox", ChannelState, state: DrawnPanel(StatedPanel, Fable3ShopPageRules.Owned));
 
 	/// <summary>
-	/// A text the guest wrote under a text NAME through a call that carries it — the epilogue's
-	/// title and description (Epilogue_Show's r4 / r5 under `*dword_8355AC24` / `*dword_8355AC28`) —
+	/// A text the guest wrote through the text registry under a NAME no registry files — the epilogue's
+	/// writers' (`@Hud.Text`, hud_hooks.cpp rex_HudText_Set under end_screen_hooks.cpp's EpilogueWriting) —
 	/// landed on every element the document binds under the name, as the text registry would.
 	/// </summary>
 	public static void StateText(uint nameHash, string text) =>

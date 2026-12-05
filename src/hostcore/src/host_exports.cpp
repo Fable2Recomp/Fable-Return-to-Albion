@@ -827,7 +827,10 @@ extern "C" {
 ///     stated it, by owner (core/payload_bridge.h; Fable 2: the aim reticule's petals and Time Control's dial,
 ///     hud_sprites_stated.cpp). The shell no longer reads the reticule's record or recomputes its petals, and
 ///     `@SlowTime.Draw` / `@SlowTime.End` are gone.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 281; }
+/// 282 adds RefiiNetPlayerPage: the guide player page the guest asked for (XamShowGameInviteUI,
+///     XamShowCommunitySessionsUI, XamShowPartyUI; rexglue shadow xam_ui.cpp), which the shell draws and
+///     answers through RexNet (Fable 3's friends channel rows).
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 282; }
 
 /// The HUD sprites as their owners' last draw passes posted them, and each owner's pass before
 /// (refii_bridge_hud_sprites_read's rows, in key order); returns the owners written, or the owners held when

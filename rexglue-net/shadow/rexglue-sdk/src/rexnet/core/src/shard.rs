@@ -170,6 +170,33 @@ pub fn should_migrate(title_id: u32, current: &ShardDesc, candidates: &[Candidat
     }
 }
 
+/// What a rescan does with the DHT provider sweep (§17.3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sweep {
+    /// None in flight: start one.
+    Start,
+    /// One is in flight and still inside its budget: let it run.
+    Keep,
+    /// One has run past its budget: finish it where it stands, so its last
+    /// step lands now and counts as the sweep.
+    Finish,
+}
+
+/// ONE SWEEP AT A TIME, AND EVERY SWEEP ENDS. Only a sweep's last step marks
+/// the DHT swept, and only a swept node may found a shard; a sweep replaced
+/// before its last step is lost. `in_flight_for` is how long the current sweep
+/// has run, `None` with none in flight.
+pub fn sweep_step(
+    in_flight_for: Option<std::time::Duration>,
+    budget: std::time::Duration,
+) -> Sweep {
+    match in_flight_for {
+        None => Sweep::Start,
+        Some(age) if age >= budget => Sweep::Finish,
+        Some(_) => Sweep::Keep,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +480,40 @@ mod tests {
             Migration::MoveTo(f3f1.shard_id)
         );
         assert_eq!(should_migrate(TITLE, &f3f1, &[c(&h2201), c(&df17)]), Migration::Stay);
+    }
+
+    #[test]
+    fn a_sweep_in_flight_is_kept_until_its_budget_then_finished() {
+        use std::time::Duration;
+        let budget = Duration::from_secs(15);
+        assert_eq!(sweep_step(None, budget), Sweep::Start);
+        assert_eq!(sweep_step(Some(Duration::ZERO), budget), Sweep::Keep);
+        assert_eq!(sweep_step(Some(Duration::from_secs(14)), budget), Sweep::Keep);
+        assert_eq!(sweep_step(Some(budget), budget), Sweep::Finish);
+        assert_eq!(sweep_step(Some(Duration::from_secs(600)), budget), Sweep::Finish);
+    }
+
+    #[test]
+    fn the_fable_iii_rescans_of_2026_11_28_would_have_ended_a_sweep() {
+        // Rescans every 20 s, each finding a sweep of the previous tick still
+        // walking (kad's own timeout is 60 s): the old rule replaced it every
+        // time and no sweep ever ended. Under this one the second tick ends it.
+        use std::time::Duration;
+        let budget = Duration::from_secs(15);
+        let rescan = Duration::from_secs(20);
+        let mut started: Option<Duration> = None;
+        let mut ended_at = None;
+        for tick in 1..=30u64 {
+            let now = rescan * tick as u32;
+            match sweep_step(started.map(|s| now - s), budget) {
+                Sweep::Start => started = Some(now),
+                Sweep::Keep => {}
+                Sweep::Finish => {
+                    ended_at = Some(now);
+                    break;
+                }
+            }
+        }
+        assert_eq!(ended_at, Some(Duration::from_secs(40)));
     }
 }

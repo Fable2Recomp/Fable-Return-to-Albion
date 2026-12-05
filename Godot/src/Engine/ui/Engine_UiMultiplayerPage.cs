@@ -61,7 +61,12 @@ public static class Engine_UiMultiplayerPage
 		row is not null &&
 		(row.Name.StartsWith("friend:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("request:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("dismiss:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("invite:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("invitedeny:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("invitefriend:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("joinreq:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("joinreqno:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("game:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("none:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("self:", System.StringComparison.Ordinal) ||

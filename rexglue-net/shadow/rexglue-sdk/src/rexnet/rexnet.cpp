@@ -573,6 +573,19 @@ void RexNet::SendInvite(const RexNetPeerId& peer) {
   rexnet_send_invite(handle_, &peer);
 }
 
+// REFII SHADOW: the ask is remembered so the host's answer can be told apart from an invite
+// nobody asked for; only an asked-for invite is accepted without the player's press.
+void RexNet::AskToJoin(const RexNetPeerId& peer) {
+  uint8_t key[20];
+  OnlineKey(peer, key);
+  {
+    std::lock_guard lock(mutex_);
+    asked_[std::string(reinterpret_cast<const char*>(key), 20)] = std::chrono::steady_clock::now();
+  }
+  rexnet_ask_to_join(handle_, &peer);
+  REXNET_INFO("asked {} to invite us to their session", PeerIdString(peer));
+}
+
 void RexNet::InviteReply(const RexNetPeerId& peer, bool accept) {
   rexnet_invite_reply(handle_, &peer, accept);
 }
@@ -1273,6 +1286,13 @@ std::vector<RexNetPeerId> RexNet::GetFriends() {
   return out;
 }
 
+namespace {
+// Peers beat every PRESENCE_HEARTBEAT (30 s) in rexnet-core. There is no leave
+// message -- a peer that crashes or walks out simply stops -- so silence is the
+// only liveness signal: three missed beats, with slack for gossip jitter.
+constexpr auto kShardMemberLiveness = std::chrono::seconds(95);
+}  // namespace
+
 std::vector<RexNet::FriendInfo> RexNet::SnapshotFriends() {
   std::lock_guard lock(mutex_);
   std::vector<FriendInfo> out;
@@ -1298,6 +1318,31 @@ std::vector<RexNet::FriendInfo> RexNet::SnapshotFriends() {
     if (info.display_name.empty()) {
       if (auto it = friend_names_.find(key); it != friend_names_.end()) {
         info.display_name = it->second;
+      }
+    }
+    // REFII SHADOW. A FRIEND HEARD IN OUR SHARD IS PLAYING THIS TITLE, and its beat states
+    // the session it hosts. Presence reaches only a MUTUAL friend (rexnet-core push_presence
+    // sends to our own friend list), so a friend who has not added us back states nothing
+    // here: Fable III's CLivePresence::ConnectToFriend (TU3 0x825377A0 / disc 0x826DF390)
+    // skips any record whose title is not 0x4D5308D6 or whose state lacks ONLINE|JOINABLE,
+    // and the enumerator lists shard members who are friends only once, as friends. What
+    // presence states still wins; the beat fills only what it left unstated.
+    if (auto it = shard_members_.find(key);
+        it != shard_members_.end() &&
+        std::chrono::steady_clock::now() - it->second.last_seen <= kShardMemberLiveness) {
+      const ShardMember& member = it->second.member;
+      if (info.title_id == 0) {
+        info.title_id = title_id_;
+      }
+      if (!info.has_session && member.has_session) {
+        info.has_session = true;
+        info.session_id = member.session_id;
+      }
+      if (info.presence_state == 0) {
+        info.presence_state = member.state;
+      }
+      if (info.display_name.empty()) {
+        info.display_name = member.display_name;
       }
     }
     out.push_back(std::move(info));
@@ -1821,12 +1866,12 @@ std::vector<RexNet::ShardMember> RexNet::SnapshotShardMembers() {
   // silence is the only liveness signal we get. Three missed beats before
   // dropping tolerates ordinary gossip jitter without leaving ghost orbs
   // standing around for minutes.
-  constexpr auto kLiveness = std::chrono::seconds(95);
   const auto now = std::chrono::steady_clock::now();
 
   std::lock_guard lock(mutex_);
-  std::erase_if(shard_members_,
-                [&](const auto& entry) { return now - entry.second.last_seen > kLiveness; });
+  std::erase_if(shard_members_, [&](const auto& entry) {
+    return now - entry.second.last_seen > kShardMemberLiveness;
+  });
 
   std::vector<ShardMember> out;
   out.reserve(shard_members_.size());
@@ -2015,6 +2060,7 @@ void RexNet::Housekeep(std::chrono::steady_clock::time_point now) {
       return now - e.received > kJoinRequestLifetime;
     });
     std::erase_if(invites_, [&](const InviteInfo& i) { return now >= i.expires; });
+    std::erase_if(asked_, [&](const auto& entry) { return now - entry.second > kInviteLifetime; });
   }
   if (timed_out) {
     REXNET_WARN("join to {}'s session: the host did not answer within {} s",
@@ -2181,11 +2227,37 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
         std::memcpy(info.session_id.data(), event.data, 16);
       }
       info.expires = std::chrono::steady_clock::now() + kInviteLifetime;
-      std::lock_guard lock(mutex_);
-      // One pending invite per peer: a newer one replaces the older, which
-      // named a session that may no longer exist.
-      std::erase_if(invites_, [&](const InviteInfo& i) { return SamePeer(i.peer, event.peer); });
-      invites_.push_back(std::move(info));
+      uint8_t key[20];
+      OnlineKey(event.peer, key);
+      bool asked = false;
+      {
+        std::lock_guard lock(mutex_);
+        // One pending invite per peer: a newer one replaces the older, which
+        // named a session that may no longer exist.
+        std::erase_if(invites_, [&](const InviteInfo& i) { return SamePeer(i.peer, event.peer); });
+        // REFII SHADOW: the invite answers our ask, and the ask was the player's consent.
+        asked = asked_.erase(std::string(reinterpret_cast<const char*>(key), 20)) != 0;
+        if (!asked) {
+          invites_.push_back(info);
+        }
+      }
+      if (asked) {
+        REXNET_INFO("{} accepted our ask to join; joining their session", PeerIdString(event.peer));
+        AcceptInvite(info);
+        Notice notice;
+        notice.kind = Notice::Kind::kAskAccepted;
+        notice.peer = event.peer;
+        RaiseNotice(std::move(notice));
+      }
+      break;
+    }
+    case REXNET_EVENT_JOIN_ASKED: {
+      // REFII SHADOW: the host's player answers (SendInvite / DeclineInvite); the title lists it.
+      REXNET_INFO("{} asks to join our session", PeerIdString(event.peer));
+      Notice notice;
+      notice.kind = Notice::Kind::kJoinAsked;
+      notice.peer = event.peer;
+      RaiseNotice(std::move(notice));
       break;
     }
     case REXNET_EVENT_INVITE_FAILED: {
@@ -2194,6 +2266,13 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       std::string why(reinterpret_cast<const char*>(event.data), event.data_len);
       REXNET_WARN("invite to {} failed{}{}", PeerIdString(event.peer), why.empty() ? "" : ": ",
                   why);
+      {
+        // REFII SHADOW: an ask that did not land is not waiting for an answer.
+        uint8_t key[20];
+        OnlineKey(event.peer, key);
+        std::lock_guard lock(mutex_);
+        asked_.erase(std::string(reinterpret_cast<const char*>(key), 20));
+      }
       Notice notice;
       notice.kind = Notice::Kind::kInviteFailed;
       notice.peer = event.peer;
@@ -2208,6 +2287,21 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       // us to join our own session. The accept path is handled where the
       // session descriptor arrives.
       REXNET_INFO("invite {}", event.flag ? "accepted" : "declined");
+      if (!event.flag) {
+        // REFII SHADOW: a no from a peer we asked is the answer to our ask.
+        uint8_t key[20];
+        OnlineKey(event.peer, key);
+        bool asked = false;
+        {
+          std::lock_guard lock(mutex_);
+          asked = asked_.erase(std::string(reinterpret_cast<const char*>(key), 20)) != 0;
+        }
+        // Any other no turns down an invitation we sent; the title tells the player.
+        Notice notice;
+        notice.kind = asked ? Notice::Kind::kAskDeclined : Notice::Kind::kInviteDeclined;
+        notice.peer = event.peer;
+        RaiseNotice(std::move(notice));
+      }
       break;
     case REXNET_EVENT_PRESENCE_UPDATED: {
       PresenceInfo info;
@@ -2425,7 +2519,7 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       break;
     }
     case REXNET_EVENT_SESSION_FOUND: {
-      SessionResult result;
+      SessionResult result{};
       result.host = event.peer;
       if (event.data_len >= 16) {
         std::memcpy(result.session_id.data(), event.data, 16);
@@ -2444,7 +2538,10 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
         // title's own join flow take over. An accept armed with no
         // session id (a join to a host whose session we have not
         // heard of yet) takes the session that host serves.
-        if (pending_accept_) {
+        // A LISTING (no session id: the host has not invited us) is never
+        // join material, whatever was armed.
+        const bool listing = result.session_id == std::array<uint8_t, 16>{};
+        if (pending_accept_ && !listing) {
           uint8_t host_key[20], want_key[20];
           OnlineKey(event.peer, host_key);
           OnlineKey(pending_accept_->first, want_key);

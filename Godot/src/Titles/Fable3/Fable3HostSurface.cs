@@ -38,6 +38,9 @@ public abstract partial class Fable3HostSurface : Fable3ListScreen
 	/// <summary>The guest pads that drive the surface while it is up.</summary>
 	protected abstract IReadOnlyList<int> Pads { get; }
 
+	/// <summary>A surface player two's pad alone drives is drawn in player two's glyphs (<see cref="Fable3ActingPlayer.GlyphsOfPads"/>).</summary>
+	protected override int GlyphPlayer => Fable3ActingPlayer.GlyphsOfPads(Pads);
+
 	/// <summary>The page this frame (rows, title, prompts, tabs), or null while the surface is not up.</summary>
 	protected abstract Fable3ScreenPage? Page();
 

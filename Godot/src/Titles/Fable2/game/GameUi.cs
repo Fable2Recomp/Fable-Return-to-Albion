@@ -8572,15 +8572,17 @@ public partial class GameUi : Node, IGameTitleUi
 				{
 					var mode = (Engine_UiJoinRequests.JoinMode)System.Math.Clamp(
 						int.TryParse(argument, out int wanted) ? wanted : 0, 0, 2);
+					// WHO MAY ASK, not the guest's joinable byte: its admit test (sub_822EDCF0) refuses
+					// every joiner while +0xF5 is clear, invited ones too, so closing it would refuse the
+					// player's own yes. The node admits only those the player invited.
 					Engine_UiJoinRequests.Mode = mode;
-					Answer(NetBridge.SetJoinable(mode == Engine_UiJoinRequests.JoinMode.Anyone),
-						mode switch
-						{
-							Engine_UiJoinRequests.JoinMode.Anyone => "Friends can now join your game.",
-							Engine_UiJoinRequests.JoinMode.InvitesOnly => "Only someone you invite can join now.",
-							_ => "No one can join now; asks to join are declined.",
-						},
-						"That could not be changed — no game is hosted yet.");
+					Engine_UiNetworkSource.Invalidate();
+					Engine_UiNetworkSource.Say(Refii.Text.Engine_OwnWords.Say(mode switch
+					{
+						Engine_UiJoinRequests.JoinMode.Anyone => "REFII_MP_JOINMODE_ANYONE_NOW",
+						Engine_UiJoinRequests.JoinMode.InvitesOnly => "REFII_MP_JOINMODE_INVITES_NOW",
+						_ => "REFII_MP_JOINMODE_NO_ONE_NOW",
+					}));
 					break;
 				}
 
@@ -8601,13 +8603,13 @@ public partial class GameUi : Node, IGameTitleUi
 				break;
 
 			case "accept":
-				Answer(NetBridge.PeerAction(argument, NetBridge.Act.AcceptRequest),
-					"Friend request accepted.", "That friend request could not be accepted.");
+				Engine_UiNetworkSource.Say(Engine_UiNetworkSource.Outcome(Engine_UiNetworkSource.AcceptRequest(argument), argument));
+				Engine_UiNetworkSource.Invalidate();
 				break;
 
 			case "dismiss":
-				Answer(NetBridge.PeerAction(argument, NetBridge.Act.DismissRequest),
-					"Friend request dismissed.", "That friend request could not be dismissed.");
+				Engine_UiNetworkSource.Say(Engine_UiNetworkSource.Outcome(Engine_UiNetworkSource.DismissRequest(argument), argument));
+				Engine_UiNetworkSource.Invalidate();
 				break;
 
 			case "join-allow":
@@ -8629,23 +8631,63 @@ public partial class GameUi : Node, IGameTitleUi
 					break;
 				}
 
-				Answer(NetBridge.PeerAction(argument, NetBridge.Act.AcceptInvite),
-					"Invitation accepted.\n\nThe game joins when the host is ready.",
-					"That invitation could not be accepted.", hold: true);
-				break;
-
-			case "join":
-				// THE SAME PATH AN INVITE TAKES. The guest joins from an accepted invite, and the
-				// material that needs — host peer plus session id — is what presence carries for
-				// a friend who is hosting. The node raises the accept for us.
-				if (!ConfirmLeavingGame(command, argument))
 				{
+					Engine_UiNetworkSource.Say(Engine_UiNetworkSource.Outcome(Engine_UiNetworkSource.AcceptInvite(argument), argument));
+					Engine_UiNetworkSource.Invalidate();
 					break;
 				}
 
-				Answer(NetBridge.PeerAction(argument, NetBridge.Act.Join),
-					"Joining.\n\nThe game loads when the host answers.",
-					"They are not hosting a game you can join right now.", hold: true);
+			case "decline-invite":
+				Engine_UiNetworkSource.Say(Engine_UiNetworkSource.Outcome(Engine_UiNetworkSource.DeclineInvite(argument), argument));
+				break;
+
+			case "ask":
+				{
+					// A REQUEST, NEVER A DIRECT JOIN (the user, 2026-12-05): the host's player is told, answers
+					// under their Invitations, and only their yes — an invite our node accepts because we
+					// asked — starts the join. What became of it is said on this row's own page
+					// (Engine_UiNetworkSource.Detail), so a sent ask needs no line of its own here.
+					if (Engine_UiNetworkSource.OtherGameLine(argument) is { } otherGame)
+					{
+						Engine_UiNetworkSource.Say(otherGame);
+						break;
+					}
+
+					if (!Engine_UiNetworkSource.IsHosting(argument))
+					{
+						Engine_UiNetworkSource.Say(Refii.Text.Engine_OwnWords.Say("REFII_MP_ASK_NOT_PLAYING"));
+						break;
+					}
+
+					if (!ConfirmLeavingGame(command, argument))
+					{
+						break;
+					}
+
+					if (Engine_UiNetworkSource.AskToJoin(argument, Time.GetTicksMsec()) is { } refused)
+					{
+						Engine_UiNetworkSource.Say(Refii.Text.Engine_OwnWords.Say(refused, Engine_UiNetworkSource.NameOf(argument)));
+					}
+
+					break;
+				}
+
+			case "ask-allow":
+				// OUR YES IS OUR INVITE: the asker's node accepts it by itself and joins.
+				Engine_UiNetworkSource.Say(Engine_UiNetworkSource.Outcome(
+					Engine_UiNetworkSource.LetIn(argument, Time.GetTicksMsec()), argument));
+				break;
+
+			case "invite":
+				// THE HOST OFFERS: the friend is told and answers under their Invitations. Never into the other title.
+				Engine_UiNetworkSource.Say(Engine_UiNetworkSource.OtherGameLine(argument) ?? Refii.Text.Engine_OwnWords.Say(
+					Engine_UiNetworkSource.InviteFriend(argument), Engine_UiNetworkSource.NameOf(argument)));
+				break;
+
+			case "ask-deny":
+				// The no is a declining reply; the asker's page says so.
+				Engine_UiNetworkSource.Say(Engine_UiNetworkSource.Outcome(
+					Engine_UiNetworkSource.TurnDown(argument, Time.GetTicksMsec()), argument));
 				break;
 
 			case "about":

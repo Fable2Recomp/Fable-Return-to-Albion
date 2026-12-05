@@ -47,7 +47,8 @@ public static class Engine_UiGamerCard
 	/// <summary>What is told once A was pressed and the node took (or refused) the action.</summary>
 	public static string Outcome(Engine_UiCardOffer.Offer offer, string name, bool sent) => (offer, sent) switch
 	{
-		(Engine_UiCardOffer.Offer.Join, true) => Refii.Text.Engine_OwnWords.Say("REFII_F2_CARD_JOINING", name),
+		// Join Game sends an ask; the host's player answers it (Engine_UiJoinAsks).
+		(Engine_UiCardOffer.Offer.Join, true) => Refii.Text.Engine_OwnWords.Say("REFII_MP_ASK_WAITING", name),
 		(Engine_UiCardOffer.Offer.Join, false) => Refii.Text.Engine_OwnWords.Say("REFII_F2_CARD_NOTHING", name),
 		(Engine_UiCardOffer.Offer.Invite, true) => Refii.Text.Engine_OwnWords.Say("REFII_F2_CARD_INVITED", name),
 		_ => Refii.Text.Engine_OwnWords.Say("REFII_F2_CARD_NOT_INVITED", name),

@@ -20,6 +20,11 @@ void Tick(PPCContext& ctx, uint8_t* base);
 /// raised; false with a reason when there is no game VM or this is not its thread.
 bool Run(PPCContext& ctx, uint8_t* base, std::string_view chunk, const char* name, std::string* error);
 
+/// After lhSaveManager_WriteSave: what the outermost GetSaveTable set aside for the save goes back
+/// (RefiiSaveCompat.Saved, Fable3SaveCompatLua). On the thread that wrote the save, which ran the game's
+/// GetSaveTable in the same VM a moment before.
+void AfterScriptSave(PPCContext& ctx, uint8_t* base);
+
 /// Whether Lua's handlers or Godot's mask want `kind`: a seam builds its fields only then.
 bool Wants(int32_t kind);
 

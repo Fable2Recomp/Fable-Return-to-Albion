@@ -559,6 +559,18 @@ void PumpGuiWorld(PPCContext& ctx, uint8_t* base) {
   }
 }
 
+// ONE COMPONENT FOR THE WHOLE GAME. The Sanctuary is the GUI game component (CGUIGameComponent), the world
+// the main one (CMainGameComponent); the current one is the single global `cur`, which each component's
+// slot 1 stores as itself before its make-current (`stw r31,dword_83597034` GUI 0x82534A84 / world `stw
+// r11,dword_83597034` 0x8234F614; disc 0x8250F144 / 0x82347CC4), and IsGUIActive is that one's slot 6
+// (`lwz r9,0x18(r10)` 0x82252FE4 / 0x8267846C). So while either local player is in the Sanctuary both are:
+// the world is not current for anyone (the joined hero has its own Player in each component's world, the
+// START wrapper's second join, character_binding_hooks.cpp). Godot draws the Sanctuary on one screen.
+void StateCurrentComponent(int side) {
+  Statement("@Game.Component").Add(Number(static_cast<float>(side))).Post();
+  REXLOG_INFO("[fable3-guiworld] the game's current component is {}", side == 1 ? "the GUI's (the Sanctuary)" : "the world's");
+}
+
 }  // namespace refii::fable3
 
 namespace {

@@ -49,7 +49,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::friends::FriendStore;
-use crate::shard::{self, Candidate, Migration, Placement, ShardDesc, DEFAULT_SHARD_CAP};
+use crate::shard::{self, Candidate, Migration, Placement, ShardDesc, Sweep, DEFAULT_SHARD_CAP};
 use crate::subnet;
 use crate::tcp::{StreamHeader, StreamId, StreamInfo, StreamTable, STREAM_HEADER_LEN, STREAM_SCHEMA};
 use crate::crypto::{self, LocalKeyAgreement};
@@ -175,6 +175,10 @@ const RELAY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_AUTO_RELAYS: usize = 2;
 
 const SHARD_RESCAN_INTERVAL: Duration = Duration::from_secs(20);
+/// How long one DHT provider sweep may walk before it is finished where it
+/// stands (`shard::sweep_step`). Under the rescan interval, so the rescan after
+/// the one that started a sweep ends it; kad's own query timeout is 60 s.
+const SHARD_SWEEP_BUDGET: Duration = Duration::from_secs(15);
 /// How long to keep looking after a fruitless sweep before founding a shard.
 ///
 /// The sweep can finish before a peer that is already up has connected and
@@ -452,6 +456,9 @@ pub enum Command {
     ConnectManual { multiaddr: String },
     /// Invite `peer` to the current local session (§8.3).
     SendInvite { peer: PeerId },
+    /// REFII: ask `peer` to invite us to their session (InviteMsg::Ask). Their answer is an
+    /// ordinary Offer (accepted) or a declining Reply; nothing here joins.
+    AskToJoin { peer: PeerId },
     /// Reply to a received invite. Accepting also fetches the host's
     /// session descriptor so the shim can build join material.
     InviteReply { peer: PeerId, accept: bool },
@@ -523,6 +530,8 @@ pub enum Event {
     /// We left a title shard (data = shard id).
     ShardLeft { shard_id: [u8; 16] },
     InviteReceived { peer: PeerId, title_id: u32, session_id: [u8; 16] },
+    /// REFII: `peer` asks us to invite them to our session (InviteMsg::Ask).
+    JoinAsked { peer: PeerId, title_id: u32 },
     /// reply: 1 = accepted, 0 = declined.
     InviteReplied { peer: PeerId, reply: u8 },
     /// An invite or reply to `peer` was not delivered after its retry, or
@@ -636,7 +645,7 @@ struct SessionQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionDescMsg {
-    schema: u8, // = 1
+    schema: u8, // 1 = join material; 2 = REFII listing, session_id zeroed
     session_id: [u8; 16],
     title_id: u32,
     slots_total: u8,
@@ -685,6 +694,10 @@ enum FriendMsg {
 enum InviteMsg {
     Offer { schema: u8, title_id: u32, session_id: [u8; 16], expires_unix: u64 },
     Reply { schema: u8, session_id: [u8; 16], accept: bool },
+    /// REFII: the sender asks to be invited to our session. Answered with an Offer (yes) or a
+    /// Reply { accept: false } (no). APPENDED, so it decodes nowhere older: an older peer fails
+    /// the request and the sender hears InviteFailed after the retry.
+    Ask { schema: u8, title_id: u32 },
 }
 
 /// Generic delivery ack for one-shot protocol messages.
@@ -1365,6 +1378,7 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
             shard_candidates: HashMap::new(),
             shard_preferred: None,
             pending_shard_search: None,
+            shard_sweep_started: None,
             pending_shard_queries: HashMap::new(),
             shard_member_peers: HashSet::new(),
             shard_member_heard: HashMap::new(),
@@ -1519,6 +1533,8 @@ struct Engine {
     /// soon as its descriptor is known, cleared once we are in it.
     shard_preferred: Option<[u8; 16]>,
     pending_shard_search: Option<(kad::QueryId, Vec<PeerId>)>,
+    /// When the sweep in `pending_shard_search` started.
+    shard_sweep_started: Option<Instant>,
     pending_shard_queries: HashMap<OutboundRequestId, PeerId>,
     /// Peer ids heard on our shard topic. Larger than the gossipsub mesh:
     /// these are everyone in the shard, not just who we relay through.
@@ -1948,6 +1964,16 @@ impl Engine {
     /// for the next one. One path for both directions: the inviter's
     /// connection can be gone by the time the human has answered, and a
     /// reply sent blind then was lost exactly as the first offer used to be.
+    /// REFII: an Offer or Ask from another game (its XEX title id, which every build of one game shares) is
+    /// never surfaced: it is turned down at once, as a player's no is, so the sender is told.
+    fn decline_other_title(&mut self, peer: PeerId, title_id: u32) {
+        tracing::info!(
+            %peer, theirs = %format!("{:08X}", title_id), ours = %format!("{:08X}", self.title_id),
+            "invite/ask from another title declined"
+        );
+        self.invite_send(peer, InviteMsg::Reply { schema: 1, session_id: [0; 16], accept: false });
+    }
+
     fn invite_send(&mut self, peer: PeerId, msg: InviteMsg) {
         let pending = PendingInvite { msg, queued: Instant::now(), attempts: 0 };
         if self.connected.contains(&peer) {
@@ -2223,13 +2249,49 @@ impl Engine {
     /// mDNS-connected, would otherwise have to round-trip their shard records
     /// through the public DHT and hope they propagate. Asking a peer we are
     /// holding a connection to is immediate and always works.
+    ///
+    /// ONE SWEEP AT A TIME, AND EVERY SWEEP ENDS (`shard::sweep_step`). Only a
+    /// sweep's last step marks the DHT swept, and only a swept node founds a
+    /// shard. Every rescan used to start a new provider query and drop the one
+    /// in flight, whose last step then matched no pending search and was thrown
+    /// away; a walk on the public DHT that outlived the 20 s rescan was never
+    /// counted, and the dropped walks ran on to kad's 60 s timeout beside the
+    /// new ones. Two Fable III nodes with no shard for their title yet sat at
+    /// `shard: none yet swept=false` for ten minutes that way (2026-11-28).
     fn shard_discover(&mut self) {
         if !self.shard_enabled {
             return;
         }
-        let key = kad::RecordKey::new(&crate::protocol::shard_key(self.title_id));
-        let id = self.swarm.behaviour_mut().kad.get_providers(key);
-        self.pending_shard_search = Some((id, Vec::new()));
+        let age = self
+            .pending_shard_search
+            .as_ref()
+            .map(|_| self.shard_sweep_started.map_or(SHARD_SWEEP_BUDGET, |at| at.elapsed()));
+        match shard::sweep_step(age, SHARD_SWEEP_BUDGET) {
+            Sweep::Start => {
+                let key = kad::RecordKey::new(&crate::protocol::shard_key(self.title_id));
+                let id = self.swarm.behaviour_mut().kad.get_providers(key);
+                self.pending_shard_search = Some((id, Vec::new()));
+                self.shard_sweep_started = Some(Instant::now());
+            }
+            Sweep::Keep => {}
+            Sweep::Finish => {
+                let id = self.pending_shard_search.as_ref().map(|(id, _)| *id);
+                let running = id
+                    .and_then(|id| self.swarm.behaviour_mut().kad.query_mut(&id))
+                    .map(|mut query| query.finish())
+                    .is_some();
+                if running {
+                    // Its last step arrives on the next poll (`GetProviders`, `last`).
+                    tracing::info!("shard sweep ran past its budget; finished where it stands");
+                } else {
+                    // Gone without a last step: nothing more can come of it.
+                    self.pending_shard_search = None;
+                    self.shard_sweep_started = None;
+                    self.shard_swept_at = Some(Instant::now());
+                    tracing::info!("shard sweep ended without a last step; counted as swept");
+                }
+            }
+        }
 
         let peers: Vec<PeerId> = self.rexnet_peers.iter().copied().collect();
         for peer in peers {
@@ -3789,6 +3851,11 @@ impl Engine {
                 self.wanted_peers.insert(peer);
                 self.invite_send(peer, msg);
             }
+            Command::AskToJoin { peer } => {
+                // The player asked for this peer: a dial failure is theirs to hear.
+                self.wanted_peers.insert(peer);
+                self.invite_send(peer, InviteMsg::Ask { schema: 1, title_id: self.title_id });
+            }
             Command::InviteReply { peer, accept } => {
                 if accept {
                     // Accepting puts us in their session: addresses are
@@ -3890,7 +3957,12 @@ impl Engine {
                     self.shard_enabled = false;
                     self.shard_leave();
                     self.shard_candidates.clear();
-                    self.pending_shard_search = None;
+                    if let Some((id, _)) = self.pending_shard_search.take() {
+                        if let Some(mut query) = self.swarm.behaviour_mut().kad.query_mut(&id) {
+                            query.finish();
+                        }
+                    }
+                    self.shard_sweep_started = None;
                     self.shard_swept_at = None;
                     tracing::info!("ambient shard disabled");
                 }
@@ -4063,6 +4135,20 @@ impl Engine {
                     }
                     if self.friend_store.is_friend(&peer_id) {
                         self.push_presence(Some(peer_id));
+                        // REFII: once per connection, our request again. A
+                        // peer that lists us answers it with the silent
+                        // re-confirm (an Accept we ignore: they are not in
+                        // pending_out); one that dropped us sees a friend
+                        // request to accept, which repairs a one-sided list.
+                        // Untracked, so it raises no "delivered".
+                        self.swarm.behaviour_mut().friend.send_request(
+                            &peer_id,
+                            FriendMsg::Request {
+                                schema: 1,
+                                display_name: self.display_name.clone(),
+                                note: String::new(),
+                            },
+                        );
                     }
                     // A shard member just became connected: get its game plane
                     // up now rather than when the player tries to join.
@@ -4298,24 +4384,31 @@ impl Engine {
                     if token_ok && self.invited.insert(peer) {
                         tracing::info!(%peer, "session query carried the join token; peer admitted");
                     }
+                    // REFII: only an invited peer (an accepted ask is an
+                    // invite) gets the session id. Anyone else querying a
+                    // public session gets a LISTING, schema 2 with no id: it
+                    // names the game and its slots, so a search can still
+                    // show it and the player can ask, but it is not join
+                    // material. Builds before this read schema 1 only, which
+                    // is how they lose the direct join.
                     let invited = self.invited.contains(&peer);
                     let desc = self
                         .local_session
                         .as_ref()
                         .filter(|s| s.is_public || invited)
                         .map(|s| SessionDescMsg {
-                            schema: 1,
-                            session_id: s.id,
+                            schema: if invited { 1 } else { 2 },
+                            session_id: if invited { s.id } else { [0; 16] },
                             title_id: self.title_id,
                             slots_total: s.slots_total,
                             slots_open: s.slots_open,
-                            requires_invite: !s.is_public,
+                            requires_invite: !s.is_public || !invited,
                         });
                     let _ = self.swarm.behaviour_mut().session.send_response(channel, desc);
                 }
                 request_response::Message::Response { response, .. } => {
                     if let Some(desc) = response {
-                        if desc.schema == 1 && desc.title_id == self.title_id {
+                        if (desc.schema == 1 || desc.schema == 2) && desc.title_id == self.title_id {
                             // Surface the host before SessionFound so the
                             // shim's vip table has it when it builds the
                             // search result / join material.
@@ -4465,6 +4558,9 @@ impl Engine {
                                     .unwrap_or(0);
                                 if expires_unix != 0 && now > expires_unix {
                                     tracing::debug!(%peer, "expired invite dropped");
+                                } else if title_id != self.title_id {
+                                    // REFII: another game's session cannot be joined from this one.
+                                    self.decline_other_title(peer, title_id);
                                 } else {
                                     self.announce_peer(peer);
                                     self.emit(Event::InviteReceived { peer, title_id, session_id });
@@ -4477,6 +4573,14 @@ impl Engine {
                                     self.session_peers.insert(peer, Instant::now());
                                 }
                                 self.emit(Event::InviteReplied { peer, reply: accept as u8 });
+                            }
+                            InviteMsg::Ask { title_id, .. } if title_id != self.title_id => {
+                                self.decline_other_title(peer, title_id);
+                            }
+                            InviteMsg::Ask { title_id, .. } => {
+                                // Any peer of this game may ask; who is answered is the host player's call.
+                                self.announce_peer(peer);
+                                self.emit(Event::JoinAsked { peer, title_id });
                             }
                         }
                     }
@@ -4815,7 +4919,11 @@ impl Engine {
                         // are no descriptor queries outstanding, so this
                         // settles into creating one immediately -- the first
                         // node in should not wait a full rescan interval.
-                        self.shard_swept_at = Some(Instant::now());
+                        // Dated from the sweep's START: SHARD_CREATE_GRACE is
+                        // how long we have been looking, and a walk that ran
+                        // its whole budget has already looked that long.
+                        let started = self.shard_sweep_started.take();
+                        self.shard_swept_at = Some(started.unwrap_or_else(Instant::now));
                         self.shard_settle();
                     }
                 } else if is_relay {

@@ -321,10 +321,10 @@ public sealed class Engine_CameraRig
 				c.Stepped = false;
 				break;
 			case Call.SetDirection:
-				Aim(c, Engine_CameraQuat.FromDirection(s.Vector(0)));
+				Aim(c, Engine_CameraQuat.FromDirection(s.Vector(0), s.Vector(3)));
 				break;
 			case Call.SetDirectionCut:
-				Aim(c, Engine_CameraQuat.FromDirection(s.Vector(0)));
+				Aim(c, Engine_CameraQuat.FromDirection(s.Vector(0), s.Vector(3)));
 				CutOrientation(c);
 				break;
 			case Call.SetTarget:

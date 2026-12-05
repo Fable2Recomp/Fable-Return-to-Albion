@@ -27,59 +27,63 @@ public class Fable3CoreLuaSaveSafeTests
 		("local r1, r2, r3 = shipped(self, ...)", "RangedCombatCamera:UpdateCurrentDirection: the camera update; rangedcombatcamera.lua has no yield"),
 		("local r1, r2, r3 = shipped(self, player, ...)", "CameraManager:OnLevelLoad (409-417): cameramanager.lua's one yield is IsEntityVisibleOnAnyScreen (458), not reached"),
 		("local x, y, z = fn(N(e))", "Refii._queries' XYZ: fn is Refii.position / facing / velocity, natives"),
-		("return Leave(key, before, fn(...))", "Refii.run_as_player inside a coroutine keeps its frame under fn on purpose (the scope is left when fn returns). Fable 3's save DOES write such a thread (a mod's quest or general-script coroutine, questmanager.lua 552-565 / generalscriptmanager.lua 151-157): the frame goes by value with upvalues that hold no upvalue (TheActingFrameIsSaveSafe) and the scope goes with the save as RefiiActing"),
+		("return Leave(key, before, fn(...))", "Refii._run_as_player_frames: the body a save written before the acting records holds a parked frame of, kept byte for byte and never called (TheOldRunAsPlayerBodyIsKeptForOldSaves); Refii.run_as_player itself tail-calls fn"),
 	};
 
 	/// <summary>
-	/// Refii.run_as_player's frame, parked under a yield in a thread the save holds, is written by value: its
-	/// upvalues are WrapHeroes, ActingKey and Leave, whose own upvalues are only Acting and ActingKey, so no
-	/// table of ours (Refii, with its natives) is dragged into the save through them. The scope itself goes with the
-	/// save: GetSaveTable / LoadScriptSave carry RefiiActing for the threads the save table reaches.
+	/// The old Refii.run_as_player, as builds before the acting records shipped it. A save those builds wrote
+	/// may hold a coroutine parked in it, written by its name "Lua_F2S.Refii.run_as_player" at a pc of THIS
+	/// code; the load answers that name with <c>Refii._run_as_player_frames</c> (Fable3SaveCompatLua BeforeLoad),
+	/// so its code must be this code, instruction for instruction.
 	/// </summary>
+	private const string OldRunAsPlayer = """
+		local function ActingKey() end
+		local function WrapHeroes() end
+		local function Leave() end
+		function Refii.run_as_player(p, fn, ...)
+			if type(fn) ~= "function" then return nil end
+			if (p ~= 1 and p ~= 2) or Refii.player_hero(p) == nil or not WrapHeroes() then return fn(...) end
+			local key = ActingKey()
+			local before = Refii._acting[key]
+			Refii._acting[key] = p
+			if key ~= Refii._acting then
+				Refii._wrap_acting_save()
+				return Leave(key, before, fn(...))
+			end
+			local ok, a, b, c, d, e, f, g, h = pcall(fn, ...)
+			Refii._acting[key] = before
+			if not ok then error(a, 0) end
+			return a, b, c, d, e, f, g, h
+		end
+		""";
+
 	[TestCase]
-	public void TheActingFrameIsSaveSafe()
+	public void TheOldRunAsPlayerBodyIsKeptForOldSaves()
 	{
 		const string name = "@refii/core_init.lua";
 		string text = Fable3CoreLua.Source;
-		AssertThat(text.Contains("t.RefiiActing = { Version = 1, Threads = threads }", StringComparison.Ordinal)).IsTrue();
-		AssertThat(text.Contains("if type(co) == \"thread\" and (p == 1 or p == 2) then Refii._acting[co] = p end", StringComparison.Ordinal)).IsTrue();
+		AssertThat(text.Contains("t.RefiiActing = { Version = 2, Threads = threads }", StringComparison.Ordinal)).IsTrue();
+		AssertThat(text.Contains("(saved.Version == 1 or saved.Version == 2)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(Fable3SaveCompatLua.TailSource.Contains("FNVHash(\"Lua_F2S.Refii.run_as_player\"), Refii._run_as_player_frames", StringComparison.Ordinal)).IsTrue();
 		byte[]? bytes = CoopLuaSaveSafeTests.Compile(text, name, out string why);
-		if (bytes == null && why.Length == 0)
+		byte[]? old = CoopLuaSaveSafeTests.Compile(OldRunAsPlayer, "@old", out string oldWhy);
+		if ((bytes == null && why.Length == 0) || (old == null && oldWhy.Length == 0))
 		{
 			return;  // no game compiler beside the test host (a packaged run)
 		}
 
-		AssertThat(bytes != null).OverrideFailureMessage($"{name} does not compile: {why}").IsTrue();
-		LuaProto main = LuaChunk.Parse(bytes!);
+		AssertThat(bytes != null && old != null).OverrideFailureMessage($"does not compile: {why} {oldWhy}").IsTrue();
 		string[] lines = text.Split('\n');
 		int LineOf(string needle) => Array.FindIndex(lines, l => l.Contains(needle, StringComparison.Ordinal)) + 1;
-
-		LuaProto? run = LuaChunk.ProtoAtLine(main, LineOf("function Refii.run_as_player(p, fn, ...)"));
-		AssertThat(run != null).OverrideFailureMessage("Refii.run_as_player not found").IsTrue();
-		AssertThat(run!.Nups).IsEqual(3);
-		if (run.Upvalues.Length == 3)
+		LuaProto? kept = LuaChunk.ProtoAtLine(LuaChunk.Parse(bytes!), LineOf("function Refii._run_as_player_frames(p, fn, ...)"));
+		LuaProto? was = LuaChunk.ProtoAtLine(LuaChunk.Parse(old!), 4);
+		AssertThat(kept != null && was != null).OverrideFailureMessage("a body was not found").IsTrue();
+		AssertThat(kept!.Code).IsEqual(was!.Code);
+		AssertThat(kept.Constants.Select(c => c?.ToString() ?? "nil").ToArray()).IsEqual(was.Constants.Select(c => c?.ToString() ?? "nil").ToArray());
+		AssertThat(kept.Nups).IsEqual(3);
+		if (kept.Upvalues.Length == 3)
 		{
-			AssertThat(run.Upvalues.OrderBy(u => u, StringComparer.Ordinal).ToArray())
-				.IsEqual(new[] { "ActingKey", "Leave", "WrapHeroes" });
-		}
-
-		// The upvalue chain under the frame: WrapHeroes holds Acting (its two hero wrappers ask it), Acting
-		// holds ActingKey, and the rest hold nothing — every link a function of this list.
-		foreach ((string local, int nups, string[] names) in new[]
-		{
-			("local function WrapHeroes()", 1, new[] { "Acting" }),
-			("local function Acting()", 1, new[] { "ActingKey" }),
-			("local function ActingKey()", 0, Array.Empty<string>()),
-			("local function Leave(key, before, ...)", 0, Array.Empty<string>()),
-		})
-		{
-			LuaProto? proto = LuaChunk.ProtoAtLine(main, LineOf(local));
-			AssertThat(proto != null).OverrideFailureMessage(local + " not found").IsTrue();
-			AssertThat(proto!.Nups).OverrideFailureMessage(local).IsEqual(nups);
-			if (proto.Upvalues.Length == nups)
-			{
-				AssertThat(proto.Upvalues).OverrideFailureMessage(local).IsEqual(names);
-			}
+			AssertThat(kept.Upvalues).IsEqual(new[] { "WrapHeroes", "ActingKey", "Leave" });
 		}
 	}
 

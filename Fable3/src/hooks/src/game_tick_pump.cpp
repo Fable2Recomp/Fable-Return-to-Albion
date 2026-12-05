@@ -221,6 +221,11 @@ void DrainPostedActions(PPCContext& ctx, uint8_t* base) {
       refii::fable3::AnswerInteractionInput(ctx, base, name);
       continue;
     }
+    if (std::strncmp(name, refii::fable3::kInteractionStickAction,
+                     sizeof(refii::fable3::kInteractionStickAction) - 1u) == 0) {
+      refii::fable3::AnswerInteractionStick(name);
+      continue;
+    }
     if (std::strncmp(name, refii::fable3::kRealEstateAction, sizeof(refii::fable3::kRealEstateAction) - 1u) == 0) {
       refii::fable3::AnswerRealEstateRow(ctx, base, name);
       continue;

@@ -901,6 +901,28 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiNetGamerCard(char* out, uint32_t capacity) {
 #endif
 }
 
+extern "C" uint32_t RefiiPlayerPageRequest(uint32_t* kind, uint32_t* user);
+
+/// THE GUIDE PLAYER PAGE THE GUEST ASKED FOR (rexglue shadow xam_ui.cpp: Fable III's friends channel
+/// rows), as one record: `request \t kind \t user`. `request` counts the asks this run, so the shell acts
+/// on one it has not answered; 0 when the guest has asked for none. kind: 1 the game-invite picker
+/// (XamShowGameInviteUI), 2 the joinable sessions (XamShowCommunitySessionsUI), 3 the party
+/// (XamShowPartyUI); user: the user index the guest passed.
+REFII_HOST_ABI_EXPORT uint32_t RefiiNetPlayerPage(char* out, uint32_t capacity) {
+    uint32_t kind = 0u;
+    uint32_t user = 0u;
+    const uint32_t request = RefiiPlayerPageRequest(&kind, &user);
+    if (request == 0u) {
+        return 0;
+    }
+
+    std::string row;
+    FieldNum(row, request, '\t');
+    FieldNum(row, kind, '\t');
+    FieldNum(row, user, '\n');
+    return Emit(row, out, capacity);
+}
+
 /// Sends a friend request to a `REXN-…` code. The code carries the peer's own display name, so
 /// the shell can show who it is about to add before committing.
 REFII_HOST_ABI_EXPORT int RefiiNetAddFriendByCode(const char* code, const char* note) {
@@ -945,6 +967,7 @@ const char* PeerActionName(int action) {
         case 4: return "decline invite";
         case 5: return "invite";
         case 6: return "join";
+        case 7: return "ask to join";
         default: return "unknown action";
     }
 }
@@ -969,6 +992,17 @@ int PeerActionRun(const char* peer_text, int action, const char*& why) {
         case 2: net->FriendRemove(peer); return 1;
         case 4: net->DeclineInvite(peer); return 1;
         case 5: net->SendInvite(peer); return 1;
+        case 7: {
+            // ALREADY IN THEIR GAME: the same test as action 6's refusal; nothing is sent, and 2 tells
+            // the shell why (`NetBridge.AlreadyInTheirGame`).
+            if (std::optional<rex::net::RexNet::AcceptedInvite> joined = net->accepted_invite();
+                joined.has_value() && GuestAlreadyJoined(net, peer, joined->session_id)) {
+                why = "the guest is already in their session; nothing sent";
+                return 2;
+            }
+            net->AskToJoin(peer);
+            return 1;
+        }
 
         case 3: {
             // The pending invite carries the session id the arm needs, so it is looked up
@@ -1083,7 +1117,10 @@ int PeerActionRun(const char* peer_text, int action, const char*& why) {
 
 /// `action`: 0 accept request, 1 dismiss request, 2 remove friend, 3 accept invite,
 /// 4 decline invite, 5 invite this peer to our session, 6 join this peer's session (a friend's
-/// from their presence, anyone else's from the shard beat their orb rides on).
+/// from their presence, anyone else's from the shard beat their orb rides on), 7 ask this peer to
+/// invite us (their yes is an invite the node accepts for us; 5 answers a peer's ask yes, 4 no).
+///
+/// Returns 1 done, 0 refused; 7 returns 2 when the guest is already in that peer's session (nothing sent).
 ///
 /// 3 AND 6 GO THROUGH `AcceptInvite`, NOT `InviteReply`. Only `AcceptInvite` arms
 /// `pending_accept_`; `InviteReply` just answers the sender. Without the arm, the session
@@ -1096,7 +1133,7 @@ REFII_HOST_ABI_EXPORT int RefiiNetPeerAction(const char* peer_text, int action) 
     const char* why = "";
     const int done = PeerActionRun(peer_text, action, why);
     REXLOG_INFO("RefiiNetPeerAction: {} {} — {}{}{}", PeerActionName(action),
-                peer_text != nullptr && peer_text[0] != '\0' ? peer_text : "(no peer)", done != 0 ? "done" : "refused",
+                peer_text != nullptr && peer_text[0] != '\0' ? peer_text : "(no peer)", done == 1 ? "done" : "refused",
                 why[0] != '\0' ? ": " : "", why);
     return done;
 }

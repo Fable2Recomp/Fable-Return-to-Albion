@@ -41,6 +41,19 @@ public partial class Fable3StatedScreen : Fable3ListScreen
 	protected override bool Framed => Fable3ScreenFrames.FrameOf(_root) is not null;
 
 	/// <summary>
+	/// An owned screen's prompts in the glyphs of the player its own handler takes presses from
+	/// (<see cref="Fable3BoxAnswers.TakesPlayer"/>: the stats box, the quest summary and the chat their stated
+	/// `@Screen.Owner`); a screen either player answers, or player one alone, keeps the shared set. The screen
+	/// itself stays on the whole window: the box manager is the game's one (`*(*(GUI+0x1C)+0x30)`,
+	/// display_box_hooks.cpp), and the 360 shows its screens over the one screen.
+	/// </summary>
+	protected override int GlyphPlayer =>
+		_root is { } root && Fable3BoxAnswers.OwnsScreen(root)
+			? Fable3ActingPlayer.OnlyTaker(player =>
+				Fable3BoxAnswers.TakesPlayer(root, Fable3ScreenStatements.Of(Fable3ScreenBoxes.ScreenBox), player))
+			: Fable3ActingPlayer.One;
+
+	/// <summary>
 	/// The save menu's rows are choices, centred as the Options box centres its save section's
 	/// (`Sections.SaveManagement.SelectionText.*`, halign 1 at x 0); its own `SaveMenu.bgf` ships
 	/// in no build. The other box screens keep their rows left.

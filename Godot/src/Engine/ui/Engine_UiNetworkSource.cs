@@ -234,13 +234,22 @@ public static class Engine_UiNetworkSource
 		foreach (NetBridge.Friend friend in FriendList())
 		{
 			string name = friend.DisplayName.Length == 0 ? Named(friend.PeerId) : friend.DisplayName;
+			// IN THE OTHER GAME: shown in it (friends are shared by both titles), never offered as joinable.
 			string state = Engine_UiNetworkWords.FriendState(
-				friend.Joinable, friend.Online, friend.TitleName, friend.Status);
+				friend.Joinable || OtherGame(friend), friend.Online, friend.TitleName, friend.Status, Heard(friend));
 
+			// A ASKS TO JOIN; the host's player answers. Never a direct join (the user, 2026-12-05).
 			rows.Add(Row(
 				$"friend:{friend.PeerId}",
 				$"{name} — {state}",
-				$"{CommandPrefix}join:{friend.PeerId}",
+				$"{CommandPrefix}ask:{friend.PeerId}",
+				ghosted: !friend.Online));
+
+			// THE OTHER DIRECTION: the host offers. The friend gets the toast and an Invitations row.
+			rows.Add(Row(
+				$"invitefriend:{friend.PeerId}",
+				Words("REFII_MP_INVITE_TO_GAME"),
+				$"{CommandPrefix}invite:{friend.PeerId}",
 				ghosted: !friend.Online));
 		}
 
@@ -254,6 +263,8 @@ public static class Engine_UiNetworkSource
 
 	private static IReadOnlyList<Engine_UiMenuSources.Row> BuildRequests()
 	{
+		PollNode(Godot.Time.GetTicksMsec());
+
 		// DECLINES ARRIVE HERE, on the same refresh that re-reads the requests: the node
 		// drains them on read, so this is the one place that takes them, and the add row's
 		// page is where they are said.
@@ -264,20 +275,6 @@ public static class Engine_UiNetworkSource
 				: Named(peer);
 			// "Sent" was the node taking it; this is the other side's acknowledgement.
 			_declinedSays = Words("REFII_MP_REQUEST_REACHED", who);
-		}
-
-		foreach (NetBridge.Notice notice in NetBridge.Notices())
-		{
-			string who = _sentNames.TryGetValue(notice.PeerId, out string? name) && name.Length != 0
-				? name
-				: Named(notice.PeerId);
-			_declinedSays = notice.Kind switch
-			{
-				NetBridge.Notice.InviteFailed => Words("REFII_MP_INVITE_UNDELIVERED", who),
-				NetBridge.Notice.JoinTimedOut => Words("REFII_MP_JOIN_UNANSWERED", who),
-				// The node's own message is drawn as it gave it.
-				_ => notice.Message.Length == 0 ? Words("REFII_MP_NET_ERROR") : notice.Message,
-			};
 		}
 
 		foreach (string peer in NetBridge.Declined())
@@ -331,12 +328,26 @@ public static class Engine_UiNetworkSource
 	private static IReadOnlyList<Engine_UiMenuSources.Row> BuildInvites()
 	{
 		var rows = new List<Engine_UiMenuSources.Row>();
+
+		// ASKS TO JOIN OUR GAME, newest news first in the player's eye: A lets them in (our invite, which
+		// their node accepts), the row under it turns them down.
+		PollNode(Godot.Time.GetTicksMsec());
+		foreach ((string peer, ulong _) in Engine_UiJoinAsks.Incoming(Godot.Time.GetTicksMsec()))
+		{
+			rows.Add(Row(
+				$"joinreq:{peer}", Words("REFII_MP_WANTS_TO_JOIN", Named(peer)), $"{CommandPrefix}ask-allow:{peer}"));
+			rows.Add(Row(
+				$"joinreqno:{peer}", Words("REFII_MP_DECLINE"), $"{CommandPrefix}ask-deny:{peer}"));
+		}
+
 		foreach (NetBridge.Invite invite in NetBridge.Invites())
 		{
 			rows.Add(Row(
 				$"invite:{invite.PeerId}",
 				Words("REFII_MP_INVITED_YOU", Named(invite.PeerId)),
 				$"{CommandPrefix}accept-invite:{invite.PeerId}"));
+			rows.Add(Row(
+				$"invitedeny:{invite.PeerId}", Words("REFII_MP_DECLINE"), $"{CommandPrefix}decline-invite:{invite.PeerId}"));
 		}
 
 
@@ -373,7 +384,7 @@ public static class Engine_UiNetworkSource
 			rows.Add(Row(
 				$"game:{friend.PeerId}",
 				Words("REFII_MP_GAME_OF", name),
-				$"{CommandPrefix}join:{friend.PeerId}"));
+				$"{CommandPrefix}ask:{friend.PeerId}"));
 		}
 
 		foreach (NetBridge.Session session in Found)
@@ -386,7 +397,7 @@ public static class Engine_UiNetworkSource
 			rows.Add(Row(
 				$"game:{session.HostPeerId}",
 				Engine_UiNetworkWords.PublicGameRow(Named(session.HostPeerId), session.SlotsOpen, session.SlotsTotal),
-				$"{CommandPrefix}join:{session.HostPeerId}",
+				$"{CommandPrefix}ask:{session.HostPeerId}",
 				ghosted: session.SlotsOpen == 0));
 		}
 
@@ -454,21 +465,21 @@ public static class Engine_UiNetworkSource
 	private static IReadOnlyList<Engine_UiMenuSources.Row> BuildHosting()
 	{
 		var rows = new List<Engine_UiMenuSources.Row>();
-		if (NetBridge.HostState() is not { } state)
+		if (NetBridge.HostState() is null)
 		{
 			Placeholder(rows, "hosting", Words("REFII_MP_HOSTING_OFF"));
 			return rows;
 		}
 
-		// GHOSTED WHEN NOT HOSTING, because the byte is read only while a session is up: the
-		// admit test checks hosting FIRST and refuses before it ever looks at joinable.
+		// GHOSTED WHEN NOT HOSTING: who may ask means nothing without a session to let them into.
 		// FABLE 3'S JOIN OPTIONS: Anyone, Invites only, No one — A steps to the next.
 		Engine_UiJoinRequests.JoinMode mode = Engine_UiJoinRequests.Mode;
+		bool hosting = HostsSession;
 		rows.Add(Row(
 			"host:joinable",
-			Engine_UiNetworkWords.WhoCanJoin((int)mode, state.Hosting),
+			Engine_UiNetworkWords.WhoCanJoin((int)mode, hosting),
 			$"{CommandPrefix}joinmode:{(((int)mode + 1) % 3).ToString(System.Globalization.CultureInfo.InvariantCulture)}",
-			ghosted: !state.Hosting));
+			ghosted: !hosting));
 
 		// FABLE 3'S ORB STATUS AND ORB EMOTES, over presence: what this player is here for, said to
 		// everyone who sees them, and a greeting sent to all of them.
@@ -551,8 +562,13 @@ public static class Engine_UiNetworkSource
 						continue;
 					}
 
-					return Engine_UiNetworkWords.FriendPage(
-						friend.Joinable, friend.Online, friend.TitleName, friend.Status);
+					if (OtherGameLine(peer) is { } other)
+					{
+						return other;
+					}
+
+					return WithAsk(peer, Engine_UiNetworkWords.FriendPage(
+						friend.Joinable, friend.Online, friend.TitleName, friend.Status, Heard(friend)));
 				}
 
 				// A game row can name a stranger's session off the last search.
@@ -560,8 +576,8 @@ public static class Engine_UiNetworkSource
 				{
 					if (session.HostPeerId == peer)
 					{
-						return Engine_UiNetworkWords.PublicGamePage(
-							session.SlotsOpen, session.SlotsTotal, session.RequiresInvite);
+						return WithAsk(peer, Engine_UiNetworkWords.PublicGamePage(
+							session.SlotsOpen, session.SlotsTotal, session.RequiresInvite));
 					}
 				}
 
@@ -590,6 +606,20 @@ public static class Engine_UiNetworkSource
 			case "invite":
 				return Words("REFII_MP_ABOUT_INVITE");
 
+			case "invitedeny":
+				return Words("REFII_MP_ABOUT_INVITE_DENY", Named(peer));
+
+			case "joinreq":
+				return Engine_UiJoinAsks.IsAsking(peer, Godot.Time.GetTicksMsec())
+					? Words("REFII_MP_ABOUT_JOINREQ")
+					: Words("REFII_MP_ASK_GONE");
+
+			case "joinreqno":
+				return Words("REFII_MP_ABOUT_JOINREQ_NO");
+
+			case "invitefriend":
+				return Words("REFII_MP_ABOUT_INVITE_FRIEND", Named(peer));
+
 			case "mod":
 				// THE AUTHOR'S OWN WORDS, from the package's mod.toml — each `{KEY}` in them resolved
 				// from the mod's text, as the row's title is (BuildMods); only the credit line is ours.
@@ -616,6 +646,370 @@ public static class Engine_UiNetworkSource
 
 			default:
 				return string.Empty;
+		}
+	}
+
+	/// <summary>
+	/// Whether a friend's presence has reached us (<see cref="Engine_UiNetworkWords.FriendStateKey"/>): the node
+	/// fills the title and state from a presence record and leaves both zero until one arrives.
+	/// </summary>
+	private static bool Heard(NetBridge.Friend friend) => friend.PresenceState != 0 || friend.TitleId != 0u;
+
+	/// <summary>
+	/// Whether <paramref name="peer"/> is in a game we could ask to join: a friend whose presence states a
+	/// session, or a host the last search found.
+	/// </summary>
+	public static bool IsHosting(string peer)
+	{
+		foreach (NetBridge.Friend friend in FriendList())
+		{
+			if (friend.PeerId == peer)
+			{
+				return friend.Joinable;
+			}
+		}
+
+		return Found.Exists(session => session.HostPeerId == peer);
+	}
+
+	/// <summary>A friend whose presence states the other title (<see cref="Engine_UiJoinAsks.OtherGame"/>).</summary>
+	private static bool OtherGame(NetBridge.Friend friend) =>
+		Engine_UiJoinAsks.OtherGame(friend.TitleId, Refii.Core.Engine_Title.Active.TitleId);
+
+	/// <summary>
+	/// The plain line for a friend playing the OTHER title ("… is playing Fable III, a different game …"), or null when
+	/// they are not: no ask and no invitation is sent to them. Their game is named as their presence names it.
+	/// </summary>
+	public static string? OtherGameLine(string peer)
+	{
+		foreach (NetBridge.Friend friend in FriendList())
+		{
+			if (friend.PeerId != peer || !OtherGame(friend))
+			{
+				continue;
+			}
+
+			string game = friend.TitleName.Length != 0 ? friend.TitleName
+				: System.Linq.Enumerable.FirstOrDefault(Refii.Core.Engine_Title.All, t => t.TitleId == friend.TitleId)?.Name
+					?? friend.TitleId.ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
+			return Words("REFII_MP_OTHER_GAME", Named(peer), game);
+		}
+
+		return null;
+	}
+
+	/// <summary>The name <paramref name="peer"/> is shown by (RexNet's naming rule).</summary>
+	public static string NameOf(string peer) => Named(peer);
+
+	/// <summary>
+	/// This game hosts a session: the guest's own <c>XSessionCreate</c> as host, not yet deleted (the node's
+	/// session id). NOT the net context's +0xF3: that is the open state last pushed by <c>XSessionModify</c>
+	/// (<c>sub_8232CCB8</c>), cleared when a session is deleted (<c>sub_822CF660</c>) and set again from +0xF5 only
+	/// by the play tick (<c>CGameModePlayGame_p_vf6</c>), so it reads 0 while the pause book stands over a
+	/// re-created session.
+	/// </summary>
+	public static bool HostsSession => NetBridge.OwnSessionId() is not null;
+
+	/// <summary>A partner is already in this game, online or on the couch: no second one is let in.</summary>
+	private static bool PartnerIn =>
+		Refii.Core.Engine_TitleGame.Active is { } game && (game.PeerJoined || game.LocalCoop);
+
+	/// <summary>
+	/// The host's yes to an ask, for every title: our invite, which the asker's node accepts by itself. The key of
+	/// the line to say (its argument is the asker's name). Refused, the ask kept, with no session or a partner in.
+	/// </summary>
+	public static string LetIn(string peer, ulong nowMs)
+	{
+		string said;
+		if (!Engine_UiJoinAsks.IsAsking(peer, nowMs))
+		{
+			said = "REFII_MP_ASK_GONE";
+		}
+		else if (!HostsSession)
+		{
+			said = "REFII_MP_LET_IN_NOT_HOSTING";
+		}
+		else if (PartnerIn)
+		{
+			said = "REFII_MP_LET_IN_FULL";
+		}
+		else if (NetBridge.PeerAction(peer, NetBridge.Act.Invite))
+		{
+			Engine_UiJoinAsks.Answered(peer);
+			said = "REFII_MP_LET_IN";
+		}
+		else
+		{
+			said = "REFII_MP_ASK_NOT_SENT";
+		}
+
+		Invalidate();
+		return said;
+	}
+
+	/// <summary>The host's no to an ask: a declining reply, which the asker is told. The key of the line to say.</summary>
+	public static string TurnDown(string peer, ulong nowMs)
+	{
+		bool answered = Engine_UiJoinAsks.IsAsking(peer, nowMs) && NetBridge.PeerAction(peer, NetBridge.Act.DeclineInvite);
+		Engine_UiJoinAsks.Answered(peer);
+		Invalidate();
+		return answered ? "REFII_MP_ASK_TURNED_DOWN" : "REFII_MP_ASK_GONE";
+	}
+
+	/// <summary>A friend request accepted. The key of the line to say.</summary>
+	public static string AcceptRequest(string peer) =>
+		NetBridge.PeerAction(peer, NetBridge.Act.AcceptRequest) ? "REFII_MP_REQUEST_ACCEPTED" : "REFII_MP_REQUEST_NOT_ACCEPTED";
+
+	/// <summary>A friend request dismissed. The key of the line to say.</summary>
+	public static string DismissRequest(string peer) =>
+		NetBridge.PeerAction(peer, NetBridge.Act.DismissRequest) ? "REFII_MP_REQUEST_DISMISSED" : "REFII_MP_REQUEST_NOT_DISMISSED";
+
+	/// <summary>An invitation accepted: the join is armed and the game joins when the host is ready. The key of the line.</summary>
+	public static string AcceptInvite(string peer) =>
+		NetBridge.PeerAction(peer, NetBridge.Act.AcceptInvite) ? "REFII_MP_INVITE_ACCEPTED" : "REFII_MP_INVITE_NOT_ACCEPTED";
+
+	/// <summary>An invitation turned down; the host is told. The key of the line to say.</summary>
+	public static string DeclineInvite(string peer)
+	{
+		bool standing = false;
+		foreach (NetBridge.Invite invite in NetBridge.Invites())
+		{
+			standing |= invite.PeerId == peer;
+		}
+
+		bool done = standing && NetBridge.PeerAction(peer, NetBridge.Act.DeclineInvite);
+		Invalidate();
+		return done ? "REFII_MP_INVITE_DECLINED" : "REFII_MP_INVITE_GONE";
+	}
+
+	/// <summary>
+	/// A row of the answering lists (an ask, an invitation, a friend request) answered, for a title whose page
+	/// takes the rows as they are: the line to say, or null when the row is not one of these.
+	/// </summary>
+	public static string? AnswerRow(string command, ulong nowMs)
+	{
+		if (!command.StartsWith(CommandPrefix, System.StringComparison.Ordinal))
+		{
+			return null;
+		}
+
+		string rest = command[CommandPrefix.Length..];
+		int colon = rest.IndexOf(':');
+		if (colon < 0)
+		{
+			return null;
+		}
+
+		string verb = rest[..colon];
+		string peer = rest[(colon + 1)..];
+		string? key = verb switch
+		{
+			"ask-allow" => LetIn(peer, nowMs),
+			"ask-deny" => TurnDown(peer, nowMs),
+			"accept-invite" => AcceptInvite(peer),
+			"decline-invite" => DeclineInvite(peer),
+			"accept" => AcceptRequest(peer),
+			"dismiss" => DismissRequest(peer),
+			_ => null,
+		};
+		if (key is null)
+		{
+			return null;
+		}
+
+		Invalidate();
+		return Outcome(key, peer);
+	}
+
+	/// <summary>
+	/// The answers after which the answered row leaves its list (the ask, invitation or request is gone), so a line
+	/// keyed to that row would never be seen: these are toasted instead.
+	/// </summary>
+	private static readonly HashSet<string> RowLeaves = new(System.StringComparer.Ordinal)
+	{
+		"REFII_MP_LET_IN", "REFII_MP_ASK_TURNED_DOWN", "REFII_MP_ASK_GONE",
+		"REFII_MP_INVITE_ACCEPTED", "REFII_MP_INVITE_DECLINED", "REFII_MP_INVITE_GONE",
+		"REFII_MP_REQUEST_ACCEPTED", "REFII_MP_REQUEST_DISMISSED",
+	};
+
+	/// <summary>
+	/// Where an answer's outcome is said, for every title: when the answered row leaves the list, on the toast (and
+	/// the page line is empty); otherwise the line for the row's page, which still stands. The line's first paragraph
+	/// is the toast's headline, the rest its detail.
+	/// </summary>
+	public static string Outcome(string key, string peer)
+	{
+		string line = Words(key, Named(peer));
+		if (!RowLeaves.Contains(key))
+		{
+			return line;
+		}
+
+		int split = line.IndexOf("\n\n", System.StringComparison.Ordinal);
+		_toasts.Add(split < 0 ? (line, string.Empty) : (line[..split], line[(split + 2)..]));
+		return string.Empty;
+	}
+
+	/// <summary>
+	/// Our ask to join <paramref name="peer"/>'s game, for every title: null when it was sent (the page then says
+	/// what became of it), else the key of the line to say. Nothing is sent to the host we are already playing with.
+	/// </summary>
+	public static string? AskToJoin(string peer, ulong nowMs)
+	{
+		int code = NetBridge.PeerActionCode(peer, NetBridge.Act.AskToJoin);
+		if (code == 1)
+		{
+			Engine_UiJoinAsks.Sent(peer, nowMs);
+			Invalidate();
+			return null;
+		}
+
+		return code == NetBridge.AlreadyInTheirGame ? "REFII_MP_ASK_ALREADY_IN" : "REFII_MP_ASK_NOT_SENT";
+	}
+
+	/// <summary>The host offers: an invite to <paramref name="peer"/>. The key of the line to say.</summary>
+	public static string InviteFriend(string peer) =>
+		!HostsSession ? "REFII_MP_INVITE_NOT_HOSTING"
+		: PartnerIn ? "REFII_MP_LET_IN_FULL"
+		: NetBridge.PeerAction(peer, NetBridge.Act.Invite) ? "REFII_MP_INVITE_SENT"
+		: "REFII_MP_INVITE_NOT_SENT";
+
+	/// <summary>A friend's or game's page, with what became of our ask to join them under it.</summary>
+	private static string WithAsk(string peer, string page)
+	{
+		string ask = Engine_UiNetworkWords.AskLine(Engine_UiJoinAsks.State(peer, Godot.Time.GetTicksMsec()), Named(peer));
+		return ask.Length == 0 ? page : $"{page}\n\n{ask}";
+	}
+
+	/// <summary>Toasts waiting for the toast: an ask to join our game, an invitation to someone else's.</summary>
+	private static readonly List<(string Headline, string Detail)> _toasts = new();
+
+	/// <summary>Peers whose invitation was already announced, so a standing one is toasted once.</summary>
+	private static HashSet<string> _invitesSeen = new();
+
+	/// <summary>The toasts due since the last call, oldest first.</summary>
+	/// <summary>
+	/// Where the player answers an ask or an invitation, said under its toast: the own-words key, or null for a
+	/// title with no such place yet (the toast then only announces).
+	/// </summary>
+	public static string? AnswerKey { get; set; } = "REFII_MP_TOAST_ANSWER";
+
+	private static string AnswerLine() => AnswerKey is { } key ? Words(key) : string.Empty;
+
+	/// <summary>
+	/// The title tells an arriving invitation in its own way (Fable 3: its box, <c>Fable3PlayerPages</c>), so no
+	/// toast is added for it: one notice per invitation.
+	/// </summary>
+	public static bool TitleTellsInvites { get; set; }
+
+	public static List<(string Headline, string Detail)> TakeToasts()
+	{
+		var due = new List<(string Headline, string Detail)>(_toasts);
+		_toasts.Clear();
+		return due;
+	}
+
+	/// <summary>
+	/// Takes the node's news: every notice (the node drains them, so this is their ONE reader) and the
+	/// invitations standing now. Called on the UI's half-second clock wherever the player is — the title, a
+	/// menu, the world — and by the lists that show the results, so an ask is listed and toasted whether or
+	/// not the Multiplayer book is open.
+	/// </summary>
+	private static bool IsFriend(string peer)
+	{
+		foreach (NetBridge.Friend friend in NetBridge.Friends())
+		{
+			if (friend.PeerId == peer)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public static void PollNode(ulong nowMs)
+	{
+		bool moved = false;
+		foreach (NetBridge.Notice notice in NetBridge.Notices())
+		{
+			string peer = notice.PeerId;
+			switch (notice.Kind)
+			{
+				case NetBridge.Notice.JoinAsked:
+					// THE JOIN OPTION SAYS WHO MAY ASK: "No one" turns every ask down as it arrives,
+					// "Invites only" every ask that is not from a friend. Whatever is let through still
+					// waits for the player's answer in Invitations.
+					if (!Engine_UiJoinAsks.MayAsk(Engine_UiJoinRequests.Mode, IsFriend(peer)))
+					{
+						NetBridge.PeerAction(peer, NetBridge.Act.DeclineInvite);
+						break;
+					}
+
+					if (Engine_UiJoinAsks.Arrived(peer, nowMs))
+					{
+						_toasts.Add((Words("REFII_MP_WANTS_TO_JOIN", Named(peer)), AnswerLine()));
+					}
+
+					moved = true;
+					break;
+
+				case NetBridge.Notice.AskDeclined:
+					if (Engine_UiJoinAsks.Heard(peer, Engine_UiJoinAsks.Outcome.Declined, nowMs))
+					{
+						_toasts.Add((Words("REFII_MP_ASK_DECLINED", Named(peer)), string.Empty));
+						moved = true;
+					}
+
+					break;
+
+				case NetBridge.Notice.InviteDeclined:
+					// Said as an ask's no is said to the asker: the Decline row's page promises the host is told.
+					_toasts.Add((Words("REFII_MP_INVITE_WAS_DECLINED", Named(peer)), string.Empty));
+					break;
+
+				case NetBridge.Notice.AskAccepted:
+					moved |= Engine_UiJoinAsks.Heard(peer, Engine_UiJoinAsks.Outcome.Accepted, nowMs);
+					break;
+
+				case NetBridge.Notice.InviteFailed when Engine_UiJoinAsks.IsWaiting(peer, nowMs):
+					Engine_UiJoinAsks.Heard(peer, Engine_UiJoinAsks.Outcome.Undelivered, nowMs);
+					_toasts.Add((Words("REFII_MP_ASK_UNDELIVERED", Named(peer)), string.Empty));
+					moved = true;
+					break;
+
+				default:
+				{
+					// The rest is said on the add row's page, as it always was.
+					string who = _sentNames.TryGetValue(peer, out string? name) && name.Length != 0 ? name : Named(peer);
+					_declinedSays = notice.Kind switch
+					{
+						NetBridge.Notice.InviteFailed => Words("REFII_MP_INVITE_UNDELIVERED", who),
+						NetBridge.Notice.JoinTimedOut => Words("REFII_MP_JOIN_UNANSWERED", who),
+						// The node's own message is drawn as it gave it.
+						_ => notice.Message.Length == 0 ? Words("REFII_MP_NET_ERROR") : notice.Message,
+					};
+					break;
+				}
+			}
+		}
+
+		var standing = new HashSet<string>();
+		foreach (NetBridge.Invite invite in NetBridge.Invites())
+		{
+			standing.Add(invite.PeerId);
+			if (!_invitesSeen.Contains(invite.PeerId) && !TitleTellsInvites)
+			{
+				_toasts.Add((Words("REFII_MP_INVITED_YOU", Named(invite.PeerId)), AnswerLine()));
+				moved = true;
+			}
+		}
+
+		moved |= !standing.SetEquals(_invitesSeen);
+		_invitesSeen = standing;
+		if (moved)
+		{
+			Invalidate();
 		}
 	}
 
@@ -784,7 +1178,8 @@ public static class Engine_UiNetworkSource
 	/// The name a peer is shown by (RexNet §17.3.7–§17.3.8): a friend's own name, anyone else's
 	/// pseudonym, the same on every observer. The id's tail only when the node cannot say.
 	/// </summary>
-	private static string Named(string peerId) => NetBridge.PeerName(peerId) ?? Short(peerId);
+	/// <summary>A peer as the book names it: RexNet's name for them, else the end of their peer id.</summary>
+	public static string Named(string peerId) => NetBridge.PeerName(peerId) ?? Short(peerId);
 
 	/// <summary>
 	/// One of our own lines (<see cref="Refii.Text.Engine_OwnWords"/>; the keys are listed in

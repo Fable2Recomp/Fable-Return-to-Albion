@@ -225,6 +225,7 @@ public static class Fable3UiStatements
 			$"side panel kind {(int)call.Argument(0).Number}"));
 
 		Add("@Hud.Lines", Lines);
+		Add("@Hud.Text", call => Fable3HudRegistry.StateText(Fable3Elements.Parse(call.Argument(0).Text), call.Argument(1).Text));
 		Add("@TopBox.Post", call => TopBoxPost(ParseMessage(call)));
 		Add("@TopBox.Remove", call => TopBoxRemove(Fable3Elements.Parse(call.Argument(0).Text)));
 		Add("@TopBox.Clear", _ => TopBoxClear());

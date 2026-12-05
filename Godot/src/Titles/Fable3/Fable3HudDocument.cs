@@ -529,18 +529,44 @@ public sealed partial class Fable3HudDocument
 	/// <summary>
 	/// Each couch player's HUD in their own half while the views are split: player one's view in player
 	/// one's seat, player two's (built once) in theirs; the whole window otherwise, player two's held hidden.
-	/// Only `hud.bgf` is seated — the interaction mode, the end screens and the box frames are the menus
-	/// of the one screen, drawn whole as the original draws them.
+	/// The interaction mode's document is ONE player's: the guest runs its one mode for one hero at a time
+	/// (<see cref="Fable3InteractionOwner"/>), so the whole document stands in that player's half — the shop's
+	/// item card, the buttons and the bars — in that player's glyphs. The end screens and the box frames are
+	/// the menus of the one screen, drawn whole as the original draws them.
 	/// </summary>
 	private void SeatPlayers(Vector2 window)
 	{
-		if (View is null || Document != Fable3Elements.HudDocument)
+		if (View is null)
 		{
 			return;
 		}
 
 		bool split = Refii.Core.Engine_Views.Split;
+		if (Document == Fable3Elements.InteractionDocument)
+		{
+			View.SeatOwnsAll = true;
+			View.SeatOwner = Fable3InteractionOwner.Player == Fable3ActingPlayer.Two ? Fable3ActingPlayer.Two : Fable3ActingPlayer.One;
+			View.Seat = Fable3InteractionOwner.SeatOf(Fable3InteractionOwner.Player, split);
+			return;
+		}
+
+		if (Document != Fable3Elements.HudDocument)
+		{
+			return;
+		}
+
+		// A host page over the world (the joining player's hero choice, the achievements, a player's card) is
+		// Godot's own screen: the HUD is held hidden while it is up, as under the guest's own screens (the
+		// Options' show states the HUD root hidden), so the page's title never stands on the TopBox's hint.
+		bool held = Fable3HostSurface.AnyUp;
 		View.Seat = split ? Engine_UiSeats.Seat.PlayerOne : Engine_UiSeats.Seat.Whole;
+		View.Suppressed = held;
+		if (held && View.Visible)
+		{
+			// The joining player's hero choice holds the guest: no guest frame, so no walk restates the view.
+			View.Visible = false;
+		}
+
 		if (split && ViewTwo is null)
 		{
 			BuildViewTwo();
@@ -554,8 +580,8 @@ public sealed partial class Fable3HudDocument
 		}
 
 		ViewTwo.Window = window;
-		ViewTwo.Suppressed = !split;
-		ViewTwo.Visible = split;
+		ViewTwo.Suppressed = !split || held;
+		ViewTwo.Visible = split && !held;
 		Node.ProcessModeEnum mode = split ? Node.ProcessModeEnum.Inherit : Node.ProcessModeEnum.Disabled;
 		if (ViewTwo.ProcessMode != mode)
 		{

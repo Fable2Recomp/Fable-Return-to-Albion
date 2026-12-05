@@ -89,6 +89,8 @@ constexpr Owned kOwned[] = {
     {0x1Eu, 27},  // QuestSummary.bgf, CQuestSummaryBox: header by token, the rows' texts stated (owned_screen_texts.cpp)
     {0x1Au, -1},  // ChatChannel.bgf, COrbChatBox: Show and Update replaced (display_box_stubs.cpp)
     {0x1Du, -1},  // KingsSchedule.bgf, CKingsScheduleBox: Show replaced (display_box_stubs.cpp)
+    {0x06u, -1},  // QuestCompletion.bgf, the epilogue: entered without it (end_screen_hooks.cpp's two midasm)
+    {0x08u, -1},  // CreditsScreen.bgf, the credits: the roll's update replaced, it ends itself (end_screen_hooks.cpp)
 };
 
 const Owned* OwnedId(uint32_t id) {

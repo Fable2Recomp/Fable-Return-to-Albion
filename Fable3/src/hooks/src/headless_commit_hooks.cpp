@@ -40,10 +40,7 @@
 //   HUD icon      the pooled icon's slot 3 sub_82B86CF8(icon, title, opinion): `Contents.Title`
 //                 (slot+16, 0x82B86D14) 0x82B86D34 r11, r4; `Contents.Opinion` (slot+12, 0x82B86D54)
 //                 0x82B86D74 r11, r29 (`mr r29,r5` 0x82B86D0C)
-//   credits       the roll's init sub_82B74BA8 0x82B74E18 r31, r1+0x50; its tick sub_82B74F98
-//                 0x82B750B0 r30, r1+0x50 (the empty line past the end) and 0x82B75068 r30 —
-//                 the next line, `*(roll+0x1C) + 4 * roll+0x14` (0x82B75080..0x82B75088), r31 the
-//                 roll and r11 its index (0x82B75040).
+//   (credits: the roll is replaced and states its lines and positions, end_screen_hooks.cpp)
 //   mini-game     the counter sub_82716470 (bar, player, text): `Bar.Elements.Text.Counter<n>.Counter.
 //   counter       Text` (dword_8359ACD8 joined 0x82716504, resolved 0x8271650C) 0x82716524 r3, r30
 //                 (`mr r30,r5` 0x82716480)
@@ -117,43 +114,7 @@ REFII_F3_STACK_COMMIT(68)
 REFII_F3_STACK_COMMIT(6C)
 #undef REFII_F3_STACK_COMMIT
 
-/// The credits roll's next line: `*(roll+0x1C) + 4 * index` (sub_82B74F98 at 0x82B75080..0x82B75088).
-void RefiiF3StateCreditsLine(PPCRegister& element, PPCRegister& roll, PPCRegister& index) {
-  uint8_t* base = GuestBase();
-  if (base == nullptr || !Plausible(roll.u32)) {
-    return;
-  }
-  const uint32_t lines = LoadGuestU32(base, roll.u32 + 0x1Cu);
-  if (!Plausible(lines)) {
-    return;
-  }
-  StateCommit(element.u32, lines + 4u * index.u32);
-}
 
-/// THE CREDITS' POSITIONS, stated at the roll's own SetPosition calls (sub_82876288: r3 the
-/// element, r4 the presentation, f1..f3 x, y, z): each row at the roll's init (0x82B74E78, y
-/// stepping down by 32, `fsubs f31,f31,f29` 0x82B74E80) and tick (0x82B750F8, y = the read-back
-/// plus the step, `fadds f31,f13,f30` 0x82B75020), the logo sheet at init (0x82B74F10) and as it
-/// scrolls once the lines ran out (0x82B75144, +0x8C its y). `@Ui.Position(pres, elem, path, x,
-/// y, z, via)`: Godot takes the credits' positions from these alone (Fable3Elements' cut drops
-/// the setter's own `@Element.Position` for the credits document).
-void RefiiF3CreditsPosition(PPCRegister& element, PPCRegister& presentation, PPCRegister& x, PPCRegister& y,
-                            PPCRegister& z) {
-  uint32_t named_in = 0u;
-  std::string path;
-  if (!Plausible(element.u32) || !ElementName(element.u32, named_in, path)) {
-    return;
-  }
-  Statement("@Ui.Position")
-      .Add(Text(PresentationKey(presentation.u32 != 0u ? presentation.u32 : named_in)))
-      .Add(Text(Hex(element.u32)))
-      .Add(Text(path))
-      .Add(Number(static_cast<float>(x.f64)))
-      .Add(Number(static_cast<float>(y.f64)))
-      .Add(Number(static_cast<float>(z.f64)))
-      .Add(Text("82B3FD70"))
-      .Post();
-}
 
 /// THE LOOK-AT ALERT'S SLIDE, as its writer sub_829739D8(LA, record, hero) chose it from the
 /// record the HUD tick sub_82268C78 polled (0x82268D8C): 2 for type 0, 4 for 1, 5 for 2 (`lwz

@@ -87,6 +87,18 @@ public partial class GameUi
 			{
 				_coopNotices.Tell(greeting);
 			}
+
+			// ASKS TO JOIN AND INVITATIONS, wherever the player is: listed under Invitations and
+			// announced by the achievement toast.
+			Engine_UiNetworkSource.PollNode(Time.GetTicksMsec());
+			foreach ((string headline, string detail) in Engine_UiNetworkSource.TakeToasts())
+			{
+				GD.Print($"[coop-notice] toast: {headline}");
+				if (_toast is not null && GodotObject.IsInstanceValid(_toast))
+				{
+					_toast.Notify(headline, detail);
+				}
+			}
 		}
 
 		// Property notices (Engine_UiPropertySource): a rented home in disrepair, a repair's outcome.
@@ -204,8 +216,9 @@ public partial class GameUi
 			return;
 		}
 
-		bool canInvite = open && NetBridge.HostState() is { Hosting: true };
-		Engine_UiCardOffer.Offer offer = Engine_UiCardOffer.Decide(card, canInvite);
+		bool canInvite = open && Engine_UiNetworkSource.HostsSession;
+		Engine_UiCardOffer.Offer offer = Engine_UiCardOffer.Decide(card, canInvite,
+			Engine_UiNetworkSource.OtherGameLine(card.PeerId) is not null);
 		string text = Engine_UiGamerCard.Text(offer, card.Name);
 		// Their hero and their profile total, read-only, as their machine states them.
 		if (card.Known && Engine_UiGamerCard.Achievements(Refii.Achievements.Engine_Achievements.PeerView(card.PeerId),
@@ -249,8 +262,14 @@ public partial class GameUi
 
 		void Act()
 		{
-			bool sent = NetBridge.PeerAction(peer,
-				offer == Engine_UiCardOffer.Offer.Join ? NetBridge.Act.Join : NetBridge.Act.Invite);
+			// Join Game is an ASK, as on the Multiplayer page: the host's player answers it.
+			bool join = offer == Engine_UiCardOffer.Offer.Join;
+			bool sent = NetBridge.PeerAction(peer, join ? NetBridge.Act.AskToJoin : NetBridge.Act.Invite);
+			if (join && sent)
+			{
+				Engine_UiJoinAsks.Sent(peer, Time.GetTicksMsec());
+			}
+
 			GD.Print($"[coop-notice] gamer card {offer} {name}: {(sent ? "sent" : "refused by the node")}");
 			_coopNotices.Tell(Engine_UiGamerCard.Outcome(offer, name, sent));
 		}

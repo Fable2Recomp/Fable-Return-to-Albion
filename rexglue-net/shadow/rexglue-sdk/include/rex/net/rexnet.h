@@ -311,6 +311,13 @@ class RexNet {
 
   /// Invite a peer to the current local session.
   void SendInvite(const RexNetPeerId& peer);
+  /// REFII SHADOW. Ask `peer` to invite us to their session. The host's player answers: yes is
+  /// their ordinary invite, which is accepted here at once (the ask was our consent) and joins;
+  /// no is a declining reply. Outcomes reach the title as Notice::kAskAccepted / kAskDeclined,
+  /// an undelivered ask as kInviteFailed; an ask unanswered for kInviteLifetime is forgotten.
+  /// The host side hears an ask as Notice::kJoinAsked and answers with SendInvite (yes) or
+  /// DeclineInvite (no).
+  void AskToJoin(const RexNetPeerId& peer);
   void InviteReply(const RexNetPeerId& peer, bool accept);
 
   struct FriendRequestInfo {
@@ -440,6 +447,11 @@ class RexNet {
       kError = 0,         // REXNET_EVENT_ERROR: `message` is the core's text
       kInviteFailed = 1,  // REXNET_EVENT_INVITE_FAILED: the invite to `peer` did not land
       kJoinTimedOut = 2,  // AcceptInvite: `peer` (the host) did not answer in time
+      // REFII SHADOW: the join-ask pipeline (AskToJoin).
+      kJoinAsked = 3,     // `peer` asks to be invited to our session
+      kAskDeclined = 4,   // `peer`, whom we asked, said no
+      kAskAccepted = 5,   // `peer`, whom we asked, invited us: the join is armed
+      kInviteDeclined = 6,  // `peer` turned down an invitation we sent (not an answer to our ask)
     };
     Kind kind = Kind::kError;
     RexNetPeerId peer{};  // valid for kInviteFailed and kJoinTimedOut
@@ -652,6 +664,8 @@ class RexNet {
   std::vector<RexNetPeerId> declined_requests_;
   std::vector<RexNetPeerId> delivered_requests_;
   std::vector<InviteInfo> invites_;
+  /// REFII SHADOW. Peers we asked to invite us (AskToJoin), by online key, with when we asked.
+  std::unordered_map<std::string, std::chrono::steady_clock::time_point> asked_;
   // Keyed by 20-byte abOnline identity string.
   std::unordered_map<std::string, PresenceInfo> presence_;
   /// Peers currently relaying for us (§17.2), keyed by online key.

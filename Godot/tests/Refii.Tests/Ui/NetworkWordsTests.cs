@@ -38,7 +38,7 @@ public class NetworkWordsTests
 			AssertThat(Engine_OwnWords.Shared.Has(key)).OverrideFailureMessage(key).IsTrue();
 		}
 
-		AssertThat(Engine_UiNetworkWords.Keys.Count).IsEqual(80);
+		AssertThat(Engine_UiNetworkWords.Keys.Count).IsEqual(119);
 	}
 
 	[TestCase]
@@ -115,6 +115,20 @@ public class NetworkWordsTests
 		AssertThat(Engine_UiNetworkWords.FriendStateKey(false, true, "Fable II")).IsEqual("REFII_MP_STATE_ONLINE");
 		AssertThat(Engine_UiNetworkWords.FriendStateKey(false, false, string.Empty)).IsEqual("REFII_MP_STATE_OFFLINE");
 
+		// NO PRESENCE HEARD from a friend whose link is up: their list does not hold us (presence is mutual-only),
+		// so "not in a game" would be a guess. Offline stays offline either way.
+		AssertThat(Engine_UiNetworkWords.FriendStateKey(false, true, string.Empty, heard: false))
+			.IsEqual("REFII_MP_STATE_NOT_MUTUAL");
+		AssertThat(Engine_UiNetworkWords.FriendStateKey(false, false, string.Empty, heard: false))
+			.IsEqual("REFII_MP_STATE_OFFLINE");
+		foreach (Engine_UiJoinAsks.Outcome outcome in System.Enum.GetValues<Engine_UiJoinAsks.Outcome>())
+		{
+			string? key = Engine_UiNetworkWords.AskKey(outcome);
+			AssertThat(key is null || System.Linq.Enumerable.Contains(Engine_UiNetworkWords.Keys, key))
+				.OverrideFailureMessage($"{outcome}: {key}").IsTrue();
+			AssertThat(key is null).IsEqual(outcome == Engine_UiJoinAsks.Outcome.None);
+		}
+
 		AssertThat(Engine_UiNetworkWords.JoinModeKey(0)).IsEqual("REFII_MP_JOIN_ANYONE");
 		AssertThat(Engine_UiNetworkWords.JoinModeKey(1)).IsEqual("REFII_MP_JOIN_INVITES");
 		AssertThat(Engine_UiNetworkWords.JoinModeKey(2)).IsEqual("REFII_MP_JOIN_NO_ONE");
@@ -157,13 +171,23 @@ public class NetworkWordsTests
 			AssertThat(Engine_UiNetworkWords.PublicGamePage(0, 2, false)).IsEqual("A public game, full (2 of 2 taken).");
 			AssertThat(Engine_UiNetworkWords.PublicGamePage(1, 2, true))
 				.IsEqual("A public game, 1 of 2 open.\n\nIt needs an invitation.");
-			AssertThat(Engine_UiNetworkWords.PublicGamePage(1, 2, false)).IsEqual("A public game, 1 of 2 open.\n\nA joins it.");
+			AssertThat(Engine_UiNetworkWords.PublicGamePage(1, 2, false)).IsEqual("A public game, 1 of 2 open.\n\nA asks the host to let you in.");
 			AssertThat(Engine_UiNetworkWords.FriendPage(true, true, string.Empty, "Trading"))
 				.IsEqual("\"Trading\"\n\nIn a game, and hosting.\n\nA asks them for an invitation.");
 			AssertThat(Engine_UiNetworkWords.FriendPage(true, true, "Fable II", string.Empty))
 				.IsEqual("In Fable II, and hosting.\n\nA asks them for an invitation.");
 			AssertThat(Engine_UiNetworkWords.FriendPage(false, true, string.Empty, string.Empty))
-				.IsEqual("Online, not in a game.\n\nA asks them for an invitation.");
+				.IsEqual("Online, not in a game.\n\nYou can ask to join once they are playing.");
+			AssertThat(Engine_UiNetworkWords.FriendPage(false, true, string.Empty, string.Empty, heard: false))
+				.IsEqual("Online, but their game does not list you as a friend, so it shares nothing with you.\n\n" +
+					"Ask them to add your friend code.");
+			AssertThat(Engine_UiNetworkWords.FriendState(false, true, string.Empty, string.Empty, heard: false))
+				.IsEqual("online — has not added you back");
+			AssertThat(Engine_UiNetworkWords.AskLine(Engine_UiJoinAsks.Outcome.Waiting, "Brave Otter"))
+				.IsEqual("Request sent. Waiting for Brave Otter to answer.");
+			AssertThat(Engine_UiNetworkWords.AskLine(Engine_UiJoinAsks.Outcome.Declined, "Brave Otter"))
+				.IsEqual("Brave Otter declined your request.");
+			AssertThat(Engine_UiNetworkWords.AskLine(Engine_UiJoinAsks.Outcome.None, "Brave Otter")).IsEqual(string.Empty);
 			AssertThat(Engine_UiNetworkWords.FriendPage(false, false, string.Empty, string.Empty))
 				.IsEqual("Offline.\n\nThey appear here again when they next play.");
 			AssertThat(Engine_UiNetworkWords.ModPage("Adds rings.", "1.2", "Miki")).IsEqual("Adds rings.\n\nVersion 1.2 by Miki.");
@@ -243,5 +267,29 @@ public class NetworkWordsTests
 		{
 			Engine_GameCulture.ResetForTests();
 		}
+	}
+
+	/// <summary>
+	/// An answer whose row leaves the list is said on the toast (its first paragraph the headline), never on
+	/// the vanished row's page; a refusal, whose row stands, stays a page line and raises no toast.
+	/// </summary>
+	[TestCase]
+	public void AnAnswerWhoseRowLeavesIsToasted()
+	{
+		Engine_UiNetworkSource.TakeToasts();
+
+		AssertThat(Engine_UiNetworkSource.Outcome("REFII_MP_INVITE_ACCEPTED", "peer-x")).IsEqual(string.Empty);
+		AssertThat(Engine_UiNetworkSource.Outcome("REFII_MP_ASK_TURNED_DOWN", "peer-x")).IsEqual(string.Empty);
+		AssertThat(Engine_UiNetworkSource.Outcome("REFII_MP_LET_IN_FULL", "peer-x"))
+			.IsEqual(Engine_OwnWords.Say("REFII_MP_LET_IN_FULL"));
+
+		var toasts = Engine_UiNetworkSource.TakeToasts();
+		AssertThat(toasts.Count).IsEqual(2);
+		string accepted = Engine_OwnWords.Say("REFII_MP_INVITE_ACCEPTED");
+		int split = accepted.IndexOf("\n\n", System.StringComparison.Ordinal);
+		AssertThat(toasts[0].Headline).IsEqual(accepted[..split]);
+		AssertThat(toasts[0].Detail).IsEqual(accepted[(split + 2)..]);
+		AssertThat(toasts[1].Headline).IsEqual(Engine_OwnWords.Say("REFII_MP_ASK_TURNED_DOWN", "peer-x"));
+		AssertThat(toasts[1].Detail).IsEqual(string.Empty);
 	}
 }

@@ -47,8 +47,31 @@ public static class Fable3GuiWorld
 	/// <summary>The Sanctuary's list holds rows.</summary>
 	public static bool ListUp => Up && Model!.Rows.Count > 0;
 
+	/// <summary>
+	/// The game's current component is the GUI's — the Sanctuary — as the switch manager's arrival states it
+	/// (`@Game.Component(side)`, interaction_guiworld.cpp). The game has one current component, so then
+	/// both local players are in the Sanctuary and the couch screen is one view of it
+	/// (<see cref="Fable3Title.OneScreen"/>). Out of a game the statement is forgotten: a load from the front end
+	/// starts in the world without an arrival.
+	/// </summary>
+	public static bool InSanctuary
+	{
+		get
+		{
+			if (!HostBridge.IsInGame)
+			{
+				_component = 0;
+			}
+
+			return _component == 1;
+		}
+	}
+
+	private static int _component;
+
 	public static void Register(Engine_UiGuiNatives router)
 	{
+		router.Register("@Game.Component", call => _component = (int)call.Argument(0).Number);
 		router.Register("@Interaction.World.Parsed", call => Parsed((int)call.Argument(0).Number,
 			Fable3GuiWorldModel.Stated((int)call.Argument(1).Number, (int)call.Argument(2).Number, call.Argument(3))));
 		router.Register("@Interaction.World.Closed", _ => Closed());

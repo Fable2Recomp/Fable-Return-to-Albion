@@ -370,15 +370,32 @@ public class Fable3StatedUiTests
 		Fable3UiStatements.Take(Call("@Hud.Lines", S("CAFEF00D"), N(1f), S(topMain.ToString("X8")), S("Find the music box"), B(false)));
 		AssertThat(Fable3HudRegistry.Line(topMain)).IsEqual("Find the music box");
 
+		// The epilogue writers' text-registry writes (`@Hud.Text`, end_screen_hooks.cpp): every name, the
+		// renown amount and the item rows included, lands on the document's elements bound under it.
 		uint title = Refii.Core.Engine_GameHash.Fnv1("EpilogueTitle");
-		Fable3EndScreens.Opened("The Rebel", "You did it.", 0, title, 0u);
-		bool landed = false;
+		uint amount = Refii.Core.Engine_GameHash.Fnv1("EpilogueRenownAmt");
+		uint item = Refii.Core.Engine_GameHash.Fnv1("EpilogueItem1");
+		AssertThat(Fable3UiStatements.Take(Call("@Hud.Text", S(title.ToString("X8")), S("The Rebel")))).IsTrue();
+		Fable3UiStatements.Take(Call("@Hud.Text", S(amount.ToString("X8")), S("200")));
+		Fable3UiStatements.Take(Call("@Hud.Text", S(item.ToString("X8")), S("Sword of Aeons")));
+		Fable3UiStatements.Take(Call("@Hud.Text", S(amount.ToString("X8")), S("50")));
+		AssertThat(TextUnder(title)).IsEqual("The Rebel");
+		AssertThat(TextUnder(amount)).IsEqual("50");
+		AssertThat(TextUnder(item)).IsEqual("Sword of Aeons");
+	}
+
+	private static string? TextUnder(uint name)
+	{
+		string? text = null;
 		foreach (Fable3HudStatements.Statement statement in Fable3HudRegistry.StatementsFor("questcompletion"))
 		{
-			landed |= statement.Kind == Engine_UiBindings.Kind.Text && statement.NameHash == title && statement.Text == "The Rebel";
+			if (statement.Kind == Engine_UiBindings.Kind.Text && statement.NameHash == name)
+			{
+				text = statement.Text;
+			}
 		}
 
-		AssertThat(landed).IsTrue();
+		return text;
 	}
 
 	[TestCase]

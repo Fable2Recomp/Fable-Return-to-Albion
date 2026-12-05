@@ -161,9 +161,10 @@ public partial class GameSplitView : CanvasLayer
 		GuestSplit = mode == Refii.Camera.Engine_CameraScreens.Mode.Split || hybrid && _hybridSplit;
 		Engine_TitleGame.Active.StateCoopSplit(GuestSplit);
 
-		// Player two's stated camera, on the same clock and rule as player one's.
+		// Player two's stated camera, on the same clock and rule as player one's. A screen the guest states as
+		// one for both players (Engine_TitleGame.OneScreen) draws the window's view whole.
 		bool ready = SecondPose(out Transform3D twoPose, out float twoFov);
-		bool apart = GuestSplit && ready;
+		bool apart = GuestSplit && ready && !Engine_TitleGame.Active.OneScreen;
 		_progress = hybrid
 			? Refii.Camera.Engine_CameraScreens.Step(_progress, apart, (float)GetProcessDeltaTime())
 			: apart ? 1f : 0f;

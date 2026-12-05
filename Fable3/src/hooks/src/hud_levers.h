@@ -7,8 +7,10 @@
 // is not below the new one, `i[2] >= a2`), calls each entry's thunk (action*, player, owner) and stops
 // at the first that answers non-zero (`lwz r5,8(r11); mtctr r10; bctrl; clrlwi r9,r3,24; bne`
 // 0x825FC8E4..0x825FC8F8). Each thunk is `mr r5,r4; mr r4,r3; mr r3,r11; b <handler>`: the handler
-// takes (owner, action*, player). The action record's first word is the EGameAction code and its float
-// at +8 a stick's value (interaction_list_step.cpp). The HUD's channels are 4 TopBox, 5 emotion choices,
+// takes (owner, action*, player). The action record's first word is the EGameAction code and its floats
+// at +4 / +8 a stick's x / y (the input map's record: the pass TU3 sub_829A2EF0 / disc sub_8294B488 sums
+// the input types' vf4 values into +4 / +8, `stfs` from v31 / v32 before sub_829A4708 / sub_8294CC40;
+// CGUIInput_vf1 TU3 0x82600D70..0x82600D98 reads them back for 26 / 27; interaction_mode_input.cpp). The HUD's channels are 4 TopBox, 5 emotion choices,
 // 8 interaction mode, 9 orb status, 12 / 13 the d-pad of player one / two, 14 world icons — 14 is the
 // last, so its answer reaches nobody.
 //
@@ -68,11 +70,11 @@ inline uint32_t HudObject(const uint8_t* base, uint32_t offset) {
   return Plausible(object) ? object : 0u;
 }
 
-/// `handler(owner, action*, player)` with a zeroed 32-byte action record holding `action` and `value`,
-/// on a frame below the tick's; the handler's answer.
+/// `handler(owner, action*, player)` with a zeroed 32-byte action record holding `action`, `x` at +4 and
+/// `value` (a stick's y) at +8, on a frame below the tick's; the handler's answer.
 template <typename Handler>
 inline uint32_t CallWithAction(PPCContext& ctx, uint8_t* base, Handler handler, uint32_t owner, uint32_t action,
-                               uint32_t player, float value = 0.0f) {
+                               uint32_t player, float value = 0.0f, float x = 0.0f) {
   PPCContext work = ctx;
   work.r1.u32 = (ctx.r1.u32 - 0x200u) & ~0xFu;
   const uint32_t record = work.r1.u32 + 0x100u;
@@ -80,6 +82,9 @@ inline uint32_t CallWithAction(PPCContext& ctx, uint8_t* base, Handler handler, 
   const uint32_t code = __builtin_bswap32(action);
   std::memcpy(base + record, &code, sizeof(code));
   uint32_t bits = 0u;
+  std::memcpy(&bits, &x, sizeof(bits));
+  bits = __builtin_bswap32(bits);
+  std::memcpy(base + record + 4u, &bits, sizeof(bits));
   std::memcpy(&bits, &value, sizeof(bits));
   bits = __builtin_bswap32(bits);
   std::memcpy(base + record + 8u, &bits, sizeof(bits));

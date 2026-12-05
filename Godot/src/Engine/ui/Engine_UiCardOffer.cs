@@ -32,9 +32,9 @@ public static class Engine_UiCardOffer
 
 	/// <summary>
 	/// What the card offers. <paramref name="canInvite"/> is whether this game would take them: we
-	/// host it and nobody else is in it.
+	/// host it and nobody else is in it. <paramref name="otherGame"/>: they play the other title, so neither.
 	/// </summary>
-	public static Offer Decide(NetBridge.GamerCard card, bool canInvite)
+	public static Offer Decide(NetBridge.GamerCard card, bool canInvite, bool otherGame = false)
 	{
 		if (!card.Known)
 		{
@@ -44,6 +44,11 @@ public static class Engine_UiCardOffer
 		if (card.Partner)
 		{
 			return Offer.Partner;
+		}
+
+		if (otherGame)
+		{
+			return Offer.Nothing;
 		}
 
 		if (card.Hosting)

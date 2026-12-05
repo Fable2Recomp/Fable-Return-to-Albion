@@ -673,6 +673,9 @@ public partial class Fable3Options : Fable3ListScreen
 	/// </summary>
 	private int Player => Fable3OptionsState.Current is { Owner: 2 } ? Fable3ActingPlayer.Two : Fable3ActingPlayer.One;
 
+	/// <summary>The Options' prompts and their query's (Leave, New Game, overwrite) in their owner's glyphs.</summary>
+	protected override int GlyphPlayer => Player;
+
 	/// <summary>The pad of <see cref="Player"/>: pad 0 (with the keyboard) for player one, player two's own pad for two.</summary>
 	private GameInput.PadState OwnersPad =>
 		Player == Fable3ActingPlayer.Two ? GameInput.Seen(Fable3ActingPlayer.PadOfTwo) : GameInput.Pad0;

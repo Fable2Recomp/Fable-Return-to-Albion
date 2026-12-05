@@ -22,10 +22,11 @@ public class Fable3HudInputTests
 	private static readonly Fable3HudInput.Surfaces Npc = new(ChoicesUp: true, TopBoxShowsA: false, InteractionOwned: true);
 	private const uint LT = Fable3HudInput.LeftTriggerBit, RT = Fable3HudInput.RightTriggerBit;
 
-	private static List<string> Step(Fable3HudInput input, int pad, uint mask, Fable3HudInput.Surfaces surfaces, long now = 0)
+	private static List<string> Step(Fable3HudInput input, int pad, uint mask, Fable3HudInput.Surfaces surfaces,
+		Fable3HudInput.Thumbs thumbs = default)
 	{
 		var levers = new List<string>();
-		input.Step(pad, mask, now, surfaces, levers);
+		input.Step(pad, mask, surfaces, levers, thumbs);
 		return levers;
 	}
 
@@ -138,18 +139,62 @@ public class Fable3HudInputTests
 		AssertThat(Step(input, 1, RB, Npc)).ContainsExactly("emotion:2:106", "interaction:2:89");
 	}
 
+	/// <summary>
+	/// The held codes are the guest's input step's (one a pass of its input map, interaction_mode_input.cpp):
+	/// a button held down states its press and its release only, however long it is held.
+	/// </summary>
 	[TestCase]
-	public void AHeldButtonRepeatsItsHeldCodeAtTheGuestsStep()
+	public void AHeldButtonStatesOnlyItsPressAndRelease()
 	{
 		var input = new Fable3HudInput();
-		AssertThat(Step(input, 0, RT, Npc, now: 1000)).ContainsExactly("interaction:1:87");
-		AssertThat(Step(input, 0, RT, Npc, now: 1016)).IsEmpty();
-		AssertThat(Step(input, 0, RT, Npc, now: 1033)).ContainsExactly("interaction:1:91");
-		AssertThat(Step(input, 0, RT, Npc, now: 1040)).IsEmpty();
-		AssertThat(Step(input, 0, RT | Y, Npc, now: 1070)).ContainsExactly("emotion:1:105", "interaction:1:77", "interaction:1:91");
-		AssertThat(Step(input, 0, RT | Y, Npc, now: 1110)).ContainsExactly("interaction:1:85", "interaction:1:91");
-		AssertThat(Step(input, 0, 0u, Npc, now: 1111)).ContainsExactly(
-			"emotion:1:110", "interaction:1:110", "interaction:1:81", "interaction:1:95");
+		AssertThat(Step(input, 0, RT, Npc)).ContainsExactly("interaction:1:87");
+		AssertThat(Step(input, 0, RT, Npc)).IsEmpty();
+		AssertThat(Step(input, 0, RT | Y, Npc)).ContainsExactly("emotion:1:105", "interaction:1:77");
+		AssertThat(Step(input, 0, RT | Y, Npc)).IsEmpty();
+		AssertThat(Step(input, 0, 0u, Npc)).ContainsExactly("emotion:1:110", "interaction:1:110", "interaction:1:81",
+			"interaction:1:95");
+	}
+
+	/// <summary>
+	/// Under an owned mode the d-pad is the mode's (channel 8 is ahead of the d-pad's 12 / 13); the native side
+	/// walks a direction the mode answers 0 on to the d-pad. Its release follows its press.
+	/// </summary>
+	[TestCase]
+	public void InAnOwnedModeTheDpadIsTheModes()
+	{
+		var input = new Fable3HudInput();
+		AssertThat(Step(input, 0, Up, Npc)).ContainsExactly("interaction:1:29");
+		AssertThat(Step(input, 0, 0u, Npc)).ContainsExactly("interaction:1:33");
+		AssertThat(Step(input, 1, Left, Npc)).ContainsExactly("interaction:2:31");
+		// The mode closed under the held direction: its release still goes to the mode.
+		AssertThat(Step(input, 1, 0u, Play)).ContainsExactly("interaction:2:35");
+		// A direction pressed in play is the d-pad's, and so is its release, whatever opened meanwhile.
+		AssertThat(Step(input, 0, Down, Play)).ContainsExactly("dpad:1:30");
+		AssertThat(Step(input, 0, 0u, Npc)).ContainsExactly("dpad:1:34");
+	}
+
+	/// <summary>
+	/// Under an owned mode each pad's sticks are stated as the input map makes them, whenever they change; at
+	/// rest, or once the mode's pad is not Godot's, they are stated at rest once.
+	/// </summary>
+	[TestCase]
+	public void InAnOwnedModeTheSticksAreStated()
+	{
+		var input = new Fable3HudInput();
+		var down = new Fable3HudInput.Thumbs(LeftY: -32767);
+		AssertThat(Step(input, 0, 0u, Npc, down)).ContainsExactly("interaction-stick:1:26:0:-1");
+		AssertThat(Step(input, 0, 0u, Npc, down)).IsEmpty();
+		// Inside the dead zone is rest.
+		AssertThat(Step(input, 0, 0u, Npc, new Fable3HudInput.Thumbs(LeftY: -9000))).ContainsExactly("interaction-stick:1:26:0:0");
+		AssertThat(Step(input, 0, 0u, Npc, new Fable3HudInput.Thumbs(LeftY: -8000))).IsEmpty();
+		// Player two's right stick, then the mode's pad goes back to the guest.
+		AssertThat(Step(input, 1, 0u, Npc, new Fable3HudInput.Thumbs(RightX: 32767))).ContainsExactly("interaction-stick:2:27:1:0");
+		AssertThat(Step(input, 1, 0u, Play, new Fable3HudInput.Thumbs(RightX: 32767))).ContainsExactly("interaction-stick:2:27:0:0");
+		AssertThat(Step(input, 1, 0u, Play, new Fable3HudInput.Thumbs(RightX: 32767))).IsEmpty();
+		// Under a guest surface the mode gets no stick either.
+		var held = new Fable3HudInput.Surfaces(ChoicesUp: false, TopBoxShowsA: false, InteractionOwned: true, Play: false,
+			GuestHasPad: true);
+		AssertThat(Step(input, 0, 0u, held, down)).IsEmpty();
 	}
 
 	[TestCase]
@@ -167,10 +212,10 @@ public class Fable3HudInputTests
 		var input = new Fable3HudInput();
 		AssertThat(Step(input, 0, B, Npc)).ContainsExactly("interaction:1:75");
 		// B closed the mode: no held code, but the release follows the press.
-		AssertThat(Step(input, 0, B, Play, now: 500)).IsEmpty();
-		AssertThat(Step(input, 0, 0u, Play, now: 600)).ContainsExactly("interaction:1:80");
+		AssertThat(Step(input, 0, B, Play)).IsEmpty();
+		AssertThat(Step(input, 0, 0u, Play)).ContainsExactly("interaction:1:80");
 		// The next A is the world icon's again.
-		AssertThat(Step(input, 0, A, Play, now: 700)).ContainsExactly("worldicon:1:hold:down");
+		AssertThat(Step(input, 0, A, Play)).ContainsExactly("worldicon:1:hold:down");
 	}
 
 	[TestCase]
@@ -192,12 +237,12 @@ public class Fable3HudInputTests
 		var input = new Fable3HudInput();
 		var held = new Fable3HudInput.Surfaces(ChoicesUp: false, TopBoxShowsA: false, InteractionOwned: true, Play: false,
 			GuestHasPad: true);
-		AssertThat(Step(input, 0, B, held, now: 0)).IsEmpty();
-		AssertThat(Step(input, 0, B, held, now: 100)).IsEmpty();
-		AssertThat(Step(input, 0, 0u, held, now: 200)).IsEmpty();
+		AssertThat(Step(input, 0, B, held)).IsEmpty();
+		AssertThat(Step(input, 0, B, held)).IsEmpty();
+		AssertThat(Step(input, 0, 0u, held)).IsEmpty();
 		// The mode's pad with no surface over it: B leaves, as before.
 		var mode = new Fable3HudInput.Surfaces(ChoicesUp: false, TopBoxShowsA: false, InteractionOwned: true);
-		AssertThat(Step(input, 0, B, mode, now: 300)).ContainsExactly("interaction:1:75");
+		AssertThat(Step(input, 0, B, mode)).ContainsExactly("interaction:1:75");
 	}
 
 	/// <summary>

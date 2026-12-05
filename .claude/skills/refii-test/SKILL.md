@@ -6,8 +6,7 @@ description: Play and check Refii (Fable 2) and Refiii (Fable 3) through the ref
 # Driving Refii / Refiii through refii-live
 
 The refii-live tools ask THE running game over its debug channel (found by the handshake file, never a fixed port).
-Tool reference: `tools/refii_mcp/README.md`. Research behind every play call:
-`~/.cache/refii-scratch/d3d12heap/research/playctl/` (`PLAN.md`, `world/`, `act/`, `open_f2/`, `open_f3/`, `f3load/`).
+Tool reference: `tools/refii_mcp/README.md`.
 
 ## Rules that hold every time
 
@@ -17,7 +16,7 @@ Tool reference: `tools/refii_mcp/README.md`. Research behind every play call:
 - No hero teleports for setup. Walk (`refii_walk`) or load a save.
 - Saves: back them up before anything that saves; restore and verify (md5) after.
 - A tool list change needs a Claude Code restart; until then a new op is reachable with
-  `~/.cache/refii-scratch/ask.py <op> [k=v ...]`.
+  `python3 tools/refii_debug.py <op> [key=value ...]`.
 - Report what the game says, including when it contradicts the change.
 
 ## 1. Is it up, and which game

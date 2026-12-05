@@ -133,11 +133,12 @@ public readonly record struct Engine_CameraQuat(float X, float Y, float Z, float
 	public static Engine_CameraQuat FromStepRows(Vector3 up, Vector3 forward) =>
 		FromRows(Cross(forward, up), forward, up);
 
-	/// <summary>The target orientation SetDirection makes of a direction (world up Z).</summary>
-	public static Engine_CameraQuat FromDirection(Vector3 direction)
+	/// <summary>The target orientation the direction body (sub_82179AF8) makes of a direction and
+	/// the up it is squared against; a statement without one (zero) is world up Z.</summary>
+	public static Engine_CameraQuat FromDirection(Vector3 direction, Vector3 reference = default)
 	{
 		Vector3 forward = Normalise(direction);
-		Vector3 right = Normalise(Cross(forward, AxisZ));
+		Vector3 right = Normalise(Cross(forward, reference == default ? AxisZ : reference));
 		Vector3 up = Cross(right, forward);
 		return FromUpForward(up, forward);
 	}

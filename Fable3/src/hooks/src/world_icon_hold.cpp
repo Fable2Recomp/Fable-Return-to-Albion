@@ -31,6 +31,12 @@
 // down, for the player who pressed: every gate above, the fill, the use and the release cue stay the
 // guest's. A press a showing box takes first (hud_levers.h) is not handed.
 //
+// THE HAND-ON. While the interaction mode's pad is Godot's, A is the `interaction:` lever's (channel 8 is
+// ahead of 14); when the mode's input answers it 0 the dispatcher would walk on to here — channel 9 and
+// the d-pad answer no A (interaction_mode_input.cpp) — so the lever hands the same code on: 74 or 82 put
+// the hold down as the lever's press does (82 while it is already down is the pump's), 79 lifts it.
+// A release the mode took itself still ends the pump: the pad's held code ends with its button.
+//
 // CUES STILL GUEST-PLAYED: the release cue above (TU3 0x82614B0C, disc 0x825ED7A4).
 
 #include <atomic>
@@ -106,6 +112,31 @@ bool AnswerWorldIconHold(PPCContext& ctx, uint8_t* base, const char* action) {
   }
   return true;
 }
+
+void HandOnWorldIcons(PPCContext& ctx, uint8_t* base, uint32_t code, uint32_t player) {
+  if (code == kReleased) {
+    const bool was_down = g_down;
+    g_down = false;
+    const uint32_t took = Run(ctx, base, kReleased, player);
+    if (g_runs <= kLoggedRuns) {
+      REXLOG_INFO("[fable3-worldicon] A released for player {} handed on from the interaction mode (hold {}): the "
+                  "icons' input answered {}", player, was_down ? "was down" : "was up", took);
+    }
+    return;
+  }
+  if ((code != kPressed && code != kHeld) || (code == kHeld && g_down)) {
+    return;
+  }
+  g_down = true;
+  g_player = player;
+  const uint32_t took = Run(ctx, base, code, player);
+  if (++g_runs <= kLoggedRuns) {
+    REXLOG_INFO("[fable3-worldicon] A {} for player {} handed on from the interaction mode: the icons' input answered "
+                "{} (run {})", code, player, took, g_runs);
+  }
+}
+
+void EndWorldIconHold() { g_down = false; }
 
 void PumpWorldIconHold(PPCContext& ctx, uint8_t* base) {
   if (base != nullptr && g_down) {

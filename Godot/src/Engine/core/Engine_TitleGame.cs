@@ -173,6 +173,14 @@ public abstract class Engine_TitleGame
 	}
 
 	/// <summary>
+	/// The guest states ONE screen for both local players right now (Fable 3's Sanctuary: the game's one
+	/// current component is the GUI's for both), so the split view draws the window's view whole whatever
+	/// the chosen layout, and splits again when it ends. The guest is still told the layout's split
+	/// (<see cref="StateCoopSplit"/>).
+	/// </summary>
+	public virtual bool OneScreen => false;
+
+	/// <summary>
 	/// Whether this title's bridge states the guest's entities (the entity walk). A title that does
 	/// not yet has no first entity pass to wait for, so the world's load hold does not wait on one.
 	/// </summary>

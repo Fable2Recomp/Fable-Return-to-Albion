@@ -49,6 +49,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// registry-9 BOOL for visibility — and no text writer exists for it, while `hud.bgf` binds
     /// it to two text elements authoring `GUI_DIALOG_MORE_INFO` and `GUI_SCREEN_GIFT_ACCEPT`,
     /// which the guest shows.
+    ///
+    /// Fable 3's epilogue button row (`EpilogueButtons`, questcompletion.bgf `Layer.Buttons`) keeps its
+    /// authored text too: the A prompt's label is the authored `TextID` `GUI_ACCEPT`, bound to no
+    /// TextName, and the show's one button write (`EpilogueButton`, TU3 0x827A279C) names no element of
+    /// Fable 3's questcompletion.bgf.
     /// </summary>
     public static string LiveTextToPaint(string pieceId, string? element, string? authored, string? stated)
     {
@@ -64,7 +69,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         if (live.Length == 0 && authored is { Length: > 0 } &&
-            pieceId.Contains(".TargetedQueryButton.", System.StringComparison.Ordinal))
+            (pieceId.Contains(".TargetedQueryButton.", System.StringComparison.Ordinal) ||
+             pieceId.Contains(".EpilogueButtons.", System.StringComparison.Ordinal)))
         {
             live = authored;
         }
@@ -90,6 +96,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// to player two (<see cref="ForPlayerTwo"/>).
     /// </summary>
     public Engine_UiSeats.Seat Seat { get; set; }
+
+    /// <summary>
+    /// Every piece is the seat's: a presentation the guest runs for ONE player at a time (Fable 3's
+    /// interaction mode), whole in that player's half while split (<see cref="Seat"/> PlayerOne or
+    /// PlayerTwo) and on the whole window otherwise. No piece is keyed to player two (the elements are
+    /// what the guest wrote for the player it runs it for); the glyphs are the seat's player's.
+    /// </summary>
+    public bool SeatOwnsAll { get; set; }
+
+    /// <summary>The player a <see cref="SeatOwnsAll"/> view is for: its glyph set, on the whole window too (1 or 2).</summary>
+    public int SeatOwner { get; set; } = 1;
 
     /// <summary>
     /// Which players' views the timing meter stands in while split: bit 0 player one, bit 1
@@ -160,7 +177,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// piece with a player-two source (<see cref="Engine_HudLayout.PlayerTwoSourceOf"/>) takes
     /// that source's element state and values, and the source is not drawn.
     /// </summary>
-    private bool ForPlayerTwo => Seat == Engine_UiSeats.Seat.PlayerTwo || LocalPlayerTwo;
+    private bool ForPlayerTwo => (Seat == Engine_UiSeats.Seat.PlayerTwo && !SeatOwnsAll) || LocalPlayerTwo;
 
     /// <summary>Whether a piece is drawn in this view's seat.</summary>
     private bool Admits(Engine_HudLayout.Piece piece)
@@ -180,6 +197,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             }
 
             return !HidesPartner || whose != Engine_UiSeats.Seat.PlayerTwo;
+        }
+
+        if (SeatOwnsAll)
+        {
+            return true;
         }
 
         if (Engine_HudLayout.OnceForTheWindow(piece))
@@ -243,9 +265,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
     /// <summary>
     /// The button glyphs this view draws (Engine_UiKeyGlyphs.Surface): player two's own pad in player
-    /// two's half; the shared set on the whole window and in player one's half.
+    /// two's half; the shared set on the whole window and in player one's half; a view one player owns
+    /// (<see cref="SeatOwnsAll"/>), that player's.
     /// </summary>
-    private int GlyphSurface => Seat == Engine_UiSeats.Seat.PlayerTwo ? 2 : 1;
+    private int GlyphSurface => SeatOwnsAll ? (SeatOwner == 2 ? 2 : 1) : Seat == Engine_UiSeats.Seat.PlayerTwo ? 2 : 1;
 
     /// <summary>Whether the node carries a seat transform that a return to the whole window must undo.</summary>
     private bool _seated;

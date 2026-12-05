@@ -132,6 +132,11 @@ X_HRESULT XgiApp::DispatchMessageAsync(uint32_t message, uint32_t buffer_ptr,
           for (int i = 0; i < 25 && rexnet; i++) {
             rex::thread::Sleep(std::chrono::milliseconds(100));
             auto batch = rexnet->TakeSessionResults();
+            // REFII: a listing (zeroed session id, the host has not invited
+            // us) is not a session the guest can join.
+            std::erase_if(batch, [](const net::RexNet::SessionResult& r) {
+              return r.session_id == std::array<uint8_t, 16>{};
+            });
             results.insert(results.end(), batch.begin(), batch.end());
             if (results.size() >= num_results) {
               break;
@@ -339,6 +344,23 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       REXKRNL_DEBUG("{}({:08X}, {}, {}, {:08X}, {:08X})",
                     is_local ? "XGISessionJoinLocal" : "XGISessionJoinRemote", session_ptr,
                     user_count, xuid_array_ptr, user_index_array, private_slots_array);
+      return X_E_SUCCESS;
+    }
+    case 0x000B0013: {
+      // XSessionLeaveLocal / XSessionLeaveRemote: {session, count, xuids | 0, user indices | 0, 0}.
+      // REFII SHADOW. On the console this is the session's own bookkeeping and succeeds for a session
+      // the title holds, whether the player who left is still reachable or not; the title gives the
+      // slot back only on success. Refused, Fable III kept the slot filled ("Failed to remove remote
+      // users from session", TU3 sub_82EE5010 from 0x8276888C / disc sub_82EB2FF0 from 0x827345D4, and
+      // the local twin TU3 sub_82EE4F68 / disc sub_82EB2F48) and its next joiner found the game full;
+      // Fable II answered the refusal in its own hook (Fable2/src/hooks/src/xsession_leave_hooks.cpp).
+      uint32_t session_ptr = memory::load_and_swap<uint32_t>(buffer + 0);
+      uint32_t user_count = memory::load_and_swap<uint32_t>(buffer + 4);
+      uint32_t xuid_array_ptr = memory::load_and_swap<uint32_t>(buffer + 8);
+      bool is_local = xuid_array_ptr == 0;
+      REXKRNL_INFO("{}({:08X}, {} player(s)): the session gives the slot back",
+                   is_local ? "XGISessionLeaveLocal" : "XGISessionLeaveRemote", session_ptr,
+                   user_count);
       return X_E_SUCCESS;
     }
     case 0x000B0014: {

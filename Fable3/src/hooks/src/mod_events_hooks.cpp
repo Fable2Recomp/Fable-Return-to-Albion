@@ -21,6 +21,7 @@
 
 #include "core/payload_bridge.h"
 #include "core/mod_values.h"
+#include "interaction_guiworld.h"
 #include "mod_lua.h"
 #include "mod_seam.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -774,12 +775,17 @@ REX_EXTERN(rex_CGameModePause_Remove) {
   RaisePaused(ctx, base, mode, false);
 }
 
-// game_saving. The save manager's WriteSave (r3 manager, r4 CCharString* the file), before it.
+// game_saving. The save manager's WriteSave (r3 manager, r4 CCharString* the file), before it. After it,
+// what the save's GetSaveTable set aside goes back (its Lua section: sub_8231FBD0, TU3 bl 0x822FA1AC / disc
+// sub_82318CD8 bl 0x822F6854).
 REX_EXTERN(rex_lhSaveManager_WriteSave) {
   if (modlua::Wants(kGameSaving)) {
     modlua::QueueEvent(kGameSaving, Fields("file='%s'", CharString(base, ctx.r4.u32).c_str()));
   }
+  const PPCContext entry = ctx;
   __imp__rex_lhSaveManager_WriteSave(ctx, base);
+  PPCContext work = entry;
+  modlua::AfterScriptSave(work, base);
 }
 
 namespace {
@@ -2162,6 +2168,10 @@ REX_EXTERN(rex_GameComponentSwitchManager_OnArrived) {
   const uint32_t entity = Plausible(manager) ? Deref(base, manager + 4u) : 0u;
   __imp__rex_GameComponentSwitchManager_OnArrived(ctx, base);
   const int side = CurrentIsSanctuary(ctx, base);
+  if (side >= 0) {
+    // Every arrival, for Godot's couch screen (interaction_guiworld.cpp).
+    refii::fable3::StateCurrentComponent(side);
+  }
   if (side < 0 || side == g_in_sanctuary) {
     return;
   }

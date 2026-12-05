@@ -136,8 +136,25 @@ constexpr uint32_t kImTargetRef = 0x34u;
 /// opener is that opener opening.
 uint32_t g_im_clears = 0u;
 
-/// The mode an opener left in IM, raised as opened; `was_open`/`previous` as IM stood before it.
-void RaiseModeOpened(const uint8_t* base, uint32_t im, bool was_open, int32_t previous) {
+/// The player the mode is opened for: the hero the opener stored at IM+0x2C past its clear (head note:
+/// the mode set's hero argument, `mr r31,r5` 0x825EF1F0, `addi r23,r28,0x2C` + `bl` 0x825EF39C..0x825EF3A8,
+/// disc 0x825C450C..0x825C4518; the shop opener's `mr r4,r30` (its hero argument) + `addi r29,r31,0x2C` +
+/// `bl` 0x825F0090..0x825F00A8, disc 0x825C50D0..0x825C50E8), 1 or 2 by the game's own players, 0 for a hero
+/// that is no player's. `@Interaction.Owner(player)` at every open: the guest runs one interaction mode
+/// (`*(GUI+0x48)`) for one hero at a time, and Godot draws its document in that player's half.
+void StateOwner(const uint8_t* base, uint32_t im) {
+  const int32_t player = modlua::PlayerOf(base, seam::Deref(base, im + kImHeroRef));
+  Statement("@Interaction.Owner").Add(Number(static_cast<float>(player))).Post();
+  static std::atomic<bool> said{false};
+  if (!said.exchange(true)) {
+    REXLOG_INFO("Refii interaction mode: its owner stated at the open (player {})", player);
+  }
+}
+
+/// The mode an opener opened (`mode`, as it stores it), stated with its owner and raised as opened;
+/// `was_open`/`previous` as IM stood before it.
+void RaiseModeOpened(const uint8_t* base, uint32_t im, int32_t mode, bool was_open, int32_t previous) {
+  StateOwner(base, im);
   if (!modlua::Wants(kInteractionModeEvent)) {
     return;
   }
@@ -145,11 +162,11 @@ void RaiseModeOpened(const uint8_t* base, uint32_t im, bool was_open, int32_t pr
   modlua::QueueEvent(kInteractionModeEvent,
                      seam::Fields("hero=%u,player=%d,target=%u,mode=%d,previous=%d,open=true", seam::Handle(base, hero),
                                   modlua::PlayerOf(base, hero), seam::Handle(base, seam::Deref(base, im + kImTargetRef)),
-                                  static_cast<int32_t>(LoadGuestU32(base, im + kImMode)), was_open ? previous : -1));
+                                  mode, was_open ? previous : -1));
 }
 
-/// Runs an opener and raises it when its body ran (a clear happened inside it).
-void OpenAndRaise(PPCContext& ctx, uint8_t* base, PPCFunc* original) {
+/// Runs an opener and, when its body ran (a clear happened inside it), states and raises `mode`.
+void OpenAndRaise(PPCContext& ctx, uint8_t* base, PPCFunc* original, int32_t mode) {
   const uint32_t im = ctx.r3.u32;
   const bool readable = base != nullptr && Plausible(im);
   const bool was_open = readable && base[im + kImOpenFlag] != 0u;
@@ -157,12 +174,24 @@ void OpenAndRaise(PPCContext& ctx, uint8_t* base, PPCFunc* original) {
   const uint32_t clears = g_im_clears;
   original(ctx, base);
   if (g_im_clears != clears) {
-    NoteInteractionModeOpenedByOpener(im);
+    NoteInteractionModeSet(im, mode);
   }
   if (readable && g_im_clears != clears) {
-    RaiseModeOpened(base, im, was_open, previous);
+    RaiseModeOpened(base, im, mode, was_open, previous);
   }
 }
+
+/// The dedicated openers' modes, each as its body stores IM+0x14 past its clear (the store's register
+/// loaded once, no other write between): the shop `li r23,1` 0x825F0014 / `stw r23,0x14(r31)` 0x825F00BC
+/// (disc 0x825C5054 / 0x825C50FC); the pawn shop `li r9,0xE` 0x825F03C4 / `stw r9,0x14(r31)` 0x825F03D0
+/// (disc 0x825C5404 / 0x825C5410); the orb `li r9,0xB` 0x825F0678 / `stw r9,0x14(r31)` 0x825F0684 (disc
+/// 0x825C56B8 / 0x825C56C4). The real-estate opener stores its own second argument (`mr r31,r4`
+/// 0x825EFB14, `stw r31,0x14(r28)` 0x825EFBBC; disc 0x825C4BCC / 0x825C4C74): 6, or 7 under game mode 12,
+/// as its one caller passes it (Lua_GUI_DisplayRealEstateScreenUnloaded `li r31,6` 0x8254A5A0, `li r31,7`
+/// 0x8254A5D8; disc 0x8251A920 / 0x8251A958 behind `cmpwi cr6,r3,0xC` 0x8251A950).
+constexpr int32_t kModeShop = 1;
+constexpr int32_t kModePawnShop = 14;
+constexpr int32_t kModeOrb = 11;
 
 void StatePanelId(int32_t panel) {
   if (g_panel.exchange(panel) == panel) {
@@ -196,7 +225,7 @@ REX_EXTERN(rex_InteractionMode_Set) {
                 LoadGuestU32(base, im + kImObject) != 0u ? "open" : "no mode object");
   }
   if (g_im_clears != clears) {
-    RaiseModeOpened(base, im, was_open, previous);
+    RaiseModeOpened(base, im, static_cast<int32_t>(mode), was_open, previous);
   }
 }
 
@@ -276,11 +305,17 @@ REX_EXTERN(rex_InteractionMode_Clear) {
 }
 
 // interaction_mode (135): the four dedicated openers. Each runs the clear first, past its own refusals, then
-// stores IM+0x14 its mode, +0x2C the hero and +0x34 the target: a clear inside one is it opening.
-REX_EXTERN(rex_InteractionMode_OpenRealEstate) { OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenRealEstate); }
-REX_EXTERN(rex_InteractionMode_OpenShop) { OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenShop); }
-REX_EXTERN(rex_InteractionMode_OpenPawnShop) { OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenPawnShop); }
-REX_EXTERN(rex_InteractionMode_OpenOrb) { OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenOrb); }
+// stores IM+0x14 its mode (above), +0x2C the hero and +0x34 the target: a clear inside one is it opening,
+// stated with its mode (interaction_mode_input.cpp).
+// (IM, mode, a3, a4).
+REX_EXTERN(rex_InteractionMode_OpenRealEstate) {
+  OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenRealEstate, static_cast<int32_t>(ctx.r4.u32));
+}
+REX_EXTERN(rex_InteractionMode_OpenShop) { OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenShop, kModeShop); }
+REX_EXTERN(rex_InteractionMode_OpenPawnShop) {
+  OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenPawnShop, kModePawnShop);
+}
+REX_EXTERN(rex_InteractionMode_OpenOrb) { OpenAndRaise(ctx, base, __imp__rex_InteractionMode_OpenOrb, kModeOrb); }
 
 /// A store of IM+64 (the value register at the `stw rX,0x40(rY)`): the clear's, the close's, a mode's own.
 void RefiiF3InteractionPanelStored(PPCRegister& value) { StatePanelId(static_cast<int32_t>(value.u32)); }

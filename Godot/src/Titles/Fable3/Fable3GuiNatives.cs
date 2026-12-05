@@ -58,6 +58,8 @@ public partial class Fable3GuiNatives : Node
 		Fable3CommerceStores.Register(_router);
 		// The HUD's registry writers, d-pad and interaction panel (hud_hooks.cpp, interaction_hooks.cpp).
 		Fable3HudRegistry.Register(_router);
+		// Whose interaction mode is up (interaction_hooks.cpp).
+		Fable3InteractionOwner.Register(_router);
 		Fable3EndScreens.Register(_router);
 		Fable3WorldMapMode.Register(_router);
 		Fable3Reticles.Register(_router);
@@ -460,7 +462,21 @@ public partial class Fable3GuiNatives : Node
 	private readonly List<OwnedBox> _owned = new();
 
 	/// <summary>A box on screen whose pad is Godot's: the guest's address, its kind and its model.</summary>
-	public sealed record OwnedBox(uint Address, string Kind, Engine_UiGuiBoxes.Box Box, bool Download, int Queue = 0);
+	public sealed record OwnedBox(uint Address, string Kind, Engine_UiGuiBoxes.Box Box, bool Download, int Queue = 0, int Owner = 0);
+
+	/// <summary>The local player whose pad the owned box <paramref name="box"/> takes (its glyphs), 0 for any player's.</summary>
+	public int OwnerOf(Engine_UiGuiBoxes.Box box)
+	{
+		foreach (OwnedBox owned in _owned)
+		{
+			if (ReferenceEquals(owned.Box, box))
+			{
+				return owned.Owner;
+			}
+		}
+
+		return 0;
+	}
 
 	/// <summary>The kind of the owned box <paramref name="box"/> is the model of, or null for one Godot does not answer.</summary>
 	public string? OwnedKind(Engine_UiGuiBoxes.Box box)
@@ -611,8 +627,10 @@ public partial class Fable3GuiNatives : Node
 			if (Fable3BoxAnswers.Owns(kind))
 			{
 				_owned.RemoveAll(owned => owned.Address == address);
+				int at = Fable3ActingPlayer.BoxOwnerArgument(kind);
+				int owner = at >= 0 ? Fable3ActingPlayer.OfBoxOwner((int)call.Argument(at).Number) : 0;
 				_owned.Add(new OwnedBox(address, kind, box, kind is "message" or "modal" && call.Argument(5).Boolean,
-					(int)call.Argument(0).Number));
+					(int)call.Argument(0).Number, owner));
 			}
 		}
 	}

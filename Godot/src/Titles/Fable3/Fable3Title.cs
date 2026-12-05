@@ -50,6 +50,13 @@ public sealed class Fable3Title : Engine_TitleGame
 		Godot.GD.Print($"[coop-camera] couch screen stated to the game: {(want == 1 ? "split" : "shared")}");
 	}
 
+	/// <summary>
+	/// The Sanctuary is one screen: the game's one current component is the GUI's for both local players
+	/// (<see cref="Fable3GuiWorld.InSanctuary"/>), so the split view draws the window's view of it whole, as
+	/// the Sanctuary's own menus are drawn.
+	/// </summary>
+	public override bool OneScreen => Fable3GuiWorld.InSanctuary;
+
 	/// <summary>Fable3Boxes presents the host's questions and notices and a mod's menu box in Fable 3's own box look.</summary>
 	public override bool PresentsHostBoxes => true;
 
@@ -195,6 +202,9 @@ public sealed class Fable3Title : Engine_TitleGame
 		var statedScreen = new Fable3StatedScreen { Name = "StatedScreen" };
 		_statedScreen = statedScreen;
 		layer.AddChild(statedScreen);
+		// Under the boxes and every host surface after them: a system box the guest waits on at its splash is answerable.
+		_splash = new Fable3Splash { Name = "Splash" };
+		layer.AddChild(_splash);
 		layer.AddChild(new Fable3Boxes(natives) { Name = "Boxes" });
 		// The console's keyboard, over every screen that asks for it.
 		layer.AddChild(new Fable3Keyboard { Name = "Keyboard" });
@@ -203,16 +213,19 @@ public sealed class Fable3Title : Engine_TitleGame
 		layer.AddChild(new Fable3HeroSavePicker { Name = "HeroSavePicker" });
 		// Another player's card, wherever the guest shows one (XamShowGamerCardUIForXUID).
 		layer.AddChild(new Fable3GamerCard { Name = "GamerCard" });
+		// The guide's player pages the friends channel asks for (XamShowGameInviteUI, XamShowCommunitySessionsUI,
+		// XamShowPartyUI): invite a friend, join a game or accept an invitation, through RexNet.
+		layer.AddChild(new Fable3PlayerPages { Name = "PlayerPages" });
 		// The host's achievements page, over the Options (its host row) and the card it is opened from.
 		layer.AddChild(new Fable3AchievementsPage { Name = "AchievementsPage" });
+		// Asks to join, invitations and friend requests, answered (Back on a network toast, or the Settings hub).
+		layer.AddChild(new Fable3Invitations { Name = "Invitations" });
 		// Over the HUD, as Fable 2's toast stands above every presentation.
 		layer.AddChild(new Fable3Achievements { Name = "Achievements" });
 		// A mod's notices, as the game's own TopBox messages.
 		layer.AddChild(new Fable3Notices { Name = "Notices" });
 		// Refii's own co-op channel: the players' values, the relayed events and the route (partner messages).
 		layer.AddChild(new Fable3CoopChannel { Name = "CoopChannel" });
-		_splash = new Fable3Splash { Name = "Splash" };
-		layer.AddChild(_splash);
 		layer.AddChild(new Fable3Culture { Name = "Culture" });
 		// The interaction list in the PC arrangement, Godot's own drawing of the guest's stated rows.
 		layer.AddChild(new Fable3InteractionList { Name = "InteractionList" });

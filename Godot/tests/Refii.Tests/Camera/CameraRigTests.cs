@@ -105,6 +105,11 @@ public class CameraRigTests
 		AssertThat(System.MathF.Abs(aimed.Up.Dot(slant)) < 1e-5f).IsTrue();
 		AssertThat(aimed.Up.Z > 0f).IsTrue();
 
+		Vector3 leaning = new Vector3(0.2f, 0f, 1f).Normalized();
+		Engine_CameraQuat squared = Engine_CameraQuat.FromDirection(new Vector3(0f, 2f, 0f), leaning);
+		Near(squared.Forward, Engine_CameraQuat.AxisY);
+		Near(squared.Up, leaning);
+
 		(Vector3 up, Vector3 forward) = Engine_CameraQuat.FromAngles(0f, 0f, 0f);
 		Near(up, Engine_CameraQuat.AxisZ);
 		Near(forward, Engine_CameraQuat.AxisY);

@@ -539,7 +539,11 @@ public partial class Fable3Boxes : Control
 		}
 		else if (front is not null)
 		{
-			DrawFront(front, size, scale, strings);
+			// A box one player's pad answers (its owner, display_box_hooks.cpp) in that player's glyphs.
+			using (Engine_UiKeyGlyphs.Surface(_natives.OwnerOf(front)))
+			{
+				DrawFront(front, size, scale, strings);
+			}
 		}
 	}
 

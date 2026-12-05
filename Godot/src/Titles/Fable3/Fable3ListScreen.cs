@@ -744,7 +744,22 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 	/// <summary>The pointer picked <paramref name="row"/>; <paramref name="clicked"/> when it was a click. The guest's screens walk their own cursor to it.</summary>
 	protected virtual void PointAt(int row, bool clicked) => Fable3PointerSteps.Toward(row, clicked);
 
+	/// <summary>
+	/// The player whose glyph set the screen's prompts take (Engine_UiKeyGlyphs.Surface): the player the
+	/// screen is for — its owner as the guest states it, or the player whose pad drives a host surface.
+	/// Player one's (the shared set) unless the screen says otherwise.
+	/// </summary>
+	protected virtual int GlyphPlayer => Fable3ActingPlayer.One;
+
 	public override void _Draw()
+	{
+		using (Engine_UiKeyGlyphs.Surface(GlyphPlayer))
+		{
+			DrawScreen();
+		}
+	}
+
+	private void DrawScreen()
 	{
 		Fable3Prompts.Begin(this);
 		if (!_open || Theme?.Fonts is null || Theme.Fonts.Get(UiFontBucket.Normal) is not { } font)

@@ -46,6 +46,14 @@ public static class NetBridge
 		/// whose result resolves it. The guest's own invite pump does the rest.
 		/// </remarks>
 		Join = 6,
+
+		/// <summary>
+		/// Ask this peer to invite us to their session. Their yes is an <see cref="Invite"/>, which the node
+		/// accepts for us because we asked (<see cref="Notice.AskAccepted"/>) — that is the join; their no is
+		/// <see cref="Notice.AskDeclined"/>. Answer a peer's ask with <see cref="Invite"/> or
+		/// <see cref="DeclineInvite"/>.
+		/// </summary>
+		AskToJoin = 7,
 	}
 
 	/// <summary>Our own identity, or null when RexNet is off or not up yet.</summary>
@@ -283,11 +291,24 @@ public static class NetBridge
 		public const int Error = 0;
 		public const int InviteFailed = 1;
 		public const int JoinTimedOut = 2;
+
+		/// <summary>The peer asks to be invited to our session (<see cref="Act.AskToJoin"/> on theirs).</summary>
+		public const int JoinAsked = 3;
+
+		/// <summary>The peer we asked said no.</summary>
+		public const int AskDeclined = 4;
+
+		/// <summary>The peer we asked invited us, and the node accepted it: the join is under way.</summary>
+		public const int AskAccepted = 5;
+
+		/// <summary>The peer turned down an invitation we sent them (not an answer to an ask of ours).</summary>
+		public const int InviteDeclined = 6;
 	}
 
 	/// <summary>
-	/// The node's own word since the last call: an invite it could not deliver, a join the host
-	/// never answered, an error. Drained.
+	/// The node's own word since the last call: an invite (or an ask to join) it could not deliver, a
+	/// join the host never answered, an ask to join and its answer, an error. Drained: read only by
+	/// <c>Engine_UiNetworkSource.PollNode</c>.
 	/// </summary>
 	public static List<Notice> Notices()
 	{
@@ -642,19 +663,56 @@ public static class NetBridge
 		return null;
 	}
 
-	public static bool PeerAction(string peerId, Act act)
+	/// <summary>The guide's player pages the guest can ask for (rexglue shadow xam_ui.cpp), as the native kind numbers them.</summary>
+	public enum PlayerPageKind
+	{
+		None = 0,
+
+		/// <summary>`XamShowGameInviteUI`: pick friends to invite into this game.</summary>
+		Invite = 1,
+
+		/// <summary>`XamShowCommunitySessionsUI`: the games this player can join.</summary>
+		Sessions = 2,
+
+		/// <summary>`XamShowPartyUI`: the party, and who to bring into it.</summary>
+		Party = 3,
+	}
+
+	/// <param name="Request">Counts the asks this run; act on one larger than the last answered.</param>
+	/// <param name="Kind">Which page.</param>
+	/// <param name="User">The user index the guest passed (0..3, 255 for any).</param>
+	public readonly record struct PlayerPage(uint Request, PlayerPageKind Kind, uint User);
+
+	/// <summary>The latest guide player page the guest asked for, or null when it has asked for none.</summary>
+	public static PlayerPage? LatestPlayerPage()
+	{
+		foreach (string[] f in Records(RefiiNetPlayerPage, 3))
+		{
+			return new PlayerPage(Num(f[0]), (PlayerPageKind)Num(f[1]), Num(f[2]));
+		}
+
+		return null;
+	}
+
+	public static bool PeerAction(string peerId, Act act) => PeerActionCode(peerId, act) == 1;
+
+	/// <summary><see cref="Act.AskToJoin"/>'s refusal: this game is already in that peer's session; nothing was sent.</summary>
+	public const int AlreadyInTheirGame = 2;
+
+	/// <summary>The node's answer to a press: 1 done, 0 refused, or <see cref="AlreadyInTheirGame"/>.</summary>
+	public static int PeerActionCode(string peerId, Act act)
 	{
 		try
 		{
-			return RefiiNetPeerAction(peerId ?? string.Empty, (int)act) != 0;
+			return RefiiNetPeerAction(peerId ?? string.Empty, (int)act);
 		}
 		catch (DllNotFoundException)
 		{
-			return false;
+			return 0;
 		}
 		catch (EntryPointNotFoundException)
 		{
-			return false;
+			return 0;
 		}
 	}
 
@@ -815,6 +873,9 @@ public static class NetBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiNetGamerCard(byte[] outText, uint capacity);
+
+	[DllImport(Library)]
+	private static extern uint RefiiNetPlayerPage(byte[] outText, uint capacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiNetJoinRequests(byte[] outText, uint capacity);

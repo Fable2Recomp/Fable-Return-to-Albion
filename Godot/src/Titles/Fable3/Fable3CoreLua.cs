@@ -1715,11 +1715,49 @@ end
 -- The scope is per coroutine (a yield inside fn keeps it; the main thread is keyed by the table itself).
 Refii._acting = Refii._acting or setmetatable({}, { __mode = "k" })
 local function ActingKey() return coroutine.running() or Refii._acting end
+-- A COROUTINE'S SCOPE HAS NO FRAME OF OURS. A save writes every running quest and general script with its
+-- coroutine (questmanager.lua GetSaveTable 552-565, `co_update` coroutine.create(quest.Update) at 114;
+-- generalscriptmanager.lua GetSaveTable 151-157, `co_update` at 26), and a frame's function goes out by
+-- name: Refii.run_as_player is named "Lua_F2S.Refii.run_as_player" by postscriptsloaded.lua (Refii lives
+-- in Fable2Scripts, the _G __newindex of saveloadsystem.lua), a name a stock game does not have; its
+-- unpersist reads a frame through the nil (TU3 0x822CCCA4..0x822CCCB0 / disc 0x822CE75C..0x822CE768). So
+-- inside a coroutine fn is a TAIL CALL into run_as_player's own frame, and the scope is a record on the
+-- coroutine's list, { p, d, c }: it holds while the coroutine's stack is at least d frames deep (from its
+-- bottom, tail-call records not counted) and the frame below, the caller, still stands at the line of
+-- the call (c: its source, the line its function starts at, the line it is on). Records past their frame
+-- are dropped as they are met. The list goes with the save beside it (RefiiActing, Fable3SaveCompatLua).
+local function Frames()
+	local list, level = {}, 1
+	while true do
+		local info = debug.getinfo(level, "Sl")
+		if info == nil then return list end
+		if info.what ~= "tail" then list[#list + 1] = info end
+		level = level + 1
+	end
+end
+local function CallerSig(info)
+	if info == nil then return "" end
+	return tostring(info.source) .. ":" .. tostring(info.linedefined) .. ":" .. tostring(info.currentline)
+end
+-- The running coroutine's scope (a number on the main thread, or from a save written before the records).
+local function Scope()
+	local key = ActingKey()
+	local s = Refii._acting[key]
+	if type(s) ~= "table" then return s end
+	local frames = Frames()
+	while #s > 0 do
+		local top = s[#s]
+		if #frames >= top.d and CallerSig(frames[#frames - top.d + 2]) == top.c then return top.p end
+		s[#s] = nil
+	end
+	if s.under == nil then Refii._acting[key] = nil end
+	return s.under
+end
 -- Who GetLocalHero means: a scope Refii.run_as_player opened, else player two for the whole of player two's
 -- camera manager update in a couch game (Refii._partner_camera_update, the native's span: its selection and
 -- its mode's update, section F), else as it stands.
 local function Acting()
-	local p = Refii._acting[ActingKey()]
+	local p = Scope()
 	if p == nil and Refii._partner_camera_update ~= nil and Refii._partner_camera_update() == true then return 2 end
 	return p
 end
@@ -1736,7 +1774,7 @@ local function Leave(key, before, ...) Refii._acting[key] = before return ... en
 
 -- Refii.acting_player() -> 1 or 2: who GetLocalHero() means right now.
 function Refii.acting_player()
-	local p = Refii._acting[ActingKey()]
+	local p = Scope()
 	if p ~= nil then return p end
 	local hero = GetLocalHero()
 	local q = hero ~= nil and Refii.player_of(hero) or 0
@@ -1744,9 +1782,40 @@ function Refii.acting_player()
 end
 
 -- Refii.run_as_player(p, fn, ...): fn with GetLocalHero() as player p's hero and GetRemoteHero() as the
--- other; fn as it stands for any other p or with no player p. Inside a coroutine the scope is left
--- when fn returns (a yield keeps it for that coroutine alone; an error ends the coroutine).
+-- other; fn as it stands for any other p or with no player p. Inside a coroutine the scope lasts while
+-- fn runs (a yield keeps it for that coroutine alone; an error ends it). A native fn that yields is the
+-- one case that keeps this frame under it (Lua 5.1 runs a C function's tail call as a call).
 function Refii.run_as_player(p, fn, ...)
+	if type(fn) ~= "function" then return nil end
+	if (p ~= 1 and p ~= 2) or Refii.player_hero(p) == nil or not WrapHeroes() then return fn(...) end
+	local key = ActingKey()
+	if key ~= Refii._acting then
+		local list = Refii._acting[key]
+		if type(list) ~= "table" then
+			list = { under = list }
+			Refii._acting[key] = list
+		end
+		-- frames[1] is Frames, [2] this function, [3] its caller
+		local frames = Frames()
+		list[#list + 1] = { p = p, d = #frames - 1, c = CallerSig(frames[3]) }
+		return fn(...)
+	end
+	-- The main thread: the scope restored on an error too (at most eight results, no select/unpack:
+	-- the shipped scripts never use them, so the VM's base library is not relied on for them).
+	local before = Refii._acting[key]
+	Refii._acting[key] = p
+	local ok, a, b, c, d, e, f, g, h = pcall(fn, ...)
+	Refii._acting[key] = before
+	if not ok then error(a, 0) end
+	return a, b, c, d, e, f, g, h
+end
+
+-- THE BODY A SAVE WRITTEN BEFORE THE RECORDS STILL HOLDS. Such a save names a thread's frame
+-- "Lua_F2S.Refii.run_as_player" at a pc of this body; the load answers that name with this copy
+-- (Fable3SaveCompatLua BeforeLoad, at lhLuaScriptSystem_LoadScriptSave's entry, before the unpersist), so
+-- the frame resumes in the code it was saved in. Kept byte for byte (Fable3CoreLuaSaveSafeTests); never
+-- called otherwise.
+function Refii._run_as_player_frames(p, fn, ...)
 	if type(fn) ~= "function" then return nil end
 	if (p ~= 1 and p ~= 2) or Refii.player_hero(p) == nil or not WrapHeroes() then return fn(...) end
 	local key = ActingKey()
@@ -1764,20 +1833,16 @@ function Refii.run_as_player(p, fn, ...)
 	return a, b, c, d, e, f, g, h
 end
 
--- A SAVED THREAD KEEPS ITS SCOPE. Fable 3's save holds every running quest and general script with its
--- coroutine (questmanager.lua GetSaveTable 552-565 over CurrentlyRunningQuests, whose `co_update` is
--- coroutine.create(quest.Update) at 114; generalscriptmanager.lua GetSaveTable 151-157, `co_update` at 26).
--- A mod's thread parked inside Refii.run_as_player(p, fn) keeps that function's frame
--- (`return Leave(key, before, fn(...))`), which the save writes by value: its upvalues are WrapHeroes,
--- ActingKey and Leave, whose own upvalues are only Acting and ActingKey (Fable3CoreLuaSaveSafeTests), so
--- nothing of ours that holds a native goes with it, and the loaded thread resumes in it. What the frame does not
--- hold is the scope, Refii._acting[thread] = p: it goes out with the save as RefiiActing = { Version = 1,
--- Threads = { [thread] = p } } for every thread the shipped save table reaches and comes back at load, so
--- the loaded thread resumes acting as p. The engine builds and restores the save through the globals
--- GetSaveTable / LoadScriptSave, called by name each time (the name built at TU3 0x8231FF68 in sub_8231FBD0 /
--- disc 0x82319070 in sub_82318CD8, and at TU3 0x823205AC / disc 0x823196B4 in lhLuaScriptSystem_LoadScriptSave;
--- Engine_ModLua's save preamble wraps them the same way). The walk is over tables only and stops at permanents
--- (PlutoPermanentsSaveTable: written by name), so it never drags in a thread the save does not hold.
+-- A SAVED THREAD KEEPS ITS SCOPE: its records go out with the save as RefiiActing = { Version = 2,
+-- Threads = { [thread] = records } } for every thread the shipped save table reaches, and come back at
+-- the load; the frames they name are rebuilt as they were, so each record holds again. RefiiActing is
+-- not the game's: the outermost GetSaveTable puts it beside the save and LoadScriptSave gets it back
+-- (Fable3SaveCompatLua). A save written before kept Version 1 ({ [thread] = p }) in the file: read once.
+-- The engine builds and restores the save through the globals GetSaveTable / LoadScriptSave, called by
+-- name each time (the name built at TU3 0x8231FF68 in sub_8231FBD0 / disc 0x82319070 in sub_82318CD8, and
+-- at TU3 0x823205AC / disc 0x823196B4 in lhLuaScriptSystem_LoadScriptSave). The walk is over tables only
+-- and stops at permanents (PlutoPermanentsSaveTable: written by name), so it never drags in a thread the
+-- save does not hold.
 local function SavedThreads(root)
 	local found, seen, stack = {}, {}, { root }
 	local permanents = PlutoPermanentsSaveTable
@@ -1797,33 +1862,46 @@ local function SavedThreads(root)
 	return found
 end
 function Refii._wrap_acting_save()
-	if type(GetSaveTable) ~= "function" or type(LoadScriptSave) ~= "function" or
-			GetSaveTable == Refii._acting_get_save then return end
+	if Refii._acting_wrapped or type(GetSaveTable) ~= "function" or type(LoadScriptSave) ~= "function" then return end
+	Refii._acting_wrapped = true
 	local get_save, load_save = GetSaveTable, LoadScriptSave
-	Refii._acting_get_save = function(...)
+	GetSaveTable = function(...)
 		local t = get_save(...)
 		if type(t) ~= "table" then return t end
-		local threads = {}
+		local threads, any = {}, false
 		for co, _ in pairs(SavedThreads(t)) do
-			local p = Refii._acting[co]
-			if p == 1 or p == 2 then threads[co] = p end
+			local s = Refii._acting[co]
+			if s == 1 or s == 2 then
+				threads[co], any = s, true
+			elseif type(s) == "table" then
+				local copy = { under = s.under }
+				for i, r in ipairs(s) do copy[i] = { p = r.p, d = r.d, c = r.c } end
+				threads[co], any = copy, true
+			end
 		end
-		t.RefiiActing = { Version = 1, Threads = threads }
+		if any then t.RefiiActing = { Version = 2, Threads = threads } end
 		return t
 	end
-	GetSaveTable = Refii._acting_get_save
 	LoadScriptSave = function(t, ...)
 		local saved = type(t) == "table" and t.RefiiActing or nil
-		if type(saved) == "table" and saved.Version == 1 and type(saved.Threads) == "table" then
-			for co, p in pairs(saved.Threads) do
-				if type(co) == "thread" and (p == 1 or p == 2) then Refii._acting[co] = p end
+		if type(saved) == "table" and (saved.Version == 1 or saved.Version == 2) and type(saved.Threads) == "table" then
+			for co, s in pairs(saved.Threads) do
+				if type(co) == "thread" and (s == 1 or s == 2 or type(s) == "table") then Refii._acting[co] = s end
 			end
 		end
 		return load_save(t, ...)
 	end
-	if Refii.log ~= nil then Refii.log("[fable3-acting] the save carries each saved thread's acting player (RefiiActing)") end
 end
 Refii._wrap_acting_save()
+
+-- Refii.on_save(name, take, give): take() as the game builds its save, give() once the save is written
+-- (Fable3SaveCompatLua). For a mod's changes to the game's own tables: take puts the shipped values back,
+-- so the save holds the game's alone, and give puts the mod's back. One pair per name.
+Refii._save_hooks = Refii._save_hooks or {}
+function Refii.on_save(name, take, give)
+	if type(name) ~= "string" then return end
+	Refii._save_hooks[name] = { take = take, give = give }
+end
 
 -- Refii.show_to_player(p, name, ...): the function a global path names ("GUI.DisplayMessageBox", any)
 -- run as player p. Fable 3 has no partner lane in its mod runtime, so a player played on the other
@@ -2113,10 +2191,16 @@ Refii._commands.ability_refund = { "ability_refund", "ns" }
 StateAbilityCount()
 """;
 
-	/// <summary>Mounts the chunk at <see cref="Key"/>, owned by Refii, for the payload to read.</summary>
+	/// <summary>
+	/// Mounts the chunk at <see cref="Key"/> (the save's sidecar first: <see cref="Fable3SaveCompatLua.Prologue"/>)
+	/// and the save chain's outermost level at <see cref="Fable3SaveCompatLua.TailKey"/>, owned by Refii, for the
+	/// payload to read.
+	/// </summary>
 	public static void Attach(BnkFileSystem mounted)
 	{
-		byte[] bytes = Encoding.UTF8.GetBytes(Source);
+		byte[] bytes = Encoding.UTF8.GetBytes(Fable3SaveCompatLua.Prologue + "\n" + Source);
 		mounted.AddVirtualFile(Key, Key, bytes.Length, () => bytes, "Refii");
+		byte[] tail = Encoding.UTF8.GetBytes(Fable3SaveCompatLua.TailSource);
+		mounted.AddVirtualFile(Fable3SaveCompatLua.TailKey, Fable3SaveCompatLua.TailKey, tail.Length, () => tail, "Refii");
 	}
 }

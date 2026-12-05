@@ -99,6 +99,13 @@ public sealed class Engine_UiExpandableMenu
 		public bool Sourced;
 
 		/// <summary>
+		/// What the row's SOURCE last stated for <see cref="Ghosted"/>, kept apart from it so a source that
+		/// changes its mind (a friend coming online) is followed without overwriting the guest's by-name
+		/// ghosting of a row whose source never ghosts.
+		/// </summary>
+		public bool SourceGhosted;
+
+		/// <summary>
 		/// `UpdateAllGhosting`'s own answer for this row (an empty submenu draws dim), kept apart
 		/// from <see cref="Ghosted"/> so a recompute cannot clobber the guest's statement.
 		/// Cosmetic only: main.32 passes it to `SetGhosting`, which writes colours on `Icon.Title`,

@@ -11,16 +11,17 @@ using Refii.Ui;
 /// (<see cref="Answer"/>).
 /// </summary>
 /// <remarks>
-/// THE EPILOGUE. The show (sub_8276B460) writes the title, description, reward caption, renown
-/// and button texts through the HUD text registry sub_82733F30 (`@Hud.Text`) — all behind its
-/// presentation (0x8276B4BC), so the title and description are taken from the show's own arguments
-/// (`@Epilogue.Open`, <see cref="Opened"/>); the reward rows
-/// (AddItemRewardToEpilogueScreen -> sub_8276B978) toggle `EpilogueItem1/2` through the
-/// SlideToggleName registry (sub_82921200 at 0x8276B9CC, `@Hud.Slide`) and write their texts the
-/// same way; the show hides the reward caption with sub_828196E0 (0x8276B61C, `@Ui.Active`); the gold
-/// (SetGoldRewardInEpilogueScreen -> sub_8276B848) writes `EpilogueRenown` / `EpilogueRenownAmt`.
-/// The image is not an element write — the show stores it into the `ScreenShot` texture
-/// (0x8276B7F8) — so it arrives only as `@Epilogue.Open`'s second argument. INTERACT (13, the pad's
+/// THE EPILOGUE. The show (TU3 sub_827A24D0) writes the title, description, reward caption, renown
+/// and button texts through the HUD text registry (sub_827681B8, `@Hud.Text` while an epilogue writer
+/// runs: end_screen_hooks.cpp); the reward rows (AddItemRewardToEpilogueScreen -> sub_827A2A10) toggle
+/// `EpilogueItem1/2` through the SlideToggleName registry (sub_829759E8 at 0x827A2A64, `@Hud.Slide`) and
+/// write their texts the same way; the gold (SetGoldRewardInEpilogueScreen -> sub_827A28E0) writes
+/// `EpilogueRenown` / `EpilogueRenownAmt`. For no renown the show turns the GUILD SEAL off (Find
+/// `elements.GuildSealIcon` + SetFlagActive(…, 0, 1), 0x827A267C / 0x827A268C, disc 0x8276B60C /
+/// 0x8276B61C), on its presentation, which is never loaded: <see cref="Opened"/> does it. The reward caption
+/// `Reward` is authored at opacity 0. The image is not an element write — the show stores it into the
+/// `ScreenShot` texture (0x827A2868) — so it arrives as `@Epilogue.Open`'s second argument and as
+/// `@Epilogue.Image`. INTERACT (13, the pad's
 /// A) closes it through its own input (vt+20, TU3 0x827A2480 / disc 0x8276B410), which Godot runs with
 /// the player who pressed: player one always, another player only on a machine that is not the
 /// session's server (an online client: the guest's Network.IsServer, N+0x1C and N+0x1D).
@@ -128,8 +129,7 @@ public static class Fable3EndScreens
 		router.Register("@Epilogue.Open", call =>
 		{
 			EpilogueUp = true;
-			Opened(call.Argument(2).Text, call.Argument(3).Text, (int)call.Argument(4).Number,
-				Parse(call.Argument(5).Text), Parse(call.Argument(6).Text));
+			Opened((int)call.Argument(2).Number);
 		});
 		// The screenshot's texture as the show computed it (sub_826EFBD8 at 0x8276B788), for the
 		// elements filed under `*dword_8355AC44` in the ImageName registry.
@@ -145,23 +145,17 @@ public static class Fable3EndScreens
 		router.Register("@Credits.Close", _ => CreditsUp = false);
 	}
 
-	/// <summary>
-	/// The show's own arguments (end_screen_hooks.cpp): the title and description land on the
-	/// elements questcompletion.bgf binds under the text names the show writes them to
-	/// (`*dword_8355AC24` / `*dword_8355AC28`, 0x8276B500 / 0x8276B524) — the writes the show makes
-	/// only behind its presentation (0x8276B4BC).
-	/// </summary>
-	public static void Opened(string title, string description, int renown, uint titleName, uint descriptionName)
+	/// <summary>The show's renown argument (end_screen_hooks.cpp `@Epilogue.Open`).</summary>
+	public static void Opened(int renown)
 	{
-		if (titleName != 0u)
+		// The guild seal icon: the show makes it inactive for no renown (`cmpwi r29,0` TU3 0x827A25E8, Find
+		// `elements.GuildSealIcon` + SetFlagActive(…, 0, 1) 0x827A2668..0x827A268C) — an element write the
+		// show makes only on its presentation, which is never loaded now (end_screen_hooks.cpp).
+		Fable3Elements.State("questcompletion", "elements.GuildSealIcon", element =>
 		{
-			Fable3HudRegistry.StateText(titleName, title);
-		}
-
-		if (descriptionName != 0u)
-		{
-			Fable3HudRegistry.StateText(descriptionName, description);
-		}
+			element.StatedActive = renown != 0;
+			element.ActiveStamp = Fable3Elements.Generation + 1;
+		});
 	}
 
 	private static uint Parse(string hex) =>
