@@ -60,6 +60,8 @@ public class Fable2BuildParityTests
 			"screen 13, the Next Episode advert: TU1 only (see its Update)"),
 		("rex_lhGuiNextEpisodeScreen_Close", true,
 			"screen 13, the Next Episode advert: TU1 only (see its Update)"),
+		("RefiiNextEpisodeNoPresentation", true,
+			"screen 13's open and close (sub_823D02D8 / sub_823D05A8): TU1 only (see its Update)"),
 	};
 
 	private static readonly string[] Native = { ".cpp", ".h", ".hpp", ".cc", ".c", ".inc" };

@@ -325,7 +325,7 @@ public partial class GameMorphMirror : Node
         if (!save) _settings.RestoreMorphs();
         if (save && !Engine_UiScreenActions.WriteSettings(Engine_CharacterMorphs.ForSlot(_settings.Values(), _slot)))
         {
-            _ui?.SetStatus("Could not save. Try Apply again.");
+            _ui?.SetStatus(Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_SAVE_FAILED"));
             return;
         }
         _closing = true;

@@ -120,6 +120,8 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/screen_fade_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/spell_widget_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/hud_expression_meter_stated.cpp
+    # Player two's health as the host states it to the HUD: an online joiner's own, for the mods.
+    ${REFII_VFS_ROOT}/src/hooks/hud_health_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/hud_levers.cpp
     ${REFII_VFS_ROOT}/src/hooks/keyboard_ui.cpp
     ${REFII_VFS_ROOT}/src/hooks/hud_sprites_stated.cpp

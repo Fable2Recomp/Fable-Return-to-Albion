@@ -1,6 +1,7 @@
 using System;
 using Godot;
 using Refii.Core;
+using Refii.Text;
 
 namespace Refii.Ui;
 
@@ -36,29 +37,29 @@ public partial class Engine_UiPhotoMode : Node3D
         // Behind the settings' text, so the selected one stands out (ShowSettings moves it).
         _band = Engine_UiTheme.SelectionBand(new Vector2(424, 30));
         _panel.AddChild(_band);
-        Label("Photo Mode", 28, new Vector2(0, 230), 380, 1, SelectedInk);
-        Label("Game paused", 16, new Vector2(0, 200), 380, 1);
+        Label(Engine_OwnWords.Say("REFII_PHOTO_MODE"), 28, new Vector2(0, 230), 380, 1, SelectedInk);
+        Label(Engine_OwnWords.Say("REFII_PHOTO_PAUSED"), 16, new Vector2(0, 200), 380, 1);
         for (int i = 0; i < 8; i++)
         {
             float y = FirstRowY - i * RowStep;
-            _names[i] = Label(Engine_PhotoMode.Settings[i], 19, new Vector2(-190, y), 192);
+            _names[i] = Label(Engine_OwnWords.Say(Engine_PhotoMode.Settings[i]), 19, new Vector2(-190, y), 192);
             _values[i] = Label("", 18, new Vector2(110, y), 126, 1);
             Label("<", 20, new Vector2(32, y), 30, 1);
             Label(">", 20, new Vector2(188, y), 30, 1);
             _hitBoxes[i * 2] = new Rect2(14, y - 15, 36, 30);
             _hitBoxes[i * 2 + 1] = new Rect2(170, y - 15, 36, 30);
         }
-        Action(16, "a_img", "Take photo", new Vector2(-170, -132));
-        Action(17, "x_img", "Reset", new Vector2(24, -132));
-        Action(18, "y_img", "Hide UI", new Vector2(-170, -174));
-        Action(19, "b_img", "Back", new Vector2(24, -174));
-        Action(20, "back.img", "Controls", new Vector2(-85, -216));
-        _status = Label("Photos: Pictures / Refii", 13, new Vector2(0, -254), 380, 1);
+        Action(16, "a_img", Engine_OwnWords.Say("REFII_PHOTO_TAKE"), new Vector2(-170, -132));
+        Action(17, "x_img", Engine_OwnWords.Say("REFII_PHOTO_RESET"), new Vector2(24, -132));
+        Action(18, "y_img", Engine_OwnWords.Say("REFII_HIDE_UI"), new Vector2(-170, -174));
+        Action(19, "b_img", Engine_OwnWords.Say("REFII_BACK"), new Vector2(24, -174));
+        Action(20, "back.img", Engine_OwnWords.Say("REFII_SHOW_CONTROLS"), new Vector2(-85, -216));
+        _status = Label(Engine_OwnWords.Say("REFII_PHOTO_SAVED_IN", "Pictures / Refii"), 13, new Vector2(0, -254), 380, 1);
         Frame(_helpDialog, HelpHeight);
-        Label("Controls", 26, new Vector2(0, 140), 380, 1, SelectedInk, _helpDialog);
+        Label(Engine_OwnWords.Say("REFII_SHOW_CONTROLS"), 26, new Vector2(0, 140), 380, 1, SelectedInk, _helpDialog);
         for (int i = 0; i < _help.Length; i++)
             _help[i] = Label("", 16, new Vector2(-184, 94 - i * 28), 368, parent: _helpDialog);
-        Action(21, "b_img", "Back to Photo Mode", new Vector2(-145, -132), _helpDialog, 260);
+        Action(21, "b_img", Engine_OwnWords.Say("REFII_PHOTO_BACK_TO"), new Vector2(-145, -132), _helpDialog, 260);
         RefreshDevice();
         SetHelpOpen(false);
     }
@@ -99,7 +100,7 @@ public partial class Engine_UiPhotoMode : Node3D
         for (int i = 0; i < 8; i++)
         {
             Color color = i == settings.Selected ? SelectedInk : Ink;
-            _theme.Paint(_names[i], Engine_PhotoMode.Settings[i], 19, color, boxWidth: 192);
+            _theme.Paint(_names[i], Engine_OwnWords.Say(Engine_PhotoMode.Settings[i]), 19, color, boxWidth: 192);
             _theme.Paint(_values[i], settings.Display(i), 18, color, horizontalAlign: 1, boxWidth: 126);
             _values[i].Scale = Vector3.One * Math.Min(1, 126 / Math.Max(_values[i].GetAabb().Size.X, 1));
         }
@@ -114,17 +115,22 @@ public partial class Engine_UiPhotoMode : Node3D
         string[] help = Engine_UiInputMode.Touch
             ? TouchHelp() // android/Engine_UiPhotoMode.Touch.cs
             : Engine_UiInputMode.KeyboardMouse
-            ? new[] { "WASD  Move     Hold RMB  Look", "Q / E  Lower / raise     Wheel  Zoom",
-                "Shift  Faster     Ctrl  Slower", "Arrows  Select / adjust", "PgUp / PgDn  Change filter",
-                "Enter  Take photo     R  Reset", "H  Hide UI     F11  Exit Photo Mode" }
-            : new[] { "<left.img> Move      <right.img> Look", "<lefttrigger.img> Lower      <righttrigger.img> Raise",
-                "L3  Hold for faster movement", "<dpad.img> Select / adjust", "<leftbutton.img> / <rightbutton.img> Change filter",
-                "<a_img> Take photo      <x_img> Reset", Refii.Game.GamePhotoMode.PadComboOpens
-                    ? "<y_img> Hide UI     L3 + R3  Exit Photo Mode"
-                    : "<y_img> Hide UI     <b_img> Exit Photo Mode" };
+            ? new[] { $"WASD  {W("MOVE")}     {Engine_OwnWords.Say("REFII_PHOTO_HOLD", "RMB")}  {W("LOOK")}",
+                $"Q / E  {W("LOWER_RAISE")}     Wheel  {W("ZOOM")}", $"Shift  {W("FASTER")}     Ctrl  {W("SLOWER")}",
+                $"Arrows  {W("SELECT_ADJUST")}", $"PgUp / PgDn  {W("CHANGE_FILTER")}", $"Enter  {W("TAKE")}     R  {W("RESET")}",
+                $"H  {Engine_OwnWords.Say("REFII_HIDE_UI")}     F11  {W("EXIT")}" }
+            : new[] { $"<left.img> {W("MOVE")}      <right.img> {W("LOOK")}",
+                $"<lefttrigger.img> {W("LOWER")}      <righttrigger.img> {W("RAISE")}", $"L3  {W("HOLD_FASTER")}",
+                $"<dpad.img> {W("SELECT_ADJUST")}", $"<leftbutton.img> / <rightbutton.img> {W("CHANGE_FILTER")}",
+                $"<a_img> {W("TAKE")}      <x_img> {W("RESET")}", Refii.Game.GamePhotoMode.PadComboOpens
+                    ? $"<y_img> {Engine_OwnWords.Say("REFII_HIDE_UI")}     L3 + R3  {W("EXIT")}"
+                    : $"<y_img> {Engine_OwnWords.Say("REFII_HIDE_UI")}     <b_img> {W("EXIT")}" };
         for (int i = 0; i < _help.Length; i++)
             _theme.Paint(_help[i], help[i], 16, Ink, boxWidth: 368);
     }
+
+    /// <summary>Photo mode's own word <c>REFII_PHOTO_&lt;name&gt;</c> in the culture in force.</summary>
+    private static string W(string name) => Engine_OwnWords.Say("REFII_PHOTO_" + name);
 
     public void SetHelpOpen(bool open)
     {

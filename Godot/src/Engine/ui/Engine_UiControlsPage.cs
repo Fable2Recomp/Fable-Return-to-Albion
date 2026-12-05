@@ -32,7 +32,10 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 {
 	public const string OpenCommand = "options:input";
 	public const string PageName = "ControllerAndKeyboard";
-	public const string PageTitle = "Controller and Keyboard";
+	public const string TitleKey = "REFII_CONTROLS_TITLE";
+
+	/// <summary>The page's title in the language in force.</summary>
+	public static string PageTitle => Refii.Text.Engine_OwnWords.Say(TitleKey);
 
 	public static Engine_UiControlsPage Page { get; } = new();
 
@@ -123,7 +126,8 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		public override string Caption(int index) => Caption(index, "A");
 
 		/// <summary>The caption where the page's commit is the button named <paramref name="commitButton"/>.</summary>
-		public static string Caption(int index, string commitButton) => index == 0 ? "-" : "Reset (" + commitButton + " saves, B keeps)";
+		public static string Caption(int index, string commitButton) =>
+			index == 0 ? "-" : Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_RESET_CAPTION", commitButton);
 	}
 
 	/// <summary>
@@ -168,9 +172,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		public override string Caption(int index) => index switch
 		{
-			CaptureIndex => "Press a button...",
-			DefaultPosition => "Default (" + Names(new[] { game }) + ")",
-			UnboundIndex => "Unbound",
+			CaptureIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PRESS_BUTTON"),
+			DefaultPosition => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_DEFAULT_OF", Names(new[] { game })),
+			UnboundIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_UNBOUND"),
 			_ => Names(Sources(index)),
 		};
 
@@ -246,13 +250,21 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		public string SettingKey => "key_" + action;
 		public string Defaults => defaults;
 
-		public override string Label
+		public override string Label => ActionLabel(action);
+
+		/// <summary>
+		/// A key action's name in the language in force: its <c>REFII_CONTROLS_KEY_&lt;ACTION&gt;</c> line,
+		/// else the action id spaced and capitalised (an action no table names).
+		/// </summary>
+		public static string ActionLabel(string action)
 		{
-			get
+			if (Refii.Text.Engine_OwnWords.Find("REFII_CONTROLS_KEY_" + action.ToUpperInvariant()) is { } said)
 			{
-				string spaced = action.Replace('_', ' ');
-				return spaced.Length == 0 ? spaced : char.ToUpperInvariant(spaced[0]) + spaced[1..];
+				return said;
 			}
+
+			string spaced = action.Replace('_', ' ');
+			return spaced.Length == 0 ? spaced : char.ToUpperInvariant(spaced[0]) + spaced[1..];
 		}
 
 		public override int DefaultIndex => DefaultPosition;
@@ -270,9 +282,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		public override string Caption(int index) => index switch
 		{
-			CaptureIndex => "Press a key...",
-			DefaultPosition => "Default (" + Spaced(defaults) + ")",
-			UnboundIndex => "Unbound",
+			CaptureIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PRESS_KEY"),
+			DefaultPosition => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_DEFAULT_OF", Spaced(defaults)),
+			UnboundIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_UNBOUND"),
 			_ => Spaced(Text(index) ?? defaults),
 		};
 
@@ -378,14 +390,7 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		public string Action => action;
 		public string SettingKey => "key_" + action;
 
-		public override string Label
-		{
-			get
-			{
-				string spaced = action.Replace('_', ' ');
-				return (spaced.Length == 0 ? spaced : char.ToUpperInvariant(spaced[0]) + spaced[1..]) + " (controller)";
-			}
-		}
+		public override string Label => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_CONTROLLER_ROW", KeyLine.ActionLabel(action));
 
 		public override int DefaultIndex => UnboundIndex;
 		public override Engine_UiInputCapture.Kind? Captures => Engine_UiInputCapture.Kind.PadChord;
@@ -403,13 +408,13 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		{
 			if (index == CaptureIndex)
 			{
-				return "Press a button, or hold several...";
+				return Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PRESS_CHORD");
 			}
 
 			IReadOnlyList<ushort> chords = Chords(index);
 			if (chords.Count == 0)
 			{
-				return "Unbound";
+				return Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_UNBOUND");
 			}
 
 			var text = new StringBuilder();
@@ -503,7 +508,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 			row.Device == Refii.Mods.ModInputUi.Device.Keyboard ? Engine_UiInputCapture.Kind.Keyboard : Engine_UiInputCapture.Kind.Pad;
 
 		public override string Caption(int index) =>
-			index == 0 ? (row.Device == Refii.Mods.ModInputUi.Device.Keyboard ? "Press a key..." : "Press a button...") : row.Caption(index - 1);
+			index == 0
+				? Refii.Text.Engine_OwnWords.Say(row.Device == Refii.Mods.ModInputUi.Device.Keyboard ? "REFII_CONTROLS_PRESS_KEY" : "REFII_CONTROLS_PRESS_BUTTON")
+				: row.Caption(index - 1);
 
 		public override int IndexOfStored(Func<string, string> read) => 1 + row.IndexOfStored(read(row.SettingKey));
 
@@ -547,6 +554,7 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 	/// <summary>What the rows were last built for: the mods' sections and whether player two has a controller section.</summary>
 	private IReadOnlyList<Refii.Mods.ModInputUi.Section>? _builtMods;
 	private bool _builtCoop;
+	private string? _builtCulture;
 
 	public IReadOnlyList<Line> Lines => _lines;
 
@@ -564,13 +572,15 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		Line line = _lines[row];
 		if (row == _captureRow && Engine_UiInputCapture.Armed is not null)
 		{
-			return line.Captures == Engine_UiInputCapture.Kind.Keyboard
-				? "Press a key... (Esc cancels)"
-				: "Press a button... (Esc cancels)";
+			return Refii.Text.Engine_OwnWords.Say(line.Captures == Engine_UiInputCapture.Kind.Keyboard
+				? "REFII_CONTROLS_PRESS_KEY_ESC"
+				: "REFII_CONTROLS_PRESS_BUTTON_ESC");
 		}
 
 		string caption = line.Caption(index);
-		return Conflicts(row, index) is { Length: > 0 } also ? caption + "  (also " + also + ")" : caption;
+		return Conflicts(row, index) is { Length: > 0 } also
+			? caption + Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_ALSO", also)
+			: caption;
 	}
 
 	public override string Caption(int row, int index, string commitButton) =>
@@ -691,13 +701,16 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		IReadOnlyList<Refii.Mods.ModInputUi.Section> mods = Refii.Mods.ModInputUi.Sections();
 		bool coop = Engine_TitleGame.Active.LocalCoop;
-		if (!rescanned && _lines.Count != 0 && ReferenceEquals(mods, _builtMods) && coop == _builtCoop)
+		string culture = Refii.Text.Engine_GameCulture.Current;
+		if (!rescanned && _lines.Count != 0 && ReferenceEquals(mods, _builtMods) && coop == _builtCoop && culture == _builtCulture)
 		{
 			return;
 		}
 
 		_builtMods = mods;
 		_builtCoop = coop;
+		_builtCulture = culture;
+		string Say(string key) => Refii.Text.Engine_OwnWords.Say(key);
 		var lines = new List<Line>();
 		void Add(string section, Line line)
 		{
@@ -705,30 +718,32 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 			lines.Add(line);
 		}
 
-		Add("all", new ResetLine("Reset everything", "all"));
-		Add("glyphs", new Header("Controller"));
-		Add("glyphs", new ChoiceLine("Button prompts", "glyph_style", new[]
+		Add("all", new ResetLine(Say("REFII_CONTROLS_RESET_ALL"), "all"));
+		Add("glyphs", new Header(Say("REFII_CONTROLS_CONTROLLER")));
+		Add("glyphs", new ChoiceLine(Say("REFII_CONTROLS_BUTTON_PROMPTS"), "glyph_style", new[]
 		{
-			("auto", "Automatic (follow the controller)"),
+			("auto", Say("REFII_CONTROLS_PROMPTS_AUTO")),
 			("xbox", "Xbox"),
 			("playstation", "PlayStation"),
 			("switch", "Switch"),
 		}));
-		var packs = new List<(string, string)> { (string.Empty, "Built-in") };
+		var packs = new List<(string, string)> { (string.Empty, Say("REFII_CONTROLS_BUILT_IN")) };
 		foreach (string pack in _packs)
 		{
 			packs.Add((pack, pack));
 		}
 
-		Add("glyphs", new ChoiceLine("Glyph pack", "glyph_pack", packs));
+		Add("glyphs", new ChoiceLine(Say("REFII_CONTROLS_GLYPH_PACK"), "glyph_pack", packs));
 
 		int players = coop ? 2 : 1;
 		for (int player = 1; player <= players; player++)
 		{
 			string section = "pad" + player;
 			int p = player;
-			Add(section, new Header(players == 1 ? "Controller buttons" : $"Player {player} controller buttons"));
-			Add(section, new ResetLine("Reset controller buttons", section));
+			Add(section, new Header(players == 1
+				? Say("REFII_CONTROLS_PAD_BUTTONS")
+				: Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PLAYER_PAD_BUTTONS", player)));
+			Add(section, new ResetLine(Say("REFII_CONTROLS_RESET_PAD"), section));
 			for (int i = 0; i < Engine_PadRemap.Count; i++)
 			{
 				var game = (PadInput)i;
@@ -738,10 +753,10 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		// The mouse's own settings, in game as in the launcher (the same refii.toml keys GameInput
 		// reads): how far the camera turns, the horizontal invert, and the cursor kept in the window.
-		Add("mouse", new Header("Mouse"));
-		Add("mouse", new ChoiceLine("Mouse sensitivity", "mouse_sensitivity", new[]
+		Add("mouse", new Header(Say("REFII_CONTROLS_MOUSE")));
+		Add("mouse", new ChoiceLine(Say("REFII_CONTROLS_MOUSE_SENSITIVITY"), "mouse_sensitivity", new[]
 		{
-			("1.0", "1.0 (default)"),
+			("1.0", Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_DEFAULT_VALUE", "1.0")),
 			("0.25", "0.25"),
 			("0.5", "0.5"),
 			("0.75", "0.75"),
@@ -750,19 +765,19 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 			("2.0", "2.0"),
 			("3.0", "3.0"),
 		}));
-		Add("mouse", new ChoiceLine("Invert camera left and right", "camera_invert_x", new[]
+		Add("mouse", new ChoiceLine(Say("REFII_CONTROLS_INVERT_X"), "camera_invert_x", new[]
 		{
-			("false", "Off"),
-			("true", "On"),
+			("false", Say("REFII_DISPLAY_OFF")),
+			("true", Say("REFII_DISPLAY_ON")),
 		}));
-		Add("mouse", new ChoiceLine("Keep the cursor in the window in play", "mouse_lock", new[]
+		Add("mouse", new ChoiceLine(Say("REFII_CONTROLS_MOUSE_LOCK"), "mouse_lock", new[]
 		{
-			("true", "On"),
-			("false", "Off"),
+			("true", Say("REFII_DISPLAY_ON")),
+			("false", Say("REFII_DISPLAY_OFF")),
 		}));
 
-		Add("keys", new Header("Keyboard and mouse"));
-		Add("keys", new ResetLine("Reset keyboard and mouse", "keys"));
+		Add("keys", new Header(Say("REFII_CONTROLS_KEYBOARD_MOUSE")));
+		Add("keys", new ResetLine(Say("REFII_CONTROLS_RESET_KEYS"), "keys"));
 		IReadOnlyList<string> candidates = KeyCandidates();
 		foreach (Refii.Game.GameInput.KeyAction action in Refii.Game.GameInput.KeyActions)
 		{
@@ -777,7 +792,7 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		{
 			string section = "mod:" + mod.Mod;
 			Add(section, new Header(mod.Title));
-			Add(section, new ResetLine("Reset " + mod.Title, section));
+			Add(section, new ResetLine(Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_RESET_MOD", mod.Title), section));
 			foreach (Refii.Mods.ModInputUi.Row row in mod.Rows)
 			{
 				Add(section, new ModLine(row));

@@ -161,7 +161,7 @@ public static class Fable2PageProviders
 			// The prompt names the DESTINATION, not the current state — the way every other
 			// toggle on these screens reads.
 			values["Foreground.RightPage.ProfileSelector.Buttons.Title2"] =
-				CoopOwnHero ? "Use Henchman" : "Load Hero";
+				Refii.Text.Engine_OwnWords.Say(CoopOwnHero ? "REFII_F2_COOP_USE_HENCHMAN" : "REFII_F2_COOP_LOAD_HERO");
 
 			// EACH PLAYER'S HERO, ON ITS WAY. The shipped Reputation line under the name carries
 			// the hero record's progress across the wire, on both pages and both machines.
@@ -171,7 +171,7 @@ public static class Fable2PageProviders
 			// Player two's save prompt on the host's copy of their page, where the guest writes none.
 			if (CoopRemotePlayerTwo)
 			{
-				values["Foreground.RightPage.buttons.LoadGroup.LoadText"] = "Select Save";
+				values["Foreground.RightPage.buttons.LoadGroup.LoadText"] = Refii.Text.Engine_OwnWords.Say("REFII_F2_COOP_SELECT_SAVE");
 			}
 
 			// The guest-decided captions (pickboxes, the load caption, cancel, connecting), from

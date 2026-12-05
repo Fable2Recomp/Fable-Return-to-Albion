@@ -266,6 +266,45 @@ public class CoopLuaSaveSafeTests
 			StringComparison.Ordinal)).IsTrue();
 	}
 
+	[TestCase]
+	public void AJobSignsWorkerIsItsThreadsRecordNotAFieldOfTheSign()
+	{
+		string core = ConstText("Source");
+
+		// A sign is a quest object the game saves: nothing of ours is assigned to it or read from it.
+		AssertThat(core.Contains("sign.RefiiWorker", StringComparison.Ordinal)).IsFalse();
+		AssertThat(core.Contains("local thread = type(sign.custom_update) == \"thread\" and sign.custom_update or nil", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.CoSet(thread, \"worker\", theirs and not mine and partner or nil)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("Refii._job_worker(C.CoGet(thread, \"worker\") ~= nil and partner ~= nil and 2 or 1)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("return partner ~= nil and C.CoGet(thread, \"worker\") or hero", StringComparison.Ordinal)).IsTrue();
+		// An earlier build's key on a sign loaded from its save leaves it.
+		AssertThat(core.Contains("rawset(sign, \"RefiiWorker\", nil)", StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
+	public void OnlyOnePlayerWorksAJobAndTheWaitingSignsBoxIsItsAskers()
+	{
+		string core = ConstText("Source");
+
+		// While another sign's job runs, a waiting sign answers the hero working it and tells the other one.
+		AssertThat(core.Contains("local working = type(running.custom_update) == \"thread\" and C.CoGet(running.custom_update, \"worker\") or nil", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("return working or hero", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.JobBusy(sign, working ~= nil and 1 or 2)", StringComparison.Ordinal)).IsTrue();
+		// The running sign tells the hero who is not its worker.
+		AssertThat(core.Contains("C.JobBusy(running, working ~= nil and 1 or 2)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("function C.JobBusyTick()", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("\"{REFII_F2_COOP_JOB_BUSY}\"", StringComparison.Ordinal)).IsTrue();
+		AssertThat(Refii.Text.Engine_OwnWords.Say("REFII_F2_COOP_JOB_BUSY").Length > 0).IsTrue();
+		// An online joiner is offered no job and told so at their use of a job sign.
+		AssertThat(core.Contains("local theirs = partner ~= nil and not C.RouteRemote(2) and Targeting.GetTarget(partner) == sign.Entity", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Split("C.JoinerCommand(\"Refii.notice\", \"\", \"{REFII_F2_COOP_JOB_JOINER}\", 5)").Length - 1).IsEqual(2);
+		AssertThat(Refii.Text.Engine_OwnWords.Say("REFII_F2_COOP_JOB_JOINER").Length > 0).IsTrue();
+		// The acceptance box is player two's only while player two alone targets the sign; nothing is kept on the sign.
+		AssertThat(core.Contains("C.JobAsked(sign, theirs and not mine)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("Refii._job_asker(2)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("sign.Refii", StringComparison.Ordinal)).IsFalse();
+	}
+
 	private static int LineOf(string text, string needle)
 	{
 		int at = text.IndexOf(needle, StringComparison.Ordinal);

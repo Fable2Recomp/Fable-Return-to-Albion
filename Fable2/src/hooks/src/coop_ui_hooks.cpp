@@ -22,7 +22,8 @@
 // (ShouldSendToClient, messages 177/178/254) still arrive as shipped.
 //
 // JOBS: the job meter's handler `sub_823D11C8` takes Player 1's pad only (0x823d1228); while
-// player two works a job (the core Lua's statement) it takes player two's.
+// player two works a job (the core Lua's statement) it takes player two's. The sign's acceptance box is a top box,
+// whose buttons take Player 1's pad only too (`sub_8230C4C0`): player two's while the box is theirs.
 //
 // PROPERTY: the real-estate screen resolves its buyer as hero one (`sub_826B1A08`, stored at
 // screen+144, 0x826b1a6c); opened from a sale sign player two used, it is player two.
@@ -64,6 +65,7 @@
 
 extern "C" uint8_t* RefiiGuestBase(void);
 extern "C" int RefiiCoopJobWorker(void);
+extern "C" int RefiiCoopJobAsker(void);
 /// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
 extern "C" int RefiiCoopGetOwnHero(void);
 extern "C" int RefiiCoopBuildingPlayerTwo(void);  // coop_player_hooks.cpp
@@ -138,6 +140,31 @@ void RefiiCoopJobMeterPlayer(PPCRegister& r3) {
     r3.u64 = two;
   }
 }
+
+// The top box's button input `sub_8230C4C0` (disc `sub_82332900`) takes presses from Player 1's pad only: `li r4,1` /
+// `bl sub_82264230` 0x8230C5C0..0x8230C5D0, then `lwz r11,0x28(r3)` / `lwz r10,0x28(r23)` / `cmpw` / `bne` → not
+// handled (0x8230C5E0..0x8230C5EC; disc 0x82332A00..0x82332A2C), and holds only while that Player's hero stands
+// (`bl sub_8229EE78` 0x8230C5F0, its speed against 1.0). After the `bl` (`r3`, Player 1): player two's while a job
+// sign's acceptance box is player two's (core Lua `Refii._job_asker` 2), so their hold of A takes the job.
+void RefiiCoopTopBoxPlayer(PPCRegister& r3) {
+  uint8_t* base = RefiiGuestBase();
+  if (base == nullptr || RefiiCoopJobAsker() != 2 || RefiiCoopGetOwnHero() == 0) {
+    return;
+  }
+  const uint32_t two = PlayerWithId(base, 2u);
+  if (Plausible(two)) {
+    r3.u64 = two;
+  }
+}
+
+// A JOB'S CORNER BOX STAYS ON ITS WORKER'S SCREEN ONLINE. Every corner record the guest files it also sends to the
+// peer in a session (`sub_823CB878` SetCounter 0x823CB8D4..0x823CB940, `sub_823CBCD0` SetTimer 0x823CBD38..0x823CBDA0,
+// the record's resend `CHUDCornerCounter_vf2` 0x823CB1A4..0x823CB230: message `off_820A6594` through `sub_823CC430`),
+// and the peer files it on its own one box (`lhNetManager_ProcessInboundGamePacket` 0x8233318c / 0x82333154). While
+// this machine's own hero works the running job (core Lua `Refii._job_worker` 1) the send is skipped: the record is
+// still filed here, where the job's script reads it back. A job player two works is the joiner's: it is sent, and this
+// machine's shell keeps it off its own window (stated value 26).
+bool RefiiCoopJobCounterStaysHere() { return RefiiCoopJobWorker() == 1; }
 
 // The real-estate screen's buyer (`r6`, hero one) about to be stored at screen+144: player two
 // when the sale sign was player two's.

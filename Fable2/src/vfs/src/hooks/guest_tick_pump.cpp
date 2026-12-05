@@ -1323,12 +1323,23 @@ bool DispatchMenuBoxSelect(PPCContext& ctx, uint8_t* base, uint32_t index) {
 /// closes behind its own gates — cancellable `+14`, 0.3 s since its last action. Accept is the
 /// selector (stores the index, 0x823dbbb0 / disc 0x8240bde0) then `sub_823DC720`, which
 /// re-checks the enabled byte, fires the callback, publishes and closes.
+/// THE SLEEP MENU'S ANSWER IS READ ON AN INPUT EVENT. The menu box's close posts player message 35 (`sub_823DC2B0`
+/// 0x823dc354, disc `sub_8240C4E0`); the sleep menu's reader `sub_8243D328` (disc `sub_825EDED8`) takes it into the
+/// bed's sleep type (0x8243d53c) and clears the menu's visible byte (0x8243d56c), and its one caller is the in-game
+/// input process's event handler (`sub_82312220` 0x82312410, disc `sub_8233C7B8` 0x8233c9a8, while the byte at
+/// `*0x83496BBC` is set). On the console the answering press and its release are such events; here the answer comes
+/// from the pump with no pad event behind it, and a message nobody read in time left the bed's script waiting on the
+/// menu for good. So after an answer the game's own reader runs once a game-flow tick until the menu is no longer up.
+constexpr refii::guest::Addr kSleepMenuState{0x83496BBCu};
+bool g_sleep_answer_owed = false;
+
 bool DispatchMenuBoxAnswer(PPCContext& ctx, uint8_t* base, uint32_t answer) {
   const uint32_t control = MenuBoxController(base);
   if (control == 0u) {
     REXLOG_INFO("Refii guest-tick pump: MenuBoxAnswer:{} with no menu box — dropped", answer);
     return true;
   }
+  g_sleep_answer_owed = true;
 
   const PPCContext saved = ctx;
 
@@ -1950,6 +1961,20 @@ uint32_t CallGuestAt(PPCContext& ctx, uint8_t* base, const PPCContext& saved, ui
   const uint32_t result = ctx.r3.u32;
   ctx = saved;
   return result;
+}
+
+/// Runs the sleep menu's own reader while an answered menu is still up (kSleepMenuState above).
+void ReadSleepMenuAnswer(PPCContext& ctx, uint8_t* base) {
+  if (!g_sleep_answer_owed) {
+    return;
+  }
+  const uint32_t state = LoadGuestU32(base, kSleepMenuState);
+  if (state < 0x10000u || state >= 0xC0000000u || LoadGuestU8(base, state) == 0u) {
+    g_sleep_answer_owed = false;
+    return;
+  }
+  const PPCContext saved = ctx;
+  CallGuestAt(ctx, base, saved, (saved.r1.u32 - 0x100u) & ~0xFu, refii::guest::Address(0x8243D328u), 0u);
 }
 
 /// Puts one inventory piece on `appearance` (a component 15) the way `sub_826CB218` does:
@@ -2828,6 +2853,11 @@ bool g_menu_player_two = false;
 /// The player working a job (core Lua, `Refii._job_worker`): 2 while player two works one, so
 /// the job's meter takes player two's pad (coop_ui_hooks.cpp). Guest tick thread only.
 int g_coop_job_worker = 0;
+
+/// The player a job sign's acceptance box is for (core Lua, `Refii._job_asker`): 2 from the time player two alone
+/// targets a waiting sign to the end of the job they take, so the top box's buttons take player two's pad
+/// (coop_ui_hooks.cpp). Guest tick thread only.
+int g_coop_job_asker = 0;
 
 /// Who the next real-estate screen buys for (core Lua, `Refii._estate_buyer`, stated as the sale
 /// sign opens it): 2 for player two. Taken by the screen's resolve. Guest tick thread only.
@@ -9742,6 +9772,7 @@ constexpr uint32_t kWorldHeld = 19u;
 REX_EXTERN(rex_lhGameFlow_Tick) {
   REX_FUNC_PROLOGUE();
   refii::vfs::DrainOnGuestThread(ctx, base, refii::vfs::DrainPass::kInput);
+  refii::vfs::ReadSleepMenuAnswer(ctx, base);
   // A Start drained just now opened its player's book (the opener's vf+32 stated the owner):
   // the host reads the owner of THIS open, not the tick-start one, before it draws the list.
   refii::vfs::StateMenuOwner(ctx, base);
@@ -10002,6 +10033,8 @@ uint32_t RefiiCoopPlayerWithId(uint8_t* base, uint32_t id) { return refii::vfs::
 
 void RefiiCoopSetJobWorker(int player) { refii::vfs::g_coop_job_worker = player; }
 int RefiiCoopJobWorker(void) { return refii::vfs::g_coop_job_worker; }
+void RefiiCoopSetJobAsker(int player) { refii::vfs::g_coop_job_asker = player; }
+int RefiiCoopJobAsker(void) { return refii::vfs::g_coop_job_asker; }
 void RefiiCoopSetEstateBuyer(int player) { refii::vfs::g_coop_estate_buyer = player; }
 int RefiiCoopTakeEstateBuyer(void) {
   const int buyer = refii::vfs::g_coop_estate_buyer;

@@ -49,7 +49,7 @@ public sealed class Engine_MorphMirrorSettings
 
     private int MorphRow(int row) => row - _page.Count;
 
-    public string Title(int row) => row == 0 ? "Automatic morphs" : row < _page.Count ? _page.RowTitle(row) : _morphs[MorphRow(row)].Label;
+    public string Title(int row) => row == 0 ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_AUTOMATIC") : row < _page.Count ? _page.RowTitle(row) : _morphs[MorphRow(row)].Label;
 
     public string Display(int row)
     {

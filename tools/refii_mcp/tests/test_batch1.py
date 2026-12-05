@@ -97,28 +97,79 @@ class EvalTests(unittest.TestCase):
     def test_chunk_carries_marker_and_body(self):
         chunk = gamelua.build_chunk("return {marker}", "refii-eval-1-1-abc")
         self.assertIn("'[refii-eval-1-1-abc] '", chunk)
+        self.assertIn("'[refii-eval-1-1-abc #'", chunk)
         self.assertIn("pcall(function() return {marker} end)", chunk)
         self.assertNotIn("\n", chunk)
         self.assertIn("\nend)", gamelua.build_chunk("local a = 1\nreturn a", "m"))
-        # Balanced quotes and brackets: a cheap guard on the wrapper's Lua syntax.
-        self.assertEqual(chunk.count("'") % 2, 0)
-        self.assertEqual(chunk.count("("), chunk.count(")"))
+        self.assertIn("__refii_j", gamelua.build_chunk("return 1", "m", as_json=True))
 
     def test_parse(self):
         marker = "refii-eval-9-2-ff"
-        lines = ["[mod lua] [refii-eval-9-1-ee] ok 1",
-                 f"[2026-11-30 16:00:00.000] [info] [mod lua] [{marker}] ok 550\t\"Hero\"\tnil"]
+        stamp = "[2026-11-30 16:00:00.000] [info] [mod lua] "
+        lines = ["[mod lua] [refii-eval-9-1-ee] ok 0",
+                 f"{stamp}[{marker} #1] 550\t\"He|",
+                 f"{stamp}[{marker} #2] ro\"\tnil|",
+                 f"{stamp}[{marker}] ok 2"]
         got = gamelua.parse_result(lines, marker)
         self.assertEqual(got["values"], ["550", "\"Hero\"", "nil"])
         self.assertTrue(got["ok"])
-        one = gamelua.parse_result([f"[mod lua] [{marker}] ok 550"], marker)
-        self.assertEqual(one["value"], "550")
-        none = gamelua.parse_result([f"[mod lua] [{marker}] ok "], marker)
+        one = gamelua.parse_result([f"[{marker} #1] 550 |", f"[{marker}] ok 1"], marker)
+        self.assertEqual(one["value"], "550 ")
+        none = gamelua.parse_result([f"[mod lua] [{marker}] ok 0"], marker)
         self.assertIsNone(none["value"])
-        error = gamelua.parse_result([f"[mod lua] [{marker}] error attempt to call nil"], marker)
+        error = gamelua.parse_result([f"[{marker} #1] attempt to call nil|",
+                                      f"[{marker}] error 1.0"], marker)
         self.assertFalse(error["ok"])
         self.assertIn("attempt to call nil", error["error"])
-        self.assertIsNone(gamelua.parse_result(lines[:1], marker))
+        self.assertIsNone(gamelua.parse_result(lines[:3], marker))
+        lost = gamelua.parse_result([f"[{marker} #1] x|", f"[{marker}] ok 2"], marker)
+        self.assertFalse(lost["ok"])
+        js = gamelua.parse_result([f"[{marker} #1] {{\"a\":[1,2]}}|", f"[{marker}] ok 1"],
+                                  marker, as_json=True)
+        self.assertEqual(js["value"], {"a": [1, 2]})
+
+
+class EvalWrapperInLuaTests(unittest.TestCase):
+    """The wrapper run in a real Lua 5.1 (lupa), with Refii.log captured. Skipped without lupa."""
+
+    def run_wrapped(self, body, as_json=False):
+        try:
+            from lupa.lua51 import LuaRuntime
+        except ImportError:
+            self.skipTest("lupa is not installed")
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        logged = []
+        lua.execute("Refii = {}")
+        lua.globals().Refii.log = lambda text: logged.append(str(text))
+        marker = "refii-eval-1-1-abc"
+        lua.execute(gamelua.build_chunk(body, marker, as_json))
+        for line in logged:
+            self.assertLessEqual(len(line.encode()), 255, line)
+        return gamelua.parse_result([f"[mod lua] {line}" for line in logged], marker, as_json)
+
+    def test_text_values(self):
+        got = self.run_wrapped("return 550, 'Hero', nil")
+        self.assertEqual(got["values"], ["550", "\"Hero\"", "nil"])
+
+    def test_long_answer_is_split_and_rejoined(self):
+        got = self.run_wrapped("local s = '' for i = 1, 300 do s = s .. 'ab ' end return s")
+        self.assertEqual(got["value"], "\"" + "ab " * 300 + "\"")
+
+    def test_error(self):
+        got = self.run_wrapped("return nil + 1")
+        self.assertFalse(got["ok"])
+        self.assertIn("arithmetic", got["error"])
+
+    def test_json(self):
+        got = self.run_wrapped(
+            "return {pos = {1.5, -2, 3}, name = 'a\"b\\\\c\\n', ok = true, none = nil, "
+            "list = {}, near = {{id = 4, foe = false}}}", as_json=True)
+        self.assertEqual(got["value"], {"pos": [1.5, -2, 3], "name": "a\"b\\c\n", "ok": True,
+                                        "list": [], "near": [{"id": 4, "foe": False}]})
+        self.assertIsNone(self.run_wrapped("return 0/0", as_json=True)["value"])
+        big = self.run_wrapped("local t = {} for i = 1, 200 do t[i] = {x = i} end return t",
+                               as_json=True)
+        self.assertEqual(len(big["value"]), 200)
 
 
 class CropTests(unittest.TestCase):

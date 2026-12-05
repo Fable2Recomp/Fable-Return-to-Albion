@@ -17,4 +17,13 @@ public static class Engine_HudOnScreen
 
 	/// <summary>Up but faded to nothing: its node stands and every one of its meshes is culled at opacity 0.</summary>
 	public static bool FadedOut(bool nodeVisible, int meshes, int lit) => nodeVisible && meshes > 0 && lit <= 0;
+
+	/// <summary>
+	/// Whether a text label is drawn: visible in the tree, not culled, and not faded out. The binding culls a
+	/// label at opacity 0 by its <paramref name="layers"/> (0) and skips the opacity write
+	/// (Engine_UiCloneBinding.Apply), so a culled label's <paramref name="opacity"/> is whatever it last held —
+	/// null (never written, the shader's 1) on a label given its string while dark.
+	/// </summary>
+	public static bool TextDrawn(bool visibleInTree, uint layers, float? opacity) =>
+		visibleInTree && layers != 0u && opacity is not < 0.05f;
 }

@@ -151,6 +151,9 @@ public sealed class Fable3Input : GameTitleInput
 		Fable3InteractionList.HasPad, Fable3GuiWorld.ListUp,
 		Fable3UiStatements.InteractionListUp && Fable3UiStatements.InteractionList.Count > 0, Fable3GuiWorld.Player);
 
+	/// <summary>The seat's player's own play rule (<see cref="PlayOf"/>): a list standing for the other player holds nothing of theirs.</summary>
+	public override bool MenuHolds(int seat) => !PlayOf(Fable3ActingPlayer.PadOf(seat));
+
 	public override bool PointerOverlay => Fable3Keyboard.IsOpen || Fable3HostOptions.IsOpen;
 
 	/// <summary>

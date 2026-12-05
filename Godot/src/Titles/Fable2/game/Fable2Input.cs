@@ -109,6 +109,9 @@ public sealed class Fable2Input : GameTitleInput
 		}
 	}
 
+	/// <summary>The menu holds a seat's pad as its masks do (<see cref="MasksPad"/>): every pad until an owner is stated.</summary>
+	public override bool MenuHolds(int seat) => !WorldHasInput && MasksPad(seat == 2 ? PlayerTwoPad : 0);
+
 	public override void HoldUntilReleased()
 	{
 		for (int pad = 0; pad < MaxControllers; pad++)

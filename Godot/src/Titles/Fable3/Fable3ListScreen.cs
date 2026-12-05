@@ -150,11 +150,37 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 	/// <summary>Whether the screen is up in the guest this frame.</summary>
 	public bool IsOpen => _open;
 
+	/// <summary>Every list screen built, weakly: the debug channel's rows readout and menu-by-name.</summary>
+	private static readonly System.Collections.Generic.List<System.WeakReference<Fable3ListScreen>> Built = new();
+
+	/// <summary>The list screens up now, each with the page it last composed.</summary>
+	public static System.Collections.Generic.List<Fable3ListScreen> OpenScreens()
+	{
+		var open = new System.Collections.Generic.List<Fable3ListScreen>();
+		Built.RemoveAll(reference => !reference.TryGetTarget(out Fable3ListScreen? screen) || !IsInstanceValid(screen));
+		foreach (System.WeakReference<Fable3ListScreen> reference in Built)
+		{
+			if (reference.TryGetTarget(out Fable3ListScreen? screen) && screen._open && screen.IsInsideTree())
+			{
+				open.Add(screen);
+			}
+		}
+
+		return open;
+	}
+
+	/// <summary>The page this screen last composed (<see cref="Fable3ScreenPage.Closed"/> while shut).</summary>
+	public Fable3ScreenPage ShownPage => _page;
+
+	/// <summary>A player's pick of `row`: this screen's own pointer path, the guest's cursor walked there and its A.</summary>
+	public void Pick(int row) => PointAt(row, true);
+
 	/// <summary>A tag through the title's strings; text that is not a tag is returned as is.</summary>
 	protected static string Resolve(string tag) => Engine_UiGuiText.Resolve(tag, Fable3Strings.Current);
 
 	protected override void Build()
 	{
+		Built.Add(new System.WeakReference<Fable3ListScreen>(this));
 		_view = Engine_FrontEndMenuView.Dressed(Name + "List", null, false, null, Theme);
 		_view.GuestCursor = true;
 		_view.OneArrangement = true;

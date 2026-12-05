@@ -3,8 +3,16 @@
 // src/runtime/src/core/stated_game_state.cpp), reading nothing out of guest memory.
 //
 //   made      `sub_8235CA90(screen, strA, strB, type, tip, fixedArt)` (disc `sub_82359090`), from
-//             the manager's Show `sub_82361200(mgr, strA, strB, type)`; and the text-only
-//             `sub_8235CED8(screen, text, 15, …)` (disc `sub_823594D8`), from `sub_82361388`.
+//             the manager's Show `sub_82361200(mgr, strA, strB, type)`; the text-only
+//             `sub_8235CED8(screen, text, 15, …)` (disc `sub_823594D8`), from `sub_82361388`; and
+//             the message screen `sub_8235CCB8(screen, text, type, tip, fixedArt)` (disc
+//             `sub_823592B8`), from the manager's `sub_823612C8(mgr, text, type)` (disc
+//             `sub_8235D8C8`): the save's "GUI_SAVING", type 7 or 8 (`sub_82448B38` 0x82448C38 /
+//             disc `sub_824EC168` 0x824EC268, when no screen is up), and the quit's
+//             "GUI_LOADING_SCREEN_QUITING_WITHOUT_SAVE", type 10 (`sub_823117A8` 0x8231183C / disc
+//             `sub_8233BD40` 0x8233BDD4). It copies `text` to `screen + 280` (0x8235CE44 / its
+//             `bl sub_82287710` 0x82359444), `type` to `+ 304` (0x8235CE64 / 0x82359464) and
+//             `fixedArt` to `+ 315` (0x8235CE80 / 0x82359480); its art is ChooseArt's type case.
 //   art       `sub_8235F2F8(screen)` (disc `sub_8235B8F8`): every exit assigns the art name to
 //             `screen + 272`, and sets the quit fade `screen + 310` when its two strings match.
 //   ticked    `lhLoadingScreen_UpdateAndRender(screen, …)`: counts the fade `+172` down once the
@@ -14,10 +22,10 @@
 // ITS TEXT (src/core/loading_text_state.cpp, the host's RefiiHostGetLoadingScreenText):
 //   switches  the constructors' own constants: tips on in all three (`*(a1 + 313) = 1`), the
 //             banner on only in the level screen's (`*(a1 + 314) = 1` 0x8235cc58 / 0x82359258; 0 in
-//             the text-only one 0x8235d09c / 0x8235969c).
+//             the text-only one 0x8235d09c / 0x8235969c and the message one 0x8235CE7C / 0x8235947C).
 //   level     the level screen's `strB`, copied to `screen + 268` (0x8235cbac / 0x823591ac).
-//   overlay   the text-only constructor's `text`, copied to `screen + 280` (0x8235d060 /
-//             0x82359660), and the manager's setter `sub_82361188(mgr, text)` (disc
+//   overlay   the text-only and message constructors' `text`, copied to `screen + 280` (0x8235d060 /
+//             0x82359660; 0x8235CE44 / 0x82359444), and the manager's setter `sub_82361188(mgr, text)` (disc
 //             `sub_8235D788`): `AssignIfDifferent(*(mgr + 4) + 280, text)` (0x823611c8 / 0x8235d7c8).
 //   tip       `lhLoadingScreen_DrawTip(screen, …)`, which the tick calls for the first tip and
 //             again each time its own ten-second clock moves `screen + 300` on (0x8235ea00 ..
@@ -29,8 +37,6 @@
 //             is built (0x8235e914 / 0x8235af14) and once after each `++*(screen + 168)`
 //             (0x8235eaa4 .. 0x8235eab0 / 0x8235b0a4 .. 0x8235b0b0), so the counter is the calls
 //             made less one.
-// The third constructor `sub_8235CCB8` (disc `sub_823592B8`, the manager's message screen
-// `sub_823612C8`) is not hooked: its screen is not stated as made, so none of this is for it.
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -94,6 +100,14 @@ REX_EXTERN(rex_lhLoadingScreenManager_ShowText) {
     t_manager = outer;
 }
 
+REX_EXTERN(rex_lhLoadingScreenManager_ShowMessage) {
+    REX_FUNC_PROLOGUE();
+    const uint32_t outer = t_manager;
+    t_manager = ctx.r3.u32;
+    __imp__rex_lhLoadingScreenManager_ShowMessage(ctx, base);
+    t_manager = outer;
+}
+
 REX_EXTERN(rex_lhLoadingScreen_Ctor) {
     REX_FUNC_PROLOGUE();
     const uint32_t screen = ctx.r3.u32;
@@ -115,6 +129,21 @@ REX_EXTERN(rex_lhLoadingScreen_CtorText) {
     __imp__rex_lhLoadingScreen_CtorText(ctx, base);
     StateMade(screen, kind, fixed_art != 0u ? 1u : 0u, 1u);
     REXLOG_INFO("Refii loading screen: {:08X} text '{}'", screen, text);
+    refii_bridge_loading_text_made(t_manager, screen, 0, "", text.c_str());
+}
+
+// (screen, text, type, tip, fixedArt): the message screen states its text as the text-only one does, but it
+// is not the narrow layout: its constructor clears the text-only byte (`stb 0, +320`: TU1 0x8235CE88, disc
+// 0x82359488) where the text-only constructor sets it (TU1 0x8235D0A8).
+REX_EXTERN(rex_lhLoadingScreen_CtorMessage) {
+    REX_FUNC_PROLOGUE();
+    const uint32_t screen = ctx.r3.u32;
+    const uint32_t kind = ctx.r5.u32;
+    const uint32_t fixed_art = ctx.r7.u32 & 0xFFu;
+    const std::string text = refii::vfs::ReadGuestWideString(base, ctx.r4.u32);
+    __imp__rex_lhLoadingScreen_CtorMessage(ctx, base);
+    StateMade(screen, kind, fixed_art != 0u ? 1u : 0u, 0u);
+    REXLOG_INFO("Refii loading screen: {:08X} message '{}'", screen, text);
     refii_bridge_loading_text_made(t_manager, screen, 0, "", text.c_str());
 }
 

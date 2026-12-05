@@ -2546,6 +2546,7 @@ public static partial class HostBridge
 		CoopTetherSerial = 23,
 		CoopLocalPartner = 24,
 		PartnerPlayerIcons = 25,
+		JobWorker = 26,
 	}
 
 	/// <summary>The word the guest's own call last stated under <paramref name="key"/>; 0 until one is.</summary>

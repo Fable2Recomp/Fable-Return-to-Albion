@@ -245,12 +245,15 @@ def mouse(args):
     "Block until the RUNNING game reaches a named state, answered by the game itself the "
     "frame it holds: 'frontend' (title or menu exists), 'frontend-armed' (the title takes A: armed "
     "and not in its idle attract movie, title state 8, where A only skips the movie), "
-    "'world' (the in-game screen manager exists), 'gameplay' (no screen up), or 'screen' with "
-    "a screen id (0 = the pause root), 'log' (a NEW godot.log line containing `match`), or "
+    "'world' (the guest states it is in game), 'gameplay' (no screen up), or 'screen' with "
+    "a screen id (0 = the pause root), 'log' (a NEW line of the running game's godot.log, "
+    "logs/<Title>/godot.log, containing `match`), or "
     "'guestlog' (a NEW line of the guest's own log containing `match`, case-insensitive, read "
     "from the files: pass `since` — a cursor taken BEFORE the action — so a line written in "
     "between is not missed; the reply carries the line and the cursor after it). Replaces "
-    "polling loops that could not see what they waited for.",
+    "polling loops that could not see what they waited for. Fable 3: frontend = its 'Press START' "
+    "splash is up, frontend-armed = the splash prompt pulses (press START); screen / gameplay read "
+    "the GUI screen stated while its GUI pause mode is on top.",
     {
         "for": {
             "type": "string",
@@ -295,8 +298,10 @@ def wait(args):
     "the Godot list that holds a VISIBLE row of that name — its name, else its label; type/id pick "
     "among several — highlights it and runs its own A path, the pause levers and row commands "
     "included; answered 'queued', the outcome logged as '[game-ui] menu event'; a row inside a "
-    "closed folder is not visible: open the folder first. Titles whose lists are not Godot's post "
-    "name/type/id as the guest's MenuEvent).",
+    "closed folder is not visible: open the folder first. Fable 3: the row of that name (else that "
+    "label) on the Godot list screen up now, picked the player's way — the guest's own cursor walked "
+    "there, then its A; refii_rows lists them. up/down/left/right/select/action post Fable 2's "
+    "ScreenAction, which Fable 3 drops: use refii_press there).",
     {
         "verb": {"type": "string",
                  "enum": ["up", "down", "left", "right", "select", "action", "event"]},
@@ -320,7 +325,14 @@ def menu(args):
     "refii_action",
     "Post a named action onto the guest's tick-thread queue — the same lever the host's own "
     "menus use (New Game, LoadSave:N, MenuEvent:..., ScreenAction:N, ...). Returns the queue depth; "
-    "a depth that climbs means the pump is not draining.",
+    "a depth that climbs means the pump is not draining. Fable 3's pump takes ITS OWN names (an "
+    "unknown name is logged and dropped): box:<p>:<HEX>:<yes|no|dismiss|action|accept[:v]|cancel|"
+    "button:<n>>, menubox:<p>:<row> / menubox-cancel:<p>, topbox:<p>:<a|y>:<down|up>, "
+    "options:<p>:<74 A|75 B|77 Y|14 START>, options-row:<p>:<row>[:accept], "
+    "options-value:<p>:<page>:<row>:<value>, savemenu-row:, map:, interaction-list:, emotion:, "
+    "worldicon:, keyboard:<text> / keyboard-cancel, CoopSplitScreen:<0|1>, debug-gamelua:, "
+    "debug-call: (Fable3/src/hooks/src/box_answers.h). Fable 2's MenuBoxAnswer:, BoxAction:, "
+    "ScreenAction:, MenuEvent:, LoadSave:N and New Game have no Fable 3 arm.",
     {
         "name": {"type": "string", "description": "The action string, verbatim."},
     },

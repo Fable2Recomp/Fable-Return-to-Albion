@@ -390,7 +390,7 @@ public static class Fable2UiTemplates
 					new Engine_UiMenuEntry
 					{
 						Name = Engine_UiVibrationOptions.PageName,
-						Tag = Engine_UiVibrationOptions.PageTitle,
+						Tag = Engine_UiVibrationOptions.TitleKey,
 						Icon = controls.Icon,
 						HostOnly = true,
 						Counted = false,
@@ -399,7 +399,7 @@ public static class Fable2UiTemplates
 					new Engine_UiMenuEntry
 					{
 						Name = Engine_UiControlsPage.PageName,
-						Tag = Engine_UiControlsPage.PageTitle,
+						Tag = Engine_UiControlsPage.TitleKey,
 						Icon = controls.Icon,
 						HostOnly = true,
 						Counted = false,
@@ -687,7 +687,7 @@ public static class Fable2UiTemplates
 				new Engine_UiMenuEntry
 				{
 					Name = "Properties",
-					Tag = "Properties",
+					Tag = "REFII_F2_MAP_PROPERTIES",
 					Icon = @"Art\GUI\WheelIcons\icon_logbook.tga",
 					EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
 					Source = Engine_UiPropertySource.SourceName,

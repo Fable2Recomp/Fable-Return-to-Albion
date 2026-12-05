@@ -20,11 +20,12 @@ public static class Engine_MorphMirrorQuest
     public const int TrailMargin = 1;
     public static readonly uint Definition = Engine_GameHash.Fnv1(DefinitionName);
 
-    public static readonly IReadOnlyList<(string Tag, string Text)> Text = new[]
+    /// <summary>Each tag's own-words key; each language's book gets the line in its own language.</summary>
+    public static readonly IReadOnlyList<(string Tag, string Key)> Text = new[]
     {
-        (NameTag, "Murgo's Mirror"),
-        (DescriptionTag, "A mirror stands in the Guild Cave. They say it shows you as you could be."),
-        (ObjectiveTag, "Look into Murgo's Mirror in the Guild Cave."),
+        (NameTag, "REFII_F2_MIRROR_NAME"),
+        (DescriptionTag, "REFII_F2_MIRROR_QUEST_DESCRIPTION"),
+        (ObjectiveTag, "REFII_F2_MIRROR_QUEST_OBJECTIVE"),
     };
 
     private const uint SideQuestType = 1;
@@ -139,7 +140,7 @@ public static class Engine_MorphMirrorQuest
         multi.TryFindInherited(cursor, field, (int)GdbFieldType.Int, out _, out value, out _) ||
         multi.TryFindInherited(cursor, field, (int)GdbFieldType.Enum, out _, out value, out _);
 
-    private const int CacheFormat = 1;
+    private const int CacheFormat = 2;
 
     public static void AttachText(BnkFileSystem mounted)
     {
@@ -155,7 +156,7 @@ public static class Engine_MorphMirrorQuest
                 string cache = System.IO.Path.Combine(Engine_Title.Fable2.CacheDirectory, "mirror-quest-text", language + ".bin");
                 if (!Engine_KeyedFileCache.TryRead(cache, key, out byte[] bytes))
                 {
-                    BabelOverlayResult result = BabelOverlay.Apply(original, Rows());
+                    BabelOverlayResult result = BabelOverlay.Apply(original, Rows(language));
                     foreach (string error in result.Errors) GD.PushWarning($"[morph-mirror] quest text: {table}: {error}");
                     if (result.Applied == 0) continue;
                     bytes = result.Bytes;
@@ -173,6 +174,15 @@ public static class Engine_MorphMirrorQuest
         if (changed) Engine_BnkTextBankLoader.Invalidate();
     }
 
-    public static List<BabelOverlayRow> Rows() =>
-        Text.Select(text => new BabelOverlayRow { Key = text.Tag, Value = text.Text, Mod = "Refii" }).ToList();
+    /// <summary>The rows for one language folder's book (en-uk when none is named).</summary>
+    public static List<BabelOverlayRow> Rows(string? language = null)
+    {
+        string culture = Engine_OwnWords.CultureOf(language);
+        return Text.Select(text => new BabelOverlayRow
+        {
+            Key = text.Tag,
+            Value = Engine_OwnWords.Fable2.Get(text.Key, culture) ?? Engine_OwnWords.Fable2.Get(text.Key, Engine_GameCulture.Fallback) ?? text.Key,
+            Mod = "Refii",
+        }).ToList();
+    }
 }

@@ -22,7 +22,10 @@ public sealed class Engine_UiVibrationOptions : Engine_UiHostOptionsPage
 {
 	public const string PageName = "ControllerVibration";
 	public const string OpenCommand = "options:vibration";
-	public const string PageTitle = "Controller Vibration";
+	public const string TitleKey = "REFII_F2_VIBRATION_TITLE";
+
+	/// <summary>The page's title in the language in force.</summary>
+	public static string PageTitle => Refii.Text.Engine_OwnWords.Say(TitleKey);
 
 	public static readonly Engine_UiVibrationOptions Page = new();
 
@@ -32,11 +35,12 @@ public sealed class Engine_UiVibrationOptions : Engine_UiHostOptionsPage
 
 	public override int Count => 1;
 
-	public override string RowTitle(int row) => "Controller vibration";
+	public override string RowTitle(int row) => Refii.Text.Engine_OwnWords.Say("REFII_F2_VIBRATION_ROW");
 
 	public override int Choices(int row) => 2;
 
-	public override string Caption(int row, int index) => index != 0 ? "On" : "Off";
+	public override string Caption(int row, int index) =>
+		Refii.Text.Engine_OwnWords.Say(index != 0 ? "REFII_DISPLAY_ON" : "REFII_DISPLAY_OFF");
 
 	/// <summary>The switch as the guest's setter last stated it; the game's default (on) until it runs.</summary>
 	public static bool GuestEnabled()

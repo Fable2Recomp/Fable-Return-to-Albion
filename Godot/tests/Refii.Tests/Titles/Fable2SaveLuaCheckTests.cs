@@ -366,6 +366,25 @@ public class Fable2SaveLuaCheckTests
 		}
 	}
 
+	/// <summary>
+	/// A WRAPPER IS SAVED AS THE SHIPPED FUNCTION WHEREVER IT IS HELD AS A VALUE: every function of ours with
+	/// a shipped name takes it at a save, not only those the save-time walk reaches (a stripped shipped
+	/// closure's upvalues are hidden from it: TU1 aux_upvalue 0x82BCCDD0); a wrapper over a wrapper answers
+	/// the shipped function below both; one installed without naming what it replaces takes the shipped name
+	/// of the place it stands at. Behaviour: scratch harness int7/ckpt4/harness/t_wrapval.lua.
+	/// </summary>
+	[TestCase]
+	public void AWrapperIsSavedAsTheShippedFunctionReachedOrNot()
+	{
+		string tail = Engine_SaveCompatLua.TailSource;
+		AssertThat(tail.Contains("for value in pairs(SC.ours) do", StringComparison.Ordinal)).IsTrue();
+		AssertThat(tail.Contains("ipairs(order)", StringComparison.Ordinal)).IsFalse();
+		AssertThat(tail.Contains("SC.key_of[v] = k", StringComparison.Ordinal)).IsTrue();
+		string first = Engine_SaveCompatLua.Prologue;
+		AssertThat(first.Contains("while shipped ~= nil and S.ours[shipped] ~= nil do", StringComparison.Ordinal)).IsTrue();
+		AssertThat(first.Contains("S.key_of[value] or", StringComparison.Ordinal)).IsTrue();
+	}
+
 	[TestCase]
 	public void AKeyOfOursIsAStockGamesStopAndIsFlagged()
 	{

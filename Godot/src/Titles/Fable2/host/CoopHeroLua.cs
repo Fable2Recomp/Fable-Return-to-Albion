@@ -205,6 +205,7 @@ public static class CoopHeroLua
 		--   mirror      the joiner's own run of a bonus
 		--   per_player  a silver-key chest's script: its loot is each player's own (C.ItemRule)
 		--   to_one      the record of the story item the script just gave player one (its card is theirs)
+		--   worker      a job sign's own thread: player two works it (C.JobWorker)
 		-- SAVED WITH THE GAME for every thread the save holds (below): a thread loaded mid-scope
 		-- resumes inside it. An outer scope's value waits in the Call1 frame that puts it back, which
 		-- the save carries too, so the innermost value is all a record keeps.
@@ -2107,6 +2108,12 @@ public static class CoopHeroLua
 					if class == OnActionUseSaleSign then
 						return
 					end
+					-- ONLINE JOBS ARE NOT IN YET: a job sign answers the joiner's use with our words on the joiner
+					-- and nothing runs (its read is the blank sign's text; the offer is player one's, C.JobWorker).
+					if C.IsJobSign(script.ItemBeingUsed) then
+						C.JoinerCommand("Refii.notice", "", "{REFII_F2_COOP_JOB_JOINER}", 5)
+						return
+					end
 					C.Say("the joiner's " .. tostring(C.ClassName(class) or C.UseName(script)) .. " runs here for player two")
 					C.WrapEntitySetPosition(two)
 					local target = Refii._use_stated_target ~= nil and Refii._use_stated_target() or nil
@@ -3391,30 +3398,177 @@ public static class CoopHeroLua
 		-- "the hero" is that worker: the gate, the pay (Money.Modify(QuestManager.HeroEntity)),
 		-- the camera (SetCameraOverride is per hero), the stats. The partner is neither ghosted
 		-- nor hidden (Fable 3 has no henchman to put away).
+		-- The worker is stated with no partner too (solo, a plain henchman): the job's HUD pieces stand on the
+		-- worker's screen (stated value 26, mod_lua_natives.cpp), player one's when player two cannot work.
+		-- The worker is the record of the sign's own thread (C.CoState `worker`, beside the save), never a
+		-- field of the sign: a sign is a quest object the game saves.
+		-- NO SAVE WHILE A JOB RUNS (states 1 to 3 of a sign: taken, the minigame, the worker put back). Shipped, the
+		-- one player's START in a job is the 'Game Paused' box, so no save holds a running job; here the other player
+		-- has their book. The game's own word holds it: SetSavingAsAllowed (TU1 0x824491F8, disc 0x824EC748: the
+		-- save manager's byte +2093, read by sub_82448900 / disc sub_824EBF30), which the package writer asks
+		-- before it writes (sub_82445398 0x824453D0, disc sub_824E8990 0x824E89C8) and the pause list's Save rows
+		-- are ghosted by (sub_8298DEF0 0x8298DF7C, disc sub_828427B8 0x82842844). A quest's own word (qc200) is
+		-- kept and put back when the job is over.
+		if SetSavingAsAllowed ~= nil and C.ShippedSetSavingAsAllowed == nil then
+			C.ShippedSetSavingAsAllowed = SetSavingAsAllowed
+			SetSavingAsAllowed = C.Permanent(function(allowed, ...)
+				C.SavingWish = allowed
+				if C.JobSaveHeld then
+					return
+				end
+				return C.ShippedSetSavingAsAllowed(allowed, ...)
+			end, "SetSavingAsAllowed", C.ShippedSetSavingAsAllowed)
+		end
+		function C.JobSaving(allowed)
+			if (C.JobSaveHeld == true) == (not allowed) then
+				return
+			end
+			C.JobSaveHeld = not allowed
+			if C.ShippedSetSavingAsAllowed ~= nil then
+				C.ShippedSetSavingAsAllowed(allowed and C.SavingWish ~= false)
+			end
+		end
+
+		-- Whether an entity is a job sign's: a sign's own thread acts through C.JobWorker for it (C.RunJob).
+		function C.IsJobSign(entity)
+			if entity == nil then
+				return false
+			end
+			for _, record in pairs(C.CoState) do
+				local acting = record.acting
+				if type(acting) == "table" and acting.RefiiResolve == C.JobWorker and type(acting.RefiiArg) == "table"
+					and acting.RefiiArg.Entity == entity then
+					return true
+				end
+			end
+			return false
+		end
+
 		C.JobWorker = C.Permanent(function(sign)
 			local partner = C.HeroTwo()
 			local hero = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
-			if sign == nil or partner == nil or not partner:IsAlive() then
+			if sign == nil then
 				return hero
 			end
+			if partner ~= nil and not partner:IsAlive() then
+				partner = nil
+			end
+			local thread = type(sign.custom_update) == "thread" and sign.custom_update or nil
+			if rawget(sign, "RefiiWorker") ~= nil then
+				rawset(sign, "RefiiWorker", nil)  -- an earlier build's, on a sign loaded from its save
+			end
 			if sign.CurrentState == 0 then
-				local theirs = Targeting.GetTarget(partner) == sign.Entity
+				-- An online joiner is offered no job (C.AddScript tells them so at the sign).
+				local theirs = partner ~= nil and not C.RouteRemote(2) and Targeting.GetTarget(partner) == sign.Entity
 				local mine = hero ~= nil and Targeting.GetTarget(hero) == sign.Entity
-				sign.RefiiWorker = theirs and not mine and partner or nil
 				-- The job this sign ran is over: its meter goes back to player one's pad.
 				if C.ActiveJobSign == sign then
 					C.ActiveJobSign = nil
+					C.JobBusyTold = {}
 					if Refii ~= nil and Refii._job_worker ~= nil then
 						Refii._job_worker(0)
 					end
+					C.JobSaving(true)
 				end
+				local running = C.ActiveJobSign
+				if running ~= nil and partner ~= nil then
+					-- ONE WORKER AT A TIME: while another sign's job runs, this sign waits on the hero working it
+					-- (who is at their job), and the other hero is told why it offers them nothing.
+					local working = type(running.custom_update) == "thread" and C.CoGet(running.custom_update, "worker") or nil
+					C.CoSet(thread, "worker", working)
+					C.JobAsked(sign, false)
+					C.JobBusy(sign, working ~= nil and 1 or 2)
+					return working or hero
+				end
+				C.CoSet(thread, "worker", theirs and not mine and partner or nil)
+				C.JobAsked(sign, theirs and not mine)
 			elseif Refii ~= nil and Refii._job_worker ~= nil then
 				-- The running job's meter takes the worker's pad (coop_ui_hooks.cpp).
 				C.ActiveJobSign = sign
-				Refii._job_worker(sign.RefiiWorker ~= nil and 2 or 1)
+				Refii._job_worker(C.CoGet(thread, "worker") ~= nil and partner ~= nil and 2 or 1)
+				C.JobSaving(sign.CurrentState >= 4)
 			end
-			return sign.RefiiWorker or hero
+			return partner ~= nil and C.CoGet(thread, "worker") or hero
 		end, "JobWorker")
+
+		-- WHOSE THE WAITING SIGN'S ACCEPTANCE BOX IS: player two's while player two alone targets the sign, and on
+		-- through the job they take (the state-0 rule above is not run again until the job is over). The top box's
+		-- buttons take that player's pad (`Refii._job_asker`, coop_ui_hooks.cpp RefiiCoopTopBoxPlayer).
+		function C.JobAsked(sign, theirs)
+			if theirs then
+				if C.JobAskSign ~= sign then
+					C.JobAskSign = sign
+					if Refii ~= nil and Refii._job_asker ~= nil then
+						Refii._job_asker(2)
+					end
+				end
+			elseif C.JobAskSign == sign then
+				C.JobAskSign = nil
+				if Refii ~= nil and Refii._job_asker ~= nil then
+					Refii._job_asker(0)
+				end
+			end
+		end
+
+		-- The running job's own sign tells the hero who is not its worker (once a world frame, the camera's FrameUpdate:
+		-- a running sign's thread asks for its worker only now and then).
+		function C.JobBusyTick()
+			local running = C.ActiveJobSign
+			if running ~= nil and (type(running.custom_update) ~= "thread" or coroutine.status(running.custom_update) == "dead") then
+				-- The running sign's thread is gone (its level unloaded): the job is over.
+				C.ActiveJobSign = nil
+				C.JobBusyTold = {}
+				if Refii ~= nil and Refii._job_worker ~= nil then
+					Refii._job_worker(0)
+				end
+				C.JobSaving(true)
+				return
+			end
+			if running == nil or Timing == nil or C.HeroTwo() == nil then
+				return
+			end
+			local frame = Timing.GetWorldFrame()
+			if C.JobTickFrame == frame then
+				return
+			end
+			C.JobTickFrame = frame
+			local working = type(running.custom_update) == "thread" and C.CoGet(running.custom_update, "worker") or nil
+			C.JobBusy(running, working ~= nil and 1 or 2)
+		end
+
+		-- Player p, who is not working the running job, targets a job sign from interaction range: they are told
+		-- the other player is working (our words, on the machine that plays them), once each time they come to it.
+		C.JobBusyTold = C.JobBusyTold or {}
+		function C.JobBusy(sign, p)
+			local other
+			if p == 2 then
+				other = C.HeroTwo()
+			else
+				other = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
+			end
+			local at = other ~= nil and other:IsAlive() and Targeting.GetTarget(other) == sign.Entity
+			if at and p == 2 then
+				at = Targeted.IsHenchmanWithinInteractionDistance(sign.Entity) == true
+			elseif at then
+				at = C.ShippedIsHeroWithinInteractionDistance ~= nil and C.ShippedIsHeroWithinInteractionDistance(sign.Entity)
+			end
+			if not at then
+				if C.JobBusyTold[p] == sign then
+					C.JobBusyTold[p] = nil
+				end
+				return
+			end
+			if C.JobBusyTold[p] == sign then
+				return
+			end
+			C.JobBusyTold[p] = sign
+			if p == 2 and C.RouteRemote(2) then
+				-- An online joiner is offered no job: the same words as at their use of a waiting sign (C.AddScript).
+				C.JoinerCommand("Refii.notice", "", "{REFII_F2_COOP_JOB_JOINER}", 5)
+			elseif Refii ~= nil and Refii.notice ~= nil then
+				Refii.notice("", "{REFII_F2_COOP_JOB_BUSY}", 5, p)
+			end
+		end
 
 		-- A sign's CustomUpdate is its own thread's body (questmanager.lua QuestEntityThreadBase:Update:
 		-- `self.custom_update = coroutine.create(self.CustomUpdate)`, resumed until it is dead): the thread
@@ -3426,9 +3580,7 @@ public static class CoopHeroLua
 			end
 			if type(sign) == "table" and sign.custom_update == co then
 				C.CoSet(co, "job", true)
-				if C.HeroTwo() ~= nil then
-					C.CoSet(co, "acting", { RefiiResolve = C.JobWorker, RefiiArg = sign })
-				end
+				C.CoSet(co, "acting", { RefiiResolve = C.JobWorker, RefiiArg = sign })
 				return fn(...)
 			end
 			local before = C.CoGet(co, "job")
@@ -3457,6 +3609,47 @@ public static class CoopHeroLua
 			end
 		end
 
+		-- A JOB'S RULES ARE ITS WORKER'S. A rule set on player one's hero is set on player two's as well
+		-- (Lua_Player_AddScriptRules TU1 0x823E290C..0x823E2AA4, disc 0x823C12D4..0x823C146C: player 2's hero
+		-- is not this one, so the same call runs on their CECPlayer), and Player.StartInteractionMode sets its
+		-- rules 4 and 8 under "interaction mode" in scopes 2 and 1 through it (TU1 0x823E409C..0x823E4118, disc
+		-- 0x823C2A64..0x823C2AE0): with player one at a job the partner could not move. Inside a job's thread
+		-- the copy is taken off the partner again, unless they were in interaction mode themselves.
+		C.JobRulesOff = C.Permanent(function(set, ...)
+			local two = C.HeroTwo()
+			local one = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
+			if set.held or two == nil or set.entity ~= one or type(set.name) ~= "string" then
+				return ...
+			end
+			local remove = C.RouteShipped ~= nil and C.RouteShipped["Player.RemoveAllScriptRules"] or Player.RemoveAllScriptRules
+			if set.scope ~= nil then
+				remove(two, set.name, set.scope)
+			else
+				remove(two, set.name, 2)
+				remove(two, set.name, 1)
+			end
+			return ...
+		end, "JobRulesOff")
+		C.Wrap("Player", "StartInteractionMode", "Job", function(shipped)
+			return function(entity, ...)
+				if not C.CoGet(coroutine.running(), "job") then
+					return shipped(entity, ...)
+				end
+				local two = C.HeroTwo()
+				local held = two ~= nil and EPlayerMode ~= nil and Player.HasPlayerMode(two, EPlayerMode.PLAYER_MODE_INTERACTION)
+				return C.Scoped(C.JobRulesOff, { entity = entity, name = "interaction mode", held = held }, shipped, entity, ...)
+			end
+		end)
+		C.Wrap("Player", "AddScriptRules", "Job", function(shipped)
+			return function(entity, ...)
+				if not C.CoGet(coroutine.running(), "job") then
+					return shipped(entity, ...)
+				end
+				local _, name, scope = ...
+				return C.Scoped(C.JobRulesOff, { entity = entity, name = name, scope = scope }, shipped, entity, ...)
+			end
+		end)
+
 		-- DEMON DOORS answer whichever hero stands nearer: each door judges "the hero" — purity,
 		-- items, expressions, followers, distance (qo900..qo990) — off QuestManager.HeroEntity,
 		-- which inside a door's thread is player two while player two is the nearer.
@@ -3471,6 +3664,10 @@ public static class CoopHeroLua
 						C.RunMethodNear(class, "CustomUpdate", "Entity", key)
 					elseif key:match("^QO9%d%d_DemonDoor%w+$") then
 						C.RunMethodNear(class, "Update", "Door", key)
+					elseif key == "QD020_Item" then
+						-- THE LUCKY DIP TRADER'S ITEMS answer the nearer hero: each item's thread offers its trade
+						-- (GUI.DisplayCornerBoxTradeItemInfo) to, counts and takes the items of QuestManager.HeroEntity.
+						C.RunMethodNear(class, "CustomUpdate", "Entity", key)
 					elseif key:match("^QJ00%d_Job%w+Sign$") and type(class.CustomUpdate) == "function"
 						and rawget(class, "RefiiShippedJobCustomUpdate") == nil then
 						local shipped = class.CustomUpdate
@@ -3478,6 +3675,14 @@ public static class CoopHeroLua
 						class.CustomUpdate = C.Permanent(function(self, ...)
 							return C.RunJob(self, shipped, self, ...)
 						end, "Job." .. key .. ".CustomUpdate", shipped)
+						-- The worker put back at the sign leaves the partner where they stand: the shipped move places
+						-- "the henchman" beside the hero it moved unless its fourth argument says not to
+						-- (questmanager.lua QuestThreadBase:MoveAndRotateEntityToMarkerNamed, Creature.PlaceAllyNearHero).
+						C.Wrap(key, "MoveAndRotateEntityToMarkerNamed", "Job", function(move)
+							return function(self, entity, marker, no_dog)
+								return move(self, entity, marker, no_dog, true)
+							end
+						end, class)
 					end
 				end
 			end
@@ -6092,6 +6297,9 @@ public static class CoopHeroLua
 				end
 				if C.JoinerSignTick ~= nil then
 					pcall(C.JoinerSignTick)
+				end
+				if C.JobBusyTick ~= nil then
+					pcall(C.JobBusyTick)
 				end
 				if C.JoinerTargetTick ~= nil then
 					pcall(C.JoinerTargetTick)

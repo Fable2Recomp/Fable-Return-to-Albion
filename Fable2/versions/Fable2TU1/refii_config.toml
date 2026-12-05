@@ -11357,7 +11357,11 @@
 0x82313400 = { name = "rex_lhBankDirectory_EntryAt" }
 0x82319928 = { name = "rex_lhFrontEndGame_CreateInGameState" }
 0x8235CA90 = { name = "rex_lhLoadingScreen_Ctor" }
-0x8235CCB8 = { }
+0x8235CCB8 = { name = "rex_lhLoadingScreen_CtorMessage" }
+0x823612C8 = { name = "rex_lhLoadingScreenManager_ShowMessage" }
+0x825E98C8 = { name = "rex_lhHudHealthWidget_UpdatePlayerTwo" }
+0x821A5C68 = { name = "rex_lhHudHealthWidget_Update" }
+0x823392D8 = { name = "rex_lhNetManager_SendHudStateToJoiner" }
 0x8235CED8 = { name = "rex_lhLoadingScreen_CtorText" }
 0x8235D0F8 = { name = "rex_lhLoadingScreen_Dtor" }
 0x8235D268 = { }
@@ -12742,6 +12746,11 @@ address = 0x823D122C
 registers = ["r3"]
 
 [[midasm_hook]]
+name = "RefiiCoopTopBoxPlayer"
+address = 0x8230C5D4
+registers = ["r3"]
+
+[[midasm_hook]]
 name = "RefiiCoopEstateBuyer"
 address = 0x826B1A6C
 registers = ["r6"]
@@ -13215,3 +13224,38 @@ registers = ["r31", "r29"]
 name = "RefiiPendingWeaponPicked"
 address = 0x826CA114  # sub_826CA098
 registers = ["r3", "r31"]
+
+# A job's corner box is not sent to the peer while this machine's hero works it (coop_ui_hooks.cpp):
+# SetCounter's send (sub_823CB878), SetTimer's (sub_823CBCD0) and a record's resend (CHUDCornerCounter_vf2).
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x823CB8D4
+jump_address_on_true = 0x823CB944
+
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x823CBD38
+jump_address_on_true = 0x823CBDA4
+
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x823CB1A4
+jump_address_on_true = 0x823CB234
+
+# The other player's look-at slide (network message case 180) is not played on this prompt (coop_hero_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiCoopPeerLookAtIgnored"
+address = 0x82332438
+jump_address_on_true = 0x82332450
+
+# Screen 13 (next episode): its open and close skip the register / unregister of a presentation
+# NextEpisode.bgf never supplied (gui_screen_stub_small_screens.cpp RefiiNextEpisodeNoPresentation).
+[[midasm_hook]]
+name = "RefiiNextEpisodeNoPresentation"
+address = 0x823D0340
+jump_address = 0x823D0358
+
+[[midasm_hook]]
+name = "RefiiNextEpisodeNoPresentation"
+address = 0x823D05D0
+jump_address = 0x823D05E8

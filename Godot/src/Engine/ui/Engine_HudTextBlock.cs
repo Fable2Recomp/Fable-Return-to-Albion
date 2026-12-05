@@ -49,10 +49,11 @@ public static class Engine_HudTextBlock
 		string Name, Anchor At, float PreferredEms, int RowsPerItem, float WidestEms, float WidestOfView, bool OnceForTheWindow);
 
 	/// <summary>
-	/// The subtitle line: one page, 22 em (~45 characters at 18 pt), widened up to 36 em or 90% of the window to keep two
-	/// rows, bottom centre of the WINDOW (the guest's one subtitler for the screen, 0x82293b48).
+	/// The subtitle line: one page on ONE WIDE ROW as the 360 drew it, 46 em (the 360's 827.9-unit box at 18 pt), widened
+	/// up to 64 em or 90% of the window to keep two rows, bottom centre of the WINDOW (the guest's one subtitler for the
+	/// screen, 0x82293b48).
 	/// </summary>
-	public static readonly Rule Subtitle = new("subtitle", Anchor.BottomCentre, 22f, 2, 36f, SafeWidth, true);
+	public static readonly Rule Subtitle = new("subtitle", Anchor.BottomCentre, 46f, 2, 64f, SafeWidth, true);
 
 	/// <summary>
 	/// The corner box (CHUDCornerCounter: the job readouts, a trade item's info): each counter on one row, label and value

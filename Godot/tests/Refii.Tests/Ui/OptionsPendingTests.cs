@@ -152,11 +152,11 @@ public class OptionsPendingTests
 			Engine_UiOptionsPending.Enter("Audio", Committed);
 			AssertThat(Engine_UiOptionsPending.SliderValue(1)).IsEqual(0.5f);
 
-			// The slider clamps at 1: no step, no lever.
+			// The slider clamps at 1, and the press still runs the page's arm (apply + preview).
 			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
-			AssertThat(source.Levers).IsEmpty();
+			AssertThat(source.Levers).ContainsExactly("Options:1:sfx:1");
 			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
-			AssertThat(source.Levers).ContainsExactly("Options:1:sfx:0.95");
+			AssertThat(source.Levers).ContainsExactly("Options:1:sfx:1", "Options:1:sfx:0.95");
 
 			// The speaker row wraps 2 -> 0 and applies at once.
 			for (int i = 0; i < 3; ++i)

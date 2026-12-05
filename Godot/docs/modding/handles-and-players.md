@@ -143,8 +143,10 @@ local co-op and on an online host that is the hero itself. On an online joiner:
 - gold, renown, morality, purity and `give_experience` are **host only**: the game's own writers change
   them only on the session host, so on a joiner they are refused (false, one log line) for either hero —
   make them on the host (`world_here()`), or ask the host with `send_to_partner`;
-- a joiner builds no Health component: `health` is nil and `set_health` / `modify_health` answer false
-  there, for both heroes — read and change health on the host;
+- a joiner builds no Health component: `set_health` / `modify_health` answer false there, for both
+  heroes — change health on the host. `health` of the joiner's OWN hero (`player_hero(2)`) answers the
+  current and maximum the host states to the joiner's HUD (whole numbers, as the game sends them; nil
+  until the first statement); `health` of player one's hero is nil there;
 - `spend_experience` and `add_item` change the joiner's own hero (its own pools and inventory; the co-op
   kit carries the inventory);
 - `gold` of player one's hero answers nothing on a joiner (the host's purse is not kept there); the

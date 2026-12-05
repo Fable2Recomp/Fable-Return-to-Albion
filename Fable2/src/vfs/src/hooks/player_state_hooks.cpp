@@ -256,8 +256,17 @@ REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
 // a player starts empty with are emptied BEFORE it runs: the commit names the new game's package and
 // creates the in-game state, and nothing of the hero last loaded may reach either. The new hero's
 // identity is made once it is in the game (refii_bridge_hero_id_ensure).
+// ACHIEVEMENTS: the new hero is one no save holds yet, so the signed-in user's achievements are bound to
+// it ("") before the commit, as a load binds its save (LoadFromDevice above). The gender pick reaches this
+// directly (lhGui_FrontendRoot_HandleGuiEvent TU1 0x826E0E3C / disc 0x826C9264), never through
+// SetStartGameTarget's new-game bind; the commit itself passes that user on (TU1 0x823797FC reads
+// 0x83496AF8 / disc 0x8237A290 reads 0x83496934).
 REX_EXTERN(rex_lhFrontEnd_CommitNewGame) {
   REX_FUNC_PROLOGUE();
+  const uint32_t user = refii::mods::LoadU32(base, refii::guest::Address(kSignedInUser));
+  if (user < 4u) {
+    RefiiAchievementBindUser(user, "");
+  }
   for (int32_t player = 1; player <= 2; ++player) {
     if (refii::players::StoreStartsEmpty(refii::players::StoreMoment::kNewGameCommitted, player)) {
       refii_bridge_player_clear(player, 1);

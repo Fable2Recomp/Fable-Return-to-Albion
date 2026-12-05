@@ -1138,6 +1138,20 @@ bool RefiiCoopPeerReadoutIgnored() {
   return true;
 }
 
+// THE LOOK-AT PROMPT IS THIS SCREEN'S PLAYER'S. The prompt's slide writer `sub_82596270` (GUI manager slot +76) sends
+// every slide it plays to the peer in a session (message `off_820A6408` through `sub_82349970`, when world+140 bytes 52
+// and 53 are set, 0x825962b4..0x82596304), and the receiver's case 180 plays it on its own prompt (`sub_8232E398`:
+// the message read by its vf+0x34 at 0x82332434, then `bl sub_82596270` 0x8233244c) — one shared screen, shipped. With
+// a screen each, the other player holding or releasing LT raised or dropped this player's prompt (with this player's
+// own text). The hook after the read (0x82332438) goes to the case's exit (0x82332450); each machine's own readout
+// (`sub_8219C098`, a joiner's own hero by RefiiCoopLookAtHero) states its prompt alone.
+std::atomic<bool> g_said_peer_look_at{false};
+
+bool RefiiCoopPeerLookAtIgnored() {
+  Once(g_said_peer_look_at, "the other player's look-at prompt stays on their screen");
+  return true;
+}
+
 // THE LOOK-AT TARGET IS THE LOCAL PLAYER'S. The HUD's look-at readout (`sub_8219C098`, GUI manager
 // slot +76: the target's name and outline, SE_LOOKAT_NOTIFICATION) reads hero one only
 // (players+104, 0x8219C0B4..0x8219C0C8) and asks its comp33 and comp77 (`sub_822C7D50`); the

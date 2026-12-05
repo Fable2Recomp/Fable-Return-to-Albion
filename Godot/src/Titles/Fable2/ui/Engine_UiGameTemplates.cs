@@ -84,7 +84,7 @@ public static class Engine_UiGameTemplates
             },
             {
               "name": "ControllerVibration",
-              "tag": "Controller Vibration",
+              "tag": "REFII_F2_VIBRATION_TITLE",
               "command": "options:vibration",
               "hostOnly": true,
               "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
@@ -92,7 +92,7 @@ public static class Engine_UiGameTemplates
             },
             {
               "name": "ControllerAndKeyboard",
-              "tag": "Controller and Keyboard",
+              "tag": "REFII_CONTROLS_TITLE",
               "command": "options:input",
               "hostOnly": true,
               "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
@@ -499,7 +499,7 @@ public static class Engine_UiGameTemplates
         },
         {
           "name": "Properties",
-          "tag": "Properties",
+          "tag": "REFII_F2_MAP_PROPERTIES",
           "source": "properties",
           "icon": "Art\\GUI\\WheelIcons\\icon_logbook.tga",
           "eventType": 301

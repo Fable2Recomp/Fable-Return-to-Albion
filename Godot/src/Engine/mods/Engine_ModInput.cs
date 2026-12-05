@@ -205,10 +205,12 @@ public static class ModInput
 	/// each claimed action's pad buttons (their XInput bits) and triggers (zeroed), and, for a
 	/// chord action whose modifier is held now, the modifier itself. The state is the merged one
 	/// GameInput built (keyboard folded in), so a key-driven chord is seen through its pad bits.
+	/// SUSPENDED while a menu or box holds that player's input (<see cref="MenuHolds"/>): the claims stay
+	/// recorded and the menu gets every button until it closes.
 	/// </summary>
 	public static void Withhold(int player, ref uint buttons, ref uint leftTrigger, ref uint rightTrigger)
 	{
-		if (_claims.Count == 0 || _actions is null)
+		if (_claims.Count == 0 || _actions is null || MenuHolds(player))
 		{
 			return;
 		}
@@ -253,12 +255,13 @@ public static class ModInput
 
 	/// <summary>
 	/// The keys the keyboard's own pad mapping must ignore for player 1: every claimed action's
-	/// keys, and a claimed chord's key while it is held. Empty with nothing claimed.
+	/// keys, and a claimed chord's key while it is held. Empty with nothing claimed, and while a menu or
+	/// box holds the keyboard's seat (<see cref="MenuHolds"/>).
 	/// </summary>
 	public static IReadOnlySet<Key> WithheldKeys()
 	{
 		_withheldKeys.Clear();
-		if (_claims.Count == 0 || _actions is null)
+		if (_claims.Count == 0 || _actions is null || MenuHolds(1))
 		{
 			return _withheldKeys;
 		}
@@ -298,11 +301,12 @@ public static class ModInput
 	/// <summary>
 	/// ORs a mod's presses (<see cref="ModInputPresses"/>) into one pad state, after the claims are
 	/// withheld: the guest reads them as that player's own pad. The guest's game tick is read once
-	/// per frame, and only while something is pressed.
+	/// per frame, and only while something is pressed. Suspended, as the claims are, while a menu or box
+	/// holds that player's input (<see cref="MenuHolds"/>).
 	/// </summary>
 	public static void Press(int player, ref uint buttons, ref uint leftTrigger, ref uint rightTrigger)
 	{
-		if (!ModInputPresses.Any)
+		if (!ModInputPresses.Any || MenuHolds(player))
 		{
 			return;
 		}
@@ -342,6 +346,13 @@ public static class ModInput
 	private static bool _pressTickKnown;
 
 	private static int JoypadOf(int player) => Refii.Game.GameInput.JoypadForPad(player - 1);
+
+	/// <summary>
+	/// Whether a menu or box holds the input of the local seat <paramref name="seat"/> (1 this machine's first pad, 2
+	/// local player two's), as the title states it (<see cref="Refii.Game.GameTitleInput.MenuHolds"/>). Per player: player
+	/// two's menu leaves player one's claims standing. The mod wheel is not a menu here; it takes its own buttons.
+	/// </summary>
+	private static bool MenuHolds(int seat) => Refii.Core.Engine_TitleGame.Active.Input.MenuHolds(seat);
 
 	private static bool ChordKeyHeld(Action action) =>
 		action.ChordKey != Key.None && !Refii.Game.GameDevMenu.KeyboardCaptured &&

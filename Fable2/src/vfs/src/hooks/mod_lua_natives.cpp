@@ -121,6 +121,7 @@ extern "C" void RefiiCoopSetPartnerDog(uint32_t dog);
 extern "C" int RefiiCoopGetOwnHero(void);
 extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
 extern "C" void RefiiCoopSetJobWorker(int player);
+extern "C" void RefiiCoopSetJobAsker(int player);
 extern "C" void RefiiCoopPartnerScreen(int on);
 extern "C" int RefiiCoopPartnerCameraUpdating(void);
 extern "C" void RefiiPlayerIconsFromCamera(int on);
@@ -1351,8 +1352,19 @@ REFII_LUA_NATIVE(NativeRestoreGroupMinds) {
   RESULTS(1);
 }
 
+// The worker is also stated to the shell (stated value 26: 1 no job, 2 player one, 3 player two; 0 never stated), which
+// stands the job's HUD pieces — the corner box, the job multiplier, the bar fill — on that player's screen.
 REFII_LUA_NATIVE(NativeJobWorker) {
-  RefiiCoopSetJobWorker(lua.Int(1));
+  const int32_t player = lua.Int(1);
+  RefiiCoopSetJobWorker(player);
+  refii_bridge_stated_value(26u, player == 1 || player == 2 ? static_cast<uint32_t>(player) + 1u : 1u);
+  RESULTS(0);
+}
+
+// Refii._job_asker(p): the core Lua's statement of whose a job sign's acceptance box is (0 player one's, 2 player
+// two's): the top box's buttons take that player's pad (coop_ui_hooks.cpp RefiiCoopTopBoxPlayer).
+REFII_LUA_NATIVE(NativeJobAsker) {
+  RefiiCoopSetJobAsker(lua.Int(1));
   RESULTS(0);
 }
 
@@ -3713,6 +3725,7 @@ Native g_natives[] = {
     {"_lua_state_put", &NativeLuaStatePut, 0},
     {"_lua_state_get", &NativeLuaStateGet, 0},
     {"_job_worker", &NativeJobWorker, 0},
+    {"_job_asker", &NativeJobAsker, 0},
     {"_estate_buyer", &NativeEstateBuyer, 0},
     {"_estate_look", &NativeEstateLook, 0},
     {"_estate_ready", &NativeEstateReady, 0},

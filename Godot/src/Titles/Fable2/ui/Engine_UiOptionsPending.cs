@@ -21,8 +21,9 @@ using Refii.Ui;
 /// <item>Pickbox rows step by one: toggles, orbs and speaker wrap (the list widget's ctor
 /// `sub_82881F58` sets +60 = 1), the breadcrumb row does not (its populate `sub_829BE4C8` clears +60,
 /// 0x829BE5C8). Sliders step 1/20 and clamp to 0..1 (`sub_82881D60` → `sub_82881E38`).</item>
-/// <item>Left/right on the Audio page applies live (`sub_829C1488(page, 0)` → the four leaves); on
-/// the Video page it previews brightness (`gammalive`, the page's per-frame +12 `sub_829C0AB0`).</item>
+/// <item>Left/right on the Audio page applies live (`sub_829C1488(page, 0)` → the four leaves) and plays
+/// the row's preview (`sub_829C1968`, run by the `sfx` / `speech` levers), at an end too; on the Video
+/// page it previews brightness (`gammalive`, the page's per-frame +12 `sub_829C0AB0`).</item>
 /// <item>A commits the page (Game `sub_829BF698`, Controls `sub_829C00E0`, Video `sub_829C07D0`,
 /// Audio `sub_829C1488(page, 1)`) and closes it; B closes it — Video puts the preview back to the
 /// value the page opened with (`sub_829C09F0`), Audio leaves the live levels where its last
@@ -285,8 +286,11 @@ public static class Engine_UiOptionsPending
 		GuestRow row = rows[_row];
 		if (row.Choices == 0)
 		{
+			// The Audio page's left/right arm runs whether or not the slider moved (TU1 `sub_829C1668`
+			// codes 30/31: step, apply `sub_829C1488(page, 0)`, preview `sub_829C1968`), so a press at an
+			// end still plays the sfx and speech rows' preview.
 			float stepped = Math.Clamp(_level[_row] + (direction * SliderStep), 0f, 1f);
-			if (stepped == _level[_row])
+			if (stepped == _level[_row] && Page != "Audio")
 			{
 				return;
 			}

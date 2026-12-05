@@ -282,6 +282,31 @@ public sealed partial class Engine_HudLayout
     /// <summary>The screen's one top-centre notification (<see cref="Engine_HudTitleLayout.OnceForTheWindow"/>).</summary>
     public static bool OnceForTheWindow(Piece piece) => Rules.OnceForTheWindow(piece);
 
+    /// <summary>The once-for-the-window piece a notice can be addressed in (<see cref="Engine_HudTitleLayout.TakesAddressedNotice"/>).</summary>
+    public static bool TakesAddressedNotice(Piece piece) => Rules.TakesAddressedNotice(piece);
+
+    /// <summary>A piece of the running job (<see cref="Engine_HudTitleLayout.IsJobPiece"/>).</summary>
+    public static bool IsJobPiece(Piece piece) => Rules.IsJobPiece(piece);
+
+    /// <summary>
+    /// Whether a view in <paramref name="seat"/> draws a job piece while <paramref name="jobSeat"/> names where the
+    /// job's worker plays (<see cref="JobSeat"/>): -1 on no screen of this machine (the other machine's player works
+    /// it), 1 / 2 that player's half — a whole window (solo, the shared couch screen, the worker's own machine) draws it.
+    /// </summary>
+    public static bool AdmitsJob(Engine_UiSeats.Seat seat, int jobSeat) =>
+        jobSeat >= 0 &&
+        (seat == Engine_UiSeats.Seat.Whole ||
+            (jobSeat == 2 ? seat == Engine_UiSeats.Seat.PlayerTwo : seat == Engine_UiSeats.Seat.PlayerOne));
+
+    /// <summary>
+    /// Where the job's pieces stand on this machine: from the stated worker (<paramref name="worker"/>: 0 no job,
+    /// 1 player one, 2 player two, in this machine's numbering of the guest's players) — 0 when no job is stated (the
+    /// pieces are the screen's), the worker's half (1 / 2) on a couch, and in an online session -1 when the worker is
+    /// the other machine's player (a joiner is its guest's player two, the host player one).
+    /// </summary>
+    public static int JobSeat(int worker, bool online, bool joiner) =>
+        worker is 1 or 2 && online && worker != (joiner ? 2 : 1) ? -1 : worker is 1 or 2 ? worker : 0;
+
     /// <summary>The text box a piece is laid in by Godot (<see cref="Engine_HudTitleLayout.TextBlock"/>), or null.</summary>
     public static Engine_HudTextBlock.Rule? TextBlock(Piece piece) => Rules.TextBlock(piece);
 
@@ -296,6 +321,14 @@ public sealed partial class Engine_HudLayout
     /// </summary>
     public static int NoticeSeat(bool guestBoxUp, bool hostNoticeUp, int noticePlayer) =>
         !guestBoxUp && hostNoticeUp && noticePlayer is 1 or 2 ? noticePlayer : 0;
+
+    /// <summary>
+    /// Whether a Refii notice takes the top-centre box from the guest's box standing there: only a notice
+    /// addressed to one player (<paramref name="noticePlayer"/> 1 or 2), and only over a box that asks
+    /// nothing — one with an A or a Y button keeps the box, since the player has to answer it.
+    /// </summary>
+    public static bool NoticeOverBox(bool hostNoticeUp, int noticePlayer, bool boxShowsA, bool boxShowsY) =>
+        hostNoticeUp && noticePlayer is 1 or 2 && !boxShowsA && !boxShowsY;
 
     /// <summary>
     /// Whether a view in <paramref name="seat"/> draws the top-centre notification addressed to

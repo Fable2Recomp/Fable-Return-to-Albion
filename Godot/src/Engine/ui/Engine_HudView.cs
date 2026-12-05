@@ -109,6 +109,16 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     public int NoticeSeat { get; set; }
 
     /// <summary>
+    /// Where the running job's pieces stand (<see cref="Engine_HudLayout.JobSeat"/>): 0 no job stated (they are the
+    /// screen's), 1 or 2 that player's half, -1 on no screen of this machine (<see cref="Engine_HudLayout.AdmitsJob"/>).
+    /// </summary>
+    public int JobPlayer { get; set; }
+
+    /// <summary>The seat a once-for-the-window piece is addressed to: the notice's for the quest box, else the window's (0).</summary>
+    private int OnceSeat(Engine_HudLayout.Piece piece) =>
+        Engine_HudLayout.TakesAddressedNotice(piece) ? NoticeSeat : 0;
+
+    /// <summary>
     /// The whole window belongs to ONE player (an online session): the partner's pieces — the
     /// guest's co-op health and second will column — stay off it. Only the shared co-op screen,
     /// where one window serves both players, shows them.
@@ -155,6 +165,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>Whether a piece is drawn in this view's seat.</summary>
     private bool Admits(Engine_HudLayout.Piece piece)
     {
+        // A job piece while the job's worker is stated: that player's screen only.
+        if (JobPlayer != 0 && Engine_HudLayout.IsJobPiece(piece))
+        {
+            return Engine_HudLayout.AdmitsJob(Seat, JobPlayer);
+        }
+
         if (Seat == Engine_UiSeats.Seat.Whole)
         {
             Engine_UiSeats.Seat whose = Engine_HudLayout.OwnerOf(piece);
@@ -168,7 +184,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         if (Engine_HudLayout.OnceForTheWindow(piece))
         {
-            return Engine_HudLayout.AdmitsOnce(Seat, NoticeSeat);
+            return Engine_HudLayout.AdmitsOnce(Seat, OnceSeat(piece));
         }
 
         // A text box of the window's (the one subtitle line): player one's view draws it, placed on the whole window.
@@ -2336,16 +2352,19 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>A visible, non-empty label's bounds in the HUD's space, or null.</summary>
     private static Rect2? TextBounds(MeshInstance3D label)
     {
-        if (!GodotObject.IsInstanceValid(label) || label.Mesh is null || !label.IsVisibleInTree())
+        if (!GodotObject.IsInstanceValid(label) || label.Mesh is null)
         {
             return null;
         }
 
         // An unset uniform reads back as nil, which is the shader's default 1 — a freshly
-        // painted label has never had its opacity written and is fully visible.
-        if (label.MaterialOverride is ShaderMaterial m &&
-            m.GetShaderParameter(OpacityParameter) is { VariantType: Variant.Type.Float } op &&
-            op.AsSingle() < 0.05f)
+        // painted label has never had its opacity written and is fully visible, unless the binding
+        // culled it (Engine_HudOnScreen.TextDrawn).
+        float? opacity = label.MaterialOverride is ShaderMaterial m &&
+            m.GetShaderParameter(OpacityParameter) is { VariantType: Variant.Type.Float } op
+            ? op.AsSingle()
+            : null;
+        if (!Engine_HudOnScreen.TextDrawn(label.IsVisibleInTree(), label.Layers, opacity))
         {
             return null;
         }
@@ -3425,13 +3444,32 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 continue;
             }
 
+            // The drawn labels only (TextBounds): a culled label holds its string and its mesh and is not on screen.
             Aabb? bounds = null;
-            foreach ((MeshInstance3D label, int _) in built.LiveTextNodes)
+            var labels = new List<string>();
+            foreach ((MeshInstance3D label, int ordinal) in built.LiveTextNodes)
             {
-                if (GodotObject.IsInstanceValid(label) && label.Mesh is not null && label.IsVisibleInTree())
+                if (!GodotObject.IsInstanceValid(label))
+                {
+                    continue;
+                }
+
+                bool drawn = TextBounds(label) is not null;
+                if (drawn)
                 {
                     Aabb box = label.GlobalTransform * label.Mesh.GetAabb();
                     bounds = bounds is null ? box : bounds.Value.Merge(box);
+                }
+
+                if (label.Mesh is not null)
+                {
+                    string opacity = label.MaterialOverride is ShaderMaterial m &&
+                        m.GetShaderParameter(OpacityParameter) is { VariantType: Variant.Type.Float } op
+                        ? op.AsSingle().ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+                        : "unset";
+                    labels.Add($"#{ordinal} {TextBindingName(Bindings, ordinal)} {(drawn ? "drawn" : "not drawn")} " +
+                        $"layers={label.Layers} opacity={opacity} " +
+                        $"inTree={label.IsVisibleInTree()}");
                 }
             }
 
@@ -3449,6 +3487,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 ["scale"] = new[] { built.Node.Scale.X, built.Node.Scale.Y },
                 ["textBounds"] = bounds is { } b ? new[] { b.Position.X, b.Position.Y, b.Size.X, b.Size.Y } : null,
                 ["texts"] = texts,
+                ["labels"] = labels,
                 ["children"] = built.Node.GetChildCount(),
                 ["tracks"] = DescribeTracks(built),
             });
@@ -3537,6 +3576,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking && !_lifting &&
             ExpressionPip == _placedPip &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame && NoticeSeat == _placedNotice &&
+            JobPlayer == _placedJob &&
             (Seat == Engine_UiSeats.Seat.Whole ||
                 (Suppressed == _placedSuppressed && ExpressionPlayers == _placedExpression)))
         {
@@ -3550,6 +3590,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _placedSeat = Seat;
         _placedFrame = frame;
         _placedNotice = NoticeSeat;
+        _placedJob = JobPlayer;
         _placedSuppressed = Suppressed;
         _placedExpression = ExpressionPlayers;
         _placedPip = ExpressionPip;
@@ -3800,11 +3841,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 at.X += _centreDelta * scale;
             }
 
-            // THE ONE TOP-CENTRE NOTIFICATION on a split screen is placed on the WHOLE window, where the
+            // A ONCE-FOR-THE-WINDOW PIECE (the one top-centre notification, the boss bar) on a split screen is placed on
+            // the WHOLE window, where the
             // shared screen has it (Engine_HudLayout.AdmitsOnce: only player one's view draws it), and
             // drawn at the whole window's scale: splitting the screen does not move it.
             float drawScale = scale;
-            if (!frame.IsWhole && NoticeSeat == 0 && Engine_HudLayout.OnceForTheWindow(built.Rules))
+            if (!frame.IsWhole && Engine_HudLayout.OnceForTheWindow(built.Rules) && OnceSeat(built.Rules) == 0)
             {
                 Vector2 window = Engine_HudLayout.CanvasExtent(Window);
                 float windowScale = Engine_HudLayout.Scale(window);
@@ -3888,7 +3930,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     break;
 
                 case Engine_HudLayout.Drive.Bar:
-                    DriveBar(built, at, scale, placed, standing, barHeld);
+                    DriveBar(built, at, drawScale, placed, standing, barHeld);
                     break;
 
                 case Engine_HudLayout.Drive.Text when !member:
@@ -4055,6 +4097,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private Engine_UiSeats.Frame _placedFrame;
 
     private int _placedNotice;
+    private int _placedJob;
 
     private bool _placedSuppressed;
 
@@ -4595,6 +4638,14 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // window's, a half's own box in the half's).
         Vector2 corner = Engine_HudTextBlock.Place(rule, extent, new Vector2(blockWidth, blockHeight));
         bool onWindow = rule.OnceForTheWindow && !frame.IsWhole;
+
+        // A MIRRORED HALF (Engine_HudLayout.MirrorsSeat) holds a box of its own at the mirrored corner: the counters at
+        // player two's bottom left as player one's stand at the bottom right. The lines keep their reading order.
+        if (!onWindow && !frame.IsWhole && rule.At == Engine_HudTextBlock.Anchor.BottomRight && Engine_HudLayout.MirrorsSeat(Seat))
+        {
+            corner.X = Engine_HudLayout.Reflect(corner.X, blockWidth);
+        }
+
         float toLocal = onWindow && frame.Scale > 0f ? 1f / frame.Scale : 1f;
         Rect2 InView(Vector2 at) => new(onWindow ? frame.FromCanvas(at) : at, new Vector2(blockWidth, blockHeight) * toLocal);
         foreach (Rect2 before in _blockRects.Values)

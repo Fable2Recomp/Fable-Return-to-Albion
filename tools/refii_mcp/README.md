@@ -39,10 +39,44 @@ lines; `dropped` counts the rest) and `match` filters case-insensitively.
 ## Game Lua with a value: `refii_eval`
 
 `refii_eval expr="Refii.health(1)"` or `chunk="local p = Refii.player_hero(1) return Refii.health(p)"`. It posts
-`debug-gamelua:` wrapped in `pcall`, and the values come back through `Refii.log` as a guest-log line carrying a
-marker unique to the call (`[refii-eval-<pid>-<n>-<hex>] ok <v1>\t<v2>`). Values are `tostring`'d: strings quoted,
-tables one level deep. The chunk has its side effects. Do not evaluate a chunk that waits for the player (a question
-box): use `refii_action debug-gamelua:` for those.
+`debug-gamelua:` wrapped in `pcall`, and the values come back through `Refii.log` as guest-log lines carrying a
+marker unique to the call: numbered pieces `[refii-eval-<pid>-<n>-<hex> #i] <180 bytes>|`, then
+`[refii-eval-…] ok|error <pieces>`. The pieces exist because Fable 2's `Refii.log` copies at most 255 bytes. Values
+are `tostring`'d: strings quoted, tables one level deep. With `json=true` the first value comes back as JSON (nested
+tables; keys exactly 1..n make an array). The chunk has its side effects. Do not evaluate a chunk that waits for the
+player (a question box): use `refii_action debug-gamelua:` for those. Fable 3 numbers are float32.
+
+The wrapper is run in a real Lua 5.1 by the tests when `lupa` is importable (skipped otherwise).
+
+## Playing: `refii_world`, `refii_walk`, `refii_target`, `refii_combat`, `refii_express`, `refii_prompts`
+
+All but `refii_prompts` are game Lua through `refii_eval` (no game build), calling the game's own natives and shipped
+Lua functions. The research behind each call is in `d3d12heap/research/playctl/` (`world/`, `act/`, `open_f2/`,
+`open_f3/`). Every tool takes `player` (1 or 2); player one is `GetPlayerHero()` / `GetLocalHero()`.
+
+- `refii_world`: the hero (pos, facing, hp, gold, combat, UI, cutscene), the primary quest (Fable 3: its objective tag
+  and level keys), the golden trail's end, the current target, and nearby creatures and objects from the game's own
+  `SearchTools` (never `Refii.near` or the entity feed: those walk containers). Each thing has its distance, bearing
+  from the camera forward and the stick (lx, ly) that points at it: ly along the camera forward, lx along
+  right = (fy, −fx), the guest's own stick rotation.
+- `refii_walk`: the interactive cutscenes' hero walk — `Player.StartScriptControlMode`, `Navigation.MoveToPosition`,
+  wait while `IsPathfinding`, then `ResetNavigationConstraints` + `StopScriptControlMode`. Every way out of a wait
+  releases the hero; `do=status` lists walks still holding one.
+- `refii_target`: `Targeting.GetTarget` (what A acts on); `set` by handle or name with the shipped
+  `SetTarget` + `SetForceSoftTargetLock(true)`; `clear`.
+- `refii_combat`: one action through `Refii.press` / `Refii.tap`, holds ended by the game's own state
+  (`Combat.IsChargingFlourishAttack`, `SpellManager.GetCurrentChargingSlotIdx`), always let go; before/after
+  snapshots of the target.
+- `refii_express`: `Refii.expressions` / `perform_expression` / `release_expression`.
+- `refii_prompts`: the channel's `worldicons` op (the stated world-icon table): prompt kind, title, entity, anchor.
+
+## Fable 3
+
+`ping` and the handshake name the `title`. On Fable 3, `refii_state` and the `world` / `screen` / `gameplay` waits read
+`RefiiHostIsInGame` and the GUI screen stated while its GUI pause mode is on top; `refii_frontend` and the `frontend` /
+`frontend-armed` waits read the "Press START" splash; `refii_rows` lists the rows of the Godot list screens up now and
+`refii_menu event` picks one the player's way; `refii_hud` and `refii_elements` answer from the `f3ui` op. The pump's
+own verb names are in `refii_action`'s description.
 
 ## HUD: `refii_hud`
 

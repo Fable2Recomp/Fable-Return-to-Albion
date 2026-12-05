@@ -77,25 +77,25 @@ public partial class GameUi
 	private static string ConsentQuestion(int kind, int detail, string text) => kind switch
 	{
 		0 when text.Length != 0 => text,
-		1 => "Your partner wants to sleep " + (detail switch
+		1 => Refii.Text.Engine_OwnWords.Say(detail switch
 		{
-			1 => "for six hours",
-			2 => "for twelve hours",
-			3 => "for a day",
-			4 => "for a week",
-			_ => "a while",
-		}) + ". Is that all right?",
-		2 => "Your partner wants to take someone to bed. Is that all right?",
-		Engine_UiPropertySource.ProposalKind => "Your partner asks you to marry them. Will you?",
-		Engine_UiPropertySource.BusinessKind =>
-			"Your partner offers you a business partnership: you would share every property either of you buys from now on, and its rent. Do you accept?",
-		_ => "Your partner asks for your consent. Is that all right?",
+			1 => "REFII_F2_CONSENT_SLEEP_SIX_HOURS",
+			2 => "REFII_F2_CONSENT_SLEEP_TWELVE_HOURS",
+			3 => "REFII_F2_CONSENT_SLEEP_DAY",
+			4 => "REFII_F2_CONSENT_SLEEP_WEEK",
+			_ => "REFII_F2_CONSENT_SLEEP",
+		}),
+		2 => Refii.Text.Engine_OwnWords.Say("REFII_F2_CONSENT_BED"),
+		Engine_UiPropertySource.ProposalKind => Refii.Text.Engine_OwnWords.Say("REFII_F2_CONSENT_PROPOSAL"),
+		Engine_UiPropertySource.BusinessKind => Refii.Text.Engine_OwnWords.Say("REFII_F2_CONSENT_BUSINESS"),
+		_ => Refii.Text.Engine_OwnWords.Say("REFII_F2_CONSENT_ASK"),
 	};
 
+	/// <summary>A partnership's notice: a key of our own words (the notices resolve it as they draw).</summary>
 	private static string? PartnershipMade(int kind) => kind switch
 	{
-		Engine_UiPropertySource.ProposalKind => "You are married.",
-		Engine_UiPropertySource.BusinessKind => "You are now business partners.",
+		Engine_UiPropertySource.ProposalKind => "REFII_F2_CONSENT_MARRIED",
+		Engine_UiPropertySource.BusinessKind => "REFII_F2_CONSENT_PARTNERS",
 		_ => null,
 	};
 
@@ -133,13 +133,14 @@ public partial class GameUi
 		GD.Print($"[coop-consent] player {asker} asks their partner (kind {kind}){(ask.Remote ? " — over the channel" : string.Empty)}");
 	}
 
+	/// <summary>A refusal's notice: a key of our own words (the notices resolve it as they draw).</summary>
 	private static string ConsentRefused(int kind) => kind switch
 	{
-		1 => "Your partner doesn't want to sleep now.",
-		2 => "Your partner would rather you didn't.",
-		Engine_UiPropertySource.ProposalKind => "Your partner declined your proposal.",
-		Engine_UiPropertySource.BusinessKind => "Your partner declined the partnership.",
-		_ => "Your partner said no.",
+		1 => "REFII_F2_CONSENT_NO_SLEEP",
+		2 => "REFII_F2_CONSENT_NO_BED",
+		Engine_UiPropertySource.ProposalKind => "REFII_F2_CONSENT_NO_PROPOSAL",
+		Engine_UiPropertySource.BusinessKind => "REFII_F2_CONSENT_NO_BUSINESS",
+		_ => "REFII_F2_CONSENT_NO",
 	};
 
 	/// <summary>Takes the scripts' questions and keeps every one moving. Called once a frame.</summary>

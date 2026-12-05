@@ -101,6 +101,19 @@ public class Engine_HudTitleLayout
     public virtual bool OnceForTheWindow(Engine_HudLayout.Piece piece) => false;
 
     /// <summary>
+    /// The once-for-the-window piece a notice can be addressed to one player in (the quest / info box); any other
+    /// <see cref="OnceForTheWindow"/> piece is always the window's.
+    /// </summary>
+    public virtual bool TakesAddressedNotice(Engine_HudLayout.Piece piece) => OnceForTheWindow(piece);
+
+    /// <summary>
+    /// A piece of the running job (the corner box's readouts, the job multiplier): while the job's worker is stated
+    /// it stands only on that player's screen (<see cref="Engine_HudLayout.AdmitsJob"/>); otherwise it is the
+    /// screen's piece it always is.
+    /// </summary>
+    public virtual bool IsJobPiece(Engine_HudLayout.Piece piece) => false;
+
+    /// <summary>
     /// The text box a piece's text is laid in by Godot (<see cref="Engine_HudTextBlock"/>): the subtitle line, the corner
     /// box's counters. The guest's text is re-wrapped at the box's measure and the box stands at its rule's corner. Null
     /// for a piece laid otherwise — every piece of a title that states none (Fable 3 lays its boxes through

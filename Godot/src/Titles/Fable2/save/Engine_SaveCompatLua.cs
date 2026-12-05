@@ -98,7 +98,7 @@ public static class Engine_SaveCompatLua
 		-- the save's sidecar for everything of ours.
 		if RefiiSaveCompat == nil and PlutoPermanentsSaveTable ~= nil and FNVHash ~= nil then
 			local S = { stock_value = {}, stock_hash = {}, stock_by_hash = {}, ours = {}, names = {}, by_name = {},
-				shipped_of = {} }
+				shipped_of = {}, key_of = {} }
 			RefiiSaveCompat = S
 			for value, hash in pairs(PlutoPermanentsSaveTable) do
 				S.stock_value[value] = true
@@ -147,9 +147,13 @@ public static class Engine_SaveCompatLua
 			end
 
 			-- The stock hash a function of ours is written under where it replaces a shipped one, or nil.
+			-- A wrapper over a wrapper of ours answers the shipped function under both.
 			function S.StockAlias(value)
 				local shipped = S.shipped_of[value]
-				if shipped ~= nil and S.ours[shipped] == nil then
+				while shipped ~= nil and S.ours[shipped] ~= nil do
+					shipped = S.shipped_of[shipped]
+				end
+				if shipped ~= nil then
 					local hash = PlutoPermanentsSaveTable[shipped]
 					if hash ~= nil and S.stock_hash[hash] then
 						return hash
@@ -180,13 +184,20 @@ public static class Engine_SaveCompatLua
 			end
 
 			-- Which of our functions to put back where a load gives the shipped one it replaced: by the
-			-- shipped function and the key it sits at (the last part of our function's name).
+			-- shipped function and the key it sits at (S.key_of, else the last part of our function's name).
+			-- Of a wrapper over a wrapper of ours, the outer one goes back.
 			function S.Reapply()
-				local map = {}
+				local map, inner = {}, {}
 				for value in pairs(S.ours) do
-					local hash = type(value) == "function" and S.StockAlias(value) or nil
+					local shipped = S.shipped_of[value]
+					if shipped ~= nil and S.ours[shipped] ~= nil then
+						inner[shipped] = true
+					end
+				end
+				for value in pairs(S.ours) do
+					local hash = type(value) == "function" and not inner[value] and S.StockAlias(value) or nil
 					local shipped = hash ~= nil and S.stock_by_hash[hash] or nil
-					local key = shipped ~= nil and string.match(S.names[value] or "", "([^%.]+)$") or nil
+					local key = shipped ~= nil and (S.key_of[value] or string.match(S.names[value] or "", "([^%.]+)$")) or nil
 					if key ~= nil then
 						map[shipped] = map[shipped] or {}
 						map[shipped][key] = value
@@ -631,6 +642,16 @@ public static class Engine_SaveCompatLua
 									aliased = aliased + 1
 								end
 							end
+							-- A function of ours standing where the game names a shipped one ("Lua_F2S" / "Lua_BO" +
+							-- this path, postscriptsloaded.lua) is saved as that one, whoever installed it.
+							if SC ~= nil and SC.ours[v] ~= nil and SC.StockAlias(v) == nil then
+								local stock = string.sub(name, 1, 4) == ".BO." and ("Lua_BO" .. string.sub(name, 4)) or ("Lua_F2S" .. name)
+								local shipped = SC.stock_by_hash[FNVHash(stock)]
+								if shipped ~= nil and SC.ours[shipped] == nil then
+									SC.shipped_of[v] = shipped
+									SC.key_of[v] = k
+								end
+							end
 						elseif type(v) == "table" and not seen[v] then
 							visit(v, name, foreign)
 						end
@@ -668,9 +689,14 @@ public static class Engine_SaveCompatLua
 			-- frame's function and locals) and:
 			--   a C function that is not a permanent is named "RefiiCFn.<path>" (by value it ended the game
 			--   part-way through the write);
-			--   a function of ours a shipped table, a frame's local or an upvalue holds where it replaces a
-			--   shipped function is written under the shipped function's hash (RefiiSaveCompat.StockAlias)
-			--   and put back after the load where the loaded tables hold that shipped function at its key.
+			--   a function of ours that replaces a shipped function is written under the shipped function's
+			--   hash (RefiiSaveCompat.StockAlias) and put back after the load where the loaded tables hold
+			--   that shipped function at its key: EVERY such function, reached by this walk or not, because
+			--   the walk is blind where Pluto is not: a shipped closure whose debug info is stripped shows no
+			--   upvalue (TU1 aux_upvalue 0x82BCCDD0 answers by the prototype's upvalue NAMES, of which a
+			--   stripped one has none), and Pluto writes them (a talk micro-behaviour's Callback holds its
+			--   behaviour, whose coroutine holds ReactionHelpers as a frame's self). Only one this walk
+			--   finds as a frame's function or a table's key keeps our name.
 			local function prepare(root)
 				local save = PlutoPermanentsSaveTable
 				local result = { cfn = 0, aliased = 0 }
@@ -683,7 +709,7 @@ public static class Engine_SaveCompatLua
 					end
 				end
 				local seen, values, parents, keys, count = {}, {}, {}, {}, 0
-				local uses, order = {}, {}
+				local uses = {}
 				local function path_of(i)
 					local parts = {}
 					while i > 0 do
@@ -703,7 +729,6 @@ public static class Engine_SaveCompatLua
 							if list == nil then
 								list = {}
 								uses[value] = list
-								order[#order + 1] = value
 							end
 							list[#list + 1] = { kind = kind, parent = parent, key = key }
 						end
@@ -779,17 +804,19 @@ public static class Engine_SaveCompatLua
 					end
 				end
 
-				for _, value in ipairs(order) do
-					local plain = true
-					for _, use in ipairs(uses[value]) do
-						if use.kind ~= "v" then
-							plain = false
+				if SC ~= nil then
+					for value in pairs(SC.ours) do
+						local plain = type(value) == "function"
+						for _, use in ipairs(uses[value] or {}) do
+							if use.kind ~= "v" then
+								plain = false
+							end
 						end
-					end
-					local alias = (plain and SC ~= nil) and SC.StockAlias(value) or nil
-					if alias ~= nil then
-						save[value] = alias
-						result.aliased = result.aliased + 1
+						local alias = plain and SC.StockAlias(value) or nil
+						if alias ~= nil then
+							save[value] = alias
+							result.aliased = result.aliased + 1
+						end
 					end
 				end
 				return result

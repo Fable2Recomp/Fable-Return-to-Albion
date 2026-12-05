@@ -68,6 +68,8 @@ namespace refii::vfs {
 uint32_t ModScriptSystem();
 uint32_t HeroEntity(uint8_t* base);
 bool IsCoopJoiner(uint8_t* base);
+/// hud_health_stated.cpp: player two's health as the host last stated it to the HUD (current, max).
+bool StatedPlayerTwoHealth(int32_t* current, int32_t* max);
 /// guest_tick_pump.cpp: the quick menu's action (1 use an item, 2 perform an expression, 3 equip a
 /// weapon, 4 assign a spell) for a player's hero, gated as the quick menu is; true when performed.
 bool PerformQuickslot(PPCContext& ctx, uint8_t* base, uint32_t player, uint32_t kind, uint32_t record, uint32_t flags);
@@ -667,7 +669,7 @@ void SayNoHealthOnJoiner(uint8_t* base, HeroWriter writer) {
   const uint32_t bit = 1u << static_cast<uint32_t>(writer);
   if (base != nullptr && refii::vfs::IsCoopJoiner(base) && (said.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u) {
     REXLOG_INFO("[mods] {} on an online joiner: a network client builds no Health component (kind 36); the host's "
-                "is the only one, so health writes and reads answer false / nil here",
+                "is the only one, so health writes answer false here (reads of this joiner's own hero answer what the host states)",
                 kHeroWriterNames[static_cast<uint32_t>(writer)]);
   }
 }
@@ -690,7 +692,21 @@ extern "C" uint32_t refii_mod_world(uint8_t* base) {
 extern "C" int32_t refii_mod_health(uint8_t* base, uint32_t entity, float* out_current, float* out_max) {
   const uint32_t health = refii_mod_component(base, entity, kHealthComponent);
   if (health == 0) {
-    return 0;
+    // AN ONLINE JOINER'S OWN HERO has no Health component (a client builds none, kind 36); the host states its
+    // health to the joiner's HUD (net packet 234, hud_health_stated.cpp), and that statement is the read here.
+    int32_t current = 0;
+    int32_t max = 0;
+    if (entity == 0 || !refii::vfs::IsCoopJoiner(base) || entity != refii_mod_player_hero(base, 2) ||
+        !refii::vfs::StatedPlayerTwoHealth(&current, &max)) {
+      return 0;
+    }
+    if (out_current != nullptr) {
+      *out_current = static_cast<float>(current);
+    }
+    if (out_max != nullptr) {
+      *out_max = static_cast<float>(max);
+    }
+    return 1;
   }
   if (out_current != nullptr) {
     *out_current = refii::mods::LoadF32(base, health + kHealthCurrent);

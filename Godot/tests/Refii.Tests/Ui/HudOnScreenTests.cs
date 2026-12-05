@@ -45,6 +45,28 @@ public class HudOnScreenTests
 		AssertThat(Engine_HudOnScreen.FadedOut(true, 0, 0)).IsFalse();
 	}
 
+	/// <summary>
+	/// The quest box's title after its box went down: the binding culls the label (layers 0) and skips the
+	/// opacity write, so the label still holds its string, its mesh and a full or unset opacity. It is not
+	/// drawn — counted as drawn, the box's rounded panel stayed fitted round it, empty, at the top of the screen.
+	/// </summary>
+	[TestCase]
+	public void ACulledLabelIsNotDrawnWhateverItsOpacityHolds()
+	{
+		AssertThat(Engine_HudOnScreen.TextDrawn(true, 0u, null)).IsFalse();
+		AssertThat(Engine_HudOnScreen.TextDrawn(true, 0u, 1f)).IsFalse();
+	}
+
+	[TestCase]
+	public void ALabelIsDrawnWhenVisibleUnculledAndNotFadedOut()
+	{
+		AssertThat(Engine_HudOnScreen.TextDrawn(true, 1u, null)).IsTrue();
+		AssertThat(Engine_HudOnScreen.TextDrawn(true, 1u, 1f)).IsTrue();
+		AssertThat(Engine_HudOnScreen.TextDrawn(true, 1u, 0.05f)).IsTrue();
+		AssertThat(Engine_HudOnScreen.TextDrawn(true, 1u, 0.04f)).IsFalse();
+		AssertThat(Engine_HudOnScreen.TextDrawn(false, 1u, 1f)).IsFalse();
+	}
+
 	[TestCase]
 	public void PlayerTwosViewDrawsPlayerOnesReadoutKeyedToTheirOwn()
 	{

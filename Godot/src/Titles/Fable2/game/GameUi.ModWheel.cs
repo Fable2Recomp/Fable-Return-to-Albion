@@ -106,15 +106,19 @@ public partial class GameUi
 	public const string PhotoModeWheelIcon = "res://assets/ui/wheel/photo_mode.png";
 
 	/// <summary>
-	/// The core's wedges. Photo mode stands on the top wedge of every page, so a controller always reaches
-	/// it from Back. Choosing it asks photo mode to open on its next frame; it is a controller's only way in
+	/// The core's wedges. Photo mode stands on the top wedge of every page of player one's wheel, so a
+	/// controller always reaches it from Back; player two's wheel gives that wedge to the mods. Choosing it asks photo mode to open on its next frame; it is a controller's only way in
 	/// (<see cref="GamePhotoMode.PadComboOpens"/>), and a refusal (co-op, a cutscene, a menu) is photo
 	/// mode's own (<see cref="GamePhotoMode.OpenRefusal"/>). Go to Partner stands beside it while a co-op
 	/// partner is in the game (<see cref="GamePartnerPort"/>), on each player's own wheel.
 	/// </summary>
 	private static void PutPhotoModeOnModWheel()
 	{
-		ModWheel.SetTop(new ModWheel.Fixed("Photo Mode", PhotoModeWheelIcon, GamePhotoMode.RequestOpen));
+		ModWheel.SetTop(new ModWheel.Fixed("{REFII_PHOTO_MODE}", PhotoModeWheelIcon, GamePhotoMode.RequestOpen)
+		{
+			// Player one's alone (an online joiner's seat plays player two): in co-op it answers with the refusal.
+			Shown = seat => ModInput.PadPlayer(seat) == 1,
+		});
 		ModWheel.SetCore(GamePartnerPort.WheelSector, GamePartnerPort.WheelEntry);
 	}
 

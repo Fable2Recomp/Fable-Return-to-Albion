@@ -7663,14 +7663,24 @@ public partial class GameUi : Node, IGameTitleUi
 			if (guestFrame)
 			{
 				string? hostNotice = _boxes.FrontOf(RefiiNoticeBoxes);
+				int noticePlayer = Engine_UiNotices.Current?.Player ?? 0;
+
+				// A notice addressed to one player stands over a guest box that asks nothing (a job's
+				// instructions, an objective) for its few seconds; the guest's box is back when it has gone.
+				Fable2Bridge.TopBoxFront topFront = Engine_UiHudTopBox.Front;
+				if (Engine_HudLayout.NoticeOverBox(hostNotice is not null, noticePlayer, topFront.ShowA, topFront.ShowY))
+				{
+					topFront = topFront with { Present = false };
+				}
+
 				Engine_UiHudTopBox.Publish(
-					Engine_UiHudTopBox.Front, GameInput.AHeld, GameInput.YHeld, _hud.Values,
+					topFront, GameInput.AHeld, GameInput.YHeld, _hud.Values,
 					_presentation?.Strings, hostNotice);
 
 				// Whose the box is on a split screen: the window's (drawn once, where the shared screen
 				// has it), or the one player a Refii notice is addressed to (drawn in that half only).
 				int noticeSeat = Engine_HudLayout.NoticeSeat(
-					Engine_UiHudTopBox.Front.Present, hostNotice is not null, Engine_UiNotices.Current?.Player ?? 0);
+					topFront.Present, hostNotice is not null, noticePlayer);
 				_hud.NoticeSeat = noticeSeat;
 				if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
 				{
@@ -7692,11 +7702,21 @@ public partial class GameUi : Node, IGameTitleUi
 			int ownPip = network && meter.Mode != 3 ? (CoopSession.IsClient ? 2 : 1) : 0;
 			Engine_UiHudExpressionMeter.Publish(meter, _hud, mine, ownPip);
 
+			// THE RUNNING JOB'S PIECES STAND ON ITS WORKER'S SCREEN: the core Lua states the worker of the job sign's
+			// thread (`Refii._job_worker`, stated value JobWorker: 1 none, 2 player one, 3 player two).
+			uint worker = HostBridge.Stated(HostBridge.StatedValue.JobWorker);
+			int jobSeat = Engine_HudLayout.JobSeat(worker >= 2u ? (int)worker - 1 : 0, network, CoopSession.IsClient);
+			_hud.JobPlayer = jobSeat;
+			if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+			{
+				_hudTwo.JobPlayer = jobSeat;
+			}
+
 			// ON SPLIT SCREEN THE METER STANDS IN THE HALF OF WHOEVER ARMED IT: pip A is the
 			// hero's, pip B the henchman's, both is both (`sub_823D0E10`). A meter with no pip
-			// (a job's bar fill) is player one's screen, as the guest's one HUD is.
+			// (a job's bar fill) is the job's: its worker's half, else player one's screen, as the guest's one HUD is.
 			int armed = (meter.ArmedA ? 1 : 0) | (meter.ArmedB ? 2 : 0);
-			_hud.ExpressionPlayers = armed == 0 ? 1 : armed;
+			_hud.ExpressionPlayers = armed != 0 ? armed : jobSeat == 2 ? 2 : 1;
 
 			// THE EXPRESSION WHEEL STANDS IN ITS OWNER'S HALF, as the guest states the owner.
 			_hud.WheelPlayer = ExpressionWheelOwner();

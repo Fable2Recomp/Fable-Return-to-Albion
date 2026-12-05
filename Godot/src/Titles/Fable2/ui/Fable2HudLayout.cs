@@ -180,7 +180,32 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
     /// </summary>
     public override bool SharedOnSplit(Piece piece) =>
         piece.Id == "group.QuestBox.TopBox" ||
-        piece.Id == "slidefader2.Subtitles.Subtitles";
+        piece.Id == "slidefader2.Subtitles.Subtitles" ||
+        IsCornerBox(piece) ||
+        piece.Id.StartsWith("group.JobMultiplier.", System.StringComparison.Ordinal) ||
+        piece.Value is "GenericMeter" or "CrucibleMeter" or "PriceWidget";
+
+    /// <summary>
+    /// THE CORNER BOX (`Layer/CornerBox`): its root (`CornerBox`, riding the subtitle toggle and height), the box
+    /// (`Corner`, `CornerX`, `CornerY`) and its four lines (`Counter1..4`, `CounterFlash1..4`). ONE CHUDCornerCounter for
+    /// the screen states every record (`Lua_GUI_SetCounter` → `sub_823CB878(*(*(GUI+32)+84), Fnv1(name), text, n, m)`,
+    /// TU1 0x82305570 / disc 0x82907198): no player, so both halves show it — except while a job is worked
+    /// (<see cref="IsJobPiece"/>).
+    /// </summary>
+    private static bool IsCornerBox(Piece piece) =>
+        piece.Art == "CornerBox" ||
+        piece.Value is "Corner" or "CornerX" or "CornerY" ||
+        (piece.Value.StartsWith("Counter", System.StringComparison.Ordinal) && piece.Value.Length > 7 &&
+            (char.IsAsciiDigit(piece.Value[7]) || piece.Value.StartsWith("CounterFlash", System.StringComparison.Ordinal)));
+
+    /// <summary>
+    /// The job's pieces: the corner box (the job's readouts — "Gold until promotion", "Gold Multiplier", "Current Gold"
+    /// — are its counters, `GUI.SetCounter` from the job sign's thread) and the job multiplier. While the core Lua states
+    /// who works the running job (`Refii._job_worker`, the sign's thread's own worker) they stand on that player's screen
+    /// only; the job's bar fill (the timing meter's mode 3) follows the same statement (GameUi).
+    /// </summary>
+    public override bool IsJobPiece(Piece piece) =>
+        IsCornerBox(piece) || piece.Id.StartsWith("group.JobMultiplier.", System.StringComparison.Ordinal);
 
     /// <summary>
     /// THE TEXT BOXES GODOT LAYS (Engine_HudTextBlock), each a text group the guest fits to an expandable box:
@@ -192,8 +217,8 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
     /// group and box `Corner`, `sub_8324D2B0`): CHUDCornerCounter states each shown counter as one item of the group
     /// (`sub_823CB638`: the record's text, a timer appended where it runs; `sub_823CC098` 0x823cc188), the job readouts
     /// ("Gold until promotion: 74") and a trade item's info. It is ticked beside the subtitler by the GUI manager
-    /// (`sub_823CBFC0` from `sub_822939B0`) and names no player, so it stays player one's view's piece, as the HUD's
-    /// other screen pieces are, at that view's bottom right.</item>
+    /// (`sub_823CBFC0` from `sub_822939B0`) and names no player: each view lays it at its bottom right (a mirrored half at
+    /// its bottom left), in both halves, or the job worker's alone (<see cref="IsJobPiece"/>).</item>
     /// </list>
     /// </summary>
     public override Engine_HudTextBlock.Rule? TextBlock(Piece piece) =>
@@ -230,9 +255,17 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
 
     /// <summary>
     /// The quest / info box: the guest's boxes (quest offers, tutorials, the objective) and Refii's notices
-    /// all stand in it, one at a time (Engine_UiHudTopBox, GameUiModBoxes).
+    /// all stand in it, one at a time (Engine_UiHudTopBox, GameUiModBoxes). The boss bar (`Layer/ShardHealth`: trolls,
+    /// banshees, the Shard, the Crucible's bosses) is drawn once for the window too, where the shared screen has it:
+    /// shipped Lua states it by name for the one HUD (`GUI.FadeElementIn("ShardHealth")` →
+    /// `sub_823C5638(*(*(GUI+32)+108), Fnv1(name))`, TU1 0x82306854), fading it in for the nearer of the two heroes
+    /// (ai/combatinfo.lua's HealthBarScript).
     /// </summary>
-    public override bool OnceForTheWindow(Piece piece) => piece.Id == "group.QuestBox.TopBox";
+    public override bool OnceForTheWindow(Piece piece) =>
+        piece.Id == "group.QuestBox.TopBox" || piece.Value == "ShardHealth";
+
+    /// <summary>Only the quest box is addressed to one player (a Refii notice); the boss bar is always the window's.</summary>
+    public override bool TakesAddressedNotice(Piece piece) => piece.Id == "group.QuestBox.TopBox";
 
     /// <summary>
     /// The timing meter, whose owner changes with each use: one meter, three pips — the hero's,

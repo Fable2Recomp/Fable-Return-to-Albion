@@ -190,6 +190,18 @@ REX_EXTERN(rex_lhGuiNextEpisodeScreen_HandleAction) {
   }
 }
 
+// The open `sub_823D02D8` (from `GUI.TurnOnNextEpisode`, Lua_GUI_TurnOnNextEpisode 0x82306F74) and the
+// close `sub_823D05A8` hand screen 13's presentation, `*(*(G+56)+64)`, to the registry's register
+// `sub_827F1880` (0x823D0354) and unregister `sub_827F1A48` (0x823D05E4), which call through it
+// (`*a2 + 32`, 0x827F18AC / 0x827F1A74). NextEpisode.bgf is in no bank, so the selection
+// `sub_823DC9D8(set, 13)` (0x823D033C) leaves that slot 0 and both calls read guest 0. The
+// presentation only draws, and Godot draws screen 13: both run without it. Kept: h+24, the
+// countdown h+40, the GUI flag, SetScreen(13), EnterGuiMode, the registry's text and image, and on
+// close h+24 = 0 and ExitScreen(QM, 1).
+//   open:  before 0x823D0340 (`lwz r11,dword_83496B08`) → 0x823D0358, past the `bl sub_827F1880`
+//   close: before 0x823D05D0 (`lwz r11,dword_83496B08`) → 0x823D05E8, past the `bl sub_827F1A48`
+void RefiiNextEpisodeNoPresentation() {}
+
 namespace refii::vfs {
 
 bool DispatchCreditsEnd(PPCContext& ctx, uint8_t* base) {

@@ -92,8 +92,9 @@ public sealed class HudTextBlockTests
 	[TestCase]
 	public void AThreeRowPageWidensToTwoRowsBeforeAddingAny()
 	{
-		// 113 characters of 9 units: three rows at the preferred 396, two at the widest 648.
-		string text = "Rose: If only we could do something for him. He must be really lonely since his wife and the children went away";
+		// 38 four-letter words of 9-unit characters (189 characters): 18 words a row at the preferred 828 (three rows),
+		// 19 a row from 846 (two rows), inside the widest on every window (4:3: 864).
+		string text = string.Join(' ', System.Linq.Enumerable.Repeat("word", 38));
 		foreach (Vector2 window in Windows)
 		{
 			AssertThat(Stand(text, Engine_HudTextBlock.Subtitle.PreferredEms * 18f).Rows).IsGreater(2);

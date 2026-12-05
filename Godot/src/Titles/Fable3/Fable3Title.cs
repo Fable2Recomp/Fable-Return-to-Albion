@@ -297,9 +297,16 @@ public sealed class Fable3Title : Engine_TitleGame
 	public override System.Collections.Generic.Dictionary<string, object?>? DebugRequest(
 		string op, System.Text.Json.JsonElement request)
 	{
-		if (op != "f3ui")
+		switch (op)
 		{
-			return null;
+			case "frontend":
+				return DebugFrontEnd();
+			case "rows":
+				return DebugRows();
+			case "f3ui":
+				break;
+			default:
+				return null;
 		}
 
 		string match = request.TryGetProperty("match", out System.Text.Json.JsonElement m) ? m.GetString() ?? string.Empty : string.Empty;
@@ -318,6 +325,99 @@ public sealed class Fable3Title : Engine_TitleGame
 	}
 
 	public override System.Collections.Generic.IReadOnlyList<string> DebugOps => new[] { "f3ui" };
+
+	/// <summary>
+	/// The front end for the debug channel: Fable 3's is the "Press START" splash, as the guest states it
+	/// (<see cref="Fable3Splash"/>, bus kind 1007). START is taken while the prompt pulses (state 2).
+	/// </summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugFrontEnd() => new()
+	{
+		["up"] = Fable3Splash.Showing,
+		["screen"] = Fable3Splash.Showing ? "Splash" : "None",
+		["state"] = Fable3Splash.StatedState,
+		["canPressA"] = Fable3Splash.Showing && Fable3Splash.StatedState == 2,
+		["press"] = "start",
+	};
+
+	/// <summary>The rows of every list screen up now, as each composed its page (<see cref="Fable3ListScreen.OpenScreens"/>).</summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugRows()
+	{
+		var screens = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object?>>();
+		var rows = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object?>>();
+		foreach (Fable3ListScreen screen in Fable3ListScreen.OpenScreens())
+		{
+			Fable3ScreenPage page = screen.ShownPage;
+			screens.Add(new System.Collections.Generic.Dictionary<string, object?>
+			{
+				["screen"] = screen.Name.ToString(),
+				["title"] = page.Title,
+				["selected"] = page.Selected,
+				["tab"] = page.Tab,
+				["query"] = page.Query?.Text,
+			});
+			for (int i = 0; i < page.Rows.Count; ++i)
+			{
+				Fable3ScreenPage.Row row = page.Rows[i];
+				rows.Add(new System.Collections.Generic.Dictionary<string, object?>
+				{
+					["screen"] = screen.Name.ToString(),
+					["index"] = i,
+					["name"] = row.Name,
+					["label"] = row.Line,
+					["ghosted"] = row.Ghosted,
+					["selected"] = i == page.Selected,
+				});
+			}
+		}
+
+		return new System.Collections.Generic.Dictionary<string, object?> { ["screens"] = screens, ["rows"] = rows };
+	}
+
+	/// <summary>
+	/// The row `name` pressed as a player's pick on the list screen up now that holds it (its name, else its
+	/// line, case-insensitive): that screen's own pointer path walks the guest's cursor there and presses A
+	/// (<see cref="Fable3PointerSteps"/>; Options and the save menu reach the row natively). Never the guest's
+	/// MenuEvent, which Fable 3's pump drops.
+	/// </summary>
+	public override System.Collections.Generic.Dictionary<string, object?>? DebugMenuEvent(string name, int type, uint id)
+	{
+		var seen = new System.Collections.Generic.List<string>();
+		foreach (bool byLine in new[] { false, true })
+		{
+			foreach (Fable3ListScreen screen in Fable3ListScreen.OpenScreens())
+			{
+				System.Collections.Generic.IReadOnlyList<Fable3ScreenPage.Row> rows = screen.ShownPage.Rows;
+				for (int i = 0; i < rows.Count; ++i)
+				{
+					string key = byLine ? rows[i].Line : rows[i].Name;
+					if (!byLine)
+					{
+						seen.Add(rows[i].Name);
+					}
+
+					if (string.Equals(key, name, System.StringComparison.OrdinalIgnoreCase))
+					{
+						screen.Pick(i);
+						return new System.Collections.Generic.Dictionary<string, object?>
+						{
+							["result"] = "queued",
+							["screen"] = screen.Name.ToString(),
+							["row"] = rows[i].Name,
+							["index"] = i,
+							["ghosted"] = rows[i].Ghosted,
+						};
+					}
+				}
+			}
+		}
+
+		return new System.Collections.Generic.Dictionary<string, object?>
+		{
+			["ok"] = false,
+			["error"] = seen.Count == 0 ? "no Fable 3 list screen is up" : $"no row named '{name}' on the screens up",
+			["rows"] = seen,
+		};
+	}
 
 	private static readonly Fable3Rig Rigs = new();
 

@@ -211,6 +211,13 @@ bool DispatchOptions(PPCContext& ctx, uint8_t* base, uint32_t player, const std:
     if (setting == "music") float_call(rex_lhAudio_SetMusicVolume, audio, 0u, level);
     if (setting == "speech") float_call(rex_lhAudio_SetSpeechVolume, audio, 0u, level);
     if (setting == "speaker") float_call(rex_lhAudio_SetSpeakerMode, audio, index, 0.0);
+    // The page's left/right then plays its preview, `sub_829C1968(page, row)` / 0x828DAC88
+    // (0x829C17EC / 0x828DAC7C): unless the last one still plays (page+100, its slot +16), row 0
+    // plays "SE_GUI_EAT_ITEM" and row 2 the speech line "TEXT_QUEST_QC010_ROSE_WISH_TARGETED_20"
+    // into page+100; rows 1 and 3 play nothing. The page's +8 at the screen's exit stops it.
+    if (setting == "sfx" || setting == "speech") {
+      Call(ctx, base, s.frame, 0x829C1968u, {options + kOptionsAudioPage, setting == "sfx" ? 0u : 2u});
+    }
     if (setting == "speaker") {
       REXLOG_INFO("Refii guest-tick pump: Options:speaker {} — applied live", index);
     } else {

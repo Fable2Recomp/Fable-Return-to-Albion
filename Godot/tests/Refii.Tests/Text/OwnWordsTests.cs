@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using GdUnit4;
 using static GdUnit4.Assertions;
 using Refii.Core;
+using Refii.Tests.Modding;
 using Refii.Text;
 using Refii.Titles.Fable2;
 using Refii.Ui;
@@ -109,6 +110,7 @@ public class OwnWordsTests
 				"SaveAndQuitToDesktop", "QuitToDesktopDontSave", "Achievements", "Multiplayer", "KickConfirm", "Hosting",
 				"AddFriend", "MyCode", "Continue", "Back", "ModSettings", "QuitToDesktop", "DynamicSkyAndWeather",
 				Engine_UiAchievementPage.FolderRowName, "Friends", "Friend Requests", "Invitations", "Games",
+				Engine_UiVibrationOptions.PageName, Engine_UiControlsPage.PageName, "Properties",
 			};
 
 			var english = new List<string>();
@@ -173,5 +175,36 @@ public class OwnWordsTests
 		{
 			Engine_Title.Active = was;
 		}
+	}
+
+	/// <summary>
+	/// Every key our sources draw by name — <c>Say("REFII_…")</c>, a <c>"{REFII_…}"</c> label, a <c>Tag = "REFII_…"</c> —
+	/// has a row in one of the tables, so no key reaches the screen as written.
+	/// </summary>
+	[TestCase]
+	public void EveryKeyTheSourcesSayHasARow()
+	{
+		string? root = GodotModScripts.RepoRoot();
+		if (root == null)
+		{
+			return;
+		}
+
+		var used = new Regex(@"(?:Say\(""|""\{|Tag = "")(REFII_[A-Z0-9_]*[A-Z0-9])[""}]", RegexOptions.Compiled);
+		var missing = new SortedSet<string>();
+		foreach (string file in System.IO.Directory.EnumerateFiles(System.IO.Path.Combine(root, "Godot", "src"), "*.cs",
+			System.IO.SearchOption.AllDirectories))
+		{
+			foreach (Match match in used.Matches(System.IO.File.ReadAllText(file)))
+			{
+				string key = match.Groups[1].Value;
+				if (!Tables().Any(table => table.Words.Has(key)))
+				{
+					missing.Add($"{System.IO.Path.GetFileName(file)}: {key}");
+				}
+			}
+		}
+
+		AssertThat(string.Join("\n", missing)).IsEqual(string.Empty);
 	}
 }

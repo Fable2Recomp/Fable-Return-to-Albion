@@ -11136,7 +11136,11 @@
 0x8233D880 = { name = "rex_lhBankDirectory_EntryAt" }
 0x823551A0 = { name = "rex_lhFrontEndGame_CreateInGameState" }
 0x82359090 = { name = "rex_lhLoadingScreen_Ctor" }
-0x823592B8 = { }
+0x823592B8 = { name = "rex_lhLoadingScreen_CtorMessage" }
+0x8235D8C8 = { name = "rex_lhLoadingScreenManager_ShowMessage" }
+0x82405688 = { name = "rex_lhHudHealthWidget_UpdatePlayerTwo" }
+0x821A5AC8 = { name = "rex_lhHudHealthWidget_Update" }
+0x8231BCB0 = { name = "rex_lhNetManager_SendHudStateToJoiner" }
 0x823594D8 = { name = "rex_lhLoadingScreen_CtorText" }
 0x823596F8 = { name = "rex_lhLoadingScreen_Dtor" }
 0x82359868 = { }
@@ -16075,6 +16079,11 @@ address = 0x824F0F6C
 registers = ["r3"]
 
 [[midasm_hook]]
+name = "RefiiCoopTopBoxPlayer"
+address = 0x82332A14
+registers = ["r3"]
+
+[[midasm_hook]]
 name = "RefiiCoopEstateBuyer"
 address = 0x82596D1C
 registers = ["r6"]
@@ -16553,3 +16562,26 @@ registers = ["r31", "r29"]
 name = "RefiiPendingWeaponPicked"
 address = 0x825A609C  # sub_825A6020
 registers = ["r3", "r31"]
+
+# A job's corner box is not sent to the peer while this machine's hero works it (coop_ui_hooks.cpp):
+# SetCounter's send (sub_82416D80), SetTimer's (sub_824171D8) and a record's resend (CHUDCornerCounter_vf2 0x82416698).
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x82416DDC
+jump_address_on_true = 0x82416E4C
+
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x82417240
+jump_address_on_true = 0x824172AC
+
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x824166AC
+jump_address_on_true = 0x8241673C
+
+# The other player's look-at slide (network message case 180) is not played on this prompt (coop_hero_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiCoopPeerLookAtIgnored"
+address = 0x82314E10
+jump_address_on_true = 0x82314E28

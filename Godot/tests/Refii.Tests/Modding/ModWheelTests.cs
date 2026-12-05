@@ -226,8 +226,34 @@ public class ModWheelTests
         }
 
         string wheel = File.ReadAllText(Path.Combine(root, "Godot", "src", "Titles", "Fable2", "game", "GameUi.ModWheel.cs"));
-        AssertThat(wheel).Contains("ModWheel.SetTop(new ModWheel.Fixed(\"Photo Mode\", PhotoModeWheelIcon, GamePhotoMode.RequestOpen))");
+        AssertThat(wheel).Contains("ModWheel.SetTop(new ModWheel.Fixed(\"{REFII_PHOTO_MODE}\", PhotoModeWheelIcon, GamePhotoMode.RequestOpen)");
+        // Player one's alone (D4, 2026-12-05): an online joiner's seat 1 plays player two.
+        AssertThat(wheel).Contains("Shown = seat => ModInput.PadPlayer(seat) == 1,");
         AssertThat(File.Exists(Path.Combine(root, "Godot", "assets", "ui", "wheel", "photo_mode.png"))).IsTrue();
+    }
+
+    /// <summary>
+    /// A top entry offered to player one alone: player two's wheel has no core wedge on top, and the mods' entries
+    /// take it there, while player one's keeps it and runs on past it.
+    /// </summary>
+    [TestCase]
+    public void ATopEntryForPlayerOneAloneLeavesPlayerTwosTopToTheMods()
+    {
+        ModWheel.Fixed? before = ModWheel.Top;
+        try
+        {
+            ModWheel.SetTop(new ModWheel.Fixed("Photo Mode", string.Empty, () => { }) { Shown = seat => seat == 1 });
+            AssertThat(ModWheel.CoreAt(1, ModWheel.TopSector)).IsNotNull();
+            AssertThat(ModWheel.CoreAt(2, ModWheel.TopSector)).IsNull();
+            AssertThat(ModWheel.CoreMask(1) & (1u << ModWheel.TopSector)).IsEqual(1u << ModWheel.TopSector);
+            AssertThat(ModWheel.CoreMask(2) & (1u << ModWheel.TopSector)).IsEqual(0u);
+            AssertThat(ModWheel.EntryAt(0, ModWheel.TopSector, 6, ModWheel.CoreMask(2))).IsEqual(2);
+            AssertThat(ModWheel.EntryAt(0, ModWheel.TopSector, 6, ModWheel.CoreMask(1))).IsEqual(-1);
+        }
+        finally
+        {
+            ModWheel.SetTop(before);
+        }
     }
 
     [TestCase]

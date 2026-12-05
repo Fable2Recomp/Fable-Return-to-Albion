@@ -73,6 +73,17 @@ public class CouchHudSidesTests
 	}
 
 	[TestCase]
+	public void AnAddressedNoticeStandsOverABoxThatAsksNothing()
+	{
+		AssertThat(Engine_HudLayout.NoticeOverBox(true, 1, false, false)).IsTrue();   // a job's instructions
+		AssertThat(Engine_HudLayout.NoticeOverBox(true, 2, false, false)).IsTrue();
+		AssertThat(Engine_HudLayout.NoticeOverBox(true, 2, true, false)).IsFalse();   // "Take job": it must be answered
+		AssertThat(Engine_HudLayout.NoticeOverBox(true, 1, false, true)).IsFalse();
+		AssertThat(Engine_HudLayout.NoticeOverBox(true, 0, false, false)).IsFalse();  // a notice for everyone waits
+		AssertThat(Engine_HudLayout.NoticeOverBox(false, 2, false, false)).IsFalse();
+	}
+
+	[TestCase]
 	public void TheWindowsNotificationIsDrawnOnceAndAnAddressedOneInItsHalf()
 	{
 		AssertThat(Engine_HudLayout.AdmitsOnce(Engine_UiSeats.Seat.PlayerOne, 0)).IsTrue();

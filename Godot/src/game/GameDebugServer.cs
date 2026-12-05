@@ -557,6 +557,7 @@ public partial class GameDebugServer : Node
 				["port"] = _port,
 				["boot"] = BootId,
 				["started"] = _started,
+				["title"] = Refii.Core.Engine_Title.Active.Folder,
 			};
 			if (Refii.Host.HostBridge.GetGuestArenaInfo() is { } arena)
 			{
@@ -792,7 +793,11 @@ public partial class GameDebugServer : Node
 		{
 			case "ping":
 			{
-				var pong = new Dictionary<string, object?> { ["guest"] = HostBridgeUp() };
+				var pong = new Dictionary<string, object?>
+				{
+					["guest"] = HostBridgeUp(),
+					["title"] = Refii.Core.Engine_Title.Active.Folder,
+				};
 				if (Refii.Host.HostBridge.GetGuestArenaInfo() is { } arena)
 				{
 					pong["arena"] = arena.Name;
@@ -841,10 +846,13 @@ public partial class GameDebugServer : Node
 				return Ok(State());
 
 			case "rows":
-				return Ok(Rows());
+				return Ok(Refii.Core.Engine_TitleGame.Active.DebugRequest("rows", root) ?? Rows());
 
 			case "frontend":
-				return Ok(FrontEnd());
+				return Ok(Refii.Core.Engine_TitleGame.Active.DebugRequest("frontend", root) ?? FrontEnd());
+
+			case "worldicons":
+				return Ok(WorldIcons());
 
 			case "wait":
 			{
@@ -1371,7 +1379,7 @@ public partial class GameDebugServer : Node
 						if (Refii.Core.Engine_TitleGame.Active.DebugMenuEvent(name, type, id) is { } pressed)
 						{
 							pressed["verb"] = verb;
-							return Ok(pressed);
+							return pressed.TryGetValue("ok", out object? refused) && refused is false ? pressed : Ok(pressed);
 						}
 
 						result = Refii.Host.HostBridge.MenuEvent(name, type, id);
@@ -4209,7 +4217,7 @@ public partial class GameDebugServer : Node
 						"menu", "action", "call", "lua", "call-result", "poke", "heap", "heapcensus",
 						"probe", "guestlog", "mark", "uirecord", "metrics", "input-record", "input-replay",
 						"wait", "log", "shot", "flicker", "press", "key", "mouse", "input", "pads", "gdb", "achievements",
-						"gpuprofile", "capture", "hang",
+						"gpuprofile", "capture", "hang", "worldicons",
 					},
 				};
 		}
@@ -4412,12 +4420,18 @@ public partial class GameDebugServer : Node
 
 			state["owned"] = owned;
 		}
+		else if (CurrentScreen() is { } gui)
+		{
+			state["screen"] = gui.Name;
+			state["screenId"] = (int)gui.Id;
+		}
 		else
 		{
 			state["screen"] = "no manager";
 		}
 
-		if (Engine_UiSource.Current.GetPauseState() is { } pause)
+		if ((Engine_UiSource.Current.GetPauseState() ??
+				(HostBridgeUp() ? Refii.Host.HostBridge.GetPauseState() : null)) is { } pause)
 		{
 			state["pauseScreenId"] = pause.ScreenId;
 			state["modalId"] = pause.ModalId;
@@ -4454,6 +4468,73 @@ public partial class GameDebugServer : Node
 			["screen"] = Engine_UiSource.Current.MenuScreenId(),
 			["rows"] = rows,
 		};
+	}
+
+	/// <summary>The guest's "no screen is up" (31) — Fable 2's screen manager and Fable 3's pause state alike.</summary>
+	private const uint NoScreen = 31u;
+
+	/// <summary>
+	/// The in-game screen for state and waits: the title's screen manager where its UI source has one
+	/// (Fable 2), else the screen the guest states while its GUI pause mode is on top (Fable 3's
+	/// RefiiHostGetPauseState: 31 when that mode is not on top). Null outside the game.
+	/// </summary>
+	private static (uint Id, string Name)? CurrentScreen()
+	{
+		if (Engine_UiSource.Current.GetInGameScreens() is { } screens)
+		{
+			return ((uint)screens.Current, screens.Current.ToString());
+		}
+
+		if (!HostBridgeUp() || !Refii.Host.HostBridge.IsInGame)
+		{
+			return null;
+		}
+
+		uint id = Refii.Host.HostBridge.GetPauseState() is { } pause ? pause.ScreenId : NoScreen;
+		return (id, id == NoScreen ? "None" : $"gui screen {id}");
+	}
+
+	/// <summary>The title's own front end (Fable 3's splash), or null when the title has none of its own.</summary>
+	private static (bool Up, bool Armed)? TitleFrontEnd()
+	{
+		if (Refii.Core.Engine_TitleGame.Active.DebugRequest("frontend", default) is not { } front)
+		{
+			return null;
+		}
+
+		return (front.TryGetValue("up", out object? up) && up is true,
+			front.TryGetValue("canPressA", out object? armed) && armed is true);
+	}
+
+	/// <summary>
+	/// The stated world-icon table (HostBridge.GetWorldSprites: the guest's prompt manager and icon
+	/// statements), copied at once — the list is the bridge's own and reused. A pooled icon (a prompt
+	/// drawn by the HUD element `WorldIcon{slot+1}`) may carry its text on that element, not here.
+	/// </summary>
+	private static Dictionary<string, object?> WorldIcons()
+	{
+		var icons = new List<Dictionary<string, object?>>();
+		foreach (Refii.Host.HostBridge.WorldSprite icon in Refii.Host.HostBridge.GetWorldSprites())
+		{
+			icons.Add(new Dictionary<string, object?>
+			{
+				["type"] = icon.Type,
+				["entity"] = $"{icon.Entity:X8}",
+				["title"] = icon.Title,
+				["opinion"] = icon.Opinion,
+				["anchor"] = new[] { icon.Anchor.X, icon.Anchor.Y, icon.Anchor.Z },
+				["alpha"] = icon.Colour.A,
+				["texture"] = $"{icon.TextureHash:X8}",
+				["persistent"] = icon.Persistent,
+				["fading"] = icon.Fading,
+				["pooled"] = icon.Pooled,
+				["slot"] = icon.Slot,
+				["object"] = $"{icon.Object:X8}",
+				["player"] = icon.PlayerTwo ? 2 : 1,
+			});
+		}
+
+		return new Dictionary<string, object?> { ["count"] = icons.Count, ["icons"] = icons };
 	}
 
 	/// <summary>One caller's outstanding wait: answered from _Process when its condition holds.
@@ -4509,8 +4590,7 @@ public partial class GameDebugServer : Node
 			// From HERE forward: a wait must never be satisfied by history.
 			try
 			{
-				offset = new System.IO.FileInfo(
-					ProjectSettings.GlobalizePath("user://logs/godot.log")).Length;
+				offset = new System.IO.FileInfo(GameLogPaths.GodotLog).Length;
 			}
 			catch (System.Exception)
 			{
@@ -4530,7 +4610,7 @@ public partial class GameDebugServer : Node
 	{
 		try
 		{
-			string path = ProjectSettings.GlobalizePath("user://logs/godot.log");
+			string path = GameLogPaths.GodotLog;
 			using var stream = new System.IO.FileStream(
 				path, System.IO.FileMode.Open, System.IO.FileAccess.Read,
 				System.IO.FileShare.ReadWrite);
@@ -4568,24 +4648,25 @@ public partial class GameDebugServer : Node
 				// The title's armed byte — the press that "does not land" is this being false — outside
 				// its idle attract: in mode 8 the title's input slot takes A as the movie's skip alone
 				// (TU1 0x826E301C `cmpwi r11,8` .. 0x826E3064, disc 0x826C62B0 .. 0x826C62F8).
-				"frontend-armed" => Refii.Host.HostBridge.TryGetFrontEnd(
+				// A title whose front end is its own (Fable 3's splash) answers for it.
+				"frontend-armed" => TitleFrontEnd() is { } titleArmed ? titleArmed.Armed :
+					Refii.Host.HostBridge.TryGetFrontEnd(
 					out Engine_UiModel.FrontEndScreen armedScreen, out uint armedState, out bool canPressA, out _) &&
 					canPressA &&
 					!(armedScreen == Engine_UiModel.FrontEndScreen.Title && armedState == Refii.Host.HostBridge.TitleAttractMode),
 
 				// The front end exists at all (title or menu).
-				"frontend" => Refii.Host.HostBridge.TryGetFrontEnd(out _, out _, out _, out _),
+				"frontend" => TitleFrontEnd() is { } titleUp ? titleUp.Up :
+					Refii.Host.HostBridge.TryGetFrontEnd(out _, out _, out _, out _),
 
-				// The in-game screen manager exists — the world is up.
-				"world" => Engine_UiSource.Current.GetInGameScreens() is not null,
+				// The guest states it is in game — the world is up.
+				"world" => HostBridgeUp() && Refii.Host.HostBridge.IsInGame,
 
 				// A specific in-game screen is current (the pause root is 0).
-				"screen" => Engine_UiSource.Current.GetInGameScreens() is { } screens &&
-					(uint)screens.Current == wait.WantScreen,
+				"screen" => CurrentScreen() is { } screen && screen.Id == wait.WantScreen,
 
 				// No screen is up — back in gameplay.
-				"gameplay" => Engine_UiSource.Current.GetInGameScreens() is { } up &&
-					up.Current == Engine_UiModel.InGameScreen.None,
+				"gameplay" => CurrentScreen() is { } up && up.Id == NoScreen,
 
 				// A line containing the match arrived in godot.log AFTER the wait began.
 				"log" => LogMatched(wait),

@@ -2594,7 +2594,7 @@ public static class ModApi
 		"Owner rule: a hero's write applies on the machine that makes it (world_here: alone, local co-op, an online host); on an ONLINE JOINER " +
 		"a write to player one's hero (the host's) is refused (false / 0, one log line), and so is a story item player one would take; gold, renown, morality, purity and give_experience are HOST ONLY " +
 		"(the game's own writers change them only on the session host — net +0x34 and +0x35 — so on a joiner they are refused with one line, never a silent no-op); " +
-		"a joiner builds no Health component (kind 36), so set_health / modify_health answer false and health nil there for both heroes; spend_experience and add_item change the joiner's own hero; " +
+		"a joiner builds no Health component (kind 36), so set_health / modify_health answer false there for both heroes, health of player one's hero is nil, and health of the joiner's own hero (player two) answers what the host states to its HUD (whole numbers; nil before the first statement); spend_experience and add_item change the joiner's own hero; " +
 		"gold of player one's hero on a joiner answers nothing (the host's purse is not kept there)";
 
 	public const string WheelStickyMeaning =

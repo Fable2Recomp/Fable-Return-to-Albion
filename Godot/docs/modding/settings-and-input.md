@@ -217,6 +217,13 @@ does not see LT while LT + the button is down, so the lock-on does not fire unde
 own `input_action` events still fire; the guest's edge detection never sees a release it was not
 shown a press for.
 
+A MENU ALWAYS GETS THE BUTTONS. While a player has a menu or a box up — the pause book, any of the
+game's or Refii's screens and lists, a message or question box, a mod's own menu — that player's
+claims (and presses, below) are suspended: the buttons reach the menu as if nothing were claimed,
+and the claims come back by themselves when it closes. It is per player: player two's pause book
+leaves player one's claims standing. The mod wheel is not a menu here. You need not release a claim
+around a menu yourself.
+
 | Surface | Call |
 |---|---|
 | Lua | `Refii.input_claim(p, "my_mod.slot_up", true)` — p 1 or 2, 0 for both |
@@ -239,8 +246,8 @@ end)
 The mirror of a claim: a PRESS puts a pad button down on a player's pad. Godot ORs it into that
 player's pad state after the claims are withheld — on both pad paths, so player two's pad as well
 as player one's — and the guest reads it as the player's own pad. It is a scripted source, not a
-device, so it reaches the guest whether the window has focus or not, and a menu that owns the
-game's buttons masks it as it masks the devices. Never fake a key event (`Input.parse_input_event`)
+device, so it reaches the guest whether the window has focus or not; while that player has a menu
+or a box up the press is suspended, as the claims are, and held presses come back when it closes. Never fake a key event (`Input.parse_input_event`)
 instead: that is player one's keyboard only, lost without focus.
 
 | Surface | Hold / release | Tap |

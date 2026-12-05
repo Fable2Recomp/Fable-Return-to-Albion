@@ -341,6 +341,28 @@ std::string HostOverrideKeyFor(std::string_view path, std::string_view normalize
   return refii::vfs::HostAssetIsOverride(prefixed) ? prefixed : std::string{};
 }
 
+// A disc provider's root: the wide string at provider + 8 (+20 length, +24 capacity, +4 the
+// characters, or their pointer from capacity 8 up — `a2[8] < 8 ? a2 + 3 : a2[3]`, TU1 0x82b40744,
+// disc 0x82b3e5dc). Empty unless it is all ASCII.
+std::string DiscProviderRoot(uint8_t* base, uint32_t provider) {
+  const uint32_t string = provider + 8u;
+  const uint32_t length = refii::vfs::LoadGuestU32(base, string + 20u);
+  const uint32_t capacity = refii::vfs::LoadGuestU32(base, string + 24u);
+  const uint32_t data = capacity >= 8u ? refii::vfs::LoadGuestU32(base, string + 4u) : string + 4u;
+  std::string root;
+  if (length > 2048u || length > capacity || data < 0x10000u || data >= 0xE0000000u) {
+    return root;
+  }
+  for (uint32_t index = 0; index < length; ++index) {
+    const uint16_t unit = refii::vfs::LoadGuestU16(base, data + index * 2u);
+    if (unit == 0u || unit > 0x7Fu) {
+      return {};
+    }
+    root.push_back(static_cast<char>(unit));
+  }
+  return root;
+}
+
 bool IsWholeFileTextTable(std::string_view normalized) {
   return normalized.ends_with(".babel");
 }
@@ -366,16 +388,20 @@ REX_EXTERN(rex_lh_OpenDiscFile) {
     return;
   }
 
-  const std::string path =
+  const std::string name =
       refii::vfs::ReadGuestWideStringObject(base, name_obj_guest, 4096);
-  if (path.empty()) {
+  if (name.empty() || !IsWholeFileTextTable(refii::vfs::NormalizeLooseAssetKey(name))) {
     return;
   }
 
+  // The file the guest opens is its provider's root followed by the name, unless the name holds
+  // a drive (TU1 0x82b40718-0x82b40768, disc 0x82b3e5b0-0x82b3e600: `wcscspn(name, L":")`, else
+  // `wcsncpy(root)` + `wcscat(name)`): "game:\data\language\" + "en-uk\text\book.babel" for
+  // the text tables, which the mount holds as language/en-uk/text/book.babel.
+  const std::string path = name.find(':') != std::string::npos
+      ? name
+      : DiscProviderRoot(base, original_ctx.r4.u32) + name;
   const std::string normalized = refii::vfs::NormalizeLooseAssetKey(path);
-  if (!IsWholeFileTextTable(normalized)) {
-    return;
-  }
 
   const std::string override_key = HostOverrideKeyFor(path, normalized);
   if (override_key.empty()) {

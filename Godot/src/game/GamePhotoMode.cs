@@ -86,6 +86,12 @@ public partial class GamePhotoMode : Node
         "Start" => "F11", "Back" => "C", _ => null
     };
 
+    /// <summary>The refusal while a second player is in the game; the asking player is told so on screen.</summary>
+    public const string CoopRefusal = "co-op";
+
+    /// <summary>What the asking player is told when photo mode is refused for co-op.</summary>
+    public const string NotInCoopKey = "REFII_PHOTO_NOT_IN_COOP";
+
     /// <summary>
     /// Why photo mode would not open now, or null when it would: it holds the world still, which a
     /// co-op session (a joined peer, a client, two local players) cannot, nor a cutscene, a menu or
@@ -93,11 +99,14 @@ public partial class GamePhotoMode : Node
     /// </summary>
     public static string? OpenRefusal()
     {
-        // The title says whether its world is open to the player's own interactions (co-op,
-        // its own menus, its decorating and mirror modes); the shell adds its own gates.
-        if (!Engine_TitleGame.Active.WorldInteractionAllowed)
-            return "not now";
         if (!GameInput.Playing || GameDevMenu.WindowOpen || GameDevMenu.KeyboardCaptured)
+            return "not now";
+        Engine_TitleGame title = Engine_TitleGame.Active;
+        if (title.LocalCoop || title.OnlineClient || title.PeerJoined)
+            return CoopRefusal;
+        // The title says whether its world is open to the player's own interactions (its own
+        // menus, its decorating and mirror modes); the shell adds its own gates.
+        if (!title.WorldInteractionAllowed)
             return "not now";
         return null;
     }
@@ -129,7 +138,11 @@ public partial class GamePhotoMode : Node
             {
                 if (OpenRefusal() is { } refusal)
                 {
-                    if (requested) GD.Print($"[photo-mode] refused: {refusal}");
+                    GD.Print($"[photo-mode] refused: {refusal}");
+                    // Told to this machine's own player (an online joiner's is player two), who asked.
+                    if (refusal == CoopRefusal)
+                        Engine_UiNotices.Post(0u, Refii.Mods.ModInput.PadPlayer(1), string.Empty,
+                            Refii.Text.Engine_OwnWords.Say(NotInCoopKey), 0f);
                 }
                 else
                 {
@@ -507,12 +520,12 @@ public partial class GamePhotoMode : Node
             byte[] png = photo.SavePngToBuffer();
             if (png.Length == 0) throw new IOException("PNG could not be encoded.");
             File.WriteAllBytes(path, png);
-            _nativeControls?.SetStatus("Photo saved");
+            _nativeControls?.SetStatus(Refii.Text.Engine_OwnWords.Say("REFII_PHOTO_SAVED"));
             GD.Print($"[photo-mode] {path}");
         }
         catch (Exception exception)
         {
-            if (Active && generation == _generation) _nativeControls?.SetStatus("Photo could not be saved");
+            if (Active && generation == _generation) _nativeControls?.SetStatus(Refii.Text.Engine_OwnWords.Say("REFII_PHOTO_NOT_SAVED"));
             GD.PushWarning($"[photo-mode] {exception.Message}");
         }
         finally
