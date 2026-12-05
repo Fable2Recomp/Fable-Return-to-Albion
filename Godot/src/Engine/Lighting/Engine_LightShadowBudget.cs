@@ -1670,18 +1670,8 @@ public partial class Engine_LightShadowBudget : Node
 	/// If the centre is more than radius in front of any plane (<c>DistanceTo(centre) &gt; radius</c>),
 	/// the entire sphere is strictly outside the frustum.
 	/// </summary>
-	public static bool SphereInView(Plane[] frustum, int planeCount, Vector3 centre, float radius)
-	{
-		for (int i = 0; i < planeCount; i++)
-		{
-			if (frustum[i].DistanceTo(centre) > radius)
-			{
-				return false;
-			}
-		}
-
-		return true;
-	}
+	public static bool SphereInView(Plane[] frustum, int planeCount, Vector3 centre, float radius) =>
+		Refii.Core.Engine_VisibilityOracle.IsSphereInFrustum(frustum, planeCount, centre, radius);
 
 	/// <summary>Convenience overload for array slice or test suites.</summary>
 	public static bool SphereInView(Plane[] frustum, Vector3 centre, float radius) =>

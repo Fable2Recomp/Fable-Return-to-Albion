@@ -252,6 +252,9 @@ REX_EXTERN(rex_LevelManager_Unload) {
     refii_bridge_lighting_clear();
     refii_bridge_morph_clear();
     refii_bridge_world_clear();
+    refii_bridge_entities_clear();
+    refii_bridge_static_world_clear();
+    refii_bridge_appearance_clear_all();
     refii_bridge_level_stated(manager, 0);
     refii::fable3::modlua::NoteLevel(base, manager, false);
   }

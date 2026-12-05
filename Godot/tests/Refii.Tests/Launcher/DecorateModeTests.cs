@@ -1188,8 +1188,8 @@ public class DecorateModeTests
             using var mesh = new BoxMesh();
             var target = new MeshInstance3D { Mesh = mesh };
             entities.AddChild(target);
-            var nodes = (Dictionary<uint, MeshInstance3D>)typeof(GameEntities).GetField("_nodes", instance)!.GetValue(entities)!;
-            nodes.Add(0x90010000, target);
+            var entitiesByAddr = (Dictionary<uint, DynamicEntityRecord>)typeof(GameEntities).GetField("_entities", instance)!.GetValue(entities)!;
+            entitiesByAddr.Add(0x90010000u, new DynamicEntityRecord { Address = 0x90010000u, Node = target });
             addresses[42] = 0x90010000;
             Get<List<(ulong Uid, string Label)>>("_targets").Add((42, "Table"));
             Set("_camera", camera); Set("_room", true);

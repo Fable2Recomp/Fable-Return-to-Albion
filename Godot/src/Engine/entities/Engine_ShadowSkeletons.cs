@@ -389,7 +389,7 @@ public static class Engine_ShadowSkeletons
 	/// </summary>
 	public static void EndWalk()
 	{
-		if (ByBody.Count == 0)
+		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || ByBody.Count == 0)
 		{
 			return;
 		}

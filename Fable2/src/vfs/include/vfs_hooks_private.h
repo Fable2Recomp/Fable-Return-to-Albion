@@ -335,7 +335,7 @@ bool IsModStatedHit(uint32_t hit);
 /// One part's morph targets as the guest just stated them; `pairs` per core/payload_bridge.h.
 inline void NotePartMorph(uint32_t entity, uint32_t base_model, const uint32_t* pairs,
                           uint32_t count) {
-  refii_bridge_note_part_morph(entity, base_model, pairs, count);
+  refii_bridge_part_morph_stated(entity, base_model, pairs, count);
 }
 
 /// A decal as the guest stated it, REFII_WORLD_DECAL_WORDS words (core/payload_bridge.h).
@@ -352,18 +352,17 @@ inline void NoteTwinTint(uint32_t handle, const uint32_t* tint) { refii_bridge_n
 inline void ForgetTwin(uint32_t handle) { refii_bridge_forget_twin(handle); }
 
 /// The entity's texture composites are about to be restated.
-inline void BeginTextureLayers(uint32_t entity) { refii_bridge_begin_texture_layers(entity); }
-inline void EndTextureLayers(uint32_t entity) { refii_bridge_end_texture_layers(entity); }
+inline void BeginTextureLayers(uint32_t entity) { refii_bridge_texture_layers_begin(entity); }
+inline void EndTextureLayers(uint32_t entity) { refii_bridge_texture_layers_end(entity); }
 /// The entity left the world: its texture layers and part morphs go with it.
 inline void ForgetEntityLooks(uint32_t entity) {
-  refii_bridge_forget_texture_layers(entity);
-  refii_bridge_forget_part_morphs(entity);
+  refii_bridge_appearance_forget(entity);
 }
 
 /// One original texture's layers as the guest just stated them; per core/payload_bridge.h.
 inline void NoteTextureLayers(uint32_t entity, uint32_t original, uint32_t kind,
                               const uint32_t* layers, uint32_t count) {
-  refii_bridge_note_texture_layers(entity, original, kind, layers, count);
+  refii_bridge_texture_layers_stated(entity, original, kind, layers, count);
 }
 inline void GuestTickPumpNoteRan() { refii_bridge_guest_tick_pump_note_ran(); }
 
@@ -444,5 +443,9 @@ bool SeedPlayerTwoOpinion(PPCContext& ctx, uint8_t* base, uint32_t component, co
 
 /// Steps refii_mod_lua_generation: the game's Lua state was rebuilt or loaded from a save.
 void BumpLuaGeneration();
+
+/// P4.2 coherent guest-thread entity delta & attachment snapshot step publisher.
+/// Defined in hooks/boot_lifecycle.cpp; called from HF update and TickDelegate FE/pause fallback.
+void PublishEntityStep(uint8_t* base, bool from_hf);
 }  // namespace refii::vfs
 

@@ -29,3 +29,20 @@ set_target_properties(refii_hostbridge PROPERTIES
 # instance (REFII_TITLE_INSTANCE_TARGETS_Fable2) to bin/Fable2/. The refii_stage_godot target
 # (cmake/refii_stage_godot.cmake) stages every title's on every build.
 refii_stage_title_bridge(refii_hostbridge Fable2)
+
+# Fable 2's header-only entity walk (fable2_entity_walk.h) verified on synthetic guest memory.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(refii_entity_walk_test
+        ${CMAKE_CURRENT_LIST_DIR}/tests/entity_walk_test.cpp
+        ${CMAKE_SOURCE_DIR}/src/runtime/src/core/stated_static_world.cpp
+        ${CMAKE_SOURCE_DIR}/src/runtime/src/core/stated_entities.cpp
+        ${CMAKE_SOURCE_DIR}/src/runtime/src/core/stated_appearance.cpp)
+    target_include_directories(refii_entity_walk_test PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/../vfs/include
+        ${CMAKE_SOURCE_DIR}/src/runtime/include
+        ${CMAKE_SOURCE_DIR}/src/hostcore/include)
+    set_target_properties(refii_entity_walk_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_custom_command(TARGET refii_entity_walk_test POST_BUILD
+        COMMAND refii_entity_walk_test
+        COMMENT "Fable 2 entity walk: synthetic big-endian guest walk & P4 consumption")
+endif()

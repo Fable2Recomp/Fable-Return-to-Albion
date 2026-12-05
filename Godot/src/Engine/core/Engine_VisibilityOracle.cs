@@ -171,9 +171,10 @@ public static class Engine_VisibilityOracle
     };
 
     private static readonly bool[] HasReadbackForView = new bool[2];
+    private static readonly bool[] HasPendingEvalForView = new bool[2];
     private static ulong _frameCounter;
     private static ulong _lastBeginProcessFrame = ulong.MaxValue;
-    private static ulong _lastEvalFrame;
+    private static ulong _lastEvalFrame = ulong.MaxValue;
     private static ulong _lastReadbackFrame;
     private static int _hiZBypassFrames;
     private static double _currentTimeSec;
@@ -485,6 +486,24 @@ public static class Engine_VisibilityOracle
     public static bool IsAabbInView(Aabb localBox, Transform3D placed, Plane[] planes, float margin = 0f) =>
         IsAabbInView(placed * localBox, planes, margin);
 
+    /// <summary>Tests a world bounding sphere against a frustum plane slice ( planes face outward ).</summary>
+    public static bool IsSphereInFrustum(Plane[] frustum, int planeCount, Vector3 center, float radius)
+    {
+        int count = Math.Min(planeCount, frustum.Length);
+        for (int i = 0; i < count; i++)
+        {
+            if (frustum[i].DistanceTo(center) > radius)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool IsSphereInFrustum(Plane[] frustum, Vector3 center, float radius) =>
+        IsSphereInFrustum(frustum, frustum.Length, center, radius);
+
     /// <summary>Tests a world bounding sphere against all active shared frustums (no duplicate plane extraction).</summary>
     public static bool IsSphereInAnyView(Vector3 center, float radius, float margin = 0.25f)
     {
@@ -664,14 +683,23 @@ public static class Engine_VisibilityOracle
             int words = Math.Min(BitWordCount, visibleBits.Length);
             visibleBits.Slice(0, words).CopyTo(GpuReadbackBits[viewIndex]);
             HasReadbackForView[viewIndex] = true;
+            HasPendingEvalForView[viewIndex] = true;
             _lastReadbackFrame = _frameCounter;
 
             // Advance hysteresis streak at most once per frame even in split-screen (two views).
-            if (viewIndex != 0 && HasReadbackForView[0] && _lastEvalFrame == _frameCounter)
+            bool splitExpected = activeViewCount > 1;
+            if (splitExpected && (!HasPendingEvalForView[0] || !HasPendingEvalForView[1]))
             {
                 return;
             }
 
+            if (_lastEvalFrame == _frameCounter)
+            {
+                return;
+            }
+
+            HasPendingEvalForView[0] = false;
+            HasPendingEvalForView[1] = false;
             _lastEvalFrame = _frameCounter;
             bool splitView = activeViewCount > 1 && HasReadbackForView[1];
             bool bypassHiZ = IsHiZBypassed;
@@ -1411,7 +1439,7 @@ public static class Engine_VisibilityOracle
                     total[c],
                     visNear[c],
                     visFar[c],
-                    visFar[c],
+                    0,
                     frustum[c],
                     hiZ[c]);
             }
@@ -1555,9 +1583,11 @@ public static class Engine_VisibilityOracle
             Array.Clear(GpuReadbackBits[1], 0, BitWordCount);
             HasReadbackForView[0] = false;
             HasReadbackForView[1] = false;
+            HasPendingEvalForView[0] = false;
+            HasPendingEvalForView[1] = false;
             _hiZBypassFrames = 0;
             _lastBeginProcessFrame = ulong.MaxValue;
-            _lastEvalFrame = 0;
+            _lastEvalFrame = ulong.MaxValue;
             _lastReadbackFrame = 0;
             Views[0].Active = false;
             Views[0].HasPrevious = false;

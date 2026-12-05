@@ -16,9 +16,9 @@
 #include <unordered_set>
 #include <vector>
 
-#include "appearance_sublist.h"
+#include "core/appearance_sublist.h"
 #include "entity_walk.h"
-#include "static_world_events.h"
+#include "core/stated_static_world.h"
 
 // The walk names TU3's addresses (fable3_guest_build.h); this synthetic guest is TU3, so every
 // address is its own, as refiii_vfs answers before a disc payload says otherwise.
@@ -462,6 +462,12 @@ uint32_t WalkEntities(uint32_t em, uint32_t* out, uint32_t max_entities, NoteUnk
         appearance[7] = GuestByteAt(renderable + 0xE5u) != 0u && GuestWordAt(renderable + 0x120u) == 0u
                             ? kAppearanceDrawable
                             : 0u;
+        if (GuestByteAt(renderable + 0xE4u) != 0u) {
+            appearance[7] |= walk::kAppearanceSaturationMask;
+        }
+        if (GuestByteAt(renderable + 0xE0u) != 0u) {
+            appearance[7] |= walk::kAppearanceNoAlphaDepthWrites;
+        }
         const uint32_t creature = Component(entity, 24u);
         if (creature != 0u && GuestByteAt(creature + 0x18u) == 0u) {
             appearance[7] |= refii::hostcore::kAppearanceDeadCreature;
@@ -967,10 +973,9 @@ void CheckDeadCreatureFlag() {
 /// P4A StaticWorldState: stationary records skip the entity feed, appearance deltas emit
 /// StaticAppearanceChanged, and movement promotes to EntityBecameDynamic on the next walk.
 void CheckStaticWorldState() {
-    using namespace refii::hostcore;
-    StaticWorldState sw;
+    refii_bridge_static_world_clear();
     const uint32_t owned[1] = {0xCAFE0001u};
-    sw.SetStaticOwnedRecords(owned, 1u);
+    refii_bridge_static_world_set_owned_records(owned, 1u);
 
     auto fbits = [](float v) {
         uint32_t b;
@@ -981,58 +986,64 @@ void CheckStaticWorldState() {
     const uint32_t pos1[3] = {fbits(11.5f), fbits(20.0f), fbits(5.0f)};
     const uint32_t ori[4] = {fbits(0.0f), fbits(0.0f), fbits(0.0f), fbits(1.0f)};
 
-    if (!sw.TryConsumeStationaryStatic(0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos0, ori,
-                                      false, 0x000000FFu, fbits(1.0f), fbits(1.0f), 1u)) {
+    if (refii_bridge_static_world_try_consume_stationary(
+            0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos0, ori,
+            0, 0x000000FFu, fbits(1.0f), fbits(1.0f), fbits(1.0f), 0xFFFFFFFFu, 1u, 7u, 7u) == 0) {
         Fail(0u, "first stationary `.save` observation must be consumed by VFS");
         return;
     }
 
     // Highlight change stays stationary (skipped) and emits StaticAppearanceChanged.
-    if (!sw.TryConsumeStationaryStatic(0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos0, ori,
-                                      false, 0xFF0000FFu, fbits(1.0f), fbits(1.0f), 1u)) {
+    if (refii_bridge_static_world_try_consume_stationary(
+            0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos0, ori,
+            0, 0xFF0000FFu, fbits(1.0f), fbits(1.0f), fbits(1.0f), 0xFFFFFFFFu, 1u, 7u, 7u) == 0) {
         Fail(0u, "highlight change on stationary record must remain skipped");
         return;
     }
 
     // Movement beyond epsilon promotes immediately and stops skipping.
-    if (sw.TryConsumeStationaryStatic(0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos1, ori,
-                                     false, 0xFF0000FFu, fbits(1.0f), fbits(1.0f), 1u)) {
+    if (refii_bridge_static_world_try_consume_stationary(
+            0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos1, ori,
+            0, 0xFF0000FFu, fbits(1.0f), fbits(1.0f), fbits(1.0f), 0xFFFFFFFFu, 1u, 7u, 7u) != 0) {
         Fail(0u, "moved entity must promote to dynamic and return to entity feed");
         return;
     }
 
     // Layer and dead-entity deltas (both learned 64-bit UID and 0:record_hash convention)
     const uint32_t layer0[1] = {0xABCD0001u};
-    sw.SyncDeactivatedLayers(layer0, 1u);
-    sw.SyncDeactivatedLayers(nullptr, 0u);
+    refii_bridge_static_world_sync_deactivated_layers(layer0, 1u);
+    refii_bridge_static_world_sync_deactivated_layers(nullptr, 0u);
     const uint64_t dead0[2] = {0x1122334455667788ull, 0x00000000DEADBEEFull};
-    sw.SyncDeadEntities(dead0, 2u);
-    sw.SyncDeadEntities(nullptr, 0u);
+    refii_bridge_static_world_sync_dead_entities(dead0, 2u);
+    refii_bridge_static_world_sync_dead_entities(nullptr, 0u);
 
     RefiiStaticWorldEvent events[16]{};
-    const uint32_t n = sw.DrainEvents(events, 16u);
-    if (n != 8u ||
-        events[0].kind != static_cast<uint8_t>(StaticWorldEventKind::StaticAppearanceChanged) ||
-        events[0].record_hash != 0xCAFE0001u ||
-        events[0].param0 != 0xFF0000FFu ||
-        events[0].param1 != fbits(1.0f) ||
-        events[0].param2 != fbits(1.0f) ||
-        events[1].kind != static_cast<uint8_t>(StaticWorldEventKind::EntityBecameDynamic) ||
+    const uint32_t n = refii_bridge_static_world_drain(events, 16u);
+    if (n != 9u ||
+        events[0].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_ZONE_RESOLVED) ||
+        events[0].record_hash != 0xCAFE0001u || events[0].param0 != 7u ||
+        events[1].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_APPEARANCE) ||
         events[1].record_hash != 0xCAFE0001u ||
-        events[2].kind != static_cast<uint8_t>(StaticWorldEventKind::LayerStateChanged) ||
-        events[2].flags != 0u || events[2].param0 != 0xABCD0001u ||
-        events[3].kind != static_cast<uint8_t>(StaticWorldEventKind::LayerStateChanged) ||
-        events[3].flags != 1u || events[3].param0 != 0xABCD0001u ||
-        events[4].kind != static_cast<uint8_t>(StaticWorldEventKind::DeadEntityChanged) ||
-        events[4].flags != 1u || events[4].record_hash != 0xCAFE0001u ||
-        events[5].kind != static_cast<uint8_t>(StaticWorldEventKind::DeadEntityChanged) ||
-        events[5].flags != 1u || events[5].record_hash != 0xDEADBEEFu ||
-        events[6].kind != static_cast<uint8_t>(StaticWorldEventKind::DeadEntityChanged) ||
-        events[6].flags != 0u ||
-        events[7].kind != static_cast<uint8_t>(StaticWorldEventKind::DeadEntityChanged) ||
-        events[7].flags != 0u) {
+        events[1].param0 != 0xFF0000FFu ||
+        events[1].param1 != fbits(1.0f) ||
+        events[1].param2 != fbits(1.0f) ||
+        events[2].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_BECAME_DYNAMIC) ||
+        events[2].record_hash != 0xCAFE0001u ||
+        events[3].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_LAYER_STATE) ||
+        events[3].flags != 0u || events[3].param0 != 0xABCD0001u ||
+        events[4].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_LAYER_STATE) ||
+        events[4].flags != 1u || events[4].param0 != 0xABCD0001u ||
+        events[5].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[5].flags != 1u || events[5].record_hash != 0xCAFE0001u ||
+        events[6].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[6].flags != 1u || events[6].record_hash != 0xDEADBEEFu ||
+        events[7].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[7].flags != 0u ||
+        events[8].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[8].flags != 0u) {
         Fail(0u, "StaticWorldState sparse event sequence mismatch");
     }
+    refii_bridge_static_world_clear();
 }
 
 }  // namespace

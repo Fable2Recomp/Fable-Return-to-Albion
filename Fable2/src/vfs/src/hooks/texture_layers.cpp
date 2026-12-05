@@ -3,7 +3,10 @@
 #include <cstdint>
 
 #include "hooks/ppc_externs.h"
+#include "core/appearance_snapshot.h"
+#include "core/fable2_entity_walk.h"
 #include "core/guest_build.h"
+#include "core/guest_span.h"
 #include "core/payload_bridge.h"
 
 // Each character's texture composites, taken where the guest states them.
@@ -75,7 +78,21 @@ REX_EXTERN(rex_lhGraphicAppearanceMorph_RebuildParts) {
     refii_bridge_morph_touch(t_entity);
   }
   Begin();
-  REFII_VFS_NATIVE_PASSTHROUGH(rex_lhGraphicAppearanceMorph_RebuildParts);
+  __imp__rex_lhGraphicAppearanceMorph_RebuildParts(ctx, base);
+  uint32_t entity = t_entity;
+  const uint32_t morph_arg = ctx.r3.u32;
+  if (entity == 0u && refii::fable2::walk::Plausible(morph_arg)) {
+    entity = refii::vfs::LoadGuestU32(base, morph_arg + 4u);
+  }
+  if (base != nullptr && refii::fable2::walk::Plausible(entity)) {
+    const refii::hostcore::GuestMemoryView view{base};
+    refii::hostcore::CaptureAppearanceSnapshot(
+        view, entity, refii::hostcore::kFable2AppearanceCaptureLayout,
+        [&view](uint32_t ent, uint8_t id) {
+          return refii::fable2::walk::EntityComponent(
+              view, refii::fable2::walk::EntityFields(view, ent), ent, id);
+        });
+  }
 }
 
 REX_EXTERN(rex_lhMorphDescriptor_Ctor) {

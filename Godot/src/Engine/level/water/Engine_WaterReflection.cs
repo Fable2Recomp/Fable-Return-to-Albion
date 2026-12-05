@@ -1021,12 +1021,12 @@ public sealed partial class Engine_WaterReflection : Node
     {
         Transform3D eye = source.GlobalTransform;
         float fov = source.Fov;
-        Godot.Collections.Array<Plane> frustum = source.GetFrustum();
-        int frustumCount = System.Math.Min(frustum.Count, _frustumPlanes.Length);
-        for (int p = 0; p < frustumCount; ++p)
+        if (!Refii.Core.Engine_VisibilityOracle.TryGetViewPlanes(view, out Plane[] oraclePlanes) || oraclePlanes.Length == 0)
         {
-            _frustumPlanes[p] = frustum[p];
+            return;
         }
+        int frustumCount = System.Math.Min(oraclePlanes.Length, _frustumPlanes.Length);
+        oraclePlanes.AsSpan(0, frustumCount).CopyTo(_frustumPlanes);
         ReadOnlySpan<Plane> planes = _frustumPlanes.AsSpan(0, frustumCount);
         Vector3 rawSun = Refii.Lighting.Engine_PostFxParams.SunDirection;
         Vector3 currentSun = rawSun.LengthSquared() > 1e-6f ? rawSun.Normalized() : Vector3.Up;

@@ -11,7 +11,7 @@
 
 #include <algorithm>
 #include "core/guest_build.h"
-#include "static_world_events.h"
+#include "core/stated_static_world.h"
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -126,17 +126,10 @@ uint32_t PauseMarkers(uint32_t* out_tokens, float* out_world, uint32_t capacity)
 uint32_t StatedFxCount();
 uint32_t StatedFxTransforms(uint32_t* out_words, uint32_t word_capacity);
 uint32_t StatedHighlightFor(uint32_t component);
-void ClearStatedHighlights();
 // Fable2/src/vfs/src/core/entity_appearance_state.cpp — `out` takes kAppearanceWords words.
 bool StatedAppearanceFor(uint32_t component, uint32_t* out);
 // Fable2/src/vfs/src/core/dye_state.cpp.
 uint32_t SampledDyeStates(uint32_t* out, uint32_t word_capacity);
-// Fable2/src/vfs/src/core/part_morph_state.cpp.
-uint32_t StatedPartMorphs(uint32_t entity, uint32_t* out, uint32_t capacity,
-                          uint32_t* out_generation, uint64_t* out_statements);
-// Fable2/src/vfs/src/core/texture_layer_state.cpp.
-uint32_t StatedTextureLayers(uint32_t entity, uint32_t* out, uint32_t capacity,
-                             uint32_t* out_generation, uint64_t* out_statements);
 uint32_t StatedFxMeshesWithSince(uint32_t* out_descriptors, uint64_t* out_since,
                                  uint32_t capacity);
 void StatedFxMeshLookSince(uint64_t since, uint32_t handle, float* out);
@@ -960,18 +953,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGuestAddressToTu1(uint32_t live_address)
     return refii_guest_address_to_tu1(live_address);
 }
 
-/// THE SHAPE, PER PART, as the guest states it to `sub_82A48B90`: per morphed part [model hash,
-/// count, then count x (target model hash, weight float bits)]; the part itself takes 1 - sum.
-/// A part that is not listed draws as its own model. `out_statements` low word counts every
-/// part submission seen (0 means the hook never ran), high word those that listed a target.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPartMorphs(uint32_t entity, uint32_t* out_words,
-                                                            uint32_t word_capacity,
-                                                            uint32_t* out_generation,
-                                                            uint64_t* out_statements) {
-    return refii::vfs::StatedPartMorphs(entity, out_words, word_capacity, out_generation,
-                                        out_statements);
-}
-
 /// WHICH GARMENTS ARE DYED, by the guest's own test `sub_826CAFA8`, sampled on the GUI tick for
 /// what the hero wears and carries in categories 9..11 and 17..24 — one entry per ITEM INSTANCE,
 /// since the dye is the instance's type-2 record. Three words per item: the item (its guest
@@ -980,20 +961,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPartMorphs(uint32_t entity, uin
 /// inventory in list order. Returns the item count.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDyeStates(uint32_t* out_words, uint32_t word_capacity) {
     return refii::vfs::SampledDyeStates(out_words, word_capacity);
-}
-
-/// THE SKIN AND THE CLOTH. Per original texture the guest composites: [original texture id,
-/// layer count | kind << 16, then count x 7 words {texture id, blend mode, weight bits,
-/// has-tint, tint bytes B G R A, brightness bits, bump texture id}]. Kind 0 is a composite,
-/// layers in draw order with layer 0 the base; kind 1 is the overlay list (scars, mode-0
-/// morphs) the guest draws over the finished material. Covers replacement
-/// and skin-set textures, stat morphs, tattoos and dyes. Returns the words written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityTextureLayers(uint32_t entity, uint32_t* out_words,
-                                                               uint32_t word_capacity,
-                                                               uint32_t* out_generation,
-                                                               uint64_t* out_statements) {
-    return refii::vfs::StatedTextureLayers(entity, out_words, word_capacity, out_generation,
-                                           out_statements);
 }
 
 /// One inventory item INSTANCE's dye composites, as the guest's own dye builder states them for
@@ -6446,6 +6413,8 @@ static void WriteAttachmentRecord(uint8_t* base, uint32_t* out_words, char* out_
 
 extern "C" REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeactivatedLayers(uint32_t* out, uint32_t capacity);
 extern "C" REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeadEntities(uint64_t* out_uids, uint32_t max_uids);
+extern "C" REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityLightZone(uint32_t entity);
+extern "C" REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityOwnLightZone(uint32_t entity);
 
 static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
                                  uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
@@ -6710,18 +6679,16 @@ static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t*
     };
 
     // P4A: sync sparse deactivated-layer and dead-entity deltas when armed.
-    if (refii::hostcore::StaticWorld().ShouldSyncAuxiliaries(walk_serial)) {
-        uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-        const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
-            layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-        const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
-            ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
-        refii::hostcore::StaticWorld().SyncDeactivatedLayers(layers_buf, clamped_layers);
+    if (refii_bridge_static_world_should_sync_auxiliaries(walk_serial) != 0) {
+        constexpr uint32_t kMaxAux = 4096u;
+        uint32_t layers_buf[kMaxAux];
+        const uint32_t layer_count = RefiiHostGetDeactivatedLayers(layers_buf, kMaxAux);
+        const uint32_t clamped_layers = layer_count < kMaxAux ? layer_count : kMaxAux;
+        refii_bridge_static_world_sync_deactivated_layers(layers_buf, clamped_layers);
 
-        uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-        const uint32_t dead_count = RefiiHostGetDeadEntities(
-            dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-        refii::hostcore::StaticWorld().SyncDeadEntities(dead_buf, dead_count);
+        uint64_t dead_buf[kMaxAux];
+        const uint32_t dead_count = RefiiHostGetDeadEntities(dead_buf, kMaxAux);
+        refii_bridge_static_world_sync_dead_entities(dead_buf, dead_count);
     }
 
     uint32_t node = read32(manager + 8u);
@@ -7181,9 +7148,13 @@ static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t*
             const bool p4a_dynamic = EntityComponentOf(base, fields, 20u) != 0u ||
                                      EntityComponentOf(base, fields, 6u) != 0u;
             const uint64_t p4a_uid = (static_cast<uint64_t>(fields.Word(0x14u)) << 32) | fields.Word(0x18u);
-            if (refii::hostcore::StaticWorld().TryConsumeStationaryStatic(
-                    p4a_record_hash, p4a_uid, entity, position, orientation, p4a_dynamic,
-                    row[20], appearance[0], appearance[2], appearance[kAppearanceFlags])) {
+            const uint32_t light_zone = RefiiHostGetEntityOwnLightZone(entity);
+            const uint32_t geom_zone = RefiiHostGetEntityLightZone(entity);
+            if (refii_bridge_static_world_try_consume_stationary(
+                    p4a_record_hash, p4a_uid, entity, position, orientation, p4a_dynamic ? 1 : 0,
+                    row[20], appearance[0], appearance[1], appearance[2],
+                    RefiiPackTintRgba8(appearance + 3), appearance[kAppearanceFlags],
+                    geom_zone, light_zone) != 0) {
                 continue;
             }
         }
@@ -7735,107 +7706,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAnimPostOps(uint32_t entity, uint32_t
 /// (`sub_8217EDE0`), so the host takes them as stated rather than re-deriving them.
 /// Writes one line per part into out_text: `hash layer body name;name;...` (hash hex,
 /// layer signed decimal, body 0/1), newline-separated. Returns the part count.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPartHides(uint32_t entity, char* out_text,
-                                                           uint32_t text_capacity) {
-    if (out_text == nullptr || text_capacity < 2u) {
-        return 0u;
-    }
-    out_text[0] = '\0';
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-    const auto read32 = [&](uint32_t at) { return GuestWordAt(base, at); };
-    const auto read8 = [&](uint32_t at) { return GuestByteAt(base, at); };
-    if (!plausible(entity)) {
-        return 0u;
-    }
-    const uint32_t morph = EntityComponent(base, entity, 17u);
-    if (morph == 0u) {
-        return 0u;
-    }
-    const uint32_t begin = read32(morph + 0x38u);
-    const uint32_t end = read32(morph + 0x3Cu);
-    if (!plausible(begin) || end <= begin || ((end - begin) % 24u) != 0u || (end - begin) > 24u * 64u) {
-        return 0u;
-    }
-    uint32_t used = 0u;
-    const auto put = [&](const char* text, uint32_t length) -> bool {
-        if (used + length + 1u >= text_capacity) {
-            return false;
-        }
-        std::memcpy(out_text + used, text, length);
-        used += length;
-        out_text[used] = '\0';
-        return true;
-    };
-    uint32_t parts = 0u;
-    for (uint32_t record = begin; record + 24u <= end; record += 24u) {
-        char head_text[48];
-        const int head_length = std::snprintf(head_text, sizeof(head_text), "%08X %d %u", read32(record),
-                                              static_cast<int32_t>(read32(record + 16u)),
-                                              read8(record + 20u) != 0u ? 1u : 0u);
-        if (head_length <= 0 || !put(head_text, static_cast<uint32_t>(head_length))) {
-            break;
-        }
-        const uint32_t set_head = read32(record + 8u);
-        const uint32_t set_size = read32(record + 12u);
-        if (plausible(set_head) && set_size != 0u && set_size <= 64u) {
-            uint32_t stack[64];
-            uint32_t depth = 0u;
-            uint32_t budget = 256u;
-            const uint32_t root = read32(set_head + 4u);
-            if (plausible(root) && root != set_head) {
-                stack[depth++] = root;
-            }
-            bool first = true;
-            while (depth != 0u && budget-- != 0u) {
-                const uint32_t node = stack[--depth];
-                if (!plausible(node) || node == set_head) {
-                    continue;
-                }
-                if (read8(node + 17u) == 0u) {
-                    const uint32_t handle = read32(node + 12u);
-                    if (plausible(handle)) {
-                        const uint32_t chars = read32(handle);
-                        const uint32_t length = read32(handle + 4u);
-                        if (plausible(chars) && length != 0u && length < 96u) {
-                            char name[96];
-                            uint32_t n = 0u;
-                            for (; n < length; ++n) {
-                                const uint8_t c = read8(chars + n);
-                                if (c < 0x20u || c > 0x7Eu) {
-                                    break;
-                                }
-                                name[n] = static_cast<char>(c);
-                            }
-                            if (n == length) {
-                                put(first ? " " : ";", 1u);
-                                put(name, n);
-                                first = false;
-                            }
-                        }
-                    }
-                }
-                const uint32_t left = read32(node);
-                const uint32_t right = read32(node + 8u);
-                if (depth + 2u <= 64u) {
-                    if (plausible(left) && left != set_head) stack[depth++] = left;
-                    if (plausible(right) && right != set_head) stack[depth++] = right;
-                }
-            }
-        }
-        put("\n", 1u);
-        ++parts;
-    }
-    return parts;
-}
-
 /// THE LIGHTING ZONE an entity's geometry is drawn in: a light lights a draw only when either
 /// zone is 0 or both are equal (`sub_82AB6360`, 0x82AB6428-0x82AB644C). A CECBuilding's own
 /// static geometry is in the zone of its definition hash, `entity+0x1C & 0x7FFFFFFF`, when
@@ -9400,23 +9270,6 @@ static uint32_t ForEachStatedAttachment(uint8_t* base, uint32_t max_records, Vis
     }
 
     uint32_t written = 0u;
-    // P4A: sync sparse deactivated-layer and dead-entity deltas when armed.
-    static uint32_t walk_serial = 0u;
-    ++walk_serial;
-    if (refii::hostcore::StaticWorld().ShouldSyncAuxiliaries(walk_serial)) {
-        uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-        const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
-            layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-        const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
-            ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
-        refii::hostcore::StaticWorld().SyncDeactivatedLayers(layers_buf, clamped_layers);
-
-        uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-        const uint32_t dead_count = RefiiHostGetDeadEntities(
-            dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-        refii::hostcore::StaticWorld().SyncDeadEntities(dead_buf, dead_count);
-    }
-
     uint32_t node = read32(manager + 8u);
     const uint32_t counted = read32(manager + 0x10u);
     const uint32_t guard = counted > 0u && counted < 65536u ? counted + 16u : 65536u;
@@ -10294,190 +10147,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityInteriorMeshes(uint32_t entity,
         }
     }
     return written;
-}
-
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uint32_t* out_hashes,
-                                      uint32_t max_hashes, uint32_t* out_built,
-                                      uint64_t* out_displaced_mask) {
-    if (out_built != nullptr) {
-        *out_built = 0u;
-    }
-    if (out_displaced_mask != nullptr) {
-        *out_displaced_mask = 0ull;
-    }
-
-    if (out_hashes == nullptr || max_hashes == 0u) {
-        return 0u;
-    }
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
-    const auto read8 = [base](uint32_t at) -> uint8_t { return GuestByteAt(base, at); };
-    const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
-    };
-
-    if (!plausible(entity)) {
-        return 0u;
-    }
-
-    // Components, through the entity's own lookup contract: presence bitmask of 8 dwords at
-    // entity+0x24, then either the byte index table at entity+0x8C or a walk of the {id, ptr}
-    // pairs. Same shape RefiiHostGetEntities uses for the graphic-appearance slots.
-    const auto component = [&](uint8_t id) -> uint32_t {
-        return EntityComponent(base, entity, id);
-    };
-
-    // THE EYES ARE NOT MORPH PARTS. They are component 7 `CECGraphicAppearanceEyes`' own two
-    // render instances: the right eye model hash at comp7+0x18 (`sub_8259D380`, `result[6]`)
-    // and the left at comp7+0x28 (`sub_8259D3F8`, `result[10]`, which already holds the RIGHT
-    // model when `BodgeEyes` at comp7+81 is set). The eye-case fields the GDB also names are
-    // read and discarded by the guest (`sub_825B5160` 0x825B56E0/0x825B56F4) and are not
-    // here. Both are appended after the parts so the host can hang them on
-    // `Shadow_R_Eye`/`Shadow_L_Eye` the way the guest does (`sub_82209480`). Nothing is
-    // appended when the component is absent or its `Enabled` byte at +0x60 is clear.
-    //
-    // READ BEFORE THE MORPH COMPONENT, NOT INSIDE IT. `CreatureHeroChild` states its whole
-    // body as ONE ModelFile on component 6 and its eyes on component 7; its morph component
-    // has an empty source list. The child therefore never had a morph read at all, and its
-    // eyes — hung by the guest on the same rig, `sub_8259CF80` stores them at comp7+0x18/+0x28
-    // for any entity with the component — were never crossed. An entity with eyes and no
-    // morph parts answers with the two eyes alone.
-    constexpr uint8_t kEyesComponentId = 7u;
-    const uint32_t eyes = component(kEyesComponentId);
-    const uint32_t renderable = component(3u);
-
-    const auto append_eyes = [&](uint32_t written) -> uint32_t {
-        if (!plausible(eyes) || read8(eyes + 0x60u) == 0u ||
-            !refii::hostcore::IsAppearanceSubcomponentActive(
-                refii::hostcore::GuestReader{base}, renderable,
-                refii::hostcore::kFable2AppearanceSublistOffset, eyes + 0x0Cu)) {
-            return written;
-        }
-        const uint32_t right = read32(eyes + 0x18u);
-        const uint32_t left = read32(eyes + 0x28u);
-        if (right != 0u && written < max_hashes) {
-            out_hashes[written++] = right;
-        }
-        if (left != 0u && written < max_hashes) {
-            out_hashes[written++] = left;
-        }
-        return written;
-    };
-
-    constexpr uint8_t kMorphComponentId = 17u;
-    const uint32_t morph = component(kMorphComponentId);
-    if (!plausible(morph) ||
-        !refii::hostcore::IsAppearanceSubcomponentActive(
-            refii::hostcore::GuestReader{base}, renderable,
-            refii::hostcore::kFable2AppearanceSublistOffset, morph + 0x0Cu)) {
-        return append_eyes(0u);
-    }
-
-    // THE BUILT LIST IS THE DRESSED CHARACTER, AND IT IS THE ONE TO READ.
-    //
-    // The source list at +0x28 holds ONLY what the CharacterCreationRecord named — head, torso,
-    // legs, eyes. Worn clothing is never in it and never can be: `sub_8217EDE0` appends garments
-    // straight into the BUILT vector, reading them from a different component entirely —
-    // id 15, `CECAppearanceModifierManager`, whose applied-modifier list at +0x10..+0x14 is the
-    // outfit. Equipping does not touch the source list; `sub_824BECF8` only marks
-    // CECGraphicAppearance dirty and the next rebuild picks it up.
-    //
-    // This used to return the source list on the reasoning that our guest never draws, so the
-    // built list might never be filled. THAT IS MEASURED FALSE: we see 147-245 built records
-    // against 84 source parts. The difference is the clothes, and the hero was rendering naked.
-    // The rebuild is BUILD-ON-DEMAND, not per-frame: `sub_8220DE88` calls `sub_8217FA50` only
-    // when the render-instance vector at comp+0x48..+0x4C is empty (what the clear
-    // `sub_825B8C70` leaves behind, 0x825b8cd0) or when its caller sets bit 0x40 of ctx+0x30
-    // — every other trigger is a discrete appearance change, so gear changes are when this
-    // list moves, not movement or streaming.
-    //
-    // ORDER IS FREE. The rebuild ends in `sub_825BC9C8(...)`, a sort by record+0x10
-    // (ClusterSortLayer) — body parts author -100 so they sort first — so reading the vector in
-    // array order already gives the guest's own draw order.
-    //
-    // Record layout, 24 bytes: +0x00 model hash, +0x10 i32 sort layer, +0x14 u8 isBodyPart
-    // (0 = GARMENT), +0x15 u8 has displacement mesh, +0x16 u8 authored-source flag.
-    // +0x04..+0x0F IS NOT INLINE DATA — it is an MSVC `_Tree` (std::set<string>) of the body
-    // clusters the garment hides: +0x08 is `_Myhead`, a pointer to a heap sentinel node.
-    // DO NOT DEREFERENCE IT from here; reading those names means walking a red-black tree of
-    // guest heap nodes that the rebuild frees.
-    const uint32_t built_begin = read32(morph + 0x38u);
-    const uint32_t built_end = read32(morph + 0x3Cu);
-    const uint32_t built_capacity = read32(morph + 0x40u);
-
-    // THE TRIPLE IS CHECKED AS A TRIPLE. `sub_824C6CC0` grows the vector by freeing the old
-    // block, publishing `begin` (0x824c6e2c), then `capacity` (0x824c6e4c), then `end`
-    // (0x824c6e54) — eleven instructions in which `begin` addresses the new block while `end`
-    // still addresses the freed one, so `end - begin` is the difference of two unrelated heap
-    // pointers and can be any size or sign. `begin <= end <= capacity` is the container's own
-    // invariant at rest, so a triple that breaks it is torn by definition.
-    const bool built_usable = plausible(built_begin) && built_end > built_begin &&
-                              built_capacity >= built_end &&
-                              ((built_end - built_begin) % 24u) == 0u &&
-                              ((built_capacity - built_begin) % 24u) == 0u &&
-                              (built_end - built_begin) <= 0x18000u;
-
-    if (built_usable) {
-        const uint32_t count = (built_end - built_begin) / 24u;
-        if (out_built != nullptr) {
-            *out_built = count;
-        }
-
-        uint32_t written = 0u;
-        uint64_t displaced_mask = 0ull;
-        for (uint32_t at = built_begin; at + 24u <= built_end && written < max_hashes;
-             at += 24u) {
-            uint8_t rec[24]{};
-            CopyGuest(base, at, rec, sizeof(rec));
-            const uint32_t hash = (static_cast<uint32_t>(rec[0]) << 24) |
-                                  (static_cast<uint32_t>(rec[1]) << 16) |
-                                  (static_cast<uint32_t>(rec[2]) << 8) |
-                                  static_cast<uint32_t>(rec[3]);
-            if (hash != 0u) {
-                if (written < 64u && rec[0x15] != 0u) {
-                    displaced_mask |= (1ull << written);
-                }
-                out_hashes[written++] = hash;
-            }
-        }
-        if (out_displaced_mask != nullptr) {
-            *out_displaced_mask = displaced_mask;
-        }
-
-        if (written != 0u) {
-            return append_eyes(written);
-        }
-    }
-
-    // FALLBACK: the source list, stride 4. Reached when the draw path has not run for this
-    // entity yet, which is a real state on the frame a character is spawned — the naked body is
-    // a better answer than nothing, and the next frame carries the clothes.
-    const uint32_t begin = read32(morph + 0x28u);
-    const uint32_t end = read32(morph + 0x2Cu);
-    if (!plausible(begin) || end <= begin || ((end - begin) % 4u) != 0u ||
-        (end - begin) > 0x4000u) {
-        return append_eyes(0u);
-    }
-
-    uint32_t written = 0u;
-    for (uint32_t at = begin; at + 4u <= end && written < max_hashes; at += 4u) {
-        const uint32_t hash = read32(at);
-        if (hash != 0u) {
-            out_hashes[written++] = hash;
-        }
-    }
-
-    return append_eyes(written);
 }
 
 /// One live character's SKELETON POSE, so Godot can drive a Skeleton3D from the guest.
@@ -18090,10 +17759,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroStateApplied(uint32_t player) {
         return 0u;
     }
     return refii::vfs::GuestTickPumpHeroStateApplied(player);
-}
-
-REFII_HOST_ABI_EXPORT void RefiiHostClearStatedHighlights() {
-    refii::vfs::ClearStatedHighlights();
 }
 }  // extern "C"
 

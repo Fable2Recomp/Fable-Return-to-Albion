@@ -37,9 +37,6 @@ add_library(refiii_hostbridge SHARED
     # The world the guest's entry points state (Fable3/src/hooks/src/world_hooks.cpp): the level's
     # standing, the live effects and their placement, the decals.
     ${CMAKE_CURRENT_LIST_DIR}/src/world_feed.cpp
-    # Each character's appearance as its hooks state it (Fable3/src/hooks/src/appearance_hooks.cpp):
-    # the parts' morph targets and the textures replaced on them.
-    ${CMAKE_CURRENT_LIST_DIR}/src/appearance_feed.cpp
     # Whether the guest poses each rig this tick (sub_82205E00), so the shell holds what it holds.
     ${CMAKE_CURRENT_LIST_DIR}/src/pose_gate_feed.cpp
     # Each entity's cloth pieces as the guest's draw publishes them (Fable3/src/hooks/src/
@@ -71,10 +68,13 @@ refii_stage_title_bridge(refiii_hostbridge Fable3)
 # The entity walk's span reads (entity_walk.h) against the per-field reads on synthetic guest
 # memory, run after every link of the test: a difference fails the build. Header-only, no guest.
 if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(refiii_entity_walk_test ${CMAKE_CURRENT_LIST_DIR}/tests/entity_walk_test.cpp)
+    add_executable(refiii_entity_walk_test
+        ${CMAKE_CURRENT_LIST_DIR}/tests/entity_walk_test.cpp
+        ${CMAKE_SOURCE_DIR}/src/runtime/src/core/stated_static_world.cpp)
     target_include_directories(refiii_entity_walk_test PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/src
-        ${CMAKE_CURRENT_LIST_DIR}/../../../src/hostcore/include)
+        ${CMAKE_SOURCE_DIR}/src/runtime/include
+        ${CMAKE_SOURCE_DIR}/src/hostcore/include)
     # Beside its build files, never in the staged library directory.
     set_target_properties(refiii_entity_walk_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_custom_command(TARGET refiii_entity_walk_test POST_BUILD
@@ -85,7 +85,8 @@ if(NOT CMAKE_CROSSCOMPILING)
     add_executable(refiii_anim_state_test ${CMAKE_CURRENT_LIST_DIR}/tests/anim_state_test.cpp)
     target_include_directories(refiii_anim_state_test PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/src
-        ${CMAKE_CURRENT_LIST_DIR}/../../../src/hostcore/include)
+        ${CMAKE_SOURCE_DIR}/src/runtime/include
+        ${CMAKE_SOURCE_DIR}/src/hostcore/include)
     set_target_properties(refiii_anim_state_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_custom_command(TARGET refiii_anim_state_test POST_BUILD
         COMMAND refiii_anim_state_test

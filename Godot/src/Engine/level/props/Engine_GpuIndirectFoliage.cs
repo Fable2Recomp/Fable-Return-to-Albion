@@ -21,7 +21,7 @@ public static class Engine_GpuIndirectFoliage
 
     private const int SourceInstanceFloats = 20; // 16 transform+color + 4 world_sphere
     private const int SourceInstanceBytes = SourceInstanceFloats * sizeof(float);
-    private const int CullParamsBytes = 16 * 4 + 6 * 16 + 16 + 16 + 16; // mat4 + 6 planes + cam + hiz + uvec4 = 208 bytes
+    private const int CullParamsBytes = 16 * 4 + 6 * 16 + 16 + 16 + 16 + 6 * 16 + 16; // mat4 + 6 planes v0 + cam v0 + hiz + uvec4 + 6 planes v1 + cam v1 = 320 bytes
     private const int PushBytesSize = 16;
 
     /// <summary>Automatic feature toggle (enabled by default on Forward+; falls back cleanly if RD unsupported).</summary>
@@ -555,7 +555,15 @@ public static class Engine_GpuIndirectFoliage
 
         // Disable Hi-Z in split-screen or during rapid camera turns while still performing
         // full per-plant GPU frustum + draw distance culling.
-        bool useHiZ = Engine_VisibilityOracle.ViewCount <= 1 && !Engine_VisibilityOracle.IsHiZBypassed;
+        Vector3 camEye1 = default;
+        Plane[]? planes1 = null;
+        bool hasView1 = !Engine_VisibilityOracle.FreezeCamera &&
+            Engine_VisibilityOracle.ViewCount > 1 &&
+            Engine_VisibilityOracle.TryGetViewEye(1, out camEye1) &&
+            Engine_VisibilityOracle.GetViewPlanes(1) is { Length: >= 6 } p1 &&
+            (planes1 = p1) is not null;
+        uint activeViewCount = hasView1 ? 2u : 1u;
+        bool useHiZ = activeViewCount <= 1u && !Engine_VisibilityOracle.IsHiZBypassed;
 
         Span<Rid> keyRids = stackalloc Rid[6];
         bool sampleDiag = false;
@@ -638,11 +646,35 @@ public static class Engine_GpuIndirectFoliage
             _paramsFloats[at++] = Math.Max(0, mipCount - 1);
             _paramsFloats[at++] = useHiZ ? 1.0f : 0.0f;
 
+            int countsByteOffset = at * 4;
+            at += 4; // uvec4 counts (16 bytes) written below via MemoryMarshal
+
+            if (hasView1)
+            {
+                for (int p = 0; p < 6; p++)
+                {
+                    _paramsFloats[at++] = planes1![p].Normal.X;
+                    _paramsFloats[at++] = planes1[p].Normal.Y;
+                    _paramsFloats[at++] = planes1[p].Normal.Z;
+                    _paramsFloats[at++] = planes1[p].D;
+                }
+
+                _paramsFloats[at++] = camEye1.X;
+                _paramsFloats[at++] = camEye1.Y;
+                _paramsFloats[at++] = camEye1.Z;
+                _paramsFloats[at++] = 0f;
+            }
+            else
+            {
+                System.Array.Clear(_paramsFloats, at, 28);
+                at += 28;
+            }
+
             Buffer.BlockCopy(_paramsFloats, 0, _paramsBytes, 0, at * 4);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(at * 4, 4), (uint)entry.InstanceCount);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(at * 4 + 4, 4), (uint)entry.SurfaceCount);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(at * 4 + 8, 4), 0u);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(at * 4 + 12, 4), 0u);
+            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset, 4), (uint)entry.InstanceCount);
+            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 4, 4), (uint)entry.SurfaceCount);
+            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 8, 4), activeViewCount);
+            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 12, 4), 0u);
             rd.BufferUpdate(entry.ParamsBuffer, 0u, CullParamsBytes, _paramsBytes);
 
             keyRids[0] = entry.SourceBuffer;

@@ -12,8 +12,9 @@ public partial class GameEntities
         feet = default;
         uint hero = _principals.Hero;
         return hero != 0 && IsInsideTree() && IsVisibleInTree() &&
-            _nodes.TryGetValue(hero, out var node) && GodotObject.IsInstanceValid(node) && node.IsVisibleInTree() &&
-            _skeletons.TryGetValue(hero, out var rig) && GodotObject.IsInstanceValid(rig.Node) &&
+            _entities.TryGetValue(hero, out DynamicEntityRecord? rec) &&
+            rec.Node is { } node && GodotObject.IsInstanceValid(node) && node.IsVisibleInTree() &&
+            rec.Skeleton is { } rig && GodotObject.IsInstanceValid(rig.Node) &&
             _heroFeet.TryRead(rig.Node, node.GlobalPosition, out feet);
     }
 }

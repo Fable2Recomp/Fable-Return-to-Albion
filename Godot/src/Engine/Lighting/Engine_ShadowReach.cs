@@ -267,7 +267,7 @@ public partial class Engine_ShadowReach : Node
 	{
 		// A caller may hand over something already gone. Touching a freed node's wrapper throws
 		// rather than returning; the pass drops what it no longer holds by itself.
-		if (!GodotObject.IsInstanceValid(instance))
+		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || !GodotObject.IsInstanceValid(instance))
 		{
 			return;
 		}
@@ -458,6 +458,7 @@ public partial class Engine_ShadowReach : Node
 				}
 				else if (outdoorsInSunlight)
 				{
+					bool casterIndoors = (entry.Node.Layers & Engine_LightZones.IndoorMask) != 0u;
 					Vector3 boxCenter = entry.Bounds.GetCenter();
 					Vector3 boxHalf = entry.Bounds.Size * 0.5f;
 					Refii.Core.Engine_VisibilityOracle.VisibilityTier approxTier =
@@ -471,7 +472,7 @@ public partial class Engine_ShadowReach : Node
 						sunFarDepth,
 						reachScale,
 						entry.ItemExtent,
-						casterIndoors: false,
+						casterIndoors: casterIndoors,
 						outdoorsInSunlight: true,
 						approxTier);
 				}

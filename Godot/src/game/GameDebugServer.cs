@@ -2044,15 +2044,6 @@ public partial class GameDebugServer : Node
 					GameEntities.FarRigPoseSpread = farSpread.ValueKind == JsonValueKind.True;
 				}
 
-				// Sample clips from the managed key cache, or from the `Animation` resource. Same
-				// arithmetic either way (every track is Linear, and Godot's linear Quaternion case is
-				// slerp), so a difference on screen means the cache is wrong.
-				// Diagnostic A/B lever: retain the same reader and native simulation while
-				// comparing early worker scheduling with the synchronous fallback.
-				if (root.TryGetProperty("asyncEntityWalk", out JsonElement asyncWalk)
-					&& asyncWalk.ValueKind is JsonValueKind.True or JsonValueKind.False)
-					Refii.Host.HostEntityWalk.Enabled = asyncWalk.GetBoolean();
-
 				if (root.TryGetProperty("managedClips", out JsonElement mc)
 					&& mc.ValueKind != JsonValueKind.Null)
 				{
@@ -2381,10 +2372,10 @@ public partial class GameDebugServer : Node
 					["farRigsWritten"] = GameEntities.FarRigsWritten,
 					["farRigsHeld"] = GameEntities.FarRigsHeld,
 					["managedClips"] = Refii.Animations.Engine_ClipAnimator.ManagedClipSampling,
-					["asyncEntityWalk"] = Refii.Host.HostEntityWalk.Enabled,
-					["asyncEntityWalkTaken"] = Refii.Host.HostEntityWalk.Taken,
-					["asyncEntityWalkWaited"] = Refii.Host.HostEntityWalk.Waited,
-					["asyncEntityWalkTorn"] = Refii.Host.HostEntityWalk.TornWalks,
+					["activeDynamicCount"] = GameEntities.ActiveDynamicCount,
+					["lastDeltaCount"] = GameEntities.LastDeltaCount,
+					["deltaResyncCount"] = GameEntities.DeltaResyncCount,
+					["lastDeltaMs"] = GameEntities.LastDeltaMs,
 					["flickerRadiusWrites"] = Refii.Lighting.Engine_LightFlicker.RadiusWrites,
 					["flickerRadiusCandidates"] = Refii.Lighting.Engine_LightFlicker.RadiusCandidates,
 					["hero"] = GameEntities.HeroPosition is { } hero
@@ -3471,9 +3462,9 @@ public partial class GameDebugServer : Node
 						["nodes"] = GameEntities.LastWalkNodes,
 						["attached"] = GameEntities.LastWalkAttached,
 						["creationsDeferred"] = GameEntities.CreationsDeferred,
-						["lastWalkChanged"] = Refii.Host.HostBridge.LastWalkChanged,
-						["lastWalkCount"] = Refii.Host.HostBridge.LastWalkCount,
-						["taken"] = Refii.Host.HostEntityWalk.Taken,
+						["lastDeltaCount"] = GameEntities.LastDeltaCount,
+						["activeDynamicCount"] = GameEntities.ActiveDynamicCount,
+						["deltaResyncCount"] = GameEntities.DeltaResyncCount,
 						// `torn`: walks during which the guest advanced a tick, so some entities are one tick
 						// ahead of the stamp. `blended`/`liveOnly`: entities drawn from a stated pair versus taken
 						// live. Live-only is correct for physics-owned bodies (the guest clears `obj+0xC9` for
@@ -3513,11 +3504,7 @@ public partial class GameDebugServer : Node
 						["mouseLookTorn"] = Refii.Game.GameWorld.MouseLookTornReads,
 						["mouseLookDevice"] = Refii.Ui.Engine_UiInputMode.KeyboardMouse,
 						["mouseLookFlicks"] = Refii.Game.GameWorld.MouseLookFlicks,
-						["torn"] = Refii.Host.HostEntityWalk.TornWalks,
-						["tornSpanWorst"] = Refii.Host.HostEntityWalk.WalkTickSpanWorst,
-						["waited"] = Refii.Host.HostEntityWalk.Waited,
-						// The worker's last walk, ms (native walk + decode), off the main thread.
-						["walkMs"] = Refii.Host.HostEntityWalk.LastWalkMs,
+						["lastDeltaMs"] = GameEntities.LastDeltaMs,
 					},
 					["frameMs"] = Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000.0,
 					["physicsMs"] =

@@ -72,7 +72,6 @@ public static class Engine_LevelCaches
 		Refii.Fx.FableFx.ClearRegionCaches();
 		Refii.Fx.Engine_FxMeshTwins.ClearRegionCaches();
 		Refii.Entities.Engine_EntityHighlight.Forget();
-		Refii.Core.Engine_TitleGame.Active.ClearStatedHighlights();
 		Refii.Entities.Engine_EntityAppearance.ForgetAll();
 		Refii.Entities.Engine_EntitySkeleton.ClearTopologyCache();
 		Refii.Entities.Engine_ShadowProxy.Forget();
@@ -91,5 +90,9 @@ public static class Engine_LevelCaches
 		Refii.Lighting.Engine_LevelBakedLighting.ReleaseRegionReferences();
 		Refii.Level.Engine_TreeCards.Forget();
 		Refii.Host.HostBridge.ClearEntityTextureLayers();
+		Refii.Lighting.Engine_ShadowReach.ClearCaches();
+		Refii.Models.Engine_ClassicZones.Clear();
+		Refii.Lighting.Engine_LightZones.Clear();
+		Refii.Entities.Engine_HiddenClusters.Clear();
 	}
 }

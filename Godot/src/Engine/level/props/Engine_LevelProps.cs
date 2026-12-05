@@ -917,26 +917,12 @@ public static partial class Engine_LevelProps
         }
 
         var alwaysOnRecords = new HashSet<uint>();
-        var recordLayerMap = new Dictionary<uint, uint>(saveEntities.Count);
         foreach (SaveEntity entity in saveEntities)
         {
-            if (entity.Record != 0)
+            if (entity.Record != 0 && entity.LayerAlwaysOn)
             {
-                if (entity.LayerAlwaysOn)
-                {
-                    alwaysOnRecords.Add(entity.Record);
-                }
-
-                if (entity.LayerHash != 0)
-                {
-                    recordLayerMap[entity.Record] = entity.LayerHash;
-                }
+                alwaysOnRecords.Add(entity.Record);
             }
-        }
-
-        if (editorHierarchy is null)
-        {
-            Refii.Entities.Engine_StaticWorldRegistry.BeginRegion(level.ToString());
         }
 
         bool forwardPlus = !Refii.Core.Engine_Platform.IsMobileRenderer;
@@ -992,17 +978,6 @@ public static partial class Engine_LevelProps
             if (hash != 0)
             {
                 single.SetMeta(RecordMetaName, (long)hash);
-            }
-
-            if (role == PropRole.Main && IsImmutableStaticOccluderCandidate(modelPath, hash, alwaysOnRecords))
-            {
-                single.SetMeta(StaticOccluderEligibleMetaName, true);
-            }
-
-            if (editorHierarchy is null && role == PropRole.Main && hash != 0)
-            {
-                recordLayerMap.TryGetValue(hash, out uint layerHash);
-                Refii.Entities.Engine_StaticWorldRegistry.RegisterStaticSingle(hash, single, layerHash);
             }
 
             // The guest's order: the `.lmp`'s baked vertex-colour buffer (map manager+4), then the
@@ -1432,9 +1407,7 @@ public static partial class Engine_LevelProps
                 // list would name the wrong record for every instance after the first pulled one,
                 // and retiring by it would delete a prop that is still the guest's only copy.
                 var records = new long[spatialBatch.Count];
-                byte[]? occluderMask = role == PropRole.Main ? new byte[spatialBatch.Count] : null;
                 bool anyRecord = false;
-                int eligibleOccluders = 0;
                 for (int i = 0; i < spatialBatch.Count; i++)
                 {
                     int index = spatialBatch[i];
@@ -1443,36 +1416,11 @@ public static partial class Engine_LevelProps
                         : 0u;
                     records[i] = hash;
                     anyRecord |= records[i] != 0L;
-                    if (occluderMask is not null &&
-                        IsImmutableStaticOccluderCandidate(rolePath, hash, alwaysOnRecords))
-                    {
-                        occluderMask[i] = 1;
-                        eligibleOccluders++;
-                    }
                 }
 
                 if (anyRecord)
                 {
                     node.SetMeta(Engine_PropStreamer.RecordsMeta, records);
-                    if (editorHierarchy is null && role == PropRole.Main)
-                    {
-                        Refii.Entities.Engine_StaticWorldRegistry.RegisterStaticBatch(
-                            node,
-                            records,
-                            h => recordLayerMap.TryGetValue(h, out uint lh) ? lh : 0u);
-                    }
-                }
-
-                if (occluderMask is not null && eligibleOccluders > 0)
-                {
-                    if (eligibleOccluders == spatialBatch.Count)
-                    {
-                        node.SetMeta(StaticOccluderEligibleMetaName, true);
-                    }
-                    else
-                    {
-                        node.SetMeta(StaticOccluderEligibleMetaName, occluderMask);
-                    }
                 }
 
                 if (coloured)
@@ -2912,84 +2860,12 @@ public static partial class Engine_LevelProps
     // The per-single meta names as StringNames made once: a `const string` passed to SetMeta is
     // a new native StringName (a lookup in the global table under its lock) on every call. Made
     // on first use, not in the static initialiser: the tests touch this type with no engine.
-    private static StringName? _modelPathMetaName, _recordMetaName, _bakeKeyMetaName, _staticOccluderEligibleMetaName;
+    private static StringName? _modelPathMetaName, _recordMetaName, _bakeKeyMetaName;
     private static StringName ModelPathMetaName =>
         _modelPathMetaName ??= Engine_PropStreamer.ModelPathMeta;
     private static StringName RecordMetaName => _recordMetaName ??= Engine_PropStreamer.RecordMeta;
     private static StringName BakeKeyMetaName =>
         _bakeKeyMetaName ??= Refii.Lighting.Engine_LevelBakedLighting.BakeKeyMeta;
-    private static StringName StaticOccluderEligibleMetaName =>
-        _staticOccluderEligibleMetaName ??= Engine_PropStreamer.StaticOccluderEligibleMeta;
-
-    /// <summary>
-    /// Returns true when a static placement is safe to bake into immutable Embree occlusion geometry:
-    /// unrecorded engine props (`recordHash == 0`) or `.save` records sitting in an <c>AlwaysOn</c>
-    /// layer whose model path is not a mutable door, gate, breakable, container, or moving prop.
-    /// </summary>
-    public static bool IsImmutableStaticOccluderCandidate(
-        string modelPath,
-        uint recordHash,
-        IReadOnlySet<uint> alwaysOnRecords)
-    {
-        if (string.IsNullOrWhiteSpace(modelPath))
-        {
-            return false;
-        }
-
-        if (recordHash != 0 && !alwaysOnRecords.Contains(recordHash))
-        {
-            return false;
-        }
-
-        ReadOnlySpan<char> path = modelPath.AsSpan();
-        if (path.Contains("breakable", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("destruct", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("portcullis", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("shutter", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("barricade", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("drawbridge", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("trapdoor", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return !ContainsTokenIgnoreCase(path, "door") &&
-               !ContainsTokenIgnoreCase(path, "gate") &&
-               !ContainsTokenIgnoreCase(path, "chest") &&
-               !ContainsTokenIgnoreCase(path, "crate") &&
-               !ContainsTokenIgnoreCase(path, "barrel") &&
-               !ContainsTokenIgnoreCase(path, "lever") &&
-               !ContainsTokenIgnoreCase(path, "switch");
-    }
-
-    private static bool ContainsTokenIgnoreCase(ReadOnlySpan<char> path, ReadOnlySpan<char> token)
-    {
-        int start = 0;
-        while (start <= path.Length - token.Length)
-        {
-            int rel = path.Slice(start).IndexOf(token, StringComparison.OrdinalIgnoreCase);
-            if (rel < 0)
-            {
-                return false;
-            }
-
-            int idx = start + rel;
-            bool leftOk = idx == 0 || IsPathDelimiter(path[idx - 1]);
-            int after = idx + token.Length;
-            bool rightOk = after >= path.Length || IsPathDelimiter(path[after]) || char.IsDigit(path[after]);
-            if (leftOk && rightOk)
-            {
-                return true;
-            }
-
-            start = idx + 1;
-        }
-
-        return false;
-    }
-
-    private static bool IsPathDelimiter(char c) =>
-        c is '/' or '\\' or '_' or '-' or '.';
 
     /// <summary>
     /// The names taken under the build's container, kept in C#. <see cref="UniqueName"/> asks the

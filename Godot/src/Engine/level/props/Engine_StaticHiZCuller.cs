@@ -22,6 +22,7 @@ public static class Engine_StaticHiZCuller
     public const float AdjacentTerrainNearGuardMetres = 8.0f;
     public const float MinCullableExtentMetres = 0.10f;
     public const float StaticFarDistanceMetres = 10_000.0f;
+    private const int DynamicOracleHeadroomSlots = 1024;
 
     /// <summary>
     /// Enables or disables GPU Hi-Z hiding of static props/terrain without disabling dynamic entity Hi-Z.
@@ -301,6 +302,13 @@ public static class Engine_StaticHiZCuller
                 return;
             }
 
+            // Preserve Oracle slots for dynamic actors, lights, cloth, and FX in heavy Classic single-prop scenes.
+            if (!isTerrain && !isBatch && Refii.Models.Engine_ClassicMaterial.Active &&
+                Engine_VisibilityOracle.ActiveCount >= Engine_VisibilityOracle.MaxSlots - DynamicOracleHeadroomSlots)
+            {
+                return;
+            }
+
             Vector3 halfExtents = (worldAabb.Size * 0.5f) + new Vector3(padMetres, padMetres, padMetres);
             int slot = Engine_VisibilityOracle.Register(
                 category,
@@ -391,12 +399,17 @@ public static class Engine_StaticHiZCuller
                     continue;
                 }
 
-                // Never interfere with P4A guest-hidden or dynamic-promoted static records.
-                if (e.StaticRecordHash != 0u && Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash))
+                // Never interfere with P4A/P4.1 guest-hidden, place-deduped, or dynamic-promoted static records.
+                if ((e.StaticRecordHash != 0u && Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash)) ||
+                    Engine_StaticWorldRegistry.IsNodeHiddenByPlaceDedup(e.InstanceId))
                 {
                     if (e.LastHiZHidden || e.LastShadowSuppressed)
                     {
                         ApplyShadowSuppression(ref e, suppress: false);
+                        if (e.Node is GeometryInstance3D hiddenGi)
+                        {
+                            Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(hiddenGi, false);
+                        }
                         HiddenInstanceIds.Remove(e.InstanceId);
                         e.LastHiZHidden = false;
                         e.LastShadowSuppressed = false;
@@ -467,6 +480,10 @@ public static class Engine_StaticHiZCuller
 
                 if (dirty)
                 {
+                    if (e.Node is GeometryInstance3D gi)
+                    {
+                        Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(gi, shouldHide && !shouldSuppressShadow);
+                    }
                     Entries[i] = e;
                 }
 
@@ -569,6 +586,115 @@ public static class Engine_StaticHiZCuller
         }
     }
 
+    /// <summary>Removes a static node (for example a prop promoted to dynamic) from GPU Hi-Z tracking.</summary>
+    public static void UnregisterNode(Node3D? node)
+    {
+        if (node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        ulong id = node.GetInstanceId();
+        lock (Sync)
+        {
+            if (!RegisteredInstanceIds.Remove(id))
+            {
+                return;
+            }
+
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                if (Entries[i].InstanceId != id)
+                {
+                    continue;
+                }
+
+                Entry e = Entries[i];
+                if (e.LastShadowSuppressed)
+                {
+                    ApplyShadowSuppression(ref e, suppress: false);
+                }
+                if (e.Node is GeometryInstance3D gi)
+                {
+                    Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(gi, false);
+                }
+
+                Engine_VisibilityOracle.Unregister(e.OracleSlot);
+                HiddenInstanceIds.Remove(e.InstanceId);
+                ShadowSuppressedIds.Remove(e.InstanceId);
+                if (e.ShadowProxyId != 0ul)
+                {
+                    ShadowSuppressedIds.Remove(e.ShadowProxyId);
+                }
+                if (e.LastHiZHidden && _hiddenCount > 0) _hiddenCount--;
+                if (e.LastShadowSuppressed && _shadowSuppressedCount > 0) _shadowSuppressedCount--;
+                DecrementCategoryCount(in e);
+                int last = Entries.Count - 1;
+                Entries[i] = Entries[last];
+                Entries.RemoveAt(last);
+                break;
+            }
+        }
+    }
+
+    /// <summary>Refreshes a tracked static node's world bounds in <see cref="Engine_VisibilityOracle"/> (for example after static scale).</summary>
+    public static void UpdateNodeBounds(Node3D? node, Aabb worldAabb)
+    {
+        if (node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        ulong id = node.GetInstanceId();
+        lock (Sync)
+        {
+            if (!RegisteredInstanceIds.Contains(id))
+            {
+                return;
+            }
+
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                if (Entries[i].InstanceId != id)
+                {
+                    continue;
+                }
+
+                Entry e = Entries[i];
+                float pad = e.IsTerrain ? TerrainAabbPadMetres : PropAabbPadMetres;
+                Vector3 halfExtents = (worldAabb.Size * 0.5f) + new Vector3(pad, pad, pad);
+                Engine_VisibilityOracle.UpdateBounds(e.OracleSlot, worldAabb.GetCenter(), halfExtents);
+                break;
+            }
+        }
+    }
+
+    /// <summary>Invalidates cached shadow-proxy resolution for <paramref name="node"/> so the next tick re-resolves proxies.</summary>
+    public static void InvalidateProxyCache(Node3D? node)
+    {
+        if (node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        ulong id = node.GetInstanceId();
+        lock (Sync)
+        {
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                if (Entries[i].InstanceId == id)
+                {
+                    Entry e = Entries[i];
+                    e.ProxyLookedUp = false;
+                    e.ShadowProxyNode = null;
+                    e.ShadowProxyId = 0ul;
+                    Entries[i] = e;
+                    break;
+                }
+            }
+        }
+    }
+
     public static StaticHiZStats GetStats()
     {
         lock (Sync)
@@ -592,7 +718,8 @@ public static class Engine_StaticHiZCuller
                 Entry e = Entries[i];
                 if (e.LastHiZHidden && GodotObject.IsInstanceValid(e.Node))
                 {
-                    if (e.StaticRecordHash == 0u || !Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash))
+                    if ((e.StaticRecordHash == 0u || !Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash)) &&
+                        !Engine_StaticWorldRegistry.IsNodeHiddenByPlaceDedup(e.InstanceId))
                     {
                         e.Node.Visible = true;
                     }
@@ -600,6 +727,10 @@ public static class Engine_StaticHiZCuller
                 if (e.LastShadowSuppressed && GodotObject.IsInstanceValid(e.Node))
                 {
                     ApplyShadowSuppression(ref e, suppress: false);
+                }
+                if (GodotObject.IsInstanceValid(e.Node) && e.Node is GeometryInstance3D gi)
+                {
+                    Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(gi, false);
                 }
 
                 Engine_VisibilityOracle.Unregister(e.OracleSlot);

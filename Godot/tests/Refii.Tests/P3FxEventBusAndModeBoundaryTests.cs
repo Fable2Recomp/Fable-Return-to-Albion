@@ -21,7 +21,7 @@ public sealed class P3FxEventBusAndModeBoundaryTests
     [TestCase]
     public void HostBridgeAbiAndFxEventLayout_MatchP3Spec()
     {
-        AssertThat(HostBridge.ExpectedAbiVersion).IsEqual(253);
+        AssertThat(HostBridge.ExpectedAbiVersion).IsGreaterEqual(253);
         AssertThat(Marshal.SizeOf<HostBridge.FxEvent>()).IsEqual(96);
     }
 

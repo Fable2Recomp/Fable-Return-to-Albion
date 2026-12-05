@@ -73,7 +73,7 @@ public sealed class Engine_EntityAttachments
 		public uint LastReCheckGuestFrame;
 
 		/// <summary>The child's offset as the guest states it — record+0x50, the rigid inverse of the
-		/// child's own grip dummy — in Godot's axes. Present once RefiiHostGetAttachmentGrips
+		/// child's own grip dummy — in Godot's axes. Present once RefiiHostGetStatedAttachments
 		/// has answered for this ticket.</summary>
 		public Transform3D Grip = Transform3D.Identity;
 
@@ -153,9 +153,9 @@ public sealed class Engine_EntityAttachments
 	/// <summary>Every child with a record now.</summary>
 	public Dictionary<uint, Record>.KeyCollection Children => _byChild.Keys;
 
-	private readonly List<HostBridge.GuestAttachment> _stated = new();
-
-	private readonly Dictionary<uint, (uint Ticket, float[] Matrix)> _grips = new();
+	private readonly HostBridge.AttachmentRecord[] _statedRecords = new HostBridge.AttachmentRecord[256];
+	private readonly float[] _gripScratch = new float[16];
+	private uint _attachmentGen = HostBridge.StatedUnchangedSentinel;
 	private readonly HashSet<uint> _liveChildren = new();
 	private readonly List<uint> _goneChildren = new();
 
@@ -218,71 +218,61 @@ public sealed class Engine_EntityAttachments
 		}
 	}
 
-	/// <summary>The guest's current statement, folded into the table. Cheap; call on a cadence.</summary>
-	public void Refresh() => Refresh(null);
-
-	/// <summary>
-	/// Folds the guest's current attachments into the table using <paramref name="prefetched"/> from
-	/// the background entity walk when available, avoiding a main-thread guest walk.
-	/// </summary>
-	public void Refresh(List<HostBridge.GuestAttachment>? prefetched)
+	/// <summary>The guest's current attachments and inline grip matrices, folded into the table cleanly (P4.2).</summary>
+	public void Refresh()
 	{
-		List<HostBridge.GuestAttachment> source;
-		if (prefetched is not null)
+		if (!HostBridge.TryGetStatedAttachments(_attachmentGen, out uint nextGen, _statedRecords, out uint count))
 		{
-			if (_stated.Count != 0)
-			{
-				_stated.Clear();
-			}
-			if (prefetched.Count == 0 && _byChild.Count == 0)
-			{
-				return;
-			}
-			source = prefetched;
+			return;
 		}
-		else
+		_attachmentGen = nextGen;
+
+		if (count == 0u && _byChild.Count == 0)
 		{
-			if (HostBridge.GetAttachments(_stated) == 0 && _byChild.Count == 0)
-			{
-				return;
-			}
-			source = _stated;
+			return;
 		}
 
 		_liveChildren.Clear();
-		foreach (HostBridge.GuestAttachment stated in source)
+		for (uint i = 0; i < count; ++i)
 		{
-			_liveChildren.Add(stated.Child);
-			if (_byChild.TryGetValue(stated.Child, out Record? record))
+			ref readonly HostBridge.AttachmentRecord stated = ref _statedRecords[i];
+			_liveChildren.Add(stated.ChildAddr);
+			if (_byChild.TryGetValue(stated.ChildAddr, out Record? record))
 			{
-				// A RE-ATTACH IS A NEW TICKET. Same child, same parent, different dummy — a
-				// weapon drawn from the back into the hand — and the solved offset from the
-				// old dummy would hold the sword out sideways for the rest of the run.
-				if (record.Ticket == stated.Ticket && record.Parent == stated.Parent)
+				if (record.Ticket == stated.Ticket && record.Parent == stated.ParentAddr)
 				{
+					if (!record.HaveGrip)
+					{
+						stated.CopyGripMatrix(_gripScratch);
+						record.Grip = GripToGodot(_gripScratch);
+						record.HaveGrip = record.Grip.Origin.IsFinite();
+					}
 					continue;
 				}
 
-				_byChild.Remove(stated.Child);
+				_byChild.Remove(stated.ChildAddr);
 			}
 
+			stated.CopyGripMatrix(_gripScratch);
+			Transform3D grip = GripToGodot(_gripScratch);
+
 			++Version;
-			_byChild[stated.Child] = new Record
+			_byChild[stated.ChildAddr] = new Record
 			{
-				Child = stated.Child,
-				Parent = stated.Parent,
+				Child = stated.ChildAddr,
+				Parent = stated.ParentAddr,
 				Ticket = stated.Ticket,
-				Dummy = stated.Dummy,
-				Index = stated.Index,
-				Previous = record is { HaveGrip: true } replaced && replaced.Parent == stated.Parent
+				Dummy = stated.ReadDummyName(),
+				Index = stated.DummyIndex,
+				Grip = grip,
+				HaveGrip = grip.Origin.IsFinite(),
+				Previous = record is { HaveGrip: true } replaced && replaced.Parent == stated.ParentAddr
 					? replaced
 					: null,
 				SwitchTick = Refii.Core.Engine_TickClock.GuestGameTick,
 			};
 		}
 
-		// Detached children go back to their own placement: the guest stops writing them from
-		// the parent and starts moving them itself (the dropped weapon falls).
 		if (_byChild.Count != _liveChildren.Count)
 		{
 			_goneChildren.Clear();
@@ -302,38 +292,6 @@ public sealed class Engine_EntityAttachments
 			if (_goneChildren.Count != 0)
 			{
 				++Version;
-			}
-		}
-
-		// The stated offsets, for every record that has not taken one for its current ticket —
-		// read only while pending records remain within the retry cap.
-		bool needGrip = false;
-		foreach (Record held in _byChild.Values)
-		{
-			if (ShouldQueryGrip(held.HaveGrip, held.GripAttempts))
-			{
-				needGrip = true;
-				break;
-			}
-		}
-
-		if (needGrip && HostBridge.GetAttachmentGrips(_grips))
-		{
-			foreach (Record held in _byChild.Values)
-			{
-				if (ShouldQueryGrip(held.HaveGrip, held.GripAttempts))
-				{
-					held.GripAttempts++;
-				}
-			}
-
-			foreach ((uint child, (uint ticket, float[] matrix)) in _grips)
-			{
-				if (_byChild.TryGetValue(child, out Record? held) && held.Ticket == ticket && !held.HaveGrip)
-				{
-					held.Grip = GripToGodot(matrix);
-					held.HaveGrip = held.Grip.Origin.IsFinite();
-				}
 			}
 		}
 	}

@@ -549,10 +549,34 @@ uint32_t refii_bridge_scene_objects_read(uint32_t holder, uint32_t* out, uint32_
 //   Read back per morphed part as [base, count, count x (target, weight bits)].
 #define REFII_PART_MORPH_PARTS 24u
 #define REFII_PART_MORPH_TARGETS 16u
+#define REFII_MORPH_PARTS_MAX 64u
+
+#define REFII_APPEARANCE_DIRTY_MORPH_PARTS (1u << 0)
+#define REFII_APPEARANCE_DIRTY_PART_HIDES (1u << 1)
+#define REFII_APPEARANCE_DIRTY_PART_MORPHS (1u << 2)
+#define REFII_APPEARANCE_DIRTY_TEXTURE_LAYERS (1u << 3)
+#define REFII_APPEARANCE_DIRTY_ALL 0x0Fu
+
+typedef struct RefiiAppearanceDirtyEvent {
+  uint32_t entity_addr;
+  uint32_t dirty_mask;
+} RefiiAppearanceDirtyEvent;
+
+typedef struct RefiiPartHidePartInput {
+  uint32_t model_hash;
+  int32_t sort_layer;
+  uint8_t is_body_part;
+  uint8_t is_opaque;
+  const char* names_csv;  // ';' separated cluster names
+} RefiiPartHidePartInput;
+
 void refii_bridge_part_morph_stated(uint32_t entity, uint32_t base_model, const uint32_t* pairs,
                                     uint32_t count);
 uint32_t refii_bridge_part_morphs_read(uint32_t entity, uint32_t* out, uint32_t capacity,
                                        uint32_t* out_generation, uint64_t* out_statements);
+uint32_t refii_bridge_part_morphs_read_checked(uint32_t entity, uint32_t known_generation,
+                                               uint32_t* out, uint32_t capacity,
+                                               uint32_t* out_generation, uint64_t* out_statements);
 // - a character's texture work, per ORIGINAL texture, in Fable 2's layer words: 0 texture, 1 blend
 //   mode, 2 weight (float bits), 3 has-tint, 4 tint bytes B G R A (an overlay's spec texture),
 //   5 brightness (float bits), 6 bump texture. Kinds as Fable 2 states them (0 composite with layer 0 the base, 1 overlay,
@@ -573,7 +597,29 @@ void refii_bridge_texture_layers_stated(uint32_t entity, uint32_t original, uint
 uint32_t refii_bridge_texture_layers_read(uint32_t entity, uint32_t* out, uint32_t capacity,
                                           uint32_t kind_mask, uint32_t* out_generation,
                                           uint64_t* out_statements);
+uint32_t refii_bridge_texture_layers_read_checked(uint32_t entity, uint32_t known_generation,
+                                                  uint32_t* out, uint32_t capacity,
+                                                  uint32_t kind_mask, uint32_t* out_generation,
+                                                  uint64_t* out_statements);
+// - guest-captured MorphParts and PartHides (P4.3: captured on guest thread inside RebuildParts):
+void refii_bridge_morph_parts_set(uint32_t entity, const uint32_t* hashes, uint32_t count,
+                                  uint32_t built_count, uint64_t displaced_mask);
+uint32_t refii_bridge_morph_parts_read(uint32_t entity, uint32_t known_generation,
+                                       uint32_t* out_hashes, uint32_t max_hashes,
+                                       uint32_t* out_built, uint64_t* out_displaced_mask,
+                                       uint32_t* out_generation);
+void refii_bridge_part_hides_set(uint32_t entity, const RefiiPartHidePartInput* parts,
+                                 uint32_t part_count);
+void refii_bridge_part_hides_set_opacities(uint32_t entity, const uint8_t* opaque_flags,
+                                           uint32_t part_count);
+uint32_t refii_bridge_part_hides_read(uint32_t entity, uint32_t known_generation, char* out_text,
+                                      uint32_t text_capacity, uint32_t* out_generation);
+uint32_t refii_bridge_appearance_drain_dirty(RefiiAppearanceDirtyEvent* out_events,
+                                             uint32_t max_events);
+uint32_t refii_bridge_appearance_list_tracked_entities(uint32_t* out_entities,
+                                                       uint32_t max_entities);
 void refii_bridge_appearance_forget(uint32_t entity);
+void refii_bridge_appearance_clear_all(void);
 
 // THE CLASSIC PARTICLE STREAMS A TITLE STATES (src/runtime/src/core/stated_classic_particles.cpp):
 // each particle group's stream as its hook sees the guest's own writer lay it into the frame's
@@ -825,6 +871,158 @@ void refii_bridge_fx_ev_clear(void);
 uint32_t refii_bridge_fx_ev_drain(RefiiFxEvent* out_events, uint32_t max_events,
                                    float* out_points, uint32_t max_points,
                                    uint32_t* out_point_count);
+
+// Unified VFS-owned static world sparse lifecycle event bus (Stage P4).
+typedef enum RefiiStaticWorldEventKind {
+  REFII_STATIC_WORLD_NONE = 0u,
+  REFII_STATIC_WORLD_LAYER_STATE = 1u,
+  REFII_STATIC_WORLD_DEAD_ENTITY = 2u,
+  REFII_STATIC_WORLD_BECAME_DYNAMIC = 3u,
+  REFII_STATIC_WORLD_APPEARANCE = 4u,
+  REFII_STATIC_WORLD_ZONE_RESOLVED = 5u,
+  REFII_STATIC_WORLD_RESYNC_BEGIN = 6u,
+  REFII_STATIC_WORLD_RESYNC_DONE = 7u
+} RefiiStaticWorldEventKind;
+
+typedef struct RefiiStaticWorldEvent {
+  uint8_t kind;
+  uint8_t flags;
+  uint16_t reserved;
+  uint32_t entity_addr;
+  uint64_t record_uid;
+  uint32_t record_hash;
+  uint32_t param0;
+  uint32_t param1;
+  uint32_t param2;
+  uint32_t param3;
+  uint32_t param4;
+  uint64_t reserved64;
+} RefiiStaticWorldEvent;
+
+void refii_bridge_static_world_clear(void);
+void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_t count);
+int32_t refii_bridge_static_world_is_armed(void);
+uint32_t refii_bridge_static_world_owned_count(void);
+int32_t refii_bridge_static_world_should_sync_auxiliaries(uint32_t walk_serial);
+void refii_bridge_static_world_sync_deactivated_layers(const uint32_t* hashes, uint32_t count);
+void refii_bridge_static_world_sync_dead_entities(const uint64_t* uids, uint32_t count);
+int32_t refii_bridge_static_world_try_consume_stationary(
+    uint32_t record_hash,
+    uint64_t record_uid,
+    uint32_t entity_addr,
+    const uint32_t* pos_bits,
+    const uint32_t* ori_bits,
+    int32_t has_dynamic_component,
+    uint32_t highlight_rgba,
+    uint32_t alpha_bits,
+    uint32_t cam_alpha_bits,
+    uint32_t scale_bits,
+    uint32_t tint_rgba8,
+    uint32_t appearance_flags,
+    uint32_t light_zone,
+    uint32_t own_light_zone);
+uint32_t refii_bridge_static_world_drain(RefiiStaticWorldEvent* out_events, uint32_t max_events);
+
+// Unified seqlocked active-dynamic entity delta stream + inline attachments + comp-84 keys (P4.2, ABI 254+).
+typedef enum RefiiEntityDeltaKind {
+  REFII_ENTITY_DELTA_NONE = 0u,
+  REFII_ENTITY_DELTA_SPAWN = 1u,
+  REFII_ENTITY_DELTA_UPDATE = 2u,
+  REFII_ENTITY_DELTA_DESPAWN = 3u,
+  REFII_ENTITY_DELTA_RESYNC_BEGIN = 4u,
+  REFII_ENTITY_DELTA_RESYNC_DONE = 5u
+} RefiiEntityDeltaKind;
+
+enum RefiiEntityChangeMask {
+  REFII_ENTITY_CHANGE_TRANSFORM = 1u << 0,
+  REFII_ENTITY_CHANGE_MODEL = 1u << 1,
+  REFII_ENTITY_CHANGE_APPEARANCE = 1u << 2,
+  REFII_ENTITY_CHANGE_HIGHLIGHT = 1u << 3,
+  REFII_ENTITY_CHANGE_ZONE = 1u << 4,
+  REFII_ENTITY_CHANGE_STATIC_META = 1u << 5,
+  REFII_ENTITY_CHANGE_RANGE = 1u << 6
+};
+
+enum RefiiEntityStateFlags {
+  REFII_ENTITY_FLAG_INTERPOLATE = 1u << 0,
+  REFII_ENTITY_FLAG_IS_PRINCIPAL = 1u << 1,
+  REFII_ENTITY_FLAG_IS_MULTIMESH = 1u << 2,
+  REFII_ENTITY_FLAG_HAS_INTERIOR_MESH = 1u << 3,
+  REFII_ENTITY_FLAG_HAS_DRAW_RANGE = 1u << 4
+};
+
+enum RefiiEntityFrameFlags {
+  REFII_ENTITY_FRAME_TRUNCATED = 1u << 0,
+  REFII_ENTITY_FRAME_RESYNC = 1u << 1,
+  REFII_ENTITY_FRAME_UNKNOWN_VTABLES = 1u << 2
+};
+
+static const uint32_t REFII_STATED_UNCHANGED_SENTINEL = 0xFFFFFFFFu;
+
+typedef struct RefiiEntityDelta {
+  uint8_t kind;
+  uint8_t change_mask;
+  uint8_t flags;
+  uint8_t appearance_flags;
+  uint32_t entity_addr;
+  uint64_t unique_id;
+  uint32_t record_hash;
+  uint32_t model_hash;
+  uint32_t highlight_rgba;
+  uint32_t caster_flags;
+  float pos[3];
+  float ori[4];
+  float prev_pos[3];
+  float prev_ori[4];
+  float alpha;
+  float camera_alpha;
+  float scale;
+  float tint[4];
+  float draw_distance;
+  float draw_fade_factor;
+  uint32_t light_zone;
+  uint32_t own_light_zone;
+  uint32_t reserved[3];
+} RefiiEntityDelta;
+
+typedef struct RefiiAttachmentRecord {
+  uint32_t child_addr;
+  uint32_t parent_addr;
+  uint32_t dummy_index;
+  uint32_t ticket;
+  char dummy_name[64];
+  float grip_matrix[16];
+} RefiiAttachmentRecord;
+
+typedef struct RefiiEntityFrameHeader {
+  uint64_t sim_tick;
+  uint32_t guest_frame;
+  uint32_t hero_p1_addr;
+  uint32_t hero_p2_addr;
+  uint32_t hero_p1_zone;
+  uint32_t hero_p2_zone;
+  uint16_t active_dynamic_count;
+  uint16_t flags;
+} RefiiEntityFrameHeader;
+
+void refii_bridge_entities_clear(void);
+void refii_bridge_entities_notify_destroyed(uint32_t entity_addr);
+void refii_bridge_entities_begin_step(uint64_t sim_tick, uint32_t guest_frame, uint32_t hero_p1_addr,
+                                      uint32_t hero_p2_addr, uint32_t hero_p1_zone,
+                                      uint32_t hero_p2_zone, uint16_t frame_flags);
+void refii_bridge_entities_submit_dynamic(const RefiiEntityDelta* state);
+void refii_bridge_entities_submit_attachment(const RefiiAttachmentRecord* record);
+void refii_bridge_entities_submit_collected_key(uint32_t entity_addr, uint32_t mask);
+void refii_bridge_entities_end_step(void);
+uint32_t refii_bridge_entities_drain(RefiiEntityFrameHeader* out_header, RefiiEntityDelta* out_deltas,
+                                     uint32_t max_deltas);
+void refii_bridge_entities_read_header(RefiiEntityFrameHeader* out_header);
+uint32_t refii_bridge_entities_get_attachments(uint32_t known_generation, uint32_t* out_generation,
+                                               RefiiAttachmentRecord* out_records,
+                                               uint32_t max_records);
+uint32_t refii_bridge_entities_get_collected_keys(uint32_t* out_pairs, uint32_t capacity);
+void refii_bridge_entities_mark_hf_published(void);
+int32_t refii_bridge_entities_consume_hf_published(void);
 
 #ifdef __cplusplus
 }  // extern "C"

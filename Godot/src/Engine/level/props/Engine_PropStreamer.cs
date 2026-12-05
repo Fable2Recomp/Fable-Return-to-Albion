@@ -35,13 +35,6 @@ public partial class Engine_PropStreamer : Node3D
     /// </summary>
     public const string RecordsMeta = "record_hashes";
 
-    /// <summary>
-    /// Marks static placements safe for immutable Embree occluder generation: either <c>bool</c>
-    /// (<c>true</c> when every instance in the node/batch is eligible) or a <c>byte[]</c> per-instance
-    /// eligibility mask for mixed MultiMesh batches.
-    /// </summary>
-    public const string StaticOccluderEligibleMeta = "static_occluder_eligible";
-
     private const string ExactBoundsMeta = "exact_batch_bounds";
 
     /// <summary>Bounded wind-sway vertex displacement margin (metres) used instead of +64m ModelReach.</summary>
@@ -57,41 +50,6 @@ public partial class Engine_PropStreamer : Node3D
     /// <summary>Computes tight CustomAabb padding from union bounds without inflating by +64m.</summary>
     public static Aabb ComputeTightBatchBounds(Aabb unionBounds, bool swaysInWind) =>
         unionBounds.Grow(BoundsMarginFor(swaysInWind));
-
-    /// <summary>Filters a placement transform list according to an eligibility boolean or per-slot mask.</summary>
-    public static IReadOnlyList<Transform3D>? FilterOccluderPlacements(
-        IReadOnlyList<Transform3D>? placements,
-        bool? uniformEligible,
-        byte[]? perInstanceMask,
-        bool hasRecordsMeta)
-    {
-        if (perInstanceMask is not null)
-        {
-            if (placements is null || placements.Count == 0)
-            {
-                return Array.Empty<Transform3D>();
-            }
-
-            int n = Math.Min(placements.Count, perInstanceMask.Length);
-            var filtered = new List<Transform3D>(n);
-            for (int i = 0; i < n; i++)
-            {
-                if (perInstanceMask[i] != 0)
-                {
-                    filtered.Add(placements[i]);
-                }
-            }
-
-            return filtered;
-        }
-
-        if (uniformEligible.HasValue)
-        {
-            return uniformEligible.Value ? placements : Array.Empty<Transform3D>();
-        }
-
-        return hasRecordsMeta ? Array.Empty<Transform3D>() : placements;
-    }
 
     private static readonly Dictionary<string, ArrayMesh> Cache = new();
     private static readonly Dictionary<string, long> CacheAccess = new();

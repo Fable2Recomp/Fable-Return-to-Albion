@@ -4,14 +4,17 @@ using Godot;
 using Refii.Core;
 using Refii.Host;
 using Refii.Level;
+using Refii.Lighting;
+using Refii.Models;
 
 namespace Refii.Entities;
 
 /// <summary>
-/// P4A static world ownership registry (DRY across Fable 2 and Fable 3): owns stationary
-/// VFS-built region placements (<c>.save</c> / <c>.gdb</c>) and applies sparse C++
-/// <see cref="HostBridge.StaticWorldEvent"/> deltas directly to VFS single meshes, MultiMesh
-/// batch slots, highlights, and Embree occluder layers.
+/// P4 static world ownership registry (DRY across Fable 2 and Fable 3): sole owner of mounted
+/// VFS region placements (<c>.save</c> / <c>.gdb</c>), applying sparse C++
+/// <see cref="HostBridge.StaticWorldEvent"/> deltas directly to single meshes, MultiMesh batch
+/// slots (with pooled standalone swap for highlights/smooth appearance), Embree/layer visibility,
+/// zone resolution, and record-less spatial dedup (<c>HideAtPlaces</c>).
 /// </summary>
 public static class Engine_StaticWorldRegistry
 {
@@ -23,7 +26,7 @@ public static class Engine_StaticWorldRegistry
         /// <summary>Both guest and VFS track placements while validating parity.</summary>
         HybridShadowed = 1,
 
-        /// <summary>P4A active: VFS owns stationary static props; entity batches are retired.</summary>
+        /// <summary>P4 active: VFS owns stationary static props; entity batches are retired.</summary>
         HostVfsOwned = 2,
     }
 
@@ -35,6 +38,16 @@ public static class Engine_StaticWorldRegistry
         bool HiddenByGuest,
         bool BecameDynamic);
 
+    private readonly record struct RecordlessPlacement(
+        Node3D Node,
+        int MultiMeshSlot,
+        Transform3D Standing);
+
+    private readonly record struct MultiMeshProxyKey(
+        uint RecordHash,
+        ulong BatchInstanceId,
+        int MultiMeshSlot);
+
     public readonly record struct Stats(
         string LevelName,
         RegionOwnershipMode Mode,
@@ -43,7 +56,10 @@ public static class Engine_StaticWorldRegistry
         int HiddenByGuest,
         int HiddenByLayer = 0,
         int HiddenByAppearance = 0,
-        long EventsApplied = 0);
+        long EventsApplied = 0,
+        int HiddenByPlace = 0);
+
+    private const int MaxPooledStandaloneProxies = 32;
 
     private static readonly Dictionary<uint, List<StaticPropHandle>> HandlesByRecord = new();
     private static readonly Dictionary<uint, uint> LayerOfRecord = new();
@@ -57,17 +73,45 @@ public static class Engine_StaticWorldRegistry
     private static readonly HashSet<uint> CurrentlyHiddenSet = new();
     private static readonly Dictionary<uint, uint> ActiveHighlights = new();
     private static readonly Dictionary<uint, float> ActiveScales = new();
+    private static readonly Dictionary<uint, HostBridge.EntityAppearance> ActiveAppearances = new();
+
+    // MultiMesh pooled standalone swap state (active while highlighted or non-default smooth look).
+    private static readonly Dictionary<MultiMeshProxyKey, MeshInstance3D> ActiveStandaloneProxies = new();
+    private static readonly Stack<MeshInstance3D> StandaloneProxyPool = new();
+
+    // Lightweight record-less dedup (companion props / engine_level placements with no .save record).
+    private static readonly Dictionary<string, List<RecordlessPlacement>> RecordlessByModel = new();
+    private static readonly HashSet<(ulong NodeId, int MultiMeshSlot)> RecordlessHiddenSlots = new();
+    private static readonly HashSet<ulong> RecordlessHiddenSingleIds = new();
+
+    // Overflow snapshot resync bookkeeping.
+    private static readonly HashSet<uint> ResyncOldRecords = new();
+    private static readonly HashSet<uint> ResyncTouchedRecords = new();
+    private static bool _inResync;
+
+    private static StringName? _modelPathMeta;
+    private static StringName ModelPathMeta =>
+        _modelPathMeta ??= new StringName(Engine_PropStreamer.ModelPathMeta);
 
     private static string _levelName = string.Empty;
     private static int _dynamicPromotions;
     private static int _hiddenByGuest;
     private static long _eventsApplied;
 
-    /// <summary>Current static ownership mode (P4A active by default).</summary>
+    /// <summary>Current static ownership mode (P4 active by default).</summary>
     public static RegionOwnershipMode Mode { get; set; } = RegionOwnershipMode.HostVfsOwned;
 
-    /// <summary>True once P4A owns static props on the host, retiring entity batches.</summary>
+    /// <summary>True once P4 owns static props on the host, retiring entity batches.</summary>
     public static bool ShouldRetireEntityBatches => Mode == RegionOwnershipMode.HostVfsOwned;
+
+    /// <summary>True once initial native P4 static-world events have been drained/applied for this region.</summary>
+    public static bool HasDrainedInitialEvents { get; private set; }
+
+    /// <summary>Count of record-less static placements hidden by <see cref="HideAtPlaces"/>.</summary>
+    public static int HiddenByPlace => RecordlessHiddenSlots.Count;
+
+    /// <summary>Marks initial static-world event draining complete (used when no native bridge or empty level).</summary>
+    public static void MarkInitialEventsDrained() => HasDrainedInitialEvents = true;
 
     public static void BeginRegion(string levelName, RegionOwnershipMode? mode = null)
     {
@@ -81,20 +125,22 @@ public static class Engine_StaticWorldRegistry
 
     /// <summary>
     /// Indexes a mounted region's VFS <c>.save</c> placements (<c>Props</c> container only —
-    /// creatures in <c>Engine_LevelEntities</c> remain dynamic) and publishes all owned record
-    /// hashes to native <c>StaticWorldState</c>.
+    /// creatures in <c>Engine_LevelEntities</c> remain dynamic) and record-less spatial placements
+    /// on the main thread, then publishes all owned record hashes to native <c>StaticWorldState</c>.
     /// </summary>
     public static void MountRegion(string levelName, Node3D region)
     {
         BeginRegion(levelName, RegionOwnershipMode.HostVfsOwned);
         if (region is null || !GodotObject.IsInstanceValid(region))
         {
+            HasDrainedInitialEvents = true;
             return;
         }
 
         if (region.GetNodeOrNull<Node3D>(Engine_LevelProps.NodeName) is not { } props)
         {
             PublishStaticRecordsToHost();
+            HasDrainedInitialEvents = true;
             return;
         }
 
@@ -130,33 +176,65 @@ public static class Engine_StaticWorldRegistry
                 long[]? records = batched.HasMeta(Engine_PropStreamer.RecordsMeta)
                     ? batched.GetMeta(Engine_PropStreamer.RecordsMeta).AsInt64Array()
                     : null;
-                if (records is null || records.Length == 0)
+                int count = mesh.InstanceCount;
+                Transform3D[]? stated = Engine_PropShadow.StatedTransforms(mesh);
+                string batchKey = StatedModelKey(batched);
+
+                if (records is not null && records.Length > 0)
                 {
-                    continue;
+                    RegisterStaticBatch(
+                        batched,
+                        records,
+                        hash => LayerOfRecord.GetValueOrDefault(hash),
+                        stated);
                 }
 
-                Transform3D[]? stated = Engine_PropShadow.StatedTransforms(mesh);
-                RegisterStaticBatch(
-                    batched,
-                    records,
-                    hash => LayerOfRecord.GetValueOrDefault(hash),
-                    stated);
+                if (batchKey.Length != 0)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        bool hasRecord = records is not null && i < records.Length && records[i] != 0L;
+                        if (hasRecord)
+                        {
+                            continue;
+                        }
+
+                        Transform3D placed = stated is not null && (uint)i < (uint)stated.Length
+                            ? stated[i]
+                            : GetBatchInstanceTransformSafe(mesh, i);
+                        AddRecordless(batchKey, new RecordlessPlacement(batched, i, placed));
+                    }
+                }
                 continue;
             }
 
-            if (child is MeshInstance3D single && single.HasMeta(Engine_PropStreamer.RecordMeta))
+            if (child is MeshInstance3D single)
             {
-                long rawRecord = single.GetMeta(Engine_PropStreamer.RecordMeta).AsInt64();
+                long rawRecord = single.HasMeta(Engine_PropStreamer.RecordMeta)
+                    ? single.GetMeta(Engine_PropStreamer.RecordMeta).AsInt64()
+                    : 0L;
                 if (rawRecord > 0L)
                 {
                     uint hash = (uint)rawRecord;
                     RegisterStaticSingle(hash, single, LayerOfRecord.GetValueOrDefault(hash), single.Transform);
                 }
+                else
+                {
+                    string key = StatedModelKey(single);
+                    if (key.Length != 0)
+                    {
+                        AddRecordless(key, new RecordlessPlacement(single, -1, single.Transform));
+                    }
+                }
             }
         }
 
         PublishStaticRecordsToHost();
-        Refii.Level.Engine_LevelFx.MountRegion(region);
+        Engine_LevelFx.MountRegion(region);
+        if (HandlesByRecord.Count == 0)
+        {
+            HasDrainedInitialEvents = true;
+        }
     }
 
     public static void PublishStaticRecordsToHost()
@@ -238,8 +316,14 @@ public static class Engine_StaticWorldRegistry
     public static bool IsRecordHidden(uint recordHash) =>
         recordHash != 0u && CurrentlyHiddenSet.Contains(recordHash);
 
+    public static bool IsNodeHiddenByPlaceDedup(ulong instanceId) =>
+        instanceId != 0ul && RecordlessHiddenSingleIds.Contains(instanceId);
+
     public static uint GetActiveHighlight(uint recordHash) =>
         recordHash != 0u && ActiveHighlights.TryGetValue(recordHash, out uint word) ? word : 0x000000FFu;
+
+    public static bool HasRecord(uint recordHash) =>
+        recordHash != 0u && HandlesByRecord.ContainsKey(recordHash);
 
     public static bool TryGetHandle(uint recordHash, out StaticPropHandle handle)
     {
@@ -265,9 +349,120 @@ public static class Engine_StaticWorldRegistry
         return false;
     }
 
+    /// <summary>Normalizes a model resource path into its lower-case file stem (no extension).</summary>
+    public static string ModelKey(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return string.Empty;
+        }
+
+        string name = path.Replace('\\', '/');
+        int slash = name.LastIndexOf('/');
+        if (slash >= 0)
+        {
+            name = name[(slash + 1)..];
+        }
+
+        int dot = name.LastIndexOf('.');
+        if (dot > 0)
+        {
+            name = name[..dot];
+        }
+
+        return name.ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Hides record-less static placements (companion sub-parts or <c>engine_level</c> placements)
+    /// that share a drawn entity's model key and world origin within <paramref name="tolerance"/> metres.
+    /// </summary>
+    public static int HideAtPlaces(IReadOnlyList<(string ModelKey, Vector3 Origin)> drawn, float tolerance = 0.75f)
+    {
+        if (drawn.Count == 0 || RecordlessByModel.Count == 0)
+        {
+            return 0;
+        }
+
+        int newlyHidden = 0;
+        float limit = tolerance * tolerance;
+        for (int d = 0; d < drawn.Count; d++)
+        {
+            (string key, Vector3 origin) = drawn[d];
+            if (!RecordlessByModel.TryGetValue(key, out List<RecordlessPlacement>? placements))
+            {
+                continue;
+            }
+
+            for (int i = 0; i < placements.Count; i++)
+            {
+                RecordlessPlacement p = placements[i];
+                if (!GodotObject.IsInstanceValid(p.Node) || !p.Node.IsInsideTree())
+                {
+                    continue;
+                }
+
+                ulong nodeId = p.Node.GetInstanceId();
+                var slotKey = (nodeId, p.MultiMeshSlot);
+                if (RecordlessHiddenSlots.Contains(slotKey))
+                {
+                    continue;
+                }
+
+                Vector3 at = p.MultiMeshSlot < 0
+                    ? p.Node.GlobalTransform.Origin
+                    : (p.Node.GlobalTransform * p.Standing).Origin;
+                if (at.DistanceSquaredTo(origin) > limit)
+                {
+                    continue;
+                }
+
+                RecordlessHiddenSlots.Add(slotKey);
+                if (p.MultiMeshSlot < 0)
+                {
+                    RecordlessHiddenSingleIds.Add(nodeId);
+                    p.Node.Visible = false;
+                }
+                else if (p.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
+                         p.MultiMeshSlot < mesh.InstanceCount)
+                {
+                    Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                    Engine_PropShadow.SetInstanceTransform(
+                        mesh,
+                        p.MultiMeshSlot,
+                        new Transform3D(new Basis(Vector3.Zero, Vector3.Zero, Vector3.Zero), p.Standing.Origin));
+                }
+
+                newlyHidden++;
+            }
+        }
+
+        return newlyHidden;
+    }
+
+    /// <summary>Unpacks C++ <c>RefiiPackTintRgba8</c> + float bit lanes into <see cref="HostBridge.EntityAppearance"/>.</summary>
+    public static HostBridge.EntityAppearance UnpackStaticAppearance(
+        byte flags, uint alphaBits, uint camAlphaBits, uint scaleBits, uint tintRgba8)
+    {
+        float alpha = BitConverter.Int32BitsToSingle(unchecked((int)alphaBits));
+        float camAlpha = BitConverter.Int32BitsToSingle(unchecked((int)camAlphaBits));
+        float scale = BitConverter.Int32BitsToSingle(unchecked((int)scaleBits));
+        if (!float.IsFinite(alpha)) alpha = 1f;
+        if (!float.IsFinite(camAlpha)) camAlpha = 1f;
+        if (!float.IsFinite(scale) || scale <= 0f) scale = 1f;
+
+        var tint = new Vector4(
+            (tintRgba8 & 0xFFu) / 255f,
+            ((tintRgba8 >> 8) & 0xFFu) / 255f,
+            ((tintRgba8 >> 16) & 0xFFu) / 255f,
+            ((tintRgba8 >> 24) & 0xFFu) / 255f);
+        return new HostBridge.EntityAppearance(alpha, camAlpha, scale, tint, flags);
+    }
+
     /// <summary>Applies all queued sparse lifecycle events drained from C++ <c>StaticWorldState</c>.</summary>
     public static int ApplyEvents(ReadOnlySpan<HostBridge.StaticWorldEvent> events)
     {
+        HasDrainedInitialEvents = true;
         int applied = 0;
         for (int i = 0; i < events.Length; i++)
         {
@@ -284,6 +479,7 @@ public static class Engine_StaticWorldRegistry
                     uint rec = ResolveRecordHash(ev.RecordHash, ev.RecordUid);
                     if (rec != 0u)
                     {
+                        if (_inResync) ResyncTouchedRecords.Add(rec);
                         if (ev.Flags != 0)
                         {
                             NotifyDeadEntityAdded(rec);
@@ -302,6 +498,7 @@ public static class Engine_StaticWorldRegistry
                     uint rec = ResolveRecordHash(ev.RecordHash, ev.RecordUid);
                     if (rec != 0u)
                     {
+                        if (_inResync) ResyncTouchedRecords.Add(rec);
                         NotifyEntityBecameDynamic(rec);
                         applied++;
                     }
@@ -313,11 +510,33 @@ public static class Engine_StaticWorldRegistry
                     uint rec = ResolveRecordHash(ev.RecordHash, ev.RecordUid);
                     if (rec != 0u)
                     {
-                        ApplyStaticAppearance(rec, ev.Flags, ev.Param0, ev.Param1, ev.Param2);
+                        if (_inResync) ResyncTouchedRecords.Add(rec);
+                        ApplyStaticAppearance(rec, ev.Flags, ev.Param0, ev.Param1, ev.Param2, ev.Param3, ev.Param4);
                         applied++;
                     }
                     break;
                 }
+
+                case HostBridge.StaticWorldEventKind.StaticZoneResolved:
+                {
+                    uint rec = ResolveRecordHash(ev.RecordHash, ev.RecordUid);
+                    if (rec != 0u)
+                    {
+                        ApplyStaticZoneResolved(rec, ev.EntityAddr, ev.Param0, ev.Param1);
+                        applied++;
+                    }
+                    break;
+                }
+
+                case HostBridge.StaticWorldEventKind.ResyncBegin:
+                    BeginOverflowResync();
+                    applied++;
+                    break;
+
+                case HostBridge.StaticWorldEventKind.ResyncDone:
+                    EndOverflowResync();
+                    applied++;
+                    break;
             }
         }
 
@@ -325,7 +544,79 @@ public static class Engine_StaticWorldRegistry
         return applied;
     }
 
-    /// <summary>Sparse P4A callback when a quest or combat event destroys/removes a <c>.save</c> record.</summary>
+    private static void BeginOverflowResync()
+    {
+        _inResync = true;
+        ResyncOldRecords.Clear();
+        ResyncTouchedRecords.Clear();
+
+        foreach (uint r in HiddenByLayerSet) ResyncOldRecords.Add(r);
+        foreach (uint r in HiddenAsDestroyedSet) ResyncOldRecords.Add(r);
+        foreach (uint r in HiddenByAppearanceSet) ResyncOldRecords.Add(r);
+        foreach (uint r in ActiveHighlights.Keys) ResyncOldRecords.Add(r);
+        foreach (uint r in ActiveScales.Keys) ResyncOldRecords.Add(r);
+        foreach (uint r in ActiveAppearances.Keys) ResyncOldRecords.Add(r);
+
+        HiddenByLayerSet.Clear();
+        HiddenAsDestroyedSet.Clear();
+        HiddenByAppearanceSet.Clear();
+        ActiveHighlights.Clear();
+        ActiveScales.Clear();
+        ActiveAppearances.Clear();
+        _hiddenByGuest = 0;
+    }
+
+    private static void EndOverflowResync()
+    {
+        if (!_inResync)
+        {
+            return;
+        }
+
+        _inResync = false;
+        foreach (uint rec in ResyncOldRecords)
+        {
+            if (ResyncTouchedRecords.Contains(rec))
+            {
+                continue;
+            }
+
+            UpdateHandleFlags(rec, hiddenByGuest: false, becameDynamic: null);
+            SyncRecordVisibility(rec);
+            SyncRecordAppearanceAndHighlight(rec);
+        }
+
+        foreach (uint rec in ResyncTouchedRecords)
+        {
+            SyncRecordVisibility(rec);
+            SyncRecordAppearanceAndHighlight(rec);
+        }
+
+        ResyncOldRecords.Clear();
+        ResyncTouchedRecords.Clear();
+    }
+
+    private static void ApplyStaticZoneResolved(uint recordHash, uint entityAddr, uint lightZone, uint ownLightZone)
+    {
+        Engine_ClassicZones.NoteStaticZone(recordHash, entityAddr, lightZone, ownLightZone);
+        if (!HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
+        {
+            return;
+        }
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            StaticPropHandle h = list[i];
+            if (h.MultiMeshSlot >= 0 || h.Node is not GeometryInstance3D geom || !GodotObject.IsInstanceValid(geom))
+            {
+                continue;
+            }
+
+            Engine_LightZones.ApplyPropZone(geom, recordHash, entityAddr, lightZone);
+        }
+    }
+
+    /// <summary>Sparse P4 callback when a quest or combat event destroys/removes a <c>.save</c> record.</summary>
     public static bool NotifyDeadEntityAdded(uint recordHash)
     {
         if (recordHash == 0u || !HandlesByRecord.ContainsKey(recordHash))
@@ -337,13 +628,16 @@ public static class Engine_StaticWorldRegistry
         {
             _hiddenByGuest++;
             UpdateHandleFlags(recordHash, hiddenByGuest: true, becameDynamic: null);
-            SyncRecordVisibility(recordHash);
+            if (!_inResync)
+            {
+                SyncRecordVisibility(recordHash);
+            }
         }
 
         return true;
     }
 
-    /// <summary>Sparse P4A callback when a layer reset restores a previously destroyed <c>.save</c> record.</summary>
+    /// <summary>Sparse P4 callback when a layer reset restores a previously destroyed <c>.save</c> record.</summary>
     public static bool NotifyDeadEntityRestored(uint recordHash)
     {
         if (recordHash == 0u || !HandlesByRecord.ContainsKey(recordHash))
@@ -358,13 +652,16 @@ public static class Engine_StaticWorldRegistry
                 _hiddenByGuest--;
             }
             UpdateHandleFlags(recordHash, hiddenByGuest: false, becameDynamic: null);
-            SyncRecordVisibility(recordHash);
+            if (!_inResync)
+            {
+                SyncRecordVisibility(recordHash);
+            }
         }
 
         return true;
     }
 
-    /// <summary>Sparse P4A callback when a stationary prop turns physics/interactive and leaves static VFS ownership.</summary>
+    /// <summary>Sparse P4 callback when a stationary prop turns physics/interactive and leaves static VFS ownership.</summary>
     public static bool NotifyEntityBecameDynamic(uint recordHash)
     {
         if (recordHash == 0u || !HandlesByRecord.ContainsKey(recordHash))
@@ -376,8 +673,28 @@ public static class Engine_StaticWorldRegistry
         {
             _dynamicPromotions++;
             UpdateHandleFlags(recordHash, hiddenByGuest: null, becameDynamic: true);
-            ApplyHighlightToRecord(recordHash, highlighted: false, 0x000000FFu);
-            SyncRecordVisibility(recordHash);
+            ActiveHighlights.Remove(recordHash);
+            ActiveAppearances.Remove(recordHash);
+            if (HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    StaticPropHandle h = list[i];
+                    if (h.MultiMeshSlot < 0 && h.Node is not null && GodotObject.IsInstanceValid(h.Node))
+                    {
+                        Engine_StaticHiZCuller.UnregisterNode(h.Node);
+                        if (h.Node is GeometryInstance3D gi)
+                        {
+                            Engine_ClassicCasters.SetHiZSuppressed(gi, false);
+                        }
+                    }
+                }
+            }
+            if (!_inResync)
+            {
+                SyncRecordVisibility(recordHash);
+                SyncRecordAppearanceAndHighlight(recordHash);
+            }
         }
 
         return true;
@@ -399,6 +716,7 @@ public static class Engine_StaticWorldRegistry
         for (int i = 0; i < recs.Count; i++)
         {
             uint rec = recs[i];
+            if (_inResync) ResyncTouchedRecords.Add(rec);
             if (active)
             {
                 HiddenByLayerSet.Remove(rec);
@@ -407,8 +725,125 @@ public static class Engine_StaticWorldRegistry
             {
                 HiddenByLayerSet.Add(rec);
             }
-            SyncRecordVisibility(rec);
+            if (!_inResync)
+            {
+                SyncRecordVisibility(rec);
+            }
         }
+    }
+
+    /// <summary>Returns the model keys associated with static handles of <paramref name="record"/>.</summary>
+    public static List<string> ModelsOfRecord(uint record)
+    {
+        var keys = new List<string>();
+        if (HandlesByRecord.TryGetValue(record, out List<StaticPropHandle>? list))
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                StaticPropHandle h = list[i];
+                keys.Add(h.Node is not null && GodotObject.IsInstanceValid(h.Node) ? StatedModelKey(h.Node) : "?");
+            }
+        }
+        return keys;
+    }
+
+    /// <summary>Diagnostic query replacing <c>Engine_StaticTwins.DescribeByModel</c>.</summary>
+    public static List<Dictionary<string, object?>> DescribeByModel(
+        string needle, IReadOnlyList<(string ModelKey, Vector3 Origin)>? drawnPlaces = null)
+    {
+        var rows = new List<Dictionary<string, object?>>();
+        string want = needle.ToLowerInvariant();
+        foreach ((uint recordHash, List<StaticPropHandle> list) in HandlesByRecord)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                StaticPropHandle h = list[i];
+                if (h.Node is null || !GodotObject.IsInstanceValid(h.Node))
+                {
+                    continue;
+                }
+
+                string key = StatedModelKey(h.Node);
+                if (!key.Contains(want, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                AddDiagnosticRow(rows, key, h.Node, h.MultiMeshSlot, h.Standing, recordHash, drawnPlaces);
+            }
+        }
+
+        foreach ((string key, List<RecordlessPlacement> placements) in RecordlessByModel)
+        {
+            if (!key.Contains(want, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            for (int i = 0; i < placements.Count; i++)
+            {
+                RecordlessPlacement p = placements[i];
+                if (!GodotObject.IsInstanceValid(p.Node))
+                {
+                    continue;
+                }
+
+                AddDiagnosticRow(rows, key, p.Node, p.MultiMeshSlot, p.Standing, 0u, drawnPlaces);
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>Diagnostic census replacing <c>Engine_StaticTwins.DrawnTwins</c>.</summary>
+    public static List<(string Model, Vector3 At, uint Record, bool Adopted, string Node)> DrawnStaticNodes()
+    {
+        var rows = new List<(string, Vector3, uint, bool, string)>();
+        foreach ((uint recordHash, List<StaticPropHandle> list) in HandlesByRecord)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                StaticPropHandle h = list[i];
+                if (h.Node is null || !GodotObject.IsInstanceValid(h.Node) || !h.Node.IsInsideTree())
+                {
+                    continue;
+                }
+
+                if (!IsPlacementDrawn(h.Node, h.MultiMeshSlot))
+                {
+                    continue;
+                }
+
+                Vector3 at = h.MultiMeshSlot < 0
+                    ? h.Node.GlobalTransform.Origin
+                    : (h.Node.GlobalTransform * h.Standing).Origin;
+                rows.Add((StatedModelKey(h.Node), at, recordHash, false, h.Node.Name.ToString()));
+            }
+        }
+
+        foreach ((string key, List<RecordlessPlacement> placements) in RecordlessByModel)
+        {
+            for (int i = 0; i < placements.Count; i++)
+            {
+                RecordlessPlacement p = placements[i];
+                if (!GodotObject.IsInstanceValid(p.Node) || !p.Node.IsInsideTree())
+                {
+                    continue;
+                }
+
+                if (!IsPlacementDrawn(p.Node, p.MultiMeshSlot))
+                {
+                    continue;
+                }
+
+                Vector3 at = p.MultiMeshSlot < 0
+                    ? p.Node.GlobalTransform.Origin
+                    : (p.Node.GlobalTransform * p.Standing).Origin;
+                rows.Add((key, at, 0u, false, p.Node.Name.ToString()));
+            }
+        }
+
+        return rows;
     }
 
     public static Stats GetStats() =>
@@ -420,12 +855,14 @@ public static class Engine_StaticWorldRegistry
             _hiddenByGuest,
             HiddenByLayerSet.Count,
             HiddenByAppearanceSet.Count,
-            _eventsApplied);
+            _eventsApplied,
+            RecordlessHiddenSlots.Count);
 
     public static void Clear() => Clear(clearNativeState: true);
 
     private static void Clear(bool clearNativeState)
     {
+        ReleaseAllStandaloneProxies();
         HandlesByRecord.Clear();
         LayerOfRecord.Clear();
         RecordsByLayer.Clear();
@@ -437,21 +874,50 @@ public static class Engine_StaticWorldRegistry
         CurrentlyHiddenSet.Clear();
         ActiveHighlights.Clear();
         ActiveScales.Clear();
+        ActiveAppearances.Clear();
+        RecordlessByModel.Clear();
+        RecordlessHiddenSlots.Clear();
+        RecordlessHiddenSingleIds.Clear();
+        ResyncOldRecords.Clear();
+        ResyncTouchedRecords.Clear();
+        _inResync = false;
         _levelName = string.Empty;
         _dynamicPromotions = 0;
         _hiddenByGuest = 0;
         _eventsApplied = 0;
+        HasDrainedInitialEvents = false;
         if (clearNativeState && !Engine_AppRoot.IsTestHost)
         {
             HostBridge.ClearStaticWorldState();
         }
-        Refii.Level.Engine_LevelFx.ClearLevelFx();
+        Engine_LevelFx.ClearLevelFx();
     }
 
     private static uint ResolveRecordHash(uint explicitHash, ulong recordUid) =>
         explicitHash != 0u
             ? explicitHash
             : (recordUid != 0ul && recordUid <= uint.MaxValue ? (uint)recordUid : 0u);
+
+    private static string StatedModelKey(Node3D node) =>
+        node.HasMeta(ModelPathMeta) ? ModelKey(node.GetMeta(ModelPathMeta).AsString()) : string.Empty;
+
+    private static Transform3D GetBatchInstanceTransformSafe(MultiMesh mesh, int index)
+    {
+        long from = Engine_ServerSyncs.Begin();
+        Transform3D t = mesh.GetInstanceTransform(index);
+        Engine_ServerSyncs.End(Engine_ServerSyncs.Site.MultimeshTransform, from);
+        return t;
+    }
+
+    private static void AddRecordless(string key, RecordlessPlacement placement)
+    {
+        if (!RecordlessByModel.TryGetValue(key, out List<RecordlessPlacement>? list))
+        {
+            list = new List<RecordlessPlacement>(1);
+            RecordlessByModel[key] = list;
+        }
+        list.Add(placement);
+    }
 
     private static void AddHandle(uint recordHash, StaticPropHandle handle, uint layerHash)
     {
@@ -496,19 +962,18 @@ public static class Engine_StaticWorldRegistry
     }
 
     private static void ApplyStaticAppearance(
-        uint recordHash, byte appearanceFlags, uint highlightRgba, uint alphaBits, uint scaleBits)
+        uint recordHash, byte appearanceFlags, uint highlightRgba, uint alphaBits, uint scaleBits,
+        uint camAlphaBits, uint tintRgba8)
     {
         if (!HandlesByRecord.ContainsKey(recordHash))
         {
             return;
         }
 
-        bool drawable = (appearanceFlags & HostBridge.EntityAppearance.DrawableFlag) != 0u;
-        float alpha = BitConverter.Int32BitsToSingle(unchecked((int)alphaBits));
-        float scale = BitConverter.Int32BitsToSingle(unchecked((int)scaleBits));
-        bool visibleByAppearance = drawable && float.IsFinite(alpha) && alpha > 1e-4f;
+        HostBridge.EntityAppearance look = UnpackStaticAppearance(
+            appearanceFlags, alphaBits, camAlphaBits, scaleBits, tintRgba8);
 
-        if (visibleByAppearance)
+        if (look.Drawn(principal: false))
         {
             HiddenByAppearanceSet.Remove(recordHash);
         }
@@ -517,66 +982,57 @@ public static class Engine_StaticWorldRegistry
             HiddenByAppearanceSet.Add(recordHash);
         }
 
-        if (float.IsFinite(scale) && scale > 0f && Math.Abs(scale - 1f) > 1e-4f)
+        if (look.Scale > 0f && Math.Abs(look.Scale - 1f) > 1e-4f)
         {
-            ActiveScales[recordHash] = scale;
+            ActiveScales[recordHash] = look.Scale;
         }
         else
         {
             ActiveScales.Remove(recordHash);
         }
 
-        SyncRecordVisibility(recordHash);
-        if (!CurrentlyHiddenSet.Contains(recordHash))
+        if (look.IsConstructed)
         {
-            ApplyScaleToRecord(recordHash);
+            ActiveAppearances.Remove(recordHash);
+        }
+        else
+        {
+            ActiveAppearances[recordHash] = look;
         }
 
-        bool lit = !CurrentlyHiddenSet.Contains(recordHash) && highlightRgba != 0u && highlightRgba != 0x000000FFu;
-        ApplyHighlightToRecord(recordHash, lit, highlightRgba);
-    }
-
-    private static void ApplyHighlightToRecord(uint recordHash, bool highlighted, uint highlightWord)
-    {
-        if (highlighted)
+        bool lit = highlightRgba != 0u && highlightRgba != 0x000000FFu;
+        if (lit)
         {
-            ActiveHighlights[recordHash] = highlightWord;
+            ActiveHighlights[recordHash] = highlightRgba;
         }
         else
         {
             ActiveHighlights.Remove(recordHash);
         }
 
-        if (!HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
+        if (!_inResync)
         {
-            return;
-        }
-
-        Color colour = UnpackHighlightColor(highlightWord);
-        for (int i = 0; i < list.Count; i++)
-        {
-            StaticPropHandle h = list[i];
-            if (h.MultiMeshSlot >= 0 || h.Node is null || !GodotObject.IsInstanceValid(h.Node))
-            {
-                continue;
-            }
-
-            Engine_EntityHighlight.Apply(h.Node, highlighted, colour, highlightWord);
+            SyncRecordVisibility(recordHash);
+            SyncRecordAppearanceAndHighlight(recordHash);
         }
     }
 
-    private static Color UnpackHighlightColor(uint highlight) =>
-        Color.Color8((byte)(highlight >> 8), (byte)(highlight >> 16), (byte)(highlight >> 24), (byte)highlight);
-
-    private static void ApplyScaleToRecord(uint recordHash)
+    private static void SyncRecordAppearanceAndHighlight(uint recordHash)
     {
         if (!HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
         {
             return;
         }
 
+        bool hidden = CurrentlyHiddenSet.Contains(recordHash);
+        HostBridge.EntityAppearance look = ActiveAppearances.GetValueOrDefault(
+            recordHash, HostBridge.EntityAppearance.Constructed);
+        uint highlightWord = ActiveHighlights.GetValueOrDefault(recordHash, 0x000000FFu);
+        bool lit = !hidden && highlightWord != 0u && highlightWord != 0x000000FFu;
+        Color colour = UnpackHighlightColor(highlightWord);
         float scale = ActiveScales.GetValueOrDefault(recordHash, 1f);
         Vector3 scaleVec = new(scale, scale, scale);
+
         for (int i = 0; i < list.Count; i++)
         {
             StaticPropHandle h = list[i];
@@ -588,20 +1044,208 @@ public static class Engine_StaticWorldRegistry
             Transform3D target = Math.Abs(scale - 1f) <= 1e-4f
                 ? h.Standing
                 : new Transform3D(h.Standing.Basis.Scaled(scaleVec), h.Standing.Origin);
+
             if (h.MultiMeshSlot < 0)
             {
-                if (!h.Node.Transform.IsEqualApprox(target))
+                if (!hidden && !h.Node.Transform.IsEqualApprox(target))
                 {
                     h.Node.Transform = target;
+                    if (h.Node is MeshInstance3D scaledSingle && scaledSingle.Mesh is { } scaledMesh)
+                    {
+                        Transform3D worldXform = scaledSingle.IsInsideTree() ? scaledSingle.GlobalTransform : scaledSingle.Transform;
+                        Engine_StaticHiZCuller.UpdateNodeBounds(scaledSingle, worldXform * scaledMesh.GetAabb());
+                    }
                 }
+
+                if (h.Node is MeshInstance3D single)
+                {
+                    Engine_EntityAppearance.Apply(single, look, principal: false);
+                    Engine_EntityHighlight.Apply(single, lit, colour, lit ? highlightWord : 0x000000FFu);
+                    EnforceSingleVisibility(single, hidden);
+                }
+                continue;
             }
-            else if (h.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
+
+            if (h.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
                 h.MultiMeshSlot < mesh.InstanceCount)
             {
-                Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
-                Engine_PropShadow.SetInstanceTransform(mesh, h.MultiMeshSlot, target);
-                Engine_LevelProps.CoverInstance(mesh, target);
+                var proxyKey = new MultiMeshProxyKey(recordHash, batched.GetInstanceId(), h.MultiMeshSlot);
+                bool wantsStandalone = !hidden && (lit || !look.IsConstructed) && mesh.Mesh is not null;
+                if (wantsStandalone)
+                {
+                    MeshInstance3D? proxy = AcquireOrUpdateStandaloneProxy(
+                        proxyKey, batched, target, look, lit, colour, highlightWord);
+                    if (proxy is not null && !Engine_CullingAudit.FreezeFreeCamActive)
+                    {
+                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                        Engine_PropShadow.SetInstanceTransform(
+                            mesh,
+                            h.MultiMeshSlot,
+                            new Transform3D(new Basis(Vector3.Zero, Vector3.Zero, Vector3.Zero), h.Standing.Origin));
+                    }
+                }
+                else
+                {
+                    ReleaseStandaloneProxy(proxyKey);
+                    if (!Engine_CullingAudit.FreezeFreeCamActive)
+                    {
+                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                        if (hidden)
+                        {
+                            Engine_PropShadow.SetInstanceTransform(
+                                mesh,
+                                h.MultiMeshSlot,
+                                new Transform3D(new Basis(Vector3.Zero, Vector3.Zero, Vector3.Zero), h.Standing.Origin));
+                        }
+                        else
+                        {
+                            Engine_PropShadow.SetInstanceTransform(mesh, h.MultiMeshSlot, target);
+                            Engine_LevelProps.CoverInstance(mesh, target);
+                            if (mesh.CustomAabb.Size.LengthSquared() > 1e-4f)
+                            {
+                                Transform3D worldXform = batched.IsInsideTree() ? batched.GlobalTransform : batched.Transform;
+                                Engine_StaticHiZCuller.UpdateNodeBounds(batched, worldXform * mesh.CustomAabb);
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    private static MeshInstance3D? AcquireOrUpdateStandaloneProxy(
+        MultiMeshProxyKey key,
+        MultiMeshInstance3D batched,
+        Transform3D localTarget,
+        in HostBridge.EntityAppearance look,
+        bool lit,
+        Color colour,
+        uint highlightWord)
+    {
+        if (batched.Multimesh?.Mesh is not { } batchMesh)
+        {
+            return null;
+        }
+
+        if (!ActiveStandaloneProxies.TryGetValue(key, out MeshInstance3D? proxy) ||
+            !GodotObject.IsInstanceValid(proxy))
+        {
+            proxy = PopPooledStandaloneProxy();
+            proxy.Name = $"StaticSwap_{key.RecordHash:X8}_{key.MultiMeshSlot}";
+            Node? parent = batched.GetParent();
+            if (parent is not null && GodotObject.IsInstanceValid(parent))
+            {
+                parent.AddChild(proxy);
+            }
+            ActiveStandaloneProxies[key] = proxy;
+            Engine_StaticHiZCuller.InvalidateProxyCache(batched);
+        }
+
+        if (!ReferenceEquals(proxy.Mesh, batchMesh))
+        {
+            proxy.Mesh = batchMesh;
+        }
+
+        proxy.Layers = batched.Layers;
+        proxy.CastShadow = batched.CastShadow;
+        proxy.MaterialOverride = batched.MaterialOverride;
+        proxy.GIMode = batched.GIMode;
+        Transform3D desiredTransform = batched.Transform * localTarget;
+        if (!proxy.Transform.IsEqualApprox(desiredTransform))
+        {
+            proxy.Transform = desiredTransform;
+        }
+
+        Engine_EntityAppearance.Apply(proxy, look, principal: false);
+        Engine_EntityHighlight.Apply(proxy, lit, colour, lit ? highlightWord : 0x000000FFu);
+        return proxy;
+    }
+
+    private static MeshInstance3D PopPooledStandaloneProxy()
+    {
+        while (StandaloneProxyPool.Count > 0)
+        {
+            MeshInstance3D pooled = StandaloneProxyPool.Pop();
+            if (GodotObject.IsInstanceValid(pooled))
+            {
+                pooled.Visible = true;
+                return pooled;
+            }
+        }
+
+        return new MeshInstance3D();
+    }
+
+    private static void ReleaseStandaloneProxy(MultiMeshProxyKey key)
+    {
+        if (!ActiveStandaloneProxies.Remove(key, out MeshInstance3D? proxy) ||
+            !GodotObject.IsInstanceValid(proxy))
+        {
+            return;
+        }
+
+        Engine_EntityHighlight.Apply(proxy, false, default, 0x000000FFu);
+        Engine_EntityAppearance.Forget(proxy);
+        proxy.Visible = false;
+        proxy.Mesh = null;
+        proxy.MaterialOverride = null;
+        proxy.GetParent()?.RemoveChild(proxy);
+
+        if (StandaloneProxyPool.Count < MaxPooledStandaloneProxies)
+        {
+            StandaloneProxyPool.Push(proxy);
+        }
+        else
+        {
+            proxy.QueueFree();
+        }
+    }
+
+    private static void ReleaseAllStandaloneProxies()
+    {
+        foreach (MeshInstance3D proxy in ActiveStandaloneProxies.Values)
+        {
+            if (GodotObject.IsInstanceValid(proxy))
+            {
+                Engine_EntityHighlight.Apply(proxy, false, default, 0x000000FFu);
+                Engine_EntityAppearance.Forget(proxy);
+                proxy.QueueFree();
+            }
+        }
+        ActiveStandaloneProxies.Clear();
+
+        while (StandaloneProxyPool.Count > 0)
+        {
+            MeshInstance3D pooled = StandaloneProxyPool.Pop();
+            if (GodotObject.IsInstanceValid(pooled))
+            {
+                pooled.QueueFree();
+            }
+        }
+    }
+
+    private static Color UnpackHighlightColor(uint highlight) =>
+        Color.Color8((byte)(highlight >> 8), (byte)(highlight >> 16), (byte)(highlight >> 24), (byte)highlight);
+
+    private static void EnforceSingleVisibility(MeshInstance3D single, bool recordHidden)
+    {
+        if (recordHidden)
+        {
+            Engine_ClassicCasters.SetHiZSuppressed(single, false);
+        }
+        ulong id = single.GetInstanceId();
+        bool allowShow = !recordHidden &&
+            !Engine_StaticHiZCuller.IsHiddenByHiZ(id) &&
+            !Engine_CullingAudit.IsNodeFrozenHidden(id) &&
+            !RecordlessHiddenSingleIds.Contains(id);
+        if (single.Visible != allowShow)
+        {
+            single.Visible = allowShow;
+        }
+
+        if (allowShow && single.GetParent() is Engine_PropStreamer streamer)
+        {
+            streamer.EnsureStreamed(single);
         }
     }
 
@@ -619,7 +1263,8 @@ public static class Engine_StaticWorldRegistry
         {
             return;
         }
-        Refii.Level.Engine_LevelFx.SyncRecordVisibility(recordHash, shouldHide);
+
+        Engine_LevelFx.SyncRecordVisibility(recordHash, shouldHide);
         if (!HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
         {
             return;
@@ -637,15 +1282,18 @@ public static class Engine_StaticWorldRegistry
 
             if (h.MultiMeshSlot < 0)
             {
-                ulong id = h.Node.GetInstanceId();
-                bool allowShow = !shouldHide &&
-                    !Refii.Level.Engine_StaticHiZCuller.IsHiddenByHiZ(id) &&
-                    !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(id);
-                h.Node.Visible = allowShow;
-                if (allowShow && h.Node is MeshInstance3D single &&
-                    single.GetParent() is Engine_PropStreamer streamer)
+                if (h.Node is MeshInstance3D single)
                 {
-                    streamer.EnsureStreamed(single);
+                    EnforceSingleVisibility(single, shouldHide);
+                }
+                else
+                {
+                    ulong id = h.Node.GetInstanceId();
+                    bool allowShow = !shouldHide &&
+                        !Engine_StaticHiZCuller.IsHiddenByHiZ(id) &&
+                        !Engine_CullingAudit.IsNodeFrozenHidden(id) &&
+                        !RecordlessHiddenSingleIds.Contains(id);
+                    h.Node.Visible = allowShow;
                 }
                 continue;
             }
@@ -653,23 +1301,89 @@ public static class Engine_StaticWorldRegistry
             if (h.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
                 h.MultiMeshSlot < mesh.InstanceCount)
             {
-                Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                var proxyKey = new MultiMeshProxyKey(recordHash, batched.GetInstanceId(), h.MultiMeshSlot);
                 if (shouldHide)
                 {
-                    Engine_PropShadow.SetInstanceTransform(
-                        mesh,
-                        h.MultiMeshSlot,
-                        new Transform3D(new Basis(Vector3.Zero, Vector3.Zero, Vector3.Zero), h.Standing.Origin));
+                    ReleaseStandaloneProxy(proxyKey);
+                    if (!Engine_CullingAudit.FreezeFreeCamActive)
+                    {
+                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                        Engine_PropShadow.SetInstanceTransform(
+                            mesh,
+                            h.MultiMeshSlot,
+                            new Transform3D(new Basis(Vector3.Zero, Vector3.Zero, Vector3.Zero), h.Standing.Origin));
+                    }
                 }
-                else
+                else if (!ActiveStandaloneProxies.ContainsKey(proxyKey) && !Engine_CullingAudit.FreezeFreeCamActive)
                 {
                     Transform3D restored = Math.Abs(scale - 1f) <= 1e-4f
                         ? h.Standing
                         : new Transform3D(h.Standing.Basis.Scaled(scaleVec), h.Standing.Origin);
+                    Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
                     Engine_PropShadow.SetInstanceTransform(mesh, h.MultiMeshSlot, restored);
                     Engine_LevelProps.CoverInstance(mesh, restored);
+                    if (mesh.CustomAabb.Size.LengthSquared() > 1e-4f)
+                    {
+                        Transform3D worldXform = batched.IsInsideTree() ? batched.GlobalTransform : batched.Transform;
+                        Engine_StaticHiZCuller.UpdateNodeBounds(batched, worldXform * mesh.CustomAabb);
+                    }
                 }
             }
         }
+    }
+
+    private static bool IsPlacementDrawn(Node3D node, int multiMeshSlot)
+    {
+        if (multiMeshSlot < 0)
+        {
+            return node.Visible;
+        }
+
+        return node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
+               multiMeshSlot < mesh.InstanceCount &&
+               GetBatchInstanceTransformSafe(mesh, multiMeshSlot).Basis.X.LengthSquared() > 1e-12f;
+    }
+
+    private static void AddDiagnosticRow(
+        List<Dictionary<string, object?>> rows,
+        string modelKey,
+        Node3D node,
+        int multiMeshSlot,
+        Transform3D standing,
+        uint recordHash,
+        IReadOnlyList<(string ModelKey, Vector3 Origin)>? drawnPlaces)
+    {
+        bool drawn = IsPlacementDrawn(node, multiMeshSlot);
+        Vector3 at = multiMeshSlot < 0
+            ? node.GlobalTransform.Origin
+            : (node.GlobalTransform * standing).Origin;
+
+        float nearest = float.PositiveInfinity;
+        if (drawnPlaces is not null)
+        {
+            for (int d = 0; d < drawnPlaces.Count; d++)
+            {
+                if (drawnPlaces[d].ModelKey == modelKey)
+                {
+                    nearest = Math.Min(nearest, at.DistanceTo(drawnPlaces[d].Origin));
+                }
+            }
+        }
+
+        ulong nodeId = node.GetInstanceId();
+        rows.Add(new Dictionary<string, object?>
+        {
+            ["model"] = modelKey,
+            ["node"] = node.Name.ToString(),
+            ["insideTree"] = node.IsInsideTree(),
+            ["nearestDrawn"] = float.IsInfinity(nearest) ? null : $"{nearest:F3}",
+            ["instance"] = multiMeshSlot,
+            ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
+            ["drawn"] = drawn,
+            ["record"] = recordHash == 0u ? null : $"{recordHash:X8}",
+            ["hiddenByRecord"] = recordHash != 0u && IsRecordHidden(recordHash),
+            ["hiddenByPlace"] = RecordlessHiddenSlots.Contains((nodeId, multiMeshSlot)),
+            ["adopted"] = false,
+        });
     }
 }

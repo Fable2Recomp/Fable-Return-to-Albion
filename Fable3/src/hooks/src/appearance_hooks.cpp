@@ -73,7 +73,10 @@
 
 #include <rex/ppc.h>
 
+#include "core/appearance_snapshot.h"
+#include "core/guest_span.h"
 #include "core/payload_bridge.h"
+#include "../../vfs/include/core/fable3_entity_walk.h"
 
 REX_EXTERN(__imp__rex_GraphicAppearanceMorph_Draw);
 REX_EXTERN(__imp__rex_GraphicAppearanceMorph_RebuildParts);
@@ -128,6 +131,19 @@ REX_EXTERN(rex_GraphicAppearanceMorph_RebuildParts) {
   }
   Begin();
   __imp__rex_GraphicAppearanceMorph_RebuildParts(ctx, base);
+  uint32_t entity = t_entity;
+  const uint32_t morph_arg = ctx.r3.u32;
+  if (entity == 0u && PlausibleGuest(morph_arg)) {
+    entity = LoadGuestU32(base, morph_arg + 4u);
+  }
+  if (base != nullptr && PlausibleGuest(entity)) {
+    const refii::hostcore::GuestMemoryView view{base};
+    const refii::fable3::walk::EntityFields fields(view, entity);
+    const refii::fable3::walk::ComponentPairs pairs(view, fields, entity);
+    refii::hostcore::CaptureAppearanceSnapshot(
+        view, entity, refii::hostcore::kFable3AppearanceCaptureLayout,
+        [&pairs](uint32_t, uint8_t id) { return pairs.Find(id); });
+  }
 }
 
 REX_EXTERN(rex_MorphDescriptor_Ctor) {

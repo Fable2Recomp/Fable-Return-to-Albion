@@ -27,6 +27,8 @@
 #include <rex/ppc.h>
 
 #include "core/payload_bridge.h"
+#include "entity_step_publisher.h"
+#include "../../vfs/include/core/fable3_entity_walk.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_View_SetRenderCamera);
@@ -129,8 +131,29 @@ REX_EXTERN(rex_Camera_Blend) {
 // the step's time (lhGameLoop_Tick's gameloop+0xC0, QPC seconds; `fmr f31,f1` at 0x82255D0C), the
 // stamp it gives the render queue's batch (sub_82195F88(dword_835A0270, f31) at 0x82255D28): kept
 // with the frame, it turns a render-side time back into a guest frame (cloth_hooks.cpp).
+namespace refii::fable3 {
+
+void PublishEntityStep(uint8_t* base, bool from_hf) {
+  if (base == nullptr) {
+    return;
+  }
+
+  static std::atomic<uint64_t> s_sim_tick{0ull};
+  const uint64_t sim_tick = s_sim_tick.fetch_add(1ull, std::memory_order_relaxed) + 1ull;
+  const uint32_t guest_frame =
+      from_hf ? (refii_bridge_guest_frame() + 1u) : refii_bridge_guest_frame();
+
+  refii::fable3::walk::PublishGuestStep(refii::hostcore::GuestMemoryView{base}, sim_tick, guest_frame);
+  if (from_hf) {
+    refii_bridge_entities_mark_hf_published();
+  }
+}
+
+}  // namespace refii::fable3
+
 REX_EXTERN(rex_GameLoop_HighFrequencyUpdate) {
   __imp__rex_GameLoop_HighFrequencyUpdate(ctx, base);
+  refii::fable3::PublishEntityStep(base, /*from_hf=*/true);
   refii_bridge_note_guest_frame();
 }
 

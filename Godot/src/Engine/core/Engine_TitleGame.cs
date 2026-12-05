@@ -257,9 +257,6 @@ public abstract class Engine_TitleGame
 	/// <summary>The guest's stated targeting-highlight blur width, in texels of its half-resolution buffer; 0 when not stated.</summary>
 	public virtual int HighlightWidthTexels => 0;
 
-	/// <summary>Clears any title-side targeting-highlight state cache on region unload.</summary>
-	public virtual void ClearStatedHighlights() { }
-
 	/// <summary>
 	/// A live entity as the title shows it: the guest's statement, or the title's own stand-in
 	/// for one it is previewing (Fable 2's decorating ghost). The shell builds what comes back.

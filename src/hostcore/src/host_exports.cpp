@@ -85,7 +85,7 @@
 #include "host_core.h"
 #include "host_tracy.h"
 #include "hang_watchdog.h"
-#include "static_world_events.h"
+#include "core/stated_static_world.h"
 #include "core/traced_mutex.h"
 #include "core/audio_state.h"
 #include "core/mod_values.h"
@@ -718,23 +718,89 @@ extern "C" {
 ///     entity active toggles across Fable 2 and Fable 3, adds RefiiHostGetDrunkState,
 ///     RefiiHostGetDecalStateMeta + unified RefiiHostGetDecals, piggybacks out_displaced_mask onto
 ///     RefiiHostGetEntityMorphParts, and retires RefiiHostGetEntityDisplacementParts.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 253; }
+/// 254 completes Stage P4: 48B RefiiStaticWorldEvent (zone resolution + overflow resync),
+///     seqlocked 144B RefiiEntityDelta active-dynamic stream + inline attachment grips,
+///     guest-captured PartHides/MorphParts, generation-gated appearance reads, and dirty queue.
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 254; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
-    refii::hostcore::StaticWorld().SetStaticOwnedRecords(record_hashes, count);
+    refii_bridge_static_world_set_owned_records(record_hashes, count);
 }
 
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainStaticWorldEvents(refii::hostcore::RefiiStaticWorldEvent* out_events,
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainStaticWorldEvents(RefiiStaticWorldEvent* out_events,
                                                                  uint32_t max_events) {
-    return refii::hostcore::StaticWorld().DrainEvents(out_events, max_events);
+    return refii_bridge_static_world_drain(out_events, max_events);
 }
 
 REFII_HOST_ABI_EXPORT void RefiiHostClearStaticWorldState(void) {
-    refii::hostcore::StaticWorld().Clear();
+    refii_bridge_static_world_clear();
+    refii_bridge_entities_clear();
+    refii_bridge_appearance_clear_all();
     refii::hostcore::AnimBatchCache().Clear();
     refii_bridge_lighting_clear();
     refii_bridge_morph_clear();
     refii_bridge_world_clear();
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainEntityDeltas(RefiiEntityFrameHeader* out_header,
+                                                            RefiiEntityDelta* out_deltas,
+                                                            uint32_t max_deltas) {
+    return refii_bridge_entities_drain(out_header, out_deltas, max_deltas);
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetStatedAttachments(uint32_t known_generation,
+                                                               uint32_t* out_generation,
+                                                               RefiiAttachmentRecord* out_records,
+                                                               uint32_t max_records) {
+    return refii_bridge_entities_get_attachments(known_generation, out_generation, out_records,
+                                                 max_records);
+}
+
+/// Unified P4.3 generation-checked part morph targets (returns REFII_STATED_UNCHANGED_SENTINEL when unchanged).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPartMorphs(uint32_t entity, uint32_t known_generation,
+                                                            uint32_t* out_words,
+                                                            uint32_t word_capacity,
+                                                            uint32_t* out_generation,
+                                                            uint64_t* out_statements) {
+    return refii_bridge_part_morphs_read_checked(entity, known_generation, out_words, word_capacity,
+                                                 out_generation, out_statements);
+}
+
+/// Unified P4.3 generation-checked texture composites / overlays / swaps / colour masks.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityTextureLayers(uint32_t entity,
+                                                               uint32_t known_generation,
+                                                               uint32_t* out_words,
+                                                               uint32_t word_capacity,
+                                                               uint32_t* out_generation,
+                                                               uint64_t* out_statements) {
+    constexpr uint32_t kShellKinds = 0xFu;
+    return refii_bridge_texture_layers_read_checked(
+        entity, known_generation, out_words, word_capacity, kShellKinds, out_generation, out_statements);
+}
+
+/// Unified P4.3 guest-captured MorphParts + comp 7 eye hashes + displaced mask.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uint32_t known_generation,
+                                                           uint32_t* out_hashes,
+                                                           uint32_t max_hashes,
+                                                           uint32_t* out_built,
+                                                           uint64_t* out_displaced_mask,
+                                                           uint32_t* out_generation) {
+    return refii_bridge_morph_parts_read(entity, known_generation, out_hashes, max_hashes, out_built,
+                                         out_displaced_mask, out_generation);
+}
+
+/// Unified P4.3 guest-captured PartHides formatted lines (`hash layer body name;name\n`).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPartHides(uint32_t entity, uint32_t known_generation,
+                                                           char* out_text, uint32_t text_capacity,
+                                                           uint32_t* out_generation) {
+    return refii_bridge_part_hides_read(entity, known_generation, out_text, text_capacity,
+                                        out_generation);
+}
+
+/// Unified P4.3 coalesced dirty-appearance event queue.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainAppearanceDirty(RefiiAppearanceDirtyEvent* out_events,
+                                                               uint32_t max_events) {
+    return refii_bridge_appearance_drain_dirty(out_events, max_events);
 }
 
 /// Sets the Fable 2 off-screen animated visibility workaround flag (`f2_keep_animated_in_view`).

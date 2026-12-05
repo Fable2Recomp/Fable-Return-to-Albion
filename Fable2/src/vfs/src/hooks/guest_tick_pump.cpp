@@ -10360,6 +10360,10 @@ REX_EXTERN(rex_lhTickDelegate_ForwardToInner) {
   refii::vfs::OnGuestTick(ctx, base);
 
   __imp__rex_lhTickDelegate_ForwardToInner(ctx, base);
+
+  if (refii_bridge_entities_consume_hf_published() == 0) {
+    refii::vfs::PublishEntityStep(base, /*from_hf=*/false);
+  }
 }
 
 // THE PAUSE HAS ITS OWN HEARTBEAT, AND THE PAUSE-SCREEN SAMPLERS MUST RIDE IT.

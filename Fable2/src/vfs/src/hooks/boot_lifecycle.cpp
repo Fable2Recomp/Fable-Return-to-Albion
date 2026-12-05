@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <thread>
 #include "vfs_hooks_private.h"
+#include "core/fable2_entity_walk.h"
 #include "core/payload_bridge_fable2.h"
 #include "core/precise_sleep.h"
 
@@ -738,9 +739,86 @@ REX_EXTERN(rex_lhApp_IdleWaitForFlags) {
 // host learns that a new frame of guest state is in memory. Godot reads that state once per
 // count and interpolates between counts.
 // ============================================================================================
+namespace refii::vfs {
+
+void PublishEntityStep(uint8_t* base, bool from_hf) {
+  if (base == nullptr) {
+    return;
+  }
+
+  static std::atomic<uint64_t> s_sim_tick{0ull};
+  const uint64_t sim_tick = s_sim_tick.fetch_add(1ull, std::memory_order_relaxed) + 1ull;
+  const uint32_t guest_frame =
+      from_hf ? (refii_bridge_guest_frame() + 1u) : refii_bridge_guest_frame();
+
+  const uint32_t em = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496B28u));
+  auto step_ptr = [base](uint32_t at, uint32_t offset) -> uint32_t {
+    if (!refii::fable2::walk::Plausible(at)) {
+      return 0u;
+    }
+    return refii::vfs::LoadGuestU32(base, at + offset);
+  };
+  const uint32_t wm = [&]() -> uint32_t {
+    uint32_t at = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
+    at = step_ptr(at, 0x0Cu);
+    at = step_ptr(at, 0x58u);
+    at = step_ptr(at, 0x04u);
+    at = step_ptr(at, 0x08u);
+    at = step_ptr(at, 0x04u);
+    return refii::fable2::walk::Plausible(at) ? at : 0u;
+  }();
+
+  uint32_t hero_p1 = 0u;
+  uint32_t hero_p2 = 0u;
+  if (refii::fable2::walk::Plausible(em)) {
+    const uint32_t obj1 = refii_bridge_hero_one_holder(base, em);
+    if (refii::fable2::walk::Plausible(obj1)) {
+      const uint32_t e1 = refii::vfs::LoadGuestU32(base, obj1);
+      if (refii::fable2::walk::Plausible(e1)) hero_p1 = e1;
+    }
+    const uint32_t obj2 = refii::vfs::LoadGuestU32(base, em + 116u);
+    if (refii::fable2::walk::Plausible(obj2)) {
+      const uint32_t e2 = refii::vfs::LoadGuestU32(base, obj2);
+      if (refii::fable2::walk::Plausible(e2)) hero_p2 = e2;
+    }
+  }
+
+  refii::fable2::walk::HooksCallbacks callbacks{};
+  callbacks.user = base;
+  callbacks.stated_appearance = [](uint32_t renderable, uint32_t* out_words) -> bool {
+    return refii_bridge_fable2_stated_appearance_for(renderable, out_words) != 0;
+  };
+  callbacks.stated_highlight = [](uint32_t renderable) -> uint32_t {
+    return refii_bridge_fable2_stated_highlight_for(renderable);
+  };
+  callbacks.apply_keep_animated = [](void* user_base, uint32_t renderable) {
+    auto* mem = static_cast<uint8_t*>(user_base);
+    if (mem == nullptr || !refii::fable2::walk::Plausible(renderable) || mem[renderable + 202u] != 0u) {
+      return;
+    }
+    const uint32_t radius_bits = refii::vfs::LoadGuestU32(mem, renderable + 40u);
+    float radius = 0.0f;
+    std::memcpy(&radius, &radius_bits, sizeof(radius));
+    if (radius > 0.0f && std::isfinite(radius)) {
+      mem[renderable + 202u] = 1u;
+    }
+  };
+
+  refii::fable2::walk::PublishGuestStep(
+      refii::hostcore::GuestMemoryView{base}, em, wm, sim_tick, guest_frame, hero_p1, hero_p2,
+      refii_bridge_keep_animated_in_view() != 0,
+      [](uint32_t addr) { return refii::guest::Address(addr); }, callbacks);
+  if (from_hf) {
+    refii_bridge_entities_mark_hf_published();
+  }
+}
+
+}  // namespace refii::vfs
+
 REX_EXTERN(rex_lhGameLoop_HighFrequencyUpdate) {
   REX_FUNC_PROLOGUE();
   __imp__rex_lhGameLoop_HighFrequencyUpdate(ctx, base);
+  refii::vfs::PublishEntityStep(base, /*from_hf=*/true);
   refii_bridge_note_guest_frame();
 }
 

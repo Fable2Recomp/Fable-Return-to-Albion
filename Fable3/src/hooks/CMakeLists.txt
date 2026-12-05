@@ -96,6 +96,8 @@ set(REFIII_HOOK_SOURCES
     # staging ships it, laid out relative to Fable3/src as the hook includes it.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vfs_hooks.cpp
     ${CMAKE_SOURCE_DIR}/Fable3/src/vfs/include/fable3_vfs.h
+    ${CMAKE_SOURCE_DIR}/Fable3/src/vfs/include/core/fable3_entity_walk.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/entity_step_publisher.h
     # The loading screen, stated (creates, destroy, art, close, update) for Godot, which draws it,
     # and its quads cut; its state machine runs unchanged.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loading_screen_scene.cpp

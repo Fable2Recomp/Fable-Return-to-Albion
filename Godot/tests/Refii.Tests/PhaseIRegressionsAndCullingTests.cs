@@ -38,10 +38,10 @@ public sealed class PhaseIRegressionsAndCullingTests
     {
         string src = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
 
-        AssertThat(src.Contains("!guestFrameChanged && !FeedEveryFrame && !loadHoldPump && !HostEntityWalk.HasPending", StringComparison.Ordinal)).IsTrue();
-        AssertThat(src.Contains("HostEntityWalk.TryTake(out HostEntityWalk.Walk walk, allowDefer: false)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(src.Contains("HostBridge.DrainEntityDeltas(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(src.Contains("ApplyEntityDeltaStream(", StringComparison.Ordinal)).IsTrue();
         AssertThat(src.Contains("_deferredWalkFrames", StringComparison.Ordinal)).IsFalse();
-        AssertThat(src.Contains("allowDefer: canDefer", StringComparison.Ordinal)).IsFalse();
+        AssertThat(src.Contains("HostEntityWalk", StringComparison.Ordinal)).IsFalse();
     }
 
     [TestCase]
@@ -154,9 +154,8 @@ public sealed class PhaseIRegressionsAndCullingTests
         AssertThat(Engine_StaticHiZCuller.IsHiddenByHiZ(0ul)).IsFalse();
 
         string registrySrc = RepoSourceHelper.ReadGodotFile("src/Engine/entities/Engine_StaticWorldRegistry.cs");
-        string twinsSrc = RepoSourceHelper.ReadGodotFile("src/Engine/entities/Engine_StaticTwins.cs");
         AssertThat(registrySrc.Contains("IsHiddenByHiZ(", StringComparison.Ordinal)).IsTrue();
-        AssertThat(twinsSrc.Contains("IsHiddenByHiZ(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(System.IO.File.Exists(System.IO.Path.Combine(RepoSourceHelper.RepoRoot, "Godot", "src", "Engine", "entities", "Engine_StaticTwins.cs"))).IsFalse();
     }
 
     [TestCase]

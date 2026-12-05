@@ -13,55 +13,15 @@ namespace Refii.Tests.Level;
 public class OcclusionBatchingAndBoundsTests
 {
     [TestCase]
-    public void BuildingOccluderSaveEligibility_AllowsAlwaysOnArchitectureAndRejectsMutableProps()
+    public void LegacyEmbreeOccluders_RetiredInFavorOfStaticHiZCuller()
     {
-        var alwaysOn = new HashSet<uint> { 0x1001u, 0x1002u };
+        AssertThat(typeof(Engine_LevelProps).GetMethod("IsImmutableStaticOccluderCandidate")).IsNull();
+        AssertThat(typeof(Engine_PropStreamer).GetMethod("FilterOccluderPlacements")).IsNull();
 
-        // AlwaysOn static architecture passes
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/architecture/bowerstone/townhouse_01.mdl", 0x1001u, alwaysOn)).IsTrue();
-        // Outdoor word does not false-trigger "door" token filter
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/architecture/outdoor_wall_02.mdl", 0x1002u, alwaysOn)).IsTrue();
-        // Engine unrecorded geometry (recordHash == 0) passes unless mutable token
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/architecture/castle_wall.mdl", 0u, alwaysOn)).IsTrue();
-
-        // Non-AlwaysOn record (quest/toggleable layer) excluded from immutable occluders
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/architecture/bowerstone/townhouse_01.mdl", 0x9999u, alwaysOn)).IsFalse();
-
-        // Mutable doors, gates, breakables, crates excluded even if AlwaysOn
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/props/city_door_01.mdl", 0x1001u, alwaysOn)).IsFalse();
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/props/iron_gate_02.mdl", 0x1001u, alwaysOn)).IsFalse();
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/props/breakable_fence.mdl", 0x1001u, alwaysOn)).IsFalse();
-        AssertThat(Engine_LevelProps.IsImmutableStaticOccluderCandidate(
-            "data/art/props/wooden_crate.mdl", 0x1001u, alwaysOn)).IsFalse();
-    }
-
-    [TestCase]
-    public void FilterOccluderPlacements_ExtractsOnlyEligibleSubsetForMixedBatches()
-    {
-        Transform3D[] placements =
-        {
-            new(Basis.Identity, new Vector3(0, 0, 0)),
-            new(Basis.Identity, new Vector3(10, 0, 0)),
-            new(Basis.Identity, new Vector3(20, 0, 0)),
-        };
-
-        IReadOnlyList<Transform3D>? mixed = Engine_PropStreamer.FilterOccluderPlacements(
-            placements, uniformEligible: null, perInstanceMask: new byte[] { 1, 0, 1 }, hasRecordsMeta: true);
-        AssertThat(mixed).IsNotNull();
-        AssertThat(mixed!.Count).IsEqual(2);
-        AssertThat(mixed[0].Origin).IsEqual(new Vector3(0, 0, 0));
-        AssertThat(mixed[1].Origin).IsEqual(new Vector3(20, 0, 0));
-
-        IReadOnlyList<Transform3D>? unflaggedWithRecords = Engine_PropStreamer.FilterOccluderPlacements(
-            placements, uniformEligible: null, perInstanceMask: null, hasRecordsMeta: true);
-        AssertThat(unflaggedWithRecords!.Count).IsEqual(0);
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ(
+            "data/art/architecture/bowerstone/townhouse_01.mdl", new Vector3(10f, 8f, 10f), false, false)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldExemptFromStaticHiZ(
+            "data/art/props/city_door_01.mdl", new Vector3(1.5f, 2.5f, 0.2f), false, false)).IsFalse();
     }
 
     [TestCase]

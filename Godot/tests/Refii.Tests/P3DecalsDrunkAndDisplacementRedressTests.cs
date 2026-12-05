@@ -71,7 +71,7 @@ public sealed class P3DecalsDrunkAndDisplacementRedressTests
         string entitiesSrc = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
         int redressDetach = entitiesSrc.IndexOf("Engine_DisplacementMeshes.DetachParts(node);", StringComparison.Ordinal);
         int clearClusters = entitiesSrc.IndexOf("SetDisplacedSurfaces(node, System.UInt128.Zero);", StringComparison.Ordinal);
-        int redressAttach = entitiesSrc.IndexOf("AttachDisplacementParts(entity.Address, node, mesh);", StringComparison.Ordinal);
+        int redressAttach = entitiesSrc.IndexOf("AttachDisplacementParts(rec, node, mesh);", StringComparison.Ordinal);
         int redressHidden = entitiesSrc.IndexOf("Engine_HiddenClusters.Apply(node, entity.Address);", redressAttach, StringComparison.Ordinal);
         AssertThat(redressDetach).IsGreaterEqual(0);
         AssertThat(clearClusters).IsGreater(redressDetach);

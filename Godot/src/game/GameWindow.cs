@@ -528,11 +528,6 @@ public partial class GameWindow : Node
 		{
 			HostBridge.SampleGuestFrame();
 		}
-		if (_onAfterGuestFrameSampled is null && GameEntities.Current is not null &&
-			(Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
-		{
-			HostEntityWalk.Kick();
-		}
 		if (PlatformHost?.UseStartupOverlay == true && _session is { IsGuestInitialized: true })
 		{
 			if (!_uiAttached && _startup is not { HoldsFrontEnd: true })
@@ -908,10 +903,6 @@ public partial class GameWindow : Node
 
 	private static void KickEntityWalkAtFrameStart()
 	{
-		if (GameEntities.Current is not null && (Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
-		{
-			HostEntityWalk.Kick();
-		}
 	}
 
 	/// <summary>

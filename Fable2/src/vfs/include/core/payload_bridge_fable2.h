@@ -73,19 +73,12 @@ enum {
 void refii_bridge_note_appearance(uint32_t component, const uint32_t* words);
 void refii_bridge_forget_appearance(uint32_t component);
 
-// Each character part's morph targets as the guest states them to `sub_82A48B90`: `pairs` is
-// `count` x {target model hash, weight float bits}; count 0 states the part unmorphed.
-// Wrapper: refii::vfs::NotePartMorph; table in src/core/part_morph_state.cpp.
+// Part morphs & texture layers live in unified src/runtime/src/core/stated_appearance.cpp
+// (`core/payload_bridge.h`). Constants below remain for existing hook arrays.
 enum {
   kPartMorphParts = 24,
-  // The guest bounds neither list (`sub_8220DE88` passes every layer it sorted; a part counts
-  // every target above 1e-4); these are capacities, and a clamp counts what it dropped.
   kPartMorphTargets = 16,
 };
-void refii_bridge_note_part_morph(uint32_t entity, uint32_t base_model, const uint32_t* pairs,
-                                  uint32_t count);
-// The entity left the world; its parts are dropped.
-void refii_bridge_forget_part_morphs(uint32_t entity);
 
 // Which of the hero's garments are dyed: the guest's own `sub_826CAFA8` per slot, sampled on
 // the GUI tick, ONE ENTRY PER ITEM INSTANCE — the dye is the instance's type-2 record, so two
@@ -116,13 +109,6 @@ enum {
   kTextureLayersPerTexture = 16,
   kTextureLayerTextures = 40,
 };
-void refii_bridge_begin_texture_layers(uint32_t entity);
-// Publishes the statements since the begin as the entity's layers, in one step.
-void refii_bridge_end_texture_layers(uint32_t entity);
-// The entity left the world; its layers are dropped.
-void refii_bridge_forget_texture_layers(uint32_t entity);
-void refii_bridge_note_texture_layers(uint32_t entity, uint32_t original, uint32_t kind,
-                                      const uint32_t* layers, uint32_t count);
 
 // Decals are unified in src/runtime/src/core/stated_world.cpp (core/payload_bridge.h).
 enum {
@@ -418,6 +404,11 @@ uint32_t refii_bridge_player_two_hud(uint32_t* target, char* out, uint32_t capac
 // - nonzero while player two's d-pad fill runs (the shared tutorial calls are skipped); the
 //   payload's own (the pump sets it, coop_hero_hooks.cpp reads it).
 int32_t refii_bridge_dpad_query_two(void);
+
+// Safe C-linkage queries for stated appearance & highlights in Fable 2 (P4.2 / P4.3).
+int32_t refii_bridge_fable2_stated_appearance_for(uint32_t component, uint32_t* out_words);
+uint32_t refii_bridge_fable2_stated_highlight_for(uint32_t component);
+void refii_bridge_fable2_clear_appearance_and_highlights(void);
 
 #ifdef __cplusplus
 }  // extern "C"

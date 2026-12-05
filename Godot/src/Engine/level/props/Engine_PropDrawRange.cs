@@ -210,8 +210,8 @@ public static class Engine_PropDrawRange
 
 	/// <summary>
 	/// The range an ENTITY states: its renderable's D (GDB `MaxDrawDistance` times the guest's
-	/// class multiplier) and `DrawDistanceFadeRangeFactor`, read live through
-	/// <see cref="Refii.Host.HostBridge.GetEntityDrawRange"/>. The animated gather
+	/// class multiplier) and `DrawDistanceFadeRangeFactor`, carried inline in
+	/// <see cref="Refii.Host.HostBridge.EntityDelta"/>. The animated gather
 	/// (`sub_82219AB8`) and the rigid one (`sub_8221E5F0`) apply the same rule as a static
 	/// placement: a fade to D and a hard shadow cut at D. <paramref name="spread"/> widens it as
 	/// <see cref="Stamp"/> does, for a batch measured to its centre. Null when nothing usable is

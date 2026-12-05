@@ -34,10 +34,12 @@ layout(set = 0, binding = 3) uniform sampler2D u_hiz_pyramid;
 
 layout(std140, set = 0, binding = 4) uniform CullParams {
 	mat4 view_proj;
-	vec4 frustum_planes[6]; // xyz = outward normal, w = d (dot(n, p) - d > r => outside)
-	vec4 cam_pos_max_dist;  // xyz = camera world pos, w = max draw distance (<= 0 disables)
-	vec4 hiz_info;          // x = mip0 width, y = mip0 height, z = max_mip, w = use_hiz (> 0.5)
-	uvec4 counts;           // x = instance_count, y = surface_count, z = reserved, w = reserved
+	vec4 frustum_planes[6];    // xyz = outward normal, w = d (dot(n, p) - d > r => outside)
+	vec4 cam_pos_max_dist;     // xyz = View 0 camera world pos, w = max draw distance (<= 0 disables)
+	vec4 hiz_info;             // x = mip0 width, y = mip0 height, z = max_mip, w = use_hiz (> 0.5)
+	uvec4 counts;              // x = instance_count, y = surface_count, z = active_view_count (1 or 2), w = reserved
+	vec4 frustum_planes_v1[6]; // View 1 outward frustum planes (when counts.z > 1u)
+	vec4 cam_pos_v1;           // xyz = View 1 camera world pos, w = unused
 } params;
 
 layout(push_constant, std430) uniform PushConstants {
@@ -136,19 +138,43 @@ void main() {
 	float radius = inst.world_sphere.w;
 
 	float max_dist = params.cam_pos_max_dist.w;
+	bool v0_ok = true;
 	if (max_dist > 0.0) {
-		vec3 delta = center - params.cam_pos_max_dist.xyz;
+		vec3 delta0 = center - params.cam_pos_max_dist.xyz;
 		float limit = max_dist + radius;
-		if (dot(delta, delta) > limit * limit) {
-			return;
+		v0_ok = dot(delta0, delta0) <= limit * limit;
+	}
+	if (v0_ok) {
+		for (int p = 0; p < 6; p++) {
+			vec4 pl = params.frustum_planes[p];
+			if (dot(pl.xyz, center) - pl.w > radius) {
+				v0_ok = false;
+				break;
+			}
 		}
 	}
 
-	for (int p = 0; p < 6; p++) {
-		vec4 pl = params.frustum_planes[p];
-		if (dot(pl.xyz, center) - pl.w > radius) {
-			return;
+	bool v1_ok = false;
+	if (params.counts.z > 1u) {
+		v1_ok = true;
+		if (max_dist > 0.0) {
+			vec3 delta1 = center - params.cam_pos_v1.xyz;
+			float limit = max_dist + radius;
+			v1_ok = dot(delta1, delta1) <= limit * limit;
 		}
+		if (v1_ok) {
+			for (int p = 0; p < 6; p++) {
+				vec4 pl = params.frustum_planes_v1[p];
+				if (dot(pl.xyz, center) - pl.w > radius) {
+					v1_ok = false;
+					break;
+				}
+			}
+		}
+	}
+
+	if (!v0_ok && !v1_ok) {
+		return;
 	}
 
 	if (params.hiz_info.w > 0.5 && !test_hiz_visible(center, radius)) {

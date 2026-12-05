@@ -23,7 +23,10 @@ public static class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 253;
+	public const int ExpectedAbiVersion = 254;
+
+	/// <summary>Generation sentinel meaning "always read" / returned by C++ when unchanged.</summary>
+	public const uint StatedUnchangedSentinel = 0xFFFFFFFFu;
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetSaveRoot(byte[] output, uint capacity);
@@ -516,30 +519,6 @@ public static class HostBridge
 	/// `DrawDistanceFadeRangeFactor`. The guest fades the instance out over the last factor of D
 	/// and cuts its shadow hard at D. False when the entity carries no renderable.
 	/// </summary>
-	public static bool GetEntityDrawRange(uint entity, out float distance, out float fadeFactor)
-	{
-		distance = 0f;
-		fadeFactor = 0f;
-		if (entity == 0 || TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return false;
-		}
-
-		try
-		{
-			return RefiiHostGetEntityDrawRange(entity, out distance, out fadeFactor) != 0;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return false;
-		}
-	}
-
-	/// <summary>
-	/// An entity's stated cloth distance, off its renderable (component 3): the definition's
-	/// `MaxClothDistance`, which the guest's twin carries at +0x128 and its cloth gate steps
-	/// within. False when the entity carries no renderable or the title does not state it.
-	/// </summary>
 	public static bool GetEntityClothDistance(uint entity, out float distance)
 	{
 		distance = 0f;
@@ -559,31 +538,6 @@ public static class HostBridge
 	}
 
 	private static bool _lightZoneMissing;
-	private static bool _casterFlagsMissing;
-
-	/// <summary>
-	/// An entity's stated sun-shadow casting: its renderable's flag word (0x40 casts nothing, 0x80
-	/// no distant cascade) with 0x100 for a caster drawn with culling off. Null when the entity has
-	/// no renderable or the bridge does not export it.
-	/// </summary>
-	public static uint? GetEntityCasterFlags(uint entity)
-	{
-		if (entity == 0 || _casterFlagsMissing || TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		try
-		{
-			uint flags = RefiiHostGetEntityCasterFlags(entity);
-			return flags == 0xFFFFFFFFu ? null : flags;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			_casterFlagsMissing = true;
-			return null;
-		}
-	}
 
 	/// <summary>
 	/// The lighting zone an entity's geometry is drawn in (a building's own geometry: its
@@ -688,40 +642,46 @@ public static class HostBridge
 		ParsePartHides(GetEntityPartHidesText(entity));
 
 	/// <summary>
-	/// The guest's part-hides text for <paramref name="entity"/>, one line per part, in a buffer
-	/// the next call overwrites; empty when there is none. A caller that keeps what it parsed can
-	/// compare this first and skip the parse while it is unchanged.
+	/// Reads <paramref name="entity"/>'s part-hides text only if native generation moved past
+	/// <paramref name="knownGeneration"/>; returns false without copying when unchanged.
 	/// </summary>
-	public static ReadOnlySpan<byte> GetEntityPartHidesText(uint entity)
+	public static bool TryGetEntityPartHidesIfChanged(
+		uint entity, uint knownGeneration, out uint generation, out ReadOnlySpan<byte> text)
 	{
+		generation = knownGeneration;
+		text = ReadOnlySpan<byte>.Empty;
 		if (entity == 0 || TryGetAbiVersion() is null || !IsGuestUp)
 		{
-			return ReadOnlySpan<byte>.Empty;
+			generation = 0;
+			return false;
 		}
 
-		byte[] text = _partHidesText ??= new byte[8192];
-		// Only the first byte, not the 8 KB: the bridge terminates its text at [0] before anything
-		// else and again after every line it puts (both titles' RefiiHostGetEntityPartHides), so
-		// the first zero below is where this call's text ends whatever an earlier call left past it.
-		text[0] = 0;
-		uint count;
-		try
+		byte[] buf = _partHidesText ??= new byte[8192];
+		buf[0] = 0;
+		uint count = RefiiHostGetEntityPartHides(entity, knownGeneration, buf, (uint)buf.Length, out generation);
+		if (count == StatedUnchangedSentinel)
 		{
-			count = RefiiHostGetEntityPartHides(entity, text, (uint)text.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return ReadOnlySpan<byte>.Empty;
+			return false;
 		}
 
 		if (count == 0)
 		{
-			return ReadOnlySpan<byte>.Empty;
+			return true;
 		}
 
-		int end = System.Array.IndexOf(text, (byte)0);
-		return new ReadOnlySpan<byte>(text, 0, end < 0 ? text.Length : end);
+		int end = System.Array.IndexOf(buf, (byte)0);
+		text = new ReadOnlySpan<byte>(buf, 0, end < 0 ? buf.Length : end);
+		return true;
 	}
+
+	/// <summary>
+	/// The guest's part-hides text for <paramref name="entity"/>, one line per part, in a buffer
+	/// the next call overwrites; empty when there is none.
+	/// </summary>
+	public static ReadOnlySpan<byte> GetEntityPartHidesText(uint entity) =>
+		TryGetEntityPartHidesIfChanged(entity, StatedUnchangedSentinel, out _, out ReadOnlySpan<byte> text)
+			? text
+			: ReadOnlySpan<byte>.Empty;
 
 	/// <summary>Parses <see cref="GetEntityPartHidesText"/>'s lines.</summary>
 	public static List<GuestPartHides> ParsePartHides(ReadOnlySpan<byte> text)
@@ -799,22 +759,15 @@ public static class HostBridge
 		}
 
 		uint[] words = _partMorphWords;
-		uint written;
-		try
-		{
-			written = RefiiHostGetEntityPartMorphs(
-				entity, words, (uint)words.Length, out generation, out ulong statements);
-			PartMorphStatements = statements & 0xFFFFFFFFUL;
-			PartMorphsMorphed = statements >> 32;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return System.Array.Empty<GuestPartMorph>();
-		}
+		uint written = RefiiHostGetEntityPartMorphs(
+			entity, knownGeneration ?? StatedUnchangedSentinel, words, (uint)words.Length,
+			out generation, out ulong statements);
+		PartMorphStatements = statements & 0xFFFFFFFFUL;
+		PartMorphsMorphed = statements >> 32;
 
-		if (knownParts is not null && knownGeneration == generation)
+		if (written == StatedUnchangedSentinel)
 		{
-			return knownParts;
+			return knownParts ?? System.Array.Empty<GuestPartMorph>();
 		}
 
 		if (written == 0)
@@ -886,27 +839,23 @@ public static class HostBridge
 			return System.Array.Empty<GuestTextureComposite>();
 		}
 
-		uint[] words = _textureLayerWords;
-		uint written;
-		try
-		{
-			written = RefiiHostGetEntityTextureLayers(
-				entity, words, (uint)words.Length, out generation, out ulong statements);
-			TextureLayerStatements = statements;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return System.Array.Empty<GuestTextureComposite>();
-		}
+		bool haveHeld = _entityTextureLayers.TryGetValue(
+			entity, out (uint Generation, uint Written, GuestTextureComposite[] Composites) held);
+		uint knownGen = haveHeld ? held.Generation : StatedUnchangedSentinel;
 
-		// The generation moves when the statement did, so the same generation at the same
-		// length is the same statement: the composites decoded for it last time are returned,
-		// not decoded again — the entity reconcile asks every few ticks and held the answer
-		// only after comparing lengths, so each ask was a fresh array per composite per entity.
-		if (_entityTextureLayers.TryGetValue(entity, out (uint Generation, uint Written, GuestTextureComposite[] Composites) held) &&
-			held.Generation == generation && held.Written == written)
+		uint[] words = _textureLayerWords;
+		uint written = RefiiHostGetEntityTextureLayers(
+			entity, knownGen, words, (uint)words.Length, out generation, out ulong statements);
+		TextureLayerStatements = statements;
+
+		if (written == StatedUnchangedSentinel && haveHeld)
 		{
 			return held.Composites;
+		}
+
+		if (written == StatedUnchangedSentinel)
+		{
+			return System.Array.Empty<GuestTextureComposite>();
 		}
 
 		GuestTextureComposite[] decoded = DecodeTextureLayers(words, written);
@@ -1175,14 +1124,16 @@ public static class HostBridge
 
 		public ByteStrings(Encoding encoding) => _encoding = encoding;
 
-		public string Get(byte[] buffer, int at, int length)
+		public string Get(byte[] buffer, int at, int length) =>
+			length == 0 ? string.Empty : Get(buffer.AsSpan(at, length));
+
+		public string Get(ReadOnlySpan<byte> bytes)
 		{
-			if (length == 0)
+			if (bytes.IsEmpty)
 			{
 				return string.Empty;
 			}
 
-			ReadOnlySpan<byte> bytes = buffer.AsSpan(at, length);
 			ulong hash = 14695981039346656037UL;
 			foreach (byte value in bytes)
 			{
@@ -1246,59 +1197,6 @@ public static class HostBridge
 			_attachmentWords, MaxAttachments, _attachmentNames);
 		DecodeAttachments(_attachmentWords, _attachmentNames, count, into);
 		return into.Count;
-	}
-
-	private const int AttachmentGripWords = 18;
-
-	private static uint[]? _gripWords;
-	private static readonly List<float[]> _gripMatrices = new();
-
-	private static bool _gripExportMissing;
-
-	/// <summary>
-	/// The offset each attached child hangs at, as the guest states it (see
-	/// RefiiHostGetAttachmentGrips): record+0x50, the rigid inverse of the child's own grip
-	/// dummy, by child, with the attachment's ticket. Row-major, row vectors, translation in row
-	/// 3, in the child model's raw space. False when the library predates the export.
-	/// </summary>
-	public static bool GetAttachmentGrips(Dictionary<uint, (uint Ticket, float[] Matrix)> into)
-	{
-		into.Clear();
-		if (_gripExportMissing || TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return false;
-		}
-
-		_gripWords ??= new uint[MaxAttachments * AttachmentGripWords];
-		uint count;
-		try
-		{
-			count = RefiiHostGetAttachmentGrips(_gripWords, MaxAttachments);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			_gripExportMissing = true;
-			return false;
-		}
-
-		for (uint i = 0; i < count; ++i)
-		{
-			int at = (int)(i * AttachmentGripWords);
-			while (_gripMatrices.Count <= (int)i)
-			{
-				_gripMatrices.Add(new float[16]);
-			}
-
-			float[] matrix = _gripMatrices[(int)i];
-			for (int k = 0; k < 16; ++k)
-			{
-				matrix[k] = System.BitConverter.Int32BitsToSingle(unchecked((int)_gripWords[at + 2 + k]));
-			}
-
-			into[_gripWords[at]] = (_gripWords[at + 1], matrix);
-		}
-
-		return true;
 	}
 
 	private static uint[]? _animWords;
@@ -1883,235 +1781,189 @@ public static class HostBridge
 			TintLanes.X == 1f && TintLanes.Y == 1f && TintLanes.Z == 1f && TintLanes.W == 1f;
 	}
 
-	/// <summary>Entities the last walk found changed, and the walk's size; reported.</summary>
-	public static int LastWalkChanged { get; private set; }
+	// ============================================================================================
+	// P4.2 + P4.3: Seqlocked Active-Dynamic Entity Delta Stream, Inline Attachments & Dirty Appearances
+	// ============================================================================================
 
-	public static int LastWalkCount { get; private set; }
-
-	/// <summary>
-	/// How many entities <see cref="GetEntities"/> reads in one call. Sized above the biggest
-	/// region: the native walk truncates silently, and `Engine_StaticTwins.Reconcile` treats
-	/// absence as "no such entity".
-	/// </summary>
-	private const int MaxEntities = 32768;
-
-	/// <summary>
-	/// The last <see cref="GetEntities"/> filled its buffer, so the list may be a prefix; nothing
-	/// may conclude from an entity's absence while this is set.
-	/// </summary>
-	public static bool EntitiesTruncated { get; private set; }
-
-	/// <summary>
-	/// Words per entity: 12 stated, the guest's previous transform and its flag, the highlight,
-	/// and eight of appearance (alpha, camera alpha, scale, four tint lanes, flags).
-	/// </summary>
-	private const int EntityStride = HostStatedWords.Stride;
-
-	/// <summary>How many distinct unrecognised placement vtables to bring back.</summary>
-	private const uint MaxUnknownVtables = 32;
-
-	private static uint[]? _entityWords;
-
-	/// <summary>The walk's rows and each address's stated words, for <see cref="GuestEntity.Changed"/>.</summary>
-	private static HostStatedWords? _statedWords;
-
-	private static bool _reportedTruncation;
-
-	/// <summary>A placement vtable the bridge does not know, and how many live entities carry it.</summary>
-	public readonly record struct UnknownPlacement(uint Vtable, uint Entities);
-
-	/// <summary>
-	/// Every live entity's transform and model from guest memory. One pass, no guest code, safe
-	/// per frame (a torn read is one bad frame). Entities with an unrecognised placement vtable
-	/// are skipped and counted in <paramref name="unknown"/>; <paramref name="unknownVtables"/>
-	/// lists them (explicit length: a zero vtable word is a real observation).
-	/// </summary>
-	public static System.Collections.Generic.List<GuestEntity> GetEntities(
-		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		GetEntities(new System.Collections.Generic.List<GuestEntity>(), out unknown, out unknownVtables);
-
-	private static bool _entitiesWithAttachmentsMissing;
-
-	/// <summary>The walk into a caller-owned list, cleared first: a per-frame walk keeps its list.</summary>
-	public static System.Collections.Generic.List<GuestEntity> GetEntities(
-		System.Collections.Generic.List<GuestEntity> entities,
-		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		Walk(entities, statesChanges: true, out unknown, out unknownVtables, attachments: null);
-
-	/// <summary>
-	/// Walks entities AND component-22 attachments in a single native linked-list pass (falling
-	/// back to separate calls if the native library predates <c>RefiiHostGetEntitiesWithAttachments</c>).
-	/// </summary>
-	public static System.Collections.Generic.List<GuestEntity> GetEntitiesWithAttachments(
-		System.Collections.Generic.List<GuestEntity> entities,
-		List<GuestAttachment> attachments,
-		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		Walk(entities, statesChanges: true, out unknown, out unknownVtables, attachments);
-
-	/// <summary>
-	/// The same walk for a reader that is not the entity feed (a report, a probe): every row reads
-	/// as changed, and what each address last stated is left as the feed's last walk left it.
-	/// </summary>
-	/// <remarks>
-	/// <see cref="GuestEntity.Changed"/> is an edge: the walk that sees a new statement reports it
-	/// once. A second reader that walked through the same table took that edge from the feed, whose
-	/// next walk then read the entity as unchanged and never moved its node — after a level change,
-	/// an address the guest recycled kept the old region's entity standing where it stood.
-	/// </remarks>
-	public static System.Collections.Generic.List<GuestEntity> PeekEntities(
-		out uint unknown, out UnknownPlacement[] unknownVtables) =>
-		Walk(new System.Collections.Generic.List<GuestEntity>(), statesChanges: false, out unknown, out unknownVtables, attachments: null);
-
-	private static System.Collections.Generic.List<GuestEntity> Walk(
-		System.Collections.Generic.List<GuestEntity> entities, bool statesChanges,
-		out uint unknown, out UnknownPlacement[] unknownVtables, List<GuestAttachment>? attachments)
+	public enum EntityDeltaKind : byte
 	{
-		unknown = 0;
-		unknownVtables = System.Array.Empty<UnknownPlacement>();
-		entities.Clear();
-		attachments?.Clear();
-		if (TryGetAbiVersion() is null)
-		{
-			return entities;
-		}
-
-		bool collectAttachments = attachments is not null;
-		bool walkedCombined = false;
-
-		// One walk at a time: the buffers are shared, and HostEntityWalk calls this off the
-		// main thread.
-		lock (_entityWalkGate)
-		{
-		_statedWords ??= new HostStatedWords(MaxEntities);
-		_entityWords = _statedWords.Words;
-		uint[] pairs = _unknownPairs ??= new uint[MaxUnknownVtables * 2];
-		uint count = 0;
-		uint distinct = 0;
-		if (collectAttachments && IsGuestUp && !_entitiesWithAttachmentsMissing)
-		{
-			_attachmentWords ??= new uint[MaxAttachments * AttachmentWords];
-			_attachmentNames ??= new byte[MaxAttachments * AttachmentNameBytes];
-			try
-			{
-				count = RefiiHostGetEntitiesWithAttachments(
-					_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
-					out distinct, _attachmentWords, MaxAttachments,
-					_attachmentNames, out uint attCount);
-				DecodeAttachments(_attachmentWords, _attachmentNames, attCount, attachments!);
-				walkedCombined = true;
-			}
-			catch (EntryPointNotFoundException)
-			{
-				_entitiesWithAttachmentsMissing = true;
-			}
-		}
-
-		if (!walkedCombined)
-		{
-			count = RefiiHostGetEntities(
-				_entityWords, MaxEntities, out unknown, pairs, MaxUnknownVtables,
-				out distinct);
-		}
-
-		EntitiesTruncated = count >= MaxEntities;
-		if (EntitiesTruncated && !_reportedTruncation)
-		{
-			_reportedTruncation = true;
-			GD.PrintErr($"[host] the entity walk filled its {MaxEntities}-entry buffer — the " +
-				"list is a PREFIX of the guest's entities. Nothing may treat an entity's " +
-				"absence from it as a statement that the guest does not have one.");
-		}
-
-		distinct = System.Math.Min(distinct, MaxUnknownVtables);
-		unknownVtables = distinct > 0 ? new UnknownPlacement[distinct] : System.Array.Empty<UnknownPlacement>();
-		for (uint i = 0; i < distinct; ++i)
-		{
-			unknownVtables[i] = new UnknownPlacement(pairs[i * 2], pairs[(i * 2) + 1]);
-		}
-
-		// CHANGED = any stated word differs from the last walk, bit for bit. The feed skips the
-		// placement of an entity whose statement did not move; the walk is where the comparison
-		// costs nothing the main thread pays.
-		int walkChanged = 0;
-		if (statesChanges)
-		{
-			_statedWords.BeginWalk((int)count);
-		}
-
-		for (uint i = 0; i < count; ++i)
-		{
-			int at = (int)(i * EntityStride);
-			uint address = _entityWords[at + 8];
-			bool changed = !statesChanges || _statedWords.Changed((int)i);
-			if (changed)
-			{
-				++walkChanged;
-			}
-
-			entities.Add(new GuestEntity(
-				new Vector3(
-					BitConverter.Int32BitsToSingle((int)_entityWords[at]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 1]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 2])),
-				new Quaternion(
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 3]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 4]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 5]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 6])),
-				_entityWords[at + 7],
-				address,
-				((ulong)_entityWords[at + 9] << 32) | _entityWords[at + 10],
-				_entityWords[at + 11],
-				changed,
-				new Vector3(
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 12]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 13]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 14])),
-				new Quaternion(
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 15]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 16]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 17]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 18])),
-				_entityWords[at + 19] != 0u,
-				_entityWords[at + 20],
-				new EntityAppearance(
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 21]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 22]),
-					BitConverter.Int32BitsToSingle((int)_entityWords[at + 23]),
-					new Vector4(
-						BitConverter.Int32BitsToSingle((int)_entityWords[at + 24]),
-						BitConverter.Int32BitsToSingle((int)_entityWords[at + 25]),
-						BitConverter.Int32BitsToSingle((int)_entityWords[at + 26]),
-						BitConverter.Int32BitsToSingle((int)_entityWords[at + 27])),
-					_entityWords[at + 28])));
-		}
-
-		if (statesChanges)
-		{
-			LastWalkChanged = walkChanged;
-			LastWalkCount = (int)count;
-			_statedWords.EndWalk((int)count);
-		}
-		}
-
-		if (collectAttachments && !walkedCombined && IsGuestUp)
-		{
-			GetAttachments(attachments!);
-		}
-
-		return entities;
+		None = 0,
+		Spawn = 1,
+		Update = 2,
+		Despawn = 3,
+		ResyncBegin = 4,
+		ResyncDone = 5,
 	}
 
-	private static readonly object _entityWalkGate = new();
-	private static uint[]? _unknownPairs;
+	[Flags]
+	public enum EntityChangeMask : byte
+	{
+		None = 0,
+		Transform = 1 << 0,
+		Model = 1 << 1,
+		Appearance = 1 << 2,
+		Highlight = 1 << 3,
+		Zone = 1 << 4,
+		StaticMeta = 1 << 5,
+		Range = 1 << 6,
+	}
 
-	/// <summary>Resets cached per-region entity walk diffing state during region teardown.</summary>
+	[Flags]
+	public enum EntityStateFlags : byte
+	{
+		None = 0,
+		Interpolate = 1 << 0,
+		IsPrincipal = 1 << 1,
+		IsMultiMesh = 1 << 2,
+		HasInteriorMesh = 1 << 3,
+		HasDrawRange = 1 << 4,
+	}
+
+	[Flags]
+	public enum EntityFrameFlags : ushort
+	{
+		None = 0,
+		Truncated = 1 << 0,
+		Resync = 1 << 1,
+		UnknownVtables = 1 << 2,
+	}
+
+	[Flags]
+	public enum AppearanceDirtyMask : uint
+	{
+		None = 0,
+		MorphParts = 1u << 0,
+		PartHides = 1u << 1,
+		PartMorphs = 1u << 2,
+		TextureLayers = 1u << 3,
+		All = 0x0Fu,
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	public struct EntityDelta
+	{
+		public byte Kind;
+		public byte ChangeMask;
+		public byte Flags;
+		public byte AppearanceFlags;
+		public uint EntityAddr;
+		public ulong UniqueId;
+		public uint RecordHash;
+		public uint ModelHash;
+		public uint HighlightRgba;
+		public uint CasterFlags;
+		public float PosX, PosY, PosZ;
+		public float OriX, OriY, OriZ, OriW;
+		public float PrevPosX, PrevPosY, PrevPosZ;
+		public float PrevOriX, PrevOriY, PrevOriZ, PrevOriW;
+		public float Alpha;
+		public float CameraAlpha;
+		public float Scale;
+		public float TintX, TintY, TintZ, TintW;
+		public float DrawDistance;
+		public float DrawFadeFactor;
+		public uint LightZone;
+		public uint OwnLightZone;
+		public uint Reserved0;
+		public uint Reserved1;
+		public uint Reserved2;
+
+		public readonly Vector3 Position => new(PosX, PosY, PosZ);
+		public readonly Quaternion Rotation => new(OriX, OriY, OriZ, OriW);
+		public readonly Vector3 PreviousPosition => new(PrevPosX, PrevPosY, PrevPosZ);
+		public readonly Quaternion PreviousRotation => new(PrevOriX, PrevOriY, PrevOriZ, PrevOriW);
+		public readonly EntityAppearance Appearance => new(
+			Alpha, CameraAlpha, Scale, new Vector4(TintX, TintY, TintZ, TintW), AppearanceFlags);
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	public struct EntityFrameHeader
+	{
+		public ulong SimTick;
+		public uint GuestFrame;
+		public uint HeroP1Addr;
+		public uint HeroP2Addr;
+		public uint HeroP1Zone;
+		public uint HeroP2Zone;
+		public ushort ActiveDynamicCount;
+		public ushort Flags;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	public struct AttachmentRecord
+	{
+		public uint ChildAddr;
+		public uint ParentAddr;
+		public int DummyIndex;
+		public uint Ticket;
+		public ulong Name0, Name1, Name2, Name3, Name4, Name5, Name6, Name7;
+		public float M0, M1, M2, M3, M4, M5, M6, M7, M8, M9, M10, M11, M12, M13, M14, M15;
+
+		public readonly string ReadDummyName()
+		{
+			ReadOnlySpan<ulong> qwords = MemoryMarshal.CreateReadOnlySpan(ref System.Runtime.CompilerServices.Unsafe.AsRef(in Name0), 8);
+			ReadOnlySpan<byte> raw = MemoryMarshal.AsBytes(qwords);
+			int len = raw.IndexOf((byte)0);
+			if (len < 0) len = raw.Length;
+			return len == 0 ? string.Empty : AttachmentDummies.Get(raw[..len]);
+		}
+
+		public readonly void CopyGripMatrix(float[] dest)
+		{
+			ReadOnlySpan<float> src = MemoryMarshal.CreateReadOnlySpan(ref System.Runtime.CompilerServices.Unsafe.AsRef(in M0), 16);
+			src.CopyTo(dest);
+		}
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	public struct AppearanceDirtyEvent
+	{
+		public uint EntityAddr;
+		public uint DirtyMask;
+	}
+
+	public static uint DrainEntityDeltas(out EntityFrameHeader header, EntityDelta[] outDeltas)
+	{
+		header = default;
+		if (outDeltas.Length == 0 || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0u;
+		}
+		return RefiiHostDrainEntityDeltas(out header, outDeltas, (uint)outDeltas.Length);
+	}
+
+	public static bool TryGetStatedAttachments(
+		uint knownGeneration, out uint newGeneration, AttachmentRecord[] outRecords, out uint count)
+	{
+		newGeneration = knownGeneration;
+		count = 0u;
+		if (outRecords.Length == 0 || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			newGeneration = 0u;
+			return false;
+		}
+		uint written = RefiiHostGetStatedAttachments(
+			knownGeneration, out newGeneration, outRecords, (uint)outRecords.Length);
+		if (written == StatedUnchangedSentinel)
+		{
+			return false;
+		}
+		count = written;
+		return true;
+	}
+
+	public static uint DrainAppearanceDirty(AppearanceDirtyEvent[] outEvents)
+	{
+		if (outEvents.Length == 0 || TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0u;
+		}
+		return RefiiHostDrainAppearanceDirty(outEvents, (uint)outEvents.Length);
+	}
+
+	/// <summary>Resets cached per-region entity walk state during region teardown.</summary>
 	public static void ResetEntityWalkState()
 	{
-		lock (_entityWalkGate)
-		{
-			_statedWords?.Clear();
-		}
 		_heroEntityFrame = -1L;
 		_heroEntityCached = 0u;
 	}
@@ -2506,28 +2358,34 @@ public static class HostBridge
 		return RefiiHostGetSubtitles() switch { 1 => true, 0 => false, _ => null };
 	}
 
-	/// <summary>Sparse P4A lifecycle event emitted by C++ <c>StaticWorldState</c>.</summary>
+	/// <summary>Sparse P4A/P4.1 lifecycle event emitted by C++ <c>StaticWorldState</c>.</summary>
 	public enum StaticWorldEventKind : byte
 	{
 		LayerStateChanged = 1,
 		DeadEntityChanged = 2,
 		EntityBecameDynamic = 3,
 		StaticAppearanceChanged = 4,
+		StaticZoneResolved = 5,
+		ResyncBegin = 6,
+		ResyncDone = 7,
 	}
 
-	/// <summary>Compact 32-byte native static world event struct (ABI 249+).</summary>
+	/// <summary>Compact 48-byte native static world event struct (ABI 254+).</summary>
 	[StructLayout(LayoutKind.Sequential)]
 	public struct StaticWorldEvent
 	{
 		public byte Kind;
 		public byte Flags;
-		public ushort Pad;
+		public ushort Reserved;
 		public uint EntityAddr;
 		public ulong RecordUid;
 		public uint RecordHash;
 		public uint Param0;
 		public uint Param1;
 		public uint Param2;
+		public uint Param3;
+		public uint Param4;
+		public ulong Reserved64;
 	}
 
 	/// <summary>Publishes the mounted region's VFS-owned <c>.save</c> record hashes to native P4A tracking.</summary>
@@ -2568,37 +2426,6 @@ public static class HostBridge
 
 		RefiiHostClearStaticWorldState();
 	}
-
-	/// <summary>
-	/// The UIDs the guest holds in its DeadEntities set — placements it will not respawn.
-	/// </summary>
-	/// <remarks>
-	/// The same set the guest consults before spawning a placement, and persists to the save.
-	/// Never cache it: deactivating a layer purges that layer's entries, and an entry vanishing
-	/// means those props legitimately come back.
-	/// </remarks>
-	public static ulong[] GetDeadEntities()
-	{
-		if (TryGetAbiVersion() is null)
-		{
-			return System.Array.Empty<ulong>();
-		}
-
-		_deadUids ??= new ulong[MaxDeadEntities];
-		uint written = RefiiHostGetDeadEntities(_deadUids, MaxDeadEntities);
-		if (written == 0)
-		{
-			return System.Array.Empty<ulong>();
-		}
-
-		var uids = new ulong[written];
-		System.Array.Copy(_deadUids, uids, written);
-		return uids;
-	}
-
-	private const uint MaxDeadEntities = 4096;
-
-	private static ulong[]? _deadUids;
 
 	private static bool _spotFrustumsMissing;
 
@@ -2806,29 +2633,50 @@ public static class HostBridge
 	/// list. <paramref name="builtParts"/> is that list's length and <paramref name="displacedMask"/>
 	/// has bit <c>i</c> set when part <c>i</c> is marked as a displacement mesh.
 	/// </summary>
-	public static uint[] GetEntityMorphParts(uint entity, out int builtParts, out ulong displacedMask)
+	public static bool TryGetEntityMorphPartsIfChanged(
+		uint entity, uint knownGeneration, out uint generation,
+		out uint[] hashes, out int builtParts, out ulong displacedMask)
 	{
+		generation = knownGeneration;
+		hashes = System.Array.Empty<uint>();
 		builtParts = 0;
 		displacedMask = 0ul;
-		if (TryGetAbiVersion() is null)
+		if (entity == 0 || TryGetAbiVersion() is null || !IsGuestUp)
 		{
-			return System.Array.Empty<uint>();
+			generation = 0;
+			return false;
 		}
 
 		_morphParts ??= new uint[MaxMorphParts];
 		uint written = RefiiHostGetEntityMorphParts(
-			entity, _morphParts, MaxMorphParts, out uint built, out displacedMask);
-		builtParts = (int)built;
+			entity, knownGeneration, _morphParts, MaxMorphParts, out uint built, out displacedMask, out generation);
+		if (written == StatedUnchangedSentinel)
+		{
+			return false;
+		}
 
+		builtParts = (int)built;
 		if (written == 0)
 		{
 			displacedMask = 0ul;
-			return System.Array.Empty<uint>();
+			return true;
 		}
 
-		var hashes = new uint[written];
+		hashes = new uint[written];
 		System.Array.Copy(_morphParts, hashes, written);
-		return hashes;
+		return true;
+	}
+
+	public static uint[] GetEntityMorphParts(uint entity, out int builtParts, out ulong displacedMask)
+	{
+		builtParts = 0;
+		displacedMask = 0ul;
+		if (TryGetEntityMorphPartsIfChanged(
+			entity, StatedUnchangedSentinel, out _, out uint[] hashes, out builtParts, out displacedMask))
+		{
+			return hashes;
+		}
+		return System.Array.Empty<uint>();
 	}
 
 	public static uint[] GetEntityMorphParts(uint entity, out int builtParts) =>
@@ -5243,48 +5091,13 @@ public static class HostBridge
 	/// hide every `InitiallyOn` layer. Returns null, not empty, when the native library predates
 	/// ABI 55; empty is a real answer meaning nothing is deactivated.
 	/// </summary>
-	private static uint[]? _layerScratch;
-
-	public static uint[]? GetDeactivatedLayers()
-	{
-		if (_deactivatedLayersMissing)
-		{
-			return null;
-		}
-
-		uint[] hashes = _layerScratch ??= new uint[256];
-		uint count;
-		try
-		{
-			count = RefiiHostGetDeactivatedLayers(hashes, (uint)hashes.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			_deactivatedLayersMissing = true;
-			GD.PrintErr("[host] the native bridge predates ABI 55 and cannot report the " +
-				"deactivated layers — the layer gate is OFF, so nothing will be hidden. " +
-				"Rebuild the native library.");
-			return null;
-		}
-
-		if (count == 0)
-		{
-			return System.Array.Empty<uint>();
-		}
-
-		int exact = (int)System.Math.Min(count, (uint)hashes.Length);
-		var result = new uint[exact];
-		System.Array.Copy(hashes, result, exact);
-		return result;
-	}
-
-	private static bool _deactivatedLayersMissing;
-
 	/// <summary>
 	/// FNV-1 hashes of the layers the guest has explicitly ACTIVATED — worldMgr+60. Diagnostic
 	/// only; the gate is <see cref="GetDeactivatedLayers"/>. The hash is over the layer name's
 	/// EXACT bytes: no lowercasing, no separator normalisation, unlike the world+level key.
 	/// </summary>
+	private static uint[]? _layerScratch;
+
 	public static uint[] GetActiveLayers()
 	{
 		if (TryGetAbiVersion() is null)
@@ -9040,16 +8853,17 @@ public static class HostBridge
 	[DllImport(Library)]
 	private static extern void RefiiHostGetInitMarkers(uint[] outWords);
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetEntities(
-		uint[] outWords, uint maxEntities, out uint outUnknown,
-		uint[] outUnknownVtables, uint maxUnknownVtables, out uint outUnknownVtableCount);
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern uint RefiiHostDrainEntityDeltas(
+		out EntityFrameHeader outHeader, [Out] EntityDelta[] outDeltas, uint maxDeltas);
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetEntitiesWithAttachments(
-		uint[] outWords, uint maxEntities, out uint outUnknown,
-		uint[] outUnknownVtables, uint maxUnknownVtables, out uint outUnknownVtableCount,
-		[Out] uint[] outAttWords, uint maxAttachments, [Out] byte[] outAttNames, out uint outAttCount);
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern uint RefiiHostGetStatedAttachments(
+		uint knownGeneration, out uint outGeneration, [Out] AttachmentRecord[] outRecords, uint maxRecords);
+
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern uint RefiiHostDrainAppearanceDirty(
+		[Out] AppearanceDirtyEvent[] outEvents, uint maxEvents);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityPose(
@@ -9071,16 +8885,14 @@ public static class HostBridge
 	private static extern uint RefiiHostGetEntityComponents(
 		uint entity, uint[] outPairs, uint maxPairs);
 
-	[DllImport(Library)]
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetEntityMorphParts(
-		uint entity, uint[] outHashes, uint maxHashes, out uint outBuilt, out ulong outDisplacedMask);
+		uint entity, uint knownGeneration, uint[] outHashes, uint maxHashes,
+		out uint outBuilt, out ulong outDisplacedMask, out uint outGeneration);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityMeshParts(
 		uint entity, uint[] outHashes, uint maxHashes, out uint outTotal);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetDeadEntities(ulong[] outUids, uint maxUids);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetSubtitles();
@@ -9479,9 +9291,6 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetActiveLayers(uint[] outHashes, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetDeactivatedLayers(uint[] outHashes, uint capacity);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetLoadingScreen(
@@ -10095,13 +9904,15 @@ public static class HostBridge
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetBoneMorphHeight(uint entity);
 
-	[DllImport(Library)]
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetEntityTextureLayers(
-		uint entity, [Out] uint[] outWords, uint wordCapacity, out uint generation, out ulong statements);
+		uint entity, uint knownGeneration, [Out] uint[] outWords, uint wordCapacity,
+		out uint generation, out ulong statements);
 
-	[DllImport(Library)]
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern uint RefiiHostGetEntityPartMorphs(
-		uint entity, [Out] uint[] outWords, uint wordCapacity, out uint generation, out ulong statements);
+		uint entity, uint knownGeneration, [Out] uint[] outWords, uint wordCapacity,
+		out uint generation, out ulong statements);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetBoneMorph(uint entity, [Out] uint[] outWords, uint wordCapacity);
@@ -10109,11 +9920,9 @@ public static class HostBridge
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetAnimPostOps(uint entity, [Out] uint[] outWords, uint wordCapacity);
 
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetEntityPartHides(uint entity, [Out] byte[] outText, uint textCapacity);
-
-	[DllImport(Library)]
-	private static extern int RefiiHostGetEntityDrawRange(uint entity, out float distance, out float fadeFactor);
+	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+	private static extern uint RefiiHostGetEntityPartHides(
+		uint entity, uint knownGeneration, [Out] byte[] outText, uint textCapacity, out uint outGeneration);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetEntityClothDistance(uint entity, out float distance);
@@ -10126,9 +9935,6 @@ public static class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityPoseGate(uint entity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetEntityCasterFlags(uint entity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetEntityInteriorMeshes(uint entity, [Out] uint[] outHashes, uint maxHashes);
@@ -10164,9 +9970,6 @@ public static class HostBridge
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetAnimMask(
 		uint node, [Out] byte[] outBytes, uint capacity, out uint outSkeletonId);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetAttachmentGrips([Out] uint[] outWords, uint maxRecords);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetAttachments(

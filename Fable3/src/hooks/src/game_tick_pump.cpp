@@ -42,6 +42,7 @@
 
 #include "box_answers.h"
 #include "core/payload_bridge.h"
+#include "entity_step_publisher.h"
 #include "keyboard_ui.h"
 #include "mod_lua.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -215,5 +216,9 @@ REX_EXTERN(rex_App_TickInput) {
         refii_bridge_guest_step_end(g_step_clock.steps, frames, kMaxFrames);
     g_step_clock.Observe(after, after - before, frames, frame_count);
     refii_bridge_guest_step_begin(&ctx, base, g_step_clock.steps);
+  }
+
+  if (refii_bridge_entities_consume_hf_published() == 0) {
+    refii::fable3::PublishEntityStep(base, /*from_hf=*/false);
   }
 }

@@ -567,7 +567,7 @@ public static partial class Engine_CullingAudit
             }
 
             total++;
-            if (!mmi.IsVisibleInTree() || (mmi.Layers & 1u) == 0u)
+            if (!mmi.IsVisibleInTree() || (mmi.Layers & (1u | Refii.Lighting.Engine_LightZones.IndoorMask)) == 0u)
             {
                 hidden++;
                 return;
@@ -609,7 +609,7 @@ public static partial class Engine_CullingAudit
             }
 
             total++;
-            if (!mi.IsVisibleInTree() || (mi.Layers & 1u) == 0u)
+            if (!mi.IsVisibleInTree() || (mi.Layers & (1u | Refii.Lighting.Engine_LightZones.IndoorMask)) == 0u)
             {
                 hidden++;
                 return;

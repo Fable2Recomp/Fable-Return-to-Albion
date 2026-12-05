@@ -452,8 +452,6 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override int HighlightWidthTexels => Fable2Bridge.HighlightWidthTexels();
 
-	public override void ClearStatedHighlights() => Fable2Bridge.ClearStatedHighlights();
-
 	// The pub games' SWF assets: bitmaps, shapes and fonts under game://FlashGames/.
 
 	public override void IndexLooseData(Refii.Bnk.BnkFileSystem? filesystem, string gameDirectory) =>

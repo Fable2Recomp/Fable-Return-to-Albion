@@ -1568,7 +1568,6 @@ public partial class GameWorld : Node3D
 		// "IsEnginePreLoading" and waits while the answer is yes; Godot is the engine. Set
 		// before the worker starts so there is no frame where the guest could be let through
 		// between the decision to build and the build beginning.
-		HostEntityWalk.Discard();
 		SetWorldBuildHeld(true);
 
 		GD.Print($"[game-world] building {world}/{level} on a worker thread; " +
@@ -2059,14 +2058,13 @@ public partial class GameWorld : Node3D
 		// node on the next statement leaves nothing for the one-at-a-time retirement to do —
 		// `IsInstanceValid` is already false when the first entity arrives.
 		Refii.Core.Engine_LoadTimeline.Mark("mounted");
+		long staticWorldFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 		Refii.Entities.Engine_StaticWorldRegistry.MountRegion(start.Level, region);
-		long twinsFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-		var twins = Refii.Entities.Engine_StaticTwins.Build(region);
-		long twinsTicks = System.Diagnostics.Stopwatch.GetTimestamp() - twinsFrom;
+		long staticWorldTicks = System.Diagnostics.Stopwatch.GetTimestamp() - staticWorldFrom;
+		Refii.Entities.Engine_StaticWorldRegistry.Stats staticStats = Refii.Entities.Engine_StaticWorldRegistry.GetStats();
 		Refii.Core.Engine_LoadTimeline.Add(Refii.Core.Engine_LoadTimeline.Category.StaticTwins,
-			twinsTicks, twins.Instances);
-		GD.Print($"[game-world] the guest owns entities here; {twins.Instances} static " +
-			$"drawable(s) across {twins.Records} `.save` record(s) are waiting to be retired");
+			staticWorldTicks, staticStats.TrackedRecords);
+		GD.Print($"[game-world] P4 static world owns {staticStats.TrackedRecords} `.save` record(s) across region `{start.Level}`");
 
 		// Alongside the region, not inside it: the live entities carry the whole guest-to-Godot
 		// map themselves, exactly as the camera does.
@@ -2077,7 +2075,6 @@ public partial class GameWorld : Node3D
 			_entities = new GameEntities
 			{
 				Name = "GameEntities",
-				Twins = twins,
 				ProcessPriority = 500,
 			};
 			AddChild(_entities);
@@ -2103,7 +2100,7 @@ public partial class GameWorld : Node3D
 		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(this);
 		GD.Print($"[game-world] built and mounted {start.World}/{start.Level} in " +
 			$"{System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds:0} ms (tree {mountTreeMs:0}, " +
-			$"static twins {twinsTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0}, " +
+			$"static world {staticWorldTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0}, " +
 			$"gc pause {(System.GC.GetTotalPauseDuration() - mountPause).TotalMilliseconds:0})");
 	}
 
@@ -2137,9 +2134,7 @@ public partial class GameWorld : Node3D
 		}
 		Refii.Entities.Engine_CorpsePolicy.SetActiveLevelGdb(null);
 
-		// Discard any pre-teardown or in-flight entity walk and clear guest word-diff state so
-		// entities captured from the outgoing region cannot feed into the incoming region.
-		HostEntityWalk.Discard();
+		// Reset host-side walk & cached texture layer state before incoming region entities arrive.
 		HostBridge.ResetEntityWalkState();
 		HostBridge.ClearEntityTextureLayers();
 		Refii.Entities.Engine_EntitySkeleton.ClearTopologyCache();
@@ -2253,8 +2248,8 @@ public partial class GameWorld : Node3D
 		}
 
 		System.Collections.Generic.List<HostBridge.GuestEntity> entities =
-			HostBridge.PeekEntities(out uint unknown, out HostBridge.UnknownPlacement[] unknownVtables);
-		if (entities.Count == 0 && unknown == 0)
+			GameEntities.Current?.SnapshotGuestEntities() ?? new System.Collections.Generic.List<HostBridge.GuestEntity>();
+		if (entities.Count == 0)
 		{
 			return;
 		}
@@ -2328,17 +2323,9 @@ public partial class GameWorld : Node3D
 			}
 		}
 
-		// Descending by tally: the first address on the line is the one worth decompiling.
-		System.Array.Sort(unknownVtables, (a, b) => b.Entities.CompareTo(a.Entities));
-		string vtables = unknownVtables.Length == 0
-			? string.Empty
-			: "  unknown vtables: " +
-			  string.Join(", ", System.Array.ConvertAll(
-				  unknownVtables, v => $"0x{v.Vtable:X8}x{v.Entities}"));
-
-		GD.Print($"[guest-entities] live={entities.Count} unknownPlacement={unknown} " +
+		GD.Print($"[guest-entities] live={entities.Count} " +
 			$"withModel={withModel} (noModel={entities.Count - withModel}) " +
-			$"resolved={resolved}/{withModel}{vtables}");
+			$"resolved={resolved}/{withModel}");
 
 		if (modellessSampled != 0)
 		{

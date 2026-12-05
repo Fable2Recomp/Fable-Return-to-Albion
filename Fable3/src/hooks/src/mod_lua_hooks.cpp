@@ -3806,6 +3806,7 @@ REX_EXTERN(rex_lhEntity_Destroy) {
   __imp__rex_lhEntity_Destroy(ctx, base);
   if (Plausible(entity)) {
     refii_bridge_mod_handle_forget(entity);
+    refii_bridge_entities_notify_destroyed(entity);
   }
 }
 

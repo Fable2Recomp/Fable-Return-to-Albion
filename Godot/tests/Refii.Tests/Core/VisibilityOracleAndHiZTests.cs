@@ -361,7 +361,7 @@ public class VisibilityOracleAndHiZTests
         // Swinging hanging sign mesh extends 3.2 m DOWN below its top bracket pivot (y = -3.2 .. -0.2).
         var signLocal = new Aabb(new Vector3(-0.6f, -3.2f, -0.2f), new Vector3(1.2f, 3.0f, 0.4f));
 
-        (Vector3 signCenter, Vector3 signHalf) = GameEntities.ComputeSkinnedEntityWorldBounds(
+        (Vector3 signCenter, Vector3 signHalf) = Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
             pivotAt, signLocal, isCharacterRig: false);
         // Bottom of sign must reach below y = 0.8 m (tight +0.06 m pad around real geometry).
         AssertThat(signCenter.Y - signHalf.Y).IsLess(0.8f);
@@ -370,7 +370,7 @@ public class VisibilityOracleAndHiZTests
 
         // Character rig with tiny bind pose AABB stays protected by compact torso clamp (not forced 2.5 m standing box).
         var tinyLocal = new Aabb(new Vector3(-0.1f, 0.0f, -0.1f), new Vector3(0.2f, 0.2f, 0.2f));
-        (Vector3 npcCenter, Vector3 npcHalf) = GameEntities.ComputeSkinnedEntityWorldBounds(
+        (Vector3 npcCenter, Vector3 npcHalf) = Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
             pivotAt, tinyLocal, isCharacterRig: true);
         AssertThat(npcHalf.X).IsGreaterEqual(0.37f);
         AssertThat(npcHalf.Y).IsGreaterEqual(0.64f);

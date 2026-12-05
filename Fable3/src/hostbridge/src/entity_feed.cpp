@@ -58,7 +58,7 @@
 #include "core/payload_bridge.h"
 #include "entity_anim_helpers.h"
 #include "entity_walk.h"
-#include "static_world_events.h"
+#include "core/stated_static_world.h"
 #include "host_abi.h"
 #include "host_core.h"
 #include "presented_world.h"
@@ -290,6 +290,8 @@ extern "C" {
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeactivatedLayers(uint32_t* out, uint32_t capacity);
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeadEntities(uint64_t* out_uids, uint32_t max_uids);
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityLightZone(uint32_t entity);
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityOwnLightZone(uint32_t entity);
 
 static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t* out_unknown,
                                  uint32_t* out_unknown_vtables, uint32_t max_unknown_vtables,
@@ -332,32 +334,34 @@ static uint32_t WalkEntitiesImpl(uint32_t* out, uint32_t max_entities, uint32_t*
         }
     };
 
-    auto& sw = refii::hostcore::StaticWorld();
     if (want_entities) {
         static uint32_t walk_serial = 0u;
         ++walk_serial;
-        if (sw.ShouldSyncAuxiliaries(walk_serial)) {
-            uint32_t layers_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-            const uint32_t layer_count = RefiiHostGetDeactivatedLayers(
-                layers_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-            const uint32_t clamped_layers = layer_count < refii::hostcore::StaticWorldState::kMaxAuxScratch
-                ? layer_count : refii::hostcore::StaticWorldState::kMaxAuxScratch;
-            sw.SyncDeactivatedLayers(layers_buf, clamped_layers);
+        if (refii_bridge_static_world_should_sync_auxiliaries(walk_serial) != 0) {
+            constexpr uint32_t kMaxAux = 4096u;
+            uint32_t layers_buf[kMaxAux];
+            const uint32_t layer_count = RefiiHostGetDeactivatedLayers(layers_buf, kMaxAux);
+            const uint32_t clamped_layers = layer_count < kMaxAux ? layer_count : kMaxAux;
+            refii_bridge_static_world_sync_deactivated_layers(layers_buf, clamped_layers);
 
-            uint64_t dead_buf[refii::hostcore::StaticWorldState::kMaxAuxScratch];
-            const uint32_t dead_count = RefiiHostGetDeadEntities(
-                dead_buf, refii::hostcore::StaticWorldState::kMaxAuxScratch);
-            sw.SyncDeadEntities(dead_buf, dead_count);
+            uint64_t dead_buf[kMaxAux];
+            const uint32_t dead_count = RefiiHostGetDeadEntities(dead_buf, kMaxAux);
+            refii_bridge_static_world_sync_dead_entities(dead_buf, dead_count);
         }
     }
 
     uint32_t att_written = 0u;
     const uint32_t written = walk::WalkEntities(
         GuestReader{base}, em, out, max_entities, note_unknown,
-        [&sw](uint32_t record_hash, uint64_t uid, uint32_t entity_addr, const uint32_t* pos, const uint32_t* ori,
-              bool has_dynamic, uint32_t highlight, uint32_t alpha, uint32_t scale, uint32_t flags) {
-            return sw.TryConsumeStationaryStatic(
-                record_hash, uid, entity_addr, pos, ori, has_dynamic, highlight, alpha, scale, flags);
+        [base](uint32_t record_hash, uint64_t uid, uint32_t entity_addr, uint32_t /*renderable*/,
+               const uint32_t* pos, const uint32_t* ori, bool has_dynamic, uint32_t highlight,
+               const uint32_t* appearance) {
+            const uint32_t light_zone = RefiiHostGetEntityLightZone(entity_addr);
+            const uint32_t own_light_zone = RefiiHostGetEntityOwnLightZone(entity_addr);
+            return refii_bridge_static_world_try_consume_stationary(
+                       record_hash, uid, entity_addr, pos, ori, has_dynamic ? 1 : 0, highlight,
+                       appearance[0], appearance[1], appearance[2], RefiiPackTintRgba8(appearance + 3),
+                       appearance[7], light_zone, own_light_zone) != 0;
         },
         want_attachments ? &att_written : nullptr,
         want_attachments ? max_attachments : 0u,
@@ -855,44 +859,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDeadEntities(uint64_t* out_uids, uint
     return written;
 }
 
-/// The one-time collectables some player has taken: (entity, mask) pairs for each live entity
-/// with component 84, bit 0 when its player-one state (+0xC) is 1 or 2, bit 1 for player two's
-/// (+0x10). Entities neither player has taken are left out. Returns the pairs written.
+/// The one-time collectables some player has taken: (entity, mask) pairs pushed coherently from
+/// the guest step-end producer (stated_entities.cpp), retiring the 1 Hz full-EM walk.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCollectedKeys(uint32_t* out, uint32_t capacity) {
-    if (out == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = GuestBase();
-    const uint32_t em = base == nullptr ? 0u : EntityManager(base);
-    if (em == 0u) {
-        return 0u;
-    }
-
-    const auto taken = [](uint32_t state) { return state == 1u || state == 2u; };
-    uint32_t written = 0u;
-    uint32_t node = Word(base, em + 4u);
-    for (uint32_t walked = 0; Plausible(node) && walked < kMaxListed && written + 2u <= capacity; ++walked) {
-        const uint32_t entity = GuestWordAt(base, node + 8u);
-        node = GuestWordAt(base, node);
-        if (!Plausible(entity) || !Live(base, entity)) {
-            continue;
-        }
-
-        const uint32_t collectable = Component(base, entity, kCollectableComponent);
-        if (collectable == 0u) {
-            continue;
-        }
-
-        const uint32_t mask = (taken(GuestWordAt(base, collectable + 0xCu)) ? 1u : 0u) |
-                              (taken(GuestWordAt(base, collectable + 0x10u)) ? 2u : 0u);
-        if (mask != 0u) {
-            out[written++] = entity;
-            out[written++] = mask;
-        }
-    }
-
-    return written / 2u;
+    return refii_bridge_entities_get_collected_keys(out, capacity);
 }
 
 /// Every live attachment: [child, parent, dummy index, ticket] and the parent's dummy name
@@ -946,92 +916,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAttachmentGrips(uint32_t* out_words, 
         words[1] = GuestWordAt(base, record + 0x90u);
         ReadGuestWords(GuestReader{base}, record + 0x50u, words + 2, 16u);
     });
-}
-
-/// What each built part covers, component 20's built records (comp+0x38..+0x3C, 128 bytes):
-/// model hash +0, layer +0x34, alpha +0x38, the cluster std::set<LHString> head +0x28 / size +0x2C
-/// (20-byte nodes: left, parent, right, value +12, isnil +17). A part covers only while opaque
-/// (alpha > 0.9999); otherwise its line carries no names. Lines are `hash layer body name;name;...`,
-/// hash hex, layer signed, body always 0. Returns the part count.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPartHides(uint32_t entity, char* out_text, uint32_t text_capacity) {
-    if (out_text == nullptr || text_capacity < 2u) {
-        return 0u;
-    }
-
-    out_text[0] = '\0';
-    const uint8_t* base = GuestBase();
-    const uint32_t morph = base == nullptr || !Plausible(entity) ? 0u : Component(base, entity, kMorphComponent);
-    if (morph == 0u) {
-        return 0u;
-    }
-
-    const uint32_t begin = Word(base, morph + 0x38u);
-    const uint32_t end = Word(base, morph + 0x3Cu);
-    if (!Plausible(begin) || end <= begin || ((end - begin) % kMorphPartBytes) != 0u ||
-        (end - begin) > kMorphPartBytes * 256u) {
-        return 0u;
-    }
-
-    uint32_t used = 0u;
-    const auto put = [&](const char* text, uint32_t length) -> bool {
-        if (used + length + 1u >= text_capacity) {
-            return false;
-        }
-
-        std::memcpy(out_text + used, text, length);
-        used += length;
-        out_text[used] = '\0';
-        return true;
-    };
-
-    uint32_t parts = 0u;
-    for (uint32_t record = begin; record + kMorphPartBytes <= end; record += kMorphPartBytes) {
-        char head_text[48];
-        const int head_length = std::snprintf(head_text, sizeof(head_text), "%08X %d 0", GuestWordAt(base, record),
-                                              static_cast<int32_t>(GuestWordAt(base, record + 0x34u)));
-        if (head_length <= 0 || !put(head_text, static_cast<uint32_t>(head_length))) {
-            break;
-        }
-
-        const uint32_t set_head = Word(base, record + 0x28u);
-        const uint32_t set_size = GuestWordAt(base, record + 0x2Cu);
-        if (Float(base, record + 0x38u) > 0.9999f && Plausible(set_head) && set_size != 0u && set_size <= 64u) {
-            uint32_t stack[64];
-            uint32_t depth = 0u;
-            uint32_t budget = 256u;
-            const uint32_t root = Word(base, set_head + 4u);
-            if (Plausible(root) && root != set_head) {
-                stack[depth++] = root;
-            }
-
-            bool first = true;
-            while (depth != 0u && budget-- != 0u) {
-                const uint32_t node = stack[--depth];
-                if (!Plausible(node) || node == set_head) {
-                    continue;
-                }
-
-                char name[96];
-                if (GuestByteAt(base, node + 17u) == 0u && walk::ReadRep(GuestReader{base}, node + 12u, name, sizeof(name), true)) {
-                    put(first ? " " : ";", 1u);
-                    put(name, static_cast<uint32_t>(std::strlen(name)));
-                    first = false;
-                }
-
-                const uint32_t left = GuestWordAt(base, node);
-                const uint32_t right = GuestWordAt(base, node + 8u);
-                if (depth + 2u <= 64u) {
-                    if (Plausible(left) && left != set_head) stack[depth++] = left;
-                    if (Plausible(right) && right != set_head) stack[depth++] = right;
-                }
-            }
-        }
-
-        put("\n", 1u);
-        ++parts;
-    }
-
-    return parts;
 }
 
 /// The body's proportions: the record *(comp6+0xAC) holds a dense vector at +0x10..+0x14, one
@@ -1227,110 +1111,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroVitals(uint32_t* words, uint32_t 
     }
 
     return hero;
-}
-
-/// A character's parts, as the guest builds them to draw (component 20, CECGraphicAppearanceMorph:
-/// `GetECType` 0x829B5A40 `li r3,0x14`). The draw virtual sub_8222AFD8 rebuilds the list through
-/// sub_827AB7E8 and reads it at comp+0x38/+0x3C (`lwz 0x2C(r24)`/`0x30(r24)` at disc 0x8222C3E8, r24 =
-/// comp+0xC), 128-byte records (`clrrwi r8,r9,7`), each led by the part's model hash. Until it is
-/// built the source list at comp+0x28/+0x2C (one hash per u32) stands. The eyes are component 7's
-/// own models (+0x18 right, +0x28 left, shown while +0x60 is set), appended as Fable 2 does.
-/// `out_built` is the built record count, 0 when the source list answered. The guest sorts the
-/// built list by layer (+0x34) DESCENDING, unlike Fable 2, so the order here carries no layering.
-/// A built part draws at its record's alpha +0x38 times the entity's fade (`lfs f0,0x38(r24)`,
-/// `fmuls` by +0x80 and +0x7C at 0x8222C09C; `lfs f0,0x38(r6)` at disc 0x8222C364): at or above 0.9999
-/// (flt_82073E88) it takes the opaque path, below it the translucent one at that alpha. A part at
-/// alpha 0 is therefore invisible and is left out: the hero's fire gauntlet sits in his list at
-/// layer 80, alpha 0, until the game gives it to him.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityMorphParts(uint32_t entity, uint32_t* out_hashes,
-                                                           uint32_t max_hashes, uint32_t* out_built,
-                                                           uint64_t* out_displaced_mask) {
-    if (out_built != nullptr) {
-        *out_built = 0u;
-    }
-    if (out_displaced_mask != nullptr) {
-        *out_displaced_mask = 0ull;
-    }
-    if (out_hashes == nullptr || max_hashes == 0u) {
-        return 0u;
-    }
-
-    const uint8_t* base = GuestBase();
-    if (base == nullptr || !Plausible(entity)) {
-        return 0u;
-    }
-
-    uint32_t written = 0u;
-    const uint32_t renderable = Component(base, entity, 3u);
-    const GuestReader reader{base};
-    const uint32_t morph = Component(base, entity, kMorphComponent);
-    if (morph != 0u &&
-        refii::hostcore::IsAppearanceSubcomponentActive(
-            reader, renderable, refii::hostcore::kFable3AppearanceSublistOffset, morph + 0x0Cu)) {
-        const uint32_t begin = Word(base, morph + 0x38u);
-        const uint32_t end = Word(base, morph + 0x3Cu);
-        const uint32_t capacity = Word(base, morph + 0x40u);
-        const bool built = Plausible(begin) && end > begin && capacity >= end &&
-                           ((end - begin) % kMorphPartBytes) == 0u &&
-                           ((capacity - begin) % kMorphPartBytes) == 0u &&
-                           (end - begin) <= kMorphPartBytes * 256u;
-        if (built) {
-            if (out_built != nullptr) {
-                *out_built = (end - begin) / kMorphPartBytes;
-            }
-            uint64_t displaced_mask = 0ull;
-            for (uint32_t at = begin; at + kMorphPartBytes <= end && written < max_hashes; at += kMorphPartBytes) {
-                uint8_t rec[kMorphPartBytes]{};
-                if (!refii::hostcore::CopyGuest(base, at, rec, sizeof(rec))) {
-                    continue;
-                }
-                const uint32_t hash = (static_cast<uint32_t>(rec[0]) << 24) |
-                                      (static_cast<uint32_t>(rec[1]) << 16) |
-                                      (static_cast<uint32_t>(rec[2]) << 8) |
-                                      static_cast<uint32_t>(rec[3]);
-                const uint32_t alpha_bits = (static_cast<uint32_t>(rec[0x38]) << 24) |
-                                            (static_cast<uint32_t>(rec[0x39]) << 16) |
-                                            (static_cast<uint32_t>(rec[0x3A]) << 8) |
-                                            static_cast<uint32_t>(rec[0x3B]);
-                float alpha = 0.0f;
-                std::memcpy(&alpha, &alpha_bits, sizeof(alpha));
-                if (hash != 0u && alpha > 0.0f) {
-                    if (written < 64u && rec[0x71] != 0u) {
-                        displaced_mask |= (1ull << written);
-                    }
-                    out_hashes[written++] = hash;
-                }
-            }
-            if (out_displaced_mask != nullptr) {
-                *out_displaced_mask = displaced_mask;
-            }
-        } else {
-            const uint32_t first = Word(base, morph + 0x28u);
-            const uint32_t last = Word(base, morph + 0x2Cu);
-            if (Plausible(first) && last > first && ((last - first) % 4u) == 0u && (last - first) <= 4u * 256u) {
-                for (uint32_t at = first; at < last && written < max_hashes; at += 4u) {
-                    const uint32_t hash = GuestWordAt(base, at);
-                    if (hash != 0u) {
-                        out_hashes[written++] = hash;
-                    }
-                }
-            }
-        }
-    }
-
-    const uint32_t eyes = Component(base, entity, kEyesComponent);
-    if (eyes != 0u && GuestByteAt(base, eyes + 0x60u) != 0u &&
-        refii::hostcore::IsAppearanceSubcomponentActive(
-            reader, renderable, refii::hostcore::kFable3AppearanceSublistOffset, eyes + 0x0Cu)) {
-        for (uint32_t offset : {0x18u, 0x28u}) {
-            const uint32_t hash = Word(base, eyes + offset);
-            if (hash != 0u && written < max_hashes) {
-                out_hashes[written++] = hash;
-            }
-        }
-    }
-
-    return written;
 }
 
 }  // extern "C"

@@ -4408,6 +4408,10 @@ REX_EXTERN(rex_lhWorld_UnloadLevel) {
   refii_bridge_morph_clear();
   refii_bridge_clear_fx_meshes();
   refii_bridge_world_clear();
+  refii_bridge_entities_clear();
+  refii_bridge_static_world_clear();
+  refii_bridge_appearance_clear_all();
+  refii_bridge_fable2_clear_appearance_and_highlights();
   const uint32_t manager = ctx.r3.u32;
   if (manager != 0 && Load32(base, manager + 0x24u) != 0 && AnySubscriber(REFII_EVENT_LEVEL_UNLOADING)) {
     LevelUnloadingEvent e{};
@@ -4947,6 +4951,9 @@ REX_EXTERN(rex_lhEntity_Destroy) {
     Dispatch(e);
   }
   __imp__rex_lhEntity_Destroy(ctx, base);
+  if (entity != 0) {
+    refii_bridge_entities_notify_destroyed(entity);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

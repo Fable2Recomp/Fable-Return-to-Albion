@@ -2997,30 +2997,4 @@ public static class Fable2Bridge
 			? (int)Math.Clamp(word, 1u, 16u)
 			: 0;
 	}
-
-	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-	private static extern void RefiiHostClearStatedHighlights();
-
-	private static bool _clearStatedHighlightsMissing;
-
-	/// <summary>
-	/// Clears Fable 2's native stated targeting-highlight cache on region unload so stale component
-	/// addresses cannot carry over across levels.
-	/// </summary>
-	public static void ClearStatedHighlights()
-	{
-		if (_clearStatedHighlightsMissing || TryGetAbiVersion() is null)
-		{
-			return;
-		}
-
-		try
-		{
-			RefiiHostClearStatedHighlights();
-		}
-		catch (EntryPointNotFoundException)
-		{
-			_clearStatedHighlightsMissing = true;
-		}
-	}
 }

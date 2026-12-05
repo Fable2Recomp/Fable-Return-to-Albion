@@ -239,6 +239,8 @@ public sealed class CullingDiagnosticsAndP4aTests
                     Param0 = 0x112233FFu,
                     Param1 = unchecked((uint)oneBits),
                     Param2 = unchecked((uint)oneBits),
+                    Param3 = unchecked((uint)oneBits),
+                    Param4 = 0xFFFFFFFFu,
                 },
             });
             AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsFalse();
@@ -254,6 +256,8 @@ public sealed class CullingDiagnosticsAndP4aTests
                     Param0 = 0x000000FFu,
                     Param1 = unchecked((uint)zeroBits),
                     Param2 = unchecked((uint)oneBits),
+                    Param3 = unchecked((uint)oneBits),
+                    Param4 = 0xFFFFFFFFu,
                 },
             });
             AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsTrue();
@@ -343,15 +347,8 @@ public sealed class CullingDiagnosticsAndP4aTests
         AssertThat(Refii.Level.Engine_SkyGlobals.ShouldRefreshRadiance(
             initialized: true, 100f, 100f, sun0, tinyMoveSun, 1.05, radianceKnownUnread: false)).IsTrue();
 
-        // HostEntityWalk HasPending + TryTake(allowDefer: true) contract
-        HostEntityWalk.Discard();
-        AssertThat(HostEntityWalk.HasPending).IsFalse();
-        var dummy = new HostEntityWalk.Walk(
-            new System.Collections.Generic.List<HostBridge.GuestEntity>(), 0u, Array.Empty<HostBridge.UnknownPlacement>());
-        HostEntityWalk.InjectPendingForTest(dummy);
-        AssertThat(HostEntityWalk.HasPending).IsTrue();
-        AssertThat(HostEntityWalk.TryTake(out _, allowDefer: true)).IsTrue();
-        AssertThat(HostEntityWalk.HasPending).IsFalse();
-        HostEntityWalk.Discard();
+        // Legacy HostEntityWalk retired in P4.2 in favor of 144-byte seqlocked EntityDelta stream
+        AssertThat(System.IO.File.Exists(System.IO.Path.Combine(RepoSourceHelper.RepoRoot, "Godot", "src", "host", "HostEntityWalk.cs"))).IsFalse();
+        AssertThat(System.Runtime.InteropServices.Marshal.SizeOf<HostBridge.EntityDelta>()).IsEqual(144);
     }
 }

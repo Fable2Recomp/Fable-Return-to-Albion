@@ -26,28 +26,54 @@ namespace Refii.Game;
 public partial class GameEntities : Node3D
 {
     /// <summary>
-    /// The region's build-time copy of everything the guest places, indexed by `.save` record.
-    ///
-    /// Set by <see cref="GameWorld"/>. Removing the whole static build instead emptied the
-    /// street: only 1030 of the guest's 1437 live entities name a model, and the props
-    /// container also holds foliage and level geometry the guest never states. Retiring ONE
-    /// RECORD AT A TIME, and only once a live node has actually been created, removes the
-    /// duplicate without betting on a count.
-    /// </summary>
-    public Refii.Entities.Engine_StaticTwins? Twins { get; set; }
-
-    /// <summary>
     /// The entities that hang off another entity's bone. Placed in a second pass, after every
     /// parent has been given its placement and its pose this frame — a child drawn from last
     /// frame's parent is the lag this exists to remove.
     /// </summary>
     private readonly Refii.Entities.Engine_EntityAttachments _attachments = new();
 
-    /// <summary>Children waiting for their parent: address, node, and the guest's own placement.</summary>
-    private readonly List<(uint Child, MeshInstance3D Node, Transform3D Stated)> _attached = new();
+    /// <summary>Consolidated per-entity runtime state keyed by guest entity address (<c>P4.4</c>).</summary>
+    private readonly Dictionary<uint, DynamicEntityRecord> _entities = new();
 
+    // O(1) swap-remove hot iteration lists (backed by slot indices on DynamicEntityRecord).
+    private readonly List<DynamicEntityRecord> _movers = new();
+    private readonly List<DynamicEntityRecord> _rigged = new();
+    private readonly List<DynamicEntityRecord> _animating = new();
+    private readonly List<DynamicEntityRecord> _reblending = new();
+    private readonly List<DynamicEntityRecord> _attached = new();
+    private readonly List<DynamicEntityRecord> _disarticulatedList = new();
+    private readonly List<DynamicEntityRecord> _nonSkeletonVisList = new();
+    private readonly List<DynamicEntityRecord> _awaitingRigList = new();
+    private readonly List<DynamicEntityRecord> _followers = new();
+    private readonly List<DynamicEntityRecord> _arrivedRecords = new();
+    private readonly List<DynamicEntityRecord> _staleVisRecords = new();
+    private readonly List<DynamicEntityRecord> _unfollowedRecords = new();
 
-    /// <summary>Nodes by guest entity address, so a moved entity is updated rather than rebuilt.</summary>
+    private readonly HostBridge.EntityDelta[] _deltaScratch = new HostBridge.EntityDelta[1024];
+    private readonly HostBridge.AppearanceDirtyEvent[] _appearanceDirtyScratch = new HostBridge.AppearanceDirtyEvent[512];
+    private readonly Dictionary<uint, uint> _collectedKeysScratch = new();
+    private readonly List<HostBridge.GuestEntity> _snapshotScratch = new();
+
+    public static int LastDeltaCount { get; private set; }
+    public static int ActiveDynamicCount { get; private set; }
+    public static int DeltaResyncCount { get; private set; }
+    public static double LastDeltaMs { get; private set; }
+    public static bool HasDrainedInitialDeltas { get; private set; }
+    public static int OracleShadowCulledCount { get; private set; }
+    public static int OracleMeshCulledCount { get; private set; }
+    private uint _deltaWalkSeq;
+
+    /// <summary>Snapshots active dynamic entities into a reusable list for debug/trace tooling.</summary>
+    public List<HostBridge.GuestEntity> SnapshotGuestEntities()
+    {
+        _snapshotScratch.Clear();
+        foreach (DynamicEntityRecord rec in _entities.Values)
+        {
+            _snapshotScratch.Add(rec.ToGuestEntity());
+        }
+        return _snapshotScratch;
+    }
+
     /// <summary>The live feed node, for the debug channel's levers; retired when that owner leaves the tree.</summary>
     public static GameEntities? Current;
 
@@ -65,8 +91,6 @@ public partial class GameEntities : Node3D
     public static int FeedFramesSkipped;
     private uint _feedTickApplied = uint.MaxValue;
 
-    private readonly Dictionary<uint, MeshInstance3D> _nodes = new();
-
     /// <summary>
     /// The node built for one live entity, by guest address, or null. For a consumer that draws
     /// an entity somewhere OTHER than where the feed placed it — the co-op screen's mannequin
@@ -74,7 +98,10 @@ public partial class GameEntities : Node3D
     /// the node, the feed still drives it.
     /// </summary>
     public MeshInstance3D? NodeFor(uint address) =>
-        _nodes.TryGetValue(address, out MeshInstance3D? node) && GodotObject.IsInstanceValid(node) ? node : null;
+        _entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
+        rec.Node is { } node && GodotObject.IsInstanceValid(node)
+            ? node
+            : null;
 
     /// <summary>
     /// Zero-alloc lookup matching a guest twin origin against live entity nodes within
@@ -84,9 +111,9 @@ public partial class GameEntities : Node3D
     {
         matched = null;
         float bestSq = maxDistSq;
-        foreach (MeshInstance3D candidate in _nodes.Values)
+        foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            if (!GodotObject.IsInstanceValid(candidate) || !candidate.IsInsideTree())
+            if (rec.Node is not { } candidate || !GodotObject.IsInstanceValid(candidate) || !candidate.IsInsideTree())
             {
                 continue;
             }
@@ -111,10 +138,14 @@ public partial class GameEntities : Node3D
     public bool TryDecorationInterior(uint address, out Mesh mesh, out Transform3D transform)
     {
         mesh = null!; transform = default;
-        if (NodeFor(address) is not { } node || !node.IsInsideTree()) return false;
-        if (_interiorMeshesPending.TryGetValue(address, out var interior)) mesh = interior;
-        else if (_multiMeshSplit.TryGetValue(address, out var parts) && parts.Exterior.Length == 0 &&
-            parts.Interior.Length > 0 && node.Mesh is { } body) mesh = body;
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node) || !node.IsInsideTree())
+        {
+            return false;
+        }
+        if (rec.MultiMesh is { InteriorPending: { } interior }) mesh = interior;
+        else if (rec.MultiMesh is { HasSplit: true, ExteriorParts.Length: 0, InteriorParts.Length: > 0 } &&
+            node.Mesh is { } body) mesh = body;
         else return false;
         transform = node.GlobalTransform;
         return true;
@@ -126,11 +157,13 @@ public partial class GameEntities : Node3D
     /// walking villager) adds this to ride the body that is on screen.
     /// </summary>
     public Vector3 DrawnLead(uint address) =>
-        _written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) w)
-            ? w.Drawn.Origin - StatedOf(address, w.Drawn).Origin
-            : NodeFor(address) is { } node
-                ? node.Transform.Origin - StatedOf(address, node.Transform).Origin
-                : Vector3.Zero;
+        _entities.TryGetValue(address, out DynamicEntityRecord? rec)
+            ? rec.HasDrawn
+                ? rec.DrawnTransform.Origin - StatedOf(address, rec.DrawnTransform).Origin
+                : rec.Node is { } node && GodotObject.IsInstanceValid(node)
+                    ? node.Transform.Origin - StatedOf(address, node.Transform).Origin
+                    : Vector3.Zero
+            : Vector3.Zero;
 
     /// <summary>
     /// Resolves both the display-rate drawn world origin and the newest/previous stated world
@@ -155,34 +188,35 @@ public partial class GameEntities : Node3D
     {
         Transform3D toWorld = IsInsideTree() ? GlobalTransform : Transform;
 
-        if (!_attachedStated.TryGetValue(address, out Transform3D attachedStated) &&
-            _bodies.TryGetValue(address, out Refii.Core.Engine_TickTimeline? body) &&
-            !body.Empty)
+        if (_entities.TryGetValue(address, out DynamicEntityRecord? rec))
         {
-            Transform3D drawnLocal = body.DrawnTransform;
-            drawnWorld = toWorld * drawnLocal.Origin;
-            statedWorld = toWorld * body.Newest.Origin;
-            prevStatedWorld = toWorld * body.Previous.Origin;
-            return true;
-        }
+            if (rec.Follower is null && rec.Timeline is { Empty: false } body)
+            {
+                Transform3D drawnLocal = body.DrawnTransform;
+                drawnWorld = toWorld * drawnLocal.Origin;
+                statedWorld = toWorld * body.Newest.Origin;
+                prevStatedWorld = toWorld * body.Previous.Origin;
+                return true;
+            }
 
-        if (_written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) w))
-        {
-            drawnWorld = toWorld * w.Drawn.Origin;
-            Transform3D statedLocal = StatedOf(address, w.Drawn);
-            statedWorld = toWorld * statedLocal.Origin;
-            prevStatedWorld = statedWorld;
-            return true;
-        }
+            if (rec.HasDrawn)
+            {
+                drawnWorld = toWorld * rec.DrawnTransform.Origin;
+                Transform3D statedLocal = StatedOf(address, rec.DrawnTransform);
+                statedWorld = toWorld * statedLocal.Origin;
+                prevStatedWorld = statedWorld;
+                return true;
+            }
 
-        if (NodeFor(address) is { } node && node.IsInsideTree())
-        {
-            drawnWorld = node.GlobalTransform.Origin;
-            Transform3D parentToWorld = node.GetParent() is Node3D parent ? parent.GlobalTransform : toWorld;
-            Transform3D statedLocal = StatedOf(address, node.Transform);
-            statedWorld = parentToWorld * statedLocal.Origin;
-            prevStatedWorld = statedWorld;
-            return true;
+            if (rec.Node is { } node && GodotObject.IsInstanceValid(node) && node.IsInsideTree())
+            {
+                drawnWorld = node.GlobalTransform.Origin;
+                Transform3D parentToWorld = node.GetParent() is Node3D parent ? parent.GlobalTransform : toWorld;
+                Transform3D statedLocal = StatedOf(address, node.Transform);
+                statedWorld = parentToWorld * statedLocal.Origin;
+                prevStatedWorld = statedWorld;
+                return true;
+            }
         }
 
         if (TryGuestPosition(address, out Vector3 guestPos))
@@ -237,12 +271,13 @@ public partial class GameEntities : Node3D
         bone = -1;
         mount = Transform3D.Identity;
         rest = Transform3D.Identity;
-        if (NodeFor(address) is not { } node)
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node))
         {
             return false;
         }
 
-        _skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig);
+        Refii.Entities.Engine_EntitySkeleton? rig = rec.Skeleton;
         if (!Refii.Entities.Engine_EntityAttachments.TryResolveHelper(helper, rig, PartPaths(node), out bone, out mount, out rest))
         {
             return false;
@@ -282,8 +317,9 @@ public partial class GameEntities : Node3D
     public bool TryHeroHeadPosition(out Vector3 position)
     {
         position = default;
-        if (!_skeletons.TryGetValue(_principals.Hero, out var rig) ||
-            NodeFor(_principals.Hero) is not { } node || !GodotObject.IsInstanceValid(rig.Node)) return false;
+        if (!_entities.TryGetValue(_principals.Hero, out DynamicEntityRecord? rec) ||
+            rec.Skeleton is not { } rig ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node) || !GodotObject.IsInstanceValid(rig.Node)) return false;
         if (_headPositionRig != rig)
         {
             _headPositionRig = rig;
@@ -297,11 +333,6 @@ public partial class GameEntities : Node3D
     /// <summary>Meshes by model hash. Resolving and loading is the expensive half.</summary>
     private readonly Dictionary<uint, Mesh?> _meshes = new();
 
-    /// <summary>Rigs by guest entity address, for the entities that turned out to be characters.</summary>
-    private readonly Dictionary<uint, Refii.Entities.Engine_EntitySkeleton> _skeletons = new();
-
-    private readonly Dictionary<uint, uint> _lastModelHash = new();
-    private readonly Dictionary<uint, Refii.Physics.Engine_DisarticulatedRig> _disarticulated = new();
     private readonly Dictionary<string, (Vector3 Pos, Quaternion Rot)> _capturedBonesScratch =
         new(System.StringComparer.OrdinalIgnoreCase);
     private readonly Vector3[] _guestBonesScratch = new Vector3[HostBridge.MaxBones];
@@ -310,41 +341,6 @@ public partial class GameEntities : Node3D
     private double _guestWalkElapsed;
     private bool _shuttingDown;
     private readonly Refii.Entities.Engine_CorpseManager _corpses = new();
-    private readonly HashSet<uint> _sawEtherealAlive = new();
-    private readonly Dictionary<uint, DeadCorpseTrack> _deadCorpseState = new();
-    private readonly Dictionary<uint, PendingCrumble> _pendingCrumble = new();
-
-    private sealed class DeadCorpseTrack
-    {
-        public uint RecordHash;
-        public string? ModelPath;
-        public Refii.Entities.Engine_CorpsePolicy.CorpseDeathMode DeathMode;
-        public bool RecordClassified;
-        public bool ClassifiedFromGdb;
-        public bool SawVisibleWhileDead;
-        public bool SawPosedWhileDead;
-        public bool SawRagdollWhileDead;
-        public bool SawDisarticulatedWhileDead;
-        public bool SawCollapsedPoseWhileDead;
-        public bool FadePinned;
-        public bool HasPinnedPos;
-        public Vector3 PinnedPos;
-        public HostBridge.EntityAppearance LastDeadLook = HostBridge.EntityAppearance.Constructed;
-        public float DeathAge;
-    }
-
-    private sealed class PendingCrumble
-    {
-        public ulong UniqueId;
-        public uint SourceModelHash;
-        public uint TargetModelHash;
-        public Transform3D EntityWorld;
-        public Vector3 InheritedVelocity;
-        public readonly Dictionary<string, (Vector3 Pos, Quaternion Rot)> Bones =
-            new(System.StringComparer.OrdinalIgnoreCase);
-    }
-
-    private readonly HashSet<uint> _seen = new();
 
     private int _ticks;
 
@@ -410,10 +406,6 @@ public partial class GameEntities : Node3D
     }
 
     private int _inFlight;
-    private List<HostBridge.GuestEntity> _lastEntities = new();
-    private List<HostBridge.GuestAttachment>? _lastAttachments;
-    private uint _lastUnknown;
-    private HostBridge.UnknownPlacement[] _lastUnknownVtables = System.Array.Empty<HostBridge.UnknownPlacement>();
     private int _postLoadScreenWalks;
     private readonly HostBridge.StaticWorldEvent[] _staticEventScratch = new HostBridge.StaticWorldEvent[256];
 
@@ -438,15 +430,41 @@ public partial class GameEntities : Node3D
             }
         }
         _meshes.Clear();
-        foreach (int slot in _visibilitySlots.Values)
+        foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            Refii.Core.Engine_VisibilityOracle.Unregister(slot);
+            if (rec.OracleSlot >= 0)
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(rec.OracleSlot);
+                rec.OracleSlot = -1;
+            }
+            if (rec.MultiMesh is { InteriorOracleSlot: >= 0 } mm)
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(mm.InteriorOracleSlot);
+                mm.InteriorOracleSlot = -1;
+            }
+            Refii.Entities.Engine_HiddenClusters.Forget(rec.Address);
+            HostBridge.ForgetEntityTextureLayers(rec.Address);
+            rec.ClearDirtyAppearance();
         }
-        _visibilitySlots.Clear();
-        _nonSkeletonVisAddrs.Clear();
-        _oracleShadowCulled.Clear();
-        _oracleMeshCulled.Clear();
-        _cachedPoseGates.Clear();
+        _entities.Clear();
+        _movers.Clear();
+        _rigged.Clear();
+        _animating.Clear();
+        _reblending.Clear();
+        _attached.Clear();
+        _disarticulatedList.Clear();
+        _nonSkeletonVisList.Clear();
+        _awaitingRigList.Clear();
+        _followers.Clear();
+        _watched.Clear();
+        _collectedKeysScratch.Clear();
+        _snapshotScratch.Clear();
+        HasDrainedInitialDeltas = false;
+        ActiveDynamicCount = 0;
+        LastDeltaCount = 0;
+        LastDeltaMs = 0.0;
+        OracleMeshCulledCount = 0;
+        OracleShadowCulledCount = 0;
         ClearCorpseState();
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
@@ -559,7 +577,7 @@ public partial class GameEntities : Node3D
 	}
 
 	/// <summary>Starts timing a row past the skip index, on a timed walk only.</summary>
-	private void OpenRow(in HostBridge.GuestEntity entity, long from)
+	private void OpenRow(DynamicEntityRecord rec, in HostBridge.GuestEntity entity, long from)
 	{
 		if (!_timeSections)
 		{
@@ -567,10 +585,10 @@ public partial class GameEntities : Node3D
 		}
 
 		int kind;
-		if (_skeletons.ContainsKey(entity.Address))
+		if (rec.Skeleton is not null)
 		{
-			kind = _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? animator) &&
-				!animator.IsCharacterRig ? RowRigProp : RowCharacter;
+			kind = rec.Animator is { } animator && !animator.IsCharacterRig
+				? RowRigProp : RowCharacter;
 		}
 		else
 		{
@@ -578,7 +596,7 @@ public partial class GameEntities : Node3D
 			if (kind == RowStill)
 			{
 				int still = Due(entity.Address, ReconcileTicks) ? 0
-					: !_nodes.ContainsKey(entity.Address) ? 1
+					: rec.Node is null ? 1
 					: entity.ModelHash == 0u && _reports < 10 ? 2
 					: 3;
 				++_stillRows[still];
@@ -630,8 +648,13 @@ public partial class GameEntities : Node3D
 		LastWalkPosedWritten = posedWritten;
 		LastWalkPastPrologue = pastPrologue;
 		LastWalkMovers = _movers.Count;
-		LastWalkRigs = _skeletons.Count;
-		LastWalkNodes = _nodes.Count;
+		LastWalkRigs = _rigged.Count;
+		int nodeCount = 0;
+		foreach (DynamicEntityRecord item in _entities.Values)
+		{
+			if (item.Node is not null) ++nodeCount;
+		}
+		LastWalkNodes = nodeCount;
 		LastWalkAttached = _attached.Count;
 	}
 
@@ -689,6 +712,191 @@ public partial class GameEntities : Node3D
 
 	private readonly int[] _stillRows = new int[4];
 
+    private bool ApplyEntityDeltaStream(
+        out HostBridge.EntityFrameHeader latestHeader,
+        out bool anyPacket,
+        bool worldActiveNow)
+    {
+        latestHeader = default;
+        anyPacket = false;
+        long deltaStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        uint totalDrained = 0u;
+        ++_deltaWalkSeq;
+        if (_deltaWalkSeq == 0u)
+        {
+            _deltaWalkSeq = 1u;
+        }
+
+        while (true)
+        {
+            uint drained = HostBridge.DrainEntityDeltas(out HostBridge.EntityFrameHeader hdr, _deltaScratch);
+            latestHeader = hdr;
+            if (drained == 0u)
+            {
+                break;
+            }
+
+            anyPacket = true;
+            totalDrained += drained;
+            for (int i = 0; i < (int)drained; ++i)
+            {
+                ref readonly HostBridge.EntityDelta d = ref _deltaScratch[i];
+                var kind = (HostBridge.EntityDeltaKind)d.Kind;
+                switch (kind)
+                {
+                    case HostBridge.EntityDeltaKind.ResyncBegin:
+                        ++DeltaResyncCount;
+                        foreach (DynamicEntityRecord existing in _entities.Values)
+                        {
+                            existing.SetFlag(EntityStateFlags.StaleDuringResync, true);
+                        }
+                        break;
+
+                    case HostBridge.EntityDeltaKind.ResyncDone:
+                        _gone.Clear();
+                        foreach (DynamicEntityRecord existing in _entities.Values)
+                        {
+                            if (existing.HasFlag(EntityStateFlags.StaleDuringResync))
+                            {
+                                _gone.Add(existing.Address);
+                            }
+                        }
+                        for (int g = 0; g < _gone.Count; ++g)
+                        {
+                            RetireAddress(_gone[g]);
+                        }
+                        break;
+
+                    case HostBridge.EntityDeltaKind.Despawn:
+                        if (_entities.ContainsKey(d.EntityAddr))
+                        {
+                            RetireAddress(d.EntityAddr);
+                        }
+                        break;
+
+                    case HostBridge.EntityDeltaKind.Spawn:
+                    case HostBridge.EntityDeltaKind.Update:
+                        if (_entities.TryGetValue(d.EntityAddr, out DynamicEntityRecord? rec) &&
+                            rec.UniqueId != d.UniqueId)
+                        {
+                            if (_recycledReports < 20)
+                            {
+                                ++_recycledReports;
+                                GD.Print($"[game-entities] 0x{d.EntityAddr:X8} recycled: unique id " +
+                                    $"{rec.UniqueId:X16} -> {d.UniqueId:X16} (record {d.RecordHash:X8}) — " +
+                                    "its node is retired and the new entity built");
+                            }
+                            ++RecycledAddresses;
+                            RetireAddress(d.EntityAddr);
+                            rec = null;
+                        }
+
+                        bool isNew = rec is null;
+                        if (isNew)
+                        {
+                            rec = new DynamicEntityRecord
+                            {
+                                Address = d.EntityAddr,
+                                UniqueId = d.UniqueId,
+                                DirtyMask = HostBridge.AppearanceDirtyMask.All,
+                            };
+                            _entities[d.EntityAddr] = rec;
+                        }
+
+                        rec!.SetFlag(EntityStateFlags.StaleDuringResync, false);
+                        rec.RecordHash = d.RecordHash;
+                        bool modelChanged = isNew || rec.ModelHash != d.ModelHash;
+                        rec.ModelHash = d.ModelHash;
+                        rec.HighlightRgba = d.HighlightRgba;
+                        rec.CasterFlags = d.CasterFlags;
+                        rec.LightZone = d.LightZone != 0u ? d.LightZone : 1u;
+                        rec.OwnLightZone = d.OwnLightZone != 0u ? d.OwnLightZone : rec.LightZone;
+
+                        var pos = new Vector3(d.PosX, d.PosY, d.PosZ);
+                        var rot = new Quaternion(d.OriX, d.OriY, d.OriZ, d.OriW);
+                        rec.Position = pos;
+                        rec.Rotation = rot;
+                        rec.PreviousPosition = new Vector3(d.PrevPosX, d.PrevPosY, d.PrevPosZ);
+                        rec.PreviousRotation = new Quaternion(d.PrevOriX, d.PrevOriY, d.PrevOriZ, d.PrevOriW);
+                        rec.HasUsablePlacement = IsUsablePlacement(pos);
+
+                        rec.Appearance = new HostBridge.EntityAppearance(
+                            d.Alpha,
+                            d.CameraAlpha,
+                            d.Scale,
+                            new Vector4(d.TintX, d.TintY, d.TintZ, d.TintW),
+                            d.AppearanceFlags);
+                        rec.DrawDistance = d.DrawDistance;
+                        rec.DrawFadeFactor = d.DrawFadeFactor;
+
+                        rec.SetFlag(EntityStateFlags.Drawable, rec.Appearance.Drawable);
+                        rec.SetFlag(EntityStateFlags.DeadCreature, rec.Appearance.IsDeadCreature);
+                        rec.SetFlag(EntityStateFlags.Highlighted, (d.HighlightRgba & 0xFFu) != 0u);
+                        rec.SetFlag(EntityStateFlags.Interpolate, (d.Flags & (byte)HostBridge.EntityStateFlags.Interpolate) != 0);
+                        rec.SetFlag(EntityStateFlags.Principal, (d.Flags & (byte)HostBridge.EntityStateFlags.IsPrincipal) != 0);
+                        rec.SetFlag(EntityStateFlags.MultiMesh, (d.Flags & (byte)HostBridge.EntityStateFlags.IsMultiMesh) != 0);
+                        rec.SetFlag(EntityStateFlags.HasInteriorMesh, (d.Flags & (byte)HostBridge.EntityStateFlags.HasInteriorMesh) != 0);
+                        rec.SetFlag(EntityStateFlags.HasDrawRange, (d.Flags & (byte)HostBridge.EntityStateFlags.HasDrawRange) != 0);
+
+                        if (isNew || (d.ChangeMask & (byte)HostBridge.EntityChangeMask.Range) != 0)
+                        {
+                            rec.DrawRange = !rec.HasFlag(EntityStateFlags.Principal) &&
+                                rec.HasFlag(EntityStateFlags.HasDrawRange)
+                                ? Refii.Level.Engine_PropDrawRange.EntityRange(rec.DrawDistance, rec.DrawFadeFactor)
+                                : null;
+                        }
+
+                        if (modelChanged || (d.ChangeMask & (byte)HostBridge.EntityChangeMask.Model) != 0)
+                        {
+                            rec.DirtyMask |= HostBridge.AppearanceDirtyMask.All;
+                            rec.SetFlag(EntityStateFlags.NothingToDraw, false);
+                        }
+
+                        rec.LastDeltaChanged = isNew || d.Kind == (byte)HostBridge.EntityDeltaKind.Spawn || d.ChangeMask != 0;
+                        rec.LastDeltaSeq = _deltaWalkSeq;
+                        break;
+                }
+            }
+        }
+
+        LastDeltaCount = (int)totalDrained;
+        ActiveDynamicCount = latestHeader.ActiveDynamicCount;
+        LastDeltaMs = (System.Diagnostics.Stopwatch.GetTimestamp() - deltaStart) *
+            (1000.0 / System.Diagnostics.Stopwatch.Frequency);
+
+        if (anyPacket || latestHeader.SimTick != 0u || _entities.Count > 0)
+        {
+            HasDrainedInitialDeltas = true;
+            if (worldActiveNow)
+            {
+                _walkedWhileWorldActive = true;
+            }
+        }
+
+        return anyPacket;
+    }
+
+    private void ApplyAppearanceDirtyStream()
+    {
+        while (true)
+        {
+            uint dirty = HostBridge.DrainAppearanceDirty(_appearanceDirtyScratch);
+            if (dirty == 0u)
+            {
+                break;
+            }
+            for (int i = 0; i < (int)dirty; ++i)
+            {
+                ref readonly HostBridge.AppearanceDirtyEvent ev = ref _appearanceDirtyScratch[i];
+                if (_entities.TryGetValue(ev.EntityAddr, out DynamicEntityRecord? rec))
+                {
+                    rec.DirtyMask |= (HostBridge.AppearanceDirtyMask)ev.DirtyMask;
+                    rec.SetFlag(EntityStateFlags.NothingToDraw, false);
+                }
+            }
+        }
+    }
+
 	private void entities_processBody(double delta)
 	{
         Current = this;
@@ -723,20 +931,9 @@ public partial class GameEntities : Node3D
         uint feedTick = Refii.Core.Engine_TickClock.GuestGameTick;
         bool guestFrameChanged = Refii.Core.Engine_GuestFrame.Changed;
         bool loadHoldPump = LoadHold && !ReadyForRelease;
-        if (!guestFrameChanged && !FeedEveryFrame && !loadHoldPump && !HostEntityWalk.HasPending)
+        if (!guestFrameChanged && !FeedEveryFrame && !loadHoldPump)
         {
             ++FeedFramesSkipped;
-
-            // THE TIMELINE STILL HAS TO BE SAMPLED. Skipping the walk between ticks is right —
-            // the guest states nothing new — but the SMOOTHING is what turns those ticks into
-            // motion, and it lives inside the walk. The camera samples its own timeline every
-            // frame (GameWorld), so with this loop skipped the camera glided at display rate
-            // while every entity stepped at tick rate: the hero trailed the camera and snapped
-            // back when he stopped.
-            //
-            // Only the movers. A rock's timeline holds one sample and answers the same
-            // transform for ever, so re-applying it for 2900 static props would cost the walk
-            // we just skipped, to no effect.
             ApplyDrawn();
             return;
         }
@@ -744,13 +941,9 @@ public partial class GameEntities : Node3D
         float walkDelta = (float)System.Math.Min(_guestWalkElapsed, 0.25);
         _guestWalkElapsed = 0.0;
 
-        // The guest frame that completes a game tick: the sub-step on which the guest poses its
-        // far rigs (FarRigPosesThisStep).
         _tickCompletedThisWalk = feedTick != _feedTickApplied;
         _feedTickApplied = feedTick;
 
-        // The far rigs' real-time rate (`far_rig_pose_hz`), measured between tick steps: the only
-        // walks a far rig writes on either way.
         _farRigHz = FarRigPoseHz;
         if (_tickCompletedThisWalk)
         {
@@ -758,61 +951,7 @@ public partial class GameEntities : Node3D
             _farRigToSeconds = Time.GetTicksUsec() * 1e-6;
         }
 
-        // The walk kicked at frame start (GameWindow) is taken here; without one — the lever
-        // off, or no kick this frame — it is walked synchronously. On non-guest frames pumped
-        // under LoadHold, reuse the last entity list once a post-activation walk has landed so
-        // completed worker meshes can be turned into nodes and reconciled every frame without
-        // re-walking guest memory.
-        List<HostBridge.GuestEntity> entities;
-        List<HostBridge.GuestAttachment>? walkAttachments;
-        uint unknown;
-        HostBridge.UnknownPlacement[] unknownVtables;
-        bool worldActiveNow = !HostBridge.IsInGame || HostBridge.WorldIsActive();
-        _walkTornThisFrame = false;
-        bool wantWalk = guestFrameChanged || HostEntityWalk.HasPending;
-        if (!wantWalk && _lastEntities.Count > 0 && (!LoadHold || _walkedWhileWorldActive))
-        {
-            entities = _lastEntities;
-            walkAttachments = _lastAttachments;
-            unknown = _lastUnknown;
-            unknownVtables = _lastUnknownVtables;
-        }
-        else if (HostEntityWalk.TryTake(out HostEntityWalk.Walk walk, allowDefer: false))
-        {
-            entities = walk.Entities;
-            walkAttachments = walk.Attachments;
-            unknown = walk.Unknown;
-            unknownVtables = walk.UnknownVtables;
-            _walkTornThisFrame = IsTornEntityWalk(walk.BeforeTick, walk.AfterTick);
-            _lastEntities = entities;
-            _lastAttachments = walkAttachments;
-            _lastUnknown = unknown;
-            _lastUnknownVtables = unknownVtables;
-            if (worldActiveNow)
-            {
-                _walkedWhileWorldActive = true;
-            }
-        }
-        else
-        {
-            entities = HostBridge.GetEntities(out unknown, out unknownVtables);
-            walkAttachments = null;
-            _lastEntities = entities;
-            _lastAttachments = null;
-            _lastUnknown = unknown;
-            _lastUnknownVtables = unknownVtables;
-            if (worldActiveNow)
-            {
-                _walkedWhileWorldActive = true;
-            }
-        }
-
-        if (guestFrameChanged && entities.Count > 0)
-        {
-            ++_postLoadScreenWalks;
-        }
-
-        // P4A: drain sparse static-world events emitted by C++ StaticWorldState before processing dynamic entities.
+        // P4A/P4.1: drain sparse static-world events emitted by C++ StaticWorldState before processing dynamic entities.
         if (Refii.Entities.Engine_StaticWorldRegistry.Mode == Refii.Entities.Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned)
         {
             int drained;
@@ -821,6 +960,17 @@ public partial class GameEntities : Node3D
                 Refii.Entities.Engine_StaticWorldRegistry.ApplyEvents(
                     new System.ReadOnlySpan<HostBridge.StaticWorldEvent>(_staticEventScratch, 0, drained));
             }
+            Refii.Entities.Engine_StaticWorldRegistry.MarkInitialEventsDrained();
+        }
+
+        bool worldActiveNow = !HostBridge.IsInGame || HostBridge.WorldIsActive();
+        _walkTornThisFrame = false;
+        ApplyEntityDeltaStream(out HostBridge.EntityFrameHeader frameHeader, out _, worldActiveNow);
+        ApplyAppearanceDirtyStream();
+
+        if (guestFrameChanged && _entities.Count > 0)
+        {
+            ++_postLoadScreenWalks;
         }
 
         Refii.Core.Engine_FramePhases.Lap("ent.walk", ref lap);
@@ -829,26 +979,21 @@ public partial class GameEntities : Node3D
         // measuring what it always has.
         long setupFrom = lap;
 
-        // Entities a mod's FX recipe dresses (the Blades' swords): placed from this walk's
-        // records, dropped when they leave it.
+        // Entities a mod's FX recipe dresses (the Blades' swords): placed from this frame's
+        // live dynamic records, dropped when they leave.
         if (Refii.Fx.Engine_FxRecipes.HasActiveEntityRecipes)
         {
             Refii.Fx.Engine_FxRecipes.ApplyEntities(
-                entities,
+                SnapshotGuestEntities(),
                 _entityRecipeTransform ??= e => ToGodot(e.Position, e.Rotation),
                 (Node3D?)GameFx.Current ?? this);
         }
 
-        if (entities.Count == 0)
+        if (_entities.Count == 0)
         {
             return;
         }
 
-        // WHERE THE LOOP'S TIME GOES, accumulated per section rather than lapped per entity: a
-        // lap inside a 300-entity loop records 300 values a frame and says nothing. These are
-        // summed across the walk and recorded once, so they read as "pose cost this frame".
-        // One walk in SectionWalks, and every walk under a profiler: the loop's own clocks were
-        // over a thousand reads a walk, to measure it. A report walk is always one of those.
         _timeSections = Refii.Core.Engine_FramePhases.Plot is not null ||
             (_costReports + 1) % SectionWalks == 0;
         long poseTicks = 0;
@@ -863,35 +1008,24 @@ public partial class GameEntities : Node3D
         Refii.Entities.Engine_EntitySkeleton.ReadMs = 0.0;
         Refii.Entities.Engine_EntitySkeleton.WriteMs = 0.0;
         Refii.Entities.Engine_EntitySkeleton.WritesSkipped = 0;
+        for (int i = 0; i < _reblending.Count; ++i) _reblending[i].ReblendingIndex = -1;
         _reblending.Clear();
+        for (int i = 0; i < _animating.Count; ++i) _animating[i].AnimatingIndex = -1;
         _animating.Clear();
         int posed = 0;
 
-        // ONE CAMERA READ FOR THE WHOLE WALK. `GetCamera3D` is a viewport query; asking it per
-        // entity would be 2900 crossings to answer the same question. Every view is read: on
-        // split screen a rig in player two's view is in view.
         bool haveEye = ReadPoseViews() > 0;
         ulong nowMs = Time.GetTicksMsec();
 
-        _seen.Clear();
-        _drawnRecords.Clear();
         _drawnPlaces.Clear();
         _drawnKeys.Clear();
 
-        // Cleared at the START of the walk: `PlaceAttached` iterates this list on the frames
-        // between walks too, so attachments keep up with bones that move every frame.
+        for (int i = 0; i < _attached.Count; ++i) _attached[i].AttachedIndex = -1;
         _attached.Clear();
         Refii.Entities.Engine_EntityHighlight.BeginWalk();
         Refii.Entities.Engine_EntityAppearance.BeginWalk();
-
-        // The half-res surface the highlight silhouettes are drawn into. Idempotent; builds
-        // nothing until the post chain is up, since the layer reaches the screen only through it.
         Refii.Entities.Engine_EntityHighlightLayer.Ensure(this);
 
-        // PER FRAME, because that is what the report claims to describe. A counter that
-        // accumulates for the life of the run answers a different question than its name asks,
-        // and printed beside a live entity count it reads as a per-frame ratio that nothing
-        // divides into.
         _withModel = 0;
         _noMesh = 0;
         _prologueSkipped = 0;
@@ -900,9 +1034,6 @@ public partial class GameEntities : Node3D
         _awaitingStub = 0;
         _awaitingCreate = 0;
 
-        // Reset for the same reason, and beside the two above so the whole report is on one
-        // clock — a mix of run totals and per-frame counts in one line multiplies the totals
-        // by however many frames have passed.
         _composites = 0;
         _multiMesh = 0;
         _multiMeshParts = 0;
@@ -915,7 +1046,8 @@ public partial class GameEntities : Node3D
         {
             PrepareGuestFrameAnimBatches(in toWorld);
         }
-        uint heroAddress = HostBridge.HeroEntityAddress();
+
+        uint heroAddress = frameHeader.HeroP1Addr != 0u ? frameHeader.HeroP1Addr : HostBridge.HeroEntityAddress();
         Engine_TitleGame title = Engine_TitleGame.Active;
         if (_morphPreviewGeneration != title.HeroMorphPreviewGeneration)
         {
@@ -923,55 +1055,48 @@ public partial class GameEntities : Node3D
             _morphPreviewUntilTick = _ticks + ReconcileTicks * 2;
         }
         (uint playerOne, uint playerTwo) = HostBridge.CoopPlayerEntities();
+        if (frameHeader.HeroP1Addr != 0u && playerOne == 0u) playerOne = frameHeader.HeroP1Addr;
+        if (frameHeader.HeroP2Addr != 0u) playerTwo = frameHeader.HeroP2Addr;
         _morphPreviewHero = !title.HeroMorphPreviewHeld && _ticks >= _morphPreviewUntilTick ? 0u
             : title.HeroMorphPreviewPlayer switch { 1 => playerOne, 2 => playerTwo, _ => heroAddress };
         uint dogAddress = Engine_TitleGame.Active.CompanionEntityAddress;
         _principals = (heroAddress, playerOne, playerTwo, dogAddress);
-        bool heroZoneDue = heroAddress != _lastHeroZoneAddress ||
-            _heroZone == 0u ||
-            (_ticks % ReconcileTicks == 0) ||
-            (HeroPosition is { } hp && (!_lastHeroZonePos.IsFinite() || hp.DistanceSquaredTo(_lastHeroZonePos) > 0.0625f));
+
         if (heroAddress == 0u)
         {
             _heroZone = Refii.Models.Engine_ClassicZones.Outdoors;
             _lastHeroZoneAddress = 0u;
         }
-        else if (heroZoneDue)
+        else if (frameHeader.HeroP1Zone != 0u)
         {
-            uint queriedZone = HostBridge.GetEntityLightZone(heroAddress);
-            if (queriedZone != 0u)
-            {
-                _heroZone = queriedZone;
-                Refii.Lighting.Engine_LightZones.HeroZone = queriedZone;
-            }
+            _heroZone = frameHeader.HeroP1Zone;
+            Refii.Lighting.Engine_LightZones.HeroZone = _heroZone;
             _lastHeroZoneAddress = heroAddress;
-            if (HeroPosition is { } curHp)
-            {
-                _lastHeroZonePos = curHp;
-            }
+            if (HeroPosition is { } curHp) _lastHeroZonePos = curHp;
+        }
+        else if (_entities.TryGetValue(heroAddress, out DynamicEntityRecord? heroZoneRec) && heroZoneRec.LightZone != 0u)
+        {
+            _heroZone = heroZoneRec.LightZone;
+            Refii.Lighting.Engine_LightZones.HeroZone = _heroZone;
+            _lastHeroZoneAddress = heroAddress;
         }
         uint heroZone = _heroZone != 0u ? _heroZone : Refii.Models.Engine_ClassicZones.Outdoors;
+
         if (!Refii.Core.Engine_Views.Split || playerTwo == 0u)
         {
             _secondViewZone = heroZone;
             _lastSecondViewZoneAddress = 0u;
         }
-        else
+        else if (frameHeader.HeroP2Zone != 0u)
         {
-            bool secondZoneDue = playerTwo != _lastSecondViewZoneAddress ||
-                _secondViewZone == 0u ||
-                (_ticks % ReconcileTicks == 0) ||
-                (PlayerTwoPosition is { } p2p && (!_lastSecondViewZonePos.IsFinite() || p2p.DistanceSquaredTo(_lastSecondViewZonePos) > 0.0625f));
-            if (secondZoneDue)
-            {
-                uint queriedTwo = HostBridge.GetEntityLightZone(playerTwo);
-                _secondViewZone = queriedTwo != 0u ? queriedTwo : heroZone;
-                _lastSecondViewZoneAddress = playerTwo;
-                if (PlayerTwoPosition is { } curP2p)
-                {
-                    _lastSecondViewZonePos = curP2p;
-                }
-            }
+            _secondViewZone = frameHeader.HeroP2Zone;
+            _lastSecondViewZoneAddress = playerTwo;
+            if (PlayerTwoPosition is { } curP2p) _lastSecondViewZonePos = curP2p;
+        }
+        else if (_entities.TryGetValue(playerTwo, out DynamicEntityRecord? p2ZoneRec) && p2ZoneRec.LightZone != 0u)
+        {
+            _secondViewZone = p2ZoneRec.LightZone;
+            _lastSecondViewZoneAddress = playerTwo;
         }
         SecondViewZone = _secondViewZone;
         Refii.Lighting.Engine_LightZones.SecondViewZone = _secondViewZone;
@@ -979,85 +1104,47 @@ public partial class GameEntities : Node3D
         {
             PlayerTwoPosition = null;
         }
+
         _createdThisFrame = 0;
         _createTicksThisFrame = 0;
         _dynamicCasterPositions.Clear();
         _dynamicCasterAddresses.Clear();
         _createFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 
-        // The rows by reference: a row is over a hundred bytes, and most of them end at the skip
-        // index having read four of its fields. The list is this walk's until the next walk's take.
-        System.ReadOnlySpan<HostBridge.GuestEntity> rows = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entities);
         bool restated = title.RestatesEntities;
-        HostBridge.GuestEntity restatedEntity = default;
         BeginRowTiming();
         Refii.Core.Engine_FramePhases.Lap("ent.setup", ref setupFrom);
-        for (int row = 0; row < rows.Length; ++row)
+        foreach (DynamicEntityRecord rec in _entities.Values)
         {
             CloseRow();
-            ref readonly HostBridge.GuestEntity entity = ref restatedEntity;
-            if (restated)
-            {
-                restatedEntity = title.Appearance(rows[row]);
-            }
-            else
-            {
-                entity = ref rows[row];
-            }
+            bool rowChangedThisWalk = rec.LastDeltaSeq == _deltaWalkSeq && rec.LastDeltaChanged;
+            HostBridge.GuestEntity rawEntity = rec.ToGuestEntity(changedOverride: rowChangedThisWalk);
+            HostBridge.GuestEntity entity = restated ? title.Appearance(rawEntity) : rawEntity;
 
             if (title.ObserveEntity(entity)) continue;
-            if (entity.Address == heroAddress && heroAddress != 0u && IsUsablePlacement(entity.Position))
+            if (entity.Address == heroAddress && heroAddress != 0u && rec.HasUsablePlacement)
             {
-                // THE HERO'S STATED POSITION, in Godot space, for whatever samples the world at
-                // the hero the way the guest does (the painted day-set grid).
                 HeroPosition = ToGodot(entity.Position, entity.Rotation).Origin;
                 HeroGuestPosition = entity.Position;
                 HeroGuestRotation = entity.Rotation;
                 title.ObserveHero(entity, Refii.Core.Engine_GuestFrame.Frame);
             }
-            else if (entity.Address == playerTwo && playerTwo != 0u && IsUsablePlacement(entity.Position))
+            else if (entity.Address == playerTwo && playerTwo != 0u && rec.HasUsablePlacement)
             {
                 PlayerTwoPosition = ToGodot(entity.Position, entity.Rotation).Origin;
             }
 
-            // A RECYCLED ADDRESS IS A NEW ENTITY. The guest frees a level's entities and makes the
-            // next level's at the same addresses; an entity is its address AND its unique id
-            // (entity+0x14). The node, its twin marriage, its rig and every record keyed by the
-            // address belong to the entity that held it, so they go before this row decides
-            // anything, and the row builds the new entity from nothing. A unique id that moved is
-            // always a stated change (HostStatedWords compares it), so only those rows ask.
-            if (entity.Changed && _nodeUid.TryGetValue(entity.Address, out ulong drawnId) &&
-                drawnId != entity.UniqueId)
-            {
-                if (_recycledReports < 20)
-                {
-                    ++_recycledReports;
-                    GD.Print($"[game-entities] 0x{entity.Address:X8} recycled: unique id " +
-                        $"{drawnId:X16} -> {entity.UniqueId:X16} (record {entity.RecordHash:X8}) — " +
-                        "its node is retired and the new entity built");
-                }
-
-                ++RecycledAddresses;
-                RetireAddress(entity.Address);
-            }
-
-            ObserveCorpseLiveness(in entity, walkDelta);
+            ObserveCorpseLiveness(rec, in entity, walkDelta);
 
             long prologueFrom = SectionClock();
-            OpenRow(entity, prologueFrom);
+            OpenRow(rec, in entity, prologueFrom);
 
-            // NOTHING TO DRAW, ALREADY KNOWN. Most entities are triggers, markers and
-            // sound emitters: no model hash, no composite parts, no mesh records.
             if (entity.ModelHash == 0 &&
-                _nothingToDraw.TryGetValue(entity.Address, out ulong knownId) &&
-                knownId == entity.UniqueId &&
+                rec.HasFlag(EntityStateFlags.NothingToDraw) &&
+                rec.DirtyMask == HostBridge.AppearanceDirtyMask.None &&
                 !((entity.Changed || IsPrincipal(entity.Address)) && Due(entity.Address, ReconcileTicks)) &&
                 !Due(entity.Address, ReconcileTicks * 8))
             {
-                if (entity.Changed && IsUsablePlacement(entity.Position))
-                {
-                    _guestPlacements[entity.Address] = (entity.Position, entity.Rotation);
-                }
                 ++_prologueSkipped;
                 skipTicks += SectionClock() - prologueFrom;
                 continue;
@@ -1067,41 +1154,35 @@ public partial class GameEntities : Node3D
             MeshInstance3D node = null!;
             bool created = false;
             bool holdingForPendingCrumbleBuild = false;
-            if (entity.Address != _morphPreviewHero && !entity.Changed && !Due(entity.Address, ReconcileTicks) &&
-                entity.Appearance.IsConstructed && !entity.Highlighted &&
-                !_disarticulated.ContainsKey(entity.Address) &&
-                !_pendingCrumble.ContainsKey(entity.Address) &&
-                _nodes.TryGetValue(entity.Address, out MeshInstance3D? fastNode) &&
-                _nodeMesh.TryGetValue(entity.Address, out Mesh? fastMesh) && fastMesh is not null &&
-                _lastLook.TryGetValue(entity.Address, out HostBridge.EntityAppearance prevLook) &&
-                prevLook.IsConstructed)
+            if (entity.Address != _morphPreviewHero &&
+                !entity.Changed &&
+                rec.DirtyMask == HostBridge.AppearanceDirtyMask.None &&
+                !Due(entity.Address, ReconcileTicks) &&
+                entity.Appearance.IsConstructed &&
+                !entity.Highlighted &&
+                rec.Disarticulated is null &&
+                rec.PendingCrumble is null &&
+                rec.Node is { } fastNode && GodotObject.IsInstanceValid(fastNode) &&
+                rec.NodeMesh is { } fastMesh &&
+                rec.LastLook.IsConstructed)
             {
                 node = fastNode;
                 mesh = fastMesh;
 
-                if (!_guestPlacements.ContainsKey(entity.Address) && IsUsablePlacement(entity.Position))
-                {
-                    _guestPlacements[entity.Address] = (entity.Position, entity.Rotation);
-                }
-                if (entity.RecordHash != 0)
-                {
-                    _drawnRecords.Add(entity.RecordHash);
-                }
                 if (ModelKeyFor(entity.ModelHash) is { } fastKey)
                 {
                     _drawnKeys.Add((entity.Address, fastKey));
                 }
 
-                _seen.Add(entity.Address);
                 ++_withModel;
-                if (!_justDetached.Contains(entity.Address) &&
-                    !_skeletons.ContainsKey(entity.Address) &&
-                    !_movers.Contains(entity.Address) &&
+                if (!rec.HasFlag(EntityStateFlags.JustDetached) &&
+                    rec.Skeleton is null &&
+                    rec.MoverIndex < 0 &&
                     _attachments.ParentOf(entity.Address) == 0u)
                 {
-                    if (!_visibilitySlots.ContainsKey(entity.Address))
+                    if (rec.OracleSlot < 0)
                     {
-                        TryRegisterNonSkeletonVisibility(entity.Address, entity.ModelHash, node, in toWorld);
+                        TryRegisterNonSkeletonVisibility(rec, node, in toWorld);
                     }
                     ++_unchangedSkipped;
                     ++_prologueSkipped;
@@ -1118,74 +1199,65 @@ public partial class GameEntities : Node3D
             {
                 Refii.Models.Engine_ClassicZones.NoteEntity(entity.RecordHash, entity.Address);
             }
-            if (IsUsablePlacement(entity.Position))
-            {
-                _guestPlacements[entity.Address] = (entity.Position, entity.Rotation);
-            }
 
             uint prevModelHashForMesh = entity.ModelHash;
             bool holdingForReassembly = false;
-            if (_lastModelHash.TryGetValue(entity.Address, out uint knownModelHash))
+            if (rec.HasFlag(EntityStateFlags.Drawable) || rec.LastModelHash != 0u || rec.Node is not null)
             {
-                prevModelHashForMesh = knownModelHash;
-                if (knownModelHash != entity.ModelHash)
+                if (rec.LastModelHash != entity.ModelHash)
                 {
-                    _compositeParts.Remove(entity.Address);
-                    _compositeDisplacedMasks.Remove(entity.Address);
-                    _eyes.Remove(entity.Address);
-                    _bodyAndEyes.Remove(entity.Address);
+                    prevModelHashForMesh = rec.LastModelHash;
+                    if (rec.Composite is { } staleComp)
+                    {
+                        staleComp.Parts = null;
+                        staleComp.DisplacedMask = 0ul;
+                        staleComp.Eyes = null;
+                        staleComp.EyesUid = 0ul;
+                        staleComp.BodyAndEyesModel = 0u;
+                        staleComp.BodyAndEyesEyes = null;
+                        staleComp.BodyAndEyes = null;
+                    }
                     if (entity.ModelHash != 0u &&
-                        !_disarticulated.ContainsKey(entity.Address) &&
-                        _skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? liveRig) &&
-                        _nodes.TryGetValue(entity.Address, out MeshInstance3D? liveNode))
+                        rec.Disarticulated is null &&
+                        rec.Skeleton is { } liveRig &&
+                        rec.Node is { } liveNode && GodotObject.IsInstanceValid(liveNode))
                     {
                         Transform3D entityWorld = toWorld * ToGodot(entity.Position, entity.Rotation);
                         Transform3D captureWorld = liveNode.IsInsideTree() ? liveNode.GlobalTransform : entityWorld;
                         TryCapturePendingCrumble(
-                            entity.Address,
+                            rec,
                             entity.UniqueId,
-                            knownModelHash,
+                            prevModelHashForMesh,
                             entity.ModelHash,
                             captureWorld,
                             liveRig,
                             ComputeInheritedVelocity(in entity));
                     }
-                    else if (_disarticulated.TryGetValue(entity.Address, out Refii.Physics.Engine_DisarticulatedRig? activeShatter))
+                    else if (rec.Disarticulated is { } activeShatter)
                     {
-                        // Living creature recovering from crumble (e.g. Hollowman SetCrumbled(0) flipping
-                        // ModelHash back from Skeleton_Base.mdl to 0): fly all scattered bones back to the
-                        // entity's spawn/rise pose before swapping back to the living composite mesh.
-                        _pendingCrumble.Remove(entity.Address);
+                        rec.PendingCrumble = null;
                         if (!entity.Appearance.IsDeadCreature && !activeShatter.ReassemblyFinished)
                         {
                             activeShatter.BeginReassembly();
                         }
                         else
                         {
-                            _disarticulated.Remove(entity.Address);
-                            if (_skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? activeRig))
-                            {
-                                activeRig.IsDisarticulated = false;
-                            }
+                            ReleaseDisarticulated(rec);
                         }
                     }
                     else if (entity.ModelHash == 0u)
                     {
-                        _pendingCrumble.Remove(entity.Address);
+                        rec.PendingCrumble = null;
                     }
                 }
             }
-            _lastModelHash[entity.Address] = entity.ModelHash;
+            rec.LastModelHash = entity.ModelHash;
 
-            if (_disarticulated.TryGetValue(entity.Address, out Refii.Physics.Engine_DisarticulatedRig? existingShatter))
+            if (rec.Disarticulated is { } existingShatter)
             {
                 if (entity.Appearance.IsDeadCreature && existingShatter.IsReassembling)
                 {
-                    _disarticulated.Remove(entity.Address);
-                    if (_skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? deadRig))
-                    {
-                        deadRig.IsDisarticulated = false;
-                    }
+                    ReleaseDisarticulated(rec);
                 }
                 else if (existingShatter.IsReassembling && !existingShatter.ReassemblyFinished)
                 {
@@ -1193,84 +1265,46 @@ public partial class GameEntities : Node3D
                 }
                 else if (existingShatter.ReassemblyFinished)
                 {
-                    // Reassembly flight finished: release disarticulated override so the walk swaps
-                    // straight onto the already-warmed living mesh in this tick.
-                    _disarticulated.Remove(entity.Address);
-                    if (_skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? doneRig))
-                    {
-                        doneRig.IsDisarticulated = false;
-                    }
+                    ReleaseDisarticulated(rec);
                 }
             }
 
             if (entity.ModelHash == 0)
             {
-                // A COMPOSITE CHARACTER, or nothing at all.
-                //
-                // Most entities with no model hash are triggers, markers and sound emitters and
-                // were never going to draw. But 29 of BWSSlums's 138 characters are people: a
-                // live 160-bone skeleton and `comp6+0x20 == 0`, which the guest's own mesh block
-                // branches straight past. Their geometry is layered on component 17 instead —
-                // a head, a torso, legs, eyes and accessories — so it is assembled here rather
-                // than resolved from one hash.
-                // TWO ROUTES, NOT ONE. Component 17 layers a character; component 5
-                // (`CECGraphicAppearanceStaticMultipleMesh`) holds a VECTOR of mesh records and
-                // is what buildings and multi-part scenery use. Neither states a hash in the
-                // single-slot appearance components the entity walk reads, so both arrive here
-                // as `ModelHash == 0`. Missing the second is why a region's build-time copy
-                // looked load-bearing: its standing records were named `… interior` / `…
-                // exterior`, which are two records of ONE MeshRecords list.
-                if (ResolveComposite(entity.Address, out bool hasCompositeParts) is { } composite)
+                if (ResolveComposite(rec, out bool hasCompositeParts) is { } composite)
                 {
                     resolvedMesh = composite;
                     ++_withModel;
                     ++_composites;
-                    _nothingToDraw.Remove(entity.Address);
+                    rec.SetFlag(EntityStateFlags.NothingToDraw, false);
                 }
-                else if (ResolveMultiMesh(entity.Address, out bool hasMultiParts) is { } multiple)
+                else if (ResolveMultiMesh(rec, out bool hasMultiParts) is { } multiple)
                 {
                     resolvedMesh = multiple;
                     ++_withModel;
                     ++_multiMesh;
-                    _nothingToDraw.Remove(entity.Address);
+                    rec.SetFlag(EntityStateFlags.NothingToDraw, false);
                 }
-                else if (holdingForReassembly && _nodeMesh.TryGetValue(entity.Address, out Mesh? reassemblyHeldMesh) && reassemblyHeldMesh is not null)
+                else if (holdingForReassembly && rec.NodeMesh is { } reassemblyHeldMesh)
                 {
-                    // Composite is warming up on a worker while bones are still flying back together:
-                    // keep the bone-pile mesh alive so Retire() never frees the entity mid-reassembly.
                     resolvedMesh = reassemblyHeldMesh;
                     ++_withModel;
-                    _nothingToDraw.Remove(entity.Address);
+                    rec.SetFlag(EntityStateFlags.NothingToDraw, false);
                 }
                 else
                 {
-                    if (!hasCompositeParts && !hasMultiParts)
-                    {
-                        _nothingToDraw[entity.Address] = entity.UniqueId;
-                    }
-                    else
-                    {
-                        _nothingToDraw.Remove(entity.Address);
-                    }
+                    rec.SetFlag(EntityStateFlags.NothingToDraw, !hasCompositeParts && !hasMultiParts);
                     prologueTicks += SectionClock() - prologueFrom;
                     continue;
                 }
             }
-            else if (EyesOf(entity.Address, entity.UniqueId) is { Length: > 0 } eyes)
+            else if (EyesOf(rec) is { Length: > 0 } eyes)
             {
-                // EYES ARE COMPONENT 7'S OWN, NOT THE MORPH LIST'S. `CreatureHeroChild` states
-                // its whole body as one ModelFile on component 6 and its eyes on
-                // GraphicAppearanceEyesComponent, and the guest hangs them on that same rig's
-                // Shadow_R_Eye/Shadow_L_Eye (`sub_82209480`) — so a single-model character with
-                // eyes is assembled like a composite: the body first, then the two eyes, which
-                // the build anchors to the eye bones. Cached by the part list like every
-                // composite. This is why the child hero had no eyes: nothing on the single-model
-                // route ever asked for them.
                 ++_withModel;
-                resolvedMesh = ComposeParts(BodyAndEyes(entity.Address, entity.ModelHash, eyes));
+                resolvedMesh = ComposeParts(BodyAndEyes(rec, entity.ModelHash, eyes));
                 if (resolvedMesh is null)
                 {
-                    if (holdingForReassembly && _nodeMesh.TryGetValue(entity.Address, out Mesh? heldEyeMesh) && heldEyeMesh is not null)
+                    if (holdingForReassembly && rec.NodeMesh is { } heldEyeMesh)
                     {
                         resolvedMesh = heldEyeMesh;
                     }
@@ -1287,15 +1321,8 @@ public partial class GameEntities : Node3D
             {
                 ++_withModel;
 
-                // A miss returns null and queues; the entity draws once the build lands. Counted
-                // apart from _noMesh, which is the asset-fault signal ("a hash that resolves to a
-                // PATH is not a model that loads") and must not absorb entities that are merely
-                // early.
                 if (!_meshes.TryGetValue(entity.ModelHash, out Mesh? builtMesh))
                 {
-                    // A model that has come back as a stub StubGiveUp times is a body no mounted
-                    // bank has yet: it stops counting as pending (the release gate would wait on
-                    // it forever) and is re-asked every StubRetryTicks in case a bank paged it in.
                     if (_stubReturns.TryGetValue(entity.ModelHash, out int stubs) && stubs >= StubGiveUp)
                     {
                         ++_awaitingStub;
@@ -1310,17 +1337,14 @@ public partial class GameEntities : Node3D
 
                     ++_awaitingBuild;
                     Resolve(entity.ModelHash);
-                    if (_pendingCrumble.TryGetValue(entity.Address, out PendingCrumble? waitingCrumble) &&
+                    if (rec.PendingCrumble is { } waitingCrumble &&
                         waitingCrumble.TargetModelHash == entity.ModelHash &&
-                        _nodeMesh.TryGetValue(entity.Address, out Mesh? heldPreCrumbleMesh) &&
-                        heldPreCrumbleMesh is not null)
+                        rec.NodeMesh is { } heldPreCrumbleMesh)
                     {
-                        // Hold the pre-crumble node & frozen pose while Skeleton_Base.mdl decodes on the
-                        // worker so Retire() does not destroy the entity or wipe _pendingCrumble.
                         resolvedMesh = heldPreCrumbleMesh;
                         holdingForPendingCrumbleBuild = true;
                     }
-                    else if (holdingForReassembly && _nodeMesh.TryGetValue(entity.Address, out Mesh? heldSingleMesh) && heldSingleMesh is not null)
+                    else if (holdingForReassembly && rec.NodeMesh is { } heldSingleMesh)
                     {
                         resolvedMesh = heldSingleMesh;
                     }
@@ -1332,24 +1356,17 @@ public partial class GameEntities : Node3D
                 }
                 else
                 {
-                    // What Resolve answers for a hash it holds, without its second lookup.
                     resolvedMesh = builtMesh;
                 }
             }
 
-            // While bones are flying back together during reassembly, keep drawing the bone-pile
-            // mesh until ReassemblyFinished while the living target mesh warms up in the background.
-            if (holdingForReassembly && _nodeMesh.TryGetValue(entity.Address, out Mesh? activeBoneMesh) && activeBoneMesh is not null)
+            if (holdingForReassembly && rec.NodeMesh is { } activeBoneMesh)
             {
                 resolvedMesh = activeBoneMesh;
             }
 
             if (resolvedMesh is null)
             {
-                // THE COUNT THAT MATTERS. A model hash that resolves to a PATH is not a model
-                // that loads: creature meshes are header-only stubs in the resident banks and
-                // page in from streaming ones. Reading path resolution as "the guest can draw
-                // this" is what emptied the street of everything but chickens.
                 ++_noMesh;
                 prologueTicks += SectionClock() - prologueFrom;
                 continue;
@@ -1357,18 +1374,11 @@ public partial class GameEntities : Node3D
             mesh = resolvedMesh;
             DueLap(DueResolve);
 
-            _seen.Add(entity.Address);
             created = false;
-            bool hasExistingNode = _nodes.TryGetValue(entity.Address, out MeshInstance3D? existingNode);
+            MeshInstance3D? existingNode = rec.Node;
+            bool hasExistingNode = existingNode is not null && GodotObject.IsInstanceValid(existingNode);
             if (!hasExistingNode)
             {
-                // Node creation is budgeted per frame by time, bounded by a minimum count (so a
-                // region cannot stall on one slow creation) and a maximum; the rest wait a frame.
-                // Under the load hold the larger load budget applies: nothing is on screen, and
-                // a deferred node would appear after the player has control.
-                //
-                // Defer BEFORE Wait/Adopt/_drawnRecords so static build-time twins stay visible
-                // until the exact frame the live entity node is actually created.
                 int maxCreations = LoadHold ? MaxCreationsPerLoadFrame : MaxCreationsPerFrame;
                 double createMs = LoadHold ? CreateMillisecondsPerLoadFrame : CreateMillisecondsPerFrame;
                 long spentTicks = LoadHold
@@ -1390,15 +1400,11 @@ public partial class GameEntities : Node3D
                 }
             }
 
-            if (entity.RecordHash != 0)
-            {
-                _drawnRecords.Add(entity.RecordHash);
-            }
             if (ModelKeyFor(entity.ModelHash) is { } modelKey)
             {
                 _drawnKeys.Add((entity.Address, modelKey));
             }
-            else if (entity.ModelHash == 0u && _meshParts.TryGetValue(entity.Address, out uint[]? partHashes))
+            else if (entity.ModelHash == 0u && rec.MultiMesh?.MeshParts is { } partHashes)
             {
                 for (int p = 0; p < partHashes.Length; p++)
                 {
@@ -1409,6 +1415,7 @@ public partial class GameEntities : Node3D
                 }
             }
 
+            bool meshSwapped = false;
             if (!hasExistingNode)
             {
                 ++_createdThisFrame;
@@ -1419,26 +1426,24 @@ public partial class GameEntities : Node3D
                     GD.Print($"[game-entities] hero {heroAddress:X8} node created on tick {_ticks}" +
                         (LoadHold ? " (under the load hold)" : " (AFTER the load hold)"));
                 }
-                _nodeMesh[entity.Address] = mesh;
-                uint layers = EntityLayers(entity);
-                _entityLayers[entity.Address] = layers;
+                rec.NodeMesh = mesh;
+                rec.HasCachedLocalAabb = false;
+                rec.HasCachedScaledAabb = false;
+                uint layers = EntityLayers(rec, in entity);
+                rec.EntityLayers = layers;
                 node = new MeshInstance3D
                 {
                     Name = $"Entity_{entity.Address:X8}",
                     Mesh = mesh,
-                    // Layer 1 draws it and the second bit is what a fixture's shadow map takes; a
-                    // lamp host takes neither, as its static twin would not.
                     Layers = layers,
-                    // It moves: it takes the GI from the probes and is never voxelised into it.
                     GIMode = GeometryInstance3D.GIModeEnum.Dynamic,
                 };
                 node.SetMeta(MetaEntityAddress, entity.Address);
                 node.SetMeta(MetaEntityUniqueId, entity.UniqueId);
-                _nodeUid[entity.Address] = entity.UniqueId;
+                rec.UidOnNode = entity.UniqueId;
                 node.SetMeta(MetaEntityRecord, entity.RecordHash);
                 node.SetMeta(MetaEntityModel, entity.ModelHash);
 
-                Twins?.Claim(entity.RecordHash);
                 Refii.Entities.Engine_StaticWorldRegistry.NotifyEntityBecameDynamic(entity.RecordHash);
                 _dirtyPlaceHides = true;
                 if (IsUsablePlacement(entity.Position) && _attachments.ParentOf(entity.Address) == 0u)
@@ -1446,60 +1451,45 @@ public partial class GameEntities : Node3D
                     Transform3D initialTransform = Refii.Entities.Engine_EntityAppearance.Scaled(
                         ToGodot(entity.Position, entity.Rotation), entity.Appearance);
                     node.Transform = initialTransform;
-                    _written[entity.Address] = (node, initialTransform);
+                    rec.DrawnTransform = initialTransform;
+                    rec.HasDrawn = true;
                 }
                 AddChild(node);
-                _nodes[entity.Address] = node;
+                rec.Node = node;
                 if (entity.ModelHash == 0u)
                 {
-                    // A multi-mesh appearance: a building whose interior records are the rain's
-                    // and snow's roofs.
                     Refii.Level.Engine_ClassicRoofs.Track(entity.Address, node);
                 }
 
-                // Light it. These entities are created at runtime and hang BESIDE the region
-                // rather than inside it, so neither the level scene's baked pass nor the prop
-                // streamer ever touches them — without this they run on the shader's bare
-                // defaults, which is no bake and no ambient, and every character in the world
-                // renders as a solid black silhouette in a correctly lit street.
-                //
-                // They carry no probe metadata: the guest places them, so there was no build
-                // step to sample the field at. The theme's flat ambient is what they get.
                 LightEntity(node);
 
-                bool ranged = StateDrawRange(entity.Address, node);
-                // The proxy is synced once, at the end: a sync here would build it before the
-                // range, cloth and hidden clusters below change its state, and build it again there.
-                if (!TryRig(entity.Address, node, mesh, syncProxy: false))
+                bool ranged = StateDrawRange(rec, node);
+                if (!TryRig(rec, node, mesh, syncProxy: false))
                 {
-                    // No skeleton = dressing: it gets the region's prop policies — its stated
-                    // range, else a screen-size cull — and a shadow reach keyed on its size.
-                    _unrigged.Add(entity.Address);
-                    if (Refii.Models.Engine_MdlRig.TryFrom(mesh) is not null)
-                    {
-                        _awaitingRig[entity.Address] = 0;
-                    }
+                    rec.SetFlag(EntityStateFlags.Unrigged, true);
+                    SetAwaitingRig(rec, Refii.Models.Engine_MdlRig.TryFrom(mesh) is not null);
                     Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                     Refii.Lighting.Engine_ShadowReach.Adopt(node);
                 }
                 else
                 {
+                    rec.SetFlag(EntityStateFlags.Unrigged, false);
+                    SetAwaitingRig(rec, false);
                     if (ranged)
                     {
                         Refii.Level.Engine_PropDrawRange.Apply(node);
                     }
-                    TryStartPendingCrumble(entity.Address, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
+                    TryStartPendingCrumble(rec, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
                 }
 
-                // The cloth body goes on BEFORE the cluster pass: it hides the surfaces it
-                // draws through the same pass, which then presents the body once.
                 if (Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh)) is { } cloth)
                 {
                     LightEntity(cloth);
                 }
 
-                AttachDisplacementParts(entity.Address, node, mesh);
+                AttachDisplacementParts(rec, node, mesh);
                 Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
+                rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.PartHides;
                 if (Refii.Models.Engine_ClassicMaterial.Active)
                 {
                     Refii.Models.Engine_ClassicDisplacement.AdoptRecord(entity.RecordHash, node, mesh);
@@ -1509,7 +1499,7 @@ public partial class GameEntities : Node3D
                     Refii.Fx.Engine_DisplacementMeshes.Adopt(entity.RecordHash, node, mesh);
                 }
                 Refii.Entities.Engine_ShadowProxy.Sync(node);
-                SyncInteriorMesh(entity, node);
+                SyncInteriorMesh(rec, in entity, node);
                 long createTicks = System.Diagnostics.Stopwatch.GetTimestamp() - createFrom;
                 _createTicksThisFrame += createTicks;
                 Refii.Core.Engine_LoadTimeline.Add(Refii.Core.Engine_LoadTimeline.Category.EntityCreate,
@@ -1520,30 +1510,37 @@ public partial class GameEntities : Node3D
             {
                 node = existingNode!;
                 DueLap(DueDrawn);
-                SyncInteriorMesh(entity, node);
+                SyncInteriorMesh(rec, in entity, node);
                 DueLap(DueSync);
-                if (!_nodeMesh.TryGetValue(entity.Address, out Mesh? drawnMesh) || !ReferenceEquals(drawnMesh, mesh))
+                Mesh? drawnMesh = rec.NodeMesh;
+                if (drawnMesh is null || !ReferenceEquals(drawnMesh, mesh))
                 {
-                    // An entity can change model — a door opening, a prop breaking, a body that
-                    // dresses after it was rigged. Compared against what this feed assigned, not the
-                    // node's property: that read is a crossing per entity per frame.
+                    meshSwapped = true;
                     _dirtyPlaceHides = true;
-                    _extentHeldStreak.Remove(entity.Address);
+                    rec.ExtentHeldStreak = 0;
                     node.Mesh = mesh;
                     node.CustomAabb = new Aabb();
-                    _nodeMesh[entity.Address] = mesh;
+                    rec.NodeMesh = mesh;
+                    rec.HasCachedLocalAabb = false;
+                    rec.HasCachedScaledAabb = false;
+                    if (rec.OracleSlot >= 0 && rec.Skeleton is null)
+                    {
+                        Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
+                        Aabb wb = propWorld * mesh.GetAabb();
+                        rec.CachedScaledAabb = wb;
+                        rec.HasCachedScaledAabb = true;
+                        Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                            rec.OracleSlot, wb.GetCenter(), wb.Size * 0.5f, nearGuardMetres: 0.20f);
+                    }
 
-                    // The rig is the mesh's: a composite's bone table is the union of its parts, and
-                    // the skeleton and skin are built from it, so a new mesh needs a new rig (and must
-                    // be bound before cloth attaches) or its vertices/cloth address the wrong bones.
                     Refii.Models.Engine_MdlRig? nextMdlRig = Refii.Models.Engine_MdlRig.TryFrom(mesh);
                     bool sameBinding = Refii.Models.Engine_MdlRig.TryFrom(drawnMesh) is { } previousRig &&
                         nextMdlRig is { } nextRig && previousRig.HasSameBinding(nextRig);
-                    if (!sameBinding && _skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? stale))
+                    if (!sameBinding && rec.Skeleton is { } stale)
                     {
                         Refii.Models.Engine_MdlDisarticulation.DisarticulatedMeshProfile nextProfile =
                             Refii.Models.Engine_MdlDisarticulation.GetProfile(mesh);
-                        uint sourceHash = _pendingCrumble.TryGetValue(entity.Address, out PendingCrumble? captured)
+                        uint sourceHash = rec.PendingCrumble is { } captured
                             ? captured.SourceModelHash
                             : prevModelHashForMesh;
                         bool enteringCrumble = entity.ModelHash != 0u &&
@@ -1556,11 +1553,11 @@ public partial class GameEntities : Node3D
                                 nextProfile.IsRigidPieceMesh);
 
                         Transform3D entityWorld = toWorld * ToGodot(entity.Position, entity.Rotation);
-                        if (enteringCrumble && !_pendingCrumble.ContainsKey(entity.Address))
+                        if (enteringCrumble && rec.PendingCrumble is null)
                         {
                             Transform3D captureWorld = node.IsInsideTree() ? node.GlobalTransform : entityWorld;
                             TryCapturePendingCrumble(
-                                entity.Address,
+                                rec,
                                 entity.UniqueId,
                                 prevModelHashForMesh,
                                 entity.ModelHash,
@@ -1579,86 +1576,84 @@ public partial class GameEntities : Node3D
                             stale.Node.QueueFree();
                         }
 
-                        _skeletons.Remove(entity.Address);
-                        _clipAnimators.Remove(entity.Address);
-                        _boneWriteAskedMs.Remove(entity.Address);
-                        _disarticulated.Remove(entity.Address);
+                        SetSkeleton(rec, null);
+                        rec.Animator = null;
+                        rec.BoneWriteAskedMs = 0ul;
+                        ReleaseDisarticulated(rec);
                         _attachments.Forget(entity.Address);
                         node.VisibilityRangeEnd = 0f;
-                        if (!TryRig(entity.Address, node, mesh))
+                        if (!TryRig(rec, node, mesh))
                         {
-                            _unrigged.Add(entity.Address);
-                            if (nextMdlRig is not null)
-                            {
-                                _awaitingRig[entity.Address] = 0;
-                            }
+                            rec.SetFlag(EntityStateFlags.Unrigged, true);
+                            SetAwaitingRig(rec, nextMdlRig is not null);
                             Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                             Refii.Lighting.Engine_ShadowReach.Adopt(node);
                         }
                         else
                         {
-                            _awaitingRig.Remove(entity.Address);
-                            _unrigged.Remove(entity.Address);
-                            ReleaseNonSkeletonVisibilitySlot(entity.Address, node);
+                            SetAwaitingRig(rec, false);
+                            rec.SetFlag(EntityStateFlags.Unrigged, false);
+                            ReleaseNonSkeletonVisibilitySlot(rec, node);
                             Refii.Level.Engine_PropDrawRange.Apply(node);
-                            TryStartPendingCrumble(entity.Address, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
+                            TryStartPendingCrumble(rec, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
                         }
 
                         GD.Print($"[rig] entity 0x{entity.Address:X8} changed mesh — re-rigged " +
-                            $"({(_skeletons.ContainsKey(entity.Address) ? "new skeleton" : "no rig yet, retrying")})");
+                            $"({(rec.Skeleton is not null ? "new skeleton" : "no rig yet, retrying")})");
                     }
-                    else if (_skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? keptRig))
+                    else if (rec.Skeleton is { } keptRig)
                     {
                         keptRig.IsRigidPieceMesh = Refii.Models.Engine_MdlDisarticulation.GetProfile(mesh).IsRigidPieceMesh;
-                        if (_pendingCrumble.ContainsKey(entity.Address))
+                        if (rec.PendingCrumble is not null)
                         {
-                            TryStartPendingCrumble(entity.Address, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
+                            TryStartPendingCrumble(rec, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
                         }
                     }
 
                     Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh));
                     LightEntity(node);
-                    AttachDisplacementParts(entity.Address, node, mesh);
+                    AttachDisplacementParts(rec, node, mesh);
                     Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
-                    if (_unrigged.Contains(entity.Address))
+                    rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.PartHides;
+                    if (rec.HasFlag(EntityStateFlags.Unrigged))
                     {
-                        // The cull range and the shadow reach are the mesh's extent: a new mesh,
-                        // a new range, and the reach measured again from scratch.
                         node.VisibilityRangeEnd = 0f;
                         Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, mesh);
                         Refii.Lighting.Engine_ShadowReach.Release(node);
                         Refii.Lighting.Engine_ShadowReach.Adopt(node);
-                        if (nextMdlRig is not null)
-                        {
-                            _awaitingRig[entity.Address] = 0;
-                        }
-                        else
-                        {
-                            _awaitingRig.Remove(entity.Address);
-                        }
+                        SetAwaitingRig(rec, nextMdlRig is not null);
                     }
 
-                    // Last: the cull range, the shadow reach and the rig above are what it copies.
+                    if (rec.OracleSlot >= 0 && !rec.HasFlag(EntityStateFlags.Principal) && _attachments.ParentOf(entity.Address) == 0u)
+                    {
+                        Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
+                        Aabb wb = propWorld * mesh.GetAabb();
+                        rec.CachedScaledAabb = wb;
+                        rec.HasCachedScaledAabb = true;
+                        Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                            rec.OracleSlot, wb.GetCenter(), wb.Size * 0.5f, 0.20f);
+                    }
+
                     Refii.Entities.Engine_ShadowProxy.Sync(node);
                     Refii.Entities.Engine_EntityHighlight.Sync(node);
                 }
-                else if (Due(entity.Address, ReconcileTicks))
+                else if ((rec.DirtyMask & HostBridge.AppearanceDirtyMask.PartHides) != 0 ||
+                    entity.Address == _morphPreviewHero)
                 {
-                    // Clothes change without the model changing: the hero dresses, an NPC's outfit
-                    // is re-committed. The garment set is re-read on the reconcile cadence.
                     Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
                     Refii.Entities.Engine_ShadowProxy.SyncHidden(node);
+                    rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.PartHides;
                 }
 
                 DueLap(DueHidden);
             }
 
             HostBridge.EntityAppearance effectiveAppearance =
-                ResolveEffectiveAppearance(in entity, title, out DeadCorpseTrack? corpseTrack);
+                ResolveEffectiveAppearance(rec, in entity, title, out DynamicEntityRecord.CorpseData? corpseTrack);
 
             bool wasHiddenFrozen = Refii.Core.Engine_CullingAudit.FreezeFreeCamActive &&
                 (!node.Visible ||
-                 _oracleMeshCulled.Contains(entity.Address) ||
+                 rec.HasFlag(EntityStateFlags.OracleMeshCulled) ||
                  Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId()));
 
             Refii.Entities.Engine_EntityAppearance.Apply(node, effectiveAppearance, IsPrincipal(entity.Address));
@@ -1667,7 +1662,7 @@ public partial class GameEntities : Node3D
                 node.Visible = false;
             }
             else if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive &&
-                _oracleMeshCulled.Contains(entity.Address) &&
+                rec.HasFlag(EntityStateFlags.OracleMeshCulled) &&
                 node.Visible)
             {
                 node.Visible = false;
@@ -1684,58 +1679,52 @@ public partial class GameEntities : Node3D
                 bool hasOverlay = node.MaterialOverlay is not null;
                 GD.Print($"[dx12-trace] hero-ready addr=0x{entity.Address:X8} surfaces={surfCount} overlay={hasOverlay} visible={node.Visible}");
             }
-            _lastLook[entity.Address] = effectiveAppearance;
+            bool scaleChanged = !Mathf.IsEqualApprox(rec.LastLook.Scale, effectiveAppearance.Scale);
+            if (scaleChanged)
+            {
+                rec.HasCachedScaledAabb = false;
+            }
+            rec.LastLook = effectiveAppearance;
 
-            // A hero's head goes while its player's stated camera is first person, for a hold that
-            // leaves the game's body fade out (Engine_FirstPersonHead). Created once per skeleton;
-            // the player (its player-map key) is restated every pass.
-            if (IsHero(entity.Address) && _skeletons.TryGetValue(entity.Address, out var heroRig))
+            if (IsHero(entity.Address) && rec.Skeleton is { } heroRig)
             {
                 Refii.Entities.Engine_FirstPersonHead.Ensure(heroRig.Node,
                     Refii.Entities.Engine_FirstPersonView.PlayerOf(entity.Address, _principals.One, _principals.Two));
             }
 
-            // A mod's hidden parts (Engine_HiddenParts), on any rig, by the entity's handle: a rebuilt
-            // node gets them again here. Nothing to do while nothing is hidden.
-            if (Refii.Entities.Engine_HiddenParts.Count > 0 && _skeletons.TryGetValue(entity.Address, out var partsRig))
+            if (Refii.Entities.Engine_HiddenParts.Count > 0 && rec.Skeleton is { } partsRig)
             {
                 Refii.Entities.Engine_HiddenPartModifier.EnsureFor(partsRig.Node, entity.Address);
             }
 
-            // The stated targeting highlight goes ABOVE the unchanged-entity skip: the guest
-            // ramps its colour over several ticks on a target that may not move. Cheap when
-            // unchanged: the word is stored per mesh and compared first.
             Refii.Entities.Engine_EntityHighlight.Apply(
                 node, entity.Highlighted, entity.HighlightColour, entity.Highlight);
 
             DueLap(DueLook);
 
-            // Everything above runs for every entity, every walk, and is timed as one span
-            // (`prologue` in the log line).
-            // Skipped below when unchanged since the last walk and nothing would act: no rig to
-            // pose, no parent bone to hang from, the node already on the same mesh, off the
-            // reconcile cadence; a married twin keeps the transform it was last driven to. The
-            // walk compared the stated words itself.
             prologueTicks += SectionClock() - prologueFrom;
 
-            if (!_justDetached.Contains(entity.Address) &&
-                !entity.Changed && !created && !Due(entity.Address, ReconcileTicks) &&
+            if (!rec.HasFlag(EntityStateFlags.JustDetached) &&
+                !entity.Changed && !created && !meshSwapped && !scaleChanged &&
+                rec.DirtyMask == HostBridge.AppearanceDirtyMask.None &&
+                !Due(entity.Address, ReconcileTicks) &&
                 entity.Appearance.IsConstructed &&
-                !_skeletons.ContainsKey(entity.Address) &&
-                !_movers.Contains(entity.Address) &&
+                rec.Skeleton is null &&
+                rec.MoverIndex < 0 &&
                 _attachments.ParentOf(entity.Address) == 0u)
             {
-                if (!_visibilitySlots.ContainsKey(entity.Address))
+                if (rec.OracleSlot < 0)
                 {
-                    TryRegisterNonSkeletonVisibility(entity.Address, entity.ModelHash, node, in toWorld);
+                    TryRegisterNonSkeletonVisibility(rec, node, in toWorld);
                 }
                 ++_unchangedSkipped;
                 continue;
             }
             }
 
-            bool hasSkeleton = _skeletons.TryGetValue(entity.Address, out Refii.Entities.Engine_EntitySkeleton? rig);
-            bool isMover = _movers.Contains(entity.Address);
+            bool hasSkeleton = rec.Skeleton is not null;
+            Refii.Entities.Engine_EntitySkeleton? rig = rec.Skeleton;
+            bool isMover = rec.MoverIndex >= 0;
             uint parentAddress = _attachments.ParentOf(entity.Address);
 
             ++pastPrologue;
@@ -1770,15 +1759,11 @@ public partial class GameEntities : Node3D
             bool? rowDynamic = null;
             if (IsUsablePlacement(entity.Position))
             {
-                // An attached child is placed by PlaceAttached under its parent's bone, which
-                // also drops its pair; it is not blended here.
                 bool attachedChild = parentAddress != 0u;
-
-                // Static objects and stationary entities whose placement and appearance have not changed
-                // and whose timeline is settled already have their node transform set.
-                bool justDetached = _justDetached.Remove(entity.Address);
+                bool justDetached = rec.HasFlag(EntityStateFlags.JustDetached);
+                if (justDetached) rec.SetFlag(EntityStateFlags.JustDetached, false);
                 wasJustDetached = justDetached;
-                moved = entity.Changed || created || justDetached || isMover || !_written.ContainsKey(entity.Address);
+                moved = entity.Changed || created || justDetached || isMover || !rec.HasDrawn;
                 Transform3D stated = default;
                 if (moved || attachedChild)
                 {
@@ -1787,23 +1772,21 @@ public partial class GameEntities : Node3D
 
                 if (!attachedChild && moved)
                 {
-                    if (created && _written.ContainsKey(entity.Address))
+                    if (created && rec.HasDrawn)
                     {
-                        _ = Drawn(entity, stated);
+                        _ = Drawn(rec, entity, stated);
                         Refii.Entities.Engine_ShadowSkeletons.Placed(node!);
                     }
                     else
                     {
-                        DeadCorpseTrack? corpseTrack = entity.Appearance.IsDeadCreature &&
-                            _deadCorpseState.TryGetValue(entity.Address, out DeadCorpseTrack? pinnedTrack) &&
-                            pinnedTrack.FadePinned
+                        DynamicEntityRecord.CorpseData? corpseTrack = entity.Appearance.IsDeadCreature &&
+                            rec.Corpse is { FadePinned: true } pinnedTrack
                             ? pinnedTrack
                             : null;
-                        HostBridge.EntityAppearance placedLook = corpseTrack is not null &&
-                            _lastLook.TryGetValue(entity.Address, out HostBridge.EntityAppearance cachedLook)
-                            ? cachedLook
+                        HostBridge.EntityAppearance placedLook = corpseTrack is not null
+                            ? rec.LastLook
                             : entity.Appearance;
-                        Transform3D placed = Refii.Entities.Engine_EntityAppearance.Scaled(Drawn(entity, stated), placedLook);
+                        Transform3D placed = Refii.Entities.Engine_EntityAppearance.Scaled(Drawn(rec, entity, stated), placedLook);
                         if (corpseTrack is not null)
                         {
                             if (!corpseTrack.HasPinnedPos)
@@ -1822,7 +1805,7 @@ public partial class GameEntities : Node3D
                             }
                         }
 
-                        Place(entity.Address, node!, placed);
+                        Place(rec, node!, placed);
                     }
                 }
 
@@ -1831,16 +1814,27 @@ public partial class GameEntities : Node3D
                     !IsPrincipal(entity.Address) &&
                     node!.Mesh is { } placedPropMesh)
                 {
-                    if (!_visibilitySlots.TryGetValue(entity.Address, out int dynMovedSlot) || dynMovedSlot < 0)
+                    if (rec.OracleSlot < 0)
                     {
-                        TryRegisterNonSkeletonVisibility(entity.Address, entity.ModelHash, node, in toWorld);
+                        TryRegisterNonSkeletonVisibility(rec, node, in toWorld);
                     }
-                    else if (moved && _nonSkeletonVisAddrs.Contains(entity.Address))
+                    else if (moved && rec.NonSkeletonVisIndex >= 0)
                     {
                         Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
                         Aabb wb = propWorld * placedPropMesh.GetAabb();
+                        rec.CachedScaledAabb = wb;
+                        rec.HasCachedScaledAabb = true;
                         Refii.Core.Engine_VisibilityOracle.UpdateBounds(
-                            dynMovedSlot, wb.GetCenter(), wb.Size * 0.5f, 0.20f);
+                            rec.OracleSlot, wb.GetCenter(), wb.Size * 0.5f, 0.20f);
+                    }
+                    if (moved &&
+                        rec.MultiMesh is { InteriorOracleSlot: >= 0, InteriorNode: { } intNode, InteriorPending: { } intMesh } &&
+                        GodotObject.IsInstanceValid(intNode))
+                    {
+                        Transform3D intWorld = intNode.IsInsideTree() ? intNode.GlobalTransform : (toWorld * node.Transform);
+                        Aabb intWb = intWorld * intMesh.GetAabb();
+                        Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                            rec.MultiMesh.InteriorOracleSlot, intWb.GetCenter(), intWb.Size * 0.5f, 0.25f);
                     }
                 }
 
@@ -1848,52 +1842,46 @@ public partial class GameEntities : Node3D
                 bool zoneChanged = false;
                 if (!Refii.Core.Engine_RendererMode.ClassicActive &&
                     (entity.Changed || created || IsPrincipal(entity.Address) ||
-                     (attachedChild && IsPrincipal(_attachments.ParentOf(entity.Address))) || dueReconcile))
+                     (attachedChild && IsPrincipal(parentAddress)) || dueReconcile))
                 {
-                    uint newZone = RefreshEntityLightZone(entity.Address, out uint prevZone);
+                    uint newZone = RefreshEntityLightZone(rec, out uint prevZone);
                     zoneChanged = newZone != prevZone;
                 }
 
                 DueLap(DueZone);
 
-                if (zoneChanged || dueReconcile || _relit.Add(entity.Address))
+                bool newlyLit = !rec.HasFlag(EntityStateFlags.Relit);
+                if (zoneChanged || dueReconcile || newlyLit)
                 {
-                    rowDynamic = IsDynamicShadowEntity(entity.Address);
-                    uint layers = EntityLayers(entity, rowDynamic.Value);
-                    if (!_entityLayers.TryGetValue(entity.Address, out uint curLayers) || curLayers != layers)
+                    if (newlyLit) rec.SetFlag(EntityStateFlags.Relit, true);
+                    rowDynamic = IsDynamicShadowEntity(rec);
+                    uint layers = EntityLayers(rec, in entity, rowDynamic.Value);
+                    if (rec.EntityLayers != layers || created)
                     {
-                        _entityLayers[entity.Address] = layers;
+                        rec.EntityLayers = layers;
                         node.Layers = layers;
                         Refii.Entities.Engine_ShadowProxy.Sync(node);
                     }
 
-                    Vector3 at = Vector3.Zero;
-                    if (_written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) written))
-                    {
-                        at = toWorld * written.Drawn.Origin;
-                    }
-                    else if (node.IsInsideTree())
-                    {
-                        at = toWorld * node.Transform.Origin;
-                    }
+                    Vector3 at = rec.HasDrawn
+                        ? toWorld * rec.DrawnTransform.Origin
+                        : (node.IsInsideTree() ? toWorld * node.Transform.Origin : Vector3.Zero);
                     long generation = Refii.Lighting.Engine_LevelBakedLighting.LightingGeneration;
-                    if (!_lastLit.TryGetValue(entity.Address, out (Vector3 At, long Gen) last) ||
-                        last.Gen != generation ||
-                        last.At.DistanceSquaredTo(at) > 0.25f)
+                    if (rec.LastLitGen != generation || rec.LastLitAt.DistanceSquaredTo(at) > 0.25f)
                     {
-                        _lastLit[entity.Address] = (at, generation);
+                        rec.LastLitAt = at;
+                        rec.LastLitGen = generation;
                         RelightEntity(node);
                     }
                 }
 
                 DueLap(DueRelight);
 
-                // AN ATTACHED CHILD IS NOT PLACED BY ITS OWN TRANSFORM. The guest wrote that
-                // transform from ITS pose, which is not the pose being drawn; the child belongs
-                // on the host's bone. Deferred so the parent has already been placed and posed.
                 if (attachedChild)
                 {
-                    _attached.Add((entity.Address, node, stated));
+                    if (rec.Follower is null) rec.GetOrCreateFollower();
+                    rec.Follower!.StatedTransform = stated;
+                    DynamicEntityRecord.HotAdd(_attached, rec, ref rec.AttachedIndex);
                 }
             }
             else
@@ -1901,18 +1889,11 @@ public partial class GameEntities : Node3D
                 ++NonFinitePlacements;
             }
 
-            // The rig, after the placement: the pose is relative to the entity, so the
-            // skeleton rides whatever transform the placement just set.
             long poseFrom = SectionClock();
             placeTicks += poseFrom - placeFrom;
             bool writeBones = false;
             if (hasSkeleton && rig is not null)
             {
-                // HOST ANIMATION AND THE POSE FEED ARE MUTUALLY EXCLUSIVE. Both write every
-                // bone of the same skeleton, so running them together is not a blend — it is
-                // whichever wrote last this frame, per bone, which looks like a rig tearing
-                // rather than like a configuration mistake. Following the guest's bones is
-                // still the default; host animation is opted into per run.
                 if (HostAnimation)
                 {
                     writeBones = true;
@@ -1920,53 +1901,31 @@ public partial class GameEntities : Node3D
                 }
                 else
                 {
-                    // GODOT PLAYS THE CLIPS the guest states for this rig; the pose feed is
-                    // the fallback only for a frame whose clips cannot be played here.
-                    //
-                    // EVERY RIG, EVERY FRAME. A frustum gate used to skip rigs the camera
-                    // could not see, and the pose it saved was the pose those rigs kept: a
-                    // villager culled from the moment it spawned was never posed at all, so
-                    // it slid down the street in its bind pose. Driving the timeline is 3.4 ms
-                    // of a 50 ms frame for a full street, and a character that animates only
-                    // once the camera has already framed it is the defect the gate created.
                     ++posed;
 
-                    // POSE WHAT CAN BE SEEN; ADVANCE EVERYTHING. Beyond the radius the clips
-                    // still run — the rig keeps its place in the animation — but the per-bone
-                    // sampling and the two engine writes per bone are skipped. A rig that walks
-                    // back into range poses correctly on its first written frame, which is what
-                    // the old frustum gate could not do because it skipped the advance too.
-                    // IN THE TREE FIRST. `GlobalTransform` on a node that is not yet parented
-                    // logs an error and answers IDENTITY, which reads as the world origin and
-                    // therefore as "far away" — so a character would stop being posed for
-                    // exactly the frames it is being built. Unmeasurable means write it.
-                    // The guest's own gate (sub_8220D1B8 / sub_822142E8): a rig is posed when
-                    // it is in the view frustum, and for 30 render frames after it leaves;
-                    // otherwise its pose is HELD and its clips keep running. The first write is
-                    // unconditional: a held pose needs a pose to hold.
-                    bool wasWritten = _written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) written);
+                    bool wasWritten = rec.HasDrawn;
                     bool measurable = haveEye && (wasWritten || node.IsInsideTree());
                     Transform3D rigWorld = Transform3D.Identity;
                     if (measurable)
                     {
-                        rigWorld = toWorld * (wasWritten ? written.Drawn : node.Transform);
+                        rigWorld = toWorld * (wasWritten ? rec.DrawnTransform : node.Transform);
                     }
                     Vector3 rigAt = measurable ? rigWorld.Origin : Vector3.Zero;
                     float eyeDistanceSq = measurable ? NearestEyeDistanceSq(rigAt) : 0f;
 
-                    // Distance is a RATE, never a cutoff. `sub_822142E8` gates on the view cone
-                    // and on `MaxDrawDistance`, whose default is `flt_82096028` = 10000.0 times a
-                    // class multiplier that is 1.0 for all four classes (flt_83319464/68/6C/70),
-                    // so the guest does not distance-cull animation. It has a 2:1 divider at
-                    // 0x8220D67C instead: inside BoneLODDistance a rig poses on both HF sub-steps,
-                    // outside it only on the sub-step that completes a tick (30 Hz / 15 Hz).
-                    // A principal off screen still throws a shadow onto it.
-                    // Past its stated reach the rig is not drawn and casts nothing, so its pose is
-                    // held like one off screen; the clips run on and the next write is correct.
-                    // A principal found after its node was stamped loses the stamp here.
                     bool principal = IsPrincipal(entity.Address) || IsPrincipal(parentAddress);
-                    if (principal && _drawRanges.Remove(entity.Address))
+                    if (principal && !node.IgnoreOcclusionCulling)
                     {
+                        node.IgnoreOcclusionCulling = true;
+                        Refii.Entities.Engine_ShadowProxy.Sync(node);
+                    }
+                    if (wasJustDetached)
+                    {
+                        Refii.Entities.Engine_ShadowSkeletons.Placed(node);
+                    }
+                    if (principal && rec.DrawRange is not null)
+                    {
+                        rec.DrawRange = null;
                         node.RemoveMeta(Refii.Level.Engine_PropDrawRange.Meta);
                         node.VisibilityRangeEnd = 0f;
                         node.VisibilityRangeEndMargin = 0f;
@@ -1977,7 +1936,7 @@ public partial class GameEntities : Node3D
                         }
                     }
 
-                    int visSlot = -1;
+                    int visSlot = rec.OracleSlot;
                     bool justWokeUp = false;
                     bool oracleOccluded = false;
                     bool oracleFrustumCulled = false;
@@ -1986,11 +1945,10 @@ public partial class GameEntities : Node3D
                     Vector3 boundsHalf = new(0.55f, 0.95f, 0.55f);
                     if (measurable && !principal)
                     {
-                        bool isCharacterRig = !_clipAnimators.TryGetValue(
-                            entity.Address, out Refii.Animations.Engine_ClipAnimator? animForBounds) ||
-                            animForBounds.IsCharacterRig;
-                        (Vector3 boundsCenter, Vector3 computedHalf) = ComputeSkinnedEntityWorldBounds(
-                            rigWorld, node.Mesh?.GetAabb(), isCharacterRig);
+                        bool isCharacterRig = rec.Animator is null || rec.Animator.IsCharacterRig;
+                        (Vector3 boundsCenter, Vector3 computedHalf) =
+                            Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
+                                rigWorld, node.Mesh?.GetAabb(), isCharacterRig);
                         boundsHalf = computedHalf;
                         float nearGuard = isCharacterRig ? 0.35f : 0.25f;
                         Refii.Core.Engine_VisibilityOracle.VisibilityCategory category = isCharacterRig
@@ -1998,7 +1956,7 @@ public partial class GameEntities : Node3D
                             : (Refii.Level.Engine_StaticHiZCuller.IsClothPropPath(ModelKeyFor(entity.ModelHash))
                                 ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth
                                 : Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop);
-                        if (!_visibilitySlots.TryGetValue(entity.Address, out visSlot) || visSlot < 0)
+                        if (visSlot < 0)
                         {
                             visSlot = Refii.Core.Engine_VisibilityOracle.Register(
                                 category,
@@ -2008,7 +1966,7 @@ public partial class GameEntities : Node3D
                                 farDistanceMetres: PoseFullRateRadius);
                             if (visSlot >= 0)
                             {
-                                _visibilitySlots[entity.Address] = visSlot;
+                                rec.OracleSlot = visSlot;
                             }
                         }
                         else
@@ -2025,26 +1983,22 @@ public partial class GameEntities : Node3D
                     }
 
                     bool oracleCulled = oracleOccluded || oracleFrustumCulled;
-                    bool inView = !oracleCulled && ShouldPoseInView(principal, entity.Highlighted, PosedThisTick(entity.Address, measurable, rigWorld));
+                    bool inView = !oracleCulled && ShouldPoseInView(principal, entity.Highlighted, PosedThisTick(rec, measurable, rigWorld));
 
-                    if ((inView || principal) && IsDynamicShadowEntity(entity.Address))
+                    if ((inView || principal) && IsDynamicShadowEntity(rec))
                     {
                         _dynamicCasterPositions.Add(rigAt);
                         _dynamicCasterAddresses.Add(entity.Address);
                     }
 
-                    // Principals and actively moving full-rate rigs keep their shadow skeleton
-                    // locked to their visible skeleton every frame so the shadow proxy never lags
-                    // into the visible body and self-shadows it; stationary rigs follow on the
-                    // guest's 15 Hz HalfRate cadence.
                     bool fullRate = !measurable || principal ||
                         eyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius;
-                    bool disarticulated = _disarticulated.ContainsKey(entity.Address);
-                    bool everyFrame = principal || disarticulated || (_movers.Contains(entity.Address) && fullRate);
+                    bool disarticulated = rec.Disarticulated is not null;
+                    bool everyFrame = principal || disarticulated || (rec.MoverIndex >= 0 && fullRate);
                     Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(
                         rig.Node, everyFrame, isPrincipal: principal);
-                    bool isCharRig = (_clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? existingCharAnim) &&
-                        existingCharAnim.IsCharacterRig) || rig.BoneCount >= 20;
+                    bool isCharRig = (rec.Animator is { } existingCharAnim && existingCharAnim.IsCharacterRig) ||
+                        rig.BoneCount >= 20;
                     bool useDedicatedShadowSkel = Refii.Entities.Engine_ShadowSkeletons.ShouldUseDedicatedShadowSkeleton(
                         hasHiddenParts: Refii.Entities.Engine_HiddenPartModifier.HasActiveHiddenParts(rig.Node),
                         everyFrame: everyFrame,
@@ -2052,17 +2006,15 @@ public partial class GameEntities : Node3D
                         placedShadowsEnabled: Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled,
                         isCharacter: isCharRig);
                     Refii.Entities.Engine_ShadowSkeletons.SyncSkeletonSharing(rig.Node, useDedicatedShadowSkel);
-                    bool neverPosed = !_boneWriteAskedMs.TryGetValue(entity.Address, out ulong askedMs);
+                    bool neverPosed = rec.BoneWriteAskedMs == 0ul;
                     bool settledStaticProp = !principal && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
-                        !_movers.Contains(entity.Address) &&
-                        !_animating.Contains(entity.Address) &&
-                        !_reblending.Contains(entity.Address) &&
-                        _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? existingAnim) &&
+                        rec.MoverIndex < 0 &&
+                        rec.AnimatingIndex < 0 &&
+                        rec.ReblendingIndex < 0 &&
+                        rec.Animator is { } existingAnim &&
                         !existingAnim.IsCharacterRig && existingAnim.IsSettled;
-                    bool outdoorsInSunlight = Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f &&
-                        !Refii.Lighting.Engine_LightingFrame.CurrentInterior &&
-                        !Refii.Lighting.Engine_LightZones.IsIndoors(_heroZone);
-                    bool entityIndoors = IsEntityIndoors(entity.Address);
+                    bool outdoorsInSunlight = IsAnyViewOutdoorsInSunlight();
+                    bool entityIndoors = IsEntityIndoors(rec);
                     float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
                     float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
                     Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
@@ -2082,22 +2034,19 @@ public partial class GameEntities : Node3D
                         }
                     }
 
-                    // Cull meshes only when confirmed Hi-Z occluded behind solid geometry (Godot's native frustum
-                    // handles view-edge culling without false positives on swinging hanging signs). Suppress shadows
-                    // via the single DRY evaluator while keeping indoor lamp shadows active on visible indoor NPCs.
                     if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
                     {
                         bool cullMesh = !principal && oracleOccluded;
                         bool cullShadow = !principal && (
                             ((oracleOccluded || oracleFrustumCulled) && !sunShadowVisible) ||
                             (!entityIndoors && outdoorsInSunlight && !sunShadowVisible));
-                        SetOracleCullState(entity.Address, node, cullMesh, cullShadow);
+                        SetOracleCullState(rec, node, cullMesh, cullShadow);
                     }
 
                     writeBones = !holdingForPendingCrumbleBuild &&
                         (disarticulated || shadowBleedPose ||
                          (!settledStaticProp &&
-                          ((inView && (justWokeUp || fullRate || FarRigPosesThisStep(entity.Address, nowMs - askedMs))) || neverPosed)));
+                          ((inView && (justWokeUp || fullRate || FarRigPosesThisStep(entity.Address, nowMs - rec.BoneWriteAskedMs))) || neverPosed)));
                     if (inView && !writeBones)
                     {
                         ++farHeld;
@@ -2105,7 +2054,7 @@ public partial class GameEntities : Node3D
 
                     if (writeBones)
                     {
-                        _boneWriteAskedMs[entity.Address] = nowMs;
+                        rec.BoneWriteAskedMs = nowMs;
                         ++posedWritten;
                         if (!fullRate && !neverPosed)
                         {
@@ -2115,17 +2064,15 @@ public partial class GameEntities : Node3D
 
                     if (writeBones)
                     {
-                        DeadCorpseTrack? deadPoseTrack = entity.Appearance.IsDeadCreature &&
-                            _deadCorpseState.TryGetValue(entity.Address, out DeadCorpseTrack? foundDead)
-                            ? foundDead
+                        DynamicEntityRecord.CorpseData? deadPoseTrack = entity.Appearance.IsDeadCreature
+                            ? rec.Corpse
                             : null;
                         if (deadPoseTrack is not null)
                         {
                             deadPoseTrack.SawPosedWhileDead = true;
                         }
 
-                        if (disarticulated &&
-                            _disarticulated.TryGetValue(entity.Address, out Refii.Physics.Engine_DisarticulatedRig? shatter))
+                        if (disarticulated && rec.Disarticulated is { } shatter)
                         {
                             if (deadPoseTrack is not null)
                             {
@@ -2157,15 +2104,12 @@ public partial class GameEntities : Node3D
                         else
                         {
                             long clipFrom = SectionClock();
-                            Refii.Animations.Engine_ClipAnimator animator = ClipAnimatorFor(entity.Address, rig);
+                            Refii.Animations.Engine_ClipAnimator animator = ClipAnimatorFor(rec, rig);
                             if (!animator.Begin(entity.Address, writeBones: true, out bool fold))
                             {
-                                // Self-start fallback: if a rigid-piece bone-pile mesh (e.g. Skeleton_Base.mdl)
-                                // spawned already crumbled or entered Havok ragdoll / death without a prior
-                                // PendingCrumble capture, hand it directly to Engine_DisarticulatedRig.
                                 if (rig.IsRigidPieceMesh &&
                                     (entity.Appearance.IsDeadCreature || animator.LastFallback == "ragdoll") &&
-                                    TryAutoStartRigidPieceCrumble(entity, node, mesh, rig, toWorld, out Refii.Physics.Engine_DisarticulatedRig? autoShatter))
+                                    TryAutoStartRigidPieceCrumble(rec, in entity, node, mesh, rig, toWorld, out Refii.Physics.Engine_DisarticulatedRig? autoShatter))
                                 {
                                     animator.ForgetWrittenPose();
                                     Transform3D entityWorld = node.IsInsideTree()
@@ -2183,13 +2127,11 @@ public partial class GameEntities : Node3D
                                         deadPoseTrack.SawRagdollWhileDead = true;
                                     }
 
-                                    // The feed is about to write this skeleton, so the animator's
-                                    // written-pose cache no longer describes it.
                                     animator.ForgetWrittenPose();
                                     rig.Follow(entity.Address, true);
                                     if (!rig.IsSettled)
                                     {
-                                        _reblending.Add(entity.Address);
+                                        DynamicEntityRecord.HotAdd(_reblending, rec, ref rec.ReblendingIndex);
                                     }
                                 }
                             }
@@ -2198,11 +2140,10 @@ public partial class GameEntities : Node3D
                                 rig.ForgetLastPose();
                                 if (!animator.IsSettled)
                                 {
-                                    _animating.Add(entity.Address);
+                                    DynamicEntityRecord.HotAdd(_animating, rec, ref rec.AnimatingIndex);
                                 }
                                 if (fold)
                                 {
-                                    // Folds on the thread pool while the loop goes on; written after it, in this order.
                                     _poseBatch.Add(animator);
                                 }
                             }
@@ -2212,8 +2153,7 @@ public partial class GameEntities : Node3D
                     }
                     else if (!holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp &&
                         (_ticks & 3) == (int)(entity.Address & 3u) &&
-                        _clipAnimators.TryGetValue(entity.Address, out Refii.Animations.Engine_ClipAnimator? offscreenAnim) &&
-                        offscreenAnim.IsCharacterRig)
+                        rec.Animator is { IsCharacterRig: true } offscreenAnim)
                     {
                         long clipFrom = SectionClock();
                         offscreenAnim.Begin(entity.Address, writeBones: false, out _);
@@ -2223,35 +2163,34 @@ public partial class GameEntities : Node3D
 
                 if (_reports < 10)
                 {
-                    SampleFacing(entity.Address, node, entity.Rotation);
+                    SampleFacing(rec, node, entity.Rotation);
                 }
                 if (writeBones)
                 {
-                    // The pose's readers run once the queued poses are written (after the loop).
-                    _afterPose.Add((entity.Address, node, rig));
+                    _afterPose.Add(rec);
                 }
             }
-            else if (rowDynamic ?? IsDynamicShadowEntity(entity.Address))
+            else if (rowDynamic ?? IsDynamicShadowEntity(rec))
             {
                 bool principal = IsPrincipal(entity.Address) || IsPrincipal(parentAddress);
-                bool wasWritten = _written.TryGetValue(entity.Address, out (MeshInstance3D Node, Transform3D Drawn) written);
+                bool wasWritten = rec.HasDrawn;
                 bool measurable = haveEye && (wasWritten || node.IsInsideTree());
                 Transform3D rigWorld = measurable
-                    ? toWorld * (wasWritten ? written.Drawn : node.Transform)
+                    ? toWorld * (wasWritten ? rec.DrawnTransform : node.Transform)
                     : Transform3D.Identity;
                 bool dynOracleCulled = !principal &&
-                    _visibilitySlots.TryGetValue(entity.Address, out int dynSlot) && dynSlot >= 0 &&
-                    Refii.Core.Engine_VisibilityOracle.Query(dynSlot) is
+                    rec.OracleSlot >= 0 &&
+                    Refii.Core.Engine_VisibilityOracle.Query(rec.OracleSlot) is
                         Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded or
                         Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
-                bool inView = principal || (!dynOracleCulled && PosedThisTick(entity.Address, measurable, rigWorld));
+                bool inView = principal || (!dynOracleCulled && PosedThisTick(rec, measurable, rigWorld));
                 if (inView && measurable)
                 {
                     _dynamicCasterPositions.Add(rigWorld.Origin);
                     _dynamicCasterAddresses.Add(entity.Address);
                 }
                 Refii.Entities.Engine_ShadowSkeletons.SetFollowerEveryFrame(
-                    node, principal || _movers.Contains(entity.Address));
+                    node, principal || rec.MoverIndex >= 0);
             }
 
             long afterPoseEntity = SectionClock();
@@ -2261,20 +2200,18 @@ public partial class GameEntities : Node3D
         CloseRow();
         ApplyNonSkeletonOracleVisibility();
 
-        // THE WALK'S POSES, TOGETHER. Each rig's fold is independent of every other's, so the
-        // rigs folded on the thread pool during the loop and are written now, in walk order; then what reads a finished
-        // pose — the culling box, the trace, the heading statistic — reads it, in walk order.
         long batchFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         _poseBatch.Finish();
         long batchTicks = System.Diagnostics.Stopwatch.GetTimestamp() - batchFrom;
         clipTicks += batchTicks;
         long afterPoseFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-        foreach ((uint address, MeshInstance3D posedNode, Refii.Entities.Engine_EntitySkeleton posedRig) in _afterPose)
+        foreach (DynamicEntityRecord posedRec in _afterPose)
         {
-            StateVisibleExtent(address, posedNode, posedRig);
+            MeshInstance3D posedNode = posedRec.Node!;
+            Refii.Entities.Engine_EntitySkeleton posedRig = posedRec.Skeleton!;
+            StateVisibleExtent(posedRec, posedNode, posedRig);
 
-            if (_deadCorpseState.Count > 0 &&
-                _deadCorpseState.TryGetValue(address, out DeadCorpseTrack? deadTrack) &&
+            if (posedRec.Corpse is { } deadTrack &&
                 !deadTrack.SawCollapsedPoseWhileDead &&
                 !deadTrack.SawDisarticulatedWhileDead &&
                 ((deadTrack.DeathMode == Refii.Entities.Engine_CorpsePolicy.CorpseDeathMode.PhysicalRagdoll && !deadTrack.SawRagdollWhileDead) ||
@@ -2307,7 +2244,6 @@ public partial class GameEntities : Node3D
         Refii.Level.Engine_PropShadow.FlushDeferred();
         Refii.Core.Engine_FramePhases.Lap("ent.flush", ref flushFrom);
 
-        // The loop's own breakdown, in the same units as the laps around it.
         double toMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         double poseMs = poseTicks * toMs;
         double placeMs = placeTicks * toMs;
@@ -2320,25 +2256,18 @@ public partial class GameEntities : Node3D
                 LastLoopMs - poseMs - placeMs - (prologueTicks + skipTicks + drawnTicks) * toMs, toMs);
         }
 
-        // Every walk: the pose batch (the folds still running, then every rig's bone writes) and
-        // what reads the finished poses (the culling boxes).
         Refii.Core.Engine_FramePhases.Record("ent.batch", batchTicks * toMs, plot: false);
         Refii.Core.Engine_FramePhases.Record("ent.afterpose", afterPoseTicks * toMs, plot: false);
-        PublishRowCounts(entities.Count, posed, posedWritten, pastPrologue);
+        PublishRowCounts(_entities.Count, posed, posedWritten, pastPrologue);
 
         Refii.Core.Engine_FramePhases.Lap("ent.loop", ref lap);
         _unchangedSkippedTotal += _unchangedSkipped;
         _unchangedSkipped = 0;
 
-        // THE BREAKDOWN, IN THE LOG. The phases are readable over the debug channel and as
-        // profiler plots, and neither is available on an ordinary run — so the one number this
-        // walk exists to explain is printed where every run already writes. Every 120th feed,
-        // which is a few seconds, so it is a trace rather than a spew.
         if (++_costReports % 120 == 0)
         {
-            // The prologue, skip and drawn spans are timed too; "rest" is only what no section covers.
             double loopMs = poseMs + placeMs + (prologueTicks + skipTicks + drawnTicks) * toMs;
-            GD.Print($"[entities] {entities.Count} entity(s), {posed} posed ({posedWritten} written, {posedHalfRate} of them at the " +
+            GD.Print($"[entities] {_entities.Count} entity(s), {posed} posed ({posedWritten} written, {posedHalfRate} of them at the " +
                 (_farRigHz > 0f ? $"far rate of {_farRigHz:0.#} Hz{(FarRigPoseSpread ? ", spread" : string.Empty)}" : "guest's half rate") +
                 $", {farHeld} far in view held): " +
                 $"pose {poseMs:0.00}ms (read {Refii.Entities.Engine_EntitySkeleton.ReadMs:0.00}, " +
@@ -2347,39 +2276,21 @@ public partial class GameEntities : Node3D
                 $"place {placeMs:0.00}ms, rest {System.Math.Max(0.0, LastLoopMs - loopMs):0.00}ms " +
                 $"— of {LastLoopMs:0.00}ms in the loop | " +
                 $"clip {clipTicks * toMs:0.00} | " +
-                $"prologue {prologueTicks * toMs:0.00} ({entities.Count - _prologueSkipped} walked) + {skipTicks * toMs:0.00} ({_prologueSkipped} skipped) " +
+                $"prologue {prologueTicks * toMs:0.00} ({_entities.Count - _prologueSkipped} walked) + {skipTicks * toMs:0.00} ({_prologueSkipped} skipped) " +
                 $"{pastPrologue} past it | drawn {drawnTicks * toMs:0.00}");
         }
         FarRigsWritten = posedHalfRate;
         FarRigsHeld = farHeld;
-        Retire();
         Refii.Core.Engine_FramePhases.Lap("ent.retire", ref lap);
         RetryRigs();
 
-        // SETTLED, not merely periodic, and this is the second time the sampling point has
-        // been the thing at fault rather than the code under test.
-        //
-        // The region mounts long before the guest has finished populating it: props stream in
-        // over many seconds, entities keep arriving, and rigs are built as their meshes land.
-        // A report on an early tick describes a half-built world — the first version fired
-        // once, on the frame the node was created, and said "drawing 0 of 1 live entities".
-        // Making it periodic only moved the problem, because the first ten reports still all
-        // landed inside the first twenty seconds.
-        //
-        // So nothing is reported until the live entity count has held steady for a while.
-        // That is the guest telling us it has finished, rather than us guessing a delay.
         ++_ticks;
-        // The placement stamp: must be the ungated game tick, or two distinct placements share
-        // one tick.
         _tickNow = Refii.Core.Engine_TickClock.GuestGameTick;
-        // EVERY WALK. A weapon drawn from the back moves to the hand on one of the guest's
-        // frames, as a re-attach with a new ticket; read every fifteenth walk, it hung on the back
-        // for up to half a second and then snapped into the hand.
-        _attachments.Refresh(walkAttachments);
+        _attachments.Refresh();
 
-        if (entities.Count != _lastCount)
+        if (_entities.Count != _lastCount)
         {
-            _lastCount = entities.Count;
+            _lastCount = _entities.Count;
             _settledFor = 0;
         }
         else
@@ -2387,55 +2298,16 @@ public partial class GameEntities : Node3D
             ++_settledFor;
         }
 
-        // A count that holds still for SettleTicks, OR twenty seconds of ticks: Bowerstone
-        // Market never holds still (NPCs come and go every few ticks), and gating the reconcile
-        // on stillness alone left every record-less static twin standing beside its live twin for a whole
-        // session in the first region of a run.
         _everSettled |= _settledFor >= SettleTicks || _ticks >= SettleFallbackTicks;
 
-        // THE INVARIANT, RE-APPLIED FOR THE WHOLE RUN.
-        //
-        // `Claim` above handles the common case the instant it happens, but it only ever fires
-        // for an entity the guest reports. Two things it cannot see: a record the guest never
-        // instantiated (a layer whose `load` is `InitiallyOff`, a quest that has not run), and
-        // a record the guest LATER gives up or takes over. `Layers.ActivateLayer` spawns a
-        // gated layer mid-game and `DeactivateLayer` destroys it again, so the right answer
-        // moves while you play — twice a second is far finer than a door can open.
-        //
-        // Latched on having settled ONCE, not on being settled now. A region populates over
-        // many seconds and reconciling into a half-built world would read it as "the guest has
-        // nothing"; but once it has filled, entity churn is normal and must not stop this.
-        // The `_settledFor` clause is not redundant: the report below fires on exactly that tick,
-        // and its counts come from here. Without it the first report can land on a tick the
-        // reconcile skipped and read "0 hidden" over a region that is fully reconciled.
-        // ON THE CADENCE FROM THE FIRST TICK, not after the pass settles: reconciling early
-        // is safe (a record not yet reported keeps its copy standing, which is the no-hole
-        // direction), and waiting for stillness left two door sets up for twenty seconds.
-        if (Twins is not null && _ticks > 1 &&
-            (_ticks % ReconcileTicks == 0 || _settledFor == SettleTicks || !_reconciledOnce))
+        if (_ticks > 1 && (_dirtyPlaceHides || !_everSettled) &&
+            (_ticks % ReconcileTicks == 0 || _settledFor == SettleTicks))
         {
-            _reconciledOnce = true;
-            _liveRecords.Clear();
-            foreach (HostBridge.GuestEntity entity in entities)
-            {
-                if (entity.RecordHash != 0)
-                {
-                    _liveRecords.Add(entity.RecordHash);
-                }
-            }
-
-            Twins.Reconcile(_liveRecords, _drawnRecords, !HostBridge.EntitiesTruncated, null);
-            // RECORD-LESS TWINS — companion props and engine_level placements have no .save
-            // record of their own, so only the model and the place can name them.
-            if (_dirtyPlaceHides || !_everSettled)
-            {
-                _dirtyPlaceHides = false;
-                FillDrawnPlaces();
-                Twins.HideAtPlaces(_drawnPlaces);
-            }
+            _dirtyPlaceHides = false;
+            FillDrawnPlaces();
+            Refii.Entities.Engine_StaticWorldRegistry.HideAtPlaces(_drawnPlaces);
         }
 
-        // "ent.tail": the rig retries, the attachment refresh and the reconcile, after "ent.retire".
         Refii.Core.Engine_FramePhases.Lap("ent.tail", ref lap);
 
         bool settled = _settledFor == SettleTicks ||
@@ -2445,14 +2317,8 @@ public partial class GameEntities : Node3D
             return;
         }
 
-        // A change in the set of unplaceable classes is reported even past the report cap.
-        var seen = new System.Text.StringBuilder();
-        foreach (HostBridge.UnknownPlacement v in unknownVtables)
-        {
-            seen.Append(v.Vtable.ToString("X8")).Append(';');
-        }
-
-        string signature = seen.ToString();
+        bool hasUnknownVtables = (frameHeader.Flags & (ushort)HostBridge.EntityFrameFlags.UnknownVtables) != 0;
+        string signature = hasUnknownVtables ? "unknown-vtable" : string.Empty;
         bool changed = signature != _unknownSignature;
         _unknownSignature = signature;
         if (_reports >= 10 && !changed)
@@ -2461,15 +2327,17 @@ public partial class GameEntities : Node3D
         }
 
         ++_reports;
-        string vtables = unknownVtables.Length == 0
-            ? string.Empty
-            : "  unplaceable vtables: " +
-              string.Join(", ", System.Array.ConvertAll(
-                  unknownVtables, v => $"0x{v.Vtable:X8}x{v.Entities}"));
+        int drawnNodes = 0;
+        int unriggedCount = 0;
+        foreach (DynamicEntityRecord item in _entities.Values)
+        {
+            if (item.Node is not null) ++drawnNodes;
+            if (item.HasFlag(EntityStateFlags.Unrigged)) ++unriggedCount;
+        }
 
-        GD.Print($"[game-entities] settled after {_ticks} frames: drawing {_nodes.Count} of " +
-            $"{entities.Count} live entities ({unknown} unplaceable), " +
-            $"{_skeletons.Count} of them rigged{vtables}");
+        GD.Print($"[game-entities] settled after {_ticks} frames: drawing {drawnNodes} of " +
+            $"{_entities.Count} live entities, {_rigged.Count} of them rigged" +
+            (hasUnknownVtables ? " (guest reported unplaceable vtables)" : string.Empty));
 
         // Path resolution and mesh loading are DIFFERENT NUMBERS: a hash that resolves to a
         // path still has to find a mesh, so "resolved 1030/1030" is not "1030 drawable".
@@ -2650,51 +2518,12 @@ public partial class GameEntities : Node3D
         // would mean the guest's `entity+0x1C` is NOT the GDB record hash and the match is
         // void. That failure removes nothing — an unmatched record retires nothing — so the
         // symptom would be the ghosts coming back, never a hole in the street.
-        if (Twins is { } twins)
         {
-            // THE INVARIANT, AS THREE NUMBERS THAT MUST ADD UP. A record is hidden because we
-            // draw it, hidden because the guest does not have it, or visible because the guest
-            // has it and we cannot draw it. Anything else is a bug in the reconcile.
-            int shown = twins.Records - twins.HiddenForLive - twins.HiddenByLayer;
-            GD.Print($"[game-entities] static twins: {twins.Records} record(s) over " +
-                $"{twins.Instances} drawable(s) — {twins.HiddenForLive} hidden because the " +
-                $"guest draws its own, {twins.HiddenByLayer} hidden because their LAYER is " +
-                $"deactivated, {twins.HiddenByPlace} hidden by model and place, {twins.Adopted} married to a live entity, {shown} left standing as the only copy" +
-                (twins.LiveWasTruncated
-                    ? "  (the entity walk saturated its buffer this tick — the dedup half is " +
-                      "under-counting, the layer gate is unaffected)"
-                    : string.Empty));
-
-            // THE GATE'S OWN HEALTH, said every time, because the failure it guards against is
-            // invisible by construction: a wrongly-read layer state hides props while every
-            // other counter on this line stays perfectly plausible.
-            GD.Print($"[game-entities] layer gate: " +
-                (twins.LayerGateRan
-                    ? $"ON over {twins.LayeredRecords} record(s) in " +
-                      $"{twins.AlwaysOnLayers} AlwaysOn layer(s) + the rest InitiallyOn"
-                    : "OFF — no `.save` layer map on the region, or the bridge could not be " +
-                      "asked; nothing is being gated") +
-                (twins.GatedButLive == 0
-                    ? string.Empty
-                    : $"  ** {twins.GatedButLive} RECORD(S) GATED OFF THAT THE GUEST REPORTS AS " +
-                      "LIVE — the layer state is being read wrongly and props are being deleted **"));
-
-            GD.Print($"[game-entities] {twins.Unmatched} live record(s) the region drew nothing " +
-                $"for, {twins.NoRecord} live draw(s) with no record hash, {twins.Restored} " +
-                "record(s) restored after the guest gave one up");
-
-            if (twins.HiddenAsDestroyed != 0)
-            {
-                GD.Print($"[game-entities] {twins.HiddenAsDestroyed} record(s) held hidden " +
-                    "because the guest's DeadEntities set says the placement is destroyed — " +
-                    "without this the region's build-time copy stands where the smashed one was");
-            }
-
-            if (twins.StandingSample.Count != 0)
-            {
-                GD.Print("[game-entities] the static layer's whole return — records standing as " +
-                    "the only copy: " + string.Join(" ", twins.StandingSample));
-            }
+            Refii.Entities.Engine_StaticWorldRegistry.Stats staticWorldStats = Refii.Entities.Engine_StaticWorldRegistry.GetStats();
+            GD.Print($"[game-entities] static world ({staticWorldStats.Mode}): {staticWorldStats.TrackedRecords} record(s) — " +
+                $"{staticWorldStats.DynamicPromotions} promoted dynamic, {staticWorldStats.HiddenByLayer} hidden by layer, " +
+                $"{staticWorldStats.HiddenByGuest} destroyed, {staticWorldStats.HiddenByAppearance} hidden by appearance, " +
+                $"{staticWorldStats.HiddenByPlace} place-deduped ({staticWorldStats.EventsApplied} event(s))");
         }
 
         // WHERE THE MISSING RIGS WENT. The guest reports 138 characters and we build 109
@@ -2704,41 +2533,39 @@ public partial class GameEntities : Node3D
         // Those need opposite fixes, so the report separates them: an entity that is still in
         // the retry set AND has a live pose is a character we hold and cannot rig.
         int stubbornCharacters = 0;
-        foreach (uint address in _awaitingRig.Keys)
+        for (int i = 0; i < _awaitingRigList.Count; ++i)
         {
-            if (HostBridge.GetEntityPose(address) is not null)
+            if (HostBridge.GetEntityPose(_awaitingRigList[i].Address) is not null)
             {
                 ++stubbornCharacters;
             }
         }
 
-        GD.Print($"[game-entities] {_unrigged.Count} drawn entities still have no skeleton, " +
+        GD.Print($"[game-entities] {unriggedCount} drawn entities still have no skeleton, " +
             $"{stubbornCharacters} of which the guest IS posing — those are characters with a " +
             "node whose rest pose the bridge will not return, not characters we never saw");
 
-        // HERE, not at creation. Reporting a rig on the frame it was built compares the bind
-        // pose against itself — Follow has not run yet, so the "live" bounds are just the seed
-        // and always agree. On a settled tick they are the guest's.
-        foreach (KeyValuePair<uint, Refii.Entities.Engine_EntitySkeleton> rigged in _skeletons)
+        foreach (DynamicEntityRecord riggedRec in _rigged)
         {
             if (_rigReports >= RigReportLimit)
             {
                 break;
             }
 
-            if (_nodes.TryGetValue(rigged.Key, out MeshInstance3D? owner) &&
+            if (riggedRec.Node is { } owner && GodotObject.IsInstanceValid(owner) &&
+                riggedRec.Skeleton is { } skel &&
                 Refii.Entities.Engine_BodyVariants.SourceMesh(owner) is { } rigMesh)
             {
-                ReportRig(rigMesh, rigged.Value);
+                ReportRig(rigMesh, skel);
             }
         }
 
-        // PLAYER TWO'S RIG, NAMED, ONCE — outside the report cap, because a co-op body drawn
-        // wrong on the host is the one rig whose mapping numbers have to be readable.
         (uint one, uint two) = Refii.Host.HostBridge.CoopPlayerEntities();
         if (two != 0u && two != _playerTwoReported &&
-            _skeletons.TryGetValue(two, out var twoRig) &&
-            _nodes.TryGetValue(two, out MeshInstance3D? twoNode) && Refii.Entities.Engine_BodyVariants.SourceMesh(twoNode) is ArrayMesh twoMesh)
+            _entities.TryGetValue(two, out DynamicEntityRecord? twoRec) &&
+            twoRec.Skeleton is { } twoRig &&
+            twoRec.Node is { } twoNode && GodotObject.IsInstanceValid(twoNode) &&
+            Refii.Entities.Engine_BodyVariants.SourceMesh(twoNode) is ArrayMesh twoMesh)
         {
             _playerTwoReported = two;
             int surfaces = twoMesh.GetSurfaceCount();
@@ -2766,26 +2593,18 @@ public partial class GameEntities : Node3D
     /// <summary>How many characters currently have a host-side locomotion animator.</summary>
     private int _locomotionDriven;
 
-    private readonly Dictionary<uint, Refii.Animations.Engine_ClipAnimator> _clipAnimators = new();
-
     private Refii.Animations.Engine_ClipAnimator ClipAnimatorFor(
-        uint address, Refii.Entities.Engine_EntitySkeleton rig)
+        DynamicEntityRecord rec, Refii.Entities.Engine_EntitySkeleton rig)
     {
-        // THE RIG, NOT THE ADDRESS, IS THE IDENTITY. A job re-creates the hero: the entity is
-        // retired and built again at the same address with a new skeleton, and an animator
-        // still holding the old one throws ObjectDisposedException from inside the entity walk
-        // — 5,421 times after one blacksmith shift, each aborting the frame's loop for every
-        // rig after the hero. "All the animations broke after the minigame."
-        if (!_clipAnimators.TryGetValue(address, out Refii.Animations.Engine_ClipAnimator? animator) ||
-            !animator.Drives(rig.Node))
+        if (rec.Animator is not { } animator || !animator.Drives(rig.Node))
         {
             animator = new Refii.Animations.Engine_ClipAnimator(rig.Node, rig.Node.Name, rig.ModelToGuest);
-            _clipAnimators[address] = animator;
+            rec.Animator = animator;
         }
 
         animator.Rig = rig;
-        animator.Address = address;
-        if (address == _morphPreviewHero) animator.InvalidateMorph();
+        animator.Address = rec.Address;
+        if (rec.Address == _morphPreviewHero) animator.InvalidateMorph();
         return animator;
     }
 
@@ -2832,38 +2651,34 @@ public partial class GameEntities : Node3D
 
     private void PlaceAttached()
     {
-        foreach ((uint child, MeshInstance3D node, Transform3D stated) in _attached)
+        for (int i = 0; i < _attached.Count; ++i)
         {
-            // A child whose dummy names no bone this host has, or whose parent has no rig yet, is
-            // placed on the guest's own statement; the walk defers every attached child to this
-            // pass, so nothing else places it.
-            //
-            // The guest's contract (CECObjectAttachment): on every parent move, `sub_825EBAA0`
-            // writes each live child's placement as inv(grip) x dummy x parentWorld
-            // (`sub_825ED2A0`, unconditional). The dummy lookup `sub_82235CA8` tries the part
-            // gmd tables (`sub_8223F668`, `sub_8223BE58`) and otherwise returns the IDENTITY
-            // (`sub_8223BDB0`), so a child whose dummy no gmd names is planted at its parent's
-            // root every update — never detached, never hidden. Following the statement puts
-            // an unresolved child exactly there.
+            DynamicEntityRecord childRec = _attached[i];
+            if (childRec.Node is not { } node || !GodotObject.IsInstanceValid(node))
+            {
+                continue;
+            }
+
+            uint child = childRec.Address;
+            Transform3D stated = childRec.Follower?.StatedTransform ?? node.Transform;
             uint parent = _attachments.ParentOf(child);
             Transform3D placed = stated;
-            (string? childModel, bool isFurniture) = ChildFactsOf(child, node);
+            (string? childModel, bool isFurniture) = ChildFactsOf(childRec, node);
+            DynamicEntityRecord? parentRec = parent != 0u && _entities.TryGetValue(parent, out DynamicEntityRecord? pr) ? pr : null;
             bool onBone = !isFurniture &&
-                _nodes.TryGetValue(parent, out MeshInstance3D? parentNode) &&
-                _skeletons.TryGetValue(parent, out Refii.Entities.Engine_EntitySkeleton? rig) &&
+                parentRec is { Node: { } parentNode, Skeleton: { } rig } &&
+                GodotObject.IsInstanceValid(parentNode) &&
                 PlaceOnParent(child, stated, parent, parentNode, rig, isFurniture, childModel, out placed);
             if (!onBone)
             {
                 ++AttachedOnStated;
             }
 
-            // THE WEAPON'S SHADOW FOLLOWS AT THE GUEST'S RATE. Marked before the placement
-            // below, so a proxy built on this frame is placed by it; the holder's principal
-            // status decides every-frame placement, as it does for the holder's own body.
             bool principalHolder = IsPrincipal(parent);
             bool syncProxy = Refii.Entities.Engine_ShadowProxy.MarkFollower(node, true, principalHolder);
-            if (_entityLayers.TryGetValue(parent, out uint parentLayers))
+            if (parentRec is not null)
             {
+                uint parentLayers = parentRec.EntityLayers;
                 bool parentIndoor = (parentLayers & Refii.Lighting.Engine_LightZones.IndoorMask) != 0u;
                 bool childIndoor = (node.Layers & Refii.Lighting.Engine_LightZones.IndoorMask) != 0u;
                 bool stripStaticDecal = (node.Layers & Refii.Fx.Engine_ModernDecals.StaticDecalReceiverLayerMask) != 0u;
@@ -2877,7 +2692,7 @@ public partial class GameEntities : Node3D
                             : ((cleanedLayers & ~(Refii.Lighting.Engine_LightZones.IndoorMask | Refii.Lighting.Engine_LevelLights.IndoorEntityCasterMask)) |
                                1u | Refii.Lighting.Engine_LevelLights.EntityCasterLayerMask))
                         : cleanedLayers;
-                    _entityLayers[child] = updatedLayers;
+                    childRec.EntityLayers = updatedLayers;
                     node.Layers = updatedLayers;
                     syncProxy = true;
                 }
@@ -2887,73 +2702,81 @@ public partial class GameEntities : Node3D
                 Refii.Entities.Engine_ShadowProxy.Sync(node);
             }
 
-            if (_skeletons.TryGetValue(child, out Refii.Entities.Engine_EntitySkeleton? childRig))
+            if (childRec.Skeleton is { } childRig)
             {
                 Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(childRig.Node, principalHolder);
             }
             Refii.Entities.Engine_ShadowSkeletons.SetFollowerEveryFrame(node, principalHolder);
 
-            _followers[child] = node;
-            _attachedStated[child] = stated;
-            Place(child, node, placed);
-            _bodies.Remove(child);  // it is not being blended; do not blend back to it
+            if (!childRec.HasFlag(EntityStateFlags.Follower))
+            {
+                childRec.SetFlag(EntityStateFlags.Follower, true);
+                _followers.Add(childRec);
+            }
+            childRec.GetOrCreateFollower().StatedTransform = stated;
+            Place(childRec, node, placed);
+            childRec.Timeline = null;
 
             if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
             {
-                bool parentCulled = !principalHolder && !IsPrincipal(child) && _oracleMeshCulled.Contains(parent);
-                if (parentCulled && node.Mesh is { } attachedMesh &&
-                    Refii.Core.Engine_VisibilityOracle.TryGetViewEye(0, out Vector3 camEye))
+                bool parentCulled = !principalHolder && !IsPrincipal(child) &&
+                    parentRec is { } pRec && pRec.HasFlag(EntityStateFlags.OracleMeshCulled);
+                if (parentCulled && node.Mesh is { } attachedMesh)
                 {
                     Transform3D worldXform = node.IsInsideTree() ? node.GlobalTransform : placed;
                     Aabb childWb = worldXform * attachedMesh.GetAabb();
-                    if (Refii.Core.Engine_VisibilityOracle.AabbSurfaceDistanceSquared(
-                            camEye, childWb.GetCenter(), childWb.Size * 0.5f) <= 2.25f)
+                    Vector3 childCenter = childWb.GetCenter();
+                    Vector3 childHalf = childWb.Size * 0.5f;
+                    int viewCount = Refii.Core.Engine_VisibilityOracle.ViewCount;
+                    for (int v = 0; v < viewCount; ++v)
                     {
-                        parentCulled = false;
+                        if (Refii.Core.Engine_VisibilityOracle.TryGetViewEye(v, out Vector3 camEye) &&
+                            Refii.Core.Engine_VisibilityOracle.AabbSurfaceDistanceSquared(
+                                camEye, childCenter, childHalf) <= 2.25f)
+                        {
+                            parentCulled = false;
+                            break;
+                        }
                     }
                 }
-                SetOracleCullState(child, node, cullMesh: parentCulled, cullShadow: parentCulled);
+                SetOracleCullState(childRec, node, cullMesh: parentCulled, cullShadow: parentCulled);
             }
         }
 
-        // DROPPED, NOT MISSED. A follower stops following when the guest's attachment record says
-        // it has no parent — not when this frame's list lacks it, which a torn placement read can
-        // cause for one walk. The body then casts as any rigid prop does.
-        foreach ((uint child, MeshInstance3D node) in _followers)
+        _unfollowedRecords.Clear();
+        for (int i = _followers.Count - 1; i >= 0; --i)
         {
-            if (!GodotObject.IsInstanceValid(node))
+            DynamicEntityRecord followerRec = _followers[i];
+            if (followerRec.Node is not { } node || !GodotObject.IsInstanceValid(node))
             {
-                _unfollowed.Add(child);
+                followerRec.SetFlag(EntityStateFlags.Follower, false);
+                followerRec.Follower = null;
+                _followers.RemoveAt(i);
                 continue;
             }
 
-            if (_attachments.ParentOf(child) == 0u)
+            if (_attachments.ParentOf(followerRec.Address) == 0u)
             {
-                _unfollowed.Add(child);
+                _unfollowedRecords.Add(followerRec);
                 if (Refii.Entities.Engine_ShadowProxy.MarkFollower(node, false, false))
                 {
                     Refii.Entities.Engine_ShadowProxy.Sync(node);
                 }
+                followerRec.SetFlag(EntityStateFlags.Follower, false);
+                followerRec.Follower = null;
+                _followers.RemoveAt(i);
             }
         }
 
-        foreach (uint child in _unfollowed)
+        for (int i = 0; i < _unfollowedRecords.Count; ++i)
         {
-            _followers.Remove(child);
-            _attachedStated.Remove(child);
-            _childFacts.Remove(child);
-            _written.Remove(child);
-            _justDetached.Add(child);
+            DynamicEntityRecord detachedRec = _unfollowedRecords[i];
+            detachedRec.HasDrawn = false;
+            detachedRec.SetFlag(EntityStateFlags.JustDetached, true);
         }
-
-        _unfollowed.Clear();
+        _unfollowedRecords.Clear();
     }
 
-    /// <summary>
-    /// Places a non-mesh attached child entity (such as a particle emitter entity hung on a
-    /// character or weapon dummy via <c>CECObjectAttachment</c>) onto its parent's live host
-    /// bone/dummy pose for this display frame.
-    /// </summary>
     public bool TryPlaceAttachedEntity(uint child, Transform3D childStated, out Transform3D placed)
     {
         placed = childStated;
@@ -2964,39 +2787,33 @@ public partial class GameEntities : Node3D
 
         uint parent = _attachments.ParentOf(child);
         if (parent == 0u ||
-            !_nodes.TryGetValue(parent, out MeshInstance3D? parentNode) ||
+            !_entities.TryGetValue(parent, out DynamicEntityRecord? parentRec) ||
+            parentRec.Node is not { } parentNode ||
             !GodotObject.IsInstanceValid(parentNode))
         {
             return false;
         }
 
-        _skeletons.TryGetValue(parent, out Refii.Entities.Engine_EntitySkeleton? rig);
         return _attachments.TryPlace(
             child,
             childStated,
             StatedOf(parent, parentNode.Transform),
             parentNode.Transform,
-            rig,
+            parentRec.Skeleton,
             PartPaths(parentNode),
             out placed,
             isFurniture: false,
             childModelPath: null);
     }
 
-    /// <summary>
-    /// Returns both the guest's stated placement and the host's currently drawn placement for
-    /// <paramref name="address"/> (in <c>GameEntities</c> local / entity-mesh space), including
-    /// attached follower entities such as weapons mounted on a character's <c>Skeleton3D</c>.
-    /// </summary>
     public bool TryGetStatedAndDrawnTransform(uint address, out Transform3D stated, out Transform3D drawn)
     {
         if (address != 0u &&
-            _nodes.TryGetValue(address, out MeshInstance3D? node) &&
+            _entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
+            rec.Node is { } node &&
             GodotObject.IsInstanceValid(node))
         {
-            drawn = _written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) w)
-                ? w.Drawn
-                : node.Transform;
+            drawn = rec.HasDrawn ? rec.DrawnTransform : node.Transform;
             stated = StatedOf(address, drawn);
             return true;
         }
@@ -3206,7 +3023,8 @@ public partial class GameEntities : Node3D
                 continue;
             }
 
-            if (!_nodes.TryGetValue(child, out MeshInstance3D? node) ||
+            if (!_entities.TryGetValue(child, out DynamicEntityRecord? childRec) ||
+                childRec.Node is not { } node ||
                 !GodotObject.IsInstanceValid(node) ||
                 !TryGetStatedAndDrawnTransform(child, out Transform3D stated, out Transform3D drawn) ||
                 !TryResolveWeaponLocalSpan(node, out Vector3 holdLocal, out Vector3 topLocal))
@@ -3269,7 +3087,8 @@ public partial class GameEntities : Node3D
                 continue;
             }
 
-            if (!_nodes.TryGetValue(child, out MeshInstance3D? node) ||
+            if (!_entities.TryGetValue(child, out DynamicEntityRecord? childRec) ||
+                childRec.Node is not { } node ||
                 !GodotObject.IsInstanceValid(node) ||
                 !TryGetStatedAndDrawnTransform(child, out Transform3D stated, out _) ||
                 !TryResolveWeaponLocalSpan(node, out Vector3 holdLocal, out Vector3 topLocal))
@@ -3308,7 +3127,8 @@ public partial class GameEntities : Node3D
         if (weaponEntity == 0u ||
             (_attachments.TryGetDummyName(weaponEntity, out string dummy) &&
              dummy.Contains("Sheath", System.StringComparison.OrdinalIgnoreCase)) ||
-            !_nodes.TryGetValue(weaponEntity, out MeshInstance3D? node) ||
+            !_entities.TryGetValue(weaponEntity, out DynamicEntityRecord? weaponRec) ||
+            weaponRec.Node is not { } node ||
             !GodotObject.IsInstanceValid(node) ||
             !TryGetStatedAndDrawnTransform(weaponEntity, out _, out Transform3D drawn) ||
             !TryResolveWeaponLocalSpan(node, out Vector3 holdLocal, out Vector3 topLocal))
@@ -3333,7 +3153,8 @@ public partial class GameEntities : Node3D
         worldEdgeA = Vector3.Zero;
         worldEdgeB = Vector3.Zero;
         if (entityAddress == 0u ||
-            !_nodes.TryGetValue(entityAddress, out MeshInstance3D? node) ||
+            !_entities.TryGetValue(entityAddress, out DynamicEntityRecord? entityRec) ||
+            entityRec.Node is not { } node ||
             !GodotObject.IsInstanceValid(node) ||
             !TryGetStatedAndDrawnTransform(entityAddress, out _, out Transform3D drawn))
         {
@@ -3381,27 +3202,28 @@ public partial class GameEntities : Node3D
     /// read the same two values. The shown mesh is read to validate (one crossing); a different
     /// mesh, node or index version asks again.
     /// </remarks>
-    private (string? Model, bool Furniture) ChildFactsOf(uint child, MeshInstance3D node)
+    private (string? Model, bool Furniture) ChildFactsOf(DynamicEntityRecord rec, MeshInstance3D node)
     {
         Mesh? shown = node.Mesh;
         int version = Refii.Level.Engine_PropModelIndex.Version;
-        if (_childFacts.TryGetValue(child, out ChildFacts known) &&
-            ReferenceEquals(known.Node, node) && ReferenceEquals(known.Shown, shown) &&
-            known.IndexVersion == version)
+        DynamicEntityRecord.FollowerData follower = rec.GetOrCreateFollower();
+        if (follower.FactsResolved &&
+            ReferenceEquals(follower.FactsNode, node) && ReferenceEquals(follower.FactsShown, shown) &&
+            follower.FactsIndexVersion == version)
         {
-            return (known.Model, known.Furniture);
+            return (follower.ChildModel, follower.IsFurniture);
         }
 
         string? model = ChildModelPathOf(node);
         bool furniture = IsFurnitureEntity(node);
-        _childFacts[child] = new ChildFacts(node, shown, version, model, furniture);
+        follower.FactsNode = node;
+        follower.FactsShown = shown;
+        follower.FactsIndexVersion = version;
+        follower.ChildModel = model;
+        follower.IsFurniture = furniture;
+        follower.FactsResolved = true;
         return (model, furniture);
     }
-
-    private readonly record struct ChildFacts(MeshInstance3D Node, Mesh? Shown, int IndexVersion, string? Model, bool Furniture);
-
-    /// <summary><see cref="ChildFactsOf"/>'s answers, by child address; dropped with the follower.</summary>
-    private readonly Dictionary<uint, ChildFacts> _childFacts = new();
 
     /// <summary>The child on its parent's bone; the parent's transform read once (a crossing).</summary>
     private bool PlaceOnParent(uint child, Transform3D stated, uint parent, MeshInstance3D parentNode,
@@ -3412,27 +3234,19 @@ public partial class GameEntities : Node3D
             parentPlacement, rig, PartPaths(parentNode), out placed, isFurniture, childModel);
     }
 
-    /// <summary>Attached children whose shadow casts through a following proxy, by address.</summary>
-    private readonly Dictionary<uint, MeshInstance3D> _followers = new();
-
-    /// <summary>The guest's stated placement for each attached follower before <see cref="PlaceAttached"/> moves its node onto the host bone.</summary>
-    private readonly Dictionary<uint, Transform3D> _attachedStated = new();
-
-    /// <summary>Entities that detached from their parent this tick and must not be skipped by prologue checks.</summary>
-    private readonly HashSet<uint> _justDetached = new();
-
-    private readonly List<uint> _unfollowed = new();
-
     /// <summary>
     /// The newest placement the guest STATED for an entity, as opposed to the blended one it is
     /// being drawn at. Falls back to the drawn transform for an entity with no history yet.
     /// </summary>
-    private Transform3D StatedOf(uint address, Transform3D drawn) =>
-        _attachedStated.TryGetValue(address, out Transform3D attachedStated)
-            ? attachedStated
-            : _bodies.TryGetValue(address, out Refii.Core.Engine_TickTimeline? body)
-                ? body.Newest
-                : drawn;
+    private Transform3D StatedOf(uint address, Transform3D drawn)
+    {
+        if (_entities.TryGetValue(address, out DynamicEntityRecord? rec))
+        {
+            if (rec.Follower is { } follower) return follower.StatedTransform;
+            if (rec.Timeline is { } body) return body.Newest;
+        }
+        return drawn;
+    }
 
     /// <summary><see cref="PartPaths"/> per mesh, computed once.</summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mesh, string[]> _partPathsByMesh = new();
@@ -3551,7 +3365,7 @@ public partial class GameEntities : Node3D
     /// skeleton into the displacement layer with their own diffuse: under classic a child on the
     /// classic layer, under modern an instance in the modern layer's world.
     /// </summary>
-    private void AttachDisplacementParts(uint address, MeshInstance3D node, Mesh mesh)
+    private void AttachDisplacementParts(DynamicEntityRecord rec, MeshInstance3D node, Mesh mesh)
     {
         bool classic = Refii.Models.Engine_ClassicMaterial.Active;
         if (classic)
@@ -3575,10 +3389,9 @@ public partial class GameEntities : Node3D
         {
             return;
         }
-        ulong displacedMask = _compositeDisplacedMasks.GetValueOrDefault(address);
-        if (displacedMask == 0ul ||
-            !_compositeParts.TryGetValue(address, out uint[]? compositeParts) ||
-            compositeParts.Length == 0)
+        ulong displacedMask = rec.Composite?.DisplacedMask ?? 0ul;
+        uint[]? compositeParts = rec.Composite?.Parts;
+        if (displacedMask == 0ul || compositeParts is null || compositeParts.Length == 0)
         {
             return;
         }
@@ -3646,13 +3459,62 @@ public partial class GameEntities : Node3D
         return false;
     }
 
-    private bool TryRig(uint address, MeshInstance3D node, Mesh mesh, bool syncProxy = true)
+    private void SetSkeleton(DynamicEntityRecord rec, Refii.Entities.Engine_EntitySkeleton? skeleton)
     {
-        // THE MODEL'S OWN BONE TABLE IS THE SKELETON. The mesh's bone indices address it, so
-        // building in any other numbering binds every vertex to the wrong bone; the guest is
-        // asked only for the names, which is the one key that relates its rig to this one.
+        rec.Skeleton = skeleton;
+        if (skeleton is not null)
+        {
+            rec.SetFlag(EntityStateFlags.Rigged, true);
+            DynamicEntityRecord.HotAdd(_rigged, rec, ref rec.RiggedIndex);
+        }
+        else
+        {
+            rec.SetFlag(EntityStateFlags.Rigged, false);
+            DynamicEntityRecord.RemoveRigged(_rigged, rec);
+        }
+    }
+
+    private void SetAwaitingRig(DynamicEntityRecord rec, bool awaiting)
+    {
+        if (awaiting)
+        {
+            if (!rec.HasFlag(EntityStateFlags.AwaitingRig))
+            {
+                rec.SetFlag(EntityStateFlags.AwaitingRig, true);
+                rec.AwaitingRigAttempts = 0;
+                _awaitingRigList.Add(rec);
+            }
+        }
+        else if (rec.HasFlag(EntityStateFlags.AwaitingRig))
+        {
+            rec.SetFlag(EntityStateFlags.AwaitingRig, false);
+            rec.AwaitingRigAttempts = 0;
+            _awaitingRigList.Remove(rec);
+        }
+    }
+
+    private void SetDisarticulated(DynamicEntityRecord rec, Refii.Physics.Engine_DisarticulatedRig shatter)
+    {
+        rec.Disarticulated = shatter;
+        rec.SetFlag(EntityStateFlags.Disarticulated, true);
+        DynamicEntityRecord.HotAdd(_disarticulatedList, rec, ref rec.DisarticulatedIndex);
+    }
+
+    private void ReleaseDisarticulated(DynamicEntityRecord rec)
+    {
+        rec.Disarticulated = null;
+        rec.SetFlag(EntityStateFlags.Disarticulated, false);
+        DynamicEntityRecord.RemoveDisarticulated(_disarticulatedList, rec);
+        if (rec.Skeleton is { } skel)
+        {
+            skel.IsDisarticulated = false;
+        }
+    }
+
+    private bool TryRig(DynamicEntityRecord rec, MeshInstance3D node, Mesh mesh, bool syncProxy = true)
+    {
         if (Refii.Entities.Engine_EntitySkeleton.TryBuild(
-                address, Refii.Models.Engine_MdlRig.TryFrom(mesh)) is not { } skeleton)
+                rec.Address, Refii.Models.Engine_MdlRig.TryFrom(mesh)) is not { } skeleton)
         {
             return false;
         }
@@ -3660,16 +3522,11 @@ public partial class GameEntities : Node3D
         skeleton.IsRigidPieceMesh = Refii.Models.Engine_MdlDisarticulation.GetProfile(mesh).IsRigidPieceMesh;
         node.AddChild(skeleton.Node);
 
-        // The mesh has to be a CHILD of the skeleton and name it. The skin is the rig's own:
-        // the model's inverse rests, each carrying the bone's live scale (the morph), which the
-        // skeleton itself never holds.
         node.Skeleton = node.GetPathTo(skeleton.Node);
         node.Skin = skeleton.Skin;
         Refii.Entities.Engine_CharacterLevers.Rigged(node);
-        _skeletons[address] = skeleton;
+        SetSkeleton(rec, skeleton);
 
-        // The proxy casts on THIS skeleton and skin, or its shadow stands in the bind pose.
-        // A creation syncs it once, after the rest of its setup.
         if (syncProxy)
         {
             Refii.Entities.Engine_ShadowProxy.Sync(node);
@@ -3679,11 +3536,6 @@ public partial class GameEntities : Node3D
         if (_alignReports < RigReportLimit)
         {
             ++_alignReports;
-
-            // THE NUMBER THAT SAYS WHETHER A CHARACTER CAN BE POSED AT ALL is how many of the
-            // model's bones found a guest bone of the same name — the only key the guest's own
-            // map uses (`sub_82B7F4C8`). A bone that did not map keeps its local rest under its
-            // parent, as the guest draws it; zero means the guest poses none of the mesh either.
             GD.Print($"[rig] '{(mesh as ArrayMesh)?.ResourceName}' " +
                 $"model={skeleton.BoneCount} guest={skeleton.GuestBoneCount} " +
                 $"mapped={skeleton.Mapped} " +
@@ -3698,161 +3550,114 @@ public partial class GameEntities : Node3D
         return true;
     }
 
-    /// <summary>
-    /// Gives the entities that had no rig at creation another chance.
-    ///
-    /// A RIG ATTEMPTED ONCE CAN NEVER RECOVER, and the original code attempted it exactly once
-    /// on the frame the node was made. The bridge returns nothing for a character whose pose
-    /// vector is "sized but never filled" — `pose_end &lt;= pose` — which is the ordinary state
-    /// of an entity that exists before the animation system has reached it. Every character
-    /// that lost that race stayed a static mesh for the rest of the run, and the symptom is a
-    /// street of correctly placed people standing in bind pose, which reads as an animation
-    /// problem rather than as a rig that was never built.
-    ///
-    /// Polled rather than event-driven because the guest offers no event: the pose array simply
-    /// starts being non-empty. A thirtieth of a second's granularity is invisible next to how
-    /// long a region takes to populate, and the probe costs one bit test at `entity+0x24` for
-    /// the props, which are most of the set and answer no forever.
-    /// </summary>
     private void RetryRigs()
     {
-        if (_awaitingRig.Count == 0 || _ticks % RigRetryTicks != 0)
+        if (_awaitingRigList.Count == 0 || _ticks % RigRetryTicks != 0)
         {
             return;
         }
 
-        _rigRetryScratch.Clear();
-        foreach (uint address in _awaitingRig.Keys)
+        for (int i = _awaitingRigList.Count - 1; i >= 0; --i)
         {
-            _rigRetryScratch.Add(address);
-        }
-
-        for (int i = 0; i < _rigRetryScratch.Count; ++i)
-        {
-            uint address = _rigRetryScratch[i];
-            if (!_nodes.TryGetValue(address, out MeshInstance3D? node) ||
-                !GodotObject.IsInstanceValid(node) || Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
+            DynamicEntityRecord rec = _awaitingRigList[i];
+            if (rec.Node is not { } node || !GodotObject.IsInstanceValid(node) ||
+                Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
             {
-                _awaitingRig.Remove(address);
-                _unrigged.Remove(address);
+                rec.SetFlag(EntityStateFlags.AwaitingRig, false);
+                rec.SetFlag(EntityStateFlags.Unrigged, false);
+                rec.AwaitingRigAttempts = 0;
+                _awaitingRigList.RemoveAt(i);
                 continue;
             }
 
-            if (TryRig(address, node, mesh))
+            if (TryRig(rec, node, mesh))
             {
-                // A character after all: no screen-size cull and no size-keyed shadow reach, only
-                // the range it states (none leaves it drawn and casting at any distance).
                 node.VisibilityRangeEnd = 0f;
                 Refii.Level.Engine_PropDrawRange.Apply(node);
                 Refii.Lighting.Engine_ShadowReach.Release(node);
-                ReleaseNonSkeletonVisibilitySlot(address, node);
+                ReleaseNonSkeletonVisibilitySlot(rec, node);
                 Refii.Physics.Engine_ClothBody.Of(node)?.RefreshSkeleton(node);
 
-                // After the release, which hands the BODY its shadow back: the proxy casts.
                 Refii.Entities.Engine_ShadowProxy.Sync(node);
                 Refii.Entities.Engine_EntityHighlight.Sync(node);
-                _lastModelHash.TryGetValue(address, out uint modelHash);
-                _nodeUid.TryGetValue(address, out ulong uid);
-                TryStartPendingCrumble(address, node, mesh, GlobalTransform, modelHash, uid);
-                _awaitingRig.Remove(address);
-                _unrigged.Remove(address);
+                TryStartPendingCrumble(rec, node, mesh, GlobalTransform, rec.LastModelHash, rec.UidOnNode);
+                rec.SetFlag(EntityStateFlags.AwaitingRig, false);
+                rec.SetFlag(EntityStateFlags.Unrigged, false);
+                rec.AwaitingRigAttempts = 0;
+                _awaitingRigList.RemoveAt(i);
                 continue;
             }
 
-            int attempts = _awaitingRig[address] + 1;
-            if (attempts >= MaxRigRetries)
+            if (++rec.AwaitingRigAttempts >= MaxRigRetries)
             {
-                _awaitingRig.Remove(address);
-            }
-            else
-            {
-                _awaitingRig[address] = attempts;
+                rec.SetFlag(EntityStateFlags.AwaitingRig, false);
+                rec.AwaitingRigAttempts = 0;
+                _awaitingRigList.RemoveAt(i);
             }
         }
     }
 
-    private void ReleaseNonSkeletonVisibilitySlot(uint address, MeshInstance3D? node)
+    private void ReleaseNonSkeletonVisibilitySlot(DynamicEntityRecord rec, MeshInstance3D? node)
     {
-        if (!_nonSkeletonVisAddrs.Remove(address))
+        if (rec.NonSkeletonVisIndex < 0)
         {
             return;
         }
 
-        if (_visibilitySlots.Remove(address, out int oldSlot))
+        DynamicEntityRecord.RemoveNonSkeletonVis(_nonSkeletonVisList, rec);
+        rec.SetFlag(EntityStateFlags.NonSkeletonVis, false);
+
+        if (rec.OracleSlot >= 0)
         {
-            Refii.Core.Engine_VisibilityOracle.Unregister(oldSlot);
+            Refii.Core.Engine_VisibilityOracle.Unregister(rec.OracleSlot);
+            rec.OracleSlot = -1;
         }
 
         if (node is not null && GodotObject.IsInstanceValid(node))
         {
-            SetOracleCullState(address, node, cullMesh: false, cullShadow: false);
+            SetOracleCullState(rec, node, cullMesh: false, cullShadow: false);
         }
         else
         {
-            _oracleMeshCulled.Remove(address);
-            _oracleShadowCulled.Remove(address);
+            if (rec.HasFlag(EntityStateFlags.OracleMeshCulled))
+            {
+                rec.SetFlag(EntityStateFlags.OracleMeshCulled, false);
+                if (OracleMeshCulledCount > 0) --OracleMeshCulledCount;
+            }
+            if (rec.HasFlag(EntityStateFlags.OracleShadowCulled))
+            {
+                rec.SetFlag(EntityStateFlags.OracleShadowCulled, false);
+                if (OracleShadowCulledCount > 0) --OracleShadowCulledCount;
+            }
         }
     }
 
-    /// <summary>Entities with a node and no skeleton (props and characters waiting on a rig alike).</summary>
-    private readonly HashSet<uint> _unrigged = new();
-
-    /// <summary>Entities whose mesh carries a rig table, still waiting for the guest's pose vector, keyed by retry count.</summary>
-    private readonly Dictionary<uint, int> _awaitingRig = new();
-
-    /// <summary>Maximum periodic retry polls before stopping rig retries until ModelHash changes.</summary>
     private const int MaxRigRetries = 12;
 
-    /// <summary>Scratch key list so <see cref="RetryRigs"/> can update retry counts allocation-free.</summary>
-    private readonly List<uint> _rigRetryScratch = new();
-
-    /// <summary>
-    /// Each entity's stated range as applied ({begin, margin, end, margin, fade}); absent when the
-    /// guest states none usable or the entity is a principal. See <see cref="StateDrawRange"/>.
-    /// </summary>
-    private readonly Dictionary<uint, float[]> _drawRanges = new();
-
-    /// <summary>
-    /// THE GUEST'S DRAW DISTANCE. The renderable states D — `MaxDrawDistance` times the class
-    /// multiplier — and the gathers fade the entity out to D and cut its shadow hard there
-    /// (`sub_82219AB8`, `sub_8221E5F0`). Stamped on the node for the same range rule the static
-    /// placements use; `entity_draw_distance_scale` widens it. A principal is never stamped: the
-    /// players are drawn at any distance. False when nothing is stated.
-    /// </summary>
-    private bool StateDrawRange(uint address, GeometryInstance3D node)
+    private bool StateDrawRange(DynamicEntityRecord rec, GeometryInstance3D node)
     {
-        if (IsPrincipal(address) ||
-            !HostBridge.GetEntityDrawRange(address, out float distance, out float fade) ||
-            Refii.Level.Engine_PropDrawRange.EntityRange(distance, fade) is not { } stated)
+        if (IsPrincipal(rec.Address) || rec.DrawRange is not { } stated)
         {
             return false;
         }
 
-        _drawRanges[address] = stated;
         Refii.Level.Engine_PropDrawRange.StampEntity(node, stated);
         if (Refii.Models.Engine_ClassicMaterial.Active)
         {
-            // The same D cuts its shadow hard (`sub_8221E5F0`), from the eye.
-            Refii.Models.Engine_ClassicCasters.Mark(node, CastingOf(address, node),
+            Refii.Models.Engine_ClassicCasters.Mark(node, CastingOf(rec, node),
                 Refii.Level.Engine_PropDrawRange.Reach(stated));
             Refii.Models.Engine_ClassicCasters.Register(node, dynamic: true);
         }
         return true;
     }
 
-    /// <summary>
-    /// The cascades an entity casts into, as its definition states them (the renderable's flag
-    /// word, <see cref="HostBridge.GetEntityCasterFlags"/>: 0x40 none, 0x80 not the far cascade,
-    /// 0x100 both faces). Only the static-mesh descriptor carries the both-faces bit
-    /// (`sub_822370A8`; the animated one, `sub_8220DE88`, never does), so a skinned body drops it.
-    /// </summary>
-    private static byte CastingOf(uint address, GeometryInstance3D node)
+    private static byte CastingOf(DynamicEntityRecord rec, GeometryInstance3D node)
     {
-        if (HostBridge.GetEntityCasterFlags(address) is not { } flags)
+        if (rec.CasterFlags == 0xFFFFFFFFu)
         {
             return Refii.Models.Engine_ClassicShadows.CastsDefault;
         }
-        byte casting = Refii.Models.Engine_ClassicShadows.CastingOf(flags);
+        byte casting = Refii.Models.Engine_ClassicShadows.CastingOf(rec.CasterFlags);
         if (node is MeshInstance3D { Skin: not null })
         {
             casting &= unchecked((byte)~Refii.Models.Engine_ClassicShadows.CastsTwoSided);
@@ -3860,15 +3665,11 @@ public partial class GameEntities : Node3D
         return casting;
     }
 
-    /// <summary>
-    /// Godot measures a range to the instance's box centre, the pose gate to the rig's origin; the
-    /// slack keeps a body at the edge of its range posed while it can still be drawn.
-    /// </summary>
     private const float ReachSlackMetres = 3f;
 
     /// <summary>How far from the eye this entity is drawn at all; infinity when it states no range.</summary>
     private float DrawnReach(uint address) =>
-        _drawRanges.TryGetValue(address, out float[]? stated)
+        _entities.TryGetValue(address, out DynamicEntityRecord? rec) && rec.DrawRange is { } stated
             ? Refii.Level.Engine_PropDrawRange.Reach(stated)
             : float.PositiveInfinity;
 
@@ -3899,30 +3700,21 @@ public partial class GameEntities : Node3D
 
     /// <summary>Whether at least one entity walk executed after the guest's world became active.</summary>
     private bool _walkedWhileWorldActive;
-
     private bool _dirtyPlaceHides = true;
 
-    /// <summary>
-    /// Whether every entity the guest has reported is on screen the way it will stay: every
-    /// mesh built, the region's static copies reconciled against them. The world holds the
-    /// guest in its loading screen until this is true, so nothing fills in after control returns.
-    /// </summary>
-    /// <remarks>
-    /// A creation deferred by the per-frame budget (<c>_awaitingCreate</c>) is pending too: its
-    /// mesh is built but it has no node yet.
-    /// </remarks>
     public bool ReadyForRelease =>
         _ticks > 1 &&
+        HasDrainedInitialDeltas &&
         (!HostBridge.IsInGame || _walkedWhileWorldActive) &&
         _awaitingBuild == 0 &&
         _awaitingCreate == 0 &&
-        _reconciledOnce;
+        Refii.Entities.Engine_StaticWorldRegistry.HasDrainedInitialEvents;
 
     /// <summary>
     /// True once the entity feed has captured at least two guest frames after the guest's own
     /// loading screen came down (so all initial skeletons have been posed at least once).
     /// </summary>
-    public bool HasInitialWalk => _postLoadScreenWalks >= 2 && _lastEntities.Count > 0;
+    public bool HasInitialWalk => _postLoadScreenWalks >= 2 && _entities.Count > 0;
 
     /// <summary>The hero as the feed has it, for the release line: does it have a node, and is it shown.</summary>
     public string DescribeHero()
@@ -3933,7 +3725,8 @@ public partial class GameEntities : Node3D
             return "hero: the guest names none";
         }
 
-        return _nodes.TryGetValue(hero, out MeshInstance3D? node) && GodotObject.IsInstanceValid(node)
+        return _entities.TryGetValue(hero, out DynamicEntityRecord? rec) &&
+            rec.Node is { } node && GodotObject.IsInstanceValid(node)
             ? $"hero {hero:X8}: node built, {(node.IsVisibleInTree() ? "visible" : "HIDDEN")}"
             : $"hero {hero:X8}: NO NODE yet";
     }
@@ -3941,10 +3734,11 @@ public partial class GameEntities : Node3D
     /// <summary>What <see cref="ReadyForRelease"/> is still waiting on, for the hold's log line.</summary>
     public string ReleaseWait =>
         _ticks <= 1 ? "the first entity pass"
+        : !HasDrainedInitialDeltas ? "the initial entity delta stream"
         : (HostBridge.IsInGame && !_walkedWhileWorldActive) ? "guest world activation walk"
         : _awaitingBuild != 0 ? $"{_awaitingBuild} entity mesh build(s) ({_awaitingStub} stub(s) not counted)"
         : _awaitingCreate != 0 ? $"{_awaitingCreate} entity node(s) not yet created"
-        : !_reconciledOnce ? "the first twin reconcile"
+        : !Refii.Entities.Engine_StaticWorldRegistry.HasDrainedInitialEvents ? "the initial static-world delta drain"
         : "nothing";
 
     /// <summary>Half a second at 60fps between reconciles.</summary>
@@ -3982,13 +3776,7 @@ public partial class GameEntities : Node3D
         }
     }
 
-    /// <summary>Scratch for the reconcile, reused so a twice-a-second pass allocates nothing.</summary>
-    private readonly HashSet<uint> _liveRecords = new();
-
-    /// <summary>Records we have a live node for THIS frame, filled as the entities are drawn.</summary>
-    private readonly HashSet<uint> _drawnRecords = new();
-
-    /// <summary>The model and place of every entity we drew this pass — see Engine_StaticTwins.HideAtPlaces.</summary>
+    /// <summary>The model and place of every entity we drew this pass — see Engine_StaticWorldRegistry.HideAtPlaces.</summary>
     private readonly List<(string ModelKey, Vector3 Origin)> _drawnPlaces = new();
 
     /// <summary>
@@ -4002,7 +3790,8 @@ public partial class GameEntities : Node3D
         _drawnPlaces.Clear();
         foreach ((uint address, string modelKey) in _drawnKeys)
         {
-            if (_nodes.TryGetValue(address, out MeshInstance3D? placed) && IsInstanceValid(placed) && placed.IsInsideTree())
+            if (_entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
+                rec.Node is { } placed && IsInstanceValid(placed) && placed.IsInsideTree())
             {
                 _drawnPlaces.Add((modelKey, placed.GlobalTransform.Origin));
             }
@@ -4010,26 +3799,23 @@ public partial class GameEntities : Node3D
     }
     private readonly List<(uint Address, string ModelKey)> _drawnKeys = new();
 
-    /// <summary>
-    /// The live entities whose model key contains <paramref name="needle"/> and the static
-    /// twins of the same models, side by side: the join HideAtPlaces makes, laid out to read.
-    /// </summary>
     public Dictionary<string, object?> DescribeTwins(string needle, bool apply = false)
     {
         string want = needle.ToLowerInvariant();
         int applied = -1;
-        if (apply && Twins is { } twinsNow)
+        if (apply)
         {
-            int before = twinsNow.HiddenByPlace;
             FillDrawnPlaces();
-            twinsNow.HideAtPlaces(_drawnPlaces);
-            applied = twinsNow.HiddenByPlace - before;
+            applied = Refii.Entities.Engine_StaticWorldRegistry.HideAtPlaces(_drawnPlaces);
         }
         var live = new List<Dictionary<string, object?>>();
-        foreach ((uint address, MeshInstance3D node) in _nodes)
+        foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            uint modelHash = node.HasMeta("entity_model") ? (uint)node.GetMeta("entity_model").AsInt64() : 0u;
-            string? key = modelHash == 0u ? null : ModelKeyFor(modelHash);
+            if (rec.Node is not { } node || !GodotObject.IsInstanceValid(node))
+            {
+                continue;
+            }
+            string? key = rec.ModelHash == 0u ? null : ModelKeyFor(rec.ModelHash);
             if (key is null || !key.Contains(want, System.StringComparison.Ordinal))
             {
                 continue;
@@ -4038,15 +3824,15 @@ public partial class GameEntities : Node3D
             Vector3 at = node.GlobalTransform.Origin;
             live.Add(new Dictionary<string, object?>
             {
-                ["address"] = $"{address:X8}",
+                ["address"] = $"{rec.Address:X8}",
                 ["model"] = key,
-                ["modelHash"] = $"{modelHash:X8}",
-                ["record"] = node.HasMeta("entity_record") ? $"{(uint)node.GetMeta("entity_record").AsInt64():X8}" : null,
+                ["modelHash"] = $"{rec.ModelHash:X8}",
+                ["record"] = $"{rec.RecordHash:X8}",
                 ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
                 ["visible"] = node.Visible,
-                ["rigged"] = _skeletons.ContainsKey(address),
+                ["rigged"] = rec.Skeleton is not null,
                 ["adopted"] = false,
-                ["seen"] = _seen.Contains(address),
+                ["seen"] = true,
             });
         }
 
@@ -4068,25 +3854,18 @@ public partial class GameEntities : Node3D
             ["applied"] = applied,
             ["ticks"] = _ticks,
             ["everSettled"] = _everSettled,
-            ["twins"] = Twins?.DescribeByModel(want, _drawnPlaces),
+            ["twins"] = Refii.Entities.Engine_StaticWorldRegistry.DescribeByModel(want, _drawnPlaces),
         };
     }
 
-    /// <summary>
-    /// Every drawn entity with a drawn static twin within <paramref name="radius"/>, any model:
-    /// the complete list of doubles on screen, with the flags that say which path missed.
-    /// </summary>
     public Dictionary<string, object?> DescribeDoubles(float radius)
     {
         var pairs = new List<Dictionary<string, object?>>();
         var unresolved = new List<Dictionary<string, object?>>();
-        if (Twins is not { } twins)
-        {
-            return new Dictionary<string, object?> { ["error"] = "no twins" };
-        }
 
         var grid = new Dictionary<(int, int, int), List<int>>();
-        List<(string Model, Vector3 At, uint Record, bool Adopted, string Node)> drawn = twins.DrawnTwins();
+        List<(string Model, Vector3 At, uint Record, bool Adopted, string Node)> drawn =
+            Refii.Entities.Engine_StaticWorldRegistry.DrawnStaticNodes();
         for (int i = 0; i < drawn.Count; i++)
         {
             (int, int, int) cell = Cell(drawn[i].At);
@@ -4100,102 +3879,94 @@ public partial class GameEntities : Node3D
         }
 
         float limit = radius * radius;
-        foreach ((uint address, MeshInstance3D node) in _nodes)
+        int drawnEntityCount = 0;
+        var ownNodes = new List<Dictionary<string, object?>>();
+        foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            if (!node.Visible || !node.IsInsideTree())
+            if (rec.Node is not { } node || !GodotObject.IsInstanceValid(node))
             {
                 continue;
             }
-
-            uint modelHash = node.HasMeta("entity_model") ? (uint)node.GetMeta("entity_model").AsInt64() : 0u;
-            uint record = node.HasMeta("entity_record") ? (uint)node.GetMeta("entity_record").AsInt64() : 0u;
-            string? key = modelHash == 0u ? null : ModelKeyFor(modelHash);
-            Vector3 at = node.GlobalTransform.Origin;
-            if (key is null)
-            {
-                unresolved.Add(new Dictionary<string, object?>
-                {
-                    ["address"] = $"{address:X8}",
-                    ["modelHash"] = $"{modelHash:X8}",
-                    ["record"] = $"{record:X8}",
-                    ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
-                });
-            }
-
-            (int cx, int cy, int cz) = Cell(at);
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                for (int dy = -1; dy <= 1; dy++)
-                {
-                    for (int dz = -1; dz <= 1; dz++)
-                    {
-                        if (!grid.TryGetValue((cx + dx, cy + dy, cz + dz), out List<int>? list))
-                        {
-                            continue;
-                        }
-
-                        foreach (int i in list)
-                        {
-                            float d2 = drawn[i].At.DistanceSquaredTo(at);
-                            if (d2 > limit)
-                            {
-                                continue;
-                            }
-
-                            pairs.Add(new Dictionary<string, object?>
-                            {
-                                ["address"] = $"{address:X8}",
-                                ["entityModel"] = key,
-                                ["entityRecord"] = $"{record:X8}",
-                                ["rigged"] = _skeletons.ContainsKey(address),
-                                ["adopted"] = false,
-                                ["twinModel"] = drawn[i].Model,
-                                ["twinNode"] = drawn[i].Node,
-                                ["twinRecord"] = drawn[i].Record == 0u ? null : $"{drawn[i].Record:X8}",
-                                ["twinAdopted"] = drawn[i].Adopted,
-                                ["distance"] = $"{Mathf.Sqrt(d2):F3}",
-                                ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        // OWN NODES STANDING IN FOR A RECORD: the entity draws through the entity lighting path
-        // (no vertex bake) while its record copy is hidden. Every one of these is a surface that
-        // lost its authored bake; a rock among them is a rock gone black in a cave.
-        var ownNodes = new List<Dictionary<string, object?>>();
-        foreach ((uint address, MeshInstance3D node) in _nodes)
-        {
+            ++drawnEntityCount;
             if (!node.Visible)
             {
                 continue;
             }
 
-            uint record = node.HasMeta("entity_record") ? (uint)node.GetMeta("entity_record").AsInt64() : 0u;
-            if (record == 0u || !twins.HasRecord(record))
+            string? key = rec.ModelHash == 0u ? null : ModelKeyFor(rec.ModelHash);
+            if (node.IsInsideTree())
             {
-                continue;
+                Vector3 at = node.GlobalTransform.Origin;
+                if (key is null)
+                {
+                    unresolved.Add(new Dictionary<string, object?>
+                    {
+                        ["address"] = $"{rec.Address:X8}",
+                        ["modelHash"] = $"{rec.ModelHash:X8}",
+                        ["record"] = $"{rec.RecordHash:X8}",
+                        ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
+                    });
+                }
+
+                (int cx, int cy, int cz) = Cell(at);
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    for (int dy = -1; dy <= 1; dy++)
+                    {
+                        for (int dz = -1; dz <= 1; dz++)
+                        {
+                            if (!grid.TryGetValue((cx + dx, cy + dy, cz + dz), out List<int>? list))
+                            {
+                                continue;
+                            }
+
+                            foreach (int i in list)
+                            {
+                                float d2 = drawn[i].At.DistanceSquaredTo(at);
+                                if (d2 > limit)
+                                {
+                                    continue;
+                                }
+
+                                pairs.Add(new Dictionary<string, object?>
+                                {
+                                    ["address"] = $"{rec.Address:X8}",
+                                    ["entityModel"] = key,
+                                    ["entityRecord"] = $"{rec.RecordHash:X8}",
+                                    ["rigged"] = rec.Skeleton is not null,
+                                    ["adopted"] = false,
+                                    ["twinModel"] = drawn[i].Model,
+                                    ["twinNode"] = drawn[i].Node,
+                                    ["twinRecord"] = drawn[i].Record == 0u ? null : $"{drawn[i].Record:X8}",
+                                    ["twinAdopted"] = drawn[i].Adopted,
+                                    ["distance"] = $"{Mathf.Sqrt(d2):F3}",
+                                    ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
+                                });
+                            }
+                        }
+                    }
+                }
             }
 
-            uint modelHash = node.HasMeta("entity_model") ? (uint)node.GetMeta("entity_model").AsInt64() : 0u;
-            Vector3 at = node.GlobalTransform.Origin;
-            ownNodes.Add(new Dictionary<string, object?>
+            if (rec.RecordHash != 0u && Refii.Entities.Engine_StaticWorldRegistry.HasRecord(rec.RecordHash))
             {
-                ["address"] = $"{address:X8}",
-                ["record"] = $"{record:X8}",
-                ["entityModel"] = modelHash == 0u ? null : ModelKeyFor(modelHash),
-                ["twinModels"] = twins.ModelsOfRecord(record),
-                ["rigged"] = _skeletons.ContainsKey(address),
-                ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
-            });
+                Vector3 at = node.GlobalTransform.Origin;
+                ownNodes.Add(new Dictionary<string, object?>
+                {
+                    ["address"] = $"{rec.Address:X8}",
+                    ["record"] = $"{rec.RecordHash:X8}",
+                    ["entityModel"] = key,
+                    ["twinModels"] = Refii.Entities.Engine_StaticWorldRegistry.ModelsOfRecord(rec.RecordHash),
+                    ["rigged"] = rec.Skeleton is not null,
+                    ["at"] = $"{at.X:F2},{at.Y:F2},{at.Z:F2}",
+                });
+            }
         }
 
         return new Dictionary<string, object?>
         {
             ["ticks"] = _ticks,
-            ["drawnEntities"] = _nodes.Count,
+            ["drawnEntities"] = drawnEntityCount,
             ["drawnTwins"] = drawn.Count,
             ["pairs"] = pairs,
             ["unresolvedModel"] = unresolved,
@@ -4216,7 +3987,7 @@ public partial class GameEntities : Node3D
         }
 
         string? path = Refii.Level.Engine_PropModelIndex.Resolve(modelHash, System.Array.Empty<string>());
-        string? key = path is null ? null : Refii.Entities.Engine_StaticTwins.ModelKey(path);
+        string? key = path is null ? null : Refii.Entities.Engine_StaticWorldRegistry.ModelKey(path);
         _modelKeys[modelHash] = key;
         return key;
     }
@@ -4448,138 +4219,120 @@ public partial class GameEntities : Node3D
     /// <summary>Bone-alignment reports emitted, capped so a busy region does not flood.</summary>
     private int _alignReports;
 
-    /// <summary>Drops nodes for entities the guest no longer reports.</summary>
-    private void Retire()
-    {
-        if (_nodes.Count == _seen.Count)
-        {
-            return;
-        }
-
-        // A dictionary cannot be edited while it is walked, so the addresses are collected
-        // first, into a reused list: this can run every frame.
-        _gone.Clear();
-        foreach (KeyValuePair<uint, MeshInstance3D> pair in _nodes)
-        {
-            if (!_seen.Contains(pair.Key))
-            {
-                _gone.Add(pair.Key);
-            }
-        }
-
-        foreach (uint address in _gone)
-        {
-            RetireAddress(address);
-        }
-    }
-
     /// <summary>
     /// Frees the node at <paramref name="address"/> and forgets everything kept for the entity
     /// that held it: it left the walk, or the guest made another entity there.
     /// </summary>
     private void RetireAddress(uint address)
     {
-        bool adoptedCorpse = TryAdoptRetiredCorpse(address);
-        if (!adoptedCorpse &&
-            _nodes.TryGetValue(address, out MeshInstance3D? node) &&
-            GodotObject.IsInstanceValid(node))
+        if (!_entities.Remove(address, out DynamicEntityRecord? rec))
+        {
+            Refii.Entities.Engine_HiddenClusters.Forget(address);
+            HostBridge.ForgetEntityTextureLayers(address);
+            _attachments.Forget(address);
+            return;
+        }
+
+        bool adoptedCorpse = TryAdoptRetiredCorpse(rec);
+        if (!adoptedCorpse && rec.Node is { } node && GodotObject.IsInstanceValid(node))
         {
             Refii.Entities.Engine_EntityAppearance.Forget(node);
             node.QueueFree();
         }
 
-        _nodes.Remove(address);
-        _nodeUid.Remove(address);
-        _seen.Remove(address);
-        _guestPlacements.Remove(address);
-        _lastLook.Remove(address);
-
-        // The rig goes with the node it hung under; leaving the entry behind would keep
-        // a freed skeleton reachable and pose it every frame.
-        _skeletons.Remove(address);
-        _lastModelHash.Remove(address);
-        _disarticulated.Remove(address);
-        _pendingCrumble.Remove(address);
-        _deadCorpseState.Remove(address);
-        _sawEtherealAlive.Remove(address);
-        if (_visibilitySlots.Remove(address, out int visSlot))
+        if (rec.MultiMesh is { } mm)
         {
-            Refii.Core.Engine_VisibilityOracle.Unregister(visSlot);
+            if (mm.InteriorNode is { } intNode && GodotObject.IsInstanceValid(intNode))
+            {
+                Refii.Lighting.Engine_ShadowReach.Release(intNode);
+                if (adoptedCorpse)
+                {
+                    intNode.QueueFree();
+                }
+            }
+            if (mm.InteriorOracleSlot >= 0)
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(mm.InteriorOracleSlot);
+                mm.InteriorOracleSlot = -1;
+            }
         }
-        _nonSkeletonVisAddrs.Remove(address);
-        _oracleShadowCulled.Remove(address);
-        _oracleMeshCulled.Remove(address);
-        _boneWriteAskedMs.Remove(address);
-        _lastLit.Remove(address);
-        _eyes.Remove(address);
-        _bodyAndEyes.Remove(address);
-        _clipAnimators.Remove(address);
-        _bodies.Remove(address);
-        _movers.Remove(address);
-        _written.Remove(address);
-        _compositeParts.Remove(address);
-        _compositeDisplacedMasks.Remove(address);
-        _partMorphs.Remove(address);
-        _textureLayers.Remove(address);
-        HostBridge.ForgetEntityTextureLayers(address);
-        _meshParts.Remove(address);
-        _multiMeshSplit.Remove(address);
-        _interiorMeshesPending.Remove(address);
-        _interiorNodes.Remove(address);
-        _nodeMesh.Remove(address);
-        _relit.Remove(address);
-        _attachments.Forget(address);
-        _followers.Remove(address);
-        _attachedStated.Remove(address);
-        _childFacts.Remove(address);
-        _justDetached.Remove(address);
 
-        // And the retry, which would otherwise keep asking the guest about an entity it
-        // no longer has — an address the guest has reused answers for something else.
-        _unrigged.Remove(address);
-        _awaitingRig.Remove(address);
-        _extentHeldStreak.Remove(address);
-        _drawRanges.Remove(address);
-        _entityLightZone.Remove(address);
-        _entityLayers.Remove(address);
+        if (rec.OracleSlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.Unregister(rec.OracleSlot);
+            rec.OracleSlot = -1;
+        }
+
+        if (rec.HasFlag(EntityStateFlags.OracleMeshCulled))
+        {
+            rec.SetFlag(EntityStateFlags.OracleMeshCulled, false);
+            if (OracleMeshCulledCount > 0) --OracleMeshCulledCount;
+        }
+        if (rec.HasFlag(EntityStateFlags.OracleShadowCulled))
+        {
+            rec.SetFlag(EntityStateFlags.OracleShadowCulled, false);
+            if (OracleShadowCulledCount > 0) --OracleShadowCulledCount;
+        }
+
+        DynamicEntityRecord.RemoveMover(_movers, rec);
+        DynamicEntityRecord.RemoveRigged(_rigged, rec);
+        DynamicEntityRecord.RemoveAnimating(_animating, rec);
+        DynamicEntityRecord.RemoveReblending(_reblending, rec);
+        DynamicEntityRecord.RemoveAttached(_attached, rec);
+        DynamicEntityRecord.RemoveDisarticulated(_disarticulatedList, rec);
+        DynamicEntityRecord.RemoveNonSkeletonVis(_nonSkeletonVisList, rec);
+        if (rec.HasFlag(EntityStateFlags.AwaitingRig))
+        {
+            rec.SetFlag(EntityStateFlags.AwaitingRig, false);
+            _awaitingRigList.Remove(rec);
+        }
+        if (rec.HasFlag(EntityStateFlags.Follower))
+        {
+            rec.SetFlag(EntityStateFlags.Follower, false);
+            _followers.Remove(rec);
+        }
+
+        Refii.Entities.Engine_HiddenClusters.Forget(address);
+        HostBridge.ForgetEntityTextureLayers(address);
+        _attachments.Forget(address);
+        rec.ClearDirtyAppearance();
     }
 
     private void ClearCorpseState()
     {
         _corpses.Clear();
-        _deadCorpseState.Clear();
-        _sawEtherealAlive.Clear();
-        _pendingCrumble.Clear();
+        foreach (DynamicEntityRecord rec in _entities.Values)
+        {
+            rec.Corpse = null;
+            rec.PendingCrumble = null;
+            rec.SetFlag(EntityStateFlags.SawEtherealAlive, false);
+        }
     }
 
     private Vector3 CurrentEyePosition() =>
         _poseViewCount > 0 ? _poseViews[0].Eye : (HeroPosition ?? Vector3.Zero);
 
-    private void ObserveCorpseLiveness(in HostBridge.GuestEntity entity, float walkDelta)
+    private void ObserveCorpseLiveness(DynamicEntityRecord rec, in HostBridge.GuestEntity entity, float walkDelta)
     {
         if (!entity.Appearance.IsDeadCreature)
         {
             if (Refii.Entities.Engine_CorpsePolicy.IsEtherealAppearance(entity.Appearance))
             {
-                _sawEtherealAlive.Add(entity.Address);
+                rec.SetFlag(EntityStateFlags.SawEtherealAlive, true);
             }
             else if (Refii.Entities.Engine_CorpsePolicy.IsSolidLivingAppearance(entity.Appearance))
             {
-                _sawEtherealAlive.Remove(entity.Address);
+                rec.SetFlag(EntityStateFlags.SawEtherealAlive, false);
             }
-            _deadCorpseState.Remove(entity.Address);
+            rec.Corpse = null;
             return;
         }
 
-        if (!_deadCorpseState.TryGetValue(entity.Address, out DeadCorpseTrack? track))
+        DynamicEntityRecord.CorpseData track = rec.Corpse ??= new DynamicEntityRecord.CorpseData
         {
-            track = new DeadCorpseTrack
-            {
-                RecordHash = entity.RecordHash,
-            };
-            _deadCorpseState[entity.Address] = track;
-        }
-        else if (track.RecordHash != entity.RecordHash)
+            RecordHash = entity.RecordHash,
+        };
+        if (track.RecordHash != entity.RecordHash)
         {
             track.RecordHash = entity.RecordHash;
             track.ModelPath = null;
@@ -4596,7 +4349,7 @@ public partial class GameEntities : Node3D
                 string? resolved = entity.ModelHash != 0u
                     ? Refii.Level.Engine_PropModelIndex.Resolve(entity.ModelHash, System.Array.Empty<string>())
                     : null;
-                if (string.IsNullOrEmpty(resolved) && _nodeMesh.TryGetValue(entity.Address, out Mesh? existingMesh))
+                if (string.IsNullOrEmpty(resolved) && rec.NodeMesh is { } existingMesh)
                 {
                     resolved = FirstExcludedCompositeModelPath(existingMesh);
                 }
@@ -4641,18 +4394,19 @@ public partial class GameEntities : Node3D
     }
 
     private HostBridge.EntityAppearance ResolveEffectiveAppearance(
+        DynamicEntityRecord rec,
         in HostBridge.GuestEntity entity,
         Refii.Core.Engine_TitleGame title,
-        out DeadCorpseTrack? corpseTrack)
+        out DynamicEntityRecord.CorpseData? corpseTrack)
     {
         corpseTrack = null;
         if (!Refii.Entities.Engine_CorpsePolicy.Enabled ||
             !entity.Appearance.IsDeadCreature ||
             IsPrincipal(entity.Address) ||
             entity.Address == title.CompanionEntityAddress ||
-            _sawEtherealAlive.Contains(entity.Address) ||
-            (!_skeletons.ContainsKey(entity.Address) && !_awaitingRig.ContainsKey(entity.Address)) ||
-            !_deadCorpseState.TryGetValue(entity.Address, out DeadCorpseTrack? track) ||
+            rec.HasFlag(EntityStateFlags.SawEtherealAlive) ||
+            (rec.Skeleton is null && !rec.HasFlag(EntityStateFlags.AwaitingRig)) ||
+            rec.Corpse is not { } track ||
             !track.SawVisibleWhileDead ||
             track.DeathMode == Refii.Entities.Engine_CorpsePolicy.CorpseDeathMode.Excluded ||
             (!track.ClassifiedFromGdb && Refii.Entities.Engine_CorpsePolicy.HasExcludedName(track.ModelPath)) ||
@@ -4660,7 +4414,7 @@ public partial class GameEntities : Node3D
                 track.DeathMode,
                 track.SawPosedWhileDead,
                 track.SawRagdollWhileDead,
-                track.SawDisarticulatedWhileDead || _disarticulated.ContainsKey(entity.Address),
+                track.SawDisarticulatedWhileDead || rec.Disarticulated is not null,
                 track.SawCollapsedPoseWhileDead))
         {
             return entity.Appearance;
@@ -4708,7 +4462,7 @@ public partial class GameEntities : Node3D
     }
 
     private void TryCapturePendingCrumble(
-        uint address,
+        DynamicEntityRecord rec,
         ulong uniqueId,
         uint sourceModelHash,
         uint targetModelHash,
@@ -4717,7 +4471,7 @@ public partial class GameEntities : Node3D
         Vector3 inheritedVelocity)
     {
         liveRig.CaptureWorldBones(captureWorld, _capturedBonesScratch);
-        var pending = new PendingCrumble
+        var pending = new DynamicEntityRecord.PendingCrumbleState
         {
             UniqueId = uniqueId,
             SourceModelHash = sourceModelHash,
@@ -4730,23 +4484,23 @@ public partial class GameEntities : Node3D
             pending.Bones[boneName] = xform;
         }
 
-        _pendingCrumble[address] = pending;
+        rec.PendingCrumble = pending;
     }
 
     private void TryStartPendingCrumble(
-        uint address,
+        DynamicEntityRecord rec,
         MeshInstance3D node,
         Mesh mesh,
         Transform3D toWorld,
         uint modelHash,
         ulong uniqueId)
     {
-        if (!_pendingCrumble.TryGetValue(address, out PendingCrumble? pending))
+        if (rec.PendingCrumble is not { } pending)
         {
             return;
         }
 
-        _pendingCrumble.Remove(address);
+        rec.PendingCrumble = null;
         if (pending.UniqueId != 0ul && uniqueId != 0ul && pending.UniqueId != uniqueId)
         {
             return;
@@ -4762,7 +4516,7 @@ public partial class GameEntities : Node3D
                 Refii.Level.Engine_PropModelIndex.Resolve(modelHash, System.Array.Empty<string>()),
                 crumbleRig.Parents,
                 profile.IsRigidPieceMesh) ||
-            !_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? crumbledRig))
+            rec.Skeleton is not { } crumbledRig)
         {
             return;
         }
@@ -4784,13 +4538,13 @@ public partial class GameEntities : Node3D
             crumbledRig.Parents,
             pending.Bones,
             pending.InheritedVelocity,
-            address ^ (uint)uniqueId,
+            rec.Address ^ (uint)uniqueId,
             profile.Pieces);
         crumbledRig.ApplyModelSpacePoses(shatter.ModelPoses);
-        _extentHeldStreak.Remove(address);
+        rec.ExtentHeldStreak = 0;
         Refii.Entities.Engine_CorpseManager.SyncDisarticulatedBounds(node, shatter, entityWorld, force: true);
-        _disarticulated[address] = shatter;
-        if (_deadCorpseState.TryGetValue(address, out DeadCorpseTrack? deadTrack))
+        SetDisarticulated(rec, shatter);
+        if (rec.Corpse is { } deadTrack)
         {
             deadTrack.SawDisarticulatedWhileDead = true;
             deadTrack.SawPosedWhileDead = true;
@@ -4798,6 +4552,7 @@ public partial class GameEntities : Node3D
     }
 
     private bool TryAutoStartRigidPieceCrumble(
+        DynamicEntityRecord rec,
         in HostBridge.GuestEntity entity,
         MeshInstance3D node,
         Mesh mesh,
@@ -4836,10 +4591,10 @@ public partial class GameEntities : Node3D
             ComputeInheritedVelocity(in entity),
             entity.Address ^ (uint)entity.UniqueId,
             profile.Pieces);
-        _extentHeldStreak.Remove(entity.Address);
+        rec.ExtentHeldStreak = 0;
         Refii.Entities.Engine_CorpseManager.SyncDisarticulatedBounds(node, shatter, entityWorld, force: true);
-        _disarticulated[entity.Address] = shatter;
-        if (_deadCorpseState.TryGetValue(entity.Address, out DeadCorpseTrack? deadTrack))
+        SetDisarticulated(rec, shatter);
+        if (rec.Corpse is { } deadTrack)
         {
             deadTrack.SawDisarticulatedWhileDead = true;
             deadTrack.SawPosedWhileDead = true;
@@ -4847,29 +4602,29 @@ public partial class GameEntities : Node3D
         return true;
     }
 
-    private bool TryAdoptRetiredCorpse(uint address)
+    private bool TryAdoptRetiredCorpse(DynamicEntityRecord rec)
     {
         if (_shuttingDown ||
             !Refii.Entities.Engine_CorpsePolicy.Enabled ||
             (HostBridge.IsInGame && !HostBridge.WorldIsActive()) ||
-            !_deadCorpseState.TryGetValue(address, out DeadCorpseTrack? track) ||
-            !_nodes.TryGetValue(address, out MeshInstance3D? node) ||
+            rec.Corpse is not { } track ||
+            rec.Node is not { } node ||
             !GodotObject.IsInstanceValid(node))
         {
             return false;
         }
 
-        bool hasSkeleton = _skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig) &&
+        bool hasSkeleton = rec.Skeleton is { } rig &&
             GodotObject.IsInstanceValid(rig.Node);
-        _disarticulated.TryGetValue(address, out Refii.Physics.Engine_DisarticulatedRig? shatter);
+        Refii.Physics.Engine_DisarticulatedRig? shatter = rec.Disarticulated;
 
         var candidate = new Refii.Entities.Engine_CorpsePolicy.CorpseCandidate(
             IsDeadCreature: true,
             HasSkeleton: hasSkeleton,
             SawVisibleWhileDead: track.SawVisibleWhileDead,
-            SawEtherealWhileAlive: _sawEtherealAlive.Contains(address),
-            IsPrincipal: IsPrincipal(address),
-            IsCompanion: address == Refii.Core.Engine_TitleGame.Active.CompanionEntityAddress,
+            SawEtherealWhileAlive: rec.HasFlag(EntityStateFlags.SawEtherealAlive),
+            IsPrincipal: IsPrincipal(rec.Address),
+            IsCompanion: rec.Address == Refii.Core.Engine_TitleGame.Active.CompanionEntityAddress,
             RecordHash: track.RecordHash,
             ModelPath: track.ModelPath,
             DeathMode: track.DeathMode,
@@ -4884,12 +4639,9 @@ public partial class GameEntities : Node3D
             return false;
         }
 
-        _corpses.Adopt(node, rig, shatter, track.LastDeadLook, track.DeathAge);
+        _corpses.Adopt(node, rec.Skeleton, shatter, track.LastDeadLook, track.DeathAge);
         return true;
     }
-
-    /// <summary>The unique id of the entity each node was built for (entity+0x14).</summary>
-    private readonly Dictionary<uint, ulong> _nodeUid = new();
 
     /// <summary>Addresses the guest recycled under a drawn node, run total.</summary>
     public static long RecycledAddresses;
@@ -4898,7 +4650,7 @@ public partial class GameEntities : Node3D
 
     private const string InteriorChildName = "Interior";
 
-    /// <summary>Scratch for <see cref="Retire"/> — reused, for the reason stated there.</summary>
+    /// <summary>Scratch for <see cref="EntityDeltaKind.ResyncDone"/> cleanup.</summary>
     private readonly List<uint> _gone = new();
 
     private int _withModel;
@@ -4992,166 +4744,153 @@ public partial class GameEntities : Node3D
     /// entity actually carries eyes; a static prop with no eye component keeps its empty array
     /// for the life of its unique id.
     /// </summary>
-    private uint[] EyesOf(uint address, ulong uniqueId)
+    private uint[] EyesOf(DynamicEntityRecord rec)
     {
-        if (_eyes.TryGetValue(address, out (ulong UniqueId, uint[] Parts) known) &&
-            known.UniqueId == uniqueId &&
-            (known.Parts.Length == 0 || !Due(address, ReconcileTicks)))
+        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
+        if (comp.Eyes is not null &&
+            comp.EyesUid == rec.UniqueId &&
+            (rec.DirtyMask & HostBridge.AppearanceDirtyMask.MorphParts) == 0 &&
+            rec.MorphPartsGen != HostBridge.StatedUnchangedSentinel &&
+            (comp.Eyes.Length == 0 || !Due(rec.Address, ReconcileTicks)))
         {
-            return known.Parts;
+            return comp.Eyes;
         }
 
-        uint[] eyes = HostBridge.GetEntityMorphParts(address, out _);
-        _eyes[address] = (uniqueId, eyes);
-        return eyes;
+        if (HostBridge.TryGetEntityMorphPartsIfChanged(
+                rec.Address, rec.MorphPartsGen, out uint newGen, out uint[] eyes, out _, out _))
+        {
+            comp.Eyes = eyes;
+            comp.EyesUid = rec.UniqueId;
+            rec.MorphPartsGen = newGen;
+        }
+
+        rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.MorphParts;
+        return comp.Eyes ?? System.Array.Empty<uint>();
     }
 
-    private readonly Dictionary<uint, (ulong UniqueId, uint[] Parts)> _eyes = new();
-
-    /// <summary>
-    /// The body hash followed by <see cref="EyesOf"/>'s, as one part list.
-    /// </summary>
-    /// <remarks>
-    /// Cached per entity to avoid a per-frame allocation. `EyesOf` hands back the same instance
-    /// between reconciles, so eye-array identity plus the model hash is the whole change test.
-    /// </remarks>
-    private uint[] BodyAndEyes(uint address, uint modelHash, uint[] eyes)
+    private static uint[] BodyAndEyes(DynamicEntityRecord rec, uint modelHash, uint[] eyes)
     {
-        if (_bodyAndEyes.TryGetValue(address, out (uint Model, uint[] Eyes, uint[] Parts) known) &&
-            known.Model == modelHash && ReferenceEquals(known.Eyes, eyes))
+        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
+        if (comp.BodyAndEyes is not null &&
+            comp.BodyAndEyesModel == modelHash &&
+            ReferenceEquals(comp.BodyAndEyesEyes, eyes))
         {
-            return known.Parts;
+            return comp.BodyAndEyes;
         }
 
         var parts = new uint[eyes.Length + 1];
         parts[0] = modelHash;
         eyes.CopyTo(parts, 1);
-        _bodyAndEyes[address] = (modelHash, eyes, parts);
+        comp.BodyAndEyesModel = modelHash;
+        comp.BodyAndEyesEyes = eyes;
+        comp.BodyAndEyes = parts;
         return parts;
     }
 
-    private readonly Dictionary<uint, (uint Model, uint[] Eyes, uint[] Parts)> _bodyAndEyes = new();
-
-    private Mesh? ResolveComposite(uint address, out bool hasParts)
+    private Mesh? ResolveComposite(DynamicEntityRecord rec, out bool hasParts)
     {
-        // The part list is re-read on the reconcile cadence, as the eyes are.
-        uint[] parts;
+        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
         int built = 0;
-        if (!Due(address, ReconcileTicks) && _compositeParts.TryGetValue(address, out uint[]? knownParts))
+        bool force = rec.Address == _morphPreviewHero;
+        if (comp.Parts is null ||
+            force ||
+            (rec.DirtyMask & HostBridge.AppearanceDirtyMask.MorphParts) != 0)
         {
-            parts = knownParts;
-        }
-        else
-        {
-            parts = HostBridge.GetEntityMorphParts(address, out built, out ulong displacedMask);
-            _compositeParts[address] = parts;
-            _compositeDisplacedMasks[address] = displacedMask;
+            uint knownGen = force ? HostBridge.StatedUnchangedSentinel : rec.MorphPartsGen;
+            if (HostBridge.TryGetEntityMorphPartsIfChanged(
+                    rec.Address, knownGen, out uint newGen, out uint[] parts, out built, out ulong displacedMask))
+            {
+                comp.Parts = parts;
+                comp.DisplacedMask = displacedMask;
+                rec.MorphPartsGen = newGen;
+            }
+            rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.MorphParts;
         }
 
-        if (parts.Length == 0)
+        uint[] resolvedParts = comp.Parts ?? System.Array.Empty<uint>();
+        if (resolvedParts.Length == 0)
         {
             hasParts = false;
             return null;
         }
 
+        rec.SetFlag(EntityStateFlags.Composite, true);
         hasParts = true;
         _builtParts += built;
-        return ComposeParts(parts, TextureLayersOf(address), PartMorphsOf(address),
-            address == _principals.One ? Engine_TitleGame.Active.ManualTan(1) :
-            address == _principals.Two ? Engine_TitleGame.Active.ManualTan(2) : 0.5f) ??
-            _nodeMesh.GetValueOrDefault(address);
+        return ComposeParts(resolvedParts, TextureLayersOf(rec), PartMorphsOf(rec),
+            rec.Address == _principals.One ? Engine_TitleGame.Active.ManualTan(1) :
+            rec.Address == _principals.Two ? Engine_TitleGame.Active.ManualTan(2) : 0.5f) ??
+            rec.NodeMesh;
     }
 
-    /// <summary>
-    /// The entity's morphed parts as the guest stated them (<c>sub_82A48B90</c>), re-read on the
-    /// reconcile cadence; the same array is handed back until the statement moves.
-    /// </summary>
-    private HostBridge.GuestPartMorph[] PartMorphsOf(uint address)
+    private HostBridge.GuestPartMorph[] PartMorphsOf(DynamicEntityRecord rec)
     {
-        if (address != _morphPreviewHero && !Due(address, ReconcileTicks) &&
-            _partMorphs.TryGetValue(address, out (uint Generation, HostBridge.GuestPartMorph[] Parts) known))
+        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
+        bool force = rec.Address == _morphPreviewHero;
+        if (!force &&
+            (rec.DirtyMask & HostBridge.AppearanceDirtyMask.PartMorphs) == 0 &&
+            rec.PartMorphsGen != HostBridge.StatedUnchangedSentinel)
         {
-            return known.Parts;
+            return comp.PartMorphs;
         }
 
-        bool cached = _partMorphs.TryGetValue(address, out known);
-        HostBridge.GuestPartMorph[] parts = HostBridge.GetEntityPartMorphs(address, out uint generation,
-            cached ? known.Generation : null, cached ? known.Parts : null);
-        if (_partMorphs.TryGetValue(address, out known) && known.Generation == generation &&
-            known.Parts.Length == parts.Length)
+        uint? knownGen = !force && rec.PartMorphsGen != HostBridge.StatedUnchangedSentinel ? rec.PartMorphsGen : null;
+        HostBridge.GuestPartMorph[] parts = HostBridge.GetEntityPartMorphs(
+            rec.Address, out uint generation, knownGen, comp.PartMorphs);
+        if (rec.PartMorphsGen != generation || comp.PartMorphs.Length != parts.Length)
         {
-            return known.Parts;
+            rec.PartMorphsGen = generation;
+            comp.PartMorphs = parts;
         }
-
-        _partMorphs[address] = (generation, parts);
-        return parts;
+        rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.PartMorphs;
+        return comp.PartMorphs;
     }
-
-    private readonly Dictionary<uint, (uint Generation, HostBridge.GuestPartMorph[] Parts)> _partMorphs = new();
 
     private uint _morphPreviewHero;
     private int _morphPreviewGeneration;
     private int _morphPreviewUntilTick;
 
-    /// <summary>
-    /// The texture composites the guest states for the entity (<c>sub_825B38B0</c>), re-read on
-    /// the reconcile cadence; the same array is handed back until the statement moves.
-    /// </summary>
-    private HostBridge.GuestTextureComposite[] TextureLayersOf(uint address)
+    private HostBridge.GuestTextureComposite[] TextureLayersOf(DynamicEntityRecord rec)
     {
-        if (address != _morphPreviewHero && !Due(address, ReconcileTicks) &&
-            _textureLayers.TryGetValue(address, out (uint Generation, HostBridge.GuestTextureComposite[] Composites) known))
+        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
+        bool force = rec.Address == _morphPreviewHero;
+        if (!force &&
+            (rec.DirtyMask & HostBridge.AppearanceDirtyMask.TextureLayers) == 0 &&
+            rec.TextureLayersGen != HostBridge.StatedUnchangedSentinel)
         {
-            return known.Composites;
+            return comp.TextureLayers;
         }
 
         HostBridge.GuestTextureComposite[] composites =
-            HostBridge.GetEntityTextureLayers(address, out uint generation);
-        if (_textureLayers.TryGetValue(address, out known) && known.Generation == generation &&
-            known.Composites.Length == composites.Length)
+            HostBridge.GetEntityTextureLayers(rec.Address, out uint generation);
+        if (rec.TextureLayersGen != generation || comp.TextureLayers.Length != composites.Length)
         {
-            return known.Composites;
+            rec.TextureLayersGen = generation;
+            comp.TextureLayers = composites;
         }
-
-        _textureLayers[address] = (generation, composites);
-        return composites;
+        rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.TextureLayers;
+        return comp.TextureLayers;
     }
-
-    private readonly Dictionary<uint, (uint Generation, HostBridge.GuestTextureComposite[] Composites)> _textureLayers = new();
 
     /// <summary>Composites built with at least one morphed part; run total.</summary>
     private int _compositesMorphed;
 
-    /// <summary>
-    /// The assembled mesh for a multi-mesh appearance component (id 5), or null.
-    /// </summary>
-    /// <remarks>
-    /// Same assembly as a composite character and deliberately so — both are "N models drawn as
-    /// one entity", and the cache keys on the part list, so a street of identical townhouses
-    /// shares a single built mesh. What differs is only where the hashes come from.
-    ///
-    /// When a building carries both exterior and interior mesh records (<c>GetEntityInteriorMeshes</c>,
-    /// <c>sub_828F9BA0</c> / <c>sub_828F9F90</c>), the exterior parts are composed onto the
-    /// primary node (outdoor layer 1) and the interior parts onto the <see cref="InteriorChildName"/>
-    /// child node (<see cref="Refii.Lighting.Engine_LightZones.IndoorMask"/>), so outdoor lights
-    /// illuminate building facades and indoor lights never bleed through exterior walls.
-    /// </remarks>
-    private Mesh? ResolveMultiMesh(uint address, out bool hasParts)
+    private Mesh? ResolveMultiMesh(DynamicEntityRecord rec, out bool hasParts)
     {
+        DynamicEntityRecord.MultiMeshData mm = rec.GetOrCreateMultiMesh();
         uint[] extParts;
         uint[] intParts;
         int total = 0;
-        if (!Due(address, ReconcileTicks) && _multiMeshSplit.TryGetValue(address, out (uint[] Exterior, uint[] Interior) known))
+        if (mm.HasSplit && !Due(rec.Address, ReconcileTicks))
         {
-            extParts = known.Exterior;
-            intParts = known.Interior;
-            // The records the last refresh stated, so the census counts cached frames too.
+            extParts = mm.ExteriorParts;
+            intParts = mm.InteriorParts;
             total = extParts.Length + intParts.Length;
         }
         else
         {
-            uint[] parts = HostBridge.GetEntityMeshParts(address, out total);
-            uint[] interiors = parts.Length > 0 ? HostBridge.GetEntityInteriorMeshes(address) : System.Array.Empty<uint>();
+            uint[] parts = HostBridge.GetEntityMeshParts(rec.Address, out total);
+            uint[] interiors = parts.Length > 0 ? HostBridge.GetEntityInteriorMeshes(rec.Address) : System.Array.Empty<uint>();
             if (interiors.Length == 0)
             {
                 extParts = parts;
@@ -5176,13 +4915,15 @@ public partial class GameEntities : Node3D
                 extParts = extList.ToArray();
                 intParts = intList.ToArray();
             }
-            _meshParts[address] = parts;
-            _multiMeshSplit[address] = (extParts, intParts);
+            mm.MeshParts = parts;
+            mm.ExteriorParts = extParts;
+            mm.InteriorParts = intParts;
+            mm.HasSplit = true;
         }
 
         if (extParts.Length == 0 && intParts.Length == 0)
         {
-            _interiorMeshesPending.Remove(address);
+            mm.InteriorPending = null;
             hasParts = false;
             return null;
         }
@@ -5192,14 +4933,14 @@ public partial class GameEntities : Node3D
 
         if (extParts.Length == 0)
         {
-            _interiorMeshesPending.Remove(address);
+            mm.InteriorPending = null;
             return ComposeParts(intParts);
         }
 
         Mesh? extMesh = ComposeParts(extParts);
         if (intParts.Length == 0)
         {
-            _interiorMeshesPending.Remove(address);
+            mm.InteriorPending = null;
             return extMesh;
         }
 
@@ -5209,28 +4950,35 @@ public partial class GameEntities : Node3D
             return null;
         }
 
-        _interiorMeshesPending[address] = intMesh;
+        mm.InteriorPending = intMesh;
         return extMesh;
     }
 
-    private readonly Dictionary<uint, (uint[] Exterior, uint[] Interior)> _multiMeshSplit = new();
-    private readonly Dictionary<uint, Mesh> _interiorMeshesPending = new();
-    private readonly Dictionary<uint, MeshInstance3D> _interiorNodes = new();
-
-    private void SyncInteriorMesh(in HostBridge.GuestEntity entity, MeshInstance3D node)
+    private void SyncInteriorMesh(DynamicEntityRecord rec, in HostBridge.GuestEntity entity, MeshInstance3D node)
     {
-        if (!_interiorMeshesPending.TryGetValue(entity.Address, out Mesh? intMesh))
+        DynamicEntityRecord.MultiMeshData? mm = rec.MultiMesh;
+        Mesh? intMesh = mm?.InteriorPending;
+        if (mm is null || intMesh is null)
         {
-            if (_interiorNodes.Remove(entity.Address, out MeshInstance3D? stale) && GodotObject.IsInstanceValid(stale))
+            if (mm is not null)
             {
-                Refii.Lighting.Engine_ShadowReach.Release(stale);
-                stale.QueueFree();
+                if (mm.InteriorOracleSlot >= 0)
+                {
+                    Refii.Core.Engine_VisibilityOracle.Unregister(mm.InteriorOracleSlot);
+                    mm.InteriorOracleSlot = -1;
+                }
+                if (mm.InteriorNode is { } stale && GodotObject.IsInstanceValid(stale))
+                {
+                    Refii.Lighting.Engine_ShadowReach.Release(stale);
+                    stale.QueueFree();
+                }
+                mm.InteriorNode = null;
             }
             return;
         }
 
-        uint intLayers = InteriorEntityLayers(entity);
-        if (!_interiorNodes.TryGetValue(entity.Address, out MeshInstance3D? intNode) || !GodotObject.IsInstanceValid(intNode))
+        uint intLayers = InteriorEntityLayers(rec, in entity);
+        if (mm.InteriorNode is not { } intNode || !GodotObject.IsInstanceValid(intNode))
         {
             intNode = new MeshInstance3D
             {
@@ -5240,12 +4988,28 @@ public partial class GameEntities : Node3D
                 GIMode = GeometryInstance3D.GIModeEnum.Dynamic,
             };
             node.AddChild(intNode);
-            _interiorNodes[entity.Address] = intNode;
+            mm.InteriorNode = intNode;
             LightEntity(intNode);
             Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(intNode, intMesh);
             Refii.Lighting.Engine_ShadowReach.Adopt(intNode);
             Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
             Refii.Entities.Engine_ShadowProxy.Sync(intNode);
+
+            if (mm.InteriorOracleSlot < 0 && !IsPrincipal(entity.Address))
+            {
+                Transform3D worldXform = node.IsInsideTree() ? node.GlobalTransform : node.Transform;
+                Aabb wb = worldXform * intMesh.GetAabb();
+                float maxExt = System.MathF.Max(wb.Size.X, System.MathF.Max(wb.Size.Y, wb.Size.Z));
+                if (float.IsFinite(maxExt) && maxExt >= Refii.Level.Engine_StaticHiZCuller.MinCullableExtentMetres)
+                {
+                    mm.InteriorOracleSlot = Refii.Core.Engine_VisibilityOracle.Register(
+                        Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop,
+                        wb.GetCenter(),
+                        wb.Size * 0.5f,
+                        nearGuardMetres: 0.25f,
+                        farDistanceMetres: 10_000.0f);
+                }
+            }
             return;
         }
 
@@ -5265,22 +5029,21 @@ public partial class GameEntities : Node3D
             Refii.Lighting.Engine_ShadowReach.Adopt(intNode);
             Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
             Refii.Entities.Engine_ShadowProxy.Sync(intNode);
+            if (mm.InteriorOracleSlot >= 0)
+            {
+                Transform3D worldXform = intNode.IsInsideTree() ? intNode.GlobalTransform : node.Transform;
+                Aabb wb = worldXform * intMesh.GetAabb();
+                Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                    mm.InteriorOracleSlot, wb.GetCenter(), wb.Size * 0.5f, 0.25f);
+            }
         }
-        else if (Due(entity.Address, ReconcileTicks))
+        else if ((rec.DirtyMask & HostBridge.AppearanceDirtyMask.PartHides) != 0)
         {
             Refii.Entities.Engine_HiddenClusters.Apply(intNode, entity.Address);
             Refii.Entities.Engine_ShadowProxy.SyncHidden(intNode);
         }
     }
 
-    /// <summary>Morph part lists per entity, re-read on the reconcile cadence.</summary>
-    private readonly Dictionary<uint, uint[]> _compositeParts = new();
-    private readonly Dictionary<uint, ulong> _compositeDisplacedMasks = new();
-
-    /// <summary>Entities with no model, no composite parts and no mesh records, by unique id. See the walk.</summary>
-    private readonly Dictionary<uint, ulong> _nothingToDraw = new();
-
-    /// <summary>Prologues answered from <see cref="_nothingToDraw"/> this walk.</summary>
     private int _prologueSkipped;
 
     private System.Func<HostBridge.GuestEntity, Transform3D>? _entityRecipeTransform;
@@ -5290,9 +5053,6 @@ public partial class GameEntities : Node3D
 
     private int _unchangedSkipped;
     private static long _unchangedSkippedTotal;
-
-    /// <summary>The mesh this feed last assigned to each entity's node.</summary>
-    private readonly Dictionary<uint, Mesh?> _nodeMesh = new();
 
     /// <summary>Never fewer than this many a frame, however slow they turn out to be.</summary>
     private const int MinCreationsPerFrame = 8;
@@ -5315,9 +5075,10 @@ public partial class GameEntities : Node3D
     /// <summary>Re-evaluates visibility ranges across unrigged dressing entity nodes.</summary>
     public void UpdateAllVisibilityRanges()
     {
-        foreach (uint addr in _unrigged)
+        foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            if (_nodes.TryGetValue(addr, out MeshInstance3D? node) && GodotObject.IsInstanceValid(node) && node.Mesh is not null)
+            if (rec.HasFlag(EntityStateFlags.Unrigged) &&
+                rec.Node is { } node && GodotObject.IsInstanceValid(node) && node.Mesh is not null)
             {
                 Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, node.Mesh);
             }
@@ -5353,10 +5114,6 @@ public partial class GameEntities : Node3D
     private static readonly StringName MetaEntityUniqueId = "entity_unique_id";
     private static readonly StringName MetaEntityRecord = "entity_record";
     private static readonly StringName MetaEntityModel = "entity_model";
-
-    /// <summary>Entities lit from the probe field at least once; the rest is the reconcile cadence.</summary>
-    private readonly HashSet<uint> _relit = new();
-    private readonly Dictionary<uint, uint[]> _meshParts = new();
 
     /// <summary>Built meshes by the part list's FNV-1a hash, so the path resolve and join run once per list.</summary>
     private readonly Dictionary<ulong, Mesh?> _composedBySignature = new();
@@ -5403,6 +5160,7 @@ public partial class GameEntities : Node3D
                     layerHash = (layerHash ^ (layer.HasTint ? layer.Tint : 0u)) * 1099511628211UL;
                     layerHash = (layerHash ^ System.BitConverter.SingleToUInt32Bits(layer.Brightness)) * 1099511628211UL;
                     layerHash = (layerHash ^ layer.Bump) * 1099511628211UL;
+                    layerHash = (layerHash ^ layer.Spec) * 1099511628211UL;
                 }
             }
 
@@ -5867,21 +5625,16 @@ public partial class GameEntities : Node3D
     /// is only ever larger than what Godot would have assumed — a custom box that was too small
     /// would cull MORE, so the margin matters.
     /// </summary>
-    private void StateVisibleExtent(uint address, MeshInstance3D node, Refii.Entities.Engine_EntitySkeleton rig)
+    private void StateVisibleExtent(DynamicEntityRecord rec, MeshInstance3D node, Refii.Entities.Engine_EntitySkeleton rig)
     {
-        // Disarticulated bone piles maintain exact capsule-endpoint bounds via
-        // Engine_CorpseManager.SyncDisarticulatedBounds; do not overwrite them on the standing-rig cadence.
-        if (_disarticulated.ContainsKey(address))
+        if (rec.Disarticulated is not null)
         {
             return;
         }
 
-        // Not every frame. The box only has to bound the pose, not track it, and re-stating it
-        // per character per frame is work the renderer does not need. Once a rig's stated box
-        // has enclosed two consecutive checks without overflowing, its restate cadence drops tenfold.
-        int streak = _extentHeldStreak.GetValueOrDefault(address);
+        int streak = rec.ExtentHeldStreak;
         int cadence = VisibleExtentCadence(streak, Refii.Entities.Engine_EntityHighlight.IsLit(node));
-        if (!Due(address, cadence) || Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
+        if (!Due(rec.Address, cadence) || Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
         {
             return;
         }
@@ -5891,41 +5644,28 @@ public partial class GameEntities : Node3D
 
         if (!box.Position.IsFinite() || !box.Size.IsFinite() || box.Size.Length() < 1e-3f)
         {
-            return;  // a torn pose is one bad frame; do not bake it into the culling box
+            return;
         }
 
-        // Counted so the next run says whether this was the fault: a live cloud that fits inside
-        // the mesh box means the renderer was never culling wrongly and the vanishing is
-        // something else.
         if (!mesh.GetAabb().Encloses(live))
         {
             ++_extentOverflow;
         }
 
-        // HOLD THE BOX WHILE IT STILL BOUNDS THE POSE. Godot queues a full instance update on
-        // every custom-AABB write, changed or not, and on a caster that marks every paired
-        // light's shadow dirty — so a restate on the proxy re-rendered every lantern map the
-        // character stood in; spread over a crowd, that is a restate in every lamp's pool on
-        // nearly every display frame. The recomputed box
-        // differs by millimetres from the last one, so it is written only when the pose has
-        // grown out of the stated box or shrunk well inside it; the stated box carries a
-        // hysteresis margin so the next restates fit. A larger culling box costs nothing seen.
         Aabb held = node.CustomAabb;
         if (held.Size.Length() > 1e-3f && held.Encloses(box) && box.Volume >= held.Volume * ExtentShrinkAt)
         {
             ++_extentHeld;
-            _extentHeldStreak[address] = streak + 1;
+            rec.ExtentHeldStreak = streak + 1;
             return;
         }
 
-        _extentHeldStreak[address] = 0;
+        rec.ExtentHeldStreak = 0;
         Aabb stated = box.Grow(ExtentHysteresis);
         ++_extentStated;
         Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.EntityExtent);
         node.CustomAabb = stated;
 
-        // The proxy too: without a stated box Godot rebuilds its bounds from the bones on every
-        // guest-rate write and re-pairs it against every light it moves across.
         if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
         {
             Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.EntityExtent);
@@ -5934,7 +5674,6 @@ public partial class GameEntities : Node3D
         Refii.Entities.Engine_EntityHighlight.SyncBounds(node, stated);
     }
 
-    private readonly Dictionary<uint, int> _extentHeldStreak = new();
     private const int ExtentSettledRestateTicks = 300;
 
     /// <summary>Restates answered by the box already stated; see StateVisibleExtent.</summary>
@@ -5990,16 +5729,18 @@ public partial class GameEntities : Node3D
     /// `Carry_SheathWeaponFront_DummyObject` sits at y=+0.1116 and `...Back...` at y=-0.1023 on
     /// the same spine bone. In mesh space that is <c>M(0,1,0) = (0, 0, -1)</c>.
     /// </summary>
-    private void SampleFacing(uint address, MeshInstance3D node, Quaternion rotation)
+    private void SampleFacing(DynamicEntityRecord rec, MeshInstance3D node, Quaternion rotation)
     {
         Vector3 here = node.Transform.Origin;
-        if (!_lastPosition.TryGetValue(address, out Vector3 last))
+        if (!rec.HasLastObservedPosition)
         {
-            _lastPosition[address] = here;
+            rec.LastObservedPosition = here;
+            rec.HasLastObservedPosition = true;
             return;
         }
 
-        _lastPosition[address] = here;
+        Vector3 last = rec.LastObservedPosition;
+        rec.LastObservedPosition = here;
 
         // DID THIS ENTITY TELEPORT? The measurement that separates a torn read from a rate.
         //
@@ -6107,7 +5848,7 @@ public partial class GameEntities : Node3D
             float length = Mathf.Sqrt((rotation.X * rotation.X) + (rotation.Y * rotation.Y) +
                 (rotation.Z * rotation.Z) + (rotation.W * rotation.W));
 
-            GD.Print($"    [facing] 0x{address:X8} travel={travelYaw,7:0.#}°  " +
+            GD.Print($"    [facing] 0x{rec.Address:X8} travel={travelYaw,7:0.#}°  " +
                 $"facing={facingYaw,7:0.#}°  diff={degrees,7:0.#}°  " +
                 $"q=({rotation.X:0.###},{rotation.Y:0.###},{rotation.Z:0.###},{rotation.W:0.###}) " +
                 $"|q|={length:0.###}  " +
@@ -6144,27 +5885,17 @@ public partial class GameEntities : Node3D
 
 
 
-    /// <summary>The transform last written to each entity's node, with the node it went to.</summary>
-    private readonly Dictionary<uint, (MeshInstance3D Node, Transform3D Drawn)> _written = new();
-
-    /// <summary>
-    /// Writes a node's transform only when it differs (IsEqualApprox) from the last one written
-    /// to that same node. A Node3D transform set crosses into Godot and re-marks the subtree
-    /// dirty whether or not the value changed, and nearly every entity is still. True when
-    /// written.
-    /// </summary>
-    private bool Place(uint address, MeshInstance3D node, Transform3D drawn)
+    private bool Place(DynamicEntityRecord rec, MeshInstance3D node, Transform3D drawn)
     {
-        if (_written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) last) &&
-            ReferenceEquals(last.Node, node) && last.Drawn.IsEqualApprox(drawn))
+        if (rec.HasDrawn && ReferenceEquals(rec.Node, node) && rec.DrawnTransform.IsEqualApprox(drawn))
         {
             return false;
         }
 
         Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.EntityTransform);
         node.Transform = drawn;
-        _written[address] = (node, drawn);
-        // The body's shadow proxy stands beside it and follows at the guest's rate.
+        rec.DrawnTransform = drawn;
+        rec.HasDrawn = true;
         Refii.Entities.Engine_ShadowSkeletons.Placed(node);
         return true;
     }
@@ -6199,9 +5930,6 @@ public partial class GameEntities : Node3D
 
     /// <summary>Cached local AABBs by Mesh instance ID so display-rate capsule snapshots avoid repeated C++ GetAabb() calls.</summary>
     private readonly Dictionary<ulong, Aabb> _meshAabbCache = new();
-
-    /// <summary>Cached local AABBs by guest entity address and node reference so display-rate capsule snapshots avoid per-frame C++ GetMesh() interop.</summary>
-    private readonly Dictionary<uint, (MeshInstance3D Node, Aabb Box)> _entityAabbCache = new();
 
     /// <summary>
     /// Emits up to <paramref name="dst"/>.Length world-space soft volumetric shadow capsules for
@@ -6263,35 +5991,37 @@ public partial class GameEntities : Node3D
                 }
 
                 if (!isPrincipal &&
-                    _visibilitySlots.TryGetValue(addr, out int visSlot) && visSlot >= 0 &&
-                    Refii.Core.Engine_VisibilityOracle.Query(visSlot) == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+                    _entities.TryGetValue(addr, out DynamicEntityRecord? visRec) &&
+                    visRec.OracleSlot >= 0 &&
+                    Refii.Core.Engine_VisibilityOracle.Query(visRec.OracleSlot) == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
                 {
                     continue;
                 }
 
-                if (!_written.TryGetValue(addr, out (MeshInstance3D Node, Transform3D Drawn) written))
+                if (!_entities.TryGetValue(addr, out DynamicEntityRecord? rec) ||
+                    !rec.HasDrawn ||
+                    rec.Node is not { } drawnNode)
                 {
                     continue;
                 }
 
-                Transform3D world = toWorld * written.Drawn;
+                Transform3D world = toWorld * rec.DrawnTransform;
                 Vector3 origin = world.Origin;
                 if (!origin.IsFinite() || origin.DistanceSquaredTo(eye) > maxDistSq)
                 {
                     continue;
                 }
 
-                Vector3 scale = written.Drawn.Basis.Scale.Abs();
+                Vector3 scale = rec.DrawnTransform.Basis.Scale.Abs();
                 Aabb localBox;
-                if (_entityAabbCache.TryGetValue(addr, out (MeshInstance3D Node, Aabb Box) cached) &&
-                    ReferenceEquals(cached.Node, written.Node))
+                if (rec.HasCachedLocalAabb)
                 {
-                    localBox = cached.Box;
+                    localBox = rec.CachedLocalAabb;
                 }
                 else
                 {
                     localBox = new Aabb(new Vector3(-0.3f, 0f, -0.3f), new Vector3(0.6f, 1.8f, 0.6f));
-                    if (GodotObject.IsInstanceValid(written.Node) && written.Node.Mesh is { } mesh)
+                    if (GodotObject.IsInstanceValid(drawnNode) && drawnNode.Mesh is { } mesh)
                     {
                         ulong meshId = mesh.GetInstanceId();
                         if (!_meshAabbCache.TryGetValue(meshId, out localBox))
@@ -6306,7 +6036,8 @@ public partial class GameEntities : Node3D
                         }
                     }
 
-                    _entityAabbCache[addr] = (written.Node, localBox);
+                    rec.CachedLocalAabb = localBox;
+                    rec.HasCachedLocalAabb = true;
                 }
 
                 Vector3 size = (localBox.Size * scale).Abs();
@@ -6458,7 +6189,7 @@ public partial class GameEntities : Node3D
         }
 
         GameEntities? self = Current;
-        if (self is not null && GodotObject.IsInstanceValid(self) && self.Visible && self._written.Count > 0)
+        if (self is not null && GodotObject.IsInstanceValid(self) && self.Visible && self._entities.Count > 0)
         {
             Transform3D toWorld = self.IsInsideTree() ? self.GlobalTransform : self.Transform;
 
@@ -6471,9 +6202,11 @@ public partial class GameEntities : Node3D
                 System.Span<Refii.Level.WaderSample> outSpan,
                 ref int outCount)
             {
-                if (addr != 0u && entities._written.TryGetValue(addr, out (MeshInstance3D Node, Transform3D Drawn) written))
+                if (addr != 0u &&
+                    entities._entities.TryGetValue(addr, out DynamicEntityRecord? rec) &&
+                    rec.HasDrawn)
                 {
-                    Transform3D world = worldXform * written.Drawn;
+                    Transform3D world = worldXform * rec.DrawnTransform;
                     Vector3 fwd3 = -world.Basis.Column2;
                     var fwdXz = new Vector2(fwd3.X, fwd3.Z);
                     if (!fwdXz.IsFinite() || fwdXz.LengthSquared() < 1e-6f)
@@ -6560,7 +6293,7 @@ public partial class GameEntities : Node3D
         }
 
         GameEntities? self = Current;
-        if (self is not null && GodotObject.IsInstanceValid(self) && self.Visible && self._written.Count > 0)
+        if (self is not null && GodotObject.IsInstanceValid(self) && self.Visible && self._entities.Count > 0)
         {
             Transform3D toWorld = self.IsInsideTree() ? self.GlobalTransform : self.Transform;
 
@@ -6573,9 +6306,11 @@ public partial class GameEntities : Node3D
                 System.Span<Vector3> outSpan,
                 ref int outCount)
             {
-                if (addr != 0u && entities._written.TryGetValue(addr, out (MeshInstance3D Node, Transform3D Drawn) written))
+                if (addr != 0u &&
+                    entities._entities.TryGetValue(addr, out DynamicEntityRecord? rec) &&
+                    rec.HasDrawn)
                 {
-                    Vector3 worldPos = (worldXform * written.Drawn).Origin;
+                    Vector3 worldPos = (worldXform * rec.DrawnTransform).Origin;
                     TryAdd(worldPos, eyePos, maxDistSq, outSpan, ref outCount, 0.09f);
                 }
             }
@@ -6612,109 +6347,89 @@ public partial class GameEntities : Node3D
     /// <summary>Every walked entity's stated position in the guest's space, by address, from the
     /// last walk — for the readers that plot an entity the guest names (the minimap's dog and
     /// quest markers).</summary>
-    private static readonly Dictionary<uint, (Vector3 Position, Quaternion Rotation)> _guestPlacements = new();
-
     public static bool TryGuestPosition(uint address, out Vector3 position)
     {
-        bool known = _guestPlacements.TryGetValue(address, out (Vector3 Position, Quaternion Rotation) placed);
-        position = placed.Position;
-        return known;
+        if (Current is { } current &&
+            current._entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
+            rec.HasUsablePlacement)
+        {
+            position = rec.Position;
+            return true;
+        }
+        position = default;
+        return false;
     }
 
-    /// <summary>The stated orientation beside <see cref="TryGuestPosition"/> — for the readers that
-    /// turn a marker the way an entity faces (the pause minimap's hero, either player's).</summary>
     public static bool TryGuestRotation(uint address, out Quaternion rotation)
     {
-        bool known = _guestPlacements.TryGetValue(address, out (Vector3 Position, Quaternion Rotation) placed);
-        rotation = placed.Rotation;
-        return known;
+        if (Current is { } current &&
+            current._entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
+            rec.HasUsablePlacement)
+        {
+            rotation = rec.Rotation;
+            return true;
+        }
+        rotation = Quaternion.Identity;
+        return false;
     }
 
     /// <summary>The guest's sim tick as of this frame's walk, read once.</summary>
     private uint _tickNow;
 
-    /// <summary>
-    /// Entities whose placement is still being interpolated, and so must be re-drawn on a frame
-    /// the feed skips. An address joins when a new stated pair arrives and leaves once the drawn
-    /// transform has reached the newest.
-    /// </summary>
-    private readonly HashSet<uint> _movers = new();
-
-    /// <summary>Scratch for the movers that arrived this frame; cleared on every use.</summary>
-    private readonly List<uint> _arrived = new();
-
-    /// <summary>Rigs the guest's pose feed drove this tick, and so must keep blending.</summary>
-    private readonly HashSet<uint> _reblending = new();
-
-    /// <summary>Rigs the clip animator drove this tick, and so must keep advancing.</summary>
-    private readonly HashSet<uint> _animating = new();
-
-    /// <summary>
-    /// Advances animation on a frame the feed skips.
-    /// </summary>
-    /// <remarks>
-    /// BOTH BRANCHES STEP WITHOUT THIS. The pose feed's blend and the clip animator's advance
-    /// are both driven by WALL TIME, so each is built to run every frame; trapped inside the
-    /// tick gate they ran once per tick and the characters moved in 30 Hz jumps under a camera
-    /// gliding at display rate. The clip animator takes its own delta from the clock, so
-    /// calling it more often advances the same total time — it does not run animation fast.
-    /// </remarks>
     private void ResampleAnimation()
     {
-        // EVERY RIG IN VIEW, EVERY DRAWN FRAME. Animation runs on Godot's clock; a rig that
-        // waited for the guest's next frame stepped at 30 Hz under a display drawing faster.
-        // Out of view the pose holds, as the guest's own gate holds it (`sub_822142E8`). A rig
-        // the walk already posed this frame is not posed twice.
         ReadPoseViews();
         Transform3D toWorld = GlobalTransform;
 
-        _arrived.Clear();
-        foreach (uint address in _reblending)
+        _arrivedRecords.Clear();
+        for (int i = 0; i < _reblending.Count; ++i)
         {
-            if (!_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig) ||
+            DynamicEntityRecord rec = _reblending[i];
+            if (rec.Skeleton is not { } rig ||
                 rig.IsSettled ||
-                _disarticulated.ContainsKey(address) ||
-                _pendingCrumble.ContainsKey(address))
+                rec.Disarticulated is not null ||
+                rec.PendingCrumble is not null)
             {
-                _arrived.Add(address);
+                _arrivedRecords.Add(rec);
                 continue;
             }
 
-            if (InViewForRepose(address, toWorld))
+            if (InViewForRepose(rec, toWorld))
             {
                 rig.Reblend();
                 if (rig.IsSettled)
                 {
-                    _arrived.Add(address);
+                    _arrivedRecords.Add(rec);
                 }
             }
         }
 
-        foreach (uint address in _arrived)
+        for (int i = 0; i < _arrivedRecords.Count; ++i)
         {
-            _reblending.Remove(address);
+            DynamicEntityRecord.RemoveReblending(_reblending, _arrivedRecords[i]);
         }
 
-        _arrived.Clear();
-        foreach (uint address in _animating)
+        _arrivedRecords.Clear();
+        for (int i = 0; i < _animating.Count; ++i)
         {
-            if (!_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig) ||
-                !InViewForRepose(address, toWorld))
+            DynamicEntityRecord rec = _animating[i];
+            if (rec.Skeleton is not { } rig ||
+                !InViewForRepose(rec, toWorld))
             {
                 continue;
             }
 
-            Refii.Animations.Engine_ClipAnimator animator = ClipAnimatorFor(address, rig);
+            Refii.Animations.Engine_ClipAnimator animator = ClipAnimatorFor(rec, rig);
             if (animator.WroteThisFrame)
             {
                 continue;
             }
 
-            if (animator.Begin(address, writeBones: true, out bool fold))
+            if (animator.Begin(rec.Address, writeBones: true, out bool fold))
             {
                 if (animator.IsSettled)
                 {
-                    _arrived.Add(address);
+                    _arrivedRecords.Add(rec);
                 }
                 else if (fold)
                 {
@@ -6723,30 +6438,29 @@ public partial class GameEntities : Node3D
             }
         }
 
-        foreach (uint address in _arrived)
+        for (int i = 0; i < _arrivedRecords.Count; ++i)
         {
-            _animating.Remove(address);
+            DynamicEntityRecord.RemoveAnimating(_animating, _arrivedRecords[i]);
         }
 
-        // Folded on the thread pool as they were added, written in the order above.
         _poseBatch.Finish();
 
-        if (_disarticulated.Count > 0)
+        if (_disarticulatedList.Count > 0)
         {
-            _arrived.Clear();
+            _arrivedRecords.Clear();
             ulong currentFrame = Refii.Core.Engine_ProcessFrame.Current;
-            foreach ((uint address, Refii.Physics.Engine_DisarticulatedRig shatter) in _disarticulated)
+            for (int i = 0; i < _disarticulatedList.Count; ++i)
             {
-                if (!_nodes.TryGetValue(address, out MeshInstance3D? node) ||
-                    !_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig) ||
+                DynamicEntityRecord rec = _disarticulatedList[i];
+                if (rec.Disarticulated is not { } shatter ||
+                    rec.Node is not { } node ||
+                    rec.Skeleton is not { } rig ||
                     !GodotObject.IsInstanceValid(node))
                 {
-                    _arrived.Add(address);
+                    _arrivedRecords.Add(rec);
                     continue;
                 }
 
-                // Leave ReassemblyFinished entries for the entity walk to consume so the mesh swap
-                // back to the living composite happens atomically without hitting fastRow.
                 if (shatter.ReassemblyFinished)
                 {
                     continue;
@@ -6762,13 +6476,9 @@ public partial class GameEntities : Node3D
                 }
             }
 
-            foreach (uint address in _arrived)
+            for (int i = 0; i < _arrivedRecords.Count; ++i)
             {
-                _disarticulated.Remove(address);
-                if (_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? finishedRig))
-                {
-                    finishedRig.IsDisarticulated = false;
-                }
+                ReleaseDisarticulated(_arrivedRecords[i]);
             }
         }
     }
@@ -6817,7 +6527,7 @@ public partial class GameEntities : Node3D
     private readonly Refii.Animations.Engine_ClipAnimator.PoseBatch _poseBatch = new();
 
     /// <summary>The walk's posed rigs, for the readers that need their finished pose.</summary>
-    private readonly List<(uint Address, MeshInstance3D Node, Refii.Entities.Engine_EntitySkeleton Rig)> _afterPose = new();
+    private readonly List<DynamicEntityRecord> _afterPose = new();
 
     /// <summary>The hero's light zone as of the latest walk, for building-boundary occlusion.</summary>
     private uint _heroZone = Refii.Models.Engine_ClassicZones.Outdoors;
@@ -6828,12 +6538,16 @@ public partial class GameEntities : Node3D
     /// </summary>
     private uint _secondViewZone = Refii.Models.Engine_ClassicZones.Outdoors;
 
-    private readonly Dictionary<uint, uint> _entityLightZone = new();
-    private readonly Dictionary<uint, uint> _entityLayers = new();
+    private bool IsAnyViewOutdoorsInSunlight() =>
+        Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f &&
+        !Refii.Lighting.Engine_LightingFrame.CurrentInterior &&
+        (!Refii.Lighting.Engine_LightZones.IsIndoors(_heroZone) ||
+         (Refii.Core.Engine_Views.Split && !Refii.Lighting.Engine_LightZones.IsIndoors(_secondViewZone)));
 
-    private uint EntityLightZoneOf(uint address, bool refresh = false)
+    private uint EntityLightZoneOf(DynamicEntityRecord rec, bool refresh = false)
     {
-        uint root = address;
+        uint root = rec.Address;
+        DynamicEntityRecord rootRec = rec;
         for (int hops = 0; hops < 4; hops++)
         {
             uint parent = _attachments.ParentOf(root);
@@ -6843,60 +6557,31 @@ public partial class GameEntities : Node3D
             }
 
             root = parent;
-        }
-
-        if (!refresh && _entityLightZone.TryGetValue(root, out uint cached))
-        {
-            // Unattached (the root is the entity itself), the lookup just read this very slot.
-            if (root != address)
+            if (_entities.TryGetValue(parent, out DynamicEntityRecord? parentRec))
             {
-                _entityLightZone[address] = cached;
+                rootRec = parentRec;
             }
-            return cached;
         }
 
-        uint zone = HostBridge.GetEntityLightZone(root);
-        _entityLightZone[root] = zone;
-        if (root != address)
+        if (!refresh && rootRec.LightZone != 0u)
         {
-            _entityLightZone[address] = zone;
+            return rootRec.LightZone;
         }
+
+        return rootRec.LightZone != 0u ? rootRec.LightZone : rec.OwnLightZone;
+    }
+
+    private uint RefreshEntityLightZone(DynamicEntityRecord rec, out uint previous)
+    {
+        previous = rec.LightZone;
+        uint zone = EntityLightZoneOf(rec, refresh: true);
+        rec.LightZone = zone;
         return zone;
     }
 
-    /// <summary>
-    /// <see cref="EntityLightZoneOf"/> re-read from the guest, with what the entity's slot held
-    /// before (0 when it had none). An entity hanging from nothing, which is every prop, is its own
-    /// root: one lookup reads its old zone and stores its new one, where it was three.
-    /// </summary>
-    private uint RefreshEntityLightZone(uint address, out uint previous)
+    private bool IsBuildingOccluded(DynamicEntityRecord rec, float eyeDistanceSq, uint viewerZone)
     {
-        uint parent = _attachments.ParentOf(address);
-        if (parent != 0u && parent != address)
-        {
-            previous = _entityLightZone.TryGetValue(address, out uint was) ? was : 0u;
-            return EntityLightZoneOf(address, refresh: true);
-        }
-
-        uint zone = HostBridge.GetEntityLightZone(address);
-        ref uint slot = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
-            _entityLightZone, address, out bool known);
-        previous = known ? slot : 0u;
-        slot = zone;
-        return zone;
-    }
-
-    /// <summary>
-    /// Building occlusion, from one view: only cull non-principal rigs if they are occluded by
-    /// building boundaries between them and the player looking (<paramref name="viewerZone"/>):
-    /// 1. Outside looking into a building: cull beyond 55m (3025m²).
-    /// 2. Inside a building looking into a DIFFERENT building: cull unconditionally (cannot see through solid walls).
-    /// 3. Inside a building looking out into the open world: allow up to 65m (4225m²),
-    ///    ensuring town square NPCs visible through open doors and windows remain animated.
-    /// </summary>
-    private bool IsBuildingOccluded(uint address, float eyeDistanceSq, uint viewerZone)
-    {
-        uint entityZone = EntityLightZoneOf(address);
+        uint entityZone = EntityLightZoneOf(rec);
         bool indoors = entityZone != 0u && entityZone != Refii.Models.Engine_ClassicZones.Outdoors;
         bool heroIndoors = viewerZone != 0u && viewerZone != Refii.Models.Engine_ClassicZones.Outdoors;
         if (!heroIndoors && indoors && eyeDistanceSq > 3025f)
@@ -6914,19 +6599,18 @@ public partial class GameEntities : Node3D
         return false;
     }
 
-    private bool IsEntityIndoors(uint address)
+    private bool IsEntityIndoors(DynamicEntityRecord rec)
     {
-        uint zone = EntityLightZoneOf(address);
+        uint zone = EntityLightZoneOf(rec);
         return zone != 0u && zone != Refii.Models.Engine_ClassicZones.Outdoors;
     }
 
-    private bool InViewForRepose(uint address, Transform3D toWorld)
+    private bool InViewForRepose(DynamicEntityRecord rec, Transform3D toWorld)
     {
-        if (!IsPrincipal(address) &&
-            _visibilitySlots.TryGetValue(address, out int visSlot) && visSlot >= 0)
+        if (!IsPrincipal(rec.Address) && rec.OracleSlot >= 0)
         {
             Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
-                Refii.Core.Engine_VisibilityOracle.Query(visSlot);
+                Refii.Core.Engine_VisibilityOracle.Query(rec.OracleSlot);
             if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
                 or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
             {
@@ -6934,37 +6618,26 @@ public partial class GameEntities : Node3D
             }
         }
 
-        if (_poseViewCount == 0 || IsPrincipal(address) ||
-            !_written.TryGetValue(address, out (MeshInstance3D Node, Transform3D Drawn) last))
+        if (_poseViewCount == 0 || IsPrincipal(rec.Address) || !rec.HasDrawn)
         {
             return true;
         }
 
-        Transform3D rigWorld = toWorld * last.Drawn;
+        Transform3D rigWorld = toWorld * rec.DrawnTransform;
         Vector3 rigAt = rigWorld.Origin;
-        // Rigs beyond PoseFullRateRadius of every eye pose only on the guest's 15 Hz tick step
-        // (FarRigPosesThisStep), not on intermediate between-walk frames.
         if (NearestEyeDistanceSq(rigAt) > PoseFullRateRadius * PoseFullRateRadius)
         {
             return false;
         }
 
-        return PosedThisTick(address, true, rigWorld);
+        return PosedThisTick(rec, true, rigWorld);
     }
 
-    /// <summary>
-    /// Whether a non-principal rig is posed now: Fable 3's guest pose gate when stated
-    /// (<see cref="HostBridge.GetEntityPoseGate"/>), else GPU Hi-Z oracle visibility paired with
-    /// <see cref="ViewsReaching"/> (drawn reach + building occlusion), replacing legacy frustum culling.
-    /// </summary>
-    private bool PosedThisTick(uint address, bool measurable, Transform3D rigWorld)
+    private bool PosedThisTick(DynamicEntityRecord rec, bool measurable, Transform3D rigWorld)
     {
-        if (_cachedPoseGates.TryGetValue(address, out byte cachedGate))
-        {
-            if (cachedGate == 0) return false;
-            if (cachedGate == 1) return true;
-        }
-        else if (HostBridge.GetEntityPoseGate(address) is bool stated)
+        if (rec.CachedPoseGate == 0) return false;
+        if (rec.CachedPoseGate == 1) return true;
+        if (rec.CachedPoseGate == 2 && HostBridge.GetEntityPoseGate(rec.Address) is bool stated)
         {
             return stated;
         }
@@ -6975,23 +6648,18 @@ public partial class GameEntities : Node3D
         }
 
         Vector3 rigAt = rigWorld.Origin;
-        float reach = DrawnReach(address) + ReachSlackMetres;
-        return ViewsReaching(address, rigAt, reach) != 0;
+        float reach = DrawnReach(rec.Address) + ReachSlackMetres;
+        return ViewsReaching(rec, rigAt, reach) != 0;
     }
 
-    /// <summary>
-    /// The views a measurable non-principal rig is visible from, before the frustum: a bit per
-    /// view whose eye is within the rig's drawn <paramref name="reach"/> and not walled off from
-    /// it by a building (<see cref="IsBuildingOccluded"/>, with that view's player's zone).
-    /// </summary>
-    private int ViewsReaching(uint address, Vector3 rigAt, float reach)
+    private int ViewsReaching(DynamicEntityRecord rec, Vector3 rigAt, float reach)
     {
         int reaching = 0;
         for (int i = 0; i < _poseViewCount; ++i)
         {
             float eyeDistanceSq = _poseViews[i].Eye.DistanceSquaredTo(rigAt);
             bool withinReach = float.IsPositiveInfinity(reach) || eyeDistanceSq <= reach * reach;
-            bool occluded = IsBuildingOccluded(address, eyeDistanceSq, i == 0 ? _heroZone : _secondViewZone);
+            bool occluded = IsBuildingOccluded(rec, eyeDistanceSq, i == 0 ? _heroZone : _secondViewZone);
             if (withinReach && !occluded)
             {
                 reaching |= 1 << i;
@@ -7091,36 +6759,29 @@ public partial class GameEntities : Node3D
     /// Under the modern renderer where static world shadows are baked, only characters, attached
     /// items, and active movers carry EntityCasterLayerMask so static props do not flood dynamic shadow passes.
     /// </summary>
-    private uint EntityLayers(in HostBridge.GuestEntity entity) =>
-        EntityLayers(entity, IsDynamicShadowEntity(entity.Address));
+    private uint EntityLayers(DynamicEntityRecord rec, in HostBridge.GuestEntity entity) =>
+        EntityLayers(rec, entity, IsDynamicShadowEntity(rec));
 
-    /// <summary>The same, with the entity's <see cref="IsDynamicShadowEntity"/> already asked.</summary>
-    private uint EntityLayers(in HostBridge.GuestEntity entity, bool isDynamic)
+    private uint EntityLayers(DynamicEntityRecord rec, in HostBridge.GuestEntity entity, bool isDynamic)
     {
-        uint layers = ZonedEntityLayers(entity, isDynamic);
-        return _collectedKeys.TryGetValue(entity.Address, out uint taken) ? CollectedLayers(layers, taken) : layers;
+        uint layers = ZonedEntityLayers(rec, entity, isDynamic);
+        return rec.CollectedKeyMask != 0u ? CollectedLayers(layers, rec.CollectedKeyMask) : layers;
     }
 
-    /// <summary>
-    /// True when <paramref name="address"/> is a character, companion, attached item, or actively
-    /// moving/animating entity rather than a static prop with dummy bones (such as a streetlamp).
-    /// </summary>
-    private bool IsDynamicShadowEntity(uint address) =>
-        IsPrincipal(address) ||
-        _movers.Contains(address) ||
-        _animating.Contains(address) ||
-        _reblending.Contains(address) ||
-        _awaitingRig.ContainsKey(address) ||
-        _attachments.ParentOf(address) != 0u ||
-        _compositeParts.ContainsKey(address) ||
-        (_clipAnimators.TryGetValue(address, out Refii.Animations.Engine_ClipAnimator? anim) && anim.IsCharacterRig) ||
-        (_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? skel) && skel.Mapped > 8) ||
-        (_nodeMesh.TryGetValue(address, out Mesh? m) && Refii.Models.Engine_MdlRig.TryFrom(m) is { } mdlRig && mdlRig.BoneCount > 8);
+    private bool IsDynamicShadowEntity(DynamicEntityRecord rec) =>
+        IsPrincipal(rec.Address) ||
+        rec.MoverIndex >= 0 ||
+        rec.AnimatingIndex >= 0 ||
+        rec.ReblendingIndex >= 0 ||
+        rec.HasFlag(EntityStateFlags.AwaitingRig) ||
+        _attachments.ParentOf(rec.Address) != 0u ||
+        rec.Composite?.Parts is not null ||
+        (rec.Animator is { IsCharacterRig: true }) ||
+        (rec.Skeleton is { Mapped: > 8 }) ||
+        (rec.NodeMesh is { } m && Refii.Models.Engine_MdlRig.TryFrom(m) is { } mdlRig && mdlRig.BoneCount > 8);
 
-    /// <summary>The entity's layers from its record, its dynamic-caster standing and its light zone.</summary>
-    private uint ZonedEntityLayers(in HostBridge.GuestEntity entity, bool isDynamic)
+    private uint ZonedEntityLayers(DynamicEntityRecord rec, in HostBridge.GuestEntity entity, bool isDynamic)
     {
-
         uint layers = Refii.Lighting.Engine_LevelLights.EntityLayersOf(
             entity.RecordHash,
             includeDynamicCaster: isDynamic || Refii.Models.Engine_ClassicMaterial.Active);
@@ -7129,15 +6790,11 @@ public partial class GameEntities : Node3D
             return layers;
         }
 
-        uint zone = EntityLightZoneOf(entity.Address);
+        uint zone = EntityLightZoneOf(rec);
         if (zone == (entity.RecordHash & 0x7FFFFFFFu))
         {
-            // `entity` is a CECBuilding in an outdoor level. Its interior mesh records (if any)
-            // are split onto the "Interior" child node (SyncInteriorMesh -> InteriorEntityLayers),
-            // so the primary node holds only exterior meshes unless the building has interior
-            // records and zero exterior records.
-            if (!_multiMeshSplit.TryGetValue(entity.Address, out (uint[] Exterior, uint[] Interior) split) ||
-                split.Exterior.Length > 0 || split.Interior.Length == 0)
+            if (rec.MultiMesh is not { HasSplit: true } split ||
+                split.ExteriorParts.Length > 0 || split.InteriorParts.Length == 0)
             {
                 zone = Refii.Models.Engine_ClassicZones.Outdoors;
             }
@@ -7146,7 +6803,7 @@ public partial class GameEntities : Node3D
         return Refii.Lighting.Engine_LightZones.Zoned(layers, zone);
     }
 
-    private uint InteriorEntityLayers(in HostBridge.GuestEntity entity)
+    private uint InteriorEntityLayers(DynamicEntityRecord rec, in HostBridge.GuestEntity entity)
     {
         uint layers = Refii.Lighting.Engine_LevelLights.EntityLayersOf(
             entity.RecordHash,
@@ -7156,7 +6813,7 @@ public partial class GameEntities : Node3D
             return layers;
         }
 
-        uint zone = EntityLightZoneOf(entity.Address);
+        uint zone = EntityLightZoneOf(rec);
         if (zone == 0u || zone == Refii.Models.Engine_ClassicZones.Outdoors)
         {
             zone = entity.RecordHash & 0x7FFFFFFFu;
@@ -7164,9 +6821,6 @@ public partial class GameEntities : Node3D
 
         return Refii.Lighting.Engine_LightZones.Zoned(layers, zone);
     }
-
-    /// <summary>Silver keys a player has taken (HostBridge.CollectedKeys), refreshed once a second.</summary>
-    private readonly Dictionary<uint, uint> _collectedKeys = new();
 
     private double _collectedKeysAge = double.MaxValue;
 
@@ -7176,7 +6830,12 @@ public partial class GameEntities : Node3D
         if (_collectedKeysAge >= 1.0)
         {
             _collectedKeysAge = 0.0;
-            HostBridge.CollectedKeys(_collectedKeys);
+            _collectedKeysScratch.Clear();
+            HostBridge.CollectedKeys(_collectedKeysScratch);
+            foreach (DynamicEntityRecord rec in _entities.Values)
+            {
+                rec.CollectedKeyMask = _collectedKeysScratch.TryGetValue(rec.Address, out uint mask) ? mask : 0u;
+            }
         }
     }
 
@@ -7237,32 +6896,10 @@ public partial class GameEntities : Node3D
         public Vector3 Eye;
     }
 
-    private readonly Dictionary<uint, int> _visibilitySlots = new();
-    private readonly HashSet<uint> _nonSkeletonVisAddrs = new();
-    private readonly List<uint> _staleNonSkeletonVisScratch = new();
-    private readonly HashSet<uint> _oracleShadowCulled = new();
-    private readonly HashSet<uint> _oracleMeshCulled = new();
-
-    /// <summary>Live count of non-principal skinned NPCs currently shadow-culled by the Hi-Z oracle.</summary>
-    public static int OracleShadowCulledCount => Current is { } current ? current._oracleShadowCulled.Count : 0;
-
-    /// <summary>Live count of non-principal NPCs and dynamic props currently mesh-culled by the Hi-Z oracle.</summary>
-    public static int OracleMeshCulledCount => Current is { } current ? current._oracleMeshCulled.Count : 0;
-
-    /// <summary>
-    /// Computes conservative world-space bounds for a skinned entity from its actual mesh AABB
-    /// (merged with the standard humanoid capsule for character rigs, or padded +0.35 m for
-    /// non-character swinging props like shop signs, banners, and gates). Pure.
-    /// </summary>
-    public static (Vector3 Center, Vector3 HalfExtents) ComputeSkinnedEntityWorldBounds(
-        Transform3D rigWorld,
-        Aabb? meshLocalAabb,
-        bool isCharacterRig) =>
-        Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(rigWorld, meshLocalAabb, isCharacterRig);
-
     private readonly List<uint> _batchAnimEntities = new();
     private readonly List<uint> _batchAnimReqFlags = new();
     private readonly List<Refii.Animations.Engine_ClipAnimator?> _batchAnimators = new();
+    private readonly List<DynamicEntityRecord> _batchAnimRecords = new();
     private HostBridge.AnimBatchHeader[] _batchAnimHeaders = new HostBridge.AnimBatchHeader[128];
     private uint[] _batchLeafWords = new uint[128 * 48];
     private uint[] _batchPostOpWords = new uint[128 * 64];
@@ -7273,12 +6910,10 @@ public partial class GameEntities : Node3D
     private HostBridge.PoseDeltaHeader[] _poseDeltaHeaders = new HostBridge.PoseDeltaHeader[128];
     private HostBridge.SparseScale[] _poseDeltaScales = new HostBridge.SparseScale[256];
     private HostBridge.FacialQuat[] _poseDeltaFacial = new HostBridge.FacialQuat[1024];
-    private readonly Dictionary<uint, byte> _cachedPoseGates = new();
 
     private void PrepareGuestFrameAnimBatches(in Transform3D toWorld)
     {
-        _cachedPoseGates.Clear();
-        if (_skeletons.Count == 0 && _clipAnimators.Count == 0)
+        if (_rigged.Count == 0)
         {
             return;
         }
@@ -7289,16 +6924,19 @@ public partial class GameEntities : Node3D
         _batchAnimEntities.Clear();
         _batchAnimReqFlags.Clear();
         _batchAnimators.Clear();
+        _batchAnimRecords.Clear();
 
-        foreach (System.Collections.Generic.KeyValuePair<uint, Refii.Entities.Engine_EntitySkeleton> kvp in _skeletons)
+        for (int i = 0; i < _rigged.Count; ++i)
         {
-            uint addr = kvp.Key;
-            if (addr == 0u || _disarticulated.ContainsKey(addr))
+            DynamicEntityRecord rec = _rigged[i];
+            rec.CachedPoseGate = 2;
+            uint addr = rec.Address;
+            if (addr == 0u || rec.Disarticulated is not null)
             {
                 continue;
             }
 
-            _clipAnimators.TryGetValue(addr, out Refii.Animations.Engine_ClipAnimator? animator);
+            Refii.Animations.Engine_ClipAnimator? animator = rec.Animator;
             bool wantPostOps = wantPostOpsCap && (animator is null || animator.IsCharacterRig);
             uint reqFlags = (wantPostOps ? HostBridge.AnimBatchHeader.RequestWantPostOps : 0u) |
                 ((animator is null || animator.NeedsBatchAnimRefresh(addr))
@@ -7307,6 +6945,7 @@ public partial class GameEntities : Node3D
             _batchAnimEntities.Add(addr);
             _batchAnimReqFlags.Add(reqFlags);
             _batchAnimators.Add(animator);
+            _batchAnimRecords.Add(rec);
         }
 
         int count = _batchAnimEntities.Count;
@@ -7316,8 +6955,6 @@ public partial class GameEntities : Node3D
         }
 
         float facialDist = Refii.Animations.Engine_ClipAnimator.ReadFacialDistance();
-        Vector3 primaryEye = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D())?.GlobalPosition
-            ?? (_poseViewCount > 0 ? _poseViews[0].Eye : Vector3.Zero);
 
         _poseDeltaRequests.Clear();
         _poseDeltaAnimators.Clear();
@@ -7361,12 +6998,14 @@ public partial class GameEntities : Node3D
                     _batchAnimEntities[nextRemaining] = _batchAnimEntities[i];
                     _batchAnimReqFlags[nextRemaining] = _batchAnimReqFlags[i] | HostBridge.AnimBatchHeader.RequestForceRefresh;
                     _batchAnimators[nextRemaining] = _batchAnimators[i];
+                    _batchAnimRecords[nextRemaining] = _batchAnimRecords[i];
                     ++nextRemaining;
                     continue;
                 }
 
                 uint entity = _batchAnimEntities[i];
-                _cachedPoseGates[entity] = hdr.PoseGate;
+                DynamicEntityRecord rec = _batchAnimRecords[i];
+                rec.CachedPoseGate = hdr.PoseGate;
 
                 Refii.Animations.Engine_ClipAnimator? animator = _batchAnimators[i];
                 if (animator is null)
@@ -7390,14 +7029,14 @@ public partial class GameEntities : Node3D
 
                 if ((hdr.AnimFlags & 8u) != 0u)
                 {
-                    continue;  // active physics ragdoll
+                    continue;
                 }
 
                 bool withinFacialDist = false;
                 if (titleHasFacialRig && animator.HasFacialRig)
                 {
-                    float distSq = _written.TryGetValue(entity, out (MeshInstance3D Node, Transform3D Drawn) placed)
-                        ? (toWorld * placed.Drawn).Origin.DistanceSquaredTo(primaryEye)
+                    float distSq = rec.HasDrawn
+                        ? NearestEyeDistanceSq((toWorld * rec.DrawnTransform).Origin)
                         : 0f;
                     withinFacialDist = Refii.Animations.Engine_ClipAnimator.ShouldStreamFacialQuats(true, distSq, facialDist);
                 }
@@ -7494,20 +7133,26 @@ public partial class GameEntities : Node3D
         }
     }
 
-    private void SetOracleCullState(uint address, MeshInstance3D node, bool cullMesh, bool cullShadow)
+    private void SetOracleCullState(DynamicEntityRecord rec, MeshInstance3D node, bool cullMesh, bool cullShadow)
     {
         if (cullMesh)
         {
-            if (_oracleMeshCulled.Add(address) && node.Visible)
+            if (!rec.HasFlag(EntityStateFlags.OracleMeshCulled))
             {
-                node.Visible = false;
+                rec.SetFlag(EntityStateFlags.OracleMeshCulled, true);
+                ++OracleMeshCulledCount;
+                if (node.Visible)
+                {
+                    node.Visible = false;
+                }
             }
         }
-        else if (_oracleMeshCulled.Remove(address))
+        else if (rec.HasFlag(EntityStateFlags.OracleMeshCulled))
         {
-            bool guestDrawn = !_lastLook.TryGetValue(address, out HostBridge.EntityAppearance look) ||
-                look.VisualOnly.Drawn(IsPrincipal(address));
-            bool heroHidden = SkipHeroRendering && IsHero(address);
+            rec.SetFlag(EntityStateFlags.OracleMeshCulled, false);
+            if (OracleMeshCulledCount > 0) --OracleMeshCulledCount;
+            bool guestDrawn = rec.LastLook.VisualOnly.Drawn(IsPrincipal(rec.Address));
+            bool heroHidden = SkipHeroRendering && IsHero(rec.Address);
             bool wantVisible = guestDrawn && !heroHidden;
             if (node.Visible != wantVisible)
             {
@@ -7517,10 +7162,13 @@ public partial class GameEntities : Node3D
 
         Refii.Entities.Engine_ShadowSkeletons.SetOracleCullVisibility(node, cullShadow, cullMesh);
 
+        bool noShadowFlag = rec.CasterFlags != 0xFFFFFFFFu && (rec.CasterFlags & 0x40u) != 0u;
         if (cullShadow)
         {
-            if (_oracleShadowCulled.Add(address))
+            if (!rec.HasFlag(EntityStateFlags.OracleShadowCulled))
             {
+                rec.SetFlag(EntityStateFlags.OracleShadowCulled, true);
+                ++OracleShadowCulledCount;
                 if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
                 {
                     proxy.Visible = false;
@@ -7533,12 +7181,18 @@ public partial class GameEntities : Node3D
         }
         else
         {
-            bool removedShadowCull = _oracleShadowCulled.Remove(address);
+            bool removedShadowCull = rec.HasFlag(EntityStateFlags.OracleShadowCulled);
+            if (removedShadowCull)
+            {
+                rec.SetFlag(EntityStateFlags.OracleShadowCulled, false);
+                if (OracleShadowCulledCount > 0) --OracleShadowCulledCount;
+            }
             if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
             {
                 proxy.Visible = Refii.Entities.Engine_ShadowSkeletons.IsProxyVisible(node);
             }
-            else if (removedShadowCull && node.Visible && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
+            else if (removedShadowCull && node.Visible && !noShadowFlag &&
+                !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
             {
                 node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
             }
@@ -7546,15 +7200,14 @@ public partial class GameEntities : Node3D
     }
 
     private void TryRegisterNonSkeletonVisibility(
-        uint address,
-        uint modelHash,
+        DynamicEntityRecord rec,
         MeshInstance3D node,
         in Transform3D toWorld)
     {
-        if (_skeletons.ContainsKey(address) ||
-            _attachments.ParentOf(address) != 0u ||
-            IsPrincipal(address) ||
-            _visibilitySlots.ContainsKey(address) ||
+        if (rec.Skeleton is not null ||
+            _attachments.ParentOf(rec.Address) != 0u ||
+            IsPrincipal(rec.Address) ||
+            rec.OracleSlot >= 0 ||
             node.Mesh is not { } staticPropMesh ||
             node.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
         {
@@ -7563,6 +7216,8 @@ public partial class GameEntities : Node3D
 
         Transform3D propWorld = node.IsInsideTree() ? node.GlobalTransform : (toWorld * node.Transform);
         Aabb wb = propWorld * staticPropMesh.GetAabb();
+        rec.CachedScaledAabb = wb;
+        rec.HasCachedScaledAabb = true;
         float maxExt = System.MathF.Max(wb.Size.X, System.MathF.Max(wb.Size.Y, wb.Size.Z));
         if (!float.IsFinite(maxExt) || maxExt < Refii.Level.Engine_StaticHiZCuller.MinCullableExtentMetres)
         {
@@ -7570,7 +7225,7 @@ public partial class GameEntities : Node3D
         }
 
         Refii.Core.Engine_VisibilityOracle.VisibilityCategory category =
-            Refii.Level.Engine_StaticHiZCuller.IsClothPropPath(ModelKeyFor(modelHash))
+            Refii.Level.Engine_StaticHiZCuller.IsClothPropPath(ModelKeyFor(rec.ModelHash))
                 ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth
                 : Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop;
 
@@ -7582,94 +7237,101 @@ public partial class GameEntities : Node3D
             farDistanceMetres: 10_000.0f);
         if (dynSlot >= 0)
         {
-            _visibilitySlots[address] = dynSlot;
-            _nonSkeletonVisAddrs.Add(address);
+            rec.OracleSlot = dynSlot;
+            rec.SetFlag(EntityStateFlags.NonSkeletonVis, true);
+            DynamicEntityRecord.HotAdd(_nonSkeletonVisList, rec, ref rec.NonSkeletonVisIndex);
         }
     }
 
     private void ApplyNonSkeletonOracleVisibility()
     {
-        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || _nonSkeletonVisAddrs.Count == 0)
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || _nonSkeletonVisList.Count == 0)
         {
             return;
         }
 
-        bool outdoorsInSunlight = Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f &&
-            !Refii.Lighting.Engine_LightingFrame.CurrentInterior &&
-            !Refii.Lighting.Engine_LightZones.IsIndoors(_heroZone);
+        bool outdoorsInSunlight = IsAnyViewOutdoorsInSunlight();
         float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
         Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
         float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
 
-        _staleNonSkeletonVisScratch.Clear();
-        foreach (uint addr in _nonSkeletonVisAddrs)
+        _staleVisRecords.Clear();
+        for (int i = 0; i < _nonSkeletonVisList.Count; ++i)
         {
-            if (!_visibilitySlots.TryGetValue(addr, out int slot) || slot < 0 ||
-                !_nodes.TryGetValue(addr, out MeshInstance3D? node) ||
-                !GodotObject.IsInstanceValid(node))
+            DynamicEntityRecord rec = _nonSkeletonVisList[i];
+            int slot = rec.OracleSlot;
+            if (slot < 0 || rec.Node is not { } node || !GodotObject.IsInstanceValid(node))
             {
-                _staleNonSkeletonVisScratch.Add(addr);
+                _staleVisRecords.Add(rec);
                 continue;
             }
 
-            if (IsPrincipal(addr) || _attachments.ParentOf(addr) != 0u || _skeletons.ContainsKey(addr))
+            if (IsPrincipal(rec.Address) || _attachments.ParentOf(rec.Address) != 0u || rec.Skeleton is not null)
             {
                 continue;
             }
 
             Refii.Core.Engine_VisibilityOracle.VisibilityTier tier = Refii.Core.Engine_VisibilityOracle.Query(slot);
             bool hideMesh = tier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
-            bool propIndoors = IsEntityIndoors(addr);
-            Vector3 meshSize = node.Mesh is { } propMesh ? propMesh.GetAabb().Size : Vector3.One;
+            bool propIndoors = IsEntityIndoors(rec);
+            Vector3 meshSize = rec.HasCachedScaledAabb
+                ? rec.CachedScaledAabb.Size
+                : (node.Mesh is { } propMesh ? propMesh.GetAabb().Size : Vector3.One);
             float itemExtent = System.MathF.Max(meshSize.X, System.MathF.Max(meshSize.Y, meshSize.Z));
             bool sunShadowVisible = Refii.Core.Engine_VisibilityOracle.EvaluateSunShadowVisibility(
                 slot, lightTravel, sunFarDepth, reachScale, itemExtent, propIndoors, outdoorsInSunlight, tier);
             bool hideShadow = ((tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
                 or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible) ||
                 (!propIndoors && outdoorsInSunlight && !sunShadowVisible);
-            SetOracleCullState(addr, node, hideMesh, hideShadow);
+            SetOracleCullState(rec, node, hideMesh, hideShadow);
+
+            if (rec.MultiMesh is { InteriorOracleSlot: >= 0, InteriorNode: { } intNode } mm &&
+                GodotObject.IsInstanceValid(intNode))
+            {
+                Refii.Core.Engine_VisibilityOracle.VisibilityTier intTier =
+                    Refii.Core.Engine_VisibilityOracle.Query(mm.InteriorOracleSlot);
+                bool intOccluded = intTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
+                bool intWantVisible = !intOccluded;
+                if (intNode.Visible != intWantVisible)
+                {
+                    intNode.Visible = intWantVisible;
+                }
+            }
         }
 
-        for (int i = 0; i < _staleNonSkeletonVisScratch.Count; i++)
+        for (int i = 0; i < _staleVisRecords.Count; i++)
         {
-            uint dead = _staleNonSkeletonVisScratch[i];
-            _nonSkeletonVisAddrs.Remove(dead);
-            if (_visibilitySlots.Remove(dead, out int deadSlot))
+            DynamicEntityRecord dead = _staleVisRecords[i];
+            DynamicEntityRecord.RemoveNonSkeletonVis(_nonSkeletonVisList, dead);
+            dead.SetFlag(EntityStateFlags.NonSkeletonVis, false);
+            if (dead.OracleSlot >= 0)
             {
-                Refii.Core.Engine_VisibilityOracle.Unregister(deadSlot);
+                Refii.Core.Engine_VisibilityOracle.Unregister(dead.OracleSlot);
+                dead.OracleSlot = -1;
             }
-            _oracleMeshCulled.Remove(dead);
-            _oracleShadowCulled.Remove(dead);
+            if (dead.HasFlag(EntityStateFlags.OracleMeshCulled))
+            {
+                dead.SetFlag(EntityStateFlags.OracleMeshCulled, false);
+                if (OracleMeshCulledCount > 0) --OracleMeshCulledCount;
+            }
+            if (dead.HasFlag(EntityStateFlags.OracleShadowCulled))
+            {
+                dead.SetFlag(EntityStateFlags.OracleShadowCulled, false);
+                if (OracleShadowCulledCount > 0) --OracleShadowCulledCount;
+            }
         }
     }
 
-    /// <summary>Returns the <see cref="Refii.Core.Engine_VisibilityOracle"/> slot shared by <paramref name="address"/>, or -1.</summary>
     public static int TryGetVisibilitySlot(uint address) =>
-        Current is { } current && current._visibilitySlots.TryGetValue(address, out int slot) ? slot : -1;
+        Current is { } current && current._entities.TryGetValue(address, out DynamicEntityRecord? rec)
+            ? rec.OracleSlot
+            : -1;
 
-    /// <summary>The views read by the latest <see cref="ReadPoseViews"/>; the window's first.</summary>
     private readonly PoseView[] _poseViews = { new(), new() };
     private int _poseViewCount;
 
-    /// <summary>A view mask that passes every view: an unmeasurable rig or a principal.</summary>
     private const int EveryView = ~0;
 
-    /// <summary>
-    /// Last time the feed ASKED for each rig's bones to be written — in view and on its rate
-    /// step. For the debug channel: beside the animator's `driven` and the rig's `applied` it
-    /// separates "off screen", "in view but starved by the rate gate" and "asked and not
-    /// written", which those two counters cannot, since both only move while a rig is in view.
-    /// </summary>
-    private readonly Dictionary<uint, ulong> _boneWriteAskedMs = new();
-
-    /// <summary>Where each entity was when its probe sample was last taken, and under which theme.</summary>
-    private readonly Dictionary<uint, (Vector3 At, long Gen)> _lastLit = new();
-
-
-    /// <summary>
-    /// Everything that turns the guest's stated pairs into what is on screen, in the one order
-    /// it must happen in, run EVERY frame.
-    /// </summary>
     private void ApplyDrawn(bool fromWalk = false)
     {
         ++Refii.Entities.Engine_DrawnFrame.Frames;
@@ -7686,13 +7348,12 @@ public partial class GameEntities : Node3D
         Refii.Entities.Engine_ShadowSkeletons.EndWalk();
         Refii.Core.Engine_FramePhases.Lap("ent.drawn.shadows", ref lap);
 
-        // The trace reads what this frame put on screen, walk frame or not: sampling only after a
-        // walk's poses missed every frame that only resampled, a third of them at 20 fps.
-        if (_traceRemaining > 0 && _nodes.TryGetValue(_traceAddress, out MeshInstance3D? traced) &&
+        if (_traceRemaining > 0 &&
+            _entities.TryGetValue(_traceAddress, out DynamicEntityRecord? traceRec) &&
+            traceRec.Node is { } traced &&
             IsInstanceValid(traced))
         {
-            _skeletons.TryGetValue(_traceAddress, out Refii.Entities.Engine_EntitySkeleton? tracedRig);
-            SampleTrace(_traceAddress, traced, StatedOf(_traceAddress, traced.Transform), tracedRig);
+            SampleTrace(_traceAddress, traced, StatedOf(_traceAddress, traced.Transform), traceRec.Skeleton);
         }
     }
 
@@ -7706,42 +7367,35 @@ public partial class GameEntities : Node3D
         ReadPoseViews();
         Transform3D toWorld = GlobalTransform;
 
-        _arrived.Clear();
+        _arrivedRecords.Clear();
         double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
-        foreach (uint address in _movers)
+        for (int i = 0; i < _movers.Count; ++i)
         {
-            if (!_bodies.TryGetValue(address, out Refii.Core.Engine_TickTimeline? body) ||
-                !_nodes.TryGetValue(address, out MeshInstance3D? node) ||
-                !IsInstanceValid(node))
+            DynamicEntityRecord rec = _movers[i];
+            if (rec.Timeline is not { } body ||
+                rec.Node is not { } node ||
+                !IsInstanceValid(node) ||
+                body.Settled)
             {
-                _arrived.Add(address);
-                continue;
-            }
-
-            if (body.Settled)
-            {
-                _arrived.Add(address);
+                _arrivedRecords.Add(rec);
                 continue;
             }
 
             Transform3D advanced = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick);
-            if (InViewForRepose(address, toWorld))
+            if (InViewForRepose(rec, toWorld))
             {
-                if (_lastLook.TryGetValue(address, out HostBridge.EntityAppearance look))
-                {
-                    advanced = Refii.Entities.Engine_EntityAppearance.Scaled(advanced, look);
-                }
-                Place(address, node, advanced);
+                advanced = Refii.Entities.Engine_EntityAppearance.Scaled(advanced, rec.LastLook);
+                Place(rec, node, advanced);
             }
             if (body.Settled)
             {
-                _arrived.Add(address);
+                _arrivedRecords.Add(rec);
             }
         }
 
-        foreach (uint address in _arrived)
+        for (int i = 0; i < _arrivedRecords.Count; ++i)
         {
-            _movers.Remove(address);
+            DynamicEntityRecord.RemoveMover(_movers, _arrivedRecords[i]);
         }
     }
 
@@ -7846,50 +7500,39 @@ public partial class GameEntities : Node3D
         return frameTick;
     }
 
-    private Transform3D Drawn(HostBridge.GuestEntity entity, Transform3D stated)
+    private Transform3D Drawn(DynamicEntityRecord rec, HostBridge.GuestEntity entity, Transform3D stated)
     {
-        // Rigged characters (NPCs, creatures, heroes) have their Havok rigid-body component
-        // clear obj+0xC9 at spawn, but their 30 Hz stated movement must still be interpolated
-        // by the timeline to match their display-rate (100–240 FPS) animation.
-        bool canInterpolate = entity.Interpolate || _skeletons.ContainsKey(entity.Address);
+        bool canInterpolate = entity.Interpolate || rec.Skeleton is not null;
         if (!canInterpolate)
         {
-            _bodies.Remove(entity.Address);
-            _movers.Remove(entity.Address);
+            rec.Timeline = null;
+            DynamicEntityRecord.RemoveMover(_movers, rec);
             ++LiveOnlyEntities;
             return stated;
         }
 
-        // Blended between consecutive STATED transforms, not across the guest's own pair: the
-        // guest latches `prev <- live` late in a tick and moves `live` only partway into the
-        // next, so for part of every tick both halves are equal. The guest renders only at alpha
-        // 0.5 and 1.0, where that is harmless; we render through the window. The value drawn is
-        // still the guest's; only its history is kept here, stamped with the tick it was read on
-        // and drawn at the world's draw point with the limbs it carries.
         uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
-        if (!_bodies.TryGetValue(entity.Address, out Refii.Core.Engine_TickTimeline? body))
+        if (rec.Timeline is not { } body)
         {
             body = new Refii.Core.Engine_TickTimeline();
             body.Reset(tick, stated);
-            _bodies[entity.Address] = body;
+            rec.Timeline = body;
             ++LiveOnlyEntities;
             return stated;
         }
 
         if (_walkTornThisFrame && !body.Empty)
         {
-            // A torn async walk mixed pre- and post-tick placements: hold off feeding Observe/NoteRestated
-            // for this single frame and let Advance extrapolate smoothly on stated velocity.
             Transform3D carried = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
                 Refii.Entities.Engine_DrawnFrame.DrawTick);
             if (body.Settled)
             {
-                _movers.Remove(entity.Address);
+                DynamicEntityRecord.RemoveMover(_movers, rec);
                 ++LiveOnlyEntities;
                 return stated;
             }
 
-            _movers.Add(entity.Address);
+            DynamicEntityRecord.HotAdd(_movers, rec, ref rec.MoverIndex);
             ++BlendedEntities;
             return carried;
         }
@@ -7897,22 +7540,15 @@ public partial class GameEntities : Node3D
         bool moved = !stated.Origin.IsEqualApprox(body.Newest.Origin) ||
             !stated.Basis.IsEqualApprox(body.Newest.Basis);
 
-        // A jump beyond TeleportMetres (a door, a cut, a scripted placement) is a teleport,
-        // drawn at once rather than glided across.
         if (moved && body.Newest.Origin.DistanceSquaredTo(stated.Origin) >
             Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres)
         {
             body.Reset(tick, stated);
-            _movers.Remove(entity.Address);
+            DynamicEntityRecord.RemoveMover(_movers, rec);
             ++LiveOnlyEntities;
             return stated;
         }
 
-        // Only observe on a new placement or after 4 ticks have elapsed without movement:
-        // ambient civilian NPCs often update placement every 2nd or 3rd game tick (7.5 Hz / 5 Hz),
-        // so observing an unchanged intermediate tick (tick - NewestTick < 4.0) would zero velocity mid-stride.
-        // Under `motion_arrival_fit` a moving body's timeline times this statement by the frame
-        // that draws it rather than by the stamp (Engine_ArrivalFit); the observation rule is the same.
         if (moved || (_tickCompletedThisWalk && tick - body.NewestTick >= 4.0))
         {
             double stamp = ResolvePlacementStamp(tick, body.NewestTick, body.Empty, moved);
@@ -7920,9 +7556,7 @@ public partial class GameEntities : Node3D
         }
         if (moved)
         {
-            _movers.Add(entity.Address);
-
-            // Still told, because the world's own playhead is what MEASURES the shared period.
+            DynamicEntityRecord.HotAdd(_movers, rec, ref rec.MoverIndex);
             Refii.Entities.Engine_DrawnFrame.NoteRestated();
         }
 
@@ -7930,18 +7564,15 @@ public partial class GameEntities : Node3D
             Refii.Entities.Engine_DrawnFrame.DrawTick);
         if (body.Settled)
         {
-            _movers.Remove(entity.Address);
+            DynamicEntityRecord.RemoveMover(_movers, rec);
             ++LiveOnlyEntities;
-            return stated;  // standing still: nothing to blend, and nothing to re-blend later
+            return stated;
         }
 
-        _movers.Add(entity.Address);
+        DynamicEntityRecord.HotAdd(_movers, rec, ref rec.MoverIndex);
         ++BlendedEntities;
         return drawn;
     }
-
-    /// <summary>Each entity's stated placements, stamped with the tick they were read on.</summary>
-    private readonly Dictionary<uint, Refii.Core.Engine_TickTimeline> _bodies = new();
 
     private uint _traceAddress;
     private int _traceRemaining;
@@ -7997,7 +7628,10 @@ public partial class GameEntities : Node3D
             hip = (node.Transform * rig.Node.GetBoneGlobalPose(bone)).Origin;
         }
 
-        double newest = _bodies.TryGetValue(address, out Refii.Core.Engine_TickTimeline? body) ? body.NewestTick : double.NaN;
+        double newest = _entities.TryGetValue(address, out DynamicEntityRecord? traceRec) &&
+            traceRec.Timeline is { } body
+            ? body.NewestTick
+            : double.NaN;
         _trace.Add((Godot.Time.GetTicksUsec(), Refii.Host.HostBridge.SimTick,
             node.Transform.Origin, stated.Origin, hip, newest, Refii.Entities.Engine_DrawnFrame.DrawTick));
     }
@@ -8012,7 +7646,8 @@ public partial class GameEntities : Node3D
     /// </summary>
     public bool ArmCloseup(uint address, string bone, float distance, int size)
     {
-        if (!_nodes.TryGetValue(address, out MeshInstance3D? node))
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node))
         {
             return false;
         }
@@ -8035,7 +7670,7 @@ public partial class GameEntities : Node3D
         _closeup.Size = new Vector2I(size, size);
         Vector3 target = node.GlobalTransform.Origin + Vector3.Up;
         Vector3 forward = -node.GlobalTransform.Basis.Z;
-        if (_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig) &&
+        if (rec.Skeleton is { } rig &&
             bone.Length != 0 && rig.TryBone(bone, out int index))
         {
             Transform3D boneGlobal = node.GlobalTransform * rig.Node.GetBoneGlobalPose(index);
@@ -8057,26 +7692,25 @@ public partial class GameEntities : Node3D
     {
         var rows = new List<Dictionary<string, object?>>();
         ulong nowMs = Time.GetTicksMsec();
-        foreach ((uint address, Refii.Animations.Engine_ClipAnimator animator) in _clipAnimators)
+        for (int i = 0; i < _rigged.Count; ++i)
         {
-            if (!animator.Alive)
+            DynamicEntityRecord rec = _rigged[i];
+            if (rec.Animator is not { } animator || !animator.Alive)
             {
                 continue;
             }
 
             rows.Add(new Dictionary<string, object?>
             {
-                ["address"] = $"{address:X8}",
-
-                // The host's GPU Hi-Z visibility oracle standing: 0 = visible, -1 = culled/untracked.
-                ["seenMsAgo"] = _visibilitySlots.TryGetValue(address, out int visSlot) && visSlot >= 0 &&
-                    Refii.Core.Engine_VisibilityOracle.Query(visSlot) is
+                ["address"] = $"{rec.Address:X8}",
+                ["seenMsAgo"] = rec.OracleSlot >= 0 &&
+                    Refii.Core.Engine_VisibilityOracle.Query(rec.OracleSlot) is
                         Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear or
                         Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar
                     ? 0L
                     : -1L,
-                ["writeAskedMsAgo"] = _boneWriteAskedMs.TryGetValue(address, out ulong asked)
-                    ? (long)(nowMs - asked)
+                ["writeAskedMsAgo"] = rec.BoneWriteAskedMs != 0ul
+                    ? (long)(nowMs - rec.BoneWriteAskedMs)
                     : -1L,
                 ["driven"] = animator.Driven,
                 ["lastFallback"] = animator.LastFallback,
@@ -8095,39 +7729,21 @@ public partial class GameEntities : Node3D
         return rows;
     }
 
-    /// <summary>The guest's stated clip leaves for one drawn entity, for the debug channel.</summary>
     public List<Dictionary<string, object?>>? DescribeLeaves(uint address) =>
-        _clipAnimators.TryGetValue(address, out Refii.Animations.Engine_ClipAnimator? animator)
+        _entities.TryGetValue(address, out DynamicEntityRecord? rec) && rec.Animator is { } animator
             ? animator.Describe(address)
             : null;
 
-    /// <summary>
-    /// The surfaces one drawn entity is made of, with the material each carries — the answer to
-    /// "what is actually on this face", which a screenshot of a 40-pixel head cannot give.
-    /// </summary>
-    /// <summary>
-    /// One entity's rig as GODOT holds it: every bone's current pose rotation and global
-    /// position, and whether the node that should follow it is visible and skinned. The
-    /// question this answers is "the animator drove the rig, so why did nothing move" — by
-    /// showing whether the bones moved and whether a mesh is bound to them at all.
-    /// </summary>
-    /// <summary>For the debug channel: one rig's local rotations against the mdl rest, the guest reference and the guest live pose.</summary>
     public List<string>? DescribeLocalSources(uint address, string filter) =>
-        _skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? skeleton)
+        _entities.TryGetValue(address, out DynamicEntityRecord? rec) && rec.Skeleton is { } skeleton
             ? skeleton.DescribeLocalSources(address, filter)
             : null;
 
-    /// <summary>
-    /// For the debug channel: one rig skinned here from what Godot holds — the mesh's own vertex,
-    /// bone and weight arrays, the skin's binds and the skeleton's global poses — against the same
-    /// vertices carried rigidly by <paramref name="anchor"/>. States the binds that are not their
-    /// bone's inverse rest, the bones posed with a scale, the furthest vertices with their
-    /// influences, and every node under the rig.
-    /// </summary>
     public Dictionary<string, object?>? DescribeSkinning(uint address, string anchor)
     {
-        if (!_nodes.TryGetValue(address, out MeshInstance3D? node) ||
-            !_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig))
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node) ||
+            rec.Skeleton is not { } rig)
         {
             return null;
         }
@@ -8313,7 +7929,8 @@ public partial class GameEntities : Node3D
 
     public Dictionary<string, object?>? DescribeBones(uint address)
     {
-        if (!_nodes.TryGetValue(address, out MeshInstance3D? node))
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node))
         {
             return null;
         }
@@ -8323,11 +7940,11 @@ public partial class GameEntities : Node3D
             ["visible"] = node.Visible && node.IsVisibleInTree(),
             ["surfaces"] = node.Mesh?.GetSurfaceCount() ?? 0,
             ["skinned"] = node.Skin is not null && !node.Skeleton.IsEmpty,
-            ["twinHidden"] = Twins?.IsHidden(node.GetMeta("entity_record", 0u).AsUInt32()),
+            ["twinHidden"] = Refii.Entities.Engine_StaticWorldRegistry.IsRecordHidden(node.GetMeta("entity_record", 0u).AsUInt32()),
             ["position"] = $"({node.GlobalPosition.X:0.00},{node.GlobalPosition.Y:0.00},{node.GlobalPosition.Z:0.00})",
         };
 
-        if (_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? skeleton))
+        if (rec.Skeleton is { } skeleton)
         {
             Skeleton3D sk = skeleton.Node;
             var bones = new List<string>();
@@ -8425,7 +8042,8 @@ public partial class GameEntities : Node3D
                 ["ops"] = opLines,
             };
         }
-        if (_nodes.TryGetValue(address, out MeshInstance3D? owner) && Refii.Entities.Engine_BodyVariants.SourceMesh(owner) is ArrayMesh ownerMesh)
+        if (rec.Node is { } owner && GodotObject.IsInstanceValid(owner) &&
+            Refii.Entities.Engine_BodyVariants.SourceMesh(owner) is ArrayMesh ownerMesh)
         {
             string[] regions = Refii.Models.Engine_MdlMesh.SurfaceRegions(ownerMesh);
             var surfaceRegions = new List<string>();
@@ -8475,30 +8093,22 @@ public partial class GameEntities : Node3D
         return found;
     }
 
-    /// <summary>Each drawn entity's look as last stated, for the debug channel's `looks`.</summary>
-    private readonly Dictionary<uint, HostBridge.EntityAppearance> _lastLook = new();
-
-    /// <summary>
-    /// For the debug channel: the drawn entities nearest the eye with what the guest states for
-    /// their look — appearance (opacity, tint, flags), texture composites (mode per layer,
-    /// wildcard, overlay) — and how the node draws it (transparency, layers).
-    /// </summary>
     public List<string> DescribeLooks(Vector3 eye, int take)
     {
         var rows = new List<(float Distance, uint Address, MeshInstance3D Node)>();
-        foreach ((uint address, MeshInstance3D node) in _nodes)
+        foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            if (GodotObject.IsInstanceValid(node) && node.IsInsideTree() && node.IsVisibleInTree())
+            if (rec.Node is { } node && GodotObject.IsInstanceValid(node) && node.IsInsideTree() && node.IsVisibleInTree())
             {
-                rows.Add((eye.DistanceTo(node.GlobalPosition), address, node));
+                rows.Add((eye.DistanceTo(node.GlobalPosition), rec.Address, node));
             }
         }
         rows.Sort((a, b) => a.Distance.CompareTo(b.Distance));
         var described = new List<string>();
         foreach ((float distance, uint address, MeshInstance3D node) in rows.GetRange(0, System.Math.Min(take, rows.Count)))
         {
-            string look = _lastLook.TryGetValue(address, out HostBridge.EntityAppearance a)
-                ? $"alpha={a.Alpha:0.00} cam={a.CameraAlpha:0.00} scale={a.Scale:0.00} tint=({a.TintLanes.X:0.00},{a.TintLanes.Y:0.00},{a.TintLanes.Z:0.00},{a.TintLanes.W:0.00}) flags=0x{a.Flags:X}"
+            string look = _entities.TryGetValue(address, out DynamicEntityRecord? rec)
+                ? $"alpha={rec.LastLook.Alpha:0.00} cam={rec.LastLook.CameraAlpha:0.00} scale={rec.LastLook.Scale:0.00} tint=({rec.LastLook.TintLanes.X:0.00},{rec.LastLook.TintLanes.Y:0.00},{rec.LastLook.TintLanes.Z:0.00},{rec.LastLook.TintLanes.W:0.00}) flags=0x{rec.LastLook.Flags:X}"
                 : "look=?";
             var composites = new List<string>();
             foreach (HostBridge.GuestTextureComposite c in HostBridge.GetEntityTextureLayers(address, out _))
@@ -8521,7 +8131,8 @@ public partial class GameEntities : Node3D
             address = HostBridge.HeroEntityAddress();
         }
 
-        if (!_nodes.TryGetValue(address, out MeshInstance3D? node) || !node.IsInsideTree())
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node) || !node.IsInsideTree())
         {
             return null;
         }
@@ -8576,7 +8187,9 @@ public partial class GameEntities : Node3D
 
     public List<Dictionary<string, object?>>? DescribeSurfaces(uint address)
     {
-        if (!_nodes.TryGetValue(address, out MeshInstance3D? node) || Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) ||
+            rec.Node is not { } node || !GodotObject.IsInstanceValid(node) ||
+            Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
         {
             return null;
         }
@@ -8619,17 +8232,17 @@ public partial class GameEntities : Node3D
 
     /// <summary>The attachments hanging on one drawn entity, for the debug channel.</summary>
     public List<Dictionary<string, object?>> DescribeAttachments(uint address) =>
-        _attachments.Describe(address, _skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig) ? rig : null);
+        _attachments.Describe(address, _entities.TryGetValue(address, out DynamicEntityRecord? rec) ? rec.Skeleton : null);
 
-    /// <summary>The rig of one drawn entity, for the debug channel.</summary>
     public Dictionary<string, object?>? DescribeRig(uint address)
     {
-        if (!_skeletons.TryGetValue(address, out Refii.Entities.Engine_EntitySkeleton? rig))
+        if (!_entities.TryGetValue(address, out DynamicEntityRecord? rec) || rec.Skeleton is not { } rig)
         {
             return null;
         }
 
         (int changes, int applies) = rig.ChangeCounts;
+        Refii.Animations.Engine_ClipAnimator? fold = rec.Animator;
         return new Dictionary<string, object?>
         {
             ["bones"] = rig.BoneCount,
@@ -8639,8 +8252,7 @@ public partial class GameEntities : Node3D
             ["changed"] = changes,
             ["applied"] = applies,
             ["localReads"] = rig.LocalReads,
-            ["channels"] = _clipAnimators.TryGetValue(address, out Refii.Animations.Engine_ClipAnimator? fold)
-                ? fold.LastChannels : -1,
+            ["channels"] = fold is not null ? fold.LastChannels : -1,
             ["runnerFlips"] = fold?.RigRunnerFlips ?? -1,
             ["topUid"] = fold?.LastTopUid ?? 0u,
             ["runnerUid"] = fold?.LastRunnerUid ?? 0u,
@@ -8653,12 +8265,14 @@ public partial class GameEntities : Node3D
     public string MostActiveRigs()
     {
         var rows = new List<(int Changes, int Applies, uint Address)>();
-        foreach ((uint address, Refii.Entities.Engine_EntitySkeleton rig) in _skeletons)
+        for (int i = 0; i < _rigged.Count; ++i)
         {
+            DynamicEntityRecord rec = _rigged[i];
+            if (rec.Skeleton is not { } rig) continue;
             (int changes, int applies) = rig.ChangeCounts;
             if (applies > 0)
             {
-                rows.Add((changes, applies, address));
+                rows.Add((changes, applies, rec.Address));
             }
         }
 
@@ -8808,9 +8422,6 @@ public partial class GameEntities : Node3D
             : $"0°={buckets[0]} 90°={buckets[1]} 180°={buckets[2]} 270°={buckets[3]} " +
               $"({100f * buckets[0] / total:0}% on target of {total})";
     }
-
-    /// <summary>Last frame's position per rigged entity, for the travel direction.</summary>
-    private readonly Dictionary<uint, Vector3> _lastPosition = new();
 
     private int _facingSamples;
 
