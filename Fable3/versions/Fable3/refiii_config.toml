@@ -2444,6 +2444,54 @@ name = "RefiiF3TopBoxReleasedRate"
 address = 0x824B5ADC
 registers = ["f1"]
 
+# THE CAMERA'S INLINED SETTERS (Fable3/src/hooks/src/camera_statements.cpp): the cutscene camera's pose and
+# FOV, a camera action's target, the combat finisher's FOV and the co-op arrival's placement store into the
+# camera component with a setter's body inlined; each store is stated as that setter (before the instruction).
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraPlaceCut"
+address = 0x8298F460
+registers = ["r30", "v126"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraPlace"
+address = 0x8298F4B8
+registers = ["r30", "v126"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraFovCut"
+address = 0x8298F654
+registers = ["r30", "f29"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraLocator"
+address = 0x8298FC8C
+registers = ["r31", "v125"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraLocatorFov"
+address = 0x8298FD30
+registers = ["r31", "f10"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraEndFov"
+address = 0x8298FECC
+registers = ["r11", "f13"]
+
+[[midasm_hook]]
+name = "RefiiF3CameraActionPlace"
+address = 0x82B86058
+registers = ["r29", "v127"]
+
+[[midasm_hook]]
+name = "RefiiF3FinisherCameraFov"
+address = 0x829834CC
+registers = ["r11", "f0"]
+
+[[midasm_hook]]
+name = "RefiiF3ArrivalCameraPlaceCut"
+address = 0x8236F028
+registers = ["r31", "v0"]
+
 # PLAYER TWO'S CAMERA MANAGER IN COUCH CO-OP (Fable3/src/hooks/src/coop_camera_hooks.cpp): the Player
 # ctor's shared-screen skip `beq` (r31 the Player) and SetupCamera's (r28 the Player) answered "build" for
 # key 2, and the manager ctor's Debug.ReloadCameras call (r31 the manager) skipped for player two's.

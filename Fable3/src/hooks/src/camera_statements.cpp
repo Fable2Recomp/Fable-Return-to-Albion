@@ -17,7 +17,9 @@
 //     stated), roll lerp, while the radius stands SetTarget(+0x100) and four times the factor, slerp
 //     of +0xB0 to +0xA0, roll about forward, FOV lerp, the shake latched into +0xC4; then the factor's
 //     next value, and the radius cleared when the interpolation ends;
-//   - the manager's settle pass sub_8256C3D8 (factor 1, cut 1, counters 0, radius 0 before easing).
+//   - the manager's settle pass sub_8256C3D8 (factor 1, cut 1, counters 0, radius 0 before easing);
+//   - the C++ writers that inline a setter's body instead of calling it: the cutscene camera, the
+//     camera actions, the combat finisher and the co-op arrival (THE INLINED SETTERS, below).
 // Nothing here writes guest memory.
 //
 // THE REFERENCE. The getter sub_8224F510(manager) builds the block into manager+0xA0 (memoised per
@@ -233,6 +235,92 @@ REX_EXTERN(rex_Camera_SetRepulsion) {
   Vector(statement, ctx).Value(3, static_cast<float>(ctx.f1.f64));
   __imp__rex_Camera_SetRepulsion(ctx, base);
   State(statement);
+}
+
+// THE INLINED SETTERS. Four C++ writers place the camera component (108 of the camera entity) with a
+// setter's own body inlined, so no setter hook sees them; each is stated at its store, as the setter it
+// inlines. Camera.MoveTo is `stvx128 v1,r3,(0x90)`; Camera.MoveToCut (TU3 0x826A02A8) adds the entity's
+// position, `lwz r9,0x80(entity)` then its vt+0x78 with v1 when that is not null; the FOV setters store
+// degrees × flt 0.017453292 (TU3 flt_82073E70 / disc flt_82073D54, 0x3C8EFA35: the rig's DegreesToRadians)
+// into +0x1C (and +0x18 for the Cut form). Every register below was read on both builds.
+//   - THE CUTSCENE CAMERA: NAction::CActionComponentPlayCameraAnimationOnSet vf7 (TU3 0x829D4E40 / disc
+//     0x8298DD98) poses the camera on the animated cutscene camera's bone each frame, while the Lua mode
+//     is NoUpdateCamera (its FrameUpdate states nothing). Cut frame: `stvx128 v126,r30,r10` (0x90) then
+//     the entity's vt+0x78 with v126 (TU3 0x829D6508 / disc 0x8298F460) = MoveToCut; else `stvx128
+//     v126,r30,r11` (TU3 0x829D6560 / disc 0x8298F4B8) = MoveTo; each followed by the direction body,
+//     hooked. FOV `fmuls f8,f29,f30; stfs f8,0x1C(r30); stfs f8,0x18(r30)` (TU3 0x829D66FC / disc
+//     0x8298F654; f29 = degrees, `fmuls f29,f10,57.29578`, f30 the factor) = SetFOVCut. Its second
+//     pose (the locator's): `stvx128 v125,r31,r11` (TU3 0x829D6D38 / disc 0x8298FC8C) = MoveTo, and
+//     `fmuls f9,f10,factor; stfs f9,0x1C(r31)` (TU3 0x829D6DDC / disc 0x8298FD30) = SetFOV. Its end
+//     (vf5, TU3 0x829D6DF8 / disc 0x8298FD50) puts the FOV back: `fmuls f12,f13,factor; stfs
+//     f12,0x1C(r11); stfs f12,0x18(r11)` (TU3 0x829D6F78 / disc 0x8298FECC; f13 = this+0x84) = SetFOVCut.
+//     A second action of the same family (TU3 sub_82BBABD0 / disc sub_82B85C18, beside the animation's ctor
+//     in its vtable at TU3 0x820DCFB0; on its +0x90 flag) moves the target point it reads from +0x90:
+//     `addi r28,r29,0x90` .. `stvx128 v127,r0,r28` (TU3 0x82BBB010 / disc 0x82B86058) = MoveTo, then the
+//     direction body, hooked.
+//   - THE COMBAT FINISHER (TU3 sub_829CBA10 / disc sub_82982F80, called by
+//     CAbilityActionCombatFinisherBase vf3): `lfs f0,flt_82074944; stfs f0,0x1C(r11); stfs f0,0x18(r11)`
+//     (TU3 0x829CBF90 / disc 0x829834CC, disc flt_82074824): 0x3F91361E, which is 65 × the factor to the
+//     bit, = SetFOVCut(65°), stated as f0 over the factor.
+//   - THE CO-OP ARRIVAL (TU3 sub_82375C78 / disc sub_8236E560, the join's camera behind the hero):
+//     `stvx128 v0,r31,r9` (0x90) then the entity's vt+0x78 with v0 (TU3 0x82376CC0 / disc 0x8236F028) =
+//     MoveToCut, then SetDirectionCut's body, hooked.
+// The cut byte these writers also store (+0x64) is the easing step's input, stated by rex_Camera_Ease.
+
+namespace {
+
+constexpr float kDegreesToRadians = 0.017453292f;
+
+void StateInlined(uint32_t call, uint32_t comp, const PPCVRegister& point) {
+  const Depth depth;
+  cam::Statement statement(call, depth.at);
+  statement.Component(comp).Value(0, point.f32[3]).Value(1, point.f32[2]).Value(2, point.f32[1]);
+  State(statement);
+}
+
+void StateInlinedFov(uint32_t call, uint32_t comp, float degrees) {
+  const Depth depth;
+  cam::Statement statement(call, depth.at);
+  statement.Component(comp).Value(0, degrees);
+  State(statement);
+}
+
+}  // namespace
+
+void RefiiF3CutsceneCameraPlaceCut(PPCRegister& r30, PPCVRegister& v126) {
+  StateInlined(cam::kMoveToCut, r30.u32, v126);
+}
+
+void RefiiF3CutsceneCameraPlace(PPCRegister& r30, PPCVRegister& v126) {
+  StateInlined(cam::kMoveTo, r30.u32, v126);
+}
+
+void RefiiF3CutsceneCameraFovCut(PPCRegister& r30, PPCRegister& f29) {
+  StateInlinedFov(cam::kSetFovCut, r30.u32, static_cast<float>(f29.f64));
+}
+
+void RefiiF3CutsceneCameraLocator(PPCRegister& r31, PPCVRegister& v125) {
+  StateInlined(cam::kMoveTo, r31.u32, v125);
+}
+
+void RefiiF3CutsceneCameraLocatorFov(PPCRegister& r31, PPCRegister& f10) {
+  StateInlinedFov(cam::kSetFov, r31.u32, static_cast<float>(f10.f64));
+}
+
+void RefiiF3CutsceneCameraEndFov(PPCRegister& r11, PPCRegister& f13) {
+  StateInlinedFov(cam::kSetFovCut, r11.u32, static_cast<float>(f13.f64));
+}
+
+void RefiiF3CameraActionPlace(PPCRegister& r29, PPCVRegister& v127) {
+  StateInlined(cam::kMoveTo, r29.u32, v127);
+}
+
+void RefiiF3FinisherCameraFov(PPCRegister& r11, PPCRegister& f0) {
+  StateInlinedFov(cam::kSetFovCut, r11.u32, static_cast<float>(f0.f64) / kDegreesToRadians);
+}
+
+void RefiiF3ArrivalCameraPlaceCut(PPCRegister& r31, PPCVRegister& v0) {
+  StateInlined(cam::kMoveToCut, r31.u32, v0);
 }
 
 // The easing step's inputs as it starts: factor +0xD8, shake +0xC0, repulsion radius +0x110, cut
