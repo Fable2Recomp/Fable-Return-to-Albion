@@ -66,10 +66,14 @@ public static partial class Engine_VisibilityOracle
         Vector3 halfExtents,
         Vector3 lightTravelWorld,
         float maxShadowLengthMetres,
-        float margin = 0.25f)
+        float margin = 0.25f,
+        float itemLongestExtent = 0f)
     {
         Vector3 dir = lightTravelWorld.LengthSquared() >= 1e-6f ? lightTravelWorld.Normalized() : Vector3.Down;
-        float boxHeight = MathF.Max(halfExtents.Y * 2.0f, 1.0f);
+        float fullHeight = MathF.Max(halfExtents.Y * 2.0f, 1.0f);
+        float boxHeight = itemLongestExtent > 0f
+            ? MathF.Min(fullHeight, MathF.Max(itemLongestExtent, 1.0f))
+            : fullHeight;
         float sinElev = MathF.Max(-dir.Y, 0.20f);
         float castLen = maxShadowLengthMetres > 0f
             ? MathF.Min(maxShadowLengthMetres, MathF.Max(boxHeight / sinElev, boxHeight * 1.5f))
@@ -183,10 +187,10 @@ public static partial class Engine_VisibilityOracle
                 return false;
             }
 
-            return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f);
+            return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f, itemLongestExtent);
         }
 
-        return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f);
+        return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f, itemLongestExtent);
     }
 
     /// <summary>
@@ -467,6 +471,108 @@ public static partial class Engine_VisibilityOracle
 
             s.LastShadowPoseSec = t;
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Single-lock entity update: updates bounds, queries visibility tier, evaluates sun-shadow visibility,
+    /// and updates the 8 Hz occluded shadow-bleed gate under one <c>Sync</c> lock acquisition.
+    /// </summary>
+    public static VisibilityTier UpdateAndQueryRig(
+        int slot,
+        Vector3 center,
+        Vector3 halfExtents,
+        float nearGuardMetres,
+        float farDistanceMetres,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float reachScale,
+        float itemLongestExtent,
+        bool casterIndoors,
+        bool outdoorsInSunlight,
+        float bleedRadiusMetres,
+        out bool justWokeUp,
+        out bool sunShadowVisible,
+        out bool occludedShadowPoseDue)
+    {
+        if ((uint)slot >= MaxSlots)
+        {
+            justWokeUp = false;
+            sunShadowVisible = false;
+            occludedShadowPoseDue = false;
+            return VisibilityTier.VisibleNear;
+        }
+
+        lock (Sync)
+        {
+            ref SlotEntry entry = ref Slots[slot];
+            if (!entry.Active)
+            {
+                justWokeUp = false;
+                sunShadowVisible = false;
+                occludedShadowPoseDue = false;
+                return VisibilityTier.VisibleNear;
+            }
+
+            if (entry.Center.DistanceSquaredTo(center) > 0.0625f ||
+                entry.HalfExtents.DistanceSquaredTo(halfExtents) > 0.0625f)
+            {
+                Vector3 clampedHalf = new(
+                    MathF.Max(0.1f, halfExtents.X),
+                    MathF.Max(0.1f, halfExtents.Y),
+                    MathF.Max(0.1f, halfExtents.Z));
+                entry.Center = center;
+                entry.HalfExtents = clampedHalf;
+                entry.BoundingRadius = clampedHalf.Length();
+                SlotBoundsGen[slot] = ++_boundsGeneration;
+            }
+
+            if (nearGuardMetres >= 0f)
+            {
+                entry.NearGuardMetres = nearGuardMetres;
+            }
+
+            if (farDistanceMetres >= 0f)
+            {
+                entry.FarDistanceSq = farDistanceMetres > 0f
+                    ? farDistanceMetres * farDistanceMetres
+                    : float.PositiveInfinity;
+            }
+
+            VisibilityTier tier = QuerySlotLocked(slot, out justWokeUp);
+            sunShadowVisible = outdoorsInSunlight && sunFarDepth > 0f && !casterIndoors &&
+                EvaluateSunShadowVisibilityLocked(
+                    slot,
+                    lightTravelWorld,
+                    sunFarDepth,
+                    reachScale,
+                    itemLongestExtent,
+                    casterIndoors: false,
+                    outdoorsInSunlight: true,
+                    tier);
+
+            occludedShadowPoseDue = false;
+            if (tier == VisibilityTier.Occluded && sunShadowVisible && bleedRadiusMetres > 0f)
+            {
+                float maxDistSq = bleedRadiusMetres * bleedRadiusMetres;
+                bool inRadius = false;
+                for (int v = 0; v < Views.Length; v++)
+                {
+                    if (Views[v].Active && Views[v].Eye.DistanceSquaredTo(entry.Center) <= maxDistSq)
+                    {
+                        inRadius = true;
+                        break;
+                    }
+                }
+
+                if (inRadius && (_currentTimeSec - entry.LastShadowPoseSec) >= SunShadowBleedIntervalSec)
+                {
+                    entry.LastShadowPoseSec = _currentTimeSec;
+                    occludedShadowPoseDue = true;
+                }
+            }
+
+            return tier;
         }
     }
 

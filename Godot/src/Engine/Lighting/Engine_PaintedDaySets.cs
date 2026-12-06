@@ -128,6 +128,10 @@ public sealed class Engine_PaintedDaySets
 
     public int PaintedCells { get; private set; }
 
+    public int TotalCells { get; private set; }
+
+    private bool _seededFromHero;
+
     private readonly Dictionary<uint, int> _cellCounts = new();
 
     /// <summary>Cell counts per painted day-set hash across all added grids.</summary>
@@ -218,6 +222,7 @@ public sealed class Engine_PaintedDaySets
     public void Add(Grid grid)
     {
         _grids.Add(grid);
+        TotalCells += grid.Cells.Length;
         foreach (uint cell in grid.Cells)
         {
             if (cell != None)
@@ -230,14 +235,12 @@ public sealed class Engine_PaintedDaySets
 
     /// <summary>
     /// Seeds the initial active painted layer when the region first stands up: if a single painted
-    /// day set covers the majority (>= 50%) of all painted cells in the region (such as Wraithmarsh's
-    /// <c>EnvThemeWraithMarsh_DaySet</c> at 95.6% or Bowerstone Market's <c>EnvThemeTownBowerstone_DaySet</c>
-    /// at 86.0%), starts it at weight 1.0 so the region immediately has its painted atmosphere and
-    /// lighting even before the hero's position is sampled.
+    /// day set covers the majority (>= 50%) of all cells in the region's grids, starts it at
+    /// weight 1.0 so the region immediately has its painted atmosphere and lighting in the editor.
     /// </summary>
     public void SeedDominantLayer()
     {
-        if (_layers.Count != 0 || PaintedCells <= 0)
+        if (_layers.Count != 0 || PaintedCells <= 0 || TotalCells <= 0)
         {
             return;
         }
@@ -253,7 +256,7 @@ public sealed class Engine_PaintedDaySets
             }
         }
 
-        if (bestHash != None && bestCount * 2 >= PaintedCells)
+        if (bestHash != None && bestCount * 2 >= TotalCells)
         {
             _layers.Add(new Layer { Hash = bestHash, Weight = 1.0f, Active = true });
         }
@@ -470,6 +473,47 @@ public sealed class Engine_PaintedDaySets
         if (TryTakeGuestLayers(out float stated))
         {
             return stated;
+        }
+
+        if (hero is { } initialAt && !_seededFromHero)
+        {
+            _seededFromHero = true;
+            uint initial = Sample(initialAt);
+            if (_layers.Count == 0 && initial == None)
+            {
+                return 0f;
+            }
+
+            float snapMoved = 0f;
+            Layer? kept = null;
+            for (int i = _layers.Count - 1; i >= 0; i--)
+            {
+                Layer layer = _layers[i];
+                if (layer.Hash == initial && initial != None && kept is null)
+                {
+                    snapMoved += MathF.Abs(1.0f - layer.Weight);
+                    layer.Weight = 1.0f;
+                    layer.Active = true;
+                    kept = layer;
+                }
+                else
+                {
+                    snapMoved += layer.Weight + 1f;
+                    _layers.RemoveAt(i);
+                }
+            }
+
+            if (initial != None && kept is null)
+            {
+                _layers.Add(new Layer { Hash = initial, Weight = 1.0f, Active = true });
+                snapMoved += 1f;
+                if (!Refii.Core.Engine_AppRoot.IsTestHost)
+                {
+                    GD.Print($"[painted] initial hero day set 0x{initial:X8} at ({initialAt.X:0.0}, {initialAt.Z:0.0})");
+                }
+            }
+
+            return snapMoved;
         }
 
         float moved = 0f;

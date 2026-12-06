@@ -42,6 +42,7 @@ public partial class Engine_UiPlatformKeyboard : Control
 	{
 		SetAnchorsPreset(LayoutPreset.FullRect);
 		MouseFilter = MouseFilterEnum.Ignore;
+		Visible = false;
 		_entry = new Engine_UiTextEntry { Name = "Entry" };
 		_entry.Accepted += text => Answer(text);
 		_entry.Cancelled += () => Answer(null);
@@ -53,6 +54,7 @@ public partial class Engine_UiPlatformKeyboard : Control
 		if (_shown != _generation && _pending is { } request)
 		{
 			_shown = _generation;
+			Visible = true;
 			// The guest's buffer holds MaxUnits code units with the terminator.
 			_entry.Open(request.Title, request.Description, request.Default, request.MaxUnits - 1);
 			IsOpen = true;
@@ -63,6 +65,7 @@ public partial class Engine_UiPlatformKeyboard : Control
 	private void Answer(string? text)
 	{
 		IsOpen = false;
+		Visible = false;
 		_pending = null;
 		Engine_TitleGame.Active.Input.HoldUntilReleased();
 		uint depth = HostBridge.PostFrontEndAction(text is null ? "keyboard-cancel" : "keyboard:" + text);

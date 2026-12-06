@@ -381,6 +381,11 @@ public partial class GameEntities : Node3D
         OracleMeshCulledCount = 0;
         OracleShadowCulledCount = 0;
         ClearCorpseState();
+        if (ReferenceEquals(Current, this))
+        {
+            HeroPosition = null;
+            PlayerTwoPosition = null;
+        }
         GameCurrentOwner.Retire(ref Current, this);
         _retirementWorkers.Retire(() => { while (_completions.TryDequeue(out _)) { } });
     }
@@ -951,6 +956,13 @@ public partial class GameEntities : Node3D
         _createFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 
         bool restated = title.RestatesEntities;
+        bool outdoorsInSunlightGlobal = IsAnyViewOutdoorsInSunlight();
+        float reachScaleGlobal = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
+        float sunFarDepthGlobal = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+        Vector3 lightTravelGlobal = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
+        float shadowBleedRadiusGlobal = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(
+            reachScaleGlobal, sunFarDepthGlobal);
+        bool placedShadowsEnabledGlobal = Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled;
         BeginRowTiming();
         Refii.Core.Engine_FramePhases.Lap("ent.setup", ref setupFrom);
         foreach (DynamicEntityRecord rec in _entities.Values)
@@ -1792,8 +1804,22 @@ public partial class GameEntities : Node3D
                     bool oracleOccluded = false;
                     bool oracleFrustumCulled = false;
                     bool shadowBleedPose = false;
+                    bool sunShadowVisible = false;
+                    bool occludedShadowPoseDue = false;
                     var visTier = Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear;
                     Vector3 boundsHalf = new(0.55f, 0.95f, 0.55f);
+                    bool entityIndoors = !principal && IsEntityIndoors(rec);
+                    bool disarticulated = rec.Disarticulated is not null;
+                    bool neverPosed = rec.BoneWriteAskedMs == 0ul;
+                    bool settledStaticProp = !principal && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
+                        rec.MoverIndex < 0 &&
+                        rec.AnimatingIndex < 0 &&
+                        rec.ReblendingIndex < 0 &&
+                        rec.Animator is { } existingAnim &&
+                        !existingAnim.IsCharacterRig && existingAnim.IsSettled;
+                    float bleedRadiusForRig = (!holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp)
+                        ? shadowBleedRadiusGlobal
+                        : 0f;
                     if (measurable && !principal)
                     {
                         bool isCharacterRig = rec.Animator is null || rec.Animator.IsCharacterRig;
@@ -1802,13 +1828,13 @@ public partial class GameEntities : Node3D
                                 rigWorld, node.Mesh is { } m ? GetCachedMeshAabb(m) : (Aabb?)null, isCharacterRig);
                         boundsHalf = computedHalf;
                         float nearGuard = isCharacterRig ? 0.35f : 0.25f;
-                        Refii.Core.Engine_VisibilityOracle.VisibilityCategory category = isCharacterRig
-                            ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Character
-                            : (Refii.Level.Engine_StaticHiZCuller.IsClothPropPath(ModelKeyFor(entity.ModelHash))
-                                ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth
-                                : Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop);
                         if (visSlot < 0)
                         {
+                            Refii.Core.Engine_VisibilityOracle.VisibilityCategory category = isCharacterRig
+                                ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Character
+                                : (Refii.Level.Engine_StaticHiZCuller.IsClothPropPath(ModelKeyFor(entity.ModelHash))
+                                    ? Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth
+                                    : Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Prop);
                             visSlot = Refii.Core.Engine_VisibilityOracle.Register(
                                 category,
                                 boundsCenter,
@@ -1820,16 +1846,32 @@ public partial class GameEntities : Node3D
                                 rec.OracleSlot = visSlot;
                             }
                         }
-                        else
-                        {
-                            Refii.Core.Engine_VisibilityOracle.UpdateBounds(visSlot, boundsCenter, boundsHalf, nearGuard);
-                        }
 
                         if (visSlot >= 0)
                         {
-                            visTier = Refii.Core.Engine_VisibilityOracle.Query(visSlot, out justWokeUp);
+                            float itemExtent = System.MathF.Max(boundsHalf.X, System.MathF.Max(boundsHalf.Y, boundsHalf.Z)) * 2.0f;
+                            visTier = Refii.Core.Engine_VisibilityOracle.UpdateAndQueryRig(
+                                visSlot,
+                                boundsCenter,
+                                boundsHalf,
+                                nearGuard,
+                                PoseFullRateRadius,
+                                lightTravelGlobal,
+                                sunFarDepthGlobal,
+                                reachScaleGlobal,
+                                itemExtent,
+                                entityIndoors,
+                                outdoorsInSunlightGlobal,
+                                bleedRadiusForRig,
+                                out justWokeUp,
+                                out sunShadowVisible,
+                                out occludedShadowPoseDue);
                             oracleOccluded = visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
                             oracleFrustumCulled = visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+                            if (justWokeUp)
+                            {
+                                rec.SetFlag(EntityStateFlags.NeedsAnimWakeRefresh, true);
+                            }
                         }
                     }
 
@@ -1844,45 +1886,32 @@ public partial class GameEntities : Node3D
 
                     bool fullRate = !measurable || principal ||
                         eyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius;
-                    bool disarticulated = rec.Disarticulated is not null;
                     bool everyFrame = principal || disarticulated || (rec.MoverIndex >= 0 && fullRate);
-                    Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(
-                        rig.Node, everyFrame, isPrincipal: principal);
+                    sbyte everyFrameCode = (sbyte)((everyFrame ? 1 : 0) | (principal ? 2 : 0));
+                    if (rec.CachedEveryFrame != everyFrameCode)
+                    {
+                        rec.CachedEveryFrame = everyFrameCode;
+                        Refii.Entities.Engine_ShadowSkeletons.SetEveryFrame(
+                            rig.Node, everyFrame, isPrincipal: principal);
+                    }
                     bool isCharRig = (rec.Animator is { } existingCharAnim && existingCharAnim.IsCharacterRig) ||
                         rig.BoneCount >= 20;
                     bool useDedicatedShadowSkel = Refii.Entities.Engine_ShadowSkeletons.ShouldUseDedicatedShadowSkeleton(
                         hasHiddenParts: Refii.Entities.Engine_HiddenPartModifier.HasActiveHiddenParts(rig.Node),
                         everyFrame: everyFrame,
                         isFarRig: !fullRate,
-                        placedShadowsEnabled: Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled,
+                        placedShadowsEnabled: placedShadowsEnabledGlobal,
                         isCharacter: isCharRig);
-                    Refii.Entities.Engine_ShadowSkeletons.SyncSkeletonSharing(rig.Node, useDedicatedShadowSkel);
-                    bool neverPosed = rec.BoneWriteAskedMs == 0ul;
-                    bool settledStaticProp = !principal && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
-                        rec.MoverIndex < 0 &&
-                        rec.AnimatingIndex < 0 &&
-                        rec.ReblendingIndex < 0 &&
-                        rec.Animator is { } existingAnim &&
-                        !existingAnim.IsCharacterRig && existingAnim.IsSettled;
-                    bool outdoorsInSunlight = IsAnyViewOutdoorsInSunlight();
-                    bool entityIndoors = IsEntityIndoors(rec);
-                    float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
-                    float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
-                    Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
-                    float itemExtent = System.MathF.Max(boundsHalf.X, System.MathF.Max(boundsHalf.Y, boundsHalf.Z)) * 2.0f;
-                    bool sunShadowVisible = visSlot >= 0 && Refii.Core.Engine_VisibilityOracle.EvaluateSunShadowVisibility(
-                        visSlot, lightTravel, sunFarDepth, reachScale, itemExtent, entityIndoors, outdoorsInSunlight, visTier);
-                    float shadowBleedRadius = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(
-                        reachScale, sunFarDepth);
-                    if (oracleOccluded && !entityIndoors && sunShadowVisible &&
-                        !holdingForPendingCrumbleBuild && !disarticulated && !settledStaticProp && visSlot >= 0)
+                    sbyte dedicatedCode = (sbyte)(useDedicatedShadowSkel ? 1 : 0);
+                    if (rec.CachedDedicatedShadowSkel != dedicatedCode)
                     {
-                        if (Refii.Core.Engine_VisibilityOracle.ShouldUpdateOccludedShadow(
-                                visSlot, outdoorsInSunlight, bleedRadiusMetres: shadowBleedRadius))
-                        {
-                            Refii.Entities.Engine_ShadowSkeletons.RequestShadowBleedWrite(rig.Node);
-                            shadowBleedPose = true;
-                        }
+                        rec.CachedDedicatedShadowSkel = dedicatedCode;
+                        Refii.Entities.Engine_ShadowSkeletons.SyncSkeletonSharing(rig.Node, useDedicatedShadowSkel);
+                    }
+                    if (occludedShadowPoseDue && visSlot >= 0)
+                    {
+                        Refii.Entities.Engine_ShadowSkeletons.RequestShadowBleedWrite(rig.Node);
+                        shadowBleedPose = true;
                     }
 
                     if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
@@ -1890,7 +1919,7 @@ public partial class GameEntities : Node3D
                         bool cullMesh = !principal && oracleOccluded;
                         bool cullShadow = !principal && (
                             ((oracleOccluded || oracleFrustumCulled) && !sunShadowVisible) ||
-                            (!entityIndoors && outdoorsInSunlight && !sunShadowVisible));
+                            (!entityIndoors && outdoorsInSunlightGlobal && !sunShadowVisible));
                         SetOracleCullState(rec, node, cullMesh, cullShadow);
                     }
 
@@ -2570,6 +2599,8 @@ public partial class GameEntities : Node3D
     private void SetSkeleton(DynamicEntityRecord rec, Refii.Entities.Engine_EntitySkeleton? skeleton)
     {
         rec.Skeleton = skeleton;
+        rec.CachedEveryFrame = -1;
+        rec.CachedDedicatedShadowSkel = -1;
         if (skeleton is not null)
         {
             rec.SetFlag(EntityStateFlags.Rigged, true);

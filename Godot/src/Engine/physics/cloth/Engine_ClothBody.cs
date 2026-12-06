@@ -755,7 +755,16 @@ public partial class Engine_ClothBody : MeshInstance3D
             _farFrames = 0;
         }
 
-        PhysMat4 world = Engine_PhysicsMatrix.FromTransform3D(parent.GlobalTransform);
+        PhysMat4 world;
+        if (_skeleton is null)
+        {
+            EnsureStaticWorldCache(parent);
+            world = _staticPhysWorld;
+        }
+        else
+        {
+            world = Engine_PhysicsMatrix.FromTransform3D(parent.GlobalTransform);
+        }
         Vector3 wind = Refii.Level.Engine_Weather.WindWorld;
         bool windBlowing = wind.LengthSquared() > 0.01f;
         if (_skeleton is null && windBlowing)
@@ -782,8 +791,23 @@ public partial class Engine_ClothBody : MeshInstance3D
             _sleeping = false;
         }
 
+        float simDelta = (float)delta;
+        if (step && _skeleton is null)
+        {
+            _staticStepAccum += simDelta;
+            float interval = StaticBannerStepIntervalSeconds(_lastMinEyeDistanceSq);
+            if (_staticHasSteppedOnce && _staticStepAccum < interval)
+            {
+                System.Threading.Interlocked.Increment(ref _slept);
+                return;
+            }
+            simDelta = _staticHasSteppedOnce ? _staticStepAccum : simDelta;
+            _staticStepAccum = 0.0f;
+            _staticHasSteppedOnce = true;
+        }
+
         // dt = min(frame, 0.2) / max(1, ceil(dt * 20)), one step (sub_821E3180).
-        float dt = Math.Clamp((float)delta, 0.0f, FrameDtClamp);
+        float dt = Math.Clamp(simDelta, 0.0f, FrameDtClamp);
         float parts = MathF.Max(1.0f, MathF.Ceiling(dt * SubstepRate));
         float subDt = dt / parts;
 
@@ -956,6 +980,31 @@ public partial class Engine_ClothBody : MeshInstance3D
     private uint _cachedEntityAddress;
     private float _cachedStatedMaxDistance = DefaultMaxClothDistance;
     private ulong _lastDistanceMetaCheckFrame = ulong.MaxValue;
+    private bool _hasStaticWorldCache;
+    private MeshInstance3D? _staticWorldParent;
+    private PhysMat4 _staticPhysWorld;
+    private Vector3 _staticWorldCenter;
+    private Vector3 _staticWorldHalf;
+    private float _staticStepAccum;
+    private bool _staticHasSteppedOnce;
+    private float _lastMinEyeDistanceSq;
+
+    public static float StaticBannerStepIntervalSeconds(float minDistanceSq) =>
+        minDistanceSq >= 400.0f ? (1.0f / 15.0f) : (1.0f / 30.0f);
+
+    private void EnsureStaticWorldCache(MeshInstance3D parent)
+    {
+        if (_hasStaticWorldCache && ReferenceEquals(_staticWorldParent, parent))
+        {
+            return;
+        }
+
+        Transform3D world = parent.GlobalTransform;
+        _staticPhysWorld = Engine_PhysicsMatrix.FromTransform3D(world);
+        ComputeWorldBounds(parent, out _staticWorldCenter, out _staticWorldHalf, world);
+        _staticWorldParent = parent;
+        _hasStaticWorldCache = true;
+    }
 
     private void DampVelocitiesOnWake()
     {
@@ -973,9 +1022,11 @@ public partial class Engine_ClothBody : MeshInstance3D
     }
 
     /// <summary>Computes tight world bounds from cloth instances' spheres for Oracle registration.</summary>
-    private void ComputeWorldBounds(MeshInstance3D parent, out Vector3 center, out Vector3 halfExtents)
+    private void ComputeWorldBounds(MeshInstance3D parent, out Vector3 center, out Vector3 halfExtents) =>
+        ComputeWorldBounds(parent, out center, out halfExtents, parent.GlobalTransform);
+
+    private void ComputeWorldBounds(MeshInstance3D parent, out Vector3 center, out Vector3 halfExtents, in Transform3D world)
     {
-        Transform3D world = parent.GlobalTransform;
         float scale = world.Basis.Scale.Length() * 0.577350269f;
         Aabb? merged = null;
         for (int i = 0; i < _instances.Count; i++)
@@ -1027,7 +1078,18 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         float outerCutoff = max + 6.0f;
-        ComputeWorldBounds(parent, out Vector3 clothCenter, out Vector3 clothHalf);
+        Vector3 clothCenter;
+        Vector3 clothHalf;
+        if (_skeleton is null)
+        {
+            EnsureStaticWorldCache(parent);
+            clothCenter = _staticWorldCenter;
+            clothHalf = _staticWorldHalf;
+        }
+        else
+        {
+            ComputeWorldBounds(parent, out clothCenter, out clothHalf);
+        }
         if (_clothVisibilitySlot < 0)
         {
             _clothVisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
@@ -1098,7 +1160,7 @@ public partial class Engine_ClothBody : MeshInstance3D
             return 1.0f;
         }
 
-        Vector3 origin = parent.GlobalPosition;
+        Vector3 origin = _skeleton is null ? clothCenter : parent.GlobalPosition;
         float minDistanceSq = float.MaxValue;
         for (int v = 0; v < 2; v++)
         {
@@ -1107,6 +1169,7 @@ public partial class Engine_ClothBody : MeshInstance3D
                 minDistanceSq = MathF.Min(minDistanceSq, origin.DistanceSquaredTo(eye));
             }
         }
+        _lastMinEyeDistanceSq = minDistanceSq;
 
         if (minDistanceSq >= outerCutoff * outerCutoff)
         {

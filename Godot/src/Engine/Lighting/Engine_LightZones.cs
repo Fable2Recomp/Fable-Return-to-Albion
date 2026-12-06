@@ -430,6 +430,7 @@ public static class Engine_LightZones
         {
             node.Layers = layers;
             bool isIndoorInstance = (layers & (IndoorMask | IndoorLampHostMask)) != 0u;
+            Refii.Level.Engine_StaticHiZCuller.MarkInterior(node, (layers & IndoorMask) != 0u);
             float instanceAmbient = isIndoorInstance ? Engine_LevelBakedLighting.BuildingInteriorAmbientScale : 1.0f;
             Refii.Core.Engine_InstanceParams.Set(node, Engine_LevelBakedLighting.Param_ambient_scale, instanceAmbient);
             if (node is MeshInstance3D meshNode)

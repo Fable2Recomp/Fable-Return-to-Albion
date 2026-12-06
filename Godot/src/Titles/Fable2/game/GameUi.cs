@@ -4938,6 +4938,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 	private Engine_AchievementToast? _toast;
 	private Node3D? _toastMount;
+	private Vector2 _lastToastWindow = new(-1f, -1f);
 
 	/// <summary>
 	/// Stands the achievement toast up, topmost on the UI canvas.
@@ -7434,13 +7435,16 @@ public partial class GameUi : Node, IGameTitleUi
 		// The hero's text suffix, which every guest string lookup tries first. Read on hero change
 		// or 2 Hz timer on guest steps only (zero idle display-Hz polling).
 		_heroSuffixClock -= delta;
-		uint suffixHero = HostBridge.HeroEntityAddress();
-		if (guestFrame && (_heroSuffixClock <= 0.0 || suffixHero != _lastSuffixHero))
+		if (guestFrame)
 		{
-			_heroSuffixClock = 0.5;
-			_lastSuffixHero = suffixHero;
-			Refii.Text.Engine_BabelDatabase.HeroTextSuffix = HostBridge.HeroTextSuffix();
-			FollowGuestCulture();
+			uint suffixHero = HostBridge.HeroEntityAddress();
+			if (_heroSuffixClock <= 0.0 || suffixHero != _lastSuffixHero)
+			{
+				_heroSuffixClock = 0.5;
+				_lastSuffixHero = suffixHero;
+				Refii.Text.Engine_BabelDatabase.HeroTextSuffix = HostBridge.HeroTextSuffix();
+				FollowGuestCulture();
+			}
 		}
 
 		// OUR MULTIPLAYER SCREEN COMES DOWN WHEN THE GAME STARTS, AND IT HAS TO BE CHECKED HERE.
@@ -7539,7 +7543,7 @@ public partial class GameUi : Node, IGameTitleUi
 		{
 			ShowDebugMenu();
 		}
-		if (_debugMenu is not null)
+		if (_debugMenu is not null && _debugMenu.Visible != showDebug)
 		{
 			_debugMenu.Visible = showDebug;
 		}
@@ -7557,7 +7561,11 @@ public partial class GameUi : Node, IGameTitleUi
 		if (_uiLayer is not null)
 		{
 			// The fixed art's picture is the world as the guest's save leaves it (GameLoadingScreen.TakingStill).
-			_uiLayer.Visible = _loading is not { TakingStill: true };
+			bool wantUiVisible = _loading is not { TakingStill: true };
+			if (_uiLayer.Visible != wantUiVisible)
+			{
+				_uiLayer.Visible = wantUiVisible;
+			}
 		}
 
 		// THE FADE, on the same terms and for the same reason — it runs across every one of
@@ -7586,40 +7594,49 @@ public partial class GameUi : Node, IGameTitleUi
 		// The front-end list rides out with its book's left half — the template's wide layout.
 		if (_menuView is not null && GodotObject.IsInstanceValid(_menuView))
 		{
-			_menuView.Position = _menuView.Position with
+			float wantMenuX = _menuView.Anchor.X - Engine_UiTemplates.WideListShift(1010);
+			if (!Mathf.IsEqualApprox(_menuView.Position.X, wantMenuX))
 			{
-				X = _menuView.Anchor.X - Engine_UiTemplates.WideListShift(1010),
-			};
+				_menuView.Position = _menuView.Position with { X = wantMenuX };
+			}
 		}
 
 		// The anchors resolve against the WINDOW, and it can change under us at any time.
+		Vector2 windowSize = GetViewport().GetVisibleRect().Size;
 		if (_hud is not null && GodotObject.IsInstanceValid(_hud))
 		{
-			_hud.Window = GetViewport().GetVisibleRect().Size;
+			_hud.Window = windowSize;
 		}
 
-		SeatPlayerUi(GetViewport().GetVisibleRect().Size);
+		SeatPlayerUi(windowSize);
 
 		// The toast works in display pixels; the mount maps them onto the canvas — see
 		// BuildAchievementToast for why the two stay in different units.
 		if (_toast is not null && _toastMount is not null &&
 			GodotObject.IsInstanceValid(_toastMount))
 		{
-			Vector2 window = GetViewport().GetVisibleRect().Size;
-			if (window.Y > 0f)
+			if (windowSize.Y > 0f)
 			{
-				Vector2 extent = Engine_HudLayout.CanvasExtent(window);
-				float unitsPerPixel = extent.Y / window.Y;
-				_toastMount.Scale = new Vector3(unitsPerPixel, unitsPerPixel, 1f);
-				_toast.Canvas = window;
+				if (_lastToastWindow != windowSize)
+				{
+					_lastToastWindow = windowSize;
+					Vector2 extent = Engine_HudLayout.CanvasExtent(windowSize);
+					float unitsPerPixel = extent.Y / windowSize.Y;
+					_toastMount.Scale = new Vector3(unitsPerPixel, unitsPerPixel, 1f);
+					_toast.Canvas = windowSize;
+				}
 
 				// Held while the UI is concealed and while the loading screen, which stands over the toast, is up: a
 				// toast that arrives just before a load is seen after it.
-				_toast.Held = !IsRevealed || _loading is { IsShowing: true };
+				bool wantToastHeld = !IsRevealed || _loading is { IsShowing: true };
+				if (_toast.Held != wantToastHeld)
+				{
+					_toast.Held = wantToastHeld;
+				}
 			}
 		}
 
-		ApplyHudWidgets(GetViewport().GetVisibleRect().Size);
+		ApplyHudWidgets(windowSize);
 
 		DriveUiCamera();
 		// THE UI CUT, DRAINED FIRST. The `GUI.*` calls the game VM made since the last frame are

@@ -607,6 +607,13 @@ public static partial class Engine_LevelScene
             {
                 float lightingTod =
                     lightingSky.SourceTimeOfDay >= 0f ? lightingSky.SourceTimeOfDay : 0.5f;
+                if (!Engine.IsEditorHint() &&
+                    Refii.Host.HostBridge.IsInGame &&
+                    Refii.Host.HostBridge.TimeOfDay() is { } guestLightingClock &&
+                    float.IsFinite(guestLightingClock.Fraction))
+                {
+                    lightingTod = guestLightingClock.Fraction - MathF.Floor(guestLightingClock.Fraction);
+                }
                 string? forcedLightingTod =
                     System.Environment.GetEnvironmentVariable("REFII_FORCE_TOD");
                 if (forcedLightingTod is not null &&

@@ -194,11 +194,12 @@ public static partial class Engine_EnvironmentTheme
         Extractor.ApplyEnvThemeSky(Engine_EnvThemeFile.Evaluate(new[] { file }, time), time, theme);
 
     /// <summary>Extracts a single named weather theme record (Fable 2 pushed/scripted override).</summary>
-    public static bool TryExtractWeatherRecord(IReadOnlyList<byte[]> gdbs, uint recordHash, out WeatherTheme theme)
+    public static bool TryExtractWeatherRecord(
+        IReadOnlyList<byte[]> gdbs, uint recordHash, out WeatherTheme theme, bool overridesOnly = true)
     {
         theme = new WeatherTheme();
         var extractor = Extractor.Create(gdbs);
-        return extractor is not null && extractor.ExtractWeatherRecord(recordHash, theme);
+        return extractor is not null && extractor.ExtractWeatherRecord(recordHash, theme, overridesOnly);
     }
 
     /// <summary>Extracts a Fable 3 <c>.envtheme</c> weather block at <paramref name="time"/>.</summary>
@@ -206,11 +207,12 @@ public static partial class Engine_EnvironmentTheme
         Extractor.ApplyEnvThemeWeather(Engine_EnvThemeFile.Evaluate(new[] { file }, time), time, theme);
 
     /// <summary>Extracts a single named cloud theme record (Fable 2 pushed/scripted override).</summary>
-    public static bool TryExtractCloudsRecord(IReadOnlyList<byte[]> gdbs, uint recordHash, out CloudTheme theme)
+    public static bool TryExtractCloudsRecord(
+        IReadOnlyList<byte[]> gdbs, uint recordHash, out CloudTheme theme, bool overridesOnly = true)
     {
         theme = new CloudTheme();
         var extractor = Extractor.Create(gdbs);
-        return extractor is not null && extractor.ExtractCloudsRecord(recordHash, theme);
+        return extractor is not null && extractor.ExtractCloudsRecord(recordHash, theme, overridesOnly);
     }
 
     /// <summary>Extracts a Fable 3 <c>.envtheme</c> cloud block at <paramref name="time"/>.</summary>
@@ -337,7 +339,7 @@ public static partial class Engine_EnvironmentTheme
             return applied;
         }
 
-        public bool ExtractWeatherRecord(uint recordHash, WeatherTheme theme)
+        public bool ExtractWeatherRecord(uint recordHash, WeatherTheme theme, bool overridesOnly = true)
         {
             if (_envThemes.Count != 0)
             {
@@ -347,14 +349,14 @@ public static partial class Engine_EnvironmentTheme
             bool applied = false;
             foreach (RecordRef record in LookupAll(recordHash))
             {
-                applied |= ApplyWeatherThemeRecord(record, theme);
+                applied |= ApplyWeatherThemeRecord(record, theme, overridesOnly);
             }
 
             theme.HasAny = applied;
             return applied;
         }
 
-        public bool ExtractCloudsRecord(uint recordHash, CloudTheme theme)
+        public bool ExtractCloudsRecord(uint recordHash, CloudTheme theme, bool overridesOnly = true)
         {
             if (_envThemes.Count != 0)
             {
@@ -364,7 +366,7 @@ public static partial class Engine_EnvironmentTheme
             bool applied = false;
             foreach (RecordRef record in LookupAll(recordHash))
             {
-                applied |= ApplyCloudThemeRecord(record, theme);
+                applied |= ApplyCloudThemeRecord(record, theme, overridesOnly);
             }
 
             int count = 0;
@@ -762,7 +764,7 @@ public static partial class Engine_EnvironmentTheme
             return false;
         }
 
-        private bool ApplyCloudThemeRecord(RecordRef themeRecord, CloudTheme theme)
+        private bool ApplyCloudThemeRecord(RecordRef themeRecord, CloudTheme theme, bool overridesOnly = false)
         {
             if (!themeRecord.Valid)
             {
@@ -770,6 +772,10 @@ public static partial class Engine_EnvironmentTheme
             }
 
             RecordRef clouds = ResolveRecordField(themeRecord, EnvHash.Clouds);
+            if (clouds.Valid && overridesOnly && !Stated(themeRecord, true, (EnvHash.Clouds, (byte)0xFF)))
+            {
+                return false;
+            }
             if (!clouds.Valid)
             {
                 clouds = themeRecord;
@@ -785,7 +791,9 @@ public static partial class Engine_EnvironmentTheme
             {
                 CloudLayerTheme layer = theme.Layers[i].Clone();
                 RecordRef target = ResolveRecordField(clouds, layerFields[i]);
-                if (target.Valid && ReadCloudLayerRecord(target, layer) > 0)
+                if (target.Valid &&
+                    (!overridesOnly || Stated(clouds, true, (layerFields[i], (byte)0xFF))) &&
+                    ReadCloudLayerRecord(target, layer, overridesOnly) > 0)
                 {
                     theme.Layers[i] = layer;
                     any = true;
@@ -795,7 +803,7 @@ public static partial class Engine_EnvironmentTheme
             if (!any)
             {
                 CloudLayerTheme layer = theme.Layers[0].Clone();
-                int fieldCount = ReadCloudLayerRecord(clouds, layer);
+                int fieldCount = ReadCloudLayerRecord(clouds, layer, overridesOnly);
                 if (fieldCount >= 2 || layer.HasDensityMap)
                 {
                     theme.Layers[0] = layer;
@@ -806,7 +814,7 @@ public static partial class Engine_EnvironmentTheme
             return any;
         }
 
-        private int ReadCloudLayerRecord(RecordRef layerRecord, CloudLayerTheme layer)
+        private int ReadCloudLayerRecord(RecordRef layerRecord, CloudLayerTheme layer, bool overridesOnly = false)
         {
             if (!layerRecord.Valid)
             {
@@ -815,7 +823,8 @@ public static partial class Engine_EnvironmentTheme
 
             int fields = 0;
 
-            if (FindField(layerRecord, EnvHash.DensityMap, 0xFF, out GdbField density) &&
+            if (Stated(layerRecord, overridesOnly, (EnvHash.DensityMap, (byte)0xFF)) &&
+                FindField(layerRecord, EnvHash.DensityMap, 0xFF, out GdbField density) &&
                 density.Raw != 0 && density.Raw != EnvHash.Null)
             {
                 layer.HasDensityMap = true;
@@ -825,7 +834,8 @@ public static partial class Engine_EnvironmentTheme
 
             void Read(uint hash, Action<float> assign, Action flag)
             {
-                if (ReadFloat(layerRecord, hash, out float value))
+                if (Stated(layerRecord, overridesOnly, (hash, (byte)3)) &&
+                    ReadFloat(layerRecord, hash, out float value))
                 {
                     flag();
                     assign(value);
@@ -1136,7 +1146,7 @@ public static partial class Engine_EnvironmentTheme
             return any;
         }
 
-        private bool ApplyWeatherThemeRecord(RecordRef themeRecord, WeatherTheme theme)
+        private bool ApplyWeatherThemeRecord(RecordRef themeRecord, WeatherTheme theme, bool overridesOnly = false)
         {
             if (!themeRecord.Valid)
             {
@@ -1146,17 +1156,36 @@ public static partial class Engine_EnvironmentTheme
             bool any = false;
 
             RecordRef sky = ResolveRecordField(themeRecord, EnvHash.Sky);
-            any |= sky.Valid
-                ? ApplyWeatherSkyRecord(sky, theme)
-                : ApplyWeatherSkyRecord(themeRecord, theme);
+            if (sky.Valid)
+            {
+                if (!overridesOnly || Stated(themeRecord, true, (EnvHash.Sky, (byte)0xFF)))
+                {
+                    any |= ApplyWeatherSkyRecord(sky, theme, overridesOnly);
+                }
+            }
+            else
+            {
+                any |= ApplyWeatherSkyRecord(themeRecord, theme, overridesOnly);
+            }
 
             RecordRef wind = ResolveRecordField(themeRecord, EnvHash.Wind);
-            any |= wind.Valid
-                ? ApplyWeatherWindRecord(wind, theme)
-                : ApplyWeatherWindRecord(themeRecord, theme);
+            if (wind.Valid)
+            {
+                if (!overridesOnly || Stated(themeRecord, true, (EnvHash.Wind, (byte)0xFF)))
+                {
+                    any |= ApplyWeatherWindRecord(wind, theme, overridesOnly);
+                }
+            }
+            else
+            {
+                any |= ApplyWeatherWindRecord(themeRecord, theme, overridesOnly);
+            }
 
             RecordRef mist = ResolveRecordField(themeRecord, EnvHash.GroundMist);
-            if (mist.Valid && ReadFloat(mist, EnvHash.Strength, out float strength))
+            if (mist.Valid &&
+                (!overridesOnly || Stated(themeRecord, true, (EnvHash.GroundMist, (byte)0xFF))) &&
+                Stated(mist, overridesOnly, (EnvHash.Strength, (byte)3)) &&
+                ReadFloat(mist, EnvHash.Strength, out float strength))
             {
                 theme.HasGroundMist = true;
                 theme.GroundMistStrength = strength;
@@ -1166,7 +1195,7 @@ public static partial class Engine_EnvironmentTheme
             return any;
         }
 
-        private bool ApplyWeatherSkyRecord(RecordRef sky, WeatherTheme theme)
+        private bool ApplyWeatherSkyRecord(RecordRef sky, WeatherTheme theme, bool overridesOnly = false)
         {
             if (!sky.Valid)
             {
@@ -1174,14 +1203,14 @@ public static partial class Engine_EnvironmentTheme
             }
 
             bool any = false;
-            any |= Param(sky, EnvHash.RainDensity, v => { theme.HasRain = true; theme.RainDensity = v; });
-            any |= Param(sky, EnvHash.RainSize, v => { theme.HasRain = true; theme.RainSize = v; });
-            any |= Param(sky, EnvHash.SnowFallSpeed, v => { theme.HasSnow = true; theme.SnowFallSpeed = v; });
-            any |= Param(sky, EnvHash.SnowSize, v => { theme.HasSnow = true; theme.SnowSize = v; });
+            any |= Param(sky, EnvHash.RainDensity, v => { theme.HasRain = true; theme.RainDensity = v; }, overridesOnly);
+            any |= Param(sky, EnvHash.RainSize, v => { theme.HasRain = true; theme.RainSize = v; }, overridesOnly);
+            any |= Param(sky, EnvHash.SnowFallSpeed, v => { theme.HasSnow = true; theme.SnowFallSpeed = v; }, overridesOnly);
+            any |= Param(sky, EnvHash.SnowSize, v => { theme.HasSnow = true; theme.SnowSize = v; }, overridesOnly);
             return any;
         }
 
-        private bool ApplyWeatherWindRecord(RecordRef wind, WeatherTheme theme)
+        private bool ApplyWeatherWindRecord(RecordRef wind, WeatherTheme theme, bool overridesOnly = false)
         {
             if (!wind.Valid)
             {
@@ -1189,16 +1218,16 @@ public static partial class Engine_EnvironmentTheme
             }
 
             bool any = false;
-            any |= Param(wind, EnvHash.WindStrengthMin, v => { theme.HasWind = true; theme.WindStrengthMin = v; });
-            any |= Param(wind, EnvHash.WindStrengthMax, v => { theme.HasWind = true; theme.WindStrengthMax = v; });
-            any |= Param(wind, EnvHash.WindStrengthVariation, v => { theme.HasWind = true; theme.WindStrengthVariation = v; });
-            any |= Param(wind, EnvHash.WindXyRotationMin, v => { theme.HasWind = true; theme.WindXyRotationMin = v; });
-            any |= Param(wind, EnvHash.WindXyRotationMax, v => { theme.HasWind = true; theme.WindXyRotationMax = v; });
-            any |= Param(wind, EnvHash.WindElevationMin, v => { theme.HasWind = true; theme.WindElevationMin = v; });
-            any |= Param(wind, EnvHash.WindElevationMax, v => { theme.HasWind = true; theme.WindElevationMax = v; });
-            any |= Param(wind, EnvHash.WindChangeFrequency, v => { theme.HasWind = true; theme.WindChangeFrequency = v; });
-            any |= Param(wind, EnvHash.WindChangeDuration, v => { theme.HasWind = true; theme.WindChangeDuration = v; });
-            any |= Param(wind, EnvHash.WindDirectionVariation, v => { theme.HasWind = true; theme.WindDirectionVariation = v; });
+            any |= Param(wind, EnvHash.WindStrengthMin, v => { theme.HasWind = true; theme.WindStrengthMin = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindStrengthMax, v => { theme.HasWind = true; theme.WindStrengthMax = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindStrengthVariation, v => { theme.HasWind = true; theme.WindStrengthVariation = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindXyRotationMin, v => { theme.HasWind = true; theme.WindXyRotationMin = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindXyRotationMax, v => { theme.HasWind = true; theme.WindXyRotationMax = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindElevationMin, v => { theme.HasWind = true; theme.WindElevationMin = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindElevationMax, v => { theme.HasWind = true; theme.WindElevationMax = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindChangeFrequency, v => { theme.HasWind = true; theme.WindChangeFrequency = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindChangeDuration, v => { theme.HasWind = true; theme.WindChangeDuration = v; }, overridesOnly);
+            any |= Param(wind, EnvHash.WindDirectionVariation, v => { theme.HasWind = true; theme.WindDirectionVariation = v; }, overridesOnly);
             return any;
         }
 

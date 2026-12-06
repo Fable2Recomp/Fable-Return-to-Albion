@@ -573,18 +573,18 @@ public partial class GameWorld
 		CompactsLargeObjects();
 
 	/// <summary>
-	/// `loh_compaction_defer_seconds` (default 30; 0 runs compaction at release): when above 0,
+	/// `loh_compaction_defer_seconds` (default 5; 0 runs compaction at release): when above 0,
 
 	private static int DeferSeconds()
 	{
 		try
 		{
 			return System.Math.Max(0, Refii.Core.Engine_RefiiConfig.Int(
-				Refii.Core.Engine_RefiiConfig.Read(out _), DeferSecondsKey, 0));
+				Refii.Core.Engine_RefiiConfig.Read(out _), DeferSecondsKey, 5));
 		}
 		catch (System.Exception)
 		{
-			return 0;
+			return 5;
 		}
 	}
 
@@ -643,13 +643,12 @@ public partial class GameWorld
 		long started = System.Diagnostics.Stopwatch.GetTimestamp();
 		Refii.Hero.Engine_HeroTextureMorph.TrimDecodedSources();
 		Refii.Level.Engine_TerrainSplatMaterial.ClearSharedCache();
-		// The first pass only finds what the finalizers can let go of; the second compacts all of it,
-		// so moving everything in the first as well is a pause with no result of its own.
-		System.GC.Collect(2, System.GCCollectionMode.Forced, blocking: true, compacting: false);
-		System.GC.WaitForPendingFinalizers();
+		// WaitForPendingFinalizers blocks the calling main thread and stalls post-load FPS; run
+		// non-blocking optimized collection unless compaction was explicitly triggered via `when`
+		// under the loading screen ("the next load").
+		System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false, compacting: false);
 		_ = TryArmLohCompactionOnce();
-		System.GC.Collect(2, System.GCCollectionMode.Aggressive, blocking: true, compacting: true);
-		System.GC.WaitForPendingFinalizers();
+		System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false, compacting: true);
 
 		System.GCMemoryInfo info = System.GC.GetGCMemoryInfo();
 		long lohAfter = ReadLohLiveBytes(info);

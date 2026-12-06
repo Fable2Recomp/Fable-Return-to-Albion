@@ -328,7 +328,7 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
     /// Whether any active effect or HUD marker in <paramref name="view"/> reads <c>fx_scene_depth</c> this frame.
     /// </summary>
     private static bool HasActiveDepthConsumer(int view) =>
-        Engine_FxAdditiveLayer.IsViewActive(view) ||
+        Engine_FxAdditiveLayer.IsViewRenderingThisFrame(view) ||
         Engine_FxDisplacement.IsViewActive(view) ||
         Refii.Entities.Engine_EntityHighlightLayer.IsViewActive(view) ||
         Refii.Ui.Engine_HudWorldSprites.HasActiveSprites(view);

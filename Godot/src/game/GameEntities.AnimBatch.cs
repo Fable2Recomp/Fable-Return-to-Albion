@@ -502,6 +502,7 @@ public partial class GameEntities
         _batchAnimReqFlags.Clear();
         _batchAnimators.Clear();
         _batchAnimRecords.Clear();
+        ulong nowMs = Time.GetTicksMsec();
 
         for (int i = 0; i < _rigged.Count; ++i)
         {
@@ -515,24 +516,36 @@ public partial class GameEntities
 
             Refii.Animations.Engine_ClipAnimator? animator = rec.Animator;
             bool isPrincipal = IsPrincipal(addr) || rec.HasFlag(EntityStateFlags.Principal);
-            if (!isPrincipal &&
+            bool wakeRefresh = rec.HasFlag(EntityStateFlags.NeedsAnimWakeRefresh);
+            if (!wakeRefresh &&
+                !isPrincipal &&
                 rec.HasDrawn &&
                 _poseViewCount > 0 &&
                 animator is not null &&
                 !animator.NeedsBatchAnimRefresh(addr) &&
                 !rec.HasFlag(EntityStateFlags.Highlighted) &&
                 !rec.HasFlag(EntityStateFlags.AwaitingRig) &&
-                rec.MoverIndex < 0 &&
                 rec.AnimatingIndex < 0 &&
                 rec.ReblendingIndex < 0 &&
                 _attachments.ParentOf(addr) == 0u)
             {
-                if (rec.OracleSlot >= 0 &&
-                    Refii.Core.Engine_VisibilityOracle.Query(rec.OracleSlot) is
-                        Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded or
-                        Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+                if (rec.OracleSlot >= 0)
                 {
-                    continue;
+                    Refii.Core.Engine_VisibilityOracle.VisibilityTier visTier =
+                        Refii.Core.Engine_VisibilityOracle.Query(rec.OracleSlot);
+                    if (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled ||
+                        (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
+                         rec.HasFlag(EntityStateFlags.OracleShadowCulled)))
+                    {
+                        continue;
+                    }
+
+                    if (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
+                        rec.BoneWriteAskedMs != 0ul &&
+                        nowMs - rec.BoneWriteAskedMs < 125ul)
+                    {
+                        continue;
+                    }
                 }
 
                 Transform3D rigWorld = toWorld * rec.DrawnTransform;
@@ -541,11 +554,18 @@ public partial class GameEntities
                 {
                     continue;
                 }
+
+                if (rec.BoneWriteAskedMs != 0ul &&
+                    NearestEyeDistanceSq(rigWorld.Origin) > PoseFullRateRadius * PoseFullRateRadius &&
+                    !FarRigPosesThisStep(addr, nowMs - rec.BoneWriteAskedMs))
+                {
+                    continue;
+                }
             }
 
             bool wantPostOps = wantPostOpsCap && (animator is null || animator.IsCharacterRig);
             uint reqFlags = (wantPostOps ? HostBridge.AnimBatchHeader.RequestWantPostOps : 0u) |
-                ((animator is null || animator.NeedsBatchAnimRefresh(addr))
+                ((wakeRefresh || animator is null || animator.NeedsBatchAnimRefresh(addr))
                     ? HostBridge.AnimBatchHeader.RequestForceRefresh
                     : 0u);
             _batchAnimEntities.Add(addr);
@@ -611,6 +631,11 @@ public partial class GameEntities
 
                 uint entity = _batchAnimEntities[i];
                 DynamicEntityRecord rec = _batchAnimRecords[i];
+                bool wakeRefresh = rec.HasFlag(EntityStateFlags.NeedsAnimWakeRefresh);
+                if (wakeRefresh)
+                {
+                    rec.SetFlag(EntityStateFlags.NeedsAnimWakeRefresh, false);
+                }
                 rec.CachedPoseGate = hdr.PoseGate;
 
                 Refii.Animations.Engine_ClipAnimator? animator = _batchAnimators[i];
@@ -656,7 +681,7 @@ public partial class GameEntities
                 {
                     uint deltaReq = (wantSparseScales ? HostBridge.PoseDeltaRequest.RequestSparseScales : 0u) |
                         (withinFacialDist ? HostBridge.PoseDeltaRequest.RequestFacialQuats : 0u) |
-                        (animator.NeedsPoseDeltaRefresh(entity) ? HostBridge.PoseDeltaRequest.RequestForceRefresh : 0u);
+                        ((wakeRefresh || animator.NeedsPoseDeltaRefresh(entity)) ? HostBridge.PoseDeltaRequest.RequestForceRefresh : 0u);
                     _poseDeltaRequests.Add(new HostBridge.PoseDeltaRequest { Entity = entity, RequestFlags = deltaReq });
                     // Index alignment invariant: _poseDeltaAnimators and _poseDeltaWithinFaceDist
                     // must remain 1:1 with _poseDeltaRequests so deltas apply to the exact requester.

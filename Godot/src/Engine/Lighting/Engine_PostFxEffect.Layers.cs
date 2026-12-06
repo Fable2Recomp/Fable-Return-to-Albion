@@ -829,7 +829,7 @@ public partial class Engine_PostFxEffect
         int activeBytes = Math.Clamp(activeVec4s * 16, 160, ShaftBufferBytes);
         System.Buffer.BlockCopy(s, 0, _shaftBytes, 0, activeBytes);
         EndBatch();
-        rd.BufferUpdate(_shaftBuffer, 0, (uint)activeBytes, _shaftBytes);
+        rd.BufferUpdate(_shaftBuffer, 0, (uint)activeBytes, _shaftBytes.AsSpan(0, activeBytes));
         return true;
     }
 
@@ -1407,7 +1407,7 @@ public partial class Engine_PostFxEffect
         uint bytes = (uint)(count * HaloFloats * sizeof(float));
         System.Buffer.BlockCopy(_haloScratch, 0, _haloBytes, 0, (int)bytes);
         EndBatch();
-        _rd!.BufferUpdate(_haloBuffer, 0, bytes, _haloBytes);
+        _rd!.BufferUpdate(_haloBuffer, 0, bytes, _haloBytes.AsSpan(0, (int)bytes));
         return true;
     }
 

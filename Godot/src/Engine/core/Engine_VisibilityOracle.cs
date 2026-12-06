@@ -224,6 +224,18 @@ public static partial class Engine_VisibilityOracle
 
     public static ulong LastReadbackFrame => _lastReadbackFrame;
 
+    public static bool IsReadbackFresh
+    {
+        get
+        {
+            lock (Sync)
+            {
+                return (HasReadbackForView[0] || HasReadbackForView[1]) &&
+                       (_frameCounter - _lastReadbackFrame) <= 12UL;
+            }
+        }
+    }
+
     public static ulong CameraViewGeneration => _cameraViewGeneration;
 
     private static int InitFreeStack()

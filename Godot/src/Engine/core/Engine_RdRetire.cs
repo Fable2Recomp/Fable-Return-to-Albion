@@ -26,6 +26,7 @@ public static class Engine_RdRetire
 
     private static readonly object Gate = new();
     private static readonly List<(Rid Rid, ulong After, bool IsTexture)> Pending = new();
+    private static readonly List<(Rid Rid, bool IsTexture)> PumpScratch = new();
 
     /// <summary>Frees texture <paramref name="rid"/> once <see cref="Frames"/> more frames have been drawn. Thread-safe.</summary>
     public static void Retire(Rid rid) => RetireInternal(rid, isTexture: true);
@@ -51,8 +52,7 @@ public static class Engine_RdRetire
     /// <summary>Frees what has waited long enough, in the order retired. Call from a render callback.</summary>
     public static void Pump(RenderingDevice rd)
     {
-        List<Rid>? toFree = null;
-        List<bool>? toFreeIsTexture = null;
+        PumpScratch.Clear();
         ulong now = (ulong)Engine.GetFramesDrawn();
         lock (Gate)
         {
@@ -70,27 +70,20 @@ public static class Engine_RdRetire
                     Pending[kept++] = Pending[i];
                     continue;
                 }
-                toFree ??= new List<Rid>();
-                toFreeIsTexture ??= new List<bool>();
-                toFree.Add(rid);
-                toFreeIsTexture.Add(isTexture);
+                PumpScratch.Add((rid, isTexture));
             }
             Pending.RemoveRange(kept, Pending.Count - kept);
         }
 
-        if (toFree is null)
+        for (int i = 0; i < PumpScratch.Count; i++)
         {
-            return;
-        }
-
-        for (int i = 0; i < toFree.Count; i++)
-        {
-            Rid rid = toFree[i];
-            if (rid.IsValid && (!toFreeIsTexture![i] || rd.TextureIsValid(rid)))
+            (Rid rid, bool isTexture) = PumpScratch[i];
+            if (rid.IsValid && (!isTexture || rd.TextureIsValid(rid)))
             {
                 rd.FreeRid(rid);
             }
         }
+        PumpScratch.Clear();
     }
 
     /// <summary>Frees every retired RID immediately during explicit teardown while the render thread is alive.</summary>

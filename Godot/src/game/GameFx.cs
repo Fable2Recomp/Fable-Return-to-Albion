@@ -575,7 +575,8 @@ public partial class GameFx : Node3D
             _peakLive = _trackedByUid.Count;
         }
 
-        if (!_draw || _trackedByUid.Count == 0 || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+        bool hudChargerActive = IsHudSpellChargerActive();
+        if (!_draw || (_trackedByUid.Count == 0 && !hudChargerActive) || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
         {
             Report();
             return;
@@ -597,7 +598,7 @@ public partial class GameFx : Node3D
                 maxMagicWaveIntensity = tracked.Intensity;
             }
         }
-        bool hudChargerActive = IsHudSpellChargerActive();
+        bool observedMagicCircle = false;
 
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
@@ -711,10 +712,11 @@ public partial class GameFx : Node3D
 
             Engine_FxRecipes.Apply(node, tracked.EffectHash, tracked.Owner, tracked.Attached, tracked.Handle);
 
-            if (tracked.EffectHash == Engine_RemasterMagicCircle.MagicCircleEffectHash && tracked.BeamSplineCount > 0)
+            if (tracked.EffectHash == Engine_RemasterMagicCircle.MagicCircleEffectHash)
             {
-                BeamSplineEntry circleSpline = tracked.BeamSplines[0];
-                ReadOnlySpan<Vector3> splinePts = circleSpline.Points.AsSpan(0, circleSpline.Count);
+                ReadOnlySpan<Vector3> splinePts = tracked.BeamSplineCount > 0 && tracked.BeamSplines[0].Count >= 8
+                    ? tracked.BeamSplines[0].Points.AsSpan(0, tracked.BeamSplines[0].Count)
+                    : ReadOnlySpan<Vector3>.Empty;
                 int chargeLevel = ResolveLiveMagicCircleChargeLevel(splinePts);
                 ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
                 float effectiveIntensity = tracked.Intensity;
@@ -727,19 +729,67 @@ public partial class GameFx : Node3D
                     effectiveIntensity = Engine_RemasterMagicCircle.AuthoredMaxIntensity;
                 }
 
-                Engine_RemasterMagicCircle.Observe(
-                    this,
-                    tracked.Handle,
-                    tracked.EffectHash,
-                    splinePts,
-                    effectiveIntensity,
-                    tracked.Fade,
-                    tracked.StatedColour,
-                    node.Tint,
-                    chargeLevel,
-                    spellSlots,
-                    GameEntities.HeroPosition);
+                if (splinePts.Length >= 8)
+                {
+                    Engine_RemasterMagicCircle.Observe(
+                        this,
+                        tracked.Handle,
+                        tracked.EffectHash,
+                        splinePts,
+                        effectiveIntensity,
+                        tracked.Fade,
+                        tracked.StatedColour,
+                        node.Tint,
+                        chargeLevel,
+                        spellSlots,
+                        GameEntities.HeroPosition);
+                    observedMagicCircle = true;
+                }
+                else
+                {
+                    Vector3? hostCenter = (tracked.HasRoot || tracked.Owner != 0u || tracked.Attached != 0u) &&
+                        node.Placed.Origin.IsFinite() &&
+                        node.Placed.Origin.LengthSquared() > 1e-4f
+                        ? node.Placed.Origin
+                        : GameEntities.HeroPosition;
+                    if (hostCenter is { } center)
+                    {
+                        Engine_RemasterMagicCircle.ObserveHostDriven(
+                            this,
+                            tracked.Handle,
+                            center,
+                            effectiveIntensity,
+                            tracked.Fade,
+                            tracked.StatedColour,
+                            node.Tint,
+                            chargeLevel,
+                            spellSlots,
+                            GameEntities.HeroPosition);
+                        observedMagicCircle = true;
+                    }
+                }
             }
+        }
+
+        if (!observedMagicCircle && hudChargerActive && GameEntities.HeroPosition is { } heroPos)
+        {
+            const uint HostFallbackMagicCircleKey = 0xDADA0001u;
+            int chargeLevel = ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3>.Empty);
+            ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
+            float effectiveIntensity = maxMagicWaveIntensity > 0.001f
+                ? MathF.Max(Engine_RemasterMagicCircle.AuthoredMaxIntensity, maxMagicWaveIntensity * 1.5f)
+                : Engine_RemasterMagicCircle.AuthoredMaxIntensity;
+            Engine_RemasterMagicCircle.ObserveHostDriven(
+                this,
+                HostFallbackMagicCircleKey,
+                heroPos,
+                effectiveIntensity,
+                1.0f,
+                Colors.White,
+                Colors.White,
+                chargeLevel,
+                spellSlots,
+                heroPos);
         }
 
         Engine_RemasterMagicCircle.EndWalk();
@@ -840,7 +890,6 @@ public partial class GameFx : Node3D
                     if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? aTracked))
                     {
                         float alpha = float.IsFinite(ev.Scalar) ? Math.Clamp(ev.Scalar, 0f, 16f) : 1f;
-                        aTracked.StatedColour = new Color(aTracked.StatedColour.R, aTracked.StatedColour.G, aTracked.StatedColour.B, alpha);
                         aTracked.Intensity = alpha;
                         aTracked.DirtyAppearance = true;
                     }

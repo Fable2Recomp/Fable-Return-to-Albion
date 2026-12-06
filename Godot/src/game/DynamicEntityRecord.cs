@@ -46,6 +46,7 @@ public enum EntityStateFlags : uint
 	PendingMeshBuild = 1u << 26,
 	Indoors = 1u << 27,
 	NeedsObserveRetry = 1u << 28,
+	NeedsAnimWakeRefresh = 1u << 29,
 }
 
 /// <summary>
@@ -102,6 +103,8 @@ public sealed class DynamicEntityRecord
 	public Engine_DisarticulatedRig? Disarticulated;
 	public PendingCrumbleState? PendingCrumble;
 	public byte CachedPoseGate = 1;
+	public sbyte CachedEveryFrame = -1;
+	public sbyte CachedDedicatedShadowSkel = -1;
 	public int AwaitingRigAttempts;
 	public int ExtentHeldStreak;
 	public ulong BoneWriteAskedMs;

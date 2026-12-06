@@ -967,7 +967,7 @@ public static class Engine_ModelSelfAo
 		{
 			IsBackground = true,
 			Name = "Refii.ModelSelfAo",
-			Priority = System.Threading.ThreadPriority.BelowNormal,
+			Priority = System.Threading.ThreadPriority.Lowest,
 		};
 		worker.Start();
 	}
@@ -1012,6 +1012,10 @@ public static class Engine_ModelSelfAo
 			finally
 			{
 				InFlightBackgroundBakes.TryRemove(job.CacheKey, out _);
+				if (!Engine_LevelShadowPrebuild.IsLoadBakePending)
+				{
+					System.Threading.Thread.Sleep(4);
+				}
 			}
 		}
 	}

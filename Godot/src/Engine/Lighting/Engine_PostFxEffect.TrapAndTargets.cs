@@ -63,7 +63,6 @@ public partial class Engine_PostFxEffect
         }
 
         _shaftHistoryValid = false;
-        _shaftDiv = 0;
         _raysZeroCleared = true;
         _occlZeroCleared = true;
         _bloomZeroCleared = true;
@@ -153,69 +152,77 @@ public partial class Engine_PostFxEffect
         return true;
     }
 
-    private void FreeTargets()
+    private void FreeTargets(bool immediate = false)
     {
-        FreeClassicTargets();
-        FreeSet(ref _histogramSet);
-        FreeSet(ref _brightcutSet);
-        for (int i = 0; i < 2; i++)
+        bool prevImmediate = _immediateFree;
+        _immediateFree = immediate;
+        try
         {
-            FreeSet(ref _radialSets[i]);
-        }
-
-        FreeSet(ref _gaussBloomHSet);
-        FreeSet(ref _gaussBloomVSet);
-        FreeSet(ref _gaussDofHSet);
-        FreeSet(ref _gaussDofVSet);
-        if (_rd is not null)
-        {
-            _downscale4Set.Release(_rd);
-            _dofDownscaleSet.Release(_rd);
-            _compositeSet.Release(_rd);
-            _sunlayerSet.Release(_rd);
-            _addlayerSet.Release(_rd);
-            _halolayerSet.Release(_rd);
-            _glowHSet.Release(_rd);
-            _glowVSet.Release(_rd);
-            _highlightPrepSet.Release(_rd);
-            _highlightPrepDepth = default;
-            _highlightCompositeSet.Release(_rd);
-            _highlightCompositeDepth = default;
+            FreeClassicTargets();
+            FreeSet(ref _histogramSet);
+            FreeSet(ref _brightcutSet);
             for (int i = 0; i < 2; i++)
             {
-                _volShaftsSets[i].Release(_rd);
-                _volUpsampleSets[i].Release(_rd);
+                FreeSet(ref _radialSets[i]);
             }
-        }
 
-        for (int i = 0; i < TrapRingDepth; i++)
+            FreeSet(ref _gaussBloomHSet);
+            FreeSet(ref _gaussBloomVSet);
+            FreeSet(ref _gaussDofHSet);
+            FreeSet(ref _gaussDofVSet);
+            if (_rd is not null)
+            {
+                _downscale4Set.Release(_rd);
+                _dofDownscaleSet.Release(_rd);
+                _compositeSet.Release(_rd);
+                _sunlayerSet.Release(_rd);
+                _addlayerSet.Release(_rd);
+                _halolayerSet.Release(_rd);
+                _glowHSet.Release(_rd);
+                _glowVSet.Release(_rd);
+                _highlightPrepSet.Release(_rd);
+                _highlightPrepDepth = default;
+                _highlightCompositeSet.Release(_rd);
+                _highlightCompositeDepth = default;
+                for (int i = 0; i < 2; i++)
+                {
+                    _volShaftsSets[i].Release(_rd);
+                    _volUpsampleSets[i].Release(_rd);
+                }
+            }
+
+            for (int i = 0; i < TrapRingDepth; i++)
+            {
+                FreeSet(ref _trapRingSets[i]);
+                FreeTexture(ref _trapRing[i]);
+            }
+
+            _trapRingColour = default;
+            FreeTexture(ref _staging);
+            FreeTexture(ref _quarter);
+            FreeTexture(ref _occl);
+            for (int i = 0; i < 2; i++)
+            {
+                FreeTexture(ref _rays[i]);
+                FreeTexture(ref _bloom[i]);
+                FreeTexture(ref _dof[i]);
+                FreeTexture(ref _glow[i]);
+                FreeTexture(ref _shaftHalf[i]);
+                FreeTexture(ref _shaftDepthHalf[i]);
+            }
+
+            _shaftHistoryValid = false;
+            _raysZeroCleared = true;
+            _occlZeroCleared = true;
+            _bloomZeroCleared = true;
+
+            _glowSize = default;
+            _glowLayer = default;
+        }
+        finally
         {
-            FreeSet(ref _trapRingSets[i]);
-            FreeTexture(ref _trapRing[i]);
+            _immediateFree = prevImmediate;
         }
-
-        _trapRingColour = default;
-        FreeTexture(ref _staging);
-        FreeTexture(ref _quarter);
-        FreeTexture(ref _occl);
-        for (int i = 0; i < 2; i++)
-        {
-            FreeTexture(ref _rays[i]);
-            FreeTexture(ref _bloom[i]);
-            FreeTexture(ref _dof[i]);
-            FreeTexture(ref _glow[i]);
-            FreeTexture(ref _shaftHalf[i]);
-            FreeTexture(ref _shaftDepthHalf[i]);
-        }
-
-        _shaftHistoryValid = false;
-        _shaftDiv = 0;
-        _raysZeroCleared = true;
-        _occlZeroCleared = true;
-        _bloomZeroCleared = true;
-
-        _glowSize = default;
-        _glowLayer = default;
     }
 
     public override void _Notification(int what)
@@ -311,15 +318,24 @@ public partial class Engine_PostFxEffect
             return;
         }
 
-        FreeClassicPost();
-        FreeTargets();
-        FreeSet(ref _reduceSet);
-        FreeTexture(ref _exposureRd);
-        Free(ref _nearestSampler);
-        Free(ref _linearSampler);
-        FreeTexture(ref _haloFallbackArray);
-        Free(ref _haloBuffer);
-        FreeTexture(ref _shadowFallbackArray);
+        bool prevImmediate = _immediateFree;
+        _immediateFree = true;
+        try
+        {
+            FreeClassicPost();
+            FreeTargets(immediate: true);
+            FreeSet(ref _reduceSet);
+            FreeTexture(ref _exposureRd);
+            Free(ref _nearestSampler);
+            Free(ref _linearSampler);
+            FreeTexture(ref _haloFallbackArray);
+            Free(ref _haloBuffer);
+            FreeTexture(ref _shadowFallbackArray);
+        }
+        finally
+        {
+            _immediateFree = prevImmediate;
+        }
         Free(ref _shaftBuffer);
         Free(ref _highlightBuffer);
         Free(ref _paramsBuffer);

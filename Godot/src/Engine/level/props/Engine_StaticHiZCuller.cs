@@ -47,6 +47,7 @@ public static class Engine_StaticHiZCuller
         public bool IsBatch;
         public bool IsTerrain;
         public bool IsInterior;
+        public bool IsShadowsOnly;
         public float ItemLongestExtent;
         public bool LastHiZHidden;
         public GeometryInstance3D? ShadowProxyNode;
@@ -76,6 +77,7 @@ public static class Engine_StaticHiZCuller
     private static bool _hasLastTick;
     private static bool _lastTickBypass;
     private static ulong _lastTickReadback;
+    private static bool _lastTickReadbackFresh;
     private static ulong _lastTickCamGen;
     private static int _lastTickEntriesVer;
     private static int _lastTickHiddenGen;
@@ -195,14 +197,19 @@ public static class Engine_StaticHiZCuller
         }
 
         bool isShadowsOnly = node.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
-        if (ShouldExemptFromStaticHiZ(modelPath, worldAabb.Size, isShadowsOnly, isIndirectFoliage, isTerrain: false))
+        if (!isShadowsOnly && ShouldExemptFromStaticHiZ(modelPath, worldAabb.Size, false, isIndirectFoliage, isTerrain: false))
+        {
+            return;
+        }
+        if (isShadowsOnly && ShouldExemptFromStaticHiZ(modelPath, worldAabb.Size, isShadowsOnly: false, isIndirectFoliage, isTerrain: false))
         {
             return;
         }
 
         float maxExtent = MathF.Max(worldAabb.Size.X, MathF.Max(worldAabb.Size.Y, worldAabb.Size.Z));
         string lower = (modelPath ?? string.Empty).Replace('\\', '/').ToLowerInvariant();
-        bool isInterior = Engine_PropStreamer.IsInteriorMeshPath(lower) ||
+        bool isInterior = ((node.Layers & Refii.Lighting.Engine_LightZones.IndoorMask) != 0u) ||
+            Engine_PropStreamer.IsInteriorMeshPath(lower) ||
             node.Name.ToString().Contains("interior", StringComparison.OrdinalIgnoreCase);
         bool isBuilding = lower.Length > 0 &&
             !isInterior &&
@@ -222,7 +229,44 @@ public static class Engine_StaticHiZCuller
             isBatch: isBatch,
             isTerrain: false,
             isInterior: isInterior,
+            isShadowsOnly: isShadowsOnly,
             itemLongestExtent: effectiveExtent);
+    }
+
+    /// <summary>Updates indoor zone classification for an already-registered static prop.</summary>
+    public static void MarkInterior(GeometryInstance3D? node, bool isInterior)
+    {
+        if (Engine_AppRoot.IsTestHost || node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        ulong id = node.GetInstanceId();
+        lock (Sync)
+        {
+            if (!RegisteredInstanceIds.Contains(id))
+            {
+                return;
+            }
+
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                if (Entries[i].InstanceId != id)
+                {
+                    continue;
+                }
+
+                Entry e = Entries[i];
+                if (e.IsInterior != isInterior)
+                {
+                    e.IsInterior = isInterior;
+                    Entries[i] = e;
+                    _entriesStructureVersion++;
+                    _hasLastTick = false;
+                }
+                break;
+            }
+        }
     }
 
     /// <summary>Registers a single terrain or adjacent-vista chunk with large near-guard safety.</summary>
@@ -255,6 +299,7 @@ public static class Engine_StaticHiZCuller
             isBatch: false,
             isTerrain: true,
             isInterior: false,
+            isShadowsOnly: false,
             itemLongestExtent: terrainExtent);
     }
 
@@ -307,6 +352,7 @@ public static class Engine_StaticHiZCuller
         bool isBatch,
         bool isTerrain,
         bool isInterior,
+        bool isShadowsOnly,
         float itemLongestExtent)
     {
         ulong id = node.GetInstanceId();
@@ -346,6 +392,7 @@ public static class Engine_StaticHiZCuller
                 IsBatch = isBatch,
                 IsTerrain = isTerrain,
                 IsInterior = isInterior,
+                IsShadowsOnly = isShadowsOnly,
                 ItemLongestExtent = itemLongestExtent,
                 LastHiZHidden = false,
             });
@@ -384,6 +431,7 @@ public static class Engine_StaticHiZCuller
         bool outdoorsInSunlight = sunFarDepth > 0f && !Refii.Lighting.Engine_LightingFrame.CurrentInterior;
 
         ulong readbackFrame = Engine_VisibilityOracle.LastReadbackFrame;
+        bool readbackFresh = Engine_VisibilityOracle.IsReadbackFresh;
         ulong camViewGen = Engine_VisibilityOracle.CameraViewGeneration;
         int hiddenGen = Engine_StaticWorldRegistry.HiddenGeneration;
 
@@ -401,6 +449,7 @@ public static class Engine_StaticHiZCuller
             if (_hasLastTick &&
                 bypass == _lastTickBypass &&
                 readbackFrame == _lastTickReadback &&
+                readbackFresh == _lastTickReadbackFresh &&
                 camViewGen == _lastTickCamGen &&
                 _entriesStructureVersion == _lastTickEntriesVer &&
                 hiddenGen == _lastTickHiddenGen &&
@@ -415,6 +464,7 @@ public static class Engine_StaticHiZCuller
             _hasLastTick = true;
             _lastTickBypass = bypass;
             _lastTickReadback = readbackFrame;
+            _lastTickReadbackFresh = readbackFresh;
             _lastTickCamGen = camViewGen;
             _lastTickEntriesVer = _entriesStructureVersion;
             _lastTickHiddenGen = hiddenGen;
@@ -520,6 +570,12 @@ public static class Engine_StaticHiZCuller
                     shouldHide = false;
                     shouldSuppressShadow = false;
                 }
+                else if (e.IsShadowsOnly)
+                {
+                    bool sunShadowVisible = _batchSunVisible[i];
+                    shouldHide = outdoorsInSunlight && !sunShadowVisible;
+                    shouldSuppressShadow = false;
+                }
                 else
                 {
                     Engine_VisibilityOracle.VisibilityTier tier = _batchTiers[i];
@@ -544,13 +600,16 @@ public static class Engine_StaticHiZCuller
                 if (shouldHide != e.LastHiZHidden)
                 {
                     e.Node.Visible = !shouldHide;
-                    if (shouldHide)
+                    if (!e.IsShadowsOnly)
                     {
-                        HiddenInstanceIds.Add(e.InstanceId);
-                    }
-                    else
-                    {
-                        HiddenInstanceIds.Remove(e.InstanceId);
+                        if (shouldHide)
+                        {
+                            HiddenInstanceIds.Add(e.InstanceId);
+                        }
+                        else
+                        {
+                            HiddenInstanceIds.Remove(e.InstanceId);
+                        }
                     }
                     e.LastHiZHidden = shouldHide;
                     dirty = true;
@@ -572,7 +631,7 @@ public static class Engine_StaticHiZCuller
                     Entries[i] = e;
                 }
 
-                if (shouldHide)
+                if (shouldHide && !e.IsShadowsOnly)
                 {
                     hidden++;
                 }

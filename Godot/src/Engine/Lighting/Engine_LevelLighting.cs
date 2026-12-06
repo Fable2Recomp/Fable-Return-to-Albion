@@ -76,6 +76,15 @@ public static class Engine_LevelLighting
 		return (split1, split2, split3);
 	}
 
+	/// <summary>Layer mask rendered/shadowed by the outdoor directional sun/moon light when light zones are active.</summary>
+	internal static uint OutdoorSunCullMask =>
+		~(Engine_LightZones.IndoorMask | Engine_LightZones.IndoorLampHostMask |
+		  Refii.Models.Engine_ClassicViews.IndoorViewLayers | Refii.Fx.Engine_ModernDecals.StaticDecalReceiverLayerMask);
+
+	/// <summary>Computes the sun directional light's ShadowCasterMask so indoor geometry is never rasterized into sun cascades.</summary>
+	internal static uint ResolveSunShadowCasterMask(bool lightZonesActive, bool hasSky) =>
+		Refii.Level.Engine_ReflectionLayer.CasterMask((lightZonesActive && hasSky) ? OutdoorSunCullMask : uint.MaxValue);
+
 	/// <summary>
 	/// Resolves whether directional shadow cascades blend across splits. Blending forces every
 	/// near caster into every cascade and doubles PCF overlap cost, so Balanced (&lt; 4096 atlas)
@@ -267,11 +276,16 @@ public static class Engine_LevelLighting
 		// directional sun/moon light so sunlight never leaks through walls or roofs onto indoor
 		// geometry when sun shadows are disabled or beyond cascade depth.
 		uint desiredCullMask = (Engine_LightZones.Active && frame.HasSky)
-			? ~(Engine_LightZones.IndoorMask | Engine_LightZones.IndoorLampHostMask | Refii.Models.Engine_ClassicViews.IndoorViewLayers | Refii.Fx.Engine_ModernDecals.StaticDecalReceiverLayerMask)
+			? OutdoorSunCullMask
 			: uint.MaxValue;
 		if (light.LightCullMask != desiredCullMask)
 		{
 			light.LightCullMask = desiredCullMask;
+		}
+		uint desiredShadowMask = ResolveSunShadowCasterMask(Engine_LightZones.Active, frame.HasSky);
+		if (light.ShadowCasterMask != desiredShadowMask)
+		{
+			light.ShadowCasterMask = desiredShadowMask;
 		}
 
 		// CASCADES BY STRENGTH. The moon at energy 0.2 cast the same four cascades over the
@@ -372,7 +386,7 @@ public static class Engine_LevelLighting
 		_reportedAmbient = ambient;
 		_reportedShadow = effectiveShadows;
 		GD.Print(
-			$"[lighting] tod={frame.TimeOfDay:0.00}h sun=({frame.SunColour[0]:0.000}, " +
+			$"[lighting] tod={frame.TimeOfDay * 24f:0.00}h sun=({frame.SunColour[0]:0.000}, " +
 			$"{frame.SunColour[1]:0.000}, {frame.SunColour[2]:0.000}) energy={frame.SunEnergy:0.000} " +
 			$"shadow={effectiveShadows} dir=({frame.LightDirection[0]:0.00}, " +
 			$"{frame.LightDirection[1]:0.00}, {frame.LightDirection[2]:0.00})  " +

@@ -182,7 +182,7 @@ public partial class Engine_FxDisplacement : Node
         {
             Name = "DispViewport",
             TransparentBg = true,
-            RenderTargetUpdateMode = _enabled ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
             RenderTargetClearMode = SubViewport.ClearMode.Always,
             Msaa3D = Viewport.Msaa.Disabled,
             UseDebanding = false,

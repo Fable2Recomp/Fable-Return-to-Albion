@@ -133,7 +133,7 @@ public static class Engine_PropShadow
 				Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled) ||
 			batch.CastShadow == GeometryInstance3D.ShadowCastingSetting.Off ||
 			batch.Multimesh is not { } source || batch.HasNode(NodeName) ||
-			Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out int merged) is not { } caster)
+			Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out int merged, allowSingleOpaque: true) is not { } caster)
 		{
 			return;
 		}

@@ -778,11 +778,22 @@ public partial class Engine_PostFxEffect : CompositorEffect
         Image(dst, 1),
     }, _gaussShader, 0);
 
+    private bool _immediateFree;
+
     private void FreeSet(ref Rid set)
     {
-        if (set.IsValid && _rd is not null && _rd.UniformSetIsValid(set))
+        if (set.IsValid)
         {
-            _rd.FreeRid(set);
+            if (!_immediateFree)
+            {
+                Engine_RdRetire.RetireBuffer(set);
+                set = default;
+                return;
+            }
+            if (_rd is not null && _rd.UniformSetIsValid(set))
+            {
+                _rd.FreeRid(set);
+            }
         }
 
         set = default;
@@ -790,9 +801,18 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private void FreeTexture(ref Rid rid)
     {
-        if (rid.IsValid && _rd is not null && _rd.TextureIsValid(rid))
+        if (rid.IsValid)
         {
-            _rd.FreeRid(rid);
+            if (!_immediateFree)
+            {
+                Engine_RdRetire.Retire(rid);
+                rid = default;
+                return;
+            }
+            if (_rd is not null && _rd.TextureIsValid(rid))
+            {
+                _rd.FreeRid(rid);
+            }
         }
 
         rid = default;

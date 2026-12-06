@@ -4952,12 +4952,13 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // Measured only when the texts or the view change: the walk runs on every guest frame.
         Engine_UiTheme theme = Theme!;
         Vector2 view = extent / Mathf.Max(unit * authored, 0.0001f);
-        string key = $"{view.X:0.#}|{view.Y:0.#}|{string.Join('\u001f', _blockTexts)}|{string.Join(',', System.MemoryExtensions.AsSpan(sizes, 0, memberCount).ToArray())}";
-        if (!_blockLaid.TryGetValue(rule.Name, out (string Key, Engine_HudTextBlock.Laid Laid) known) || known.Key != key)
+        ulong keyHash = ComputeBlockKeyHash(view, _blockTexts, sizes, memberCount);
+        if (!_blockLaid.TryGetValue(rule.Name, out (ulong KeyHash, Engine_HudTextBlock.Laid Laid) known) ||
+            known.KeyHash != keyHash)
         {
             int[] keySizes = new int[memberCount];
             System.Array.Copy(sizes, keySizes, memberCount);
-            known = (key, LayMeasured(rule, view, keySizes, theme));
+            known = (keyHash, LayMeasured(rule, view, keySizes, theme));
             _blockLaid[rule.Name] = known;
         }
 
@@ -5060,8 +5061,48 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return (rows, widest, height);
         });
 
+    /// <summary>Zero-allocation FNV-1a key matching "{view.X:0.#}|{view.Y:0.#}|texts|sizes".</summary>
+    private static ulong ComputeBlockKeyHash(Vector2 view, List<string> texts, int[] sizes, int memberCount)
+    {
+        const ulong offset = 14695981039346656037ul;
+        const ulong prime = 1099511628211ul;
+        ulong hash = offset;
+        long qx = (long)Mathf.Round(view.X * 10f);
+        long qy = (long)Mathf.Round(view.Y * 10f);
+        for (int b = 0; b < 8; b++)
+        {
+            hash = (hash ^ (byte)((qx >> (b * 8)) & 0xFF)) * prime;
+        }
+        hash = (hash ^ 0xFFu) * prime;
+        for (int b = 0; b < 8; b++)
+        {
+            hash = (hash ^ (byte)((qy >> (b * 8)) & 0xFF)) * prime;
+        }
+        for (int i = 0; i < texts.Count; i++)
+        {
+            hash = (hash ^ 0x1Fu) * prime;
+            string s = texts[i];
+            for (int c = 0; c < s.Length; c++)
+            {
+                char ch = s[c];
+                hash = (hash ^ (byte)(ch & 0xFF)) * prime;
+                hash = (hash ^ (byte)(ch >> 8)) * prime;
+            }
+        }
+        for (int i = 0; i < memberCount; i++)
+        {
+            uint v = (uint)sizes[i];
+            hash = (hash ^ 0x2Cu) * prime;
+            hash = (hash ^ (v & 0xFFu)) * prime;
+            hash = (hash ^ ((v >> 8) & 0xFFu)) * prime;
+            hash = (hash ^ ((v >> 16) & 0xFFu)) * prime;
+            hash = (hash ^ ((v >> 24) & 0xFFu)) * prime;
+        }
+        return hash;
+    }
+
     /// <summary>Each block's last measure and what it was measured from, by rule name.</summary>
-    private readonly Dictionary<string, (string Key, Engine_HudTextBlock.Laid Laid)> _blockLaid = new();
+    private readonly Dictionary<string, (ulong KeyHash, Engine_HudTextBlock.Laid Laid)> _blockLaid = new();
 
     /// <summary>A text piece's `.fac` record (size, colour, alignment), or null.</summary>
     private UiText? RecordOf(Built built) =>

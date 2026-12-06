@@ -445,6 +445,28 @@ public static class Engine_RemasterMagicCircle
 	public static bool Active => !Engine_ClassicMaterial.Active && (!_configured || _enabled);
 
 	/// <summary>
+	/// Host-owned geometric solver: populates the circle center, charge-scaled radius, and baseline
+	/// perimeter array purely on the host without requiring a guest spline buffer.
+	/// </summary>
+	public static bool TryBuildHostProfile(
+		Vector3 worldCenter,
+		float chargeLevel,
+		Vector3? heroPosition,
+		CircleProfile into)
+	{
+		if (!worldCenter.IsFinite())
+		{
+			return false;
+		}
+
+		into.Center = worldCenter;
+		into.CenterY = worldCenter.Y;
+		into.Radius = MathF.Max(ResolveTargetRadius(chargeLevel, worldCenter, heroPosition), 0.12f);
+		Array.Fill(into.PerimeterY, worldCenter.Y);
+		return true;
+	}
+
+	/// <summary>
 	/// Pure geometric solver: extracts the live world center, horizontal radius, and 96-bin terrain
 	/// height profile around the circumference of a closed <c>Type 9</c> magic-circle spline.
 	/// Accepts both small aimed target rings (<c>0.12 m+</c>) and wide Level 5 circles (<c>45 m</c>).
@@ -745,12 +767,74 @@ public static class Engine_RemasterMagicCircle
 		ReadOnlySpan<int> slotSpells = default,
 		Vector3? heroPosition = null)
 	{
-		if (effectHash != MagicCircleEffectHash || !Active)
+		if (effectHash != MagicCircleEffectHash || !Active || worldBeamSpline.Length < 8)
 		{
 			return;
 		}
 
-		if (worldBeamSpline.Length < 8 || !GodotObject.IsInstanceValid(parent))
+		ObserveCore(
+			parent,
+			rootKey,
+			worldBeamSpline,
+			hostCenter: null,
+			intensity,
+			lightFade,
+			statedColour,
+			recipeTint,
+			activeChargeLevel,
+			slotSpells,
+			heroPosition);
+	}
+
+	/// <summary>
+	/// Updates or creates a 100% host-owned remaster magic circle rig centered at <paramref name="worldCenter"/>
+	/// when the guest spline buffer is unavailable or omitted.
+	/// </summary>
+	public static void ObserveHostDriven(
+		Node3D parent,
+		uint rootKey,
+		Vector3 worldCenter,
+		float intensity,
+		float lightFade,
+		Color statedColour,
+		Color recipeTint,
+		int activeChargeLevel = 1,
+		ReadOnlySpan<int> slotSpells = default,
+		Vector3? heroPosition = null)
+	{
+		if (!Active || !worldCenter.IsFinite())
+		{
+			return;
+		}
+
+		ObserveCore(
+			parent,
+			rootKey,
+			ReadOnlySpan<Vector3>.Empty,
+			worldCenter,
+			intensity,
+			lightFade,
+			statedColour,
+			recipeTint,
+			activeChargeLevel,
+			slotSpells,
+			heroPosition);
+	}
+
+	private static void ObserveCore(
+		Node3D parent,
+		uint rootKey,
+		ReadOnlySpan<Vector3> worldBeamSpline,
+		Vector3? hostCenter,
+		float intensity,
+		float lightFade,
+		Color statedColour,
+		Color recipeTint,
+		int activeChargeLevel,
+		ReadOnlySpan<int> slotSpells,
+		Vector3? heroPosition)
+	{
+		if (!GodotObject.IsInstanceValid(parent))
 		{
 			return;
 		}
@@ -771,7 +855,11 @@ public static class Engine_RemasterMagicCircle
 			_rigs[rootKey] = rig;
 		}
 
-		if (!TryExtractProfile(worldBeamSpline, rig.Profile))
+		int clampedCharge = Math.Clamp(activeChargeLevel, 1, MaxChargeTiers);
+		bool profileOk = worldBeamSpline.Length >= 8
+			? TryExtractProfile(worldBeamSpline, rig.Profile)
+			: hostCenter is { } center && TryBuildHostProfile(center, clampedCharge, heroPosition, rig.Profile);
+		if (!profileOk)
 		{
 			return;
 		}
@@ -785,7 +873,7 @@ public static class Engine_RemasterMagicCircle
 			MathF.Max(statedColour.B * recipeTint.B, 0f),
 			1f);
 
-		rig.ActiveChargeLevel = Math.Clamp(activeChargeLevel, 1, MaxChargeTiers);
+		rig.ActiveChargeLevel = clampedCharge;
 		for (int i = 0; i < MaxChargeTiers; i++)
 		{
 			rig.SlotSpells[i] = i < slotSpells.Length ? slotSpells[i] : -1;

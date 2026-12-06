@@ -76,7 +76,10 @@ public static partial class Engine_LevelScene
         }
 
         Engine_LightingTheme.ReadPaintedBlendTimes(gdbs, out painted.BlendInSeconds, out painted.BlendOutSeconds);
-        painted.SeedDominantLayer();
+        if (Engine.IsEditorHint())
+        {
+            painted.SeedDominantLayer();
+        }
         var parts = new List<string>();
         foreach ((uint hash, int count) in sets)
         {

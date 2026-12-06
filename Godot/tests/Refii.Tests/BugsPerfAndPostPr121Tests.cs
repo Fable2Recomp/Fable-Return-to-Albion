@@ -5,9 +5,11 @@ using Godot;
 using Refii.Core;
 using Refii.Fx;
 using Refii.Game;
+using Refii.Gdb;
 using Refii.Host;
 using Refii.Launcher;
 using Refii.Launcher.Core;
+using Refii.Level;
 using Refii.Lighting;
 using Refii.Physics;
 using static GdUnit4.Assertions;
@@ -279,5 +281,192 @@ public sealed class BugsPerfAndPostPr121Tests
             string between = videoSrc[pollIdx..advanceIdx];
             AssertThat(between.Contains("return;", StringComparison.Ordinal)).IsFalse();
         }
+    }
+
+    [TestCase]
+    public void SunShadowMaskAndSweptPrism_ExcludeIndoorsAndClampBoxHeight()
+    {
+        uint outdoorOnly = Engine_LevelLighting.ResolveSunShadowCasterMask(lightZonesActive: true, hasSky: true);
+        uint fallbackMask = Engine_LevelLighting.ResolveSunShadowCasterMask(lightZonesActive: false, hasSky: true);
+        AssertThat(outdoorOnly & Engine_LightZones.IndoorMask).IsEqual(0u);
+        AssertThat(fallbackMask & Engine_LightZones.IndoorMask).IsNotEqual(0u);
+
+        // Tall coarse AABB (halfY = 5m, fullHeight = 10m) vs compact itemLongestExtent (2m) at shallow sun elevation:
+        // With boxHeight clamped by itemLongestExtent, castLen is capped so a small object behind/above the frustum
+        // cannot stretch a 50m shadow prism across the camera frustum.
+        Plane[] frustum = MakeUnitBoxFrustum();
+        Vector3 lightDir = new Vector3(0f, -0.25f, -0.9682458f).Normalized(); // dir.Z < 0 points into frustum (-Z)
+        Vector3 center = new(0f, 0f, 15f); // 14m behind near plane (z=1 is near plane, z > 1 is behind camera)
+        Vector3 half = new(0.5f, 5.0f, 0.5f);
+
+        bool unclamped = Engine_VisibilityOracle.IsSunSweptPrismInFrustum(
+            frustum, center, half, lightDir, 80f, itemLongestExtent: 0f);
+        bool clamped = Engine_VisibilityOracle.IsSunSweptPrismInFrustum(
+            frustum, center, half, lightDir, 80f, itemLongestExtent: 2.0f);
+
+        AssertThat(unclamped).IsTrue();
+        AssertThat(clamped).IsFalse();
+    }
+
+    [TestCase]
+    public void WaterReflectionStaleInputs_RespectFovChangeAndRelaxedSunCosine()
+    {
+        Transform3D eye = Transform3D.Identity;
+        Vector3 sun = new Vector3(0.1f, -0.9f, 0.2f).Normalized();
+        // Rotate sun by ~0.5 degrees (cos ~ 0.99996 > 0.99985f threshold) -> should NOT re-render mirror!
+        Vector3 subDegreeSun = (sun.Rotated(Vector3.Right, Mathf.DegToRad(0.5f))).Normalized();
+
+        AssertThat(Engine_WaterReflection.IsMirrorStaleInputs(eye, eye, 60.0f, 60.05f, sun, subDegreeSun)).IsFalse();
+        // FOV change > 0.1 degrees -> MUST re-render mirror!
+        AssertThat(Engine_WaterReflection.IsMirrorStaleInputs(eye, eye, 60.0f, 60.25f, sun, sun)).IsTrue();
+
+        // Cloth static banner pacing: 30 Hz within 20m (<400 m^2) and 15 Hz at/beyond 20m (>=400 m^2).
+        AssertThat(Engine_ClothBody.StaticBannerStepIntervalSeconds(100.0f)).IsEqualApprox(1f / 30f, 1e-4f);
+        AssertThat(Engine_ClothBody.StaticBannerStepIntervalSeconds(400.0f)).IsEqualApprox(1f / 15f, 1e-4f);
+    }
+
+    [TestCase]
+    public void HostOwnedMagicCircleProfile_WorksWithoutSplineAndPreservesAlpha()
+    {
+        var profile = new Engine_RemasterMagicCircle.CircleProfile();
+        var center = new Vector3(12f, 3f, -8f);
+        AssertThat(Engine_RemasterMagicCircle.TryBuildHostProfile(center, 1f, center, profile)).IsTrue();
+        float tier1Radius = profile.Radius;
+        AssertThat(Engine_RemasterMagicCircle.TryBuildHostProfile(center, 5f, center, profile)).IsTrue();
+        float tier5Radius = profile.Radius;
+
+        AssertThat(tier1Radius).IsGreater(1.5f);
+        AssertThat(tier5Radius).IsGreater(tier1Radius + 5.0f);
+        AssertThat(Engine_RemasterMagicCircle.NormalizeCircleStrength(
+            Engine_RemasterMagicCircle.AuthoredMaxIntensity, 1.0f, 1.0f)).IsEqualApprox(1.0f, 1e-4f);
+    }
+
+    [TestCase]
+    public void PaintedDaySets_RequiresMajorityOfTotalCellsAndSnapsOnFirstHeroSample()
+    {
+        // 100 cells total, only 4 painted (e.g. cave/interior patch in an outdoor region).
+        var sparse = new Engine_PaintedDaySets();
+        var cells = new uint[100];
+        Array.Fill(cells, Engine_PaintedDaySets.None);
+        cells[0] = 0x40FF4518u;
+        cells[1] = 0x40FF4518u;
+        cells[2] = 0x40FF4518u;
+        cells[3] = 0x538F6575u;
+        sparse.Add(new Engine_PaintedDaySets.Grid
+        {
+            OriginX = 0f,
+            OriginZ = 0f,
+            SpanX = 40,
+            SpanZ = 40,
+            Cell = 4f,
+            Width = 10,
+            Height = 10,
+            Cells = cells,
+        });
+
+        // Old PaintedCells bug would have seeded 0x40FF4518 (3/4 = 75% >= 50%); TotalCells requires >= 50/100.
+        sparse.SeedDominantLayer();
+        AssertThat(sparse.TotalCells).IsEqual(100);
+        AssertThat(sparse.Layers.Count).IsEqual(0);
+
+        // First hero sample in a painted cell snaps immediately to weight 1.0 (no 5s sweep).
+        float snapMoved = sparse.Tick(new Vector3(1f, 0f, 1f), 0.016f);
+        AssertThat(snapMoved).IsGreaterEqual(1.0f);
+        AssertThat(sparse.Layers.Count).IsEqual(1);
+        AssertThat(sparse.Layers[0].Hash).IsEqual(0x40FF4518u);
+        AssertThat(sparse.Layers[0].Weight).IsEqualApprox(1.0f, 1e-4f);
+
+        // If editor-seeded first and first in-game hero stands in unpainted terrain, clears immediately.
+        var seededUnpainted = new Engine_PaintedDaySets();
+        var mostlyUnpainted = new uint[100];
+        Array.Fill(mostlyUnpainted, Engine_PaintedDaySets.None);
+        for (int i = 0; i < 60; i++)
+        {
+            mostlyUnpainted[i] = 0x40FF4518u;
+        }
+        seededUnpainted.Add(new Engine_PaintedDaySets.Grid
+        {
+            OriginX = 0f,
+            OriginZ = 0f,
+            SpanX = 40,
+            SpanZ = 40,
+            Cell = 4f,
+            Width = 10,
+            Height = 10,
+            Cells = mostlyUnpainted,
+        });
+        seededUnpainted.SeedDominantLayer();
+        AssertThat(seededUnpainted.Layers.Count).IsEqual(1);
+        seededUnpainted.Tick(new Vector3(38f, 0f, 38f), 0.016f);
+        AssertThat(seededUnpainted.Layers.Count).IsEqual(0);
+    }
+
+    [TestCase]
+    public void WaterCloudsWeatherOverridesOnly_IgnoreInheritedEnvThemeGlobalTemplateFields()
+    {
+        static uint FloatBits(float v) => unchecked((uint)BitConverter.SingleToInt32Bits(v));
+        const uint normalScaleHash = 0xA027B7EEu;
+        const uint disableVistaWaterHash = 0xE5E4C38Bu;
+
+        var db = new GdbPatchDatabase();
+        const uint waterBaseTemplateHash = 0x61000001u;
+        var waterBase = new GdbPatchEntry(waterBaseTemplateHash, 0x01);
+        waterBase.Properties.Add(new GdbPatchProperty(normalScaleHash, GdbFieldType.Float, FloatBits(1.0f)));
+        waterBase.Properties.Add(new GdbPatchProperty(disableVistaWaterHash, GdbFieldType.Float, FloatBits(1.0f)));
+        db.Entries.Add(waterBase);
+
+        const uint globalWaterHash = 0x61000002u;
+        var globalWater = new GdbPatchEntry(globalWaterHash, 0x01);
+        globalWater.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, waterBaseTemplateHash));
+        globalWater.Properties.Add(new GdbPatchProperty(normalScaleHash, GdbFieldType.Float, FloatBits(2.5f)));
+        db.Entries.Add(globalWater);
+
+        const uint globalWindHash = 0x61000003u;
+        var globalWind = new GdbPatchEntry(globalWindHash, 0x01);
+        globalWind.Properties.Add(new GdbPatchProperty(EnvHash.WindStrengthMax, GdbFieldType.Float, FloatBits(9.0f)));
+        db.Entries.Add(globalWind);
+
+        const uint envGlobalHash = 0x61000004u;
+        var envGlobal = new GdbPatchEntry(envGlobalHash, 0x01);
+        envGlobal.Properties.Add(new GdbPatchProperty(Engine_WaterTheme.WaterRecord, GdbFieldType.Reference, globalWaterHash));
+        envGlobal.Properties.Add(new GdbPatchProperty(EnvHash.Wind, GdbFieldType.Reference, globalWindHash));
+        db.Entries.Add(envGlobal);
+
+        // Spell charge push theme inherits EnvThemeGlobal without declaring any Water or Wind override.
+        const uint chargingLoHash = 0x61000005u;
+        var chargingLo = new GdbPatchEntry(chargingLoHash, 0x01);
+        chargingLo.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, envGlobalHash));
+        db.Entries.Add(chargingLo);
+
+        // Child theme overriding ONLY NormalScale in its own Water child record.
+        const uint customWaterHash = 0x61000006u;
+        var customWater = new GdbPatchEntry(customWaterHash, 0x01);
+        customWater.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, globalWaterHash));
+        customWater.Properties.Add(new GdbPatchProperty(normalScaleHash, GdbFieldType.Float, FloatBits(4.2f)));
+        db.Entries.Add(customWater);
+
+        const uint customThemeHash = 0x61000007u;
+        var customTheme = new GdbPatchEntry(customThemeHash, 0x01);
+        customTheme.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, envGlobalHash));
+        customTheme.Properties.Add(new GdbPatchProperty(Engine_WaterTheme.WaterRecord, GdbFieldType.Reference, customWaterHash));
+        db.Entries.Add(customTheme);
+
+        byte[] gdb = GdbWriter.Serialize(db);
+        bool chargeExtractedWater = Engine_WaterTheme.TryExtractRecord(new[] { gdb }, chargingLoHash, out WaterTheme chargeWater);
+        bool chargeExtractedClouds = Engine_EnvironmentTheme.TryExtractCloudsRecord(new[] { gdb }, chargingLoHash, out CloudTheme chargeClouds);
+        bool chargeExtractedWeather = Engine_EnvironmentTheme.TryExtractWeatherRecord(new[] { gdb }, chargingLoHash, out WeatherTheme chargeWeather);
+
+        AssertThat(chargeExtractedWater).IsFalse();
+        AssertThat(chargeWater.HasAny).IsFalse();
+        AssertThat(chargeExtractedClouds).IsFalse();
+        AssertThat(chargeClouds.HasAny).IsFalse();
+        AssertThat(chargeExtractedWeather).IsFalse();
+        AssertThat(chargeWeather.HasAny).IsFalse();
+
+        bool customExtracted = Engine_WaterTheme.TryExtractRecord(new[] { gdb }, customThemeHash, out WaterTheme overriddenWater);
+        AssertThat(customExtracted).IsTrue();
+        AssertThat(overriddenWater.Stated[WaterThemeParam.NormalScale]).IsTrue();
+        AssertThat(overriddenWater[WaterThemeParam.NormalScale]).IsEqualApprox(4.2f, 1e-4f);
+        AssertThat(overriddenWater.Stated[WaterThemeParam.DisableVistaWater]).IsFalse();
     }
 }

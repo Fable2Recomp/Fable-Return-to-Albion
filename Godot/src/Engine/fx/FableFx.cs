@@ -160,6 +160,13 @@ public partial class FableFx : Node3D
 	private Vector3 _emitPos;
 	private bool _emitAddNull = true;
 	private float _emitRibbonIntensity = -1f;
+	private bool _lastSysLoop;
+	private bool _lastSysEmitting;
+	private float _lastSysIntensity = float.NaN;
+	private float _lastSysSizeScale = float.NaN;
+	private Color _lastSysTint = new(float.NaN, float.NaN, float.NaN, float.NaN);
+	private float _lastSysLiveAlpha = float.NaN;
+	private bool _hasSysState;
 	private bool _emitMainActive;
 	private bool _emitDispActive;
 	private bool _emitAddActive;
@@ -1030,12 +1037,43 @@ public partial class FableFx : Node3D
 
 		FrameWork.Lap(1, ref lapAt);
 
-		_system.SetLoop(Loop);
-		_system.SetEmitting(Emitting);
-		_system.SetIntensity(Intensity * RecipeIntensity);
-		_system.SetSizeScale(SizeScale * RecipeSize);
-		_system.SetTint(Tint.R * StatedColour.R, Tint.G * StatedColour.G, Tint.B * StatedColour.B);
-		_system.SetLiveAlpha(StatedColour.A);
+		float nextIntensity = Intensity * RecipeIntensity;
+		float nextSizeScale = SizeScale * RecipeSize;
+		float tintR = Tint.R * StatedColour.R;
+		float tintG = Tint.G * StatedColour.G;
+		float tintB = Tint.B * StatedColour.B;
+		float liveAlpha = StatedColour.A;
+		if (!_hasSysState || _lastSysLoop != Loop)
+		{
+			_lastSysLoop = Loop;
+			_system.SetLoop(Loop);
+		}
+		if (!_hasSysState || _lastSysEmitting != Emitting)
+		{
+			_lastSysEmitting = Emitting;
+			_system.SetEmitting(Emitting);
+		}
+		if (!_hasSysState || _lastSysIntensity != nextIntensity)
+		{
+			_lastSysIntensity = nextIntensity;
+			_system.SetIntensity(nextIntensity);
+		}
+		if (!_hasSysState || _lastSysSizeScale != nextSizeScale)
+		{
+			_lastSysSizeScale = nextSizeScale;
+			_system.SetSizeScale(nextSizeScale);
+		}
+		if (!_hasSysState || _lastSysTint.R != tintR || _lastSysTint.G != tintG || _lastSysTint.B != tintB)
+		{
+			_lastSysTint = new Color(tintR, tintG, tintB, 1f);
+			_system.SetTint(tintR, tintG, tintB);
+		}
+		if (!_hasSysState || _lastSysLiveAlpha != liveAlpha)
+		{
+			_lastSysLiveAlpha = liveAlpha;
+			_system.SetLiveAlpha(liveAlpha);
+		}
+		_hasSysState = true;
 		if (StatedSaturationMask && !_saturationApplied)
 		{
 			_system.ForceSaturationMask();
@@ -1253,7 +1291,10 @@ public partial class FableFx : Node3D
 			if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();
 			if (fast) PublishStepAlphaFast();
 			FrameWork.Lap(4, ref lapAt);
-			PlaceMeshParticles(fast);
+			if (_hasActiveMeshParticles || _meshNodes.Count > 0)
+			{
+				PlaceMeshParticles(fast);
+			}
 			FrameWork.Lap(5, ref lapAt);
 			return;
 		}
@@ -1278,6 +1319,7 @@ public partial class FableFx : Node3D
 		{
 			_addMesh.ClearSurfaces();
 			_emitAddActive = false;
+			Engine_FxAdditiveLayer.NotifyDirty();
 		}
 		// The delegate is cached: a method group converted at the call site allocates a new Func
 		// every call.
@@ -1295,12 +1337,21 @@ public partial class FableFx : Node3D
 		_system.EmitGeometry(
 			_mesh, _lookupMaterial, cameraPos, Vector3.Right, Vector3.Up, _meshData, _dispMesh, addMesh, true, groundConform);
 		lapAt = System.Diagnostics.Stopwatch.GetTimestamp();
+		bool wasAddActive = _emitAddActive;
 		_emitMainActive = _system.HasUsedSurfaces(_mesh);
 		_emitDispActive = _dispMesh is not null && _system.HasUsedSurfaces(_dispMesh);
 		_emitAddActive = addMesh is not null && _system.HasUsedSurfaces(addMesh);
 		if (!fast) PublishStepAlpha();
 		if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
-		if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();
+		if (_emitAddActive)
+		{
+			Engine_FxAdditiveLayer.NotifyActive();
+			Engine_FxAdditiveLayer.NotifyDirty();
+		}
+		else if (wasAddActive)
+		{
+			Engine_FxAdditiveLayer.NotifyDirty();
+		}
 		if (fast) PublishStepAlphaFast();
 
 		bool anyActiveMeshParticle = false;
@@ -1318,6 +1369,7 @@ public partial class FableFx : Node3D
 			if (!data.Displacement)
 			{
 				UpdatePooledMeshParticles(path, data, ref anyActiveMeshParticle, ref meshWorldBox);
+				continue;
 			}
 
 			if (!_meshNodes.TryGetValue(path, out MultiMeshInstance3D? node))

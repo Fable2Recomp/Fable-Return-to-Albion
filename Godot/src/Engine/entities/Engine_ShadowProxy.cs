@@ -91,7 +91,7 @@ public static class Engine_ShadowProxy
 	/// The cast-only mesh of a rigid model with nothing hidden, or null when merging saves
 	/// nothing; <paramref name="merged"/> is how many surfaces became one. Cached per mesh.
 	/// </summary>
-	public static ArrayMesh? MergedCaster(ArrayMesh source, out int merged, bool always = false)
+	public static ArrayMesh? MergedCaster(ArrayMesh source, out int merged, bool always = false, bool allowSingleOpaque = false)
 	{
 		merged = 0;
 		if (!AnyShadowsEnabled(Enabled, Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled))
@@ -99,13 +99,14 @@ public static class Engine_ShadowProxy
 			return null;
 		}
 		int surfaces = source.GetSurfaceCount();
-		if (surfaces < (always ? MinSkinnedSurfaces : MinRigidSurfaces) || surfaces > 64 ||
+		int minSurfaces = (always || allowSingleOpaque) ? MinSkinnedSurfaces : MinRigidSurfaces;
+		if (surfaces < minSurfaces || surfaces > 64 ||
 			(source.SurfaceGetFormat(0) & Mesh.ArrayFormat.FormatBones) != 0)
 		{
 			return null;
 		}
 
-		ArrayMesh? caster = MergedFor(source, null, UInt128.Zero, skinned: false, always: always);
+		ArrayMesh? caster = MergedFor(source, null, UInt128.Zero, skinned: false, always: always, allowSingleOpaque: allowSingleOpaque);
 		if (caster is not null)
 		{
 			merged = surfaces - (caster.GetSurfaceCount() - 1);
@@ -188,7 +189,7 @@ public static class Engine_ShadowProxy
 	private static readonly StringName AlphaScissor = "alpha_scissor_on";
 
 	/// <summary>Per source mesh, per hidden-surface mask. Weak: a crowd shares meshes and they retire.</summary>
-	private static readonly ConditionalWeakTable<Mesh, Dictionary<(UInt128 Hidden, bool Always), ArrayMesh?>> Cache = new();
+	private static readonly ConditionalWeakTable<Mesh, Dictionary<(UInt128 Hidden, bool Always, bool AllowSingleOpaque), ArrayMesh?>> Cache = new();
 
 	private const string CasterShaderPath = "res://src/Engine/entities/shadow_caster.gdshader";
 	private const string SolidCasterShaderPath = "res://src/Engine/entities/shadow_caster_solid.gdshader";
@@ -678,34 +679,37 @@ public static class Engine_ShadowProxy
 	/// attached child), not for its draw count. False keeps a rigid prop on its own shadow unless
 	/// two or more surfaces become one.
 	/// </param>
-	private static ArrayMesh? MergedFor(ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always)
+	private static ArrayMesh? MergedFor(
+		ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always, bool allowSingleOpaque = false)
 	{
-		Dictionary<(UInt128 Hidden, bool Always), ArrayMesh?> perMask = Cache.GetOrCreateValue(source);
+		Dictionary<(UInt128 Hidden, bool Always, bool AllowSingleOpaque), ArrayMesh?> perMask = Cache.GetOrCreateValue(source);
 		long from = System.Diagnostics.Stopwatch.GetTimestamp();
 		lock (perMask)
 		{
 			long locked = System.Diagnostics.Stopwatch.GetTimestamp();
 			_mergeWaitMs += (locked - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-			if (perMask.TryGetValue((hidden, always), out ArrayMesh? cached))
+			if (perMask.TryGetValue((hidden, always, allowSingleOpaque), out ArrayMesh? cached))
 			{
 				return cached;
 			}
 		}
 
 		long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-		ArrayMesh? built = Build(source, body, hidden, skinned, always);
+		ArrayMesh? built = allowSingleOpaque
+			? Build(source, body, hidden, skinned, always, allowSingleOpaque: true)
+			: Build(source, body, hidden, skinned, always);
 		_mergeBuildMs += (System.Diagnostics.Stopwatch.GetTimestamp() - buildFrom) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
 		long storeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 		lock (perMask)
 		{
 			_mergeWaitMs += (System.Diagnostics.Stopwatch.GetTimestamp() - storeFrom) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-			if (perMask.TryGetValue((hidden, always), out ArrayMesh? raced))
+			if (perMask.TryGetValue((hidden, always, allowSingleOpaque), out ArrayMesh? raced))
 			{
 				return raced;
 			}
 
-			perMask[(hidden, always)] = built;
+			perMask[(hidden, always, allowSingleOpaque)] = built;
 			return built;
 		}
 	}
@@ -746,10 +750,10 @@ public static class Engine_ShadowProxy
 	}
 
 	/// <summary>The cast-only mesh, or null when a surface cannot be merged and the body must keep casting.</summary>
-	private static ArrayMesh? Build(ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always)
+	private static ArrayMesh? Build(ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always, bool allowSingleOpaque = false)
 	{
 		int surfaceCount = source.GetSurfaceCount();
-		if (ShouldSkipUnrecordedMerge(surfaceCount, hidden, always))
+		if (ShouldSkipUnrecordedMerge(surfaceCount, hidden, always || allowSingleOpaque))
 		{
 			return null;
 		}
@@ -839,7 +843,7 @@ public static class Engine_ShadowProxy
 		// A cadence proxy is built from whatever is there: one merged surface, or the kept
 		// surfaces alone when the body's only surface is alpha-cut. A rigid prop's draw-saving
 		// twin needs two surfaces to become one, or the prop keeps its own shadow.
-		if (merged < 2 && !always)
+		if (merged < (allowSingleOpaque ? 1 : 2) && !always)
 		{
 			return null;
 		}

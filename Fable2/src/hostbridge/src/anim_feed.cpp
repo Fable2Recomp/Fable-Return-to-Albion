@@ -1945,10 +1945,16 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
     constexpr uint32_t kMaxFacialBones = 64u;
     static thread_local uint32_t first[kMaxDeltaBones * 12u];
     static thread_local uint32_t second[kMaxDeltaBones * 12u];
-    static thread_local float bone_floats[kMaxDeltaBones * 12u];
     static thread_local refii::hostcore::RefiiSparseScale scratch_scales[kMaxDeltaBones];
     static thread_local refii::hostcore::RefiiFacialBonePair facial_pairs[kMaxFacialBones];
     static thread_local refii::hostcore::RefiiFacialQuat scratch_facial[kMaxFacialBones];
+
+    const auto load_be_f32 = [](uint32_t raw_word) -> float {
+        const uint32_t swapped = __builtin_bswap32(raw_word);
+        float out = 0.0f;
+        std::memcpy(&out, &swapped, sizeof(out));
+        return out;
+    };
 
     const auto plausible = [](uint32_t address) {
         return address >= 0x10000u && address < 0xC0000000u;
@@ -2070,23 +2076,27 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
             coherent = false;
         }
 
-        rex::memory::copy_and_swap_32_unaligned(bone_floats, first, static_cast<size_t>(bones) * 12u);
-
+        // Big-endian IEEE-754 1.0f (`0x3F800000u`) as stored in little-endian guest memory copy.
+        constexpr uint32_t kUnitFloatBeRaw = 0x0000803Fu;
         uint64_t hash = refii::hostcore::kRefiiFnv1aOffsetBasis;
         uint32_t sparse_total = 0u;
         if (want_scales) {
             for (uint32_t b = 0u; b < bones; ++b) {
-                const float* bf = bone_floats + (b * 12u);
-                const float sx = bf[8];
-                const float sy = bf[9];
-                const float sz = bf[10];
-                if (std::fabs(sx - 1.0f) > 1e-5f ||
-                    std::fabs(sy - 1.0f) > 1e-5f ||
-                    std::fabs(sz - 1.0f) > 1e-5f) {
+                const uint32_t* raw_bone = first + (b * 12u);
+                const uint32_t r0 = raw_bone[8];
+                const uint32_t r1 = raw_bone[9];
+                const uint32_t r2 = raw_bone[10];
+                if (r0 == kUnitFloatBeRaw && r1 == kUnitFloatBeRaw && r2 == kUnitFloatBeRaw) {
+                    continue;
+                }
+                const float scale_floats[3] = {load_be_f32(r0), load_be_f32(r1), load_be_f32(r2)};
+                if (std::fabs(scale_floats[0] - 1.0f) > 1e-5f ||
+                    std::fabs(scale_floats[1] - 1.0f) > 1e-5f ||
+                    std::fabs(scale_floats[2] - 1.0f) > 1e-5f) {
                     scratch_scales[sparse_total++] = refii::hostcore::RefiiSparseScale{
-                        static_cast<uint16_t>(b), 0u, sx, sy, sz};
+                        static_cast<uint16_t>(b), 0u, scale_floats[0], scale_floats[1], scale_floats[2]};
                     hash = refii::hostcore::Fnv1aMixU32(hash, b);
-                    hash = refii::hostcore::Fnv1aMixBytes(hash, bf + 8, 12u);
+                    hash = refii::hostcore::Fnv1aMixBytes(hash, scale_floats, 12u);
                 }
             }
         }
@@ -2101,10 +2111,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
                 if (gb == 0u || gb >= bones || gp < 0 || static_cast<uint32_t>(gp) >= bones) {
                     continue;
                 }
-                const float* ob = bone_floats + (gb * 12u);
-                const float* pb = bone_floats + (gp * 12u);
-                const float ox = ob[0], oy = ob[1], oz = ob[2], ow = ob[3];
-                const float px = pb[0], py = pb[1], pz = pb[2], pw = pb[3];
+                const uint32_t* raw_ob = first + (gb * 12u);
+                const uint32_t* raw_pb = first + (gp * 12u);
+                const float ox = load_be_f32(raw_ob[0]), oy = load_be_f32(raw_ob[1]),
+                            oz = load_be_f32(raw_ob[2]), ow = load_be_f32(raw_ob[3]);
+                const float px = load_be_f32(raw_pb[0]), py = load_be_f32(raw_pb[1]),
+                            pz = load_be_f32(raw_pb[2]), pw = load_be_f32(raw_pb[3]);
                 if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) || !std::isfinite(ow) ||
                     !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) || !std::isfinite(pw)) {
                     continue;

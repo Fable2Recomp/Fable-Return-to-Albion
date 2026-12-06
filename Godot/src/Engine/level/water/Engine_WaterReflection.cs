@@ -42,6 +42,7 @@ public sealed partial class Engine_WaterReflection : Node
         /// <summary>The eye and sun direction the mirror was last rendered from, and when.</summary>
         public Transform3D RenderedEye;
         public Vector3 RenderedSun;
+        public float RenderedFov = -1f;
         public int RenderedFrame = int.MinValue;
     }
 
@@ -49,7 +50,8 @@ public sealed partial class Engine_WaterReflection : Node
     {
         public MeshInstance3D Surface = null!;
         public Aabb WorldBounds;
-        public int VisibilitySlot = -1;
+        public readonly List<Aabb> QueryBounds = new();
+        public readonly List<int> QuerySlots = new();
         public bool LastHiZHidden;
     }
 
@@ -387,11 +389,6 @@ public sealed partial class Engine_WaterReflection : Node
         SyncVistaOceanClip();
         foreach (Body body in _bodies)
         {
-            if (body.IsOcean)
-            {
-                continue;
-            }
-
             RegisterWaterTile(body, body.Surface, body.SurfaceBounds);
             for (int i = 0; i < body.Sharers.Count; i++)
             {
@@ -439,11 +436,15 @@ public sealed partial class Engine_WaterReflection : Node
             for (int t = 0; t < body.Tiles.Count; t++)
             {
                 WaterTile tile = body.Tiles[t];
-                if (tile.VisibilitySlot >= 0)
+                for (int q = 0; q < tile.QuerySlots.Count; q++)
                 {
-                    Refii.Core.Engine_VisibilityOracle.Unregister(tile.VisibilitySlot);
-                    tile.VisibilitySlot = -1;
+                    if (tile.QuerySlots[q] >= 0)
+                    {
+                        Refii.Core.Engine_VisibilityOracle.Unregister(tile.QuerySlots[q]);
+                    }
                 }
+                tile.QuerySlots.Clear();
+                tile.QueryBounds.Clear();
                 if (tile.LastHiZHidden && GodotObject.IsInstanceValid(tile.Surface))
                 {
                     tile.Surface.Visible = true;
@@ -910,6 +911,9 @@ public sealed partial class Engine_WaterReflection : Node
         }
     }
 
+    private const float WaterSubTileMetres = 32f;
+    private const int WaterMaxGridDim = 8;
+
     private static void RegisterWaterTile(Body body, MeshInstance3D surface, Aabb worldBounds)
     {
         if (!GodotObject.IsInstanceValid(surface))
@@ -918,20 +922,45 @@ public sealed partial class Engine_WaterReflection : Node
         }
 
         float farDist = ResolveWaterHiZFarDistance();
-        Vector3 halfExt = (worldBounds.Size * 0.5f) + new Vector3(0.25f, 0.20f, 0.25f);
-        int slot = Refii.Core.Engine_VisibilityOracle.Register(
-            Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Water,
-            worldBounds.GetCenter(),
-            halfExt,
-            nearGuardMetres: 1.5f,
-            farDistanceMetres: farDist);
-        body.Tiles.Add(new WaterTile
+        var tile = new WaterTile
         {
             Surface = surface,
             WorldBounds = worldBounds,
-            VisibilitySlot = slot,
             LastHiZHidden = false,
-        });
+        };
+
+        int nx = worldBounds.Size.X > WaterSubTileMetres
+            ? Math.Clamp((int)MathF.Ceiling(worldBounds.Size.X / WaterSubTileMetres), 1, WaterMaxGridDim)
+            : 1;
+        int nz = worldBounds.Size.Z > WaterSubTileMetres
+            ? Math.Clamp((int)MathF.Ceiling(worldBounds.Size.Z / WaterSubTileMetres), 1, WaterMaxGridDim)
+            : 1;
+
+        float stepX = worldBounds.Size.X / nx;
+        float stepZ = worldBounds.Size.Z / nz;
+        for (int ix = 0; ix < nx; ix++)
+        {
+            for (int iz = 0; iz < nz; iz++)
+            {
+                var cellPos = new Vector3(
+                    worldBounds.Position.X + (ix * stepX),
+                    worldBounds.Position.Y,
+                    worldBounds.Position.Z + (iz * stepZ));
+                var cellSize = new Vector3(stepX, MathF.Max(worldBounds.Size.Y, 0.2f), stepZ);
+                var cellBounds = new Aabb(cellPos, cellSize);
+                Vector3 halfExt = (cellBounds.Size * 0.5f) + new Vector3(0.25f, 0.20f, 0.25f);
+                int slot = Refii.Core.Engine_VisibilityOracle.Register(
+                    Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Water,
+                    cellBounds.GetCenter(),
+                    halfExt,
+                    nearGuardMetres: 1.5f,
+                    farDistanceMetres: farDist);
+                tile.QueryBounds.Add(cellBounds);
+                tile.QuerySlots.Add(slot);
+            }
+        }
+
+        body.Tiles.Add(tile);
     }
 
     internal static float ResolveWaterHiZFarDistance()
@@ -951,23 +980,35 @@ public sealed partial class Engine_WaterReflection : Node
         for (int b = 0; b < _bodies.Count; b++)
         {
             Body body = _bodies[b];
-            if (body.IsOcean)
-            {
-                continue;
-            }
-
             for (int t = 0; t < body.Tiles.Count; t++)
             {
                 WaterTile tile = body.Tiles[t];
-                if (tile.VisibilitySlot < 0)
+                if (tile.QuerySlots.Count == 0)
                 {
                     continue;
                 }
 
-                Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
-                    Refii.Core.Engine_VisibilityOracle.Query(tile.VisibilitySlot);
-                bool shouldHide = tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
-                    or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+                bool allCulled = true;
+                for (int q = 0; q < tile.QuerySlots.Count; q++)
+                {
+                    int slot = tile.QuerySlots[q];
+                    if (slot < 0)
+                    {
+                        allCulled = false;
+                        break;
+                    }
+
+                    Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                        Refii.Core.Engine_VisibilityOracle.Query(slot);
+                    if (tier is not (Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                        or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled))
+                    {
+                        allCulled = false;
+                        break;
+                    }
+                }
+
+                bool shouldHide = allCulled;
                 if (shouldHide)
                 {
                     hiddenCount++;
@@ -1094,7 +1135,37 @@ public sealed partial class Engine_WaterReflection : Node
             }
 
             bool seen = false;
-            if (body.IsOcean)
+            if (body.Tiles.Count > 0)
+            {
+                for (int t = 0; t < body.Tiles.Count && !seen; t++)
+                {
+                    WaterTile tile = body.Tiles[t];
+                    if (!GodotObject.IsInstanceValid(tile.Surface) || !tile.Surface.IsVisibleInTree())
+                    {
+                        continue;
+                    }
+
+                    for (int q = 0; q < tile.QueryBounds.Count; q++)
+                    {
+                        if (!InView(tile.QueryBounds[q], _frustumPlanes, eye.Origin, maxMirrorReach))
+                        {
+                            continue;
+                        }
+
+                        int slot = tile.QuerySlots[q];
+                        if (view == 0 && slot >= 0 &&
+                            Refii.Core.Engine_VisibilityOracle.Query(slot) ==
+                                Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+                        {
+                            continue;
+                        }
+
+                        seen = true;
+                        break;
+                    }
+                }
+            }
+            else if (body.IsOcean)
             {
                 seen = Seen(body.Surface, body.SurfaceBounds, _frustumPlanes, eye.Origin, maxMirrorReach);
                 if (!seen)
@@ -1109,30 +1180,9 @@ public sealed partial class Engine_WaterReflection : Node
                     }
                 }
             }
-            else
-            {
-                for (int t = 0; t < body.Tiles.Count; ++t)
-                {
-                    WaterTile tile = body.Tiles[t];
-                    if (!Seen(tile.Surface, tile.WorldBounds, _frustumPlanes, eye.Origin, maxMirrorReach))
-                    {
-                        continue;
-                    }
-
-                    if (view == 0 && tile.VisibilitySlot >= 0 &&
-                        Refii.Core.Engine_VisibilityOracle.Query(tile.VisibilitySlot) ==
-                            Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
-                    {
-                        continue;
-                    }
-
-                    seen = true;
-                    break;
-                }
-            }
             if (!seen)
             {
-                if (!body.IsClassicOrGuest && Stale(mirror, eye, currentSun, bodySpec.Cadence))
+                if (!body.IsClassicOrGuest && Stale(mirror, eye, fov, currentSun, bodySpec.Cadence))
                 {
                     if (view == 0 && body.MirrorActiveOnReaders)
                     {
@@ -1160,7 +1210,7 @@ public sealed partial class Engine_WaterReflection : Node
             }
 
             ++candidates;
-            if (chosen is null && Stale(mirror, eye, currentSun, bodySpec.Cadence))
+            if (chosen is null && Stale(mirror, eye, fov, currentSun, bodySpec.Cadence))
             {
                 chosen = mirror;
                 chosenBody = body;
@@ -1311,25 +1361,38 @@ public sealed partial class Engine_WaterReflection : Node
         chosen.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
         chosen.RenderedEye = eye;
         chosen.RenderedSun = currentSun;
+        chosen.RenderedFov = fov;
         chosen.RenderedFrame = _frame;
     }
 
     private static bool Seen(MeshInstance3D surface, in Aabb bounds, Plane[] frustum, Vector3 eye, float maxReach) =>
         GodotObject.IsInstanceValid(surface) && surface.IsVisibleInTree() && InView(bounds, frustum, eye, maxReach);
 
-    private bool Stale(MirrorRig mirror, in Transform3D eye, in Vector3 currentSun, int cadence)
+    internal const float SunCosineThreshold = 0.99985f;
+    internal const float FovChangeThresholdDegrees = 0.1f;
+
+    internal static bool IsMirrorStaleInputs(
+        in Transform3D lastEye,
+        in Transform3D currentEye,
+        float lastFov,
+        float currentFov,
+        in Vector3 lastSun,
+        in Vector3 currentSun) =>
+        lastEye.Origin.DistanceSquaredTo(currentEye.Origin) > MoveMetres * MoveMetres ||
+        lastEye.Basis.Column2.Dot(currentEye.Basis.Column2) < TurnCosine ||
+        lastEye.Basis.Column1.Dot(currentEye.Basis.Column1) < TurnCosine ||
+        (lastFov > 0f && MathF.Abs(lastFov - currentFov) > FovChangeThresholdDegrees) ||
+        lastSun.LengthSquared() < 0.5f ||
+        lastSun.Dot(currentSun) < SunCosineThreshold;
+
+    private bool Stale(MirrorRig mirror, in Transform3D eye, float fov, in Vector3 currentSun, int cadence)
     {
         if (mirror.RenderedFrame < 0 || cadence <= 1 || (_frame - mirror.RenderedFrame) >= HoldFrames)
         {
             return true;
         }
 
-        Transform3D last = mirror.RenderedEye;
-        bool moved = last.Origin.DistanceSquaredTo(eye.Origin) > MoveMetres * MoveMetres ||
-            last.Basis.Column2.Dot(eye.Basis.Column2) < TurnCosine ||
-            last.Basis.Column1.Dot(eye.Basis.Column1) < TurnCosine ||
-            mirror.RenderedSun.LengthSquared() < 0.5f ||
-            mirror.RenderedSun.Dot(currentSun) < 0.999999f;
+        bool moved = IsMirrorStaleInputs(mirror.RenderedEye, eye, mirror.RenderedFov, fov, mirror.RenderedSun, currentSun);
         if (!moved)
         {
             ++Held;

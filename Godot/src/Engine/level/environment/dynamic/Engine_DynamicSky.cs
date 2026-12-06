@@ -439,13 +439,19 @@ public static class Engine_DynamicSky
     {
         float density = Engine_DynamicSkyLighting.FogDensity(usesFableAtmosphere, w.FogHaze, FogDensityMax);
         bool on = density > 1e-5f;
+        bool changed = false;
         if (environment.FogEnabled != on)
         {
             environment.FogEnabled = on;
+            changed = true;
         }
 
         if (!on)
         {
+            if (changed)
+            {
+                Refii.Lighting.Engine_EnvironmentWrites.Touch();
+            }
             return;
         }
 
@@ -454,21 +460,52 @@ public static class Engine_DynamicSky
         Vector3 colour = soft * ((0.08f + (0.87f * day)) * (1f - (w.Overcast * 0.3f)));
         var fogColour = new Color(colour.X, colour.Y, colour.Z);
 
-        environment.FogMode = Godot.Environment.FogModeEnum.Exponential;
-        environment.FogLightEnergy = 1f;
-        environment.FogSkyAffect = 0f;
-        environment.FogAerialPerspective = 0.25f;
-        environment.FogSunScatter = 0f;
-        environment.FogHeightDensity = 0f;
+        if (environment.FogMode != Godot.Environment.FogModeEnum.Exponential)
+        {
+            environment.FogMode = Godot.Environment.FogModeEnum.Exponential;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogLightEnergy - 1f) > 1e-4f)
+        {
+            environment.FogLightEnergy = 1f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogSkyAffect) > 1e-4f)
+        {
+            environment.FogSkyAffect = 0f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogAerialPerspective - 0.25f) > 1e-4f)
+        {
+            environment.FogAerialPerspective = 0.25f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogSunScatter) > 1e-4f)
+        {
+            environment.FogSunScatter = 0f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogHeightDensity) > 1e-4f)
+        {
+            environment.FogHeightDensity = 0f;
+            changed = true;
+        }
 
         if (MathF.Abs(environment.FogDensity - density) > 1e-5f)
         {
             environment.FogDensity = density;
+            changed = true;
         }
 
         if (!environment.FogLightColor.IsEqualApprox(fogColour))
         {
             environment.FogLightColor = fogColour;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            Refii.Lighting.Engine_EnvironmentWrites.Touch();
         }
     }
 
