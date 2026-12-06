@@ -38,6 +38,12 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// <summary>The guest's published HUD values — the hold icon's meter is one of them.</summary>
 	public Engine_HudValues? Values { get; set; }
 
+	/// <summary>
+	/// Whose button glyphs the prompts draw (Engine_UiKeyGlyphs.Surface): 2 for player two's icons,
+	/// which are theirs alone; 1, the shared set, for player one's.
+	/// </summary>
+	public int GlyphPlayer { get; set; } = 1;
+
 	/// <summary>One pooled slot, resolved from the document once.</summary>
 	private sealed class Slot
 	{
@@ -149,6 +155,8 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// </summary>
 	public void Bind(Engine_UiScreen screen)
 	{
+		using Engine_UiKeyGlyphs.SurfaceScope glyphs = Engine_UiKeyGlyphs.Surface(GlyphPlayer);
+
 		// A rebind (a new `hud.bgf`, or new art) drops the slots built from the old one.
 		foreach (Slot slot in _slots)
 		{
@@ -394,6 +402,8 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// </summary>
 	public void Sample(IReadOnlyList<bool> drawn, IReadOnlyList<string?> texts, uint[]? textures)
 	{
+		using Engine_UiKeyGlyphs.SurfaceScope glyphs = Engine_UiKeyGlyphs.Surface(GlyphPlayer);
+
 		if (drawn.Count != _documentElements || texts.Count != _documentElements)
 		{
 			Clear();
@@ -614,6 +624,62 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 					slot.Node.Scale = new Vector3(PieceScale, PieceScale, 1f);
 					++VisualGeneration;
 				}
+			}
+		}
+	}
+
+	/// <summary>
+	/// The drawn box of the lit slot at pool <paramref name="index"/> about the point it was last tracked at, in
+	/// this layer's canvas (its seat's units): the union of its shown meshes as placed. Null while the slot is not
+	/// lit, not built, never tracked, or draws nothing. The off-screen partner badges (17, 18) are kept clear of
+	/// the HUD by it (Engine_HudMarkerClear).
+	/// </summary>
+	public Rect2? DrawnBoxAbout(int index)
+	{
+		foreach (Slot slot in _slots)
+		{
+			if (!slot.Lit || slot.Node is null || !GodotObject.IsInstanceValid(slot.Node) || PoolIndexOf(slot.Name) != index ||
+				!float.IsFinite(slot.LastOrigin.X) || !float.IsFinite(slot.LastOrigin.Y))
+			{
+				continue;
+			}
+
+			Aabb? box = null;
+			GatherDrawn(slot.Node, slot.Node.Transform, ref box);
+			if (box is not { } drawn)
+			{
+				continue;
+			}
+
+			Vector2 at = slot.LastOrigin + (PieceScale * slot.Scale * slot.Pivot);
+			return new Rect2(new Vector2(drawn.Position.X, drawn.Position.Y) - at, new Vector2(drawn.Size.X, drawn.Size.Y));
+		}
+
+		return null;
+	}
+
+	private static void GatherDrawn(Node3D node, Transform3D toLayer, ref Aabb? box)
+	{
+		if (!node.Visible)
+		{
+			return;
+		}
+
+		if (node is MeshInstance3D { Mesh: not null } mesh && mesh.Layers != 0u)
+		{
+			Aabb local = mesh.GetAabb();
+			if (local.Size.X > 0f && local.Size.Y > 0f)
+			{
+				Aabb placed = toLayer * local;
+				box = box is { } soFar ? soFar.Merge(placed) : placed;
+			}
+		}
+
+		for (int i = 0, count = node.GetChildCount(); i < count; i++)
+		{
+			if (node.GetChild(i) is Node3D child)
+			{
+				GatherDrawn(child, toLayer * child.Transform, ref box);
 			}
 		}
 	}

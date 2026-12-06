@@ -831,9 +831,6 @@ const bool g_fable2_registered = [] {
     callbacks.constant_shadows = &Fable2ConstantShadows;
     callbacks.poll_drunk_players = &Fable2PollDrunkPlayers;
     callbacks.on_world_build_pending = &Fable2OnWorldBuildPending;
-    callbacks.read_camera = &Fable2ReadCamera;
-    callbacks.read_camera_pair = &Fable2ReadCameraPair;
-    callbacks.read_player_camera = &Fable2ReadPlayerCamera;
     callbacks.describe_game_flow_queue = &Fable2DescribeGameFlowQueue;
     callbacks.guest_address = &refii_guest_address;
     callbacks.guest_address_to_named = &refii_guest_address_to_tu1;
@@ -843,7 +840,7 @@ const bool g_fable2_registered = [] {
     callbacks.read_hud_texts = &Fable2GetHudTexts;
     callbacks.read_hud_meters = &Fable2GetHudMeters;
     callbacks.read_hud_pulser_states = &Fable2GetHudPulserStates;
-    callbacks.read_screen_fade = &Fable2GetScreenFade;
+    callbacks.read_screen_fade = nullptr;
     callbacks.read_options_sliders = &Fable2GetOptionsSliders;
     callbacks.read_languages = &Fable2GetLanguages;
     callbacks.find_component = &Fable2FindComponent;
@@ -882,6 +879,8 @@ const bool g_fable2_registered = [] {
     callbacks.fx_mesh_descriptor_vtable = nullptr;
 #if defined(REXGLUE_ENABLE_REXNET)
     callbacks.guest_joined_session = &GuestJoinedSession;
+    callbacks.net_host_state = &Fable2NetHostState;
+    callbacks.net_set_joinable = &Fable2NetSetJoinable;
 #endif
     RegisterTitle(callbacks);
     return true;

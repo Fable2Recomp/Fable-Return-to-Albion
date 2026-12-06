@@ -4,8 +4,11 @@ namespace Refii.Core;
 
 public sealed class Engine_PhotoMode
 {
-    public static readonly string[] Filters = { "Original", "Vivid", "Warm", "Cool", "Sepia", "Monochrome", "Noir" };
-    public static readonly string[] Settings = { "Filter", "Field of view", "Camera tilt", "Move speed", "Exposure", "Contrast", "Saturation", "Vignette" };
+    /// <summary>The filters' and settings' names, as our own words' keys (<see cref="Refii.Text.Engine_OwnWords"/>).</summary>
+    public static readonly string[] Filters = { "REFII_PHOTO_FILTER_ORIGINAL", "REFII_PHOTO_FILTER_VIVID", "REFII_PHOTO_FILTER_WARM",
+        "REFII_PHOTO_FILTER_COOL", "REFII_PHOTO_FILTER_SEPIA", "REFII_PHOTO_FILTER_MONOCHROME", "REFII_PHOTO_FILTER_NOIR" };
+    public static readonly string[] Settings = { "REFII_PHOTO_FILTER", "REFII_PHOTO_FIELD_OF_VIEW", "REFII_PHOTO_CAMERA_TILT",
+        "REFII_PHOTO_MOVE_SPEED", "REFII_PHOTO_EXPOSURE", "REFII_PHOTO_CONTRAST", "REFII_PHOTO_SATURATION", "REFII_PHOTO_VIGNETTE" };
     private static readonly float[] Minimum = { 0, 15, -180, 0.25f, -3, 0.5f, 0, 0 };
     private static readonly float[] Maximum = { Filters.Length - 1, 110, 180, 20, 3, 2, 2, 1 };
     private static readonly float[] Steps = { 1, 2, 2, 0.25f, 0.1f, 0.05f, 0.1f, 0.05f };
@@ -51,7 +54,7 @@ public sealed class Engine_PhotoMode
 
     public string Display(int setting) => setting switch
     {
-        0 => Filters[Filter],
+        0 => Refii.Text.Engine_OwnWords.Say(Filters[Filter]),
         1 or 2 => $"{_values[setting]:0}°",
         3 => $"{_values[setting]:0.##} m/s",
         4 => $"{_values[setting]:+0.0;-0.0;0.0} EV",

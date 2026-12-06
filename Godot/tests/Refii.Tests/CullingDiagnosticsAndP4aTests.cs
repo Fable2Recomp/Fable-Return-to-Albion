@@ -384,4 +384,38 @@ public sealed class CullingDiagnosticsAndP4aTests
             Engine_StaticWorldRegistry.Clear();
         }
     }
+
+    [TestCase]
+    public void HiZSplitViewSlotToggle_ClearsView1AndRespectsMayClaimViewSlot()
+    {
+        // Headless unit tests have no split SubViewport/Camera3D built (Engine_Views.Open is false),
+        // so SplitDrawn mirrors Open && drawn; verify both the slot-claim truth table and the
+        // headless Open-gated SetDrawn safety guard without invoking unmanaged Godot APIs.
+        AssertThat(Engine_Views.MayClaimViewSlot(splitCamera: true, splitDrawn: true)).IsTrue();
+        AssertThat(Engine_Views.MayClaimViewSlot(splitCamera: false, splitDrawn: true)).IsFalse();
+        AssertThat(Engine_Views.MayClaimViewSlot(splitCamera: false, splitDrawn: false)).IsTrue();
+        AssertThat(Engine_Views.MayClaimViewSlot(splitCamera: true, splitDrawn: false)).IsFalse();
+
+        bool previousDrawn = Engine_Views.SplitDrawn;
+        try
+        {
+            Engine_Views.SetDrawn(true);
+            AssertThat(Engine_Views.SplitDrawn).IsEqual(Engine_Views.Open);
+
+            Engine_Views.SetDrawn(false);
+            AssertThat(Engine_Views.SplitDrawn).IsFalse();
+        }
+        finally
+        {
+            Engine_Views.SetDrawn(previousDrawn);
+        }
+
+        string oracleSrc = RepoSourceHelper.ReadGodotFile("src/Engine/core/Engine_VisibilityOracle.cs");
+        AssertThat(oracleSrc.Contains("if (!Views[1].Active)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(oracleSrc.Contains("HasReadbackForView[1] = false;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(oracleSrc.Contains("HasPendingEvalForView[1] = false;", StringComparison.Ordinal)).IsTrue();
+
+        string hizSrc = RepoSourceHelper.ReadGodotFile("src/Engine/Lighting/Engine_HiZPyramidEffect.cs");
+        AssertThat(hizSrc.Contains("Engine_Views.MayClaimViewSlot(SplitCamera, Engine_Views.SplitDrawn)", StringComparison.Ordinal)).IsTrue();
+    }
 }

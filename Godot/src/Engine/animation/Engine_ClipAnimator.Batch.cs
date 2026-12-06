@@ -276,15 +276,6 @@ public sealed partial class Engine_ClipAnimator
 		if ((header.Status & HostBridge.AnimBatchHeader.StatusAnimUnchanged) == 0)
 		{
 			_readCount = HostBridge.DecodeAnimLeaves(leafWords, header.LeafCount, _read);
-			if (_readCount == 0 && (_readFlags & 10u) == 0u)
-			{
-				_emptySkipRemaining = NextEmptySkipFrames(IsCharacterRig, ++_emptyControllerStreak);
-			}
-			else
-			{
-				_emptyControllerStreak = 0;
-				_emptySkipRemaining = 0;
-			}
 		}
 
 		_readFrame = guestFrame;

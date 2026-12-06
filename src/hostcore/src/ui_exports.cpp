@@ -37,11 +37,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGuestAddressToTu1(uint32_t live_address)
     return cb.guest_address_to_named != nullptr ? cb.guest_address_to_named(live_address) : live_address;
 }
 
-REFII_HOST_ABI_EXPORT int RefiiHostGetPlayerCamera(int key, float* out) {
-    const auto& cb = refii::hostcore::Title();
-    return cb.read_player_camera != nullptr ? cb.read_player_camera(key, out) : 0;
-}
-
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostDescribeGameFlowQueue(char* out, uint32_t capacity) {
     if (out != nullptr && capacity > 0u) {
         out[0] = '\0';

@@ -1817,7 +1817,8 @@ constexpr const char* kKindNames[REFII_EVENT_COUNT] = {
     "job_earnings", "job_worked", "job_multiplier", "job_summary", "guild_message", "title_changed",
     "title_unlocked", "chapter_progress", "scar_added", "scar_removed", "age_changed", "hero_stage",
     "clothing_worn", "clothing_removed", "clothing_dyed", "pub_game_started", "pub_game_finished",
-    "village_wealth", "gargoyle_destroyed"
+    "village_wealth", "gargoyle_destroyed", "camera_cut", "camera_blend", "camera_screen_changed",
+    "camera_zoom_changed", "camera_tick"
 };
 
 enum class Enc : uint8_t { kHandle, kU32, kU64, kI32, kF32, kBool, kStr };
@@ -2642,6 +2643,42 @@ int32_t RunKind(int32_t kind, const std::vector<TypedSubscription>& subs, const 
     case REFII_EVENT_GARGOYLE_DESTROYED:
       return Run<GargoyleDestroyedEvent>(subs, fields, length, out, capacity, {
           F(GargoyleDestroyedEvent, level, kStr), F(GargoyleDestroyedEvent, player, kI32)});
+    case REFII_EVENT_CAMERA_CUT:
+      return Run<CameraCutEvent>(subs, fields, length, out, capacity, {F(CameraCutEvent, player, kI32)});
+    case REFII_EVENT_CAMERA_BLEND:
+      return Run<CameraBlendEvent>(subs, fields, length, out, capacity, {
+          F(CameraBlendEvent, player, kI32), F(CameraBlendEvent, ticks, kI32)});
+    case REFII_EVENT_CAMERA_SCREEN_CHANGED:
+      return Run<CameraScreenChangedEvent>(subs, fields, length, out, capacity, {
+          F(CameraScreenChangedEvent, mode, kI32), F(CameraScreenChangedEvent, split, kBool),
+          F(CameraScreenChangedEvent, previous, kI32), F(CameraScreenChangedEvent, reason, kI32)});
+    case REFII_EVENT_CAMERA_ZOOM_CHANGED:
+      return Run<CameraZoomChangedEvent>(subs, fields, length, out, capacity, {
+          F(CameraZoomChangedEvent, player, kI32), F(CameraZoomChangedEvent, set, kStr),
+          F(CameraZoomChangedEvent, previous_set, kStr), F(CameraZoomChangedEvent, level, kI32),
+          F(CameraZoomChangedEvent, combat, kF32), F(CameraZoomChangedEvent, string_length, kF32),
+          F(CameraZoomChangedEvent, cage_radius, kF32), F(CameraZoomChangedEvent, max_cage_radius, kF32),
+          F(CameraZoomChangedEvent, height, kF32), F(CameraZoomChangedEvent, focal_offset, kF32),
+          F(CameraZoomChangedEvent, fov, kF32), F(CameraZoomChangedEvent, max_coop_distance, kF32)});
+    case REFII_EVENT_CAMERA_TICK:
+      return Run<CameraTickEvent>(subs, fields, length, out, capacity, {
+          F(CameraTickEvent, player, kI32), F(CameraTickEvent, x, kF32), F(CameraTickEvent, y, kF32),
+          F(CameraTickEvent, z, kF32), F(CameraTickEvent, fx, kF32), F(CameraTickEvent, fy, kF32),
+          F(CameraTickEvent, fz, kF32), F(CameraTickEvent, ux, kF32), F(CameraTickEvent, uy, kF32),
+          F(CameraTickEvent, uz, kF32), F(CameraTickEvent, fov, kF32), F(CameraTickEvent, cut, kBool)});
+    case REFII_EVENT_PARTNER_CHANGED:
+      return Run<PartnerChangedEvent>(subs, fields, length, out, capacity, {
+          F(PartnerChangedEvent, present, kBool), F(PartnerChangedEvent, was_present, kBool),
+          F(PartnerChangedEvent, is_hero, kBool), F(PartnerChangedEvent, online, kBool), F(PartnerChangedEvent, here, kBool),
+          F(PartnerChangedEvent, hero, kHandle), F(PartnerChangedEvent, player, kI32)});
+    case REFII_EVENT_ITEM_RULE:
+      return Run<ItemRuleEvent>(subs, fields, length, out, capacity, {
+          F(ItemRuleEvent, record, kU32), F(ItemRuleEvent, receiver, kI32), F(ItemRuleEvent, to, kI32),
+          F(ItemRuleEvent, copy, kI32), F(ItemRuleEvent, copies, kI32), F(ItemRuleEvent, story, kI32),
+          F(ItemRuleEvent, source, kI32), F(ItemRuleEvent, by_mod, kBool), F(ItemRuleEvent, player, kI32)});
+    case REFII_EVENT_RECEIVED_CARD:
+      return Run<ReceivedCardEvent>(subs, fields, length, out, capacity, {
+          F(ReceivedCardEvent, record, kU32), F(ReceivedCardEvent, owner_stated, kBool), F(ReceivedCardEvent, player, kI32)});
     default:
       return 0;
   }
@@ -2694,6 +2731,35 @@ extern "C" int32_t refii_mod_subscribe(int32_t kind, refii_mod_event_fn fn, void
   }
   return order;
 }
+
+// Route: Fable 2's go_to_partner is not ported to Fable 3: REFII_PARTNER_ABSENT, as Refii.go_to_partner answers.
+extern "C" int32_t refii_mod_go_to_partner(PPCContext* ctx, uint8_t* base, int32_t player) {
+  (void)ctx;
+  (void)base;
+  (void)player;
+  return REFII_PARTNER_ABSENT;
+}
+
+// Route: refii_mod_player_hero(2), refii_mod_coop_mode and refii_mod_player_here: player two's hero, the
+// online bit (coop mode 2 or 3) and HERE. Fable 3 states no hero / henchman distinction: no HERO bit.
+extern "C" uint32_t refii_mod_partner(uint8_t* base, uint32_t* out_flags) {
+  const uint32_t hero = base != nullptr ? refii_mod_player_hero(base, 2) : 0u;
+  uint32_t flags = 0u;
+  if (hero != 0u) {
+    const int32_t mode = refii_mod_coop_mode(base);
+    flags |= REFII_PARTNER_STATE_PRESENT;
+    flags |= mode == 2 || mode == 3 ? REFII_PARTNER_STATE_ONLINE : 0u;
+    flags |= refii_mod_player_here(2) != 0 ? REFII_PARTNER_STATE_HERE : 0u;
+  }
+  if (out_flags != nullptr) {
+    *out_flags = flags;
+  }
+  return hero;
+}
+
+// Route: none. Fable 3 states no host-only travel or quest rule: players 1 and 2 may (the game's own gates apply).
+extern "C" int32_t refii_mod_can_travel(int32_t player) { return player == 1 || player == 2 ? 1 : 0; }
+extern "C" int32_t refii_mod_can_select_quest(int32_t player) { return player == 1 || player == 2 ? 1 : 0; }
 
 // Route: REFII_MOD_API_VERSION, the header this payload was built with.
 extern "C" int32_t refii_mod_api_version(void) { return REFII_MOD_API_VERSION; }

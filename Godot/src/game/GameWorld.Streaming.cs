@@ -7,11 +7,25 @@ namespace Refii.Game;
 public partial class GameWorld
 {
 
+	private HostBridge.MouseLookState? _cameraLookBefore;
+	private HostBridge.MouseLookState? _cameraLookAfter;
+
 	private void world_processBody(double delta)
 	{
 		if (HostBridge.TryGetAbiVersion() is null)
 		{
 			return;
+		}
+
+		// The camera statements are taken every frame, world up or not, so the rebuild never
+		// misses an update (Engine_CameraFeed). The mouse's account is read on both sides of the
+		// take: the camera's read is the take, and a turn in flight across it is a torn read below.
+		_cameraLookBefore = HostBridge.GetMouseLook();
+		Refii.Camera.Engine_CameraFeed.Pump();
+		_cameraLookAfter = HostBridge.GetMouseLook();
+		if (Refii.Camera.Engine_CameraFeed.AsGuestCamera(Refii.Camera.Engine_CameraFeed.Drawn?.Live) is { } drawnCamera)
+		{
+			HostBridge.StateCamera(drawnCamera);
 		}
 
 		if (!PumpRegionRetirement()) return;
@@ -35,7 +49,8 @@ public partial class GameWorld
 		}
 		if (_cachedRootViewport is { } rootViewport)
 		{
-			bool disable3D = !ShouldEnableSceneRendering(HasActiveWorld, CoverHeld, ReadyForWarmupAndSettle);
+			bool disable3D = !WindowDraws3D(
+				ShouldEnableSceneRendering(HasActiveWorld, CoverHeld, ReadyForWarmupAndSettle), GameSplitView.Active);
 			if (rootViewport.Disable3D != disable3D)
 			{
 				rootViewport.Disable3D = disable3D;
@@ -80,25 +95,15 @@ public partial class GameWorld
 			return;
 		}
 
-		if (!HostBridge.GetCameraAndMouseLook(
-				out var pair, out var single, out HostBridge.MouseLookState? lookAfter, out bool torn))
+		HostBridge.MouseLookState? lookBefore = _cameraLookBefore;
+		Refii.Camera.Engine_CameraRig.Manager? drawnManager = Refii.Camera.Engine_CameraFeed.Drawn;
+		if (Refii.Camera.Engine_CameraFeed.AsGuestCamera(drawnManager?.Live) is not { } camera)
 		{
 			return;
 		}
 
-		HostBridge.GuestCamera camera;
-		if (pair is { } both)
-		{
-			camera = both.Live;
-		}
-		else if (single is { } solo)
-		{
-			camera = solo;
-		}
-		else
-		{
-			return;
-		}
+		bool pairStated = drawnManager!.Previous is { Known: true };
+		HostBridge.MouseLookState? lookAfter = _cameraLookAfter;
 
 		if (camera.IsDefault)
 		{
@@ -111,7 +116,7 @@ public partial class GameWorld
 		}
 
 		uint cameraTick = Refii.Core.Engine_TickClock.GuestGameTick;
-		HostBridge.MouseLookState? lookBefore = lookAfter;
+		bool torn = false;
 		if (torn)
 		{
 			// The camera may or may not carry the update that was in flight: it is not stated
@@ -120,7 +125,7 @@ public partial class GameWorld
 			++MouseLookTornReads;
 			if (_hostAimCamera.Active)
 			{
-				EvaluateAndApplyHostAim(delta, cameraTick, pair is not null);
+				EvaluateAndApplyHostAim(delta, cameraTick, pairStated);
 				return;
 			}
 
@@ -131,10 +136,9 @@ public partial class GameWorld
 
 			if (!_cameraLine.Empty)
 			{
-				_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
-					Refii.Entities.Engine_DrawnFrame.DrawTick);
+				_lineDrawn = AdvanceCameraLine(out float tornFov);
 				Transform3D drawnTorn = DrawMouseLook(_lineDrawn);
-				ApplyCameraToGodot(drawnTorn, _cameraLine.DrawnScalar);
+				ApplyCameraToGodot(drawnTorn, tornFov);
 				SampleCameraTrace(drawnTorn.Origin, CameraCarried, cameraTick);
 				_split.Follow(_camera);
 			}
@@ -147,8 +151,12 @@ public partial class GameWorld
 			LastMouseLook = lookAfter;
 		}
 
-		bool snap = pair is { } snapping && snapping.Live.Flag;
+		bool snap = camera.Flag || drawnManager!.Cuts != _cameraCutsSeen;
 		bool stepComplete = Refii.Core.Engine_GuestFrame.Changed;
+		if (stepComplete)
+		{
+			_cameraCutsSeen = drawnManager!.Cuts;
+		}
 		bool wantsHostAim = lookBefore is not null && lookAfter is { } wholeAim &&
 			Refii.Ui.Engine_UiInputMode.KeyboardMouse &&
 			wholeAim.Mode == Refii.Core.Engine_MouseLook.ModeAim &&
@@ -187,7 +195,7 @@ public partial class GameWorld
 				Refii.Entities.Engine_DrawnFrame.NoteRestated();
 			}
 
-			EvaluateAndApplyHostAim(delta, cameraTick, pair is not null);
+			EvaluateAndApplyHostAim(delta, cameraTick, pairStated);
 			return;
 		}
 
@@ -228,9 +236,7 @@ public partial class GameWorld
 		int how;
 		if (!stepComplete && !_cameraLine.Empty)
 		{
-			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
-				Refii.Entities.Engine_DrawnFrame.DrawTick);
-			drawnFov = _cameraLine.DrawnScalar;
+			drawn = AdvanceCameraLine(out drawnFov);
 			++CarriedCameras;
 			how = CameraCarried;
 		}
@@ -241,6 +247,7 @@ public partial class GameWorld
 			// A stated snap (`live+0x34`) restarts the history rather than gliding across it, and
 			// so does a jump the bodies treat as a teleport — the two restart together.
 			_cameraLine.Reset(cameraTick, stated, fov);
+			TakeDisplayStep(drawnManager!, restart: true);
 			++LiveOnlyCameras;
 			drawn = stated;
 			how = CameraReset;
@@ -250,9 +257,8 @@ public partial class GameWorld
 			// On the bodies' clock and rule (Engine_TickTimeline): moved by the stated motion
 			// every frame, steered toward the guest's blend at the world's draw point.
 			_cameraLine.Observe(cameraTick, stated, fov);
-			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
-				Refii.Entities.Engine_DrawnFrame.DrawTick);
-			drawnFov = _cameraLine.DrawnScalar;
+			TakeDisplayStep(drawnManager!, restart: false);
+			drawn = AdvanceCameraLine(out drawnFov);
 			++BlendedCameras;
 			how = CameraObserved;
 		}
@@ -268,7 +274,7 @@ public partial class GameWorld
 			_reported = true;
 			GD.Print($"[game-world] driving Godot's camera from the guest: " +
 				$"pos={drawn.Origin} fov={_camera.Fov:F1}deg " +
-				$"pair={(pair is null ? "no" : "yes")}");
+				$"pair={(pairStated ? "yes" : "no")}");
 			Refii.Core.Engine_FramePhases.ArmDrawTrace("camera-drive", 5);
 		}
 	}

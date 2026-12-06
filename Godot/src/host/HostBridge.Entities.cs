@@ -554,6 +554,14 @@ public static partial class HostBridge
 		public const uint NoAlphaDepthFlag = 4u;
 		public const uint DeadCreatureFlag = 8u;
 
+		/// <summary>
+		/// Stated by the Fable 2 bridge only (see Engine_CorpsePolicy.LeavesCorpse).
+		/// </summary>
+		public const uint GuestCorpseFlag = 16u;
+
+		/// <summary>The liveness bits: what <see cref="VisualOnly"/> strips.</summary>
+		private const uint LivenessFlags = DeadCreatureFlag | GuestCorpseFlag;
+
 		/// <summary>SetAsDrawable (+197). Clear: the guest releases the proxies — no draw, no shadow.</summary>
 		public bool Drawable => (Flags & DrawableFlag) != 0u;
 
@@ -570,9 +578,12 @@ public static partial class HostBridge
 		/// <summary>Entity carries a <c>CECCreature</c> component whose <c>alive</c> byte (<c>+0x18</c>) is 0.</summary>
 		public bool IsDeadCreature => (Flags & DeadCreatureFlag) != 0u;
 
-		/// <summary>Appearance stripped of <see cref="DeadCreatureFlag"/> so shader/tint caches ignore liveness flips.</summary>
+		/// <summary>See <see cref="GuestCorpseFlag"/>.</summary>
+		public bool IsGuestCorpse => (Flags & GuestCorpseFlag) != 0u;
+
+		/// <summary>Appearance stripped of the liveness bits so shader/tint caches ignore liveness flips.</summary>
 		public EntityAppearance VisualOnly =>
-			(Flags & DeadCreatureFlag) == 0u ? this : this with { Flags = Flags & ~DeadCreatureFlag };
+			(Flags & LivenessFlags) == 0u ? this : this with { Flags = Flags & ~LivenessFlags };
 
 		/// <summary>The opacity the guest blends by: `+116 * +112` (`sub_82572A58`).</summary>
 		public float Opacity => Alpha * CameraAlpha;
@@ -597,7 +608,7 @@ public static partial class HostBridge
 		/// field, and every entity the walk does not skip asks this several times.
 		/// </summary>
 		public bool IsConstructed =>
-			Alpha == 1f && CameraAlpha == 1f && Scale == 1f && (Flags & ~DeadCreatureFlag) == DrawableFlag &&
+			Alpha == 1f && CameraAlpha == 1f && Scale == 1f && (Flags & ~LivenessFlags) == DrawableFlag &&
 			TintLanes.X == 1f && TintLanes.Y == 1f && TintLanes.Z == 1f && TintLanes.W == 1f;
 	}
 
@@ -928,7 +939,8 @@ public static partial class HostBridge
 	/// <summary>
 	/// One of a player's properties: the building's UID, its BuildingName tag, flags (bit 0 marital
 	/// home, 1 rented out, 2 dungeon, 3 home, 4 tenants, 5 workers, 6 shared with the holder's
-	/// partner), rent per drop, value, condition 0..1, a full repair's bill and what it was bought for.
+	/// partner), rent per drop, value, condition 0..1, a full repair's bill and what it was bought for
+	/// — as the guest's own calls stated the owner's list (RefiiHostGetProperties).
 	/// </summary>
 	public readonly record struct Property(
 		ulong Uid, string NameTag, uint Flags, int Income, int Value, float Condition, int RepairCost,
@@ -940,6 +952,9 @@ public static partial class HostBridge
 		public bool IsRented => (Flags & 2u) != 0u;
 		public bool HasTenants => (Flags & 16u) != 0u;
 		public bool IsShared => (Flags & 64u) != 0u;
+
+		/// <summary>The partner's own purchase, shared with this hero: its record is the partner's.</summary>
+		public bool IsPartners => (Flags & 128u) != 0u;
 	}
 
 	/// <summary>A player's store value (the same on both co-op machines), or null when unset.</summary>
@@ -970,6 +985,24 @@ public static partial class HostBridge
 		catch (EntryPointNotFoundException)
 		{
 			return null;
+		}
+	}
+
+	/// <summary>Writes a player's session TEXT (never saved; the same on both co-op machines).</summary>
+	public static bool SetPlayerText(int player, string key, string text)
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return false;
+		}
+
+		try
+		{
+			return RefiiHostSetPlayerText(player, key, text) != 0;
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return false;
 		}
 	}
 
@@ -1086,7 +1119,7 @@ public static partial class HostBridge
 	private static uint[]? _unlockIds, _unlockUsers;
 
 	[ThreadStatic]
-	private static ulong[]? _unlockSequences;
+	private static ulong[]? _unlockSequences, _unlockBindings;
 
 	/// <summary>The guest's achievement writes newer than <paramref name="afterSequence"/>, oldest first.</summary>
 	public static AchievementUnlock[] GetAchievementUnlocks(ulong afterSequence, int max = 16)
@@ -1102,12 +1135,14 @@ public static partial class HostBridge
 			_unlockIds = new uint[max];
 			_unlockUsers = new uint[max];
 			_unlockSequences = new ulong[max];
+			_unlockBindings = new ulong[max];
 		}
 
 		uint[] ids = _unlockIds;
 		uint[] users = _unlockUsers!;
 		ulong[] sequences = _unlockSequences!;
-		uint count = RefiiHostGetAchievementUnlocks(afterSequence, ids, users, sequences, (uint)max);
+		ulong[] bindings = _unlockBindings!;
+		uint count = RefiiHostGetAchievementUnlocks(afterSequence, ids, users, sequences, bindings, (uint)max);
 		if (count == 0)
 		{
 			return System.Array.Empty<AchievementUnlock>();
@@ -1116,7 +1151,7 @@ public static partial class HostBridge
 		var unlocks = new AchievementUnlock[System.Math.Min(count, (uint)max)];
 		for (int i = 0; i < unlocks.Length; ++i)
 		{
-			unlocks[i] = new AchievementUnlock(users[i], ids[i], sequences[i]);
+			unlocks[i] = new AchievementUnlock(users[i], ids[i], sequences[i], bindings[i]);
 		}
 
 		return unlocks;
@@ -1141,15 +1176,54 @@ public static partial class HostBridge
 		return written == 0 ? null : bytes;
 	}
 
-	/// <summary>States the unlocked set for the guest's own achievement enumerator.</summary>
-	public static void SetAchievementUnlocks(uint[] ids, ulong[] unlockFiletimes)
+	/// <summary>
+	/// States every save's unlocked set for the guest's per-user achievement enumerator: one save per
+	/// line, <c>save\tid:filetime,...</c> (<see cref="Refii.Achievements.Engine_AchievementCharacters.SaveTable"/>).
+	/// </summary>
+	public static void SetSaveAchievementUnlocks(string table)
 	{
 		if (TryGetAbiVersion() is null)
 		{
 			return;
 		}
 
-		RefiiHostSetAchievementUnlocks(ids, unlockFiletimes, (uint)System.Math.Min(ids.Length, unlockFiletimes.Length));
+		RefiiHostSetSaveAchievementUnlocks(table);
+	}
+
+	/// <summary>
+	/// The guest's adoption points' bindings newer than <paramref name="afterSerial"/>: <c>(serial, user,
+	/// save)</c>, save empty for a hero no save holds yet.
+	/// </summary>
+	public static List<Engine_UiModel.AchievementBinding> GetAchievementBindings(ulong afterSerial)
+	{
+		var bindings = new List<Engine_UiModel.AchievementBinding>();
+		if (TryGetAbiVersion() is null)
+		{
+			return bindings;
+		}
+
+		uint size = RefiiHostGetAchievementBindings(afterSerial, null, 0);
+		if (size == 0)
+		{
+			return bindings;
+		}
+
+		var text = new byte[size + 1];
+		if (RefiiHostGetAchievementBindings(afterSerial, text, (uint)text.Length) == 0)
+		{
+			return bindings;
+		}
+
+		foreach (string line in System.Text.Encoding.UTF8.GetString(text, 0, (int)size).Split('\n'))
+		{
+			string[] fields = line.Split('\t');
+			if (fields.Length == 3 && ulong.TryParse(fields[0], out ulong serial) && uint.TryParse(fields[1], out uint user))
+			{
+				bindings.Add(new Engine_UiModel.AchievementBinding(serial, user, fields[2]));
+			}
+		}
+
+		return bindings;
 	}
 
 	/// <summary>How many times the guest has called `XamShowAchievementsUI` this session.</summary>
@@ -1406,6 +1480,11 @@ public static partial class HostBridge
 		uint entity, uint[] outHashes, uint maxHashes, out uint outTotal);
 
 	[DllImport(Library)]
+	private static extern int RefiiHostSetPlayerText(
+		int player, [MarshalAs(UnmanagedType.LPUTF8Str)] string key,
+		[MarshalAs(UnmanagedType.LPUTF8Str)] string text);
+
+	[DllImport(Library)]
 	private static extern int RefiiHostSetPlayerValue(
 		int player, [MarshalAs(UnmanagedType.LPUTF8Str)] string key, float value);
 
@@ -1419,14 +1498,16 @@ public static partial class HostBridge
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetAchievementUnlocks(
 		ulong afterSequence, [Out] uint[] ids, [Out] uint[] users, [Out] ulong[] sequences,
-		uint maxUnlocks);
+		[Out] ulong[] bindings, uint maxUnlocks);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetAchievementBindings(ulong afterSerial, [Out] byte[]? text, uint capacity);
+
+	[DllImport(Library)]
+	private static extern void RefiiHostSetSaveAchievementUnlocks([MarshalAs(UnmanagedType.LPUTF8Str)] string table);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetTitleXdbf([Out] byte[]? bytes, uint capacity);
-
-	[DllImport(Library)]
-	private static extern void RefiiHostSetAchievementUnlocks(
-		uint[] ids, ulong[] unlockFiletimes, uint count);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetAchievementsUiRequests();

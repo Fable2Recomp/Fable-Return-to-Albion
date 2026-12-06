@@ -10,7 +10,15 @@ namespace Refii.Game;
 public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 {
 	private Engine_AchievementToast _toast = null!;
+	private readonly Engine_UiViewportIdle _idle = new();
 	private Node3D _mount = null!;
+	private double _netClock;
+
+	/// <summary>Enables the shared network-notice toast loop (host-owned join/invite notifications).</summary>
+	public bool EnableNetworkToasts { get; set; }
+
+	/// <summary>Whether a network notice is currently shown on the toast (for Back-to-Invitations routing).</summary>
+	public static bool NoticeUp { get; private set; }
 
 	protected override void Build()
 	{
@@ -31,6 +39,27 @@ public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 			GD.Print($"[achievements] the guest asked for the achievements UI ({requests}x)");
 		}
 
+		if (EnableNetworkToasts)
+		{
+			_netClock -= delta;
+			if (_netClock <= 0d)
+			{
+				_netClock = 0.5d;
+				Engine_UiNetworkSource.PollNode(Time.GetTicksMsec());
+				foreach ((string headline, string detail) in Engine_UiNetworkSource.TakeToasts())
+				{
+					GD.Print($"[achievements-net] toast: {headline}");
+					_toast.Notify(headline, detail);
+				}
+			}
+
+			NoticeUp = _toast.ShowingNotice;
+		}
+		else
+		{
+			NoticeUp = false;
+		}
+
 		Vector2 window = GetViewportRect().Size;
 		if (window.Y > 0f)
 		{
@@ -39,6 +68,6 @@ public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 			_toast.Canvas = window;
 		}
 
-		Engine_UiSceneBuilder.SetViewportActive(CanvasViewport, _toast.Visible && !GameWorld.CoverHeld);
+		Engine_UiSceneBuilder.SetViewportActive(CanvasViewport, _idle.Renders(GameWorld.CoverHeld, _toast.Visible));
 	}
 }

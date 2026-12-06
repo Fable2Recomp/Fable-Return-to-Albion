@@ -133,6 +133,7 @@ public partial class GameEntities
 
         var candidate = new Refii.Entities.Engine_CorpsePolicy.CorpseCandidate(
             IsDeadCreature: true,
+            GuestLeftCorpse: LeavesCorpse(track),
             HasSkeleton: hasSkeleton,
             SawVisibleWhileDead: track.SawVisibleWhileDead,
             SawEtherealWhileAlive: rec.HasFlag(EntityStateFlags.SawEtherealAlive),

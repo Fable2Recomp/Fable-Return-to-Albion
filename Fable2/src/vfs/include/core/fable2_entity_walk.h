@@ -476,6 +476,7 @@ struct HooksCallbacks {
   void (*apply_keep_animated)(void* user, uint32_t renderable) = nullptr;
   void (*note_unknown_vtable)(uint32_t vtable) = nullptr;
   uint32_t (*collectable_masks)(uint32_t* out, uint32_t capacity) = nullptr;
+  bool (*creature_left_corpse)(uint32_t creature) = nullptr;
   bool enable_partition = false;
 };
 
@@ -673,6 +674,9 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
       }
       if (refii::hostcore::IsDeadCreature(memory, creature)) {
         appearance[7] |= refii::hostcore::kAppearanceDeadCreature;
+        if (callbacks.creature_left_corpse != nullptr && callbacks.creature_left_corpse(creature)) {
+          appearance[7] |= refii::hostcore::kAppearanceGuestCorpse;
+        }
       }
 
       own_light_zone = look.Word(0xD0u);

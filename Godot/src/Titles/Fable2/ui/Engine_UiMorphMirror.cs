@@ -40,8 +40,8 @@ public partial class Engine_UiMorphMirror : Node3D
         // Behind the rows' text, so the selected row stands out (ShowSettings moves it).
         _band = Engine_UiTheme.SelectionBand(new Vector2(446, 30));
         AddChild(_band);
-        Label(this, "Murgo's Mirror", 28, new Vector2(0, 259), 400, 1, SelectedInk);
-        Label(this, "Shape your appearance", 17, new Vector2(0, 224), 400, 1);
+        Label(this, Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_NAME"), 28, new Vector2(0, 259), 400, 1, SelectedInk);
+        Label(this, Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_SUBTITLE"), 17, new Vector2(0, 224), 400, 1);
         for (int i = 0; i < _rows.Length; i++)
         {
             float y = FirstRowY - i * RowStep;
@@ -55,9 +55,9 @@ public partial class Engine_UiMorphMirror : Node3D
             _hits[i * 2 + 1] = new Rect2(182, y - 15, 36, 30);
         }
         _status = Label(this, "", 15, new Vector2(0, -160), 405, 1);
-        Action(20, "a_img", "Apply", new Vector2(-185, -215));
-        Action(21, "b_img", "Cancel", new Vector2(20, -215));
-        Action(22, "x_img", "Reset", new Vector2(-82, -262));
+        Action(20, "a_img", Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_APPLY"), new Vector2(-185, -215));
+        Action(21, "b_img", Refii.Text.Engine_OwnWords.Say("REFII_CANCEL"), new Vector2(20, -215));
+        Action(22, "x_img", Refii.Text.Engine_OwnWords.Say("REFII_PHOTO_RESET"), new Vector2(-82, -262));
     }
 
     private MeshInstance3D Label(Node3D parent, string text, int size, Vector2 at, float width, int align = 0, Color? color = null)
@@ -99,7 +99,7 @@ public partial class Engine_UiMorphMirror : Node3D
         int shown = settings.Selected - _first;
         _band.Visible = shown >= 0 && shown < _count;
         _band.Position = new Vector3(10, FirstRowY - shown * RowStep, 5);
-        SetStatus(settings.Automatic && settings.Selected < settings.LookRows ? "Turn automatic morphs off to customise" : "");
+        SetStatus(settings.Automatic && settings.Selected < settings.LookRows ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_AUTOMATIC_ON") : "");
     }
 
     public void Layout(float width) => Position = new Vector3(-width / 2 + 20 + Width / 2, 0, 0);

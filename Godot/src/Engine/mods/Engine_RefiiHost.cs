@@ -208,6 +208,17 @@ public partial class RefiiHost : Node
 	[Signal] public delegate void pub_game_finishedEventHandler(Godot.Collections.Dictionary e);
 	[Signal] public delegate void village_wealthEventHandler(Godot.Collections.Dictionary e);
 	[Signal] public delegate void gargoyle_destroyedEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void camera_cutEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void camera_blendEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void camera_screen_changedEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void camera_zoom_changedEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void camera_tickEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void partner_changedEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void item_ruleEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void received_cardEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void wheel_refusedEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void ranged_aim_readyEventHandler(Godot.Collections.Dictionary e);
+	[Signal] public delegate void ranged_declinedEventHandler(Godot.Collections.Dictionary e);
 
 	/// <summary>A <see cref="message_box"/>'s answer: the id it returned, and the button's index (0 is A, 1 is B; -1 when another box replaced it).</summary>
 	[Signal] public delegate void message_box_answeredEventHandler(long id, long button);
@@ -292,7 +303,9 @@ public partial class RefiiHost : Node
 		"job_level", "job_earnings", "job_worked", "job_multiplier", "job_summary", "guild_message",
 		"title_changed", "title_unlocked", "chapter_progress", "scar_added", "scar_removed", "age_changed",
 		"hero_stage", "clothing_worn", "clothing_removed", "clothing_dyed", "pub_game_started", "pub_game_finished",
-		"village_wealth", "gargoyle_destroyed",
+		"village_wealth", "gargoyle_destroyed", "camera_cut", "camera_blend", "camera_screen_changed",
+		"camera_zoom_changed", "camera_tick", "partner_changed", "item_rule", "received_card", "wheel_refused",
+		"ranged_aim_ready", "ranged_declined",
 	};
 
 	public const string SingletonName = "RefiiHost";
@@ -306,6 +319,9 @@ public partial class RefiiHost : Node
 
 	/// <summary>The camera_changed event's kind: the host hears it while any script is loaded, for <see cref="camera_mode"/>.</summary>
 	private const int CameraChangedKind = 112;
+
+	/// <summary>The camera_zoom_changed event's kind: the host hears it while any script is loaded, for <see cref="camera_zoom"/>.</summary>
+	private const int CameraZoomChangedKind = 167;
 
 	/// <summary>The kinds <see cref="in_play"/> is composed from: paused, level_unloading, level_loaded.</summary>
 	private const int PausedKind = 98;
@@ -323,7 +339,7 @@ public partial class RefiiHost : Node
 	/// <see cref="in_play"/> and <see cref="now"/>, the tick feeds <see cref="now"/>.
 	/// </summary>
 	private static readonly ModEventMask HeroKinds = new ModEventMask().With(TickKind).With(1).With(2).With(CutsceneKind)
-		.With(PausedKind).With(LevelUnloadingKind).With(LevelLoadedKind).With(CameraChangedKind);
+		.With(PausedKind).With(LevelUnloadingKind).With(LevelLoadedKind).With(CameraChangedKind).With(CameraZoomChangedKind);
 
 	/// <summary>The game clock and the <see cref="after"/> timers, on the tick and paused statements Lua's runtime counts.</summary>
 	private readonly ModClock<Callable> _clock = new();
@@ -349,6 +365,9 @@ public partial class RefiiHost : Node
 
 	/// <summary>The guest's last coop_state answer for <see cref="split_screen"/>.</summary>
 	private bool _splitScreen;
+
+	/// <summary>The zoom level per player as the bus last stated it (camera_zoom_changed's fields).</summary>
+	private readonly Dictionary<long, Godot.Collections.Dictionary> _cameraZoom = new();
 
 	/// <summary>The camera mode per player as the bus last stated it (camera_changed, seeded by the <c>camera_mode</c> queries a new host sends); absent is -1.</summary>
 	private readonly Dictionary<long, int> _cameraMode = new();
@@ -387,6 +406,13 @@ public partial class RefiiHost : Node
 	private long _localHero;
 	private int _coopMode;
 	private int _menuPlayer = 1;
+
+	/// <summary>The guest's last <c>coop_state</c> answer for <see cref="partner"/>, <see cref="can_travel"/>, <see cref="can_select_quest"/>.</summary>
+	private long _partnerHero;
+	private int _partnerFlags;
+	private bool _partnerKindUnknown;
+	private int _travelPlayers = 1;
+	private int _questPlayers = 1;
 
 	/// <summary>The id of the <c>coop_state</c> query in flight, answered into the fields above (0: none).</summary>
 	private long _coopStateQuery;
@@ -862,6 +888,11 @@ public partial class RefiiHost : Node
 					_coopMode = TryField(_plain, "coop_mode", out Variant mode) ? mode.AsInt32() : 0;
 					_menuPlayer = TryField(_plain, "menu_player", out Variant owner) ? owner.AsInt32() : 1;
 					_splitScreen = TryField(_plain, "split_screen", out Variant splitValue) && splitValue.AsBool();
+					_partnerHero = TryField(_plain, "partner", out Variant partnerValue) ? partnerValue.AsInt64() : 0;
+					_partnerFlags = TryField(_plain, "partner_flags", out Variant flagsValue) ? flagsValue.AsInt32() : 0;
+					_partnerKindUnknown = TryField(_plain, "partner_kind_unknown", out Variant kindValue) && kindValue.AsBool();
+					_travelPlayers = TryField(_plain, "travel", out Variant travelValue) ? travelValue.AsInt32() : 1;
+					_questPlayers = TryField(_plain, "quest", out Variant questValue) ? questValue.AsInt32() : 1;
 					continue;
 				}
 
@@ -1057,6 +1088,28 @@ public partial class RefiiHost : Node
 		{
 			_cameraMode[p.AsInt64()] = m.AsInt32();
 		}
+		else if (kind == CameraZoomChangedKind && TryField(e, "player", out Variant zp))
+		{
+			var zoom = new Godot.Collections.Dictionary();
+			foreach (KeyValuePair<string, object> field in e)
+			{
+				if (field.Key is not ("player" or "previous_set"))
+				{
+					zoom[field.Key] = field.Value switch
+					{
+						string text => text,
+						bool flag => flag,
+						long whole => whole,
+						int whole => whole,
+						double real => real,
+						float real => real,
+						_ => field.Value.ToString() ?? string.Empty,
+					};
+				}
+			}
+
+			_cameraZoom[zp.AsInt64()] = zoom;
+		}
 	}
 
 	private void TrackCutscene(int kind, List<KeyValuePair<string, object>> e)
@@ -1079,8 +1132,10 @@ public partial class RefiiHost : Node
 		// save_loaded (ModSaveGate), scripts or none.
 		// A quickload in flight waits for level_loaded to put the save folder back (load_snapshot).
 		// camera_changed feeds camera_mode, which the core's head hider reads (Engine_FirstPersonHead).
+		// cutscene feeds in_cutscene, which the HUD reads to stand mods' pieces down (Engine_HudCutscene).
 		ModEventMask own = ModSaveGate.WantsSaveLoaded ? new ModEventMask().With(ModSaveGate.SaveLoadedKind) : new ModEventMask();
 		own = own.With(CameraChangedKind);
+		own = own.With(CutsceneKind);
 		if (_staged is not null)
 		{
 			own = own.With(LevelLoadedKind);
@@ -1211,14 +1266,341 @@ public partial class RefiiHost : Node
 	public void camera_override(int player, int mode) => camera_override(player, mode, new Godot.Collections.Dictionary());
 
 	/// <summary>
+	/// One shape call of the camera mod API (<see cref="ModApi.CameraShapeMeaning"/>), made in the game
+	/// VM on the guest's next tick as the mods' Lua makes it (<c>Refii._camera_call</c>, the preamble),
+	/// with the owner <c>godot:</c> + <paramref name="owner"/>. False for any player but 1 or 2 and for
+	/// a line that does not fit.
+	/// </summary>
+	private static bool CameraCall(string call, int player, string? owner, params object?[] arguments)
+	{
+		if (player != 1 && player != 2)
+		{
+			return false;
+		}
+
+		var text = new StringBuilder("if Refii and Refii._camera_call then Refii._camera_call(");
+		text.Append(ModLuaLane.Literal("godot:" + (owner ?? string.Empty))).Append(',').Append(ModLuaLane.Literal(call)).Append(',').Append(player);
+		foreach (object? argument in arguments)
+		{
+			text.Append(',').Append(ModLuaLane.Literal(argument));
+		}
+
+		text.Append(") end");
+		return PostLua(text.ToString());
+	}
+
+	/// <summary>
+	/// <see cref="ModApi.CameraTuneMeaning"/> <paramref name="values"/> a Dictionary of key → number
+	/// (false lets that key go); null lets every key this owner stated go.
+	/// </summary>
+	public bool camera_tune(int player, Variant values) => CameraCall("camera_tune", player, null, Plain(values));
+
+	/// <summary>The form that names its owner (a mod's id), so two Godot mods' statements stand side by side.</summary>
+	public bool camera_tune(int player, Variant values, string owner) => CameraCall("camera_tune", player, owner, Plain(values));
+
+	/// <summary><see cref="ModApi.CameraFrameMeaning"/> null gives the shipped levels back.</summary>
+	public bool camera_frame(int player, Variant values) => CameraCall("camera_frame", player, null, Plain(values));
+
+	public bool camera_frame(int player, Variant values, string owner) => CameraCall("camera_frame", player, owner, Plain(values));
+
+	/// <summary><see cref="ModApi.CameraFocusMeaning"/> null lets it go (the slide eases back).</summary>
+	public bool camera_focus(int player, Variant values) => CameraCall("camera_focus", player, null, Plain(values));
+
+	public bool camera_focus(int player, Variant values, string owner) => CameraCall("camera_focus", player, owner, Plain(values));
+
+	/// <summary><see cref="ModApi.CameraCombatBlendMeaning"/> null gives the game's own weight back.</summary>
+	public bool camera_combat_blend(int player, Variant weight) => CameraCall("camera_combat_blend", player, null, Plain(weight));
+
+	public bool camera_combat_blend(int player, Variant weight, string owner) => CameraCall("camera_combat_blend", player, owner, Plain(weight));
+
+	/// <summary><see cref="ModApi.CameraInterestMeaning"/> null gives the game's own back.</summary>
+	public bool camera_interest(int player, Variant values) => CameraCall("camera_interest", player, null, Plain(values));
+
+	public bool camera_interest(int player, Variant values, string owner) => CameraCall("camera_interest", player, owner, Plain(values));
+
+	/// <summary><see cref="ModApi.CameraPitchHoldMeaning"/></summary>
+	public bool camera_pitch_hold(int player, bool on) => CameraCall("camera_pitch_hold", player, null, on);
+
+	public bool camera_pitch_hold(int player, bool on, Variant options) => CameraCall("camera_pitch_hold", player, null, on, Plain(options));
+
+	public bool camera_pitch_hold(int player, bool on, Variant options, string owner) => CameraCall("camera_pitch_hold", player, owner, on, Plain(options));
+
+	/// <summary><see cref="ModApi.CameraLockFrameMeaning"/></summary>
+	public bool camera_lock_frame(int player, bool on) => CameraCall("camera_lock_frame", player, null, on);
+
+	public bool camera_lock_frame(int player, bool on, Variant options) => CameraCall("camera_lock_frame", player, null, on, Plain(options));
+
+	public bool camera_lock_frame(int player, bool on, Variant options, string owner) => CameraCall("camera_lock_frame", player, owner, on, Plain(options));
+
+	/// <summary><see cref="ModApi.CameraModeAllowMeaning"/></summary>
+	public bool camera_mode_allow(int player, int mode, bool allow) => CameraCall("camera_mode_allow", player, null, mode, allow);
+
+	public bool camera_mode_allow(int player, int mode, bool allow, string owner) => CameraCall("camera_mode_allow", player, owner, mode, allow);
+
+	/// <summary>
 	/// The field of view of <paramref name="player"/>'s live camera in degrees, read at the call — the
-	/// horizontal 4:3 angle the game's cameras state (70 the default), from the block this machine
-	/// draws that player's view from; 0 for a player with no camera here (<see cref="ModApi.CameraFovMeaning"/>).
+	/// horizontal 4:3 angle the game's cameras state (70 the default), from the camera this machine
+	/// rebuilt for that player's view (Refii.Camera.Engine_CameraFeed); 0 for a player with no camera
+	/// here (<see cref="ModApi.CameraFovMeaning"/>).
 	/// </summary>
 	public float fov(int player) =>
-		HostBridge.GetPlayerCamera(player) is { } camera && float.IsFinite(camera.HorizontalFov) && camera.HorizontalFov > 0f
+		Refii.Camera.Engine_CameraFeed.AsGuestCamera(SeenCamera(player)?.Live) is { } camera &&
+		float.IsFinite(camera.HorizontalFov) && camera.HorizontalFov > 0f
 			? Mathf.RadToDeg(camera.HorizontalFov)
 			: 0f;
+
+	/// <summary><see cref="ModApi.CameraOffsetMeaning"/> null lets it go.</summary>
+	public bool camera_offset(int player, Variant values) => CameraCall("camera_offset", player, null, Plain(values));
+
+	public bool camera_offset(int player, Variant values, string owner) => CameraCall("camera_offset", player, owner, Plain(values));
+
+	/// <summary>
+	/// <see cref="ModApi.CameraShakeMeaning"/> <paramref name="values"/> a Dictionary: <c>kind</c>,
+	/// <c>level</c>, <c>attack</c>, <c>decay</c>, <c>seconds</c>, <c>add</c>, <c>open</c>; or <c>fade</c>
+	/// (seconds) to fade that kind out.
+	/// </summary>
+	public bool camera_shake(int player, Variant values) => CameraCall("camera_shake", player, null, Plain(values));
+
+	/// <summary>
+	/// <see cref="ModApi.CameraPoseMeaning"/> A Dictionary: <c>position</c>, <c>forward</c>, <c>up</c>
+	/// (Vector3, guest axes), <c>fov</c> and <c>vfov</c> (degrees), <c>cut</c>; empty where no picture of
+	/// the player is drawn here.
+	/// </summary>
+	public Godot.Collections.Dictionary camera_pose(int player)
+	{
+		var pose = new Godot.Collections.Dictionary();
+		if (Refii.Camera.Engine_CameraViews.For(player) is { } view)
+		{
+			pose["position"] = view.Position;
+			pose["forward"] = view.Forward;
+			pose["up"] = view.Up;
+			pose["fov"] = Mathf.RadToDeg(view.HorizontalFov);
+			pose["vfov"] = Mathf.RadToDeg(view.VerticalFov);
+			pose["cut"] = view.Cut;
+		}
+
+		return pose;
+	}
+
+	/// <summary>
+	/// The camera manager whose camera is <paramref name="player"/>'s view: their own when this machine
+	/// draws it or two views are drawn; on a shared screen the drawn one, both players' (local co-op's
+	/// second manager is nobody's view there). Null for any player but 1 or 2, and before any push.
+	/// </summary>
+	private static Refii.Camera.Engine_CameraRig.Manager? SeenCamera(int player)
+	{
+		if (player is not (1 or 2))
+		{
+			return null;
+		}
+
+		Refii.Camera.Engine_CameraRig.Manager? own = Refii.Camera.Engine_CameraFeed.ForPlayer(player);
+		return own is { Drawn: true } || (own is not null && Refii.Camera.Engine_CameraViews.Split)
+			? own
+			: player == 2 && Refii.Core.Engine_TitleGame.Active.LocalCoop ? Refii.Camera.Engine_CameraFeed.Drawn : own;
+	}
+
+	/// <summary>
+	/// <see cref="ModApi.CameraStatedMeaning"/> A Dictionary: <c>position</c>, <c>forward</c>, <c>up</c>
+	/// (Vector3, guest axes), <c>fov</c> (degrees), <c>cut</c>; empty before the guest stated one.
+	/// </summary>
+	public Godot.Collections.Dictionary camera_stated(int player)
+	{
+		var block = new Godot.Collections.Dictionary();
+		Refii.Camera.Engine_CameraRig.Block? live = SeenCamera(player)?.Live;
+		if (live is { Known: true } b)
+		{
+			block["position"] = b.Position;
+			block["forward"] = b.Forward;
+			block["up"] = b.Up;
+			block["fov"] = Mathf.RadToDeg(b.HorizontalFov);
+			block["cut"] = b.Cut;
+		}
+
+		return block;
+	}
+
+	/// <summary>
+	/// <see cref="ModApi.CameraZoomMeaning"/> As the bus last stated it (camera_zoom_changed); on a
+	/// shared screen player two's is player one's; empty before any is stated.
+	/// </summary>
+	public Godot.Collections.Dictionary camera_zoom(int player)
+	{
+		if (_cameraZoom.TryGetValue(player, out Godot.Collections.Dictionary? zoom) ||
+			(player == 2 && !Refii.Camera.Engine_CameraViews.Split && _cameraZoom.TryGetValue(1, out zoom)))
+		{
+			return zoom.Duplicate();
+		}
+
+		return new Godot.Collections.Dictionary();
+	}
+
+	/// <summary><see cref="ModApi.CameraScreenModeMeaning"/></summary>
+	public string camera_screen_mode() => Refii.Camera.Engine_CameraViews.ScreenMode switch
+	{
+		Refii.Camera.Engine_CameraViews.ScreenSplitVertical => "split_vertical",
+		Refii.Camera.Engine_CameraViews.ScreenSplitHorizontal => "split_horizontal",
+		Refii.Camera.Engine_CameraViews.ScreenHybrid => "hybrid",
+		_ => "shared",
+	};
+
+	/// <summary><see cref="ModApi.CameraSplitMeaning"/></summary>
+	public bool camera_split() => Refii.Camera.Engine_CameraViews.Split;
+
+	/// <summary>
+	/// <see cref="ModApi.CameraViewMeaning"/> A Rect2 in 0..1 of the window (from its top left); an
+	/// empty Rect2 where no picture of the player is drawn here.
+	/// </summary>
+	public Rect2 camera_view(int player) => Refii.Camera.Engine_CameraViews.For(player)?.Rect ?? new Rect2();
+
+	/// <summary>
+	/// <see cref="ModApi.CameraRayMeaning"/> A Dictionary: <c>origin</c>, <c>direction</c> (Vector3,
+	/// guest axes, the direction unit length); empty where no picture of the player is drawn here.
+	/// </summary>
+	public Godot.Collections.Dictionary camera_ray(int player, float x, float y)
+	{
+		var ray = new Godot.Collections.Dictionary();
+		if (Refii.Camera.Engine_CameraViews.For(player) is { } view)
+		{
+			(Vector3 origin, Vector3 direction) = Refii.Camera.Engine_CameraViews.Ray(view, x, y);
+			ray["origin"] = origin;
+			ray["direction"] = direction;
+		}
+
+		return ray;
+	}
+
+	/// <summary>The ray through the centre of the player's view.</summary>
+	public Godot.Collections.Dictionary camera_ray(int player) => camera_ray(player, 0.5f, 0.5f);
+
+	/// <summary>
+	/// <see cref="ModApi.CameraProjectMeaning"/> A Dictionary: <c>x</c>, <c>y</c> (0..1 of the view), <c>window</c>
+	/// (Vector2, 0..1 of the window), <c>depth</c>, <c>visible</c>, <c>behind</c>, <c>rect</c> (the view, 0..1 of the
+	/// window), and in the window's canvas pixels <c>point_px</c> and <c>rect_px</c> — where a script's own
+	/// CanvasLayer draws for that player; empty where no picture of the player is drawn here.
+	/// </summary>
+	public Godot.Collections.Dictionary camera_project(int player, Vector3 point)
+	{
+		var at = new Godot.Collections.Dictionary();
+		if (Refii.Camera.Engine_CameraViews.For(player) is not { } view)
+		{
+			return at;
+		}
+
+		(Vector2 inView, float depth, bool visible, bool behind) = Refii.Camera.Engine_CameraViews.Project(view, point);
+		Vector2 window = view.Rect.Position + (inView * view.Rect.Size);
+		Vector2 size = Engine.GetMainLoop() is SceneTree tree ? tree.Root.GetVisibleRect().Size : Vector2.Zero;
+		at["x"] = inView.X;
+		at["y"] = inView.Y;
+		at["window"] = window;
+		at["depth"] = depth;
+		at["visible"] = visible;
+		at["behind"] = behind;
+		at["rect"] = view.Rect;
+		at["point_px"] = window * size;
+		at["rect_px"] = new Rect2(view.Rect.Position * size, view.Rect.Size * size);
+		return at;
+	}
+
+	/// <summary>The point (x, y, z), guest axes: <see cref="camera_project(int, Vector3)"/>.</summary>
+	public Godot.Collections.Dictionary camera_project(int player, float x, float y, float z) => camera_project(player, new Vector3(x, y, z));
+
+	/// <summary>
+	/// <see cref="ModApi.HudOccupiedMeaning"/> An Array of Dictionaries <c>{ id: String, rect: Rect2 }</c>, each rect in
+	/// the window's canvas pixels from its top left; empty where no picture of the player is drawn here.
+	/// </summary>
+	public Godot.Collections.Array hud_occupied(int player)
+	{
+		var pieces = new Godot.Collections.Array();
+		if (Refii.Camera.Engine_CameraViews.For(player) is null)
+		{
+			return pieces;
+		}
+
+		foreach ((string id, Rect2 rect) in Refii.Ui.Engine_HudOccupancy.Of(player))
+		{
+			pieces.Add(new Godot.Collections.Dictionary { ["id"] = id, ["rect"] = rect });
+		}
+
+		return pieces;
+	}
+
+	/// <summary>
+	/// <see cref="ModApi.PartnerStandingMeaning"/> A Dictionary: <c>present</c>, <c>player</c> (2), <c>hero</c> (a handle, 0
+	/// while absent), <c>is_hero</c> and <c>henchman</c> (absent where the title states no kind), <c>online</c>,
+	/// <c>here</c> — as the guest last answered (coop_state).
+	/// </summary>
+	public Godot.Collections.Dictionary partner()
+	{
+		bool present = (_partnerFlags & 1) != 0;
+		var t = new Godot.Collections.Dictionary
+		{
+			["present"] = present,
+			["player"] = 2,
+			["hero"] = present ? _partnerHero : 0,
+			["online"] = (_partnerFlags & 4) != 0,
+			["here"] = (_partnerFlags & 8) != 0,
+		};
+		if (!_partnerKindUnknown)
+		{
+			t["is_hero"] = present && (_partnerFlags & 2) != 0;
+			t["henchman"] = present && (_partnerFlags & 2) == 0;
+		}
+
+		return t;
+	}
+
+	/// <summary><see cref="ModApi.HostOnlyRulesMeaning"/> Whether player <paramref name="player"/> may fast-travel or move the session.</summary>
+	public bool can_travel(int player) => player is 1 or 2 && (_travelPlayers & (1 << (player - 1))) != 0;
+
+	/// <summary><see cref="ModApi.HostOnlyRulesMeaning"/> Whether player <paramref name="player"/> may choose the primary quest.</summary>
+	public bool can_select_quest(int player) => player is 1 or 2 && (_questPlayers & (1 << (player - 1))) != 0;
+
+	/// <summary>The player this machine's first pad, keyboard, mouse and touchscreen are: player two on an online joiner, else player one.</summary>
+	public int keyboard_player() => _coopMode == 3 ? 2 : 1;
+
+	/// <summary>
+	/// <see cref="ModApi.PadDeviceMeaning"/> The joypad device (InputEvent.Device) that drives player
+	/// <paramref name="player"/> on this machine, -1 for none (that player is played elsewhere, or has no pad now).
+	/// </summary>
+	public int pad_device(int player)
+	{
+		if (player is not (1 or 2))
+		{
+			return -1;
+		}
+
+		if (player == keyboard_player())
+		{
+			return Refii.Game.GameInput.JoypadForPad(0);
+		}
+
+		int pad = player == 2 && _coopMode == 1 ? Refii.Game.GameInput.PadOfPlayer(2) : -1;
+		return pad > 0 ? Refii.Game.GameInput.JoypadForPad(pad) : -1;
+	}
+
+	/// <summary>
+	/// <see cref="ModApi.PadDeviceMeaning"/> The player an input event is from: a joypad event by its device
+	/// (<see cref="pad_device"/>), a key, mouse or touch event this machine's first player's
+	/// (<see cref="keyboard_player"/>); 0 for a joypad that drives no player.
+	/// </summary>
+	public int input_player(InputEvent @event)
+	{
+		if (@event is InputEventJoypadButton or InputEventJoypadMotion)
+		{
+			for (int player = 1; player <= 2; ++player)
+			{
+				if (pad_device(player) is int device && device >= 0 && device == @event.Device)
+				{
+					return player;
+				}
+			}
+
+			return 0;
+		}
+
+		return keyboard_player();
+	}
 
 	/// <summary>
 	/// Hides a part of an entity in the drawing (<paramref name="on"/>) or shows it again, by the
@@ -1809,7 +2191,7 @@ public partial class RefiiHost : Node
 
 	/// <summary>
 	/// Runs a Lua chunk in the mods' FRONT-END Lua on the guest's next tick (frontend_lua): the title
-	/// and the front end, where there is no game VM — the current Gameface presentation's own state,
+	/// and the front end, where there is no game VM — the host's state for the current front-end presentation,
 	/// with every mod's mod/frontend.lua run in it first (Refii.Mods.ModLua.FrontendPreamble says
 	/// what Refii.* holds there). False when the line would not fit, and nothing runs then.
 	/// </summary>
@@ -2309,6 +2691,13 @@ public partial class RefiiHost : Node
 	public void end_sprint(int player) => Post($"end_sprint {player}");
 
 	/// <summary>
+	/// Brings player 1 or 2's hero beside the other player's by the game's own teleport, where that hero is
+	/// simulated (refii_mod_go_to_partner); <c>query go_to_partner P</c> does the same and answers
+	/// <c>outcome</c> (<c>PARTNER_*</c> in <see cref="constants"/>: 1 on its way).
+	/// </summary>
+	public void go_to_partner(int player) => Post($"go_to_partner {player}");
+
+	/// <summary>
 	/// Sets LocomotionData fields on player 1 or 2's hero's own table, held across the game's
 	/// reloads of it (refii_mod_set_locomotion): <c>{"MaxTurnSpeedStatic": 720, "FrictionCoefficient": 9}</c>;
 	/// <c>false</c> as a value stops holding that field. <c>query locomotion P KEY</c> reads one.
@@ -2680,6 +3069,9 @@ public partial class RefiiHost : Node
 	{
 		Variant.Type.Bool => arg.AsBool() ? "1" : "0",
 		Variant.Type.Int => arg.AsInt64().ToString(CultureInfo.InvariantCulture),
+		// A whole number (a record id or hash a script computed as a float) as written, never through a 32-bit float.
+		Variant.Type.Float when arg.AsDouble() is var whole && whole == Math.Floor(whole) && Math.Abs(whole) <= 4294967295.0 =>
+			((long)whole).ToString(CultureInfo.InvariantCulture),
 		Variant.Type.Float => Num((float)arg.AsDouble()),
 		_ => arg.AsString(),
 	};
@@ -2777,6 +3169,27 @@ public partial class RefiiHost : Node
 		3 => player == 2,
 		_ => true,
 	};
+
+	/// <summary>
+	/// Refii.achievement_unlocked: whether the hero player <paramref name="player"/> plays has unlocked
+	/// achievement <paramref name="id"/> — achievements are per character; the answer is the statement the
+	/// machine playing that hero makes on the co-op channel (Engine_AchievementStatement), the one Lua reads,
+	/// so both machines and both surfaces answer alike.
+	/// </summary>
+	public bool achievement_unlocked(int player, int id) =>
+		id > 0 && Refii.Achievements.Engine_Achievements.Stated(player) is { } stated && stated.View.Hero.Contains((uint)id);
+
+	/// <summary>Refii.achievements: the ids the hero player <paramref name="player"/> plays has unlocked, ascending.</summary>
+	public int[] achievements(int player) =>
+		Refii.Achievements.Engine_Achievements.Stated(player) is { } stated
+			? stated.View.Hero.OrderBy(id => id).Select(id => (int)id).ToArray()
+			: System.Array.Empty<int>();
+
+	/// <summary>
+	/// Refii.character_id: the character id of the hero player <paramref name="player"/> plays (the id its
+	/// saves carry in refii_save.json), "" before the game bound one or when that player plays no hero.
+	/// </summary>
+	public string character_id(int player) => Refii.Achievements.Engine_Achievements.Stated(player)?.Character ?? string.Empty;
 
 	/// <summary>
 	/// The node Godot draws an entity with, by the HANDLE an event gave the script, or null when

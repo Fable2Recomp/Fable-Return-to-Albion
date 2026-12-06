@@ -108,12 +108,18 @@ public partial class GameDebugServer
 
 			state["owned"] = owned;
 		}
+		else if (CurrentScreen() is { } gui)
+		{
+			state["screen"] = gui.Name;
+			state["screenId"] = (int)gui.Id;
+		}
 		else
 		{
 			state["screen"] = "no manager";
 		}
 
-		if (Engine_UiSource.Current.GetPauseState() is { } pause)
+		if ((Engine_UiSource.Current.GetPauseState() ??
+				(HostBridgeUp() ? Refii.Host.HostBridge.GetPauseState() : null)) is { } pause)
 		{
 			state["pauseScreenId"] = pause.ScreenId;
 			state["modalId"] = pause.ModalId;
@@ -122,23 +128,6 @@ public partial class GameDebugServer
 		}
 
 		state["captureScreen"] = Engine_UiSource.Current.MenuScreenId();
-
-		// The world-map region sample as the C# side reads it RIGHT NOW — which is the half of
-		// the round-trip a blank region page cannot distinguish on its own: a nameless sample
-		// is the pump never publishing; a named one that stays blank is the match refusing it.
-		Refii.Host.HostBridge.WorldMapRegion region = Refii.Host.HostBridge.GetWorldMapRegion();
-		// Count discriminates the halves: 7 with no name means the pump's walk works and the
-		// WANTED index never matched (the request side); 0 means the walk itself is failing.
-		state["regionCount"] = region.Count;
-		state["regionKnown"] = !string.IsNullOrEmpty(region.Name);
-		state["regionIndex"] = region.Index;
-		state["regionName"] = region.Name ?? string.Empty;
-
-		// Two of the eleven provider fields, verbatim: empty here with a NAMED sample means the
-		// pump's provider calls return nothing; text here with a blank page means the values
-		// channel loses them between the bridge and the book.
-		state["regionDistance"] = region.Distance ?? string.Empty;
-		state["regionTravel"] = region.Travel ?? string.Empty;
 		return state;
 	}
 
@@ -448,7 +437,7 @@ public partial class GameDebugServer
 				return Ok(State());
 
 			case "rows":
-				return Ok(Rows());
+				return Ok(Refii.Core.Engine_TitleGame.Active.DebugRequest("rows", root) ?? Rows());
 
 			case "peek":
 			{
@@ -948,6 +937,7 @@ public partial class GameDebugServer
 					: string.Empty;
 				GD.Print($"[mark] {text}");
 				Refii.Host.HostBridge.TraceMessage($"mark: {text}");
+				Refii.Ui.Engine_UiStatementRecord.Note('M', text);
 				return Ok(new Dictionary<string, object?> { ["marked"] = text });
 			}
 
@@ -1265,6 +1255,7 @@ public partial class GameDebugServer
 						["mostActive"] = GameEntities.Current?.MostActiveRigs(),
 						["highlighted"] = Refii.Entities.Engine_EntityHighlight.HighlightedThisFrame,
 						["highlightPassChanges"] = Refii.Entities.Engine_EntityHighlight.PassChanges,
+						["highlightRebinds"] = Refii.Entities.Engine_EntityHighlight.Rebinds,
 
 						// Three separate failure causes: the guest states nothing (words stay 000000FF), the
 						// layer never resolved a render-device texture (`layerUsable` false, so the post chain has

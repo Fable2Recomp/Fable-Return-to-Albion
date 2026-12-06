@@ -39,7 +39,53 @@ public static partial class HostBridge
 		_pauseState = RefiiHostGetPauseState(out uint screen, out uint modal, out uint mode, out uint tab) == 0
 			? null
 			: new PauseState(screen, modal, mode, tab);
+		if (_pauseState is { } up && _screenOnPeer != 0u && up.ScreenId == _screenOnPeer)
+		{
+			_pauseState = null;
+		}
+
 		return _pauseState;
+	}
+
+	/// <summary>
+	/// A SCREEN THE CO-OP PEER SHOWS FOR ITS PLAYER: this machine's guest has it up, but it is answered on
+	/// the other machine — an online host's arrest of player two, whose crime page is the joiner's
+	/// (GameUiCoopConsent). While set, this machine reports that screen as not up (the pause state and the
+	/// screen manager's current screen and presentation), so nothing here draws it or takes input for it. 0 none.
+	/// </summary>
+	public static uint ScreenOnPeer
+	{
+		get => _screenOnPeer;
+		set
+		{
+			if (_screenOnPeer != value)
+			{
+				_screenOnPeer = value;
+				_screenCache = null;
+				_pauseStateGuestFrame = uint.MaxValue;
+				_pauseStateProcessFrame = ulong.MaxValue;
+			}
+		}
+	}
+
+	private static uint _screenOnPeer;
+
+	/// <summary>The screen the guest states as up, whatever <see cref="ScreenOnPeer"/> hides; null outside the game.</summary>
+	public static uint? StatedScreenRaw()
+	{
+		if (TryGetAbiVersion() is null || !IsInGame)
+		{
+			return null;
+		}
+
+		try
+		{
+			return RefiiHostStatedScreen();
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return null;
+		}
 	}
 
 	private static PauseState? _pauseState;
@@ -49,28 +95,130 @@ public static partial class HostBridge
 	private static ulong _pauseStateProcessFrame = ulong.MaxValue;
 
 	/// <summary>
-	/// Selects a pause tab through the guest's own lever — a pure write its GUI tick polls,
-	/// after which the guest pushes the screen itself (`sub_826B89E0`).
+	/// Picks a pause tab: the guest's own tab push runs on its next tick (pump action
+	/// <c>PauseTab:n</c>).
 	/// </summary>
 	/// <remarks>
-	/// Tabs: 1 root, 2 map, 3 abilities, 4 items, 5 weapons, 6 clothing, 7 logbook, 8 options.
-	/// The bridge refuses outside the pause root or under a modal. The guest's push does not
+	/// Tabs: 2 map, 3 abilities, 4 items, 5 weapons, 6 clothing, 7 logbook, 8 options. Refused
+	/// off the pause root, under a box, or for the tab already shown. The guest's push does not
 	/// re-check the unlock flags, so a ghosted entry must never reach this call.
 	/// </remarks>
-	public static bool PauseTabSelect(uint tab) =>
-		TryGetAbiVersion() is not null && (LegacyBridge?.PauseTabSelect(tab) ?? 0) != 0;
-
-	public static MenuBoxState? GetMenuBox()
+	public static bool PauseTabSelect(uint tab)
 	{
-		if (TryGetAbiVersion() is null || LegacyBridge is null)
+		if (tab < 2u || tab > 8u || GetPauseState() is not { } pause ||
+			pause.ScreenId != 0u || pause.ModalId != 0u || pause.CurrentTab == tab)
 		{
-			return null;
+			return false;
 		}
 
-		uint count = LegacyBridge.GetMenuBox(out uint selected, out uint flags, out uint enabled);
-		return count == 0
-			? null
-			: new MenuBoxState((int)count, (int)selected, (flags & 1) != 0, (flags & 2) != 0, enabled, (flags & 4) != 0);
+		PostFrontEndAction("PauseTab:" + tab);
+		return true;
+	}
+
+	/// <summary>The words a title's own calls state by key (payload_bridge.h).</summary>
+	public enum StatedValue : uint
+	{
+		AbilitiesAssignMode = 1,
+		FlowTopVtable = 2,
+		FlowDepth = 3,
+		LoadingFixedArt = 4,
+		LoadingTextOnly = 5,
+		LoadingQuitFade = 6,
+		OptionGamma = 7,
+		OptionSfx = 8,
+		OptionMusic = 9,
+		OptionSpeech = 10,
+		OptionSpeaker = 11,
+		OptionLevelsStated = 12,
+		FrontEnd = 13,
+		Rumble = 14,
+		PendingMelee = 15,
+		PendingRanged = 16,
+		ExperienceShown = 17,
+		FrontEndMode = 18,
+		WorldHeld = 19,
+		AbilityDiscardGate = 20,
+		CoopTetherDistance = 21,
+		CoopTetherSeparation = 22,
+		CoopTetherSerial = 23,
+		CoopLocalPartner = 24,
+		PartnerPlayerIcons = 25,
+		JobWorker = 26,
+	}
+
+	/// <summary>The word the guest's own call last stated under <paramref name="key"/>; 0 until one is.</summary>
+	public static uint Stated(StatedValue key) =>
+		TryGetAbiVersion() is null ? 0u : RefiiHostStatedValue((uint)key);
+
+	private static uint[] _partnerFadeEntities = new uint[64];
+	private static float[] _partnerFadeAlphas = new float[64];
+
+	/// <summary>
+	/// Player two's camera's fade book (both titles): each entity player two's camera has faded, by guest address,
+	/// and the camera alpha it gives it, as the core camera chunk stated it at the end of player two's last fade-up
+	/// (Refii._partner_camera_alphas). The renderable's own camera alpha is player one's camera's. Fills
+	/// <paramref name="into"/> (cleared first); returns the statement serial, 0 before the first or without a guest.
+	/// </summary>
+	public static uint PartnerCameraAlphas(System.Collections.Generic.Dictionary<uint, float> into)
+	{
+		into.Clear();
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return 0u;
+		}
+
+		uint held = RefiiHostGetPartnerCameraAlphas(_partnerFadeEntities, _partnerFadeAlphas, (uint)_partnerFadeEntities.Length, out uint serial);
+		if (held > _partnerFadeEntities.Length)
+		{
+			int grown = (int)System.Math.Min(System.Numerics.BitOperations.RoundUpToPowerOf2(held), 4096u);
+			_partnerFadeEntities = new uint[grown];
+			_partnerFadeAlphas = new float[grown];
+			held = RefiiHostGetPartnerCameraAlphas(_partnerFadeEntities, _partnerFadeAlphas, (uint)grown, out serial);
+		}
+
+		int n = (int)System.Math.Min(held, (uint)_partnerFadeEntities.Length);
+		for (int i = 0; i < n; i++)
+		{
+			into[_partnerFadeEntities[i]] = _partnerFadeAlphas[i];
+		}
+
+		return serial;
+	}
+
+	private const int HudSpriteOwners = 16;
+	private static readonly uint[] _hudSpriteOwnerWords = new uint[HudSpriteOwners * Engine_HudSprite.OwnerWords];
+	private static readonly float[] _hudSpriteOwnerValues = new float[HudSpriteOwners * 2 * Engine_HudSprite.PassValues];
+	private static readonly uint[] _hudSpriteWords = new uint[HudSpriteOwners * 16 * Engine_HudSprite.SpriteWords];
+	private static readonly float[] _hudSpriteValues = new float[HudSpriteOwners * 16 * Engine_HudSprite.SpriteValues];
+
+	/// <summary>
+	/// The HUD's screen sprites (both titles; Fable 2: the aim reticule's petals and Time Control's dial,
+	/// hud_sprites_stated.cpp), each as its draw's post stated it, by owner: the newest pass and the one
+	/// before it. Refills <paramref name="into"/> when a statement was made since <paramref name="serial"/>
+	/// (which it advances), and empties it without a guest; returns whether it changed.
+	/// </summary>
+	public static bool HudSprites(List<Engine_HudSprite.Set> into, ref uint serial)
+	{
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			bool had = into.Count != 0;
+			into.Clear();
+			serial = 0u;
+			return had;
+		}
+
+		uint owners = RefiiHostGetHudSprites(_hudSpriteOwnerWords, _hudSpriteOwnerValues, HudSpriteOwners,
+			_hudSpriteWords, _hudSpriteValues, (uint)(_hudSpriteWords.Length / Engine_HudSprite.SpriteWords), out uint now);
+		if (now == serial)
+		{
+			return false;
+		}
+
+		serial = now;
+		into.Clear();
+		Engine_HudSprite.ReadOwners((int)System.Math.Min(owners, (uint)HudSpriteOwners), _hudSpriteOwnerWords,
+			_hudSpriteOwnerValues, _hudSpriteWords, _hudSpriteValues, into);
+		return true;
 	}
 
 	/// <summary>All seven tab bits — what <see cref="PauseTabsAvailable"/> means by "everything".</summary>
@@ -104,32 +252,6 @@ public static partial class HostBridge
 		}
 
 		return markers;
-	}
-
-	/// <summary>
-	/// The world-icon queue and its two gates — the channel property income travels on.
-	/// </summary>
-	/// <remarks>
-	/// `Enabled` is the guest's master gate (`WorldIconManager+48`), armed only when its HUD
-	/// load finds exactly 16 children under the registry builder's slot 7, `Layer.WorldIcons`
-	/// (`sub_828254D8`; headless, the child walk answers the file's — ExpandLocked); `IncomeIcons` is the hero's
-	/// `CECMoney.ShowIncomeIcon`, without which the income payout never labels its icon as
-	/// income. An always-empty queue means one of the two is dark.
-	/// </remarks>
-	public readonly record struct WorldIcons(
-		bool Enabled, bool IncomeIcons, int Queued, uint[] Types, uint[] Entities,
-		int Lit, uint Singles)
-	{
-		/// <summary>
-		/// How many icons the guest currently has on screen, through its own elements:
-		/// `sub_82825618` claims one of the 16 `WorldIcons` children the HUD load pooled and
-		/// `sub_82824D60` writes its projected screen position every frame, so a lit icon is
-		/// one the HUD mirror should already carry.
-		/// </summary>
-		public int Showing => Lit +
-			((Singles & 1) != 0 ? 1 : 0) +
-			((Singles & 2) != 0 ? 1 : 0) +
-			((Singles & 4) != 0 ? 1 : 0);
 	}
 
 	/// <summary>
@@ -225,28 +347,6 @@ public static partial class HostBridge
 		return sprites;
 	}
 
-	private static uint[]? _worldIconTypes;
-
-	private static uint[]? _worldIconEntities;
-
-	public static WorldIcons? GetWorldIcons(int max = 16)
-	{
-		if (TryGetAbiVersion() is null || max <= 0)
-		{
-			return null;
-		}
-
-		uint[] types = _worldIconTypes is { Length: >= 1 } && _worldIconTypes.Length >= max
-			? _worldIconTypes
-			: (_worldIconTypes = new uint[max]);
-		uint[] entities = _worldIconEntities is { Length: >= 1 } && _worldIconEntities.Length >= max
-			? _worldIconEntities
-			: (_worldIconEntities = new uint[max]);
-		uint count = RefiiHostGetWorldIcons(out uint flags, types, entities, (uint)max);
-		return new WorldIcons((flags & 1) != 0, (flags & 2) != 0, (int)count, types, entities,
-			(int)((flags >> 8) & 0xFF), (flags >> 16) & 0x7);
-	}
-
 	/// <summary>
 	/// The guest's front-end (title/main-menu) state object, or 0 while it is still
 	/// booting. The guest builds it only once every startup logo has played and its bank
@@ -255,16 +355,42 @@ public static partial class HostBridge
 	/// </summary>
 	public static uint FrontEndState() => LegacyBridge?.GetFrontEndState() ?? 0u;
 
-	/// <summary>The front end's active screen presentation while the front end owns the GUI, 0 otherwise.</summary>
-	public static uint FrontEndPresentation()
+	/// <summary>
+	/// The live presentation the guest made from <paramref name="file"/> (a `.bgf` name without
+	/// its extension), the newest when it made several; 0 when none is live. From the stated list.
+	/// </summary>
+	public static uint LivePresentation(string file)
 	{
-		if (TryGetAbiVersion() is null || !IsGuestUp || LegacyBridge is null)
+		if (TryGetAbiVersion() is null)
 		{
 			return 0;
 		}
 
-		return TryNative(() => LegacyBridge.FrontEndPresentation(), 0u);
+		uint generation = PresentationsGeneration();
+		if (_liveByFile is null || generation != _liveByFileGeneration)
+		{
+			var built = new Dictionary<string, (uint Address, uint Serial)>(StringComparer.OrdinalIgnoreCase);
+			foreach (Presentation p in GetPresentations())
+			{
+				string name = System.IO.Path.GetFileNameWithoutExtension(p.Name.Replace('\\', '/'));
+				if (!built.TryGetValue(name, out var have) || p.Serial > have.Serial)
+				{
+					built[name] = (p.Address, p.Serial);
+				}
+			}
+
+			_liveByFile = built;
+			_liveByFileGeneration = generation;
+		}
+
+		return _liveByFile.TryGetValue(file, out var found) ? found.Address : 0u;
 	}
+
+	[ThreadStatic]
+	private static Dictionary<string, (uint Address, uint Serial)>? _liveByFile;
+
+	[ThreadStatic]
+	private static uint _liveByFileGeneration;
 
 	/// <summary>
 	/// Takes the texts the guest wrote into its presentations' elements (`SetText` /
@@ -334,7 +460,7 @@ public static partial class HostBridge
 	}
 
 	/// <summary>
-	/// Takes the statements the guest told its presentations' elements (hooks/gui_slide_hooks.cpp),
+	/// Takes the statements the guest told its presentations' elements (hooks/gui_element_hooks.cpp),
 	/// oldest first, six words each — kind (1 slide entry, 2 paused, 3 attribute, 4 active),
 	/// presentation, root name hash, ordinal, a, b. Returns how many records were written.
 	/// </summary>
@@ -371,6 +497,41 @@ public static partial class HostBridge
 			return calls;
 		}
 
+		// The export hands over what fits and puts the rest back at the front of its queue: drain
+		// until none waits. A first record that fits no buffer makes these grow (to the native
+		// ceiling, where the export drops that one record by name).
+		for (int pass = 0; pass < DrainPasses; ++pass)
+		{
+			uint taken = TakeGuiNativeCallsOnce(calls);
+			if (GuiNativeCounters().Pending == 0 || (taken == 0 && !GrowDrain(ref _guiText, ref _guiKinds)))
+			{
+				break;
+			}
+		}
+
+		return calls;
+	}
+
+	private const int DrainPasses = 64;
+	private const int DrainTextCeiling = 16 * 1024 * 1024;
+	private const int DrainKindCeiling = 1024 * 1024;
+
+	/// <summary>Quadruples a drain's buffers up to the native ceilings; false when both are there.</summary>
+	private static bool GrowDrain(ref byte[]? text, ref byte[]? kinds)
+	{
+		if (text is null || kinds is null ||
+			(text.Length >= DrainTextCeiling && kinds.Length >= DrainKindCeiling))
+		{
+			return false;
+		}
+
+		text = new byte[System.Math.Min(text.Length * 4, DrainTextCeiling)];
+		kinds = new byte[System.Math.Min(kinds.Length * 4, DrainKindCeiling)];
+		return true;
+	}
+
+	private static uint TakeGuiNativeCallsOnce(System.Collections.Generic.List<Engine_UiModel.GuiNativeCall> calls)
+	{
 		byte[] text = _guiText ??= new byte[64 * 1024];
 		byte[] kinds = _guiKinds ??= new byte[4096];
 		System.Array.Clear(text);
@@ -383,7 +544,7 @@ public static partial class HostBridge
 		}
 		catch (EntryPointNotFoundException)
 		{
-			return calls;
+			return 0u;
 		}
 
 		int at = 0;
@@ -439,7 +600,7 @@ public static partial class HostBridge
 			calls.Add(new Engine_UiModel.GuiNativeCall(name, arguments));
 		}
 
-		return calls;
+		return count;
 	}
 
 	/// <summary>
@@ -540,12 +701,14 @@ public static partial class HostBridge
 	///
 	/// 36 select (the uniform <c>sub_826D58F0</c> "OnPressA"), 37 back, 39 the per-screen Y
 	/// action, 59 inspect, 72/73 tab prev/next, 28..31 the directions and 32..35 their releases.
-	/// The pump passes player index 1. A handler that reads the highlighted row reads the row
-	/// stated by <see cref="SetHighlightedRow"/>.
+	/// The press carries the acting player (<see cref="Refii.Ui.Engine_UiSource.ActingPlayer"/>), the
+	/// handler's r5. A handler that reads the highlighted row reads the row stated by
+	/// <see cref="SetHighlightedRow"/>.
 	/// </summary>
 	/// <remarks>B's root test (`IsHighlightedItemAtRoot`) is answered from <see cref="SetListFoldDepth"/>,
 	/// not carried with the press.</remarks>
-	public static uint ScreenAction(uint code) => PostFrontEndAction($"ScreenAction:{code}");
+	public static uint ScreenAction(uint code) =>
+		PostFrontEndAction(Refii.Ui.Engine_UiSource.PlayerLever("ScreenAction", Refii.Ui.Engine_UiSource.Current.ActingPlayer, $"{code}"));
 
 	/// <summary>
 	/// Commits a menu row BY IDENTITY, the way the shipped script does: `g_Menu:SelectMenuItem`
@@ -574,7 +737,10 @@ public static partial class HostBridge
 		byte[] name = new byte[128];
 		byte[] parent = new byte[128];
 		byte[] label = new byte[192];
-		if (LegacyBridge is null)
+		byte[] icon = new byte[160];
+		uint[] words = new uint[5];
+		var legacy = LegacyBridge;
+		if (legacy is null)
 		{
 			return rows;
 		}
@@ -582,7 +748,7 @@ public static partial class HostBridge
 		uint total;
 		try
 		{
-			total = LegacyBridge.GetMenuRow(0, name, (uint)name.Length, parent,
+			total = legacy.GetMenuRow(0, name, (uint)name.Length, parent,
 				(uint)parent.Length, out uint firstId, out int firstType, out generation,
 				out int firstRating);
 
@@ -591,15 +757,15 @@ public static partial class HostBridge
 				return rows;
 			}
 
-			LegacyBridge.GetMenuRowLabel(0, label, (uint)label.Length);
-			rows.Add(new MenuRow(
-				Text(name), Text(parent), firstId, firstType, firstRating, Text(label)));
-			for (uint i = 1; i < total && i < 104u; ++i)
+			legacy.GetMenuRowLabel(0, label, (uint)label.Length);
+			rows.Add(WithItem(0, new MenuRow(
+				Text(name), Text(parent), firstId, firstType, firstRating, Text(label))));
+			for (uint i = 1; i < total; ++i)
 			{
-				LegacyBridge.GetMenuRow(i, name, (uint)name.Length, parent, (uint)parent.Length,
+				legacy.GetMenuRow(i, name, (uint)name.Length, parent, (uint)parent.Length,
 					out uint id, out int type, out _, out int rating);
-				LegacyBridge.GetMenuRowLabel(i, label, (uint)label.Length);
-				rows.Add(new MenuRow(Text(name), Text(parent), id, type, rating, Text(label)));
+				legacy.GetMenuRowLabel(i, label, (uint)label.Length);
+				rows.Add(WithItem(i, new MenuRow(Text(name), Text(parent), id, type, rating, Text(label))));
 			}
 		}
 		catch (EntryPointNotFoundException)
@@ -609,6 +775,22 @@ public static partial class HostBridge
 
 		return rows;
 
+		// The row's icon, mark and item (RefiiHostGetMenuRowItem); a title that states none answers no row.
+		MenuRow WithItem(uint index, MenuRow row)
+		{
+			if (legacy.GetMenuRowItem(index, icon, (uint)icon.Length, out int emphasis, words, (uint)words.Length) <= index)
+			{
+				return row;
+			}
+
+			return row with
+			{
+				Icon = Text(icon),
+				Emphasis = emphasis,
+				Item = Refii.Ui.Engine_UiModel.MenuRowItem.FromWords(words[0], words[1], words[2], words[3], words[4]),
+			};
+		}
+
 		static string Text(byte[] buffer)
 		{
 			int end = System.Array.IndexOf(buffer, (byte)0);
@@ -617,20 +799,9 @@ public static partial class HostBridge
 	}
 
 	/// <summary>
-	/// The options screen's settings — pages 1 and 2.
-	///
-	/// `Breadcrumb` is the raw SIZE, a float, not an index: the row picks the last of
-	/// {0.0, 0.5, 1.0, 1.5, 2.0} that is less than or equal to it.
-	/// </summary>
-	public readonly record struct GameOptions(
-		bool Known, bool Subtitles, bool TutorialBoxes, int MultiplayerOrbs,
-		bool AutoJoinable, bool InvertCamera, float Breadcrumb);
-
-	/// <summary>
-	/// The options screen's SLIDER pages — 3 and 4. Separate from <see cref="GameOptions"/>
-	/// because the lifetime is: these five live on the options screen's two page controllers and
-	/// exist only while that screen is open, so `Known` false means the screen is not up. Every
-	/// value is 0..1, the slider's own clamp. `Speaker` is 0 TV, 1 hi-fi, 2 surround.
+	/// The option LEVELS — gamma, the three volumes and the speaker mode — as the title's own calls
+	/// state them; `Known` false until they have. Every level is 0..1. `Speaker` is 0 TV, 1 hi-fi,
+	/// 2 surround.
 	/// </summary>
 	public readonly record struct OptionSliders(
 		bool Known, float Gamma, float Sfx, float Music, float Speech, int Speaker);
@@ -661,8 +832,8 @@ public static partial class HostBridge
 	}
 
 	/// <summary>
-	/// The guest's expression/job timing meter object (`*(*(GUI+32)+44)`), read for drawing —
-	/// the guest runs it and judges it. <see cref="Known"/> is false with no meter reachable.
+	/// The guest's expression/job timing meter, as its own methods state it (`@Hud.ExpressionMeter`)
+	/// — the guest runs it and judges it. <see cref="Known"/> is false until it is stated.
 	/// </summary>
 	public readonly record struct ExpressionMeter(
 		bool Known, bool On, int Mode, bool ArmedA, bool ArmedB, bool Latched,
@@ -732,97 +903,30 @@ public static partial class HostBridge
 		int SlideSet, bool Divorce, float DivorceValue, bool Marry, float MarryValue,
 		float Opinion);
 
-	[ThreadStatic]
-	private static float[]? _expressionMeterValues;
+	private static ExpressionMeter _expressionMeter;
 
-	public static ExpressionMeter GetExpressionMeter()
-	{
-		if (LegacyBridge is null)
-		{
-			return default;
-		}
+	/// <summary>The meter as the title last stated it; unknown until it does.</summary>
+	public static ExpressionMeter GetExpressionMeter() => _expressionMeter;
 
-		float[] values = _expressionMeterValues ??= new float[11];
-		uint count;
-		try
-		{
-			count = LegacyBridge.GetExpressionMeter(values, (uint)values.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		if (count < 11u)
-		{
-			return default;
-		}
-
-		return new ExpressionMeter(
-			true, values[0] != 0f, (int)values[1], values[2] != 0f, values[3] != 0f,
-			values[4] != 0f, values[5], values[6], values[7] != 0f, values[8] != 0f,
-			values[9] != 0f, (int)values[10]);
-	}
+	/// <summary>A title states its timing meter: the eleven values in the record's order, or none
+	/// to say there is no meter.</summary>
+	public static void StateExpressionMeter(float[]? values) =>
+		_expressionMeter = values is { Length: >= 11 }
+			? new ExpressionMeter(
+				true, values[0] != 0f, (int)values[1], values[2] != 0f, values[3] != 0f,
+				values[4] != 0f, values[5], values[6], values[7] != 0f, values[8] != 0f,
+				values[9] != 0f, (int)values[10])
+			: default;
 
 	/// <summary>
-	/// The hero's inventory, one entry per RECORD, which is not one item: the guest keeps an
-	/// `std::list` of records each carrying a `Count`, and the item count is their sum (what
-	/// `GetNumberOfItems` returns). `RecordId` is not unique either — two records share one id
-	/// whenever the first still holds instance data.
-	/// </summary>
-	/// <summary>
-	/// The active sales and shortages — the world map's `Sales`. `NameKey` is FNV-1 of the
-	/// event's text tag, taken from the record as a raw hash, so nothing but numbers crosses.
-	/// </summary>
-	/// <summary>
-	/// One sale or shortage, as its page needs it. The three keys are Babel key HASHES, not
-	/// tags — the guest hashed them when the sale activated — so they resolve through the book
-	/// by key rather than by name. <paramref name="DaysLeft"/> is the guest's own
-	/// `Duration - today + activationDay`, and <paramref name="Multiplier"/> is signed against
-	/// 1.0: below is a sale, above a shortage, and the page shows `(m - 1) * 100` as a percent.
-	/// </summary>
-	public readonly record struct Sale(
-		uint NameKey, uint DescriptionKey, uint RegionKey, int DaysLeft, float Multiplier)
-	{
-		public bool IsShortage => Multiplier > 1f;
-	}
-
-	/// <summary>
-	/// The fast-travel regions that have at least one active stop — the world map's `Regions`.
-	/// Each is FNV-1 of the region's NAME, which is its own Babel key, so no string crosses the
-	/// boundary and a misread name resolves to nothing rather than to rubbish.
-	/// </summary>
-	/// <summary>
-	/// The fast-travel regions with an active stop, each with the ORDINAL that identifies it.
+	/// The inventory screen's mode — 1 Items, 3 Weapons, 0 when unknown.
 	///
-	/// The ordinal, not the name, is the identity: event 41's handler `sub_826C7E90` takes the
-	/// row's `Float1`, subtracts the 999 the spawner added, and indexes the guest's own walk of
-	/// the region container with it. That walk counts every non-null entry, so a region with no
-	/// active stop still consumes an ordinal even though no row is ever spawned for it.
+	/// Screen 15 is one screen with two lists. Its enter shows the tab strip on the tab of the
+	/// list it builds (`sub_826B8348(strip, 4)` items, `5` weapons, in `sub_826D13D0`), and that
+	/// stated tab is the mode.
 	/// </summary>
-	/// <summary>
-	/// The inventory screen's mode — 1 Items, 3 Weapons, 4 Clothing, 0 when unknown.
-	///
-	/// Screen 15 is one screen with three lists, chosen by a word at `screen+372` that
-	/// `sub_829B0A58` branches on. Without it the screen cannot be bound to a menu template by
-	/// its id alone: the weapons list would come up holding the item categories.
-	/// </summary>
-	public static uint GetInventoryScreenMode()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp || LegacyBridge is null)
-		{
-			return 0u;
-		}
-
-		return TryNative(() => LegacyBridge.GetInventoryScreenMode(), 0u);
-	}
-
-	/// <summary>
-	/// The upgrade-furniture screen's targeted piece (screen 26) — its component 68 as the page
-	/// fillers read it, and the building's value multiplier. See <c>Furniture</c> in hero_derived.h.
-	/// </summary>
-	public readonly record struct Furniture(
-		bool Known, bool Gate, int Installed, int Kind, int Type, int[] Values, float Multiplier);
+	public static uint GetInventoryScreenMode() =>
+		GetPauseState() is { } pause ? pause.CurrentTab switch { 4u => 1u, 5u => 3u, _ => 0u } : 0u;
 
 	private static readonly uint[] _spellAssignScratch = new uint[14];
 
@@ -899,35 +1003,67 @@ public static partial class HostBridge
 		return new SpellAssignState(
 			words[0], assigned, offered,
 			words[11] == uint.MaxValue ? -1 : (int)words[11],
-			words[12] != 0, words[13] != 0);
+			GetSpellWheel(1).Known, GetSpellWheel(2).Known);
 	}
 
+	/// <summary>One spell assignment widget as its own methods stated it (`@Spell.Widget`).</summary>
+	private sealed record SpellWidget(int Player, bool Blade, bool Shown, Engine_UiModel.SpellWheelState State);
+
+	private static readonly Dictionary<uint, SpellWidget> _spellWidgets = new();
+
 	/// <summary>
-	/// The quick spell wheel's cursor as the guest's own widget holds it — see
-	/// RefiiHostGetSpellWheel. <see cref="Engine_UiModel.SpellWheelState.Known"/> is false while
-	/// the wheel is closed, when its tables are uninitialised heap.
+	/// A title states a spell assignment widget. <paramref name="words"/> is the widget's 53:
+	/// address, row, highest row, five counts, five cells, five lists of eight; null on a close.
+	/// A widget is shown from its "show" to its "close"; <paramref name="blade"/> is the show's
+	/// own mode argument, null on every other op.
+	/// </summary>
+	public static void StateSpellWidget(string op, uint widget, int player, bool? blade, uint[]? words)
+	{
+		if (op == "close" || words is null)
+		{
+			_spellWidgets.Remove(widget);
+			return;
+		}
+
+		_spellWidgets.TryGetValue(widget, out SpellWidget? before);
+		_spellWidgets[widget] = new SpellWidget(
+			player, blade ?? before?.Blade ?? false, op == "show" || (op == "move" && before is { Shown: true }),
+			DecodeSpellWidget(words));
+	}
+
+	/// <summary>Forgets every stated spell widget: the HUD and its screens were rebuilt.</summary>
+	public static void ForgetSpellWidgets() => _spellWidgets.Clear();
+
+	/// <summary>
+	/// The quick spell wheel's cursor for <paramref name="player"/> (1 or 2), as the widget's own
+	/// methods stated it. <see cref="Engine_UiModel.SpellWheelState.Known"/> is false while the
+	/// wheel is closed.
 	/// </summary>
 	public static Engine_UiModel.SpellWheelState GetSpellWheel(int player)
 	{
-		if (TryGetAbiVersion() is null || !IsGuestUp || LegacyBridge is null)
+		foreach (SpellWidget widget in _spellWidgets.Values)
 		{
-			return default;
-		}
-
-		uint[] words = _spellWheelWords ??= new uint[53];
-		try
-		{
-			if (LegacyBridge.GetSpellWheel((uint)player, words, (uint)words.Length) == 0)
+			if (widget.Shown && !widget.Blade && widget.Player == player)
 			{
-				return default;
+				return widget.State;
 			}
 		}
-		catch (EntryPointNotFoundException)
+
+		return default;
+	}
+
+	/// <summary>The abilities book's own spell blade, while it is shown.</summary>
+	public static Engine_UiModel.SpellWheelState GetSpellBlade()
+	{
+		foreach (SpellWidget widget in _spellWidgets.Values)
 		{
-			return default;
+			if (widget.Shown && widget.Blade)
+			{
+				return widget.State;
+			}
 		}
 
-		return DecodeSpellWidget(words);
+		return default;
 	}
 
 	internal static Engine_UiModel.SpellWheelState DecodeSpellWidget(uint[] words)
@@ -950,8 +1086,6 @@ public static partial class HostBridge
 			words[0], (int)words[1], unchecked((int)words[2]), counts, cells, lists);
 	}
 
-	[System.ThreadStatic]
-	private static uint[]? _spellWheelWords;
 
 	/// <summary>
 	/// Puts a will on a d-pad slot, through the guest's own committing wrapper. Commit on
@@ -1116,89 +1250,63 @@ public static partial class HostBridge
 			: null;
 	}
 
-	/// <summary>
-	/// Whether the GUI the guest has up is its front end's: the title's bridge says which
-	/// construction it published, and only then do <see cref="TryGetFrontEnd"/>'s fields mean
-	/// anything.
-	/// </summary>
-	public static bool FrontEndGuiIsUp => (LegacyBridge?.FrontEndGuiIsUp() ?? 0) != 0;
-
-	/// <summary>The front end's ten words, read per thread: asked several times a frame.</summary>
-	[ThreadStatic]
-	private static uint[]? _frontEndScratch;
+	/// <summary>Whether the title's front-end GUI exists, as its own construction and destruction state it.</summary>
+	public static bool FrontEndGuiIsUp => (Stated(StatedValue.FrontEnd) & 1u) != 0u;
 
 	/// <summary>
-	/// The guest's live front-end state.
-	///
-	/// <paramref name="state"/> is the screen's own state int. On the title screen the
-	/// proven values are 9 legal sequence, 0 idle, 8 attract video, 10 start sequence,
-	/// 11 handing over to the menu, 12 dialog. <paramref name="canPressA"/> is the flag
-	/// the title's "CAN_PRESS_A" event sets — A is ignored until it is true.
+	/// The front end as the title's own calls state it (payload_bridge.h, stated value 13): the
+	/// active screen, that screen's mode, whether the title takes A, and the Load Game card the
+	/// guest's cursor is on. False, and every value zero, while the front-end GUI does not exist.
+	/// On Fable 2's title the modes are 9 legal sequence, 0 idle, 8 the idle attract movie (A only
+	/// skips it, the latch stays), 10 start sequence, 11 handing over to the menu, 12 dialog; on its
+	/// main menu 0 the list, 1 locked through a transition,
+	/// 2 to 4 the hero card, 5 the Load Game cards, 6 a warning, 7 leaving for the title.
 	/// </summary>
-	/// <summary>
-	/// The raw eight words behind <see cref="TryGetFrontEnd"/>: the GUI object, the ACTIVE
-	/// screen, which one it is, state, press-A-armed, cursor, scene slide, slide count.
-	/// <see cref="Refii.Ui.Engine_UiModel.FrontEndScreen.None"/> is not "no screen" — it is a
-	/// screen that is neither the title nor the menu, which is what the front end hands over to.
-	/// </summary>
-	public static uint[]? GetFrontEndRaw()
-	{
-		if (LegacyBridge is null)
-		{
-			return null;
-		}
-		uint[] words = new uint[10];
-		return LegacyBridge.GetFrontEnd(words) != 0 ? words : null;
-	}
-
 	public static bool TryGetFrontEnd(
-		out FrontEndScreen screen, out uint state, out bool canPressA, out uint cursor,
-		out int sceneSlide, out int slideCount)
+		out FrontEndScreen screen, out uint state, out bool canPressA, out uint cursor)
 	{
-		uint[] words = _frontEndScratch ??= new uint[10];
-		int ok = LegacyBridge?.GetFrontEnd(words) ?? 0;
-
-		screen = (FrontEndScreen)words[2];
-		state = words[3];
-		canPressA = words[4] != 0;
-		cursor = words[5];
-		sceneSlide = (int)words[6];
-		slideCount = (int)words[7];
-		return ok != 0;
+		uint word = Stated(StatedValue.FrontEnd);
+		bool up = (word & 1u) != 0u;
+		screen = up ? (FrontEndScreen)((word >> 1) & 3u) : FrontEndScreen.None;
+		state = screen switch
+		{
+			FrontEndScreen.Title => (word >> 8) & 0xFFu,
+			FrontEndScreen.MainMenu => (word >> 16) & 0xFFu,
+			_ => 0u,
+		};
+		canPressA = up && (word & 8u) != 0u;
+		cursor = up ? word >> 24 : 0u;
+		return up;
 	}
 
-	/// <summary>Where the front end got to, for telling its failure modes apart.</summary>
-	public readonly record struct FrontEndInit(
-		uint LogoCell, uint ButtonCell, uint LogoReady, uint ButtonReady,
-		uint Presentation, bool Stamped)
+	/// <summary>Fable 2's title mode while its idle attract movie plays (frontend_stated.cpp).</summary>
+	public const uint TitleAttractMode = 8u;
+
+	/// <summary>
+	/// The pad Fable 2's title took A from (stated value 13, bits 6-7: r5 of the title's input slot
+	/// on the arm that writes the session's pad, frontend_stated.cpp) — the only pad the main menu
+	/// answers. 0 until a title has taken A.
+	/// </summary>
+	public static int FrontEndPad => (int)((Stated(StatedValue.FrontEnd) >> 6) & 3u);
+
+	/// <summary>
+	/// Whether the front end has a warning raised — from the title's OpenDialog until that
+	/// dialog's UNFREEZE (stated value 13, bits 4-5: the screen that raised it) — and whether its
+	/// owner is taking the answer yet: the title in mode 12, the main menu in mode 6. <paramref
+	/// name="title"/> is set when the title raised it (it takes A from any pad).
+	/// </summary>
+	public static bool TryGetFrontEndDialog(out bool accepting, out bool title)
 	{
-		/// <summary>
-		/// Whether the front end's Init ever ran. The constructor zeroes both cells and only
-		/// Init writes them, so two nulls is the one unambiguous reading here.
-		/// </summary>
-		public bool InitRan => LogoCell != 0u || ButtonCell != 0u;
-
-		/// <summary>
-		/// Whether `sub_82379170` will get past its gate. Both cells must report ready or the
-		/// whole front-end frame is discarded and the title can never tick.
-		/// </summary>
-		public bool TickGatePasses => LogoReady != 0u && ButtonReady != 0u;
-	}
-
-	/// <summary>The front end's init and gate state, or null when there is no front-end GUI.</summary>
-	public static FrontEndInit? TryGetFrontEndInit()
-	{
-		if (LegacyBridge is null)
+		uint word = Stated(StatedValue.FrontEnd);
+		FrontEndScreen owner = (word & 1u) != 0u ? (FrontEndScreen)((word >> 4) & 3u) : FrontEndScreen.None;
+		title = owner == FrontEndScreen.Title;
+		accepting = owner switch
 		{
-			return null;
-		}
-		uint[] words = new uint[6];
-		if (LegacyBridge.GetFrontEndInit(words) == 0)
-		{
-			return null;
-		}
-
-		return new FrontEndInit(words[0], words[1], words[2], words[3], words[4], words[5] != 0u);
+			FrontEndScreen.Title => ((word >> 8) & 0xFFu) == 12u,
+			FrontEndScreen.MainMenu => ((word >> 16) & 0xFFu) == 6u,
+			_ => false,
+		};
+		return owner != FrontEndScreen.None;
 	}
 
 	[System.ThreadStatic]
@@ -1208,17 +1316,38 @@ public static partial class HostBridge
 	private static byte[]? _presentationNames;
 
 	/// <summary>
+	/// A count that moves whenever <see cref="GetPresentations"/> would answer differently: a
+	/// presentation made or destroyed, or one of its gates written with another value.
+	/// </summary>
+	public static uint PresentationsGeneration()
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return 0;
+		}
+
+		try
+		{
+			return RefiiHostPresentationsGeneration();
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return 0;
+		}
+	}
+
+	/// <summary>
 	/// Every presentation the guest has live — the HUD, whichever menus are open, and the front
-	/// end — all from one registry. The front end's own "active screen" field sees only one
-	/// screen, and only before the game takes over.
+	/// end — as its own create and destroy state them, with the two gates as it last wrote them.
 	/// </summary>
 	public static List<Presentation> GetPresentations()
 	{
-		if (LegacyBridge is null)
+		if (TryGetAbiVersion() is null)
 		{
 			return new List<Presentation>();
 		}
-		uint count = LegacyBridge.GetPresentations(null, 0, null, 0);
+
+		uint count = RefiiHostGetPresentations(null, 0, null, 0);
 		if (count == 0)
 		{
 			return new List<Presentation>();
@@ -1238,7 +1367,7 @@ public static partial class HostBridge
 		}
 		uint[] words = _presentationWords;
 		byte[] names = _presentationNames;
-		uint written = LegacyBridge.GetPresentations(
+		uint written = RefiiHostGetPresentations(
 			words, (uint)neededWords, names, (uint)neededNames);
 
 		int usable = (int)Math.Min(written, (uint)(neededWords / 5));
@@ -1259,16 +1388,11 @@ public static partial class HostBridge
 			}
 
 			live.Add(new Presentation(
-				words[i * 5], words[i * 5 + 1], name, words[i * 5 + 3], words[i * 5 + 4]));
+				words[i * 5], words[i * 5 + 1], name, words[i * 5 + 3], (int)words[i * 5 + 4] - 1));
 		}
 
 		return live;
 	}
-
-	/// <summary>The four-argument form, for callers that only want the screen state.</summary>
-	public static bool TryGetFrontEnd(
-		out FrontEndScreen screen, out uint state, out bool canPressA, out uint cursor) =>
-		TryGetFrontEnd(out screen, out state, out canPressA, out cursor, out _, out _);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetWorldSprites(
@@ -1276,8 +1400,25 @@ public static partial class HostBridge
 		[Out] byte[] text, uint textCapacity, uint maxIcons);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetWorldIcons(
-		out uint flags, [Out] uint[] types, [Out] uint[] entities, uint maxIcons);
+	private static extern uint RefiiHostGetPresentations(
+		uint[]? outWords, uint wordCapacity, byte[]? outNames, uint nameCapacity);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostPresentationsGeneration();
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostStatedScreen();
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostStatedValue(uint key);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetHudSprites(uint[] outOwnerWords, float[] outOwnerValues, uint maxOwners,
+		uint[] outSpriteWords, float[] outSpriteValues, uint maxSprites, out uint outSerial);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetPartnerCameraAlphas(
+		uint[] outEntities, float[] outAlphas, uint capacity, out uint outSerial);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHudMeters([Out] uint[]? hashes, [Out] float[]? values, uint capacity);
@@ -1537,57 +1678,54 @@ public static partial class HostBridge
 	/// Reads the screen manager whole: the current screen and every presentation it owns.
 	/// Null when there is no screen manager, which is the case before the game starts.
 	/// </summary>
+	/// <summary>
+	/// The screen the guest's screen setter says is up and the screen each live presentation was
+	/// loaded for, as the guest states them. Null outside the game.
+	/// </summary>
 	/// <remarks>
-	/// Cached on the words: this is asked several times a frame (`OwnedScreenId`,
-	/// `PresentationFor`, the book set) and the map changes only when a screen is constructed.
-	/// The guest is still read every call; only the rebuild is skipped, and only when all 36
-	/// words match the ones the cached answer was built from.
+	/// Asked several times a frame; rebuilt only when the stated list's generation moves.
 	/// </remarks>
 	public static InGameScreens? GetInGameScreens()
 	{
-		uint[] words = _screenWords ??= new uint[36];
-		if (LegacyBridge is null || LegacyBridge.GetInGameScreen(words) == 0)
+		if (TryGetAbiVersion() is null || !IsInGame)
 		{
 			_screenCache = null;
-			_screenWordsSeen = null;
 			return null;
 		}
 
-		if (_screenWordsSeen is { } seen &&
-			System.MemoryExtensions.SequenceEqual<uint>(words, seen))
+		uint generation = PresentationsGeneration();
+		if (_screenCache is { } cached && generation == _screenGeneration)
 		{
-			return _screenCache;
+			return cached;
 		}
 
 		var owned = new System.Collections.Generic.Dictionary<uint, int>();
-		for (int id = 0; id < 30; ++id)
+		foreach (Presentation p in GetPresentations())
 		{
-			// A slot is null until that screen has been constructed, and most stay null for a
-			// whole session — only the screens the player actually opens are ever built.
-			uint presentation = words[4 + id];
-			if (presentation != 0)
+			if (p.Screen >= 0 && (_screenOnPeer == 0u || (uint)p.Screen != _screenOnPeer))
 			{
-				owned[presentation] = id;
+				owned[p.Address] = p.Screen;
 			}
 		}
 
-		if (words[35] != 0)
+		uint stated = RefiiHostStatedScreen();
+		if (_screenOnPeer != 0u && stated == _screenOnPeer)
 		{
-			owned[words[35]] = (int)words[34];
+			stated = NoStatedScreen;
 		}
 
-		var built = new InGameScreens((InGameScreen)words[3], owned);
-		_screenWordsSeen ??= new uint[36];
-		System.Array.Copy(words, _screenWordsSeen, words.Length);
+		var built = new InGameScreens(
+			stated == NoStatedScreen ? InGameScreen.None : (InGameScreen)stated, owned);
+		_screenGeneration = generation;
 		_screenCache = built;
 		return built;
 	}
 
-	[System.ThreadStatic]
-	private static uint[]? _screenWords;
+	/// <summary>What <c>RefiiHostStatedScreen</c> answers when the guest says no screen is up.</summary>
+	private const uint NoStatedScreen = 0xFFFFFFFFu;
 
 	[System.ThreadStatic]
-	private static uint[]? _screenWordsSeen;
+	private static uint _screenGeneration;
 
 	[System.ThreadStatic]
 	private static InGameScreens? _screenCache;

@@ -43,10 +43,12 @@ public class CoopLuaSaveSafeTests
 	{
 		("if shipped(entity, ...) then", "Targeted.IsHeroWithinInteractionDistance / IsEntityVisibleOnScreen: natives"),
 		("local target = shipped(...)", "ScriptFunction.GetPlayersTarget: a native"),
-		("local sleep_type = shipped(bed, ...)", "Bed.GetSleepType: a native"),
+		("local visible = shipped(...)", "SleepMenu.IsVisible: a native"),
+		("posted, message = shipped(kind, ...)", "MessageEvents.IsMessagePosted: a native"),
 		("local results = { shipped(hero, ...) }", "Player.RemoveHUDSuggestionOfType: a native"),
 		("shipped(other, ...)", "Player.RemoveHUDSuggestionOfType: a native"),
 		("local result = shipped(...)", "BehaviourDogVariables.Reload: dog init, never yields"),
+		("local flagged = shipped(building, ...)", "Building.CheckIfBuyerIsStandingInBuilding: a native (its definition's bool)"),
 		("local module = shipped(name, ...)", "QuestManager.LoadQuestModule: require, never yields"),
 		("shipped(entity, C.CombatAcc[1][field], ...)", "Player.Set*Combat*: natives"),
 		("return shipped(one, b, ...) and shipped(two, b, ...)", "distance natives"),
@@ -196,6 +198,52 @@ public class CoopLuaSaveSafeTests
 		AssertThat(stale.Length == 0).OverrideFailureMessage("stale allowlist entries:\n" + string.Join("\n", stale)).IsTrue();
 	}
 
+	/// <summary>
+	/// NOTHING OF OURS ON A SAVED STACK (the save contract, issue #120). Work after a call that may yield
+	/// runs from a return hook (C.Scoped), never from a frame of ours: every scope runner and every
+	/// side-effect `after` goes through C.Scoped. C.Call1 / C.Wait1 frames remain only where an `after`
+	/// changes the results or a wait is ours — the consent and the joiner's questions, listed here, open
+	/// for a design that waits in the shipped code (SAVE2 NOTES) — and in the main-thread / behaviour
+	/// sites a save never holds (PrepareToRun, the trader's behaviour update).
+	/// </summary>
+	[TestCase]
+	public void SideEffectAftersRunFromTheReturnHookNotAFrame()
+	{
+		string core = ConstText("Source");
+		foreach (string after in new[] { "FlagLeave", "ScopeLeave", "JobLeave", "TakeItemsAfter", "ReviveScars", "FormationsAfter",
+			"SexHeroLeave", "CutsceneReleased", "GuardsAttack", "SignAdded", "JoinerUseAdded" })
+		{
+			AssertThat(core.Contains("C.Call1(C." + after, StringComparison.Ordinal)).OverrideFailureMessage(after + " runs from a frame").IsFalse();
+			AssertThat(core.Contains("C.Scoped(C." + after, StringComparison.Ordinal)).OverrideFailureMessage(after + " not through C.Scoped").IsTrue();
+		}
+
+		string[] remaining = System.Text.RegularExpressions.Regex.Matches(core, @"C\.Call1\(C\.(\w+)")
+			.Select(m => m.Groups[1].Value).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+		// What is left never runs on a thread a save holds: CrierAfter a PrepareToRun's (fn never yields), the
+		// joiner's own route threads (JoinerRenameAfter; C.RouteRun's threads live in RefiiCoop only), the
+		// trader's behaviour update (a behaviour's co_update is never saved: aibase.lua:125 GetSaveTable skips
+		// threads), and the route's generic question (RouteUnpack: no routed function is a question any more,
+		// the questions travel at their box).
+		AssertThat(remaining).ContainsExactly("CrierAfter", "JoinerRenameAfter", "RouteUnpack", "RouteUnpack", "TraderStep",
+			"TraderYield");
+		AssertThat(core.Contains("debug.sethook(co, C.ScopeHook, \"cr\")", StringComparison.Ordinal)).IsTrue();
+		// The sleep question waits in the shipped menu loop (SleepMenu.IsVisible), not in a frame.
+		AssertThat(core.Contains("C.Wrap(\"SleepMenu\", \"IsVisible\", \"Consent\"", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.Call1(C.SleepTypeAfter", StringComparison.Ordinal)).IsFalse();
+		// The sex question waits in the shipped confirm box's wait, the joiner's questions at their box.
+		AssertThat(core.Contains("C.WithFlag(\"sex_consent\"", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.Wrap(\"MessageEvents\", \"IsMessagePosted\", \"Bus\"", StringComparison.Ordinal)).IsTrue();
+		foreach (string ask in new[] { "GUI.AskYesNoQuestion", "GUI.AskSetQuestPrimaryQuestion", "GUI.AskForAmount", "GUI.ShowMenuBox",
+			"GUI.ShowMenuBoxNoCancel" })
+		{
+			AssertThat(core.Contains("[\"" + ask + "\"] = { mode = \"q\"", StringComparison.Ordinal))
+				.OverrideFailureMessage(ask + " still waits in a frame of ours").IsFalse();
+			AssertThat(core.Contains("ask = \"" + ask + "\"", StringComparison.Ordinal)).OverrideFailureMessage(ask + " has no box").IsTrue();
+		}
+		// A job sign's own thread runs no scope of ours at all.
+		AssertThat(core.Contains("if type(sign) == \"table\" and sign.custom_update == co then", StringComparison.Ordinal)).IsTrue();
+	}
+
 	[TestCase]
 	public void TheCoroutineScopeIsOneTableAndItIsSaved()
 	{
@@ -203,15 +251,58 @@ public class CoopLuaSaveSafeTests
 
 		// One per-coroutine record, no weak per-coroutine tables beside it.
 		AssertThat(core.Contains("C.CoState = C.CoState or setmetatable({}, { __mode = \"k\" })", StringComparison.Ordinal)).IsTrue();
-		AssertThat(core.Split("__mode = \"k\"").Length - 1).IsEqual(1);
+		// ... and beside it the return-hook watches (C.Scoped) and the index of threads with a joiner's action
+		// out (C.Acts, whose state is the record's `act`), the only other ones.
+		AssertThat(core.Contains("C.Watches = C.Watches or setmetatable({}, { __mode = \"k\" })", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.Acts = C.Acts or setmetatable({}, { __mode = \"k\" })", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Split("__mode = \"k\"").Length - 1).IsEqual(3);
 
 		// Saved with the game: the threads the shipped save reaches, restored on load.
-		AssertThat(core.Contains("t.RefiiCoop = { Version = 1, Threads = threads }", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("t.RefiiCoop = { Version = 1, Threads = threads, Watches = watches }", StringComparison.Ordinal)).IsTrue();
 		AssertThat(core.Contains("C.CoState[co] = record", StringComparison.Ordinal)).IsTrue();
 
 		// The trampolines are frozen text too (a test elsewhere already reads them).
 		AssertThat(core.Contains("C.Call1 = C.Permanent(function(after, state, fn, ...) return after(state, fn(...)) end, \"Call1\")",
 			StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
+	public void AJobSignsWorkerIsItsThreadsRecordNotAFieldOfTheSign()
+	{
+		string core = ConstText("Source");
+
+		// A sign is a quest object the game saves: nothing of ours is assigned to it or read from it.
+		AssertThat(core.Contains("sign.RefiiWorker", StringComparison.Ordinal)).IsFalse();
+		AssertThat(core.Contains("local thread = type(sign.custom_update) == \"thread\" and sign.custom_update or nil", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.CoSet(thread, \"worker\", theirs and not mine and partner or nil)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("Refii._job_worker(C.CoGet(thread, \"worker\") ~= nil and partner ~= nil and 2 or 1)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("return partner ~= nil and C.CoGet(thread, \"worker\") or hero", StringComparison.Ordinal)).IsTrue();
+		// An earlier build's key on a sign loaded from its save leaves it.
+		AssertThat(core.Contains("rawset(sign, \"RefiiWorker\", nil)", StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
+	public void OnlyOnePlayerWorksAJobAndTheWaitingSignsBoxIsItsAskers()
+	{
+		string core = ConstText("Source");
+
+		// While another sign's job runs, a waiting sign answers the hero working it and tells the other one.
+		AssertThat(core.Contains("local working = type(running.custom_update) == \"thread\" and C.CoGet(running.custom_update, \"worker\") or nil", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("return working or hero", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.JobBusy(sign, working ~= nil and 1 or 2)", StringComparison.Ordinal)).IsTrue();
+		// The running sign tells the hero who is not its worker.
+		AssertThat(core.Contains("C.JobBusy(running, working ~= nil and 1 or 2)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("function C.JobBusyTick()", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("\"{REFII_F2_COOP_JOB_BUSY}\"", StringComparison.Ordinal)).IsTrue();
+		AssertThat(Refii.Text.Engine_OwnWords.Say("REFII_F2_COOP_JOB_BUSY").Length > 0).IsTrue();
+		// An online joiner is offered no job and told so at their use of a job sign.
+		AssertThat(core.Contains("local theirs = partner ~= nil and not C.RouteRemote(2) and Targeting.GetTarget(partner) == sign.Entity", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Split("C.JoinerCommand(\"Refii.notice\", \"\", \"{REFII_F2_COOP_JOB_JOINER}\", 5)").Length - 1).IsEqual(2);
+		AssertThat(Refii.Text.Engine_OwnWords.Say("REFII_F2_COOP_JOB_JOINER").Length > 0).IsTrue();
+		// The acceptance box is player two's only while player two alone targets the sign; nothing is kept on the sign.
+		AssertThat(core.Contains("C.JobAsked(sign, theirs and not mine)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("Refii._job_asker(2)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("sign.Refii", StringComparison.Ordinal)).IsFalse();
 	}
 
 	private static int LineOf(string text, string needle)
@@ -222,9 +313,10 @@ public class CoopLuaSaveSafeTests
 
 	/// <summary>
 	/// The chunk compiled with the game's compiler and its debug info. Null with an empty reason
-	/// when no compiler is reachable; null with the reason when the text does not compile.
+	/// only outside a Linux source tree (a packaged run); null with the reason when the text does
+	/// not compile or a source tree holds no compiler.
 	/// </summary>
-	private static byte[]? Compile(string lua, string name, out string why)
+	internal static byte[]? Compile(string lua, string name, out string why)
 	{
 		why = string.Empty;
 		if (Refii.Lua.Engine_LuaDecompiler.TryCompile(lua, name, false, out byte[] chunk, out string error))
@@ -252,6 +344,9 @@ public class CoopLuaSaveSafeTests
 			: null;
 		if (tool == null)
 		{
+			// A source tree on Linux always has the compiler (the native build makes it): its absence
+			// is a broken check, never a pass.
+			why = $"no game compiler in this source tree ({Path.Combine(builds, "*", "tools", "refii-luac32")})";
 			return null;
 		}
 
@@ -307,7 +402,8 @@ internal readonly record struct LuaCall(string Callee, bool Tail, int Line)
 {
 	private static readonly HashSet<string> Runners = new(StringComparer.Ordinal)
 	{
-		"C.Call1", "C.Wait1", "C.RunAs", "C.RunScoped", "C.RunResolved", "C.RunNear", "C.RunJob", "C.WithFlag",
+		"C.Call1", "C.Wait1", "C.RunAs", "C.RunAsPlayer", "RunAsOf", "C.RunScoped", "C.RunResolved", "C.RunNear", "C.RunJob",
+		"C.WithFlag", "C.Scoped",
 	};
 
 	/// <summary>A callee that can reach yielding code.</summary>

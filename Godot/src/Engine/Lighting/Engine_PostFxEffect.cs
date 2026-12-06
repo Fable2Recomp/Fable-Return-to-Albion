@@ -88,6 +88,12 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private static readonly Engine_PostFxEffect?[] _publishers = new Engine_PostFxEffect?[2];
 
+    /// <summary>Built for a split camera (GameSplitView); the window camera's chain claims no slot while split.</summary>
+    public bool SplitCamera { get; set; }
+
+    /// <summary>Whether this chain holds its view's slot (the exposure global, its layers' snapshots) now: the debug channel's per-view owner read.</summary>
+    public bool HoldsViewSlot => View is >= 0 and < 2 && ReferenceEquals(System.Threading.Volatile.Read(ref _publishers[View]), this);
+
     // D3D12 / Intel Arc DXIL warning: never bind an uninitialized `new Texture2Drd()` (`TextureRdRid == default`)
     // to a global shader parameter. Shaders sample `fable_exposure_tex` before PostFX runs its first pass;
     // a null RID creates an unbound SRV descriptor on D3D12.
@@ -388,6 +394,12 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private bool _shaftHistoryValid;
 
+    /// <summary>
+    /// The frame (Engine.GetFramesDrawn) this effect last marched its shafts, or -1. A view that was not
+    /// drawn in between (the window under a split screen, a half under a shared one) has no previous frame:
+    /// its history is the picture from before the gap, under the camera it had then.
+    /// </summary>
+    private long _shaftFrame = -1;
     private Vector3 _prevShaftCamOrigin;
 
     private Vector3 _prevShaftForward;
@@ -441,6 +453,61 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private int _historyResetSeen;
 
+    /// <summary>
+    /// ONE SCREEN'S TONE HISTORY ACROSS A CO-OP SPLIT OR MERGE. The title has one tone history for its one
+    /// screen; each co-op view's chain keeps its own. A view that starts drawing again continues the picture
+    /// of the view it replaces (the halves the window's at a split, the window player one's half at a merge
+    /// or when player two leaves), so it takes that chain's state and histogram instead of its own stale
+    /// ones or a snap to its first frame: under a theme holding its exposure (EXPOSURE_SPEED 0, the caves)
+    /// every view keeps the level the room took at its load, and the brightness does not step.
+    /// Main thread; the copy runs on the render thread ahead of the frame and of any release queued after
+    /// it (GameSplitView asks before it frees the halves).
+    /// </summary>
+    public static void Continue(Camera3D? from, Camera3D? to)
+    {
+        if (Of(from) is not { } source || Of(to) is not { } target || ReferenceEquals(source, target))
+        {
+            return;
+        }
+
+        RenderingServer.CallOnRenderThread(Callable.From(() => target.TakeStateOf(source)));
+    }
+
+    private static Engine_PostFxEffect? Of(Camera3D? camera)
+    {
+        if (camera is null || !GodotObject.IsInstanceValid(camera) ||
+            camera.Compositor is not { } compositor || !GodotObject.IsInstanceValid(compositor))
+        {
+            return null;
+        }
+
+        foreach (CompositorEffect effect in compositor.CompositorEffects)
+        {
+            if (effect is Engine_PostFxEffect postFx)
+            {
+                return postFx;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Render thread: this chain's state and histogram become <paramref name="source"/>'s.</summary>
+    private void TakeStateOf(Engine_PostFxEffect source)
+    {
+        if (_disposed || !_ready || _rd is null || !ReferenceEquals(_rd, source._rd) || source._firstFrame ||
+            !_stateBuffer.IsValid || !source._stateBuffer.IsValid ||
+            !_histogramBuffer.IsValid || !source._histogramBuffer.IsValid)
+        {
+            return;
+        }
+
+        _rd.BufferCopy(source._stateBuffer, _stateBuffer, 0u, 0u, (uint)Engine_PostFxState.ToneBytes);
+        _rd.BufferCopy(source._histogramBuffer, _histogramBuffer, 0u, 0u, (uint)HistogramBytes);
+        _firstFrame = false;
+        _histogramValid = source._histogramValid;
+        _historyResetSeen = source._historyResetSeen;
+    }
     private bool _histogramValid;
 
     private bool _measuredAny;

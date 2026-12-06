@@ -304,8 +304,9 @@ public partial class Engine_EntityHighlightLayer : Node
     }
 
     /// <summary>
-    /// View 0's: hosts this instance on player one's view and builds view 1's while the screen is
-    /// split; back on the window, and view 1's freed, when it rejoins.
+    /// View 0's: builds view 1's while the two views are open (Engine_Views.Open) and frees it when they
+    /// close; hosts this instance on player one's view while they are drawn and on the window while it
+    /// draws, so a split or rejoin re-hosts and builds nothing.
     /// </summary>
     private void FollowViews()
     {
@@ -314,11 +315,11 @@ public partial class Engine_EntityHighlightLayer : Node
             return;
         }
 
-        if (Refii.Core.Engine_Views.Split &&
+        if (Refii.Core.Engine_Views.Open &&
             Refii.Core.Engine_Views.FirstViewport is { } first && GodotObject.IsInstanceValid(first) &&
             Refii.Core.Engine_Views.SecondViewport is { } second && GodotObject.IsInstanceValid(second))
         {
-            _host = first;
+            _host = Refii.Core.Engine_Views.Split ? first : _windowHost;
             if (_second is null || !GodotObject.IsInstanceValid(_second))
             {
                 _second = new Engine_EntityHighlightLayer
@@ -500,7 +501,7 @@ public partial class Engine_EntityHighlightLayer : Node
         Array.Clear(_targets, 0, Slots);
         bool hasSkinnedTarget = false;
         bool active = _enabled && (Refii.Lighting.Engine_PostFxRoute.LayersReachScreen || FallbackComposites) &&
-            Gather(main, main.GlobalPosition, _targets, out hasSkinnedTarget);
+            Gather(_view, main, main.GlobalPosition, _targets, out hasSkinnedTarget);
         if (!active)
         {
             _wasActive = false;
@@ -653,10 +654,12 @@ public partial class Engine_EntityHighlightLayer : Node
     private static float Quantise(float v) => MathF.Round(Math.Clamp(v, 0f, 1f) * 255f) / 255f;
 
     /// <summary>Each lit slot's colour, alpha and world box, for this frame's camera. False
-    /// when no slot is lit or visible inside the camera frustum.</summary>
-    private static bool Gather(Camera3D? cam, Vector3 camera, Target[] targets, out bool hasSkinnedTarget)
+    /// when no slot is lit or visible inside the camera frustum. Split, a view gathers only its own
+    /// player's targets (<see cref="Engine_EntityHighlight.DrawnInView"/>).</summary>
+    private static bool Gather(int view, Camera3D? cam, Vector3 camera, Target[] targets, out bool hasSkinnedTarget)
     {
         bool any = false;
+        bool split = Refii.Core.Engine_Views.Split;
         hasSkinnedTarget = false;
         Transform3D invView = cam is not null ? cam.GlobalTransform.AffineInverse() : Transform3D.Identity;
         Projection proj = cam is not null ? cam.GetCameraProjection() : default;
@@ -668,6 +671,8 @@ public partial class Engine_EntityHighlightLayer : Node
         {
             Engine_EntityHighlight.Lit lit = ActiveScratch[i];
             if (lit.Slot < 1 || lit.Slot > Slots ||
+                split && lit.Entity != 0u &&
+                !Engine_EntityHighlight.DrawnInView(view, split, Refii.Core.Engine_TitleGame.Active.TargetedBy(lit.Entity)) ||
                 !TryBounds(lit.Node, out Aabb box, out bool skinned) ||
                 (cam is not null && !IsBoxVisibleInFrustum(invView, proj, near, far, box)))
             {

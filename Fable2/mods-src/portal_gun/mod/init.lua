@@ -203,16 +203,27 @@ local function placement(from, dir, moving)
 	return at, normal, up
 end
 
+-- A shot godot/portal_gun.gd took for a portal (a trigger's, a click's or a tap's; a shot with Y let go and no
+-- trigger is never asked here, and says so there).
 function P.fire(i, x, y, z, dx, dy, dz)
 	local dir = unit({ dx, dy, dz })
 	if dir == nil or (i ~= 1 and i ~= 2) then
 		return
 	end
+	Refii.log(string.format("portal_gun: player %d's shot went off: taken for a portal", P.Player))
 	sound_on(SOUNDS.launch[i], Refii.player_hero(P.Player))
 	local at, normal, up = placement({ x, y, z }, dir, i)
+	local colour = i == 1 and "blue" or "orange"
 	if at == nil then
+		if normal ~= nil then
+			Refii.log(string.format("portal_gun: player %d's %s shot met a surface at %.1f %.1f %.1f with no room to open",
+				P.Player, colour, normal[1], normal[2], normal[3]))
+		else
+			Refii.log(string.format("portal_gun: player %d's %s shot met nothing within %d m", P.Player, colour, RANGE))
+		end
 		return fail(i, normal)
 	end
+	Refii.log(string.format("portal_gun: player %d's %s portal opened at %.1f %.1f %.1f", P.Player, colour, at[1], at[2], at[3]))
 	P.Portals[i] = { at = add(at, normal, GAP), normal = normal, up = up, right = unit(cross(up, normal)) }
 	publish(i)
 	report(i, at, true)
@@ -271,9 +282,11 @@ local function way_out(p)
 end
 
 -- G for player p: portal mode on the gun that player's hero has, or off again. While it is on it is
--- p's alone, and the other player's G does nothing.
+-- p's alone: the other player's G is refused, and that player is told so in their own view.
 function P.toggle(p)
 	if P.On and p ~= P.Player then
+		Refii.notice("{PORTAL_GUN_MOD_NAME}", Refii.text("PORTAL_GUN_TAKEN"), 0, p)
+		Refii.log("portal_gun: player " .. tostring(p) .. "'s toggle refused: player " .. tostring(P.Player) .. " has portal mode")
 		return
 	end
 	local hero = Refii.player_hero(p)
@@ -290,6 +303,10 @@ function P.toggle(p)
 	Refii.publish("portal_gun.player", p)
 	Refii.publish("portal_gun.mode", P.On and 1 or 0)
 	P.Looked = LOOK_EVERY
+	-- The camera follows the mode at once (camera.lua states it through the camera API).
+	if PortalCamera ~= nil and PortalCamera.State ~= nil then
+		PortalCamera.State()
+	end
 end
 
 -- The hero's ranged weapon as an entity: it stands close by, on the back or in the hands.
@@ -307,6 +324,8 @@ local function find_weapon(hero)
 	return 0
 end
 
+-- Every shot of the portal player's gun is cancelled here; godot/portal_gun.gd decides whether it is a portal's
+-- (its fire signal), and P.fire says "taken" for those only.
 Refii.on("ranged_shot", function(e)
 	if e.player ~= P.Player or not P.On then
 		return

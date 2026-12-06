@@ -10,6 +10,7 @@ its own.
 - [Hashes](#hashes)
 - [Both players, always](#both-players-always)
   - [Which hero?](#which-hero)
+  - [Who may change a hero](#who-may-change-a-hero)
 - [The player store](#the-player-store)
   - [Typed values: texts and hashes](#typed-values-texts-and-hashes)
 - [Replicas and relayed events](#replicas-and-relayed-events)
@@ -112,13 +113,49 @@ host's hits reach the joiner's looks. No mod keeps a co-op channel of its own.
 - `world_here()` is true where the shared world runs — the AI, every hit's outcome, the NPCs:
   alone, in local co-op, and on an online host. Make world effects only there.
 - `Refii.coop_mode()`: 0 alone, 1 local co-op (split or shared screen), 2 online hosting,
-  3 online joined. `Refii.split_screen()` is true on split screen.
+  3 online joined. `Refii.split_screen()` is the guest's answer (split screen wanted and player
+  two's camera built); `Refii.camera_split()` is whether Godot draws two views now. They differ
+  while hybrid swaps and before player two's camera stands: place anything per view by
+  `camera_split` / `camera_view(p)`.
 - `Refii.local_hero()` is this machine's hero: player two's on an online joiner, player one's on
   a host or alone, and in local co-op the hero of whoever owns the open menus. Name a player
   (`Refii.player_hero(p)`) when the answer must not follow the menus. In Godot, `hero(1)` is the
-  HOST's hero on both machines; this machine's hero is `local_hero()`.
+  HOST's hero on both machines; this machine's hero is `local_hero()`. In an event handler use the
+  event's player (`e.player`, `e.victim_player`, `hero(e.victim_player)`), never `local_hero()`.
+- `Refii.partner()` (Godot `partner()`) is player two's standing: `present`, `hero`, `is_hero` (a hero
+  they brought) or `henchman` (the plain henchman, the 360's partner rules), `online`, `here`; the
+  `partner_changed` event follows each change (a join is `present` rising). `Refii.can_travel(p)` and
+  `Refii.can_select_quest(p)` answer the host-only rules (player one only fast-travels, player one only
+  chooses the primary quest), so a mod shows the right refusal. The `item_rule` event says where the
+  co-op item rule put an add (a story item to player one, a unique item's copy); `received_card`
+  names the received-item card's holder.
 - Use `Refii.player_dog(p)`, never the game's `GetDog()`: inside player two's dog's own AI and
   item use, `GetDog()` answers that dog.
+
+### Who may change a hero
+
+`give_gold`, `add_item`, `set_health`, `modify_health`, `give_experience`, `spend_experience` and
+`modify_renown` / `_morality` / `_purity` change the hero on the machine that calls them. Alone, in
+local co-op and on an online host that is the hero itself. On an online joiner:
+
+- a write to player one's hero (the host's, replicated here) is refused: the call answers false (0
+  added) and the log says why once;
+- gold, renown, morality, purity and `give_experience` are **host only**: the game's own writers change
+  them only on the session host, so on a joiner they are refused (false, one log line) for either hero —
+  make them on the host (`world_here()`), or ask the host with `send_to_partner`;
+- a joiner builds no Health component: `set_health` / `modify_health` answer false there, for both
+  heroes — change health on the host. `health` of the joiner's OWN hero (`player_hero(2)`) answers the
+  current and maximum the host states to the joiner's HUD (whole numbers, as the game sends them; nil
+  until the first statement); `health` of player one's hero is nil there;
+- `spend_experience` and `add_item` change the joiner's own hero (its own pools and inventory; the co-op
+  kit carries the inventory);
+- `gold` of player one's hero answers nothing on a joiner (the host's purse is not kept there); the
+  joiner's own purse reads right.
+
+`add_item` to a hero keeps the co-op item rules while player two plays a hero they brought: a
+story item goes to player one's hero (on a joiner it is refused: player one's hero is the host's), and
+a unique item (a legendary weapon, any Rating-5 item) gives the other hero their own copy. On a host
+an add to the online joiner's hero reaches the joiner's own hero.
 
 ## The player store
 
@@ -141,6 +178,14 @@ store, never in a mod's own array. One store serves all three surfaces:
   as the hero's. It is written beside the save the game has just written that hero into — player
   one's main save, a local player two's own save, an online joiner's own save on the joiner's
   machine — and read back when the game loads the hero. A value nobody saved is a session value.
+- **A New Game starts player one clean.** Player one's saved values are emptied at the front end's
+  New Game commit (never from a save's name), before the new hero loads. Player two leaving the
+  session (the game's partner mode dropping to none) empties player two's values here: they went
+  home with that hero. A mod that keeps levels or slots (quickslots, hotbar, abilities) reads them
+  again when the hero loads (`hero_ready`).
+- **`RefiiModSave` is player one's.** The world save's table (`save_set` / `save_get`, Lua's
+  `RefiiModSave.<key>`) is written with player one's save; player two's hero package never carries
+  it. Anything that belongs to one player goes in `player_save`.
 - **Where per-player work runs.** A refill, a timer or anything a mod does every tick for a player
   runs only where `player_here(player)` is true, so it runs once per session. Event handlers need
   no test: they read and write the store wherever the event fires.
@@ -168,6 +213,23 @@ text, so either reader reads it.
 ```lua
 Refii.player_save_hash(p, "my_mod.slot1", "0xce6b8e0f")
 local record = Refii.player_value_hash(p, "my_mod.slot1")   -- "0xce6b8e0f", or nil
+```
+
+## A player's achievements
+
+Achievements are per character: each hero earns its own, and every unlock also counts on the profile's
+total. The machine that plays a hero states its unlocks on the co-op channel (the player store, key
+`refii.achievements`, a session text the core writes — read it through these calls, never write it), so
+both machines answer the same for either player, the online partner's hero included.
+
+| Lua | Godot |
+|---|---|
+| `Refii.achievement_unlocked(p, id)` → bool · `Refii.achievements(p)` → `"id,id,…"` (ascending, `""` for none) · `Refii.character_id(p)` → `"…"` (`""` before the game bound one) | `achievement_unlocked(p, id)` → bool · `achievements(p)` → `int[]` · `character_id(p)` → `String` |
+
+```lua
+if Refii.achievement_unlocked(2, 23) then   -- player two's hero is a Hero of Many Faces
+  ...
+end
 ```
 
 ## Replicas and relayed events

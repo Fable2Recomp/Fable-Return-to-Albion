@@ -72,6 +72,14 @@ public class GameTitleInput
 	private readonly bool[] _holdNextPad = new bool[HeldPadSlots];
 
 	/// <summary>
+	/// Whether a menu or box holds the input of the local player on <paramref name="seat"/> (<see cref="ModPlayer"/>'s 1 or
+	/// 2): that player's mod claims and presses are suspended while it does (<c>ModInput.Withhold</c>, <c>Press</c>,
+	/// <c>WithheldKeys</c>), so the menu gets every button. Every seat while the world lacks the input, unless the title
+	/// says whose the menu is.
+	/// </summary>
+	public virtual bool MenuHolds(int seat) => !WorldHasInput;
+
+	/// <summary>
 	/// The guest has just been handed an empty pad (photo mode took the input): every button
 	/// still down stays hidden from it until released, so the hand-back is not a fresh press.
 	/// </summary>

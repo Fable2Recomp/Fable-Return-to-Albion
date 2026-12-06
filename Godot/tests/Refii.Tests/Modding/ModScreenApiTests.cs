@@ -224,7 +224,12 @@ public class ModScreenApiTests
 		AssertThat(map.Contains("!quest.Primary && Engine_UiMinimapPage.Place(info, Vector2.Zero, quest.ObjectiveEntity, extent)", StringComparison.Ordinal)).IsTrue();
 		AssertThat(map.Contains("said[\"quests\"] = quests;", StringComparison.Ordinal)).IsTrue();
 		string gd = File.ReadAllText(Path.Combine(root, "Fable2", "mods-src", "minimap", "godot", "minimap.gd"));
-		AssertThat(gd.Contains("for place in state.get(\"quests\", []):", StringComparison.Ordinal)).OverrideFailureMessage("the minimap mod draws the other quests").IsTrue();
+		AssertThat(gd.Contains("for place in m.state.get(\"quests\", []):", StringComparison.Ordinal)).OverrideFailureMessage("the minimap mod draws the other quests").IsTrue();
+		// One map per drawn view, each player's own: their view, their marks, their own camera's heading.
+		AssertThat(gd.Contains("var view: Rect2 = host.camera_view(p)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(gd.Contains("var key := \"minimap.%d.\" % who", StringComparison.Ordinal)).IsTrue();
+		AssertThat(gd.Contains("var pose: Dictionary = host.camera_pose(p)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(gd.Contains("get_camera_3d()", StringComparison.Ordinal)).OverrideFailureMessage("the minimap reads the window's camera").IsFalse();
 		AssertThat(gd.Contains("const OTHER_QUEST := Color(0.25, 0.68, 0.38)", StringComparison.Ordinal)).IsTrue();
 		foreach (string gone in new[] { "\"merchants\"", "state.quest", "\"quest_here\"" })
 		{

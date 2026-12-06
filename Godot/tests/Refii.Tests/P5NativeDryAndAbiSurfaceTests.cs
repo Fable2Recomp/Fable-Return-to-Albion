@@ -18,7 +18,7 @@ public sealed class P5NativeDryAndAbiSurfaceTests
     [TestCase]
     public void Abi255HeaderSizes_AndDeletedDuplicateCppFiles_AreEnforced()
     {
-        AssertThat(HostBridge.ExpectedAbiVersion).IsEqual(256);
+        AssertThat(HostBridge.ExpectedAbiVersion).IsEqual(283);
         AssertThat(Marshal.SizeOf<HostBridge.EntityFrameHeader>()).IsEqual(40);
 
         string root = RepoSourceHelper.RepoRoot;

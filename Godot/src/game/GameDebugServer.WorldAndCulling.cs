@@ -152,6 +152,8 @@ public partial class GameDebugServer
 	{
 		ReleaseHeldKey();
 		TickDebugIdleQuit();
+		ReleaseHeldMouse();
+		GameDebugJoypad.Tick();
 		if (_server is null)
 		{
 			return;
@@ -1517,7 +1519,8 @@ public partial class GameDebugServer
 				if (root.TryGetProperty("trace", out JsonElement ct) && ct.ValueKind == JsonValueKind.Number)
 				{
 					world?.BeginCameraTrace(ct.GetInt32());
-					return Ok(new Dictionary<string, object?> { ["tracing"] = world is not null });
+					Refii.Camera.Engine_CameraFeed.ArmGate();
+					return Ok(new Dictionary<string, object?> { ["tracing"] = world is not null, ["gateArmed"] = true });
 				}
 
 				// The camera, bodies and live effects share one timeline type (Engine_TickTimeline):
@@ -1550,6 +1553,14 @@ public partial class GameDebugServer
 					["marginTicks"] = Refii.Entities.Engine_DrawnFrame.Playhead.MarginTicks,
 					["latenessTicks"] = Refii.Entities.Engine_DrawnFrame.Playhead.LatenessTicks,
 					["cameraCarried"] = GameWorld.CarriedCameras,
+					["cameraShaped"] = GameWorld.ShapedCameras,
+					// THE C1 GATE: every block the guest's getter built beside the camera rebuilt from
+					// the statements at that point (Engine_CameraGate); the kept rows go to
+					// camera_gate.csv in the title's log folder. Armed with `trace` like the drawn trace.
+					["stated"] = Refii.Camera.Engine_CameraFeed.Report(Refii.Core.Engine_Title.Active.LogsDirectory),
+					// THE LOCAL CO-OP SCREEN: mode, drawn / told split, hybrid's state and swap, the tether as
+					// stated now (values 21 distance, 22 separation, 23 serial) and hybrid's last decision.
+					["coopScreen"] = GameSplitView.Report(),
 				});
 			}
 

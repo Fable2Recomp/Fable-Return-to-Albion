@@ -7,7 +7,9 @@ namespace Refii.Titles.Fable2;
 using Refii.Ui;
 
 /// <summary>
-/// THE WORLD MAP'S PROPERTIES: the properties of the player whose menus are open, each with its
+/// THE WORLD MAP'S PROPERTIES: the properties the player whose menus are open OWNS — as the guest's own
+/// calls state each hero's list (the purchases, the loader's per-record read, the sale's removal and the
+/// per-property setters; hooks/src/property_list_hooks.cpp, `Fable2Bridge.GetProperties`) — each with its
 /// condition, and Fable 3's repair from the map (its `REPAIR_RENT_REMINDER`: "You can repair houses
 /// via the map"). Fable 2 has no condition; the native side keeps Fable 3's
 /// (hooks/src/property_hooks.cpp, core/property_condition.h): rented homes lose 0.01 a rent drop,
@@ -22,6 +24,14 @@ using Refii.Ui;
 /// marry in: `GUI_MARRIAGE_PROPOSAL_NEED_HOUSE`, `sub_824C4658`; the household tick publishes each
 /// hero's home count as `refii.homes.<p>`) and, our Fable 2 touch, a wedding ring of the proposer's
 /// (<see cref="Rings"/>), given when the partner accepts; the marital home is then theirs together.
+///
+/// EVERY ROW IS THE ONE MENU TEMPLATE'S PLAIN ROW: a name, its details on its page (<see cref="FillPage"/>).
+/// A property is never ghosted — it is there to be read whether or not it needs repairing; A repairs one that
+/// does and does nothing on one that does not (no action, no identity: the screen menu commits nothing). Only
+/// Repair All with nothing to repair is ghosted, an action that is not available. The shared row view
+/// draws a label too long for its slot smaller (Engine_FrontEndMenuView.SetLabel), so a row whose label
+/// carried its condition and price drew smaller than its neighbours, and a ghosted one dark: the names alone
+/// keep the column one size, and the page states the condition, the bill and what A does.
 /// </remarks>
 public static class Engine_UiPropertySource
 {
@@ -81,6 +91,11 @@ public static class Engine_UiPropertySource
 
 	private const string Icon = @"Art\GUI\WheelIcons\icon_logbook.tga";
 
+	/// <summary>The sales page's title and body, which a Properties row's page writes into.</summary>
+	private const string SaleTitle = "SalesPage.Contents.PageTitle";
+
+	private const string SaleBody = "SalesPage.Contents.Description";
+
 	/// <summary>The last list read, by UID, for the confirm box and the notices.</summary>
 	private static readonly Dictionary<ulong, HostBridge.Property> _known = new();
 
@@ -89,28 +104,27 @@ public static class Engine_UiPropertySource
 		var rows = new List<Engine_UiMenuSources.Row>();
 		if (Fable2Bridge.GetPartnership() is { } partnership)
 		{
+			// Each row's label is its page's title (FillPage).
 			if (partnership < 2)
 			{
-				rows.Add(PartnerRow("propose", "Propose marriage to your partner"));
+				rows.Add(PartnerRow("propose", Refii.Mods.ModText.Word(MarriageTag)));
 			}
 
 			rows.Add(partnership switch
 			{
-				0 => PartnerRow("business", "Offer your partner a business partnership"),
-				1 => PartnerRow("end", "End your business partnership"),
-				_ => PartnerRow("divorce", "Divorce your partner"),
+				0 => PartnerRow("business", Say("REFII_F2_PROPERTY_BUSINESS")),
+				1 => PartnerRow("end", Say("REFII_F2_PROPERTY_END")),
+				_ => PartnerRow("divorce", Say("REFII_F2_PROPERTY_DIVORCE")),
 			});
 		}
 
 		List<HostBridge.Property> properties = Fable2Bridge.GetProperties(0);
 		int worn = 0;
-		int bill = 0;
 		foreach (HostBridge.Property property in properties)
 		{
 			if (property.Condition < 1f && property.RepairCost > 0)
 			{
 				++worn;
-				bill += property.RepairCost;
 			}
 		}
 
@@ -120,9 +134,7 @@ public static class Engine_UiPropertySource
 		{
 			rows.Add(new Engine_UiMenuSources.Row(
 				Name: RepairAllRow,
-				Label: worn == 0
-					? "Repair all — nothing needs repairing"
-					: $"Repair all {worn.ToString(CultureInfo.InvariantCulture)} {(worn == 1 ? "property" : "properties")} — {bill.ToString(CultureInfo.InvariantCulture)} gold",
+				Label: Say("REFII_F2_PROPERTY_REPAIR_ALL"),
 				Icon: Icon,
 				EventType: 0,
 				Id: 0u,
@@ -135,25 +147,16 @@ public static class Engine_UiPropertySource
 		foreach (HostBridge.Property property in properties)
 		{
 			_known[property.Uid] = property;
-			string name = Name(property);
-			bool decays = property.IsHome && property.IsRented;
-			string label = decays || property.Condition < 1f
-				? $"{name} — {Percent(property.Condition)} condition"
-				: name;
-			if (property.IsShared)
-			{
-				label += " — shared with your partner";
-			}
 			bool repairable = property.Condition < 1f && property.RepairCost > 0;
 			rows.Add(new Engine_UiMenuSources.Row(
 				Name: $"Property:{property.Uid:X16}",
-				Label: repairable ? $"{label} — Repair {property.RepairCost.ToString(CultureInfo.InvariantCulture)} gold" : label,
+				Label: Name(property),
 				Icon: Icon,
 				EventType: 0,
 				Id: 0u,
 				Rating: Engine_UiMenuConstants.EmptyRatingSlide,
 				Committable: repairable,
-				Ghosted: !repairable,
+				Ghosted: false,
 				Command: repairable ? RepairAction + property.Uid.ToString("X16", CultureInfo.InvariantCulture) : null));
 		}
 
@@ -176,7 +179,7 @@ public static class Engine_UiPropertySource
 		Engine_UiInventorySource.Strings is { } book && property.NameTag.Length != 0 &&
 		book.TryGetString(property.NameTag, out string resolved) && resolved.Length != 0
 			? resolved
-			: property.NameTag.Length != 0 ? property.NameTag : "A property";
+			: property.NameTag.Length != 0 ? property.NameTag : Say("REFII_F2_PROPERTY_A_PROPERTY");
 
 	/// <summary>The name of a property seen in the last list, for a notice.</summary>
 	public static string NameOf(ulong uid)
@@ -189,7 +192,7 @@ public static class Engine_UiPropertySource
 			}
 		}
 
-		return _known.TryGetValue(uid, out HostBridge.Property property) ? Name(property) : "one of your properties";
+		return _known.TryGetValue(uid, out HostBridge.Property property) ? Name(property) : Say("REFII_F2_PROPERTY_ONE_OF_YOURS");
 	}
 
 	private static string Percent(float condition) =>
@@ -223,7 +226,7 @@ public static class Engine_UiPropertySource
 		int cost = _known.TryGetValue(uid, out HostBridge.Property property) ? property.RepairCost : 0;
 		string uidText = uid.ToString("X16", CultureInfo.InvariantCulture);
 		Engine_UiHostBoxes.Ask(
-			$"Do you want to fully repair {NameOf(uid)}? It will cost {cost.ToString(CultureInfo.InvariantCulture)} gold.",
+			Say("REFII_F2_PROPERTY_REPAIR_ASK", NameOf(uid), cost),
 			() =>
 			{
 				if (CoopSession.IsClient)
@@ -270,8 +273,7 @@ public static class Engine_UiPropertySource
 		}
 
 		Engine_UiHostBoxes.Ask(
-			$"Do you want to fully repair all {worn.Count.ToString(CultureInfo.InvariantCulture)} of your properties? " +
-			$"It will cost {bill.ToString(CultureInfo.InvariantCulture)} gold. If you cannot pay it all, the cheapest are repaired first.",
+			Say("REFII_F2_PROPERTY_REPAIR_ALL_ASK", worn.Count, bill),
 			() =>
 			{
 				if (CoopSession.IsClient)
@@ -298,22 +300,22 @@ public static class Engine_UiPropertySource
 			case "propose":
 				if (RingOf(MenuPlayer()) is null)
 				{
-					Told?.Invoke("You need a wedding ring to propose.");
+					Told?.Invoke("REFII_F2_PROPERTY_NEED_RING");
 					break;
 				}
 
 				if (!EitherOwnsAHome())
 				{
-					Told?.Invoke("You need a home to marry in. One of you must own a house.");
+					Told?.Invoke("REFII_F2_PROPERTY_NEED_HOME");
 					break;
 				}
 
-				Engine_UiHostBoxes.Ask("Ask your partner to marry you? You will give them your ring if they accept.",
+				Engine_UiHostBoxes.Ask(Say("REFII_F2_PROPERTY_PROPOSE_ASK"),
 					() => AskPartner?.Invoke(ProposalKind), null, "partner:propose");
 				break;
 			case "business":
 				Engine_UiHostBoxes.Ask(
-					"Offer your partner a business partnership? You will share every property either of you buys from now on, and its rent.",
+					Say("REFII_F2_PROPERTY_BUSINESS_ASK"),
 					() => AskPartner?.Invoke(BusinessKind), null, "partner:business");
 				break;
 			case "divorce":
@@ -321,13 +323,13 @@ public static class Engine_UiPropertySource
 				bool divorce = verb == "divorce";
 				Engine_UiHostBoxes.Ask(
 					divorce
-						? "Divorce your partner? You will no longer share property."
-						: "End your business partnership? You will no longer share property.",
+						? Say("REFII_F2_PROPERTY_DIVORCE_ASK")
+						: Say("REFII_F2_PROPERTY_END_ASK"),
 					() =>
 					{
 						if (Fable2Bridge.SetPartnership(0))
 						{
-							Told?.Invoke(divorce ? "You are divorced." : "Your business partnership has ended.");
+							Told?.Invoke(divorce ? "REFII_F2_PROPERTY_DIVORCED" : "REFII_F2_PROPERTY_ENDED");
 						}
 					},
 					null,
@@ -347,12 +349,19 @@ public static class Engine_UiPropertySource
 
 	private const string Gold = "<gold_img>";
 
+	/// <summary>The game's own word for the Marriage row (Fable 2's marriage tutorial title).</summary>
+	private const string MarriageTag = "TEXT_TUTORIAL_MENU_MARRIAGE_NAME";
+
+	private static string Say(string key) => Refii.Text.Engine_OwnWords.Say(key);
+
+	private static string Say(string key, params object[] args) => Refii.Text.Engine_OwnWords.Say(key, args);
+
 	/// <summary>
 	/// THE WORLD MAP'S PAGE FOR A PROPERTIES ROW, on the map's Sales page (a title and one text block).
-	/// A property shows its sign — screen 28's own values and captions
-	/// (<see cref="Engine_UiRealEstatePage.Lines"/>) while its region is loaded and the pump has
-	/// sampled it, its ownership record otherwise — then Fable 3's condition, repair bill and the
-	/// partnership it is shared under. A partnership row says what it does. False for any other row.
+	/// A property shows its stated ownership record — its type, value, rent, bought-for price, marital or
+	/// rented-out state — then Fable 3's condition, repair bill and the partnership it is shared under. No
+	/// guest page states a building whose sign is not open, so nothing of screen 28's is sampled for it. A
+	/// partnership row says what it does. False for any other row.
 	/// </summary>
 	public static bool FillPage(
 		Dictionary<string, string> values, string? rowName, Refii.Text.Engine_BabelDatabase? strings)
@@ -361,24 +370,14 @@ public static class Engine_UiPropertySource
 		{
 			(string title, string body) = rowName[PartnerAction.Length..] switch
 			{
-				"propose" => ("Marriage",
-					"Marry your co-op partner. You need a wedding ring, which you give them when they accept, and a " +
-					"home of either of yours to marry in.<br><br>Your marital home becomes yours together, and from " +
-					"then on you share every property either of you buys: its rent and its sale are split half and half."),
-				"business" => ("Business Partnership",
-					"Go into business with your co-op partner. It costs nothing.<br><br>From then on you share every " +
-					"property either of you buys: its rent and its sale are split half and half. A partner who is " +
-					"away is paid their share when they return."),
-				"divorce" => ("Divorce",
-					"End your marriage to your co-op partner. You keep what you own, but no longer share what " +
-					"either of you buys from then on."),
-				"end" => ("End Partnership",
-					"End your business partnership. You keep what you own, but no longer share what either of you " +
-					"buys from then on."),
+				"propose" => (Refii.Mods.ModText.Word(MarriageTag), Say("REFII_F2_PROPERTY_PROPOSE_PAGE")),
+				"business" => (Say("REFII_F2_PROPERTY_BUSINESS"), Say("REFII_F2_PROPERTY_BUSINESS_PAGE")),
+				"divorce" => (Say("REFII_F2_PROPERTY_DIVORCE"), Say("REFII_F2_PROPERTY_DIVORCE_PAGE")),
+				"end" => (Say("REFII_F2_PROPERTY_END"), Say("REFII_F2_PROPERTY_END_PAGE")),
 				_ => (string.Empty, string.Empty),
 			};
-			values[Engine_UiQuestPages.SaleTitle] = title;
-			values[Engine_UiQuestPages.SaleBody] = body;
+			values[SaleTitle] = title;
+			values[SaleBody] = body;
 			return title.Length != 0;
 		}
 
@@ -392,9 +391,9 @@ public static class Engine_UiPropertySource
 				listed.Add($"{Name(each)} <s1>{Percent(each.Condition)}</s1> — {Gold}{each.RepairCost.ToString(CultureInfo.InvariantCulture)}");
 			}
 
-			values[Engine_UiQuestPages.SaleTitle] = "Repair All";
-			values[Engine_UiQuestPages.SaleBody] =
-				$"Total <s1>{Gold}{total.ToString(CultureInfo.InvariantCulture)}</s1> — press A to repair them all, cheapest first while your gold lasts.<br><br>" +
+			values[SaleTitle] = Say("REFII_F2_PROPERTY_REPAIR_ALL");
+			values[SaleBody] = listed.Count == 0 ? Say("REFII_F2_PROPERTY_NOTHING_TO_REPAIR") :
+				Say("REFII_F2_PROPERTY_REPAIR_ALL_PAGE", $"<s1>{Gold}{total.ToString(CultureInfo.InvariantCulture)}</s1>") + "<br><br>" +
 				string.Join("<br>", listed);
 			return true;
 		}
@@ -410,65 +409,57 @@ public static class Engine_UiPropertySource
 			return false;
 		}
 
-		var lines = new List<string>(20);
-		Fable2Bridge.RealEstate estate = Fable2Bridge.GetPropertyEstate(uid);
-		if (estate.Known)
+		var lines = new List<string>(12);
+		string type = property.IsHome ? Babel(strings, "GUI_SCREEN_REAL_ESTATE_BUILDING_TYPE_HOME") : string.Empty;
+		if (type.Length != 0)
 		{
-			lines.AddRange(Engine_UiRealEstatePage.Lines(estate, strings));
+			lines.Add(type);
 		}
-		else
-		{
-			string type = property.IsHome ? Babel(strings, "GUI_SCREEN_REAL_ESTATE_BUILDING_TYPE_HOME") : string.Empty;
-			if (type.Length != 0)
-			{
-				lines.Add(type);
-			}
 
-			lines.Add($"Value <s1>{Gold}{property.Value.ToString(CultureInfo.InvariantCulture)}</s1>");
-			if (property.IsRented || property.HasTenants)
-			{
-				lines.Add($"{Babel(strings, "GUI_RENT")} <s1>{Gold}{property.Income.ToString(CultureInfo.InvariantCulture)}</s1>");
-			}
+		lines.Add(Say("REFII_F2_PROPERTY_VALUE", $"<s1>{Gold}{property.Value.ToString(CultureInfo.InvariantCulture)}</s1>"));
+		if (property.IsRented || property.HasTenants)
+		{
+			lines.Add($"{Babel(strings, "GUI_RENT")} <s1>{Gold}{property.Income.ToString(CultureInfo.InvariantCulture)}</s1>");
 		}
 
 		if (property.BoughtFor > 0)
 		{
-			lines.Add($"Bought for <s1>{Gold}{property.BoughtFor.ToString(CultureInfo.InvariantCulture)}</s1>");
+			lines.Add(Say("REFII_F2_PROPERTY_BOUGHT_FOR", $"<s1>{Gold}{property.BoughtFor.ToString(CultureInfo.InvariantCulture)}</s1>"));
 		}
 
 		if (property.IsMarital)
 		{
-			lines.Add("Your marital home");
+			lines.Add(Say("REFII_F2_PROPERTY_MARITAL"));
 		}
 		else if (property.IsHome)
 		{
-			lines.Add(property.IsRented ? "Rented out" : "Not rented out");
+			lines.Add(Say(property.IsRented ? "REFII_F2_PROPERTY_RENTED" : "REFII_F2_PROPERTY_NOT_RENTED"));
 		}
 
 		if (property.IsShared)
 		{
-			lines.Add("Shared with your partner: its rent and sale are split half and half.");
+			lines.Add(Say("REFII_F2_PROPERTY_SHARED"));
 		}
 
 		bool decays = property.IsHome && property.IsRented;
 		if (decays || property.Condition < 1f)
 		{
-			lines.Add($"Condition <s1>{Percent(property.Condition)}</s1>");
+			lines.Add(Say("REFII_F2_PROPERTY_CONDITION", $"<s1>{Percent(property.Condition)}</s1>"));
 			if (property.Condition < 1f && property.RepairCost > 0)
 			{
-				lines.Add($"Full repair <s1>{Gold}{property.RepairCost.ToString(CultureInfo.InvariantCulture)}</s1> — press A to repair.");
+				lines.Add(Say("REFII_F2_PROPERTY_FULL_REPAIR", $"<s1>{Gold}{property.RepairCost.ToString(CultureInfo.InvariantCulture)}</s1>"));
 			}
 
 			if (decays)
 			{
 				lines.Add(property.Condition <= 0f
-					? "Your tenants have stopped paying rent until it is repaired."
-					: "Each rent collection wears it down; tenants stop paying at 0%.");
+					? Say("REFII_F2_PROPERTY_NO_RENT")
+					: Say("REFII_F2_PROPERTY_WEARS"));
 			}
 		}
 
-		values[Engine_UiQuestPages.SaleTitle] = Name(property);
-		values[Engine_UiQuestPages.SaleBody] = string.Join("<br><br>", lines);
+		values[SaleTitle] = Name(property);
+		values[SaleBody] = string.Join("<br><br>", lines);
 		return true;
 	}
 
@@ -479,10 +470,12 @@ public static class Engine_UiPropertySource
 		int repaired = (int)((packed >> 32) & 0xFFFFul);
 		uint spent = (uint)(packed & 0xFFFFFFFFul);
 		string done = repaired == 0
-			? "You don't have enough gold to repair any of your properties."
-			: $"Repaired {repaired.ToString(CultureInfo.InvariantCulture)} {(repaired == 1 ? "property" : "properties")} for {spent.ToString(CultureInfo.InvariantCulture)} gold.";
+			? Say("REFII_F2_PROPERTY_NO_GOLD_ANY")
+			: repaired == 1
+				? Say("REFII_F2_PROPERTY_REPAIRED_ONE", spent)
+				: Say("REFII_F2_PROPERTY_REPAIRED_MANY", repaired, spent);
 		return left > 0 && repaired > 0
-			? $"{done} You didn't have enough gold for the other {left.ToString(CultureInfo.InvariantCulture)}."
+			? done + " " + Say("REFII_F2_PROPERTY_NOT_ENOUGH_FOR_OTHERS", left)
 			: done;
 	}
 
@@ -500,12 +493,12 @@ public static class Engine_UiPropertySource
 	/// <summary>The words for a property notice (Fable 3's, where it has them).</summary>
 	public static string? Notice(int kind, ulong uid) => kind switch
 	{
-		0 => $"Your tenants in {NameOf(uid)} are refusing to pay rent because the house has fallen into disrepair. You can repair houses via the map.",
-		1 => $"{NameOf(uid)} has been fully repaired.",
-		2 => "You don't have enough gold to repair this house.",
-		4 => $"While you were away, your share of the rent and sales from your shared properties came to {uid.ToString(CultureInfo.InvariantCulture)} gold.",
-		5 => $"Half of the sale, {uid.ToString(CultureInfo.InvariantCulture)} gold, goes to your partner.",
-		6 => $"You and your partner now share {NameOf(uid)}.",
+		0 => Say("REFII_F2_PROPERTY_TENANTS_REFUSE", NameOf(uid)),
+		1 => Say("REFII_F2_PROPERTY_REPAIRED", NameOf(uid)),
+		2 => Say("REFII_F2_PROPERTY_NO_GOLD"),
+		4 => Say("REFII_F2_PROPERTY_AWAY_SHARE", uid),
+		5 => Say("REFII_F2_PROPERTY_SALE_HALF", uid),
+		6 => Say("REFII_F2_PROPERTY_NOW_SHARE", NameOf(uid)),
 		7 => RepairAllNotice(uid),
 		_ => null,
 	};

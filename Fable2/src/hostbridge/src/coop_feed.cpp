@@ -37,6 +37,43 @@ bool GuestJoinedSession(const uint8_t* base) {
            GuestByteAt(base, context + 54u) != 0u;
 }
 
+
+/// Are we hosting, and will we admit a joiner? `hosting \t joinable`.
+uint32_t Fable2NetHostState(char* out, uint32_t capacity) {
+    rex::memory::Memory* memory = SafeKernelMemory();
+    uint8_t* base = memory == nullptr ? nullptr : memory->virtual_membase();
+    if (base == nullptr) {
+        return 0;
+    }
+
+    const uint32_t context = NetContext(base);
+    if (context == 0u) {
+        return 0;
+    }
+
+    std::string row;
+    Field(row, GuestByteAt(base, context + kNetHostingByte) != 0u ? "1" : "0", '\t');
+    Field(row, GuestByteAt(base, context + kNetJoinableByte) != 0u ? "1" : "0", '\n');
+    return Emit(row, out, capacity);
+}
+
+/// Opens or closes our session to joiners — the byte `XboxLive.SetSessionJoinable` writes.
+int Fable2NetSetJoinable(int on) {
+    rex::memory::Memory* memory = SafeKernelMemory();
+    uint8_t* base = memory == nullptr ? nullptr : memory->virtual_membase();
+    if (base == nullptr) {
+        return 0;
+    }
+
+    const uint32_t context = NetContext(base);
+    if (context == 0u) {
+        return 0;
+    }
+
+    const uint8_t value = on != 0 ? 1u : 0u;
+    return StoreGuest(base, context + kNetJoinableByte, &value, sizeof(value)) ? 1 : 0;
+}
+
 }  // namespace refii::fable2::bridge
 #endif
 
@@ -50,38 +87,6 @@ uint32_t PlayerPadForKey(const uint8_t* base, uint32_t wanted) {
     return record == 0u ? 0xFFFFFFFFu : GuestWordAt(base, record + 0x28u);
 }
 
-/// The co-op screen's handler, off the same screen map the preview export walks, or 0 when screen
-/// 24 is not the current screen. `step` is the walk step that refused, for a once-per-cause log.
-static uint32_t CoopScreenHandler(uint8_t* base, int* step, uint32_t* detail) {
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-    const auto refuse = [&](int at, uint32_t why) {
-        *step = at;
-        *detail = why;
-        return 0u;
-    };
-
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    if (!plausible(gui) || read32(gui) != refii::guest::Address(0x82001610u)) return refuse(1, gui);
-    const uint32_t manager = read32(gui + 56u);
-    const uint32_t owner = read32(gui + 28u);
-    if (!plausible(manager) || !plausible(owner)) return refuse(2, manager);
-    if (refii::guest::ScreenIdToTu1(read32(manager + 4u)) != 24u) return refuse(3, read32(manager + 4u));
-
-    const uint32_t end_node = read32(owner + 72u);
-    if (!plausible(end_node)) return refuse(4, end_node);
-    uint32_t node = read32(end_node + 4u);
-    uint32_t handler = 0;
-    for (uint32_t walk = 0; walk < 64u && plausible(node) && node != end_node; ++walk) {
-        const uint32_t key = refii::guest::ScreenIdToTu1(read32(node + 12u));
-        if (key == 24u) { handler = read32(node + 16u); break; }
-        node = read32(node + (24u < key ? 0u : 8u));
-    }
-    if (!plausible(handler)) return refuse(5, handler);
-    *step = 0;
-    *detail = handler;
-    return handler;
-}
 
 }  // namespace
 
@@ -118,11 +123,18 @@ REFII_HOST_ABI_EXPORT int RefiiHostTakeExitRefused(void) { return refii_bridge_t
 REFII_HOST_ABI_EXPORT int RefiiHostGetExitWaiting(void) { return refii_bridge_exit_waiting(); }
 
 /// The things whose use prompt only player two sees this frame (player one's half hides them):
-/// each prompt's in-range test is run for both players (coop_hero_hooks.cpp). Returns the count.
+/// each prompt's in-range test is run for both players (coop_hero_hooks.cpp), and a targeted
+/// thing's "Interact" icon is its targeting players' (target_highlight.cpp). Returns the count.
 REFII_HOST_ABI_EXPORT int RefiiHostGetPlayerOneHiddenPrompts(uint32_t* out, int capacity) {
     return refii_bridge_prompts_one_hidden(out, capacity);
 }
 
+/// Who targets each thing, as lhECTargeted_SetTargetedByPlayer leaves it (target_highlight.cpp):
+/// (thing, mask) pairs, bit 0 player one, bit 1 player two, for each split view to keep its own
+/// player's targeting highlight. Returns the pairs written.
+REFII_HOST_ABI_EXPORT int RefiiHostGetTargetedBy(uint32_t* out_pairs, int capacity_pairs) {
+    return refii_bridge_targeted_by(out_pairs, capacity_pairs, 0);
+}
 /// Player two's own hold-to-use meter on split screen: the fraction 0..1, and whether they hold A.
 /// The guest keeps one, for player one; player two's is integrated at the guest's own rates and
 /// completes through the guest's own use (coop_hero_hooks.cpp).
@@ -157,8 +169,8 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetPlayerTwoPrompts(uint32_t* out, int capaci
     return refii_bridge_prompts_two(out, capacity);
 }
 
-/// THE CO-OP SCREEN'S STATE (screen 24) — see `CoopScreen` in hero_derived.h. Twenty-two words:
-/// known, session, online client, right signed in, accepted left/right, peer ready, flags
+/// THE CO-OP SCREEN'S STATE (screen 24) — see `CoopScreen` in hero_derived.h. Twenty words:
+/// known, session, online client, right signed in, peer ready, flags
 /// 297/298, child, child level, right save user, save chosen, three pickboxes' selected /
 /// enabled / frame state, then the two profile widgets' states.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopState(uint32_t* out_words, uint32_t word_capacity) {
@@ -168,8 +180,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopState(uint32_t* out_words, uint32
         static_cast<uint32_t>(coop.session),
         coop.online_client ? 1u : 0u,
         coop.right_signed_in ? 1u : 0u,
-        coop.accepted_left ? 1u : 0u,
-        coop.accepted_right ? 1u : 0u,
         coop.peer_ready ? 1u : 0u,
         coop.flag297 ? 1u : 0u,
         coop.flag298 ? 1u : 0u,
@@ -261,38 +271,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroWeapons(uint32_t* out_melee, uint
     return 1;
 }
 
-/// The weapon switches the menu has PENDING, as the ids the weapon rows carry; 0 for none
-/// (ABI 236). The weapons list emphasises a pending choice before the weapon in hand
-/// (`sub_826D0C08`): the two tracked handles at `*(*(0x83496B08) + 52)` — `+0` melee, `+16`
-/// ranged (`sub_8218DF38` copies, 0x826d0d30 / 0x826d0d5c) — each object's `+4` against the
-/// row's item (0x826d0d7c / 0x826d0d90); the held weapon of a class is emphasised only while
-/// that class has nothing pending (0x826d0e04). The swap itself lands when play resumes.
-/// Returns how many are pending.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPendingWeapons(uint32_t* out_melee, uint32_t* out_ranged) {
-    if (out_melee != nullptr) *out_melee = 0;
-    if (out_ranged != nullptr) *out_ranged = 0;
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) return 0;
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) return 0;
-
-    const uint32_t gui = GuestWordAt(base, refii::guest::Address(0x83496B08u));
-    const uint32_t pending = gui != 0u ? GuestWordAt(base, gui + 52u) : 0u;
-    if (pending == 0u) return 0;
-
-    uint32_t found = 0;
-    const uint32_t melee = GuestWordAt(base, pending);
-    if (melee != 0u) {
-        if (out_melee != nullptr) *out_melee = GuestWordAt(base, melee + 4u);
-        ++found;
-    }
-    const uint32_t ranged = GuestWordAt(base, pending + 16u);
-    if (ranged != 0u) {
-        if (out_ranged != nullptr) *out_ranged = GuestWordAt(base, ranged + 4u);
-        ++found;
-    }
-    return found;
-}
 
 /// The item entities a player holds, as net ids (ABI 135, 64-bit since 170). Component 24
 /// entries of 12 bytes at `+16..+20`, holder at entry+8, item = `*holder` (`sub_824FB4E8`).
@@ -352,11 +330,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopSession(uint32_t* out_words, uint
     // [6] peer count, [7] player one entity, [8] player two entity, [9] game+140 copy present,
     // [10] game+284 — 0 front end, 1 game, 2 LOCAL co-op (the guest's own `IsLocalCoopGame`,
     // `sub_82340300`; set by `Coop_SetSharedScreenMode` 0x8233c34c), [11] player two's pad or
-    // 0xFFFFFFFF. Words 10-11 are written only for a caller that asks for them.
+    // 0xFFFFFFFF, [12] split screen IN EFFECT (guest_tick_pump.cpp `RefiiCoopSplitScreen`: the
+    // switch, local co-op, and player two's Player built with its own camera; the pump states it
+    // each tick through refii_bridge_note_coop_split_in_effect). Words 10-12 are written only for
+    // a caller that asks for them.
     constexpr uint32_t kWords = 10u;
-    constexpr uint32_t kLocalWords = 12u;
+    constexpr uint32_t kLocalWords = 13u;
     if (out_words == nullptr || capacity < kWords) return 0;
-    const uint32_t written = capacity >= kLocalWords ? kLocalWords : kWords;
+    const uint32_t written = capacity >= kLocalWords ? kLocalWords : capacity >= 12u ? 12u : kWords;
     for (uint32_t i = 0; i < written; ++i) out_words[i] = 0u;
     auto* memory = SafeKernelMemory();
     if (memory == nullptr) return 0;
@@ -379,9 +360,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopSession(uint32_t* out_words, uint
     const uint32_t root = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
     const uint32_t game = plausible(root) ? GuestWordAt(base, root + 12u) : 0u;
     out_words[9] = plausible(game) && plausible(GuestWordAt(base, game + 140u)) ? 1u : 0u;
-    if (written == kLocalWords) {
+    if (written >= 12u) {
         out_words[10] = plausible(game) ? GuestWordAt(base, game + 284u) : 0u;
         out_words[11] = PlayerPadForKey(base, 2u);
+    }
+    if (written == kLocalWords) {
+        out_words[12] = refii::vfs::CoopSplitInEffect() != 0 ? 1u : 0u;
     }
     return written;
 }
@@ -398,191 +382,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopPlayerEntities(uint32_t* out_one,
     return 1;
 }
 
-/// Both co-op screen figures, as words: [0] player two's henchman entity (`screen+276`), [1] its
-/// preview ticket (`screen+284`), [2] player one's mannequin entity, [3] its ticket
-/// (`screen+280`). The original spawns player one's figure itself — `sub_82436548` calls
-/// `sub_826D7650(previewManager, sub_8222C1B8(players[0]), "LeftPage.model_proxy.model")`
-/// (0x82436A2C), a `CreatureHeroMannequin*` dressed from the hero by component 192 — and keeps
-/// only the ticket, so the entity is found in the preview manager `*(GUI+8)`: records
-/// `*(pm+56)..*(pm+60)`, stride 24, `+4` entity holder, `+16` ticket. A word is 0 for a figure not
-/// standing. Returns the words written, 0 when the screen is not up.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopFigures(uint32_t* out_words, uint32_t capacity) {
-    constexpr uint32_t kWords = 4u;
-    if (out_words == nullptr || capacity < kWords) return 0;
-    for (uint32_t i = 0; i < kWords; ++i) out_words[i] = 0u;
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) return 0;
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) return 0;
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    int step = 0;
-    uint32_t detail = 0;
-    const uint32_t handler = CoopScreenHandler(base, &step, &detail);
-    if (handler == 0u) return 0;
-
-    const uint32_t henchman = read32(handler + 276u);
-    if (plausible(henchman)) {
-        out_words[0] = henchman;
-        out_words[1] = read32(handler + 284u);
-    }
-
-    const uint32_t ticket = read32(handler + 280u);
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    const uint32_t previews = plausible(gui) ? read32(gui + 8u) : 0u;
-    if (ticket != 0u && plausible(previews)) {
-        const uint32_t begin = read32(previews + 56u);
-        const uint32_t end = read32(previews + 60u);
-        if (plausible(begin) && end >= begin && end - begin <= 24u * 64u) {
-            for (uint32_t record = begin; record + 24u <= end; record += 24u) {
-                if (read32(record + 16u) != ticket) continue;
-                const uint32_t holder = read32(record + 4u);
-                const uint32_t entity = plausible(holder) ? read32(holder) : 0u;
-                if (plausible(entity)) {
-                    out_words[2] = entity;
-                    out_words[3] = ticket;
-                }
-                break;
-            }
-        }
-    }
-    return kWords;
-}
-
-/// The co-op screen's state, as words, for a host that draws the screen: [0] the left page's
-/// focused row (`+44`), [1] the left page accepted (`+48`), [2] the right page's focused row
-/// (`+156`), [3] the right page accepted (`+160`), [4] the save picker open (`+304`), [5] its
-/// cursor (`+392`), [6] 0 (the first card is stated: `@CoopPicker.Open`, gui_headless_presentation.cpp),
-/// [7] the saves listed (`+404..+408`), [8] a
-/// bit per save whose header parsed (`*(+452) + 40i + 24`; A is refused on the others at
-/// 0x82438DB4), [9] closing (`+268`). Verified against `sub_82434DD8` (the two row maps and
-/// their focus/accept words), `sub_8243B070` (base slot by count, the header walk) and
-/// `sub_82439738` (the cursor and its `min(count, 6)` bound).
-///
-/// The picker's card text is written to `text` as NUL-separated UTF-8 in save order — the
-/// finished strings `sub_8243B678` builds into `+436` (display name, level, context line, or the
-/// corrupt-save warning), the same LHStrings `sub_8243B618` puts on `loadgame.SaveGameDescription`.
-/// Returns the words written, 0 when screen 24 is not up.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopScreen(uint32_t* out_words, uint32_t capacity, char* text,
-                                                      uint32_t text_capacity) {
-    constexpr uint32_t kWords = 10u;
-    if (text != nullptr && text_capacity > 0u) text[0] = '\0';
-    if (out_words == nullptr || capacity < kWords) return 0;
-    for (uint32_t i = 0; i < kWords; ++i) out_words[i] = 0u;
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) return 0;
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) return 0;
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    int step = 0;
-    uint32_t detail = 0;
-    const uint32_t handler = CoopScreenHandler(base, &step, &detail);
-    if (handler == 0u) return 0;
-
-    out_words[0] = read32(handler + 44u);
-    out_words[1] = GuestByteAt(base, handler + 48u);
-    out_words[2] = read32(handler + 156u);
-    out_words[3] = GuestByteAt(base, handler + 160u);
-    out_words[4] = GuestByteAt(base, handler + 304u);
-    out_words[5] = read32(handler + 392u);
-    out_words[9] = GuestByteAt(base, handler + 268u);
-
-    const uint32_t files_begin = read32(handler + 404u);
-    const uint32_t files_end = read32(handler + 408u);
-    const uint32_t count = plausible(files_begin) && files_end >= files_begin &&
-                                   files_end - files_begin < 0x1000u
-                               ? (files_end - files_begin) / 4u
-                               : 0u;
-    out_words[7] = count;
-
-    const uint32_t headers = read32(handler + 452u);
-    if (plausible(headers)) {
-        for (uint32_t i = 0; i < count && i < 32u; ++i) {
-            if (GuestByteAt(base, headers + (40u * i) + 24u) != 0u) out_words[8] |= 1u << i;
-        }
-    }
-
-    if (text != nullptr && text_capacity > 0u) {
-        const uint32_t text_begin = read32(handler + 436u);
-        const uint32_t text_end = read32(handler + 440u);
-        const uint32_t described = plausible(text_begin) && text_end >= text_begin &&
-                                           text_end - text_begin < 0x1000u
-                                       ? (text_end - text_begin) / 4u
-                                       : 0u;
-        uint32_t written = 0;
-        for (uint32_t i = 0; i < count; ++i) {
-            written += write_guest_wide_string(
-                base, i < described ? text_begin + (i * 4u) : 0u, text + written,
-                text_capacity > written ? text_capacity - written : 0u);
-        }
-    }
-    return kWords;
-}
-
-/// Are we hosting, and will we admit a joiner? `hosting \t joinable`.
-///
-/// BOTH BYTES LIVE ON `g_XrnmNetContext` (`*(0x83497490)`), and both are read there by the
-/// host's own admit test in `sub_822EDCF0`:
-///
-///     822edecc  lwz    r11, g_XrnmNetContext@l(r25)
-///     822eded0  lbz    r10, 0xF3(r11)      ; hosting
-///     822eded8  beq    cr6, loc_822EE5B0   ; not hosting -> refuse
-///     822ededc  lbz    r11, 0xF5(r11)      ; joinable
-///
-/// +0xF3 is the session machinery's to set; +0xF5 is the one the title's own
-/// `XboxLive.SetSessionJoinable` writes (`sub_8232CD28` is `*(ctx + 245) = a2`, and 245 = 0xF5).
-REFII_HOST_ABI_EXPORT uint32_t RefiiNetHostState(char* out, uint32_t capacity) {
-#if defined(REXGLUE_ENABLE_REXNET)
-    rex::memory::Memory* memory = SafeKernelMemory();
-    uint8_t* base = memory == nullptr ? nullptr : memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const uint32_t context = NetContext(base);
-    if (context == 0u) {
-        return 0;
-    }
-
-    std::string row;
-    Field(row, GuestByteAt(base, context + kNetHostingByte) != 0u ? "1" : "0", '\t');
-    Field(row, GuestByteAt(base, context + kNetJoinableByte) != 0u ? "1" : "0", '\n');
-    return Emit(row, out, capacity);
-#else
-    (void)out;
-    (void)capacity;
-    return 0;
-#endif
-}
-
-/// Opens or closes our session to joiners — the byte `XboxLive.SetSessionJoinable` writes.
-///
-/// WRITTEN WHERE THE GAME READS IT rather than through the native: `sub_8232CD28` takes the
-/// context bound at native registration, and that binding is not proved to be
-/// `g_XrnmNetContext`. The admit test's own base is, so the byte is set there.
-REFII_HOST_ABI_EXPORT int RefiiNetSetJoinable(int on) {
-#if defined(REXGLUE_ENABLE_REXNET)
-    rex::memory::Memory* memory = SafeKernelMemory();
-    uint8_t* base = memory == nullptr ? nullptr : memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const uint32_t context = NetContext(base);
-    if (context == 0u) {
-        return 0;
-    }
-
-    const uint8_t value = on != 0 ? 1u : 0u;
-    return StoreGuest(base, context + kNetJoinableByte, &value, sizeof(value)) ? 1 : 0;
-#else
-    (void)on;
-    return 0;
-#endif
-}
 
 /// The HeroState version the pump last applied, in full, to player 1 or 2's current body — 0
 /// when none has, after a reset, after that body was dropped, or when the guest memory is not

@@ -123,7 +123,7 @@ public sealed class P6AuditRegressionsTests
 
         AssertThat(windowSrc.Contains("Engine_TitleGame.EnsureInstalled();", StringComparison.Ordinal)).IsTrue();
         AssertThat(sessionSrc.Contains("EnsureInstalled();", StringComparison.Ordinal)).IsTrue();
-        AssertThat(metricsSrc.Contains("!string.IsNullOrEmpty(region.Name)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(metricsSrc.Contains("GetWorldMapRegion(", StringComparison.Ordinal)).IsFalse();
     }
 
     [TestCase]
@@ -214,12 +214,9 @@ public sealed class P6AuditRegressionsTests
         AssertThat(snapshotSrc.Contains("(address & 3u) == 0u", StringComparison.Ordinal)).IsTrue();
 
         string feSrc = RepoSourceHelper.ReadRepoFile("Fable2/src/hostbridge/src/frontend_feed.cpp");
-        int presFn = feSrc.IndexOf("RefiiHostFrontEndPresentation(void)", StringComparison.Ordinal);
-        int getFn = feSrc.IndexOf("RefiiHostGetFrontEnd(uint32_t* out)", StringComparison.Ordinal);
-        AssertThat(presFn).IsGreaterEqual(0);
-        AssertThat(getFn).IsGreater(presFn);
-        AssertThat(feSrc.IndexOf("0x820A924Cu", presFn, StringComparison.Ordinal)).IsLess(feSrc.IndexOf("gui + 188u", presFn, StringComparison.Ordinal));
-        AssertThat(feSrc.IndexOf("0x820A924Cu", getFn, StringComparison.Ordinal)).IsLess(feSrc.IndexOf("gui + 180u", getFn, StringComparison.Ordinal));
+        AssertThat(feSrc.Contains("RefiiHostGetSaveState(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(feSrc.Contains("RefiiHostFrontEndPresentation(", StringComparison.Ordinal)).IsFalse();
+        AssertThat(feSrc.Contains("RefiiHostGetFrontEnd(", StringComparison.Ordinal)).IsFalse();
     }
 
     [TestCase]

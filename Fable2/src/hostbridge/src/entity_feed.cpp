@@ -7,20 +7,10 @@ using namespace refii::fable2::bridge;
 
 extern "C" {
 
-/// WHICH GARMENTS ARE DYED, by the guest's own test `sub_826CAFA8`, sampled on the GUI tick for
-/// what the hero wears and carries in categories 9..11 and 17..24 — one entry per ITEM INSTANCE,
-/// since the dye is the instance's type-2 record. Three words per item: the item (its guest
-/// address, the instance RefiiHostGetHeroInventoryItems names), its record hash, then flags —
-/// bit 0 slot 1 dyed, bit 1 slot 2 dyed, bit 2 worn. Worn items are listed first, then the
-/// inventory in list order. Returns the item count.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDyeStates(uint32_t* out_words, uint32_t word_capacity) {
-    return refii::vfs::SampledDyeStates(out_words, word_capacity);
-}
-
 /// One inventory item INSTANCE's dye composites, as the guest's own dye builder states them for
 /// the item's dye component — [original, count | kind << 16, count x 7 layer words] per texture,
 /// the words RefiiHostGetEntityTextureLayers uses. `item` is the instance's guest address, as
-/// RefiiHostGetHeroInventoryItems and RefiiHostGetDyeStates name it. Empty for an item that is
+/// RefiiHostGetHeroInventoryItems names it. Empty for an item that is
 /// not dyed. Returns the words written; `out_generation` moves when the layers changed.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetItemDyeLayers(uint32_t item, uint32_t* out_words,
                                                         uint32_t word_capacity,

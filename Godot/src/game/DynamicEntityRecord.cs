@@ -206,6 +206,7 @@ public sealed class DynamicEntityRecord
 		public Engine_CorpsePolicy.CorpseDeathMode DeathMode;
 		public bool RecordClassified;
 		public bool ClassifiedFromGdb;
+		public bool GuestCorpse;
 		public bool SawVisibleWhileDead;
 		public bool SawPosedWhileDead;
 		public bool SawRagdollWhileDead;

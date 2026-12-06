@@ -44,27 +44,10 @@ public sealed partial class Engine_ClipAnimator
 				_transientEmptyGuestFrame = 0u;
 			}
 
-			if (!IsCharacterRig && entity == _readEntity && _emptySkipRemaining > 0)
-			{
-				--_emptySkipRemaining;
-				_readFrame = guestFrame;
-			}
-			else
-			{
-				_readCount = HostBridge.GetEntityAnimState(entity, _read, out _readFlags);
-				_readFrame = guestFrame;
-				_readEntity = entity;
-				_batchAnimPrimed = true;
-				if (_readCount == 0 && (_readFlags & 10u) == 0u)
-				{
-					_emptySkipRemaining = NextEmptySkipFrames(IsCharacterRig, ++_emptyControllerStreak);
-				}
-				else
-				{
-					_emptyControllerStreak = 0;
-					_emptySkipRemaining = 0;
-				}
-			}
+			_readCount = HostBridge.GetEntityAnimState(entity, _read, out _readFlags);
+			_readFrame = guestFrame;
+			_readEntity = entity;
+			_batchAnimPrimed = true;
 		}
 
 		_leaves.Clear();

@@ -79,12 +79,11 @@ struct TitleCallbacks {
     void (*on_world_build_pending)(bool pending);
     /// True when the title uses Fable 3's world-sprite export rules (force opaque alpha, ring/image bits).
     bool world_sprites_fable3_rules;
-    /// Optional title camera fallback readers (Fable 2 reads from guest RAM; Fable 3 states via stated_view).
-    int (*read_camera)(float* out);
-    int (*read_camera_pair)(float* out);
-    /// Optional per-player camera and game-flow queue diagnostics.
-    int (*read_player_camera)(int key, float* out);
+    /// Diagnostic game-flow queue description.
     uint32_t (*describe_game_flow_queue)(char* out, uint32_t capacity);
+    /// Optional title co-op net host state and joinable toggle (answered with 0 when null).
+    uint32_t (*net_host_state)(char* out, uint32_t capacity);
+    int (*net_set_joinable)(int on);
     /// Guest build & address translation callbacks (e.g., TU1/TU3 <-> disc table).
     uint32_t (*guest_address)(uint32_t named_address);
     uint32_t (*guest_address_to_named)(uint32_t live_address);

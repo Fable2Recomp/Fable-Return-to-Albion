@@ -14,89 +14,16 @@ using static Refii.Host.HostBridge;
 public static partial class Fable2Bridge
 {
 	[System.ThreadStatic]
-	private static uint[]? _uiAttributeWords;
-
-	[System.ThreadStatic]
 	private static byte[]? _menuText;
 
 	[System.ThreadStatic]
 	private static byte[]? _menuKinds;
-
-	[System.ThreadStatic]
-	private static uint[]? _hudMeterHashes;
-
-	[System.ThreadStatic]
-	private static float[]? _hudMeterValues;
-
-	[System.ThreadStatic]
-	private static uint[]? _hudScriptIds;
-
-	[System.ThreadStatic]
-	private static uint[]? _spellBladeWords;
 
 	private static readonly float[] _holdPromptAt = new float[3];
 	private static readonly byte[] _holdPromptTitle = new byte[256];
 	private static readonly byte[] _promptTitles = new byte[8192];
 
 	public const uint FrontEndMainMenuList = 1010;
-
-	public readonly record struct SaveCard(int Index, string Description);
-
-	public static LiveAttribute[,]? GetUiAttributes(uint[] ids, uint presentation = 0) =>
-		GetUiAttributes(ids, presentation, null);
-
-	public static LiveAttribute[,]? GetUiAttributes(uint[] ids, uint presentation, LiveAttribute[,]? reuse)
-	{
-		if (ids.Length == 0)
-		{
-			return null;
-		}
-
-		uint elements = RefiiHostGetUiAttributes(presentation, ids, (uint)ids.Length, null, 0);
-		if (elements == 0)
-		{
-			return null;
-		}
-
-		int stride = 2 + (ids.Length * 2);
-		int needed = (int)elements * stride;
-		if (_uiAttributeWords is null || _uiAttributeWords.Length < needed)
-		{
-			_uiAttributeWords = new uint[Math.Max(needed, 4096)];
-		}
-
-		uint[] words = _uiAttributeWords;
-		uint written = RefiiHostGetUiAttributes(
-			presentation, ids, (uint)ids.Length, words, (uint)needed);
-
-		int rows = (int)Math.Min(written, elements);
-		LiveAttribute[,] table = reuse is not null && reuse.GetLength(0) == rows && reuse.GetLength(1) == ids.Length
-			? reuse
-			: new LiveAttribute[rows, ids.Length];
-		for (int row = 0; row < rows; ++row)
-		{
-			int at = row * stride;
-			for (int column = 0; column < ids.Length; ++column)
-			{
-				int slot = at + 2 + (column * 2);
-				table[row, column] = new LiveAttribute(words[slot], words[slot + 1] != 0);
-			}
-		}
-
-		return table;
-	}
-
-	public static (uint Box, uint Vtable)? GetDisplayBox()
-	{
-		if (TryGetAbiVersion() is null)
-		{
-			return null;
-		}
-
-		uint box = RefiiHostGetDisplayBox(out uint vtable);
-		vtable = GuestAddressToTu1(vtable);
-		return box == 0 ? null : (box, vtable);
-	}
 
 	public static bool? GetSubtitles()
 	{
@@ -184,6 +111,38 @@ public static partial class Fable2Bridge
 			return chunks;
 		}
 
+		// Drained until none waits, the buffers grown for a record that fits none.
+		for (int pass = 0; pass < DrainPasses; ++pass)
+		{
+			uint taken = TakeMenuChunksOnce(chunks);
+			if (MenuChunkCounters().Pending == 0 || (taken == 0 && !GrowDrain(ref _menuText, ref _menuKinds)))
+			{
+				break;
+			}
+		}
+
+		return chunks;
+	}
+
+	private const int DrainPasses = 64;
+	private const int DrainTextCeiling = 16 * 1024 * 1024;
+	private const int DrainKindCeiling = 1024 * 1024;
+
+	private static bool GrowDrain(ref byte[]? text, ref byte[]? kinds)
+	{
+		if (text is null || kinds is null ||
+			(text.Length >= DrainTextCeiling && kinds.Length >= DrainKindCeiling))
+		{
+			return false;
+		}
+
+		text = new byte[Math.Min(text.Length * 4, DrainTextCeiling)];
+		kinds = new byte[Math.Min(kinds.Length * 4, DrainKindCeiling)];
+		return true;
+	}
+
+	private static uint TakeMenuChunksOnce(List<MenuChunk> chunks)
+	{
 		byte[] text = _menuText ??= new byte[128 * 1024];
 		byte[] kinds = _menuKinds ??= new byte[8192];
 		Array.Clear(text);
@@ -195,7 +154,7 @@ public static partial class Fable2Bridge
 		}
 		catch (EntryPointNotFoundException)
 		{
-			return chunks;
+			return 0u;
 		}
 
 		int at = 0;
@@ -232,7 +191,7 @@ public static partial class Fable2Bridge
 			chunks.Add(new MenuChunk(presentation, chunk, attributes));
 		}
 
-		return chunks;
+		return count;
 	}
 
 	public static uint GetMenuScreenId()
@@ -269,61 +228,6 @@ public static partial class Fable2Bridge
 		}
 	}
 
-	public static List<(uint RecordId, int Category)> GetWornItems()
-	{
-		var worn = new List<(uint, int)>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return worn;
-		}
-
-		const int max = 64;
-		uint[] words = new uint[max * 2];
-		uint found;
-		try
-		{
-			found = RefiiHostGetWornItems(words, (uint)words.Length);
-		}
-		catch (DllNotFoundException)
-		{
-			return worn;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return worn;
-		}
-
-		for (uint i = 0; i < found && i < max; ++i)
-		{
-			worn.Add((words[i * 2], (int)words[(i * 2) + 1]));
-		}
-
-		return worn;
-	}
-
-	public static SpellWheelState GetSpellBlade()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		uint[] words = _spellBladeWords ??= new uint[53];
-		try
-		{
-			if (RefiiHostGetSpellBlade(words, (uint)words.Length) == 0)
-			{
-				return default;
-			}
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		return HostBridge.DecodeSpellWidget(words);
-	}
-
 	public static void SetListFoldDepth(uint screen, uint depth)
 	{
 		if (TryGetAbiVersion() is null)
@@ -339,135 +243,6 @@ public static partial class Fable2Bridge
 		{
 		}
 	}
-
-	public static List<SaveCard> GetSaveCards(out int cursor)
-	{
-		var list = new List<SaveCard>();
-		cursor = 0;
-		if (!TryGetAbiVersion().HasValue || !IsGuestUp)
-		{
-			return list;
-		}
-
-		byte[] array = new byte[4096];
-		uint num;
-		try
-		{
-			num = RefiiHostGetSaveCards(out var cursor2, out _, array, (uint)array.Length);
-			cursor = (int)cursor2;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return list;
-		}
-
-		int num2 = 0;
-		for (uint num3 = 0u; num3 < num; num3++)
-		{
-			if (num2 >= array.Length)
-			{
-				break;
-			}
-
-			int num4 = Array.IndexOf(array, (byte)0, num2);
-			if (num4 < 0)
-			{
-				break;
-			}
-
-			list.Add(new SaveCard((int)num3, Encoding.UTF8.GetString(array, num2, num4 - num2)));
-			num2 = num4 + 1;
-		}
-
-		return list;
-	}
-
-	public static Dictionary<uint, float> GetHudScriptMeters()
-	{
-		var values = new Dictionary<uint, float>();
-		FillHudScriptMeters(values);
-		return values;
-	}
-
-	public static void FillHudScriptMeters(Dictionary<uint, float> values)
-	{
-		values.Clear();
-		if (!TryGetAbiVersion().HasValue || !IsGuestUp)
-		{
-			return;
-		}
-
-		uint[] hashes = _hudMeterHashes ??= new uint[256];
-		float[] ratios = _hudMeterValues ??= new float[256];
-		uint found;
-		try
-		{
-			found = RefiiHostGetHudScriptMeters(hashes, ratios, (uint)hashes.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return;
-		}
-
-		if (found > hashes.Length)
-		{
-			GD.PushWarning($"[host] the guest's HUD script store holds {found} meters, more " +
-				$"than the {hashes.Length} asked for — the tail was not read");
-			found = (uint)hashes.Length;
-		}
-
-		for (uint i = 0; i < found; ++i)
-		{
-			values[hashes[i]] = ratios[i] * 100f;
-		}
-	}
-
-	public static Dictionary<uint, uint> GetHudScriptTexts()
-	{
-		var values = new Dictionary<uint, uint>();
-		FillHudScriptTexts(values);
-		return values;
-	}
-
-	public static void FillHudScriptTexts(Dictionary<uint, uint> values)
-	{
-		values.Clear();
-		if (!TryGetAbiVersion().HasValue || !IsGuestUp)
-		{
-			return;
-		}
-
-		uint[] hashes = _hudMeterHashes ??= new uint[256];
-		uint[] ids = _hudScriptIds ??= new uint[256];
-		uint found;
-		try
-		{
-			found = RefiiHostGetHudScriptTexts(hashes, ids, (uint)hashes.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return;
-		}
-
-		if (found > hashes.Length)
-		{
-			GD.PushWarning($"[host] the guest's HUD script store holds {found} texts, more " +
-				$"than the {hashes.Length} asked for — the tail was not read");
-			found = (uint)hashes.Length;
-		}
-
-		for (uint i = 0; i < found; ++i)
-		{
-			values[hashes[i]] = ids[i];
-		}
-	}
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetUiAttributes(
-		uint presentation, uint[] ids, uint idCount, uint[]? outWords, uint outCapacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetDisplayBox(out uint vtable);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetSubtitles();
@@ -493,23 +268,5 @@ public static partial class Fable2Bridge
 	private static extern uint RefiiHostUiDataGeneration();
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetWornItems(uint[] outWords, uint wordCapacity);
-
-	[DllImport(Library)]
-	private static extern int RefiiHostGetSpellBlade([Out] uint[] outWords, uint capacity);
-
-	[DllImport(Library)]
 	private static extern void RefiiHostSetListFoldDepth(uint screen, uint depth);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetSaveCards(
-		out uint cursor, out uint baseSlot, [Out] byte[]? text, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetHudScriptMeters(
-		[Out] uint[]? hashes, [Out] float[]? ratios, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetHudScriptTexts(
-		[Out] uint[]? hashes, [Out] uint[]? textIds, uint capacity);
 }

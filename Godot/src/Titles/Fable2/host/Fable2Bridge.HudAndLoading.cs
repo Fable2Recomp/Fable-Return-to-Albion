@@ -16,12 +16,6 @@ using static Refii.Host.HostBridge;
 public static partial class Fable2Bridge
 {
 	[ThreadStatic]
-	private static uint[]? _topBoxFrontWords;
-
-	[ThreadStatic]
-	private static uint[]? _targetedQueryWords;
-
-	[ThreadStatic]
 	private static uint[]? _playerTwoQueryWords;
 
 	[ThreadStatic]
@@ -31,22 +25,17 @@ public static partial class Fable2Bridge
 	private static uint[]? _minimapWords;
 
 	[DllImport("refii_hostbridge")]
-	private static extern int RefiiHostGetLoadingScreenLayout(uint[] outWords);
-
-	[DllImport("refii_hostbridge")]
 	private static extern int RefiiHostGetLoadingScreenText(
 		uint[] outWords, byte[] text, uint capacity);
-
-	private static byte[]? _topBoxLiteral;
 
 	/// <summary>
 	/// Which of the three ways the guest lays its loading art out. A normal level load packs the
 	/// 1280x720 image into a square texture in two pieces with the right-hand strip stored
 	/// ROTATED; a fixed-art screen is one plain full-bleed quad.
 	/// </summary>
-	/// <param name="FixedArt">`screen+315` — one quad, plain UVs (inset on 4:3).</param>
-	/// <param name="QuitFade">`screen+310` — the quit-without-save fade; one quad, plain UVs.</param>
-	/// <param name="Narrow">`screen+320` — the 4:3 inset variant.</param>
+	/// <param name="FixedArt">The screen constructor's fixed-art argument — one quad, plain UVs (inset on 4:3).</param>
+	/// <param name="QuitFade">Set by the art decision — the quit-without-save fade; one quad, plain UVs.</param>
+	/// <param name="Narrow">The text-only constructor made the screen (`screen+320`).</param>
 	public readonly record struct LoadingLayout(bool FixedArt, bool QuitFade, bool Narrow)
 	{
 		/// <summary>
@@ -61,19 +50,19 @@ public static partial class Fable2Bridge
 	/// The loading screen's TEXT and its spinner clock.
 	/// </summary>
 	/// <param name="TipKey">
-	/// The Babel key of the tip currently up, or 0 when the list is empty. It is a KEY, not a
-	/// string: the guest keeps a list of tag hashes and localises on the fly, so the host
-	/// resolves it through its own Babel database rather than calling into the guest.
+	/// The Babel key of the tip the guest last drew (the tag its DrawTip resolved), or 0 before
+	/// it has drawn one. It is a KEY, not a string: the host resolves it through its own Babel
+	/// database. The guest rotates the tip on its own ten-second clock.
 	/// </param>
 	/// <param name="TipIndex">Which tip, and <paramref name="TipCount"/> how many there are.</param>
 	/// <param name="SpinnerFrame">
-	/// The screen's frame counter. The spinner is `counter % 25` into a 5x5 grid — a timed
-	/// flipbook, NOT load progress. The game has no progress bar at all.
+	/// The screen's frame counter, counted from its spinner draws. The spinner is `counter % 25`
+	/// into a 5x5 grid — a timed flipbook, NOT load progress. The game has no progress bar at all.
 	/// </param>
-	/// <param name="TipsEnabled">`screen+313`.</param>
-	/// <param name="BannerEnabled">`screen+314`.</param>
-	/// <param name="LevelName">The level the banner names.</param>
-	/// <param name="Overlay">Host-set overlay text, usually empty.</param>
+	/// <param name="TipsEnabled">On for every screen its constructor states.</param>
+	/// <param name="BannerEnabled">On for the level screen, off for the text-only one.</param>
+	/// <param name="LevelName">The level the banner names, the level screen's constructor argument.</param>
+	/// <param name="Overlay">The text-only screen's text, or the manager's set text; usually empty.</param>
 	public readonly record struct LoadingText(
 		uint TipKey, int TipIndex, int TipCount, uint SpinnerFrame,
 		bool TipsEnabled, bool BannerEnabled, string LevelName, string Overlay);
@@ -103,23 +92,13 @@ public static partial class Fable2Bridge
 	}
 
 	/// <summary>The loading screen's art layout, or null when no screen object exists.</summary>
-	public static LoadingLayout? GetLoadingScreenLayout()
-	{
-		uint[] words = new uint[3];
-		try
-		{
-			if (RefiiHostGetLoadingScreenLayout(words) == 0)
-			{
-				return null;
-			}
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return null;
-		}
-
-		return new LoadingLayout(words[0] != 0, words[1] != 0, words[2] != 0);
-	}
+	public static LoadingLayout? GetLoadingScreenLayout() =>
+		HostBridge.GetLoadingScreen() is { Screen: not 0u }
+			? new LoadingLayout(
+				HostBridge.Stated(HostBridge.StatedValue.LoadingFixedArt) != 0u,
+				HostBridge.Stated(HostBridge.StatedValue.LoadingQuitFade) != 0u,
+				HostBridge.Stated(HostBridge.StatedValue.LoadingTextOnly) != 0u)
+			: null;
 
 	/// <summary>
 	/// What the world map's minimap page plots from live state — see RefiiHostGetMinimapLive.
@@ -198,81 +177,6 @@ public static partial class Fable2Bridge
 	public readonly record struct TopBoxBody(
 		bool Known, bool Present, int Class, uint Key, uint Second, uint Third, uint Fourth,
 		uint TitleTag, uint NameHash, string Literal);
-
-	public static TopBoxBody GetTopBoxBody()
-	{
-		var words = new uint[8];
-		_topBoxLiteral ??= new byte[1024];
-		uint count;
-		try
-		{
-			count = RefiiHostGetTopBoxBody(words, (uint)words.Length, _topBoxLiteral, (uint)_topBoxLiteral.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		if (count < 8u)
-		{
-			return default;
-		}
-
-		int length = System.Array.IndexOf(_topBoxLiteral, (byte)0);
-		string literal = length > 0
-			? System.Text.Encoding.UTF8.GetString(_topBoxLiteral, 0, length)
-			: string.Empty;
-		return new TopBoxBody(true, words[0] != 0u, (int)words[1], words[2], words[3], words[4],
-			words[5], words[6], words[7], literal);
-	}
-
-	public static TopBoxFront GetTopBoxFront()
-	{
-		uint[] words = _topBoxFrontWords ??= new uint[9];
-		uint count;
-		try
-		{
-			count = RefiiHostGetTopBoxFront(words, (uint)words.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		if (count < 9u)
-		{
-			return default;
-		}
-
-		return new TopBoxFront(
-			true, words[0] != 0u, words[1], words[2] != 0u, words[3] != 0u, words[4] != 0u,
-			words[5] != 0u, (int)words[6], words[7], unchecked((int)words[8]));
-	}
-
-	public static TargetedQuery GetTargetedQuery()
-	{
-		uint[] words = _targetedQueryWords ??= new uint[12];
-		uint count;
-		try
-		{
-			count = RefiiHostGetTargetedQuery(words, (uint)words.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		if (count < 12u)
-		{
-			return default;
-		}
-
-		static float Bits(uint value) => BitConverter.Int32BitsToSingle(unchecked((int)value));
-		return new TargetedQuery(
-			true, words[0] != 0u, words[1], words[3] != 0u, Bits(words[4]), words[5] != 0u,
-			unchecked((int)words[6]), words[7] != 0u, Bits(words[8]), words[9] != 0u,
-			Bits(words[10]), Bits(words[11]));
-	}
 
 	/// <summary>
 	/// PLAYER TWO'S targeted-citizen readout on split screen, in <see cref="TargetedQuery"/>'s

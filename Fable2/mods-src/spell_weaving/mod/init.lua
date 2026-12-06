@@ -198,8 +198,8 @@ RestateBoth()
 ----------------------------------------------------------------------------------------------------
 -- THE HUD GLYPH (ui/hud.json): while a hero charges, the partner the charged slot would weave is
 -- stated in that player's store as spell_weaving.hud_partner, -1 when none. The charge level (the
--- top slot, 0..4) arrives every frame of the charge (spell_charge_level) and is restated when it
--- moves; the charge's end (spell_charge_ended, released into a cast or not) clears it. The glyph
+-- top slot, 0..4) arrives each time it moves while the charge is held (spell_charge_level) and is
+-- restated then; the charge's end (spell_charge_ended, released into a cast or not) clears it. The glyph
 -- shows what the launch would weave: the slot's own spell must be weavable and differ from the
 -- partner (allow_same aside), read from the slot table as the launch reads it.
 ----------------------------------------------------------------------------------------------------

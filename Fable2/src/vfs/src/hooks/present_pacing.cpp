@@ -166,6 +166,9 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
     }
   };
   callbacks.collectable_masks = &refii_bridge_collectable_masks;
+  callbacks.creature_left_corpse = [](uint32_t creature) -> bool {
+    return refii_bridge_creature_left_corpse(creature) != 0;
+  };
 
   const uint32_t dog_p1 = RefiiCoopPlayerDog(base, 1);
   const uint32_t dog_p2 = (hero_p2 != 0u) ? RefiiCoopPlayerDog(base, 2) : 0u;
@@ -181,9 +184,13 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
 
 }  // namespace refii::vfs
 
+extern "C" void RefiiCoopOwnPauseRunsPoses(PPCContext* ctx, uint8_t* base, double alpha);
+
 REX_EXTERN(rex_lhGameLoop_HighFrequencyUpdate) {
   REX_FUNC_PROLOGUE();
+  const double alpha = ctx.f1.f64;
   __imp__rex_lhGameLoop_HighFrequencyUpdate(ctx, base);
+  RefiiCoopOwnPauseRunsPoses(&ctx, base, alpha);
   refii::vfs::PublishEntityStep(base, /*from_hf=*/true);
   refii_bridge_note_guest_frame();
 }

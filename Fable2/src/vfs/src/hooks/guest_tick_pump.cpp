@@ -60,7 +60,15 @@
 #include "core/mod_values.h"
 #include "core/refii_mod_events.h"
 #include "core/refii_mod.h"
+#include "core/refii_coop_role.h"
+#include "core/refii_mod_requests.h"
 #include "gui/gui_display_box.h"
+#include "hooks/frontend_stated.h"
+#include "hooks/gui_screen_stubs.h"
+#include "hooks/keyboard_ui.h"
+#include "hooks/page_fills_stated.h"
+#include "hooks/item_rows_stated.h"
+#include "hooks/pathfinder_batch.h"
 #include "hooks/ppc_externs.h"
 #include "gui/gui_told_statements.h"
 #include "core/gui_native_calls.h"
@@ -105,15 +113,29 @@ PPC_EXTERN_FUNC(rex_CNetworkManager_LeaveSession);
 PPC_EXTERN_FUNC(rex_CGameModePause_ctor);
 PPC_EXTERN_FUNC(rex_GameFlow_QueueCommand);
 PPC_EXTERN_FUNC(rex_GameFlow_PopCommand);
-extern "C" int RefiiCoopShoppingPlayerTwo(void);
+PPC_EXTERN_FUNC(rex_lhGuiTabStrip_Push);
+PPC_EXTERN_FUNC(rex_lhLua_SetRumbleEnabled);
+extern "C" int RefiiCoopPlayerTwoNode(void);
 extern "C" int32_t RefiiPropertyRepair(PPCContext& ctx, uint8_t* base, uint32_t hero, uint64_t uid);
 extern "C" void RefiiPropertyRepairAll(PPCContext& ctx, uint8_t* base, uint32_t hero, int32_t* repaired, int32_t* spent,
                                        int32_t* left);
 extern "C" int RefiiCoopSplitScreen(void);
+extern "C" int RefiiCoopSplitScreenWanted(void);
 extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
 extern "C" uint32_t refii_household_resolve_uid(PPCContext* ctx, uint8_t* base, uint64_t uid);
 
 PPC_EXTERN_FUNC(rex_lhSaveManager_CountSavedGamesAllDevices);
+
+// The New Game guard's third test and its "continue without saving" (TU1 0x826E0134..0x826E01DC,
+// disc 0x826C8578..0x826C861C): `sub_824431E8(saveMgr, user)` / `sub_824E68C8` counts the saves on
+// the device mapped for the user, compared `cmplw` against the limit `dword_83319620` /
+// `dword_833194D8`; at or over it the guest erases the user's entry in the device map,
+// `sub_82667F50(saveMgr + 0x7EC, &user)` / `sub_824ED700` (std::map<long,long>::erase by key), so
+// no container is made and nothing is ever saved.
+PPC_EXTERN_FUNC(rex_lhSaveManager_CountSavedGamesOnDevice);
+PPC_EXTERN_FUNC(rex_lhUserDeviceMap_Erase);
+constexpr refii::guest::Addr kSaveLimit{0x83319620u};
+constexpr uint32_t kUserDeviceMap = 0x7ECu;
 
 // Frontend_SetStartGameTarget — the LOAD commit, which commits by itself:
 //
@@ -135,26 +157,6 @@ PPC_EXTERN_FUNC(rex_lhFrontEnd_SetStartGameTarget);
 PPC_EXTERN_FUNC(rex_lhGuiManager_FindScreenHandler);
 PPC_EXTERN_FUNC(rex_lhGuiPresentation_GetRootElement);  // the presentation's scene-root element
 PPC_EXTERN_FUNC(rex_lhGuiElement_GoToSlide);  // goToSlide(element, presentation, index)
-
-// The pause handler's event method — vtable slot +20 of 0x820CDE18, `(this, event)`.
-//
-// The event is three words: `+0` a pointer to a string body whose own `+0` is a `char*`
-// (dereferenced as `**(const char ***)a2`), `+4` the type, `+8` the param. Dispatch of the
-// Saving group is PURELY {type == 2, param}: the name is only strstr/strcmpi'd against the
-// tab names ("Map" and "Henchman" by SUBSTRING, Items/Weapons/Clothing/Abilities/Logbook/
-// Options/Kick exact) and must match none of them; it is never retained. param 0 opens query
-// box 23 (save and continue), 1 box 24 (save and quit), 2 box 25 (quit without saving) — or,
-// when `sub_82448900` says there is no unsaved progress, param 2 QUITS IMMEDIATELY with no
-// box at all. The opener `sub_8236FA68` requires the modal latch idle (`guiOwner+40 == 1`)
-// and parks the query id at `guiOwner+44`; the screen id stays 0 while the box is up, and
-// the guest's own input path answers it (action codes 46 confirm / 47 cancel).
-PPC_EXTERN_FUNC(rex_lhGuiPauseRootScreen_OnMenuEvent);
-
-// The ReceiveItemsScreen handler's SCREEN-INPUT method — vtable slot +24 of 0x820C0E08,
-// `(this, code, held)`. The non-modal input route (vtable+28 is the modal one): code 36 (A)
-// closes the card done, 39 (Y) flips it, 75 closes. The handler is the screen map's entry for
-// id 8 (`sub_8236FFC0(guiOwner, 8)`).
-PPC_EXTERN_FUNC(rex_lhGuiReceiveItemsScreen_OnScreenAction);
 
 // The MenuBox accept — `sub_823DC720(ctl)`, ctl = *(guiOwner+56). Reads the selected index
 // at ctl+0, checks the item's enabled byte, invokes the callback, and CLOSES/publishes
@@ -179,9 +181,9 @@ PPC_EXTERN_FUNC(rex_lhDisplayNumericAdjuster_HandleAction);
 PPC_EXTERN_FUNC(rex_lhDisplayQuestBox_HandleAction);
 PPC_EXTERN_FUNC(rex_lhDisplayMessageBox_HandleAction);
 
-// The MenuBox close — `sub_823DC2B0(ctl)`. Publishes the result (value = ctl+13 ? 0 :
-// selIdx+1) and tears the box down. Used for the host's cancel.
-PPC_EXTERN_FUNC(rex_lhMenuBox_Close);
+// The MenuBox input handler — `sub_823DBC70(ctl, input)` (disc `sub_8240BEA0`). Its B arm is the
+// only place the guest cancels a box: cancelled byte, then the close (0x823dc0cc..0x823dc0d4).
+PPC_EXTERN_FUNC(rex_lhMenuBox_HandleInput);
 
 // The MenuBox selector — `sub_823DBB48(ctl, index)`: old selection to slide 1, new to slide 2,
 // writes ctl+0. Keeps the guest's drawn selection in step with the host highlight.
@@ -214,9 +216,13 @@ PPC_EXTERN_FUNC(rex_lhGuiExpressionWheel_EndHeldExpression);  // expression whee
 PPC_EXTERN_FUNC(rex_lhGuiExpressionWheel_Accept);  // expression wheel: accept (36) — enter a group / start the item
 PPC_EXTERN_FUNC(rex_lhGuiExpressionWheel_Back);  // expression wheel: back (37) — leave the group, or close at the top
 PPC_EXTERN_FUNC(rex_lhGuiExpressionWheel_SetCursorFromStick);  // expression wheel: cursor from a stick vector (x, y)
+PPC_EXTERN_FUNC(rex_lhGuiInput_PlayAPress);  // GameAction 36's play consumer (r3 a consumer whose +12 is the player)
+PPC_EXTERN_FUNC(rex_lhGuiInput_PostExpressionMenuOpened);  // message 32 at the player's hero (r3 as above)
 PPC_EXTERN_FUNC(rex_lhGui_RegisterPlayer);  // GUI RegisterPlayer(GUI, player): ++GUI+0x65, binds the action consumer
 PPC_EXTERN_FUNC(rex_lhGuiMinigameCompletedScreen_HandleAction);  // 11 minigame completed (6)
 PPC_EXTERN_FUNC(rex_lhGuiQuestCompletionScreen_HandleAction);  // 12 quest completion (6, player 1)
+PPC_EXTERN_FUNC(rex_lhGuiCreditsScreen_OnScreenAction);
+PPC_EXTERN_FUNC(rex_lhGuiNextEpisodeScreen_HandleAction);
 
 // The GUI input router — `(guiOwner, actionCode, pad)`. Its guard admits input while a
 // query box is pending (`guiOwner+44` in {23,24,25,28}) and routes to the CURRENT screen
@@ -238,13 +244,8 @@ PPC_EXTERN_FUNC(rex_lhGuiManager_RouteModalInput);
 // recompiler may not emit it, and `sub_82541168` goes through `sub_82173EB0`, which CREATES the
 // `CECSpellManager` component when it is absent.
 PPC_EXTERN_FUNC(rex_CECSpellManager_SetSpellSlot);
-PPC_EXTERN_FUNC(rex_lhWorldMap_BuildQuestList);  // the world map's filtered, sorted quest list — see DispatchQuestSelect
-PPC_EXTERN_FUNC(rex_lhWorldMap_BuildJobList);  // the same list keeping only Type 5 — the JOBS
-PPC_EXTERN_FUNC(rex_lhWorldMap_BuildSalesList);  // the world map's SALES rows (44 bytes: +0 NameTagHash, +16 multiplier, +24 RecordId)
-PPC_EXTERN_FUNC(rex_lhWorldMapSaleVector_Destroy);  // frees that sales vector
 PPC_EXTERN_FUNC(rex_lhWorld_ComputeWorldLevelFnv1Key);  // World_ComputeWorldLevelFnv1Key(world, "Albion", &levelName)
 PPC_EXTERN_FUNC(rex_lhWorld_LookupScenarioNameByLevelKey);  // World_LookupLevelNameByKey(world, key) -> &scenario handle
-PPC_EXTERN_FUNC(rex_lhPodVector_FreeStorage);  // frees that list, as sub_826C6940 does at 0x826c6a4c
 
 // The LHString primitives: `sub_8222CED0(LHString* dest, const char* literal)` constructs one
 // from a NUL-terminated guest string; `sub_82214DD8` releases it.
@@ -284,6 +285,10 @@ PPC_EXTERN_FUNC(rex_CECHeldItems_ReleaseSlot);   // held-items: release a named 
 PPC_EXTERN_FUNC(rex_lhNetManager_FindEntityByNetId);   // network: net id -> entity (client: the replication map; host: uid)
 PPC_EXTERN_FUNC(rex_lhEntity_Destroy);   // entity: destroy
 PPC_EXTERN_FUNC(rex_lhCoopScreen_SpawnPreviewMannequin);   // co-op screen: spawn the preview entity for the current pickbox
+PPC_EXTERN_FUNC(rex_lhGuiCoopScreen_SetPickerCursor);   // co-op save picker: the cursor's setter (r3 screen, r4 save)
+PPC_EXTERN_FUNC(rex_lhGuiCoopScreen_CommitPickedSave);   // co-op save picker: load the save at +392 (r3 screen)
+PPC_EXTERN_FUNC(rex_lhGuiCoopScreen_OnScreenAction);     // co-op screen vf+24 (r3 screen, r4 code, r5 player)
+PPC_EXTERN_FUNC(rex_lhGuiCoopScreen_ClosePicker);   // co-op save picker: close the fan (r3 screen)
 
 // Dressing player two. `sub_824F0370(ItemRef out[4], CECInventory*, defHash)` puts a def's item
 // into the inventory (bumping the count of one already held); `sub_824BF068(comp15, defHash)`
@@ -298,6 +303,12 @@ PPC_EXTERN_FUNC(rex_lhCoopScreen_SpawnPreviewMannequin);   // co-op screen: spaw
 // the wearer's dye refresh. The ORIGINAL body: the clothing_dyed event the mod layer raises
 // from its hook is for a player dyeing, not for a body being given its owner's kit.
 PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_SetDyeColour);
+// A worn item taken off a body whose owner no longer states it:
+// `Lua_AppearanceModifierManager_RemoveItem(comp15, holder)` (TU1 0x824BF208 / disc 0x8256FE20)
+// erases the worn record whose {item, index} equal the holder's first two words
+// (`lwz r11,0(r31); lwz r6,0(r4); cmpw` .. `lwz r11,4(r31); lwz r6,4(r4); cmpw`, 0x824bf268..
+// 0x824bf280) and refreshes the wearer. The original, as for the dye: no clothing_removed event.
+PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_RemoveItem);
 PPC_EXTERN_FUNC(rex_CECInventory_AddItemByDefHash);
 PPC_EXTERN_FUNC(rex_CECInventory_AddOneOfRecord);
 PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_WearItemByDefHash);
@@ -313,8 +324,6 @@ PPC_EXTERN_FUNC(rex_lhScriptGui_FadeScreenIn);  // FadeScreenIn(double seconds)
 /// anything else is refused. Vtable `0x820CF4BC`: `+16` `0x826C23A8` (per-frame update), `+20`
 /// `0x826C2660` (this), `+24` `0x826C2958` (ScreenAction).
 PPC_EXTERN_FUNC(rex_lhCharString_Dtor);
-PPC_EXTERN_FUNC(rex_lhWorldMap_BuildFamilyList);   // the family collector — see SampleFamily
-PPC_EXTERN_FUNC(rex_lhFamilyMemberVector_Destroy);   // and its destructor; the two must be called as a pair
 PPC_EXTERN_FUNC(rex_CECInventory_FindItemByRecordHash);   // inventory record -> item handle, BY RECORD HASH
 PPC_EXTERN_FUNC(rex_lhTrackedObject_RemoveHandleRef);   // release an item handle taken by sub_824F1C90
 PPC_EXTERN_FUNC(rex_lhEntity_UseInventoryItem);   // use an item, by handle
@@ -330,27 +339,6 @@ PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_GetHomeBonusTerm);   // home bonus
 PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_GetPurityOpinionTerm);   // purity/corruption opinion
 PPC_EXTERN_FUNC(rex_lhWideString_Dtor);   // ~LHString — the WIDE release, what the filler uses on
                                  // every provider output (`sub_82214DD8` is the narrow one)
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatDistanceText);   // region distance
-PPC_EXTERN_FUNC(rex_lhGuiText_FormatDaysRemaining);   // days remaining, ALREADY WORDED (takes a float in f1)
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatTravelTimeText);   // region travel time
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatFineText);   // region fine
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatMerchantsText);   // region merchants
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatPropertiesOwnedText);   // region properties owned
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatChestsText);   // region chests
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatDigSpotsText);   // region dig spots
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatDiveSpotsText);   // region dive spots
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatGargoylesText);   // region gargoyles
-PPC_EXTERN_FUNC(rex_lhRegionStats_FormatSilverKeysText);   // region silver keys
-PPC_EXTERN_FUNC(rex_lhRegionStats_GetEconomyRating);   // region economy, as a STAR COUNT
-PPC_EXTERN_FUNC(rex_lhRegionManager_FindRegionOwningLevel);   // the region that OWNS a level, by level name
-PPC_EXTERN_FUNC(rex_lhWorldMap_CanFastTravelTo);   // can this quest be fast-travelled to
-PPC_EXTERN_FUNC(rex_lhQuestTrail_IsTrailActive);   // is a trail already running
-PPC_EXTERN_FUNC(rex_lhQuestTrail_HasNoDestination);   // has the world no trail destination
-PPC_EXTERN_FUNC(rex_lhCharString_OperatorNotEqual);   // LHString CCharString operator!= -- NEGATED, see below
-PPC_EXTERN_FUNC(rex_lhQuestTrail_IsTargetingEntity);   // is the trail already pointing at this family member
-PPC_EXTERN_FUNC(rex_lhFamily_GetFastTravelStopFromGameData);   // a member's fast-travel stop, from GAMEDATA
-PPC_EXTERN_FUNC(rex_lhRegionManager_FindFastTravelStopForLevel);   // and from the live region registry, when GAMEDATA has none
-PPC_EXTERN_FUNC(rex_lhCharString_Assign);   // CCharString assign
 PPC_EXTERN_FUNC(rex_lhGuiAbilitiesScreen_OnMenuEvent);   // 14 abilities
 PPC_EXTERN_FUNC(rex_lhGuiPauseRootScreen_OnMenuEvent);   //  0 pause root
 PPC_EXTERN_FUNC(rex_lhGuiItemsScreen_OnMenuEvent);   // 15 items
@@ -398,9 +386,12 @@ void HeapCheckAfter(uint8_t* base, const char* step);
 bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, std::string& report);
 void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity);
 void CoopKeepHostWeapons(PPCContext& ctx, uint8_t* base, uint32_t entity);
+void CoopDestroyRefusedLocal(PPCContext& ctx, uint8_t* base);
+bool CoopArmPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t record, std::string& report);
 bool ApplyStats(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& text);
 bool ApplyFace(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t record);
 void CoopResetSession();
+extern int g_coop_giving_kit;
 
 // The queue and the counters live in src/core/guest_tick_pump_state.cpp, which links into
 // refii_vfs: the HOST posts and this side drains, so state beside the pump would be a copy the
@@ -425,6 +416,90 @@ constexpr uint32_t kSaveManagerOffset = 0x28u;
 /// `sub_82189140(literal) & 0x7FFFFFFF`. Read the id the guest computed; never recompute it.
 constexpr refii::guest::Addr kEventBoySelected{0x8349B5A0u};
 constexpr refii::guest::Addr kEventGirlSelected{0x8349B5A4u};
+
+/// The save manager and the signed-in user, as the New Game branch reads them (0x826E0064,
+/// 0x826E0084..0x826E008C); false when no profile is signed in (GUARD 1, 0x826E0078) or the front
+/// end's state is not built.
+bool SignedInSaveManager(uint8_t* base, uint32_t& saveManager, uint32_t& userIndex) {
+  const uint32_t game = LoadGuestU32(base, kFrontEndState);
+  if (game == 0) {
+    return false;
+  }
+  userIndex = LoadGuestU32(base, kSignedInUserIndex);
+  const uint32_t signedIn = LoadGuestU32(base, kSignedInUserMask);
+  if (userIndex >= 32u || ((1u << userIndex) & signedIn) == 0) {
+    return false;
+  }
+  const uint32_t state = LoadGuestU32(base, game + kGameStateOffset);
+  saveManager = state == 0 ? 0u : LoadGuestU32(base, state + kSaveManagerOffset);
+  return saveManager != 0;
+}
+
+/// Runs the guest's own storage-device selection, so the game that starts can be saved.
+///
+/// `StartNewGame` bypasses `GUI_FrontendRoot_MenuActionDispatch`, which is where the guest's
+/// three guards live; the second (0x826E0094) is this call. Without it the device map at
+/// `saveMgr+0x7EC` stays empty and the game can never write a save. The sign-in test is repeated
+/// because the picker is pointless without it; the third guard, the slot limit, is
+/// `ForgetDeviceAtSaveLimit`, run right after. Idempotent: the guest also calls this on its Load
+/// Game branch (0x826E03A0).
+bool SelectStorageDevice(PPCContext& ctx, uint8_t* base) {
+  uint32_t saveManager = 0u;
+  uint32_t userIndex = 0u;
+  if (!SignedInSaveManager(base, saveManager, userIndex)) {
+    return false;
+  }
+
+  // A gap on the guest stack, as StartNewGame claims: the callee frames below r1.
+  const PPCContext saved = ctx;
+  ctx.r1.u32 = (ctx.r1.u32 - 0x40u) & ~0xFu;
+  ctx.r3.u32 = saveManager;
+  ctx.r4.u32 = userIndex;
+  ctx.r5.u32 = 1u;  // a3: compute the required size, as the guest passes at 0x826E0080
+
+  rex_lhSaveManager_SelectStorageDevice(ctx, base);
+
+  const bool selected = (ctx.r3.u32 & 0xFFu) != 0;
+  ctx = saved;
+  return selected;
+}
+
+/// The New Game guard's third test, with the guest's own calls (TU1 0x826E0134..0x826E01DC, disc
+/// 0x826C8578..0x826C861C): with as many saves on the mapped device as the limit allows, the guest
+/// erases the user's device mapping — which IS "continue without saving": no container is made, and
+/// the in-game save path (`sub_82445398`, open-always) has no device to write to. Run after
+/// `SelectStorageDevice`, which maps it.
+void ForgetDeviceAtSaveLimit(PPCContext& ctx, uint8_t* base) {
+  uint32_t saveManager = 0u;
+  uint32_t userIndex = 0u;
+  if (!SignedInSaveManager(base, saveManager, userIndex)) {
+    return;
+  }
+
+  const PPCContext saved = ctx;
+  const uint32_t frame = (ctx.r1.u32 - 0x40u) & ~0xFu;
+  ctx.r1.u32 = frame;
+  ctx.r3.u32 = saveManager;
+  ctx.r4.u32 = userIndex;
+  rex_lhSaveManager_CountSavedGamesOnDevice(ctx, base);
+  const uint32_t count = ctx.r3.u32;
+  const uint32_t limit = LoadGuestU32(base, kSaveLimit);
+  ctx = saved;
+  if (count < limit) {
+    return;
+  }
+
+  // `stw r11, var_98(r1)` then `addi r4, r1, var_98` (0x826E01CC..0x826E01D4): the key is a word
+  // on the stack, above the callee's frame.
+  const uint32_t key = frame + 0x20u;
+  StoreGuestU32(base, key, userIndex);
+  ctx.r1.u32 = frame;
+  ctx.r3.u32 = saveManager + kUserDeviceMap;
+  ctx.r4.u32 = key;
+  rex_lhUserDeviceMap_Erase(ctx, base);
+  ctx = saved;
+  REXLOG_INFO("Refii: game started without saving ({}/{})", count, limit);
+}
 
 /// Starts a new game, on the guest's own thread.
 ///
@@ -456,50 +531,6 @@ constexpr refii::guest::Addr kEventGirlSelected{0x8349B5A4u};
 /// `stw r11, 0x18(r3)`, so passing a junk r3 with one of those ids would corrupt the screen.
 ///
 /// Returns false when the front end is not up, leaving the action queued.
-/// Runs the guest's own storage-device selection, so the game that starts can be saved.
-///
-/// `StartNewGame` bypasses `GUI_FrontendRoot_MenuActionDispatch`, which is where the guest's
-/// three guards live; the second (0x826E0094) is this call. Without it the device map at
-/// `saveMgr+0x7EC` stays empty and the game can never write a save. Only the DEVICE guard is
-/// reproduced — the sign-in test is repeated because the picker is pointless without it, and
-/// the slot cap belongs to the commit path. Idempotent: the guest also calls this on its Load
-/// Game branch (0x826E03A0).
-bool SelectStorageDevice(PPCContext& ctx, uint8_t* base) {
-  const uint32_t game = LoadGuestU32(base, kFrontEndState);
-  if (game == 0) {
-    return false;
-  }
-
-  const uint32_t userIndex = LoadGuestU32(base, kSignedInUserIndex);
-  const uint32_t signedIn = LoadGuestU32(base, kSignedInUserMask);
-  if (((1u << userIndex) & signedIn) == 0) {
-    // GUARD 1, 0x826E0078. Nobody is signed in, so there is no profile to pick a device for.
-    return false;
-  }
-
-  const uint32_t state = LoadGuestU32(base, game + kGameStateOffset);
-  if (state == 0) {
-    return false;
-  }
-  const uint32_t saveManager = LoadGuestU32(base, state + kSaveManagerOffset);
-  if (saveManager == 0) {
-    return false;
-  }
-
-  // A gap on the guest stack, as StartNewGame claims: the callee frames below r1.
-  const PPCContext saved = ctx;
-  ctx.r1.u32 = (ctx.r1.u32 - 0x40u) & ~0xFu;
-  ctx.r3.u32 = saveManager;
-  ctx.r4.u32 = userIndex;
-  ctx.r5.u32 = 1u;  // a3: compute the required size, as the guest passes at 0x826E0080
-
-  rex_lhSaveManager_SelectStorageDevice(ctx, base);
-
-  const bool selected = (ctx.r3.u32 & 0xFFu) != 0;
-  ctx = saved;
-  return selected;
-}
-
 bool StartNewGame(PPCContext& ctx, uint8_t* base, bool female) {
   const uint32_t frontend = LoadGuestU32(base, kFrontEndState);
   if (frontend == 0) {
@@ -511,6 +542,8 @@ bool StartNewGame(PPCContext& ctx, uint8_t* base, bool female) {
   if (!SelectStorageDevice(ctx, base)) {
     REXLOG_WARN(
         "Refii: no storage device selected; this game will not be able to save");
+  } else {
+    ForgetDeviceAtSaveLimit(ctx, base);
   }
 
   const uint32_t event =
@@ -548,33 +581,62 @@ bool StartNewGame(PPCContext& ctx, uint8_t* base, bool female) {
   return true;
 }
 
-/// The GUI object, and the main-menu screen hanging off it at +184. The vtable check is
-/// load-bearing: `dword_83496B08` has two writers through the same base ctor, and once the game
-/// has taken over it holds a BASE-ONLY object whose +184 is not a screen pointer.
+/// The GUI object `dword_83496B08`: two writers through the same base constructor, the front
+/// end's and the in-game one.
 constexpr refii::guest::Addr kGuiObject{0x83496B08u};
-constexpr refii::guest::Addr kFrontEndGuiVtable{0x820A924Cu};
-constexpr uint32_t kMainMenuScreenOffset = 184u;
 
-uint32_t MainMenuScreen(uint8_t* base) {
+/// THE IN-GAME SCREEN SET, AS THE GUEST'S OWN CALLS STATE IT (gui_stated_screens.cpp, the openers
+/// in display_box_hooks.cpp, the screen setter in mod_events.cpp): false while the set is not up
+/// or a box holds the modal latch — a box owns input while it is up, and its own lever answers.
+/// The screen is in TU1 numbering, 31 when none is up.
+bool StatedInGameScreen(uint32_t* out_screen_id) {
+  uint32_t mode = 1u;
+  if (refii_bridge_stated_pause(&mode, nullptr, nullptr) == 0u || mode != 1u) {
+    return false;
+  }
+  if (out_screen_id != nullptr) {
+    const uint32_t stated = refii_bridge_stated_screen_now();
+    *out_screen_id = stated == 0xFFFFFFFFu ? 31u : stated;
+  }
+  return true;
+}
+
+/// The in-game screen owner `*(GUI + 28)`: the object the guest's own screen lookup, modal router
+/// and exit are CALLED on. 0 when the GUI object up is not the in-game one — `dword_83496B08` has
+/// two writers, and only the in-game object (vtable 0x82001610) has an owner there.
+uint32_t InGameScreenOwner(uint8_t* base) {
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  if (gui < 0x10000u || gui >= 0xC0000000u) {
-    return 0;
+  if (!plausible(gui) || LoadGuestU32(base, gui) != refii::guest::Address(0x82001610u)) {
+    return 0u;
   }
+  const uint32_t owner = LoadGuestU32(base, gui + 28u);
+  return plausible(owner) ? owner : 0u;
+}
 
-  if (LoadGuestU32(base, gui) != kFrontEndGuiVtable) {
-    // The base-only instance — the game has taken the front end over.
-    return 0;
+/// The handler the in-game GUI holds for a screen (TU1 id), by the guest's own lookup
+/// `lhGuiManager_FindScreenHandler(owner, id)` (0x8236FFC0, disc 0x823381B8): a find on the map at
+/// `owner + 68` that answers 0 for an absent key and inserts nothing (0x8236fffc..0x82370034, disc
+/// 0x823381f4..0x8233822c). An object to call or to hand to a guest call, never a value to mirror.
+uint32_t InGameScreenHandler(PPCContext& ctx, uint8_t* base, uint32_t screen_id) {
+  const uint32_t owner = InGameScreenOwner(base);
+  if (owner == 0u) {
+    return 0u;
   }
-
-  const uint32_t screen = LoadGuestU32(base, gui + kMainMenuScreenOffset);
-  return (screen >= 0x10000u && screen < 0xC0000000u) ? screen : 0;
+  PPCContext work = ctx;
+  work.r3.u32 = owner;
+  work.r4.u32 = refii::guest::ScreenId(screen_id);  // the guest's map is keyed by ITS id
+  rex_lhGuiManager_FindScreenHandler(work, base);
+  const uint32_t handler = work.r3.u32;
+  return handler >= 0x10000u && handler < 0xC0000000u ? handler : 0u;
 }
 
 /// Takes one saved-game count, on the guest's thread, by calling the guest's own probe.
 ///
 /// Gated on the front end being up, though the probe is not: that is when the guest itself asks
 /// (`sub_826E2220`, at menu-spawn), and the SLOT LIMIT `dword_83319620` holds 150 in the image
-/// until `sub_82378618` — the front-end enter — overwrites it with 6, so count and limit must
+/// until `sub_82378618` — the front-end enter — overwrites it (6; 10 after our post-hook in
+/// frontend_stated.cpp), so count and limit must
 /// come from the same side of that store.
 ///
 /// No scratch frame here: `sub_82443308` takes no arguments and frames its own 46320 bytes
@@ -583,7 +645,7 @@ void SampleSavedGameCount(PPCContext& ctx, uint8_t* base) {
   if (!GuestTickPumpWantsSaveCount()) {
     return;
   }
-  if (MainMenuScreen(base) == 0) {
+  if (!FrontEndUp()) {
     // Front end not up: left pending rather than answered with a zero (-1 is not 0).
     return;
   }
@@ -730,7 +792,9 @@ bool LoadSavedGame(PPCContext& ctx, uint8_t* base, uint32_t index) {
     return true;
   }
 
-  const uint32_t screen = MainMenuScreen(base);
+  // The main menu its own activate stated; the two vectors are read only for the handle slots
+  // the call takes, and the compatibility byte the guest's own confirm tests before it.
+  const uint32_t screen = FrontEndMenuScreen();
   if (screen == 0) {
     return false;
   }
@@ -797,16 +861,28 @@ constexpr uint32_t kCommandSetLanguage = 302u;
 constexpr uint32_t kCommandActivateItem = 2u;
 
 // Subtitles sampling edges — see the sampler at the end of OnGuestTick.
-uint32_t g_last_menu_screen = 0;
-bool g_sample_subtitles_after_drain = false;
 /// "Language:<index>" — the index rides in the name because the queue carries only names. The
 /// guest spawns one language entry per installed language with command 302 and the row index.
 constexpr const char* kActionLanguagePrefix = "Language:";
 
-/// "PauseSaving:<param>" — one of the pause menu's Saving children, by the guest's own
-/// {type 2, param} contract: 0 save-and-continue, 1 save-and-quit, 2 quit-without-saving.
-/// A number, not a name: the guest's dispatch never reads the name on this path.
+/// "PauseSaving:<player>:<row>" — one of the pause menu's Saving rows as the ported root answers
+/// it (gui_screen_stub_pause_root.cpp DispatchPauseSaving): 0 save-and-continue, 1 save-and-quit,
+/// 2 quit-without-saving.
 constexpr const char* kActionPauseSavingPrefix = "PauseSaving:";
+
+/// "PauseHenchmanQuit:<player>" — player two's Quit row (gui_screen_stub_pause_root.cpp
+/// DispatchPauseHenchmanQuit): the guest's own henchman quit box, 26 or 27.
+constexpr const char* kActionPauseHenchmanQuitPrefix = "PauseHenchmanQuit:";
+
+/// "PauseTab:<tab>" — a pause tab picked: 1 root, 2 map, 3 abilities, 4 items, 5 weapons,
+/// 6 clothing, 7 logbook, 8 options. The guest's own tab request ends in `sub_826B89E0(tab)`
+/// when the tab is not the one the strip is on (`cmpw cr6,r3,r11; beq; bl sub_826B89E0`
+/// 0x8229ad14); this makes that call under the same rule, on the pause root with no box up.
+constexpr const char* kActionPauseTabPrefix = "PauseTab:";
+
+/// "Rumble:<0|1>" — the rumble switch through its one writer, the `SetRumbleEnabled` native
+/// (`stb r3, byte_8331924F` 0x823b3a7c).
+constexpr const char* kActionRumblePrefix = "Rumble:";
 
 /// "QuickWheel:open|close|select|back|release|point:<i>" — the expression wheel through the
 /// guest's own routines, because the GameAction chain that would run them (40 hold / 41
@@ -816,12 +892,15 @@ constexpr const char* kActionPauseSavingPrefix = "PauseSaving:";
 /// STICK needs no lever — `sub_82402F70` routes the raw left-stick event to `sub_826AA060`
 /// itself, gated on `QM+35`; `point:<i>` is the fallback that feeds the same routine the unit
 /// vector of sector i (angle 3π/4 − iπ/4, 0 = NE clockwise to 7 = N).
+/// "rb:press" / "rb:release" are RB's own GameActions 40 / 41 (`sub_824040B8`), the input map's toggle
+/// byte deciding hold or toggle as it does there (see DispatchQuickWheel).
 /// "QuickWheel:2:<verb>" is local player two's: the wheel opens with player two's Player (it
 /// stores the opener's id at W+24, `sub_826A9A60`), and every other verb acts only on a wheel
 /// that player owns — each pad drives its own wheel, never the other's.
 constexpr const char* kActionQuickWheelPrefix = "QuickWheel:";
 
-/// "SpellsMenu:open|close" — a DEBUG VERB, not the mechanism.
+/// "SpellsMenu:[2:]open|close" — a DEBUG VERB, not the mechanism. No prefix acts for this machine's
+/// local player (LocalPlayer), "2:" for local player two (PlayerWithId 2), as QuickWheel's.
 ///
 /// THE PREMISE THIS SHIPPED ON IS FALSE. It said "no GameAction arrives at the consumer at all",
 /// so the host had to drive 42/43 itself. But `sub_8236F788` has exactly ONE code caller in the
@@ -836,13 +915,13 @@ constexpr const char* kActionQuickWheelPrefix = "QuickWheel:";
 /// binding vector ships EMPTY in `sub_8244B678` — so it cannot be read out of the executable.
 constexpr const char* kActionSpellsMenuPrefix = "SpellsMenu:";
 
-/// "SpellBlade:up|down|left|right|release|copydown" — one input into the QUICK SPELL BLADE,
+/// "SpellBlade:[2:]up|down|left|right|release|copydown" — one input into the QUICK SPELL BLADE,
 /// the five-power-level widget the right trigger opens over the world.
 ///
 /// IT IS WIRED ON THE ABILITIES SCREEN AND NOWHERE ELSE. `sub_826C2958` routes that screen's
 /// input into `sub_826B5430(screen14 + 200, ...)` at 0x826c29a0, which `DispatchScreenAction`
 /// reaches. The quick blade is the SAME class at `*(*(GUI+32)+92)` (player 1) / `+96` (player
-/// 2), standing over the running game with no screen up — so `InGameScreenRoots` refuses it and
+/// 2), standing over the running game with no screen up — so `StatedInGameScreen` refuses it and
 /// nothing else here can address it. `sub_82405190`, the guest's own route, needs an object
 /// whose vtable slot 16 returns the player index; we have no such object and will not fabricate
 /// one. `sub_826B5430` needs neither a vtable nor a player index, so it is the first
@@ -891,9 +970,14 @@ constexpr const char* kActionRegisterPlayer = "RegisterPlayer";
 /// cleanly. Player one is EntityUID 1 and player two would be 2 through the same GDB path, and
 /// the shipped game never spawns two.
 constexpr const char* kActionCoopHeroBodyPrefix = "CoopHeroBody:";
-/// "CoopSplitScreen:<0|1>" — the local co-op screen mode (the host's coop_split_screen switch),
-/// read by the co-op hooks when player two's Player is built (coop_hero_hooks.cpp).
+/// "CoopSplitScreen:<0|1>" — whether each local player has their own camera now: the shell's split
+/// (Refii.Game.GameSplitView.GuestSplit: split mode, or hybrid while split), read by the co-op hooks
+/// (coop_hero_hooks.cpp) and the camera Lua (Refii.split_screen) every time they ask.
 constexpr const char* kActionCoopSplitScreenPrefix = "CoopSplitScreen:";
+/// `CoopPickSave:<N>` — player two's save picker commits save N; `CoopPickCursor:<N>` puts the
+/// picker's own cursor on save N. See DispatchCoopPick.
+constexpr const char* kActionCoopPickSavePrefix = "CoopPickSave:";
+constexpr const char* kActionCoopPickCursorPrefix = "CoopPickCursor:";
 /// `CoopLeave` — player two leaves the game (Fable 3's "Leave"): see DispatchCoopLeave.
 constexpr const char* kActionCoopLeave = "CoopLeave";
 /// `CoopKick` — the online host removes player two (Fable 3's "Kick"): see DispatchCoopKick.
@@ -928,6 +1012,10 @@ constexpr const char* kActionModWeatherPrefix = "ModWeather:";
 /// A malformed payload (bad magic, short buffer, a count past the end, version 0) is logged
 /// once and ignored; the stores keep the last good version.
 constexpr const char* kActionHeroStatePrefix = "HeroState:";
+/// `CoopHeroTitle:2:<worn>|<unlocked>,<unlocked>…` — player two's hero's titles by GDB record name, from the save
+/// their machine read their hero from (CoopHeroKit): the title they wear and the ones they hold. Applied with
+/// the hero (ApplyCoopTitle).
+constexpr const char* kActionCoopHeroTitlePrefix = "CoopHeroTitle:";
 
 /// `CoopHeroHeld:<1|2>:<meleeNetId>,<rangedNetId>` — net ids of the item entities the host's
 /// player holds; a client attaches the replicas (CoopAttachHeld). Stored; the tick attaches.
@@ -938,9 +1026,9 @@ constexpr const char* kActionCoopHeroHeldPrefix = "CoopHeroHeld:";
 /// loss and on a role change; the pump also runs it on the session's live→not-live edge.
 constexpr const char* kActionCoopHeroReset = "CoopHeroReset";
 
-/// "ReceiveItemsAction:<code>" — one press on the received-item card, through its handler's
-/// own screen-input method: 36 done, 39 flip, 75 close.
-constexpr const char* kActionReceiveItemsPrefix = "ReceiveItemsAction:";
+/// `Card:<p>:dismiss|equip` — the received-item card's Done and Equip now, see
+/// gui_screen_stub_receive_items.cpp DispatchCard.
+constexpr const char* kActionCardPrefix = "Card:";
 
 /// "MenuBoxSelect:<index>" — move the MenuBox highlight to a 0-based option, the guest's own
 /// way, so the drawn card follows the host highlight.
@@ -950,18 +1038,25 @@ constexpr const char* kActionMenuBoxSelectPrefix = "MenuBoxSelect:";
 /// accept/close does the publish (player message 35 subcode 101) and the teardown itself.
 constexpr const char* kActionMenuBoxAnswerPrefix = "MenuBoxAnswer:";
 
-/// One action code to whichever display box is up — see DispatchDisplayBoxAction.
+/// "BoxAction:<player>:<code>[@<box>]" — one action code to whichever display box is up — see
+/// DispatchDisplayBoxAction. The player is TakeActingPlayer's.
 constexpr const char* kActionBoxActionPrefix = "BoxAction:";
 
-/// "FrontEndDialog:<code>" — answers the front end's own `dialog` box (36 accept, 37 cancel)
-/// through the owning screen's input slot. See DispatchFrontEndDialog.
+/// "FrontEndDialog:<pad>:<code>" — answers the front end's own `dialog` box (36 accept, 37 cancel)
+/// through the owning screen's input slot, for the pad that pressed. See DispatchFrontEndDialog.
 constexpr const char* kActionFrontEndDialogPrefix = "FrontEndDialog:";
 
-/// "ScreenAction:<code>" — one action code to the CURRENT in-game screen's own input method
+/// "TitleStart:<pad>" — the title's A, for the pad that pressed it. See DispatchTitleStart.
+constexpr const char* kActionTitleStartPrefix = "TitleStart:";
+
+/// "FrontEndBack:<pad>" — the main menu's B where no host panel answers it. See DispatchFrontEndBack.
+constexpr const char* kActionFrontEndBackPrefix = "FrontEndBack:";
+
+/// "ScreenAction:<player>:<code>" — one action code to the CURRENT in-game screen's own input method
 /// (vtable+24): 36 select, 37 back, 39 the per-screen Y action, 72/73 tab prev/next.
 constexpr const char* kActionScreenActionPrefix = "ScreenAction:";
 
-/// "QueryAnswer:<code>" — answer the pending query box through the guest's own input router
+/// "QueryAnswer:<player>:<code>[@<id>]" — answer the pending query box through the guest's own input router
 /// (`sub_8236E458`). The CODE is the guest's action id, chosen host-side PER BOX ID: 46/47
 /// for the saving/shop/real-estate confirms, 36/37 for the henchman and coop boxes, 39 for
 /// the fast-travel confirm, 75 for the shop box's equip action. The router forwards it to
@@ -983,17 +1078,46 @@ constexpr const char* kActionMenuEventPrefix = "MenuEvent:";
 /// `Inventory:<op>:<recordHash>` — see DispatchInventoryAction.
 constexpr const char* kActionInventoryPrefix = "Inventory:";
 
+/// `Shop:<p>:close` — the shop's B (gui_screen_stub_shop.cpp). `Gift:<p>:close` — the
+/// gift screen's B, and `Gift:<p>:item:<ticket>:<record>` — a gift row's A: the gift screen's own row
+/// answer on that ticket (CommitItemThroughScreen; its confirm, commit and exit are the guest's).
+constexpr const char* kActionShopPrefix = "Shop:";
+constexpr const char* kActionGiftPrefix = "Gift:";
+
+/// `Items:<p>:…` / `Clothing:<p>:…` — the item books' rows, see DispatchItemLever.
+constexpr const char* kActionItemsPrefix = "Items:";
+constexpr const char* kActionClothingPrefix = "Clothing:";
+
 /// `InventoryFor:<player>:<op>:<recordHash>` — the same, on player 1's or 2's own hero when their
 /// menus are not the open ones (local co-op); see DispatchInventoryAction's `addressed`.
 constexpr const char* kActionInventoryForPrefix = "InventoryFor:";
 
-/// `Ability:learn:<index>` / `Ability:unlearn:<index>` — one level of one of the fourteen
-/// abilities bought or given back, see DispatchAbilityAction.
+/// `Ability:<p>:learn|unlearn:<index>` — one level of one of the fourteen abilities bought or given
+/// back for player p, see gui_screen_stub_abilities.cpp DispatchAbility.
 constexpr const char* kActionAbilityPrefix = "Ability:";
 
-/// `Furniture:upgrade:<level>` — the furniture screen's upgrade on a stated level, see
-/// DispatchFurnitureAction.
+/// `Furniture:<p>:upgrade:<level>` — the furniture screen's upgrade on a stated level, and
+/// `Furniture:<p>:close`, its B; see DispatchFurnitureAction.
 constexpr const char* kActionFurniturePrefix = "Furniture:";
+
+/// `Decoration:<p>:mount:<ticket>|takedown|close` — the decoration screen's A on a stated row, its Y
+/// and its B (gui_screen_stub_decoration.cpp).
+constexpr const char* kActionDecorationPrefix = "Decoration:";
+
+/// `Crime:<p>:pay|resist|service` — a crime row's A (gui_screen_stub_crime.cpp). `Query:<p>:close|rename`
+/// — the villager card's B and Y (gui_screen_stub_query.cpp). Each only while its own screen stands
+/// with no box over it.
+constexpr const char* kActionCrimePrefix = "Crime:";
+constexpr const char* kActionQueryPrefix = "Query:";
+
+/// `SafetyToggle:<p>` and `TargetQuery:<p>` — the HUD's two levers in play (hud_levers.cpp).
+constexpr const char* kActionSafetyTogglePrefix = "SafetyToggle:";
+constexpr const char* kActionTargetQueryPrefix = "TargetQuery:";
+
+/// `RealEstate:<p>:event:<110..120>` — a real-estate row's commit by its stated event, and
+/// `RealEstate:<p>:close`, the screen's B (gui_screen_stub_real_estate.cpp). (`Estate:` is the online
+/// joiner's intent, replayed on the host.)
+constexpr const char* kActionRealEstatePrefix = "RealEstate:";
 
 /// THE IN-GAME GUI'S OWN ACTIONS run inside the guest's Lua window, not before the tick body.
 ///
@@ -1009,7 +1133,11 @@ constexpr const char* kActionFurniturePrefix = "Furniture:";
 bool IsInGameUiAction(const std::string& name) {
   static constexpr const char* kPrefixes[] = {
       "MenuEvent:",   "ScreenAction:", "QueryAnswer:",
-      "BoxAction:",   "ReceiveItemsAction:", "MenuBoxSelect:", "MenuBoxAnswer:",
+      "BoxAction:",   "Card:", "Shop:", "Gift:", "MenuBoxSelect:", "MenuBoxAnswer:", "PauseTab:",
+      "ButtonBox:",   "AcceptHold", "PauseBack", "PauseCycle:", "CreditsEnd", "Options:",
+      "PauseClose:",  "Furniture:", "Decoration:", "RealEstate:", "Crime:", "Query:",
+      refii::vfs::kKeyboardAnswerAction, refii::vfs::kKeyboardCancelAction,
+      kActionCoopPickSavePrefix, kActionCoopPickCursorPrefix,
   };
   for (const char* prefix : kPrefixes) {
     if (name.rfind(prefix, 0) == 0) {
@@ -1017,6 +1145,40 @@ bool IsInGameUiAction(const std::string& name) {
     }
   }
   return false;
+}
+
+/// THE CO-OP SCREEN'S PRESSES (`CoopAction:`) are delivered where the
+/// guest's own input dispatch delivered the pad's — the flow tick's entry, as Start — and are not
+/// held to the in-game GUI: a joiner arriving from the title has the screen under the front end's
+/// GUI (DispatchCoopAction finds the handler either way).
+bool IsCoopScreenInput(const std::string& name) {
+  return name.rfind("CoopAction:", 0) == 0;
+}
+
+/// THE PLAYER'S START is delivered where the guest's own input dispatch delivers it: `lhEngine_FrameUpdate`
+/// (0x821C8FB0 / disc 0x821C8F08) runs the action handlers `sub_821CCED8` at 0x821C9020 (`CGUIInput_vf6` →
+/// `sub_82403920` → `bl sub_82371B10`, r5 = 0, at 0x82403D50) and then the game-flow tick at 0x821C902C —
+/// every sim step, whatever state is on top. The GUI tick is skipped under a full cutscene (0x82287054
+/// `cmpwi cr6,r3,7`), so draining Start there held the press until the cutscene ended and then opened
+/// the book; the guest's own Start under state 7 opens nothing (r31 = 1 at 0x82371C7C: no lite box at
+/// 0x82371CA4, no book at 0x82371CEC). Drained at the flow tick's entry (rex_lhGameFlow_Tick), once.
+bool IsInputAction(const std::string& name) {
+  return name.rfind("Start:", 0) == 0 || IsCoopScreenInput(name);
+}
+
+/// Takes the `<player>:` that leads the levers answering a handler — `QueryAnswer:`, `BoxAction:`,
+/// `ScreenAction:`, `Card:` — and returns it, 1 or 2; 0 when it is absent or out of
+/// range. It is the handler's r5, which the guest fills from its GUI input object's vf+16
+/// (`sub_822A4E38` player one: 2 on an online joiner, else 1; `sub_828EDC88` player two: 2), read at
+/// 0x82404A90 for the modal router and 0x82404AC4 for the box chain. Godot states it
+/// (Engine_UiSource.ActingPlayer).
+uint32_t TakeActingPlayer(std::string& text) {
+  if (text.size() < 2u || text[1] != ':' || (text[0] != '1' && text[0] != '2')) {
+    return 0u;
+  }
+  const uint32_t player = static_cast<uint32_t>(text[0] - '0');
+  text.erase(0, 2);
+  return player;
 }
 
 /// "SpellAssign:<slot>:<spell>[:<player>]" — put a will on one of the five d-pad slots, of
@@ -1030,33 +1192,6 @@ bool IsInGameUiAction(const std::string& name) {
 /// `slot` is the row, 0..4, and `spell` is the guest's own 0..7 will index — not an ability id
 /// and not a GDB row. Both are the numbers `sub_826B4848` builds its table from.
 constexpr const char* kActionSpellAssignPrefix = "SpellAssign:";
-
-/// "Quest:select:<record>" — A on a world-map quest row, delivered as the guest's own event.
-///
-/// The row's event (type 42, id = ORDINAL into the guest's filtered, sorted quest list) goes to
-/// screen 23's handler `sub_826C6110`, which stores the type and id on the quick-menu object
-/// (+84/+88, 0x826c6148/0x826c6150) and runs `sub_826C6940`: a quest already primary (or one in
-/// the current level when fast travel is barred) goes straight to the travel path; any other
-/// opens the query box id 3 "make this your primary quest?" (`sub_8236FA68(QM, text, 3, 3, 1)`
-/// at 0x826c6ab4). The host draws that box and answers it through the modal router; the yes
-/// (`sub_826C73B0`) re-reads the id from +88, runs `sub_8251CB30` = `QuestTracker.SetAsPrimary`
-/// (primary flag on this quest and off every other, trail retargeted, banner), and then asks
-/// "fast travel there?" (box id 8) when the quest is in another region and travel is allowed.
-///
-/// THE ORDINAL IS COMPUTED HERE, ON THE GUEST'S OWN LIST. `sub_8246E800` builds the list the
-/// handler indexes — component 102's map through its five filters, sorted by DisplayPriority —
-/// so the index of the quest whose definition (`quest+4`) is the record is exact by
-/// construction, whatever the sort does with ties. The host's rows carry the record.
-constexpr const char* kActionQuestPrefix = "Quest:";
-
-/// "Sale:select:<nameTagHash>:<0|1>" — A on a world-map SALES row (1 = a shortage, the second
-/// pass of `sub_8246EC10`). Same arrangement as the quests: the guest's own 44-byte row list is
-/// rebuilt here, the row whose `+0` NameTagHash matches on the matching pass gives the ordinal,
-/// and event 44 goes to screen 23's handler `sub_826C6CF0`, which asks "trail to this sale?"
-/// (box 5), writes the TrailOverrideInfo on yes (`sub_82521698`) and may ask "fast travel
-/// there?" (box 10). Jobs ride the quest verb: `sub_826C6B10` indexes `sub_8246EA08`'s list
-/// (event 43), so `Quest:select` tries the quest list, then the jobs list.
-constexpr const char* kActionSaleSelectPrefix = "Sale:select:";
 
 /// "LoadSave:<index>" — pick a save out of the list the guest enumerated. An index, not a name:
 /// the guest identifies a save by the ADDRESS of its handle slot inside its own vector, and the
@@ -1080,7 +1215,7 @@ bool DispatchByName(PPCContext& ctx, uint8_t* base, const std::string& name,
     return true;
   }
 
-  const uint32_t screen = MainMenuScreen(base);
+  const uint32_t screen = FrontEndMenuScreen();
   if (screen == 0) {
     return false;
   }
@@ -1123,131 +1258,6 @@ bool DispatchByName(PPCContext& ctx, uint8_t* base, const std::string& name,
   ctx.r4.u32 = record;
 
   rex_lhGui_FrontendRoot_MenuActionDispatch(ctx, base);
-
-  ctx = saved;
-  return true;
-}
-
-/// One of the pause menu's Saving children, dispatched the way the guest's own drain
-/// (`sub_82370450`) dispatches it: the pause handler's event method with {type 2, param}.
-///
-/// Drops rather than defers when the window is gone: the post is only made from the live pause
-/// root, so a failed gate means a stale request, and re-queuing would fire a save dialog over
-/// the next screen. The in-game vtable gate mirrors `MainMenuScreen`'s: `dword_83496B08` has
-/// two writers, and only the in-game object (vtable 0x82001610) has a screen manager at +56.
-bool DispatchPauseSavingEvent(PPCContext& ctx, uint8_t* base, uint32_t param) {
-  const uint32_t kInGameGuiVtable = refii::guest::Address(0x82001610u);
-  const uint32_t kPauseHandlerVtable = refii::guest::Address(0x820CDE18u);
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  if (!plausible(gui) || LoadGuestU32(base, gui) != kInGameGuiVtable) {
-    REXLOG_INFO("Refii guest-tick pump: PauseSaving:{} with no in-game GUI — dropped", param);
-    return true;
-  }
-
-  const uint32_t manager = LoadGuestU32(base, gui + 56u);
-  const uint32_t owner = LoadGuestU32(base, gui + 28u);
-  if (!plausible(manager) || !plausible(owner) ||
-      LoadGuestU32(base, manager + 4u) != 0u ||   // the pause ROOT is the active screen
-      LoadGuestU32(base, owner + 44u) != 0u ||    // no query box pending
-      LoadGuestU32(base, owner + 40u) != 1u) {    // the modal latch is idle
-    REXLOG_INFO("Refii guest-tick pump: PauseSaving:{} outside the pause root — dropped",
-                param);
-    return true;
-  }
-
-  // The handler for screen id 0, out of the guest's own map, checked against the pause handler's
-  // vtable before `sub_826A26E8` is called statically on it.
-  const PPCContext saved = ctx;
-  ctx.r3.u32 = owner;
-  ctx.r4.u32 = 0u;
-  rex_lhGuiManager_FindScreenHandler(ctx, base);
-  const uint32_t handler = ctx.r3.u32;
-  if (!plausible(handler) || LoadGuestU32(base, handler) != kPauseHandlerVtable) {
-    ctx = saved;
-    REXLOG_INFO("Refii guest-tick pump: PauseSaving:{} found no pause handler — dropped",
-                param);
-    return true;
-  }
-
-  // The same scratch-frame layout as DispatchByName: text, the 4-byte body pointing at it, then
-  // the three-word event. "Saving" matches none of the tab names, which is all the type-2 path
-  // asks of the name.
-  const uint32_t frame = (saved.r1.u32 - 0x80u) & ~0xFu;
-  const uint32_t text = frame + 0x20u;
-  const uint32_t body = frame + 0x60u;
-  const uint32_t record = frame + 0x68u;
-
-  static constexpr char kName[] = "Saving";
-  for (size_t i = 0; i < sizeof(kName); ++i) {
-    base[text + i] = static_cast<uint8_t>(kName[i]);
-  }
-
-  StoreGuestU32(base, body, text);
-  StoreGuestU32(base, record + 0u, body);
-  StoreGuestU32(base, record + 4u, 2u);
-  StoreGuestU32(base, record + 8u, param);
-
-  ctx.r1.u32 = frame;
-  ctx.r3.u32 = handler;
-  ctx.r4.u32 = record;
-
-  rex_lhGuiPauseRootScreen_OnMenuEvent(ctx, base);
-
-  ctx = saved;
-  return true;
-}
-
-/// One press on the received-item card, through its handler's own screen-input method.
-///
-/// SCREEN input, not modal input: the card is a pushed screen (id 8) whose handler consumes
-/// GameAction codes on vtable+24, not the modal router's +28, so the QueryAnswer lever cannot
-/// reach it. The handler comes from the guest's screen map and its vtable is checked first.
-/// Drops when stale: gated on the card being the current screen with the modal latch idle.
-bool DispatchReceiveItemsAction(PPCContext& ctx, uint8_t* base, uint32_t code) {
-  const uint32_t kInGameGuiVtable = refii::guest::Address(0x82001610u);
-  const uint32_t kReceiveItemsVtable = refii::guest::Address(0x820C0E08u);
-  constexpr uint32_t kReceiveItemsScreen = 8u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  if (!plausible(gui) || LoadGuestU32(base, gui) != kInGameGuiVtable) {
-    REXLOG_INFO("Refii guest-tick pump: ReceiveItemsAction:{} with no in-game GUI — dropped",
-                code);
-    return true;
-  }
-
-  const uint32_t manager = LoadGuestU32(base, gui + 56u);
-  const uint32_t owner = LoadGuestU32(base, gui + 28u);
-  if (!plausible(manager) || !plausible(owner) ||
-      refii::guest::ScreenIdToTu1(LoadGuestU32(base, manager + 4u)) != kReceiveItemsScreen ||
-      LoadGuestU32(base, owner + 40u) != 1u) {
-    REXLOG_INFO("Refii guest-tick pump: ReceiveItemsAction:{} off the card screen — dropped",
-                code);
-    return true;
-  }
-
-  const PPCContext saved = ctx;
-  ctx.r3.u32 = owner;
-  ctx.r4.u32 = kReceiveItemsScreen;
-  rex_lhGuiManager_FindScreenHandler(ctx, base);
-  const uint32_t handler = ctx.r3.u32;
-  if (!plausible(handler) || LoadGuestU32(base, handler) != kReceiveItemsVtable) {
-    ctx = saved;
-    REXLOG_INFO("Refii guest-tick pump: ReceiveItemsAction:{} found no card handler — dropped",
-                code);
-    return true;
-  }
-
-  ctx.r3.u32 = handler;
-  ctx.r4.u32 = code;
-  // The third argument is the PLAYER SLOT, not a held flag: the guest's dispatcher passes
-  // `inputObject->vtable+16()` (`sub_822A4E38`), which returns 1 or 2 — the value
-  // `sub_8244BAD8` filters handlers by (a coop handler answers only on 2). Never 0.
-  ctx.r5.u32 = 1u;  // player 1
-
-  rex_lhGuiReceiveItemsScreen_OnScreenAction(ctx, base);
 
   ctx = saved;
   return true;
@@ -1308,23 +1318,47 @@ bool DispatchMenuBoxSelect(PPCContext& ctx, uint8_t* base, uint32_t index) {
 
 /// Answers the MenuBox: 0 cancels, n >= 1 accepts option n-1.
 ///
-/// The guest's accept (`sub_823DC720`) re-checks the item's enabled byte, fires the callback,
-/// publishes the result and tears the box down, so the host writes the index and makes ONE
-/// call. Cancel sets the cancelled byte and calls the close, which publishes value 0.
+/// Cancel is the guest's own B: the box's input handler given a press event (type `+44` 13,
+/// button `+8` 0xC → case 1, 0x823dbce8 / disc 0x8240bf18), which sets the cancelled byte and
+/// closes behind its own gates — cancellable `+14`, 0.3 s since its last action. Accept is the
+/// selector (stores the index, 0x823dbbb0 / disc 0x8240bde0) then `sub_823DC720`, which
+/// re-checks the enabled byte, fires the callback, publishes and closes.
+/// THE SLEEP MENU'S ANSWER IS READ ON AN INPUT EVENT. The menu box's close posts player message 35 (`sub_823DC2B0`
+/// 0x823dc354, disc `sub_8240C4E0`); the sleep menu's reader `sub_8243D328` (disc `sub_825EDED8`) takes it into the
+/// bed's sleep type (0x8243d53c) and clears the menu's visible byte (0x8243d56c), and its one caller is the in-game
+/// input process's event handler (`sub_82312220` 0x82312410, disc `sub_8233C7B8` 0x8233c9a8, while the byte at
+/// `*0x83496BBC` is set). On the console the answering press and its release are such events; here the answer comes
+/// from the pump with no pad event behind it, and a message nobody read in time left the bed's script waiting on the
+/// menu for good. So after an answer the game's own reader runs once a game-flow tick until the menu is no longer up.
+constexpr refii::guest::Addr kSleepMenuState{0x83496BBCu};
+bool g_sleep_answer_owed = false;
+
 bool DispatchMenuBoxAnswer(PPCContext& ctx, uint8_t* base, uint32_t answer) {
   const uint32_t control = MenuBoxController(base);
   if (control == 0u) {
     REXLOG_INFO("Refii guest-tick pump: MenuBoxAnswer:{} with no menu box — dropped", answer);
     return true;
   }
+  g_sleep_answer_owed = true;
 
   const PPCContext saved = ctx;
 
   if (answer == 0u) {
-    base[control + 13u] = 1u;  // the cancelled byte the close reads for its published value
+    // The press on a frame claimed below the guest's sp; the handler's frame goes below it.
+    const uint32_t frame = (saved.r1.u32 - 0x80u) & ~0xFu;
+    const uint32_t press = frame + 0x20u;
+    for (uint32_t i = 0; i < 0x40u; i += 4u) StoreGuestU32(base, press + i, 0u);
+    StoreGuestU8(base, press + 8u, 0x0Cu);
+    StoreGuestU32(base, press + 44u, 13u);
+    ctx.r1.u32 = frame;
     ctx.r3.u32 = control;
-    rex_lhMenuBox_Close(ctx, base);
+    ctx.r4.u32 = press;
+    rex_lhMenuBox_HandleInput(ctx, base);
     ctx = saved;
+    if (LoadGuestU8(base, control + 12u) != 0u) {
+      REXLOG_INFO("Refii guest-tick pump: MenuBoxAnswer:0 — the box's own B refused it (not "
+                  "cancellable, or inside its 0.3 s)");
+    }
     return true;
   }
 
@@ -1338,7 +1372,10 @@ bool DispatchMenuBoxAnswer(PPCContext& ctx, uint8_t* base, uint32_t answer) {
     return true;
   }
 
-  StoreGuestU32(base, control + 0u, index);
+  ctx.r3.u32 = control;
+  ctx.r4.u32 = index;
+  rex_lhMenuBox_SetSelection(ctx, base);
+  ctx = saved;
   ctx.r3.u32 = control;
   rex_lhMenuBox_Accept(ctx, base);
   ctx = saved;
@@ -1356,7 +1393,7 @@ bool DispatchMenuBoxAnswer(PPCContext& ctx, uint8_t* base, uint32_t answer) {
 /// adjuster's value; 36 dismisses the quest box and the message box. Every handler gates on the
 /// box's own open byte, so a late code is a no-op.
 bool DispatchDisplayBoxAction(PPCContext& ctx, uint8_t* base, uint32_t code,
-                              uint32_t expected) {
+                              uint32_t expected, uint32_t player) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
 
   const uint32_t gui = LoadGuestU32(base, kGuiObject);
@@ -1399,7 +1436,7 @@ bool DispatchDisplayBoxAction(PPCContext& ctx, uint8_t* base, uint32_t code,
   const PPCContext saved = ctx;
   ctx.r3.u32 = box;
   ctx.r4.u32 = code;
-  ctx.r5.u32 = 1u;  // player 1, the same index the screen dispatch uses
+  ctx.r5.u32 = player;  // the box chain passes the input object's vf+16 (0x82404AC4 → 0x82404AD0)
 
   switch (refii::guest::ToTu1(vtable)) {
     case 0x820AE688u: rex_lhDisplayQueryBox_HandleAction(ctx, base); break;  // QueryBox / YesNo
@@ -1420,57 +1457,162 @@ bool DispatchDisplayBoxAction(PPCContext& ctx, uint8_t* base, uint32_t code,
 }
 
 /// Answers the front end's `dialog` box. Every front-end warning goes through `sub_826E40E0`
-/// (the main-menu root reaches it via slot +32 `sub_826E1C50`, the title directly), which
-/// writes `dialog.Group.OK` / `yousure` / `cancel` and sets `+57`; the dialog's DIALOG_ACTIVE
-/// event puts the root in mode 6 (`sub_826E1040`). The answer is the owner's own input slot
-/// (+12): root `sub_826DEE40` (36 accept, 37 cancel when `+206`), title `sub_826E2F18` (36),
-/// each taking only the pad in `dword_83496AF8`. Objects: `F = *(*(*(0x83496AC0)+8)+0x50)`,
-/// root `*(F+0xB8)`, title `*(F+0xB4)` (0x8230FF60..0x8230FF98).
-bool DispatchFrontEndDialog(PPCContext& ctx, uint8_t* base, uint32_t code) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  const uint32_t app = LoadGuestU32(base, refii::guest::Address(0x83496AC0u));
-  const uint32_t shell = plausible(app) ? LoadGuestU32(base, app + 8u) : 0u;
-  const uint32_t front = plausible(shell) ? LoadGuestU32(base, shell + 0x50u) : 0u;
-  if (!plausible(front)) {
-    REXLOG_INFO("Refii guest-tick pump: FrontEndDialog:{} with no front end — dropped", code);
+/// (the main-menu root reaches it via slot +32 `sub_826E1C50`, the title directly), and its
+/// answer is the owner's own input slot (+12): root `sub_826DEE40` / disc `sub_826C72A8` (36
+/// accept, 37 cancel when `+206`), title `sub_826E2F18` / disc `sub_826C61B8` (36 in mode 12). r5
+/// is the pad that pressed. The root acts only for the title's pad (`cmpw cr6,r5,r4` 0x826dee60 /
+/// 0x826c72c8, r4 = `dword_83496AF8`); the title takes any pad. A press from another pad on the
+/// main menu is still sent — the root's compare decides — and logged with the pad the title took A
+/// from. The owner is the one OpenDialog was called on, while its warning is raised
+/// (frontend_stated.cpp).
+bool DispatchFrontEndDialog(PPCContext& ctx, uint8_t* base, uint32_t pad, uint32_t code) {
+  bool title = false;
+  const uint32_t owner = FrontEndDialogOwner(&title);
+  if (owner == 0u) {
+    REXLOG_INFO("Refii guest-tick pump: FrontEndDialog:{}:{} with no dialog up — dropped", pad, code);
     return true;
   }
-
-  for (const uint32_t offset : {0xB8u, 0xB4u}) {
-    const uint32_t owner = LoadGuestU32(base, front + offset);
-    if (!plausible(owner) || refii::vfs::LoadGuestU8(base, owner + 57u) == 0u) {
-      continue;
-    }
-
-    const uint32_t vtable = LoadGuestU32(base, owner);
-    const PPCContext saved = ctx;
-    ctx.r3.u32 = owner;
-    ctx.r4.u32 = code;
-    ctx.r5.u32 = LoadGuestU32(base, refii::guest::Address(0x83496AF8u));
-    switch (refii::guest::ToTu1(vtable)) {
-      case 0x820D0934u: rex_lhGui_FrontendRoot_OnScreenAction(ctx, base); break;  // main-menu root
-      case 0x820D09C4u: rex_lhGui_FrontendTitle_OnScreenAction(ctx, base); break;  // title
-      default:
-        ctx = saved;
-        REXLOG_INFO("Refii guest-tick pump: FrontEndDialog:{} — owner 0x{:08X} has vtable "
-                    "0x{:08X}, not a dialog owner", code, owner, vtable);
-        return true;
-    }
-    ctx = saved;
-    REXLOG_INFO("Refii guest-tick pump: FrontEndDialog:{} answered 0x{:08X}", code, owner);
-    return true;
+  if (!title && pad != FrontEndPad()) {
+    REXLOG_INFO("Refii guest-tick pump: FrontEndDialog:{}:{} is not the owning pad — the main menu takes only "
+                "the pad the title took A from ({})", pad, code, FrontEndPad());
   }
 
-  REXLOG_INFO("Refii guest-tick pump: FrontEndDialog:{} with no dialog up — dropped", code);
+  const PPCContext saved = ctx;
+  ctx.r3.u32 = owner;
+  ctx.r4.u32 = code;
+  ctx.r5.u32 = pad;
+  {
+    const FrontEndLeverCall lever;
+    if (title) {
+      rex_lhGui_FrontendTitle_OnScreenAction(ctx, base);
+    } else {
+      rex_lhGui_FrontendRoot_OnScreenAction(ctx, base);
+    }
+  }
+  ctx = saved;
+  REXLOG_INFO("Refii guest-tick pump: FrontEndDialog:{}:{} answered 0x{:08X} ({})", pad, code, owner,
+              title ? "title" : "main menu");
+  return true;
+}
+
+/// THE TITLE'S A. The title's input slot `sub_826E2F18` / disc `sub_826C61B8` (r3 title, r4 code,
+/// r5 pad) is the whole contract: every call stamps the idle clock (`stfd f9,0x48(r31)` 0x826e2f60 /
+/// disc +0x40); with no dialog raised (`lbz r10,0x39(r31)` 0x826e3010 / 0x826c62a4) in mode 8 the
+/// attract's skip (`cmpwi r11,8` 0x826e301c, `stb r10,0xF4(r11)` 0x826e3064 / 0x826c62f8); else on
+/// 36 with the latch set (`lbz r11,0x50(r31)` 0x826e3078 / `0x48` 0x826c630c) the latch clear, the
+/// root's slide 3, mode 10, the voice cue, and the session's pad (`stw r29,dword_83496AF8`
+/// 0x826e30dc / `dword_83496934` 0x826c6370). Mode 11's handover in the title's Update reads that
+/// pad: with its bit clear in the signed-in mask it shows the sign-in UI and waits on it
+/// (`slw r8,r9,r11; and r7,r8,r10; cmplwi; bne` then `bl j_XamShowSigninUI` 0x82379564..0x823795A0 /
+/// 0x8237A004..0x8237A040). Only user 0 signs in here and the sign-in UI signs nobody in, so while
+/// some pad is signed in a pad that is not is refused for the start (not for the attract's skip),
+/// with that reason; with none signed in the start goes as the console's would, and the session
+/// runs on no profile. The title is the one its activate stated; mode 12 is the dialog's, answered
+/// by FrontEndDialog.
+bool DispatchTitleStart(PPCContext& ctx, uint8_t* base, uint32_t pad) {
+  uint32_t mode = 0u;
+  bool armed = false;
+  const uint32_t title = FrontEndTitleScreen();
+  if (!FrontEndTitleState(&mode, &armed) || title == 0u) {
+    REXLOG_INFO("Refii guest-tick pump: TitleStart:{} with no title active — dropped", pad);
+    return true;
+  }
+  if (mode == 12u || mode == 1u) {
+    REXLOG_INFO("Refii guest-tick pump: TitleStart:{} dropped — the title's dialog is up (mode {}); "
+                "FrontEndDialog answers it", pad, mode);
+    return true;
+  }
+  if (mode != 8u) {
+    if (!armed) {
+      REXLOG_INFO("Refii guest-tick pump: TitleStart:{} dropped — the title is not taking A (mode {})", pad, mode);
+      return true;
+    }
+    const uint32_t signed_in = LoadGuestU32(base, kSignedInUserMask);
+    if (pad >= 4u || (signed_in != 0u && ((1u << pad) & signed_in) == 0u)) {
+      REXLOG_INFO("Refii guest-tick pump: TitleStart:{} refused — pad {} is not signed in (mask 0x{:X}); "
+                  "the title is started from a signed-in pad", pad, pad, signed_in);
+      return true;
+    }
+  }
+
+  const PPCContext saved = ctx;
+  ctx.r3.u32 = title;
+  ctx.r4.u32 = 36u;
+  ctx.r5.u32 = pad;
+  {
+    const FrontEndLeverCall lever;
+    rex_lhGui_FrontendTitle_OnScreenAction(ctx, base);
+  }
+  ctx = saved;
+  REXLOG_INFO("Refii guest-tick pump: TitleStart:{} sent to the title 0x{:08X} in mode {}{}", pad, title, mode,
+              mode == 8u ? " (the attract's skip)" : "");
+  return true;
+}
+
+/// THE MAIN MENU'S B. The root's input slot `sub_826DEE40` / disc `sub_826C72A8` on 37 (r5 the pad;
+/// only the title's pad acts, `cmpw cr6,r5,r4` 0x826dee60 / 0x826c72c8): in mode 0 at the list's
+/// root back to the title (`li r11,7; stw r11,0x18(r31)` 0x826dfbb0 / 0x826c8004), in mode 5 the load
+/// fan's close (`+24 = 0` 0x826dfb7c / 0x826c7fd0). Those are the two modes Godot's menu mask holds B in without a host panel
+/// answering it; any other mode is refused here.
+bool DispatchFrontEndBack(PPCContext& ctx, uint8_t* base, uint32_t pad) {
+  const uint32_t menu = FrontEndMenuScreen();
+  uint32_t activation = 0u;
+  const uint32_t mode = FrontEndMenuMode();
+  if (menu == 0u || FrontEndActiveScreen(&activation) != menu || (mode != 0u && mode != 5u)) {
+    REXLOG_INFO("Refii guest-tick pump: FrontEndBack:{} dropped — the main menu is not on its list or its "
+                "load fan (mode {})", pad, mode);
+    return true;
+  }
+  if (pad != FrontEndPad()) {
+    REXLOG_INFO("Refii guest-tick pump: FrontEndBack:{} is not the owning pad — the main menu takes only "
+                "the pad the title took A from ({})", pad, FrontEndPad());
+  }
+  const PPCContext saved = ctx;
+  ctx.r3.u32 = menu;
+  ctx.r4.u32 = 37u;
+  ctx.r5.u32 = pad;
+  {
+    const FrontEndLeverCall lever;
+    rex_lhGui_FrontendRoot_OnScreenAction(ctx, base);
+  }
+  ctx = saved;
+  REXLOG_INFO("Refii guest-tick pump: FrontEndBack:{} answered 0x{:08X} in mode {}", pad, menu, mode);
+  return true;
+}
+
+/// "LoadFanBack" — the guest's own B on its Load Game fan, for a host flow that ends the fan itself
+/// (the replace-a-save pick). The main menu's input slot `sub_826DEE40` / disc `sub_826C72A8` on 37
+/// in mode 5 plays the `loadgame` close (slide 2, 0x826dfacc / 0x826c7f20) and returns the screen to
+/// its list (`+24 = 0`, 0x826dfb7c). Sent only while the stated mode is 5: in another mode 37 is
+/// another arm (mode 0 leaves for the title).
+constexpr const char* kActionLoadFanBack = "LoadFanBack";
+
+bool DispatchLoadFanBack(PPCContext& ctx, uint8_t* base) {
+  const uint32_t menu = FrontEndMenuScreen();
+  if (menu == 0u || FrontEndMenuMode() != 5u) {
+    REXLOG_INFO("Refii guest-tick pump: LoadFanBack with no load fan up — dropped");
+    return true;
+  }
+  const PPCContext saved = ctx;
+  ctx.r3.u32 = menu;
+  ctx.r4.u32 = 37u;
+  ctx.r5.u32 = LoadGuestU32(base, refii::guest::Address(0x83496AF8u));
+  {
+    const FrontEndLeverCall lever;
+    rex_lhGui_FrontendRoot_OnScreenAction(ctx, base);
+  }
+  ctx = saved;
+  REXLOG_INFO("Refii guest-tick pump: LoadFanBack answered 0x{:08X}", menu);
   return true;
 }
 
 /// Hands one action code to a display MessageBox the host was told opened (vtable 0x820AE668,
 /// see hooks/display_box_hooks.cpp), BY ADDRESS — the stated box, not whichever the router
 /// would pick. The box is re-checked here, since the host's word is a frame old: still this
-/// class and still open. Its handler `sub_823CEDD8` takes the pad from `box+24`, -1 for any
-/// (0x823cee00).
-bool DispatchStatedMessageBoxAction(PPCContext& ctx, uint8_t* base, uint32_t box, uint32_t code) {
+/// class and still open. Its handler `sub_823CEDD8` answers only the player at `box+24` unless that
+/// is -1 (`cmpwi r11,-1` 0x823CEDF0, `cmplw r11,r5` 0x823CEDF8), so r5 is the acting player.
+bool DispatchStatedMessageBoxAction(PPCContext& ctx, uint8_t* base, uint32_t box, uint32_t code,
+                                    uint32_t player) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   if (!plausible(box) || LoadGuestU32(base, box) != refii::guest::Address(0x820AE668u) ||
       refii::vfs::LoadGuestU8(base, box + 12u) == 0u) {
@@ -1479,11 +1621,10 @@ bool DispatchStatedMessageBoxAction(PPCContext& ctx, uint8_t* base, uint32_t box
     return true;
   }
 
-  const uint32_t pad = LoadGuestU32(base, box + 24u);
   const PPCContext saved = ctx;
   ctx.r3.u32 = box;
   ctx.r4.u32 = code;
-  ctx.r5.u32 = pad == 0xFFFFFFFFu ? 1u : pad;
+  ctx.r5.u32 = player;
   rex_lhDisplayMessageBox_HandleAction(ctx, base);
   ctx = saved;
   REXLOG_INFO("Refii guest-tick pump: BoxAction:{}@{:08X} — answered the stated MessageBox",
@@ -1491,61 +1632,24 @@ bool DispatchStatedMessageBoxAction(PPCContext& ctx, uint8_t* base, uint32_t box
   return true;
 }
 
-/// The in-game GUI's roots, or false when no in-game screen is up.
-bool InGameScreenRoots(uint8_t* base, uint32_t* out_owner, uint32_t* out_screen_id) {
-  const uint32_t kInGameGuiVtable = refii::guest::Address(0x82001610u);
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  if (!plausible(gui) || LoadGuestU32(base, gui) != kInGameGuiVtable) {
-    return false;
-  }
-
-  const uint32_t manager = LoadGuestU32(base, gui + 56u);
-  const uint32_t owner = LoadGuestU32(base, gui + 28u);
-  if (!plausible(manager) || !plausible(owner)) {
-    return false;
-  }
-
-  // The modal latch must be idle: a box owns input while it is up, and its own lever answers.
-  if (LoadGuestU32(base, owner + 40u) != 1u) {
-    return false;
-  }
-
-  if (out_owner != nullptr) *out_owner = owner;
-  if (out_screen_id != nullptr) *out_screen_id = refii::guest::ScreenIdToTu1(LoadGuestU32(base, manager + 4u));
-  return true;
-}
-
-/// Shows the HUD again on the edges where the guest's own machine would have.
+/// Plays a NEW HUD instance's root to slide 1, its shown pose. Deliberate replacement: a level's
+/// fresh HUD presentation comes up on its authored hidden pose and the headless build has nothing
+/// that plays it shown — the guest's only show is its exit transition, and a load runs no exit.
 ///
-/// THE HUD'S VISIBILITY IS A MODE OBJECT, `M = *(GUI + 68)`, played by `sub_821764D8` each GUI
-/// tick: every in-game screen open (`sub_8236E630` -> `sub_82405678`) puts the HUD root on
-/// slide 2 and stores `*M = 4, M+5 = 0`; the guest's own screen EXIT (`sub_8236ED98`,
-/// 0x8236f0a0..0x8236f0bc) stores `*M = 3, M+5 = 1`, and three ticks later the machine plays
-/// root slide 1 — `sub_82426BA8(sub_82426518(pres), pres, 1)` on `pres = *(*(GUI+32)+4)`
-/// (0x82176770..84) — and sets `M+4 = M+5`. Nothing on the level-load path writes M, and the
-/// level's fresh HUD instance comes up on its authored (hidden) pose while M still reads
-/// "shown, idle" (peeked live: *M 0, M+4 1, M+5 1 with UpperElements dark). Godot owns the
-/// in-game screens, so the exit never runs for us either. Hence EDGES, not M: a screen just
-/// closed, or the HUD presentation is a new instance — then the root slide is played the
-/// guest's way and M is left exactly as its machine leaves it. The machine's own fade wait
-/// (`sub_82387CE0`, a SleepEx loop) is not entered.
+/// Everything else is the guest's own, on the mode object `M = *(GUI + 68)`: a screen open
+/// (`sub_8236E630` → `sub_82405678`) plays slide 2 and stores `*M = 4, M+5 = 0`; the exits store
+/// `*M = 3, M+5 = 1` (`sub_8236ED98` 0x8236f0b8 / disc 0x823372b8, `sub_82370178` 0x823703c4 /
+/// disc 0x823385bc); the machine `sub_821764D8` (disc `sub_821762A0`) plays root slide 1 at
+/// `*M == 1` (0x82176784 / disc 0x8217654c) and sets `M+4 = M+5`. The stated screen reads "none"
+/// only from inside those exits (gui_stated_screens.cpp), so a close needs nothing here, and M is
+/// never written.
 void ArmHudShow(PPCContext& ctx, uint8_t* base) {
   constexpr uint32_t kNoScreen = 31u;
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  static uint32_t last_screen = kNoScreen;
   static uint32_t last_presentation = 0u;
 
-  uint32_t owner = 0;
   uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id)) {
-    return;
-  }
-
-  const bool closed = last_screen != kNoScreen && screen_id == kNoScreen;
-  last_screen = screen_id;
-  if (screen_id != kNoScreen) {
+  if (!StatedInGameScreen(&screen_id) || screen_id != kNoScreen) {
     return;
   }
 
@@ -1557,11 +1661,10 @@ void ArmHudShow(PPCContext& ctx, uint8_t* base) {
     return;
   }
 
-  const bool fresh = presentation != last_presentation;
-  last_presentation = presentation;
-  if (!closed && !fresh) {
+  if (presentation == last_presentation) {
     return;
   }
+  last_presentation = presentation;
 
   if (static_cast<int32_t>(LoadGuestU32(base, mode)) > 0) {
     return;  // the guest's own transition is playing; it will land on its own
@@ -1581,35 +1684,27 @@ void ArmHudShow(PPCContext& ctx, uint8_t* base) {
   call.r4.u32 = presentation;
   call.r5.u32 = 1u;
   rex_lhGuiElement_GoToSlide(call, base);
-
-  StoreGuestU32(base, mode, 0u);
-  StoreGuestU8(base, mode + 4u, 1u);
-  StoreGuestU8(base, mode + 5u, 1u);
-  REXLOG_INFO("Refii guest-tick pump: HUD shown — root slide 1 played on HUD presentation 0x{:08X} "
-              "({}), mode object left shown/idle",
-              presentation, closed ? "a screen closed" : "a fresh HUD instance");
+  REXLOG_INFO("Refii guest-tick pump: HUD shown — root slide 1 played on the fresh HUD "
+              "presentation 0x{:08X}",
+              presentation);
 }
 
 /// One action code to the current in-game screen's own input method (vtable+24).
 ///
 /// Named statically per screen id because the recompiler emits no indirect-call path; the id is
-/// the guest's own `mgr+4` and each handler comes from the guest's own map. The third argument
-/// is the PLAYER INDEX (1 or 2) — gift, selection and decoration `bnelr` unless it is 1.
-bool DispatchScreenAction(PPCContext& ctx, uint8_t* base, uint32_t code) {
-  uint32_t owner = 0;
+/// the screen the guest's setter states and each handler comes from the guest's own map. The
+/// third argument is the PLAYER INDEX (1 or 2) — gift, selection and decoration `bnelr` unless it
+/// is 1.
+bool DispatchScreenAction(PPCContext& ctx, uint8_t* base, uint32_t code, uint32_t player) {
   uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id)) {
+  if (!StatedInGameScreen(&screen_id)) {
     REXLOG_INFO("Refii guest-tick pump: ScreenAction:{} with no in-game screen — dropped", code);
     return true;
   }
 
   const PPCContext saved = ctx;
-  ctx.r3.u32 = owner;
-  ctx.r4.u32 = refii::guest::ScreenId(screen_id);  // the guest's map is keyed by ITS id
-  rex_lhGuiManager_FindScreenHandler(ctx, base);
-  const uint32_t handler = ctx.r3.u32;
-  if (handler < 0x10000u || handler >= 0xC0000000u) {
-    ctx = saved;
+  const uint32_t handler = InGameScreenHandler(ctx, base, screen_id);
+  if (handler == 0u) {
     REXLOG_INFO("Refii guest-tick pump: ScreenAction:{} — screen {} has no handler",
                 code, screen_id);
     return true;
@@ -1617,7 +1712,7 @@ bool DispatchScreenAction(PPCContext& ctx, uint8_t* base, uint32_t code) {
 
   ctx.r3.u32 = handler;
   ctx.r4.u32 = code;
-  ctx.r5.u32 = 1u;  // player 1
+  ctx.r5.u32 = player;
 
   switch (screen_id) {
     case 14u: rex_lhGuiAbilitiesScreen_OnScreenAction(ctx, base); break;
@@ -1635,6 +1730,8 @@ bool DispatchScreenAction(PPCContext& ctx, uint8_t* base, uint32_t code) {
     case 28u: rex_lhGuiRealEstateScreen_OnScreenAction(ctx, base); break;
     case 11u: rex_lhGuiMinigameCompletedScreen_HandleAction(ctx, base); break;
     case 12u: rex_lhGuiQuestCompletionScreen_HandleAction(ctx, base); break;
+    case 13u: rex_lhGuiNextEpisodeScreen_HandleAction(ctx, base); break;  // TU1 only
+    case 29u: rex_lhGuiCreditsScreen_OnScreenAction(ctx, base); break;
     default:
       ctx = saved;
       REXLOG_INFO("Refii guest-tick pump: ScreenAction:{} — screen {} is not owned",
@@ -1646,18 +1743,6 @@ bool DispatchScreenAction(PPCContext& ctx, uint8_t* base, uint32_t code) {
   return true;
 }
 
-/// Answers the pending query box through the guest's own input router.
-///
-/// The CODE is chosen host-side PER BOX ID — `sub_826A7738` answers 46/47 for the saving
-/// boxes while the henchman boxes answer 36/37, the fast-travel confirm is 39, the shop's
-/// equip action 75 — and the router forwards it to the UNDERLYING screen handler's
-/// vtable+28, so every side effect (the save, the purchase, the kick, the close sounds)
-/// runs inside the guest's own handler. Never call the close primitives
-/// (`sub_8236FEC8/FE38`) instead: they only close, skipping those side effects.
-///
-/// Drops when stale: the post is only made while a box is up. Gated on the modal latch being
-/// non-idle — modes 2 (MessageBox), 3 (QueryBox) and 5 (numeric adjuster) all answer through
-/// this router, whose own guard re-checks everything inside.
 /// Writes one d-pad slot's will, resolving the hero's CECSpellManager first.
 ///
 /// The chain is `sub_823B96E0`'s own, read rather than called (0x823B970C..0x823B9794):
@@ -1754,122 +1839,9 @@ bool DispatchSpellAssign(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t
   return true;
 }
 
-// Defined with the menu-event machinery below; the world map's select levers deliver through it.
+// Defined with the menu-event machinery below.
 bool DispatchMenuEventDirect(PPCContext& ctx, uint8_t* base, const std::string& name,
                              uint32_t type, uint32_t id);
-
-/// Builds one of the world map's guest-side lists into a 16-byte vector on a claimed frame
-/// (+4 begin, +8 end), runs `visit` over it, and frees it the way the guest does.
-template <typename Visit>
-void WithGuestVector(PPCContext& ctx, uint8_t* base, void (*build)(PPCContext&, uint8_t*),
-                     void (*release)(PPCContext&, uint8_t*), Visit visit) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  const PPCContext saved = ctx;
-  const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
-  const uint32_t vector = frame + 0x20u;
-  for (uint32_t word = 0; word < 4u; ++word) {
-    StoreGuestU32(base, vector + (word * 4u), 0u);
-  }
-
-  ctx = saved;
-  ctx.r1.u32 = frame;
-  ctx.r3.u32 = vector;
-  build(ctx, base);
-  ctx = saved;
-
-  const uint32_t begin = LoadGuestU32(base, vector + 4u);
-  const uint32_t end = LoadGuestU32(base, vector + 8u);
-  if (plausible(begin) && end > begin && (end - begin) <= 0x8000u) {
-    visit(begin, end);
-  }
-
-  if (LoadGuestU32(base, vector + 4u) != 0u) {
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = vector;
-    release(ctx, base);
-    ctx = saved;
-  }
-}
-
-/// `Quest:select:<record>` — see kActionQuestPrefix. Quests first (event 42), then jobs (43).
-bool DispatchQuestSelect(PPCContext& ctx, uint8_t* base, uint32_t record) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  uint32_t ordinal = 0xFFFFFFFFu;
-  uint32_t type = 0u;
-  std::string name;
-  const auto find = [&](uint32_t begin, uint32_t end) {
-    for (uint32_t at = begin, index = 0; at + 4u <= end; at += 4u, ++index) {
-      const uint32_t quest = LoadGuestU32(base, at);
-      if (plausible(quest) && LoadGuestU32(base, quest + 4u) == record) {
-        ordinal = index;
-        const uint32_t handle = LoadGuestU32(base, quest);  // +0 QuestName
-        const uint32_t chars = plausible(handle) ? LoadGuestU32(base, handle) : 0u;
-        for (uint32_t i = 0; plausible(chars) && i < 96u; ++i) {
-          const char c = static_cast<char>(LoadGuestU8(base, chars + i));
-          if (c == 0) {
-            break;
-          }
-          name.push_back(c);
-        }
-        break;
-      }
-    }
-  };
-
-  WithGuestVector(ctx, base, rex_lhWorldMap_BuildQuestList, rex_lhPodVector_FreeStorage, find);
-  if (ordinal != 0xFFFFFFFFu) {
-    type = 42u;
-  } else {
-    WithGuestVector(ctx, base, rex_lhWorldMap_BuildJobList, rex_lhPodVector_FreeStorage, find);
-    if (ordinal != 0xFFFFFFFFu) {
-      type = 43u;
-    }
-  }
-
-  if (type == 0u) {
-    REXLOG_INFO("Refii guest-tick pump: Quest:select:{:08X} is in neither the quest nor the job "
-                "list — dropped", record);
-    return true;
-  }
-
-  REXLOG_INFO("Refii guest-tick pump: Quest:select:{:08X} is '{}' at ordinal {} — event {} to "
-              "screen 23", record, name, ordinal, type);
-  return DispatchMenuEventDirect(ctx, base, name, type, ordinal);
-}
-
-/// `Sale:select:<nameTagHash>:<shortage>` — see kActionSaleSelectPrefix.
-bool DispatchSaleSelect(PPCContext& ctx, uint8_t* base, uint32_t key, bool shortage) {
-  uint32_t ordinal = 0xFFFFFFFFu;
-  WithGuestVector(ctx, base, rex_lhWorldMap_BuildSalesList, rex_lhWorldMapSaleVector_Destroy, [&](uint32_t begin, uint32_t end) {
-    constexpr uint32_t kRow = 44u;
-    for (uint32_t at = begin, index = 0; at + kRow <= end; at += kRow, ++index) {
-      if (LoadGuestU32(base, at) != key) {
-        continue;
-      }
-      const uint32_t bits = LoadGuestU32(base, at + 16u);
-      float multiplier = 1.0f;
-      std::memcpy(&multiplier, &bits, sizeof(multiplier));
-      if ((multiplier > 1.0f) == shortage) {
-        ordinal = index;
-        break;
-      }
-    }
-  });
-
-  if (ordinal == 0xFFFFFFFFu) {
-    REXLOG_INFO("Refii guest-tick pump: Sale:select:{:08X}:{} is not in the sales list — dropped",
-                key, shortage ? 1 : 0);
-    return true;
-  }
-
-  REXLOG_INFO("Refii guest-tick pump: Sale:select:{:08X}:{} at ordinal {} — event 44 to screen 23",
-              key, shortage ? 1 : 0, ordinal);
-  char label[32];
-  std::snprintf(label, sizeof(label), "Sale:%08X", key);
-  return DispatchMenuEventDirect(ctx, base, label, 44u, ordinal);
-}
 
 /// Runs one Lua source chunk in the GAME script VM — the state the startup scripts, the camera
 /// among them, run in. False when there is no game VM. Not the GUI's: Gameface links a second
@@ -1971,162 +1943,6 @@ std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle);
 /// INTO THE HERO'S OWN INVENTORY, not a spawn — it cannot conjure an item the hero lacks.
 ///
 /// Runs on the pump, i.e. on the guest's tick thread, because everything below it does.
-/// `Inventory:dye:<dye record>:<target record>:<slot>` — the dye screen's own answer, without
-/// the screen. `sub_826D3108(screen16, slot)` is what a press runs (events 84/86/87/88 with slot
-/// 0, button 39 with slot 1) and it reads two item refs off the screen, the chosen dye at
-/// screen16+228 and the focused target at screen16+244. Its body is reproduced with the same
-/// calls, in the same order, on refs this builds:
-///
-///   sub_826CB120(_, target, slot)   the target's def has `DyeTextures` > `Layer1`/`Layer2`
-///                                   for that slot, else nothing happens      (0x826d3144)
-///   sub_826CAFA8(_, target, slot)   the slot is already dyed                 (0x826d3160)
-///     -> sub_826CAE08(_, target, slot)   scrub it: THE PRESS IS A TOGGLE     (0x826d317c)
-///     else sub_826CAB78(_, dye, target, slot)   r3 unused, r4 dye ref, r5 target ref,
-///                                   r6 slot, no float arguments (prologue 0x826cab88..90)
-///
-/// An item ref is 16 bytes {item, index, 0, 0} REGISTERED BY ITS ADDRESS on the item
-/// (`sub_82764D00(item, ref)`, released by `sub_82764DC0(item, ref)`), because the setter may
-/// split one unit off a stack and rebinds every registered ref to the new object
-/// (`sub_823A2040`). A WORN target is taken from component 15's applied list (+0x10..+0x14,
-/// 24-byte records: item +0, index +4), so the garment on the body is the one dyed; anything
-/// else is looked up in the inventory by record hash (`sub_824F1C90`). The dye is not consumed.
-bool DispatchDye(PPCContext& ctx, uint8_t* base, const std::string& arguments) {
-  unsigned long values[3] = {0ul, 0ul, 0ul};
-  const char* cursor = arguments.c_str();
-  for (unsigned long& value : values) {
-    char* end = nullptr;
-    value = std::strtoul(cursor, &end, 10);
-    if (end == cursor) {
-      REXLOG_INFO("Refii guest-tick pump: 'Inventory:dye:{}' is not dye:target:slot — dropped",
-                  arguments);
-      return true;
-    }
-    cursor = *end == ':' ? end + 1 : end;
-  }
-
-  const uint32_t dye_hash = static_cast<uint32_t>(values[0]);
-  const uint32_t target_hash = static_cast<uint32_t>(values[1]);
-  const uint32_t slot = values[2] != 0ul ? 1u : 0u;
-
-  const uint32_t hero = HeroEntity(base);
-  const uint32_t inventory = hero != 0u ? HeroComponent(base, hero, 13u) : 0u;
-  const uint32_t appearance = hero != 0u ? HeroComponent(base, hero, 15u) : 0u;
-  PPCFunc* find = FindGuestFunction(refii::guest::Address(0x824F1C90u));
-  PPCFunc* retain = FindGuestFunction(refii::guest::Address(0x82764D00u));
-  PPCFunc* release = FindGuestFunction(refii::guest::Address(0x82764DC0u));
-  PPCFunc* has_layer = FindGuestFunction(refii::guest::Address(0x826CB120u));
-  PPCFunc* is_dyed = FindGuestFunction(refii::guest::Address(0x826CAFA8u));
-  PPCFunc* scrub = FindGuestFunction(refii::guest::Address(0x826CAE08u));
-  PPCFunc* apply = FindGuestFunction(refii::guest::Address(0x826CAB78u));
-  if (inventory == 0u || appearance == 0u || find == nullptr || retain == nullptr ||
-      release == nullptr || has_layer == nullptr || is_dyed == nullptr || scrub == nullptr ||
-      apply == nullptr) {
-    REXLOG_INFO("Refii guest-tick pump: Inventory:dye — no hero component 13/15, or the dye "
-                "calls are not callable here (hero 0x{:08X})", hero);
-    return true;
-  }
-
-  const PPCContext saved = ctx;
-  const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
-  const uint32_t dye_ref = frame + 0x20u;
-  const uint32_t target_ref = frame + 0x40u;
-  for (uint32_t word = 0; word < 4u; ++word) {
-    StoreGuestU32(base, dye_ref + (word * 4u), 0u);
-    StoreGuestU32(base, target_ref + (word * 4u), 0u);
-  }
-
-  const auto call = [&](PPCFunc* function, uint32_t r3, uint32_t r4, uint32_t r5,
-                        uint32_t r6) -> uint32_t {
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    ctx.r4.u32 = r4;
-    ctx.r5.u32 = r5;
-    ctx.r6.u32 = r6;
-    function(ctx, base);
-    const uint32_t result = ctx.r3.u32;
-    ctx = saved;
-    return result;
-  };
-  const auto drop = [&](uint32_t ref) {
-    if (const uint32_t item = LoadGuestU32(base, ref); item != 0u) {
-      call(release, item, ref, 0u, 0u);
-    }
-  };
-
-  call(find, dye_ref, inventory, dye_hash, 0u);
-  if (LoadGuestU32(base, dye_ref) == 0u) {
-    REXLOG_INFO("Refii guest-tick pump: Inventory:dye — dye 0x{:08X} is not in the hero's "
-                "inventory", dye_hash);
-    return true;
-  }
-
-  // The garment on the body first. Snapshot begin/end and re-read them: a push reallocates.
-  bool worn = false;
-  const uint32_t begin = LoadGuestU32(base, appearance + 0x10u);
-  const uint32_t end = LoadGuestU32(base, appearance + 0x14u);
-  if (LooksLikeGuestPointer(begin) && end >= begin && ((end - begin) % 24u) == 0u &&
-      (end - begin) <= 24u * 64u) {
-    for (uint32_t at = begin; at < end; at += 24u) {
-      const uint32_t item = LoadGuestU32(base, at);
-      if (LooksLikeGuestPointer(item) && LoadGuestU32(base, item + 4u) == target_hash &&
-          LoadGuestU32(base, appearance + 0x10u) == begin &&
-          LoadGuestU32(base, appearance + 0x14u) == end) {
-        StoreGuestU32(base, target_ref, item);
-        StoreGuestU32(base, target_ref + 4u, LoadGuestU32(base, at + 4u));
-        call(retain, item, target_ref, 0u, 0u);
-        worn = true;
-        break;
-      }
-    }
-  }
-  if (!worn) {
-    call(find, target_ref, inventory, target_hash, 0u);
-  }
-
-  if (LoadGuestU32(base, target_ref) == 0u) {
-    REXLOG_INFO("Refii guest-tick pump: Inventory:dye — target 0x{:08X} is neither worn nor in "
-                "the hero's inventory", target_hash);
-    drop(dye_ref);
-    return true;
-  }
-
-  if ((call(has_layer, 0u, target_ref, slot, 0u) & 0xFFu) == 0u) {
-    REXLOG_INFO("Refii guest-tick pump: Inventory:dye — target 0x{:08X} states no dye layer for "
-                "slot {} (sub_826CB120)", target_hash, slot + 1u);
-  } else if ((call(is_dyed, 0u, target_ref, slot, 0u) & 0xFFu) != 0u) {
-    call(scrub, 0u, target_ref, slot, 0u);
-    REXLOG_INFO("Refii guest-tick pump: Inventory:dye — slot {} of {} target 0x{:08X} was dyed; "
-                "scrubbed (sub_826CAE08)", slot + 1u, worn ? "worn" : "carried", target_hash);
-  } else {
-    // The caller's tutorial step before the apply, `sub_826D3108` 0x826D3184..0x826D31B0 (disc
-    // `sub_8257EBA0` 0x8257EC1C..0x8257EC48): t = *(G+168); HasDisplayedTutorial(t, 28)
-    // (0x82450870 / 0x824FDA50, a leaf that keeps r4 and r7, so the second call's r4 is 28) ->
-    // CompleteTutorial(t, 28) (0x82450918 / 0x824FDAF8). Saved: the record's DisplayedCount +40
-    // and Completed +44 are written by `sub_8244E250` from lhSaveManager_WriteSave.
-    const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-    const uint32_t game = LooksLikeGuestPointer(root) ? LoadGuestU32(base, root + 12u) : 0u;
-    const uint32_t tutorials = LooksLikeGuestPointer(game) ? LoadGuestU32(base, game + 168u) : 0u;
-    PPCFunc* displayed = FindGuestFunction(refii::guest::Address(0x82450870u));
-    PPCFunc* complete = FindGuestFunction(refii::guest::Address(0x82450918u));
-    if (LooksLikeGuestPointer(tutorials) && displayed != nullptr && complete != nullptr &&
-        (call(displayed, tutorials, 28u, 0u, 0u) & 0xFFu) != 0u) {
-      call(complete, tutorials, 28u, 0u, 0u);
-      REXLOG_INFO("Refii guest-tick pump: Inventory:dye — tutorial 28 completed (sub_826D3108's "
-                  "step)");
-    }
-    call(apply, 0u, dye_ref, target_ref, slot);
-    REXLOG_INFO("Refii guest-tick pump: Inventory:dye — dyed slot {} of {} target 0x{:08X} with "
-                "0x{:08X} (sub_826CAB78)", slot + 1u, worn ? "worn" : "carried", target_hash,
-                dye_hash);
-  }
-
-  drop(target_ref);
-  drop(dye_ref);
-  return true;
-}
-
-uint32_t ScreenObjectRO(uint8_t* base, uint32_t screen_id);
 
 /// One guest call on a frame claimed below `saved.r1`; returns r3 and restores the context.
 uint32_t CallGuestAt(PPCContext& ctx, uint8_t* base, const PPCContext& saved, uint32_t frame,
@@ -2145,6 +1961,20 @@ uint32_t CallGuestAt(PPCContext& ctx, uint8_t* base, const PPCContext& saved, ui
   const uint32_t result = ctx.r3.u32;
   ctx = saved;
   return result;
+}
+
+/// Runs the sleep menu's own reader while an answered menu is still up (kSleepMenuState above).
+void ReadSleepMenuAnswer(PPCContext& ctx, uint8_t* base) {
+  if (!g_sleep_answer_owed) {
+    return;
+  }
+  const uint32_t state = LoadGuestU32(base, kSleepMenuState);
+  if (state < 0x10000u || state >= 0xC0000000u || LoadGuestU8(base, state) == 0u) {
+    g_sleep_answer_owed = false;
+    return;
+  }
+  const PPCContext saved = ctx;
+  CallGuestAt(ctx, base, saved, (saved.r1.u32 - 0x100u) & ~0xFu, refii::guest::Address(0x8243D328u), 0u);
 }
 
 /// Puts one inventory piece on `appearance` (a component 15) the way `sub_826CB218` does:
@@ -2228,45 +2058,9 @@ void DressOutfit(PPCContext& ctx, uint8_t* base, const PPCContext& saved, uint32
               "owned piece(s) put on", suit_hash, worn, owned);
 }
 
-/// THE CLOTHING SCREEN'S MANNEQUIN. Screen 16's open (`sub_826D2B88`) spawns a
-/// `CreatureHeroMannequin*` through `sub_826D7650`, cloned from the hero in the hero's clothes,
-/// and keeps only its TICKET at `screen+44`; `sub_826D8008(*(GUI+8), ticket)` resolves it. The
-/// preview manager `*(GUI+8)` (vtable 0x82006CC0) holds 24-byte records at `*(pm+56)..*(pm+60)`:
-/// `+4` the entity holder (`*holder` = entity), `+16` the ticket, `+20` active. 0 when screen 16
-/// is not up.
-uint32_t ClothingMannequin(uint8_t* base) {
-  const uint32_t screen = ScreenObjectRO(base, 16u);
-  if (screen == 0u) {
-    return 0u;
-  }
-
-  const uint32_t ticket = LoadGuestU32(base, screen + 44u);
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  const uint32_t pm = LooksLikeGuestPointer(gui) ? LoadGuestU32(base, gui + 8u) : 0u;
-  if (ticket == 0u || !LooksLikeGuestPointer(pm) || LoadGuestU32(base, pm) != refii::guest::Address(0x82006CC0u)) {
-    return 0u;
-  }
-
-  const uint32_t begin = LoadGuestU32(base, pm + 56u);
-  const uint32_t end = LoadGuestU32(base, pm + 60u);
-  if (!LooksLikeGuestPointer(begin) || end < begin || end - begin > 24u * 16u) {
-    return 0u;
-  }
-
-  for (uint32_t rec = begin; rec + 24u <= end; rec += 24u) {
-    if (LoadGuestU32(base, rec + 16u) != ticket || base[rec + 20u] == 0u) {
-      continue;
-    }
-    const uint32_t holder = LoadGuestU32(base, rec + 4u);
-    const uint32_t entity = LooksLikeGuestPointer(holder) ? LoadGuestU32(base, holder) : 0u;
-    return LooksLikeGuestPointer(entity) ? entity : 0u;
-  }
-
-  return 0u;
-}
-
 /// TRYING AN OUTFIT ON — `Inventory:tryon:<record>`, the remaster's preview of the highlighted
-/// outfit on screen 16's mannequin. The original changes the mannequin only on a press; in dye
+/// outfit on screen 16's mannequin. The mannequin is a preview body only: nothing here, and no
+/// lever, reads it to decide what the player wears (gui_screen_stub_clothing.cpp). The original changes the mannequin only on a press; in dye
 /// mode it already dresses it on HIGHLIGHT (`sub_826D31E0`), and that is the mechanism used here.
 ///
 /// First the mannequin is put back in the hero's clothes, as `sub_826D3358` does: the worn list
@@ -2277,7 +2071,7 @@ uint32_t ClothingMannequin(uint8_t* base) {
 /// itself otherwise. Record 0 only resets.
 void TryOnMannequin(PPCContext& ctx, uint8_t* base, const PPCContext& saved, uint32_t frame,
                     uint32_t hero, uint32_t record) {
-  const uint32_t mannequin = ClothingMannequin(base);
+  const uint32_t mannequin = StatedClothingMannequin();
   const uint32_t dummy = mannequin != 0u ? HeroComponent(base, mannequin, 15u) : 0u;
   const uint32_t worn = HeroComponent(base, hero, 15u);
   const uint32_t inventory = HeroComponent(base, hero, 13u);
@@ -2329,182 +2123,47 @@ void TryOnMannequin(PPCContext& ctx, uint8_t* base, const PPCContext& saved, uin
               "{} owned piece(s) put on", mannequin, record, put, owned);
 }
 
-/// `Inventory:augment:<augment>:<target>` and `Inventory:augmentremove:<remover>:<target>` — the
-/// items screen's own attach and strip, without the screen. `sub_826D1800` case 85 (apply) calls
-/// `sub_826CA298(inv, &augment, &target)` and case 311 (remove) `sub_826CA840(inv, &remover,
-/// &target)`, each on two item refs the screen cached: +380 the item its case 83 / 310 looked up
-/// from the pushed id, +396 the highlighted weapon.
-///
-/// `sub_826CA298` (decompiled): the target's definition must carry an `AugmentableComponent`
-/// with `NumberOfSlots` above the pairs its type-1 extra record holds (created from
-/// `InitialAugmentations` if absent, `sub_823A1FA0`), each of the augment's `PrimaryType` /
-/// `SecondaryType` pairs is appended (`sub_824C9DF0`), and `sub_826CB908` removes one unit of
-/// the augment from the player's own component 13 (`sub_824F12A0`; its first argument is
-/// unused). Returns 1 on success, 0 when the target is full or either ref is empty.
-///
-/// `sub_826CA840` (decompiled): both refs non-null (0x826ca854, 0x826ca860) and the target's
-/// type-1 record holds at least one pair (0x826ca8a4), else 0; every pair is turned back into an
-/// `ObjectAugmentation*` inventory item (`sub_826CBCB8` names it, `sub_826CBAD8` adds it,
-/// 0x826cab04..10), an equipped weapon's live effects are re-applied (0x826cab48..50), and the
-/// record is emptied (0x826cab58). The remover ref is never read again: nothing consumes it.
-///
-/// The refs are built as the dye flow builds its own — `sub_824F1C90(ref, inventory, hash)`
-/// registers them on the item. On a successful attach the augment item is GONE and the guest's
-/// handler only zeroes its ref (0x826d2090..a8), so that ref is zeroed here too, never released;
-/// every other ref is released as the dye flow releases its own. The verdict goes back to Godot
-/// as `@Augment.Result` / `@Augment.Removed` `(ok, item, target)` on the UI cut's queue: the
-/// message the guest's handler would raise is the host's to show.
-bool DispatchAugment(PPCContext& ctx, uint8_t* base, const std::string& arguments, bool remove) {
-  const char* verb = remove ? "augmentremove" : "augment";
-  unsigned long values[2] = {0ul, 0ul};
-  const char* cursor = arguments.c_str();
-  for (unsigned long& value : values) {
-    char* end = nullptr;
-    value = std::strtoul(cursor, &end, 10);
-    if (end == cursor) {
-      REXLOG_INFO("Refii guest-tick pump: 'Inventory:{}:{}' is not item:target — dropped", verb,
-                  arguments);
-      return true;
-    }
-    cursor = *end == ':' ? end + 1 : end;
-  }
-
-  const uint32_t item_hash = static_cast<uint32_t>(values[0]);
-  const uint32_t target_hash = static_cast<uint32_t>(values[1]);
-
-  const auto verdict = [&](bool ok) {
-    refii::vfs::GuiNativeCall call;
-    call.name = remove ? "@Augment.Removed" : "@Augment.Result";
-    refii::vfs::GuiNativeArgument flag;
-    flag.kind = refii::vfs::GuiNativeArgument::Kind::kBoolean;
-    flag.boolean = ok;
-    call.arguments.push_back(flag);
-    for (uint32_t hash : {item_hash, target_hash}) {
-      refii::vfs::GuiNativeArgument text;
-      text.kind = refii::vfs::GuiNativeArgument::Kind::kString;
-      char hex[16];
-      std::snprintf(hex, sizeof(hex), "%08X", hash);
-      text.text = hex;
-      call.arguments.push_back(text);
-    }
-    refii::vfs::PostGuiNativeCall(std::move(call));
-  };
-
-  const uint32_t hero = HeroEntity(base);
-  const uint32_t inventory = hero != 0u ? HeroComponent(base, hero, 13u) : 0u;
-  PPCFunc* find = FindGuestFunction(refii::guest::Address(0x824F1C90u));
-  PPCFunc* release = FindGuestFunction(refii::guest::Address(0x82764DC0u));
-  PPCFunc* act = FindGuestFunction(refii::guest::Address(remove ? 0x826CA840u : 0x826CA298u));
-  if (inventory == 0u || find == nullptr || release == nullptr || act == nullptr) {
-    REXLOG_INFO("Refii guest-tick pump: Inventory:{} — no hero component 13, or the calls are "
-                "not callable here (hero 0x{:08X})", verb, hero);
-    verdict(false);
-    return true;
-  }
-
-  const PPCContext saved = ctx;
-  const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
-  const uint32_t item_ref = frame + 0x20u;
-  const uint32_t target_ref = frame + 0x40u;
-  for (uint32_t word = 0; word < 4u; ++word) {
-    StoreGuestU32(base, item_ref + (word * 4u), 0u);
-    StoreGuestU32(base, target_ref + (word * 4u), 0u);
-  }
-
-  const auto call = [&](PPCFunc* function, uint32_t r3, uint32_t r4, uint32_t r5) -> uint32_t {
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    ctx.r4.u32 = r4;
-    ctx.r5.u32 = r5;
-    function(ctx, base);
-    const uint32_t result = ctx.r3.u32;
-    ctx = saved;
-    return result;
-  };
-  const auto drop = [&](uint32_t ref) {
-    if (const uint32_t item = LoadGuestU32(base, ref); item != 0u) {
-      call(release, item, ref, 0u);
-    }
-  };
-
-  call(find, item_ref, inventory, item_hash);
-  if (LoadGuestU32(base, item_ref) == 0u) {
-    REXLOG_INFO("Refii guest-tick pump: Inventory:{} — item 0x{:08X} is not in the hero's "
-                "inventory", verb, item_hash);
-    verdict(false);
-    return true;
-  }
-  call(find, target_ref, inventory, target_hash);
-  if (LoadGuestU32(base, target_ref) == 0u) {
-    REXLOG_INFO("Refii guest-tick pump: Inventory:{} — target 0x{:08X} is not in the hero's "
-                "inventory", verb, target_hash);
-    drop(item_ref);
-    verdict(false);
-    return true;
-  }
-
-  const bool ok = (call(act, inventory, item_ref, target_ref) & 0xFFu) != 0u;
-  REXLOG_INFO("Refii guest-tick pump: Inventory:{} — {} 0x{:08X} {} 0x{:08X} ({})", verb,
-              ok ? (remove ? "stripped" : "attached") : "REFUSED", item_hash,
-              remove ? "from" : "onto", target_hash, remove ? "sub_826CA840" : "sub_826CA298");
-  if (ok && !remove) {
-    for (uint32_t word = 0; word < 4u; ++word) {
-      StoreGuestU32(base, item_ref + (word * 4u), 0u);
-    }
-  } else {
-    drop(item_ref);
-  }
-  drop(target_ref);
-  verdict(ok);
-  return true;
-}
-
 /// AN ITEM ROW COMMITTED THROUGH THE SCREEN THAT LISTS IT, so the screen's own answer runs with
-/// every side effect it has. Each list screen answers its item rows' event type 3:
+/// every side effect it has. Two list screens answer their item rows' event type 3 with a decision
+/// tree of the guest's own:
 ///
 ///   items 15 (`sub_826D1800`, disc `sub_8257D250`) — case 3 refuses a weapon while swimming
 ///   (0x826D1B5C, `GUI_CANNOT_EQUIP_WEAPON_WHILE_SWIMMING`), completes tutorial 188 (0x826D1BDC),
-///   activates `screen+396` (`lhGuiInventory_ActivateItemByCategory` 0x826D1BEC) and queues the
-///   `GUI_SCREEN_EXPRESSIONS_LEARNED` box for an expression book (0x826D1C9C..0x826D1DC8);
-///   clothing 16 (`sub_826D4D58`, disc `sub_825807F0`) — case 3 on `screen+244`: a dog item
-///   (Category 24, 0x826D5050) is activated and the screen exits (0x826D5060 / 0x826D506C, disc
-///   0x82580AF8 / 0x82580B04); a garment goes to `sub_826D3608` — its swimming refusal
-///   (`sub_826CB218` 0x826CB360), the OverrideOpenModel toggle (0x826D37B4) and tutorial 229
-///   (0x826D39F4);
+///   activates `screen+396` (`lhGuiInventory_ActivateItemByCategory` 0x826D1BEC), restates the
+///   weapons' rows (0x826D1C08) and queues the `GUI_SCREEN_EXPRESSIONS_LEARNED` box for an
+///   expression book (0x826D1C9C..0x826D1DC8);
 ///   gift 25 (`sub_826C45C8`, disc `sub_825A0568`) — looks the pushed id up in the row map
 ///   (0x826C46CC), asks query 15 (`GUI_GIFT_GIVING_SCREEN_WOULD_YOU_LIKE`, 0x826C4B80) and on
 ///   its YES (`sub_826C4CC0`) gives the item, or the orb in orb mode (`+48 == 1`,
 ///   `sub_826C5578`), then leaves the screen (0x826C4DEC, disc 0x825A0C58's twin).
 ///
-/// The row's id is the populate's TICKET for the item (MenuTicketForRecord). Items and clothing
-/// act on the handle their Update cached from the highlight, which the highlight answer fills
-/// for Godot's stated row; a commit that lands before that Update has run takes the Update's own
-/// lookup (`sub_82880BC0(map, ticket, screen+cache)`, 0x826D1754 / 0x826D2EDC, disc
-/// `sub_827BE1E8`) first.
+/// The row's id is the populate's TICKET for the item: `ticket` when the populate filed it for
+/// `record` (MenuRecordForTicket), else the record's first row (MenuTicketForRecord). The items
+/// screen acts on the handle its Update caches from the highlight, so the commit first makes the
+/// Update's own lookup for that ticket (`sub_82880BC0(*(QM+60)+4, ticket, screen+396)`, 0x826D1754,
+/// disc `sub_827BE1E8`) and goes on only when the handle it leaves is an item of `record`.
 ///
-/// Player two's books keep the direct calls: the screens' answers act on player one.
+/// The clothing screen's rows are `Clothing:` levers (gui_screen_stub_clothing.cpp), and player
+/// two's books keep the direct calls: the screens' answers act on player one.
 /// False when this is not that screen, or the row is not on it.
 bool CommitItemThroughScreen(PPCContext& ctx, uint8_t* base, const std::string& op,
-                             uint32_t record) {
+                             uint32_t record, uint32_t ticket) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  uint32_t owner = 0;
   uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id) || IsCoopJoiner(base) ||
-      MenusActForPlayerTwo(base)) {
+  if (!StatedInGameScreen(&screen_id) || IsCoopJoiner(base) || MenusActForPlayerTwo(base)) {
     return false;
   }
 
   uint32_t cache = 0u;
   if (screen_id == 15u && (op == "use" || op == "equip")) {
     cache = 0x18Cu;
-  } else if (screen_id == 16u && (op == "wear" || op == "equip")) {
-    cache = 0xF4u;
   } else if (!(screen_id == 25u && op == "gift")) {
     return false;
   }
 
-  const uint32_t ticket = MenuTicketForRecord(base, record);
+  if (ticket == 0u || MenuRecordForTicket(ticket) != record) {
+    ticket = MenuTicketForRecord(record);
+  }
   if (ticket == 0u) {
     REXLOG_INFO("Refii guest-tick pump: Inventory:{} — record 0x{:08X} is on no row of screen "
                 "{}'s map", op, record, screen_id);
@@ -2512,27 +2171,28 @@ bool CommitItemThroughScreen(PPCContext& ctx, uint8_t* base, const std::string& 
   }
 
   if (cache != 0u) {
-    const uint32_t screen = ScreenObjectRO(base, screen_id);
+    const uint32_t screen = InGameScreenHandler(ctx, base, screen_id);
     if (screen == 0u) {
       return false;
     }
-    const uint32_t cached = LoadGuestU32(base, screen + cache);
-    if (!plausible(cached) || LoadGuestU32(base, cached + 4u) != record) {
-      const uint32_t gui = LoadGuestU32(base, kGuiObject);
-      const uint32_t manager = plausible(gui) ? LoadGuestU32(base, gui + 0x1Cu) : 0u;
-      const uint32_t helper = plausible(manager) ? LoadGuestU32(base, manager + 0x3Cu) : 0u;
-      PPCFunc* lookup = FindGuestFunction(refii::guest::Address(0x82880BC0u));
-      if (!plausible(helper) || lookup == nullptr) {
-        return false;
-      }
-      const PPCContext saved = ctx;
-      ctx.r1.u32 = (saved.r1.u32 - 0x100u) & ~0xFu;
-      ctx.r3.u32 = helper + 4u;
-      ctx.r4.u32 = ticket;
-      ctx.r5.u32 = screen + cache;
-      ctx.ctr.u32 = refii::guest::Address(0x82880BC0u);
-      lookup(ctx, base);
-      ctx = saved;
+    const uint32_t registry = MenuTicketRegistry();
+    PPCFunc* lookup = FindGuestFunction(refii::guest::Address(0x82880BC0u));
+    if (!plausible(registry) || lookup == nullptr) {
+      return false;
+    }
+    const PPCContext saved = ctx;
+    ctx.r1.u32 = (saved.r1.u32 - 0x100u) & ~0xFu;
+    ctx.r3.u32 = registry;
+    ctx.r4.u32 = ticket;
+    ctx.r5.u32 = screen + cache;
+    ctx.ctr.u32 = refii::guest::Address(0x82880BC0u);
+    lookup(ctx, base);
+    ctx = saved;
+    const uint32_t item = LoadGuestU32(base, screen + cache);
+    if (!plausible(item) || LoadGuestU32(base, item + 4u) != record) {
+      REXLOG_INFO("Refii guest-tick pump: Inventory:{} — ticket {} is not an item of record 0x{:08X} on "
+                  "screen {}", op, ticket, record, screen_id);
+      return false;
     }
   }
 
@@ -2552,11 +2212,9 @@ bool CommitItemThroughScreen(PPCContext& ctx, uint8_t* base, const std::string& 
 /// on through the direct calls player two's own book takes, never through the open screen's rows (they
 /// list the other player's inventory). Only use, equip, wear, outfit and unequip.
 bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& body,
-                             int32_t addressed) {
+                             int32_t addressed, uint32_t ticket = 0u) {
   if (addressed != 0) {
-    const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-    const uint32_t game = LooksLikeGuestPointer(root) ? LoadGuestU32(base, root + 12u) : 0u;
-    const bool local = LooksLikeGuestPointer(game) && LoadGuestU32(base, game + 0x11Cu) == 2u;
+    const bool local = RefiiCoopIsLocalGame(base) != 0;
     const std::string verb = body.substr(0, body.find(':'));
     if (!local || (addressed != 1 && addressed != 2) ||
         (verb != "use" && verb != "equip" && verb != "wear" && verb != "outfit" && verb != "unequip")) {
@@ -2571,16 +2229,6 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
   // Player two's own hero, or a named one, acted on directly (see the joiner notes below).
   const bool direct = addressed != 0 || IsCoopJoiner(base) || MenusActForPlayerTwo(base);
 
-  if (body.rfind("dye:", 0) == 0) {
-    return DispatchDye(ctx, base, body.substr(4));
-  }
-  if (body.rfind("augment:", 0) == 0) {
-    return DispatchAugment(ctx, base, body.substr(8), /*remove=*/false);
-  }
-  if (body.rfind("augmentremove:", 0) == 0) {
-    return DispatchAugment(ctx, base, body.substr(14), /*remove=*/true);
-  }
-
   const std::size_t colon = body.rfind(':');
   if (colon == std::string::npos) {
     REXLOG_INFO("Refii guest-tick pump: 'Inventory:{}' is not op:hash — dropped", body);
@@ -2593,28 +2241,6 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
   // `tryon:0` is the one zero that means something: put the mannequin back in the hero's clothes.
   if (end == body.c_str() + colon + 1 || *end != '\0' || (hash == 0u && op != "tryon")) {
     REXLOG_INFO("Refii guest-tick pump: 'Inventory:{}' has no record hash — dropped", body);
-    return true;
-  }
-
-  // A ROW SEEN IS VIEWED. The "!" on an item row, its category and its pause tab is an unviewed
-  // item (`item+20 == 0`: `sub_826CE230` 0x826CE378, counted by `sub_826CF6A8`); the screen's
-  // highlight tick clears it on the row its cursor stands on (`sub_829B5160`: `*(item+20) = 1`
-  // at 0x829B55BC), and that cursor stops once Godot owns it — so the host states the row it
-  // highlights. Every record of the hero's inventory (component 13, the list at +0x10) with
-  // that id.
-  if (op == "viewed") {
-    const uint32_t entity = HeroEntity(base);
-    const uint32_t inventory = entity != 0u ? HeroComponent(base, entity, 13u) : 0u;
-    const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-    const uint32_t sentinel = inventory != 0u ? LoadGuestU32(base, inventory + 0x10u) : 0u;
-    uint32_t node = plausible(sentinel) ? LoadGuestU32(base, sentinel) : 0u;
-    for (uint32_t n = 0; plausible(node) && node != sentinel && n < 4096u; ++n, node = LoadGuestU32(base, node)) {
-      const uint32_t item = LoadGuestU32(base, node + 8u);
-      if (plausible(item) && LoadGuestU32(base, item + 4u) == static_cast<uint32_t>(hash) &&
-          LoadGuestU8(base, item + 0x14u) == 0u) {
-        StoreGuestU8(base, item + 0x14u, 1u);
-      }
-    }
     return true;
   }
 
@@ -2694,8 +2320,31 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
   //   Then `sub_823E0FF8(entity, &handle, "")` uses it, or `sub_823F2718(component33, &handle)`
   //   gives it. `sub_823F2718` resolves the RECIPIENT itself, off the giver's property 77 and
   //   that object's vtable+68, so no target has to be supplied.
-  if (addressed == 0 && (op == "use" || op == "equip" || op == "wear" || op == "gift") &&
-      CommitItemThroughScreen(ctx, base, op, static_cast<uint32_t>(hash))) {
+  // AN ONLINE JOINER'S WEAPON IS THE HOST'S TO ARM, from every source that reaches here (the book's
+  // lever, the received card, a mod): the pick goes to the co-op kit (CoopHeroKit.HandlePick), the host
+  // arms hero two from it and the replica comes back by net id. Before the screen's own commit, which
+  // would mark the GUI's single pending pair at `G+52` (`sub_826CA098` 0x826CA134 / 0x826CA160) and have
+  // the dismiss apply it to `lhEntity_GetModel(players[0])` (0x8236EE94..0x8236EEB0; disc
+  // 0x82337094..0x823370B0) — the host's hero's copy here. Category 1 is the weapon arm of the guest's
+  // own switch `lhGuiInventory_ActivateItemByCategory` (TU1 0x826C9AB8 / disc 0x825A5A40).
+  if (op == "equip" && addressed == 0 && IsCoopJoiner(base)) {
+    uint32_t component = 0u;
+    int32_t category = -1;
+    const uint32_t record = static_cast<uint32_t>(hash);
+    if (refii_mod_record_ref(&ctx, base, record, "InventoryItemComponent", &component) != 0 &&
+        component != 0u && refii_mod_record_int(&ctx, base, component, "Category", &category) != 0 &&
+        category == 1) {
+      char fields[64];
+      std::snprintf(fields, sizeof(fields), "player=2,op='weapon',record='0x%08x'", record);
+      refii::mods::PostEvent(REFII_MOD_HOST_HERO_KIND, fields);
+      REXLOG_INFO("Refii guest-tick pump: Inventory:equip — this joiner's weapon 0x{:08X} goes to the "
+                  "co-op kit; the host arms player two with it", record);
+      return true;
+    }
+  }
+
+  if (addressed == 0 && (op == "use" || op == "equip" || op == "gift") &&
+      CommitItemThroughScreen(ctx, base, op, static_cast<uint32_t>(hash), ticket)) {
     return true;
   }
 
@@ -2816,7 +2465,9 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
   if (op == "outfit") {
     DressOutfit(ctx, base, saved, frame, handle, hero, static_cast<uint32_t>(hash), direct);
   } else if (op == "equip" && joiner) {
-    // A JOINER EQUIPS PLAYER TWO DIRECTLY. The pending-record slot at `GUI+52` (record A) is
+    // PLAYER TWO IS ARMED ON THEIR OWN BODY, never through the GUI's single pending pair. Here that is
+    // local player two (or a named player) on this host; an online joiner's weapon went to the kit
+    // above, and EquipRecord refuses on a client. The pending-record slot at `GUI+52` (record A) is
     // applied at pause exit by `sub_8236ED98` to the entity at EM+104 — player ONE — on every
     // side (0x8236ee98..0x8236eeb0); only `GUI+80` (record B) reaches EM+112, and nothing the
     // menus write goes there. So on a client the guest's own weapons book arms the host's
@@ -2826,7 +2477,7 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
     // client's instantiated item unactivated and the attach declines it.
     std::string report;
     ctx = saved;
-    const bool drawn = EquipRecord(ctx, base, hero, static_cast<uint32_t>(hash), report);
+    const bool drawn = CoopArmPlayerTwo(ctx, base, hero, static_cast<uint32_t>(hash), report);
     ctx = saved;
     REXLOG_INFO("Refii guest-tick pump: Inventory:equip — joiner {} record 0x{:08X} on its hero "
                 "0x{:08X}:{}", drawn ? "drew" : "could NOT draw", static_cast<uint32_t>(hash),
@@ -2941,165 +2592,157 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
   return true;
 }
 
-/// BUYING AN ABILITY LEVEL — `Ability:learn:<1..14>`.
-///
-/// The abilities screen answers a press on one of its rows through `sub_826C2660`'s switch:
-/// event types 20 and 21 reach `sub_826C2D40`, event type 22 reaches `sub_826C2E68`, and each
-/// calls one two-argument function that does the whole transaction:
-///
-///   `sub_8246C970(index, whichHero)`   Strength and Skill (indices 1..6)
-///   `sub_8246CF48(index, whichHero)`   Will (indices 7..14)
-///
-/// Both read NOTHING from the screen, the menu, Lua or `g_Param` — the hero comes out of
-/// `dword_83496AB8`, and everything else off the hero's own components (57 abilities,
-/// 164 experience). Inside, they take the max level from `sub_824E2D40`, test affordability
-/// with `sub_824E4E28`, read `ExperienceCost` (GDB type 1) off the next level's record through
-/// `sub_824E49D0`, spend it with `sub_8256E2F0` and raise the level with `sub_824E2F28` — which
-/// is also where the morph recompute, the spell-slot rebuild and the stat writes happen. Calling
-/// the outer function rather than the five primitives is what keeps all of that.
-///
-/// `whichHero` IS 1, NOT 0, and the difference is the whole call. The screen computes it as
-/// `screen+4 == 0` — `lwz r11, 4(r31); cntlzw r10, r11; extrwi r29, r10, 1,26` at 0x826C2D58,
-/// which is the "player index is zero" BIT, not the index. `sub_8246C970` then branches
-/// `if (a2) hero = sub_8222C1B8(...) else hero = sub_828E5A78(...)`, so 0 would fetch the other
-/// hero entirely. It is read off the screen object exactly so: a book opened for player two
-/// passes 0, and player two's hero (`sub_828E5A78`) spends player two's experience.
-///
-/// The guest puts up its own result box (`sub_8236FA68`, `guiMgr+40 = 2`) either way — the
-/// tutorial text on success, `GUI_SCREEN_ABILITY_YOU_DO_NOT_HAVE_ENOUGH_EXPERIENCE` or
-/// `GUI_SCREEN_ABILITIES_MAXED` on refusal. That is the feedback, and it arrives through the
-/// message-box path the host already mirrors.
-bool DispatchAbilityAction(PPCContext& ctx, uint8_t* base, const std::string& body) {
-  const std::size_t colon = body.rfind(':');
-  const bool unlearn = colon != std::string::npos && body.compare(0, colon, "unlearn") == 0;
-  if (colon == std::string::npos || (!unlearn && body.compare(0, colon, "learn") != 0)) {
-    REXLOG_INFO("Refii guest-tick pump: 'Ability:{}' is not learn:<index> or unlearn:<index> — "
-                "dropped", body);
-    return true;
+/// THE ITEM BOOKS' ROWS, as levers that carry the acting player, the row's ticket and its record:
+/// `Items:<p>:use|equip:<ticket>:<record>` on the items screen (15), `Clothing:<p>:wear|outfit:<ticket>:
+/// <record>` and `Clothing:<p>:remove:<event type 91..97>` on the clothing screen (16). The items screen's
+/// row is its own handler's type 3 arm on that ticket (CommitItemThroughScreen); the clothing screen's
+/// are gui_screen_stub_clothing.cpp's, decided on the player's worn list. An online joiner's hero is not
+/// the one the guest's screen code picks (the `game+140` chooser), and player two's items commit to no
+/// pending record of their own: both take the direct inventory call (DispatchInventoryAction).
+/// The items book's rows restated after a use or an equip from them: its list's own populate, h+24 vf+4
+/// (`sub_829B0A50`: `li r4,1 ; b sub_829B0A58`, the mode at h+372 read inside, 0x829B0B7C) — the call the
+/// guest's row answer makes after a weapon (0x826D1C08 / disc 0x8257D654), here after every use so a count
+/// the use changed and a stack it emptied are stated again (the remaster's live list; the guest's own
+/// populate states every row). Under the listed hero (ListedHeroScope). Nothing while screen 15 is not up.
+void RestateItemsList(PPCContext& ctx, uint8_t* base) {
+  const uint32_t screen = InGameScreenHandler(ctx, base, 15u);
+  if (screen == 0u || refii_bridge_stated_screen_now() != 15u) {
+    return;
   }
-
-  char* end = nullptr;
-  const unsigned long index = std::strtoul(body.c_str() + colon + 1, &end, 10);
-  if (end == body.c_str() + colon + 1 || *end != '\0' || index < 1u || index > 14u) {
-    REXLOG_INFO("Refii guest-tick pump: 'Ability:{}' names no ability 1..14 — dropped", body);
-    return true;
-  }
-
-  // Learn: Strength 1..3 and Skill 4..6 share one entry point; Will 7..14 has its own. Unlearn
-  // is one function for all fourteen (`sub_8246D510`): the level back by one (`sub_824E2F28`),
-  // half that level's cost refunded, and its own result box. All three take (index, hero flag)
-  // and read nothing from the screen, which is why the discard is CALLED BY TYPE here rather
-  // than pushed at the menu: the guest's YES handler (`sub_826C2B58`) resolves the ability from
-  // its menu's cached highlight at screen+624, never from the pushed row, and that cache is not
-  // Godot's cursor — Physique's Y took a level of Brutal Styles (2026-10-26).
-  const uint32_t entry = unlearn      ? refii::guest::Address(0x8246D510u)
-                         : index <= 6u ? refii::guest::Address(0x8246C970u)
-                                       : refii::guest::Address(0x8246CF48u);
-  const char* verb = unlearn ? "unlearn" : "learn";
-  PPCFunc* function = FindGuestFunction(entry);
-  if (function == nullptr) {
-    REXLOG_INFO("Refii guest-tick pump: Ability:{}:{} — 0x{:08X} is not callable here", verb,
-                index, entry);
-    return true;
-  }
-
-  // THE HERO FLAG IS THE SCREEN'S OWN: `screen+4 == 0` (0x826C2D58, disc 0x8259ED08), the
-  // player its opener stated through SetPlayer (the pause root's `stw` at 0x826A6264, OnEnter's
-  // re-derivation at 0x826C2150).
-  const uint32_t screen = ScreenObjectRO(base, 14u);
-  if (screen == 0u) {
-    REXLOG_INFO("Refii guest-tick pump: Ability:{}:{} with no abilities screen — dropped", verb,
-                index);
-    return true;
-  }
-  const bool player_two = LoadGuestU32(base, screen + 4u) != 0u;
+  ListedHeroScope listed(base, 15u);
   const PPCContext saved = ctx;
-  ctx.r3.u32 = static_cast<uint32_t>(index);
-  ctx.r4.u32 = player_two ? 0u : 1u;
-  ctx.ctr.u32 = entry;
-  function(ctx, base);
-  const bool done = (ctx.r3.u32 & 0xFFu) != 0u;
-  ctx = saved;
-
-  // A Will ability bought restates the Spell Selector row's ghosting, as the screen's own Will
-  // purchase `sub_826C2E68` does after `sub_8246CF48` succeeds (0x826C2EE0, disc 0x8259EE88):
-  // `sub_826C2C88(screen)` (disc `sub_8259EC38`) ghosts "SpellAssigning" by
-  // `lhGuiWillAssignWidget_CanOpen` and runs `UpdateAllGhosting`, both recorded for Godot's model.
-  if (done && !unlearn && index >= 7u) {
-    if (PPCFunc* ghost = FindGuestFunction(refii::guest::Address(0x826C2C88u))) {
-      ctx.r3.u32 = screen;
-      ctx.ctr.u32 = refii::guest::Address(0x826C2C88u);
-      ghost(ctx, base);
-      ctx = saved;
-    }
+  const uint32_t list = screen + 24u;
+  const uint32_t vtable = LoadGuestU32(base, list);
+  const uint32_t populate = LooksLikeGuestPointer(vtable) ? LoadGuestU32(base, vtable + 4u) : 0u;
+  PPCFunc* fn = populate != 0u ? FindGuestFunction(populate) : nullptr;
+  if (fn != nullptr) {
+    ctx.r1.u32 = (saved.r1.u32 - 0x200u) & ~0xFu;
+    ctx.r3.u32 = list;
+    SafeInvokeGuestCall(fn, ctx, base);
   }
-
-  REXLOG_INFO("Refii guest-tick pump: Ability:{}:{} ran 0x{:08X}(index {}, hero {}) — {}", verb,
-              index, entry, index, player_two ? 2 : 1,
-              done      ? (unlearn ? "one level given back" : "bought")
-              : unlearn ? "refused (no level to give back)"
-                        : "refused (maxed, or not enough experience)");
-  return true;
+  ctx = saved;
 }
 
-extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t level);
+bool DispatchItemLever(PPCContext& ctx, uint8_t* base, bool clothing, uint32_t player, const std::string& verb,
+                       uint32_t ticket, uint32_t value) {
+  const std::string direct = (clothing && verb == "remove" ? std::string("unequip") : verb) + ":" + std::to_string(value);
+  if (clothing && !IsCoopJoiner(base) && refii::vfs::DispatchClothing(ctx, base, player, verb, ticket, value)) {
+    return true;
+  }
+  return DispatchInventoryAction(ctx, base, direct, 0, ticket);
+}
 
-/// `Furniture:upgrade:<level>` — the transaction of the furniture screen's A (`sub_826B6A18`, disc
+extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t level, int32_t player);
+
+/// `Furniture:<p>:upgrade:<level>` — the transaction of the furniture screen's A (`sub_826B6A18`, disc
 /// `sub_8259BB80`) on the level the row states (`Float1 + (Float2 << 16)`, as `sub_8299D910`
-/// spawned it), never the guest's highlight; RefiiFurnitureUpgrade (mod_events.cpp) runs it.
+/// spawned it), never the guest's highlight; RefiiFurnitureUpgrade (mod_events.cpp) runs it for the
+/// player named. `Furniture:<p>:close` — the screen's B (gui_screen_stub_furniture.cpp). Both only
+/// while screen 26 stands with no box over it.
 bool DispatchFurnitureAction(PPCContext& ctx, uint8_t* base, const std::string& body) {
   constexpr const char* kUpgrade = "upgrade:";
-  const bool upgrade = body.rfind(kUpgrade, 0) == 0;
-  const char* digits = upgrade ? body.c_str() + std::strlen(kUpgrade) : body.c_str();
+  std::string rest = body;
+  const uint32_t player = TakeActingPlayer(rest);
+  const bool upgrade = rest.rfind(kUpgrade, 0) == 0;
+  const char* digits = upgrade ? rest.c_str() + std::strlen(kUpgrade) : rest.c_str();
   char* end = nullptr;
   const long level = upgrade ? std::strtol(digits, &end, 10) : -1;
-  if (end == nullptr || end == digits || *end != '\0' || level < 0 || level > 0xFFFF) {
-    REXLOG_INFO("Refii guest-tick pump: 'Furniture:{}' is not upgrade:<level> — dropped", body);
+  const bool levelled = upgrade && end != nullptr && end != digits && *end == '\0' && level >= 0 && level <= 0xFFFF;
+  if (player == 0u || (rest != "close" && !levelled)) {
+    REXLOG_INFO("Refii guest-tick pump: 'Furniture:{}' is not <p>:upgrade:<level> or <p>:close — dropped", body);
     return true;
+  }
+  uint32_t mode = 1u;
+  const bool up = refii_bridge_stated_pause(&mode, nullptr, nullptr) != 0u;
+  if (!up || mode != 1u || refii_bridge_stated_screen_now() != 26u) {
+    REXLOG_INFO("Refii guest-tick pump: 'Furniture:{}' refused (screen {}, modal mode {})", body,
+                refii_bridge_stated_screen_now(), mode);
+    return true;
+  }
+  if (!levelled) {
+    return refii::vfs::DispatchFurnitureClose(ctx, base, player);
   }
   static constexpr const char* kOutcome[] = {
       "upgraded", "no targeted piece", "the piece is not upgradeable", "already installed",
       "no unlock card for it", "the level was not set (cancelled or refused)",
+      "player two has no redecorating of their own, refused",
   };
-  const int32_t outcome = RefiiFurnitureUpgrade(&ctx, base, static_cast<int32_t>(level));
-  REXLOG_INFO("Refii guest-tick pump: Furniture:upgrade:{} — {}", level,
-              outcome >= 0 && outcome < 6 ? kOutcome[outcome] : "?");
+  const int32_t outcome =
+      RefiiFurnitureUpgrade(&ctx, base, static_cast<int32_t>(level), static_cast<int32_t>(player));
+  if (outcome == 0) {
+    refii::vfs::FurnitureUpgraded();
+  }
+  REXLOG_INFO("Refii guest-tick pump: Furniture:{}:upgrade:{} — {}", player, level,
+              outcome >= 0 && outcome < 7 ? kOutcome[outcome] : "?");
   return true;
 }
 
-/// The screen object the in-game GUI holds for `screen_id`, or 0 — READ ONLY.
-///
-/// `sub_8243BD60`, the guest's own lookup, **INSERTS** a default entry when the key is absent,
-/// so calling it to ask a question would change the map. The map is `std::map<int, CScreen*>`
-/// at `owner+68`: `owner+72` is the header node and each node is
-/// {left +0, parent +4, right +8, key +12, value +16}. Descend left while the wanted id is
-/// below the key, right otherwise; reaching the header again means "not open".
-uint32_t ScreenObjectRO(uint8_t* base, uint32_t screen_id) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  if (!plausible(gui) || LoadGuestU32(base, gui) != refii::guest::Address(0x82001610u)) {
-    return 0u;
+/// `Decoration:<p>:…` and `RealEstate:<p>:…` — see their prefixes; each only while its own screen
+/// stands with no box over it (a box takes its own answer, `QueryAnswer`).
+bool DispatchHouseScreenLever(PPCContext& ctx, uint8_t* base, const std::string& name, bool estate) {
+  std::string rest = name.substr(std::strlen(estate ? kActionRealEstatePrefix : kActionDecorationPrefix));
+  const uint32_t player = TakeActingPlayer(rest);
+  unsigned long value = 0ul;
+  const bool valued = std::sscanf(rest.c_str(), estate ? "event:%lu" : "mount:%lu", &value) == 1;
+  const bool plain = rest == "close" || (!estate && rest == "takedown");
+  if (player == 0u || (!valued && !plain)) {
+    REXLOG_INFO("Refii guest-tick pump: '{}' is not {} — dropped", name,
+                estate ? "RealEstate:<p>:event:<110..120> or RealEstate:<p>:close"
+                       : "Decoration:<p>:mount:<ticket>, Decoration:<p>:takedown or Decoration:<p>:close");
+    return true;
   }
-
-  const uint32_t owner = LoadGuestU32(base, gui + 28u);
-  const uint32_t end_node = plausible(owner) ? LoadGuestU32(base, owner + 72u) : 0u;
-  if (!plausible(end_node)) {
-    return 0u;
+  // The modal MODE, not its id: real estate's buy-denied notice is a box with id 0 (mode 2).
+  uint32_t mode = 1u;
+  const bool up = refii_bridge_stated_pause(&mode, nullptr, nullptr) != 0u;
+  if (!up || mode != 1u || refii_bridge_stated_screen_now() != (estate ? 28u : 27u)) {
+    REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal mode {})", name,
+                refii_bridge_stated_screen_now(), mode);
+    return true;
   }
-
-  uint32_t node = LoadGuestU32(base, end_node + 4u);
-  for (uint32_t step = 0; step < 64u && plausible(node) && node != end_node; ++step) {
-    const uint32_t key = refii::guest::ScreenIdToTu1(LoadGuestU32(base, node + 12u));
-    if (key == screen_id) {
-      const uint32_t screen = LoadGuestU32(base, node + 16u);
-      return plausible(screen) ? screen : 0u;
-    }
-
-    node = LoadGuestU32(base, node + (screen_id < key ? 0u : 8u));
+  if (estate) {
+    return valued ? refii::vfs::DispatchRealEstateEvent(ctx, base, player, static_cast<uint32_t>(value))
+                  : refii::vfs::DispatchRealEstateClose(ctx, base, player);
   }
+  return refii::vfs::DispatchDecoration(ctx, base, player, valued ? "mount" : rest, static_cast<uint32_t>(value));
+}
 
-  return 0u;
+/// `Crime:<p>:…` and `Query:<p>:…` — see their prefixes.
+bool DispatchCardScreenLever(PPCContext& ctx, uint8_t* base, const std::string& name, bool crime) {
+  std::string rest = name.substr(std::strlen(crime ? kActionCrimePrefix : kActionQueryPrefix));
+  const uint32_t player = TakeActingPlayer(rest);
+  const bool known = crime ? rest == "pay" || rest == "resist" || rest == "service" : rest == "close" || rest == "rename";
+  if (player == 0u || !known) {
+    REXLOG_INFO("Refii guest-tick pump: '{}' is not {} — dropped", name,
+                crime ? "Crime:<p>:pay|resist|service" : "Query:<p>:close|rename");
+    return true;
+  }
+  uint32_t mode = 1u;
+  const bool up = refii_bridge_stated_pause(&mode, nullptr, nullptr) != 0u;
+  if (!up || mode != 1u || refii_bridge_stated_screen_now() != (crime ? 21u : 10u)) {
+    REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal mode {})", name,
+                refii_bridge_stated_screen_now(), mode);
+    return true;
+  }
+  return crime ? refii::vfs::DispatchCrime(ctx, base, player, rest) : refii::vfs::DispatchQuery(ctx, base, player, rest);
+}
+
+/// `SafetyToggle:<p>` and `TargetQuery:<p>` — in play alone: no in-game screen up and no box.
+bool DispatchHudLever(PPCContext& ctx, uint8_t* base, const std::string& name, bool safety) {
+  std::string rest = name.substr(std::strlen(safety ? kActionSafetyTogglePrefix : kActionTargetQueryPrefix)) + ":";
+  const uint32_t player = TakeActingPlayer(rest);
+  if (player == 0u || !rest.empty()) {
+    REXLOG_INFO("Refii guest-tick pump: '{}' is not {}<1|2> — dropped", name,
+                safety ? kActionSafetyTogglePrefix : kActionTargetQueryPrefix);
+    return true;
+  }
+  // StatedInGameScreen: the in-game screen set is up with no box; 31 is its "no screen".
+  uint32_t screen = 0u;
+  if (!StatedInGameScreen(&screen) || screen != 31u) {
+    REXLOG_INFO("Refii guest-tick pump: '{}' refused — not in play (stated screen {})", name,
+                refii_bridge_stated_screen_now());
+    return true;
+  }
+  return safety ? refii::vfs::DispatchSafetyToggle(ctx, base, player) : refii::vfs::DispatchTargetQuery(ctx, base, player);
 }
 
 /// The `Player` with this id, out of the `PlayerManager` at `game+156`.
@@ -3177,19 +2820,18 @@ uint32_t LocalPlayer(uint8_t* base) {
   return player != 0u ? player : FirstPlayer(base);
 }
 
-/// Is player two standing in their own hero's body rather than the pickbox henchman?
+/// Is player two standing in their own hero's body rather than the pickbox henchman? The bit is
+/// refii_bridge_two_is_hero (core/hero_partners.cpp, refii_vfs, so the host bridge's side reads the
+/// same one); RefiiCoopGetOwnHero is its name for the hooks.
 ///
 /// A BIT, NOT A COMMAND: nothing applies it here. `coop_player_hooks.cpp` overrides
 /// `sub_8233C508`, the guest's creature-name table for player two, and reads this to answer it —
 /// so the guest's own spawn, re-skin, level-change and save-load paths all build the right body
 /// without us racing any of them. The two Refii instances agree over Refii's own co-op channel;
 /// the guest has no concept of this, so there is nothing of the title's to keep in step.
-std::atomic<bool> g_coop_own_hero{false};
 
 /// Local co-op on split screen (each local player their own camera) rather than one shared
-/// screen. Off until the host states it: the host turns it on only when it draws a view per
-/// player, since a second guest camera with one drawn view would leave player two off screen.
-/// Read when player two's Player is built.
+/// screen. Off until the host states it: split mode, or hybrid while split.
 std::atomic<bool> g_coop_split_screen{false};
 
 /// Player two's dog, as a mod handle (it resolves to nothing once the dog is destroyed). The
@@ -3202,15 +2844,20 @@ std::atomic<bool> g_coop_split_screen{false};
 uint32_t g_coop_partner_dog = 0u;
 
 /// Set while the pump asks a guest page question for player two's book (local co-op, player
-/// two's pause). The tab predicate (`sub_826B83D0`) and the family list (`sub_8246F020`) inline
-/// the guest's local-player rule — id 1 when net+52 and +53 are set, else 2, then
-/// `sub_82264230(pm, id)` (0x826B8434 / 0x8246F080) — which is always player one in local
-/// co-op. RefiiCoopMenuPlayer states id 2 there while this is set. Guest tick thread only.
+/// two's pause). The tab predicate (`sub_826B83D0`) inlines the guest's local-player rule — id 1
+/// when net+52 and +53 are set, else 2, then `sub_82264230(pm, id)` (0x826B8434) — which is always
+/// player one in local co-op. RefiiCoopMenuPlayer states id 2 there while this is set. Guest tick
+/// thread only.
 bool g_menu_player_two = false;
 
 /// The player working a job (core Lua, `Refii._job_worker`): 2 while player two works one, so
 /// the job's meter takes player two's pad (coop_ui_hooks.cpp). Guest tick thread only.
 int g_coop_job_worker = 0;
+
+/// The player a job sign's acceptance box is for (core Lua, `Refii._job_asker`): 2 from the time player two alone
+/// targets a waiting sign to the end of the job they take, so the top box's buttons take player two's pad
+/// (coop_ui_hooks.cpp). Guest tick thread only.
+int g_coop_job_asker = 0;
 
 /// Who the next real-estate screen buys for (core Lua, `Refii._estate_buyer`, stated as the sale
 /// sign opens it): 2 for player two. Taken by the screen's resolve. Guest tick thread only.
@@ -3230,12 +2877,12 @@ struct CoopExitUse {
 };
 CoopExitUse g_coop_exit_use;
 
-/// Guest ticks until a kick's disconnect: the pause screen's own countdown (`+0x118` = 5, set at
-/// 0x826A2A3C, run down by `sub_826A23F8`) so the queued 0x121 is flushed before the drop.
-int g_coop_kick_ticks = 0;
-
 /// Defined at the foot of this file, outside `refii::vfs`, so the hooks payload can reach it.
 extern "C" void RefiiCoopSetOwnHero(int on);
+
+/// coop_player_hooks.cpp: destroys the henchman weapons the host's arm made that no one holds.
+extern "C" void RefiiCoopDropLooseHenchmanPair(void* ctx, uint8_t* base);
+extern "C" void RefiiCoopHenchmanArmTick(void* ctx, uint8_t* base);
 
 /// A component off an entity, by id — the guest's own layout.
 ///
@@ -3336,8 +2983,41 @@ struct CoopHeroRecord {
   std::string dog_name;          // the name its player gave it, empty for none
 };
 CoopHeroRecord g_coop_record[2];
+
+/// PLAYER TWO'S OWN WEAPON SLOTS ON THIS HOST, as records ([0] melee, [1] ranged), when the pick was made
+/// here — local player two's book, card or quick slot (CoopArmPlayerTwo). A couch partner's HeroState is
+/// their SAVE, restated unchanged, so without this every re-arm of the body (a retype, a rebuilt body)
+/// put the save's weapons back over the pick. An online joiner's pick travels in its kit instead and
+/// never lands here. Cleared with the session.
+uint32_t g_coop_pick[2] = {0u, 0u};
 std::map<uint32_t, std::string> g_coop_skills_applied;  // body -> ranks last applied
 std::map<uint32_t, std::string> g_coop_build_applied;   // body -> morphs last applied
+std::string g_coop_title;                                // player two's CoopHeroTitle text, empty for none
+std::map<uint32_t, std::string> g_coop_title_applied;   // body -> title text last applied
+
+/// A JOIN-TIME APPLY OF PLAYER TWO'S HERO IS A COPY, NOT PROGRESS. The guest marks a stat change that arrives
+/// from the other machine by its body's CECNetwork `+0x6B` for the length of the apply (the net dispatcher:
+/// `li r11,1` / `stb r11,0x6B(r24)` 0x82395404..0x82395408), and the magic-threshold check `sub_824E0ED8`
+/// raises tutorial 238 ("Your command of Will is growing") only when that byte is clear and the machine is
+/// the body's authority, in an online game (`lbz r11,0x6B(r3)` / `bl sub_82214AF8` 0x824E12C8..0x824E12E0,
+/// `li r4,0xEE` / `bl lhTutorials_Display` 0x824E1300..0x824E1308; disc `sub_824A7648`, 0x824A7A78). The
+/// threshold itself is still stored (comp 56 `+420`), so a later real level-up compares against the applied
+/// one. Our applies of player two's ranks, stats and body (both machines) run under that mark.
+struct ReceivedCopyScope {
+  uint8_t* base;
+  uint32_t network;
+  uint8_t was;
+  ReceivedCopyScope(uint8_t* b, uint32_t entity)
+      : base(b), network(entity != 0u ? EntityComponent(b, entity, 91u) : 0u),
+        was(network != 0u ? LoadGuestU8(b, network + 0x6Bu) : 0u) {
+    if (network != 0u) base[network + 0x6Bu] = 1u;
+  }
+  ~ReceivedCopyScope() {
+    if (network != 0u) base[network + 0x6Bu] = was;
+  }
+  ReceivedCopyScope(const ReceivedCopyScope&) = delete;
+  ReceivedCopyScope& operator=(const ReceivedCopyScope&) = delete;
+};
 
 /// The ability ranks — CoopHeroRecord::skills, hex ids 0..14 in order (0 unused).
 ///
@@ -3347,6 +3027,7 @@ std::map<uint32_t, std::string> g_coop_build_applied;   // body -> morphs last a
 /// ids that actually differ, so it settles to a no-op once the body has stopped changing.
 /// True when applied or nothing to apply; false when the body has no stats component yet.
 bool ApplySkills(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& levels) {
+  const ReceivedCopyScope copy(base, entity);
   constexpr uint32_t kStatsComponent = 57u;
   constexpr uint32_t kFirstAbility = 1u;
   constexpr uint32_t kLastAbility = 14u;
@@ -3383,12 +3064,25 @@ bool ApplySkills(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::str
       continue;
     }
 
+    // AS THE GUEST APPLIES A HERO PACKAGE, not as a level gained. Its own package apply (CECStats vf+40,
+    // `CECStats_vf10`) clears the stats' "display on stat changes" byte `+0x3E3`
+    // (`Lua_Stats_SetCanDisplayWorldIconsOnStatChanges`' field) around its setter calls and passes r6 = 0:
+    // `li r26,0` / `lbz r24,0x3E3(r27)` / `stb r26,0x3E3(r27)` 0x824DEA78..0x824DEA8C, `li r6,0` /
+    // `bl CECStats_SetAbilityLevel` 0x824DED5C..0x824DED6C, `stb r24,0x3E3(r27)` 0x824DEEBC (disc
+    // `CECStats_vf10` 0x824A50F8: 0x824A511C / 0x824A53FC / 0x824A554C). r6 is the setter's "send even when
+    // not the authority" (`clrlwi r11,r21,24` 0x824E3988 → `sub_8239D418` 0x824E39A4). A sent rank is applied
+    // on the receiver with the receiver's own display byte: this site sends 1 (`li r6,1` 0x824E3994) and the
+    // handler clears `+0x3E3` only for 0 (0x8239540C..0x8239541C), so the host's forced rank played as a stat
+    // change on the joiner. Both machines apply player two's ranks themselves; nothing needs forcing.
+    const uint8_t display = LoadGuestU8(base, stats + 0x3E3u);
+    base[stats + 0x3E3u] = 0u;
     PPCContext work = ctx;
     work.r3.u32 = stats;
     work.r4.u32 = id;
     work.r5.u32 = rank;
-    work.r6.u32 = 1u;  // force the replication to the peer
+    work.r6.u32 = 0u;
     rex_CECStats_SetAbilityLevel(work, base);
+    base[stats + 0x3E3u] = display;
     ++written;
   }
 
@@ -3413,6 +3107,7 @@ bool ApplySkills(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::str
 /// own. Values are clamped here because a direct write skips the setters' clamp.
 /// True when applied or nothing to apply; false when the body has no stats component yet.
 bool ApplyBuild(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& build) {
+  const ReceivedCopyScope copy(base, entity);
   constexpr uint32_t kStatsComponent = 57u;
   // strength, skill, will (vitals reader, ABI 78), then fat `+56` (`sub_824D7868`), height
   // `+60` (`sub_824D7A68`, the one -1..1 scalar) and tan `+52` (`sub_824D77F8`).
@@ -3537,23 +3232,82 @@ uint32_t HeldCount(uint8_t* base, uint32_t inventory, uint32_t record) {
   return 0u;
 }
 
+/// The latch texts — exactly what each step latches, so a comparison against a latch is a
+/// comparison against what that body was last given: "record:count," per inventory record,
+/// "hash," per worn def hash, "area:record:permanent," per scar.
+std::string CoopGiveText(int slot) {
+  std::string set;
+  for (const auto& record : g_coop_give[slot]) {
+    set += std::to_string(record.first) + ':' + std::to_string(record.second) + ',';
+  }
+  return set;
+}
+
+std::string CoopWearText(int slot) {
+  std::string set;
+  for (uint32_t hash : g_coop_wear[slot]) {
+    set += std::to_string(hash) + ',';
+  }
+  return set;
+}
+
+std::string CoopScarText(int slot) {
+  std::string set;
+  for (const CoopScar& scar : g_coop_scars[slot]) {
+    set += std::to_string(scar.area) + ':' + std::to_string(scar.record) + ':' +
+           std::to_string(scar.permanent) + ',';
+  }
+  return set;
+}
+
+/// The (record, count) pairs of a CoopGiveText latch.
+std::vector<std::pair<uint32_t, uint32_t>> CoopGiveTextRecords(const std::string& text) {
+  std::vector<std::pair<uint32_t, uint32_t>> records;
+  for (std::size_t at = 0; at < text.size();) {
+    const std::size_t comma = text.find(',', at);
+    const std::string field = text.substr(at, comma == std::string::npos ? comma : comma - at);
+    const std::size_t colon = field.find(':');
+    if (colon != std::string::npos) {
+      records.emplace_back(static_cast<uint32_t>(std::strtoul(field.c_str(), nullptr, 10)),
+                           static_cast<uint32_t>(std::strtoul(field.c_str() + colon + 1, nullptr, 10)));
+    }
+    at = comma == std::string::npos ? text.size() : comma + 1u;
+  }
+  return records;
+}
+
+/// The def hashes of a CoopWearText latch.
+std::vector<uint32_t> CoopWearTextHashes(const std::string& text) {
+  std::vector<uint32_t> hashes;
+  for (std::size_t at = 0; at < text.size();) {
+    const std::size_t comma = text.find(',', at);
+    hashes.push_back(static_cast<uint32_t>(std::strtoul(text.c_str() + at, nullptr, 10)));
+    at = comma == std::string::npos ? text.size() : comma + 1u;
+  }
+  return hashes;
+}
+
 /// Puts a player's transported inventory into their body's inventory, once per (entity, set).
 /// `sub_824F0820(out, comp13, record, notify)` adds exactly ONE — a held record's count is
 /// bumped by one per call (0x824F08BC) — so a count is that many calls. Skipped for records the
 /// body already holds at that count or more, so a restatement after a partial give completes
 /// it rather than doubling it. Returns true when given (or nothing to give); false when the
 /// body has no inventory yet — the caller asks again.
+///
+/// A NEW STATEMENT ON THE SAME BODY TAKES BACK what the last one gave and this one does not:
+/// for each record the latch names, down to the new count (0 when unnamed), never past what the
+/// body holds. One at a time through the guest's own `Inventory.RemoveItemOfType` core,
+/// `sub_824F14B8(comp13, record)` (disc `sub_8261B1A0`): `CECInventory_FindItemByRecordHash`,
+/// then `sub_824F12A0(comp13, ref, 0)` takes ONE instance (`sub_82764E70(item, ref[1])`,
+/// 0x824f1378) and, when it was the last (`lwz r10,0xC` == 1, 0x824f132c), takes the item off
+/// its wearer first (`sub_824F3958`).
 bool CoopGivePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) {
   const int slot = player - 1;
   if (entity == 0u || g_coop_give[slot].empty()) {
     return true;
   }
 
-  std::string set;
-  for (const auto& record : g_coop_give[slot]) {
-    set += std::to_string(record.first) + ':' + std::to_string(record.second) + ',';
-  }
-
+  const std::string set = CoopGiveText(slot);
   if (entity == g_coop_given_entity[slot] && set == g_coop_given_set[slot]) {
     return true;
   }
@@ -3563,12 +3317,46 @@ bool CoopGivePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
     return false;
   }
 
-  g_coop_given_entity[slot] = entity;
-  g_coop_given_set[slot] = set;
-
   // Scratch above the callee's argument-save area: frame+0x60 and up.
   const uint32_t frame = (ctx.r1.u32 - 0x100u) & ~0xFu;
   const uint32_t ref = frame + 0x60u;
+
+  uint32_t taken = 0u;
+  PPCFunc* remove_one = FindGuestFunction(refii::guest::Address(0x824F14B8u));
+  if (entity == g_coop_given_entity[slot] && remove_one != nullptr) {
+    for (const auto& [record, before] : CoopGiveTextRecords(g_coop_given_set[slot])) {
+      uint32_t now = 0u;
+      for (const auto& stated : g_coop_give[slot]) {
+        if (stated.first == record) now += stated.second;
+      }
+      for (uint32_t n = now; n < before && HeldCount(base, inventory, record) > now; ++n) {
+        PPCContext take = ctx;
+        take.r1.u32 = frame;
+        take.r3.u32 = inventory;
+        take.r4.u32 = record;
+        if (!SafeInvokeGuestCall(remove_one, take, base)) {
+          break;
+        }
+        ++taken;
+      }
+    }
+  }
+
+  g_coop_given_entity[slot] = entity;
+  g_coop_given_set[slot] = set;
+
+  // A RESTATED KIT IS NOT ITEMS RECEIVED. Each add is the guest's own `CECInventory_AddOneOfRecord(out, inv,
+  // record, 1)`, whose notify step `sub_824F31D8` (0x824F08E0 / 0x824F09F0) STARTS the trophy celebration for
+  // a trophy (category 4, `cmpwi r11,4` 0x824F3544 → `IsExpressionAvailable("ExpressionTrophy")` → `bl
+  // CECExpressionPerformer_StartExpression` 0x824F3710; disc `sub_8261CEE0` 0x8261D24C / 0x8261D418): the hero
+  // holds the trophy up (the action component CreateEntityInSlot makes it, `sub_82680618`, attach returning to
+  // 0x82680A7C) in its burst. Giving a hero the trophies it already owns is a package, so no expression starts
+  // while the kit is given (mod_events.cpp's StartExpression hook asks RefiiCoopGivingKit); the rest of the
+  // notify — expression availability, the dog's ball — runs as before.
+  struct GivingScope {
+    GivingScope() { ++g_coop_giving_kit; }
+    ~GivingScope() { --g_coop_giving_kit; }
+  } giving;
   uint32_t given = 0u;
   for (const auto& record : g_coop_give[slot]) {
     const uint32_t have = HeldCount(base, inventory, record.first);
@@ -3595,8 +3383,8 @@ bool CoopGivePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
     }
   }
 
-  REXLOG_INFO("Refii guest-tick pump: CoopGive — player {} 0x{:08X}: {} item(s) added across {} "
-              "record(s)", player, entity, given, g_coop_give[slot].size());
+  REXLOG_INFO("Refii guest-tick pump: CoopGive — player {} 0x{:08X}: {} item(s) added, {} taken "
+              "back, across {} record(s)", player, entity, given, taken, g_coop_give[slot].size());
   return true;
 }
 
@@ -3606,27 +3394,38 @@ void WearHashes(PPCContext& ctx, uint8_t* base, uint32_t inventory, uint32_t mod
 /// Dresses one player's current body, once per (entity, outfit): each hash is given only when
 /// the inventory does not already hold it (HeldCount, keyed by the def hash, which is the
 /// record an AddItemByDefHash lands under), and always worn. Returns true when dressed (or no
-/// outfit to dress); false when the body is not dressable yet — the caller asks again.
+/// stated hero to dress as); false when the body is not dressable yet — the caller asks again.
+///
+/// THE STATED WORN LIST IS THE WHOLE OUTFIT, and wearing replaces only the clusters the new
+/// item covers, so what the statement does not name is taken off first: each worn record of
+/// component 15 (+0x10..+0x14, 24-byte {item +0, index +4}, def hash at item+4) through the
+/// guest's RemoveItem with that {item, index}.
+///   - A BODY'S FIRST DRESS: every worn record the statement does not name. A body is created
+///     wearing its definition's `InitialModifiers` only on the copy that owns it
+///     (`CECAppearanceModifierManager_vf8` 0x824BDFB8: `bl sub_82214AF8` 0x824BE0FC, then
+///     `bl CECAppearanceModifiers_ApplyInitialModifiers` 0x824BE110; disc 0x8256ED14 /
+///     0x8256ED28), so the host's copy of a preview and the joiner's copy of its own body start
+///     in `CreatureHero`'s starter clothes and the other machine's copy of each starts bare.
+///     The same rule on every copy is what makes the two screens agree.
+///   - A NEW OUTFIT ON THE SAME BODY: what the last statement named and this one does not; a
+///     record neither names is one the guest put on since and stays.
+/// A statement that names nothing worn takes nothing off on a first dress: the body keeps the
+/// starter clothes its owner copy was made in (a new-game hero's save names no worn list and the
+/// solo game shows it in `InitialModifiers`). A body with no statement yet (generation 0) is left
+/// as the guest made it.
 bool CoopRedressPlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) {
   const int slot = player - 1;
   if (entity == 0u) {
     return true;
   }
 
-  std::string set;
-  for (uint32_t hash : g_coop_wear[slot]) {
-    set += std::to_string(hash) + ',';
-  }
-
+  const std::string set = CoopWearText(slot);
   if (entity == g_coop_dressed_entity[slot] && set == g_coop_dressed_set[slot]) {
     return true;
   }
 
-  if (g_coop_wear[slot].empty()) {
-    // NO OUTFIT, NO DRESS. The def's own `InitialItems`/`InitialModifiers` were tried here and
-    // put `CreatureHero`'s creation-time defaults on a body that then also received the real
-    // outfit when it arrived — wear adds, it never replaces. A bare body until the kit lands
-    // is the honest state; the latch is left clear so the first named outfit dresses it.
+  // Slot 2 is the co-op screen's preview, which mirrors player two's statement.
+  if (g_coop_record[player == 3 ? 1 : slot].generation == 0u) {
     g_coop_dressed_entity[slot] = 0u;
     g_coop_dressed_set[slot].clear();
     g_coop_dyed_entity[slot] = 0u;
@@ -3640,6 +3439,47 @@ bool CoopRedressPlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t enti
     return false;  // not a dressable body yet — the next tick asks again
   }
 
+  const bool first = entity != g_coop_dressed_entity[slot];
+  const std::vector<uint32_t> last =
+      first ? std::vector<uint32_t>() : CoopWearTextHashes(g_coop_dressed_set[slot]);
+  const std::vector<uint32_t>& wear = g_coop_wear[slot];
+  const auto comes_off = [&](uint32_t hash) {
+    if (std::find(wear.begin(), wear.end(), hash) != wear.end()) {
+      return false;
+    }
+    return (first && !wear.empty()) || std::find(last.begin(), last.end(), hash) != last.end();
+  };
+
+  const uint32_t begin = LoadGuestU32(base, modifiers + 0x10u);
+  const uint32_t end = LoadGuestU32(base, modifiers + 0x14u);
+  if (begin != end && (!LooksLikeGuestPointer(begin) || end < begin ||
+                       ((end - begin) % 24u) != 0u || (end - begin) > 24u * 64u)) {
+    return false;  // a torn worn vector — the next tick reads it again
+  }
+
+  // Snapshot first: each removal erases its record and moves the rest down.
+  std::vector<std::pair<uint32_t, uint32_t>> off;
+  for (uint32_t at = begin; at < end; at += 24u) {
+    const uint32_t item = LoadGuestU32(base, at);
+    if (LooksLikeGuestPointer(item) && comes_off(LoadGuestU32(base, item + 4u))) {
+      off.emplace_back(item, LoadGuestU32(base, at + 4u));
+    }
+  }
+
+  uint32_t taken_off = 0u;
+  const uint32_t frame = (ctx.r1.u32 - 0x100u) & ~0xFu;
+  const uint32_t holder = frame + 0x60u;
+  for (const auto& [item, index] : off) {
+    StoreGuestU32(base, holder, item);
+    StoreGuestU32(base, holder + 4u, index);
+    PPCContext work = ctx;
+    work.r1.u32 = frame;
+    work.r3.u32 = modifiers;
+    work.r4.u32 = holder;
+    __imp__rex_CECAppearanceModifiers_RemoveItem(work, base);
+    ++taken_off;
+  }
+
   g_coop_dressed_entity[slot] = entity;
   g_coop_dressed_set[slot] = set;
   g_coop_dyed_entity[slot] = 0u;
@@ -3649,9 +3489,10 @@ bool CoopRedressPlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t enti
   uint32_t given = 0u;
   WearHashes(ctx, base, inventory, modifiers, g_coop_wear[slot], &worn, &given);
 
-  REXLOG_INFO("Refii guest-tick pump: CoopRedress — player {} 0x{:08X} dressed: {} of {} outfit "
-              "item(s) given and worn ({} newly given)", player, entity, worn,
-              g_coop_wear[slot].size(), given);
+  REXLOG_INFO("Refii guest-tick pump: CoopRedress — player {} 0x{:08X} dressed ({}): {} of {} "
+              "outfit item(s) given and worn ({} newly given), {} taken off", player, entity,
+              first ? "first dress" : "new outfit", worn, g_coop_wear[slot].size(), given,
+              taken_off);
   return true;
 }
 
@@ -3706,7 +3547,7 @@ void WearHashes(PPCContext& ctx, uint8_t* base, uint32_t inventory, uint32_t mod
 ///
 /// Each worn record of component 15 (+0x10..+0x14, 24-byte records {item +0, index +4}) is
 /// matched to the kit's entry for its record hash (item+4), in order when a record repeats, and
-/// handed to `SetClothingItemDyeColour` as DispatchDye hands a worn target to the inventory's
+/// handed to `SetClothingItemDyeColour` as the dye screen's `sub_826D3108` hands a target to the inventory's
 /// apply: a ref {item, index, 0, 0} registered on the item (`sub_82764D00(item, ref)`), so the
 /// split `sub_823A2040` makes of a stack rebinds it, released after
 /// (`sub_82764DC0` = rex_lhTrackedObject_RemoveHandleRef). A slot the kit states undyed is
@@ -3858,12 +3699,7 @@ bool CoopScarPlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
     return true;
   }
 
-  std::string set;
-  for (const CoopScar& scar : g_coop_scars[slot]) {
-    set += std::to_string(scar.area) + ':' + std::to_string(scar.record) + ':' +
-           std::to_string(scar.permanent) + ',';
-  }
-
+  const std::string set = CoopScarText(slot);
   if (entity == g_coop_scarred_entity[slot] && set == g_coop_scarred_set[slot]) {
     return true;
   }
@@ -3930,61 +3766,90 @@ bool CoopScarPlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
 ///
 /// Called from the hooks after a body build and from the tick, keyed on the entity address, so
 /// a body created by the join sync — a path no hook covers — is dressed on the next tick.
-/// The co-op screen's preview entity and the screen handler that owns it: `gui+56` is the
-/// current screen (its id at +4 must be 24), `gui+28` the owner whose map at +72 keys handlers
-/// by screen id; the handler holds the entity at +276 (0x824388CC). The same walk the bridge's
-/// co-op screen exports make (`CoopScreenHandler`).
-std::pair<uint32_t, uint32_t> CoopMannequin(uint8_t* base) {
-  const uint32_t gui = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-  if (!LooksLikeGuestPointer(gui) || LoadGuestU32(base, gui) != refii::guest::Address(0x82001610u)) return {0u, 0u};
-  const uint32_t manager = LoadGuestU32(base, gui + 56u);
-  const uint32_t owner = LoadGuestU32(base, gui + 28u);
-  if (!LooksLikeGuestPointer(manager) || !LooksLikeGuestPointer(owner)) return {0u, 0u};
-  if (refii::guest::ScreenIdToTu1(LoadGuestU32(base, manager + 4u)) != 24u) return {0u, 0u};
-  const uint32_t end_node = LoadGuestU32(base, owner + 72u);
-  if (!LooksLikeGuestPointer(end_node)) return {0u, 0u};
-  uint32_t node = LoadGuestU32(base, end_node + 4u);
-  uint32_t handler = 0u;
-  for (uint32_t step = 0; step < 64u && LooksLikeGuestPointer(node) && node != end_node; ++step) {
-    const uint32_t key = refii::guest::ScreenIdToTu1(LoadGuestU32(base, node + 12u));
-    if (key == 24u) { handler = LoadGuestU32(base, node + 16u); break; }
-    node = LoadGuestU32(base, node + (24u < key ? 0u : 8u));
-  }
-  if (!LooksLikeGuestPointer(handler)) return {0u, 0u};
-  const uint32_t entity = LoadGuestU32(base, handler + 276u);
-  return {LooksLikeGuestPointer(entity) ? entity : 0u, handler};
-}
-
 /// The co-op screen's preview follows the own-hero bit: when the bit flips while the screen
 /// is up the guest is asked to respawn the preview (`sub_82438818(handler)`, which now answers
 /// the hero mannequin through the overridden name table), and a hero preview is dressed in
 /// player two's outfit like the body itself. Not gated on a peer standing — it is a local
 /// preview entity on a screen the local player is looking at.
+///
+/// A NEW HERO ON THE SAME FIGURE IS A NEW FIGURE. The guest respawns the preview only when the
+/// pickbox's mannequin preset changes (`sub_82436F38`: `lwz r10,0x24(r3)`; `cmpw r10,r4`; `beq`
+/// past `bl lhCoopScreen_SpawnPreviewMannequin`, 0x82436F78..0x82436F98; disc `sub_82478158`
+/// 0x82478198..0x824781B8), and every hero is the same hero mannequin, so a second pick keeps
+/// the figure the first was dressed on — and wearing only replaces the clusters it covers, and
+/// a scar cannot be taken off. So when the figure stands dressed, given or scarred from another
+/// statement than player two's current one, the guest's own respawn is asked for
+/// (`sub_82438818`, disc `sub_82479A38`: it destroys the figure at +276 through its id at +284,
+/// 0x824388a4, and spawns the preset's afresh), and the new figure is dressed on the next tick.
 /// The own-hero bit the preview was last respawned for. Cleared with the session.
 bool g_coop_bit_seen = false;
 
 void CoopDressMannequin(PPCContext& ctx, uint8_t* base) {
-  const bool bit = g_coop_own_hero.load(std::memory_order_relaxed);
-  const auto [entity, handler] = CoopMannequin(base);
-  if (handler == 0u) {
+  constexpr uint32_t kCoopScreenId = 24u;
+  constexpr int kPreview = 2;
+  const bool bit = refii_bridge_two_is_hero() != 0;
+  if (refii_bridge_stated_screen_now() != kCoopScreenId) {
     return;
   }
 
-  if (bit != g_coop_bit_seen) {
+  // The henchman figure as the preview scene filed it (preview_figures_stated.cpp); the handler
+  // only as the object the guest's respawn is called on.
+  const uint32_t entity = StatedPreviewFigure("henchman");
+  const bool other_hero =
+      bit && entity != 0u &&
+      ((entity == g_coop_dressed_entity[kPreview] && CoopWearText(kPreview) != g_coop_dressed_set[kPreview]) ||
+       (entity == g_coop_given_entity[kPreview] && CoopGiveText(kPreview) != g_coop_given_set[kPreview]) ||
+       (entity == g_coop_scarred_entity[kPreview] && CoopScarText(kPreview) != g_coop_scarred_set[kPreview]));
+  if (bit != g_coop_bit_seen || other_hero) {
+    const uint32_t handler = InGameScreenHandler(ctx, base, kCoopScreenId);
+    if (handler == 0u) {
+      return;
+    }
     g_coop_bit_seen = bit;
     PPCContext work = ctx;
     work.r1.u32 = (ctx.r1.u32 - 0x100u) & ~0xFu;
     work.r3.u32 = handler;
     rex_lhCoopScreen_SpawnPreviewMannequin(work, base);
-    REXLOG_INFO("Refii guest-tick pump: co-op preview respawned for own-hero bit {}", bit ? 1 : 0);
+
+    // The new figure may land on the old one's address: nothing latched for it carries over.
+    g_coop_build_applied.erase(entity);
+    g_coop_dressed_entity[kPreview] = 0u;
+    g_coop_dressed_set[kPreview].clear();
+    g_coop_given_entity[kPreview] = 0u;
+    g_coop_given_set[kPreview].clear();
+    g_coop_dyed_entity[kPreview] = 0u;
+    g_coop_dyed_set[kPreview].clear();
+    g_coop_scarred_entity[kPreview] = 0u;
+    g_coop_scarred_set[kPreview].clear();
+    REXLOG_INFO("Refii guest-tick pump: co-op preview 0x{:08X} respawned for {}", entity,
+                other_hero ? "another hero's kit" : bit ? "own-hero bit 1" : "own-hero bit 0");
     return;  // the new entity is dressed on the next tick
   }
 
   if (bit && entity != 0u) {
+    const bool dressed_before = g_coop_dressed_entity[kPreview] == entity;
     CoopGivePlayer(ctx, base, 3, entity);
     CoopRedressPlayer(ctx, base, 3, entity);
     CoopDyePlayer(ctx, base, 3, entity);
     CoopScarPlayer(ctx, base, 3, entity);
+    ApplyBuild(ctx, base, entity, g_coop_record[1].build);
+
+    // THE FIGURE'S PARTS FOLLOW ITS OUTFIT. Wearing only marks the appearance changed; the part
+    // records (component 17's built list, what the figure is drawn from) are rebuilt by the
+    // draw virtual `sub_8220DE88` (disc `sub_8220DFC0`), which runs `RebuildParts(comp17)`
+    // first when its render instances are empty or the change bit 0x40 is set (0x8220DEE4..
+    // 0x8220DEFC; disc 0x8220E01C..0x8220E034). A preview figure is drawn only by the Gameface
+    // render path, which a headless guest does not run, so a figure dressed after its first
+    // build kept the parts it was spawned with. The rebuild is made here, once per dressing.
+    const uint32_t morph = EntityComponent(base, entity, 17u);
+    if (!dressed_before && g_coop_dressed_entity[kPreview] == entity && morph != 0u) {
+      PPCContext work = ctx;
+      work.r1.u32 = (ctx.r1.u32 - 0x100u) & ~0xFu;
+      work.r3.u32 = morph;
+      __imp__rex_lhGraphicAppearanceMorph_RebuildParts(work, base);
+      REXLOG_INFO("Refii guest-tick pump: co-op preview 0x{:08X} parts rebuilt for its outfit "
+                  "(comp17 0x{:08X})", entity, morph);
+    }
   } else {
     g_coop_dressed_entity[2] = 0u;
     g_coop_dressed_set[2].clear();
@@ -4019,10 +3884,12 @@ namespace refii::vfs {
 extern std::map<uint32_t, std::pair<uint64_t, uint64_t>> g_coop_held_attached;
 
 /// CoopAttachHeld's pacing, per body: the pair it last reported waiting for, the tick it may
-/// try again, and (pair, silent attach attempts so far).
+/// try again, and (pair, attach attempts so far).
 std::map<uint32_t, std::pair<uint64_t, uint64_t>> g_coop_held_waited;
 std::map<uint32_t, uint32_t> g_coop_held_next_try;
 std::map<uint32_t, std::pair<std::pair<uint64_t, uint64_t>, uint32_t>> g_coop_held_attempts;
+/// Per body: the co-op tick a latched replica was first seen off it (0 while every one is on).
+std::map<uint32_t, uint32_t> g_coop_held_loose_since;
 
 /// Ticks of the pump's co-op pass, the clock CoopAttachHeld paces its retries by.
 uint32_t g_coop_ticks = 0u;
@@ -4032,6 +3899,7 @@ void CoopResetLatches() {
   g_coop_held_waited.clear();
   g_coop_held_next_try.clear();
   g_coop_held_attempts.clear();
+  g_coop_held_loose_since.clear();
   g_coop_applied_generation.clear();
   g_coop_equip_latched.clear();
   g_coop_host_weapon.clear();
@@ -4069,6 +3937,7 @@ void CoopForgetBody(uint32_t entity) {
   g_coop_held_waited.erase(entity);
   g_coop_held_next_try.erase(entity);
   g_coop_held_attempts.erase(entity);
+  g_coop_held_loose_since.erase(entity);
   g_coop_applied_generation.erase(entity);
   g_coop_equip_latched.erase(entity);
   g_coop_host_weapon.erase(entity);
@@ -4111,6 +3980,8 @@ void CoopForgetBody(uint32_t entity) {
 
 /// See kActionCoopHeroReset: the whole session's hero data and every latch.
 void CoopResetSession() {
+  g_coop_title.clear();
+  g_coop_title_applied.clear();
   for (CoopHeroRecord& record : g_coop_record) {
     record = CoopHeroRecord{};
   }
@@ -4124,7 +3995,9 @@ void CoopResetSession() {
     pair[0] = 0u;
     pair[1] = 0u;
   }
-  g_coop_own_hero.store(false, std::memory_order_relaxed);
+  refii_bridge_two_is_hero_set(0);
+  g_coop_pick[0] = 0u;
+  g_coop_pick[1] = 0u;
   g_coop_stats_set.clear();
   g_coop_bit_seen = false;
   CoopResetLatches();
@@ -4141,66 +4014,49 @@ void CoopResetSession() {
 /// clears the byte (0x8220dc08–0x8220dc38) — so it is re-set here every tick while the co-op
 /// screen holds a preview. Whatever idle the creature's own controller carries then advances
 /// with the sim's step, and the feed's rig follows it.
-/// Every preview mannequin the guest keeps, posed from the tick. Preview manager `*(GUI+8)`
-/// (vtable 0x82006CC0): records `*(pm+56)..*(pm+60)`, 24 bytes each — `+4` entity holder
-/// (`*holder` = entity), `+16` ticket, `+20` active (`sub_822CD208`, `sub_826D8008`). The guest
-/// poses them only from the Gameface render path, so the motion force byte (comp3+132,
-/// `sub_8220D1B8`) is re-set every tick.
-void PosePreviewMannequins(uint8_t* base, uint32_t coop_entity) {
+/// Every preview figure the guest's preview scene has filed and not destroyed
+/// (preview_figures_stated.cpp), posed from the tick: the guest poses them only from the Gameface
+/// render path, so the motion force byte (comp3+132, `sub_8220D1B8`) is re-set every tick.
+void PosePreviewFigures(uint8_t* base) {
   // A ring of the entities already reported, overwritten oldest-first: a ninth entity evicts
   // one rather than logging every tick.
   static uint32_t said[8] = {};
   static uint32_t said_next = 0u;
-  auto pose = [&](uint32_t entity, const char* what) {
-    if (!LooksLikeGuestPointer(entity)) return;
+
+  uint32_t entities[8];
+  const char* roles[8];
+  const uint32_t count = StatedPreviewFigures(entities, roles, 8u);
+  for (uint32_t i = 0u; i < count; ++i) {
+    const uint32_t entity = entities[i];
+    if (!LooksLikeGuestPointer(entity)) continue;
     const uint32_t motion = EntityComponent(base, entity, 3u);
-    if (motion == 0u) return;
+    if (motion == 0u) continue;
     base[motion + 132u] = 1u;
-    for (uint32_t& seen : said) {
-      if (seen == entity) return;
+    bool seen = false;
+    for (uint32_t reported : said) {
+      seen = seen || reported == entity;
     }
+    if (seen) continue;
     said[said_next++ % 8u] = entity;
-    REXLOG_INFO("Refii guest-tick pump: {} preview 0x{:08X} is posed by the simulation "
-                "(force byte comp3+132 re-set each tick)", what, entity);
-  };
-
-  pose(coop_entity, "co-op henchman");
-
-  const uint32_t gui = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-  if (!LooksLikeGuestPointer(gui) || LoadGuestU32(base, gui) != refii::guest::Address(0x82001610u)) return;
-  const uint32_t pm = LoadGuestU32(base, gui + 8u);
-  if (!LooksLikeGuestPointer(pm) || LoadGuestU32(base, pm) != refii::guest::Address(0x82006CC0u)) return;
-  const uint32_t begin = LoadGuestU32(base, pm + 56u);
-  const uint32_t end = LoadGuestU32(base, pm + 60u);
-  if (!LooksLikeGuestPointer(begin) || end < begin || end - begin > 24u * 16u) return;
-  for (uint32_t rec = begin; rec + 24u <= end; rec += 24u) {
-    if (base[rec + 20u] == 0u) continue;
-    const uint32_t holder = LoadGuestU32(base, rec + 4u);
-    if (!LooksLikeGuestPointer(holder)) continue;
-    pose(LoadGuestU32(base, holder), "screen");
+    REXLOG_INFO("Refii guest-tick pump: '{}' preview 0x{:08X} is posed by the simulation "
+                "(force byte comp3+132 re-set each tick)", roles[i], entity);
   }
-}
-
-void CoopAnimatePreview(PPCContext& ctx, uint8_t* base) {
-  (void)ctx;
-  const auto [entity, handler] = CoopMannequin(base);
-  (void)handler;
-  PosePreviewMannequins(base, entity);
-  PublishClothingMannequin(ClothingMannequin(base));
 }
 
 void CoopRedress(PPCContext& ctx, uint8_t* base) {
   CoopRepairNetworkSlot(base);
+  CoopDestroyRefusedLocal(ctx, base);
   CoopDressMannequin(ctx, base);
-  CoopAnimatePreview(ctx, base);
+  PosePreviewFigures(base);
   // A peer standing online, or LOCAL CO-OP (game+0x11C == 2, the guest's IsLocalCoopGame): local
   // player two is their own hero too, from the save they picked (GameUi posts their record).
   static bool was_live = false;
-  const uint32_t game_root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = LooksLikeGuestPointer(game_root) ? LoadGuestU32(base, game_root + 12u) : 0u;
-  const bool local = LooksLikeGuestPointer(game) && LoadGuestU32(base, game + 0x11Cu) == 2u;
+  const bool local = RefiiCoopIsLocalGame(base) != 0;
   const bool live = CoopSessionLive(base) || local;
   if (was_live && !live) {
+    // The henchman pair the host made for a joiner that left before sheathing it lies on the
+    // floor held by no one (coop_player_hooks.cpp, `sub_82315AD0`); it goes with the partner.
+    RefiiCoopDropLooseHenchmanPair(&ctx, base);
     CoopResetSession();
     REXLOG_INFO("Refii guest-tick pump: co-op — the partner is gone; every per-body latch dropped");
   }
@@ -4208,6 +4064,7 @@ void CoopRedress(PPCContext& ctx, uint8_t* base) {
   if (!live) {
     return;  // no partner: player two is being torn down or never existed
   }
+  RefiiCoopHenchmanArmTick(&ctx, base);
 
   // Player one's record applies only on the joiner (its copy of the host's hero); player
   // two's only while player two stands in their own hero's body.
@@ -4216,7 +4073,7 @@ void CoopRedress(PPCContext& ctx, uint8_t* base) {
     CoopAttachHeld(ctx, base, 1, CoopPlayerOneEntity(base));
   }
 
-  if (g_coop_own_hero.load(std::memory_order_relaxed)) {
+  if (refii_bridge_two_is_hero() != 0) {
     const uint32_t two = CoopPlayerTwoEntity(base);
     CoopApplyHero(ctx, base, 2, two);
 
@@ -4267,6 +4124,7 @@ std::string g_coop_stats_set;
 /// True when applied, already applied to this body, or nothing/garbage to apply; false when
 /// the body's component vector is not readable yet.
 bool ApplyStats(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::string& text) {
+  const ReceivedCopyScope copy(base, entity);
   if (text.empty() || entity == 0u) {
     return true;
   }
@@ -4455,6 +4313,21 @@ uint32_t WeaponClassOf(uint8_t* base, uint32_t item) {
 
 /// The alive item with `record` the body holds in any slot (component 24, 12-byte entries at
 /// `+16..+20`, holder at entry+8, item = `*holder`), or 0.
+/// WHAT A BODY HOLDS, by class, for the lines that report an equip: the record of each alive held item
+/// of `wanted` class (WeaponClassOf, the guest's own test), and how many there are. Not the weapon set's
+/// `+0x54` / `+0x58`. Those are a record only where this machine is the body's network authority
+/// (`CECWeaponSet_RecordDrawnItem` stores `item+0x1C`: `lwz r29,0x1C(r4)` 0x824AD150 / `stw r29,0x54(r30)`
+/// 0x824AD264). Elsewhere they are the peer copy the authority's weapon-set message writes: zeroed, then
+/// the entity uid words of what resolves (`sub_824AB0A0`: `stw r28,0x54(r29)` / `stw r28,0x58(r29)`
+/// 0x824AB0BC..0x824AB0C0, `or r9,r11,r10` / `stw r9,0x54(r29)` 0x824AB10C..0x824AB110). On the host that
+/// is player two (the joiner is its authority), where melee can read 0 with a sword on the back after an
+/// equip of the other class.
+struct HeldClass {
+  uint32_t record = 0u;
+  uint32_t count = 0u;
+};
+HeldClass HeldOfClass(uint8_t* base, uint32_t entity, uint32_t wanted);
+
 uint32_t HeldItemWithRecord(uint8_t* base, uint32_t entity, uint32_t record) {
   const uint32_t held = EntityComponent(base, entity, 24u);
   if (held == 0u) return 0u;
@@ -4472,19 +4345,55 @@ uint32_t HeldItemWithRecord(uint8_t* base, uint32_t entity, uint32_t record) {
   return 0u;
 }
 
+HeldClass HeldOfClass(uint8_t* base, uint32_t entity, uint32_t wanted) {
+  HeldClass out;
+  const uint32_t held = EntityComponent(base, entity, 24u);
+  if (held == 0u) return out;
+  const uint32_t begin = LoadGuestU32(base, held + 16u);
+  const uint32_t end = LoadGuestU32(base, held + 20u);
+  if (!LooksLikeGuestPointer(begin) || end < begin || (end - begin) > 12u * 64u) return out;
+  for (uint32_t at = begin; at + 12u <= end; at += 12u) {
+    const uint32_t holder = LoadGuestU32(base, at + 8u);
+    const uint32_t item = LooksLikeGuestPointer(holder) ? LoadGuestU32(base, holder) : 0u;
+    if (!LooksLikeGuestPointer(item) || (LoadGuestU8(base, item + 144u) & 0x40u) == 0u ||
+        WeaponClassOf(base, item) != wanted) {
+      continue;
+    }
+    if (out.count++ == 0u) out.record = LoadGuestU32(base, item + 28u);
+  }
+  return out;
+}
+
 /// The host's equipped item per body and class ([0] melee, [1] ranged), set by EquipRecord on
 /// the host; and the tick each was first seen off the body (0 while held).
 std::map<uint32_t, std::array<uint32_t, 2>> g_coop_host_weapon;
 std::map<uint32_t, uint32_t> g_coop_host_weapon_loose;
 
-/// One record onto one body: the guest's own equip-by-record sequence, step by step, with the
-/// activation the guest skips on a client done here. Appends the outcome to `report`; returns
-/// true when the item was attached. NO latch — the callers decide when to try.
+/// One record onto one body: the guest's own equip-by-record sequence, step by step. Appends the
+/// outcome to `report`; returns true when the item was attached. NO latch — the callers decide
+/// when to try.
+///
+/// THE HOST ARMS PLAYER BODIES; A JOINER NEVER MAKES A HELD WEAPON. The guest's own arm of a
+/// networked body makes the items on the host only (`sub_82315AD0`: `lbz r10,0x34(r3)` /
+/// `lbz r11,0x35(r3)` / `beq loc_82315FAC` at 0x82315DE0..0x82315E08; disc `sub_82351E30`
+/// 0x82352140..0x82352168) and on a client resolves the host's items by net id
+/// (`bl lhNetManager_FindEntityByNetId` 0x82315FB0 / 0x82315FC8; disc 0x82352310 / 0x82352328).
+/// An item made on a joiner is an entity the host cannot resolve: its attach crosses as held-items
+/// type 1 naming the joiner's own uid (`sub_821B2390(item)` 0x824FCAE8 → `sub_824FFFC0` 0x824FCB10;
+/// disc `sub_821B25A8` 0x825022B0 → `sub_82505900` 0x825022D8),
+/// the host refuses it, and whatever it displaced on the joiner — a host replica — would be destroyed
+/// there by step 4, which the joiner never gets back.
+/// So on a client this refuses before instantiating anything; a joiner's pick is the co-op kit's.
 bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, std::string& report) {
+  char step[160];
+  if (IsCoopJoiner(base)) {
+    std::snprintf(step, sizeof(step), " %08X: refused — a joiner never instantiates, the host arms;", id);
+    report += step;
+    return false;
+  }
   const uint32_t weapons = EntityComponent(base, entity, 28u);
   const uint32_t inventory = EntityComponent(base, entity, 13u);
   const uint32_t held = EntityComponent(base, entity, 24u);
-  char step[160];
   if (weapons == 0u || inventory == 0u || held == 0u) {
     std::snprintf(step, sizeof(step), " %08X: body lacks comp 28/13/24;", id);
     report += step;
@@ -4529,14 +4438,9 @@ bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, s
     return false;
   }
 
-  // 3. Instantiate the held record, with the sync's activation flag raised on a client.
+  // 3. Instantiate the held record (on the host: `sub_8238B860` activates it there).
   call(rex_lhCharString_CtorFromCStr, name, text, 0xFFFFFFFFu);
-  const uint32_t manager = CoopNetworkManager(base);
-  const bool client = IsCoopJoiner(base);
-  const uint8_t was = manager != 0u ? LoadGuestU8(base, manager + 239u) : 0u;
-  if (client && manager != 0u) base[manager + 239u] = 1u;
   const uint32_t item = call(rex_CECInventory_InstantiateHeldRecord, inventory, id, name);
-  if (client && manager != 0u) base[manager + 239u] = was;
   if (item == 0u) {
     call(rex_lhCharString_Dtor, name);
     std::snprintf(step, sizeof(step), " %08X: instantiate returned nothing;", id);
@@ -4553,13 +4457,28 @@ bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, s
     activated = (LoadGuestU8(base, item + 144u) & 0x10u) != 0u;
   }
 
-  // 3b. On the host, every OTHER held item of the new one's class leaves too. The slot of a
+  // 3a. Player two's weapon is never a saved world entity: the guest's own no-save bit,
+  // `entity+0x91 |= 0x40`, exactly as its henchman arm sets it on the pair it makes
+  // (`sub_82315AD0` 0x82315FFC..0x82316004 / 0x82316034..0x8231603C; disc `sub_82351E30`
+  // 0x8235235C..0x82352364 / 0x82352394..0x8235239C) and its player-two spawn sets it on the body
+  // (`sub_82315030` 0x82315658; disc `sub_82351390` 0x823519B8). The save's "Entities" writer
+  // skips an entity with it (`sub_82367110` 0x823671E0..0x823671F0; disc `sub_823627B0`
+  // 0x82362880..0x82362890). Today nothing marks these items saving — the constructor sets +0x90
+  // to 0xCC (`sub_8238B320` 0x8238B3FC) and the attach adds bit 0x02 only for a holder whose
+  // Carrying+0x3D is set (0x824FB914..0x824FB928; disc 0x825010DC..0x825010F0), which only the Lua
+  // `Carrying.SetAsLevelSavingCarriedObjects` does and no shipped script calls — so this states
+  // the contract rather than curing a seen defect: a host save never writes them, on any path.
+  if (entity == CoopPlayerTwoEntity(base)) {
+    base[item + 0x91u] = static_cast<uint8_t>(LoadGuestU8(base, item + 0x91u) | 0x40u);
+  }
+
+  // 3b. Every OTHER held item of the new one's class leaves too. The slot of a
   // class is per record (`sub_824AC820` keys the sheath slot on WeaponType), so a new ranged
   // weapon can go to `.SheathRangedWeaponBack` while the old one hangs on `.SheathWeaponFront`;
   // releasing only the target slot left two crossbows on the body. Class is the guest's own
   // test (`sub_824AD108` 0x824AD254): component 179 `+12` through `sub_82561420`, 2..4 melee,
   // 5..8 ranged. Released by item (`sub_824FDA98`) and destroyed, as `sub_824FDB70` does.
-  if (!client) {
+  {
     const auto weapon_class = [&](uint32_t entity_item) { return WeaponClassOf(base, entity_item); };
     const uint32_t wanted = weapon_class(item);
     PPCFunc* release_item = FindGuestFunction(refii::guest::Address(0x824FDA98u));
@@ -4597,25 +4516,28 @@ bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, s
     }
   }
 
-  // 5. Attach, record, draw. On the host the attach is BROADCAST for a body the joiner
-  // controls: `sub_824FB5D8` sends held-items type 1 only under `sub_82214AF8`, which on the
-  // host needs CECNetwork+104 clear, so for that one call it is cleared. The joiner's handler
-  // then attaches the replica right behind its create, in the same stream — not after our
-  // CoopHeroHeld round trip, which left it lying where it was made for a moment at spawn
-  // (2026-10-08 02:59: on the ground, then into the hand). The record and the effect stay
-  // unbroadcast: a weapon-set message (`sub_824AD698`) would overwrite the joiner's
-  // +84/+88 with entity ids (`sub_824AB0A0`).
-  {
-    const uint32_t network = client ? 0u : EntityComponent(base, entity, 91u);
-    const uint8_t controlled = network != 0u ? LoadGuestU8(base, network + 104u) : 0u;
-    if (network != 0u) base[network + 104u] = 0u;
-    call(rex_CECHeldItems_AttachItemToSlot, held, slot, item);
-    if (network != 0u) base[network + 104u] = controlled;
-  }
+  // 5. Attach, record, draw — with the body's own authority, never a borrowed one. The machine that
+  // controls a body places its items: the skeleton attach `sub_825EC6A8` runs under `sub_824F9888(carrying)`
+  // = the holder's CECNetwork authority (0x824FC5F4 → 0x824FC72C; disc `sub_824FF050` 0x82501DBC →
+  // `sub_8250E9F8` 0x82501EF4), and it makes a NEW attachment record every time — `sub_825EBBC8` sends
+  // its own attachment message under the same authority (`bl sub_82214AF8` 0x825EBD04), allocates the
+  // record, links it (`bl sub_8261DAE8` 0x825EBEDC) and stamps a fresh ticket `++*(game+0x84)`
+  // (0x825EBFA4..0x825EBFB4; disc `sub_8250DF18`: `bl sub_82214C28` 0x8250E054, `lwz r10,0x84(r11)` /
+  // `stw r11,0x90(r31)` 0x8250E2F4 / 0x8250E304), with no look for one the child already has. The receiver of that message
+  // does the same (`sub_825EF858`: type 1 → `sub_825EBBC8`, else `sub_825EC7E0`; off the net dispatcher
+  // at 0x82393BF8). For player two online the authority is the joiner: a host attach made with the
+  // authority byte cleared put a record on the host AND the joiner's own attach (CoopAttachHeld) sent
+  // another, so the host held two records for one weapon. Here the host lists the item in the slot
+  // (comp 24) and sends nothing; the joiner learns the pair from `CoopHeroHeld:2` and attaches it on its
+  // body, and that attachment message is the host's one record. On the couch (`game+0x11C == 2`)
+  // `sub_82214AF8` answers this machine and the attach is whole here. The record and the effect stay
+  // unbroadcast: a weapon-set message (`sub_824AD698`) would overwrite the joiner's +84/+88 with entity
+  // ids (`sub_824AB0A0`).
+  call(rex_CECHeldItems_AttachItemToSlot, held, slot, item);
   call(rex_CECWeaponSet_RecordDrawnItem, weapons, item);
   call(rex_CECWeaponSet_PlayWeaponDrawEffect, weapons, item);
   call(rex_lhCharString_Dtor, name);
-  if (!client) {
+  {
     // The previous weapon of this class, if it was left loose in the world, goes now.
     const uint32_t weapon_class = WeaponClassOf(base, item);
     if (weapon_class != 0u) {
@@ -4695,13 +4617,63 @@ bool ApplyEquip(PPCContext& ctx, uint8_t* base, int player, uint32_t entity, uin
   static std::map<uint32_t, std::string> reported;
   if (reported[entity] != report) {
     reported[entity] = report;
-    REXLOG_INFO("Refii guest-tick pump: CoopHeroEquip — player {} 0x{:08X}:{} weapon set 0x{:08X} "
-                "now holds melee 0x{:08X}, ranged 0x{:08X}{}",
-                player, entity, report, weapons, LoadGuestU32(base, weapons + 84u),
-                LoadGuestU32(base, weapons + 88u), all ? "" : " — incomplete, retried on the next apply");
+    const HeldClass melee_held = HeldOfClass(base, entity, 1u);
+    const HeldClass ranged_held = HeldOfClass(base, entity, 2u);
+    REXLOG_INFO("Refii guest-tick pump: CoopHeroEquip — player {} 0x{:08X}:{} the body holds melee {:08X} "
+                "(x{}), ranged {:08X} (x{}){}",
+                player, entity, report, melee_held.record, melee_held.count, ranged_held.record,
+                ranged_held.count, all ? "" : " — incomplete, retried on the next apply");
   }
 
   return all;
+}
+
+/// A PLAYER'S WEAPONS GO INTO THEIR OWN SAVE. Player two's save is written by the guest as its HeroSave
+/// stream only (an online joiner's at its leave, `sub_8233E668` → HandleLostConnection → `sub_82445398`;
+/// the couch partner's by `sub_82445680`), and the equipped weapons live in the MAIN save's hero entity
+/// (WeaponSetManagerComponent `LastMeleeWeaponID` / `LastRangedWeaponID`), which nothing writes for player
+/// two: the world loaded is player one's. The per-player store beside that save (`refii_player.txt`, written
+/// with the hero package, `rex_lhSaveManager_WriteHeroPackage` → refii_bridge_player_write_saved) keeps the
+/// pick instead, under `equip.melee` / `equip.ranged`: the next kit takes it (CoopHeroKit.KitFromSave), and a
+/// solo load of that save equips it through the guest's own equip (CoopApplySavedPick).
+void CoopKeepPickInSave(int player, uint32_t weapon_class, uint32_t record) {
+  if (weapon_class != 1u && weapon_class != 2u) return;
+  const char* key = weapon_class == 1u ? "equip.melee" : "equip.ranged";
+  uint32_t kept = 0u;
+  if (refii_mod_player_hash(player, key, &kept) != 0 && kept == record) return;
+  refii_mod_player_save_hash(player, key, record);
+  REXLOG_INFO("Refii guest-tick pump: player {}'s {} pick {:08X} kept for their own save ({})", player,
+              weapon_class == 1u ? "melee" : "ranged", record, key);
+}
+
+/// A save was loaded as player one's (player_state_hooks.cpp): its kept pick, if any, is equipped once
+/// hero one stands.
+std::atomic<bool> g_saved_pick_pending{false};
+
+/// PLAYER TWO'S PICK, ON THIS HOST: the one writer of their weapon slots here (EquipRecord: the slot's
+/// old item and every other of the class released and destroyed before the attach), and the pick
+/// becomes their record — a later re-arm draws it, not the save's. Every host-side source of a weapon
+/// change for player two comes here: the book's and the received card's `Inventory:equip`, the quick slot.
+bool CoopArmPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t record, std::string& report) {
+  if (!EquipRecord(ctx, base, hero, record, report)) {
+    return false;
+  }
+  const uint32_t item = HeldItemWithRecord(base, hero, record);
+  const uint32_t weapon_class = item != 0u ? WeaponClassOf(base, item) : 0u;
+  // Kept only on the couch (game+0x11C == 2, the guest's IsLocalCoopGame): online, player two's record is
+  // the joiner's kit, and a host-side note would outrank the joiner's next pick.
+  const bool couch = RefiiCoopIsLocalGame(base) != 0;
+  if (couch && hero == CoopPlayerTwoEntity(base) && weapon_class != 0u) {
+    g_coop_pick[weapon_class - 1u] = record;
+    CoopKeepPickInSave(2, weapon_class, record);
+    CoopHeroRecord& two = g_coop_record[1];
+    (weapon_class == 1u ? two.melee : two.ranged) = record;
+    char step[64];
+    std::snprintf(step, sizeof(step), " %08X: player two's %s record now;", record,
+                  weapon_class == 1u ? "melee" : "ranged");
+    report += step;
+  }
+  return true;
 }
 
 /// THE HOST KEEPS PLAYER TWO'S WEAPONS ON PLAYER TWO. The joiner controls that body, so its
@@ -4710,9 +4682,9 @@ bool ApplyEquip(PPCContext& ctx, uint8_t* base, int player, uint32_t entity, uin
 /// attach after it — the joiner's guest acting on a stale weapon set, or spawning an item the
 /// host cannot resolve — leaves the host's weapon alive in the world, on the floor of both
 /// machines. The weapons EquipRecord put on the body are therefore re-attached to their
-/// record's slot once they have been off every slot for kLooseTicks, silently (the host is
-/// not the body's authority, `sub_82214AF8`, so the attach broadcasts nothing). A destroyed
-/// item is forgotten.
+/// record's slot once they have been off every slot for kLooseTicks. The host is not the body's
+/// authority (`sub_82214AF8`), so this attach is the slot list only: nothing is sent, and the skeleton
+/// attach stays the authority's (`sub_824F9888`, 0x824FC5F4). A destroyed item is forgotten.
 void CoopKeepHostWeapons(PPCContext& ctx, uint8_t* base, uint32_t entity) {
   constexpr uint32_t kLooseTicks = 4u;
   const auto found = g_coop_host_weapon.find(entity);
@@ -4759,6 +4731,38 @@ void CoopKeepHostWeapons(PPCContext& ctx, uint8_t* base, uint32_t entity) {
   if (!loose) g_coop_host_weapon_loose[entity] = 0u;
 }
 
+/// WEAPONS A JOINER'S GUEST MADE FOR A PLAYER BODY, refused at the attach (RefiiCoopRefusesHeldAttach) and
+/// destroyed on the next co-op pass: {item, uid high word at refusal}. Not destroyed inside the attach —
+/// its caller still holds the pointer; a refused attach is one the guest already survives (an inactive
+/// item is refused the same way, `sub_824FB5D8` 0x824FB600..0x824FB62C).
+std::vector<std::pair<uint32_t, uint32_t>> g_coop_refused_local;
+
+/// Destroys each refused joiner-local weapon still alive and on no player's body (its uid unchanged,
+/// so a recycled address is left alone). Guest tick thread.
+void CoopDestroyRefusedLocal(PPCContext& ctx, uint8_t* base) {
+  if (g_coop_refused_local.empty()) return;
+  const uint32_t one = CoopPlayerOneEntity(base);
+  const uint32_t two = CoopPlayerTwoEntity(base);
+  for (const auto& [item, uid] : g_coop_refused_local) {
+    if (!LooksLikeGuestPointer(item) || (LoadGuestU8(base, item + 144u) & 0x40u) == 0u ||
+        LoadGuestU32(base, item + 20u) != uid) {
+      continue;
+    }
+    const uint32_t record = LoadGuestU32(base, item + 28u);
+    if ((one != 0u && HeldItemWithRecord(base, one, record) == item) ||
+        (two != 0u && HeldItemWithRecord(base, two, record) == item)) {
+      continue;
+    }
+    PPCContext work = ctx;
+    work.r1.u32 = (ctx.r1.u32 - 0x400u) & ~0xFu;
+    work.r3.u32 = item;
+    rex_lhEntity_Destroy(work, base);
+    REXLOG_INFO("Refii guest-tick pump: CoopHeldItems — joiner-local weapon 0x{:08X} (record {:08X}, uid "
+                "{:08X}) destroyed: the host arms player bodies", item, record, uid);
+  }
+  g_coop_refused_local.clear();
+}
+
 /// The host's held items per player, as 64-bit net ids (the entity uid, high word `+0x14`,
 /// low word `+0x18`): [player-1][0] melee, [1] ranged.
 uint64_t g_coop_held[2][2] = {{0u, 0u}, {0u, 0u}};
@@ -4788,29 +4792,22 @@ bool DispatchCoopHeroHeld(const std::string& text) {
   return true;
 }
 
-/// On a client: the host's replicated weapon entities, by net id, put on the body SILENTLY when
-/// the guest's own attach did not land.
+/// On a client: the body follows the host. The host states which of its weapon entities a player
+/// holds, by net id (`CoopHeroHeld:<p>`); this attaches each replica to its record's slot with the
+/// guest's own attach, until both are on the body, then latches per (body, pair).
 ///
-/// THE GUEST'S ATTACH RACES ITS OWN CREATE. The host's EquipRecord ends in `sub_824FB5D8`
-/// (attach to slot), which on an authoritative holder sends a held-items message of type 1
-/// (0x824fcb10); the client's handler `sub_824FEC48` resolves the replica with
-/// `sub_82334A60(netmgr, netId)` and attaches it — but only an ACTIVE item (`+144 & 0x40`,
-/// 0x824fb610), and a replica spawned by the create message just before it is not yet active
-/// (`sub_8238B860` skips activation on a client), so the attach is dropped on the floor and
-/// nothing retries it. Player one's weapons land because they were active long before the
-/// join sync restated them; player two's are made at the moment they are equipped (run
-/// 2026-10-07 20:31: both replicas present, "NOT on the body yet", for the whole session).
+/// WHY A FOLLOWER IS NEEDED. The guest's own attach message for a replica (type 1, sent from
+/// `sub_824FB5D8` at 0x824FCB10) is handled by `sub_824FEC48`, which attaches only an alive item
+/// (`+144 & 0x40`, 0x824FB600..0x824FB610); a replica made by the create message just before it may
+/// not be there yet, and nothing retries the message.
 ///
-/// NEVER ATTACH WITH AUTHORITY FROM HERE. Both machines are authoritative for player two's
-/// body (`sub_82214AF8`: the host because it is not locally controlled there, the client
-/// because it is), so an attach made here would be sent to the host, whose `sub_824FB5D8`
-/// finds the slot occupied (`sub_824F9AC8`) and RELEASES AND DESTROYS the occupant
-/// (`sub_824FDB70`, 0x824fb878) — the very item — before re-attaching it; an earlier version
-/// of this routine that released and attached with authority bounced one weapon off and the
-/// other on every few seconds (run 19:21). The send is gated on the holder's CECNetwork
-/// byte `+104` ("locally controlled", read by `sub_82214AF8` at 0x82214b78), so that byte is
-/// cleared for the one call and restored: the attachment graph is updated here, nothing
-/// crosses the wire, and the host keeps its own attachment, which it already has.
+/// THE ATTACH RUNS WITH THE BODY'S OWN AUTHORITY. The skeleton attach (`sub_825EC6A8`, 0x824FC72C) runs
+/// only under `sub_824F9888(carrying)` = the holder's CECNetwork authority (`sub_82214AF8`), so the
+/// machine that controls the body is the one that places its items. On player two's body that is this
+/// joiner: its attach also sends held-items type 1, and the host's hook answers an attach of what the
+/// slot already holds as already true (coop_held_attach_rule.h) — the host's `sub_824FB5D8` on an
+/// occupied slot would release and destroy the occupant (`sub_824FDB70`, 0x824FB878), the item itself.
+/// On player one's copy this machine is not the authority and the attach is the slot list only.
 void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) {
   if (entity == 0u) {
     return;
@@ -4825,10 +4822,47 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   const auto pair = std::make_pair(melee_net, ranged_net);
   const auto seen = g_coop_held_attached.find(entity);
   if (seen != g_coop_held_attached.end() && seen->second == pair) {
-    return;
+    // THE STATED PAIR STAYS ON THE BODY. A latched pair is looked at again every kRecheckTicks: a
+    // replica that is alive and off every slot of this body for kLooseTicks was released here and
+    // nothing put it back (a client's release never destroys, `sub_824FCB20`; only the host's wrapper
+    // `sub_824FDB70` does, 0x824FDB80..0x824FDBE8) — it lies on this joiner's floor. The latch is
+    // dropped and the paced attach below puts it back onto the body, as it did the first time.
+    constexpr uint32_t kRecheckTicks = 8u;
+    constexpr uint32_t kLooseTicks = 4u;
+    if (g_coop_ticks % kRecheckTicks != 0u) {
+      return;
+    }
+    const uint32_t manager = CoopNetworkManager(base);
+    uint32_t& since = g_coop_held_loose_since[entity];
+    bool loose = false;
+    for (uint64_t net : {melee_net, ranged_net}) {
+      if (net == 0u || manager == 0u) continue;
+      PPCContext find = ctx;
+      find.r1.u32 = (ctx.r1.u32 - 0x400u) & ~0xFu;
+      find.r3.u32 = manager;
+      find.r4.u64 = net;
+      rex_lhNetManager_FindEntityByNetId(find, base);
+      const uint32_t item = find.r3.u32;
+      if (!LooksLikeGuestPointer(item) || (LoadGuestU8(base, item + 144u) & 0x40u) == 0u) continue;
+      if (HeldItemWithRecord(base, entity, LoadGuestU32(base, item + 28u)) == item) continue;
+      loose = true;
+      if (since == 0u) since = g_coop_ticks;
+      if (g_coop_ticks - since < kLooseTicks) continue;
+      REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}: replica 0x{:08X} (net {:016X}, "
+                  "record {:08X}) off the body {} ticks on this joiner — attached again",
+                  player, entity, item, net, LoadGuestU32(base, item + 28u), g_coop_ticks - since);
+      g_coop_held_attached.erase(entity);
+      g_coop_held_attempts.erase(entity);
+      g_coop_held_next_try.erase(entity);
+    }
+    if (!loose) since = 0u;
+    if (g_coop_held_attached.count(entity) != 0u) {
+      return;
+    }
+    since = 0u;
   }
 
-  // Paced: one try per body every kRetryTicks, and at most kMaxAttempts silent attaches per
+  // Paced: one try per body every kRetryTicks, and at most kMaxAttempts attaches per
   // (body, pair) — one line when that cap is hit, then nothing until the pair changes.
   constexpr uint32_t kRetryTicks = 8u;
   constexpr uint32_t kMaxAttempts = 20u;
@@ -4916,8 +4950,8 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   // gate) takes the record from weapons+84 (melee, 0x82837D48) or +88 (ranged, 0x82837E10),
   // looks in that record's slot and, when the item there carries another record, empties the
   // slot (`sub_824FDB70`, 0x82837F48) and instantiates the record LOCALLY (0x828380A0). On the
-  // joiner those fields still named the save's weapons, so every draw released the host's
-  // weapon onto the floor of both machines and spawned the old one (run 2026-10-08 02:07:55).
+  // joiner those fields must name what the body holds, or every draw releases the host's
+  // weapon onto the floor of both machines and spawns the old one.
   // The guest's own RecordDrawnItem (`sub_824AD108`) stores the replica's record by its class,
   // run with the body's authority cleared so it sends no weapon-set message.
   const auto state_in_weapon_set = [&](uint32_t item, uint32_t record) {
@@ -4976,18 +5010,20 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
       continue;
     }
 
-    // Silently: the holder is not "locally controlled" for the length of the call.
-    // An occupied slot is emptied first by `sub_824FDB70` (0x824FB878), which RELEASES the
-    // occupant and destroys it only on the host (netmgr+0x34 && +0x35, 0x824FDB80..0x824FDBE8):
-    // on this client a local occupant is left in the world. Every local item the attach took
-    // off the body is destroyed here; a replica is the host's.
+    // THE GUEST'S OWN ATTACH, WITH THE BODY'S OWN AUTHORITY. The physical attach — the item onto the
+    // holder's skeleton, `sub_825EC6A8(comp22, item, slot, 0, 0)` (0x824FC72C; disc `sub_8250E9F8`
+    // 0x82501EF4) — runs only where `sub_824F9888(carrying)` answers the holder's CECNetwork authority
+    // (`sub_82214AF8`; 0x824FC5F4, disc `sub_824FF050` 0x82501DBC). With the authority byte `+0x68`
+    // cleared the attach would list the replica in the slot and leave it where the host's create put
+    // it. On player two's body this joiner is the authority, so the attach also sends its held-items type 1; the host's
+    // hook answers an attach of what the slot already holds as already true (coop_held_attach_rule.h).
+    // On player one's copy this machine is not the authority and the guest attaches as it always does.
+    // An occupied slot is emptied first by `sub_824FDB70` (0x824FB878), which RELEASES the occupant
+    // and destroys it only on the host (0x824FDB80..0x824FDBE8): every LOCAL item the attach took off
+    // the body is destroyed here; a replica is the host's.
     std::array<uint32_t, 16> before{};
     const std::size_t had = held_items(before);
-    const uint32_t network = EntityComponent(base, entity, 91u);
-    const uint8_t controlled = network != 0u ? LoadGuestU8(base, network + 104u) : 0u;
-    if (network != 0u) base[network + 104u] = 0u;
     call(rex_CECHeldItems_AttachItemToSlot, held, slot, item);
-    if (network != 0u) base[network + 104u] = controlled;
     attempted = true;
     destroy_local_leavers(before, had, item, "replica");
 
@@ -5021,7 +5057,7 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
         default:
           std::snprintf(step, sizeof(step), " net %016llX: replica 0x%08X (record %08X) %s;",
                         static_cast<unsigned long long>(s.net), s.item, s.record,
-                        s.outcome == Outcome::kAttached ? "attached here, silently"
+                        s.outcome == Outcome::kAttached ? "attached here, onto the body"
                                                         : "attach REFUSED");
           break;
       }
@@ -5033,7 +5069,7 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   if (!complete) {
     if (attempts.second >= kMaxAttempts) {
       REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}: gave up after {} "
-                  "silent attach attempts (melee net {:016X}, ranged net {:016X}){}",
+                  "attach attempts (melee net {:016X}, ranged net {:016X}){}",
                   player, entity, attempts.second, melee_net, ranged_net, report());
       return;
     }
@@ -5048,14 +5084,25 @@ void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   }
 
   g_coop_held_attached[entity] = pair;
-  REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}:{} weapon set 0x{:08X} "
-              "holds melee 0x{:08X}, ranged 0x{:08X}",
-              player, entity, report(), weapons, LoadGuestU32(base, weapons + 84u),
-              LoadGuestU32(base, weapons + 88u));
+  const HeldClass melee_held = HeldOfClass(base, entity, 1u);
+  const HeldClass ranged_held = HeldOfClass(base, entity, 2u);
+  // The host has armed this joiner's hero and the body holds it: what it holds is the pick, kept for the
+  // joiner's own save (player two is this machine's hero here).
+  if (player == 2 && refii_bridge_two_is_hero() != 0) {
+    if (melee_held.count == 1u) CoopKeepPickInSave(2, 1u, melee_held.record);
+    if (ranged_held.count == 1u) CoopKeepPickInSave(2, 2u, ranged_held.record);
+  }
+  REXLOG_INFO("Refii guest-tick pump: CoopHeroHeld — player {} 0x{:08X}:{} the body holds melee {:08X} (x{}), "
+              "ranged {:08X} (x{})",
+              player, entity, report(), melee_held.record, melee_held.count, ranged_held.record,
+              ranged_held.count);
 }
 
 /// Body → generation last applied. Cleared with the other latches when the session drops.
 std::map<uint32_t, uint32_t> g_coop_applied_generation;
+
+/// Open while CoopGivePlayer gives a kit (see there). Guest tick thread.
+int g_coop_giving_kit = 0;
 
 /// The HeroState version last applied per player, and the body it was applied to — the
 /// bridge's RefiiHostGetHeroStateApplied answer, which Godot acks back to the joiner.
@@ -5351,8 +5398,8 @@ bool DispatchHeroState(const std::string& text) {
   const int slot = player - 1;
   CoopHeroRecord& record = g_coop_record[slot];
   record.generation = version;
-  record.melee = melee;
-  record.ranged = ranged;
+  record.melee = slot == 1 && g_coop_pick[0] != 0u ? g_coop_pick[0] : melee;
+  record.ranged = slot == 1 && g_coop_pick[1] != 0u ? g_coop_pick[1] : ranged;
   record.stats = std::move(stats);
   record.skills = std::move(skills);
   record.build = has_looks ? std::move(build) : std::string();
@@ -5384,6 +5431,55 @@ bool DispatchHeroState(const std::string& text) {
   return true;
 }
 
+/// PLAYER TWO'S TITLE. A hero's title is their stats' (comp57) title record at +0x5C, written only by
+/// `Lua_Stats_SetTitleRecord` (TU1 0x824D8568 / disc 0x8249F6E0), which takes it from the titles the hero holds
+/// (the unlocked list, +0x68..+0x6C) — the stats load of a hero save (`sub_824E63C8`, 0x824E7070) sets it. Player
+/// two's hero is made in the host's world and given only the HeroSave block (ApplyStats: money, gender, morality,
+/// purity, renown, ranks, experience — no title), and no net message writes a title record; so player two's hero
+/// read no title anywhere — page 1 of their own property (its own-building branch, `Lua_Stats_GetTitle` on the
+/// viewer's comp57, 0x829995DC / disc 0x828EDEEC) showed an empty Owner, and `refii.title` was stated empty. The
+/// machine that plays player two states the titles of the save it read their hero from (`CoopHeroTitle:`), and
+/// they are given to the body here as a new game gives a saved hero its titles (Engine_NewGameScript:
+/// `Stats.AddUnlockedTitle`, then `Stats.SetTitleRecord`), once per body and text, after the rest of the hero.
+/// A name outside [A-Za-z0-9_] is not a record name and is dropped.
+void ApplyCoopTitle(PPCContext& ctx, uint8_t* base, uint32_t entity) {
+  if (g_coop_title.empty() || g_coop_title_applied[entity] == g_coop_title) {
+    return;
+  }
+  g_coop_title_applied[entity] = g_coop_title;
+  const auto record_name = [](const std::string& name) {
+    return !name.empty() && name.size() < 96u &&
+           std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+  };
+  const std::size_t bar = g_coop_title.find('|');
+  const std::string worn = g_coop_title.substr(0, bar);
+  std::string chunk = "local h = Refii.entity(Refii.player_hero(2)) if h ~= nil then ";
+  uint32_t held = 0u;
+  if (bar != std::string::npos) {
+    std::size_t at = bar + 1u;
+    while (at <= g_coop_title.size()) {
+      const std::size_t comma = g_coop_title.find(',', at);
+      const std::string name = g_coop_title.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+      if (record_name(name)) {
+        chunk += "Stats.AddUnlockedTitle(h, \"" + name + "\") ";
+        ++held;
+      }
+      if (comma == std::string::npos) {
+        break;
+      }
+      at = comma + 1u;
+    }
+  }
+  const bool wears = record_name(worn);
+  if (wears) {
+    chunk += "Stats.SetTitleRecord(h, \"" + worn + "\") ";
+  }
+  chunk += "end";
+  const bool ran = (wears || held != 0u) && RunGameLua(ctx, base, chunk);
+  REXLOG_INFO("Refii guest-tick pump: CoopHeroTitle — player two's hero 0x{:08X} holds {} title(s), wears '{}': {}",
+              entity, held, wears ? worn : std::string(), ran ? "given" : "nothing given");
+}
+
 /// THE ONE APPLY. Give the inventory, wear the outfit, dye what is worn, give the scars, draw
 /// the weapons, then for player two the HeroSave block, ranks, body morphs and face — in that
 /// order, because wear needs the records held, a dye needs the item worn, equip needs the
@@ -5400,6 +5496,9 @@ void CoopApplyHero(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) 
   }
 
   if (g_coop_applied_generation[entity] == record.generation) {
+    if (player == 2) {
+      ApplyCoopTitle(ctx, base, entity);
+    }
     return;
   }
 
@@ -5435,6 +5534,156 @@ void CoopApplyHero(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) 
   refii_bridge_publish_herostate_applied(static_cast<uint32_t>(player), record.generation);
   REXLOG_INFO("Refii guest-tick pump: CoopApplyHero — generation (HeroState version) {} applied "
               "to player {} 0x{:08X}", record.generation, player, entity);
+  if (player == 2) {
+    ApplyCoopTitle(ctx, base, entity);
+  }
+}
+
+/// PLAYER TWO'S SAVE PICKER PAST THE SIXTH SAVE (kActionCoopPickSavePrefix /
+/// kActionCoopPickCursorPrefix). The picker is the co-op screen's (id 24) handler, TU1
+/// `sub_82438CF8` / disc `sub_82479F18`, with the saves' names at +404..+408, their 40 / disc 36-byte
+/// headers at +452 and its cursor at +392 — the same offsets in both builds. The guest's own
+/// vocabulary on it, past its gates `lbz +160` = 0 (0x82438d24 / disc 0x82479f44) and `lbz +304`
+/// != 0 (0x82438d4c / disc 0x82479f6c):
+///   - the cursor setter TU1 `sub_82439738` / disc `sub_8247A930` takes only
+///     `0 <= N < min(count, 6)` (`addi r11,r11,-6` .. `cmpw r28,r9` / `bge`, 0x82439764..0x82439778,
+///     disc 0x8247a95c..0x8247a970), so its cursor never reaches a seventh save;
+///   - A (code 36) commits and closes: TU1 `lbz r9,0x18(r10)` on `*(+452) + 40 * cursor`, refusing an
+///     unloadable save (0x82438d9c..0x82438dbc), then `bl sub_8243AEF8`; `bl sub_8243B390`
+///     (0x82438dc4 / 0x82438dcc). Disc has no validity test: `bl sub_8247C1B0`; `bl sub_8247C648`
+///     (0x82479fc0 / 0x82479fc8).
+///   - The commit `sub_8243AEF8` / disc `sub_8247C1B0` reads only +392 — `lwz r10,0x188(r30)` /
+///     `slwi r10,r10,2` / `add r31,r10,r11` on +404 (0x8243af10..0x8243af1c, disc 0x8247c1c8..
+///     0x8247c1d4) — and loads that name with `lhSaveManager_LoadCoopHero` (0x8243af50 /
+///     0x8247c208); it has no bound of its own.
+///   - The close `sub_8243B390` / disc `sub_8247C648` restarts the card `table[+396 + +392]` on slide 2
+///     (`lwz r9,0x18C` / `lwz r10,0x188` / `add r7,r9,r10`, 0x8243b3e4..0x8243b3f4; disc 0x8247c69c..
+///     0x8247c6ac; the table is TU1 `dword_8349814C` / disc `unk_83498070`, seven words, `+396` 1..3),
+///     the card the setter lifted (slide 1, 0x82439818), then hides the picker (`sub_8243B440(r3,0)`).
+/// Nothing else reads +392 (the constructor writes it, 0x82434ef4; the opener and the handler's
+/// left/right are the rest).
+///
+/// So a save the setter takes (N < min(count, 6)) runs the guest's path exactly: the setter when the
+/// cursor is elsewhere, then the commit and the close. A later save is committed by the same commit
+/// with +392 = N for that call, and +392 is put back on the card the setter last lifted before the
+/// close runs: that card is the one the close must drop, and an index of 6 or more would read past
+/// the seven-word table. The validity byte is honoured in both builds — an unloadable save is not
+/// committed. `CoopPickCursor:N` is the setter alone, for N it takes.
+bool DispatchCoopPick(PPCContext& ctx, uint8_t* base, const std::string& rest, bool commit) {
+  constexpr uint32_t kCoopScreenId = 24u;
+  constexpr uint32_t kRightAccepted = 160u;
+  constexpr uint32_t kPickerShown = 304u;
+  constexpr uint32_t kCursor = 392u;
+  constexpr uint32_t kNamesBegin = 404u;
+  constexpr uint32_t kNamesEnd = 408u;
+  constexpr uint32_t kHeaders = 452u;
+  constexpr uint32_t kHeaderValid = 24u;
+  constexpr uint32_t kSetterCards = 6u;
+  const char* verb = commit ? "CoopPickSave" : "CoopPickCursor";
+
+  char* end = nullptr;
+  const unsigned long parsed = std::strtoul(rest.c_str(), &end, 10);
+  if (end == rest.c_str() || *end != '\0') {
+    REXLOG_INFO("Refii guest-tick pump: {}:{} has no save index — dropped", verb, rest);
+    return true;
+  }
+  const uint32_t save = static_cast<uint32_t>(parsed);
+
+  const uint32_t screen = InGameScreenHandler(ctx, base, kCoopScreenId);
+  if (screen == 0u || base[screen + kPickerShown] == 0u || base[screen + kRightAccepted] != 0u) {
+    REXLOG_INFO("Refii guest-tick pump: {}:{} dropped — player two's save picker is not up", verb, save);
+    return true;
+  }
+  const uint32_t names = LoadGuestU32(base, screen + kNamesBegin);
+  const uint32_t count = (LoadGuestU32(base, screen + kNamesEnd) - names) / 4u;
+  const uint32_t setter_cards = std::min(count, kSetterCards);
+  const uint32_t cursor = LoadGuestU32(base, screen + kCursor);
+  if (save >= count || (!commit && save >= setter_cards)) {
+    REXLOG_INFO("Refii guest-tick pump: {}:{} dropped — {} save(s), the setter takes {}", verb, save,
+                count, setter_cards);
+    return true;
+  }
+
+  PPCContext work = ctx;
+  work.r1.u32 = (ctx.r1.u32 - 0x100u) & ~0xFu;
+  const auto call = [&](auto fn, uint32_t r4) {
+    PPCContext c = work;
+    c.r3.u32 = screen;
+    c.r4.u32 = r4;
+    fn(c, base);
+    return c.r3.u32;
+  };
+
+  if (save < setter_cards && save != cursor) {
+    call(rex_lhGuiCoopScreen_SetPickerCursor, save);
+  }
+  if (!commit) {
+    REXLOG_INFO("Refii guest-tick pump: co-op picker cursor {} -> {} by the guest's setter", cursor, save);
+    return true;
+  }
+
+  const uint32_t header = LoadGuestU32(base, screen + kHeaders) + (refii::guest::SaveRecordStride() * save);
+  if (base[header + kHeaderValid] == 0u) {
+    REXLOG_INFO("Refii guest-tick pump: CoopPickSave:{} refused — its header did not parse (+24 = 0)", save);
+    return true;
+  }
+
+  const std::string name = refii::vfs::ReadGuestLhString(base, names + (save * 4u));
+  if (save < setter_cards) {
+    call(rex_lhGuiCoopScreen_CommitPickedSave, 0u);
+  } else {
+    StoreGuestU32(base, screen + kCursor, save);
+    call(rex_lhGuiCoopScreen_CommitPickedSave, 0u);
+    StoreGuestU32(base, screen + kCursor, cursor);
+  }
+  call(rex_lhGuiCoopScreen_ClosePicker, 0u);
+  REXLOG_INFO("Refii guest-tick pump: co-op picker committed save {} '{}' of {} for player two{}", save, name,
+              count, save < setter_cards ? "" : " (past the setter's six; cursor kept on its card)");
+  return true;
+}
+
+/// THE CO-OP SCREEN'S HANDLER (id 24, disc 23), found the way the guest's openers reach the
+/// screen: `QM = *(*dword_83496B08 + 0x1C)` (DisplayCoopScreen `lwz r11,dword_83496B08; lwz
+/// r3,0x1C(r11)` 0x8232cc74..0x8232cc78 / disc `dword_834968A4` 0x8230f64c..0x8230f650) for whichever
+/// GUI is published — the in-game one, or the front end's while a joiner arrives from the title —
+/// then `lhGuiManager_FindScreenHandler(QM, 24)`. An object to call, never to read.
+uint32_t CoopScreenHandler(PPCContext& ctx, uint8_t* base) {
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const uint32_t gui = LoadGuestU32(base, kGuiObject);
+  const uint32_t owner = plausible(gui) ? LoadGuestU32(base, gui + 0x1Cu) : 0u;
+  if (!plausible(owner)) {
+    return 0u;
+  }
+  PPCContext work = ctx;
+  work.r3.u32 = owner;
+  work.r4.u32 = refii::guest::ScreenId(24u);
+  rex_lhGuiManager_FindScreenHandler(work, base);
+  return plausible(work.r3.u32) ? work.r3.u32 : 0u;
+}
+
+/// `CoopAction:<code>:<player>` — one press on the co-op screen, for the player it is theirs:
+/// the screen's own input slot vf+24, TU1 `sub_824389D0` / disc `sub_82479BF0` (one vtable each),
+/// with r3 the screen, r4 the code, r5 the player. Its own gates stand: nothing while closing
+/// (`lbz r11,0x10C(r3)` 0x824389d0 / 0x82479bf0), r5 1 to the left page `sub_82438A08` unless the
+/// picker is up (`lbz r11,0x130(r3)` 0x824389f0), r5 2 to the right page `sub_82438CF8` /
+/// `sub_82479F18`, any other player ignored (`cmpwi cr6,r5,2; bnelr` 0x824389e4). Each page first
+/// runs its repeat filter (`sub_828818E8` / `sub_82841730` on +308 / +348): 28..31 pass a repeat
+/// gate, 32..35 reset it, so every direction is posted as its press and its release. Codes:
+/// 28..31 up / down / left / right, 32..35 their releases, 36 A, 37 B, 38 X, 39 Y. Update stays
+/// the guest's: the commit, the sync packets, Finish and the close all run there.
+bool DispatchCoopAction(PPCContext& ctx, uint8_t* base, uint32_t code, uint32_t player) {
+  const uint32_t screen = CoopScreenHandler(ctx, base);
+  if (screen == 0u) {
+    REXLOG_INFO("Refii guest-tick pump: CoopAction:{}:{} dropped — no co-op screen handler", code, player);
+    return true;
+  }
+  PPCContext work = ctx;
+  work.r3.u32 = screen;
+  work.r4.u32 = code;
+  work.r5.u32 = player;
+  rex_lhGuiCoopScreen_OnScreenAction(work, base);
+  REXLOG_INFO("Refii guest-tick pump: CoopAction:{}:{} answered 0x{:08X}", code, player, screen);
+  return true;
 }
 
 /// See kActionCoopHeroBodyPrefix.
@@ -5499,7 +5748,7 @@ bool DispatchCoopHeroBody(PPCContext& ctx, uint8_t* base, const std::string& whi
   // that is answering `sub_8233C508` — the sole source of player two's creature name — which
   // `coop_player_hooks.cpp` overrides and this bit drives.
   const bool own = henchman == nullptr && choice != "henchman";
-  if (own != g_coop_own_hero.load(std::memory_order_relaxed)) {
+  if (own != (refii_bridge_two_is_hero() != 0)) {
     // A different body is coming for player two: nothing latched on the current one holds.
     CoopForgetBody(CoopPlayerTwoEntity(base));
   }
@@ -5580,11 +5829,145 @@ bool DispatchRegisterPlayer(PPCContext& ctx, uint8_t* base) {
   return true;
 }
 
+/// A consumer record for the play-mode GameAction routines that read only `a1+12`, the player
+/// (`lwz r3,0xC(r31)` and `lwz r11,0xC(r31)` in `sub_824044B8` / `sub_82404708`): 16 bytes on a
+/// frame below the guest stack, r1 lowered past it, `fn` called with r3 = the record.
+template <typename Fn>
+void CallWithPlayerRecord(PPCContext& ctx, uint8_t* base, uint32_t player, Fn fn) {
+  const PPCContext saved = ctx;
+  const uint32_t frame = (ctx.r1.u32 - 0x80u) & ~0xFu;
+  const uint32_t record = frame + 0x60u;
+  StoreGuestU32(base, record + 0u, 0u);
+  StoreGuestU32(base, record + 4u, 0u);
+  StoreGuestU32(base, record + 8u, 0u);
+  StoreGuestU32(base, record + 12u, player);
+  ctx.r1.u32 = frame;
+  ctx.r3.u32 = record;
+  fn(ctx, base);
+  ctx = saved;
+}
+
+/// RB's toggle byte, as GameActions 40 / 41 read it: the input map's `GUIQuickAccessMenuOnToggle`
+/// (`lhInputMap_LoadFromGameData` 0x82882CF0 stores it at map+16), reached as
+/// `*(*(*(*(dword_83496AB8)+0xC)+0x7C)+0x48)+0x10` — TU1 0x82404198..0x824041A8 (case 40) and
+/// 0x824041F8.. (case 41), disc `dword_83496920` 0x823B53D8..0x823B53E8.
+bool QuickWheelToggles(uint8_t* base) {
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
+  const uint32_t game = plausible(root) ? LoadGuestU32(base, root + 0xCu) : 0u;
+  const uint32_t input = plausible(game) ? LoadGuestU32(base, game + 0x7Cu) : 0u;
+  const uint32_t map = plausible(input) ? LoadGuestU32(base, input + 0x48u) : 0u;
+  return plausible(map) && LoadGuestU8(base, map + 0x10u) != 0u;
+}
+
+/// What lhGuiManager_CanPlayerOpenQuickMenu (TU1 0x8236F400, disc 0x82337600) refuses on, in its order: the hero
+/// not in the world (entity +0x90 & 0x40, 0x8236F440), a look-at with a target (the readout's +9 and
+/// Lua_Player_GetLookAtButtonDown, 0x8236F470..0x8236F5B0 — a held or locked LT), the hero knocked out (comp20 +0x19,
+/// 0x8236F6C8), or a top player mode outside 1, 5, 20, 21, 22 (jpt 0x8236F714: TARGET_LOCK 4 among those refused).
+constexpr const char* kQuickMenuRefused =
+    "refused by CanPlayerOpenQuickMenu (a look-at or target lock held, knocked out, out of the world, or the top "
+    "player mode not a walking one)";
+
+/// The guest ticks a wheel_refused handler's ask_again is asked of the game on. The game drops its TARGET_LOCK mode
+/// (4, which CanPlayerOpenQuickMenu refuses) only on every eighth targeting update once the force byte is clear:
+/// CECTargetingPlayer_vf14 TU1 `lwz r11,0xD8(r29)` .. `subf.` / `bne` 0x8218203c..0x82182050 (the count mod 8), then
+/// `lbz r11,0x70(r29)` (the last force byte) / `lbz r11,0x14(r29)` (the force byte) / `li r4,4; bl
+/// CPlayer_ClearPlayerMode` 0x82182284..0x821822a4; disc 0x82181a84..0x82181a94, 0x82181ccc..0x82181cec. The targeting
+/// update runs less often than the pump ticks: with a window of 10 ticks the game opened on ticks 2..10, evenly, and a
+/// third of the asks ran out (TU1 and disc, either player, Back and RB) — eight updates span about sixteen ticks. The
+/// window covers that with half as much again. GameUi.ModWheel.cs ModWheelOpenGraceTicks waits longer.
+constexpr int32_t kWheelAskAgainTicks = 24;
+
+/// One player's refused ask a handler cleared (index 1: player two's `2:` levers): its button, the ticks left, and
+/// whether it was armed on this tick (the first ask again waits for the guest's next update).
+struct WheelAskAgain {
+  int32_t ticks = 0;
+  int32_t button = 0;
+  bool fresh = false;
+};
+WheelAskAgain g_wheel_ask_again[2];
+
+/// CanPlayerOpenQuickMenu, then OpenExpressionWheel where it allows: 0 opened, 1 refused by the first, 2 by the second.
+int32_t AskForQuickWheel(PPCContext& ctx, uint8_t* base, uint32_t quick, uint32_t player) {
+  const PPCContext saved = ctx;
+  ctx.r3.u32 = quick;
+  ctx.r4.u32 = player;
+  rex_lhGuiManager_CanPlayerOpenQuickMenu(ctx, base);
+  const bool may = (ctx.r3.u32 & 0xFFu) != 0u;
+  ctx = saved;
+  if (!may) {
+    return 1;
+  }
+  ctx.r3.u32 = quick;
+  ctx.r4.u32 = player;
+  rex_lhGuiManager_OpenExpressionWheel(ctx, base);
+  ctx = saved;
+  return LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? 0 : 2;
+}
+
+/// wheel_refused for a refused ask (`refused` 1 or 2, AskForQuickWheel's); a handler's ask_again arms the asks again.
+void RaiseWheelRefused(PPCContext& ctx, uint8_t* base, bool two, uint32_t player, int32_t refused, int32_t button) {
+  refii::mods::WheelRefusedEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.reason = refused;
+  e.button = button;
+  e.player = static_cast<int32_t>(LoadGuestU32(base, player + 36u));
+  refii::mods::Dispatch(e);
+  WheelAskAgain& again = g_wheel_ask_again[two ? 1 : 0];
+  again.ticks = e.ask_again ? kWheelAskAgainTicks : 0;
+  again.button = button;
+  again.fresh = e.ask_again;
+  if (e.ask_again) {
+    REXLOG_INFO("Refii guest-tick pump: QuickWheel for player {} refused ({}); a wheel_refused handler cleared it, asking "
+                "again for up to {} ticks", e.player, refused == 1 ? "CanPlayerOpenQuickMenu" : "OpenExpressionWheel",
+                kWheelAskAgainTicks);
+  }
+}
+
+/// The asks again, once per guest tick (OnGuestTick, after the drain): each armed player's wheel is asked of the game
+/// as the lever asked it, until it opens or the ticks run out. Nothing is raised for them.
+void AskForQuickWheelAgain(PPCContext& ctx, uint8_t* base) {
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  for (int32_t seat = 0; seat < 2; ++seat) {
+    WheelAskAgain& again = g_wheel_ask_again[seat];
+    if (again.ticks <= 0) {
+      continue;
+    }
+    if (again.fresh) {
+      again.fresh = false;
+      continue;
+    }
+    const int32_t tick = kWheelAskAgainTicks - again.ticks + 1;
+    --again.ticks;
+    const uint32_t gui = LoadGuestU32(base, kGuiObject);
+    const uint32_t quick = plausible(gui) ? LoadGuestU32(base, gui + 28u) : 0u;
+    const uint32_t player = seat == 1 ? PlayerWithId(base, 2u) : LocalPlayer(base);
+    if (!plausible(quick) || player == 0u) {
+      again.ticks = 0;
+      continue;
+    }
+    if (LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u) {
+      again.ticks = 0;  // a wheel stands already
+      continue;
+    }
+    const int32_t refused = AskForQuickWheel(ctx, base, quick, player);
+    if (refused == 0 || again.ticks == 0) {
+      again.ticks = 0;
+      REXLOG_INFO("Refii guest-tick pump: QuickWheel for player {} asked again ({}) — {} on tick {} of {}",
+                  LoadGuestU32(base, player + 36u), again.button == 2 ? "RB" : "Back",
+                  refused == 0 ? "opened" : (refused == 1 ? kQuickMenuRefused : "refused by OpenExpressionWheel"), tick,
+                  kWheelAskAgainTicks);
+    }
+  }
+}
+
 /// The expression wheel's three levers — see kActionQuickWheelPrefix.
 ///
 /// QM is `*(GUI+28)`; the controller W is `*(*(GUI+32)+60)`; the player object is the one
 /// `sub_824040B8` hands the same routines (`a1[3]`, the consumer's bound player), which is the
-/// party's first player — `PlayerObject`.
+/// party's first player — `PlayerObject`. A refused open (Back's or RB's) raises wheel_refused.
 bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const bool two = lever.rfind("2:", 0) == 0;
@@ -5610,25 +5993,47 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
       return true;
     }
 
-    ctx.r3.u32 = quick;
-    ctx.r4.u32 = player;
-    rex_lhGuiManager_CanPlayerOpenQuickMenu(ctx, base);
-    const bool may = (ctx.r3.u32 & 0xFFu) != 0u;
-    if (may) {
-      ctx = saved;
-      ctx.r3.u32 = quick;
-      ctx.r4.u32 = player;
-      rex_lhGuiManager_OpenExpressionWheel(ctx, base);
-    }
-
-    ctx = saved;
+    const int32_t refused = AskForQuickWheel(ctx, base, quick, player);
     REXLOG_INFO("Refii guest-tick pump: QuickWheel:open — {}",
-                may ? (LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u ? "opened" : "refused by sub_8236F110")
-                    : "refused by sub_8236F400 (hero busy or not in a walking mode)");
+                refused == 0 ? "opened" : (refused == 1 ? kQuickMenuRefused : "refused by OpenExpressionWheel"));
+    if (refused != 0) {
+      RaiseWheelRefused(ctx, base, two, player, refused, 1);
+    }
+    return true;
+  }
+
+  // RB, GameAction 40 (press) and 41 (release) as `sub_824040B8` runs them (TU1 0x82404180..0x824041F4
+  // and 0x824041F8..; disc 0x823B53C0..): 40 with the wheel up closes it only in toggle mode, with it
+  // down opens it through CanPlayerOpenQuickMenu; 41 closes it only in hold mode. The wheel a lever
+  // closes is its own player's (the other levers' rule).
+  if (verb == "rb:press" || verb == "rb:release") {
+    const bool toggles = QuickWheelToggles(base);
+    const bool up = LoadGuestU8(base, quick + refii::guest::GuiOwnerField(35u)) != 0u;
+    const bool own = up && owner == (two ? 2u : LoadGuestU32(base, player + 36u));
+    const char* did = "nothing";
+    int32_t refused = 0;
+    if (verb == "rb:press" && !up) {
+      refused = AskForQuickWheel(ctx, base, quick, player);
+      did = refused == 0 ? "opened" : (refused == 1 ? kQuickMenuRefused : "refused by OpenExpressionWheel");
+    } else if (verb == "rb:release" && !toggles && g_wheel_ask_again[two ? 1 : 0].button == 2) {
+      g_wheel_ask_again[two ? 1 : 0].ticks = 0;  // hold mode: RB let go asks for nothing more
+    }
+    if (own && (verb == "rb:press") == toggles) {
+      ctx.r3.u32 = quick;
+      ctx.r4.u32 = 1u;
+      rex_lhGuiManager_CloseExpressionWheel(ctx, base);
+      ctx = saved;
+      did = "closed";
+    }
+    REXLOG_INFO("Refii guest-tick pump: QuickWheel:{} — {} ({} mode)", lever, did, toggles ? "toggle" : "hold");
+    if (refused != 0) {
+      RaiseWheelRefused(ctx, base, two, player, refused, 2);
+    }
     return true;
   }
 
   if (verb == "close") {
+    g_wheel_ask_again[two ? 1 : 0].ticks = 0;  // Back let go (or the mods' wheel closed) asks for nothing more
     if (open) {
       ctx.r3.u32 = quick;
       ctx.r4.u32 = 1u;
@@ -5642,6 +6047,15 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
 
   if (verb == "select") {
     if (open) {
+      // The A press's play consumer runs too, as GameAction 36 runs it beside the wheel's accept:
+      // `sub_824044B8` / `sub_823B56F8` posts MESSAGE_EVENT_EXPRESSION_MENU_OPENED (32,
+      // `messageeventenum.lua`) at the hero with the wheel up (`lbz QM+35` 0x824046D4 → `bl sub_82404708`
+      // 0x824046E4; disc QM+34 0x823B5914 → 0x823B5924), which villagers' NoticeExpression
+      // (`aibase.lua`, `behaviourbaby.lua`) read to keep watching. A joiner's A is not masked from
+      // its guest, which runs it itself.
+      if (!IsCoopJoiner(base)) {
+        CallWithPlayerRecord(ctx, base, player, [](PPCContext& c, uint8_t* b) { rex_lhGuiInput_PlayAPress(c, b); });
+      }
       ctx.r3.u32 = wheel;
       ctx.r4.u32 = owner == 1u ? 1u : 0u;
       rex_lhGuiExpressionWheel_Accept(ctx, base);
@@ -5703,6 +6117,14 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
       ctx.r4.u64 = (static_cast<uint64_t>(xBits) << 32) | yBits;
       rex_lhGuiExpressionWheel_SetCursorFromStick(ctx, base);
       ctx = saved;
+      // The left stick's play consumer `sub_82404C50` / `sub_823B5E90` posts message 32 for every
+      // stick record while QM+0x28 is 1 or 5 and the wheel is up (0x82404C7C..0x82404D14; disc
+      // 0x823B5EBC..0x823B5F54); the stick is the lever's under the wheel, so the post is made here.
+      const uint32_t mode = LoadGuestU32(base, quick + 0x28u);
+      if (!IsCoopJoiner(base) && (mode == 1u || mode == 5u)) {
+        CallWithPlayerRecord(ctx, base, player,
+                             [](PPCContext& c, uint8_t* b) { rex_lhGuiInput_PostExpressionMenuOpened(c, b); });
+      }
     }
 
     return true;
@@ -5734,14 +6156,16 @@ bool DispatchQuickWheel(PPCContext& ctx, uint8_t* base, const std::string& lever
 /// component 118 absent, component 56 absent, `mgr+617` clear, `sub_8253E220`, then the
 /// count), plus the already-open flag and `sub_8236F400`'s own four. The log below must NOT
 /// name one of them: it cannot tell them apart from here.
-bool DispatchSpellsMenu(PPCContext& ctx, uint8_t* base, const std::string& verb) {
+bool DispatchSpellsMenu(PPCContext& ctx, uint8_t* base, const std::string& lever) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const bool two = lever.rfind("2:", 0) == 0;
+  const std::string verb = two ? lever.substr(2) : lever;
   const uint32_t gui = LoadGuestU32(base, kGuiObject);
   const uint32_t quick = plausible(gui) ? LoadGuestU32(base, gui + 28u) : 0u;
-  const uint32_t player = LocalPlayer(base);
+  const uint32_t player = two ? PlayerWithId(base, 2u) : LocalPlayer(base);
   if (!plausible(quick) || player == 0u) {
     REXLOG_INFO("Refii guest-tick pump: SpellsMenu:{} with no quick menu / player — dropped",
-                verb);
+                lever);
     return true;
   }
 
@@ -5768,7 +6192,8 @@ bool DispatchSpellsMenu(PPCContext& ctx, uint8_t* base, const std::string& verb)
   // are its own stores at 0x8236f814/0x8236f81c — yet the flag goes set while this lever logs
   // nothing but refusals. So the two mechanisms race, and the host's must never close a blade
   // the guest opened.
-  static bool pump_opened = false;
+  static bool pump_opened_by_player[2] = {false, false};
+  bool& pump_opened = pump_opened_by_player[which == 2u ? 1 : 0];
 
   if (verb == "open") {
     if (open) {
@@ -5784,7 +6209,7 @@ bool DispatchSpellsMenu(PPCContext& ctx, uint8_t* base, const std::string& verb)
     const bool opened = (ctx.r3.u32 & 0xFFu) != 0u;
     ctx = saved;
     pump_opened = opened;
-    REXLOG_INFO("Refii guest-tick pump: SpellsMenu:open — {}",
+    REXLOG_INFO("Refii guest-tick pump: SpellsMenu:{} — {}", lever,
                 opened ? "opened"
                        : "refused by sub_8236F788 — one of its own gates said no; the "
                          "commonest is sub_826B4448 wanting TWO spell types awarded AND "
@@ -5811,11 +6236,11 @@ bool DispatchSpellsMenu(PPCContext& ctx, uint8_t* base, const std::string& verb)
     rex_lhGuiManager_CloseSpellsMenu(ctx, base);
     ctx = saved;
     pump_opened = false;
-    REXLOG_INFO("Refii guest-tick pump: SpellsMenu:close — closed");
+    REXLOG_INFO("Refii guest-tick pump: SpellsMenu:{} — closed", lever);
     return true;
   }
 
-  REXLOG_INFO("Refii guest-tick pump: SpellsMenu:{} is not a verb — dropped", verb);
+  REXLOG_INFO("Refii guest-tick pump: SpellsMenu:{} is not a verb — dropped", lever);
   return true;
 }
 
@@ -5824,8 +6249,10 @@ bool DispatchSpellsMenu(PPCContext& ctx, uint8_t* base, const std::string& verb)
 /// `sub_826B5430(r3 = widget, r4 = code, r5 = player, r6 = screen)`. r5 is never read; r6 is
 /// read only by case 36's `sub_826B4EF8(a1, a4)`. Both are passed as the guest passes them
 /// (0x824052a0 / 0x8240526c) rather than zeroed, so the call is the guest's call.
-bool DispatchSpellBlade(PPCContext& ctx, uint8_t* base, const std::string& verb) {
+bool DispatchSpellBlade(PPCContext& ctx, uint8_t* base, const std::string& lever) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const bool second = lever.rfind("2:", 0) == 0;
+  const std::string verb = second ? lever.substr(2) : lever;
 
   uint32_t code = 0u;
   if (verb == "up") {
@@ -5856,7 +6283,7 @@ bool DispatchSpellBlade(PPCContext& ctx, uint8_t* base, const std::string& verb)
   const uint32_t gui = LoadGuestU32(base, kGuiObject);
   const uint32_t quick = plausible(gui) ? LoadGuestU32(base, gui + 28u) : 0u;
   const uint32_t hud = plausible(gui) ? LoadGuestU32(base, gui + 32u) : 0u;
-  const uint32_t player = LocalPlayer(base);
+  const uint32_t player = second ? PlayerWithId(base, 2u) : LocalPlayer(base);
 
   // SILENT REFUSALS THROUGHOUT: `stick` is posted every frame a trigger is held, so a log line
   // on the ordinary "nothing to do" answer would bury the run.
@@ -5917,59 +6344,29 @@ bool DispatchMenuEventDirect(PPCContext& ctx, uint8_t* base, const std::string& 
                              uint32_t type, uint32_t id) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
 
-  // THE STALE MODAL LATCH IS CLEARED BEFORE THE GATE, NOT AFTER IT.
-  //
-  // `sub_8236FA68`, the box opener, acts only when the mode reads idle and otherwise does
-  // nothing at all, silently (0x8236fa90). On the real estate screen Buy does not purchase —
-  // `sub_826B2210` case 111 only raises a confirm box, mode 3 id 30 — so the FIRST A latched
-  // the mode and every A after it was a no-op. Measured live: seventy-nine presses, three
-  // boxes, one purchase. The mode also gates the close, since `sub_8236ED98` is guarded by
-  // `sub_822A5D70` = `*(M + 40) != 1`, so a stuck mode wedges Back too.
-  //
-  // AND THE WEDGE IS SELF-SUSTAINING, which is why this cannot live below `InGameScreenRoots`:
-  // that helper's own first act is `if (*(owner + 40) != 1) return false`. A clear placed after
-  // it is unreachable by construction — the only code that could free the latch sat behind a
-  // gate demanding the latch already free. The same gate silently disables every other pump
-  // path while a mode is stuck.
-  //
-  // The stale id (mode idle, id left behind) is normalised at the start of every UI pass
-  // (NormaliseModalLatch); a box that is genuinely up (mode 2/3/5) is drawn and answered by its
-  // surface, and the event is refused here as the guest's own gate would refuse it — it is not
-  // forced idle, which orphaned a box opened between Godot's sample and this tick.
+  // A BOX THAT IS UP REFUSES THE EVENT, as the guest's own gate would. `sub_8236FA68`, the box
+  // opener, acts only when the mode reads idle and otherwise does nothing at all, silently
+  // (0x8236fa90), and every screen handler (`sub_826C2660` and its siblings) returns before
+  // reading the event unless the box id is zero. The box is drawn and answered by its own
+  // surface; the event is not forced through, which orphaned a box opened between Godot's sample
+  // and this tick. Mode and id are the openers' own statements.
   {
-    const uint32_t kInGameGuiVtable = refii::guest::Address(0x82001610u);
-    const uint32_t gui = LoadGuestU32(base, kGuiObject);
-    if (plausible(gui) && LoadGuestU32(base, gui) == kInGameGuiVtable) {
-      const uint32_t latch = LoadGuestU32(base, gui + 28u);
-      if (plausible(latch) && LoadGuestU32(base, latch + 40u) != 1u) {
-        REXLOG_INFO("Refii guest-tick pump: '{}' not committed — a box is up (mode {}, id {})",
-                    name, LoadGuestU32(base, latch + 40u), LoadGuestU32(base, latch + 44u));
-        return true;
-      }
+    uint32_t mode = 1u;
+    uint32_t modal = 0u;
+    if (refii_bridge_stated_pause(&mode, &modal, nullptr) != 0u && mode != 1u) {
+      REXLOG_INFO("Refii guest-tick pump: '{}' not committed — a box is up (mode {}, id {})",
+                  name, mode, modal);
+      return true;
     }
   }
 
-  uint32_t owner = 0;
   uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id)) {
+  if (!StatedInGameScreen(&screen_id)) {
     return false;
   }
 
-  // THE BOX-ID LATCH GATES EVERY SCREEN HANDLER. `sub_826C2660` (and its siblings) returns
-  // before reading the event unless `*(owner+44)` — the active box id — is zero. The guest
-  // pairs it with the mode byte: the openers (`sub_8236FA68`/`sub_8236FCA8`) set both, and the
-  // one clear site (`sub_8236E630` at 0x8236e71c) stores `+44 = 0; +40 = 1` together on the
-  // screen change a box teardown causes. Godot owns the box lifecycle, so that screen change
-  // never runs: the mode came back to 1 but the id stayed, and every identity commit after the
-  // first box — the spell selector's type 23 included — was swallowed unread. A MenuEvent is
-  // only sent while the host has no box up, so the id is stale by definition here; finish the
-  // guest's own clear before dispatching.
-  PPCContext probe = ctx;
-  probe.r3.u32 = owner;
-  probe.r4.u32 = refii::guest::ScreenId(screen_id);
-  rex_lhGuiManager_FindScreenHandler(probe, base);
-  const uint32_t handler = probe.r3.u32;
-  if (!plausible(handler)) {
+  const uint32_t handler = InGameScreenHandler(ctx, base, screen_id);
+  if (handler == 0u) {
     return false;
   }
 
@@ -5983,16 +6380,16 @@ bool DispatchMenuEventDirect(PPCContext& ctx, uint8_t* base, const std::string& 
   // recompiler emits no indirect-call path, so `(*(*(u32*)screen + 20))(screen, &event)` has to
   // become a switch; keying on the slot rather than the screen id keeps the object in charge.
   //
-  // `sub_826B65F0` is ONE folded body serving three vtables (26, 27 and co-op) and handles only
-  // EventTypes 140 and 141; other types are dropped by the guest's own switch.
+  // `sub_826B65F0` is ONE folded body serving three vtables (26, 27 and co-op): two scroll sounds
+  // for EventTypes 140 and 141 and nothing else, ported empty (gui_screen_stub_shared.cpp).
   const uint32_t slot = LoadGuestU32(base, vtable + 20u);
 
   // Furniture/decoration (26/27) and options (18) do not act on the event at all: their choice
   // is made in the input handler's 36 arm from the highlighted row (`sub_826B6A18`,
-  // `sub_826B7550`, `sub_826DA228` @0x826da3ec), which `sub_826C1B50` answers from Godot's stated
-  // row. The host commits 27 and 18 with `ScreenAction:36` (Engine_UiScreenTemplate.CommitsByHighlight)
-  // and 26 with `Furniture:upgrade:<level>` (DispatchFurnitureAction); an event pushed at them
-  // answers only the scroll sounds, as the guest's switch says.
+  // `sub_826B7550`, `sub_826DA228` @0x826da3ec). The host commits 26 with
+  // `Furniture:<p>:upgrade:<level>` (DispatchFurnitureAction) and 27 with
+  // `Decoration:<p>:mount:<ticket>` (DispatchDecoration); an event pushed at them answers nothing. Real estate's rows (28) are committed by their event
+  // alone, `RealEstate:<p>:event:<type>` (DispatchRealEstateEvent).
 
   switch (refii::guest::ToTu1(slot)) {
     case 0x826C2660u: case 0x826A26E8u: case 0x826D1800u: case 0x826D4D58u:
@@ -6148,6 +6545,64 @@ uint32_t HeroEntity(uint8_t* base) {
   return plausible(hero) ? hero : 0u;
 }
 
+/// The pause root's owner back to player one — the tail of the drop-out answer `sub_826A6E70`
+/// (0x826A6FA4..0x826A6FCC): root = `FindScreenHandler(QM, 0)`, root vf+32
+/// with 0, which on the root's vtable (TU1 0x820CDE18 / disc 0x820B06E8) is the folded setter
+/// 0x82EC34C8 / 0x82348CA8 (`stw r4,4(r3)`). Called only when the root carries that vtable.
+void ResetPauseOwner(PPCContext& ctx, uint8_t* base, const PPCContext& saved, uint32_t frame) {
+  const uint32_t root = InGameScreenHandler(ctx, base, 0u);
+  ctx = saved;
+  if (root == 0u || LoadGuestU32(base, root) != refii::guest::Address(0x820CDE18u)) {
+    REXLOG_INFO("Refii guest-tick pump: CoopLeave — no pause root to put back to player one");
+    return;
+  }
+  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82EC34C8u), root, 0u);
+  REXLOG_INFO("Refii guest-tick pump: CoopLeave — pause root owner {} (player one)",
+              LoadGuestU32(base, root + 4u));
+}
+
+/// "ButtonBox:<n>" and "AcceptHold[:4]" — the answer of the showing +0x20-queue box, as its own
+/// raw input slot gives it: message 34 subcode 101 with the answer, `sub_823D0A10(_, 34, n)` (TU1
+/// 0x823D0A10 / disc 0x827DE838: `li r4,0x22` 0x823D0A44, `li r8,0x65` 0x823D0A2C, `mr r9,r5`
+/// 0x823D0A28, then `sub_82279B80`). Neither slot closes its box; the box stays up for the script.
+///   - button box (vtable 0x820028F4 / disc 0x82002914), slot +16 `sub_8299EEF0` / `sub_828426D8`:
+///     on a release (`+0x2C == 0xF`) of A/B/X/Y (`+8` 0x0B..0x0E) it posts n = 1/2/3/4
+///     (0x8299EF00 `li r5,1`, 0x8299EF58 `li r5,2`, 0x8299EF78 `li r5,3`, 0x8299EF98 `li r5,4`);
+///   - hold-to-accept card (vtable 0x820EBF1C / disc 0x820DCE84), slot +16 `sub_8299E8B0` /
+///     `sub_82842030`: only while `+0x24` is set (0x8299E8CC); A posts 1 (`sub_8299E9C8(box, rec,
+///     0xB, 1)` 0x8299E974, or the fill's end in Update 0x8299E88C), Y posts 4 only while `+0x25` is
+///     set (0x8299E988..0x8299E9A4).
+bool DispatchButtonBoxAnswer(PPCContext& ctx, uint8_t* base, uint32_t answer, bool hold) {
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const uint32_t gui = LoadGuestU32(base, kGuiObject);
+  const uint32_t manager = plausible(gui) ? LoadGuestU32(base, gui + 28u) : 0u;
+  const uint32_t owner = plausible(manager) ? LoadGuestU32(base, manager + 52u) : 0u;
+  const uint32_t box = plausible(owner)
+                           ? refii::vfs::ShowingDisplayBox(
+                                 owner, [base](uint32_t at) { return LoadGuestU32(base, at); })
+                           : 0u;
+  const uint32_t want = refii::guest::Address(hold ? 0x820EBF1Cu : 0x820028F4u);
+  if (!plausible(box) || LoadGuestU32(base, box) != want) {
+    REXLOG_INFO("Refii guest-tick pump: {}:{} — the box showing (0x{:08X}) is not a {} — dropped",
+                hold ? "AcceptHold" : "ButtonBox", answer, box, hold ? "hold-to-accept card" : "button box");
+    return true;
+  }
+  if (hold && (LoadGuestU8(base, box + 0x24u) == 0u ||
+               (answer == 4u && LoadGuestU8(base, box + 0x25u) == 0u))) {
+    REXLOG_INFO("Refii guest-tick pump: AcceptHold:{} — the card at 0x{:08X} does not take it "
+                "(+0x24 {}, +0x25 {}) — dropped",
+                answer, box, LoadGuestU8(base, box + 0x24u), LoadGuestU8(base, box + 0x25u));
+    return true;
+  }
+
+  const PPCContext saved = ctx;
+  const uint32_t frame = (saved.r1.u32 - 0x200u) & ~0xFu;
+  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x823D0A10u), box, 34u, answer);
+  REXLOG_INFO("Refii guest-tick pump: {}:{} — message 34 posted with {} for box 0x{:08X}",
+              hold ? "AcceptHold" : "ButtonBox", answer, answer, box);
+  return true;
+}
+
 /// PLAYER TWO LEAVES, as the guest's own answer to its drop-out boxes does (`sub_826A6E70` on
 /// "yes", 0x826A6EB8..0x826A6FA0), without the box (Godot asked):
 ///   - an online joiner disconnects: `sub_8233E668(net, 1)` — HandleLostConnection saves the
@@ -6158,6 +6613,9 @@ uint32_t HeroEntity(uint8_t* base) {
 ///     merge their experience and gold into player one (neither reads its argument); then
 ///     `sub_8233C2A0(net, 0, -1)` drops them (`sub_823168D8` destroys the entity and erases the
 ///     slot).
+/// Both arms end as the guest's does, with the pause root's owner put back to player one:
+/// `FindScreenHandler(QM, 0)` (0x826A6FB0) then the root's vf+32 with 0 (0x826A6FC0..0x826A6FCC),
+/// the folded setter `stw r4,4(r3); blr` (TU1 0x82EC34C8 / disc 0x82348CA8).
 bool DispatchCoopLeave(PPCContext& ctx, uint8_t* base) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
@@ -6185,6 +6643,7 @@ bool DispatchCoopLeave(PPCContext& ctx, uint8_t* base) {
     // joiner straight back into the session it had just left (2026-10-20 14:36:50).
     CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8233E668u), net, 1u);
     CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8236ED98u), gui, 1u);
+    ResetPauseOwner(ctx, base, saved, frame);
     ctx = saved;
     REXLOG_INFO("Refii guest-tick pump: CoopLeave — the joiner left the session (its hero saved)");
     return true;
@@ -6213,6 +6672,7 @@ bool DispatchCoopLeave(PPCContext& ctx, uint8_t* base) {
     CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x826A73D0u), 0u);
   }
   CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8233C2A0u), net, 0u, 0xFFFFFFFFu);
+  ResetPauseOwner(ctx, base, saved, frame);
   REXLOG_INFO("Refii guest-tick pump: CoopLeave — local player two dropped out ({}; mode now {})",
               has_save ? "their hero saved" : "no save: progress merged into player one",
               LoadGuestU32(base, game + 0x11Cu));
@@ -6222,8 +6682,10 @@ bool DispatchCoopLeave(PPCContext& ctx, uint8_t* base) {
 /// THE ONLINE HOST KICKS PLAYER TWO, as the guest's own "Kick" box does on "yes" (`sub_826A2950`
 /// case 0x1C, 0x826A2A04..0x826A2A44): `sub_8233AC68(net)` queues message 0x121 (the joiner's
 /// "kicked" flag, net+321 → GUI_SCREEN_COOP_KICKED), `sub_822C3F50(net, 1)` and
-/// `sub_82182C30(net, 1)` flush the reliable and unreliable lists, and five ticks later
-/// `sub_8233E668(net, 0)` drops the connection (the pause screen's countdown, OnGuestTick here).
+/// `sub_82182C30(net, 1)` flush the reliable and unreliable lists, and the pause root's countdown
+/// is armed, h+280 = 5 (`stw r9, 0x118(r30)` 0x826A2A3C / disc 0x8240EDF4). The root's ported Update counts it down and at 0 leaves the
+/// session and the book (`LeaveSession(net, 0)` + `ExitScreen(QM, 1)`, 0x826A26A0 / 0x826A26B0); its
+/// OnExit leaves the session at once if the book closes first (0x826A2A90). Only with the root up.
 bool DispatchCoopKick(PPCContext& ctx, uint8_t* base) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
@@ -6235,35 +6697,24 @@ bool DispatchCoopKick(PPCContext& ctx, uint8_t* base) {
     REXLOG_INFO("Refii guest-tick pump: CoopKick — not an online host with a peer; ignored");
     return true;
   }
+  const bool up = refii_bridge_stated_pause(nullptr, nullptr, nullptr) != 0u && refii_bridge_stated_screen_now() == 0u;
+  const uint32_t pause = up ? InGameScreenHandler(ctx, base, 0u) : 0u;
+  if (pause == 0u || LoadGuestU32(base, pause) != refii::guest::Address(0x820CDE18u)) {
+    REXLOG_INFO("Refii guest-tick pump: CoopKick — the pause root is not the screen up; ignored");
+    return true;
+  }
   const PPCContext saved = ctx;
   const uint32_t frame = (saved.r1.u32 - 0x200u) & ~0xFu;
   CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8233AC68u), net);
   CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x822C3F50u), net, 1u);
   CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82182C30u), net, 1u);
-  g_coop_kick_ticks = 5;
-  REXLOG_INFO("Refii guest-tick pump: CoopKick — player two told; dropping them in 5 ticks");
+  StoreGuestU32(base, pause + 280u, 5u);
+  REXLOG_INFO("Refii guest-tick pump: CoopKick — player two told; the pause root's countdown armed (h+280 = 5)");
   return true;
 }
 
-/// The kick's disconnect, `g_coop_kick_ticks` guest ticks after the message.
-void RunCoopKickCountdown(PPCContext& ctx, uint8_t* base) {
-  if (g_coop_kick_ticks <= 0 || --g_coop_kick_ticks > 0) {
-    return;
-  }
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? LoadGuestU32(base, root + 12u) : 0u;
-  const uint32_t net = game >= 0x10000u && game < 0xC0000000u ? LoadGuestU32(base, game + 140u) : 0u;
-  if (net < 0x10000u || net >= 0xC0000000u) {
-    return;
-  }
-  const PPCContext saved = ctx;
-  const uint32_t frame = (saved.r1.u32 - 0x200u) & ~0xFu;
-  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8233E668u), net, 0u);
-  REXLOG_INFO("Refii guest-tick pump: CoopKick — player two dropped");
-}
-
 /// LOCAL CO-OP, AND PLAYER TWO OWNS THE OPEN PAUSE: the menus are player two's. The guest states
-/// the owner (`sub_8236FFC0`, sampled each tick by SampleMenuOwner) and opens player two's root
+/// the owner (the pause root's stated player, StateMenuOwner) and opens player two's root
 /// for them (`sub_826A2C88(…, 0)`), but its pages read "the local player" — record 1 on one
 /// machine (`sub_821C7CE0`, and inline in `sub_829B1968` at 0x829B19B4). So while this holds,
 /// the hero the menus read and act on is player two's, as it is on an online joiner's machine.
@@ -6271,9 +6722,7 @@ bool MenusActForPlayerTwo(uint8_t* base) {
   if (refii_bridge_menu_owner_two() == 0) {
     return false;
   }
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? LoadGuestU32(base, root + 12u) : 0u;
-  return game >= 0x10000u && game < 0xC0000000u && LoadGuestU32(base, game + 0x11Cu) == 2u;
+  return RefiiCoopIsLocalGame(base) != 0;
 }
 
 /// One component of an entity, by id, or 0.
@@ -6472,6 +6921,13 @@ void SampleSpellDamage(uint8_t* base, uint32_t hero, HeroDerived& sampled) {
 /// skipped a Cyrillic label ("Русский", units 0x0420 0x0443), loaded those two units as the
 /// pointer 0x04200443 and faulted on the Windows reserved arena. `ReadGuestLhString` is the
 /// ASCII reader for the same two hops and would return the high bytes as text.
+///
+/// The length is the string's own (`block + 4`). A display box's body is one of these: tutorial 65,
+/// raised by the wedding movie's end (`sub_822A9D60` 0x822A9F04..0x822A9F14), is 327 units, and a
+/// reader that refused anything past 256 stated that box with no body — up, undrawn, and holding the
+/// game until A (GitHub #69). The bound is only a guard against a wild length.
+constexpr uint32_t kStatedWideLhStringMaxUnits = 16384u;
+
 std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   if (base == nullptr || !plausible(handle)) {
@@ -6487,12 +6943,12 @@ std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle) {
   uint32_t length = 0;
   if (!TryLoadGuestU32(base, block, &chars) ||
       !TryLoadGuestU32(base, block + 4u, &length) ||
-      !plausible(chars) || length == 0u || length > 256u) {
+      !plausible(chars) || length == 0u || length > kStatedWideLhStringMaxUnits) {
     return std::string();
   }
 
-  uint8_t raw[512];
-  const size_t readable = TryCopyGuestBytes(base, chars, raw, length * 2u);
+  std::vector<uint8_t> raw(static_cast<size_t>(length) * 2u);
+  const size_t readable = TryCopyGuestBytes(base, chars, raw.data(), raw.size());
   if (readable < 2u) {
     return std::string();
   }
@@ -6522,1283 +6978,6 @@ std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle) {
   return value;
 }
 
-void SampleFamily(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kWorldMapScreenId = 23u;
-
-  static uint32_t s_family_cadence = 0u;
-  uint32_t owner = 0;
-  uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id) || screen_id != kWorldMapScreenId) {
-    s_family_cadence = 0u;
-    return;
-  }
-  if ((s_family_cadence++ % 4u) != 0u) {
-    return;
-  }
-
-  // Claimed by lowering r1, so the collector's own frames land below the vector it is handed.
-  const PPCContext saved = ctx;
-  const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
-  const uint32_t vector = frame + 0x20u;
-  for (uint32_t word = 0; word < 4u; ++word) {
-    StoreGuestU32(base, vector + (word * 4u), 0u);
-  }
-
-  ctx = saved;
-  ctx.r1.u32 = frame;
-  ctx.r3.u32 = vector;
-  // Player two's map lists player two's family.
-  g_menu_player_two = MenusActForPlayerTwo(base);
-  const bool built = SafeInvokeGuestCall(rex_lhWorldMap_BuildFamilyList, ctx, base);
-  g_menu_player_two = false;
-  if (!built) {
-    ctx = saved;
-    return;
-  }
-  ctx = saved;
-
-  const uint32_t begin = LoadGuestU32(base, vector + 4u);
-  const uint32_t end = LoadGuestU32(base, vector + 8u);
-
-  FamilyMember members[kMaxFamilyMembers];
-  uint32_t count = 0;
-  if (begin != 0u && end > begin && ((end - begin) % 52u) == 0u &&
-      (end - begin) <= (52u * kMaxFamilyMembers)) {
-    const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-    // `root+12 -> +88 -> +4 -> +8 -> +4` is the travel system; the region container hangs off
-    // its `+12` and the current level's handle ADDRESS off `+36 -> +4`, then `+ 172` OUTSIDE
-    // the last dereference. Same chain the job page walks — see SampleQuestTravel.
-    uint32_t travel_system = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-    for (const uint32_t hop : {12u, 88u, 4u, 8u, 4u}) {
-      travel_system = plausible(travel_system) ? LoadGuestU32(base, travel_system + hop) : 0u;
-    }
-
-    const uint32_t manager =
-        plausible(travel_system) ? LoadGuestU32(base, travel_system + 12u) : 0u;
-
-    uint32_t current_level = travel_system;
-    for (const uint32_t hop : {36u, 4u}) {
-      current_level = plausible(current_level) ? LoadGuestU32(base, current_level + hop) : 0u;
-    }
-    current_level = plausible(current_level) ? current_level + 172u : 0u;
-
-    for (uint32_t at = begin; at < end && count < kMaxFamilyMembers; at += 52u) {
-      FamilyMember& member = members[count];
-
-      // Wide, not ASCII: the guest hands `record+8` to `sub_82B3F898`, which reads `_WORD`s.
-      // The page filler `sub_829B04E0` sets all ten of these with `sub_82425DD0`, the setter
-      // that takes an ALREADY FORMATTED string — so they are read, never rebuilt.
-      const auto field = [&](uint32_t offset, char* into, std::size_t cap) {
-        std::snprintf(into, cap, "%s", ReadStatedWideLhString(base, at + offset).c_str());
-      };
-
-      field(8u, member.name, sizeof(member.name));
-      field(12u, member.children, sizeof(member.children));
-      field(20u, member.distance, sizeof(member.distance));
-      field(24u, member.travel, sizeof(member.travel));
-      field(28u, member.note, sizeof(member.note));
-      field(32u, member.daily_upkeep, sizeof(member.daily_upkeep));
-      field(36u, member.total_upkeep, sizeof(member.total_upkeep));
-      field(40u, member.happiness, sizeof(member.happiness));
-      field(44u, member.home_happiness, sizeof(member.home_happiness));
-      field(48u, member.upkeep_happiness, sizeof(member.upkeep_happiness));
-
-      // THE HOME/TRAVEL PROMPT. `sub_829B08A8` builds the member's fast-travel STOP name, then
-      // runs `sub_82470A78`'s tree over it. That tree is the FAMILY one and is not the jobs
-      // page's: it tests `sub_82470FE8` (is the trail already on this member) where
-      // `sub_824708D8` tests `sub_82470F80`, and it takes the row id as its last argument.
-      //
-      // `sub_829B08A8` passes 0 there, which makes one whole branch dead — the guest asks
-      // `id != 0 && id == 0`. That is shipped behaviour on this page, not an omission, so the
-      // branch is left out rather than reproduced with a value the family page never supplies.
-      //
-      // The stop name comes from GAMEDATA first and the live region registry only when that is
-      // empty, exactly as the filler orders them.
-      {
-        const uint32_t name = at + 16u;
-        const uint32_t stop = frame + 0x40u;
-        const uint32_t spare = frame + 0x50u;
-        StoreGuestU32(base, stop, 0u);
-        StoreGuestU32(base, spare, 0u);
-
-        const auto call2 = [&](void (*fn)(PPCContext&, uint8_t*), uint32_t r3, uint32_t r4) {
-          ctx = saved;
-          ctx.r1.u32 = frame;
-          ctx.r3.u32 = r3;
-          ctx.r4.u32 = r4;
-          const uint32_t answer = SafeInvokeGuestCall(fn, ctx, base) ? ctx.r3.u32 : 0u;
-          ctx = saved;
-          return answer;
-        };
-
-        call2(rex_lhFamily_GetFastTravelStopFromGameData, stop, name);
-
-        const uint32_t built = LoadGuestU32(base, stop);
-        if (built == 0u || LoadGuestU32(base, built + 4u) == 0u) {
-          call2(rex_lhRegionManager_FindFastTravelStopForLevel, spare, name);
-          call2(rex_lhCharString_Assign, stop, spare);
-          call2(rex_lhCharString_Dtor, spare, 0u);
-        }
-
-        const bool travels = (call2(rex_lhWorldMap_CanFastTravelTo, name, stop) & 0xFFu) != 0u;
-        const bool on_trail = (call2(rex_lhQuestTrail_IsTargetingEntity, at, 0u) & 0xFFu) != 0u;
-        const bool no_destination = (call2(rex_lhQuestTrail_HasNoDestination, 0u, 0u) & 0xFFu) != 0u;
-
-        // `sub_82B3DE48` is `operator!=` — it returns the NEGATION of the equality test. Read
-        // as `==` this inverts both halves of the tree.
-        const bool differs = plausible(current_level)
-                                 ? (call2(rex_lhCharString_OperatorNotEqual, name, current_level) & 0xFFu) != 0u
-                                 : false;
-
-        call2(rex_lhCharString_Dtor, stop, 0u);
-
-        const char* tag = nullptr;
-        if (travels) {
-          tag = (on_trail || (!no_destination && differs))
-                    ? "GUI_SCREEN_WORLD_MAP_MISC_TRAVEL"
-                    : "GUI_SCREEN_WORLD_MAP_MISC_TRAIL_AND_TRAVEL";
-        } else if (!on_trail && !(!no_destination && differs)) {
-          tag = "GUI_SCREEN_WORLD_MAP_MISC_TRAIL";
-        }
-
-        if (tag != nullptr) {
-          std::snprintf(member.prompt, sizeof(member.prompt), "%s", tag);
-        }
-      }
-
-      // The region is the only field the record does not carry: `sub_829B04E0` asks which
-      // region owns the member's level at `record+16`, and sets the element BY TAG.
-      if (plausible(manager)) {
-        ctx = saved;
-        ctx.r1.u32 = frame;
-        ctx.r3.u32 = manager;
-        ctx.r4.u32 = at + 16u;
-        const uint32_t region =
-            SafeInvokeGuestCall(rex_lhRegionManager_FindRegionOwningLevel, ctx, base)
-                ? ctx.r3.u32
-                : 0u;
-        ctx = saved;
-
-        std::snprintf(member.region, sizeof(member.region), "%s",
-                      ReadGuestLhString(base, region).c_str());
-      }
-
-      ++count;
-    }
-  }
-
-  PublishFamily(members, count);
-
-  ctx = saved;
-  ctx.r1.u32 = frame;
-  ctx.r3.u32 = vector;
-  SafeInvokeGuestCall(rex_lhFamilyMemberVector_Destroy, ctx, base);
-  ctx = saved;
-}
-
-void SampleWorldMapRegion(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kWorldMapScreenId = 23u;
-  const uint32_t kGameRoot = refii::guest::Address(0x83496AB8u);
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  static uint32_t s_last_world_map_region = ~0u;
-  uint32_t owner = 0;
-  uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id) || screen_id != kWorldMapScreenId) {
-    s_last_world_map_region = ~0u;
-    return;
-  }
-
-  const uint32_t wanted = RequestedWorldMapRegion();
-  if (wanted == s_last_world_map_region) {
-    return;
-  }
-
-  // party -> region manager -> the level list, exactly the chain `sub_823C9000` walks.
-  //
-  // THE FIRST DEREFERENCE IS THE GLOBAL'S OWN. `dword_83496AB8` HOLDS the app pointer; the
-  // guest's own prologue is `lwz r11, dword_83496AB8 ; lwz r11, 0xC(r11)`, so the chain starts
-  // at `*(0x83496AB8)` and only then takes `+12`. This read `*(0x83496AB8 + 12)` — the dword at
-  // 0x83496AC4, a different global entirely — and every offset after it was measured from
-  // whatever that happened to be. `RefiiHostGetFastTravelRegions` walks the same container the
-  // correct way and returns seven named regions, which is what this has to agree with: the host
-  // asks for a region BY THE ORDINAL that export hands out, so the two walks must be one walk.
-
-  // WHY A SILENT BAIL IS BANNED HERE: the host read `count 0 / known false` for a whole
-  // session and could not say WHICH of the seven reads below was refusing — every one of them
-  // returns identically. One line per distinct failure, once each per run.
-  static std::atomic<uint32_t> bail_said{0};
-  const auto say_bail = [&](uint32_t which, uint32_t at, uint32_t value) {
-    const uint32_t bit = 1u << which;
-    if ((bail_said.fetch_or(bit) & bit) == 0u) {
-      REXLOG_INFO("Refii world-map sample: bail {} at 0x{:08X} value 0x{:08X}", which, at,
-                  value);
-    }
-  };
-
-  const uint32_t root = LoadGuestU32(base, kGameRoot);
-  const uint32_t game = plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
-  const uint32_t holder = plausible(game) ? LoadGuestU32(base, game + 88u) : 0u;
-  const uint32_t party = plausible(holder) ? LoadGuestU32(base, holder + 4u) : 0u;
-  const uint32_t regions = plausible(party) ? LoadGuestU32(base, party + 8u) : 0u;
-  const uint32_t inner = plausible(regions) ? LoadGuestU32(base, regions + 4u) : 0u;
-  const uint32_t list = plausible(inner) ? LoadGuestU32(base, inner + 12u) : 0u;
-  if (!plausible(list)) {
-    if (!plausible(root)) say_bail(0, kGameRoot, root);
-    else if (!plausible(game)) say_bail(1, root + 12u, game);
-    else if (!plausible(holder)) say_bail(2, game + 88u, holder);
-    else if (!plausible(party)) say_bail(3, holder + 4u, party);
-    else if (!plausible(regions)) say_bail(4, party + 8u, regions);
-    else if (!plausible(inner)) say_bail(5, regions + 4u, inner);
-    else say_bail(6, inner + 12u, list);
-    return;
-  }
-
-  // `sub_82518330` walks [list+8, list+12) with stride 8 keeping NON-NULL first dwords; walked
-  // here instead so no vector is allocated. Non-null, not plausible — an entry that is neither
-  // still consumes an output index in the guest's walk, and this counter is compared against an
-  // ordinal produced by that same rule.
-  const uint32_t begin = LoadGuestU32(base, list + 8u);
-  const uint32_t end = LoadGuestU32(base, list + 12u);
-  if (!plausible(begin) || end <= begin || (end - begin) > 0x4000u ||
-      ((end - begin) % 8u) != 0u) {
-    say_bail(7, list + 8u, begin);
-    say_bail(8, list + 12u, end);
-    return;
-  }
-
-  WorldMapRegion region;
-  uint32_t seen = 0;
-  uint32_t name_handle = 0;
-  for (uint32_t at = begin; at < end; at += 8u) {
-    if (LoadGuestU32(base, at) == 0u) {
-      continue;
-    }
-
-    if (seen == wanted) {
-      // THE SLOT IS TWO DEREFERENCES FROM THE CHARACTERS, and this captured the slot's own
-      // address — every read downstream was one level short, so the sample published with an
-      // empty name while the walk itself was fine. `*slot` is the region object; its word 0
-      // is the name handle, so `**slot` is the characters pointer — which is how
-      // `sub_82519DF8` matches a region, `strcmpi(**v5, **a2)`. The providers do not take
-      // this string at all; see the level lookup below.
-      name_handle = LoadGuestU32(base, at);
-    }
-
-    ++seen;
-  }
-
-  region.count = seen;
-  if (name_handle == 0u) {
-    PublishWorldMapRegion(region);
-    return;
-  }
-
-  region.known = true;
-  region.index = wanted;
-  std::snprintf(region.name, sizeof(region.name), "%s",
-                ReadGuestLhString(base, name_handle).c_str());
-
-  // THE PROVIDERS DO NOT TAKE THE REGION. They take the region's FIRST LEVEL, as an
-  // `LHString*` — the address of a one-word handle, not the handle's value.
-  //
-  // `sub_829AB0E0` is the shipped region-page filler and it says so in two steps:
-  //
-  //     if ( v13 && ((*(v13 + 20) - *(v13 + 16)) >> 3) )      // the level vector, stride 8
-  //     {
-  //       sub_821F0240(&v65, **(_DWORD **)(v13 + 16));        // v65 = level[0]'s name
-  //       ...
-  //       sub_823C9000(&v67, &v65);                           // every provider takes &v65
-  //
-  // `sub_821F0240(dst, src)` is `*dst = *src` plus a refcount bump at `*src + 12`, so `src`
-  // is a HANDLE ADDRESS; the value it is handed here, `*(*(v13 + 16))`, is therefore the
-  // level object, whose word 0 is its name handle. Passing the object pointer straight
-  // through is the same read without owning a reference.
-  //
-  // Two bugs died here at once. The argument was `*name_handle` — the region's own INNER,
-  // one level too deep, so `*a2` came back as a characters pointer and `**a2` as the first
-  // four bytes of text reinterpreted as an address; and it was the region's name at all,
-  // when `sub_823C9000` feeds its argument to `World_ComputeWorldLevelFnv1Key` and wants a
-  // LEVEL. Eleven fields read empty for it.
-  const uint32_t levels = LoadGuestU32(base, name_handle + 16u);
-  const uint32_t levels_end = LoadGuestU32(base, name_handle + 20u);
-  if (!plausible(levels) || levels_end <= levels) {
-    say_bail(9, name_handle + 16u, levels);
-    PublishWorldMapRegion(region);
-    return;
-  }
-
-  const uint32_t level = LoadGuestU32(base, levels);
-  if (!plausible(level)) {
-    say_bail(10, levels, level);
-    PublishWorldMapRegion(region);
-    return;
-  }
-
-  // Claimed by lowering r1 so a callee's frame cannot land on the string it is handed.
-  const uint32_t sp = ctx.r1.u32;
-  const uint32_t frame = (sp - 0x200u) & ~0xFu;
-  const uint32_t out = frame + 0x20u;
-  const PPCContext saved = ctx;
-
-  const auto provider = [&](void (*call)(PPCContext&, uint8_t*), char* into, std::size_t cap,
-                           uint32_t r5 = 0u) {
-    into[0] = '\0';
-    StoreGuestU32(base, out, 0u);
-
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = out;
-    ctx.r4.u32 = level;
-    ctx.r5.u32 = r5;
-    if (!SafeInvokeGuestCall(call, ctx, base)) {
-      static std::atomic<bool> warned{false};
-      if (!warned.exchange(true)) {
-        REXLOG_WARN("Refii: guest provider call trapped or faulted; stat will be blank");
-      }
-      ctx = saved;
-      return;
-    }
-
-    // WIDE, not ASCII. `out` holds the inner and the characters hang off inner+0 — that part
-    // was right — but this is the guest's DISPLAY-TEXT class, UTF-16 big-endian, and the ASCII
-    // reader stops on the first character's zero high byte. Eleven fields read empty for that
-    // while the region NAME beside them read fine, because the name really is narrow: it is
-    // what `sub_82519DF8` hands to `strcmpi`. The filler agrees — it releases these outputs
-    // with `LHString_CCharString_CCharString_0` and its narrow paths with `sub_82214DD8`.
-    //
-    // `sub_823C90F8` proves the output is never empty when the call succeeds: below 1.01 miles
-    // it is Babel's `GUI_SHARED_1_MILE`, otherwise `GUI_SHARED_X_MILES` formatted with the
-    // number. An empty read was a read, not an answer.
-    std::string value = ReadGuestWideString(base, out);
-
-    // One raw look per run: the two words at `out`, so the convention question never has to
-    // be re-argued from a blank page again.
-    static std::atomic<bool> out_said{false};
-    if (!out_said.exchange(true)) {
-      REXLOG_INFO("Refii world-map provider out: [0]=0x{:08X} [1]=0x{:08X} read='{}'",
-                  LoadGuestU32(base, out), LoadGuestU32(base, out + 4u), value);
-    }
-
-    std::snprintf(into, cap, "%s", value.c_str());
-
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = out;
-    SafeInvokeGuestCall(rex_lhWideString_Dtor, ctx, base);
-    ctx = saved;
-  };
-
-  provider(rex_lhRegionStats_FormatDistanceText, region.distance, sizeof(region.distance));
-  // `sub_823C8BE0(&v67, &v65, 1)` in the filler — the third argument is 1, not 0.
-  provider(rex_lhRegionStats_FormatTravelTimeText, region.travel, sizeof(region.travel), 1u);
-  provider(rex_lhRegionStats_FormatFineText, region.fine, sizeof(region.fine));
-  provider(rex_lhRegionStats_FormatPropertiesOwnedText, region.owned, sizeof(region.owned));
-  provider(rex_lhRegionStats_FormatChestsText, region.chests, sizeof(region.chests));
-  provider(rex_lhRegionStats_FormatDigSpotsText, region.digspots, sizeof(region.digspots));
-  provider(rex_lhRegionStats_FormatDiveSpotsText, region.divespots, sizeof(region.divespots));
-
-  // The original game (sub_829AB0E0) only calls rex_lhRegionStats_FormatGargoylesText if the
-  // region is "MysteryIsland". Calling it on any other region violates the DLC component's
-  // expectations and triggers MSVC iterator debug assertions (__trap).
-  const bool is_mystery_island =
-      (std::strcmp(region.name, "MysteryIsland") == 0) ||
-      (std::strstr(region.name, "MysteryIsland") != nullptr);
-  if (is_mystery_island) {
-    provider(rex_lhRegionStats_FormatGargoylesText, region.gargoyles, sizeof(region.gargoyles));
-  } else {
-    region.gargoyles[0] = '\0';
-  }
-
-  provider(rex_lhRegionStats_FormatSilverKeysText, region.silver_keys, sizeof(region.silver_keys));
-  provider(rex_lhRegionStats_FormatMerchantsText, region.merchants, sizeof(region.merchants));
-
-  // The economy is a STAR COUNT, not a string, so it cannot go through `provider`:
-  // `sub_8246FE20` takes the same level `LHString*` in r3 and RETURNS the rating there (`bl` at
-  // 0x829AB364, then `addi r5, r3, 1` to make it a slide index). It must be called — there is
-  // no per-region rating field; the number is averaged over the region's villages on every ask.
-  ctx = saved;
-  ctx.r1.u32 = frame;
-  ctx.r3.u32 = level;
-  if (SafeInvokeGuestCall(rex_lhRegionStats_GetEconomyRating, ctx, base)) {
-    region.stars = static_cast<int32_t>(ctx.r3.u32);
-  } else {
-    region.stars = 0;
-  }
-  ctx = saved;
-
-  // THE MINIMAP PAGE'S KEYS, taken the way `sub_829ABFC0` takes them: the region's first level
-  // name, its world/level key through the guest's own hasher, and the scenario the world names
-  // for that key (`World+88` table; the lookup returns the address of the pair's string handle,
-  // or an empty global when there is none).
-  //
-  // BOTH STRING ARGUMENTS ARE LHString HANDLES, NOT CHARACTERS. `sub_8231CA18(world, a2, a3)`
-  // copies `a2` as a handle (`sub_821E3108` -> `sub_822651A0(a1, a2)`) and appends `a3` the
-  // same way, then releases both. Handing it the bytes "Albion" made it treat 'Albi' as a
-  // string object and free it, which took the game down from inside the heap's spin lock the
-  // first time the map opened. So "Albion" is built as a guest string on the frame with the
-  // guest's own constructor and released after, and the level goes as the providers take it:
-  // `level` IS the handle pointer the guest's `&regionName` names.
-  std::snprintf(region.level_name, sizeof(region.level_name), "%s",
-                ReadGuestLhString(base, level).c_str());
-  {
-    const uint32_t world_text = frame + 0x100u;
-    const uint32_t world_handle = frame + 0x110u;
-    static const char kWorld[] = "Albion";
-    for (uint32_t i = 0; i < sizeof(kWorld); ++i) {
-      base[world_text + i] = static_cast<uint8_t>(kWorld[i]);
-    }
-    StoreGuestU32(base, world_handle, 0u);
-
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = world_handle;
-    ctx.r4.u32 = world_text;
-    ctx.r5.u32 = 0xFFFFFFFFu;  // NUL-terminated, as the event constructor is handed it
-    if (SafeInvokeGuestCall(rex_lhCharString_CtorFromCStr, ctx, base)) {
-      ctx = saved;
-      ctx.r1.u32 = frame;
-      ctx.r3.u32 = inner;
-      ctx.r4.u32 = world_handle;
-      ctx.r5.u32 = level;
-      if (SafeInvokeGuestCall(rex_lhWorld_ComputeWorldLevelFnv1Key, ctx, base)) {
-        region.level_key = ctx.r3.u32;
-      }
-
-      ctx = saved;
-      ctx.r1.u32 = frame;
-      ctx.r3.u32 = world_handle;
-      SafeInvokeGuestCall(rex_lhCharString_Dtor, ctx, base);
-
-      ctx = saved;
-      ctx.r1.u32 = frame;
-      ctx.r3.u32 = inner;
-      ctx.r4.u32 = region.level_key;
-      if (SafeInvokeGuestCall(rex_lhWorld_LookupScenarioNameByLevelKey, ctx, base)) {
-        // `rex_lhWorld_LookupScenarioNameByLevelKey` (`0x8231E258`) returns the `LHString*`
-        // handle slot address directly (`v7 + 4` in `World+88`, or `&dword_834A5E78`).
-        // Do NOT dereference `scenario_slot` before passing it to `ReadGuestLhString`.
-        const uint32_t scenario_slot = ctx.r3.u32;
-        std::snprintf(region.scenario, sizeof(region.scenario), "%s",
-                      plausible(scenario_slot) ? ReadGuestLhString(base, scenario_slot).c_str()
-                                               : "");
-      }
-      ctx = saved;
-    }
-  }
-
-  PublishWorldMapRegion(region);
-  s_last_world_map_region = wanted;
-}
-
-/// ONE JOB'S DISTANCE AND TRAVEL TIME — the world map's job page.
-///
-/// The two providers are the region page's own, and they take an `LHString*`. The quest's
-/// `ObjectiveLevel` is INLINE on the quest object at `+132`, so `quest+132` is already the
-/// handle address — no extra hop, unlike the region walk where the level had to be found under
-/// the region record.
-///
-/// `sub_823C8BE0`'s third argument is **0** here where the region page passes 1
-/// (`sub_829B02A0` at 0x829b0310). With 0 and a whole-hour count of zero, `sub_823C8CE0`
-/// appends nothing at all — so a job less than an hour away shows an empty travel time. That is
-/// the shipped behaviour and is kept rather than "corrected" into "0 hours".
-void SampleQuestTravel(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kWorldMapScreenId = 23u;
-  constexpr uint32_t kQuestLogComponent = 102u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  static uint32_t s_last_quest = ~0u;
-  uint32_t owner = 0;
-  uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id) || screen_id != kWorldMapScreenId) {
-    s_last_quest = ~0u;
-    return;
-  }
-
-  const uint32_t wanted = RequestedQuestTravel();
-  if (wanted == s_last_quest) {
-    return;
-  }
-  QuestTravel journey;
-  journey.record = wanted;
-  if (wanted == 0u) {
-    PublishQuestTravel(journey);
-    return;
-  }
-
-  // A refused ask names its gate, once per requested record — a blank journey block on the
-  // jobs page cannot otherwise say which premise failed.
-  static uint32_t reported = 0u;
-  const auto refuse = [&](const char* gate, uint32_t detail) {
-    if (reported != wanted) {
-      reported = wanted;
-      REXLOG_INFO("Refii guest-tick pump: quest travel 0x{:08X} refused at {} (0x{:08X})",
-                  wanted, gate, detail);
-    }
-    PublishQuestTravel(journey);
-  };
-
-  const uint32_t hero = HeroEntity(base);
-  const uint32_t log = HeroComponent(base, hero, kQuestLogComponent);
-  const uint32_t begin = plausible(log) ? LoadGuestU32(base, log + 0x10u) : 0u;
-  const uint32_t end = plausible(log) ? LoadGuestU32(base, log + 0x14u) : 0u;
-  if (!plausible(begin) || end <= begin || ((end - begin) % 12u) != 0u ||
-      (end - begin) > 0x2000u) {
-    refuse(hero == 0u ? "hero" : log == 0u ? "component 102" : "log vector", log);
-    return;
-  }
-
-  uint32_t quest = 0;
-  for (uint32_t at = begin; at < end; at += 12u) {
-    const uint32_t candidate = LoadGuestU32(base, at + 4u);
-    if (plausible(candidate) && LoadGuestU32(base, candidate + 4u) == wanted) {
-      quest = candidate;
-      break;
-    }
-  }
-
-  if (quest == 0u) {
-    refuse("record match", (end - begin) / 12u);
-    return;
-  }
-
-  // The level handle is inline; an unset one is an empty string, not a failure.
-  const uint32_t level = quest + 132u;
-  if (LoadGuestU32(base, level) == 0u) {
-    refuse("objective level", quest);
-    return;
-  }
-
-  const uint32_t sp = ctx.r1.u32;
-  const uint32_t frame = (sp - 0x200u) & ~0xFu;
-  const uint32_t out = frame + 0x20u;
-  const PPCContext saved = ctx;
-
-  const auto provider = [&](void (*call)(PPCContext&, uint8_t*), char* into, std::size_t cap,
-                            uint32_t r5) {
-    into[0] = '\0';
-    StoreGuestU32(base, out, 0u);
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = out;
-    ctx.r4.u32 = level;
-    ctx.r5.u32 = r5;
-    if (!SafeInvokeGuestCall(call, ctx, base)) {
-      ctx = saved;
-      return;
-    }
-
-    // WIDE, like every display string the guest builds — see ReadGuestWideString.
-    std::snprintf(into, cap, "%s", ReadGuestWideString(base, out).c_str());
-
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = out;
-    SafeInvokeGuestCall(rex_lhWideString_Dtor, ctx, base);
-    ctx = saved;
-  };
-
-  provider(rex_lhRegionStats_FormatDistanceText, journey.distance, sizeof(journey.distance), 0u);
-  provider(rex_lhRegionStats_FormatTravelTimeText, journey.travel, sizeof(journey.travel), 0u);
-
-  // "Time Remaining", WORDED BY THE GUEST. This one takes a FLOAT in f1 rather than a string
-  // pointer in r4, so it cannot go through `provider` — and it must not be reproduced here:
-  // `GUI_SHARED_X_DAYS` is a printf format string that `sub_82B3F250` fills, so a host-side
-  // `%1` substitution finds no token and leaves the format itself on screen. Below 1.01 days
-  // the guest answers `GUI_SHARED_1_DAY` instead, and it makes that choice too.
-  {
-    const uint32_t bits = LoadGuestU32(base, quest + 44u);
-    float remaining = 0.0f;
-    std::memcpy(&remaining, &bits, sizeof(remaining));
-
-    StoreGuestU32(base, out, 0u);
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = out;
-    ctx.f1.f64 = static_cast<double>(remaining);
-    if (SafeInvokeGuestCall(rex_lhGuiText_FormatDaysRemaining, ctx, base)) {
-      std::snprintf(journey.days, sizeof(journey.days), "%s",
-                    ReadGuestWideString(base, out).c_str());
-      ctx = saved;
-      ctx.r1.u32 = frame;
-      ctx.r3.u32 = out;
-      SafeInvokeGuestCall(rex_lhWideString_Dtor, ctx, base);
-    } else {
-      journey.days[0] = '\0';
-    }
-    ctx = saved;
-  }
-
-  // THE REGION IS A LOOKUP, NOT A FIELD. The job page's own filler `sub_829AFE58` asks the
-  // region container which region owns the objective level:
-  //
-  //     v23 = sub_82518490(*(*(*(*(*(*(dword_83496AB8 + 12) + 88) + 4) + 8) + 4) + 12),
-  //                        v10 + 132);
-  //     sub_821F0240(&v35, v23);      // *dst = *src -> v23 is the region OBJECT
-  //     sub_82425F40(v22, &v35);      // set-by-TAG, so the tag is what crosses
-  //
-  // `sub_82518490` walks the container in pairs of 8 (`v3 += 2`) testing each entry with
-  // `sub_82516E48(entry, levelName)` and returns the matching region, or the empty-string
-  // singleton `dword_834A5E78` when nothing owns the level. The tag is the region object's
-  // word 0 — the same shape `ReadGuestLhString` already reads for the region page's name,
-  // and the same BORROW: the filler takes its own reference with `sub_821F0240` and releases
-  // that; reading through without one owes nothing.
-  //
-  // `root+12 -> +88 -> +4` is the prefix the sales list and the game clock already walk, so
-  // only the last three hops are new.
-  uint32_t manager = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  for (const uint32_t hop : {12u, 88u, 4u, 8u, 4u, 12u}) {
-    manager = plausible(manager) ? LoadGuestU32(base, manager + hop) : 0u;
-  }
-
-  if (plausible(manager)) {
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = manager;
-    ctx.r4.u32 = level;
-    if (SafeInvokeGuestCall(rex_lhRegionManager_FindRegionOwningLevel, ctx, base)) {
-      const uint32_t region = ctx.r3.u32;
-      // NARROW. The filler releases it with `sub_82214DD8`, not the wide destructor.
-      std::snprintf(journey.region, sizeof(journey.region), "%s",
-                    ReadGuestLhString(base, region).c_str());
-    } else {
-      journey.region[0] = '\0';
-    }
-    ctx = saved;
-  }
-
-  // THE A-BUTTON PROMPT IS A DECISION, NOT A STRING. `sub_824708D8` picks between three tags
-  // and a hidden button, and every input is guest travel state — whether a fast-travel marker
-  // resolves, whether a trail is already running, whether the world has a trail destination at
-  // all. Those are walks over the region and trail managers; reproducing them here would be
-  // emulation. The pump calls the guest's own predicates and applies the guest's own tree:
-  //
-  //     if ( sub_824707E8(quest+132, quest+144) )                       // travel is offered
-  //       (!Primary || sub_82470F80()) && (sub_82471438() || !differs)  -> TRAIL_AND_TRAVEL
-  //                                                           else     -> TRAVEL
-  //     else
-  //       Primary && !sub_82470F80()                                    -> hidden
-  //       !sub_82471438() && differs                                    -> hidden
-  //                                                           else     -> TRAIL
-  //
-  // `differs` compares `quest+132` against the current level at `E+36 -> +4 -> +172`, off the
-  // same object the region container hangs from.
-  //
-  // IT IS `operator!=`, NOT `operator==`. `sub_82B3DE48` computes equality and then RETURNS ITS
-  // NEGATION — `clrlwi/cntlzw/extrwi` yields bit 5 of the leading-zero count, which is 1 exactly
-  // when the equality test failed, and IDA names the symbol
-  // `LHString::CCharString::operator!=`. Reading it as `==` inverts both branches below.
-  const auto call_bool = [&](void (*fn)(PPCContext&, uint8_t*), uint32_t r3, uint32_t r4) {
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    ctx.r4.u32 = r4;
-    bool answer = false;
-    if (SafeInvokeGuestCall(fn, ctx, base)) {
-      answer = (ctx.r3.u32 & 0xFFu) != 0u;
-    }
-    ctx = saved;
-    return answer;
-  };
-
-  uint32_t travel_system = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  for (const uint32_t hop : {12u, 88u, 4u, 8u, 4u}) {
-    travel_system = plausible(travel_system) ? LoadGuestU32(base, travel_system + hop) : 0u;
-  }
-
-  uint32_t current_level = travel_system;
-  for (const uint32_t hop : {36u, 4u}) {
-    current_level = plausible(current_level) ? LoadGuestU32(base, current_level + hop) : 0u;
-  }
-  current_level = plausible(current_level) ? current_level + 172u : 0u;
-
-  if (plausible(current_level)) {
-    const bool travels = call_bool(rex_lhWorldMap_CanFastTravelTo, level, quest + 144u);
-    const bool primary = LoadGuestU8(base, quest + 20u) != 0u;
-    const bool trailing = call_bool(rex_lhQuestTrail_IsTrailActive, 0u, 0u);
-    const bool no_destination = call_bool(rex_lhQuestTrail_HasNoDestination, 0u, 0u);
-    // BOTH ARGUMENTS ARE HANDLE ADDRESSES. In `sub_824708D8` the `+ 172` sits OUTSIDE the
-    // last dereference, so the comparison takes `G + 172` itself — the same shape as
-    // `quest + 132` beside it. `sub_824707E8` reads the value there and compares it against
-    // `*(quest + 132)`, which is the same test one level down.
-    //
-    // The result is "these are DIFFERENT", not "these are the same" — see above.
-    const bool differs = call_bool(rex_lhCharString_OperatorNotEqual, level, current_level);
-
-    const char* tag = nullptr;
-    if (travels) {
-      tag = (!primary || trailing) && (no_destination || !differs)
-                ? "GUI_SCREEN_WORLD_MAP_MISC_TRAIL_AND_TRAVEL"
-                : "GUI_SCREEN_WORLD_MAP_MISC_TRAVEL";
-    } else if (!(primary && !trailing) && !(!no_destination && differs)) {
-      tag = "GUI_SCREEN_WORLD_MAP_MISC_TRAIL";
-    }
-
-    if (tag != nullptr) {
-      std::snprintf(journey.prompt, sizeof(journey.prompt), "%s", tag);
-    }
-  }
-
-  journey.known = true;
-  if (reported != wanted) {
-    reported = wanted;
-    REXLOG_INFO("Refii guest-tick pump: quest travel 0x{:08X} answered — distance '{}', days "
-                "'{}', region '{}'", wanted, journey.distance, journey.days, journey.region);
-  }
-  PublishQuestTravel(journey);
-  s_last_quest = wanted;
-}
-
-/// ONE SHOP ROW'S ASKING PRICE — screen 22.
-///
-/// The item book shows an item's WORTH; a shop shows what it charges, and the two are different
-/// numbers. `sub_82992F90` is the guest's own price display and states the whole contract:
-///
-///     screen 22 -> **(screen + 404)      the shopkeeper ENTITY, two dereferences
-///     entity + 144 & 0x40                live
-///     component 27                       CECShopkeeper, looked up every time
-///     sell ? sub_828727B8 : sub_82872910 the price
-///
-/// Both weight a base price by the shopkeeper's `CECOpinionReaction` axes and the shop's
-/// wealth (buy multiplies where sell divides), so there is no ratio to reproduce here — the
-/// number is asked for.
-///
-/// The row is named by TICKET, resolved as the guest's own `sub_826AFF48` resolves it. A stale
-/// ticket is the ordinary case for a list repopulated since the row was drawn, and answers
-/// nothing rather than a wrong price.
-void SampleShopPrice(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kShopScreenId = 22u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  static uint32_t s_last_screen = 0u;
-  static uint32_t s_last_ticket = 0u;
-  static bool s_last_sell = false;
-
-  uint32_t owner_screen = 0;
-  uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner_screen, &screen_id) || screen_id != kShopScreenId) {
-    s_last_screen = 0u;
-    s_last_ticket = 0u;
-    return;
-  }
-
-  bool sell = false;
-  const uint32_t ticket = RequestedShopPrice(&sell);
-
-  ShopPrice answer;
-  answer.ticket = ticket;
-  if (ticket == 0u) {
-    if (s_last_ticket != 0u) {
-      s_last_ticket = 0u;
-      PublishShopPrice(answer);
-    }
-    return;
-  }
-
-  const uint32_t screen = ScreenObjectRO(base, kShopScreenId);
-  if (screen == s_last_screen && ticket == s_last_ticket && sell == s_last_sell) {
-    return;
-  }
-
-  const uint32_t holder = plausible(screen) ? LoadGuestU32(base, screen + 404u) : 0u;
-  const uint32_t shopkeeper = plausible(holder) ? LoadGuestU32(base, holder) : 0u;
-  if (!plausible(shopkeeper) || (LoadGuestU8(base, shopkeeper + 144u) & 0x40u) == 0u) {
-    s_last_ticket = 0u;
-    PublishShopPrice(answer);
-    return;
-  }
-
-  const uint32_t shop_component = HeroComponent(base, shopkeeper, 27u);
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t owner = plausible(root) ? LoadGuestU32(base, root + 28u) : 0u;
-  const uint32_t registry = plausible(owner) ? LoadGuestU32(base, owner + 60u) : 0u;
-  if (shop_component == 0u || !plausible(registry)) {
-    s_last_ticket = 0u;
-    PublishShopPrice(answer);
-    return;
-  }
-
-  PPCFunc* lookup = FindGuestFunction(refii::guest::Address(0x82880BC0u));
-  PPCFunc* price = FindGuestFunction(sell ? refii::guest::Address(0x828727B8u) : refii::guest::Address(0x82872910u));
-  if (lookup == nullptr || price == nullptr) {
-    s_last_ticket = 0u;
-    PublishShopPrice(answer);
-    return;
-  }
-
-  const PPCContext saved = ctx;
-  const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
-  const uint32_t item = frame + 0x20u;
-  for (uint32_t word = 0; word < 4u; ++word) {
-    StoreGuestU32(base, item + (word * 4u), 0u);
-  }
-
-  ctx = saved;
-  ctx.r1.u32 = frame;
-  ctx.r3.u32 = registry + 4u;
-  ctx.r4.u32 = ticket;
-  ctx.r5.u32 = item;
-  const bool found = SafeInvokeGuestCall(lookup, ctx, base) && (ctx.r3.u32 & 0xFFu) != 0u;
-  ctx = saved;
-
-  const uint32_t object = found ? LoadGuestU32(base, item) : 0u;
-  if (!plausible(object)) {
-    s_last_ticket = 0u;
-    PublishShopPrice(answer);
-    return;
-  }
-
-  // The item's record, as the price itself reads it: `sub_8296B310` resolves
-  // `sub_821B24F8(*holder + 4)` — a lazy `{hash, cache}` ref whose first word is the hash.
-  answer.record = LoadGuestU32(base, object + 4u);
-
-  ctx = saved;
-  ctx.r1.u32 = frame;
-  ctx.r3.u32 = shop_component;
-  ctx.r4.u32 = item;
-  if (!SafeInvokeGuestCall(price, ctx, base)) {
-    ctx = saved;
-    s_last_ticket = 0u;
-    PublishShopPrice(answer);
-    return;
-  }
-  answer.price = static_cast<int32_t>(ctx.r3.u32);
-  ctx = saved;
-
-  answer.known = true;
-  s_last_screen = screen;
-  s_last_ticket = ticket;
-  s_last_sell = sell;
-  PublishShopPrice(answer);
-}
-
-/// SCREEN 28'S ONE BUILDING — the real estate page's data, called rather than reproduced.
-///
-/// The screen's left column is a list of COMMANDS, not of properties: one building, resolved
-/// when the screen opens, no selection-change event. So this samples a single record while the
-/// screen stands and the host draws both pages off it.
-///
-/// The chain is the shipped filler's own (`sub_82998FB0`, verified instruction by instruction
-/// rather than taken on report):
-///
-///     lwz r10, 0x34(r11) ; extrwi r9, r10, 1,17   -> hero-object component 142
-///     bl  sub_8229EE78                            -> the building ENTITY
-///     lwz r11, 0x2C(r29) ; extrwi r10, r11, 1,28  -> its component 67, the CECBuilding
-///
-/// (`entity+0x34` with bit 14 is id 128+14 = 142; `BE+0x2C` with bit 3 is 64+3 = 67 — the same
-/// presence bitmap `HeroComponent` already implements.) Neither filler reads `screen+164` or
-/// `screen+168`: both re-derive from globals every call, and the ctor only zeroes those fields.
-///
-/// EVERY NUMBER IS THE GUEST'S ANSWER. Value, economy, income, the sale floor, the purchase
-/// price and the three not-owned deltas each walk something we have no business reproducing —
-/// a prosperity term off a world component, a GDB adjustment array matched against the
-/// building-type mask, an occupant-opinion term weighted over five personality axes. The host
-/// gets the numbers and owns the presentation.
-/// The page's numbers for one building entity, asked of `hero`'s ownership list: screen 28's
-/// building, or a property the world map's cursor is on (SamplePropertyEstate). False when the
-/// entity carries no CECBuilding.
-bool FillRealEstate(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t building_entity,
-                    RealEstate& estate) {
-  constexpr uint32_t kPropertiesComponent = 69u;   // the hero's ownership list
-  constexpr uint32_t kBuildingComponent = 67u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  // Claimed low so a callee's frame cannot land on an out-parameter it is handed.
-  const uint32_t sp = ctx.r1.u32;
-  const uint32_t frame = (sp - 0x200u) & ~0xFu;
-  const uint32_t out = frame + 0x20u;
-  const PPCContext saved = ctx;
-
-  const auto call = [&](PPCFunc* fn, uint32_t r3, uint32_t r4) -> uint32_t {
-    if (fn == nullptr) {
-      return 0u;
-    }
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    ctx.r4.u32 = r4;
-    const uint32_t result = SafeInvokeGuestCall(fn, ctx, base) ? ctx.r3.u32 : 0u;
-    ctx = saved;
-    return result;
-  };
-
-  const uint32_t building = HeroComponent(base, building_entity, kBuildingComponent);
-  if (!plausible(building)) {
-    return false;
-  }
-
-  const uint32_t properties = HeroComponent(base, hero, kPropertiesComponent);
-
-  estate.known = true;
-  estate.type_mask = LoadGuestU32(base, building + 28u);
-
-  // Both walk the ownership list at `properties+28` comparing the 64-bit entity id at
-  // `BE+20`/`BE+24`, taking and releasing a reference per node — called, not reproduced,
-  // because reproducing it would mean touching those refcounts by hand.
-  estate.owned = call(FindGuestFunction(refii::guest::Address(0x828D14E8u)), properties, building_entity) != 0u;
-  estate.has_tenant = call(FindGuestFunction(refii::guest::Address(0x828D2800u)), properties, building_entity) != 0u;
-
-  estate.value = static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282AEB0u)), building, 0u));
-  estate.economy = static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282C1C0u)), building, 0u));
-  estate.income = static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282C110u)), building, 0u));
-
-  const int32_t floor_price =
-      static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282BCA0u)), building, 0u));
-  estate.sale_price = estate.owned
-      ? floor_price
-      : static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282BA48u)), building, 0u));
-  estate.selling_fees = floor_price - estate.value;
-
-  estate.not_vacant = static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282C470u)), building, 0u));
-  estate.owner_killed = static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282C870u)), building, 0u));
-  estate.hero_opinion = static_cast<int32_t>(call(FindGuestFunction(refii::guest::Address(0x8282C610u)), building, 0u));
-
-  // DECORATION HAS NO FUNCTION — the filler computes it inline at 0x82999804 as the furniture
-  // value scaled by the building's decoration multiplier, so this is the one number the host
-  // side has to do itself.
-  {
-    const int32_t furniture = static_cast<int32_t>(LoadGuestU32(base, building + 44u));
-    const uint32_t bits = LoadGuestU32(base, building + 116u);
-    float multiplier = 0.0f;
-    std::memcpy(&multiplier, &bits, sizeof(multiplier));
-    estate.decoration = static_cast<int32_t>(static_cast<float>(furniture) * multiplier);
-  }
-
-  // The GDB record the page's text hangs off. `sub_821DA3B0` fills a `{hash, cachedPtr}` pair;
-  // only the hash crosses, and the host resolves BuildingName, BuildingAddress,
-  // BuildingAnecdotes, BasicSalePrice and CanSellOncePurchased from its own GDB.
-  StoreGuestU32(base, out, 0u);
-  StoreGuestU32(base, out + 4u, 0u);
-  call(FindGuestFunction(refii::guest::Address(0x821DA3B0u)), out, building);
-  estate.record = LoadGuestU32(base, out);
-
-  // The bonuses hang off a DIFFERENT record. `sub_82917F60` runs the same `sub_821DA3B0`
-  // indirection over component 184 and reads its `Bonuses` array, so the building's own record
-  // does not carry them; both hashes have to cross.
-  {
-    constexpr uint32_t kBonusComponent = 184u;
-    const uint32_t bonuses = HeroComponent(base, building_entity, kBonusComponent);
-    if (plausible(bonuses)) {
-      StoreGuestU32(base, out, 0u);
-      StoreGuestU32(base, out + 4u, 0u);
-      call(FindGuestFunction(refii::guest::Address(0x821DA3B0u)), out, bonuses);
-      estate.bonuses_record = LoadGuestU32(base, out);
-    }
-  }
-
-  // WHOEVER IS IN IT, on the guest's own three branches (`sub_82998FB0`, 0x8299959c on):
-  //   hero owns it, rented out  -> the TENANT, `sub_8282D5D8`, else GUI_..._TENANT_OTHER;
-  //   hero owns it, not rented  -> the hero's TITLE (below), never a creature name;
-  //   hero does not own it      -> the owner, `sub_8282D410`, else GUI_..._OWNER_OTHER.
-  // `sub_8282D410` answers the HERO for a hero-owned building, and `sub_823C8510` cannot name
-  // the hero (it carries no component 20). `sub_823C8510` takes the entity in r4 — a lost
-  // argument in the decompile, explicit in the filler's own `mr r4, r3` — and answers a WIDE
-  // string.
-  {
-    const uint32_t occupant = estate.has_tenant
-        ? call(FindGuestFunction(refii::guest::Address(0x8282D5D8u)), building, 0u)
-        : estate.owned ? 0u
-                       : call(FindGuestFunction(refii::guest::Address(0x8282D410u)), building, 0u);
-    if (plausible(occupant)) {
-      StoreGuestU32(base, out, 0u);
-      call(FindGuestFunction(refii::guest::Address(0x823C8510u)), out, occupant);
-      std::snprintf(estate.occupant, sizeof(estate.occupant), "%s",
-                    ReadGuestWideString(base, out).c_str());
-      ctx = saved;
-      ctx.r1.u32 = frame;
-      ctx.r3.u32 = out;
-      SafeInvokeGuestCall(rex_lhWideString_Dtor, ctx, base);
-      ctx = saved;
-    }
-  }
-
-  // The hero's current title record — `*(comp57+92)`, the hash half of the lazy GDB ref
-  // `sub_824D8A10` resolves; the host walks `HeroTitleComponent.TextTag` from its own GDB.
-  {
-    constexpr uint32_t kTitleComponent = 57u;
-    const uint32_t titles = HeroComponent(base, hero, kTitleComponent);
-    if (plausible(titles)) {
-      estate.title_record = LoadGuestU32(base, titles + 92u);
-    }
-  }
-
-  return true;
-}
-
-void SampleRealEstate(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kRealEstateScreenId = 28u;
-  constexpr uint32_t kSiteComponent = 77u;         // the "what am I standing at" component
-  constexpr uint32_t kBuildingHandleComponent = 142u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  uint32_t owner_screen = 0;
-  uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner_screen, &screen_id) ||
-      screen_id != kRealEstateScreenId) {
-    return;
-  }
-
-  RealEstate estate;
-
-  const uint32_t hero = HeroEntity(base);
-  const uint32_t site = HeroComponent(base, hero, kSiteComponent);
-  if (!plausible(site)) {
-    PublishRealEstate(estate);
-    return;
-  }
-
-  // Claimed low so a callee's frame cannot land on an out-parameter it is handed.
-  const uint32_t sp = ctx.r1.u32;
-  const uint32_t frame = (sp - 0x200u) & ~0xFu;
-  const PPCContext saved = ctx;
-
-  const auto call = [&](PPCFunc* fn, uint32_t r3, uint32_t r4) -> uint32_t {
-    if (fn == nullptr) {
-      return 0u;
-    }
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    ctx.r4.u32 = r4;
-    fn(ctx, base);
-    const uint32_t result = ctx.r3.u32;
-    ctx = saved;
-    return result;
-  };
-
-  // `comp77->vtbl[0x44]()` — the site's own "which entity is this" accessor. Indirect because
-  // the concrete class is chosen at runtime; the slot is not.
-  const uint32_t site_vtable = LoadGuestU32(base, site);
-  const uint32_t accessor = plausible(site_vtable) ? LoadGuestU32(base, site_vtable + 0x44u) : 0u;
-  const uint32_t entity = call(FindGuestFunction(accessor), site, 0u);
-  if (!plausible(entity) || (LoadGuestU8(base, entity + 0x90u) & 0x40u) == 0u) {
-    PublishRealEstate(estate);
-    return;
-  }
-
-  const uint32_t handle = HeroComponent(base, entity, kBuildingHandleComponent);
-  const uint32_t building_entity = call(FindGuestFunction(refii::guest::Address(0x8229EE78u)), handle, 0u);
-  FillRealEstate(ctx, base, hero, building_entity, estate);
-  PublishRealEstate(estate);
-}
-
-/// THE UPGRADE-FURNITURE PIECE — see `Furniture`. Sampled while screen 26 stands: the targeted
-/// entity through hero component 77's `vtbl[0x44]` (as `SampleRealEstate`), its component 68,
-/// and the building multiplier by plain reads behind the one handle call `sub_8229EE78`.
-void SampleFurniture(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kFurnitureScreenId = 26u;
-  constexpr uint32_t kSiteComponent = 77u;
-  constexpr uint32_t kFurnitureComponent = 68u;
-  constexpr uint32_t kOwnerHandleComponent = 64u;
-  constexpr uint32_t kBuildingComponent = 67u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  uint32_t owner_screen = 0;
-  uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner_screen, &screen_id) || screen_id != kFurnitureScreenId) {
-    return;
-  }
-
-  Furniture furniture;
-  const uint32_t hero = HeroEntity(base);
-  const uint32_t site = HeroComponent(base, hero, kSiteComponent);
-  if (!plausible(site)) {
-    PublishFurniture(furniture);
-    return;
-  }
-
-  const uint32_t sp = ctx.r1.u32;
-  const uint32_t frame = (sp - 0x200u) & ~0xFu;
-  const PPCContext saved = ctx;
-  const auto call = [&](PPCFunc* fn, uint32_t r3) -> uint32_t {
-    if (fn == nullptr) {
-      return 0u;
-    }
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    fn(ctx, base);
-    const uint32_t result = ctx.r3.u32;
-    ctx = saved;
-    return result;
-  };
-
-  const uint32_t site_vtable = LoadGuestU32(base, site);
-  const uint32_t accessor = plausible(site_vtable) ? LoadGuestU32(base, site_vtable + 0x44u) : 0u;
-  const uint32_t entity = call(FindGuestFunction(accessor), site);
-  const uint32_t piece = plausible(entity) ? HeroComponent(base, entity, kFurnitureComponent) : 0u;
-  if (!plausible(piece)) {
-    PublishFurniture(furniture);
-    return;
-  }
-
-  furniture.known = true;
-  furniture.gate = LoadGuestU8(base, piece + 12u) != 0u;
-  furniture.installed = static_cast<int32_t>(LoadGuestU32(base, piece + 16u));
-  furniture.kind = static_cast<int32_t>(LoadGuestU32(base, piece + 20u));
-  furniture.type = static_cast<int32_t>(LoadGuestU32(base, piece + 44u));
-  const uint32_t values = LoadGuestU32(base, piece + 28u);
-  const uint32_t values_end = LoadGuestU32(base, piece + 32u);
-  if (plausible(values) && values_end >= values && (values_end - values) <= 0x100u) {
-    const uint32_t count = (values_end - values) / 4u;
-    furniture.count = static_cast<int32_t>(count);
-    for (uint32_t i = 0; i < count && i < 8u; ++i) {
-      furniture.values[i] = static_cast<int32_t>(LoadGuestU32(base, values + i * 4u));
-    }
-  }
-
-  // `sub_825CC900`: the piece's owner (+4) → component 64 → `sub_8229EE78` → component 67 +116.
-  const uint32_t owner = LoadGuestU32(base, piece + 4u);
-  const uint32_t handle = plausible(owner) ? HeroComponent(base, owner, kOwnerHandleComponent) : 0u;
-  const uint32_t building =
-      plausible(handle) ? call(FindGuestFunction(refii::guest::Address(0x8229EE78u)), handle) : 0u;
-  if (plausible(building) && (LoadGuestU8(base, building + 0x90u) & 0x40u) != 0u) {
-    const uint32_t record = HeroComponent(base, building, kBuildingComponent);
-    if (plausible(record)) {
-      const uint32_t bits = LoadGuestU32(base, record + 116u);
-      std::memcpy(&furniture.multiplier, &bits, sizeof(float));
-    }
-  }
-
-  PublishFurniture(furniture);
-}
-
-/// THE SHOP'S FRONT PAGE — see `ShopFront`. The writer `sub_82991800` runs once at the screen's
-/// open; this samples the same helpers while screen 22 stands, so the host composes the page
-/// from the guest's answers rather than reading the page the writer filled.
-void SampleShopFront(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kShopScreenId = 22u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  ShopFront front;
-  const uint32_t screen = ScreenObjectRO(base, kShopScreenId);
-  const uint32_t keeper_ref = plausible(screen) ? LoadGuestU32(base, screen + 404u) : 0u;
-  const uint32_t keeper = plausible(keeper_ref) ? LoadGuestU32(base, keeper_ref) : 0u;
-  if (!plausible(keeper) || (LoadGuestU8(base, keeper + 0x90u) & 0x40u) == 0u) {
-    PublishShopFront(front);
-    return;
-  }
-
-  const uint32_t shop = HeroComponent(base, keeper, 27u);
-  if (!plausible(shop)) {
-    PublishShopFront(front);
-    return;
-  }
-
-  const uint32_t sp = ctx.r1.u32;
-  const uint32_t frame = (sp - 0x300u) & ~0xFu;
-  const uint32_t scratch = frame + 0x100u;  // out-parameters, below the callee frames
-  const PPCContext saved = ctx;
-  const auto call = [&](uint32_t tu1, uint32_t r3, uint32_t r4 = 0u, uint32_t r5 = 0u,
-                        uint32_t r6 = 0u, double* f1 = nullptr) -> uint32_t {
-    const uint32_t address = refii::guest::Address(tu1);
-    PPCFunc* fn = FindGuestFunction(address);
-    if (fn == nullptr) {
-      return 0u;
-    }
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    ctx.r4.u32 = r4;
-    ctx.r5.u32 = r5;
-    ctx.r6.u32 = r6;
-    ctx.ctr.u32 = address;
-    fn(ctx, base);
-    const uint32_t result = ctx.r3.u32;
-    if (f1 != nullptr) {
-      *f1 = ctx.f1.f64;
-    }
-    ctx = saved;
-    return result;
-  };
-  const auto narrow = [&](uint32_t tu1, uint32_t arg, char* into, size_t cap) {
-    const uint32_t out = scratch;
-    StoreGuestU32(base, out, 0u);
-    call(tu1, out, arg);
-    std::snprintf(into, cap, "%s", ReadGuestLhString(base, out).c_str());
-    call(0x82214DD8u, out);  // release the narrow handle
-  };
-  const auto store_float = [&](uint32_t at, float value) {
-    uint32_t bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));
-    StoreGuestU32(base, at, bits);
-  };
-  const auto load_float = [&](uint32_t at) {
-    const uint32_t bits = LoadGuestU32(base, at);
-    float value = 0.0f;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-  };
-
-  front.known = true;
-  const uint32_t econ = call(0x82873570u, shop);
-  front.trader = (call(0x828738D8u, shop) & 0xFFu) != 0u;
-  const uint32_t comp26 = HeroComponent(base, keeper, 26u);
-  front.crier = plausible(comp26) && LoadGuestU32(base, comp26 + 156u) == 31u;
-  if (!front.trader) {
-    narrow(0x82873980u, shop, front.name_key, sizeof(front.name_key));
-    narrow(0x82873B48u, shop, front.anecdote_key, sizeof(front.anecdote_key));
-  }
-
-  if (plausible(econ)) {
-    double value = 0.0;
-    call(0x8296FAA0u, econ, 0u, 0u, 0u, &value);
-    front.stars = static_cast<float>(value);
-    call(0x8296C170u, econ, 0u, 0u, 0u, &value);
-    front.wealth = static_cast<float>(value) * load_float(econ + 36u);
-  }
-
-  const uint32_t comp20 = HeroComponent(base, keeper, 20u);
-  if (plausible(comp20)) {
-    const uint32_t out = scratch;
-    StoreGuestU32(base, out, 0u);
-    call(0x823A8148u, out, comp20);
-    std::snprintf(front.keeper_name, sizeof(front.keeper_name), "%s",
-                  ReadStatedWideLhString(base, out).c_str());
-    call(0x821C67F8u, out);  // release the wide handle
-    front.has_keeper_name = true;
-  }
-
-  // The hero the writer asks about (`sub_8229EE78(sub_821C7CE0(GUI))`, 0x82991e54).
-  const uint32_t player = call(0x821C7CE0u, 0u);
-  const uint32_t hero = plausible(player) ? call(0x8229EE78u, player) : 0u;
-  if (plausible(hero)) {
-    const uint32_t discount = scratch + 0x10u;
-    store_float(discount, 1.0f);
-    front.owner = (call(0x82873D20u, shop, hero, discount) & 0xFFu) != 0u;
-    if (front.owner) {
-      front.owner_discount = load_float(discount);
-      const uint32_t comp57 = HeroComponent(base, hero, 57u);
-      if (plausible(comp57)) {
-        narrow(0x824D8A10u, comp57, front.title_key, sizeof(front.title_key));
-      }
-    }
-  }
-
-  if (!front.owner) {
-    const uint32_t a = scratch + 0x20u, b = scratch + 0x24u, c = scratch + 0x28u;
-    store_float(a, 1.0f);
-    store_float(b, 1.0f);
-    store_float(c, 1.0f);
-    call(0x82873F18u, shop, a, b, c);
-    front.love = load_float(a);
-    front.hate = load_float(b);
-    front.fear = load_float(c);
-    front.special = load_float(shop + 12u);
-  }
-
-  if (plausible(econ)) {
-    const uint32_t factor = scratch + 0x30u, days = scratch + 0x34u;
-    store_float(factor, 1.0f);
-    StoreGuestU32(base, days, 0xFFFFFFFFu);
-    front.sale_known = (call(0x8296FEF8u, econ, factor, days) & 0xFFu) != 0u;
-    front.sale_factor = load_float(factor);
-    front.sale_days = static_cast<int32_t>(LoadGuestU32(base, days));
-  }
-
-  PublishShopFront(front);
-}
-
 /// THE CO-OP SCREEN — see `CoopScreen`. Sampled every tick the screen object exists (the
 /// screen is cached by id, so the host uses the sample only while its book stands). One guest
 /// call: the sign-in import the buttons writer itself makes (`sub_82439988` 0x824399ec).
@@ -7806,7 +6985,7 @@ void SampleCoopScreen(PPCContext& ctx, uint8_t* base) {
   constexpr uint32_t kCoopScreenId = 24u;
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
 
-  const uint32_t screen = ScreenObjectRO(base, kCoopScreenId);
+  const uint32_t screen = InGameScreenHandler(ctx, base, kCoopScreenId);
   CoopScreen coop;
   const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
   const uint32_t game = plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
@@ -7817,11 +6996,7 @@ void SampleCoopScreen(PPCContext& ctx, uint8_t* base) {
 
   coop.known = true;
   coop.session = static_cast<int32_t>(LoadGuestU32(base, game + 284u));
-  const uint32_t net = LoadGuestU32(base, game + 0x8Cu);
-  coop.online_client = plausible(net) && LoadGuestU8(base, net + 0x34u) != 0u &&
-                       LoadGuestU8(base, net + 0x36u) != 0u;
-  coop.accepted_left = LoadGuestU8(base, screen + 48u) != 0u;
-  coop.accepted_right = LoadGuestU8(base, screen + 160u) != 0u;
+  coop.online_client = RefiiCoopIsJoiner(base) != 0;
   coop.peer_ready = LoadGuestU8(base, screen + 296u) != 0u;
   coop.flag297 = LoadGuestU8(base, screen + 297u) != 0u;
   coop.flag298 = LoadGuestU8(base, screen + 298u) != 0u;
@@ -7871,38 +7046,6 @@ void SampleCoopScreen(PPCContext& ctx, uint8_t* base) {
   }
 
   PublishCoopScreen(coop);
-}
-
-/// THE WORLD MAP'S PROPERTY ROW — the same page numbers for the property the cursor is on (the
-/// host names its UID, RequestPropertyEstate). The building is found by UID in the guest's own
-/// map (`refii_household_resolve_uid`); one in a region that is not loaded has no entity, and is
-/// answered as unknown for that UID so the host falls back to the ownership record.
-void SamplePropertyEstate(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kWorldMapScreenId = 23u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  uint32_t owner_screen = 0;
-  uint32_t screen_id = 0;
-  const uint64_t uid = RequestedPropertyEstate();
-  if (uid == 0u || !InGameScreenRoots(base, &owner_screen, &screen_id) ||
-      screen_id != kWorldMapScreenId) {
-    return;
-  }
-
-  // A new row is answered on this tick; the one already answered refreshes every 8th.
-  static uint64_t answered = 0u;
-  static uint32_t ticks = 0u;
-  if (uid == answered && (++ticks % 8u) != 0u) {
-    return;
-  }
-  answered = uid;
-
-  RealEstate estate;
-  const uint32_t building_entity = refii_household_resolve_uid(&ctx, base, uid);
-  if (plausible(building_entity) && (LoadGuestU8(base, building_entity + 0x90u) & 0x40u) != 0u) {
-    FillRealEstate(ctx, base, HeroEntity(base), building_entity, estate);
-  }
-  PublishPropertyEstate(uid, estate);
 }
 
 /// The completed-quest list the logbook's page indexes into.
@@ -8141,127 +7284,44 @@ uint32_t BuildItemDyeLayers(PPCContext& ctx, uint8_t* base, const PPCContext& sa
   return written;
 }
 
-/// Which of the hero's garments are dyed, by the guest's own test, PER ITEM INSTANCE.
-///
-/// `sub_826CAFA8(_, itemRef, slot)` reads only `*itemRef` (the item) and the item's type-2
-/// component through `sub_823A1E18`, so the ref need not be registered. The dye is that
-/// instance's record, so the key is the item's address, not its record hash: two copies of one
-/// record are two entries, each with its own flags and layers. Worn items first (component 15,
-/// +0x10..+0x14, 24-byte records, item at +0), then the inventory (component 13: the list head
-/// at +16, node+0 next, node+8 the item — the walk `sub_824F1C90` makes); a worn item the list
-/// holds too is the same address and is noted once, as worn. Record hash at item+4, category at
-/// item+16; only what the dye list offers is asked about — categories 9..11 and 17..24
-/// (`sub_829B2168`).
-void SampleDyeStates(PPCContext& ctx, uint8_t* base) {
-  uint32_t screen_owner = 0;
-  uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &screen_owner, &screen_id) || (screen_id != 15u && screen_id != 16u)) {
-    return;
-  }
-
-  const uint32_t hero = HeroEntity(base);
-  const uint32_t inventory = hero != 0u ? HeroComponent(base, hero, 13u) : 0u;
-  const uint32_t appearance = hero != 0u ? HeroComponent(base, hero, 15u) : 0u;
+/// THE ONE DYE READ THE LIST KEEPS (the stated exception, user decision 2026-11-27): the guest states no
+/// colour for a garment in a list — only the mannequin entity wears it — so a dyed row's layers are read
+/// for ONE item, the item the stated row was built from (RefiiHostGetItemDyeLayers names it: the
+/// captured row's item, refii_bridge_menu_spawn_row_item), and only while the capture still holds a row of
+/// that item. `sub_826CAFA8(_, &ref, slot)` (disc `sub_825A6F30`) reads only `*ref` and the item's type-2
+/// record (`sub_823A1E18`); the layers are the guest's own builder's (BuildItemDyeLayers).
+void StateRowItemDyeLayers(PPCContext& ctx, uint8_t* base) {
+  const uint32_t item = refii_bridge_wanted_item_dye_layers();
   PPCFunc* is_dyed = FindGuestFunction(refii::guest::Address(0x826CAFA8u));
-  if (inventory == 0u || is_dyed == nullptr) {
-    refii_bridge_note_dye_states(nullptr, 0u);
+  if (item == 0u || is_dyed == nullptr || !LooksLikeGuestPointer(item) || !MenuRowsHoldItem(item)) {
+    refii_bridge_set_item_dye_layers(nullptr, nullptr, nullptr, 0u, nullptr);
     return;
   }
-
+  const uint32_t hero = HeroEntity(base);
+  const uint32_t appearance = hero != 0u ? HeroComponent(base, hero, 15u) : 0u;
   const PPCContext saved = ctx;
   const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
   const uint32_t ref = frame + 0x20u;
-
-  uint32_t words[kDyeStateItems * kDyeStateWords];
-  uint32_t count = 0u;
-
-  // The dyed items' layers, from the guest's own builder (BuildItemDyeLayers), for the menu.
-  // Static: one sampler, one thread, and the buffer is too large for a guest thread's stack.
-  static uint32_t layer_keys[kItemDyeLayerItems];
-  static uint32_t layer_offsets[kItemDyeLayerItems];
-  static uint32_t layer_counts[kItemDyeLayerItems];
-  static uint32_t layer_words[kItemDyeLayerItems * kItemDyeLayerWords];
-  uint32_t layer_items = 0u;
-  uint32_t layer_used = 0u;
-
-  const auto offered = [](uint32_t category) {
-    return (category >= 9u && category <= 11u) || (category >= 17u && category <= 24u);
-  };
-  const auto note = [&](uint32_t item, bool worn) {
-    if (!LooksLikeGuestPointer(item) || count >= static_cast<uint32_t>(kDyeStateItems) ||
-        !offered(LoadGuestU32(base, item + 16u))) {
-      return;
-    }
-    for (uint32_t i = 0u; i < count; ++i) {
-      if (words[i * kDyeStateWords] == item) {
-        return;
-      }
-    }
-    const uint32_t record = LoadGuestU32(base, item + 4u);
-
-    uint32_t flags = worn ? 4u : 0u;
-    for (uint32_t slot = 0u; slot < 2u; ++slot) {
-      StoreGuestU32(base, ref, item);
-      StoreGuestU32(base, ref + 4u, 0u);
-      StoreGuestU32(base, ref + 8u, 0u);
-      StoreGuestU32(base, ref + 12u, 0u);
-      ctx = saved;
-      ctx.r1.u32 = frame;
-      ctx.r3.u32 = 0u;
-      ctx.r4.u32 = ref;
-      ctx.r5.u32 = slot;
-      if (SafeInvokeGuestCall(is_dyed, ctx, base) && (ctx.r3.u32 & 0xFFu) != 0u) {
-        flags |= 1u << slot;
-      }
-    }
+  bool dyed = false;
+  for (uint32_t slot = 0u; slot < 2u && !dyed; ++slot) {
+    StoreGuestU32(base, ref, item);
+    StoreGuestU32(base, ref + 4u, 0u);
+    StoreGuestU32(base, ref + 8u, 0u);
+    StoreGuestU32(base, ref + 12u, 0u);
     ctx = saved;
-
-    words[count * kDyeStateWords] = item;
-    words[count * kDyeStateWords + 1u] = record;
-    words[count * kDyeStateWords + 2u] = flags;
-    ++count;
-
-    if ((flags & 3u) != 0u && layer_items < static_cast<uint32_t>(kItemDyeLayerItems) &&
-        layer_used + static_cast<uint32_t>(kItemDyeLayerWords) <=
-            static_cast<uint32_t>(kItemDyeLayerItems * kItemDyeLayerWords)) {
-      const uint32_t wrote = BuildItemDyeLayers(
-          ctx, base, saved, frame, item, appearance, layer_words + layer_used,
-          static_cast<uint32_t>(kItemDyeLayerWords));
-      if (wrote != 0u) {
-        layer_keys[layer_items] = item;
-        layer_offsets[layer_items] = layer_used;
-        layer_counts[layer_items] = wrote;
-        ++layer_items;
-        layer_used += wrote;
-      }
-    }
-  };
-
-  if (appearance != 0u) {
-    const uint32_t begin = LoadGuestU32(base, appearance + 0x10u);
-    const uint32_t end = LoadGuestU32(base, appearance + 0x14u);
-    if (LooksLikeGuestPointer(begin) && end >= begin && ((end - begin) % 24u) == 0u &&
-        (end - begin) <= 24u * 64u) {
-      for (uint32_t at = begin; at < end; at += 24u) {
-        note(LoadGuestU32(base, at), true);
-      }
-    }
+    ctx.r1.u32 = frame;
+    ctx.r3.u32 = 0u;
+    ctx.r4.u32 = ref;
+    ctx.r5.u32 = slot;
+    dyed = SafeInvokeGuestCall(is_dyed, ctx, base) && (ctx.r3.u32 & 0xFFu) != 0u;
   }
-
-  const uint32_t head = LoadGuestU32(base, inventory + 16u);
-  if (LooksLikeGuestPointer(head)) {
-    uint32_t node = LoadGuestU32(base, head);
-    for (uint32_t steps = 0u; steps < 4096u && node != head && LooksLikeGuestPointer(node);
-         ++steps) {
-      note(LoadGuestU32(base, node + 8u), false);
-      node = LoadGuestU32(base, node);
-    }
-  }
-
   ctx = saved;
-  refii_bridge_note_dye_states(words, count);
-  refii_bridge_set_item_dye_layers(layer_keys, layer_offsets, layer_counts, layer_items,
-                                   layer_words);
+  static uint32_t words[kItemDyeLayerWords];
+  const uint32_t wrote =
+      dyed ? BuildItemDyeLayers(ctx, base, saved, frame, item, appearance, words, static_cast<uint32_t>(kItemDyeLayerWords))
+           : 0u;
+  const uint32_t offset = 0u;
+  refii_bridge_set_item_dye_layers(&item, &offset, &wrote, wrote != 0u ? 1u : 0u, words);
 }
 
 /// Which pause tabs the guest would offer, by calling its own predicate for tabs 2..8.
@@ -8278,9 +7338,8 @@ void SamplePauseTabs(PPCContext& ctx, uint8_t* base) {
   constexpr uint32_t kFirstTab = 2u;
   constexpr uint32_t kLastTab = 8u;
 
-  uint32_t screen_owner = 0;
   uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &screen_owner, &screen_id)) {
+  if (!StatedInGameScreen(&screen_id)) {
     return;
   }
 
@@ -8356,9 +7415,8 @@ void SampleAttractiveness(PPCContext& ctx, uint8_t* base, uint32_t hero, HeroDer
   constexpr uint32_t kAppearanceComponent = 15u;
   constexpr uint32_t kLogbookScreenId = 17u;
 
-  uint32_t owner = 0;
   uint32_t screen_id = 0;
-  if (!InGameScreenRoots(base, &owner, &screen_id) || screen_id != kLogbookScreenId) {
+  if (!StatedInGameScreen(&screen_id) || screen_id != kLogbookScreenId) {
     return;
   }
 
@@ -8433,20 +7491,18 @@ void SampleAttractiveness(PPCContext& ctx, uint8_t* base, uint32_t hero, HeroDer
 }
 
 void SampleLogbookAttractiveness(PPCContext& ctx, uint8_t* base, bool logbook_active) {
-  static uint32_t s_last_screen = 0u;
+  static bool s_sampled_this_visit = false;
   static uint32_t s_last_total_bits = 0u;
   static bool s_last_total_known = false;
 
   if (!logbook_active) {
-    s_last_screen = 0u;
+    s_sampled_this_visit = false;
     return;
   }
 
-  const uint32_t screen = ScreenObjectRO(base, 17u);
   const bool total_known = g_attractiveness_total_known.load(std::memory_order_relaxed);
   const uint32_t total_bits = g_attractiveness_total_bits.load(std::memory_order_relaxed);
-  if (screen != 0u && screen == s_last_screen && total_known == s_last_total_known &&
-      total_bits == s_last_total_bits) {
+  if (s_sampled_this_visit && total_known == s_last_total_known && total_bits == s_last_total_bits) {
     return;
   }
 
@@ -8459,13 +7515,13 @@ void SampleLogbookAttractiveness(PPCContext& ctx, uint8_t* base, bool logbook_ac
   SampleAttractiveness(ctx, base, hero, sampled);
   PublishHeroDerived(sampled);
 
-  s_last_screen = screen;
+  s_sampled_this_visit = true;
   s_last_total_known = total_known;
   s_last_total_bits = total_bits;
 }
 
 /// The hero's inventory, walked on the guest's OWN thread and published for the host
-/// (`RefiiHostGetHeroInventory` serves the snapshot). The walk Godot ran per sourced entry from
+/// (`RefiiHostGetHeroInventoryItems` serves the snapshot). The walk Godot ran per sourced entry from
 /// its own thread read an MS-STL `std::list` the guest was patching: `_Mysize` is bumped before
 /// the links, and an erase frees its node the moment a count reaches zero. Here nothing moves
 /// under the walk. The shape is the bridge's: five words per record — {recordId, count,
@@ -8633,9 +7689,8 @@ void SampleHeroDerived(PPCContext& ctx, uint8_t* base) {
   // opening is invisible. When the logbook is closed, `sampled` already holds the previous
   // attractiveness snapshot from `HeroDerivedSnapshot()` above.
   constexpr uint32_t kLogbookScreenId = 17u;
-  uint32_t screen_owner = 0;
   uint32_t screen_id = 0;
-  if (InGameScreenRoots(base, &screen_owner, &screen_id) && screen_id == kLogbookScreenId) {
+  if (StatedInGameScreen(&screen_id) && screen_id == kLogbookScreenId) {
     SampleAttractiveness(ctx, base, hero, sampled);
   }
 
@@ -8645,36 +7700,6 @@ void SampleHeroDerived(PPCContext& ctx, uint8_t* base) {
 /// Commits a menu row by identity — see kActionMenuEventPrefix.
 bool DispatchMenuEvent(PPCContext& ctx, uint8_t* base, const std::string& name, uint32_t type,
                        uint32_t id) {
-  // The abilities screen's A is armed before it is delivered, because in the guest the arm is
-  // part of the press. `sub_826C2958` (the screen's vtable+24) answers A and Y by writing one
-  // byte and only then firing the event chain:
-  //
-  //     case 36: v4 = 1; goto LABEL_17;      // A — learn
-  //     case 39: v4 = 0;
-  //     LABEL_17: result[198] = v4; result = sub_826D58F0(result);
-  //
-  // and the consumer `sub_826C2D40` branches on that byte: set goes to the purchase
-  // `sub_8246C970`, clear to the discard confirm. Only A is ever pushed by identity — the
-  // discard is `Ability:unlearn:<index>`, called by type — so the byte is set here. The base is
-  // the HANDLER — the object `sub_8236FFC0(owner, screenId)` returns, the same one
-  // DispatchScreenAction calls vtable+24 on — not the screen record or the GUI. The byte is 1
-  // from the constructor (`stb r29, 0xC6(r31)` at `0x826c1fa4`) and only `ScreenAction(39)`
-  // clears it, so writing it is normally a no-op.
-  {
-    uint32_t owner = 0;
-    uint32_t screen_id = 0;
-    if (InGameScreenRoots(base, &owner, &screen_id) && screen_id == 14u) {
-      PPCContext handler_ctx = ctx;
-      handler_ctx.r3.u32 = owner;
-      handler_ctx.r4.u32 = refii::guest::ScreenId(screen_id);
-      rex_lhGuiManager_FindScreenHandler(handler_ctx, base);
-      const uint32_t handler = handler_ctx.r3.u32;
-      if (handler >= 0x10000u && handler < 0xC0000000u) {
-        StoreGuestU8(base, handler + 198u, 1u);
-      }
-    }
-  }
-
   // The screen's own handler, called with the event. The guest's Lua event queue
   // (`guieventqueue.lua`, drained by `sub_82370450`) is cut with the rest of its UI Lua, so a
   // class this build cannot call is reported, not pushed.
@@ -8689,22 +7714,36 @@ bool DispatchMenuEvent(PPCContext& ctx, uint8_t* base, const std::string& name, 
   return true;
 }
 
+/// Answers the pending query box through the guest's own input router.
+///
+/// The CODE is chosen host-side PER BOX ID — `sub_826A7738` answers 46/47 for the saving
+/// boxes while the henchman boxes answer 36/37, the fast-travel confirm is 39, the shop's
+/// equip action 75 — and the router forwards it to the UNDERLYING screen handler's
+/// vtable+28, so every side effect (the save, the purchase, the kick, the close sounds)
+/// runs inside the guest's own handler. Never call the close primitives
+/// (`sub_8236FEC8/FE38`) instead: they only close, skipping those side effects.
+///
+/// Drops when stale: the post is only made while a box is up. Gated on the modal latch being
+/// non-idle — modes 2 (MessageBox), 3 (QueryBox) and 5 (numeric adjuster) all answer through
+/// this router, whose own guard re-checks everything inside.
+///
+/// `player` is the acting player, the router's r5 (`mr r27,r5` 0x8236E470 → `mr r5,r27` 0x8236E5B8
+/// → the handler's vf+28): the guest passes its input object's vf+16 there (0x82404A90).
 bool DispatchQueryAnswer(PPCContext& ctx, uint8_t* base, uint32_t code, bool addressed,
-                         uint32_t modal_id) {
-  const uint32_t kInGameGuiVtable = refii::guest::Address(0x82001610u);
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  if (!plausible(gui) || LoadGuestU32(base, gui) != kInGameGuiVtable) {
+                         uint32_t modal_id, uint32_t player) {
+  // The box that is up, as its opener stated it (display_box_hooks.cpp): the mode and the id.
+  uint32_t mode = 1u;
+  uint32_t stated_id = 0u;
+  const bool up = refii_bridge_stated_pause(&mode, &stated_id, nullptr) != 0u;
+  const uint32_t owner = up ? InGameScreenOwner(base) : 0u;  // the router is called on it
+  if (owner == 0u) {
     REXLOG_INFO("Refii guest-tick pump: QueryAnswer:{} with no in-game GUI — dropped", code);
     return true;
   }
 
-  const uint32_t owner = LoadGuestU32(base, gui + 28u);
-  if (!plausible(owner) ||
-      LoadGuestU32(base, owner + 40u) == 1u) {    // the modal latch is idle — no box
+  if (mode == 1u) {    // the modal latch is idle — no box
     // The gate is the MODE alone: query id 0 is a real box (the shop's tattoo notice), so
-    // "+44 == 0" would drop a live answer. Modes 2 (MessageBox), 3 (QueryBox) and 5 (the
+    // "id == 0" would drop a live answer. Modes 2 (MessageBox), 3 (QueryBox) and 5 (the
     // numeric adjuster) all answer through the same router.
     REXLOG_INFO("Refii guest-tick pump: QueryAnswer:{} with no box pending — dropped", code);
     return true;
@@ -8714,17 +7753,29 @@ bool DispatchQueryAnswer(PPCContext& ctx, uint8_t* base, uint32_t code, bool add
   // time, and every handler re-reads `owner+44` for the id; an answer posted for one box and
   // landing after it closed answered the next one — a save confirm's 46 dismissing its own
   // result box. The surface states the id it drew; a mismatch is dropped, not delivered.
-  if (addressed && LoadGuestU32(base, owner + 44u) != modal_id) {
+  if (addressed && stated_id != modal_id) {
     REXLOG_INFO("Refii guest-tick pump: QueryAnswer:{}@{} — the box up is {} (mode {}), not "
                 "the one answered — dropped",
-                code, modal_id, LoadGuestU32(base, owner + 44u), LoadGuestU32(base, owner + 40u));
+                code, modal_id, stated_id, mode);
+    return true;
+  }
+
+  // 32/33 release the adjuster's increment/decrement. The router hands any code to the screen's
+  // vf+28, which in mode 5 passes it to the widget's input `sub_826B8EB0` (disc `sub_8240CD98`,
+  // e.g. real estate 0x826B2624); its direction gate `sub_828818E8(widget+0x44)` (disc
+  // `sub_82841730`) zeroes the held direction on 32..35 (`stw r9, 0(r31)` 0x82881A8C / disc
+  // 0x828418D4). Without it `*(widget+0x44)` keeps the last press and the hold acceleration
+  // `sub_822CF9A0` fires on every hold clock with nothing held, after the box closed too.
+  if ((code == 32u || code == 33u) && mode != 5u) {
+    REXLOG_INFO("Refii guest-tick pump: QueryAnswer:{} — a release with no adjuster up (mode {}) — dropped", code,
+                mode);
     return true;
   }
 
   const PPCContext saved = ctx;
   ctx.r3.u32 = owner;
   ctx.r4.u32 = code;
-  ctx.r5.u32 = 0u;  // the pad slot; the pause handler replaces it with the query id itself
+  ctx.r5.u32 = player;
 
   rex_lhGuiManager_RouteModalInput(ctx, base);
 
@@ -8911,7 +7962,8 @@ PPC_EXTERN_FUNC(rex_CECExpressionPerformer_StartExpression);
 ///   kind 3  equip the weapon with record `record` from the inventory: the weapon set's own
 ///           EquipWeaponByRecord(comp28, record, 0) — on an online JOINER the pick goes to Godot
 ///           instead (REFII_MOD_HOST_HERO_KIND: CoopHeroKit.SetLocalWeapon), where the kit carries
-///           it to the host, who equips it and replicates the held item back.
+///           it to the host, who equips it and replicates the held item back; true there means
+///           SENT. A joiner refuses player one (the host's hero) before any lookup, with its line.
 ///   kind 4  assign spell type `record` (0..7) to every tier the hero knows (the manager's +156
 ///           known and +196 offered bytes, index 5*spell+tier) through DispatchSpellAssign.
 /// Gated as the quick menu is: the hero alive (+144 & 0x40), the d-pad up (hud+56 → +32), and
@@ -8921,6 +7973,12 @@ PPC_EXTERN_FUNC(rex_CECExpressionPerformer_StartExpression);
 /// is followed by the performer's own end (`sub_82414A50`, GameAction 25's call), the wheel's tap.
 bool PerformQuickslot(PPCContext& ctx, uint8_t* base, uint32_t player, uint32_t kind, uint32_t record, uint32_t flags) {
   if (player < 1 || player > 2 || kind < 1 || kind > 4 || (kind == 4 ? record >= 8 : record == 0)) return false;
+  if (kind == 3 && player == 1u && IsCoopJoiner(base)) {
+    // Before any lookup, so the refusal is said whatever the hero's inventory holds.
+    REXLOG_INFO("Refii guest-tick pump: equip_weapon 0x{:08X} for player 1 refused on a joiner "
+                "(the host's hero is the host's to arm)", record);
+    return false;
+  }
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const uint32_t hero = refii_mod_player_hero(base, player);
   const uint32_t owner = PlayerWithId(base, player);
@@ -8990,10 +8048,22 @@ bool PerformQuickslot(PPCContext& ctx, uint8_t* base, uint32_t player, uint32_t 
       const uint32_t weapons = EntityComponent(base, hero, 28u);
       if (IsCoopJoiner(base)) {
         // The joiner's weapon set is the host's replica: the pick crosses to Godot's CoopHeroKit,
-        // whose kit the host equips from (CoopHeroHeld brings the held item back).
+        // whose kit the host equips from (CoopHeroHeld brings the held item back). The answer is
+        // "sent", not "equipped". Player one is the host's hero, never this machine's to arm.
+        // Player one was refused above, before the lookups.
         char fields[64];
         std::snprintf(fields, sizeof(fields), "player=%u,op='weapon',record='0x%08x'", player, record);
         refii::mods::PostEvent(REFII_MOD_HOST_HERO_KIND, fields);
+        done = true;
+      } else if (player == 2u && hero == CoopPlayerTwoEntity(base)) {
+        // Player two's slots have one writer on this host (CoopArmPlayerTwo), whatever asks.
+        if (HeldItemWithRecord(base, hero, record) == 0u) {
+          std::string report;
+          ctx = saved;
+          const bool drawn = CoopArmPlayerTwo(ctx, base, hero, record, report);
+          REXLOG_INFO("Refii guest-tick pump: quick slot — player two {} weapon 0x{:08X}:{}",
+                      drawn ? "armed with" : "could NOT be armed with", record, report);
+        }
         done = true;
       } else if (plausible(weapons)) {
         if (HeldItemWithRecord(base, hero, record) == 0u) {
@@ -9037,54 +8107,25 @@ bool PerformQuickslot(PPCContext& ctx, uint8_t* base, uint32_t player, uint32_t 
   return done;
 }
 
-/// Whether the in-game GUI is up: the object at `dword_83496B08` carries the in-game vtable.
-bool InGameGuiUp(uint8_t* base) {
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  return gui >= 0x10000u && gui < 0xC0000000u &&
-         LoadGuestU32(base, gui) == refii::guest::Address(0x82001610u);
-}
+enum class DrainPass { kTick, kGui, kInput };
 
-/// THE MODAL LATCH'S INVARIANT, restored where the guest's own close would restore it.
-/// `sub_8236FF58` stores `owner+40 = 1` and `owner+44 = 0` together; `sub_8236E630`
-/// (0x8236e71c) stores both on the screen change a box teardown causes. Godot owns the box
-/// lifecycle, so that screen change never runs, and the id outlived the mode: every handler
-/// (`sub_826C2660` and its siblings), `PauseTabSelect` and `PauseSaving` refuse while `+44`
-/// is non-zero, so the first box of a visit silenced every press after it. Mode idle with an id
-/// set is stale by the guest's own invariant and is cleared; a mode that is not idle is a box
-/// that is up, and is left alone.
-void NormaliseModalLatch(uint8_t* base) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  const uint32_t gui = LoadGuestU32(base, kGuiObject);
-  if (!plausible(gui) || LoadGuestU32(base, gui) != refii::guest::Address(0x82001610u)) {
-    return;
-  }
-  const uint32_t latch = LoadGuestU32(base, gui + 28u);
-  if (!plausible(latch)) {
-    return;
-  }
-  const uint32_t id = LoadGuestU32(base, latch + 44u);
-  if (LoadGuestU32(base, latch + 40u) == 1u && id != 0u) {
-    StoreGuestU32(base, latch + 44u, 0u);
-    REXLOG_INFO("Refii guest-tick pump: modal latch idle with box id {} left behind — cleared, "
-                "as the guest's own close (sub_8236FF58) would have", id);
-  }
-}
+/// Whether the in-game GUI is up: its init stated the screen set (rex_lhGuiScreenSet_ShowRoot)
+/// and its Gameface has not been destroyed since.
+bool InGameGuiUp() { return refii_bridge_stated_pause(nullptr, nullptr, nullptr) != 0u; }
 
-/// One pass over the queue. `ui_pass` false is the tick-delegate pass (the simulation's
-/// actions: inventory, abilities, co-op, the front end); true is the GUI-tick pass inside the
-/// Lua window (IsInGameUiAction). An action for the other pass is put back untouched. An
-/// in-game GUI action posted with no in-game GUI up is dropped here rather than held: held, it
-/// fired the moment the next game came up.
-void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
+/// One pass over the queue. kTick is the tick-delegate pass (the simulation's actions: inventory,
+/// abilities, co-op, the front end); kGui the GUI-tick pass inside the Lua window
+/// (IsInGameUiAction); kInput the game-flow tick's entry, where the guest's input dispatch has just
+/// run (IsInputAction). An action for another pass is put back untouched. An in-game action posted
+/// with no in-game GUI up is dropped here rather than held: held, it fired the moment the next game
+/// came up.
+void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
   const uint32_t taken = GuestTickPumpBeginDrain();
   if (taken == 0) {
     return;
   }
 
-  const bool gui_up = InGameGuiUp(base);
-  if (ui_pass && gui_up) {
-    NormaliseModalLatch(base);
-  }
+  const bool gui_up = InGameGuiUp();
 
   struct Draining {
     Draining() { g_pump_draining.store(true, std::memory_order_relaxed); }
@@ -9095,13 +8136,15 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
     const std::string name = GuestTickPumpTakenAction(slot);
     bool ran = false;
 
+    const bool input_action = IsInputAction(name);
     const bool ui_action = IsInGameUiAction(name);
-    if (ui_action && !gui_up) {
+    if ((ui_action || input_action) && !gui_up && !IsCoopScreenInput(name)) {
       REXLOG_INFO("Refii guest-tick pump: '{}' posted with no in-game GUI up — dropped", name);
       GuestTickPumpNoteRan();
       continue;
     }
-    if (ui_action != ui_pass) {
+    const DrainPass wanted = input_action ? DrainPass::kInput : ui_action ? DrainPass::kGui : DrainPass::kTick;
+    if (wanted != pass) {
       GuestTickPumpDeferAction(name);
       continue;
     }
@@ -9186,61 +8229,6 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
       }
 
       ran = LoadSavedGame(ctx, base, static_cast<uint32_t>(value));
-    } else if (name.rfind(kActionSaleSelectPrefix, 0) == 0) {
-      // `<key>:<0|1>` — see kActionSaleSelectPrefix.
-      const std::string rest = name.substr(std::strlen(kActionSaleSelectPrefix));
-      const std::size_t colon = rest.find(':');
-      char* keyEnd = nullptr;
-      const unsigned long key = std::strtoul(rest.c_str(), &keyEnd, 0);
-      if (colon == std::string::npos || keyEnd != rest.c_str() + colon) {
-        REXLOG_INFO("Refii guest-tick pump: '{}' has no sale key — dropped", name);
-        GuestTickPumpNoteRan();
-        continue;
-      }
-      ran = DispatchSaleSelect(ctx, base, static_cast<uint32_t>(key), rest.substr(colon + 1) == "1");
-    } else if (name.rfind(kActionQuestPrefix, 0) == 0) {
-      // `select:<record>` — see kActionQuestPrefix. The record is the quest definition's GDB
-      // hash, decimal or 0x-hex, as the host's row carries it.
-      const std::string rest = name.substr(std::strlen(kActionQuestPrefix));
-      // `viewed:<record>` — the "!" of an unviewed quest or job (`Quest+78 == 0`, counted by
-      // `sub_826CFD48`) clears on the row highlighted, as the world map's own ticks write
-      // `Quest+78 = 1` (`sub_829AF638` 0x829AF7D0, `sub_829AFE58` 0x829B01A4) on THEIR cursor,
-      // which no longer moves. The quest log is component 102, its records 12 apart from +0x10
-      // to +0x14, the quest at +4 of each, its definition at quest+4.
-      if (rest.rfind("viewed:", 0) == 0) {
-        const unsigned long record = std::strtoul(rest.c_str() + 7, nullptr, 0);
-        const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-        const uint32_t entity = HeroEntity(base);
-        const uint32_t log = entity != 0u ? HeroComponent(base, entity, 102u) : 0u;
-        const uint32_t begin = log != 0u ? LoadGuestU32(base, log + 0x10u) : 0u;
-        const uint32_t end = log != 0u ? LoadGuestU32(base, log + 0x14u) : 0u;
-        if (plausible(begin) && plausible(end) && end >= begin && (end - begin) / 12u <= 512u) {
-          for (uint32_t at = begin; at < end; at += 12u) {
-            const uint32_t quest = LoadGuestU32(base, at + 4u);
-            if (plausible(quest) && LoadGuestU32(base, quest + 4u) == static_cast<uint32_t>(record)) {
-              StoreGuestU8(base, quest + 78u, 1u);
-            }
-          }
-        }
-        refii_bridge_ui_data_changed();
-        GuestTickPumpNoteRan();
-        continue;
-      }
-      const std::string verb = "select:";
-      if (rest.rfind(verb, 0) != 0) {
-        REXLOG_INFO("Refii guest-tick pump: '{}' is not a quest verb — dropped", name);
-        GuestTickPumpNoteRan();
-        continue;
-      }
-      const std::string number = rest.substr(verb.size());
-      char* numberEnd = nullptr;
-      const unsigned long value = std::strtoul(number.c_str(), &numberEnd, 0);
-      if (number.empty() || numberEnd == number.c_str() || *numberEnd != '\0') {
-        REXLOG_INFO("Refii guest-tick pump: '{}' has no quest record — dropped", name);
-        GuestTickPumpNoteRan();
-        continue;
-      }
-      ran = DispatchQuestSelect(ctx, base, static_cast<uint32_t>(value));
     } else if (name.rfind(kActionSpellAssignPrefix, 0) == 0) {
       // Two numbers, `slot:spell`, and an optional third, the player (1 by default; 2 the co-op
       // partner) — see kActionSpellAssignPrefix.
@@ -9375,6 +8363,13 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
       ran = true;
     } else if (name.rfind(kActionHeroStatePrefix, 0) == 0) {
       ran = DispatchHeroState(name.substr(std::strlen(kActionHeroStatePrefix)));
+    } else if (name.rfind(kActionCoopHeroTitlePrefix, 0) == 0) {
+      // Only player two's: player one's hero is this machine's own (or the host's, whose title it has).
+      const std::string rest = name.substr(std::strlen(kActionCoopHeroTitlePrefix));
+      if (rest.rfind("2:", 0) == 0) {
+        g_coop_title = rest.substr(2);
+      }
+      ran = true;
     } else if (name.rfind(kActionCoopHeroHeldPrefix, 0) == 0) {
       ran = DispatchCoopHeroHeld(name.substr(std::strlen(kActionCoopHeroHeldPrefix)));
     } else if (name == kActionCoopLeave) {
@@ -9442,9 +8437,33 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
     } else if (name.rfind(kActionCoopSplitScreenPrefix, 0) == 0) {
       const bool on = name.substr(std::strlen(kActionCoopSplitScreenPrefix)) == "1";
       if (on != g_coop_split_screen.exchange(on, std::memory_order_relaxed)) {
-        REXLOG_INFO("Refii guest-tick pump: local co-op on {} screen", on ? "split" : "a shared");
+        REXLOG_INFO("Refii guest-tick pump: local co-op on {} screen{}", on ? "split" : "a shared",
+                    on && RefiiCoopPlayerTwoNode() != 0 && RefiiCoopSplitScreen() == 0
+                        ? " wanted; player two's camera comes with their next join"
+                        : "");
       }
       ran = true;
+    } else if (IsCoopScreenInput(name)) {
+      // `CoopAction:<code>:<player>`.
+      const std::string rest = name.substr(name.find(':') + 1u);
+      const std::size_t colon = rest.find(':');
+      const std::string first = colon == std::string::npos ? rest : rest.substr(0, colon);
+      const std::string second = colon == std::string::npos ? std::string() : rest.substr(colon + 1u);
+      char* first_end = nullptr;
+      char* second_end = nullptr;
+      const unsigned long a = std::strtoul(first.c_str(), &first_end, 10);
+      const unsigned long b = std::strtoul(second.c_str(), &second_end, 10);
+      const bool parsed = !first.empty() && *first_end == '\0' && !second.empty() && *second_end == '\0';
+      if (!parsed || a < 28u || a > 39u || (b != 1u && b != 2u)) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' is not a co-op screen press — dropped", name);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = DispatchCoopAction(ctx, base, static_cast<uint32_t>(a), static_cast<uint32_t>(b));
+    } else if (name.rfind(kActionCoopPickSavePrefix, 0) == 0) {
+      ran = DispatchCoopPick(ctx, base, name.substr(std::strlen(kActionCoopPickSavePrefix)), true);
+    } else if (name.rfind(kActionCoopPickCursorPrefix, 0) == 0) {
+      ran = DispatchCoopPick(ctx, base, name.substr(std::strlen(kActionCoopPickCursorPrefix)), false);
     } else if (name.rfind(kActionCoopHeroBodyPrefix, 0) == 0) {
       ran = DispatchCoopHeroBody(ctx, base,
                                  name.substr(std::strlen(kActionCoopHeroBodyPrefix)));
@@ -9458,34 +8477,245 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
       ran = DispatchInventoryAction(ctx, base,
                                     name.substr(std::strlen(kActionInventoryPrefix)), 0);
       refii_bridge_ui_data_changed();
+    } else if (name.rfind(kActionItemsPrefix, 0) == 0 || name.rfind(kActionClothingPrefix, 0) == 0) {
+      // Only on the book the lever names, with no box up (the consequences' own gate, `QM+40 == 0`).
+      const bool clothing = name.rfind(kActionClothingPrefix, 0) == 0;
+      std::string rest = name.substr(std::strlen(clothing ? kActionClothingPrefix : kActionItemsPrefix));
+      const uint32_t player = TakeActingPlayer(rest);
+      const size_t colon = rest.find(':');
+      // `Clothing:<p>:dye2` names no row: the held dye on the highlighted target's second layer.
+      const bool dye2 = clothing && rest == "dye2";
+      const std::string verb = dye2 ? rest : colon == std::string::npos ? std::string() : rest.substr(0, colon);
+      unsigned long ticket = 0ul;
+      unsigned long value = dye2 ? 1ul : 0ul;
+      const char* numbers = colon == std::string::npos ? "" : rest.c_str() + colon + 1;
+      const bool remove = clothing && verb == "remove";
+      const bool parsed = dye2 || (remove ? std::sscanf(numbers, "%lu", &value) == 1
+                                          : std::sscanf(numbers, "%lu:%lu", &ticket, &value) == 2);
+      const bool known =
+          clothing ? (verb == "wear" || verb == "outfit" || remove || dye2) : (verb == "use" || verb == "equip");
+      if (player == 0u || !known || !parsed || value == 0ul) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' is not {} — dropped", name,
+                    clothing ? "Clothing:<p>:wear|outfit:<ticket>:<record>, Clothing:<p>:remove:<type> or "
+                               "Clothing:<p>:dye2"
+                             : "Items:<p>:use|equip:<ticket>:<record>");
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      if (!up || modal != 0u || refii_bridge_stated_screen_now() != (clothing ? 16u : 15u)) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = DispatchItemLever(ctx, base, clothing, player, verb, static_cast<uint32_t>(ticket),
+                              static_cast<uint32_t>(value));
+      if (!clothing) {
+        RestateItemsList(ctx, base);
+      }
+      refii_bridge_ui_data_changed();
     } else if (name.rfind(kActionInventoryForPrefix, 0) == 0) {
       const std::string rest = name.substr(std::strlen(kActionInventoryForPrefix));
       const int32_t player = rest.size() > 2 && rest[1] == ':' ? rest[0] - '0' : 0;
       ran = DispatchInventoryAction(ctx, base, player != 0 ? rest.substr(2) : rest, player != 0 ? player : -1);
       refii_bridge_ui_data_changed();
     } else if (name.rfind(kActionAbilityPrefix, 0) == 0) {
-      ran = DispatchAbilityAction(ctx, base,
-                                  name.substr(std::strlen(kActionAbilityPrefix)));
-      refii_bridge_ui_data_changed();
-    } else if (name.rfind(kActionFurniturePrefix, 0) == 0) {
-      ran = DispatchFurnitureAction(ctx, base, name.substr(std::strlen(kActionFurniturePrefix)));
-      refii_bridge_ui_data_changed();
-    } else if (name == kActionRegisterPlayer) {
-      ran = DispatchRegisterPlayer(ctx, base);
-    } else if (name.rfind(kActionPauseSavingPrefix, 0) == 0) {
-      const std::string index = name.substr(std::strlen(kActionPauseSavingPrefix));
+      // `Ability:<p>:learn|unlearn:<1..14>` — only on the abilities screen with no box up (its
+      // OnMenuEvent's own gate, `QM+44 == 0` 0x826C268C), gui_screen_stub_abilities.cpp DispatchAbility.
+      std::string rest = name.substr(std::strlen(kActionAbilityPrefix));
+      const uint32_t player = TakeActingPlayer(rest);
+      const size_t colon = rest.find(':');
+      const std::string verb = colon == std::string::npos ? std::string() : rest.substr(0, colon);
       char* end = nullptr;
-      const unsigned long value = std::strtoul(index.c_str(), &end, 10);
-      if (end == index.c_str() || *end != '\0' || value > 2u) {
-        REXLOG_INFO("Refii guest-tick pump: '{}' has no saving param — dropped", name);
+      const unsigned long index =
+          colon == std::string::npos ? 0ul : std::strtoul(rest.c_str() + colon + 1, &end, 10);
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      if (player == 0u || (verb != "learn" && verb != "unlearn") || end == nullptr || *end != '\0' || index < 1u ||
+          index > 14u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' is not Ability:<p>:learn|unlearn:<1..14> — dropped", name);
         GuestTickPumpNoteRan();
         continue;
       }
-
-      ran = DispatchPauseSavingEvent(ctx, base, static_cast<uint32_t>(value));
+      if (!up || modal != 0u || refii_bridge_stated_screen_now() != 14u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = refii::vfs::DispatchAbility(ctx, base, player, verb == "unlearn", static_cast<uint32_t>(index));
+      refii_bridge_ui_data_changed();
+    } else if (name.rfind(kActionFurniturePrefix, 0) == 0) {
+      ran = DispatchFurnitureAction(ctx, base, name.substr(std::strlen(kActionFurniturePrefix)));
+    } else if (name.rfind(kActionDecorationPrefix, 0) == 0 || name.rfind(kActionRealEstatePrefix, 0) == 0) {
+      ran = DispatchHouseScreenLever(ctx, base, name, name.rfind(kActionRealEstatePrefix, 0) == 0);
+    } else if (name.rfind(kActionCrimePrefix, 0) == 0 || name.rfind(kActionQueryPrefix, 0) == 0) {
+      ran = DispatchCardScreenLever(ctx, base, name, name.rfind(kActionCrimePrefix, 0) == 0);
+    } else if (name.rfind(kActionSafetyTogglePrefix, 0) == 0 || name.rfind(kActionTargetQueryPrefix, 0) == 0) {
+      ran = DispatchHudLever(ctx, base, name, name.rfind(kActionSafetyTogglePrefix, 0) == 0);
+    } else if (name.rfind(refii::vfs::kKeyboardAnswerAction, 0) == 0) {
+      // `keyboard:<text>` — the platform keyboard's answer, everything after the colon the text.
+      refii::vfs::AnswerKeyboardUi(base, name.c_str() + std::strlen(refii::vfs::kKeyboardAnswerAction));
+      ran = true;
+    } else if (name == refii::vfs::kKeyboardCancelAction) {
+      refii::vfs::AnswerKeyboardUi(base, nullptr);
+      ran = true;
+      refii_bridge_ui_data_changed();
+    } else if (name == kActionRegisterPlayer) {
+      ran = DispatchRegisterPlayer(ctx, base);
+    } else if (name.rfind("Start:", 0) == 0) {
+      // `Start:<player>` — the player's Start through the guest's own handler (gui_screen_stub_pause_root.cpp),
+      // which keeps every gate of its own; the pad's Start never reaches the guest in game.
+      std::string rest = name.substr(std::strlen("Start:")) + ":";
+      const uint32_t player = rest.size() == 2u ? TakeActingPlayer(rest) : 0u;
+      if (player == 0u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' names no player — dropped", name);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = refii::vfs::DispatchStart(ctx, base, player);
+    } else if (name.rfind("PauseClose:", 0) == 0) {
+      // `PauseClose:<player>` — the pause root's B at the top of its list. Only on the root with no
+      // box up.
+      std::string rest = name.substr(std::strlen("PauseClose:")) + ":";
+      const uint32_t player = rest.size() == 2u ? TakeActingPlayer(rest) : 0u;
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      if (player == 0u || !up || modal != 0u || refii_bridge_stated_screen_now() != 0u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = refii::vfs::DispatchPauseClose(ctx, base, player);
+    } else if (name == "PauseBack" || name.rfind("PauseCycle:", 0) == 0) {
+      // `PauseBack` / `PauseCycle:<player>:prev|next` — a ported book's B at its root and its LB /
+      // RB, the spine calls its handler made (gui_screen_stub_book_levers.cpp). Only on a ported book (14..18,
+      // the world map 23) with no
+      // box up; the root (0) takes the cycle only — its B is `PauseClose:`.
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      const uint32_t screen = refii_bridge_stated_screen_now();
+      if (!up || modal != 0u ||
+          ((screen < 14u || screen > 18u) && screen != 23u && (screen != 0u || name == "PauseBack"))) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name, screen, modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      if (name == "PauseBack") {
+        ran = refii::vfs::DispatchPauseBack(ctx, base, screen);
+      } else {
+        std::string rest = name.substr(std::strlen("PauseCycle:"));
+        const uint32_t player = TakeActingPlayer(rest);
+        if (player == 0u || (rest != "prev" && rest != "next")) {
+          REXLOG_INFO("Refii guest-tick pump: '{}' is not a cycle — dropped", name);
+          GuestTickPumpNoteRan();
+          continue;
+        }
+        ran = refii::vfs::DispatchPauseCycle(ctx, base, screen, player, rest == "next");
+      }
+    } else if (name.rfind("Options:", 0) == 0) {
+      // `Options:<p>:<setting>:<value>` / `Options:<p>:audio:<sfx>:<music>:<speech>:<speaker>` — the
+      // options screen's settings through the guest's setters (gui_screen_stub_options.cpp). Only on the
+      // options screen with no box up.
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      std::string rest = name.substr(std::strlen("Options:"));
+      const uint32_t player = TakeActingPlayer(rest);
+      const size_t colon = rest.find(':');
+      if (!up || modal != 0u || refii_bridge_stated_screen_now() != 18u || player == 0u || colon == std::string::npos) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      const std::string setting = rest.substr(0, colon);
+      const std::string values = rest.substr(colon + 1u);
+      if (setting == "audio") {
+        float levels[3] = {0.0f, 0.0f, 0.0f};
+        unsigned speaker = 0u;
+        if (std::sscanf(values.c_str(), "%f:%f:%f:%u", &levels[0], &levels[1], &levels[2], &speaker) != 4 ||
+            speaker > 2u) {
+          REXLOG_INFO("Refii guest-tick pump: '{}' is not sfx:music:speech:speaker — dropped", name);
+          GuestTickPumpNoteRan();
+          continue;
+        }
+        for (float& level : levels) {
+          level = std::clamp(level, 0.0f, 1.0f);
+        }
+        ran = refii::vfs::DispatchOptionsAudioCommit(ctx, base, levels, speaker);
+      } else {
+        char* end = nullptr;
+        const double value = std::strtod(values.c_str(), &end);
+        if (end == values.c_str() || *end != '\0' || value < 0.0 || value > 4.0) {
+          REXLOG_INFO("Refii guest-tick pump: '{}' has no value — dropped", name);
+          GuestTickPumpNoteRan();
+          continue;
+        }
+        ran = refii::vfs::DispatchOptions(ctx, base, player, setting, value);
+      }
+    } else if (name == "CreditsEnd") {
+      if (refii_bridge_stated_screen_now() != 29u) {
+        REXLOG_INFO("Refii guest-tick pump: 'CreditsEnd' off the credits — dropped");
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = refii::vfs::DispatchCreditsEnd(ctx, base);
+    } else if (name.rfind(kActionPauseTabPrefix, 0) == 0) {
+      const uint32_t tab = static_cast<uint32_t>(std::strtoul(name.c_str() + std::strlen(kActionPauseTabPrefix), nullptr, 10));
+      uint32_t modal = 0u;
+      uint32_t shown = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, &shown) != 0u;
+      if (tab < 2u || tab > 8u || !up || modal != 0u || refii_bridge_stated_screen_now() != 0u || tab == shown) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screens {}, modal {}, tab {})", name, up, modal, shown);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      PPCContext work = refii::mods::Frame(ctx);
+      work.r3.u32 = tab;
+      rex_lhGuiTabStrip_Push(work, base);
+      ran = true;
+    } else if (name.rfind(kActionRumblePrefix, 0) == 0) {
+      PPCContext work = refii::mods::Frame(ctx);
+      work.r3.u32 = name.c_str()[std::strlen(kActionRumblePrefix)] == '1' ? 1u : 0u;
+      rex_lhLua_SetRumbleEnabled(work, base);
+      REXLOG_INFO("Refii guest-tick pump: SetRumbleEnabled({})", work.r3.u32);
+      ran = true;
+    } else if (name.rfind(kActionPauseSavingPrefix, 0) == 0) {
+      // Only on the pause root with no box up: a stale row would open a confirm over the next screen.
+      std::string index = name.substr(std::strlen(kActionPauseSavingPrefix));
+      const uint32_t player = TakeActingPlayer(index);
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      if (player == 0u || index.size() != 1u || index[0] < '0' || index[0] > '2' || !up || modal != 0u ||
+          refii_bridge_stated_screen_now() != 0u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = refii::vfs::DispatchPauseSaving(ctx, base, player, static_cast<uint32_t>(index[0] - '0'));
+    } else if (name.rfind(kActionPauseHenchmanQuitPrefix, 0) == 0) {
+      // As PauseSaving: on the pause root with no box up.
+      std::string rest = name.substr(std::strlen(kActionPauseHenchmanQuitPrefix));
+      const uint32_t player = rest.size() == 1u && (rest[0] == '1' || rest[0] == '2')
+                                  ? static_cast<uint32_t>(rest[0] - '0')
+                                  : 0u;
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      if (player == 0u || !up || modal != 0u || refii_bridge_stated_screen_now() != 0u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = refii::vfs::DispatchPauseHenchmanQuit(ctx, base, player);
     } else if (name.rfind(kActionQueryAnswerPrefix, 0) == 0) {
-      // `QueryAnswer:<code>[@<modal id>]` — the id names the box the surface drew.
+      // `QueryAnswer:<player>:<code>[@<modal id>]` — the id names the box the surface drew.
       std::string codeText = name.substr(std::strlen(kActionQueryAnswerPrefix));
+      const uint32_t player = TakeActingPlayer(codeText);
       bool addressed = false;
       uint32_t modal_id = 0u;
       if (const size_t at = codeText.find('@'); at != std::string::npos) {
@@ -9496,31 +8726,65 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
       char* end = nullptr;
       const unsigned long code = std::strtoul(codeText.c_str(), &end, 10);
       // Only the codes the taxonomy's handlers answer — see the dispatcher. 28/29 are the
-      // numeric adjuster's increment/decrement.
-      if (end == codeText.c_str() || *end != '\0' ||
-          (code != 28u && code != 29u && code != 36u && code != 37u &&
+      // numeric adjuster's increment/decrement, 32/33 their releases (adjuster only, below).
+      if (player == 0u || end == codeText.c_str() || *end != '\0' ||
+          (code != 28u && code != 29u && code != 32u && code != 33u && code != 36u && code != 37u &&
            code != 39u && code != 46u && code != 47u && code != 75u)) {
         REXLOG_INFO("Refii guest-tick pump: '{}' has no answer code — dropped", name);
         GuestTickPumpNoteRan();
         continue;
       }
 
-      ran = DispatchQueryAnswer(ctx, base, static_cast<uint32_t>(code), addressed, modal_id);
-    } else if (name.rfind(kActionReceiveItemsPrefix, 0) == 0) {
-      const std::string codeText = name.substr(std::strlen(kActionReceiveItemsPrefix));
-      char* end = nullptr;
-      const unsigned long code = std::strtoul(codeText.c_str(), &end, 10);
-      if (end == codeText.c_str() || *end != '\0' ||
-          (code != 36u && code != 39u && code != 75u)) {
-        REXLOG_INFO("Refii guest-tick pump: '{}' has no card code — dropped", name);
+      ran = DispatchQueryAnswer(ctx, base, static_cast<uint32_t>(code), addressed, modal_id, player);
+    } else if (name.rfind(kActionShopPrefix, 0) == 0 || name.rfind(kActionGiftPrefix, 0) == 0) {
+      // Only on the screen the lever names. A box over it takes its own answer (QueryAnswer), not these.
+      const bool gift = name.rfind(kActionGiftPrefix, 0) == 0;
+      std::string rest = name.substr(std::strlen(gift ? kActionGiftPrefix : kActionShopPrefix));
+      const uint32_t player = TakeActingPlayer(rest);
+      unsigned long ticket = 0ul;
+      unsigned long record = 0ul;
+      const bool item = gift && std::sscanf(rest.c_str(), "item:%lu:%lu", &ticket, &record) == 2 && record != 0ul;
+      if (player == 0u || (rest != "close" && !item)) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' is not {} — dropped", name,
+                    gift ? "Gift:<p>:close or Gift:<p>:item:<ticket>:<record>" : "Shop:<p>:close");
         GuestTickPumpNoteRan();
         continue;
       }
-
-      ran = DispatchReceiveItemsAction(ctx, base, static_cast<uint32_t>(code));
+      uint32_t modal = 0u;
+      const bool up = refii_bridge_stated_pause(nullptr, &modal, nullptr) != 0u;
+      if (!up || modal != 0u || refii_bridge_stated_screen_now() != (gift ? 25u : 22u)) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      if (item) {
+        ran = DispatchInventoryAction(ctx, base, "gift:" + std::to_string(record), 0, static_cast<uint32_t>(ticket));
+        refii_bridge_ui_data_changed();
+      } else {
+        ran = gift ? refii::vfs::DispatchGiftClose(ctx, base, player) : refii::vfs::DispatchShopClose(ctx, base, player);
+      }
+    } else if (name.rfind(kActionCardPrefix, 0) == 0) {
+      // Only while the card is the stated screen with no box over it.
+      std::string verb = name.substr(std::strlen(kActionCardPrefix));
+      const uint32_t player = TakeActingPlayer(verb);
+      uint32_t modal = 0u;
+      refii_bridge_stated_pause(nullptr, &modal, nullptr);
+      if (player == 0u || (verb != "dismiss" && verb != "equip")) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' is not Card:<p>:dismiss|equip — dropped", name);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      if (modal != 0u || refii_bridge_stated_screen_now() != 8u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' refused (screen {}, modal {})", name,
+                    refii_bridge_stated_screen_now(), modal);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = refii::vfs::DispatchCard(ctx, base, player, verb);
     } else if (name.rfind(kActionScreenActionPrefix, 0) == 0) {
       std::string codeText = name.substr(std::strlen(kActionScreenActionPrefix));
-
+      const uint32_t player = TakeActingPlayer(codeText);
       char* end = nullptr;
       const unsigned long code = std::strtoul(codeText.c_str(), &end, 10);
       // The codes these screens answer; anything else is a host defect. 28..31 are the
@@ -9531,7 +8795,7 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
       // direction gate `sub_828818E8` resets its last direction and both repeat clocks on them
       // (the `case 32..35` arm), so a `31, 35` pair lands every time — a mouse moving a slider
       // several steps posts its steps as press/release pairs in one drain.
-      if (end == codeText.c_str() || *end != '\0' ||
+      if (player == 0u || end == codeText.c_str() || *end != '\0' ||
           (code != 6u && !(code >= 28u && code <= 37u) && code != 39u && code != 59u &&
            code != 72u && code != 73u)) {
         REXLOG_INFO("Refii guest-tick pump: '{}' has no screen action — dropped", name);
@@ -9539,7 +8803,7 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
         continue;
       }
 
-      ran = DispatchScreenAction(ctx, base, static_cast<uint32_t>(code));
+      ran = DispatchScreenAction(ctx, base, static_cast<uint32_t>(code), player);
     } else if (name.rfind(kActionMenuBoxSelectPrefix, 0) == 0 ||
                name.rfind(kActionMenuBoxAnswerPrefix, 0) == 0) {
       const bool select = name.rfind(kActionMenuBoxSelectPrefix, 0) == 0;
@@ -9559,10 +8823,11 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
                 ? DispatchMenuBoxSelect(ctx, base, static_cast<uint32_t>(value))
                 : DispatchMenuBoxAnswer(ctx, base, static_cast<uint32_t>(value));
     } else if (name.rfind(kActionBoxActionPrefix, 0) == 0) {
-      // `BoxAction:<code>` answers the box the router would pick (`ShowingDisplayBox`);
-      // `BoxAction:<code>@<hex>` answers that box only — the stated display MessageBox at its
-      // own address, any other display box only while it is the one showing.
+      // `BoxAction:<player>:<code>` answers the box the router would pick (`ShowingDisplayBox`);
+      // `BoxAction:<player>:<code>@<hex>` answers that box only — the stated display MessageBox
+      // at its own address, any other display box only while it is the one showing.
       std::string number = name.substr(std::strlen(kActionBoxActionPrefix));
+      const uint32_t player = TakeActingPlayer(number);
       uint32_t target = 0u;
       if (const size_t at = number.find('@'); at != std::string::npos) {
         target = static_cast<uint32_t>(std::strtoul(number.c_str() + at + 1, nullptr, 16));
@@ -9572,7 +8837,7 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
       const unsigned long value = std::strtoul(number.c_str(), &end, 10);
       // The codes the box handlers answer: 28/29 step the adjuster, 36 dismisses, 46 confirms,
       // 47 cancels. Anything else is refused rather than silently ignored by a handler.
-      if (end == number.c_str() || *end != '\0' ||
+      if (player == 0u || end == number.c_str() || *end != '\0' ||
           (value != 28u && value != 29u && value != 36u && value != 46u && value != 47u)) {
         REXLOG_INFO("Refii guest-tick pump: '{}' has no box action — dropped", name);
         GuestTickPumpNoteRan();
@@ -9585,28 +8850,59 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, bool ui_pass) {
           target != 0u && target >= 0x10000u && target < 0xC0000000u &&
           LoadGuestU32(base, target) == refii::guest::Address(0x820AE668u);
       ran = stated_message
-                ? DispatchStatedMessageBoxAction(ctx, base, target, static_cast<uint32_t>(value))
-                : DispatchDisplayBoxAction(ctx, base, static_cast<uint32_t>(value), target);
-    } else if (name.rfind(kActionFrontEndDialogPrefix, 0) == 0) {
+                ? DispatchStatedMessageBoxAction(ctx, base, target, static_cast<uint32_t>(value), player)
+                : DispatchDisplayBoxAction(ctx, base, static_cast<uint32_t>(value), target, player);
+    } else if (name.rfind("ButtonBox:", 0) == 0 || name == "AcceptHold" || name == "AcceptHold:4") {
+      // `ButtonBox:<1..4>` / `AcceptHold[:4]` — see DispatchButtonBoxAnswer.
+      const bool hold = name.rfind("AcceptHold", 0) == 0;
+      const char* digits = hold ? (name.size() > 10u ? name.c_str() + 11 : "1")
+                                : name.c_str() + std::strlen("ButtonBox:");
       char* end = nullptr;
-      const char* digits = name.c_str() + std::strlen(kActionFrontEndDialogPrefix);
       const unsigned long value = std::strtoul(digits, &end, 10);
-      if (end == digits || *end != '\0' || (value != 36u && value != 37u)) {
-        REXLOG_INFO("Refii guest-tick pump: '{}' is not a dialog answer — dropped", name);
+      if (end == digits || *end != '\0' || value < 1u || value > 4u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' has no button answer — dropped", name);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+      ran = DispatchButtonBoxAnswer(ctx, base, static_cast<uint32_t>(value), hold);
+    } else if (name == kActionLoadFanBack) {
+      ran = DispatchLoadFanBack(ctx, base);
+    } else if (name.rfind(kActionFrontEndDialogPrefix, 0) == 0) {
+      // `<pad>:<code>`: the pad 0..3 that pressed, the code 36 or 37.
+      const char* digits = name.c_str() + std::strlen(kActionFrontEndDialogPrefix);
+      char* end = nullptr;
+      const unsigned long pad = std::strtoul(digits, &end, 10);
+      char* code_end = nullptr;
+      const unsigned long value =
+          end != digits && *end == ':' ? std::strtoul(end + 1, &code_end, 10) : 0ul;
+      if (end == digits || *end != ':' || code_end == end + 1 || *code_end != '\0' || pad > 3u ||
+          (value != 36u && value != 37u)) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' is not pad:code of a dialog answer — dropped", name);
         GuestTickPumpNoteRan();
         continue;
       }
 
-      ran = DispatchFrontEndDialog(ctx, base, static_cast<uint32_t>(value));
+      ran = DispatchFrontEndDialog(ctx, base, static_cast<uint32_t>(pad), static_cast<uint32_t>(value));
+    } else if (name.rfind(kActionTitleStartPrefix, 0) == 0 || name.rfind(kActionFrontEndBackPrefix, 0) == 0) {
+      const bool start = name.rfind(kActionTitleStartPrefix, 0) == 0;
+      const char* digits =
+          name.c_str() + std::strlen(start ? kActionTitleStartPrefix : kActionFrontEndBackPrefix);
+      char* end = nullptr;
+      const unsigned long pad = std::strtoul(digits, &end, 10);
+      if (end == digits || *end != '\0' || pad > 3u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' has no pad 0..3 — dropped", name);
+        GuestTickPumpNoteRan();
+        continue;
+      }
+
+      ran = start ? DispatchTitleStart(ctx, base, static_cast<uint32_t>(pad))
+                  : DispatchFrontEndBack(ctx, base, static_cast<uint32_t>(pad));
     } else if (name == "SubtitlesOn" || name == "SubtitlesOff" ||
                name == "Downloadable Content") {
       // Through the guest's own dispatcher: its id-2 branch compares the item name and does the
       // whole job — the subtitle arms write the setting (`sub_82443820`) and swap the emphasis,
       // and Downloadable Content raises its own no-profile dialog when nobody is signed in.
       ran = DispatchByName(ctx, base, name, kCommandActivateItem, 0u);
-      if (ran && name[0] == 'S') {
-        g_sample_subtitles_after_drain = true;
-      }
     } else if (name.rfind("UiCue:", 0) == 0) {
       // `UiCue:<fe|game>:<cue>` — a sound the guest's own screen code plays for a press Godot
       // handled itself (the gender card, a host-made fold or commit), so the arm that states it
@@ -9817,14 +9113,8 @@ void MaybeFadeInCoopScreen(PPCContext& ctx, uint8_t* base) {
     return;
   }
 
-  // The screen the manager says is up — `sub_8236E630` writes it at 0x8236EB20.
-  const uint32_t app = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t owner = LooksLikeGuestPointer(app) ? LoadGuestU32(base, app + 56u) : 0u;
-  const uint32_t current = LooksLikeGuestPointer(owner)
-                               ? refii::guest::ScreenIdToTu1(LoadGuestU32(base, owner + 4u))
-                               : 0u;
-
-  if (current != kCoopScreenId) {
+  // The screen the guest's setter states is up (`sub_8236E630`, its argument).
+  if (refii_bridge_stated_screen_now() != kCoopScreenId) {
     g_coop_screen_faded_in.store(0, std::memory_order_relaxed);
     return;
   }
@@ -9861,18 +9151,21 @@ void MaybeExitJoinerCoopPause(PPCContext& ctx, uint8_t* base) {
     g_joiner_gui_exit_armed.store(false, std::memory_order_relaxed);
     return;
   }
-  const uint32_t app = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t owner = LooksLikeGuestPointer(app) ? LoadGuestU32(base, app + 56u) : 0u;
-  const uint32_t gui = LooksLikeGuestPointer(app) ? LoadGuestU32(base, app + 28u) : 0u;
-  if (!LooksLikeGuestPointer(owner) || !LooksLikeGuestPointer(gui)) {
+  // The stated screen set: the screen its setter says is up, 31 when its exit says none is.
+  if (refii_bridge_stated_pause(nullptr, nullptr, nullptr) == 0u) {
     return;
   }
-  const uint32_t current = refii::guest::ScreenIdToTu1(LoadGuestU32(base, owner + 4u));
+  const uint32_t stated = refii_bridge_stated_screen_now();
+  const uint32_t current = stated == 0xFFFFFFFFu ? 31u : stated;
   if (current == 24u) {
     g_joiner_gui_exit_armed.store(true, std::memory_order_relaxed);
     return;
   }
   if (!g_joiner_gui_exit_armed.load(std::memory_order_relaxed) || current != 31u) {
+    return;
+  }
+  const uint32_t gui = InGameScreenOwner(base);  // the object the guest's exit is called on
+  if (gui == 0u) {
     return;
   }
 
@@ -9916,22 +9209,21 @@ std::atomic<uint32_t> g_finished_loading_screen{0};
 
 /// Bring the IN-GAME loading screen down — the host standing in for the present loop that would.
 ///
+/// DELIBERATE REPLACEMENT, with its writes: the take-down is inline in the screen's render update
+/// `sub_8235E5A0` (0x8235E7C4..0x8235E7D4, disc `sub_8235ABA0`), which no headless thread can run
+/// (below), and no other guest function makes it.
+///
 /// Nothing presents in this headless mode, so after an in-game level load the guest never runs
 /// the render tick that fades its loading screen out and releases the game thread; it sits at
 /// `fade=1 requested=0` with the loading music playing. This runs from the in-game tick
-/// (`sub_82276D10` -> the pump).
-///
-/// Gated on the game world being active so it can only touch an in-game screen. Sequence: keep
-/// the frame past the fade's ten-tick guard, drop the fade, request teardown, run the guest's
-/// own fade/teardown tick, and if `done` does not latch, finish it directly and pulse the event
-/// `sub_82361458` blocks the game thread on.
+/// (`sub_82276D10` -> the pump), gated on the game world being active so it can only touch an
+/// in-game screen.
 void MaybeFinishInGameLoadingScreen(PPCContext& ctx, uint8_t* base) {
   if (base == nullptr) {
     return;
   }
 
-  static const bool enabled = ReadEnvFlag("REFII_FINISH_INGAME_LOADSCREEN", true);
-  if (!enabled || !InGameWorldActive(base) || refii_bridge_world_build_pending() != 0) {
+  if (!InGameWorldActive(base) || refii_bridge_world_build_pending() != 0) {
     return;
   }
 
@@ -10001,6 +9293,7 @@ void MaybeFinishInGameLoadingScreen(PPCContext& ctx, uint8_t* base) {
     ::__imp__rex_SetEvent(signal_ctx, base);
   }
 
+  refii_bridge_loading_screen_updated(screen, 0.0f, 0, 1);
   g_finished_loading_screen.store(screen, std::memory_order_relaxed);
   REXLOG_INFO("Refii in-game loading screen brought down (screen=0x{:08X})", screen);
 }
@@ -10066,12 +9359,6 @@ void MaybeArmInGameSimulation(PPCContext& ctx, uint8_t* base) {
 
 /// One tick's worth of pump work. Split out so the hook body stays the delegation it must be.
 
-/// Who owns the open in-game GUI, sampled for the host (split screen routes that player's pad to
-/// the menu and seats it in their half). The guest's own test is `sub_8236E400(gui)`, gui =
-/// `*(*(0x83496B08)+0x1C)` (sub_826D5AF0 passes it at 0x826d5b38): the game-state gate
-/// `sub_821ECA30`, then the context keyed 0 in the GUI's map at +0x44 (`sub_8236FFC0(gui, 0)`),
-/// whose +4 is 1 when PLAYER TWO opened it. Run as its two parts rather than whole: the lookup
-/// answers 0 when the map holds no key 0, and the predicate would then read address 4.
 /// Set across player two's d-pad fill, so the shared tutorial calls inside it are skipped.
 std::atomic<bool> g_dpad_two_querying{false};
 
@@ -10220,32 +9507,81 @@ void DrivePlayerTwoDrunk(PPCContext& ctx, uint8_t* base) {
   RefiiCoopLocalPlayerTwoCall(0);
 }
 
-void SampleMenuOwner(PPCContext& ctx, uint8_t* base) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  const uint32_t manager = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t gui = plausible(manager) ? LoadGuestU32(base, manager + 0x1Cu) : 0u;
+/// Who owns the open in-game GUI, for the host (local co-op routes that player's pad to the menu
+/// and names them on it; the menu fills the window as in single player). The guest's own test is `sub_8236E400(owner)`: the game-flow gate
+/// `sub_821ECA30()` (the top command is the GUI mode) and the pause root handler's player being 1
+/// (0x8236e430). The player is the handler's setter's own argument (StatedPausePlayerTwo,
+/// gui_stated_screens.cpp): the pause opener's, and each world screen's opener's — the arrest's
+/// criminal, the item action's player, the shopkeeper's user (coop_hero_hooks.cpp
+/// RefiiCoopShopOwner) and the real estate's buyer (gui_screen_stub_real_estate.cpp). The game-flow
+/// gate is asked of the guest, as it asks it.
+void StateMenuOwner(PPCContext& ctx, uint8_t* base) {
   int32_t two = 0;
-  if (plausible(gui)) {
+  if (StatedPausePlayerTwo()) {
     const PPCContext saved = ctx;
     const uint32_t frame = (saved.r1.u32 - 0x200u) & ~0xFu;
-    if ((CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x821ECA30u), 0u) & 0xFFu) != 0u) {
-      const uint32_t context = CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8236FFC0u), gui, 0u);
-      two = plausible(context) && LoadGuestU32(base, context + 4u) == 1u ? 1 : 0;
-    }
-  }
-  // Local player two's shop (coop_hero_hooks.cpp) is theirs: their pad, their half.
-  if (RefiiCoopShoppingPlayerTwo() != 0) {
-    two = 1;
+    two = (CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x821ECA30u), 0u) & 0xFFu) != 0u ? 1 : 0;
   }
   refii_bridge_set_menu_owner_two(two);
 }
 
+/// THE KEPT PICK, ON A SOLO LOAD OF THAT HERO'S SAVE. Player one's values were loaded with the save
+/// (`rex_lhSaveManager_LoadFromDevice` → refii_bridge_player_load_saved(1, …)); a kept `equip.*` record the
+/// hero holds and does not have in hand is equipped by the guest's own equip-by-record — the weapons book's
+/// own call, `CECWeaponSet_EquipWeaponByRecord(comp28, record, 0)` (TU1 0x824ABA28 / disc 0x82494378) — and
+/// the key is spent (0): from then on the guest's own main save states it (`LastMeleeWeaponID`). Not in a
+/// session: there the kit carries it. Waits until hero one has its weapon set and inventory.
+void CoopApplySavedPick(PPCContext& ctx, uint8_t* base) {
+  if (!g_saved_pick_pending.load(std::memory_order_relaxed) || CoopSessionLive(base) || RefiiCoopIsLocalGame(base) != 0) {
+    return;
+  }
+  const uint32_t hero = HeroEntity(base);
+  const uint32_t weapons = hero != 0u ? EntityComponent(base, hero, 28u) : 0u;
+  const uint32_t inventory = hero != 0u ? EntityComponent(base, hero, 13u) : 0u;
+  if (weapons == 0u || inventory == 0u) return;
+  g_saved_pick_pending.store(false, std::memory_order_relaxed);
+  const PPCContext saved = ctx;
+  const uint32_t frame = (saved.r1.u32 - 0x200u) & ~0xFu;
+  for (const char* key : {"equip.melee", "equip.ranged"}) {
+    uint32_t record = 0u;
+    if (refii_mod_player_hash(1, key, &record) == 0 || record == 0u) continue;
+    const uint32_t handle = frame + 0x60u;
+    for (uint32_t word = 0; word < 4u; ++word) StoreGuestU32(base, handle + word * 4u, 0u);
+    ctx = saved;
+    ctx.r1.u32 = frame;
+    ctx.r3.u32 = handle;
+    ctx.r4.u32 = inventory;
+    ctx.r5.u32 = record;
+    rex_CECInventory_FindItemByRecordHash(ctx, base);
+    const uint32_t found = LoadGuestU32(base, handle);
+    if (found != 0u) {
+      ctx = saved;
+      ctx.r1.u32 = frame;
+      ctx.r3.u32 = found;
+      ctx.r4.u32 = handle;
+      rex_lhTrackedObject_RemoveHandleRef(ctx, base);
+    }
+    const bool held = HeldItemWithRecord(base, hero, record) != 0u;
+    if (found != 0u && !held) {
+      ctx = saved;
+      ctx.r1.u32 = frame;
+      ctx.r3.u32 = weapons;
+      ctx.r4.u32 = record;
+      ctx.r5.u32 = 0u;
+      rex_CECWeaponSet_EquipWeaponByRecord(ctx, base);
+    }
+    ctx = saved;
+    refii_mod_player_save_hash(1, key, 0u);
+    REXLOG_INFO("Refii guest-tick pump: the save's kept {} pick {:08X} — {}; the key is spent", key, record,
+                found == 0u ? "not in the inventory, left alone" : held ? "already in hand" : "equipped by the guest's own equip");
+  }
+}
+
 void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   g_guest_base.store(base, std::memory_order_relaxed);
-  RunCoopKickCountdown(ctx, base);
+  CoopApplySavedPick(ctx, base);
 
   const uint64_t tick = GuestTickPumpObserveTick();
-
   // The pump announcing itself, once and then rarely. Ticks 1, 600 and 6000 fall in different
   // states (boot movies 60 Hz, front end 30, game 15), so a once-only line could not tell "the
   // pump runs" from "the pump ran during the logos and stopped".
@@ -10267,9 +9603,11 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   // began it, so by the next tick the captured rows are whole. There is no end marker to use
   // instead — the in-game lists never call `UpdateAfterSpawning`.
   refii_bridge_menu_settle();
-  SampleMenuOwner(ctx, base);
+  StateMenuOwner(ctx, base);
+  refii_bridge_note_coop_split_in_effect(RefiiCoopSplitScreen());
 
-  DrainOnGuestThread(ctx, base, /*ui_pass=*/false);
+  DrainOnGuestThread(ctx, base, DrainPass::kTick);
+  AskForQuickWheelAgain(ctx, base);
 
   // Hard mods' per-tick callbacks (core/refii_mod.h).
   RunModTicks(ctx, base);
@@ -10308,21 +9646,6 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   // After the drain, so a "New Game" that just ran is reflected in the next answer rather than
   // the one before it.
   SampleSavedGameCount(ctx, base);
-
-  // The subtitles setting, republished so the host's menu can mark the current choice.
-  // ON EDGES ONLY, never per tick: the guest's reader (`sub_82382558` -> the profile-settings
-  // machinery) wedges the tick thread if it collides with a load in progress. Sampled once when
-  // the menu screen appears and once after a subtitles action ran.
-  const uint32_t menu_screen = MainMenuScreen(base);
-  const bool entered_menu = menu_screen != 0 && g_last_menu_screen == 0;
-  g_last_menu_screen = menu_screen;
-
-  if (entered_menu || (g_sample_subtitles_after_drain && menu_screen != 0)) {
-    g_sample_subtitles_after_drain = false;
-    PPCContext subtitles_ctx = ctx;
-    __imp__rex_lhProfile_GetSubtitlesEnabled(subtitles_ctx, base);
-    refii_bridge_front_end_note_subtitles(static_cast<int32_t>(subtitles_ctx.r3.u32));
-  }
 }
 
 // `ReadGuestLhString` lives in core/guest_state.h — one implementation, shared with the
@@ -10339,14 +9662,45 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
 /// `lwz r11, 0(r5)`, empty literal if zero, else `lwz r4, 0(r11)` into the wide-to-UTF-8
 /// conversion (0x826E4804 / 0x826CE930 on TU1).
 void OnMenuSpawn(PPCContext& ctx, uint8_t* base, bool stack_rating) {
-  const std::string name = ReadGuestLhString(base, ctx.r4.u32);
-  const std::string parent = ReadGuestLhString(base, ctx.r7.u32);
+  const std::string name = Latin1ToUtf8(ReadStatedLhBytes(base, ctx.r4.u32));
+  const std::string parent = Latin1ToUtf8(ReadStatedLhBytes(base, ctx.r7.u32));
   const std::string label = ReadStatedWideLhString(base, ctx.r5.u32);
   const int32_t rating =
       stack_rating ? static_cast<int32_t>(LoadGuestU32(base, ctx.r1.u32 + 0x54u)) : 0;
   refii_bridge_menu_spawn_row_labelled(name.c_str(), parent.c_str(), ctx.r8.u32,
                                        static_cast<int32_t>(ctx.r9.u32), rating,
                                        label.c_str());
+
+  // String3, the icon (r6, `String3` 0x826CE9B4), and the item the row stands for: the one the row
+  // builder `sub_826CE230` was handed when this spawn is its own (item_rows_stated.cpp), else, on an
+  // item book, the item the last ticket was filed against when the row's id is that ticket (the suits,
+  // spawned straight after `sub_82880AC8` at 0x829B3224 with `mr r8, r21` 0x829B3270).
+  const std::string icon = Latin1ToUtf8(ReadStatedLhBytes(base, ctx.r6.u32));
+  ItemRowFacts facts;
+  uint32_t flags = 0u;
+  uint32_t record = 0u;
+  uint32_t item = 0u;
+  uint32_t count = 0u;
+  uint32_t category = 0u;
+  if (TakeItemRowForSpawn(&facts) && facts.item != 0u) {
+    flags = kMenuRowItem | kMenuRowCounted | (facts.viewed ? kMenuRowViewed : 0u);
+    record = facts.record;
+    item = facts.item;
+    count = facts.count;
+    category = facts.category;
+  } else {
+    uint32_t screen_id = 0u;
+    uint32_t ticket = 0u;
+    if (ctx.r8.u32 != 0u && StatedInGameScreen(&screen_id) &&
+        (screen_id == 15u || screen_id == 16u || screen_id == 25u) &&
+        LastMenuTicket(&ticket, &record, &item) && ticket == ctx.r8.u32 && item != 0u) {
+      flags = kMenuRowItem;
+    } else {
+      record = 0u;
+      item = 0u;
+    }
+  }
+  refii_bridge_menu_spawn_row_item(icon.c_str(), flags, record, item, count, category);
 }
 }  // namespace refii::vfs
 
@@ -10382,46 +9736,69 @@ REX_EXTERN(rex_lhGuiManager_TickUpdate) {
   REX_FUNC_PROLOGUE();
 
   // The in-game GUI's own actions, inside the Lua window — see IsInGameUiAction.
-  refii::vfs::DrainOnGuestThread(ctx, base, /*ui_pass=*/true);
+  refii::vfs::DrainOnGuestThread(ctx, base, refii::vfs::DrainPass::kGui);
 
   static std::atomic<uint32_t> gui_ticks{0};
   if ((gui_ticks.fetch_add(1, std::memory_order_relaxed) % 8u) == 0u) {
-    uint32_t owner = 0;
     uint32_t screen_id = 0;
-    if (refii::vfs::InGameScreenRoots(base, &owner, &screen_id)) {
+    if (refii::vfs::StatedInGameScreen(&screen_id)) {
       refii::vfs::SamplePauseTabs(ctx, base);
       refii::vfs::SampleLogbookAttractiveness(ctx, base, screen_id == 17u);
       switch (screen_id) {
         case 15u:
         case 16u:
-          refii::vfs::SampleDyeStates(ctx, base);
-          break;
-        case 22u:
-          refii::vfs::SampleShopPrice(ctx, base);
-          refii::vfs::SampleShopFront(ctx, base);
-          break;
-        case 23u:
-          refii::vfs::SampleWorldMapRegion(ctx, base);
-          refii::vfs::SampleFamily(ctx, base);
-          refii::vfs::SampleQuestTravel(ctx, base);
+          refii::vfs::StateRowItemDyeLayers(ctx, base);
           break;
         case 24u:
           refii::vfs::SampleCoopScreen(ctx, base);
-          break;
-        case 26u:
-          refii::vfs::SampleFurniture(ctx, base);
-          break;
-        case 28u:
-          refii::vfs::SampleRealEstate(ctx, base);
           break;
         default:
           break;
       }
     }
   }
-  refii::vfs::SamplePropertyEstate(ctx, base);
 
   __imp__rex_lhGuiManager_TickUpdate(ctx, base);
+}
+
+// THE GAME-FLOW TICK `sub_821762C0` (disc `sub_82176088`), called by `lhEngine_FrameUpdate` once a sim
+// step right after the guest's input dispatch (0x821C9020 / 0x821C902C; disc 0x821C9078 / 0x821C9084).
+// It runs only the top state's sim-step slot (0x821764C4 `lwz r10,0x18(r11)`, 0x821764CC `bctrl`; disc
+// 0x8217628C). Two things are stated here:
+//   - the player's Start (IsInputAction), drained at the entry where the guest's own dispatch delivered it;
+//   - THE WORLD HELD, key 19: whether the step ran no world tick. `sub_82275F68(world)` (disc
+//     `sub_82275F00`) is the world's sim tick — game time, actions, the animation components — and has two
+//     callers, PlayGame's step (0x821D49D8 / disc 0x821D4788) and the full cutscene's (0x823D98D0 / disc
+//     0x82460EB0). The display box state (vt 0x820AED78 / disc 0x820B3BE8) and GUI mode (0x820AEC7C /
+//     0x820B3AEC) have `nullsub_1` in that slot (+0x18 = 0x82B96E78 `blr`), so under the lite pause box
+//     and the pause book the guest's world does not advance. 2: it ran under a pause all the same — the
+//     player's own pause in an online session (RefiiCoopOwnPauseRunsWorld, coop_hero_hooks.cpp).
+extern "C" int RefiiCoopOwnPauseRunsWorld(PPCContext* ctx, uint8_t* base);
+namespace {
+thread_local bool t_world_ticked = false;
+constexpr uint32_t kWorldHeld = 19u;
+}  // namespace
+
+REX_EXTERN(rex_lhGameFlow_Tick) {
+  REX_FUNC_PROLOGUE();
+  refii::vfs::DrainOnGuestThread(ctx, base, refii::vfs::DrainPass::kInput);
+  refii::vfs::ReadSleepMenuAnswer(ctx, base);
+  // A Start drained just now opened its player's book (the opener's vf+32 stated the owner):
+  // the host reads the owner of THIS open, not the tick-start one, before it draws the list.
+  refii::vfs::StateMenuOwner(ctx, base);
+  t_world_ticked = false;
+  __imp__rex_lhGameFlow_Tick(ctx, base);
+  const bool under_own_pause = !t_world_ticked && RefiiCoopOwnPauseRunsWorld(&ctx, base) != 0;
+  refii_bridge_stated_value(kWorldHeld, under_own_pause ? 2u : t_world_ticked ? 0u : 1u);
+}
+
+REX_EXTERN(rex_lhWorld_SimTick) {
+  REX_FUNC_PROLOGUE();
+  t_world_ticked = true;
+  // Before the guest takes the world lock: the previous tick's pathfinder batch closes first
+  // (hooks/pathfinder_batch.cpp states why).
+  refii::vfs::WaitForPathfinderBatch(base);
+  __imp__rex_lhWorld_SimTick(ctx, base);
 }
 
 // The attractiveness ratio, read from the page's own store after its writer runs.
@@ -10477,19 +9854,18 @@ REX_EXTERN(rex_lhGui_Frontend_SpawnButton) {
 // not markable — only front-end lists call `UpdateAfterSpawning` — so the capture publishes per
 // row rather than waiting for one.
 
-/// The screen whose population is starting, as the GUEST states it: `manager+4` off the
-/// in-game GUI. The FRONT END is a different GUI object, so `InGameScreenRoots` refuses it and
-/// the capture is keyed "no in-game screen" — which is what stops front-end rows being handed
-/// to an in-game template. See `refii_bridge_menu_spawn_begin_for`.
-static uint32_t PopulatingScreenId(uint8_t* base) {
+/// The screen whose population is starting, as the guest's screen setter states it. The front
+/// end has no in-game screen set, so its rows are keyed "no in-game screen" — which is what stops
+/// them being handed to an in-game template. See `refii_bridge_menu_spawn_begin_for`.
+static uint32_t PopulatingScreenId() {
   uint32_t screen_id = 0;
-  return refii::vfs::InGameScreenRoots(base, nullptr, &screen_id) ? screen_id : 0xFFFFFFFFu;
+  return refii::vfs::StatedInGameScreen(&screen_id) ? screen_id : 0xFFFFFFFFu;
 }
 
 REX_EXTERN(rex_lhGui_InGameMenu_DeleteAllSpawnedMenuItems) {
   REX_FUNC_PROLOGUE();
 
-  refii_bridge_menu_spawn_begin_for(PopulatingScreenId(base));
+  refii_bridge_menu_spawn_begin_for(PopulatingScreenId());
 
   __imp__rex_lhGui_InGameMenu_DeleteAllSpawnedMenuItems(ctx, base);
 }
@@ -10502,20 +9878,33 @@ REX_EXTERN(rex_lhGui_InGameMenu_DeleteAllSpawnedMenuItems) {
 #define REFII_MENU_BOUNDARY_HOOK(fn)                                            \
   REX_EXTERN(fn) {                                                             \
     REX_FUNC_PROLOGUE();                                                       \
-    refii_bridge_menu_spawn_begin_for(PopulatingScreenId(base));               \
+    refii_bridge_menu_spawn_begin_for(PopulatingScreenId());               \
     __imp__##fn(ctx, base);                                                    \
   }
 
-REFII_MENU_BOUNDARY_HOOK(rex_lhGuiWorldMapScreen_PopulateMenu)
 REFII_MENU_BOUNDARY_HOOK(rex_lhGuiAbilitiesScreen_PopulateMenu)
 REFII_MENU_BOUNDARY_HOOK(rex_lhGuiShopScreen_PopulateMenu)
 REFII_MENU_BOUNDARY_HOOK(rex_lhGuiLogbookScreen_PopulateMenu)
 REFII_MENU_BOUNDARY_HOOK(rex_lhGuiGiftGoldScreen_PopulateMenu)
 
+// The world map's population (`(h+24)->vf+4`, run by its OnEnter): the rows Godot lists are these
+// spawns, and the pages it draws for them are the page fills' restated statements
+// (gui_screen_stub_world_map.cpp), which start over with the population: a row whose page reads as it
+// did last visit is stated again.
+REX_EXTERN(rex_lhGuiWorldMapScreen_PopulateMenu) {
+  REX_FUNC_PROLOGUE();
+  refii_bridge_menu_spawn_begin_for(PopulatingScreenId());
+  refii::vfs::ForgetRestatedPageFills(23u);
+  __imp__rex_lhGuiWorldMapScreen_PopulateMenu(ctx, base);
+}
+
 REX_EXTERN(rex_lhGui_FrontendRoot_PopulateMainMenu) {
   REX_FUNC_PROLOGUE();
-  refii_bridge_menu_spawn_begin_for(PopulatingScreenId(base));
+  refii_bridge_menu_spawn_begin_for(PopulatingScreenId());
+  const uint32_t menu = ctx.r3.u32;
+  refii::vfs::FrontEndMenuActivating();
   __imp__rex_lhGui_FrontendRoot_PopulateMainMenu(ctx, base);
+  refii::vfs::FrontEndMenuActivated(menu);
 }
 
 #undef REFII_MENU_BOUNDARY_HOOK
@@ -10654,6 +10043,8 @@ uint32_t RefiiCoopPlayerWithId(uint8_t* base, uint32_t id) { return refii::vfs::
 
 void RefiiCoopSetJobWorker(int player) { refii::vfs::g_coop_job_worker = player; }
 int RefiiCoopJobWorker(void) { return refii::vfs::g_coop_job_worker; }
+void RefiiCoopSetJobAsker(int player) { refii::vfs::g_coop_job_asker = player; }
+int RefiiCoopJobAsker(void) { return refii::vfs::g_coop_job_asker; }
 void RefiiCoopSetEstateBuyer(int player) { refii::vfs::g_coop_estate_buyer = player; }
 int RefiiCoopTakeEstateBuyer(void) {
   const int buyer = refii::vfs::g_coop_estate_buyer;
@@ -10662,7 +10053,25 @@ int RefiiCoopTakeEstateBuyer(void) {
 }
 
 void RefiiCoopSetOwnHero(int on) {
-  refii::vfs::g_coop_own_hero.store(on != 0, std::memory_order_relaxed);
+  refii_bridge_two_is_hero_set(on != 0 ? 1 : 0);
+}
+
+/// A save was loaded as player one's (player_state_hooks.cpp): CoopApplySavedPick looks once hero one stands.
+void RefiiCoopSavedPickLoaded(void) { refii::vfs::g_saved_pick_pending.store(true, std::memory_order_relaxed); }
+
+/// Whether a co-op kit is being given right now (mod_events.cpp: no expression starts inside it).
+int RefiiCoopGivingKit(void) { return refii::vfs::g_coop_giving_kit; }
+
+/// See core/refii_coop_role.h.
+uint32_t RefiiCoopNetworkManager(uint8_t* base) { return base != nullptr ? refii::vfs::CoopNetworkManager(base) : 0u; }
+
+int32_t RefiiCoopIsJoiner(uint8_t* base) { return base != nullptr && refii::vfs::IsCoopJoiner(base) ? 1 : 0; }
+
+int32_t RefiiCoopIsLocalGame(uint8_t* base) {
+  if (base == nullptr) return 0;
+  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
+  const uint32_t game = refii::vfs::LooksLikeGuestPointer(root) ? refii::vfs::LoadGuestU32(base, root + 12u) : 0u;
+  return refii::vfs::LooksLikeGuestPointer(game) && refii::vfs::LoadGuestU32(base, game + 0x11Cu) == 2u ? 1 : 0;
 }
 
 /// Whether `item` is a weapon the host's EquipRecord put on `body` (CoopKeepHostWeapons' list).
@@ -10675,15 +10084,78 @@ int RefiiCoopIsHostWeapon(uint32_t body, uint32_t item) {
   return found->second[0] == item || found->second[1] == item ? 1 : 0;
 }
 
+/// THE ATTACH GATE (mod_events.cpp's `rex_CECHeldItems_AttachItemToSlot`, before the guest's own body):
+/// 1 when the attach must not run. On a JOINER, a player's body — player one's copy or player two — holds
+/// only what the host armed: the guest's own client arm attaches replicas resolved by net id and makes
+/// nothing (`sub_82315AD0` 0x82315FB0 / 0x82315FC8; disc `sub_82351E30` 0x82352310 / 0x82352328). A
+/// weapon-class item (component 179 +12 in 2..8, the guest's own class test `sub_824AD108` 0x824AD254)
+/// that is NOT a replica — the replica map answers the item for the id its CECNetwork carries (`+120`,
+/// `lhNetManager_FindEntityByNetId`) — is this joiner's own make: refused (its type-1 message is never
+/// sent, `sub_824FB5D8` sends from the same body, 0x824FCA9C..0x824FCB10) and destroyed on the next
+/// co-op pass. Everything else, and every attach on the host, solo or the couch, runs as the guest wrote
+/// it. A non-weapon a joiner attaches to player two is said once per record.
+int RefiiCoopRefusesHeldAttach(void* ctx, uint8_t* base, uint32_t carrying, uint32_t item) {
+  using namespace refii::vfs;
+  if (ctx == nullptr || base == nullptr || !LooksLikeGuestPointer(carrying) || !LooksLikeGuestPointer(item) ||
+      !IsCoopJoiner(base)) {
+    return 0;
+  }
+  const uint32_t body = LoadGuestU32(base, carrying + 4u);
+  const uint32_t one = CoopPlayerOneEntity(base);
+  const uint32_t two = CoopPlayerTwoEntity(base);
+  if (body == 0u || (body != one && body != two)) {
+    return 0;
+  }
+  const uint32_t manager = CoopNetworkManager(base);
+  const uint32_t network = EntityComponent(base, item, 91u);
+  const uint64_t id = network != 0u
+      ? (static_cast<uint64_t>(LoadGuestU32(base, network + 120u)) << 32) | LoadGuestU32(base, network + 124u)
+      : 0u;
+  if (manager != 0u && id != 0u) {
+    PPCContext find = *static_cast<const PPCContext*>(ctx);
+    find.r1.u32 = (find.r1.u32 - 0x400u) & ~0xFu;
+    find.r3.u32 = manager;
+    find.r4.u64 = id;
+    rex_lhNetManager_FindEntityByNetId(find, base);
+    if (find.r3.u32 == item) {
+      return 0;  // the host's replica
+    }
+  }
+  const uint32_t record = LoadGuestU32(base, item + 28u);
+  if (WeaponClassOf(base, item) == 0u) {
+    static std::vector<uint32_t> said;
+    if (body == two && said.size() < 16u && std::find(said.begin(), said.end(), record) == said.end()) {
+      said.push_back(record);
+      REXLOG_INFO("Refii guest-tick pump: CoopHeldItems — this joiner attaches its own non-weapon item "
+                  "0x{:08X} (record {:08X}, uid {:08X}) to player two's body, from the guest call returning to "
+                  "0x{:08X}; followed", item, record, LoadGuestU32(base, item + 20u),
+                  static_cast<uint32_t>(static_cast<const PPCContext*>(ctx)->lr));
+    }
+    return 0;
+  }
+  g_coop_refused_local.emplace_back(item, LoadGuestU32(base, item + 20u));
+  static uint32_t refused = 0u;
+  if (refused < 32u) {
+    ++refused;
+    REXLOG_INFO("Refii guest-tick pump: CoopHeldItems — this joiner's own weapon 0x{:08X} (record {:08X}, uid "
+                "{:08X}) for player {}'s body refused at the attach: the host arms player bodies", item, record,
+                LoadGuestU32(base, item + 20u), body == one ? 1 : 2);
+  }
+  return 1;
+}
+
 /// Whether player two's d-pad fill is running (coop_hero_hooks.cpp skips the shared tutorial).
 int32_t refii_bridge_dpad_query_two(void) {
   return refii::vfs::g_dpad_two_querying.load(std::memory_order_relaxed) ? 1 : 0;
 }
 
-/// Split screen, and LOCAL co-op (game+0x11C == 2). The host states the switch whatever the
-/// session; an online joiner's Player must not take player two's split-screen camera — that
-/// ticked a second manager on the joiner and redirected its own camera's activations.
-int RefiiCoopSplitScreen(void) {
+extern "C" int RefiiCoopSplitCameraBuilt(void);
+
+/// Split screen WANTED: the host's switch, and LOCAL co-op (game+0x11C == 2). The host states the
+/// switch whatever the session; an online joiner's Player must not take player two's split-screen
+/// camera — that ticked a second manager on the joiner and redirected its own camera's
+/// activations. Only the Player constructor asks this (coop_hero_hooks.cpp).
+int RefiiCoopSplitScreenWanted(void) {
   if (!refii::vfs::g_coop_split_screen.load(std::memory_order_relaxed)) {
     return 0;
   }
@@ -10691,9 +10163,16 @@ int RefiiCoopSplitScreen(void) {
   if (base == nullptr) {
     return 0;
   }
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? refii::vfs::LoadGuestU32(base, root + 12u) : 0u;
-  return game >= 0x10000u && game < 0xC0000000u && refii::vfs::LoadGuestU32(base, game + 0x11Cu) == 2u ? 1 : 0;
+  return RefiiCoopIsLocalGame(base);
+}
+
+/// Split screen IN EFFECT: wanted, and player two's current Player was built with a camera of
+/// its own. The constructor reads the switch once, in the drop-in before the co-op screen opens,
+/// so a split chosen on that screen (or later) reaches player two's next Player; until then every
+/// reader — the second camera tick, the peer view, the listeners, the camera Lua's own-cameras
+/// and free-roam rules (Refii.split_screen), the host — keeps the shared screen's rules.
+int RefiiCoopSplitScreen(void) {
+  return RefiiCoopSplitScreenWanted() != 0 && RefiiCoopSplitCameraBuilt() != 0 ? 1 : 0;
 }
 
 /// The joiner's pending exit use, if it is not older than 300 guest frames: its guest position.
@@ -10713,7 +10192,7 @@ int RefiiCoopPeekExitUse(uint8_t* base, float* out_xyz) {
 void RefiiCoopClearExitUse(void) { refii::vfs::g_coop_exit_use.pending = false; }
 
 int RefiiCoopGetOwnHero(void) {
-  return refii::vfs::g_coop_own_hero.load(std::memory_order_relaxed) ? 1 : 0;
+  return refii_bridge_two_is_hero() != 0 ? 1 : 0;
 }
 
 /// Player two's weapon names for the hooks' table overrides. ALWAYS EMPTY: the names went with
@@ -10740,11 +10219,42 @@ uint32_t RefiiCoopPlayerTwoEntity(uint8_t* base) { return refii::vfs::CoopPlayer
 
 }  // extern "C"
 
-// The local-player pick inlined in the pause-tab predicate and the family list (see
-// g_menu_player_two): `li r4, 1` / `li r4, 2` by the session bytes, then `bl sub_82264230`.
-// Player two's book states player two.
+// The local-player pick inlined in the pause-tab predicate (see g_menu_player_two): `li r4, 1` /
+// `li r4, 2` by the session bytes, then `bl sub_82264230`. Player two's book states player two.
 void RefiiCoopMenuPlayer(PPCRegister& r4) {
   if (refii::vfs::g_menu_player_two) {
+    r4.u64 = 2u;
+  }
+}
+
+// The same pick inlined in the world map's family list `lhWorldMap_BuildFamilyList` (TU1 0x8246F080,
+// disc 0x8283ACA0: `bl sub_82264230` / `sub_822641F0` with r4 the player). Its seven callers are all the
+// world map's (xrefs, both builds) — the population's Family rows `sub_829A42C8` / `sub_828F5248`, the
+// category counts `sub_826CFD48` / `sub_82409828`, the trail marks `sub_829A3260` / `sub_828F41E0`, the
+// family page's vector `sub_829B03F0` / `sub_82902858` (the page fill reads it), and the family row's
+// answers `sub_826C6F40` / `sub_825A2E78`, `sub_826C7A40` / `sub_825A3970`, `sub_826C8588` /
+// `sub_825A44B8` — so the list is the family of whoever's map is open: player two's while their pause
+// is up.
+void RefiiCoopFamilyListPlayer(PPCRegister& r4) {
+  uint8_t* base = refii::vfs::g_guest_base.load(std::memory_order_relaxed);
+  if (base != nullptr && refii::vfs::MenusActForPlayerTwo(base)) {
+    r4.u64 = 2u;
+  }
+}
+
+// The same pick inlined in the inventory lists, ON the `bl` after both `li r4` (TU1 / disc): the items
+// rows `sub_829B1968` 0x829B19EC / `sub_828CAA88` 0x828CAB0C, the clothing rows `sub_829B3D28` 0x829B3DA0
+// / 0x828CCEC0, the dye targets `sub_829B2168` 0x829B22B4 / 0x828CB3D4, the augment targets `sub_829B0BF0`
+// 0x829B0CF0 / 0x828C9E10, the remover targets `sub_829B10A8` 0x829B11A8 / 0x828CA2C8, the gift
+// `lhGuiGiftGoldScreen_PopulateMenu` 0x82430500 / 0x823A4690, the category counts `sub_826CF6A8`
+// 0x826CF708 / 0x824091F8, the best ratings `sub_826CF1B8` 0x826CF218 / 0x82408D08 and the page's item
+// info `sub_8246B0E8` 0x8246B1B4 / 0x82836DE4 (each `bl sub_82264230` / `bl sub_822641F0`, the record's
+// +0xC+4 holder then its component 13). Every caller is a book of the in-game GUI (the pause root's counts
+// `sub_8298DF98` among them), so the lists are the inventory of whoever's pause is up: player two's in
+// local co-op. A joiner's machine picks 2 itself.
+void RefiiCoopInventoryListPlayer(PPCRegister& r4) {
+  uint8_t* base = refii::vfs::g_guest_base.load(std::memory_order_relaxed);
+  if (base != nullptr && refii::vfs::MenusActForPlayerTwo(base)) {
     r4.u64 = 2u;
   }
 }

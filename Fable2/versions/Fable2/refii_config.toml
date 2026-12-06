@@ -39,15 +39,15 @@
 0x82174530 = { size = 0x44 }
 0x82174840 = { size = 0x2C }
 0x82174940 = { size = 0x8 }
-0x82174C08 = { size = 0xC }
-0x82175CB0 = { size = 0xD0 }
-0x82175D80 = { size = 0x14 }
+0x82174C08 = { name = "rex_Camera_MoveTo", size = 0xC }
+0x82175CB0 = { name = "rex_Camera_SetDof", size = 0xD0 }
+0x82175D80 = { name = "rex_Camera_SetFov", size = 0x14 }
 0x82175D98 = { size = 0xC }
 0x82175DA8 = { size = 0x30 }
-0x82175E40 = { size = 0x14 }
-0x82176008 = { size = 0x8 }
+0x82175E40 = { name = "rex_Camera_SetRoll", size = 0x14 }
+0x82176008 = { name = "rex_Camera_SetZoomLevel", size = 0x8 }
 0x82176010 = { name = "rex_lhHeightfieldManager_ResetGrid", size = 0x78 }
-0x82176088 = { name = "rex_lhCamera_Update", size = 0x218 }
+0x82176088 = { name = "rex_lhGameFlow_Tick", size = 0x218 }
 0x8217AB30 = { name = "rex_wcslen", size = 0x24 }
 0x8217B840 = { size = 0x17C }
 0x8267C630 = { size = 0x174 }
@@ -326,7 +326,7 @@
 0x822BF2B0 = { size = 0xD0 }
 0x822BF380 = { size = 0x8C }
 0x822BF4A0 = { size = 0x1DC }
-0x822BFCF0 = { size = 0x10 }
+0x822BFCF0 = { name = "rex_Camera_AddShake", size = 0x10 }
 0x822C0018 = { size = 0x64 }
 0x822C2628 = { name = "rex_lhGfx_FlushBuffer", size = 0x128 }
 0x822C3F08 = { size = 0x3C }
@@ -348,8 +348,8 @@
 0x822CD828 = { name = "rex_strncpy", size = 0x5C }
 0x822D0938 = { size = 0x8 }
 0x822D0AC8 = { size = 0x2C }
-0x822D0C20 = { size = 0x8 }
-0x822D0F08 = { size = 0x8 }
+0x822D0C20 = { name = "rex_Camera_SetBlur", size = 0x8 }
+0x822D0F08 = { name = "rex_Camera_SetCutThisFrame", size = 0x8 }
 0x822D12D0 = { size = 0xC }
 0x822D1678 = { size = 0x8 }
 0x822D21B0 = { size = 0x14 }
@@ -845,7 +845,7 @@
 0x823A5450 = { size = 0xC }
 0x823A5460 = { size = 0xC }
 0x823A5470 = { size = 0xC }
-0x823A5488 = { size = 0xC }
+0x823A5488 = { name = "rex_lhLua_SetRumbleEnabled", size = 0xC }
 0x823A5870 = { size = 0x8C }
 0x823A5900 = { size = 0x8 }
 0x823A5908 = { size = 0x10 }
@@ -1645,7 +1645,7 @@
 0x82422AA0 = { size = 0x58 }
 0x82422AF8 = { size = 0xC }
 0x82422B08 = { name = "rex_lhCameraManager_Create", size = 0x348 }
-0x824246F0 = { name = "rex_lhEntity_UpdateTransform", size = 0x420 }
+0x824246F0 = { name = "rex_lhCameraManager_Snap", size = 0x420 }
 0x82424E10 = { size = 0x38 }
 0x82424E48 = { size = 0x44 }
 0x82424E90 = { size = 0x2AC }
@@ -1808,34 +1808,34 @@
 0x8256C740 = { size = 0x90 }
 0x8256C7D0 = { size = 0xBC }
 0x8243FD38 = { size = 0x14 }
-0x8243FD50 = { size = 0x18 }
+0x8243FD50 = { name = "rex_Camera_SetFovCut", size = 0x18 }
 0x8243FD68 = { size = 0x14 }
-0x8243FD80 = { size = 0x18 }
+0x8243FD80 = { name = "rex_Camera_SetRollCut", size = 0x18 }
 0x8243FD98 = { size = 0x8 }
-0x8243FDA0 = { size = 0xF4 }
+0x8243FDA0 = { name = "rex_Camera_SetDofCut", size = 0xF4 }
 0x8243FE98 = { size = 0x8 }
 0x8243FEA0 = { size = 0xC }
 0x8243FEB0 = { size = 0xDC }
 0x8243FF90 = { size = 0xC }
 0x8243FFA0 = { size = 0x14 }
 0x8243FFB8 = { size = 0x8 }
-0x8243FFC0 = { size = 0xC }
-0x8243FFD0 = { size = 0x20 }
+0x8243FFC0 = { name = "rex_Camera_SetBlurCut", size = 0xC }
+0x8243FFD0 = { name = "rex_Camera_MoveToCut", size = 0x20 }
 0x8243FFF0 = { size = 0x10 }
 0x82440000 = { size = 0xC }
 0x82440010 = { size = 0x10 }
 0x82440020 = { size = 0x10 }
-0x82440030 = { size = 0xD4 }
-0x82440108 = { size = 0x12C }
-0x82440238 = { size = 0x6C }
-0x824402A8 = { size = 0x6C }
+0x82440030 = { name = "rex_Camera_SetAngles", size = 0xD4 }
+0x82440108 = { name = "rex_Camera_SetAnglesCut", size = 0x12C }
+0x82440238 = { name = "rex_Camera_SetTarget", size = 0x6C }
+0x824402A8 = { name = "rex_Camera_SetTargetCut", size = 0x6C }
 0x82440538 = { size = 0x5C }
 0x82440598 = { size = 0x50 }
 0x824406E8 = { size = 0xE0 }
 0x824407C8 = { size = 0xE0 }
-0x824408A8 = { size = 0x30 }
-0x824408D8 = { size = 0x8 }
-0x824408E0 = { size = 0x10 }
+0x824408A8 = { name = "rex_Camera_InterpolateFor", size = 0x30 }
+0x824408D8 = { name = "rex_Camera_SetShake", size = 0x8 }
+0x824408E0 = { name = "rex_Camera_StopShake", size = 0x10 }
 0x82441E90 = { size = 0x248 }
 0x824420D8 = { size = 0xF8 }
 0x824421D0 = { size = 0x10 }
@@ -2555,7 +2555,7 @@
 0x8244FDF0 = { size = 0x58 }
 0x8244FE48 = { size = 0xD0 }
 0x8244FF18 = { size = 0x7C }
-0x824510D0 = { size = 0xEC }
+0x824510D0 = { name = "rex_CECRewardGiver_GiveQuestReward", size = 0xEC }
 0x82451538 = { size = 0x1A8 }
 0x824516E0 = { size = 0x160 }
 0x82451840 = { size = 0x108 }
@@ -3837,7 +3837,7 @@
 0x82793A38 = { size = 0x188 }
 0x82189F68 = { size = 0x174 }
 0x82569F90 = { size = 0x98 }
-0x822BF168 = { size = 0x68 }
+0x822BF168 = { name = "rex_lhLuaBind_EntityVector", size = 0x68 }
 0x823EDC50 = { size = 0xA0 }
 0x82794058 = { size = 0x94 }
 0x82793E38 = { size = 0xC4 }
@@ -4171,7 +4171,7 @@
 0x82794EF0 = { size = 0x8 }
 0x828B7580 = { size = 0x8 }
 0x828AFB80 = { size = 0x30 }
-0x828AFBB8 = { size = 0x328 }
+0x828AFBB8 = { name = "rex_CECPlayerProperties_BuyQuietly", size = 0x328 }
 0x828B0C30 = { size = 0x104 }
 0x828B3360 = { size = 0x400 }
 0x828B3760 = { size = 0xFC }
@@ -4544,6 +4544,16 @@
 0x82945E30 = { size = 0x40 }
 0x82945E78 = { size = 0x1D0 }
 0x82941128 = { name = "rex_CECPlayerDrunkenness_Drink", size = 0x1C }
+0x821A95E0 = { name = "rex_Targeting_SearchContext" }
+0x821F8760 = { name = "rex_lhPlayers_Camera" }
+0x8227D400 = { name = "rex_CECProbeSet_Probe" }
+0x823C38F0 = { name = "rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer" }
+0x823C3948 = { name = "rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer" }
+0x823CD340 = { name = "rex_CECPlayer_LookAtUpdate" }
+0x8263B110 = { name = "rex_Kaim_CEntityInfoFilterF2Visibility_Filter" }
+0x8263B360 = { name = "rex_Kaim_CEntityInfoFilterF2Sight_Filter" }
+0x82743E48 = { name = "rex_CInputProcessCharacterMovement_ProcessInput" }
+0x82746328 = { name = "rex_CInputProcessStickJabDetection_ProcessInput" }
 # Wave 3 mod events (Sanctuary, weapons, social, dog, jobs, guild, titles, scars, age, clothing, pub games,
 # village wealth, gargoyles): the seams' comments in mod_events_hooks.cpp / mod_events.cpp state each.
 0x82992850 = { name = "rex_CECDiveSpot_Use" }
@@ -10713,6 +10723,9 @@
 0x8235CF68 = { name = "rex_lhLoadingScreen_DrawText" }
 0x8235D728 = { name = "rex_lhLoadingScreenManager_IsActive" }
 0x8235D800 = { name = "rex_lhLoadingScreenManager_Show" }
+0x8235D988 = { name = "rex_lhLoadingScreenManager_ShowText" }
+0x8235D788 = { name = "rex_lhLoadingScreenManager_SetText" }
+0x8235B8F8 = { name = "rex_lhLoadingScreen_ChooseArt" }
 0x8235E0D8 = { name = "rex_lhLoadingScreenManager_Render" }
 0x82306718 = { name = "rex_lhGuiPresentation_RunLuaString" }
 0x82375270 = { name = "rex_CRemappingFileSystem_AddRemap" }
@@ -10757,6 +10770,8 @@
 0x8245C228 = { name = "rex_CGameModePause_ctor" }
 0x8233A198 = { name = "rex_GameFlow_QueueCommand" }
 0x8233A280 = { name = "rex_GameFlow_PopCommand" }
+0x82275F00 = { name = "rex_lhWorld_SimTick" }
+0x8262DE70 = { name = "rex_AIAsyncPathfinder_RunBatch" }
 0x825AD498 = { name = "rex_lhLuaScriptSystem_LoadStartupScripts" }
 0x825AE828 = { name = "rex_lhLuaScriptSystem_RunCameraScripts" }
 0x8273DA00 = { name = "rex_CECAbilities_PerformRequest" }
@@ -10779,8 +10794,11 @@
 0x82483AB0 = { name = "rex_CECHitReceiver_OnHit" }
 0x82433400 = { name = "rex_CECCreature_Die" }
 0x8268E920 = { name = "rex_CECHealth_OnHeroDeath" }
-0x824036D8 = { name = "rex_CGUIReceiveItems_SetItem" }
-0x82403A08 = { name = "rex_CGUIReceiveItems_SetPeerItem" }
+# The received-item card (S7, gui_screen_stub_receive_items.cpp): its draw states the card, its
+# OnEnter / Update / OnScreenAction are replaced in full, its OnLeave is wrapped.
+0x824040B0 = { name = "rex_CGUIReceiveItems_DrawCard", size = 0x2DC }
+0x82402608 = { name = "rex_lhGuiReceiveItemsScreen_OnEnter", size = 0x108 }
+0x82402758 = { name = "rex_lhGuiReceiveItemsScreen_Update", size = 0x16C }
 0x82402710 = { name = "rex_CGUIReceiveItems_OnLeave" }
 0x8268AB30 = { name = "rex_CECHealth_OnHit" }
 0x8268BD90 = { name = "rex_CECHealth_Modify" }
@@ -11122,16 +11140,23 @@
 0x822F2398 = { name = "rex_lhResourceName_CopyCtor" }
 0x8233D880 = { name = "rex_lhBankDirectory_EntryAt" }
 0x823551A0 = { name = "rex_lhFrontEndGame_CreateInGameState" }
-0x82359090 = { }
-0x823592B8 = { }
-0x823594D8 = { }
-0x823596F8 = { }
+0x82359090 = { name = "rex_lhLoadingScreen_Ctor" }
+0x823592B8 = { name = "rex_lhLoadingScreen_CtorMessage" }
+0x8235D8C8 = { name = "rex_lhLoadingScreenManager_ShowMessage" }
+0x82405688 = { name = "rex_lhHudHealthWidget_UpdatePlayerTwo" }
+0x821A5AC8 = { name = "rex_lhHudHealthWidget_Update" }
+0x8231BCB0 = { name = "rex_lhNetManager_SendHudStateToJoiner" }
+0x823594D8 = { name = "rex_lhLoadingScreen_CtorText" }
+0x823596F8 = { name = "rex_lhLoadingScreen_Dtor" }
 0x82359868 = { }
 0x8235B708 = { }
 0x8235C3C0 = { }
 0x823758C0 = { name = "rex_lhVFSPathVector_PushBack" }
 0x82375AB8 = { name = "rex_CRemappingFileSystem_GetOrInsertRemapEntry" }
 0x8237A2D8 = { name = "rex_lhFrontEnd_SetStartGameTarget" }
+# The front end's New Game commit: player one's saved values start empty there (player_state_hooks.cpp,
+# core/player_store_rule.h).
+0x8237A0C8 = { name = "rex_lhFrontEnd_CommitNewGame" }
 0x824F74B0 = { name = "rex_lhCutsceneMoviePlayer_StartMovie", size = 0x64C }
 0x824F82F8 = { name = "rex_lhCutsceneMoviePlayer_SetState" }
 0x823FE828 = { name = "rex_lhGuiPresentation_LoadIfUnloaded" }
@@ -11231,7 +11256,6 @@
 0x8257C9C8 = { name = "rex_lhGuiRegistry_SetSlide" }
 0x82845CB8 = { name = "rex_lhGuiRegistry_JumpSlide" }
 0x82BAFA98 = { name = "rex_lhGfxTimeline_SetPaused" }
-0x82284218 = { name = "rex_lhGfxElements_EvaluateTracks" }
 0x8259DB00 = { name = "rex_lhGuiMenu_GetHighlightedItemData" }
 0x8259DD48 = { name = "rex_lhGuiMenu_IsHighlightedItemAtRoot" }
 0x826C71C8 = { name = "rex_lhGuiFrontEnd_IsHighlightedItemAtRoot" }
@@ -11278,6 +11302,26 @@
 0x823BE6A8 = { name = "rex_lhQuestInfoBox_Close", size = 0x90 }
 0x82841C10 = { name = "rex_lhAcceptHoldBox_Open", size = 0x1A0 }
 0x82841E88 = { name = "rex_lhAcceptHoldBox_Close", size = 0x64 }
+# The display boxes' destructors (slot 0), for a box destroyed while open (display_box_hooks.cpp).
+0x828422C0 = { name = "rex_lhInfoBox_Dtor", size = 0x68 }
+0x823BE1B0 = { name = "rex_lhQuestInfoBox_Dtor", size = 0x70 }
+0x82841B80 = { name = "rex_lhAcceptHoldBox_Dtor", size = 0x90 }
+# The HUD's screen sprites, stated at their posts (hud_sprites_stated.cpp): the aim reticule's per-record
+# pass, Time Control's dial draw and its close.
+0x821794E0 = { name = "rex_lhHudReticule_DrawRecord", size = 0x68 }
+0x82613290 = { name = "rex_lhSlowTimeDial_Draw", size = 0x13C }
+0x82612ED0 = { name = "rex_lhSlowTimeDial_Close", size = 0x68 }
+# The crime screen's opener, the logbook's stats view and the preview scene's figures
+# (crime_screen_stated.cpp, logbook_stats_stated.cpp, preview_figures_stated.cpp).
+0x824F9358 = { name = "rex_lhGuiCrimeScreen_Open" }
+# XamShowKeyboardUI's one guest thunk (`b XamShowKeyboardUI`), called by the villager card's rename;
+# keyboard_ui.cpp leaves the request pending for the host to answer.
+0x82CBC600 = { name = "rex_Xam_ShowKeyboardUI", size = 0x4 }
+0x824F9B08 = { name = "rex_lhGuiLogbookScreen_OpenOnPlayer" }
+0x828D4298 = { name = "rex_lhGuiLogbookStatsPage_Fill" }
+0x82477768 = { name = "rex_lhCoopScreen_Open" }
+0x823FDDB0 = { name = "rex_lhGuiPreviewScene_FileRecord" }
+0x823FDCB0 = { name = "rex_lhGuiPreviewScene_DestroyRecordEntity" }
 0x8240C630 = { name = "rex_lhMenuBox_Populate", size = 0x270 }
 0x823BD4A0 = { name = "rex_lhDisplayMessageBox_HandleAction", size = 0x198 }
 0x823BDA58 = { name = "rex_lhDisplayQueryBox_HandleAction" }
@@ -11286,6 +11330,7 @@
 0x824F2348 = { name = "rex_lhGuiQuestCompletionScreen_HandleAction" }
 0x8240BD78 = { name = "rex_lhMenuBox_SetSelection" }
 0x8240C4E0 = { name = "rex_lhMenuBox_Close" }
+0x8240BEA0 = { name = "rex_lhMenuBox_HandleInput" }
 0x8240C950 = { name = "rex_lhMenuBox_Accept" }
 0x823FE8F8 = { name = "rex_lhGuiPresentationSet_GetCurrent" }
 0x823BF9C0 = { name = "rex_lhEntity_UseInventoryItem" }
@@ -11295,7 +11340,7 @@
 0x823F8268 = { name = "rex_lhGuiElement_SetText" }
 0x823F83D8 = { name = "rex_lhGuiElement_SetTextFromTag" }
 0x823F9040 = { name = "rex_lhGuiElement_GoToSlide" }
-0x82397DA8 = { }
+0x82397DA8 = { name = "rex_lhECTargeted_SetTargetedByPlayer" }
 0x823A45F8 = { name = "rex_lhGuiGiftGoldScreen_PopulateMenu", size = 0x6DC }
 0x82478E10 = { name = "rex_lhCoopScreen_GetMannequinDefName", size = 0x138 }
 0x82479A38 = { name = "rex_lhCoopScreen_SpawnPreviewMannequin" }
@@ -11342,11 +11387,28 @@
 0x8238A628 = { name = "rex_CECNetwork_ApplyReplicaTarget" }
 0x826CC768 = { name = "rex_ActionKnockdownStabResponse_Start" }
 0x821DCF10 = { name = "rex_lhCamera_ScreenBlock" }
+0x822A88C0 = { name = "rex_lhAudio_SetListener" }
+# The particle systems' level of detail answers either split-screen player's camera
+# (Fable2/src/hooks/src/coop_particle_view.cpp): the world frame (world, frame, step), a particle
+# view's camera setter (view, position, front, field of view) and one system's level of detail
+# (holder, view).
+0x821DF990 = { name = "rex_lhWorld_Frame" }
+0x8322B050 = { name = "rex_ParticleView_SetCamera" }
+0x8322D678 = { name = "rex_ParticleSystem_LevelOfDetail" }
+# Each split-screen half's offscreen hero / henchman marker (Fable2/src/hooks/src/coop_player_icons.cpp):
+# the view node's camera setter (node, block), one player-icon record's update (record, switch) and
+# the view node's constructor (node), called for player two's node.
+0x822933D8 = { name = "rex_lhSceneView_SetCamera" }
+0x822B2D70 = { name = "rex_lhPlayerIcons_UpdateRecord" }
+0x8238DE58 = { name = "rex_lhSceneView_Construct" }
 0x822AE048 = { name = "rex_CECDog_Update" }
+0x822D1CB8 = { name = "rex_CECDog_IsTreasureForMaster" }
 0x82788E68 = { name = "rex_CECDog_IsMasterInsideBuilding" }
 0x82608518 = { name = "rex_lhRegionManager_FindRegionOwningLevel" }
 0x824028C8 = { name = "rex_lhGuiReceiveItemsScreen_OnScreenAction" }
 0x8242C970 = { name = "rex_CECSpellManager_SetSpellSlot" }
+# CECCreature constructor: forgets the corpse stated for its address (hooks/creature_corpse.cpp).
+0x82431700 = { name = "rex_CECCreature_Ctor", size = 0x158 }
 0x82546AA0 = { name = "rex_CECGraphicAppearance_Ctor" }
 0x82546C98 = { name = "rex_CECGraphicAppearance_ScalarDtor" }
 0x82546D50 = { name = "rex_CECGraphicAppearance_ApplyDefinition" }
@@ -11360,12 +11422,19 @@
 0x82469850 = { name = "rex_lhTextureMorph_StateWildcard" }
 0x824B8428 = { name = "rex_lhFx_SpawnFromDefProperty" }
 0x8240EAA0 = { name = "rex_lhGuiPauseRootScreen_OnMenuEvent" }
+0x8240DD98 = { name = "rex_lhGuiPauseRootScreen_OnEnter", size = 0xA18 }
+0x8240E7B0 = { name = "rex_lhGuiPauseRootScreen_Update", size = 0x2EC }
+0x8240EBC0 = { name = "rex_lhGuiPauseRootScreen_OnScreenAction", size = 0x148 }
+0x8240ED08 = { name = "rex_lhGuiPauseRootScreen_OnModalAnswer", size = 0x110 }
+0x8240EE18 = { name = "rex_lhGuiPauseRootScreen_OnExit", size = 0x228 }
 0x82591B50 = { name = "rex_lhGuiCrimeScreen_OnMenuEvent", size = 0x3E0 }
 0x82591F30 = { name = "rex_lhGuiCrimeScreen_OnScreenAction" }
+0x825916A0 = { name = "rex_lhGuiCrimeScreen_Update", size = 0x2AC }
 0x8258D7A0 = { name = "rex_lhGuiExpressionWheel_SetCursorFromStick" }
 0x8258D970 = { name = "rex_lhGuiExpressionWheel_Accept" }
 0x8258DC50 = { name = "rex_lhGuiExpressionWheel_Back" }
 0x8258DD18 = { name = "rex_lhGuiExpressionWheel_EndHeldExpression" }
+0x825927F0 = { name = "rex_lhGuiShopScreen_Update", size = 0x2F0 }
 0x82592AE0 = { name = "rex_lhGuiShopScreen_OnMenuEvent" }
 0x82592C80 = { name = "rex_lhGuiShopScreen_OnScreenAction", size = 0x84 }
 0x825974C0 = { name = "rex_lhGuiRealEstateScreen_OnMenuEvent", size = 0x3C0 }
@@ -11373,18 +11442,26 @@
 0x825995F0 = { name = "rex_lhGuiWillAssignWidget_Ctor" }
 0x825996E0 = { name = "rex_lhGuiWillAssignWidget_CanOpen" }
 0x8259A6C8 = { name = "rex_lhGuiWillAssignWidget_OnScreenAction", size = 0x1D4 }
+0x8259A2E0 = { name = "rex_lhGuiWillAssignWidget_Open" }
+0x8259A8A0 = { name = "rex_lhGuiWillAssignWidget_Show" }
+0x8259A900 = { name = "rex_lhGuiWillAssignWidget_Close" }
 0x8259C768 = { name = "rex_lhGuiScreen_OnMenuEventNavSoundsOnly" }
 0x8259BF00 = { name = "rex_lhGuiSelectionScreen_OnScreenAction", size = 0x11C }
 0x8259CA10 = { name = "rex_lhGuiDecorationScreen_OnScreenAction", size = 0x1FC }
+0x8259B7A0 = { name = "rex_lhGuiSelectionScreen_Update", size = 0x3C }
+0x8259C728 = { name = "rex_lhGuiDecorationScreen_Update", size = 0x3C }
 0x8240B2A0 = { name = "rex_lhGuiPauseMenu_IsTabAvailable", size = 0x3B0 }
 0x8259D3C8 = { name = "rex_lhGuiPresentation_GetFloatParam" }
 0x8259D488 = { name = "rex_lhGuiPresentation_GetStringParam" }
+0x8259D510 = { name = "rex_lhGuiPresentation_ReadStringParam" }
 0x8259D5F8 = { name = "rex_lhGuiPresentation_SetFloatParam" }
 0x8259D6C8 = { name = "rex_lhGuiPresentation_SetStringParam" }
 0x8259E610 = { name = "rex_lhGuiAbilitiesScreen_OnMenuEvent", size = 0x2F8 }
 0x8259E908 = { name = "rex_lhGuiAbilitiesScreen_OnScreenAction", size = 0x1FC }
+0x825A0508 = { name = "rex_lhGuiGiftGivingScreen_Update", size = 0x5C }
 0x825A0568 = { name = "rex_lhGuiGiftGivingScreen_OnMenuEvent", size = 0x5F0 }
 0x825A0B58 = { name = "rex_lhGuiGiftGivingScreen_OnScreenAction", size = 0x90 }
+0x825A1E08 = { name = "rex_lhGuiWorldMapScreen_Update", size = 0x29C }
 0x825A20A8 = { name = "rex_lhGuiWorldMapScreen_OnMenuEvent", size = 0x2B4 }
 0x825A2360 = { name = "rex_lhGuiWorldMapScreen_OnScreenAction", size = 0x1B4 }
 0x82409C98 = { name = "rex_lhWorldMapSaleVector_Destroy" }
@@ -11404,8 +11481,45 @@
 0x82580BB8 = { name = "rex_lhGuiClothingScreen_OnScreenAction", size = 0x360 }
 0x825822B0 = { name = "rex_lhGuiLogbookScreen_OnMenuEvent" }
 0x82582380 = { name = "rex_lhGuiLogbookScreen_OnScreenAction", size = 0x28C }
+# The ported screens (S7, gui_screen_stub_*.cpp): handler slots replaced in full. The logbook's
+# and abilities' OnMenuEvent / OnScreenAction and the minigame / quest-completion HandleAction rows are above. The disc has no screen 13.
+0x82581A68 = { name = "rex_lhGuiLogbookScreen_OnEnter", size = 0x390 }
+0x82581DF8 = { name = "rex_lhGuiLogbookScreen_Update", size = 0x4B8 }
+0x82582610 = { name = "rex_lhGuiLogbookScreen_OnExit", size = 0x44 }
+0x825815A0 = { name = "rex_lhGuiPhotoScreen_Update", size = 0x40 }
+0x825815E0 = { name = "rex_lhGuiPhotoScreen_OnScreenAction", size = 0x64 }
+0x8259CFA0 = { name = "rex_lhGuiCreditsScreen_Update", size = 0x150 }
+0x8259D0F0 = { name = "rex_lhGuiCreditsScreen_OnMenuEvent", size = 0xA8 }
+0x8259D198 = { name = "rex_lhGuiCreditsScreen_OnScreenAction", size = 0xD4 }
+0x8258CAD8 = { name = "rex_lhGuiMinigameCompletedScreen_Update", size = 0x68 }
 0x82582C60 = { name = "rex_lhGuiOptionsScreen_OnMenuEvent", size = 0x1F0 }
 0x82582E50 = { name = "rex_lhGuiOptionsScreen_OnScreenAction", size = 0x2EC }
+0x82582968 = { name = "rex_lhGuiOptionsScreen_OnEnter", size = 0x178 }
+0x82582AE0 = { name = "rex_lhGuiOptionsScreen_Update", size = 0x34 }
+0x82582B18 = { name = "rex_lhGuiOptionsScreen_OnExit", size = 0x34 }
+0x8259E0C8 = { name = "rex_lhGuiAbilitiesScreen_OnEnter", size = 0x1F0 }
+0x8259E358 = { name = "rex_lhGuiAbilitiesScreen_Update", size = 0xD4 }
+0x8259EB08 = { name = "rex_lhGuiAbilitiesScreen_OnModalAnswer", size = 0x130 }
+0x8259E2B8 = { name = "rex_lhGuiAbilitiesScreen_OnExit", size = 0xA0 }
+0x82583428 = { name = "rex_lhGuiScreen_OpenSound", size = 0x54 }
+0x8259B380 = { name = "rex_lhGuiPreviewScreen_OnExit", size = 0x34 }
+0x82583938 = { name = "rex_lhGuiQueryScreen_Close", size = 0x74 }
+0x8257D008 = { name = "rex_lhGuiItemsScreen_OnExit", size = 0x80 }
+0x82580F18 = { name = "rex_lhGuiClothingScreen_OnModalAnswer", size = 0xD8 }
+0x8257E890 = { name = "rex_lhGuiClothingScreen_OnExit", size = 0x50 }
+0x825836D0 = { name = "rex_lhGuiQueryScreen_Update", size = 0x1FC }
+0x82592340 = { name = "rex_lhGuiShopScreen_OnEnter", size = 0x2CC }
+0x82592D08 = { name = "rex_lhGuiShopScreen_OnModalAnswer", size = 0xEC }
+0x825A02B8 = { name = "rex_lhGuiGiftGivingScreen_OnEnter", size = 0x150 }
+0x825A0C58 = { name = "rex_lhGuiGiftGivingScreen_OnModalAnswer", size = 0x140 }
+0x825A1A98 = { name = "rex_lhGuiWorldMapScreen_OnEnter", size = 0x36C }
+0x825A2518 = { name = "rex_lhGuiWorldMapScreen_OnModalAnswer", size = 0x114 }
+0x825A1A60 = { name = "rex_lhGuiWorldMapScreen_OnExit", size = 0x38 }
+0x8259B288 = { name = "rex_lhGuiSelectionScreen_OnEnter", size = 0xF8 }
+0x8259C200 = { name = "rex_lhGuiDecorationScreen_OnEnter", size = 0x140 }
+0x82596B80 = { name = "rex_lhGuiRealEstateScreen_OnEnter", size = 0xFC }
+0x82596C80 = { name = "rex_lhGuiRealEstateScreen_OnExit", size = 0x34 }
+0x825914F0 = { name = "rex_lhGuiCrimeScreen_OnEnter", size = 0x1B0 }
 0x826C72A8 = { name = "rex_lhGui_FrontendRoot_OnScreenAction", size = 0xEF8 }
 0x826CA388 = { name = "rex_lhGui_FrontendRoot_PopulateMainMenu", size = 0x354 }
 0x826C61B8 = { name = "rex_lhGui_FrontendTitle_OnScreenAction", size = 0x1C8 }
@@ -11460,7 +11574,7 @@
 0x82174510 = { size = 0x20 }
 0x82174800 = { size = 0x40 }
 0x82174870 = { size = 0xD0 }
-0x821781C8 = { size = 0x14 }
+0x821781C8 = { name = "rex_CGameface_ResetScenes", size = 0x14 }
 0x8217BCB0 = { size = 0x18 }
 0x8217CDE0 = { size = 0x10 }
 0x8217DAB0 = { size = 0x28 }
@@ -11505,7 +11619,6 @@
 0x821D1438 = { size = 0x8 }
 0x821D1440 = { size = 0x10 }
 0x821D1798 = { size = 0x1C }
-0x821D2C58 = { size = 0x18 }
 0x821D4C20 = { size = 0x44 }
 0x821D51B8 = { size = 0x3C }
 0x821D8228 = { size = 0x14 }
@@ -11573,7 +11686,6 @@
 0x8227B030 = { size = 0x20 }
 0x8227B390 = { size = 0x2C }
 0x8227D6D8 = { size = 0x30 }
-0x82283EC8 = { size = 0x8 }
 0x82284200 = { size = 0x8 }
 0x82284208 = { size = 0xC }
 0x822869D0 = { size = 0x48 }
@@ -11621,7 +11733,7 @@
 0x822CD888 = { size = 0x8 }
 0x822CEEF8 = { size = 0x1C }
 0x822D0F10 = { size = 0x24 }
-0x822D13F8 = { size = 0x14 }
+0x822D13F8 = { name = "rex_CGameface_RenderScenes", size = 0x14 }
 0x822D34E8 = { size = 0x1C }
 0x822D3D78 = { size = 0x8 }
 0x822D3EA0 = { size = 0x1C }
@@ -11671,7 +11783,7 @@
 0x82309CA8 = { size = 0x8 }
 0x82309E90 = { size = 0x8 }
 0x82323C60 = { size = 0x8 }
-0x82348CA8 = { size = 0x8 }
+0x82348CA8 = { name = "rex_lhFolded_StoreWordAt4", size = 0x8 }
 0x8234E1E0 = { size = 0x18 }
 0x823546D0 = { size = 0x5C }
 0x82356328 = { size = 0xC }
@@ -11730,7 +11842,7 @@
 0x82466A60 = { size = 0x4 }
 0x82466CD8 = { size = 0x4 }
 0x82475F80 = { size = 0x8 }
-0x82479BF0 = { size = 0x30 }
+0x82479BF0 = { name = "rex_lhGuiCoopScreen_OnScreenAction", size = 0x30 }
 0x8247FB68 = { size = 0x10 }
 0x82482120 = { size = 0x8 }
 0x8248A5E8 = { size = 0x4 }
@@ -11783,7 +11895,7 @@
 0x82560D00 = { size = 0x8 }
 0x8256A028 = { size = 0x8 }
 0x8257C9B8 = { size = 0x10 }
-0x8257E2F0 = { size = 0x28 }
+0x8257E2F0 = { name = "rex_lhGuiItemsScreen_OnModalAnswer", size = 0x28 }
 0x82581460 = { size = 0x4 }
 0x825814C8 = { size = 0x28 }
 0x82581570 = { size = 0x10 }
@@ -12456,8 +12568,8 @@
 0x82B91A48 = { size = 0x18 }
 0x82B93038 = { size = 0x4 }
 0x82BAA020 = { size = 0x20 }
-0x82BAA110 = { size = 0x8 }
-0x82BAA118 = { size = 0x8 }
+0x82BAA110 = { name = "rex_CPresentation_SetDrawParked", size = 0x8 }
+0x82BAA118 = { name = "rex_CPresentation_SetUpdateParked", size = 0x8 }
 0x82BAA128 = { size = 0x8 }
 0x82BAA130 = { size = 0x8 }
 0x82BAA138 = { size = 0x8 }
@@ -12487,7 +12599,7 @@
 0x82BB1360 = { size = 0x34 }
 0x82BB3458 = { size = 0xC }
 0x82BB3468 = { size = 0x14 }
-0x82BB3E38 = { size = 0x8 }
+0x82BB3E38 = { name = "rex_CGameface_GameplanLoad", size = 0x8 }
 0x82BB4268 = { size = 0xC }
 0x82BB4278 = { size = 0x8 }
 0x82BB4280 = { size = 0x8 }
@@ -15052,6 +15164,7 @@
 0x82763BE8 = { name = "rex_CECOpinionReaction_ModifyAxisValue" }
 0x82759570 = { name = "rex_CECOpinionReaction_OnDeed" }
 0x82261710 = { name = "rex_CECOpinionReaction_Update" }
+0x821EE210 = { name = "rex_lhHero_HenchmanDefersToHeroOne" }
 0x825BFDF8 = { name = "rex_CECVillager_SpeechReaction" }
 0x825C86D8 = { name = "rex_CECVillager_ChooseTopic" }
 0x823B6D98 = { name = "rex_lhWorldIcons_Request" }
@@ -15071,6 +15184,10 @@
 0x8245E3F8 = { name = "rex_CmdLevelChange_PlaceTravellers" }
 0x82609B90 = { name = "rex_FastTravelManager_TravelToStop" }
 0x82837610 = { name = "rex_lhGuiWorldMap_FastTravel" }
+0x825A4F18 = { name = "rex_lhWorldMap_FastTravelRefused" }
+0x8283C478 = { name = "rex_lhWorldMap_QuestActionCaption" }
+0x8283C618 = { name = "rex_lhWorldMap_TargetActionCaption" }
+0x82607090 = { name = "rex_FastTravelManager_IsEnabled" }
 0x82753478 = { name = "rex_CECOnActionUse_Use" }
 0x8235F240 = { name = "rex_lhEntityManager_Add" }
 0x82392598 = { name = "rex_lhEntity_AddComponent" }
@@ -15110,8 +15227,10 @@
 0x821E5530 = { name = "rex_GDBSchema_FindPropHash" }
 0x829FAD30 = { name = "rex_GDBManager_MapInsert" }
 0x827A8120 = { name = "rex_CECVillager_OnUse" }
+0x821750D8 = { name = "rex_lhECTargeted_InteractPrompt" }
 0x82422FA0 = { name = "rex_lhCameraManager_ActivateCamera" }
 0x82422EB0 = { name = "rex_lhCameraManager_SpawnCameraEntities" }
+0x82424CF0 = { name = "rex_lhCameraManager_Destroy" }
 0x822116D0 = { name = "rex_lhCamera_CurrentBlock" }
 0x822142E0 = { name = "rex_lhVisibility_Refresh" }
 0x822A14D0 = { name = "rex_lhCreature_LodTier" }
@@ -15119,6 +15238,15 @@
 0x828736F0 = { name = "rex_CECCreatureGenerator_InCreateRange" }
 0x82873820 = { name = "rex_CECCreatureGenerator_OutOfDestroyRange" }
 0x821B9320 = { name = "rex_lhCameraManager_Update" }
+# The camera, stated (Fable2/src/hooks/src/camera_statements.cpp): the easing step, its random shake
+# of position and rows, the manager's block getter and push. The Lua setters are named in place.
+0x82182920 = { name = "rex_Camera_SetDirection", size = 0x124 }
+0x82440318 = { name = "rex_Camera_SetDirectionCut", size = 0x1C0 }
+0x822A47C0 = { name = "rex_Camera_Ease", size = 0x2A8 }
+0x822CBDC8 = { name = "rex_Camera_ShakePosition", size = 0xF0 }
+0x8217AF58 = { name = "rex_Camera_ShakeRotation", size = 0x164 }
+0x82265F50 = { name = "rex_lhCameraManager_Block", size = 0x11C }
+0x821B90A0 = { name = "rex_lhCameraManager_Push", size = 0x27C }
 0x821ED1E8 = { name = "rex_CECLevelExit_Update" }
 0x827EAC70 = { name = "rex_CECLevelExit_Fire" }
 0x82753908 = { name = "rex_CECOnActionUse_Update" }
@@ -15154,6 +15282,32 @@
 0x8274DFD0 = { name = "rex_CECBuilding_SalePrice" }
 0x828AF6D0 = { name = "rex_CECPlayerProperties_Buy" }
 0x828B01C8 = { name = "rex_CECPlayerProperties_Sell" }
+# Each hero's owned properties, stated by the calls that change them (hooks/src/property_list_hooks.cpp): the
+# purchase's record constructor, the loader (slot 9) and its per-record read, the removal, the destructor, the
+# marital / occupancy setters and the record re-asks (has tenants, has workers, value).
+0x828AC940 = { name = "rex_PlayerBuildingData_FromBuilding", size = 0x28C }
+0x828B1050 = { name = "rex_CECPlayerProperties_Serialize", size = 0x830 }
+0x828AD768 = { name = "rex_PlayerBuildingData_Serialize", size = 0x4AC }
+0x828AF458 = { name = "rex_CECPlayerProperties_RemoveRecord", size = 0x274 }
+0x828ADEC0 = { name = "rex_CECPlayerProperties_Destroy", size = 0x80 }
+0x828B1880 = { name = "rex_CECPlayerProperties_SetMaritalHome", size = 0xC8 }
+0x828B1950 = { name = "rex_CECPlayerProperties_ClearMaritalHome", size = 0xC8 }
+0x828B1A20 = { name = "rex_CECPlayerProperties_MarryHome", size = 0x384 }
+0x828B3228 = { name = "rex_CECPlayerProperties_SetOccupied", size = 0x134 }
+0x828ACD38 = { name = "rex_PlayerBuildingData_HasTenants", size = 0x1CC }
+0x828ACF08 = { name = "rex_PlayerBuildingData_HasWorkers", size = 0x1F0 }
+0x828ADC18 = { name = "rex_PlayerBuildingData_Value", size = 0x198 }
+0x8274F740 = { name = "rex_CECBuilding_Owner" }
+0x8274F908 = { name = "rex_CECBuilding_Occupant" }
+0x8274D1E0 = { name = "rex_CECBuilding_BaseValue" }
+0x8274E4F0 = { name = "rex_CECBuilding_EconomyBonus" }
+0x8274E440 = { name = "rex_CECBuilding_Rent" }
+0x8274E7A0 = { name = "rex_CECBuilding_NotForSaleAdjustment" }
+0x8274E940 = { name = "rex_CECBuilding_OpinionAdjustment" }
+0x8274EBA0 = { name = "rex_CECBuilding_OwnerKilledAdjustment" }
+0x821E62B0 = { name = "rex_CECUseTarget_Target" }
+0x828C8440 = { name = "rex_lhEntity_DisplayName" }
+0x8249FB88 = { name = "rex_lhStats_GetTitle" }
 0x82754F18 = { name = "rex_CECOnActionUse_Hide" }
 0x823B7128 = { name = "rex_lhPromptManager_Witnessed" }
 0x821B5478 = { name = "rex_lhTutorials_Display" }
@@ -15166,6 +15320,7 @@
 0x82456568 = { name = "rex_CECFollow_Start" }
 0x82456800 = { name = "rex_CECFollow_Stop" }
 0x82450DF0 = { name = "rex_CECRewardGiver_GiveReward" }
+0x82452F38 = { name = "rex_CECRewardGiver_TryGiveReward" }
 0x827AF5A0 = { name = "rex_CECShopkeeper_BuyPrice" }
 0x827AF6F8 = { name = "rex_CECShopkeeper_SellPrice" }
 # Shared mod events (mod_events.cpp): the chest's Open and its open action's update, the shopkeeper's buy and sell.
@@ -15177,26 +15332,120 @@
 0x827AFF90 = { name = "rex_CECShopkeeper_Greet" }
 0x8275C1C0 = { name = "rex_CECOpinionReaction_Copy" }
 0x822EF930 = { name = "rex_CXboxLive_PartnerName" }
+0x82CF93D8 = { name = "rex_XSessionLeaveRemote" }
+0x82CF9330 = { name = "rex_XSessionLeaveLocal" }
 0x824EF768 = { name = "rex_NLivePresence_PlayerName" }
 0x8238CED0 = { name = "rex_NLivePresence_GiftAccepted" }
 0x823394B8 = { name = "rex_lhCoopText_RefusedByHost" }
 0x82339090 = { name = "rex_lhCoopText_RefusedByJoiner" }
+# rex_lhCoopText_DonationRecipient (TU1 0x8235A500) has no disc counterpart: the title update added
+# it with the first-episode DLC, and its one string GUI_SCREEN_EPISODIC_FIRST_EPISODE_ORB_DONATION_RECIPIENT
+# is not in this executable. The hook's import is weak (coop_ui_hooks.cpp).
 # Gameface presentations are built headless (Fable2/src/vfs/src/hooks/gui_headless_presentation.cpp):
-# the CGameface's create (vtable +28) answers an unloaded CPresentation that is never rendered,
-# and its per-frame pass (vtable +40) updates those as it updates its kernel's. The destroy
-# (vtable +32) is rex_lhItemManager_NotifyAndRemoveItem. The element service's child-by-name
-# (vtable +84) makes the elements the guest names on them.
+# the CGameface's create (vtable +28) answers a zeroed presentation block with no guest ctor, and
+# nothing updates it per frame: CPresentation's Update (vf +4) is a no-op. The destroy (vtable +32)
+# is rex_lhItemManager_NotifyAndRemoveItem. The element service and animation manager slots answer
+# the handles the guest names (gui_element_hooks.cpp, THE STATED ELEMENTS). The CGameface itself is
+# the host's (THE GAMEFACE): its ctor, dtor, loader (+16), gameplan slots (+20, +24), update (+40)
+# and scene-manager slots (+44 ResetScenes, +48 RenderScenes) are replaced.
 0x82BB3E88 = { name = "rex_CGameface_CreatePresentation" }
 0x82BB3BC8 = { name = "rex_CGameface_Destructor" }
+0x82BB39F8 = { name = "rex_CGameface_Construct" }
+0x82BB3C70 = { name = "rex_CGameface_Load" }
+0x82BB3E40 = { name = "rex_CGameface_GameplanFind" }
+0x823FE6F0 = { name = "rex_lhGuiScreenSet_EnsureLoaded" }
+0x823FE5A0 = { name = "rex_lhGuiScreenSet_ShowRoot" }
+0x823FED30 = { name = "rex_lhGuiScreenSet_Unload" }
+0x827CE0B0 = { name = "rex_lhHudRegistries_ResetBindings" }
+0x827CD7D8 = { name = "rex_lhHudRegistries_Destroy" }
+0x827CD8B8 = { name = "rex_lhHudRegistries_Build" }
+0x8256CB40 = { name = "rex_lhHudTargeted_Publish" }
+0x82178598 = { name = "rex_lhHudTopBox_Compose" }
+0x82333930 = { name = "rex_lhHudTopBox_Front" }
+0x82333570 = { name = "rex_lhHudTopBox_FrontChannel" }
+0x82332BE8 = { name = "rex_lhHudTopBox_SetHidden" }
+0x8257BE90 = { name = "rex_lhGuiRegistry_SetTextGroup" }
+0x8257C5D8 = { name = "rex_lhGuiRegistry_FreezeMeter" }
+0x8283E958 = { name = "rex_lhGuiRegistry_StartPulser" }
+0x8283E9C0 = { name = "rex_lhGuiRegistry_StopPulser" }
+0x8240B218 = { name = "rex_lhGuiTabStrip_Show" }
+0x822AC848 = { name = "rex_lhHudExpressionMeter_Tick" }
+0x824F1E60 = { name = "rex_lhHudExpressionMeter_ArmPip" }
+0x824F1A80 = { name = "rex_lhHudExpressionMeter_Judge" }
+0x824F1788 = { name = "rex_lhHudExpressionMeter_Start" }
+0x824F1198 = { name = "rex_lhHudExpressionMeter_TurnOff" }
+0x8240B8B0 = { name = "rex_lhGuiTabStrip_Push" }
+0x8259E430 = { name = "rex_lhGuiAbilitiesScreen_EnterAssign" }
+0x8259E570 = { name = "rex_lhGuiAbilitiesScreen_ExitAssign" }
+0x825A3DC0 = { name = "rex_lhGuiWorldMapScreen_AskStopTravel" }
 0x822BE580 = { name = "rex_CGameface_Update" }
+0x822AC668 = { name = "rex_CPresentation_Update" }
+0x82BA9870 = { name = "rex_CPresentation_RegisterEventCallback" }
+0x82BA98D0 = { name = "rex_CPresentation_UnregisterEventCallback" }
 0x82BACC90 = { name = "rex_lhGuiAttributeService_ChildByName", size = 0x4C }
-# A headless element answers the FILE's children (service vtable +92) and string attributes
-# (GuiElement_AttributeString_p) â€” gui_headless_presentation.cpp, ExpandLocked.
+# THE STATED ELEMENTS (see the TU1 config).
+0x82BAC918 = { name = "rex_lhGuiAttributeService_GetAttribute" }
+0x82BAC8A8 = { name = "rex_lhGuiAttributeService_GetAttributeRecord" }
+0x821D2C58 = { name = "rex_lhGuiAttributeService_TestFlags", size = 0x18 }
+0x82283EC8 = { name = "rex_lhGuiAttributeService_Parent", size = 0x8 }
+0x82BAF770 = { name = "rex_lhGuiAnimation_CurrentSlide" }
+0x822848B8 = { name = "rex_lhGuiAnimation_Advance" }
+0x82BAF940 = { name = "rex_lhGuiAnimation_SetTime" }
+0x82BA9F00 = { name = "rex_CPresentation_QueueEvent" }
+0x82284448 = { name = "rex_lhGuiElement_FindAttribute" }
+0x822844B0 = { name = "rex_lhGuiElement_ReadAttribute" }
+0x82283ED0 = { name = "rex_lhGuiElement_CompoundedOpacity" }
 0x82BACCE0 = { name = "rex_lhGuiAttributeService_CollectChildren", size = 0x7C }
-0x823F74D0 = { name = "rex_GuiElement_GetAttributeString", size = 0xD0 }
+# THE GLINTS (see the TU1 config).
+0x828C95E8 = { name = "rex_lhHudParticle_Update" }
 # The ranged aim cursor (r3 the aim, r4 its stick as two packed floats): the mouse's turn joins
 # the stick through the cursor's own gain (Fable2/src/vfs/src/hooks/mouse_look.cpp).
 0x827B80B0 = { name = "rex_lhRangedAim_MoveCursor" }
+# Stated from their own calls: the shop opener's keeper (shop_keeper_stated.cpp), the item preview's
+# set and hide (preview_item_stated.cpp), the pending weapons' clear (pending_weapons_stated.cpp), the
+# experience counter's per-hero show setters and its decision (experience_counter_stated.cpp).
+0x824F9290 = { name = "rex_lhGuiShopScreen_Open" }
+0x828348F8 = { name = "rex_lhGuiPreviewObject_Set" }
+0x82834DA0 = { name = "rex_lhGuiPreviewObject_Hide" }
+# A page fill's element writes, stated by the names it gave (page_fills_stated.cpp): the name
+# lookup, shown, opacity, text colour, the shop's front page fill, upgrade furniture's card, real estate's two page fills.
+0x823F8C30 = { name = "rex_lhGuiElement_FindByName" }
+# The shop's front page for an online joiner: its three write-by-name wrappers, taken while the host runs the
+# fill for the joiner (coop_shop_for_joiner.cpp RelayFront); otherwise as shipped.
+0x828374B8 = { name = "rex_lhGuiElement_TextByName" }
+0x823F91B0 = { name = "rex_lhGuiElement_SlideByName" }
+0x823F87C0 = { name = "rex_lhGuiElement_ShownByName" }
+# The element position reader / writer: stopped at a relay's stand-in (page_fills_stated.cpp); otherwise as shipped.
+0x823F7780 = { name = "rex_lhGuiElement_GetPosition" }
+0x823F7678 = { name = "rex_lhGuiElement_SetPosition" }
+0x823F86F8 = { name = "rex_lhGuiElement_SetShown" }
+0x823F8510 = { name = "rex_lhGuiElement_SetOpacity" }
+0x823F82F0 = { name = "rex_lhGuiElement_SetTextColour" }
+0x823F80F0 = { name = "rex_lhGuiElement_SetQuadColour", size = 0x68 }
+# The minimap fill's legend textures (`sub_82425C10`: r3 &hash, r4 the element) and the map image's rotation
+# (`sub_824254C8`: r3 the element, f1..f3), stated inside a fill (page_fills_stated.cpp).
+0x823F80A8 = { name = "rex_lhGuiElement_SetTextureHash", size = 0x48 }
+0x823F7960 = { name = "rex_lhGuiElement_SetRotation", size = 0x110 }
+0x828E31B0 = { name = "rex_lhGuiShopFrontPage_Fill" }
+0x825623C8 = { name = "rex_lhUpgradeableFurniture_Card" }
+0x828ED8C0 = { name = "rex_lhGuiRealEstatePage1_Fill" }
+0x828EF980 = { name = "rex_lhGuiRealEstatePage2_Fill" }
+0x823350E0 = { name = "rex_lhGuiPendingWeapons_Clear" }
+0x824196D0 = { name = "rex_lhHudExperienceCounter_ShowHeroOne" }
+0x82419768 = { name = "rex_lhHudExperienceCounter_ShowHeroTwo" }
+0x8241A420 = { name = "rex_lhHudExperienceCounter_DecideShown" }
+# Stated from their own calls (menu_tickets_stated.cpp, gui_stated_screens.cpp, frontend_stated.cpp):
+# the list screens' row-ticket allocate (r3 registry, r4 item handle, ticket returned) and clear
+# (r3 registry); the
+# profile's subtitles setter (r5 on); the front-end game-flow mode's enter and exit.
+0x827BE0F0 = { name = "rex_lhGuiRowTickets_Allocate" }
+0x827BE308 = { name = "rex_lhGuiRowTickets_Clear" }
+# The item books' row builder (item_rows_stated.cpp): r4 &item handle, r7 the ticket, r8 the type, r9 the
+# screen — the row it spawns carries that item and the mark it states.
+0x82407D20 = { name = "rex_lhGuiItemRow_Build", size = 0x614 }
+0x824E6E18 = { name = "rex_lhProfile_SetSubtitlesEnabled" }
+0x82354BB8 = { name = "rex_lhFrontEndMode_Enter" }
+0x823552B8 = { name = "rex_lhFrontEndMode_Exit" }
 # B7 UI cut, world icons (Fable2/src/vfs/src/hooks/world_icon_hooks.cpp): the base Init (r3 icon, r4 descriptor)
 # and destructor, CWorldIcon3D SetType (r4 type) / SetText (r4 title, r5 amount), the base SetColour
 # (r4 four bytes) and the pooled icon's Update state every icon into the shared table.
@@ -15208,32 +15457,285 @@
 # B7 UI cut, the co-op save picker's opener (r3 the screen): its first card stated after it
 # (gui_headless_presentation.cpp, @CoopPicker.Open).
 0x8247C328 = { name = "rex_lhGuiCoopScreen_OpenSavePicker" }
+# The co-op screen's own writers of its accepted, closing and picker state, each stated after
+# the call (gui_headless_presentation.cpp, @Coop.* / @CoopPicker.*).
+0x82476600 = { name = "rex_lhGuiCoopScreen_OnEnter" }
+0x8247BF00 = { name = "rex_lhGuiCoopScreen_SetAccepted" }
+0x8247B6C8 = { name = "rex_lhGuiCoopScreen_Finish" }
+0x8247C6F8 = { name = "rex_lhGuiCoopScreen_SetPickerShown" }
+0x8247A930 = { name = "rex_lhGuiCoopScreen_SetPickerCursor" }
+# Player two's save picker past the sixth save (guest_tick_pump.cpp DispatchCoopPick, gui_headless_presentation.cpp):
+# the A path's commit (reads only +392) and close, and the save the cursor steps over (r3 the screen each).
+0x8247C1B0 = { name = "rex_lhGuiCoopScreen_CommitPickedSave" }
+0x8247C648 = { name = "rex_lhGuiCoopScreen_ClosePicker" }
+0x8247A828 = { name = "rex_lhGuiCoopScreen_OwnSaveIndex" }
+# Player two's sign-in ask on the co-op screen (r3 the user): answered signed in to the shared profile,
+# hero two's achievements are read again (player_state_hooks.cpp).
+0x828867C0 = { name = "rex_lhGuiCoopScreen_SignInPlayerTwo" }
+# Player two's save list on the co-op screen: in local co-op the save player one plays is left out
+# of the listing it is made from (player_state_hooks.cpp).
+0x8247C000 = { name = "rex_lhGuiCoopScreen_ListPickerSaves" }
+0x823B4590 = { name = "rex_lhGuiInput_RawPass" }
+0x823B56F8 = { name = "rex_lhGuiInput_PlayAPress" }
+0x823B5948 = { name = "rex_lhGuiInput_PostExpressionMenuOpened" }
 # B7 UI cut: entries whose arguments state what the headless stamps and told texts used to catch.
 0x826C9828 = { name = "rex_lhGui_FrontendRoot_StampSaveCard" }
+# Ten saves (guest_tick_pump.cpp StartNewGame, frontend_stated.cpp): the New Game guard's own count and
+# device-map erase (0x826C8580, 0x826C861C), and StampSaveCard's portrait derivation (0x826C9894).
+0x824E68C8 = { name = "rex_lhSaveManager_CountSavedGamesOnDevice" }
+0x824ED700 = { name = "rex_lhUserDeviceMap_Erase" }
+0x8283D088 = { name = "rex_lhSaveRecord_ScreenshotTexture" }
+# The front end's stated model (frontend_stated.cpp): the front-end GUI's constructor and scalar
+# destructor, its screen switch, the title's activate, the Load Game card move and the save texts;
+# the title's Update and its attract's exit call (`sub_82583608`, one caller, 0x826C67AC).
+0x82378CD0 = { name = "rex_lhFrontEndGui_Ctor" }
+0x82378E58 = { name = "rex_lhFrontEndGui_ScalarDtor", size = 0x50 }
+0x82379F28 = { name = "rex_lhFrontEndGui_SetActiveScreen" }
+0x826C6380 = { name = "rex_lhGuiFrontEndTitle_Activate" }
+0x826C63D8 = { name = "rex_lhGuiFrontEndTitle_Update" }
+0x82583608 = { name = "rex_lhGuiFrontEndTitle_AttractExitClear" }
+0x826C9008 = { name = "rex_lhGuiFrontEndRoot_SelectCard" }
+0x826C9918 = { name = "rex_lhGuiFrontEndRoot_BuildSaveTexts" }
+0x824EA7A0 = { name = "rex_lhSaveManager_ReadSaveHeader" }
+0x8247D1A0 = { name = "rex_lhWideStringVector_PushBack" }
 0x826CB158 = { name = "rex_lhGui_FrontendRoot_OpenDialog" }
 0x8258FD30 = { name = "rex_lhGuiExpressionWheel_SetItem" }
 0x8240CA98 = { name = "rex_lhGuiNumericAdjuster_Render" }
 0x8240BA80 = { name = "rex_lhGuiGamerCard_SetName" }
 0x82338370 = { name = "rex_lhGuiManager_ExitGuiModeQuiet" }
 # B7 UI cut, told values to their calls (gui_headless_presentation.cpp): the pause legend row
-# (r5 row, r6 tag, r7 &hash), the pickbox's Init (r5 path) and SetIndex (r4 index), the logbook's
-# expression fill (its writes untold).
+# (r5 row, r6 tag, r7 &hash), the pickbox's Init (r5 path) and SetIndex (r4 index).
 0x8240FE80 = { name = "rex_lhGuiPauseRootScreen_SetMapKey" }
 0x828860E8 = { name = "rex_lhGuiPickBox_Init" }
 0x828862E8 = { name = "rex_lhGuiPickBox_SetIndex" }
-0x828D61D0 = { name = "rex_lhGuiLogbookScreen_FillExpression" }
+# The options screen, stated (gui_headless_presentation.cpp, options_levels_stated.cpp): the row
+# widget's base Init (r5 path) and SetSelected (r4 flag), the slider's SetValue (f1), the
+# profile's gamma getter (returns f1) and setter (f1), and the audio manager's four level setters.
+0x82886458 = { name = "rex_lhGuiWidget_Init" }
+0x82886558 = { name = "rex_lhGuiWidget_SetSelected" }
+0x82885F50 = { name = "rex_lhGuiSlider_SetValue" }
+0x824E6C78 = { name = "rex_lhProfile_GetGamma" }
+0x824E7000 = { name = "rex_lhProfile_SetGamma" }
+0x829F88B0 = { name = "rex_lhAudio_SetSfxVolume" }
+0x829F8AC0 = { name = "rex_lhAudio_SetMusicVolume" }
+0x829F8948 = { name = "rex_lhAudio_SetSpeechVolume" }
+0x829F8B58 = { name = "rex_lhAudio_SetSpeakerMode" }
+0x823B3E00 = { name = "rex_lhScreenFade_Start" }
+0x822C1FB8 = { name = "rex_lhScreenFade_Advance" }
+# The ranged release's gates (mod_events.cpp): RangedAimSet / its failsafe / RangedAttack's failsafe, slot 2 (Start).
+0x827E5750 = { name = "rex_CAbilityActionRangedAimSet_Start" }
+0x827E5CF8 = { name = "rex_CAbilityActionRangedAimSetFailsafe_Start" }
+0x827E7688 = { name = "rex_CAbilityActionRangedAttackFailsafe_Start" }
+# The held charge's tier, spell_charge_level while the button is held (mod_events.cpp, HF2).
+0x82429920 = { name = "rex_CECSpellManager_AdvanceChargeTier" }
+
+# The HUD's screen sprites (hud_sprites_stated.cpp): each runs before the post that is handed the sprite
+# command. HudReticule_Draw's create (`bl lhRenderCommandStream_PostCreateCommand`, r3 the command) and
+# message (`bl RenderObject_PostMessage_p`, r4 the command), r30 = (petal + 9)*4, r31 the record; the dial
+# draw's message (r4 the command, r26 the dial, r31 its segment + 0xC).
+[[midasm_hook]]
+name = "RefiiHudReticuleSpriteCreate"
+address = 0x821798A4
+registers = ["r3", "r30", "r31"]
+
+[[midasm_hook]]
+name = "RefiiHudReticuleSpriteMessage"
+address = 0x821798B8
+registers = ["r4", "r30", "r31"]
+
+[[midasm_hook]]
+name = "RefiiSlowTimeDialSpriteMessage"
+address = 0x8261339C
+registers = ["r4", "r26", "r31"]
 
 # Co-op heroes (Fable2/src/hooks/src/coop_hero_hooks.cpp): each hook runs before its instruction and
 # skips one henchman test. Same offsets in both builds.
 [[midasm_hook]]
 name = "RefiiCoopUseByRealUser"
 address = 0x82753608
-jump_address = 0x82753774
+registers = ["r27", "r3"]
+jump_address_on_true = 0x82753774
+
+# Before `cmplwi cr6,r11,0` on the use routine's icon byte (`lbz r11,0x18(r24)`): for the host's run of
+# the joiner's use, the joiner's own icon byte (mod_events.cpp RefiiCoopUseIconOfUser).
+[[midasm_hook]]
+name = "RefiiCoopUseIconOfUser"
+address = 0x827534B0
+registers = ["r11", "r24", "r27"]
+
+# An online hero joiner uses a villager its client copy cannot (no comp 26): before `mr r11,r23` at the
+# interact action's no-villager branch, its use goes to the host and the villager path's r27 = 0 is taken
+# (Fable2/src/vfs/src/hooks/coop_villager_use.cpp RefiiCoopJoinerUsesVillager).
+[[midasm_hook]]
+name = "RefiiCoopJoinerUsesVillager"
+address = 0x829A65FC
+registers = ["r26", "r22", "r27"]
+
+# In the host's replay of an online joiner's use of a closed shop, the closed line is the joiner's HUD's: before
+# `bl sub_8230C908` (the HUD line) in the villager use's closed-shop arm, true skips it to the message's free
+# (Fable2/src/vfs/src/hooks/coop_shop_for_joiner.cpp RefiiCoopJoinerShopClosed).
+[[midasm_hook]]
+name = "RefiiCoopJoinerShopClosed"
+address = 0x827A8490
+jump_address_on_true = 0x827A8494
+
+# The dog's rename keyboard asks for player-map key 1 outright (`li r4,1` / `bl sub_82264230`); at the `bl`,
+# this machine's player (key 2 on an online joiner) (Fable2/src/hooks/src/coop_hero_hooks.cpp RefiiCoopRenameKeyboardUser).
+[[midasm_hook]]
+name = "RefiiCoopRenameKeyboardUser"
+address = 0x82584C40
+registers = ["r4"]
+
+# A trick player two's new dog already knew is restored, not learnt: after the append, true skips the lesson
+# (tutorial, FX, the players' hero's achievement and Dog Lover title) (coop_dog_hooks.cpp RefiiCoopDogTrickRestored).
+[[midasm_hook]]
+name = "RefiiCoopDogTrickRestored"
+address = 0x8278752C
+jump_address_on_true = 0x827879A4
+
+# Before `cmplwi cr6,r9,0` on Inventory.AddItem's player test (r11 the receiver): a money item given to
+# player two is gold (coop_hero_hooks.cpp RefiiCoopMoneyItemForPlayerTwo).
+[[midasm_hook]]
+name = "RefiiCoopMoneyItemForPlayerTwo"
+address = 0x8261A80C
+registers = ["r9", "r11"]
+
+# Page 1 of the property screen: before `mr r4,r3` after Lua_Building_GetBuildingOwner, the host's stated
+# owner text as the caption on an online joiner (coop_estate_owner.cpp RefiiEstateOwnerStatedText).
+[[midasm_hook]]
+name = "RefiiEstateOwnerStatedText"
+address = 0x828EDFC8
+registers = ["r1", "r3"]
+jump_address_on_true = 0x828EE024
+
+# Page 1's renter caption: before `mr r4,r3` after its occupant call, the host's stated tenant text on an
+# online joiner (coop_estate_owner.cpp RefiiEstateTenantStatedText).
+[[midasm_hook]]
+name = "RefiiEstateTenantStatedText"
+address = 0x828EE04C
+registers = ["r1", "r3"]
+jump_address_on_true = 0x828EE0A8
 
 [[midasm_hook]]
 name = "RefiiCoopShopForLocalPlayerTwo"
 address = 0x827A8298
 jump_address_on_true = 0x827A82CC
+
+# An online joiner also builds the household (69, 136), the sale sign's link (142), every use (78) and a
+# hero's guild messages (189) and drunkenness (157), which the client build loop drops
+# (Fable2/src/hooks/src/coop_client_components_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiCoopClientKeepsComponent"
+address = 0x823936EC
+registers = ["r11", "r1"]
+jump_address_on_true = 0x82393AC8
+
+# The shopkeeper path's statement of the GUI's owner, the pause root's vf+32 with `li r4, 0` (0x827A8424,
+# the call 0x827A8430): local player two's shop states player two (coop_hero_hooks.cpp RefiiCoopShopOwner).
+[[midasm_hook]]
+name = "RefiiCoopShopOwner"
+address = 0x827A8428
+registers = ["r4"]
+
+# A host's save load sends a connected client its world whole, as a join does (coop_world_hooks.cpp
+# RefiiCoopSaveLoadSendsWholeWorld): CmdLoadSaveGame_Update's call of the post-load setup is marked, and
+# the setup's `li r4,0` before the world stream (`mr r3,r21` next) becomes 1 under the mark.
+[[midasm_hook]]
+name = "RefiiCoopSaveLoadSetupBegins"
+address = 0x8245EF18
+
+[[midasm_hook]]
+name = "RefiiCoopSaveLoadSetupEnds"
+address = 0x8245EF1C
+
+[[midasm_hook]]
+name = "RefiiCoopSaveLoadSendsWholeWorld"
+address = 0x8230A880
+registers = ["r4"]
+
+# The local player's pick inlined (`li r4, 1` / `li r4, 2` by the session bytes, then the lookup) where a
+# player-two gift / furniture / decoration screen reaches it: player two while a call is made for them
+# (coop_hero_hooks.cpp RefiiCoopInlineLocalPlayer).
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x823031EC
+registers = ["r4"]
+# gift recipient sub_82303198
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x8259B41C
+registers = ["r4"]
+# furniture piece sub_8259B3B8
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x8259B844
+registers = ["r4"]
+# furniture label sub_8259B7E0
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x8259C3A4
+registers = ["r4"]
+# decoration mount sub_8259C340
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x828F12A8
+registers = ["r4"]
+# furniture page sub_828F1200
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x828F2328
+registers = ["r4"]
+# furniture page sub_828F22B8
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x828F1C5C
+registers = ["r4"]
+# decoration page sub_828F1BB8
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x828F2B94
+registers = ["r4"]
+# decoration page sub_828F2B28
+
+# The received card's Equip now (gui_screen_stub_receive_items.cpp DispatchCard): the local player picked inline
+# where it looks the card's record up in that player's inventory.
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x8283BC08
+registers = ["r4"]
+# card equip sub_8283BB90
+
+# The expression wheel's owner read before its close, and noted as the gift's opener when the gift opens
+# (gui_screen_stub_shared.cpp RefiiWheelGiftOwner / RefiiWheelGiftOpens).
+[[midasm_hook]]
+name = "RefiiWheelGiftOwner"
+address = 0x8258E360
+registers = ["r24"]
+
+[[midasm_hook]]
+name = "RefiiWheelGiftOpens"
+address = 0x8258E390
+
+# The player-interact ability's actor noted as the opener of the screen it sets (gui_screen_stub_shared.cpp
+# RefiiInteractScreenOwner).
+[[midasm_hook]]
+name = "RefiiInteractScreenOwner"
+address = 0x829A6C6C
+registers = ["r22"]
+# furniture, SetScreen 0x19
+
+[[midasm_hook]]
+name = "RefiiInteractScreenOwner"
+address = 0x829A6DBC
+registers = ["r22"]
+# decoration, SetScreen 0x1A
 
 [[midasm_hook]]
 name = "RefiiCoopCrimeIsTheirs"
@@ -15251,6 +15753,26 @@ name = "RefiiCoopAudibleToBoth"
 address = 0x82C55920
 registers = ["r4"]
 
+# The hero marker's record update asks player two's view node's camera while split, before `lwz
+# r4,0x7C(r26)` (r24 the record, r30 the scene camera; coop_player_icons.cpp).
+[[midasm_hook]]
+name = "RefiiCoopPlayerIconCamera"
+address = 0x822B311C
+registers = ["r24", "r30"]
+
+# Lua_GUI_SetShouldDrawPlayerIcons's send to the session's partner: skipped for a camera's statement
+# (coop_player_icons.cpp).
+[[midasm_hook]]
+name = "RefiiPlayerIconsStayHere"
+address = 0x82907EE8
+jump_address_on_true = 0x82907F08
+
+[[midasm_hook]]
+name = "RefiiCoopListenerForSound"
+address = 0x82C52DD4
+registers = ["r4", "r5", "r11"]
+jump_address_on_true = 0x82C52DD8
+
 [[midasm_hook]]
 name = "RefiiCoopShopPlayer"
 address = 0x821C7D7C
@@ -15266,25 +15788,79 @@ name = "RefiiCoopShopHero"
 address = 0x82839D0C
 registers = ["r3"]
 
+# More sites where the shop judges its shopper on hero one (`bl sub_8222C1B8`, r3 after it): the buy and sell
+# prices' owner factor, a title free to buy, a carried weapon, the title held, the styles had (coop_hero_hooks.cpp
+# RefiiCoopShopHero).
+[[midasm_hook]]
+name = "RefiiCoopShopHero"
+address = 0x828E7FD0
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "RefiiCoopShopHero"
+address = 0x828E84DC
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "RefiiCoopShopHero"
+address = 0x828E7A70
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "RefiiCoopShopHero"
+address = 0x828E0F6C
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "RefiiCoopShopHero"
+address = 0x828DFE50
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "RefiiCoopShopHero"
+address = 0x828E0264
+registers = ["r3"]
+
+# The sell folders' count picks the local player inline: at its `bl sub_82264230` the number (RefiiCoopShopPlayer),
+# at the join after its inline hero read the hero (RefiiCoopInlineRecordHero).
+[[midasm_hook]]
+name = "RefiiCoopShopPlayer"
+address = 0x828E14FC
+registers = ["r4"]
+
+[[midasm_hook]]
+name = "RefiiCoopInlineRecordHero"
+address = 0x828E152C
+registers = ["r11"]
+
+# The local player's hero (`sub_8229EE78`, first instruction after the frame; true goes to its own return with r3):
+# player one's record answers hero two for a call made for player two where player two holds no Player — the online
+# host's run of the joiner's shop (coop_hero_hooks.cpp RefiiCoopRecordHeroForPlayerTwo).
+[[midasm_hook]]
+name = "RefiiCoopRecordHeroForPlayerTwo"
+address = 0x82455F2C
+registers = ["r3"]
+jump_address_on_true = 0x82455F4C
+
 [[midasm_hook]]
 name = "RefiiCoopExperienceOwnPool"
 address = 0x8251C2EC
-jump_address = 0x8251C498
+jump_address_on_true = 0x8251C498
 
 [[midasm_hook]]
 name = "RefiiCoopGoldOwnPurse"
 address = 0x8239E85C
-jump_address = 0x8239EA5C
+jump_address_on_true = 0x8239EA5C
 
 [[midasm_hook]]
 name = "RefiiCoopRenownOwnPool"
 address = 0x8249D5C0
-jump_address = 0x8249D7A0
+jump_address_on_true = 0x8249D7A0
 
 [[midasm_hook]]
 name = "RefiiCoopReactToPlayerTwo"
 address = 0x8275FFA8
-jump_address = 0x8275FFB0
+jump_address_on_true = 0x8275FFB0
 
 # Each online player their own camera; the world alive around both (coop_hero_hooks.cpp).
 [[midasm_hook]]
@@ -15337,6 +15913,7 @@ registers = ["v11", "v12"]
 [[midasm_hook]]
 name = "RefiiCoopLodCamera"
 address = 0x82290260
+registers = ["v0"]
 
 [[midasm_hook]]
 name = "RefiiCoopLodNearer"
@@ -15356,6 +15933,46 @@ name = "RefiiCoopSplitPlayerCameraEntities"
 address = 0x8238F73C
 registers = ["r27"]
 jump_address_on_true = 0x8238F774
+
+# Player two's camera manager runs no camera script at its construction (coop_hero_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiCoopPartnerCameraScripts"
+address = 0x82422D48
+registers = ["r31"]
+jump_address_on_true = 0x82422D4C
+
+# Player two's camera manager update follows no hero until the guest installs one: it ends at the
+# update's no-hero branch (`li r11,1` before the free-camera byte's store) at its own epilogue
+# (coop_hero_hooks.cpp). Player one's update runs as shipped.
+[[midasm_hook]]
+name = "RefiiCoopPartnerCameraNoHero"
+address = 0x821B9538
+jump_address_on_true = 0x821B98E0
+
+# An achievement is written only for a hero with a Player bound (coop_achievement_hooks.cpp). Before
+# `lwz r11,0x14(r10)` in the per-hero write (r10 = the hero's component 33); true = the body's exit.
+[[midasm_hook]]
+name = "RefiiAchievementNoPlayer"
+address = 0x824A0A70
+registers = ["r10"]
+jump_address_on_true = 0x824A0C3C
+
+# The rumble fade matches a hero's user index through its Player handle; a hero with no Player bound
+# has no rumble (coop_achievement_hooks.cpp). Before `lwz r9,0x28(r10)`; true = the epilogue.
+[[midasm_hook]]
+name = "RefiiRumbleFadeNoPlayer"
+address = 0x823C95D4
+registers = ["r10"]
+jump_address_on_true = 0x823C9644
+
+# The play-game mode's resume enters a player's top mode only when it is not entered already (its
+# suspend's own test of the mode's +0x10); before `lwz r11,0(r30)`, true = past the enter call
+# (player_mode_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiPlayerModeEnteredOnce"
+address = 0x824609F0
+registers = ["r30"]
+jump_address_on_true = 0x82460A04
 
 [[midasm_hook]]
 name = "RefiiCoopNoCameraPostSend"
@@ -15487,9 +16104,29 @@ address = 0x824F0F6C
 registers = ["r3"]
 
 [[midasm_hook]]
+name = "RefiiCoopTopBoxPlayer"
+address = 0x82332A14
+registers = ["r3"]
+
+[[midasm_hook]]
 name = "RefiiCoopEstateBuyer"
 address = 0x82596D1C
 registers = ["r6"]
+
+# The crime screen (gui_screen_stub_crime.cpp): the arrest's statement of whose screen it opens, r4 =
+# the criminal is hero two (the pause root's owner call in VillageCrimeManager.DisplayCrimeScreen). The
+# sender of the choice's world message is chosen inside the ported OnMenuEvent.
+[[midasm_hook]]
+name = "RefiiCrimeArrested"
+address = 0x82855960
+registers = ["r4"]
+
+# The numeric adjuster's hold acceleration writes its value with no test against the limits
+# (display_box_hooks.cpp, GitHub #57): r3 the value about to be stored, r31 the widget.
+[[midasm_hook]]
+name = "RefiiNumericAdjusterHeldValue"
+address = 0x822D01CC
+registers = ["r3", "r31"]
 
 # Player two's own expression wheel, and a joiner's own tutorials (coop_ui_hooks.cpp).
 [[midasm_hook]]
@@ -15538,10 +16175,67 @@ name = "RefiiCoopMenuPlayer"
 address = 0x8240B304
 registers = ["r4"]
 
+# The world map's family list is the family of the player whose map is open (guest_tick_pump.cpp).
 [[midasm_hook]]
-name = "RefiiCoopMenuPlayer"
+name = "RefiiCoopFamilyListPlayer"
 address = 0x8283ACA0
 registers = ["r4"]
+
+# The inventory lists' player-record pick (`li r4, 1` / `li r4, 2` by the session bytes, then the
+# lookup): local player two's book lists player two (guest_tick_pump.cpp RefiiCoopInventoryListPlayer).
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x828CAB0C
+registers = ["r4"]
+# items
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x828CCEC0
+registers = ["r4"]
+# clothing
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x828CB3D4
+registers = ["r4"]
+# dye targets
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x828C9E10
+registers = ["r4"]
+# augment targets
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x828CA2C8
+registers = ["r4"]
+# remover targets
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x823A4690
+registers = ["r4"]
+# gift
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x824091F8
+registers = ["r4"]
+# category counts
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x82408D08
+registers = ["r4"]
+# best ratings
+
+[[midasm_hook]]
+name = "RefiiCoopInventoryListPlayer"
+address = 0x82836DE4
+registers = ["r4"]
+# page info
 
 # Player two's dog binds to player two and leaves GetDog() to hero one's (coop_dog_hooks.cpp).
 [[midasm_hook]]
@@ -15699,21 +16393,12 @@ after_instruction = true
 [[midasm_hook]]
 name = "RefiiMirrorMorphForPlayerTwo"
 address = 0x82360BDC
-jump_address = 0x82360BE4
+jump_address_on_true = 0x82360BE4
 
 [[midasm_hook]]
 name = "RefiiMirrorTextureMorphsForPlayerTwo"
 address = 0x8220ECF4
-jump_address = 0x8220ECF8
-
-# SetStringParam writes an attribute's string only when the Parameters element has that attribute
-# (gui_headless_presentation.cpp). Before `lwz r11,0(r28)` after the attribute lookup's bctrl:
-# r3 = found; true jumps to the epilogue past the string assign (`bl sub_82BA8850`).
-[[midasm_hook]]
-name = "RefiiPresentationAttributeAbsent"
-address = 0x8259D798
-registers = ["r3"]
-jump_address_on_true = 0x8259D7B8
+jump_address_on_true = 0x8220ECF8
 
 # A headless presentation's texts, stated at the writers' entries (gui_headless_presentation.cpp):
 # SetText r3 element, r4 presentation, r5 the text's handle; SetTextFromTag r3 element, r4 the tag.
@@ -15726,24 +16411,6 @@ registers = ["r3", "r4", "r5"]
 name = "RefiiHeadlessSetTextFromTag"
 address = 0x823F83D8
 registers = ["r3", "r4"]
-
-# The existence-checked setters' entries (see the TU1 config): SetPosition `sub_823F7678`
-# (position.x `dword_834BE204` checked at 0x823f76e4) and SetRotation `sub_823F7960` (rotation.x
-# `dword_834BE210` checked at 0x823f79c8): r3 element, r4 presentation, f1..f3.
-[[midasm_hook]]
-name = "RefiiHeadlessSetPosition"
-address = 0x823F7678
-registers = ["r3", "r4", "f1", "f2", "f3"]
-
-[[midasm_hook]]
-name = "RefiiHeadlessSetRotation"
-address = 0x823F7960
-registers = ["r3", "r4", "f1", "f2", "f3"]
-
-[[midasm_hook]]
-name = "RefiiHeadlessSetOpacity"
-address = 0x823F8510
-registers = ["r3", "r4", "f1"]
 
 # SetActive (r3 element, r4 presentation, r5 on), stated at its entry for a headless element.
 [[midasm_hook]]
@@ -15842,15 +16509,104 @@ address = 0x82410390  # sub_82410390 entry
 registers = ["r4", "r5"]
 return_on_true = true
 
-# The inline texture stores on a headless element (gui_pause_hooks.cpp): the pause map image (r31,
-# hash at sp+0x58), each co-op save card's portrait (r31, hash at *r29). The legend rows'
-# icons are SetMapKey's argument.
+# THE WORLD MAP'S MINIMAP PAGE (minimap_page_stated.cpp): the fill's inline texture stores, each at its
+# `lwz r11, 4(rE)` head (the element, and the hash or the register holding its address), and the icon
+# builder sub_82900688 (r3 page, r4 &hash, r5 &world, r6 &facing; its drawing body skipped).
 [[midasm_hook]]
-name = "RefiiPauseMapTexture"
-address = 0x8240E57C  # sub_8240DD98, `lwz r11, 4(r31)`
-registers = ["r31", "r1"]
+name = "RefiiMinimapImageTexture"
+address = 0x828FEC30  # sub_828FE480, the map image
+registers = ["r24", "r29"]
 
+[[midasm_hook]]
+name = "RefiiMinimapKeyTexture"
+address = 0x828FF880  # KeyImage, minimap16
+registers = ["r30", "r26"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyTexture"
+address = 0x828FF978  # KeyImage, minimap11
+registers = ["r30", "r25"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyTexture"
+address = 0x828FFA7C  # KeyImage, minimap1
+registers = ["r30", "r23"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyTexture"
+address = 0x828FFAE4  # KeyImage, minimap17
+registers = ["r30", "r24"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyTexture"
+address = 0x828FFBDC  # KeyImage, minimap3
+registers = ["r30", "r22"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyTexture"
+address = 0x828FFCD4  # KeyImage, minimap10
+registers = ["r30", "r16"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyRegionExit"
+address = 0x828FFDCC  # KeyImage, dword_8349D700
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyWeaponShops"
+address = 0x828FFEC8  # KeyImage, dword_8349D708
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyMiscellaneous"
+address = 0x828FFFC4  # KeyImage, dword_8349D70C
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "RefiiMinimapKeyAppearance"
+address = 0x829000C0  # KeyImage, dword_8349D710
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "RefiiMinimapIcon"
+address = 0x82900688  # sub_82900688 entry
+registers = ["r3", "r4", "r5", "r6"]
+return_on_true = true
+
+# The inline texture store on a headless element (gui_pause_hooks.cpp): each co-op save card's
+# portrait (r31, hash at *r29). The pause map image is stated by the ported pause OnEnter
+# (gui_screen_stub_pause_root.cpp); the legend rows' icons are SetMapKey's argument.
 [[midasm_hook]]
 name = "RefiiHeadlessInlineTexture"
 address = 0x8247C834  # sub_8247C7D8, `lwz r11, 4(r31)`
 registers = ["r31", "r29"]
+
+# The pending weapon pick (pending_weapons_stated.cpp): r3 the class the writer computed, r31 the
+# item handle, at its `cmpwi cr6, r3, 1`.
+[[midasm_hook]]
+name = "RefiiPendingWeaponPicked"
+address = 0x825A609C  # sub_825A6020
+registers = ["r3", "r31"]
+
+# A job's corner box is not sent to the peer while this machine's hero works it (coop_ui_hooks.cpp):
+# SetCounter's send (sub_82416D80), SetTimer's (sub_824171D8) and a record's resend (CHUDCornerCounter_vf2 0x82416698).
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x82416DDC
+jump_address_on_true = 0x82416E4C
+
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x82417240
+jump_address_on_true = 0x824172AC
+
+[[midasm_hook]]
+name = "RefiiCoopJobCounterStaysHere"
+address = 0x824166AC
+jump_address_on_true = 0x8241673C
+
+# The other player's look-at slide (network message case 180) is not played on this prompt (coop_hero_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiCoopPeerLookAtIgnored"
+address = 0x82314E10
+jump_address_on_true = 0x82314E28

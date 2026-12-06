@@ -28,7 +28,7 @@
 -- Both are the same balance, a lean that grows by itself and which the stick pushes back.
 --
 -- The board is one player's at a time: the one whose K (or LB + Back) stepped on, S.Player, published as
--- skate.player. Only that player's actions ride it, and the other player's toggle does nothing meanwhile.
+-- skate.player. Only that player's actions ride it; the other player's toggle meanwhile does nothing but say so.
 --
 -- Published for godot/skate.gd: skate.on, skate.player, skate.heading, skate.air, skate.bailing, skate.flip
 -- and skate.flip_seq (a flip's kind, 1 to 4, counted so a repeat shows), skate.grab (0, or a grab's kind),
@@ -225,15 +225,36 @@ local function unmount(hero)
 	end
 end
 
+-- THE BOARD'S BUTTONS ARE THE RIDER'S ONLY IN PLAY. The claims (A, B, X, Y, RB, LT) stand while the rider is on the
+-- board AND in play (Refii.in_play: no pause book, menu, box or level change, no full cutscene), no interactive
+-- cutscene holds them and their wheel is closed; anything else hands every button back to the game at once, so a
+-- box (the pause book's Quit question) takes the rider's A and B. Stated again on every edge of those.
+local kClaims = { "skate.ollie", "skate.flip", "skate.grab", "skate.manual", "skate.grind", "skate.no_lock" }
+S.Claimed = nil          -- the player the claims stand for now, nil none
+S.WheelOpen = S.WheelOpen or { false, false }
+
+local function sync_claims()
+	local p = S.Player
+	local wanted = S.On and Refii.in_play(p) and not Refii.in_cutscene(p, Refii.CUTSCENE_INTERACTIVE)
+		and not S.WheelOpen[p] and p or nil
+	if wanted == S.Claimed then
+		return
+	end
+	for _, action in ipairs(kClaims) do
+		if S.Claimed ~= nil then
+			Refii.input_claim(S.Claimed, action, false)
+		end
+		if wanted ~= nil then
+			Refii.input_claim(wanted, action, true)
+		end
+	end
+	S.Claimed = wanted
+end
+
 local function step_on(hero)
 	mount(hero)
 	S.On, S.Bailing = true, nil
-	Refii.input_claim(S.Player, "skate.ollie", true)
-	Refii.input_claim(S.Player, "skate.flip", true)
-	Refii.input_claim(S.Player, "skate.grab", true)
-	Refii.input_claim(S.Player, "skate.manual", true)
-	Refii.input_claim(S.Player, "skate.grind", true)
-	Refii.input_claim(S.Player, "skate.no_lock", true)
+	sync_claims()
 	clear_combo()
 	Refii.publish("skate.bailing", 0)
 	Refii.publish("skate.on", 1)
@@ -242,20 +263,18 @@ end
 local function step_off(hero)
 	S.On, S.Bailing = false, nil
 	unmount(hero)
-	Refii.input_claim(S.Player, "skate.ollie", false)
-	Refii.input_claim(S.Player, "skate.flip", false)
-	Refii.input_claim(S.Player, "skate.grab", false)
-	Refii.input_claim(S.Player, "skate.manual", false)
-	Refii.input_claim(S.Player, "skate.grind", false)
-	Refii.input_claim(S.Player, "skate.no_lock", false)
+	sync_claims()
 	S.ManualHeld = false
 	clear_combo()
 	Refii.publish("skate.bailing", 0)
 	Refii.publish("skate.on", 0)
 end
 
+-- The other player's toggle while the board is ridden: refused, and that player told so in their own view.
 function S.toggle(p)
 	if S.On and p ~= S.Player then
+		Refii.notice("{SKATE_MOD_NAME}", Refii.text("SKATE_BOARD_TAKEN"), 0, p)
+		Refii.log("skate: player " .. tostring(p) .. "'s toggle refused: player " .. tostring(S.Player) .. " is riding")
 		return
 	end
 	local hero = Refii.player_hero(p)
@@ -751,6 +770,7 @@ Refii.on("tick", function(e)
 		step_off(hero)
 		return
 	end
+	sync_claims()
 	if not Refii.in_play(S.Player) then
 		return
 	end
@@ -776,5 +796,16 @@ end)
 Refii.on("level_unloading", function()
 	if S.On then
 		step_off(Refii.player_hero(S.Player))
+	end
+end)
+
+-- The edges that hand the buttons back or take them again (the tick may not run under a pause).
+for _, name in ipairs({ "paused", "menu_opened", "menu_closed", "cutscene", "hero_gone" }) do
+	Refii.on(name, function() sync_claims() end)
+end
+Refii.on("expression_wheel", function(e)
+	if e.player == 1 or e.player == 2 then
+		S.WheelOpen[e.player] = e.open and true or false
+		sync_claims()
 	end
 end)

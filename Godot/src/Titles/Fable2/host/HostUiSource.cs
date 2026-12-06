@@ -17,6 +17,9 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override bool IsLive => true;
 
+	public override int ActingPlayer =>
+		Fable2ActingPlayer.Of(CoopSession.IsClient, CoopSession.LocalCoop, Fable2Input.MenuOwner);
+
 	public override List<Engine_UiModel.Presentation> GetPresentations() =>
 		HostBridge.GetPresentations();
 
@@ -30,81 +33,10 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override uint MenuScreenId() => Fable2Bridge.GetMenuScreenId();
 
-	public override Engine_UiModel.MenuBoxState? GetMenuBox() => HostBridge.GetMenuBox();
+	public override Engine_UiModel.MenuBoxState? GetMenuBox() => Engine_UiDisplayBoxes.MenuState();
 
-	/// <summary>
-	/// `F = *(*(*(0x83496AC0)+8)+0x50)` (0x8230FF44..0x8230FF64, gated on `byte_83496AC4`); the
-	/// main-menu root `*(F+0xB8)` (vt 0x820D0934) and the title `*(F+0xB4)` (vt 0x820D09C4).
-	/// Either sets `+57` when it raises the dialog (`sub_826E1C50`, `sub_826E3580`); the root takes
-	/// the answer in mode `+24 == 6` (set on DIALOG_ACTIVE, `sub_826E1040`), the title in mode 12.
-	/// </summary>
-	private static readonly (uint Offset, uint Vtable, uint Accepting)[] DialogOwners =
-		{ (0xB8u, 0x820D0934u, 6u), (0xB4u, 0x820D09C4u, 12u) };
-
-	private uint _frontEndDialogGuestFrame;
-	private FrontEndDialogState? _frontEndDialogCached;
-
-	public override FrontEndDialogState? GetFrontEndDialog()
-	{
-		if (HostBridge.IsInGame)
-		{
-			return null;
-		}
-
-		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
-		if (guestFrame != 0u && guestFrame == _frontEndDialogGuestFrame)
-		{
-			return _frontEndDialogCached;
-		}
-
-		// The pointer and its gate byte are read SEPARATELY. In TU1 the gate (`byte_83496AC4`)
-		// follows the pointer; without the title update it sits three bytes BEFORE it
-		// (`byte_83496925`, pointer at 0x83496928), so one two-word read is only right in TU1.
-		uint[] app = HostBridge.Peek(HostBridge.GuestAddress(0x83496AC0u), 1);
-		uint[] gate = HostBridge.Peek(HostBridge.GuestAddress(0x83496AC4u), 1);
-		if (app.Length != 1 || gate.Length != 1 || app[0] < 0x10000u || (gate[0] >> 24) == 0u)
-		{
-			_frontEndDialogGuestFrame = guestFrame;
-			_frontEndDialogCached = null;
-			return null;
-		}
-
-		uint[] shell = HostBridge.Peek(app[0] + 8u, 1);
-		uint[] front = shell.Length == 1 && shell[0] >= 0x10000u
-			? HostBridge.Peek(shell[0] + 0x50u, 1)
-			: System.Array.Empty<uint>();
-		if (front.Length != 1 || front[0] < 0x10000u)
-		{
-			_frontEndDialogGuestFrame = guestFrame;
-			_frontEndDialogCached = null;
-			return null;
-		}
-
-		foreach ((uint offset, uint vtable, uint accepting) in DialogOwners)
-		{
-			uint[] owner = HostBridge.Peek(front[0] + offset, 1);
-			if (owner.Length != 1 || owner[0] < 0x10000u)
-			{
-				continue;
-			}
-
-			// +0 vtable, +24 mode, +56..+59 holds the +57 flag.
-			uint[] words = HostBridge.Peek(owner[0], 15);
-			if (words.Length != 15 || HostBridge.GuestAddressToTu1(words[0]) != vtable || ((words[14] >> 16) & 0xFFu) == 0u)
-			{
-				continue;
-			}
-
-			FrontEndDialogState found = new(owner[0], words[6] == accepting);
-			_frontEndDialogGuestFrame = guestFrame;
-			_frontEndDialogCached = found;
-			return found;
-		}
-
-		_frontEndDialogGuestFrame = guestFrame;
-		_frontEndDialogCached = null;
-		return null;
-	}
+	public override FrontEndDialogState? GetFrontEndDialog() =>
+		HostBridge.TryGetFrontEndDialog(out bool accepting, out bool title) ? new FrontEndDialogState(accepting, title) : null;
 
 	/// <summary>
 	/// The screen the showing box stands on, by the guest's own mapping — the class's type (vtable
@@ -135,28 +67,23 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override Engine_UiModel.SpellWheelState GetSpellWheel(int player) => HostBridge.GetSpellWheel(player);
 
-	public override Engine_UiModel.SpellWheelState GetSpellBlade() => Fable2Bridge.GetSpellBlade();
-
-	public override Dictionary<uint, float> GetHudMeters() => HostBridge.GetHudMeters();
-
-	public override Dictionary<uint, Refii.Ui.Engine_UiSource.HudPulser> GetHudPulsers() => HostBridge.GetHudPulsers();
-
-	public override Dictionary<uint, string> GetHudTexts() => HostBridge.GetHudTexts();
-
-	public override Dictionary<uint, uint> GetHudScriptTexts() => Fable2Bridge.GetHudScriptTexts();
-
-	public override Dictionary<uint, float> GetHudScriptMeters() =>
-		Fable2Bridge.GetHudScriptMeters();
+	public override Engine_UiModel.SpellWheelState GetSpellBlade() => HostBridge.GetSpellBlade();
 
 	public override bool FillHud(Dictionary<uint, float> meters,
 		Dictionary<uint, Refii.Ui.Engine_UiSource.HudPulser> pulsers, Dictionary<uint, string> texts,
 		Dictionary<uint, float> scriptMeters, Dictionary<uint, uint> scriptTexts)
 	{
-		HostBridge.FillHudMeters(meters);
-		HostBridge.FillHudPulsers(pulsers);
-		HostBridge.FillHudTexts(texts);
-		Fable2Bridge.FillHudScriptMeters(scriptMeters);
-		Fable2Bridge.FillHudScriptTexts(scriptTexts);
+		// The meters and the texts are the registry writers' own statements (`@Gui.Meter`,
+		// `@Gui.Text`, gui_registry_hooks.cpp); nothing is read for them.
+		meters.Clear();
+		texts.Clear();
+		// The pulsers run here from the guest's own start and stop (`@Gui.Pulser`).
+		Engine_UiHudPulsers.Fill(pulsers, Refii.Entities.Engine_DrawnFrame.NowUsec);
+		// The script store's meters and texts reach the registry through the same writers: its
+		// setters (`sub_823C59E0`, `sub_823C5B00`) call SeekMeter and SetText, and the save loader
+		// re-issues every stored one through them (`sub_823C4A88` 0x823c5154, 0x823c5288).
+		scriptMeters.Clear();
+		scriptTexts.Clear();
 		return true;
 	}
 
@@ -170,8 +97,10 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override byte[]? GetTitleXdbf() => HostBridge.GetTitleXdbf();
 
-	public override void SetAchievementUnlocks(uint[] ids, ulong[] unlockFiletimes) =>
-		HostBridge.SetAchievementUnlocks(ids, unlockFiletimes);
+	public override void SetSaveAchievementUnlocks(string table) => HostBridge.SetSaveAchievementUnlocks(table);
+
+	public override System.Collections.Generic.List<Engine_UiModel.AchievementBinding> GetAchievementBindings(ulong afterSerial) =>
+		HostBridge.GetAchievementBindings(afterSerial);
 
 	public override uint GetAchievementsUiRequests() => HostBridge.GetAchievementsUiRequests();
 

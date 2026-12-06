@@ -34,6 +34,9 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     /// <summary>View index: 0 for primary camera, 1 for split-screen second camera.</summary>
     public int View { get; set; }
 
+    /// <summary>Built for a split camera (GameSplitView); the window camera's chain skips when split.</summary>
+    public bool SplitCamera { get; set; }
+
     private RenderingDevice? _rd;
     private Rid _downsampleShader;
     private Rid _downsamplePipeline;
@@ -336,7 +339,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         }
 
         if (_released || Engine_RdHealth.IsDeviceLost || !_ready || _rd is null ||
-            !Engine_VisibilityOracle.Enabled)
+            !Engine_VisibilityOracle.Enabled ||
+            !Engine_Views.MayClaimViewSlot(SplitCamera, Engine_Views.SplitDrawn))
         {
             return;
         }
@@ -752,7 +756,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
 
     private void OnAsyncReadback(int viewIdx, byte[] data)
     {
-        if (_released || data is null || data.Length < ReadbackBytes)
+        if (_released || data is null || data.Length < ReadbackBytes ||
+            !Engine_Views.MayClaimViewSlot(SplitCamera, Engine_Views.SplitDrawn))
         {
             return;
         }

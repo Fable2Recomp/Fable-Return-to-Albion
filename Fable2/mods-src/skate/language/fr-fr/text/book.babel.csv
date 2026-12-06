@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Fioriture
 SKATE_INPUT_GRAB,Saisie
 SKATE_INPUT_NO_LOCK,"Verrouillage, désactivé en skate"
 SKATE_TOUCH_TOGGLE,Skate
+SKATE_BOARD_TAKEN,L'autre joueur est déjà sur le skateboard.
 SKATE_TOUCH_HOP,Saut
 SKATE_TOUCH_FLOURISH,Fioriture
 SKATE_TOUCH_GRAB,Saisie

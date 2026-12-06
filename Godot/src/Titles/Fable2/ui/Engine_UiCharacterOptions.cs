@@ -25,21 +25,27 @@ public sealed class Engine_UiCharacterOptions : Engine_UiHostOptionsPage
     }
 
     public override string Name => "CharacterMorphs";
-    public override string Title => "Character - Morphs";
+    public override string Title => Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPHS_PAGE");
     public override int Count => _automatic ? 1 : Engine_CharacterMorphs.Sliders.Length + 1;
-    public override string RowTitle(int row) => row == 0 ? "Morphs" : Engine_CharacterMorphs.Sliders[row - 1].Label;
+    public override string RowTitle(int row) => row == 0
+        ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPHS")
+        : Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_" + Engine_CharacterMorphs.Sliders[row - 1].Input.ToString().ToUpperInvariant());
     public override int Choices(int row) => row == 0 ? 2 : Engine_CharacterMorphs.Steps(Engine_CharacterMorphs.Sliders[row - 1]);
 
     public override string Caption(int row, int index)
     {
-        if (row == 0) return index != 0 ? "On" : "Off";
+        if (row == 0) return Refii.Text.Engine_OwnWords.Say(index != 0 ? "REFII_DISPLAY_ON" : "REFII_DISPLAY_OFF");
         var slider = Engine_CharacterMorphs.Sliders[row - 1];
         float value = Engine_CharacterMorphs.Value(slider, index);
         if (slider.Input == HeroMorphInput.Age) return value.ToString("0", CultureInfo.InvariantCulture);
         if (slider.Input == HeroMorphInput.Morality)
-            return value == 0 ? "Evil" : value == 1 ? "Good" : value == 0.5f ? "Neutral" : $"{value * 100:0}% good";
+            return value == 0 ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_EVIL") : value == 1 ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_GOOD")
+                : value == 0.5f ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_NEUTRAL")
+                : Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_PERCENT_GOOD", (value * 100).ToString("0", CultureInfo.InvariantCulture));
         if (slider.Input == HeroMorphInput.Purity)
-            return value == 0 ? "Corrupt" : value == 1 ? "Pure" : value == 0.5f ? "Neutral" : $"{value * 100:0}% pure";
+            return value == 0 ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_CORRUPT") : value == 1 ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_PURE")
+                : value == 0.5f ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_NEUTRAL")
+                : Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPH_PERCENT_PURE", (value * 100).ToString("0", CultureInfo.InvariantCulture));
         return (value * 100).ToString("0", CultureInfo.InvariantCulture) + "%";
     }
 

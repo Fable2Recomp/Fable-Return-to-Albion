@@ -164,6 +164,19 @@ public partial class GameEntities : Node3D
         return matched is not null;
     }
 
+    /// <summary>
+    /// Where the body of one live entity is, for the consumer <see cref="NodeFor"/> answered null:
+    /// not walked, walked with nothing stated, stated and building, or built.
+    /// </summary>
+    public Refii.Entities.Engine_FigureBody.State BodyStateOf(uint address) =>
+        _entities.TryGetValue(address, out DynamicEntityRecord? rec)
+            ? Refii.Entities.Engine_FigureBody.Of(
+                rec.LastModelHash != 0u || rec.Node is not null,
+                rec.Composite?.Parts?.Length ?? 0,
+                rec.LastModelHash != 0u,
+                NodeFor(address) is not null)
+            : Refii.Entities.Engine_FigureBody.Of(false, 0, false, false);
+
     public bool TryDecorationGeometry(uint address, out Mesh mesh, out Transform3D transform, out uint layers)
     {
         mesh = null!; transform = default; layers = 0;
@@ -824,6 +837,10 @@ public partial class GameEntities : Node3D
         _attached.Clear();
         Refii.Entities.Engine_EntityHighlight.BeginWalk();
         Refii.Entities.Engine_EntityAppearance.BeginWalk();
+        Refii.Entities.Engine_ViewFade.BeginWalk();
+
+        // The half-res surface the highlight silhouettes are drawn into. Idempotent; builds
+        // nothing until the post chain is up, since the layer reaches the screen only through it.
         Refii.Entities.Engine_EntityHighlightLayer.Ensure(this);
 
         _withModel = 0;
@@ -1491,6 +1508,9 @@ public partial class GameEntities : Node3D
                 node.Visible = false;
                 Refii.Entities.Engine_ShadowProxy.SyncHidden(node);
             }
+
+            // Each split half at its own camera's fade (player two's camera's book; Engine_ViewFade).
+            Refii.Entities.Engine_ViewFade.Sync(node, entity.Address, effectiveAppearance, IsPrincipal(entity.Address));
             if (!_heroTraceLogged && entity.Address == _principals.Hero && entity.Address != 0u && node.Mesh is { } heroMesh)
             {
                 _heroTraceLogged = true;
@@ -1517,7 +1537,7 @@ public partial class GameEntities : Node3D
             }
 
             Refii.Entities.Engine_EntityHighlight.Apply(
-                node, entity.Highlighted, entity.HighlightColour, entity.Highlight);
+                node, entity.Highlighted, entity.HighlightColour, entity.Highlight, entity.Address);
 
             DueLap(DueLook);
 

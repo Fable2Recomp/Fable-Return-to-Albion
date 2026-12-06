@@ -38,9 +38,12 @@
 #include <rex/ppc/func.h>
 
 #include "core/guest_state.h"
+#include "core/refii_coop_role.h"
 #include "core/payload_bridge_fable2.h"
 #include "core/guest_build.h"
 #include "core/refii_mod.h"
+
+#include "coop_held_attach_rule.h"
 
 extern "C" REX_FUNC(__imp__rex_lhPlayer_ScalarDeletingDtor);
 extern "C" REX_FUNC(__imp__rex_lhGui_RegisterPlayer);
@@ -96,14 +99,7 @@ uint32_t DestroyLocalHeldItems(const PPCContext& saved, uint8_t* base, uint32_t 
 
 /// The co-op manager — `g_XrnmNetContext` (0x83497490) itself. `game+140` is only a counted
 /// COPY of it, and a title-joined client had that copy EMPTY in game; the global is the truth.
-uint32_t CoopManager(uint8_t* base) {
-  using refii::vfs::LoadGuestU32;
-  const uint32_t manager = LoadGuestU32(base, refii::guest::Address(0x83497490u));
-  if (Plausible(manager)) return manager;
-  const uint32_t root = LoadGuestU32(base, kGameRoot);
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
-  return Plausible(game) ? LoadGuestU32(base, game + 140u) : 0u;
-}
+uint32_t CoopManager(uint8_t* base) { return RefiiCoopNetworkManager(base); }
 
 /// The five bytes the front-end teardown is gated on, in one line.
 void ReportJoinState(uint8_t* base, const char* where) {
@@ -199,9 +195,14 @@ REX_EXTERN(rex_lhCoopScreen_SpawnPreviewMannequin) {
   using refii::vfs::LoadGuestU32;
 
   const uint32_t screen = ctx.r3.u32;
+  const char* outer = refii::vfs::SetPreviewFigureRole("henchman");
   __imp__rex_lhCoopScreen_SpawnPreviewMannequin(ctx, base);
+  refii::vfs::SetPreviewFigureRole(outer);
 
   if (Plausible(screen)) {
+    // A new figure, often at the old one's address: what was latched as dressed on that address
+    // belongs to the destroyed one.
+    RefiiCoopForgetBody(LoadGuestU32(base, screen + 276u));
     REXLOG_INFO("coop MANNEQUIN: sub_82438818 ran — screen+276(entity)=0x{:08X} ticket=0x{:08X}",
                 LoadGuestU32(base, screen + 276u), LoadGuestU32(base, screen + 284u));
   }
@@ -360,9 +361,22 @@ REX_EXTERN(rex_lhCoopScreen_GetMannequinDefName) {
 // The redress itself dresses once per entity and outfit; see CoopRedress in the pump.
 // Runs every frame the co-op screen is up, so the latches are dropped only when it actually
 // gave player two a DIFFERENT entity; a retype inside it goes through the hook below.
+// PLAYER TWO'S BODY BEING BUILT. SetupHenchman makes it (`sub_82315030` → `sub_823176C8` → `sub_8238B9C8`, the
+// def's components and their own initial values) and the retype rebuilds its components from the new def
+// (`sub_82365258`). A stat a component takes there is the def's, not progress, but the guest's magic
+// threshold check `sub_824E0ED8` runs from the stats' own load (`CECStats_vf9` → `bl sub_824E0ED8`
+// 0x824DEA58; disc 0x824A50E8) and from every rank set (0x824E36C8), and on the body's authority with the
+// network mark clear it raises tutorial 238 (0x824E1300..0x824E1308). The tutorial gate on a joiner
+// (coop_ui_hooks.cpp RefiiCoopTutorialsHere) refuses while this is open.
+int g_player_two_build = 0;
+
+extern "C" int RefiiCoopBuildingPlayerTwo(void) { return g_player_two_build; }
+
 REX_EXTERN(rex_lhNetManager_SetupHenchman) {
   const uint32_t before = RefiiCoopPlayerTwoEntity(base);
+  ++g_player_two_build;
   __imp__rex_lhNetManager_SetupHenchman(ctx, base);
+  --g_player_two_build;
   const uint32_t after = RefiiCoopPlayerTwoEntity(base);
   if (after != before) {
     RefiiCoopForgetBody(before);
@@ -390,7 +404,10 @@ REX_EXTERN(rex_lhEntityManager_ChangeEntityType) {
       DestroyLocalHeldItems(ctx, base, entity);
     }
   }
+  const bool two = Plausible(entity) && entity == RefiiCoopPlayerTwoEntity(base);
+  if (two) ++g_player_two_build;
   __imp__rex_lhEntityManager_ChangeEntityType(ctx, base);
+  if (two) --g_player_two_build;
   if (!Plausible(entity) || !IsPlayerBody(base, entity)) {
     return;
   }
@@ -456,7 +473,31 @@ REX_EXTERN(rex_lhNetManager_GetHenchmanRangedWeaponName) {
 // `sub_8232E398`, `sub_824AAF10`. A hero body is armed by RECORD (the pump's EquipRecord and
 // CoopAttachHeld), and a record with no def name cannot be answered by the tables, so for a
 // hero body the routine is a no-op.
+//
+// ON THE HOST THE PAIR IT MAKES IS TRACKED, BY UID. The host branch creates both items through
+// `sub_8238B9C8(table, name, -1)` (0x82315E84 / 0x82315F28; disc `sub_82391198`, 0x823521E4 /
+// 0x82352288), which takes the uid from the EntityManager's counter — `**(*(game+0x58)+4)` + 4,
+// post-incremented (0x8238BA60..0x8238BA78; disc 0x82391230..0x82391248), the field the save
+// writes as "CurrentUniqueID" (`sub_82366EE8`; disc `sub_82362588`) — and `sub_8238B860` stores
+// it at entity+0x14, low word 0 at +0x18 (0x8238B8CC / 0x8238B8D4). So the pair is the weapon
+// entities whose uid lies between the counter before and after the call. The joiner sheathes it
+// (only it is authoritative for the body, see coop_held_attach_rule.h); a joiner that leaves or
+// is killed before its attach lands leaves the pair held by no one on the host, where nothing
+// destroys it. A pair the next arm replaces, and any pair still loose when the partner goes
+// (RefiiCoopDropLooseHenchmanPair, the pump's partner-gone edge), is destroyed here.
+namespace {
+uint32_t EntityUidCounter(uint8_t* base);
+bool TrackHenchmanPair(const PPCContext& saved, uint8_t* base, uint32_t first, uint32_t end);
+bool HenchmanPairReadyHere(const PPCContext& saved, uint8_t* base, uint64_t melee, uint64_t ranged);
+/// A JOINER's arm that came before what it arms (see the hook): the host's two net ids, 0 for none, and
+/// the co-op passes it has been held.
+uint64_t g_held_arm[2] = {0u, 0u};
+uint32_t g_held_arm_passes = 0u;
+}  // namespace
+
 REX_EXTERN(rex_lhCoop_ArmHenchmanWeapons) {
+  using refii::vfs::LoadGuestU32;
+  using refii::vfs::LoadGuestU8;
   if (RefiiCoopGetOwnHero() != 0) {
     static bool said = false;
     if (!said) {
@@ -468,7 +509,56 @@ REX_EXTERN(rex_lhCoop_ArmHenchmanWeapons) {
     return;
   }
 
+  const uint32_t cm = CoopManager(base);
+  const bool host = Plausible(cm) && LoadGuestU8(base, cm + 52u) != 0u &&
+                    LoadGuestU8(base, cm + 53u) != 0u;
+  const bool client = Plausible(cm) && LoadGuestU8(base, cm + 52u) != 0u &&
+                      LoadGuestU8(base, cm + 54u) != 0u;
+
+  // ON A JOINER THE ARM COMES FROM THE HOST'S MESSAGE 240, AND THE GUEST HOLDS THAT MESSAGE UNTIL IT CAN
+  // ACT. The host sends it once, from inside its own arm (`bl sub_82317EA8` 0x82315F98: `ld r4,8(r31)` /
+  // `ld r4,0x10(r31)`, both whole net ids, 0x82317F58 / 0x82317F74). The joiner's handler
+  // (ProcessInboundGamePacket, jump table 0x8232E40C index id-1 = case 239; disc 0x82310DE4 case 239 at
+  // 0x823164F0) answers 0 — leave it — unless three things hold:
+  //   * player two, uid {2,0}, is alive here: `bl sub_823288C0` / `lbz r11,0x90(r3)` / `beq loc_8232EA78`
+  //     (0x82333B1C..0x82333B48; disc `bl sub_8230B398` 0x823164F4 .. `beq loc_82311450` 0x82316520);
+  //   * `byte_83496A5E` (0x82333BA0; disc `byte_834968C5` 0x82316578);
+  //   * the TOP of the game-flow command stack takes it: `lwz r3,8(r11)` / its vf+8 / `beq` (0x82333B9C..
+  //     0x82333BC4; disc 0x82316574..0x8231659C) — the play mode answers 1 (`lhStub_ReturnOne`, vtable
+  //     0x8200247C), a GUI mode (the co-op screen 0x820AEC7C, a message box 0x820AED78) 0.
+  // The packet loop keeps an unanswered message and offers it again on its next pass: `clrlwi r11,r31,31`
+  // / `beq` keeps the node (0x822C5618..0x822C565C), only an answered one is erased (`bl sub_82848008`
+  // 0x822C5630; disc `sub_822C5390` 0x822C5610 / 0x822C5618 / `bl sub_828580F8` 0x822C5628). So a joiner
+  // that faces a message box after the co-op screen arms its henchman the moment the box is answered, from
+  // the same message; nothing needs to be sent again. Past those gates the handler calls this routine and
+  // answers 1 whatever it did (`mr r3, r24` 0x82334954), and this routine returns at once when player two's
+  // slot is empty — `lwz r11,0x74(r11)` / `beq loc_823162B4` (0x82315B04..0x82315B0C; disc 0x82351E64..
+  // 0x82351E6C) — and its client branch sheathes only what `lhNetManager_FindEntityByNetId` resolves
+  // (0x82315FB0 / 0x82315FC8, then `cmplwi r30,0` / `beq` 0x82315FD0). An arm that meets either is held
+  // here, the message being gone, and run when both exist (RefiiCoopHenchmanArmTick).
+  if (client && (ctx.r4.u64 != 0u || ctx.r5.u64 != 0u) &&
+      !HenchmanPairReadyHere(ctx, base, ctx.r4.u64, ctx.r5.u64)) {
+    g_held_arm[0] = ctx.r4.u64;
+    g_held_arm[1] = ctx.r5.u64;
+    g_held_arm_passes = 0u;
+    REXLOG_INFO("coop hooks: the host's henchman pair (net {:016X}, {:016X}) came before {} on this joiner — "
+                "held until both are here", g_held_arm[0], g_held_arm[1],
+                RefiiCoopPlayerTwoEntity(base) == 0u ? "player two's body" : "its replicas");
+    ctx.r3.u32 = 0u;
+    return;
+  }
+  if (client) {
+    g_held_arm[0] = 0u;
+    g_held_arm[1] = 0u;
+  }
+
+  const uint32_t counter = host ? EntityUidCounter(base) : 0u;
+  const PPCContext saved = ctx;
+  const uint32_t first = counter != 0u ? LoadGuestU32(base, counter) : 0u;
   __imp__rex_lhCoop_ArmHenchmanWeapons(ctx, base);
+  if (counter != 0u) {
+    TrackHenchmanPair(saved, base, first, LoadGuestU32(base, counter));
+  }
 }
 
 namespace {
@@ -561,7 +651,182 @@ uint32_t DestroyLocalHeldItems(const PPCContext& saved, uint8_t* base, uint32_t 
   }
   return destroyed;
 }
+/// The EntityManager's uid counter ("CurrentUniqueID"): `**(*(game+0x58)+4)` + 4, as
+/// `sub_8238B9C8` reads it (0x8238BA5C..0x8238BA6C; disc 0x8239122C..0x8239123C). Address or 0.
+uint32_t EntityUidCounter(uint8_t* base) {
+  using refii::vfs::LoadGuestU32;
+  const uint32_t root = LoadGuestU32(base, kGameRoot);
+  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
+  const uint32_t players = Plausible(game) ? LoadGuestU32(base, game + 0x58u) : 0u;
+  const uint32_t slot = Plausible(players) ? LoadGuestU32(base, players + 4u) : 0u;
+  const uint32_t manager = Plausible(slot) ? LoadGuestU32(base, slot) : 0u;
+  return Plausible(manager) ? manager + 4u : 0u;
+}
+
+/// The weapon class the guest gives an item (`sub_824AD108` at 0x824AD254): component 179's
+/// `+12`, 2..4 melee (1), 5..8 ranged (2), anything else 0. The pump's WeaponClassOf.
+uint32_t WeaponClass(uint8_t* base, uint32_t item) {
+  const uint32_t kind = ComponentOf(base, item, 179u);
+  const uint32_t type = kind != 0u ? refii::vfs::LoadGuestU32(base, kind + 12u) : 0u;
+  return type >= 2u && type <= 4u ? 1u : type >= 5u && type <= 8u ? 2u : 0u;
+}
+
+/// The entity the host's net manager answers for a uid {high, 0}, or 0.
+uint32_t EntityByUid(const PPCContext& saved, uint8_t* base, uint32_t high) {
+  const uint32_t cm = CoopManager(base);
+  if (high == 0u || !Plausible(cm)) return 0u;
+  PPCContext find = saved;
+  find.r3.u32 = cm;
+  find.r4.u64 = static_cast<uint64_t>(high) << 32;
+  __imp__rex_lhNetManager_FindEntityByNetId(find, base);
+  return Plausible(find.r3.u32) ? find.r3.u32 : 0u;
+}
+
+/// Whether a joiner's arm can do its work now: player two's body is here and each named id resolves to an
+/// alive replica (`+144 & 0x40`), as the guest's own client branch needs.
+bool HenchmanPairReadyHere(const PPCContext& saved, uint8_t* base, uint64_t melee, uint64_t ranged) {
+  if (RefiiCoopPlayerTwoEntity(base) == 0u) return false;
+  const uint32_t cm = CoopManager(base);
+  if (!Plausible(cm)) return false;
+  for (uint64_t id : {melee, ranged}) {
+    if (id == 0u) continue;
+    PPCContext find = saved;
+    find.r3.u32 = cm;
+    find.r4.u64 = id;
+    __imp__rex_lhNetManager_FindEntityByNetId(find, base);
+    if (!Plausible(find.r3.u32) || (refii::vfs::LoadGuestU8(base, find.r3.u32 + 144u) & 0x40u) == 0u) return false;
+  }
+  return true;
+}
+
+/// The henchman pair the host's arm made last, as uid high words ([0] melee, [1] ranged), 0 when
+/// none. Guest thread only (the arm and the pump's partner-gone edge both run there).
+uint32_t g_henchman_pair[2] = {0u, 0u};
+/// The record each tracked uid was made with: after a load the counter restarts below an old uid, which
+/// can then name any later entity; only an entity still carrying the record it was made with is the pair.
+uint32_t g_henchman_record[2] = {0u, 0u};
+
+/// Destroys each tracked henchman weapon that is loose (coop_held_attach_rule.h): alive, and its
+/// carrier — the item's component 83 (`sub_824FB5D8` reads it, 0x824FB744..0x824FB840; disc
+/// 0x82500F0C..0x82501004), a weak ref at +12 whose block is at +16
+/// (`Lua_Carried_GetCarrierEntity` → `sub_82915080`, `lhSmartPtr_Deref`) — is not a live entity
+/// whose component 24 holds it. Forgets the pair. Returns how many were destroyed.
+uint32_t DropLooseHenchmanPair(const PPCContext& saved, uint8_t* base, const char* why) {
+  using refii::vfs::LoadGuestU32;
+  using refii::vfs::LoadGuestU8;
+  uint32_t destroyed = 0u;
+  for (int k = 0; k < 2; ++k) {
+    uint32_t& high = g_henchman_pair[k];
+    const uint32_t item = EntityByUid(saved, base, high);
+    const uint32_t made_record = g_henchman_record[k];
+    high = 0u;
+    g_henchman_record[k] = 0u;
+    if (item == 0u || LoadGuestU32(base, item + 28u) != made_record || WeaponClass(base, item) == 0u) continue;
+    const bool alive = (LoadGuestU8(base, item + 144u) & 0x40u) != 0u;
+    const uint32_t carried = ComponentOf(base, item, 83u);
+    const uint32_t block = carried != 0u ? LoadGuestU32(base, carried + 16u) : 0u;
+    const uint32_t carrier = Plausible(block) ? LoadGuestU32(base, block) : 0u;
+    const bool carrier_alive = Plausible(carrier) && (LoadGuestU8(base, carrier + 144u) & 0x40u) != 0u;
+    bool holds = false;
+    if (carrier_alive) {
+      const uint32_t carrying = ComponentOf(base, carrier, 24u);
+      std::array<uint32_t, 16> held{};
+      const std::size_t count = carrying != 0u ? HeldItems(base, carrying, held) : 0u;
+      for (std::size_t i = 0; i < count; ++i) holds = holds || held[i] == item;
+    }
+    if (!refii::coop::HenchmanItemIsLoose(alive, carrier_alive, holds)) continue;
+    PPCContext destroy = saved;
+    destroy.r3.u32 = item;
+    __imp__rex_lhEntity_Destroy(destroy, base);
+    ++destroyed;
+    REXLOG_INFO("coop hooks: henchman weapon 0x{:08X} (record {:08X}) held by no one — destroyed "
+                "({})", item, LoadGuestU32(base, item + 28u), why);
+  }
+  return destroyed;
+}
+
+/// After the host's arm: the weapons it made are the entities with a uid in [first, end) and a
+/// weapon class. A new pair replaces the tracked one, whose loose items are destroyed first.
+bool TrackHenchmanPair(const PPCContext& saved, uint8_t* base, uint32_t first, uint32_t end) {
+  using refii::vfs::LoadGuestU32;
+  uint32_t made[2] = {0u, 0u};
+  for (uint32_t high = first; high != end && high - first < 16u; ++high) {
+    const uint32_t item = EntityByUid(saved, base, high);
+    if (item == 0u || (refii::vfs::LoadGuestU8(base, item + 144u) & 0x40u) == 0u ||
+        LoadGuestU32(base, item + 20u) != high) {
+      continue;
+    }
+    const uint32_t kind = WeaponClass(base, item);
+    if (kind != 0u && made[kind - 1u] == 0u) made[kind - 1u] = high;
+  }
+  if (made[0] == 0u && made[1] == 0u) return false;
+  // A UID CAN NAME THE NEW PAIR. The counter is the save's "CurrentUniqueID", restored on every load
+  // (`sub_82366EE8`; disc `sub_82362588`), so after the same save is loaded again the arm hands out the
+  // same uids: the "previous" pair could resolve to the pair just made, and destroying it would
+  // unarm the henchman on both machines. A tracked uid this arm has just used again is not the
+  // previous pair (that one went with the world it lived in) and is forgotten, not looked up.
+  for (int k = 0; k < 2; ++k) {
+    if (g_henchman_pair[k] != 0u && (g_henchman_pair[k] == made[0] || g_henchman_pair[k] == made[1])) {
+      g_henchman_pair[k] = 0u;
+      g_henchman_record[k] = 0u;
+    }
+  }
+  DropLooseHenchmanPair(saved, base, "replaced by the next arm");
+  for (int k = 0; k < 2; ++k) {
+    const uint32_t item = made[k] != 0u ? EntityByUid(saved, base, made[k]) : 0u;
+    g_henchman_pair[k] = made[k];
+    g_henchman_record[k] = item != 0u ? LoadGuestU32(base, item + 28u) : 0u;
+  }
+  REXLOG_INFO("coop hooks: the host's henchman arm made melee uid {:08X}, ranged uid {:08X} — "
+              "tracked until the joiner holds them or leaves", made[0], made[1]);
+  return true;
+}
 }  // namespace
+
+/// The partner is gone (the pump's partner-gone edge, CoopRedress): the henchman pair the host
+/// made and no one holds is destroyed. Guest tick thread.
+extern "C" void RefiiCoopDropLooseHenchmanPair(void* ctx, uint8_t* base) {
+  if (ctx == nullptr || base == nullptr) return;
+  DropLooseHenchmanPair(*static_cast<const PPCContext*>(ctx), base, "the partner is gone");
+  g_held_arm[0] = 0u;
+  g_held_arm[1] = 0u;
+}
+
+
+/// THE JOINER'S HELD ARM RUNS WHEN IT CAN (see rex_lhCoop_ArmHenchmanWeapons). Each co-op pass of the
+/// pump while a session stands (CoopRedress); every kRetryPasses the held arm is tried with the guest's own
+/// arguments — the player manager `*(game+0x9C)` and the two ids, as case 239 passes them — and given up
+/// after kGiveUpPasses with one line. Guest tick thread.
+extern "C" void RefiiCoopHenchmanArmTick(void* ctx, uint8_t* base) {
+  using refii::vfs::LoadGuestU32;
+  constexpr uint32_t kRetryPasses = 15u;
+  constexpr uint32_t kGiveUpPasses = 900u;
+  if (ctx == nullptr || base == nullptr || (g_held_arm[0] == 0u && g_held_arm[1] == 0u)) return;
+  const PPCContext& saved = *static_cast<const PPCContext*>(ctx);
+  ++g_held_arm_passes;
+  if (g_held_arm_passes >= kGiveUpPasses) {
+    REXLOG_INFO("coop hooks: the held henchman arm (net {:016X}, {:016X}) never found {} on this joiner — "
+                "given up after {} passes", g_held_arm[0], g_held_arm[1],
+                RefiiCoopPlayerTwoEntity(base) == 0u ? "player two's body" : "its replicas", g_held_arm_passes);
+    g_held_arm[0] = 0u;
+    g_held_arm[1] = 0u;
+    return;
+  }
+  if (g_held_arm_passes % kRetryPasses != 0u || !HenchmanPairReadyHere(saved, base, g_held_arm[0], g_held_arm[1])) {
+    return;
+  }
+  const uint32_t root = LoadGuestU32(base, kGameRoot);
+  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
+  if (!Plausible(game)) return;
+  PPCContext arm = saved;
+  arm.r1.u32 = (saved.r1.u32 - 0x400u) & ~0xFu;
+  arm.r3.u32 = LoadGuestU32(base, game + 0x9Cu);
+  arm.r4.u64 = g_held_arm[0];
+  arm.r5.u64 = g_held_arm[1];
+  REXLOG_INFO("coop hooks: the held henchman arm (net {:016X}, {:016X}) runs now, {} passes after it came — "
+              "player two's body and both replicas are here", g_held_arm[0], g_held_arm[1], g_held_arm_passes);
+  rex_lhCoop_ArmHenchmanWeapons(arm, base);
+}
 
 // `sub_824FEC48(carrying, msg)` — the held-items message off the net dispatcher
 // (`sub_82392250`): type 1 resolves the u64 net id at msg+0x48 (`sub_82334A60`) and attaches
@@ -572,9 +837,8 @@ uint32_t DestroyLocalHeldItems(const PPCContext& saved, uint8_t* base, uint32_t 
 // (0x824FB860..0x824FB878), which releases the occupant and destroys it only when
 // netmgr+0x34 && +0x35 (0x824FDB80..0x824FDBE8) — the host. So when the host arms player two,
 // a LOCAL weapon already in that slot on the joiner's copy of the body is displaced and left
-// on the joiner's floor: the sword on the ice
-// (run 2026-10-08 01:08, no release message for the body — the displacement happens inside
-// the attach). The guest's own client branch of `sub_82315AD0` destroys every local held item
+// on the joiner's floor, with no release message for the body — the displacement happens inside
+// the attach. The guest's own client branch of `sub_82315AD0` destroys every local held item
 // before a body is armed (0x82315d8c/0x82315db8); the same is done here for whatever this
 // message took off the body, attach or release: an item that left and is not a replica is
 // destroyed. A REPLICA IS WHAT THE REPLICA MAP SAYS: the client's create handler stores the
@@ -612,21 +876,32 @@ REX_EXTERN(rex_CECHeldItems_OnNetMessage) {
                     "body 0x{:08X}", type, owner);
       }
 
-      // AN ATTACH OF SOMETHING THAT IS NOT PLAYER TWO'S WEAPON IS REFUSED. The joiner's own
-      // items carry ids from the JOINER's counter; resolved on the host (`sub_82334A60`) such an
-      // id can name an unrelated host entity, which the attach would then take into player two's
-      // hand — destroying the weapon in the slot (`sub_824FDB70`) and tearing the entity off its
-      // owner. Only the weapons the host itself armed player two with (EquipRecord's list,
-      // RefiiCoopIsHostWeapon) are attached; the host re-arms a loose one (CoopKeepHostWeapons).
+      // THE JOINER ARMS PLAYER TWO'S BODY; the host follows its attach (coop_held_attach_rule.h).
+      //
+      // A HENCHMAN'S PAIR IS THE GUEST'S OWN. `sub_82315AD0` (disc `sub_82351E30`) creates
+      // "DefaultWeaponHenchman" / "DefaultRangedWeaponHenchman" on the host (0x82315DE0..0x82315F98,
+      // disc 0x82352140..0x823522F8) and sheathes them only where `sub_82214AF8(comp91)` holds
+      // (0x8231614C → 0x8231626C, disc 0x823524AC → 0x823525CC): on the joiner, not the host. The
+      // joiner's attach is this message, and the guest's handler attaches it (0x824FECCC, disc
+      // 0x82504494). Refusing it would leave the henchman's longsword and flintlock on the host's
+      // floor at every henchman join.
+      //
+      // A HERO'S BODY IS ARMED BY RECORD on the host (EquipRecord, RefiiCoopIsHostWeapon), and the
+      // joiner's own items carry ids from the JOINER's counter; resolved on the host
+      // (`sub_82334A60`) such an id can name an unrelated host entity, which the attach would take
+      // into player two's hand — destroying the weapon in the slot (`sub_824FDB70`) and tearing
+      // the entity off its owner. For a hero, only the host's own weapons are attached; the host
+      // re-arms a loose one (CoopKeepHostWeapons). A henchman holds no joiner-local item: the
+      // guest's arm releases and destroys every held item on both machines first (0x82315D8C /
+      // 0x82315DB8, disc 0x823520EC / 0x82352118) and the joiner then attaches replicas only.
       //
       // AN ATTACH OF WHAT THE SLOT ALREADY HOLDS IS ALREADY TRUE. `sub_824FB5D8` empties an
       // occupied slot first (`sub_824F9AC8` false → `sub_824FDB70`, 0x824FB860..0x824FB878),
       // and on the host that DESTROYS the occupant (`sub_8238D828`, 0x824FDB90..0x824FDBE8) —
       // the very item about to be attached when the joiner names the weapon the host already
       // armed player two with (CoopHeroEquip). The attach then holds a destroyed entity and the
-      // allocator's lists break within a second (runs 2026-10-19 15:35 and 16:10: InsertFreeNode
-      // and HeapPool_Alloc, each ~0.5 s after this message). Nothing to do: the state is the
-      // message's already.
+      // allocator's lists break within a second (InsertFreeNode / HeapPool_Alloc). Nothing to do:
+      // the state is the message's already.
       if (type == 1u) {
         const uint64_t id = (static_cast<uint64_t>(LoadGuestU32(base, message + 0x48u)) << 32) |
                             LoadGuestU32(base, message + 0x4Cu);
@@ -637,18 +912,38 @@ REX_EXTERN(rex_CECHeldItems_OnNetMessage) {
         const uint32_t item = find.r3.u32;
         std::array<uint32_t, 16> held{};
         const std::size_t count = HeldItems(base, carrying, held);
+        bool already_held = false;
         for (std::size_t i = 0; Plausible(item) && i < count; ++i) {
-          if (held[i] == item) {
-            static uint32_t skipped = 0u;
-            if (skipped < 16u) {
-              ++skipped;
-              REXLOG_INFO("coop hooks: the joiner's attach of item 0x{:08X} to player two's body "
-                          "is already true — not re-attached (re-attaching destroys it)", item);
-            }
-            return;
-          }
+          already_held = already_held || held[i] == item;
         }
-        if (RefiiCoopIsHostWeapon(owner, item) == 0) {
+        const bool own_hero = RefiiCoopGetOwnHero() != 0;
+        const auto answer = refii::coop::JoinerAttachToPlayerTwo(
+            already_held, own_hero, own_hero && RefiiCoopIsHostWeapon(owner, item) != 0);
+        if (answer == refii::coop::JoinerAttach::kAlreadyTrue) {
+          static uint32_t skipped = 0u;
+          if (skipped < 16u) {
+            ++skipped;
+            REXLOG_INFO("coop hooks: the joiner's attach of item 0x{:08X} to player two's body "
+                        "is already true — not re-attached (re-attaching destroys it)", item);
+          }
+          return;
+        }
+        if (answer == refii::coop::JoinerAttach::kRefuse && !Plausible(item)) {
+          // AN ID NO HOST ENTITY CARRIES IS THE JOINER'S OWN PROP. The message names the item by its uid
+          // (`sub_821B2390(item)` 0x824FCAE8): a replica answers the host's id, an item the joiner's guest
+          // made for its hero answers the joiner's own counter, which `lhNetManager_FindEntityByNetId`
+          // resolves to nothing here. Such an item — a trophy an expression holds up (record 160904A6,
+          // TrophyExpressionDataComponent) — has no host entity to attach; the guest's own handler would
+          // skip it on its alive test (0x824FEC8C). Said once a session, not as a refusal.
+          static bool said = false;
+          if (!said) {
+            said = true;
+            REXLOG_INFO("coop hooks: the joiner's attach to player two's body names net id {:016X}, which no "
+                        "host entity carries — the joiner's own prop; nothing to attach here", id);
+          }
+          return;
+        }
+        if (answer == refii::coop::JoinerAttach::kRefuse) {
           static uint32_t refused = 0u;
           if (refused < 16u) {
             ++refused;
@@ -659,6 +954,14 @@ REX_EXTERN(rex_CECHeldItems_OnNetMessage) {
                         Plausible(item) && (LoadGuestU8(base, item + 144u) & 0x40u) != 0u);
           }
           return;
+        }
+        static uint32_t followed = 0u;
+        if (followed < 16u) {
+          ++followed;
+          REXLOG_INFO("coop hooks: the joiner's attach to player two's {} body names net id "
+                      "{:016X} → entity 0x{:08X} (record {:08X}) — attached, as the guest does",
+                      own_hero ? "hero" : "henchman", id, item,
+                      Plausible(item) ? LoadGuestU32(base, item + 28u) : 0u);
         }
       }
     }
@@ -673,12 +976,17 @@ REX_EXTERN(rex_CECHeldItems_OnNetMessage) {
   std::array<uint32_t, 16> before{};
   const std::size_t had = HeldItems(base, carrying, before);
   const PPCContext saved = ctx;
-  // The host's statement is applied, never echoed: on a body this client controls,
-  // `sub_824FB5D8` / `sub_824FCB20` would broadcast the same attach or release back
-  // (`sub_82214AF8`: client && CECNetwork+104), and an attach echoed onto the host's slot that
-  // already holds that item empties it through `sub_824FDB70` — which destroys it there.
+  // AN ATTACH RUNS WITH THE BODY'S OWN AUTHORITY; a release is applied, never echoed. The physical
+  // attach `sub_825EC6A8(comp22, item, slot, 0, 0)` (0x824FC72C; disc `sub_8250E9F8` 0x82501EF4) and the
+  // physical detach both run only under `sub_824F9888(carrying)` = the holder's CECNetwork authority
+  // (`sub_82214AF8`; 0x824FC5F4 / 0x824FD644, disc `sub_824FF050`), so clearing `+0x68` for an attach left
+  // the host's weapon listed in player two's slot and lying where it was made. On a
+  // body this client controls, the attach also sends its type 1 back; the host's hook answers an attach of
+  // what the slot already holds as already true (coop_held_attach_rule.h), which is what made the echo
+  // harmless. A release (`sub_824FCB20`) echoed would cut the host's own item loose there, so a release
+  // still runs with the byte cleared.
   const uint32_t owner = LoadGuestU32(base, carrying + 4u);
-  const uint32_t network = Plausible(owner) ? ComponentOf(base, owner, 91u) : 0u;
+  const uint32_t network = Plausible(owner) && type != 1u ? ComponentOf(base, owner, 91u) : 0u;
   const uint8_t controlled = network != 0u ? LoadGuestU8(base, network + 104u) : 0u;
   if (network != 0u) base[network + 104u] = 0u;
   __imp__rex_CECHeldItems_OnNetMessage(ctx, base);

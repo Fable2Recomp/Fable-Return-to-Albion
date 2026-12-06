@@ -420,12 +420,17 @@ REX_EXTERN(rex_HudText_Set) {
   // +16 from the argument (`addi r3,r30,0x10` / `bl sub_8226D528` 0x827681F4..0x827681F8). The
   // argument itself is read only when the name holds no element.
   std::string value;
-  if (const uint32_t held = FirstTextElement(entry, base, registry, hash); held != 0u) {
+  const uint32_t held = FirstTextElement(entry, base, registry, hash);
+  if (held != 0u) {
     value = ReadLhString(base, held + kTextString);
   } else {
     value = ReadLhString(base, text);
   }
   refii_bridge_hud_text_stated(registry, hash, value.data(), static_cast<uint32_t>(value.size()));
+  // An epilogue writer's text names no filed element (questcompletion.bgf is Godot's): `@Hud.Text(name, text)`.
+  if (held == 0u && refii::fable3::EpilogueWriting()) {
+    refii::fable3::Statement("@Hud.Text").Add(refii::fable3::Text(refii::fable3::Hex(hash))).Add(refii::fable3::Text(value)).Post();
+  }
   if (g_texts_stated.fetch_add(1u) == 0u) {
     REXLOG_INFO("Refii HUD registries: first text stated (name {:08X}): '{}'", hash, value);
   }

@@ -892,10 +892,7 @@ void TestSeqlockedCameraAndMouseLook() {
       const float pos[3] = {v, v * 2.0f, v * 3.0f};
       const float up[3] = {0.0f, 0.0f, 1.0f};
       const float fwd[3] = {0.0f, 1.0f, 0.0f};
-      float live[11] = {v, v * 2.0f, v * 3.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.2f, 0.0f};
-      float prev[11] = {v - 1.0f, (v - 1.0f) * 2.0f, (v - 1.0f) * 3.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.2f, 0.0f};
       refii_bridge_camera_stated(pos, up, fwd, 1.2f, 0);
-      refii_bridge_camera_pair_stated(live, prev);
 
       float take_y = 0.0f, take_p = 0.0f;
       refii_bridge_mouse_look_take(&take_y, &take_p);
@@ -911,11 +908,6 @@ void TestSeqlockedCameraAndMouseLook() {
     if (refii_bridge_camera_read(cam) != 0) {
       Require(std::fabs(cam[1] - cam[0] * 2.0f) < 1e-4f && std::fabs(cam[2] - cam[0] * 3.0f) < 1e-4f,
               "seqlocked camera read never tears");
-    }
-    float pair[22]{};
-    if (refii_bridge_camera_pair_read(pair) != 0) {
-      Require(std::fabs(pair[1] - pair[0] * 2.0f) < 1e-4f && std::fabs(pair[11] - (pair[0] - 1.0f)) < 1e-4f,
-              "seqlocked camera pair read never tears");
     }
     double ml[19]{};
     const uint32_t seq = refii::vfs::MouseLookState(ml, 19u);

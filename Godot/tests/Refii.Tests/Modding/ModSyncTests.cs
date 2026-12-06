@@ -209,7 +209,8 @@ public class ModSyncTests
 		AssertThat(text).Contains("Yours, suspended for this session:\n  • My Mod 1.2");
 		AssertThat(text).Contains("Mods contain scripts that run inside your game. These come from Curious Cat's machine");
 		AssertThat(text).Contains("Your own mod list and settings are not changed and come back when the session ends.");
-		AssertThat(text).EndsWith("Accept to continue, or Decline to leave the session.");
+		// The A caption is the game's GUI_DIALOG_ACCEPT, which the test host (no book) leaves as its key.
+		AssertThat(text).EndsWith($"{ModSync.AcceptCaption} to continue, or Decline to leave the session.");
 
 		string none = ModSync.ConsentText(ModSync.Resolve(Wire(), Set(MyMod), new List<ModSync.Item> { Installed(MyMod) }, None), string.Empty);
 		AssertThat(none).StartsWith("The host runs no mods. To play together, your mods are suspended for this session.");

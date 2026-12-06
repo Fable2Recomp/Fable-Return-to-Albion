@@ -20,8 +20,8 @@ public sealed class Engine_UiModMenuBox : Engine_UiMenuBoxDialog
 	/// <summary>The rows the box art holds.</summary>
 	public static int RowsPerPage => Engine_UiMenuBox.MaxOptions;
 
-	public const string NextPageLabel = "Next page";
-	public const string PreviousPageLabel = "Previous page";
+	public static string NextPageLabel => Refii.Text.Engine_OwnWords.Say("REFII_MODBOX_NEXT_PAGE");
+	public static string PreviousPageLabel => Refii.Text.Engine_OwnWords.Say("REFII_MODBOX_PREVIOUS_PAGE");
 
 	/// <summary>The mod menu box up, or null.</summary>
 	public static Engine_UiModMenuBox? Active { get; private set; }

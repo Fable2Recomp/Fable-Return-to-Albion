@@ -89,58 +89,74 @@ public static partial class HostBridge
 			Mathf.RadToDeg(2f * Mathf.Atan(0.75f * Mathf.Tan(HorizontalFov * 0.5f)));
 	}
 
-	[ThreadStatic]
-	private static float[]? _cameraScratch;
+	private static readonly float[] _statedCamera = new float[11];
 
 	/// <summary>
-	/// The guest's camera, or null when it could not be read coherently. The snapshot is five
-	/// unsynchronised stores with no sequence counter, so the bridge reads it twice and requires
-	/// agreement rather than returning a torn camera.
+	/// States the camera the shell draws back to the title's bridge, in the guest's block layout,
+	/// for the hooks that read it natively (Fable 3's mouse look and <c>Refii.fov</c>).
 	/// </summary>
-	public static GuestCamera? GetCamera()
+	public static void StateCamera(GuestCamera camera)
 	{
-		float[] values = _cameraScratch ??= new float[11];
-		if (RefiiHostGetCamera(values) == 0)
+		if (TryGetAbiVersion() is null)
 		{
-			return null;
+			return;
 		}
 
-		return new GuestCamera(
-			new Vector3(values[0], values[1], values[2]),
-			new Vector3(values[3], values[4], values[5]),
-			new Vector3(values[6], values[7], values[8]),
-			values[9],
-			values[10] != 0f);
+		float[] v = _statedCamera;
+		(v[0], v[1], v[2]) = (camera.Position.X, camera.Position.Y, camera.Position.Z);
+		(v[3], v[4], v[5]) = (camera.Up.X, camera.Up.Y, camera.Up.Z);
+		(v[6], v[7], v[8]) = (camera.Forward.X, camera.Forward.Y, camera.Forward.Z);
+		v[9] = camera.HorizontalFov;
+		v[10] = camera.Flag ? 1f : 0f;
+		RefiiHostStateCamera(v);
 	}
 
 	/// <summary>
-	/// One player's own live camera (1 or 2), or null when that player has no camera manager —
-	/// local player two has one only on split screen. Not blended by the guest: the caller keeps
-	/// its own timeline, as it does for player one's.
+	/// States the screen and the views drawn this frame to the title's bridge
+	/// (<see cref="Refii.Camera.Engine_CameraViews.Words"/>, src/runtime/include/core/camera_views.h), for the
+	/// camera mod API's read calls on the guest thread.
 	/// </summary>
-	public static GuestCamera? GetPlayerCamera(int player)
+	public static void StateCameraViews(float[] words)
 	{
-		if (player != 1 && player != 2)
+		if (TryGetAbiVersion() is null)
 		{
-			return null;
+			return;
 		}
 
-		_playerCameraValues ??= new float[11];
-		float[] v = _playerCameraValues;
-		if (RefiiHostGetPlayerCamera(player, v) == 0)
-		{
-			return null;
-		}
-
-		return new GuestCamera(
-			new Vector3(v[0], v[1], v[2]),
-			new Vector3(v[3], v[4], v[5]),
-			new Vector3(v[6], v[7], v[8]),
-			v[9],
-			v[10] != 0f);
+		RefiiHostStateCameraViews(words, (uint)words.Length);
 	}
 
-	private static float[]? _playerCameraValues;
+	private static readonly float[] _cameraOffset = new float[7];
+
+	/// <summary>
+	/// The display offset a mod stated for <paramref name="player"/> (camera_offset): right, up, back in
+	/// metres along the drawn camera's axes, then yaw, pitch, roll and fov in degrees; null with none.
+	/// </summary>
+	public static float[]? GetCameraOffset(int player)
+	{
+		if (TryGetAbiVersion() is null || RefiiHostGetCameraOffset(player, _cameraOffset) == 0)
+		{
+			return null;
+		}
+
+		return _cameraOffset;
+	}
+
+	/// <summary>
+	/// The camera statements after sequence <paramref name="after"/>, oldest first, into
+	/// <paramref name="words"/> (<see cref="Refii.Camera.Engine_CameraStatements.RecordWords"/> words
+	/// each); returns how many records were written. 0 without a bridge.
+	/// </summary>
+	public static uint GetCameraStatements(uint after, uint[] words)
+	{
+		uint capacity = (uint)(words.Length / Refii.Camera.Engine_CameraStatements.RecordWords);
+		if (capacity == 0u || TryGetAbiVersion() is null)
+		{
+			return 0u;
+		}
+
+		return RefiiHostGetCameraStatements(after, words, capacity);
+	}
 
 	/// <summary>
 	/// The two players' live entity addresses (key 1 and key 2: the entity manager's own slots first, the player map second), 0 for
@@ -566,134 +582,6 @@ public static partial class HostBridge
 			(uint)v[18]);
 	}
 
-	[ThreadStatic]
-	private static float[]? _cameraPairValues;
-
-	/// <summary>
-	/// Single-P/Invoke snapshot of live/previous camera + mouse look state, collapsing
-	/// GetMouseLook -&gt; GetCameraPair -&gt; GetMouseLook down to one coherent native call.
-	/// </summary>
-	public static bool GetCameraAndMouseLook(
-		out (GuestCamera Previous, GuestCamera Live)? pair,
-		out GuestCamera? single,
-		out MouseLookState? mouseLook,
-		out bool torn)
-	{
-		pair = null;
-		single = null;
-		mouseLook = null;
-		torn = false;
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return false;
-		}
-
-		float[] camValues = _cameraPairValues ??= new float[22];
-		double[] lookValues = _mouseLookScratch ??= new double[MouseLookValues];
-		uint sequence = RefiiHostGetCameraAndMouseLook(
-			camValues, out int kind, lookValues, MouseLookValues, out int tornInt);
-		torn = tornInt != 0;
-		mouseLook = new MouseLookState(
-			sequence, (uint)lookValues[0], lookValues[1], lookValues[2], lookValues[3],
-			lookValues[4], lookValues[5], lookValues[6], (float)lookValues[7],
-			new Vector3((float)lookValues[8], (float)lookValues[9], (float)lookValues[10]),
-			(int)lookValues[11], (uint)lookValues[12], (float)lookValues[13],
-			(uint)lookValues[14], new Vector3((float)lookValues[15], (float)lookValues[16], (float)lookValues[17]),
-			(uint)lookValues[18]);
-
-		static GuestCamera At(float[] v, int from) => new(
-			new Vector3(v[from], v[from + 1], v[from + 2]),
-			new Vector3(v[from + 3], v[from + 4], v[from + 5]),
-			new Vector3(v[from + 6], v[from + 7], v[from + 8]),
-			v[from + 9],
-			v[from + 10] != 0f);
-
-		if (kind == 2)
-		{
-			pair = (At(camValues, 11), At(camValues, 0));
-			return true;
-		}
-		if (kind == 1)
-		{
-			single = At(camValues, 0);
-			return true;
-		}
-		return false;
-	}
-
-	/// <summary>
-	/// One world-map region's info page. Every field is already worded by the guest.
-	/// </summary>
-	public readonly record struct WorldMapRegion(
-		uint Count, uint Index, string Name, string Distance, string Travel,
-		string Fine, string Owned, string Chests, string Digspots,
-		string Divespots, string Gargoyles, string SilverKeys, string Merchants,
-		int Stars,
-
-		/// <summary>The region's first level, the `MinimapInfo` key — see the sampler.</summary>
-		string LevelName = "",
-
-		/// <summary>The guest's world/level key for it, compared to the current level's.</summary>
-		uint LevelKey = 0,
-
-		/// <summary>The scenario the world names for that key; empty means DefaultScenario.</summary>
-		string Scenario = "")
-	{
-		/// <summary>
-		/// Whether this sample is of the region a caller asked for. A `default` sample — what
-		/// <see cref="GetWorldMapRegion"/> returns with no guest, and what a caller with no sample
-		/// passes — has a NULL name and is a sample of nothing.
-		/// </summary>
-		public bool IsFor(int wanted) =>
-			!string.IsNullOrEmpty(Name) && wanted >= 0 && Index == (uint)wanted;
-	}
-
-	/// <summary>Reads back the sampled region. See <see cref="WorldMapRegion"/>.</summary>
-	public static WorldMapRegion GetWorldMapRegion()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		var name = new byte[64];
-		var distance = new byte[64];
-		var travel = new byte[64];
-		var counts = new byte[256];
-		var merchants = new byte[512];
-		var levelName = new byte[64];
-		var scenario = new byte[64];
-		if (LegacyBridge is null)
-		{
-			return default;
-		}
-		uint total;
-		uint index;
-		int stars;
-		uint levelKey;
-		try
-		{
-			total = LegacyBridge.GetWorldMapRegion(
-				out index, name, (uint)name.Length, distance, (uint)distance.Length,
-				travel, (uint)travel.Length, counts, (uint)counts.Length,
-				merchants, (uint)merchants.Length, out stars,
-				levelName, (uint)levelName.Length, out levelKey, scenario, (uint)scenario.Length);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		// Seven tab-separated counts in the page's own order — see the export.
-		string[] parts = Utf8(counts).Split('\t');
-		string Part(int at) => at < parts.Length ? parts[at] : string.Empty;
-
-		return new WorldMapRegion(
-			total, index, Utf8(name), Utf8(distance), Utf8(travel),
-			Part(0), Part(1), Part(2), Part(3), Part(4), Part(5), Part(6),
-			Utf8(merchants), stars, Utf8(levelName), levelKey, Utf8(scenario));
-	}
-
 	/// <summary>The live rings, empty slots dropped.</summary>
 	public static List<SceneStream> GetSceneStreams()
 	{
@@ -754,9 +642,6 @@ public static partial class HostBridge
 	}
 
 	[DllImport(Library)]
-	private static extern int RefiiHostGetCamera(float[] outValues);
-
-	[DllImport(Library)]
 	private static extern void RefiiHostPostMouseLook(float yawDegrees, float pitchDegrees);
 
 	[DllImport(Library)]
@@ -769,12 +654,16 @@ public static partial class HostBridge
 	private static extern uint RefiiHostGetMouseLook(double[] outValues, uint count);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetCameraAndMouseLook(
-		float[] outCameras, out int outCameraKind,
-		double[] outMouseValues, uint mouseCount, out int outTorn);
+	private static extern uint RefiiHostGetCameraStatements(uint after, [Out] uint[] outWords, uint maxRecords);
 
 	[DllImport(Library)]
-	private static extern int RefiiHostGetPlayerCamera(int player, float[] outValues);
+	private static extern void RefiiHostStateCamera(float[] eleven);
+
+	[DllImport(Library)]
+	private static extern void RefiiHostStateCameraViews(float[] words, uint count);
+
+	[DllImport(Library)]
+	private static extern int RefiiHostGetCameraOffset(int player, [Out] float[] seven);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetCoopPlayerEntities(out uint one, out uint two);

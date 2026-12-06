@@ -188,18 +188,39 @@ public partial class Engine_PostFxEffect
         }
 
         _ready = true;
+        ClaimExposure();
+    }
+
+    /// <summary>1 while a claim is queued for the main thread.</summary>
+    private int _claimQueued;
+
+    /// <summary>
+    /// Points this view's exposure global at this chain's exposure, on the main thread: once it is
+    /// built, and whenever it runs while another chain holds the global. Two cameras run a chain for
+    /// view 0 — the window's and player one's split view (Refii.Game.GameSplitView) — and only the
+    /// one drawing runs, so the one that runs holds the global; the split view's, released when local
+    /// co-op ends, put the placeholder in and left it there.
+    /// </summary>
+    private void ClaimExposure()
+    {
+        if (System.Threading.Interlocked.Exchange(ref _claimQueued, 1) == 1)
+        {
+            return;
+        }
 
         Rid exposureRid = _exposureRd;
         Callable.From(() =>
         {
-            if (_disposed || !_ready || _exposureRd != exposureRid || !exposureRid.IsValid)
+            System.Threading.Volatile.Write(ref _claimQueued, 0);
+            if (_disposed || !_ready || _exposureRd != exposureRid || !exposureRid.IsValid ||
+                !Refii.Core.Engine_Views.MayClaim(SplitCamera))
             {
                 return;
             }
 
             _exposureTexture ??= new Texture2Drd();
             _exposureTexture.TextureRdRid = exposureRid;
-            _publishers[View] = this;
+            System.Threading.Volatile.Write(ref _publishers[View], this);
             RenderingServer.GlobalShaderParameterSet(ExposureGlobal, _exposureTexture);
             if (View == 0)
             {
@@ -229,6 +250,11 @@ public partial class Engine_PostFxEffect
         if (size.X <= 0 || size.Y <= 0)
         {
             return;
+        }
+
+        if (View is >= 0 and < 2 && !ReferenceEquals(System.Threading.Volatile.Read(ref _publishers[View]), this))
+        {
+            ClaimExposure();
         }
 
         if (!Engine_PostFxParams.Enabled ||
@@ -605,6 +631,13 @@ public partial class Engine_PostFxEffect
     private void VolumetricShafts(
         Rid colour, Rid depth, Vector2I size, Basis camBasis, Vector3 camOrigin, Projection projection, in Projection inverse)
     {
+        long frame = Engine.GetFramesDrawn();
+        if (_shaftFrame < 0 || frame - _shaftFrame > 1)
+        {
+            _shaftHistoryValid = false;
+        }
+
+        _shaftFrame = frame;
         if (Engine_PostFxParams.VolumetricShaftScale <= 1e-4f ||
             !_volShaftsPipeline.IsValid || !_volUpsamplePipeline.IsValid ||
             !Engine_VolumetricLightShafts.TrySnapshot(

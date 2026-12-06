@@ -93,19 +93,16 @@ public static class Engine_UiScreenActions
 		=> WriteSettings(new System.Collections.Generic.Dictionary<string, string> { [key] = value });
 
 	/// <summary>
-	/// Writes <paramref name="settings"/> into refii.toml over what it holds, dropping the keys in
-	/// <paramref name="remove"/> (a mod control row put back to its default), as one write.
+	/// Writes <paramref name="settings"/> into the title's config, dropping the keys in
+	/// <paramref name="remove"/> (a control row put back to its default), as one write. Only those
+	/// keys' lines change; the rest of the player's file stays as it stands (RuntimeConfig.EditText).
 	/// </summary>
 	public static bool WriteSettings(
 		System.Collections.Generic.IReadOnlyDictionary<string, string> settings,
 		System.Collections.Generic.IEnumerable<string>? remove = null)
 	{
 		string path = Refii.Core.Engine_AppRoot.ConfigPath;
-		System.Collections.Generic.SortedDictionary<string, string> values =
-			Refii.Launcher.Core.RuntimeConfig.ReadValues(path);
-		foreach (var pair in settings) values[pair.Key] = pair.Value;
-		foreach (string key in remove ?? System.Array.Empty<string>()) values.Remove(key);
-		if (!Refii.Launcher.Core.RuntimeConfig.WriteValues(path, values, out string error))
+		if (!Refii.Launcher.Core.RuntimeConfig.EditValues(path, settings, remove ?? System.Array.Empty<string>(), out string error))
 		{
 			Godot.GD.Print($"[screen-actions] could not write settings to {path}: {error}");
 			return false;
@@ -208,7 +205,7 @@ public static class Engine_UiScreenActions
 	/// Accept is checked before Back because no shipped screen states both, and a screen that
 	/// stated both would want the affirmative to win.
 	/// </summary>
-	public static void RunRevealed(uint screenId, bool accept, bool back)
+	public static void RunRevealed(uint screenId, bool accept, bool back, bool flip = false, bool x = false)
 	{
 		if (Engine_UiTemplates.Screen(screenId) is not { } screen)
 		{
@@ -224,6 +221,20 @@ public static class Engine_UiScreenActions
 		if (back && screen.RevealedBack.Length != 0)
 		{
 			Run(screen.RevealedBack, Engine_UiCommandList.Revealed);
+			return;
+		}
+
+		// The screen's Y, where it states one (`flipAction`).
+		if (flip && screen.FlipAction.Length != 0)
+		{
+			Run(screen.FlipAction, Engine_UiCommandList.Revealed);
+			return;
+		}
+
+		// The screen's X, where it states one (`xAction`): the villager card's rename.
+		if (x && screen.XAction.Length != 0)
+		{
+			Run(screen.XAction, Engine_UiCommandList.Revealed);
 		}
 	}
 }

@@ -18,7 +18,6 @@ add_library(refii_hostbridge SHARED
     ${REFII_HOSTBRIDGE_ROOT}/src/hud_feed.cpp
     ${REFII_HOSTBRIDGE_ROOT}/src/menu_ui_feed.cpp
     ${REFII_HOSTBRIDGE_ROOT}/src/coop_feed.cpp
-    ${REFII_HOSTBRIDGE_ROOT}/src/camera_feed.cpp
     ${REFII_HOSTBRIDGE_ROOT}/src/economy_feed.cpp
     ${REFII_HOSTBRIDGE_ROOT}/src/frontend_feed.cpp
     ${REFII_HOSTBRIDGE_ROOT}/src/loading_feed.cpp

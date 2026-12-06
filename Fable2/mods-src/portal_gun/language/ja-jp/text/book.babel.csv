@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,ポータル越しの映像の解像度 (
 PORTAL_GUN_SETTING_VIEW_RANGE,ビューの距離
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,この距離 (メートル) を超えると、ポータルは向こう側を描画しない。
 PORTAL_GUN_EQUIP_A_GUN,先に銃を装備してください
+PORTAL_GUN_TAKEN,ポータルガンは他のプレイヤーが使用中です。

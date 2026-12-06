@@ -122,12 +122,12 @@ public partial class GameGoldenCock : Node
                 {
                     _waiting = false;
                     if ((result & 1) != 0) { Close(); return; }
-                    TransitionFailed("The childhood transition was refused or failed. Reload this hero before trying again; see the game log for details.");
+                    TransitionFailed(Refii.Text.Engine_OwnWords.Say("REFII_F2_GOLDEN_COCK_REFUSED"));
                 }
                 else if (_remaining <= 0)
                 {
                     _waiting = false;
-                    TransitionFailed("The game did not confirm the transition. Check the game state before continuing; reload this hero before retrying.");
+                    TransitionFailed(Refii.Text.Engine_OwnWords.Say("REFII_F2_GOLDEN_COCK_UNCONFIRMED"));
                 }
             }
             return;
@@ -154,7 +154,7 @@ public partial class GameGoldenCock : Node
         _sequence = Fable2Bridge.GetNewGameState().Result >> 1;
         if (HostBridge.PostFrontEndAction("RefiiNewGame") == 0)
         {
-            _dialog!.ShowError("The game could not queue the transition.");
+            _dialog!.ShowError(Refii.Text.Engine_OwnWords.Say("REFII_F2_GOLDEN_COCK_NOT_QUEUED"));
             return;
         }
         _attempted = true;

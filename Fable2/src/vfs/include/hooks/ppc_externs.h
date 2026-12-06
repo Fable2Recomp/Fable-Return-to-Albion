@@ -129,6 +129,45 @@ PPC_EXTERN_FUNC(__imp__rex_lhQuestInfoBox_Open);
 PPC_EXTERN_FUNC(__imp__rex_lhQuestInfoBox_Close);
 PPC_EXTERN_FUNC(__imp__rex_lhAcceptHoldBox_Open);
 PPC_EXTERN_FUNC(__imp__rex_lhAcceptHoldBox_Close);
+PPC_EXTERN_FUNC(__imp__rex_lhInfoBox_Dtor);
+PPC_EXTERN_FUNC(__imp__rex_lhQuestInfoBox_Dtor);
+PPC_EXTERN_FUNC(__imp__rex_lhAcceptHoldBox_Dtor);
+PPC_EXTERN_FUNC(__imp__rex_lhHudReticule_DrawRecord);
+PPC_EXTERN_FUNC(__imp__rex_lhSlowTimeDial_Draw);
+PPC_EXTERN_FUNC(__imp__rex_lhSlowTimeDial_Close);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiCrimeScreen_Open);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiLogbookScreen_OpenOnPlayer);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiLogbookStatsPage_Fill);
+PPC_EXTERN_FUNC(__imp__rex_lhCoopScreen_Open);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiPreviewScene_FileRecord);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiPreviewScene_DestroyRecordEntity);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiShopScreen_Open);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiPreviewObject_Set);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiPreviewObject_Hide);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_FindByName);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_TextByName);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SlideByName);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_ShownByName);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_GetPosition);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SetPosition);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SetShown);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SetOpacity);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SetTextColour);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SetQuadColour);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SetTextureHash);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_SetRotation);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_GoToSlide);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiShopFrontPage_Fill);
+PPC_EXTERN_FUNC(__imp__rex_lhUpgradeableFurniture_Card);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstatePage1_Fill);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRealEstatePage2_Fill);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiPendingWeapons_Clear);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExperienceCounter_ShowHeroOne);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExperienceCounter_ShowHeroTwo);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExperienceCounter_DecideShown);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRowTickets_Allocate);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiItemRow_Build);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRowTickets_Clear);
 PPC_EXTERN_FUNC(__imp__rex_lhMenuBox_Populate);
 PPC_EXTERN_FUNC(__imp__rex_lhMenuBox_Close);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_OpenModal);
@@ -141,21 +180,42 @@ PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_SeekMeter);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_RunMeter);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_ScrubMeter);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_SetText);
-// Every explicit slide statement and play/pause on a presentation — hooks/gui_slide_hooks.cpp.
+// The element service and the animation manager, answered for a handle — hooks/gui_element_hooks.cpp.
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_GetAttribute);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_GetAttributeRecord);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_SetElementAttribute);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_TestFlags);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_SetElementFlags);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_Parent);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAnimation_GotoSlide);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAnimation_CurrentSlide);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAnimation_Advance);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAnimation_SetTime);
 PPC_EXTERN_FUNC(__imp__rex_lhGfxTimeline_SetPaused);
-PPC_EXTERN_FUNC(__imp__rex_lhGfxElements_EvaluateTracks);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_FindAttribute);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_ReadAttribute);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiElement_CompoundedOpacity);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_OpenNumericAdjuster);
 PPC_EXTERN_FUNC(__imp__rex_lhDisplayMessageBox_Close);
-// The presentation-event callbacks the host posts — hooks/gui_menu_hooks.cpp.
-PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_OnEndLegal);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_OnEndStarted);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_OnCanPressA);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_OnDialogEvent);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_OnOutroFinished);
+// The gender card's event callback, run for the card's commit — hooks/guest_tick_pump.cpp.
 PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendRoot_HandleGuiEvent);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_OnLoadCardEvent);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_OnDialogEvent);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiHud_OnFinishedTransitioningToGame);
+// The presentation's event registrations, stated; its parameters, answered — hooks/gui_menu_hooks.cpp.
+PPC_EXTERN_FUNC(__imp__rex_lhGuiPresentation_ReadStringParam);
+// The front end's stated model — hooks/frontend_stated.cpp.
+PPC_EXTERN_FUNC(__imp__rex_lhFrontEndGui_Ctor);
+PPC_EXTERN_FUNC(__imp__rex_lhFrontEndGui_ScalarDtor);
+PPC_EXTERN_FUNC(__imp__rex_lhFrontEndGui_SetActiveScreen);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_Activate);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_Update);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_AttractExitClear);
+PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendTitle_OnScreenAction);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiInput_RawPass);
+PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendRoot_OnScreenAction);
+PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendRoot_MenuActionDispatch);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_SelectCard);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_BuildSaveTexts);
+PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_ReadSaveHeader);
+PPC_EXTERN_FUNC(__imp__rex_lhWideStringVector_PushBack);
 // hooks/reticule_hooks.cpp.
 PPC_EXTERN_FUNC(__imp__rex_lhGui_Reticule_SetActiveForObject);
 PPC_EXTERN_FUNC(__imp__rex_lhLua_GcSliceStep);
@@ -217,7 +277,10 @@ PPC_EXTERN_FUNC(rex_lhCharString_Ctor); // Lumen: LHString::CCharString::CCharSt
 PPC_EXTERN_FUNC(__imp__rex_lhGui_AcquireFontFromActiveContext);
 PPC_EXTERN_FUNC(__imp__rex_lhFoldedGetter_DwordAtOffsetThirtyTwo);
 PPC_EXTERN_FUNC(__imp__rex_SetEvent); // Lumen: PulseEvent
-PPC_EXTERN_FUNC(__imp__rex_lhProfile_GetSubtitlesEnabled); // subtitles state: self-gated getter incl. the first-boot non-en-uk default
+PPC_EXTERN_FUNC(__imp__rex_lhProfile_GetSubtitlesEnabled);  // the profile's subtitles, its reader and setter (frontend_stated.cpp)
+PPC_EXTERN_FUNC(__imp__rex_lhProfile_SetSubtitlesEnabled);
+PPC_EXTERN_FUNC(__imp__rex_lhFrontEndMode_Enter);
+PPC_EXTERN_FUNC(__imp__rex_lhFrontEndMode_Exit);
 PPC_EXTERN_FUNC(__imp__rex_lhSyncEvent_Wait);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderCommandStream_Drain); // the command-stream drain; headless it spins its whole budget
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_SetHighlightColour); // CECGraphicAppearance: states the highlight RGBA
@@ -225,6 +288,7 @@ PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_ReplicateAppearance); // CECGrap
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_Serialize); // CECGraphicAppearance: save/load of Alpha, TintColour, ...
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_Ctor); // CECGraphicAppearance: constructor
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_ScalarDtor); // CECGraphicAppearance: destructor
+PPC_EXTERN_FUNC(__imp__rex_CECCreature_Ctor); // CECCreature (component 20): constructor
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_ApplyDefinition); // CECGraphicAppearance vf8: the definition's flags (DisableAlphaDepthWrites +192)
 PPC_EXTERN_FUNC(__imp__rex_lhGraphicAppearanceMorph_ApplyTextureLayers); // CECGraphicAppearanceMorph: the composite submit
 PPC_EXTERN_FUNC(__imp__rex_lhGraphicAppearanceMorph_RebuildParts); // CECGraphicAppearanceMorph: rebuilds the part records
@@ -347,10 +411,8 @@ PPC_EXTERN_FUNC(rex_stdListDword_InsertWithLengthCheck);
 PPC_EXTERN_FUNC(rex_lhGuiPresentation_GetRootElement);
 // Gameface presentations built headless (Fable2/src/vfs/src/hooks/gui_headless_presentation.cpp).
 PPC_EXTERN_FUNC(__imp__rex_lhGuiPresentation_GetRootElement);
-PPC_EXTERN_FUNC(__imp__rex_CGameface_Update);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_ChildByName);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiAttributeService_CollectChildren);
-PPC_EXTERN_FUNC(__imp__rex_GuiElement_GetAttributeString);
 PPC_EXTERN_FUNC(rex_lhGuiElement_GoToSlideAndRestart);
 PPC_EXTERN_FUNC(rex_lhRenderCommandStream_BeginCommand);
 PPC_EXTERN_FUNC(rex_lhRenderCommandStream_Reserve);
@@ -424,8 +486,69 @@ PPC_EXTERN_FUNC(__imp__rex_lhGameData_RunDlcLuaStartupScript);
 PPC_EXTERN_FUNC(__imp__rex_lhLua_RunScriptBuffer);
 PPC_EXTERN_FUNC(__imp__rex_lhVFSConfig_FindFileSystemFailingPredicate);
 PPC_EXTERN_FUNC(__imp__rex_CRemappingFileSystem_OpenFirstRemappedManifest);
-PPC_EXTERN_FUNC(__imp__rex_lhItemManager_NotifyAndRemoveItem);
-PPC_EXTERN_FUNC(__imp__rex_CGameface_Destructor);
+PPC_EXTERN_FUNC(__imp__rex_CPresentation_SetDrawParked);
+PPC_EXTERN_FUNC(__imp__rex_lhFolded_StoreWordAt4);
+PPC_EXTERN_FUNC(__imp__rex_CPresentation_SetUpdateParked);
+PPC_EXTERN_FUNC(__imp__rex_CPresentation_Update);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiScreenSet_EnsureLoaded);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiScreenSet_ShowRoot);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiScreenSet_Unload);
+PPC_EXTERN_FUNC(__imp__rex_lhHudRegistries_ResetBindings);
+PPC_EXTERN_FUNC(__imp__rex_lhHudRegistries_Destroy);
+PPC_EXTERN_FUNC(__imp__rex_lhHudRegistries_Build);
+PPC_EXTERN_FUNC(__imp__rex_lhHudTargeted_Publish);
+PPC_EXTERN_FUNC(__imp__rex_lhHudTopBox_Compose);
+PPC_EXTERN_FUNC(__imp__rex_lhHudTopBox_Front);
+PPC_EXTERN_FUNC(__imp__rex_lhHudTopBox_FrontChannel);
+PPC_EXTERN_FUNC(__imp__rex_lhHudTopBox_SetHidden);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_SetTextGroup);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_FreezeMeter);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_StartPulser);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiRegistry_StopPulser);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiTabStrip_Show);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAbilitiesScreen_EnterAssign);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiAbilitiesScreen_ExitAssign);
+PPC_EXTERN_FUNC(__imp__rex_GameFlow_QueueCommand);
+PPC_EXTERN_FUNC(__imp__rex_GameFlow_PopCommand);
+PPC_EXTERN_FUNC(__imp__rex_lhGameFlow_Tick);
+PPC_EXTERN_FUNC(__imp__rex_lhWorld_SimTick);
+PPC_EXTERN_FUNC(__imp__rex_AIAsyncPathfinder_RunBatch);  // hooks/pathfinder_batch.cpp
+PPC_EXTERN_FUNC(__imp__rex_lhGuiWillAssignWidget_Open);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiWillAssignWidget_Show);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiWillAssignWidget_Close);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiWillAssignWidget_OnScreenAction);
+PPC_EXTERN_FUNC(__imp__rex_lhProfile_GetGamma);
+PPC_EXTERN_FUNC(__imp__rex_lhProfile_SetGamma);
+PPC_EXTERN_FUNC(__imp__rex_lhAudio_SetSfxVolume);
+PPC_EXTERN_FUNC(__imp__rex_lhAudio_SetMusicVolume);
+PPC_EXTERN_FUNC(__imp__rex_lhAudio_SetSpeechVolume);
+PPC_EXTERN_FUNC(__imp__rex_lhAudio_SetSpeakerMode);
+PPC_EXTERN_FUNC(__imp__rex_lhLua_SetRumbleEnabled);
+PPC_EXTERN_FUNC(__imp__rex_lhScreenFade_Start);
+PPC_EXTERN_FUNC(__imp__rex_lhScreenFade_Advance);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExpressionMeter_Tick);
+PPC_EXTERN_FUNC(__imp__rex_lhHudHealthWidget_UpdatePlayerTwo);
+PPC_EXTERN_FUNC(__imp__rex_lhHudHealthWidget_Update);
+PPC_EXTERN_FUNC(__imp__rex_lhNetManager_SendHudStateToJoiner);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExpressionMeter_ArmPip);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExpressionMeter_Judge);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExpressionMeter_Start);
+PPC_EXTERN_FUNC(__imp__rex_lhHudExpressionMeter_TurnOff);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreenManager_ShowText);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreenManager_SetText);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreenManager_ShowMessage);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_Ctor);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_CtorText);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_CtorMessage);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_ChooseArt);
+PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_Dtor);
+PPC_EXTERN_FUNC(__imp__rex_lhMenuBox_SetSelection);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_OnEnter);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SetAccepted);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_Finish);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SetPickerShown);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SetPickerCursor);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiWorldMapScreen_AskStopTravel);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_FrameBody);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_ReleasePending);
 PPC_EXTERN_FUNC(__imp__rex_lhFrontEndGame_VtableSlot6);
@@ -477,6 +600,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhFile_ResolveAndOpen);
 PPC_EXTERN_FUNC(__imp__rex_lhStream_DiskStream_ReadDirect);
 PPC_EXTERN_FUNC(__imp__rex_lhStream_DiskStream_GetInnerSize);
 PPC_EXTERN_FUNC(rex_lhVFS_GetGlobalDataProvider);
+PPC_EXTERN_FUNC(__imp__rex_lhECTargeted_SetTargetedByPlayer);
 
 // The guest's XAudio API shims — the audio seam Godot plays through.
 // Hooked in Fable2/src/vfs/src/hooks/xaudio_voices.cpp. Named in the ReXGlue config like every other hook,

@@ -129,6 +129,8 @@
 //                        gated as the quick menu is unless FLAGS has REFII_QUICK_UNGATED (1); 2 holds
 //                        the expression; a joiner's weapon pick goes through the co-op kit)
 //   release_expression P (refii_mod_release_expression) · end_sprint P (refii_mod_end_sprint)
+//   go_to_partner P (refii_mod_go_to_partner: player P's hero beside the other's, where P is played)
+//   query ID go_to_partner P -> outcome  (the same, answered: REFII_PARTNER_*, 1 on its way)
 //   set_locomotion P KEY VALUE ("-" stops holding KEY) (refii_mod_set_locomotion)
 //   set_parry P WINDOW WEDGE (negative leaves one) (refii_mod_set_parry)
 //   query ID sprinting P -> sprinting · locomotion P KEY -> value · parry P -> window,wedge
@@ -149,7 +151,7 @@
 //   query ID line_of_sight X1 Y1 Z1 X2 Y2 Z2 -> clear
 //   query ID spawn DEF X Y Z -> entity
 //   query ID local_hero -> hero · coop_mode -> mode · menu_player -> player
-//   query ID coop_state -> local_hero,coop_mode,menu_player,split_screen (the four at once)
+//   query ID coop_state -> local_hero,coop_mode,menu_player,split_screen,partner,partner_flags,travel,quest (at once)
 //   query ID player_value P KEY [FALLBACK] -> value,has · player_here P -> here
 //   query ID player_text P KEY -> text (quoted: a quote, backslash, comma or line break as '_'),
 //     hash ('0x…' when the text reads as one), has
@@ -181,8 +183,8 @@
 //                        read again by the guest's own loader, its records mapped and every older
 //                        copy's values updated in place (gdb_hot_reload.cpp)
 //   gdb_revert PATH HASH...  rows a patch states no more, mapped back to PATH's base records
-//   frontend_lua CHUNK...  a chunk in the front end's mod Lua (mod_frontend_lua.cpp): the current
-//                        Gameface presentation's state, the mods' front-end chunk run in it first
+//   frontend_lua CHUNK...  a chunk in the front end's mod Lua (mod_frontend_lua.cpp): the host's
+//                        state for the current presentation, the mods' front-end chunk run in it first
 //   ability_clear · ability_declare … · ability_buy P NAME · ability_refund P NAME
 //                        the mod abilities' engine path (mod_abilities.cpp): the book declares each
 //                        ui/abilities.json record, A and Y post the purchase and the unlearn
@@ -341,7 +343,8 @@ constexpr size_t kAnswerBytes = 1900;
 
 /// THE QUERY VERBS THAT CHANGE NOTHING: what a Godot verdict may read at once (RefiiHost.read,
 /// ModVerdictRead below), as a Lua handler reads at the call. Every other verb is refused there:
-/// spawn makes an entity, lua_int runs any game Lua expression. ModApi.VerdictReads is this list.
+/// spawn makes an entity, lua_int runs any game Lua expression, go_to_partner moves a hero.
+/// ModApi.VerdictReads is this list.
 constexpr const char* kReadOnlyVerbs[] = {
     "health", "position", "facing", "velocity", "gold", "item_count", "experience", "ability_level", "relation",
     "alive", "locked_target", "in_cutscene", "camera_mode", "has_status", "speed_multiplier", "current_action",
@@ -657,6 +660,11 @@ bool Answer(PPCContext& ctx, uint8_t* base, const std::vector<std::string>& w, c
     const uint32_t record = refii_mod_selected_expression(base, I(w, 3));
     ok = record != 0;
     std::snprintf(fields, sizeof(fields), "expression='0x%08x'", record);
+  } else if (what == "go_to_partner") {
+    // refii_mod_go_to_partner: player P's hero to the other's; the outcome says whether it goes and why not.
+    const int32_t outcome = refii_mod_go_to_partner(&ctx, base, I(w, 3));
+    ok = outcome == REFII_PARTNER_MOVING;
+    std::snprintf(fields, sizeof(fields), "outcome=%d", outcome);
   } else if (what == "record_string") {
     char text[256] = {0};
     ok = refii_mod_record_string(&ctx, base, U(w, 3), w.size() > 4 ? w[4].c_str() : "", text, sizeof(text)) != 0;
@@ -726,9 +734,16 @@ bool Answer(PPCContext& ctx, uint8_t* base, const std::vector<std::string>& w, c
     std::snprintf(fields, sizeof(fields), "player=%d", refii_mod_menu_player(base));
   } else if (what == "coop_state") {
     ok = true;
-    std::snprintf(fields, sizeof(fields), "local_hero=%u,coop_mode=%d,menu_player=%d,split_screen=%s",
+    // partner / partner_flags: refii_mod_partner (REFII_PARTNER_STATE_*); travel / quest: the players the
+    // host-only rules let travel and choose the primary quest, bit 0 player one, bit 1 player two.
+    uint32_t partner_flags = 0u;
+    const uint32_t partner = refii_mod_partner(base, &partner_flags);
+    std::snprintf(fields, sizeof(fields),
+                  "local_hero=%u,coop_mode=%d,menu_player=%d,split_screen=%s,partner=%u,partner_flags=%u,travel=%d,quest=%d",
                   refii_mod_handle(refii_mod_local_hero(base)), refii_mod_coop_mode(base), refii_mod_menu_player(base),
-                  RefiiCoopSplitScreen() != 0 ? "true" : "false");
+                  RefiiCoopSplitScreen() != 0 ? "true" : "false", refii_mod_handle(partner), partner_flags,
+                  refii_mod_can_travel(1) | (refii_mod_can_travel(2) << 1),
+                  refii_mod_can_select_quest(1) | (refii_mod_can_select_quest(2) << 1));
   } else if (what == "player_value") {
     // Refii.player_value(p, key [, fallback]): the value, else the fallback, else nothing.
     float value = 0.0f;
@@ -1513,6 +1528,8 @@ void RunOne(PPCContext& ctx, uint8_t* base, const char* line) {
     refii_mod_release_expression(&ctx, base, I(w, 1));
   } else if (op == "end_sprint" && w.size() >= 2) {
     refii_mod_end_sprint(&ctx, base, I(w, 1));
+  } else if (op == "go_to_partner" && w.size() >= 2) {
+    refii_mod_go_to_partner(&ctx, base, I(w, 1));
   } else if (op == "set_locomotion" && w.size() >= 4) {
     refii_mod_set_locomotion(&ctx, base, I(w, 1), w[2].c_str(), w[3] == "-" ? NAN : F(w, 3));
   } else if (op == "set_parry" && w.size() >= 4) {
@@ -1742,7 +1759,7 @@ std::atomic<int32_t> g_camera_held[2] = {0, 0};
 
 /// The camera manager of the player keyed `player` (1 or 2) in the guest's player map: game+0x9C
 /// ({key, Player, _} from container+8 to +0xC), Player+4 the holder, holder+4 the manager — the
-/// hops RefiiHostGetPlayerCamera and the split-screen tick take. 0 when there is none.
+/// hops the split-screen tick takes. 0 when there is none.
 uint32_t CameraManagerOf(uint8_t* base, int32_t player) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   const uint32_t root = refii::mods::LoadU32(base, refii::guest::Address(0x83496AB8u));
@@ -1819,6 +1836,43 @@ void ModCameraStated(PPCContext& ctx, uint8_t* base, uint32_t hero, int32_t mode
   e.mode = mode;
   e.previous = previous;
   e.hero = hero;
+  refii::mods::Dispatch(e);
+}
+
+/// Refii._camera_zoom_stated(hero, set, level, combat, ...): the core chunk's statement after each
+/// SACCamera:CalculateActiveZoomLevel; raises CameraZoomChanged where the set or the combat blend
+/// (weight above 0) differs from what was last raised for the player.
+void ModCameraZoomStated(PPCContext& ctx, uint8_t* base, uint32_t hero, const char* set, int32_t level,
+                         const float* values) {
+  static std::string raised_set[2];
+  static int32_t raised_combat[2] = {-1, -1};
+  const int32_t player = refii_mod_player_of(base, hero);
+  if ((player != 1 && player != 2) || set == nullptr || values == nullptr) {
+    return;
+  }
+  const int32_t combat = values[0] > 0.0f ? 1 : 0;
+  std::string& last = raised_set[player - 1];
+  if (raised_combat[player - 1] == combat && last == set) {
+    return;
+  }
+  const std::string previous = raised_combat[player - 1] < 0 ? std::string() : last;
+  last = set;
+  raised_combat[player - 1] = combat;
+  refii::mods::CameraZoomChangedEvent e{};
+  e.ctx = &ctx;
+  e.base = base;
+  e.player = player;
+  e.set = last.c_str();
+  e.previous_set = previous.c_str();
+  e.level = level;
+  e.combat = values[0];
+  e.string_length = values[1];
+  e.cage_radius = values[2];
+  e.max_cage_radius = values[3];
+  e.height = values[4];
+  e.focal_offset = values[5];
+  e.fov = values[6];
+  e.max_coop_distance = values[7];
   refii::mods::Dispatch(e);
 }
 

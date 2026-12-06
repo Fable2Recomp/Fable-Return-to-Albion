@@ -194,6 +194,11 @@ public partial class GameEntities
             track.RecordClassified = true;
         }
 
+        if (entity.Appearance.IsGuestCorpse)
+        {
+            track.GuestCorpse = true;
+        }
+
         if (entity.Appearance.Drawn(false) && entity.Appearance.Scale > 0.05f)
         {
             track.SawVisibleWhileDead = true;

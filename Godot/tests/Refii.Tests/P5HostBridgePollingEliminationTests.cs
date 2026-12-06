@@ -13,16 +13,18 @@ namespace Refii.Tests;
 public sealed class P5HostBridgePollingEliminationTests
 {
     [TestCase]
-    public void CombinedCameraAndMouseLookSnapshot_ReplacesThreeCallBracketInGameWorld()
+    public void StatedCameraStatementsAndCameraFeed_ReplaceLegacyCameraAndMouseLookPoll()
     {
         string worldSrc = RepoSourceHelper.ReadGodotPartials("src/game", "GameWorld");
         string worldBridgeSrc = RepoSourceHelper.ReadGodotFile("src/host/HostBridge.World.cs");
         string exportsSrc = RepoSourceHelper.ReadRepoFile("src/hostcore/src/host_exports.cpp");
 
-        AssertThat(exportsSrc.Contains("RefiiHostGetCameraAndMouseLook(", StringComparison.Ordinal)).IsTrue();
-        AssertThat(worldBridgeSrc.Contains("RefiiHostGetCameraAndMouseLook", StringComparison.Ordinal)).IsTrue();
-        AssertThat(worldBridgeSrc.Contains("public static bool GetCameraAndMouseLook(", StringComparison.Ordinal)).IsTrue();
-        AssertThat(worldSrc.Contains("HostBridge.GetCameraAndMouseLook(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(exportsSrc.Contains("RefiiHostStateCamera(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(exportsSrc.Contains("RefiiHostGetCameraStatements(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(worldBridgeSrc.Contains("public static void StateCamera(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(worldBridgeSrc.Contains("public static uint GetCameraStatements(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(worldBridgeSrc.Contains("GetCameraAndMouseLook", StringComparison.Ordinal)).IsFalse();
+        AssertThat(worldSrc.Contains("Engine_CameraFeed.Pump(", StringComparison.Ordinal)).IsTrue();
     }
 
     [TestCase]

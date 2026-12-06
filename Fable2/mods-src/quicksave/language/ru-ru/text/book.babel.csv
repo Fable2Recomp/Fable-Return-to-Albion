@@ -5,6 +5,8 @@ QUICKSAVE_INPUT_QUICKSAVE,Быстрое сохранение
 QUICKSAVE_INPUT_QUICKLOAD,Быстрая загрузка
 QUICKSAVE_SAVE_ALONE_ONLY,Быстрое сохранение работает только в одиночной игре.
 QUICKSAVE_LOAD_ALONE_ONLY,Быстрая загрузка работает только в одиночной игре.
+QUICKSAVE_SAVE_PLAYER_ONE_ONLY,Быстрое сохранение доступно только игроку 1.
+QUICKSAVE_LOAD_PLAYER_ONE_ONLY,Быстрая загрузка доступна только игроку 1.
 QUICKSAVE_NONE_YET,"Быстрого сохранения пока нет. Сделайте быстрое сохранение, чтобы создать его."
 QUICKSAVE_CANT_LOAD_NOW,Сейчас нельзя выполнить быструю загрузку.
 QUICKSAVE_LOAD_FAILED,Не удалось загрузить быстрое сохранение.

@@ -239,6 +239,7 @@ public partial class GameDebugServer : Node
 				["port"] = _port,
 				["boot"] = BootId,
 				["started"] = _started,
+				["title"] = Refii.Core.Engine_Title.Active.Folder,
 			};
 			if (Refii.Host.HostBridge.GetGuestArenaInfo() is { } arena)
 			{
@@ -265,6 +266,8 @@ public partial class GameDebugServer : Node
 
 	public override void _ExitTree()
 	{
+		// The dummy controller is the channel's: it does not outlive it.
+		GameDebugDummyPad.Disconnect();
 		foreach (StreamPeerTcp client in _clients)
 		{
 			client.DisconnectFromHost();
@@ -437,7 +440,11 @@ public partial class GameDebugServer : Node
 		{
 			case "ping":
 			{
-				var pong = new Dictionary<string, object?> { ["guest"] = HostBridgeUp() };
+				var pong = new Dictionary<string, object?>
+				{
+					["guest"] = HostBridgeUp(),
+					["title"] = Refii.Core.Engine_Title.Active.Folder,
+				};
 				if (Refii.Host.HostBridge.GetGuestArenaInfo() is { } arena)
 				{
 					pong["arena"] = arena.Name;
@@ -470,9 +477,9 @@ public partial class GameDebugServer : Node
 						"ping", "state", "rows", "frontend", "elements", "peek", "threads",
 						"objects", "perf", "exports", "cvars", "cvar-set", "vfs", "sockets",
 						"menu", "action", "call", "lua", "call-result", "poke", "heap", "heapcensus",
-						"probe", "guestlog", "mark", "metrics", "input-record", "input-replay",
-						"wait", "log", "shot", "flicker", "press", "key", "mouse", "input", "gdb", "achievements",
-						"gpuprofile", "capture", "hang",
+						"probe", "guestlog", "mark", "uirecord", "metrics", "input-record", "input-replay",
+						"wait", "log", "shot", "flicker", "press", "key", "mouse", "input", "pads", "gdb", "achievements",
+						"gpuprofile", "capture", "hang", "worldicons",
 					},
 				};
 	}

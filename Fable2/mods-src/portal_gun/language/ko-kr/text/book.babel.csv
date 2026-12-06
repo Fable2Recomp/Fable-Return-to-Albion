@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,"포탈 너머 화면의 해상도로, �
 PORTAL_GUN_SETTING_VIEW_RANGE,시야 거리
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,이 거리 (미터)를 넘으면 포탈이 너머의 모습을 그리지 않습니다.
 PORTAL_GUN_EQUIP_A_GUN,먼저 총을 장비하십시오
+PORTAL_GUN_TAKEN,다른 플레이어가 포탈 건을 사용 중입니다.

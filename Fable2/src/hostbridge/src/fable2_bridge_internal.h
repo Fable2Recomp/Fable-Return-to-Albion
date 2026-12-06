@@ -83,6 +83,7 @@ int32_t GuestSavedGameCount();
 void RefreshGuestSavedGameCount();
 void FinishStuckInGameLoadingScreenFromHost(uint8_t* base);
 int32_t FrontEndSubtitles();
+int32_t CoopSplitInEffect();
 
 /// Which pause tabs the guest's own predicate said it would offer, sampled on the GUI
 /// tick. Bit N = tab N available, N in 2..8; 0 means not sampled yet.
@@ -96,8 +97,6 @@ uint32_t PauseMarkers(uint32_t* out_tokens, float* out_world, uint32_t capacity)
 uint32_t StatedHighlightFor(uint32_t component);
 // Fable2/src/vfs/src/core/entity_appearance_state.cpp — `out` takes kAppearanceWords words.
 bool StatedAppearanceFor(uint32_t component, uint32_t* out);
-// Fable2/src/vfs/src/core/dye_state.cpp.
-uint32_t SampledDyeStates(uint32_t* out, uint32_t word_capacity);
 // Fable2/src/vfs/src/core/item_dye_layer_state.cpp.
 uint32_t StatedItemDyeLayers(uint32_t item_address, uint32_t* out, uint32_t capacity,
                              uint32_t* out_generation);
@@ -123,10 +122,13 @@ uint32_t MenuScreenId();
 uint32_t MenuRows(uint32_t index, char* out_name, size_t name_capacity, char* out_parent,
                   size_t parent_capacity, uint32_t* out_id, int32_t* out_event_type,
                   uint64_t* out_generation, int32_t* out_rating);
+uint32_t MenuRowItem(uint32_t index, char* out_icon, size_t icon_capacity, int32_t* out_emphasis,
+                     uint32_t* out_words, size_t word_capacity);
 }  // namespace refii::vfs
 #include "refii_host.h"
 
 #include "core/gui_native_calls.h"
+#include "core/queue_put_back.h"
 #include "gui/gui_display_box.h"
 #include "gui/gui_menu_chunks.h"
 #include "gui/gui_told_statements.h"
@@ -159,22 +161,20 @@ uint32_t Fable2FindComponent(const uint8_t* base, uint32_t entity, uint32_t comp
 uint64_t Fable2SkeletonKey(const uint8_t* base, uint32_t entity);
 uint32_t Fable2FxTwinTable(const uint8_t* base, uint32_t* out_table, uint32_t* out_end);
 const std::unordered_map<uint32_t, uint32_t>& CachedParticleTwinOwners(uint8_t* base);
-int Fable2ReadCamera(float* out);
-int Fable2ReadCameraPair(float* out);
-int Fable2ReadPlayerCamera(int key, float* out);
 uint32_t Fable2DescribeGameFlowQueue(char* out, uint32_t capacity);
 uint32_t Fable2GetHudTexts(uint32_t* out_hashes, uint32_t capacity, char* text,
                            uint32_t text_capacity);
 uint32_t Fable2GetHudMeters(uint32_t* out_hashes, float* out_values, uint32_t capacity);
 uint32_t Fable2GetHudPulserStates(uint32_t* out_hashes, float* out_phases, uint32_t* out_modes,
                                   uint32_t capacity);
-uint32_t Fable2GetScreenFade(float* out_rgba, float* out_progress, uint32_t* out_locked);
 int Fable2GetOptionsSliders(float* out_gamma, float* out_sfx, float* out_music, float* out_speech,
                             uint32_t* out_speaker);
 uint32_t Fable2GetLanguages(uint32_t* out_current, char* names, uint32_t capacity);
 
 #if defined(REXGLUE_ENABLE_REXNET)
 bool GuestJoinedSession(const uint8_t* base);
+uint32_t Fable2NetHostState(char* out, uint32_t capacity);
+int Fable2NetSetJoinable(int on);
 #endif
 
 }  // namespace refii::fable2::bridge

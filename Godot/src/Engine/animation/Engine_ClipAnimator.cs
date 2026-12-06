@@ -616,10 +616,6 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 	/// <summary>Maximum guest ticks (~400 ms at 15 Hz) to hold an active character rig on transient empty leaf lists.</summary>
 	public const int CharacterEmptyGraceTicks = 6;
 
-	private int _emptyControllerStreak;
-
-	private int _emptySkipRemaining;
-
 	private int _transientEmptyTicks;
 
 	private uint _transientEmptyGuestFrame;
@@ -628,6 +624,11 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 	/// Number of guest frames to skip polling after consecutive empty controller reads.
 	/// Character rigs always poll continuously so combat transitions never freeze for a full second.
 	/// </summary>
+	/// <remarks>
+	/// <see cref="Begin"/> does not apply this: every rig reads the guest's records on every guest
+	/// frame. A skip reuses a stale empty read, so a non-character rig whose records come and go
+	/// (a target's "PopUp"/"GoodHit") can miss a whole action inside the window.
+	/// </remarks>
 	public static int NextEmptySkipFrames(bool isCharacterRig, int emptyStreak) =>
 		!isCharacterRig && emptyStreak >= 3 ? 15 : 0;
 

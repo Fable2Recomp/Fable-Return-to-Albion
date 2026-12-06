@@ -169,9 +169,25 @@ def camera():
     return finished([(body, GOLD), (lens, BLUE), (flash, ORANGE)])
 
 
+def partner():
+    """Two figures and an arrow from one to the other: go to partner, the core's co-op entry."""
+    def figure(cx):
+        mask = blank()
+        draw = ImageDraw.Draw(mask)
+        draw.ellipse((px(cx - 11), px(26), px(cx + 11), px(48)), fill=255)
+        draw.rounded_rectangle((px(cx - 16), px(52), px(cx + 16), px(104)), radius=px(12), fill=255)
+        return mask
+    arrow = blank()
+    draw = ImageDraw.Draw(arrow)
+    draw.rectangle((px(50), px(70), px(70), px(80)), fill=255)
+    draw.polygon([(px(68), px(60)), (px(84), px(75)), (px(68), px(90))], fill=255)
+    return finished([(figure(30), BLUE), (figure(98), GOLD), (arrow, ORANGE)])
+
+
 # The core's entries, written into the Godot project (res://assets/ui/wheel/).
 CORE_ICONS = [
     ("photo_mode", camera),
+    ("go_to_partner", partner),
 ]
 
 ICONS = [

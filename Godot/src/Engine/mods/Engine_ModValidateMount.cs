@@ -59,6 +59,7 @@ public static partial class ModValidate
 				foreach (F2ModEntry entry in package.Entries)
 				{
 					issues.AddRange(TitleIssues(entry.Path, () => Encoding.UTF8.GetString(package.ReadEntryBytes(entry)), title));
+					issues.AddRange(CoreNameIssues(entry.Path, () => Encoding.UTF8.GetString(package.ReadEntryBytes(entry))));
 					if (Normalize(entry.Path) == EnglishTable)
 					{
 						texts[EnglishTable] = Encoding.UTF8.GetString(package.ReadEntryBytes(entry));
@@ -107,6 +108,7 @@ public static partial class ModValidate
 		{
 			string relative = Path.GetRelativePath(source, file);
 			issues.AddRange(TitleIssues(relative, () => ReadText(file), title));
+			issues.AddRange(CoreNameIssues(relative, () => ReadText(file)));
 			if (Normalize(relative) == EnglishTable)
 			{
 				loose[EnglishTable] = ReadText(file);

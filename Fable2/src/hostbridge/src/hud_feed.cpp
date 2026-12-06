@@ -5,7 +5,6 @@
 using namespace refii::hostcore;
 using namespace refii::fable2::bridge;
 
-extern "C" int RefiiHostGetAbilitiesMode(void);
 
 namespace {
 
@@ -466,80 +465,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetMapMarkers(uint32_t* out_hashes,
 
 namespace refii::fable2::bridge {
 
-uint32_t Fable2GetScreenFade(float* out_rgba, float* out_progress, uint32_t* out_locked) {
-    if (out_rgba != nullptr) {
-        out_rgba[0] = 0.0f;
-        out_rgba[1] = 0.0f;
-        out_rgba[2] = 0.0f;
-        out_rgba[3] = 0.0f;
-    }
-    if (out_progress != nullptr) {
-        *out_progress = 0.0f;
-    }
-    if (out_locked != nullptr) {
-        *out_locked = 0u;
-    }
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    auto plausible = [](uint32_t pointer) {
-        return pointer >= 0x10000u && pointer < 0xC0000000u;
-    };
-
-    const uint32_t owner = GuestWordAt(base, refii::guest::Address(0x83496B08u));
-    if (!plausible(owner)) {
-        return 0;
-    }
-
-    const uint32_t fade = GuestWordAt(base, owner + 0x40u);
-    if (!plausible(fade)) {
-        return 0;
-    }
-
-    const uint32_t bits = GuestWordAt(base, fade);
-    float t = 0.0f;
-    std::memcpy(&t, &bits, sizeof(t));
-
-    // Clamped: this reads a word another thread is writing, and a NaN would reach the colour.
-    if (!(t > 0.0f)) {
-        t = 0.0f;  // also catches NaN
-    } else if (t > 1.0f) {
-        t = 1.0f;
-    }
-
-    uint8_t lerped[4] = {0, 0, 0, 0};
-    for (uint32_t i = 0; i < 4u; ++i) {
-        const float from = static_cast<float>(GuestByteAt(base, fade + 8u + i));
-        const float to = static_cast<float>(GuestByteAt(base, fade + 12u + i));
-        lerped[i] = static_cast<uint8_t>(from + t * (to - from));
-    }
-
-    if (out_rgba != nullptr) {
-        // [b, g, r, a] -> RGBA. See the note above.
-        out_rgba[0] = static_cast<float>(lerped[2]) * (1.0f / 255.0f);
-        out_rgba[1] = static_cast<float>(lerped[1]) * (1.0f / 255.0f);
-        out_rgba[2] = static_cast<float>(lerped[0]) * (1.0f / 255.0f);
-        out_rgba[3] = static_cast<float>(lerped[3]) * (1.0f / 255.0f);
-    }
-
-    if (out_progress != nullptr) {
-        *out_progress = t;
-    }
-
-    if (out_locked != nullptr) {
-        *out_locked = GuestByteAt(base, fade + 0x21u);
-    }
-
-    return fade;
-}
 
 }  // namespace refii::fable2::bridge
 
@@ -575,308 +500,17 @@ extern "C" {
 
 namespace refii::fable2::bridge {
 
-uint32_t Fable2GetHudMeters(uint32_t* out_hashes, float* out_values, uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    constexpr uint32_t kMaxNames = 512u;
-    uint32_t elements[kMaxNames];
-    const uint32_t want = capacity < kMaxNames ? capacity : kMaxNames;
-
-    const uint32_t found =
-        walk_gui_registry(base, kGuiRegistryMeter, out_hashes, elements, want);
-
-    const uint32_t stored = found < want ? found : want;
-    for (uint32_t i = 0; i < stored; ++i) {
-        if (out_values == nullptr) {
-            break;
-        }
-
-        const uint32_t raw = GuestWordAt(base, elements[i] + 0x14u);
-        std::memcpy(&out_values[i], &raw, sizeof(out_values[i]));
-    }
-
-    return found;
+uint32_t Fable2GetHudMeters(uint32_t* /*out_hashes*/, float* /*out_values*/, uint32_t /*capacity*/) {
+    return 0u;
 }
 
 }  // namespace refii::fable2::bridge
 
 extern "C" {
 
-/// The guest's expression/job timing meter object, `M = *(*(GUI+32)+44)`, as the fields the
-/// HUD needs to draw it. ABI 114. The guest RUNS the meter (its natives are observed, not
-/// suppressed: `StartExpressionMeterPip` → `sub_823D2120`, the pip tick `sub_822ACBF8`, the
-/// judge `sub_823D21C0` on the guest's own A press) and answers its own predicates from this
-/// object; the host only reads it. Layout from the decompile: +0 on, +4 mode (1 pip hero A,
-/// 2 pip hero B, 3 bar-job fill), +12/+13 pip armed A/B, +14 latched, +16 position 0..100,
-/// +20 speed %/s, +36/+37 hit A/B, +38 the meter's active latch, +40 colour band (0 low,
-/// 1 med, 2 high).
-///
-/// +38 is +0x26, the active latch. `sub_823D1F98` raises it at 0x823D1FE0, `sub_823D1458`
-/// clears it at 0x823D147C, and
-/// `sub_823D1A48` reads it at 0x823D1BBC to skip its own reset block.
-///
-/// values: [0] on, [1] mode, [2] armedA, [3] armedB, [4] latched, [5] position, [6] speed,
-/// [7] hitA, [8] hitB, [9] live, [10] band. Returns the count written, 0 with no meter.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetExpressionMeter(float* out_values, uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr || out_values == nullptr || capacity < 11u) {
-        return 0u;
-    }
 
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
 
-    const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-    const uint32_t gui = GuestWordAt(base, refii::guest::Address(0x83496B08u));
-    const uint32_t hud = plausible(gui) ? GuestWordAt(base, gui + 32u) : 0u;
-    const uint32_t meter = plausible(hud) ? GuestWordAt(base, hud + 44u) : 0u;
-    if (!plausible(meter)) {
-        return 0u;
-    }
 
-    const auto byte_at = [base](uint32_t addr) -> float {
-        const uint32_t word = GuestWordAt(base, addr & ~3u);
-        return static_cast<float>((word >> (8u * (3u - (addr & 3u)))) & 0xFFu);
-    };
-    const auto float_at = [base](uint32_t addr) -> float {
-        const uint32_t raw = GuestWordAt(base, addr);
-        float value;
-        std::memcpy(&value, &raw, sizeof(value));
-        return value;
-    };
-
-    out_values[0] = byte_at(meter + 0u);
-    out_values[1] = static_cast<float>(static_cast<int32_t>(GuestWordAt(base, meter + 4u)));
-    out_values[2] = byte_at(meter + 12u);
-    out_values[3] = byte_at(meter + 13u);
-    out_values[4] = byte_at(meter + 14u);
-    out_values[5] = float_at(meter + 16u);
-    out_values[6] = float_at(meter + 20u);
-    out_values[7] = byte_at(meter + 36u);
-    out_values[8] = byte_at(meter + 37u);
-    out_values[9] = byte_at(meter + 38u);
-    out_values[10] = static_cast<float>(static_cast<int32_t>(GuestWordAt(base, meter + 40u)));
-    return 11u;
-}
-
-/// THE FRONT RECORD'S BODY, as its provider states it — read, not called.
-///
-/// `sub_821787D0` composes the TopBox from the front record: title `TextManager_HasKey(rec+4)`,
-/// body from `(**(rec+8)+4)(&out)`. The object at rec+8 is one of four clones `sub_8230B648`
-/// makes by the provider's slot-0 type code, and every one of them is data the host can read:
-///   0  `off_820A4268`, 8 B:  body = Babel(obj+4)
-///   1  `off_820A4270`, 20 B: Babel(obj+4) with %1/%2/%3 <- decimal obj+8/+12/+16 (`sub_8230B298`)
-///   2  `off_820A4278`, 16 B: Babel(obj+4) with %s,%1 <- Babel(obj+8), %2 <- Babel(obj+12)
-///   3  `off_820A16F0`, 12 B: the literal LHString at obj+8 (`0x822EA510` copies the handle)
-/// Reading registry 6 instead is what showed the previous box's body under a new title: a
-/// record with no title and no body only sets ButtonOnly and never rewrites TopMain
-/// (0x82178A60), so the registry string outlives the record it belonged to.
-///
-/// Words: [0] present, [1] class 0..3 (0xFF = unrecognised vtable, treat as empty),
-/// [2] obj+4, [3] obj+8, [4] obj+12, [5] obj+16, [6] title key (rec+4), [7] record hash.
-/// `out_text` receives the class-3 literal as UTF-8, empty otherwise.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTopBoxBody(uint32_t* out_words, uint32_t capacity,
-                                                      char* out_text, uint32_t text_capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr || out_words == nullptr || capacity < 8u) {
-        return 0u;
-    }
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-    for (uint32_t i = 0; i < 8u; ++i) {
-        out_words[i] = 0u;
-    }
-    if (out_text != nullptr && text_capacity != 0u) {
-        out_text[0] = '\0';
-    }
-
-    const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-    uint32_t channel = 0u;
-    bool manager_found = false;
-    const uint32_t record = TopBoxFrontRecord(base, channel, manager_found);
-    if (!manager_found) {
-        return 0u;
-    }
-    if (record == 0u) {
-        return 8u;
-    }
-
-    out_words[0] = 1u;
-    out_words[6] = GuestWordAt(base, record + 4u);
-    out_words[7] = GuestWordAt(base, record + 0u);
-    const uint32_t provider = GuestWordAt(base, record + 8u);
-    if (!plausible(provider)) {
-        out_words[1] = 0xFFu;
-        return 8u;
-    }
-    const uint32_t vtable = GuestWordAt(base, provider);
-    uint32_t cls = 0xFFu;
-    switch (refii::guest::ToTu1(vtable)) {
-        case 0x820A4268u: cls = 0u; break;
-        case 0x820A4270u: cls = 1u; break;
-        case 0x820A4278u: cls = 2u; break;
-        case 0x820A16F0u: cls = 3u; break;
-        default: break;
-    }
-    out_words[1] = cls;
-    if (cls == 0xFFu) {
-        return 8u;
-    }
-    out_words[2] = GuestWordAt(base, provider + 4u);
-    if (cls == 1u || cls == 2u) {
-        out_words[3] = GuestWordAt(base, provider + 8u);
-        out_words[4] = GuestWordAt(base, provider + 12u);
-    }
-    if (cls == 1u) {
-        out_words[5] = GuestWordAt(base, provider + 16u);
-    }
-    if (cls == 3u && out_text != nullptr) {
-        write_guest_wide_string(base, provider + 8u, out_text, text_capacity);
-    }
-    return 8u;
-}
-
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTopBoxFront(uint32_t* out_words, uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr || out_words == nullptr || capacity < 9u) {
-        return 0u;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    for (uint32_t i = 0; i < 9u; ++i) {
-        out_words[i] = 0u;
-    }
-
-    uint32_t channel = 0u;
-    bool manager_found = false;
-    const uint32_t record = TopBoxFrontRecord(base, channel, manager_found);
-    if (!manager_found) {
-        return 0u;
-    }
-    if (record == 0u) {
-        return 9u;
-    }
-
-    const auto byte_at = [base](uint32_t addr) -> uint32_t {
-        const uint32_t word = GuestWordAt(base, addr & ~3u);
-        return (word >> (8u * (3u - (addr & 3u)))) & 0xFFu;
-    };
-
-    out_words[0] = 1u;
-    out_words[1] = GuestWordAt(base, record + 4u);
-    out_words[2] = byte_at(record + 16u);
-    out_words[3] = byte_at(record + 17u);
-    out_words[4] = byte_at(record + 24u);
-    out_words[5] = byte_at(record + 25u);
-    out_words[6] = channel;
-    out_words[7] = GuestWordAt(base, record + 0u);
-    // +12 is the countdown FLOAT `sub_822CD6F0` decrements; handed over as whole milliseconds.
-    float remaining = 0.0f;
-    const uint32_t remaining_bits = GuestWordAt(base, record + 12u);
-    std::memcpy(&remaining, &remaining_bits, sizeof remaining);
-    out_words[8] = std::isfinite(remaining) && std::fabs(remaining) < 2147483000.0f
-        ? static_cast<uint32_t>(static_cast<int32_t>(remaining))
-        : 0u;
-    return 9u;
-}
-
-/// THE TARGETED-CITIZEN READOUT, as the guest's own per-frame record states it.
-///
-/// `sub_82176808` rebuilds the record at `*(*(0x83496B08 + 32) + 112)` — `*(GUI+32)` is the HUD,
-/// and the block is a POINTER field (`lwz r3, 0x70(r11)` at 0x82178988, not `addi`) — then hands
-/// **block + 8** to `sub_823FD410`, which publishes it by FNV-1 name hash. Every offset below is
-/// from the BLOCK, so subtract 8 to match that function's own `a3` arithmetic:
-///   +0  BYTE   prompt raised (`sub_823FD8E8` stores 1 at 0x823fd910; `sub_823FD9B0` stores 0)
-///   +4  DWORD  the targeted entity; cleared at 0x82176fa4 when it fails the liveness gate
-///   +8  DWORD  the entity as last published — `sub_823FD160` compares from here
-///   +20 BYTE   gift on     -> reg 9  `TargetedGift`              0x823fd6d8
-///   +24 float  gift value  -> reg 1  `TargetedGift`        x100  0x823fd698
-///   +28 BYTE   button      -> reg 9  `TargetedQueryButton`       0x823fd71c
-///   +32 DWORD  axis + 1    -> reg 10 `TargetedQuery`             0x823fd760
-///   +36 BYTE   divorce     -> reg 9  `TargetedDivorce`           0x823fd884
-///   +40 float  divorce val -> reg 1  `TargetedDivorce`     x100  0x823fd7ec
-///   +44 BYTE   marry       -> reg 9  `TargetedMarry`             0x823fd8c4
-///   +48 float  marry val   -> reg 1  `TargetedMarry`       x100  0x823fd834
-///   +52 float  opinion — read by the CALLER and passed as `sub_823FD410`'s first argument,
-///              which is why that function publishes it from `a1` and not from the record
-///              (0x823fd7a4).
-///
-/// THE MARRY AND DIVORCE FIELDS ARE THE OTHER WAY ROUND from the obvious reading, and a working
-/// note in this project had them swapped: +36/+40 publish under `dword_83497DAC`
-/// (`TargetedDivorce`) and +44/+48 under `dword_83497DB0` (`TargetedMarry`). The predicates
-/// agree — `sub_822684A8` asks the hero's family component whether this person is already in it,
-/// `sub_8226B0D8` runs the marriage-eligibility test. Note also that both TOGGLES are always
-/// published while only ONE of the two VALUES is (the if / else-if at 0x823fd7a8..0x823fd7f8).
-///
-/// The axis is component 131's first pending deed (`*(rec + 4)`, 0x82176cb8), published as
-/// `axis + 1` (0x82176f10) and stated VERBATIM: `sub_828421F8` hands it straight to the slide
-/// player `sub_82426BA8`, and registry 9's `sub_823FE848` reaches that SAME call through
-/// `sub_82426CA8` with 1 or 2 — so the toggle's shift belongs to the toggle, not the channel.
-/// Order from `sub_82428AB0` is Love, Fear, Attractiveness, Morality, Respect, giving 1 love,
-/// 2 fear, 3 ugly — `LoveSlider`'s three slides.
-///
-/// Registry 10 is index 10 by the bound check `<= 0xA` and the slot `*(v35 + 40)` at 0x823fd748
-/// / 0x823fd760, matching the table above the text reader. Registries 9 and 10 are write-through
-/// — nothing stores the index on the element — so the host RE-DERIVES both from this record, the
-/// same way it already does for 3 and 9.
-///
-/// Words: [0] prompt raised, [1] target entity, [2] published entity, [3] gift on,
-/// [4] gift value bits, [5] button on, [6] slide-set index, [7] divorce on,
-/// [8] divorce value bits, [9] marry on, [10] marry value bits, [11] opinion bits.
-/// Returns 12, or 0 when the HUD or the record is not reachable.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTargetedQuery(uint32_t* out_words, uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr || out_words == nullptr || capacity < 12u) {
-        return 0u;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    for (uint32_t i = 0; i < 12u; ++i) {
-        out_words[i] = 0u;
-    }
-
-    const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-    const uint32_t gui = GuestWordAt(base, refii::guest::Address(0x83496B08u));
-    const uint32_t hud = plausible(gui) ? GuestWordAt(base, gui + 32u) : 0u;
-    const uint32_t block = plausible(hud) ? GuestWordAt(base, hud + 112u) : 0u;
-    if (!plausible(block)) {
-        return 0u;
-    }
-
-    out_words[0] = GuestByteAt(base, block + 0u);
-    out_words[1] = GuestWordAt(base, block + 4u);
-    out_words[2] = GuestWordAt(base, block + 8u);
-    out_words[3] = GuestByteAt(base, block + 20u);
-    out_words[4] = GuestWordAt(base, block + 24u);
-    out_words[5] = GuestByteAt(base, block + 28u);
-    out_words[6] = GuestWordAt(base, block + 32u);
-    out_words[7] = GuestByteAt(base, block + 36u);
-    out_words[8] = GuestWordAt(base, block + 40u);
-    out_words[9] = GuestByteAt(base, block + 44u);
-    out_words[10] = GuestWordAt(base, block + 48u);
-    out_words[11] = GuestWordAt(base, block + 52u);
-    return 12u;
-}
 
 /// Every live PULSER the in-game HUD is holding — registry 4, `PulserName` — as its PHASE and
 /// its MODE.
@@ -895,37 +529,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTargetedQuery(uint32_t* out_words, ui
 
 namespace refii::fable2::bridge {
 
-uint32_t Fable2GetHudPulserStates(uint32_t* out_hashes, float* out_phases, uint32_t* out_modes,
-                                  uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    constexpr uint32_t kMaxNames = 512u;
-    uint32_t elements[kMaxNames];
-    const uint32_t want = capacity < kMaxNames ? capacity : kMaxNames;
-
-    const uint32_t found =
-        walk_gui_registry(base, kGuiRegistryPulser, out_hashes, elements, want);
-
-    const uint32_t stored = found < want ? found : want;
-    for (uint32_t i = 0; i < stored; ++i) {
-        if (out_phases != nullptr) {
-            const uint32_t raw = GuestWordAt(base, elements[i] + 0x14u);
-            std::memcpy(&out_phases[i], &raw, sizeof(out_phases[i]));
-        }
-        if (out_modes != nullptr) {
-            out_modes[i] = GuestWordAt(base, elements[i] + 0x0Cu);
-        }
-    }
-
-    return found;
+uint32_t Fable2GetHudPulserStates(uint32_t* /*out_hashes*/, float* /*out_phases*/,
+                                  uint32_t* /*out_modes*/, uint32_t /*capacity*/) {
+    return 0u;
 }
 
 }  // namespace refii::fable2::bridge
@@ -962,37 +568,12 @@ extern "C" {
 
 namespace refii::fable2::bridge {
 
-uint32_t Fable2GetHudTexts(uint32_t* out_hashes, uint32_t capacity, char* text,
-                           uint32_t text_capacity) {
-    if (text != nullptr && text_capacity > 0) {
+uint32_t Fable2GetHudTexts(uint32_t* /*out_hashes*/, uint32_t /*capacity*/, char* text,
+                           uint32_t /*text_capacity*/) {
+    if (text != nullptr) {
         text[0] = '\0';
     }
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    constexpr uint32_t kMaxNames = 512u;
-    uint32_t elements[kMaxNames];
-    const uint32_t want = capacity < kMaxNames ? capacity : kMaxNames;
-
-    const uint32_t found =
-        walk_gui_registry(base, kGuiRegistryText, out_hashes, elements, want);
-
-    const uint32_t stored = found < want ? found : want;
-    uint32_t written = 0;
-    for (uint32_t i = 0; i < stored && text != nullptr; ++i) {
-        written += write_guest_wide_string(base, elements[i] + 0x10u, text + written,
-                                           text_capacity > written ? text_capacity - written : 0u);
-    }
-
-    return found;
+    return 0u;
 }
 
 }  // namespace refii::fable2::bridge
@@ -1051,18 +632,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetSpellAssign(uint32_t* out) {
     const auto read8 = [base](uint32_t at) -> uint8_t { return GuestByteAt(base, at); };
     const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
 
-    // The quick-wheel assigner flags and the abilities screen's mode, read even when the
-    // manager below does not resolve, so "open but no hero" is distinguishable from closed.
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    if (plausible(gui)) {
-        const uint32_t owner = read32(gui + 28u);
-        if (plausible(owner)) {
-            out[12] = read8(owner + refii::guest::GuiOwnerField(36u));
-            out[13] = read8(owner + refii::guest::GuiOwnerField(37u));
-        }
-    }
-
-    out[11] = static_cast<uint32_t>(RefiiHostGetAbilitiesMode());
+    out[11] = refii_bridge_stated_value_now(1u);
 
     const uint32_t hero = ResolvePlayerHero(base);
     // The callee's own two guards, so a half-built hero reports "no manager".
@@ -1118,168 +688,8 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetSpellAssign(uint32_t* out) {
     return 1;
 }
 
-REFII_HOST_ABI_EXPORT int RefiiHostGetSpellWheel(uint32_t player, uint32_t* out, uint32_t capacity) {
-    constexpr uint32_t kWords = 53u;
-    if (out == nullptr || capacity < kWords) {
-        return 0;
-    }
 
-    for (uint32_t i = 0; i < kWords; ++i) {
-        out[i] = 0u;
-    }
 
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
 
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
-    const auto read8 = [base](uint32_t at) -> uint8_t { return GuestByteAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const bool two = player == 2u;
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    const uint32_t quick = plausible(gui) ? read32(gui + 28u) : 0u;
-    const uint32_t hud = plausible(gui) ? read32(gui + 32u) : 0u;
-    if (!plausible(quick) || !plausible(hud) || read8(quick + refii::guest::GuiOwnerField(two ? 37u : 36u)) == 0u) {
-        return 0;
-    }
-
-    return ReadSpellWidget(base, read32(hud + (two ? 96u : 92u)), out);
-}
-
-/// The abilities book's spell blade: screen 14's embedded widget at `screen + 200`
-/// (`sub_826B4358` from the screen-14 ctor `sub_826C1E80`), read only while the abilities screen
-/// is the active one and its assignment mode byte (`screen + 620`, the blade's open state) is set.
-/// The screen object comes off the owner's screen map, keyed by TU1 screen id, as the co-op
-/// mannequin's does. Same 53 words as RefiiHostGetSpellWheel.
-REFII_HOST_ABI_EXPORT int RefiiHostGetSpellBlade(uint32_t* out, uint32_t capacity) {
-    constexpr uint32_t kWords = 53u;
-    constexpr uint32_t kAbilitiesScreen = 14u;
-    if (out == nullptr || capacity < kWords) {
-        return 0;
-    }
-
-    for (uint32_t i = 0; i < kWords; ++i) {
-        out[i] = 0u;
-    }
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
-    const auto read8 = [base](uint32_t at) -> uint8_t { return GuestByteAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    if (!plausible(gui) || read32(gui) != refii::guest::Address(0x82001610u)) {
-        return 0;
-    }
-
-    const uint32_t manager = read32(gui + 56u);
-    const uint32_t owner = read32(gui + 28u);
-    if (!plausible(manager) || !plausible(owner) ||
-        refii::guest::ScreenIdToTu1(read32(manager + 4u)) != kAbilitiesScreen) {
-        return 0;
-    }
-
-    const uint32_t end_node = read32(owner + 72u);
-    if (!plausible(end_node)) {
-        return 0;
-    }
-
-    uint32_t node = read32(end_node + 4u);
-    uint32_t screen = 0;
-    for (uint32_t step = 0; step < 64u && plausible(node) && node != end_node; ++step) {
-        const uint32_t key = refii::guest::ScreenIdToTu1(read32(node + 12u));
-        if (key == kAbilitiesScreen) {
-            screen = read32(node + 16u);
-            break;
-        }
-        node = read32(node + (kAbilitiesScreen < key ? 0u : 8u));
-    }
-
-    if (!plausible(screen) || read8(screen + 620u) == 0u) {
-        return 0;
-    }
-
-    return ReadSpellWidget(base, screen + 200u, out);
-}
-
-/// Every HUD value the shipped LUA has set, keyed by `FNV-1(name)` — the other fifty meters.
-///
-/// See `hud_script_store`. Values here are the RATIO, 0..1, as `SetMeterRatioOverTime` stated
-/// it; merging with `RefiiHostGetHudMeters` needs a scale by 100.
-///
-/// Returns the number of names in the store, which may exceed `capacity`. Pass nulls to size
-/// the buffers.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHudScriptMeters(uint32_t* out_hashes, float* out_ratios,
-                                                           uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    const uint32_t store = hud_script_store(base);
-    if (store == 0u) {
-        return 0u;
-    }
-
-    constexpr uint32_t kMaxNames = 512u;
-    uint32_t raw[kMaxNames];
-    const uint32_t want = capacity < kMaxNames ? capacity : kMaxNames;
-
-    const uint32_t found = walk_guest_u32_map(base, store + 16u, out_hashes, raw, want);
-
-    const uint32_t stored = found < want ? found : want;
-    for (uint32_t i = 0; i < stored && out_ratios != nullptr; ++i) {
-        std::memcpy(&out_ratios[i], &raw[i], sizeof(out_ratios[i]));
-    }
-
-    return found;
-}
-
-/// Every HUD text the shipped Lua has set, as `FNV-1(name)` to the BABEL TEXT ID it was given.
-///
-/// A tag id, not a string — the difference from `RefiiHostGetHudTexts`. `SetGUIText` caches the
-/// id it was handed (`*(_DWORD *)sub_8236A9B0(store + 28, &hash) = a3`, 0x823c5b94) before
-/// putting it through `TextManager_GetString`, so the host resolves it through its own
-/// `book.babel`, keyed by this hash. Read here, the value survives a presentation reload.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHudScriptTexts(uint32_t* out_hashes, uint32_t* out_text_ids,
-                                                          uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    const uint32_t store = hud_script_store(base);
-    if (store == 0u) {
-        return 0u;
-    }
-
-    return walk_guest_u32_map(base, store + 28u, out_hashes, out_text_ids, capacity);
-}
 
 }  // extern "C"

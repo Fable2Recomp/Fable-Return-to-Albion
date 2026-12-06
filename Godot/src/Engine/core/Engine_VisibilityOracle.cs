@@ -293,8 +293,18 @@ public static partial class Engine_VisibilityOracle
             UpdateCameraView(0, cam0);
         }
 
-        Camera3D? cam1 = cameras.Count > 1 ? cameras[1] : Engine_Views.SecondViewport?.GetCamera3D();
+        Camera3D? cam1 = Engine_Views.Split
+            ? (cameras.Count > 1 ? cameras[1] : Engine_Views.SecondViewport?.GetCamera3D())
+            : null;
         UpdateCameraView(1, cam1);
+        if (!Views[1].Active)
+        {
+            lock (Sync)
+            {
+                HasReadbackForView[1] = false;
+                HasPendingEvalForView[1] = false;
+            }
+        }
         _activeViewCount = (Views[0].Active ? 1 : 0) + (Views[1].Active ? 1 : 0);
     }
 

@@ -79,6 +79,39 @@ public static partial class Fable2Bridge
 	public static int GetPlayerOneHiddenPrompts(uint[] into) =>
 		TryGetAbiVersion() is null || !IsGuestUp ? 0 : RefiiHostGetPlayerOneHiddenPrompts(into, into.Length);
 
+	private static uint _targetedFrame;
+	private static ulong _targetedProcessFrame = ulong.MaxValue;
+	private static readonly Dictionary<uint, int> _targetedBy = new();
+	private static readonly uint[] _targetedPairs = new uint[128 * 2];
+
+	/// <summary>
+	/// Which players are targeting <paramref name="thing"/> right now, as the guest's targeter
+	/// states it (lhECTargeted_SetTargetedByPlayer, target_highlight.cpp): bit 0 player one,
+	/// bit 1 player two, 0 when no player targets it. Read once per guest step.
+	/// </summary>
+	public static int TargetedBy(uint thing)
+	{
+		uint guestFrame = Engine_GuestFrame.Frame;
+		ulong processFrame = Godot.Engine.GetProcessFrames();
+		if (guestFrame != 0u
+			? guestFrame != _targetedFrame
+			: processFrame != _targetedProcessFrame)
+		{
+			_targetedFrame = guestFrame;
+			_targetedProcessFrame = processFrame;
+			_targetedBy.Clear();
+			int pairs = TryGetAbiVersion() is null || !IsGuestUp
+				? 0
+				: RefiiHostGetTargetedBy(_targetedPairs, _targetedPairs.Length / 2);
+			for (int i = 0; i < pairs; ++i)
+			{
+				_targetedBy[_targetedPairs[i * 2]] = (int)(_targetedPairs[i * 2 + 1] & 3u);
+			}
+		}
+
+		return thing != 0u && _targetedBy.TryGetValue(thing, out int mask) ? mask : 0;
+	}
+
 	/// <summary>Player two's own hold-to-use meter: the fraction 0..1 and whether they hold A.</summary>
 	public static (float Fraction, bool Pressed) GetPlayerTwoHold()
 	{
@@ -159,8 +192,9 @@ public static partial class Fable2Bridge
 	}
 
 	/// <summary>
-	/// The weapon switches the menu has pending (ABI 236), as record ids — what the weapons list
-	/// emphasises before the weapon in hand until play resumes and the swap lands. 0 for none.
+	/// The weapon switches the menu has pending, as record ids — what the weapons list emphasises
+	/// before the weapon in hand until the menu closes and the swap is applied. 0 for none. Stated
+	/// by the menu's pick and clear (pending_weapons_stated.cpp).
 	/// </summary>
 	public static (uint Melee, uint Ranged)? PendingWeapons()
 	{
@@ -169,15 +203,14 @@ public static partial class Fable2Bridge
 			return null;
 		}
 
-		RefiiHostGetPendingWeapons(out uint melee, out uint ranged);
-		return (melee, ranged);
+		return (HostBridge.Stated(HostBridge.StatedValue.PendingMelee), HostBridge.Stated(HostBridge.StatedValue.PendingRanged));
 	}
 
 	/// <summary>The co-op session's raw words off the authoritative network manager (ABI 134).</summary>
 	public readonly record struct CoopSessionWords(
 		bool ManagerPresent, bool Session, bool Host, bool Client, bool Lost, bool ClientJoined,
 		uint PeerCount, uint PlayerOne, uint PlayerTwo, bool GameCopyPresent,
-		uint GameMode, uint PlayerTwoPad)
+		uint GameMode, uint PlayerTwoPad, bool SplitInEffect)
 	{
 		/// <summary>`game+284 == 2` — the guest's own `IsLocalCoopGame` (`sub_82340300`).</summary>
 		public bool LocalCoop => GameMode == 2u;
@@ -190,7 +223,7 @@ public static partial class Fable2Bridge
 			return null;
 		}
 
-		_coopSessionWords ??= new uint[12];
+		_coopSessionWords ??= new uint[13];
 		uint count = RefiiHostGetCoopSession(_coopSessionWords, (uint)_coopSessionWords.Length);
 		if (count == 0)
 		{
@@ -201,74 +234,7 @@ public static partial class Fable2Bridge
 		return new CoopSessionWords(
 			w[0] != 0, w[1] != 0, w[2] != 0, w[3] != 0, w[4] != 0, w[5] != 0, w[6], w[7], w[8],
 			w[9] != 0,
-			count >= 12 ? w[10] : 0u, count >= 12 ? w[11] : 0xFFFFFFFFu);
-	}
-
-	/// <summary>The co-op screen's own state — see <see cref="CoopScreen"/>.</summary>
-	/// <param name="LeftFocus">Player one's focused row (`+44`).</param>
-	/// <param name="LeftAccepted">Player one has accepted (`+48`).</param>
-	/// <param name="RightFocus">Player two's focused pickbox, 0..2 (`+156`).</param>
-	/// <param name="RightAccepted">Player two has accepted (`+160`).</param>
-	/// <param name="PickerOpen">Player two's save picker is up (`+304`).</param>
-	/// <param name="PickerCursor">The picked save, 0-based (`+392`).</param>
-	/// <param name="Saves">The picker's cards, in save order: the guest's finished text and whether
-	/// the save's header parsed (A is refused on one that did not).</param>
-	/// <param name="Closing">The screen is closing (`+268`); it takes no input.</param>
-	public readonly record struct CoopScreenState(
-		int LeftFocus, bool LeftAccepted, int RightFocus, bool RightAccepted, bool PickerOpen,
-		int PickerCursor, IReadOnlyList<(string Text, bool Valid)> Saves, bool Closing);
-
-	/// <summary>
-	/// The co-op screen's state, or null when screen 24 is not up. <paramref name="withText"/>
-	/// reads the picker's card text too, which only matters when the picker opens.
-	/// </summary>
-	public static CoopScreenState? CoopScreen(bool withText)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		uint[] words = new uint[10];
-		byte[]? text = withText ? new byte[8192] : null;
-		if (RefiiHostGetCoopScreen(words, (uint)words.Length, text, (uint)(text?.Length ?? 0)) < 10u)
-		{
-			return null;
-		}
-
-		var saves = new List<(string Text, bool Valid)>();
-		int at = 0;
-		for (int i = 0; i < (int)words[7]; ++i)
-		{
-			string line = string.Empty;
-			if (text is not null && at < text.Length && Array.IndexOf(text, (byte)0, at) is var end and >= 0)
-			{
-				line = Encoding.UTF8.GetString(text, at, end - at);
-				at = end + 1;
-			}
-
-			saves.Add((line, i < 32 && (words[8] & (1u << i)) != 0u));
-		}
-
-		return new CoopScreenState(
-			(int)words[0], words[1] != 0u, (int)words[2], words[3] != 0u, words[4] != 0u,
-			(int)words[5], saves, words[9] != 0u);
-	}
-
-	/// <summary>
-	/// Both co-op screen figures: player two's henchman (`screen+276`) and the player-one mannequin
-	/// the original spawns for the left page (`screen+280`'s preview ticket). An entity is 0 for a
-	/// figure not standing; null when screen 24 is not up.
-	/// </summary>
-	public static (uint Henchman, uint PlayerOne)? CoopFigures()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return null;
-		}
-
-		uint[] words = new uint[4];
-		return RefiiHostGetCoopFigures(words, (uint)words.Length) >= 4u ? (words[0], words[2]) : null;
+			count >= 12 ? w[10] : 0u, count >= 12 ? w[11] : 0xFFFFFFFFu, count >= 13 && w[12] != 0);
 	}
 
 	/// <summary>
@@ -347,11 +313,12 @@ public static partial class Fable2Bridge
 	}
 
 	/// <summary>The co-op screen's decision state (screen 24) — see <c>CoopScreen</c> in hero_derived.h.
-	/// Words 13..15 (the pickboxes' indices) are not read: each caption is stated by its SetIndex
+	/// <summary>The co-op screen's decision state (screen 24) — see <c>CoopScreen</c> in hero_derived.h.
+	/// Words 11..13 (the pickboxes' indices) are not read: each caption is stated by its SetIndex
 	/// (<see cref="Engine_UiPickBoxes"/>).</summary>
 	public readonly record struct CoopPageState(
 		bool Known, int Session, bool OnlineClient, bool RightSignedIn,
-		bool AcceptedLeft, bool AcceptedRight, bool PeerReady, bool Flag297, bool Flag298,
+		bool PeerReady, bool Flag297, bool Flag298,
 		bool Child, bool ChildLevel, int UserRightSave, bool SaveChosen,
 		bool[] PickEnabled, int[] PickState, int ProfileLeft, int ProfileRight);
 
@@ -362,7 +329,7 @@ public static partial class Fable2Bridge
 			return default;
 		}
 
-		uint[] w = _coopWords ??= new uint[22];
+		uint[] w = _coopWords ??= new uint[20];
 		try
 		{
 			if (RefiiHostGetCoopState(w, (uint)w.Length) == 0u)
@@ -376,11 +343,11 @@ public static partial class Fable2Bridge
 		}
 
 		return new CoopPageState(
-			true, unchecked((int)w[1]), w[2] != 0u, w[3] != 0u, w[4] != 0u, w[5] != 0u, w[6] != 0u,
-			w[7] != 0u, w[8] != 0u, w[9] != 0u, w[10] != 0u, unchecked((int)w[11]), w[12] != 0u,
-			new[] { (w[16] & 1u) != 0u, (w[16] & 2u) != 0u, (w[16] & 4u) != 0u },
-			new[] { unchecked((int)w[17]), unchecked((int)w[18]), unchecked((int)w[19]) },
-			unchecked((int)w[20]), unchecked((int)w[21]));
+			true, unchecked((int)w[1]), w[2] != 0u, w[3] != 0u, w[4] != 0u,
+			w[5] != 0u, w[6] != 0u, w[7] != 0u, w[8] != 0u, unchecked((int)w[9]), w[10] != 0u,
+			new[] { (w[14] & 1u) != 0u, (w[14] & 2u) != 0u, (w[14] & 4u) != 0u },
+			new[] { unchecked((int)w[15]), unchecked((int)w[16]), unchecked((int)w[17]) },
+			unchecked((int)w[18]), unchecked((int)w[19]));
 	}
 
 	/// <summary>

@@ -312,9 +312,14 @@ public static class ModSync
 
 	// ---------------------------------------------------------------- consent
 
-	public const string AcceptCaption = "Accept";
+	/// <summary>
+	/// The consent box's A caption in the language in force: the game's own <c>GUI_DIALOG_ACCEPT</c> (the
+	/// DisplayBox's default accept text).
+	/// </summary>
+	public static string AcceptCaption => ModText.Word("GUI_DIALOG_ACCEPT");
 
-	public const string DeclineCaption = "Decline";
+	/// <summary>The consent box's B caption, in our own words (the game's book has no "Decline").</summary>
+	public static string DeclineCaption => Say("REFII_MODSYNC_DECLINE");
 
 	/// <summary>
 	/// The question put to the joiner once per join, before any byte is downloaded: what will be
@@ -323,17 +328,21 @@ public static class ModSync
 	/// </summary>
 	public static string ConsentText(Plan plan, string hostName)
 	{
-		string host = hostName.Length == 0 ? "The host" : hostName;
-		string whose = hostName.Length == 0 ? "the host's" : hostName + "'s";
+		bool named = hostName.Length != 0;
 		var text = new StringBuilder();
 		int count = plan.Order.Count;
-		text.Append(count == 0
-			? $"{host} runs no mods. To play together, your mods are suspended for this session."
-			: $"{host} runs {count} mod{(count == 1 ? string.Empty : "s")}. To play together, your game uses {whose} mods, in {whose} order, for this session.");
+		text.Append(count switch
+		{
+			0 => named ? Say("REFII_MODSYNC_NONE_NAMED", hostName) : Say("REFII_MODSYNC_NONE_HOST"),
+			1 => named ? Say("REFII_MODSYNC_ONE_NAMED", hostName) : Say("REFII_MODSYNC_ONE_HOST"),
+			_ => named ? Say("REFII_MODSYNC_MANY_NAMED", hostName, count) : Say("REFII_MODSYNC_MANY_HOST", count),
+		});
 
 		if (plan.DownloadCount != 0)
 		{
-			text.Append($"\n\nDownload from {whose} machine ({Bytes(plan.DownloadBytes)} of {Bytes(MaxSessionBytes)} allowed):");
+			text.Append("\n\n").Append(named
+				? Say("REFII_MODSYNC_DOWNLOAD_NAMED", hostName, Bytes(plan.DownloadBytes), Bytes(MaxSessionBytes))
+				: Say("REFII_MODSYNC_DOWNLOAD_HOST", Bytes(plan.DownloadBytes), Bytes(MaxSessionBytes)));
 			foreach (Item item in plan.Downloads)
 			{
 				text.Append($"\n  • {item.Mod.Label} ({Bytes(item.Mod.Size)})");
@@ -345,13 +354,13 @@ public static class ModSync
 		{
 			if (item.From != Source.Download)
 			{
-				asIs.Add(item.Mod.Label + (item.From == Source.Cached ? " (received before)" : string.Empty));
+				asIs.Add(item.Mod.Label + (item.From == Source.Cached ? Say("REFII_MODSYNC_RECEIVED_BEFORE") : string.Empty));
 			}
 		}
 
 		if (asIs.Count != 0)
 		{
-			text.Append("\n\nAlready on this machine, used as-is:");
+			text.Append("\n\n").Append(Say("REFII_MODSYNC_AS_IS"));
 			foreach (string label in asIs)
 			{
 				text.Append("\n  • ").Append(label);
@@ -360,7 +369,7 @@ public static class ModSync
 
 		if (plan.Replaced.Count != 0)
 		{
-			text.Append("\n\nYours, replaced by the host's version for this session:");
+			text.Append("\n\n").Append(Say("REFII_MODSYNC_REPLACED"));
 			foreach (ModFingerprint.Mod mod in plan.Replaced)
 			{
 				text.Append("\n  • ").Append(mod.Label);
@@ -369,7 +378,7 @@ public static class ModSync
 
 		if (plan.Suspend.Count != 0)
 		{
-			text.Append("\n\nYours, suspended for this session:");
+			text.Append("\n\n").Append(Say("REFII_MODSYNC_SUSPENDED"));
 			foreach (ModFingerprint.Mod mod in plan.Suspend)
 			{
 				text.Append("\n  • ").Append(mod.Label);
@@ -378,18 +387,23 @@ public static class ModSync
 
 		if (plan.DownloadCount != 0)
 		{
-			text.Append($"\n\nMods contain scripts that run inside your game. These come from {whose} machine, not from a store, and are kept only for playing with {host}.");
+			text.Append("\n\n").Append(named ? Say("REFII_MODSYNC_SCRIPTS_NAMED", hostName) : Say("REFII_MODSYNC_SCRIPTS_HOST"));
 		}
 
-		text.Append("\n\nYour own mod list and settings are not changed and come back when the session ends.");
-		text.Append($"\n\n{AcceptCaption} to continue, or {DeclineCaption} to leave the session.");
+		text.Append("\n\n").Append(Say("REFII_MODSYNC_UNCHANGED"));
+		text.Append("\n\n").Append(Say("REFII_MODSYNC_ANSWER", AcceptCaption, DeclineCaption));
 		return text.ToString();
 	}
 
 	/// <summary>The progress line shown while a package is received.</summary>
 	public static string ProgressText(string hostName, ModFingerprint.Mod mod, int index, int count, long done, long total) =>
-		$"Receiving {mod.Label} from {(hostName.Length == 0 ? "the host" : hostName)}… " +
-		$"{Bytes(done)} / {Bytes(total)} (mod {index + 1} of {count})";
+		hostName.Length == 0
+			? Say("REFII_MODSYNC_PROGRESS_HOST", mod.Label, Bytes(done), Bytes(total), index + 1, count)
+			: Say("REFII_MODSYNC_PROGRESS_NAMED", mod.Label, hostName, Bytes(done), Bytes(total), index + 1, count);
+
+	private static string Say(string key) => Refii.Text.Engine_OwnWords.Say(key);
+
+	private static string Say(string key, params object[] args) => Refii.Text.Engine_OwnWords.Say(key, args);
 
 	public static string Bytes(long bytes) => bytes switch
 	{

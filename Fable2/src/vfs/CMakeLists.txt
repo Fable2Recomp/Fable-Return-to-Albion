@@ -28,12 +28,18 @@ set(REFII_VFS_RUNTIME_SOURCES
     # above: the PAYLOAD writes (Fable2/src/vfs/src/hooks/target_highlight.cpp) and the HOST BRIDGE
     # reads. (Stated FX transforms live directly in src/runtime/src/core/stated_world.cpp.)
     ${REFII_VFS_ROOT}/src/core/target_highlight_state.cpp
+    # Each hero's owned properties as the guest's own calls state them, filled by
+    # Fable2/src/hooks/src/property_list_hooks.cpp; read by the host bridge's RefiiHostGetProperties.
+    ${REFII_VFS_ROOT}/src/core/property_list_state.cpp
     # Each renderable's stated appearance (alpha, tint, scale, drawable): same rule, filled by
     # Fable2/src/vfs/src/hooks/entity_appearance.cpp.
     ${REFII_VFS_ROOT}/src/core/entity_appearance_state.cpp
+    # The dead creatures the guest leaves lying, filled by the CECCreature hooks
+    # (Fable2/src/vfs/src/hooks/mod_events.cpp FinishDeath, Fable2/src/vfs/src/hooks/creature_corpse.cpp).
+    ${REFII_VFS_ROOT}/src/core/creature_corpse_state.cpp
+    ${REFII_VFS_ROOT}/src/core/loading_text_state.cpp
     ${REFII_VFS_ROOT}/src/core/item_dye_layer_state.cpp
     # Which of the hero's garments are dyed, sampled from the guest's own test.
-    ${REFII_VFS_ROOT}/src/core/dye_state.cpp
     # The pub-game seam: the host posts Godot's fscommands, the pump replacement drains them.
     ${REFII_VFS_ROOT}/src/core/pubgame_state.cpp
     # One-time collectables per player: silver keys each player takes for themselves.
@@ -85,13 +91,62 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/gui_natives.cpp
     ${REFII_VFS_ROOT}/src/hooks/display_box_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_registry_hooks.cpp
-    ${REFII_VFS_ROOT}/src/hooks/gui_slide_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/reticule_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_menu_hooks.cpp
     # The pause minimap's markers and the inline texture stores, stated for Godot.
     ${REFII_VFS_ROOT}/src/hooks/gui_pause_hooks.cpp
     # Gameface presentations built headless: the guest keeps its UI objects, Godot draws.
     ${REFII_VFS_ROOT}/src/hooks/gui_headless_presentation.cpp
+    # The screen that is up and each screen's presentation, stated from the calls that set them.
+    ${REFII_VFS_ROOT}/src/hooks/gui_stated_screens.cpp
+    ${REFII_VFS_ROOT}/src/hooks/loading_screen_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/options_levels_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/rumble_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/screen_fade_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/spell_widget_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hud_expression_meter_stated.cpp
+    # Player two's health as the host states it to the HUD: an online joiner's own, for the mods.
+    ${REFII_VFS_ROOT}/src/hooks/hud_health_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hud_levers.cpp
+    ${REFII_VFS_ROOT}/src/hooks/keyboard_ui.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hud_sprites_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/crime_screen_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/cutscene_movie_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/frontend_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_input_proof.cpp
+    ${REFII_VFS_ROOT}/src/hooks/logbook_stats_stated.cpp
+    # The ported screens (S7): handler slots replaced, keeping the guest's statements and game calls.
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_abilities.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_book_levers.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_clothing.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_crime.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_decoration.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_furniture.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_gift.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_items.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_logbook.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_options.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_pause_root.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_query.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_real_estate.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_receive_items.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_shared.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_shop.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_small_screens.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_support.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_world_map.cpp
+    ${REFII_VFS_ROOT}/src/hooks/preview_figures_stated.cpp
+    # The shopkeeper, the previewed item, the pending weapons and the experience counter's
+    # visibility, stated from the calls that set them.
+    ${REFII_VFS_ROOT}/src/hooks/shop_keeper_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/preview_item_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/page_fills_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/minimap_page_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/item_rows_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/pending_weapons_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/experience_counter_stated.cpp
+    # The list screens' row tickets, from their allocate and clear.
+    ${REFII_VFS_ROOT}/src/hooks/menu_tickets_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_element_hooks.cpp
     # The world icons, stated at their Init, Updates and destructor into the shared table.
     ${REFII_VFS_ROOT}/src/hooks/world_icon_hooks.cpp
@@ -105,9 +160,17 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/mod_lua_hooks.cpp
     # The API a hard mod's native code calls into: tick callbacks, the hero, stats, spells.
     ${REFII_VFS_ROOT}/src/hooks/mod_api.cpp
+    # Go to partner: a co-op hero brought beside the other by the game's own teleport.
+    ${REFII_VFS_ROOT}/src/hooks/mod_partner_port.cpp
     # The mod event bus: typed events on the game's seams, and the mods' Lua handlers.
     ${REFII_VFS_ROOT}/src/hooks/mod_events.cpp
     ${REFII_VFS_ROOT}/src/hooks/household_persist.cpp
+    ${REFII_VFS_ROOT}/src/hooks/coop_world_state.cpp
+    # Co-op property: who owns a building, and the host's buildings stated to an online joiner.
+    ${REFII_VFS_ROOT}/src/hooks/coop_estate_owner.cpp
+    ${REFII_VFS_ROOT}/src/hooks/coop_estate_statements.cpp
+    ${REFII_VFS_ROOT}/src/hooks/coop_villager_use.cpp
+    ${REFII_VFS_ROOT}/src/hooks/coop_shop_for_joiner.cpp
     # Player state's saves: a hero's saved mod values beside the save the game writes it into.
     ${REFII_VFS_ROOT}/src/hooks/player_state_hooks.cpp
     # The host's queued helper calls and queries (Godot scripts), run in the guest tick.
@@ -118,6 +181,8 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/mod_abilities.cpp
     # The Refii.* natives registered into the game VM for mods' Lua.
     ${REFII_VFS_ROOT}/src/hooks/mod_lua_natives.cpp
+    # The async pathfinder's batch on the real clock, and the world tick's wait for it.
+    ${REFII_VFS_ROOT}/src/hooks/pathfinder_batch.cpp
     ${REFII_VFS_ROOT}/src/hooks/frontend_video_handoff.cpp
     ${REFII_VFS_ROOT}/src/hooks/particle_transform.cpp
     # Push-driven Modern FX lifecycle, splines, and emitter attachment/toggle hooks.
@@ -128,11 +193,14 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/particle_dress.cpp
     # Mod emitters' spin and mod mesh particles' rest orientation, read from the same dress table.
     ${REFII_VFS_ROOT}/src/hooks/particle_motion.cpp
-    # Mods' Lua on the title and the front end, in the current presentation's Gameface state.
+    # Mods' Lua on the title and the front end: a host Lua state per front-end presentation, and
+    # its interpreter (the vendored Lua 5.1.2 as the guest configures it, REFII_LUA_FRONTEND_VM_PARTS).
     ${REFII_VFS_ROOT}/src/hooks/mod_frontend_lua.cpp
+    ${REFII_VFS_ROOT}/src/hooks/mod_frontend_lua_vm.cpp
     ${REFII_VFS_ROOT}/src/hooks/spell_fx_lifetime.cpp
     ${REFII_VFS_ROOT}/src/hooks/target_highlight.cpp
     ${REFII_VFS_ROOT}/src/hooks/entity_appearance.cpp
+    ${REFII_VFS_ROOT}/src/hooks/creature_corpse.cpp
     ${REFII_VFS_ROOT}/src/hooks/texture_layers.cpp
     ${REFII_VFS_ROOT}/src/hooks/lighting_world_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/anim_cloth_hooks.cpp

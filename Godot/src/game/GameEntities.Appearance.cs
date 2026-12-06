@@ -24,10 +24,23 @@ public partial class GameEntities
             Transform3D placed = stated;
             (string? childModel, bool isFurniture) = ChildFactsOf(childRec, node);
             DynamicEntityRecord? parentRec = parent != 0u && _entities.TryGetValue(parent, out DynamicEntityRecord? pr) ? pr : null;
-            bool onBone = !isFurniture &&
-                parentRec is { Node: { } parentNode, Skeleton: { } rig } &&
-                GodotObject.IsInstanceValid(parentNode) &&
-                PlaceOnParent(child, stated, parent, parentNode, rig, isFurniture, childModel, out placed);
+            bool onBone = false;
+            if (isFurniture)
+            {
+                _attachments.NoteStated(child, Refii.Entities.Engine_EntityAttachments.ExitStatedFurniture);
+            }
+            else if (parentRec?.Node is not { } parentNode || !GodotObject.IsInstanceValid(parentNode))
+            {
+                _attachments.NoteStated(child, Refii.Entities.Engine_EntityAttachments.ExitStatedParentNotDrawn);
+            }
+            else if (parentRec.Skeleton is not { } rig)
+            {
+                _attachments.NoteStated(child, Refii.Entities.Engine_EntityAttachments.ExitStatedParentNoRig);
+            }
+            else
+            {
+                onBone = PlaceOnParent(child, stated, parent, parentNode, rig, isFurniture, childModel, out placed);
+            }
             if (!onBone)
             {
                 ++AttachedOnStated;
@@ -328,6 +341,15 @@ public partial class GameEntities
         return path is not null && IsFurnitureModelPath(path);
     }
 
+    /// <summary>The guest leaves this dead creature lying (Engine_CorpsePolicy.LeavesCorpse).</summary>
+    private static bool LeavesCorpse(DynamicEntityRecord.CorpseData track) =>
+        Refii.Entities.Engine_CorpsePolicy.LeavesCorpse(
+            Refii.Core.Engine_TitleGame.Active.StatesCorpses,
+            track.GuestCorpse,
+            track.DeathMode,
+            unstatedExcluded: track.DeathMode == Refii.Entities.Engine_CorpsePolicy.CorpseDeathMode.Excluded ||
+                (!track.ClassifiedFromGdb && Refii.Entities.Engine_CorpsePolicy.HasExcludedName(track.ModelPath)));
+
     private HostBridge.EntityAppearance ResolveEffectiveAppearance(
         DynamicEntityRecord rec,
         in HostBridge.GuestEntity entity,
@@ -343,8 +365,7 @@ public partial class GameEntities
             (rec.Skeleton is null && !rec.HasFlag(EntityStateFlags.AwaitingRig)) ||
             rec.Corpse is not { } track ||
             !track.SawVisibleWhileDead ||
-            track.DeathMode == Refii.Entities.Engine_CorpsePolicy.CorpseDeathMode.Excluded ||
-            (!track.ClassifiedFromGdb && Refii.Entities.Engine_CorpsePolicy.HasExcludedName(track.ModelPath)) ||
+            !LeavesCorpse(track) ||
             !Refii.Entities.Engine_CorpsePolicy.HasValidDeathPose(
                 track.DeathMode,
                 track.SawPosedWhileDead,

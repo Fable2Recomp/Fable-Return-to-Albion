@@ -2,16 +2,16 @@
 //
 // The four rotating `target` petals are not a Gameface element: `sub_82179778` pushes each as a
 // 2D sprite straight into the command stream (`sub_821DE2E8`), from a per-player record at
-// `*(*(GUI+32)+72)` (+64 for player two). The record states everything but the aim point:
-// +0 active, +4/+8 the point projected to the guest's 4:3 screen, +12 lock progress, +16 RGBA,
-// +32 mode (0 free, 1 and 2 locked), +52 the intro counter.
+// `*(*(GUI+32)+72)` (+64 for player two): +0 active, +4/+8 the point projected to the guest's 4:3
+// screen, +12 lock progress, +16 RGBA, +32 mode (0 free, 1 and 2 locked), +52 the intro counter.
+// Each petal is stated at its post (hud_sprites_stated.cpp); the host reads none of the record.
 //
 // The aim point is a WORLD anchor — `vector at object+0x90`, which the setter projects through
 // `sub_8287EAF0` (0x8287c720 `lvx128 v1, r29, 0x90`). The guest believes it is 4:3, so its
 // projection is not ours; the host projects the anchor with Godot's own camera. The setter
 // `sub_8287C658(object, active)` is the one statement of which object a player aims with, so it
 // posts `@Reticule` — player, object, active — when that pair changes. The host reads the
-// anchor and the record live.
+// anchor live.
 
 #include <cstdint>
 #include <cstdio>

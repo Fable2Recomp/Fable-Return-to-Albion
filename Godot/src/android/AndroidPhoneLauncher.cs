@@ -709,11 +709,14 @@ public partial class AndroidPhoneLauncher : Control
     /// <summary>Copies the earlier Android TU layout into the update volume without replacing existing files.</summary>
     public static void PrepareUpdateBank(string gameRoot)
     {
-        string source = Path.Combine(gameRoot, TitleUpdate.DataBankRelativePath);
-        string target = Path.Combine(Engine_GameData.UpdateRootFor(gameRoot), TitleUpdate.DataBankRelativePath);
-        if (!File.Exists(source) || File.Exists(target)) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        File.Copy(source, target, overwrite: false);
+        foreach (string name in Refii.Core.Engine_Title.Active.TitleUpdateDataFiles)
+        {
+            string source = Path.Combine(gameRoot, TitleUpdate.DataRelativePath(name));
+            string target = Path.Combine(Engine_GameData.UpdateRootFor(gameRoot), TitleUpdate.DataRelativePath(name));
+            if (!File.Exists(source) || File.Exists(target)) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target, overwrite: false);
+        }
     }
 
     private static bool OwnedGamePath(string path, string runtimeRoot)

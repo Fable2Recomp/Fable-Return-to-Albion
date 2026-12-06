@@ -207,7 +207,18 @@ enum refii_mod_event_kind : int32_t {
   REFII_EVENT_PUB_GAME_FINISHED = 161,
   REFII_EVENT_VILLAGE_WEALTH = 162,
   REFII_EVENT_GARGOYLE_DESTROYED = 163,
-  REFII_EVENT_COUNT = 164,
+  REFII_EVENT_CAMERA_CUT = 164,
+  REFII_EVENT_CAMERA_BLEND = 165,
+  REFII_EVENT_CAMERA_SCREEN_CHANGED = 166,
+  REFII_EVENT_CAMERA_ZOOM_CHANGED = 167,
+  REFII_EVENT_CAMERA_TICK = 168,
+  REFII_EVENT_PARTNER_CHANGED = 169,
+  REFII_EVENT_ITEM_RULE = 170,
+  REFII_EVENT_RECEIVED_CARD = 171,
+  REFII_EVENT_WHEEL_REFUSED = 172,
+  REFII_EVENT_RANGED_AIM_READY = 173,
+  REFII_EVENT_RANGED_DECLINED = 174,
+  REFII_EVENT_COUNT = 175,
 };
 
 /// What took a hero's camera and controls away from free play (CutsceneEvent's `kind`, and the
@@ -463,11 +474,16 @@ struct SpellChargeEvent : Event {
   int32_t player;
 };
 
-/// The charge time became the top slot to cast; `level` (0..4, writable) is the slot the
-/// release casts at full power — the cascade launches slots 0..level, each at its own power.
-/// Seam: rex_CECSpellManager_ChargeLevelFromTime (r3 spell manager; r6 int* count of charged
-/// slots, r7 int* first slot — the top is first + count - 1; a write moves the count, or the
-/// first slot in the game's single-slot mode).
+/// The charge became a new top slot to cast; `level` (0..4) is the slot a release casts at full
+/// power — the cascade launches slots 0..level, each at its own power. Raised (1) WHILE HELD, where
+/// the hero is played, once per change: at the hold's first tier and each time a tier completes
+/// (seam rex_CECSpellManager_AdvanceChargeTier: r3 spell manager; the slots charged so far at
+/// +0x16C, floored at one slot; a write there reaches nothing); and (2) AT THE RELEASE, on every
+/// machine, when the game reads the charge time (seam rex_CECSpellManager_ChargeLevelFromTime: r3
+/// spell manager; r6 int* count of charged slots, r7 int* first slot — the top is first + count -
+/// 1; `level` is writable there: a write moves the count, or the first slot in the game's
+/// single-slot mode): the release ability's animation pick, then the release action's cascade read.
+/// A release's reads after its spell_charge_ended (a tutorial check) are not raised.
 struct SpellChargeLevelEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_SPELL_CHARGE_LEVEL;
   uint32_t caster;
@@ -1908,7 +1924,10 @@ struct SpellEndedEvent : Event {
 /// `sub_829619A0` -> `sub_822A4888`) ends the charge before the cast starts. False for any other
 /// end: a hit's reaction, a roll, the charge refused. The cast that follows a release raises
 /// spell_launch / spell_launched as usual. Raised only on the machine that plays the hero (the other
-/// machine's clone ends through the network's own push). Read-only.
+/// machine's clone ends through the network's own push). Read-only. THE CHARGE'S LAST WORD: a
+/// released end is raised after the release action's cascade read of the charge (its
+/// spell_charge_level), or 8 guest ticks after the end if that read never comes; an unreleased end
+/// at once. No spell_charge_level of that charge follows it.
 struct SpellChargeEndedEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_SPELL_CHARGE_ENDED;
   int32_t player;
@@ -2539,6 +2558,164 @@ struct VillageWealthEvent : Event {
 struct GargoyleDestroyedEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_GARGOYLE_DESTROYED;
   const char* level;
+  int32_t player;
+};
+
+// THE CAMERA EVENTS (164..168). camera_cut, camera_blend and camera_tick are read off the game's own
+// camera statements (src/runtime/src/core/stated_view.cpp): a cut where the block the manager's getter
+// built (rex_lhCameraManager_Block) carries the cut byte set and its previous block had it clear, a blend
+// where Camera.InterpolateFor (rex_Camera_InterpolateFor) was stated with ticks > 0, a tick per push
+// (rex_lhCameraManager_Push, the end of one manager's update); each is the player of that push, raised
+// from the guest tick (mod_events.cpp DispatchCameraEvents). camera_screen_changed is the shell's views
+// (RefiiHostStateCameraViews) differing from the last raised; camera_zoom_changed the core camera chunk's
+// statement after SACCamera:CalculateActiveZoomLevel (Refii._camera_zoom_stated). All read-only.
+
+/// The game cut player `player`'s camera.
+struct CameraCutEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_CAMERA_CUT;
+  int32_t player;
+};
+
+/// Player `player`'s camera started a blend of `ticks` guest ticks (Camera.InterpolateFor).
+struct CameraBlendEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_CAMERA_BLEND;
+  int32_t player;
+  int32_t ticks;
+};
+
+/// The co-op screen changed: mode REFII camera screen 0 shared, 1 split_vertical, 2 split_horizontal,
+/// 3 hybrid; split two views drawn; reason 0 the player's choice or a join / leave, 1 hybrid's distance.
+struct CameraScreenChangedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_CAMERA_SCREEN_CHANGED;
+  int32_t mode;
+  bool split;
+  int32_t previous;
+  int32_t reason;
+};
+
+/// Player `player`'s exploring camera changed zoom set or entered / left the combat blend; the level in
+/// force after the change (SACCamera's ScaledActiveZoomLevel).
+struct CameraZoomChangedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_CAMERA_ZOOM_CHANGED;
+  int32_t player;
+  const char* set;
+  const char* previous_set;
+  int32_t level;
+  float combat;
+  float string_length;
+  float cage_radius;
+  float max_cage_radius;
+  float height;
+  float focal_offset;
+  float fov;
+  float max_coop_distance;
+};
+
+/// Once per guest tick per player: the block player `player`'s readers see after the camera's update.
+struct CameraTickEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_CAMERA_TICK;
+  int32_t player;
+  float x;
+  float y;
+  float z;
+  float fx;
+  float fy;
+  float fz;
+  float ux;
+  float uy;
+  float uz;
+  /// Degrees, horizontal.
+  float fov;
+  bool cut;
+};
+
+// THE CO-OP SESSION AND ITS ITEM RULES (169..171), all read-only, raised on the guest tick.
+// partner_changed: player two's standing as refii_mod_partner answers it (present, a hero they brought or the
+// plain henchman, online, played here), raised by the mods' tick (mod_api.cpp RunModTicks) when any of it
+// differs from the last raised — a partner joining is present rising, leaving present falling.
+// item_rule: the co-op item rule (core/coop_item_rule.h) put an add somewhere other than the receiver the add
+// named, or gave the other hero their own copy: a shipped script's add (the core Lua's inventory wrappers,
+// Refii._item_rule_stated) or a mod's (refii_mod_add_items).
+// received_card: the received-item card opened for its holder (the core Lua's GUI.DisplayReceivedItem wrapper,
+// Refii._received_card_stated; an online joiner's own card, Refii._received_item).
+
+/// Player two's standing changed. `hero` 0 while absent; `player` is always 2.
+struct PartnerChangedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_PARTNER_CHANGED;
+  bool present;
+  bool was_present;
+  bool is_hero;
+  bool online;
+  bool here;
+  uint32_t hero;
+  int32_t player;
+};
+
+/// The co-op item rule placed an add: `record` the item, `receiver` the player the add named, `to` the player
+/// whose hero took it, `copy` the player given their own copy (0 none) and `copies` how many, `story` 1 a
+/// story item, `source` refii::coop::ItemSource (1 placed, 2 a grant, 3 a silver-key chest), `by_mod` a mod's
+/// add (refii_mod_add_items) rather than a shipped script's, `player` = `to`.
+struct ItemRuleEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_ITEM_RULE;
+  uint32_t record;
+  int32_t receiver;
+  int32_t to;
+  int32_t copy;
+  int32_t copies;
+  int32_t story;
+  int32_t source;
+  bool by_mod;
+  int32_t player;
+};
+
+/// The received-item card opened: `record` the item, `player` its holder (the hero whose bag holds it),
+/// `owner_stated` the card's input was stated that player's (local co-op with player two a hero).
+struct ReceivedCardEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_RECEIVED_CARD;
+  uint32_t record;
+  bool owner_stated;
+  int32_t player;
+};
+
+/// A player's ask for the expression wheel was REFUSED by the game (172). Seam: the guest-tick pump's wheel levers
+/// (guest_tick_pump.cpp DispatchQuickWheel), Back's `QuickWheel:open` (the mods' wheel stands on it) and RB's
+/// `QuickWheel:rb:press` (GameAction 40), at rex_lhGuiManager_CanPlayerOpenQuickMenu answering 0 or
+/// rex_lhGuiManager_OpenExpressionWheel leaving the menu's open byte clear. `reason` 1 CanPlayerOpenQuickMenu (a look-at
+/// or target lock held, knocked out, out of the world, or a top player mode outside 1, 5, 20, 21, 22), 2
+/// OpenExpressionWheel; `button` 1 Back, 2 RB; `player` the asking player (the player record's PlayerID).
+/// `ask_again` (writable): a handler that ended what refused the wheel sets it; the pump then asks the game again on
+/// each of its next kWheelAskAgainTicks ticks until it opens, and stops at that player's close lever (Back up, RB up
+/// in hold mode). Raised once per ask; the asks again raise nothing.
+struct WheelRefusedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_WHEEL_REFUSED;
+  int32_t reason;
+  int32_t button;
+  bool ask_again;
+  int32_t player;
+};
+
+/// A hero's ranged AIM IS SET (173): the ranged-attack release's own "aim set" byte (+0x1C of the hero's aim holder,
+/// TU1 sub_821AA3F8 / disc sub_821AA560) has just been written 1, which RangedAttack CanStart (TU1 0x828344A0, disc
+/// 0x827E6068) requires of a release with no target. Seams, after each: rex_CAbilityActionRangedAimSet_Start (TU1
+/// 0x82833B88, disc 0x827E5750: `stb r28,0x1C(r11)` 0x82834124 / 0x827E5CEC, the aim mode's route, `aimed` true) and
+/// rex_CAbilityActionRangedAimSetFailsafe_Start (TU1 0x82834130, disc 0x827E5CF8: `stb r11,0x1C(r3)` 0x82834154 /
+/// 0x827E5D1C, the hip route when the aim cannot start, `aimed` false); r4 the hero. The release's other gate — the
+/// hero's current action in group 9 must have reached ALLOW_ACTION_INTERRUPT (+0x4D, CAction_OnAnimEvent) — is not
+/// part of this statement. Read-only.
+struct RangedAimReadyEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_RANGED_AIM_READY;
+  uint32_t entity;
+  bool aimed;
+  int32_t player;
+};
+
+/// A hero's ranged RELEASE MADE NO SHOT (174): the release's failsafe ran — RangedAttack CanStart answered 0 — which
+/// pops the hero's instruction 2, marks the aim mode's shot taken and clears the aim-set byte, and queues nothing, so
+/// no SHOOT animation event and no CECFirearm_Fire follow. Seam: rex_CAbilityActionRangedAttackFailsafe_Start (TU1
+/// 0x82835AC0, disc 0x827E7688; r4 the hero), after it. Read-only.
+struct RangedDeclinedEvent : Event {
+  static constexpr int32_t kKind = REFII_EVENT_RANGED_DECLINED;
+  uint32_t entity;
   int32_t player;
 };
 

@@ -61,7 +61,12 @@ public static class Engine_UiMultiplayerPage
 		row is not null &&
 		(row.Name.StartsWith("friend:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("request:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("dismiss:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("invite:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("invitedeny:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("invitefriend:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("joinreq:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("joinreqno:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("game:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("none:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("self:", System.StringComparison.Ordinal) ||
@@ -79,12 +84,12 @@ public static class Engine_UiMultiplayerPage
 		return new Dictionary<string, string>
 		{
 			// THE ROW'S LABEL, not its name. `Name` is the identity the commands are keyed on
-			// ("MyCode"); `TextTag` is what the row draws, and for a host-authored row that is
-			// the literal already.
+			// ("MyCode"); `TextTag` is what the row draws — the game's key or one of our own,
+			// said as the running book, then our own words, have it.
 			[Title] = row.StatedLabel is { Length: > 0 } stated
 				? stated
 				: row.TextTag is { Length: > 0 } tag && tag != "_no tag_"
-					? tag
+					? Engine_UiGuiText.Resolve(tag, Refii.Core.Engine_TitleGame.Active.Strings)
 					: row.Name,
 			// AN OUTCOME FIRST. A press answers on this same page, never in a box (a box draws
 			// under the book and blocks it); the plain page returns once it fades.

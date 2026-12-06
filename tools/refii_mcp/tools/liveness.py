@@ -1,5 +1,5 @@
 """Is there a game, and is the guest up inside it."""
-from ..channel import HANDSHAKE, ask, endpoint
+from ..channel import ask, endpoint, handshake_path, package_of
 from ..registry import tool
 
 
@@ -14,8 +14,9 @@ def ping(_args):
     info, error = endpoint()
     reply = ask({"op": "ping"})
     if info is not None:
-        reply["handshake"] = {"path": HANDSHAKE, "pid": info.get("pid"),
-                              "port": info.get("port"), "started": info.get("started")}
+        reply["handshake"] = {"path": handshake_path(), "pid": info.get("pid"),
+                              "port": info.get("port"), "started": info.get("started"),
+                              "package": package_of(info.get("pid"))}
     elif error:
-        reply["handshake"] = {"path": HANDSHAKE, "error": error}
+        reply["handshake"] = {"path": handshake_path(), "error": error}
     return reply

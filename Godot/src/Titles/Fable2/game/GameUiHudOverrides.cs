@@ -214,15 +214,23 @@ public partial class GameUi
 
 	/// <summary>
 	/// The pieces a mod holds visible for <paramref name="player"/>, folded into one resolve pass; the
-	/// hold is rebuilt when the document or the set of pieces changes. Returns the hold standing, or
+	/// hold is rebuilt when the document or the set of pieces changes. <paramref name="played"/> is the
+	/// stand's played and told values the resolve reads over the slid ones: the readout's timed fade is
+	/// there, not in <paramref name="opacity"/> (Engine_UiHudHold.Apply). Returns the hold standing, or
 	/// null for none.
 	/// </summary>
 	private Engine_UiHudHold? ApplyHudHold(ref Engine_UiHudHold? hold, ref string key, Engine_UiScreen doc,
-		int[] slides, bool[] active, float?[] opacity, int player)
+		int[] slides, bool[] active, float?[] opacity, float[]? played, int player)
 	{
 		List<string> pieces = Engine_UiHudOverrides.HoldsFor(player);
 		if (pieces.Count == 0)
 		{
+			// The release is said as the hold is: a hold seen without its end reads as standing.
+			if (hold is not null)
+			{
+				GD.Print($"[hud-overrides] player {player} holds nothing: the guest's own show and fade decide again");
+			}
+
 			hold = null;
 			key = string.Empty;
 			return null;
@@ -236,7 +244,7 @@ public partial class GameUi
 			GD.Print($"[hud-overrides] player {player} holds {pieces.Count} piece(s): {hold.OwnerCount} slide owner(s), {hold.FadedCount} element(s) held at their authored opacity");
 		}
 
-		hold.Apply(slides, active, opacity);
+		hold.Apply(slides, active, opacity, played);
 		return hold;
 	}
 

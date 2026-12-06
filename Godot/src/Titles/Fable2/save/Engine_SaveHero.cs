@@ -33,6 +33,20 @@ using Refii.Save;
 /// `type="..."` elements whose text is the value (a float carries a trailing `%X` of its raw
 /// bits, which is exact where the `%f` is not).
 ///
+/// THE ORDER IS THE GUEST'S LOAD. The guest's entity builder (TU1 `sub_8238DCC8`, disc
+/// `sub_82393498`) loads each hero component from the main save (vtable slot 9,
+/// `lwz r10,0x24(r11)` 0x8238E8FC / disc 0x823940CC) and THEN applies the hero package over it
+/// (slot 10, `lwz r10,0x28(r11)` 0x8238E930 / disc 0x82394100). The package's fields reach
+/// CECStats' slot 10 (morality, purity, renown, the fifteen ability levels: package +8, +12, +16,
+/// +20..), CECExperience's (experience and its totals: the vectors at +84, +100) and CECMoney's
+/// (the purse, +0x78). So every field the package holds wins over the main save's — a co-op
+/// partner's growth is written to their package alone — and the main save answers for a field
+/// the package does not carry and for a save with no package. The purse slot 10 applies is the
+/// PubInfo `GoldBalance`, which the package's capture sets from the package's own `Money` (TU1
+/// 0x82440F60..0x82440F6C, `lwz r11,0(r29)` + `addi r3,r29,0x78` + `bl sub_82EE8640`): the same
+/// value, read here from the package. The main save's purse is `MoneyComponent`'s `MoneyAmount`
+/// (CECMoney slot 9).
+///
 /// Worn clothing is stored as a UNIT INDEX into the owner's inventory — the writer sums
 /// `Count` over the items before the worn one — so a worn record id is the inventory item at
 /// that cumulative index.
@@ -52,6 +66,14 @@ public static class Engine_SaveHero
 		public float[] TotalExperience = new float[4];
 		public uint Face;
 		public uint Melee, Ranged;
+
+		/// <summary>
+		/// The weapons the hero's weapon set holds in its carry slots, as the guest saves and loads them:
+		/// WeaponSetManagerComponent's <c>CarrySlotToWeapon</c> entries, each a <c>CarrySlot</c> name and a
+		/// <c>WeaponUID</c> {UIDGameID, UIDEditorID} naming a saved entity, whose <c>RecordID</c> is the
+		/// weapon's record. 0 for a UID no saved entity carries. See <see cref="CarriedWeapons(SaveNode, SaveNode)"/>.
+		/// </summary>
+		public List<(string Slot, uint Record)> Carried = new();
 		public List<uint> Worn = new();
 
 		/// <summary>The dye on each worn item that holds one, in <see cref="Worn"/>'s order: the
@@ -108,14 +130,14 @@ public static class Engine_SaveHero
 		try
 		{
 			var hero = new Hero();
-			ReadHeroSave(Path.Combine(saveDirectory, "herosave.bin"), hero);
-			if (ReadMainSave(Path.Combine(saveDirectory, "mainsave.bin"), hero))
+			if (!ReadMainSave(Path.Combine(saveDirectory, "mainsave.bin"), hero))
 			{
-				return hero;
+				LastError = LastError.Length != 0 ? LastError : "mainsave.bin holds no hero entity";
+				return null;
 			}
 
-			LastError = LastError.Length != 0 ? LastError : "mainsave.bin holds no hero entity";
-			return null;
+			ApplyHeroSave(Path.Combine(saveDirectory, "herosave.bin"), hero);
+			return hero;
 		}
 		catch (Exception exception) when (exception is IOException or InvalidDataException or XmlException or IndexOutOfRangeException or ArgumentException or InvalidOperationException or UnauthorizedAccessException or OverflowException)
 		{
@@ -126,7 +148,9 @@ public static class Engine_SaveHero
 
 	// --- herosave.bin -----------------------------------------------------------------------
 
-	private static void ReadHeroSave(string path, Hero hero)
+	/// <summary>The hero package over the main save's values: each field it carries replaces the
+	/// main save's (the guest's slot-10 apply); a field it does not carry is left as read.</summary>
+	private static void ApplyHeroSave(string path, Hero hero)
 	{
 		if (!File.Exists(path))
 		{
@@ -157,35 +181,35 @@ public static class Engine_SaveHero
 			throw new InvalidDataException("herosave.bin does not contain HeroSave");
 		}
 
-		hero.Money = Int(root, "Money");
-		hero.Female = Int(root, "Gender") == 1;
-		hero.Morality = Float(root, "Morality");
-		hero.Purity = Float(root, "Purity");
-		hero.Renown = Int(root, "Renown");
+		if (Int(root, "Money") is int money) hero.Money = money;
+		if (Int(root, "Gender") is int gender) hero.Female = gender == 1;
+		if (Float(root, "Morality") is float morality) hero.Morality = morality;
+		if (Float(root, "Purity") is float purity) hero.Purity = purity;
+		if (Int(root, "Renown") is int renown) hero.Renown = renown;
 		for (int i = 0; i < 15; ++i)
 		{
-			hero.AbilityLevels[i] = Int(root, "HeroAbility" + i);
+			if (Int(root, "HeroAbility" + i) is int level) hero.AbilityLevels[i] = level;
 		}
 
 		for (int i = 0; i < 4; ++i)
 		{
-			hero.Experience[i] = Float(root, "Experience" + i);
-			hero.TotalExperience[i] = Float(root, "TotalExperience" + i);
+			if (Float(root, "Experience" + i) is float value) hero.Experience[i] = value;
+			if (Float(root, "TotalExperience" + i) is float total) hero.TotalExperience[i] = total;
 		}
 
 		static string? Text(XmlElement root, string name) =>
 			root.SelectSingleNode(name)?.InnerText?.Trim();
 
-		static int Int(XmlElement root, string name) =>
+		static int? Int(XmlElement root, string name) =>
 			int.TryParse(Text(root, name), System.Globalization.NumberStyles.Integer,
-				System.Globalization.CultureInfo.InvariantCulture, out int value) ? value : 0;
+				System.Globalization.CultureInfo.InvariantCulture, out int value) ? value : null;
 
-		static float Float(XmlElement root, string name)
+		static float? Float(XmlElement root, string name)
 		{
 			string? text = Text(root, name);
 			if (text is null)
 			{
-				return 0f;
+				return null;
 			}
 
 			// "%f %X": the hex word is the exact value; the decimal is a rounded courtesy.
@@ -197,7 +221,7 @@ public static class Engine_SaveHero
 			}
 
 			return float.TryParse(text, System.Globalization.NumberStyles.Float,
-				System.Globalization.CultureInfo.InvariantCulture, out float value) ? value : 0f;
+				System.Globalization.CultureInfo.InvariantCulture, out float value) ? value : null;
 		}
 	}
 
@@ -325,6 +349,12 @@ public static class Engine_SaveHero
 		{
 			hero.Melee = weapons.Child("LastMeleeWeaponID")?.Text is uint m ? m : 0u;
 			hero.Ranged = weapons.Child("LastRangedWeaponID")?.Text is uint g ? g : 0u;
+			hero.Carried = CarriedWeapons(weapons, entities);
+		}
+
+		if (byHash.TryGetValue(Fnv1("MoneyComponent"), out SaveNode? purse))
+		{
+			hero.Money = purse.Child("MoneyAmount")?.Text switch { int i => i, uint u => unchecked((int)u), _ => hero.Money };
 		}
 
 		if (byHash.TryGetValue(Fnv1("StatsComponent"), out SaveNode? stats))
@@ -399,6 +429,45 @@ public static class Engine_SaveHero
 	/// `SniffingLevel`), skipping a co-op partner's dog (`RefiiPartnerDog`). Its `RecordID` is
 	/// the definition — the breed — in the same record-id space the inventory uses.
 	/// </summary>
+	/// <summary>
+	/// THE WEAPONS IN THE HERO'S HANDS AND SHEATHS, as the guest's weapon set states them in the save. Its
+	/// serializer (TU1 <c>sub_824A92F8</c>, the WeaponSetManager's save method) writes <c>LastMeleeWeaponID</c>
+	/// (+84), <c>LastRangedWeaponID</c> (+88), <c>SecondaryMeleeWeaponID</c>, <c>LastDisarmedWeaponID</c>,
+	/// <c>DualWielding</c>, then one <c>CarrySlotToWeapon</c> per entry of its slot→weapon map (+28): the
+	/// <c>CarrySlot</c> name and the weapon entity's UniqueID as <c>WeaponUID</c> (<c>sub_824B27B8</c>:
+	/// <c>UIDGameID</c>, <c>UIDEditorID</c>). The load reads the same entries back into the map it resolves
+	/// the held weapons from (the same function, its read arm). The Last*WeaponID fields are the weapon set's
+	/// own bookkeeping, not the hands: a save can name records there that its hero does not hold.
+	/// </summary>
+	public static List<(string Slot, uint Record)> CarriedWeapons(SaveNode weapons, SaveNode entities)
+	{
+		var records = new Dictionary<(uint, uint), uint>();
+		foreach (SaveNode entity in entities.All("Entity"))
+		{
+			if (entity.Child("UniqueID") is { } uid && uid.Child("UIDGameID")?.Text is uint game &&
+				uid.Child("UIDEditorID")?.Text is uint editor && entity.Child("RecordID")?.Text is uint record)
+			{
+				records[(game, editor)] = record;
+			}
+		}
+
+		var carried = new List<(string Slot, uint Record)>();
+		foreach (SaveNode entry in weapons.All("CarrySlotToWeapon"))
+		{
+			string slot = entry.Child("CarrySlot")?.Text as string ?? string.Empty;
+			uint record = 0u;
+			if (entry.Child("WeaponUID") is { } weapon && weapon.Child("UIDGameID")?.Text is uint game &&
+				weapon.Child("UIDEditorID")?.Text is uint editor)
+			{
+				record = records.GetValueOrDefault((game, editor));
+			}
+
+			carried.Add((slot, record));
+		}
+
+		return carried;
+	}
+
 	private static void ReadDog(SaveNode entities, Hero hero)
 	{
 		foreach (SaveNode entity in entities.All("Entity"))

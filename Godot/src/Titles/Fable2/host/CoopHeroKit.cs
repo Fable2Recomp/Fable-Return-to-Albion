@@ -65,8 +65,20 @@ public static class CoopHeroKit
 		uint[]? DogWorn = null,
 		string? DogName = null,
 		Fable2Bridge.WornDye[]? WornDyes = null,
-		Fable2Bridge.Scar[]? Scars = null)
+		Fable2Bridge.Scar[]? Scars = null,
+		string? Title = null,
+		string[]? UnlockedTitles = null)
 	{
+		/// <summary>
+		/// The titles as the pump takes them (`CoopHeroTitle:2:&lt;worn&gt;|&lt;held&gt;,…`, GDB record names), or
+		/// null when the kit knows none. Only the machine that plays player two states it: the title is that
+		/// hero's own and no net message carries one.
+		/// </summary>
+		public string? TitleStatement =>
+			Title is { Length: > 0 } || UnlockedTitles is { Length: > 0 }
+				? (Title ?? string.Empty) + "|" + string.Join(",", UnlockedTitles ?? System.Array.Empty<string>())
+				: null;
+
 		/// <summary>The creature this hero's body is, in the guest's own naming.</summary>
 		public string Creature => Female ? "CreatureHeroFemale" : "CreatureHero";
 	}
@@ -76,6 +88,133 @@ public static class CoopHeroKit
 	/// it, or when the instance has no GDB view (a joiner on the front end).
 	/// </summary>
 	public static Func<uint, string>? RecordName { get; set; }
+
+	/// <summary>
+	/// GDB record id → the name the record was authored under (the database's first view that names it,
+	/// <c>GdbMulti.NameOf</c>), supplied by the shell. <see cref="RecordName"/> reads the TOP layer, and the
+	/// new-game carry aliases (Engine_NewGameInventory) shadow every named record with a copy named
+	/// <c>RefiiCarry_&lt;id&gt;</c> — the worn title came out as one of those.
+	/// </summary>
+	public static Func<uint, string>? AuthoredName { get; set; }
+
+	/// <summary>
+	/// A record name → the record it names (the database's FNV-1 name pair table, as the game's by-name
+	/// lookups ride it), 0 for none; supplied by the shell.
+	/// </summary>
+	public static Func<string, uint>? RecordOfName { get; set; }
+
+	/// <summary>The prefix the new-game carry aliases name their record copies with (Engine_NewGameInventory).</summary>
+	internal const string CarryAliasPrefix = "RefiiCarry_";
+
+	/// <summary>
+	/// THE NAME A RECORD IS GIVEN TO THE GUEST BY: its authored name, never the new-game carry alias that shadows
+	/// it in the top layer; the top layer's name only when nothing else names it. Every record this kit sends by
+	/// name goes through here (the dog's tricks; the worn title through <see cref="TitleName"/>); everything else
+	/// travels as a record id.
+	/// </summary>
+	internal static string GuestRecordName(uint record, Func<uint, string>? topName, Func<uint, string>? authoredName)
+	{
+		if (record == 0u)
+		{
+			return string.Empty;
+		}
+		string? authored = authoredName?.Invoke(record);
+		if (authored is { Length: > 0 } && !authored.StartsWith(CarryAliasPrefix, StringComparison.Ordinal))
+		{
+			return authored;
+		}
+		return topName?.Invoke(record) ?? authored ?? string.Empty;
+	}
+
+	/// <summary>
+	/// Every record's authored name from the database's name pairs (FNV-1(name) → record, the table the game's own
+	/// by-name lookups ride), first pair first, a carry alias never: the mounted globals.gdb.tu carries the carry
+	/// patch merged in (Engine_NewGameRuntime), so its record-name table names every shadowed record
+	/// <c>RefiiCarry_&lt;id&gt;</c> and <c>GdbMulti.NameOf</c> answered that, while the original name's pair still
+	/// stands (the game's scripts look records up by it).
+	/// </summary>
+	internal static Dictionary<uint, string> AuthoredNames(IEnumerable<(uint Alias, uint Target)> pairs, Func<uint, string?> text)
+	{
+		var names = new Dictionary<uint, string>();
+		foreach ((uint alias, uint target) in pairs)
+		{
+			if (names.ContainsKey(target) || text(alias) is not { Length: > 0 } name ||
+				name.StartsWith(CarryAliasPrefix, StringComparison.Ordinal))
+			{
+				continue;
+			}
+			names[target] = name;
+		}
+		return names;
+	}
+
+	/// <summary>
+	/// THE DOG'S TRICKS GO BY RECORD ID (<c>0x&lt;id&gt;</c>, X8). Neither the save (its dog's trick list holds
+	/// record ids) nor the mounted database names them: the carry patch is merged into globals.gdb.tu
+	/// (Engine_NewGameRuntime), so its record-name table calls every shadowed record <c>RefiiCarry_&lt;id&gt;</c>,
+	/// and the retail data keeps no other text for a record's name — so JG6/JG9's names were carry aliases on
+	/// every path (local player two from the host's own read of the save, the online joiner's posted kit). The
+	/// guest teaches a trick by its record (<c>Dog.UnlockTrickIfNecessary</c> compares the pair's hash,
+	/// `cmplw cr6,r8,r9` TU1 0x82811530), so the id is the trick; coop_dog_hooks.cpp Spawn teaches an id token
+	/// through the guest's own record handle (`sub_821DA348`).
+	/// </summary>
+	internal static string[] DogTrickTokens(IEnumerable<uint> ids)
+	{
+		var tokens = new List<string>();
+		foreach (uint id in ids)
+		{
+			if (id != 0u)
+			{
+				tokens.Add("0x" + id.ToString("X8", System.Globalization.CultureInfo.InvariantCulture));
+			}
+		}
+		return tokens.ToArray();
+	}
+
+	/// <summary>This instance's <see cref="GuestRecordName"/>.</summary>
+	private static string GuestName(uint record) => GuestRecordName(record, RecordName, AuthoredName);
+
+	/// <summary>
+	/// The worn title's record name as the pump gives it to the hero. `Lua_Stats_SetTitleRecord` (TU1
+	/// 0x824D8568 / disc 0x8249F6E0) takes a NAME and wears it only when that name is one of the hero's
+	/// unlocked titles (comp57 +0x68..+0x6C, compared as strings, `LHString_CBasicString_char_operator`), so
+	/// the held name that NAMES this record wins (its FNV-1 pair), then a held name equal to the authored or
+	/// the top layer's name; else the authored name, else the top layer's. Null for none.
+	/// </summary>
+	internal static string? TitleName(uint record, System.Collections.Generic.IReadOnlyList<string>? held,
+		Func<uint, string>? topName, Func<uint, string>? authoredName, Func<string, uint>? recordOf = null)
+	{
+		if (record == 0u)
+		{
+			return null;
+		}
+		if (held is not null && recordOf is not null)
+		{
+			foreach (string name in held)
+			{
+				if (name.Length != 0 && recordOf(name) == record)
+				{
+					return name;
+				}
+			}
+		}
+		string? authored = GuestRecordName(record, null, authoredName);
+		string? top = topName?.Invoke(record);
+		foreach (string? candidate in new[] { authored, top })
+		{
+			if (candidate is { Length: > 0 } && held is not null)
+			{
+				foreach (string name in held)
+				{
+					if (string.Equals(name, candidate, StringComparison.Ordinal))
+					{
+						return candidate;
+					}
+				}
+			}
+		}
+		return authored is { Length: > 0 } ? authored : top is { Length: > 0 } ? top : null;
+	}
 
 	/// <summary>
 	/// This instance's display name, off the node — independent of whether a hero was ever
@@ -104,11 +243,11 @@ public static class CoopHeroKit
 	/// Keep the standing kit's stats (money, experience, ranks, morality…) and take only what the
 	/// body shows and carries — outfit, weapons, inventory, looks. The joiner's copy of its own
 	/// hero is not the authority for its stats once the host's world owns it, and its money read
-	/// there came back as 32768. The weapons and the inventory ARE taken live: a change of sword
-	/// or coat on the joiner is stated here or nowhere, and the host's copy only ever re-equips
-	/// from this kit. An empty weapon slot is never taken — the joiner's own guest drops its
-	/// weapons on a client until the host's replicas are attached, and a kit sampled in that gap
-	/// would unarm player two on the host.
+	/// there came back as 32768. The inventory IS taken live: a change of coat on the joiner is
+	/// stated here or nowhere. THE WEAPONS ARE NOT: player two's weapon slots have one owner, the
+	/// host, which arms hero two from this kit's record; the joiner's live slots only ever show the
+	/// host's replicas, so reading them back would restate the host's own state as a pick and the
+	/// host would re-equip from it. The record changes by a pick alone (<see cref="SetLocalWeapon"/>).
 	/// </param>
 	public static void Sample(bool appearanceOnly = false)
 	{
@@ -149,28 +288,14 @@ public static class CoopHeroKit
 			}
 		}
 
-		// THE WEAPONS BY RECORD ID, off the two equipped slots.
+		// THE WEAPONS BY RECORD ID, off the two equipped slots — this instance's own hero, whose
+		// slots the guest owns. Not read for appearance (see the parameter note).
 		uint meleeId = 0u;
 		uint rangedId = 0u;
-		if (Fable2Bridge.HeroWeapons() is { } slots)
+		if (!appearanceOnly && Fable2Bridge.HeroWeapons() is { } slots)
 		{
 			meleeId = slots.Melee;
 			rangedId = slots.Ranged;
-
-			// A PENDING PICK OUTRANKS THE LIVE SLOT until the slot reports it: the live slot
-			// keeps the old weapon until the host's equip and the replica land, and a sample in
-			// that gap would restate the old record and undo the pick.
-			if (_pendingMelee != 0u)
-			{
-				if (meleeId == _pendingMelee) _pendingMelee = 0u;
-				else meleeId = _pendingMelee;
-			}
-
-			if (_pendingRanged != 0u)
-			{
-				if (rangedId == _pendingRanged) _pendingRanged = 0u;
-				else rangedId = _pendingRanged;
-			}
 		}
 
 		// THE WHOLE INVENTORY, as record id and count — the currency the giver keys on. A
@@ -207,6 +332,11 @@ public static class CoopHeroKit
 		// and only this instance's GDB view names them. Taken with the stats: once the joiner is
 		// in the host's world, the dog it reads is the host's.
 		HostBridge.HeroDerived derived = Fable2Bridge.GetHeroDerived();
+		string? liveTitle = derived.Known &&
+			uint.TryParse(derived.TitleTag, System.Globalization.NumberStyles.HexNumber,
+				System.Globalization.CultureInfo.InvariantCulture, out uint titleRecord) && titleRecord != 0u
+			? TitleName(titleRecord, before.UnlockedTitles, RecordName, AuthoredName, RecordOfName)
+			: null;
 		uint dogDefinition = 0u;
 		int dogSearching = 0, dogCombat = 0;
 		string[]? dogTricks = null;
@@ -226,16 +356,7 @@ public static class CoopHeroKit
 			dogName = derived.DogName;
 			dogSearching = derived.DogSearching;
 			dogCombat = derived.DogCombat;
-			var names = new List<string>();
-			foreach (uint id in derived.DogTrickIds ?? Array.Empty<uint>())
-			{
-				if (RecordName?.Invoke(id) is { Length: > 0 } trick)
-				{
-					names.Add(trick);
-				}
-			}
-
-			dogTricks = names.ToArray();
+			dogTricks = DogTrickTokens(derived.DogTrickIds ?? Array.Empty<uint>());
 		}
 
 		// An empty worn walk or inventory read on a standing hero is a read that missed (the
@@ -274,10 +395,9 @@ public static class CoopHeroKit
 			Fat: keep ? before.Fat : looks.Fat,
 			Height: keep ? before.Height : looks.Height,
 			Tan: keep ? before.Tan : looks.Tan,
-			// Appearance is the outfit, the weapons and the inventory; an empty slot keeps the
-			// record's weapon (see the parameter note).
-			MeleeId: keep && meleeId == 0u ? before.MeleeId : meleeId,
-			RangedId: keep && rangedId == 0u ? before.RangedId : rangedId,
+			// Appearance is the outfit and the inventory; the weapons stay the record's (a pick's).
+			MeleeId: appearanceOnly ? before.MeleeId : meleeId,
+			RangedId: appearanceOnly ? before.RangedId : rangedId,
 			DogDefinition: keep ? before.DogDefinition : dogDefinition,
 			DogSearching: keep ? before.DogSearching : dogSearching,
 			DogCombat: keep ? before.DogCombat : dogCombat,
@@ -288,7 +408,14 @@ public static class CoopHeroKit
 			// so the previous dyes stand exactly when the previous outfit does; an empty scar read
 			// on a standing hero is the same kind of miss (a scar is never restated away).
 			WornDyes: keep && worn.Count == 0 ? before.WornDyes : dyes,
-			Scars: keep && scars.Length == 0 && before.Scars is { Length: > 0 } ? before.Scars : scars);
+			Scars: keep && scars.Length == 0 && before.Scars is { Length: > 0 } ? before.Scars : scars,
+			// The worn title, live: the stats' title record (the pump's sample, `c57+92` as hex), by name. The
+			// held list is not sampled; a save's stands, else the worn one alone.
+			Title: keep ? before.Title : liveTitle,
+			UnlockedTitles: keep || liveTitle is null
+				? before.UnlockedTitles
+				: before.UnlockedTitles is { Length: > 0 } held && System.Array.IndexOf(held, liveTitle) >= 0 ? held
+				: new[] { liveTitle });
 	}
 
 	/// <summary>
@@ -321,8 +448,6 @@ public static class CoopHeroKit
 		}
 
 		_sampledSave = name;
-		_pendingMelee = 0u;
-		_pendingRanged = 0u;
 		if (KitFromSave(name, string.Empty) is not { } kit)
 		{
 			ChosenSaveRead = false;
@@ -385,6 +510,13 @@ public static class CoopHeroKit
 			Godot.GD.Print($"[coop-kit] chosen save '{name}': {filtered} entr{(filtered == 1 ? "y" : "ies")} of missing mods left out of the kit");
 		}
 
+		// THE PLAYER'S OWN PICK, kept beside their save (the pump's CoopKeepPickInSave: the per-player
+		// store `refii_player.txt`, `equip.melee` / `equip.ranged`). The main save's weapon set is player
+		// one's world's and is never written for player two, so without it a pick made in co-op would come
+		// back as the save's weapons. Taken only for a record the inventory holds.
+		(uint keptMelee, uint keptRanged) = KeptPick(directory!);
+		(uint melee, uint ranged) = StartingWeapons(hero, keptMelee, keptRanged, Engine_UiInventorySource.WeaponClassOf);
+
 		var kit = new Kit(
 			Known: true,
 			Female: hero.Female,
@@ -400,25 +532,126 @@ public static class CoopHeroKit
 			Experience: hero.Experience,
 			TotalExperience: hero.TotalExperience,
 			Face: hero.Face, Fat: hero.Fat, Height: hero.Height, Tan: hero.Tan,
-			MeleeId: hero.Melee, RangedId: hero.Ranged,
+			MeleeId: melee, RangedId: ranged,
 			// The save's own dog: its breed, levels, tricks (named through this instance's GDB
 			// view), collar and name.
 			DogDefinition: hero.DogRecord,
 			DogSearching: hero.DogSniffing,
 			DogCombat: hero.DogCombat,
-			DogTricks: hero.DogTricks.ConvertAll(id => RecordName?.Invoke(id) ?? string.Empty)
-				.FindAll(trick => trick.Length != 0).ToArray(),
+			DogTricks: DogTrickTokens(hero.DogTricks),
 			DogWorn: hero.DogWorn.ToArray(),
 			DogName: hero.DogName,
 			WornDyes: hero.WornDyes.ConvertAll(dye => new Fable2Bridge.WornDye(
 				dye.Record, SlotOf(dye.Primary), SlotOf(dye.Secondary))).ToArray(),
-			Scars: hero.Scars.ConvertAll(scar => new Fable2Bridge.Scar(scar.Area, scar.Record, scar.Permanent)).ToArray());
+			Scars: hero.Scars.ConvertAll(scar => new Fable2Bridge.Scar(scar.Area, scar.Record, scar.Permanent)).ToArray(),
+			// The save's titles (its stats' TitleRecordID and UnlockedTitleRecordName list), as a new game
+			// gives them (Engine_NewGameScript): the worn one by its record name.
+			Title: TitleName(hero.Title, hero.UnlockedTitles, RecordName, AuthoredName, RecordOfName),
+			UnlockedTitles: hero.UnlockedTitles.ToArray());
 
 		Godot.GD.Print($"[coop-kit] chosen save '{name}' read: {hero.Worn.Count} worn, " +
-			$"{hero.Inventory.Count} inventory record(s), melee '{Name(hero.Melee)}' (0x{hero.Melee:X8}), " +
-			$"ranged '{Name(hero.Ranged)}' (0x{hero.Ranged:X8}), " +
-			$"money {hero.Money}, renown {hero.Renown}, face 0x{hero.Face:X8}");
+			$"{hero.Inventory.Count} inventory record(s), melee '{Name(melee)}' (0x{melee:X8}" +
+			Source(melee, keptMelee, hero.Melee) + $"), ranged '{Name(ranged)}' (0x{ranged:X8}" +
+			Source(ranged, keptRanged, hero.Ranged) + "), " +
+			$"money {hero.Money}, renown {hero.Renown}, " +
+			(hero.Face == 0u ? "no character-creation face (the save's CharacterUID is 0)" : $"face 0x{hero.Face:X8}"));
 		return kit;
+	}
+
+	/// <summary>
+	/// The weapons kept for this save's hero by co-op play, from the per-player store beside the save
+	/// (<c>refii_player.txt</c>: <c>key=t:&lt;base64 text&gt;</c> or <c>key=&lt;number&gt;</c>; a hash is the text
+	/// <c>0x%08x</c>). 0 for none.
+	/// </summary>
+	public static (uint Melee, uint Ranged) KeptPick(string saveDirectory)
+	{
+		string path = System.IO.Path.Combine(saveDirectory, "refii_player.txt");
+		if (!System.IO.File.Exists(path))
+		{
+			return (0u, 0u);
+		}
+
+		uint melee = 0u, ranged = 0u;
+		foreach (string line in System.IO.File.ReadAllLines(path))
+		{
+			int equals = line.IndexOf('=');
+			if (equals <= 0 || line.StartsWith('#'))
+			{
+				continue;
+			}
+
+			string key = line[..equals];
+			if (key != "equip.melee" && key != "equip.ranged")
+			{
+				continue;
+			}
+
+			uint value = ParseKept(line[(equals + 1)..]);
+			if (key == "equip.melee") melee = value; else ranged = value;
+		}
+
+		return (melee, ranged);
+	}
+
+	/// <summary>Where a starting weapon came from, for the kit's line.</summary>
+	private static string Source(uint chosen, uint kept, uint last) =>
+		chosen == 0u ? ", none the hero owns" : chosen == kept ? ", the kept pick" : chosen != last ? ", carried in the save" : string.Empty;
+
+	/// <summary>
+	/// A saved hero's starting weapons, per class (1 melee, 2 ranged), in this order: the player's kept pick
+	/// (EQ5i's store); the weapon the save's weapon set holds in a carry slot (<see cref="Engine_SaveHero.Hero.Carried"/>,
+	/// what a solo load of that save puts in the hero's hands); the weapon set's Last*WeaponID. Each only when the
+	/// hero's inventory holds the record — a hero is never armed with a weapon it does not own. 0 for none.
+	/// <paramref name="weaponClass"/> classes a record (the guest's WeaponType test); a carried weapon it cannot
+	/// class is passed over.
+	/// </summary>
+	public static (uint Melee, uint Ranged) StartingWeapons(Engine_SaveHero.Hero hero, uint keptMelee, uint keptRanged,
+		Func<uint, int> weaponClass)
+	{
+		bool Holds(uint record) => record != 0u && hero.Inventory.Exists(entry => entry.Record == record);
+		uint Carried(int wanted)
+		{
+			foreach ((string _, uint record) in hero.Carried)
+			{
+				if (Holds(record) && weaponClass(record) == wanted)
+				{
+					return record;
+				}
+			}
+
+			return 0u;
+		}
+
+		uint Pick(uint kept, int wanted, uint last) =>
+			Holds(kept) ? kept : Carried(wanted) is uint carried and not 0u ? carried : Holds(last) ? last : 0u;
+		return (Pick(keptMelee, 1, hero.Melee), Pick(keptRanged, 2, hero.Ranged));
+	}
+
+	/// <summary>A stored value as a record hash: <c>t:</c> + base64 of "0x…" or decimal text, or a plain number.</summary>
+	public static uint ParseKept(string stored)
+	{
+		string text = stored;
+		if (stored.StartsWith("t:", StringComparison.Ordinal))
+		{
+			try
+			{
+				text = System.Text.Encoding.UTF8.GetString(System.Convert.FromBase64String(stored[2..]));
+			}
+			catch (FormatException)
+			{
+				return 0u;
+			}
+		}
+
+		text = text.Trim();
+		if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+		{
+			return uint.TryParse(text.AsSpan(2), System.Globalization.NumberStyles.HexNumber,
+				System.Globalization.CultureInfo.InvariantCulture, out uint hex) ? hex : 0u;
+		}
+
+		return double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
+			out double number) && number > 0 && number <= uint.MaxValue ? (uint)number : 0u;
 	}
 
 	/// <summary>A saved dye slot as the kit carries it.</summary>
@@ -427,7 +660,7 @@ public static class CoopHeroKit
 
 	/// <summary>A record's def name for a log line; empty without a GDB view.</summary>
 	private static string Name(uint record) =>
-		record != 0u && RecordName is { } resolve ? resolve(record) ?? string.Empty : string.Empty;
+		GuestName(record);
 
 	/// <summary>
 	/// REFII_MOD_HOST_HERO_KIND (core/refii_mod_events.h): an online joiner's weapon pick a native
@@ -481,30 +714,21 @@ public static class CoopHeroKit
 			return false;
 		}
 
-		if (weaponClass == 1)
-		{
-			_pendingMelee = record;
-			Local = Local with { MeleeId = record };
-		}
-		else
-		{
-			_pendingRanged = record;
-			Local = Local with { RangedId = record };
-		}
+		Local = weaponClass == 1 ? Local with { MeleeId = record } : Local with { RangedId = record };
 
 		Godot.GD.Print($"[coop-kit] local hero's {(weaponClass == 1 ? "melee" : "ranged")} weapon is " +
 			$"now 0x{record:X8} '{Name(record)}' — the host equips it from the record");
 		return true;
 	}
 
+	/// <summary>Drops everything learned from the peer — on a lost connection, so a later join starts clean.</summary>
+	public static void ForgetRemote() => Remote = default;
+
 	/// <summary>
-	/// A pick the live weapon slot has not reported yet. <see cref="Sample"/> keeps it over the
-	/// slot's record until the slot holds it, then drops it. 0 when nothing is pending.
+	/// Drops every piece of session state: the peer's kit, the chosen save and the kit read from
+	/// it, pending picks. A live capture of this instance's own hero survives — it belongs to
+	/// the player, not the session. The protocol's own state is <see cref="CoopHeroState.Reset"/>'s.
 	/// </summary>
-	private static uint _pendingMelee;
-
-	private static uint _pendingRanged;
-
 	public static void ResetSession()
 	{
 		Remote = default;
@@ -516,7 +740,5 @@ public static class CoopHeroKit
 		_sampledSave = string.Empty;
 		_sampledLocalTwo = string.Empty;
 		ChosenSaveRead = false;
-		_pendingMelee = 0u;
-		_pendingRanged = 0u;
 	}
 }

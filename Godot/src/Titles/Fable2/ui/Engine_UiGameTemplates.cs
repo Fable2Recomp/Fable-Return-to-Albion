@@ -32,6 +32,7 @@ public static class Engine_UiGameTemplates
         {
           "name": "Game",
           "tag": "GUI_SCREEN_OPTIONS_GAME",
+          "command": "OptionsPage:Game",
           "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
           "eventType": 70
         },
@@ -45,12 +46,13 @@ public static class Engine_UiGameTemplates
             {
               "name": "Video",
               "tag": "GUI_SCREEN_OPTIONS_GAMMA",
+              "command": "OptionsPage:Video",
               "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
               "eventType": 72
             },
             {
               "name": "DynamicSkyAndWeather",
-              "tag": "Dynamic Sky and Weather",
+              "tag": "REFII_F2_DYNAMIC_SKY",
               "command": "options:weather",
               "hostOnly": true,
               "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
@@ -60,7 +62,7 @@ public static class Engine_UiGameTemplates
         },
         {
           "name": "ModSettings",
-          "tag": "Mods",
+          "tag": "REFII_MODS",
           "source": "mod-settings",
           "hostOnly": true,
           "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
@@ -76,12 +78,13 @@ public static class Engine_UiGameTemplates
             {
               "name": "Controls",
               "tag": "GUI_SCREEN_OPTIONS_CONTROLS",
+              "command": "OptionsPage:Controls",
               "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
               "eventType": 71
             },
             {
               "name": "ControllerVibration",
-              "tag": "Controller Vibration",
+              "tag": "REFII_F2_VIBRATION_TITLE",
               "command": "options:vibration",
               "hostOnly": true,
               "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
@@ -89,7 +92,7 @@ public static class Engine_UiGameTemplates
             },
             {
               "name": "ControllerAndKeyboard",
-              "tag": "Controller and Keyboard",
+              "tag": "REFII_CONTROLS_TITLE",
               "command": "options:input",
               "hostOnly": true,
               "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
@@ -100,6 +103,7 @@ public static class Engine_UiGameTemplates
         {
           "name": "Audio",
           "tag": "GUI_SCREEN_OPTIONS_AUDIO",
+          "command": "OptionsPage:Audio",
           "icon": "Art\\GUI\\WheelIcons\\Abilities\\icon_logbook.tga",
           "eventType": 73
         }
@@ -181,17 +185,35 @@ public static class Engine_UiGameTemplates
     },
     "AugmentMenu": {
       "highlight": "",
-      "title": "GUI_SCREEN_TITLE_AUGMENT",
-      "source": "inventory:augment",
+      "title": "",
+      "source": "",
       "rowCommand": "",
-      "entries": []
-    },
-    "AugmentRemoveMenu": {
-      "highlight": "",
-      "title": "GUI_SCREEN_AUGMENT_REMOVAL_TITLE",
-      "source": "inventory:augmentremove",
-      "rowCommand": "",
-      "entries": []
+      "entries": [
+        {
+          "name": "Ranged",
+          "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_RANGED_WEAPONS",
+          "source": "items::Ranged",
+          "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
+          "eventType": 301,
+          "counted": false
+        },
+        {
+          "name": "Melee",
+          "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_MELEE_WEAPONS",
+          "source": "items::Melee",
+          "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
+          "eventType": 301,
+          "counted": false
+        },
+        {
+          "name": "Accessories",
+          "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_ACCESSORIES",
+          "source": "items::Accessories",
+          "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
+          "eventType": 301,
+          "counted": false
+        }
+      ]
     },
     "DyeMenu": {
       "highlight": "",
@@ -202,58 +224,66 @@ public static class Engine_UiGameTemplates
         {
           "name": "Hats",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_HATS",
-          "source": "inventory:dye:17",
+          "source": "items::Hats",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Coats",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_COATS",
-          "source": "inventory:dye:18",
+          "source": "items::Coats",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Shirts",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_SHIRTS",
-          "source": "inventory:dye:19",
+          "source": "items::Shirts",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Gloves",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_GLOVES",
-          "source": "inventory:dye:20",
+          "source": "items::Gloves",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Pants",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_PANTS",
-          "source": "inventory:dye:21",
+          "source": "items::Pants",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Shoes",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_SHOES",
-          "source": "inventory:dye:22",
+          "source": "items::Shoes",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Accessories",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_MASKS",
-          "source": "inventory:dye:23,24",
+          "source": "items::Accessories",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Dye Hero Hair",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_DYE_HERO_HAIR",
-          "source": "inventory:dye:9,10,11",
+          "source": "items::Dye Hero Hair",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         }
       ]
     },
@@ -301,7 +331,7 @@ public static class Engine_UiGameTemplates
         {
           "name": "Suits",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_SUITS",
-          "source": "inventory:wear:25",
+          "source": "items:wear:Suits",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
           "eventType": 301,
           "counted": false
@@ -309,68 +339,67 @@ public static class Engine_UiGameTemplates
         {
           "name": "Hats",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_HATS",
-          "source": "inventory:wear:17",
+          "source": "items:wear:Hats",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Coats",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_COATS",
-          "source": "inventory:wear:18",
+          "source": "items:wear:Coats",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Shirts",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_SHIRTS",
-          "source": "inventory:wear:19",
+          "source": "items:wear:Shirts",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Gloves",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_GLOVES",
-          "source": "inventory:wear:20",
+          "source": "items:wear:Gloves",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Pants",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_PANTS",
-          "source": "inventory:wear:21",
+          "source": "items:wear:Pants",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Shoes",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_SHOES",
-          "source": "inventory:wear:22",
+          "source": "items:wear:Shoes",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Accessories",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_MASKS",
-          "source": "inventory:wear:23,24",
+          "source": "items:wear:Accessories",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         }
       ]
     },
     "GiftGivingMenu": {
       "highlight": "",
       "title": "",
-      "source": "inventory:gift:",
+      "source": "items:gift:",
       "rowCommand": "",
-      "entries": [
-        {
-          "name": "Gold",
-          "tag": "GUI_SCREEN_GIFT_GOLD",
-          "when": "has-gold",
-          "icon": "Art\\GUI\\WheelIcons\\icon_gold_coin.tga",
-          "eventType": 7
-        }
-      ]
+      "entries": []
     },
     "ShopMenu": {
       "highlight": "",
@@ -431,41 +460,46 @@ public static class Engine_UiGameTemplates
         {
           "name": "Quests",
           "tag": "GUI_SCREEN_WORLD_MAP_QUESTS",
-          "source": "quests",
+          "source": "capture:Quests",
           "icon": "Art\\GUI\\WheelIcons\\icon_logbook.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Jobs",
           "tag": "GUI_SCREEN_WORLD_MAP_JOBS",
-          "source": "jobs",
+          "source": "capture:Jobs",
           "icon": "Art\\GUI\\WheelIcons\\icon_logbook.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Sales",
           "tag": "GUI_SCREEN_WORLD_MAP_SALES",
-          "source": "sales",
+          "source": "capture:Sales",
           "icon": "Art\\GUI\\WheelIcons\\icon_logbook.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Family",
           "tag": "GUI_SCREEN_WORLD_MAP_FAMILY",
-          "source": "family",
+          "source": "capture:Family",
           "icon": "Art\\GUI\\WheelIcons\\icon_logbook.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Regions",
           "tag": "GUI_SCREEN_WORLD_MAP_REGIONS",
-          "source": "regions",
+          "source": "capture:Regions",
           "icon": "Art\\GUI\\WheelIcons\\icon_logbook.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Properties",
-          "tag": "Properties",
+          "tag": "REFII_F2_MAP_PROPERTIES",
           "source": "properties",
           "icon": "Art\\GUI\\WheelIcons\\icon_logbook.tga",
           "eventType": 301
@@ -481,65 +515,74 @@ public static class Engine_UiGameTemplates
         {
           "name": "KeyItems",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_TOOLS",
-          "source": "inventory:use:2,9,10,11,12,13,14,26",
+          "source": "items:use:KeyItems",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Books",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_BOOKS",
-          "source": "inventory:use:16",
+          "source": "items:use:Books",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Food and Drink",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_FOOD",
-          "source": "inventory:use:5",
+          "source": "items:use:Food and Drink",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Potions",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_POTIONS",
-          "source": "inventory:use:6",
+          "source": "items:use:Potions",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Gifts",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_GIFTS",
-          "source": "inventory:use:3",
+          "source": "items:use:Gifts",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Trophies",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_TROPHIES",
-          "source": "inventory:use:4",
+          "source": "items:use:Trophies",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Augmentations",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_AUGMENTATIONS",
-          "source": "inventory:augmentselect:7",
+          "source": "items::Augmentations",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Dyes",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_DYES",
-          "source": "inventory:dyeselect:8",
+          "source": "items::Dyes",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Furniture",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_FURNITURE",
-          "source": "inventory:use:15",
+          "source": "items:use:Furniture",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         }
       ]
     },
@@ -552,66 +595,18 @@ public static class Engine_UiGameTemplates
         {
           "name": "Melee",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_MELEE_WEAPONS",
-          "source": "weapons:melee",
+          "source": "items:equip:Melee",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "Ranged",
           "tag": "GUI_SCREEN_INVENTORY_CATEGORIES_RANGED_WEAPONS",
-          "source": "weapons:ranged",
+          "source": "items:equip:Ranged",
           "icon": "Art\\GUI\\WheelIcons\\icon_world_map.tga",
-          "eventType": 301
-        }
-      ]
-    },
-    "RealEstateMenu": {
-      "highlight": "",
-      "title": "",
-      "source": "",
-      "rowCommand": "",
-      "entries": [
-        {
-          "name": "GUI_SCREEN_REAL_ESTATE_BUY",
-          "tag": "GUI_SCREEN_REAL_ESTATE_BUY",
-          "when": "estate.known,!estate.owned",
-          "eventType": 111
-        },
-        {
-          "name": "GUI_SCREEN_REAL_ESTATE_SELL",
-          "tag": "GUI_SCREEN_REAL_ESTATE_SELL",
-          "when": "estate.owned",
-          "eventType": 110
-        },
-        {
-          "name": "GUI_SCREEN_REAL_ESTATE_RENT_OUT",
-          "tag": "GUI_SCREEN_REAL_ESTATE_RENT_OUT",
-          "when": "estate.owned,estate.home,estate.vacant",
-          "eventType": 112
-        },
-        {
-          "name": "GUI_SCREEN_REAL_ESTATE_EVICT_TENNANT",
-          "tag": "GUI_SCREEN_REAL_ESTATE_EVICT_TENNANT",
-          "when": "estate.owned,estate.tenanted",
-          "eventType": 119
-        },
-        {
-          "name": "GUI_SCREEN_REAL_ESTATE_ADJUST_RENT",
-          "tag": "GUI_SCREEN_REAL_ESTATE_ADJUST_RENT",
-          "when": "estate.owned,estate.tenanted",
-          "eventType": 117
-        },
-        {
-          "name": "GUI_SCREEN_REAL_ESTATE_ADJUST_PROFITS",
-          "tag": "GUI_SCREEN_REAL_ESTATE_ADJUST_PROFITS",
-          "when": "estate.owned,estate.business",
-          "eventType": 118
-        },
-        {
-          "name": "GUI_SCREEN_REAL_ESTATE_SET_BUDGET",
-          "tag": "GUI_SCREEN_REAL_ESTATE_SET_BUDGET",
-          "when": "estate.owned,estate.home,estate.vacant",
-          "eventType": 115
+          "eventType": 301,
+          "counted": false
         }
       ]
     },
@@ -633,23 +628,23 @@ public static class Engine_UiGameTemplates
             },
             {
               "name": "SaveAndQuit",
-              "tag": "Save and Quit to Title",
+              "tag": "GUI_SCREEN_PAUSE_SAVE_AND_QUIT",
               "command": "PauseSaving:1"
             },
             {
               "name": "SaveAndQuitToDesktop",
-              "tag": "Save and Quit to Desktop",
+              "tag": "REFII_F2_SAVE_QUIT_DESKTOP",
               "command": "PauseQuit:1",
               "hostOnly": true
             },
             {
               "name": "QuitDontSave",
-              "tag": "Quit to Title and Don't Save",
+              "tag": "GUI_SCREEN_PAUSE_QUIT_DONT_SAVE",
               "command": "PauseSaving:2"
             },
             {
               "name": "QuitToDesktopDontSave",
-              "tag": "Quit to Desktop and Don't Save",
+              "tag": "REFII_F2_QUIT_DESKTOP_NO_SAVE",
               "command": "PauseQuit:2",
               "hostOnly": true
             }
@@ -667,7 +662,7 @@ public static class Engine_UiGameTemplates
           "name": "Map",
           "tag": "GUI_SCREEN_PAUSE_WORLD_MAP",
           "command": "PauseTab:2",
-          "when": "player-two",
+          "when": "player-two, player-two-hero",
           "hostOnly": true
         },
         {
@@ -697,7 +692,7 @@ public static class Engine_UiGameTemplates
           "name": "Items",
           "tag": "GUI_SCREEN_PAUSE_ITEMS",
           "command": "PauseTab:4",
-          "when": "player-two",
+          "when": "player-two, player-two-hero",
           "hostOnly": true
         },
         {
@@ -712,7 +707,7 @@ public static class Engine_UiGameTemplates
           "name": "Weapons",
           "tag": "GUI_SCREEN_PAUSE_WEAPONS",
           "command": "PauseTab:5",
-          "when": "player-two",
+          "when": "player-two, player-two-hero",
           "hostOnly": true
         },
         {
@@ -727,7 +722,7 @@ public static class Engine_UiGameTemplates
           "name": "Clothing",
           "tag": "GUI_SCREEN_PAUSE_CLOTHING",
           "command": "PauseTab:6",
-          "when": "player-two",
+          "when": "player-two, player-two-hero",
           "hostOnly": true
         },
         {
@@ -742,18 +737,18 @@ public static class Engine_UiGameTemplates
           "name": "Logbook",
           "tag": "GUI_SCREEN_PAUSE_LOGBOOK",
           "command": "PauseTab:7",
-          "when": "player-two",
+          "when": "player-two, player-two-hero",
           "hostOnly": true
         },
         {
           "name": "Achievements",
-          "tag": "Achievements",
+          "tag": "REFII_ACHIEVEMENTS",
           "command": "Screen:open:1013",
           "hostOnly": true
         },
         {
           "name": "Multiplayer",
-          "tag": "Multiplayer",
+          "tag": "REFII_MULTIPLAYER",
           "command": "Screen:open:1014",
           "hostOnly": true
         },
@@ -766,13 +761,13 @@ public static class Engine_UiGameTemplates
         },
         {
           "name": "Kick",
-          "tag": "Kick",
+          "tag": "GUI_NET_PAUSED_KICK_CLIENT",
           "when": "!player-two",
           "hostOnly": true,
           "children": [
             {
               "name": "KickConfirm",
-              "tag": "Kick the other Hero out of your game (they lose unsaved progress)",
+              "tag": "REFII_F2_KICK_CONFIRM",
               "command": "PauseCoop:kick",
               "hostOnly": true
             }
@@ -780,28 +775,10 @@ public static class Engine_UiGameTemplates
         },
         {
           "name": "HenchmanQuit",
-          "tag": "Leave or Quit",
+          "tag": "GUI_SCREEN_PAUSE_HENCHMAN_QUIT",
+          "command": "PauseHenchmanQuit",
           "when": "player-two",
-          "hostOnly": true,
-          "children": [
-            {
-              "name": "LeaveGame",
-              "tag": "Leave this co-op game (your Hero is saved)",
-              "command": "PauseCoop:leave",
-              "hostOnly": true
-            },
-            {
-              "name": "QuitDontSave",
-              "tag": "Quit to Title",
-              "command": "PauseSaving:2"
-            },
-            {
-              "name": "QuitToDesktopDontSave",
-              "tag": "Quit to Desktop",
-              "command": "PauseQuit:2",
-              "hostOnly": true
-            }
-          ]
+          "hostOnly": true
         }
       ]
     },
@@ -813,43 +790,43 @@ public static class Engine_UiGameTemplates
       "entries": [
         {
           "name": "Hosting",
-          "tag": "My game",
+          "tag": "REFII_F2_MP_MY_GAME",
           "source": "hosting",
           "hostOnly": true
         },
         {
           "name": "AddFriend",
-          "tag": "Add a friend (paste code)",
+          "tag": "REFII_F2_MP_ADD_FRIEND",
           "command": "Net:paste",
           "hostOnly": true
         },
         {
           "name": "MyCode",
-          "tag": "My friend code",
+          "tag": "REFII_F2_MP_MY_CODE",
           "command": "Net:code",
           "hostOnly": true
         },
         {
           "name": "Friends",
-          "tag": "Friends",
+          "tag": "REFII_MP_FRIENDS",
           "source": "friends",
           "hostOnly": true
         },
         {
           "name": "Friend Requests",
-          "tag": "Friend Requests",
+          "tag": "REFII_MP_FRIEND_REQUESTS",
           "source": "requests",
           "hostOnly": true
         },
         {
           "name": "Invitations",
-          "tag": "Invitations",
+          "tag": "REFII_MP_INVITATIONS",
           "source": "invites",
           "hostOnly": true
         },
         {
           "name": "Games",
-          "tag": "Games",
+          "tag": "REFII_MP_GAMES",
           "source": "games",
           "hostOnly": true
         }
@@ -857,7 +834,7 @@ public static class Engine_UiGameTemplates
     },
     "mods-root": {
       "highlight": "",
-      "title": "Active Mods",
+      "title": "REFII_ACTIVE_MODS",
       "source": "mods",
       "rowCommand": "",
       "entries": []
@@ -870,13 +847,13 @@ public static class Engine_UiGameTemplates
       "entries": [
         {
           "name": "Continue",
-          "tag": "Continue",
+          "tag": "REFII_CONTINUE",
           "command": "HostBox:accept",
           "hostOnly": true
         },
         {
           "name": "Back",
-          "tag": "Back",
+          "tag": "REFII_BACK",
           "command": "HostBox:cancel",
           "hostOnly": true
         }
@@ -890,7 +867,7 @@ public static class Engine_UiGameTemplates
       "entries": [
         {
           "name": "Achievements",
-          "tag": "Achievements",
+          "tag": "REFII_ACHIEVEMENTS",
           "hostOnly": true,
           "eventType": 150
         }
@@ -918,7 +895,7 @@ public static class Engine_UiGameTemplates
           "children": [
             {
               "name": "Mods",
-              "tag": "Active Mods",
+              "tag": "REFII_ACTIVE_MODS",
               "command": "Net:mods",
               "hostOnly": true
             }
@@ -926,7 +903,7 @@ public static class Engine_UiGameTemplates
         },
         {
           "name": "Multiplayer",
-          "tag": "Multiplayer",
+          "tag": "REFII_MULTIPLAYER",
           "command": "Net:book",
           "hostOnly": true
         },
@@ -950,7 +927,7 @@ public static class Engine_UiGameTemplates
         },
         {
           "name": "QuitToDesktop",
-          "tag": "Quit to Desktop",
+          "tag": "REFII_QUIT_TO_DESKTOP",
           "command": "QuitToDesktop",
           "hostOnly": true
         }
@@ -1230,10 +1207,10 @@ public static class Engine_UiGameTemplates
       "ownsList": true,
       "restFromFile": true,
       "purse": true,
-      "commitsByHighlight": true,
+      "rowAction": "Decoration:mount:{id}",
       "previewAnchor": "Foreground.Book.Pages.Page1.Contents.ModelHider.model_proxy.model",
       "provider": "item-book",
-      "flipAction": "screen:unlearn",
+      "flipAction": "Decoration:takedown",
       "scrollContent": "Foreground.Book.Pages.Page2.Contents.ItemDescription",
       "scrollMask": "Mask",
       "scrollBar": "Foreground.Book.Pages.Page2.Contents.Scrollbar",
@@ -1301,6 +1278,10 @@ public static class Engine_UiGameTemplates
       "wideRight": [
         "Foreground.Book",
         "Foreground.Mask"
+      ],
+      "pageSpan": [
+        50,
+        387
       ],
       "statFields": [
         {
@@ -1692,9 +1673,6 @@ public static class Engine_UiGameTemplates
       "ownsList": true,
       "restFromFile": true,
       "purse": true,
-      "commitsByHighlight": true,
-      "pageElement": "Foreground.ExpandableMenu",
-      "pageSlide": 2,
       "provider": "options",
       "fadesBottomEnd": false,
       "presentation": "optionsscreen",
@@ -1735,6 +1713,7 @@ public static class Engine_UiGameTemplates
       "ownsList": true,
       "restFromFile": true,
       "purse": true,
+      "rowAction": "Crime:choice",
       "provider": "crime",
       "scrollContent": "Foreground.Book.Pages.Page1.Contents.Text|Foreground.Book.Pages.Page2.Contents.Text|Foreground.Book.Pages.Page3.Contents.Text",
       "scrollMask": "Mask|Mask|Mask",
@@ -1900,6 +1879,7 @@ public static class Engine_UiGameTemplates
       "ownsList": true,
       "restFromFile": true,
       "purse": true,
+      "rowAction": "RealEstate:event",
       "provider": "realestate",
       "scrollContent": "Foreground.Book.Pages.Page1.Group|Foreground.Book.Pages.Page2.Contents.Group",
       "scrollMask": "Mask|Mask",
@@ -2048,9 +2028,9 @@ public static class Engine_UiGameTemplates
     "10": {
       "name": "query",
       "restFromFile": true,
-      "provider": "querycard",
       "ownsRevealedInput": true,
-      "revealedBack": "screen:back",
+      "revealedBack": "Query:close",
+      "xAction": "Query:rename",
       "presentation": "queryscreen",
       "chrome": [
         "elements"
@@ -2088,11 +2068,15 @@ public static class Engine_UiGameTemplates
         "logo",
         "White",
         "PressStart",
-        "Legal"
+        "Legal",
+        "Component",
+        "Component2",
+        "Component3"
       ],
       "ownedElsewhere": [
         "dialog"
-      ]
+      ],
+      "glints": "intensity"
     },
     "1012": {
       "name": "backdrop",
@@ -2129,6 +2113,10 @@ public static class Engine_UiGameTemplates
       "wideRight": [
         "Foreground.Book",
         "Foreground.Mask"
+      ],
+      "pageSpan": [
+        50,
+        387
       ]
     },
     "1015": {
@@ -2154,6 +2142,10 @@ public static class Engine_UiGameTemplates
       "wideRight": [
         "Foreground.Book",
         "Foreground.Mask"
+      ],
+      "pageSpan": [
+        50,
+        387
       ]
     },
     "1016": {
@@ -2179,6 +2171,10 @@ public static class Engine_UiGameTemplates
       "wideRight": [
         "Foreground.Book",
         "Foreground.Mask"
+      ],
+      "pageSpan": [
+        50,
+        387
       ]
     },
     "1013": {
@@ -2205,6 +2201,10 @@ public static class Engine_UiGameTemplates
       "wideRight": [
         "Foreground.Book",
         "Foreground.Mask"
+      ],
+      "pageSpan": [
+        50,
+        387
       ]
     },
     "8": {

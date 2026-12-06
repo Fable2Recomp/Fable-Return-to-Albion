@@ -44,6 +44,9 @@ public partial class Fable3Splash : Control
 
 	/// <summary>Whether the "press START" splash is up: the keyboard's Enter, Space and Esc press START on it (<see cref="Fable3Input"/>).</summary>
 	public static bool Showing { get; private set; }
+
+	/// <summary>The splash state the guest last stated (1 fade in, 2 pulsing, 3 held), -1 before any.</summary>
+	public static int StatedState { get; private set; } = -1;
 	private bool _closed = true;
 	private bool _wideScreen = true;
 	private float _backBufferWidth = Width;
@@ -106,6 +109,7 @@ public partial class Fable3Splash : Control
 		_closed = closed;
 		bool shown = !_closed && _state >= 1;
 		Showing = shown;
+		StatedState = _state;
 		if (shown && !_loaded)
 		{
 			Load();
