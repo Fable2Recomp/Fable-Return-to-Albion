@@ -37,6 +37,4 @@ bool CompileSourceToGuestChunk(std::string_view source,
 OracleResult VerifySourceAgainstChunk(const std::vector<unsigned char>& original,
                                       std::string_view source);
 
-const char* DescribeOracleStatus(OracleStatus status);
-
 }  // namespace refii::luadec

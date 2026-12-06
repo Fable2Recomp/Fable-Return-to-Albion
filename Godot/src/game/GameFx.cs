@@ -204,8 +204,6 @@ public partial class GameFx : Node3D
 
     public int NodesRead { get; private set; }
     public int DrawnCount => _trackedByUid.Count;
-    public int SpawnsWaiting => 0;
-    public long SpawnsDeferred => 0;
 
     public static long StatedPlacements;
     public static long WalkedPlacements;
@@ -455,7 +453,7 @@ public partial class GameFx : Node3D
             _peakLive = _trackedByUid.Count;
         }
 
-        if (!_draw || _trackedByUid.Count == 0)
+        if (!_draw || _trackedByUid.Count == 0 || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
         {
             Report();
             return;
@@ -1465,5 +1463,5 @@ public partial class GameFx : Node3D
 
     public static Transform3D UnrotatedAt(Vector3 guestPosition) => new(GuestIdentity, ToGodot(guestPosition));
     public static Vector3 GuestToGodot(Vector3 guest) => ToGodot(guest);
-    private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

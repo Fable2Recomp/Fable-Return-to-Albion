@@ -89,6 +89,13 @@ public static class Engine_FxRecipePieces
 	private static readonly Dictionary<string, Texture2D?> _textures = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, ArrayMesh?> _meshes = new(StringComparer.OrdinalIgnoreCase);
 
+	/// <summary>Drops cached recipe textures and meshes on region unload without disposing borrowed resources.</summary>
+	public static void Clear()
+	{
+		_textures.Clear();
+		_meshes.Clear();
+	}
+
 	/// <summary>A bank effect texture by leaf name (<c>fxt_flames_double_03</c>), cached; null when missing.</summary>
 	public static Texture2D? LoadTexture(string leaf)
 	{

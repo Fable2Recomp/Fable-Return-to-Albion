@@ -240,6 +240,14 @@ public static class Engine_ClassicTransfer
                 Apply(node);
             }
         }
+        Retrying.Clear();
+    }
+
+    /// <summary>Drops pending/retrying transfer material queues on region unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        Pending.Clear();
+        Retrying.Clear();
     }
 
     private static readonly StringName TreeAmbientName = "xr_tree_ambient";

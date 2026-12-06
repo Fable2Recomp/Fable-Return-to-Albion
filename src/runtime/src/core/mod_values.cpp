@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -20,6 +21,13 @@
 #include <vector>
 
 namespace {
+
+// C++20 transparent hash/eq so string_view lookups in published/settings allocate zero std::string.
+struct TransparentStringHash {
+  using is_transparent = void;
+  size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+  size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+};
 
 // A key is "<mod>.<name>". Bounded so a hook passing a garbage length cannot make the host copy
 // megabytes on the guest thread.
@@ -33,8 +41,8 @@ struct InputEdge {
 
 struct ModValueTables {
   std::mutex mutex;
-  std::unordered_map<std::string, float> published;
-  std::unordered_map<std::string, float> settings;
+  std::unordered_map<std::string, float, TransparentStringHash, std::equal_to<>> published;
+  std::unordered_map<std::string, float, TransparentStringHash, std::equal_to<>> settings;
   // Events for the host, oldest first; bounded so a host that stops draining (a paused editor)
   // costs a fixed amount of memory and sees the newest events when it resumes.
   std::deque<std::pair<int32_t, std::string>> events;
@@ -93,14 +101,19 @@ extern "C" void refii_bridge_mod_publish_f32(const char* key, size_t key_length,
   if (!ValidKey(key, key_length)) {
     return;
   }
+  const std::string_view key_sv(key, key_length);
   bool changed = false;
   {
     ModValueTables& tables = Tables();
     std::lock_guard lock(tables.mutex);
-    auto [at, added] = tables.published.try_emplace(std::string(key, key_length), value);
-    // Bitwise, so a NaN restated is no change and +0 / -0 are.
-    changed = added || std::memcmp(&at->second, &value, sizeof(value)) != 0;
-    at->second = value;
+    auto found = tables.published.find(key_sv);
+    if (found != tables.published.end()) {
+      changed = std::memcmp(&found->second, &value, sizeof(value)) != 0;
+      found->second = value;
+    } else {
+      tables.published.emplace(std::string(key_sv), value);
+      changed = true;
+    }
   }
   // THE CHANGE, for the host's value_changed: posted after the lock (the post takes it).
   if (changed && HostListening()) {
@@ -121,7 +134,7 @@ extern "C" int32_t refii_bridge_mod_value_f32(const char* key, size_t key_length
   }
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
-  auto found = tables.published.find(std::string(key, key_length));
+  auto found = tables.published.find(std::string_view(key, key_length));
   if (found == tables.published.end()) {
     return 0;
   }
@@ -167,7 +180,13 @@ extern "C" void refii_bridge_mod_set_setting_f32(const char* key, size_t key_len
   }
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
-  tables.settings[std::string(key, key_length)] = value;
+  const std::string_view key_sv(key, key_length);
+  auto found = tables.settings.find(key_sv);
+  if (found != tables.settings.end()) {
+    found->second = value;
+  } else {
+    tables.settings.emplace(std::string(key_sv), value);
+  }
 }
 
 extern "C" float refii_bridge_mod_setting_f32(const char* key, size_t key_length, float fallback) {
@@ -176,7 +195,7 @@ extern "C" float refii_bridge_mod_setting_f32(const char* key, size_t key_length
   }
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
-  auto found = tables.settings.find(std::string(key, key_length));
+  auto found = tables.settings.find(std::string_view(key, key_length));
   return found == tables.settings.end() ? fallback : found->second;
 }
 

@@ -102,6 +102,7 @@ public sealed class Fable2Input : GameTitleInput
 
 	public override void HoldUntilReleased()
 	{
+		base.HoldUntilReleased();
 		for (int pad = 0; pad < MaxControllers; pad++)
 		{
 			_heldAcrossUnmask[pad] = uint.MaxValue;
@@ -343,7 +344,7 @@ public sealed class Fable2Input : GameTitleInput
 	/// too. Fails open.</summary>
 	private static bool MaskPauseQueryInput =>
 		ModalBoxOwnsInput &&
-		(DisplayMessageBoxUp || HostBridge.GetDisplayBox() is not null ||
+		(DisplayMessageBoxUp || Fable2Bridge.GetDisplayBox() is not null ||
 			HostBridge.GetPauseState() is { ModalUp: true } ||
 			Refii.Ui.Engine_UiHostBoxes.Question is not null ||
 			Refii.Ui.Engine_UiHostBoxes.Notice is not null);

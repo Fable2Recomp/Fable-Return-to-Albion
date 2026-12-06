@@ -243,7 +243,10 @@ public class ModTextTests
 			.Contains("int32_t refii_bridge_mod_text(const char* text, size_t length, char* out, uint32_t capacity);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(Read("src", "hostcore", "src", "host_exports.cpp")
 			.Contains("REFII_HOST_ABI_EXPORT void RefiiHostSetModTextLookup(refii::mods::HostModTextFn lookup)", StringComparison.Ordinal)).IsTrue();
-		AssertThat(Read("Godot", "src", "host", "HostBridge.cs")
+		string hostBridge = string.Concat(Directory.EnumerateFiles(
+			Path.Combine(repo, "Godot", "src", "host"),
+			"HostBridge*.cs").Select(File.ReadAllText));
+		AssertThat(hostBridge
 			.Contains("private static extern void RefiiHostSetModTextLookup(IntPtr lookup);", StringComparison.Ordinal)).IsTrue();
 
 		// Installed wherever the guest's asset reader is, desktop and Android.

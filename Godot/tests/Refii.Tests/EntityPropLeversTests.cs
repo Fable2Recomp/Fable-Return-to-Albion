@@ -39,8 +39,7 @@ public sealed class EntityPropLeversTests
     {
         (bool enabled, _, int minInstances) = Engine_EntityPropLevers.Batching(
             Engine_EntityPropLevers.Auto, leanModern: false, cellMetres: 16f,
-            occlusionEnabled: true, forwardPlus: true, retiredByP4A: Engine_StaticWorldRegistry.ShouldRetireEntityBatches);
-        AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
+            occlusionEnabled: true, forwardPlus: true, retiredByP4A: true);
         AssertThat(enabled).IsFalse();
         AssertThat(minInstances).IsEqual(1);
     }
@@ -155,7 +154,7 @@ public sealed class EntityPropLeversTests
         string window = FileText("Godot/src/game/GameWindow.cs");
         AssertThat(window).Contains("Refii.Entities.Engine_EntityPropLevers.Tick();");
 
-        string feed = FileText("Godot/src/game/GameEntities.cs");
+        string feed = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
         AssertThat(feed).NotContains("Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(node,");
         AssertThat(feed).Contains("Refii.Level.Engine_PropStreamer.ApplyVisibilityRange(intNode, intMesh);");
     }

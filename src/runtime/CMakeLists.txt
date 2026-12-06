@@ -132,6 +132,7 @@ set(REFII_RUNTIME_INCLUDE_DIRS
 if(NOT CMAKE_CROSSCOMPILING)
     add_executable(refii_p0_runtime_test
         ${REFII_RUNTIME_ROOT}/tests/p0_runtime_test.cpp
+        ${REFII_RUNTIME_ROOT}/../payload/src/core/mod_bus.cpp
         ${REFII_RUNTIME_ROOT}/../hostcore/src/anim_batch_cache.cpp)
     target_include_directories(refii_p0_runtime_test PRIVATE
         ${REFII_RUNTIME_ROOT}/../hostcore/include)

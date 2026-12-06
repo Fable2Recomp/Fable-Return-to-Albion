@@ -230,8 +230,6 @@ public partial class GameWindow : Node
 			}
 		};
 		Engine_RefiiConfig.OnConfigChanged += _onConfigChanged;
-		_onAfterGuestFrameSampled = KickEntityWalkAtFrameStart;
-		Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled += _onAfterGuestFrameSampled;
 
 		// Godot renders this window; the guest never draws into it.
 		IGamePlatformHost? platform = PlatformHost;
@@ -534,7 +532,7 @@ public partial class GameWindow : Node
 			{
 				AttachTitleUi();
 			}
-			if (_world is null && HostBridge.IsInGame)
+			if (_world is null && GetCachedInGame())
 			{
 				AddChild(_world = new GameWorld { Name = "GameWorld" });
 			}
@@ -558,7 +556,7 @@ public partial class GameWindow : Node
 		bool canPressA = false;
 		bool found = useStartup && HostBridge.TryGetFrontEnd(
 			out screen, out _, out canPressA, out _, out _, out _);
-		bool guiUp = HostBridge.FrontEndGuiIsUp;
+		bool guiUp = GetCachedFrontEndGuiUp();
 
 		if (_ui.IsRevealed)
 		{
@@ -633,6 +631,33 @@ public partial class GameWindow : Node
 			: $"[game-shot] could not write {path}");
 	}
 
+	private uint _cachedSessionFlagsFrame;
+	private bool _cachedInGame;
+	private bool _cachedFrontEndGuiUp;
+
+	private void RefreshSessionFlagsIfNeeded()
+	{
+		uint frame = Refii.Core.Engine_GuestFrame.Frame;
+		if (frame == 0u || frame != _cachedSessionFlagsFrame)
+		{
+			_cachedInGame = HostBridge.IsInGame;
+			_cachedFrontEndGuiUp = HostBridge.FrontEndGuiIsUp;
+			_cachedSessionFlagsFrame = frame;
+		}
+	}
+
+	private bool GetCachedInGame()
+	{
+		RefreshSessionFlagsIfNeeded();
+		return _cachedInGame;
+	}
+
+	private bool GetCachedFrontEndGuiUp()
+	{
+		RefreshSessionFlagsIfNeeded();
+		return _cachedFrontEndGuiUp;
+	}
+
 	private string? _shotDirectory;
 
 	private int _shotEvery = 600;
@@ -650,17 +675,16 @@ public partial class GameWindow : Node
 			return;
 		}
 
-		bool inGame = HostBridge.IsInGame;
+		bool inGame = GetCachedInGame();
 		if (inGame != _wasInGame)
 		{
 			_wasInGame = inGame;
+			_loadTraceSettled = false;
 			GD.Print($"[guest-game] byte_83496A5E={(inGame ? 1 : 0)} — the guest says it is " +
 				$"{(inGame ? "IN GAME" : "out of the game")}");
 		}
 
-		// Not gated on the in-game flag: it is set at 0x82311648, after the level change is
-		// queued at 0x823115D0, so gating on it would hide the fence during the wait.
-		if (HostBridge.GetRenderFence() is not { } fence)
+		if (_loadTraceSettled)
 		{
 			return;
 		}
@@ -671,13 +695,22 @@ public partial class GameWindow : Node
 			return;
 		}
 
+		// Not gated on the in-game flag: it is set at 0x82311648, after the level change is
+		// queued at 0x823115D0, so gating on it would hide the fence during the wait.
+		if (HostBridge.GetRenderFence() is not { } fence)
+		{
+			return;
+		}
+
 		// Change-gated on a signature that quantises the values which legitimately jitter
 		// (the fence's submitted counter), so only a real state change re-reports.
-		string loadingKey = HostBridge.GetLoadingScreen() is { } ls
+		var loading = HostBridge.GetLoadingScreen();
+		string loadingKey = loading is { } ls
 			? $"{ls.Manager:X8}/{ls.Screen:X8}/{ls.Fade:F1}/{ls.Requested}/{ls.Done}"
 			: "none";
+		var streams = HostBridge.GetSceneStreams();
 		string ringKey = string.Empty;
-		foreach (HostBridge.SceneStream s in HostBridge.GetSceneStreams())
+		foreach (HostBridge.SceneStream s in streams)
 		{
 			ringKey += $"{s.WriteCursor:X}:{s.ReaderConsumed:X};";
 		}
@@ -688,6 +721,10 @@ public partial class GameWindow : Node
 		// not re-log every 60 frames.
 		HostBridge.GameLoopPacer pacer = HostBridge.GetGameLoopPacer();
 		bool steadyInGame = inGame && !fence.BlocksLevelLoad && !fence.Busy && loadingKey == "none";
+		if (steadyInGame && (!pacer.Known || !pacer.WorldGate || pacer.GuiRegisteredPlayers > 0) && HostBridge.WorldIsReady())
+		{
+			_loadTraceSettled = true;
+		}
 		string fenceProgress = steadyInGame ? "steady" : $"{fence.Submitted:F1}";
 		string simProgress = steadyInGame ? "steady" : $"{(int)pacer.SimTime}";
 		string signature = $"{fence.Busy}/{fence.BlocksLevelLoad}/{fenceProgress}|{loadingKey}|{ringKey}|" +
@@ -709,21 +746,21 @@ public partial class GameWindow : Node
 
 		// The loading screen's take-down handshake: the game thread's one unbounded wait sits
 		// on this, and only the render thread's fade tick releases it.
-		if (HostBridge.GetLoadingScreen() is { } loading)
+		if (loading is { } lsValue)
 		{
 			// `obj != 0` only means a loading screen is wanted; the art names which one.
 			string art = HostBridge.GetLoadingScreenArt() is { } picked
 				? $" type={picked.Type} art='{picked.Name}' body=0x{picked.Body:X8}"
 				: " art=UNREADABLE";
 
-			GD.Print($"[guest-loadscreen] mgr=0x{loading.Manager:X8} obj=0x{loading.Screen:X8} " +
-				$"fade={loading.Fade} requested={loading.Requested} done={loading.Done}" +
+			GD.Print($"[guest-loadscreen] mgr=0x{lsValue.Manager:X8} obj=0x{lsValue.Screen:X8} " +
+				$"fade={lsValue.Fade} requested={lsValue.Requested} done={lsValue.Done}" +
 				$"{art} worldReady={HostBridge.WorldIsReady()}");
 		}
 
 		// `WouldBlock` is sub_8222ABE0's own condition for the 4-byte reserve it makes twice
 		// per message.
-		foreach (HostBridge.SceneStream stream in HostBridge.GetSceneStreams())
+		foreach (HostBridge.SceneStream stream in streams)
 		{
 			GD.Print($"[guest-ring] obj=0x{stream.Object:X8} cap=0x{stream.Capacity:X} " +
 				$"write=0x{stream.WriteCursor:X} consumed=0x{stream.WriteConsumed:X} " +
@@ -772,6 +809,7 @@ public partial class GameWindow : Node
 	}
 
 	private bool _wasInGame;
+	private bool _loadTraceSettled;
 	private int _fenceTicks;
 	private string _lastLoadTrace = string.Empty;
 
@@ -899,11 +937,6 @@ public partial class GameWindow : Node
 	private GameWindowSettings _windowSettings;
 	private System.Action? _onRootSizeChanged;
 	private System.Action<string, string>? _onConfigChanged;
-	private System.Action? _onAfterGuestFrameSampled;
-
-	private static void KickEntityWalkAtFrameStart()
-	{
-	}
 
 	/// <summary>
 	/// Resolves the desired <see cref="DisplayServer.VSyncMode"/> from <paramref name="settings"/>
@@ -1147,11 +1180,6 @@ public partial class GameWindow : Node
 
 	public override void _ExitTree()
 	{
-		if (_onAfterGuestFrameSampled is not null)
-		{
-			Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled -= _onAfterGuestFrameSampled;
-			_onAfterGuestFrameSampled = null;
-		}
 		if (_onConfigChanged is not null)
 		{
 			Engine_RefiiConfig.OnConfigChanged -= _onConfigChanged;

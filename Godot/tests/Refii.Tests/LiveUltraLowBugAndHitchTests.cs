@@ -63,7 +63,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(terrainBody).Contains("instance uniform int terrain_active_material_mask");
         AssertThat(terrainBody).Contains("#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)");
 
-        string skyNode = ReadGodotFile("src/Engine/level/environment/Engine_SkyEnvironmentNode.cs");
+        string skyNode = RepoSourceHelper.ReadGodotPartials("src/Engine/level/environment", "Engine_SkyEnvironmentNode");
         AssertThat(skyNode).Contains("Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;");
         AssertThat(skyNode).Contains("Engine_RefiiConfig.OnConfigChanged -= OnConfigChanged;");
         AssertThat(skyNode).Contains("Engine_ShaderSpecialisation.EnableDebugViews();");
@@ -372,7 +372,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void LevelLightsAndGameWindowFilterOnConfigChangedByKey()
     {
-        string levelLights = ReadGodotFile("src/Engine/Lighting/Engine_LevelLights.cs");
+        string levelLights = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_LevelLights");
         AssertThat(levelLights).Contains("RelevantConfigKeys.Contains(key)");
         AssertThat(levelLights).NotContains("lighting_debug_view");
 
@@ -478,7 +478,11 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(true, false)).IsTrue();
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(false, true)).IsTrue();
 
-        AssertThat(Refii.Entities.Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
+        (bool enabled, _, int minInstances) = Engine_EntityPropLevers.Batching(
+            Engine_EntityPropLevers.Auto, leanModern: false, cellMetres: 16f,
+            occlusionEnabled: true, forwardPlus: true, retiredByP4A: true);
+        AssertThat(enabled).IsFalse();
+        AssertThat(minInstances).IsEqual(1);
     }
 
     [TestCase]

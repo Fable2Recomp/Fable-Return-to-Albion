@@ -274,6 +274,9 @@ void RecordRefiiStartupVideoBufferedWrapper(uint8_t* base,
                                             uint32_t create_r5,
                                             uint32_t create_r6,
                                             bool repaired) {
+  if (!VfsTracingEnabled() && !LooseAssetOverrideTracingEnabled()) {
+    return;
+  }
   RefiiStartupVideoItemTrace* slot = nullptr;
   {
     std::lock_guard<std::mutex> lock(RefiiPostVideoHandoffTraceMutex());
@@ -362,6 +365,9 @@ void RecordRefiiStartupVideoBufferedWrapper(uint8_t* base,
 void RecordRefiiStartupVideoReadQueued(uint8_t* base,
                                        uint32_t stream_guest,
                                        uint32_t requested_bytes) {
+  if (!VfsTracingEnabled()) {
+    return;
+  }
   LooseStreamRecord record;
   if (!GetBikLooseStreamRecord(base, stream_guest, &record)) {
     return;
@@ -387,6 +393,9 @@ void RecordRefiiStartupVideoReadComplete(uint8_t* base,
                                          uint32_t stream_guest,
                                          uint32_t requested_bytes,
                                          uint32_t completed_bytes) {
+  if (!VfsTracingEnabled()) {
+    return;
+  }
   LooseStreamRecord record;
   if (!GetBikLooseStreamRecord(base, stream_guest, &record)) {
     return;
@@ -412,6 +421,9 @@ void RecordRefiiStartupVideoReadComplete(uint8_t* base,
 void RecordRefiiStartupVideoCursor(uint8_t* base,
                                    uint32_t object_guest,
                                    uint32_t stream_guest) {
+  if (!VfsTracingEnabled()) {
+    return;
+  }
   LooseStreamRecord record;
   if (!GetBikLooseStreamRecord(base, stream_guest, &record)) {
     return;

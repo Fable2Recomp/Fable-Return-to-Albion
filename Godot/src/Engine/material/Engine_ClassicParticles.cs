@@ -1219,7 +1219,7 @@ public partial class Engine_ClassicParticles : Node
     }
 
     /// <summary>Godot's axes to the guest's: (x, y, z) -> (-x, z, y).</summary>
-    private static Vector3 ToGuest(Vector3 v) => new(-v.X, v.Z, v.Y);
+    private static Vector3 ToGuest(Vector3 v) => Refii.Core.Engine_GuestCoords.GodotToGuest(v);
 
     /// <summary>A guest-world point in Godot's axes (the same map, its own inverse).</summary>
     private static Vector3 ToGuestBounds(float x, float y, float z) => new(-x, z, y);

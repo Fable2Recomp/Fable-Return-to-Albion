@@ -621,9 +621,6 @@ public partial class Engine_GameAssets : Node
 		Refii.Models.Engine_BnkMeshLoader.SetResolver(ReadAllBytes, ReadHead);
 		Refii.Models.Engine_BnkMeshLoader.SetExistsProbe(p => TryGetFile(p, out _));
 
-		// Read from the player's gamescripts bank, never transcribed into the repo.
-		Refii.Animations.Engine_LocomotionStates.SetResolver(ReadAllBytes);
-
 		if (!Engine.IsEditorHint() && !Refii.Core.Engine_AppRoot.IsTestHost)
 		{
 			Refii.Animations.Engine_AnimCatalog.BeginPrewarm();

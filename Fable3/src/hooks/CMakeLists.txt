@@ -8,7 +8,6 @@ set(REFIII_HOOK_SOURCES
     # States the payload's build (TU3 or disc) to refiii_vfs at load.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guest_build_stamp.cpp
     ${CMAKE_SOURCE_DIR}/Fable3/src/vfs/include/fable3_guest_build.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/boot_no_gpu.cpp
     # The Bink players' open, rect, close and the startup player's skip byte, stated for the
     # host's native playback (core/movie_state.h).
     ${CMAKE_CURRENT_SOURCE_DIR}/src/movie_player.cpp
@@ -62,13 +61,12 @@ set(REFIII_HOOK_SOURCES
     # Each character's appearance: the morph target lists and texture commands its draw virtual
     # hands the renderer, stated per entity.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/appearance_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/anim_cloth_hooks.cpp
     # Each particle group's and trail's stream as the particle system's own writers lay it into
     # the frame's vertex buffer, and the render object each group's message is posted to.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/classic_particle_hooks.cpp
     # The mouse's turn, handed whole to the active camera mode around the camera manager's update.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mouse_look.cpp
-    # The per-tick Lua GC slice, run against the real clock instead of the host-granted time base.
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/lua_gc_slice.cpp
     # Mods' Lua in the game VM: the composed chunks after the startup scripts, the Refii.* natives,
     # and the host's mod lanes (commands, input, tick, the Lua masks) on the VM's own thread.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mod_lua_hooks.cpp
@@ -84,10 +82,6 @@ set(REFIII_HOOK_SOURCES
     # The native (hard) mod C API of core/refii_mod.h and core/refii_mod_events.h, answered on Fable 3:
     # the exported seams, the game VM's Refii.* helpers, and the typed events over the text bus.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mod_api.cpp
-    # The CRT's pow/sin/cos/... answered by the host's libm.
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/crt_math.cpp
-    # The CRT's memcpy/memmove/memset/XMemCpy answered by the host's libc.
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/crt_memory.cpp
     # The Limited Collector's Edition licence (IsPackagePremium of the Day One package).
     ${CMAKE_CURRENT_SOURCE_DIR}/src/unlock_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/preload_hooks.cpp

@@ -17,15 +17,6 @@ extern "C" {
 void refii_bridge_new_game_result(uint32_t success);
 void refii_bridge_new_game_generation(void);
 
-// Bink movie state. Wrappers: refii::vfs::NoteBink* in vfs_hooks_private.h.
-void refii_bridge_note_bink_movie_open(uint32_t player, uint8_t* base_for_open);
-void refii_bridge_note_bink_movie_closed(uint32_t player);
-void refii_bridge_note_bink_movie_rect(uint32_t player, int32_t left, int32_t top, int32_t right,
-                                       int32_t bottom);
-void refii_bridge_note_bink_video_requested(uint8_t* base, uint32_t data_guest);
-void refii_bridge_note_bink_sound(uint8_t* base, uint32_t player, uint32_t sound);
-void refii_bridge_note_bink_volume(uint32_t player, uint32_t track_id, float volume);
-
 /// The front end's subtitles setting as the guest last stated it: 1 on, 0 off, -1 unknown.
 void refii_bridge_front_end_note_subtitles(int32_t state);
 
@@ -40,20 +31,10 @@ void refii_bridge_note_pause_tabs(uint32_t mask);
 void refii_bridge_pause_markers_begin(void);
 void refii_bridge_pause_marker_note(uint32_t token, float x, float y, float z);
 
-// The effect transforms the guest states, recorded per PSInstance. Wrappers:
-// refii::vfs::NoteFx* in vfs_hooks_private.h.
-//
-// The payload's two setter hooks write and the host bridge reads, so the table lives in
-// refii_vfs (src/core/stated_fx_state.cpp) and crosses here. Four lanes each because which
-// lane holds x depends on the recompiler's register layout; the host decides.
-void refii_bridge_note_fx_position(uint32_t instance, const float* lanes);
-void refii_bridge_note_fx_orientation(uint32_t instance, const uint32_t* lanes);
-
 // The targeting highlight colour the guest states. Wrappers: refii::vfs::NoteHighlight* in
 // vfs_hooks_private.h. Same direction of travel, same reason — the table is in refii_vfs
 // (src/core/target_highlight_state.cpp). RGBA packed big-endian, R in the top byte.
 void refii_bridge_note_highlight_colour(uint32_t component, uint32_t rgba);
-void refii_bridge_note_highlight_target(void);
 
 // Each renderable's stated appearance. Wrappers: refii::vfs::NoteAppearance / ForgetAppearance
 // in vfs_hooks_private.h; the table is in refii_vfs (src/core/entity_appearance_state.cpp).
@@ -112,22 +93,11 @@ enum {
 
 // Decals are unified in src/runtime/src/core/stated_world.cpp (core/payload_bridge.h).
 enum {
-  kDecalWords = 15,
+  kDecalWords = 16,
 };
 
-// The FX mesh particle descriptors the guest's effects state (Fable2/src/vfs/src/hooks/fx_meshes.cpp, table in
-// src/core/fx_mesh_state.cpp): noted at `sub_82456D58`, dropped when their twin is destroyed.
-void refii_bridge_note_fx_mesh(uint32_t descriptor);
-void refii_bridge_drop_fx_mesh(uint32_t descriptor);
-uint32_t refii_bridge_fx_meshes(uint32_t* out, uint32_t capacity);
-uint32_t refii_bridge_fx_mesh_count(void);
-// The ALPHA (model command 16) and TINT (model command 17) the guest states to one render twin,
-// taken where the command reaches the twin (`Render_ApplyCommandToHandle(handle, command)`, same
-// file); forgotten when the twin is destroyed. `alpha_bits` float bits; `tint` 4 lanes of float bits.
-void refii_bridge_note_twin_alpha(uint32_t handle, uint32_t alpha_bits);
-void refii_bridge_note_twin_tint(uint32_t handle, const uint32_t* tint);
-void refii_bridge_forget_twin(uint32_t handle);
-void refii_bridge_clear_fx_meshes(void);
+// FX mesh particle descriptors & twin tint/alpha state are unified in
+// src/runtime/src/core/stated_world.cpp (core/payload_bridge.h).
 
 // The layers the guest's own dye builder states for ONE inventory item INSTANCE, keyed by the
 // item's guest address (the instance its type-2 dye record hangs off) and written as a
@@ -161,9 +131,6 @@ void refii_bridge_menu_spawn_begin_for(uint32_t screen_id);
 void refii_bridge_menu_spawn_row_labelled(const char* name, const char* parent, uint32_t id,
                                           int32_t event_type, int32_t rating,
                                           const char* label);
-
-void refii_bridge_guest_tick_pump_note_result(uint32_t addr, uint64_t r3,
-                                              const char* note, size_t length);
 
 // Menu capture settle bracket: `spawn_begin` marks the rows partial, `_settle` clears it.
 void refii_bridge_menu_settle(void);
@@ -265,18 +232,10 @@ int32_t refii_bridge_vfs_should_defer_loose_bank_container(const char* path, siz
 //
 void refii_bridge_publish_hero_derived(const void* sampled);
 void refii_bridge_hero_derived_snapshot(void* out);
-/// The hero's inventory as the pump last walked it on the guest thread (SampleHeroInventory):
-/// four words per record {recordId, count, category, viewed}. A publish whose records differ
-/// from the last bumps the UI data generation; the snapshot call returns the record count and
-/// copies as many whole records as fit.
-void refii_bridge_publish_hero_inventory(const uint32_t* words, uint32_t count);
-uint32_t refii_bridge_hero_inventory_snapshot(uint32_t* out, uint32_t word_capacity);
 /// The same walk with each record's ITEM INSTANCE: five words per record {recordId, count,
 /// category, viewed, item} — the item at `node+8`, the guest address the dye tables key on
-/// (kDyeStateWords, kItemDyeLayerWords). Publishing it also publishes the four-word snapshot
-/// above, in one step, so the two never disagree; an item address is meaningful only until the
-/// next publish. The snapshot call returns the record count and copies as many whole records as
-/// fit.
+/// (kDyeStateWords, kItemDyeLayerWords). The snapshot call returns the record count and
+/// copies as many whole records as fit.
 void refii_bridge_publish_hero_inventory_items(const uint32_t* words, uint32_t count);
 uint32_t refii_bridge_hero_inventory_items_snapshot(uint32_t* out, uint32_t word_capacity);
 /// Player 1's or 2's inventory as the pump last walked it (SamplePlayerInventories), whoever's menus

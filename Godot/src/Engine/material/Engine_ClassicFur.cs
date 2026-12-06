@@ -141,6 +141,9 @@ public partial class Engine_ClassicFur : Node
     /// <summary>The live instance.</summary>
     public static Engine_ClassicFur? Instance { get; private set; }
 
+    /// <summary>Drops region-scoped shell meshes without disposing borrowed GPU resources.</summary>
+    public static void Clear() => ShellMeshes.Clear();
+
     /// <summary>Furred instances, and the shells drawn on the last frame.</summary>
     public (int Instances, int Shells) Counts
     {

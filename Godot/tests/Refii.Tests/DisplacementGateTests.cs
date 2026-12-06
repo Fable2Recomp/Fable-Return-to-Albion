@@ -181,7 +181,7 @@ public sealed class DisplacementGateTests
     {
         string fx = FileText("Godot/src/Engine/fx/FableFx.cs");
         AssertThat(fx.Split("Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh)").Length - 1).IsEqual(2);
-        AssertThat(FileText("Godot/src/Engine/fx/Engine_FxSystem.cs")).Contains("Engine_DisplacementGate.WakeMeshParticle(");
+        AssertThat(RepoSourceHelper.ReadGodotPartials("src/Engine/fx", "Engine_FxSystem")).Contains("Engine_DisplacementGate.WakeMeshParticle(");
         string meshes = FileText("Godot/src/Engine/fx/Engine_DisplacementMeshes.cs");
         AssertThat(meshes).Contains("if (held.Skinned && Engine_DisplacementGate.TakesBody(held.Node, held.Mesh, held.Placed)) continue;\n                    if (held.Skinned) shownSkinned++;");
         AssertThat(meshes).Contains("Engine_DisplacementGate.HoldIfSeen();\n        Engine_FxDisplacement.SleepUnseen(SeenBy);");
@@ -189,7 +189,7 @@ public sealed class DisplacementGateTests
         string session = FileText("Godot/src/game/GameSession.cs");
         AssertThat(session).Contains("Engine_DisplacementGate.WakeDrunk();");
         AssertThat(session).Contains("Engine_DisplacementMeshes.Pump();\n\t\t\t\t\tRefii.Fx.Engine_DisplacementGate.AfterPump();");
-        AssertThat(FileText("Godot/src/game/GameDebugServer.cs")).Contains("[\"displacement\"] = Refii.Fx.Engine_DisplacementGate.Describe(");
+        AssertThat(RepoSourceHelper.ReadGodotPartials("src/game", "GameDebugServer")).Contains("[\"displacement\"] = Refii.Fx.Engine_DisplacementGate.Describe(");
     }
 
     /// <summary>When inactive (settings off), hooks short-circuit without touching Godot node state and the frame-end node stays inside process_total.</summary>

@@ -9,6 +9,20 @@ set(REFII_HOSTBRIDGE_ROOT ${CMAKE_CURRENT_LIST_DIR})
 
 add_library(refii_hostbridge SHARED
     ${REFII_HOSTBRIDGE_ROOT}/src/host_bridge.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/entity_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/anim_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/classic_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/world_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/lighting_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/level_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/hud_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/menu_ui_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/coop_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/camera_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/economy_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/frontend_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/loading_feed.cpp
+    ${REFII_HOSTBRIDGE_ROOT}/src/quest_feed.cpp
 )
 
 # The whole core, --no-undefined and OUTPUT_NAME refii_hostbridge (src/hostcore/CMakeLists.txt).

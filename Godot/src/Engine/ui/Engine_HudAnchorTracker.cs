@@ -47,7 +47,7 @@ public sealed class Engine_HudAnchorTracker
 
 	/// <summary>Converts a Fable guest world coordinate to Godot world space.</summary>
 	public static Vector3 GuestToGodotWorld(Vector3 guestAnchor) =>
-		new(-guestAnchor.X, guestAnchor.Z, guestAnchor.Y);
+		Refii.Core.Engine_GuestCoords.GuestToGodot(guestAnchor);
 
 	/// <summary>
 	/// Picks whichever of <paramref name="statedWorld"/> or <paramref name="prevStatedWorld"/>

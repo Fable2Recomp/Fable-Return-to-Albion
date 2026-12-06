@@ -169,7 +169,7 @@ public sealed partial class Fable3HudDocument
 			// A mod's HUD pieces and meters are drawn once, on the HUD's own view.
 			HostsMods = Document == Fable3Elements.HudDocument,
 		};
-		View.Values.Strings = host.Strings ?? Fable3Strings.Current;
+		View.Values.Strings = host.Strings ?? Engine_BabelBookWatcher.Current;
 		parent.AddChild(View);
 
 		// The title's arrangement files (Engine_HudLayout.FolderFor): shipped < mods < the player's,

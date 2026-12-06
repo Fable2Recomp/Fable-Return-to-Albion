@@ -90,13 +90,13 @@ public partial class GameCharacterMorphs : Node
     private static void Step()
     {
         double now = Time.GetTicksMsec() / 1000.0;
-        // The mods' own morphs (Engine_ModMorphs), for the morph hook to answer: again after each mount.
-        if (_morphRegistry != Engine_ModMorphs.Generation)
+        bool morphRegistryMoved = _morphRegistry != Engine_ModMorphs.Generation;
+        if (!morphRegistryMoved && _hasStoreSnapshot && _lastStoreGen != 0u &&
+            !Refii.Core.Engine_GuestFrame.Changed &&
+            Engine_Switches.Generation == _lastSwitchGen && PreviewGeneration == _lastPreviewGen &&
+            !Syncs[0].HasPendingPush && !Syncs[1].HasPendingPush)
         {
-            var morphs = Engine_ModMorphs.All;
-            _morphRegistry = Engine_ModMorphs.Generation;
-            foreach (string problem in Engine_ModMorphs.Problems) GD.PushWarning("[mods] morphs " + problem);
-            Engine_ModMorphs.Publish(morphs, HostBridge.SetModSetting, ++_morphsPublished);
+            return;
         }
 
         Dictionary<string, float>?[] stored = Stored;
@@ -105,7 +105,6 @@ public partial class GameCharacterMorphs : Node
         int player1 = PlayerOfSlot(1);
         int player2 = PlayerOfSlot(2);
         bool anyPending = Syncs[0].HasPendingPush || Syncs[1].HasPendingPush;
-        bool morphRegistryMoved = _morphRegistry != Engine_ModMorphs.Generation;
         if (!morphRegistryMoved && ShouldSkipMorphStep(
                 _hasStoreSnapshot, storeGen, _lastStoreGen,
                 switchGen, _lastSwitchGen,

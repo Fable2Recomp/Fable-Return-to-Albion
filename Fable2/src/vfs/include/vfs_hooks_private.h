@@ -123,43 +123,28 @@ inline void NoteRefiiStreamOpened(std::string_view api,
   } while (false)
 
 namespace refii::vfs {
-// Bink video frame capture — defined in src/core/bink_frame_state.cpp, which links into
-// librefii_vfs. These two hooks compile into the payload instead, so they cross to it
-// through the C entries in core/payload_bridge.h rather than by C++ symbol.
-inline void NoteBinkMovieOpen(uint32_t player, uint8_t* base_for_open = nullptr) {
-  refii_bridge_note_bink_movie_open(player, base_for_open);
-}
-
 /// The guest is closing this BINK object. Its caller frees the player immediately afterwards,
-/// so the host must stop reading through it — see the note in `refii_bridge_note_bink_movie_closed`.
+/// so the host must stop reading through it — see `refii_bridge_movie_closed`.
 inline void NoteBinkMovieClosed(uint32_t player) {
-  refii_bridge_note_bink_movie_closed(player);
+  refii_bridge_movie_closed(player);
 }
 
 /// The guest stated this player's destination rect (`sub_82A41E30`), in back-buffer pixels.
 inline void NoteBinkMovieRect(uint32_t player, int32_t left, int32_t top, int32_t right,
                               int32_t bottom) {
-  refii_bridge_note_bink_movie_rect(player, left, top, right, bottom);
+  refii_bridge_movie_rect(player, left, top, right, bottom);
 }
-uint32_t BinkFrameBuffersGuestAddress();
 
 /// The movie the guest last handed to BinkOpen. The argument is EITHER a pointer to the
 /// already-loaded .bik in guest memory OR a pointer to its path — the title opens the
 /// startup logos from a preloaded buffer and later movies by name.
 inline void NoteBinkVideoRequested(uint8_t* base, uint32_t data_guest) {
-  refii_bridge_note_bink_video_requested(base, data_guest);
-}
-
-/// The sound the guest states for the movie it is about to open: the opener's `sound`
-/// argument and the track ids of its `BinkSetSoundTrack`. Call BEFORE NoteBinkVideoRequested,
-/// so the request the host sees already carries its sound.
-inline void NoteBinkSound(uint8_t* base, uint32_t player, uint32_t sound) {
-  refii_bridge_note_bink_sound(base, player, sound);
+  refii_bridge_movie_requested(base, data_guest);
 }
 
 /// The guest stated a track's volume (`sub_82A41D88`), linear 0..1.
 inline void NoteBinkVolume(uint32_t player, uint32_t track_id, float volume) {
-  refii_bridge_note_bink_volume(player, track_id, volume);
+  refii_bridge_movie_volume(player, track_id, volume);
 }
 
 /// The sound stated for the last requested movie: whether it is audible, its track ids and
@@ -302,21 +287,22 @@ void ForgetSpellFxEntity(uint32_t entity);
 
 /// One effect's stated world position: all four lanes of the setter's vector register.
 inline void NoteFxPosition(uint32_t instance, const float* lanes) {
-  refii_bridge_note_fx_position(instance, lanes);
+  refii_bridge_fx_position(instance, lanes);
 }
 
 /// Its stated orientation: the quaternion's four register halves, high word first.
 inline void NoteFxOrientation(uint32_t instance, const uint32_t* lanes) {
-  refii_bridge_note_fx_orientation(instance, lanes);
+  float f_lanes[4]{};
+  if (lanes != nullptr) {
+    std::memcpy(f_lanes, lanes, sizeof(f_lanes));
+  }
+  refii_bridge_fx_orientation(instance, f_lanes);
 }
 
 /// The colour stated for one renderable component, packed big-endian with R in the top byte.
 inline void NoteHighlightColour(uint32_t component, uint32_t rgba) {
   refii_bridge_note_highlight_colour(component, rgba);
 }
-
-/// An entity became or stopped being a target. Counted only.
-inline void NoteHighlightTarget() { refii_bridge_note_highlight_target(); }
 
 /// One renderable's appearance as the guest just stated it; `words` per core/payload_bridge.h.
 inline void NoteAppearance(uint32_t component, const uint32_t* words) {
@@ -368,7 +354,7 @@ inline void GuestTickPumpNoteRan() { refii_bridge_guest_tick_pump_note_ran(); }
 
 /// Records a debug-call/debug-lua outcome where the host's RefiiHostGetDebugCallResult reads it.
 inline void NoteDebugCallResult(uint32_t addr, uint64_t r3, const std::string& note) {
-  refii_bridge_guest_tick_pump_note_result(addr, r3, note.c_str(), note.size());
+  refii_bridge_note_debug_call_result(addr, r3, note.c_str(), note.size());
 }
 
 /// Takes the whole queue aside and answers how many actions came with it.

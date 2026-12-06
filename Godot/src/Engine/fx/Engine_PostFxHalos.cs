@@ -198,6 +198,19 @@ public partial class Engine_PostFxHalos : Node
 		}
 	}
 
+	/// <summary>Drops region-scoped halo entries, sky halos, and visibility tracking on region unload.</summary>
+	public static void ClearRegionCaches()
+	{
+		using (Gate.Hold())
+		{
+			Entries.Clear();
+			Sky.Clear();
+			SkyVisibility.Clear();
+			Published.Clear();
+			_publishedArray = default;
+		}
+	}
+
 	/// <summary>
 	/// True when this frame's halos go unbuilt because the post chain does not composite or consume
 	/// bloom (<see cref="Refii.Lighting.Engine_PostFxParams.HalosConsumed"/>). Prunes freed lights and clears published state.

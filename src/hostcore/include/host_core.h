@@ -73,7 +73,80 @@ struct TitleCallbacks {
     /// routes' "already in that game" refusal. Asked only when the accepted invite names the
     /// host and session being joined.
     bool (*guest_joined_session)(const uint8_t* base);
+    /// Guest drunk players bitmask (bit 0 = player 1, bit 1 = player 2) when polling is needed.
+    uint32_t (*poll_drunk_players)();
+    /// Optional title reaction when RefiiHostSetWorldBuildPending toggles world-build hold.
+    void (*on_world_build_pending)(bool pending);
+    /// True when the title uses Fable 3's world-sprite export rules (force opaque alpha, ring/image bits).
+    bool world_sprites_fable3_rules;
+    /// Optional title camera fallback readers (Fable 2 reads from guest RAM; Fable 3 states via stated_view).
+    int (*read_camera)(float* out);
+    int (*read_camera_pair)(float* out);
+    /// Optional per-player camera and game-flow queue diagnostics.
+    int (*read_player_camera)(int key, float* out);
+    uint32_t (*describe_game_flow_queue)(char* out, uint32_t capacity);
+    /// Guest build & address translation callbacks (e.g., TU1/TU3 <-> disc table).
+    uint32_t (*guest_address)(uint32_t named_address);
+    uint32_t (*guest_address_to_named)(uint32_t live_address);
+    int32_t (*guest_build)();
+    /// Stated vs polled HUD & Options routing.
+    bool use_stated_hud;
+    bool use_stated_options;
+    uint32_t (*read_hud_texts)(uint32_t* out_hashes, uint32_t capacity, char* text, uint32_t text_capacity);
+    uint32_t (*read_hud_meters)(uint32_t* out_hashes, float* out_values, uint32_t capacity);
+    uint32_t (*read_hud_pulser_states)(uint32_t* out_hashes, float* out_phases, uint32_t* out_modes,
+                                       uint32_t capacity);
+    uint32_t (*read_screen_fade)(float* out_rgba, float* out_progress, uint32_t* out_locked);
+    int (*read_options_sliders)(float* out_gamma, float* out_sfx, float* out_music, float* out_speech,
+                                uint32_t* out_speaker);
+    uint32_t (*read_languages)(uint32_t* out_current, char* names, uint32_t capacity);
+    /// Shared entity metadata offsets / callbacks for RefiiHostGetEntity{Uid,ClothDistance,MeshParts,InteriorMeshes,SkeletonKey}.
+    uint32_t (*find_component)(const uint8_t* base, uint32_t entity, uint32_t component_id);
+    uint64_t (*read_skeleton_key)(const uint8_t* base, uint32_t entity);
+    uint32_t entity_uid_offset;
+    uint32_t cloth_distance_offset;
+    uint32_t comp5_begin_offset;
+    uint32_t comp5_end_offset;
+    uint32_t comp5_cap_offset;
+    uint32_t comp5_interior_offset;
+    uint32_t comp5_interior_mask;  // non-zero => (word & mask) != 0; 0 => byte != 0
+    bool comp5_check_bitmask;
+    bool anim_walk_stats_five_required;
+    /// Shared Classic renderer layout & remaining title-specific packers.
+    uint32_t (*classic_scene)(const uint8_t* base);
+    uint32_t classic_typed_list_offset;
+    uint32_t classic_node_objects_begin;
+    uint32_t classic_node_objects_end;
+    uint32_t classic_light_manager_offset;
+    uint32_t classic_intensity_offset;
+    uint32_t classic_range_scale_offset;
+    uint32_t classic_flags_offset;
+    bool classic_light_read_w220;
+    bool classic_shadow_params_on_light;
+    bool classic_halo_hash_on_light;
+    uint32_t classic_halo_scale_offset;
+    void (*classic_halo_span)(const uint8_t* base, uint32_t* out_begin, uint32_t* out_end);
+    uint32_t classic_theme_texture_offsets[15];
+    uint32_t (*read_classic_scene_lights)(float* out, uint32_t capacity);
+    uint32_t (*read_classic_weather)(float* out, uint32_t capacity);
+    uint32_t (*read_classic_particles)(float* out, uint32_t capacity);
+    uint32_t (*read_classic_trails)(float* out, uint32_t capacity);
+    /// FX mesh feed callbacks/config.
+    bool use_stated_fx_meshes;
+    uint32_t (*fx_twin_table)(const uint8_t* base, uint32_t* out_table, uint32_t* out_end);
+    uint32_t (*fx_mesh_descriptor_vtable)();
 };
+
+struct AnimWalkCounters {
+    std::atomic<bool> enabled{false};
+    std::atomic<uint64_t> linked{0};
+    std::atomic<uint64_t> no_component_bit{0};
+    std::atomic<uint64_t> component_unresolved{0};
+    std::atomic<uint64_t> controller_found{0};
+    std::atomic<uint64_t> empty_list{0};
+};
+
+AnimWalkCounters& SharedAnimWalkCounters();
 
 void RegisterTitle(const TitleCallbacks& callbacks);
 const TitleCallbacks& Title();

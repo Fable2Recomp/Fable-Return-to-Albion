@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "hooks/ppc_externs.h"
+#include "core/fable2_entity_walk.h"
 
 // Each entity's look, taken where the guest states it.
 //
@@ -60,6 +61,9 @@ void StateAppearance(uint8_t* base, uint32_t component) {
       (refii::vfs::LoadGuestU8(base, component + 196u) != 0u ? kAppearanceSaturation : 0u) |
       (refii::vfs::LoadGuestU8(base, component + 192u) != 0u ? kAppearanceNoAlphaDepth : 0u);
   refii::vfs::NoteAppearance(component, words);
+  if (base != nullptr && component >= 0x10000u && component < 0xC0000000u) {
+    refii::fable2::walk::MarkPartitionEntityDirty(refii::vfs::LoadGuestU32(base, component + 4u));
+  }
 }
 
 }  // namespace

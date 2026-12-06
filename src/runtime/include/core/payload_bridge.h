@@ -39,6 +39,7 @@ void refii_bridge_note_voice_pitch_octaves(uint32_t handle, float octaves);
 void refii_bridge_note_voice_channel_volumes(uint32_t handle, const float* gains,
                                              uint32_t count);
 void refii_bridge_note_voice_pcm(uint32_t handle, const void* pcm, uint32_t byte_count);
+int32_t refii_bridge_voice_capture_needed(void);
 
 // Guest step sampler (src/core/guest_step_sampler.cpp). A title's tick pump states the step it
 // is starting, on the calling guest thread's own PPCContext and arena base; a host thread walks
@@ -325,11 +326,6 @@ void refii_bridge_mouse_look_take(float* out_yaw, float* out_pitch);
 //   along the camera's level forward, level right and world up — the yaw about its vertical, the
 //   pitch about its level right axis, elevation bounded at `pitch_limit` degrees — with the ranged
 //   aim `aim` (its reticule anchor) turning with the view.
-void refii_bridge_mouse_look_state(uint32_t tick, float taken_yaw, float taken_pitch,
-                                   float held_pitch, float absorbed_yaw, float absorbed_pitch,
-                                   float factor, float pivot_forward, float pivot_right,
-                                   float pivot_up, float pitch_limit, int32_t mode,
-                                   uint32_t aim);
 void refii_bridge_mouse_look_state_ex(uint32_t tick, float taken_yaw, float taken_pitch,
                                       float held_pitch, float absorbed_yaw, float absorbed_pitch,
                                       float factor, float pivot_forward, float pivot_right,
@@ -372,6 +368,8 @@ void refii_bridge_movie_rect(uint32_t player, int32_t left, int32_t top, int32_t
                              int32_t bottom);
 // - `player` is closing; the host stops reading through it before the guest frees it.
 void refii_bridge_movie_closed(uint32_t player);
+// - nonzero while a guest movie is open and owned by the host player (used to skip ExpandBink).
+int32_t refii_bridge_movie_state(void);
 
 // THE UI CUT'S SEAM (src/runtime/src/core/gui_native_calls.cpp; C++ API core/gui_native_calls.h).
 // A title's hook on its game Lua VM's `luaD_precall` recognises a `GUI.*` native by the
@@ -452,13 +450,9 @@ void refii_bridge_fx_fade(uint32_t handle, float seconds);
 void refii_bridge_fx_colour(uint32_t handle, float red, float green, float blue);
 void refii_bridge_fx_alpha(uint32_t handle, float alpha);
 void refii_bridge_fx_scale(uint32_t handle, float scale);
-// A spline setter's point list (x y z each, guest world space, at most
-// REFII_STATED_FX_SPLINE_POINTS kept), read back by handle; a particle flush (every live particle
-// of the effect's standard emitters dies, emission goes on), counted; the saturation mask turned
-// on for the effect's standard emitters. A create clears all three.
+// Spline, flush, and saturation-mask setters stated by effect handle (Fable 2 & 3).
 #define REFII_STATED_FX_SPLINE_POINTS 32u
 void refii_bridge_fx_spline(uint32_t handle, const float* points, uint32_t count);
-uint32_t refii_bridge_fx_spline_read(uint32_t handle, float* out, uint32_t max_points);
 void refii_bridge_fx_flush(uint32_t handle);
 void refii_bridge_fx_saturation_mask(uint32_t handle);
 // The entity that plays the effect and the entity that one was attached to, as the title's emitter hooks state them.
@@ -478,17 +472,20 @@ void refii_bridge_fx_owner(uint32_t handle, uint32_t owner, uint32_t attached);
 #define REFII_STATED_FX_SATURATION 32u
 uint32_t refii_bridge_fx_rows(uint32_t* out_words, uint32_t word_capacity);
 uint32_t refii_bridge_fx_statement_count(void);
-// - a decal, in the 15 words Fable 2's decal hook states (the shell's RefiiHostGetDecals row
+// - a decal, in the 16 words Fable 2/3 decal hooks state (the shell's RefiiHostGetDecals row
 //   head): [0] serial, assigned here, [1] owner twin, [2] texture name hash, [3..6] position,
-//   [7..10] direction, [11] [12] half sizes, [13] life, [14] flag. The guest keeps 50, a new one
-//   replacing the oldest; a clear drops them all, an owner's teardown drops its own. Read oldest
-//   first; `out_serial` moves whenever the set changed.
-#define REFII_WORLD_DECAL_WORDS 15u
+//   [7..10] direction, [11] [12] half sizes, [13] life, [14] flag, [15] owner entity (0 if unowned/unmapped).
+//   The guest keeps 50, a new one replacing the oldest; a clear drops them all, an owner's teardown drops
+//   its own. Read oldest first; `out_serial` moves whenever the set changed.
+#define REFII_WORLD_DECAL_WORDS 16u
 void refii_bridge_world_decal_stated(const uint32_t* words);
 void refii_bridge_world_decals_cleared(void);
 void refii_bridge_world_decals_dropped(uint32_t owner);
 void refii_bridge_world_decals_meta(uint32_t* out_serial, uint32_t* out_owned_count);
 uint32_t refii_bridge_world_decals_read(uint32_t* out, uint32_t capacity, uint32_t* out_serial);
+void refii_bridge_world_twin_entity_set(uint32_t twin_index, uint32_t entity);
+uint32_t refii_bridge_world_twin_entity_lookup(uint32_t twin_index);
+void refii_bridge_world_twin_entities_clear(void);
 
 typedef struct RefiiDrunkState {
   uint32_t generation;
@@ -516,6 +513,18 @@ uint32_t refii_bridge_world_quads_read(uint32_t* out, uint32_t capacity);
 void refii_bridge_world_fx_mesh_stated(uint32_t id, uint32_t descriptor);
 void refii_bridge_world_fx_mesh_removed(uint32_t id);
 uint32_t refii_bridge_world_fx_meshes_read(uint32_t* out_pairs, uint32_t pair_capacity);
+// Fable 2 stated FX mesh particle descriptors and twin alpha/tint commands (stated_world.cpp).
+void refii_bridge_note_fx_mesh(uint32_t descriptor);
+void refii_bridge_drop_fx_mesh(uint32_t descriptor);
+uint32_t refii_bridge_fx_meshes(uint32_t* out, uint32_t capacity);
+uint32_t refii_bridge_fx_mesh_count(void);
+uint32_t refii_bridge_fx_meshes_with_since(uint32_t* out_descriptors, uint64_t* out_since,
+                                          uint32_t capacity);
+void refii_bridge_fx_mesh_look_since(uint64_t since, uint32_t handle, float* out);
+void refii_bridge_note_twin_alpha(uint32_t handle, uint32_t alpha_bits);
+void refii_bridge_note_twin_tint(uint32_t handle, const uint32_t* tint);
+void refii_bridge_forget_twin(uint32_t handle);
+void refii_bridge_clear_fx_meshes(void);
 void refii_bridge_world_clear(void);
 // GUI scenes: a scene the guest presents in place of the world (Fable 3's map tables), keyed by an
 // opaque holder the title's hooks choose. Implemented in src/core/stated_scene_objects.cpp.
@@ -900,8 +909,12 @@ typedef struct RefiiStaticWorldEvent {
 } RefiiStaticWorldEvent;
 
 void refii_bridge_static_world_clear(void);
+void refii_bridge_static_world_begin_step(void);
+void refii_bridge_static_world_end_step(void);
 void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_t count);
 int32_t refii_bridge_static_world_is_armed(void);
+int32_t refii_bridge_static_world_is_owned(uint32_t record_hash);
+uint32_t refii_bridge_static_world_generation(void);
 uint32_t refii_bridge_static_world_owned_count(void);
 int32_t refii_bridge_static_world_should_sync_auxiliaries(uint32_t walk_serial);
 void refii_bridge_static_world_sync_deactivated_layers(const uint32_t* hashes, uint32_t count);
@@ -1001,6 +1014,8 @@ typedef struct RefiiEntityFrameHeader {
   uint32_t hero_p2_addr;
   uint32_t hero_p1_zone;
   uint32_t hero_p2_zone;
+  uint32_t dog_p1_addr;
+  uint32_t dog_p2_addr;
   uint16_t active_dynamic_count;
   uint16_t flags;
 } RefiiEntityFrameHeader;
@@ -1009,7 +1024,8 @@ void refii_bridge_entities_clear(void);
 void refii_bridge_entities_notify_destroyed(uint32_t entity_addr);
 void refii_bridge_entities_begin_step(uint64_t sim_tick, uint32_t guest_frame, uint32_t hero_p1_addr,
                                       uint32_t hero_p2_addr, uint32_t hero_p1_zone,
-                                      uint32_t hero_p2_zone, uint16_t frame_flags);
+                                      uint32_t hero_p2_zone, uint32_t dog_p1_addr,
+                                      uint32_t dog_p2_addr, uint16_t frame_flags);
 void refii_bridge_entities_submit_dynamic(const RefiiEntityDelta* state);
 void refii_bridge_entities_submit_attachment(const RefiiAttachmentRecord* record);
 void refii_bridge_entities_submit_collected_key(uint32_t entity_addr, uint32_t mask);
@@ -1023,6 +1039,11 @@ uint32_t refii_bridge_entities_get_attachments(uint32_t known_generation, uint32
 uint32_t refii_bridge_entities_get_collected_keys(uint32_t* out_pairs, uint32_t capacity);
 void refii_bridge_entities_mark_hf_published(void);
 int32_t refii_bridge_entities_consume_hf_published(void);
+
+// Shared debug-channel probe result (src/runtime/src/core/guest_tick_queue.cpp).
+void refii_bridge_note_debug_call_result(uint32_t addr, uint64_t r3, const char* note, size_t length);
+uint32_t refii_bridge_get_debug_call_result(uint64_t* out_seq, uint32_t* out_addr, uint64_t* out_r3,
+                                            char* out_note, uint32_t note_capacity);
 
 #ifdef __cplusplus
 }  // extern "C"

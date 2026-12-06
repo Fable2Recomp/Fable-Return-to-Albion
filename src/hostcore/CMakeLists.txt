@@ -20,6 +20,9 @@ add_library(refii_hostcore STATIC
     # The ABI version, save root, player state, asset reader, mod API, audio, input, time,
     # achievements and rumble.
     ${REFII_HOSTCORE_ROOT}/src/host_exports.cpp
+    ${REFII_HOSTCORE_ROOT}/src/ui_exports.cpp
+    ${REFII_HOSTCORE_ROOT}/src/classic_exports.cpp
+    ${REFII_HOSTCORE_ROOT}/src/world_exports.cpp
     # The debug channel's guest-independent half.
     ${REFII_HOSTCORE_ROOT}/src/debug_channel.cpp
     # RexNet for the shell.

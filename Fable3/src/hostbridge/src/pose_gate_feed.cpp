@@ -52,11 +52,4 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPoseGate(uint32_t entity) {
     return refii::fable3::pose_gate::EvalPoseGate(base, entity);
 }
 
-/// The sphere the shell's own view test uses when a title states no pose gate (Fable 2:
-/// RefiiHostGetEntityViewSphere there). Fable 3 always states its gate when it has an entity to
-/// ask about, so the shell never reaches that test here: 0, none.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityViewSphere(uint32_t, float*) {
-    return 0u;
-}
-
 }  // extern "C"

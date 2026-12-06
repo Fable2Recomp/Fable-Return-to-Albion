@@ -89,6 +89,7 @@ public static class Engine_ClassicWater
         public ShaderMaterial? MistedFringe;
         /// <summary>The drawn body, for its bounds (<see cref="Attach"/>).</summary>
         public MeshInstance3D? Node;
+        public Aabb LocalBounds;
         /// <summary>The node was attached once: a freed node means the body is gone.</summary>
         public bool Attached;
         public int Row;
@@ -287,6 +288,7 @@ public static class Engine_ClassicWater
                 if (ReferenceEquals(surface.Core, core))
                 {
                     surface.Node = node;
+                    surface.LocalBounds = node.Mesh?.GetAabb() ?? default;
                     surface.Attached = true;
                     return;
                 }
@@ -307,7 +309,10 @@ public static class Engine_ClassicWater
         {
             return;
         }
-        Aabb bounds = node.GlobalTransform * node.GetAabb();
+        Aabb localBox = surface.LocalBounds.Size != Vector3.Zero
+            ? surface.LocalBounds
+            : (surface.LocalBounds = node.Mesh?.GetAabb() ?? default);
+        Aabb bounds = node.GlobalTransform * localBox;
         Engine_ClassicMist.Volume? mist = Engine_ClassicMist.VolumeFor(bounds);
         if (mist is not null && surface.Row == 0)
         {
@@ -759,5 +764,16 @@ public static class Engine_ClassicWater
             _noMask = ImageTexture.CreateFromImage(image);
         }
         return _noMask;
+    }
+
+    /// <summary>Drops region-scoped Classic water surface tracking on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (_surfaces)
+        {
+            _surfaces.Clear();
+        }
+        _noMask = null;
+        _lastSeconds = float.NaN;
     }
 }

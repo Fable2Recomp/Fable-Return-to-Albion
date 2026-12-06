@@ -81,7 +81,7 @@ public sealed class P4DynamicEntityRecordConsolidationTests
     [TestCase]
     public void GameEntities_ConsolidatedOntoSingleRecordDictionary()
     {
-        string gameSrc = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
+        string gameSrc = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
         AssertThat(gameSrc.Contains("Dictionary<uint, DynamicEntityRecord> _entities", StringComparison.Ordinal)).IsTrue();
         AssertThat(gameSrc.Contains("Engine_HiddenClusters.Forget(address)", StringComparison.Ordinal)).IsTrue();
         AssertThat(gameSrc.Contains("HostBridge.ForgetEntityTextureLayers(address)", StringComparison.Ordinal)).IsTrue();

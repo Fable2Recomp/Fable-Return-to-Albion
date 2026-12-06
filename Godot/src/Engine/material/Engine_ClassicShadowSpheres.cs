@@ -117,6 +117,9 @@ public partial class Engine_ClassicShadowSpheres : Node
             alpha = 1f;
         }
         Vector3 eye = Engine_ClassicShadows.ToGuest(camera.GlobalPosition);
+        Camera3D? secondCam = Engine_ClassicViews.Count > 1 ? Engine_ClassicViews.Camera(1) : null;
+        bool hasSecond = secondCam is not null && GodotObject.IsInstanceValid(secondCam);
+        Vector3 secondEye = hasSecond ? Engine_ClassicShadows.ToGuest(secondCam!.GlobalPosition) : eye;
         const int s = Refii.Host.HostBridge.ClassicShadowSphereStride;
         int used = 0;
         for (int i = 0; i < count; i++)
@@ -127,6 +130,10 @@ public partial class Engine_ClassicShadowSpheres : Node
             Vector3 centre = previous.Lerp(newest, alpha);
             float radius = Mathf.Lerp(_raw[at + 3], _raw[at + 7], alpha);
             float distance = centre.DistanceTo(eye);
+            if (hasSecond)
+            {
+                distance = MathF.Min(distance, centre.DistanceTo(secondEye));
+            }
             if (!(radius > 0f) || !centre.IsFinite() || distance > Reach)
             {
                 continue;

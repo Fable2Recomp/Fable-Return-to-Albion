@@ -49,6 +49,22 @@ public static class Engine_WaterMaterial
     private static readonly object StateGate = new();
     private static readonly Dictionary<uint, Texture2D?> ThemeNormals = new();
     private static readonly List<WeakReference<ShaderMaterial>> TrackedMaterials = new();
+
+    /// <summary>Drops region-scoped water material/texture caches without disposing borrowed GPU resources.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (StateGate)
+        {
+            ThemeNormals.Clear();
+            TrackedMaterials.Clear();
+        }
+        CachedUniqueEntries.Clear();
+        UniqueIndexScratch.Clear();
+        Array.Clear(_cachedUniqueMaterials, 0, _cachedUniqueMaterials.Length);
+        _cachedUniqueMaterialCount = 0;
+        _cachedWaterInstanceId = 0ul;
+        _cachedWaterChildCount = -1;
+    }
     private static bool _initialized;
     private static int _checkedGeneration = int.MinValue;
     private static WaterQualityTier _currentQuality = WaterQualityTier.Balanced;
@@ -435,10 +451,26 @@ public static class Engine_WaterMaterial
         int waderCandidateCount = 0;
         if (sampleWakes)
         {
-            Vector3 eye = Refii.Core.Engine_Views.Primary(water.GetViewport()?.GetCamera3D())?.GlobalPosition
-                ?? Refii.Game.GameEntities.HeroPosition
-                ?? Vector3.Zero;
-            waderCandidateCount = Refii.Game.GameEntities.CopyNearbyWaders(eye, 36f, waderCandidates);
+            float wakeRadius = 36f * Math.Clamp(Engine_PropStreamer.ReadCullDistanceScale(), 0.25f, 2.0f);
+            Camera3D? windowCam = water.GetViewport()?.GetCamera3D();
+            IReadOnlyList<Camera3D> cams = Refii.Core.Engine_Views.Cameras(windowCam);
+            if (cams.Count > 1)
+            {
+                waderCandidateCount = Refii.Game.GameEntities.CopyNearbyWaders(cams[0].GlobalPosition, wakeRadius, waderCandidates);
+                if (waderCandidateCount < waderCandidates.Length)
+                {
+                    int added = Refii.Game.GameEntities.CopyNearbyWaders(
+                        cams[1].GlobalPosition, wakeRadius, waderCandidates.Slice(waderCandidateCount));
+                    waderCandidateCount += added;
+                }
+            }
+            else
+            {
+                Vector3 eye = (cams.Count > 0 ? cams[0].GlobalPosition : (Vector3?)null)
+                    ?? Refii.Game.GameEntities.HeroPosition
+                    ?? Vector3.Zero;
+                waderCandidateCount = Refii.Game.GameEntities.CopyNearbyWaders(eye, wakeRadius, waderCandidates);
+            }
         }
 
         Span<WaderSample> bodyWaders = stackalloc WaderSample[8];

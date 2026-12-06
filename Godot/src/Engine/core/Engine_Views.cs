@@ -137,32 +137,4 @@ public static class Engine_Views
 
 		return best;
 	}
-
-	/// <summary>Whether a sphere is inside any view's frustum.</summary>
-	public static bool SphereInAnyView(Camera3D? primary, Vector3 centre, float radius)
-	{
-		foreach (Camera3D camera in Cameras(primary))
-		{
-			if (SphereInView(camera, centre, radius))
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	/// <summary>Whether a sphere is inside one camera's frustum (its planes face outward).</summary>
-	public static bool SphereInView(Camera3D camera, Vector3 centre, float radius)
-	{
-		foreach (Plane plane in camera.GetFrustum())
-		{
-			if (plane.DistanceTo(centre) > radius)
-			{
-				return false;
-			}
-		}
-
-		return true;
-	}
 }

@@ -127,7 +127,7 @@ public sealed class MainThreadFrameCostTests
     [TestCase]
     public void SkyWritesOnlyWhatMoved()
     {
-        string sky = FileText("Godot/src/Engine/level/environment/Engine_SkyEnvironmentNode.cs");
+        string sky = RepoSourceHelper.ReadGodotPartials("src/Engine/level/environment", "Engine_SkyEnvironmentNode");
         AssertThat(sky).Contains("vis != _moonGlareVis");
         AssertThat(sky).Contains("vis != _sunGlareVis");
         AssertThat(sky.Split("SetShaderParameter(Param_element_vis").Length - 1).IsEqual(2);
@@ -146,7 +146,7 @@ public sealed class MainThreadFrameCostTests
         AssertThat(GameEntities.ResolvePoseFullRateRadius(float.NaN)).IsEqual(GameEntities.DefaultPoseFullRateRadius);
         AssertThat(GameEntities.ResolvePoseFullRateRadius(20f)).IsEqual(20f);
         // Read as text: the entity node's statics are Godot objects, which this host cannot make.
-        AssertThat(FileText("Godot/src/game/GameEntities.cs")).Contains("public static float PoseFullRateRadius = 55f;");
+        AssertThat(RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities")).Contains("public static float PoseFullRateRadius = 55f;");
 
         RuntimeCVarDefinition? row = RuntimeCVarSet.All.SingleOrDefault(d => d.Name == GameEntities.PoseFullRateRadiusKey);
         AssertThat(row).OverrideFailureMessage(GameEntities.PoseFullRateRadiusKey + " is not registered").IsNotNull();

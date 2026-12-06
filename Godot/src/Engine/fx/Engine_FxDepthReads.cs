@@ -306,4 +306,11 @@ public static class Engine_FxDepthReads
 
     /// <summary>Effect materials that may draw hard, live ones and not yet pruned.</summary>
     public static int AdoptedCount => Materials.Count;
+
+    /// <summary>Drops region-scoped adopted FX material references on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        Materials.Clear();
+        _pruneAt = 64;
+    }
 }

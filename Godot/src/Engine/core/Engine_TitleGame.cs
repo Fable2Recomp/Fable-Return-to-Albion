@@ -90,6 +90,15 @@ public abstract class Engine_TitleGame
 	/// </summary>
 	public virtual bool PricesAbilitiesInSeals => false;
 
+	/// <summary>Whether missing-model diagnostics enumerate remaining components for this title.</summary>
+	public virtual bool TraceModellessRemainder => false;
+
+	/// <summary>Title-specific entity component ID for character morphs.</summary>
+	public virtual byte MorphComponentId => 17;
+
+	/// <summary>Whether the native guest exposes weapon augment hook installation.</summary>
+	public virtual bool HasWeaponAugmentHook => false;
+
 	/// <summary>
 	/// The title's UI over the world, standing up beside the session before any guest runs (it
 	/// draws from the shipped assets); null when the title has none. The game window drives it

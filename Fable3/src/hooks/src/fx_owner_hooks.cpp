@@ -42,27 +42,25 @@
 
 #include <rex/ppc.h>
 
+#include "core/guest_memory.h"
 #include "core/payload_bridge.h"
 
 REX_EXTERN(__imp__rex_ParticleEmitter_CreateEffect);
 REX_EXTERN(__imp__rex_ParticleEmitter_AttachToEntity);
+REX_EXTERN(__imp__rex_ParticleEmitter_SetEnabled);
 
 namespace {
+
+using refii::guestmem::LoadGuestU32;
+using refii::guestmem::PlausibleGuest;
+
+inline bool Plausible(uint32_t address) { return PlausibleGuest(address); }
 
 constexpr uint32_t kEmitterEntity = 0x4u;
 constexpr uint32_t kEmitterHandle = 0x14u;
 constexpr uint32_t kEmitterParentBox = 0x20u;
 
-bool Plausible(uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; }
-
-uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
-  if (!Plausible(address)) {
-    return 0u;
-  }
-  uint32_t value = 0;
-  std::memcpy(&value, base + address, sizeof(value));
-  return __builtin_bswap32(value);
-}
+uint32_t LoadU32(const uint8_t* base, uint32_t address) { return LoadGuestU32(base, address); }
 
 /// The entity behind the emitter's attach weak ref, 0 when never attached or the parent is gone.
 uint32_t HeldParent(const uint8_t* base, uint32_t emitter) {
@@ -113,5 +111,24 @@ REX_EXTERN(rex_ParticleEmitter_AttachToEntity) {
   __imp__rex_ParticleEmitter_AttachToEntity(ctx, base);
   if (Plausible(emitter)) {
     StateOwner(base, emitter, parent, false);
+  }
+}
+
+REX_EXTERN(rex_ParticleEmitter_SetEnabled) {
+  const uint32_t emitter = ctx.r3.u32;
+  const uint32_t enable = static_cast<uint8_t>(ctx.r4.u32);
+  const uint32_t handle_before =
+      (base != nullptr && Plausible(emitter)) ? LoadGuestU32(base, emitter + kEmitterHandle) : 0u;
+  __imp__rex_ParticleEmitter_SetEnabled(ctx, base);
+  if (refii_bridge_is_classic_renderer() != 0 || base == nullptr || !Plausible(emitter)) {
+    return;
+  }
+  if (enable == 0u && handle_before != 0u) {
+    refii_bridge_fx_ev_kill(handle_before);
+  }
+  const uint32_t entity = LoadGuestU32(base, emitter + kEmitterEntity);
+  const uint32_t record_hash = Plausible(entity) ? LoadGuestU32(base, entity + 0x20u) : 0u;
+  if (record_hash != 0u && Plausible(entity)) {
+    refii_bridge_fx_ev_entity_active(record_hash, entity, enable != 0u ? 1 : 0);
   }
 }

@@ -52,6 +52,7 @@ public partial class Engine_WeatherNode : MeshInstance3D
     private bool _phaseDirty = true;
     private int _shelterVersion = -1;
     private WeatherMotionState _motion;
+    private HostBridge.GuestWeather? _lastGuestWeather;
 
     public void Attach(ShaderMaterial material)
     {
@@ -141,10 +142,16 @@ public partial class Engine_WeatherNode : MeshInstance3D
         {
             SetVisibleIfChanged(false);
             _everApplied = false;
+            _lastGuestWeather = null;
+            SetProcess(false);
             return;
         }
 
-        if (HostBridge.Weather() is { } live)
+        if (_lastGuestWeather is null || Refii.Core.Engine_GuestFrame.Changed)
+        {
+            _lastGuestWeather = HostBridge.Weather();
+        }
+        if (_lastGuestWeather is { } live)
         {
             // The one thing here that is NOT the guest's: its weather has no indoor test, so the
             // remaster keeps it out of the hero's building — see Engine_WeatherShelter.

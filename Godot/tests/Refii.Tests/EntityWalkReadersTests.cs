@@ -49,7 +49,8 @@ public sealed class EntityWalkReadersTests
 		foreach (string file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
 		{
 			string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
-			if (rel == "src/host/HostBridge.cs")
+			if (rel.StartsWith("src/host/HostBridge", StringComparison.Ordinal) &&
+				rel.EndsWith(".cs", StringComparison.Ordinal))
 			{
 				continue;
 			}

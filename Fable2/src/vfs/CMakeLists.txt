@@ -14,10 +14,6 @@ set(REFII_VFS_INCLUDE_DIRS
 set(REFII_VFS_RUNTIME_SOURCES
     ${REFII_VFS_ROOT}/src/runtime/cvars.cpp
     ${REFII_VFS_ROOT}/src/runtime/path_resolution.cpp
-    # Bink video state shared by the guest hooks and the host bridge. Must live in
-    # refii_vfs, which BOTH link, and not in the hook set: a copy in each library
-    # means the hook writes one global and the bridge reads another.
-    ${REFII_VFS_ROOT}/src/core/bink_frame_state.cpp
     # Which build of the game is running and the addresses that differ between builds. In
     # refii_vfs so the payload's hooks and the host bridge read ONE answer.
     ${REFII_VFS_ROOT}/src/core/guest_build.cpp
@@ -28,19 +24,13 @@ set(REFII_VFS_RUNTIME_SOURCES
     # RTLD_GLOBAL, unresolvable in a Windows DLL, and against refii_payload/payload.h either
     # way. The queue the host posts onto the tick thread is refii_runtime's.
     ${REFII_VFS_ROOT}/src/core/guest_tick_pump_state.cpp
-    # The effect transforms and the targeting highlight the guest's own setters state. Same
-    # rule and same direction of travel as the queue above: the PAYLOAD writes (the hooks in
-    # Fable2/src/vfs/src/hooks/particle_transform.cpp and Fable2/src/vfs/src/hooks/target_highlight.cpp) and the HOST BRIDGE
-    # reads. They sat beside those hooks, reached by `dlsym(RTLD_DEFAULT, ...)`, which resolves
-    # only because the payload is dlopen'd RTLD_GLOBAL on Linux -- on Windows there is no
-    # RTLD_DEFAULT to compile against and no global scope to look a name up in.
-    ${REFII_VFS_ROOT}/src/core/stated_fx_state.cpp
+    # The targeting highlight the guest's own setters state. Same rule and direction as the queue
+    # above: the PAYLOAD writes (Fable2/src/vfs/src/hooks/target_highlight.cpp) and the HOST BRIDGE
+    # reads. (Stated FX transforms live directly in src/runtime/src/core/stated_world.cpp.)
     ${REFII_VFS_ROOT}/src/core/target_highlight_state.cpp
     # Each renderable's stated appearance (alpha, tint, scale, drawable): same rule, filled by
     # Fable2/src/vfs/src/hooks/entity_appearance.cpp.
     ${REFII_VFS_ROOT}/src/core/entity_appearance_state.cpp
-    # The FX mesh particle descriptors, filled by Fable2/src/vfs/src/hooks/fx_meshes.cpp.
-    ${REFII_VFS_ROOT}/src/core/fx_mesh_state.cpp
     ${REFII_VFS_ROOT}/src/core/item_dye_layer_state.cpp
     # Which of the hero's garments are dyed, sampled from the guest's own test.
     ${REFII_VFS_ROOT}/src/core/dye_state.cpp
@@ -90,8 +80,8 @@ set(REFII_VFS_HOOK_INTERNAL_SOURCES
 set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/texture_parser.cpp
     ${REFII_VFS_ROOT}/src/hooks/boot_lifecycle.cpp
-    ${REFII_VFS_ROOT}/src/hooks/crt_math.cpp
-    ${REFII_VFS_ROOT}/src/hooks/crt_memory.cpp
+    ${REFII_VFS_ROOT}/src/hooks/present_pacing.cpp
+    ${REFII_VFS_ROOT}/src/hooks/render_suppression_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_natives.cpp
     ${REFII_VFS_ROOT}/src/hooks/display_box_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_registry_hooks.cpp
@@ -111,7 +101,6 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/guest_tick_pump.cpp
     # The renderer's deferred-release list, released on a co-op joiner too.
     ${REFII_VFS_ROOT}/src/hooks/deferred_release_hooks.cpp
-    ${REFII_VFS_ROOT}/src/hooks/game_init_trace.cpp
     # Mods' own Lua, run in the game VM after the startup and camera scripts.
     ${REFII_VFS_ROOT}/src/hooks/mod_lua_hooks.cpp
     # The API a hard mod's native code calls into: tick callbacks, the hero, stats, spells.
@@ -129,7 +118,6 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/mod_abilities.cpp
     # The Refii.* natives registered into the game VM for mods' Lua.
     ${REFII_VFS_ROOT}/src/hooks/mod_lua_natives.cpp
-    ${REFII_VFS_ROOT}/src/hooks/lua_gc_slice.cpp
     ${REFII_VFS_ROOT}/src/hooks/frontend_video_handoff.cpp
     ${REFII_VFS_ROOT}/src/hooks/particle_transform.cpp
     # Push-driven Modern FX lifecycle, splines, and emitter attachment/toggle hooks.

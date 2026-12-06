@@ -168,6 +168,7 @@ std::unordered_map<uint32_t, float> g_instance_scale;
 /// Tinted materials by (material, tint bits).
 std::unordered_map<std::string, Copy> g_copies;
 std::vector<Retained> g_retained;
+std::atomic<uint32_t> g_retained_count{0u};
 std::atomic<const Motion*> g_motion{nullptr};
 std::vector<std::unique_ptr<Motion>> g_motion_generations;
 
@@ -377,6 +378,7 @@ void RetainNode(uint8_t* base, uint32_t node, uint32_t head, bool system, int de
                                         std::memory_order_acq_rel)) {
     }
     g_retained.push_back(Retained{object, block, 0u, system});
+    g_retained_count.store(static_cast<uint32_t>(g_retained.size()), std::memory_order_relaxed);
   }
   RetainNode(base, LoadU32(base, node + 8u), head, system, depth + 1);
 }
@@ -524,6 +526,9 @@ bool ReloadParticleBank(PPCContext& ctx, uint8_t* base) {
 /// Once a tick: a retained entry nothing else has held for kIdleTicksBeforeRelease ticks is
 /// released (a system's tinted copies with it).
 void PumpParticleBank(PPCContext& ctx, uint8_t* base) {
+  if (g_retained_count.load(std::memory_order_relaxed) == 0u) {
+    return;
+  }
   std::vector<Retained> release;
   {
     std::lock_guard lock(g_mutex);
@@ -539,6 +544,7 @@ void PumpParticleBank(PPCContext& ctx, uint8_t* base) {
       }
       ++it;
     }
+    g_retained_count.store(static_cast<uint32_t>(g_retained.size()), std::memory_order_relaxed);
   }
   for (const Retained& r : release) {
     if (r.system) {

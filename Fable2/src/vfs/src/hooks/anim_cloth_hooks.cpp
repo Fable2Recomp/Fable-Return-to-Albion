@@ -6,9 +6,9 @@
 #include "core/guest_build.h"
 #include "core/payload_bridge.h"
 
-REX_EXTERN(__imp__rex_lhClothSim_FrameDispatch);
 REX_EXTERN(__imp__rex_lhSkinning_BuildGpuPalette);
 REX_EXTERN(__imp__rex_lhSkeleton_FoldAndPublishPose);
+REX_EXTERN(__imp__rex_TtPhysics_Update);
 REX_EXTERN(__imp__rex_CECGraphicAppearanceMorph_CommitSkeletalMorphs);
 
 namespace {
@@ -71,36 +71,28 @@ bool ShouldFoldPoseInModern(const uint8_t* base, uint32_t comp6) {
   }
   const uint32_t mask_low = LoadGuestU32(base, entity + kEntityMaskLowOffset);
   const uint32_t mask_mid = LoadGuestU32(base, entity + kEntityMaskMidOffset);
-  constexpr uint32_t kComp22AttachmentBit = 1u << 22u;
   constexpr uint32_t kComp28WeaponBit = 1u << 28u;
   constexpr uint32_t kComp33PlayerSettingsBit = 1u << (33u - 32u);
-  if ((mask_low & (kComp22AttachmentBit | kComp28WeaponBit)) != 0u ||
+  if ((mask_low & kComp28WeaponBit) != 0u ||
       (mask_mid & kComp33PlayerSettingsBit) != 0u) {
     return true;
   }
-  // Keep targeting/active combat actors active (component 77 = 0x4D, bucket 2).
-  const uint32_t mask_hi = LoadGuestU32(base, entity + 0x2Cu);
-  constexpr uint32_t kComp77TargetingBit = 1u << (77u - 64u);
-  if ((mask_hi & kComp77TargetingBit) != 0u) {
-    return true;
-  }
   const uint32_t comp3 = FindEntityComponent(base, entity, 3u);
-  if (comp3 != 0u && LoadGuestU8(base, comp3 + 132u) != 0u) {
-    return true;
+  if (comp3 != 0u) {
+    if (LoadGuestU8(base, comp3 + 132u) != 0u || LoadGuestU8(base, comp3 + 202u) != 0u) {
+      return true;
+    }
+    const uint32_t highlight = LoadGuestU32(base, comp3 + 0x60u);
+    if (highlight != 0u && highlight != 0x000000FFu) {
+      return true;
+    }
   }
   return false;
 }
 
 }  // namespace
 
-REX_EXTERN(rex_lhClothSim_FrameDispatch) {
-  refii_bridge_ensure_alternate_signal_stack();
-  if (refii_bridge_is_classic_renderer() == 0) {
-    ctx.r3.u64 = 0u;
-    return;
-  }
-  __imp__rex_lhClothSim_FrameDispatch(ctx, base);
-}
+// rex_lhClothSim_FrameDispatch lives in src/payload/src/core/cloth_hooks.cpp.
 
 REX_EXTERN(rex_lhSkinning_BuildGpuPalette) {
   refii_bridge_ensure_alternate_signal_stack();
@@ -120,6 +112,15 @@ REX_EXTERN(rex_lhSkeleton_FoldAndPublishPose) {
     return;
   }
   __imp__rex_lhSkeleton_FoldAndPublishPose(ctx, base);
+}
+
+REX_EXTERN(rex_TtPhysics_Update) {
+  refii_bridge_ensure_alternate_signal_stack();
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_TtPhysics_Update(ctx, base);
 }
 
 REX_EXTERN(rex_CECGraphicAppearanceMorph_CommitSkeletalMorphs) {

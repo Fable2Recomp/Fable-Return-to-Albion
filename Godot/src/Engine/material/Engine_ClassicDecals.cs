@@ -133,8 +133,12 @@ public partial class Engine_ClassicDecals : Node
                     ? Engine_ClassicViews.NearestEyeDistance(ToGodot(decal.Position))
                     : eye.DistanceTo(decal.Position);
                 // `Render_ParticlePoolDraw_INFERRED`: a decal past 64 m is not drawn.
-                bool shown = distance * distance <= 4096f;
-                slot.Node!.Visible = shown;
+                bool shown = distance * distance <= 4096f &&
+                    !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(slot.Node!.GetInstanceId());
+                if (slot.Node!.Visible != shown)
+                {
+                    slot.Node.Visible = shown;
+                }
                 if (!shown)
                 {
                     continue;
@@ -308,7 +312,7 @@ public partial class Engine_ClassicDecals : Node
             RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
     }
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
-    private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

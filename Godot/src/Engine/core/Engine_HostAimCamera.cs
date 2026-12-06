@@ -112,7 +112,7 @@ public sealed class Engine_HostAimCamera
 	}
 
 	/// <summary>Converts a Godot world vector/position back into guest world axes (inverse of <c>GuestToGodot</c>).</summary>
-	public static Vector3 GodotToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+	public static Vector3 GodotToGuest(Vector3 godot) => Engine_GuestCoords.GodotToGuest(godot);
 
 	/// <summary>
 	/// Enters host-authoritative aiming seeded seamlessly from <paramref name="seedDrawn"/> and the

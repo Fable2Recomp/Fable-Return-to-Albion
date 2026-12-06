@@ -200,12 +200,19 @@ public partial class Engine_ClassicWeather : Node3D
         Vector4 wind = Engine_ClassicFeed.Wind;
         float w = Sat(wind.W * Gate);
 
-        Godot.Collections.Array<Plane> frustum = camera.GetFrustum();
-        for (int i = 0; i < 6 && i < frustum.Count; i++)
+        Plane[]? frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(0);
+        if (frustum is null)
         {
-            _planes[i] = ToGuest(frustum[i]);
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(0, camera);
+            frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(0);
         }
-        ((Godot.Collections.Array)frustum).Dispose();
+        if (frustum is not null)
+        {
+            for (int i = 0; i < 6 && i < frustum.Length; i++)
+            {
+                _planes[i] = ToGuest(frustum[i]);
+            }
+        }
 
         long tick = (long)(Time.GetTicksMsec() / 1000.0 / TitleFrame);
         bool step = tick != _tick;
@@ -968,7 +975,7 @@ public partial class Engine_ClassicWeather : Node3D
 
     private static float Sat(float value) => Math.Clamp(value, 0f, 1f);
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
     /// <summary>A Godot plane (outward normal, n.p = d) in the guest's axes; the map is orthogonal.</summary>
     private static Plane ToGuest(Plane godot) => new(ToGuest(godot.Normal), godot.D);

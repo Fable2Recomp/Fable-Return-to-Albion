@@ -47,6 +47,27 @@ float BitsToFloat(uint32_t bits) {
 }
 
 std::mutex g_mutex;
+thread_local bool tl_holds_step_lock = false;
+
+class ConditionalLock {
+ public:
+  ConditionalLock() : owns_(!tl_holds_step_lock) {
+    if (owns_) {
+      g_mutex.lock();
+    }
+  }
+  ~ConditionalLock() {
+    if (owns_) {
+      g_mutex.unlock();
+    }
+  }
+  ConditionalLock(const ConditionalLock&) = delete;
+  ConditionalLock& operator=(const ConditionalLock&) = delete;
+
+ private:
+  bool owns_;
+};
+
 std::unordered_set<uint32_t> g_owned_records;
 std::unordered_map<uint32_t, StaticBaseline> g_baselines;
 std::unordered_map<uint32_t, PromotedRecord> g_promoted_records;
@@ -64,6 +85,7 @@ size_t g_resync_cursor = 0u;
 bool g_armed = false;
 bool g_force_aux_sync = false;
 bool g_resync_dirty = false;
+uint32_t g_owned_generation = 0u;
 
 uint32_t ResolveRecordHashLocked(uint64_t uid) {
   auto it = g_uid_to_record_hash.find(uid);
@@ -223,13 +245,28 @@ void ResetAllLocked() {
 
 extern "C" {
 
+void refii_bridge_static_world_begin_step(void) {
+  if (!tl_holds_step_lock) {
+    g_mutex.lock();
+    tl_holds_step_lock = true;
+  }
+}
+
+void refii_bridge_static_world_end_step(void) {
+  if (tl_holds_step_lock) {
+    tl_holds_step_lock = false;
+    g_mutex.unlock();
+  }
+}
+
 void refii_bridge_static_world_clear(void) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   ResetAllLocked();
+  ++g_owned_generation;
 }
 
 void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_t count) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   ResetAllLocked();
   if (hashes != nullptr && count > 0u) {
     g_owned_records.reserve(count);
@@ -241,20 +278,34 @@ void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_
   }
   g_armed = !g_owned_records.empty();
   g_force_aux_sync = g_armed;
+  ++g_owned_generation;
+}
+
+uint32_t refii_bridge_static_world_generation(void) {
+  ConditionalLock lock;
+  return g_owned_generation;
 }
 
 int32_t refii_bridge_static_world_is_armed(void) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   return g_armed ? 1 : 0;
 }
 
+int32_t refii_bridge_static_world_is_owned(uint32_t record_hash) {
+  if (record_hash == 0u) {
+    return 0;
+  }
+  ConditionalLock lock;
+  return (g_armed && g_owned_records.find(record_hash) != g_owned_records.end()) ? 1 : 0;
+}
+
 uint32_t refii_bridge_static_world_owned_count(void) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   return static_cast<uint32_t>(g_owned_records.size());
 }
 
 int32_t refii_bridge_static_world_should_sync_auxiliaries(uint32_t walk_serial) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   if (!g_armed) {
     return 0;
   }
@@ -266,7 +317,7 @@ int32_t refii_bridge_static_world_should_sync_auxiliaries(uint32_t walk_serial) 
 }
 
 void refii_bridge_static_world_sync_deactivated_layers(const uint32_t* hashes, uint32_t count) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   if (!g_armed) {
     return;
   }
@@ -303,7 +354,7 @@ void refii_bridge_static_world_sync_deactivated_layers(const uint32_t* hashes, u
 }
 
 void refii_bridge_static_world_sync_dead_entities(const uint64_t* uids, uint32_t count) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   if (!g_armed) {
     return;
   }
@@ -360,13 +411,13 @@ int32_t refii_bridge_static_world_try_consume_stationary(
     return 0;
   }
 
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   if (!g_armed || g_owned_records.find(record_hash) == g_owned_records.end()) {
     return 0;
   }
 
   if (record_uid != 0ull) {
-    g_uid_to_record_hash[record_uid] = record_hash;
+    g_uid_to_record_hash.try_emplace(record_uid, record_hash);
   }
 
   if (has_dynamic_component != 0) {
@@ -458,7 +509,7 @@ uint32_t refii_bridge_static_world_drain(RefiiStaticWorldEvent* out_events, uint
     return 0u;
   }
 
-  std::lock_guard<std::mutex> lock(g_mutex);
+  ConditionalLock lock;
   if (g_overflow) {
     if (g_resync_events.empty()) {
       BuildResyncSnapshotLocked();

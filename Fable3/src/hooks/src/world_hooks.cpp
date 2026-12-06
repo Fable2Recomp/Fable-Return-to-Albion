@@ -121,6 +121,7 @@
 // carries off_820A3934, by the id it returns; any remove drops that id.
 
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -131,6 +132,7 @@
 #include "core/payload_bridge.h"
 #include "map_table_hooks.h"
 #include "mod_lua.h"
+#include "../../vfs/include/core/fable3_entity_walk.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_LevelManager_LevelLoaded);
@@ -158,6 +160,11 @@ REX_EXTERN(__imp__rex_RenderScene_AddObject);
 REX_EXTERN(__imp__rex_RenderScene_RemoveObject);
 REX_EXTERN(__imp__rex_CECGraphicAppearanceLight_SyncToRender);
 REX_EXTERN(__imp__rex_Weather_AddSnowPush);
+REX_EXTERN(__imp__rex_DrawScene);
+REX_EXTERN(__imp__rex_Scene_UpdateTag34Fades);
+REX_EXTERN(__imp__rex_Scene_CollectLightsAndVis);
+REX_EXTERN(__imp__rex_Scene_PrepareWorldPasses);
+REX_EXTERN(__imp__rex_Scene_EvalAtmosphere);
 
 namespace {
 
@@ -202,16 +209,23 @@ struct TrackedLight {
 
 std::mutex g_lights_mutex;
 std::unordered_map<uint32_t, TrackedLight> g_tracked_lights;
+std::atomic<uint32_t> g_tracked_light_count{0u};
 
 void TrackLightRenderId(uint32_t render_id, uint32_t record_hash, uint32_t entity) {
-  if (render_id == 0u || render_id == 0xFFFFFFFFu || record_hash == 0u) {
+  if (refii_bridge_is_classic_renderer() != 0 || render_id == 0u || render_id == 0xFFFFFFFFu ||
+      record_hash == 0u) {
     return;
   }
   std::lock_guard<std::mutex> lock(g_lights_mutex);
   g_tracked_lights[render_id] = TrackedLight{record_hash, entity};
+  g_tracked_light_count.store(static_cast<uint32_t>(g_tracked_lights.size()),
+                              std::memory_order_relaxed);
 }
 
 void UntrackLightRenderId(uint32_t render_id) {
+  if (g_tracked_light_count.load(std::memory_order_relaxed) == 0u) {
+    return;
+  }
   TrackedLight removed{};
   {
     std::lock_guard<std::mutex> lock(g_lights_mutex);
@@ -221,6 +235,8 @@ void UntrackLightRenderId(uint32_t render_id) {
     }
     removed = it->second;
     g_tracked_lights.erase(it);
+    g_tracked_light_count.store(static_cast<uint32_t>(g_tracked_lights.size()),
+                                std::memory_order_relaxed);
   }
   if (refii_bridge_is_classic_renderer() == 0 && removed.record_hash != 0u) {
     RefiiLightStateChangeEvent ev{};
@@ -234,6 +250,7 @@ void UntrackLightRenderId(uint32_t render_id) {
 void ClearTrackedLights() {
   std::lock_guard<std::mutex> lock(g_lights_mutex);
   g_tracked_lights.clear();
+  g_tracked_light_count.store(0u, std::memory_order_relaxed);
 }
 
 }  // namespace
@@ -254,6 +271,7 @@ REX_EXTERN(rex_LevelManager_Unload) {
     refii_bridge_world_clear();
     refii_bridge_entities_clear();
     refii_bridge_static_world_clear();
+    refii::fable3::walk::InvalidatePartition();
     refii_bridge_appearance_clear_all();
     refii_bridge_level_stated(manager, 0);
     refii::fable3::modlua::NoteLevel(base, manager, false);
@@ -375,7 +393,7 @@ REX_EXTERN(rex_ParticleSystem_SetSplinePoints) {
   float points[REFII_STATED_FX_SPLINE_POINTS * 3u];
   uint32_t count = 0u;
   // The effect's first spline child, of either list (spline emitters 0, spline entities 1).
-  if (index == 0u && PlausibleGuest(list)) {
+  if (refii_bridge_is_classic_renderer() == 0 && index == 0u && PlausibleGuest(list)) {
     const uint32_t begin = LoadGuestU32(base, list + 4u);
     const uint32_t end = LoadGuestU32(base, list + 8u);
     if (PlausibleGuest(begin) && end > begin && ((end - begin) & 15u) == 0u) {
@@ -418,9 +436,11 @@ REX_EXTERN(rex_Decal_ExecuteRenderCommand) {
     uint32_t words[REFII_WORLD_DECAL_WORDS] = {};
     const uint32_t index = LoadGuestU32(base, command + 8u);
     uint32_t owner = 0u;
+    uint32_t owner_entity = 0u;
     if (index != 0xFFFFFFFFu) {
       const uint32_t twins = LoadGuestU32(base, kTwinTable);
       owner = PlausibleGuest(twins) ? LoadGuestU32(base, twins + index * 4u) : 0u;
+      owner_entity = refii_bridge_world_twin_entity_lookup(index);
     }
     words[1] = owner;
     words[2] = LoadGuestU32(base, command + 12u);
@@ -432,6 +452,7 @@ REX_EXTERN(rex_Decal_ExecuteRenderCommand) {
     words[12] = LoadGuestU32(base, command + 52u);
     words[13] = LoadGuestU32(base, command + 56u);
     words[14] = base[command + 60u];
+    words[15] = owner_entity;
     refii_bridge_world_decal_stated(words);
   }
   // The executor's own return (`li r3, 0` at 0x82C73D2C); its push is not made.
@@ -441,13 +462,15 @@ REX_EXTERN(rex_Decal_ExecuteRenderCommand) {
 REX_EXTERN(rex_RenderScene_AddObject) {
   const uint32_t message = ctx.r3.u32;
   const uint32_t scene = ctx.r4.u32;
-  const bool quad = PlausibleGuest(message) && LoadGuestU32(base, message) == kFullscreenFxtMessage;
+  const bool classic = refii_bridge_is_classic_renderer() != 0;
+  const bool quad =
+      classic && PlausibleGuest(message) && LoadGuestU32(base, message) == kFullscreenFxtMessage;
   const uint32_t descriptor = message - kFxMeshMessageOffset;
-  const bool fx_mesh = PlausibleGuest(message) && PlausibleGuest(descriptor) &&
+  const bool fx_mesh = classic && PlausibleGuest(message) && PlausibleGuest(descriptor) &&
                        LoadGuestU32(base, descriptor) == kFxMeshDescriptor;
   __imp__rex_RenderScene_AddObject(ctx, base);
   const uint32_t id = ctx.r3.u32;
-  if (refii_bridge_is_classic_renderer() != 0 && id != 0xFFFFFFFFu) {
+  if (classic && id != 0xFFFFFFFFu) {
     if (fx_mesh) {
       refii_bridge_world_fx_mesh_stated(id, descriptor);
     }
@@ -543,4 +566,44 @@ REX_EXTERN(rex_RenderTwin_ReleaseDecals) {
 REX_EXTERN(rex_Decal_ClearAll) {
   refii_bridge_world_decals_cleared();
   __imp__rex_Decal_ClearAll(ctx, base);
+}
+
+REX_EXTERN(rex_DrawScene) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_DrawScene(ctx, base);
+}
+
+REX_EXTERN(rex_Scene_UpdateTag34Fades) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_Scene_UpdateTag34Fades(ctx, base);
+}
+
+REX_EXTERN(rex_Scene_CollectLightsAndVis) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_Scene_CollectLightsAndVis(ctx, base);
+}
+
+REX_EXTERN(rex_Scene_PrepareWorldPasses) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_Scene_PrepareWorldPasses(ctx, base);
+}
+
+REX_EXTERN(rex_Scene_EvalAtmosphere) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_Scene_EvalAtmosphere(ctx, base);
 }

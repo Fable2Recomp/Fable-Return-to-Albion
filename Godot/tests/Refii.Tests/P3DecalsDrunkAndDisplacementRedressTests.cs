@@ -65,10 +65,12 @@ public sealed class P3DecalsDrunkAndDisplacementRedressTests
         string classicDispSrc = RepoSourceHelper.ReadGodotFile("src/Engine/material/Engine_ClassicDisplacement.cs");
         AssertThat(classicDispSrc.Contains("Engine_GuestFrame.Changed", StringComparison.Ordinal)).IsTrue();
 
-        string hostBridgeSrc = RepoSourceHelper.ReadGodotFile("src/host/HostBridge.cs");
+        string hostBridgeSrc = string.Concat(Array.ConvertAll(Directory.GetFiles(
+            Path.Combine(RepoSourceHelper.RepoRoot, "Godot", "src", "host"),
+            "HostBridge*.cs"), File.ReadAllText));
         AssertThat(hostBridgeSrc.Contains("RefiiHostGetEntityDisplacementParts", StringComparison.Ordinal)).IsFalse();
 
-        string entitiesSrc = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
+        string entitiesSrc = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
         int redressDetach = entitiesSrc.IndexOf("Engine_DisplacementMeshes.DetachParts(node);", StringComparison.Ordinal);
         int clearClusters = entitiesSrc.IndexOf("SetDisplacedSurfaces(node, System.UInt128.Zero);", StringComparison.Ordinal);
         int redressAttach = entitiesSrc.IndexOf("AttachDisplacementParts(rec, node, mesh);", StringComparison.Ordinal);

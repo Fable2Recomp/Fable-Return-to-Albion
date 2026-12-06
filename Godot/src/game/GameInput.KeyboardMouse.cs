@@ -186,6 +186,7 @@ public partial class GameInput
 	private enum AttackMode { Melee, Ranged, Magic }
 
 	private static AttackMode _attackMode = AttackMode.Melee;
+	private static bool? _lastMouseLookDevice;
 
 	/// <summary>The mode last stated to the guest tick (<see cref="StateAttackMode"/>), 0 for none since it came up.</summary>
 	private static int _attackModeStated;
@@ -208,6 +209,7 @@ public partial class GameInput
 		if (!HostBridge.IsGuestUp)
 		{
 			_attackModeStated = 0;
+			_lastMouseLookDevice = null;
 			return;
 		}
 
@@ -414,7 +416,12 @@ public partial class GameInput
 		// heading as the hero moves and a target lock takes the mouse as flicks
 		// (Fable2/src/vfs/src/hooks/mouse_look.cpp); a pad keeps the shipped camera, and so does touch,
 		// whose drag is posted as the mouse's turn into that camera (GameInput.Touch.cs).
-		HostBridge.SetMouseLookDevice(Engine_UiInputMode.Keycaps && MouseInput);
+		bool mouseLookDevice = Engine_UiInputMode.Keycaps && MouseInput;
+		if (_lastMouseLookDevice != mouseLookDevice)
+		{
+			_lastMouseLookDevice = mouseLookDevice;
+			HostBridge.SetMouseLookDevice(mouseLookDevice);
+		}
 
 		Engine_UiKeyGlyphs.LabelFor ??= KeyLabel;
 		using (Refii.Core.Engine_FramePhases.Measure("input.glyphs"))

@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 
 #include "core/payload_bridge.h"
@@ -41,6 +42,11 @@ namespace refii::vfs {
 namespace {
 
 std::mutex g_lock;
+
+constexpr uint32_t kMouseLookValues = 19u;
+std::atomic<uint32_t> g_snap_seq{0u};
+std::atomic<double> g_snap_values[kMouseLookValues]{};
+std::atomic<uint32_t> g_snap_state_seq{0u};
 
 /// Posted and not yet taken.
 double g_pending_yaw = 0.0;
@@ -82,6 +88,38 @@ std::atomic<uint32_t> g_flicks{0u};
 /// Wheel notches posted and not yet taken, rightward positive.
 std::atomic<int32_t> g_wheel{0};
 
+void PublishSnapshotLocked() {
+  const uint32_t snap_s = g_snap_seq.load(std::memory_order_relaxed);
+  g_snap_seq.store(snap_s + 1u, std::memory_order_release);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  const double values[kMouseLookValues] = {
+      static_cast<double>(g_tick),
+      g_posted_yaw,
+      g_taken_yaw,
+      g_absorbed_yaw,
+      g_posted_pitch,
+      g_taken_pitch,
+      g_absorbed_pitch,
+      static_cast<double>(g_factor),
+      static_cast<double>(g_pivot_forward),
+      static_cast<double>(g_pivot_right),
+      static_cast<double>(g_pivot_up),
+      static_cast<double>(g_mode),
+      static_cast<double>(g_flicks.load(std::memory_order_relaxed)),
+      static_cast<double>(g_pitch_limit),
+      static_cast<double>(g_aim),
+      static_cast<double>(g_head_x),
+      static_cast<double>(g_head_y),
+      static_cast<double>(g_head_z),
+      static_cast<double>(g_flags),
+  };
+  for (uint32_t i = 0; i < kMouseLookValues; ++i) {
+    g_snap_values[i].store(values[i], std::memory_order_relaxed);
+  }
+  g_snap_state_seq.store(g_seq.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  g_snap_seq.store(snap_s + 2u, std::memory_order_release);
+}
+
 }  // namespace
 
 /// Adds the mouse's turn since the last post.
@@ -91,6 +129,7 @@ void MouseLookPost(float yaw_degrees, float pitch_degrees) {
   g_pending_pitch += pitch_degrees;
   g_posted_yaw += yaw_degrees;
   g_posted_pitch += pitch_degrees;
+  PublishSnapshotLocked();
 }
 
 /// Whether the mouse is the player's look device, as the host's device switch last stated it.
@@ -124,33 +163,30 @@ void MouseLookWheel(int32_t notches) { g_wheel.fetch_add(notches, std::memory_or
 /// The account as of the last camera update, into `out` in the order the host bridge documents
 /// (RefiiHostGetMouseLook). Returns the sequence; odd means an update was mid-way.
 uint32_t MouseLookState(double* out, uint32_t count) {
-  std::lock_guard<std::mutex> guard(g_lock);
-  const double values[] = {
-      static_cast<double>(g_tick),
-      g_posted_yaw,
-      g_taken_yaw,
-      g_absorbed_yaw,
-      g_posted_pitch,
-      g_taken_pitch,
-      g_absorbed_pitch,
-      static_cast<double>(g_factor),
-      static_cast<double>(g_pivot_forward),
-      static_cast<double>(g_pivot_right),
-      static_cast<double>(g_pivot_up),
-      static_cast<double>(g_mode),
-      static_cast<double>(g_flicks.load(std::memory_order_acquire)),
-      static_cast<double>(g_pitch_limit),
-      static_cast<double>(g_aim),
-      static_cast<double>(g_head_x),
-      static_cast<double>(g_head_y),
-      static_cast<double>(g_head_z),
-      static_cast<double>(g_flags),
-  };
-  constexpr uint32_t kValues = sizeof(values) / sizeof(values[0]);
-  for (uint32_t i = 0; out != nullptr && i < count && i < kValues; ++i) {
-    out[i] = values[i];
+  double scratch[kMouseLookValues];
+  for (int attempt = 0; attempt < 32; ++attempt) {
+    const uint32_t s1 = g_snap_seq.load(std::memory_order_acquire);
+    if ((s1 & 1u) != 0u) {
+      continue;
+    }
+    const uint32_t limit =
+        (out != nullptr && count < kMouseLookValues) ? count : (out != nullptr ? kMouseLookValues : 0u);
+    for (uint32_t i = 0; i < limit; ++i) {
+      scratch[i] = g_snap_values[i].load(std::memory_order_relaxed);
+    }
+    const uint32_t seq = g_snap_state_seq.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (g_snap_seq.load(std::memory_order_relaxed) == s1) {
+      if (out != nullptr && limit > 0u) {
+        std::memcpy(out, scratch, limit * sizeof(double));
+      }
+      if (out != nullptr && limit > 12u) {
+        out[12] = static_cast<double>(g_flicks.load(std::memory_order_acquire));
+      }
+      return seq;
+    }
   }
-  return g_seq.load(std::memory_order_acquire);
+  return g_seq.load(std::memory_order_acquire) | 1u;
 }
 
 }  // namespace refii::vfs
@@ -167,6 +203,7 @@ void refii_bridge_mouse_look_take(float* out_yaw, float* out_pitch) {
   if (out_pitch != nullptr) *out_pitch = static_cast<float>(g_pending_pitch);
   g_pending_yaw = 0.0;
   g_pending_pitch = 0.0;
+  PublishSnapshotLocked();
 }
 
 void refii_bridge_mouse_look_state_ex(uint32_t tick, float taken_yaw, float taken_pitch,
@@ -199,16 +236,7 @@ void refii_bridge_mouse_look_state_ex(uint32_t tick, float taken_yaw, float take
   if ((g_seq.load(std::memory_order_relaxed) & 1u) != 0u) {
     g_seq.fetch_add(1u, std::memory_order_acq_rel);
   }
-}
-
-void refii_bridge_mouse_look_state(uint32_t tick, float taken_yaw, float taken_pitch,
-                                   float held_pitch, float absorbed_yaw, float absorbed_pitch,
-                                   float factor, float pivot_forward, float pivot_right,
-                                   float pivot_up, float pitch_limit, int32_t mode,
-                                   uint32_t aim) {
-  refii_bridge_mouse_look_state_ex(tick, taken_yaw, taken_pitch, held_pitch, absorbed_yaw,
-                                   absorbed_pitch, factor, pivot_forward, pivot_right, pivot_up,
-                                   pitch_limit, mode, aim, 0.0f, 0.0f, 0.0f, 0u);
+  PublishSnapshotLocked();
 }
 
 int32_t refii_bridge_mouse_look_host_aim(float* out_fwd_x, float* out_fwd_y, float* out_fwd_z) {

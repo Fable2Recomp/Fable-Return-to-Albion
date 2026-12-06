@@ -45,6 +45,28 @@ public static class Engine_DisplacementMeshes
     /// <summary>Whether the level build noted <paramref name="record"/> as a displacement mesh.</summary>
     public static bool IsNoted(uint record) => record != 0u && Records.ContainsKey(record);
 
+    /// <summary>Drops region-scoped displacement material/record caches on region unload.</summary>
+    public static void Clear()
+    {
+        for (int i = Meshes.Count - 1; i >= 0; i--)
+        {
+            Held held = Meshes[i];
+            if (!GodotObject.IsInstanceValid(held.Node) || !held.Node.IsInsideTree())
+            {
+                held.Instance?.Free();
+                if (held.OracleSlot >= 0)
+                {
+                    Refii.Core.Engine_VisibilityOracle.Unregister(held.OracleSlot);
+                    held.OracleSlot = -1;
+                }
+                Meshes.RemoveAt(i);
+            }
+        }
+        Records.Clear();
+        PartMaterials.Clear();
+        MeshMaterials.Clear();
+    }
+
     /// <summary>
     /// Takes <paramref name="node"/> into the displacement layer when it draws a noted record.
     /// False for any other. Main thread.
@@ -221,28 +243,18 @@ public static class Engine_DisplacementMeshes
                 if (!held.Skinned && visible)
                 {
                     ulong nodeId = held.Node.GetInstanceId();
-                    if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+                    if (Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(nodeId))
                     {
-                        if (Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(nodeId))
-                        {
-                            visible = false;
-                        }
+                        visible = false;
                     }
-                    else
+                    else if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && held.OracleSlot >= 0)
                     {
-                        if (Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(nodeId))
+                        Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                            Refii.Core.Engine_VisibilityOracle.Query(held.OracleSlot);
+                        if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                            or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
                         {
                             visible = false;
-                        }
-                        else if (held.OracleSlot >= 0)
-                        {
-                            Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
-                                Refii.Core.Engine_VisibilityOracle.Query(held.OracleSlot);
-                            if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
-                                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
-                            {
-                                visible = false;
-                            }
                         }
                     }
                 }

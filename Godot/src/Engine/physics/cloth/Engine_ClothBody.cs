@@ -510,6 +510,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         _cachedDistanceParent = null;
         _cachedEntityAddress = 0u;
         _cachedStatedMaxDistance = DefaultMaxClothDistance;
+        _lastDistanceMetaCheckFrame = ulong.MaxValue;
         _hasOracleBounds = false;
 
         foreach (ClothPiece piece in pieces)
@@ -643,6 +644,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
         _hasOracleBounds = false;
         _cachedDistanceParent = null;
+        _lastDistanceMetaCheckFrame = ulong.MaxValue;
         lock (Registry)
         {
             Registry.RemoveAll(r => !r.TryGetTarget(out Engine_ClothBody? b) || ReferenceEquals(b, this));
@@ -692,14 +694,21 @@ public partial class Engine_ClothBody : MeshInstance3D
         if (!Bound(Refii.Entities.Engine_BodyVariants.SourceMesh(parent)))
         {
             // The entity changed model; the owner re-attaches on that path. Draw nothing stale.
-            Visible = false;
+            if (Visible)
+            {
+                Visible = false;
+            }
             return;
         }
 
-        Visible = ShouldRemainVisible(
+        bool wantVisible = ShouldRemainVisible(
             parent.IsVisibleInTree(),
             Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(GetInstanceId()));
-        if (!Visible)
+        if (Visible != wantVisible)
+        {
+            Visible = wantVisible;
+        }
+        if (!wantVisible)
         {
             return;
         }
@@ -918,6 +927,7 @@ public partial class Engine_ClothBody : MeshInstance3D
     private MeshInstance3D? _cachedDistanceParent;
     private uint _cachedEntityAddress;
     private float _cachedStatedMaxDistance = DefaultMaxClothDistance;
+    private ulong _lastDistanceMetaCheckFrame = ulong.MaxValue;
 
     private void DampVelocitiesOnWake()
     {
@@ -1093,13 +1103,26 @@ public partial class Engine_ClothBody : MeshInstance3D
     /// </summary>
     private float StatedMaxDistance(MeshInstance3D parent)
     {
-        if (ReferenceEquals(_cachedDistanceParent, parent) &&
-            (_cachedEntityAddress != 0u || !parent.HasMeta(EntityAddressMeta)))
+        if (ReferenceEquals(_cachedDistanceParent, parent))
         {
-            return _cachedStatedMaxDistance;
+            if (_cachedEntityAddress != 0u)
+            {
+                return _cachedStatedMaxDistance;
+            }
+            ulong guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+            if (guestFrame == _lastDistanceMetaCheckFrame)
+            {
+                return _cachedStatedMaxDistance;
+            }
+            _lastDistanceMetaCheckFrame = guestFrame;
+            if (!parent.HasMeta(EntityAddressMeta))
+            {
+                return _cachedStatedMaxDistance;
+            }
         }
 
         _cachedDistanceParent = parent;
+        _lastDistanceMetaCheckFrame = Refii.Core.Engine_GuestFrame.Frame;
         _cachedEntityAddress = parent.HasMeta(EntityAddressMeta)
             ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64()
             : 0u;
@@ -1123,6 +1146,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         _cachedDistanceParent = null;
         _cachedEntityAddress = 0u;
         _cachedStatedMaxDistance = DefaultMaxClothDistance;
+        _lastDistanceMetaCheckFrame = ulong.MaxValue;
         _hasOracleBounds = false;
         EnsureSkeleton(parent);
     }

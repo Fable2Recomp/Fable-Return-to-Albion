@@ -333,8 +333,8 @@ public partial class Engine_ClassicShadows : Node
 
     // Guest (x, y, z) <-> Godot (-x, z, y): a rotation, so the light's basis carries over
     // exactly and the captured map needs no flip.
-    internal static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
-    internal static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    internal static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
+    internal static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 
     /// <summary>The light's basis as D3DXMatrixLookAtRH builds it from the travel direction.</summary>
     private static void Basis(Vector3 travel, out Vector3 xAxis, out Vector3 yAxis, out Vector3 up)

@@ -1548,4 +1548,22 @@ public static class Engine_ClassicMaterial
 
     /// <summary>How many classic materials were built and how many fell back, for the log.</summary>
     public static (int Built, int FellBack) Counts => (_built, _fellBack);
+
+    /// <summary>Drops all cached Classic ambient, vertex-bake, and PRT material variants on region unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (AmbientVariants)
+        {
+            AmbientVariants.Clear();
+        }
+        lock (BakeVariants)
+        {
+            BakeVariants.Clear();
+        }
+        lock (PrtVariants)
+        {
+            PrtVariants.Clear();
+        }
+        _lateAmbientsLogged = 0;
+    }
 }

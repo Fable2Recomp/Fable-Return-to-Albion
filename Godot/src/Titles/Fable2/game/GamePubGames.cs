@@ -123,6 +123,9 @@ public partial class GamePubGames : Node
 	/// </summary>
 	public static bool DialogUp { get; private set; }
 
+	private bool _pubGamePolledOnce;
+	private uint _lastPubGameGuestFrame = uint.MaxValue;
+
 	/// <summary>
 	/// One frame of the watcher. Call from the owner's <c>_Process</c>.
 	/// </summary>
@@ -130,12 +133,26 @@ public partial class GamePubGames : Node
 	{
 		ReleaseLeftBoard();
 
-		if (Fable2Bridge.GetPubGame() is not { } pub)
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (_pubGamePolledOnce && _lastPubGameGuestFrame == guestFrame && !Refii.Core.Engine_GuestFrame.Changed && _host is null)
 		{
-			_claimed = false;
-			Abandon("the guest is gone");
 			return;
 		}
+		if (!_pubGamePolledOnce || _lastPubGameGuestFrame != guestFrame || Refii.Core.Engine_GuestFrame.Changed)
+		{
+			_pubGamePolledOnce = true;
+			_lastPubGameGuestFrame = guestFrame;
+			if (Fable2Bridge.GetPubGame() is not { } livePub)
+			{
+				_pub = default;
+				_claimed = false;
+				Abandon("the guest is gone");
+				return;
+			}
+			_pub = livePub;
+		}
+
+		Fable2Bridge.PubGameState pub = _pub;
 
 		// Claimed before any session can start, and again if the bridge ever lost it: an unclaimed
 		// pump creates the real movie at state 2 and runs it invisibly on the same pad.

@@ -395,11 +395,11 @@
 0x822F2508 = { name = "rex_lhVFS_FileOpenCallback", size = 0xC }
 0x822F2750 = { name = "rex_lhGameInit_CheckUpdateMode", size = 0x6C }
 0x822F27C0 = { name = "rex_lhGameInit", size = 0xBF8 }
-0x822F33B8 = { name = "rex_lhGame_UpdateThread", size = 0x284 }
+0x822F33B8 = { size = 0x284 }
 0x822F36B8 = { size = 0x170 }
 0x822F3828 = { size = 0x84 }
 0x822F38B0 = { name = "rex_lhGameData_RunDlcLuaStartupScript", size = 0x264 }
-0x822F3B18 = { name = "rex_lhGameData_Init", size = 0x208 }
+0x822F3B18 = { size = 0x208 }
 0x822F47F8 = { name = "rex_lhGameThread_RunStates", size = 0x15C }
 0x822F4958 = { name = "rex_lhGameInit_SetupUI", size = 0x2B0 }
 0x822F4E98 = { name = "rex_lhGameInit_SetupAudio", size = 0x2B8 }
@@ -5072,7 +5072,6 @@
 0x82A869E8 = { size = 0xC4 }
 0x82A88050 = { size = 0x28 }
 0x82A8B778 = { name = "rex_lhThread_ClothSimulation", size = 0xF8 }
-0x82A8BA50 = { name = "rex_lhClothSim_ProcessQueue", size = 0x180 }
 0x82A8CAB8 = { name = "rex_lhGfx_InitShaderConstants", size = 0x1FC }
 0x82A8CCB8 = { name = "rex_lhGfx_InitFullscreenQuad", size = 0x530 }
 0x82A8D338 = { name = "rex_lhGfx_RegisterAllShaderStates", size = 0x148 }
@@ -10532,7 +10531,7 @@
 0x821968B8 = { }
 0x821969E0 = { }
 0x82196C10 = { }
-0x8219AA48 = { name = "rex_lhLuaFunctionRef_ProtectedCall" }
+0x8219AA48 = { }
 0x8219CCD8 = { }
 0x821A4EA8 = { }
 0x821A5840 = { }
@@ -10561,7 +10560,6 @@
 0x821E07B8 = { }
 0x821E27C8 = { name = "rex_lhRenderer_ClearColorScoped" }
 0x821E2BA0 = { }
-0x821E2CC8 = { name = "rex_lhCharString_CtorConcat" }
 0x821E52B8 = { }
 0x821E5978 = { }
 0x821E8B98 = { }
@@ -10697,14 +10695,14 @@
 0x8233D6F8 = { name = "rex_lhInGameState_Run" }
 0x82354A70 = { name = "rex_lhFrontEndState_LoadAudioBanks" }
 0x82355BE0 = { name = "rex_lhFrontEndGame_VtableSlot6" }
-0x82355FC0 = { name = "rex_lhFrontEndGame_ScalarDtor" }
+0x82355FC0 = { }
 0x82356180 = { name = "rex_lhFrontEndState_Ctor" }
-0x82356310 = { name = "rex_lhFrontEndState_Init" }
-0x82356318 = { name = "rex_lhFrontEndState_Shutdown" }
-0x82356320 = { name = "rex_lhFrontEndState_Run" }
-0x82356348 = { name = "rex_lhFrontEndState_AbortPendingStart" }
-0x82309F00 = { name = "rex_lhNetManager_ResetSessionState" }
-0x82348E48 = { name = "rex_lhGameInit_CreateGameSystems" }
+0x82356310 = { }
+0x82356318 = { }
+0x82356320 = { }
+0x82356348 = { }
+0x82309F00 = { }
+0x82348E48 = { }
 0x82359BE8 = { name = "rex_lhLoadingScreen_ParseLoadingScreenData" }
 0x8235A7E0 = { name = "rex_lhLoadingScreen_SetupProjection" }
 0x8235AA20 = { name = "rex_lhLoadingScreen_CollectTipTexts" }
@@ -10722,11 +10720,11 @@
 0x82378420 = { name = "rex_lhApp_CreateFrontEnd" }
 0x823784A0 = { name = "rex_lhApp_RunStartupLoop" }
 0x82378868 = { name = "rex_lhApp_OnSkipMovieInput" }
-0x823788B0 = { name = "rex_lhApp_ScalarDeletingDtor" }
+0x823788B0 = { }
 0x823789D0 = { }
-0x82378AC0 = { name = "rex_lhAppHolder_ScalarDeletingDtor" }
-0x82378BB0 = { name = "rex_lhAppHolder_Initialise" }
-0x82378BB8 = { name = "rex_lhAppHolder_Shutdown" }
+0x82378AC0 = { }
+0x82378BB0 = { }
+0x82378BB8 = { }
 0x82378C78 = { }
 0x82378C80 = { name = "rex_lhAppHolder_GetRenderer" }
 0x823790B8 = { name = "rex_lhFrontEnd_Enter" }
@@ -10743,7 +10741,7 @@
 0x8236CC28 = { name = "rex_lhRenderer_SetFrameRequest" }
 0x8236CCE8 = { name = "rex_lhRenderer_SetRenderDeadline" }
 0x8236D0A8 = { name = "rex_lhBinkMovieHolder_UpdateAndDraw" }
-0x823B07D0 = { name = "rex_lhLuaConsole_RunStartupConsoleScripts" }
+0x823B07D0 = { }
 0x824F7CA0 = { name = "rex_lhCutsceneMoviePlayer_RenderUpdate" }
 0x824EF160 = { name = "rex_lhLuaNamespace_RegisterFunctionHash" }
 0x823F8908 = { name = "rex_lhGui_RunLuaString" }
@@ -10753,7 +10751,7 @@
 0x825BB818 = { name = "rex_lhActionHandlerRegistry_CollectHandlersByPlayerAndType" }
 0x824154F0 = { name = "rex_lhLua_RunScriptFile" }
 0x824155C8 = { name = "rex_lhLua_RunScriptBuffer" }
-0x825ACEA0 = { name = "rex_lhLuaBindings_RegisterGameNamespaces" }
+0x825ACEA0 = { }
 0x82345A40 = { name = "rex_lhEntityManager_CollectWithComponent" }
 0x82916690 = { name = "rex_CECGroupMind_AddGroupMinds" }
 0x8245C228 = { name = "rex_CGameModePause_ctor" }
@@ -10825,17 +10823,17 @@
 0x8268DEF0 = { name = "rex_CECHealth_CalculateDamage" }
 0x826DF198 = { name = "rex_CAction_OnAnimEvent" }
 0x825AB3D0 = { name = "rex_lhPubGameManager_RenderFrameUpdate", size = 0x334 }
-0x825BF038 = { name = "rex_lhFactionManager_Init" }
-0x825BF788 = { name = "rex_lhRepeatDelayTable_InitFromGDB" }
-0x825C6248 = { name = "rex_lhGDBDefRegistry_RegisterEntriesFromDef" }
-0x825CDF78 = { name = "rex_lhDynamicRewards_LoadSettings" }
-0x825D97F8 = { name = "rex_lhSpeechFrequency_LoadLifetimeSettings" }
+0x825BF038 = { }
+0x825BF788 = { }
+0x825C6248 = { }
+0x825CDF78 = { }
+0x825D97F8 = { }
 0x8260C130 = { name = "rex_lhRefPtr_Assign" }
 0x823FBA30 = { name = "rex_lhGui_PreviewScene_CreateSceneObjects" }
 0x823FBCF0 = { name = "rex_lhGui_PreviewScene_Dtor" }
 0x8241BA08 = { name = "rex_lhGui_LoadTunableVectorGlobals" }
 0x82816E08 = { name = "rex_lhGui_AcquireFontFromActiveContext" }
-0x82916A28 = { name = "rex_lhInputMap_LoadFromGameData" }
+0x82916A28 = { }
 0x824C23D0 = { name = "rex_lhFoldedGetter_DwordAtOffsetThirtyTwo" }
 0x82B56750 = { name = "rex_lhVFS_Win32Request_GetStatus" }
 0x82A1B480 = { name = "rex_lhBufferedReader_Read" }
@@ -11003,16 +11001,16 @@
 0x82BA4ED8 = { }
 0x82BB41D0 = { name = "rex_lhItemManager_NotifyAndRemoveItem" }
 0x82B4EC78 = { name = "rex_lhResourceWrapper_GetSize" }
-0x82C4BBB8 = { name = "rex_lhAudioObject_LoadFromStream" }
+0x82C4BBB8 = { }
 0x82C4BDD8 = { name = "rex_lhAudioObject_LoadFromFile" }
-0x82C648B0 = { name = "rex_lhResourceManager_QueryNameHash" }
+0x82C648B0 = { }
 0x82C62EB0 = { name = "rex_lhFile_ReadSequential" }
 0x82C63008 = { name = "rex_lhFile_GetStreamSizeLow" }
 0x82C63040 = { name = "rex_lhFile_HasData" }
-0x82C63098 = { name = "rex_lhFile_GetDataPointer" }
+0x82C63098 = { }
 0x82C6C5C0 = { name = "rex_lhStream_DiskStream_ReadDirect" }
 0x82C6C788 = { name = "rex_lhStream_DiskStream_GetInnerSize" }
-0x82C85F00 = { name = "rex_lhXmlDocument_ResetAndParseStream" }
+0x82C85F00 = { }
 0x82CBD098 = { name = "rex_SwitchToThread" }
 0x82CD2A58 = { name = "rex_XAudioDestroyVoice" }
 0x82CD2B88 = { name = "rex_XAudioSetChannelVolumes" }
@@ -11075,7 +11073,14 @@
 0x832B9180 = { }
 0x832B7F28 = { }
 0x832B86F8 = { }
-0x832BD3E8 = { }
+0x832BD3E8 = { name = "rex_ExpandBink", size = 0x3C8 }
+0x821D1960 = { name = "rex_lhRenderer_Tag8_11", size = 0x334 }
+0x821D4E50 = { name = "rex_lhRenderer_ShadowAtlas16", size = 0x98 }
+0x82240CF0 = { name = "rex_lhRenderer_LightMgr", size = 0x388 }
+0x82263530 = { name = "rex_lhRenderer_Tag24Atmos", size = 0x7B8 }
+0x821F4448 = { name = "rex_lhRenderer_UpdateTag34Fades", size = 0x148 }
+0x82186A80 = { name = "rex_TtPhysics_Update", size = 0x1E8 }
+0x8321E4C8 = { name = "rex_ParticleSubEmitter_Step", size = 0x10C }
 0x82180BA0 = { }
 0x82188300 = { }
 0x8219A9B0 = { }
@@ -11196,7 +11201,7 @@
 0x8229A798 = { name = "rex_lhGuiManager_TickUpdate" }
 0x822EEEE8 = { name = "rex_lhXboxLive_ProcessJoinResponse", size = 0x51C }
 0x82351E30 = { name = "rex_lhCoop_ArmHenchmanWeapons" }
-0x82356220 = { name = "rex_lhFrontEndState_ScalarDtor" }
+0x82356220 = { }
 0x8233F2D8 = { name = "rex_lhWorld_ComputeWorldLevelFnv1Key" }
 0x82340B18 = { name = "rex_lhWorld_LookupScenarioNameByLevelKey" }
 0x8230DFF0 = { name = "rex_lhNetManager_ProcessInboundSessionPacket", size = 0x1590 }
@@ -11290,7 +11295,7 @@
 0x823F8268 = { name = "rex_lhGuiElement_SetText" }
 0x823F83D8 = { name = "rex_lhGuiElement_SetTextFromTag" }
 0x823F9040 = { name = "rex_lhGuiElement_GoToSlide" }
-0x82397DA8 = { name = "rex_lhECTargeted_SetTargetedByPlayer" }
+0x82397DA8 = { }
 0x823A45F8 = { name = "rex_lhGuiGiftGoldScreen_PopulateMenu", size = 0x6DC }
 0x82478E10 = { name = "rex_lhCoopScreen_GetMannequinDefName", size = 0x138 }
 0x82479A38 = { name = "rex_lhCoopScreen_SpawnPreviewMannequin" }
@@ -11423,6 +11428,7 @@
 0x82B6C380 = { name = "rex_lhFontGlyphVector_Resize" }
 0x82B878B8 = { name = "rex_lhRenderBufferOwner_Dtor" }
 0x82B9BA58 = { name = "rex_D3DDevice_InitializeRingBuffer" }
+0x821F5F20 = { name = "rex_D3DDevice_InsertCallback", size = 0x21C }
 0x82BAF540 = { name = "rex_lhGuiAnimation_GotoSlide" }
 0x8322B3C8 = { name = "rex_CParticleSystemEntityInstance_SetOrientation" }
 0x8322BD20 = { name = "rex_CParticleSystemEntityInstance_SetPositionAndVelocity" }
@@ -15185,7 +15191,7 @@
 0x822BE580 = { name = "rex_CGameface_Update" }
 0x82BACC90 = { name = "rex_lhGuiAttributeService_ChildByName", size = 0x4C }
 # A headless element answers the FILE's children (service vtable +92) and string attributes
-# (GuiElement_AttributeString_p) — gui_headless_presentation.cpp, ExpandLocked.
+# (GuiElement_AttributeString_p) â€” gui_headless_presentation.cpp, ExpandLocked.
 0x82BACCE0 = { name = "rex_lhGuiAttributeService_CollectChildren", size = 0x7C }
 0x823F74D0 = { name = "rex_GuiElement_GetAttributeString", size = 0xD0 }
 # The ranged aim cursor (r3 the aim, r4 its stick as two packed floats): the mouse's turn joins

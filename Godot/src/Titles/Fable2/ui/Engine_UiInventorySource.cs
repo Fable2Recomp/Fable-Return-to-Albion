@@ -203,7 +203,7 @@ public static partial class Engine_UiInventorySource
 		// still one to put on. Read once per request rather than per row.
 		var worn = new HashSet<uint>();
 		var wornCategories = new HashSet<int>();
-		foreach ((uint recordId, int category) in Refii.Host.HostBridge.GetWornItems())
+		foreach ((uint recordId, int category) in Fable2Bridge.GetWornItems())
 		{
 			worn.Add(recordId);
 			wornCategories.Add(category);
@@ -861,7 +861,7 @@ public static partial class Engine_UiInventorySource
 			wanted.Contains(Category.Moustache);
 		if (hair)
 		{
-			foreach ((uint recordId, int category) in Refii.Host.HostBridge.GetWornItems())
+			foreach ((uint recordId, int category) in Fable2Bridge.GetWornItems())
 			{
 				if (!wanted.Contains(category))
 				{

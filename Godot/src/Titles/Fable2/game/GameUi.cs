@@ -1759,7 +1759,7 @@ public partial class GameUi : Node, IGameTitleUi
 		// experience, an item, gold or a drawn weapon changes (mod_events.cpp's entry points);
 		// the open list re-reads its sources in place then — a purchase, a use or a sale shows at
 		// once, as the guest's own handler restates its rows, instead of on the next visit.
-		uint dataGeneration = HostBridge.UiDataGeneration();
+		uint dataGeneration = Fable2Bridge.UiDataGeneration();
 		if (dataGeneration != _uiDataSeen)
 		{
 			_uiDataSeen = dataGeneration;
@@ -1808,7 +1808,7 @@ public partial class GameUi : Node, IGameTitleUi
 			// were a third of the UI's per-frame cost with a book open.
 			(uint, string, int, uint, bool) detailKey = (
 				state.ScreenId, _screenMenu?.Script.Highlighted?.Name ?? string.Empty,
-				Fable2PageProviders.BookPage, HostBridge.UiDataGeneration(),
+				Fable2PageProviders.BookPage, Fable2Bridge.UiDataGeneration(),
 				_screenMenu is not null);
 			bool refill = Engine_GuestFrame.Changed || detailKey != _detailKey ||
 				!ReferenceEquals(_detailBook, abilityBook);
@@ -2909,7 +2909,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 		// A box built for one player (the core co-op Lua's @Box.Seat): the showing box's player.
 		int boxed = _boxes.SeatOf(_boxes.GuestMessageBox);
-		if (boxed == 0 && HostBridge.GetDisplayBox() is { } display)
+		if (boxed == 0 && Fable2Bridge.GetDisplayBox() is { } display)
 		{
 			boxed = _boxes.SeatOf(display.Box);
 		}
@@ -3703,14 +3703,14 @@ public partial class GameUi : Node, IGameTitleUi
 		pooledTwo.Clear();
 		if (guestFrame)
 		{
-			_holdPromptTwo = CoopSession.LocalCoop ? HostBridge.GetPlayerTwoHoldPrompt() : null;
+			_holdPromptTwo = CoopSession.LocalCoop ? Fable2Bridge.GetPlayerTwoHoldPrompt() : null;
 			_promptsTwo.Clear();
 			_promptsOneHidden.Clear();
 			_titlesOne.Clear();
 			_titlesTwo.Clear();
 			if (split)
 			{
-				HostBridge.GetPromptTitles(_promptTitles);
+				Fable2Bridge.GetPromptTitles(_promptTitles);
 			}
 			else
 			{
@@ -5095,7 +5095,7 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		_statedFrontEndFold = depth;
-		Fable2UiSource.Active.StateListFoldDepth(HostBridge.FrontEndMainMenuList, depth);
+		Fable2UiSource.Active.StateListFoldDepth(Fable2Bridge.FrontEndMainMenuList, depth);
 	}
 
 	private Engine_FrontEndMenuView? _screenMenuView;
@@ -7498,7 +7498,7 @@ public partial class GameUi : Node, IGameTitleUi
 		// went by with no `[menu-model]` line at all, which is why every screen was inferring its
 		// rows from the button pool's geometry instead of reading the guest's own statements.
 		(ulong recorded, uint pending, ulong dropped) = guestFrame
-			? HostBridge.MenuChunkCounters()
+			? Fable2Bridge.MenuChunkCounters()
 			: (_menuChunksRecorded, 0u, _menuChunksDropped);
 		if (recorded != _menuChunksRecorded || dropped != _menuChunksDropped)
 		{
@@ -8062,8 +8062,8 @@ public partial class GameUi : Node, IGameTitleUi
 		// frame would rebuild the glyph mesh for a string that cannot change.
 		if (!_saveCardView.Visible)
 		{
-			System.Collections.Generic.List<HostBridge.SaveCard> cards =
-				HostBridge.GetSaveCards(out int guestCursor);
+			System.Collections.Generic.List<Fable2Bridge.SaveCard> cards =
+				Fable2Bridge.GetSaveCards(out int guestCursor);
 			if (cards.Count == 0)
 			{
 				// STATE 5 WITH NOTHING TO DRAW IS A CONTRADICTION, and saying so is the point.
@@ -8290,7 +8290,7 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		bool? on = known ?? HostBridge.GetSubtitles();
+		bool? on = known ?? Fable2Bridge.GetSubtitles();
 		if (on is null)
 		{
 			return;  // not sampled yet — leave both unmarked rather than guess

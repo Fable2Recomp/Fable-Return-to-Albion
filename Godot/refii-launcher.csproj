@@ -87,4 +87,7 @@
           StandardOutputImportance="High"
           StandardErrorImportance="High" />
   </Target>
+  <ItemGroup>
+    <EmbeddedResource Include="src\Engine\Lighting\shaders\*.glsl" />
+  </ItemGroup>
 </Project>

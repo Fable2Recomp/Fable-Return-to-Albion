@@ -43,6 +43,8 @@ std::atomic<uint64_t> g_header_seq{0ull};
 RefiiEntityFrameHeader g_header_front{};
 
 // Tracks whether HighFrequencyUpdate published on this frame (cleared by FE/pause fallback).
+constexpr uint32_t kMaxTwinEntitySlots = 16384u;
+std::atomic<uint32_t> g_twin_entities[kMaxTwinEntitySlots]{};
 std::atomic<bool> g_hf_published{false};
 
 void PublishHeaderLocked(const RefiiEntityFrameHeader& header) {
@@ -210,13 +212,16 @@ void refii_bridge_entities_notify_destroyed(uint32_t entity_addr) {
 
 void refii_bridge_entities_begin_step(uint64_t sim_tick, uint32_t guest_frame, uint32_t hero_p1_addr,
                                       uint32_t hero_p2_addr, uint32_t hero_p1_zone,
-                                      uint32_t hero_p2_zone, uint16_t frame_flags) {
+                                      uint32_t hero_p2_zone, uint32_t dog_p1_addr,
+                                      uint32_t dog_p2_addr, uint16_t frame_flags) {
   g_staging_header.sim_tick = sim_tick;
   g_staging_header.guest_frame = guest_frame;
   g_staging_header.hero_p1_addr = hero_p1_addr;
   g_staging_header.hero_p2_addr = hero_p2_addr;
   g_staging_header.hero_p1_zone = hero_p1_zone;
   g_staging_header.hero_p2_zone = hero_p2_zone;
+  g_staging_header.dog_p1_addr = dog_p1_addr;
+  g_staging_header.dog_p2_addr = dog_p2_addr;
   g_staging_header.active_dynamic_count = 0u;
   g_staging_header.flags = frame_flags;
 
@@ -429,6 +434,24 @@ void refii_bridge_entities_mark_hf_published(void) {
 
 int32_t refii_bridge_entities_consume_hf_published(void) {
   return g_hf_published.exchange(false, std::memory_order_acq_rel) ? 1 : 0;
+}
+
+void refii_bridge_world_twin_entity_set(uint32_t twin_index, uint32_t entity) {
+  if (twin_index < kMaxTwinEntitySlots && entity != 0u) {
+    g_twin_entities[twin_index].store(entity, std::memory_order_relaxed);
+  }
+}
+
+uint32_t refii_bridge_world_twin_entity_lookup(uint32_t twin_index) {
+  return twin_index < kMaxTwinEntitySlots
+             ? g_twin_entities[twin_index].load(std::memory_order_relaxed)
+             : 0u;
+}
+
+void refii_bridge_world_twin_entities_clear(void) {
+  for (std::atomic<uint32_t>& slot : g_twin_entities) {
+    slot.store(0u, std::memory_order_relaxed);
+  }
 }
 
 }  // extern "C"

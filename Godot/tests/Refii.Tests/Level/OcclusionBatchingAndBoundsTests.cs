@@ -39,7 +39,6 @@ public class OcclusionBatchingAndBoundsTests
     [TestCase]
     public void P4A_RetiredEntityBatches_NeverCreatesSplitBatches()
     {
-        AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
         (bool enabled, _, int minInstances) = Engine_EntityPropLevers.Batching(
             Engine_EntityPropLevers.Auto, leanModern: false, cellMetres: 16f,
             occlusionEnabled: true, forwardPlus: true, retiredByP4A: true);
@@ -125,15 +124,10 @@ public class OcclusionBatchingAndBoundsTests
     [TestCase]
     public void StaticWorldRegistry_TracksOwnershipAndP4aEntityBatchRetirement()
     {
-        Engine_StaticWorldRegistry.Mode = Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned;
         Engine_StaticWorldRegistry.Clear();
-        Engine_StaticWorldRegistry.RegionOwnershipMode originalMode = Engine_StaticWorldRegistry.Mode;
-        Engine_StaticWorldRegistry.Mode = Engine_StaticWorldRegistry.RegionOwnershipMode.GuestLegacy;
         try
         {
             Engine_StaticWorldRegistry.BeginRegion("bowerstone_market");
-            AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsFalse();
-
             Engine_StaticWorldRegistry.RegisterStaticSingle(0xCAFE0001u, node: null, 0x11u);
             AssertThat(Engine_StaticWorldRegistry.IsOwnedByStaticWorld(0xCAFE0001u)).IsTrue();
 
@@ -142,16 +136,13 @@ public class OcclusionBatchingAndBoundsTests
             // Once dynamic, VFS no longer claims static ownership
             AssertThat(Engine_StaticWorldRegistry.IsOwnedByStaticWorld(0xCAFE0001u)).IsFalse();
 
-            Engine_StaticWorldRegistry.Mode = Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned;
-            AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
             (bool enabled, _, _) = Engine_EntityPropLevers.Batching(
                 Engine_EntityPropLevers.Auto, leanModern: false, cellMetres: 16f,
-                occlusionEnabled: true, forwardPlus: true, retiredByP4A: Engine_StaticWorldRegistry.ShouldRetireEntityBatches);
+                occlusionEnabled: true, forwardPlus: true, retiredByP4A: true);
             AssertThat(enabled).IsFalse();
         }
         finally
         {
-            Engine_StaticWorldRegistry.Mode = originalMode;
             Engine_StaticWorldRegistry.Clear();
         }
     }

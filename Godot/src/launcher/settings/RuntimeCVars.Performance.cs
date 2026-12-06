@@ -281,11 +281,6 @@ public static partial class RuntimeCVarsGodot
             + "one for GPUs without the game's compressed formats ahead of first use. Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new(Refii.Game.GameFxSpawns.Key, DisplayCategory, RuntimeCVarType.Int, "0",
-            "Effects: how many effects start in one game frame, spreading burst spawns over the next few frames. "
-            + "0 starts them all at once. Applies at the next loading screen.",
-            ApplyTiming: SettingApplyTiming.NextLevelLoad),
-
         new(Refii.Fx.Engine_FxDepthReads.HardAllKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Effects: every smoke, steam, dust and fire particle drawn without its soft "
             + "fade where it meets a wall or the ground, so none reads the scene's depth. Takes effect live."),

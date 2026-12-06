@@ -57,6 +57,16 @@ void RecordRefiiVfsOpenDecisionAudit(
     const RefiiVfsOwnershipDecision& ownership,
     std::string_view candidate,
     std::string_view provider_relative) {
+  const bool unresolved_disposition =
+      disposition == RefiiVfsOpenDisposition::Miss ||
+      disposition == RefiiVfsOpenDisposition::OpenFailed;
+  const bool tracing = VfsTracingEnabled();
+  static std::atomic<bool> open_miss_cap_reached{false};
+  if (!tracing && (!unresolved_disposition || request_name.empty() ||
+                   open_miss_cap_reached.load(std::memory_order_relaxed))) {
+    return;
+  }
+
   static std::mutex audit_mutex;
   static std::unordered_map<std::string, uint64_t> decision_counts;
   static std::unordered_set<std::string> unresolved_once;
@@ -67,13 +77,11 @@ void RecordRefiiVfsOpenDecisionAudit(
   const std::string api_key =
       api.empty() ? std::string("RefiiVfsOpen") : std::string(api);
   const std::string decision_key =
-      fmt::format("{}|{}|{}", api_key, ToString(shape), ToString(disposition));
+      tracing ? fmt::format("{}|{}|{}", api_key, ToString(shape), ToString(disposition))
+              : std::string{};
   const std::string normalized_request = NormalizeLooseAssetKey(request_name);
   const std::string normalized_candidate = NormalizeLooseAssetKey(candidate);
   const std::string normalized_provider = NormalizeLooseAssetKey(provider_relative);
-  const bool unresolved_disposition =
-      disposition == RefiiVfsOpenDisposition::Miss ||
-      disposition == RefiiVfsOpenDisposition::OpenFailed;
   const bool optional_probe =
       IsCachedOptionalSyntheticVfsMiss(normalized_request) ||
       IsOptionalSyntheticVfsProbe(normalized_request);
@@ -86,8 +94,10 @@ void RecordRefiiVfsOpenDecisionAudit(
   std::string unresolved_key;
   {
     std::lock_guard<std::mutex> lock(audit_mutex);
-    decision_count = ++decision_counts[decision_key];
-    if (unresolved_disposition &&
+    if (tracing) {
+      decision_count = ++decision_counts[decision_key];
+    }
+    if (tracing && unresolved_disposition &&
         (ownership.kind == RefiiVfsOwnershipKind::RefiiOwned ||
          IsTraceInterestingAsset(request_name) ||
          IsTraceInterestingAsset(candidate) ||
@@ -118,6 +128,7 @@ void RecordRefiiVfsOpenDecisionAudit(
           log_open_miss = true;
         } else if (!unique_open_miss_cap_logged) {
           unique_open_miss_cap_logged = true;
+          open_miss_cap_reached.store(true, std::memory_order_relaxed);
           log_open_miss_cap = true;
         }
       }
@@ -621,9 +632,10 @@ void LogRefiiOwnedTextureStreamBuilt(uint8_t* base,
                           "TraceOnce",
                           wrapper_shape ? "DB20_C340_or_TextureStreamBuild"
                                         : "consumer_stream_read");
-  if (IsMainMenuTextureHashTraceAsset(normalized_request) ||
-      IsMainMenuTextureHashTraceAsset(normalized_candidate) ||
-      IsMainMenuTextureHashTraceAsset(provider_key)) {
+  if (VfsTracingEnabled() &&
+      (IsMainMenuTextureHashTraceAsset(normalized_request) ||
+       IsMainMenuTextureHashTraceAsset(normalized_candidate) ||
+       IsMainMenuTextureHashTraceAsset(provider_key))) {
     RecordRefiiMainMenuBlockerEvent(
         "texture_stream_build",
         fmt::format("RefiiOwned api={} lr=0x{:08X} hash=0x{:08X} request={} "

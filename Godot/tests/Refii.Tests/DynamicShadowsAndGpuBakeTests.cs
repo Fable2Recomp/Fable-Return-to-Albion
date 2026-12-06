@@ -99,7 +99,7 @@ public sealed class DynamicShadowsAndGpuBakeTests
 	public void LevelScene_UsesNonBlockingAsyncBake_AndHotBindRespectsActiveScenario()
 	{
 		string root = GodotRoot();
-		string levelScene = File.ReadAllText(Path.Combine(root, "src/Engine/level/scene/Engine_LevelScene.cs"));
+		string levelScene = RepoSourceHelper.ReadGodotPartials("src/Engine/level/scene", "Engine_LevelScene");
 		string aoSource = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_LevelAmbientOcclusion.cs"));
 
 		// Level load must not block on synchronous EnsureScenarioBuilt(
@@ -462,7 +462,7 @@ public sealed class DynamicShadowsAndGpuBakeTests
 		string gpuBaker = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_GpuBvhBaker.cs"));
 		string androidBake = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_BakePolicy.cs"));
 		string prebuild = File.ReadAllText(Path.Combine(root, "src/Engine/Lighting/Engine_LevelShadowPrebuild.cs"));
-		string gameWorld = File.ReadAllText(Path.Combine(root, "src/game/GameWorld.cs"));
+		string gameWorld = RepoSourceHelper.ReadGodotPartials("src/game", "GameWorld");
 		string framePhases = File.ReadAllText(Path.Combine(root, "src/Engine/core/Engine_FramePhases.cs"));
 
 		// 1. Worker-owned local RenderingDevice must NEVER marshal Submit/Sync onto the main thread via RunGpuUpload

@@ -892,15 +892,4 @@ OracleResult VerifySourceAgainstChunk(const std::vector<unsigned char>& original
     return result;
 }
 
-const char* DescribeOracleStatus(OracleStatus status) {
-    switch (status) {
-        case OracleStatus::kExact: return "exact";
-        case OracleStatus::kCodeExact: return "code_exact";
-        case OracleStatus::kMismatch: return "mismatch";
-        case OracleStatus::kCompileError: return "compile_error";
-        case OracleStatus::kInvalidOriginal: return "invalid";
-    }
-    return "unknown";
-}
-
 }  // namespace refii::luadec

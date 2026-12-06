@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -71,7 +73,7 @@ struct Entry {
   std::string text;
 };
 
-using Entries = std::map<std::string, Entry>;
+using Entries = std::map<std::string, Entry, std::less<>>;
 
 struct Operation {
   uint32_t seq = 0;
@@ -229,25 +231,45 @@ std::string Number(float value) {
 }
 
 bool ParseFloat(std::string_view text, float& out) {
-  const std::string copy(text);
-  char* end = nullptr;
-  const float value = std::strtof(copy.c_str(), &end);
-  if (end == copy.c_str() || *end != '\0') {
+  if (text.empty()) {
     return false;
   }
-  out = value;
-  return true;
+  const char* const begin = text.data();
+  const char* const end = begin + text.size();
+  float value = 0.0f;
+  const auto [ptr, ec] = std::from_chars(begin, end, value);
+  if (ec == std::errc{} && ptr == end) {
+    out = value;
+    return true;
+  }
+  // Fallback for non-finite/legacy spellings that need null termination.
+  if (text.size() < 64) {
+    char buf[64];
+    std::memcpy(buf, begin, text.size());
+    buf[text.size()] = '\0';
+    char* parse_end = nullptr;
+    const float fval = std::strtof(buf, &parse_end);
+    if (parse_end != buf && *parse_end == '\0') {
+      out = fval;
+      return true;
+    }
+  }
+  return false;
 }
 
 bool ParseU32(std::string_view text, uint32_t& out) {
-  const std::string copy(text);
-  char* end = nullptr;
-  const unsigned long value = std::strtoul(copy.c_str(), &end, 10);
-  if (end == copy.c_str() || *end != '\0') {
+  if (text.empty()) {
     return false;
   }
-  out = static_cast<uint32_t>(value);
-  return true;
+  const char* const begin = text.data();
+  const char* const end = begin + text.size();
+  uint32_t value = 0u;
+  const auto [ptr, ec] = std::from_chars(begin, end, value, 10);
+  if (ec == std::errc{} && ptr == end) {
+    out = value;
+    return true;
+  }
+  return false;
 }
 
 std::vector<std::string_view> Split(std::string_view text, char separator) {
@@ -636,7 +658,7 @@ extern "C" int32_t refii_bridge_player_get(int32_t player, const char* key, size
   }
   State& s = Tables();
   std::lock_guard lock(s.mutex);
-  const auto found = s.stores[index].entries.find(std::string(key, key_length));
+  const auto found = s.stores[index].entries.find(std::string_view(key, key_length));
   if (found == s.stores[index].entries.end() || found->second.is_text) {
     return 0;
   }
@@ -654,7 +676,7 @@ extern "C" int32_t refii_bridge_player_get_text(int32_t player, const char* key,
   }
   State& s = Tables();
   std::lock_guard lock(s.mutex);
-  const auto found = s.stores[index].entries.find(std::string(key, key_length));
+  const auto found = s.stores[index].entries.find(std::string_view(key, key_length));
   if (found == s.stores[index].entries.end() || !found->second.is_text) {
     return -1;
   }
@@ -670,40 +692,47 @@ extern "C" int32_t refii_bridge_player_get_text(int32_t player, const char* key,
 extern "C" void refii_bridge_player_write(int32_t player, const char* key, size_t key_length, float value,
                                           int32_t add, int32_t saved) {
   const int index = Index(player);
-  if (index < 0 || key == nullptr || !ValidKey(std::string_view(key, key_length)) || g_replica > 0) {
+  const std::string_view key_sv = key != nullptr ? std::string_view(key, key_length) : std::string_view{};
+  if (index < 0 || !ValidKey(key_sv) || g_replica > 0) {
     return;
   }
   State& s = Tables();
   std::lock_guard lock(s.mutex);
   Store& store = s.stores[index];
-  Operation op;
-  op.add = add != 0;
-  op.saved = saved != 0;
-  op.key = std::string(key, key_length);
-  op.value = value;
+  const bool is_add = add != 0;
+  const bool is_saved = saved != 0;
   if (Owns(s, index)) {
-    const auto found = store.entries.find(op.key);
-    if (!op.add && found != store.entries.end() && !found->second.is_text && found->second.value == value &&
-        found->second.saved == op.saved) {
+    const auto found = store.entries.find(key_sv);
+    if (!is_add && found != store.entries.end() && !found->second.is_text && found->second.value == value &&
+        found->second.saved == is_saved) {
       return;
     }
-    if (op.add && value == 0.0f) {
+    if (is_add && value == 0.0f) {
       return;
     }
+    Operation op;
+    op.add = is_add;
+    op.saved = is_saved;
+    op.key = std::string(key_sv);
+    op.value = value;
     Apply(store.entries, op);
     ++store.version;
     g_player_store_gen.fetch_add(1u, std::memory_order_release);
-    if (op.saved) {
+    if (is_saved) {
       refii_bridge_ui_data_changed();
     }
     return;
   }
-  const bool saved_op = op.saved;
+  Operation op;
+  op.add = is_add;
+  op.saved = is_saved;
+  op.key = std::string(key_sv);
+  op.value = value;
   op.seq = ++s.op_seq;
   store.pending.push_back(std::move(op));
   Rebuild(store);
   g_player_store_gen.fetch_add(1u, std::memory_order_release);
-  if (saved_op) {
+  if (is_saved) {
     refii_bridge_ui_data_changed();
   }
 }
@@ -711,37 +740,45 @@ extern "C" void refii_bridge_player_write(int32_t player, const char* key, size_
 extern "C" void refii_bridge_player_write_text(int32_t player, const char* key, size_t key_length, const char* text,
                                                size_t length, int32_t saved) {
   const int index = Index(player);
-  if (index < 0 || key == nullptr || !ValidKey(std::string_view(key, key_length)) || g_replica > 0) {
+  const std::string_view key_sv = key != nullptr ? std::string_view(key, key_length) : std::string_view{};
+  if (index < 0 || !ValidKey(key_sv) || g_replica > 0) {
     return;
   }
+  const std::string_view text_sv =
+      text != nullptr ? std::string_view(text, std::min(length, kMaxTextLength)) : std::string_view{};
   State& s = Tables();
   std::lock_guard lock(s.mutex);
   Store& store = s.stores[index];
-  Operation op;
-  op.is_text = true;
-  op.saved = saved != 0;
-  op.key = std::string(key, key_length);
-  op.str = text != nullptr ? std::string(text, std::min(length, kMaxTextLength)) : std::string();
+  const bool is_saved = saved != 0;
   if (Owns(s, index)) {
-    const auto found = store.entries.find(op.key);
-    if (found != store.entries.end() && found->second.is_text && found->second.text == op.str &&
-        found->second.saved == op.saved) {
+    const auto found = store.entries.find(key_sv);
+    if (found != store.entries.end() && found->second.is_text && found->second.text == text_sv &&
+        found->second.saved == is_saved) {
       return;
     }
+    Operation op;
+    op.is_text = true;
+    op.saved = is_saved;
+    op.key = std::string(key_sv);
+    op.str = std::string(text_sv);
     Apply(store.entries, op);
     ++store.version;
     g_player_store_gen.fetch_add(1u, std::memory_order_release);
-    if (op.saved) {
+    if (is_saved) {
       refii_bridge_ui_data_changed();
     }
     return;
   }
-  const bool saved_op = op.saved;
+  Operation op;
+  op.is_text = true;
+  op.saved = is_saved;
+  op.key = std::string(key_sv);
+  op.str = std::string(text_sv);
   op.seq = ++s.op_seq;
   store.pending.push_back(std::move(op));
   Rebuild(store);
   g_player_store_gen.fetch_add(1u, std::memory_order_release);
-  if (saved_op) {
+  if (is_saved) {
     refii_bridge_ui_data_changed();
   }
 }

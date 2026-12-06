@@ -563,6 +563,10 @@ public sealed class Engine_DynamicSkyDriver
     private Vector2 _windDir = new(1f, 0.25f);
     private float _day = 1f;
     private bool _sceneDirty = true;
+    private ShaderMaterial? _cachedMaterial;
+    private float _cachedMotionMultiplier = 1f;
+    private bool _cachedUsesFableAtmosphere;
+    private float _lastAuroraWritten = float.NaN;
 
     public void SetWind(Vector2 direction)
     {
@@ -630,21 +634,29 @@ public sealed class Engine_DynamicSkyDriver
         DynamicWeatherState previous = _now;
         _transition.Advance(delta);
         if (!previous.Equals(_now)) _sceneDirty = true;
+        bool paramsDirty = _sceneDirty || !ReferenceEquals(_cachedMaterial, material);
         if (_sceneDirty)
         {
             Engine_DynamicSky.ApplyWeather(material, _now);
         }
 
-        Variant multiplier = material.GetShaderParameter(DynamicSkyNames.cloud_motion_multiplier);
-        float motion = multiplier.VariantType == Variant.Type.Nil ? 1f : multiplier.AsSingle();
-        motion = float.IsFinite(motion) ? Math.Clamp(motion, 0f, 10f) : 1f;
+        if (paramsDirty)
+        {
+            _cachedMaterial = material;
+            Variant multiplier = material.GetShaderParameter(DynamicSkyNames.cloud_motion_multiplier);
+            float parsedMotion = multiplier.VariantType == Variant.Type.Nil ? 1f : multiplier.AsSingle();
+            _cachedMotionMultiplier = float.IsFinite(parsedMotion) ? Math.Clamp(parsedMotion, 0f, 10f) : 1f;
+            _cachedUsesFableAtmosphere = material.GetShaderParameter(DynamicSkyNames.cubemap_fable_dome).AsBool();
+        }
+
+        float motion = _cachedMotionMultiplier;
         double travel = delta * (previous.WindSpeed + _now.WindSpeed) * 0.5 * motion;
         _cloudX += _windDir.X * travel;
         _cloudY += _windDir.Y * travel;
         material.SetShaderParameter(DynamicSkyNames.cloud_offset, new Vector2((float)_cloudX, (float)_cloudY));
 
         DynamicWeatherState ground = _now with { FogHaze = _now.FogHaze * _haze };
-        bool usesFableAtmosphere = material.GetShaderParameter(DynamicSkyNames.cubemap_fable_dome).AsBool();
+        bool usesFableAtmosphere = _cachedUsesFableAtmosphere;
         bool fogWanted = Engine_DynamicSkyLighting.FogDensity(
             usesFableAtmosphere, ground.FogHaze, Engine_DynamicSky.FogDensityMax) > 1e-5f;
         if (_sceneDirty || (environment is not null && environment.FogEnabled != fogWanted))
@@ -665,7 +677,11 @@ public sealed class Engine_DynamicSkyDriver
         _surface.Advance(delta, _now, _day, surfaces);
         Engine_DynamicSurfaceWeather.Publish(_surface, _time, surfaces, _now.Rain);
         _aurora = Mathf.MoveToward(_aurora, _auroraWanted ? 1f : 0f, delta / 6f);
-        material.SetShaderParameter(DynamicSkyNames.aurora_strength, _aurora);
+        if (_lastAuroraWritten != _aurora)
+        {
+            _lastAuroraWritten = _aurora;
+            material.SetShaderParameter(DynamicSkyNames.aurora_strength, _aurora);
+        }
         precipitation?.AdvanceMotion(delta, _lightning);
         Engine_DynamicSky.ApplyClock(_time, _lightning, _strikeDir, material);
     }

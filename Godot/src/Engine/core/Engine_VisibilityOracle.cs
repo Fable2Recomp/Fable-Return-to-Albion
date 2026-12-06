@@ -14,21 +14,26 @@ namespace Refii.Core;
 /// <item><description>Enforces AAA anti-popping hysteresis: 0-frame instant wake-up, 5-frame conservative sleep, rapid-turn/teleport bypass, near-corner guard, and 8 Hz / 18 m outdoor shadow-bleed permission.</description></item>
 /// </list>
 /// </summary>
-public static class Engine_VisibilityOracle
+public static partial class Engine_VisibilityOracle
 {
+
     public const int MaxSlots = 8192;
+
     public const int MaxAuditSlots = 1024;
+
     public const int BitWordCount = MaxSlots / 32; // 256 uints = 1024 bytes
     public const int AuditBitWordCount = MaxAuditSlots / 32; // 32 uints = 128 bytes
     public const int SleepAfterFrames = 5;
+
     public const float RapidTurnDegrees = 12.0f;
+
     public const float TeleportMetres = 3.0f;
+
     public const int RapidTurnBypassFrames = 3;
+
     public const float DefaultNearGuardMetres = 1.5f;
+
     public const float DefaultFarDistanceMetres = 40.0f;
-    public const float DefaultSunShadowBleedRadiusMetres = 18.0f;
-    public const float SunShadowBleedRadiusMetres = DefaultSunShadowBleedRadiusMetres;
-    public const double SunShadowBleedIntervalSec = 1.0 / 8.0;
 
     /// <summary>
     /// Diagnostic toggle to force-bypass GPU Hi-Z sleeping while keeping shared frustum culling active.
@@ -38,6 +43,7 @@ public static class Engine_VisibilityOracle
 
     /// <summary>Freeze Camera Pose for Dev Menu inspection: locks View 0 frustum &amp; Hi-Z pyramid while Free-Cam moves.</summary>
     private static bool _freezeCamera;
+
     public static bool FreezeCamera
     {
         get => _freezeCamera;
@@ -53,6 +59,7 @@ public static class Engine_VisibilityOracle
 
     /// <summary>Gated 2 Hz behind-wall leak audit toggle (0.00 ms overhead when false).</summary>
     private static bool _deepAuditEnabled;
+
     public static bool DeepAuditEnabled
     {
         get => _deepAuditEnabled;
@@ -75,15 +82,6 @@ public static class Engine_VisibilityOracle
 
     public static bool Enabled => !Engine_AppRoot.IsTestHost;
 
-    public readonly record struct CategoryBreakdown(
-        VisibilityCategory Category,
-        int Total,
-        int VisibleNear,
-        int VisibleFar,
-        int DistanceCulled,
-        int FrustumCulled,
-        int HiZOccluded);
-
     public enum VisibilityCategory : byte
     {
         Character = 0,
@@ -102,18 +100,6 @@ public static class Engine_VisibilityOracle
         Occluded = 2,
         FrustumCulled = 3,
     }
-
-    public readonly record struct OracleStats(
-        int Registered,
-        int HighWaterSlot,
-        int OccludedRigs,
-        int OccludedLights,
-        int OccludedFx,
-        bool HiZActive,
-        int BypassFrames,
-        int OccludedProps = 0,
-        int OccludedVolumetrics = 0,
-        int OccludedWater = 0);
 
     private struct ViewState
     {
@@ -152,10 +138,15 @@ public static class Engine_VisibilityOracle
     }
 
     private static readonly object Sync = new();
+
     private static readonly SlotEntry[] Slots = new SlotEntry[MaxSlots];
+
     private static readonly int[] FreeStack = new int[MaxSlots];
+
     private static int _freeTop = InitFreeStack();
+
     private static int _activeCount;
+
     private static int _highWater;
 
     private static readonly ViewState[] Views =
@@ -171,25 +162,41 @@ public static class Engine_VisibilityOracle
     };
 
     private static readonly bool[] HasReadbackForView = new bool[2];
+
     private static readonly bool[] HasPendingEvalForView = new bool[2];
+
     private static ulong _frameCounter;
+
     private static ulong _lastBeginProcessFrame = ulong.MaxValue;
+
     private static ulong _lastEvalFrame = ulong.MaxValue;
+
     private static ulong _lastReadbackFrame;
+
     private static int _hiZBypassFrames;
+
     private static double _currentTimeSec;
+
     private static int _activeViewCount;
+
     private static GpuQueryBounds[]? _auditBounds;
+
     private static uint[]? _auditReadbackBits;
+
     private static int _auditCount;
+
     private static bool _hasAuditReadback;
+
     private static ulong _auditGeneration;
 
     public static int AuditQueryCount => _deepAuditEnabled ? _auditCount : 0;
+
     public static ulong AuditGeneration => _auditGeneration;
 
     public static int ActiveCount => _activeCount;
+
     public static int ViewCount => _activeViewCount;
+
     public static int ActiveViewMask
     {
         get
@@ -202,6 +209,7 @@ public static class Engine_VisibilityOracle
     }
 
     public static bool IsHiZBypassed => _hiZBypassFrames > 0 || DebugDisableHiZ;
+
     public static double CurrentTimeSeconds => _currentTimeSec;
 
     private static int InitFreeStack()
@@ -503,27 +511,6 @@ public static class Engine_VisibilityOracle
 
     public static bool IsSphereInFrustum(Plane[] frustum, Vector3 center, float radius) =>
         IsSphereInFrustum(frustum, frustum.Length, center, radius);
-
-    /// <summary>Tests a world bounding sphere against all active shared frustums (no duplicate plane extraction).</summary>
-    public static bool IsSphereInAnyView(Vector3 center, float radius, float margin = 0.25f)
-    {
-        bool anyActive = false;
-        for (int v = 0; v < Views.Length; v++)
-        {
-            if (!Views[v].Active)
-            {
-                continue;
-            }
-
-            anyActive = true;
-            if (Engine_ViewSphere.InsideAll(Views[v].Planes, center, radius, margin))
-            {
-                return true;
-            }
-        }
-
-        return !anyActive;
-    }
 
     public static int Register(
         VisibilityCategory category,
@@ -906,21 +893,6 @@ public static class Engine_VisibilityOracle
         }
     }
 
-    /// <summary>
-    /// Computes the dynamic shadow-bleed radius around the camera from the user's shadow CVars
-    /// (<c>sun_shadow_reach_scale</c> and <c>sun_shadow_distance</c>) instead of using a fixed cutoff. Pure.
-    /// </summary>
-    public static float ComputeEffectiveShadowBleedRadius(float shadowReachScale, float sunFarDepth)
-    {
-        if (sunFarDepth <= 0f)
-        {
-            return 0f;
-        }
-
-        float scale = Math.Clamp(float.IsFinite(shadowReachScale) ? shadowReachScale : 1f, 0.1f, 5f);
-        return MathF.Min(sunFarDepth, Math.Clamp(DefaultSunShadowBleedRadiusMetres * scale, 10f, 90f));
-    }
-
     /// <summary>Returns true when <paramref name="slot"/> sits within <paramref name="radiusMetres"/> of any active view eye.</summary>
     public static bool IsWithinShadowBleedRadius(int slot, float radiusMetres)
     {
@@ -950,504 +922,6 @@ public static class Engine_VisibilityOracle
         }
     }
 
-    /// <summary>
-    /// Computes the world AABB of an object's cast directional shadow extruded along <paramref name="lightTravelWorld"/>
-    /// (normalized direction from sun/moon toward ground; Y &lt; 0 when the light is above the horizon). Pure.
-    /// </summary>
-    public static Aabb ComputeSunSweptShadowAabb(
-        Vector3 center,
-        Vector3 halfExtents,
-        Vector3 lightTravelWorld,
-        float maxShadowLengthMetres)
-    {
-        Vector3 min = center - halfExtents;
-        Vector3 max = center + halfExtents;
-        Aabb baseBox = new(min, max - min);
-        if (maxShadowLengthMetres <= 0f || lightTravelWorld.LengthSquared() < 1e-6f)
-        {
-            return baseBox;
-        }
-
-        Vector3 dir = lightTravelWorld.Normalized();
-        float boxHeight = MathF.Max(halfExtents.Y * 2.0f, 1.0f);
-        float sinElev = MathF.Max(-dir.Y, 0.20f);
-        float castLen = MathF.Min(maxShadowLengthMetres, MathF.Max(boxHeight / sinElev, boxHeight * 1.5f));
-        Vector3 offset = dir * castLen;
-        return baseBox.Merge(new Aabb(min + offset, max - min));
-    }
-
-    /// <summary>
-    /// Exact 16-vertex convex swept-prism frustum test along <paramref name="lightTravelWorld"/>:
-    /// projects both the base box and extruded <c>baseBox + dir * castLen</c> directly against
-    /// each outward frustum plane, avoiding oblique axis-aligned AABB diagonal bloat. Pure.
-    /// </summary>
-    public static bool IsSunSweptPrismInFrustum(
-        ReadOnlySpan<Plane> planes,
-        Vector3 center,
-        Vector3 halfExtents,
-        Vector3 lightTravelWorld,
-        float maxShadowLengthMetres,
-        float margin = 0.25f)
-    {
-        Vector3 dir = lightTravelWorld.LengthSquared() >= 1e-6f ? lightTravelWorld.Normalized() : Vector3.Down;
-        float boxHeight = MathF.Max(halfExtents.Y * 2.0f, 1.0f);
-        float sinElev = MathF.Max(-dir.Y, 0.20f);
-        float castLen = maxShadowLengthMetres > 0f
-            ? MathF.Min(maxShadowLengthMetres, MathF.Max(boxHeight / sinElev, boxHeight * 1.5f))
-            : 0f;
-        Vector3 extrudedCenter = center + (dir * castLen);
-
-        for (int i = 0; i < planes.Length; i++)
-        {
-            Plane plane = planes[i];
-            Vector3 n = plane.Normal;
-            float r = (MathF.Abs(n.X) * halfExtents.X) +
-                      (MathF.Abs(n.Y) * halfExtents.Y) +
-                      (MathF.Abs(n.Z) * halfExtents.Z);
-            float minDist = MathF.Min(plane.DistanceTo(center), plane.DistanceTo(extrudedCenter));
-            if (minDist > r + margin)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Pure test of whether a directional shadow cast by an AABB can reach a camera frustum
-    /// within <paramref name="sunFarDepth"/>.
-    /// </summary>
-    public static bool IsSunShadowPotentiallyVisibleForFrustum(
-        ReadOnlySpan<Plane> frustumPlanes,
-        Vector3 eye,
-        Vector3 center,
-        Vector3 halfExtents,
-        Vector3 lightTravelWorld,
-        float sunFarDepth,
-        float localBleedMetres)
-    {
-        if (sunFarDepth <= 0f)
-        {
-            return false;
-        }
-
-        float surfaceDistSq = AabbSurfaceDistanceSquared(eye, center, halfExtents);
-        if (surfaceDistSq > sunFarDepth * sunFarDepth)
-        {
-            return false;
-        }
-
-        if (localBleedMetres > 0f && surfaceDistSq <= localBleedMetres * localBleedMetres)
-        {
-            return true;
-        }
-
-        float maxExtent = MathF.Max(halfExtents.X, MathF.Max(halfExtents.Y, halfExtents.Z));
-        float maxCast = MathF.Min(sunFarDepth, MathF.Max(20f, maxExtent * 10.0f));
-        return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.5f);
-    }
-
-    /// <summary>
-    /// Single-source-of-truth DRY directional sun/moon shadow visibility decision combining
-    /// indoor zone filtering, CVar size-tiered reach, compact occluded corner bleed, and the exact
-    /// 16-vertex swept-prism frustum test. Pure.
-    /// </summary>
-    public static bool EvaluateSunShadowVisibilityForBounds(
-        ReadOnlySpan<Plane> frustumPlanes,
-        Vector3 eye,
-        Vector3 center,
-        Vector3 halfExtents,
-        Vector3 lightTravelWorld,
-        float sunFarDepth,
-        float reachScale,
-        float itemLongestExtent,
-        bool casterIndoors,
-        bool outdoorsInSunlight,
-        VisibilityTier tier)
-    {
-        if (!outdoorsInSunlight || sunFarDepth <= 0f || casterIndoors)
-        {
-            return false;
-        }
-
-        float tieredReach = Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemLongestExtent, reachScale);
-        float effectiveReach = float.IsFinite(tieredReach) ? MathF.Min(sunFarDepth, tieredReach) : sunFarDepth;
-        float surfaceDistSq = AabbSurfaceDistanceSquared(eye, center, halfExtents);
-        if (surfaceDistSq > effectiveReach * effectiveReach)
-        {
-            return false;
-        }
-
-        if (tier is VisibilityTier.VisibleNear or VisibilityTier.VisibleFar)
-        {
-            return true;
-        }
-
-        float bleedRadius = ComputeEffectiveShadowBleedRadius(reachScale, sunFarDepth);
-        float maxCast = MathF.Min(
-            effectiveReach,
-            MathF.Max(12f, MathF.Max(halfExtents.X, MathF.Max(halfExtents.Y, halfExtents.Z)) * 8.0f));
-
-        if (tier == VisibilityTier.Occluded)
-        {
-            if (itemLongestExtent < 0.6f)
-            {
-                return false;
-            }
-
-            float occludedBleed = itemLongestExtent >= 8.0f
-                ? MathF.Min(bleedRadius, 16.0f)
-                : MathF.Min(bleedRadius * 0.45f, 8.0f);
-            if (surfaceDistSq > occludedBleed * occludedBleed)
-            {
-                return false;
-            }
-
-            return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f);
-        }
-
-        return IsSunSweptPrismInFrustum(frustumPlanes, center, halfExtents, lightTravelWorld, maxCast, 0.25f);
-    }
-
-    /// <summary>
-    /// Evaluates <see cref="EvaluateSunShadowVisibilityForBounds(ReadOnlySpan{Plane}, Vector3, Vector3, Vector3, Vector3, float, float, float, bool, bool, VisibilityTier)"/>
-    /// across all active camera views (preserving split-screen support).
-    /// </summary>
-    public static bool EvaluateSunShadowVisibilityForBounds(
-        Vector3 center,
-        Vector3 halfExtents,
-        Vector3 lightTravelWorld,
-        float sunFarDepth,
-        float reachScale,
-        float itemLongestExtent,
-        bool casterIndoors,
-        bool outdoorsInSunlight,
-        VisibilityTier tier)
-    {
-        if (!outdoorsInSunlight || sunFarDepth <= 0f || casterIndoors)
-        {
-            return false;
-        }
-
-        lock (Sync)
-        {
-            bool anyView = false;
-            for (int v = 0; v < Views.Length; v++)
-            {
-                if (!Views[v].Active)
-                {
-                    continue;
-                }
-
-                anyView = true;
-                if (EvaluateSunShadowVisibilityForBounds(
-                        Views[v].Planes,
-                        Views[v].Eye,
-                        center,
-                        halfExtents,
-                        lightTravelWorld,
-                        sunFarDepth,
-                        reachScale,
-                        itemLongestExtent,
-                        casterIndoors,
-                        outdoorsInSunlight,
-                        tier))
-                {
-                    return true;
-                }
-            }
-
-            return !anyView;
-        }
-    }
-
-    /// <summary>
-    /// Evaluates directional sun/moon shadow visibility for registered Oracle <paramref name="slot"/>
-    /// across all active camera views.
-    /// </summary>
-    public static bool EvaluateSunShadowVisibility(
-        int slot,
-        Vector3 lightTravelWorld,
-        float sunFarDepth,
-        float reachScale,
-        float itemLongestExtent,
-        bool casterIndoors,
-        bool outdoorsInSunlight,
-        VisibilityTier tier)
-    {
-        if (!outdoorsInSunlight || sunFarDepth <= 0f || casterIndoors || (uint)slot >= MaxSlots)
-        {
-            return false;
-        }
-
-        lock (Sync)
-        {
-            ref readonly SlotEntry s = ref Slots[slot];
-            if (!s.Active)
-            {
-                return false;
-            }
-
-            bool anyView = false;
-            for (int v = 0; v < Views.Length; v++)
-            {
-                if (!Views[v].Active)
-                {
-                    continue;
-                }
-
-                anyView = true;
-                if (EvaluateSunShadowVisibilityForBounds(
-                        Views[v].Planes,
-                        Views[v].Eye,
-                        s.Center,
-                        s.HalfExtents,
-                        lightTravelWorld,
-                        sunFarDepth,
-                        reachScale,
-                        itemLongestExtent,
-                        casterIndoors,
-                        outdoorsInSunlight,
-                        tier))
-                {
-                    return true;
-                }
-            }
-
-            return !anyView;
-        }
-    }
-
-    /// <summary>
-    /// Returns true if the directional shadow cast by <paramref name="slot"/> can possibly reach any
-    /// active camera view within CVar <paramref name="sunFarDepth"/>.
-    /// </summary>
-    public static bool IsSunShadowPotentiallyVisible(
-        int slot,
-        Vector3 lightTravelWorld,
-        float sunFarDepth,
-        float localBleedMetres)
-    {
-        if (sunFarDepth <= 0f || (uint)slot >= MaxSlots)
-        {
-            return false;
-        }
-
-        lock (Sync)
-        {
-            ref readonly SlotEntry s = ref Slots[slot];
-            if (!s.Active)
-            {
-                return false;
-            }
-
-            bool anyView = false;
-            for (int v = 0; v < Views.Length; v++)
-            {
-                if (!Views[v].Active)
-                {
-                    continue;
-                }
-
-                anyView = true;
-                if (IsSunShadowPotentiallyVisibleForFrustum(
-                        Views[v].Planes,
-                        Views[v].Eye,
-                        s.Center,
-                        s.HalfExtents,
-                        lightTravelWorld,
-                        sunFarDepth,
-                        localBleedMetres))
-                {
-                    return true;
-                }
-            }
-
-            return !anyView;
-        }
-    }
-
-    /// <summary>
-    /// AAA shadow-bleed gate: returns true when an occluded NPC standing within
-    /// <paramref name="bleedRadiusMetres"/> (scaled from shadow CVars) outdoors in sunlight should update its
-    /// <c>ShadowBones</c> at 8 Hz so cast shadows around corners stay coherent without full rig/cloth cost.
-    /// </summary>
-    public static bool ShouldUpdateOccludedShadow(
-        int slot,
-        bool outdoorsInSunlight,
-        double nowSec = -1.0,
-        float bleedRadiusMetres = -1.0f)
-    {
-        if (!outdoorsInSunlight || (uint)slot >= MaxSlots)
-        {
-            return false;
-        }
-
-        float effectiveRadius = bleedRadiusMetres >= 0f ? bleedRadiusMetres : DefaultSunShadowBleedRadiusMetres;
-        if (effectiveRadius <= 0f)
-        {
-            return false;
-        }
-
-        double t = nowSec >= 0.0 ? nowSec : _currentTimeSec;
-        lock (Sync)
-        {
-            ref SlotEntry s = ref Slots[slot];
-            if (!s.Active)
-            {
-                return false;
-            }
-
-            float maxDistSq = effectiveRadius * effectiveRadius;
-            bool inRadius = false;
-            for (int v = 0; v < Views.Length; v++)
-            {
-                if (Views[v].Active && Views[v].Eye.DistanceSquaredTo(s.Center) <= maxDistSq)
-                {
-                    inRadius = true;
-                    break;
-                }
-            }
-
-            if (!inRadius)
-            {
-                return false;
-            }
-
-            if (t - s.LastShadowPoseSec < SunShadowBleedIntervalSec)
-            {
-                return false;
-            }
-
-            s.LastShadowPoseSec = t;
-            return true;
-        }
-    }
-
-    public static OracleStats GetStats()
-    {
-        lock (Sync)
-        {
-            int occludedRigs = 0;
-            int occludedLights = 0;
-            int occludedFx = 0;
-            int occludedProps = 0;
-            int occludedVolumetrics = 0;
-            int occludedWater = 0;
-            bool hasFreshHiZ = (HasReadbackForView[0] || HasReadbackForView[1]) &&
-                               (_frameCounter - _lastReadbackFrame) <= 12UL;
-            bool checkOcc = !IsHiZBypassed && hasFreshHiZ;
-
-            for (int i = 0; i < _highWater; i++)
-            {
-                ref readonly SlotEntry s = ref Slots[i];
-                if (!s.Active || !checkOcc || s.OccludedFrames < SleepAfterFrames)
-                {
-                    continue;
-                }
-
-                switch (s.Category)
-                {
-                    case VisibilityCategory.Character:
-                        occludedRigs++;
-                        break;
-                    case VisibilityCategory.Light:
-                        occludedLights++;
-                        break;
-                    case VisibilityCategory.Fx:
-                        occludedFx++;
-                        break;
-                    case VisibilityCategory.Prop:
-                        occludedProps++;
-                        break;
-                    case VisibilityCategory.Volumetric:
-                        occludedVolumetrics++;
-                        break;
-                    case VisibilityCategory.Water:
-                        occludedWater++;
-                        break;
-                }
-            }
-
-            return new OracleStats(
-                _activeCount,
-                _highWater,
-                occludedRigs,
-                occludedLights,
-                occludedFx,
-                hasFreshHiZ && !IsHiZBypassed,
-                _hiZBypassFrames,
-                occludedProps,
-                occludedVolumetrics,
-                occludedWater);
-        }
-    }
-
-    /// <summary>
-    /// Computes per-category VisibilityOracle breakdowns strictly on demand (for Dev Menu / debug server).
-    /// Zero per-frame cost when closed.
-    /// </summary>
-    public static CategoryBreakdown[] GetCategoryBreakdowns()
-    {
-        lock (Sync)
-        {
-            int catCount = 7;
-            Span<int> total = stackalloc int[catCount];
-            Span<int> visNear = stackalloc int[catCount];
-            Span<int> visFar = stackalloc int[catCount];
-            Span<int> frustum = stackalloc int[catCount];
-            Span<int> hiZ = stackalloc int[catCount];
-
-            for (int i = 0; i < _highWater; i++)
-            {
-                ref readonly SlotEntry s = ref Slots[i];
-                if (!s.Active)
-                {
-                    continue;
-                }
-
-                int ci = (int)s.Category;
-                if ((uint)ci >= (uint)catCount)
-                {
-                    continue;
-                }
-
-                total[ci]++;
-                switch (s.LastTier)
-                {
-                    case VisibilityTier.VisibleNear:
-                        visNear[ci]++;
-                        break;
-                    case VisibilityTier.VisibleFar:
-                        visFar[ci]++;
-                        break;
-                    case VisibilityTier.FrustumCulled:
-                        frustum[ci]++;
-                        break;
-                    case VisibilityTier.Occluded:
-                        hiZ[ci]++;
-                        break;
-                }
-            }
-
-            var result = new CategoryBreakdown[catCount];
-            for (int c = 0; c < catCount; c++)
-            {
-                result[c] = new CategoryBreakdown(
-                    (VisibilityCategory)c,
-                    total[c],
-                    visNear[c],
-                    visFar[c],
-                    0,
-                    frustum[c],
-                    hiZ[c]);
-            }
-
-            return result;
-        }
-    }
-
     public readonly record struct SlotVisualBox(Aabb Bounds, VisibilityCategory Category, VisibilityTier Tier);
 
     /// <summary>On-demand copy of world AABBs for slots currently Hi-Z occluded (used only by X-Ray visualizer).</summary>
@@ -1465,40 +939,6 @@ public static class Engine_VisibilityOracle
                 }
 
                 destination.Add(new Aabb(s.Center - s.HalfExtents, s.HalfExtents * 2f));
-            }
-        }
-    }
-
-    /// <summary>
-    /// On-demand copy of categorized world AABBs within <paramref name="maxRangeMetres"/> of
-    /// <paramref name="referenceEye"/> for Culling tab box filters (visible vs culled vs lights).
-    /// </summary>
-    public static void CopySlotBoxes(
-        System.Collections.Generic.List<SlotVisualBox> destination,
-        Vector3 referenceEye,
-        float maxRangeMetres)
-    {
-        destination.Clear();
-        float maxRangeSq = maxRangeMetres > 0f ? maxRangeMetres * maxRangeMetres : float.PositiveInfinity;
-        lock (Sync)
-        {
-            for (int i = 0; i < _highWater; i++)
-            {
-                ref readonly SlotEntry s = ref Slots[i];
-                if (!s.Active)
-                {
-                    continue;
-                }
-
-                if (float.IsFinite(maxRangeSq) && referenceEye.DistanceSquaredTo(s.Center) > maxRangeSq)
-                {
-                    continue;
-                }
-
-                destination.Add(new SlotVisualBox(
-                    new Aabb(s.Center - s.HalfExtents, s.HalfExtents * 2f),
-                    s.Category,
-                    s.LastTier));
             }
         }
     }
@@ -1660,4 +1100,5 @@ public static class Engine_VisibilityOracle
 
         return (rigAt + new Vector3(0f, 0.90f, 0f), new Vector3(0.55f, 0.95f, 0.55f));
     }
+
 }

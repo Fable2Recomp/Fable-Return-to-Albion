@@ -505,17 +505,9 @@ public static class CoopHeroKit
 
 	private static uint _pendingRanged;
 
-	/// <summary>Drops everything learned from the peer — on a lost connection, so a later join starts clean.</summary>
-	public static void ForgetRemote() => Remote = default;
-
-	/// <summary>
-	/// Drops every piece of session state: the peer's kit, the chosen save and the kit read from
-	/// it, pending picks. A live capture of this instance's own hero survives — it belongs to
-	/// the player, not the session. The protocol's own state is <see cref="CoopHeroState.Reset"/>'s.
-	/// </summary>
 	public static void ResetSession()
 	{
-		ForgetRemote();
+		Remote = default;
 		if (ChosenSaveRead)
 		{
 			Local = default;

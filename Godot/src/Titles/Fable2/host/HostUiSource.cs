@@ -28,7 +28,7 @@ public sealed class HostUiSource : Fable2UiSource
 	public override List<Engine_UiModel.MenuRow> GetMenuRows(out ulong generation) =>
 		HostBridge.GetMenuRows(out generation);
 
-	public override uint MenuScreenId() => HostBridge.GetMenuScreenId();
+	public override uint MenuScreenId() => Fable2Bridge.GetMenuScreenId();
 
 	public override Engine_UiModel.MenuBoxState? GetMenuBox() => HostBridge.GetMenuBox();
 
@@ -112,7 +112,7 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override Engine_UiModel.SpellWheelState GetSpellWheel(int player) => HostBridge.GetSpellWheel(player);
 
-	public override Engine_UiModel.SpellWheelState GetSpellBlade() => HostBridge.GetSpellBlade();
+	public override Engine_UiModel.SpellWheelState GetSpellBlade() => Fable2Bridge.GetSpellBlade();
 
 	public override Dictionary<uint, float> GetHudMeters() => HostBridge.GetHudMeters();
 
@@ -120,10 +120,10 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override Dictionary<uint, string> GetHudTexts() => HostBridge.GetHudTexts();
 
-	public override Dictionary<uint, uint> GetHudScriptTexts() => HostBridge.GetHudScriptTexts();
+	public override Dictionary<uint, uint> GetHudScriptTexts() => Fable2Bridge.GetHudScriptTexts();
 
 	public override Dictionary<uint, float> GetHudScriptMeters() =>
-		HostBridge.GetHudScriptMeters();
+		Fable2Bridge.GetHudScriptMeters();
 
 	public override bool FillHud(Dictionary<uint, float> meters,
 		Dictionary<uint, Refii.Ui.Engine_UiSource.HudPulser> pulsers, Dictionary<uint, string> texts,
@@ -132,8 +132,8 @@ public sealed class HostUiSource : Fable2UiSource
 		HostBridge.FillHudMeters(meters);
 		HostBridge.FillHudPulsers(pulsers);
 		HostBridge.FillHudTexts(texts);
-		HostBridge.FillHudScriptMeters(scriptMeters);
-		HostBridge.FillHudScriptTexts(scriptTexts);
+		Fable2Bridge.FillHudScriptMeters(scriptMeters);
+		Fable2Bridge.FillHudScriptTexts(scriptTexts);
 		return true;
 	}
 
@@ -159,7 +159,7 @@ public sealed class HostUiSource : Fable2UiSource
 		HostBridge.GuiNativeCounters();
 
 	public override List<Engine_UiModel.MenuChunk> TakeMenuChunks() =>
-		HostBridge.TakeMenuChunks();
+		Fable2Bridge.TakeMenuChunks();
 
 	public override bool MenuPopulating() => HostBridge.MenuPopulating();
 
@@ -182,7 +182,7 @@ public sealed class HostUiSource : Fable2UiSource
 		HostBridge.SetHighlightedRow(screen, eventType, id, name, label);
 
 	public override void StateListFoldDepth(uint screen, uint depth) =>
-		HostBridge.SetListFoldDepth(screen, depth);
+		Fable2Bridge.SetListFoldDepth(screen, depth);
 
 
 	public override bool PauseTabSelect(uint tab) => HostBridge.PauseTabSelect(tab);

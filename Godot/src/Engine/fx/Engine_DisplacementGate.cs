@@ -491,6 +491,13 @@ public static class Engine_DisplacementGate
         _seenAny = false;
         _haveLast = false;
         _nowBoxless = _beforeBoxless = false;
+        Logged.Clear();
+    }
+
+    /// <summary>Drops accumulated displacement diagnostic keys on region unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        Logged.Clear();
     }
 
     private static bool Wake(Kind kind, object? owner, string? label, Aabb box, bool hasBox, bool wakeOutright = true)

@@ -29,7 +29,7 @@ public sealed class P0CullingConformanceTests
     [TestCase]
     public void GameEntities_RetiresLegacyFrustumAndFixesO2LoopAndPrimaryCamera()
     {
-        string source = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
+        string source = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
 
         AssertThat(source.Contains("Engine_ViewSphere.InsideAll", StringComparison.Ordinal)).IsFalse();
         AssertThat(source.Contains("RigInView(", StringComparison.Ordinal)).IsFalse();
@@ -64,7 +64,7 @@ public sealed class P0CullingConformanceTests
     [TestCase]
     public void SkyEnvironmentNode_SplitsPrimaryCameraForSpatialAndActiveForPostFx()
     {
-        string source = RepoSourceHelper.ReadGodotFile("src/Engine/level/environment/Engine_SkyEnvironmentNode.cs");
+        string source = RepoSourceHelper.ReadGodotPartials("src/Engine/level/environment", "Engine_SkyEnvironmentNode");
 
         AssertThat(source.Contains("Camera3D? primaryCamera = Refii.Core.Engine_Views.Primary(activeCamera);", StringComparison.Ordinal)).IsTrue();
         AssertThat(source.Contains("Engine_GiRefresh.Tick(Environment, primaryCamera, delta);", StringComparison.Ordinal)).IsTrue();
@@ -75,8 +75,8 @@ public sealed class P0CullingConformanceTests
     [TestCase]
     public void GameWorld_DisablesStaticEntitiesAtRuntimeWhileLevelViewerKeepsThem()
     {
-        string gameWorld = RepoSourceHelper.ReadGodotFile("src/game/GameWorld.cs");
-        string levelScene = RepoSourceHelper.ReadGodotFile("src/Engine/level/scene/Engine_LevelScene.cs");
+        string gameWorld = RepoSourceHelper.ReadGodotPartials("src/game", "GameWorld");
+        string levelScene = RepoSourceHelper.ReadGodotPartials("src/Engine/level/scene", "Engine_LevelScene");
         string levelViewer = RepoSourceHelper.ReadGodotFile("src/tools/LevelViewer.cs");
 
         AssertThat(gameWorld.Contains("includeStaticEntities: false", StringComparison.Ordinal)).IsTrue();

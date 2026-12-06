@@ -498,4 +498,12 @@ public static class Engine_ShadowSkeletons
 			["principalEveryFrame"] = PrincipalEveryFrame,
 		};
 	}
+
+	/// <summary>Drops region-scoped shadow skeleton entries on unload.</summary>
+	public static void ClearRegionCaches()
+	{
+		ByLive.Clear();
+		ByBody.Clear();
+		DeadBodies.Clear();
+	}
 }

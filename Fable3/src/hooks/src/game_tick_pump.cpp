@@ -117,7 +117,7 @@ void DrainPostedActions(PPCContext& ctx, uint8_t* base) {
       const bool ran = refii::fable3::modlua::Run(ctx, base, whole.data() + sizeof(kGameLua) - 1u,
                                                   "=refii/debug", &error);
       const std::string note = ran ? std::string("ok") : error;
-      refiii_vfs_note_debug_result(0u, ran ? 1u : 0u, note.c_str(), note.size());
+      refii_bridge_note_debug_call_result(0u, ran ? 1u : 0u, note.c_str(), note.size());
       continue;
     }
     REXLOG_WARN("Refii guest-tick pump: action '{}'{} has no Fable 3 implementation; dropped",

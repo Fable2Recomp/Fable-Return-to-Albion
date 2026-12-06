@@ -87,6 +87,9 @@ public sealed partial class Engine_UiScreenFade : Node
 	/// One frame. Reads the guest's fade and puts the colour up. Per frame, not on the sampling
 	/// cadence — a fade is a continuous ramp and would stair-step otherwise.
 	/// </summary>
+	private uint _cachedFadeFrame;
+	private Engine_UiModel.ScreenFade _cachedFade;
+
 	public void Drive()
 	{
 		if (_rect is null)
@@ -102,7 +105,18 @@ public sealed partial class Engine_UiScreenFade : Node
 			_layer.Layer = layer;
 		}
 
-		Engine_UiModel.ScreenFade fade = Engine_UiSource.Current.GetScreenFade();
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		Engine_UiModel.ScreenFade fade;
+		if (guestFrame != 0u && guestFrame == _cachedFadeFrame)
+		{
+			fade = _cachedFade;
+		}
+		else
+		{
+			fade = Engine_UiSource.Current.GetScreenFade();
+			_cachedFade = fade;
+			_cachedFadeFrame = guestFrame;
+		}
 
 		// `Covers` is the guest's own early-out; unknown (no GUI object yet) blanks the same way.
 		bool covering = fade.Known && fade.Covers;

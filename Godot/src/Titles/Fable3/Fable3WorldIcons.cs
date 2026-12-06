@@ -181,7 +181,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			_sprites.Theme = new Engine_UiTheme
 			{
 				Fonts = Fable3Fonts.For(_culture),
-				Strings = Fable3Strings.Current,
+				Strings = Engine_BabelBookWatcher.Current,
 				Textures = Fable3Art.Load,
 			};
 		}
@@ -294,7 +294,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		// the square above the anchor (title on the anchor), so the centre is lifted by the title
 		// and half the square, exactly as it places them.
 		_rings.Clear();
-		Camera3D? camera = GetWindow().GetCamera3D();
+		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetWindow()?.GetCamera3D());
 		Vector2 window = GetViewportRect().Size;
 		bool hasProjector = _projector.Update(camera, window, Engine.GetProcessFrames());
 		if (!hudHidden)
@@ -351,7 +351,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 
 	/// <summary>The window camera's squared distance to a guest point, for the markers' size curve.</summary>
 	private float? MarkerDistanceSquared(Vector3 guest) =>
-		GetWindow().GetCamera3D() is { } camera && GodotObject.IsInstanceValid(camera)
+		Refii.Core.Engine_Views.Primary(GetWindow()?.GetCamera3D()) is { } camera && GodotObject.IsInstanceValid(camera)
 			? camera.GlobalPosition.DistanceSquaredTo(GameWorld.GuestToGodot(guest))
 			: null;
 
@@ -360,7 +360,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 
 	private Engine_HudWorldSprites.Placed? PlaceSpriteWorld(Vector3 world)
 	{
-		Camera3D? camera = GetWindow().GetCamera3D();
+		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetWindow()?.GetCamera3D());
 		Vector2 size = GetViewportRect().Size;
 		if (!_projector.Update(camera, size, Engine.GetProcessFrames()))
 		{
@@ -678,9 +678,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		uint count;
 		try
 		{
-			count = RefiiHostGetFable3EmotionChoices(
-				_choiceWords, (uint)_choiceWords.Length, _choiceValues, (uint)_choiceValues.Length,
-				_choiceText, (uint)_choiceText.Length, MaxChoices);
+			count = Fable3Bridge.GetEmotionChoices(_choiceWords, _choiceValues, _choiceText, MaxChoices);
 		}
 		catch (System.EntryPointNotFoundException)
 		{
@@ -719,9 +717,4 @@ public partial class Fable3WorldIcons : SubViewportContainer
 
 		return _choices;
 	}
-
-	[DllImport(HostBridge.Library)]
-	private static extern uint RefiiHostGetFable3EmotionChoices(
-		[Out] uint[] words, uint wordCapacity, [Out] float[] values, uint valueCapacity,
-		[Out] byte[] text, uint textCapacity, uint maxChoices);
 }

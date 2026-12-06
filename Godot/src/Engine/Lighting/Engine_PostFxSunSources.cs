@@ -9,8 +9,6 @@ namespace Refii.Lighting;
 public partial class Engine_PostFxSunSources : Node
 {
     public const string NodeName = "PostFxSunSources";
-    public const float SunBeamsIntensityDivisor = 6.0f;
-    public const int BeamsMode = 0;
     public const int DiscMode = 1;
 
     public struct Source
@@ -32,7 +30,6 @@ public partial class Engine_PostFxSunSources : Node
     public struct Sources
     {
         public Vector3 SunDirection;
-        public Source Beams;
         public Source Disc;
     }
 
@@ -82,6 +79,7 @@ public partial class Engine_PostFxSunSources : Node
     private Vector3 _sunDirection = Vector3.Up;
     private Source _disc;
     private bool _discEnabled;
+    private bool? _lastPublishedActive;
     private readonly Dictionary<uint, Texture2D?> _textures = new();
     private readonly HashSet<uint> _reported = new();
 
@@ -100,10 +98,11 @@ public partial class Engine_PostFxSunSources : Node
 
     public override void _Process(double delta)
     {
-    	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("postfxsunsources");
+        using var _framePhase = Refii.Core.Engine_FramePhases.Measure("postfxsunsources");
         if (Engine_PostFxUnseen.Now) return; // no chain to draw them: the textures stay unloaded
         SkyTheme? sky = Engine_PostFxParams.Sky;
         SkyFrame? frame = Engine_PostFxParams.Frame;
+        bool dirty = false;
         if (sky is not null && frame is not null)
         {
             bool skyChanged = !ReferenceEquals(sky, _lastSky) || sky.Revision != _lastSkyRevision;
@@ -128,12 +127,19 @@ public partial class Engine_PostFxSunSources : Node
                 _lastFrame = frame;
                 _lastSkyRevision = sky.Revision;
                 _lastFrameRevision = frame.Revision;
+                dirty = true;
             }
         }
 
-        bool chain = Engine_PostFxParams.Enabled;
+        bool active = Engine_PostFxParams.Enabled && _discEnabled && Engine_PostFxParams.Bloom;
+        if (!dirty && _lastPublishedActive == active)
+        {
+            return;
+        }
+        _lastPublishedActive = active;
+
         Source disc = _disc;
-        disc.Active = chain && _discEnabled && Engine_PostFxParams.Bloom;
+        disc.Active = active;
 
         lock (Gate)
         {

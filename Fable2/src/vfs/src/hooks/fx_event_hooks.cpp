@@ -6,6 +6,7 @@
 #include <rex/ppc.h>
 
 #include "core/guest_build.h"
+#include "core/guest_memory.h"
 #include "core/payload_bridge.h"
 
 REX_EXTERN(__imp__rex_ParticleSystem_RegisterInstance);
@@ -20,6 +21,7 @@ REX_EXTERN(__imp__rex_CECParticleEmitter_CreateEffect);
 REX_EXTERN(__imp__rex_CECParticleEmitter_SetEnabled);
 REX_EXTERN(__imp__rex_CECParticleEmitter_AttachToEntity);
 REX_EXTERN(__imp__rex_CParticleEmitter_SimulateAndWriteVB);
+REX_EXTERN(__imp__rex_ParticleSubEmitter_Step);
 
 namespace {
 
@@ -27,27 +29,15 @@ constexpr uint32_t kEntityRecordHashOffset = 0x1Cu;
 constexpr uint32_t kRegistryBeginTu1 = 0x8349E480u;
 constexpr uint32_t kRegistryEndTu1 = 0x8349E484u;
 
-bool Plausible(uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; }
+using refii::guestmem::LoadGuestF32;
+using refii::guestmem::LoadGuestU32;
+using refii::guestmem::LoadGuestU8;
+using refii::guestmem::PlausibleGuest;
 
-uint32_t LoadU32(const uint8_t* base, uint32_t address) {
-  if (!Plausible(address)) {
-    return 0u;
-  }
-  uint32_t raw = 0u;
-  std::memcpy(&raw, base + address, sizeof(raw));
-  return __builtin_bswap32(raw);
-}
-
-uint8_t LoadU8(const uint8_t* base, uint32_t address) {
-  return Plausible(address) ? base[address] : 0u;
-}
-
-float LoadF32(const uint8_t* base, uint32_t address) {
-  const uint32_t bits = LoadU32(base, address);
-  float value = 0.0f;
-  std::memcpy(&value, &bits, sizeof(value));
-  return value;
-}
+bool Plausible(uint32_t address) { return PlausibleGuest(address); }
+uint32_t LoadU32(const uint8_t* base, uint32_t address) { return LoadGuestU32(base, address); }
+uint8_t LoadU8(const uint8_t* base, uint32_t address) { return LoadGuestU8(base, address); }
+float LoadF32(const uint8_t* base, uint32_t address) { return LoadGuestF32(base, address); }
 
 void MatrixRowsToQuat(const float* m, float* out_quat, bool& out_identity) {
   // 3x3 row-major upper-left of 4x4 at element+0x20: rows (r0, r1, r2).
@@ -358,4 +348,14 @@ REX_EXTERN(rex_CParticleEmitter_SimulateAndWriteVB) {
     return;
   }
   __imp__rex_CParticleEmitter_SimulateAndWriteVB(ctx, base);
+}
+
+REX_EXTERN(rex_ParticleSubEmitter_Step) {
+  refii_bridge_ensure_alternate_signal_stack();
+  if (refii_bridge_is_classic_renderer() == 0 && base != nullptr && Plausible(ctx.r3.u32)) {
+    std::memset(base + ctx.r3.u32 + 20u, 0, sizeof(uint32_t));
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_ParticleSubEmitter_Step(ctx, base);
 }

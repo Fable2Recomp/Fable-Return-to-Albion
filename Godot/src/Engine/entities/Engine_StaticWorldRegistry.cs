@@ -18,18 +18,6 @@ namespace Refii.Entities;
 /// </summary>
 public static class Engine_StaticWorldRegistry
 {
-    public enum RegionOwnershipMode : byte
-    {
-        /// <summary>Legacy fallback where guest still drives static twins.</summary>
-        GuestLegacy = 0,
-
-        /// <summary>Both guest and VFS track placements while validating parity.</summary>
-        HybridShadowed = 1,
-
-        /// <summary>P4 active: VFS owns stationary static props; entity batches are retired.</summary>
-        HostVfsOwned = 2,
-    }
-
     public readonly record struct StaticPropHandle(
         Node3D? Node,
         int MultiMeshSlot,
@@ -50,7 +38,6 @@ public static class Engine_StaticWorldRegistry
 
     public readonly record struct Stats(
         string LevelName,
-        RegionOwnershipMode Mode,
         int TrackedRecords,
         int DynamicPromotions,
         int HiddenByGuest,
@@ -98,12 +85,6 @@ public static class Engine_StaticWorldRegistry
     private static int _hiddenByGuest;
     private static long _eventsApplied;
 
-    /// <summary>Current static ownership mode (P4 active by default).</summary>
-    public static RegionOwnershipMode Mode { get; set; } = RegionOwnershipMode.HostVfsOwned;
-
-    /// <summary>True once P4 owns static props on the host, retiring entity batches.</summary>
-    public static bool ShouldRetireEntityBatches => Mode == RegionOwnershipMode.HostVfsOwned;
-
     /// <summary>True once initial native P4 static-world events have been drained/applied for this region.</summary>
     public static bool HasDrainedInitialEvents { get; private set; }
 
@@ -113,14 +94,10 @@ public static class Engine_StaticWorldRegistry
     /// <summary>Marks initial static-world event draining complete (used when no native bridge or empty level).</summary>
     public static void MarkInitialEventsDrained() => HasDrainedInitialEvents = true;
 
-    public static void BeginRegion(string levelName, RegionOwnershipMode? mode = null)
+    public static void BeginRegion(string levelName)
     {
         Clear(clearNativeState: false);
         _levelName = levelName ?? string.Empty;
-        if (mode.HasValue)
-        {
-            Mode = mode.Value;
-        }
     }
 
     /// <summary>
@@ -130,7 +107,7 @@ public static class Engine_StaticWorldRegistry
     /// </summary>
     public static void MountRegion(string levelName, Node3D region)
     {
-        BeginRegion(levelName, RegionOwnershipMode.HostVfsOwned);
+        BeginRegion(levelName);
         if (region is null || !GodotObject.IsInstanceValid(region))
         {
             HasDrainedInitialEvents = true;
@@ -244,7 +221,7 @@ public static class Engine_StaticWorldRegistry
             return;
         }
 
-        if (Mode != RegionOwnershipMode.HostVfsOwned || HandlesByRecord.Count == 0)
+        if (HandlesByRecord.Count == 0)
         {
             HostBridge.SetStaticOwnedRecords(Array.Empty<uint>());
             return;
@@ -421,12 +398,16 @@ public static class Engine_StaticWorldRegistry
                 if (p.MultiMeshSlot < 0)
                 {
                     RecordlessHiddenSingleIds.Add(nodeId);
-                    p.Node.Visible = false;
+                    if (!Engine_CullingAudit.FreezeFreeCamActive)
+                    {
+                        p.Node.Visible = false;
+                    }
                 }
-                else if (p.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
+                else if (!Engine_CullingAudit.FreezeFreeCamActive &&
+                         p.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
                          p.MultiMeshSlot < mesh.InstanceCount)
                 {
-                    Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                    Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.StaticWorld);
                     Engine_PropShadow.SetInstanceTransform(
                         mesh,
                         p.MultiMeshSlot,
@@ -849,7 +830,6 @@ public static class Engine_StaticWorldRegistry
     public static Stats GetStats() =>
         new(
             _levelName,
-            Mode,
             HandlesByRecord.Count,
             _dynamicPromotions,
             _hiddenByGuest,
@@ -1061,7 +1041,10 @@ public static class Engine_StaticWorldRegistry
                 {
                     Engine_EntityAppearance.Apply(single, look, principal: false);
                     Engine_EntityHighlight.Apply(single, lit, colour, lit ? highlightWord : 0x000000FFu);
-                    EnforceSingleVisibility(single, hidden);
+                    if (!Engine_CullingAudit.FreezeFreeCamActive)
+                    {
+                        EnforceSingleVisibility(single, hidden);
+                    }
                 }
                 continue;
             }
@@ -1077,7 +1060,7 @@ public static class Engine_StaticWorldRegistry
                         proxyKey, batched, target, look, lit, colour, highlightWord);
                     if (proxy is not null && !Engine_CullingAudit.FreezeFreeCamActive)
                     {
-                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.StaticWorld);
                         Engine_PropShadow.SetInstanceTransform(
                             mesh,
                             h.MultiMeshSlot,
@@ -1089,7 +1072,7 @@ public static class Engine_StaticWorldRegistry
                     ReleaseStandaloneProxy(proxyKey);
                     if (!Engine_CullingAudit.FreezeFreeCamActive)
                     {
-                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.StaticWorld);
                         if (hidden)
                         {
                             Engine_PropShadow.SetInstanceTransform(
@@ -1293,7 +1276,10 @@ public static class Engine_StaticWorldRegistry
                         !Engine_StaticHiZCuller.IsHiddenByHiZ(id) &&
                         !Engine_CullingAudit.IsNodeFrozenHidden(id) &&
                         !RecordlessHiddenSingleIds.Contains(id);
-                    h.Node.Visible = allowShow;
+                    if (h.Node.Visible != allowShow)
+                    {
+                        h.Node.Visible = allowShow;
+                    }
                 }
                 continue;
             }
@@ -1307,7 +1293,7 @@ public static class Engine_StaticWorldRegistry
                     ReleaseStandaloneProxy(proxyKey);
                     if (!Engine_CullingAudit.FreezeFreeCamActive)
                     {
-                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                        Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.StaticWorld);
                         Engine_PropShadow.SetInstanceTransform(
                             mesh,
                             h.MultiMeshSlot,
@@ -1319,7 +1305,7 @@ public static class Engine_StaticWorldRegistry
                     Transform3D restored = Math.Abs(scale - 1f) <= 1e-4f
                         ? h.Standing
                         : new Transform3D(h.Standing.Basis.Scaled(scaleVec), h.Standing.Origin);
-                    Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.TwinDriven);
+                    Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.StaticWorld);
                     Engine_PropShadow.SetInstanceTransform(mesh, h.MultiMeshSlot, restored);
                     Engine_LevelProps.CoverInstance(mesh, restored);
                     if (mesh.CustomAabb.Size.LengthSquared() > 1e-4f)

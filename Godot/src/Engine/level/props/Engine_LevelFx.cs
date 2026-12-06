@@ -88,12 +88,12 @@ public static class Engine_LevelFx
     public static void MountRegion(Node3D region)
     {
         ClearLevelFx();
-        if (!GodotObject.IsInstanceValid(region))
+        if (Refii.Core.Engine_RendererMode.ClassicActive || !GodotObject.IsInstanceValid(region))
         {
             return;
         }
         CollectRegionFx(region);
-        if (!Refii.Core.Engine_RendererMode.ClassicActive && Refii.Host.HostBridge.IsGuestUp)
+        if (Refii.Host.HostBridge.IsGuestUp)
         {
             if (OwnedRecords.Count == 0)
             {

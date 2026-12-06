@@ -16,12 +16,11 @@ void RefiiAnimBatchCache::Erase(uint32_t entity) {
     entries_.erase(entity);
 }
 
-bool RefiiAnimBatchCache::IsAnimUnchanged(uint32_t entity, uint64_t hash, uint32_t anim_flags,
-                                          uint16_t leaf_count) const {
+bool RefiiAnimBatchCache::IsAnimUnchangedUnlocked(uint32_t entity, uint64_t hash, uint32_t anim_flags,
+                                                  uint16_t leaf_count) const {
     if (entity == 0u) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = entries_.find(entity);
     if (it == entries_.end() || !it->second.has_anim) {
         return false;
@@ -30,12 +29,20 @@ bool RefiiAnimBatchCache::IsAnimUnchanged(uint32_t entity, uint64_t hash, uint32
     return entry.anim_hash == hash && entry.anim_flags == anim_flags && entry.leaf_count == leaf_count;
 }
 
-void RefiiAnimBatchCache::CommitAnim(uint32_t entity, uint64_t hash, uint32_t anim_flags,
-                                     uint16_t leaf_count) {
+bool RefiiAnimBatchCache::IsAnimUnchanged(uint32_t entity, uint64_t hash, uint32_t anim_flags,
+                                          uint16_t leaf_count) const {
+    if (entity == 0u) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return IsAnimUnchangedUnlocked(entity, hash, anim_flags, leaf_count);
+}
+
+void RefiiAnimBatchCache::CommitAnimUnlocked(uint32_t entity, uint64_t hash, uint32_t anim_flags,
+                                             uint16_t leaf_count) {
     if (entity == 0u) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     Entry& entry = entries_[entity];
     entry.anim_hash = hash;
     entry.anim_flags = anim_flags;
@@ -43,12 +50,20 @@ void RefiiAnimBatchCache::CommitAnim(uint32_t entity, uint64_t hash, uint32_t an
     entry.has_anim = true;
 }
 
-bool RefiiAnimBatchCache::IsPostOpsUnchanged(uint32_t entity, uint64_t hash, uint16_t post_op_count,
-                                             bool has_header) const {
+void RefiiAnimBatchCache::CommitAnim(uint32_t entity, uint64_t hash, uint32_t anim_flags,
+                                     uint16_t leaf_count) {
+    if (entity == 0u) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    CommitAnimUnlocked(entity, hash, anim_flags, leaf_count);
+}
+
+bool RefiiAnimBatchCache::IsPostOpsUnchangedUnlocked(uint32_t entity, uint64_t hash, uint16_t post_op_count,
+                                                     bool has_header) const {
     if (entity == 0u) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = entries_.find(entity);
     if (it == entries_.end() || !it->second.has_post_ops) {
         return false;
@@ -59,12 +74,20 @@ bool RefiiAnimBatchCache::IsPostOpsUnchanged(uint32_t entity, uint64_t hash, uin
            entry.has_post_op_header == has_header;
 }
 
-void RefiiAnimBatchCache::CommitPostOps(uint32_t entity, uint64_t hash, uint16_t post_op_count,
-                                        bool has_header) {
+bool RefiiAnimBatchCache::IsPostOpsUnchanged(uint32_t entity, uint64_t hash, uint16_t post_op_count,
+                                             bool has_header) const {
+    if (entity == 0u) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return IsPostOpsUnchangedUnlocked(entity, hash, post_op_count, has_header);
+}
+
+void RefiiAnimBatchCache::CommitPostOpsUnlocked(uint32_t entity, uint64_t hash, uint16_t post_op_count,
+                                                bool has_header) {
     if (entity == 0u) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     Entry& entry = entries_[entity];
     entry.post_op_hash = hash;
     entry.post_op_count = post_op_count;
@@ -72,12 +95,20 @@ void RefiiAnimBatchCache::CommitPostOps(uint32_t entity, uint64_t hash, uint16_t
     entry.has_post_ops = true;
 }
 
-bool RefiiAnimBatchCache::IsPoseDeltaUnchanged(uint32_t entity, uint32_t block_ptr, uint64_t hash,
-                                               uint32_t request_flags) const {
+void RefiiAnimBatchCache::CommitPostOps(uint32_t entity, uint64_t hash, uint16_t post_op_count,
+                                        bool has_header) {
+    if (entity == 0u) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    CommitPostOpsUnlocked(entity, hash, post_op_count, has_header);
+}
+
+bool RefiiAnimBatchCache::IsPoseDeltaUnchangedUnlocked(uint32_t entity, uint32_t block_ptr, uint64_t hash,
+                                                       uint32_t request_flags) const {
     if (entity == 0u) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = entries_.find(entity);
     if (it == entries_.end() || !it->second.has_pose_delta) {
         return false;
@@ -88,17 +119,72 @@ bool RefiiAnimBatchCache::IsPoseDeltaUnchanged(uint32_t entity, uint32_t block_p
            entry.pose_request_flags == request_flags;
 }
 
+bool RefiiAnimBatchCache::IsPoseDeltaUnchanged(uint32_t entity, uint32_t block_ptr, uint64_t hash,
+                                               uint32_t request_flags) const {
+    if (entity == 0u) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return IsPoseDeltaUnchangedUnlocked(entity, block_ptr, hash, request_flags);
+}
+
+void RefiiAnimBatchCache::CommitPoseDeltaUnlocked(uint32_t entity, uint32_t block_ptr, uint64_t hash,
+                                                  uint32_t request_flags) {
+    if (entity == 0u) {
+        return;
+    }
+    Entry& entry = entries_[entity];
+    entry.pose_block_ptr = block_ptr;
+    entry.pose_delta_hash = hash;
+    entry.pose_request_flags = request_flags;
+    entry.has_pose_delta = true;
+}
+
 void RefiiAnimBatchCache::CommitPoseDelta(uint32_t entity, uint32_t block_ptr, uint64_t hash,
                                           uint32_t request_flags) {
     if (entity == 0u) {
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    CommitPoseDeltaUnlocked(entity, block_ptr, hash, request_flags);
+}
+
+bool RefiiAnimBatchCache::TryGetMorphHash(uint32_t entity, uint32_t gen, uint32_t record, uint32_t entries,
+                                          uint32_t entries_end, uint32_t height_bits, uint64_t* out_hash) const {
+    if (entity == 0u || out_hash == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = entries_.find(entity);
+    if (it == entries_.end() || !it->second.has_morph) {
+        return false;
+    }
+    const Entry& entry = it->second;
+    if (entry.morph_gen == gen &&
+        entry.morph_record == record &&
+        entry.morph_entries == entries &&
+        entry.morph_entries_end == entries_end &&
+        entry.morph_height_bits == height_bits) {
+        *out_hash = entry.morph_hash;
+        return true;
+    }
+    return false;
+}
+
+void RefiiAnimBatchCache::CommitMorphHash(uint32_t entity, uint32_t gen, uint32_t record, uint32_t entries,
+                                          uint32_t entries_end, uint32_t height_bits, uint64_t hash) {
+    if (entity == 0u) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
     Entry& entry = entries_[entity];
-    entry.pose_block_ptr = block_ptr;
-    entry.pose_delta_hash = hash;
-    entry.pose_request_flags = request_flags;
-    entry.has_pose_delta = true;
+    entry.morph_gen = gen;
+    entry.morph_record = record;
+    entry.morph_entries = entries;
+    entry.morph_entries_end = entries_end;
+    entry.morph_height_bits = height_bits;
+    entry.morph_hash = hash;
+    entry.has_morph = true;
 }
 
 RefiiAnimBatchCache& AnimBatchCache() {

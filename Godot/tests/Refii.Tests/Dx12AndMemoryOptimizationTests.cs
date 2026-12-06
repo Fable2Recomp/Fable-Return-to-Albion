@@ -219,7 +219,7 @@ public sealed class Dx12AndMemoryOptimizationTests
 	{
 		string godotRoot = FindRepoRoot();
 
-		string gameEntitiesSource = File.ReadAllText(Path.Combine(godotRoot, "src", "game", "GameEntities.cs"));
+		string gameEntitiesSource = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
 		AssertThat(gameEntitiesSource.Contains("ResourceLoader.Load<Mesh>(", StringComparison.Ordinal)).IsFalse();
 
 		string shadowProxySource = File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "entities", "Engine_ShadowProxy.cs"));
@@ -461,9 +461,11 @@ public sealed class Dx12AndMemoryOptimizationTests
 		AssertThat(builder.Contains("SetVisibilityLayer(mesh, opacity);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(builder.Contains("public static Camera3D CreateCanvasCamera(", StringComparison.Ordinal)).IsTrue();
 
+		string canvasContainer = File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "ui", "Engine_UiCanvasContainer.cs"));
 		string fable3Canvas = File.ReadAllText(Path.Combine(godotRoot, "src", "Titles", "Fable3", "Fable3Canvas.cs"));
 		string fable3Icons = File.ReadAllText(Path.Combine(godotRoot, "src", "Titles", "Fable3", "Fable3WorldIcons.cs"));
-		AssertThat(fable3Canvas.Contains("Engine_UiSceneBuilder.CreateCanvasCamera(", StringComparison.Ordinal)).IsTrue();
+		AssertThat(canvasContainer.Contains("Engine_UiSceneBuilder.CreateCanvasCamera(", StringComparison.Ordinal)).IsTrue();
+		AssertThat(fable3Canvas.Contains(": Engine_UiCanvasContainer", StringComparison.Ordinal)).IsTrue();
 		AssertThat(fable3Icons.Contains("Engine_UiSceneBuilder.CreateCanvasCamera(", StringComparison.Ordinal)).IsTrue();
 	}
 
@@ -923,7 +925,7 @@ public sealed class Dx12AndMemoryOptimizationTests
 		AssertThat(depthRegBody.Contains("new Texture2Drd()", StringComparison.Ordinal)).IsFalse();
 		AssertThat(depthCapture.Contains("if (!rid.IsValid)", StringComparison.Ordinal)).IsTrue();
 
-		string postFx = File.ReadAllText(Path.Combine(godotRoot, "src", "Engine", "Lighting", "Engine_PostFxEffect.cs"));
+		string postFx = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_PostFxEffect");
 		string postRegBody = ExtractMethodBody(postFx, "public static void RegisterGlobals()");
 		AssertThat(postRegBody.Contains("GetOrCreateFallbackExposureTexture()", StringComparison.Ordinal)).IsTrue();
 		AssertThat(postRegBody.Contains("new Texture2Drd()", StringComparison.Ordinal)).IsFalse();
@@ -1326,7 +1328,7 @@ public sealed class Dx12AndMemoryOptimizationTests
 		string satMask = File.ReadAllText(Path.Combine(srcRoot, "Engine", "Lighting", "Engine_PostFxSaturationMask.cs"));
 		AssertThat(satMask.Contains("Engine_PostFxSaturationMask.Resize", StringComparison.Ordinal)).IsTrue();
 
-		string postFx = File.ReadAllText(Path.Combine(srcRoot, "Engine", "Lighting", "Engine_PostFxEffect.cs"));
+		string postFx = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_PostFxEffect");
 		AssertThat(postFx.Contains("Engine_PostFxEffect.EnsureTargets.quarter", StringComparison.Ordinal)).IsTrue();
 
 		string fxDriver = File.ReadAllText(Path.Combine(srcRoot, "Engine", "fx", "Engine_FxDriver.cs"));

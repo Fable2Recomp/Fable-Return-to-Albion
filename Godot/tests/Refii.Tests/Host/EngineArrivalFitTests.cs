@@ -274,7 +274,7 @@ public class EngineArrivalFitTests
 		}
 
 		// The debug channel's render op flips it live, next to the other motion keys.
-		string server = File.ReadAllText(Source("../../../src/game/GameDebugServer.cs"));
+		string server = RepoSourceHelper.ReadGodotPartials("src/game", "GameDebugServer");
 		AssertThat(server).Contains("root.TryGetProperty(\"motionArrivalFit\"");
 		AssertThat(server).Contains("Refii.Core.Engine_TickTimeline.ArrivalFit = maf.GetBoolean();");
 	}

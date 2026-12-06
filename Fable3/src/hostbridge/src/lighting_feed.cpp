@@ -34,7 +34,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
+#include "guest_span.h"
 #include "host_abi.h"
 #include "host_core.h"
 #include "presented_world.h"
@@ -43,7 +46,9 @@
 namespace {
 
 using refii::hostcore::GuestByteAt;
+using refii::hostcore::GuestReader;
 using refii::hostcore::GuestWordAt;
+using refii::hostcore::ReadGuestWords;
 using refii::hostcore::SafeKernelMemory;
 
 const refii::guest::Addr kThemeMapBegin{0x83598B18u};
@@ -105,23 +110,73 @@ uint32_t ThemeStack(const uint8_t* base) {
     return Plausible(stack) ? stack : 0u;
 }
 
-/// The map id of a loaded theme: the entry at dword_83598B18.. whose +8 is it, else 0.
-uint32_t MapIdOf(const uint8_t* base, uint32_t theme) {
+struct MapEntry {
+    uint32_t theme;
+    uint32_t id;
+};
+
+uint32_t SnapshotThemeMap(const uint8_t* base, MapEntry* entries, uint32_t max_entries) {
+    const uint32_t begin = Word(base, kThemeMapBegin);
+    const uint32_t end = Word(base, kThemeMapEnd);
+    if (!Plausible(begin) || end <= begin) {
+        return 0u;
+    }
+    const uint32_t total = (end - begin) / kThemeMapEntry;
+    const uint32_t count = total < max_entries ? total : max_entries;
+    constexpr uint32_t kEntryWords = kThemeMapEntry / 4u;
+    constexpr uint32_t kChunk = 64u;
+    uint32_t words[kChunk * kEntryWords];
+    const GuestReader reader{base};
+    for (uint32_t i = 0u; i < count; i += kChunk) {
+        const uint32_t n = (count - i) < kChunk ? (count - i) : kChunk;
+        ReadGuestWords(reader, begin + i * kThemeMapEntry, words, n * kEntryWords);
+        for (uint32_t k = 0u; k < n; ++k) {
+            entries[i + k] = MapEntry{words[k * kEntryWords + (kThemeMapTheme / 4u)],
+                                      words[k * kEntryWords + (kThemeMapId / 4u)]};
+        }
+    }
+    return count;
+}
+
+uint32_t LookupMapId(const uint8_t* base, uint32_t theme) {
+    if (theme == 0u) {
+        return 0u;
+    }
     const uint32_t begin = Word(base, kThemeMapBegin);
     const uint32_t end = Word(base, kThemeMapEnd);
     if (!Plausible(begin) || end <= begin) {
         return 0u;
     }
 
-    const uint32_t count = (end - begin) / kThemeMapEntry;
-    for (uint32_t i = 0; i < count && i < kMaxMapEntries; ++i) {
-        const uint32_t entry = begin + i * kThemeMapEntry;
-        if (Word(base, entry + kThemeMapTheme) == theme) {
-            return Word(base, entry + kThemeMapId);
-        }
-    }
+    static std::mutex s_map_mutex;
+    static uint32_t s_cached_begin = 0u;
+    static uint32_t s_cached_end = 0u;
+    static std::unordered_map<uint32_t, uint32_t> s_theme_to_id;
 
-    return 0u;
+    std::lock_guard<std::mutex> lock(s_map_mutex);
+    auto rebuild = [&]() {
+        s_theme_to_id.clear();
+        s_cached_begin = begin;
+        s_cached_end = end;
+        static thread_local MapEntry map_entries[kMaxMapEntries];
+        const uint32_t map_count = SnapshotThemeMap(base, map_entries, kMaxMapEntries);
+        for (uint32_t i = 0u; i < map_count; ++i) {
+            if (map_entries[i].theme != 0u) {
+                s_theme_to_id[map_entries[i].theme] = map_entries[i].id;
+            }
+        }
+    };
+
+    if (begin != s_cached_begin || end != s_cached_end) {
+        rebuild();
+    }
+    auto it = s_theme_to_id.find(theme);
+    if (it == s_theme_to_id.end()) {
+        // EnvironmentThemeMap entries lazily populate +8 when a theme first loads; refresh on miss.
+        rebuild();
+        it = s_theme_to_id.find(theme);
+    }
+    return it != s_theme_to_id.end() ? it->second : 0u;
 }
 
 uint32_t WalkGroups(const uint8_t* base, uint32_t groups_begin, uint32_t groups_end, uint32_t* out_words,
@@ -227,7 +282,7 @@ uint32_t WalkGroups(const uint8_t* base, uint32_t groups_begin, uint32_t groups_
                 continue;
             }
 
-            const uint32_t id = MapIdOf(base, theme);
+            const uint32_t id = LookupMapId(base, theme);
             if (id == 0u) {
                 continue;
             }
@@ -272,67 +327,6 @@ extern "C" {
 /// +84/+88/+92/+96 and HaloTexture -> +100 (sub_827CE880 0x827CE9C4..0x827CEA50; the texture
 /// word is sub_82723680 -> sub_82723580 -> sub_83165FC0: the FNV-1 of the name string,
 /// sub_822D5DE8 0x822D5E98..0x822D5EC4). The light descriptor copies comp+76..+100 to its
-/// +60..+84 (point sub_82C7F2A0 0x82C7F350..0x82C7F380, spot sub_82C7DF18 0x82C7E010..0x82C7E040)
-/// and the render light's constructor sub_82D13170 copies descriptor+16.. onto L+192..
-/// (sub_82299C30, +44..+80 at 0x82299CA8..0x82299CF0), so L+236 = HaloSize, L+240 =
-/// HaloBrightnessScale, L+244..+256 the streak terms, L+260 = the HaloTexture hash.
-/// [10] is that stated hash (L+260): the resolved object L+460 is only a load gate here.
-/// Returns the halos written (at most capacity / 12), 0 when the list is empty.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLightHalos(float* out, uint32_t capacity) {
-    constexpr uint32_t kFloats = 12u;
-    const refii::guest::Addr kHaloListBegin{0x835A5840u};
-    const refii::guest::Addr kHaloListEnd{0x835A5844u};
-    if (out == nullptr || capacity < kFloats) {
-        return 0u;
-    }
-
-    const uint8_t* base = GuestBase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    const uint32_t begin = Word(base, kHaloListBegin);
-    const uint32_t end = Word(base, kHaloListEnd);
-    if (!Plausible(begin) || end < begin || end - begin > 4u * 4096u) {
-        return 0u;
-    }
-
-    uint32_t written = 0u;
-    for (uint32_t at = begin; at < end && (written + 1u) * kFloats <= capacity; at += 4u) {
-        const uint32_t light = Word(base, at);
-        if (!Plausible(light)) {
-            continue;
-        }
-
-        const float brightness = Float(base, light + 240u);
-        const float size = Float(base, light + 236u);
-        const uint32_t texture = Word(base, light + 460u);
-        if (!(brightness >= 0.01f) || !(size >= 0.01f) || !Plausible(texture) ||
-            Word(base, texture + 76u) == 0x7FFFFFFFu) {
-            continue;
-        }
-
-        const float scale = Float(base, light + 444u) * brightness;
-        float* o = out + written * kFloats;
-        o[0] = Float(base, light + 288u);
-        o[1] = Float(base, light + 292u);
-        o[2] = Float(base, light + 296u);
-        o[3] = size;
-        o[4] = Float(base, light + 208u) * scale;
-        o[5] = Float(base, light + 212u) * scale;
-        o[6] = Float(base, light + 216u) * scale;
-        o[7] = Float(base, light + 244u);
-        o[8] = Float(base, light + 248u);
-        o[9] = Float(base, light + 252u);
-        const uint32_t hash = Word(base, light + 260u);
-        std::memcpy(o + 10, &hash, sizeof(float));
-        std::memcpy(o + 11, &light, sizeof(float));
-        ++written;
-    }
-
-    return written;
-}
-
 /// Fable 3 keeps no separate script blend list: BlendToEnvironmentTheme (sub_824A7CF0 ->
 /// sub_824A53A8 -> sub_824A54E8 layer 2) is a group of the one compose list RefiiHostGetThemeStack
 /// walks, folded in its place among the others. Always 0, so a reader composing the two lists
@@ -342,3 +336,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetThemeBlends(uint32_t* /*out_words*/, 
 }
 
 }  // extern "C"
+
+namespace refii::fable3::bridge {
+
+void Fable3HaloSpan(const uint8_t* base, uint32_t* out_begin, uint32_t* out_end) {
+    const refii::guest::Addr kHaloListBegin{0x835A5840u};
+    const refii::guest::Addr kHaloListEnd{0x835A5844u};
+    *out_begin = base != nullptr ? Word(base, kHaloListBegin) : 0u;
+    *out_end = base != nullptr ? Word(base, kHaloListEnd) : 0u;
+}
+
+}  // namespace refii::fable3::bridge

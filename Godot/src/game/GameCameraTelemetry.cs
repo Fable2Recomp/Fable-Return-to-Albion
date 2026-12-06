@@ -55,7 +55,7 @@ internal static class GameCameraTelemetry
     }
 
     /// <summary>Inverts the production GameWorld.GuestToGodot rotation for a point or direction.</summary>
-    private static Vector3 ToGuest(Vector3 value) => new(-value.X, value.Z, value.Y);
+    private static Vector3 ToGuest(Vector3 value) => Refii.Core.Engine_GuestCoords.GodotToGuest(value);
 
     /// <summary>Normalizes a finite nonzero direction without allowing overflow to appear as a valid zero.</summary>
     private static bool TryDirection(Vector3 value, out Vector3 unit)

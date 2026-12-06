@@ -77,13 +77,13 @@ public sealed class P1BAndP2BCatchUpTests
         string f2Disc = RepoSourceHelper.ReadRepoFile("Fable2/versions/Fable2/refii_config.toml");
         string f2Tu1 = RepoSourceHelper.ReadRepoFile("Fable2/versions/Fable2TU1/refii_config.toml");
         string f3Disc = RepoSourceHelper.ReadRepoFile("Fable3/versions/Fable3/refiii_config.toml");
+        string f3Tu3 = RepoSourceHelper.ReadRepoFile("Fable3/versions/Fable3TU3/refiii_config.toml");
 
         foreach (string hook in new[]
         {
             "rex_CECGraphicAppearanceLight_SetAsActive",
             "rex_CECGraphicAppearanceLight_MarkDirty",
             "rex_Weather_AddSnowPush",
-            "rex_lhClothSim_ProcessQueue",
             "rex_lhClothSim_FrameDispatch",
             "rex_CParticleEmitter_SimulateAndWriteVB",
             "rex_CParticleEmitter_StepParticle",
@@ -95,5 +95,7 @@ public sealed class P1BAndP2BCatchUpTests
 
         AssertThat(f3Disc.Contains("rex_CECGraphicAppearanceLight_SyncToRender", StringComparison.Ordinal)).IsTrue();
         AssertThat(f3Disc.Contains("rex_Weather_AddSnowPush", StringComparison.Ordinal)).IsTrue();
+        AssertThat(f3Tu3.Contains("rex_CECGraphicAppearanceLight_SyncToRender", StringComparison.Ordinal)).IsTrue();
+        AssertThat(f3Tu3.Contains("rex_Weather_AddSnowPush", StringComparison.Ordinal)).IsTrue();
     }
 }

@@ -26,6 +26,7 @@
 #include <cstring>
 
 #include "core/payload_bridge.h"
+#include "guest_span.h"
 #include "host_abi.h"
 #include "host_core.h"
 #include "presented_world.h"
@@ -33,8 +34,11 @@
 
 namespace {
 
+using refii::hostcore::CopyGuest;
 using refii::hostcore::GuestByteAt;
+using refii::hostcore::GuestReader;
 using refii::hostcore::GuestWordAt;
+using refii::hostcore::ReadGuestWords;
 using refii::hostcore::SafeKernelMemory;
 
 const refii::guest::Addr kLevelChangeCommand{0x820AEA18u};
@@ -83,14 +87,16 @@ bool ReadName(const uint8_t* base, uint32_t field, char* out, uint32_t capacity)
         return false;
     }
 
+    if (!CopyGuest(base, chars, out, length)) {
+        out[0] = '\0';
+        return false;
+    }
+
     for (uint32_t i = 0; i < length; ++i) {
-        const char c = static_cast<char>(GuestByteAt(base, chars + i));
-        if (c < 0x20 || c > 0x7E) {
+        if (out[i] < 0x20 || out[i] > 0x7E) {
             out[0] = '\0';
             return false;
         }
-
-        out[i] = c;
     }
 
     out[length] = '\0';
@@ -214,10 +220,19 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetActiveScenario(char* scenario, uint32_t ca
     const uint32_t first = Word(base, world + 0x7Cu);
     const uint32_t last = Word(base, world + 0x80u);
     if (Plausible(first) && last >= first && last - first <= 8u * 4096u) {
-        for (uint32_t entry = first; entry < last; entry += 8u) {
-            if (GuestWordAt(base, entry) == key) {
-                return ReadName(base, entry + 4u, scenario, capacity) ? 1 : 0;
+        const uint32_t count = (last - first) / 8u;
+        uint32_t words[256];
+        uint32_t idx = 0u;
+        const GuestReader reader{base};
+        while (idx < count) {
+            const uint32_t chunk = (count - idx) < 128u ? (count - idx) : 128u;
+            ReadGuestWords(reader, first + idx * 8u, words, chunk * 2u);
+            for (uint32_t k = 0u; k < chunk; ++k) {
+                if (words[k * 2u] == key) {
+                    return ReadName(base, first + (idx + k) * 8u + 4u, scenario, capacity) ? 1 : 0;
+                }
             }
+            idx += chunk;
         }
     }
 
@@ -323,10 +338,11 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWeather(float* out_snow_size, float* 
         return 0u;
     }
 
-    float values[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    uint32_t raw[4];
+    ReadGuestWords(GuestReader{base}, stack + 32u + 0xD4u, raw, 4u);
+    float values[4];
+    std::memcpy(values, raw, sizeof(values));
     for (uint32_t i = 0; i < 4u; ++i) {
-        const uint32_t raw = GuestWordAt(base, stack + 32u + 0xD4u + (i * 4u));
-        std::memcpy(&values[i], &raw, sizeof(float));
         if (!(values[i] >= 0.0f) || !(values[i] <= 100.0f)) {
             return 0u;
         }
@@ -425,19 +441,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLoadingScreenArt(uint32_t* out_type, 
 /// (Fable3/src/hooks/src/view_feed.cpp): position, up, forward, horizontal FOV in radians, snap.
 REFII_HOST_ABI_EXPORT int RefiiHostGetCamera(float* out) {
     return refii_bridge_camera_read(out);
-}
-
-/// The two cameras the guest blends for the presented world each step, as its hook on the blend
-/// stated them (Fable3/src/hooks/src/view_feed.cpp): 22 floats, the live camera then the previous.
-REFII_HOST_ABI_EXPORT int RefiiHostGetCameraPair(float* out) {
-    return refii_bridge_camera_pair_read(out);
-}
-
-/// Holds the guest in its own loading screen while Godot builds: its hook on the 3D Engine's
-/// preload gate answers "still preloading" while this is set. Clear it when the build lands,
-/// failure included.
-REFII_HOST_ABI_EXPORT void RefiiHostSetWorldBuildPending(uint32_t pending) {
-    refii_bridge_set_world_build_pending(pending != 0u ? 1 : 0);
 }
 
 }  // extern "C"

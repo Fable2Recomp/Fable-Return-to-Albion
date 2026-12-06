@@ -66,7 +66,7 @@ public sealed class P2ShadowSkeletonAndClothCullingTests
         AssertThat(Engine_ClothBody.ShouldRemainVisible(parentVisibleInTree: false, frozenHidden: false)).IsFalse();
         AssertThat(Engine_ClothBody.ShouldRemainVisible(parentVisibleInTree: true, frozenHidden: true)).IsFalse();
 
-        string clipAnimSrc = RepoSourceHelper.ReadGodotFile("src/Engine/animation/Engine_ClipAnimator.cs");
+        string clipAnimSrc = RepoSourceHelper.ReadGodotPartials("src/Engine/animation", "Engine_ClipAnimator");
         int takeStatedIdx = clipAnimSrc.IndexOf("private void TakeStatedPose(", StringComparison.Ordinal);
         AssertThat(takeStatedIdx).IsGreater(0);
         int takeStatedEnd = clipAnimSrc.IndexOf("private void RefreshMorph(", takeStatedIdx, StringComparison.Ordinal);

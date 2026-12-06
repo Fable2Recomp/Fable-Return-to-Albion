@@ -113,6 +113,9 @@ public partial class Engine_ModernDecals : Node3D
     /// <summary>Decals placed at the last pump.</summary>
     public int Drawn { get; private set; }
 
+    /// <summary>Drops cached decal textures on region unload without disposing borrowed resources.</summary>
+    public static void ClearTextures() => Instance?._textures.Clear();
+
     public override void _ExitTree()
     {
         for (int i = 0; i < _drawn.Length; i++)
@@ -228,7 +231,8 @@ public partial class Engine_ModernDecals : Node3D
                     Node3D? ownerNode = null;
                     if (decal.Owner != 0u &&
                         Refii.Game.GameEntities.Current is { } entities &&
-                        entities.TryFindEntityNodeNear(ToGodot(decal.OwnerGuestPosition), OwnerMatchMaxDistSq, out ownerNode) &&
+                        ((decal.OwnerEntity != 0u && entities.TryGetEntityNode(decal.OwnerEntity, out ownerNode)) ||
+                         entities.TryFindEntityNodeNear(ToGodot(decal.OwnerGuestPosition), OwnerMatchMaxDistSq, out ownerNode)) &&
                         ownerNode is not null)
                     {
                         made.TopLevel = false;
@@ -406,9 +410,15 @@ public partial class Engine_ModernDecals : Node3D
     private static void Place(Godot.Decal node, Engine_DecalFeed.Decal decal)
     {
         Transform3D world = BuildWorldTransform(decal, out Vector3 size);
-        node.Size = size;
-        node.GlobalTransform = world;
+        if (node.Size != size)
+        {
+            node.Size = size;
+        }
+        if (node.GlobalTransform != world)
+        {
+            node.GlobalTransform = world;
+        }
     }
 
-    private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

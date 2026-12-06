@@ -109,12 +109,6 @@ const uint8_t* GuestBase() {
     return memory == nullptr ? nullptr : memory->virtual_membase();
 }
 
-/// Why a rig had no leaves, by cause, for RefiiHostGetAnimWalkStats.
-std::atomic<uint64_t> gNoManager{0};
-std::atomic<uint64_t> gManagerFound{0};
-std::atomic<uint64_t> gEmptyList{0};
-std::atomic<uint64_t> gLinked{0};
-
 }  // namespace
 
 extern "C" {
@@ -144,17 +138,20 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityAnimState(uint32_t entity, uint
 
     const AnimReader reader{{base}};
     const anim::AnimState state = anim::EntityAnimState(reader, entity, out_words, word_capacity, out_flags);
-    if ((state.counts & anim::kCountNoManager) != 0u) {
-        gNoManager.fetch_add(1u, std::memory_order_relaxed);
-    }
-    if ((state.counts & anim::kCountManagerFound) != 0u) {
-        gManagerFound.fetch_add(1u, std::memory_order_relaxed);
-    }
-    if ((state.counts & anim::kCountEmptyList) != 0u) {
-        gEmptyList.fetch_add(1u, std::memory_order_relaxed);
-    }
-    if ((state.counts & anim::kCountLinked) != 0u) {
-        gLinked.fetch_add(1u, std::memory_order_relaxed);
+    auto& stats = refii::hostcore::SharedAnimWalkCounters();
+    if (stats.enabled.load(std::memory_order_relaxed)) {
+        if ((state.counts & anim::kCountNoManager) != 0u) {
+            stats.no_component_bit.fetch_add(1u, std::memory_order_relaxed);
+        }
+        if ((state.counts & anim::kCountManagerFound) != 0u) {
+            stats.controller_found.fetch_add(1u, std::memory_order_relaxed);
+        }
+        if ((state.counts & anim::kCountEmptyList) != 0u) {
+            stats.empty_list.fetch_add(1u, std::memory_order_relaxed);
+        }
+        if ((state.counts & anim::kCountLinked) != 0u) {
+            stats.linked.fetch_add(1u, std::memory_order_relaxed);
+        }
     }
     return state.leaves;
 }
@@ -212,6 +209,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDirtyAnimStates(
     static constexpr uint32_t kMaxEntityLeaves = 128u;
     static thread_local uint32_t scratch_leaves[kMaxEntityLeaves * anim::kLeafWords];
     uint32_t leaf_used = 0u;
+    const auto batch_lock = cache.LockBatch();
 
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t entity = entities[i];
@@ -242,17 +240,20 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDirtyAnimStates(
             reader, entity_fields, components, scratch_leaves, kMaxEntityLeaves * anim::kLeafWords, &anim_flags);
         hdr.anim_flags = anim_flags;
 
-        if ((state.counts & anim::kCountNoManager) != 0u) {
-            gNoManager.fetch_add(1u, std::memory_order_relaxed);
-        }
-        if ((state.counts & anim::kCountManagerFound) != 0u) {
-            gManagerFound.fetch_add(1u, std::memory_order_relaxed);
-        }
-        if ((state.counts & anim::kCountEmptyList) != 0u) {
-            gEmptyList.fetch_add(1u, std::memory_order_relaxed);
-        }
-        if ((state.counts & anim::kCountLinked) != 0u) {
-            gLinked.fetch_add(1u, std::memory_order_relaxed);
+        auto& stats = refii::hostcore::SharedAnimWalkCounters();
+        if (stats.enabled.load(std::memory_order_relaxed)) {
+            if ((state.counts & anim::kCountNoManager) != 0u) {
+                stats.no_component_bit.fetch_add(1u, std::memory_order_relaxed);
+            }
+            if ((state.counts & anim::kCountManagerFound) != 0u) {
+                stats.controller_found.fetch_add(1u, std::memory_order_relaxed);
+            }
+            if ((state.counts & anim::kCountEmptyList) != 0u) {
+                stats.empty_list.fetch_add(1u, std::memory_order_relaxed);
+            }
+            if ((state.counts & anim::kCountLinked) != 0u) {
+                stats.linked.fetch_add(1u, std::memory_order_relaxed);
+            }
         }
 
         const uint16_t leaves = static_cast<uint16_t>(
@@ -261,7 +262,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDirtyAnimStates(
         const uint64_t hash = refii::hostcore::Fnv1aMixWords(
             refii::hostcore::kRefiiFnv1aOffsetBasis, scratch_leaves, words_needed);
 
-        if (!force_refresh && cache.IsAnimUnchanged(entity, hash, anim_flags, leaves)) {
+        if (!force_refresh && cache.IsAnimUnchangedUnlocked(entity, hash, anim_flags, leaves)) {
             hdr.status |= refii::hostcore::kRefiiAnimStatusAnimUnchanged;
             continue;
         }
@@ -273,33 +274,17 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDirtyAnimStates(
                 hdr.leaf_offset = leaf_used;
                 hdr.leaf_count = leaves;
                 leaf_used += words_needed;
-                cache.CommitAnim(entity, hash, anim_flags, leaves);
+                cache.CommitAnimUnlocked(entity, hash, anim_flags, leaves);
             } else {
                 hdr.status |= refii::hostcore::kRefiiAnimStatusLeavesTruncated;
             }
         } else {
             hdr.leaf_count = 0u;
-            cache.CommitAnim(entity, hash, anim_flags, 0u);
+            cache.CommitAnimUnlocked(entity, hash, anim_flags, 0u);
         }
     }
 
     return count;
-}
-
-/// Fable 3's five counters (host_bridge.cpp RefiiHostGetAnimWalkStats): [0] rigs without the
-/// animation component (and no linked clip), [1] component bit set but unresolved (never, here:
-/// the vector is walked), [2] managers found, [3] managers whose lists gave no leaf, [4] rigs posed
-/// by a linked animation (component 215).
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAnimWalkStats(uint32_t* out_words, uint32_t capacity) {
-    if (out_words == nullptr || capacity < 5u) {
-        return 0u;
-    }
-    out_words[0] = static_cast<uint32_t>(gNoManager.load(std::memory_order_relaxed));
-    out_words[1] = 0u;
-    out_words[2] = static_cast<uint32_t>(gManagerFound.load(std::memory_order_relaxed));
-    out_words[3] = static_cast<uint32_t>(gEmptyList.load(std::memory_order_relaxed));
-    out_words[4] = static_cast<uint32_t>(gLinked.load(std::memory_order_relaxed));
-    return 5u;
 }
 
 }  // extern "C"

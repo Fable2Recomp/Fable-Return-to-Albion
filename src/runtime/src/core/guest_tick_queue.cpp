@@ -196,7 +196,30 @@ uint64_t refii_bridge_guest_tick_pump_drained(void) {
 
 namespace {
 std::atomic<uint32_t> g_guest_frame{0};
+std::mutex g_debug_result_mutex;
+uint64_t g_debug_result_seq = 0;
+uint32_t g_debug_result_addr = 0;
+uint64_t g_debug_result_r3 = 0;
+std::string g_debug_result_note;
 }  // namespace
+
+void refii_bridge_note_debug_call_result(uint32_t addr, uint64_t r3, const char* note, size_t length) {
+  std::lock_guard lock(g_debug_result_mutex);
+  ++g_debug_result_seq;
+  g_debug_result_addr = addr;
+  g_debug_result_r3 = r3;
+  g_debug_result_note.assign(note != nullptr ? note : "", note != nullptr ? length : 0u);
+}
+
+uint32_t refii_bridge_get_debug_call_result(uint64_t* out_seq, uint32_t* out_addr, uint64_t* out_r3,
+                                            char* out_note, uint32_t note_capacity) {
+  std::lock_guard lock(g_debug_result_mutex);
+  if (out_seq != nullptr) *out_seq = g_debug_result_seq;
+  if (out_addr != nullptr) *out_addr = g_debug_result_addr;
+  if (out_r3 != nullptr) *out_r3 = g_debug_result_r3;
+  refii::vfs::WriteOut(g_debug_result_note, out_note, note_capacity);
+  return g_debug_result_seq != 0 ? 1u : 0u;
+}
 
 uint32_t refii_bridge_guest_frame(void) {
   return g_guest_frame.load(std::memory_order_acquire);

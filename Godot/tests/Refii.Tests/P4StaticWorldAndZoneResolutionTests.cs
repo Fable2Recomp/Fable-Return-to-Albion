@@ -37,8 +37,7 @@ public sealed class P4StaticWorldAndZoneResolutionTests
     [TestCase]
     public void StaticWorldRegistry_AppliesZonesAppearancePromotionsAndOverflowResync()
     {
-        Engine_StaticWorldRegistry.RegionOwnershipMode prevMode = Engine_StaticWorldRegistry.Mode;
-        Engine_StaticWorldRegistry.BeginRegion("p4_test", Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned);
+        Engine_StaticWorldRegistry.BeginRegion("p4_test");
         try
         {
             const uint recA = 0x10010001u;
@@ -96,7 +95,6 @@ public sealed class P4StaticWorldAndZoneResolutionTests
         }
         finally
         {
-            Engine_StaticWorldRegistry.Mode = prevMode;
             Engine_StaticWorldRegistry.Clear();
         }
     }
@@ -107,8 +105,8 @@ public sealed class P4StaticWorldAndZoneResolutionTests
         string root = RepoSourceHelper.RepoRoot;
         AssertThat(File.Exists(Path.Combine(root, "Godot", "src", "Engine", "entities", "Engine_StaticTwins.cs"))).IsFalse();
 
-        string propsSrc = RepoSourceHelper.ReadGodotFile("src/Engine/level/props/Engine_LevelProps.cs");
-        string streamerSrc = RepoSourceHelper.ReadGodotFile("src/Engine/level/props/Engine_PropStreamer.cs");
+        string propsSrc = RepoSourceHelper.ReadGodotPartials("src/Engine/level/props", "Engine_LevelProps");
+        string streamerSrc = RepoSourceHelper.ReadGodotPartials("src/Engine/level/props", "Engine_PropStreamer");
         AssertThat(propsSrc.Contains("StaticOccluderEligibleMetaName", StringComparison.Ordinal)).IsFalse();
         AssertThat(propsSrc.Contains("IsImmutableStaticOccluderCandidate", StringComparison.Ordinal)).IsFalse();
         AssertThat(streamerSrc.Contains("FilterOccluderPlacements", StringComparison.Ordinal)).IsFalse();

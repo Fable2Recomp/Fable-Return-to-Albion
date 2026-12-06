@@ -42,6 +42,34 @@ const refii::guest::Addr kPresentedGame{0x83597030u};
 
 /// The presented view's last stated horizontal FOV at 4:3, radians (block +0x30); 0 before the first.
 std::atomic<float> g_stated_fov{0.0f};
+const refii::guest::Addr kRenderLoddingByte{0x832DF54Du};
+
+uint32_t ResolveHeroDog(const refii::hostcore::GuestMemoryView& memory, uint32_t em, uint32_t slot) {
+  if (!refii::fable3::walk::Plausible(em)) {
+    return 0u;
+  }
+  const uint32_t hero = refii::fable3::walk::HeroAtSlot(memory, em, slot);
+  if (!refii::fable3::walk::Plausible(hero) || (memory.Byte(hero + 0x94u) & 0x40u) == 0u) {
+    return 0u;
+  }
+  constexpr uint32_t kDogRecords[] = {0xB8u, 0xC0u};
+  for (const uint32_t at : kDogRecords) {
+    const uint32_t record = memory.Word(em + at);
+    if (!refii::fable3::walk::Plausible(record)) {
+      continue;
+    }
+    const uint32_t owner_holder = memory.Word(record + 0xCu);
+    if (!refii::fable3::walk::Plausible(owner_holder) || memory.Word(owner_holder) != hero) {
+      continue;
+    }
+    const uint32_t dog_holder = memory.Word(record + 4u);
+    const uint32_t dog = refii::fable3::walk::Plausible(dog_holder) ? memory.Word(dog_holder) : 0u;
+    if (refii::fable3::walk::Plausible(dog) && (memory.Byte(dog + 0x94u) & 0x40u) != 0u) {
+      return dog;
+    }
+  }
+  return 0u;
+}
 
 uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
   uint32_t value = 0;
@@ -143,7 +171,16 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
   const uint32_t guest_frame =
       from_hf ? (refii_bridge_guest_frame() + 1u) : refii_bridge_guest_frame();
 
-  refii::fable3::walk::PublishGuestStep(refii::hostcore::GuestMemoryView{base}, sim_tick, guest_frame);
+  const refii::hostcore::GuestMemoryView memory{base};
+  if (refii_bridge_is_classic_renderer() == 0) {
+    base[static_cast<uint32_t>(kRenderLoddingByte)] = 0u;
+  }
+  const uint32_t em = refii::fable3::walk::EntityManager(memory);
+  const uint32_t dog_p1 = ResolveHeroDog(memory, em, 0x80u);
+  const uint32_t dog_p2 = ResolveHeroDog(memory, em, 0x88u);
+
+  refii::fable3::walk::PublishGuestStep(memory, sim_tick, guest_frame,
+                                        /*enable_partition=*/true, dog_p1, dog_p2);
   if (from_hf) {
     refii_bridge_entities_mark_hf_published();
   }

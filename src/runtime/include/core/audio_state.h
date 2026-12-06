@@ -82,7 +82,6 @@ uint32_t PopHostAudioFrames(float* out, uint32_t max_frames);
 /// detaches when it goes; detaching empties the ring, since nothing will take what is in
 /// it.
 void SetHostAudioConsumerAttached(bool attached);
-bool HostAudioConsumerAttached();
 
 /// Frames waiting to be taken.
 uint32_t HostAudioQueuedFrames();

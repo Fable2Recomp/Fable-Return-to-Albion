@@ -151,13 +151,10 @@ public sealed class CullingDiagnosticsAndP4aTests
     [TestCase]
     public void StaticWorldRegistry_AppliesAllSparseP4aEventsAndMultiHandleRecords()
     {
-        Engine_StaticWorldRegistry.RegionOwnershipMode prevMode = Engine_StaticWorldRegistry.Mode;
         Engine_StaticWorldRegistry.Clear();
         try
         {
-            Engine_StaticWorldRegistry.BeginRegion("BWSMarket", Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned);
-            AssertThat(Engine_StaticWorldRegistry.Mode).IsEqual(Engine_StaticWorldRegistry.RegionOwnershipMode.HostVfsOwned);
-            AssertThat(Engine_StaticWorldRegistry.ShouldRetireEntityBatches).IsTrue();
+            Engine_StaticWorldRegistry.BeginRegion("BWSMarket");
 
             const uint buildingRec = 0x10010001u;
             const uint alwaysOnRec = 0x10010002u;
@@ -284,7 +281,6 @@ public sealed class CullingDiagnosticsAndP4aTests
         }
         finally
         {
-            Engine_StaticWorldRegistry.Mode = prevMode;
             Engine_StaticWorldRegistry.Clear();
         }
     }

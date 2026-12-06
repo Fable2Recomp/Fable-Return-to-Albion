@@ -15,8 +15,12 @@
 #include <vector>
 
 #include "anim_batch_cache.h"
+#include "core/audio_state.h"
+#include "core/entity_walk_common.h"
 #include "core/mod_values.h"
+#include "core/mouse_look_state.h"
 #include "core/payload_bridge.h"
+#include "core/refii_mod_bus.h"
 #include "core/stated_entities.h"
 #include "core/stated_static_world.h"
 
@@ -418,10 +422,14 @@ void TestUnifiedDecalsAndDrunkState() {
   refii_bridge_drunk_read(&drunk);
   Require(drunk.generation > gen0 && drunk.drunk_mask == 0x01u, "drunk mask increments generation");
 
+  refii_bridge_world_twin_entity_set(7u, 0x20004000u);
+  Require(refii_bridge_world_twin_entity_lookup(7u) == 0x20004000u, "twin entity lookup returns set entity");
+
   const uint32_t decal_owner = 0x10009000u;
   uint32_t words[REFII_WORLD_DECAL_WORDS] = {};
   words[1] = decal_owner;
   words[2] = 0x11112222u;
+  words[15] = refii_bridge_world_twin_entity_lookup(7u);
   refii_bridge_world_decal_stated(words);
 
   uint32_t serial1 = 0u;
@@ -435,7 +443,8 @@ void TestUnifiedDecalsAndDrunkState() {
       out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial);
   Require(decal_count == 1u, "reads 1 stated decal");
   Require(read_serial == serial1, "decal read serial matches meta");
-  Require(out_decals[0] == serial1 && out_decals[2] == 0x11112222u, "decal words round-trip");
+  Require(out_decals[0] == serial1 && out_decals[2] == 0x11112222u && out_decals[15] == 0x20004000u,
+          "decal words including ownerEntity round-trip");
 
   refii_bridge_world_decals_dropped(decal_owner);
   uint32_t serial2 = 0u;
@@ -448,11 +457,14 @@ void TestUnifiedDecalsAndDrunkState() {
   Require(refii_bridge_world_decals_read(
               out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial) == 0u,
           "decals_cleared empties decal ring");
+  Require(refii_bridge_world_twin_entity_lookup(7u) == 0x20004000u,
+          "decals_cleared preserves twin entity mappings");
 
   refii_bridge_world_decal_stated(words);
   refii_bridge_world_clear();
   refii_bridge_drunk_read(&drunk);
   Require(drunk.drunk_mask == 0u, "world_clear resets drunk state");
+  Require(refii_bridge_world_twin_entity_lookup(7u) == 0u, "world_clear resets twin entity table");
   Require(refii_bridge_world_decals_read(
               out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial) == 0u,
           "world_clear empties decal ring");
@@ -561,7 +573,7 @@ void TestStatedStaticWorldEventsAndOverflow() {
 void TestSeqlockedEntityDeltaStream() {
   static_assert(sizeof(RefiiEntityDelta) == 144u, "RefiiEntityDelta ABI size must stay 144 bytes");
   static_assert(sizeof(RefiiAttachmentRecord) == 144u, "RefiiAttachmentRecord ABI size must stay 144 bytes");
-  static_assert(sizeof(RefiiEntityFrameHeader) == 32u, "RefiiEntityFrameHeader ABI size must stay 32 bytes");
+  static_assert(sizeof(RefiiEntityFrameHeader) == 40u, "RefiiEntityFrameHeader ABI size must stay 40 bytes");
 
   refii_bridge_entities_clear();
 
@@ -592,7 +604,7 @@ void TestSeqlockedEntityDeltaStream() {
   att.grip_matrix[15] = 1.0f;
 
   // Step 1: SPAWN + attachment + comp-84 collectable key.
-  refii_bridge_entities_begin_step(100ull, 1u, 0x10001000u, 0x10002000u, 5u, 6u, 0u);
+  refii_bridge_entities_begin_step(100ull, 1u, 0x10001000u, 0x10002000u, 5u, 6u, 0x10001100u, 0u, 0u);
   refii_bridge_entities_submit_dynamic(&d);
   refii_bridge_entities_submit_attachment(&att);
   refii_bridge_entities_submit_collected_key(0x10004000u, 3u);
@@ -603,7 +615,9 @@ void TestSeqlockedEntityDeltaStream() {
   uint32_t count = refii_bridge_entities_drain(&hdr, out, 16u);
   Require(count == 1u && out[0].kind == REFII_ENTITY_DELTA_SPAWN && out[0].entity_addr == 0x10001000u,
           "first step emits SPAWN delta");
-  Require(hdr.sim_tick == 100ull && hdr.hero_p1_zone == 5u && hdr.hero_p2_zone == 6u && hdr.active_dynamic_count == 1u,
+  Require(hdr.sim_tick == 100ull && hdr.hero_p1_zone == 5u && hdr.hero_p2_zone == 6u &&
+              hdr.dog_p1_addr == 0x10001100u && hdr.dog_p2_addr == 0u &&
+              hdr.active_dynamic_count == 1u,
           "seqlocked frame header matches submitted state");
 
   uint32_t att_gen = 0u;
@@ -621,7 +635,7 @@ void TestSeqlockedEntityDeltaStream() {
           "comp-84 collected key pair round-trips");
 
   // Step 2: Identical state produces 0 deltas.
-  refii_bridge_entities_begin_step(101ull, 2u, 0x10001000u, 0x10002000u, 5u, 6u, 0u);
+  refii_bridge_entities_begin_step(101ull, 2u, 0x10001000u, 0x10002000u, 5u, 6u, 0x10001100u, 0u, 0u);
   refii_bridge_entities_submit_dynamic(&d);
   refii_bridge_entities_submit_attachment(&att);
   refii_bridge_entities_end_step();
@@ -631,7 +645,7 @@ void TestSeqlockedEntityDeltaStream() {
   // Step 3: Transform + appearance changes emit UPDATE mask.
   d.pos[0] = 12.5f;
   d.scale = 1.25f;
-  refii_bridge_entities_begin_step(102ull, 3u, 0x10001000u, 0x10002000u, 5u, 6u, 0u);
+  refii_bridge_entities_begin_step(102ull, 3u, 0x10001000u, 0x10002000u, 5u, 6u, 0x10001100u, 0u, 0u);
   refii_bridge_entities_submit_dynamic(&d);
   refii_bridge_entities_end_step();
   count = refii_bridge_entities_drain(&hdr, out, 16u);
@@ -641,7 +655,7 @@ void TestSeqlockedEntityDeltaStream() {
           "moved/scaled entity sets TRANSFORM and APPEARANCE change mask");
 
   // Step 4: Missing entity emits DESPAWN.
-  refii_bridge_entities_begin_step(103ull, 4u, 0x10001000u, 0x10002000u, 5u, 6u, 0u);
+  refii_bridge_entities_begin_step(103ull, 4u, 0x10001000u, 0x10002000u, 5u, 6u, 0u, 0u, 0u);
   refii_bridge_entities_end_step();
   count = refii_bridge_entities_drain(&hdr, out, 16u);
   Require(count == 1u && out[0].kind == REFII_ENTITY_DELTA_DESPAWN && out[0].entity_addr == 0x10001000u,
@@ -649,7 +663,7 @@ void TestSeqlockedEntityDeltaStream() {
 
   // Ring overflow (> 16384 unread deltas) produces RESYNC_BEGIN..RESYNC_DONE.
   for (uint32_t step = 0u; step < 300u; ++step) {
-    refii_bridge_entities_begin_step(200ull + step, 10u + step, 0x10001000u, 0u, 1u, 1u, 0u);
+    refii_bridge_entities_begin_step(200ull + step, 10u + step, 0x10001000u, 0u, 1u, 1u, 0u, 0u, 0u);
     for (uint32_t j = 0u; j < 64u; ++j) {
       RefiiEntityDelta bulk = d;
       bulk.entity_addr = 0x20000000u + j * 16u;
@@ -710,7 +724,7 @@ void TestSeqlockedEntityDeltaStream() {
   });
 
   for (uint32_t s = 1u; s <= 400u; ++s) {
-    refii_bridge_entities_begin_step(500ull + s, s, 0x10001000u, 0u, 3u, 1u, 0u);
+    refii_bridge_entities_begin_step(500ull + s, s, 0x10001000u, 0u, 3u, 1u, 0u, 0u, 0u);
     d.entity_addr = 0x10001000u;
     d.pos[1] = static_cast<float>(s);
     refii_bridge_entities_submit_dynamic(&d);
@@ -803,6 +817,222 @@ void TestUnifiedAppearancePartHidesAndGenFastSkip() {
   refii_bridge_appearance_clear_all();
 }
 
+void TestStatedWorldModernFxZeroDoubleBookkeeping() {
+  refii_bridge_reset_classic_renderer_for_test();
+  refii_bridge_set_classic_renderer(0);
+  refii_bridge_fx_ev_clear();
+  refii_bridge_world_clear();
+
+  const uint32_t handle = 0x51000011u;
+  const uint32_t name_hash = 0x52000022u;
+  const float pos[4] = {1.0f, 2.0f, 3.0f, 1.0f};
+  const float ori[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  refii_bridge_fx_created(handle, name_hash);
+  refii_bridge_fx_position(handle, pos);
+  refii_bridge_fx_orientation(handle, ori);
+  refii_bridge_fx_started(handle);
+
+  // In Modern mode, all refii_bridge_fx_* calls forward ONLY to stated_fx_events and return early
+  // without inserting into Classic stated_world g_fx (count stays 0).
+  Require(refii_bridge_fx_statement_count() == 0u,
+          "Modern mode skips Classic g_fx double bookkeeping");
+
+  RefiiFxEvent events[16]{};
+  float pts[64]{};
+  uint32_t pt_count = 0u;
+  const uint32_t drained = refii_bridge_fx_ev_drain(events, 16u, pts, 64u, &pt_count);
+  Require(drained >= 1u, "Modern mode pushes FX events to event bus");
+
+  refii_bridge_fx_killed(handle);
+  refii_bridge_fx_ev_clear();
+  refii_bridge_world_clear();
+  refii_bridge_reset_classic_renderer_for_test();
+}
+
+void TestStaticWorldBatchLockAndOwnedFastPath() {
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+
+  const uint32_t owned[2] = {0x61000001u, 0x61000002u};
+  refii_bridge_static_world_set_owned_records(owned, 2u);
+  refii_bridge_static_world_begin_step();
+  Require(refii_bridge_static_world_is_owned(0x61000001u) == 1,
+          "batch-locked fast check identifies host-owned record");
+  Require(refii_bridge_static_world_is_owned(0x61000003u) == 0,
+          "batch-locked fast check rejects unowned record");
+  refii_bridge_static_world_end_step();
+
+  static_assert(sizeof(RefiiEntityFrameHeader) == 40u, "RefiiEntityFrameHeader ABI 255+ must be 40 bytes");
+  refii_bridge_entities_begin_step(9u, 9u, 0x40001000u, 0x40002000u, 1u, 1u, 0x40003000u, 0x40004000u, 0u);
+  refii_bridge_entities_end_step();
+  RefiiEntityFrameHeader hdr{};
+  (void)refii_bridge_entities_drain(&hdr, nullptr, 0u);
+  Require(hdr.guest_frame == 9u && hdr.hero_p1_addr == 0x40001000u && hdr.hero_p2_addr == 0x40002000u &&
+              hdr.dog_p1_addr == 0x40003000u && hdr.dog_p2_addr == 0x40004000u,
+          "40B EntityFrameHeader carries inline dog_p1_addr and dog_p2_addr");
+
+  refii_bridge_entities_clear();
+  refii_bridge_static_world_clear();
+}
+
+void TestSeqlockedCameraAndMouseLook() {
+  std::atomic<bool> stop{false};
+  std::thread writer([&] {
+    for (int i = 1; i <= 500; ++i) {
+      const float v = static_cast<float>(i);
+      const float pos[3] = {v, v * 2.0f, v * 3.0f};
+      const float up[3] = {0.0f, 0.0f, 1.0f};
+      const float fwd[3] = {0.0f, 1.0f, 0.0f};
+      float live[11] = {v, v * 2.0f, v * 3.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.2f, 0.0f};
+      float prev[11] = {v - 1.0f, (v - 1.0f) * 2.0f, (v - 1.0f) * 3.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.2f, 0.0f};
+      refii_bridge_camera_stated(pos, up, fwd, 1.2f, 0);
+      refii_bridge_camera_pair_stated(live, prev);
+
+      float take_y = 0.0f, take_p = 0.0f;
+      refii_bridge_mouse_look_take(&take_y, &take_p);
+      refii_bridge_mouse_look_state_ex(static_cast<uint32_t>(i), take_y, take_p, 0.0f,
+                                       1.0f, 0.5f, 1.0f, 2.0f, 0.0f, 0.0f, 60.0f,
+                                       1, 0u, v, v, v, 0u);
+    }
+    stop.store(true, std::memory_order_release);
+  });
+
+  while (!stop.load(std::memory_order_acquire)) {
+    float cam[11]{};
+    if (refii_bridge_camera_read(cam) != 0) {
+      Require(std::fabs(cam[1] - cam[0] * 2.0f) < 1e-4f && std::fabs(cam[2] - cam[0] * 3.0f) < 1e-4f,
+              "seqlocked camera read never tears");
+    }
+    float pair[22]{};
+    if (refii_bridge_camera_pair_read(pair) != 0) {
+      Require(std::fabs(pair[1] - pair[0] * 2.0f) < 1e-4f && std::fabs(pair[11] - (pair[0] - 1.0f)) < 1e-4f,
+              "seqlocked camera pair read never tears");
+    }
+    double ml[19]{};
+    const uint32_t seq = refii::vfs::MouseLookState(ml, 19u);
+    if ((seq & 1u) == 0u && ml[0] > 0.0) {
+      Require(std::fabs(ml[15] - ml[0]) < 1e-4 && std::fabs(ml[16] - ml[0]) < 1e-4,
+              "seqlocked mouse look read never tears");
+    }
+  }
+  writer.join();
+}
+
+int32_t TestBusDoubleHandler(int32_t kind, const char* fields, size_t length, char* out, size_t capacity, void* /*user*/) {
+  const double d = refii_mod_bus_number(fields, length, "delta");
+  const int written = std::snprintf(out, capacity, "delta=%.0f", d * 2.0);
+  (void)kind;
+  return written > 0 ? written : 0;
+}
+
+void TestZeroAllocModValuesPlayerStateAndModBus() {
+  refii_bridge_mod_publish_f32("p5.speed", 8u, 1.75f);
+  float v = 0.0f;
+  Require(refii_bridge_mod_value_f32("p5.speed", 8u, &v) == 1 && v == 1.75f,
+          "transparent string_view mod value lookup returns published value");
+  refii_bridge_mod_set_setting_f32("p5.opt", 6u, 3.5f);
+  Require(refii_bridge_mod_setting_f32("p5.opt", 6u, 0.0f) == 3.5f,
+          "transparent string_view mod setting lookup returns set value");
+
+  refii_bridge_player_set_owned(3u);
+  const uint32_t g0 = refii_bridge_player_store_generation();
+  refii_bridge_player_write(1, "p5.gold", 7u, 42.0f, 0, 0);
+  const uint32_t g1 = refii_bridge_player_store_generation();
+  // Restating exact same value takes the no-op fast path without bumping generation.
+  refii_bridge_player_write(1, "p5.gold", 7u, 42.0f, 0, 0);
+  const uint32_t g2 = refii_bridge_player_store_generation();
+  float pval = 0.0f;
+  Require(refii_bridge_player_get(1, "p5.gold", 7u, &pval) == 1 && pval == 42.0f && g1 != g0 && g2 == g1,
+          "player_state transparent lookup & identical write no-op fast path");
+
+  Require(refii_mod_bus_subscribe("p5_gold", &TestBusDoubleHandler, nullptr, 10) == 1,
+          "mod_bus subscribe succeeds");
+  refii_mod_bus_name("p5_gold", 61);
+  Require(refii_mod_bus_wants(61) == 1 && refii_mod_bus_wants(62) == 0,
+          "lock-free atomic bitset answers refii_mod_bus_wants for kind < 64");
+  char ans[128]{};
+  const int32_t n = refii_mod_bus_run(61, "who=hero,delta=25", 17u, ans, sizeof(ans));
+  Require(n > 0 && std::strcmp(ans, "delta=50") == 0,
+          "stack POD handler buffer + string_view/from_chars parses delta cleanly");
+}
+
+void TestAudioVoiceGateWhenStage2Off() {
+  refii::vfs::SetVoiceCaptureOwnsOutput(false);
+  Require(refii_bridge_voice_capture_needed() == 0,
+          "voice capture gated off when Stage 2 voice playback is off");
+  refii::vfs::SetVoiceCaptureOwnsOutput(true);
+  Require(refii_bridge_voice_capture_needed() == 1,
+          "voice capture enabled when Stage 2 voice playback owns output");
+  refii::vfs::SetVoiceCaptureOwnsOutput(false);
+  Require(refii_bridge_voice_capture_needed() == 0,
+          "voice capture returns to gated off state cleanly");
+}
+
+void TestP6BatchLockTouchGenGuestMoveAndDecalOwner() {
+  // 1. RefiiAnimBatchCache single-lock batch API & touch-generation short-circuit.
+  refii::hostcore::RefiiAnimBatchCache cache;
+  const uint32_t entity = 0x10009999u;
+  {
+    auto scope = cache.LockBatch();
+    (void)scope;
+    Require(!cache.IsAnimUnchangedUnlocked(entity, 0x1111ULL, 1u, 3u),
+            "unlocked anim miss before commit");
+    cache.CommitAnimUnlocked(entity, 0x1111ULL, 1u, 3u);
+    Require(cache.IsAnimUnchangedUnlocked(entity, 0x1111ULL, 1u, 3u),
+            "unlocked anim hit after commit");
+    cache.CommitPostOpsUnlocked(entity, 0x2222ULL, 2u, true);
+    Require(cache.IsPostOpsUnchangedUnlocked(entity, 0x2222ULL, 2u, true),
+            "unlocked post-ops hit after commit");
+  }
+
+  uint64_t morph_hash = 0u;
+  Require(!cache.TryGetMorphHash(entity, 5u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u,
+                                 &morph_hash),
+          "morph touch-gen miss before commit");
+  cache.CommitMorphHash(entity, 5u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u, 0xABCDEFull);
+  Require(cache.TryGetMorphHash(entity, 5u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u,
+                                &morph_hash) &&
+              morph_hash == 0xABCDEFull,
+          "morph touch-gen hit with matching generation and vector spans");
+  Require(!cache.TryGetMorphHash(entity, 6u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u,
+                                 &morph_hash),
+          "morph touch-gen bump invalidates cached hash immediately");
+
+  // 2. Owned-decal ownerEntity preservation & ownerTwin drop in StatedWorld / StatedEntities.
+  refii_bridge_world_decals_cleared();
+  refii_bridge_world_twin_entities_clear();
+  const uint32_t twin_index = 42u;
+  const uint32_t owner_twin = 0x10112200u;
+  const uint32_t owner_entity = 0x10223300u;
+  refii_bridge_world_twin_entity_set(twin_index, owner_entity);
+  Require(refii_bridge_world_twin_entity_lookup(twin_index) == owner_entity,
+          "twin -> ownerEntity mapping resolves cleanly");
+
+  uint32_t decal_words[REFII_WORLD_DECAL_WORDS]{};
+  decal_words[1] = owner_twin;
+  decal_words[2] = 0xDECA1111u;
+  decal_words[15] = owner_entity;
+  refii_bridge_world_decal_stated(decal_words);
+
+  uint32_t out_decals[REFII_WORLD_DECAL_WORDS * 4]{};
+  uint32_t decal_serial = 0u;
+  const uint32_t cap_words = REFII_WORLD_DECAL_WORDS * 4u;
+  const uint32_t decal_count = refii_bridge_world_decals_read(out_decals, cap_words, &decal_serial);
+  Require(decal_count == 1u && out_decals[1] == owner_twin && out_decals[15] == owner_entity,
+          "stated decal preserves both ownerTwin and ownerEntity");
+
+  refii_bridge_world_decals_dropped(owner_twin);
+  Require(refii_bridge_world_decals_read(out_decals, cap_words, &decal_serial) == 0u,
+          "owner teardown drops decals matching ownerTwin");
+  refii_bridge_world_twin_entities_clear();
+
+  // 3. entity_walk_common.h SwapRemoveUint32 O(1) swap-remove.
+  std::vector<uint32_t> vals{10u, 20u, 30u, 40u};
+  refii::walk::SwapRemoveUint32(vals, 20u);
+  Require(vals.size() == 3u && vals[1] == 40u,
+          "SwapRemoveUint32 performs O(1) swap-pop");
+}
+
 }  // namespace
 
 int main() {
@@ -818,5 +1048,11 @@ int main() {
   TestStatedStaticWorldEventsAndOverflow();
   TestSeqlockedEntityDeltaStream();
   TestUnifiedAppearancePartHidesAndGenFastSkip();
+  TestStatedWorldModernFxZeroDoubleBookkeeping();
+  TestStaticWorldBatchLockAndOwnedFastPath();
+  TestSeqlockedCameraAndMouseLook();
+  TestZeroAllocModValuesPlayerStateAndModBus();
+  TestAudioVoiceGateWhenStage2Off();
+  TestP6BatchLockTouchGenGuestMoveAndDecalOwner();
   return 0;
 }

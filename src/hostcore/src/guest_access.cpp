@@ -125,6 +125,69 @@ refii_guarded_copy:
 refii_guarded_copy_end:
     .size refii_guarded_copy, refii_guarded_copy_end - refii_guarded_copy
 )");
+#elif defined(__x86_64__) && !defined(_WIN32)
+/// SysV x86-64 frameless leaf copy (`rdi`=dst, `rsi`=src, `rdx`=size) returning 1, or 0 via
+/// `refii_guarded_copy_fault` when `fault::FixupGuardedCopy` redirects `REG_RIP`. Eliminates
+/// `sigsetjmp` and dynamic-TLS slot lookup on Linux / Steam Deck.
+extern "C" int refii_guarded_copy(void* dst, const void* src, std::size_t size);
+extern "C" const char refii_guarded_copy_end[];
+asm(R"(
+    .text
+    .p2align 4
+    .globl refii_guarded_copy
+    .hidden refii_guarded_copy
+    .type refii_guarded_copy, @function
+refii_guarded_copy:
+    cmpq $16, %rdx
+    jb 2f
+1:
+    movdqu (%rsi), %xmm0
+    movdqu %xmm0, (%rdi)
+    addq $16, %rsi
+    addq $16, %rdi
+    subq $16, %rdx
+    cmpq $16, %rdx
+    jae 1b
+2:
+    testq $8, %rdx
+    jz 3f
+    movq (%rsi), %rax
+    movq %rax, (%rdi)
+    addq $8, %rsi
+    addq $8, %rdi
+3:
+    testq $4, %rdx
+    jz 4f
+    movl (%rsi), %eax
+    movl %eax, (%rdi)
+    addq $4, %rsi
+    addq $4, %rdi
+4:
+    testq $2, %rdx
+    jz 5f
+    movw (%rsi), %ax
+    movw %ax, (%rdi)
+    addq $2, %rsi
+    addq $2, %rdi
+5:
+    testq $1, %rdx
+    jz 6f
+    movb (%rsi), %al
+    movb %al, (%rdi)
+6:
+    movl $1, %eax
+    ret
+    .globl refii_guarded_copy_end
+    .hidden refii_guarded_copy_end
+refii_guarded_copy_end:
+    .globl refii_guarded_copy_fault
+    .hidden refii_guarded_copy_fault
+    .type refii_guarded_copy_fault, @function
+refii_guarded_copy_fault:
+    xorl %eax, %eax
+    ret
+    .size refii_guarded_copy, refii_guarded_copy_end - refii_guarded_copy
+)");
 #endif
 #include "host_tracy.h"
 #include "hang_watchdog.h"
@@ -252,13 +315,8 @@ sigjmp_buf* GuardForFaultingThread() {
     return nullptr;
 }
 
-#if defined(__aarch64__)
-/// The ARM64 guard costs one call. The walks make thousands of small reads a frame, and on
-/// Android a `sigsetjmp` per read (bionic fetches its setjmp cookie and saves every callee-saved
-/// register) plus the dynamic-TLS slot lookup was 37% of the entity walker's samples and a tenth
-/// of the main thread's. `refii_guarded_copy` is a leaf with no frame: a fault inside it is
-/// answered by the handler setting the return value to 0 and the pc to the link register,
-/// which is the same `false` the jump delivered, without a jump target per read.
+#if defined(__aarch64__) || defined(__x86_64__)
+/// The leaf-copy guard costs one call and eliminates `sigsetjmp` + dynamic TLS on Linux/Android.
 bool CopyGuestBytesGuarded(const uint8_t* source, void* out, std::size_t size) {
     return refii_guarded_copy(out, source, size) != 0;
 }
@@ -292,7 +350,7 @@ bool CopyGuestBytesGuarded(const uint8_t* source, void* out, std::size_t size) {
 bool StoreGuestBytesGuarded(uint8_t* target, const void* value, std::size_t size) {
     return GuardedMemcpy(target, value, size);
 }
-#endif  // __aarch64__
+#endif  // __aarch64__ || __x86_64__
 #endif
 
 /// The first few unreadable reads are worth naming: this is the read that used to take

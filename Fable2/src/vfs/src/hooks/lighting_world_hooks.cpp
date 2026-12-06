@@ -4,6 +4,7 @@
 #include <rex/ppc.h>
 
 #include "core/guest_build.h"
+#include "core/guest_memory.h"
 #include "core/payload_bridge.h"
 
 REX_EXTERN(__imp__rex_CECGraphicAppearanceLight_SetAsActive);
@@ -11,6 +12,12 @@ REX_EXTERN(__imp__rex_CECGraphicAppearanceLight_MarkDirty);
 REX_EXTERN(__imp__rex_Weather_AddSnowPush);
 
 namespace {
+
+using refii::guestmem::LoadGuestF32;
+using refii::guestmem::LoadGuestF64;
+using refii::guestmem::LoadGuestU32;
+using refii::guestmem::LoadGuestU8;
+using refii::guestmem::PlausibleGuest;
 
 constexpr uint32_t kLightEntityOffset = 4u;
 constexpr uint32_t kEntityRecordHashOffset = 0x1Cu;
@@ -23,32 +30,6 @@ constexpr uint32_t kLightActiveOffset = 136u;
 constexpr uint32_t kWeatherPushSlotsOffset = 80u;
 constexpr uint32_t kWeatherPushInvDistOffset = 336u;
 constexpr uint32_t kWeatherClockTu1 = 0x83496E18u;
-
-bool PlausibleGuest(uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; }
-
-uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
-  uint32_t raw = 0u;
-  std::memcpy(&raw, base + address, sizeof(raw));
-  return __builtin_bswap32(raw);
-}
-
-uint8_t LoadGuestU8(const uint8_t* base, uint32_t address) { return base[address]; }
-
-float LoadGuestF32(const uint8_t* base, uint32_t address) {
-  const uint32_t bits = LoadGuestU32(base, address);
-  float value = 0.0f;
-  std::memcpy(&value, &bits, sizeof(value));
-  return value;
-}
-
-double LoadGuestF64(const uint8_t* base, uint32_t address) {
-  uint64_t raw = 0u;
-  std::memcpy(&raw, base + address, sizeof(raw));
-  const uint64_t swapped = __builtin_bswap64(raw);
-  double value = 0.0;
-  std::memcpy(&value, &swapped, sizeof(value));
-  return value;
-}
 
 void EmitF2LightState(const uint8_t* base, uint32_t light, bool include_color_and_radius) {
   const uint32_t entity = LoadGuestU32(base, light + kLightEntityOffset);

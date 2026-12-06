@@ -568,7 +568,7 @@ public partial class GameSession : Node
 		if (!_weaponHookAttempted)
 		{
 			_weaponHookAttempted = true;
-			if (Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable2)
+			if (Refii.Core.Engine_TitleGame.Active.HasWeaponAugmentHook)
 			{
 				Refii.Host.HostBridge.InstallWeaponAugmentHook();
 			}
@@ -876,15 +876,13 @@ public partial class GameSession : Node
 		//
 		// `guestTick` (`game+0xFC`, incremented once per game tick at 0x821C9044 with no gate) is
 		// used for counter-pair drift monitoring and stall detection (`GuestStalled`).
-		uint guestTick = HostBridge.SimClock() is { } clock ? clock.Tick : 0u;
+		uint guestTick = HostBridge.LastSampledSimClock is { } clock ? clock.Tick : 0u;
 
 		// `dword_83319650` is gated (`821d46e8` branches past its own increment) and has a
 		// second increment path (`823d9904`); `guestTick` is the ungated once-per-game-tick
-		// counter. Both are read in the same instant here, so their drift is observed exactly.
+		// counter. Engine_FramePhases already sampled LastSampledSimClock at frame start.
 		if (guestTick != 0u)
 		{
-			Refii.Core.Engine_TickClock.ObserveCounterPair(HostBridge.SimTick, guestTick);
-
 			// The draw point's terms are the display's: `sub_82388380` sizes its draw time from
 			// the refresh rate and present interval (`XGetVideoMode`), never a measured frame
 			// time. Re-read once a second, because the window can move to another screen — not
@@ -918,10 +916,6 @@ public partial class GameSession : Node
 		{
 			HostBridge.AdvanceTimeBase((uint)steps);
 			_granted += steps;
-		}
-		else
-		{
-			HostBridge.EndTimeBaseReadWindow();
 		}
 
 		// The same accumulator is the draw clock: `_guestPacer.Phase` is how far this frame
@@ -1073,6 +1067,10 @@ public partial class GameSession : Node
 	/// </summary>
 	private void TraceCamera()
 	{
+		if (_cameraReports >= 20)
+		{
+			return;
+		}
 		if (HostBridge.GetCamera() is not { } camera)
 		{
 			return;

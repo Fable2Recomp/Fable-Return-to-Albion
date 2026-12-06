@@ -36,7 +36,7 @@ public sealed class PhaseIRegressionsAndCullingTests
     [TestCase]
     public void I1_GameEntities_TakesCompletedAsyncWalkWithoutDeferringIntoStaleSnapshot()
     {
-        string src = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
+        string src = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
 
         AssertThat(src.Contains("HostBridge.DrainEntityDeltas(", StringComparison.Ordinal)).IsTrue();
         AssertThat(src.Contains("ApplyEntityDeltaStream(", StringComparison.Ordinal)).IsTrue();
@@ -48,8 +48,8 @@ public sealed class PhaseIRegressionsAndCullingTests
     public void I2_WaterMaterial_DeduplicatesSharedMaterialsAndSkyEnvironmentUsesUniqueSpan()
     {
         string waterMat = RepoSourceHelper.ReadGodotFile("src/Engine/level/water/Engine_WaterMaterial.cs");
-        string levelScene = RepoSourceHelper.ReadGodotFile("src/Engine/level/scene/Engine_LevelScene.cs");
-        string skyEnv = RepoSourceHelper.ReadGodotFile("src/Engine/level/environment/Engine_SkyEnvironmentNode.cs");
+        string levelScene = RepoSourceHelper.ReadGodotPartials("src/Engine/level/scene", "Engine_LevelScene");
+        string skyEnv = RepoSourceHelper.ReadGodotPartials("src/Engine/level/environment", "Engine_SkyEnvironmentNode");
 
         AssertThat(waterMat.Contains("public static void SetBodyBounds(", StringComparison.Ordinal)).IsTrue();
         AssertThat(waterMat.Contains("internal static ReadOnlySpan<ShaderMaterial> GetUniqueMaterials(", StringComparison.Ordinal)).IsTrue();

@@ -20,6 +20,15 @@ public static class Engine_SkyOverlay
     private static uint _hash0 = uint.MaxValue, _hash1 = uint.MaxValue;
     private static float _blend = -1f;
 
+    /// <summary>Drops region-scoped sky overlay textures on region unload.</summary>
+    public static void Clear()
+    {
+        Textures.Clear();
+        _hash0 = uint.MaxValue;
+        _hash1 = uint.MaxValue;
+        _blend = -1f;
+    }
+
     /// <summary>Binds this frame's overlays. Main thread, once a frame, after the theme is read.</summary>
     public static void Pump()
     {

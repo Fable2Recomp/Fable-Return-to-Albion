@@ -497,7 +497,7 @@ public static class Engine_TexSettings
 
 			if (EnvFlag("REFII_TEX_ORM") is bool orm)
 			{
-				_ormEnabled = orm;
+				_ormEnabled = modernized && orm;
 			}
 
 			if (EnvFlag("REFII_TEX_CACHE") is bool cache)
@@ -517,9 +517,7 @@ public static class Engine_TexSettings
 
 			if (EnvInt("REFII_PUBGAME_RASTER_PERCENT") is int raster)
 			{
-				_ormMetallicStrength =
-				Engine_RefiiConfig.Int(values, "texture_orm_metallic_strength_percent", 100) / 100.0f;
-			_pubGameRasterScale = raster / 100.0f;
+				_pubGameRasterScale = raster / 100.0f;
 			}
 
 			if (EnvFlag("REFII_PUBGAME_VECTOR") is bool vector)

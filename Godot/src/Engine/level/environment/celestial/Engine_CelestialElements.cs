@@ -451,6 +451,84 @@ public static class Engine_CelestialElements
         }
     }
 
+    private sealed class ContainerNodes
+    {
+        public MeshInstance3D? SunBeams;
+        public MeshInstance3D? SunDisc;
+        public MeshInstance3D? SunGlare;
+        public MeshInstance3D? Moon;
+        public MeshInstance3D? MoonGlare;
+        public MeshInstance3D? Stars;
+        public int MoonPhaseKey = int.MinValue;
+    }
+
+    private static readonly Dictionary<ulong, ContainerNodes> _containerNodes = new();
+    private static readonly Dictionary<ulong, uint> SlotHashes = new();
+
+    private static ContainerNodes ResolveNodes(Node3D container)
+    {
+        ulong id = container.GetInstanceId();
+        if (!_containerNodes.TryGetValue(id, out ContainerNodes? cached))
+        {
+            cached = new ContainerNodes
+            {
+                SunBeams = container.GetNodeOrNull<MeshInstance3D>(Path_SunBeams),
+                SunDisc = container.GetNodeOrNull<MeshInstance3D>(Path_SunDisc),
+                SunGlare = container.GetNodeOrNull<MeshInstance3D>(Path_SunGlare),
+                Moon = container.GetNodeOrNull<MeshInstance3D>(Path_Moon),
+                MoonGlare = container.GetNodeOrNull<MeshInstance3D>(Path_MoonGlare),
+                Stars = container.GetNodeOrNull<MeshInstance3D>(Path_Stars),
+            };
+            _containerNodes[id] = cached;
+        }
+        return cached;
+    }
+
+    private static void UpdateMoonElement(
+        ContainerNodes nodes, float[] element, Vector3 moon, float moonDiscHalf,
+        bool isClassic, uint billboardLayers, int livePhase, Vector4 lunarPhaseParams, float lunarIllumination)
+    {
+        if (nodes.Moon is not { } mesh || !GodotObject.IsInstanceValid(mesh) ||
+            mesh.MaterialOverride is not ShaderMaterial material)
+        {
+            return;
+        }
+        if (mesh.Layers != billboardLayers)
+        {
+            mesh.Layers = billboardLayers;
+        }
+        int sampleCol = isClassic ? livePhase : DefaultMoonPhase;
+        int meshKey = isClassic ? livePhase : (100 + DefaultMoonPhase);
+        if (nodes.MoonPhaseKey != meshKey)
+        {
+            float uInset = isClassic ? 0.0f : MoonAtlasHalfTexelU;
+            mesh.Mesh = QuadMesh(
+                "Moon",
+                (sampleCol * MoonPhaseUStep) + uInset,
+                ((sampleCol + 1) * MoonPhaseUStep) - uInset);
+            nodes.MoonPhaseKey = meshKey;
+        }
+        material.SetShaderParameter(Param_element_dir, moon);
+        material.SetShaderParameter(Param_element_half, new Vector2(moonDiscHalf, moonDiscHalf));
+        var moonColour = new Vector4(
+            0.5f * element[0],
+            0.5f * element[0],
+            0.5f * element[0],
+            element[4]);
+        material.SetShaderParameter(Param_element_colour, moonColour);
+        if (!isClassic)
+        {
+            material.SetShaderParameter(Param_element_phase, lunarPhaseParams);
+        }
+        ClassicColour(material, moonColour);
+        FollowSlot(material, Refii.Models.Engine_ClassicTheme.SlotMoon, PsMoonTextureName);
+        bool wantVisible = element[0] >= IntensityGate && lunarIllumination >= IntensityGate;
+        if (mesh.Visible != wantVisible)
+        {
+            mesh.Visible = wantVisible;
+        }
+    }
+
     public static void Update(
         Node3D container,
         SkyTheme theme,
@@ -463,6 +541,36 @@ public static class Engine_CelestialElements
             read ?? Refii.Models.Engine_BnkMeshLoader.ReadBytes, moonPhase);
 
         float[] element = ElementParams(theme);
+        ContainerNodes nodes = ResolveNodes(container);
+
+        if (Engine_ClassicSkyElements.Active)
+        {
+            Vector3 classicMoon = ToGodot(Refii.Models.Engine_ClassicTheme.MoonDirection);
+            int classicPhase = Math.Clamp(Refii.Models.Engine_ClassicTheme.MoonPhase, 0, 7);
+            float classicMoonHalf = element[1] * MoonSizeScale;
+            UpdateMoonElement(
+                nodes, element, classicMoon, classicMoonHalf,
+                isClassic: true, Refii.Level.Engine_ReflectionLayer.ReflectedLayers,
+                classicPhase, default, 1.0f);
+
+            static void HideNode(MeshInstance3D? hostDrawn)
+            {
+                if (hostDrawn is not null && GodotObject.IsInstanceValid(hostDrawn) && hostDrawn.Visible)
+                {
+                    hostDrawn.Visible = false;
+                }
+            }
+            HideNode(nodes.SunBeams);
+            HideNode(nodes.SunDisc);
+            HideNode(nodes.SunGlare);
+            HideNode(nodes.MoonGlare);
+            HideNode(nodes.Stars);
+
+            Refii.Fx.Engine_PostFxHalos.PublishSky("SunDisc", default);
+            Refii.Fx.Engine_PostFxHalos.PublishSky("MoonBloom", default);
+            Engine_ClassicSkyElements.Update(container, Refii.Core.Engine_Views.Primary(container.GetViewport()?.GetCamera3D()));
+            return;
+        }
 
         // Reused: `AtmosphereState` holds thirteen arrays and this runs every frame. Every field
         // is overwritten by the compute, so nothing carries over.
@@ -506,17 +614,14 @@ public static class Engine_CelestialElements
             ? new Vector4(0.0f, 1.0f, 0.0f, 2.0f)
             : ComputeMoonStarOccluder(moon, moonDiscHalf, MoonBillboardDistance, element[0] >= IntensityGate);
 
-        // By index: GetChildren() is a Godot Array, a finalizable handle per frame.
-        for (int i = 0, count = container.GetChildCount(); i < count; i++)
+        void UpdateBillboard(MeshInstance3D? mesh, string elementName)
         {
-            Node child = container.GetChild(i);
-            if (child is not MeshInstance3D mesh ||
+            if (mesh is null || !GodotObject.IsInstanceValid(mesh) ||
                 mesh.MaterialOverride is not ShaderMaterial material)
             {
-                continue;
+                return;
             }
 
-            string elementName = Refii.Core.Engine_NodeNames.Of(child);
             if (elementName != "Stars" && mesh.Layers != billboardLayers)
             {
                 mesh.Layers = billboardLayers;
@@ -545,13 +650,6 @@ public static class Engine_CelestialElements
                     material.SetShaderParameter(Param_element_half, new Vector2(
                         element[6] * SunDiscSizeScale,
                         element[6] * SunDiscSizeScale));
-                    // THE ATMOSPHERE IS A FACTOR OF THE DISC. The guest's pixel constant for
-                    // the disc is `sky[144] * SUN_DISC_COLOUR * SUN_DISC_INTENSITY`
-                    // (`Render_QueryGatedEffectDraw_INFERRED_2`, 0x821D8658), and sky[144] is the
-                    // sun colour after `sub_82263570`'s Rayleigh/Mie attenuation by the sun's
-                    // zenith angle — the same tint the beams and glare take here. Without it
-                    // the disc is the authored colour at full intensity whenever it is above
-                    // the horizon: the huge flat white ball in the night sky.
                     var discColour = new Vector4(
                         sunTint[0] * element[8] * element[7],
                         sunTint[1] * element[9] * element[7],
@@ -574,53 +672,9 @@ public static class Engine_CelestialElements
                         view.MayReach(sun, SunGlareDistance,
                             new Vector2(element[15] * SunGlareSizeScale, element[15] * SunGlareSizeScale));
                     break;
-                case "Moon":
-                    // Modern mode samples Column 4 (the clean Full-Moon crater map) and shades curved phases
-                    // analytically; Classic mode samples livePhase directly on PSHADER_MOONDISC.
-                    int sampleCol = isClassic ? livePhase : DefaultMoonPhase;
-                    int meshKey = isClassic ? livePhase : (100 + DefaultMoonPhase);
-                    if (!mesh.HasMeta(MoonPhaseMeta) || mesh.GetMeta(MoonPhaseMeta).AsInt32() != meshKey)
-                    {
-                        float uInset = isClassic ? 0.0f : MoonAtlasHalfTexelU;
-                        mesh.Mesh = QuadMesh(
-                            "Moon",
-                            (sampleCol * MoonPhaseUStep) + uInset,
-                            ((sampleCol + 1) * MoonPhaseUStep) - uInset);
-                        mesh.SetMeta(MoonPhaseMeta, meshKey);
-                    }
-                    material.SetShaderParameter(Param_element_dir, moon);
-                    material.SetShaderParameter(Param_element_half, new Vector2(moonDiscHalf, moonDiscHalf));
-                    var moonColour = new Vector4(
-                        0.5f * element[0],
-                        0.5f * element[0],
-                        0.5f * element[0],
-                        element[4]);
-                    material.SetShaderParameter(Param_element_colour, moonColour);
-                    if (!isClassic)
-                    {
-                        material.SetShaderParameter(Param_element_phase, lunarPhaseParams);
-                    }
-                    ClassicColour(material, moonColour);
-                    FollowSlot(material, Refii.Models.Engine_ClassicTheme.SlotMoon, PsMoonTextureName);
-                    wantVisible = element[0] >= IntensityGate && lunarIllumination >= IntensityGate;
-                    break;
                 case "MoonGlare":
                     material.SetShaderParameter(Param_element_dir, moon);
                     material.SetShaderParameter(Param_element_half, new Vector2(moonGlareHalf, moonGlareHalf));
-                    // THE SCALE WAS 8x TOO BIG, WHICH IS WHAT BLEW THE MOON OUT — and the
-                    // intensity term is real, so do not drop it.
-                    //
-                    // The guest builds this as `0.025 * MOON_GLARE_INTENSITY * fade^2`
-                    // (0x821D57E0, constant 244). We had `0.2 * MOON_GLARE_INTENSITY`, and the
-                    // authored night values are TENS, not ~1 — from `environmentthemes.gdb`,
-                    // MoonGlareIntensity is 20 at Bower Lake midnight and 30/40 at Bowerstone
-                    // Market against 1 in daylight. So we emitted 4.0-8.0 where the guest emits
-                    // 0.5, on a bloom that legitimately spans ~44 degrees (MoonGlareSize 1.3 x
-                    // 300 at distance 1000): a white ball filling the screen.
-                    //
-                    // `fade^2` is the moon's own occlusion query, `clamp(pixels / (MoonSize^2 *
-                    // 6000))` squared (0x82279a94..0x82279ac4, divisor flt_82000C28 = 6000).
-                    // Our shader's `vis * vis` already IS that term, so it is not applied here.
                     material.SetShaderParameter(Param_element_premultiply, 1.0f);
                     material.SetShaderParameter(Param_element_phase, lunarPhaseParams);
                     float glareScale = MoonGlareCpuScale * element[2];
@@ -644,23 +698,12 @@ public static class Engine_CelestialElements
             }
         }
 
-        // Under classic the title's own draws take the sun's beams, disc and glare, the moon's
-        // glare and bloom and the stars (Engine_ClassicSkyElements); the moon disc above is
-        // already on its shader.
-        if (Engine_ClassicSkyElements.Active)
-        {
-            foreach (NodePath hostDrawn in HostDrawnPaths)
-            {
-                if (container.GetNodeOrNull<MeshInstance3D>(hostDrawn) is { } node && node.Visible)
-                {
-                    node.Visible = false;
-                }
-            }
-            Refii.Fx.Engine_PostFxHalos.PublishSky("SunDisc", default);
-            Refii.Fx.Engine_PostFxHalos.PublishSky("MoonBloom", default);
-            Engine_ClassicSkyElements.Update(container, container.GetViewport()?.GetCamera3D());
-            return;
-        }
+        UpdateBillboard(nodes.SunBeams, "SunBeams");
+        UpdateBillboard(nodes.SunDisc, "SunDisc");
+        UpdateBillboard(nodes.SunGlare, "SunGlare");
+        UpdateMoonElement(nodes, element, moon, moonDiscHalf, isClassic, billboardLayers, livePhase, lunarPhaseParams, lunarIllumination);
+        UpdateBillboard(nodes.MoonGlare, "MoonGlare");
+        UpdateBillboard(nodes.Stars, "Stars");
 
         PublishGlowLayer(
             container, theme, element, sun, moon, sunTint, sunActive, livePhase,
@@ -668,6 +711,15 @@ public static class Engine_CelestialElements
     }
 
     private static readonly Dictionary<uint, (Texture2D? Texture, Image? CpuImage)> GlareTextures = new();
+
+    /// <summary>Drops region-scoped celestial glare textures and node caches without disposing borrowed GPU resources.</summary>
+    public static void ClearTextures()
+    {
+        GlareTextures.Clear();
+        _loggedHashes.Clear();
+        _containerNodes.Clear();
+        SlotHashes.Clear();
+    }
 
     /// <summary>
     /// What the guest's glow layer holds of the sky (`sub_82277380`, after the light halos),
@@ -774,16 +826,17 @@ public static class Engine_CelestialElements
     private static void FollowSlot(ShaderMaterial material, int slot, StringName parameter)
     {
         if (!Refii.Models.Engine_ClassicMaterial.Active || !Refii.Models.Engine_ClassicTheme.TexturesLive ||
-            !material.HasMeta(ClassicColourMeta))
+            !ClassicColourNames.TryGetValue(material, out _))
         {
             return;
         }
         uint hash = Refii.Models.Engine_ClassicTheme.TopHash(slot);
-        if (hash == 0u || (material.HasMeta(SlotHashMeta) && (uint)material.GetMeta(SlotHashMeta).AsInt64() == hash))
+        ulong matId = material.GetInstanceId();
+        if (hash == 0u || (SlotHashes.TryGetValue(matId, out uint known) && known == hash))
         {
             return;
         }
-        material.SetMeta(SlotHashMeta, (long)hash);
+        SlotHashes[matId] = hash;
         if (Engine_EnvironmentTextures.Load(hash, Refii.Models.Engine_BnkMeshLoader.ReadBytes, out _) is { } texture)
         {
             material.SetShaderParameter(parameter, texture);
@@ -816,7 +869,7 @@ public static class Engine_CelestialElements
 
     /// <summary>A stated sky direction: a guest world vector (Z-up), so (-x, z, y) — not the host
     /// sky frame's Y-up layout (Engine_ClassicSkyElements.ToGodot).</summary>
-    private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 
     private static Vector3 Scaled(float[] rgb, float scale) =>
         new(rgb[0] * scale, rgb[1] * scale, rgb[2] * scale);
@@ -1050,7 +1103,7 @@ public static class Engine_CelestialElements
         {
             if (!Refii.Fx.Engine_FxDepthReads.Enabled || Refii.Core.Engine_Views.Split ||
                 Engine_WaterReflection.WaterInView ||
-                container.GetViewport()?.GetCamera3D() is not { } camera || !camera.IsInsideTree())
+                Refii.Core.Engine_Views.Primary(container.GetViewport()?.GetCamera3D()) is not { } camera || !camera.IsInsideTree())
             {
                 return default;
             }

@@ -74,11 +74,25 @@ public partial class GameSplitView : CanvasLayer
 	/// Called by <see cref="GameWorld"/> once its own camera is placed for the frame: splits or
 	/// rejoins the screen, and places both views.
 	/// </summary>
+	private HostBridge.GuestCamera? _lastPlayerTwoCamera;
+	private uint _lastPlayerTwoCameraFrame = uint.MaxValue;
+
 	public void Follow(Camera3D first)
 	{
-		HostBridge.GuestCamera? second = Engine_TitleGame.Active.LocalCoop && Wanted
-			? HostBridge.GetPlayerCamera(2)
-			: null;
+		bool wantSecond = Engine_TitleGame.Active.LocalCoop && Wanted;
+		if (!wantSecond)
+		{
+			_lastPlayerTwoCamera = null;
+			Collapse();
+			return;
+		}
+		if (_lastPlayerTwoCamera is null || Refii.Core.Engine_GuestFrame.Changed ||
+			_lastPlayerTwoCameraFrame != Refii.Core.Engine_GuestFrame.Frame)
+		{
+			_lastPlayerTwoCameraFrame = Refii.Core.Engine_GuestFrame.Frame;
+			_lastPlayerTwoCamera = HostBridge.GetPlayerCamera(2);
+		}
+		HostBridge.GuestCamera? second = _lastPlayerTwoCamera;
 		if (second is not { IsDefault: false } stated ||
 			!GameWorld.TryStatedCamera(stated, out Transform3D secondStated, out _))
 		{

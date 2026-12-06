@@ -174,7 +174,7 @@ public static class Engine_Clouds
             }
 
             CloudLayerTheme layer = theme.Layers[index];
-            if (material.HasMeta(Engine_ClassicClouds.ClassicCloudMeta))
+            if (Refii.Core.Engine_RendererMode.ClassicActive && material.HasMeta(Engine_ClassicClouds.ClassicCloudMeta))
             {
                 Engine_ClassicClouds.SetLayer(material, layer);
             }
@@ -194,7 +194,11 @@ public static class Engine_Clouds
                 lightColour[0], lightColour[1], lightColour[2], 1f));
             material.SetShaderParameter(LightDirectionWorldName, new Vector3(
                 -lightDirection[0], lightDirection[1], lightDirection[2]));
-            mesh.Visible = layer.Enabled && layer.Transparency > 0.001f;
+            bool visible = layer.Enabled && layer.Transparency > 0.001f;
+            if (mesh.Visible != visible)
+            {
+                mesh.Visible = visible;
+            }
         }
     }
 
@@ -295,6 +299,15 @@ public static class Engine_Clouds
     /// load's main thread waited 1 s for the render thread). Keyed by the texture's instance.
     /// </summary>
     private static readonly Dictionary<ulong, (byte[] Alpha, int W, int H)> DensityAlpha = new();
+
+    /// <summary>Drops cached cloud density alpha masks on region unload.</summary>
+    public static void ClearDensityAlpha()
+    {
+        lock (DensityAlpha)
+        {
+            DensityAlpha.Clear();
+        }
+    }
 
     /// <summary>The alpha <see cref="ResolveDensityMap"/> kept for <paramref name="texture"/>, handed
     /// over once.</summary>

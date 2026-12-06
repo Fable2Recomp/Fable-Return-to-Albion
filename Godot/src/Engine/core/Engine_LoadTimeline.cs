@@ -30,8 +30,8 @@ public static class Engine_LoadTimeline
 	{
 		/// <summary>The region build on its worker (Engine_GameAssets.BuildLevelNode), wall time.</summary>
 		RegionBuild,
-		/// <summary>The static-twin index at mount (Engine_StaticTwins.Build).</summary>
-		StaticTwins,
+		/// <summary>The static world registry index at mount (Engine_StaticWorldRegistry.MountRegion).</summary>
+		StaticWorld,
 		/// <summary>One prop given its mesh (Engine_PropStreamer.Step).</summary>
 		PropStep,
 		/// <summary>A prop decoded on the main thread after the pool missed it.</summary>

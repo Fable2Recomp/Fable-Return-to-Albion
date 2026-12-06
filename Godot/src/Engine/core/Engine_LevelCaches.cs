@@ -94,5 +94,37 @@ public static class Engine_LevelCaches
 		Refii.Models.Engine_ClassicZones.Clear();
 		Refii.Lighting.Engine_LightZones.Clear();
 		Refii.Entities.Engine_HiddenClusters.Clear();
+		Refii.Models.Engine_ClassicFur.Clear();
+		Refii.Fx.Engine_DisplacementMeshes.Clear();
+		Refii.Level.Engine_CelestialElements.ClearTextures();
+		Refii.Level.Engine_SkyOverlay.Clear();
+		Refii.Level.Engine_ClassicSkyDome.Clear();
+		Refii.Level.Engine_ClassicSkyElements.Clear();
+		Refii.Level.Engine_Clouds.ClearDensityAlpha();
+		Refii.Level.Engine_WaterMaterial.ClearRegionCaches();
+		Refii.Fx.Engine_FxRecipePieces.Clear();
+		Refii.Fx.Engine_ModernDecals.ClearTextures();
+		Engine_NodeNames.Clear();
+		Refii.Lighting.Engine_LevelLights.ClearHostRecords();
+		Refii.Models.Engine_ClassicFxBoneRoots.Clear();
+		Refii.Models.Engine_ClassicMaterial.ClearRegionCaches();
+		Refii.Models.Engine_ClassicDisplacement.ClearRegionCaches();
+		Refii.Lighting.Engine_DepthPrepassMarker.ClearRegionCaches();
+		Refii.Fx.Engine_PostFxHalos.ClearRegionCaches();
+		Refii.Models.Engine_ClassicTransfer.ClearRegionCaches();
+		Refii.Fx.Engine_FxDepthReads.ClearRegionCaches();
+		Refii.Level.Engine_ClassicRoofs.ClearRegionCaches();
+		Refii.Lighting.Engine_LightShadowBudget.ClearRegionCaches();
+		Refii.Fx.Engine_DisplacementGate.ClearRegionCaches();
+		Refii.Models.Engine_ModernFur.ClearRegionCaches();
+		Refii.Level.Engine_PropFade.ClearRegionCaches();
+		Refii.Models.Engine_ClassicLitInstances.ClearRegionCaches();
+		Refii.Models.Engine_ClassicCasters.Clear();
+		Refii.Entities.Engine_ShadowSkeletons.ClearRegionCaches();
+		Refii.Fx.Engine_FxPlayer.StopAll();
+		Refii.Level.Engine_ClassicVistaMist.ClearRegionCaches();
+		Refii.Level.Engine_ClassicVistaShadow.ClearRegionCaches();
+		Refii.Level.Engine_ClassicWater.ClearRegionCaches();
+		Refii.Entities.Engine_EntityHighlightLayer.ClearRegionCaches();
 	}
 }

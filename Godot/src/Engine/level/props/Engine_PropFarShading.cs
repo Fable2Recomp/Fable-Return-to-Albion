@@ -167,7 +167,7 @@ public static class Engine_PropFarShading
 	{
 		if (!Idle(Entries.Count, Metres, _far))
 		{
-			Tick(owner.GetViewport()?.GetCamera3D());
+			Tick(Refii.Core.Engine_Views.Primary(owner.GetViewport()?.GetCamera3D()));
 		}
 	}
 
@@ -183,6 +183,7 @@ public static class Engine_PropFarShading
 		_tickedFrame = frame;
 		float metres = Metres;
 		Vector3 eye = camera.GlobalPosition;
+		bool split = Refii.Core.Engine_Views.Split;
 		int budget = Math.Min(NodesPerFrame, Entries.Count);
 		for (int n = 0; n < budget && Entries.Count != 0; ++n)
 		{
@@ -219,7 +220,8 @@ public static class Engine_PropFarShading
 				entry.Measured = true;
 			}
 
-			bool far = Decide(Distance(entry.World, eye), metres, entry.Far);
+			float distance = split ? NearestViewDistance(entry.World, camera) : Distance(entry.World, eye);
+			bool far = Decide(distance, metres, entry.Far);
 			if (far != entry.Far)
 			{
 				entry.Far = far;
@@ -228,6 +230,22 @@ public static class Engine_PropFarShading
 				++_swaps;
 			}
 		}
+	}
+
+	/// <summary>Shortest distance from <paramref name="box"/> to any active view's eye.</summary>
+	public static float NearestViewDistance(Aabb box, Camera3D? primary)
+	{
+		float best = float.MaxValue;
+		foreach (Camera3D view in Refii.Core.Engine_Views.Cameras(primary))
+		{
+			float d = Distance(box, view.GlobalPosition);
+			if (d < best)
+			{
+				best = d;
+			}
+		}
+
+		return best;
 	}
 
 	/// <summary>Metres from a point to the nearest point of a box (0 inside it).</summary>

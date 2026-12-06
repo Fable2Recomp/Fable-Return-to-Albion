@@ -159,6 +159,20 @@ public static class Engine_ClassicRoofs
         }
     }
 
+    /// <summary>Drops all region-scoped building, roof, and model-box caches on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (Gate)
+        {
+            Buildings.Clear();
+            StaticBuildings.Clear();
+            ModelBoxes.Clear();
+            Roofs.Clear();
+            Gone.Clear();
+            ++Version;
+        }
+    }
+
     /// <summary>A model's own box from its file header (min xyz, max xyz), in the file's axes.</summary>
     internal static (Vector3 Min, Vector3 Max)? BoxOf(uint hash)
     {
@@ -377,5 +391,5 @@ public static class Engine_ClassicRoofs
 
     private static Vector3 FileToModel(Vector3 file) => new(file.X, file.Z, -file.Y);
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 }

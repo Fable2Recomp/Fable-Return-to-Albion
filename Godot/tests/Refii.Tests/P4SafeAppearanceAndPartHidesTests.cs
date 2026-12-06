@@ -37,7 +37,7 @@ public sealed class P4SafeAppearanceAndPartHidesTests
         Engine_HiddenClusters.Clear();
 
         string clustersSrc = RepoSourceHelper.ReadGodotFile("src/Engine/entities/Engine_HiddenClusters.cs");
-        string gameEntitiesSrc = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
+        string gameEntitiesSrc = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
         string cachesSrc = RepoSourceHelper.ReadGodotFile("src/Engine/core/Engine_LevelCaches.cs");
 
         AssertThat(clustersSrc.Contains("public static void Forget(uint entity)", StringComparison.Ordinal)).IsTrue();

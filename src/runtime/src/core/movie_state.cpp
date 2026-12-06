@@ -43,6 +43,7 @@ std::string g_requested_name;
 /// The live player and its two bytes. The player is cleared once retired or closed: the guest
 /// frees it soon after either, so the addresses are good until then and not after.
 std::mutex g_live_mutex;
+std::atomic<int32_t> g_movie_state{0};
 uint32_t g_live_player = 0;
 uint32_t g_live_done = 0;
 uint32_t g_live_skip = 0;
@@ -223,6 +224,7 @@ uint32_t Finish(uint8_t* base) {
     g_live_player = 0;
     g_live_done = 0;
     g_live_skip = 0;
+    g_movie_state.store(0, std::memory_order_release);
   }
   if (player == 0 || done == 0) {
     return 0;
@@ -386,6 +388,7 @@ extern "C" void refii_bridge_movie_open(uint32_t player, uint32_t done_byte, uin
     g_live_player = player;
     g_live_done = done_byte;
     g_live_skip = skip_byte;
+    g_movie_state.store(1, std::memory_order_release);
   }
 
   static std::atomic<uint32_t> seen{0};
@@ -441,9 +444,14 @@ extern "C" void refii_bridge_movie_closed(uint32_t player) {
       g_live_player = 0;
       g_live_done = 0;
       g_live_skip = 0;
+      g_movie_state.store(0, std::memory_order_release);
     }
   }
 
   std::lock_guard<std::mutex> lock(g_rect_mutex);
   DropStatedRect(player);
+}
+
+extern "C" int32_t refii_bridge_movie_state(void) {
+  return g_movie_state.load(std::memory_order_acquire);
 }

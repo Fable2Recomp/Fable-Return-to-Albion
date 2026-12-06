@@ -54,8 +54,8 @@ public static class Fable3Reticles
 		uint up;
 		try
 		{
-			up = RefiiHostGetFable3Reticle((uint)player, (uint)slot, slot == 1 ? Objects[player, slot] : 0u,
-				Values, (uint)Values.Length, Words, (uint)Words.Length);
+			up = Fable3Bridge.GetReticle((uint)player, (uint)slot, slot == 1 ? Objects[player, slot] : 0u,
+				Values, Words);
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -77,8 +77,4 @@ public static class Fable3Reticles
 				StepComplete: Refii.Core.Engine_GuestFrame.Changed)
 			: new Engine_HudReticule.Aim(Vector3.Zero, Values[2], colour, Words[0], counter, new Vector2(Values[0], Values[1]));
 	}
-
-	[DllImport(HostBridge.Library)]
-	private static extern uint RefiiHostGetFable3Reticle(uint player, uint slot, uint thing,
-		[Out] float[] values, uint valueCapacity, [Out] uint[] words, uint wordCapacity);
 }

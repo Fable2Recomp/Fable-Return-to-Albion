@@ -205,7 +205,7 @@ public sealed class LoadStabilityAndVramTests
 	[TestCase]
 	public void NoDirectCallDeferredGpuTextureUploadsInShadowOrAo()
 	{
-		string shadowMaps = File.ReadAllText(Path.Combine(GodotRoot(), "src/Engine/Lighting/Engine_LevelShadowMaps.cs"));
+		string shadowMaps = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_LevelShadowMaps");
 		string ambientOcclusion = File.ReadAllText(Path.Combine(GodotRoot(), "src/Engine/Lighting/Engine_LevelAmbientOcclusion.cs"));
 
 		AssertThat(shadowMaps.Contains("BindAtlasTextureOnMainThread(container)).CallDeferred()", StringComparison.Ordinal)).IsFalse();
@@ -341,7 +341,7 @@ public sealed class LoadStabilityAndVramTests
 	[TestCase]
 	public void PostFxAndClassicScreenShadow_FreeOwnedTargetsOnDisposeAndCreateWhiteMaskOnRenderThread()
 	{
-		string postFx = File.ReadAllText(Path.Combine(GodotRoot(), "src/Engine/Lighting/Engine_PostFxEffect.cs"));
+		string postFx = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_PostFxEffect");
 		AssertThat(postFx.Contains("FreeTexture(ref _staging);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(postFx.Contains("FreeTexture(ref _shaftDepthHalf[i]);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(postFx.Contains("_staging = default;", StringComparison.Ordinal)).IsFalse();
@@ -350,7 +350,7 @@ public sealed class LoadStabilityAndVramTests
 		AssertThat(classicShadow.Contains("BindWhite();", StringComparison.Ordinal)).IsTrue();
 		AssertThat(classicShadow.Contains("RenderingServer.CallOnRenderThread(Callable.From(BindWhite));", StringComparison.Ordinal)).IsTrue();
 
-		string shadowMaps = File.ReadAllText(Path.Combine(GodotRoot(), "src/Engine/Lighting/Engine_LevelShadowMaps.cs"));
+		string shadowMaps = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_LevelShadowMaps");
 		AssertThat(shadowMaps.Contains("ActiveAtlasRdRid = texRid.IsValid ? RenderingServer.TextureGetRdTexture(texRid) : default;", StringComparison.Ordinal)).IsTrue();
 	}
 }

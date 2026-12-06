@@ -131,17 +131,40 @@ inline uint64_t Fnv1aMixBytes(uint64_t hash, const void* data, size_t size) noex
 /// Cleared in RefiiHostClearStaticWorldState so recycled guest addresses across region changes never collide.
 class RefiiAnimBatchCache {
 public:
+    class BatchScope {
+    public:
+        explicit BatchScope(const RefiiAnimBatchCache& cache) : lock_(cache.mutex_) {}
+        BatchScope(const BatchScope&) = delete;
+        BatchScope& operator=(const BatchScope&) = delete;
+
+    private:
+        std::unique_lock<std::mutex> lock_;
+    };
+
+    BatchScope LockBatch() const { return BatchScope(*this); }
+
     void Clear();
     void Erase(uint32_t entity);
 
     bool IsAnimUnchanged(uint32_t entity, uint64_t hash, uint32_t anim_flags, uint16_t leaf_count) const;
     void CommitAnim(uint32_t entity, uint64_t hash, uint32_t anim_flags, uint16_t leaf_count);
+    bool IsAnimUnchangedUnlocked(uint32_t entity, uint64_t hash, uint32_t anim_flags, uint16_t leaf_count) const;
+    void CommitAnimUnlocked(uint32_t entity, uint64_t hash, uint32_t anim_flags, uint16_t leaf_count);
 
     bool IsPostOpsUnchanged(uint32_t entity, uint64_t hash, uint16_t post_op_count, bool has_header) const;
     void CommitPostOps(uint32_t entity, uint64_t hash, uint16_t post_op_count, bool has_header);
+    bool IsPostOpsUnchangedUnlocked(uint32_t entity, uint64_t hash, uint16_t post_op_count, bool has_header) const;
+    void CommitPostOpsUnlocked(uint32_t entity, uint64_t hash, uint16_t post_op_count, bool has_header);
 
     bool IsPoseDeltaUnchanged(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags) const;
     void CommitPoseDelta(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags);
+    bool IsPoseDeltaUnchangedUnlocked(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags) const;
+    void CommitPoseDeltaUnlocked(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags);
+
+    bool TryGetMorphHash(uint32_t entity, uint32_t gen, uint32_t record, uint32_t entries, uint32_t entries_end,
+                         uint32_t height_bits, uint64_t* out_hash) const;
+    void CommitMorphHash(uint32_t entity, uint32_t gen, uint32_t record, uint32_t entries, uint32_t entries_end,
+                         uint32_t height_bits, uint64_t hash);
 
     void RegisterFacialBones(uint64_t skeleton_key, const RefiiFacialBonePair* pairs, uint32_t count);
     uint32_t GetFacialBones(uint64_t skeleton_key, RefiiFacialBonePair* out_pairs, uint32_t max_pairs) const;
@@ -169,6 +192,14 @@ private:
         uint32_t pose_request_flags = 0u;
         uint64_t pose_delta_hash = 0u;
         bool has_pose_delta = false;
+
+        uint32_t morph_gen = 0u;
+        uint32_t morph_record = 0u;
+        uint32_t morph_entries = 0u;
+        uint32_t morph_entries_end = 0u;
+        uint32_t morph_height_bits = 0u;
+        uint64_t morph_hash = 0u;
+        bool has_morph = false;
     };
 
     mutable std::mutex mutex_;

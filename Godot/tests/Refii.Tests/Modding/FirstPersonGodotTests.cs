@@ -265,7 +265,7 @@ public class FirstPersonGodotTests
         string host = System.IO.File.ReadAllText(Path.Combine(root, "Godot", "src", "Engine", "mods", "Engine_RefiiHost.cs"));
         AssertThat(host.Contains("own = own.With(CameraChangedKind);", StringComparison.Ordinal)).IsTrue();
 
-        string entities = System.IO.File.ReadAllText(Path.Combine(root, "Godot", "src", "game", "GameEntities.cs"));
+        string entities = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
         AssertThat(entities.Contains("Engine_FirstPersonView.PlayerOf(entity.Address, _principals.One, _principals.Two)", StringComparison.Ordinal)).IsTrue();
     }
 

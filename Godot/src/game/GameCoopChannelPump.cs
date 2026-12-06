@@ -1,0 +1,56 @@
+using System;
+using Refii.Host;
+using Refii.Level;
+
+namespace Refii.Game;
+
+/// <summary>
+/// Shared Refii co-op channel node pumping player state lines and <see cref="Engine_CoopWeather"/>
+/// replication over <see cref="HostBridge"/>.
+/// </summary>
+public partial class GameCoopChannelPump : Godot.Node
+{
+	private readonly Engine_CoopWeather _weather = new();
+
+	public Func<bool, string, string, string, string, string>? BuildWeatherModCommand { get; init; }
+
+	public override void _Process(double delta)
+	{
+		uint owner = HostBridge.PlayerOwned();
+		bool online = owner is 1u or 2u;
+		bool client = owner == 2u;
+		if (HostBridge.IsInGame)
+		{
+			_weather.Drive(delta, online, client,
+				(remote, seconds, level, weather, previous) =>
+				{
+					string cmd = BuildWeatherModCommand is not null
+						? BuildWeatherModCommand(remote, seconds, level, weather, previous)
+						: $"dynamic_weather {(remote ? 1 : 0)} {seconds} {Word(level)} {Word(weather)} {Word(previous)}";
+					HostBridge.PostModCommand(cmd);
+				},
+				HostBridge.CoopSend);
+		}
+
+		while (HostBridge.CoopReceive() is { } message)
+		{
+			if (online && !Engine_CoopWeather.Take(message, client))
+			{
+				HostBridge.PlayerStateReceive(message);
+			}
+		}
+
+		string[] lines = HostBridge.PlayerStateOutgoing();
+		if (!online)
+		{
+			return;
+		}
+
+		foreach (string line in lines)
+		{
+			HostBridge.CoopSend(line);
+		}
+	}
+
+	private static string Word(string text) => text.Length == 0 ? "-" : text.Replace(' ', '_');
+}

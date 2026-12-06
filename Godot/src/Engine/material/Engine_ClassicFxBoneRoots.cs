@@ -43,7 +43,7 @@ public static class Engine_ClassicFxBoneRoots
 
     private static readonly Basis GuestIdentity = new(new Vector3(-1f, 0f, 0f), Vector3.Up, Vector3.Back);
 
-    private static Vector3 ToGodotPoint(Vector3 g) => new(-g.X, g.Z, g.Y);
+    private static Vector3 ToGodotPoint(Vector3 g) => Refii.Core.Engine_GuestCoords.GuestToGodot(g);
 
     private static bool IsExactGuestIdentityRows(Vector3[] rows) =>
         rows.Length >= 3 &&

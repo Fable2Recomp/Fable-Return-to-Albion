@@ -34,7 +34,6 @@ public partial class Engine_FxMeshTwins : Node
 {
     private const int MaxMeshes = 512;
     private static readonly StringName ClassicTint = "ps_g_StandardMaterialTintColour";
-    private static readonly StringName ModernTint = "entity_tint";
 
     private sealed class Particle
     {
@@ -143,6 +142,11 @@ public partial class Engine_FxMeshTwins : Node
             meshArrived = true;
         }
 
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+        {
+            return;
+        }
+
         // Guest FX mesh twins only advance on 30 Hz guest frames; skip the P/Invoke and
         // material rebuild on intermediate display frames unless a mesh just loaded, while
         // still advancing moving mesh particles smoothly at display rate.
@@ -188,12 +192,6 @@ public partial class Engine_FxMeshTwins : Node
                 particle.Displaces = displaces;
                 Dress(particle, mesh, (uint)_buffer[at + 2]);
             }
-            if (displaces && !Engine_ClassicMaterial.Active)
-            {
-                // Modern draws no displacement twin yet (see Dress).
-                particle.Node.Visible = false;
-                continue;
-            }
 
             // The world rows (guest, translation in w) onto Godot: a Godot model point q is the
             // file's (q.x, -q.z, q.y); the guest world point goes to Godot as (-x, z, y).
@@ -224,7 +222,10 @@ public partial class Engine_FxMeshTwins : Node
                 alpha *= Math.Clamp(1f - (distance - full) * slope, 0f, 1f);
             }
             bool shown = alpha > 0f;
-            particle.Node.Visible = shown;
+            if (particle.Node.Visible != shown)
+            {
+                particle.Node.Visible = shown;
+            }
             if (!shown)
             {
                 continue;
@@ -232,14 +233,11 @@ public partial class Engine_FxMeshTwins : Node
             ++drawn;
             if (displaces)
             {
-                if (Engine_ClassicMaterial.Active)
-                {
-                    ++Engine_ClassicDisplacement.Drawn;
-                }
+                ++Engine_ClassicDisplacement.Drawn;
                 continue;
             }
             particle.Node.Transparency = alpha < 0.99609375f ? 1f - alpha : 0f;
-            particle.Node.SetInstanceShaderParameter(Engine_ClassicMaterial.Active ? ClassicTint : ModernTint,
+            particle.Node.SetInstanceShaderParameter(ClassicTint,
                 new Vector4(_buffer[at + 15], _buffer[at + 16], _buffer[at + 17], _buffer[at + 18]));
         }
 
@@ -363,22 +361,6 @@ public partial class Engine_FxMeshTwins : Node
     {
         MeshInstance3D node = particle.Node;
         node.Mesh = mesh;
-        if (particle.Displaces && !Engine_ClassicMaterial.Active)
-        {
-            // Modern: not drawn here yet; its own displacement layer still draws the simulated ones.
-            node.Visible = false;
-            node.Layers = 0u;
-            return;
-        }
-        if (!Engine_ClassicMaterial.Active)
-        {
-            node.Layers = 1u;
-            node.CastShadow = (Engine_ClassicShadows.CastingOf(flags) &
-                (Engine_ClassicShadows.CastsNear | Engine_ClassicShadows.CastsFar)) != 0
-                ? GeometryInstance3D.ShadowCastingSetting.On
-                : GeometryInstance3D.ShadowCastingSetting.Off;
-            return;
-        }
         if (particle.Displaces)
         {
             node.Layers = Engine_ClassicDisplacement.Layer;
@@ -438,7 +420,7 @@ public partial class Engine_FxMeshTwins : Node
         return null;
     }
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
-    private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

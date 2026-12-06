@@ -32,16 +32,20 @@ public static class Engine_SceneWind
     /// <summary>Reads the frame and publishes the globals. Main thread, once a frame.</summary>
     public static void Pump() => Pump(0f);
 
-    /// <summary>Reads host wind in Modern mode (or classic guest frame in Classic) and publishes globals. Main thread, once a frame.</summary>
+    /// <summary>Reads host wind in Modern mode and publishes globals. Main thread, once a frame.</summary>
     public static void Pump(float worldDelta)
     {
+        if (Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return;
+        }
+
         Vector3 direction = Vector3.Zero;
         Vector2 factors = Vector2.Zero;
         float treeSpeed;
         float treeClock;
         float treePhase;
 
-        if (!Refii.Core.Engine_RendererMode.ClassicActive)
         {
             Refii.Level.WeatherTheme? weather = Refii.Level.Engine_SkyEnvironmentNode.Current?.CurrentWeather;
             Engine_HostWind.Step(
@@ -61,32 +65,6 @@ public static class Engine_SceneWind
             factors = new Vector2(
                 100f * s / ((direction * 400f).Length() + 1e-10f),
                 100f * s / (Row1 + 1e-10f));
-        }
-        else
-        {
-            Refii.Level.Engine_GuestAtmosphere.Read();
-            Vector4 wind = Refii.Level.Engine_GuestAtmosphere.Wind;
-            if (Refii.Level.Engine_GuestAtmosphere.SceneUp)
-            {
-                direction = new Vector3(wind.X, wind.Y, wind.Z);
-                Refii.Level.Engine_Weather.WindWorld = Engine_GmdSkeleton.ZUpToYUp * (direction * wind.W);
-                if (_scale is null && _amplitude is { } amplitude)
-                {
-                    _scale = wind.W * amplitude;
-                }
-                float s = _scale ?? 0f;
-                factors = new Vector2(
-                    100f * s / ((direction * 400f).Length() + 1e-10f),
-                    100f * s / (Row1 + 1e-10f));
-            }
-
-            float treeTime = worldDelta > 0f
-                ? Refii.Level.Engine_GuestAtmosphere.InterpolatedSeconds(worldDelta)
-                : Refii.Level.Engine_GuestAtmosphere.Seconds();
-            Refii.Level.Engine_GuestAtmosphere.StepTrees(treeTime);
-            treeSpeed = Refii.Level.Engine_GuestAtmosphere.TreeSpeed;
-            treeClock = Refii.Level.Engine_GuestAtmosphere.TreeClock;
-            treePhase = Refii.Level.Engine_GuestAtmosphere.TreePhase;
         }
 
         RenderingServer.GlobalShaderParameterSet(TreeWindName,

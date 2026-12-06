@@ -180,7 +180,7 @@ public partial class HostDrivenCheck : Node
 			if (p.IsShowing)
 			{
 				Engine_UiModel.LiveAttribute[,]? attrs =
-					HostBridge.GetUiAttributes(Engine_UiLiveAttributes.OpacityIds, p.Address);
+					Fable2Bridge.GetUiAttributes(Engine_UiLiveAttributes.OpacityIds, p.Address);
 				if (attrs is null)
 				{
 					opacity = " opacity=NONE";

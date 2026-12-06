@@ -20,7 +20,7 @@ public class Fable2BuildParityTests
 	/// </summary>
 	private static readonly (string File, uint Value, string Why)[] NotAddresses =
 	{
-		("Fable2/src/hostbridge/src/host_bridge.cpp", 0x83000000u, "upper bound of a code-pointer sanity range"),
+		("Fable2/src/hostbridge/src/entity_feed.cpp", 0x83000000u, "upper bound of a code-pointer sanity range"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82A7A000u, "TU1 trace span bound"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82A7C000u, "TU1 trace span bound"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82B6D000u, "TU1 trace span bound"),

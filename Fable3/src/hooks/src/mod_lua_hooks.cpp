@@ -38,6 +38,7 @@
 // those are written in place as the game's own glue does, after the room check lua_setfield makes
 // (`top + 16 > stack_last` -> luaD_growstack(L+4, L, 2), 0x822a6278). Numbers are float32.
 
+#include "../../vfs/include/core/fable3_entity_walk.h"
 #include "mod_lua.h"
 #include "mod_seam.h"
 
@@ -3792,6 +3793,7 @@ REX_EXTERN(rex_lhEntityManager_Add) {
   __imp__rex_lhEntityManager_Add(ctx, base);
   if (Plausible(manager) && Plausible(entity) && LoadU32(base, manager + 0xCu) != before) {
     QueueEdge(kEventEntitySpawned, entity);
+    refii::fable3::walk::NotifyEntityAdded(entity);
   }
 }
 
@@ -3807,6 +3809,7 @@ REX_EXTERN(rex_lhEntity_Destroy) {
   if (Plausible(entity)) {
     refii_bridge_mod_handle_forget(entity);
     refii_bridge_entities_notify_destroyed(entity);
+    refii::fable3::walk::NotifyEntityDestroyed(entity);
   }
 }
 

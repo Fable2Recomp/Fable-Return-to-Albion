@@ -101,7 +101,7 @@ public partial class GameDevTabGuest : GameDevTab
 			text.Append($"screen {pause.ScreenId}   modal mode {pause.ModalMode} id {pause.ModalId}   tab {pause.CurrentTab}\n");
 		}
 
-		text.Append(HostBridge.GetDisplayBox() is { } box
+		text.Append(Fable2Bridge.GetDisplayBox() is { } box
 			? $"display box  {(BoxClasses.TryGetValue(box.Vtable, out string? name) ? name : $"vt {box.Vtable:X8}")} at {box.Box:X8}\n"
 			: "display box  none\n");
 		text.Append(HostBridge.GetMenuBox() is { } menu

@@ -2,6 +2,8 @@ namespace Refii.Titles.Fable3;
 
 using System.Runtime.CompilerServices;
 using Refii.Core;
+using Refii.Host;
+using Refii.Ui;
 
 /// <summary>
 /// Fable 3 to the shell: its native screens, which its hooks state on the host-only bus.
@@ -149,10 +151,11 @@ public sealed class Fable3Title : Engine_TitleGame
 
 	public override Godot.Node CreateUi()
 	{
-		Fable3UiSource.Install();
+		LiveHostUiSource.Install();
+		Engine_BabelBookWatcher.OnBookLoaded = static s => Refii.Game.GameWhereabouts.Strings = s;
 
 		var layer = new Godot.CanvasLayer { Name = "Fable3Ui", Layer = 5 };
-		layer.AddChild(new Fable3Strings { Name = "Strings" });
+		layer.AddChild(new Engine_BabelBookWatcher { Name = "Strings" });
 		// The map table the guest presents in place of the world, under every UI surface.
 		layer.AddChild(new Fable3MapTable { Name = "MapTable" });
 		// The HUD on the shared view, under every other surface as the guest's HUD layer is; its
@@ -173,14 +176,25 @@ public sealed class Fable3Title : Engine_TitleGame
 		// The console's keyboard, over every screen that asks for it.
 		layer.AddChild(new Fable3Keyboard { Name = "Keyboard" });
 		// Over the HUD, as Fable 2's toast stands above every presentation.
-		layer.AddChild(new Fable3Achievements { Name = "Achievements" });
+		layer.AddChild(new Refii.Game.GameAchievementOverlay
+		{
+			Name = "Achievements",
+			CanvasLogTag = "fable3-canvas",
+			StringsProvider = static () => Engine_BabelBookWatcher.Current,
+			ThemeFactory = static culture => new Engine_UiTheme
+			{
+				Fonts = Fable3Fonts.For(culture),
+				Strings = Engine_BabelBookWatcher.Current,
+				Textures = Fable3Art.Load,
+			},
+		});
 		// A mod's notices, as the game's own TopBox messages.
-		layer.AddChild(new Fable3Notices { Name = "Notices" });
+		layer.AddChild(new Engine_UiNoticeDriver { Name = "Notices" });
 		// Refii's own co-op channel: the players' values, the relayed events and the route (partner messages).
-		layer.AddChild(new Fable3CoopChannel { Name = "CoopChannel" });
+		layer.AddChild(new Refii.Game.GameCoopChannelPump { Name = "CoopChannel" });
 		_splash = new Fable3Splash { Name = "Splash" };
 		layer.AddChild(_splash);
-		layer.AddChild(new Fable3Culture { Name = "Culture" });
+		layer.AddChild(new Refii.Text.Engine_GameCultureWatcher { Name = "Culture", LogTag = "fable3-culture" });
 		// After every screen has read the pointer: its leftovers are the pad's.
 		layer.AddChild(new Fable3PointerLeftovers { Name = "PointerLeftovers" });
 
@@ -190,30 +204,15 @@ public sealed class Fable3Title : Engine_TitleGame
 		return layer;
 	}
 
-	public override Refii.Text.Engine_BabelDatabase? Strings => Fable3Strings.Current;
+	public override Refii.Text.Engine_BabelDatabase? Strings => Engine_BabelBookWatcher.Current;
 
 	public override Refii.Game.GameTitleInput Input => Fable3Input.Instance;
 
 	public override Refii.Ui.Engine_UiKeyGlyphs.GlyphArt? GlyphArtFor(string path) => Fable3Glyphs.ArtFor(path);
 
-	/// <summary>Player one's dog, as the game binds it to its hero (RefiiHostGetHeroDogs: EntityManager+0xB8 / +0xC0, set by sub_82399CB8, read by sub_821E8250).</summary>
-	public override uint CompanionEntityAddress
-	{
-		get
-		{
-			try
-			{
-				return RefiiHostGetHeroDogs(out uint one, out _) == 0u ? 0u : one;
-			}
-			catch (System.EntryPointNotFoundException)
-			{
-				return 0u;
-			}
-		}
-	}
-
-	[System.Runtime.InteropServices.DllImport(Refii.Host.HostBridge.Library)]
-	private static extern uint RefiiHostGetHeroDogs(out uint one, out uint two);
+	/// <summary>Player one's dog, as the game binds it to its hero (Fable3Bridge.GetHeroDogs: EntityManager+0xB8 / +0xC0, set by sub_82399CB8, read by sub_821E8250).</summary>
+	public override uint CompanionEntityAddress =>
+		Fable3Bridge.GetHeroDogs(out uint one, out _) == 0u ? 0u : one;
 
 	/// <summary>
 	/// What each game button does, for the Controls page's remap rows: the shipped scheme the guest
@@ -281,6 +280,10 @@ public sealed class Fable3Title : Engine_TitleGame
 	private static readonly Fable3Rig Rigs = new();
 
 	public override Refii.Animations.Engine_TitleRig Rig => Rigs;
+
+	public override bool TraceModellessRemainder => true;
+
+	public override byte MorphComponentId => 20;
 
 	/// <summary>The `hud.bgf` widgets Fable 3's own surfaces draw rather than the shared HUD view (<see cref="Fable3Hud.Owned"/>).</summary>
 	public override System.Collections.Generic.IReadOnlyCollection<string> HudOwnedSubtrees => Fable3Hud.Owned;

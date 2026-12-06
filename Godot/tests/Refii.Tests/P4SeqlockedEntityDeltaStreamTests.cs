@@ -14,10 +14,10 @@ public sealed class P4SeqlockedEntityDeltaStreamTests
     [TestCase]
     public void EntityDeltaAndAttachmentWireAbi_MatchP4Spec()
     {
-        AssertThat(HostBridge.ExpectedAbiVersion).IsGreaterEqual(254);
+        AssertThat(HostBridge.ExpectedAbiVersion).IsGreaterEqual(255);
         AssertThat(Marshal.SizeOf<HostBridge.EntityDelta>()).IsEqual(144);
         AssertThat(Marshal.SizeOf<HostBridge.AttachmentRecord>()).IsEqual(144);
-        AssertThat(Marshal.SizeOf<HostBridge.EntityFrameHeader>()).IsEqual(32);
+        AssertThat(Marshal.SizeOf<HostBridge.EntityFrameHeader>()).IsEqual(40);
     }
 
     [TestCase]
@@ -56,8 +56,10 @@ public sealed class P4SeqlockedEntityDeltaStreamTests
         AssertThat(File.Exists(Path.Combine(root, "Godot", "src", "host", "HostStatedWords.cs"))).IsFalse();
 
         string attSrc = RepoSourceHelper.ReadGodotFile("src/Engine/entities/Engine_EntityAttachments.cs");
-        string bridgeSrc = RepoSourceHelper.ReadGodotFile("src/host/HostBridge.cs");
-        string gameSrc = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.cs");
+        string bridgeSrc = string.Concat(Array.ConvertAll(Directory.GetFiles(
+            Path.Combine(root, "Godot", "src", "host"),
+            "HostBridge*.cs"), File.ReadAllText));
+        string gameSrc = RepoSourceHelper.ReadGodotPartials("src/game", "GameEntities");
 
         AssertThat(bridgeSrc.Contains("RefiiHostGetAttachmentGrips", StringComparison.Ordinal)).IsFalse();
         AssertThat(bridgeSrc.Contains("RefiiHostDrainEntityDeltas", StringComparison.Ordinal)).IsTrue();

@@ -96,12 +96,14 @@ public static class Engine_ClassicViews
     public static void Begin(Camera3D? window)
     {
         Camera3D? first = null, second = null;
-        if (Refii.Core.Engine_Views.Split &&
-            Refii.Core.Engine_Views.FirstViewport is { } firstViewport && GodotObject.IsInstanceValid(firstViewport) &&
-            firstViewport.GetCamera3D() is { } firstCamera && GodotObject.IsInstanceValid(firstCamera))
+        if (Refii.Core.Engine_Views.Split)
         {
-            first = firstCamera;
+            first = Refii.Core.Engine_Views.Primary(window);
             second = Refii.Core.Engine_Views.Second;
+        }
+        else
+        {
+            window = Refii.Core.Engine_Views.Primary(window);
         }
 
         if (first is null || second is null)
@@ -276,5 +278,5 @@ public static class Engine_ClassicViews
         Engine_ClassicConstants.SetFrameView(view, false, register, _four);
     }
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 }

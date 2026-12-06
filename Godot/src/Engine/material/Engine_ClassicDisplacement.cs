@@ -425,4 +425,12 @@ public partial class Engine_ClassicDisplacement : Node
         RenderingServer.GlobalShaderParameterAdd(SceneDepthSecondName,
             RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
     }
+
+    /// <summary>Drops region-scoped Classic displacement mesh materials and tracked instances on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        MeshMaterials.Clear();
+        Meshes.Clear();
+        Drawn = 0;
+    }
 }

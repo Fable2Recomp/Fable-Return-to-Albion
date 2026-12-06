@@ -74,7 +74,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhActionHandlerRegistry_RemoveHandler);
 PPC_EXTERN_FUNC(__imp__rex_lhActionHandlerRegistry_SetActiveTypesForPlayer);
 PPC_EXTERN_FUNC(__imp__rex_lhActionHandlerRegistry_CollectHandlersByPlayerAndType);
 PPC_EXTERN_FUNC(__imp__rex_lhDeferredDestroyQueue_DrainWithTimeBudget);
-PPC_EXTERN_FUNC(__imp__rex_lhAudioObject_LoadFromStream);
 PPC_EXTERN_FUNC(__imp__rex_lhAudioObject_LoadFromFile);
 PPC_EXTERN_FUNC(__imp__rex_lhVFS_Win32Device_ScalarDeletingDtor);
 PPC_EXTERN_FUNC(__imp__rex_lhVFS_Win32Device_CreateRequest);
@@ -96,6 +95,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhVFS_RequestManager_FindStreamByHashEntry);
 PPC_EXTERN_FUNC(__imp__rex_lhVFS_RequestManager_BuildProviderHash);
 PPC_EXTERN_FUNC(__imp__rex_lhLockedIdTable_QueueEntryUpdate);
 PPC_EXTERN_FUNC(__imp__rex_D3DDevice_InitializeRingBuffer);
+PPC_EXTERN_FUNC(__imp__rex_D3DDevice_InsertCallback);
 PPC_EXTERN_FUNC(__imp__rex_lhFile_ReadSequential);
 
 // Render_DrawBinkMovieFrame — the game's own call into Bink, hooked to capture the BINK
@@ -158,21 +158,8 @@ PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_OnDialogEvent);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiHud_OnFinishedTransitioningToGame);
 // hooks/reticule_hooks.cpp.
 PPC_EXTERN_FUNC(__imp__rex_lhGui_Reticule_SetActiveForObject);
-PPC_EXTERN_FUNC(__imp__rex_lhGameInit_CreateGameSystems);
-PPC_EXTERN_FUNC(__imp__rex_lhResourceManager_QueryNameHash);
-PPC_EXTERN_FUNC(__imp__rex_lhLuaFunctionRef_ProtectedCall);
-PPC_EXTERN_FUNC(__imp__rex_lhLuaBindings_RegisterGameNamespaces);
 PPC_EXTERN_FUNC(__imp__rex_lhLua_GcSliceStep);
-PPC_EXTERN_FUNC(__imp__rex_lhFactionManager_Init);
-PPC_EXTERN_FUNC(__imp__rex_lhRepeatDelayTable_InitFromGDB);
-PPC_EXTERN_FUNC(__imp__rex_lhGDBDefRegistry_RegisterEntriesFromDef);
-PPC_EXTERN_FUNC(__imp__rex_lhDynamicRewards_LoadSettings);
-PPC_EXTERN_FUNC(__imp__rex_lhSpeechFrequency_LoadLifetimeSettings);
-PPC_EXTERN_FUNC(__imp__rex_lhInputMap_LoadFromGameData);
-PPC_EXTERN_FUNC(__imp__rex_lhCharString_CtorConcat);
 PPC_EXTERN_FUNC(__imp__rex_lhLuaScriptSystem_LoadStartupScripts);
-PPC_EXTERN_FUNC(__imp__rex_lhNetManager_ResetSessionState);
-PPC_EXTERN_FUNC(__imp__rex_lhLuaConsole_RunStartupConsoleScripts);
 
 // The registration side channel — runs between pushcclosure and setfield for EVERY Lua
 // native, with the closure on the stack and the name in r5. Hooked to build impl -> name
@@ -210,13 +197,20 @@ PPC_EXTERN_FUNC(__imp__rex_lhBinkPlayer_SetTrackVolume);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_EndScene);
 PPC_EXTERN_FUNC(__imp__rex_lhApp_IdleWaitForFlags);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_DrawScene);
+PPC_EXTERN_FUNC(__imp__rex_lhRenderer_Tag8_11);
+PPC_EXTERN_FUNC(__imp__rex_lhRenderer_ShadowAtlas16);
+PPC_EXTERN_FUNC(__imp__rex_lhRenderer_LightMgr);
+PPC_EXTERN_FUNC(__imp__rex_lhRenderer_Tag24Atmos);
+PPC_EXTERN_FUNC(__imp__rex_lhRenderer_UpdateTag34Fades);
+PPC_EXTERN_FUNC(__imp__rex_ExpandBink);
+PPC_EXTERN_FUNC(__imp__rex_TtPhysics_Update);
+PPC_EXTERN_FUNC(__imp__rex_ParticleSubEmitter_Step);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderView_UpdatePrewarm);
 PPC_EXTERN_FUNC(__imp__rex_lhGameLoop_HighFrequencyUpdate);
 PPC_EXTERN_FUNC(__imp__rex_lhStreamedTexture_PollPendingCompletions);
 PPC_EXTERN_FUNC(__imp__rex_lhTextureStreamJob_PublishMipResidency);
 PPC_EXTERN_FUNC(__imp__rex_lhFile_GetStreamSizeLow);
 PPC_EXTERN_FUNC(__imp__rex_lhFile_HasData);
-PPC_EXTERN_FUNC(__imp__rex_lhFile_GetDataPointer);
 PPC_EXTERN_FUNC(__imp__rex_lhIntrusivePtr_Assign);
 PPC_EXTERN_FUNC(__imp__rex_lhIntrusivePtr_Reset);
 PPC_EXTERN_FUNC(rex_lhCharString_Ctor); // Lumen: LHString::CCharString::CCharString(void)
@@ -227,7 +221,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhProfile_GetSubtitlesEnabled); // subtitles state: s
 PPC_EXTERN_FUNC(__imp__rex_lhSyncEvent_Wait);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderCommandStream_Drain); // the command-stream drain; headless it spins its whole budget
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_SetHighlightColour); // CECGraphicAppearance: states the highlight RGBA
-PPC_EXTERN_FUNC(__imp__rex_lhECTargeted_SetTargetedByPlayer); // CECTargeted: states that an entity became a target
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_ReplicateAppearance); // CECGraphicAppearance: every appearance setter ends here
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_Serialize); // CECGraphicAppearance: save/load of Alpha, TintColour, ...
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_Ctor); // CECGraphicAppearance: constructor
@@ -260,23 +253,13 @@ PPC_EXTERN_FUNC(__imp__rex_FxEntity_PlaceAt); // an FX entity and its particle i
 PPC_EXTERN_FUNC(__imp__rex_lhFx_SpawnFromDefProperty); // spell FX: create from <Spell>SpellParticleFXInfo.<slot>
 PPC_EXTERN_FUNC(__imp__rex_CRemappingFileSystem_AddRemap);
 PPC_EXTERN_FUNC(__imp__rex_lhApp_CreateFrontEnd);
-PPC_EXTERN_FUNC(__imp__rex_lhApp_ScalarDeletingDtor);
-PPC_EXTERN_FUNC(__imp__rex_lhAppHolder_ScalarDeletingDtor);
-PPC_EXTERN_FUNC(__imp__rex_lhAppHolder_Initialise);
-PPC_EXTERN_FUNC(__imp__rex_lhAppHolder_Shutdown);
 PPC_EXTERN_FUNC(__imp__rex_lhVirtual_ReturnNine);
 PPC_EXTERN_FUNC(__imp__rex_lhDebugPrint_Nullsub); // Lumen: nullsub_1
 PPC_EXTERN_FUNC(__imp__rex_lhStub_ReturnTwelve);
 PPC_EXTERN_FUNC(__imp__rex_lhStub_ReturnOne);
 PPC_EXTERN_FUNC(__imp__rex_lhFrontEndState_Ctor);
-PPC_EXTERN_FUNC(__imp__rex_lhFrontEndGame_ScalarDtor);
 PPC_EXTERN_FUNC(__imp__rex_lhFrontEndGame_VtableSlot6);
 PPC_EXTERN_FUNC(__imp__rex_lhGui_PreviewScene_Dtor);
-PPC_EXTERN_FUNC(__imp__rex_lhFrontEndState_ScalarDtor);
-PPC_EXTERN_FUNC(__imp__rex_lhFrontEndState_Init);
-PPC_EXTERN_FUNC(__imp__rex_lhFrontEndState_Shutdown);
-PPC_EXTERN_FUNC(__imp__rex_lhFrontEndState_Run);
-PPC_EXTERN_FUNC(__imp__rex_lhFrontEndState_AbortPendingStart);
 PPC_EXTERN_FUNC(rex_lhFrontEndGame_CreateInGameState);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiPresentation_RunLuaString);
 PPC_EXTERN_FUNC(__imp__rex_lhInGameState_Init);
@@ -434,8 +417,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhRenderer_Construct);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_Setup);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_BeginScene);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_StartThread);
-PPC_EXTERN_FUNC(__imp__rex_lhGame_UpdateThread);
-PPC_EXTERN_FUNC(__imp__rex_lhGameData_Init);
 PPC_EXTERN_FUNC(__imp__rex_lhGameInit_SetupUI);
 PPC_EXTERN_FUNC(__imp__rex_lhGameInit_SetupAudio);
 PPC_EXTERN_FUNC(__imp__rex_lhGameInit_CheckUpdateMode);
@@ -495,7 +476,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhFile_Ctor);
 PPC_EXTERN_FUNC(__imp__rex_lhFile_ResolveAndOpen);
 PPC_EXTERN_FUNC(__imp__rex_lhStream_DiskStream_ReadDirect);
 PPC_EXTERN_FUNC(__imp__rex_lhStream_DiskStream_GetInnerSize);
-PPC_EXTERN_FUNC(__imp__rex_lhXmlDocument_ResetAndParseStream);
 PPC_EXTERN_FUNC(rex_lhVFS_GetGlobalDataProvider);
 
 // The guest's XAudio API shims — the audio seam Godot plays through.

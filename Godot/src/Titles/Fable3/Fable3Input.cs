@@ -18,10 +18,6 @@ public sealed class Fable3Input : GameTitleInput
 {
 	public static Fable3Input Instance { get; } = new();
 
-	/// <summary>Per pad: buttons hidden from the guest until they are released.</summary>
-	private readonly uint[] _held = new uint[4];
-	private readonly bool[] _holdNext = new bool[4];
-
 	public override Published PublishPad(int pad, bool connected, GameInput.PadState seen, GameInput.PadState guest)
 	{
 		// The mods' wheel (Fable3BoxesModWheel): Back while it has it, the whole pad while it stands.
@@ -42,16 +38,7 @@ public sealed class Fable3Input : GameTitleInput
 			return new(new GameControllerPacket(pad, connected, 0u, 0u, 0u, 0, 0, 0, 0), guest.Buttons, 0u, 0u);
 		}
 
-		if (_holdNext[pad])
-		{
-			_holdNext[pad] = false;
-			_held[pad] = guest.Buttons;
-		}
-
-		_held[pad] &= guest.Buttons;
-		guest.Buttons &= ~_held[pad];
-		guest.PhysicalButtons &= ~_held[pad];
-		guest.OtherButtons &= ~_held[pad];
+		ApplyHoldUntilReleased(pad, ref guest);
 
 		// The mouse's pick on a guest menu, walked by the guest's own cursor (Fable3PointerSteps).
 		if (pad == 0)
@@ -70,14 +57,6 @@ public sealed class Fable3Input : GameTitleInput
 		}
 
 		return base.PublishPad(pad, connected, seen, guest);
-	}
-
-	public override void HoldUntilReleased()
-	{
-		for (int pad = 0; pad < _holdNext.Length; ++pad)
-		{
-			_holdNext[pad] = true;
-		}
 	}
 
 	/// <summary>

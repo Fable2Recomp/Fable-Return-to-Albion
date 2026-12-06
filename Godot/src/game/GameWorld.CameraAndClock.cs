@@ -1,0 +1,212 @@
+using Godot;
+using Refii.Core;
+using Refii.Host;
+
+namespace Refii.Game;
+
+public partial class GameWorld
+{
+
+	public override void _ExitTree()
+	{
+		EndHostAim(forwardResidualDelta: false);
+		_cameraDirty = true;
+		_cachedRootViewport = null;
+		if (_preDrawDetailProvider is not null &&
+		    ReferenceEquals(Refii.Core.Engine_FramePhases.PreDrawDetailProvider, _preDrawDetailProvider))
+		{
+			Refii.Core.Engine_FramePhases.PreDrawDetailProvider = null;
+		}
+		_preDrawDetailProvider = null;
+		Refii.Core.Engine_RdHealth.RegisterDeviceLostHandler(null);
+		Refii.Lighting.Engine_LevelLighting.ReleaseCompositor(_camera, releaseStaticFallbacks: true);
+		if (GetViewport() is { } rootViewport)
+		{
+			rootViewport.Disable3D = false;
+		}
+	}
+
+	private void ApplyCameraToGodot(Transform3D transform, float fov)
+	{
+		if (_cameraDirty || !_lastCameraTransform.IsEqualApprox(transform))
+		{
+			_camera.GlobalTransform = transform;
+			_lastCameraTransform = transform;
+		}
+
+		if (float.IsFinite(fov) && fov >= 1f && fov <= 179f &&
+			(_cameraDirty || !Mathf.IsEqualApprox(_lastCameraFov, fov)))
+		{
+			_camera.Fov = fov;
+			_lastCameraFov = fov;
+		}
+
+		if (_cameraDirty || _lastKeepAspect != Camera3D.KeepAspectEnum.Height)
+		{
+			_camera.KeepAspect = Camera3D.KeepAspectEnum.Height;
+			_lastKeepAspect = Camera3D.KeepAspectEnum.Height;
+		}
+
+		_cameraDirty = false;
+	}
+
+	private void EndHostAim(bool forwardResidualDelta)
+	{
+		bool wasActive = _hostAimCamera.Active || HostAimActive;
+		_hostAimCamera.End();
+		HostBridge.SetHostAim(false, Vector3.Zero);
+		HostAimActive = false;
+		HostAimObject = 0u;
+		ActiveAimFov = 0f;
+
+		Vector2 residual = GameInput.TakeHostAimDelta();
+		if (forwardResidualDelta && wasActive && residual != Vector2.Zero)
+		{
+			HostBridge.PostMouseLook(residual.X, residual.Y);
+		}
+	}
+
+	private void EvaluateAndApplyHostAim(double delta, uint cameraTick, bool hasPair)
+	{
+		Vector2 hostDelta = GameInput.TakeHostAimDelta();
+		_hostAimCamera.ApplyMouseDelta(hostDelta.X, hostDelta.Y);
+		Transform3D aimDrawn = _hostAimCamera.Evaluate(
+			Refii.Entities.Engine_DrawnFrame.NowUsec,
+			Refii.Entities.Engine_DrawnFrame.DrawTick,
+			delta,
+			out float aimFov,
+			out Vector3 guestForward);
+
+		ActiveAimFov = aimFov;
+		HostBridge.SetHostAim(true, guestForward);
+		_cameraLine.Reset(cameraTick, aimDrawn, aimFov);
+		_lineDrawn = aimDrawn;
+		_aheadTurn = Basis.Identity;
+		++BlendedCameras;
+
+		ApplyCameraToGodot(aimDrawn, aimFov);
+		SampleCameraTrace(aimDrawn.Origin, CameraObserved, cameraTick);
+		_split.Follow(_camera);
+
+		if (!_reported)
+		{
+			_reported = true;
+			GD.Print($"[game-world] driving Godot's camera from host aim: " +
+				$"pos={aimDrawn.Origin} fov={_camera.Fov:F1}deg " +
+				$"pair={(hasPair ? "yes" : "no")}");
+			Refii.Core.Engine_FramePhases.ArmDrawTrace("camera-drive", 5);
+		}
+	}
+
+	/// <summary>
+	/// A whole read of the mouse's account, paired with the camera read inside it. A turn the
+	/// guest's camera absorbed since the last whole read is carried by this camera and was drawn
+	/// ahead of the last one, so the drawn history is restated by it, about the point it was drawn
+	/// turning about (<see cref="Refii.Core.Engine_MouseLook"/>): the view does not move, and the
+	/// timeline goes on blending only the camera's own motion. A turn absorbed while none was drawn
+	/// ahead (the camera had refused the mouse until this update) is left to the timeline to glide.
+	/// </summary>
+	private void ObserveMouseLook(HostBridge.MouseLookState look, bool allowTurnAbout = true)
+	{
+		int drawnMode = _mouseLook.Mode;
+		Vector3 drawnPivot = _mouseLook.PivotOffsets;
+		(double right, double up) = _mouseLook.Observe(look.Posted, look.Taken, look.Absorbed,
+			look.PostedPitch, look.TakenPitch, look.AbsorbedPitch, look.Factor, look.Pivot, look.Mode,
+			look.PitchLimit, look.Aim);
+		if (allowTurnAbout && (right != 0.0 || up != 0.0) &&
+			drawnMode != Refii.Core.Engine_MouseLook.ModeNone && !_cameraLine.Empty)
+		{
+			Transform3D newest = _cameraLine.Newest;
+			_cameraLine.TurnAbout(Refii.Core.Engine_MouseLook.PivotFor(newest, drawnMode, drawnPivot),
+				Refii.Core.Engine_MouseLook.Rotation(newest, drawnMode, right, up));
+		}
+
+		MouseLookMode = _mouseLook.Mode;
+		MouseLookPivot = _mouseLook.PivotOffsets;
+		MouseLookAbsorbed = _mouseLook.Absorbed;
+		MouseLookAbsorbedPitch = _mouseLook.AbsorbedPitch;
+		MouseLookFlicks = look.Flicks;
+		MouseLookSequence = look.Sequence;
+	}
+
+	/// <summary>
+	/// THE MOUSE'S TURN AT THE DISPLAY RATE: the camera the timeline draws, turned by the part of
+	/// the mouse's turn no guest camera update has taken yet, the way the guest's camera turns —
+	/// about its focus, in place, or with the ranged aim about the hero's head. Nothing is predicted:
+	/// the guest turns exactly this much in its next update, and the statement that carries it
+	/// restates the history by the same.
+	/// </summary>
+	private Transform3D DrawMouseLook(Transform3D drawn)
+	{
+		MouseLookOutstanding = _mouseLook.Outstanding;
+		(Vector3 pivot, Basis turn) = _mouseLook.Ahead(drawn);
+		MouseLookOutstandingPitch = _mouseLook.Mode == Refii.Core.Engine_MouseLook.ModeAim
+			? Refii.Core.Engine_MouseLook.BoundPitch(drawn, _mouseLook.OutstandingPitch, _mouseLook.PitchLimit)
+			: 0.0;
+		MouseLookAim = _mouseLook.Aim;
+		_aheadPivot = pivot;
+		_aheadTurn = turn;
+		return _mouseLook.DrawAhead(drawn);
+	}
+
+	/// <summary>
+	/// One stated camera as a Godot transform and a vertical fov, or false when it cannot be
+	/// drawn from. Applied to BOTH halves of the guest's pair, so a torn or half-built previous
+	/// camera can never reach the blend.
+	/// </summary>
+	/// <remarks>
+	/// A non-finite camera makes every depth NaN: Godot sorts its render list with std::sort,
+	/// whose unguarded final pass walks off the array on NaN comparisons and faults forever.
+	/// `IsZeroApprox()` admits NaN, and an infinite forward becomes NaN in `Normalized()`, hence
+	/// the explicit finiteness tests. The blocks this reads are unsynchronised, so a torn read
+	/// is expected; the caller holds the last good camera.
+	///
+	/// The fov needs its own check: `Camera3D.set_fov` tests `fov &lt; 1 || fov > 179`, which
+	/// stores a NaN. `VerticalFovDegrees` is `Atan(Tan(h * 0.5))`, so an infinite horizontal fov
+	/// arrives as NaN.
+	/// </remarks>
+	internal static bool TryStatedCamera(
+		HostBridge.GuestCamera camera, out Transform3D stated, out float verticalFov)
+	{
+		stated = Transform3D.Identity;
+		verticalFov = 0f;
+
+		Vector3 position = ToGodot(camera.Position);
+		Vector3 forward = ToGodot(camera.Forward).Normalized();
+		Vector3 up = ToGodot(camera.Up);
+
+		if (!position.IsFinite() || !forward.IsFinite() || !up.IsFinite() ||
+			position.Length() > MaxCameraReach || forward.IsZeroApprox())
+		{
+			++NonFiniteCameras;
+			return false;
+		}
+
+		// Re-orthonormalise up against forward. This matches the guest rather than fighting
+		// it — it does the same Gram-Schmidt itself in sub_822B52F8, correcting UP and
+		// holding FORWARD fixed.
+		Vector3 basisZ = -forward;
+		Vector3 basisY = (up - basisZ * up.Dot(basisZ)).Normalized();
+
+		// Gram-Schmidt can hand back NaN from finite inputs when up is parallel to forward:
+		// the subtraction cancels to zero and Normalized() divides by it. Same reason as
+		// above, IsZeroApprox alone would not see it.
+		if (!basisY.IsFinite() || basisY.IsZeroApprox())
+		{
+			++NonFiniteCameras;
+			return false;
+		}
+
+		float fov = camera.VerticalFovDegrees;
+		if (!float.IsFinite(fov) || fov < 1f || fov > 179f)
+		{
+			++NonFiniteCameras;
+			return false;
+		}
+
+		stated = new Transform3D(new Basis(basisY.Cross(basisZ), basisY, basisZ), position);
+		verticalFov = fov;
+		return true;
+	}
+
+}

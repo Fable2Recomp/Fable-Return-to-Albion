@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://c63dqb6sah7ic"
+path="res://.godot/imported/bvh_ground_ao.glsl-f71abad5cb6d3f377e0d5d4ee2e0a95c.res"
+
+[deps]
+
+source_file="res://src/Engine/Lighting/shaders/bvh_ground_ao.glsl"
+dest_files=["res://.godot/imported/bvh_ground_ao.glsl-f71abad5cb6d3f377e0d5d4ee2e0a95c.res"]
+
+[params]
+

@@ -506,7 +506,7 @@ public static class Engine_LevelLighting
 		{
 			// The classic look's screen-space sun shadow mask, between the depth prepass and the
 			// opaque colour pass, as the title draws it.
-			effects.Add(new Refii.Models.Engine_ClassicScreenShadow());
+			effects.Add(new Refii.Models.Engine_ClassicScreenShadow { View = view });
 		}
 
 		if (Engine_PostFxParams.ChainRequested)

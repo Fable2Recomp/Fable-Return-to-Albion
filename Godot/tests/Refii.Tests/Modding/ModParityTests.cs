@@ -374,7 +374,10 @@ public class ModParityTests
         string exports = Read(root, "src", "hostcore", "src", "host_exports.cpp");
         AssertThat(exports.Contains("REFII_HOST_ABI_EXPORT int32_t RefiiHostModVerdictRead(const char* line, size_t line_length, char* out, size_t capacity)", StringComparison.Ordinal)).IsTrue();
         AssertThat(exports.Contains($"RefiiHostBridgeAbiVersion(void) {{ return {Refii.Host.HostBridge.ExpectedAbiVersion}; }}", StringComparison.Ordinal)).IsTrue();
-        AssertThat(Read(root, "Godot", "src", "host", "HostBridge.cs").Contains("private static extern int RefiiHostModVerdictRead(byte[] line, UIntPtr lineLength, [Out] byte[] output, UIntPtr capacity);", StringComparison.Ordinal)).IsTrue();
+        string hostBridgeAll = string.Concat(Directory.EnumerateFiles(
+            Path.Combine(root, "Godot", "src", "host"),
+            "HostBridge*.cs").Select(File.ReadAllText));
+        AssertThat(hostBridgeAll.Contains("private static extern int RefiiHostModVerdictRead(byte[] line, UIntPtr lineLength, [Out] byte[] output, UIntPtr capacity);", StringComparison.Ordinal)).IsTrue();
 
         // The payload answers only on the thread running the verdict, while it runs; the host only inside its handlers.
         string events = Read(root, "Fable2", "src", "vfs", "src", "hooks", "mod_events.cpp");

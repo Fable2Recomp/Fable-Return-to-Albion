@@ -4,14 +4,19 @@
 // walker shared by the guest step-end delta producer (view_feed.cpp) and host bridge/tests
 // (entity_feed.cpp, entity_walk_test.cpp). Zero host-library linkage.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
+#include <unordered_set>
+#include <vector>
 
 #include "core/appearance_snapshot.h"
 #include "core/appearance_sublist.h"
+#include "core/entity_walk_common.h"
 #include "core/guest_span.h"
 #include "core/payload_bridge.h"
 #include "core/stated_static_world.h"
@@ -149,21 +154,7 @@ inline float FloatOf(uint32_t bits) {
 
 template <typename Memory>
 inline bool UnitQuaternionAt(const Memory& memory, uint32_t at, uint32_t* out) {
-  uint32_t bits[4];
-  ReadGuestWords(memory, at, bits, 4u);
-  float length = 0.0f;
-  for (uint32_t lane = 0; lane < 4u; ++lane) {
-    const float q = FloatOf(bits[lane]);
-    if (!std::isfinite(q)) {
-      return false;
-    }
-    length += q * q;
-  }
-  if (!(length > 0.98f && length < 1.02f)) {
-    return false;
-  }
-  std::memcpy(out, bits, sizeof(bits));
-  return true;
+  return refii::walk::UnitQuaternionAt(memory, at, out);
 }
 
 template <size_t N>
@@ -499,27 +490,7 @@ inline uint32_t ForEachAttachment(const Memory& memory, uint32_t em, uint32_t ma
 
 template <typename Memory>
 inline bool ReadRep(const Memory& memory, uint32_t field, char* out, uint32_t capacity, bool whole) {
-  std::memset(out, 0, capacity);
-  const uint32_t rep = WordAt(memory, field);
-  uint32_t head[2] = {0u, 0u};
-  if (Plausible(rep)) {
-    ReadGuestWords(memory, rep, head, 2u);
-  }
-  const uint32_t chars = head[0];
-  const uint32_t length = head[1];
-  if (!Plausible(chars) || length == 0u || length > 1024u || (whole && length >= capacity)) {
-    return false;
-  }
-  const uint32_t copied = length < capacity ? length : capacity - 1u;
-  memory.Copy(chars, out, copied);
-  for (uint32_t i = 0; i < copied; ++i) {
-    const uint8_t c = static_cast<uint8_t>(out[i]);
-    if (c < 0x20u || c > 0x7Eu) {
-      std::memset(out, 0, capacity);
-      return false;
-    }
-  }
-  return true;
+  return refii::walk::ReadGuestRepString(memory, field, out, capacity, whole);
 }
 
 template <typename Memory>
@@ -635,69 +606,70 @@ inline void MultiMeshFlags(const Memory& memory, const ComponentPairs& component
 template <typename Memory>
 inline uint32_t ReadDeactivatedLayers(const Memory& memory, uint32_t wm, uint32_t* out,
                                       uint32_t capacity) {
-  if (!Plausible(wm)) {
-    return 0u;
-  }
-  const uint32_t head = WordAt(memory, wm + 0x4Cu);
-  const uint32_t size = memory.Word(wm + 0x50u);
-  if (!Plausible(head) || size > 4096u) {
-    return 0u;
-  }
-  uint32_t written = 0u;
-  uint32_t node = memory.Word(head);
-  for (uint32_t guard = 0u; guard <= size + 8u && node != head && Plausible(node); ++guard) {
-    if (out != nullptr && written < capacity) {
-      out[written] = memory.Word(node + 8u);
-    }
-    ++written;
-    node = memory.Word(node);
-  }
-  return written;
+  return refii::walk::ReadDeactivatedLayersAt(memory, wm, 0x4Cu, 0x50u, out, capacity);
 }
 
 template <typename Memory>
 inline uint32_t ReadDeadEntities(const Memory& memory, uint32_t em, uint64_t* out_uids,
                                  uint32_t max_uids) {
-  if (!Plausible(em) || out_uids == nullptr || max_uids == 0u) {
-    return 0u;
-  }
-  const uint32_t head = WordAt(memory, em + 0xECu);
-  if (!Plausible(head)) {
-    return 0u;
-  }
-  constexpr uint32_t kMaxNodes = 8192u;
-  const uint32_t stated = memory.Word(em + 0xF0u);
-  uint32_t budget = stated < kMaxNodes ? stated + 1u : kMaxNodes;
-  uint32_t stack[64];
-  uint32_t depth = 0u;
-  uint32_t written = 0u;
-  const uint32_t root = WordAt(memory, head + 4u);
-  if (Plausible(root) && root != head) {
-    stack[depth++] = root;
-  }
-  while (depth != 0u && written < max_uids && budget-- != 0u) {
-    const uint32_t node = stack[--depth];
-    if (!Plausible(node) || node == head) {
-      continue;
-    }
-    if (memory.Byte(node + 0x19u) == 0u) {
-      out_uids[written++] =
-          (static_cast<uint64_t>(memory.Word(node + 12u)) << 32) | memory.Word(node + 16u);
-    }
-    const uint32_t left = memory.Word(node);
-    const uint32_t right = memory.Word(node + 8u);
-    if (depth + 2u <= 64u) {
-      if (Plausible(left) && left != head) stack[depth++] = left;
-      if (Plausible(right) && right != head) stack[depth++] = right;
-    }
-  }
-  return written;
+  return refii::walk::ReadDeadEntityUidsAt(memory, em, 0xECu, 0xF0u, out_uids, max_uids);
+}
+
+using PartitionState = refii::walk::PartitionState;
+
+inline void SwapRemoveValue(std::vector<uint32_t>& vec, uint32_t value) {
+  refii::walk::SwapRemoveUint32(vec, value);
 }
 
 template <typename Memory>
-inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t guest_frame) {
+inline void RegisterEntityTwinIndices(const Memory& memory, const ComponentPairs& components,
+                                      uint32_t entity) {
+  const uint32_t comp4 = components.Find(4u);
+  if (comp4 != 0u) {
+    const uint32_t idx = WordAt(memory, comp4 + 16u);
+    if (idx != 0xFFFFFFFFu) {
+      refii_bridge_world_twin_entity_set(idx, entity);
+      return;
+    }
+  }
+  const uint32_t comp5 = components.Find(5u);
+  if (comp5 != 0u) {
+    const uint32_t begin = WordAt(memory, comp5 + 16u);
+    const uint32_t end = WordAt(memory, comp5 + 20u);
+    if (Plausible(begin) && end > begin && (end - begin) <= 64u * 16u) {
+      for (uint32_t at = begin; at + 64u <= end; at += 64u) {
+        if (memory.Byte(at + 60u) != 0u) {
+          const uint32_t idx = WordAt(memory, at);
+          if (idx != 0xFFFFFFFFu) {
+            refii_bridge_world_twin_entity_set(idx, entity);
+            return;
+          }
+        }
+      }
+    }
+  }
+}
+
+inline PartitionState& StepPartitionState() {
+  static PartitionState state;
+  return state;
+}
+
+inline void NotifyEntityAdded(uint32_t entity) { StepPartitionState().NotifyAdd(entity); }
+inline void NotifyEntityDestroyed(uint32_t entity) { StepPartitionState().NotifyDestroy(entity); }
+inline void MarkPartitionEntityDirty(uint32_t entity) { StepPartitionState().MarkDirty(entity); }
+inline void InvalidatePartition() { StepPartitionState().Invalidate(); }
+
+using StaticWorldStepGuard = refii::walk::StaticWorldStepGuard;
+
+template <typename Memory>
+inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t guest_frame,
+                             bool enable_partition = false, uint32_t dog_p1_addr = 0u,
+                             uint32_t dog_p2_addr = 0u) {
   static uint32_t step_serial = 0u;
   ++step_serial;
+
+  StaticWorldStepGuard static_world_lock;
 
   const uint32_t em = EntityManager(memory);
   const uint32_t wm = WorldManager(memory);
@@ -732,45 +704,51 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
   const uint32_t hero_p2_zone = resolve_zone_for(hero_p2);
 
   if (em == 0u) {
+    if (enable_partition) {
+      StepPartitionState().ClearPartition();
+      StepPartitionState().last_em = 0u;
+    }
     refii_bridge_entities_begin_step(sim_tick, guest_frame, hero_p1, hero_p2, hero_p1_zone,
-                                     hero_p2_zone, 0u);
+                                     hero_p2_zone, dog_p1_addr, dog_p2_addr, 0u);
     refii_bridge_entities_end_step();
     return;
   }
 
   refii_bridge_entities_begin_step(sim_tick, guest_frame, hero_p1, hero_p2, hero_p1_zone,
-                                   hero_p2_zone, 0u);
+                                   hero_p2_zone, dog_p1_addr, dog_p2_addr, 0u);
 
   uint32_t att_written = 0u;
   constexpr uint32_t kMaxAttachments = 4096u;
-  uint32_t node = WordAt(memory, em + 4u);
-  for (uint32_t walked = 0u; Plausible(node) && walked < kMaxListed; ++walked) {
-    uint32_t entity = 0u;
-    ListNode(memory, node, &entity, &node);
-    if (!Plausible(entity)) {
-      continue;
+  const bool armed = refii_bridge_static_world_is_armed() != 0;
+
+  auto process_entity = [&](uint32_t entity, bool* out_kept_static, bool refresh_appearance = true) {
+    if (out_kept_static) {
+      *out_kept_static = false;
     }
     const EntityFields fields(memory, entity);
     if (!Live(fields)) {
-      continue;
+      return;
     }
     const ComponentPairs components(memory, fields, entity);
 
-    CollectEntityAttachments(memory, entity, components, &att_written, kMaxAttachments,
-                             [&](uint32_t parent, uint32_t record, uint32_t child, uint32_t) {
-                               RefiiAttachmentRecord rec{};
-                               rec.child_addr = child;
-                               rec.parent_addr = parent;
-                               rec.dummy_index = memory.Word(record + 0xCu);
-                               rec.ticket = memory.Word(record + 0x90u);
-                               ReadRep(memory, record + 8u, rec.dummy_name, kAttachmentName, false);
-                               uint32_t mat_bits[16];
-                               ReadGuestWords(memory, record + 0x50u, mat_bits, 16u);
-                               for (int i = 0; i < 16; ++i) {
-                                 rec.grip_matrix[i] = FloatOf(mat_bits[i]);
-                               }
-                               refii_bridge_entities_submit_attachment(&rec);
-                             });
+    const bool has_attach = components.Find(kAttachmentComponent) != 0u;
+    if (has_attach) {
+      CollectEntityAttachments(memory, entity, components, &att_written, kMaxAttachments,
+                               [&](uint32_t parent, uint32_t record, uint32_t child, uint32_t) {
+                                 RefiiAttachmentRecord rec{};
+                                 rec.child_addr = child;
+                                 rec.parent_addr = parent;
+                                 rec.dummy_index = memory.Word(record + 0xCu);
+                                 rec.ticket = memory.Word(record + 0x90u);
+                                 ReadRep(memory, record + 8u, rec.dummy_name, kAttachmentName, false);
+                                 uint32_t mat_bits[16];
+                                 ReadGuestWords(memory, record + 0x50u, mat_bits, 16u);
+                                 for (int i = 0; i < 16; ++i) {
+                                   rec.grip_matrix[i] = FloatOf(mat_bits[i]);
+                                 }
+                                 refii_bridge_entities_submit_attachment(&rec);
+                               });
+    }
 
     const uint32_t collectable = components.Find(kCollectableComponent);
     if (collectable != 0u) {
@@ -784,16 +762,15 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
 
     const uint32_t renderable = components.Find(3u);
     if (renderable == 0u) {
-      continue;
+      return;
     }
 
-    uint32_t model = 0u;
-    for (uint32_t id : {6u, 4u}) {
-      const uint32_t mesh = components.Find(id);
-      if (mesh != 0u && (model = memory.Word(mesh + 0x18u)) != 0u) {
-        break;
-      }
-    }
+    const uint32_t uid_hi = fields.Word(0x18u);
+    const uint32_t uid_lo = fields.Word(0x1Cu);
+    const uint64_t uid = (static_cast<uint64_t>(uid_hi) << 32) | uid_lo;
+    const uint32_t record_hash = fields.Word(0x20u);
+    const bool is_owned = armed && record_hash != 0u &&
+                          refii_bridge_static_world_is_owned(record_hash) != 0;
 
     const RenderableFields look(memory, renderable);
     uint32_t prev_pos_bits[3] = {};
@@ -811,10 +788,6 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
       std::memcpy(ori_bits, prev_ori_bits, sizeof(ori_bits));
     }
 
-    const uint32_t uid_hi = fields.Word(0x18u);
-    const uint32_t uid_lo = fields.Word(0x1Cu);
-    const uint64_t uid = (static_cast<uint64_t>(uid_hi) << 32) | uid_lo;
-    const uint32_t record_hash = fields.Word(0x20u);
     const uint32_t highlight_rgba = HighlightWord(look);
     const uint32_t alpha_bits = look.Word(0x7Cu);
     const uint32_t cam_alpha_bits = look.Word(0x80u);
@@ -822,6 +795,7 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
     uint32_t tint_bits[4] = {};
     look.Words(0x50u, tint_bits, 4u);
     const uint32_t creature = components.Find(kCreatureComponent);
+    const uint32_t anim_mesh = components.Find(6u);
     const uint32_t morph = components.Find(20u);
     const uint32_t eyes = components.Find(7u);
     const uint32_t app_flags =
@@ -830,18 +804,32 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
     uint32_t light_zone = 1u, own_light_zone = 1u;
     ComputeLightZones(memory, fields, components, renderable, look, &light_zone, &own_light_zone);
 
-    if (record_hash != 0u) {
+    if (is_owned) {
       const bool has_dynamic =
-          creature != 0u || components.Find(6u) != 0u || collectable != 0u || morph != 0u;
+          creature != 0u || anim_mesh != 0u || collectable != 0u || morph != 0u;
       if (refii_bridge_static_world_try_consume_stationary(
               record_hash, uid, entity, pos_bits, ori_bits, has_dynamic ? 1 : 0, highlight_rgba,
               alpha_bits, cam_alpha_bits, scale_bits, RefiiPackTintRgba8(tint_bits), app_flags,
               light_zone, own_light_zone) != 0) {
-        continue;
+        if (out_kept_static) {
+          *out_kept_static = !has_attach && collectable == 0u;
+        }
+        return;
       }
     }
 
-    if (morph != 0u || eyes != 0u) {
+    uint32_t model = 0u;
+    if (anim_mesh != 0u) {
+      model = memory.Word(anim_mesh + 0x18u);
+    }
+    if (model == 0u) {
+      const uint32_t static_mesh = components.Find(4u);
+      if (static_mesh != 0u) {
+        model = memory.Word(static_mesh + 0x18u);
+      }
+    }
+
+    if (refresh_appearance && (morph != 0u || eyes != 0u)) {
       refii::hostcore::RefreshSingleEntityAppearance(
           memory, entity, renderable, morph, eyes,
           refii::hostcore::kFable3AppearanceCaptureLayout);
@@ -888,6 +876,150 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
     delta.flags = sflags;
 
     refii_bridge_entities_submit_dynamic(&delta);
+  };
+
+  const uint32_t counted = memory.Word(em + 0xCu);
+  uint32_t node = WordAt(memory, em + 4u);
+
+  if (enable_partition && armed && counted >= 256u && counted < kMaxListed) {
+    PartitionState& p = StepPartitionState();
+    static thread_local std::vector<uint32_t> adds;
+    static thread_local std::vector<uint32_t> destroys;
+    static thread_local std::unordered_set<uint32_t> dirty;
+    adds.clear();
+    destroys.clear();
+    dirty.clear();
+    bool need_reconcile = false;
+    {
+      std::lock_guard<std::mutex> lock(p.pending_mutex);
+      adds.swap(p.pending_adds);
+      destroys.swap(p.pending_destroys);
+      dirty.swap(p.pending_dirty);
+      need_reconcile = p.pending_full_reconcile;
+      p.pending_full_reconcile = false;
+    }
+
+    const uint32_t owned_gen = refii_bridge_static_world_generation();
+    const size_t tracked_total = p.dynamic_entities.size() + p.static_entities.size();
+    if (need_reconcile || p.last_em != em || p.last_armed != armed ||
+        p.last_owned_gen != owned_gen || tracked_total == 0u ||
+        (adds.empty() && destroys.empty() && p.last_counted != counted)) {
+      p.ClearPartition();
+      p.last_em = em;
+      p.last_armed = armed;
+      p.last_owned_gen = owned_gen;
+      p.last_counted = counted;
+
+      for (uint32_t walked = 0u; Plausible(node) && walked < kMaxListed; ++walked) {
+        uint32_t entity = 0u;
+        ListNode(memory, node, &entity, &node);
+        if (!Plausible(entity)) {
+          continue;
+        }
+        bool kept_static = false;
+        process_entity(entity, &kept_static, true);
+        if (kept_static) {
+          if (p.static_set.insert(entity).second) {
+            p.static_entities.push_back(entity);
+            const EntityFields tf(memory, entity);
+            RegisterEntityTwinIndices(memory, ComponentPairs(memory, tf, entity), entity);
+          }
+        } else {
+          if (p.dynamic_set.insert(entity).second) {
+            p.dynamic_entities.push_back(entity);
+            p.appearance_captured.insert(entity);
+            const EntityFields tf(memory, entity);
+            RegisterEntityTwinIndices(memory, ComponentPairs(memory, tf, entity), entity);
+          }
+        }
+      }
+    } else {
+      p.last_counted = counted;
+      for (uint32_t e : destroys) {
+        if (p.dynamic_set.erase(e) > 0u) {
+          SwapRemoveValue(p.dynamic_entities, e);
+        }
+        if (p.static_set.erase(e) > 0u) {
+          SwapRemoveValue(p.static_entities, e);
+        }
+        p.appearance_captured.erase(e);
+        dirty.erase(e);
+      }
+
+      for (uint32_t e : adds) {
+        if (!p.dynamic_set.count(e) && !p.static_set.count(e)) {
+          dirty.insert(e);
+          if (p.dynamic_set.insert(e).second) {
+            p.dynamic_entities.push_back(e);
+            if (Plausible(e)) {
+              const EntityFields tf(memory, e);
+              if (Live(tf)) {
+                RegisterEntityTwinIndices(memory, ComponentPairs(memory, tf, e), e);
+              }
+            }
+          }
+        }
+      }
+
+      // 1. Check all dynamic entities every step.
+      for (size_t i = 0u; i < p.dynamic_entities.size();) {
+        const uint32_t entity = p.dynamic_entities[i];
+        bool kept_static = false;
+        const bool need_appearance = p.appearance_captured.insert(entity).second;
+        process_entity(entity, &kept_static, need_appearance);
+        if (kept_static) {
+          p.dynamic_set.erase(entity);
+          p.dynamic_entities[i] = p.dynamic_entities.back();
+          p.dynamic_entities.pop_back();
+          if (p.static_set.insert(entity).second) {
+            p.static_entities.push_back(entity);
+          }
+        } else {
+          ++i;
+        }
+      }
+
+      // 2. Check dirty static entities immediately + 1/8th time-sliced static entities.
+      const size_t n_static = p.static_entities.size();
+      static thread_local std::vector<uint32_t> check_static;
+      check_static.clear();
+      for (size_t i = (step_serial & 7u); i < n_static; i += 8u) {
+        check_static.push_back(p.static_entities[i]);
+      }
+      for (uint32_t de : dirty) {
+        if (p.static_set.count(de) != 0u) {
+          check_static.push_back(de);
+        }
+      }
+      p.seen_scratch.clear();
+      for (uint32_t entity : check_static) {
+        if (!p.seen_scratch.insert(entity).second) {
+          continue;
+        }
+        bool kept_static = false;
+        const bool need_appearance = p.appearance_captured.insert(entity).second;
+        process_entity(entity, &kept_static, need_appearance);
+        if (!kept_static) {
+          p.static_set.erase(entity);
+          SwapRemoveValue(p.static_entities, entity);
+          if (p.dynamic_set.insert(entity).second) {
+            p.dynamic_entities.push_back(entity);
+          }
+        }
+      }
+    }
+  } else {
+    if (enable_partition) {
+      StepPartitionState().last_em = 0u;
+    }
+    for (uint32_t walked = 0u; Plausible(node) && walked < kMaxListed; ++walked) {
+      uint32_t entity = 0u;
+      ListNode(memory, node, &entity, &node);
+      if (!Plausible(entity)) {
+        continue;
+      }
+      process_entity(entity, nullptr);
+    }
   }
 
   refii_bridge_entities_end_step();

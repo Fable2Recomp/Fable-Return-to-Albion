@@ -23,6 +23,7 @@ public sealed class Engine_DecalFeed
     {
         public uint Serial;
         public uint Owner;
+        public uint OwnerEntity;
         public uint Texture;
         public Vector3 Position;
         public Vector3 Direction;
@@ -116,12 +117,14 @@ public sealed class Engine_DecalFeed
             {
                 Serial = serial,
                 Owner = _words[o + 1],
+                OwnerEntity = _words[o + 15],
                 Texture = _words[o + 2],
                 Position = new Vector3(F(o + 3), F(o + 4), F(o + 5)),
                 Direction = new Vector3(F(o + 7), F(o + 8), F(o + 9)),
                 Half = new Vector2(F(o + 11), F(o + 12)),
             };
-            if (decal.Owner != 0u)
+            if (decal.Owner != 0u &&
+                (Refii.Core.Engine_RendererMode.ClassicActive || decal.OwnerEntity == 0u))
             {
                 Transform3D ownerMatrix = OwnerMatrix(o);
                 decal.OwnerGuestPosition = ownerMatrix.Origin;
@@ -156,7 +159,7 @@ public sealed class Engine_DecalFeed
     /// <summary>The owner's matrix as `sub_8220B490` loads it: three rows (axis, translation).</summary>
     private Transform3D OwnerMatrix(int o)
     {
-        int m = o + 15;
+        int m = o + 16;
         var basis = new Basis(
             new Vector3(F(m), F(m + 4), F(m + 8)),
             new Vector3(F(m + 1), F(m + 5), F(m + 9)),

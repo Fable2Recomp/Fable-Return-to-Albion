@@ -12,6 +12,7 @@
 #include <cstdint>
 
 #include "core/payload_bridge_fable2.h"
+#include "core/seqlock_table.h"
 
 namespace refii::vfs {
 void ForgetStatedHighlight(uint32_t component);
@@ -27,26 +28,6 @@ struct StatedAppearance {
   std::atomic<uint32_t> words[kAppearanceWords] = {};
 };
 
-struct SeqWriteGuard {
-  std::atomic<uint32_t>& seq;
-  uint32_t odd = 0u;
-  explicit SeqWriteGuard(std::atomic<uint32_t>& s) : seq(s) {
-    uint32_t cur = seq.load(std::memory_order_acquire);
-    for (;;) {
-      if ((cur & 1u) != 0u) {
-        cur = seq.load(std::memory_order_acquire);
-        continue;
-      }
-      if (seq.compare_exchange_weak(cur, cur + 1u, std::memory_order_acq_rel,
-                                    std::memory_order_acquire)) {
-        odd = cur + 1u;
-        break;
-      }
-    }
-  }
-  ~SeqWriteGuard() { seq.store(odd + 1u, std::memory_order_release); }
-};
-
 /// Corpses (capped at 48 by the detritus culler), hidden carry slots, faders: well under this.
 constexpr uint32_t kSlots = 8192u;
 constexpr uint32_t kProbes = 32u;
@@ -58,8 +39,7 @@ StatedAppearance g_appearances[kSlots];
 std::atomic<uint64_t> g_probed[kSlots / 64u] = {};
 
 uint32_t SlotFor(uint32_t component) {
-  const uint32_t h = component * 2654435761u;
-  return (h >> 12) & (kSlots - 1u);
+  return refii::core::OpenAddressSlotFor<kSlots, 12u>(component);
 }
 
 StatedAppearance* Find(uint32_t component) {
@@ -130,7 +110,7 @@ void ClearStatedAppearances() {
   for (uint32_t i = 0u; i < kSlots; ++i) {
     StatedAppearance& slot = g_appearances[i];
     if (slot.component.load(std::memory_order_relaxed) != kEmpty) {
-      SeqWriteGuard guard(slot.seq);
+      refii::core::SeqWriteGuard guard(slot.seq);
       for (uint32_t w = 0u; w < kAppearanceWords; ++w) {
         slot.words[w].store(0u, std::memory_order_relaxed);
       }
@@ -152,7 +132,7 @@ void refii_bridge_note_appearance(uint32_t component, const uint32_t* words) {
   }
 
   if (refii::vfs::StatedAppearance* existing = refii::vfs::Find(component); existing != nullptr) {
-    refii::vfs::SeqWriteGuard guard(existing->seq);
+    refii::core::SeqWriteGuard guard(existing->seq);
     if (existing->component.load(std::memory_order_relaxed) == component) {
       for (uint32_t i = 0u; i < kAppearanceWords; ++i) {
         existing->words[i].store(words[i], std::memory_order_relaxed);
@@ -173,7 +153,7 @@ void refii_bridge_note_appearance(uint32_t component, const uint32_t* words) {
         refii::vfs::g_appearances[(start + probe) & (refii::vfs::kSlots - 1u)];
     const uint32_t held = slot.component.load(std::memory_order_acquire);
     if (held == refii::vfs::kEmpty || held == refii::vfs::kGone || held == component) {
-      refii::vfs::SeqWriteGuard guard(slot.seq);
+      refii::core::SeqWriteGuard guard(slot.seq);
       const uint32_t recheck = slot.component.load(std::memory_order_relaxed);
       if (recheck == refii::vfs::kEmpty || recheck == refii::vfs::kGone || recheck == component) {
         for (uint32_t i = 0u; i < kAppearanceWords; ++i) {
@@ -188,7 +168,7 @@ void refii_bridge_note_appearance(uint32_t component, const uint32_t* words) {
 
 void refii_bridge_forget_appearance(uint32_t component) {
   if (refii::vfs::StatedAppearance* slot = refii::vfs::Find(component); slot != nullptr) {
-    refii::vfs::SeqWriteGuard guard(slot->seq);
+    refii::core::SeqWriteGuard guard(slot->seq);
     if (slot->component.load(std::memory_order_relaxed) == component) {
       slot->component.store(refii::vfs::kGone, std::memory_order_release);
     }

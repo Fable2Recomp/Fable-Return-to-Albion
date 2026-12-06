@@ -38,6 +38,7 @@
 #include "core/refii_mod.h"
 #include "core/refii_mod_bus.h"
 #include "core/refii_mod_events.h"
+#include "core/fable2_entity_walk.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
@@ -4410,6 +4411,7 @@ REX_EXTERN(rex_lhWorld_UnloadLevel) {
   refii_bridge_world_clear();
   refii_bridge_entities_clear();
   refii_bridge_static_world_clear();
+  refii::fable2::walk::InvalidatePartition();
   refii_bridge_appearance_clear_all();
   refii_bridge_fable2_clear_appearance_and_highlights();
   const uint32_t manager = ctx.r3.u32;
@@ -4918,6 +4920,9 @@ REX_EXTERN(rex_lhEntityManager_Add) {
   REX_FUNC_PROLOGUE();
   const uint32_t entity = ctx.r4.u32;
   __imp__rex_lhEntityManager_Add(ctx, base);
+  if (entity != 0u) {
+    refii::fable2::walk::NotifyEntityAdded(entity);
+  }
   if (entity != 0 && AnySubscriber(REFII_EVENT_ENTITY_SPAWNED) && g_spawned.size() < kSpawnedQueueLimit &&
       std::find(g_spawned.begin(), g_spawned.end(), entity) == g_spawned.end()) {
     g_spawned.push_back(entity);
@@ -4952,6 +4957,7 @@ REX_EXTERN(rex_lhEntity_Destroy) {
   }
   __imp__rex_lhEntity_Destroy(ctx, base);
   if (entity != 0) {
+    refii::fable2::walk::NotifyEntityDestroyed(entity);
     refii_bridge_entities_notify_destroyed(entity);
   }
 }

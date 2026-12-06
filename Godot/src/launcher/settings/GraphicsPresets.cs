@@ -406,7 +406,6 @@ public static class GraphicsPresets
             [Refii.Models.Engine_MobileCutoutPrepass.Key] = "false",
             [Refii.Lighting.Engine_LeanModern.Key] = "true",
             [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "false",
-            [Refii.Game.GameFxSpawns.Key] = "16",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0",

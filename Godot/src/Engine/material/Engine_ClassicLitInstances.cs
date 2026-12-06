@@ -1338,4 +1338,30 @@ public static class Engine_ClassicLitInstances
         }
         entry.Groups = 0;
     }
+
+    /// <summary>Drops region-scoped Classic lit instances, shared light rows, and warm queues on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (_entries)
+        {
+            foreach (Entry entry in _entries.Values)
+            {
+                Release(entry);
+            }
+            _entries.Clear();
+            _sharedByKey.Clear();
+            _sharedByRow.Clear();
+            _byIndex.Clear();
+            _members.Clear();
+            _arrived.Clear();
+            _work.Clear();
+            _found.Clear();
+            _gone.Clear();
+            _frameEntityZones.Clear();
+            _workZones.Clear();
+            _seen.Clear();
+            _present.Clear();
+        }
+        ClearWarm();
+    }
 }

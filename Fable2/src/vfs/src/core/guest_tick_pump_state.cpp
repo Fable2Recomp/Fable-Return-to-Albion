@@ -150,27 +150,6 @@ uint32_t GuestTickPumpHeroStateApplied(uint32_t player) {
              : 0u;
 }
 
-/// The last debug-call/debug-lua result the pump recorded. One slot, not a ring: calls are
-/// serialized on the tick thread and the host polls the sequence number, so a caller that
-/// posts, then waits for seq to advance, reads its own answer.
-namespace {
-std::mutex g_debug_result_mutex;
-uint64_t g_debug_result_seq = 0;
-uint32_t g_debug_result_addr = 0;
-uint64_t g_debug_result_r3 = 0;
-std::string g_debug_result_note;
-}  // namespace
-
-uint32_t DebugCallResult(uint64_t* out_seq, uint32_t* out_addr, uint64_t* out_r3,
-                         char* out_note, uint32_t note_capacity) {
-  std::lock_guard<std::mutex> lock(g_debug_result_mutex);
-  if (out_seq != nullptr) *out_seq = g_debug_result_seq;
-  if (out_addr != nullptr) *out_addr = g_debug_result_addr;
-  if (out_r3 != nullptr) *out_r3 = g_debug_result_r3;
-  WriteOut(g_debug_result_note, out_note, note_capacity);
-  return g_debug_result_seq != 0 ? 1u : 0u;
-}
-
 /// The subtitles setting as the guest last stated it. -1 until the pump's first sample.
 int32_t FrontEndSubtitles() { return g_subtitles.load(std::memory_order_relaxed); }
 
@@ -434,36 +413,6 @@ std::vector<uint32_t> g_inventory;
 /// that wrote g_inventory stated none.
 std::vector<uint32_t> g_inventory_items;
 }  // namespace
-
-extern "C" void refii_bridge_publish_hero_inventory(const uint32_t* words, uint32_t count) {
-  const size_t n = static_cast<size_t>(count) * 4u;
-  bool changed = false;
-  {
-    std::lock_guard lock(g_inventory_mutex);
-    changed = g_inventory.size() != n ||
-              (n != 0 && std::memcmp(g_inventory.data(), words, n * sizeof(uint32_t)) != 0);
-    if (changed) {
-      g_inventory.assign(words, words + n);
-      g_inventory_items.clear();
-    }
-  }
-  if (changed) {
-    refii_bridge_ui_data_changed();
-  }
-}
-
-extern "C" uint32_t refii_bridge_hero_inventory_snapshot(uint32_t* out, uint32_t word_capacity) {
-  std::lock_guard lock(g_inventory_mutex);
-  const uint32_t words = static_cast<uint32_t>(g_inventory.size());
-  if (out != nullptr && word_capacity != 0u) {
-    const uint32_t whole = word_capacity - (word_capacity % 4u);
-    const uint32_t n = std::min(words, whole);
-    if (n != 0u) {
-      std::memcpy(out, g_inventory.data(), n * sizeof(uint32_t));
-    }
-  }
-  return words / 4u;
-}
 
 extern "C" void refii_bridge_publish_hero_inventory_items(const uint32_t* words, uint32_t count) {
   std::vector<uint32_t> records;
@@ -1252,16 +1201,6 @@ void refii_bridge_guest_tick_pump_clear_save_count_request(void) {
 
 void refii_bridge_guest_tick_pump_note_save_count(int32_t count) {
   refii::vfs::g_save_count.store(count, std::memory_order_relaxed);
-}
-
-void refii_bridge_guest_tick_pump_note_result(uint32_t addr, uint64_t r3, const char* note,
-                                              size_t length) {
-  std::lock_guard<std::mutex> lock(refii::vfs::g_debug_result_mutex);
-  ++refii::vfs::g_debug_result_seq;
-  refii::vfs::g_debug_result_addr = addr;
-  refii::vfs::g_debug_result_r3 = r3;
-  refii::vfs::g_debug_result_note.assign(note != nullptr ? note : "",
-                                         note != nullptr ? length : 0);
 }
 
 void refii_bridge_guest_tick_pump_request_save_count(void) {

@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "core/payload_bridge_fable2.h"
+#include "core/seqlock_table.h"
 
 namespace refii::vfs {
 void ClearStatedAppearances();
@@ -18,26 +19,6 @@ struct StatedHighlight {
   std::atomic<uint32_t> component{0u};
   std::atomic<uint32_t> rgba{0x000000FFu};
   std::atomic<uint32_t> sequence{0u};
-};
-
-struct SeqWriteGuard {
-  std::atomic<uint32_t>& seq;
-  uint32_t odd = 0u;
-  explicit SeqWriteGuard(std::atomic<uint32_t>& s) : seq(s) {
-    uint32_t cur = seq.load(std::memory_order_acquire);
-    for (;;) {
-      if ((cur & 1u) != 0u) {
-        cur = seq.load(std::memory_order_acquire);
-        continue;
-      }
-      if (seq.compare_exchange_weak(cur, cur + 1u, std::memory_order_acq_rel,
-                                    std::memory_order_acquire)) {
-        odd = cur + 1u;
-        break;
-      }
-    }
-  }
-  ~SeqWriteGuard() { seq.store(odd + 1u, std::memory_order_release); }
 };
 
 constexpr uint32_t kEmpty = 0u;
@@ -52,8 +33,7 @@ StatedHighlight g_highlights[kSlots];
 std::atomic<uint32_t> g_sequence{0u};
 
 uint32_t SlotFor(uint32_t component) {
-  const uint32_t h = component * 2654435761u;
-  return (h >> 12) & (kSlots - 1u);
+  return refii::core::OpenAddressSlotFor<kSlots, 12u>(component);
 }
 
 void ClaimAndStore(uint32_t component, uint32_t rgba) {
@@ -76,7 +56,7 @@ void ClaimAndStore(uint32_t component, uint32_t rgba) {
       StatedHighlight& slot = g_highlights[(start + probe) & (kSlots - 1u)];
       const uint32_t held = slot.component.load(std::memory_order_acquire);
       if (held == component) {
-        SeqWriteGuard guard(slot.seq);
+        refii::core::SeqWriteGuard guard(slot.seq);
         if (slot.component.load(std::memory_order_relaxed) == component) {
           slot.rgba.store(rgba, std::memory_order_relaxed);
           slot.sequence.store(g_sequence.fetch_add(1u, std::memory_order_relaxed) + 1u,
@@ -116,7 +96,7 @@ void ClaimAndStore(uint32_t component, uint32_t rgba) {
     uint32_t expected =
         first_free != nullptr ? first_free_held : (best_off != nullptr ? best_off_held : best_lru_held);
     if (target != nullptr) {
-      SeqWriteGuard guard(target->seq);
+      refii::core::SeqWriteGuard guard(target->seq);
       if (target->component.load(std::memory_order_relaxed) == expected) {
         target->rgba.store(rgba, std::memory_order_relaxed);
         target->sequence.store(g_sequence.fetch_add(1u, std::memory_order_relaxed) + 1u,
@@ -178,7 +158,7 @@ void ForgetStatedHighlight(uint32_t component) {
     StatedHighlight& slot = g_highlights[(start + probe) & (kSlots - 1u)];
     const uint32_t held = slot.component.load(std::memory_order_acquire);
     if (held == component) {
-      SeqWriteGuard guard(slot.seq);
+      refii::core::SeqWriteGuard guard(slot.seq);
       if (slot.component.load(std::memory_order_relaxed) == component) {
         slot.rgba.store(kOffRgba, std::memory_order_relaxed);
         slot.sequence.store(0u, std::memory_order_relaxed);
@@ -198,7 +178,7 @@ void ClearStatedHighlights() {
   for (uint32_t i = 0u; i < kSlots; ++i) {
     StatedHighlight& slot = g_highlights[i];
     if (slot.component.load(std::memory_order_relaxed) != kEmpty) {
-      SeqWriteGuard guard(slot.seq);
+      refii::core::SeqWriteGuard guard(slot.seq);
       slot.rgba.store(kOffRgba, std::memory_order_relaxed);
       slot.sequence.store(0u, std::memory_order_relaxed);
       slot.component.store(kEmpty, std::memory_order_release);
@@ -214,8 +194,6 @@ extern "C" {
 void refii_bridge_note_highlight_colour(uint32_t component, uint32_t rgba) {
   refii::vfs::ClaimAndStore(component, rgba);
 }
-
-void refii_bridge_note_highlight_target(void) {}
 
 uint32_t refii_bridge_fable2_stated_highlight_for(uint32_t component) {
   return refii::vfs::StatedHighlightFor(component);
