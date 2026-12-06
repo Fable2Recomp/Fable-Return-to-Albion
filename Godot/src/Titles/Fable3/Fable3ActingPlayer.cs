@@ -12,7 +12,13 @@ namespace Refii.Titles.Fable3;
 /// 0x82879A68..0x82879A78 / disc 0x8281BD04..0x8281BD14, the adjuster's `+200`); the adjuster
 /// reads player record 1 for a 1 and record 2 for anything else (`cmpwi r5,1`, TU3 0x8287A1F0 /
 /// disc 0x8281C488); the menu box selects for 1 alone (`cmpwi r4,1`, TU3 0x82B512D4).
-/// Godot states the same from its own device map: guest pad 0 is player one's, pad 1 player two's.
+/// Which guest pad each local player plays on is the guest's: its Player constructor (TU3 sub_8245ACD0 /
+/// disc sub_8243B418) stores the player at +0x24 and the pad at +0x28 (`stw r4,0x24(r31)` / `stw r5,0x28(r31)`
+/// TU3 0x8245AD30 / 0x8245AD38, disc 0x8243B478 / 0x8243B480), player one's built with the pad that pressed
+/// START (`li r4,1; lwz r5,dword_832DF7BC` TU3 0x8242A6C4 / disc dword_8329ED38 0x8240D4F4), player two's
+/// with the pad that joined (`li r4,2` TU3 0x8245A5C4 / disc 0x8243ABF8), and the guest polls a player's
+/// pad from +0x28 (TU3 sub_82429AB8 / disc sub_8240CD48). Stated as `@Player.Pad(player, pad)`
+/// (player_pads_stated.cpp); until stated, pad 0 is player one's and pad 1 player two's.
 /// A Godot-owned surface reads the pad of each local player and posts each press with that
 /// player; the guest's own gate decides whose press counts.
 /// </remarks>
@@ -21,8 +27,31 @@ public static class Fable3ActingPlayer
 	public const int One = 1;
 	public const int Two = 2;
 
-	/// <summary>The guest pad the local player two plays on.</summary>
+	/// <summary>Player two's guest pad while the guest has stated none; with pad 0, the two local pads.</summary>
 	public const int PadOfTwo = 1;
+
+	/// <summary>Per player (one, two): the guest pad its Player was built with (`@Player.Pad`), -1 while unstated.</summary>
+	private static readonly int[] _stated = { -1, -1 };
+
+	/// <summary>`@Player.Pad(player, pad)`: the guest built local <paramref name="player"/>'s Player on guest pad <paramref name="pad"/>.</summary>
+	public static void StatePad(int player, int pad)
+	{
+		if (player is One or Two && pad is >= 0 and < 4)
+		{
+			_stated[player - 1] = pad;
+		}
+	}
+
+	/// <summary>
+	/// The two local players' guest pads from the stated ones (-1 unstated): player one's as stated, else pad 0;
+	/// player two's as stated unless that is player one's, else the first of pads 1, 0 that player one does not hold.
+	/// </summary>
+	public static (int One, int Two) Pads(int statedOne, int statedTwo)
+	{
+		int one = statedOne is >= 0 and < 4 ? statedOne : 0;
+		int two = statedTwo is >= 0 and < 4 && statedTwo != one ? statedTwo : one == PadOfTwo ? 0 : PadOfTwo;
+		return (one, two);
+	}
 
 	/// <summary>
 	/// The player the pointer acts for: the keyboard and mouse are folded into guest pad 0
@@ -30,11 +59,23 @@ public static class Fable3ActingPlayer
 	/// </summary>
 	public static int Pointer => One;
 
-	/// <summary>The guest pad of local <paramref name="player"/>: 0 for player one, <see cref="PadOfTwo"/> for player two.</summary>
-	public static int PadOf(int player) => player == Two ? PadOfTwo : 0;
+	/// <summary>The guest pad of local <paramref name="player"/> (<see cref="Pads"/>): player two's for 2, player one's for any other.</summary>
+	public static int PadOf(int player)
+	{
+		(int one, int two) = Pads(_stated[0], _stated[1]);
+		return player == Two ? two : one;
+	}
+
+	/// <summary>
+	/// What <paramref name="player"/>'s pad (<paramref name="down"/>) hands the guest's boxes: player one's always, player
+	/// two's only while player two plays on this machine (<paramref name="twoPlaysHere"/>). The guest's GUI input acts only
+	/// for its player record (`lwz r10,8(r31)` / `beq`, CGUIInput_vf1 TU3 0x82600E3C..0x82600E48, disc 0x825D5E98..
+	/// 0x825D5EA4, before the skip question and the box router), so a pad no Player was built on answers no box.
+	/// </summary>
+	public static uint Heard(int player, uint down, bool twoPlaysHere) => player == Two && !twoPlaysHere ? 0u : down;
 
 	/// <summary>The player guest pad <paramref name="pad"/> carries for the mods and the host surfaces: 1, 2, or 0 for a pad no local player holds.</summary>
-	public static int LocalOfPad(int pad) => pad == 0 ? One : pad == PadOfTwo ? Two : 0;
+	public static int LocalOfPad(int pad) => pad == PadOf(One) ? One : pad == PadOf(Two) ? Two : 0;
 
 	/// <summary>
 	/// The presses of the two local players' pads, each edge-detected on its own pad: a button one
@@ -67,8 +108,8 @@ public static class Fable3ActingPlayer
 	public static int Holder(bool oneHolds, bool pointerHolds, bool twoHolds) =>
 		oneHolds ? One : pointerHolds ? Pointer : twoHolds ? Two : 0;
 
-	/// <summary>The player of guest pad <paramref name="pad"/> (0-based): 1 for pad 0, 2 for any other.</summary>
-	public static int OfPad(int pad) => pad == 0 ? One : Two;
+	/// <summary>The player of guest pad <paramref name="pad"/> (0-based): 1 for player one's pad, 2 for any other.</summary>
+	public static int OfPad(int pad) => pad == PadOf(One) ? One : Two;
 
 	/// <summary>
 	/// The glyph set of a surface the pads <paramref name="pads"/> drive: player two's when player two's pad is

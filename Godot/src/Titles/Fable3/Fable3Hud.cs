@@ -225,11 +225,25 @@ public partial class Fable3Hud : Fable3Canvas
 		}
 	}
 
+	/// <summary>Whether the screen fade stands under the UI this frame (Engine_UiScreenFade.StandsUnderUi, Fable 2's rule).</summary>
+	/// <remarks>
+	/// The guest submits its fade before its GUI (GameLoop_HighFrequencyUpdate: the fader `*(*(0x83596F3C)+0xA4)+0x3C`
+	/// into sub_82181920 at TU3 0x82255D88 / disc 0x82256B58, then the GUI's virtuals +8 and +12 at TU3 0x82255E14 /
+	/// 0x82255E30, disc 0x82256BE4 / 0x82256C00), so its own box is read over a held fade: START in an in-game
+	/// cutscene raises the pause message GUI_SCREEN_PAUSE_ICS on a black screen (CGUIInput_vf1: its message box at
+	/// TU3 0x8260101C / disc 0x825D6058) and waits for START again. The console's own UI (a system box, the
+	/// keyboard, the guide's pages) is drawn over the title's fade too, and the splash raised under a held fade
+	/// (after a failed join).
+	/// </remarks>
+	public static bool FadeUnderUi(bool guestBox, bool refiiBox, bool keyboard, bool hostOptions, bool splash) =>
+		Engine_UiScreenFade.StandsUnderUi(guestBox, refiiBox || keyboard || hostOptions || splash);
+
 	protected override void Frame(double delta)
 	{
 		Engine_UiSceneBuilder.SetViewportActive(
 			CanvasViewport,
 			!Refii.Game.GameWorld.CoverHeld && !Refii.Game.GameVideo.PlayedWithin(2) && !Fable3Splash.Showing);
+		_fade.UnderUi = FadeUnderUi(Fable3Boxes.GuestUp, Fable3Boxes.RefiiUp, Fable3Keyboard.IsOpen, Fable3HostOptions.IsOpen, Fable3Splash.Showing);
 		_fade.Drive();
 		Vector2 window = GetViewportRect().Size;
 		foreach (Fable3HudDocument document in _documents)

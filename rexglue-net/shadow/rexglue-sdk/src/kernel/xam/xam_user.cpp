@@ -71,10 +71,23 @@ using namespace rex::system::xam;
 // records (`sub_821881C0` 0x82188240 -> `sub_8236B788`, then `+25` for the session's names,
 // `sub_82197320` 0x82197378) — and the player plays on unsigned, as one who chose to continue without
 // signing in; the title's next ask (Fable 2's co-op X, Fable 3's next drop-in) signs them in again.
-// Player one (user 0, the profile's own) is never signed out.
+// Player one (user 0, the profile's own, and the Live user below) is never signed out.
+//
+// THE LIVE SIGN-IN IS PLAYER ONE'S. The title hosts its online session for the user of the pad that
+// started the game, and only for a user signed in to Live who holds XPRIVILEGE_MULTIPLAYER_SESSIONS:
+// Fable 3 TU3 START accept `stw r4,dword_832DF7BC` 0x82319C58, then the presence's user
+// `lwz r4,dword_832DF7BC` / `bl sub_82536BF8` 0x82319C14..0x82319C1C, which fails on
+// `XUserCheckPrivilege(user, 0xFE)` 0x82536D88; CNetLiveManager::CreateSession sub_8236A2A8 tests
+// `XamUserGetSigninState(user) == 2` and the privilege again. Fable 2 the same (TU1 the title's accept
+// `stw r29,dword_83496AF8` 0x826E30DC, presence user 0x826E3360..0x826E3364, privilege 0x822F9A3C). So the
+// profile's Live sign-in goes with the user the title's START accept names (RefiiXamPlayerOneUser,
+// default 0); every other signed-in user is local. XUIDs do not move.
 
 /// Users 1..3 signed in to the shared profile, one bit each.
 static std::atomic<uint32_t> g_local_signed_in{0};
+
+/// The user the title started the game with (RefiiXamPlayerOneUser): the profile's Live sign-in is theirs.
+static std::atomic<uint32_t> g_live_user{0};
 
 /// The user the title's ask on this thread names (RefiiXamSigninAskFor), -1 none.
 static thread_local int32_t t_signin_for = -1;
@@ -104,10 +117,10 @@ static uint64_t UserXuid(uint32_t user_index, const UserProfile* profile) {
   return profile->xuid() ^ static_cast<uint64_t>(user_index);
 }
 
-/// The sign-in state the title reads for `user_index`: the profile's for user 0, signed in locally
-/// (1) for a second player — never Live.
+/// The sign-in state the title reads for signed-in `user_index`: the profile's for the Live user (head
+/// note), signed in locally (1) for every other — never Live.
 static uint32_t UserSigninState(uint32_t user_index, const UserProfile* profile) {
-  return user_index == 0 ? profile->signin_state() : 1u;
+  return user_index == g_live_user.load() ? profile->signin_state() : 1u;
 }
 
 /// A local user signed in to the shared profile whose XUID this is, or -1 (a remote player's).
@@ -495,9 +508,9 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, mapped_u32 out_value) 
   // raises a fatal EError 6 and abandons its whole presence machine). When
   // only signed in locally (offline), keep denying so single-player titles
   // don't wander into online paths.
-  // A second player on the shared profile is signed in locally only, so it is denied every privilege.
+  // Only the Live user holds them (head note); every other user is signed in locally and denied.
   const auto& profile = REX_KERNEL_STATE()->user_profile();
-  const bool signed_in_to_live = (user_index == 0 || user_index == 0xFF) && profile &&
+  const bool signed_in_to_live = (user_index == g_live_user.load() || user_index == 0xFF) && profile &&
                                  profile->signin_state() == 2;  // eXamUserSigninState_SignedInToLive
   *out_value = signed_in_to_live ? 1 : 0;
   return X_ERROR_SUCCESS;
@@ -908,6 +921,29 @@ u32 XamSessionRefObjByHandle_entry(u32 handle, mapped_u32 obj_ptr) {
 // (Fable 2 rex_lhGuiCoopScreen_SignInPlayerTwo, Fable 3 rex_CoopJoin_SetupHero); -1 clears it.
 extern "C" void RefiiXamSigninAskFor(int32_t user) { rex::kernel::xam::t_signin_for = user; }
 
+// The title's hooks name the user its START accept takes the game for (Fable 3 rex_Splash_Accept /
+// rex_Splash_Input): the profile's Live sign-in becomes theirs (head note).
+//
+// A MOVED SIGN-IN IS A SIGN-IN CHANGE: XN_SYS_SIGNINCHANGED goes out. Fable 3 keeps each user's state
+// in its records (TU3 sub_8236B788 / disc sub_82364ED8: +0 = state 2, +1 = state 1, +2 = guest), re-read
+// only on that notification (TU3 sub_821881C0 0x82188240, disc sub_821882E8 0x82188358). The presence
+// hosts only for a user whose record says Live (TU3 sub_82536BF8 `bl sub_8227D110` 0x82536CFC, else
+// CLivePresence::Error 5; disc sub_826DE998 `lbz` +0 0x826DE9F0), and its update starts it again from
+// error 5 once the record of the started user (TU3 dword_832DF7BC / disc dword_8329ED38) says Live (TU3
+// sub_82251460 0x82251498..0x82251528, disc sub_822521C8 0x822521F8..0x82252254).
+extern "C" void RefiiXamPlayerOneUser(uint32_t user) {
+  using namespace rex::kernel::xam;
+  if (user >= 4) {
+    return;
+  }
+  if (g_live_user.exchange(user) != user) {
+    REXKRNL_INFO("Refii sign-in: the game was started by user {}: the profile's Live sign-in is user {}'s "
+                 "(XN_SYS_SIGNINCHANGED)",
+                 user, user);
+    REX_KERNEL_STATE()->BroadcastNotification(0x0000000A, 1);
+  }
+}
+
 // The shell's pad publication (RefiiHostSetControllerState, every frame per pad): a user signed in here
 // whose pad stays disconnected for kSignOutAfter is signed out (head note).
 extern "C" void RefiiXamNotePad(uint32_t user, int32_t connected) {
@@ -915,7 +951,7 @@ extern "C" void RefiiXamNotePad(uint32_t user, int32_t connected) {
   if (user < 1 || user >= 4) {
     return;
   }
-  if (connected != 0 || !LocallySignedIn(user)) {
+  if (connected != 0 || !LocallySignedIn(user) || user == g_live_user.load()) {
     g_pad_gone_since[user].store(0);
     return;
   }

@@ -27,6 +27,37 @@ public class Fable3ActingPlayerTests
 	}
 
 	[TestCase]
+	public void UnstatedPadsArePadZeroForOneAndPadOneForTwo()
+	{
+		AssertThat(Fable3ActingPlayer.Pads(-1, -1)).IsEqual((0, 1));
+		AssertThat(Fable3ActingPlayer.Pads(0, 1)).IsEqual((0, 1));
+	}
+
+	[TestCase]
+	public void AGameStartedFromPadOneIsPlayerOnesOnPadOne()
+	{
+		// The Player constructor's pad for player one is the pad whose START the Startup accepted.
+		AssertThat(Fable3ActingPlayer.Pads(1, -1)).IsEqual((1, 0));
+		AssertThat(Fable3ActingPlayer.Pads(1, 0)).IsEqual((1, 0));
+		AssertThat(Fable3ActingPlayer.Pads(2, 3)).IsEqual((2, 3));
+	}
+
+	[TestCase]
+	public void PlayerTwoNeverSharesPlayerOnesPad()
+	{
+		// A stale player two on the pad a new player one was built on gives way.
+		AssertThat(Fable3ActingPlayer.Pads(1, 1)).IsEqual((1, 0));
+		AssertThat(Fable3ActingPlayer.Pads(0, 0)).IsEqual((0, 1));
+	}
+
+	[TestCase]
+	public void APadOutsideTheFourIsUnstated()
+	{
+		AssertThat(Fable3ActingPlayer.Pads(4, 7)).IsEqual((0, 1));
+		AssertThat(Fable3ActingPlayer.Pads(0xFF, 2)).IsEqual((0, 2));
+	}
+
+	[TestCase]
 	public void TheTitleStatesPlayerTwosPadToTheShell()
 	{
 		var input = new Fable3Input();
@@ -70,6 +101,15 @@ public class Fable3ActingPlayerTests
 		AssertThat(Fable3ActingPlayer.Holder(true, false, true)).IsEqual(1);
 		AssertThat(Fable3ActingPlayer.Holder(false, true, true)).IsEqual(Fable3ActingPlayer.Pointer);
 		AssertThat(Fable3ActingPlayer.Holder(false, false, true)).IsEqual(2);
+	}
+
+	[TestCase]
+	public void APadNoPlayerHoldsAnswersNoBox()
+	{
+		// Alone, the other pad is nobody's: the guest's GUI input acts only for its player record.
+		AssertThat(Fable3ActingPlayer.Heard(2, B, twoPlaysHere: false)).IsEqual(0u);
+		AssertThat(Fable3ActingPlayer.Heard(2, B, twoPlaysHere: true)).IsEqual(B);
+		AssertThat(Fable3ActingPlayer.Heard(1, A | B, twoPlaysHere: false)).IsEqual(A | B);
 	}
 
 	[TestCase]

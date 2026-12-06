@@ -669,18 +669,21 @@ public static class ModSaveGate
 	// ---------------------------------------------------------------- the stamp
 
 	/// <summary>
-	/// A written package (`player=N,name='X'`): the sidecar beside it re-stamped with the running set and
-	/// the hero it now holds (player N's).
+	/// A written package (`player=N,name='X'`, `,partner=1` for the couch partner's): the sidecar beside it
+	/// re-stamped with the running set and the hero it now holds (player N's).
 	/// </summary>
 	public static void OnSaveWritten(string fields)
 	{
 		string name = string.Empty;
 		int player = 0;
+		bool partner = false;
 		foreach ((string key, object value) in RefiiHost.ParseFieldsPlain(fields))
 		{
 			if (key == "name" && value is string s) name = s;
 			if (key == "player" && value is double d) player = (int)d;
 			if (key == "player" && value is long l) player = (int)l;
+			if (key == "partner" && value is long p) partner = p != 0;
+			if (key == "partner" && value is double q) partner = q != 0;
 		}
 
 		if (name.Length == 0)
@@ -699,8 +702,8 @@ public static class ModSaveGate
 		try
 		{
 			SaveSidecar.ModsLayer? previous = SaveSidecar.Read(directory).Mods;
-			SaveSidecar stamped = Stamp(directory, player, name);
-			GD.Print($"[mod-save] '{name}' (player {player}) stamped");
+			SaveSidecar stamped = Stamp(directory, player, name, partner);
+			GD.Print($"[mod-save] '{name}' (player {player}) stamped{(stamped.Refii?.PartnerSave == true ? " as the couch partner's save" : string.Empty)}");
 			if (stamped.Mods is { Set.Count: > 0 } running && Refii.Core.Engine_TitleGame.Active.FiltersSaveRecords)
 			{
 				SaveSidecar.HeldRecords held = HoldOnSave(directory, running.Set, previous);
@@ -720,17 +723,20 @@ public static class ModSaveGate
 	/// <summary>
 	/// Writes the sidecar for the save in <paramref name="directory"/> under the running set; with a
 	/// player, the save now holds that player's hero (its character and unlocks,
-	/// <see cref="Refii.Achievements.Engine_Achievements.StampSave"/>).
+	/// <see cref="Refii.Achievements.Engine_Achievements.StampSave"/>) and is the couch partner's save
+	/// exactly when <paramref name="partner"/> says so; without one its mark is kept.
 	/// </summary>
-	public static SaveSidecar Stamp(string directory, int player = 0, string save = "")
+	public static SaveSidecar Stamp(string directory, int player = 0, string save = "", bool partner = false)
 	{
 		SaveSidecar sidecar = SaveSidecar.Read(directory);
 		SaveSidecar.CharacterLayer? held = sidecar.Refii?.Character;
+		bool partnerSave = player is 1 or 2 ? partner : sidecar.Refii?.PartnerSave ?? false;
 		sidecar.Refii = new SaveSidecar.RefiiLayer
 		{
 			Build = ModApi.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
 			Written = SaveSidecar.Now(),
 			Character = held,
+			PartnerSave = partnerSave,
 		};
 		if (player is 1 or 2)
 		{

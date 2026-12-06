@@ -1,7 +1,9 @@
 """refii_combat: one fighting action per call, held for as long as the game's own state says.
 
-The buttons go through Refii.press / Refii.tap (per-player holds that persist across calls); the
-holds end on the guest's own reads, not a guessed sleep: Combat.IsChargingFlourishAttack for a
+Holds go through the channel's `hold` op, a LEASE on the player's pad (ModInputPresses.Lease): down
+for LEASE seconds past its last renewal, renewed every RENEW seconds while the hold is meant to be
+held, and let go at once when a person uses that player's own pad or keyboard. A strike is
+Refii.tap. The holds end on the guest's own reads, not a guessed sleep: Combat.IsChargingFlourishAttack for a
 flourish, SpellManager.GetCurrentChargingSlotIdx for a spell charge, Block.IsBlocking sampled while X
 is held. The F2 contract (research/playctl/act/SHEET.md 3a): X tap = strike, X held = block then a
 flourish after FlourishChargeTime (F2 0.35 s, F3 0.8 s), Y held = aim and its release fires, B held =
@@ -12,6 +14,7 @@ is still open.
 """
 import time
 
+from ..channel import ask
 from ..registry import tool
 from .play import context, run
 
@@ -38,10 +41,16 @@ ACTIONS = {
 LOCK_BUTTON = "LT"
 ALL_BUTTONS = ("X", "Y", "B", "A", "LT", "RT")
 FLOURISH_FALLBACK = {"Fable2": 0.45, "Fable3": 0.9}
+LEASE = 3.0        # seconds a hold stays down past its last renewal
+RENEW = 1.0        # seconds between renewals while a hold is meant to be held
+LOCK_HOLD = 10.0   # seconds `lock` keeps LT down unless called again (at most MAX_LEASE)
+MAX_LEASE = 60.0   # the game's ceiling on one lease (ModInputPresses.MaxLeaseMs)
 
 
-def press(title, player, button, held):
-    return run(title, player, f"return Refii.press(P, '{button}', {'true' if held else 'false'})")
+def press(title, player, button, held, lease=LEASE):
+    """Lease `button` on `player`'s pad for `lease` seconds, or let it go (held False)."""
+    return ask({"op": "hold", "player": int(player), "button": button,
+                "held": 1 if held else 0, "ms": int(min(lease, MAX_LEASE) * 1000)})
 
 
 def snapshot(title, player):
@@ -54,9 +63,10 @@ def hold(title, player, button, until, args, clock=time.monotonic, sleep=time.sl
     samples = []
     started = clock()
     down = press(title, player, button, True)
-    if not down.get("ok") or down.get("value") is False:
+    if not down.get("ok"):
         press(title, player, button, False)
-        return {"ok": False, "error": f"Refii.press refused {button}: {down.get('error') or down.get('value')}"}
+        return {"ok": False, "error": f"the hold op refused {button}: {down.get('error')}"}
+    renewed = clock()
     reason = "time"
     try:
         if until == "flourish":
@@ -67,6 +77,9 @@ def hold(title, player, button, until, args, clock=time.monotonic, sleep=time.sl
             limit = float(args.get("hold") or (1.0 if until == "time" and button == "X" else 0.6))
         level = int(args.get("level") or 1)
         while clock() - started < limit:
+            if clock() - renewed >= RENEW:
+                press(title, player, button, True)
+                renewed = clock()
             state = snapshot(title, player) or {}
             state["t"] = round(clock() - started, 2)
             samples.append(state)
@@ -90,15 +103,17 @@ def hold(title, player, button, until, args, clock=time.monotonic, sleep=time.sl
 
 @tool(
     "refii_combat",
-    "One fighting action for a player, through that player's own buttons (Refii.press / "
-    "Refii.tap), with the outcome read from the game: before/after snapshots of the hero's "
+    "One fighting action for a player, through that player's own buttons (the channel's leased `hold` "
+    "op / Refii.tap), with the outcome read from the game: before/after snapshots of the hero's "
     "target (name, id, hp, alive, last hit by this hero), blocking, flourish charging, spell "
     "charge level and the running action's name. action: strike (X tap), flourish (X held until "
     "Combat.IsChargingFlourishAttack, else a timed hold), block (X held `hold` s, default 1, "
     "IsBlocking sampled), aim (Y held `hold` s, default 0.6, released = fire), cast (B held until "
     "SpellManager.GetCurrentChargingSlotIdx reaches `level`, default 1, released = cast), "
-    "lock / unlock (LT held / let go), release (let go of every button this tool can hold). "
-    "Every hold is let go when the call ends, error or not. Pick the spell first with "
+    "lock / unlock (LT held for `hold` s, default 10, at most 60 — call lock again to keep it — / "
+    "let go), release (let go of every button this tool can hold). Every hold is a lease renewed "
+    "while it is meant to be held and let go when the call ends, error or not; a person using that "
+    "player's own pad or keyboard lets any of them go at once. Pick the spell first with "
     "refii_action SpellAssign:<slot>:<spell> on Fable 2.",
     {
         "action": {"type": "string",
@@ -116,8 +131,10 @@ def combat(args):
         return {"ok": False, "error": error}
     action = str(args.get("action"))
     if action in ("lock", "unlock"):
-        reply = press(title, player, LOCK_BUTTON, action == "lock")
-        return {"ok": bool(reply.get("ok")), "action": action, "pressed": reply.get("value"),
+        lease = min(float(args.get("hold") or LOCK_HOLD), MAX_LEASE)
+        reply = press(title, player, LOCK_BUTTON, action == "lock", lease=lease)
+        return {"ok": bool(reply.get("ok")), "action": action, "held": reply.get("held"),
+                "leaseMs": reply.get("leaseMs"),
                 "after": snapshot(title, player), **({} if reply.get("ok") else {"error": reply.get("error")})}
     if action == "release":
         for button in ALL_BUTTONS:

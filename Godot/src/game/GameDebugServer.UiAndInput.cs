@@ -64,6 +64,29 @@ public partial class GameDebugServer
 		_heldMouse != MouseButton.None ||
 		(_mouseScriptedAt != 0 && Time.GetTicksMsec() - _mouseScriptedAt < 2000);
 
+	/// <summary>The keyboard or the pointer is the debug channel's now (a `key` held, a `mouse` op within two
+	/// seconds): what they press is not a person's.</summary>
+	public static bool KeyboardScripted => _heldKey != Key.None || PointerScripted;
+
+	/// <summary>The `hold` op's lease when the call names none.</summary>
+	private const ulong DefaultLeaseMs = 3000;
+
+	/// <summary>
+	/// A person used guest pad <paramref name="pad"/>'s own devices: a `press` aimed at it (buttons, sticks
+	/// and triggers) lets go at once, so a scripted press never outlasts the person taking over.
+	/// </summary>
+	public static void PersonInput(int pad)
+	{
+		if (pad != _pressPad || (_pressFrames <= 0 && _stickFrames <= 0))
+		{
+			return;
+		}
+
+		_pressFrames = 0;
+		_stickFrames = 0;
+		GD.Print($"[input] guest pad {pad}'s own devices were used: the debug channel's press lets go");
+	}
+
 	/// <summary>Pads a `press` has aimed at, connected from then on: a pad that vanished
 	/// between presses would read to the guest as unplugged.</summary>
 	private static int _debugPads = 1;
@@ -377,8 +400,8 @@ public partial class GameDebugServer
 				// A specific in-game screen is current (the pause root is 0).
 				"screen" => CurrentScreen() is { } screen && screen.Id == wait.WantScreen,
 
-				// No screen is up — back in gameplay.
-				"gameplay" => CurrentScreen() is { } up && up.Id == NoScreen,
+				// No screen is up and no loading screen (Engine_UiLoadingScreen) — back in gameplay.
+				"gameplay" => CurrentScreen() is { } up && up.Id == NoScreen && !Engine_UiLoadingScreen.Up,
 
 				// A line containing the match arrived in godot.log AFTER the wait began.
 				"log" => LogMatched(wait),
@@ -1338,6 +1361,41 @@ public partial class GameDebugServer
 					["pad"] = pad,
 					["frames"] = _pressFrames,
 					["sticks"] = _stickFrames > 0,
+				});
+			}
+
+			case "hold":
+			{
+				// A LEASED hold on a player's pad (ModInputPresses.Lease): `player` 1 or 2, `button` input.json's
+				// name or LT / RT, `held` true / a trigger's pull (false or 0 releases), `ms` the lease. Down until
+				// the lease runs out unless held again, or until a person uses that player's own devices.
+				int holdPlayer = root.TryGetProperty("player", out JsonElement holdP) ? holdP.GetInt32() : 1;
+				string holdButton = root.TryGetProperty("button", out JsonElement holdB) ? holdB.GetString() ?? string.Empty : string.Empty;
+				long holdHeld = !root.TryGetProperty("held", out JsonElement holdH) ? 1L : holdH.ValueKind switch
+				{
+					JsonValueKind.True => 1L,
+					JsonValueKind.False or JsonValueKind.Null => 0L,
+					JsonValueKind.Number => holdH.GetInt64(),
+					_ => 1L,
+				};
+				ulong leaseMs = root.TryGetProperty("ms", out JsonElement holdMs) && holdMs.TryGetInt64(out long holdMsValue) && holdMsValue > 0
+					? (ulong)holdMsValue
+					: DefaultLeaseMs;
+				if (!Refii.Mods.ModInputPresses.Lease(holdPlayer, holdButton, holdHeld, Time.GetTicksMsec(), leaseMs))
+				{
+					return new Dictionary<string, object?>
+					{
+						["ok"] = false,
+						["error"] = $"no pad button '{holdButton}' for player {holdPlayer} (1 or 2; input.json's names, LT / RT)",
+					};
+				}
+
+				return Ok(new Dictionary<string, object?>
+				{
+					["player"] = holdPlayer,
+					["button"] = holdButton,
+					["leaseMs"] = holdHeld > 0 ? (long)System.Math.Min(leaseMs, Refii.Mods.ModInputPresses.MaxLeaseMs) : 0L,
+					["held"] = Refii.Mods.ModInputPresses.For(holdPlayer).Held.ToArray(),
 				});
 			}
 

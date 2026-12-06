@@ -13,6 +13,15 @@ public abstract partial class Engine_UiCanvasContainer : SubViewportContainer
 	public const float CanvasHeight = Engine_UiSceneBuilder.CanvasHeight;
 	public const float PixelsPerUnit = Engine_UiSceneBuilder.PixelsPerUnit;
 
+	/// <summary>The canvas camera's depth: it looks down -Z, so a widget is drawn only between
+	/// <see cref="CameraZ"/> - <see cref="CameraFar"/> and <see cref="CameraZ"/> - <see cref="CameraNear"/>.</summary>
+	public const float CameraZ = 100f;
+	public const float CameraNear = 0.1f;
+	public const float CameraFar = 500f;
+
+	/// <summary>Whether a widget at depth <paramref name="z"/> under <see cref="Root"/> is inside the canvas camera's clip range.</summary>
+	public static bool InView(float z) => z < CameraZ - CameraNear && z > CameraZ - CameraFar;
+
 	protected SubViewport CanvasViewport { get; private set; } = null!;
 	protected Node3D Root { get; private set; } = null!;
 	protected Camera3D CanvasCamera { get; private set; } = null!;
@@ -39,7 +48,7 @@ public abstract partial class Engine_UiCanvasContainer : SubViewportContainer
 		Root = new Node3D { Name = "Root" };
 		CanvasViewport.AddChild(Root);
 
-		CanvasCamera = Engine_UiSceneBuilder.CreateCanvasCamera("CanvasCamera", near: 0.1f, far: 500f, z: 100f);
+		CanvasCamera = Engine_UiSceneBuilder.CreateCanvasCamera("CanvasCamera", near: CameraNear, far: CameraFar, z: CameraZ);
 		Root.AddChild(CanvasCamera);
 		Build();
 	}

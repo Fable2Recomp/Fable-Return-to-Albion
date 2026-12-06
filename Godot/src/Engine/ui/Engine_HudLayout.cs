@@ -204,6 +204,55 @@ public sealed partial class Engine_HudLayout
     /// <summary>A screen's piece each half draws from its own player's values on split screen.</summary>
     public static bool EachPlayerOnSplit(Piece piece) => Rules.EachPlayerOnSplit(piece);
 
+    /// <summary>The elements one couch player owns inside a piece (<see cref="Engine_HudTitleLayout.SeatedElements"/>).</summary>
+    public static IReadOnlyList<(string Element, Engine_UiSeats.Seat Owner)> SeatedElements(Piece piece) =>
+        Rules.SeatedElements(piece);
+
+    /// <summary>Where a seated element's contents stand across its piece on the cut (<see cref="Engine_HudTitleLayout.SeatedElementCentre"/>).</summary>
+    public static float SeatedElementCentre(Piece piece, string element) => Rules.SeatedElementCentre(piece, element);
+
+    /// <summary>
+    /// A seated element's place across its piece: from <paramref name="cut"/>, moved by its contents' place
+    /// <paramref name="centre"/> onto the centre line in a half that draws it (<paramref name="seated"/>); as cut on the
+    /// whole window.
+    /// </summary>
+    public static float SeatedElementX(float cut, float centre, bool seated) => seated ? cut - centre : cut;
+
+    /// <summary>
+    /// Whether a view in <paramref name="seat"/> leaves out an element <paramref name="owner"/> owns: a seated half
+    /// leaves out the other player's; the whole window, and an element no player owns, are always drawn.
+    /// </summary>
+    public static bool HidesInSeat(Engine_UiSeats.Seat seat, Engine_UiSeats.Seat owner) =>
+        seat != Engine_UiSeats.Seat.Whole && owner != Engine_UiSeats.Seat.Whole && owner != seat;
+
+    /// <summary>A player-two widget its own half draws as authored (<see cref="Engine_HudTitleLayout.StandsAsAuthored"/>).</summary>
+    public static bool StandsAsAuthored(Piece piece) => Rules.StandsAsAuthored(piece);
+
+    /// <summary>
+    /// Whether a view seated in <paramref name="seat"/> draws a piece <paramref name="owner"/> owns: player one's
+    /// half its own player's and the screen's; player two's half player one's (keyed to player two) and, of player
+    /// two's own, only one that stands as authored (<paramref name="standsAsAuthored"/>).
+    /// </summary>
+    public static bool AdmitsOwned(Engine_UiSeats.Seat seat, Engine_UiSeats.Seat owner, bool standsAsAuthored) =>
+        seat == Engine_UiSeats.Seat.PlayerTwo
+            ? owner == Engine_UiSeats.Seat.PlayerOne || (owner == Engine_UiSeats.Seat.PlayerTwo && standsAsAuthored)
+            : owner != Engine_UiSeats.Seat.PlayerTwo;
+
+    /// <summary>
+    /// Whether a view for player two builds a piece a player owns: player one's with a player-two source
+    /// (<paramref name="hasPlayerTwoSource"/>), drawn keyed to it, or player two's own that stands as authored.
+    /// </summary>
+    public static bool BuildsOwned(Engine_UiSeats.Seat owner, bool hasPlayerTwoSource, bool standsAsAuthored) =>
+        owner == Engine_UiSeats.Seat.PlayerOne ? hasPlayerTwoSource : standsAsAuthored;
+
+    /// <summary>
+    /// Whether a once-for-the-window piece is placed on the whole window by a seated view: the screen is split and
+    /// the piece is addressed to no player (<paramref name="onceSeat"/> 0). Such a piece is drawn past its view's
+    /// half, so the view's seat clip leaves it out (Engine_HudView).
+    /// </summary>
+    public static bool PlacedOnWindow(bool wholeWindow, bool onceForTheWindow, int onceSeat) =>
+        !wholeWindow && onceForTheWindow && onceSeat == 0;
+
     /// <summary>A piece of the d-pad.</summary>
     public static bool IsDpad(Piece piece) => Rules.IsDpad(piece);
 
@@ -248,6 +297,13 @@ public sealed partial class Engine_HudLayout
 
     /// <summary><see cref="SideAnchored(Piece)"/> by its anchor alone.</summary>
     public static bool SideAnchored(Anchor anchor) => Mathf.Abs(anchor.X - 0.5f) > 0.001f;
+
+    /// <summary>
+    /// Whether a mirrored half (<paramref name="mirrored"/>) moves a piece to the other edge: a side-anchored
+    /// piece, unless it is a player-two widget drawn as authored, which already stands on player two's side.
+    /// </summary>
+    public static bool MirrorsPiece(bool mirrored, Piece piece, bool standsAsAuthored) =>
+        mirrored && SideAnchored(piece) && !standsAsAuthored;
 
     /// <summary>
     /// A horizontal span <c>[left, left + width]</c> on a half's canvas (centre-origin) reflected across the

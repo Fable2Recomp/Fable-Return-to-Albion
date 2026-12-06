@@ -96,6 +96,15 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override Godot.Node CreateUi() => new GameUi { Name = "GameUi" };
 
+	/// <summary>
+	/// A cutscene draws the couch screen as one view of player one's camera: a scripted shot on it
+	/// (<see cref="Refii.Camera.Engine_CutsceneShot"/>, the scenes' SIMPLE cameras) or the game's own full
+	/// cutscene (GUI.PlayFullCutscene's game-flow state, <see cref="GameUi.FullCutscenePlaying"/>).
+	/// </summary>
+	public override bool OneScreen =>
+		Refii.Camera.Engine_CutsceneShot.Holds(Refii.Host.HostBridge.IsInGame) ||
+		Refii.Host.HostBridge.IsInGame && GameUi.FullCutscenePlaying();
+
 	public override Godot.Control CreateTouchControls() => new AndroidTouchControls { Name = "AndroidTouchControls" };
 
 	public override void ApplyUiTemplates(Refii.Ui.Engine_UiTemplateSet set) => Fable2UiTemplates.Apply(set);

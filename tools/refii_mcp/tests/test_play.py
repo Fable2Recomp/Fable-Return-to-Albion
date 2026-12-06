@@ -185,6 +185,38 @@ class CombatTests(unittest.TestCase):
                 combat.hold("Fable2", 1, "B", "charge", {})
         self.assertEqual(presses[-1], ("B", False))
 
+    def test_a_long_hold_renews_its_lease_and_lets_go(self):
+        presses = []
+
+        def press(title, player, button, held):
+            presses.append((button, held))
+            return {"ok": True}
+
+        now = [0.0]
+        with mock.patch.object(combat, "press", press), \
+                mock.patch.object(combat, "snapshot", lambda t, p: {"blocking": True}):
+            out = combat.hold("Fable2", 1, "X", "time", {"hold": 3.5},
+                              clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        self.assertTrue(out["released"])
+        downs = [held for button, held in presses if held]
+        # Down once, then a renewal about every RENEW (1 s) of the 3.5 s hold, each inside the lease.
+        self.assertEqual(len(downs), 4)
+        self.assertLess(combat.RENEW, combat.LEASE)
+        self.assertEqual(presses[-1], ("X", False))
+
+    def test_the_hold_op_carries_a_bounded_lease(self):
+        sent = []
+
+        def ask(payload, timeout=5.0):
+            sent.append(payload)
+            return {"ok": True, "held": ["LT"], "leaseMs": payload["ms"]}
+        with mock.patch.object(combat, "ask", ask):
+            combat.press("Fable3", 2, "LT", True, lease=600)
+            combat.press("Fable3", 2, "LT", False)
+        self.assertEqual(sent[0], {"op": "hold", "player": 2, "button": "LT", "held": 1,
+                                   "ms": int(combat.MAX_LEASE * 1000)})
+        self.assertEqual(sent[1]["held"], 0)
+
 
 class PromptsTests(unittest.TestCase):
     def test_filters_prompts_and_fills_pooled_titles(self):

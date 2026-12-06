@@ -13,8 +13,11 @@
 #include <array>
 #include <cstring>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include <fmt/format.h>
@@ -64,6 +67,40 @@ static const char* kCreatedMarkerName = ".refii-created";
 // set it and only until it is cleared (RefiiContentListingOmit). User content only: the device's
 // marketplace listing is never touched.
 static thread_local std::string t_listing_omit;
+
+// REFII SHADOW: THE COUCH PARTNER'S SAVES LEFT OUT OF THE LISTINGS ON THIS THREAD. One shared save set holds
+// both couch players' saves; the 360 kept the partner's on the partner's profile, where player one's own
+// continue never listed them. A save the partner's hero was last written into carries `"partner_save": true`
+// in Refii's sidecar beside it (refii_save.json, Godot/src/Engine/save/Engine_SaveSidecar.cs); while a title's
+// own pick for player one lists saves (RefiiContentListingOmitPartnerSaves: Fable 3's continue walks), such
+// saves are left out. User content only.
+static thread_local bool t_omit_partner_saves = false;
+
+static bool IsPartnerSave(const std::filesystem::path& package_path) {
+  std::ifstream file(package_path / "refii_save.json", std::ios::binary);
+  if (!file) {
+    return false;
+  }
+  const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  static constexpr std::string_view kKey = "\"partner_save\"";
+  const size_t key = text.find(kKey);
+  if (key == std::string::npos) {
+    return false;
+  }
+  size_t at = key + kKey.size();
+  const auto blanks = [&] {
+    while (at < text.size() && (text[at] == ' ' || text[at] == '\t' || text[at] == '\r' || text[at] == '\n')) {
+      ++at;
+    }
+  };
+  blanks();
+  if (at >= text.size() || text[at] != ':') {
+    return false;
+  }
+  ++at;
+  blanks();
+  return text.compare(at, 4, "true") == 0;
+}
 
 static std::filesystem::path PendingPath(const std::filesystem::path& package_path) {
   const auto type_dir = package_path.parent_path();
@@ -322,6 +359,12 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(uint32_t device
     if (content_type != XContentType::kMarketplaceContent && !t_listing_omit.empty() &&
         rex::path_to_utf8(file_info.name) == t_listing_omit) {
       REXSYS_INFO("Content listing: '{}' left out of this listing (the host's omission)", t_listing_omit);
+      continue;
+    }
+    if (content_type != XContentType::kMarketplaceContent && t_omit_partner_saves &&
+        IsPartnerSave(package_root / file_info.name)) {
+      REXSYS_INFO("Content listing: '{}' left out of player one's list (the couch partner's save)",
+                  rex::path_to_utf8(file_info.name));
       continue;
     }
 
@@ -852,4 +895,10 @@ X_RESULT ContentManager::InstallContent(const std::filesystem::path& package_pat
 // makes until it is called again with null or "" (ContentManager::ListContent).
 extern "C" void RefiiContentListingOmit(const char* file_name) {
   rex::system::xam::t_listing_omit = file_name != nullptr ? file_name : "";
+}
+
+// REFII SHADOW: while `on`, every save the couch partner's hero was last written into is left out of the
+// user-content listings this thread makes (ContentManager::ListContent).
+extern "C" void RefiiContentListingOmitPartnerSaves(int32_t on) {
+  rex::system::xam::t_omit_partner_saves = on != 0;
 }

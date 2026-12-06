@@ -63,12 +63,68 @@
 //
 // The warning below marks the race still happening (the screen holding a destroyed scene); with
 // the cut it is followed by no fault.
+//
+// THE TEXT. Every text line the screen shows is one call to its text builder sub_8230A6A8 (disc
+// sub_82305CC0), stated at entry as `@LoadingScreen.Text` for Godot (Fable3LoadingText.cs), which
+// lays it out with its own font. Its arguments (prologue `mr`s TU3 0x8230A6BC..0x8230A6E0, disc
+// 0x82305CD4..0x82305CF8; stack slots measured from r1 at entry, the caller's sp):
+//   r3 ls; r5 the text, an LHString handle (`lwz r11,0(r27); lwz r11,4(r11)` 0x8230A738..0x8230A74C
+//   exits on no rep or length 0); r6 -> 4 bytes the builder turns into its colour vector as
+//   (b[2], b[1], b[0], b[3]) / 255 (0x8230ACBC..0x8230AD38, disc 0x82306274..0x823062F0); f1, f2 x and
+//   y on its canvas; r9 0 centre / 2 right / else left on x (`cmpwi cr6,r25,0` 0x8230A890, `cmpwi
+//   cr6,r25,2` 0x8230A8EC); r10 0 centres on y (`cmpwi cr6,r23,0` 0x8230A91C); r1+0x5C the id vector
+//   the line joins, ls+0x108/0x118/0x128/0x138 = its group; r1+0x67 a byte: empty that vector first
+//   (0x8230A6C0, its release loop at 0x8230A6E4 runs before the empty-text exit); r1+0x57 a byte: a
+//   one-pixel outline in dword_832E5AD8's colour (0x8230A93C); r1+0x6C the font key, a pointer to
+//   dword_83597E08 (GUI_Normal.bft, sub_831D5988) or dword_83597E04 (GUI_Small.bft, sub_831D5948),
+//   stated by its TU3 address. The four releasers empty one group each, r3 = ls: sub_82308A18
+//   (+0x108; disc sub_82304058), sub_82308478 (+0x118; disc sub_82303AF8), sub_82308508 (+0x128;
+//   disc sub_82303B78), sub_82308598 (+0x138; disc sub_82303BF8). The builders and releasers run
+//   only inside the update (every xref is in it or in a builder it calls), so a group is posted as
+//   the update returns, and only when it differs from the last one posted: the screen restates
+//   its lines every frame.
+//
+// THE ANIMATED QUADS. The one-quad builder sub_82307800 (disc sub_82302EB8) takes (r3 ls, r4 -> the
+// texture handle, r5 -> x0,y0,x1,y1 on the canvas, r6 -> four (u,v) pairs, r7 its depth, r8 the id
+// vector, r9 -> its colour as four floats R,G,B,A). r8 0/1/2 picks ls+0xE8/0xF8/0x108 (`cmplwi
+// cr6,r8,1` 0x823078B4; sub_8230D5C0 on a1+58/62/66). The four pairs are read rotated by ls+0x164
+// (`clrlslwi` of r11 = ls+0x164 and r11+1, r11-1, r11-2 at 0x82307864..0x82307878): the quad's top-left
+// takes pair (rot+2)&3 and its bottom-right pair (rot+1)&3; rot is 0 for every quad stated here (set to 2
+// only around the vignette's lower corners in sub_82308120, 0x82308304 / 0x823083B4). Vectors 1 and 2
+// carry the screen's animated quads, stated as `@LoadingScreen.Quads` in the text's own groups:
+//   - ls+0xF8: the spinner, sub_823088B8 (disc sub_82303F08) only, at flt_832E17AC (1120,464)-(1213,563),
+//     a 99-texel cell (flt_82072FD4) of a 1024 sheet picked by ls+0xCC % 40 (sub_82308628); released
+//     by sub_82308988 (disc sub_82303FD8) before each rebuild and when ls+0x1AF stops it.
+//   - ls+0x108: the save icon the tip puts where its line holds `<save.anm>` (word_8207A5F4; the tip
+//     sub_8230A0C0 splits the line there and builds the icon through sub_82308D10 at 0x8230A50C: a
+//     32x32 rect at x = 65 + the prefix's width, cell 32x32 at v 684 of the 1024 sheet, frame
+//     (ls+0xCC / 2) % 12), and the saving cog of sub_82308AA8 (its plate, and its 58x58 cell through
+//     sub_82308D10 with the cog sheet), group 0x108's text beside them; released by sub_82308A18.
+// Vector 0 (ls+0xE8) is the picture's: the fold and vignette (sub_82308120, its own sheets), the E32010
+// overlay (dword_83597B7C, `loading_text_background.tex`) and the summary panel, the one vector-0 quad
+// stated, as group 0xE8:
+//   - the panel: sub_82309378 (disc sub_823049A8), run once per screen from sub_823054E0 (0x82305690,
+//     disc 0x82300D60) when ls+0x1AC is set (only by the art pick sub_82307EA0, 0x82307F58), builds six
+//     quads of the animation sheet with r8 = 0 (0x82309418.. `li r8,0`) at (291,51)-(989,167), depths
+//     3,3,1,2,1,2, behind group 0x138's lines (its text, 0x823095C8 `a1 + 312`). Its handle is a local
+//     made by the same name hash as dword_83597BBC (sub_83165FC0 of dword_83597BB4, 0x823093F0; the
+//     load sub_831D3CD0 0x831D3CFC), so it is the sheet's handle. The vector is emptied only inline in
+//     the update's teardown (`stw r30,8(r29)`, r29 = ls+0xE8, 0x82306D3C; disc 0x82302438), right after
+//     group 0x138's releaser sub_82308598 (0x82306CC0; disc sub_82303BF8 0x823023D0); that releaser's one
+//     other call (0x82305684, disc 0x82300D54) is the one just before the panel is built. So the panel
+//     is released with group 0x138.
+// The sheet is the handle r4 points at: dword_83597BBC (`Art\GUI\LoadingScreens\Miscellaneous\
+// loading_animation_texture.tex`, loaded by sub_831D3CD0 from sub_831D3C50's name) or dword_83597BC0
+// (`...\saving_cog.tex`, sub_831D3D28 from sub_831D3C90).
 
 #include <atomic>
 #include <cstdint>
 #include <cstring>
-
+#include <map>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
@@ -86,6 +142,11 @@ REX_EXTERN(__imp__rex_LoadingScreen_Close);
 REX_EXTERN(__imp__rex_LoadingScreen_BuildQuad);
 REX_EXTERN(__imp__rex_LoadingScreen_BuildTextQuads);
 REX_EXTERN(__imp__rex_RenderTwin_Create);
+REX_EXTERN(__imp__rex_LoadingScreen_ReleaseText108);
+REX_EXTERN(__imp__rex_LoadingScreen_ReleaseTip);
+REX_EXTERN(__imp__rex_LoadingScreen_ReleaseText128);
+REX_EXTERN(__imp__rex_LoadingScreen_ReleaseText138);
+REX_EXTERN(__imp__rex_LoadingScreen_ReleaseSpinner);
 
 namespace {
 
@@ -99,8 +160,21 @@ constexpr uint32_t kLsArt = 0x150u;
 constexpr uint32_t kLsKind = 0x170u;
 constexpr uint32_t kLsRequested = 0x19Cu;
 constexpr uint32_t kLsDone = 0x19Du;
+constexpr uint32_t kLsStill = 0x1A5u;
 constexpr uint32_t kLsBorrowed = 0x1A6u;
 constexpr uint32_t kMgrScreen = 0x4u;
+constexpr uint32_t kLsCornerTurn = 0x164u;
+const refii::guest::Addr kAnimationSheet{0x83597BBCu};
+const refii::guest::Addr kCogSheet{0x83597BC0u};
+constexpr char kAnimationSheetPath[] = "Art\\GUI\\LoadingScreens\\Miscellaneous\\loading_animation_texture.tex";
+constexpr char kCogSheetPath[] = "Art\\GUI\\LoadingScreens\\Miscellaneous\\saving_cog.tex";
+constexpr uint32_t kPictureVector = 0u;
+constexpr uint32_t kSpinnerVector = 1u;
+constexpr uint32_t kIconVector = 2u;
+constexpr uint32_t kPanelGroup = 0xE8u;
+constexpr uint32_t kSpinnerGroup = 0xF8u;
+constexpr uint32_t kIconGroup = 0x108u;
+constexpr uint32_t kSummaryTextGroup = 0x138u;
 
 /// Depth of the screen's quad builders on this thread (they run on the 3D Engine thread).
 thread_local uint32_t t_building_quads = 0u;
@@ -135,13 +209,184 @@ void StateCreated(const uint8_t* base, uint32_t manager, uint32_t before, uint32
     return;
   }
   refii_bridge_loading_screen_created(manager, screen, kind);
-  REXLOG_INFO("[fable3-loading] screen {:08X} created by manager {:08X}, kind {}", screen, manager, kind);
+  // `@LoadingScreen.Still(screen hex, still)`: ls+0x1A5 as the constructor stored it (TU3 0x82304DAC,
+  // disc 0x82300494), sub_8230CB30's answer (disc sub_82308160): kind 9, or kind 10 under the game's flag.
+  const bool still = base[screen + kLsStill] != 0u;
+  refii::fable3::Statement("@LoadingScreen.Still")
+      .Add(refii::fable3::Text(refii::fable3::Hex(screen)))
+      .Add(refii::fable3::Boolean(still))
+      .Post();
+  REXLOG_INFO("[fable3-loading] screen {:08X} created by manager {:08X}, kind {}, still {}", screen, manager, kind,
+              still ? 1 : 0);
 }
 
 struct QuadScope {
   QuadScope() { ++t_building_quads; }
   ~QuadScope() { --t_building_quads; }
 };
+
+/// One line as the text builder was called with it.
+struct TextLine {
+  std::string text;
+  float x = 0.0f;
+  float y = 0.0f;
+  uint32_t bgra = 0u;
+  uint32_t horizontal = 0u;
+  uint32_t vertical = 0u;
+  bool outline = false;
+  uint32_t font = 0u;
+  bool operator==(const TextLine&) const = default;
+};
+
+using TextGroups = std::map<uint32_t, std::vector<TextLine>>;
+
+/// One animated quad as the one-quad builder was called with it.
+struct Quad {
+  const char* sheet = nullptr;
+  float rect[4] = {};
+  float uv[4] = {};
+  float colour[4] = {};
+  int32_t depth = 0;
+  bool operator==(const Quad& other) const {
+    return sheet == other.sheet && std::memcmp(rect, other.rect, sizeof(rect)) == 0 &&
+           std::memcmp(uv, other.uv, sizeof(uv)) == 0 && std::memcmp(colour, other.colour, sizeof(colour)) == 0 &&
+           depth == other.depth;
+  }
+};
+
+using QuadGroups = std::map<uint32_t, std::vector<Quad>>;
+
+/// Per screen: its groups' lines and quads now, and as last posted.
+struct ScreenText {
+  TextGroups now;
+  TextGroups posted;
+  QuadGroups quads;
+  QuadGroups posted_quads;
+};
+
+std::mutex g_text_mutex;
+std::unordered_map<uint32_t, ScreenText> g_text;
+std::atomic<bool> g_text_logged{false};
+std::atomic<bool> g_quads_logged{false};
+
+void ReleaseGroup(uint32_t screen, uint32_t group) {
+  std::lock_guard<std::mutex> lock(g_text_mutex);
+  const auto found = g_text.find(screen);
+  if (found != g_text.end()) {
+    found->second.now[group].clear();
+    found->second.quads[group].clear();
+  }
+}
+
+/// `@LoadingScreen.Quads(screen hex, group, count, then per quad: sheet path, x0, y0, x1, y1, u0, v0,
+/// u1, v1, r, g, b, a, depth)` for each quad group of `state` that changed since it was last posted.
+void PostChangedQuads(uint32_t screen, ScreenText& state) {
+  for (const auto& [group, quads] : state.quads) {
+    const auto last = state.posted_quads.find(group);
+    if (last == state.posted_quads.end() ? quads.empty() : last->second == quads) {
+      continue;
+    }
+    refii::fable3::Statement statement("@LoadingScreen.Quads");
+    statement.Add(refii::fable3::Text(refii::fable3::Hex(screen)))
+        .Add(refii::fable3::Number(static_cast<float>(group)))
+        .Add(refii::fable3::Number(static_cast<float>(quads.size())));
+    for (const Quad& quad : quads) {
+      statement.Add(refii::fable3::Text(quad.sheet));
+      for (float value : quad.rect) {
+        statement.Add(refii::fable3::Number(value));
+      }
+      for (float value : quad.uv) {
+        statement.Add(refii::fable3::Number(value));
+      }
+      for (float value : quad.colour) {
+        statement.Add(refii::fable3::Number(value));
+      }
+      statement.Add(refii::fable3::Number(static_cast<float>(quad.depth)));
+    }
+    statement.Post();
+    state.posted_quads[group] = quads;
+    if (!g_quads_logged.exchange(true, std::memory_order_relaxed)) {
+      REXLOG_INFO("[fable3-loading] screen {:08X} states its animated quads (group 0x{:X}, {} quad(s))", screen, group,
+                  quads.size());
+    }
+  }
+}
+
+/// `@LoadingScreen.Text(screen hex, group, count, then per line: text, x, y, bgra hex, horizontal,
+/// vertical, outline, font hex)` for each group of `screen` that changed since it was last posted.
+void PostChangedText(uint32_t screen) {
+  std::lock_guard<std::mutex> lock(g_text_mutex);
+  const auto found = g_text.find(screen);
+  if (found == g_text.end()) {
+    return;
+  }
+  ScreenText& state = found->second;
+  for (const auto& [group, lines] : state.now) {
+    const auto last = state.posted.find(group);
+    if (last == state.posted.end() ? lines.empty() : last->second == lines) {
+      continue;
+    }
+    refii::fable3::Statement statement("@LoadingScreen.Text");
+    statement.Add(refii::fable3::Text(refii::fable3::Hex(screen)))
+        .Add(refii::fable3::Number(static_cast<float>(group)))
+        .Add(refii::fable3::Number(static_cast<float>(lines.size())));
+    for (const TextLine& line : lines) {
+      statement.Add(refii::fable3::Text(line.text))
+          .Add(refii::fable3::Number(line.x))
+          .Add(refii::fable3::Number(line.y))
+          .Add(refii::fable3::Text(refii::fable3::Hex(line.bgra)))
+          .Add(refii::fable3::Number(static_cast<float>(line.horizontal)))
+          .Add(refii::fable3::Number(static_cast<float>(line.vertical)))
+          .Add(refii::fable3::Boolean(line.outline))
+          .Add(refii::fable3::Text(refii::fable3::Hex(line.font)));
+    }
+    statement.Post();
+    state.posted[group] = lines;
+    if (!g_text_logged.exchange(true, std::memory_order_relaxed)) {
+      REXLOG_INFO("[fable3-loading] screen {:08X} states its text (group 0x{:X}, {} line(s))", screen, group,
+                  lines.size());
+    }
+  }
+  PostChangedQuads(screen, state);
+}
+
+/// The quad the one-quad builder was called with, when it joins the spinner or icon vector (`r8` 1 or
+/// 2) with one of the two animated sheets, or the picture's vector (`r8` 0) with the animation sheet
+/// (the summary panel); nothing for any other quad.
+void RecordQuad(const uint8_t* base, const PPCContext& ctx) {
+  const uint32_t screen = ctx.r3.u32;
+  const uint32_t vector = ctx.r8.u32;
+  if ((vector != kPictureVector && vector != kSpinnerVector && vector != kIconVector) ||
+      !refii::fable3::Plausible(screen) ||
+      !refii::fable3::Plausible(ctx.r4.u32) || !refii::fable3::Plausible(ctx.r5.u32) ||
+      !refii::fable3::Plausible(ctx.r6.u32) || !refii::fable3::Plausible(ctx.r9.u32)) {
+    return;
+  }
+  const uint32_t handle = LoadGuestU32(base, ctx.r4.u32);
+  Quad quad;
+  if (handle != 0u && handle == LoadGuestU32(base, kAnimationSheet)) {
+    quad.sheet = kAnimationSheetPath;
+  } else if (vector != kPictureVector && handle != 0u && handle == LoadGuestU32(base, kCogSheet)) {
+    quad.sheet = kCogSheetPath;
+  } else {
+    return;
+  }
+  const uint32_t turn = LoadGuestU32(base, screen + kLsCornerTurn);
+  const uint32_t top_left = ctx.r6.u32 + (((turn + 2u) & 3u) * 8u);
+  const uint32_t bottom_right = ctx.r6.u32 + (((turn + 1u) & 3u) * 8u);
+  for (uint32_t i = 0; i < 4u; ++i) {
+    quad.rect[i] = refii::fable3::LoadGuestF32(base, ctx.r5.u32 + (i * 4u));
+    quad.colour[i] = refii::fable3::LoadGuestF32(base, ctx.r9.u32 + (i * 4u));
+  }
+  quad.uv[0] = refii::fable3::LoadGuestF32(base, top_left);
+  quad.uv[1] = refii::fable3::LoadGuestF32(base, top_left + 4u);
+  quad.uv[2] = refii::fable3::LoadGuestF32(base, bottom_right);
+  quad.uv[3] = refii::fable3::LoadGuestF32(base, bottom_right + 4u);
+  quad.depth = static_cast<int32_t>(ctx.r7.u32);
+  const uint32_t group = vector == kPictureVector ? kPanelGroup : vector == kSpinnerVector ? kSpinnerGroup : kIconGroup;
+  std::lock_guard<std::mutex> lock(g_text_mutex);
+  g_text[screen].quads[group].push_back(quad);
+}
 
 }  // namespace
 
@@ -161,6 +406,7 @@ REX_EXTERN(rex_LoadingScreen_Update) {
   __imp__rex_LoadingScreen_Update(ctx, base);
   if (refii::fable3::Plausible(screen)) {
     StateUpdate(base, screen);
+    PostChangedText(screen);
   }
 }
 
@@ -185,6 +431,10 @@ REX_EXTERN(rex_LoadingScreen_CreateShown) {
 // (ls): the screen's destructor body.
 REX_EXTERN(rex_LoadingScreen_Destroy) {
   const uint32_t screen = ctx.r3.u32;
+  {
+    std::lock_guard<std::mutex> lock(g_text_mutex);
+    g_text.erase(screen);
+  }
   refii_bridge_loading_screen_destroyed(screen);
   REXLOG_INFO("[fable3-loading] screen {:08X} destroyed", screen);
   __imp__rex_LoadingScreen_Destroy(ctx, base);
@@ -213,14 +463,70 @@ REX_EXTERN(rex_LoadingScreen_Close) {
   }
 }
 
+// (ls, texture*, rect*, uv pairs*, depth, vector, colour*).
 REX_EXTERN(rex_LoadingScreen_BuildQuad) {
+  RecordQuad(base, ctx);
   QuadScope scope;
   __imp__rex_LoadingScreen_BuildQuad(ctx, base);
 }
 
+// (ls, ctx, text, bgra*, f1 x, f2 y, r9 horizontal, r10 vertical; stack: group vector, clear, outline, font).
 REX_EXTERN(rex_LoadingScreen_BuildTextQuads) {
+  const uint32_t screen = ctx.r3.u32;
+  const uint32_t sp = ctx.r1.u32;
+  if (refii::fable3::Plausible(screen) && refii::fable3::Plausible(sp)) {
+    const uint32_t group = LoadGuestU32(base, sp + 0x5Cu) - screen;
+    TextLine line;
+    line.text = refii::fable3::ReadLhString(base, ctx.r5.u32);
+    line.x = static_cast<float>(ctx.f1.f64);
+    line.y = static_cast<float>(ctx.f2.f64);
+    if (refii::fable3::Plausible(ctx.r6.u32)) {
+      line.bgra = LoadGuestU32(base, ctx.r6.u32);
+    }
+    line.horizontal = ctx.r9.u32;
+    line.vertical = ctx.r10.u32;
+    line.outline = base[sp + 0x57u] != 0u;
+    line.font = refii::guest::ToTu3(LoadGuestU32(base, sp + 0x6Cu));
+    std::lock_guard<std::mutex> lock(g_text_mutex);
+    std::vector<TextLine>& lines = g_text[screen].now[group];
+    if (base[sp + 0x67u] != 0u) {
+      lines.clear();
+    }
+    if (!line.text.empty()) {
+      lines.push_back(std::move(line));
+    }
+  }
   QuadScope scope;
   __imp__rex_LoadingScreen_BuildTextQuads(ctx, base);
+}
+
+// The four text releasers, (ls): each empties one group.
+REX_EXTERN(rex_LoadingScreen_ReleaseText108) {
+  ReleaseGroup(ctx.r3.u32, 0x108u);
+  __imp__rex_LoadingScreen_ReleaseText108(ctx, base);
+}
+
+REX_EXTERN(rex_LoadingScreen_ReleaseTip) {
+  ReleaseGroup(ctx.r3.u32, 0x118u);
+  __imp__rex_LoadingScreen_ReleaseTip(ctx, base);
+}
+
+REX_EXTERN(rex_LoadingScreen_ReleaseText128) {
+  ReleaseGroup(ctx.r3.u32, 0x128u);
+  __imp__rex_LoadingScreen_ReleaseText128(ctx, base);
+}
+
+// Group 0x138 and the summary panel behind it (see the vector-0 note above).
+REX_EXTERN(rex_LoadingScreen_ReleaseText138) {
+  ReleaseGroup(ctx.r3.u32, kSummaryTextGroup);
+  ReleaseGroup(ctx.r3.u32, kPanelGroup);
+  __imp__rex_LoadingScreen_ReleaseText138(ctx, base);
+}
+
+// (ls): empties the spinner's vector ls+0xF8.
+REX_EXTERN(rex_LoadingScreen_ReleaseSpinner) {
+  ReleaseGroup(ctx.r3.u32, kSpinnerGroup);
+  __imp__rex_LoadingScreen_ReleaseSpinner(ctx, base);
 }
 
 REX_EXTERN(rex_RenderTwin_Create) {

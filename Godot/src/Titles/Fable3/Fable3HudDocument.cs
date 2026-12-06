@@ -559,8 +559,10 @@ public sealed partial class Fable3HudDocument
 
 		// A host page over the world (the joining player's hero choice, the achievements, a player's card) is
 		// Godot's own screen: the HUD is held hidden while it is up, as under the guest's own screens (the
-		// Options' show states the HUD root hidden), so the page's title never stands on the TopBox's hint.
-		bool held = Fable3HostSurface.AnyUp;
+		// Options' show states the HUD root hidden), so the page's title never stands on the TopBox's hint. Out of
+		// the game (the guest's in-game byte clear: a failed join's box, a lost partner's) no hero stands behind
+		// the HUD, so a mod's pieces read from the player store are not drawn over the held black.
+		bool held = Fable3HostSurface.AnyUp || !Refii.Host.HostBridge.IsInGame;
 		View.Seat = split ? Engine_UiSeats.Seat.PlayerOne : Engine_UiSeats.Seat.Whole;
 		View.Suppressed = held;
 		if (held && View.Visible)
@@ -663,8 +665,8 @@ public sealed partial class Fable3HudDocument
 			TopBoxHeightRange = TopBoxHeightRange,
 			TopBoxHeightPad = TopBoxHeightPad,
 			AuthoredTextBoxPanels = true,
-			// The mods' pieces are drawn once, on player one's view.
-			HostsMods = false,
+			// A mod's pieces that are each player's ("each", or following a widget drawn here) and its meters for
+			// player two are this half's (Engine_HudView: a view for player two builds no free piece).
 			Glints = GlintChannel,
 			// Player one's registry values; the view's own statements (its TopBox height) over them.
 			Values = new Engine_HudValues { Under = View.Values },

@@ -36,13 +36,13 @@ public class PlayerPagesTests
 	}
 
 	[TestCase]
-	public void TestTheSessionsListInvitationsThenGamesThenOtherOnlineFriendsEachPeerOnce()
+	public void TestTheSessionsListInvitationsThenGamesEachPeerOnce()
 	{
 		var friends = new[] { Row("friend:H"), Row("invitefriend:H"), Row("friend:F"), Row("invitefriend:F"), Row("friend:O", ghosted: true) };
 		var invites = new[] { Row("invite:H") };
 		var games = new[] { Row("game:H"), Row("game:S") };
 		var rows = Engine_UiPlayerPages.Rows(NetBridge.PlayerPageKind.Sessions, friends, invites, games);
-		AssertThat(Names(rows)).ContainsExactly("invite:H", "game:S", "friend:F");
+		AssertThat(Names(rows)).ContainsExactly("invite:H", "game:S");
 		AssertThat(Engine_UiPlayerPages.ActOf(NetBridge.PlayerPageKind.Sessions, "invite:H", false))
 			.IsEqual(NetBridge.Act.AcceptInvite);
 		AssertThat(Engine_UiPlayerPages.ActOf(NetBridge.PlayerPageKind.Sessions, "game:S", false)).IsEqual(NetBridge.Act.AskToJoin);
@@ -65,13 +65,46 @@ public class PlayerPagesTests
 	}
 
 	[TestCase]
-	public void TestOnlyAnAskToJoinOrAnAcceptedInvitationLeavesThisGame()
+	public void TestNoPageListsNothing()
 	{
-		AssertThat(Engine_UiPlayerPages.Joins(NetBridge.Act.AskToJoin)).IsTrue();
-		AssertThat(Engine_UiPlayerPages.Joins(NetBridge.Act.Join)).IsFalse();
-		AssertThat(Engine_UiPlayerPages.Joins(NetBridge.Act.AcceptInvite)).IsTrue();
-		AssertThat(Engine_UiPlayerPages.Joins(NetBridge.Act.Invite)).IsFalse();
-		AssertThat(Engine_UiPlayerPages.Joins(null)).IsFalse();
 		AssertThat(Engine_UiPlayerPages.Rows(NetBridge.PlayerPageKind.None, NoFriends, NoInvites, NoGames).Count).IsEqual(0);
+	}
+
+	[TestCase]
+	public void TestAnInviteRowIsDescribedByTheBooksInviteRowAnAskByItsOwn()
+	{
+		// The invite picker's A invites: its hint is the book's "Invite to my game" row, never the friend row's ask.
+		NetBridge.Act? invite = Engine_UiPlayerPages.ActOf(NetBridge.PlayerPageKind.Invite, "friend:A", false);
+		AssertThat(Engine_UiPlayerPages.DescribedBy(invite, "friend:A")).IsEqual("invitefriend:A");
+		NetBridge.Act? party = Engine_UiPlayerPages.ActOf(NetBridge.PlayerPageKind.Party, "friend:A", false);
+		AssertThat(Engine_UiPlayerPages.DescribedBy(party, "friend:A")).IsEqual("invitefriend:A");
+		// The sessions' A asks to join, as the friend row says; a ghosted friend acts on nothing and keeps its row.
+		NetBridge.Act? ask = Engine_UiPlayerPages.ActOf(NetBridge.PlayerPageKind.Sessions, "friend:F", false);
+		AssertThat(Engine_UiPlayerPages.DescribedBy(ask, "friend:F")).IsEqual("friend:F");
+		AssertThat(Engine_UiPlayerPages.DescribedBy(NetBridge.Act.AskToJoin, "game:S")).IsEqual("game:S");
+		AssertThat(Engine_UiPlayerPages.DescribedBy(NetBridge.Act.AcceptInvite, "invite:H")).IsEqual("invite:H");
+		AssertThat(Engine_UiPlayerPages.DescribedBy(null, "friend:B")).IsEqual("friend:B");
+		AssertThat(Engine_UiPlayerPages.DescribedBy(null, "none:friends")).IsEqual("none:friends");
+	}
+
+	[TestCase]
+	public void TestTheSessionsListNoFriendWithoutAGame()
+	{
+		// A friend online with no session, one in the other title and one who has not added us back (no presence
+		// reaches us) are on the book's friends list only: Join a Party lists the games, so the page opens on the
+		// games placeholder ("No Games", as Fable 2's games list shows).
+		var friends = new[] { Row("friend:F"), Row("invitefriend:F"), Row("friend:X"), Row("invitefriend:X"), Row("friend:M") };
+		var rows = Engine_UiPlayerPages.Rows(NetBridge.PlayerPageKind.Sessions, friends, NoInvites, NoGames);
+		AssertThat(Names(rows)).ContainsExactly("none:games");
+	}
+
+	[TestCase]
+	public void TestTheOtherTitleRuleIsTheBooksOneAPresenceInAnotherGame()
+	{
+		// Engine_UiJoinAsks.OtherGame, the rule Fable 2's games list applies: 0 is no game, our own id is ours.
+		AssertThat(Engine_UiJoinAsks.OtherGame(0x4D5307F1u, 0x4D5308D6u)).IsTrue();
+		AssertThat(Engine_UiJoinAsks.OtherGame(0x4D5308D6u, 0x4D5307F1u)).IsTrue();
+		AssertThat(Engine_UiJoinAsks.OtherGame(0x4D5307F1u, 0x4D5307F1u)).IsFalse();
+		AssertThat(Engine_UiJoinAsks.OtherGame(0u, 0x4D5307F1u)).IsFalse();
 	}
 }

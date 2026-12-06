@@ -794,6 +794,23 @@ public partial class GameInput : Node
 			RightX = Dominant(RightX, Axis(joypad, JoyAxis.RightX));
 			RightY = Dominant(RightY, -Axis(joypad, JoyAxis.RightY));
 		}
+
+		/// <summary>Folds one device's sample in: buttons OR'd, triggers the harder pull, sticks the stronger push.</summary>
+		public void Fold(in PadState device)
+		{
+			Buttons |= device.Buttons;
+			PhysicalButtons |= device.PhysicalButtons;
+			LeftTrigger = System.Math.Max(LeftTrigger, device.LeftTrigger);
+			RightTrigger = System.Math.Max(RightTrigger, device.RightTrigger);
+			LeftX = Dominant(LeftX, device.LeftX);
+			LeftY = Dominant(LeftY, device.LeftY);
+			RightX = Dominant(RightX, device.RightX);
+			RightY = Dominant(RightY, device.RightY);
+		}
+
+		/// <summary>Whether this sample is someone using the device (<see cref="Refii.Mods.ModInputPresses.Active"/>).</summary>
+		public readonly bool Active => Refii.Mods.ModInputPresses.Active(
+			Buttons, LeftTrigger, RightTrigger, LeftX, LeftY, RightX, RightY);
 	}
 
 	/// <summary>
@@ -824,10 +841,21 @@ public partial class GameInput : Node
 			state.RightTrigger = debugRT;
 		}
 
+		// Each device is sampled on its own and folded in, so a person's input is told from the scripted sources.
 		int joypad = _padDevice[pad];
-		if ((devices || GameDebugJoypad.Scripted(joypad)) && joypad >= 0)
+		bool person = false;
+		bool scripted = GameDebugJoypad.Scripted(joypad);
+		if ((devices || scripted) && joypad >= 0)
 		{
-			state.Merge(joypad, PhysicalButtons(joypad));
+			var device = new PadState();
+			device.Merge(joypad, PhysicalButtons(joypad));
+			person = !scripted && device.Active;
+			state.Fold(device);
+		}
+
+		if (person)
+		{
+			GameDebugServer.PersonInput(pad);
 		}
 
 		ApplyPadActions(pad, joypad, ref state);
@@ -838,6 +866,11 @@ public partial class GameInput : Node
 		int player = Engine_TitleGame.Active.Input.ModPlayer(pad);
 		if (player != 0)
 		{
+			if (person)
+			{
+				Refii.Mods.ModInput.PersonInput(player);
+			}
+
 			Refii.Mods.ModInputSticks.Set(player, state.LeftX, state.LeftY, Engine.GetProcessFrames());
 			uint unclaimed = state.Buttons;
 			Refii.Mods.ModInput.Withhold(player, ref state.Buttons, ref state.LeftTrigger, ref state.RightTrigger);
@@ -921,20 +954,34 @@ public partial class GameInput : Node
 		};
 		state.OtherButtons = state.Buttons;
 
+		// Each device is sampled on its own and folded in, so a person's input is told from the scripted sources.
 		KeyboardLive = devices;
+		bool person = false;
 		if (devices)
 		{
-			KeyboardMouseState(ref state);
-			TouchState(ref state);
+			var own = new PadState();
+			KeyboardMouseState(ref own);
+			TouchState(ref own);
+			person = own.Active && !GameDebugServer.KeyboardScripted;
+			state.Fold(own);
 		}
 
 		// The debug channel's joypad (GameDebugJoypad) passes the gate alone, as a player's would arrive.
 		foreach ((int joypad, bool known) in ConnectedJoypadStates())
 		{
-			if ((devices || GameDebugJoypad.Scripted(joypad)) && (joypad == _padDevice[0] || !known))
+			bool scripted = GameDebugJoypad.Scripted(joypad);
+			if ((devices || scripted) && (joypad == _padDevice[0] || !known))
 			{
-				state.Merge(joypad, PhysicalButtons(joypad));
+				var device = new PadState();
+				device.Merge(joypad, PhysicalButtons(joypad));
+				person |= !scripted && device.Active;
+				state.Fold(device);
 			}
+		}
+
+		if (person)
+		{
+			GameDebugServer.PersonInput(0);
 		}
 
 		// The debug channel's held sticks and triggers merge like one more device.
@@ -994,6 +1041,11 @@ public partial class GameInput : Node
 		int player = Engine_TitleGame.Active.Input.ModPlayer(0);
 		if (player != 0)
 		{
+			if (person)
+			{
+				Refii.Mods.ModInput.PersonInput(player);
+			}
+
 			Refii.Mods.ModInputSticks.Set(player, state.LeftX, state.LeftY, Engine.GetProcessFrames());
 			uint unclaimed = state.Buttons;
 			Refii.Mods.ModInput.Withhold(player, ref state.Buttons, ref state.LeftTrigger, ref state.RightTrigger);

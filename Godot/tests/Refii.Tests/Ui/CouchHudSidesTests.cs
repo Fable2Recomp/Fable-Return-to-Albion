@@ -57,10 +57,15 @@ public class CouchHudSidesTests
 	}
 
 	[TestCase]
-	public void FableThreeIsLeftAsItIs()
+	public void FableThreeMirrorsMovesEveryWidgetWholeAndDrawsItsMessageOnce()
 	{
-		AssertThat(Fable3HudLayout.Instance.MirrorsSideBySide).IsFalse();
-		AssertThat(Fable3HudLayout.Instance.OnceForTheWindow(Piece("group.QuestBox.TopBox", 0.5f))).IsFalse();
+		AssertThat(Fable3HudLayout.Instance.MirrorsSideBySide).IsTrue();
+		AssertThat(Fable3HudLayout.Instance.KeepsReadingOrder(Piece("group.Dpad.dpad"))).IsTrue();
+		AssertThat(Fable3HudLayout.Instance.KeepsReadingOrder(Piece(Fable3HudLayout.SealsOne))).IsTrue();
+		AssertThat(Engine_HudLayout.Turns("group.Dpad.dpad", Fable3HudLayout.Instance.KeepsReadingOrder(Piece("group.Dpad.dpad")), false)).IsFalse();
+		AssertThat(Fable3HudLayout.Instance.OnceForTheWindow(Piece(Fable3HudLayout.TopBox, 0.5f))).IsTrue();
+		AssertThat(Fable3HudLayout.Instance.OnceForTheWindow(Piece(Fable3HudLayout.Subtitles, 0.5f))).IsTrue();
+		AssertThat(Fable3HudLayout.Instance.OnceForTheWindow(Piece(Fable3HudLayout.Counters, 0.5f))).IsFalse();
 	}
 
 	[TestCase]

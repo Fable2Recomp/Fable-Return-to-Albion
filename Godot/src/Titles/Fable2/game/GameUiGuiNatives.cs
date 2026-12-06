@@ -414,6 +414,10 @@ public partial class GameUi
 			}
 		});
 
+		// A scene's camera on a hero (Player.SetOverrideCameraMode, hooks/camera_override_stated.cpp): a
+		// scripted shot on player one's draws the couch screen as one view (Fable2Title.OneScreen).
+		Refii.Camera.Engine_CutsceneShot.Register(_guiNatives);
+
 		// `DisplayInfoBox` is the odd one: its id is a LITERAL 0, and no string hashes to 0, so
 		// it is unreachable from RemoveDisplayBox by construction. Six seconds, fire and forget.
 		_guiNatives.Register("DisplayInfoBox", call =>

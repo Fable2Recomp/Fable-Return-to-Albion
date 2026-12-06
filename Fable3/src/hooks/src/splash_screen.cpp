@@ -24,15 +24,32 @@
 // so they are stated as that update returns. The layout's two inputs are the guest's own globals:
 // XVIDEO_MODE.fIsWideScreen at 0x8334FB48 (filled by XGetVideoMode at 0x82D7C918) and the
 // back-buffer width at 0x835A78B0 (0x82D7C9B4).
+//
+// START IS GODOT'S. The Startup's input handler TU3 sub_82319AB8 / disc sub_82313128 (S, record) takes a
+// pad record (type +0x2C, button +8, pad +0x28): START accepted on a RELEASE (type 15) of button 5 by
+// that pad — TU3 `S+0x38 == 1`, sub_825343D0(H) and type 15 (0x82319AC4..0x82319B2C), then, unless
+// sub_82398730 (a live multiplayer game, where button 12 quits it, 0x82319B48..0x82319BCC), button 5 ->
+// sub_82319C38(S, pad) (0x82319BD8..0x82319BE4); disc `S+0x38 == 1`, F+0x288 == 2 under F's lock, type 15
+// and button 5 (0x8231317C..0x82313208), the accept inline (pad -> dword_8329ED38 0x82313224, the profile
+// checks, F+0x288 = 3 at 0x823134B8). Both end in the forward sub_823251D8 / sub_8231E2B8(*(S+64)+172,
+// record), which acts on record types 9 and 3 only (0x823251F8 / 0x82325254). `splash-start:<pad>` runs
+// the handler with such a record for that pad, so the handler's own gates decide; the pad's own START
+// release reaches the handler as a release of no button (a copy with +8 = 0xFF): everything else the
+// handler does for it — its forward, its answer — stays the guest's.
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
+#include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "box_answers.h"
 #include "core/payload_bridge.h"
+#include "mod_seam.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_Splash_Update);
@@ -42,6 +59,9 @@ REX_EXTERN(__imp__rex_Splash_GoOn);
 // TU3 only: the START accept (S, pad) its input and its Startup update both call; the disc's is inline
 // in its input, so the disc payload loads without it.
 extern "C" __attribute__((weak)) REX_FUNC(__imp__rex_Splash_Accept);
+
+extern "C" void RefiiXamSigninAskFor(int32_t user);
+extern "C" void RefiiXamPlayerOneUser(uint32_t user);
 
 namespace {
 
@@ -74,6 +94,25 @@ uint32_t SplashOf(const uint8_t* base, uint32_t holder) {
 /// F from the Startup state S.
 uint32_t SplashOfStartup(const uint8_t* base, uint32_t startup) {
   return Plausible(startup) ? SplashOf(base, LoadGuestU32(base, startup + kStartupHolder)) : 0u;
+}
+
+constexpr uint32_t kRecordBytes = 72u;
+constexpr uint32_t kRecordButton = 8u;
+constexpr uint32_t kRecordPad = 0x28u;
+constexpr uint32_t kRecordType = 0x2Cu;
+constexpr uint32_t kTypeReleased = 15u;
+constexpr uint8_t kButtonStart = 5u;
+constexpr uint8_t kNoButton = 0xFFu;
+
+/// The Startup state S the handler was last handed.
+std::atomic<uint32_t> g_startup{0u};
+/// Set while the lever runs the handler.
+thread_local bool t_lever = false;
+std::atomic<uint64_t> g_pad_starts{0u};
+
+void StoreGuestU32(uint8_t* base, uint32_t address, uint32_t value) {
+  value = __builtin_bswap32(value);
+  std::memcpy(base + address, &value, sizeof(value));
 }
 
 std::mutex g_lock;
@@ -127,6 +166,19 @@ REX_EXTERN(rex_Splash_Update) {
   }
 }
 
+/// Runs the START accept for `pad`: the user the game is started for holds the profile's Live sign-in
+/// (xam_user.cpp head note), and the accept's sign-in round (TU3 `bl sub_8236B410` 0x82319C6C / disc
+/// `bl sub_82364B70` 0x82313234, r4 the pad) asks for that user.
+template <typename Call>
+void AcceptFor(uint32_t pad, Call call) {
+  if (pad < 4u) {
+    RefiiXamPlayerOneUser(pad);
+    RefiiXamSigninAskFor(static_cast<int32_t>(pad));
+  }
+  call();
+  RefiiXamSigninAskFor(-1);
+}
+
 /// Runs one of the Startup's calls (S in r3) and posts F+0x288 when it changed across it.
 template <typename Call>
 void PostAcross(PPCContext& ctx, uint8_t* base, Call call) {
@@ -143,18 +195,87 @@ void PostAcross(PPCContext& ctx, uint8_t* base, Call call) {
 }
 
 // (S, event): START accepted (F+0x288 = 3; TU3 through rex_Splash_Accept, the disc inline at disc
-// 0x823134B8), and on TU3 button 12 back to the prompt (`stw r11,0x288(r9)` = 2, 0x82319B88).
+// 0x823134B8), and on TU3 button 12 back to the prompt (`stw r11,0x288(r9)` = 2, 0x82319B88). The pad's
+// START release is handed on as a release of no button (the header).
 REX_EXTERN(rex_Splash_Input) {
+  g_startup.store(ctx.r3.u32);
+  const uint32_t record = ctx.r4.u32;
+  if (!t_lever && Plausible(record) && LoadGuestU32(base, record + kRecordType) == kTypeReleased &&
+      base[record + kRecordButton] == kButtonStart) {
+    PPCContext work = refii::fable3::seam::Frame(ctx);
+    const uint32_t copy = work.r1.u32 + 0x100u;
+    std::memcpy(base + copy, base + record, kRecordBytes);
+    base[copy + kRecordButton] = kNoButton;
+    work.r4.u64 = copy;
+    if (g_pad_starts.fetch_add(1u) == 0u) {
+      REXLOG_INFO("[fable3-splash] the pad's START release reached the Startup's input: handed on as no button "
+                  "(START is Godot's splash-start lever)");
+    }
+    PostAcross(work, base, [&] { __imp__rex_Splash_Input(work, base); });
+    ctx.r3.u64 = work.r3.u64;
+    return;
+  }
+  // The disc accepts inline (pad `lwz r31,0x28(r25)` 0x8231320C, `stw r31,dword_8329ED38` 0x82313224); TU3
+  // through rex_Splash_Accept.
+  if (t_lever && &__imp__rex_Splash_Accept == nullptr) {
+    AcceptFor(LoadGuestU32(base, record + kRecordPad),
+              [&] { PostAcross(ctx, base, [&] { __imp__rex_Splash_Input(ctx, base); }); });
+    return;
+  }
   PostAcross(ctx, base, [&] { __imp__rex_Splash_Input(ctx, base); });
 }
 
+namespace refii::fable3 {
+
+bool AnswerSplashStart(PPCContext& ctx, uint8_t* base, const char* action) {
+  if (base == nullptr || action == nullptr) {
+    return false;
+  }
+  char* end = nullptr;
+  const char* at = action + sizeof(kSplashStartAction) - 1u;
+  const long pad = std::strtol(at, &end, 10);
+  if (end == at || *end != '\0' || pad < 0 || pad > 3) {
+    REXLOG_WARN("[fable3-splash] '{}' is not splash-start:<pad 0..3>; dropped", action);
+    return false;
+  }
+  const uint32_t startup = g_startup.load();
+  const uint32_t splash = SplashOfStartup(base, startup);
+  bool up = false;
+  {
+    std::lock_guard<std::mutex> guard(g_lock);
+    up = splash != 0u && splash == g_last_splash && g_last_closed == 0u;
+  }
+  if (!up) {
+    REXLOG_INFO("[fable3-splash] '{}': no splash stands for the Startup's input; dropped", action);
+    return false;
+  }
+  PPCContext work = refii::fable3::seam::Frame(ctx);
+  const uint32_t record = work.r1.u32 + 0x100u;
+  std::memset(base + record, 0, kRecordBytes);
+  base[record + kRecordButton] = kButtonStart;
+  StoreGuestU32(base, record + kRecordPad, static_cast<uint32_t>(pad));
+  StoreGuestU32(base, record + kRecordType, kTypeReleased);
+  work.r3.u64 = startup;
+  work.r4.u64 = record;
+  const uint32_t before = LoadGuestU32(base, splash + kState);
+  t_lever = true;
+  rex_Splash_Input(work, base);
+  t_lever = false;
+  REXLOG_INFO("[fable3-splash] '{}' run through the Startup's input as pad {}'s START release: state {} -> {}", action,
+              pad, before, LoadGuestU32(base, splash + kState));
+  return true;
+}
+
+}  // namespace refii::fable3
+
 // TU3 sub_82319C38(S, pad): F+0x288 = 3 (`stw r11,0x288(r31)` 0x8231A220), from the input (0x82319BE4)
-// and from the Startup's update (0x82319788), which no input hook sees.
+// and from the Startup's update (0x82319788), which no input hook sees. The pad (`stw r4,dword_832DF7BC`
+// 0x82319C58) is the user the game is started for (AcceptFor).
 REX_EXTERN(rex_Splash_Accept) {
   if (&__imp__rex_Splash_Accept == nullptr) {
     return;
   }
-  PostAcross(ctx, base, [&] { __imp__rex_Splash_Accept(ctx, base); });
+  AcceptFor(ctx.r4.u32, [&] { PostAcross(ctx, base, [&] { __imp__rex_Splash_Accept(ctx, base); }); });
 }
 
 // (H): F+0x288 = 2 under F's lock (0x82534594).

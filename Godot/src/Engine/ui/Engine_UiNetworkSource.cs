@@ -375,7 +375,8 @@ public static class Engine_UiNetworkSource
 		var listed = new HashSet<string>();
 		foreach (NetBridge.Friend friend in FriendList())
 		{
-			if (!friend.Joinable || !listed.Add(friend.PeerId))
+			// A friend hosting the OTHER title is no game of ours to join (their friend row names their game).
+			if (!friend.Joinable || OtherGame(friend) || !listed.Add(friend.PeerId))
 			{
 				continue;
 			}

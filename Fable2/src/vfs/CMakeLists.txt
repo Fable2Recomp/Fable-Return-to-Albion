@@ -92,6 +92,8 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/display_box_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_registry_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/reticule_hooks.cpp
+    # A scene's camera on a hero (Player.SetOverrideCameraMode), stated for the couch screen.
+    ${REFII_VFS_ROOT}/src/hooks/camera_override_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_menu_hooks.cpp
     # The pause minimap's markers and the inline texture stores, stated for Godot.
     ${REFII_VFS_ROOT}/src/hooks/gui_pause_hooks.cpp

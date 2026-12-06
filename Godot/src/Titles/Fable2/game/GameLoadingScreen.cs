@@ -166,8 +166,20 @@ public partial class GameLoadingScreen : Node
 	/// </summary>
 	private Texture2D? _source;
 
-	/// <summary>The last game frame before this screen came up — a fixed-art screen's picture.</summary>
+	/// <summary>The game frame as this screen came up — a fixed-art screen's picture.</summary>
 	private Texture2D? _frameAtOpen;
+
+	/// <summary>
+	/// The fixed art's picture is taken at the end of this frame (<see cref="StillDrawn"/>), with this layer and the UI
+	/// out of it: the guest's Yes on the save question closes the box and the pause book before its save makes the
+	/// screen (sub_826A7738: `bl sub_8236FEC8` 0x826A7788, `bl lhGuiManager_ExitScreen` 0x826A7810, the save `bl
+	/// sub_82445398` 0x826A7854; disc sub_82413988: 0x824139D8, 0x82413A60, `bl sub_824E8990` 0x82413AA4), so its own
+	/// picture (`Screenshot.tex`, rendered from the game frame) holds neither.
+	/// </summary>
+	public bool TakingStill { get; private set; }
+
+	/// <summary>Counts the stills asked for, so a frame-end callback for a screen already gone takes nothing.</summary>
+	private int _still;
 
 	/// <summary>Opaque black behind the art, so fitting it whole shows nothing through.</summary>
 	private ColorRect? _backdrop;
@@ -186,7 +198,7 @@ public partial class GameLoadingScreen : Node
 	public bool IsShowing
 	{
 		get => _isShowing;
-		private set => _isShowing = Showing = value;
+		private set => _isShowing = Showing = Refii.Ui.Engine_UiLoadingScreen.Up = value;
 	}
 
 	private bool _isShowing;
@@ -194,7 +206,7 @@ public partial class GameLoadingScreen : Node
 	/// <summary>The same, for a caller without this node (there is one loading screen).</summary>
 	public static bool Showing { get; private set; }
 
-	public override void _ExitTree() => Showing = false;
+	public override void _ExitTree() => Showing = Refii.Ui.Engine_UiLoadingScreen.Up = false;
 
 	/// <summary>
 	/// True while the screen up is a level load's: the painted sheet, or our cover over a world
@@ -329,7 +341,11 @@ public partial class GameLoadingScreen : Node
 			// Skipping `GetViewport().GetTexture().GetImage()` during level loads avoids a ~480 ms
 			// synchronous GPU pipeline flush/readback on the main thread.
 			_frameAtOpen?.Dispose();
-			_frameAtOpen = ShouldCaptureFrameAtOpen(_layout) ? CaptureFrame() : null;
+			_frameAtOpen = null;
+			if (ShouldCaptureFrameAtOpen(_layout))
+			{
+				TakeStill();
+			}
 
 			// RESOLVED ONCE PER NAME, MEASURED EVERY FRAME. The lookup is the expensive half
 			// and the name changes a handful of times a session; the SIZE is the half that moves
@@ -443,23 +459,22 @@ public partial class GameLoadingScreen : Node
 	/// This replaced an independent <c>sx = W/1280</c>, <c>sy = H/720</c>. Those agree with this
 	/// at 16:9 and STRETCH at every other aspect, which the original never does.
 	/// </summary>
-	internal static (float Scale, Vector2 Offset) CanvasToWindow(Vector2 viewport)
-	{
-		float scale = Mathf.Max(viewport.X / CanvasWidth, viewport.Y / CanvasHeight);
-		return (scale, new Vector2(
-			(viewport.X - CanvasWidth * scale) * 0.5f,
-			(viewport.Y - CanvasHeight * scale) * 0.5f));
-	}
+	internal static (float Scale, Vector2 Offset) CanvasToWindow(Vector2 viewport) =>
+		Refii.Ui.Engine_UiLoadingArt.Cover(viewport);
 
 	/// <summary>
 	/// The canvas fitted by HEIGHT and centred: identical to <see cref="CanvasToWindow"/> up to
 	/// 16:9, and uncropped vertically beyond it.
 	/// </summary>
-	internal static (float Scale, Vector2 Offset) FurnitureToWindow(Vector2 viewport)
-	{
-		float scale = viewport.Y / CanvasHeight;
-		return (scale, new Vector2((viewport.X - CanvasWidth * scale) * 0.5f, 0f));
-	}
+	internal static (float Scale, Vector2 Offset) FurnitureToWindow(Vector2 viewport) =>
+		Refii.Ui.Engine_UiLoadingArt.Furniture(viewport);
+
+	/// <summary>The two-piece packing (`unk_833197AC`..`unk_833197EC`) for the shared fold.</summary>
+	internal static readonly Refii.Ui.Engine_UiLoadingArt.Fold Fold = new(
+		new Rect2(0f, 0f, SplitX, CanvasHeight),
+		new Rect2(0f, 0f, MainU, MainV),
+		new Rect2(SplitX, 0f, CanvasWidth - SplitX, CanvasHeight),
+		new Rect2(0f, StripVMin, StripU, StripVMax - StripVMin));
 
 	private sealed partial class LoadingFurniture : Control
 	{
@@ -699,30 +714,9 @@ public partial class GameLoadingScreen : Node
 				return;
 			}
 
-			// `unk_833197AC` = (0, 0, 1000, 720) ← u 0..0.9765625, v 0..0.703125, upright.
-			DrawTextureRectRegion(art,
-				new Rect2(offset, new Vector2(SplitX * scale, CanvasHeight * scale)),
-				new Rect2(0f, 0f, MainU * width, MainV * height));
-
-			// `unk_833197DC` = (1000, 0, 1280, 720), stored ROTATED.
-			//
-			// Its four shipped UV pairs put u 0 along the destination's BOTTOM edge and u max
-			// along its top, while v runs left to right — so screen X samples V, screen Y samples
-			// U, and U increases UPWARD. Rotating the drawing transform by -90 about the
-			// destination's bottom-left corner is that mapping: it sends local (x, y) to (y, -x),
-			// which puts local +X up the screen and local +Y across it.
-			DrawSetTransform(
-				offset + new Vector2(SplitX * scale, CanvasHeight * scale),
-				-Mathf.Pi / 2f, Vector2.One);
-
-			DrawTextureRectRegion(art,
-				// In the block's own orientation: 720 along local X, 280 along local Y. The
-				// rotation is what maps those onto the screen's Y and X.
-				new Rect2(0f, 0f, CanvasHeight * scale, (CanvasWidth - SplitX) * scale),
-				new Rect2(0f, StripVMin * height, StripU * width,
-					(StripVMax - StripVMin) * height));
-
-			DrawSetTransform(Vector2.Zero, 0f, Vector2.One);
+			// Main quad `unk_833197AC` upright, strip `unk_833197DC` stored on its side (u rising up the
+			// screen): the shared fold, its regions taken from the sheet's size on this frame.
+			Refii.Ui.Engine_UiLoadingArt.DrawFold(this, art, Fold, scale, offset);
 		}
 
 		/// <summary>
@@ -778,31 +772,8 @@ public partial class GameLoadingScreen : Node
 				return;
 			}
 
-			Vector2 viewport = GetViewportRect().Size;
-			float size = VignetteSize * scale;
-			var whole = new Rect2(0f, 0f, corner.GetWidth(), corner.GetHeight());
-
-			// (destination, flip-x, flip-y) per corner.
-			(Vector2 At, bool FlipX, bool FlipY)[] corners =
-			{
-				(Vector2.Zero, false, false),
-				(new Vector2(viewport.X - size, 0f), true, false),
-				(new Vector2(0f, viewport.Y - size), false, true),
-				(new Vector2(viewport.X - size, viewport.Y - size), true, true),
-			};
-
-			foreach ((Vector2 at, bool flipX, bool flipY) in corners)
-			{
-				// Godot mirrors a region by giving its rect a negative extent, which keeps this
-				// to one call per corner rather than four transformed draws.
-				var source = new Rect2(
-					flipX ? whole.Size.X : 0f,
-					flipY ? whole.Size.Y : 0f,
-					flipX ? -whole.Size.X : whole.Size.X,
-					flipY ? -whole.Size.Y : whole.Size.Y);
-
-				DrawTextureRectRegion(corner, new Rect2(at, new Vector2(size, size)), source);
-			}
+			// One corner sheet mirrored into all four window corners.
+			Refii.Ui.Engine_UiLoadingArt.DrawVignette(this, corner, GetViewportRect().Size, VignetteSize * scale);
 		}
 
 		/// <summary>
@@ -1006,6 +977,16 @@ public partial class GameLoadingScreen : Node
 		_source = null;
 		_frameAtOpen?.Dispose();
 		_frameAtOpen = null;
+		if (TakingStill)
+		{
+			++_still;
+			TakingStill = false;
+			if (_layer is not null)
+			{
+				_layer.Visible = true;
+			}
+		}
+
 		_held.Clear();
 		Report(why);
 	}
@@ -1034,8 +1015,8 @@ public partial class GameLoadingScreen : Node
 	/// `Art\GUI\Persistant\Screenshot.tex` (`dword_8349AA04`, hashed at 0x8325A478), a texture
 	/// the guest renders from the game frame (`sub_82677468`); only a level load draws the
 	/// `screen+272` sheet. Drawing that sheet for a save put a folded region map behind
-	/// "Saving content". Godot owns the frame, so the fixed art is our own last frame, taken
-	/// when the screen first appears.
+	/// "Saving content". Godot owns the frame, so the fixed art is our own frame, taken as the
+	/// screen first appears with no UI in it (<see cref="TakingStill"/>).
 	/// </summary>
 	private Texture2D? PickSource(string guestName, Fable2Bridge.LoadingLayout? layout)
 	{
@@ -1050,6 +1031,35 @@ public partial class GameLoadingScreen : Node
 		}
 
 		return Resolve(guestName);
+	}
+
+	/// <summary>Hides this layer for the rest of the frame and takes the picture once it is drawn.</summary>
+	private async void TakeStill()
+	{
+		int still = ++_still;
+		TakingStill = true;
+		if (_layer is not null)
+		{
+			_layer.Visible = false;
+		}
+
+		await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+		if (still == _still && TakingStill)
+		{
+			StillDrawn();
+		}
+	}
+
+	/// <summary>The frame just drawn, without this layer or the UI, becomes the fixed art's picture.</summary>
+	private void StillDrawn()
+	{
+		TakingStill = false;
+		_frameAtOpen = CaptureFrame();
+		_source = PickSource(_loaded, _layout);
+		if (_layer is not null)
+		{
+			_layer.Visible = true;
+		}
 	}
 
 	private Texture2D? CaptureFrame()

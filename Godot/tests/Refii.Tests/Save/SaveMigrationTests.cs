@@ -262,16 +262,16 @@ public class SaveMigrationTests
 				Save(Path.Combine(own, "E00AFA3420120108", "4D5307F1"), $"Hero{i:000}", "save " + i, t0.AddDays(i));
 			}
 
-			for (int i = 0; i < 7; i++)
+			for (int i = 0; i < 12; i++)
 			{
-				Save(Path.Combine(own, "E0AB489F20120108", "4D5308D6"), "Hero00" + i, "f3 " + i, t0.AddDays(i));
+				Save(Path.Combine(own, "E0AB489F20120108", "4D5308D6"), $"Hero{i:000}", "f3 " + i, t0.AddDays(i));
 			}
 
 			string saves = Path.Combine(root, "saves");
 			Engine_SaveMigration.Report report = Engine_SaveMigration.Run(saves, new[] { Own(own, "own", Fable2) }, Now);
 			AssertThat(report.Saves[Fable2].Slotted).IsEqual(10);
 			AssertThat(report.Saves[Fable2].Older).IsEqual(2);
-			AssertThat(report.Saves[Fable3].Slotted).IsEqual(5);
+			AssertThat(report.Saves[Fable3].Slotted).IsEqual(10);
 			AssertThat(report.Saves[Fable3].Older).IsEqual(2);
 
 			string profile = Engine_SaveProfiles.ActiveDirectory(saves);

@@ -23,8 +23,9 @@ public static class Fable3UiStatements
 
 	/// <summary>
 	/// THE TOPBOX QUEUE, by channel, in post order: a post pushes onto its channel
-	/// (`*(M+76)[channel]`), a removal erases the id wherever it is (sub_824B5680), a clear empties
-	/// every channel (sub_824B68D0). The message up is the back of the first non-empty channel
+	/// (`*(M+76)[channel]`), a removal erases the id wherever it is (sub_824B5680), a timed message
+	/// that ran out leaves alone (the countdown's free, TU3 sub_824D0200 / disc sub_824B5410), a clear
+	/// empties every channel (sub_824B68D0). The message up is the back of the first non-empty channel
 	/// (sub_82194270).
 	/// </summary>
 	public sealed class TopBoxQueue
@@ -46,6 +47,26 @@ public static class Fable3UiStatements
 			foreach (List<TopBoxMessage> channel in _channels.Values)
 			{
 				channel.RemoveAll(message => message.Id == id);
+			}
+		}
+
+		/// <summary>
+		/// The first message with this id and main tag, walking the channels in ascending order and
+		/// each from the back, as the countdown does (TU3 sub_82272338 → sub_82272408): exactly one,
+		/// since a channel refuses a second record with the same main tag (TU3 0x824D0F08..0x824D0F1C).
+		/// </summary>
+		public void Expire(uint id, uint mainTag)
+		{
+			foreach (List<TopBoxMessage> channel in _channels.Values)
+			{
+				for (int at = channel.Count - 1; at >= 0; --at)
+				{
+					if (channel[at].Id == id && channel[at].MainTag == mainTag)
+					{
+						channel.RemoveAt(at);
+						return;
+					}
+				}
 			}
 		}
 
@@ -182,6 +203,9 @@ public static class Fable3UiStatements
 		void Add(string name, System.Action<Engine_UiModel.GuiNativeCall> handler) => routes[name] = handler;
 
 		Add("@Hud.Root", call => Fable3Elements.StateHudRoot((int)call.Argument(0).Number, call.Argument(1).Text));
+		Add("@Player.Pad", call => Said(
+			() => Fable3ActingPlayer.StatePad((int)call.Argument(0).Number, (int)call.Argument(1).Number),
+			$"player {(int)call.Argument(0).Number} plays on guest pad {(int)call.Argument(1).Number}"));
 		Add("@GameMode.Ui", call =>
 		{
 			if (Fable3PointerStatements.StateUiMode(call.Argument(0).Boolean))
@@ -198,6 +222,15 @@ public static class Fable3UiStatements
 		});
 		Add("@Box.Hold", call =>
 		{
+			if (call.Argument(1).Boolean)
+			{
+				Fable3OptionsState.Shown(Fable3Elements.Parse(call.Argument(0).Text));
+			}
+			else
+			{
+				Fable3OptionsState.Hidden(Fable3Elements.Parse(call.Argument(0).Text));
+			}
+
 			if (Fable3PointerStatements.StateBoxHold(Fable3Elements.Parse(call.Argument(0).Text), call.Argument(1).Boolean))
 			{
 				Said(null, $"box {call.Argument(0).Text} " + (call.Argument(1).Boolean ? "holds the heroes" : "let the heroes go"));
@@ -228,6 +261,8 @@ public static class Fable3UiStatements
 		Add("@Hud.Text", call => Fable3HudRegistry.StateText(Fable3Elements.Parse(call.Argument(0).Text), call.Argument(1).Text));
 		Add("@TopBox.Post", call => TopBoxPost(ParseMessage(call)));
 		Add("@TopBox.Remove", call => TopBoxRemove(Fable3Elements.Parse(call.Argument(0).Text)));
+		Add("@TopBox.Expire", call => TopBoxExpire(Fable3Elements.Parse(call.Argument(0).Text),
+			Fable3Elements.Parse(call.Argument(1).Text)));
 		Add("@TopBox.Clear", _ => TopBoxClear());
 		Add("@TopBox.Answer", call => Said(() => TopBoxAnswer = (int)call.Argument(0).Number,
 			$"TopBox answered {(int)call.Argument(0).Number}"));
@@ -444,6 +479,12 @@ public static class Fable3UiStatements
 	{
 		TopBox.Remove(id);
 		ReportTopBox("removed " + id.ToString("X8", CultureInfo.InvariantCulture));
+	}
+
+	public static void TopBoxExpire(uint id, uint mainTag)
+	{
+		TopBox.Expire(id, mainTag);
+		ReportTopBox("expired " + id.ToString("X8", CultureInfo.InvariantCulture));
 	}
 
 	public static void TopBoxClear()

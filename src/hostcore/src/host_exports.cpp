@@ -104,7 +104,7 @@ using namespace refii::hostcore;
 extern "C" {
 /// ABI version. Bump on any breaking change so a stale library is detected rather than
 /// crashing the editor. Full version changelog lives in docs/host_abi_history.md.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 283; }
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 284; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii_bridge_static_world_set_owned_records(record_hashes, count);
@@ -488,7 +488,8 @@ REFII_HOST_ABI_EXPORT int RefiiHostAnswerSystemMessageBox(uint32_t id, int32_t b
 
 /// The save choice a joining player's hero waits on (the guest's join, achievement/hero_save_choice.h),
 /// fields split by 0x1F: id, user, the profile's save count, the choice count, each save's name in the
-/// guest's own order of preference. The record's length; 0 when none waits. Copied when it fits.
+/// guest's own order of preference, then each save's summary ("" for none). The record's length; 0 when
+/// none waits. Copied when it fits.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroSaveChoice(char* out, uint32_t capacity) {
     return RefiiHeroSaveChoiceFront(out, capacity);
 }

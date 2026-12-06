@@ -250,15 +250,17 @@ public static class Engine_UiModBoxes
 			return false;
 		}
 
-		string body = Engine_UiModRequest.Body(Refii.Mods.ModText.Game(title), Refii.Mods.ModText.Game(text));
+		// Raised with its title and text apart: the host box's body is still the two joined (Engine_UiHostBoxes.Joined).
+		string heading = Refii.Mods.ModText.Game(title);
+		string said = Refii.Mods.ModText.Game(text);
 		if (question)
 		{
-			Engine_UiHostBoxes.Ask(body, Answered,
-				accept is null ? null : Refii.Mods.ModText.Game(accept), cancel is null ? null : Refii.Mods.ModText.Game(cancel));
+			Engine_UiHostBoxes.AskHeaded(heading, said, Answered,
+				accept is null ? null : Refii.Mods.ModText.Game(accept), cancel is null ? null : Refii.Mods.ModText.Game(cancel), null, string.Empty);
 		}
 		else
 		{
-			Engine_UiHostBoxes.Tell(body, Answered);
+			Engine_UiHostBoxes.TellHeaded(heading, said, Answered);
 		}
 
 		return true;

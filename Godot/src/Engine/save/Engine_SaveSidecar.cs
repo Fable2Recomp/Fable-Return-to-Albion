@@ -18,7 +18,7 @@ namespace Refii.Save;
 /// {
 ///   "schema": "refii-save/1",
 ///   "refii": { "build": "…", "written": "…", "player_state": ["refii_player.txt", "refii_blob_*.bin"],
-///              "character": { "id": "…", "name": "…", "achievements": [id…] } },
+///              "character": { "id": "…", "name": "…", "achievements": [id…] }, "partner_save": true },
 ///   "mods":  { "api": 2, "digest": "…", "failquestsave_digest": "…",
 ///              "set":  [ { "name", "title", "version", "sha256", "order", "native", "session",
 ///                          "records": ["0x…"], "keys": ["name."] } ],
@@ -34,6 +34,11 @@ namespace Refii.Save;
 ///   or drop. A refii save without mods has only this layer. `character` is the hero the save holds
 ///   (Refii's own id: the guest's SaveUID changes at every write) and that hero's achievements as they
 ///   were at the write, so a moved or copied save carries them (Engine_AchievementCharacters).
+///   `partner_save` (only when true): the save was last written with the couch partner's hero — player two
+///   on the machine that plays both players (the native `partner=1` of the save-written post). On the 360
+///   that save is the partner profile's content; the content listing of player one's own continue leaves
+///   it out (rexglue shadow content_manager.cpp, RefiiContentListingOmitPartnerSaves). Player one's next
+///   write of the save drops it.
 /// - `mods` — "if modded": the stamp (the mod set the save was last written under, with each
 ///   mod's added GDB records and its save-key prefixes) and the records held out of the game's files:
 ///   every mod's, at every save (a save holds no mod record; the load puts an enabled mod's back), and
@@ -64,7 +69,12 @@ public sealed class SaveSidecar
 		public string Written = string.Empty;
 		public List<string> PlayerState = new(PlayerStateFiles);
 		public CharacterLayer? Character;
+		/// <summary>Last written with the couch partner's hero (the format note above).</summary>
+		public bool PartnerSave;
 	}
+
+	/// <summary>The JSON name of <see cref="RefiiLayer.PartnerSave"/>; the content listing looks for it as written.</summary>
+	public const string PartnerSaveKey = "partner_save";
 
 	/// <summary>The hero a save holds: its id, a name for it, and its unlocked achievements.</summary>
 	public sealed class CharacterLayer
@@ -211,6 +221,11 @@ public sealed class SaveSidecar
 					w.WriteEndObject();
 				}
 
+				if (refii.PartnerSave)
+				{
+					w.WriteBoolean(PartnerSaveKey, true);
+				}
+
 				w.WriteEndObject();
 			}
 
@@ -296,7 +311,12 @@ public sealed class SaveSidecar
 		// The schema's major is the file's; a later one is still read for the layers known here.
 		if (root.TryGetProperty("refii", out JsonElement refii) && refii.ValueKind == JsonValueKind.Object)
 		{
-			var layer = new RefiiLayer { Build = Str(refii, "build"), Written = Str(refii, "written") };
+			var layer = new RefiiLayer
+			{
+				Build = Str(refii, "build"),
+				Written = Str(refii, "written"),
+				PartnerSave = refii.TryGetProperty(PartnerSaveKey, out JsonElement partner) && partner.ValueKind == JsonValueKind.True,
+			};
 			if (refii.TryGetProperty("player_state", out JsonElement files) && files.ValueKind == JsonValueKind.Array)
 			{
 				layer.PlayerState.Clear();

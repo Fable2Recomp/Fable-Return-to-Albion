@@ -42,6 +42,24 @@ public static class Engine_UiHostBoxes
 	/// <summary>The notice up, or null.</summary>
 	public static string? Notice { get; private set; }
 
+	/// <summary>
+	/// A box's words as its raiser stated them: its <paramref name="Title"/> (empty for none) and its
+	/// <paramref name="Text"/>. <see cref="Question"/> and <see cref="Notice"/> are the two joined
+	/// (<see cref="Joined"/>); a title that draws its box's title apart reads them here.
+	/// </summary>
+	public readonly record struct Said(string Title, string Text);
+
+	/// <summary>The question up's title and text, apart; empty when none is up.</summary>
+	public static Said QuestionSaid { get; private set; } = new(string.Empty, string.Empty);
+
+	/// <summary>The notice up's title and text, apart; empty when none is up.</summary>
+	public static Said NoticeSaid { get; private set; } = new(string.Empty, string.Empty);
+
+	private static readonly Said Unsaid = new(string.Empty, string.Empty);
+
+	/// <summary>A box's one body: the title above the text, a blank line between; either alone stands alone.</summary>
+	public static string Joined(string title, string text) => Engine_UiModRequest.Body(title, text);
+
 	private static Action<int>? _onQuestion;
 	private static Action<int>? _onNotice;
 
@@ -50,9 +68,9 @@ public static class Engine_UiHostBoxes
 
 	private readonly record struct PendingQuestion(
 		string Body, string? Title, Action<int>? Answered, string? Accept, string? Cancel, string Key,
-		string? Third = null);
+		string? Third = null, Said? Parts = null);
 
-	private readonly record struct PendingNotice(string Body, Action<int>? Dismissed);
+	private readonly record struct PendingNotice(string Body, Action<int>? Dismissed, Said? Parts = null);
 
 	private static readonly System.Collections.Generic.List<PendingQuestion> _questions = new();
 
@@ -61,6 +79,7 @@ public static class Engine_UiHostBoxes
 	private static void Show(PendingQuestion next)
 	{
 		Question = next.Body;
+		QuestionSaid = next.Parts ?? new Said(string.Empty, next.Body);
 		PageTitle = next.Title;
 		AcceptCaption = next.Accept;
 		CancelCaption = next.Cancel;
@@ -73,6 +92,7 @@ public static class Engine_UiHostBoxes
 	private static void Show(PendingNotice next)
 	{
 		Notice = next.Body;
+		NoticeSaid = next.Parts ?? new Said(string.Empty, next.Body);
 		_onNotice = next.Dismissed;
 		Godot.GD.Print($"[host-box] told: {next.Body}");
 	}
@@ -128,6 +148,15 @@ public static class Engine_UiHostBoxes
 	}
 
 	/// <summary>
+	/// Asks <paramref name="text"/> under its <paramref name="title"/>, with the captions given (null keeps
+	/// the box's own; <paramref name="third"/> null for a question of two answers): <see cref="Question"/>
+	/// is the two joined, <see cref="QuestionSaid"/> the two apart. Otherwise as <see cref="Ask(string, Action{int}?, string?, string?, string)"/>.
+	/// </summary>
+	public static void AskHeaded(string title, string text, Action<int>? answered, string? accept, string? cancel, string? third,
+		string key) =>
+		Ask(new PendingQuestion(Joined(title, text), null, answered, accept, cancel, key, third, new Said(title, text)));
+
+	/// <summary>
 	/// Asks <paramref name="body"/> on a PAGE: <paramref name="title"/> as the page's heading and
 	/// the body in its scroll region, Continue (A, <paramref name="onYes"/>) and Back (B,
 	/// <paramref name="onNo"/>) as the rows beside it. For a body whose length is not ours to
@@ -164,6 +193,7 @@ public static class Engine_UiHostBoxes
 		}
 
 		Question = null;
+		QuestionSaid = Unsaid;
 		PageTitle = null;
 		AcceptCaption = null;
 		CancelCaption = null;
@@ -199,8 +229,20 @@ public static class Engine_UiHostBoxes
 	/// Shows <paramref name="body"/> until it is dismissed; <paramref name="dismissed"/> gets 0 on
 	/// the dismiss. Told under a notice already up, it waits its turn.
 	/// </summary>
-	public static void Tell(string body, Action<int>? dismissed)
+	public static void Tell(string body, Action<int>? dismissed) => Tell(new PendingNotice(body, dismissed));
+
+	/// <summary>
+	/// Shows <paramref name="text"/> under its <paramref name="title"/> until it is dismissed:
+	/// <see cref="Notice"/> is the two joined, <see cref="NoticeSaid"/> the two apart. Otherwise as
+	/// <see cref="Tell(string, Action{int}?)"/>.
+	/// </summary>
+	public static void TellHeaded(string title, string text, Action<int>? dismissed) =>
+		Tell(new PendingNotice(Joined(title, text), dismissed, new Said(title, text)));
+
+	private static void Tell(PendingNotice notice)
 	{
+		string body = notice.Body;
+		Action<int>? dismissed = notice.Dismissed;
 		if (!Refii.Core.Engine_TitleGame.Active.PresentsHostBoxes)
 		{
 			Engine_UiNotices.Post(0u, Engine_UiModBoxes.Resolve(0), string.Empty, body, 0f, done: _ => dismissed?.Invoke(0));
@@ -209,12 +251,12 @@ public static class Engine_UiHostBoxes
 
 		if (Notice is not null)
 		{
-			_notices.Add(new PendingNotice(body, dismissed));
+			_notices.Add(notice);
 			Godot.GD.Print($"[host-box] queued behind the notice up: {body}");
 			return;
 		}
 
-		Show(new PendingNotice(body, dismissed));
+		Show(notice);
 	}
 
 	/// <summary>The question's answer: A (<paramref name="yes"/>) or B. Closes it either way.</summary>
@@ -233,6 +275,7 @@ public static class Engine_UiHostBoxes
 
 		Action<int>? answered = _onQuestion;
 		Question = null;
+		QuestionSaid = Unsaid;
 		PageTitle = null;
 		AcceptCaption = null;
 		CancelCaption = null;
@@ -247,6 +290,7 @@ public static class Engine_UiHostBoxes
 	{
 		Action<int>? dismissed = _onNotice;
 		Notice = null;
+		NoticeSaid = Unsaid;
 		_onNotice = null;
 		dismissed?.Invoke(0);
 		Next();

@@ -17,8 +17,11 @@ using Refii.Ui;
 /// A join is an ASK the host's player answers (their yes is an invite this node accepts by itself); an accepted
 /// invitation arms the node's accept, which the title's own XN_LIVE_INVITE_ACCEPTED
 /// handler joins from (TU3 sub_82364BF8 / disc sub_8235EA70) — leaving its own world first when it is in one,
-/// as on the console; the row's description is the title's warning for that. An invitation that arrives is
-/// told once, so the player knows to look here. The asking player's pad drives the page; B leaves.
+/// as on the console, after the title's own Yes/No warning (`XamShowMessageBoxUI` with
+/// GUI_JOIN_DESTRUCTIVE_ACTION_*, TU3 sub_8236BEC8 / disc sub_823655E0, drawn by <see cref="Engine_UiSystemBoxes"/>).
+/// A row's description is the book's page for it. What A came to is told in a box under the page's title. An
+/// invitation that arrives is told once, so the player knows to look here. The asking player's pad drives the
+/// page; B leaves.
 /// </summary>
 public partial class Fable3PlayerPages : Fable3HostSurface
 {
@@ -97,9 +100,8 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 		{
 			NetBridge.Act? act = Engine_UiPlayerPages.ActOf(_page, row.Name, row.Ghosted);
 			anyActs |= act is not null;
-			string description = Engine_UiPlayerPages.Joins(act)
-				? GameWord("GUI_JOIN_DESTRUCTIVE_ACTION_QUERY", "REFII_F3_CARD_JOIN_WARNING")
-				: Engine_UiNetworkSource.Detail(row.Name);
+			string description = Engine_UiNetworkSource.OtherGameLine(Engine_UiPlayerPages.PeerOf(row.Name))
+				?? Engine_UiNetworkSource.Detail(Engine_UiPlayerPages.DescribedBy(act, row.Name));
 			rows.Add(new Fable3ScreenPage.Row(row.Name, row.Label, act is null, description));
 		}
 
@@ -110,13 +112,7 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 		}
 
 		prompts.Add(new Fable3ScreenPage.Prompt("B", Engine_OwnWords.Say("REFII_BACK")));
-		string title = Engine_OwnWords.Say(_page switch
-		{
-			NetBridge.PlayerPageKind.Sessions => "REFII_F3_JOIN_PARTY",
-			NetBridge.PlayerPageKind.Party => "REFII_F3_INVITE_PARTY",
-			_ => "REFII_MP_FRIENDS",
-		});
-		return new Fable3ScreenPage(title, rows, Cursor,
+		return new Fable3ScreenPage(TitleOf(_page), rows, Cursor,
 			Cursor >= 0 && Cursor < rows.Count ? rows[Cursor].Description : string.Empty, prompts, true);
 	}
 
@@ -136,12 +132,13 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 
 		string peer = Engine_UiPlayerPages.PeerOf(picked.Name);
 		string name = Engine_UiNetworkSource.Named(peer);
+		string title = TitleOf(_page);
 		_page = NetBridge.PlayerPageKind.None;
 		// NEVER INTO THE OTHER TITLE: the friend's own game is named and nothing is sent.
 		if (Engine_UiNetworkSource.OtherGameLine(peer) is { } otherGame)
 		{
 			GD.Print($"[fable3-player-pages] {act} {name} ({peer}): refused, they play the other title; nothing sent");
-			Engine_UiHostBoxes.Tell(otherGame);
+			Engine_UiHostBoxes.TellHeaded(title, otherGame, null);
 			return;
 		}
 
@@ -167,11 +164,19 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 		if (key == "REFII_MP_ASK_WAITING")
 		{
 			_askedPeer = peer;
-			_askedSaid = said;
+			_askedSaid = Engine_UiHostBoxes.Joined(title, said);
 		}
 
-		Engine_UiHostBoxes.Tell(said);
+		Engine_UiHostBoxes.TellHeaded(title, said, null);
 	}
+
+	/// <summary>The page's title: the box an answer on it is told in carries it too.</summary>
+	private static string TitleOf(NetBridge.PlayerPageKind page) => Engine_OwnWords.Say(page switch
+	{
+		NetBridge.PlayerPageKind.Sessions => "REFII_F3_JOIN_PARTY",
+		NetBridge.PlayerPageKind.Party => "REFII_F3_INVITE_PARTY",
+		_ => "REFII_MP_FRIENDS",
+	});
 
 	/// <summary>The "request sent, waiting" notice leaves once the host has answered (the join or the declined toast follows).</summary>
 	private void WithdrawAnsweredAsk()
@@ -218,12 +223,5 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 
 		// An invitation that left (declined, withdrawn) is told again when the same host sends it anew.
 		_toldInvites.IntersectWith(standing);
-	}
-
-	/// <summary>Fable 3's own line for <paramref name="key"/> when its text has one, else ours.</summary>
-	private static string GameWord(string key, string own)
-	{
-		string text = Engine_UiGuiText.Resolve(key, Engine_BabelBookWatcher.Current);
-		return text != key && text.Length != 0 ? text : Engine_OwnWords.Say(own);
 	}
 }

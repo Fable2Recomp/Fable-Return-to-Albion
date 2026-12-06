@@ -478,7 +478,7 @@ public partial class GameDebugServer : Node
 						"objects", "perf", "exports", "cvars", "cvar-set", "vfs", "sockets",
 						"menu", "action", "call", "lua", "call-result", "poke", "heap", "heapcensus",
 						"probe", "guestlog", "mark", "uirecord", "metrics", "input-record", "input-replay",
-						"wait", "log", "shot", "flicker", "press", "key", "mouse", "input", "pads", "gdb", "achievements",
+						"wait", "log", "shot", "flicker", "press", "hold", "key", "mouse", "input", "pads", "gdb", "achievements",
 						"gpuprofile", "capture", "hang", "worldicons",
 					},
 				};

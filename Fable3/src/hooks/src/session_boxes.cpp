@@ -44,6 +44,12 @@
 //     Levers: `choose:<1..3>` (stores `+52`, then 74; a refused answer puts `+52` back), `close` (75),
 //     `move:<1..3>` (Godot's cursor: after the handler's own test — shown, and the entity's pad when it
 //     lives and has component 37, 0x829BF5EC..0x829BF764 — `+52` stored and the mover's cue played).
+//   - The join mode's setter sub_82431AB0 / sub_82413D78 (comp37, mode), WRAPPED: the ONE call that states
+//     the player's Join Options (0 Open to Everyone, 1 Invite Only, 2 Off): `stw r4,0x6C(r3)` 0x82431AC8 /
+//     0x82413D90, the presence flags (mode == 0) and XboxLive.SetSessionJoinable(mode != 2) (0x82431B14 /
+//     0x82413DE0). Called by the apply above, by CECPlayer_vf11 on every save load (0x8243D47C / 0x8241F464)
+//     and CECPlayer_vf15 (0x8243B1AC / 0x8241D1D4); a new game never calls it (the CECPlayer ctor stores 1,
+//     0x8242D180 / 0x8240F9C0). The guest's body runs first; then `@Net.JoinMode(mode)` with its r4.
 //
 // THE FRIENDS CHANNEL (box name "FriendsChannel"; vtable 0x820C6BE0 / 0x820C3640; no class name in
 // the PC build's RTTI — its .bgf name is in that build's presentation table, the class is not: +4 Show
@@ -112,6 +118,7 @@
 REX_EXTERN(__imp__rex_JoinOptionsBox_HandleInput);
 REX_EXTERN(__imp__rex_FriendsChannelBox_HandleInput);
 REX_EXTERN(__imp__rex_PartnersBox_HandleInput);
+REX_EXTERN(__imp__rex_JoinMode_Set);
 REX_EXTERN(rex_JoinOptionsBox_HandleInput);
 REX_EXTERN(rex_FriendsChannelBox_HandleInput);
 REX_EXTERN(rex_PartnersBox_HandleInput);
@@ -327,6 +334,17 @@ REX_EXTERN(rex_JoinOptionsBox_HandleInput) {
   static std::atomic<bool> said{false};
   Said(said, "join / visibility options: its pad is Godot's (rex_JoinOptionsBox_HandleInput gated)");
   GateOwnedInput(ctx, base, __imp__rex_JoinOptionsBox_HandleInput);
+}
+
+/// The join mode's setter (comp37, mode): the guest's own body, then the mode it was called with, stated.
+REX_EXTERN(rex_JoinMode_Set) {
+  static std::atomic<uint32_t> last{~0u};
+  const uint32_t mode = ctx.r4.u32;
+  __imp__rex_JoinMode_Set(ctx, base);
+  Statement("@Net.JoinMode").Add(Number(static_cast<float>(mode))).Post();
+  if (last.exchange(mode) != mode) {
+    REXLOG_INFO("[fable3-boxes] join mode stated: {}", mode);
+  }
 }
 
 REX_EXTERN(rex_FriendsChannelBox_HandleInput) {

@@ -9,6 +9,9 @@ namespace Refii.Game;
 /// </summary>
 public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 {
+	/// <summary>The toast's depth on this canvas; the toast itself spans this and one unit nearer (its text).</summary>
+	public const float ToastDepth = 0f;
+
 	private Engine_AchievementToast _toast = null!;
 	private readonly Engine_UiViewportIdle _idle = new();
 	private Node3D _mount = null!;
@@ -23,7 +26,7 @@ public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 	protected override void Build()
 	{
 		_toast = new Engine_AchievementToast { Name = "AchievementToast", Theme = Theme };
-		_mount = new Node3D { Name = "ToastMount", Position = new Vector3(0f, 0f, 9000f) };
+		_mount = new Node3D { Name = "ToastMount", Position = new Vector3(0f, 0f, ToastDepth) };
 		_mount.AddChild(_toast);
 		Root.AddChild(_mount);
 	}
@@ -59,6 +62,10 @@ public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 		{
 			NoticeUp = false;
 		}
+
+		// Held while a loading screen covers this canvas: Engine_UiLoadingScreen.Up is already maintained
+		// by Fable3LoadingScreen / GameLoadingScreen without adding a redundant per-frame bridge poll.
+		_toast.Held = Engine_UiLoadingScreen.Up;
 
 		Vector2 window = GetViewportRect().Size;
 		if (window.Y > 0f)

@@ -31,6 +31,20 @@ public class Fable3MarkedTextTests
 	}
 
 	[TestCase]
+	public void TheChoosersStartTagIsTheStartButton()
+	{
+		// The intermission strip's line on the hero chooser (Fable3Boxes.DrawIntermission draws it marked).
+		var runs = Engine_UiTextMarkup.Vocabulary.Fable3.Split("Player Two, press <start.img> to join.");
+		AssertThat(runs.Count).IsEqual(3);
+		AssertThat(runs[0].Text).IsEqual("Player Two, press ");
+		AssertThat(runs[1].Tag.HasValue).IsTrue();
+		AssertThat(runs[1].Tag!.Value.Kind).IsEqual(Engine_UiTextMarkup.Kind.Icon);
+		AssertThat(runs[1].Tag!.Value.Texture.EndsWith(@"Start\24x24_NoRim\Start_Complete", System.StringComparison.Ordinal)).IsTrue();
+		AssertThat(runs[2].Text).IsEqual(" to join.");
+		AssertThat(runs.Any(run => run.Text.Contains('<'))).IsFalse();
+	}
+
+	[TestCase]
 	public void TheIconAdvancesByTheTitlesPenAdvance()
 	{
 		// Fable 3 advances an icon 26 and draws it 32 a side, 6 left of and above the pen.

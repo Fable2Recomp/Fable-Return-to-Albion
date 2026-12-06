@@ -40,6 +40,9 @@ public partial class GameUi : Node, IGameTitleUi
 	private SubViewport? _viewport;
 	private SubViewportContainer? _container;
 
+	/// <summary>The layer the UI view stands on, over the world.</summary>
+	private CanvasLayer? _uiLayer;
+
 	/// <summary>
 	/// The main menu's model and its view — Godot's, not the guest's. The guest's menu has no C++
 	/// item list and no C++ highlight to read: items, order, nesting and the selection all live
@@ -352,6 +355,7 @@ public partial class GameUi : Node, IGameTitleUi
 		// Layer 5: over the world, under the videos on layer 10. A movie covers the front
 		// end, which is what the boot sequence and every later cutscene want.
 		var layer = new CanvasLayer { Name = "UiLayer", Layer = 5 };
+		_uiLayer = layer;
 		AddChild(layer);
 
 		// The console's keyboard, over every screen that asks for it (and over the credits, 11).
@@ -3335,7 +3339,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>True while the top game-flow command is the full cutscene, as the stack's own
 	/// push and pop state it.</summary>
-	private static bool FullCutscenePlaying() =>
+	internal static bool FullCutscenePlaying() =>
 		HostBridge.GuestAddressToTu1(HostBridge.Stated(HostBridge.StatedValue.FlowTopVtable)) == FullCutsceneStateVtable;
 
 	/// <summary>
@@ -7110,7 +7114,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 		if (_namedItem is null)
 		{
-			Engine_UiExpandableMenu.Item? found = view.Menu.Model.VisibleNamed(named.Name, named.Type, named.Id);
+			Engine_UiExpandableMenu.Item? found = view.Menu.Model.VisibleNamed(named.Name, named.Type, named.Id, view.Resolve);
 			if (found is null)
 			{
 				return false;
@@ -7520,6 +7524,11 @@ public partial class GameUi : Node, IGameTitleUi
 		// `IsRevealed` or on there being no menu, and a loading screen has to work in exactly
 		// those windows — it is up while the front end is coming down and before the HUD exists.
 		_loading?.Poll();
+		if (_uiLayer is not null)
+		{
+			// The fixed art's picture is the world as the guest's save leaves it (GameLoadingScreen.TakingStill).
+			_uiLayer.Visible = _loading is not { TakingStill: true };
+		}
 
 		// THE FADE, on the same terms and for the same reason — it runs across every one of
 		// those windows, and it is a continuous ramp, so it is driven per frame rather than on
@@ -7573,7 +7582,10 @@ public partial class GameUi : Node, IGameTitleUi
 				float unitsPerPixel = extent.Y / window.Y;
 				_toastMount.Scale = new Vector3(unitsPerPixel, unitsPerPixel, 1f);
 				_toast.Canvas = window;
-				_toast.Held = !IsRevealed;
+
+				// Held while the UI is concealed and while the loading screen, which stands over the toast, is up: a
+				// toast that arrives just before a load is seen after it.
+				_toast.Held = !IsRevealed || _loading is { IsShowing: true };
 			}
 		}
 
@@ -7743,7 +7755,7 @@ public partial class GameUi : Node, IGameTitleUi
 		Fable2Input.DisplayMessageBoxUp = _boxes.GuestMessageBox != 0u;
 		if (_fade is not null)
 		{
-			_fade.UnderUi = _boxes.GuestMessageBox != 0u || Engine_UiDisplayBoxes.Open.Count != 0;
+			_fade.UnderUi = Engine_UiScreenFade.StandsUnderUi(_boxes.GuestMessageBox != 0u, Engine_UiDisplayBoxes.Open.Count != 0);
 		}
 
 		// Change-keyed, so it is one line per box rather than one per frame — and it is the only

@@ -40,6 +40,32 @@ public class Engine_HudTitleLayout
     /// <summary>A screen's piece each half draws from its own player's values on split screen.</summary>
     public virtual bool EachPlayerOnSplit(Engine_HudLayout.Piece piece) => false;
 
+    /// <summary>
+    /// The elements one couch player owns inside a piece both halves draw (<see cref="SharedOnSplit"/>), by element
+    /// name: a title whose shared couch screen authors one widget with a box per player. A seated half draws only its
+    /// own player's and the piece's other elements (<see cref="Engine_HudLayout.HidesInSeat"/>); the whole window
+    /// draws them all. Empty for a piece with none.
+    /// </summary>
+    public virtual IReadOnlyList<(string Element, Engine_UiSeats.Seat Owner)> SeatedElements(Engine_HudLayout.Piece piece) =>
+        NoSeatedElements;
+
+    private static readonly (string Element, Engine_UiSeats.Seat Owner)[] NoSeatedElements =
+        Array.Empty<(string Element, Engine_UiSeats.Seat Owner)>();
+
+    /// <summary>
+    /// Where a seated element's contents stand across the piece on the cut (<see cref="SeatedElements"/>), in the
+    /// piece's own units: a seated half that draws the element moves it onto the half's centre line, where a screen of
+    /// its own has its one box. 0 leaves it where the cut has it; the whole window always does.
+    /// </summary>
+    public virtual float SeatedElementCentre(Engine_HudLayout.Piece piece, string element) => 0f;
+
+    /// <summary>
+    /// A player-two widget that player two's half draws itself, where the file authors it, in place of player
+    /// one's widget keyed to it (<see cref="PlayerTwoSourceId"/>): a title whose shared couch screen authors the
+    /// widget for player two's own side. Such a widget is never mirrored (<see cref="MirrorsSideBySide"/>).
+    /// </summary>
+    public virtual bool StandsAsAuthored(Engine_HudLayout.Piece piece) => false;
+
     /// <summary>A piece of the d-pad.</summary>
     public virtual bool IsDpad(Engine_HudLayout.Piece piece) => false;
 

@@ -38,6 +38,8 @@ public partial class Fable3GuiNatives : Node
 
 	public override void _Ready() => Route();
 
+	public override void _ExitTree() => Fable3JoinMode.Forget();
+
 	public override void _Process(double delta)
 	{
 		_router.Drive();
@@ -60,6 +62,8 @@ public partial class Fable3GuiNatives : Node
 		Fable3HudRegistry.Register(_router);
 		// Whose interaction mode is up (interaction_hooks.cpp).
 		Fable3InteractionOwner.Register(_router);
+		// The game's own Join Options, the join rule's mode (session_boxes.cpp, mod_events_hooks.cpp).
+		Fable3JoinMode.Register(_router);
 		Fable3EndScreens.Register(_router);
 		Fable3WorldMapMode.Register(_router);
 		Fable3Reticles.Register(_router);
@@ -168,6 +172,14 @@ public partial class Fable3GuiNatives : Node
 			_router.Observe(name, "the loading screen object states itself (RefiiHostGetLoadingScreen / Art)");
 		}
 
+		// Its text lines, each as the screen's text builder was called with it (loading_screen_scene.cpp).
+		_router.Register("@LoadingScreen.Text", Fable3LoadingText.Stated);
+		// Its animated quads (spinner, save icon, saving cog), each as its one-quad builder was called with it (the same file).
+		_router.Register("@LoadingScreen.Quads", Fable3LoadingQuads.Stated);
+
+		// ls+0x1A5 at the screen's create: a still of the last frame instead of the named sheet.
+		_router.Register("@LoadingScreen.Still", Fable3LoadingStill.Stated);
+
 		// ---- THE INTERACTION MODE: element writes on interactionmode.bgf, drawn by the shared HUD view ---
 		//
 		// `OpenInteractionMode(table)` (0x8251D940 -> sub_825C4348(IM, 3, …, table)) and
@@ -181,6 +193,9 @@ public partial class Fable3GuiNatives : Node
 		// The Sanctuary's (mode 3) list is stated as the mode keeps it, while the parser or the partner's copy
 		// fills it (interaction_guiworld.cpp, Fable3GuiWorld); its pad is Godot's.
 		Fable3GuiWorld.Register(_router);
+		// A scene's camera on a hero (Player.SetOverrideCameraMode, camera_override_stated.cpp): a scripted shot on
+		// player one's draws the couch screen as one view.
+		Refii.Camera.Engine_CutsceneShot.Register(_router);
 		const string interaction = "the mode writes its buttons, list window and texts as interactionmode.bgf elements (sub_82961340, sub_82963DE0, the InfoBox commits), drawn by the shared HUD view";
 		foreach (string name in new[] { "OpenInteractionMode", "RefreshInteractionMode", "RefreshInteractionModeForClient", "CloseInteractionMode", "CloseAnyNonCrimeRelatedInteractionModes" })
 		{
@@ -272,7 +287,7 @@ public partial class Fable3GuiNatives : Node
 		_router.Observe("ClearGUIldDpadShortcut", "empties the slot's (icon, name) pair on M3+728; the next d-pad refresh restates the slot icon (0x825D8A3C)");
 		_router.Observe("SetDPadCenter", "no visible effect: the setCenterOn/Off event (0x8251C0DC) has no listener in any shipped presentation and *(H+48)+43 (0x8251C0E4) has no reader");
 		_router.Observe("SetHUDSuggestionMode", "writes the d-pad mode *(H+48) (0x8251C710); mode 2 slides dpad.dpad.dpadmenu in through sub_825D8B30 (sub_8227DA00 at 0x825D8BBC)");
-		_router.Observe("ShowDyingBar", "toggles DyeingBar (sub_8281A490 at 0x8281A4AC) and sets its meter (sub_8291F6E8 at 0x8291F738); the hue tint (sub_82B42B68 at 0x8295D9EC) is unhooked");
+		_router.Observe("ShowDyingBar", "toggles DyeingBar (sub_8281A490 at 0x8281A4AC) and sets its meter (sub_8291F6E8 at 0x8291F738); its colour is the hue slider's tint, stated as `@Ui.Colour` on UpperElements.DyeingBar.Group.HueSlider at its own branch (TU3 0x8296C1E8 / disc 0x8295C9D8; the tick's tint call sub_82B77D88 at 0x8296D1FC / disc sub_82B42B68 at 0x8295D9EC never runs headless)");
 		_router.Observe("HideDyingBar", "toggles DyeingBar off (sub_8295CA98 -> 0x8281A4AC)");
 		_router.Observe("SetPixelsForDyeBarToMovePerTick", "sets the dye step M3+512; the dye tick sub_8295D958 restates the DyeingBar meter (0x8291F738)");
 		_router.Observe("ShowGuildSeal", "seal vt[0] sub_825F7E58: GuildSealCollection<n> slide 2 through the slideset registry (0x8218D8E0)");
@@ -461,6 +476,17 @@ public partial class Fable3GuiNatives : Node
 	/// <summary>The boxes Godot answers, in the order they showed: the last is the front.</summary>
 	private readonly List<OwnedBox> _owned = new();
 
+	/// <summary>The showing boxes the guest stated as its intermission class (`@Box.Queued` kind `intermission`).</summary>
+	private readonly HashSet<Engine_UiGuiBoxes.Box> _intermissions = new();
+
+	/// <summary>
+	/// Whether <paramref name="box"/> is a CIntermissionBox (TU3 vtable 0x820DB1DC / disc 0x820D87D4): the
+	/// strip with no input, whatever its name. Its creators name it differently: the scripts' natives
+	/// "IntermissionBox" (TU3 0x82546670 / 0x82546818, disc 0x825170D4 / 0x8251727C), a level exit by its
+	/// own thing's name (TU3 CECLevelExit_vf18 0x822410D8 / disc 0x82242010, `addi r30,r10,0x84`).
+	/// </summary>
+	public bool IsIntermission(Engine_UiGuiBoxes.Box box) => _intermissions.Contains(box);
+
 	/// <summary>A box on screen whose pad is Godot's: the guest's address, its kind and its model.</summary>
 	public sealed record OwnedBox(uint Address, string Kind, Engine_UiGuiBoxes.Box Box, bool Download, int Queue = 0, int Owner = 0);
 
@@ -579,6 +605,12 @@ public partial class Fable3GuiNatives : Node
 				box = Boxes.MessageBoxNamed(name, text);
 				box.Buttons = new Engine_UiGuiBoxes.BoxButtons(false, false, false, false, false, string.Empty, string.Empty);
 				break;
+			case "intermission":
+				// CIntermissionBox: one line in the strip, no input, no answer (display_box_stubs.cpp); it goes
+				// at its lifetime or when its creator removes it, both stated by @Box.Close.
+				box = Boxes.MessageBoxNamed(name, text);
+				_intermissions.Add(box);
+				break;
 			case "card":
 				// CAcceptHoldBox (type 8, `DisplayInfoBoxParams` with DisplayBoxStyle 0): its stated
 				// title (+36), accept and help tags (+44 / +48), A and Y shown (+40 / +41) and whether A
@@ -664,6 +696,7 @@ public partial class Fable3GuiNatives : Node
 		if (address != 0u && _shown.Remove(address, out Engine_UiGuiBoxes.Box? box))
 		{
 			Boxes.Remove(box);
+			_intermissions.Remove(box);
 		}
 
 		_owned.RemoveAll(owned => owned.Address == address);

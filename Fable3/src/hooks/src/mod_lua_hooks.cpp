@@ -42,6 +42,8 @@
 #include "mod_lua.h"
 #include "mod_seam.h"
 
+#include "joiner_store.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -108,6 +110,9 @@ REX_EXTERN(__imp__rex_lhEntityManager_Add);
 REX_EXTERN(rex_TopBoxMsg_Ctor);
 REX_EXTERN(rex_TopBoxMsg_Dtor);
 REX_EXTERN(rex_TopBox_Post);
+namespace refii::fable3 {
+bool TopBoxPostQueued();  // topbox_hooks.cpp
+}
 REX_EXTERN(rex_LHString_FromWide);
 REX_EXTERN(rex_LHString_Copy);
 REX_EXTERN(rex_LHString_Dtor);
@@ -534,11 +539,12 @@ REFII_F3_NATIVE(NativeHostReply) {
 }
 
 /// _player_load_saved(p, package): player p's saved mod values read from the package the guest names
-/// (GetCurrentMainSaveGameName / GetCurrentHenchmanSaveGameName), as Fable 2's load hooks read them.
+/// (GetCurrentMainSaveGameName / GetCurrentHenchmanSaveGameName), as Fable 2's load hooks read them; only
+/// into a store this machine plays as the guest numbers it (LuaLoadFills, joiner_store.h).
 REFII_F3_NATIVE(NativePlayerLoadSaved) {
   const std::string package = lua.String(2, 256u);
   const int32_t player = static_cast<int32_t>(lua.Number(1));
-  if (!package.empty() && (player == 1 || player == 2)) {
+  if (!package.empty() && refii::fable3::LuaLoadFills(refii_bridge_player_owned(), player)) {
     refii_bridge_player_load_saved(player, package.c_str());
   }
 }
@@ -3111,7 +3117,7 @@ bool PostTopBoxNotice(PPCContext& ctx, uint8_t* base, std::string_view text, flo
     w.r6.u32 = kTopBoxLocalTarget;
   }
   rex_TopBox_Post(w, base);
-  const bool posted = (w.r3.u32 & 0xFFu) != 0u;
+  const bool posted = refii::fable3::TopBoxPostQueued();
 
   // The queue keeps its own copy; ours goes: the wide text's string, the message (frees +8, +12).
   w = frame;
@@ -4188,14 +4194,17 @@ extern "C" int32_t refii_mod_run_game_lua(PPCContext* ctx, uint8_t* base, const 
 extern "C" uint32_t refii_mod_lua_generation(void) { return g_generation.load(std::memory_order_relaxed); }
 
 namespace refii::fable3::binding {
+void SavesListing(uint32_t lr);
 void SavesListed(uint32_t user, uint32_t names);
 }  // namespace refii::fable3::binding
 
 // r3 the user, r5 the save-name vector it fills (begin +4, end +8). The drop-in join's list is also the
-// joining player's choice (character_binding_hooks.cpp).
+// joining player's choice, and player one's continue lists no save of the couch partner's
+// (character_binding_hooks.cpp).
 REX_EXTERN(rex_SaveGame_EnumerateNames) {
   const uint32_t user = ctx.r3.u32;
   const uint32_t names = ctx.r5.u32;
+  refii::fable3::binding::SavesListing(static_cast<uint32_t>(ctx.lr));
   __imp__rex_SaveGame_EnumerateNames(ctx, base);
   refii::fable3::binding::SavesListed(user, names);
   if (Plausible(names)) {

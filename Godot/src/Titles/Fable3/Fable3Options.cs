@@ -449,7 +449,11 @@ public static class Fable3OptionsModel
 /// these are (its handler's own gate) — and `@Options.Values(box,
 /// epoch, page, invert, subtitles, tutorial, gamma, breadcrumb, music, sfx, voice, speaker,
 /// language)`, the settings the guest itself put in the box (a page's fill, the defaults), which
-/// become Godot's working values. Held while the box manager shows the screen. Pure.
+/// become Godot's working values. Held from the box's show until the box is hidden: the hide
+/// (BoxHidden sub_82958710 / disc sub_8291F3F0, every class's Hide, stated as `@Box.Hold(box,
+/// false)` by box_hold_statements.cpp) is the screen's end — the A and B arms close it only through
+/// it — while the queue releases the box (`@Box.Close`) on a later tick, and the answer's own
+/// `+30 = 0` (0x825F5178 / 0x825CA658) restates the box after the hide. Pure.
 /// </summary>
 public static class Fable3OptionsState
 {
@@ -470,6 +474,9 @@ public static class Fable3OptionsState
 	public static Values? CurrentValues { get; private set; }
 
 	public static ulong Generation { get; private set; }
+
+	/// <summary>The box hidden and not yet released: its statements are not a screen up.</summary>
+	private static uint _hidden;
 
 	private static uint? Box(Refii.Ui.Engine_UiModel.GuiNativeCall call, int words) =>
 		call.Arguments is { Count: var count } arguments && count >= words &&
@@ -507,7 +514,7 @@ public static class Fable3OptionsState
 
 	public static void Stated(Refii.Ui.Engine_UiModel.GuiNativeCall call)
 	{
-		if (Parse(call) is { } state)
+		if (Parse(call) is { } state && state.Box != _hidden)
 		{
 			Current = state;
 			++Generation;
@@ -516,16 +523,42 @@ public static class Fable3OptionsState
 
 	public static void StatedValues(Refii.Ui.Engine_UiModel.GuiNativeCall call)
 	{
-		if (ParseValues(call) is { } values)
+		if (ParseValues(call) is { } values && values.Box != _hidden)
 		{
 			CurrentValues = values;
 			++Generation;
 		}
 	}
 
+	/// <summary>The guest hid <paramref name="box"/>: the screen is down, whatever it states until its release.</summary>
+	public static void Hidden(uint box)
+	{
+		if (Current is { } state && state.Box == box)
+		{
+			_hidden = box;
+			Current = null;
+			CurrentValues = null;
+			++Generation;
+		}
+	}
+
+	/// <summary>The guest showed <paramref name="box"/> again (its hold): its statements are a screen up once more.</summary>
+	public static void Shown(uint box)
+	{
+		if (_hidden == box)
+		{
+			_hidden = 0u;
+		}
+	}
+
 	/// <summary>The box manager dropped <paramref name="box"/>: its state goes with it.</summary>
 	public static void Closed(uint box)
 	{
+		if (_hidden == box)
+		{
+			_hidden = 0u;
+		}
+
 		if (Current is { } state && state.Box == box)
 		{
 			Current = null;
@@ -650,6 +683,9 @@ public partial class Fable3Options : Fable3ListScreen
 	/// <summary>The Display rows' chosen indices while a settings page is open: read on entry, saved by A, left by B.</summary>
 	private int[] _display = System.Array.Empty<int>();
 
+	/// <summary>"Replace a save" over New Game's limit query, from X until it is done or left (<see cref="Fable3SaveReplace"/>).</summary>
+	private Fable3SaveReplace? _replace;
+
 	protected override string LogTag => "fable3-options";
 
 	protected override string LogContext => $"page {_work.Page} tab {_work.Tab} ";
@@ -671,14 +707,15 @@ public partial class Fable3Options : Fable3ListScreen
 	/// two's when their pad opened them, so their levers carry 2 and their Achievements row opens the page on
 	/// their own pad; player one's otherwise (and for a hero that is no player's, which the gate lets through).
 	/// </summary>
-	private int Player => Fable3OptionsState.Current is { Owner: 2 } ? Fable3ActingPlayer.Two : Fable3ActingPlayer.One;
+	public static int OptionsOwner => Fable3OptionsState.Current is { Owner: 2 } ? Fable3ActingPlayer.Two : Fable3ActingPlayer.One;
+
+	private int Player => OptionsOwner;
 
 	/// <summary>The Options' prompts and their query's (Leave, New Game, overwrite) in their owner's glyphs.</summary>
 	protected override int GlyphPlayer => Player;
 
-	/// <summary>The pad of <see cref="Player"/>: pad 0 (with the keyboard) for player one, player two's own pad for two.</summary>
-	private GameInput.PadState OwnersPad =>
-		Player == Fable3ActingPlayer.Two ? GameInput.Seen(Fable3ActingPlayer.PadOfTwo) : GameInput.Pad0;
+	/// <summary>The pad of <see cref="Player"/>, the guest pad that player plays on (<see cref="Fable3ActingPlayer.PadOf"/>).</summary>
+	private GameInput.PadState OwnersPad => GameInput.Seen(Fable3ActingPlayer.PadOf(Player));
 
 	protected override Fable3ScreenPage? Compose(double delta)
 	{
@@ -759,9 +796,29 @@ public partial class Fable3Options : Fable3ListScreen
 		}
 
 		Fable3ScreenPage.QueryBox? query = state.Query ? Query(state.Box) : null;
+		bool limitQuery = Fable3SaveReplace.IsLimitQuery(state, Refii.Core.Engine_Title.Fable3.SaveSlots);
+		if (!limitQuery)
+		{
+			_replace = null;
+		}
+		else if (_replace is { } replacing)
+		{
+			return ComposeReplace(replacing);
+		}
+		else if (query is not null)
+		{
+			query = query with
+			{
+				Prompts = new List<Fable3ScreenPage.Prompt>(query.Prompts)
+				{
+					new("X", Engine_OwnWords.Say("REFII_F3_SAVES_REPLACE_A_SAVE")),
+				},
+			};
+		}
+
 		OffersControls = query is null && settings;
 
-		Drive(delta, state, query is not null);
+		Drive(delta, state, query is not null, limitQuery);
 
 		var prompts = new List<Fable3ScreenPage.Prompt>(4);
 		if (settings && query is null)
@@ -777,7 +834,7 @@ public partial class Fable3Options : Fable3ListScreen
 	}
 
 	/// <summary>The pad (and the keys on it): Godot's cursor, tab and values, and the guest's actions.</summary>
-	private void Drive(double delta, Fable3OptionsState.State state, bool query)
+	private void Drive(double delta, Fable3OptionsState.State state, bool query, bool limitQuery = false)
 	{
 		GameInput.PadState pad = OwnersPad;
 		uint down = pad.Buttons;
@@ -792,7 +849,7 @@ public partial class Fable3Options : Fable3ListScreen
 
 		if (query)
 		{
-			// The guest's query: A its yes, B its no.
+			// The guest's query: A its yes, B its no; at the save limit X replaces a save.
 			if ((pressed & GameInput.ButtonA) != 0)
 			{
 				Act(Fable3BoxAnswers.ActionA);
@@ -800,6 +857,10 @@ public partial class Fable3Options : Fable3ListScreen
 			else if ((pressed & GameInput.ButtonB) != 0)
 			{
 				Act(Fable3BoxAnswers.ActionB);
+			}
+			else if (limitQuery && (pressed & GameInput.ButtonX) != 0)
+			{
+				BeginReplace(state);
 			}
 
 			return;
@@ -1030,6 +1091,12 @@ public partial class Fable3Options : Fable3ListScreen
 	/// </summary>
 	protected override void PointAt(int row, bool clicked)
 	{
+		if (_replace is { } replacing)
+		{
+			PointReplace(replacing, row, clicked);
+			return;
+		}
+
 		if (!Fable3OptionsModel.IsSettingsPage(_work.Page))
 		{
 			if (clicked && HostRowAt(row) is not null)

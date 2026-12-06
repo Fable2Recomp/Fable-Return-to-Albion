@@ -186,7 +186,7 @@ public sealed class Fable3HudInput
 					to |= ToEmotion;
 				}
 
-				bool topBox = pad == 0 && ((button.Bit == Refii.Game.GameInput.PadA && surfaces.TopBoxShowsA) ||
+				bool topBox = player == Fable3ActingPlayer.One && ((button.Bit == Refii.Game.GameInput.PadA && surfaces.TopBoxShowsA) ||
 					(button.Bit == Refii.Game.GameInput.PadY && surfaces.TopBoxShowsY));
 				if (!topBox && toMode)
 				{

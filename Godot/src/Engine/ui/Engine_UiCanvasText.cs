@@ -173,6 +173,23 @@ public static class Engine_UiCanvasText
 	}
 
 	/// <summary>
+	/// <see cref="DrawWrapped"/> with each line centred in the box (a text authored halign 1):
+	/// <paramref name="origin"/> is the box's top-left; the same wrap, the same lines.
+	/// </summary>
+	public static float DrawWrappedCentred(CanvasItem into, UiFont font, string text,
+		Vector2 origin, float boxWidth, float scale, Color colour)
+	{
+		float lineHeight = font.Font.LineHeight * scale;
+
+		int lines = LayOut(font, text, boxWidth, scale, (line, index) =>
+			DrawLine(into, font, line,
+				origin + new Vector2((boxWidth - (Measure(font, line) * scale)) * 0.5f, index * lineHeight),
+				scale, colour));
+
+		return lines * lineHeight;
+	}
+
+	/// <summary>
 	/// How many lines <see cref="DrawWrapped"/> will produce, without drawing any of them.
 	///
 	/// NEEDED BECAUSE THE TIP IS CENTRED ON ITS BLOCK, and a block cannot be centred until its
@@ -184,6 +201,30 @@ public static class Engine_UiCanvasText
 	/// </summary>
 	public static int MeasureWrappedLines(UiFont font, string text, float boxWidth, float scale) =>
 		LayOut(font, text, boxWidth, scale, null);
+
+	/// <summary>
+	/// The lines <see cref="DrawWrapped"/> would draw, in order, a blank line as an empty string:
+	/// for a caller that places each line itself (a right- or centre-aligned run).
+	/// </summary>
+	public static string[] WrapLines(UiFont font, string text, float boxWidth, float scale)
+	{
+		var lines = new System.Collections.Generic.List<string>();
+		int count = LayOut(font, text, boxWidth, scale, (line, index) =>
+		{
+			while (lines.Count < index)
+			{
+				lines.Add(string.Empty);
+			}
+
+			lines.Add(line);
+		});
+		while (lines.Count < count)
+		{
+			lines.Add(string.Empty);
+		}
+
+		return lines.ToArray();
+	}
 
 	/// <summary>
 	/// The one wrapping algorithm, shared by measuring and drawing.

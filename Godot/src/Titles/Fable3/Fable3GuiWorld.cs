@@ -215,7 +215,7 @@ public static class Fable3GuiWorld
 		}
 
 		// The TopBox takes player one's A and Y while its message shows them (Fable3Boxes, Fable3HudInput).
-		bool one = pad == 0;
+		bool one = player == Fable3ActingPlayer.One;
 		Press(GameInput.ButtonA, Fable3GuiWorldModel.Button.A, one && topBox is { ShowA: true });
 		Press(GameInput.ButtonB, Fable3GuiWorldModel.Button.B, false);
 		Press(GameInput.ButtonX, Fable3GuiWorldModel.Button.X, false);

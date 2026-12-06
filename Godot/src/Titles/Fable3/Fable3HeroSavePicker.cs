@@ -13,7 +13,9 @@ using Refii.Ui;
 /// asks, achievement/hero_save_choice.h holds the guest thread); this page shows the saves the guest's
 /// qualify passed, in its walk's order — the cursor starts on the one the guest would have taken — and
 /// the guest's new hero, and answers with the row chosen. Driven by the joining player's own pad (their
-/// user is their guest pad) and the pointer; B cancels the join — the guest's own way back from it, its
+/// user is their guest pad) and the pointer. Each save reads as the save room shows it: its date, location,
+/// play time and relationships from the record the guest's own save room builds for it (the summary the
+/// question carries). B cancels the join — the guest's own way back from it, its
 /// sign-in warning's Cancel (<see cref="Engine_HeroSaveChoice.Cancel"/>): player two is not in, and START
 /// joins again.
 /// </summary>
@@ -36,10 +38,11 @@ public partial class Fable3HeroSavePicker : Fable3HostSurface
 		{
 			_question = asked;
 			_pads = new[] { System.Math.Clamp(asked.User, 0, 3) };
-			_rows = Engine_HeroSaveChoice.Rows(asked, Facts, word => Engine_OwnWords.Say(word));
+			_rows = Engine_HeroSaveChoice.Rows(asked, Facts, word => Engine_OwnWords.Say(word), GameText());
 			Cursor = 0;
 			GD.Print($"[fable3-hero-choice] user {asked.User} chooses their hero: {asked.Saves.Count} save(s) " +
-				$"({string.Join(", ", asked.Saves)}) or a new hero; the profile holds {asked.Listed}");
+				$"({string.Join(", ", asked.Saves)}) or a new hero; the profile holds {asked.Listed}; " +
+				$"{System.Linq.Enumerable.Count(asked.Summaries, s => s is not null)} summarised by the guest");
 		}
 
 		IsUp = _question is not null;
@@ -110,16 +113,20 @@ public partial class Fable3HeroSavePicker : Fable3HostSurface
 		return Engine_OwnWords.Say("REFII_CANCEL");
 	}
 
-	/// <summary>A save's own facts: its hero's name from Refii's sidecar, when the save was last written.</summary>
+	/// <summary>Fable 3's own words, from the book the guest runs in: a tag by name, a text key by its hash.</summary>
+	private static Engine_HeroSaveChoice.GameText GameText() => new(
+		tag => Engine_BabelBookWatcher.Current is { } book && book.TryGetString(tag, out string text) ? text : null,
+		key => Engine_BabelBookWatcher.Current is { } book && book.TryGetString(key, out string text) ? text : null);
+
+	/// <summary>A save's own facts: when the save was last written, the display name its header carries.</summary>
 	private static Engine_HeroSaveChoice.SaveFacts Facts(string save)
 	{
 		string? directory = Engine_SaveDirectory.FindPackage(Refii.Core.Engine_AppRoot.SaveDirectory, save);
 		if (directory is null)
 		{
-			return new Engine_HeroSaveChoice.SaveFacts(string.Empty, null);
+			return new Engine_HeroSaveChoice.SaveFacts(null);
 		}
 
-		string hero = SaveSidecar.Read(directory).Refii?.Character?.Name ?? string.Empty;
 		System.DateTime? written = null;
 		string display = string.Empty;
 		try
@@ -144,6 +151,6 @@ public partial class Fable3HeroSavePicker : Fable3HostSurface
 		{
 		}
 
-		return new Engine_HeroSaveChoice.SaveFacts(hero, written, display);
+		return new Engine_HeroSaveChoice.SaveFacts(written, display);
 	}
 }

@@ -269,7 +269,8 @@ int32_t refii_bridge_player_in_replica(void);
 // - the game loaded `player`'s hero from the save named `save_name` (its content file name):
 //   the saved values become that folder's, or none when it keeps none;
 void refii_bridge_player_load_saved(int32_t player, const char* save_name);
-// - whether `player`'s saved values were last loaded from the save named `save_name`;
+// - whether `player`'s saved values were last loaded from the save named `save_name` and the other
+//   player's have not been written into it since;
 int32_t refii_bridge_player_loaded_from(int32_t player, const char* save_name);
 // - the game has just written `player`'s hero into the save named `save_name`: its saved values
 //   go into that folder. Returns 1 when written.

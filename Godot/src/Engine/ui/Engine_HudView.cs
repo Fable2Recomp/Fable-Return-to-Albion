@@ -230,15 +230,13 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return (WheelPlayer == 2) == (Seat == Engine_UiSeats.Seat.PlayerTwo);
         }
 
-        Engine_UiSeats.Seat owner = Engine_HudLayout.OwnerOf(piece);
-        return Seat == Engine_UiSeats.Seat.PlayerTwo
-            ? owner == Engine_UiSeats.Seat.PlayerOne
-            : owner != Engine_UiSeats.Seat.PlayerTwo;
+        return Engine_HudLayout.AdmitsOwned(Seat, Engine_HudLayout.OwnerOf(piece), Engine_HudLayout.StandsAsAuthored(piece));
     }
 
     /// <summary>
     /// A view for player two holds player one's own pieces (keyed to player two) and not their
-    /// player-two sources; player two's half adds only the screen's pieces both halves show.
+    /// player-two sources, but for one that stands as authored (Engine_HudLayout.BuildsOwned); player two's
+    /// half adds only the screen's pieces both halves show.
     /// </summary>
     private bool Builds(Engine_HudLayout.Piece piece)
     {
@@ -250,7 +248,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         Engine_UiSeats.Seat owner = Engine_HudLayout.OwnerOf(piece);
         if (owner != Engine_UiSeats.Seat.Whole)
         {
-            return owner == Engine_UiSeats.Seat.PlayerOne && Layout.PlayerTwoSourceOf(piece) is not null;
+            return Engine_HudLayout.BuildsOwned(owner, Layout.PlayerTwoSourceOf(piece) is not null, Engine_HudLayout.StandsAsAuthored(piece));
         }
 
         return Seat != Engine_UiSeats.Seat.PlayerTwo ||
@@ -672,6 +670,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         /// <summary>An editor's stand-in for a widget (<see cref="BuildWidgetStandIn"/>): placed, never driven.</summary>
         public bool StandsIn { get; init; }
+
+        /// <summary>
+        /// The seated elements a half moved onto its centre line (<see cref="KeepElementsToSeat"/>), by name: the
+        /// across place before the move and the one written, so the whole window puts back the first.
+        /// </summary>
+        public Dictionary<string, (float Cut, float Written)>? SeatMoved { get; set; }
     }
 
     private readonly List<Built> _built = new();
@@ -2883,6 +2887,64 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
     }
 
+    /// <summary>A `seat_rect` that holds no point: everything under it is clipped away.</summary>
+    private static readonly Vector4 Nowhere = new(1e9f, 1e9f, -1e9f, -1e9f);
+
+    /// <summary>
+    /// The elements another couch player owns inside a piece this seated half draws (Engine_HudLayout.SeatedElements)
+    /// are clipped away, by the same `seat_rect` that keeps the view to its half. Painted after the piece's live texts,
+    /// whose re-mesh paints the half's rect (<see cref="KeepReMeshedToSeat"/>); back on the whole window
+    /// <see cref="KeepToSeat"/> paints every material unbounded again. The element the half keeps stands on the
+    /// half's centre line where the title states its place (Engine_HudLayout.SeatedElementCentre), and back where the
+    /// cut has it on the whole window. Inert for a piece with no seated elements.
+    /// </summary>
+    private void KeepElementsToSeat(Built built)
+    {
+        bool seated = _seatRect is not null && !SeatOwnsAll;
+        if (!seated && built.SeatMoved is null)
+        {
+            return;
+        }
+
+        foreach ((string element, Engine_UiSeats.Seat owner) in Engine_HudLayout.SeatedElements(built.Rules))
+        {
+            if (built.Node.FindChild(element, true, false) is not Node3D node)
+            {
+                continue;
+            }
+
+            bool hidden = seated && Engine_HudLayout.HidesInSeat(Seat, owner);
+            if (hidden)
+            {
+                PaintSeatRect(node, Nowhere);
+            }
+
+            // The element this half draws stands on the half's centre line (Engine_HudLayout.SeatedElementCentre);
+            // back on the whole window, where the cut has it. A place the binding restated since our write is the
+            // new cut place.
+            float centre = Engine_HudLayout.SeatedElementCentre(built.Rules, element);
+            if (centre == 0f && built.SeatMoved is null)
+            {
+                continue;
+            }
+
+            built.SeatMoved ??= new Dictionary<string, (float Cut, float Written)>();
+            float cut = built.SeatMoved.TryGetValue(element, out (float Cut, float Written) moved) &&
+                node.Position.X == moved.Written ? moved.Cut : node.Position.X;
+            float x = Engine_HudLayout.SeatedElementX(cut, centre, seated && !hidden);
+            built.SeatMoved[element] = (cut, x);
+            if (node.Position.X != x)
+            {
+                node.Position = new Vector3(x, node.Position.Y, node.Position.Z);
+            }
+        }
+
+        if (!seated)
+        {
+            built.SeatMoved = null;
+        }
+    }
+
     /// <summary>Writes `seat_rect` on every UI material under <paramref name="node"/>; how many took it.</summary>
     private static int PaintSeatRect(Node node, Vector4 rect)
     {
@@ -3925,6 +3987,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             Engine_UiCloneBinding.Lap(ref TicksTexts, ref mark);
 
+            KeepElementsToSeat(built);
+
             // A half places a piece as the title says a half does (Engine_HudLayout.SeatedPiece); the whole
             // window as it is.
             Vector2 at = Engine_HudLayout.Place(
@@ -3958,7 +4022,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // shared screen has it (Engine_HudLayout.AdmitsOnce: only player one's view draws it), and
             // drawn at the whole window's scale: splitting the screen does not move it.
             float drawScale = scale;
-            if (!frame.IsWhole && Engine_HudLayout.OnceForTheWindow(built.Rules) && OnceSeat(built.Rules) == 0)
+            bool once = Engine_HudLayout.OnceForTheWindow(built.Rules);
+            bool onWindow = Engine_HudLayout.PlacedOnWindow(frame.IsWhole, once, once ? OnceSeat(built.Rules) : 0);
+            if (once && _seatRect is { } seatRect)
+            {
+                // Drawn on the whole window, it is past this view's half: the seat clip leaves it out, and takes it
+                // back once it is addressed to this half's player. After the piece's texts, whose re-mesh paints
+                // the half's rect (KeepReMeshedToSeat).
+                PaintSeatRect(built.Node, onWindow ? Unbounded : seatRect);
+            }
+
+            if (onWindow)
             {
                 Vector2 window = Engine_HudLayout.CanvasExtent(Window);
                 float windowScale = Engine_HudLayout.Scale(window);
@@ -3979,7 +4053,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // their mirrored places (SetUpright); the d-pad and the other pieces that
             // keep their parts' order move as one block with their anchor-mates (MirrorShifts).
             bool turned = false;
-            if (mirrored && Engine_HudLayout.SideAnchored(built.Piece))
+            if (Engine_HudLayout.MirrorsPiece(mirrored, built.Piece, Engine_HudLayout.StandsAsAuthored(built.Rules)))
             {
                 if (Turns(built))
                 {
@@ -4374,7 +4448,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         var spans = new Dictionary<(float X, float Y), (float Left, float Right)>();
         foreach (Built built in _built)
         {
-            if (built.StandsIn || !Engine_HudLayout.SideAnchored(built.Piece) || Turns(built) || !Admits(built.Rules))
+            if (built.StandsIn || !Engine_HudLayout.MirrorsPiece(true, built.Piece, Engine_HudLayout.StandsAsAuthored(built.Rules)) ||
+                Turns(built) || !Admits(built.Rules))
             {
                 continue;
             }

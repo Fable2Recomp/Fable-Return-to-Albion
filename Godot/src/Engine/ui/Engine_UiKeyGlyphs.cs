@@ -1384,13 +1384,27 @@ public static partial class Engine_UiKeyGlyphs
 				continue;
 			}
 
-			BlitGlyph(image, g, left, top, g.DrawWidth * scale, height * scale, colour);
+			BlitGlyph(image, g, left, top, g.DrawWidth * scale, height * scale, colour, scale);
 		}
 	}
 
-	/// <summary>Draws one glyph's coverage as the rim colour, sampled bilinearly.</summary>
+	/// <summary>
+	/// A label's coverage at <paramref name="magnified"/> drawn pixels per atlas texel, by the text shader's rule for
+	/// magnified text (ui_text.gdshader, "LEGIBLE AT ANY SIZE"): the atlas is a 720p coverage mask whose edge is about one
+	/// texel wide, so a magnified read is re-contrasted about its half point by the magnification (at most 8) and the edge
+	/// is one drawn pixel wide; at or below 1:1 the shipped coverage stands.
+	/// </summary>
+	internal static float LabelCoverage(float coverage, float magnified) =>
+		magnified <= 1f
+			? coverage
+			: Math.Clamp(((coverage - 0.5f) * Math.Min(magnified, 8f)) + 0.5f, 0f, 1f);
+
+	/// <summary>
+	/// Draws one glyph's coverage in <paramref name="colour"/>, sampled bilinearly; at <paramref name="magnified"/> drawn
+	/// pixels per atlas texel the coverage is <see cref="LabelCoverage"/>'s.
+	/// </summary>
 	private static void BlitGlyph(Canvas image, BitmapGlyph g, float left, float top,
-		float width, float height, Color colour)
+		float width, float height, Color colour, float magnified = 1f)
 	{
 		int x0 = Math.Max(0, (int)Math.Floor(left));
 		int x1 = Math.Min(image.Width, (int)Math.Ceiling(left + width));
@@ -1405,7 +1419,7 @@ public static partial class Engine_UiKeyGlyphs
 			for (int x = x0; x < x1; ++x)
 			{
 				float u = Mathf.Lerp(g.U0, g.U1, (x + 0.5f - left) / width);
-				float coverage = Sample((u * aw) - 0.5f, (v * ah) - 0.5f);
+				float coverage = LabelCoverage(Sample((u * aw) - 0.5f, (v * ah) - 0.5f), magnified);
 				if (coverage <= 0.01f)
 				{
 					continue;

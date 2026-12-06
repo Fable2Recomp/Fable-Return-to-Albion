@@ -62,18 +62,10 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 	private static readonly Color TitleColour = new(1f, 0.86f, 0.55f);
 	private static readonly Color PanelShade = new(0f, 0f, 0f, 0.55f);
 
-	// The query box as options.bgf lays it out (canvas units about the screen centre, y up):
-	// `QueryBox.Group.QueryBox.Title` y +88, gold 241/201/115 size 18; `.Text` y +3, box 0.55 of
-	// the width, size 16; `.Buttons` at (+80, −79) with `A_Button` x −400 (label right of the
-	// orb, +20) and `B_Button` x +240 (label left of the orb, −20).
-	private const float QueryTitleY = 88f;
-	private const float QueryTextY = 3f;
-	private const float QueryTextWidth = 0.55f * 1280f;
-	private const float QueryButtonsY = -79f;
-	private const float QueryLeftButtonX = 80f - 400f;
-	private const float QueryRightButtonX = 80f + 240f;
-	private static readonly Color QueryTitleColour = new(241f / 255f, 201f / 255f, 115f / 255f);
+	// The query box: options.bgf's `Sections.QueryBox` is querybox.bgf's question (the same `BlackBox3`
+	// band, lines and gradients, the same title, text and button places), drawn by the one box template.
 	private static readonly Color QueryDim = new(0f, 0f, 0f, 0.6f);
+	private Fable3BoxPainter? _queryBox;
 
 	// THE TAB STRIP (the PC layout's Game Settings tabs): under the title, the tab labels centred
 	// with the LT / RT keycaps at its ends, the open tab in the title's gold. THE VALUE BARS: a
@@ -196,7 +188,20 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		// title and description, drawn on this container, stood.
 		CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
 		Visible = false;
+
+		// Behind the canvas and everything drawn on this container; shown while the page covers both halves (Frame).
+		_cover = new ColorRect { Name = "Cover", Color = WindowDim, MouseFilter = MouseFilterEnum.Ignore, ShowBehindParent = true, Visible = false };
+		_cover.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+		AddChild(_cover);
 	}
+
+	/// <summary>
+	/// The dim a page or box on the whole window stands on while the screen is split
+	/// (<see cref="Engine_UiSeats.CoversBothHalves"/>): one player's page over both players' views.
+	/// </summary>
+	public static readonly Color WindowDim = new(0f, 0f, 0f, 0.6f);
+
+	private ColorRect _cover = null!;
 
 	/// <summary>
 	/// The view's rows are glyph meshes built from the theme's fonts when the rows are built, so
@@ -238,6 +243,8 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 
 		Fable3ScreenPage? composed = Compose(delta);
 		bool open = composed is not null;
+		// A list is not seated: on split screen it fills the window over both halves.
+		_cover.Visible = Engine_UiSeats.CoversBothHalves(Engine_UiSeats.Seat.Whole, Refii.Core.Engine_Views.Split);
 		if (open != _open)
 		{
 			_open = open;
@@ -781,7 +788,7 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		_tabSpots.Clear();
 		if (_query is { } query)
 		{
-			DrawQuery(query, font, size, scale);
+			DrawQuery(query, font, size);
 			return;
 		}
 
@@ -937,43 +944,22 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		}, colour);
 	}
 
-	/// <summary>The query over a dimmed page, placed where options.bgf authors its parts.</summary>
-	private void DrawQuery(Fable3ScreenPage.QueryBox query, UiFont font, Vector2 size, float scale)
+	/// <summary>
+	/// The query over a dimmed page in Fable 3's question box (<see cref="Fable3BoxPainter"/>, as every
+	/// Fable 3 question is drawn): the band and gold lines on the window's centre, the title gold above
+	/// the top line, the text centred in the band, the prompts under the bottom line where querybox
+	/// stands their buttons.
+	/// </summary>
+	private void DrawQuery(Fable3ScreenPage.QueryBox query, UiFont font, Vector2 size)
 	{
 		DrawRect(new Rect2(Vector2.Zero, size), QueryDim);
-		Vector2 centre = size * 0.5f;
-		float lineHeight = font.Font.LineHeight * scale;
-
-		if (query.Title.Length > 0)
+		var prompts = new List<(string Button, string Label)>(query.Prompts.Count);
+		foreach (Fable3ScreenPage.Prompt prompt in query.Prompts)
 		{
-			float titleScale = scale * (18f / 16f);
-			float width = Engine_UiCanvasText.Measure(font, query.Title) * titleScale;
-			Engine_UiCanvasText.DrawLine(this, font, query.Title,
-				new Vector2(centre.X - (width * 0.5f), centre.Y - (QueryTitleY * scale) - (lineHeight * 0.5f)), titleScale, QueryTitleColour);
+			prompts.Add((prompt.Button, prompt.Label));
 		}
 
-		float inner = Mathf.Min(QueryTextWidth * scale, size.X - (2f * Padding * scale));
-		int lines = Engine_UiCanvasText.MeasureWrappedLines(font, query.Text, inner, scale);
-		float height = lines * lineHeight;
-		var panel = new Rect2(
-			new Vector2(centre.X - (inner * 0.5f) - (Padding * scale), centre.Y - (QueryTextY * scale) - (height * 0.5f) - (Padding * scale)),
-			new Vector2(inner + (2f * Padding * scale), height + (2f * Padding * scale)));
-		DrawRect(panel, PanelShade);
-		Engine_UiCanvasText.DrawWrapped(this, font, query.Text, panel.Position + new Vector2(Padding * scale, Padding * scale), inner, scale, Colors.White);
-
-		// The first prompt stands on the left button's place, the second on the right's (its
-		// label ends at the orb, as the B button's `-20` label offset authors it).
-		float y = centre.Y - (QueryButtonsY * scale) - (lineHeight * 0.5f);
-		for (int i = 0; i < query.Prompts.Count && i < 2; ++i)
-		{
-			Fable3ScreenPage.Prompt prompt = query.Prompts[i];
-			float x = centre.X + ((i == 0 ? QueryLeftButtonX : QueryRightButtonX) * scale);
-			if (i == 1)
-			{
-				x -= Fable3Prompts.Measure(font, prompt.Label, scale);
-			}
-
-			Fable3Prompts.Draw(this, font, prompt.Button, prompt.Label, new Vector2(x, y), scale, Colors.White);
-		}
+		_queryBox ??= new Fable3BoxPainter(LogTag);
+		_queryBox.Box(this, font, Fable3BoxPainter.Spot.Whole(size), Fable3BoxFrame.Kind.Question, query.Title, query.Text, prompts, -1f, null);
 	}
 }

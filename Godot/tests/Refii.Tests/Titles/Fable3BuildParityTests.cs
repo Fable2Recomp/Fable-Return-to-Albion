@@ -18,6 +18,8 @@ public class Fable3BuildParityTests
 	{
 		("Fable3/src/hooks/src/display_box_hooks.cpp", 0x820B9A54u,
 			"TU3-only vtable (DisplayNonInteractiveMessageBox, stored at 0x82545FF8); the disc has no such class and tests it only on TU3"),
+		("Fable3/src/hooks/src/character_binding_hooks.cpp", 0x822FF470u,
+			"TU3-only return address of the GUI component's continue walk listing its saves (sub_822FF2D0 `bl sub_822F5388` 0x822FF46C); the disc's enumeration has no such caller, and the source compares it only on TU3"),
 	};
 
 	/// <summary>Names bound in one build's config only, each proven from the binaries; the functions are weak in source.</summary>

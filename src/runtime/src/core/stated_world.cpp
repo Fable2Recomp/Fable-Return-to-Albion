@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <rex/logging.h>
+
 #include "core/payload_bridge.h"
 
 namespace {
@@ -27,8 +29,12 @@ struct StatedLevel {
 };
 
 /// A title stands few level managers at once (Fable 3: one per game component, two components).
+/// A slot is held from the up to the down: the guest makes a new manager for every game and unloads
+/// its level before the manager dies (Fable 3 TU3 sub_8235B170 0x8235B19C / disc sub_82352CD0
+/// 0x82352CFC, ahead of the manager's delete), so a slot kept past the down would fill the table.
 constexpr uint32_t kManagers = 8u;
 StatedLevel g_levels[kManagers];
+std::atomic<bool> g_levels_full_told{false};
 
 // --- Effects, by the handle the guest keys them on. ----------------------------------------
 
@@ -178,7 +184,13 @@ void refii_bridge_level_stated(uint32_t manager, int32_t up) {
   }
   for (StatedLevel& slot : g_levels) {
     if (slot.manager.load(std::memory_order_acquire) == manager) {
-      slot.up.store(up != 0 ? 1 : 0, std::memory_order_release);
+      if (up != 0) {
+        slot.up.store(1, std::memory_order_release);
+      } else {
+        // Down: the slot is free for the next manager.
+        slot.up.store(0, std::memory_order_release);
+        slot.manager.store(0u, std::memory_order_release);
+      }
       return;
     }
   }
@@ -191,6 +203,11 @@ void refii_bridge_level_stated(uint32_t manager, int32_t up) {
       slot.up.store(1, std::memory_order_release);
       return;
     }
+  }
+  if (!g_levels_full_told.exchange(true, std::memory_order_relaxed)) {
+    REXLOG_WARN("Refii stated world: level manager {:08X} stated up with all {} level slots held; its level "
+                "never reads as up",
+                manager, kManagers);
   }
 }
 
