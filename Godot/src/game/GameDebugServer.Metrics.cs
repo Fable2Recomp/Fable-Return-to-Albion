@@ -130,15 +130,15 @@ public partial class GameDebugServer
 		// Count discriminates the halves: 7 with no name means the pump's walk works and the
 		// WANTED index never matched (the request side); 0 means the walk itself is failing.
 		state["regionCount"] = region.Count;
-		state["regionKnown"] = region.Name.Length != 0;
+		state["regionKnown"] = !string.IsNullOrEmpty(region.Name);
 		state["regionIndex"] = region.Index;
-		state["regionName"] = region.Name;
+		state["regionName"] = region.Name ?? string.Empty;
 
 		// Two of the eleven provider fields, verbatim: empty here with a NAMED sample means the
 		// pump's provider calls return nothing; text here with a blank page means the values
 		// channel loses them between the bridge and the book.
-		state["regionDistance"] = region.Distance;
-		state["regionTravel"] = region.Travel;
+		state["regionDistance"] = region.Distance ?? string.Empty;
+		state["regionTravel"] = region.Travel ?? string.Empty;
 		return state;
 	}
 

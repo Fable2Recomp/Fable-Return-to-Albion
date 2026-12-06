@@ -43,5 +43,29 @@ public static partial class HostBridge
 			byte[] levelName, uint levelCapacity, out uint outLevelKey, byte[] scenario, uint scenarioCapacity);
 	}
 
-	public static IFable2LegacyBridge? LegacyBridge { get; set; }
+	private static IFable2LegacyBridge? _titleLegacyBridge;
+	private static IFable2LegacyBridge? _overrideLegacyBridge;
+	private static bool _hasLegacyBridgeOverride;
+
+	public static IFable2LegacyBridge? LegacyBridge
+	{
+		get
+		{
+			if (_hasLegacyBridgeOverride)
+			{
+				return _overrideLegacyBridge;
+			}
+
+			Refii.Core.Engine_TitleGame.EnsureInstalled();
+			return _titleLegacyBridge;
+		}
+		set
+		{
+			_overrideLegacyBridge = value;
+			_hasLegacyBridgeOverride = value is not null;
+		}
+	}
+
+	internal static void SetTitleLegacyBridge(IFable2LegacyBridge? bridge) =>
+		_titleLegacyBridge = bridge;
 }

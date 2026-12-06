@@ -525,7 +525,7 @@ public abstract class Engine_TitleGame
 	{
 	}
 
-	private static Engine_Title? _installed;
+	private static volatile Engine_Title? _installed;
 	private static readonly object InstallLock = new();
 
 	/// <summary>
@@ -534,6 +534,11 @@ public abstract class Engine_TitleGame
 	/// </summary>
 	public static void EnsureInstalled()
 	{
+		if (_installed == Engine_Title.Active)
+		{
+			return;
+		}
+
 		lock (InstallLock)
 		{
 			if (_installed == Engine_Title.Active)

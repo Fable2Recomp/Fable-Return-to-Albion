@@ -15,6 +15,8 @@ public sealed class Fable3Title : Engine_TitleGame
 
 	public override Engine_Title Title => Engine_Title.Fable3;
 
+	protected override void Install() => Refii.Host.HostBridge.SetTitleLegacyBridge(null);
+
 	/// <summary>
 	/// Measured 2026-11-09 (Mistpeak camp, the guest's own cloth publish): the guest simulated and
 	/// drew the morphed hero's hat and both coat pieces as cloth (3 pieces stated and drawn for the

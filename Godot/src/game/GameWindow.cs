@@ -135,6 +135,7 @@ public partial class GameWindow : Node
 		_windowFocused = GetWindow()?.HasFocus() ?? true;
 		ProcessPriority = -100;
 		Refii.Launcher.Core.CrashReporting.Install();
+		Engine_TitleGame.EnsureInstalled();
 
 		if (PlatformHost is { StartupFailure.Length: > 0 } failedHost)
 		{

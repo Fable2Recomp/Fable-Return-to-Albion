@@ -190,6 +190,7 @@ public partial class GameSession : Node
 	{
 		Current = this;
 		Refii.Core.Engine_RendererMode.Latch();
+		Refii.Core.Engine_TitleGame.EnsureInstalled();
 
 		// Frame lifecycle boundaries: FrameStart (priority int.MinValue) samples GPU passes,
 		// clocks, and advances FramePhases.FrameIndex; FrameEnd (priority int.MaxValue) marks frame end.

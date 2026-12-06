@@ -6,6 +6,8 @@ using Refii.Host;
 
 internal sealed class Fable2LegacyBridgeImpl : HostBridge.IFable2LegacyBridge
 {
+	static Fable2LegacyBridgeImpl() => Refii.Core.Engine_NativeLibraries.Install();
+
 	public static readonly Fable2LegacyBridgeImpl Instance = new();
 
 	private const string Library = HostBridge.Library;

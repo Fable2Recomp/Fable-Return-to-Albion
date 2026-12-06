@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using GdUnit4;
 using Refii.Core;
+using Refii.Host;
 using Refii.Lighting;
 using static GdUnit4.Assertions;
 
@@ -90,5 +91,37 @@ public sealed class P6AuditRegressionsTests
             AssertThat(src.StartsWith("#version 450", StringComparison.Ordinal)).IsTrue();
             AssertThat(src.Contains("void main()", StringComparison.Ordinal)).IsTrue();
         }
+    }
+
+    [TestCase]
+    public void TitleLegacyBridgeStartupWiringTests()
+    {
+        Engine_Title previous = Engine_Title.Active;
+        try
+        {
+            HostBridge.LegacyBridge = null;
+            Engine_Title.Active = Engine_Title.Fable2;
+            AssertThat(HostBridge.LegacyBridge).IsNotNull();
+
+            Engine_Title.Active = Engine_Title.Fable3;
+            AssertThat(HostBridge.LegacyBridge).IsNull();
+
+            Engine_Title.Active = Engine_Title.Fable2;
+            AssertThat(HostBridge.LegacyBridge).IsNotNull();
+        }
+        finally
+        {
+            HostBridge.LegacyBridge = null;
+            Engine_Title.Active = previous;
+            Engine_TitleGame.EnsureInstalled();
+        }
+
+        string windowSrc = RepoSourceHelper.ReadGodotFile("src/game/GameWindow.cs");
+        string sessionSrc = RepoSourceHelper.ReadGodotFile("src/game/GameSession.cs");
+        string metricsSrc = RepoSourceHelper.ReadGodotFile("src/game/GameDebugServer.Metrics.cs");
+
+        AssertThat(windowSrc.Contains("Engine_TitleGame.EnsureInstalled();", StringComparison.Ordinal)).IsTrue();
+        AssertThat(sessionSrc.Contains("EnsureInstalled();", StringComparison.Ordinal)).IsTrue();
+        AssertThat(metricsSrc.Contains("!string.IsNullOrEmpty(region.Name)", StringComparison.Ordinal)).IsTrue();
     }
 }

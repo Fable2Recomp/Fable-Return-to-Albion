@@ -33,7 +33,7 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	protected override void Install()
 	{
-		Refii.Host.HostBridge.LegacyBridge = Fable2LegacyBridgeImpl.Instance;
+		Refii.Host.HostBridge.SetTitleLegacyBridge(Fable2LegacyBridgeImpl.Instance);
 		Fable2PageProviders.Register();
 		Fable2MenuSources.Register();
 		Refii.Ui.Engine_UiVerbs.AddTitleVerbs(Fable2UiVerbs.All);
