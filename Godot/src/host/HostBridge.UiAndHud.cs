@@ -147,7 +147,7 @@ public static partial class HostBridge
 	}
 
 	private static readonly uint[] _statedCacheValues = new uint[32];
-	private static readonly ulong[] _statedCacheFrames = new ulong[32];
+	private static readonly long[] _statedCacheFrames = new long[32];
 
 	/// <summary>The word the guest's own call last stated under <paramref name="key"/>; 0 until one is.</summary>
 	public static uint Stated(StatedValue key)
@@ -160,7 +160,7 @@ public static partial class HostBridge
 		uint idx = (uint)key;
 		if (idx < (uint)_statedCacheValues.Length)
 		{
-			ulong stamp = Refii.Core.Engine_GuestFrame.Frame + 1ul;
+			long stamp = CacheFrameKey();
 			if (_statedCacheFrames[idx] == stamp)
 			{
 				return _statedCacheValues[idx];

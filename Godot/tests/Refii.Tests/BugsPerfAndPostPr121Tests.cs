@@ -5,6 +5,7 @@ using Godot;
 using Refii.Core;
 using Refii.Fx;
 using Refii.Game;
+using Refii.Host;
 using Refii.Launcher;
 using Refii.Launcher.Core;
 using Refii.Lighting;
@@ -217,6 +218,66 @@ public sealed class BugsPerfAndPostPr121Tests
         finally
         {
             Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void HostBridgeCacheKey_RefreshesEveryHostFrameOutOfGameAndCoalescesInGame()
+    {
+        try
+        {
+            // Out-of-game (boot, videos, front end): SampleGuestFrame rebases Frame to 0u every frame.
+            Engine_GuestFrame.Publish(0u);
+            long outKey1 = HostBridge.CacheFrameKey();
+            long outKey1Again = HostBridge.CacheFrameKey();
+            AssertThat(outKey1).IsLessEqual(-2L);
+            AssertThat(outKey1Again).IsEqual(outKey1);
+
+            // Advancing host frame refreshes the out-of-game key so Stated()/HeroEntityAddress() never freeze.
+            Engine_FramePhases.AdvanceFrameIndexForTest();
+            long outKey2 = HostBridge.CacheFrameKey();
+            AssertThat(outKey2).IsLessEqual(-2L);
+            AssertThat(outKey2).IsNotEqual(outKey1);
+
+            // In-game (Frame > 0): coalesces across host frames until guest frame advances.
+            Engine_GuestFrame.Publish(42u);
+            AssertThat(HostBridge.CacheFrameKey()).IsEqual(42L);
+            Engine_FramePhases.AdvanceFrameIndexForTest();
+            AssertThat(HostBridge.CacheFrameKey()).IsEqual(42L);
+            Engine_GuestFrame.Publish(43u);
+            AssertThat(HostBridge.CacheFrameKey()).IsEqual(43L);
+
+            // Quit to Title (Frame returns to 0u): fresh negative key, never collides with 0, -1, or earlier frames.
+            Engine_GuestFrame.Publish(0u);
+            long outKey3 = HostBridge.CacheFrameKey();
+            AssertThat(outKey3).IsLessEqual(-2L);
+            AssertThat(outKey3).IsNotEqual(outKey1);
+            AssertThat(outKey3).IsNotEqual(outKey2);
+
+            // Safe without native library in test host.
+            AssertThat(HostBridge.Stated(HostBridge.StatedValue.FrontEnd)).IsEqual(0u);
+            AssertThat(HostBridge.HeroEntityAddress()).IsEqual(0u);
+        }
+        finally
+        {
+            Engine_GuestFrame.Publish(0u);
+        }
+
+        // Source contract: GameVideo._Process must never early-return on Engine_GuestFrame before AdvanceVideo(delta).
+        string? root = AppContext.BaseDirectory;
+        for (int i = 0; i < 12 && root is not null && !System.IO.File.Exists(System.IO.Path.Combine(root, "Godot", "src", "game", "GameVideo.cs")); i++)
+        {
+            root = System.IO.Path.GetDirectoryName(root);
+        }
+        if (root is not null)
+        {
+            string videoSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "Godot", "src", "game", "GameVideo.cs"));
+            int pollIdx = videoSrc.IndexOf("Engine_GuestFrame.Frame", StringComparison.Ordinal);
+            int advanceIdx = videoSrc.IndexOf("AdvanceVideo(delta);", StringComparison.Ordinal);
+            AssertThat(pollIdx).IsGreater(0);
+            AssertThat(advanceIdx).IsGreater(pollIdx);
+            string between = videoSrc[pollIdx..advanceIdx];
+            AssertThat(between.Contains("return;", StringComparison.Ordinal)).IsFalse();
         }
     }
 }

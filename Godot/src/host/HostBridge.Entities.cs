@@ -1379,7 +1379,7 @@ public static partial class HostBridge
 			return 0;
 		}
 
-		long frame = (long)Refii.Core.Engine_GuestFrame.Frame;
+		long frame = CacheFrameKey();
 		if (frame == _heroEntityFrame)
 		{
 			return _heroEntityCached;

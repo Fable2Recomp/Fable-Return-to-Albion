@@ -438,12 +438,29 @@ public static partial class HostBridge
 		}
 	}
 
+	/// <summary>
+	/// Cache key for guest-frame-scoped HostBridge reads: positive guest render-frame counter
+	/// while in-game (<c>Frame &gt; 0</c>), or negative host frame index (<c>-(FrameIndex + 2)</c>)
+	/// while out-of-game (<c>Frame == 0</c>) so reads coalesce within a single host frame while
+	/// refreshing on every host frame during boot, videos, front end, and Quit to Title.
+	/// Never returns <c>0</c> or <c>-1</c>.
+	/// </summary>
+	internal static long CacheFrameKey()
+	{
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		return guestFrame != 0u
+			? (long)guestFrame
+			: -(Refii.Core.Engine_FramePhases.FrameIndex + 2L);
+	}
+
 	public static ProbeResult Shutdown()
 	{
 		_guestUpFrame = -1;
 		_isInGameFrame = -1;
 		_worldIsActiveFrame = -1;
 		_playerOwnedFrame = -1;
+		_heroEntityFrame = -1L;
+		System.Array.Clear(_statedCacheFrames);
 		var message = new byte[MessageCapacity];
 		try
 		{

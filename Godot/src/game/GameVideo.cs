@@ -299,36 +299,34 @@ public partial class GameVideo : Node
 		}
 
 		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
-		if (!Refii.Core.Engine_GuestFrame.Changed && gf == _lastVideoPollGuestFrame)
+		if (_decoder is not null || Refii.Core.Engine_GuestFrame.Changed || gf != _lastVideoPollGuestFrame)
 		{
-			return;
-		}
+			_lastVideoPollGuestFrame = gf;
 
-		_lastVideoPollGuestFrame = gf;
-
-		byte[]? requested = HostBridge.GetRequestedVideo(out uint generation, _lastRequest);
-		if (generation != _lastRequest)
-		{
-			_lastRequest = generation;
-
-			// A request carries either the loaded file or its path; the name wins wherever
-			// there is one and the guest's buffer is only the fallback. `Engine_VideoLibrary`
-			// indexes `art/videos` and every `.bik` ships loose, so the host can resolve
-			// anything the guest can — and a failed `BinkOpen` leaves a null handle the guest
-			// derefs twice a frame (`BinkDoFrame` 0x82A41F34, and 0x82A42244).
-			string path = HostBridge.GetRequestedVideoName(out _);
-			if (path.Length != 0 && ResolveMovie(path) is { } byName)
+			byte[]? requested = HostBridge.GetRequestedVideo(out uint generation, _lastRequest);
+			if (generation != _lastRequest)
 			{
-				requested = byName;
-			}
+				_lastRequest = generation;
 
-			if (_decoderIsHost && HasHostMovie)
-			{
-				_heldGuestOpen = requested;
-			}
-			else
-			{
-				StartVideo(requested);
+				// A request carries either the loaded file or its path; the name wins wherever
+				// there is one and the guest's buffer is only the fallback. `Engine_VideoLibrary`
+				// indexes `art/videos` and every `.bik` ships loose, so the host can resolve
+				// anything the guest can — and a failed `BinkOpen` leaves a null handle the guest
+				// derefs twice a frame (`BinkDoFrame` 0x82A41F34, and 0x82A42244).
+				string path = HostBridge.GetRequestedVideoName(out _);
+				if (path.Length != 0 && ResolveMovie(path) is { } byName)
+				{
+					requested = byName;
+				}
+
+				if (_decoderIsHost && HasHostMovie)
+				{
+					_heldGuestOpen = requested;
+				}
+				else
+				{
+					StartVideo(requested);
+				}
 			}
 		}
 

@@ -83,8 +83,7 @@ public static partial class HostBridge
 			return 3u;
 		}
 
-		ulong guestFrame = Refii.Core.Engine_GuestFrame.Frame;
-		long frame = guestFrame != 0u ? (long)guestFrame : -(Refii.Core.Engine_FramePhases.FrameIndex + 2L);
+		long frame = CacheFrameKey();
 		if (frame == _playerOwnedFrame)
 		{
 			return _playerOwnedCached;

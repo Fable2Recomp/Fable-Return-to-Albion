@@ -131,6 +131,9 @@ public static class Engine_FramePhases
 	/// <summary>Frames begun so far: a cheap per-frame key for caches (no engine call).</summary>
 	public static long FrameIndex => System.Threading.Volatile.Read(ref _frameIndex);
 
+	/// <summary>Advances <see cref="FrameIndex"/> safely inside headless tests without querying Godot Performance monitors.</summary>
+	internal static long AdvanceFrameIndexForTest() => System.Threading.Interlocked.Increment(ref _frameIndex);
+
 	/// <summary>Each phase completion this frame, in order, so a hitch can be localised.</summary>
 	/// <remarks>
 	/// A frame also contains what Godot does between our nodes (scene-tree walk, signal
