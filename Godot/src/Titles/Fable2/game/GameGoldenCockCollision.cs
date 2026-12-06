@@ -124,8 +124,8 @@ public partial class GameGoldenCockCollision : CharacterBody3D
         return GlobalPosition;
     }
 
-    public static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
-    public static Vector3 ToGuest(Vector3 position) => new(-position.X, position.Z, position.Y);
+    public static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
+    public static Vector3 ToGuest(Vector3 position) => Refii.Core.Engine_GuestCoords.GodotToGuest(position);
 
     public static string CorrectionAction(Vector3 expected, Vector3 target, string level)
     {

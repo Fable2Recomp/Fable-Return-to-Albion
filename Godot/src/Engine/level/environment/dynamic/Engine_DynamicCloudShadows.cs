@@ -24,6 +24,7 @@ public partial class Engine_DynamicCloudShadows : Node
     private ShaderMaterial? _densityMaterial;
     private ShaderMaterial? _source;
     private ulong? _lastRefresh;
+    private Vector3 _lastSunEngine;
     private Vector4 _projection;
     private bool _published;
     private bool _resourcesChanged;
@@ -45,7 +46,16 @@ public partial class Engine_DynamicCloudShadows : Node
             caster?.Disable();
             return;
         }
-        Vector3 sunEngine = sky.GetShaderParameter(CloudShadowNames.sun_engine).AsVector3();
+        ulong now = Time.GetTicksUsec();
+        bool needSunSample = caster is null || !caster._published || caster._source != sky ||
+            caster._resourcesChanged || RefreshDue(now, caster._lastRefresh);
+        Vector3 sunEngine = needSunSample
+            ? sky.GetShaderParameter(CloudShadowNames.sun_engine).AsVector3()
+            : caster!._lastSunEngine;
+        if (caster is not null && needSunSample)
+        {
+            caster._lastSunEngine = sunEngine;
+        }
         if (sunEngine.Z <= 0.03f)
         {
             caster?.Disable();
@@ -53,7 +63,7 @@ public partial class Engine_DynamicCloudShadows : Node
         }
         if (caster is null)
         {
-            caster = new Engine_DynamicCloudShadows { Name = NodeName };
+            caster = new Engine_DynamicCloudShadows { Name = NodeName, _lastSunEngine = sunEngine };
             owner.AddChild(caster);
             caster.BuildDensityMap();
         }
@@ -98,7 +108,6 @@ public partial class Engine_DynamicCloudShadows : Node
         var projection = new Vector4(mapCentre.X, mapCentre.Y, extent, 1f);
         bool moved = projection != caster._projection;
         bool first = !caster._published || caster._source != sky;
-        ulong now = Time.GetTicksUsec();
         if (!first && !moved && !caster._resourcesChanged && !RefreshDue(now, caster._lastRefresh)) return;
         caster._lastRefresh = now;
         bool dirty = first || moved || caster._resourcesChanged;

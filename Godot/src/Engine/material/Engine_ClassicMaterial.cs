@@ -307,8 +307,7 @@ public static class Engine_ClassicMaterial
     /// shaders are present. Without the shaders, "classic" is the authored-ambient model over the
     /// modern materials, which is what it was before the shaders existed.
     /// </summary>
-    public static bool Active =>
-        !Refii.Lighting.Engine_LightingFrame.ModernModel && Engine_ClassicShaders.Available;
+    public static bool Active => Refii.Core.Engine_RendererMode.ClassicActive;
 
     private static int _built;
     private static int _fellBack;
@@ -1549,4 +1548,22 @@ public static class Engine_ClassicMaterial
 
     /// <summary>How many classic materials were built and how many fell back, for the log.</summary>
     public static (int Built, int FellBack) Counts => (_built, _fellBack);
+
+    /// <summary>Drops all cached Classic ambient, vertex-bake, and PRT material variants on region unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (AmbientVariants)
+        {
+            AmbientVariants.Clear();
+        }
+        lock (BakeVariants)
+        {
+            BakeVariants.Clear();
+        }
+        lock (PrtVariants)
+        {
+            PrtVariants.Clear();
+        }
+        _lateAmbientsLogged = 0;
+    }
 }

@@ -77,7 +77,7 @@ public sealed class RuntimeSettingsModel
         {
             return !SettingMetadata.IsTouchEssential(definition.Name);
         }
-        if (definition.Name is "lighting_model" or "materials_modernized" or "texture_upscaling_enabled"
+        if (definition.Name is "lighting_model" or "texture_upscaling_enabled"
             or "lighting_preset" or "hdr_output" or "bloom_scale" or GraphicsPresets.Key)
         {
             return false;
@@ -96,7 +96,7 @@ public sealed class RuntimeSettingsModel
         if (definition.Name is "renderdoc" or "renderdoc_path" or "gc_heaps" or "perf_overlay"
             or "gpu_profile" or "render_thread" or "android_render_thread" or "draw_latency_ticks" or "mesh_lod_pixels"
             or "prop_cull_min_pixels" or "prop_fade_fraction" or "texture_mipmap_bias"
-            or "cull_back_faces" or "video_skip_after" or "debanding" or "occlusion_culling")
+            or "cull_back_faces" or "video_skip_after" or "debanding")
         {
             return true;
         }
@@ -116,9 +116,7 @@ public sealed class RuntimeSettingsModel
         string lighting = Values.TryGetValue("lighting_model", out string? model) ? model.Trim().Trim('"') : "modern";
         bool classicLighting = lighting.Equals("classic", StringComparison.OrdinalIgnoreCase)
             || lighting.Equals("fable", StringComparison.OrdinalIgnoreCase);
-        bool modernized = !Values.TryGetValue("materials_modernized", out string? materials)
-            || RuntimeConfig.NormalizeBoolValue(materials) == "true";
-        if (!classicLighting && modernized)
+        if (!classicLighting)
         {
             string curve = Values.TryGetValue("modern_tone_curve", out string? tc)
                 ? tc.Trim().Trim('"').ToLowerInvariant()
@@ -130,22 +128,17 @@ public sealed class RuntimeSettingsModel
                 _ => "custom",
             };
         }
-        if (classicLighting && !modernized)
-        {
-            return "classic";
-        }
-        return "custom";
+        return "classic";
     }
 
     /// <summary>
-    /// Sets the look as one decision: the lighting model, materials switch, and modern tone curve
-    /// together, since "the original game" or a modern tonemapper choice is a single top-level preset.
+    /// Sets the look as one decision: the lighting model and modern tone curve together, since
+    /// "the original game" or a modern tonemapper choice is a single top-level preset.
     /// </summary>
     public void ApplyLook(string look)
     {
         bool classic = look == "classic";
         Values["lighting_model"] = classic ? "classic" : "modern";
-        Values["materials_modernized"] = classic ? "false" : "true";
         if (!classic)
         {
             Values["modern_tone_curve"] = look == "modern_filmic" ? "all" : "fable";

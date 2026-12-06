@@ -1759,7 +1759,7 @@ public partial class GameUi : Node, IGameTitleUi
 		// experience, an item, gold or a drawn weapon changes (mod_events.cpp's entry points);
 		// the open list re-reads its sources in place then — a purchase, a use or a sale shows at
 		// once, as the guest's own handler restates its rows, instead of on the next visit.
-		uint dataGeneration = HostBridge.UiDataGeneration();
+		uint dataGeneration = Fable2Bridge.UiDataGeneration();
 		if (dataGeneration != _uiDataSeen)
 		{
 			_uiDataSeen = dataGeneration;
@@ -1808,7 +1808,7 @@ public partial class GameUi : Node, IGameTitleUi
 			// were a third of the UI's per-frame cost with a book open.
 			(uint, string, int, uint, bool) detailKey = (
 				state.ScreenId, _screenMenu?.Script.Highlighted?.Name ?? string.Empty,
-				Fable2PageProviders.BookPage, HostBridge.UiDataGeneration(),
+				Fable2PageProviders.BookPage, Fable2Bridge.UiDataGeneration(),
 				_screenMenu is not null);
 			bool refill = Engine_GuestFrame.Changed || detailKey != _detailKey ||
 				!ReferenceEquals(_detailBook, abilityBook);
@@ -2909,7 +2909,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 		// A box built for one player (the core co-op Lua's @Box.Seat): the showing box's player.
 		int boxed = _boxes.SeatOf(_boxes.GuestMessageBox);
-		if (boxed == 0 && HostBridge.GetDisplayBox() is { } display)
+		if (boxed == 0 && Fable2Bridge.GetDisplayBox() is { } display)
 		{
 			boxed = _boxes.SeatOf(display.Box);
 		}
@@ -3703,14 +3703,14 @@ public partial class GameUi : Node, IGameTitleUi
 		pooledTwo.Clear();
 		if (guestFrame)
 		{
-			_holdPromptTwo = CoopSession.LocalCoop ? HostBridge.GetPlayerTwoHoldPrompt() : null;
+			_holdPromptTwo = CoopSession.LocalCoop ? Fable2Bridge.GetPlayerTwoHoldPrompt() : null;
 			_promptsTwo.Clear();
 			_promptsOneHidden.Clear();
 			_titlesOne.Clear();
 			_titlesTwo.Clear();
 			if (split)
 			{
-				HostBridge.GetPromptTitles(_promptTitles);
+				Fable2Bridge.GetPromptTitles(_promptTitles);
 			}
 			else
 			{
@@ -5095,7 +5095,7 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		_statedFrontEndFold = depth;
-		Fable2UiSource.Active.StateListFoldDepth(HostBridge.FrontEndMainMenuList, depth);
+		Fable2UiSource.Active.StateListFoldDepth(Fable2Bridge.FrontEndMainMenuList, depth);
 	}
 
 	private Engine_FrontEndMenuView? _screenMenuView;
@@ -5454,7 +5454,11 @@ public partial class GameUi : Node, IGameTitleUi
 	/// </summary>
 	private void TraceWorldIcons()
 	{
-		if (!HostBridge.IsInGame || HostBridge.GetWorldIcons() is not { } icons)
+		if (!Refii.Core.Engine_Switches.Flag("trace_world_icons", false) || !HostBridge.IsInGame)
+		{
+			return;
+		}
+		if (HostBridge.GetWorldIcons() is not { } icons)
 		{
 			return;
 		}
@@ -5556,7 +5560,12 @@ public partial class GameUi : Node, IGameTitleUi
 	/// <summary>The co-op page's figure scale (`(2.1 / body) * 350` canvas units, fitted).</summary>
 	private const float MannequinScale = 121f;
 
-	private void DrivePreviewObject()
+	private uint _lastSuffixHero;
+	private HostBridge.ExpressionMeter _cachedExpressionMeter;
+	private int _cachedWheelPlayer = 1;
+	private Fable2Bridge.UiPreviewObject? _cachedGuestPreviewObject;
+
+	private void DrivePreviewObject(bool guestFrame = true)
 	{
 		// THIS ONE LIVES INSIDE THE BUILT TREE ON PURPOSE — it hangs off the anchor element so
 		// the guest's per-frame `rotation.x/y/z` on that anchor spins it for free. The cost is
@@ -5568,16 +5577,12 @@ public partial class GameUi : Node, IGameTitleUi
 			_previewObject = null;
 		}
 
-		// THE GUEST'S SPAWNED OBJECT FIRST, THEN THE ITEM'S OWN RECORD.
-		//
-		// The bridge reads a struct the guest fills on ITS highlight-change edge, and that edge
-		// stops firing once Godot owns the cursor — so on the item books it answered "nothing
-		// spawned" and the ring drew empty. The placement is shipped GDB
-		// (`GUIScreenMesh` and its offsets), so the host resolves it for the row the player is
-		// actually on; the guest's answer still wins where it has one, because a screen that
-		// spawns a real entity knows things the record does not.
-		Fable2Bridge.UiPreviewObject? spinning =
-			IsRevealed ? Fable2Bridge.GetUiPreviewObject() : null;
+		// Cache the guest preview query per guest frame instead of polling on every display frame.
+		if (guestFrame || _cachedGuestPreviewObject is null && IsRevealed && _screenMenu is not null)
+		{
+			_cachedGuestPreviewObject = IsRevealed ? Fable2Bridge.GetUiPreviewObject() : null;
+		}
+		Fable2Bridge.UiPreviewObject? spinning = IsRevealed ? _cachedGuestPreviewObject : null;
 		if (spinning is null && IsRevealed && _screenMenu is { } menu)
 		{
 			// THE SCREEN THAT IS UP, not the list's own id: the item books' rows ride in under
@@ -7243,19 +7248,23 @@ public partial class GameUi : Node, IGameTitleUi
 			}
 		}
 
-		// The Video page's brightness, as the guest's camera holds it. Every frame, so the
-		// slider's own live preview (`sub_829C0AB0`) shows while it is dragged.
-		if (Fable2Bridge.GuestBrightness() is { } brightness)
+		bool guestFrame = Refii.Core.Engine_GuestFrame.Changed;
+		uint guestFrameNum = Refii.Core.Engine_GuestFrame.Frame;
+
+		// The Video page's brightness, as the guest's camera holds it. Read once per guest step.
+		if (guestFrame && Fable2Bridge.GuestBrightness() is { } brightness)
 		{
 			Refii.Lighting.Engine_PostFxParams.UserGamma = brightness;
 		}
 
-		// The hero's text suffix, which every guest string lookup tries first. It changes only
-		// with the hero, so twice a second is plenty.
+		// The hero's text suffix, which every guest string lookup tries first. Read on hero change
+		// or 2 Hz timer on guest steps only (zero idle display-Hz polling).
 		_heroSuffixClock -= delta;
-		if (_heroSuffixClock <= 0.0)
+		uint suffixHero = HostBridge.HeroEntityAddress();
+		if (guestFrame && (_heroSuffixClock <= 0.0 || suffixHero != _lastSuffixHero))
 		{
 			_heroSuffixClock = 0.5;
+			_lastSuffixHero = suffixHero;
 			Refii.Text.Engine_BabelDatabase.HeroTextSuffix = HostBridge.HeroTextSuffix();
 			FollowGuestCulture();
 		}
@@ -7442,7 +7451,6 @@ public partial class GameUi : Node, IGameTitleUi
 		// On the guest's frame: what reads guest state below reads what the guest wrote on its
 		// last HF tick, and between two the read is identical. Input pumps, per-frame animation
 		// and the surfaces' own drive stay on every frame.
-		bool guestFrame = Refii.Core.Engine_GuestFrame.Changed;
 		if (guestFrame)
 		{
 			_guiNatives.Drive();
@@ -7494,7 +7502,7 @@ public partial class GameUi : Node, IGameTitleUi
 		// went by with no `[menu-model]` line at all, which is why every screen was inferring its
 		// rows from the button pool's geometry instead of reading the guest's own statements.
 		(ulong recorded, uint pending, ulong dropped) = guestFrame
-			? HostBridge.MenuChunkCounters()
+			? Fable2Bridge.MenuChunkCounters()
 			: (_menuChunksRecorded, 0u, _menuChunksDropped);
 		if (recorded != _menuChunksRecorded || dropped != _menuChunksDropped)
 		{
@@ -7513,7 +7521,10 @@ public partial class GameUi : Node, IGameTitleUi
 					$"{pending} pending, {dropped} dropped — applied {_menuModel.Applied}");
 			}
 		}
-		TellExitRefused();
+		if (guestFrame)
+		{
+			TellExitRefused();
+		}
 		_boxes.Tick(delta);
 
 		// THE HUD'S TOPBOX AND TIMING METER, stated by name for the slide fold above: the
@@ -7529,33 +7540,30 @@ public partial class GameUi : Node, IGameTitleUi
 				HostBridge.TargetedQuery targeted = Fable2Bridge.GetTargetedQuery();
 				Engine_UiHudTargetedQuery.Publish(targeted, _hud.Values);
 				DriveJoinerOpinion(targeted, _hud.Values, delta);
+
+				_cachedExpressionMeter = HostBridge.GetExpressionMeter();
+				_cachedWheelPlayer = ExpressionWheelOwner();
 			}
 
-			// THE PEER'S EXPRESSION STAYS ON THE PEER'S SCREEN. The guest starts the local meter
-			// for a remote expression too (net message 136); in a network session only the local
-			// player's pip is drawn here — pip A is player one's, pip B player two's
-			// (`sub_824143F8`: 1 when the expressing entity is `*(EM+108)`). Split screen and a
-			// job's bar fill (mode 3) are one screen's business and draw as they are.
-			// Run every display frame so Smoothed() extrapolates the timing meter at full monitor Hz.
-			HostBridge.ExpressionMeter meter = HostBridge.GetExpressionMeter();
-			bool network = CoopSession.PeerStanding && !CoopSession.LocalCoop;
-			bool mine = !network || meter.Mode == 3 || (CoopSession.IsClient ? meter.ArmedB : meter.ArmedA);
-			int ownPip = network && meter.Mode != 3 ? (CoopSession.IsClient ? 2 : 1) : 0;
-			Engine_UiHudExpressionMeter.Publish(meter, _hud, mine, ownPip);
-
-			// ON SPLIT SCREEN THE METER STANDS IN THE HALF OF WHOEVER ARMED IT: pip A is the
-			// hero's, pip B the henchman's, both is both (`sub_823D0E10`). A meter with no pip
-			// (a job's bar fill) is player one's screen, as the guest's one HUD is.
-			int armed = (meter.ArmedA ? 1 : 0) | (meter.ArmedB ? 2 : 0);
-			_hud.ExpressionPlayers = armed == 0 ? 1 : armed;
-
-			// THE EXPRESSION WHEEL STANDS IN ITS OWNER'S HALF, as the guest states the owner.
-			_hud.WheelPlayer = ExpressionWheelOwner();
-			if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+			// Host-clock extrapolation: re-run Publish between guest steps only when an active
+			// timing-meter pip is moving (`Smoothed()` glides at display Hz with zero guest reads).
+			if (guestFrame || (_cachedExpressionMeter.Up && _cachedExpressionMeter.PipRunning))
 			{
-				_hudTwo.WheelPlayer = _hud.WheelPlayer;
-				_hudTwo.ExpressionPlayers = _hud.ExpressionPlayers;
-				Engine_UiHudExpressionMeter.Publish(meter, _hudTwo, mine);
+				HostBridge.ExpressionMeter meter = _cachedExpressionMeter;
+				bool network = CoopSession.PeerStanding && !CoopSession.LocalCoop;
+				bool mine = !network || meter.Mode == 3 || (CoopSession.IsClient ? meter.ArmedB : meter.ArmedA);
+				int ownPip = network && meter.Mode != 3 ? (CoopSession.IsClient ? 2 : 1) : 0;
+				Engine_UiHudExpressionMeter.Publish(meter, _hud, mine, ownPip);
+
+				int armed = (meter.ArmedA ? 1 : 0) | (meter.ArmedB ? 2 : 0);
+				_hud.ExpressionPlayers = armed == 0 ? 1 : armed;
+				_hud.WheelPlayer = _cachedWheelPlayer;
+				if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+				{
+					_hudTwo.WheelPlayer = _hud.WheelPlayer;
+					_hudTwo.ExpressionPlayers = _hud.ExpressionPlayers;
+					Engine_UiHudExpressionMeter.Publish(meter, _hudTwo, mine);
+				}
 			}
 		}
 
@@ -7616,7 +7624,7 @@ public partial class GameUi : Node, IGameTitleUi
 		DriveCoopHeroX();
 		if (guestFrame) _books.Drive(_drawn, IsRevealed);
 		if (guestFrame) _spells.Follow(IsRevealed);
-		DrivePreviewObject();
+		if (guestFrame || _previewObject is not null) DrivePreviewObject(guestFrame);
 		DriveCoopScreen(delta);
 		if (guestFrame) DriveCoopFigures();
 
@@ -8058,8 +8066,8 @@ public partial class GameUi : Node, IGameTitleUi
 		// frame would rebuild the glyph mesh for a string that cannot change.
 		if (!_saveCardView.Visible)
 		{
-			System.Collections.Generic.List<HostBridge.SaveCard> cards =
-				HostBridge.GetSaveCards(out int guestCursor);
+			System.Collections.Generic.List<Fable2Bridge.SaveCard> cards =
+				Fable2Bridge.GetSaveCards(out int guestCursor);
 			if (cards.Count == 0)
 			{
 				// STATE 5 WITH NOTHING TO DRAW IS A CONTRADICTION, and saying so is the point.
@@ -8286,7 +8294,7 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		bool? on = known ?? HostBridge.GetSubtitles();
+		bool? on = known ?? Fable2Bridge.GetSubtitles();
 		if (on is null)
 		{
 			return;  // not sampled yet — leave both unmarked rather than guess

@@ -44,6 +44,180 @@ public static class Engine_LevelFx
 
     public const uint Null = 0x811C9DC5;
 
+    /// <summary>FNV-1 of "InitialActive" (matches Engine_LevelLights.InitialActive).</summary>
+    public const uint InitialActiveHash = 0xFA11F9CD;
+
+    /// <summary>FNV-1 of "StartActive" (emitter alias on level placements).</summary>
+    public const uint StartActiveHash = 0x17C65AE5;
+
+    public const string EffectHashMeta = "refii_fx_effect_hash";
+    public const string InitialActiveMeta = "refii_fx_initial_active";
+    private static StringName? _effectHashMetaName;
+    private static StringName? _initialActiveMetaName;
+    private static StringName EffectHashMetaName => _effectHashMetaName ??= EffectHashMeta;
+    private static StringName InitialActiveMetaName => _initialActiveMetaName ??= InitialActiveMeta;
+
+    private sealed class LevelFxEntry
+    {
+        public required FableFx Node;
+        public uint EffectHash;
+        public bool InitialActive;
+        public bool? ScriptActiveOverride;
+    }
+
+    private static readonly Dictionary<uint, List<LevelFxEntry>> FxByRecord = new();
+    private static readonly HashSet<(uint RecordHash, uint EffectHash)> OwnedRecordEffects = new();
+    private static readonly HashSet<uint> OwnedRecords = new();
+    private static readonly HashSet<uint> HiddenByStaticWorld = new();
+
+    /// <summary>Pure visibility rule for host-owned <c>Engine_LevelFx</c> emitters.</summary>
+    public static bool ComputeLevelFxVisible(
+        bool initialActive,
+        bool? scriptActiveOverride,
+        bool hiddenByStaticWorld,
+        bool frozenHidden) =>
+        (scriptActiveOverride ?? initialActive) && !hiddenByStaticWorld && !frozenHidden;
+
+    public static bool OwnsRecordEffect(uint recordHash, uint effectHash) =>
+        recordHash != 0u && effectHash != 0u && OwnedRecordEffects.Contains((recordHash, effectHash));
+
+    public static bool OwnsRecord(uint recordHash) =>
+        recordHash != 0u && OwnedRecords.Contains(recordHash);
+
+    /// <summary>Indexes spawned level FX nodes under <paramref name="region"/> on the main thread and publishes host-owned record hashes.</summary>
+    public static void MountRegion(Node3D region)
+    {
+        ClearLevelFx();
+        if (Refii.Core.Engine_RendererMode.ClassicActive || !GodotObject.IsInstanceValid(region))
+        {
+            return;
+        }
+        CollectRegionFx(region);
+        if (Refii.Host.HostBridge.IsGuestUp)
+        {
+            if (OwnedRecords.Count == 0)
+            {
+                Refii.Host.HostBridge.SetHostOwnedFxRecords(Array.Empty<uint>());
+            }
+            else
+            {
+                var arr = new uint[OwnedRecords.Count];
+                OwnedRecords.CopyTo(arr);
+                Refii.Host.HostBridge.SetHostOwnedFxRecords(arr);
+            }
+        }
+    }
+
+    private static void CollectRegionFx(Node root)
+    {
+        if (root is FableFx fx && fx.HasMeta(Refii.Level.Engine_PropStreamer.RecordMeta))
+        {
+            long rawRec = fx.GetMeta(Refii.Level.Engine_PropStreamer.RecordMeta).AsInt64();
+            if (rawRec > 0L)
+            {
+                uint recordHash = (uint)rawRec;
+                uint effectHash = fx.HasMeta(EffectHashMetaName)
+                    ? (uint)fx.GetMeta(EffectHashMetaName).AsInt64()
+                    : 0u;
+                bool initialActive = !fx.HasMeta(InitialActiveMetaName) || fx.GetMeta(InitialActiveMetaName).AsBool();
+
+                var entry = new LevelFxEntry
+                {
+                    Node = fx,
+                    EffectHash = effectHash,
+                    InitialActive = initialActive,
+                };
+                if (!FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
+                {
+                    list = new List<LevelFxEntry>(1);
+                    FxByRecord[recordHash] = list;
+                }
+                list.Add(entry);
+                OwnedRecords.Add(recordHash);
+                if (effectHash != 0u)
+                {
+                    OwnedRecordEffects.Add((recordHash, effectHash));
+                }
+                if (Refii.Entities.Engine_StaticWorldRegistry.IsRecordHidden(recordHash))
+                {
+                    HiddenByStaticWorld.Add(recordHash);
+                }
+                ApplyRecordFxVisibility(recordHash);
+            }
+        }
+
+        int childCount = root.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            CollectRegionFx(root.GetChild(i));
+        }
+    }
+
+    public static void SetRecordFxActive(uint recordHash, bool active)
+    {
+        if (recordHash == 0u || !FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
+        {
+            return;
+        }
+        for (int i = 0; i < list.Count; i++)
+        {
+            list[i].ScriptActiveOverride = active;
+        }
+        ApplyRecordFxVisibility(recordHash);
+    }
+
+    public static void SyncRecordVisibility(uint recordHash, bool hiddenByStaticWorld)
+    {
+        if (recordHash == 0u)
+        {
+            return;
+        }
+        if (hiddenByStaticWorld)
+        {
+            HiddenByStaticWorld.Add(recordHash);
+        }
+        else
+        {
+            HiddenByStaticWorld.Remove(recordHash);
+        }
+        ApplyRecordFxVisibility(recordHash);
+    }
+
+    public static void ClearLevelFx()
+    {
+        FxByRecord.Clear();
+        OwnedRecordEffects.Clear();
+        OwnedRecords.Clear();
+        HiddenByStaticWorld.Clear();
+    }
+
+    private static void ApplyRecordFxVisibility(uint recordHash)
+    {
+        if (!FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
+        {
+            return;
+        }
+        bool hiddenByStaticWorld = HiddenByStaticWorld.Contains(recordHash);
+        for (int i = 0; i < list.Count; i++)
+        {
+            LevelFxEntry entry = list[i];
+            if (!GodotObject.IsInstanceValid(entry.Node))
+            {
+                continue;
+            }
+            bool frozenHidden = Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(entry.Node.GetInstanceId());
+            bool visible = ComputeLevelFxVisible(
+                entry.InitialActive,
+                entry.ScriptActiveOverride,
+                hiddenByStaticWorld,
+                frozenHidden);
+            if (entry.Node.Visible != visible)
+            {
+                entry.Node.Visible = visible;
+            }
+        }
+    }
+
     public const uint SilverKeyTemplate = 0x4AB4C31A;
 
     public const uint SilverKeyTemplateDynamic = 0xEA7C60E5;
@@ -228,7 +402,8 @@ public static class Engine_LevelFx
             bool bypassAmbient = false,
             string dummy = "",
             Vector3 offset = default,
-            bool orient = false)
+            bool orient = false,
+            bool initialActive = true)
         {
             // A placement with a live node is positioned BY that node, so the effect's transform
             // is purely local to it — composing the placement transform again underneath a parent
@@ -400,7 +575,11 @@ public static class Engine_LevelFx
                 Name = $"Fx_{hash:X8}_{count}",
                 EffectName = $"FX_{hash:X8}",
                 Transform = xform,
+                Visible = initialActive,
             };
+            fx.SetMeta(Refii.Level.Engine_PropStreamer.RecordMeta, (long)placement.Hash);
+            fx.SetMeta(EffectHashMetaName, (long)hash);
+            fx.SetMeta(InitialActiveMetaName, initialActive);
             if (probes is not null)
             {
                 Transform3D levelXform = xform;
@@ -460,7 +639,7 @@ public static class Engine_LevelFx
 
                 if (Emit(
                         placement, attachment.Effect, out _, false,
-                        attachment.Dummy, attachment.Offset, attachment.Orient))
+                        attachment.Dummy, attachment.Offset, attachment.Orient, attachment.InitialActive))
                 {
                     byAuthored++;
                 }
@@ -643,7 +822,7 @@ public static class Engine_LevelFx
     /// means the effect takes the attachment point's POSITION and an IDENTITY basis.
     /// </param>
     public readonly record struct FxAttachment(
-        uint Effect, string Dummy, Vector3 Offset, bool Orient);
+        uint Effect, string Dummy, Vector3 Offset, bool Orient, bool InitialActive = true);
 
     /// <summary>
     /// EVERY effect an entity states, not just the nearest one.
@@ -713,14 +892,14 @@ public static class Engine_LevelFx
         var distinct = new HashSet<FxAttachment>();
         var seen = new HashSet<uint> { root };
         var queue = new Queue<(uint Hash, int Depth, bool InList, string Dummy, Vector3 Offset,
-            bool Orient)>();
-        queue.Enqueue((root, 0, false, string.Empty, Vector3.Zero, false));
+            bool Orient, bool InitialActive)>();
+        queue.Enqueue((root, 0, false, string.Empty, Vector3.Zero, false, true));
         int budget = 512;
 
         while (queue.Count != 0 && budget-- > 0)
         {
             (uint hash, int depth, bool inList, string carried, Vector3 carriedOffset,
-                bool carriedOrient) = queue.Dequeue();
+                bool carriedOrient, bool carriedInitialActive) = queue.Dequeue();
 
             foreach (GdbView view in views)
             {
@@ -755,6 +934,16 @@ public static class Engine_LevelFx
                     orient = statedOrient.AsBool;
                 }
 
+                bool initialActive = carriedInitialActive;
+                if (Inherited(views, hash, InitialActiveHash, GdbFieldType.Bool) is { } statedActive)
+                {
+                    initialActive = statedActive.AsBool;
+                }
+                else if (Inherited(views, hash, StartActiveHash, GdbFieldType.Bool) is { } statedStartActive)
+                {
+                    initialActive = statedStartActive.AsBool;
+                }
+
                 // ONE EMITTER PER ENTRY, taken through the parent walk rather than by queueing
                 // `parent` as an edge. Both reach a base entry's effect; only this one lets a
                 // child REPLACE it. Walking parents as an edge and collecting everything found
@@ -772,7 +961,7 @@ public static class Engine_LevelFx
                     // same base, so the walk sees it once per route — 49 of BWSSlums' 134 hits.
                     // Two attachments are distinct when they differ in what plays or where it
                     // hangs, and identical otherwise, whichever way the walk got there.
-                    var attachment = new FxAttachment(named, dummy, offset, orient);
+                    var attachment = new FxAttachment(named, dummy, offset, orient, initialActive);
                     if (named != 0 && named != Null && distinct.Add(attachment))
                     {
                         found.Add(attachment);
@@ -781,16 +970,6 @@ public static class Engine_LevelFx
 
                 if (depth < 6)
                 {
-                    // Every hop is inherited too — `sub_821DA3B0` asks for a property named after
-                    // the component's own class and a placement can carry none of its own — so
-                    // these are resolved through the parent chain rather than read locally.
-                    //
-                    // ParticleEmitter is in the list because it has TWO live forms and this is
-                    // the other one: as a type-6 entryRef `sub_82767C70` resolves it to another
-                    // GDB entry, and that entry is where ParticleEmitterComponent lives. It is
-                    // the FIRST hop of the chain FxCheck prints, so dropping it does not lose an
-                    // effect here and there — it loses the ordinary route, and BWSSlums falls
-                    // from 83 resolved to 17.
                     foreach (uint edge in new[]
                              { ParticleEmitter, ParticleEmitterComponent, ParticleAttacherComponent })
                     {
@@ -798,14 +977,10 @@ public static class Engine_LevelFx
                                 { Raw: not 0 and not Null } hop &&
                             seen.Add(hop.Raw))
                         {
-                            queue.Enqueue((hop.Raw, depth + 1, false, dummy, offset, orient));
+                            queue.Enqueue((hop.Raw, depth + 1, false, dummy, offset, orient, initialActive));
                         }
                     }
 
-                    // The list edges stay LOCAL, because a list entry states its attachments as
-                    // several fields sharing one hash and the parent walk returns only the
-                    // first. Inside the list any reference is followed — bounded, because the
-                    // subtree is only ever entered through the attacher.
                     foreach (GdbField f in fields)
                     {
                         if (!f.IsReference || f.Raw == 0 || f.Raw == Null)
@@ -819,7 +994,7 @@ public static class Engine_LevelFx
                             continue;
                         }
 
-                        queue.Enqueue((f.Raw, depth + 1, true, dummy, offset, orient));
+                        queue.Enqueue((f.Raw, depth + 1, true, dummy, offset, orient, initialActive));
                     }
                 }
 

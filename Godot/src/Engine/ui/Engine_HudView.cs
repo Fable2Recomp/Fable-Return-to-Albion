@@ -1283,7 +1283,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             Vector3 direction = stated > 0.0001f ? column / stated : Vector3.Right;
             Basis basis = transform.Basis;
             basis.X = direction * (full * ours / 100f);
-            bar.Node.Transform = new Transform3D(basis, transform.Origin);
+            var nextTransform = new Transform3D(basis, transform.Origin);
+            if (nextTransform != transform)
+            {
+                bar.Node.Transform = nextTransform;
+                _walkMutated = true;
+            }
         }
     }
 
@@ -1293,8 +1298,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// deferred call after mounting, and a mod's texture asked for before that is not there.
     /// The bytes are probed first so a retry never trips Godot's load errors.
     /// </summary>
-    private static void PaintCloneIcon(Built built)
+    private static bool PaintCloneIcon(Built built)
     {
+        bool mutated = false;
         if (built.Icon is null && built.IconCandidates.Count != 0 &&
             Engine.GetProcessFrames() % 30 == 0)
         {
@@ -1309,6 +1315,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
                 built.Icon = picture;
                 built.IconCandidates.Clear();
+                mutated = true;
 
                 // The WHOLE picture: the original may show a window of a shared sheet, and a
                 // replacement is one image.
@@ -1316,6 +1323,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 {
                     material.SetShaderParameter(Uv1OffsetName, Vector2.Zero);
                     material.SetShaderParameter(Uv1ScaleName, Vector2.One);
+                    material.SetShaderParameter(DiffuseTexName, picture);
                 }
 
                 GD.Print($"[hud-mods] '{built.Piece.Id}' icon: {candidate}");
@@ -1323,13 +1331,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             }
         }
 
-        if (built.Icon is { } icon)
+        if (built.Icon is { } icon && mutated)
         {
             foreach (ShaderMaterial material in built.IconMaterials)
             {
                 material.SetShaderParameter(DiffuseTexName, icon);
             }
         }
+
+        return mutated;
     }
 
     /// <summary>The subtree's shader materials, each replaced by its own copy.</summary>
@@ -1787,6 +1797,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         if (ExpressionBand >= 0 && ExpressionBand != built.TintedBand)
         {
             built.TintedBand = ExpressionBand;
+            _walkMutated = true;
             Color band = ExpressionBand switch { 0 => new Color(0f, 1f, 0f), 1 => new Color(1f, 1f, 0f), _ => new Color(1f, 0f, 0f) };
             if (built.BarLeft is { } left)
             {
@@ -1835,17 +1846,26 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             if (lit)
             {
                 float theta = Mathf.DegToRad(ExpressionPip!.Value.Degrees);
-                pip.Position = new Vector3(
+                Vector3 nextPos = new(
                     rest.X + (PipRadius * Mathf.Sin(theta)),
                     rest.Y + (PipRadius * Mathf.Cos(theta)),
                     rest.Z);
+                if (pip.Position != nextPos)
+                {
+                    pip.Position = nextPos;
+                    _walkMutated = true;
+                }
             }
-            else
+            else if (pip.Position != rest)
             {
                 pip.Position = rest;
+                _walkMutated = true;
             }
 
-            LightSubtree(pip, lit ? 1f : 0f);
+            if (LightSubtree(pip, lit ? 1f : 0f))
+            {
+                _walkMutated = true;
+            }
         }
     }
 
@@ -2172,9 +2192,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         foreach ((string key, Engine_UiRoundedPanel panel) in _panels)
         {
-            if (!used.Contains(key))
+            if (!used.Contains(key) && panel.Visible)
             {
                 panel.Visible = false;
+                _walkMutated = true;
             }
         }
     }
@@ -2577,7 +2598,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         // Just behind the text it backs; the world sits far below every HUD depth.
+        bool wasVisible = panel.Visible;
         panel.Fit(rect, z);
+        if (!wasVisible)
+        {
+            _walkMutated = true;
+        }
         used.Add(key);
     }
 
@@ -2779,6 +2805,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             }
 
             built.Tinted[ordinal] = colour;
+            _walkMutated = true;
             if (Engine_UiElementTint.Tint(node, new Color(colour.R, colour.G, colour.B, colour.A), own: true))
             {
                 built.ShownTexts.Remove(ordinal);
@@ -2809,6 +2836,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         foreach (int ordinal in released)
         {
             built.Tinted.Remove(ordinal);
+            _walkMutated = true;
             UiNode? file = Screen is { } doc && ordinal >= 0 && ordinal < doc.Nodes.Length ? doc.Nodes[ordinal] : null;
             if (built.Binding.NodeFor(ordinal) is { } node && GodotObject.IsInstanceValid(node) &&
                 Engine_UiElementTint.Restore(node, file, own: true))
@@ -2832,13 +2860,19 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
     }
 
-    private static void LightSubtree(Node node, float opacity)
+    private static bool LightSubtree(Node node, float opacity)
     {
+        bool changed = false;
         // The anchors are authored at opacity 0, so the clone binding's draw gate hides every
         // node under them each frame; the lit anchor is re-shown here, after the binding.
         if (node is Node3D spatial)
         {
-            spatial.Visible = opacity > 0f;
+            bool vis = opacity > 0f;
+            if (spatial.Visible != vis)
+            {
+                spatial.Visible = vis;
+                changed = true;
+            }
         }
 
         if (node is MeshInstance3D mesh)
@@ -2849,8 +2883,13 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         for (int i = 0, count = node.GetChildCount(); i < count; i++)
         {
             Node child = node.GetChild(i);
-            LightSubtree(child, opacity);
+            if (LightSubtree(child, opacity))
+            {
+                changed = true;
+            }
         }
+
+        return changed;
     }
 
     /// <summary>
@@ -3052,17 +3091,24 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// Scrubs a group piece's nested meters and pulsers, each track and window at its own
     /// value's playhead. An unpublished value leaves them as they stand.
     /// </summary>
-    private void ScrubNested(Built built, Vector2 at, Engine_UiElementResolve? resolve)
+    private bool ScrubNested(Built built, Vector2 at, Engine_UiElementResolve? resolve)
     {
+        bool mutated = false;
         foreach (BoundTrack track in built.Tracks)
         {
             if (StatedTime(built, track.TimeOrdinal) is { } stated)
             {
-                ApplyTrack(built, track, at, stated, resolve);
+                if (ApplyTrack(built, track, at, stated, resolve))
+                {
+                    mutated = true;
+                }
             }
             else if (track.Value is { } handle && NestedTime(built, handle, track.Pulse) is { } time)
             {
-                ApplyTrack(built, track, at, time, resolve);
+                if (ApplyTrack(built, track, at, time, resolve))
+                {
+                    mutated = true;
+                }
             }
         }
 
@@ -3071,12 +3117,22 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             if (StatedTime(built, window.TimeOrdinal) is { } stated)
             {
                 built.Binding.Gate(window.Slot, window.Window.IsOpen(stated));
+                if (built.Binding.MutatedLastApply)
+                {
+                    mutated = true;
+                }
             }
             else if (window.Value is { } handle && NestedTime(built, handle, window.Pulse) is { } time)
             {
                 built.Binding.Gate(window.Slot, window.Window.IsOpen(time));
+                if (built.Binding.MutatedLastApply)
+                {
+                    mutated = true;
+                }
             }
         }
+
+        return mutated;
     }
 
     /// <summary>
@@ -3131,6 +3187,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     public static long TicksDrive;
 
     public static long WalkedPieces;
+
+    /// <summary>Monotonically increments only when a HUD walk actually mutates a visible node, layout, or material.</summary>
+    public ulong VisualGeneration { get; private set; }
+    private bool _walkMutated;
+    private long _lastPublishedMutationKey = long.MinValue;
+    private long _lastVisibleMutationKey = long.MinValue;
 
     public static long Walks;
 
@@ -3286,6 +3348,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // The guest's channels change only on its frames; between them the walk re-places the
         // pieces from the values gliding on Godot's clock (Engine_HudValues.Advance).
         bool read = !_refreshed || Refii.Core.Engine_GuestFrame.Changed;
+        _walkMutated = !_refreshed ||
+            Window != _placedWindow ||
+            Seat != _placedSeat ||
+            frame != _placedFrame ||
+            Values.Seeking ||
+            Suppressed != _placedSuppressed ||
+            ExpressionPlayers != _placedExpression ||
+            ExpressionPip != _placedPip ||
+            (_modPieces is { Pieces.Count: > 0 });
         _placedWindow = Window;
         _placedSeat = Seat;
         _placedFrame = frame;
@@ -3304,9 +3375,18 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         // Nothing before the first publish: an empty registry means "the hero has not spawned",
         // not "everything is at zero".
-        Visible = Values.Live && !Suppressed;
+        bool nextVisible = Values.Live && !Suppressed;
+        if (Visible != nextVisible)
+        {
+            _walkMutated = true;
+            Visible = nextVisible;
+        }
         if (!Visible)
         {
+            if (_walkMutated)
+            {
+                ++VisualGeneration;
+            }
             return;
         }
 
@@ -3336,6 +3416,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         {
             ++WalkedPieces;
             long mark = Engine_UiCloneBinding.Mark();
+            bool rootWasVisible = built.Node.Visible;
 
             // A widget's stand-in in the editor: at its place, its frame inside the screen edge
             // its home is on.
@@ -3433,9 +3514,16 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             if (stateResolve is { } resolved)
             {
                 built.Binding.Apply(resolved, LiveTextures, LiveTransform);
+                if (built.Binding.MutatedLastApply)
+                {
+                    _walkMutated = true;
+                }
             }
 
-            PaintCloneIcon(built);
+            if (PaintCloneIcon(built))
+            {
+                _walkMutated = true;
+            }
 
             RescaleClonedBars(built);
 
@@ -3478,6 +3566,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     if (GodotObject.IsInstanceValid(label))
                     {
                         Theme.SetMeshText(label, live);
+                        _walkMutated = true;
                     }
                 }
             }
@@ -3531,6 +3620,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             if (placed != standing && !barHeld)
             {
                 built.Node.Transform = placed;
+                _walkMutated = true;
             }
 
             Engine_UiCloneBinding.Lap(ref TicksTransform, ref mark);
@@ -3550,7 +3640,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 case Engine_HudLayout.Drive.Pulse:
                     if (built.Tracks.Count > 0 && Values.Pulser(built.Value) is { } phase)
                     {
-                        ScrubAt(built, at, Mathf.Clamp(phase, 0f, 1f) * 1000f, stateResolve);
+                        if (ScrubAt(built, at, Mathf.Clamp(phase, 0f, 1f) * 1000f, stateResolve))
+                        {
+                            _walkMutated = true;
+                        }
                     }
 
                     break;
@@ -3564,9 +3657,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     break;
 
                 default:
-                    if (built.Tracks.Count > 0)
+                    if (built.Tracks.Count > 0 && ScrubNested(built, at, stateResolve))
                     {
-                        ScrubNested(built, at, stateResolve);
+                        _walkMutated = true;
                     }
 
                     break;
@@ -3576,6 +3669,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             // The drive hides too: `ScrubTracks` and `DriveBar` return early on a meter the guest
             // has never published, after both gates above have passed.
+            if (built.Node.Visible != rootWasVisible)
+            {
+                _walkMutated = true;
+            }
             if (!built.Node.Visible && !HiddenAsSlab(built))
             {
                 ++_hiddenByDrive;
@@ -3616,6 +3713,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // Key first, string only on a change: both halves of this line allocate and it rarely
         // changes. See Engine_HudValues.DescribeKey.
         long publishedKey = Values.DescribeKey(wanted);
+        if (publishedKey != _lastPublishedMutationKey)
+        {
+            _lastPublishedMutationKey = publishedKey;
+            _walkMutated = true;
+        }
         if (publishedKey != _publishedKey)
         {
             _publishedKey = publishedKey;
@@ -3635,6 +3737,16 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 ++visibleCount;
                 visibleKey = (visibleKey * 1000003L) ^ built.Piece.Id.GetHashCode();
             }
+        }
+
+        if (visibleKey != _lastVisibleMutationKey)
+        {
+            _lastVisibleMutationKey = visibleKey;
+            _walkMutated = true;
+        }
+        if (_walkMutated)
+        {
+            ++VisualGeneration;
         }
 
         if (visibleKey != _visibleKey)
@@ -3784,33 +3896,46 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     {
         if (Values.Meter(built.Value) is not { } value)
         {
-            built.Node.Visible = false;
+            if (built.Node.Visible)
+            {
+                built.Node.Visible = false;
+                _walkMutated = true;
+            }
             return;
         }
 
-        ScrubAt(built, at, Mathf.Clamp(value, 0f, 100f) * 10f, resolve);
+        if (ScrubAt(built, at, Mathf.Clamp(value, 0f, 100f) * 10f, resolve))
+        {
+            _walkMutated = true;
+        }
     }
 
     /// <summary>Writes every bound track and window of a piece at one tick of its timeline.</summary>
-    private static void ScrubAt(Built built, Vector2 at, float t, Engine_UiElementResolve? resolve)
+    private static bool ScrubAt(Built built, Vector2 at, float t, Engine_UiElementResolve? resolve)
     {
+        bool mutated = false;
         foreach (BoundTrack track in built.Tracks)
         {
-            if (track.Value is null)
+            if (track.Value is null && ApplyTrack(built, track, at, t, resolve))
             {
-                ApplyTrack(built, track, at, t, resolve);
+                mutated = true;
             }
         }
 
         GateWindows(built, null, t);
+        if (built.Binding.MutatedLastApply)
+        {
+            mutated = true;
+        }
+        return mutated;
     }
 
     /// <summary>Writes one bound track at one tick.</summary>
-    private static void ApplyTrack(Built built, BoundTrack track, Vector2 at, float t, Engine_UiElementResolve? resolve)
+    private static bool ApplyTrack(Built built, BoundTrack track, Vector2 at, float t, Engine_UiElementResolve? resolve)
     {
         if (!GodotObject.IsInstanceValid(track.Node))
         {
-            return;
+            return false;
         }
 
         float evaluated = track.Animation.Evaluate(t);
@@ -3828,10 +3953,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         if (ReferenceEquals(track.Node, built.Node) &&
             track.Target is Engine_UiTimeline.Target.PositionX or Engine_UiTimeline.Target.PositionY)
         {
-            track.Node.Position = track.Target == Engine_UiTimeline.Target.PositionX
+            Vector3 nextPos = track.Target == Engine_UiTimeline.Target.PositionX
                 ? track.Node.Position with { X = at.X + (evaluated - track.Base) }
                 : track.Node.Position with { Y = at.Y + (evaluated - track.Base) };
-            return;
+            if (nextPos != track.Node.Position)
+            {
+                track.Node.Position = nextPos;
+                return true;
+            }
+            return false;
         }
 
         // A track writes the element's ATTRIBUTE, and an element's origin is position − basis·pivot
@@ -3842,13 +3972,14 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // grew about the origin (the generic meter's walked 124 units out of its frame) and its cap
         // sat a pivot's width off the fill's end.
         Vector3 pivot = built.Binding.PivotOf(track.Node);
+        Transform3D xformBefore = track.Node.Transform;
         if (pivot != Vector3.Zero &&
             track.Target is Engine_UiTimeline.Target.ScaleX or Engine_UiTimeline.Target.ScaleY)
         {
             Basis before = track.Node.Basis;
             Engine_UiTimeline.Write(track.Node, track.Target, evaluated);
             track.Node.Position += (before * pivot) - (track.Node.Basis * pivot);
-            return;
+            return track.Node.Transform != xformBefore;
         }
 
         Engine_UiTimeline.Write(track.Node, track.Target, evaluated);
@@ -3860,6 +3991,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 ? track.Node.Position with { X = track.Node.Position.X - shift.X }
                 : track.Node.Position with { Y = track.Node.Position.Y - shift.Y };
         }
+
+        return track.Target == Engine_UiTimeline.Target.Opacity || track.Node.Transform != xformBefore;
     }
 
     /// <summary>
@@ -3877,7 +4010,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // draws an empty one.
         if (Values.Fraction(built.Value) is not { } fraction)
         {
-            built.Node.Visible = false;
+            if (built.Node.Visible)
+            {
+                built.Node.Visible = false;
+                _walkMutated = true;
+            }
             built.LastBar = null;
             return;
         }
@@ -3900,6 +4037,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         built.Node.Position = new Vector3(
             at.X - (full * (1f - fraction) * 0.5f), at.Y, built.Piece.Depth);
         built.LastBar = (placed, fraction, scale, at, built.Node.Transform);
+        _walkMutated = true;
     }
 
     /// <summary>Lays a text piece out in the shipped font, only when the string changes.</summary>
@@ -3956,6 +4094,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         built.Shown = live;
+        _walkMutated = true;
         if (live.Length == 0)
         {
             label.Mesh = null;

@@ -41,7 +41,114 @@ public static class Engine_ShadowSkeletons
 		public required MeshInstance3D Proxy;
 		public bool EveryFrame;
 		public bool PlacePending;
+		public bool ShadowBleedWrite;
+		public bool OracleShadowSuppressed;
+		public bool BodyMeshOracleCulled;
+		public bool ProxySkeletonBound;
 		public bool? LastVisible;
+	}
+
+	/// <summary>
+	/// Policy deciding whether a rig needs its own duplicate <c>ShadowBones</c> skeleton instead
+	/// of sharing the body's <see cref="Skeleton3D"/> directly.
+	/// </summary>
+	public static bool ShouldUseDedicatedShadowSkeleton(
+		bool hasHiddenParts, bool everyFrame, bool isFarRig, bool placedShadowsEnabled, bool isCharacter) =>
+		hasHiddenParts || (placedShadowsEnabled && isCharacter && !everyFrame && !isFarRig);
+
+	/// <summary>
+	/// Visibility of a shadow proxy, keeping occluded outdoor casters alive when their sun shadow
+	/// sweeps into the camera frustum (<paramref name="bodyMeshOracleCulled"/> &amp;&amp;
+	/// !<paramref name="oracleShadowSuppressed"/>).
+	/// </summary>
+	public static bool ComputeShadowProxyVisible(
+		bool oracleShadowSuppressed,
+		bool bodyMeshOracleCulled,
+		bool bodyVisibleInTree,
+		bool bodyParentVisibleInTree) =>
+		!oracleShadowSuppressed && (bodyVisibleInTree || (bodyMeshOracleCulled && bodyParentVisibleInTree));
+
+	/// <summary>Switches <paramref name="live"/>'s shadow proxy between a dedicated <c>ShadowBones</c>
+	/// duplicate and sharing <paramref name="live"/> directly.</summary>
+	public static void SyncSkeletonSharing(Skeleton3D live, bool useDedicated)
+	{
+		if (ByLive.Count == 0 || !ByLive.TryGetValue(live, out Entry? entry) ||
+			!GodotObject.IsInstanceValid(entry.Proxy) || !GodotObject.IsInstanceValid(entry.Body))
+		{
+			return;
+		}
+
+		if (!useDedicated)
+		{
+			if (entry.Shadow is not null)
+			{
+				if (GodotObject.IsInstanceValid(entry.Shadow))
+				{
+					if (entry.Proxy.IsInsideTree() && live.IsInsideTree())
+					{
+						entry.Proxy.Skeleton = entry.Proxy.GetPathTo(live);
+						entry.ProxySkeletonBound = true;
+					}
+					else
+					{
+						entry.ProxySkeletonBound = false;
+					}
+					entry.Shadow.QueueFree();
+				}
+				entry.Shadow = null;
+			}
+			else if (!entry.ProxySkeletonBound && entry.Proxy.IsInsideTree() && live.IsInsideTree())
+			{
+				entry.Proxy.Skeleton = entry.Proxy.GetPathTo(live);
+				entry.ProxySkeletonBound = true;
+			}
+			return;
+		}
+
+		if (entry.Shadow is null || !GodotObject.IsInstanceValid(entry.Shadow))
+		{
+			Skeleton3D shadow = BuildShadowCopy(live);
+			entry.Proxy.AddChild(shadow);
+			entry.Shadow = shadow;
+			if (entry.Proxy.IsInsideTree() && shadow.IsInsideTree())
+			{
+				entry.Proxy.Skeleton = entry.Proxy.GetPathTo(shadow);
+				entry.ProxySkeletonBound = true;
+			}
+			else
+			{
+				entry.ProxySkeletonBound = false;
+			}
+		}
+	}
+
+	private static Skeleton3D BuildShadowCopy(Skeleton3D live)
+	{
+		var shadow = new Skeleton3D
+		{
+			Name = NodeName,
+			ModifierCallbackModeProcess = Skeleton3D.ModifierCallbackModeProcessEnum.Manual,
+		};
+		int bones = live.GetBoneCount();
+		for (int b = 0; b < bones; b++)
+		{
+			shadow.AddBone(live.GetBoneName(b));
+		}
+
+		for (int b = 0; b < bones; b++)
+		{
+			int parent = live.GetBoneParent(b);
+			if (parent >= 0)
+			{
+				shadow.SetBoneParent(b, parent);
+			}
+
+			shadow.SetBoneRest(b, live.GetBoneRest(b));
+			shadow.SetBonePose(b, live.GetBonePose(b));
+		}
+
+		shadow.MotionScale = live.MotionScale;
+		return shadow;
 	}
 
 	private static readonly Dictionary<Skeleton3D, Entry> ByLive = new();
@@ -104,30 +211,7 @@ public static class Engine_ShadowSkeletons
 		Forget(body);
 
 		// Manual modifier processing, for the reason Engine_EntitySkeleton.Build gives.
-		var shadow = new Skeleton3D
-		{
-			Name = NodeName,
-			ModifierCallbackModeProcess = Skeleton3D.ModifierCallbackModeProcessEnum.Manual,
-		};
-		int bones = live.GetBoneCount();
-		for (int b = 0; b < bones; b++)
-		{
-			shadow.AddBone(live.GetBoneName(b));
-		}
-
-		for (int b = 0; b < bones; b++)
-		{
-			int parent = live.GetBoneParent(b);
-			if (parent >= 0)
-			{
-				shadow.SetBoneParent(b, parent);
-			}
-
-			shadow.SetBoneRest(b, live.GetBoneRest(b));
-			shadow.SetBonePose(b, live.GetBonePose(b));
-		}
-
-		shadow.MotionScale = live.MotionScale;
+		Skeleton3D shadow = BuildShadowCopy(live);
 		proxy.AddChild(shadow);
 		var entry = new Entry { Live = live, Shadow = shadow, Body = body, Proxy = proxy, EveryFrame = wasEveryFrame, PlacePending = true };
 		ByLive[live] = entry;
@@ -182,6 +266,57 @@ public static class Engine_ShadowSkeletons
 		}
 	}
 
+	/// <summary>Records Oracle shadow suppression so <see cref="EndWalk"/> never un-hides suppressed proxies.</summary>
+	public static void SetOracleShadowSuppressed(MeshInstance3D body, bool suppressed)
+	{
+		bool bodyMeshCulled = ByBody.TryGetValue(body, out Entry? existing) && existing.BodyMeshOracleCulled;
+		SetOracleCullVisibility(body, suppressed, bodyMeshCulled);
+	}
+
+	/// <summary>Updates both shadow suppression and body-mesh occlusion so occluded casters keep visible sun shadows.</summary>
+	public static void SetOracleCullVisibility(MeshInstance3D body, bool shadowSuppressed, bool bodyMeshOracleCulled)
+	{
+		if (ByBody.TryGetValue(body, out Entry? entry))
+		{
+			entry.OracleShadowSuppressed = shadowSuppressed;
+			entry.BodyMeshOracleCulled = bodyMeshOracleCulled;
+			if (GodotObject.IsInstanceValid(entry.Proxy))
+			{
+				bool want = EntryVisible(entry);
+				if (entry.Proxy.Visible != want)
+				{
+					entry.Proxy.Visible = want;
+				}
+
+				entry.LastVisible = want;
+			}
+		}
+	}
+
+	/// <summary>True when <paramref name="body"/>'s shadow proxy should be visible under current Oracle flags.</summary>
+	public static bool IsProxyVisible(MeshInstance3D body) =>
+		ByBody.TryGetValue(body, out Entry? entry) ? EntryVisible(entry) : body.IsVisibleInTree();
+
+	private static bool EntryVisible(Entry entry) =>
+		ComputeShadowProxyVisible(
+			entry.OracleShadowSuppressed,
+			entry.BodyMeshOracleCulled,
+			entry.Body.IsVisibleInTree(),
+			entry.Body.GetParent() is Node3D parent && parent.IsVisibleInTree());
+
+	/// <summary>True when <paramref name="body"/> has its shadow proxy suppressed by the visibility oracle.</summary>
+	public static bool IsOracleShadowSuppressed(MeshInstance3D body) =>
+		ByBody.TryGetValue(body, out Entry? entry) && entry.OracleShadowSuppressed;
+
+	/// <summary>Triggers a one-shot shadow-only pose sync (8 Hz outdoor shadow-bleed for occluded NPCs).</summary>
+	public static void RequestShadowBleedWrite(Skeleton3D live)
+	{
+		if (ByLive.TryGetValue(live, out Entry? entry))
+		{
+			entry.ShadowBleedWrite = true;
+		}
+	}
+
 	private static bool DueNow(Entry entry) =>
 		(entry.EveryFrame && PrincipalEveryFrame) || !GuestRate || Refii.Core.Engine_GuestFrame.HalfRate;
 
@@ -208,6 +343,13 @@ public static class Engine_ShadowSkeletons
 
 		hasShadow = true;
 		shadow = entry.Shadow;
+		if (entry.ShadowBleedWrite)
+		{
+			entry.ShadowBleedWrite = false;
+			++GuestFrameWrites;
+			return true;
+		}
+
 		if ((entry.EveryFrame && PrincipalEveryFrame) || !GuestRate)
 		{
 			++EveryFrameWrites;
@@ -259,7 +401,7 @@ public static class Engine_ShadowSkeletons
 	/// </summary>
 	public static void EndWalk()
 	{
-		if (ByBody.Count == 0)
+		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || ByBody.Count == 0)
 		{
 			return;
 		}
@@ -283,7 +425,7 @@ public static class Engine_ShadowSkeletons
 
 			if (checkVisible)
 			{
-				bool visible = entry.Body.IsVisibleInTree();
+				bool visible = EntryVisible(entry);
 				if (entry.LastVisible != visible)
 				{
 					entry.LastVisible = visible;
@@ -367,5 +509,13 @@ public static class Engine_ShadowSkeletons
 			["guestRate"] = GuestRate,
 			["principalEveryFrame"] = PrincipalEveryFrame,
 		};
+	}
+
+	/// <summary>Drops region-scoped shadow skeleton entries on unload.</summary>
+	public static void ClearRegionCaches()
+	{
+		ByLive.Clear();
+		ByBody.Clear();
+		DeadBodies.Clear();
 	}
 }

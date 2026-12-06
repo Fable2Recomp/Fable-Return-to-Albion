@@ -186,6 +186,7 @@ public partial class GameInput
 	private enum AttackMode { Melee, Ranged, Magic }
 
 	private static AttackMode _attackMode = AttackMode.Melee;
+	private static bool? _lastMouseLookDevice;
 
 	/// <summary>The mode last stated to the guest tick (<see cref="StateAttackMode"/>), 0 for none since it came up.</summary>
 	private static int _attackModeStated;
@@ -208,6 +209,7 @@ public partial class GameInput
 		if (!HostBridge.IsGuestUp)
 		{
 			_attackModeStated = 0;
+			_lastMouseLookDevice = null;
 			return;
 		}
 
@@ -382,16 +384,19 @@ public partial class GameInput
 		// the cursor while blocking input (unpinned, or pinned and focused). Its own flag, not
 		// `GetEmbeddedSubwindows()`: that builds a Godot Array every frame, a finalizable handle
 		// for the collector.
-		bool blocksInput = GameDevMenu.BlocksInput;
+		bool blocksInput = GameDevMenu.BlocksInput || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive;
 		// A finger is not a mouse to capture: the touch controls own the screen in play.
 		// A guest map's cursor is a stick the mouse drives: captured there too (FeedMouseMotion).
 		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) && !InOverlay && !blocksInput &&
 			!GameDevMenu.KeyboardCaptured && !Engine_UiInputMode.Touch;
-		Godot.Input.MouseModeEnum wanted =
-			capture ? Godot.Input.MouseModeEnum.Captured : Godot.Input.MouseModeEnum.Visible;
-		if (Godot.Input.MouseMode != wanted)
+		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
 		{
-			Godot.Input.MouseMode = wanted;
+			Godot.Input.MouseModeEnum wanted =
+				capture ? Godot.Input.MouseModeEnum.Captured : Godot.Input.MouseModeEnum.Visible;
+			if (Godot.Input.MouseMode != wanted)
+			{
+				Godot.Input.MouseMode = wanted;
+			}
 		}
 
 		if (devices)
@@ -411,7 +416,12 @@ public partial class GameInput
 		// heading as the hero moves and a target lock takes the mouse as flicks
 		// (Fable2/src/vfs/src/hooks/mouse_look.cpp); a pad keeps the shipped camera, and so does touch,
 		// whose drag is posted as the mouse's turn into that camera (GameInput.Touch.cs).
-		HostBridge.SetMouseLookDevice(Engine_UiInputMode.Keycaps && MouseInput);
+		bool mouseLookDevice = Engine_UiInputMode.Keycaps && MouseInput;
+		if (_lastMouseLookDevice != mouseLookDevice)
+		{
+			_lastMouseLookDevice = mouseLookDevice;
+			HostBridge.SetMouseLookDevice(mouseLookDevice);
+		}
 
 		Engine_UiKeyGlyphs.LabelFor ??= KeyLabel;
 		using (Refii.Core.Engine_FramePhases.Measure("input.glyphs"))
@@ -536,7 +546,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseMotion(InputEvent @event)
 	{
-		if (!MouseInput || GameDevMenu.BlocksInput)
+		if (!MouseInput || ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
 		{
 			return;
 		}
@@ -581,7 +591,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseWheel(InputEvent @event)
 	{
-		if (GameDevMenu.BlocksInput)
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
 		{
 			return;
 		}
@@ -627,9 +637,10 @@ public partial class GameInput
 	/// <summary>The keyboard as pad 0's buttons, triggers and left stick.</summary>
 	private static void KeyboardMouseState(ref PadState state)
 	{
-		// Typing into or interacting with the dev menu is not play; nor is the key a rebind row is
-		// capturing, nor a name typed into the host's text entry.
-		if (GameDevMenu.BlocksInput || GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
+		// Typing into or interacting with the dev menu, or flying Culling Free-Cam, is not play;
+		// nor is the key a rebind row is capturing, nor a name typed into the host's text entry.
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive) ||
+			GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
 		{
 			return;
 		}

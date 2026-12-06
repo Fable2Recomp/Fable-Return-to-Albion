@@ -20,8 +20,15 @@ public static class Engine_ClassicZones
     /// <summary>Outdoors: the mesh constructor's zone, for a draw with no entity behind it.</summary>
     public const uint Outdoors = 1u;
 
-    private static readonly StringName EntityAddressMeta = "entity_address";
+    private static StringName? _entityAddressMeta;
+    private static StringName? _recordMeta;
+    private static StringName? _entityHashMeta;
+    private static StringName EntityAddressMeta => _entityAddressMeta ??= new StringName("entity_address");
+    private static StringName RecordMeta => _recordMeta ??= new StringName(Refii.Level.Engine_PropStreamer.RecordMeta);
+    private static StringName EntityHashMeta => _entityHashMeta ??= new StringName(Refii.Entities.Engine_EntityInstance.HashMeta);
+
     private static readonly Dictionary<uint, uint> _entityOfRecord = new();
+    private static readonly Dictionary<uint, (uint LightZone, uint OwnLightZone)> _staticZonesByRecord = new();
 
     /// <summary>The live entity built from <paramref name="record"/>; the entity walk, every pass.</summary>
     public static void NoteEntity(uint record, uint address)
@@ -36,12 +43,55 @@ public static class Engine_ClassicZones
         }
     }
 
+    /// <summary>
+    /// Records P4A/P4.1 static zone resolution for a VFS-owned <paramref name="record"/> so
+    /// Modern <c>Engine_LightZones</c> and Classic <c>Engine_ClassicLitInstances</c> zone static
+    /// props and lamps immediately on frame 1 without unretiring static entities.
+    /// </summary>
+    public static void NoteStaticZone(uint record, uint entityAddress, uint lightZone, uint ownLightZone)
+    {
+        if (record == 0u)
+        {
+            return;
+        }
+        lock (_entityOfRecord)
+        {
+            if (entityAddress != 0u)
+            {
+                _entityOfRecord[record] = entityAddress;
+            }
+            _staticZonesByRecord[record] = (lightZone, ownLightZone);
+        }
+    }
+
+    /// <summary>Looks up a resolved P4.1 static record zone pushed by the guest.</summary>
+    public static bool TryStaticZoneOf(uint record, out uint lightZone, out uint ownLightZone)
+    {
+        if (record != 0u)
+        {
+            lock (_entityOfRecord)
+            {
+                if (_staticZonesByRecord.TryGetValue(record, out (uint LightZone, uint OwnLightZone) entry))
+                {
+                    lightZone = entry.LightZone;
+                    ownLightZone = entry.OwnLightZone;
+                    return true;
+                }
+            }
+        }
+
+        lightZone = 0u;
+        ownLightZone = 0u;
+        return false;
+    }
+
     /// <summary>Forgets every record, for a region change.</summary>
     public static void Clear()
     {
         lock (_entityOfRecord)
         {
             _entityOfRecord.Clear();
+            _staticZonesByRecord.Clear();
         }
     }
 
@@ -55,9 +105,17 @@ public static class Engine_ClassicZones
         {
             return (node.GetMeta(EntityAddressMeta).AsUInt32(), 0u);
         }
-        if (node.HasMeta(Refii.Entities.Engine_EntityInstance.HashMeta))
+        if (node.HasMeta(RecordMeta))
         {
-            string stated = node.GetMeta(Refii.Entities.Engine_EntityInstance.HashMeta).AsString();
+            long rawRecord = node.GetMeta(RecordMeta).AsInt64();
+            if (rawRecord > 0L)
+            {
+                return (0u, (uint)rawRecord);
+            }
+        }
+        if (node.HasMeta(EntityHashMeta))
+        {
+            string stated = node.GetMeta(EntityHashMeta).AsString();
             if (stated.StartsWith("0x", System.StringComparison.OrdinalIgnoreCase) &&
                 uint.TryParse(stated[2..], System.Globalization.NumberStyles.HexNumber,
                     System.Globalization.CultureInfo.InvariantCulture, out uint record))
@@ -75,6 +133,10 @@ public static class Engine_ClassicZones
         {
             lock (_entityOfRecord)
             {
+                if (_staticZonesByRecord.TryGetValue(record, out (uint LightZone, uint OwnLightZone) staticZone))
+                {
+                    return staticZone.LightZone;
+                }
                 _entityOfRecord.TryGetValue(record, out entity);
             }
         }

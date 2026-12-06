@@ -33,6 +33,7 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	protected override void Install()
 	{
+		Refii.Host.HostBridge.SetTitleLegacyBridge(Fable2LegacyBridgeImpl.Instance);
 		Fable2PageProviders.Register();
 		Fable2MenuSources.Register();
 		Refii.Ui.Engine_UiVerbs.AddTitleVerbs(Fable2UiVerbs.All);
@@ -130,7 +131,7 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override bool WantsOwnNode(Refii.Host.HostBridge.GuestEntity entity) => GameDecorate.Targeted(entity.UniqueId);
 
-	public override uint CompanionEntityAddress => Fable2Bridge.GetMinimapLive().Dog;
+	public override uint CompanionEntityAddress => Fable2Bridge.GetCompanionEntity();
 
 	public override Godot.Collections.Dictionary ModMinimap(uint hero) => Engine_UiMinimapMod.State(hero);
 
@@ -345,6 +346,8 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override Refii.Game.GameTitleInput Input => Fable2Input.Instance;
 
+	public override bool HasWeaponAugmentHook => true;
+
 	public override System.Collections.Generic.IEnumerable<Refii.Game.GameDevTab> GuestDevTabs()
 	{
 		yield return new GameDevTabGuest();
@@ -451,8 +454,6 @@ public sealed class Fable2Title : Engine_TitleGame
 		player == 2 ? Fable2Bridge.PlayerTwoBuilding() : Fable2Bridge.HeroBuilding();
 
 	public override int HighlightWidthTexels => Fable2Bridge.HighlightWidthTexels();
-
-	public override void ClearStatedHighlights() => Fable2Bridge.ClearStatedHighlights();
 
 	// The pub games' SWF assets: bitmaps, shapes and fonts under game://FlashGames/.
 

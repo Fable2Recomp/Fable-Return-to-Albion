@@ -127,10 +127,26 @@ public partial class Fable3MapTable : SubViewportContainer
 			_meshes[done.Hash] = done.Mesh;
 		}
 
+		if (_frames > 0 &&
+			Refii.Core.Engine_GuestFrame.Frame != 0u &&
+			!Refii.Core.Engine_GuestFrame.Changed)
+		{
+			Present(_holder != 0u);
+			if (_holder != 0u && _words[1] != 0u)
+			{
+				PlaceCamera();
+			}
+			return;
+		}
+
 		uint words = Read();
 		uint holder = words >= HeaderWords ? _words[0] : 0u;
 		if (holder == 0u)
 		{
+			if (_frames == 0)
+			{
+				_frames = 1;
+			}
 			Present(false);
 			return;
 		}
@@ -183,7 +199,7 @@ public partial class Fable3MapTable : SubViewportContainer
 		}
 		try
 		{
-			return RefiiHostGetFable3MapTable(_words, (uint)_words.Length);
+			return Fable3Bridge.GetMapTableWords(_words);
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -353,8 +369,5 @@ public partial class Fable3MapTable : SubViewportContainer
 		return null;
 	}
 
-	private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
-
-	[DllImport(HostBridge.Library)]
-	private static extern uint RefiiHostGetFable3MapTable([Out] uint[] words, uint capacity);
+	private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

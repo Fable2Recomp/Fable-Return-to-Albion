@@ -61,6 +61,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 	private bool _probed;
 	private string _culture = string.Empty;
 	private readonly List<Engine_HudWorldSprites.Sprite> _list = new();
+	private readonly List<Engine_HudWorldSprites.Sprite> _guestSprites = new();
 	/// <summary>The mount path for each texture id the guest can hand an icon: the type table's at
 	/// start, the emotion records' as their choices appear.</summary>
 	private readonly Dictionary<uint, string> _pathsByHash = new();
@@ -181,7 +182,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			_sprites.Theme = new Engine_UiTheme
 			{
 				Fonts = Fable3Fonts.For(_culture),
-				Strings = Fable3Strings.Current,
+				Strings = Engine_BabelBookWatcher.Current,
 				Textures = Fable3Art.Load,
 			};
 		}
@@ -190,51 +191,68 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		// set to state 2 by sub_825C1CB0 from every box's Show — the Options screen among them — and
 		// back to 1 by sub_825C1D28 (`@Hud.Root`, Fable3Elements.HudHidden), so nothing of the HUD is
 		// drawn then.
-		_list.Clear();
-		_markerSprites.Clear();
-		_emotionSquares.Clear();
-		foreach (HostBridge.WorldSprite sprite in HostBridge.GetWorldSprites())
+		bool hudHidden = Fable3Elements.HudHidden;
+		bool guestRefresh = Refii.Core.Engine_GuestFrame.Changed || !_hasSpriteSnapshot || hudHidden != _lastHudHidden;
+		bool hasModMarkers = !hudHidden && Engine_HudModMarkers.Count != 0;
+		if (guestRefresh)
 		{
-			if (Fable3Elements.HudHidden)
-			{
-				break;
-			}
+			_hasSpriteSnapshot = true;
+			_lastHudHidden = hudHidden;
+			_guestSprites.Clear();
+			_markerSprites.Clear();
+			_emotionSquares.Clear();
 
-			// The co-op partners' markers (52/53) are placed and drawn here from the stated icon
-			// alone (PlaceMarker, _Draw), never from their hud.bgf element.
-			if (sprite.Type is MarkerHero or MarkerHenchman)
+			if (!hudHidden)
 			{
-				_markerSprites.Add(sprite);
-				continue;
-			}
+				foreach (HostBridge.WorldSprite sprite in HostBridge.GetWorldSprites())
+				{
+					// The co-op partners' markers (52/53) are placed and drawn here from the stated icon
+					// alone (PlaceMarker, _Draw), never from their hud.bgf element.
+					if (sprite.Type is MarkerHero or MarkerHenchman)
+					{
+						_markerSprites.Add(sprite);
+						continue;
+					}
 
-			// A pooled prompt (the interaction mode's A/B/X/Y world icons) is a button: drawn as the
-			// shared glyph for it — the pad's in the player's style, the bound key's keycap on the
-			// keyboard — as every other prompt is (Engine_UiKeyGlyphs), not as a lettered badge.
-			string button = sprite.Pooled ? Fable3IconArt.ButtonFor(sprite.Type) : string.Empty;
-			Texture2D? glyph = button.Length > 0 ? Engine_UiKeyGlyphs.KeycapFor(button) : null;
-			if (sprite.Type == EmotionIconType)
+					// A pooled prompt (the interaction mode's A/B/X/Y world icons) is a button: drawn as the
+					// shared glyph for it — the pad's in the player's style, the bound key's keycap on the
+					// keyboard — as every other prompt is (Engine_UiKeyGlyphs), not as a lettered badge.
+					string button = sprite.Pooled ? Fable3IconArt.ButtonFor(sprite.Type) : string.Empty;
+					Texture2D? glyph = button.Length > 0 ? Engine_UiKeyGlyphs.KeycapFor(button) : null;
+					if (sprite.Type == EmotionIconType)
+					{
+						_emotionSquares[sprite.Object] = (sprite.Title.Length > 0, sprite.Scale * SizeFor(sprite.Type));
+					}
+
+					_guestSprites.Add(new Engine_HudWorldSprites.Sprite(
+						sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, sprite.Anchor,
+						sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyph));
+				}
+
+				_choicesSnapshot = GetEmotionChoices();
+				ChoicesUp = _choicesSnapshot.Count > 0;
+			}
+			else
 			{
-				_emotionSquares[sprite.Object] = (sprite.Title.Length > 0, sprite.Scale * SizeFor(sprite.Type));
+				_choices.Clear();
+				_choicesSnapshot = _choices;
+				ChoicesUp = false;
 			}
-
-			_list.Add(new Engine_HudWorldSprites.Sprite(
-				sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, sprite.Anchor,
-				sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyph));
 		}
 
-		// THE MODS' MARKERS (mark / unmark on every surface) through the one composition after the game's
-		// icons, on the same layer and projector. Fable 3 has one screen: a couch pair shares it (both
-		// players' markers), an online machine shows its own player's.
-		if (!Fable3Elements.HudHidden && Engine_HudModMarkers.Count != 0)
+		if (guestRefresh || hasModMarkers)
 		{
-			Engine_HudModMarkers.LoadIcon ??= name => Engine_HudModMarkers.LoadIconWith(name, Fable3Art.Load);
-			uint owned = HostBridge.PlayerOwned();
-			Engine_HudModMarkers.ComposeMarkers(_list, owned == 2u ? 2 : 1, owned == 3u,
-				_markerDistance ??= MarkerDistanceSquared, Godot.Time.GetTicksMsec() / 1000.0);
+			_list.Clear();
+			_list.AddRange(_guestSprites);
+			if (hasModMarkers)
+			{
+				Engine_HudModMarkers.LoadIcon ??= name => Engine_HudModMarkers.LoadIconWith(name, Fable3Art.Load);
+				uint owned = HostBridge.PlayerOwned();
+				Engine_HudModMarkers.ComposeMarkers(_list, owned == 2u ? 2 : 1, owned == 3u,
+					_markerDistance ??= MarkerDistanceSquared, Godot.Time.GetTicksMsec() / 1000.0);
+			}
+			_sprites.Feed(_list);
 		}
-
-		_sprites.Feed(_list);
 
 		bool reticuleActive = false;
 		float canvasHeight = CanvasHeight / PixelsPerUnit;
@@ -245,7 +263,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			for (int player = 0; player < 2; ++player)
 			{
 				float guestHeight = 720f;
-				Engine_HudReticule.Aim? aim = Fable3Elements.HudHidden ? null : Fable3Reticles.Read(player, slot, out guestHeight);
+				Engine_HudReticule.Aim? aim = hudHidden ? null : Fable3Reticles.Read(player, slot, out guestHeight);
 				if (aim is not null)
 				{
 					reticuleActive = true;
@@ -259,7 +277,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		// hidden, or when neither world sprites nor aim reticules are on screen.
 		Engine_UiSceneBuilder.SetViewportActive(
 			_viewport,
-			!Refii.Game.GameWorld.CoverHeld && !Fable3Elements.HudHidden && (_list.Count != 0 || reticuleActive));
+			!Refii.Game.GameWorld.CoverHeld && !hudHidden && (_list.Count != 0 || reticuleActive));
 
 		// Ground truth once a sprite was placed on screen (last frame's placement): the log's
 		// `1 on screen` is the drawer's count, not pixels (r8 shows none of them).
@@ -278,17 +296,22 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		// the square above the anchor (title on the anchor), so the centre is lifted by the title
 		// and half the square, exactly as it places them.
 		_rings.Clear();
-		IReadOnlyList<EmotionChoice> choices = GetEmotionChoices();
-		ChoicesUp = choices.Count > 0;
-		Camera3D? camera = GetWindow().GetCamera3D();
+		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetWindow()?.GetCamera3D());
 		Vector2 window = GetViewportRect().Size;
 		bool hasProjector = _projector.Update(camera, window, Engine.GetProcessFrames());
-		PlaceMarkers(camera, window);
-		if (hasProjector && !Fable3Elements.HudHidden && window.Y > 0f)
+		if (!hudHidden)
+		{
+			PlaceMarkers(camera, window);
+		}
+		else
+		{
+			_markers.Clear();
+		}
+		if (hasProjector && !hudHidden && window.Y > 0f)
 		{
 			float pixelsPerUnit = window.Y * PixelsPerUnit / CanvasHeight;
 			float piece = _sprites.PieceScale;
-			foreach (EmotionChoice choice in choices)
+			foreach (EmotionChoice choice in _choicesSnapshot)
 			{
 				if (!choice.RingOn || !_emotionSquares.TryGetValue(choice.Icon, out (bool Titled, float Scale) square))
 				{
@@ -308,8 +331,18 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			}
 		}
 
-		QueueRedraw();
+		bool hasOverlay = _markers.Count > 0 || _rings.Count > 0;
+		if (hasOverlay || _hadDrawnOverlay)
+		{
+			_hadDrawnOverlay = hasOverlay;
+			QueueRedraw();
+		}
 	}
+
+	private bool _hasSpriteSnapshot;
+	private bool _lastHudHidden;
+	private bool _hadDrawnOverlay;
+	private IReadOnlyList<EmotionChoice> _choicesSnapshot = System.Array.Empty<EmotionChoice>();
 
 	/// <summary>
 	/// A guest world anchor on the sprites' canvas: through the window's world camera to a pixel,
@@ -320,7 +353,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 
 	/// <summary>The window camera's squared distance to a guest point, for the markers' size curve.</summary>
 	private float? MarkerDistanceSquared(Vector3 guest) =>
-		GetWindow().GetCamera3D() is { } camera && GodotObject.IsInstanceValid(camera)
+		Refii.Core.Engine_Views.Primary(GetWindow()?.GetCamera3D()) is { } camera && GodotObject.IsInstanceValid(camera)
 			? camera.GlobalPosition.DistanceSquaredTo(GameWorld.GuestToGodot(guest))
 			: null;
 
@@ -329,7 +362,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 
 	private Engine_HudWorldSprites.Placed? PlaceSpriteWorld(Vector3 world)
 	{
-		Camera3D? camera = GetWindow().GetCamera3D();
+		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetWindow()?.GetCamera3D());
 		Vector2 size = GetViewportRect().Size;
 		if (!_projector.Update(camera, size, Engine.GetProcessFrames()))
 		{
@@ -647,9 +680,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		uint count;
 		try
 		{
-			count = RefiiHostGetFable3EmotionChoices(
-				_choiceWords, (uint)_choiceWords.Length, _choiceValues, (uint)_choiceValues.Length,
-				_choiceText, (uint)_choiceText.Length, MaxChoices);
+			count = Fable3Bridge.GetEmotionChoices(_choiceWords, _choiceValues, _choiceText, MaxChoices);
 		}
 		catch (System.EntryPointNotFoundException)
 		{
@@ -665,7 +696,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 				end = _choiceText.Length;
 			}
 
-			string value = System.Text.Encoding.UTF8.GetString(_choiceText, at, end - at);
+			string value = HostBridge.InternUtf8(_choiceText, at, end - at);
 			at = System.Math.Min(end + 1, _choiceText.Length);
 			return value;
 		}
@@ -688,9 +719,4 @@ public partial class Fable3WorldIcons : SubViewportContainer
 
 		return _choices;
 	}
-
-	[DllImport(HostBridge.Library)]
-	private static extern uint RefiiHostGetFable3EmotionChoices(
-		[Out] uint[] words, uint wordCapacity, [Out] float[] values, uint valueCapacity,
-		[Out] byte[] text, uint textCapacity, uint maxChoices);
 }

@@ -73,10 +73,20 @@ public partial class Fable3Boxes : Control
 		Engine_UiGuiBoxes boxes = _natives.Boxes;
 		// The game's own dialog or menu box comes first; its headline, counters and messages do not hold Refii's off.
 		bool guestBox = boxes.Boxes.Count != 0 || boxes.Menu is not null;
-		RefiiUp = !guestBox && Refii.Host.HostBridge.IsGuestUp && RefiiShown() is not null;
-		string state = $"{RefiiShown() ?? "none"} guestBox={guestBox} guestUp={Refii.Host.HostBridge.IsGuestUp} font={_font is not null}";
-		if (state != _refiiState)
+		bool guestUp = Refii.Host.HostBridge.IsGuestUp;
+		string? refiiShown = RefiiShown();
+		RefiiUp = !guestBox && guestUp && refiiShown is not null;
+		bool hasFont = _font is not null;
+		if (!System.String.Equals(refiiShown, _lastLoggedRefiiShown, System.StringComparison.Ordinal) ||
+			guestBox != _lastLoggedGuestBox ||
+			guestUp != _lastLoggedGuestUp ||
+			hasFont != _lastLoggedHasFont)
 		{
+			_lastLoggedRefiiShown = refiiShown;
+			_lastLoggedGuestBox = guestBox;
+			_lastLoggedGuestUp = guestUp;
+			_lastLoggedHasFont = hasFont;
+			string state = $"{refiiShown ?? "none"} guestBox={guestBox} guestUp={guestUp} font={hasFont}";
 			_refiiState = state;
 			GD.Print($"[fable3-boxes] refii: {state}");
 		}
@@ -93,7 +103,7 @@ public partial class Fable3Boxes : Control
 			Answer(boxes, delta);
 		}
 
-		string shown = RefiiUp ? RefiiShown() ?? string.Empty : string.Empty;
+		string shown = RefiiUp ? refiiShown ?? string.Empty : string.Empty;
 		if (boxes.Generation != _drawn || shown != _refiiDrawn)
 		{
 			_drawn = boxes.Generation;
@@ -112,6 +122,10 @@ public partial class Fable3Boxes : Control
 
 	private string _refiiDrawn = string.Empty;
 	private string _refiiState = string.Empty;
+	private string? _lastLoggedRefiiShown = string.Empty;
+	private bool _lastLoggedGuestBox;
+	private bool _lastLoggedGuestUp;
+	private bool _lastLoggedHasFont;
 
 	/// <summary>What Refii shows now, as a key that changes when it does; null for nothing.</summary>
 	private static string? RefiiShown()
@@ -283,7 +297,7 @@ public partial class Fable3Boxes : Control
 		Engine_UiGuiBoxes boxes = _natives.Boxes;
 		Vector2 size = GetViewportRect().Size;
 		float scale = size.Y / ReferenceHeight;
-		Engine_BabelDatabase? strings = Fable3Strings.Current;
+		Engine_BabelDatabase? strings = Engine_BabelBookWatcher.Current;
 		if (ModMenuUp && !(boxes.Boxes.Count != 0 || boxes.Menu is not null))
 		{
 			DrawModMenu(size, scale, strings);

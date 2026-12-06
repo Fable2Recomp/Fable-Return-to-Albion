@@ -10,30 +10,51 @@ namespace Refii.Level;
 [Tool]
 public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 {
+
     // Shader parameter names as StringNames: a string literal converts to a fresh
     // finalizable StringName on every call.
     private static readonly NodePath Path_Clouds = "Clouds";
+
     private static readonly NodePath Path_SunDisc = "SunDisc";
+
     private static readonly NodePath Path_SunGlare = "SunGlare";
+
     private static readonly NodePath Path_MoonGlare = "MoonGlare";
+
     private static readonly NodePath Path_Water = Engine_LevelScene.WaterNodeName;
+
     private static readonly NodePath Path_Celestial = Engine_CelestialElements.NodeName;
+
     private static readonly NodePath Path_Precipitation = Engine_DynamicPrecipitation.NodeName;
+
     private static readonly NodePath Path_Weather = "Weather";
+
     private static readonly NodePath Path_Sun = Engine_LevelLighting.SunNodeName;
+
     private static readonly StringName Param_cloud_density = "cloud_density";
+
     private static readonly StringName Param_element_vis = "element_vis";
+
     private static readonly StringName Param_sun_engine = "sun_engine";
+
     private static readonly StringName Param_uv_scale_offset = "uv_scale_offset";
+
     private static readonly StringName Param_moon_phase = "moon_phase";
+
     private static readonly StringName Param_moon_dir_world = "moon_dir_world";
+
     private static readonly StringName Global_atmos_sun = "atmos_sun";
+
     private static readonly StringName Global_dynamic_sun_toward = "dynamic_sun_toward";
+
     private static readonly StringName Global_dynamic_sun_radiance = "dynamic_sun_radiance";
 
     private float _dayFraction = 0.5f;
+
     private float _guestDayFraction = 0.5f;
+
     private int _guestDay;
+
     private static float _thunderSfx = 1f;
 
     [Export(PropertyHint.Range, "0,24,0.05,suffix:h")]
@@ -72,21 +93,19 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     /// <summary>The region's painted day sets, sampled at the hero; null when it paints none.</summary>
     public Refii.Lighting.Engine_PaintedDaySets? Painted { get; set; }
 
-    /// <summary>
-    /// Each painted day set's lighting at both ends of the current step, by hash; null when no
-    /// loaded gdb states it. Folded every frame at the layer's live weight (<see cref="LightingNow"/>).
-    /// </summary>
-    private readonly Dictionary<uint, (LightingTheme Start, LightingTheme? End)?> _paintedThemes = new();
-
-    /// <summary>
-    /// Each painted day set's sky/fog theme at both ends of the current step, by hash; folded
-    /// every frame at the layer's live weight (<see cref="SkyNow"/>).
-    /// </summary>
-    private readonly Dictionary<uint, (SkyTheme Start, SkyTheme? End)?> _paintedSkyThemes = new();
-
     public ToneMapTheme? ToneMap => _toneMapTheme;
 
+    public WeatherTheme? CurrentWeather => _weatherTheme;
+
     public SkyFrame? Frame => _frame;
+
+    private WeatherTheme? _weatherStepStart;
+
+    private WeatherTheme? _weatherStepEnd;
+
+    private WeatherTheme? _weatherTheme;
+
+    private readonly WeatherTheme _weatherBlended = new();
 
     /// <summary>
     /// The environment node for the world currently standing, or null before one is loaded.
@@ -147,7 +166,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
         Engine_PostFxEffect.RegisterGlobals();
         Engine_ScreenSpaceAoEffect.RegisterGlobals();
-        if (Engine_PostFxParams.SunSourcesRequested)
+        if (!Refii.Core.Engine_RendererMode.ClassicActive && Engine_PostFxParams.SunSourcesRequested)
         {
             Engine_PostFxSunSources.Ensure(this);
         }
@@ -199,12 +218,19 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     }
 
     private Node? _frameParent;
+
     private Camera3D? _frameCamera;
+
     private Node3D? _waterNode;
+
     private Node3D? _cloudsNode;
+
     private Node3D? _celestialNode;
+
     private Engine_DynamicPrecipitation? _precipitationNode;
+
     private MeshInstance3D? _moonGlareMesh;
+
     private MeshInstance3D? _sunGlareMesh;
 
     private struct CloudLayerEntry
@@ -218,7 +244,9 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     }
 
     private CloudLayerEntry[] _cloudLayerCache = Array.Empty<CloudLayerEntry>();
+
     private Node3D? _cloudCacheOwner;
+
     private int _cloudCacheChildCount = -1;
 
     private void ClearNodeCaches()
@@ -231,6 +259,8 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         _precipitationNode = null;
         _moonGlareMesh = null;
         _sunGlareMesh = null;
+        _lastGuestThemeFrame = uint.MaxValue;
+        _hasGuestThemeLayers = false;
         _cloudLayerCache = Array.Empty<CloudLayerEntry>();
         _cloudCacheOwner = null;
         _cloudCacheChildCount = -1;
@@ -274,141 +304,20 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     public override void _Process(double delta)
     {
     	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("skyenvironmentnode");
-        long lap = System.Diagnostics.Stopwatch.GetTimestamp();
         _frameParent = GetParent();
-        Camera3D? frameCamera = ResolveCamera();
-        _frameCamera = frameCamera;
+        Camera3D? activeCamera = ResolveCamera();
+        Camera3D? primaryCamera = Refii.Core.Engine_Views.Primary(activeCamera);
+        _frameCamera = primaryCamera;
         try
         {
-        if (Current == this)
-        {
-            Refii.Lighting.Engine_GiRefresh.Tick(Environment, frameCamera, delta);
-        }
-
-        Refii.Core.Engine_FramePhases.Lap("sky.gi", ref lap);
-
-        // THE WORLD'S DELTA, ONCE. Water, clouds, bodies, weather and thunder animate the guest's
-        // world, so they advance by the frame at the guest's pace and hold under its stated pause
-        // (Engine_DrawAdvance.Seconds). The GI refresh budget and the painted blend are the host's
-        // own transitions and stay on real time.
-        float world = (float)Refii.Core.Engine_DrawAdvance.Seconds(delta);
-        Engine_WaterMaterial.AdvancePhases(ResolveWaterNode(), world);
-        if (Current == this)
-        {
-            Refii.Models.Engine_SceneWind.Pump(world);
-        }
-
-        if (Lighting is null && _attempts <= MountAttempts)
-        {
-            if (++_attempts > MountAttempts)
+            float world = (float)Refii.Core.Engine_DrawAdvance.Seconds(delta);
+            if (Refii.Core.Engine_RendererMode.ClassicActive)
             {
-                GD.Print($"[lighting] {Name}: no environment theme after {MountAttempts} " +
-                    "frames; the region is on shader defaults");
-            }
-            else
-            {
-                Reevaluate();
-            }
-        }
-
-        FollowGuestClock(world);
-        Refii.Core.Engine_FramePhases.Lap("sky.clock", ref lap);
-        Engine_LevelBakedLighting.PumpRefresh(RelightBudgetMs);
-        Refii.Core.Engine_FramePhases.Lap("sky.relight", ref lap);
-        TickPainted((float)delta);
-        Refii.Core.Engine_FramePhases.Lap("sky.painted", ref lap);
-        TrackBodies(world);
-        Refii.Core.Engine_FramePhases.Lap("sky.bodies", ref lap);
-        AnimateSky(world);
-        Engine_WeatherShelter.Tick(world);
-        FollowSkyChoice();
-        Engine_DynamicWeatherChoice.Tick(world);
-        Refii.Core.Engine_FramePhases.Lap("sky.choice", ref lap);
-        if (Engine_DynamicSky.Enabled &&
-            Environment?.Sky?.SkyMaterial is ShaderMaterial dynamicMaterial)
-        {
-            _dynamicSky ??= new Engine_DynamicSkyDriver();
-            if (_frame is { } dynamicFrame)
-            {
-                _dynamicSky.SetDaylight(Engine_DynamicSky.Daylight(dynamicFrame));
+                ProcessClassic(world);
+                return;
             }
 
-            _dynamicSky.SetShelter(Engine_WeatherShelter.Exposure, Engine_WeatherShelter.Falling);
-            _dynamicSky.SetNightClock(_dayFraction * 24f, _guestDay,
-                Engine_DynamicNightSky.ParseMode(Refii.Core.Engine_Switches.String(Engine_DynamicNightSky.AuroraKey, "auto")));
-            if (!Engine.IsEditorHint())
-            {
-                if (_dynamicThunder is null)
-                {
-                    _dynamicThunder = new Engine_DynamicThunder { Name = "DynamicThunder" };
-                    AddChild(_dynamicThunder);
-                }
-                _dynamicThunder.Bind(_dynamicSky);
-                var volume = HostBridge.GetOptionSliders();
-                if (volume.Known) _thunderSfx = volume.Sfx;
-                _dynamicThunder.Advance(world, Engine_WeatherShelter.Exposure, _thunderSfx);
-            }
-            _dynamicSky.Tick(world, dynamicMaterial,
-                ResolveChildCached(_frameParent, ref _precipitationNode, Path_Precipitation),
-                Environment);
-            if (Current == this && !Engine.IsEditorHint())
-            {
-                if (_surfaceInteractions is null && Engine_DynamicSurfaceWeather.Enabled)
-                {
-                    _surfaceInteractions = new Engine_DynamicSurfaceInteractions { Name = "DynamicSurfaceInteractions", ProcessPriority = 560 };
-                    AddChild(_surfaceInteractions);
-                }
-                if (_surfaceInteractions is { } interactions)
-                {
-                    interactions.Ground = InteractionGround;
-                    interactions.GroundRoot = _frameParent as Node3D;
-                    interactions.QueueAdvance(frameCamera?.GlobalPosition ?? Vector3.Zero, _dynamicSky.Weather,
-                        _dynamicSky.SurfaceState, Engine_DynamicSurfaceWeather.Enabled,
-                        _frame is { } contactFrame ? Engine_DynamicSky.Daylight(contactFrame) : 0f);
-                }
-            }
-        }
-        else
-        {
-            _dynamicThunder?.Bind(null);
-            _surfaceInteractions?.Disable();
-            if (Current == this) Engine_DynamicSurfaceWeather.Reset();
-        }
-
-        Refii.Core.Engine_FramePhases.Lap("sky.dynamic", ref lap);
-        if (Current == this)
-        {
-            Engine_DynamicSkyLighting.Update(_dynamicSky?.Weather ?? default,
-                _frame is { } weatherFrame ? Engine_DynamicSky.Daylight(weatherFrame) : 0f,
-                Engine_DynamicSky.Enabled && Engine_DynamicSky.LightingOverride);
-            if (_frame is { } sunFrame)
-                Engine_DynamicSkyLighting.ConfigureSun(sunFrame, _dynamicSky?.Weather ?? default,
-                    Engine_DynamicSky.Enabled && Engine_DynamicSky.LightingOverride, Engine_DynamicSky.CloudShadows,
-                    Lighting?.HasSky ?? false);
-            if (Lighting is { } weatherLighting)
-            {
-                if (ResolveSun() is { } weatherSun) Engine_LevelLighting.UpdateSun(weatherSun, weatherLighting);
-                Engine_LevelBakedLighting.PublishSunLighting(weatherLighting);
-            }
-            RenderingServer.GlobalShaderParameterSet(Global_dynamic_sun_toward, Engine_DynamicSkyLighting.SunToward);
-            RenderingServer.GlobalShaderParameterSet(Global_dynamic_sun_radiance, Engine_DynamicSkyLighting.OverridesSun
-                ? Engine_DynamicSkyLighting.SunColour * Engine_DynamicSkyLighting.SunEnergy : Vector3.Zero);
-        }
-
-        Engine_DynamicCloudShadows.Sync(this, ref _dynamicCloudShadowCaster,
-            Engine_DynamicSky.Enabled ? Environment?.Sky?.SkyMaterial as ShaderMaterial : null,
-            Engine_DynamicSky.LightingOverride && Engine_DynamicSky.CloudShadows,
-            frameCamera, ResolveSun());
-
-        Refii.Core.Engine_FramePhases.Lap("sky.anim", ref lap);
-        if (Engine_PostFxParams.SunSourcesRequested)
-        {
-            Engine_PostFxSunSources.Ensure(this);
-        }
-
-        PublishPostFx();
-        SyncEditorCompositor();
-        Refii.Core.Engine_FramePhases.Lap("sky.postfx", ref lap);
+            ProcessModern(delta, world, primaryCamera);
         }
         finally
         {
@@ -462,15 +371,25 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     /// THE THEMES AT BOTH ENDS OF THE CURRENT STEP; see <see cref="ReevaluateStep"/>.
     /// </summary>
     private SkyTheme? _skyStepStart;
+
     private SkyTheme? _skyStepEnd;
+
     private LightingTheme? _lightingStepEnd;
+
     private WaterTheme? _waterStepStart;
+
     private WaterTheme? _waterStepEnd;
+
     private readonly WaterTheme _waterBlended = new();
+
     private CloudTheme? _cloudStepStart;
+
     private CloudTheme? _cloudStepEnd;
+
     private ToneMapTheme? _toneMapStepStart;
+
     private ToneMapTheme? _toneMapStepEnd;
+
     private float _stepStart = float.NaN;
 
     /// <summary>
@@ -481,6 +400,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     private const float AtmosphereHz = 15f;
 
     private float _atmosphereClock;
+
     private ImageTexture? _domeLut;
 
     /// <summary>The per-instance bake dial the region was last lit with; NaN until it has been.</summary>
@@ -497,10 +417,15 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     private const int PublishedRing = 3;
 
     private readonly SkyTheme[] _themeRing = { new(), new(), new() };
+
     private readonly SkyFrame[] _frameRing = { new(), new(), new() };
+
     private readonly LightingFrame[] _lightingRing = { new(), new(), new() };
+
     private int _themeSlot;
+
     private int _frameSlot;
+
     private int _lightingSlot;
 
     /// <summary>The step's lighting blend, read only within the frame it is made on.</summary>
@@ -528,171 +453,14 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
             ? 0f
             : Mathf.Clamp(WrapForward(_stepStart, _dayFraction) / ReevaluateStep, 0f, 1f);
 
-    /// <summary>
-    /// Moves the sun, the moon and the light EVERY FRAME.
-    ///
-    /// <see cref="Reevaluate"/> only runs on a five-game-minute step because the theme extract and
-    /// the dome's scatter table are expensive — but that cadence is also what the bodies moved on,
-    /// so they stepped instead of travelling. Everything here is arithmetic on the theme already
-    /// in hand: the orbit is trigonometry and the light is a basis, so it costs nothing to do per
-    /// frame. The scatter LUT is deliberately NOT rebuilt here; it changes slowly and the coarse
-    /// pass still owns it.
-    /// </summary>
-    private void TrackBodies(float delta)
+    private WeatherTheme WeatherNow(float w)
     {
-        if (Theme is null || !float.IsFinite(_dayFraction))
-        {
-            return;
-        }
-
-        // Between the step's two themes, by the clock — see _skyStepEnd — with painted layers folded.
-        float w = StepWeight();
-        if (SkyNow(w) is { } skyNow)
-        {
-            Theme = skyNow;
-        }
-
-        SkyFrame frame = Engine_SkyFrame.EvaluateInto(
-            Theme, _dayFraction, NextSlot(_frameRing, ref _frameSlot));
-        _frame = frame;
-        TickAtmosphere(delta, w, frame);
-
-        // EVERY SKY-MATERIAL WRITE RE-RENDERS THE SKY'S RADIANCE MAP: Godot marks the material's
-        // uniform set updated on any set, the same value or not, and the sky reflection dirty with
-        // it (sky.cpp). So the sun is written only when it has moved; under sky_radiance_lean only
-        // the atmosphere tick above writes it (ApplyDomeUniforms), at 15 Hz.
-        Vector3 dome = Engine_SkyFrame.ToDome(frame.SunDirection);
-        if (Environment?.Sky?.SkyMaterial is ShaderMaterial material)
-        {
-            if (Engine_SkyCosts.RadianceLean || Engine_SkyGlobals.Drives(material))
-            {
-                _sunEngineMaterial = null;
-            }
-            else if (!ReferenceEquals(material, _sunEngineMaterial) || dome != _sunEngine)
-            {
-                material.SetShaderParameter(Param_sun_engine, dome);
-                _sunEngineMaterial = material;
-                _sunEngine = dome;
-            }
-        }
-
-        RenderingServer.GlobalShaderParameterSet(Global_atmos_sun, dome);
-
-        if (Engine_DynamicSky.Enabled &&
-            Environment?.Sky?.SkyMaterial is ShaderMaterial dynamicMaterial)
-        {
-            Vector3 moon = Engine_SkyFrame.ToGodot(frame.MoonDirection);
-            float moonPhase = MoonPhaseNow / 8f;
-            if (!ReferenceEquals(dynamicMaterial, _moonPhaseMaterial) || moonPhase != _moonPhase)
-            {
-                _moonPhaseMaterial = dynamicMaterial;
-                _moonPhase = moonPhase;
-                dynamicMaterial.SetShaderParameter(Param_moon_phase, moonPhase);
-            }
-            if (moon != _lastMoon)
-            {
-                _lastMoon = moon;
-                dynamicMaterial.SetShaderParameter(Param_moon_dir_world, moon);
-            }
-        }
-
-        if (ResolveCelestialNode() is { } celestial)
-        {
-            Engine_CelestialElements.Update(celestial, Theme, frame, null, MoonPhaseNow);
-        }
-
-        if (ResolveWaterNode() is { } liveWater)
-        {
-            (Vector4 celParams, Vector3 celDir) = Engine_SkyEnvironment.ComputeWaterCelestial(
-                frame, Theme, Engine_DynamicSky.Enabled, Refii.Lighting.Engine_LightingFrame.ModernModel);
-            Engine_WaterMaterial.ApplyCelestialToWater(liveWater, celParams, celDir);
-        }
-
-        if (LightingNow(w) is { } lightingNow && ResolveSun() is { } sun)
-        {
-            LightingFrame lighting = Engine_LightingFrame.EvaluateInto(
-                Theme, lightingNow, frame, NextSlot(_lightingRing, ref _lightingSlot));
-            Lighting = lighting;
-            if (Current != this) Engine_LevelLighting.UpdateSun(sun, lighting);
-            if (Environment is not null)
-            {
-                Engine_LevelLighting.ConfigureEnvironment(Environment, lighting);
-            }
-
-            RelightIfDialMoved(lighting);
-        }
-
-        // After the lighting has said what the environment samples.
-        if (Environment is not null)
-        {
-            Engine_SkyCosts.ApplyRadiance(Environment);
-        }
-    }
-
-    /// <summary>
-    /// The level day set's sky/fog theme at weight <paramref name="w"/> through the step, with every
-    /// painted layer folded over it at its live weight — the guest's fold (<c>sub_8218EAF8</c>).
-    /// </summary>
-    private SkyTheme? SkyNow(float w)
-    {
-        if (_skyStepStart is not { } start)
-        {
-            return Theme;
-        }
-
-        SkyTheme now = _skyStepEnd is { } end && w > 0f
-            ? Engine_ThemeTimeline.BlendSkyInto(start, end, w, NextSlot(_themeRing, ref _themeSlot))
-            : start;
-
-        if (Painted is { Any: true } painted)
-        {
-            foreach (Refii.Lighting.Engine_PaintedDaySets.Layer layer in painted.Layers)
-            {
-                if (layer.Weight > 0f &&
-                    _paintedSkyThemes.TryGetValue(layer.Hash, out var stated) && stated is { } pair)
-                {
-                    SkyTheme layerNow = pair.End is { } layerEnd && w > 0f
-                        ? Engine_ThemeTimeline.BlendSky(pair.Start, layerEnd, w)
-                        : pair.Start;
-                    now = Engine_EnvironmentTheme.FoldPaintedSky(now, layerNow, layer.Weight);
-                }
-            }
-        }
-
-        return now;
-    }
-
-    /// <summary>
-    /// The level day set's lighting at weight <paramref name="w"/> through the step, with every
-    /// painted layer folded over it at its live weight — the guest's fold (`sub_8218EAF8`).
-    /// </summary>
-    private LightingTheme? LightingNow(float w)
-    {
-        if (_lightingTheme is not { } start)
-        {
-            return null;
-        }
-
-        LightingTheme now = _lightingStepEnd is { } end && w > 0f
-            ? Engine_ThemeTimeline.BlendLightingInto(start, end, w, _lightingBlend)
-            : start;
-
-        if (Painted is { Any: true } painted)
-        {
-            foreach (Refii.Lighting.Engine_PaintedDaySets.Layer layer in painted.Layers)
-            {
-                if (layer.Weight > 0f &&
-                    _paintedThemes.TryGetValue(layer.Hash, out var stated) && stated is { } pair)
-                {
-                    LightingTheme layerNow = pair.End is { } layerEnd && w > 0f
-                        ? Engine_ThemeTimeline.BlendLighting(pair.Start, layerEnd, w)
-                        : pair.Start;
-                    now = Engine_LightingTheme.FoldPainted(now, layerNow, layer.Weight);
-                }
-            }
-        }
-
-        return now;
+        WeatherTheme now = _weatherStepStart is { } start
+            ? (_weatherStepEnd is { } end && w > 0f
+                ? Engine_ThemeTimeline.BlendWeatherInto(start, end, w, _weatherBlended)
+                : start)
+            : (_weatherTheme ?? new WeatherTheme());
+        return WithGuestWeather(now);
     }
 
     /// <summary>
@@ -714,190 +482,36 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Engine_LevelBakedLighting.QueueRefreshInstanceLighting(region.GetParent() ?? region, lighting);
     }
 
-    /// <summary>
-    /// The dome, fog, water, clouds and tone curve, between the step's two themes, at
-    /// <see cref="AtmosphereHz"/>.
-    /// </summary>
-    private void TickAtmosphere(float delta, float w, SkyFrame frame)
-    {
-        _atmosphereClock += delta;
-        if (_atmosphereClock < 1f / AtmosphereHz || Theme is null)
-        {
-            return;
-        }
-
-        _atmosphereClock = 0f;
-        ApplyAtmosphere(frame, w, report: false);
-    }
-
-    private void ApplyAtmosphere(SkyFrame frame, float w, bool report)
-    {
-        if (Theme is null)
-        {
-            return;
-        }
-
-        // The dome uniforms write the sun too: the per-frame write must not trust its record.
-        _sunEngineMaterial = null;
-
-        (AtmosphereState domeState, ImageTexture domeLut) =
-            Engine_SkyEnvironment.ComputeDome(frame, Theme, _domeLut);
-        _domeLut = domeLut;
-
-        if (Environment?.Sky?.SkyMaterial is ShaderMaterial material)
-        {
-            Engine_SkyEnvironment.ApplyDomeUniforms(material, frame, domeState, domeLut);
-        }
-
-        // OUTSIDE the sky-material guard. The world is fogged whether or not this region drew a
-        // dome, and a level whose sky material failed to build would otherwise lose its fog too —
-        // which is the harder of the two failures to spot.
-        Engine_SkyEnvironment.ApplyAtmosphereGlobals(frame, Theme, domeState, domeLut, report);
-
-        Node3D? water = ResolveWaterNode();
-        if (water is not null)
-        {
-            WaterTheme waterTheme = _waterStepStart is { } waterStart
-                ? (_waterStepEnd is { } waterEnd && w > 0f
-                    ? Engine_ThemeTimeline.BlendWaterInto(waterStart, waterEnd, w, _waterBlended)
-                    : waterStart)
-                : WaterTheme.Default;
-
-            // By index: GetChildren() is a Godot Array, a finalizable handle per tick.
-            for (int i = 0, count = water.GetChildCount(); i < count; i++)
-            {
-                if (water.GetChild(i) is MeshInstance3D waterMesh &&
-                    waterMesh.MaterialOverride is ShaderMaterial waterMaterial)
-                {
-                    Engine_SkyEnvironment.ApplyWaterFrame(
-                        waterMaterial, frame, Theme, domeState, domeLut);
-                    Engine_WaterMaterial.Apply(waterMaterial, waterTheme);
-                }
-            }
-
-            Engine_LevelScene.ApplyVistaOceanGate(water, waterTheme);
-        }
-
-        if (_cloudStepStart is { } cloudStart)
-        {
-            CloudTheme cloudTheme = _cloudStepEnd is { } cloudEnd && w > 0f
-                ? Engine_ThemeTimeline.BlendClouds(cloudStart, cloudEnd, w)
-                : cloudStart;
-            if (ResolveCloudsNode() is { } clouds)
-            {
-                Engine_Clouds.Update(clouds, cloudTheme, frame.MainLightDirection, frame.MainLightColour);
-            }
-
-            _cloudTheme = cloudTheme;
-        }
-
-        if (_toneMapStepStart is { } toneStart)
-        {
-            _toneMapTheme = _toneMapStepEnd is { } toneEnd && w > 0f
-                ? Engine_ThemeTimeline.BlendToneMap(toneStart, toneEnd, w)
-                : toneStart;
-        }
-    }
-
-    /// <summary>
-    /// The guest's painted-day-set blend, at the hero, on real time. The weights are folded every
-    /// frame (<see cref="LightingNow"/>); a re-evaluate is needed only to read a day set the hero
-    /// has just walked into.
-    /// </summary>
-    private void TickPainted(float delta)
-    {
-        if (Painted is null || Lighting is null)
-        {
-            return;
-        }
-
-        // IN THE REGION'S OWN FRAME. The level root is scaled (-1, 1, 1) — the guest's x runs
-        // the other way along Godot's X — and the grid was laid out in the frame the terrain
-        // was built in, so a world-space hero at X = -135 reads outside a grid that starts at
-        // 0 (b176). The parent's inverse takes the hero back into that frame.
-        Vector3? hero = Refii.Game.GameEntities.HeroPosition;
-        if (hero is { } world && GetParent() is Node3D root)
-        {
-            hero = root.GlobalTransform.AffineInverse() * world;
-        }
-
-        Painted.Tick(hero, delta);
-        foreach (Refii.Lighting.Engine_PaintedDaySets.Layer layer in Painted.Layers)
-        {
-            if (layer.Weight > 0f && !_paintedThemes.ContainsKey(layer.Hash))
-            {
-                Reevaluate(restartStep: false);
-                return;
-            }
-        }
-    }
-
     private SunClockInterpolator _sunClock;
 
-    private void FollowGuestClock(float worldDelta)
+    private bool _hasGuestClock;
+
+    private float _statedDayFraction;
+
+    private bool _guestClockFrozen;
+
+    private bool _optionSlidersPolled;
+
+    private int _lastOptionSlidersSwitchGen = int.MinValue;
+
+    private int _moonPhaseIndex = Refii.Level.Engine_CelestialElements.DefaultMoonPhase;
+
+    internal void RefreshFogState()
     {
-        var clock = HostBridge.TimeOfDay();
-        if (clock is { } current)
+        if (Environment is not null && Lighting is not null)
         {
-            _guestDayFraction = _sunClock.Step(current.Fraction, current.Frozen, worldDelta);
-            _guestDay = current.DayCount;
-        }
-        _dayFraction = Engine_DynamicNightSky.ResolveTime(_guestDayFraction, Engine_DynamicSky.Enabled,
-            Refii.Core.Engine_Switches.String(Engine_DynamicNightSky.TimeKey, "auto"));
-
-        // Wrapped distance, so midnight is not a jump. Crossing 0.999 -> 0.001 is two minutes of
-        // game time, and comparing the raw difference would read it as most of a day and force a
-        // rebuild every midnight.
-        float moved = MathF.Abs(_dayFraction - _lastEvaluated);
-        moved = MathF.Min(moved, 1.0f - moved);
-
-        if (float.IsFinite(_lastEvaluated) && moved < ReevaluateStep)
-        {
-            return;
-        }
-
-        _lastEvaluated = _dayFraction;
-        GD.Print($"[sky-clock] tod={_dayFraction * 24f:0.00}h (fraction {_dayFraction:0.000}) " +
-            $"day {_guestDay}{(clock?.Frozen == true ? ", FROZEN" : string.Empty)}");
-
-        // WHERE THE SUN IS, in world space — the one direction every consumer takes.
-        //
-        // The celestial billboards read it through `VIEW_MATRIX` (world, no MODEL_MATRIX, so the
-        // region root's mirror does not apply); the post-FX projects the same vector through the
-        // camera; the light is the only node-parented consumer and pre-compensates the mirror
-        // itself. Measuring the disc mesh's GlobalPosition here was wrong — it is placed in the
-        // shader and its node never moves.
-        if (Theme is { } probeTheme)
-        {
-            SkyFrame probe = Engine_SkyFrame.Evaluate(probeTheme, _dayFraction);
-            Vector3 world = Engine_SkyFrame.ToGodot(probe.SunDirection).Normalized();
-            GD.Print($"[sky-sun] world ({world.X:0.00},{world.Y:0.00},{world.Z:0.00}) " +
-                $"elevation {Mathf.RadToDeg(MathF.Asin(Mathf.Clamp(world.Y, -1f, 1f))):0.0}deg");
-        }
-
-        // TIMED, because "it stutters about once a second" and "Reevaluate is expensive" are two
-        // different claims and only one of them is measured. If this is not the cost, the number
-        // says so and the search moves elsewhere instead of the interval being tuned on a hunch.
-        ulong began = Time.GetTicksUsec();
-        Reevaluate();
-        double ms = (Time.GetTicksUsec() - began) / 1000.0;
-
-        if (ms > ReevaluateWarnMs)
-        {
-            // BROKEN DOWN BY PHASE. A single total cannot distinguish the theme extract from the
-            // dome LUT upload from the instance walk, and those want completely different fixes.
-            GD.Print(
-                $"[lighting] re-evaluate took {ms:0.0} ms at tod={_dayFraction:0.0000} " +
-                $"(theme {_msTheme:0.0}, atmosphere {_msDome:0.0}, " +
-                $"celestial {_msCelestial:0.0}, instances {_msInstances:0.0})");
+            Engine_LevelLighting.ConfigureEnvironment(Environment, Lighting);
         }
     }
 
     private bool _reportedSunAgreement;
 
     private double _msTheme;
+
     private double _msDome;
+
     private double _msCelestial;
+
     private double _msInstances;
 
     private static double SinceMs(ref ulong mark)
@@ -921,293 +535,20 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         LevelGdbPath = levelGdbPath;
     }
 
-    /// <param name="restartStep">
-    /// Whether this begins a NEW five-minute blend window. True for the clock, which is what the
-    /// window measures. FALSE for a painted-weight change, which is a POSITIONAL event: the step
-    /// is not over, only its content changed.
-    ///
-    /// Resetting the phase on a painted trigger would snap the drawn lighting back to the step's
-    /// start; holding it keeps the lighting continuous.
-    /// </param>
-    public void Reevaluate(bool restartStep = true)
-    {
-        if (!EnsureTheme() || Theme is null)
-        {
-            return;
-        }
-
-        ulong mark = Time.GetTicksUsec();
-
-        _skyStepStart = null;
-        _skyStepEnd = null;
-        _lightingStepEnd = null;
-        _waterStepStart = null;
-        _waterStepEnd = null;
-        _cloudStepStart = null;
-        _cloudStepEnd = null;
-        _toneMapStepStart = null;
-        _toneMapStepEnd = null;
-        if (restartStep || float.IsNaN(_stepStart))
-        {
-            _stepStart = _dayFraction;
-        }
-
-        // BOTH ENDS AT THE STEP'S OWN TIMES, so the per-frame interpolation is exact however far
-        // into the step a painted re-evaluate lands.
-        float stepStartTime = _stepStart;
-        float stepEndTime = (_stepStart + ReevaluateStep) % 1f;
-
-        if (LightingGdbs.Count != 0 &&
-            Engine_ThemeTimeline.TryExtractSkyBlended(
-                LightingGdbs, stepStartTime, out SkyTheme startTheme))
-        {
-            Theme = startTheme;
-            _skyStepStart = startTheme;
-            if (Engine_ThemeTimeline.TryExtractSkyBlended(
-                    LightingGdbs, stepEndTime, out SkyTheme endTheme))
-            {
-                _skyStepEnd = endTheme;
-            }
-        }
-
-        _paintedSkyThemes.Clear();
-        if (LightingGdbs.Count != 0 && Painted is { Any: true } paintedSky)
-        {
-            foreach (Refii.Lighting.Engine_PaintedDaySets.Layer layer in paintedSky.Layers)
-            {
-                if (Engine_ThemeTimeline.TryExtractSkyBlended(
-                        LightingGdbs, stepStartTime, layer.Hash, out SkyTheme paintedSkyStart))
-                {
-                    _paintedSkyThemes[layer.Hash] = (paintedSkyStart,
-                        Engine_ThemeTimeline.TryExtractSkyBlended(
-                            LightingGdbs, stepEndTime, layer.Hash, out SkyTheme paintedSkyEnd)
-                            ? paintedSkyEnd
-                            : null);
-                }
-                else
-                {
-                    _paintedSkyThemes[layer.Hash] = null;
-                }
-            }
-        }
-
-        float w = StepWeight();
-        if (SkyNow(w) is { } skyNow)
-        {
-            Theme = skyNow;
-        }
-
-        SkyFrame frame = Engine_SkyFrame.Evaluate(Theme, _dayFraction);
-
-        if (LightingGdbs.Count != 0)
-        {
-            if (Engine_ThemeTimeline.TryExtractWaterBlended(
-                    LightingGdbs, stepStartTime, out WaterTheme waterStart))
-            {
-                _waterStepStart = waterStart;
-                if (Engine_ThemeTimeline.TryExtractWaterBlended(
-                        LightingGdbs, stepEndTime, out WaterTheme waterEnd))
-                {
-                    _waterStepEnd = waterEnd;
-                }
-            }
-
-            if (Engine_ThemeTimeline.TryExtractCloudsBlended(
-                    LightingGdbs, stepStartTime, out CloudTheme cloudStart))
-            {
-                _cloudStepStart = cloudStart;
-                if (Engine_ThemeTimeline.TryExtractCloudsBlended(
-                        LightingGdbs, stepEndTime, out CloudTheme cloudEnd))
-                {
-                    _cloudStepEnd = cloudEnd;
-                }
-            }
-
-            if (Engine_ThemeTimeline.TryExtractToneMapBlended(
-                    LightingGdbs, stepStartTime, out ToneMapTheme toneStart))
-            {
-                _toneMapStepStart = toneStart;
-                if (Engine_ThemeTimeline.TryExtractToneMapBlended(
-                        LightingGdbs, stepEndTime, out ToneMapTheme toneEnd))
-                {
-                    _toneMapStepEnd = toneEnd;
-                }
-            }
-        }
-
-        _msTheme = SinceMs(ref mark);
-
-        ApplyAtmosphere(frame, w, report: true);
-        _atmosphereClock = 0f;
-        _msDome = SinceMs(ref mark);
-
-        Node3D? celestial = ResolveCelestialNode();
-        if (celestial is not null)
-        {
-            Engine_CelestialElements.Update(celestial, Theme, frame, null, MoonPhaseNow);
-        }
-
-        _msCelestial = SinceMs(ref mark);
-        _frame = frame;
-
-        if (Engine_DynamicSky.Enabled &&
-            Environment?.Sky?.SkyMaterial is ShaderMaterial dynamicMaterial)
-        {
-            Engine_DynamicSky.ApplyFrame(dynamicMaterial, frame, Theme);
-            dynamicMaterial.SetShaderParameter(Param_moon_phase, MoonPhaseNow / 8f);
-            _sunEngineMaterial = null;
-            _moonPhaseMaterial = null;
-            _dynamicSky ??= new Engine_DynamicSkyDriver();
-            if (LightingGdbs.Count != 0 &&
-                Engine_EnvironmentTheme.TryExtractWeather(LightingGdbs, out WeatherTheme dynamicWeather))
-            {
-                _dynamicSky.FollowTheme(dynamicWeather);
-            }
-
-            Vector2 wind = Refii.Models.Engine_MdlMaterial.WindDirection;
-            Engine_DynamicSky.ApplyWind(dynamicMaterial, new Vector2(-wind.X, wind.Y));
-            _dynamicSky.SetWind(new Vector2(-wind.X, wind.Y));
-        }
-
-        if (LightingGdbs.Count == 0 ||
-            !Engine_ThemeTimeline.TryExtractLightingBlended(
-                LightingGdbs, stepStartTime, out LightingTheme lightingTheme))
-        {
-            return;
-        }
-
-        _lightingTheme = lightingTheme;
-        if (Engine_ThemeTimeline.TryExtractLightingBlended(
-                LightingGdbs, stepEndTime, out LightingTheme lightingEnd))
-        {
-            _lightingStepEnd = lightingEnd;
-        }
-
-        // THE PAINTED LAYERS' OWN DAY SETS, at both ends of the step. Folded over the level day
-        // set every frame by weight (LightingNow). A hash the chain cannot resolve is said once
-        // and remembered as null, so walking into it does not re-evaluate every frame.
-        _paintedThemes.Clear();
-        if (Painted is { Any: true } painted)
-        {
-            bool envThemes = Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs);
-            foreach (Refii.Lighting.Engine_PaintedDaySets.Layer layer in painted.Layers)
-            {
-                // A Fable 3 layer fades on its own theme's times (Engine_PaintedDaySets.Layer).
-                if (envThemes && layer.BlendInSeconds is null &&
-                    Engine_EnvThemeFile.TryMapTheme(layer.Hash, out Engine_EnvThemeFile paintedFile, out string paintedName))
-                {
-                    layer.BlendInSeconds = paintedFile.FadeInTime;
-                    layer.BlendOutSeconds = paintedFile.FadeOutTime;
-                    GD.Print($"[painted] day set 0x{layer.Hash:X8} is the map's {paintedName}: fade in/out " +
-                        $"{paintedFile.FadeInTime:0.#}/{paintedFile.FadeOutTime:0.#} s");
-                }
-
-                if (Engine_ThemeTimeline.TryExtractLightingBlended(
-                        LightingGdbs, stepStartTime, layer.Hash, out LightingTheme paintedStart))
-                {
-                    _paintedThemes[layer.Hash] = (paintedStart,
-                        Engine_ThemeTimeline.TryExtractLightingBlended(
-                            LightingGdbs, stepEndTime, layer.Hash, out LightingTheme paintedEnd)
-                            ? paintedEnd
-                            : null);
-                }
-                else
-                {
-                    _paintedThemes[layer.Hash] = null;
-                    if (_paintedUnresolved.Add(layer.Hash))
-                    {
-                        GD.Print(envThemes
-                            ? $"[painted] day set 0x{layer.Hash:X8} is painted but no EnvironmentThemeMap.txt entry loads for it"
-                            : $"[painted] day set 0x{layer.Hash:X8} is painted but no loaded gdb states it");
-                    }
-                }
-            }
-        }
-
-        LightingFrame lighting = Engine_LightingFrame.Evaluate(Theme, LightingNow(w) ?? lightingTheme, frame);
-        Lighting = lighting;
-
-        if (Environment is not null)
-        {
-            Engine_LevelLighting.ConfigureEnvironment(Environment, lighting);
-        }
-
-        DirectionalLight3D? sun = ResolveSun();
-        if (sun is not null)
-        {
-            Engine_LevelLighting.UpdateSun(sun, lighting);
-
-            // DOES THE LIGHT AGREE WITH THE DISC? Reported once, in WORLD space, because that is
-            // the only space where the question is answerable.
-            //
-            // Both the sun disc and this light derive from the same stated SunDirection but reach
-            // the screen through different sign conventions — the celestial elements log +0.44 in X
-            // where the sky frame states -0.44 — and each may or may not sit under the level root's
-            // Scale(-1, 1, 1). On paper the two cancel; the reported symptom is that they do not.
-            // Reading the two nodes' actual global transforms settles it without guessing, and a
-            // sign flipped on a hunch is a coin toss that would look like a fix either way.
-            //
-            // EXPECTED: `travel` is the direction light moves, so it should be the NEGATION of
-            // `disc` (the direction toward the sun). A dot near -1 is correct; near +1 means the
-            // light arrives from precisely the wrong side.
-            if (!_reportedSunAgreement && sun.IsInsideTree())
-            {
-                Vector3 travel = -sun.GlobalTransform.Basis.Column2;
-                Node3D? discOwner = ResolveCelestialNode();
-                Node3D? disc = discOwner?.GetNodeOrNull<Node3D>(Path_SunDisc);
-
-                if (disc is not null)
-                {
-                    _reportedSunAgreement = true;
-
-                    // AGAINST THE RIG, NOT THE DISC. `UpdateSun` consumes the LIGHTING frame's
-                    // direction, and the two are deliberately different quantities:
-                    //
-                    //   - the light rig turns on LightRigXYRotation alone
-                    //   - the visible disc adds SunAxisXYRotationOffset and SunAxisZOffset
-                    //
-                    // Measured across the shipped themes they disagree on 209 of 348 samples, worst
-                    // case 156.5 degrees — so a scene lit from almost opposite the visible sun can
-                    // be entirely faithful. Comparing against the disc would mean "fixing" the rig
-                    // until it matched, destroying a separation the game has on purpose.
-                    Vector3 rig = new(
-                        lighting.SunDirection[0],
-                        lighting.SunDirection[1],
-                        lighting.SunDirection[2]);
-
-                    Vector3 discDir = new(
-                        frame.SunDirection[0], frame.SunDirection[1], frame.SunDirection[2]);
-
-                    rig = rig.LengthSquared() > 1e-8f ? rig.Normalized() : Vector3.Up;
-                    discDir = discDir.LengthSquared() > 1e-8f ? discDir.Normalized() : Vector3.Up;
-
-                    GD.Print(
-                        $"[lighting] sun agreement: rig={rig} travel={travel} " +
-                        $"rigDot={travel.Dot(rig):0.000} (expect -1.0; anything else is OUR bug) " +
-                        $"| disc={discDir} rigVsDisc={Mathf.RadToDeg(rig.AngleTo(discDir)):0.0}deg " +
-                        "(expected to differ; the game lights from the rig, not the disc)");
-                }
-            }
-        }
-
-        ulong instanceMark = Time.GetTicksUsec();
-        RelightIfDialMoved(lighting);
-        _msInstances = SinceMs(ref instanceMark);
-    }
-
     /// <summary>
     /// The moon phase the guest states (0..7, a frame of the eight-frame moon atlas), or the host
-    /// default when it has not been read.
+    /// default when it has not been read. Updated when the guest frame steps.
     /// </summary>
-    private static int MoonPhaseNow =>
-        Refii.Host.HostBridge.TimeOfDay() is { MoonPhase: >= 0 and <= 7 } clock
-            ? clock.MoonPhase
-            : Refii.Level.Engine_CelestialElements.DefaultMoonPhase;
+    private int MoonPhaseNow => _moonPhaseIndex;
 
     private CloudTheme? _cloudTheme;
+
     private SkyFrame? _frame;
+
     private ToneMapTheme? _toneMapTheme;
+
     private Engine_DynamicSkyDriver? _dynamicSky;
+
     public Engine_LandscapeGround? InteractionGround { get; set; }
 
     /// <summary>
@@ -1235,112 +576,40 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         groundY = (worldFromGround * new Vector3(local.X, h, local.Z)).Y;
         return float.IsFinite(groundY);
     }
+
     private Engine_DynamicSurfaceInteractions? _surfaceInteractions;
+
     private Engine_DynamicThunder? _dynamicThunder;
+
     private Engine_DynamicCloudShadows? _dynamicCloudShadowCaster;
+
     private Vector3 _lastMoon = new(float.NaN, 0, 0);
 
     /// <summary>The sky material `sun_engine` was last written to per frame, and the value; null
     /// to write on the next frame whatever it holds.</summary>
     private ShaderMaterial? _sunEngineMaterial;
+
     private Vector3 _sunEngine;
 
     /// <summary>The same for the dynamic sky's `moon_phase`.</summary>
     private ShaderMaterial? _moonPhaseMaterial;
+
     private float _moonPhase = float.NaN;
 
     private bool SkyIsDynamic =>
         Environment?.Sky?.SkyMaterial is ShaderMaterial { Shader: { } shader } &&
         shader.ResourcePath == Engine_DynamicSky.ShaderPath;
 
-    private void FollowSkyChoice()
-    {
-        if (Theme is null || Environment?.Sky is not { } sky)
-        {
-            return;
-        }
-
-        bool wanted = Engine_DynamicSky.Enabled;
-        if (wanted == SkyIsDynamic)
-        {
-            return;
-        }
-
-        SkyFrame frame = Engine_SkyFrame.Evaluate(Theme, _dayFraction);
-        var shader = GD.Load<Shader>(
-            wanted ? Engine_DynamicSky.ShaderPath : Engine_SkyEnvironment.ShaderPath);
-        if (shader is null)
-        {
-            return;
-        }
-
-        if (wanted)
-        {
-            Engine_DynamicSky.EnsureGlobals();
-        }
-
-        var material = new ShaderMaterial { Shader = shader };
-        Engine_SkyEnvironment.ApplyFrame(material, frame, Theme);
-        if (wanted)
-        {
-            WeatherTheme weather = new();
-            if (LightingGdbs.Count != 0)
-            {
-                Engine_EnvironmentTheme.TryExtractWeather(LightingGdbs, out weather);
-            }
-
-            Engine_DynamicSky.Prime(material, frame, Theme, weather);
-        }
-
-        sky.SkyMaterial = material;
-        _dynamicSky = null;
-        _dynamicThunder?.Bind(null);
-        _lastMoon = new Vector3(float.NaN, 0, 0);
-
-        Node? parent = GetParent();
-        if (parent is not null)
-        {
-            if (parent.GetNodeOrNull<Node3D>(Path_Clouds) is { } clouds)
-            {
-                clouds.Visible = !(wanted && Engine_DynamicSky.HideGameClouds);
-            }
-
-            if (parent.GetNodeOrNull<Node3D>(Path_Celestial) is { } celestial)
-            {
-                celestial.Visible = !(wanted && Engine_DynamicSky.HideGameCelestial);
-            }
-
-            if (parent.GetNodeOrNull<Node3D>(Path_Weather) is { } weatherNode)
-            {
-                weatherNode.Visible = !(wanted && Engine_DynamicSky.HideGameWeather);
-            }
-
-            Engine_DynamicPrecipitation? precipitation =
-                parent.GetNodeOrNull<Engine_DynamicPrecipitation>(Path_Precipitation);
-            if (wanted && precipitation is null && Engine_DynamicPrecipitation.Build() is { } built)
-            {
-                parent.AddChild(built);
-            }
-            else if (!wanted && precipitation is not null)
-            {
-                precipitation.Visible = false;
-            }
-        }
-
-        if (!wanted && Environment is not null)
-        {
-            Environment.FogEnabled = false;
-        }
-
-        GD.Print($"[dynamic-sky] live switch: sky is now {(wanted ? "dynamic" : "the Fable dome")}");
-        Reevaluate();
-    }
+    private bool _dynamicSkyLightingWasActive;
 
     private readonly float[] _cloudUvX = new float[4];
+
     private readonly float[] _cloudUvY = new float[4];
+
     private readonly Dictionary<int, (byte[] Alpha, int W, int H)> _cloudAlpha = new();
 
     private Godot.Compositor? _editorCompositor;
+
     private Camera3D? _editorCamera;
 
     private void PublishPostFx()
@@ -1349,11 +618,52 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Engine_PostFxParams.Publish(WithGuestThemes(live ?? _toneMapTheme, live is not null), Theme, _frame, ResolveCamera());
     }
 
-    private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestLayers = new();
-    private readonly System.Collections.Generic.Dictionary<uint, ToneMapTheme?> _guestLayerThemes = new();
+    private sealed class GuestThemeBundle
+    {
+        public int DayStep = -1;
+        public ToneMapTheme? ToneMap;
+        public SkyTheme? Sky;
+        public LightingTheme? Lighting;
+        public WaterTheme? Water;
+        public CloudTheme? Clouds;
+        public WeatherTheme? Weather;
+    }
+
+    private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestBlendLayers = new();
+
+    private readonly System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> _guestStackLayers = new();
+
+    private bool _hasGuestThemeLayers;
+
+    private bool _guestIsEnvThemes;
+
+    private readonly System.Collections.Generic.Dictionary<uint, GuestThemeBundle?> _guestBundles = new();
+
     private readonly System.Collections.Generic.Dictionary<uint, Engine_EnvThemeFile?> _guestLayerFiles = new();
+
     private ToneMapTheme? _guestBlend;
+
     private ToneMapTheme? _guestScripted;
+
+    private SkyTheme? _guestSkyBlend;
+
+    private SkyTheme? _guestSkyScripted;
+
+    private LightingTheme? _guestLightingBlend;
+
+    private LightingTheme? _guestLightingScripted;
+
+    private WaterTheme? _guestWaterBlend;
+
+    private WaterTheme? _guestWaterScripted;
+
+    private CloudTheme? _guestCloudBlend;
+
+    private CloudTheme? _guestCloudScripted;
+
+    private WeatherTheme? _guestWeatherBlend;
+
+    private WeatherTheme? _guestWeatherScripted;
 
     /// <summary>
     /// The host's tone map with the themes the guest has PUSHED blended over it at the guest's
@@ -1400,219 +710,117 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         return _liveToneMap;
     }
 
-    private ToneMapTheme? WithGuestThemes(ToneMapTheme? baseTheme, bool baseIsGuestFolded)
+    private uint _lastGuestThemeFrame = uint.MaxValue;
+
+    private void RefreshGuestLayers()
     {
-        if (baseTheme is null || baseIsGuestFolded || Engine.IsEditorHint() || !Refii.Host.HostBridge.IsInGame)
+        _guestIsEnvThemes = Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs);
+        uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+        if (_hasGuestThemeLayers && _lastGuestThemeFrame == guestFrame)
         {
-            return baseTheme;
+            return;
         }
 
-        // FABLE 3 FOLDS GROUP BY GROUP. Its stack rows arrive in `sub_82228D38`'s order — base,
-        // level, painted, the fixed layers — each at the weight it reaches the fold at, and the
-        // guest lerps the running value to each group's value at the GROUP weight (0x82228e58),
-        // never averaging the groups together. The base and level rows are the chain this node
-        // already evaluated (Engine_EnvThemeFile.IsLevelStackTheme), so only the layers above
-        // them fold here, in order. Fable 3 has no separate script list (ThemeBlends is empty).
-        if (Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs))
+        _hasGuestThemeLayers = true;
+        _lastGuestThemeFrame = guestFrame;
+        if (_guestIsEnvThemes)
         {
-            Refii.Host.HostBridge.ThemeStack(_guestLayers);
-            _guestBlend ??= new ToneMapTheme();
-            return ComposeGuestStack(baseTheme, _guestLayers, _guestBlend);
+            _guestBlendLayers.Clear();
+            Refii.Host.HostBridge.ThemeStack(_guestStackLayers);
         }
-
-        Refii.Host.HostBridge.ThemeBlends(_guestLayers);
-        _guestScripted ??= new ToneMapTheme();
-        ToneMapTheme composed = ComposeGuestLayer(baseTheme, _guestLayers, _guestScripted);
-
-        Refii.Host.HostBridge.ThemeStack(_guestLayers);
-        _guestBlend ??= new ToneMapTheme();
-        return ComposeGuestLayer(composed, _guestLayers, _guestBlend);
+        else
+        {
+            Refii.Host.HostBridge.ThemeBlends(_guestBlendLayers);
+            Refii.Host.HostBridge.ThemeStack(_guestStackLayers);
+        }
     }
 
-    /// <summary>
-    /// Fable 3's stack over <paramref name="baseTheme"/>: each row above the base and level
-    /// layers, in fold order, lerps every parameter its theme states to the theme's value at the
-    /// row's weight (`sub_82228D38` 0x82228e58; exact for a one-theme group, a multi-theme group
-    /// taken theme after theme as lighting_feed.cpp states). Returns the base itself when no
-    /// row folds, else <paramref name="into"/>.
-    /// </summary>
-    private ToneMapTheme ComposeGuestStack(
-        ToneMapTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
-        ToneMapTheme into)
+    private bool GuestOverrideActive =>
+        !Engine.IsEditorHint() && Refii.Host.HostBridge.IsInGame;
+
+    private static void NormalizeGuestLayers(
+        System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
+        bool envThemes, out float totalWeight)
     {
-        bool any = false;
+        totalWeight = 0f;
         foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
         {
-            if (layer.Weight <= 0f || Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash) ||
-                GuestThemeFor(layer.RecordHash) is not { } theme)
-            {
-                continue;
-            }
-
-            if (!any)
-            {
-                into.CopyFrom(baseTheme);
-                any = true;
-            }
-
-            float weight = Mathf.Clamp(layer.Weight, 0f, 1f);
-            for (int field = 0; field < ToneMapTheme.ParamCount; field++)
-            {
-                if (!theme.Present[field])
-                {
-                    continue;
-                }
-
-                into.V[field] = Mathf.Lerp(into.V[field], theme.V[field], weight);
-                into.Present[field] = true;
-            }
+            if (layer.Weight <= 0f) continue;
+            if (envThemes && Engine_EnvThemeFile.IsLevelStackTheme(layer.RecordHash)) continue;
+            totalWeight += layer.Weight;
         }
+    }
 
-        if (!any)
+    private SkyTheme WithGuestSky(SkyTheme baseTheme)
+    {
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
         {
             return baseTheme;
         }
 
-        into.HasAny = true;
-        return into;
-    }
-
-    /// <summary>
-    /// One guest group over <paramref name="baseTheme"/>, as `sub_82197938` folds it: the group
-    /// at `clamp(Σw, 0, 1)`, its themes normalised by Σw, and each slot
-    /// `dst·(1 − present·W) + src·W` (`sub_821D8588`). Returns the base itself when the group is
-    /// empty, else <paramref name="into"/>.
-    /// </summary>
-    private ToneMapTheme ComposeGuestLayer(
-        ToneMapTheme baseTheme, System.Collections.Generic.List<Refii.Host.HostBridge.GuestThemeLayer> layers,
-        ToneMapTheme into)
-    {
-        float sum = 0f;
-        foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
-        {
-            sum += Mathf.Max(layer.Weight, 0f);
-        }
-
-        if (sum <= 1e-4f)
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
         {
             return baseTheme;
         }
 
-        float layerWeight = Mathf.Clamp(sum, 0f, 1f);
-        into.CopyFrom(baseTheme);
-        for (int field = 0; field < ToneMapTheme.ParamCount; field++)
+        _guestSkyScripted ??= new SkyTheme();
+        _guestSkyBlend ??= new SkyTheme();
+        if (_guestIsEnvThemes)
         {
-            float stated = 0f;
-            float value = 0f;
-            foreach (Refii.Host.HostBridge.GuestThemeLayer layer in layers)
-            {
-                if (layer.Weight <= 0f || GuestThemeFor(layer.RecordHash) is not { } theme || !theme.Present[field])
-                {
-                    continue;
-                }
-
-                float share = layer.Weight / sum;
-                stated += share;
-                value += share * theme.V[field];
-            }
-
-            if (stated > 0f)
-            {
-                into.V[field] = Mathf.Lerp(baseTheme.V[field], value / stated, layerWeight * stated);
-                into.Present[field] = true;
-            }
+            return FoldGuestSky(baseTheme, _guestStackLayers, envThemes: true, _guestSkyBlend);
         }
 
-        into.HasAny = true;
-        return into;
+        SkyTheme mid = FoldGuestSky(baseTheme, _guestBlendLayers, envThemes: false, _guestSkyScripted);
+        return FoldGuestSky(mid, _guestStackLayers, envThemes: false, _guestSkyBlend);
     }
 
-    /// <summary>
-    /// One pushed theme's stated tone mapping. Fable 2: a gdb record by its hash, extracted once.
-    /// Fable 3: the row is an <c>EnvironmentThemeMap.txt</c> id (Engine_EnvThemeFile.TryMapTheme —
-    /// the theme stack holds map entries, never gdb records), and its <c>.envtheme</c> is
-    /// keyframed over the day, so it is re-evaluated at the current day fraction on every call;
-    /// the file is resolved once per id.
-    /// </summary>
-    private ToneMapTheme? GuestThemeFor(uint recordHash)
+    private LightingTheme WithGuestLighting(LightingTheme baseTheme)
     {
-        if (Engine_EnvironmentTheme.CarriesEnvThemes(LightingGdbs))
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
         {
-            if (!_guestLayerFiles.TryGetValue(recordHash, out Engine_EnvThemeFile? file))
-            {
-                file = Engine_EnvThemeFile.TryMapTheme(recordHash, out Engine_EnvThemeFile mapped, out string name)
-                    ? mapped
-                    : null;
-                _guestLayerFiles[recordHash] = file;
-                GD.Print(file is null
-                    ? $"[postfx] guest pushed theme {recordHash:X8}: no EnvironmentThemeMap.txt entry loads for it, not blended"
-                    : $"[postfx] guest pushed theme {recordHash:X8} is the map's {name}: tone mapping follows its keys");
-            }
-
-            if (file is null)
-            {
-                return null;
-            }
-
-            if (!_guestLayerThemes.TryGetValue(recordHash, out ToneMapTheme? evaluated) || evaluated is null)
-            {
-                evaluated = new ToneMapTheme();
-                _guestLayerThemes[recordHash] = evaluated;
-            }
-
-            return Engine_EnvironmentTheme.TryExtractToneMapEnvTheme(file, _dayFraction, evaluated) ? evaluated : null;
+            return baseTheme;
         }
 
-        if (!_guestLayerThemes.TryGetValue(recordHash, out ToneMapTheme? theme))
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
         {
-            theme = Engine_EnvironmentTheme.TryExtractToneMapRecord(LightingGdbs, recordHash, out ToneMapTheme stated)
-                ? stated
-                : null;
-            _guestLayerThemes[recordHash] = theme;
-            GD.Print(theme is null
-                ? $"[postfx] guest pushed theme {recordHash:X8}: not in the lighting GDBs, not blended"
-                : $"[postfx] guest pushed theme {recordHash:X8}: saturation={stated[ToneMapParam.Saturation]:0.###} brightness={stated[ToneMapParam.Brightness]:0.###} exposure={stated[ToneMapParam.MiddleGray]:0.###}");
+            return baseTheme;
         }
 
-        return theme;
+        _guestLightingScripted ??= new LightingTheme();
+        _guestLightingBlend ??= new LightingTheme();
+        if (_guestIsEnvThemes)
+        {
+            return FoldGuestLighting(baseTheme, _guestStackLayers, envThemes: true, _guestLightingBlend);
+        }
+
+        LightingTheme mid = FoldGuestLighting(baseTheme, _guestBlendLayers, envThemes: false, _guestLightingScripted);
+        return FoldGuestLighting(mid, _guestStackLayers, envThemes: false, _guestLightingBlend);
     }
 
-    private void SyncEditorCompositor()
+    private CloudTheme WithGuestClouds(CloudTheme baseTheme)
     {
-        if (!Engine.IsEditorHint())
+        if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
         {
-            return;
+            return baseTheme;
         }
 
-        Camera3D? camera = ResolveCamera();
-        if (camera is null || !GodotObject.IsInstanceValid(camera))
+        RefreshGuestLayers();
+        if (_guestBlendLayers.Count == 0 && _guestStackLayers.Count == 0)
         {
-            return;
+            return baseTheme;
         }
 
-        if (_editorCamera is not null && !ReferenceEquals(camera, _editorCamera))
+        _guestCloudScripted ??= new CloudTheme();
+        _guestCloudBlend ??= new CloudTheme();
+        if (_guestIsEnvThemes)
         {
-            DetachEditorCompositor();
+            return FoldGuestClouds(baseTheme, _guestStackLayers, envThemes: true, _guestCloudBlend);
         }
 
-        _editorCompositor ??= Engine_LevelLighting.BuildCompositor();
-        if (_editorCompositor is null)
-        {
-            return;
-        }
-        // The editor's view needs its depth pre-pass as the game's does; ownerless, so it is
-        // never saved into the scene.
-        if (GetParent() is Node3D level)
-        {
-            Engine_DepthPrepassMarker.Attach(level);
-        }
-
-        if (camera.Compositor != _editorCompositor)
-        {
-            camera.Compositor = _editorCompositor;
-        }
-
-        _editorCamera = camera;
+        CloudTheme mid = FoldGuestClouds(baseTheme, _guestBlendLayers, envThemes: false, _guestCloudScripted);
+        return FoldGuestClouds(mid, _guestStackLayers, envThemes: false, _guestCloudBlend);
     }
 
     private void DetachEditorCompositor()
@@ -1645,347 +853,16 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         return camera;
     }
 
-    private void AnimateSky(float delta)
-    {
-        Node3D? clouds = ResolveCloudsNode();
-        CloudTheme? cloudTheme = _cloudTheme;
-        if (clouds is not null && cloudTheme is not null)
-        {
-            AdvanceCloudLayers(clouds, cloudTheme, delta);
-        }
-
-        SkyFrame? frame = _frame;
-        Node3D? celestial = ResolveCelestialNode();
-        if (celestial is null || frame is null)
-        {
-            return;
-        }
-
-        Camera3D? camera = ResolveCamera();
-
-        Basis view = camera?.GlobalTransform.Basis ?? Basis.Identity;
-        Vector3 right = camera is not null ? view.X : Vector3.Right;
-        Vector3 up = camera is not null ? view.Y : Vector3.Up;
-
-        // Written only when it changes (it is 1 under a clear sky): every material write
-        // queues the material's update for the renderer, the same value or not.
-        if (ResolveChildCached(celestial, ref _moonGlareMesh, Path_MoonGlare) is
-                { MaterialOverride: ShaderMaterial moonGlare })
-        {
-            // The moon glare is a scene draw (celestial_overlay); the cloud term is its vis.
-            Vector3 moonDir = Engine_SkyFrame.ToGodot(frame.MoonDirection);
-            float vis = CloudVisibility(clouds, cloudTheme, moonDir, right, up);
-            if (!ReferenceEquals(moonGlare, _moonGlareVisMaterial) || vis != _moonGlareVis)
-            {
-                moonGlare.SetShaderParameter(Param_element_vis, vis);
-                _moonGlareVisMaterial = moonGlare;
-                _moonGlareVis = vis;
-            }
-        }
-
-        if (ResolveChildCached(celestial, ref _sunGlareMesh, Path_SunGlare) is
-                { MaterialOverride: ShaderMaterial sunGlare })
-        {
-            Vector3 sunDir = Engine_SkyFrame.ToGodot(frame.SunDirection);
-            float vis = CloudVisibility(clouds, cloudTheme, sunDir, right, up);
-            if (!ReferenceEquals(sunGlare, _sunGlareVisMaterial) || vis != _sunGlareVis)
-            {
-                sunGlare.SetShaderParameter(Param_element_vis, vis);
-                _sunGlareVisMaterial = sunGlare;
-                _sunGlareVis = vis;
-            }
-        }
-    }
-
-    /// <summary>The glare materials' last written <c>element_vis</c> (AnimateSky), so an unchanged one is not written again.</summary>
-    private ShaderMaterial? _moonGlareVisMaterial;
     private float _moonGlareVis;
+
     private ShaderMaterial? _sunGlareVisMaterial;
+
     private float _sunGlareVis;
-
-    private void RebuildCloudLayerCache(Node3D clouds, int count)
-    {
-        var entries = new List<CloudLayerEntry>(count);
-        for (int i = 0; i < count; i++)
-        {
-            Node child = clouds.GetChild(i);
-            if (child is not MeshInstance3D mesh ||
-                mesh.MaterialOverride is not ShaderMaterial material)
-            {
-                continue;
-            }
-
-            string name = Refii.Core.Engine_NodeNames.Of(child);
-            if (!name.StartsWith("CloudLayer", System.StringComparison.Ordinal) ||
-                !int.TryParse(name.AsSpan("CloudLayer".Length), out int index) ||
-                index < 0 || index >= _cloudUvX.Length)
-            {
-                continue;
-            }
-
-            Vector4 current = material.GetShaderParameter(Param_uv_scale_offset).AsVector4();
-            entries.Add(new CloudLayerEntry
-            {
-                Mesh = mesh,
-                Material = material,
-                UvScaleX = current.X,
-                UvScaleY = current.Y,
-                LayerIndex = index,
-                IsClassic = material.HasMeta(Engine_ClassicClouds.ClassicCloudMeta),
-            });
-        }
-
-        _cloudLayerCache = entries.ToArray();
-        _cloudCacheOwner = clouds;
-        _cloudCacheChildCount = count;
-    }
-
-    private void AdvanceCloudLayers(Node3D clouds, CloudTheme theme, float delta)
-    {
-        int count = clouds.GetChildCount();
-        bool cacheValid = ReferenceEquals(clouds, _cloudCacheOwner) && _cloudCacheChildCount == count;
-        if (cacheValid)
-        {
-            for (int i = 0; i < _cloudLayerCache.Length; i++)
-            {
-                ref readonly CloudLayerEntry cached = ref _cloudLayerCache[i];
-                if (!IsInstanceValid(cached.Mesh) ||
-                    !IsInstanceValid(cached.Material) ||
-                    !ReferenceEquals(cached.Mesh.MaterialOverride, cached.Material))
-                {
-                    cacheValid = false;
-                    break;
-                }
-            }
-        }
-
-        if (!cacheValid)
-        {
-            RebuildCloudLayerCache(clouds, count);
-        }
-
-        bool stated = Refii.Models.Engine_ClassicMaterial.Active && Refii.Models.Engine_ClassicTheme.Live;
-        for (int i = 0; i < _cloudLayerCache.Length; i++)
-        {
-            ref readonly CloudLayerEntry entry = ref _cloudLayerCache[i];
-            int index = entry.LayerIndex;
-            if (index < 0 || index >= theme.Layers.Length)
-            {
-                continue;
-            }
-
-            CloudLayerTheme layer = theme.Layers[index];
-            // Under classic, the guest's own blended velocities: CLOUDS_LAYERn_VELOCITY_X/Y at
-            // theme 145/146 + 14n, which `sub_82267610` scales by 0.001 per second.
-            float velocityX = stated ? Refii.Models.Engine_ClassicTheme.Param(145 + 14 * index) : layer.VelocityX;
-            float velocityY = stated ? Refii.Models.Engine_ClassicTheme.Param(146 + 14 * index) : layer.VelocityY;
-            _cloudUvX[index] = WrapUnit(
-                _cloudUvX[index] +
-                (velocityX * Engine_Clouds.VelocityScale * delta));
-            _cloudUvY[index] = WrapUnit(
-                _cloudUvY[index] +
-                (velocityY * Engine_Clouds.VelocityScale * delta));
-
-            entry.Material.SetShaderParameter(Param_uv_scale_offset, new Vector4(
-                entry.UvScaleX, entry.UvScaleY, _cloudUvX[index], _cloudUvY[index]));
-            if (entry.IsClassic)
-            {
-                Engine_ClassicClouds.SetScroll(entry.Material, _cloudUvX[index], _cloudUvY[index]);
-            }
-        }
-    }
 
     private static float WrapUnit(float value)
     {
         value -= Mathf.Floor(value);
         return float.IsFinite(value) ? value : 0f;
-    }
-
-    private float CloudVisibility(
-        Node3D? clouds, CloudTheme? theme, Vector3 direction, Vector3 right, Vector3 up)
-    {
-        if (clouds is null || theme is null || direction.Y <= 0.02f)
-        {
-            return 1.0f;
-        }
-
-        Span<Vector2> offsets = stackalloc Vector2[]
-        {
-            new Vector2(0f, 0f), new Vector2(0.03f, 0f), new Vector2(-0.03f, 0f),
-            new Vector2(0f, 0.03f), new Vector2(0f, -0.03f),
-        };
-
-        float visSum = 0f;
-        foreach (Vector2 offset in offsets)
-        {
-            Vector3 d = direction + (right * offset.X) + (up * offset.Y);
-            float vis = 1f;
-            for (int i = 0; i < theme.Layers.Length && i < 4; i++)
-            {
-                CloudLayerTheme cfg = theme.Layers[i];
-                if (cfg.Transparency <= 0.001f || cfg.SizeX <= 1f || cfg.SizeY <= 1f ||
-                    d.Y <= 0.02f)
-                {
-                    continue;
-                }
-
-                if (!TryCloudAlpha(clouds, i, out (byte[] Alpha, int W, int H) map))
-                {
-                    continue;
-                }
-
-                float s = cfg.Height / d.Y;
-                if (s <= 0f)
-                {
-                    continue;
-                }
-
-                float hx = d.X * s;
-                float hz = d.Z * s;
-                float dist = Mathf.Sqrt((hx * hx) + (hz * hz));
-                float fade = 1f - Mathf.Clamp((dist - 1000f) * 0.001f, 0f, 1f);
-                if (fade <= 0f)
-                {
-                    continue;
-                }
-
-                float u = (((hx + cfg.SizeX) / (2f * cfg.SizeX)) * cfg.TextureScaleX) +
-                          _cloudUvX[i];
-                float v = (((hz + cfg.SizeY) / (2f * cfg.SizeY)) * cfg.TextureScaleY) +
-                          _cloudUvY[i];
-                float a = SampleAlphaBilinear(map.Alpha, map.W, map.H, u, v);
-                float coverage = Mathf.Clamp(a * cfg.Transparency * fade, 0f, 1f);
-                vis *= 1f - coverage;
-            }
-
-            visSum += vis;
-        }
-
-        return Mathf.Clamp(visSum / 5f, 0f, 1f);
-    }
-
-    private bool TryCloudAlpha(
-        Node3D clouds, int index, out (byte[] Alpha, int W, int H) map)
-    {
-        if (_cloudAlpha.TryGetValue(index, out map))
-        {
-            return map.Alpha.Length != 0;
-        }
-
-        map = (System.Array.Empty<byte>(), 0, 0);
-        if (clouds.GetNodeOrNull<MeshInstance3D>($"CloudLayer{index}") is not
-                { MaterialOverride: ShaderMaterial material } layerNode)
-        {
-            _cloudAlpha[index] = map;
-            return false;
-        }
-
-        if (layerNode.HasMeta(Engine_Clouds.CloudAlphaMeta) &&
-            layerNode.HasMeta(Engine_Clouds.CloudAlphaSizeMeta))
-        {
-            byte[] predecoded = layerNode.GetMeta(Engine_Clouds.CloudAlphaMeta).AsByteArray();
-            Vector2I size = layerNode.GetMeta(Engine_Clouds.CloudAlphaSizeMeta).AsVector2I();
-            if (size.X > 0 && size.Y > 0 && predecoded.Length >= size.X * size.Y)
-            {
-                map = (predecoded, size.X, size.Y);
-                _cloudAlpha[index] = map;
-                return true;
-            }
-        }
-
-        var texture = material.GetShaderParameter(Param_cloud_density).As<Texture2D>();
-
-        // The alpha the cloud build kept from the decoded image; a readback only for a texture
-        // made elsewhere.
-        if (Refii.Level.Engine_Clouds.TakeDensityAlpha(texture, out map))
-        {
-            _cloudAlpha[index] = map;
-            return map.Alpha.Length != 0;
-        }
-
-        using Image? image = Refii.Core.Engine_ServerSyncs.Image(texture);
-        if (image is null)
-        {
-            _cloudAlpha[index] = map;
-            return false;
-        }
-
-        map = Refii.Level.Engine_Clouds.AlphaOf(image);
-        _cloudAlpha[index] = map;
-        return true;
-    }
-
-    private static float SampleAlphaBilinear(byte[] alpha, int w, int h, float u, float v)
-    {
-        if (alpha.Length == 0 || w <= 0 || h <= 0)
-        {
-            return 0f;
-        }
-
-        u -= Mathf.Floor(u);
-        v -= Mathf.Floor(v);
-        float fx = (u * w) - 0.5f;
-        float fy = (v * h) - 0.5f;
-        int x0 = Mathf.FloorToInt(fx);
-        int y0 = Mathf.FloorToInt(fy);
-        float tx = fx - x0;
-        float ty = fy - y0;
-
-        float Tap(int x, int y)
-        {
-            x %= w;
-            if (x < 0)
-            {
-                x += w;
-            }
-
-            y %= h;
-            if (y < 0)
-            {
-                y += h;
-            }
-
-            return alpha[(y * w) + x] / 255f;
-        }
-
-        float a00 = Tap(x0, y0);
-        float a10 = Tap(x0 + 1, y0);
-        float a01 = Tap(x0, y0 + 1);
-        float a11 = Tap(x0 + 1, y0 + 1);
-        return (((a00 * (1f - tx)) + (a10 * tx)) * (1f - ty)) +
-               (((a01 * (1f - tx)) + (a11 * tx)) * ty);
-    }
-
-    private bool EnsureTheme()
-    {
-        if (Theme is not null && LightingGdbs.Count != 0)
-        {
-            return true;
-        }
-
-        List<byte[]> chain = Engine_SkyEnvironment.BuildGdbChain(
-            LevelGdbPath, Engine_BnkMeshLoader.ReadBytes);
-        if (chain.Count == 0)
-        {
-            return Theme is not null;
-        }
-
-        if (Theme is null)
-        {
-            if (!Engine_EnvironmentTheme.TryExtractSky(chain, out SkyTheme sky))
-            {
-                return false;
-            }
-
-            Theme = sky;
-        }
-
-        if (LightingGdbs.Count == 0)
-        {
-            LightingGdbs.AddRange(chain);
-        }
-
-        return true;
     }
 
     private DirectionalLight3D? ResolveSun()
@@ -1998,6 +875,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         Sun = GetParent()?.GetNodeOrNull<DirectionalLight3D>(Path_Sun);
         return Sun;
     }
+
 }
 
 /// <summary>

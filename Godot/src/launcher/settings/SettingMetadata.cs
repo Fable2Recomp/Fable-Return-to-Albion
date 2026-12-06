@@ -634,7 +634,7 @@ public static class SettingMetadata
         Refii.Ui.Engine_HudRate.Key,
         Refii.Entities.Engine_MobileHighlight.Key, Refii.Entities.Engine_MobileHighlight.DepthTestKey,
         Refii.Fx.Engine_DisplacementGate.Key, Refii.Fx.Engine_DisplacementGate.LogKey, Refii.Fx.Engine_DisplacementRect.Key,
-        Refii.Game.GameEntities.PoseFullRateRadiusKey, Refii.Game.GameEntities.RigPropsHoldKey, Refii.Game.GameEntities.BuildingsHoldKey,
+        Refii.Game.GameEntities.PoseFullRateRadiusKey,
         Refii.Level.Engine_TreeSwayFar.Key, "prop_far_shading_metres",
         Refii.Models.Engine_MdlAutoLod.FarKey, Refii.Level.Engine_LevelProps.PropCellKey,
         Refii.Fx.Engine_FxLightLimit.Key, Refii.Renderer.Mobile.MobileNearFog.Key,
@@ -654,7 +654,7 @@ public static class SettingMetadata
         "android_loh_compaction", "android_memory_release",
         Refii.Core.Engine_MemoryTier.BigCoreThreadKey, Refii.Core.Engine_MemoryTier.NonBlockingKey, Refii.Core.Engine_MemoryTier.CeilingKey,
         Refii.Core.Engine_MemoryTier.LowRamModeKey,
-        "fx_prefetch_prepare", Refii.Game.GameFxSpawns.Key, "canvas_lean",
+        "fx_prefetch_prepare", "canvas_lean",
         Refii.Fx.Engine_FxDepthReads.HardAllKey, Refii.Fx.Engine_ParticleVertexLighting.Key,
         Refii.Models.Engine_FlatLeaves.Key,
         Refii.Level.Engine_TreeCards.Key, Refii.Level.Engine_TreeCards.StartKey,
@@ -663,8 +663,6 @@ public static class SettingMetadata
         Refii.Models.Engine_MobileCutoutPrepass.Key,
         Refii.Models.Engine_VertexLitProps.NoSpecularKey, Refii.Models.Engine_VertexLitProps.Key,
         "stable_light_counts", "stable_light_counts_sentinel",
-        Refii.Level.Engine_BuildingOccluders.MetresKey, Refii.Level.Engine_BuildingOccluders.RaysKey,
-        Refii.Level.Engine_BuildingOccluders.BuildQualityKey,
     };
 
     /// <summary>Player-friendly labels and plain descriptions used on touch layouts and in shared queries.</summary>
@@ -811,7 +809,6 @@ public static class SettingMetadata
         [Refii.Models.Engine_MeshCompression.Key] = ("Compact scenery models", "Scenery models take less graphics memory, in a slightly coarser form. Takes effect at the next start."),
         ["lite_material_folds_low_ram"] = ("Prebuilt shaders (low memory)", "Which prebuilt material choices the low-memory mode keeps: all of them by default, as without it. The same picture."),
         [Refii.Models.Engine_ShaderSpecialisation.VegetationFoldsKey] = ("Prebuilt plant shaders", "Plants' fixed choices built into their shaders. The same picture."),
-        [Refii.Game.GameFxSpawns.Key] = ("Effects started per frame", "Spreads effects that appear together over a few frames, to avoid a pause. 0 starts them all at once."),
         [Refii.Models.Engine_TranslucentPass.Key] = ("Simpler hair", "Hair and lace drawn once, with hard edges, instead of twice. Faster."),
         [Refii.Models.Engine_MobileOpaqueOrder.DiscardKey] = ("Cut-out drawing order", "When leaves, grass and cut-out surfaces draw against solid ones. The same picture."),
         [Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey] = ("Nearest surfaces first", "Solid surfaces draw nearest first, so less of what is hidden gets drawn. The same picture."),
@@ -892,14 +889,6 @@ public static class SettingMetadata
         [Refii.Core.Engine_MemoryTier.NonBlockingKey] = ("Background memory clean-up", "Cleans up memory without pausing the game where it can."),
         [Refii.Core.Engine_MemoryTier.CeilingKey] = ("Loading memory ceiling", "Megabytes the memory manager may hold during a load before it cleans up."),
         ["stable_light_counts_sentinel"] = ("Steady lamp shaders (check)", "A check for the steady lamp shaders. Leave as it is."),
-        [Refii.Level.Engine_BuildingOccluders.Key] = ("Hide what buildings block",
-            "Skips drawing what town walls hide. On costs some processor time everywhere; Auto only near buildings. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.MetresKey] = ("Building culling distance",
-            "With Auto, hiding starts when a building is this many metres away. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.RaysKey] = ("Building culling detail",
-            "How finely hidden things are found. Lower costs less processor time but hides less. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.BuildQualityKey] = ("Building culling build",
-            "How carefully buildings are prepared for hiding, 0 to 2. Applies the next time you start the game."),
         ["prop_draw_distance_scale"] = ("Scenery draw distance", "How far placed scenery is drawn, against the original game's distances."),
         ["prop_fade_fraction"] = ("Scenery fade", "The last share of a scenery object's distance over which it fades out instead of popping."),
         ["prop_cull_min_pixels"] = ("Smallest object drawn", "Objects smaller than this many pixels tall stop drawing. 0 draws them all. Takes effect at the next start."),
@@ -915,14 +904,14 @@ public static class SettingMetadata
         ["far_rig_pose_hz"] = ("Distant animation rate", "How often distant people update their pose; 0 follows the game."),
         [Refii.Game.GameEntities.PoseFullRateRadiusKey] = ("Full-rate animation distance", "People nearer than this many metres move every frame; farther ones at the distant rate. 0 keeps 55."),
         ["entity_still_reconcile_scale"] = ("Still scenery checks", "How often scenery that isn't moving is checked again."),
-        [Refii.Game.GameEntities.RigPropsHoldKey] = ("Faster door and sign updates", "Doors, signs and lamps that aren't moving skip most of their update. The same picture."),
-        [Refii.Game.GameEntities.BuildingsHoldKey] = ("Faster building updates", "Buildings standing still skip their update in a level's first minutes too. The same picture."),
         [Refii.Textures.Engine_CompositeCache.ConfigKey] = ("Disk composite texture cache", "Keeps prepared composite textures on disk so level loads skip rebuilding them. Applies at the next start."),
         ["android_tex_upload_cache"] = ("GPU texture upload cache", "Keeps each texture's GPU-ready form on disk so later loads skip conversion."),
         ["android_eac_normals"] = ("EAC RG11 normal compression", "Stores normal maps as EAC RG11 instead of RG8 on mobile GPUs without BC, using half the memory."),
         ["lite_extra_defines"] = ("Extra lite shader defines", "Comma-separated preprocessor defines added to lite shader builds. Applies at the next start."),
         ["water_quality"] = ("Water quality", "Controls lake and ocean reflections, wave detail, and shoreline clarity. Applies immediately."),
         ["anisotropic_filtering"] = ("Texture sharpness at angles", "Keeps roads, cobbles, and floors sharp when viewed at shallow angles."),
+        ["fx_freeze_distance"] = ("Particle simulation distance", "How far away particle effects keep simulating before freezing."),
+        ["decal_fade_distance"] = ("Decal fade distance", "How far away world decals fade out completely."),
     };
 
     private static readonly Dictionary<string, SettingPresentation> Explicit =
@@ -935,12 +924,8 @@ public static class SettingMetadata
                 Order: 1, HandledByHeroOrComposite: true),
             ["lighting_model"] = new(
                 SettingsTab.Graphics, "Presets", SettingTier.Advanced, "Lighting Pipeline",
-                "Modern PBR lighting or Classic 2008 shader lighting (set together by Look).",
+                "Modern PBR lighting or Classic 2008 shader lighting (set together by Look; requires restart).",
                 Order: 705),
-            ["materials_modernized"] = new(
-                SettingsTab.Graphics, "Textures & Materials", SettingTier.Advanced, "Modernized Materials Master Switch",
-                "Master remaster material switch (set together by Look).",
-                Order: 710),
 
             // ==================== DISPLAY TAB ====================
             ["fullscreen"] = new(
@@ -1098,6 +1083,14 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Corpse Persistence Time",
                 "How long fallen enemy and creature corpses remain visible before fading out (0 = original game; no upper cap in config).",
                 new NumericRange(0, 3600, 5, "s", ZeroLabel: "Default", AllowGreater: true), Order: 225),
+            ["fx_freeze_distance"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Particle Freeze Distance",
+                "Distance in metres at which distant particle effects freeze simulation.",
+                new NumericRange(10, 200, 5, "m", AllowGreater: true), Order: 227),
+            ["decal_fade_distance"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Decal Fade Distance",
+                "Distance in metres where Modern world decals finish fading out.",
+                new NumericRange(16, 256, 8, "m", AllowGreater: true), Order: 228),
             ["fx_weapon_augment_always_active"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Continuous Weapon Augment Glow",
                 "Keeps elemental weapon augment particles active while walking and running.",
@@ -1235,19 +1228,6 @@ public static class SettingMetadata
             ["cull_back_faces"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Solid Surface Back-Face Culling",
                 Order: 820),
-            [Refii.Level.Engine_BuildingOccluders.Key] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Town Building Occlusion Culling",
-                "Experimental: skips geometry hidden behind solid town walls.",
-                Order: 830),
-            [Refii.Level.Engine_BuildingOccluders.MetresKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Distance",
-                null, new NumericRange(5, 500, 5, " m"), Order: 831),
-            [Refii.Level.Engine_BuildingOccluders.RaysKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Detail",
-                null, new NumericRange(32, 2048, 32), Order: 832),
-            [Refii.Level.Engine_BuildingOccluders.BuildQualityKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Build Quality",
-                null, new NumericRange(0, 2, 1), Order: 833),
             ["fx_live_effects"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Dynamic Combat & Spell Particle FX",
                 Order: 840),

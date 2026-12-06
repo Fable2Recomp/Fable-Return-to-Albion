@@ -138,7 +138,6 @@ public static class Engine_ClassicPath
         {
             return;
         }
-        Engine_ClassicViews.Begin(camera);
         Engine_ClassicConstants.EnsureRegistered();
         using (Refii.Core.Engine_FramePhases.Measure("classic.feed"))
         {
@@ -160,6 +159,7 @@ public static class Engine_ClassicPath
         {
             using (Refii.Core.Engine_FramePhases.Measure("classic.particles"))
             {
+                Engine_ClassicFxBoneRoots.Pump(Refii.Core.Engine_GuestFrame.Changed);
                 Engine_ClassicParticles.Instance?.Pump(camera);
                 Refii.Fx.Engine_FxMeshTwins.Instance?.Pump(camera);
                 Engine_ClassicDisplacement.Instance?.Pump(camera, viewport);

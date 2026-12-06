@@ -875,6 +875,62 @@ public static class Engine_GdbPlacements
     }
 
     private static readonly uint UseDisplacementHash = Refii.Core.Engine_GameHash.Fnv1("UseDisplacement");
+    private static readonly uint InteriorHash = Refii.Core.Engine_GameHash.Fnv1("Interior");
+
+    /// <summary>
+    /// Collects every model path hash referenced by interior mesh items inside a placement's
+    /// <c>StaticMultipleMeshComponent</c> (items whose inherited <c>Interior</c> bool is true).
+    /// </summary>
+    public static void CollectInteriorModelPathHashes(
+        GdbView view, uint recordHash, HashSet<uint> into)
+    {
+        if (!view.TryLookup(recordHash, out int record) ||
+            !view.TryFindFieldOwner(
+                record, GdbHash.StaticMultipleMeshComponent, 6,
+                out GdbField component, out _) ||
+            !view.TryLookup(component.Raw, out int componentRecord) ||
+            !view.TryFindFieldOwner(
+                componentRecord, GdbHash.StaticMultipleModelList, 6,
+                out GdbField list, out _) ||
+            !view.TryLookup(list.Raw, out int listRecord))
+        {
+            return;
+        }
+
+        var itemHashes = new List<uint>();
+        var visitedItems = new HashSet<int>();
+        foreach (GdbField field in view.Fields(listRecord))
+        {
+            if (field.Hash == GdbView.HashParent ||
+                field.Type != GdbFieldType.Reference || field.Raw == 0 ||
+                !view.TryLookup(field.Raw, out int itemRecord) ||
+                !visitedItems.Add(itemRecord))
+            {
+                continue;
+            }
+
+            bool? isInterior = null;
+            VisitRecordAndParents(view, itemRecord, r =>
+            {
+                if (isInterior is null &&
+                    view.TryFindLocalRaw(r, InteriorHash, (int)GdbFieldType.Bool, out uint raw, out _))
+                {
+                    isInterior = raw != 0;
+                }
+            });
+            if (isInterior != true)
+            {
+                continue;
+            }
+
+            itemHashes.Clear();
+            CollectMeshRecordModelPathHashes(view, itemRecord, itemHashes);
+            for (int i = 0; i < itemHashes.Count; i++)
+            {
+                into.Add(itemHashes[i]);
+            }
+        }
+    }
 
     /// <summary>
     /// Whether a placement's static-mesh component states UseDisplacement (inherited): the guest

@@ -64,7 +64,38 @@ public static class Engine_WeatherShelter
         if (_untilSample <= 0f)
         {
             _untilSample = SampleSeconds;
-            if (Refii.Core.Engine_TitleGame.Active.PlayerBuilding(1) is { } building && building != _building)
+            bool useVfsVolumes = Engine_BuildingVolumes.Count > 0;
+            uint building = 0u;
+            Transform3D resolvedBox = Transform3D.Identity;
+            bool hasResolvedBox = false;
+
+            if (useVfsVolumes)
+            {
+                if (Refii.Game.GameEntities.HeroPosition is { } heroPos &&
+                    Engine_BuildingVolumes.TryFindContaining(heroPos, out uint foundZone, out Transform3D foundBox))
+                {
+                    building = foundZone;
+                    resolvedBox = foundBox;
+                    hasResolvedBox = true;
+                }
+                else
+                {
+                    uint heroZone = Refii.Lighting.Engine_LightZones.HeroZone;
+                    if (Refii.Lighting.Engine_LightZones.IsIndoors(heroZone) &&
+                        Engine_BuildingVolumes.TryGetBox(heroZone, out Transform3D zoneBox))
+                    {
+                        building = heroZone;
+                        resolvedBox = zoneBox;
+                        hasResolvedBox = true;
+                    }
+                }
+            }
+            else if (Refii.Core.Engine_TitleGame.Active.PlayerBuilding(1) is { } guestBuilding)
+            {
+                building = guestBuilding;
+            }
+
+            if (building != _building)
             {
                 _building = building;
                 GD.Print(building != 0
@@ -72,21 +103,24 @@ public static class Engine_WeatherShelter
                     : "[weather] hero left the building");
             }
 
-            if (_building != 0 && _boxOf != _building && TryBox(_building, out Transform3D toBox))
+            if (_building != 0 && _boxOf != _building)
             {
-                ToBox = toBox;
-                _boxOf = _building;
-                Version++;
+                if (hasResolvedBox || TryBox(_building, out resolvedBox))
+                {
+                    ToBox = resolvedBox;
+                    _boxOf = _building;
+                    Version++;
+                }
             }
 
-            SamplePlayerTwo();
+            SamplePlayerTwo(useVfsVolumes);
         }
 
         Exposure = Mathf.MoveToward(Exposure, _building != 0 ? 0f : 1f, delta / FadeSeconds);
     }
 
     /// <summary>Player two's dry volume while the screen is split; forgotten when it rejoins.</summary>
-    private static void SamplePlayerTwo()
+    private static void SamplePlayerTwo(bool useVfsVolumes)
     {
         if (!Refii.Core.Engine_Views.Split)
         {
@@ -100,7 +134,37 @@ public static class Engine_WeatherShelter
             return;
         }
 
-        if (Refii.Core.Engine_TitleGame.Active.PlayerBuilding(2) is { } building && building != _buildingTwo)
+        uint building = 0u;
+        Transform3D resolvedBox = Transform3D.Identity;
+        bool hasResolvedBox = false;
+
+        if (useVfsVolumes)
+        {
+            if (Refii.Game.GameEntities.PlayerTwoPosition is { } p2Pos &&
+                Engine_BuildingVolumes.TryFindContaining(p2Pos, out uint foundZone, out Transform3D foundBox))
+            {
+                building = foundZone;
+                resolvedBox = foundBox;
+                hasResolvedBox = true;
+            }
+            else
+            {
+                uint secondZone = Refii.Lighting.Engine_LightZones.SecondViewZone;
+                if (Refii.Lighting.Engine_LightZones.IsIndoors(secondZone) &&
+                    Engine_BuildingVolumes.TryGetBox(secondZone, out Transform3D zoneBox))
+                {
+                    building = secondZone;
+                    resolvedBox = zoneBox;
+                    hasResolvedBox = true;
+                }
+            }
+        }
+        else if (Refii.Core.Engine_TitleGame.Active.PlayerBuilding(2) is { } guestBuilding)
+        {
+            building = guestBuilding;
+        }
+
+        if (building != _buildingTwo)
         {
             _buildingTwo = building;
             GD.Print(building != 0
@@ -108,11 +172,14 @@ public static class Engine_WeatherShelter
                 : "[weather] player two left the building");
         }
 
-        if (_buildingTwo != 0 && _boxOfTwo != _buildingTwo && TryBox(_buildingTwo, out Transform3D toBox))
+        if (_buildingTwo != 0 && _boxOfTwo != _buildingTwo)
         {
-            ToBoxTwo = toBox;
-            _boxOfTwo = _buildingTwo;
-            Version++;
+            if (hasResolvedBox || TryBox(_buildingTwo, out resolvedBox))
+            {
+                ToBoxTwo = resolvedBox;
+                _boxOfTwo = _buildingTwo;
+                Version++;
+            }
         }
     }
 

@@ -48,6 +48,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
@@ -751,6 +752,11 @@ uint32_t g_peer_built_frame = 0xFFFFFFFFu;
 
 /// Set only around the guest calls that ask for the peer view.
 thread_local bool t_peer_view = false;
+/// Set only when building the widened 16:9+ primary visibility cone for host camera aspect.
+thread_local bool t_wide_view = false;
+
+uint32_t g_wide_guest = 0u;
+uint32_t g_wide_built_frame = 0xFFFFFFFFu;
 
 std::atomic<bool> g_said_peer_view{false};
 std::atomic<bool> g_said_generators{false};
@@ -839,6 +845,58 @@ uint32_t PeerCone(const PPCContext& ctx, uint8_t* base) {
   return g_peer_guest + kPeerConeOffset;
 }
 
+/// Cached per-frame widened primary visibility cone (P2.4) when the host viewport is wider
+/// than 4:3, using already-mapped Disc + TU1 guest camera block and cone builder.
+uint32_t WidePrimaryCone(const PPCContext& ctx, uint8_t* base) {
+  constexpr float kLegacyAspect = 4.0f / 3.0f;
+  const float aspect = refii_bridge_viewport_aspect();
+  if (!(aspect > kLegacyAspect + 0.01f) || !std::isfinite(aspect)) {
+    return 0u;
+  }
+
+  if (g_wide_guest == 0u) {
+    static PPCFunc* const alloc = refii::vfs::FindGuestFunction(refii::guest::Address(0x8221F258u));
+    if (alloc == nullptr) {
+      return 0u;
+    }
+    PPCContext call = ctx;
+    call.r3.u64 = kCameraBlockBytes + 48u + 16u;
+    alloc(call, base);
+    if (!Plausible(call.r3.u32)) {
+      return 0u;
+    }
+    g_wide_guest = (call.r3.u32 + 15u) & ~15u;
+  }
+
+  const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  if (frame != g_wide_built_frame) {
+    static PPCFunc* const build_cone = refii::vfs::FindGuestFunction(refii::guest::Address(0x82294468u));
+    if (build_cone == nullptr) {
+      return 0u;
+    }
+    PPCContext cam = ctx;
+    __imp__rex_lhCamera_CurrentBlock(cam, base);
+    const uint32_t current_block = cam.r3.u32;
+    if (!Plausible(current_block)) {
+      return 0u;
+    }
+    std::memmove(base + g_wide_guest, base + current_block, kCameraBlockBytes);
+    const float hfov = LoadF32(base, g_wide_guest + 0x30u);
+    if (std::isfinite(hfov) && hfov > 0.01f && hfov < 2.79f) {
+      const float ratio = aspect / kLegacyAspect;
+      const float wide_hfov = 2.0f * std::atan(std::tan(hfov * 0.5f) * ratio);
+      StoreF32(base, g_wide_guest + 0x30u, std::min(wide_hfov, 2.79f));
+    }
+    PPCContext call = ctx;
+    call.r3.u32 = g_wide_guest + kPeerConeOffset;
+    t_wide_view = true;
+    build_cone(call, base);
+    t_wide_view = false;
+    g_wide_built_frame = frame;
+  }
+  return g_wide_guest + kPeerConeOffset;
+}
+
 /// Squared distance from player two's hero to `entity`, or -1 when either has no position.
 float PlayerTwoDistanceSquared(const PPCContext& ctx, uint8_t* base, uint32_t entity) {
   const uint32_t two = refii_mod_player_hero(base, 2);
@@ -908,6 +966,10 @@ REX_EXTERN(rex_lhCamera_CurrentBlock) {
     ctx.r3.u64 = g_peer_guest;
     return;
   }
+  if (t_wide_view && g_wide_guest != 0u) {
+    ctx.r3.u64 = g_wide_guest;
+    return;
+  }
   __imp__rex_lhCamera_CurrentBlock(ctx, base);
 }
 
@@ -917,6 +979,10 @@ REX_EXTERN(rex_lhVisibility_Refresh) {
   const PPCContext entry = ctx;
   const uint32_t comp = ctx.r3.u32;
   const uint32_t view = ctx.r4.u32;
+  const uint32_t wide = (view == 0u && Plausible(comp)) ? WidePrimaryCone(entry, base) : 0u;
+  if (wide != 0u) {
+    ctx.r4.u32 = wide;
+  }
   __imp__rex_lhVisibility_Refresh(ctx, base);
   if (view != 0u || !Plausible(comp)) {
     return;

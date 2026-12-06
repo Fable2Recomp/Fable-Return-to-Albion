@@ -101,6 +101,7 @@ public static class Engine_ClassicVistaMist
     private sealed class Entry
     {
         public MeshInstance3D Node = null!;
+        public Aabb LocalBounds;
         public int Row;
         public ulong Viewport;
     }
@@ -112,9 +113,26 @@ public static class Engine_ClassicVistaMist
     /// <summary>A vista patch to keep on the mist variant while a volume covers it.</summary>
     public static void Track(MeshInstance3D node)
     {
+        Aabb localBounds = node.Mesh?.GetAabb() ?? default;
         lock (_entries)
         {
-            _entries.Add(new Entry { Node = node });
+            _entries.Add(new Entry { Node = node, LocalBounds = localBounds });
+        }
+    }
+
+    /// <summary>Clears tracked vista mist entries on region unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (_entries)
+        {
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (_entries[i].Row != 0)
+                {
+                    Engine_ClassicConstants.ReleaseRow(_entries[i].Row);
+                }
+            }
+            _entries.Clear();
         }
     }
 
@@ -136,7 +154,10 @@ public static class Engine_ClassicVistaMist
                     _entries.RemoveAt(i);
                     continue;
                 }
-                Aabb bounds = entry.Node.GlobalTransform * entry.Node.GetAabb();
+                Aabb localBox = entry.LocalBounds.Size != Vector3.Zero
+                    ? entry.LocalBounds
+                    : (entry.LocalBounds = entry.Node.Mesh?.GetAabb() ?? default);
+                Aabb bounds = entry.Node.GlobalTransform * localBox;
                 Engine_ClassicMist.Volume? mist = Engine_ClassicMist.VolumeFor(bounds);
                 ulong viewport = mist?.Viewport?.GetInstanceId() ?? 0UL;
                 if (mist is not null)
@@ -210,6 +231,15 @@ public static class Engine_ClassicVistaShadow
                 }
                 material.SetShaderParameter(Factor, new Vector4(value, value, value, value));
             }
+        }
+    }
+
+    /// <summary>Drops tracked vista material weak-references on region unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (_materials)
+        {
+            _materials.Clear();
         }
     }
 }

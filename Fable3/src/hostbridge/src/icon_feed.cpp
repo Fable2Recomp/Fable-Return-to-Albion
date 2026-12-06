@@ -105,73 +105,6 @@ uint32_t Length(const char* value) { return static_cast<uint32_t>(std::strlen(va
 
 extern "C" {
 
-/// Fable 2's layout, export for export. Words per icon: type, texture id, rgba, entity,
-/// persistent, flags, pool slot (none: 0xFFFFFFFF), the guest's icon object. Values: anchor x y z,
-/// scale, seconds left, age. Text: title NUL opinion NUL. Flags: bit0 fading out (+100), bit1 a
-/// HUD-element icon (no texture of its own; the type names its button or marker), bit3 emotion
-/// ring on (+692), bit4 ring complete (+700), bit5 the guest holds a live image for it (+148).
-/// rgba: the icon's colour with alpha 255 — the guest fades by SCALE, which `scale` carries.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWorldSprites(uint32_t* words, uint32_t word_capacity, float* values,
-                                                        uint32_t value_capacity, char* text, uint32_t text_capacity,
-                                                        uint32_t max_icons) {
-  constexpr uint32_t kWords = 8u;
-  constexpr uint32_t kValues = 6u;
-  if (text != nullptr && text_capacity > 0u) {
-    text[0] = '\0';
-  }
-  if (words == nullptr || values == nullptr) {
-    return 0u;
-  }
-
-  TextWriter writer{text, text_capacity};
-  uint32_t written = 0u;
-  for (const StatedIcon& icon : Snapshot().rows) {
-    if (written >= max_icons) {
-      break;
-    }
-    if (!icon.Visible() || icon.Kind() == 0u) {
-      continue;
-    }
-    const char* title = icon.Pooled() ? "" : icon.title;
-    const char* opinion = icon.Pooled() ? "" : icon.opinion;
-    if ((written + 1u) * kWords > word_capacity || (written + 1u) * kValues > value_capacity ||
-        !writer.Fits(Length(title) + Length(opinion))) {
-      break;
-    }
-
-    const uint32_t stated = icon.Flags();
-    uint32_t flags = (stated & REFII_WORLD_ICON_FADING) != 0u ? 1u : 0u;
-    if (icon.Pooled()) {
-      flags |= 2u;
-    } else {
-      if ((stated & REFII_WORLD_ICON_RING_ON) != 0u) flags |= 8u;
-      if ((stated & REFII_WORLD_ICON_RING_COMPLETE) != 0u) flags |= 16u;
-      if ((stated & REFII_WORLD_ICON_IMAGE_LIVE) != 0u) flags |= 32u;
-    }
-
-    uint32_t* w = words + (written * kWords);
-    float* v = values + (written * kValues);
-    w[0] = icon.words[1];
-    w[1] = icon.words[2];
-    w[2] = (icon.words[3] & 0xFFFFFF00u) | 0xFFu;
-    w[3] = icon.words[4];
-    w[4] = (stated & REFII_WORLD_ICON_PERSISTENT) != 0u ? 1u : 0u;
-    w[5] = flags;
-    w[6] = 0xFFFFFFFFu;
-    w[7] = icon.icon;
-    v[0] = icon.values[0];
-    v[1] = icon.values[1];
-    v[2] = icon.values[2];
-    v[3] = icon.values[3];
-    v[4] = icon.values[4];
-    v[5] = icon.values[5];
-    writer.Put(title);
-    writer.Put(opinion);
-    ++written;
-  }
-  return written;
-}
-
 /// The HUD-element icons the guest draws (the hold icon 35, the player markers 52/53, the button
 /// prompts 31..34 and 66..69), types and entities in stated order. `out_flags` bit0: the registry
 /// states icons — its enable byte R+52 is set once as the HUD is built (sub_824CD3F8 at 0x824CD474)
@@ -226,6 +159,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFable3EmotionChoices(uint32_t* words,
   const uint32_t count = refii_bridge_emotion_choices_read(records.data(), choice_words.data(), choice_values.data(),
                                                            choice_text.data(),
                                                            static_cast<uint32_t>(choice_text.size()), kMaxChoices);
+  if (count == 0u) {
+    return 0u;
+  }
   const IconSnapshot& icons = Snapshot();
 
   TextWriter writer{text, text_capacity};

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "core/fable2_entity_walk.h"
 #include "hooks/ppc_externs.h"
 
 // Target highlight colour, taken at the guest's setter rather than polled.
@@ -41,13 +42,9 @@ REX_EXTERN(rex_CECGraphicAppearance_SetHighlightColour) {
                         (static_cast<uint32_t>(refii::vfs::LoadGuestU8(base, at + 2u)) << 8) |
                         static_cast<uint32_t>(refii::vfs::LoadGuestU8(base, at + 3u));
   refii::vfs::NoteHighlightColour(ctx.r3.u32, rgba);
+  if (base != nullptr && ctx.r3.u32 >= 0x10000u && ctx.r3.u32 < 0xC0000000u) {
+    refii::fable2::walk::MarkPartitionEntityDirty(refii::vfs::LoadGuestU32(base, ctx.r3.u32 + 4u));
+  }
 
   REFII_VFS_NATIVE_PASSTHROUGH(rex_CECGraphicAppearance_SetHighlightColour);
-}
-
-REX_EXTERN(rex_lhECTargeted_SetTargetedByPlayer) {
-  refii::vfs::EnsureAlternateSignalStack();
-  REX_FUNC_PROLOGUE();
-  refii::vfs::NoteHighlightTarget();
-  REFII_VFS_NATIVE_PASSTHROUGH(rex_lhECTargeted_SetTargetedByPlayer);
 }

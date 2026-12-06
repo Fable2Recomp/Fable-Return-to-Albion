@@ -36,6 +36,7 @@ public static class Engine_ThemeTimeline
         public readonly Dictionary<float, CloudTheme> Clouds = new();
         public readonly Dictionary<float, ToneMapTheme> ToneMap = new();
         public readonly Dictionary<float, WaterTheme> Water = new();
+        public readonly Dictionary<float, WeatherTheme> Weather = new();
 
         public readonly Dictionary<uint, List<float>> PaintedTimes = new();
 
@@ -145,6 +146,24 @@ public static class Engine_ThemeTimeline
         if (ok)
         {
             memo.Lighting[time] = theme;
+        }
+
+        return ok;
+    }
+
+    private static bool CachedWeather(
+        IReadOnlyList<byte[]> gdbs, float time, out WeatherTheme theme)
+    {
+        Memo memo = MemoFor(gdbs);
+        if (memo.Weather.TryGetValue(time, out theme!))
+        {
+            return true;
+        }
+
+        bool ok = Engine_EnvironmentTheme.TryExtractWeather(gdbs, time, out theme);
+        if (ok)
+        {
+            memo.Weather[time] = theme;
         }
 
         return ok;
@@ -326,11 +345,24 @@ public static class Engine_ThemeTimeline
 
     /// <summary>
     /// The sky/fog theme of ONE PAINTED day set at a time, blended between its own keyframes
-    /// exactly as the level day set is; keyed by the day-set record hash the grid holds.
+    /// exactly as the level day set is (or evaluated from its Fable 3 <c>.envtheme</c>); keyed by
+    /// the day-set record hash the grid holds.
     /// </summary>
     public static bool TryExtractSkyBlended(
         IReadOnlyList<byte[]> gdbs, float targetTime, uint daySetHash, out SkyTheme theme)
     {
+        if (Engine_EnvironmentTheme.CarriesEnvThemes(gdbs))
+        {
+            theme = new SkyTheme();
+            if (!Engine_EnvThemeFile.TryMapTheme(daySetHash, out Engine_EnvThemeFile painted, out _))
+            {
+                return false;
+            }
+
+            float at = float.IsFinite(targetTime) && targetTime >= 0f ? targetTime : 0.5f;
+            return Engine_EnvironmentTheme.TryExtractSkyEnvTheme(painted, at, theme);
+        }
+
         Memo memo = MemoFor(gdbs);
         if (!memo.PaintedTimes.TryGetValue(daySetHash, out List<float>? times))
         {
@@ -404,6 +436,106 @@ public static class Engine_ThemeTimeline
         return true;
     }
 
+    /// <summary>
+    /// Resolves a 2-slot texture crossfade pair from two candidate textures at blend weight <paramref name="w"/>.
+    /// </summary>
+    public static void ResolveTexturePair(
+        uint hashA, bool hasA, uint hashB, bool hasB, float w,
+        out uint hash0, out uint hash1, out float blend)
+    {
+        if (!hasA && !hasB)
+        {
+            hash0 = 0u;
+            hash1 = 0u;
+            blend = 0f;
+            return;
+        }
+        if (hasA && !hasB)
+        {
+            hash0 = hashA;
+            hash1 = 0u;
+            blend = 0f;
+            return;
+        }
+        if (!hasA)
+        {
+            hash0 = hashB;
+            hash1 = 0u;
+            blend = 0f;
+            return;
+        }
+        if (hashA == hashB)
+        {
+            hash0 = hashA;
+            hash1 = 0u;
+            blend = 0f;
+            return;
+        }
+
+        float clamped = Math.Clamp(w, 0f, 1f);
+        if (clamped < 0.5f)
+        {
+            hash0 = hashA;
+            hash1 = hashB;
+            blend = clamped;
+        }
+        else
+        {
+            hash0 = hashB;
+            hash1 = hashA;
+            blend = 1f - clamped;
+        }
+    }
+
+    public static bool TryExtractWeatherBlended(
+        IReadOnlyList<byte[]> gdbs, float targetTime, out WeatherTheme theme)
+    {
+        if (!CachedTimes(gdbs, out List<float> times) ||
+            times.Count < 2)
+        {
+            return Engine_EnvironmentTheme.TryExtractWeather(gdbs, targetTime, out theme);
+        }
+
+        Bracket bracket = Resolve(times, targetTime);
+        bool okA = CachedWeather(gdbs, bracket.TimeA, out WeatherTheme a);
+        bool okB = CachedWeather(gdbs, bracket.TimeB, out WeatherTheme b);
+        if (!okA || !okB)
+        {
+            theme = okA ? a : b;
+            return okA || okB;
+        }
+
+        theme = BlendWeatherInto(a, b, bracket.Weight, new WeatherTheme());
+        theme.SourceTimeOfDay = targetTime - MathF.Floor(targetTime);
+        return true;
+    }
+
+    public static WeatherTheme BlendWeatherInto(WeatherTheme a, WeatherTheme b, float w, WeatherTheme o)
+    {
+        o.HasAny = a.HasAny || b.HasAny;
+        o.HasRain = a.HasRain || b.HasRain;
+        o.HasSnow = a.HasSnow || b.HasSnow;
+        o.HasWind = a.HasWind || b.HasWind;
+        o.HasGroundMist = a.HasGroundMist || b.HasGroundMist;
+        o.RainDensity = LerpStated(a.HasRain, a.RainDensity, b.HasRain, b.RainDensity, w);
+        o.RainSize = LerpStated(a.HasRain, a.RainSize, b.HasRain, b.RainSize, w);
+        o.SnowFallSpeed = LerpStated(a.HasSnow, a.SnowFallSpeed, b.HasSnow, b.SnowFallSpeed, w);
+        o.SnowSize = LerpStated(a.HasSnow, a.SnowSize, b.HasSnow, b.SnowSize, w);
+        o.WindStrengthMin = LerpStated(a.HasWind, a.WindStrengthMin, b.HasWind, b.WindStrengthMin, w);
+        o.WindStrengthMax = LerpStated(a.HasWind, a.WindStrengthMax, b.HasWind, b.WindStrengthMax, w);
+        o.WindStrengthVariation = LerpStated(a.HasWind, a.WindStrengthVariation, b.HasWind, b.WindStrengthVariation, w);
+        o.WindXyRotationMin = LerpStated(a.HasWind, a.WindXyRotationMin, b.HasWind, b.WindXyRotationMin, w);
+        o.WindXyRotationMax = LerpStated(a.HasWind, a.WindXyRotationMax, b.HasWind, b.WindXyRotationMax, w);
+        o.WindElevationMin = LerpStated(a.HasWind, a.WindElevationMin, b.HasWind, b.WindElevationMin, w);
+        o.WindElevationMax = LerpStated(a.HasWind, a.WindElevationMax, b.HasWind, b.WindElevationMax, w);
+        o.WindChangeFrequency = LerpStated(a.HasWind, a.WindChangeFrequency, b.HasWind, b.WindChangeFrequency, w);
+        o.WindChangeDuration = LerpStated(a.HasWind, a.WindChangeDuration, b.HasWind, b.WindChangeDuration, w);
+        o.WindDirectionVariation = LerpStated(a.HasWind, a.WindDirectionVariation, b.HasWind, b.WindDirectionVariation, w);
+        o.GroundMistStrength = LerpStated(a.HasGroundMist, a.GroundMistStrength, b.HasGroundMist, b.GroundMistStrength, w);
+        o.SourceTimeOfDay = -1.0f;
+        return o;
+    }
+
     public static bool TryExtractWaterBlended(
         IReadOnlyList<byte[]> gdbs, float targetTime, out WaterTheme theme)
     {
@@ -446,27 +578,14 @@ public static class Engine_ThemeTimeline
                 : WaterTheme.Defaults[i];
         }
 
-        WaterTheme near = w < 0.5f ? a : b;
-        if (near.HasNormalMap)
-        {
-            o.HasNormalMap = true;
-            o.NormalMapHash = near.NormalMapHash;
-        }
-        else if (a.HasNormalMap)
-        {
-            o.HasNormalMap = true;
-            o.NormalMapHash = a.NormalMapHash;
-        }
-        else if (b.HasNormalMap)
-        {
-            o.HasNormalMap = true;
-            o.NormalMapHash = b.NormalMapHash;
-        }
-        else
-        {
-            o.HasNormalMap = false;
-            o.NormalMapHash = 0u;
-        }
+        ResolveTexturePair(
+            a.NormalMapHash, a.HasNormalMap,
+            b.NormalMapHash, b.HasNormalMap,
+            w, out uint normal0, out uint normal1, out float normalBlend);
+        o.HasNormalMap = normal0 != 0u;
+        o.NormalMapHash = normal0;
+        o.NormalMapHash1 = normal1;
+        o.NormalMapBlend = normalBlend;
 
         o.SourceTimeOfDay = -1.0f;
         return o;
@@ -568,7 +687,14 @@ public static class Engine_ThemeTimeline
         o.SunGlareSize = Lerp(a.SunGlareSize, b.SunGlareSize, w);
         o.LightRigXyRotation = Lerp(a.LightRigXyRotation, b.LightRigXyRotation, w);
 
-        o.SkyOverlayTextureHash = near.SkyOverlayTextureHash;
+        ResolveTexturePair(
+            a.SkyOverlayTextureHash, a.HasSkyOverlayTexture,
+            b.SkyOverlayTextureHash, b.HasSkyOverlayTexture,
+            w, out uint overlay0, out uint overlay1, out float overlayBlend);
+        o.HasSkyOverlayTexture = overlay0 != 0u;
+        o.SkyOverlayTextureHash = overlay0;
+        o.SkyOverlayTextureHash1 = overlay1;
+        o.SkyOverlayBlend = overlayBlend;
         o.MoonTextureHash = near.MoonTextureHash;
         o.MoonGlareTextureHash = near.MoonGlareTextureHash;
         o.SunDiscTextureHash = near.SunDiscTextureHash;

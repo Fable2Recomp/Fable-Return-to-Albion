@@ -26,7 +26,7 @@ void RecordRefiiPostVideoStageTiming(std::string_view stage,
                                       uint32_t lr,
                                       uint32_t result,
                                       int64_t elapsed_ms) {
-  if (elapsed_ms < 0) {
+  if (!VfsTracingEnabled() || elapsed_ms < 0) {
     return;
   }
 
@@ -89,6 +89,9 @@ void RecordRefiiStartupUpdateSnapshot(uint8_t* base,
                                       uint32_t update_guest,
                                       uint32_t lr,
                                       uint32_t result) {
+  if (!VfsTracingEnabled()) {
+    return;
+  }
   const RefiiStartupUpdateSnapshot snapshot =
       CaptureRefiiStartupUpdateSnapshot(base, update_guest);
   if (snapshot.guest < 0x10000) {
@@ -110,6 +113,9 @@ void RecordRefiiStartupUpdateSnapshot(uint8_t* base,
 void RecordRefiiGetCachedHandoffEvent(std::string_view name,
                                       uint32_t lr,
                                       uint32_t stream_guest) {
+  if (!VfsTracingEnabled()) {
+    return;
+  }
   std::lock_guard<std::mutex> lock(RefiiPostVideoHandoffTraceMutex());
   auto& trace = RefiiPostVideoHandoffTraceState();
   trace.last_getcached_name = NormalizeLooseAssetKey(name);
@@ -124,7 +130,7 @@ void RecordRefiiRenderProducerScheduleSnapshot(uint8_t* base,
                                                uint32_t source124,
                                                uint32_t source128,
                                                double frame_time) {
-  if (base == nullptr || !LooksLikeGuestPointer(owner_guest)) {
+  if (!VfsTracingEnabled() || base == nullptr || !LooksLikeGuestPointer(owner_guest)) {
     return;
   }
   const uint32_t handoff_guest = LoadGuestU32(base, owner_guest + 4);

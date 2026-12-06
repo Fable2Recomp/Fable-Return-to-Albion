@@ -41,17 +41,6 @@ void refiii_vfs_note_override(uint32_t hash, const char* path, uint32_t size, in
 /// A file the guest's own table lacks, reported present because the host states it.
 void refiii_vfs_note_added(uint32_t hash, const char* path);
 
-/// Run totals since load: overrides served, overrides left to the guest's disk file, files
-/// reported present. Any pointer may be null.
-void refiii_vfs_override_counts(uint64_t* out_served, uint64_t* out_left_to_disk,
-                                uint64_t* out_added);
-
-/// The debug channel's probe outcome (Fable3/src/vfs/src/debug_result.cpp): stated by the payload's
-/// tick after it ran one, read by the shell's RefiiHostGetDebugCallResult. 0 before any.
-void refiii_vfs_note_debug_result(uint32_t addr, uint64_t r3, const char* note, size_t length);
-uint32_t refiii_vfs_debug_result(uint64_t* out_seq, uint32_t* out_addr, uint64_t* out_r3, char* out_note,
-                                 uint32_t note_capacity);
-
 #ifdef __cplusplus
 }
 #endif

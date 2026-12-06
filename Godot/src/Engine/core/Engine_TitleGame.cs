@@ -47,12 +47,12 @@ public abstract class Engine_TitleGame
 	public abstract Engine_Title Title { get; }
 
 	/// <summary>
-	/// The running guest creates and places every standing effect its level places, so the level
-	/// build spawns none of them from the level data (<see cref="Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects"/>).
-	/// Both Fable 2 and Fable 3 guests create and publish their level-placed <c>CECParticleEmitter</c>
-	/// and <c>CECParticleAttacher</c> effects through the live particle wrappers.
+	/// Under Classic, the guest creates and places every standing effect its level places
+	/// (<see cref="Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects"/>). Under Modern, standing level
+	/// effects are host-owned by <see cref="Refii.Level.Engine_LevelFx"/> while the guest states
+	/// dynamic, attached, and scripted FX toggles.
 	/// </summary>
-	public virtual bool GuestStatesLevelEffects => true;
+	public virtual bool GuestStatesLevelEffects => Engine_RendererMode.ClassicActive;
 
 	/// <summary>
 	/// A morph-blended model keeps its cloth. Fable 2's guest drops it: its MorphTarget blend copies
@@ -89,6 +89,15 @@ public abstract class Engine_TitleGame
 	/// is not declared to it.
 	/// </summary>
 	public virtual bool PricesAbilitiesInSeals => false;
+
+	/// <summary>Whether missing-model diagnostics enumerate remaining components for this title.</summary>
+	public virtual bool TraceModellessRemainder => false;
+
+	/// <summary>Title-specific entity component ID for character morphs.</summary>
+	public virtual byte MorphComponentId => 17;
+
+	/// <summary>Whether the native guest exposes weapon augment hook installation.</summary>
+	public virtual bool HasWeaponAugmentHook => false;
 
 	/// <summary>
 	/// The title's UI over the world, standing up beside the session before any guest runs (it
@@ -256,9 +265,6 @@ public abstract class Engine_TitleGame
 
 	/// <summary>The guest's stated targeting-highlight blur width, in texels of its half-resolution buffer; 0 when not stated.</summary>
 	public virtual int HighlightWidthTexels => 0;
-
-	/// <summary>Clears any title-side targeting-highlight state cache on region unload.</summary>
-	public virtual void ClearStatedHighlights() { }
 
 	/// <summary>
 	/// A live entity as the title shows it: the guest's statement, or the title's own stand-in
@@ -519,7 +525,7 @@ public abstract class Engine_TitleGame
 	{
 	}
 
-	private static Engine_Title? _installed;
+	private static volatile Engine_Title? _installed;
 	private static readonly object InstallLock = new();
 
 	/// <summary>
@@ -528,6 +534,11 @@ public abstract class Engine_TitleGame
 	/// </summary>
 	public static void EnsureInstalled()
 	{
+		if (_installed == Engine_Title.Active)
+		{
+			return;
+		}
+
 		lock (InstallLock)
 		{
 			if (_installed == Engine_Title.Active)

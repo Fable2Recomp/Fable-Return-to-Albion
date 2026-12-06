@@ -147,13 +147,7 @@ public partial class Engine_ClassicParticles
             }
             if (ComposeTrail(trail, at, changed))
             {
-                // The trail's particle-system instance (header [38]): its effect stands down in FableFx
-                // only if this trail is a visible material (displacement trails must not suppress visible flame geometry).
                 uint owner = BitConverter.SingleToUInt32Bits(_trailBuffer[at + 38]);
-                if (!Engine_ClassicMaterial.Active && owner != 0u && !trail.Displaces)
-                {
-                    DrawnOwners.Add(owner);
-                }
                 if (trail.Displaces)
                 {
                     ++Engine_ClassicDisplacement.Drawn;
@@ -316,19 +310,11 @@ public partial class Engine_ClassicParticles
             return trail.Material is not null;
         }
         trail.Key = key;
-        if (!Engine_ClassicMaterial.Active)
+        if (!Refii.Core.Engine_RendererMode.ClassicActive)
         {
-            // The modern renderer draws the guest's displacement through its own target, not these.
             trail.Displaces = false;
-            if (displaces)
-            {
-                trail.Material = null;
-                return false;
-            }
-            ShaderMaterial modern = ModernMaterial(
-                ModernShader(ModernTrailInclude, (doubled ? "#define FX_TRAIL_DOUBLE\n" : string.Empty) + HardDefines(soft), blend),
-                _trailBuffer, at + 208, textures, oneOne, alphaRef16);
-            return UseTrailMaterial(trail, modern);
+            trail.Material = null;
+            return false;
         }
 
         var tokens = new List<string>();
@@ -592,9 +578,9 @@ public partial class Engine_ClassicParticles
 
         uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
         if (trail.HasWorldSample &&
-            Refii.Game.GameFx.Current?.TryResolveBoneAttachedWorld(
+            Engine_ClassicFxBoneRoots.TryResolveBoneAttachedWorld(
                 owner, trail.RawEntityWorld, trail.RawIdentityBasis, trail.ExactIdentity4x4,
-                out Transform3D boneEntity) == true)
+                out Transform3D boneEntity))
         {
             trail.BoneAttached = true;
             trail.Timeline.Reset(tick, boneEntity);
@@ -674,9 +660,9 @@ public partial class Engine_ClassicParticles
 
             if (trail.BoneAttached)
             {
-                if (Refii.Game.GameFx.Current?.TryResolveBoneAttachedWorld(
+                if (Engine_ClassicFxBoneRoots.TryResolveBoneAttachedWorld(
                         trail.Owner, trail.RawEntityWorld, trail.RawIdentityBasis, trail.ExactIdentity4x4,
-                        out Transform3D boneEntity) == true)
+                        out Transform3D boneEntity))
                 {
                     ApplyTrailWorld(trail, m, boneEntity, fresh: false);
                 }

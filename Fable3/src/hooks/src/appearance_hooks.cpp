@@ -73,7 +73,10 @@
 
 #include <rex/ppc.h>
 
+#include "core/appearance_snapshot.h"
+#include "core/guest_span.h"
 #include "core/payload_bridge.h"
+#include "../../vfs/include/core/fable3_entity_walk.h"
 
 REX_EXTERN(__imp__rex_GraphicAppearanceMorph_Draw);
 REX_EXTERN(__imp__rex_GraphicAppearanceMorph_RebuildParts);
@@ -116,19 +119,39 @@ REX_EXTERN(rex_GraphicAppearanceMorph_Draw) {
   __imp__rex_GraphicAppearanceMorph_Draw(ctx, base);
   if (t_begun) {
     refii_bridge_texture_layers_end(t_entity);
+    refii_bridge_morph_touch(t_entity);
+    refii::fable3::walk::MarkPartitionEntityDirty(t_entity);
   }
   t_entity = outer;
   t_begun = outer_begun;
 }
 
 REX_EXTERN(rex_GraphicAppearanceMorph_RebuildParts) {
+  const uint32_t morph_arg = ctx.r3.u32;
+  if (t_entity != 0u) {
+    refii_bridge_morph_touch(t_entity);
+  }
   Begin();
   __imp__rex_GraphicAppearanceMorph_RebuildParts(ctx, base);
+  uint32_t entity = t_entity;
+  if (entity == 0u && (morph_arg & 3u) == 0u && PlausibleGuest(morph_arg)) {
+    entity = LoadGuestU32(base, morph_arg + 4u);
+  }
+  if (base != nullptr && (entity & 3u) == 0u && PlausibleGuest(entity)) {
+    refii::fable3::walk::MarkPartitionEntityDirty(entity);
+    const refii::hostcore::GuestMemoryView view{base};
+    const refii::fable3::walk::EntityFields fields(view, entity);
+    const refii::fable3::walk::ComponentPairs pairs(view, fields, entity);
+    refii::hostcore::CaptureAppearanceSnapshot(
+        view, entity, refii::hostcore::kFable3AppearanceCaptureLayout,
+        [&pairs](uint32_t, uint8_t id) { return pairs.Find(id); });
+  }
 }
 
 REX_EXTERN(rex_MorphDescriptor_Ctor) {
   const uint32_t list = ctx.r5.u32;
   if (t_entity != 0u && PlausibleGuest(list)) {
+    refii_bridge_morph_touch(t_entity);
     const uint32_t begin = LoadGuestU32(base, list + 4u);
     const uint32_t end = LoadGuestU32(base, list + 8u);
     if (PlausibleGuest(begin) && end > begin && ((end - begin) & 7u) == 0u && (end - begin) <= 8u * 64u) {

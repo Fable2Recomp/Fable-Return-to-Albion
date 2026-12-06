@@ -91,7 +91,7 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 	public bool IsOpen => _open;
 
 	/// <summary>A tag through the title's strings; text that is not a tag is returned as is.</summary>
-	protected static string Resolve(string tag) => Engine_UiGuiText.Resolve(tag, Fable3Strings.Current);
+	protected static string Resolve(string tag) => Engine_UiGuiText.Resolve(tag, Engine_BabelBookWatcher.Current);
 
 	protected override void Build()
 	{

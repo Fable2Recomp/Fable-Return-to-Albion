@@ -47,6 +47,7 @@ public static class Engine_CharacterLevers
     private sealed class Body
     {
         public required ulong Id;
+        public Aabb LocalBounds;
         public bool Far;
         public bool FarPass;
         public bool Dirty = true;
@@ -176,7 +177,11 @@ public static class Engine_CharacterLevers
             return;
         }
 
-        var body = new Body { Id = node.GetInstanceId() };
+        var body = new Body
+        {
+            Id = node.GetInstanceId(),
+            LocalBounds = node.Mesh?.GetAabb() ?? default,
+        };
         Bodies.Add(body);
         ById[body.Id] = body;
         ApplyBias(node, LodBias);
@@ -251,7 +256,8 @@ public static class Engine_CharacterLevers
         }
 
         ulong frame = Engine.GetProcessFrames();
-        if (frame == _tickedFrame || owner.GetViewport()?.GetCamera3D() is not { } camera)
+        if (frame == _tickedFrame ||
+            Refii.Core.Engine_Views.Primary(owner.GetViewport()?.GetCamera3D()) is not { } camera)
         {
             return;
         }
@@ -259,6 +265,7 @@ public static class Engine_CharacterLevers
         _tickedFrame = frame;
 
         Vector3 eye = camera.GlobalPosition;
+        bool split = Refii.Core.Engine_Views.Split;
         int budget = Math.Min(BodiesPerFrame, Bodies.Count);
         for (int n = 0; n < budget && Bodies.Count != 0; n++)
         {
@@ -286,8 +293,13 @@ public static class Engine_CharacterLevers
                 continue;
             }
 
-            Aabb world = node.GlobalTransform * node.GetAabb();
-            float distance = Refii.Level.Engine_PropFarShading.Distance(world, eye);
+            Aabb localBox = body.LocalBounds.Size != Vector3.Zero
+                ? body.LocalBounds
+                : (body.LocalBounds = node.Mesh?.GetAabb() ?? default);
+            Aabb world = node.GlobalTransform * localBox;
+            float distance = split
+                ? Refii.Level.Engine_PropFarShading.NearestViewDistance(world, camera)
+                : Refii.Level.Engine_PropFarShading.Distance(world, eye);
             bool far = Refii.Level.Engine_PropFarShading.Decide(distance, metres, body.Far);
             bool farPass = Refii.Level.Engine_PropFarShading.Decide(distance, passMetres, body.FarPass);
             if (far != body.Far || farPass != body.FarPass || body.Dirty || (++body.Visits & (RevisitEvery - 1)) == 0)

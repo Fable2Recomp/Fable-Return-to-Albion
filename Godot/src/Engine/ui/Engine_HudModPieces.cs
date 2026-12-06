@@ -963,7 +963,7 @@ public sealed partial class Engine_HudModPieces : Node3D
 				byte[]? bytes = Refii.Textures.Engine_BnkTextureLoader.ReadBytes(virtualPath) ??
 					Refii.Mods.ModEntries.ReadEnabledBytes(virtualPath);
 				var image = new Image();
-				if (bytes is not null && image.LoadPngFromBuffer(bytes) == Error.Ok)
+				if (bytes is not null && image.LoadPngFromBuffer(bytes) == Error.Ok && !image.IsEmpty())
 				{
 					image.GenerateMipmaps();
 					texture = ImageTexture.CreateFromImage(image);

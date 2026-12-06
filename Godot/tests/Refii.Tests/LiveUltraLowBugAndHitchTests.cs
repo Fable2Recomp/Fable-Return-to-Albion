@@ -63,7 +63,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(terrainBody).Contains("instance uniform int terrain_active_material_mask");
         AssertThat(terrainBody).Contains("#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)");
 
-        string skyNode = ReadGodotFile("src/Engine/level/environment/Engine_SkyEnvironmentNode.cs");
+        string skyNode = RepoSourceHelper.ReadGodotPartials("src/Engine/level/environment", "Engine_SkyEnvironmentNode");
         AssertThat(skyNode).Contains("Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;");
         AssertThat(skyNode).Contains("Engine_RefiiConfig.OnConfigChanged -= OnConfigChanged;");
         AssertThat(skyNode).Contains("Engine_ShaderSpecialisation.EnableDebugViews();");
@@ -116,7 +116,6 @@ public sealed class LiveUltraLowBugAndHitchTests
             ("lite_terrain_single_fetch", "false"),
             ("lite_vegetation_folds", "false"),
             ("mesh_auto_lod_far", "false"),
-            ("occlusion_culling", "false"),
             ("prop_shadow_twin_whole", "false"),
             ("android_cloth_land_predraw", "false"),
             ("android_interior_no_sun", "false"),
@@ -183,10 +182,8 @@ public sealed class LiveUltraLowBugAndHitchTests
         }
 
         // Deliberate user opt-outs after reaching current revision must be preserved.
-        desktopValues["occlusion_culling"] = "off";
         desktopValues["lite_bake_variants"] = "false";
         AssertThat(GraphicsPresets.Upgrade(desktopValues, SettingCapabilities.None)).IsFalse();
-        AssertThat(desktopValues["occlusion_culling"]).IsEqual("off");
         AssertThat(desktopValues["lite_bake_variants"]).IsEqual("false");
     }
 
@@ -203,7 +200,6 @@ public sealed class LiveUltraLowBugAndHitchTests
             File.WriteAllText(siblingPath,
                 "graphics_preset = \"custom\"\n" +
                 "graphics_preset_revision = 23\n" +
-                "occlusion_culling = false\n" +
                 "lite_bake_variants = false\n");
 
             var before = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -224,7 +220,6 @@ public sealed class LiveUltraLowBugAndHitchTests
 
             IReadOnlyDictionary<string, string> siblingValues = RuntimeConfig.ReadValues(siblingPath);
             AssertThat(siblingValues[GraphicsPresets.RevisionKey]).IsEqual("26");
-            AssertThat(siblingValues["occlusion_culling"]).IsEqual("auto");
             AssertThat(siblingValues["lite_bake_variants"]).IsEqual("true");
         }
         finally
@@ -377,7 +372,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void LevelLightsAndGameWindowFilterOnConfigChangedByKey()
     {
-        string levelLights = ReadGodotFile("src/Engine/Lighting/Engine_LevelLights.cs");
+        string levelLights = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_LevelLights");
         AssertThat(levelLights).Contains("RelevantConfigKeys.Contains(key)");
         AssertThat(levelLights).NotContains("lighting_debug_view");
 
@@ -446,77 +441,6 @@ public sealed class LiveUltraLowBugAndHitchTests
     }
 
     [TestCase]
-    public void SeeThroughShaderPathAndTerrainReliefGuardWindowSafeOccluders()
-    {
-        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/lite/standard_material_translucent_lite.gdshader")).IsTrue();
-        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/level/water/water.gdshader")).IsTrue();
-        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/window_glass.gdshader")).IsTrue();
-        AssertThat(Engine_BuildingOccluders.IsSeeThroughShaderPath("res://src/Engine/material/lite/standard_material_lite.gdshader")).IsFalse();
-
-        AssertThat(Engine_BuildingOccluders.TerrainMinReliefMetres).IsEqual(3.0f);
-        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(3.5f, 64f)).IsTrue();
-        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(6.5f, 64f)).IsTrue();
-        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(2.5f, 64f)).IsFalse();
-        AssertThat(Engine_BuildingOccluders.ShouldOccludeTerrainRelief(7.0f, 9f)).IsFalse();
-    }
-
-    [TestCase]
-    public void ConservativeTerrainHullIsStrictlyBelowSurfaceAndParallelSafe()
-    {
-        var vertices = new Vector3[25];
-        int w = 0;
-        for (int z = 0; z <= 4; z++)
-        {
-            for (int x = 0; x <= 4; x++)
-            {
-                float y = 2.0f + MathF.Sin(x * 0.9f) * 3.0f + (z * 1.5f);
-                vertices[w++] = new Vector3(x * 8f, y, z * 8f);
-            }
-        }
-
-        (Vector3[] Vertices, int[] Indices)? first = null;
-        System.Threading.Tasks.Parallel.For(0, 16, i =>
-        {
-            (Vector3[] Vertices, int[] Indices)? hull = Engine_BuildingOccluders.BuildConservativeTerrainHull(vertices, 4);
-            AssertThat(hull).IsNotNull();
-            AssertThat(hull!.Value.Vertices.Length).IsEqual(25);
-            AssertThat(hull.Value.Indices.Length).IsEqual(96);
-            if (i == 0)
-            {
-                first = hull;
-            }
-        });
-
-        AssertThat(first).IsNotNull();
-        // Every hull corner lies at or below every terrain sample in adjacent cells (conservative).
-        foreach (Vector3 hv in first!.Value.Vertices)
-        {
-            float adjacentMin = vertices
-                .Where(v => MathF.Abs(v.X - hv.X) <= 8.01f && MathF.Abs(v.Z - hv.Z) <= 8.01f)
-                .Min(v => v.Y);
-            AssertThat(hv.Y <= adjacentMin + 1e-4f).IsTrue();
-        }
-    }
-
-    [TestCase]
-    public void WeldPositionsCollapsesUvSeamVertices()
-    {
-        var verts = new[]
-        {
-            new Vector3(0f, 0f, 0f),
-            new Vector3(1f, 0f, 0f),
-            new Vector3(0f, 1f, 0f),
-            new Vector3(1.0001f, 0f, 0f),
-            new Vector3(1f, 1f, 0f),
-            new Vector3(-0.0001f, 1f, 0f),
-        };
-        var indices = new[] { 0, 1, 2, 3, 4, 5 };
-        (Vector3[] welded, int[] remapped) = Engine_BuildingOccluders.WeldPositions(verts, indices);
-        AssertThat(welded.Length).IsEqual(4);
-        AssertThat(remapped.Length).IsEqual(6);
-    }
-
-    [TestCase]
     public void AutoLodNonDegenerateCountAndFinestFirstOrderAreSafe()
     {
         var verts = new[]
@@ -548,17 +472,17 @@ public sealed class LiveUltraLowBugAndHitchTests
     }
 
     [TestCase]
-    public void ShadowProxyAndEntityPromotionBudgetPreventHitches()
+    public void ShadowProxyAndP4aStaticOwnershipPreventHitches()
     {
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(false, false)).IsFalse();
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(true, false)).IsTrue();
         AssertThat(Engine_ShadowProxy.AnyShadowsEnabled(false, true)).IsTrue();
 
-        AssertThat(Refii.Game.GameEntities.MaxPromotionsPerWalk).IsEqual(24);
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(0, 0.0)).IsTrue();
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(23, 0.4)).IsTrue();
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(24, 0.1)).IsFalse();
-        AssertThat(Refii.Game.GameEntities.CanPromoteInWalk(4, 0.5)).IsFalse();
+        (bool enabled, _, int minInstances) = Engine_EntityPropLevers.Batching(
+            Engine_EntityPropLevers.Auto, leanModern: false, cellMetres: 16f,
+            occlusionEnabled: true, forwardPlus: true, retiredByP4A: true);
+        AssertThat(enabled).IsFalse();
+        AssertThat(minInstances).IsEqual(1);
     }
 
     [TestCase]

@@ -329,10 +329,16 @@ public sealed class Engine_PaintedDaySets
 
         if (!Refii.Host.HostBridge.IsInGame)
         {
+            _lastPaintedGuestFrame = uint.MaxValue;
             return true;
         }
 
-        Refii.Host.HostBridge.ThemeStack(_guestRows);
+        uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+        if (guestFrame != _lastPaintedGuestFrame || Refii.Core.Engine_GuestFrame.Changed)
+        {
+            _lastPaintedGuestFrame = guestFrame;
+            Refii.Host.HostBridge.ThemeStack(_guestRows);
+        }
 
         // The raw feed, once when first asked in game and once more when it first answers, so a
         // run that takes nothing says whether the bridge or this reader is the reason.
@@ -536,4 +542,6 @@ public sealed class Engine_PaintedDaySets
 
     private static uint ReadU32(byte[] d, int at) =>
         ((uint)d[at] << 24) | ((uint)d[at + 1] << 16) | ((uint)d[at + 2] << 8) | d[at + 3];
+
+    private uint _lastPaintedGuestFrame = uint.MaxValue;
 }

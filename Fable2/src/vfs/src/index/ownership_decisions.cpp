@@ -437,6 +437,9 @@ void LogRefiiOwnedTextureResolution(std::string_view api,
                                     const LooseAssetResolution& resolution,
                                     std::string_view candidate,
                                     std::string_view source) {
+  if (!VfsTracingEnabled() && !LooseAssetOverrideTracingEnabled()) {
+    return;
+  }
   if (!IsRefiiTextureResolution(
           request_name, resource_hash, resolution, candidate)) {
     return;
@@ -457,23 +460,6 @@ void LogRefiiOwnedTextureResolution(std::string_view api,
       IsMainMenuTextureHashTraceAsset(normalized_request) ||
       IsMainMenuTextureHashTraceAsset(normalized_candidate) ||
       IsMainMenuTextureHashTraceAsset(provider_key);
-
-  if (!VfsTracingEnabled() && !LooseAssetOverrideTracingEnabled()) {
-    if (main_menu_texture) {
-      RecordRefiiMainMenuBlockerEvent(
-          "texture_selection",
-          fmt::format("RefiiOwned api={} lr=0x{:08X} hash=0x{:08X} "
-                      "request={} candidate={} provider={} source={}",
-                      api,
-                      caller_lr,
-                      resource_hash,
-                      normalized_request,
-                      normalized_candidate,
-                      provider_key,
-                      source));
-    }
-    return;
-  }
 
   static std::mutex logged_mutex;
   static std::unordered_set<std::string> logged_keys;

@@ -141,7 +141,7 @@ public partial class Fable3Splash : Control
 		_normal = fonts.Get(UiFontBucket.Normal);
 		_small = fonts.Get(UiFontBucket.Small);
 
-		Engine_BabelDatabase? strings = Fable3Strings.Current;
+		Engine_BabelDatabase? strings = Engine_BabelBookWatcher.Current;
 		_start = Text(strings, "TEXT_GUI_SPLASH_SCREEN_START");
 		_legal = Text(strings, "TEXT_GUI_SPLASH_SCREEN_LEGAL");
 	}

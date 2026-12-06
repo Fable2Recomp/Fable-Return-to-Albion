@@ -31,8 +31,8 @@ public sealed class MainThreadFrameCostMoreTests
     [TestCase]
     public void LightCurvesAreReadOnlyWhenTheirInputsMove()
     {
-        string fx = FileText("Godot/src/Engine/fx/Engine_FxSystem.cs");
-        string state = Between(fx, "private static FxLightState LightState(", "/// <summary>\n    /// The halo texture");
+        string fx = RepoSourceHelper.ReadGodotPartials("src/Engine/fx", "Engine_FxSystem");
+        string state = Between(fx, "private static FxLightState LightState(", "\n    }");
         AssertThat(state).Contains("if (!c.Valid || c.Frame != f || c.Phase != phase)");
         AssertThat(state.Split("EvalFrame(").Length - 1).IsEqual(8);
         AssertThat(fx).Contains("ref light.NowCurves");

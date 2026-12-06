@@ -639,8 +639,28 @@ public static partial class Engine_TerrainSplatMaterial
             images.Add(image);
         }
 
+        return UploadAndRetireLayered(temporary, images);
+    }
+
+    private static Texture2DArray? UploadAndRetireLayered(
+        Engine_TextureTemporaries temporary,
+        Godot.Collections.Array<Image> images)
+    {
         var array = new Texture2DArray();
-        return Refii.Textures.Engine_TextureUpload.CreateLayered(array, images, world: true) == Error.Ok ? array : null;
+        if (Refii.Textures.Engine_TextureUpload.CreateLayered(array, images, world: true) != Error.Ok)
+        {
+            return null;
+        }
+
+        for (int i = 0; i < images.Count; i++)
+        {
+            if (images[i] is { } img && temporary.TryTransfer(img))
+            {
+                Refii.Textures.Engine_TextureUpload.RetireTransientImage(img);
+            }
+        }
+
+        return array;
     }
 
     /// <summary>
@@ -787,8 +807,7 @@ public static partial class Engine_TerrainSplatMaterial
             hasHeight |= solved;
         }
 
-        var array = new Texture2DArray();
-        return Refii.Textures.Engine_TextureUpload.CreateLayered(array, images, world: true) == Error.Ok ? array : null;
+        return UploadAndRetireLayered(temporary, images);
     }
 
     /// <summary>Uploads owned R8 weight images and releases their CPU wrappers and native array afterwards.</summary>
@@ -820,8 +839,7 @@ public static partial class Engine_TerrainSplatMaterial
                 data.WeightWidth, data.WeightHeight, false, Image.Format.Rg8, bytes))!);
         }
 
-        var array = new Texture2DArray();
-        return Refii.Textures.Engine_TextureUpload.CreateLayered(array, images, world: true) == Error.Ok ? array : null;
+        return UploadAndRetireLayered(temporary, images);
     }
 
     /// <summary>
@@ -896,7 +914,9 @@ public static partial class Engine_TerrainSplatMaterial
         });
 
         GD.Print($"[terrain] layer mask: {layers / (double)area:0.00} layers a texel on average, at most {widest} of {planes}");
-        using Image maskImage = Image.CreateFromData(width, height, false, Image.Format.Rgba8, bytes);
-        return Refii.Textures.Engine_TextureUpload.CreateTexture(maskImage);
+        Image maskImage = Image.CreateFromData(width, height, false, Image.Format.Rgba8, bytes);
+        ImageTexture maskTexture = Refii.Textures.Engine_TextureUpload.CreateTexture(maskImage);
+        Refii.Textures.Engine_TextureUpload.RetireTransientImage(maskImage);
+        return maskTexture;
     }
 }

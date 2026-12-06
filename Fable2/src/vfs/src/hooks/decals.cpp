@@ -2,8 +2,9 @@
 
 #include <cstdint>
 
-#include "hooks/ppc_externs.h"
 #include "core/guest_build.h"
+#include "core/guest_memory.h"
+#include "hooks/ppc_externs.h"
 
 // DECALS, taken where the guest states them to its render thread.
 //
@@ -24,9 +25,11 @@ REX_EXTERN(rex_lhDecal_ExecuteRenderCommand) {
     uint32_t words[refii::vfs::kDecalWordCount] = {};
     const uint32_t index = refii::vfs::LoadGuestU32(base, command + 8u);
     uint32_t owner = 0u;
+    uint32_t owner_entity = 0u;
     if (index != 0xFFFFFFFFu) {
       const uint32_t twins = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x8349F7ACu));
       owner = twins != 0u ? refii::vfs::LoadGuestU32(base, twins + index * 4u) : 0u;
+      owner_entity = refii_bridge_world_twin_entity_lookup(index);
     }
     words[1] = owner;
     words[2] = refii::vfs::LoadGuestU32(base, command + 12u);
@@ -38,6 +41,7 @@ REX_EXTERN(rex_lhDecal_ExecuteRenderCommand) {
     words[12] = refii::vfs::LoadGuestU32(base, command + 52u);
     words[13] = refii::vfs::LoadGuestU32(base, command + 56u);
     words[14] = refii::vfs::LoadGuestU8(base, command + 60u);
+    words[15] = owner_entity;
     refii::vfs::NoteDecal(words);
   }
   ctx.r3.u64 = 0u;

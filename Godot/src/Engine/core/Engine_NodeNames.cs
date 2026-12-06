@@ -17,6 +17,9 @@ public static class Engine_NodeNames
 {
 	private static readonly Dictionary<ulong, string> Names = new();
 
+	/// <summary>Drops cached node name strings on region unload.</summary>
+	public static void Clear() => Names.Clear();
+
 	public static string Of(Node node)
 	{
 		ulong id = node.GetInstanceId();

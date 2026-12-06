@@ -319,6 +319,58 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiNetIdentity(char* out, uint32_t capacity) {
 
 /// One record per friend: `peerId \t name \t online \t titleId \t titleName \t hasSession
 /// \t sessionId \t presenceState`.
+REFII_HOST_ABI_EXPORT uint64_t RefiiNetFriendsGeneration(void) {
+#if defined(REXGLUE_ENABLE_REXNET)
+    rex::net::RexNet* net = Net();
+    if (net == nullptr) {
+        return 0ull;
+    }
+
+    uint64_t h = 14695981039346656037ull;
+    auto mix_u64 = [&h](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    auto mix_bytes = [&mix_u64](std::string_view sv) {
+        mix_u64(sv.size());
+        for (unsigned char c : sv) {
+            mix_u64(c);
+        }
+    };
+    for (const rex::net::RexNet::FriendInfo& friend_info : net->SnapshotFriends()) {
+        for (uint8_t b : friend_info.peer.bytes) {
+            mix_u64(b);
+        }
+        mix_bytes(friend_info.display_name);
+        mix_u64(friend_info.online ? 1u : 0u);
+        mix_u64(friend_info.title_id);
+        mix_bytes(friend_info.title_name);
+        mix_u64(friend_info.has_session ? 1u : 0u);
+        if (friend_info.has_session) {
+            for (uint8_t b : friend_info.session_id) {
+                mix_u64(b);
+            }
+        }
+        mix_u64(friend_info.presence_state);
+        mix_bytes(friend_info.status);
+        mix_u64(friend_info.signal);
+    }
+
+    static std::mutex s_hash_mutex;
+    static uint64_t s_last_hash = 0ull;
+    static std::atomic<uint64_t> s_gen{0ull};
+    std::lock_guard<std::mutex> lock(s_hash_mutex);
+    uint64_t gen = s_gen.load(std::memory_order_relaxed);
+    if (gen == 0ull || h != s_last_hash) {
+        s_last_hash = h;
+        gen = s_gen.fetch_add(1ull, std::memory_order_relaxed) + 1ull;
+    }
+    return gen;
+#else
+    return 0ull;
+#endif
+}
+
 REFII_HOST_ABI_EXPORT uint32_t RefiiNetFriends(char* out, uint32_t capacity) {
 #if defined(REXGLUE_ENABLE_REXNET)
     rex::net::RexNet* net = Net();

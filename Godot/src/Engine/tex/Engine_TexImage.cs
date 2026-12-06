@@ -553,7 +553,15 @@ public static class Engine_TexImage
 		byte[] texBytes, out bool hasAlpha, out string error)
 	{
 		Image? image = TryCreateImage(texBytes, out hasAlpha, out error);
-		return image is null || image.IsEmpty() ? null : Engine_TextureUpload.CreateTexture(image);
+		if (image is null || image.IsEmpty())
+		{
+			image?.Dispose();
+			return null;
+		}
+
+		ImageTexture texture = Engine_TextureUpload.CreateTexture(image);
+		Engine_TextureUpload.RetireTransientImage(image);
+		return texture;
 	}
 
 	public static bool Bc1HasPunchThrough(byte[] blocks) => Bc1HasPunchThrough(new ReadOnlySpan<byte>(blocks));

@@ -43,8 +43,18 @@ public partial class Fable3LoadingScreen : Control
 		AddChild(_art);
 	}
 
+	private uint _lastLoadingPollGuestFrame;
+
 	public override void _Process(double delta)
 	{
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (!Visible && !Refii.Game.GameWorld.CoverHeld &&
+			guestFrame != 0u && guestFrame == _lastLoadingPollGuestFrame)
+		{
+			return;
+		}
+		_lastLoadingPollGuestFrame = guestFrame;
+
 		if (HostBridge.GetLoadingScreen() is not { Screen: not 0u } loading)
 		{
 			Visible = false;

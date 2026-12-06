@@ -158,6 +158,9 @@ void LogLooseStatsMilestone(std::string_view label,
 }
 
 void RecordRefiiOwnedStreamLifecycleOpen(std::string_view provider_name) {
+  if (!VfsTracingEnabled()) {
+    return;
+  }
   auto& stats = LooseStats();
   stats.refii_owned_streams_opened.fetch_add(1, std::memory_order_relaxed);
   const auto record_class = [](std::atomic<uint64_t>& counter,

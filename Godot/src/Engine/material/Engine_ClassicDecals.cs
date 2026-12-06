@@ -133,8 +133,12 @@ public partial class Engine_ClassicDecals : Node
                     ? Engine_ClassicViews.NearestEyeDistance(ToGodot(decal.Position))
                     : eye.DistanceTo(decal.Position);
                 // `Render_ParticlePoolDraw_INFERRED`: a decal past 64 m is not drawn.
-                bool shown = distance * distance <= 4096f;
-                slot.Node!.Visible = shown;
+                bool shown = distance * distance <= 4096f &&
+                    !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(slot.Node!.GetInstanceId());
+                if (slot.Node!.Visible != shown)
+                {
+                    slot.Node.Visible = shown;
+                }
                 if (!shown)
                 {
                     continue;
@@ -176,10 +180,7 @@ public partial class Engine_ClassicDecals : Node
         material.SetShaderParameter("ps_g_DiffuseSampler", texture);
         material.SetShaderParameter("ps_g_ScreenShadowMap", Engine_ClassicScreenShadow.Mask);
         // g_PrimitiveWorldMatrix: the points are projected in the guest's world, so identity.
-        material.SetShaderParameter("vs_g_PrimitiveWorldMatrix", new[]
-        {
-            new Vector4(1f, 0f, 0f, 0f), new Vector4(0f, 1f, 0f, 0f), new Vector4(0f, 0f, 1f, 0f),
-        });
+        material.SetShaderParameter("vs_g_PrimitiveWorldMatrix", IdentityMatrixRows);
         // g_DecalAlpha = min(life x 0.5, 1): the life is FLT_MAX, so 1.
         material.SetShaderParameter("vs_g_DecalAlpha", new Vector4(1f, 0f, 0f, 0f));
         Vector3 at = ToGodot(decal.Position);
@@ -264,19 +265,23 @@ public partial class Engine_ClassicDecals : Node
         return true;
     }
 
+    private static readonly Vector4[] IdentityMatrixRows =
+    {
+        new(1f, 0f, 0f, 0f), new(0f, 1f, 0f, 0f), new(0f, 0f, 1f, 0f),
+    };
+    private static readonly Vector4[] ViewProjRows = new Vector4[4];
+
     /// <summary>The per-frame constants: the camera's view-projection and the ambient with the distance fade.</summary>
     private static void Constants(Refii.Fx.Engine_DecalFeed.Decal decal, DrawnSlot slot, Camera3D camera, float distance)
     {
         ShaderMaterial m = slot.Material!;
         // g_MatViewProj rows: guest world -> Godot clip (the stage writes oPos straight out).
         Godot.Projection clip = Engine_ClassicShaders.GuestToClip(camera);
-        m.SetShaderParameter("vs_g_MatViewProj", new[]
-        {
-            new Vector4(clip.X.X, clip.Y.X, clip.Z.X, clip.W.X),
-            new Vector4(clip.X.Y, clip.Y.Y, clip.Z.Y, clip.W.Y),
-            new Vector4(clip.X.Z, clip.Y.Z, clip.Z.Z, clip.W.Z),
-            new Vector4(clip.X.W, clip.Y.W, clip.Z.W, clip.W.W),
-        });
+        ViewProjRows[0] = new Vector4(clip.X.X, clip.Y.X, clip.Z.X, clip.W.X);
+        ViewProjRows[1] = new Vector4(clip.X.Y, clip.Y.Y, clip.Z.Y, clip.W.Y);
+        ViewProjRows[2] = new Vector4(clip.X.Z, clip.Y.Z, clip.Z.Z, clip.W.Z);
+        ViewProjRows[3] = new Vector4(clip.X.W, clip.Y.W, clip.Z.W, clip.W.W);
+        m.SetShaderParameter("vs_g_MatViewProj", ViewProjRows);
         Vector3 ambient = Engine_ClassicFeed.GlobalAmbient;
         float fade = distance < 44.8f ? 1f : 1f - (distance - 44.8f) / 19.2f;
         m.SetShaderParameter("ps_g_GlobalAmbientAndDistanceAlpha", new Vector4(ambient.X, ambient.Y, ambient.Z, fade));
@@ -307,7 +312,7 @@ public partial class Engine_ClassicDecals : Node
             RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
     }
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
-    private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

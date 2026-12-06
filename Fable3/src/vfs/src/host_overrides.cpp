@@ -110,16 +110,3 @@ extern "C" void refiii_vfs_note_added(uint32_t hash, const char* path) {
   REXLOG_INFO("[vfs] fable3 added: {} (0x{:08X}) from the host mount", path != nullptr ? path : "",
               hash);
 }
-
-extern "C" void refiii_vfs_override_counts(uint64_t* out_served, uint64_t* out_left_to_disk,
-                                           uint64_t* out_added) {
-  if (out_served != nullptr) {
-    *out_served = g_served.load(std::memory_order_relaxed);
-  }
-  if (out_left_to_disk != nullptr) {
-    *out_left_to_disk = g_left_to_disk.load(std::memory_order_relaxed);
-  }
-  if (out_added != nullptr) {
-    *out_added = g_added.load(std::memory_order_relaxed);
-  }
-}

@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://btodrvwifxdgf"
+path="res://.godot/imported/bvh_shadow_atlas.glsl-118217f7f71bb1999546777551e67f83.res"
+
+[deps]
+
+source_file="res://src/Engine/Lighting/shaders/bvh_shadow_atlas.glsl"
+dest_files=["res://.godot/imported/bvh_shadow_atlas.glsl-118217f7f71bb1999546777551e67f83.res"]
+
+[params]
+

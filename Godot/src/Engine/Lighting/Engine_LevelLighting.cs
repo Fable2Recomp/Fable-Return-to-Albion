@@ -318,6 +318,8 @@ public static class Engine_LevelLighting
 			? Basis.LookingAt(-toward, MathF.Abs(toward.Y) > 0.99f ? Vector3.Forward : Vector3.Up)
 			: SunBasis(frame.LightDirection);
 		var aimed = new Transform3D(basis, Vector3.Zero);
+		Vector3 travelWorld = -aimed.Basis.Z;
+		ActiveDirectionalLightTravelWorld = travelWorld.LengthSquared() > 1e-8f ? travelWorld.Normalized() : Vector3.Down;
 		bool inTree = light.IsInsideTree();
 		Transform3D currentTransform = inTree ? light.GlobalTransform : light.Transform;
 		// Smooth display-rate sun rotation driven by SunClockInterpolator (zero 0.085 deg step jumps;
@@ -336,6 +338,9 @@ public static class Engine_LevelLighting
 	private static float _reportedEnergy = float.NaN;
 	private static bool _reportedShadow;
 	private static float _reportedAmbient = float.NaN;
+
+	/// <summary>Normalized world-space travel vector of the active directional sun/moon light (points from sky toward ground).</summary>
+	public static Vector3 ActiveDirectionalLightTravelWorld { get; private set; } = Vector3.Down;
 
 	/// <summary>
 	/// Prints the directional light and the ambient floor whenever either moves materially.
@@ -488,7 +493,12 @@ public static class Engine_LevelLighting
 		{
 			new Refii.Fx.Engine_FxDepthCaptureEffect { View = view },
 		};
-		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		if (Refii.Core.Engine_VisibilityOracle.Enabled)
+		{
+			effects.Add(new Engine_HiZPyramidEffect { View = view });
+		}
+		if (!Refii.Core.Engine_RendererMode.ClassicActive &&
+		    string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			effects.Add(new Engine_ScreenSpaceAoEffect { View = view });
 		}
@@ -496,7 +506,7 @@ public static class Engine_LevelLighting
 		{
 			// The classic look's screen-space sun shadow mask, between the depth prepass and the
 			// opaque colour pass, as the title draws it.
-			effects.Add(new Refii.Models.Engine_ClassicScreenShadow());
+			effects.Add(new Refii.Models.Engine_ClassicScreenShadow { View = view });
 		}
 
 		if (Engine_PostFxParams.ChainRequested)
@@ -545,6 +555,9 @@ public static class Engine_LevelLighting
 						break;
 					case Engine_ScreenSpaceAoEffect ssaoEffect:
 						ssaoEffect.ReleaseNow(releaseStaticFallbacks);
+						break;
+					case Engine_HiZPyramidEffect hizEffect:
+						hizEffect.ReleaseNow(releaseStaticFallbacks);
 						break;
 					case Refii.Models.Engine_ClassicScreenShadow classicShadow:
 						classicShadow.ReleaseNow(releaseStaticFallbacks);
@@ -910,14 +923,15 @@ public static class Engine_LevelLighting
 				out volEmissionEnergy);
 		}
 
-		bool hasMistVolumes = (Refii.Level.Engine_ModernMist.Instance?.Drawn ?? 0) > 0;
+		bool hasMistVolumes = unified && Refii.Level.Engine_ModernMist.HasActiveVolumes;
+		bool fogEnabled = ResolveVolumetricFogEnabled(unified, volBaseDensity, hasMistVolumes);
 		if (volBaseDensity > 1e-5f)
 		{
 			float fogStart = Refii.Level.Engine_SkyEnvironment.LastAtmosphereState is { HasFog: true } fs
 				? MathF.Max(fs.ScatteringMisc[0], 0.0f)
 				: 0.0f;
 			float startAtten = 1.0f / (1.0f + fogStart * 0.045f);
-			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = true; Engine_EnvironmentWrites.Touch(); }
+			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != volBaseDensity) environment.VolumetricFogDensity = volBaseDensity;
 			if (environment.VolumetricFogAlbedo != volAlbedo) environment.VolumetricFogAlbedo = volAlbedo;
 			if (environment.VolumetricFogEmission != volEmission) environment.VolumetricFogEmission = volEmission;
@@ -928,7 +942,7 @@ public static class Engine_LevelLighting
 		}
 		else if (activeVolumetric)
 		{
-			if (environment.VolumetricFogEnabled != hasMistVolumes) { environment.VolumetricFogEnabled = hasMistVolumes; Engine_EnvironmentWrites.Touch(); }
+			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
 			if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
 			ConfigureFogMedium(environment, interior);
@@ -936,8 +950,13 @@ public static class Engine_LevelLighting
 		}
 		else
 		{
-			if (environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = false; Engine_EnvironmentWrites.Touch(); }
+			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
+			if (hasMistVolumes)
+			{
+				if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
+				ConfigureFogMedium(environment, interior);
+			}
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
 
@@ -945,13 +964,17 @@ public static class Engine_LevelLighting
 		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 	}
 
+	internal static bool ResolveVolumetricFogEnabled(bool unified, float volBaseDensity, bool hasMistVolumes) =>
+		unified && (volBaseDensity > 1e-5f || hasMistVolumes);
+
+	public const float VolumetricFogEndMetres = 128.0f;
+
 	/// <summary>
 	/// The fixed part of the volumetric medium, common to both lit branches. Each property is
 	/// written only when it differs: Godot's setters carry no equality check.
 	/// </summary>
 	private static void ConfigureFogMedium(Godot.Environment environment, bool interior)
 	{
-		const float VolumetricFogEndMetres = 128.0f;
 		float ambientInject = interior ? 0.15f : 0.20f;
 		float giInject = interior ? 0.85f : 0.30f;
 		float skyAffect = interior ? 1.0f : 0.45f;

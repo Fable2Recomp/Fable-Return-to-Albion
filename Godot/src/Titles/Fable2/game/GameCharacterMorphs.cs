@@ -90,8 +90,34 @@ public partial class GameCharacterMorphs : Node
     private static void Step()
     {
         double now = Time.GetTicksMsec() / 1000.0;
+        bool morphRegistryMoved = _morphRegistry != Engine_ModMorphs.Generation;
+        if (!morphRegistryMoved && _hasStoreSnapshot && _lastStoreGen != 0u &&
+            !Refii.Core.Engine_GuestFrame.Changed &&
+            Engine_Switches.Generation == _lastSwitchGen && PreviewGeneration == _lastPreviewGen &&
+            !Syncs[0].HasPendingPush && !Syncs[1].HasPendingPush)
+        {
+            return;
+        }
+
+        Dictionary<string, float>?[] stored = Stored;
+        uint storeGen = HostBridge.GetPlayerStoreGeneration();
+        int switchGen = Engine_Switches.Generation;
+        int player1 = PlayerOfSlot(1);
+        int player2 = PlayerOfSlot(2);
+        bool anyPending = Syncs[0].HasPendingPush || Syncs[1].HasPendingPush;
+        if (!morphRegistryMoved && ShouldSkipMorphStep(
+                _hasStoreSnapshot, storeGen, _lastStoreGen,
+                switchGen, _lastSwitchGen,
+                PreviewGeneration, _lastPreviewGen,
+                player1, _lastPlayer1,
+                player2, _lastPlayer2,
+                anyPending))
+        {
+            return;
+        }
+
         // The mods' own morphs (Engine_ModMorphs), for the morph hook to answer: again after each mount.
-        if (_morphRegistry != Engine_ModMorphs.Generation)
+        if (morphRegistryMoved)
         {
             var morphs = Engine_ModMorphs.All;
             _morphRegistry = Engine_ModMorphs.Generation;
@@ -99,18 +125,24 @@ public partial class GameCharacterMorphs : Node
             Engine_ModMorphs.Publish(morphs, HostBridge.SetModSetting, ++_morphsPublished);
         }
 
-        Dictionary<string, float>?[] stored = Stored;
-        for (int player = 1; player <= 2; player++)
+        if (!_hasStoreSnapshot || storeGen != _lastStoreGen || storeGen == 0u)
         {
-            Dictionary<string, float> kept = StoredKept[player - 1];
-            stored[player - 1] = Engine_CharacterMorphs.StoredLook(StoreReaders[player - 1], kept) ? kept : null;
+            for (int player = 1; player <= 2; player++)
+            {
+                Dictionary<string, float> kept = StoredKept[player - 1];
+                stored[player - 1] = Engine_CharacterMorphs.StoredLook(StoreReaders[player - 1], kept) ? kept : null;
+            }
         }
+        _hasStoreSnapshot = true;
+        _lastStoreGen = storeGen;
+        _lastSwitchGen = switchGen;
+        _lastPlayer1 = player1;
+        _lastPlayer2 = player2;
 
         for (int slot = 1; slot <= 2; slot++)
         {
-            int player = PlayerOfSlot(slot);
-            System.Func<string, string> read = Previews[slot - 1] is { } preview ? PreviewReader(preview) : SlotReaders[slot - 1];
-            var local = Engine_CharacterMorphs.StoreValues(read, LocalKept[slot - 1]);
+            int player = slot == 1 ? player1 : player2;
+            Dictionary<string, float> local = ReadLocalLookCached(slot, switchGen, PreviewGeneration);
             switch (Syncs[slot - 1].Next(player, local, player != 0 ? stored[player - 1] : null, now, out var values))
             {
                 case Engine_MorphLookSync.Step.Push:
@@ -133,8 +165,65 @@ public partial class GameCharacterMorphs : Node
             PreviewPlayer = player;
             ++PreviewGeneration;
         }
+        _lastPreviewGen = PreviewGeneration;
     }
 
-    private static System.Func<string, string> PreviewReader(Dictionary<string, string> preview) =>
-        key => preview.TryGetValue(key, out string? value) ? value : string.Empty;
+    /// <summary>
+    /// Returns true when player store, switch generation, preview generation, slot players, and pending sync state
+    /// are unchanged so steady frames can skip polling 20+ native store/switch keys.
+    /// </summary>
+    internal static bool ShouldSkipMorphStep(
+        bool hasSnapshot,
+        uint storeGen,
+        uint lastStoreGen,
+        int switchGen,
+        int lastSwitchGen,
+        int previewGen,
+        int lastPreviewGen,
+        int player1,
+        int lastPlayer1,
+        int player2,
+        int lastPlayer2,
+        bool anyPendingPush) =>
+        hasSnapshot &&
+        storeGen != 0u &&
+        storeGen == lastStoreGen &&
+        switchGen == lastSwitchGen &&
+        previewGen == lastPreviewGen &&
+        player1 == lastPlayer1 &&
+        player2 == lastPlayer2 &&
+        !anyPendingPush;
+
+    private static Dictionary<string, float> ReadLocalLookCached(int slot, int switchGen, int previewGen)
+    {
+        int i = slot - 1;
+        if (_localCacheValid[i] && _localSwitchGen[i] == switchGen && _localPreviewGen[i] == previewGen)
+        {
+            return LocalKept[i];
+        }
+
+        _localSwitchGen[i] = switchGen;
+        _localPreviewGen[i] = previewGen;
+        _localCacheValid[i] = true;
+        if (Previews[i] is { } preview)
+        {
+            _activePreview = preview;
+            return Engine_CharacterMorphs.StoreValues(ActivePreviewReader, LocalKept[i]);
+        }
+
+        return Engine_CharacterMorphs.StoreValues(SlotReaders[i], LocalKept[i]);
+    }
+
+    private static bool _hasStoreSnapshot;
+    private static uint _lastStoreGen;
+    private static int _lastSwitchGen = int.MinValue;
+    private static int _lastPreviewGen = int.MinValue;
+    private static int _lastPlayer1;
+    private static int _lastPlayer2;
+    private static readonly bool[] _localCacheValid = new bool[2];
+    private static readonly int[] _localSwitchGen = new int[2];
+    private static readonly int[] _localPreviewGen = new int[2];
+    private static Dictionary<string, string>? _activePreview;
+    private static readonly System.Func<string, string> ActivePreviewReader =
+        key => _activePreview is not null && _activePreview.TryGetValue(key, out string? value) ? value : string.Empty;
 }

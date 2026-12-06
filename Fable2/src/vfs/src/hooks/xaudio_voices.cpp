@@ -22,6 +22,7 @@
 
 #include "core/audio_state.h"
 #include "core/guest_state.h"
+#include "core/payload_bridge.h"
 #include "hooks/ppc_externs.h"
 
 namespace {
@@ -117,6 +118,10 @@ uint32_t ReadChannelGains(uint8_t* base, uint32_t volumes_guest, float* out, uin
 /// XAudioCreateSourceVoice(pInit, pOutVoice) — sub_82CD9B00.
 REX_EXTERN(rex_XAudioCreateSourceVoice) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioCreateSourceVoice(ctx, base);
+    return;
+  }
 
   const uint32_t init_guest = ctx.r3.u32;
   const uint32_t out_guest = ctx.r4.u32;
@@ -152,6 +157,10 @@ REX_EXTERN(rex_XAudioCreateSourceVoice) {
 /// XAudioDestroyVoice(hVoice) — sub_82CD92B0.
 REX_EXTERN(rex_XAudioDestroyVoice) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioDestroyVoice(ctx, base);
+    return;
+  }
 
   const uint32_t voice = ctx.r3.u32;
 
@@ -165,6 +174,10 @@ REX_EXTERN(rex_XAudioDestroyVoice) {
 /// XAudioSubmitSourceBuffer(hVoice, pBuffer, flags) — sub_82CD9490.
 REX_EXTERN(rex_XAudioSubmitSourceBuffer) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioSubmitSourceBuffer(ctx, base);
+    return;
+  }
 
   const uint32_t voice = ctx.r3.u32;
   const uint32_t descriptor = ctx.r4.u32;
@@ -192,6 +205,10 @@ REX_EXTERN(rex_XAudioSubmitSourceBuffer) {
 /// XAudioStartVoice(hVoice, flags) — sub_82CD9548.
 REX_EXTERN(rex_XAudioStartVoice) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioStartVoice(ctx, base);
+    return;
+  }
 
   const uint32_t voice = ctx.r3.u32;
 
@@ -209,6 +226,10 @@ REX_EXTERN(rex_XAudioStartVoice) {
 /// XAudioStopVoice(hVoice, flags) — sub_82CD9590.
 REX_EXTERN(rex_XAudioStopVoice) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioStopVoice(ctx, base);
+    return;
+  }
 
   const uint32_t voice = ctx.r3.u32;
   const uint32_t flags = ctx.r4.u32;
@@ -227,6 +248,10 @@ REX_EXTERN(rex_XAudioStopVoice) {
 /// XAudioSetVolume(hVoice, float) — sub_82CD97B0.
 REX_EXTERN(rex_XAudioSetVolume) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioSetVolume(ctx, base);
+    return;
+  }
 
   const uint32_t voice = ctx.r3.u32;
   // LINEAR amplitude, 1.0 unity. No volume path in this engine touches log, exp or pow —
@@ -241,6 +266,10 @@ REX_EXTERN(rex_XAudioSetVolume) {
 /// XAudioSetPitch(hVoice, float) — sub_82CD9828.
 REX_EXTERN(rex_XAudioSetPitch) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioSetPitch(ctx, base);
+    return;
+  }
 
   const uint32_t voice = ctx.r3.u32;
   // OCTAVES, not a ratio and not semitones: CSourceStream::SetPitch @ 0x82ce00f8 stores
@@ -256,6 +285,10 @@ REX_EXTERN(rex_XAudioSetPitch) {
 /// XAudioSetChannelVolumes(hVoice, pOutputVolumes) — sub_82CD93E0.
 REX_EXTERN(rex_XAudioSetChannelVolumes) {
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_voice_capture_needed() == 0) {
+    __imp__rex_XAudioSetChannelVolumes(ctx, base);
+    return;
+  }
 
   const uint32_t voice = ctx.r3.u32;
   const uint32_t volumes = ctx.r4.u32;

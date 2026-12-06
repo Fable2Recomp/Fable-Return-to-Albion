@@ -32,6 +32,8 @@ add_library(refii_runtime SHARED
     ${REFII_RUNTIME_ROOT}/src/core/guest_step_sampler.cpp
     # The debug channel's guest-render switch: the host sets it, a title's draw hook reads it.
     ${REFII_RUNTIME_ROOT}/src/core/guest_render_state.cpp
+    # Renderer mode switch (0 = Modern, 1 = Classic): set by Godot, read by payload hooks.
+    ${REFII_RUNTIME_ROOT}/src/core/renderer_mode_state.cpp
     # The mouse's camera turn: the host posts, a title's camera hook takes it.
     ${REFII_RUNTIME_ROOT}/src/core/mouse_look_state.cpp
     # Hard mods' named values: a mod's hook publishes, Godot reads; Godot sets, the hook reads.
@@ -63,12 +65,21 @@ add_library(refii_runtime SHARED
     # The world a title states between its hooks and its host bridge: its levels' up and down,
     # its effects by handle, its decals.
     ${REFII_RUNTIME_ROOT}/src/core/stated_world.cpp
+    # Unified push-driven FX event bus shared by Fable 2 and Fable 3.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_fx_events.cpp
+    # Sparse 8-byte drunk mask state shared by Fable 2 and Fable 3.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_drunk_state.cpp
+    # Sparse Modern lighting state toggles and snow-push event rings.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_lighting_world.cpp
+    # Per-entity morph generations and P2A animation/visibility cone flags.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_morph_state.cpp
+    # Unified P4 VFS-owned static world sparse lifecycle events and zone notifications.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_static_world.cpp
+    # Unified P4.2 seqlocked active-dynamic entity delta stream & inline attachments.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_entities.cpp
     # The appearance a title states between its hooks and its host bridge: each character part's
     # morph targets and each original texture's layers.
     ${REFII_RUNTIME_ROOT}/src/core/stated_appearance.cpp
-    # The cloth a title states between its hooks and its host bridge: each piece's drawn vertices
-    # as the guest's draw publishes them.
-    ${REFII_RUNTIME_ROOT}/src/core/stated_cloth.cpp
     ${REFII_RUNTIME_ROOT}/src/core/stated_classic_particles.cpp
     # The world icons and choice records a title states between its hooks and its host bridge.
     ${REFII_RUNTIME_ROOT}/src/core/stated_world_icons.cpp
@@ -117,3 +128,27 @@ set(REFII_RUNTIME_INCLUDE_DIRS
     ${REFII_RUNTIME_INCLUDE_DIRS}
     PARENT_SCOPE
 )
+
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(refii_p0_runtime_test
+        ${REFII_RUNTIME_ROOT}/tests/p0_runtime_test.cpp
+        ${REFII_RUNTIME_ROOT}/../payload/src/core/mod_bus.cpp
+        ${REFII_RUNTIME_ROOT}/../hostcore/src/anim_batch_cache.cpp)
+    target_include_directories(refii_p0_runtime_test PRIVATE
+        ${REFII_RUNTIME_ROOT}/../hostcore/include)
+    target_link_libraries(refii_p0_runtime_test PRIVATE refii_runtime)
+    set_target_properties(refii_p0_runtime_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    if(WIN32)
+        add_custom_command(TARGET refii_p0_runtime_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_RUNTIME_DLLS:refii_p0_runtime_test>
+                $<TARGET_FILE_DIR:refii_p0_runtime_test>
+            COMMAND refii_p0_runtime_test
+            COMMAND_EXPAND_LISTS
+            COMMENT "P0 runtime state: renderer mode, appearance forget, world icons, mod errors, player gen")
+    else()
+        add_custom_command(TARGET refii_p0_runtime_test POST_BUILD
+            COMMAND refii_p0_runtime_test
+            COMMENT "P0 runtime state: renderer mode, appearance forget, world icons, mod errors, player gen")
+    endif()
+endif()

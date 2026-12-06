@@ -102,6 +102,7 @@ public static class Engine_RemasterMagicCircle
 		public float SmoothedLuminanceScale = 1f;
 		public bool HasSmoothedColor;
 		public bool SeenThisWalk;
+		public int OracleSlot = -1;
 
 		// Cached uniform/property values to avoid redundant Godot interop writes.
 		public float LastShaderAlpha = -1f;
@@ -404,8 +405,7 @@ public static class Engine_RemasterMagicCircle
 
 	/// <summary>
 	/// Evaluates whether the remaster magic circle enhancement is enabled for the given config and
-	/// renderer state. Defaults to <c>materials_modernized</c> when <c>fx_remaster_magic_circle</c>
-	/// is not explicitly set, and is strictly off whenever Classic materials are active.
+	/// renderer state. Strictly off whenever Classic materials are active, and defaults to on in Modern mode.
 	/// </summary>
 	public static bool ResolveEnabled(
 		IReadOnlyDictionary<string, string>? config,
@@ -425,11 +425,10 @@ public static class Engine_RemasterMagicCircle
 
 		if (config is null)
 		{
-			return Engine_TexSettings.Modernized;
+			return true;
 		}
 
-		bool modernizedDefault = Refii.Core.Engine_RefiiConfig.Bool(config, Engine_TexSettings.ModernizedKey, true);
-		return Refii.Core.Engine_RefiiConfig.Bool(config, SettingKey, modernizedDefault);
+		return Refii.Core.Engine_RefiiConfig.Bool(config, SettingKey, true);
 	}
 
 	public static void Configure(IReadOnlyDictionary<string, string> config)
@@ -443,7 +442,7 @@ public static class Engine_RemasterMagicCircle
 		}
 	}
 
-	public static bool Active => !Engine_ClassicMaterial.Active && (_configured ? _enabled : Engine_TexSettings.Modernized);
+	public static bool Active => !Engine_ClassicMaterial.Active && (!_configured || _enabled);
 
 	/// <summary>
 	/// Pure geometric solver: extracts the live world center, horizontal radius, and 96-bin terrain
@@ -867,7 +866,24 @@ public static class Engine_RemasterMagicCircle
 			}
 
 			float alpha = Math.Clamp(rig.LiveAlpha, 0f, 1.25f);
-			bool visible = alpha > 0.004f;
+			float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel);
+			if (rig.OracleSlot >= 0)
+			{
+				float r = MathF.Max(rig.SmoothedRadius + 1.0f, 1.0f);
+				Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+					rig.OracleSlot, rig.SmoothedCenter, new Vector3(r, 2.0f, r), 1.5f, freezeReach);
+			}
+
+			bool frozenHidden = Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(rig.Root.GetInstanceId());
+			bool oracleHidden = false;
+			if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && rig.OracleSlot >= 0)
+			{
+				Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+					Refii.Core.Engine_VisibilityOracle.Query(rig.OracleSlot);
+				oracleHidden = tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+					or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+			}
+			bool visible = alpha > 0.004f && !frozenHidden && !oracleHidden;
 			if (rig.RingMeshNode.Visible != visible)
 			{
 				rig.RingMeshNode.Visible = visible;
@@ -1164,12 +1180,23 @@ public static class Engine_RemasterMagicCircle
 			MoteRenderMaterial = moteRender,
 			PerimeterHeightTex = perimTex,
 			Light = light,
+			OracleSlot = Refii.Core.Engine_VisibilityOracle.Register(
+				Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Fx,
+				Vector3.Zero,
+				new Vector3(2f, 2f, 2f),
+				nearGuardMetres: 1.5f,
+				farDistanceMetres: Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel)),
 		};
 		return rig;
 	}
 
 	private static void DestroyRig(CircleRig rig)
 	{
+		if (rig.OracleSlot >= 0)
+		{
+			Refii.Core.Engine_VisibilityOracle.Unregister(rig.OracleSlot);
+			rig.OracleSlot = -1;
+		}
 		if (GodotObject.IsInstanceValid(rig.Light))
 		{
 			Engine_FxLightLimit.SetShown(rig.Light, false);

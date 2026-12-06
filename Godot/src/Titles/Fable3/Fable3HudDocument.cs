@@ -132,7 +132,7 @@ public sealed partial class Fable3HudDocument
 	private int _reportedUnmapped = -1;
 
 	/// <summary>Builds the view under <paramref name="parent"/> from the host's banks; false when the document is not there.</summary>
-	public bool Stand(Fable3Presentations host, Node parent)
+	public bool Stand(Fable3Presentations host, Node parent, Engine_HudValues? sharedGuestValues = null)
 	{
 		_screen = host.DocumentFor(Document);
 		if (_screen is null)
@@ -157,6 +157,8 @@ public sealed partial class Fable3HudDocument
 			Art = new Engine_HudArt { Shipped = host.PatternBookFor(Document) },
 			ResolveTexture = hash => ResolveTexture(host, hash),
 			Layout = layout,
+			Values = sharedGuestValues is null ? new Engine_HudValues() : new Engine_HudValues { Under = sharedGuestValues },
+			ReadsValues = sharedGuestValues is null,
 			StatesTimes = true,
 			TopBoxWrapWidth = TopBoxWrapWidth,
 			TopBoxHeightRange = TopBoxHeightRange,
@@ -169,7 +171,7 @@ public sealed partial class Fable3HudDocument
 			// A mod's HUD pieces and meters are drawn once, on the HUD's own view.
 			HostsMods = Document == Fable3Elements.HudDocument,
 		};
-		View.Values.Strings = host.Strings ?? Fable3Strings.Current;
+		View.Values.Strings = host.Strings ?? Engine_BabelBookWatcher.Current;
 		parent.AddChild(View);
 
 		// The title's arrangement files (Engine_HudLayout.FolderFor): shipped < mods < the player's,

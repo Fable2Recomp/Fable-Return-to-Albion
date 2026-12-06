@@ -39,11 +39,9 @@ public static class Engine_GuestAtmosphere
     public static float TreePhase { get; private set; }
 
     private static float _phaseClock = float.NaN;
-    private static double _smoothedGuestSeconds = double.NaN;
 
     /// <summary>
-    /// Advances a smoothed display-rate clock locked to <paramref name="rawGuestSeconds"/> so swaying
-    /// trees and foliage shadows glide at the display refresh rate instead of stepping on 15 Hz guest ticks.
+    /// Advances a smoothed display-rate clock locked to <paramref name="rawGuestSeconds"/>.
     /// Pure helper safe for headless unit tests.
     /// </summary>
     public static double StepInterpolatedSeconds(ref double smoothed, double rawGuestSeconds, float worldDelta)
@@ -97,21 +95,6 @@ public static class Engine_GuestAtmosphere
         return double.IsFinite(seconds) ? (float)seconds : (float)(Time.GetTicksMsec() / 1000.0);
     }
 
-    /// <summary>
-    /// Display-rate interpolated guest seconds advanced by <paramref name="worldDelta"/> between guest ticks.
-    /// </summary>
-    public static float InterpolatedSeconds(float worldDelta)
-    {
-        double raw = Refii.Entities.Engine_DrawnFrame.GuestSeconds;
-        if (!double.IsFinite(raw))
-        {
-            _smoothedGuestSeconds = double.NaN;
-            return (float)(Time.GetTicksMsec() / 1000.0);
-        }
-
-        return (float)StepInterpolatedSeconds(ref _smoothedGuestSeconds, raw, worldDelta);
-    }
-
     /// <summary>Takes a frame block already read (the classic feed's). Main thread.</summary>
     public static void Take(float[] frame)
     {
@@ -121,24 +104,5 @@ public static class Engine_GuestAtmosphere
         MistStrength = scene ? frame[MistStrengthLane] : 1f;
         TreeSpeed = scene ? Mathf.Clamp(frame[WindLane + 3], 0f, 10f) : 0f;
         Wind = new Vector4(frame[WindLane], frame[WindLane + 1], frame[WindLane + 2], frame[WindLane + 3]);
-    }
-
-    /// <summary>Reads the block once this frame unless a feed already handed it over. Main thread.</summary>
-    public static void Read()
-    {
-        if (_readFrame == Engine.GetProcessFrames())
-        {
-            return;
-        }
-        if (Refii.Host.HostBridge.GetClassicFrame(_frame) < Floats)
-        {
-            _readFrame = Engine.GetProcessFrames();
-            SceneUp = false;
-            MistStrength = 1f;
-            Wind = Vector4.Zero;
-            TreeSpeed = 0f;
-            return;
-        }
-        Take(_frame);
     }
 }

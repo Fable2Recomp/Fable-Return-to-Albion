@@ -153,6 +153,9 @@ public sealed class Engine_UiCloneBinding
 	/// <summary>How many nodes are bound — the count worth reporting after a build.</summary>
 	public int Count => _bound.Count;
 
+	/// <summary>True when the most recent <see cref="Apply"/> or <see cref="Gate"/> modified any bound node or material.</summary>
+	public bool MutatedLastApply { get; private set; }
+
 	/// <summary>How many bound nodes the last <see cref="Apply"/> left drawing.</summary>
 	public int DrawnCount { get; private set; }
 
@@ -495,17 +498,23 @@ public sealed class Engine_UiCloneBinding
 		}
 
 		_bound[slot].Open = open;
-		Show(_bound[slot]);
+		if (Show(_bound[slot]))
+		{
+			MutatedLastApply = true;
+		}
 	}
 
-	private static void Show(Bound bound)
+	private static bool Show(Bound bound)
 	{
 		bool draw = bound.Stated && bound.Open;
 		if (draw != bound.Drawn)
 		{
 			bound.Drawn = draw;
 			bound.Node.Visible = draw;
+			return true;
 		}
+
+		return false;
 	}
 
 	/// <summary>
@@ -576,6 +585,7 @@ public sealed class Engine_UiCloneBinding
 	public void Apply(Engine_UiElementResolve resolve, IReadOnlyList<uint>? textures,
 		IReadOnlyList<float?[]?>? transform = null)
 	{
+		MutatedLastApply = false;
 		DrawnCount = 0;
 		_dark.Clear();
 		++AppliedCalls;
@@ -591,13 +601,16 @@ public sealed class Engine_UiCloneBinding
 			if (bound.Source < 0)
 			{
 				bound.Stated = false;
-				Show(bound);
+				if (Show(bound)) MutatedLastApply = true;
 				continue;
 			}
 
 			++AppliedNodes;
 			long mark = Mark();
-			ApplyTransform(bound, resolve, transform);
+			if (ApplyTransform(bound, resolve, transform))
+			{
+				MutatedLastApply = true;
+			}
 			Lap(ref TicksTransform, ref mark);
 
 			bool stated = resolve.Drawn[bound.Source];
@@ -611,7 +624,7 @@ public sealed class Engine_UiCloneBinding
 			}
 
 			bound.Stated = stated;
-			Show(bound);
+			if (Show(bound)) MutatedLastApply = true;
 
 			Lap(ref TicksDraw, ref mark);
 
@@ -630,6 +643,7 @@ public sealed class Engine_UiCloneBinding
 				if (layerMesh.Layers != wantLayers)
 				{
 					layerMesh.Layers = wantLayers;
+					MutatedLastApply = true;
 				}
 			}
 
@@ -676,6 +690,7 @@ public sealed class Engine_UiCloneBinding
 					Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } fadeMat)
 				{
 					fadeMat.SetShaderParameter(OpacityName, alpha);
+					MutatedLastApply = true;
 				}
 				Engine_UiTheme.FadeInlineIcons(painted, alpha);
 			}
@@ -690,6 +705,7 @@ public sealed class Engine_UiCloneBinding
 					Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } picMat)
 				{
 					picMat.SetShaderParameter(DiffuseTexName, picture);
+					MutatedLastApply = true;
 				}
 			}
 
@@ -697,7 +713,10 @@ public sealed class Engine_UiCloneBinding
 		}
 
 		long masks = Mark();
-		RefreshMasks(resolve, transform);
+		if (RefreshMasks(resolve, transform))
+		{
+			MutatedLastApply = true;
+		}
 		Lap(ref TicksMasks, ref masks);
 	}
 
@@ -718,13 +737,14 @@ public sealed class Engine_UiCloneBinding
 	/// parents as <see cref="ApplyTransform"/> does. Mask elements travel with their page, so a
 	/// band painted once from the file's rest position clips against a spot the page has left.
 	/// </summary>
-	private void RefreshMasks(Engine_UiElementResolve resolve, IReadOnlyList<float?[]?>? transform)
+	private bool RefreshMasks(Engine_UiElementResolve resolve, IReadOnlyList<float?[]?>? transform)
 	{
 		if (_maskScreen is not { } screen)
 		{
-			return;
+			return false;
 		}
 
+		bool mutated = false;
 		foreach (Bound bound in _bound)
 		{
 			if (bound.Ordinal < 0 || bound.Ordinal >= screen.MaskByOrdinal.Length)
@@ -756,6 +776,7 @@ public sealed class Engine_UiCloneBinding
 			}
 
 			Paint(bound.Node, band);
+			mutated = true;
 		}
 
 		foreach ((int mask, Rect2 band) in _maskRects)
@@ -764,6 +785,7 @@ public sealed class Engine_UiCloneBinding
 		}
 
 		_maskRects.Clear();
+		return mutated;
 	}
 
 	/// <summary>The band each mask was last painted with, so a still mask is not repainted.</summary>
@@ -829,13 +851,13 @@ public sealed class Engine_UiCloneBinding
 	/// builds it), and scale goes through the basis COLUMNS because `Basis.Scale`
 	/// reports (0,0,0) on a singular basis and a read-modify-write flattens unmentioned axes.
 	/// </summary>
-	private static void ApplyTransform(Bound bound, Engine_UiElementResolve resolve,
+	private static bool ApplyTransform(Bound bound, Engine_UiElementResolve resolve,
 		IReadOnlyList<float?[]?>? transform)
 	{
 		int source = bound.Source;
 		if (bound.IsRoot || source < 0 || source >= resolve.SlidPosition.Length)
 		{
-			return;
+			return false;
 		}
 
 		Transform3D before = bound.Node.Transform;
@@ -936,7 +958,7 @@ public sealed class Engine_UiCloneBinding
 		var after = new Transform3D(basis, position - (basis * pivot));
 		if (after == before)
 		{
-			return;
+			return false;
 		}
 
 		// Every number is a raw guest word bit-cast out of an attribute slot; an unset or
@@ -945,10 +967,11 @@ public sealed class Engine_UiCloneBinding
 		if (!after.Origin.IsFinite() || !basis.X.IsFinite() ||
 			!basis.Y.IsFinite() || !basis.Z.IsFinite())
 		{
-			return;
+			return false;
 		}
 
 		bound.Node.Transform = after;
+		return true;
 	}
 
 	/// <summary>Three consecutive animated channels (x, y, z) over a base, axis by axis.</summary>

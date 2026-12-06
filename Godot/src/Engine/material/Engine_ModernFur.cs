@@ -77,6 +77,8 @@ public static class Engine_ModernFur
         public bool Shown = true;
         /// <summary>The body's fade on the shell node (Engine_EntityAppearance.FadeOf).</summary>
         public float Transparency;
+        /// <summary>Cached local AABB of Source so hot Pump avoids re-fetching mesh AABB.</summary>
+        public Aabb LocalBounds;
         /// <summary>The body keeps its depth while faded: the chain draws the shells' depth first.</summary>
         public bool Depth;
         public bool LinkedDepth;
@@ -144,9 +146,10 @@ public static class Engine_ModernFur
             {
                 continue;
             }
-            // Drawn while its colour pass is built, else not at all (the title's gate).
-            bool shown = Refii.Entities.Engine_EntityAppearance.IsSubmitted(furred.Source);
-            if (furred.Shown != shown)
+            // Drawn while its colour pass is built, else not at all (the title's gate) — and never unhidden while frozen.
+            bool shown = Refii.Entities.Engine_EntityAppearance.IsSubmitted(furred.Source) &&
+                !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(id);
+            if (furred.Shown != shown || furred.Shell.Visible != shown)
             {
                 furred.Shown = shown;
                 furred.Shell.Visible = shown;
@@ -168,7 +171,7 @@ public static class Engine_ModernFur
             }
             Aabb localBox = furred.Source.CustomAabb.Size != Vector3.Zero
                 ? furred.Source.CustomAabb
-                : (furred.Source.Mesh?.GetAabb() ?? default);
+                : furred.LocalBounds;
             Aabb box = furred.Source.GlobalTransform * localBox;
             float radius = box.Size.Length() * 0.5f;
             float d = MathF.Max((eye - box.GetCenter()).Length() - radius, camera.Near);
@@ -275,6 +278,7 @@ public static class Engine_ModernFur
             ShellMesh = shellMesh,
             LastSkin = skin,
             Length = fur[8],
+            LocalBounds = mesh.Mesh?.GetAabb() ?? default,
             Stagger = FurredById.Count % ShareFrames,
         };
         Share(furred);
@@ -418,5 +422,14 @@ public static class Engine_ModernFur
         }
 
         furred.SharedOnce = true;
+    }
+
+    /// <summary>Drops all region-scoped Modern fur instances and queues on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        FurredById.Clear();
+        while (Pending.TryDequeue(out _)) { }
+        Gone.Clear();
+        _frame = 0;
     }
 }

@@ -1,28 +1,51 @@
+using System;
 using Godot;
 
 namespace Refii.Fx;
 
 /// <summary>
-/// The guest's displacement quads (the drunk warp, <see cref="Refii.Host.HostBridge.GetDisplacementQuads"/>)
-/// for the modern renderer: each a textured <see cref="Polygon2D"/> in the displacement layer's own
-/// viewport (<see cref="Engine_FxDisplacement"/>), added onto what the layer's meshes write.
+/// Pure helper for building the fullscreen Modern drunk displacement quad without touching Godot Nodes.
 /// </summary>
-/// <remarks>
-/// The title draws each quad from four pixel-space corners turned about their centre by its
-/// rotation, uv per corner, into its displacement target with ONE / ONE (Engine_ClassicDisplacement).
-/// Here the corners scale from the guest's screen to the layer's viewport; the texture is the
-/// title's FXT_Fullscreen_Drunk, read raw, whose bytes are the offsets.
-/// </remarks>
+public static class Engine_ModernDrunkMath
+{
+    public static void BuildFullscreenQuad(
+        Vector2 viewportSize,
+        Vector2 texSize,
+        Span<Vector2> outPoints,
+        Span<Vector2> outUv)
+    {
+        float w = MathF.Max(viewportSize.X, 1f);
+        float h = MathF.Max(viewportSize.Y, 1f);
+        float tw = MathF.Max(texSize.X, 1f);
+        float th = MathF.Max(texSize.Y, 1f);
+
+        outPoints[0] = new Vector2(0f, 0f);
+        outPoints[1] = new Vector2(0f, h);
+        outPoints[2] = new Vector2(w, h);
+        outPoints[3] = new Vector2(w, 0f);
+
+        outUv[0] = new Vector2(0f, 0f);
+        outUv[1] = new Vector2(0f, th);
+        outUv[2] = new Vector2(tw, th);
+        outUv[3] = new Vector2(tw, 0f);
+    }
+}
+
+/// <summary>
+/// 100% host-owned Modern drunk warp driven by 8-byte <see cref="Refii.Host.HostBridge.GetDrunkState"/>
+/// (zero guest quad polling): draws a fullscreen <c>FXT_Fullscreen_Drunk.tex</c> <see cref="Polygon2D"/>
+/// per active drunk hero view in <see cref="Engine_FxDisplacement"/>.
+/// </summary>
 public static class Engine_ModernDrunk
 {
     private const string DrunkTexture = "Art/GUI/HUD/FXT_Fullscreen_Drunk.tex";
     private const string ShaderPath = "res://src/Engine/fx/fx_displacement_quad.gdshader";
-    private const int MaxQuads = 4;
+    private const int ViewCount = 2;
 
-    private static readonly float[] _quads = new float[1 + MaxQuads * 16];
-    /// <summary>Per view (0 the window or player one's half, 1 player two's), the quads' nodes.</summary>
-    private static readonly Polygon2D?[,] _nodes = new Polygon2D?[2, MaxQuads];
-    private static readonly Vector2[] _corners = new Vector2[4];
+    private static readonly Polygon2D?[] _nodes = new Polygon2D?[ViewCount];
+    private static readonly Vector2[][] _points = { new Vector2[4], new Vector2[4] };
+    private static readonly Vector2[][] _uvs = { new Vector2[4], new Vector2[4] };
+    private static readonly Vector2[] _lastViewportSize = new Vector2[ViewCount];
     private static Texture2D? _texture;
     private static ShaderMaterial? _material;
     private static bool _tried;
@@ -30,30 +53,32 @@ public static class Engine_ModernDrunk
     /// <summary>Quads drawn at the last pump, over both views.</summary>
     public static int Drawn { get; private set; }
 
-    /// <summary>
-    /// Follows the guest's quads. Main thread, once a frame. On split screen each view draws the
-    /// warp while ITS player is drunk (<see cref="Refii.Host.HostBridge.GetDrunkPlayers"/>): the
-    /// guest builds player one's effect and the pump player two's from the same record, so the
-    /// first quad is the warp for either; whole-screen, the quads draw as the guest states them.
-    /// </summary>
     public static void Pump(Node context)
     {
-        uint got = Refii.Host.HostBridge.GetDisplacementQuads(_quads);
-        int count = got >= 1 ? System.Math.Min((int)_quads[0], MaxQuads) : 0;
-        if (count > 0)
+        Refii.Host.HostBridge.GetDrunkState(out _, out uint drunkMask);
+        if (drunkMask != 0u)
         {
             Engine_FxDisplacement.Ensure(context);
+            if (!Ensure())
+            {
+                drunkMask = 0u;
+            }
         }
-        if (count > 0 && !Ensure())
-        {
-            count = 0;
-        }
+
         Engine_FxDisplacement? second = Engine_FxDisplacement.SecondView;
         bool split = Refii.Core.Engine_Views.Split && second is not null;
-        uint drunk = split && count > 0 ? Refii.Host.HostBridge.GetDrunkPlayers() : 0u;
+        bool view0Drunk = (drunkMask & 1u) != 0u;
+        bool view1Drunk = split && (drunkMask & 2u) != 0u;
+
         int drawn = 0;
-        drawn += DrawView(0, Engine_FxDisplacement.Current?.Target, split ? ((drunk & 1u) != 0u ? 1 : 0) : count);
-        drawn += DrawView(1, split ? second!.Target : null, split && (drunk & 2u) != 0u ? 1 : 0);
+        if (DrawView(0, Engine_FxDisplacement.Current?.Target, view0Drunk))
+        {
+            ++drawn;
+        }
+        if (DrawView(1, split ? second!.Target : null, view1Drunk))
+        {
+            ++drawn;
+        }
         if (drawn > 0)
         {
             Engine_DisplacementGate.WakeDrunk();
@@ -61,65 +86,61 @@ public static class Engine_ModernDrunk
         Drawn = drawn;
     }
 
-    private static int DrawView(int view, SubViewport? target, int count)
+    private static bool DrawView(int view, SubViewport? target, bool active)
     {
-        if (target is null || !GodotObject.IsInstanceValid(target))
+        Polygon2D? node = _nodes[view];
+        bool targetValid = target is not null && GodotObject.IsInstanceValid(target);
+        if (node is not null && (!GodotObject.IsInstanceValid(node) || !targetValid || node.GetParent() != target))
         {
-            count = 0;
+            if (GodotObject.IsInstanceValid(node))
+            {
+                node.QueueFree();
+            }
+            node = _nodes[view] = null;
+            _lastViewportSize[view] = Vector2.Zero;
         }
-        int drawn = 0;
-        for (int i = 0; i < MaxQuads; i++)
+
+        if (!active || !targetValid)
         {
-            Polygon2D? node = _nodes[view, i];
-            if (node is not null && (!GodotObject.IsInstanceValid(node) || node.GetParent() != target))
+            if (node is not null && node.Visible)
             {
-                if (GodotObject.IsInstanceValid(node))
-                {
-                    node.QueueFree();
-                }
-                node = _nodes[view, i] = null;
+                node.Visible = false;
             }
-            int at = 1 + i * 16;
-            float w = _quads[at + 14], h = _quads[at + 15];
-            if (i >= count || w <= 0f || h <= 0f)
+            return false;
+        }
+
+        Vector2 size = target!.Size;
+        if (size.X <= 0f || size.Y <= 0f)
+        {
+            if (node is not null && node.Visible)
             {
-                if (node is not null)
-                {
-                    node.Visible = false;
-                }
-                continue;
+                node.Visible = false;
             }
-            if (node is null)
-            {
-                node = new Polygon2D { Name = $"DrunkQuad{view}_{i}", Texture = _texture, Material = _material };
-                target!.AddChild(node);
-                _nodes[view, i] = node;
-            }
-            Vector2 scale = new Vector2(target!.Size.X / w, target.Size.Y / h);
-            float x0 = _quads[at], y0 = _quads[at + 1], x1 = _quads[at + 2], y1 = _quads[at + 3];
-            float angle = _quads[at + 5];
-            _corners[0] = new Vector2(x0, y0);
-            _corners[1] = new Vector2(x0, y1);
-            _corners[2] = new Vector2(x1, y1);
-            _corners[3] = new Vector2(x1, y0);
-            var centre = new Vector2((x0 + x1) * 0.5f, (y0 + y1) * 0.5f);
-            float cos = Mathf.Cos(angle), sin = Mathf.Sin(angle);
-            var points = new Vector2[4];
-            var uv = new Vector2[4];
-            Vector2 texels = _texture!.GetSize();
-            for (int k = 0; k < 4; k++)
-            {
-                Vector2 d = _corners[k] - centre;
-                Vector2 p = angle != 0f ? centre + new Vector2(d.X * cos - d.Y * sin, d.X * sin + d.Y * cos) : _corners[k];
-                points[k] = p * scale;
-                uv[k] = new Vector2(_quads[at + 6 + k * 2], _quads[at + 7 + k * 2]) * texels;
-            }
-            node.Polygon = points;
-            node.UV = uv;
+            return false;
+        }
+
+        bool created = false;
+        if (node is null)
+        {
+            node = new Polygon2D { Name = $"DrunkQuad{view}", Texture = _texture, Material = _material };
+            target.AddChild(node);
+            _nodes[view] = node;
+            created = true;
+        }
+
+        if (created || _lastViewportSize[view] != size)
+        {
+            Engine_ModernDrunkMath.BuildFullscreenQuad(size, _texture!.GetSize(), _points[view], _uvs[view]);
+            node.Polygon = _points[view];
+            node.UV = _uvs[view];
+            _lastViewportSize[view] = size;
+        }
+
+        if (!node.Visible)
+        {
             node.Visible = true;
-            ++drawn;
         }
-        return drawn;
+        return true;
     }
 
     private static bool Ensure()

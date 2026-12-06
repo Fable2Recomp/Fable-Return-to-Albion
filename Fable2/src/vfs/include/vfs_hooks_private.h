@@ -123,43 +123,28 @@ inline void NoteRefiiStreamOpened(std::string_view api,
   } while (false)
 
 namespace refii::vfs {
-// Bink video frame capture — defined in src/core/bink_frame_state.cpp, which links into
-// librefii_vfs. These two hooks compile into the payload instead, so they cross to it
-// through the C entries in core/payload_bridge.h rather than by C++ symbol.
-inline void NoteBinkMovieOpen(uint32_t player, uint8_t* base_for_open = nullptr) {
-  refii_bridge_note_bink_movie_open(player, base_for_open);
-}
-
 /// The guest is closing this BINK object. Its caller frees the player immediately afterwards,
-/// so the host must stop reading through it — see the note in `refii_bridge_note_bink_movie_closed`.
+/// so the host must stop reading through it — see `refii_bridge_movie_closed`.
 inline void NoteBinkMovieClosed(uint32_t player) {
-  refii_bridge_note_bink_movie_closed(player);
+  refii_bridge_movie_closed(player);
 }
 
 /// The guest stated this player's destination rect (`sub_82A41E30`), in back-buffer pixels.
 inline void NoteBinkMovieRect(uint32_t player, int32_t left, int32_t top, int32_t right,
                               int32_t bottom) {
-  refii_bridge_note_bink_movie_rect(player, left, top, right, bottom);
+  refii_bridge_movie_rect(player, left, top, right, bottom);
 }
-uint32_t BinkFrameBuffersGuestAddress();
 
 /// The movie the guest last handed to BinkOpen. The argument is EITHER a pointer to the
 /// already-loaded .bik in guest memory OR a pointer to its path — the title opens the
 /// startup logos from a preloaded buffer and later movies by name.
 inline void NoteBinkVideoRequested(uint8_t* base, uint32_t data_guest) {
-  refii_bridge_note_bink_video_requested(base, data_guest);
-}
-
-/// The sound the guest states for the movie it is about to open: the opener's `sound`
-/// argument and the track ids of its `BinkSetSoundTrack`. Call BEFORE NoteBinkVideoRequested,
-/// so the request the host sees already carries its sound.
-inline void NoteBinkSound(uint8_t* base, uint32_t player, uint32_t sound) {
-  refii_bridge_note_bink_sound(base, player, sound);
+  refii_bridge_movie_requested(base, data_guest);
 }
 
 /// The guest stated a track's volume (`sub_82A41D88`), linear 0..1.
 inline void NoteBinkVolume(uint32_t player, uint32_t track_id, float volume) {
-  refii_bridge_note_bink_volume(player, track_id, volume);
+  refii_bridge_movie_volume(player, track_id, volume);
 }
 
 /// The sound stated for the last requested movie: whether it is audible, its track ids and
@@ -302,21 +287,22 @@ void ForgetSpellFxEntity(uint32_t entity);
 
 /// One effect's stated world position: all four lanes of the setter's vector register.
 inline void NoteFxPosition(uint32_t instance, const float* lanes) {
-  refii_bridge_note_fx_position(instance, lanes);
+  refii_bridge_fx_position(instance, lanes);
 }
 
 /// Its stated orientation: the quaternion's four register halves, high word first.
 inline void NoteFxOrientation(uint32_t instance, const uint32_t* lanes) {
-  refii_bridge_note_fx_orientation(instance, lanes);
+  float f_lanes[4]{};
+  if (lanes != nullptr) {
+    std::memcpy(f_lanes, lanes, sizeof(f_lanes));
+  }
+  refii_bridge_fx_orientation(instance, f_lanes);
 }
 
 /// The colour stated for one renderable component, packed big-endian with R in the top byte.
 inline void NoteHighlightColour(uint32_t component, uint32_t rgba) {
   refii_bridge_note_highlight_colour(component, rgba);
 }
-
-/// An entity became or stopped being a target. Counted only.
-inline void NoteHighlightTarget() { refii_bridge_note_highlight_target(); }
 
 /// One renderable's appearance as the guest just stated it; `words` per core/payload_bridge.h.
 inline void NoteAppearance(uint32_t component, const uint32_t* words) {
@@ -335,40 +321,40 @@ bool IsModStatedHit(uint32_t hit);
 /// One part's morph targets as the guest just stated them; `pairs` per core/payload_bridge.h.
 inline void NotePartMorph(uint32_t entity, uint32_t base_model, const uint32_t* pairs,
                           uint32_t count) {
-  refii_bridge_note_part_morph(entity, base_model, pairs, count);
+  refii_bridge_part_morph_stated(entity, base_model, pairs, count);
 }
 
-/// A decal as the guest stated it, kDecalWords words (core/payload_bridge.h).
+/// A decal as the guest stated it, REFII_WORLD_DECAL_WORDS words (core/payload_bridge.h).
 constexpr uint32_t kDecalWordCount = kDecalWords;
-inline void NoteDecal(const uint32_t* words) { refii_bridge_note_decal(words); }
-inline void ClearDecals() { refii_bridge_clear_decals(); }
-inline void DropDecalsOf(uint32_t twin) { refii_bridge_drop_decals_of(twin); }
+inline void NoteDecal(const uint32_t* words) { refii_bridge_world_decal_stated(words); }
+inline void ClearDecals() { refii_bridge_world_decals_cleared(); }
+inline void DropDecalsOf(uint32_t twin) { refii_bridge_world_decals_dropped(twin); }
 inline void NoteFxMesh(uint32_t descriptor) { refii_bridge_note_fx_mesh(descriptor); }
 inline void DropFxMesh(uint32_t descriptor) { refii_bridge_drop_fx_mesh(descriptor); }
 inline uint32_t FxMeshes(uint32_t* out, uint32_t capacity) { return refii_bridge_fx_meshes(out, capacity); }
+inline uint32_t FxMeshCount() { return refii_bridge_fx_mesh_count(); }
 inline void NoteTwinAlpha(uint32_t handle, uint32_t alpha_bits) { refii_bridge_note_twin_alpha(handle, alpha_bits); }
 inline void NoteTwinTint(uint32_t handle, const uint32_t* tint) { refii_bridge_note_twin_tint(handle, tint); }
 inline void ForgetTwin(uint32_t handle) { refii_bridge_forget_twin(handle); }
 
 /// The entity's texture composites are about to be restated.
-inline void BeginTextureLayers(uint32_t entity) { refii_bridge_begin_texture_layers(entity); }
-inline void EndTextureLayers(uint32_t entity) { refii_bridge_end_texture_layers(entity); }
+inline void BeginTextureLayers(uint32_t entity) { refii_bridge_texture_layers_begin(entity); }
+inline void EndTextureLayers(uint32_t entity) { refii_bridge_texture_layers_end(entity); }
 /// The entity left the world: its texture layers and part morphs go with it.
 inline void ForgetEntityLooks(uint32_t entity) {
-  refii_bridge_forget_texture_layers(entity);
-  refii_bridge_forget_part_morphs(entity);
+  refii_bridge_appearance_forget(entity);
 }
 
 /// One original texture's layers as the guest just stated them; per core/payload_bridge.h.
 inline void NoteTextureLayers(uint32_t entity, uint32_t original, uint32_t kind,
                               const uint32_t* layers, uint32_t count) {
-  refii_bridge_note_texture_layers(entity, original, kind, layers, count);
+  refii_bridge_texture_layers_stated(entity, original, kind, layers, count);
 }
 inline void GuestTickPumpNoteRan() { refii_bridge_guest_tick_pump_note_ran(); }
 
 /// Records a debug-call/debug-lua outcome where the host's RefiiHostGetDebugCallResult reads it.
 inline void NoteDebugCallResult(uint32_t addr, uint64_t r3, const std::string& note) {
-  refii_bridge_guest_tick_pump_note_result(addr, r3, note.c_str(), note.size());
+  refii_bridge_note_debug_call_result(addr, r3, note.c_str(), note.size());
 }
 
 /// Takes the whole queue aside and answers how many actions came with it.
@@ -443,5 +429,9 @@ bool SeedPlayerTwoOpinion(PPCContext& ctx, uint8_t* base, uint32_t component, co
 
 /// Steps refii_mod_lua_generation: the game's Lua state was rebuilt or loaded from a save.
 void BumpLuaGeneration();
+
+/// P4.2 coherent guest-thread entity delta & attachment snapshot step publisher.
+/// Defined in hooks/boot_lifecycle.cpp; called from HF update and TickDelegate FE/pause fallback.
+void PublishEntityStep(uint8_t* base, bool from_hf);
 }  // namespace refii::vfs
 

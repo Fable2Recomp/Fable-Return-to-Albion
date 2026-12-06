@@ -1,19 +1,18 @@
-// refii — each renderable's stated APPEARANCE, as SHARED STATE.
+// refii — each renderable's stated APPEARANCE, as SHARED STATE (P4.3 per-slot seqlocked).
 //
 // In librefii_vfs, not the PPC hook set, for the reason target_highlight_state.cpp gives: the
 // PAYLOAD writes (Fable2/src/vfs/src/hooks/entity_appearance.cpp, on the guest's thread) and the HOST reads
-// (the entity walk in the host bridge, on Godot's).
+// (the guest-step / host entity queries).
 //
 // One entry per CECGraphicAppearance (component 3) whose appearance was ever stated away from
 // the constructor's: alpha +112, camera alpha +116, scale +108, tint +80..95, saturation mask
-// +196, drawable +197, the definition's DisableAlphaDepthWrites +192. A component with no entry
-// draws as constructed, so the table holds the faded, hidden, tinted, rescaled and
-// depth-write-disabled few rather than every renderable in the region.
+// +196, drawable +197, the definition's DisableAlphaDepthWrites +192.
 
 #include <atomic>
 #include <cstdint>
 
 #include "core/payload_bridge_fable2.h"
+#include "core/seqlock_table.h"
 
 namespace refii::vfs {
 void ForgetStatedHighlight(uint32_t component);
@@ -24,6 +23,7 @@ constexpr uint32_t kEmpty = 0u;
 constexpr uint32_t kGone = 1u;  // a destroyed component; probes continue past it
 
 struct StatedAppearance {
+  std::atomic<uint32_t> seq{0u};
   std::atomic<uint32_t> component{kEmpty};
   std::atomic<uint32_t> words[kAppearanceWords] = {};
 };
@@ -34,13 +34,12 @@ constexpr uint32_t kProbes = 32u;
 
 StatedAppearance g_appearances[kSlots];
 
-/// A bit per first-probe slot ever claimed, so the entity walk's usual answer (no entry: nearly
-/// every renderable, every guest frame) costs one read of this and not a miss in the table.
+/// A bit per first-probe slot ever claimed, so an unknown renderable's lookup costs one read of this
+/// rather than probing 32 cache lines.
 std::atomic<uint64_t> g_probed[kSlots / 64u] = {};
 
 uint32_t SlotFor(uint32_t component) {
-  const uint32_t h = component * 2654435761u;
-  return (h >> 12) & (kSlots - 1u);
+  return refii::core::OpenAddressSlotFor<kSlots, 12u>(component);
 }
 
 StatedAppearance* Find(uint32_t component) {
@@ -64,30 +63,6 @@ StatedAppearance* Find(uint32_t component) {
   return nullptr;
 }
 
-StatedAppearance* Claim(uint32_t component) {
-  if (StatedAppearance* found = Find(component); found != nullptr) {
-    return found;
-  }
-
-  const uint32_t start = SlotFor(component);
-
-  // Before any slot can hold it: a clear bit means no component starting here was ever claimed.
-  g_probed[start / 64u].fetch_or(uint64_t{1} << (start % 64u), std::memory_order_acq_rel);
-  for (uint32_t probe = 0u; probe < kProbes; ++probe) {
-    StatedAppearance& slot = g_appearances[(start + probe) & (kSlots - 1u)];
-    uint32_t held = slot.component.load(std::memory_order_relaxed);
-    if ((held == kEmpty || held == kGone) &&
-        slot.component.compare_exchange_strong(held, component, std::memory_order_acq_rel)) {
-      return &slot;
-    }
-  }
-
-  return nullptr;
-}
-
-/// The constructor's values (`sub_82571DF8`): 1.0 at +108/+112/+116 (0x82571f1c..2c), tint
-/// 1,1,1,1 at +80 (0x82571f04), +196 = 0 and +197 = 1 (0x82571f50/54), and a definition with
-/// DisableAlphaDepthWrites false (+192, vf8 `sub_825720A8`).
 bool IsConstructed(const uint32_t* words) {
   constexpr uint32_t kOne = 0x3F800000u;
   for (uint32_t i = 0u; i < kAppearanceFlags; ++i) {
@@ -97,8 +72,8 @@ bool IsConstructed(const uint32_t* words) {
   }
   return words[kAppearanceFlags] == kAppearanceDrawable;
 }
-}  // namespace
 
+}  // namespace
 
 /// Fills `out` with what the guest last stated for one renderable; false when it never stated
 /// anything but the constructor's values, which the caller then assumes.
@@ -112,39 +87,100 @@ bool StatedAppearanceFor(uint32_t component, uint32_t* out) {
     return false;
   }
 
-  for (uint32_t i = 0u; i < kAppearanceWords; ++i) {
-    out[i] = slot->words[i].load(std::memory_order_relaxed);
+  for (;;) {
+    const uint32_t s1 = slot->seq.load(std::memory_order_acquire);
+    if ((s1 & 1u) != 0u) {
+      continue;
+    }
+    if (slot->component.load(std::memory_order_relaxed) != component) {
+      return false;
+    }
+    for (uint32_t i = 0u; i < kAppearanceWords; ++i) {
+      out[i] = slot->words[i].load(std::memory_order_relaxed);
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (slot->seq.load(std::memory_order_relaxed) == s1) {
+      return true;
+    }
   }
-  return true;
 }
+
+/// Resets the stated appearance cache on the guest thread during level unload so tombstones never leak.
+void ClearStatedAppearances() {
+  for (uint32_t i = 0u; i < kSlots; ++i) {
+    StatedAppearance& slot = g_appearances[i];
+    if (slot.component.load(std::memory_order_relaxed) != kEmpty) {
+      refii::core::SeqWriteGuard guard(slot.seq);
+      for (uint32_t w = 0u; w < kAppearanceWords; ++w) {
+        slot.words[w].store(0u, std::memory_order_relaxed);
+      }
+      slot.component.store(kEmpty, std::memory_order_release);
+    }
+  }
+  for (uint32_t i = 0u; i < kSlots / 64u; ++i) {
+    g_probed[i].store(0ull, std::memory_order_release);
+  }
+}
+
 }  // namespace refii::vfs
 
-// --- The payload's side. C only; see core/payload_bridge.h. --------------------------------
-
 extern "C" {
+
 void refii_bridge_note_appearance(uint32_t component, const uint32_t* words) {
-  if (component <= refii::vfs::kGone) {
+  if (component <= refii::vfs::kGone || words == nullptr) {
     return;
   }
 
-  // Back to the constructor's look with no entry standing is the common case of a setter
-  // called with the value it already had elsewhere; nothing to hold.
-  refii::vfs::StatedAppearance* slot =
+  if (refii::vfs::StatedAppearance* existing = refii::vfs::Find(component); existing != nullptr) {
+    refii::core::SeqWriteGuard guard(existing->seq);
+    if (existing->component.load(std::memory_order_relaxed) == component) {
+      for (uint32_t i = 0u; i < kAppearanceWords; ++i) {
+        existing->words[i].store(words[i], std::memory_order_relaxed);
+      }
+      return;
+    }
+  }
 
-      refii::vfs::IsConstructed(words) ? refii::vfs::Find(component) : refii::vfs::Claim(component);
-  if (slot == nullptr) {
+  if (refii::vfs::IsConstructed(words)) {
     return;
   }
 
-  for (uint32_t i = 0u; i < kAppearanceWords; ++i) {
-    slot->words[i].store(words[i], std::memory_order_relaxed);
+  const uint32_t start = refii::vfs::SlotFor(component);
+  refii::vfs::g_probed[start / 64u].fetch_or(uint64_t{1} << (start % 64u),
+                                             std::memory_order_acq_rel);
+  for (uint32_t probe = 0u; probe < refii::vfs::kProbes; ++probe) {
+    refii::vfs::StatedAppearance& slot =
+        refii::vfs::g_appearances[(start + probe) & (refii::vfs::kSlots - 1u)];
+    const uint32_t held = slot.component.load(std::memory_order_acquire);
+    if (held == refii::vfs::kEmpty || held == refii::vfs::kGone || held == component) {
+      refii::core::SeqWriteGuard guard(slot.seq);
+      const uint32_t recheck = slot.component.load(std::memory_order_relaxed);
+      if (recheck == refii::vfs::kEmpty || recheck == refii::vfs::kGone || recheck == component) {
+        for (uint32_t i = 0u; i < kAppearanceWords; ++i) {
+          slot.words[i].store(words[i], std::memory_order_relaxed);
+        }
+        slot.component.store(component, std::memory_order_release);
+        return;
+      }
+    }
   }
 }
 
 void refii_bridge_forget_appearance(uint32_t component) {
   if (refii::vfs::StatedAppearance* slot = refii::vfs::Find(component); slot != nullptr) {
-    slot->component.store(refii::vfs::kGone, std::memory_order_release);
+    refii::core::SeqWriteGuard guard(slot->seq);
+    if (slot->component.load(std::memory_order_relaxed) == component) {
+      slot->component.store(refii::vfs::kGone, std::memory_order_release);
+    }
   }
   refii::vfs::ForgetStatedHighlight(component);
 }
+
+int32_t refii_bridge_fable2_stated_appearance_for(uint32_t component, uint32_t* out_words) {
+  if (out_words == nullptr) {
+    return 0;
+  }
+  return refii::vfs::StatedAppearanceFor(component, out_words) ? 1 : 0;
+}
+
 }  // extern "C"

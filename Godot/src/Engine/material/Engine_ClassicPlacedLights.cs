@@ -101,8 +101,21 @@ public static class Engine_ClassicPlacedLights
         }
 
         double now = Time.GetTicksUsec() / 1e6;
-        Vector3 eye = camera.GlobalPosition;
-        Godot.Collections.Array<Plane> frustum = camera.GetFrustum();
+        Plane[]? frustum0 = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(0);
+        if (frustum0 is null)
+        {
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(0, camera);
+            frustum0 = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(0);
+        }
+        Vector3 eye0 = Refii.Core.Engine_VisibilityOracle.TryGetViewEye(0, out Vector3 oracleEye0)
+            ? oracleEye0
+            : camera.GlobalPosition;
+        Plane[]? frustum1 = Refii.Core.Engine_VisibilityOracle.ViewCount > 1
+            ? Refii.Core.Engine_VisibilityOracle.GetViewPlanes(1)
+            : null;
+        Vector3 eye1 = frustum1 is not null && Refii.Core.Engine_VisibilityOracle.TryGetViewEye(1, out Vector3 oracleEye1)
+            ? oracleEye1
+            : eye0;
         _passed.Clear();
         for (int i = 0; i < _fixtures.Count; i++)
         {
@@ -113,7 +126,7 @@ public static class Engine_ClassicPlacedLights
             }
             float[] v = f.Values;
             Vector3 at = f.Node.GlobalPosition;
-            Vector3 guest = new(-at.X, at.Z, at.Y);
+            Vector3 guest = Refii.Core.Engine_GuestCoords.GodotToGuest(at);
             if (!f.Started)
             {
                 f.Seed = unchecked((uint)(long)((guest.X + guest.Y) * 1000f));
@@ -129,7 +142,9 @@ public static class Engine_ClassicPlacedLights
             bool castingSpot = v[5] == 9f && v[12] != 0f;
             float rangeScale = castingSpot ? 1f : f.Walk * v[10] + 1f;
 
-            float distance = eye.DistanceTo(at);
+            float distance = frustum1 is not null
+                ? MathF.Min(eye0.DistanceTo(at), eye1.DistanceTo(at))
+                : eye0.DistanceTo(at);
             float reach = MathF.Min(v[7], FadeCeiling);
             if (reach > 0f && distance >= reach)
             {
@@ -140,7 +155,13 @@ public static class Engine_ClassicPlacedLights
                 intensity *= Math.Clamp((reach - distance) / v[8], 0f, 1f);
             }
             float colourSq = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * v[3] * v[3];
-            if (colourSq <= 1e-4f || colourSq * intensity * intensity <= 1e-4f || !InView(frustum, at, v[4]))
+            if (colourSq <= 1e-4f || colourSq * intensity * intensity <= 1e-4f)
+            {
+                continue;
+            }
+            bool inView0 = frustum0 is not null && Refii.Core.Engine_VisibilityOracle.IsSphereInFrustum(frustum0, at, v[4]);
+            bool inView1 = frustum1 is not null && Refii.Core.Engine_VisibilityOracle.IsSphereInFrustum(frustum1, at, v[4]);
+            if ((frustum0 is not null || frustum1 is not null) && !inView0 && !inView1)
             {
                 continue;
             }
@@ -213,18 +234,6 @@ public static class Engine_ClassicPlacedLights
         seed = unchecked(seed * 0x24A1u + 0x24DFu);
         seed = (seed >> 13) | (seed << 19);
         return (float)((seed % 131072u) / 65536.0);
-    }
-
-    private static bool InView(Godot.Collections.Array<Plane> frustum, Vector3 centre, float radius)
-    {
-        foreach (Plane plane in frustum)
-        {
-            if (plane.DistanceTo(centre) > radius)
-            {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static void Collect(Node level)

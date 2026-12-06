@@ -34,7 +34,7 @@ public static class Engine_PropShadow
 
 	private static readonly ConditionalWeakTable<MultiMesh, MultiMesh> Twins = new();
 
-	private static readonly List<(MultiMeshInstance3D Batch, MultiMeshInstance3D Twin)> Pairs = new();
+	private static readonly List<(MultiMeshInstance3D Batch, MultiMeshInstance3D Twin, float LongestAxis, float BatchSpread)> Pairs = new();
 
 	private static bool _enabled = true;
 
@@ -52,7 +52,7 @@ public static class Engine_PropShadow
 			_enabled = value;
 			for (int i = Pairs.Count - 1; i >= 0; i--)
 			{
-				(MultiMeshInstance3D batch, MultiMeshInstance3D twin) = Pairs[i];
+				(MultiMeshInstance3D batch, MultiMeshInstance3D twin, _, _) = Pairs[i];
 				if (!GodotObject.IsInstanceValid(batch) || !GodotObject.IsInstanceValid(twin))
 				{
 					Pairs.RemoveAt(i);
@@ -184,20 +184,69 @@ public static class Engine_PropShadow
 			CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly,
 			GIMode = GeometryInstance3D.GIModeEnum.Disabled,
 			Layers = batch.Layers,
-			VisibilityRangeEnd = batch.VisibilityRangeEnd,
-			VisibilityRangeEndMargin = batch.VisibilityRangeEndMargin,
-			VisibilityRangeFadeMode = batch.VisibilityRangeFadeMode,
 		};
+		Vector3 itemSize = mesh.GetAabb().Size;
+		float longestAxis = System.MathF.Max(itemSize.X, System.MathF.Max(itemSize.Y, itemSize.Z));
+		float batchSpread = batch.HasMeta(Engine_PropStreamer.BatchSpreadMeta)
+			? batch.GetMeta(Engine_PropStreamer.BatchSpreadMeta).AsSingle()
+			: source.CustomAabb.Size.Length() * 0.5f;
+		ApplyTwinNativeShadowRange(batch, twin, longestAxis, batchSpread);
 		batch.AddChild(twin);
 		Refii.Entities.Engine_ShadowTwinDither.Register(twin);
 		// And the batch's dither band: the shadow fades with the copy, not at the cell's cut.
 		Engine_PropFade.Copy(batch, twin);
 
 		Twins.AddOrUpdate(source, shadow);
-		Pairs.Add((batch, twin));
+		Pairs.Add((batch, twin, longestAxis, batchSpread));
 		++Batches;
 		SurfacesMerged += merged;
 		Hand(batch, twin, toTwin: _enabled);
+	}
+
+	private static void ApplyTwinNativeShadowRange(
+		MultiMeshInstance3D batch, MultiMeshInstance3D twin, float longestAxis, float batchSpread)
+	{
+		float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
+		(float end, float margin) = Refii.Lighting.Engine_ShadowReach.ComputeNativeShadowRange(
+			batch.VisibilityRangeEnd, longestAxis, batchSpread, reachScale);
+		if (twin.VisibilityRangeEnd != end)
+		{
+			twin.VisibilityRangeEnd = end;
+		}
+
+		float appliedMargin = batch.VisibilityRangeEnd > 0f && end == batch.VisibilityRangeEnd
+			? batch.VisibilityRangeEndMargin
+			: margin;
+		if (twin.VisibilityRangeEndMargin != appliedMargin)
+		{
+			twin.VisibilityRangeEndMargin = appliedMargin;
+		}
+
+		var fadeMode = batch.VisibilityRangeEnd > 0f && end == batch.VisibilityRangeEnd
+			? batch.VisibilityRangeFadeMode
+			: GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+		if (twin.VisibilityRangeFadeMode != fadeMode)
+		{
+			twin.VisibilityRangeFadeMode = fadeMode;
+		}
+
+		Refii.Lighting.Engine_ShadowReach.MarkNativeRangeGoverned(twin.GetInstanceId());
+	}
+
+	/// <summary>Re-stamps native <c>VisibilityRangeEnd</c> on all batch shadow twins after a CVar scale change.</summary>
+	public static void RefreshNativeShadowRanges()
+	{
+		for (int i = Pairs.Count - 1; i >= 0; i--)
+		{
+			(MultiMeshInstance3D batch, MultiMeshInstance3D twin, float longestAxis, float batchSpread) = Pairs[i];
+			if (!GodotObject.IsInstanceValid(batch) || !GodotObject.IsInstanceValid(twin))
+			{
+				Pairs.RemoveAt(i);
+				continue;
+			}
+
+			ApplyTwinNativeShadowRange(batch, twin, longestAxis, batchSpread);
+		}
 	}
 
 	/// <summary>Who casts: the twin, with the batch out of the reach policy's hands, or the reverse.</summary>
@@ -212,7 +261,10 @@ public static class Engine_PropShadow
 			? GeometryInstance3D.ShadowCastingSetting.ShadowsOnly
 			: GeometryInstance3D.ShadowCastingSetting.Off;
 		twin.Visible = toTwin;
-		Refii.Lighting.Engine_ShadowReach.Adopt(toTwin ? twin : batch);
+		if (!toTwin)
+		{
+			Refii.Lighting.Engine_ShadowReach.Adopt(batch);
+		}
 	}
 
 	/// <summary>

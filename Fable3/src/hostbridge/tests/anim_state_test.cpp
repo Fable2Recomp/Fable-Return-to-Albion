@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "anim_walk.h"
+#include "entity_anim_helpers.h"
 
 // The walk names TU3's addresses (fable3_guest_build.h); this synthetic guest is TU3, so every
 // address is its own, as refiii_vfs answers before a disc payload says otherwise. The worlds run
@@ -1786,7 +1787,73 @@ int RunBuild(int32_t build) {
     return 0;
 }
 
+int CheckP2F3EntityAnimHelpers() {
+    SyntheticMemory mem;
+    const uint32_t skel = 0x82001000u;
+    const uint32_t parent_records = 0x82002000u;
+    mem.Put32(skel + 0x38u, parent_records);
+
+    // 4 bones: root (-1), child 0, bad negative (-5 -> -1), out-of-range (99 -> -1)
+    const int32_t expected_parents[4] = {-1, 0, -1, -1};
+    const int32_t raw_parents[4] = {-1, 0, -5, 99};
+    for (uint32_t b = 0u; b < 4u; ++b) {
+        mem.Put32(parent_records + b * 8u, 0x12340000u + b);
+        mem.Put32(parent_records + b * 8u + 4u, static_cast<uint32_t>(raw_parents[b]));
+    }
+    int32_t out_parents[4]{};
+    anim::ReadAndClampBoneParents(mem, skel, 4u, out_parents);
+    for (uint32_t b = 0u; b < 4u; ++b) {
+        if (out_parents[b] != expected_parents[b]) {
+            std::fprintf(stderr, "anim_state_test: ReadAndClampBoneParents mismatch at %u\n", b);
+            return 1;
+        }
+    }
+
+    // BulkScanBoneMorph equivalence on identity vs non-identity bone entries
+    const uint32_t morph_begin = 0x82004000u;
+    for (uint32_t b = 0u; b < 4u; ++b) {
+        const uint32_t at = morph_begin + b * 32u;
+        const bool is_ident = (b == 0u || b == 2u);
+        mem.PutF(at + 0u, is_ident ? 0.0f : 0.25f * static_cast<float>(b));
+        mem.PutF(at + 4u, 0.0f);
+        mem.PutF(at + 8u, is_ident ? -0.0f : 0.5f);
+        mem.PutF(at + 12u, 0.0f);
+        mem.PutF(at + 16u, is_ident ? 1.0f : 1.5f);
+        mem.PutF(at + 20u, 1.0f);
+        mem.PutF(at + 24u, 1.0f);
+        mem.PutF(at + 28u, 1.0f);
+    }
+    uint32_t morph_words[4u * 7u]{};
+    const uint32_t written = anim::BulkScanBoneMorph(mem, morph_begin, 4u, morph_words, 28u);
+    if (written != 2u || morph_words[0] != 1u || morph_words[7] != 3u) {
+        std::fprintf(stderr, "anim_state_test: BulkScanBoneMorph failed (written=%u)\n", written);
+        return 1;
+    }
+
+    // ExtractSparseNonUnitScales preserving 3e-5 helper bones and Demon Door 0.1 scales
+    uint32_t bone_words[3u * 12u]{};
+    auto set_scale = [&](uint32_t bone, float sx, float sy, float sz) {
+        std::memcpy(&bone_words[bone * 12u + 8u], &sx, 4u);
+        std::memcpy(&bone_words[bone * 12u + 9u], &sy, 4u);
+        std::memcpy(&bone_words[bone * 12u + 10u], &sz, 4u);
+    };
+    set_scale(0u, 1.0f, 1.0f, 1.0f);
+    set_scale(1u, 3e-5f, 3e-5f, 3e-5f);
+    set_scale(2u, 0.1f, 0.1f, 0.1f);
+    refii::hostcore::RefiiSparseScale sparse[3]{};
+    uint64_t scale_hash = 0u;
+    const uint32_t sparse_count = anim::ExtractSparseNonUnitScales(bone_words, 3u, sparse, 3u, &scale_hash);
+    if (sparse_count != 2u || sparse[0].guest_bone != 1u || sparse[1].guest_bone != 2u ||
+        std::fabs(sparse[0].sx - 3e-5f) > 1e-7f || std::fabs(sparse[1].sx - 0.1f) > 1e-6f) {
+        std::fprintf(stderr, "anim_state_test: ExtractSparseNonUnitScales failed (count=%u)\n", sparse_count);
+        return 1;
+    }
+
+    return 0;
+}
+
 int main() {
+    if (CheckP2F3EntityAnimHelpers() != 0) return 1;
     // TU3 first, the build this synthetic guest is; then the disc's rules over the same worlds.
     if (RunBuild(0) != 0) return 1;
     return RunBuild(1);

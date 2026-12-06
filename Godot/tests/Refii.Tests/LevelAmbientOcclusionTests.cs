@@ -456,7 +456,7 @@ public sealed class LevelAmbientOcclusionTests
 	{
 		(Vector2I lowTrace, Vector2I lowOut, int lowDirs, int lowSteps) =
 			Engine_ScreenSpaceAoEffect.ResolveQualityTier(new Vector2I(2560, 1440), 2048);
-		AssertThat(lowTrace).IsEqual(new Vector2I(2560, 1440));
+		AssertThat(lowTrace).IsEqual(new Vector2I(1280, 720));
 		AssertThat(lowOut).IsEqual(new Vector2I(2560, 1440));
 		AssertThat(lowDirs).IsEqual(2);
 		AssertThat(lowSteps).IsEqual(3);

@@ -131,7 +131,7 @@ public sealed class LeanModernTests
     [TestCase]
     public void TheHooksAreWired()
     {
-        string lights = FileText("Godot/src/Engine/Lighting/Engine_LevelLights.cs");
+        string lights = RepoSourceHelper.ReadGodotPartials("src/Engine/Lighting", "Engine_LevelLights");
         AssertThat(lights).Contains("Engine_LightingFrame.ModernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f");
         AssertThat(lights).Contains("authoredReach *= Engine_LeanModern.BakeReachLift(Engine_LightingFrame.ModernModel, ModernBaseReachScale);");
         AssertThat(lights).Contains("cutoff = Engine_LeanModern.LampFadeCutoff(cutoff, authored);");

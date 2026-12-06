@@ -180,6 +180,62 @@ public sealed class WaterMeshAndQualityTests
 	}
 
 	[TestCase]
+	public void BuildBodyChunks_SplitsWideRiverIntoCompactChunksPreservingTrianglesAndUvs()
+	{
+		const float extent = 96f;
+		const int cells = 48;
+		var mask = new byte[cells * cells];
+		for (int i = 0; i < mask.Length; i++)
+		{
+			mask[i] = 1;
+		}
+
+		var body = new WaterBody { BaseHeight = 5.0f };
+		body.Tiles.Add(new WaterTile
+		{
+			CentreX = 0f,
+			CentreZ = 0f,
+			ExtentX = extent,
+			ExtentZ = extent,
+			CellsX = cells,
+			CellsZ = cells,
+			Mask = mask,
+		});
+
+		TerrainMesh? combined = Engine_WaterMesh.BuildBody(body, fullPatches: false);
+		AssertThat(combined).IsNotNull();
+
+		System.Collections.Generic.List<TerrainMesh> chunks = Engine_WaterMesh.BuildBodyChunks(body, 24.0f);
+		AssertThat(chunks.Count).IsEqual(16); // 96x96 split into 24x24 grid = 4x4 chunks
+
+		int totalChunkTris = 0;
+		foreach (TerrainMesh chunk in chunks)
+		{
+			AssertThat(chunk.Indices.Length % 3).IsEqual(0);
+			totalChunkTris += chunk.Indices.Length / 3;
+			int vertCount = chunk.Positions.Length / 3;
+			AssertThat(chunk.Uvs.Length).IsEqual(vertCount * 2);
+
+			float minX = float.MaxValue, maxX = float.MinValue;
+			for (int v = 0; v < vertCount; v++)
+			{
+				float px = chunk.Positions[v * 3];
+				float py = chunk.Positions[(v * 3) + 1];
+				float pz = chunk.Positions[(v * 3) + 2];
+				AssertThat(Math.Abs(py - 5.0f)).IsLess(1e-5f);
+				AssertThat(Math.Abs(chunk.Uvs[v * 2] - px)).IsLess(1e-4f);
+				AssertThat(Math.Abs(chunk.Uvs[(v * 2) + 1] - pz)).IsLess(1e-4f);
+				if (px < minX) minX = px;
+				if (px > maxX) maxX = px;
+			}
+			// Merged boundary quads overhang slightly, so each 24m chunk stays bounded far below monolith 96m.
+			AssertThat(maxX - minX).IsLess(36.0f);
+		}
+
+		AssertThat(totalChunkTris).IsEqual(combined!.Indices.Length / 3);
+	}
+
+	[TestCase]
 	public void ThemeBlendInto_MatchesAllocatingBlendAndSelectsDominantNormalMap()
 	{
 		var a = new WaterTheme

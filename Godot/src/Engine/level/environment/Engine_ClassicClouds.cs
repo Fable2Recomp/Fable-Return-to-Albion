@@ -129,7 +129,7 @@ public static class Engine_ClassicClouds
         // second view's eye too, each written into its view's copy of the row.
         Engine_ClassicMist.Volume? mist = Misted() is null
             ? null
-            : Engine_ClassicMist.VolumeFor(new Aabb(new Vector3(-eye.X, eye.Z, eye.Y), Vector3.Zero));
+            : Engine_ClassicMist.VolumeFor(new Aabb(Refii.Core.Engine_GuestCoords.GodotToGuest(eye), Vector3.Zero));
         bool split = Engine_ClassicViews.Count > 1 && Engine_ClassicViews.Camera(1) is not null;
         Engine_ClassicMist.Volume? secondMist = split && Misted() is not null
             ? Engine_ClassicMist.VolumeFor(new Aabb(Engine_ClassicViews.Eye(1), Vector3.Zero))

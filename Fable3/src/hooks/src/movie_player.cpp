@@ -105,3 +105,5 @@ REX_EXTERN(rex_StartupMoviePlayer_Ctor) {
                                  startup_player + kStartupPlayerSkip);
   }
 }
+
+// rex_ExpandBink lives in src/payload/src/core/d3d_no_gpu.cpp.

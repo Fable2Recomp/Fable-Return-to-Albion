@@ -6,17 +6,23 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 
 #include "core/payload_bridge.h"
 
 namespace {
 
-std::mutex g_camera_mutex;
-std::array<float, 11> g_camera{};
-bool g_camera_stated = false;
-std::array<float, 22> g_camera_pair{};
-bool g_camera_pair_stated = false;
+// Wait-free odd/even seqlocked snapshots so Godot's render thread reads with zero mutex lock.
+std::mutex g_camera_write_mutex;
+std::atomic<uint32_t> g_camera_seq{0u};
+std::array<std::atomic<float>, 11> g_camera{};
+std::atomic<bool> g_camera_stated{false};
+
+std::mutex g_camera_pair_write_mutex;
+std::atomic<uint32_t> g_camera_pair_seq{0u};
+std::array<std::atomic<float>, 22> g_camera_pair{};
+std::atomic<bool> g_camera_pair_stated{false};
 
 std::atomic<int32_t> g_world_build_pending{0};
 
@@ -29,16 +35,19 @@ extern "C" void refii_bridge_camera_stated(const float* position, const float* u
     return;
   }
 
-  std::lock_guard<std::mutex> lock(g_camera_mutex);
+  std::lock_guard<std::mutex> lock(g_camera_write_mutex);
+  const uint32_t seq = g_camera_seq.load(std::memory_order_relaxed);
+  g_camera_seq.store(seq + 1u, std::memory_order_release);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   for (int i = 0; i < 3; ++i) {
-    g_camera[i] = position[i];
-    g_camera[3 + i] = up[i];
-    g_camera[6 + i] = forward[i];
+    g_camera[i].store(position[i], std::memory_order_relaxed);
+    g_camera[3 + i].store(up[i], std::memory_order_relaxed);
+    g_camera[6 + i].store(forward[i], std::memory_order_relaxed);
   }
-
-  g_camera[9] = horizontal_fov;
-  g_camera[10] = snap != 0 ? 1.0f : 0.0f;
-  g_camera_stated = true;
+  g_camera[9].store(horizontal_fov, std::memory_order_relaxed);
+  g_camera[10].store(snap != 0 ? 1.0f : 0.0f, std::memory_order_relaxed);
+  g_camera_stated.store(true, std::memory_order_relaxed);
+  g_camera_seq.store(seq + 2u, std::memory_order_release);
 }
 
 extern "C" int32_t refii_bridge_camera_read(float* out) {
@@ -46,16 +55,28 @@ extern "C" int32_t refii_bridge_camera_read(float* out) {
     return 0;
   }
 
-  std::lock_guard<std::mutex> lock(g_camera_mutex);
-  if (!g_camera_stated) {
-    return 0;
+  float scratch[11];
+  for (int attempt = 0; attempt < 32; ++attempt) {
+    const uint32_t s1 = g_camera_seq.load(std::memory_order_acquire);
+    if ((s1 & 1u) != 0u) {
+      continue;
+    }
+    if (!g_camera_stated.load(std::memory_order_relaxed)) {
+      if (g_camera_seq.load(std::memory_order_acquire) == s1) {
+        return 0;
+      }
+      continue;
+    }
+    for (size_t i = 0; i < 11u; ++i) {
+      scratch[i] = g_camera[i].load(std::memory_order_relaxed);
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (g_camera_seq.load(std::memory_order_relaxed) == s1) {
+      std::memcpy(out, scratch, sizeof(scratch));
+      return 1;
+    }
   }
-
-  for (size_t i = 0; i < g_camera.size(); ++i) {
-    out[i] = g_camera[i];
-  }
-
-  return 1;
+  return 0;
 }
 
 extern "C" void refii_bridge_camera_pair_stated(const float* live, const float* previous) {
@@ -63,13 +84,16 @@ extern "C" void refii_bridge_camera_pair_stated(const float* live, const float* 
     return;
   }
 
-  std::lock_guard<std::mutex> lock(g_camera_mutex);
-  for (size_t i = 0; i < 11; ++i) {
-    g_camera_pair[i] = live[i];
-    g_camera_pair[11 + i] = previous[i];
+  std::lock_guard<std::mutex> lock(g_camera_pair_write_mutex);
+  const uint32_t seq = g_camera_pair_seq.load(std::memory_order_relaxed);
+  g_camera_pair_seq.store(seq + 1u, std::memory_order_release);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  for (size_t i = 0; i < 11u; ++i) {
+    g_camera_pair[i].store(live[i], std::memory_order_relaxed);
+    g_camera_pair[11u + i].store(previous[i], std::memory_order_relaxed);
   }
-
-  g_camera_pair_stated = true;
+  g_camera_pair_stated.store(true, std::memory_order_relaxed);
+  g_camera_pair_seq.store(seq + 2u, std::memory_order_release);
 }
 
 extern "C" int32_t refii_bridge_camera_pair_read(float* out) {
@@ -77,16 +101,28 @@ extern "C" int32_t refii_bridge_camera_pair_read(float* out) {
     return 0;
   }
 
-  std::lock_guard<std::mutex> lock(g_camera_mutex);
-  if (!g_camera_pair_stated) {
-    return 0;
+  float scratch[22];
+  for (int attempt = 0; attempt < 32; ++attempt) {
+    const uint32_t s1 = g_camera_pair_seq.load(std::memory_order_acquire);
+    if ((s1 & 1u) != 0u) {
+      continue;
+    }
+    if (!g_camera_pair_stated.load(std::memory_order_relaxed)) {
+      if (g_camera_pair_seq.load(std::memory_order_acquire) == s1) {
+        return 0;
+      }
+      continue;
+    }
+    for (size_t i = 0; i < 22u; ++i) {
+      scratch[i] = g_camera_pair[i].load(std::memory_order_relaxed);
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (g_camera_pair_seq.load(std::memory_order_relaxed) == s1) {
+      std::memcpy(out, scratch, sizeof(scratch));
+      return 1;
+    }
   }
-
-  for (size_t i = 0; i < g_camera_pair.size(); ++i) {
-    out[i] = g_camera_pair[i];
-  }
-
-  return 1;
+  return 0;
 }
 
 extern "C" void refii_bridge_set_world_build_pending(int32_t pending) {

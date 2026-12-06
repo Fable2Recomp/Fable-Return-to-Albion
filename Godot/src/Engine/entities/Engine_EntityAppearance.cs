@@ -331,7 +331,11 @@ public static class Engine_EntityAppearance
 
         float opacity = Mathf.Clamp(visual.Opacity, 0f, 1f);
         node.Transparency = drawn ? TransparencyFor(opacity) : 0f;
-        node.Visible = drawn;
+        bool visible = drawn && !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId());
+        if (node.Visible != visible)
+        {
+            node.Visible = visible;
+        }
 
         // The tint's lanes in the guest's memory order are the shader's x, y, z (`sub_82573570`
         // packs its bytes 2, 1, 0, 3 into +80, +84, +88, +92, and `sub_82220CA8` stores +80..

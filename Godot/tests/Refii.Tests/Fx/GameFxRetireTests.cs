@@ -15,12 +15,11 @@ public sealed class GameFxRetireTests
     }
 
     [TestCase]
-    public void ShouldRetireOnAbsenceRespectsBufferSaturation()
+    public void PushEventBusRetiresAbsencePollingHeuristics()
     {
-        AssertThat(GameFx.ShouldRetireOnAbsence(1, activeFxSaturated: false)).IsTrue();
-        AssertThat(GameFx.ShouldRetireOnAbsence(1, activeFxSaturated: true)).IsFalse();
-        AssertThat(GameFx.ShouldRetireOnAbsence(2, activeFxSaturated: true)).IsFalse();
-        AssertThat(GameFx.ShouldRetireOnAbsence(3, activeFxSaturated: true)).IsTrue();
+        string gameFxSrc = RepoSourceHelper.ReadGodotFile("src/game/GameFx.cs");
+        AssertThat(gameFxSrc.Contains("ShouldRetireOnAbsence", System.StringComparison.Ordinal)).IsFalse();
+        AssertThat(gameFxSrc.Contains("HostBridge.DrainFxEvents", System.StringComparison.Ordinal)).IsTrue();
     }
 
     [TestCase]

@@ -1406,7 +1406,7 @@ public partial class SettingsPanel : VBoxContainer
 		{
 			RefreshPresetHero();
 		}
-		if (definition.Name is "lighting_model" or "materials_modernized" or "modern_tone_curve")
+		if (definition.Name is "lighting_model" or "modern_tone_curve")
 		{
 			RefreshLook();
 		}

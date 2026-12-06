@@ -16,8 +16,9 @@
 #include <unordered_set>
 #include <vector>
 
-#include "appearance_sublist.h"
+#include "core/appearance_sublist.h"
 #include "entity_walk.h"
+#include "core/stated_static_world.h"
 
 // The walk names TU3's addresses (fable3_guest_build.h); this synthetic guest is TU3, so every
 // address is its own, as refiii_vfs answers before a disc payload says otherwise.
@@ -461,6 +462,12 @@ uint32_t WalkEntities(uint32_t em, uint32_t* out, uint32_t max_entities, NoteUnk
         appearance[7] = GuestByteAt(renderable + 0xE5u) != 0u && GuestWordAt(renderable + 0x120u) == 0u
                             ? kAppearanceDrawable
                             : 0u;
+        if (GuestByteAt(renderable + 0xE4u) != 0u) {
+            appearance[7] |= walk::kAppearanceSaturationMask;
+        }
+        if (GuestByteAt(renderable + 0xE0u) != 0u) {
+            appearance[7] |= walk::kAppearanceNoAlphaDepthWrites;
+        }
         const uint32_t creature = Component(entity, 24u);
         if (creature != 0u && GuestByteAt(creature + 0x18u) == 0u) {
             appearance[7] |= refii::hostcore::kAppearanceDeadCreature;
@@ -795,6 +802,68 @@ void CheckAttachments(uint32_t seed, World& world) {
     }
 }
 
+/// Single-pass entity + attachment walk matches separate reference entity and attachment walks,
+/// including under small caps (`max = 3u`, `max_entities = 0u`) and with P4A filtering.
+void CheckCombinedWalk(uint32_t seed, World& world) {
+    const SyntheticMemory& m = world.memory;
+    reference::g = &m;
+    using Visit = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, std::string, bool, std::vector<uint32_t>>;
+    constexpr uint32_t kMax = 512u;
+    std::vector<uint32_t> expected(kMax * walk::kEntityStride, 0xA5A5A5A5u);
+    std::vector<uint32_t> actual(kMax * walk::kEntityStride, 0xA5A5A5A5u);
+
+    for (uint32_t max_entities : {kMax, 3u, 0u}) {
+        const uint32_t max_att = max_entities == 3u ? 2u : 256u;
+        std::vector<uint32_t> expected_unknown, actual_unknown;
+        std::vector<Visit> expected_att, actual_att;
+
+        const uint32_t want_entities = max_entities == 0u ? 0u : reference::WalkEntities(
+            world.em, expected.data(), max_entities, [&](uint32_t v) { expected_unknown.push_back(v); });
+        const uint32_t want_att = reference::ForEachAttachment(
+            world.em, max_att, [&](uint32_t p, uint32_t r, uint32_t c, uint32_t at) {
+                char name[64];
+                const bool ok = reference::ReadRep(r + 8u, name, sizeof(name), false);
+                char whole[24];
+                const bool fits = reference::ReadRep(r + 8u, whole, sizeof(whole), true);
+                std::vector<uint32_t> grip(16);
+                for (uint32_t i = 0; i < 16u; ++i) grip[i] = reference::GuestWordAt(r + 0x50u + 4u * i);
+                expected_att.emplace_back(p, r, c, at, std::string(name, sizeof(name)) + std::string(whole, sizeof(whole)),
+                                          ok && fits, grip);
+            });
+
+        uint32_t got_att = 0u;
+        const uint32_t got_entities = walk::WalkEntities(
+            m, world.em, max_entities == 0u ? nullptr : actual.data(), max_entities,
+            [&](uint32_t v) { actual_unknown.push_back(v); },
+            walk::DefaultStaticFilter{}, &got_att, max_att,
+            [&](uint32_t p, uint32_t r, uint32_t c, uint32_t at) {
+                char name[64];
+                const bool ok = walk::ReadRep(m, r + 8u, name, sizeof(name), false);
+                char whole[24];
+                const bool fits = walk::ReadRep(m, r + 8u, whole, sizeof(whole), true);
+                std::vector<uint32_t> grip(16);
+                refii::hostcore::ReadGuestWords(m, r + 0x50u, grip.data(), 16u);
+                actual_att.emplace_back(p, r, c, at, std::string(name, sizeof(name)) + std::string(whole, sizeof(whole)),
+                                        ok && fits, grip);
+            });
+
+        if (want_entities != got_entities || want_att != got_att) {
+            Fail(seed, "combined walk count mismatch");
+            return;
+        }
+        for (uint32_t i = 0; i < want_entities * walk::kEntityStride; ++i) {
+            if (expected[i] != actual[i]) {
+                Fail(seed, "combined walk entity word differs");
+                return;
+            }
+        }
+        if (expected_unknown != actual_unknown || expected_att != actual_att) {
+            Fail(seed, "combined walk attachments or unknown vtables differ");
+            return;
+        }
+    }
+}
+
 /// The pose and rest-pose copies: a block of words against the words one at a time.
 void CheckWords(uint32_t seed, World& world) {
     const SyntheticMemory& m = world.memory;
@@ -896,9 +965,85 @@ void CheckDeadCreatureFlag() {
 
     m.Put8(kCreature + 0x18u, 0u);
     if (!IsDeadCreature(m, kCreature)) {
-        Fail(0u, "dead creature (alive==0) must be flagged dead");
+        Fail(0u, "dead creature (alive==0) must not be missed");
         return;
     }
+}
+
+/// P4A StaticWorldState: stationary records skip the entity feed, appearance deltas emit
+/// StaticAppearanceChanged, and movement promotes to EntityBecameDynamic on the next walk.
+void CheckStaticWorldState() {
+    refii_bridge_static_world_clear();
+    const uint32_t owned[1] = {0xCAFE0001u};
+    refii_bridge_static_world_set_owned_records(owned, 1u);
+
+    auto fbits = [](float v) {
+        uint32_t b;
+        std::memcpy(&b, &v, sizeof(b));
+        return b;
+    };
+    const uint32_t pos0[3] = {fbits(10.0f), fbits(20.0f), fbits(5.0f)};
+    const uint32_t pos1[3] = {fbits(11.5f), fbits(20.0f), fbits(5.0f)};
+    const uint32_t ori[4] = {fbits(0.0f), fbits(0.0f), fbits(0.0f), fbits(1.0f)};
+
+    if (refii_bridge_static_world_try_consume_stationary(
+            0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos0, ori,
+            0, 0x000000FFu, fbits(1.0f), fbits(1.0f), fbits(1.0f), 0xFFFFFFFFu, 1u, 7u, 7u) == 0) {
+        Fail(0u, "first stationary `.save` observation must be consumed by VFS");
+        return;
+    }
+
+    // Highlight change stays stationary (skipped) and emits StaticAppearanceChanged.
+    if (refii_bridge_static_world_try_consume_stationary(
+            0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos0, ori,
+            0, 0xFF0000FFu, fbits(1.0f), fbits(1.0f), fbits(1.0f), 0xFFFFFFFFu, 1u, 7u, 7u) == 0) {
+        Fail(0u, "highlight change on stationary record must remain skipped");
+        return;
+    }
+
+    // Movement beyond epsilon promotes immediately and stops skipping.
+    if (refii_bridge_static_world_try_consume_stationary(
+            0xCAFE0001u, 0x1122334455667788ull, 0x42001000u, pos1, ori,
+            0, 0xFF0000FFu, fbits(1.0f), fbits(1.0f), fbits(1.0f), 0xFFFFFFFFu, 1u, 7u, 7u) != 0) {
+        Fail(0u, "moved entity must promote to dynamic and return to entity feed");
+        return;
+    }
+
+    // Layer and dead-entity deltas (both learned 64-bit UID and 0:record_hash convention)
+    const uint32_t layer0[1] = {0xABCD0001u};
+    refii_bridge_static_world_sync_deactivated_layers(layer0, 1u);
+    refii_bridge_static_world_sync_deactivated_layers(nullptr, 0u);
+    const uint64_t dead0[2] = {0x1122334455667788ull, 0x00000000DEADBEEFull};
+    refii_bridge_static_world_sync_dead_entities(dead0, 2u);
+    refii_bridge_static_world_sync_dead_entities(nullptr, 0u);
+
+    RefiiStaticWorldEvent events[16]{};
+    const uint32_t n = refii_bridge_static_world_drain(events, 16u);
+    if (n != 9u ||
+        events[0].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_ZONE_RESOLVED) ||
+        events[0].record_hash != 0xCAFE0001u || events[0].param0 != 7u ||
+        events[1].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_APPEARANCE) ||
+        events[1].record_hash != 0xCAFE0001u ||
+        events[1].param0 != 0xFF0000FFu ||
+        events[1].param1 != fbits(1.0f) ||
+        events[1].param2 != fbits(1.0f) ||
+        events[2].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_BECAME_DYNAMIC) ||
+        events[2].record_hash != 0xCAFE0001u ||
+        events[3].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_LAYER_STATE) ||
+        events[3].flags != 0u || events[3].param0 != 0xABCD0001u ||
+        events[4].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_LAYER_STATE) ||
+        events[4].flags != 1u || events[4].param0 != 0xABCD0001u ||
+        events[5].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[5].flags != 1u || events[5].record_hash != 0xCAFE0001u ||
+        events[6].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[6].flags != 1u || events[6].record_hash != 0xDEADBEEFu ||
+        events[7].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[7].flags != 0u ||
+        events[8].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_DEAD_ENTITY) ||
+        events[8].flags != 0u) {
+        Fail(0u, "StaticWorldState sparse event sequence mismatch");
+    }
+    refii_bridge_static_world_clear();
 }
 
 }  // namespace
@@ -906,6 +1051,7 @@ void CheckDeadCreatureFlag() {
 int main() {
     CheckAppearanceSublist();
     CheckDeadCreatureFlag();
+    CheckStaticWorldState();
     uint32_t walked = 0u;
     for (uint32_t seed = 1u; seed <= 400u; ++seed) {
         World world(seed);
@@ -915,6 +1061,7 @@ int main() {
         }
         CheckWalk(seed, world);
         CheckAttachments(seed, world);
+        CheckCombinedWalk(seed, world);
         CheckWords(seed, world);
         walked += 1u + seed % 160u;
     }

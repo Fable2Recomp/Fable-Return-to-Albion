@@ -34,6 +34,9 @@ public sealed class Engine_MorphLookSync
     /// <summary>The player the slot is bound to now, 0 for none.</summary>
     public int Player => _player;
 
+    /// <summary>True when a local Push is awaiting guest confirmation or PendingSeconds timeout.</summary>
+    public bool HasPendingPush => !double.IsNegativeInfinity(_statedAt);
+
     /// <param name="player">The slot's guest player (1 or 2), 0 while it has none.</param>
     /// <param name="local">The slot's look: its settings, or the Mirror's preview over them.</param>
     /// <param name="stored">The player's look in the store, null while it holds none.</param>
@@ -65,7 +68,11 @@ public sealed class Engine_MorphLookSync
             return Step.Push;
         }
 
-        if (Engine_CharacterMorphs.SameLook(stored, _store)) return Step.None;
+        if (Engine_CharacterMorphs.SameLook(stored, _store))
+        {
+            _statedAt = double.NegativeInfinity;
+            return Step.None;
+        }
         if (now - _statedAt < PendingSeconds) return Step.None;
         return Adopt(local, stored, out values);
     }
@@ -74,6 +81,7 @@ public sealed class Engine_MorphLookSync
     private Step Adopt(IReadOnlyDictionary<string, float> local, IReadOnlyDictionary<string, float>? stored,
         out IReadOnlyDictionary<string, float> values)
     {
+        _statedAt = double.NegativeInfinity;
         _store = stored is null ? null : new Dictionary<string, float>(stored);
         var look = new Dictionary<string, float>(stored ?? local);
         if (stored is null) look[Engine_CharacterMorphs.StoreAutomaticKey] = 1;

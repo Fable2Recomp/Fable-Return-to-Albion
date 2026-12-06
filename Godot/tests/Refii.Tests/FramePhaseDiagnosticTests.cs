@@ -15,7 +15,7 @@ public sealed class FramePhaseDiagnosticTests
 {
     /// <summary>Reads the endpoint's checked-out source without requiring a native node instance.</summary>
     private static string Source([CallerFilePath] string source="") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!,"../../src/game/GameDebugServer.cs")));
+        RepoSourceHelper.ReadGodotPartials("src/game", "GameDebugServer");
     /// <summary>A scope can publish, serialize and be sampled again without mutating an earlier report.</summary>
     [TestCase]
     public void PublishReadAndDetachedSnapshotLifecycle()

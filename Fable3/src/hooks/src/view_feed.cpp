@@ -27,6 +27,8 @@
 #include <rex/ppc.h>
 
 #include "core/payload_bridge.h"
+#include "entity_step_publisher.h"
+#include "../../vfs/include/core/fable3_entity_walk.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_View_SetRenderCamera);
@@ -40,6 +42,34 @@ const refii::guest::Addr kPresentedGame{0x83597030u};
 
 /// The presented view's last stated horizontal FOV at 4:3, radians (block +0x30); 0 before the first.
 std::atomic<float> g_stated_fov{0.0f};
+const refii::guest::Addr kRenderLoddingByte{0x832DF54Du};
+
+uint32_t ResolveHeroDog(const refii::hostcore::GuestMemoryView& memory, uint32_t em, uint32_t slot) {
+  if (!refii::fable3::walk::Plausible(em)) {
+    return 0u;
+  }
+  const uint32_t hero = refii::fable3::walk::HeroAtSlot(memory, em, slot);
+  if (!refii::fable3::walk::Plausible(hero) || (memory.Byte(hero + 0x94u) & 0x40u) == 0u) {
+    return 0u;
+  }
+  constexpr uint32_t kDogRecords[] = {0xB8u, 0xC0u};
+  for (const uint32_t at : kDogRecords) {
+    const uint32_t record = memory.Word(em + at);
+    if (!refii::fable3::walk::Plausible(record)) {
+      continue;
+    }
+    const uint32_t owner_holder = memory.Word(record + 0xCu);
+    if (!refii::fable3::walk::Plausible(owner_holder) || memory.Word(owner_holder) != hero) {
+      continue;
+    }
+    const uint32_t dog_holder = memory.Word(record + 4u);
+    const uint32_t dog = refii::fable3::walk::Plausible(dog_holder) ? memory.Word(dog_holder) : 0u;
+    if (refii::fable3::walk::Plausible(dog) && (memory.Byte(dog + 0x94u) & 0x40u) != 0u) {
+      return dog;
+    }
+  }
+  return 0u;
+}
 
 uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
   uint32_t value = 0;
@@ -129,11 +159,39 @@ REX_EXTERN(rex_Camera_Blend) {
 // the step's time (lhGameLoop_Tick's gameloop+0xC0, QPC seconds; `fmr f31,f1` at 0x82255D0C), the
 // stamp it gives the render queue's batch (sub_82195F88(dword_835A0270, f31) at 0x82255D28): kept
 // with the frame, it turns a render-side time back into a guest frame (cloth_hooks.cpp).
+namespace refii::fable3 {
+
+void PublishEntityStep(uint8_t* base, bool from_hf) {
+  if (base == nullptr) {
+    return;
+  }
+
+  static std::atomic<uint64_t> s_sim_tick{0ull};
+  const uint64_t sim_tick = s_sim_tick.fetch_add(1ull, std::memory_order_relaxed) + 1ull;
+  const uint32_t guest_frame =
+      from_hf ? (refii_bridge_guest_frame() + 1u) : refii_bridge_guest_frame();
+
+  const refii::hostcore::GuestMemoryView memory{base};
+  if (refii_bridge_is_classic_renderer() == 0) {
+    base[static_cast<uint32_t>(kRenderLoddingByte)] = 0u;
+  }
+  const uint32_t em = refii::fable3::walk::EntityManager(memory);
+  const uint32_t dog_p1 = ResolveHeroDog(memory, em, 0x80u);
+  const uint32_t dog_p2 = ResolveHeroDog(memory, em, 0x88u);
+
+  refii::fable3::walk::PublishGuestStep(memory, sim_tick, guest_frame,
+                                        /*enable_partition=*/true, dog_p1, dog_p2);
+  if (from_hf) {
+    refii_bridge_entities_mark_hf_published();
+  }
+}
+
+}  // namespace refii::fable3
+
 REX_EXTERN(rex_GameLoop_HighFrequencyUpdate) {
-  const double step_time = ctx.f1.f64;
   __imp__rex_GameLoop_HighFrequencyUpdate(ctx, base);
+  refii::fable3::PublishEntityStep(base, /*from_hf=*/true);
   refii_bridge_note_guest_frame();
-  refii_bridge_note_guest_step_time(step_time);
 }
 
 REX_EXTERN(rex_Engine_IsPreLoading) {

@@ -27,6 +27,7 @@
 #include <cstring>
 
 #include "core/payload_bridge.h"
+#include "guest_span.h"
 #include "host_abi.h"
 #include "host_core.h"
 #include "presented_world.h"
@@ -71,9 +72,6 @@ float FadeLeft(const uint32_t* row) {
     const float elapsed = static_cast<float>(refii_bridge_guest_frame() - row[15]);
     return std::fmax(0.0f, (frames - elapsed) / frames);
 }
-constexpr uint32_t kStatedFxWords = 10u;
-constexpr uint32_t kDecalWords = REFII_WORLD_DECAL_WORDS;
-constexpr uint32_t kDecalRowWords = kDecalWords + 12u;
 constexpr uint32_t kTwinMatrix = 336u;
 /// The twin table: a std::vector of twin pointers indexed by render object id (begin, end).
 const refii::guest::Addr kTwinTable{0x835A0080u};
@@ -171,37 +169,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostWorldIsActive(void) {
     return Word(base, manager + 40u) != 0u ? 1u : 0u;
 }
 
-/// The transforms the particle wrappers were called with, Fable 2's ten words a row: the handle
-/// (the identity the game keys the effect on), the statement sequence, the four position lanes,
-/// the four orientation lanes. Rows with no stated position are left out.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetStatedFx(uint32_t* out_words, uint32_t word_capacity) {
-    if (out_words == nullptr || word_capacity < kStatedFxWords) {
-        return 0u;
-    }
-
-    static thread_local uint32_t stated[kMaxEffects * REFII_STATED_FX_WORDS];
-    const uint32_t rows = refii_bridge_fx_rows(stated, kMaxEffects * REFII_STATED_FX_WORDS);
-    const uint32_t room = word_capacity / kStatedFxWords;
-    uint32_t written = 0u;
-    for (uint32_t i = 0u; i < rows && written < room; ++i) {
-        const uint32_t* row = stated + i * REFII_STATED_FX_WORDS;
-        if ((row[3] & REFII_STATED_FX_PLACED) == 0u) {
-            continue;
-        }
-
-        uint32_t* out = out_words + written * kStatedFxWords;
-        out[0] = row[0];
-        out[1] = row[2];
-        std::memcpy(out + 2, row + 4, 8u * sizeof(uint32_t));
-        ++written;
-    }
-
-    return written;
-}
-
-/// Statements the hooks have seen since boot; 0 means none has run yet.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetStatedFxCount(void) { return refii_bridge_fx_statement_count(); }
-
 /// The live effects, Fable 2's 27 words a row, TWO rows an effect — Fable 2's shape, where a
 /// synthetic root carries the placement and the effect's nodes carry what is drawn:
 ///   the ROOT row: [1] FNV-1 of "$$reserved_root_name$$" (the type Fable 2's guest gives a
@@ -293,45 +260,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
     return written;
 }
 
-/// The last point list an effect's spline setter stated (world_hooks.cpp: the two ends, or a
-/// whole list), x y z in guest world space each; returns the points written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFxSpline(uint32_t handle, float* out, uint32_t max_points) {
-    return refii_bridge_fx_spline_read(handle, out, max_points);
-}
-
-/// Fable 2 direct Mode 3 double-trail ring reader; Fable 3 does not expose raw particle rings.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFxDoubleTrailRing(
-    uint32_t /*instance_or_handle*/, float* /*out*/, uint32_t /*max_points*/) {
-    return 0u;
-}
-
-/// The decals the guest handed its renderer (world_hooks.cpp's take of sub_82C73BF8), oldest
-/// first, Fable 2's 27 words: [0..14] serial, owner twin, texture name hash, position, direction,
-/// half sizes, life, flag; [15..26] the owner twin's world matrix, the three float4 rows at
-/// twin+336, zeros without an owner. `out_serial` moves whenever the set changed.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDecals(uint32_t* out, uint32_t capacity, uint32_t* out_serial) {
-    uint32_t stated[50u * kDecalWords];
-    const uint32_t count = refii_bridge_world_decals_read(stated, 50u * kDecalWords, out_serial);
-    if (out == nullptr) {
-        return 0u;
-    }
-
-    const uint8_t* base = GuestBase();
-    uint32_t written = 0u;
-    for (uint32_t i = 0u; i < count && (written + 1u) * kDecalRowWords <= capacity; ++i) {
-        uint32_t* row = out + written * kDecalRowWords;
-        std::memcpy(row, stated + i * kDecalWords, kDecalWords * sizeof(uint32_t));
-        const uint32_t owner = row[1];
-        for (uint32_t k = 0u; k < 12u; ++k) {
-            row[kDecalWords + k] =
-                base != nullptr && Plausible(owner) ? GuestWordAt(base, owner + kTwinMatrix + k * 4u) : 0u;
-        }
-        ++written;
-    }
-
-    return written;
-}
-
 /// The render scene's DISPLACEMENT QUADS, Fable 2's row for row: the type-29 objects the guest
 /// added (world_hooks.cpp's take of sub_82256458 with the full-screen FXT message, until their
 /// remove) — as shipped only the drunk warp. Per quad 16 floats from message 35's fields: [0..3]
@@ -370,92 +298,29 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDisplacementQuads(float* out, uint32_
     return used;
 }
 
-/// The FX MESH PARTICLES, Fable 2's row for row: per render object an effect's mesh renderer
-/// added (world_hooks.cpp's take of sub_82256458 with an off_820A3934 descriptor, until its
-/// remove), its descriptor and the twin the id names in the twin table dword_835A0080 (filled by
-/// sub_821F0E70, `stw` at 0x821F0F94, when the render side runs the add). Per mesh 24 floats:
-///   [0] descriptor (bits) [1] model hash, descriptor +128 (FNV-1 of the MeshID path,
-///   sub_831A4A68 0x831A4B2C) [2] flags, descriptor +20 (0x800 displacement) [3..14] the world
-///   rows twin+336 (3 x float4, translation in w; sub_82212F08 writes them from the twin's state,
-///   0x82212FB0) [15..18] the tint twin+256 (message 15: `stvx128 v0, r30, r10(256)` 0x8229EC48)
-///   [19] alpha, the state block's (*(twin+176)) +104 -> +108 at its +16 (message 14 writes +108,
-///   0x8229EC14; a new statement moves +108 to +104 and marks +16 stale with -1, sub_822127E8
-///   0x82212848 / 0x82212814; the renderer's sub_822055F8 stores the clamped [0, 1] factor,
-///   0x82205660..disc 0x82205D04 — read clamped here, so a stale factor holds the previous alpha)
-///   [20..22] the distance fade twin+284 (full within), +288 (slope), +292 (gone beyond; the
-///   test sub_821FAAA0 0x821FAB08) [23] twin type (+4).
-/// A descriptor no longer of that class (destroyed: sub_826242B0 replaces the vtable, 0x826242DC)
-/// or no longer naming the id (desc+4, 0x826246F4) is skipped, as is an id with no twin yet.
-/// out[0] = meshes; returns the floats written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFxMeshes(float* out, uint32_t capacity) {
-    if (out == nullptr || capacity < 1u) {
-        return 0u;
-    }
-    out[0] = 0.0f;
-    const uint8_t* base = GuestBase();
+}  // extern "C"
+
+namespace refii::fable3::bridge {
+
+uint32_t Fable3FxTwinTable(const uint8_t* base, uint32_t* out_table, uint32_t* out_end) {
     if (base == nullptr) {
         return 0u;
     }
-
-    const auto read_floats = [base](uint32_t at, float* to, uint32_t count) {
-        for (uint32_t i = 0u; i < count; ++i) {
-            const uint32_t bits = GuestWordAt(base, at + i * 4u);
-            std::memcpy(to + i, &bits, sizeof(float));
-        }
-    };
     const uint32_t table = Word(base, kTwinTable);
     const uint32_t table_end = Word(base, kTwinTable + 4u);
     if (!Plausible(table) || table_end < table) {
-        return 1u;
+        return 0u;
     }
-
-    static thread_local uint32_t pairs[kMaxFxMeshes * 2u];
-    const uint32_t stated = refii_bridge_world_fx_meshes_read(pairs, kMaxFxMeshes);
-    uint32_t used = 1u;
-    uint32_t meshes = 0u;
-    for (uint32_t i = 0u; i < stated && used + kFxMeshFloats <= capacity; ++i) {
-        const uint32_t id = pairs[i * 2u];
-        const uint32_t descriptor = pairs[i * 2u + 1u];
-        if (id >= (table_end - table) / 4u || Word(base, descriptor) != kFxMeshDescriptor ||
-            Word(base, descriptor + 4u) != id) {
-            continue;
-        }
-        const uint32_t twin = Word(base, table + id * 4u);
-        if (!Plausible(twin)) {
-            continue;
-        }
-
-        float* m = out + used;
-        std::memcpy(m + 0, &descriptor, sizeof(float));
-        const uint32_t hash = Word(base, descriptor + 128u);
-        std::memcpy(m + 1, &hash, sizeof(float));
-        m[2] = static_cast<float>(Word(base, descriptor + 20u));
-        read_floats(twin + kTwinMatrix, m + 3, 12u);
-        read_floats(twin + 256u, m + 15, 4u);
-        const uint32_t state = Word(base, twin + 176u);
-        float alpha = 1.0f;
-        if (Plausible(state)) {
-            float lanes[3];
-            read_floats(state + 104u, lanes, 2u);
-            read_floats(state + 16u, lanes + 2, 1u);
-            const float t = std::fmin(std::fmax(lanes[2], 0.0f), 1.0f);
-            alpha = lanes[0] + (lanes[1] - lanes[0]) * t;
-        }
-        m[19] = alpha;
-        read_floats(twin + 284u, m + 20, 3u);
-        m[23] = static_cast<float>(Word(base, twin + 4u));
-        used += kFxMeshFloats;
-        ++meshes;
-    }
-    out[0] = static_cast<float>(meshes);
-    return used;
+    *out_table = table;
+    *out_end = table_end;
+    return 1u;
 }
 
-/// Which heroes are drunk enough for the warp, the warp's own test (sub_82187C58: the hero's
-/// CECPlayerDrunkenness, `*(float*)(comp+12) >= *(float*)(comp+36)` at 0x82187DD0): bit 0 hero
-/// one, bit 1 hero two. The guest builds the one warp for the game view's player (the first,
-/// `sub_821FF0A8(.., 1)` 0x82187C80); on split screen each view draws it for its own hero.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDrunkPlayers(void) {
+uint32_t Fable3FxMeshDescriptorVtable() { return kFxMeshDescriptor; }
+
+/// Which heroes are drunk enough for the warp (sub_82187C58: CECPlayerDrunkenness,
+/// `*(float*)(comp+12) >= *(float*)(comp+36)` at 0x82187DD0): bit 0 hero one, bit 1 hero two.
+uint32_t PollDrunkPlayers() {
     const uint8_t* base = GuestBase();
     if (base == nullptr) {
         return 0u;
@@ -486,4 +351,4 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDrunkPlayers(void) {
     return bits;
 }
 
-}  // extern "C"
+}  // namespace refii::fable3::bridge

@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "hooks/ppc_externs.h"
+#include "core/payload_bridge.h"
 
 namespace refii::vfs {
 void NoteSpellFxInstancePlaced(uint32_t instance);  // spell_fx_owner.cpp
@@ -59,9 +60,14 @@ REX_EXTERN(rex_CParticleSystemEntityInstance_SetPositionAndVelocity) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
 
-  // All four lanes of v1 in the recompiler's register order; the host decides which is x.
-  // Recording self-disables at zero cost unless enabled via env var or queried by diagnostics.
-  refii::vfs::NoteFxPosition(ctx.r3.u32, ctx.v1.f32);
+  if (refii_bridge_is_classic_renderer() == 0 && ctx.r3.u32 != 0u) {
+    const float pos_xyz[3] = {ctx.v1.f32[3], ctx.v1.f32[2], ctx.v1.f32[1]};
+    refii_bridge_fx_ev_transform_xyz(ctx.r3.u32, pos_xyz, nullptr, REFII_FX_EVENT_FLAG_HAS_POS);
+  } else {
+    // All four lanes of v1 in the recompiler's register order; the host decides which is x.
+    // Recording self-disables at zero cost unless enabled via env var or queried by diagnostics.
+    refii::vfs::NoteFxPosition(ctx.r3.u32, ctx.v1.f32);
+  }
 
   // Placed by a spell's own update: one of that spell's effects (spell_fx_owner.cpp).
   refii::vfs::NoteSpellFxInstancePlaced(ctx.r3.u32);
@@ -83,7 +89,17 @@ REX_EXTERN(rex_CParticleSystemEntityInstance_SetOrientation) {
   const uint32_t lanes[4] = {
       static_cast<uint32_t>(ctx.r4.u64 >> 32), static_cast<uint32_t>(ctx.r4.u64),
       static_cast<uint32_t>(ctx.r5.u64 >> 32), static_cast<uint32_t>(ctx.r5.u64)};
-  refii::vfs::NoteFxOrientation(ctx.r3.u32, lanes);
+  if (refii_bridge_is_classic_renderer() == 0 && ctx.r3.u32 != 0u) {
+    float quat[4];
+    std::memcpy(quat, lanes, sizeof(quat));
+    const bool id = quat[0] == 0.0f && quat[1] == 0.0f && quat[2] == 0.0f &&
+                    (quat[3] == 1.0f || quat[3] == -1.0f);
+    refii_bridge_fx_ev_transform_xyz(
+        ctx.r3.u32, nullptr, quat,
+        REFII_FX_EVENT_FLAG_HAS_ORIENT | (id ? REFII_FX_EVENT_FLAG_IDENTITY_ROT : 0u));
+  } else {
+    refii::vfs::NoteFxOrientation(ctx.r3.u32, lanes);
+  }
 
   REFII_VFS_NATIVE_PASSTHROUGH(rex_CParticleSystemEntityInstance_SetOrientation);
 }

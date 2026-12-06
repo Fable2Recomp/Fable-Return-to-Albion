@@ -524,8 +524,7 @@ public partial class Engine_EntityHighlightLayer : Node
                 hasSkinnedTarget ||
                 currentSize != _lastRenderedSize ||
                 !_lastRenderedTransform.IsEqualApprox(main.GlobalTransform) ||
-                System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f ||
-                Refii.Core.Engine_GuestFrame.Changed;
+                System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f;
             if (dirty)
             {
                 _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
@@ -745,7 +744,14 @@ public partial class Engine_EntityHighlightLayer : Node
                 {
                     hasSkinned = true;
                 }
-                Aabb world = mesh.GlobalTransform * mesh.GetAabb();
+                Mesh meshRes = mesh.Mesh;
+                ulong meshId = meshRes.GetInstanceId();
+                if (!MeshBoundsCache.TryGetValue(meshId, out Aabb localAabb))
+                {
+                    localAabb = meshRes.GetAabb();
+                    MeshBoundsCache[meshId] = localAabb;
+                }
+                Aabb world = mesh.GlobalTransform * localAabb;
                 box = any ? box.Merge(world) : world;
                 any = true;
             }
@@ -768,4 +774,7 @@ public partial class Engine_EntityHighlightLayer : Node
 
     /// <summary>The walk's stack, kept: the layer runs on the main thread only.</summary>
     private static readonly System.Collections.Generic.Stack<Node> BoundsStack = new();
+    private static readonly System.Collections.Generic.Dictionary<ulong, Aabb> MeshBoundsCache = new();
+
+    public static void ClearRegionCaches() => MeshBoundsCache.Clear();
 }

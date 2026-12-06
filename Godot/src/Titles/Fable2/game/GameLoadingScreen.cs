@@ -260,12 +260,21 @@ public partial class GameLoadingScreen : Node
 	/// end. Sampling it on a slower schedule would show a loading screen snapping rather than
 	/// fading, and would risk missing the frame it finishes on.
 	/// </summary>
+	private uint _lastLoadingPollGuestFrame;
+
 	public void Poll()
 	{
 		if (_furniture is null)
 		{
 			return;
 		}
+
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (!IsShowing && !GameWorld.CoverHeld && guestFrame != 0u && guestFrame == _lastLoadingPollGuestFrame)
+		{
+			return;
+		}
+		_lastLoadingPollGuestFrame = guestFrame;
 
 		// THE FIRST BRIDGE READ OF THE FRAME, and it used to be an unguarded one.
 		//

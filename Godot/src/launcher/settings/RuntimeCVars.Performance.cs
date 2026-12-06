@@ -6,32 +6,6 @@ public static partial class RuntimeCVarsGodot
 {
     private static IEnumerable<RuntimeCVarDefinition> PerformanceDefinitions() =>
     [
-        new(Refii.Level.Engine_BuildingOccluders.Key, DisplayCategory, RuntimeCVarType.String, "auto",
-            "Experimental: skip drawing what the town's buildings hide, using each building's "
-            + "own solid walls as the occluder. Saves geometry in a dense town at the cost of "
-            + "some CPU on worker threads; windows and cutouts never hide anything. 'auto' turns it "
-            + "on only while a building is within occlusion_auto_metres of the camera, so places "
-            + "without buildings pay nothing. Applies the next time you start the game.",
-            "false|Off,true|On,auto|Auto",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Level.Engine_BuildingOccluders.MetresKey, DisplayCategory, RuntimeCVarType.Double, "50",
-            "With occlusion_culling = auto: culling turns on while a building's occluder is within "
-            + "this many metres of the camera and off past 1.5 times that (5 to 500). Applies the next time you start the game.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Level.Engine_BuildingOccluders.RaysKey, DisplayCategory, RuntimeCVarType.Int, "512",
-            "With occlusion culling: Godot's occlusion rays per worker thread, which sets the occlusion "
-            + "buffer's resolution (never under the window's pixels / 1024). Fewer cost less CPU each "
-            + "frame but cull less. Applies the next time you start the game.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Level.Engine_BuildingOccluders.BuildQualityKey, DisplayCategory, RuntimeCVarType.Int, "2",
-            "With occlusion culling: how carefully Godot builds the occluders' ray tree, 0 low to "
-            + "2 high. Lower builds faster on its own thread as town buildings stream in, but its "
-            + "rays run a little slower. Applies the next time you start the game.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
         new("mesh_auto_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Generate medium-detail mesh LODs automatically for models that shipped without any. "
             + "Reduces geometry load with negligible visual difference (skipped automatically on Direct3D 12). "
@@ -307,11 +281,6 @@ public static partial class RuntimeCVarsGodot
             + "one for GPUs without the game's compressed formats ahead of first use. Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new(Refii.Game.GameFxSpawns.Key, DisplayCategory, RuntimeCVarType.Int, "0",
-            "Effects: how many effects start in one game frame, spreading burst spawns over the next few frames. "
-            + "0 starts them all at once. Applies at the next loading screen.",
-            ApplyTiming: SettingApplyTiming.NextLevelLoad),
-
         new(Refii.Fx.Engine_FxDepthReads.HardAllKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Effects: every smoke, steam, dust and fire particle drawn without its soft "
             + "fade where it meets a wall or the ground, so none reads the scene's depth. Takes effect live."),
@@ -334,14 +303,6 @@ public static partial class RuntimeCVarsGodot
         new(Refii.Game.GameEntities.PoseFullRateRadiusKey, DisplayCategory, RuntimeCVarType.Double, "0",
             "People and creatures within this many metres of the camera are posed every "
             + "frame; farther ones only on the game's tick or far_rig_pose_hz. 0 keeps 55 m. Takes effect live."),
-
-        new(Refii.Game.GameEntities.RigPropsHoldKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "With entity_skip_index: doors, signs and lamps whose animation has settled skip "
-            + "idle scene updates between periodic checks. The same picture; less main-thread time. Takes effect live."),
-
-        new(Refii.Game.GameEntities.BuildingsHoldKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "With entity_skip_index: static buildings made of several models skip scene updates "
-            + "immediately in a level's first minutes too. The same picture; less main-thread time. Takes effect live."),
 
         new(Refii.Entities.Engine_CharacterLevers.LodBiasKey, DisplayCategory, RuntimeCVarType.Double, "1",
             "When people and creatures switch to their simpler versions, as a multiple of "
@@ -432,5 +393,25 @@ public static partial class RuntimeCVarsGodot
             "CPU: how often, in milliseconds, a waiting game thread looks again as a safety net (1 to 100). "
             + "Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
+
+        new("anim_facial_distance", DisplayCategory, RuntimeCVarType.Double, "15",
+            "Distance in metres from the primary camera within which Fable 2 facial rigs stream live eye/jaw "
+            + "quaternions. Beyond this distance characters freeze facial micro-expressions with zero bridge traffic. "
+            + "Live.",
+            ApplyTiming: SettingApplyTiming.Live),
+
+        new("f2_keep_animated_in_view", DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Compatibility: forces Fable 2 live visibility components always-in-view alongside the widened widescreen "
+            + "visibility cone. Default false for P2B native PoseGate evaluation. Live.",
+            OwnerTitle: Refii.Core.Engine_Title.Fable2.Folder,
+            ApplyTiming: SettingApplyTiming.Live),
+
+        new("fx_freeze_distance", DisplayCategory, RuntimeCVarType.Double, "50",
+            "Distance in metres beyond which particle effects in view freeze simulation and hide when occluded. Live.",
+            ApplyTiming: SettingApplyTiming.Live),
+
+        new("decal_fade_distance", DisplayCategory, RuntimeCVarType.Double, "64",
+            "Distance in metres where Modern world decals finish fading out. Live.",
+            ApplyTiming: SettingApplyTiming.Live),
     ];
 }

@@ -28,7 +28,7 @@ public sealed class HostUiSource : Fable2UiSource
 	public override List<Engine_UiModel.MenuRow> GetMenuRows(out ulong generation) =>
 		HostBridge.GetMenuRows(out generation);
 
-	public override uint MenuScreenId() => HostBridge.GetMenuScreenId();
+	public override uint MenuScreenId() => Fable2Bridge.GetMenuScreenId();
 
 	public override Engine_UiModel.MenuBoxState? GetMenuBox() => HostBridge.GetMenuBox();
 
@@ -41,8 +41,22 @@ public sealed class HostUiSource : Fable2UiSource
 	private static readonly (uint Offset, uint Vtable, uint Accepting)[] DialogOwners =
 		{ (0xB8u, 0x820D0934u, 6u), (0xB4u, 0x820D09C4u, 12u) };
 
+	private uint _frontEndDialogGuestFrame;
+	private FrontEndDialogState? _frontEndDialogCached;
+
 	public override FrontEndDialogState? GetFrontEndDialog()
 	{
+		if (HostBridge.IsInGame)
+		{
+			return null;
+		}
+
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (guestFrame != 0u && guestFrame == _frontEndDialogGuestFrame)
+		{
+			return _frontEndDialogCached;
+		}
+
 		// The pointer and its gate byte are read SEPARATELY. In TU1 the gate (`byte_83496AC4`)
 		// follows the pointer; without the title update it sits three bytes BEFORE it
 		// (`byte_83496925`, pointer at 0x83496928), so one two-word read is only right in TU1.
@@ -50,6 +64,8 @@ public sealed class HostUiSource : Fable2UiSource
 		uint[] gate = HostBridge.Peek(HostBridge.GuestAddress(0x83496AC4u), 1);
 		if (app.Length != 1 || gate.Length != 1 || app[0] < 0x10000u || (gate[0] >> 24) == 0u)
 		{
+			_frontEndDialogGuestFrame = guestFrame;
+			_frontEndDialogCached = null;
 			return null;
 		}
 
@@ -59,6 +75,8 @@ public sealed class HostUiSource : Fable2UiSource
 			: System.Array.Empty<uint>();
 		if (front.Length != 1 || front[0] < 0x10000u)
 		{
+			_frontEndDialogGuestFrame = guestFrame;
+			_frontEndDialogCached = null;
 			return null;
 		}
 
@@ -77,9 +95,14 @@ public sealed class HostUiSource : Fable2UiSource
 				continue;
 			}
 
-			return new FrontEndDialogState(owner[0], words[6] == accepting);
+			FrontEndDialogState found = new(owner[0], words[6] == accepting);
+			_frontEndDialogGuestFrame = guestFrame;
+			_frontEndDialogCached = found;
+			return found;
 		}
 
+		_frontEndDialogGuestFrame = guestFrame;
+		_frontEndDialogCached = null;
 		return null;
 	}
 
@@ -112,7 +135,7 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override Engine_UiModel.SpellWheelState GetSpellWheel(int player) => HostBridge.GetSpellWheel(player);
 
-	public override Engine_UiModel.SpellWheelState GetSpellBlade() => HostBridge.GetSpellBlade();
+	public override Engine_UiModel.SpellWheelState GetSpellBlade() => Fable2Bridge.GetSpellBlade();
 
 	public override Dictionary<uint, float> GetHudMeters() => HostBridge.GetHudMeters();
 
@@ -120,10 +143,10 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override Dictionary<uint, string> GetHudTexts() => HostBridge.GetHudTexts();
 
-	public override Dictionary<uint, uint> GetHudScriptTexts() => HostBridge.GetHudScriptTexts();
+	public override Dictionary<uint, uint> GetHudScriptTexts() => Fable2Bridge.GetHudScriptTexts();
 
 	public override Dictionary<uint, float> GetHudScriptMeters() =>
-		HostBridge.GetHudScriptMeters();
+		Fable2Bridge.GetHudScriptMeters();
 
 	public override bool FillHud(Dictionary<uint, float> meters,
 		Dictionary<uint, Refii.Ui.Engine_UiSource.HudPulser> pulsers, Dictionary<uint, string> texts,
@@ -132,8 +155,8 @@ public sealed class HostUiSource : Fable2UiSource
 		HostBridge.FillHudMeters(meters);
 		HostBridge.FillHudPulsers(pulsers);
 		HostBridge.FillHudTexts(texts);
-		HostBridge.FillHudScriptMeters(scriptMeters);
-		HostBridge.FillHudScriptTexts(scriptTexts);
+		Fable2Bridge.FillHudScriptMeters(scriptMeters);
+		Fable2Bridge.FillHudScriptTexts(scriptTexts);
 		return true;
 	}
 
@@ -159,7 +182,7 @@ public sealed class HostUiSource : Fable2UiSource
 		HostBridge.GuiNativeCounters();
 
 	public override List<Engine_UiModel.MenuChunk> TakeMenuChunks() =>
-		HostBridge.TakeMenuChunks();
+		Fable2Bridge.TakeMenuChunks();
 
 	public override bool MenuPopulating() => HostBridge.MenuPopulating();
 
@@ -182,7 +205,7 @@ public sealed class HostUiSource : Fable2UiSource
 		HostBridge.SetHighlightedRow(screen, eventType, id, name, label);
 
 	public override void StateListFoldDepth(uint screen, uint depth) =>
-		HostBridge.SetListFoldDepth(screen, depth);
+		Fable2Bridge.SetListFoldDepth(screen, depth);
 
 
 	public override bool PauseTabSelect(uint tab) => HostBridge.PauseTabSelect(tab);

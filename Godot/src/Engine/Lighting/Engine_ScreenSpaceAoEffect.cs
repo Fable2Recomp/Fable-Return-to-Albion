@@ -83,12 +83,11 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 
 	/// <summary>
 	/// Resolves trace and output resolution and ray counts from <paramref name="terrainAoResolution"/>.
-	/// <paramref name="fullSize"/> is already Godot's internal 3D render size (including FSR / 3D scale),
-	/// so all presets run 1:1 at <paramref name="fullSize"/> and scale quality via horizon sample density:
+	/// <paramref name="fullSize"/> is already Godot's internal 3D render size (including FSR / 3D scale):
 	/// <list type="bullet">
-	/// <item><description><c>&lt;= 2048</c> (Low / Performance): 1:1 internal 3D resolution, 2 directions x 3 steps (6 horizon pairs).</description></item>
-	/// <item><description><c>4096</c> (Balanced): 1:1 internal 3D resolution, 3 directions x 4 steps (12 horizon pairs).</description></item>
-	/// <item><description><c>&gt;= 8192</c> (High / Quality): 1:1 internal 3D resolution, 4 directions x 5 steps (20 horizon pairs).</description></item>
+	/// <item><description><c>&lt;= 2048</c> (Low / Ultra-Low): half-res trace (upsampled via 3x3 cross-bilateral filter), 2 directions x 3 steps.</description></item>
+	/// <item><description><c>4096</c> (Balanced): 1:1 full-res trace, 3 directions x 4 steps (12 horizon pairs).</description></item>
+	/// <item><description><c>&gt;= 8192</c> (High / Quality): 1:1 full-res trace, 4 directions x 5 steps (20 horizon pairs).</description></item>
 	/// </list>
 	/// </summary>
 	public static (Vector2I TraceSize, Vector2I OutSize, int Directions, int Steps) ResolveQualityTier(
@@ -99,7 +98,8 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 
 		if (terrainAoResolution <= 2048)
 		{
-			return (full, full, 2, 3);
+			Vector2I half = new(Math.Max(1, (full.X + 1) / 2), Math.Max(1, (full.Y + 1) / 2));
+			return (half, full, 2, 3);
 		}
 
 		if (terrainAoResolution <= 4096)
@@ -485,16 +485,14 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			return;
 		}
 
-		long traceList = _rd.ComputeListBegin();
-		_rd.ComputeListBindComputePipeline(traceList, _tracePipeline);
-		_rd.ComputeListBindUniformSet(traceList, traceSet, 0);
-		_rd.ComputeListDispatch(traceList, (uint)((traceSize.X + 7) / 8), (uint)((traceSize.Y + 7) / 8), 1);
-		_rd.ComputeListEnd();
-
-		long blurList = _rd.ComputeListBegin();
-		_rd.ComputeListBindComputePipeline(blurList, _blurPipeline);
-		_rd.ComputeListBindUniformSet(blurList, blurSet, 0);
-		_rd.ComputeListDispatch(blurList, (uint)((outSize.X + 7) / 8), (uint)((outSize.Y + 7) / 8), 1);
+		long list = _rd.ComputeListBegin();
+		_rd.ComputeListBindComputePipeline(list, _tracePipeline);
+		_rd.ComputeListBindUniformSet(list, traceSet, 0);
+		_rd.ComputeListDispatch(list, (uint)((traceSize.X + 7) / 8), (uint)((traceSize.Y + 7) / 8), 1);
+		_rd.ComputeListAddBarrier(list);
+		_rd.ComputeListBindComputePipeline(list, _blurPipeline);
+		_rd.ComputeListBindUniformSet(list, blurSet, 0);
+		_rd.ComputeListDispatch(list, (uint)((outSize.X + 7) / 8), (uint)((outSize.Y + 7) / 8), 1);
 		_rd.ComputeListEnd();
 	}
 

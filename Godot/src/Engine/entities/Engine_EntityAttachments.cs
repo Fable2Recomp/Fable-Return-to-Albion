@@ -68,8 +68,12 @@ public sealed class Engine_EntityAttachments
 
 		public bool HaveLastGuestBone;
 
+		public int SolvedGuestFrames;
+
+		public uint LastReCheckGuestFrame;
+
 		/// <summary>The child's offset as the guest states it — record+0x50, the rigid inverse of the
-		/// child's own grip dummy — in Godot's axes. Present once RefiiHostGetAttachmentGrips
+		/// child's own grip dummy — in Godot's axes. Present once RefiiHostGetStatedAttachments
 		/// has answered for this ticket.</summary>
 		public Transform3D Grip = Transform3D.Identity;
 
@@ -87,6 +91,15 @@ public sealed class Engine_EntityAttachments
 		public Transform3D Mount = Transform3D.Identity;
 
 		public bool DummyResolved;
+
+		/// <summary>
+		/// Parent skeleton and part-path array used the last time <see cref="ResolveDummy"/> ran on
+		/// this record. If the parent rig finishes building later (or swaps outfit parts), the host
+		/// re-resolves <see cref="Bone"/> instead of pinning a stale <c>-1</c>.
+		/// </summary>
+		public Engine_EntitySkeleton? ResolvedRig;
+
+		public string[]? ResolvedParts;
 
 		/// <summary>
 		/// True when <see cref="ResolveDummy"/> actually resolved <see cref="Dummy"/> on a parent
@@ -132,6 +145,27 @@ public sealed class Engine_EntityAttachments
 	public static bool ShouldQueryGrip(bool haveGrip, int gripAttempts) =>
 		!haveGrip && gripAttempts < MaxGripAttempts;
 
+	/// <summary>When true, re-polls settled non-grip attachments against guest poses every 30 guest frames for diagnostics.</summary>
+	public static bool EnableSettledAttachmentPoll { get; set; }
+
+	/// <summary>When true, compares stated attachment composition against guest bone poses once per dummy name for diagnostics.</summary>
+	public static bool EnableAttachmentCompareDiagnostics { get; set; }
+
+	/// <summary>
+	/// Returns <see langword="true"/> when <see cref="ResolveDummy"/> should run again because it has
+	/// not resolved yet, the parent <see cref="Engine_EntitySkeleton"/> instance changed (e.g. finished
+	/// building after initial spawn), or the parent's part array changed (outfit swap).
+	/// </summary>
+	public static bool ShouldResolveDummy(
+		bool dummyResolved,
+		Engine_EntitySkeleton? resolvedRig,
+		string[]? resolvedParts,
+		Engine_EntitySkeleton? currentRig,
+		string[]? currentParts) =>
+		!dummyResolved ||
+		!System.Object.ReferenceEquals(resolvedRig, currentRig) ||
+		!System.Object.ReferenceEquals(resolvedParts, currentParts);
+
 	/// <summary>Attachments placed from the host's bones this frame.</summary>
 	public static int Placed;
 
@@ -149,9 +183,9 @@ public sealed class Engine_EntityAttachments
 	/// <summary>Every child with a record now.</summary>
 	public Dictionary<uint, Record>.KeyCollection Children => _byChild.Keys;
 
-	private readonly List<HostBridge.GuestAttachment> _stated = new();
-
-	private readonly Dictionary<uint, (uint Ticket, float[] Matrix)> _grips = new();
+	private readonly HostBridge.AttachmentRecord[] _statedRecords = new HostBridge.AttachmentRecord[256];
+	private readonly float[] _gripScratch = new float[16];
+	private uint _attachmentGen = HostBridge.StatedUnchangedSentinel;
 	private readonly HashSet<uint> _liveChildren = new();
 	private readonly List<uint> _goneChildren = new();
 
@@ -214,71 +248,61 @@ public sealed class Engine_EntityAttachments
 		}
 	}
 
-	/// <summary>The guest's current statement, folded into the table. Cheap; call on a cadence.</summary>
-	public void Refresh() => Refresh(null);
-
-	/// <summary>
-	/// Folds the guest's current attachments into the table using <paramref name="prefetched"/> from
-	/// the background entity walk when available, avoiding a main-thread guest walk.
-	/// </summary>
-	public void Refresh(List<HostBridge.GuestAttachment>? prefetched)
+	/// <summary>The guest's current attachments and inline grip matrices, folded into the table cleanly (P4.2).</summary>
+	public void Refresh()
 	{
-		List<HostBridge.GuestAttachment> source;
-		if (prefetched is not null)
+		if (!HostBridge.TryGetStatedAttachments(_attachmentGen, out uint nextGen, _statedRecords, out uint count))
 		{
-			if (_stated.Count != 0)
-			{
-				_stated.Clear();
-			}
-			if (prefetched.Count == 0 && _byChild.Count == 0)
-			{
-				return;
-			}
-			source = prefetched;
+			return;
 		}
-		else
+		_attachmentGen = nextGen;
+
+		if (count == 0u && _byChild.Count == 0)
 		{
-			if (HostBridge.GetAttachments(_stated) == 0 && _byChild.Count == 0)
-			{
-				return;
-			}
-			source = _stated;
+			return;
 		}
 
 		_liveChildren.Clear();
-		foreach (HostBridge.GuestAttachment stated in source)
+		for (uint i = 0; i < count; ++i)
 		{
-			_liveChildren.Add(stated.Child);
-			if (_byChild.TryGetValue(stated.Child, out Record? record))
+			ref readonly HostBridge.AttachmentRecord stated = ref _statedRecords[i];
+			_liveChildren.Add(stated.ChildAddr);
+			if (_byChild.TryGetValue(stated.ChildAddr, out Record? record))
 			{
-				// A RE-ATTACH IS A NEW TICKET. Same child, same parent, different dummy — a
-				// weapon drawn from the back into the hand — and the solved offset from the
-				// old dummy would hold the sword out sideways for the rest of the run.
-				if (record.Ticket == stated.Ticket && record.Parent == stated.Parent)
+				if (record.Ticket == stated.Ticket && record.Parent == stated.ParentAddr)
 				{
+					if (!record.HaveGrip)
+					{
+						stated.CopyGripMatrix(_gripScratch);
+						record.Grip = GripToGodot(_gripScratch);
+						record.HaveGrip = record.Grip.Origin.IsFinite();
+					}
 					continue;
 				}
 
-				_byChild.Remove(stated.Child);
+				_byChild.Remove(stated.ChildAddr);
 			}
 
+			stated.CopyGripMatrix(_gripScratch);
+			Transform3D grip = GripToGodot(_gripScratch);
+
 			++Version;
-			_byChild[stated.Child] = new Record
+			_byChild[stated.ChildAddr] = new Record
 			{
-				Child = stated.Child,
-				Parent = stated.Parent,
+				Child = stated.ChildAddr,
+				Parent = stated.ParentAddr,
 				Ticket = stated.Ticket,
-				Dummy = stated.Dummy,
-				Index = stated.Index,
-				Previous = record is { HaveGrip: true } replaced && replaced.Parent == stated.Parent
+				Dummy = stated.ReadDummyName(),
+				Index = stated.DummyIndex,
+				Grip = grip,
+				HaveGrip = grip.Origin.IsFinite(),
+				Previous = record is { HaveGrip: true } replaced && replaced.Parent == stated.ParentAddr
 					? replaced
 					: null,
 				SwitchTick = Refii.Core.Engine_TickClock.GuestGameTick,
 			};
 		}
 
-		// Detached children go back to their own placement: the guest stops writing them from
-		// the parent and starts moving them itself (the dropped weapon falls).
 		if (_byChild.Count != _liveChildren.Count)
 		{
 			_goneChildren.Clear();
@@ -298,38 +322,6 @@ public sealed class Engine_EntityAttachments
 			if (_goneChildren.Count != 0)
 			{
 				++Version;
-			}
-		}
-
-		// The stated offsets, for every record that has not taken one for its current ticket —
-		// read only while pending records remain within the retry cap.
-		bool needGrip = false;
-		foreach (Record held in _byChild.Values)
-		{
-			if (ShouldQueryGrip(held.HaveGrip, held.GripAttempts))
-			{
-				needGrip = true;
-				break;
-			}
-		}
-
-		if (needGrip && HostBridge.GetAttachmentGrips(_grips))
-		{
-			foreach (Record held in _byChild.Values)
-			{
-				if (ShouldQueryGrip(held.HaveGrip, held.GripAttempts))
-				{
-					held.GripAttempts++;
-				}
-			}
-
-			foreach ((uint child, (uint ticket, float[] matrix)) in _grips)
-			{
-				if (_byChild.TryGetValue(child, out Record? held) && held.Ticket == ticket && !held.HaveGrip)
-				{
-					held.Grip = GripToGodot(matrix);
-					held.HaveGrip = held.Grip.Origin.IsFinite();
-				}
 			}
 		}
 	}
@@ -471,7 +463,7 @@ public sealed class Engine_EntityAttachments
 				}
 			}
 
-			if (!use.DummyResolved)
+			if (ShouldResolveDummy(use.DummyResolved, use.ResolvedRig, use.ResolvedParts, parentRig, parentParts))
 			{
 				ResolveDummy(use, parentRig, parentParts);
 			}
@@ -521,7 +513,8 @@ public sealed class Engine_EntityAttachments
 				? parentRig.Node.GetBoneGlobalPose(use.Bone) * use.Mount
 				: use.Mount;
 			placed = parentPlacement * mount * use.Grip;
-			if (parentRig is not null && use == record && !record.Compared && ++record.Placements >= 10)
+			if (EnableAttachmentCompareDiagnostics && parentRig is not null && use == record &&
+			    !record.Compared && ++record.Placements >= 10)
 			{
 				Compare(record, childStated, parentStated, parentRig, parentParts, mount);
 			}
@@ -556,8 +549,17 @@ public sealed class Engine_EntityAttachments
 
 				return false;
 			}
+			record.SolvedGuestFrames = 0;
+			record.LastReCheckGuestFrame = 0u;
 		}
 		else if (record.Bone >= 0 &&
+			(EnableSettledAttachmentPoll || record.SolvedGuestFrames < 4 || record.Disagreements > 0) &&
+			ShouldReCheckSettledBone(
+				Refii.Core.Engine_GuestFrame.Frame,
+				Refii.Core.Engine_GuestFrame.Changed,
+				record.Disagreements,
+				ref record.LastReCheckGuestFrame,
+				ref record.SolvedGuestFrames) &&
 			parentRig.TryGuestBoneGlobal(record.Parent, record.Bone, out Transform3D guestBone))
 		{
 			// RE-SOLVE ON A CANDIDATE, NOT ON A RESIDUAL. The child's placement is written on the
@@ -620,6 +622,28 @@ public sealed class Engine_EntityAttachments
 		placed = parentPlacement * parentRig.Node.GetBoneGlobalPose(record.Bone) * record.Offset;
 		++Placed;
 		return true;
+	}
+
+	/// <summary>
+	/// Returns true when a settled attachment without a guest grip should re-read the guest bone pose:
+	/// only on guest frame transitions, on every guest frame during the first 4 post-solve frames or
+	/// while confirming a disagreement, and every 30 guest frames thereafter.
+	/// </summary>
+	internal static bool ShouldReCheckSettledBone(
+		uint guestFrame,
+		bool guestFrameChanged,
+		int disagreements,
+		ref uint lastCheckGuestFrame,
+		ref int solvedGuestFrames)
+	{
+		if (!guestFrameChanged || lastCheckGuestFrame == guestFrame)
+		{
+			return false;
+		}
+
+		lastCheckGuestFrame = guestFrame;
+		int count = solvedGuestFrames++;
+		return disagreements > 0 || count < 4 || ((count - 4) % 30) == 0;
 	}
 
 	private static bool Solve(Record record, Transform3D childStated,
@@ -851,8 +875,12 @@ public sealed class Engine_EntityAttachments
 	private static void ResolveDummy(Record record, Engine_EntitySkeleton? rig, string[] parentParts)
 	{
 		record.DummyResolved = true;
+		record.ResolvedRig = rig;
+		record.ResolvedParts = parentParts;
 		record.DummyFound = false;
 		record.FocalFallback = false;
+		record.Solved = false;
+		record.Attempts = 0;
 		record.Bone = -1;
 		record.Mount = Transform3D.Identity;
 		foreach (string part in parentParts)

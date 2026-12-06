@@ -178,6 +178,7 @@ public partial class GameDevMenu : CanvasLayer
 		Add(new GameDevTabFrame());
 		Add(new GameDevTabPhases());
 		Add(new GameDevTabGpu());
+		Add(new GameDevTabCulling(this));
 		Add(new GameDevTabThreads());
 		foreach (GameDevTab tab in Refii.Core.Engine_TitleGame.Active.GuestDevTabs())
 		{
@@ -218,6 +219,20 @@ public partial class GameDevMenu : CanvasLayer
 
 	/// <summary>Whether the diagnostic window is currently visible.</summary>
 	public bool IsOpen => _window is { Visible: true };
+
+	/// <summary>Automatically pins the dev menu when Freeze Culling Free-Cam starts so flying around keeps the panel usable.</summary>
+	public void PinForFreeCam()
+	{
+		if (!_pinned)
+		{
+			_pinned = true;
+			if (_pin is not null)
+			{
+				_pin.SetPressedNoSignal(true);
+			}
+			UpdateChromeState();
+		}
+	}
 
 	private bool Open => IsOpen;
 

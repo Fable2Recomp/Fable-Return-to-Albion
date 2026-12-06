@@ -47,11 +47,6 @@ public static class Engine_TexSettings
 	private static bool _ormHeight = true;
 	private static string _upscaleWhen = "boot";
 
-	private static bool _modernized = true;
-
-	/// <summary>The master key. Named here so the report and the writer cannot disagree on it.</summary>
-	public const string ModernizedKey = "materials_modernized";
-
 	private static float _pubGameRasterScale = 1.0f;
 
 	private static bool _pubGameVectorShapes = true;
@@ -73,37 +68,8 @@ public static class Engine_TexSettings
 
 	private static bool _budgetFromFile;
 
-	/// <summary>
-	/// The remaster switch: the modernized materials, or the game exactly as it shipped.
-	/// </summary>
-	/// <remarks>
-	/// THIS IS THE PRODUCT, not an experiment behind a flag. Refii is an Oblivion-Remastered-style
-	/// remake — the modernized look is the one being built, and the switch exists so a player can
-	/// ask for the original instead, the same way that remaster does. That is why it defaults ON
-	/// and why the individual keys default FROM it: an earlier version of this file argued each
-	/// derived channel should be off because it "departs from how the original looked", which is
-	/// an argument against the point of the project rather than for caution.
-	///
-	/// OFF MEANS THE SHIPPED ASSETS, EXACTLY. No upscaling, no ORM, so no derived occlusion, no
-	/// derived metallic, no derived height and no parallax — the material path falls back to the
-	/// specular map and the shader's own roughness, which is what the guest does.
-	///
-	/// TWO OF THE THREE TAKE EFFECT AT DIFFERENT TIMES, and it is worth being honest about which.
-	/// Upscaling is live: <see cref="Engine_TexEnhance.SetEnabled"/> swaps every texture in place
-	/// and reverts them on the way back. ORM is bound into materials when they are built, so
-	/// changing it applies to the next level load rather than to the frame after the click.
-	/// </remarks>
-	public static bool Modernized
-	{
-		get
-		{
-			Load();
-			lock (Gate)
-			{
-				return _modernized;
-			}
-		}
-	}
+	/// <summary>True when running on Modern materials (always on in Modern mode, off in Classic mode).</summary>
+	public static bool Modernized => Refii.Core.Engine_RendererMode.ModernModel;
 
 	/// <summary>
 	/// Whether the player has asked for upscaling at all. `texture_upscaling_when` = "off" is
@@ -480,25 +446,12 @@ public static class Engine_TexSettings
 			IReadOnlyDictionary<string, string> values = Engine_RefiiConfig.Read(out string path);
 			_source = path.Length == 0 ? "defaults (no " + Refii.Core.Engine_Title.Active.ConfigFileName + " found)" : path;
 
-			// THE ONE SWITCH: the original game, or the modernized one. Everything below defaults
-			// FROM it rather than to a constant, so a player picks a look rather than assembling
-			// one out of five keys — and an explicit key still wins, so anyone who wants the
-			// modernized materials without the upscaler can say exactly that.
-			_modernized = Engine_RefiiConfig.Bool(values, ModernizedKey, true);
-
+			bool modernized = Refii.Core.Engine_RendererMode.ModernModel;
 			_upscaleEnabled = Engine_RefiiConfig.Bool(
-				values, "texture_upscaling_enabled", _modernized);
+				values, "texture_upscaling_enabled", true);
 			_cacheEnabled = Engine_RefiiConfig.Bool(values, "texture_cache_enabled", true);
 			_model = Engine_RefiiConfig.String(values, "texture_upscaling_model", "resample");
-			_ormEnabled = Engine_RefiiConfig.Bool(values, "texture_orm_enabled", _modernized);
-			// NEVER UNDER THE CLASSIC LIGHTING MODEL, whatever the key says: the title's own
-			// shaders read the shipped specular map as it is, and the ground's cavity and
-			// parallax are modern-material terms. ORM is the modernization (user, 2026-10-12).
-			if (Refii.Lighting.Engine_LightingFrame.IsClassic(
-					Engine_RefiiConfig.String(values, "lighting_model", "modern")))
-			{
-				_ormEnabled = false;
-			}
+			_ormEnabled = modernized && Engine_RefiiConfig.Bool(values, "texture_orm_enabled", true);
 			_weights = Engine_RefiiConfig.String(
 				values, "texture_upscaling_weights", "realesr-general-x4v3");
 			_ormAoStrength =
@@ -524,28 +477,6 @@ public static class Engine_TexSettings
 
 			_workers = Engine_RefiiConfig.Int(values, "texture_upscaling_workers", 0);
 
-			// The environment overrides the file ONE KEY AT A TIME. Overriding the worker count
-			// must not also silently reset the enable flag to its default.
-			// THE MASTER OVERRIDE IS APPLIED FIRST, and it re-derives the keys that followed it, so
-			// flipping the whole look from the environment behaves the same as flipping it in the
-			// file. A key the FILE stated explicitly still wins — the environment is overriding the
-			// master, not overruling a deliberate choice.
-			if (EnvFlag("REFII_MATERIALS_MODERNIZED") is bool modernized)
-			{
-				_modernized = modernized;
-				_source += " +env";
-
-				if (!values.ContainsKey("texture_upscaling_enabled"))
-				{
-					_upscaleEnabled = modernized;
-				}
-
-				if (!values.ContainsKey("texture_orm_enabled"))
-				{
-					_ormEnabled = modernized;
-				}
-			}
-
 			if (EnvFlag("REFII_TEX_UPSCALE") is bool upscale)
 			{
 				_upscaleEnabled = upscale;
@@ -566,7 +497,7 @@ public static class Engine_TexSettings
 
 			if (EnvFlag("REFII_TEX_ORM") is bool orm)
 			{
-				_ormEnabled = orm;
+				_ormEnabled = modernized && orm;
 			}
 
 			if (EnvFlag("REFII_TEX_CACHE") is bool cache)
@@ -586,9 +517,7 @@ public static class Engine_TexSettings
 
 			if (EnvInt("REFII_PUBGAME_RASTER_PERCENT") is int raster)
 			{
-				_ormMetallicStrength =
-				Engine_RefiiConfig.Int(values, "texture_orm_metallic_strength_percent", 100) / 100.0f;
-			_pubGameRasterScale = raster / 100.0f;
+				_pubGameRasterScale = raster / 100.0f;
 			}
 
 			if (EnvFlag("REFII_PUBGAME_VECTOR") is bool vector)

@@ -167,6 +167,32 @@ public static class NetBridge
 	{
 		lock (ReadLock)
 		{
+			if (_hasFriendsGenProbe != false)
+			{
+				try
+				{
+					ulong gen = RefiiNetFriendsGeneration();
+					_hasFriendsGenProbe = true;
+					if (gen == 0UL)
+					{
+						return _friends;
+					}
+					if (gen == _friendsGeneration)
+					{
+						return _friends;
+					}
+					_friendsGeneration = gen;
+				}
+				catch (DllNotFoundException)
+				{
+					return _friends;
+				}
+				catch (EntryPointNotFoundException)
+				{
+					_hasFriendsGenProbe = false;
+				}
+			}
+
 			int written = Read(RefiiNetFriends);
 			if (written < 0)
 			{
@@ -193,6 +219,8 @@ public static class NetBridge
 
 	private static List<Friend> _friends = new();
 	private static byte[] _friendsBytes = System.Array.Empty<byte>();
+	private static ulong _friendsGeneration;
+	private static bool? _hasFriendsGenProbe;
 
 	/// <summary>This node: its peer id, the shard it is in (empty outside one), its virtual address and the title.</summary>
 	public readonly record struct NetworkSelf(string PeerId, string ShardId, uint VirtualIp, uint TitleId);
@@ -419,7 +447,7 @@ public static class NetBridge
 		return name.Length == 0 ? null : name;
 	}
 
-	/// <summary>Outcome of <see cref="AddFriendByCode"/>: 0 failed, 1 sent, 2 that was our own code.</summary>
+	/// <summary>Outcome of adding a friend by code: 0 failed, 1 sent, 2 that was our own code.</summary>
 	public static int AddFriendByCodeResult(string code, string note)
 	{
 		try
@@ -434,46 +462,6 @@ public static class NetBridge
 		{
 			return 0;
 		}
-	}
-
-	/// <summary>Sends a friend request to a <c>REXN-…</c> code.</summary>
-	public static bool AddFriendByCode(string code, string note)
-	{
-		try
-		{
-			return RefiiNetAddFriendByCode(code ?? string.Empty, note ?? string.Empty) != 0;
-		}
-		catch (DllNotFoundException)
-		{
-			return false;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return false;
-		}
-	}
-
-	/// <summary>Our session's id as 32 hex digits, or null when we are not hosting one.</summary>
-	public static string? OwnSessionId()
-	{
-		var buffer = new byte[64];
-		uint written;
-		try
-		{
-			written = RefiiNetOwnSession(buffer, (uint)buffer.Length);
-		}
-		catch (DllNotFoundException)
-		{
-			return null;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return null;
-		}
-
-		return written == 0 || written > buffer.Length
-			? null
-			: Encoding.UTF8.GetString(buffer, 0, (int)written);
 	}
 
 	/// <summary>
@@ -507,27 +495,6 @@ public static class NetBridge
 		}
 		catch (EntryPointNotFoundException)
 		{
-		}
-	}
-
-	/// <summary>
-	/// Joins a session from its material — the host's peer id, the title id and the session
-	/// id as <see cref="OwnSessionId"/> gives it — without the host being a friend. What a
-	/// Discord join secret carries.
-	/// </summary>
-	public static bool JoinSession(string peerId, uint titleId, string sessionId)
-	{
-		try
-		{
-			return RefiiNetJoinSession(peerId ?? string.Empty, titleId, sessionId ?? string.Empty) != 0;
-		}
-		catch (DllNotFoundException)
-		{
-			return false;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return false;
 		}
 	}
 
@@ -700,6 +667,9 @@ public static class NetBridge
 	private static extern uint RefiiNetIdentity(byte[] outText, uint capacity);
 
 	[DllImport(Library)]
+	private static extern ulong RefiiNetFriendsGeneration();
+
+	[DllImport(Library)]
 	private static extern uint RefiiNetFriends(byte[] outText, uint capacity);
 
 	[DllImport(Library)]
@@ -752,12 +722,6 @@ public static class NetBridge
 
 	[DllImport(Library)]
 	private static extern int RefiiNetPeerAction([MarshalAs(UnmanagedType.LPUTF8Str)] string peerId, int action);
-
-	[DllImport(Library)]
-	private static extern uint RefiiNetOwnSession(byte[] outText, uint capacity);
-
-	[DllImport(Library)]
-	private static extern int RefiiNetJoinSession([MarshalAs(UnmanagedType.LPUTF8Str)] string peerId, uint titleId, [MarshalAs(UnmanagedType.LPUTF8Str)] string sessionId);
 
 	[DllImport(Library)]
 	private static extern void RefiiNetDiscordActivity([MarshalAs(UnmanagedType.LPUTF8Str)] string details, [MarshalAs(UnmanagedType.LPUTF8Str)] string state, int joinable);

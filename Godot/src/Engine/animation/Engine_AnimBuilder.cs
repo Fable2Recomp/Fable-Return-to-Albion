@@ -145,6 +145,7 @@ public static class Engine_AnimBuilder
         public float[][] Times = Array.Empty<float[]>();
         public Quaternion[][] Rotations = Array.Empty<Quaternion[]>();
         public Vector3[][] Positions = Array.Empty<Vector3[]>();
+        public Vector3[][]? Scales;
     }
 
     public static DecodedKeys? DecodeKeys(AnimClip clip, Engine_AnimDecoder decoder)
@@ -161,6 +162,7 @@ public static class Engine_AnimBuilder
         var sharedTimes = new float[frameCount];
         Quaternion[][]? rotations = null;
         Vector3[][]? positions = null;
+        Vector3[][]? scales = null;
         int validFrames = 0;
 
         for (int frame = 0; frame < frameCount; frame++)
@@ -195,6 +197,20 @@ public static class Engine_AnimBuilder
 
             int f = validFrames++;
             sharedTimes[f] = time;
+            if (pose.HasScale && scales is null)
+            {
+                scales = new Vector3[tracks][];
+                for (int i = 0; i < activeTracks; i++)
+                {
+                    scales[i] = new Vector3[frameCount];
+                    Array.Fill(scales[i], Vector3.One, 0, f);
+                }
+                for (int i = activeTracks; i < tracks; i++)
+                {
+                    scales[i] = Array.Empty<Vector3>();
+                }
+            }
+
             for (int i = 0; i < activeTracks; i++)
             {
                 var rotation = new Quaternion(
@@ -217,6 +233,16 @@ public static class Engine_AnimBuilder
                     pose.BoneTrans[i * 3 + 0],
                     pose.BoneTrans[i * 3 + 1],
                     pose.BoneTrans[i * 3 + 2]));
+
+                if (scales is not null)
+                {
+                    scales[i][f] = pose.HasScale
+                        ? Engine_AnimSkeleton.ToYUp(new Vector3(
+                            pose.BoneScales[i * 3 + 0],
+                            pose.BoneScales[i * 3 + 1],
+                            pose.BoneScales[i * 3 + 2])).Abs()
+                        : Vector3.One;
+                }
             }
         }
 
@@ -226,6 +252,7 @@ public static class Engine_AnimBuilder
             Times = new float[tracks][],
             Rotations = rotations ?? new Quaternion[tracks][],
             Positions = positions ?? new Vector3[tracks][],
+            Scales = scales,
         };
 
         if (rotations is null)
@@ -246,6 +273,10 @@ public static class Engine_AnimBuilder
             {
                 Array.Resize(ref keys.Rotations[i], validFrames);
                 Array.Resize(ref keys.Positions[i], validFrames);
+                if (keys.Scales is not null)
+                {
+                    Array.Resize(ref keys.Scales[i], validFrames);
+                }
             }
         }
 
@@ -260,6 +291,10 @@ public static class Engine_AnimBuilder
                 keys.Times[i] = Array.Empty<float>();
                 keys.Rotations[i] = Array.Empty<Quaternion>();
                 keys.Positions[i] = Array.Empty<Vector3>();
+                if (keys.Scales is not null)
+                {
+                    keys.Scales[i] = Array.Empty<Vector3>();
+                }
             }
         }
 

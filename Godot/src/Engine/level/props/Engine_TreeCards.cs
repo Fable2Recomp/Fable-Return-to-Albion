@@ -378,7 +378,8 @@ public partial class Engine_TreeCards : Node
             owner.AddChild(_instance);
         }
 
-        if (_instance.IsInsideTree() && owner.GetViewport()?.GetCamera3D() is { } camera)
+        if (_instance.IsInsideTree() &&
+            Refii.Core.Engine_Views.Primary(owner.GetViewport()?.GetCamera3D()) is { } camera)
         {
             _instance.Step(camera);
         }

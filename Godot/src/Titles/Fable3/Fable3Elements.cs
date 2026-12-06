@@ -384,10 +384,10 @@ public static class Fable3Elements
 		stated.Literal ?? (stated.Tag is { } tag ? TagText(tag) : stated.TagName is { } name ? TagNameText(name) : null);
 
 	private static string? DefaultTagText(uint tag) =>
-		Fable3Strings.Current is { } strings && strings.TryGetString(tag, out string text) ? text : null;
+		Engine_BabelBookWatcher.Current is { } strings && strings.TryGetString(tag, out string text) ? text : null;
 
 	private static string? DefaultTagNameText(string name) =>
-		name.Length == 0 ? string.Empty : Engine_UiGuiText.Resolve(name, Fable3Strings.Current);
+		name.Length == 0 ? string.Empty : Engine_UiGuiText.Resolve(name, Engine_BabelBookWatcher.Current);
 
 	/// <summary>The guest wraps lines with U+000A and the book's strings carry their own breaks: compared without whitespace.</summary>
 	internal static string Normalise(string text)

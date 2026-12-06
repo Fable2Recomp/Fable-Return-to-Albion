@@ -39,6 +39,7 @@
 
 #include <rex/ppc.h>
 
+#include "core/guest_memory.h"
 #include "core/payload_bridge.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
@@ -46,8 +47,19 @@ REX_EXTERN(__imp__rex_ParticleQuads_WriteStream);
 REX_EXTERN(__imp__rex_ParticleTrail_WriteStream);
 REX_EXTERN(__imp__rex_ParticleDoubleTrail_WriteStream);
 REX_EXTERN(__imp__rex_RenderObject_PostMessage);
+REX_EXTERN(__imp__rex_ParticleEmitter_WriteStream);
+REX_EXTERN(__imp__rex_ParticleEmitter_Submit);
+REX_EXTERN(__imp__rex_CParticleEmitterInstance_vf9);
+REX_EXTERN(__imp__rex_CStandardParticleEmitterInstance_vf9);
+REX_EXTERN(__imp__rex_CSplineParticleEmitterInstance_vf9);
 
 namespace {
+
+using refii::guestmem::LoadGuestF32;
+using refii::guestmem::LoadGuestU32;
+using refii::guestmem::PlausibleGuest;
+using refii::guestmem::StoreGuestF32;
+using refii::guestmem::StoreGuestU32;
 
 const refii::guest::Addr kGroupMessage{0x820019C0u};
 const refii::guest::Addr kDisplacementGroupMessage{0x820E63CCu};
@@ -60,16 +72,25 @@ constexpr uint32_t kMaxRecords = 8192u;
 constexpr uint32_t kMaxPoints = 4096u;
 constexpr uint32_t kNoOffset = 0xFFFFFFFFu;
 
-uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
-  uint32_t value = 0;
-  std::memcpy(&value, base + address, sizeof(value));
-  return __builtin_bswap32(value);
+uint32_t Word(const uint8_t* base, uint32_t address) {
+  return LoadGuestU32(base, address);
 }
 
-bool PlausibleGuest(uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; }
-
-uint32_t Word(const uint8_t* base, uint32_t address) {
-  return PlausibleGuest(address) ? LoadGuestU32(base, address) : 0u;
+void AdvanceParticleClockOnly(PPCContext& ctx, uint8_t* base) {
+  const uint32_t emitter = ctx.r3.u32;
+  if (base != nullptr && PlausibleGuest(emitter)) {
+    const uint32_t dt_a_addr = refii::guest::Address(0x8334F508u);
+    const uint32_t dt_b_addr = refii::guest::Address(0x8334F4FCu);
+    const float dt = LoadGuestF32(base, dt_a_addr) * LoadGuestF32(base, dt_b_addr);
+    const float elapsed = LoadGuestF32(base, emitter + 252u);
+    StoreGuestF32(base, emitter + 252u, elapsed + dt);
+    const int32_t fade = static_cast<int32_t>(LoadGuestU32(base, emitter + 196u));
+    if (fade > 0) {
+      StoreGuestU32(base, emitter + 196u, static_cast<uint32_t>(fade - 1));
+    }
+    StoreGuestU32(base, emitter + 352u, 0u);
+  }
+  ctx.r3.u64 = 0u;
 }
 
 /// `count` big-endian floats at `address` into `out`.
@@ -119,6 +140,10 @@ void StateTrail(const uint8_t* base, uint32_t kind, uint32_t writer, uint32_t da
 
 // (W, D + 4, n) -> the byte offset of n vertices, -1 when there was no room.
 REX_EXTERN(rex_ParticleQuads_WriteStream) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u32 = kNoOffset;
+    return;
+  }
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
   __imp__rex_ParticleQuads_WriteStream(ctx, base);
@@ -139,6 +164,10 @@ REX_EXTERN(rex_ParticleQuads_WriteStream) {
 
 // (W, D + 4, n) -> the byte offset of c + 3 points, -1 when refused or out of room.
 REX_EXTERN(rex_ParticleTrail_WriteStream) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u32 = kNoOffset;
+    return;
+  }
   const uint32_t writer = ctx.r3.u32;
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
@@ -150,6 +179,10 @@ REX_EXTERN(rex_ParticleTrail_WriteStream) {
 }
 
 REX_EXTERN(rex_ParticleDoubleTrail_WriteStream) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u32 = kNoOffset;
+    return;
+  }
   const uint32_t writer = ctx.r3.u32;
   const uint32_t data = ctx.r4.u32 - 4u;
   const uint32_t n = ctx.r5.u32;
@@ -162,16 +195,58 @@ REX_EXTERN(rex_ParticleDoubleTrail_WriteStream) {
 
 // (id, message, ring): a group's message names the sim data its stream is written from.
 REX_EXTERN(rex_RenderObject_PostMessage) {
-  const uint32_t id = ctx.r3.u32;
-  const uint32_t message = ctx.r4.u32;
-  if (id != kNoOffset && PlausibleGuest(message)) {
-    const uint32_t type = LoadGuestU32(base, message);
-    if (type == kGroupMessage || type == kDisplacementGroupMessage) {
-      const uint32_t data = LoadGuestU32(base, message + 12u);
-      if (PlausibleGuest(data)) {
-        refii_bridge_classic_particle_bound(id, data);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    const uint32_t id = ctx.r3.u32;
+    const uint32_t message = ctx.r4.u32;
+    if (id != kNoOffset && PlausibleGuest(message)) {
+      const uint32_t type = LoadGuestU32(base, message);
+      if (type == kGroupMessage || type == kDisplacementGroupMessage) {
+        const uint32_t data = LoadGuestU32(base, message + 12u);
+        if (PlausibleGuest(data)) {
+          refii_bridge_classic_particle_bound(id, data);
+        }
       }
     }
   }
   __imp__rex_RenderObject_PostMessage(ctx, base);
+}
+
+REX_EXTERN(rex_ParticleEmitter_WriteStream) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_ParticleEmitter_WriteStream(ctx, base);
+}
+
+REX_EXTERN(rex_ParticleEmitter_Submit) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_ParticleEmitter_Submit(ctx, base);
+}
+
+REX_EXTERN(rex_CParticleEmitterInstance_vf9) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    AdvanceParticleClockOnly(ctx, base);
+    return;
+  }
+  __imp__rex_CParticleEmitterInstance_vf9(ctx, base);
+}
+
+REX_EXTERN(rex_CStandardParticleEmitterInstance_vf9) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    AdvanceParticleClockOnly(ctx, base);
+    return;
+  }
+  __imp__rex_CStandardParticleEmitterInstance_vf9(ctx, base);
+}
+
+REX_EXTERN(rex_CSplineParticleEmitterInstance_vf9) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    AdvanceParticleClockOnly(ctx, base);
+    return;
+  }
+  __imp__rex_CSplineParticleEmitterInstance_vf9(ctx, base);
 }

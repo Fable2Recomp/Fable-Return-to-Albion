@@ -86,7 +86,8 @@ public static class Engine_FxRecipes
 		HashSet<uint>? Entities = null,
 		IReadOnlyList<string>? EntityNames = null,
 		string With = "",
-		float WithRadius = 10f);
+		float WithRadius = 10f,
+		IReadOnlyList<string>? WhenKeys = null);
 
 	private sealed class Applied
 	{
@@ -278,6 +279,7 @@ public static class Engine_FxRecipes
 	// Begin's snapshots of the two anchor maps (entries are removed while walking), kept and reused.
 	private static readonly List<KeyValuePair<Recipe, FableFx>> _anchorScratch = new();
 	private static readonly List<KeyValuePair<(string, uint), FableFx>> _withScratch = new();
+	private static readonly List<KeyValuePair<FableFx, Applied>> _reapplyScratch = new();
 
 	/// <summary>
 	/// ONE COLUMN PER RECIPE. A spell plays several effects per cast and names them all in
@@ -350,10 +352,10 @@ public static class Engine_FxRecipes
 				continue;
 			}
 
-			foreach (string key in recipe.When)
+			IReadOnlyList<string> whenKeys = recipe.WhenKeys ?? recipe.When;
+			for (int wi = 0; wi < whenKeys.Count; wi++)
 			{
-				string name = key.StartsWith("mod:", StringComparison.Ordinal) ? key[4..] : key;
-				if (HostBridge.TryGetModValue(name, out float value) && value == recipe.Match)
+				if (HostBridge.TryGetModValue(whenKeys[wi], out float value) && value == recipe.Match)
 				{
 					_active.Add(recipe);
 					if (recipe.Entities is { Count: > 0 } && recipe.With.Length == 0)
@@ -501,8 +503,11 @@ public static class Engine_FxRecipes
 
 			if (anchored && named && want.With.Length == 0)
 			{
-				foreach ((FableFx other, Applied dressed) in new List<KeyValuePair<FableFx, Applied>>(_applied))
+				_reapplyScratch.Clear();
+				_reapplyScratch.AddRange(_applied);
+				for (int ri = 0; ri < _reapplyScratch.Count; ri++)
 				{
+					(FableFx other, Applied dressed) = _reapplyScratch[ri];
 					if (ReferenceEquals(dressed.Recipe, want) && dressed.Anchored && !dressed.Named &&
 						!ReferenceEquals(other, node) && GodotObject.IsInstanceValid(other))
 					{
@@ -514,6 +519,7 @@ public static class Engine_FxRecipes
 						}
 					}
 				}
+				_reapplyScratch.Clear();
 			}
 
 			Applied made = Dress(node, want, anchored);
@@ -1099,8 +1105,14 @@ public static class Engine_FxRecipes
 		}
 
 		IReadOnlyList<string> anchors = anchorNames ?? System.Array.Empty<string>();
+		var whenKeys = new string[when.Count];
+		for (int i = 0; i < when.Count; i++)
+		{
+			string k = when[i];
+			whenKeys[i] = k.StartsWith("mod:", StringComparison.Ordinal) ? k[4..] : k;
+		}
 		return new Recipe(id, mod, when, match, Hashes(baseNames), tint, intensity, size, attach, baseNames, Hashes(anchors), anchors, glow, pieces, everyNode,
-			EntityHashes(entityNames), entityNames is { Count: > 0 } ? entityNames : null, with, withRadius);
+			EntityHashes(entityNames), entityNames is { Count: > 0 } ? entityNames : null, with, withRadius, whenKeys);
 	}
 
 	/// <summary>The recipes as a <c>fx/recipes.json</c> text, the inverse of <see cref="Parse"/>.</summary>

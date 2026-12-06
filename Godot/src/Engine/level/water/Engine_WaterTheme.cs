@@ -56,7 +56,23 @@ public sealed class WaterTheme
 
     public uint NormalMapHash { get; set; }
 
+    public uint NormalMapHash1 { get; set; }
+
+    public float NormalMapBlend { get; set; }
+
     public float SourceTimeOfDay { get; set; } = -1.0f;
+
+    public void CopyFrom(WaterTheme src)
+    {
+        Array.Copy(src.Values, Values, WaterThemeParam.Count);
+        Array.Copy(src.Stated, Stated, WaterThemeParam.Count);
+        HasAny = src.HasAny;
+        HasNormalMap = src.HasNormalMap;
+        NormalMapHash = src.NormalMapHash;
+        NormalMapHash1 = src.NormalMapHash1;
+        NormalMapBlend = src.NormalMapBlend;
+        SourceTimeOfDay = src.SourceTimeOfDay;
+    }
 
     public float this[int index] => Values[index];
 
@@ -152,6 +168,31 @@ public static class Engine_WaterTheme
         }
 
         RecordRef water = chain.ResolveRecordField(dayTheme, WaterRecord);
+        return ApplyWaterRecord(chain, water, dayTime, theme);
+    }
+
+    /// <summary>Extracts water overrides from a single named theme record (Fable 2 pushed/scripted override).</summary>
+    public static bool TryExtractRecord(IReadOnlyList<byte[]> gdbs, uint recordHash, out WaterTheme theme)
+    {
+        theme = new WaterTheme();
+        Chain? chain = Chain.Create(gdbs);
+        if (chain is null || Engine_EnvironmentTheme.CarriesEnvThemes(gdbs))
+        {
+            return false;
+        }
+
+        bool applied = false;
+        foreach (RecordRef rec in chain.LookupAll(recordHash))
+        {
+            RecordRef water = chain.ResolveRecordField(rec, WaterRecord);
+            applied |= ApplyWaterRecord(chain, water.Valid ? water : rec, -1.0f, theme);
+        }
+
+        return applied;
+    }
+
+    private static bool ApplyWaterRecord(Chain chain, RecordRef water, float dayTime, WaterTheme theme)
+    {
         if (!water.Valid)
         {
             return false;

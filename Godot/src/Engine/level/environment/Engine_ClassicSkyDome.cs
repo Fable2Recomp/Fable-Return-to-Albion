@@ -70,6 +70,9 @@ public partial class Engine_ClassicSkyDome : MeshInstance3D
     /// <summary>The view this dome draws for (Engine_ClassicViews): its mist is that view's eye's.</summary>
     public int View { get; init; }
 
+    /// <summary>Drops cached classic sky overlay textures on region unload.</summary>
+    public static void Clear() => _overlays.Clear();
+
     public override void _Ready()
     {
         if (View == 0)

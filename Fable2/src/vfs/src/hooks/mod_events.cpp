@@ -38,6 +38,7 @@
 #include "core/refii_mod.h"
 #include "core/refii_mod_bus.h"
 #include "core/refii_mod_events.h"
+#include "core/fable2_entity_walk.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
@@ -4403,6 +4404,16 @@ REX_EXTERN(rex_lhLuaScriptSystem_OnLevelLoad) {
 // holder, 0 when nothing is loaded. TU1 0x8231CB90.
 REX_EXTERN(rex_lhWorld_UnloadLevel) {
   REX_FUNC_PROLOGUE();
+  refii::vfs::detail::ResetDrawnLightsEpoch();
+  refii_bridge_lighting_clear();
+  refii_bridge_morph_clear();
+  refii_bridge_clear_fx_meshes();
+  refii_bridge_world_clear();
+  refii_bridge_entities_clear();
+  refii_bridge_static_world_clear();
+  refii::fable2::walk::InvalidatePartition();
+  refii_bridge_appearance_clear_all();
+  refii_bridge_fable2_clear_appearance_and_highlights();
   const uint32_t manager = ctx.r3.u32;
   if (manager != 0 && Load32(base, manager + 0x24u) != 0 && AnySubscriber(REFII_EVENT_LEVEL_UNLOADING)) {
     LevelUnloadingEvent e{};
@@ -4909,6 +4920,9 @@ REX_EXTERN(rex_lhEntityManager_Add) {
   REX_FUNC_PROLOGUE();
   const uint32_t entity = ctx.r4.u32;
   __imp__rex_lhEntityManager_Add(ctx, base);
+  if (entity != 0u) {
+    refii::fable2::walk::NotifyEntityAdded(entity);
+  }
   if (entity != 0 && AnySubscriber(REFII_EVENT_ENTITY_SPAWNED) && g_spawned.size() < kSpawnedQueueLimit &&
       std::find(g_spawned.begin(), g_spawned.end(), entity) == g_spawned.end()) {
     g_spawned.push_back(entity);
@@ -4942,6 +4956,10 @@ REX_EXTERN(rex_lhEntity_Destroy) {
     Dispatch(e);
   }
   __imp__rex_lhEntity_Destroy(ctx, base);
+  if (entity != 0) {
+    refii::fable2::walk::NotifyEntityDestroyed(entity);
+    refii_bridge_entities_notify_destroyed(entity);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -9492,6 +9510,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Drink) {
     ctx.f1.f64 = e.amount;
   }
   __imp__rex_CECPlayerDrunkenness_Drink(ctx, base);
+  refii_bridge_drunk_note_activity();
 }
 
 // The dog, the dive spots, vomiting, the job HUD and the guild voice (wave 3; Fable 3 raises the shared
@@ -9701,6 +9720,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Vomit) {
   const uint32_t component = ctx.r3.u32;
   const uint32_t before = component != 0u ? Load32(base, component + 0x20u) : 0u;
   __imp__rex_CECPlayerDrunkenness_Vomit(ctx, base);
+  refii_bridge_drunk_note_activity();
   const uint32_t after = component != 0u ? Load32(base, component + 0x20u) : 0u;
   if (after == before || !AnySubscriber(REFII_EVENT_VOMIT)) {
     return;

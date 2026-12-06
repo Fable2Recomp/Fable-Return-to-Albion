@@ -605,7 +605,7 @@ public partial class Fable3GuiNatives : Node
 				}
 
 				options.Add(new Engine_UiGuiBoxes.MenuOption(
-					Engine_UiGuiText.Resolve(row[1..], Fable3Strings.Current), row[0] == '+'));
+					Engine_UiGuiText.Resolve(row[1..], Engine_BabelBookWatcher.Current), row[0] == '+'));
 			}
 		}
 

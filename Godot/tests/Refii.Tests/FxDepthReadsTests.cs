@@ -242,7 +242,7 @@ public sealed class FxDepthReadsTests
         AssertThat(Engine_FxDepthReads.HardAll).IsFalse();
     }
 
-    /// <summary>Both particle paths ask the one rule.</summary>
+    /// <summary>Modern particle path asks the rule, and Classic particles stay isolated from dead Modern composition.</summary>
     [TestCase]
     public void BothParticlePathsAskTheRule()
     {
@@ -250,7 +250,8 @@ public sealed class FxDepthReadsTests
         AssertThat(fx).Contains("if (Engine_FxDepthReads.Adoptable(softDepth, mode))");
         AssertThat(fx).Contains("Engine_FxDepthReads.Adopt(material, shader, softDepth > 0f);");
         string classic = RepoSourceHelper.ReadGodotFile("src/Engine/material/Engine_ClassicParticles.cs");
-        AssertThat(classic).Contains("Engine_FxDepthReads.ShouldBeHard(Refii.Fx.Engine_FxDepthReads.Enabled, Refii.Fx.Engine_FxDepthReads.HardAll, soft)");
+        AssertThat(classic).NotContains("ModernShader(");
+        AssertThat(classic).NotContains("ComposeModern");
     }
 
     /// <summary>A cross-platform effects row, off by default, with a player's name.</summary>

@@ -258,7 +258,9 @@ public class ModApiTests
         AssertThat(kinds <= ModApi.HostMaskCapacity).OverrideFailureMessage($"REFII_EVENT_COUNT {kinds} exceeds the host masks' {ModApi.HostMaskCapacity}").IsTrue();
 
         // Every word of the host's masks has a way across: 0 and 1 by the exports, the rest by the lane.
-        string hostBridge = File.ReadAllText(Path.Combine(root, "Godot", "src", "host", "HostBridge.cs"));
+        string hostBridge = string.Concat(Directory.EnumerateFiles(
+            Path.Combine(root, "Godot", "src", "host"),
+            "HostBridge*.cs").Select(File.ReadAllText));
         AssertThat(hostBridge.Contains("mask_word event {word} {mask.Word(word):x}", StringComparison.Ordinal)).IsTrue();
         AssertThat(hostBridge.Contains("mask_word verdict {word} {mask.Word(word):x}", StringComparison.Ordinal)).IsTrue();
         string commands = File.ReadAllText(Path.Combine(root, "Fable2", "src", "vfs", "src", "hooks", "mod_commands.cpp"));

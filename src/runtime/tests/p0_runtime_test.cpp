@@ -1,0 +1,1121 @@
+// Host unit tests for Stage P0 shared runtime state in `refii_runtime`.
+// Covers renderer mode state, appearance forget & slot recycling past 512 entities,
+// world-icon cached ordering & empty fast-path, mod-error atomic drain, and player-store generation.
+
+#include <atomic>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "anim_batch_cache.h"
+#include "core/audio_state.h"
+#include "core/entity_walk_common.h"
+#include "core/mod_values.h"
+#include "core/mouse_look_state.h"
+#include "core/payload_bridge.h"
+#include "core/refii_mod_bus.h"
+#include "core/stated_entities.h"
+#include "core/stated_static_world.h"
+
+namespace {
+
+void TestRendererMode() {
+  refii_bridge_reset_classic_renderer_for_test();
+  assert(refii_bridge_is_renderer_mode_latched() == 0);
+  assert(refii_bridge_is_classic_renderer() == 0);
+
+  // First call latches Classic mode for the session; conflicting subsequent writes are ignored.
+  refii_bridge_set_classic_renderer(1);
+  assert(refii_bridge_is_renderer_mode_latched() == 1);
+  assert(refii_bridge_is_classic_renderer() == 1);
+  refii_bridge_set_classic_renderer(0);
+  assert(refii_bridge_is_classic_renderer() == 1);
+
+  refii_bridge_reset_classic_renderer_for_test();
+  assert(refii_bridge_is_renderer_mode_latched() == 0);
+  assert(refii_bridge_is_classic_renderer() == 0);
+
+  // First call latching Modern rejects conflicting Classic write until reset in tests.
+  refii_bridge_set_classic_renderer(0);
+  assert(refii_bridge_is_renderer_mode_latched() == 1);
+  assert(refii_bridge_is_classic_renderer() == 0);
+  refii_bridge_set_classic_renderer(42);
+  assert(refii_bridge_is_classic_renderer() == 0);
+
+  refii_bridge_reset_classic_renderer_for_test();
+}
+
+void TestStatedLightingWorld() {
+  refii_bridge_lighting_clear();
+
+  RefiiLightStateChangeEvent drained_lights[8] = {};
+  RefiiSnowPushEvent drained_snow[4] = {};
+  assert(refii_bridge_lighting_drain_light_states(drained_lights, 8u) == 0u);
+  assert(refii_bridge_lighting_drain_snow_pushes(drained_snow, 4u) == 0u);
+
+  // Verify overflow wraps oldest out so latest 256 survive in FIFO order.
+  for (uint32_t i = 1u; i <= 260u; ++i) {
+    RefiiLightStateChangeEvent ev{};
+    ev.record_hash = 0x1000u + i;
+    ev.entity_addr = 0x80000000u + i;
+    ev.active = static_cast<uint8_t>(i & 1u);
+    ev.flags = REFII_LIGHT_EVENT_HAS_COLOR;
+    ev.r = static_cast<float>(i);
+    refii_bridge_lighting_push_light_state(&ev);
+  }
+  RefiiLightStateChangeEvent batch[260] = {};
+  const uint32_t got_lights = refii_bridge_lighting_drain_light_states(batch, 260u);
+  assert(got_lights == 256u);
+  assert(batch[0].record_hash == 0x1005u);
+  assert(batch[255].record_hash == 0x1000u + 260u);
+  assert(refii_bridge_lighting_drain_light_states(drained_lights, 8u) == 0u);
+
+  for (uint32_t i = 1u; i <= 10u; ++i) {
+    RefiiSnowPushEvent snow{};
+    snow.clock_seconds = static_cast<float>(i) * 0.5f;
+    snow.slots[0] = static_cast<float>(i);
+    refii_bridge_lighting_push_snow_pushes(&snow);
+  }
+  RefiiSnowPushEvent snow_batch[10] = {};
+  const uint32_t got_snow = refii_bridge_lighting_drain_snow_pushes(snow_batch, 10u);
+  assert(got_snow == 8u);
+  assert(snow_batch[0].clock_seconds == 1.5f);
+  assert(snow_batch[7].clock_seconds == 5.0f);
+
+  RefiiLightStateChangeEvent clear_ev{};
+  clear_ev.record_hash = 42u;
+  refii_bridge_lighting_push_light_state(&clear_ev);
+  refii_bridge_lighting_clear();
+  assert(refii_bridge_lighting_drain_light_states(drained_lights, 8u) == 0u);
+}
+
+void TestAppearanceForgetAndRecyclePastCap() {
+  // Spawn 700 short-lived entities (> kMaxEntities = 512) and forget each on destruction.
+  // Before P0.3, slots were never released and entities >= 512 dropped silently.
+  const uint32_t sample_morphs[2] = {0x11111111u, 0x3F800000u};
+  const uint32_t sample_layers[REFII_TEXTURE_LAYER_WORDS] = {0x22222222u, 1u, 0x3F800000u, 0u, 0u, 0u, 0u};
+  uint32_t out_morphs[8] = {};
+  uint32_t out_layers[16] = {};
+  uint32_t gen = 0u;
+  uint64_t statements = 0u;
+
+  for (uint32_t i = 1u; i <= 700u; ++i) {
+    const uint32_t entity = 0x84000000u + (i * 0x100u);
+    refii_bridge_part_morph_stated(entity, 0xAABB0000u + i, sample_morphs, 1u);
+
+    refii_bridge_texture_layers_begin(entity);
+    refii_bridge_texture_layers_stated(entity, 0xCCDD0000u + i, 1u, sample_layers, 1u);
+    refii_bridge_texture_layers_end(entity);
+
+    assert(refii_bridge_part_morphs_read(entity, out_morphs, 8u, &gen, &statements) == 4u);
+    assert(refii_bridge_texture_layers_read(entity, out_layers, 16u, 0xFFu, &gen, &statements) ==
+           2u + REFII_TEXTURE_LAYER_WORDS);
+
+    refii_bridge_appearance_forget(entity);
+
+    assert(refii_bridge_part_morphs_read(entity, out_morphs, 8u, &gen, &statements) == 0u);
+    assert(refii_bridge_texture_layers_read(entity, out_layers, 16u, 0xFFu, &gen, &statements) == 0u);
+  }
+}
+
+void TestWorldIconsOrderAndEmptyFastPath() {
+  uint32_t ids[8] = {};
+  uint32_t words[8 * REFII_WORLD_ICON_WORDS] = {};
+  float values[8 * REFII_WORLD_ICON_VALUES] = {};
+  char text[1024] = {};
+
+  assert(refii_bridge_world_icons_read(ids, words, values, text, sizeof(text), 8u) == 0u);
+  assert(refii_bridge_emotion_choices_read(ids, words, values, text, sizeof(text), 8u) == 0u);
+
+  uint32_t icon_words[REFII_WORLD_ICON_WORDS] = {};
+  float icon_values[REFII_WORLD_ICON_VALUES] = {};
+  const char name1[] = "a\0b\0c";
+  const char name2[] = "d\0e\0f";
+  refii_bridge_world_icon_stated(100u, 1, icon_words, icon_values, name1, sizeof(name1) - 1u);
+  refii_bridge_world_icon_stated(200u, 1, icon_words, icon_values, name2, sizeof(name2) - 1u);
+
+  const uint32_t read_count =
+      refii_bridge_world_icons_read(ids, words, values, text, sizeof(text), 8u);
+  assert(read_count == 2u);
+  assert(ids[0] == 100u && ids[1] == 200u);
+
+  refii_bridge_world_icon_removed(100u);
+  assert(refii_bridge_world_icons_read(ids, words, values, text, sizeof(text), 8u) == 1u);
+  assert(ids[0] == 200u);
+
+  refii_bridge_world_icon_removed(200u);
+  assert(refii_bridge_world_icons_read(ids, words, values, text, sizeof(text), 8u) == 0u);
+}
+
+void TestModErrorsAtomicDrain() {
+  char buf[512] = {};
+  assert(refii::mods::DrainErrorsForHost(buf, sizeof(buf)) == 0u);
+
+  const char err[] = "testmod: sample error";
+  refii_bridge_mod_error_post(err, sizeof(err) - 1u);
+  const size_t drained = refii::mods::DrainErrorsForHost(buf, sizeof(buf));
+  assert(drained > 0u);
+  assert(std::string(buf, drained) == "testmod: sample error\n");
+  assert(refii::mods::DrainErrorsForHost(buf, sizeof(buf)) == 0u);
+}
+
+void TestPlayerStoreGeneration() {
+  refii_bridge_player_set_owned(1u);
+  const uint32_t g0 = refii_bridge_player_store_generation();
+  assert(g0 >= 1u);
+
+  const char key[] = "test_slider";
+  refii_bridge_player_write(1, key, sizeof(key) - 1u, 0.75f, 0, 1);
+  const uint32_t g1 = refii_bridge_player_store_generation();
+  assert(g1 > g0);
+
+  // Redundant write with identical value + saved flag should be a no-op.
+  refii_bridge_player_write(1, key, sizeof(key) - 1u, 0.75f, 0, 1);
+  assert(refii_bridge_player_store_generation() == g1);
+
+  refii_bridge_player_clear(1, 1);
+  const uint32_t g2 = refii_bridge_player_store_generation();
+  assert(g2 > g1);
+}
+
+void TestMorphGenerationAndBatchCache() {
+  static_assert(sizeof(refii::hostcore::RefiiAnimBatchHeader) == 24u);
+  static_assert(sizeof(refii::hostcore::RefiiPoseDeltaRequest) == 8u);
+  static_assert(sizeof(refii::hostcore::RefiiPoseDeltaHeader) == 20u);
+  static_assert(sizeof(refii::hostcore::RefiiSparseScale) == 16u);
+  static_assert(sizeof(refii::hostcore::RefiiFacialQuat) == 20u);
+  static_assert(sizeof(refii::hostcore::RefiiFacialBonePair) == 4u);
+
+  refii_bridge_morph_clear();
+  const uint32_t entity = 0x84001234u;
+  assert(refii_bridge_morph_generation(entity) == 0u);
+  refii_bridge_morph_touch(entity);
+  const uint32_t m1 = refii_bridge_morph_generation(entity);
+  assert(m1 == 1u);
+  refii_bridge_morph_touch(entity);
+  assert(refii_bridge_morph_generation(entity) == 2u);
+  refii_bridge_morph_clear();
+  assert(refii_bridge_morph_generation(entity) == 0u);
+
+  assert(refii_bridge_keep_animated_in_view() == 1);
+  refii_bridge_set_keep_animated_in_view(0);
+  assert(refii_bridge_keep_animated_in_view() == 0);
+  refii_bridge_set_keep_animated_in_view(1);
+  assert(refii_bridge_keep_animated_in_view() == 1);
+
+  refii_bridge_set_viewport_aspect(16.0f / 9.0f);
+  assert(std::fabs(refii_bridge_viewport_aspect() - (16.0f / 9.0f)) < 1e-4f);
+  refii_bridge_set_viewport_aspect(0.0f);
+
+  refii::hostcore::RefiiAnimBatchCache cache;
+  assert(!cache.IsAnimUnchanged(entity, 0x1234ULL, 1u, 2u));
+  cache.CommitAnim(entity, 0x1234ULL, 1u, 2u);
+  assert(cache.IsAnimUnchanged(entity, 0x1234ULL, 1u, 2u));
+  assert(!cache.IsAnimUnchanged(entity, 0x1235ULL, 1u, 2u));
+  assert(!cache.IsAnimUnchanged(entity, 0x1234ULL, 9u, 2u));
+
+  // Simulated truncation must not overwrite cache until retry commits cleanly.
+  cache.CommitPostOps(entity, 0xAAAULL, 1u, true);
+  assert(cache.IsPostOpsUnchanged(entity, 0xAAAULL, 1u, true));
+  assert(!cache.IsPostOpsUnchanged(entity, 0xBBBULL, 2u, true));
+
+  // Pose delta request_flags transitions (e.g., entering anim_facial_distance) must miss cache.
+  cache.CommitPoseDelta(entity, 0x85000000u, 0x777ULL, refii::hostcore::kRefiiPoseRequestSparseScales);
+  {
+    auto lock = cache.LockBatch();
+    (void)lock;
+    assert(cache.MatchesPoseDeltaBlockUnlocked(entity, 0x85000000u, refii::hostcore::kRefiiPoseRequestSparseScales));
+    assert(!cache.MatchesPoseDeltaBlockUnlocked(entity, 0x85001000u, refii::hostcore::kRefiiPoseRequestSparseScales));
+    assert(!cache.MatchesPoseDeltaBlockUnlocked(
+        entity, 0x85000000u,
+        refii::hostcore::kRefiiPoseRequestSparseScales | refii::hostcore::kRefiiPoseRequestFacialQuats));
+  }
+  assert(cache.IsPoseDeltaUnchanged(entity, 0x85000000u, 0x777ULL, refii::hostcore::kRefiiPoseRequestSparseScales));
+  assert(!cache.IsPoseDeltaUnchanged(
+      entity, 0x85000000u, 0x777ULL,
+      refii::hostcore::kRefiiPoseRequestSparseScales | refii::hostcore::kRefiiPoseRequestFacialQuats));
+
+  const refii::hostcore::RefiiFacialBonePair pairs[2] = {{12u, 3u}, {14u, 12u}};
+  cache.RegisterFacialBones(0x8888000000000010ULL, pairs, 2u);
+  refii::hostcore::RefiiFacialBonePair out_pairs[4]{};
+  assert(cache.GetFacialBones(0x8888000000000010ULL, out_pairs, 4u) == 2u);
+  assert(out_pairs[0].guest_bone == 12u && out_pairs[0].parent_guest_bone == 3);
+  assert(out_pairs[1].guest_bone == 14u && out_pairs[1].parent_guest_bone == 12);
+
+  cache.Clear();
+  assert(!cache.IsAnimUnchanged(entity, 0x1234ULL, 1u, 2u));
+  assert(cache.GetFacialBones(0x8888000000000010ULL, out_pairs, 4u) == 0u);
+}
+
+void Require(bool cond, const char* msg) {
+  if (!cond) {
+    std::fprintf(stderr, "p0_runtime_test FAILED: %s\n", msg);
+    std::fflush(stderr);
+    std::_Exit(1);
+  }
+}
+
+void TestFxEventBusLifecycleAndOverflow() {
+  static_assert(sizeof(RefiiFxEvent) == 96u, "RefiiFxEvent ABI size must stay 96 bytes");
+  refii_bridge_fx_ev_clear();
+  refii_bridge_fx_ev_set_host_owned_records(nullptr, 0u);
+
+  const uint32_t handle = 0x1001u;
+  const uint32_t owner = 0x10001000u;
+  const uint32_t record_hash = 0xCAFEBABEu;
+  refii_bridge_fx_ev_create(handle, 0x12345678u, owner, 0u, 0u);
+  refii_bridge_fx_ev_mark_registered(handle);
+  const float pos1[3] = {1.0f, 2.0f, 3.0f};
+  const float quat1[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  refii_bridge_fx_ev_transform_xyz(handle, pos1, quat1, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  const float pos2[3] = {4.0f, 5.0f, 6.0f};
+  refii_bridge_fx_ev_transform_xyz(handle, pos2, quat1, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  refii_bridge_fx_ev_color(handle, 0.25f, 0.5f, 0.75f);
+  refii_bridge_fx_ev_alpha(handle, 0.8f);
+  refii_bridge_fx_ev_scale(handle, 2.0f);
+
+  RefiiFxEvent evs[64] = {};
+  float pts[64] = {};
+  uint32_t pt_count = 0u;
+  uint32_t count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  Require(count >= 2u, "initial drain count >= 2");
+  Require(evs[0].kind == REFII_FX_EVENT_CREATE, "first event is CREATE");
+  const uint64_t uid1 = evs[0].uid;
+  Require(uid1 > 0u, "first FX instance uid > 0");
+  for (uint32_t i = 1u; i < count; ++i) {
+    Require(evs[i].uid == uid1, "all events for active FX carry its instance uid");
+  }
+
+  // Reusing the same handle after KILL allocates a strictly greater monotonic 64-bit uid.
+  const uint32_t reuse_h = 0x1009u;
+  refii_bridge_fx_ev_create(reuse_h, 0x99887766u, owner, 0u, 0u);
+  refii_bridge_fx_ev_kill(reuse_h);
+  refii_bridge_fx_ev_create(reuse_h, 0x99887766u, owner, 0u, 0u);
+  RefiiFxEvent reuse_evs[16] = {};
+  uint32_t reuse_count = refii_bridge_fx_ev_drain(reuse_evs, 16u, pts, 64u, &pt_count);
+  Require(reuse_count == 3u, "reuse lifecycle emits CREATE, KILL, CREATE");
+  Require(reuse_evs[0].kind == REFII_FX_EVENT_CREATE && reuse_evs[1].kind == REFII_FX_EVENT_KILL &&
+              reuse_evs[2].kind == REFII_FX_EVENT_CREATE,
+          "reuse event kinds match CREATE, KILL, CREATE");
+  Require(reuse_evs[0].uid > uid1 && reuse_evs[1].uid == reuse_evs[0].uid &&
+              reuse_evs[2].uid > reuse_evs[0].uid,
+          "monotonic 64-bit uids never collide across handle reuse");
+  uint32_t tf_count = 0u;
+  float last_tf_x = 0.0f;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_TRANSFORM) {
+      ++tf_count;
+      last_tf_x = evs[i].pos[0];
+    }
+  }
+  Require(tf_count == 1u, "unread transform coalesced to 1");
+  Require(last_tf_x == 4.0f, "coalesced transform keeps latest position");
+
+  // Attached transform suppression vs free-moving (owner != 0, attached == 0).
+  const uint32_t attached_target = 0x10002000u;
+  refii_bridge_fx_ev_attach(handle, owner, attached_target, 0u);
+  const float pos3[3] = {7.0f, 8.0f, 9.0f};
+  refii_bridge_fx_ev_transform_xyz(handle, pos3, quat1, REFII_FX_EVENT_FLAG_HAS_POS);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  for (uint32_t i = 0u; i < count; ++i) {
+    Require(evs[i].kind != REFII_FX_EVENT_TRANSFORM, "attached handle suppresses TRANSFORM");
+  }
+  refii_bridge_fx_ev_attach(handle, owner, 0u, 0u);
+  refii_bridge_fx_ev_transform_xyz(handle, pos3, quat1, REFII_FX_EVENT_FLAG_HAS_POS);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  bool saw_tf_after_detach = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_TRANSFORM && evs[i].pos[0] == 7.0f) {
+      saw_tf_after_detach = true;
+    }
+  }
+  Require(saw_tf_after_detach, "detached free-moving handle resumes TRANSFORM");
+
+  // Host-owned standing record suppression preserves ENTITY_FX_ACTIVE events.
+  refii_bridge_fx_ev_set_host_owned_records(&record_hash, 1u);
+  Require(refii_bridge_fx_ev_is_host_owned_record(record_hash) == 1, "host-owned record registered");
+  Require(refii_bridge_fx_ev_is_host_owned_record(0xDEADBEEFu) == 0, "unrelated record not host-owned");
+  const uint32_t static_handle = 0x2002u;
+  refii_bridge_fx_ev_create(static_handle, 0x22223333u, owner, 0u, 0u);
+  refii_bridge_fx_ev_attach(static_handle, owner, 0u, record_hash);
+  refii_bridge_fx_ev_suppress_handle(static_handle);
+  refii_bridge_fx_ev_entity_active(record_hash, owner, 0);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  bool saw_entity_active = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_ENTITY_FX_ACTIVE) {
+      saw_entity_active = (evs[i].name_hash == record_hash &&
+                           evs[i].owner_entity == owner &&
+                           (evs[i].flags & REFII_FX_EVENT_FLAG_ENTITY_ACTIVE) == 0u);
+    }
+  }
+  Require(saw_entity_active, "ENTITY_FX_ACTIVE preserved across suppression");
+
+  // Reconcile kills handle absent from live set.
+  const uint32_t live_only = static_handle;
+  refii_bridge_fx_ev_reconcile_live_handles(&live_only, 1u);
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  bool saw_reconcile_kill = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].handle == handle && evs[i].kind == REFII_FX_EVENT_KILL) {
+      saw_reconcile_kill = true;
+    }
+  }
+  Require(saw_reconcile_kill, "reconcile emits KILL for absent handle");
+
+  // Repeated unread updates on one handle coalesce cleanly without overflowing.
+  refii_bridge_fx_ev_clear();
+  refii_bridge_fx_ev_set_host_owned_records(nullptr, 0u);
+  const uint32_t live_h = 0x3003u;
+  refii_bridge_fx_ev_create(live_h, 0x44445555u, owner, 0u, 0u);
+  refii_bridge_fx_ev_mark_registered(live_h);
+  for (uint32_t i = 0u; i < 128u; ++i) {
+    refii_bridge_fx_ev_color(live_h, 1.0f, 0.5f, static_cast<float>(i) / 128.0f);
+  }
+  count = refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count);
+  Require(count == 2u, "unread color updates coalesce into 2 total events");
+
+  // Genuine ring overflow (> kMaxQueuedEvents = 4096) emits RESYNC_BEGIN..RESYNC_DONE snapshot.
+  for (uint32_t i = 0u; i < 4200u; ++i) {
+    refii_bridge_fx_ev_create(0x10000u + i, 0x55556666u, owner, 0u, 0u);
+  }
+  std::vector<RefiiFxEvent> resync_evs(512u);
+  bool saw_resync_begin = false;
+  bool saw_resync_create = false;
+  bool saw_resync_done = false;
+  for (uint32_t pass = 0u; pass < 32u; ++pass) {
+    count = refii_bridge_fx_ev_drain(resync_evs.data(), 512u, pts, 64u, &pt_count);
+    if (count == 0u) {
+      break;
+    }
+    if (pass == 0u) {
+      saw_resync_begin = (resync_evs[0].kind == REFII_FX_EVENT_RESYNC_BEGIN);
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+      if (resync_evs[i].kind == REFII_FX_EVENT_CREATE && resync_evs[i].handle == live_h) {
+        saw_resync_create = true;
+      }
+      if (resync_evs[i].kind == REFII_FX_EVENT_RESYNC_DONE) {
+        saw_resync_done = true;
+      }
+    }
+  }
+  Require(saw_resync_begin, "overflow starts with RESYNC_BEGIN");
+  Require(saw_resync_create, "overflow snapshot includes live handle CREATE");
+  Require(saw_resync_done, "overflow ends with RESYNC_DONE");
+  refii_bridge_fx_ev_clear();
+  Require(refii_bridge_fx_ev_drain(evs, 64u, pts, 64u, &pt_count) == 0u, "clear drains empty");
+}
+
+void TestUnifiedDecalsAndDrunkState() {
+  static_assert(sizeof(RefiiDrunkState) == 8u, "RefiiDrunkState ABI size must stay 8 bytes");
+  refii_bridge_world_clear();
+
+  RefiiDrunkState drunk = {};
+  refii_bridge_drunk_read(&drunk);
+  const uint32_t gen0 = drunk.generation;
+  Require(gen0 >= 1u && drunk.drunk_mask == 0u, "drunk starts with mask 0");
+  refii_bridge_drunk_set_mask(0u);
+  Require(refii_bridge_drunk_needs_poll() == 0, "sober set_mask(0) clears drunk_needs_poll");
+
+  refii_bridge_drunk_note_activity();
+  Require(refii_bridge_drunk_needs_poll() == 1, "activity enables drunk poll");
+  refii_bridge_drunk_set_mask(0x01u);
+  refii_bridge_drunk_read(&drunk);
+  Require(drunk.generation > gen0 && drunk.drunk_mask == 0x01u, "drunk mask increments generation");
+
+  refii_bridge_world_twin_entity_set(7u, 0x20004000u);
+  Require(refii_bridge_world_twin_entity_lookup(7u) == 0x20004000u, "twin entity lookup returns set entity");
+
+  const uint32_t decal_owner = 0x10009000u;
+  uint32_t words[REFII_WORLD_DECAL_WORDS] = {};
+  words[1] = decal_owner;
+  words[2] = 0x11112222u;
+  words[15] = refii_bridge_world_twin_entity_lookup(7u);
+  refii_bridge_world_decal_stated(words);
+
+  uint32_t serial1 = 0u;
+  uint32_t owned1 = 0u;
+  refii_bridge_world_decals_meta(&serial1, &owned1);
+  Require(serial1 >= 1u && owned1 == 1u, "decal stated updates serial and owned count");
+
+  uint32_t out_decals[REFII_WORLD_DECAL_WORDS * 4u] = {};
+  uint32_t read_serial = 0u;
+  uint32_t decal_count = refii_bridge_world_decals_read(
+      out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial);
+  Require(decal_count == 1u, "reads 1 stated decal");
+  Require(read_serial == serial1, "decal read serial matches meta");
+  Require(out_decals[0] == serial1 && out_decals[2] == 0x11112222u && out_decals[15] == 0x20004000u,
+          "decal words including ownerEntity round-trip");
+
+  refii_bridge_world_decals_dropped(decal_owner);
+  uint32_t serial2 = 0u;
+  uint32_t owned2 = 99u;
+  refii_bridge_world_decals_meta(&serial2, &owned2);
+  Require(serial2 > serial1 && owned2 == 0u, "dropped removes owned decals and advances serial");
+
+  refii_bridge_world_decal_stated(words);
+  refii_bridge_world_decals_cleared();
+  Require(refii_bridge_world_decals_read(
+              out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial) == 0u,
+          "decals_cleared empties decal ring");
+  Require(refii_bridge_world_twin_entity_lookup(7u) == 0x20004000u,
+          "decals_cleared preserves twin entity mappings");
+
+  refii_bridge_world_decal_stated(words);
+  refii_bridge_world_clear();
+  refii_bridge_drunk_read(&drunk);
+  Require(drunk.drunk_mask == 0u, "world_clear resets drunk state");
+  Require(refii_bridge_world_twin_entity_lookup(7u) == 0u, "world_clear resets twin entity table");
+  Require(refii_bridge_world_decals_read(
+              out_decals, static_cast<uint32_t>(std::size(out_decals)), &read_serial) == 0u,
+          "world_clear empties decal ring");
+}
+
+void TestStatedStaticWorldEventsAndOverflow() {
+  static_assert(sizeof(RefiiStaticWorldEvent) == 48u, "RefiiStaticWorldEvent ABI size must stay 48 bytes");
+  refii_bridge_static_world_clear();
+  Require(refii_bridge_static_world_is_armed() == 0, "static world starts unarmed");
+
+  const uint32_t owned[2] = {0xCAFE0001u, 0xCAFE0002u};
+  refii_bridge_static_world_set_owned_records(owned, 2u);
+  Require(refii_bridge_static_world_is_armed() == 1, "static world arms after owned records set");
+  Require(refii_bridge_static_world_owned_count() == 2u, "owned record count is 2");
+
+  uint32_t fone = 0u;
+  const float one = 1.0f;
+  std::memcpy(&fone, &one, sizeof(fone));
+  uint32_t ftwo = 0u;
+  const float two = 2.0f;
+  std::memcpy(&ftwo, &two, sizeof(ftwo));
+  const uint32_t pos0[3] = {fone, 0u, 0u};
+  const uint32_t pos1[3] = {ftwo, 0u, 0u};
+  const uint32_t ori[4] = {0u, 0u, 0u, fone};
+
+  const int32_t c0 = refii_bridge_static_world_try_consume_stationary(
+      0xCAFE0001u, 0x1122334455667788ull, 0x10001000u, pos0, ori, 0,
+      0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 7u, 9u);
+  Require(c0 == 1, "first stationary sample consumed by VFS");
+
+  const int32_t c1 = refii_bridge_static_world_try_consume_stationary(
+      0xCAFE0001u, 0x1122334455667788ull, 0x10001000u, pos0, ori, 0,
+      0xFF0000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 7u, 9u);
+  Require(c1 == 1, "highlight change keeps static prop stationary");
+
+  const int32_t c2 = refii_bridge_static_world_try_consume_stationary(
+      0xCAFE0001u, 0x1122334455667788ull, 0x10001000u, pos1, ori, 0,
+      0xFF0000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 7u, 9u);
+  Require(c2 == 0, "moved prop promotes to dynamic and exits VFS skip");
+
+  const uint32_t layers[1] = {0xABCD0001u};
+  refii_bridge_static_world_sync_deactivated_layers(layers, 1u);
+  refii_bridge_static_world_sync_deactivated_layers(nullptr, 0u);
+  const uint64_t dead[2] = {0x1122334455667788ull, 0x00000000CAFE0002ull};
+  refii_bridge_static_world_sync_dead_entities(dead, 2u);
+  refii_bridge_static_world_sync_dead_entities(nullptr, 0u);
+
+  RefiiStaticWorldEvent evs[16]{};
+  const uint32_t n = refii_bridge_static_world_drain(evs, 16u);
+  Require(n == 9u, "drains 9 sparse static world events before overflow");
+  Require(evs[0].kind == REFII_STATIC_WORLD_ZONE_RESOLVED && evs[0].param0 == 7u && evs[0].param1 == 9u,
+          "first event resolves zones");
+  Require(evs[1].kind == REFII_STATIC_WORLD_APPEARANCE && evs[1].param0 == 0xFF0000FFu,
+          "second event pushes static highlight change");
+  Require(evs[2].kind == REFII_STATIC_WORLD_BECAME_DYNAMIC && evs[2].record_hash == 0xCAFE0001u,
+          "third event emits dynamic promotion");
+  Require(evs[3].kind == REFII_STATIC_WORLD_LAYER_STATE && evs[3].flags == 0u,
+          "fourth event deactivates layer");
+  Require(evs[4].kind == REFII_STATIC_WORLD_LAYER_STATE && evs[4].flags == 1u,
+          "fifth event reactivates layer");
+  Require(evs[5].kind == REFII_STATIC_WORLD_DEAD_ENTITY && evs[5].flags == 1u,
+          "sixth event marks first dead entity");
+  Require(evs[6].kind == REFII_STATIC_WORLD_DEAD_ENTITY && evs[6].flags == 1u,
+          "seventh event marks second dead entity");
+  Require(evs[7].kind == REFII_STATIC_WORLD_DEAD_ENTITY && evs[7].flags == 0u,
+          "eighth event restores first dead entity");
+  Require(evs[8].kind == REFII_STATIC_WORLD_DEAD_ENTITY && evs[8].flags == 0u,
+          "ninth event restores second dead entity");
+
+  // Trigger overflow (> 16384 queued events) and verify RESYNC_BEGIN..RESYNC_DONE snapshot.
+  const uint32_t bulk_layer[1] = {0xABCD0002u};
+  refii_bridge_static_world_sync_deactivated_layers(bulk_layer, 1u);
+  for (uint32_t i = 0u; i < 8250u; ++i) {
+    uint32_t dyn_layer[2] = {0xABCD0002u, 0x50000000u + (i & 1u)};
+    refii_bridge_static_world_sync_deactivated_layers(dyn_layer, 2u);
+    uint32_t restore[1] = {0xABCD0002u};
+    refii_bridge_static_world_sync_deactivated_layers(restore, 1u);
+  }
+
+  std::vector<RefiiStaticWorldEvent> resync(512u);
+  bool saw_begin = false;
+  bool saw_layer = false;
+  bool saw_done = false;
+  for (uint32_t pass = 0u; pass < 32u; ++pass) {
+    const uint32_t got = refii_bridge_static_world_drain(resync.data(), 512u);
+    if (got == 0u) {
+      break;
+    }
+    if (pass == 0u && resync[0].kind == REFII_STATIC_WORLD_RESYNC_BEGIN) {
+      saw_begin = true;
+    }
+    for (uint32_t i = 0u; i < got; ++i) {
+      if (resync[i].kind == REFII_STATIC_WORLD_LAYER_STATE && resync[i].param0 == 0xABCD0002u) {
+        saw_layer = true;
+      }
+      if (resync[i].kind == REFII_STATIC_WORLD_RESYNC_DONE) {
+        saw_done = true;
+      }
+    }
+  }
+  Require(saw_begin && saw_layer && saw_done, "static world overflow emits RESYNC_BEGIN..RESYNC_DONE snapshot");
+  refii_bridge_static_world_clear();
+  Require(refii_bridge_static_world_drain(evs, 16u) == 0u, "static world clear empties ring");
+}
+
+void TestSeqlockedEntityDeltaStream() {
+  static_assert(sizeof(RefiiEntityDelta) == 144u, "RefiiEntityDelta ABI size must stay 144 bytes");
+  static_assert(sizeof(RefiiAttachmentRecord) == 144u, "RefiiAttachmentRecord ABI size must stay 144 bytes");
+  static_assert(sizeof(RefiiEntityFrameHeader) == 40u, "RefiiEntityFrameHeader ABI size must stay 40 bytes");
+
+  refii_bridge_entities_clear();
+
+  RefiiEntityDelta d{};
+  d.entity_addr = 0x10001000u;
+  d.unique_id = 0x12340001ull;
+  d.model_hash = 0xAABB0011u;
+  d.highlight_rgba = 0x000000FFu;
+  d.caster_flags = 0u;
+  d.pos[0] = 10.0f;
+  d.ori[3] = 1.0f;
+  d.alpha = 1.0f;
+  d.camera_alpha = 1.0f;
+  d.scale = 1.0f;
+  for (float& c : d.tint) {
+    c = 1.0f;
+  }
+  d.light_zone = 5u;
+  d.own_light_zone = 5u;
+
+  RefiiAttachmentRecord att{};
+  att.child_addr = 0x10003000u;
+  att.parent_addr = 0x10001000u;
+  att.dummy_index = 4u;
+  att.ticket = 11u;
+  std::snprintf(att.dummy_name, sizeof(att.dummy_name), "hand_r");
+  att.grip_matrix[0] = 1.0f;
+  att.grip_matrix[15] = 1.0f;
+
+  // Step 1: SPAWN + attachment + comp-84 collectable key.
+  refii_bridge_entities_begin_step(100ull, 1u, 0x10001000u, 0x10002000u, 5u, 6u, 0x10001100u, 0u, 0u);
+  refii_bridge_entities_submit_dynamic(&d);
+  refii_bridge_entities_submit_attachment(&att);
+  refii_bridge_entities_submit_collected_key(0x10004000u, 3u);
+  refii_bridge_entities_end_step();
+
+  RefiiEntityFrameHeader hdr{};
+  RefiiEntityDelta out[16]{};
+  uint32_t count = refii_bridge_entities_drain(&hdr, out, 16u);
+  Require(count == 1u && out[0].kind == REFII_ENTITY_DELTA_SPAWN && out[0].entity_addr == 0x10001000u,
+          "first step emits SPAWN delta");
+  Require(hdr.sim_tick == 100ull && hdr.hero_p1_zone == 5u && hdr.hero_p2_zone == 6u &&
+              hdr.dog_p1_addr == 0x10001100u && hdr.dog_p2_addr == 0u &&
+              hdr.active_dynamic_count == 1u,
+          "seqlocked frame header matches submitted state");
+
+  uint32_t att_gen = 0u;
+  RefiiAttachmentRecord att_out[8]{};
+  Require(refii_bridge_entities_get_attachments(0u, &att_gen, att_out, 8u) == 1u,
+          "returns inline attachment record");
+  Require(att_out[0].ticket == 11u && std::strcmp(att_out[0].dummy_name, "hand_r") == 0,
+          "attachment dummy name and ticket round-trip");
+  Require(refii_bridge_entities_get_attachments(att_gen, &att_gen, att_out, 8u) == REFII_STATED_UNCHANGED_SENTINEL,
+          "unchanged attachment generation returns REFII_STATED_UNCHANGED_SENTINEL fast-skip");
+
+  uint32_t key_pairs[8]{};
+  Require(refii_bridge_entities_get_collected_keys(key_pairs, 8u) == 1u &&
+              key_pairs[0] == 0x10004000u && key_pairs[1] == 3u,
+          "comp-84 collected key pair round-trips");
+
+  // Step 2: Identical state produces 0 deltas.
+  refii_bridge_entities_begin_step(101ull, 2u, 0x10001000u, 0x10002000u, 5u, 6u, 0x10001100u, 0u, 0u);
+  refii_bridge_entities_submit_dynamic(&d);
+  refii_bridge_entities_submit_attachment(&att);
+  refii_bridge_entities_end_step();
+  count = refii_bridge_entities_drain(&hdr, out, 16u);
+  Require(count == 0u && hdr.sim_tick == 101ull, "identical entity produces zero delta rows");
+
+  // Step 3: Transform + appearance changes emit UPDATE mask.
+  d.pos[0] = 12.5f;
+  d.scale = 1.25f;
+  refii_bridge_entities_begin_step(102ull, 3u, 0x10001000u, 0x10002000u, 5u, 6u, 0x10001100u, 0u, 0u);
+  refii_bridge_entities_submit_dynamic(&d);
+  refii_bridge_entities_end_step();
+  count = refii_bridge_entities_drain(&hdr, out, 16u);
+  Require(count == 1u && out[0].kind == REFII_ENTITY_DELTA_UPDATE &&
+              (out[0].change_mask & REFII_ENTITY_CHANGE_TRANSFORM) != 0u &&
+              (out[0].change_mask & REFII_ENTITY_CHANGE_APPEARANCE) != 0u,
+          "moved/scaled entity sets TRANSFORM and APPEARANCE change mask");
+
+  // Step 4: Missing entity emits DESPAWN.
+  refii_bridge_entities_begin_step(103ull, 4u, 0x10001000u, 0x10002000u, 5u, 6u, 0u, 0u, 0u);
+  refii_bridge_entities_end_step();
+  count = refii_bridge_entities_drain(&hdr, out, 16u);
+  Require(count == 1u && out[0].kind == REFII_ENTITY_DELTA_DESPAWN && out[0].entity_addr == 0x10001000u,
+          "omitted entity emits DESPAWN");
+
+  // Ring overflow (> 16384 unread deltas) produces RESYNC_BEGIN..RESYNC_DONE.
+  for (uint32_t step = 0u; step < 300u; ++step) {
+    refii_bridge_entities_begin_step(200ull + step, 10u + step, 0x10001000u, 0u, 1u, 1u, 0u, 0u, 0u);
+    for (uint32_t j = 0u; j < 64u; ++j) {
+      RefiiEntityDelta bulk = d;
+      bulk.entity_addr = 0x20000000u + j * 16u;
+      bulk.pos[0] = static_cast<float>(step);
+      refii_bridge_entities_submit_dynamic(&bulk);
+    }
+    refii_bridge_entities_end_step();
+  }
+  std::vector<RefiiEntityDelta> resync_out(512u);
+  bool saw_resync_begin = false;
+  bool saw_resync_spawn = false;
+  bool saw_resync_done = false;
+  for (uint32_t pass = 0u; pass < 32u; ++pass) {
+    const uint32_t got = refii_bridge_entities_drain(&hdr, resync_out.data(), 512u);
+    if (got == 0u) {
+      break;
+    }
+    if (pass == 0u && resync_out[0].kind == REFII_ENTITY_DELTA_RESYNC_BEGIN) {
+      saw_resync_begin = true;
+    }
+    for (uint32_t i = 0u; i < got; ++i) {
+      if (resync_out[i].kind == REFII_ENTITY_DELTA_SPAWN && resync_out[i].entity_addr == 0x20000000u) {
+        saw_resync_spawn = true;
+      }
+      if (resync_out[i].kind == REFII_ENTITY_DELTA_RESYNC_DONE) {
+        saw_resync_done = true;
+      }
+    }
+  }
+  Require(saw_resync_begin && saw_resync_spawn && saw_resync_done,
+          "entity delta ring overflow emits RESYNC_BEGIN..RESYNC_DONE");
+
+  // Concurrent seqlock header + drain stress check.
+  refii_bridge_entities_clear();
+  std::atomic<bool> stop_reader{false};
+  std::atomic<bool> torn{false};
+  std::thread reader([&]() {
+    uint64_t last_tick = 0ull;
+    RefiiEntityDelta tmp[32]{};
+    while (!stop_reader.load(std::memory_order_acquire)) {
+      RefiiEntityFrameHeader h{};
+      refii_bridge_entities_read_header(&h);
+      if (h.sim_tick != 0ull && (h.sim_tick < last_tick || h.active_dynamic_count > 16u)) {
+        torn.store(true, std::memory_order_release);
+        break;
+      }
+      if (h.sim_tick != 0ull) {
+        last_tick = h.sim_tick;
+      }
+      const uint32_t n = refii_bridge_entities_drain(&h, tmp, 32u);
+      for (uint32_t i = 0u; i < n; ++i) {
+        if (tmp[i].kind < REFII_ENTITY_DELTA_SPAWN || tmp[i].kind > REFII_ENTITY_DELTA_RESYNC_DONE) {
+          torn.store(true, std::memory_order_release);
+          break;
+        }
+      }
+    }
+  });
+
+  for (uint32_t s = 1u; s <= 400u; ++s) {
+    refii_bridge_entities_begin_step(500ull + s, s, 0x10001000u, 0u, 3u, 1u, 0u, 0u, 0u);
+    d.entity_addr = 0x10001000u;
+    d.pos[1] = static_cast<float>(s);
+    refii_bridge_entities_submit_dynamic(&d);
+    refii_bridge_entities_end_step();
+  }
+  stop_reader.store(true, std::memory_order_release);
+  reader.join();
+  Require(!torn.load(std::memory_order_acquire), "concurrent seqlock reader observed zero torn reads");
+  refii_bridge_entities_clear();
+}
+
+void TestUnifiedAppearancePartHidesAndGenFastSkip() {
+  refii_bridge_appearance_clear_all();
+  const uint32_t entity = 0x10005000u;
+
+  // 1. PartHides guest snapshot + opacity update + generation fast-skip.
+  const RefiiPartHidePartInput parts[2] = {
+      {0x11112222u, 1, 1, 1, "hood;collar"},
+      {0x33334444u, 2, 0, 1, "bracer"},
+  };
+  refii_bridge_part_hides_set(entity, parts, 2u);
+  const uint8_t opacities[2] = {1u, 0u};
+  refii_bridge_part_hides_set_opacities(entity, opacities, 2u);
+
+  char buf[512] = {};
+  uint32_t hide_gen = 0u;
+  const uint32_t len = refii_bridge_part_hides_read(entity, REFII_STATED_UNCHANGED_SENTINEL, buf, sizeof(buf), &hide_gen);
+  Require(len > 0u && hide_gen != 0u && std::strstr(buf, "hood") != nullptr,
+          "PartHides snapshot formats captured cover clusters");
+
+  buf[0] = 'Z';
+  const uint32_t skipped_hides = refii_bridge_part_hides_read(entity, hide_gen, buf, sizeof(buf), &hide_gen);
+  Require(skipped_hides == REFII_STATED_UNCHANGED_SENTINEL && buf[0] == 'Z',
+          "PartHides generation fast-skip avoids buffer overwrite");
+
+  // 2. MorphParts snapshot + generation fast-skip.
+  const uint32_t mhashes[2] = {0xAAAA0001u, 0xAAAA0002u};
+  refii_bridge_morph_parts_set(entity, mhashes, 2u, 2u, 0x02ull);
+  uint32_t out_hashes[8]{};
+  uint32_t out_built = 0u;
+  uint64_t out_disp = 0ull;
+  uint32_t mp_gen = 0u;
+  Require(refii_bridge_morph_parts_read(entity, REFII_STATED_UNCHANGED_SENTINEL, out_hashes, 8u, &out_built, &out_disp, &mp_gen) == 2u &&
+              out_built == 2u && out_disp == 0x02ull && mp_gen != 0u,
+          "MorphParts round-trips hashes and displaced mask");
+  out_hashes[0] = 0xDEADC0DEu;
+  Require(refii_bridge_morph_parts_read(entity, mp_gen, out_hashes, 8u, &out_built, &out_disp, &mp_gen) == REFII_STATED_UNCHANGED_SENTINEL &&
+              out_hashes[0] == 0xDEADC0DEu,
+          "MorphParts generation fast-skip returns REFII_STATED_UNCHANGED_SENTINEL before memcpy");
+
+  // 3. PartMorphs + TextureLayers generation fast-skip + Dirty queue + Forget/ClearAll.
+  const uint32_t morph_pairs[2] = {0x99990001u, 0x3F000000u};
+  refii_bridge_part_morph_stated(entity, 0x88880001u, morph_pairs, 1u);
+  uint32_t pm_buf[32]{};
+  uint32_t pm_gen = 0u;
+  uint64_t pm_stmt = 0ull;
+  Require(refii_bridge_part_morphs_read_checked(entity, REFII_STATED_UNCHANGED_SENTINEL, pm_buf, 32u, &pm_gen, &pm_stmt) > 0u && pm_gen != 0u,
+          "PartMorphs reads new generation");
+  pm_buf[0] = 0x12345678u;
+  Require(refii_bridge_part_morphs_read_checked(entity, pm_gen, pm_buf, 32u, &pm_gen, &pm_stmt) == REFII_STATED_UNCHANGED_SENTINEL &&
+              pm_buf[0] == 0x12345678u,
+          "PartMorphs generation fast-skip avoids memcpy");
+
+  refii_bridge_texture_layers_begin(entity);
+  const uint32_t tex_layer[REFII_TEXTURE_LAYER_WORDS] = {0x77770001u, 0u, 0x3F800000u, 0u, 0xFFFFFFFFu, 0x3F800000u, 0u};
+  refii_bridge_texture_layers_stated(entity, 0x66660001u, 0u, tex_layer, 1u);
+  refii_bridge_texture_layers_end(entity);
+  uint32_t tl_buf[64]{};
+  uint32_t tl_gen = 0u;
+  uint64_t tl_stmt = 0ull;
+  Require(refii_bridge_texture_layers_read_checked(entity, REFII_STATED_UNCHANGED_SENTINEL, tl_buf, 64u, 0x0Fu, &tl_gen, &tl_stmt) > 0u && tl_gen != 0u,
+          "TextureLayers reads new generation");
+  tl_buf[0] = 0xCAFEBABEu;
+  Require(refii_bridge_texture_layers_read_checked(entity, tl_gen, tl_buf, 64u, 0x0Fu, &tl_gen, &tl_stmt) == REFII_STATED_UNCHANGED_SENTINEL &&
+              tl_buf[0] == 0xCAFEBABEu,
+          "TextureLayers generation fast-skip avoids memcpy");
+
+  RefiiAppearanceDirtyEvent dirty[8]{};
+  const uint32_t dcount = refii_bridge_appearance_drain_dirty(dirty, 8u);
+  Require(dcount == 1u && dirty[0].entity_addr == entity &&
+              (dirty[0].dirty_mask & REFII_APPEARANCE_DIRTY_ALL) == REFII_APPEARANCE_DIRTY_ALL,
+          "dirty appearance queue coalesces all 4 dirty flags for entity");
+
+  uint32_t tracked[8]{};
+  Require(refii_bridge_appearance_list_tracked_entities(tracked, 8u) == 1u && tracked[0] == entity,
+          "tracked appearance list reports entity");
+  refii_bridge_appearance_forget(entity);
+  Require(refii_bridge_appearance_list_tracked_entities(tracked, 8u) == 0u,
+          "appearance forget removes tracked entity");
+  refii_bridge_appearance_clear_all();
+}
+
+void TestStatedWorldModernFxZeroDoubleBookkeeping() {
+  refii_bridge_reset_classic_renderer_for_test();
+  refii_bridge_set_classic_renderer(0);
+  refii_bridge_fx_ev_clear();
+  refii_bridge_world_clear();
+
+  const uint32_t handle = 0x51000011u;
+  const uint32_t name_hash = 0x52000022u;
+  const float pos[4] = {1.0f, 2.0f, 3.0f, 1.0f};
+  const float ori[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  refii_bridge_fx_created(handle, name_hash);
+  refii_bridge_fx_position(handle, pos);
+  refii_bridge_fx_orientation(handle, ori);
+  refii_bridge_fx_started(handle);
+
+  // In Modern mode, all refii_bridge_fx_* calls forward ONLY to stated_fx_events and return early
+  // without inserting into Classic stated_world g_fx (count stays 0).
+  Require(refii_bridge_fx_statement_count() == 0u,
+          "Modern mode skips Classic g_fx double bookkeeping");
+
+  RefiiFxEvent events[16]{};
+  float pts[64]{};
+  uint32_t pt_count = 0u;
+  const uint32_t drained = refii_bridge_fx_ev_drain(events, 16u, pts, 64u, &pt_count);
+  Require(drained >= 1u, "Modern mode pushes FX events to event bus");
+
+  refii_bridge_fx_killed(handle);
+  refii_bridge_fx_ev_clear();
+  refii_bridge_world_clear();
+  refii_bridge_reset_classic_renderer_for_test();
+}
+
+void TestStaticWorldBatchLockAndOwnedFastPath() {
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+
+  const uint32_t owned[2] = {0x61000001u, 0x61000002u};
+  refii_bridge_static_world_set_owned_records(owned, 2u);
+  refii_bridge_static_world_begin_step();
+  Require(refii_bridge_static_world_is_owned(0x61000001u) == 1,
+          "batch-locked fast check identifies host-owned record");
+  Require(refii_bridge_static_world_is_owned(0x61000003u) == 0,
+          "batch-locked fast check rejects unowned record");
+  refii_bridge_static_world_end_step();
+
+  static_assert(sizeof(RefiiEntityFrameHeader) == 40u, "RefiiEntityFrameHeader ABI 255+ must be 40 bytes");
+  refii_bridge_entities_begin_step(9u, 9u, 0x40001000u, 0x40002000u, 1u, 1u, 0x40003000u, 0x40004000u, 0u);
+  refii_bridge_entities_end_step();
+  RefiiEntityFrameHeader hdr{};
+  (void)refii_bridge_entities_drain(&hdr, nullptr, 0u);
+  Require(hdr.guest_frame == 9u && hdr.hero_p1_addr == 0x40001000u && hdr.hero_p2_addr == 0x40002000u &&
+              hdr.dog_p1_addr == 0x40003000u && hdr.dog_p2_addr == 0x40004000u,
+          "40B EntityFrameHeader carries inline dog_p1_addr and dog_p2_addr");
+
+  refii_bridge_entities_clear();
+  refii_bridge_static_world_clear();
+}
+
+void TestSeqlockedCameraAndMouseLook() {
+  std::atomic<bool> stop{false};
+  std::thread writer([&] {
+    for (int i = 1; i <= 500; ++i) {
+      const float v = static_cast<float>(i);
+      const float pos[3] = {v, v * 2.0f, v * 3.0f};
+      const float up[3] = {0.0f, 0.0f, 1.0f};
+      const float fwd[3] = {0.0f, 1.0f, 0.0f};
+      float live[11] = {v, v * 2.0f, v * 3.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.2f, 0.0f};
+      float prev[11] = {v - 1.0f, (v - 1.0f) * 2.0f, (v - 1.0f) * 3.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.2f, 0.0f};
+      refii_bridge_camera_stated(pos, up, fwd, 1.2f, 0);
+      refii_bridge_camera_pair_stated(live, prev);
+
+      float take_y = 0.0f, take_p = 0.0f;
+      refii_bridge_mouse_look_take(&take_y, &take_p);
+      refii_bridge_mouse_look_state_ex(static_cast<uint32_t>(i), take_y, take_p, 0.0f,
+                                       1.0f, 0.5f, 1.0f, 2.0f, 0.0f, 0.0f, 60.0f,
+                                       1, 0u, v, v, v, 0u);
+    }
+    stop.store(true, std::memory_order_release);
+  });
+
+  while (!stop.load(std::memory_order_acquire)) {
+    float cam[11]{};
+    if (refii_bridge_camera_read(cam) != 0) {
+      Require(std::fabs(cam[1] - cam[0] * 2.0f) < 1e-4f && std::fabs(cam[2] - cam[0] * 3.0f) < 1e-4f,
+              "seqlocked camera read never tears");
+    }
+    float pair[22]{};
+    if (refii_bridge_camera_pair_read(pair) != 0) {
+      Require(std::fabs(pair[1] - pair[0] * 2.0f) < 1e-4f && std::fabs(pair[11] - (pair[0] - 1.0f)) < 1e-4f,
+              "seqlocked camera pair read never tears");
+    }
+    double ml[19]{};
+    const uint32_t seq = refii::vfs::MouseLookState(ml, 19u);
+    if ((seq & 1u) == 0u && ml[0] > 0.0) {
+      Require(std::fabs(ml[15] - ml[0]) < 1e-4 && std::fabs(ml[16] - ml[0]) < 1e-4,
+              "seqlocked mouse look read never tears");
+    }
+  }
+  writer.join();
+}
+
+int32_t TestBusDoubleHandler(int32_t kind, const char* fields, size_t length, char* out, size_t capacity, void* /*user*/) {
+  const double d = refii_mod_bus_number(fields, length, "delta");
+  const int written = std::snprintf(out, capacity, "delta=%.0f", d * 2.0);
+  (void)kind;
+  return written > 0 ? written : 0;
+}
+
+void TestZeroAllocModValuesPlayerStateAndModBus() {
+  refii_bridge_mod_publish_f32("p5.speed", 8u, 1.75f);
+  float v = 0.0f;
+  Require(refii_bridge_mod_value_f32("p5.speed", 8u, &v) == 1 && v == 1.75f,
+          "transparent string_view mod value lookup returns published value");
+  refii_bridge_mod_set_setting_f32("p5.opt", 6u, 3.5f);
+  Require(refii_bridge_mod_setting_f32("p5.opt", 6u, 0.0f) == 3.5f,
+          "transparent string_view mod setting lookup returns set value");
+
+  refii_bridge_player_set_owned(3u);
+  const uint32_t g0 = refii_bridge_player_store_generation();
+  refii_bridge_player_write(1, "p5.gold", 7u, 42.0f, 0, 0);
+  const uint32_t g1 = refii_bridge_player_store_generation();
+  // Restating exact same value takes the no-op fast path without bumping generation.
+  refii_bridge_player_write(1, "p5.gold", 7u, 42.0f, 0, 0);
+  const uint32_t g2 = refii_bridge_player_store_generation();
+  float pval = 0.0f;
+  Require(refii_bridge_player_get(1, "p5.gold", 7u, &pval) == 1 && pval == 42.0f && g1 != g0 && g2 == g1,
+          "player_state transparent lookup & identical write no-op fast path");
+
+  Require(refii_mod_bus_subscribe("p5_gold", &TestBusDoubleHandler, nullptr, 10) == 1,
+          "mod_bus subscribe succeeds");
+  refii_mod_bus_name("p5_gold", 61);
+  Require(refii_mod_bus_wants(61) == 1 && refii_mod_bus_wants(62) == 0,
+          "lock-free atomic bitset answers refii_mod_bus_wants for kind < 64");
+  char ans[128]{};
+  const int32_t n = refii_mod_bus_run(61, "who=hero,delta=25", 17u, ans, sizeof(ans));
+  Require(n > 0 && std::strcmp(ans, "delta=50") == 0,
+          "stack POD handler buffer + string_view/from_chars parses delta cleanly");
+}
+
+void TestAudioVoiceGateWhenStage2Off() {
+  refii::vfs::SetVoiceCaptureOwnsOutput(false);
+  Require(refii_bridge_voice_capture_needed() == 0,
+          "voice capture gated off when Stage 2 voice playback is off");
+  refii::vfs::SetVoiceCaptureOwnsOutput(true);
+  Require(refii_bridge_voice_capture_needed() == 1,
+          "voice capture enabled when Stage 2 voice playback owns output");
+  refii::vfs::SetVoiceCaptureOwnsOutput(false);
+  Require(refii_bridge_voice_capture_needed() == 0,
+          "voice capture returns to gated off state cleanly");
+}
+
+void TestP6BatchLockTouchGenGuestMoveAndDecalOwner() {
+  // 1. RefiiAnimBatchCache single-lock batch API & touch-generation short-circuit.
+  refii::hostcore::RefiiAnimBatchCache cache;
+  const uint32_t entity = 0x10009999u;
+  const refii::hostcore::RefiiFacialBonePair facial_pairs[2] = {{15u, 4u}, {18u, 15u}};
+  cache.RegisterFacialBones(0x9999000000000020ULL, facial_pairs, 2u);
+  {
+    auto scope = cache.LockBatch();
+    (void)scope;
+    Require(!cache.IsAnimUnchangedUnlocked(entity, 0x1111ULL, 1u, 3u),
+            "unlocked anim miss before commit");
+    cache.CommitAnimUnlocked(entity, 0x1111ULL, 1u, 3u);
+    Require(cache.IsAnimUnchangedUnlocked(entity, 0x1111ULL, 1u, 3u),
+            "unlocked anim hit after commit");
+    cache.CommitPostOpsUnlocked(entity, 0x2222ULL, 2u, true);
+    Require(cache.IsPostOpsUnchangedUnlocked(entity, 0x2222ULL, 2u, true),
+            "unlocked post-ops hit after commit");
+    refii::hostcore::RefiiFacialBonePair out_facial[4]{};
+    Require(cache.GetFacialBonesUnlocked(0x9999000000000020ULL, out_facial, 4u) == 2u &&
+                out_facial[0].guest_bone == 15u && out_facial[1].guest_bone == 18u,
+            "unlocked facial bones read inside LockBatch without recursive mutex deadlock");
+  }
+
+  uint64_t morph_hash = 0u;
+  Require(!cache.TryGetMorphHash(entity, 5u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u,
+                                 &morph_hash),
+          "morph touch-gen miss before commit");
+  cache.CommitMorphHash(entity, 5u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u, 0xABCDEFull);
+  Require(cache.TryGetMorphHash(entity, 5u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u,
+                                &morph_hash) &&
+              morph_hash == 0xABCDEFull,
+          "morph touch-gen hit with matching generation and vector spans");
+  Require(!cache.TryGetMorphHash(entity, 6u, 0x10001000u, 0x10002000u, 0x10002040u, 0x3F800000u,
+                                 &morph_hash),
+          "morph touch-gen bump invalidates cached hash immediately");
+
+  // 2. Owned-decal ownerEntity preservation & ownerTwin drop in StatedWorld / StatedEntities.
+  refii_bridge_world_decals_cleared();
+  refii_bridge_world_twin_entities_clear();
+  const uint32_t twin_index = 42u;
+  const uint32_t owner_twin = 0x10112200u;
+  const uint32_t owner_entity = 0x10223300u;
+  refii_bridge_world_twin_entity_set(twin_index, owner_entity);
+  Require(refii_bridge_world_twin_entity_lookup(twin_index) == owner_entity,
+          "twin -> ownerEntity mapping resolves cleanly");
+
+  uint32_t decal_words[REFII_WORLD_DECAL_WORDS]{};
+  decal_words[1] = owner_twin;
+  decal_words[2] = 0xDECA1111u;
+  decal_words[15] = owner_entity;
+  refii_bridge_world_decal_stated(decal_words);
+
+  uint32_t out_decals[REFII_WORLD_DECAL_WORDS * 4]{};
+  uint32_t decal_serial = 0u;
+  const uint32_t cap_words = REFII_WORLD_DECAL_WORDS * 4u;
+  const uint32_t decal_count = refii_bridge_world_decals_read(out_decals, cap_words, &decal_serial);
+  Require(decal_count == 1u && out_decals[1] == owner_twin && out_decals[15] == owner_entity,
+          "stated decal preserves both ownerTwin and ownerEntity");
+
+  refii_bridge_world_decals_dropped(owner_twin);
+  Require(refii_bridge_world_decals_read(out_decals, cap_words, &decal_serial) == 0u,
+          "owner teardown drops decals matching ownerTwin");
+  refii_bridge_world_twin_entities_clear();
+
+  // 3. entity_walk_common.h SwapRemoveUint32 O(1) swap-remove.
+  std::vector<uint32_t> vals{10u, 20u, 30u, 40u};
+  refii::walk::SwapRemoveUint32(vals, 20u);
+  Require(vals.size() == 3u && vals[1] == 40u,
+          "SwapRemoveUint32 performs O(1) swap-pop");
+}
+
+void TestFxCreateToAttachAndSuppression() {
+  refii_bridge_fx_ev_clear();
+  refii_bridge_fx_ev_set_host_owned_records(nullptr, 0u);
+
+  const uint32_t handle = 0x43245CE0u;
+  const uint32_t name_hash = 0xCDA329D6u;
+  const uint32_t owner = 0x426183D0u;
+  const uint32_t hero = 0x42BC7D10u;
+  const float pos0[3] = {114.79f, 194.87f, 42.12f};
+  const float pos1[3] = {120.00f, 196.00f, 43.00f};
+  const float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+  // Simulate rex_ParticleSystem_RegisterInstance creating a named handle before attach,
+  // followed by F2 EmitEmitterAttach calling create(..., owner, attached) and attach(...).
+  refii_bridge_fx_ev_create(handle, name_hash, 0u, 0u, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_mark_registered(handle);
+  refii_bridge_fx_ev_transform_xyz(
+      handle, pos0, quat, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  refii_bridge_fx_ev_create(handle, name_hash, owner, hero, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_attach(handle, owner, hero, 0u);
+
+  RefiiFxEvent evs[16] = {};
+  float pts[16] = {};
+  uint32_t pt_count = 0u;
+  uint32_t count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  bool saw_create = false;
+  bool saw_attach = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_CREATE) {
+      saw_create = true;
+    } else if (evs[i].kind == REFII_FX_EVENT_ATTACH) {
+      saw_attach = (evs[i].owner_entity == owner && evs[i].attached_entity == hero);
+    }
+  }
+  Require(saw_create && saw_attach,
+          "create(0,0) -> create(owner,hero) -> attach(owner,hero) must still emit ATTACH");
+
+  // Host-ownership contract: subsequent per-tick transforms for an attached handle remain suppressed.
+  refii_bridge_fx_ev_transform_xyz(handle, pos1, quat, REFII_FX_EVENT_FLAG_HAS_POS);
+  count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  for (uint32_t i = 0u; i < count; ++i) {
+    Require(evs[i].kind != REFII_FX_EVENT_TRANSFORM,
+            "attached FX handle must keep suppressing per-tick guest transforms");
+  }
+  refii_bridge_fx_ev_clear();
+}
+
+}  // namespace
+
+int main() {
+  TestRendererMode();
+  TestStatedLightingWorld();
+  TestAppearanceForgetAndRecyclePastCap();
+  TestWorldIconsOrderAndEmptyFastPath();
+  TestModErrorsAtomicDrain();
+  TestPlayerStoreGeneration();
+  TestMorphGenerationAndBatchCache();
+  TestFxEventBusLifecycleAndOverflow();
+  TestUnifiedDecalsAndDrunkState();
+  TestStatedStaticWorldEventsAndOverflow();
+  TestSeqlockedEntityDeltaStream();
+  TestUnifiedAppearancePartHidesAndGenFastSkip();
+  TestStatedWorldModernFxZeroDoubleBookkeeping();
+  TestStaticWorldBatchLockAndOwnedFastPath();
+  TestSeqlockedCameraAndMouseLook();
+  TestZeroAllocModValuesPlayerStateAndModBus();
+  TestAudioVoiceGateWhenStage2Off();
+  TestP6BatchLockTouchGenGuestMoveAndDecalOwner();
+  TestFxCreateToAttachAndSuppression();
+  return 0;
+}

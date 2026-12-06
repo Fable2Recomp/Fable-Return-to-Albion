@@ -89,6 +89,13 @@ public static class Engine_FxRecipePieces
 	private static readonly Dictionary<string, Texture2D?> _textures = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, ArrayMesh?> _meshes = new(StringComparer.OrdinalIgnoreCase);
 
+	/// <summary>Drops cached recipe textures and meshes on region unload without disposing borrowed resources.</summary>
+	public static void Clear()
+	{
+		_textures.Clear();
+		_meshes.Clear();
+	}
+
 	/// <summary>A bank effect texture by leaf name (<c>fxt_flames_double_03</c>), cached; null when missing.</summary>
 	public static Texture2D? LoadTexture(string leaf)
 	{
@@ -380,7 +387,8 @@ public partial class Engine_FxArcs : MeshInstance3D
 		// that sees them largest.
 		Vector3 eye = new(0f, 1f, 10f);
 		float nearest = float.MaxValue;
-		foreach (Camera3D camera in Refii.Core.Engine_Views.Cameras(GetViewport()?.GetCamera3D()))
+		Camera3D? primary = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
+		foreach (Camera3D camera in Refii.Core.Engine_Views.Cameras(primary))
 		{
 			float d = camera.GlobalPosition.DistanceSquaredTo(GlobalPosition);
 			if (d < nearest)

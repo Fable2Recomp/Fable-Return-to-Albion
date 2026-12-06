@@ -64,6 +64,11 @@ set(REFII_PAYLOAD_CORE_SOURCES
     ${REFII_PAYLOAD_ROOT}/src/core/headless_presentation.cpp
     ${REFII_PAYLOAD_ROOT}/src/core/mod_requests.cpp
     ${REFII_PAYLOAD_ROOT}/src/core/mod_bus.cpp
+    ${REFII_PAYLOAD_ROOT}/src/core/crt_math.cpp
+    ${REFII_PAYLOAD_ROOT}/src/core/crt_memory.cpp
+    ${REFII_PAYLOAD_ROOT}/src/core/lua_gc_slice.cpp
+    ${REFII_PAYLOAD_ROOT}/src/core/d3d_no_gpu.cpp
+    ${REFII_PAYLOAD_ROOT}/src/core/cloth_hooks.cpp
 )
 
 add_library(refii_payload_core OBJECT ${REFII_PAYLOAD_CORE_SOURCES})

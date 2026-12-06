@@ -84,11 +84,105 @@ public partial class Engine_ShadowReach : Node
 		return (withinReach ? granted : GeometryInstance3D.ShadowCastingSetting.Off, null);
 	}
 
+	/// <summary>
+	/// Computes the CVar-scaled shadow range for skinned entity proxies (NPCs/creatures) from
+	/// <c>sun_shadow_reach_scale</c> and <c>sun_shadow_distance</c>. Pure.
+	/// </summary>
+	public static float ComputeSkinnedShadowRange(float reachScale, float sunFarDepth)
+	{
+		float scale = System.Math.Clamp(float.IsFinite(reachScale) ? reachScale : 1.0f, 0.1f, 5.0f);
+		float scaled = 75.0f * scale;
+		return sunFarDepth > 0f ? System.MathF.Min(sunFarDepth, scaled) : scaled;
+	}
+
+	/// <summary>
+	/// Conservative shadow-caster visibility decision combining distance reach, camera frustum,
+	/// and CVar-scaled shadow-bleed radius. Large structures (&gt;= 8 m: buildings, cliffs, hills)
+	/// always keep 360-degree shadow casting within reach so long shadows from behind the camera never pop;
+	/// small/medium clutter (&lt; 8 m) outside both the expanded frustum and bleed radius skips shadow cascades. Pure.
+	/// </summary>
+	public static bool ShouldCastShadowWithFrustum(
+		float itemExtent,
+		float distanceToEye,
+		float reachThreshold,
+		bool inExpandedFrustum,
+		float bleedRadius)
+	{
+		if (distanceToEye > reachThreshold)
+		{
+			return false;
+		}
+
+		if (itemExtent >= 8.0f)
+		{
+			return true;
+		}
+
+		return inExpandedFrustum || distanceToEye <= bleedRadius;
+	}
+
+	/// <summary>
+	/// Computes the native <see cref="GeometryInstance3D.VisibilityRangeEnd"/> and margin for a
+	/// cast-only proxy twin so Godot C++ <c>VIS_CHECK</c> handles sun-shadow cascade culling
+	/// directly without per-frame C# polling. Pure.
+	/// </summary>
+	public static (float End, float Margin) ComputeNativeShadowRange(
+		float drawRangeEnd, float itemLongestAxis, float batchSpread, float reachScale)
+	{
+		float shadowReach = CalculateShadowReach(itemLongestAxis, reachScale);
+		float effectiveShadow = float.IsFinite(shadowReach)
+			? shadowReach + System.MathF.Max(0f, batchSpread)
+			: float.PositiveInfinity;
+		float combined = drawRangeEnd > 0f
+			? (float.IsFinite(effectiveShadow) ? System.MathF.Min(drawRangeEnd, effectiveShadow) : drawRangeEnd)
+			: (float.IsFinite(effectiveShadow) ? effectiveShadow : 0f);
+		float margin = combined > 0f ? System.MathF.Min(4f, combined * 0.1f) : 0f;
+		return (combined, margin);
+	}
+
+	private static readonly HashSet<ulong> _nativeRangeGoverned = new();
+
+	/// <summary>Marks a cast-only twin whose sun shadow reach is enforced natively via Godot VisibilityRangeEnd.</summary>
+	public static void MarkNativeRangeGoverned(ulong id) => _nativeRangeGoverned.Add(id);
+
+	/// <summary>True when <paramref name="id"/> is culled natively via VisibilityRangeEnd and must skip C# polling.</summary>
+	public static bool IsNativeRangeGoverned(ulong id) => _nativeRangeGoverned.Contains(id);
+
+	/// <summary>Clears region-scoped shadow reach tracking caches.</summary>
+	public static void ClearCaches()
+	{
+		_offered.Clear();
+		_withdrawn.Clear();
+		_excluded.Clear();
+		_nativeRangeGoverned.Clear();
+	}
+
+	private static bool _scaleHooked;
+
+	private static void EnsureScaleHook()
+	{
+		if (_scaleHooked || Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		_scaleHooked = true;
+		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+		{
+			if (string.Equals(name, "sun_shadow_reach_scale", System.StringComparison.OrdinalIgnoreCase))
+			{
+				Refii.Level.Engine_PropShadow.RefreshNativeShadowRanges();
+				Refii.Entities.Engine_ShadowProxy.RefreshStaticNativeShadowRanges();
+			}
+		};
+	}
+
 	private static int _cachedScaleGen = int.MinValue;
 	private static float _cachedReachScale = 1.0f;
 
 	public static float ReadShadowReachScale()
 	{
+		EnsureScaleHook();
 		int gen = Refii.Core.Engine_Switches.Generation;
 		if (gen == _cachedScaleGen)
 		{
@@ -161,7 +255,8 @@ public partial class Engine_ShadowReach : Node
 	public static void Adopt(GeometryInstance3D instance)
 	{
 		// Not mounted under classic (GameWorld): nothing would drain the list.
-		if (!Refii.Models.Engine_ClassicMaterial.Active && GodotObject.IsInstanceValid(instance))
+		if (!Refii.Models.Engine_ClassicMaterial.Active && GodotObject.IsInstanceValid(instance) &&
+			!_nativeRangeGoverned.Contains(instance.GetInstanceId()))
 		{
 			_offered.Add(instance);
 		}
@@ -172,7 +267,7 @@ public partial class Engine_ShadowReach : Node
 	{
 		// A caller may hand over something already gone. Touching a freed node's wrapper throws
 		// rather than returning; the pass drops what it no longer holds by itself.
-		if (!GodotObject.IsInstanceValid(instance))
+		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || !GodotObject.IsInstanceValid(instance))
 		{
 			return;
 		}
@@ -248,6 +343,11 @@ public partial class Engine_ShadowReach : Node
 	/// </summary>
 	public override void _Process(double delta)
 	{
+		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+		{
+			return;
+		}
+
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("shadowreach");
 		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
 		if (camera is null || GetParent() is not Node region)
@@ -296,6 +396,9 @@ public partial class Engine_ShadowReach : Node
 		}
 
 		float reachScale = ReadShadowReachScale();
+		float sunFarDepth = Engine_LevelLighting.SunFarDepth;
+		Vector3 lightTravel = Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
+		bool outdoorsInSunlight = sunFarDepth > 0f && !Engine_LightingFrame.CurrentInterior;
 		int slice = System.Math.Max(1, (int)System.Math.Ceiling(_entries.Count * delta / PassSeconds));
 		for (int n = 0; n < slice && _entries.Count != 0; n++)
 		{
@@ -346,7 +449,34 @@ public partial class Engine_ShadowReach : Node
 				entry.Applied != (GeometryInstance3D.ShadowCastingSetting)(-1)
 				? baseReach + HysteresisMetres
 				: baseReach;
-			bool withinReach = !Enabled || distance <= reachThreshold;
+			bool withinReach = !Refii.Level.Engine_StaticHiZCuller.IsShadowSuppressedByHiZ(entry.Id);
+			if (withinReach && Enabled)
+			{
+				if (distance > reachThreshold)
+				{
+					withinReach = false;
+				}
+				else if (outdoorsInSunlight)
+				{
+					bool casterIndoors = (entry.Node.Layers & Engine_LightZones.IndoorMask) != 0u;
+					Vector3 boxCenter = entry.Bounds.GetCenter();
+					Vector3 boxHalf = entry.Bounds.Size * 0.5f;
+					Refii.Core.Engine_VisibilityOracle.VisibilityTier approxTier =
+						Refii.Core.Engine_VisibilityOracle.IsAabbInAnyView(boxCenter, boxHalf, 0.25f)
+							? Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear
+							: Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+					withinReach = Refii.Core.Engine_VisibilityOracle.EvaluateSunShadowVisibilityForBounds(
+						boxCenter,
+						boxHalf,
+						lightTravel,
+						sunFarDepth,
+						reachScale,
+						entry.ItemExtent,
+						casterIndoors: casterIndoors,
+						outdoorsInSunlight: true,
+						approxTier);
+				}
+			}
 			GeometryInstance3D.ShadowCastingSetting wanted =
 				withinReach
 					? entry.Granted
@@ -432,6 +562,10 @@ public partial class Engine_ShadowReach : Node
 		}
 
 		ulong id = instance.GetInstanceId();
+		if (_nativeRangeGoverned.Contains(id))
+		{
+			return;
+		}
 
 		// Taking back cancels a withdrawal, and this runs before the pass that acts on one.
 		// A prop that changes mesh releases and re-offers itself on the same frame; without
