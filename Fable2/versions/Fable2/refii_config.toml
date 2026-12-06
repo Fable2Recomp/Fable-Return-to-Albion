@@ -11159,6 +11159,9 @@
 0x8237A0C8 = { name = "rex_lhFrontEnd_CommitNewGame" }
 0x824F74B0 = { name = "rex_lhCutsceneMoviePlayer_StartMovie", size = 0x64C }
 0x824F82F8 = { name = "rex_lhCutsceneMoviePlayer_SetState" }
+# The cutscene movie player's stop: state 3 -> 4 from START, the movie mode's exit or a partner's
+# packet; cutscene_movie_stated.cpp states it so the host's copy of the movie ends with the guest's.
+0x824F7BF0 = { name = "rex_lhCutsceneMoviePlayer_Stop" }
 0x823FE828 = { name = "rex_lhGuiPresentation_LoadIfUnloaded" }
 0x823FE988 = { name = "rex_lhGuiPresentation_RunInitScripts" }
 0x823F89B0 = { name = "rex_lhGuiPresentation_GetRootElement" }

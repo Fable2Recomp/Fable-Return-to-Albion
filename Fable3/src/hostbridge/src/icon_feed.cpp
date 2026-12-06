@@ -137,6 +137,29 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWorldIcons(uint32_t* out_flags, uint3
   return written;
 }
 
+/// The icons the guest placed on its screen (the emotion icon, world_icon_hooks.cpp: RefiiF3EmotionIconAnchor /
+/// RefiiF3EmotionIconPlaced), among those RefiiHostGetWorldSprites exports: per icon its object (words) and
+/// six values — the target anchor x y z in guest world units, the guest's screen offset of the icon from
+/// that anchor's projection x y (its camera's pixels, +y down), and that camera's viewport height in pixels.
+/// An icon whose last placement paired with no projection in front of the camera is not listed.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFable3WorldIconScreens(uint32_t* icons, float* values, uint32_t max_icons) {
+  if (icons == nullptr || values == nullptr) {
+    return 0u;
+  }
+  uint32_t written = 0u;
+  for (const StatedIcon& icon : Snapshot().rows) {
+    if (written >= max_icons) {
+      break;
+    }
+    if (!icon.Visible() || icon.Kind() == 0u ||
+        refii_bridge_world_icon_screen_read(icon.icon, values + (written * REFII_WORLD_ICON_SCREEN_VALUES)) == 0u) {
+      continue;
+    }
+    icons[written++] = icon.icon;
+  }
+  return written;
+}
+
 /// The stated choice records, in the order they were added, each with its stated emotion icon.
 /// Words per choice: action, player uid words +8 and +12, entity, kind (+56), flags, ICON (0 while
 /// none is stated), 0. Flags: bit0 holdable, bit1 manual power, bit2 held (+62), bit3 the icon's

@@ -267,7 +267,7 @@ public sealed class Fable3Title : Engine_TitleGame
 		layer.AddChild(new Fable3MenuCursor { Name = "MenuCursor" });
 
 		var loading = new Godot.CanvasLayer { Name = "Fable3Loading", Layer = LoadingLayer };
-		loading.AddChild(new Fable3LoadingScreen { Name = "LoadingScreen" });
+		loading.AddChild(new Fable3LoadingScreen { Name = "LoadingScreen", OutOfTheStill = new[] { layer, loading } });
 		layer.AddChild(loading);
 		return layer;
 	}

@@ -32,9 +32,6 @@ public partial class Engine_UiMenuBox : Node3D, IUiSurfaceView
 	/// <summary>The authored option cap — the guest refuses a seventh.</summary>
 	public const int MaxOptions = 6;
 
-	/// <summary>The remaster's readability bump on the option labels — see FromPatternBook.</summary>
-	private const float ChoiceTextScale = 2f;
-
 	public static string GroupName => Engine_UiTemplates.BoxUnit(Engine_UiTemplates.MenuBoxId, 0, "Group");
 
 	public Engine_UiTheme? Theme { get; set; }
@@ -161,16 +158,17 @@ public partial class Engine_UiMenuBox : Node3D, IUiSurfaceView
 		Node3D? clone = book.Art(GroupName);
 		if (source is not null && clone is not null)
 		{
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 
 			// Private materials with their authored alpha remembered: rows are ghosted per
 			// option, and a shared material would fade the pattern book.
 			Engine_UiSceneBuilder.OwnSubtreeMaterials(clone);
 
-			// REMASTER: the option labels are authored at node scale 0.4 over an 18pt face —
-			// about seven pixels at the original 720 canvas, and the shipped game showed them
-			// that small too. The frame band around each row is ~24 units tall, so doubling the
-			// label still sits inside it. Only the TEXT scales; the art keeps its layout.
+			// The option labels draw at their authored 18pt, the title's size: the `Choice1` group's
+			// 0.4 does not reach the glyphs (Engine_UiTextPlacement), and the box's populate
+			// sub_823DC400 only sets each label's string (lhGuiElement_SetText) and opacity
+			// (sub_82426260) — the size setter sub_828715E0 has no caller but the asset's own load
+			// (CTextAsset_vf1) and attribute change (vf3), and no menubox slide changes a size.
 			for (int i = 0; i < MaxOptions; ++i)
 			{
 				// The shipped file frames the label: `Choice1/Frame/Choice1`.
@@ -179,11 +177,9 @@ public partial class Engine_UiMenuBox : Node3D, IUiSurfaceView
 						$"Choices/Multiplayer_Button{i + 1}/Choice1/Frame/Choice1") ??
 					clone.GetNodeOrNull<Node3D>(
 						$"Choices/Multiplayer_Button{i + 1}/Choice1/Choice1");
-				if (label is not null)
+				if (label is MeshInstance3D { MaterialOverride: ShaderMaterial material } text)
 				{
-					label.Scale *= ChoiceTextScale;
-					if (label is MeshInstance3D { MaterialOverride: ShaderMaterial material } text)
-						text.MaterialOverride = Refii.Models.Engine_MaterialCopy.Shallow(material);
+					text.MaterialOverride = Refii.Models.Engine_MaterialCopy.Shallow(material);
 				}
 				if (clone.GetNodeOrNull<Node3D>(P("Choices/Multiplayer_Button") + $"{i + 1}/" + P("Choice1/RimSelect")) is { } rim)
 					RevealSelectionArt(rim);
@@ -394,7 +390,7 @@ public partial class Engine_UiMessageBox : Node3D, IUiSurfaceView
 				continue;
 			}
 
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 			Engine_UiStatedPanel.CoverWindow(clone, piece);
 			panel.AddChild(clone);
 			if (piece == PaperName)
@@ -627,7 +623,7 @@ public partial class Engine_UiQueryBox : Node3D, IUiSurfaceView
 
 			// Art() zeroes the clone's root, and this screen authors its depth ordering across the
 			// group roots, so the authored placement is restored.
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 			Engine_UiStatedPanel.CoverWindow(clone, piece);
 			panel.AddChild(clone);
 			if (piece == BoxName)
@@ -906,7 +902,7 @@ public partial class Engine_UiNumericBox : Node3D, IUiSurfaceView
 				continue;
 			}
 
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 			Engine_UiStatedPanel.CoverWindow(clone, piece);
 			panel.AddChild(clone);
 			if (piece == BoxName)
@@ -1151,7 +1147,7 @@ public partial class Engine_UiReceiveItems : Node3D, IUiSurfaceView
 				continue;
 			}
 
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 			Engine_UiStatedPanel.CoverWindow(clone, piece);
 			panel.AddChild(clone);
 			if (piece == FrontName)
@@ -1589,7 +1585,7 @@ public partial class Engine_UiStatedPanel : Node3D, IUiSurfaceView
 				continue;
 			}
 
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 			Engine_UiStatedPanel.CoverWindow(clone, piece);
 			panel.AddChild(clone);
 			panel._groups[piece] = clone;

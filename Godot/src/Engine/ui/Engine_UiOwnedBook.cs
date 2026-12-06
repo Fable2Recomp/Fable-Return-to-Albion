@@ -949,7 +949,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 			}
 
 			// Art() zeroes the transform; the authored one is read off the source chain.
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 			clone.Name = unit;
 
 			if (ordinal >= 0)
@@ -3277,10 +3277,12 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 			if (fit < 0.999f &&
 				!(_textFitted.TryGetValue(mesh, out Vector3 left) && mesh.Scale.IsEqualApprox(left)))
 			{
+				// A host write on the line's own node, about its anchor (a text's origin is its
+				// element's translation, whatever its glyphs' size): the binding restates the
+				// node's basis every sample, so the fit is taken again from the fresh one.
 				fit = Mathf.Max(fit, MinimumTextFit);
-				Vector3 scale = mesh.Scale;
-				Engine_UiSceneBuilder.SetLiveScale(
-					mesh, new Vector3(scale.X * fit, scale.Y * fit, scale.Z));
+				Transform3D at = mesh.Transform;
+				mesh.Transform = new Transform3D(at.Basis * Basis.FromScale(new Vector3(fit, fit, 1f)), at.Origin);
 				_textFitted[mesh] = mesh.Scale;
 			}
 		}

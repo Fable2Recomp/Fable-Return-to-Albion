@@ -16,10 +16,20 @@
 //                       0x8000 for all six tracks when set, 0 when clear (0x82C71C70..0x82C71CBC)
 // and the startup player's SKIP at P+272 (stb at disc 0x82313170; the player is torn down on it,
 // 0x8231001C) — B+260 from the Bink object, a field of the startup player only.
+//
+// THE SCRIPT MOVIE MANAGER M (sub_82183430; disc sub_82183510) holds its B at M+0x2C and its state
+// at M+0x30, under the lock at M+0x34. A Lua PlayMovie* request (sub_823623A8) sets 1; its game
+// update (sub_821A0A08) pushes the movie game mode and sets 2; the render step (sub_82362A60) opens B
+// and sets 3, and while 3 it decodes and sets 4 when B's DONE byte is set (0x82362D40..0x82362D54;
+// disc 0x8235CC6C..0x8235CC84); in 4 the game update pops the movie mode (sub_8242BDF8(…, 10) at
+// 0x821A0BAC) and sets 5 (0x821A0C74), and the render step releases B. The scripts wait on the
+// state (GUI.IsMoviePlaying, sub_823631C8: 1, 2 or 3). The ONLY other way to 4 is the manager's stop
+// below (every write of 4: 0x82362944 and the render step's 0x82363168).
 
 #include <cstdint>
 #include <cstring>
 
+#include <rex/logging.h>
 #include <rex/ppc.h>
 
 #include "core/payload_bridge.h"
@@ -28,6 +38,7 @@ REX_EXTERN(__imp__rex_BinkPlayer_Open);
 REX_EXTERN(__imp__rex_BinkPlayer_Close);
 REX_EXTERN(__imp__rex_BinkPlayer_SetDestRect);
 REX_EXTERN(__imp__rex_StartupMoviePlayer_Ctor);
+REX_EXTERN(__imp__rex_MovieManager_Stop);
 
 namespace {
 
@@ -37,6 +48,12 @@ constexpr uint32_t kDone = 245u;
 /// at 0x8230FDF0).
 constexpr uint32_t kStartupPlayerBink = 12u;
 constexpr uint32_t kStartupPlayerSkip = 272u;
+
+/// The script movie manager's B and state (`lwz r11,0x2C(r29)` 0x82362D40, `lwz r30,0x30(r31)`
+/// 0x82362918; disc 0x8235CC6C, 0x8235C948), and the state its stop acts on.
+constexpr uint32_t kManagerPlayer = 0x2Cu;
+constexpr uint32_t kManagerState = 0x30u;
+constexpr int32_t kManagerPlaying = 3;
 
 /// The tracks every open selects: BinkSetSoundTrack(6, {0,1,2,3,4,5}) at 0x82C71B90, before
 /// BinkOpen, unconditionally.
@@ -107,3 +124,27 @@ REX_EXTERN(rex_StartupMoviePlayer_Ctor) {
 }
 
 // rex_ExpandBink lives in src/payload/src/core/d3d_no_gpu.cpp.
+// THE SCRIPT MOVIE MANAGER'S STOP, sub_823628E8(M) (disc sub_8235C918): state 3 -> 4
+// (`addi r11,r30,-3; cntlzw` 0x82362928, `li r4,4; bl sub_82363258` 0x8236293C..0x82362944; disc
+// 0x8235C958..0x8235C974), the guest ending its movie before the last frame. Its callers: the START
+// listener sub_8234DE60 (a type 13 record of button 5 while GUI.IsMoviePlaying, M+0x5C skippable and
+// the game not a live client, 0x8234DE80..0x8234DF48; disc sub_823468C0, M+0x5D, 0x823468E0..0x823469A0),
+// the movie game mode's exit CGameModePlayBinkMovie_vf8 (0x82363D78; disc sub_8235DC40), which the mode
+// stack's pop calls on the mode it removes (disc sub_8240E820 0x8240E8C4), the manager's callback
+// sub_82364100 (disc sub_8235E068) and sub_8234D188 (disc sub_82345E00 0x82345F94, quitting without a
+// save). Stated when it acts — the state was 3 — so the host's copy ends with the guest's. The caller
+// is logged: it names which of them ended the movie.
+REX_EXTERN(rex_MovieManager_Stop) {
+  const uint32_t manager = ctx.r3.u32;
+  const uint32_t caller = static_cast<uint32_t>(ctx.lr);
+  const bool playing = manager != 0 && LoadGuestI32(base, manager + kManagerState) == kManagerPlaying;
+  const uint32_t player = playing ? static_cast<uint32_t>(LoadGuestI32(base, manager + kManagerPlayer)) : 0u;
+
+  __imp__rex_MovieManager_Stop(ctx, base);
+
+  if (playing) {
+    REXLOG_INFO("Refii movie manager 0x{:08X} stopped its movie (player 0x{:08X}) from 0x{:08X}",
+                manager, player, caller);
+    refii_bridge_movie_stopped(player);
+  }
+}

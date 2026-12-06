@@ -88,6 +88,9 @@
 0x82C71E78 = { name = "rex_BinkPlayer_SetDestRect" }
 0x82C71CF8 = { name = "rex_BinkPlayer_Close" }
 0x8230FDB0 = { name = "rex_StartupMoviePlayer_Ctor" }
+# The script movie manager's stop (M): state 3 -> 4 from START, the movie mode's exit and its other callers;
+# movie_player.cpp states it so the host's copy of the movie ends with the guest's.
+0x823628E8 = { name = "rex_MovieManager_Stop" }
 # The UI cut's seam (Fable3/src/hooks/src/gui_natives.cpp): the Lua C-precall every native call
 # passes through (&base_ci, L, nresults, funcTV, newTop, pc), and the namespace registration's
 # name hook (namespace slot, L, name) that binds each implementation to its `GUI.*` name.
@@ -2718,3 +2721,16 @@ jump_address_on_true = 0x82233960
 name = "RefiiF3JoinCancelled"
 address = 0x82459EE0
 jump_address_on_true = 0x82459BC0
+
+# THE EMOTION ICON'S SCREEN PLACEMENT (Fable3/src/hooks/src/world_icon_hooks.cpp): its anchor refresh right
+# after it projects the target anchor (icon r30, camera r28, the frame r1: the projection at r1+0x60), and its
+# GetWorldPosition at the unproject of its settled screen point (icon r31, x at *r27, y at *r28).
+[[midasm_hook]]
+name = "RefiiF3EmotionIconAnchor"
+address = 0x829C1470
+registers = ["r30", "r28", "r1"]
+
+[[midasm_hook]]
+name = "RefiiF3EmotionIconPlaced"
+address = 0x829C2B80
+registers = ["r31", "r27", "r28"]

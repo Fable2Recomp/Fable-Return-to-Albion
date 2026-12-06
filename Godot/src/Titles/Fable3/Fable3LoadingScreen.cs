@@ -33,13 +33,16 @@ using Refii.Ui;
 /// (<see cref="Fable3LoadingStill"/>: kind 9, kind 10 under a game flag), draws it as ONE quad over the
 /// whole canvas with no vignette (0x832E158C); ls+0x1A0, set by the art choice for kinds 0x11 and 0x12
 /// (sub_82307A30), draws it in place of the sheet with the vignette. Godot owns the frame, so the
-/// screenshot is our own last frame, read back once when the screen first wants it (the named sheet when
-/// the read-back fails); it is unfolded, so it is drawn whole either way.
+/// screenshot is our own frame without the UI or this screen (<see cref="Engine_UiLoadingStill"/>, Fable 2's save
+/// picture too: the guest closes the asking box before the save makes the screen, and grabs from the world's
+/// render scene), read back once when the screen first wants it (the named sheet when the read-back fails);
+/// it is unfolded, so it is drawn whole either way.
 ///
 /// THE BACKDROP. The black under the picture fades with the cover while a world is drawn under the screen, and is
 /// opaque from the screen's first frame while none is (<see cref="Engine_UiLoadingArt.BackdropAlpha"/>): a load from
-/// the splash starts with no world, and the window under a cover of 0 is its bare clear colour (Godot's default grey
-/// 0.3, one flat frame of 18 in run4's shots, between the splash closing and the cover's first step).
+/// the splash starts with no world and rises from cover 0 over black, the window's own ground
+/// (<see cref="Refii.Game.GameWindow.Ground"/>, which is also what the frames between the splash's close and this
+/// screen's create show).
 ///
 /// THE TEXT is laid out as stated (<see cref="Fable3LoadingText"/>). The guest draws its tip with no outline
 /// (the tip builder sub_8230A0C0 passes the builder's outline byte 0) and no band behind it: on a 16:9 window
@@ -83,7 +86,10 @@ public partial class Fable3LoadingScreen : Control
 	private Control _text = null!;
 	private Texture2D? _art;
 
-	/// <summary>Godot's last frame, read back for the screen that wanted a screenshot (see the remarks).</summary>
+	/// <summary>The layers that stand out of the screenshot: the title's UI and this screen's own (Fable3Title).</summary>
+	public CanvasLayer[] OutOfTheStill { get; init; } = System.Array.Empty<CanvasLayer>();
+
+	/// <summary>Godot's frame without the UI, read back for the screen that wanted a screenshot (see the remarks).</summary>
 	private Texture2D? _frame;
 	private uint _frameScreen;
 	private uint _kind;
@@ -179,10 +185,20 @@ public partial class Fable3LoadingScreen : Control
 		if (_frameScreen != _screen && (Still || ThroughTheFold))
 		{
 			_frameScreen = _screen;
-			_frame = CaptureFrame();
-			GD.Print($"[fable3-loading] screen {_screen:X8} (kind {_kind}) shows a screenshot " +
-				$"({(Still ? "ls+0x1A5: whole, no vignette" : "ls+0x1A0: with the vignette")}): " +
-				(_frame is null ? $"the frame did not read back, '{_loaded}' instead" : $"the last frame, {_frame.GetWidth()}x{_frame.GetHeight()}"));
+			uint screen = _screen;
+			string how = Still ? "ls+0x1A5: whole, no vignette" : "ls+0x1A0: with the vignette";
+			Engine_UiLoadingStill.Take(this, OutOfTheStill, frame =>
+			{
+				if (screen != _screen)
+				{
+					frame?.Dispose();
+					return;
+				}
+
+				_frame = frame;
+				GD.Print($"[fable3-loading] screen {screen:X8} (kind {_kind}) shows a screenshot ({how}): " +
+					(frame is null ? $"the frame did not read back, '{_loaded}' instead" : $"the frame without the UI, {frame.GetWidth()}x{frame.GetHeight()}"));
+			});
 		}
 
 		float cover = Mathf.Clamp(loading.Fade, 0f, 1f);
@@ -339,6 +355,11 @@ public partial class Fable3LoadingScreen : Control
 	/// <summary>Drops what belonged to the last screen.</summary>
 	private void Forget()
 	{
+		if (_frameScreen != 0u)
+		{
+			Engine_UiLoadingStill.Drop();
+		}
+
 		_screen = 0u;
 		_loaded = string.Empty;
 		_kind = 0u;
@@ -347,13 +368,6 @@ public partial class Fable3LoadingScreen : Control
 		_frame = null;
 		_frameScreen = 0u;
 		_sheets.Clear();
-	}
-
-	/// <summary>Godot's last frame as a texture; null when it does not read back.</summary>
-	private Texture2D? CaptureFrame()
-	{
-		Image? frame = GetViewport()?.GetTexture()?.GetImage();
-		return frame is null || frame.IsEmpty() ? null : ImageTexture.CreateFromImage(frame);
 	}
 
 	/// <summary>A sheet by its guest path, resolved once per screen.</summary>

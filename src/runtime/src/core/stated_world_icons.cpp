@@ -11,6 +11,10 @@
 // states each step before that step's tick runs, so the one before covers the stretch of a step
 // ahead of its tick. A latched `visible` outliving the Updates is not the guest's drawing.
 //
+// AN ICON PLACED ON THE GUEST'S SCREEN keeps its last placement beside the entry, untouched by the
+// icon's restatements: the offset is the placed point minus the anchor projection stated before it in
+// the same pass, and a placement with no projection since the last one pairs with nothing.
+//
 // It crosses from a title's hooks (the payload, on the guest's game thread) to its host bridge
 // (on Godot's), which live in different modules; this is the one table both link. A statement
 // replaces the entry whole under the lock, so a read never sees half of one. Reads come back in
@@ -38,6 +42,13 @@ struct Icon {
   uint32_t words[REFII_WORLD_ICON_WORDS]{};
   float values[REFII_WORLD_ICON_VALUES]{};
   std::string text;
+  /// The anchor last projected (target x y z, screen x y, depth, height), and whether a placement may pair
+  /// with it.
+  float projected[7]{};
+  bool projected_open = false;
+  /// The last placement's read-back (REFII_WORLD_ICON_SCREEN_VALUES), valid when it paired.
+  float screen[REFII_WORLD_ICON_SCREEN_VALUES]{};
+  bool screen_valid = false;
 };
 
 struct Choice {
@@ -212,6 +223,50 @@ uint32_t refii_bridge_world_icons_read(uint32_t* out_icons, uint32_t* out_words,
     ++written;
   }
   return written;
+}
+
+void refii_bridge_world_icon_anchor_projected(uint32_t icon, const float* target, const float* screen, float height) {
+  if (target == nullptr || screen == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(g_lock);
+  auto it = Icons().find(icon);
+  if (it == Icons().end()) {
+    return;
+  }
+  Icon& entry = it->second;
+  std::memcpy(entry.projected, target, 3u * sizeof(float));
+  std::memcpy(entry.projected + 3, screen, 3u * sizeof(float));
+  entry.projected[6] = height;
+  entry.projected_open = true;
+}
+
+void refii_bridge_world_icon_screen_placed(uint32_t icon, float x, float y) {
+  std::lock_guard<std::mutex> guard(g_lock);
+  auto it = Icons().find(icon);
+  if (it == Icons().end()) {
+    return;
+  }
+  Icon& entry = it->second;
+  const float* p = entry.projected;
+  entry.screen_valid = entry.projected_open && p[5] > 0.0f && p[6] > 0.0f;
+  entry.projected_open = false;
+  if (entry.screen_valid) {
+    const float out[REFII_WORLD_ICON_SCREEN_VALUES] = {p[0], p[1], p[2], x - p[3], y - p[4], p[6]};
+    std::memcpy(entry.screen, out, sizeof(out));
+  }
+}
+
+uint32_t refii_bridge_world_icon_screen_read(uint32_t icon, float* out_values) {
+  std::lock_guard<std::mutex> guard(g_lock);
+  auto it = Icons().find(icon);
+  if (it == Icons().end() || !it->second.screen_valid) {
+    return 0u;
+  }
+  if (out_values != nullptr) {
+    std::memcpy(out_values, it->second.screen, sizeof(it->second.screen));
+  }
+  return 1u;
 }
 
 void refii_bridge_emotion_choice_stated(uint32_t record, const uint32_t* words, const float* values, const char* text,

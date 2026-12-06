@@ -422,14 +422,16 @@ public sealed class Engine_UiFrameCloning
 
 		/// <summary>
 		/// One transform write. Null scales leave the authored basis alone, which keeps a block a
-		/// 32-unit tile. A scaled column keeps its direction and takes the new length; a zero
-		/// column is rebuilt from the cross product of the other two to stay right-handed. Z is
-		/// untouched: the engine states X and Y only.
+		/// 32-unit tile. A scaled column keeps its direction and takes the new signed length
+		/// (<see cref="Engine_UiBasisScale.WithAxis(Basis, int, float, Vector3)"/>); Z is untouched:
+		/// the engine states X and Y only.
 		/// </summary>
 		private static void Place(Node3D node, float x, float y, float? scaleX, float? scaleY)
 		{
 			Transform3D before = node.Transform;
 			Basis basis = before.Basis;
+			Vector3 previous = Engine_UiElementBasis.GuestScaleOf(node);
+			Vector3 stated = previous;
 
 			for (int axis = 0; axis < 2; ++axis)
 			{
@@ -438,20 +440,17 @@ public sealed class Engine_UiFrameCloning
 					continue;
 				}
 
-				Vector3 column = basis[axis];
-				if (column.LengthSquared() <= 0.000001f)
-				{
-					column = basis[(axis + 1) % 3].Cross(basis[(axis + 2) % 3]);
-				}
-
-				basis[axis] = column.LengthSquared() > 0.000001f
-					? column.Normalized() * length
-					: (axis == 0 ? Vector3.Right : Vector3.Up) * length;
+				basis = Engine_UiBasisScale.WithAxis(basis, axis, length, previous);
+				stated[axis] = length;
 			}
 
 			Vector3 offset = basis * PivotOf(node);
 			var origin = new Vector3(x - offset.X, y - offset.Y, before.Origin.Z);
 			node.Transform = new Transform3D(basis, origin);
+			if (scaleX is not null || scaleY is not null)
+			{
+				Engine_UiElementBasis.Stated(node, basis, stated);
+			}
 		}
 
 		/// <summary>

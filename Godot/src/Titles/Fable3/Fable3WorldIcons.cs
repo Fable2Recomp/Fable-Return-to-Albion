@@ -38,6 +38,14 @@ using Refii.Ui;
 /// only in its owner's half (Engine_HudSpriteView.DrawnIn). Player two's layer resolves its art in
 /// player two's glyph set (Engine_UiKeyGlyphs.Surface(2)). One screen (solo, shared couch, online):
 /// the window through its camera, exactly as before.
+///
+/// AN EMOTION ICON IS PLACED ON THE GUEST'S SCREEN: it projects its target anchor through the registry's
+/// one camera, settles the icon at a screen point off it (clamped to the screen, pushed off the target's
+/// dummies) and unprojects that point into the anchor it states (world_icon_hooks.cpp,
+/// RefiiF3EmotionIconAnchor / RefiiF3EmotionIconPlaced; RefiiHostGetFable3WorldIconScreens). Split, each
+/// half places such an icon at its own projection of the target plus the guest's screen offset
+/// (Engine_HudScreenOffset) — the stated anchor read through the other half's camera foreshortened the
+/// spread. One screen keeps the stated anchor: the window's camera is the one it was made with.
 /// </remarks>
 public partial class Fable3WorldIcons : SubViewportContainer
 {
@@ -282,6 +290,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 			if (!hudHidden)
 			{
 				IReadOnlyList<EmotionChoice> choices = GetEmotionChoices();
+				ReadScreens(split);
 				(ulong One, ulong Two) heroes = (0ul, 0ul);
 				bool heroesRead = false;
 				foreach (HostBridge.WorldSprite sprite in HostBridge.GetWorldSprites())
@@ -332,11 +341,16 @@ public partial class Fable3WorldIcons : SubViewportContainer
 						inTwo = Refii.Entities.Engine_EntityHighlight.DrawnInView(1, split, targeting);
 					}
 
+					Engine_HudScreenOffset.Stated? placement = split && _screens.TryGetValue(sprite.Object, out var onScreen)
+						? onScreen
+						: null;
 					if (inOne)
 					{
+						(Vector3 anchor, Vector2 nudge) = Engine_HudScreenOffset.For(split, sprite.Anchor, placement, _views[0].Frame);
 						_guestSprites.Add(new Engine_HudWorldSprites.Sprite(
-							sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, sprite.Anchor,
-							sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyph));
+							sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, anchor,
+							sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyph,
+							Nudge: nudge));
 					}
 
 					// Player two's half: their own keycap for a prompt; any other art by hash through ResolveTextureTwo.
@@ -351,15 +365,48 @@ public partial class Fable3WorldIcons : SubViewportContainer
 							}
 						}
 
+						(Vector3 anchor, Vector2 nudge) = Engine_HudScreenOffset.For(split, sprite.Anchor, placement, _views[1].Frame);
 						_guestSpritesTwo.Add(new Engine_HudWorldSprites.Sprite(
-							sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, sprite.Anchor,
-							sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyphTwo));
+							sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, anchor,
+							sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyphTwo,
+							Nudge: nudge));
 					}
 				}
 
 				_heroesSnapshot = heroes;
 				_choicesSnapshot = choices;
 				ChoicesUp = choices.Count > 0;
+			}
+			else
+			{
+				_choices.Clear();
+				_choicesSnapshot = _choices;
+				_heroesSnapshot = (0ul, 0ul);
+				ChoicesUp = false;
+			}
+		}
+
+		if (guestRefresh || hasModMarkers)
+		{
+			_list.Clear();
+			_list.AddRange(_guestSprites);
+			_listTwo.Clear();
+			_listTwo.AddRange(_guestSpritesTwo);
+
+			// THE MODS' MARKERS (mark / unmark on every surface) through the one composition after the game's
+			// icons, on the same layer and projector. One screen: a couch pair shares it (both players'
+			// markers), an online machine shows its own player's. Split: each half its own player's, sized by
+			// that half's camera, as Fable 2's halves.
+			if (hasModMarkers)
+			{
+				Engine_HudModMarkers.LoadIcon ??= name => Engine_HudModMarkers.LoadIconWith(name, Fable3Art.Load);
+				double clock = Godot.Time.GetTicksMsec() / 1000.0;
+				if (split)
+				{
+					Engine_HudModMarkers.ComposeMarkers(_list, 1, false,
+						_markerDistanceOne ??= guest => ViewDistanceSquared(_views[0], guest), clock);
+					Engine_HudModMarkers.ComposeMarkers(_listTwo, 2, false,
+						_markerDistanceTwo ??= guest => ViewDistanceSquared(_views[1], guest), clock);
 			}
 			else
 			{
@@ -468,7 +515,9 @@ public partial class Fable3WorldIcons : SubViewportContainer
 					continue;
 				}
 
-				Vector3 world = GameWorld.GuestToGodot(choice.Anchor);
+				Engine_HudScreenOffset.Stated? placement = split && _screens.TryGetValue(choice.Icon, out var onScreen)
+					? onScreen
+					: null;
 				float lift = ((square.Titled ? Engine_HudWorldSprites.TextSize : 0f) +
 					(Engine_HudWorldSprites.IconSize * square.Scale * 0.5f)) * piece;
 				for (int half = 0; half < (split ? 2 : 1); ++half)
@@ -480,13 +529,15 @@ public partial class Fable3WorldIcons : SubViewportContainer
 						continue;
 					}
 
-					if (!view.Projector.TryProject(world, out Vector2 pixel, out _) || (split && !view.Shows(pixel)))
+					(Vector3 anchor, Vector2 nudge) = Engine_HudScreenOffset.For(split, choice.Anchor, placement, view.Frame);
+					if (!view.Projector.TryProject(GameWorld.GuestToGodot(anchor), out Vector2 pixel, out _) ||
+						(split && !view.Shows(pixel)))
 					{
 						continue;
 					}
 
 					float unit = pixelsPerUnit * view.Frame.Scale;
-					Vector2 centre = view.WindowPixel(pixel) - new Vector2(0f, lift * unit);
+					Vector2 centre = view.WindowPixel(pixel) + (new Vector2(nudge.X, -nudge.Y - lift) * unit);
 					_rings.Add((centre, RingRadius * piece * unit, choice.Progress, choice.Complete,
 						3f * (window.Y / CanvasHeight) * view.Frame.Scale));
 				}
@@ -1060,5 +1111,38 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		}
 
 		return _choices;
+	}
+
+	// ---- The icons the guest placed on its screen (icon_feed.cpp) -----------------------------
+
+	private const int MaxScreens = 64;
+	private const int ScreenValues = 6;
+	private static readonly uint[] _screenIcons = new uint[MaxScreens];
+	private static readonly float[] _screenValues = new float[MaxScreens * ScreenValues];
+
+	/// <summary>This frame's stated screen placements by the guest's icon object, read only while split.</summary>
+	private readonly Dictionary<uint, Engine_HudScreenOffset.Stated> _screens = new();
+
+	/// <summary>
+	/// Reads RefiiHostGetFable3WorldIconScreens: per icon, the target anchor (guest x y z), the guest's screen
+	/// offset of the icon from it (x y, its camera's pixels, +y down) and that camera's viewport height.
+	/// </summary>
+	private void ReadScreens(bool split)
+	{
+		_screens.Clear();
+		if (!split || !HostBridge.IsGuestUp)
+		{
+			return;
+		}
+
+		uint count = Fable3Bridge.GetWorldIconScreens(_screenIcons, _screenValues, MaxScreens);
+
+		for (int i = 0; i < count; ++i)
+		{
+			int v = i * ScreenValues;
+			_screens[_screenIcons[i]] = new Engine_HudScreenOffset.Stated(
+				new Vector3(_screenValues[v], _screenValues[v + 1], _screenValues[v + 2]),
+				new Vector2(_screenValues[v + 3], _screenValues[v + 4]), _screenValues[v + 5]);
+		}
 	}
 }

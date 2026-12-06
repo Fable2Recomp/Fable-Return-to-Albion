@@ -32,7 +32,7 @@ public static class Fable2MenuSources
 		Engine_UiMenuSources.RegisterGame(Engine_UiModListSources.SpellsKnownSource, Engine_UiModListSources.SpellRows);
 
 		// The shop's six groups — the capture's rows with the TRANSACTION stamped on.
-		Engine_UiMenuSources.RegisterGame(ShopSource, ShopRows);
+		Engine_UiMenuSources.RegisterGameCapturing(ShopSource, ShopRows);
 	}
 
 	/// <summary>`shop:<group>` — the capture under that group, each row carrying its commit.</summary>

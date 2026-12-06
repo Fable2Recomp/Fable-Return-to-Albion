@@ -33,6 +33,15 @@ public sealed class Engine_UiCloneBinding
 
 		public required bool IsQuad { get; init; }
 
+		/// <summary>A text element: placed at its origin, its basis cancelling the guest chain above (<see cref="Engine_UiTextPlacement"/>).</summary>
+		public bool IsText { get; init; }
+
+		/// <summary>The guest basis last stated onto the node (<see cref="Engine_UiElementBasis"/>), read once at bind.</summary>
+		public Basis GuestBasis { get; set; } = Basis.Identity;
+
+		/// <summary>The signed scale last stated onto the node; only its signs are read (<see cref="Engine_UiBasisScale.WithAxis(Basis, int, float, Vector3)"/>).</summary>
+		public Vector3 GuestScale { get; set; } = Vector3.One;
+
 		/// <summary>
 		/// True for the root of a cloned unit, whose transform is the book's to set: it carries the
 		/// accumulated canvas transform of its authored parents, which are not in the clone, so
@@ -285,6 +294,7 @@ public sealed class Engine_UiCloneBinding
 				Ordinal = element.Ordinal,
 				Source = element.Ordinal,
 				IsQuad = element.Quad is not null,
+				IsText = element.Type == BgfElementType.Text,
 				IsRoot = isRoot,
 				// WHAT THE NODE SHOWS NOW, not an assumption. A clone of art the builder parked
 				// (`slide_inactive`) arrives invisible; with Drawn defaulting to true, the first
@@ -295,6 +305,8 @@ public sealed class Engine_UiCloneBinding
 				ActiveLayers = authoredLayers,
 				Pivot = new Vector3(element.PivotX, element.PivotY,
 					Engine_UiSceneBuilder.ToGodotZ(element.PivotZ)),
+				GuestBasis = Engine_UiElementBasis.GuestBasisOf(spatial),
+				GuestScale = Engine_UiElementBasis.GuestScaleOf(spatial),
 			});
 			_firstByOrdinal.TryAdd(element.Ordinal, spatial);
 
@@ -950,21 +962,14 @@ public sealed class Engine_UiCloneBinding
 
 		// Scale through the basis columns, never `node.Scale`: `Basis.Scale` reports (0,0,0) on a
 		// singular basis and every `hud.bgf` meter bar is authored with a zero column. Each column
-		// keeps its direction (the rotation) and takes the new length; a zero column is rebuilt
-		// from the cross product of the other two to stay right-handed.
+		// keeps its direction (the rotation, over the sign last stated) and takes the new signed
+		// length; a zero column is rebuilt from the cross product of the other two to stay
+		// right-handed (Engine_UiBasisScale.WithAxis).
 		Basis basis = turned ?? before.Basis;
+		Vector3 previous = turned is null ? bound.GuestScale : Vector3.One;
 		for (int axis = 0; axis < 3; ++axis)
 		{
-			float length = axis == 0 ? scale.X : axis == 1 ? scale.Y : scale.Z;
-			Vector3 column = basis[axis];
-			if (column.LengthSquared() <= 0.000001f)
-			{
-				column = basis[(axis + 1) % 3].Cross(basis[(axis + 2) % 3]);
-			}
-
-			basis[axis] = column.LengthSquared() > 0.000001f
-				? column.Normalized() * length
-				: Axis(axis) * length;
+			basis = Engine_UiBasisScale.WithAxis(basis, axis, scale[axis], previous);
 		}
 
 		// A stated `rotation.z` (slot 6) REPLACES the element's turn: the basis is rebuilt as
@@ -976,23 +981,52 @@ public sealed class Engine_UiCloneBinding
 			basis = new Basis(Vector3.Back, rz).Scaled(scale);
 		}
 
-		var after = new Transform3D(basis, position - (basis * pivot));
-		if (after == before)
-		{
-			return false;
-		}
-
 		// Every number is a raw guest word bit-cast out of an attribute slot; an unset or
 		// mid-write slot reads as NaN, and one NaN in a UI transform walks the render-list sort
 		// off the array. Keeping the previous transform costs one stale frame on one element.
-		if (!after.Origin.IsFinite() || !basis.X.IsFinite() ||
-			!basis.Y.IsFinite() || !basis.Z.IsFinite())
+		Vector3 origin = position - (basis * pivot);
+		if (!origin.IsFinite() || !basis.X.IsFinite() || !basis.Y.IsFinite() || !basis.Z.IsFinite())
 		{
 			return false;
 		}
 
-		bound.Node.Transform = after;
-		return true;
+		bound.GuestScale = scale;
+
+		// A text's own basis reaches only its origin's pivot term; its node basis cancels the guest
+		// chain above it, with no host write left on it (a page's line fit is restated every frame).
+		if (bound.IsText)
+		{
+			var placed = new Transform3D(Engine_UiElementBasis.TextBasisOf(bound.Node), origin);
+			bool moved = placed != before;
+			if (moved)
+			{
+				bound.Node.Transform = placed;
+			}
+
+			if (basis != bound.GuestBasis)
+			{
+				bound.GuestBasis = basis;
+				Engine_UiElementBasis.Stamp(bound.Node, basis, scale);
+			}
+
+			return moved;
+		}
+
+		var after = new Transform3D(basis, origin);
+		bool changed = after != before;
+		if (changed)
+		{
+			bound.Node.Transform = after;
+		}
+
+		// The element's guest basis changed: the texts below re-cancel their chain.
+		if (basis != bound.GuestBasis)
+		{
+			bound.GuestBasis = basis;
+			Engine_UiElementBasis.Stated(bound.Node, basis, scale);
+		}
+
+		return changed;
 	}
 
 	/// <summary>Three consecutive animated channels (x, y, z) over a base, axis by axis.</summary>
@@ -1007,11 +1041,4 @@ public sealed class Engine_UiCloneBinding
 			float.IsNaN(ay) ? value.Y : ay,
 			float.IsNaN(az) ? value.Z : az);
 	}
-
-	private static Vector3 Axis(int axis) => axis switch
-	{
-		0 => Vector3.Right,
-		1 => Vector3.Up,
-		_ => Vector3.Back,
-	};
 }

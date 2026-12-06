@@ -54,9 +54,14 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	/// (<see cref="Engine_HudModMarkers"/>). Null for the hash's.
 	/// </param>
 	/// <param name="Meter">A bar under the icon and title: a mod's world meter (<see cref="Engine_HudModMarkers"/>). Null for none.</param>
+	/// <param name="Nudge">
+	/// Added to the anchor's place, in seat canvas units: the guest's own screen offset from the anchor
+	/// (<see cref="Engine_HudScreenOffset"/>). Zero for a sprite placed at its anchor.
+	/// </param>
 	public readonly record struct Sprite(
 		uint Type, uint TextureHash, Color Colour, uint Entity, Vector3 Anchor, float Scale,
-		string Title, string Opinion, uint Object = 0, string Badge = "", Texture2D? Texture = null, Bar? Meter = null);
+		string Title, string Opinion, uint Object = 0, string Badge = "", Texture2D? Texture = null, Bar? Meter = null,
+		Vector2 Nudge = default);
 
 	/// <summary>A world meter's bar: the fill and the trail (fractions of the bar, 0..1) and the fill's colour.</summary>
 	public readonly record struct Bar(float Fill, float Trail, Color Colour);
@@ -422,6 +427,11 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				{
 					placed = Place?.Invoke(sprite.Anchor, sprite.Entity);
 				}
+			}
+
+			if (placed is { } anchored)
+			{
+				placed = anchored with { Canvas = anchored.Canvas + sprite.Nudge };
 			}
 
 			if (placed is not { } at)

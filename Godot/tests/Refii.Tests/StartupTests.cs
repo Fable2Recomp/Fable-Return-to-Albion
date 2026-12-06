@@ -11,6 +11,21 @@ public class StartupTests
 {
     private const string Microsoft = "microsoft_logo.bik", Lionhead = "lionhead_logo.bik";
 
+    /// <summary>
+    /// Both titles' window shows opaque black where nothing is drawn (the splash-to-loading hand-over, a loading
+    /// screen's cover-0 frames): GameWindow sets it for the game's life, so Fable 2's front end and Fable 3's
+    /// hand-over stand on the same ground, and the startup screen no longer sets or restores a colour of its own.
+    /// </summary>
+    [TestCase]
+    public void TheWindowsGroundIsOpaqueBlackForBothTitles()
+    {
+        AssertThat(GameWindow.Ground).IsEqual(new Godot.Color(0f, 0f, 0f, 1f));
+        string startup = RepoSourceHelper.ReadGodotFile("src/game/GameStartup.cs");
+        AssertThat(startup.Contains("SetDefaultClearColor")).IsFalse();
+        string window = RepoSourceHelper.ReadGodotFile("src/game/GameWindow.cs");
+        AssertThat(window).Contains("RenderingServer.SetDefaultClearColor(Ground);");
+    }
+
     /// <summary>Skip intro videos is off unless turned on, and is now offered cross-platform on both desktop and touch layouts.</summary>
     [TestCase]
     public void TestSkipIntroVideosIsAnOffByDefaultCrossPlatformOption()

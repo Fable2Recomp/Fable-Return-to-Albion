@@ -169,18 +169,6 @@ public partial class GameLoadingScreen : Node
 	/// <summary>The game frame as this screen came up — a fixed-art screen's picture.</summary>
 	private Texture2D? _frameAtOpen;
 
-	/// <summary>
-	/// The fixed art's picture is taken at the end of this frame (<see cref="StillDrawn"/>), with this layer and the UI
-	/// out of it: the guest's Yes on the save question closes the box and the pause book before its save makes the
-	/// screen (sub_826A7738: `bl sub_8236FEC8` 0x826A7788, `bl lhGuiManager_ExitScreen` 0x826A7810, the save `bl
-	/// sub_82445398` 0x826A7854; disc sub_82413988: 0x824139D8, 0x82413A60, `bl sub_824E8990` 0x82413AA4), so its own
-	/// picture (`Screenshot.tex`, rendered from the game frame) holds neither.
-	/// </summary>
-	public bool TakingStill { get; private set; }
-
-	/// <summary>Counts the stills asked for, so a frame-end callback for a screen already gone takes nothing.</summary>
-	private int _still;
-
 	/// <summary>Opaque black behind the art, so fitting it whole shows nothing through.</summary>
 	private ColorRect? _backdrop;
 
@@ -988,15 +976,7 @@ public partial class GameLoadingScreen : Node
 		_source = null;
 		_frameAtOpen?.Dispose();
 		_frameAtOpen = null;
-		if (TakingStill)
-		{
-			++_still;
-			TakingStill = false;
-			if (_layer is not null)
-			{
-				_layer.Visible = true;
-			}
-		}
+		Refii.Ui.Engine_UiLoadingStill.Drop();
 
 		_held.Clear();
 		Report(why);
@@ -1027,7 +1007,7 @@ public partial class GameLoadingScreen : Node
 	/// the guest renders from the game frame (`sub_82677468`); only a level load draws the
 	/// `screen+272` sheet. Drawing that sheet for a save put a folded region map behind
 	/// "Saving content". Godot owns the frame, so the fixed art is our own frame, taken as the
-	/// screen first appears with no UI in it (<see cref="TakingStill"/>).
+	/// screen first appears with no UI in it (<see cref="TakeStill"/>).
 	/// </summary>
 	private Texture2D? PickSource(string guestName, Fable2Bridge.LoadingLayout? layout)
 	{
@@ -1044,40 +1024,17 @@ public partial class GameLoadingScreen : Node
 		return Resolve(guestName);
 	}
 
-	/// <summary>Hides this layer for the rest of the frame and takes the picture once it is drawn.</summary>
-	private async void TakeStill()
+	/// <summary>
+	/// The fixed art's picture: this frame without this layer or GameUi's (<see cref="Refii.Ui.Engine_UiLoadingStill"/>).
+	/// The guest's Yes on the save question closes the box and the pause book before its save makes the screen
+	/// (sub_826A7738: `bl sub_8236FEC8` 0x826A7788, `bl lhGuiManager_ExitScreen` 0x826A7810, the save `bl sub_82445398`
+	/// 0x826A7854; disc sub_82413988: 0x824139D8, 0x82413A60, `bl sub_824E8990` 0x82413AA4).
+	/// </summary>
+	private void TakeStill() => Refii.Ui.Engine_UiLoadingStill.Take(this, new[] { _layer }, frame =>
 	{
-		int still = ++_still;
-		TakingStill = true;
-		if (_layer is not null)
-		{
-			_layer.Visible = false;
-		}
-
-		await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-		if (still == _still && TakingStill)
-		{
-			StillDrawn();
-		}
-	}
-
-	/// <summary>The frame just drawn, without this layer or the UI, becomes the fixed art's picture.</summary>
-	private void StillDrawn()
-	{
-		TakingStill = false;
-		_frameAtOpen = CaptureFrame();
+		_frameAtOpen = frame;
 		_source = PickSource(_loaded, _layout);
-		if (_layer is not null)
-		{
-			_layer.Visible = true;
-		}
-	}
-
-	private Texture2D? CaptureFrame()
-	{
-		Image? frame = GetViewport()?.GetTexture()?.GetImage();
-		return frame is null || frame.IsEmpty() ? null : ImageTexture.CreateFromImage(frame);
-	}
+	});
 
 	/// <summary>
 	/// Loads the guest's texture name through the owner's resolver.

@@ -1683,10 +1683,16 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 Width = Measure(node),
                 Value = Engine_HudValues.Handle.For(piece.Value),
                 // The ancestors' rotation and scale, which the art (the element's own basis)
-                // does not carry.
-                Authored = (piece.Ancestor == default ? Basis.Identity : piece.Ancestor) *
-                    node.Transform.Basis,
+                // does not carry. A text's glyphs take neither (Engine_UiTextPlacement): a text
+                // piece keeps only the canvas factor.
+                Authored = piece.Driven == Engine_HudLayout.Drive.Text || Engine_UiElementBasis.IsText(node)
+                    ? Basis.Identity
+                    : (piece.Ancestor == default ? Basis.Identity : piece.Ancestor) * node.Transform.Basis,
             };
+
+            // The piece root carries its authored ancestors: the texts in it cancel them, and
+            // follow the canvas factor the view puts on top.
+            Engine_UiElementBasis.Rebase(node, built.Authored);
 
             if (Screen is { } document)
             {

@@ -189,6 +189,11 @@ public static class Fable2UiTemplates
 		// sell are reached through the screen's own dispatcher, which takes a ticket rather than
 		// anything an identity names.
 		Source = Fable2MenuSources.ShopSource + ":" + name,
+
+		// The header's count is the guest's: its sale handler restates the caption itself
+		// (TU1 sub_826AFCF0 `bl sub_829949F8` 0x826AFEC4, disc 0x825943E4) while the sold row
+		// stays listed until the next rebuild, so a count of our rows would be one high.
+		Counted = false,
 	};
 
 	/// <summary>One weapons-screen category row: the rows the guest spawned under it (`sub_826CEB60` files a weapon

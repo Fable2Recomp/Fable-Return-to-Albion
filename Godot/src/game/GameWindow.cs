@@ -129,9 +129,22 @@ public partial class GameWindow : Node
 		Engine.MaxFps = fps;
 	}
 
+	/// <summary>
+	/// The window's ground while the game is up: what shows where neither a world nor any screen is drawn. Both
+	/// guests hand over between their screens with nothing stated for a frame or more: Fable 3's Startup closes
+	/// the splash (`sub_82534198` sets F+0x264, TU3 0x823197F4 / disc 0x82312E90), waits for F's own teardown
+	/// (F+0x265, TU3 0x823197FC / disc 0x82312E98), ends (S+0x44 = 1, TU3 0x82319A24 / disc 0x82313094) and only
+	/// then builds the game component (TU3 0x82319A9C / disc 0x82313108) whose activation creates the kind-1
+	/// loading screen (`CGUIGameComponent_p_vf1` `bl sub_8230C120` TU3 0x82534A70 / disc `bl sub_82307750`
+	/// 0x8250F130), which then rises from cover 0. Black, as that loading screen's own cover-0 frames are drawn
+	/// (Engine_UiLoadingArt.BackdropAlpha); never Godot's project grey, which is no guest's colour.
+	/// </summary>
+	public static readonly Color Ground = Colors.Black;
+
 	public override void _Ready()
 	{
 		_current = this;
+		RenderingServer.SetDefaultClearColor(Ground);
 		_windowFocused = GetWindow()?.HasFocus() ?? true;
 		ProcessPriority = -100;
 		Refii.Launcher.Core.CrashReporting.Install();
@@ -1224,6 +1237,8 @@ public partial class GameWindow : Node
 
 	public override void _ExitTree()
 	{
+		RenderingServer.SetDefaultClearColor(
+			ProjectSettings.GetSetting("rendering/environment/defaults/default_clear_color").AsColor());
 		if (_onConfigChanged is not null)
 		{
 			Engine_RefiiConfig.OnConfigChanged -= _onConfigChanged;

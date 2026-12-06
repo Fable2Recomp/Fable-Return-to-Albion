@@ -373,6 +373,10 @@ void refii_bridge_movie_skip_byte(uint32_t player, uint32_t skip_byte);
 // - the rect the guest draws `player` in, in its own 2D screen space;
 void refii_bridge_movie_rect(uint32_t player, int32_t left, int32_t top, int32_t right,
                              int32_t bottom);
+// - the guest's own stop ended the live `player` (its START skip, a partner's stop, its movie mode
+//   popped): the host's copy ends with it. Holds past the player's close, until the host has
+//   ended its copy or the guest asks for the next movie;
+void refii_bridge_movie_stopped(uint32_t player);
 // - `player` is closing; the host stops reading through it before the guest frees it.
 void refii_bridge_movie_closed(uint32_t player);
 // - nonzero while a guest movie is open and owned by the host player (used to skip ExpandBink).
@@ -813,6 +817,19 @@ void refii_bridge_world_icon_removed(uint32_t icon);
 void refii_bridge_world_icons_step(uint64_t step);
 uint32_t refii_bridge_world_icons_read(uint32_t* out_icons, uint32_t* out_words, float* out_values,
                                        char* out_text, uint32_t text_capacity, uint32_t max_icons);
+// AN ICON THE GUEST PLACES ON ITS SCREEN (Fable 3's emotion icon): its target anchor projected, then the
+// screen point the guest settled on before turning it back into the world anchor.
+// - anchor projected: `target` (guest world x y z) at `screen` (the camera's pixels x, y down, and depth;
+//   depth <= 0 is behind the camera) on a camera `height` pixels high.
+// - screen placed: the icon's final screen point (x, y), in the same pixels. It pairs with the anchor
+//   projected since the last placement, and with none when no projection was stated in between.
+//   Read back: target x y z, offset x y (placed minus projected anchor, +y down), height; returns 1
+//   when the icon's last placement paired with an anchor in front of the camera, else 0.
+#define REFII_WORLD_ICON_SCREEN_VALUES 6u
+void refii_bridge_world_icon_anchor_projected(uint32_t icon, const float* target, const float* screen,
+                                              float height);
+void refii_bridge_world_icon_screen_placed(uint32_t icon, float x, float y);
+uint32_t refii_bridge_world_icon_screen_read(uint32_t icon, float* out_values);
 void refii_bridge_emotion_choice_stated(uint32_t record, const uint32_t* words, const float* values,
                                         const char* text, uint32_t text_length);
 void refii_bridge_emotion_choice_removed(uint32_t record);

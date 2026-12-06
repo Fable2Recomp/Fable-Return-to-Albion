@@ -25,10 +25,12 @@
 #include <rex/logging.h>
 
 #include "core/guest_state.h"
+#include "core/payload_bridge.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
 PPC_EXTERN_FUNC(__imp__rex_lhCutsceneMoviePlayer_StartMovie);
+PPC_EXTERN_FUNC(__imp__rex_lhCutsceneMoviePlayer_Stop);
 
 REX_EXTERN(rex_lhCutsceneMoviePlayer_StartMovie) {
   REX_FUNC_PROLOGUE();
@@ -41,4 +43,29 @@ REX_EXTERN(rex_lhCutsceneMoviePlayer_StartMovie) {
   REXLOG_INFO("Refii cutscene movie: StartMovie('{}', gendered {}, localised {}, sound {}) answered {} — path '{}'",
               name, gendered, localised, sound, ctx.r3.u32 & 0xFFu,
               player >= 0x10000u ? refii::vfs::ReadGuestLhString(base, player + 8u) : std::string());
+}
+
+// THE CUTSCENE MOVIE PLAYER'S STOP, sub_823C15A8(player) (disc sub_824F7BF0): with the player's state
+// (player+0x2C, `lwz r30,0x2C(r31)` 0x823C15D8; disc 0x824F7C20) at 3 it restores the game's input and
+// sets 4 (`li r4,4; bl lhCutsceneMoviePlayer_SetState` 0x823C1634..0x823C163C), the guest ending its
+// movie before the last frame. The render update's own way to 4 is the Bink done byte
+// (`lwz r11,0x28(r31); lbz r10,0xDD(r11)` 0x823C18CC..0x823C18E4; disc 0x824F7F14..0x824F7F18), on
+// the Bink object at player+0x28 (the open's r3, `lwz r3,0x28(r31)` 0x823C19B4). The stop's callers:
+// the START listener sub_82312220 (a type 15 record of button 5 while game mode 10 is on top, then the
+// stop at 0x82312370; disc sub_8233C7B8 0x8233C908), lhNetManager_ProcessInboundGamePacket (0x82331418;
+// disc 0x82313DF0) and the movie mode's exit CGameModePlayBinkMovie_vf8 (0x823C2A30; disc 0x824F9078).
+// This player has no skip byte (owner 1, bink_frame_state.cpp), so the stop is stated when it acts and
+// the host's copy ends with the guest's. The caller is logged.
+REX_EXTERN(rex_lhCutsceneMoviePlayer_Stop) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t player = ctx.r3.u32;
+  const uint32_t caller = static_cast<uint32_t>(ctx.lr);
+  const bool playing = player >= 0x10000u && refii::vfs::LoadGuestU32(base, player + 0x2Cu) == 3u;
+  const uint32_t bink = playing ? refii::vfs::LoadGuestU32(base, player + 0x28u) : 0u;
+  __imp__rex_lhCutsceneMoviePlayer_Stop(ctx, base);
+  if (playing) {
+    REXLOG_INFO("Refii cutscene movie: the player 0x{:08X} stopped its movie (bink 0x{:08X}) from 0x{:08X}",
+                player, bink, caller);
+    refii_bridge_movie_stopped(bink);
+  }
 }

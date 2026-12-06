@@ -48,6 +48,14 @@ uint32_t g_live_player = 0;
 uint32_t g_live_done = 0;
 uint32_t g_live_skip = 0;
 
+/// The guest's own stop ended the live player (refii_bridge_movie_stopped). It outlives the player:
+/// a stopped player is closed within a few guest ticks (Fable 3 state 4 -> 5 -> the render step's
+/// release), which can fall between two host polls, so the close carries it over to
+/// g_stopped_closed. Both clear when the host ends its copy (Finish) or the guest asks for, or
+/// opens, another movie. All three under g_live_mutex.
+bool g_live_stopped = false;
+bool g_stopped_closed = false;
+
 constexpr uint32_t kMaxStatedTracks = 8u;
 
 struct StatedSound {
@@ -188,11 +196,16 @@ uint32_t State(const uint8_t* base) {
   uint32_t player = 0;
   uint32_t done = 0;
   uint32_t skip = 0;
+  bool stopped = false;
   {
     std::lock_guard<std::mutex> lock(g_live_mutex);
     player = g_live_player;
     done = g_live_done;
     skip = g_live_skip;
+    stopped = player != 0 ? g_live_stopped : g_stopped_closed;
+  }
+  if (stopped) {
+    return 2u;
   }
   if (player == 0) {
     return 0;
@@ -225,6 +238,8 @@ uint32_t Finish(uint8_t* base) {
     g_live_done = 0;
     g_live_skip = 0;
     g_movie_state.store(0, std::memory_order_release);
+    g_live_stopped = false;
+    g_stopped_closed = false;
   }
   if (player == 0 || done == 0) {
     return 0;
@@ -267,6 +282,13 @@ uint32_t Rect(float* out_x0, float* out_y0, float* out_x1, float* out_y1) {
 extern "C" void refii_bridge_movie_requested(uint8_t* base, uint32_t data_guest) {
   if (base == nullptr || data_guest == 0) {
     return;
+  }
+
+  // A new request: a stop the guest stated for the last movie is not this one's. Cleared before
+  // the generation below moves, so a host that sees the new request never reads the old stop.
+  {
+    std::lock_guard<std::mutex> lock(g_live_mutex);
+    g_stopped_closed = false;
   }
 
   const uint8_t* data = base + data_guest;
@@ -389,6 +411,8 @@ extern "C" void refii_bridge_movie_open(uint32_t player, uint32_t done_byte, uin
     g_live_done = done_byte;
     g_live_skip = skip_byte;
     g_movie_state.store(1, std::memory_order_release);
+    g_live_stopped = false;
+    g_stopped_closed = false;
   }
 
   static std::atomic<uint32_t> seen{0};
@@ -433,6 +457,27 @@ extern "C" void refii_bridge_movie_rect(uint32_t player, int32_t left, int32_t t
   }
 }
 
+extern "C" void refii_bridge_movie_stopped(uint32_t player) {
+  if (player == 0) {
+    return;
+  }
+
+  bool live = false;
+  {
+    std::lock_guard<std::mutex> lock(g_live_mutex);
+    live = g_live_player == player;
+    if (live) {
+      g_live_stopped = true;
+    }
+  }
+
+  static std::atomic<uint32_t> seen{0};
+  if (seen.fetch_add(1, std::memory_order_relaxed) < 64u) {
+    REXLOG_INFO("Refii movie stopped by the guest: player=0x{:08X}{}", player,
+                live ? "" : " (not the live player: nothing to end)");
+  }
+}
+
 extern "C" void refii_bridge_movie_closed(uint32_t player) {
   if (player == 0) {
     return;
@@ -441,10 +486,12 @@ extern "C" void refii_bridge_movie_closed(uint32_t player) {
   {
     std::lock_guard<std::mutex> lock(g_live_mutex);
     if (g_live_player == player) {
+      g_stopped_closed = g_live_stopped;
       g_live_player = 0;
       g_live_done = 0;
       g_live_skip = 0;
       g_movie_state.store(0, std::memory_order_release);
+      g_live_stopped = false;
     }
   }
 

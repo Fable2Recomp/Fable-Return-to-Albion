@@ -213,6 +213,10 @@ public sealed class Engine_UiTheme
 			clone.Scale = Vector3.One;
 		}
 
+		// The clone left its source's ancestors behind: its texts cancel the chain it carries now.
+		Engine_UiElementBasis.Rebase(clone,
+			keepAuthoredBasis ? Engine_UiElementBasis.GuestBasisOf(matches[variant]) : Basis.Identity);
+
 		clone.Visible = true;
 		if (ownMaterials)
 		{
@@ -469,6 +473,17 @@ public sealed class Engine_UiTheme
 		return mesh is null
 			? $"'{node.Name}' has no glyphs"
 			: $"'{node.Name}' set ({display.Length} chars)";
+	}
+
+	/// <summary>
+	/// Stands a clone where its source stands on the canvas (<see cref="CanvasTransform"/>), carrying
+	/// the source's guest chain as its own guest basis so its texts keep cancelling it
+	/// (<see cref="Engine_UiElementBasis"/>).
+	/// </summary>
+	public static void StandAtSource(Node3D clone, Node3D source)
+	{
+		clone.Transform = CanvasTransform(source);
+		Engine_UiElementBasis.Rebase(clone, Engine_UiElementBasis.ChainThrough(source));
 	}
 
 	/// <summary>

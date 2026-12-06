@@ -412,42 +412,48 @@ public static class Engine_UiGameTemplates
           "tag": "GUI_SCREEN_SHOP_BUY_ITEMS",
           "source": "shop:BuyItems",
           "icon": "Art\\GUI\\WheelIcons\\icon_items.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "SellItems",
           "tag": "GUI_SCREEN_SHOP_SELL_ITEMS",
           "source": "shop:SellItems",
           "icon": "Art\\GUI\\WheelIcons\\icon_items.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "BuyWeapons",
           "tag": "GUI_SCREEN_SHOP_BUY_WEAPONS",
           "source": "shop:BuyWeapons",
           "icon": "Art\\GUI\\WheelIcons\\icon_items.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "SellWeapons",
           "tag": "GUI_SCREEN_SHOP_SELL_WEAPONS",
           "source": "shop:SellWeapons",
           "icon": "Art\\GUI\\WheelIcons\\icon_items.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "BuyClothing",
           "tag": "GUI_SCREEN_SHOP_BUY_CLOTHING",
           "source": "shop:BuyClothing",
           "icon": "Art\\GUI\\WheelIcons\\icon_items.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         },
         {
           "name": "SellClothing",
           "tag": "GUI_SCREEN_SHOP_SELL_CLOTHING",
           "source": "shop:SellClothing",
           "icon": "Art\\GUI\\WheelIcons\\icon_items.tga",
-          "eventType": 301
+          "eventType": 301,
+          "counted": false
         }
       ]
     },

@@ -178,8 +178,11 @@ public sealed class Engine_UiSceneBuilder
 		if (x is { } px) position.X = px;
 		if (y is { } py) position.Y = py;
 
+		// A text's node basis cancels its chain (Engine_UiTextPlacement); its origin's pivot term is
+		// its own element basis.
 		Transform3D before = node.Transform;
-		var after = new Transform3D(before.Basis, position - before.Basis * PivotByOrdinal[ordinal]);
+		Basis own = Engine_UiElementBasis.IsText(node) ? Engine_UiElementBasis.GuestBasisOf(node) : before.Basis;
+		var after = new Transform3D(before.Basis, position - own * PivotByOrdinal[ordinal]);
 		PositionByOrdinal[ordinal] = position;
 
 		if (after == before)
@@ -294,10 +297,17 @@ public sealed class Engine_UiSceneBuilder
 	/// </remarks>
 	public static void SetLiveScale(Node3D node, Vector3 scale)
 	{
+		if (Engine_UiElementBasis.IsText(node))
+		{
+			RestateTextOwn(node, Basis.FromEuler(OwnEuler(node)) * Basis.FromScale(scale));
+			return;
+		}
+
 		Vector3 pivot = PivotOf(node);
 		Vector3 stated = node.Position + (node.Transform.Basis * pivot);
 		node.Scale = scale;
 		node.Position = stated - (node.Transform.Basis * pivot);
+		Engine_UiElementBasis.Stated(node, node.Transform.Basis, scale);
 	}
 
 	/// <summary>
@@ -307,10 +317,38 @@ public sealed class Engine_UiSceneBuilder
 	/// </summary>
 	public static void SetLiveRotationZ(Node3D node, float radians)
 	{
+		if (Engine_UiElementBasis.IsText(node))
+		{
+			Basis own = Engine_UiElementBasis.GuestBasisOf(node);
+			RestateTextOwn(node, Basis.FromEuler(OwnEuler(node) with { Z = radians }) * Basis.FromScale(own.Scale));
+			return;
+		}
+
 		Vector3 pivot = PivotOf(node);
 		Vector3 stated = node.Position + (node.Transform.Basis * pivot);
 		node.Rotation = node.Rotation with { Z = radians };
 		node.Position = stated - (node.Transform.Basis * pivot);
+		Engine_UiElementBasis.Stated(node, node.Transform.Basis);
+	}
+
+	/// <summary>
+	/// A text element's own scale or rotation, stated live: its glyphs take neither
+	/// (<see cref="Engine_UiTextPlacement"/>), so only the pivot term of its origin moves and its
+	/// node basis is left to the chain it cancels.
+	/// </summary>
+	private static void RestateTextOwn(Node3D node, Basis own)
+	{
+		Vector3 pivot = PivotOf(node);
+		Basis before = Engine_UiElementBasis.GuestBasisOf(node);
+		node.Position += (before * pivot) - (own * pivot);
+		Engine_UiElementBasis.Stamp(node, own, Engine_UiElementBasis.GuestScaleOf(node));
+	}
+
+	/// <summary>A text element's own rotation, from its recorded guest basis (zero when unturned).</summary>
+	private static Vector3 OwnEuler(Node3D node)
+	{
+		Basis own = Engine_UiElementBasis.GuestBasisOf(node);
+		return own == Basis.Identity || own.Determinant() <= 1e-12f ? Vector3.Zero : own.Orthonormalized().GetEuler();
 	}
 
 	/// <summary>
@@ -326,6 +364,7 @@ public sealed class Engine_UiSceneBuilder
 		MasksSkipped = 0;
 		_screen = screen;
 		_inheritedOpacity = 1f;
+		_guestChain = Basis.Identity;
 		ByOrdinal = new Node3D?[screen.Nodes.Length];
 		PivotByOrdinal = new Vector3[screen.Nodes.Length];
 		PositionByOrdinal = new Vector3[screen.Nodes.Length];
@@ -420,6 +459,13 @@ public sealed class Engine_UiSceneBuilder
 	/// </summary>
 	private float _inheritedOpacity = 1f;
 
+	/// <summary>
+	/// The guest basis accumulated from the root down to the element being built — the chain a text
+	/// cancels (<see cref="Engine_UiTextPlacement"/>), as the scene walk concatenates parent × local into
+	/// element+0x7C (sub_8229E250).
+	/// </summary>
+	private Basis _guestChain = Basis.Identity;
+
 	private Node3D? BuildNode(UiNode n)
 	{
 		// Material and texture elements carry parameters folded into the parent's quad rather
@@ -468,7 +514,14 @@ public sealed class Engine_UiSceneBuilder
 
 		Node3D node = CreateNodeFor(n);
 		node.Name = SanitizeName(n.Name);
-		node.Transform = BuildTransform(n);
+		Transform3D own = BuildTransform(n);
+		Basis chainAbove = _guestChain;
+		bool text = n.Type == BgfElementType.Text;
+		node.Transform = text ? Engine_UiTextPlacement.Placed(own, chainAbove) : own;
+		Engine_UiElementBasis.StampBuilt(node, own.Basis, new Vector3(n.ScaleX, n.ScaleY, n.ScaleZ),
+			text ? chainAbove : null);
+
+		_guestChain = chainAbove * own.Basis;
 
 		if (n.Ordinal >= 0 && n.Ordinal < ByOrdinal.Length)
 		{
@@ -518,8 +571,9 @@ public sealed class Engine_UiSceneBuilder
 				node.AddChild(built);
 		}
 
-		// Restore on the way back up, or later siblings inherit the child's transparency.
+		// Restore on the way back up, or later siblings inherit the child's transparency and chain.
 		_inheritedOpacity = parentOpacity;
+		_guestChain = chainAbove;
 		return node;
 	}
 

@@ -47,6 +47,23 @@ public static class Fable3Bridge
 		RefiiHostGetFable3EmotionChoices(
 			words, (uint)words.Length, values, (uint)values.Length, text, (uint)text.Length, maxChoices);
 
+	/// <summary>The icons the guest placed on its screen: per icon its object, and six values (the target
+	/// anchor x y z, the screen offset x y, the camera's viewport height). Zero from a bridge without it.</summary>
+	public static uint GetWorldIconScreens(uint[] icons, float[] values, uint maxIcons)
+	{
+		try
+		{
+			return RefiiHostGetFable3WorldIconScreens(icons, values, maxIcons);
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return 0u;
+		}
+	}
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetFable3WorldIconScreens([Out] uint[] icons, [Out] float[] values, uint maxIcons);
+
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHeroDogs(out uint one, out uint two);
 

@@ -7560,8 +7560,8 @@ public partial class GameUi : Node, IGameTitleUi
 		_loading?.Poll();
 		if (_uiLayer is not null)
 		{
-			// The fixed art's picture is the world as the guest's save leaves it (GameLoadingScreen.TakingStill).
-			bool wantUiVisible = _loading is not { TakingStill: true };
+			// The fixed art's picture is the world as the guest's save leaves it (Engine_UiLoadingStill).
+			bool wantUiVisible = !Refii.Ui.Engine_UiLoadingStill.Taking;
 			if (_uiLayer.Visible != wantUiVisible)
 			{
 				_uiLayer.Visible = wantUiVisible;

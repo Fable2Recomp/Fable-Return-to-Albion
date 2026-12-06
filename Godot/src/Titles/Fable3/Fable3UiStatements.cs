@@ -304,7 +304,7 @@ public static class Fable3UiStatements
 		// The look-at alert's slide as sub_82B14CB8 chose it (0x82B14D30) or the HUD tick's hide 6
 		// (0x8226A730), on `LookAt.LookAt.LookAt` (hud.bgf #510).
 		Add("@Hud.LookAt", call => Said(() => Fable3Elements.StateSlide(Fable3Elements.HudDocument, "LookAt.LookAt.LookAt",
-			(int)call.Argument(0).Number), null));
+			(int)call.Argument(0).Number), $"look-at alert slide {(int)call.Argument(0).Number} (type {(int)call.Argument(1).Number})"));
 		Add("TurnJobMultiplierOff", call => Said(() => JobOff(call.Argument(0).Boolean),
 			$"job multiplier off ({(call.Argument(0).Boolean ? "success" : "gone")})"));
 
