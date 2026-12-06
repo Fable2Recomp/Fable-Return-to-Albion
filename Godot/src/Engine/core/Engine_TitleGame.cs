@@ -174,8 +174,9 @@ public abstract class Engine_TitleGame
 
 	/// <summary>
 	/// The guest states ONE screen for both local players right now (Fable 3's Sanctuary: the game's one
-	/// current component is the GUI's for both), so the split view draws the window's view whole whatever
-	/// the chosen layout, and splits again when it ends. The guest is still told the layout's split
+	/// current component is the GUI's for both; a cutscene's shot on player one's camera,
+	/// Refii.Camera.Engine_CutsceneShot), so the split view draws the window's view whole whatever the
+	/// chosen layout, and splits again when it ends. The guest is still told the layout's split
 	/// (<see cref="StateCoopSplit"/>).
 	/// </summary>
 	public virtual bool OneScreen => false;

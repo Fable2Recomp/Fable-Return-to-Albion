@@ -32,6 +32,9 @@ public sealed class Fable3Input : GameTitleInput
 	public override Published PublishPad(int pad, bool connected, GameInput.PadState seen, GameInput.PadState guest)
 	{
 		Published published = Masked(pad, connected, seen, guest);
+		// The splash's START is Godot's lever, on its release as the guest accepts it (Fable3SplashInput).
+		Fable3SplashInput.Drive(pad, published.Packet.Buttons, Fable3Splash.Showing,
+			lever => Refii.Host.HostBridge.PostFrontEndAction(lever));
 		if (Refii.Host.HostBridge.IsGuestUp)
 		{
 			Fable3UiStatements.TopBoxMessage? top = Fable3UiStatements.TopBox.Current;
@@ -91,9 +94,10 @@ public sealed class Fable3Input : GameTitleInput
 		guest.PhysicalButtons &= ~hidden;
 		guest.OtherButtons &= ~hidden;
 
-		// The world map's buttons are Godot's levers, as the map's owner (Fable3MapInput) — player one's
-		// hands when the owner has no pad here; the pad stays published for the map's analog actions.
-		Fable3MapInput.Drive(pad, connected, guest.Buttons, lever => Refii.Host.HostBridge.PostFrontEndAction(lever));
+		// The world map's buttons, trigger and sticks are Godot's levers, as the map's owner (Fable3MapInput)
+		// — player one's hands when the owner has no pad here.
+		Fable3MapInput.Drive(pad, connected, guest.Buttons, guest.LeftTrigger, (guest.LeftX, guest.LeftY),
+			(guest.RightX, guest.RightY), lever => Refii.Host.HostBridge.PostFrontEndAction(lever));
 
 		// The mouse's pick on a guest menu, walked by the guest's own cursor (Fable3PointerSteps).
 		if (pad == 0)

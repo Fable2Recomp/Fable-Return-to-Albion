@@ -69,7 +69,9 @@
 // `@Interaction.DyeBar` / `@Interaction.SidePanel`, their meters and toggles being the registry
 // writers hud_hooks.cpp states.
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -77,6 +79,7 @@
 #include <string>
 #include <unordered_map>
 
+#include <rex/logging.h>
 #include <rex/ppc.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
@@ -570,6 +573,56 @@ REX_EXTERN(rex_InteractionMode_DyeBar) {
       .Add(Text(Hex(ctx.r10.u32)))
       .Post();
   __imp__rex_InteractionMode_DyeBar(ctx, base);
+}
+
+/// THE DYE BAR'S HUE TINT. ShowDyingBar's own branch (sub_8296C150 / disc sub_8295C940 past its partner
+/// test, `bl sub_82966E10` 0x8296C184 / `bl sub_829574B0` 0x8295C974 then `beq` to 0x8296C1E8 / 0x8295C9D8;
+/// the other branch sends the call to the partner's machine) packs its r, g, b arguments — f1 f2 f3, held
+/// in f29 f28 f31 (`fmr` 0x8296C168..0x8296C174 / 0x8295C958..0x8295C964) — as truncated bytes B G R 0xFF
+/// (`fctidz` 0x8296C214..0x8296C22C, `stw r4,0x19C(r31)` 0x8296C260; disc 0x8295CA04..0x8295CA50, +0x1EC;
+/// base the mode) and arms four ticks (`stw r5,0xFC(r31)` / `0x144`). The mode's dye tick sub_8296D168 /
+/// sub_8295D958 finds `UpperElements.DyeingBar.Group.HueSlider` (the CCharString the static initialiser
+/// builds at 0x8320C77C / 0x831DA130) in the mode's presentation `**(mode+0x14)` (`lwz r30,0(r11)`
+/// 0x8296D1A8 / 0x8295D998) and hands its renderable `*(*(elem+4))` those bytes (`bl sub_82B77D88`
+/// 0x8296D1FC / `bl sub_82B42B68` 0x8295D9EC), which sets its four corner colours to (byte 2, byte 1,
+/// byte 0, byte 3) / 255 = (R, G, B, 1) (0x82B77DD0..0x82B77E4C). A headless element has no renderable
+/// (its handle is a zeroed block, core/headless_presentation.h), so the tick's `beq` 0x8296D1D8 /
+/// 0x8295D9C8 passes the call by. Stated at the branch's first instruction ([[midasm_hook]] 0x8296C1E8 /
+/// 0x8295C9D8: r31 the mode, f29 f28 f31 the colour): `@Ui.Colour(pres, 0, path, r, g, b, 255, via)`.
+void RefiiF3DyeBarTint(PPCRegister& mode, PPCRegister& red, PPCRegister& green, PPCRegister& blue) {
+  rex::system::KernelState* state = rex::system::kernel_state();
+  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
+  const uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+  const uint32_t presentation = base != nullptr ? ModePresentation(base, mode.u32) : 0u;
+  if (presentation == 0u) {
+    return;
+  }
+  // `fctidz` then the low byte, as the pack takes it.
+  const auto byte = [](double value) -> uint32_t {
+    const double whole = std::trunc(std::clamp(value, -2147483648.0, 2147483647.0));
+    return static_cast<uint32_t>(static_cast<int64_t>(whole)) & 0xFFu;
+  };
+  const uint32_t r = byte(red.f64);
+  const uint32_t g = byte(green.f64);
+  const uint32_t b = byte(blue.f64);
+  static const std::string kHueSlider = "UpperElements.DyeingBar.Group.HueSlider";
+  if (!Changed(8u, presentation, 0u, kHueSlider, static_cast<size_t>((r << 16) | (g << 8) | b))) {
+    return;
+  }
+  static std::atomic<bool> said{false};
+  if (!said.exchange(true)) {
+    REXLOG_INFO("[fable3-ui] the dye bar's hue tint stated ({}, {}, {}) on {}", r, g, b, kHueSlider);
+  }
+  Statement("@Ui.Colour")
+      .Add(Text(PresentationKey(presentation)))
+      .Add(Text(Hex(0u)))
+      .Add(Text(kHueSlider))
+      .Add(Number(static_cast<float>(r)))
+      .Add(Number(static_cast<float>(g)))
+      .Add(Number(static_cast<float>(b)))
+      .Add(Number(255.0f))
+      .Add(Text("8296C1E8"))
+      .Post();
 }
 
 /// sub_8296BD10(mode, kind, player).

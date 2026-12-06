@@ -60,6 +60,8 @@ Expressions: `refii_express` list / perform / release.
 
 `refii_combat action=lock`, then `strike` / `flourish` / `block` / `aim` / `cast level=N`; each reply has the
 target's hp before and after and whether this hero hit it last. `refii_combat action=release` lets go of anything held.
+A lock holds LT for `hold` seconds (default 10, at most 60): call `lock` again to keep it. Every hold the channel
+makes lets go by itself, and the moment the person at the machine uses that player's pad or keyboard.
 Fable 2 picks the spell first with `refii_action SpellAssign:<slot>:<spell>`.
 
 ## 7. Menus

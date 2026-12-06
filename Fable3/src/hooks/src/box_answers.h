@@ -63,14 +63,19 @@ inline constexpr char kCreditsAction[] = "credits:";
 bool AnswerEndScreen(PPCContext& ctx, uint8_t* base, const char* action);
 
 /// `map:<p>:<id>` — a world map button action (120 accept, 121 cancel, 123 / 124 the context actions,
-/// 14 pause) handed to the map's own action forwarder for local player p, refused unless p is the
-/// player the map's mode registered. `map-held:<p>:<9|10>:<down|up>` — LB / RB held by that player,
-/// sent to the map's raw forwarder once a guest tick while down (map_input.cpp).
+/// 125 the item toggle, 14 pause) handed to the map's own action forwarder for local player p, refused
+/// unless p is the player the map's mode registered; `map:<p>:<3|122>:<x>:<y>` — that player's left /
+/// right stick as the input map makes it, handed on the input step. `map-held:<p>:<9|10>:<down|up>` —
+/// LB / RB held by that player, sent to the map's raw forwarder once a guest tick while down
+/// (map_input.cpp).
 inline constexpr char kWorldMapAction[] = "map:";
 inline constexpr char kWorldMapHeldAction[] = "map-held:";
 bool AnswerWorldMap(PPCContext& ctx, uint8_t* base, const char* action);
 /// One guest tick of the map's held buttons.
 void PumpWorldMap(PPCContext& ctx, uint8_t* base);
+/// One input step of the map owner's sticks: each off centre, and once at rest after (map_input.cpp,
+/// from rex_Game_InputStep after the game's own pass).
+void PumpWorldMapSticks(PPCContext& ctx, uint8_t* base);
 
 /// Answers a box from a `box:` / `menubox` action. False when it names nothing on screen.
 bool AnswerBoxAction(PPCContext& ctx, uint8_t* base, const char* action);
@@ -236,5 +241,10 @@ void ForgetRealEstateConfirms();
 /// asked for local player p through the interaction manager's own input (real_estate_mode.cpp).
 inline constexpr char kRealEstateAction[] = "realestate:";
 bool AnswerRealEstateRow(PPCContext& ctx, uint8_t* base, const char* action);
+
+/// `splash-start:<pad>` — START released on guest pad 0..3 while the "Press START" splash stands, run
+/// through the Startup state's own input handler as that pad's release (splash_screen.cpp).
+inline constexpr char kSplashStartAction[] = "splash-start:";
+bool AnswerSplashStart(PPCContext& ctx, uint8_t* base, const char* action);
 
 }  // namespace refii::fable3

@@ -93,23 +93,23 @@ public static class Engine_UiSystemBoxes
 				(taken ? string.Empty : ": the guest no longer waits on it"));
 		}
 
-		string body = Body(box);
+		// Asked with its title and text apart: the host box's body is still Body(box) (Engine_UiHostBoxes.Joined).
 		string key = "system-box:" + box.Id.ToString(CultureInfo.InvariantCulture);
 		switch (box.Buttons.Count)
 		{
 			case 0:
-				Engine_UiHostBoxes.Tell(body, _ => Answered(-1));
+				Engine_UiHostBoxes.TellHeaded(box.Title, box.Text, _ => Answered(-1));
 				break;
 			case 1:
-				Engine_UiHostBoxes.Tell(body, _ => Answered(0));
+				Engine_UiHostBoxes.TellHeaded(box.Title, box.Text, _ => Answered(0));
 				break;
 			case 2:
 				_askedKey = key;
-				Engine_UiHostBoxes.Ask(body, Answered, box.Buttons[0], box.Buttons[1], key);
+				Engine_UiHostBoxes.AskHeaded(box.Title, box.Text, Answered, box.Buttons[0], box.Buttons[1], null, key);
 				break;
 			default:
 				_askedKey = key;
-				Engine_UiHostBoxes.Ask(body, Answered, box.Buttons[0], box.Buttons[1], box.Buttons[2], key);
+				Engine_UiHostBoxes.AskHeaded(box.Title, box.Text, Answered, box.Buttons[0], box.Buttons[1], box.Buttons[2], key);
 				break;
 		}
 	}

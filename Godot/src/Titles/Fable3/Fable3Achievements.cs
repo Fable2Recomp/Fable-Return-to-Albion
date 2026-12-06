@@ -14,10 +14,15 @@ using Refii.Ui;
 /// <remarks>
 /// THE TOAST WORKS IN DISPLAY PIXELS and the canvas in 720-high units: the mount under it scales
 /// pixels to units every frame and the toast is handed the window as its canvas, exactly the
-/// arrangement of Fable 2's BuildAchievementToast. Z 9000: over everything else on this canvas.
+/// arrangement of Fable 2's BuildAchievementToast. The toast is alone on this canvas, so its depth
+/// only has to lie inside the canvas camera's range (<see cref="Fable3Canvas.InView"/>): Fable 2's
+/// Z 9000 sits in front of its UI camera at 10000, but behind this one at 100.
 /// </remarks>
 public partial class Fable3Achievements : Fable3Canvas
 {
+	/// <summary>The toast's depth on this canvas; the toast itself spans this and one unit nearer (its text).</summary>
+	public const float ToastDepth = 0f;
+
 	private Engine_AchievementToast _toast = null!;
 	private readonly Engine_UiViewportIdle _idle = new();
 	private Node3D _mount = null!;
@@ -33,7 +38,7 @@ public partial class Fable3Achievements : Fable3Canvas
 		// An invitation is told once, in Fable 3's box (Fable3PlayerPages), not also on the shared toast.
 		Engine_UiNetworkSource.TitleTellsInvites = true;
 		_toast = new Engine_AchievementToast { Name = "AchievementToast", Theme = Theme };
-		_mount = new Node3D { Name = "ToastMount", Position = new Vector3(0f, 0f, 9000f) };
+		_mount = new Node3D { Name = "ToastMount", Position = new Vector3(0f, 0f, ToastDepth) };
 		_mount.AddChild(_toast);
 		Root.AddChild(_mount);
 	}
@@ -65,6 +70,9 @@ public partial class Fable3Achievements : Fable3Canvas
 			}
 		}
 
+		// Held while the loading screen, on its own layer over this canvas, covers it (Fable3LoadingScreen draws while its
+		// stated fade is above 0): a toast that arrives just before a load is seen after it.
+		_toast.Held = Refii.Host.HostBridge.GetLoadingScreen() is { Screen: not 0u } loading && loading.Fade > 0f;
 		NoticeUp = _toast.ShowingNotice;
 		Vector2 window = GetViewportRect().Size;
 		if (window.Y > 0f)

@@ -29,13 +29,15 @@
 extern "C" {
 
 /// Asks the host which of `count` saves (`names`, each name followed by a 0x1F, in the guest's own order
-/// of preference) user `user`'s hero comes from; `listed` is how many saves the profile holds. Returns
-/// the index chosen, REFII_HERO_CHOICE_NEW_HERO, REFII_HERO_CHOICE_CANCEL or REFII_HERO_CHOICE_NO_ANSWER. Blocks
-/// until then.
-std::int32_t RefiiHeroSaveChoiceAsk(std::uint32_t user, const char* names, std::uint32_t count, std::uint32_t listed,
-                                    std::uint32_t present_ms);
+/// of preference) user `user`'s hero comes from; `listed` is how many saves the profile holds; `summaries`
+/// (may be null) each save's summary in the same order, each followed by a 0x1F, "" for none — the words
+/// the title's own save list builds for it, as the title's hooks state them. Returns the index chosen,
+/// REFII_HERO_CHOICE_NEW_HERO, REFII_HERO_CHOICE_CANCEL or REFII_HERO_CHOICE_NO_ANSWER. Blocks until then.
+std::int32_t RefiiHeroSaveChoiceAsk(std::uint32_t user, const char* names, const char* summaries,
+                                    std::uint32_t count, std::uint32_t listed, std::uint32_t present_ms);
 
-/// The question that waits, fields split by 0x1F: id, user, listed, count, then each save's name. Returns
+/// The question that waits, fields split by 0x1F: id, user, listed, count, each save's name, then each
+/// save's summary (as asked; "" for none). Returns
 /// the record's length (without the NUL), 0 when none waits; copies it when `capacity` holds it and the
 /// NUL. A copy taken is the question taken: the asker then waits for the answer however long it takes.
 std::uint32_t RefiiHeroSaveChoiceFront(char* out, std::uint32_t capacity);

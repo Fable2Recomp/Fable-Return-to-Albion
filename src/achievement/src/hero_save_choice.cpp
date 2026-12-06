@@ -19,6 +19,7 @@ struct Question {
   std::uint32_t user = 0;
   std::uint32_t listed = 0;
   std::vector<std::string> saves;
+  std::vector<std::string> summaries;
   bool taken = false;
   bool answered = false;
   std::int32_t choice = REFII_HERO_CHOICE_NO_ANSWER;
@@ -31,6 +32,22 @@ std::uint32_t g_next = 1;
 
 constexpr char kSeparator = '\x1F';
 
+/// The first `count` fields of `fields`, each followed by kSeparator (the last may end the string).
+std::vector<std::string> Split(const char* fields, std::uint32_t count) {
+  std::vector<std::string> out;
+  const char* at = fields;
+  for (std::uint32_t i = 0; i < count && at != nullptr; ++i) {
+    const char* end = std::strchr(at, kSeparator);
+    if (end == nullptr) {
+      out.emplace_back(at);
+      break;
+    }
+    out.emplace_back(at, static_cast<size_t>(end - at));
+    at = end + 1;
+  }
+  return out;
+}
+
 void Withdraw(const std::shared_ptr<Question>& question) {
   for (auto it = g_questions.begin(); it != g_questions.end(); ++it) {
     if (*it == question) {
@@ -42,24 +59,17 @@ void Withdraw(const std::shared_ptr<Question>& question) {
 
 }  // namespace
 
-extern "C" std::int32_t RefiiHeroSaveChoiceAsk(std::uint32_t user, const char* names, std::uint32_t count,
-                                               std::uint32_t listed, std::uint32_t present_ms) {
+extern "C" std::int32_t RefiiHeroSaveChoiceAsk(std::uint32_t user, const char* names, const char* summaries,
+                                               std::uint32_t count, std::uint32_t listed, std::uint32_t present_ms) {
   auto question = std::make_shared<Question>();
   question->user = user;
   question->listed = listed;
-  const char* at = names;
-  for (std::uint32_t i = 0; i < count && at != nullptr; ++i) {
-    const char* end = std::strchr(at, kSeparator);
-    if (end == nullptr) {
-      question->saves.emplace_back(at);
-      break;
-    }
-    question->saves.emplace_back(at, static_cast<size_t>(end - at));
-    at = end + 1;
-  }
+  question->saves = Split(names, count);
   if (question->saves.empty()) {
     return REFII_HERO_CHOICE_NO_ANSWER;
   }
+  question->summaries = summaries != nullptr ? Split(summaries, count) : std::vector<std::string>{};
+  question->summaries.resize(question->saves.size());
 
   std::unique_lock<std::mutex> lock(g_mutex);
   question->id = g_next++;
@@ -90,6 +100,10 @@ extern "C" std::uint32_t RefiiHeroSaveChoiceFront(char* out, std::uint32_t capac
     for (const std::string& save : question.saves) {
       record += kSeparator;
       record += save;
+    }
+    for (const std::string& summary : question.summaries) {
+      record += kSeparator;
+      record += summary;
     }
     if (out != nullptr && capacity > record.size()) {
       question.taken = true;

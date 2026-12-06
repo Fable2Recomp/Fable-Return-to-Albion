@@ -765,8 +765,8 @@ extern "C" void refii_bridge_player_set_owned(uint32_t mask) {
       store.trusted = false;
     }
   }
-  REXLOG_INFO("Refii player state: this machine plays {}{}", (mask & 1u) != 0u ? "player one " : "",
-              (mask & 2u) != 0u ? "player two" : (mask == 0u ? "no player" : ""));
+  static constexpr const char* kPlays[] = {"no player", "player one", "player two", "both players"};
+  REXLOG_INFO("Refii player state: this machine plays {}", kPlays[mask]);
   s.owned = mask;
   g_owned_mirror.store(mask, std::memory_order_release);
 }
@@ -969,6 +969,11 @@ extern "C" int32_t refii_bridge_player_write_saved(int32_t player, const char* s
       std::error_code removed;
       fs::remove(item.path(), removed);
     }
+  }
+  // The other player's store no longer holds this save's values, if it was read from it.
+  Store& other = s.stores[1 - index];
+  if (other.loaded_from == save_name) {
+    other.loaded_from.clear();
   }
   REXLOG_INFO("Refii player state: player {} wrote {} saved value(s) and {} blob(s) into save '{}'", player, count,
               blobs.size(), save_name);

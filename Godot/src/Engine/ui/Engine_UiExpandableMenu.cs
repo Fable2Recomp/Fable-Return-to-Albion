@@ -520,18 +520,27 @@ public sealed class Engine_UiExpandableMenu
 	}
 
 	/// <summary>
-	/// The visible entry <paramref name="name"/> names — by its name, else by its stated label. Of
-	/// several, the one whose event type and full id (`(IdHigh &lt;&lt; 16) | IdLow`) are
-	/// <paramref name="type"/> / <paramref name="id"/>, else the first. Null when none is visible.
+	/// The visible entry <paramref name="name"/> names — by its name, else by its stated label, else
+	/// (case-insensitive) by the label on screen: the stated label, or the tag through
+	/// <paramref name="resolve"/> (verbatim when null). Of several, the one whose event type and full
+	/// id (`(IdHigh &lt;&lt; 16) | IdLow`) are <paramref name="type"/> / <paramref name="id"/>, else
+	/// the first. Null when none is visible.
 	/// </summary>
-	public Item? VisibleNamed(string name, int type, uint id)
+	public Item? VisibleNamed(string name, int type, uint id, System.Func<string, string>? resolve = null)
 	{
-		foreach (bool byLabel in new[] { false, true })
+		for (int pass = 0; pass < 3; ++pass)
 		{
 			Item? first = null;
 			foreach (Item row in Visible)
 			{
-				if (!string.Equals(byLabel ? row.StatedLabel : row.Name, name, System.StringComparison.Ordinal))
+				bool match = pass switch
+				{
+					0 => string.Equals(row.Name, name, System.StringComparison.Ordinal),
+					1 => string.Equals(row.StatedLabel, name, System.StringComparison.Ordinal),
+					_ => string.Equals(row.StatedLabel ?? (resolve?.Invoke(row.TextTag) ?? row.TextTag), name,
+						System.StringComparison.OrdinalIgnoreCase),
+				};
+				if (!match)
 				{
 					continue;
 				}

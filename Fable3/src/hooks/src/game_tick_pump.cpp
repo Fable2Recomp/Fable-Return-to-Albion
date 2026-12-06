@@ -238,6 +238,10 @@ void DrainPostedActions(PPCContext& ctx, uint8_t* base) {
       refii::fable3::AnswerSaveMenuRow(ctx, base, name);
       continue;
     }
+    if (std::strncmp(name, refii::fable3::kSplashStartAction, sizeof(refii::fable3::kSplashStartAction) - 1u) == 0) {
+      refii::fable3::AnswerSplashStart(ctx, base, name);
+      continue;
+    }
     if (std::strncmp(name, refii::fable3::kOptionsRowAction, sizeof(refii::fable3::kOptionsRowAction) - 1u) == 0) {
       refii::fable3::AnswerOptionsRow(ctx, base, name);
       continue;

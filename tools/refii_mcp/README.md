@@ -64,9 +64,10 @@ Lua functions. The research behind each call is in `d3d12heap/research/playctl/`
   releases the hero; `do=status` lists walks still holding one.
 - `refii_target`: `Targeting.GetTarget` (what A acts on); `set` by handle or name with the shipped
   `SetTarget` + `SetForceSoftTargetLock(true)`; `clear`.
-- `refii_combat`: one action through `Refii.press` / `Refii.tap`, holds ended by the game's own state
-  (`Combat.IsChargingFlourishAttack`, `SpellManager.GetCurrentChargingSlotIdx`), always let go; before/after
-  snapshots of the target.
+- `refii_combat`: one action through the channel's `hold` op (a lease on the player's pad) / `Refii.tap`, holds
+  ended by the game's own state (`Combat.IsChargingFlourishAttack`, `SpellManager.GetCurrentChargingSlotIdx`), always
+  let go; before/after snapshots of the target. A lease lapses 3 s after its last renewal (`lock`: after `hold` s,
+  default 10, at most 60) and lets go the moment a person uses that player's own pad or keyboard.
 - `refii_express`: `Refii.expressions` / `perform_expression` / `release_expression`.
 - `refii_prompts`: the channel's `worldicons` op (the stated world-icon table): prompt kind, title, entity, anchor.
 

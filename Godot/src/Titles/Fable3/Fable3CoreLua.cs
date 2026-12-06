@@ -495,6 +495,9 @@ function Refii._wrap_camera()
 		end
 	end
 
+	-- The mouse's camera keeps its heading (Fable3/src/hooks/src/mouse_look.cpp publishes it as
+	-- RefiiMouseLookCamera for its update): CalculateXY gets the focus's whole movement, and the shipped
+	-- TrackAmount term is held off for the call by the flag it tests.
 	if type(SACCamera) == "table" and type(SACCamera.CalculateXY) == "function" and
 			SACCamera.CalculateXY ~= Refii._sac_calculate_xy then
 		local shipped = SACCamera.CalculateXY
@@ -513,6 +516,9 @@ function Refii._wrap_camera()
 		SACCamera.CalculateXY = Refii._sac_calculate_xy
 	end
 
+	-- The mouse's aim turns with the view: Godot's host aim forward (RefiiHostAimX/Y/Z) becomes the aim
+	-- camera's direction, bounded by AngleLimit, its position carried about the collision head; the pivot
+	-- and RefiiHostAimApplied are stated back to mouse_look.cpp.
 	if type(RangedCombatCamera) == "table" and type(RangedCombatCamera.UpdateCurrentDirection) == "function" and
 			RangedCombatCamera.UpdateCurrentDirection ~= Refii._aim_update_current_direction then
 		local shipped = RangedCombatCamera.UpdateCurrentDirection

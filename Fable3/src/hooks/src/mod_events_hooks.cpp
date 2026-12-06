@@ -21,9 +21,12 @@
 
 #include "core/payload_bridge.h"
 #include "core/mod_values.h"
+#include "gui_statements.h"
 #include "interaction_guiworld.h"
+#include "joiner_store.h"
 #include "mod_lua.h"
 #include "mod_seam.h"
+#include "save_writer_player.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 // The per-character achievement seam, in rexruntime (achievement/achievement_runtime.h).
@@ -537,7 +540,8 @@ constexpr int32_t kSaveWritten = 103;
 
 /// Inside SpendExperienceAmounts: its Modify calls are spends of the cost it was handed.
 int g_experience_spend = 0;
-/// Inside player two's package write (it looks player two up, `li r4,2`, then writes the hero package).
+/// Inside player two's package write (it looks player two up, `li r4,2`, then writes the hero package):
+/// the guard keeping player two's hero out of the save player one plays.
 int g_saving_player_two = 0;
 
 /// The GUI manager (`dword_83596F84`): its +0x38 holds the screen word at +4 (SetScreen `stw r28,4(r10)`
@@ -791,24 +795,39 @@ REX_EXTERN(rex_lhSaveManager_WriteSave) {
 namespace {
 
 /// REFII_MOD_HOST_SAVE_KIND (Fable 2's core/refii_mod_events.h): a written package, `player=N,name='X'`;
-/// the host stamps its sidecar (refii_save.json) with the mod set it was written under.
+/// the host stamps its sidecar (refii_save.json) with the mod set it was written under. `,partner=1` when
+/// it is the couch partner's: player two's hero written on the machine that plays both players
+/// (refii_bridge_player_owned() 3). On the 360 that save is the partner profile's content, which player
+/// one's continue never lists (character_binding_hooks.cpp, PLAYER ONE'S CONTINUE); the stamp marks it so.
 constexpr int kHostSaveKind = 1004;
 
 /// After a package write, as Fable 2's player-state hooks do: the player's saved mod values go beside
 /// it (refii_player.txt in the package's folder, the running title's savegame root), the host stamps
-/// it, then save_written is raised.
-void RaiseSaveWritten(uint8_t* base, uint32_t name, bool ok) {
-  const int32_t player = g_saving_player_two > 0 ? 2 : 1;
+/// it, then save_written is raised. `player` is the session player the writer's r5 states
+/// (SessionPlayerOfWrite, save_writer_player.h). An online joiner's values go only into the save they
+/// were read from (joiner_store.h): until the adoption has read them, the save keeps its own.
+void RaiseSaveWritten(uint8_t* base, uint32_t name, int32_t player, bool ok) {
   const std::string package = CharString(base, name);
   if (ok && !package.empty()) {
-    refii_bridge_player_write_saved(player, package.c_str());
+    if (refii::fable3::StoreMayBeWritten(refii_bridge_player_owned(), player,
+                                         refii_bridge_player_loaded_from(player, package.c_str()) != 0)) {
+      refii_bridge_player_write_saved(player, package.c_str());
+    } else {
+      REXLOG_WARN("Refii saves: player {}'s mod values were not read from '{}' (the adoption of this machine's hero "
+                  "reads them); its refii_player.txt is NOT written over",
+                  player, package);
+    }
     std::string fields = "player=" + std::to_string(player) + ",name='";
     for (const char c : package) {
       if (c != '\'' && c != '\\' && c != '\n' && c != ',') {
         fields += c;
       }
     }
-    refii::mods::PostEvent(kHostSaveKind, fields + "'");
+    fields += '\'';
+    if (player == 2 && refii_bridge_player_owned() == 3u) {
+      fields += ",partner=1";
+    }
+    refii::mods::PostEvent(kHostSaveKind, fields);
   }
   if (modlua::Wants(kSaveWritten)) {
     modlua::QueueEvent(kSaveWritten, Fields("player=%d,save='%s',ok=%s", player, package.c_str(), ok ? "true" : "false"));
@@ -818,12 +837,12 @@ void RaiseSaveWritten(uint8_t* base, uint32_t name, bool ok) {
 }  // namespace
 
 // save_written. The full package writer and the hero-only one (r3 manager, r4 CCharString* the
-// package; r3 1 written, 0 failed), after each; inside player two's bracket (sub_822F9108, `li r4,2`)
-// the hero package is player two's.
+// package, r5 the guest player whose hero it saves; r3 1 written, 0 failed), after each.
 REX_EXTERN(rex_lhSaveManager_WritePackage) {
   const uint32_t name = ctx.r4.u32;
+  const int32_t player = refii::fable3::SessionPlayerOfWrite(ctx.r5.u32, refii_bridge_player_owned());
   __imp__rex_lhSaveManager_WritePackage(ctx, base);
-  RaiseSaveWritten(base, name, (ctx.r3.u32 & 0xFFu) != 0u);
+  RaiseSaveWritten(base, name, player, (ctx.r3.u32 & 0xFFu) != 0u);
 }
 
 // Inside player two's bracket the hero package goes to the manager's +4 (sub_822F9108: `addi r29,r3,4`
@@ -832,17 +851,18 @@ REX_EXTERN(rex_lhSaveManager_WritePackage) {
 // sub_822F8940 `sub_82228298((int *)a1, v26)` 0x822F8BCC): r3 = 0, the writer's "not written".
 REX_EXTERN(rex_lhSaveManager_WriteHeroPackage) {
   const uint32_t name = ctx.r4.u32;
+  const int32_t player = refii::fable3::SessionPlayerOfWrite(ctx.r5.u32, refii_bridge_player_owned());
   if (g_saving_player_two > 0) {
     const std::string target = CharString(base, name);
     if (!target.empty() && target == CharString(base, ctx.r3.u32)) {
       REXLOG_WARN("Refii saves: player two's hero NOT written into '{}', the save player one plays", target);
       ctx.r3.u64 = 0u;
-      RaiseSaveWritten(base, name, false);
+      RaiseSaveWritten(base, name, player, false);
       return;
     }
   }
   __imp__rex_lhSaveManager_WriteHeroPackage(ctx, base);
-  RaiseSaveWritten(base, name, (ctx.r3.u32 & 0xFFu) != 0u);
+  RaiseSaveWritten(base, name, player, (ctx.r3.u32 & 0xFFu) != 0u);
 }
 
 REX_EXTERN(rex_lhSaveManager_WritePlayerTwo) {
@@ -1704,6 +1724,8 @@ REX_EXTERN(rex_FrontEnd_PickSave) {
 // +0, the current save's name; LoadFailQuestSave the quest's fail save), a new game, a co-op join. Read-only
 // here — the front end is already gone and skipping the builder would leave the game with no load mode;
 // the one start that can be refused, the boot's, was decided at the pick and is not raised again.
+// It is also where a game starts for Godot: `@Game.Starts`, before the load it pushes (a save's load states
+// its own settings after this, e.g. the join mode through CECPlayer_vf11; a new game states none).
 // It is also player one's adoption point (character_binding_hooks.cpp): the builder loads
 // InitialSaveGameName as the active user (`lwz r5,dword_832DF7BC@l(r11)` 0x8234CDAC / 0x823459B8's twin),
 // an empty one a new game, so that user's hero comes from that save before its Player is set up.
@@ -1715,6 +1737,7 @@ REX_EXTERN(rex_Game_BuildStart) {
     builds = CallSlot(work, base, current, 6u) && (work.r3.u32 & 0xFFu) == 0u;
   }
   if (builds) {
+    refii::fable3::Statement("@Game.Starts").Post();
     const uint32_t user = Word(base, kStartUser);
     if (user < 4u) {
       RefiiAchievementBindUser(user, CharString(base, kInitialSave).c_str());

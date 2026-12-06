@@ -234,6 +234,54 @@ public class Fable3StatedUiTests
 	}
 
 	[TestCase]
+	public void AnExpiredTopBoxMessageLetsTheNextQuestionUp()
+	{
+		Fresh();
+		// The co-op drop notice: channel 0, 5000 ms, no buttons; a question on channel 8 with A.
+		Fable3UiStatements.Take(Call("@TopBox.Post", S("74B90A4C"), N(0f), S("00000000"), S("820A0000"), S("0000D00D"), N(5000f),
+			S("00000000"), S("00000000"), B(false), B(false), B(false), B(false), N(1f)));
+		Fable3UiStatements.Take(Call("@TopBox.Post", S("00000009"), N(8f), S("00000000"), S("820A0000"), S("0000E00E"), N(-1f),
+			S("0000A00A"), S("00000000"), B(true), B(false), B(false), B(false), N(1f)));
+		AssertThat(Fable3UiStatements.TopBox.Current?.Id).IsEqual(0x74B90A4Cu);
+
+		Fable3UiStatements.Take(Call("@TopBox.Expire", S("74B90A4C"), S("0000D00D")));
+		AssertThat(Fable3UiStatements.TopBox.Count).IsEqual(1);
+		AssertThat(Fable3UiStatements.TopBox.Current?.Id).IsEqual(9u);
+		AssertThat(Fable3UiStatements.TopBox.Current?.ShowA).IsTrue();
+	}
+
+	[TestCase]
+	public void AnExpiryRemovesExactlyOneMessage()
+	{
+		Fresh();
+		var queue = new Fable3UiStatements.TopBoxQueue();
+		Fable3UiStatements.TopBoxMessage Message(uint id, int channel, uint tag) =>
+			new(id, channel, 0u, 0u, tag, 5000f, 0u, 0u, false, false, false, false, 0);
+
+		// Two id-0 messages: the same id on two channels, then another tag on the first.
+		queue.Post(Message(0u, 3, 0u));
+		queue.Post(Message(0u, 8, 0u));
+		queue.Post(Message(0u, 3, 0x5u));
+		queue.Expire(0u, 0u);
+		AssertThat(queue.Count).IsEqual(2);
+		AssertThat(queue.Current?.MainTag).IsEqual(0x5u);
+		queue.Expire(0u, 0x5u);
+		AssertThat(queue.Current?.Channel).IsEqual(8);
+	}
+
+	[TestCase]
+	public void AnUnknownExpiryChangesNothing()
+	{
+		Fresh();
+		Fable3UiStatements.Take(Call("@TopBox.Post", S("00000007"), N(8f), S("00000000"), S("820A0000"), S("11223344"), N(4000f),
+			S("00000000"), S("00000000"), B(false), B(false), B(false), B(false), N(0f)));
+		Fable3UiStatements.Take(Call("@TopBox.Expire", S("00000008"), S("11223344")));
+		Fable3UiStatements.Take(Call("@TopBox.Expire", S("00000007"), S("99999999")));
+		AssertThat(Fable3UiStatements.TopBox.Count).IsEqual(1);
+		AssertThat(Fable3UiStatements.TopBox.Current?.Id).IsEqual(7u);
+	}
+
+	[TestCase]
 	public void AnInteractionButtonLandsOnItsElements()
 	{
 		Fresh();

@@ -151,7 +151,8 @@ public class TitleLiftPinTests
 			AssertThat(Fable2HudLayout.Instance.OwnerOf(piece)).OverrideFailureMessage(id).IsEqual(Engine_UiSeats.Seat.Whole);
 			AssertThat(Fable2HudLayout.Instance.PlayerTwoSourceId(id)).OverrideFailureMessage(id).IsNull();
 			AssertThat(Fable2HudLayout.Instance.PlayerOneIdOf(id)).OverrideFailureMessage(id).IsNull();
-			bool paired = Array.Exists(Refii.Titles.Fable3.Fable3HudLayout.Pairs, pair => pair.One == id || pair.Two == id);
+			bool paired = Array.Exists(Refii.Titles.Fable3.Fable3HudLayout.Pairs, pair => pair.One == id || pair.Two == id) ||
+				Array.Exists(Refii.Titles.Fable3.Fable3HudLayout.Own, pair => pair.One == id || pair.Two == id);
 			if (!paired)
 			{
 				AssertThat(Fable3Hud.OwnerOf(piece)).OverrideFailureMessage(id).IsEqual(Engine_UiSeats.Seat.Whole);

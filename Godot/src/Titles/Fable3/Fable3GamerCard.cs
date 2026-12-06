@@ -32,9 +32,19 @@ public partial class Fable3GamerCard : Fable3HostSurface
 	private bool _primed;
 	private readonly int[] _pads = { 0, Fable3ActingPlayer.PadOfTwo };
 
+	/// <summary>The host asked from the card and the "request sent" notice told for it, taken down when the ask is answered.</summary>
+	private string _askedPeer = string.Empty;
+	private string _askedSaid = string.Empty;
+
 	protected override string LogTag => "fable3-gamer-card";
 
 	protected override IReadOnlyList<int> Pads => _pads;
+
+	public override void _Process(double delta)
+	{
+		WithdrawAnsweredAsk();
+		base._Process(delta);
+	}
 
 	protected override Fable3ScreenPage? Page()
 	{
@@ -66,7 +76,7 @@ public partial class Fable3GamerCard : Fable3HostSurface
 			bool join = offer == Refii.Ui.Engine_UiCardOffer.Offer.Join;
 			rows.Add(new Fable3ScreenPage.Row(join ? JoinRow : InviteRow,
 				join ? GameWord("TEXT_GUI_ORB_JOIN_GAME", "REFII_F3_CARD_JOIN_GAME") : Engine_OwnWords.Say("REFII_F3_CARD_INVITE_TO_GAME"),
-				false, join ? GameWord("GUI_JOIN_DESTRUCTIVE_ACTION_QUERY", "REFII_F3_CARD_JOIN_WARNING") : string.Empty));
+				false, join ? Refii.Ui.Engine_UiNetworkSource.Detail("game:" + card.PeerId) : string.Empty));
 		}
 
 		if (card.Known && Engine_Achievements.DefinitionsLoaded && Engine_Achievements.PeerView(card.PeerId) is { } view)
@@ -137,9 +147,16 @@ public partial class Fable3GamerCard : Fable3HostSurface
 			}
 
 			_card = null;
-			Refii.Ui.Engine_UiHostBoxes.Tell(Engine_OwnWords.Say(
+			string said = Engine_OwnWords.Say(
 				join ? sent ? "REFII_MP_ASK_WAITING" : "REFII_MP_ASK_NOT_SENT"
-				: sent ? "REFII_F3_CARD_INVITED" : "REFII_F3_CARD_NOT_INVITED", card.Name));
+				: sent ? "REFII_F3_CARD_INVITED" : "REFII_F3_CARD_NOT_INVITED", card.Name);
+			if (join && sent)
+			{
+				_askedPeer = card.PeerId;
+				_askedSaid = Refii.Ui.Engine_UiHostBoxes.Joined(card.Name, said);
+			}
+
+			Refii.Ui.Engine_UiHostBoxes.TellHeaded(card.Name, said, null);
 			return;
 		}
 
@@ -150,6 +167,22 @@ public partial class Fable3GamerCard : Fable3HostSurface
 
 		_card = null;
 		Fable3AchievementsPage.OpenPeer(view, card.Name);
+	}
+
+	/// <summary>The "request sent, waiting" notice leaves once the host has answered (the join or the declined toast follows).</summary>
+	private void WithdrawAnsweredAsk()
+	{
+		if (_askedSaid.Length == 0 || Refii.Ui.Engine_UiJoinAsks.IsWaiting(_askedPeer, Time.GetTicksMsec()))
+		{
+			return;
+		}
+
+		if (Refii.Ui.Engine_UiHostBoxes.Notice == _askedSaid)
+		{
+			Refii.Ui.Engine_UiHostBoxes.Dismiss();
+		}
+
+		_askedSaid = string.Empty;
 	}
 
 	protected override void Back()

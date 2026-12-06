@@ -31,6 +31,16 @@ public sealed partial class Engine_UiScreenFade : Node
 	/// </summary>
 	public bool UnderUi { get; set; }
 
+	/// <summary>
+	/// Whether the fade stands under the UI (<see cref="UnderUi"/>): while a box the guest drew after its
+	/// fade is up (<paramref name="guestBox"/>, its own display box), or a console surface the title draws
+	/// over its UI (<paramref name="consoleSurface"/>). Both titles submit the fade before the GUI: Fable 2
+	/// `sub_82278DD0` (above), Fable 3 GameLoop_HighFrequencyUpdate (the fader `sub_82181920` at TU3
+	/// 0x82255D88 / disc `sub_82181B30` at 0x82256B58, then the GUI's virtuals at TU3 0x82255E14 / 0x82255E30,
+	/// disc 0x82256BE4 / 0x82256C00).
+	/// </summary>
+	public static bool StandsUnderUi(bool guestBox, bool consoleSurface) => guestBox || consoleSurface;
+
 	private CanvasLayer? _layer;
 	private ColorRect? _rect;
 

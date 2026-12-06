@@ -326,6 +326,27 @@ public static class ModInput
 	}
 
 	/// <summary>
+	/// A person used <paramref name="player"/>'s own devices this frame (the keyboard, the touch controls, a
+	/// joypad the debug channel is not driving): the debug channel's leases on that player's pad let go
+	/// (<see cref="ModInputPresses.ReleaseLeases"/>), so a scripted hold never outlasts the person taking over.
+	/// A mod's holds stand.
+	/// </summary>
+	public static void PersonInput(int player)
+	{
+		if (!ModInputPresses.Any)
+		{
+			return;
+		}
+
+		player = PadPlayer(player);
+		List<string> released = ModInputPresses.ReleaseLeases(player);
+		if (released.Count != 0)
+		{
+			GD.Print($"[input] player {player}'s own pad was used: the debug channel's holds let go ({string.Join(", ", released)})");
+		}
+	}
+
+	/// <summary>
 	/// Keeps a pad state's split of physical and other buttons in step with <see cref="Withhold"/>
 	/// and <see cref="Press"/>, given its buttons before each: a withheld bit leaves both, and a
 	/// pressed one joins the other buttons. Where the transport publishes that split (Android's

@@ -26,6 +26,10 @@ set(REFIII_HOOK_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/view_feed.cpp
     # The camera component's setters, activation, easing step and push, stated in the guest's order.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/camera_statements.cpp
+    # A scene's camera on a hero (Player.SetOverrideCameraMode), stated for the couch screen.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/camera_override_stated.cpp
+    # Which guest pad each local player plays on (the Player constructor), stated for the input layer.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/player_pads_stated.cpp
     # The UI cut's seam: the `GUI.*` natives the game VM calls, with their arguments, for the host.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/gui_natives.cpp
     # The Gameface elements the guest writes (resolver + state/opacity/text setters), stated by path.
@@ -66,6 +70,8 @@ set(REFIII_HOOK_SOURCES
     # The shop's and the pawn shop's field stores, stated at the store instructions.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/commerce_stated_stores.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/save_menu_row.cpp
+    # The save limit, ten: the guest's five compares against its compiled 5, answered against ten.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/save_limit_hooks.cpp
     # The session boxes (join / visibility, friends channel, co-op partners) and the family boxes
     # (bed, divorce, treasury, marriage proposal, food query): their pad Godot's, their answers the
     # boxes' own handlers; the divorce runs on its own confirmation's answer alone.
@@ -134,6 +140,9 @@ set(REFIII_HOOK_SOURCES
     # and the host's mod lanes (commands, input, tick, the Lua masks) on the VM's own thread.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mod_lua_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mod_lua.h
+    # A partner's mod store and the save writer's player, shared by the mod hooks.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/joiner_store.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/save_writer_player.h
     # The gameplay seams mods hear: deaths, health, gold, renown, guild seals, abilities, the treasury,
     # quests, fast travel, the kingdom's decisions and the level edges, raised from the next tick.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mod_events_hooks.cpp

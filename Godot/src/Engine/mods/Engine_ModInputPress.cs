@@ -20,6 +20,9 @@ namespace Refii.Mods;
 /// (<c>game+0xFC</c>, <see cref="Refii.Host.HostBridge.SimClock"/>) from the frame it is first
 /// published; with no world up the ticks count published frames, and a tap whose guest stops
 /// ticking (a pause) is let go after <see cref="TapCeilingMs"/>. A trigger tap is a full pull.</para>
+/// <para>A LEASE is a hold made through the debug channel's <c>hold</c> op (the MCP): down until
+/// <see cref="Lease"/>'s deadline unless leased again, and let go at once when a person uses that player's
+/// own devices (<see cref="ReleaseLeases"/>). A mod's hold has no deadline and no person lets it go.</para>
 /// <para>Per player, 1 or 2: a press is one player's pad. Cleared with the claims — the mods' Lua
 /// reloading, the game going down, the mod set reloading. Pure: no Godot runtime, the tick and
 /// the clock are the caller's, so the rules are held by tests.</para>
@@ -31,6 +34,14 @@ public static class ModInputPresses
 
 	/// <summary>A tap is let go after this long whatever the guest's tick says.</summary>
 	public const ulong TapCeilingMs = 10_000;
+
+	/// <summary>The longest lease one <see cref="Lease"/> grants; a longer hold leases again before it runs out.</summary>
+	public const ulong MaxLeaseMs = 60_000;
+
+	/// <summary>XInput's own rest thresholds: a trigger past 30, a left stick past 7849, a right past 8689.</summary>
+	public const uint TriggerThreshold = 30;
+	public const int LeftStickRest = 7849;
+	public const int RightStickRest = 8689;
 
 	/// <summary>Where a name lands on the pad: an XInput bit, or a trigger (1 LT, 2 RT).</summary>
 	public readonly record struct Target(uint Bit, int Trigger);
@@ -46,8 +57,10 @@ public static class ModInputPresses
 		public ulong StartMs;
 	}
 
-	/// <summary>Holds by (player, canonical name): the bit or trigger and its pull.</summary>
-	private static readonly Dictionary<(int Player, string Name), (Target Target, uint Pull)> _holds = new();
+	/// <summary>Holds by (player, canonical name): the bit or trigger, its pull, and a lease's deadline (0: held until released).</summary>
+	private static readonly Dictionary<(int Player, string Name), (Target Target, uint Pull, ulong Until)> _holds = new();
+
+	private static readonly List<(int Player, string Name)> _ending = new();
 
 	private static readonly List<(int Player, TapState Tap)> _taps = new();
 
@@ -84,7 +97,17 @@ public static class ModInputPresses
 	/// <paramref name="held"/> 0 releases; a button is down for any other value, a trigger pulled
 	/// by it (1 a full pull). False for an unknown name or player.
 	/// </summary>
-	public static bool Press(int player, string? name, long held)
+	public static bool Press(int player, string? name, long held) => Hold(player, name, held, 0ul);
+
+	/// <summary>
+	/// <see cref="Press"/> with a deadline: held until <paramref name="nowMs"/> + <paramref name="ms"/>
+	/// (1 .. <see cref="MaxLeaseMs"/>) on the clock <see cref="Apply"/> is given, or until a person uses the
+	/// player's devices. Leasing a held name again moves its deadline. <paramref name="held"/> 0 releases.
+	/// </summary>
+	public static bool Lease(int player, string? name, long held, ulong nowMs, ulong ms) =>
+		Hold(player, name, held, nowMs + Math.Clamp(ms, 1ul, MaxLeaseMs));
+
+	private static bool Hold(int player, string? name, long held, ulong until)
 	{
 		if (player is not (1 or 2) || !TryTarget(name, out Target target))
 		{
@@ -99,9 +122,43 @@ public static class ModInputPresses
 		}
 
 		uint pull = target.Trigger == 0 || held == 1 ? 255u : (uint)Math.Min(held, 255);
-		_holds[key] = (target, pull);
+		_holds[key] = (target, pull, until);
 		return true;
 	}
+
+	/// <summary>
+	/// Lets go of <paramref name="player"/>'s leases (a person used that player's devices); a mod's holds
+	/// stand. The names let go, canonical; empty when there were none.
+	/// </summary>
+	public static List<string> ReleaseLeases(int player)
+	{
+		var released = new List<string>();
+		foreach (((int p, string name), (Target _, uint _, ulong until)) in _holds)
+		{
+			if (p == player && until != 0)
+			{
+				released.Add(name);
+			}
+		}
+
+		foreach (string name in released)
+		{
+			_holds.Remove((player, name));
+		}
+
+		released.Sort(StringComparer.Ordinal);
+		return released;
+	}
+
+	/// <summary>
+	/// Whether a pad sample is a person's input: a button down, a trigger past
+	/// <see cref="TriggerThreshold"/>, or a stick past its rest (<see cref="LeftStickRest"/>,
+	/// <see cref="RightStickRest"/>, either axis).
+	/// </summary>
+	public static bool Active(uint buttons, uint leftTrigger, uint rightTrigger, int leftX, int leftY, int rightX, int rightY) =>
+		buttons != 0 || leftTrigger > TriggerThreshold || rightTrigger > TriggerThreshold ||
+		Math.Abs(leftX) > LeftStickRest || Math.Abs(leftY) > LeftStickRest ||
+		Math.Abs(rightX) > RightStickRest || Math.Abs(rightY) > RightStickRest;
 
 	/// <summary>Presses <paramref name="name"/> for at least <paramref name="ticks"/> guest ticks (1 .. <see cref="MaxTapTicks"/>).</summary>
 	public static bool Tap(int player, string? name, long ticks)
@@ -118,17 +175,32 @@ public static class ModInputPresses
 	/// <summary>
 	/// ORs <paramref name="player"/>'s presses into one pad state. <paramref name="tick"/> is the
 	/// guest's game tick when <paramref name="tickKnown"/>; <paramref name="nowMs"/> a monotonic
-	/// clock for the tap ceiling. Called once per published frame per pad; a tap ends here.
+	/// clock for the tap ceiling and the leases. Called once per published frame per pad; a tap and a
+	/// lease past its deadline end here.
 	/// </summary>
 	public static void Apply(int player, ref uint buttons, ref uint leftTrigger, ref uint rightTrigger,
 		uint tick, bool tickKnown, ulong nowMs)
 	{
-		foreach (((int p, string _), (Target target, uint pull)) in _holds)
+		_ending.Clear();
+		foreach (((int p, string name), (Target target, uint pull, ulong until)) in _holds)
 		{
-			if (p == player)
+			if (p != player)
 			{
-				Merge(target, pull, ref buttons, ref leftTrigger, ref rightTrigger);
+				continue;
 			}
+
+			if (until != 0 && nowMs >= until)
+			{
+				_ending.Add((p, name));
+				continue;
+			}
+
+			Merge(target, pull, ref buttons, ref leftTrigger, ref rightTrigger);
+		}
+
+		foreach ((int Player, string Name) key in _ending)
+		{
+			_holds.Remove(key);
 		}
 
 		for (int i = _taps.Count - 1; i >= 0; i--)

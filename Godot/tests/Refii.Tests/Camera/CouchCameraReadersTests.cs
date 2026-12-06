@@ -46,12 +46,12 @@ public class CouchCameraReadersTests
 		foreach ((string build, string[] functions, (string At, string To) here, (string At, string To)[] two) in new[]
 		{
 			("Fable3TU3",
-				new[] { "0x82934470", "0x82221610", "0x82560180", "0x8275ACF8", "0x8275AFA8" },
+				new[] { "0x82934470", "0x82221610", "0x82560180", "0x8275ACF8", "0x8275AFA8", "0x82433938", "0x82433990" },
 				("0x8256021C", "0x82560220"),
 				new[] { ("0x821F19E0", "0x821F19EC"), ("0x821FE1C4", "0x821FE1D4"), ("0x82194038", "0x8219403C"),
 					("0x822093C0", "0x822093C4"), ("0x8223395C", "0x82233960") }),
 			("Fable3",
-				new[] { "0x828DB6B8", "0x82222728", "0x8252FC70", "0x82726978", "0x82726C28" },
+				new[] { "0x828DB6B8", "0x82222728", "0x8252FC70", "0x82726978", "0x82726C28", "0x824158A8", "0x82415900" },
 				("0x8252FD0C", "0x8252FD10"),
 				new[] { ("0x821F23B0", "0x821F23BC"), ("0x821FE9D4", "0x821FE9E4"), ("0x82193D70", "0x82193D74"),
 					("0x82209DE0", "0x82209DE4"), ("0x82234BA4", "0x82234BA8"), ("0x821D6FA4", "0x821D6FA8") }),
@@ -62,6 +62,7 @@ public class CouchCameraReadersTests
 			{
 				"rex_CInputProcessStickJabDetection_ProcessInput", "rex_Camera_CachedBlock", "rex_Camera_OtherScreenBlock",
 				"rex_Kaim_CEntityInfoFilterF2Visibility_Filter", "rex_Kaim_CEntityInfoFilterF2Sight_Filter",
+				"rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer", "rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer",
 			};
 			for (int i = 0; i < names.Length; i++)
 			{
@@ -100,6 +101,9 @@ public class CouchCameraReadersTests
 			"const bool partner = coopcam::SplitInEffect(base) && coopcam::IsPartnerHero(base, entity);",
 			"if (ctx.r3.u32 == 0u || coopcam::PartnerDepth() > 0u || !coopcam::SplitInEffect(base)) {\n    return;\n  }",
 			"if (again.r3.u32 == 0u) {\n    ctx.r3.u64 = 0u;",
+			"const bool partner = coopcam::SplitInEffect(base) && coopcam::IsPartnerHero(base, entity);\n  if (partner) {\n    Once(g_said_associated,",
+			"const coopcam::PartnerScope scope(AssociatedWithPartner(base, ctx.r4.u32));\n  __imp__rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer(ctx, base);",
+			"const coopcam::PartnerScope scope(AssociatedWithPartner(base, ctx.r4.u32));\n  __imp__rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer(ctx, base);",
 		})
 		{
 			AssertThat(readers.Contains(line, StringComparison.Ordinal)).OverrideFailureMessage(line).IsTrue();

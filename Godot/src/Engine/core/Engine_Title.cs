@@ -161,8 +161,10 @@ public sealed class Engine_Title
 	/// by the front end's enter (0x82378D38 <c>li r10, 6</c>, 0x82378D3C <c>stw r10, dword_83319620</c>)
 	/// and compared by the New Game guard (0x826E0148) and the save create (0x82445104..0x8244510C:
 	/// <c>sub_824431E8</c>'s count <c>bge</c> the limit); our post-hook on that enter stores 10, a rule
-	/// change the user asked for (frontend_stated.cpp). Fable 3: 5, the save create's own constant
-	/// (0x822F4D50 <c>bl sub_822F2370</c>, 0x822F4D54 <c>cmpwi r3, 5</c>, 0x822F4D58 <c>bge</c> refuses).
+	/// change the user asked for (frontend_stated.cpp). Fable 3: 10 — the game ships 5, a compiled
+	/// constant at five compares per build (the create TU3 0x822F85FC / disc 0x822F4D54 <c>cmpwi r3, 5</c>,
+	/// the front end's continue, the splash, the Options' New Game and its Show); each is answered
+	/// against ten by RefiiF3SaveLimitReached (save_limit_hooks.cpp), the same rule change.
 	/// </summary>
 	public int SaveSlots { get; private init; } = 6;
 
@@ -239,7 +241,7 @@ public sealed class Engine_Title
 	{
 		UiText = Refii.Ui.Engine_UiTextContract.Fable3,
 		OwnWords = Refii.Text.Engine_OwnWords.Fable3,
-		SaveSlots = 5,
+		SaveSlots = 10,
 		TitleUpdateDataFiles = new[] { "package_collection_info.xmb", "tu1.bnk", "tu1.bnk.dat" },
 	};
 

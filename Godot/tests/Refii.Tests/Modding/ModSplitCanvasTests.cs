@@ -72,7 +72,7 @@ public class ModSplitCanvasTests
         AssertThat(input.Contains("public static int PadPlayer(int player) => player == 1 && Refii.Core.Engine_TitleGame.Active.OnlineClient ? 2 : player;", StringComparison.Ordinal)).IsTrue();
         AssertThat(input.Contains("Post(action, local, keys || pad1 || screen || _fired.Remove((action.Name, local)));", StringComparison.Ordinal)).IsTrue();
         AssertThat(input.Contains("int joypad1 = devices || Refii.Game.GameDebugJoypad.Scripted(seat0) ? seat0 : -1;", StringComparison.Ordinal)).IsTrue();
-        AssertThat(input.Split("player = PadPlayer(player);").Length - 1).IsEqual(2);
+        AssertThat(input.Split("player = PadPlayer(player);").Length - 1).IsEqual(3);
         string sticks = File.ReadAllText(Path.Combine(root, "Godot", "src", "Engine", "mods", "Engine_ModInputSticks.cs"));
         AssertThat(sticks.Contains("player = ModInput.PadPlayer(player);", StringComparison.Ordinal)).IsTrue();
 

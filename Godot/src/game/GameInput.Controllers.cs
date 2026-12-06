@@ -60,26 +60,27 @@ public partial class GameInput
 	private static int PlayerOfJoypad(int joypad)
 	{
 		int pad = System.Array.IndexOf(_padDevice, joypad);
-		return pad > 0 && Engine_TitleGame.Active.Input.ModPlayer(pad) == 2 ? 2 : 1;
+		return pad >= 0 && Engine_TitleGame.Active.Input.ModPlayer(pad) == 2 ? 2 : 1;
 	}
 
-	/// <summary>The guest pad <paramref name="player"/> plays on: pad 0 for player one, the title's for player two, −1 for none.</summary>
+	/// <summary>
+	/// The guest pad <paramref name="player"/> plays on, the first the title gives that player (<c>ModPlayer</c>):
+	/// pad 0 for player one when the title gives player one none, −1 for a player two with none.
+	/// </summary>
 	public static int PadOfPlayer(int player)
 	{
-		if (player != 2)
+		if (player is 1 or 2)
 		{
-			return 0;
-		}
-
-		for (int pad = 1; pad < MaxControllers; ++pad)
-		{
-			if (Engine_TitleGame.Active.Input.ModPlayer(pad) == 2)
+			for (int pad = 0; pad < MaxControllers; ++pad)
 			{
-				return pad;
+				if (Engine_TitleGame.Active.Input.ModPlayer(pad) == player)
+				{
+					return pad;
+				}
 			}
 		}
 
-		return -1;
+		return player == 2 ? -1 : 0;
 	}
 
 	/// <summary>

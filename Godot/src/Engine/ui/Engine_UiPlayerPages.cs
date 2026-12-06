@@ -41,10 +41,12 @@ public static class Engine_UiPlayerPages
 
 	/// <summary>
 	/// The rows of <paramref name="page"/>. The invite picker and the party: the friends (an offline one
-	/// ghosted, as the book has it). The sessions: the invitations first (an accept), then the games — friends
-	/// who host and what the last search found — then every other friend online. A on a game or a friend ASKS
-	/// to join (<see cref="NetBridge.Act.AskToJoin"/>: the host's player answers), never a direct join. A page with nothing to list keeps the book's
-	/// placeholder, so it never opens on no row.
+	/// ghosted, as the book has it). The sessions: the invitations first (an accept), then the book's games list
+	/// (<see cref="Engine_UiNetworkSource.Games"/>: friends whose presence states a session of this title, and what
+	/// the last search found) and nothing else — a friend who states no session, or whose presence never reaches
+	/// us (one who has not added us back), has no game to join. A on a game ASKS to join
+	/// (<see cref="NetBridge.Act.AskToJoin"/>: the host's player answers), never a direct join. A page with
+	/// nothing to list keeps the book's placeholder, so it never opens on no row.
 	/// </summary>
 	public static List<Engine_UiMenuSources.Row> Rows(NetBridge.PlayerPageKind page,
 		IReadOnlyList<Engine_UiMenuSources.Row> friends, IReadOnlyList<Engine_UiMenuSources.Row> invites,
@@ -65,15 +67,6 @@ public static class Engine_UiPlayerPages
 		var listed = new HashSet<string>(System.StringComparer.Ordinal);
 		Take(rows, invites, listed);
 		Take(rows, games, listed);
-		foreach (Engine_UiMenuSources.Row friend in friends)
-		{
-			string peer = PeerOf(friend.Name);
-			if (peer.Length != 0 && !friend.Ghosted && !IsBookOnly(friend.Name) && listed.Add(peer))
-			{
-				rows.Add(friend);
-			}
-		}
-
 		return Placeheld(rows, games);
 	}
 
@@ -109,8 +102,15 @@ public static class Engine_UiPlayerPages
 				: null;
 	}
 
-	/// <summary>Whether <paramref name="act"/> takes this game to another's: the title then leaves its own world.</summary>
-	public static bool Joins(NetBridge.Act? act) => act is NetBridge.Act.AskToJoin or NetBridge.Act.AcceptInvite;
+	/// <summary>
+	/// The book row whose description says what <paramref name="act"/> on <paramref name="rowName"/> does: an
+	/// invite is the book's "Invite to my game" row for that friend (its own row asks to join); every other row
+	/// is its own.
+	/// </summary>
+	public static string DescribedBy(NetBridge.Act? act, string rowName) =>
+		act == NetBridge.Act.Invite && rowName.StartsWith(FriendRow, System.StringComparison.Ordinal)
+			? InviteFriendRow + PeerOf(rowName)
+			: rowName;
 
 	private static bool IsBookOnly(string rowName) =>
 		rowName.StartsWith(InviteFriendRow, System.StringComparison.Ordinal);

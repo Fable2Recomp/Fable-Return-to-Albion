@@ -33,11 +33,26 @@ public static class Engine_UiJoinRequests
 
 	private static JoinMode? _mode;
 
-	/// <summary>The player's join option, kept for them across runs.</summary>
+	/// <summary>
+	/// The join option the running title's own game stated (its own setting, kept in its own save), or
+	/// null when the title states none. While set it IS <see cref="Mode"/>; it is never written to
+	/// the file, which keeps the option of the titles that state none.
+	/// </summary>
+	public static JoinMode? StatedMode { get; set; }
+
+	/// <summary>
+	/// The player's join option: the title's stated one when it states one, else the one kept for them
+	/// across runs. Setting it keeps it in the file; a stated mode still wins while one is stated.
+	/// </summary>
 	public static JoinMode Mode
 	{
 		get
 		{
+			if (StatedMode is { } stated)
+			{
+				return stated;
+			}
+
 			if (_mode is null)
 			{
 				var file = new Godot.ConfigFile();

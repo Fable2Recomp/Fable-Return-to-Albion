@@ -67,6 +67,10 @@
 0x826770C8 = { name = "rex_Camera_SetRepulsion" }
 0x821A3310 = { name = "rex_Camera_Ease" }
 0x8228B560 = { name = "rex_Camera_Repulsion" }
+# A scene's camera on a hero, stated for the couch screen (camera_override_stated.cpp).
+0x82411C98 = { name = "rex_Player_SetOverrideCameraMode" }
+# The Player constructor (this, player, pad): each local player's pad, stated (player_pads_stated.cpp).
+0x8243B418 = { name = "rex_Player_Ctor" }
 0x82250178 = { name = "rex_CameraManager_Block" }
 0x82253440 = { name = "rex_CameraManager_Push" }
 0x8253C410 = { name = "rex_CameraManager_Snap" }
@@ -242,6 +246,10 @@
 0x8252FC70 = { name = "rex_Camera_OtherScreenBlock" }
 0x82726978 = { name = "rex_Kaim_CEntityInfoFilterF2Visibility_Filter" }
 0x82726C28 = { name = "rex_Kaim_CEntityInfoFilterF2Sight_Filter" }
+# The camera associated with a player (r3 the out vector, r4 the player's component 37):
+# player two's camera for player two's component while split (coop_camera_readers.cpp).
+0x824158A8 = { name = "rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer" }
+0x82415900 = { name = "rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer" }
 # The particle system's level of detail answers either couch player's camera while split
 # (Fable3/src/hooks/src/coop_particle_view.cpp): the particle thread's frame (message, flag, view ids) and
 # one system's level of detail (holder, view).
@@ -830,6 +838,9 @@
 0x824B5EE0 = { name = "rex_TopBox_Post" }
 0x824B5680 = { name = "rex_TopBox_RemoveFromChannel" }
 0x824B68D0 = { name = "rex_TopBox_Clear" }
+# A timed message's end: the record's free, whose one caller is the TopBox countdown (sub_82273E68)
+# when a lifetime runs out (record).
+0x824B5410 = { name = "rex_TopBox_ExpireRecord" }
 0x824B70E0 = { name = "rex_TopBox_Answer" }
 # The TopBox's pad input (M, ev*, player) and its press answer, which acts for Godot's presses
 # alone (Fable3/src/hooks/src/topbox_answer.cpp).
@@ -980,6 +991,9 @@
 0x82B3F980 = { name = "rex_CreditsRoll_Init" }
 0x82B3FD70 = { name = "rex_CreditsScreen_Update" }
 0x82B40108 = { name = "rex_GuiScreen_Update" }
+# The join mode's setter (CECPlayer comp37, mode 0..2), wrapped: the guest's body, then
+# `@Net.JoinMode(mode)` (session_boxes.cpp).
+0x82413D78 = { name = "rex_JoinMode_Set" }
 # The session boxes (session_boxes.cpp): the join / visibility options' and the friends channel's
 # Show and Update (box), replaced — their setting stated, no presentation made; the in-live-game
 # test the friends channel's Show calls (TU3) and the bed's cancel calls; the partners' window
@@ -1043,6 +1057,14 @@
 0x82300968 = { name = "rex_LoadingScreen_Destroy" }
 0x823030B0 = { name = "rex_LoadingScreen_ChooseArt" }
 0x823020D0 = { name = "rex_LoadingScreen_Close" }
+# The loading screen's text releasers (the same file), (ls) each: they empty the text groups
+# ls+0x108, +0x118 (the tip), +0x128 and +0x138 its text builder states lines into, and the
+# spinner's quad vector ls+0xF8.
+0x82304058 = { name = "rex_LoadingScreen_ReleaseText108" }
+0x82303AF8 = { name = "rex_LoadingScreen_ReleaseTip" }
+0x82303B78 = { name = "rex_LoadingScreen_ReleaseText128" }
+0x82303BF8 = { name = "rex_LoadingScreen_ReleaseText138" }
+0x82303FD8 = { name = "rex_LoadingScreen_ReleaseSpinner" }
 # Character appearance (Fable3/src/hooks/src/appearance_hooks.cpp): CECGraphicAppearanceMorph's
 # draw virtual (this = comp20+12, the entity at this-8), its part rebuild (comp20), the morph
 # descriptor's constructor (desc, flags, {model hash, weight} list, ...) and the serialisers of the
@@ -1638,6 +1660,48 @@ address = 0x8276BA98
 registers = ["r31"]
 jump_address_on_true = 0x8276BAA4
 
+# THE SAVE LIMIT, TEN (Fable3/src/hooks/src/save_limit_hooks.cpp): each of the guest's five compares of
+# the save count against its compiled 5, answered against ten; true takes the compare's at-limit branch.
+# create sub_822F4D00
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x822F4D54
+registers = ["r3"]
+jump_address_on_true = 0x822F4E90
+jump_address_on_false = 0x822F4D5C
+
+# front end continue sub_82312520
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x823128D8
+registers = ["r3"]
+jump_address_on_true = 0x823128E0
+jump_address_on_false = 0x823128F4
+
+# splash accept sub_82313128
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x823133F8
+registers = ["r3"]
+jump_address_on_true = 0x82313400
+jump_address_on_false = 0x823132DC
+
+# Options A arm sub_825CB588, New Game
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x825CB89C
+registers = ["r11"]
+jump_address_on_true = 0x825CB8A4
+jump_address_on_false = 0x825CB8B8
+
+# Options Show sub_825C98D8, New Game dimmed
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x825C9C60
+registers = ["r11"]
+jump_address_on_true = 0x825C9C68
+jump_address_on_false = 0x825C9C78
+
 [[midasm_hook]]
 name = "RefiiF3QuestRowTexts"
 address = 0x82974108
@@ -2034,6 +2098,13 @@ registers = ["r4"]
 name = "RefiiF3WorldMapBoxGate"
 address = 0x824CDDA4
 registers = ["r3"]
+
+# The dye bar's hue tint: ShowDyingBar's own branch, its mode (r31) and its r, g, b (f29, f28, f31)
+# (Fable3/src/hooks/src/ui_stated_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3DyeBarTint"
+address = 0x8295C9D8
+registers = ["r31", "f29", "f28", "f31"]
 
 # The look-at alert's slide as its writer chose it (r29 at 0x82B14D30, the record in r27) and the
 # HUD tick's hide (0x8226A730) (Fable3/src/hooks/src/headless_commit_hooks.cpp).

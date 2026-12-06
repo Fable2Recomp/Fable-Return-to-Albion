@@ -33,6 +33,17 @@ public class CouchHudSeatsTests
 			AssertThat(rules.SharedOnSplit(Piece(one))).IsFalse();
 		}
 
+		// The money alerts are each player's too, each drawn by its own half as authored: no keyed copy.
+		foreach ((string one, string two) in Fable3HudLayout.Own)
+		{
+			AssertThat(rules.OwnerOf(Piece(one))).IsEqual(Engine_UiSeats.Seat.PlayerOne);
+			AssertThat(rules.OwnerOf(Piece(two))).IsEqual(Engine_UiSeats.Seat.PlayerTwo);
+			AssertThat(rules.PlayerTwoSourceId(one)).IsNull();
+			AssertThat(rules.PlayerOneIdOf(two)).IsNull();
+			AssertThat(rules.StandsAsAuthored(Piece(two))).IsTrue();
+			AssertThat(rules.StandsAsAuthored(Piece(one))).IsFalse();
+		}
+
 		var layout = new Engine_HudLayout().Add(Piece("group.Dpad.dpad")).Add(Piece("group.Dpad2.dpad2"));
 		AssertThat(rules.PlayerTwoSourceId(layout.Pieces[0].Id)).IsEqual(layout.Pieces[1].Id);
 	}
@@ -66,6 +77,12 @@ public class CouchHudSeatsTests
 		}
 
 		foreach ((string one, string two) in Fable3HudLayout.Pairs)
+		{
+			AssertThat(cut.Contains(one)).OverrideFailureMessage(one).IsTrue();
+			AssertThat(cut.Contains(two)).OverrideFailureMessage(two).IsTrue();
+		}
+
+		foreach ((string one, string two) in Fable3HudLayout.Own)
 		{
 			AssertThat(cut.Contains(one)).OverrideFailureMessage(one).IsTrue();
 			AssertThat(cut.Contains(two)).OverrideFailureMessage(two).IsTrue();

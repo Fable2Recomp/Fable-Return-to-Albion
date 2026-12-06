@@ -66,7 +66,64 @@
 // the guest made after the answer (+4 changed since), else the new hero again; a drop-in that had nothing
 // to choose is a new hero, one no host answered keeps the guest's own walk. The caller is told by the
 // join's return address, as options_hooks.cpp tells the gamma reader's.
+//
+// PLAYER TWO'S SAVED MOD VALUES (src/runtime player_state.cpp, the store beside each save). They follow the
+// hero the guest makes: a drop-in's hero is a new one until a save is adopted, so player two's store starts
+// empty there; the adoption names player two's save — it sets the manager's +4 to the save and +0x148 to
+// the user (`mr r31,r3` / `mr r28,r4` / `mr r27,r5`, then, when the profile's +0x1C and +0x1D are set,
+// `addi r3,r31,4` / `bl sub_82228298` / `stw r27,0x148(r31)` 0x822FCC18..0x822FCC20; disc 0x822F91E4..
+// 0x822F9204, 0x822F92C4..0x822F92CC) — and the store is read from that save unless it already holds that
+// save's values (a re-made hero keeps what it gained since). Only where this machine plays player two.
+// On an online client the same adoption makes this machine's hero, the joiner's, from InitialClientSave
+// (r4, with the active user in r5) and leaves +4 / +0x148 alone; the joiner's store is read from that save
+// there (joiner_store.h).
+//
+// EACH SAVE'S SUMMARY, AS THE GUEST'S OWN SAVE ROOM BUILDS IT. A save holds no summary its hero is not
+// loaded for: SaveInfo is GameVersion + BuildVersion only (sub_822F2FE8 / sub_822EF8F0 -> sub_822DDDF8 /
+// sub_82396F40). The save room's statue (`HeroStatue.SculptFromSaveGame`, TU3 sub_82A9A1B8 / disc
+// Lua_HeroStatue_SculptFromSaveGame 0x82A59370) makes a hero from the save — sub_822FCCA0 / sub_822F92E0
+// (r3 the manager `*(*(G+8)+0x94)` / `+0x98`, the one the join qualifies with, `lwz r16,0x94(r10)`
+// 0x82459ACC / `lwz r17,0x98(r10)` 0x8243A1D0; r4 the save's CCharString*, r5 the user): HeroSave.bin's
+// "HeroSave"/"HeroSaveData" deserialized into a new entity — and, while that entity lives (`+0x94 & 0x40`
+// 0x82A9A1F4..0x82A9A204), builds the statue's record from it with sub_82A9A3D8 / sub_82A59500 (r3 the
+// statue, r4 the save, r5 the entity), then destroys it (`bl NECMessages__CMessageOnDestroyed_ctor` =
+// rex_lhEntity_Destroy 0x82A9A238 / 0x82A593E8); the sculpt between (Lua_HeroStatue_SculptFromEntity) is
+// the statue's mesh. The record (72 bytes, `li r3,0x48` 0x82A9A744 / 0x82A5986C) is held at statue +0xAC /
+// +0xC0 with its count block at +0xB0 / +0xC4 (`addi r31,r20,0xAC` / `bl sub_825FFF80` / `stw r22,0xAC(r20)`
+// 0x82A9A788..0x82A9A794, disc `0xC0` / `bl sub_82D64B30` 0x82A598B0..0x82A598BC; the release drops the
+// count and frees the record at zero); its words, record-based (`stw rN,0x28..0x40(r31)` 0x82A9A760..
+// 0x82A9A77C / 0x82A59888..0x82A598A4): +0x28 the location's text key (the hero's component 15 +0x68, else
+// TEXT_GUI_DEFAULT_LOCATION), +0x2C the relationships (STAT_SPOUSE_MARRIAGES + component 83's +0x28 and
+// +0x10), +0x30 STAT_TIME_PLAYED in seconds, +0x34 / +0x38 / +0x3C the year / month / day (component 15
+// +0x64 / +0x60 / +0x5C), +0x40 the save's index (sub_822F8468 / sub_822F4BC0 of the name). The save room's
+// info box writes exactly those (sub_829677D0 / sub_82957E70: TEXT_GUI_DATE_FORMAT %year% +0x34, %month%
+// +0x38, %day% +0x3C; TEXT_GUI_SAVE_GAME_TITLE %1% = +0x40 + 1; TEXT_GUI_ORB_TIME_PLAYED %1% = +0x30 x
+// 1/3600 at one decimal, `li r5,1` 0x82967B58 / 0x829581F8; the location's text; outside a Live game
+// TEXT_GUI_SCREEN_MAP_OVERLAY_RELATIONSHIPS with +0x2C). Before the joining player is asked, each save
+// that passed is summarised so — the guest's three calls on a statue of our own on the guest stack, the
+// sculpt left out — and its record's words go with its name; the record is released and the entity
+// destroyed as the save room does.
+//
+// PLAYER ONE'S CONTINUE. After START the front end continues a save by itself, with no chooser: TU3
+// sub_82318D30 / disc sub_82312520 (mod_events_hooks.cpp rex_FrontEnd_PickSave) lists the ACTIVE user's saves
+// (`mr r3,r31` / `bl sub_822F5388` 0x82318EA8..0x82318EAC, disc `bl sub_822F1B40` 0x823126C8..0x823126CC),
+// walks them from the back and stores the first valid one as InitialSaveGameName (sub_82228298 / sub_822295F0).
+// TU3 alone has a second such walk, sub_822FF2D0 from CGUIGameComponent_p_ctor_1 (`bl` 0x82712F8C; the same
+// list `bl sub_822F5388` 0x822FF46C, the qualify, the same store) — the disc's enumeration has no such caller.
+// Fable 3 marks no save as a partner's: a hero-only save (HeroSave + SaveUID, neither EntityUID nor MainSave)
+// is VALID (`stb r28,0x38(r29)` / `stb r28,0x30(r29)` / `stw r11,0x34(r29)` = 1 / 1 / 2, 0x822FBBDC..0x822FBBE4,
+// disc 0x822F8374..0x822F8380), so the walk takes it, and the load starts a NEW game with it
+// (CGameModeLoadSaveGame_p_ctor: `bl Lua_Global_IsSaveGameHeroSaveOnly` / `beq` 0x8234CDB4..0x8234CDC0 ->
+// "Fable3", disc 0x82345A2C..0x82345A44). What keeps the partner's saves out of player one's continue on
+// the 360 is the profile: the walk lists the active user's content only, and the partner's saves were the
+// partner profile's. One shared save set lists them too, so while a continue walk enumerates, the content
+// layer leaves out every save Refii's sidecar marks as the couch partner's (mod_events_hooks.cpp
+// RaiseSaveWritten -> refii_save.json `partner_save`). A save the walk skips as not valid is not silent —
+// the walk raises the incompatible-save box on it (`bl sub_822FBA38` 0x82318F64 then `bl sub_8231A738`
+// 0x82318F9C; disc `bl sub_822F80D0` 0x82312758 then `bl sub_823139D8` 0x823127CC) — so the save is left out
+// of the list, never answered not valid. The omission ends with the walk's list.
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -88,8 +145,11 @@ extern "C" uint64_t RefiiAchievementBindUser(uint32_t user_index, const char* sa
 // sub_8236B410 / disc `sub_82364B70` (`mr r4,r21` + `bl` 0x82459B30, disc `mr r4,r20` + `bl` 0x8243A234), asks for
 // the joining pad's user.
 extern "C" void RefiiXamSigninAskFor(int32_t user);
-extern "C" int32_t RefiiHeroSaveChoiceAsk(uint32_t user, const char* names, uint32_t count, uint32_t listed,
-                                          uint32_t present_ms);
+extern "C" int32_t RefiiHeroSaveChoiceAsk(uint32_t user, const char* names, const char* summaries, uint32_t count,
+                                          uint32_t listed, uint32_t present_ms);
+// The shadow content layer (rexglue-net/shadow content_manager.cpp): the couch partner's saves left out of the
+// listings this thread makes while on.
+extern "C" void RefiiContentListingOmitPartnerSaves(int32_t on);
 
 namespace {
 
@@ -99,10 +159,22 @@ using namespace refii::fable3::seam;
 const refii::guest::Addr kInitialSave{0x83597958u};
 /// The active user (TU3 0x832DF7BC / disc 0x8329ED38): player one's.
 const refii::guest::Addr kActiveUser{0x832DF7BCu};
+/// InitialClientSave (TU3 0x8359795C / disc 0x83556E5C): the save an online client's hero comes from.
+const refii::guest::Addr kInitialClientSave{0x8359795Cu};
+/// The profiles (TU3 0x835979F8 / disc 0x83556EF8): the session at +0x10, in a session +0x1C, client +0x1E.
+const refii::guest::Addr kProfiles{0x835979F8u};
 /// The walk's list clear, sub_82335018 / sub_82357A20 (r3 the list).
 const refii::guest::Addr kListClear{0x82335018u};
 /// The qualify result's "valid" byte.
 constexpr uint32_t kResultValid = 0x30u;
+/// The save room's hero from a save, sub_822FCCA0 / sub_822F92E0 (r3 the manager, r4 the save, r5 the user).
+const refii::guest::Addr kHeroFromSave{0x822FCCA0u};
+/// The statue's record builder, sub_82A9A3D8 / sub_82A59500 (r3 the statue, r4 the save, r5 the entity).
+const refii::guest::Addr kStatueRecord{0x82A9A3D8u};
+/// The release of a counted pointer {object, count block}, sub_825FFF80 / sub_82D64B30 (r3 the pair).
+const refii::guest::Addr kReleaseCounted{0x825FFF80u};
+/// An entity's destroy, rex_lhEntity_Destroy (0x82415A18 / 0x823F36B0).
+const refii::guest::Addr kEntityDestroy{0x82415A18u};
 /// How long a question waits for a host to take it before the walk goes its own way.
 constexpr uint32_t kPresentMs = 5000u;
 /// The answers RefiiHeroSaveChoiceAsk gives besides an index.
@@ -111,6 +183,15 @@ constexpr int32_t kCancel = -3;
 
 /// The return address of the START wrapper's first join (head note): a drop-in, where the player chooses.
 const refii::guest::Addr kDropInReturn{0x824598F4u};
+
+/// The return address of the continue's enumeration (PLAYER ONE'S CONTINUE): `bl sub_822F5388` 0x82318EAC /
+/// `bl sub_822F1B40` 0x823126CC.
+const refii::guest::Addr kContinueListReturn{0x82318EB0u};
+/// TU3's second continue walk, sub_822FF2D0: `bl sub_822F5388` 0x822FF46C. No disc counterpart.
+constexpr uint32_t kTu3GuiContinueListReturn = 0x822FF470u;
+
+/// Inside one of player one's continue walks' enumeration on this thread.
+thread_local bool t_continue_listing = false;
 
 /// The drop-in join running on this thread.
 struct Join {
@@ -171,6 +252,57 @@ void Reset(PPCContext& ctx, uint8_t* base, uint32_t result) {
   base[result + kResultValid] = 0u;
   StoreU32(base, result + 0x34u, 0u);
   base[result + 0x38u] = 0u;
+}
+
+/// A save's summary: the words of the statue record the save room builds for it (head note), "" when the
+/// guest made no hero or no record from it. Fields split by ',': location key, relationships, seconds
+/// played, year, month, day, save index.
+std::string Summarise(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t save, uint32_t user,
+                      const std::string& name) {
+  PPCContext work = Frame(ctx, 0x400u);
+  work.r3.u64 = manager;
+  work.r4.u64 = save;
+  work.r5.u64 = user;
+  if (!CallAt(work, base, kHeroFromSave)) {
+    return {};
+  }
+  const uint32_t entity = work.r3.u32;
+  if (!Live(base, entity)) {
+    REXLOG_INFO("Refii co-op: the guest made no hero from '{}' to summarise", name);
+    return {};
+  }
+
+  // The statue: a zeroed block of our own above the callees' frames; only its record pair is read.
+  const uint32_t statue = work.r1.u32 + 0x100u;
+  const uint32_t held = refii::guest::Pick(0xACu, 0xC0u);
+  for (uint32_t at = 0; at < held + 8u; at += 4u) {
+    StoreU32(base, statue + at, 0u);
+  }
+  work = Frame(ctx, 0x400u);
+  work.r3.u64 = statue;
+  work.r4.u64 = save;
+  work.r5.u64 = entity;
+  CallAt(work, base, kStatueRecord);
+
+  std::string summary;
+  const uint32_t record = Word(base, statue + held);
+  if (Plausible(record)) {
+    for (uint32_t at = 0x28u; at <= 0x40u; at += 4u) {
+      if (!summary.empty()) {
+        summary += ',';
+      }
+      summary += std::to_string(LoadU32(base, record + at));
+    }
+  }
+  work = Frame(ctx, 0x400u);
+  work.r3.u64 = statue + held;
+  CallAt(work, base, kReleaseCounted);
+  work = Frame(ctx, 0x400u);
+  work.r3.u64 = entity;
+  CallAt(work, base, kEntityDestroy);
+  REXLOG_INFO("Refii co-op: '{}' summarised as the save room does: {}", name,
+              summary.empty() ? std::string("no record") : summary);
+  return summary;
 }
 
 /// The held choice of `user` while the guest still holds it, as the mode its re-made hero takes; kUndecided when none.
@@ -235,6 +367,7 @@ void Decide(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t result, u
   }
 
   std::vector<std::string> valid;
+  std::vector<uint32_t> slots;
   std::string names;
   for (uint32_t slot = end; slot > begin;) {
     slot -= 4u;
@@ -251,11 +384,17 @@ void Decide(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t result, u
                 user);
     if (passed) {
       valid.push_back(save);
+      slots.push_back(slot);
       names += save;
       names += '\x1F';
     }
   }
   Reset(ctx, base, result);
+  std::string summaries;
+  for (size_t i = 0; i < valid.size(); ++i) {
+    summaries += Summarise(ctx, base, manager, slots[i], user, valid[i]);
+    summaries += '\x1F';
+  }
   if (valid.empty()) {
     // The guest's walk makes the generic hero and, with room, a save for it: a new hero.
     REXLOG_INFO("Refii co-op: no save but player one's passes for user {}: nothing to choose", user);
@@ -267,8 +406,8 @@ void Decide(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t result, u
   const uint32_t listed = (end - begin) / 4u;
   REXLOG_INFO("Refii co-op: user {} chooses their hero from {} save(s) or a new hero (the profile holds {})", user,
               valid.size(), listed);
-  const int32_t choice = RefiiHeroSaveChoiceAsk(user, names.c_str(), static_cast<uint32_t>(valid.size()), listed,
-                                                kPresentMs);
+  const int32_t choice = RefiiHeroSaveChoiceAsk(user, names.c_str(), summaries.c_str(),
+                                                static_cast<uint32_t>(valid.size()), listed, kPresentMs);
   Held answer{Held::Kind::kGuest, {}};
   if (choice >= 0 && static_cast<size_t>(choice) < valid.size()) {
     join.mode = Join::Mode::kChosen;
@@ -295,11 +434,31 @@ void Decide(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t result, u
 
 namespace refii::fable3::binding {
 
+/// Before the guest's enumeration (rex_SaveGame_EnumerateNames, `lr` its caller's return address): a continue
+/// walk's list holds no save of the couch partner's (PLAYER ONE'S CONTINUE).
+void SavesListing(uint32_t lr) {
+  const bool tu3 = refii::guest::Current() == refii::guest::Build::kTu3;
+  if (lr != kContinueListReturn && !(tu3 && lr == kTu3GuiContinueListReturn)) {
+    return;
+  }
+  static std::atomic<int> said{0};
+  if (said.fetch_add(1, std::memory_order_relaxed) < 4) {
+    REXLOG_INFO("Refii saves: player one's continue lists no save of the couch partner's");
+  }
+  t_continue_listing = true;
+  RefiiContentListingOmitPartnerSaves(1);
+}
+
 /// The save names the guest's enumeration filled (rex_SaveGame_EnumerateNames, mod_lua_hooks.cpp: r3 the
-/// user, r5 the vector): kept when it is the joining user's list inside a join on this thread.
+/// user, r5 the vector): kept when it is the joining user's list inside a join on this thread. A continue
+/// walk's omission ends with its list: the save count and limit test after it count every save.
 void SavesListed(uint32_t user, uint32_t names) {
   if (t_join.user >= 0 && user == static_cast<uint32_t>(t_join.user)) {
     t_join.names = names;
+  }
+  if (t_continue_listing) {
+    t_continue_listing = false;
+    RefiiContentListingOmitPartnerSaves(0);
   }
 }
 
@@ -313,8 +472,14 @@ REX_EXTERN(rex_CoopJoin_SetupHero) {
     RefiiAchievementBindUser(user, "");
     if (static_cast<uint32_t>(ctx.lr) == kDropInReturn) {
       // A drop-in: the player chooses again; no earlier choice is held for it.
-      std::lock_guard<std::mutex> lock(g_held_mutex);
-      g_held[user] = Held{};
+      {
+        std::lock_guard<std::mutex> lock(g_held_mutex);
+        g_held[user] = Held{};
+      }
+      // Its hero is a new one until a save is adopted (head note, PLAYER TWO'S SAVED MOD VALUES).
+      if (user != Word(base, kActiveUser) && (refii_bridge_player_owned() & 2u) != 0u) {
+        refii_bridge_player_clear(2, 1);
+      }
     }
   }
   const Join outer = t_join;
@@ -365,14 +530,31 @@ REX_EXTERN(rex_lhSaveManager_QualifyHeroSave) {
   __imp__rex_lhSaveManager_QualifyHeroSave(ctx, base);
 }
 
-// The adoption: user r5's hero comes from the save r4 names.
+// The adoption: user r5's hero comes from the save r4 names; player two's store from the same save (head note):
+// the drop-in's partner where the manager's +4 / +0x148 now name it, and on an online client this machine's
+// hero, InitialClientSave adopted for the active user (joiner_store.h).
 REX_EXTERN(rex_lhSaveManager_AdoptHeroSave) {
+  const uint32_t manager = ctx.r3.u32;
   const uint32_t user = ctx.r5.u32;
   const std::string save = SaveName(base, ctx.r4.u32);
+  const uint32_t session = Word(base, Word(base, kProfiles) + 0x10u);
+  const bool joiner = ctx.r4.u32 == static_cast<uint32_t>(kInitialClientSave) && user == Word(base, kActiveUser) &&
+                      Plausible(session) && base[session + 0x1Cu] != 0u && base[session + 0x1Eu] != 0u;
   if (user < 4u && !save.empty()) {
     RefiiAchievementBindUser(user, save.c_str());
   }
   __imp__rex_lhSaveManager_AdoptHeroSave(ctx, base);
+  if (save.empty() || refii_bridge_player_loaded_from(2, save.c_str()) != 0) {
+    return;
+  }
+  if (joiner) {
+    REXLOG_INFO("Refii saves: this machine's hero (online, player two) comes from '{}'; its mod values are read from it",
+                save);
+    refii_bridge_player_load_saved(2, save.c_str());
+  } else if ((refii_bridge_player_owned() & 2u) != 0u && Plausible(manager) && Word(base, manager + 0x148u) == user &&
+             SaveName(base, manager + 4u) == save) {
+    refii_bridge_player_load_saved(2, save.c_str());
+  }
 }
 
 // THE JOIN CANCELLED. The guest's join has one way back: its sign-in rounds' warning box Cancel

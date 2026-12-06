@@ -53,9 +53,12 @@ public sealed class Fable3Title : Engine_TitleGame
 	/// <summary>
 	/// The Sanctuary is one screen: the game's one current component is the GUI's for both local players
 	/// (<see cref="Fable3GuiWorld.InSanctuary"/>), so the split view draws the window's view of it whole, as
-	/// the Sanctuary's own menus are drawn.
+	/// the Sanctuary's own menus are drawn. So is a scripted shot on player one's camera
+	/// (<see cref="Refii.Camera.Engine_CutsceneShot"/>): a cinematic's camera animation
+	/// (Cinematic.StartCinematic with CAMERA_NO_UPDATE) or a placed SIMPLE shot.
 	/// </summary>
-	public override bool OneScreen => Fable3GuiWorld.InSanctuary;
+	public override bool OneScreen =>
+		Fable3GuiWorld.InSanctuary || Refii.Camera.Engine_CutsceneShot.Holds(Refii.Host.HostBridge.IsInGame);
 
 	/// <summary>Fable3Boxes presents the host's questions and notices and a mod's menu box in Fable 3's own box look.</summary>
 	public override bool PresentsHostBoxes => true;
@@ -172,8 +175,14 @@ public sealed class Fable3Title : Engine_TitleGame
 	public override (string Named, string Release)? PackedShaderBanks =>
 		("shaders/shaders.sbk", "shaders/shadersrelease.sbk");
 
-	/// <summary>Fable 3's helper calls for mods' Lua (<see cref="Fable3CoreLua"/>), run before any mod's.</summary>
-	public override void OnAssetsMounted(Refii.Bnk.BnkFileSystem mounted) => Fable3CoreLua.Attach(mounted);
+	/// <summary>Fable 3's helper calls for mods' Lua (<see cref="Fable3CoreLua"/>), run before any mod's,
+	/// and the save room's paging layer (<see cref="Fable3SaveRoomPaging"/>).</summary>
+	public override void OnAssetsMounted(Refii.Bnk.BnkFileSystem mounted)
+	{
+		Fable3CoreLua.Attach(mounted);
+		try { Fable3SaveRoomPaging.Attach(mounted); }
+		catch (System.Exception exception) { Godot.GD.PushError("[save-room] " + exception.Message); }
+	}
 
 	private Fable3Splash? _splash;
 

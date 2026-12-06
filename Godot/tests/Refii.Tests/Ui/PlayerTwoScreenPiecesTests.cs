@@ -181,7 +181,7 @@ public class PlayerTwoScreenPiecesTests
 		AssertThat(admits > 0 && whole > admits).IsTrue();
 		AssertThat(view[admits..whole]).Contains("return Engine_HudLayout.AdmitsJob(Seat, JobPlayer);");
 		AssertThat(view).Contains("return Engine_HudLayout.AdmitsOnce(Seat, OnceSeat(piece));");
-		AssertThat(view).Contains("Engine_HudLayout.OnceForTheWindow(built.Rules) && OnceSeat(built.Rules) == 0");
+		AssertThat(view).Contains("bool onWindow = Engine_HudLayout.PlacedOnWindow(frame.IsWhole, once, once ? OnceSeat(built.Rules) : 0);");
 		AssertThat(view).Contains("corner.X = Engine_HudLayout.Reflect(corner.X, blockWidth);");
 
 		string ui = File.ReadAllText(Path.Combine(root, "Godot", "src", "Titles", "Fable2", "game", "GameUi.cs"));

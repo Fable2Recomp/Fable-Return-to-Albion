@@ -830,7 +830,10 @@ extern "C" {
 /// 282 adds RefiiNetPlayerPage: the guide player page the guest asked for (XamShowGameInviteUI,
 ///     XamShowCommunitySessionsUI, XamShowPartyUI; rexglue shadow xam_ui.cpp), which the shell draws and
 ///     answers through RexNet (Fable 3's friends channel rows).
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 282; }
+/// 283 RefiiHostGetHeroSaveChoice's record also gives each save's summary after the names: the words of the
+///     record the title's own save room builds for the save (Fable 3: location key, relationships, seconds
+///     played, year, month, day, save index), "" where the guest built none.
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 283; }
 
 /// The HUD sprites as their owners' last draw passes posted them, and each owner's pass before
 /// (refii_bridge_hud_sprites_read's rows, in key order); returns the owners written, or the owners held when
@@ -871,7 +874,8 @@ REFII_HOST_ABI_EXPORT int RefiiHostAnswerSystemMessageBox(uint32_t id, int32_t b
 
 /// The save choice a joining player's hero waits on (the guest's join, achievement/hero_save_choice.h),
 /// fields split by 0x1F: id, user, the profile's save count, the choice count, each save's name in the
-/// guest's own order of preference. The record's length; 0 when none waits. Copied when it fits.
+/// guest's own order of preference, then each save's summary ("" for none). The record's length; 0 when
+/// none waits. Copied when it fits.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroSaveChoice(char* out, uint32_t capacity) {
     return RefiiHeroSaveChoiceFront(out, capacity);
 }

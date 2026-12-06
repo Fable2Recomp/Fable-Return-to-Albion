@@ -163,7 +163,7 @@ public class PartnerPortRuleTests
         string Read(params string[] parts) => System.IO.File.ReadAllText(System.IO.Path.Combine(root, System.IO.Path.Combine(parts)));
         string input = Read("Godot", "src", "game", "GameInput.cs");
         AssertThat(input).Contains("KeyboardLive = devices;");
-        AssertThat(input).Contains("KeyboardMouseState(ref state);");
+        AssertThat(input).Contains("KeyboardMouseState(ref own);");
         AssertThat(Read("Godot", "src", "game", "GameInput.KeyboardMouse.cs")).Contains("GoToPartnerKeyHeld => KeyboardLive && Down(\"go_to_partner\")");
         AssertThat(Read("Godot", "src", "Titles", "Fable2", "game", "Fable2Input.cs")).Contains("MenuAcceptPressed = a && !_acceptWasDown;");
         string wheel = Read("Godot", "src", "Titles", "Fable2", "game", "GameUi.ModWheel.cs");

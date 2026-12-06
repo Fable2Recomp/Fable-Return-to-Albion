@@ -373,6 +373,29 @@ public partial class GameDebugServer : Node
 		}
 	}
 
+	/// <summary>The keyboard or the pointer is the debug channel's now (a `key` held, a `mouse` op within two
+	/// seconds): what they press is not a person's.</summary>
+	public static bool KeyboardScripted => _heldKey != Key.None || PointerScripted;
+
+	/// <summary>The `hold` op's lease when the call names none.</summary>
+	private const ulong DefaultLeaseMs = 3000;
+
+	/// <summary>
+	/// A person used guest pad <paramref name="pad"/>'s own devices: a `press` aimed at it (buttons, sticks
+	/// and triggers) lets go at once, so a scripted press never outlasts the person taking over.
+	/// </summary>
+	public static void PersonInput(int pad)
+	{
+		if (pad != _pressPad || (_pressFrames <= 0 && _stickFrames <= 0))
+		{
+			return;
+		}
+
+		_pressFrames = 0;
+		_stickFrames = 0;
+		GD.Print($"[input] guest pad {pad}'s own devices were used: the debug channel's press lets go");
+	}
+
 	/// <summary>The buttons the debug channel is holding on <paramref name="pad"/> this
 	/// frame, or 0. Read once per pad per input frame.</summary>
 	public static uint Buttons(int pad) =>
@@ -4083,6 +4106,41 @@ public partial class GameDebugServer : Node
 				});
 			}
 
+			case "hold":
+			{
+				// A LEASED hold on a player's pad (ModInputPresses.Lease): `player` 1 or 2, `button` input.json's
+				// name or LT / RT, `held` true / a trigger's pull (false or 0 releases), `ms` the lease. Down until
+				// the lease runs out unless held again, or until a person uses that player's own devices.
+				int holdPlayer = root.TryGetProperty("player", out JsonElement holdP) ? holdP.GetInt32() : 1;
+				string holdButton = root.TryGetProperty("button", out JsonElement holdB) ? holdB.GetString() ?? string.Empty : string.Empty;
+				long holdHeld = !root.TryGetProperty("held", out JsonElement holdH) ? 1L : holdH.ValueKind switch
+				{
+					JsonValueKind.True => 1L,
+					JsonValueKind.False or JsonValueKind.Null => 0L,
+					JsonValueKind.Number => holdH.GetInt64(),
+					_ => 1L,
+				};
+				ulong leaseMs = root.TryGetProperty("ms", out JsonElement holdMs) && holdMs.TryGetInt64(out long holdMsValue) && holdMsValue > 0
+					? (ulong)holdMsValue
+					: DefaultLeaseMs;
+				if (!Refii.Mods.ModInputPresses.Lease(holdPlayer, holdButton, holdHeld, Time.GetTicksMsec(), leaseMs))
+				{
+					return new Dictionary<string, object?>
+					{
+						["ok"] = false,
+						["error"] = $"no pad button '{holdButton}' for player {holdPlayer} (1 or 2; input.json's names, LT / RT)",
+					};
+				}
+
+				return Ok(new Dictionary<string, object?>
+				{
+					["player"] = holdPlayer,
+					["button"] = holdButton,
+					["leaseMs"] = holdHeld > 0 ? (long)System.Math.Min(leaseMs, Refii.Mods.ModInputPresses.MaxLeaseMs) : 0L,
+					["held"] = Refii.Mods.ModInputPresses.For(holdPlayer).Held.ToArray(),
+				});
+			}
+
 			case "input":
 				return Ok(new Dictionary<string, object?> { ["keys"] = GameInput.DescribeKeys() });
 
@@ -4216,7 +4274,7 @@ public partial class GameDebugServer : Node
 						"objects", "perf", "exports", "cvars", "cvar-set", "vfs", "sockets",
 						"menu", "action", "call", "lua", "call-result", "poke", "heap", "heapcensus",
 						"probe", "guestlog", "mark", "uirecord", "metrics", "input-record", "input-replay",
-						"wait", "log", "shot", "flicker", "press", "key", "mouse", "input", "pads", "gdb", "achievements",
+						"wait", "log", "shot", "flicker", "press", "hold", "key", "mouse", "input", "pads", "gdb", "achievements",
 						"gpuprofile", "capture", "hang", "worldicons",
 					},
 				};
@@ -4665,8 +4723,8 @@ public partial class GameDebugServer : Node
 				// A specific in-game screen is current (the pause root is 0).
 				"screen" => CurrentScreen() is { } screen && screen.Id == wait.WantScreen,
 
-				// No screen is up — back in gameplay.
-				"gameplay" => CurrentScreen() is { } up && up.Id == NoScreen,
+				// No screen is up and no loading screen (Engine_UiLoadingScreen) — back in gameplay.
+				"gameplay" => CurrentScreen() is { } up && up.Id == NoScreen && !Engine_UiLoadingScreen.Up,
 
 				// A line containing the match arrived in godot.log AFTER the wait began.
 				"log" => LogMatched(wait),

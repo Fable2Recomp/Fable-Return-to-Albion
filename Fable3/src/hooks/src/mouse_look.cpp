@@ -102,12 +102,20 @@
 // to it as to the stick. RangedCombatCamera takes nothing through its receiver and chases the aim
 // point, so while an aim moves its cursor the camera update leaves the turn for it.
 //
-// NOT CARRIED FROM FABLE 2 (stated as remaining, not approximated): the ranged aim turned rigidly
-// with the view, and the heading held while the hero moves. Both are Fable 2's wrappers of the
-// camera scripts' own functions (RangedCombatCamera.UpdateCurrentDirection, SACCamera.CalculateXY,
-// Godot/src/Titles/Fable2/host/CoopHeroLua.cs) compiled by refii_lua for Fable 2's Lua 5.1; Fable 3's
-// scripts are HavokScript bytecode with no compiler or decompiler in the tree, so neither the
-// wrapper can be loaded nor CalculateXY's Fable 3 body read to place one.
+// THE HEADING HOLDS AND THE AIM TURNS WITH THE VIEW: the camera the mouse drives is published as the
+// global RefiiMouseLookCamera for its update (`lua_setfield(L, -10002, name)`: -10002 is the globals
+// slot `L+48` in lua_settable TU3 sub_822A6598 / disc sub_822A7FD8) and cleared after it. The core
+// chunk (Godot/src/Titles/Fable3/Fable3CoreLua.cs, Refii._wrap_camera, put back on each camera-script
+// run by rex_lhLuaScriptSystem_RunCameraScripts) wraps, for that camera only:
+//   - SACCamera.CalculateXY(self, pos, cage, length, centre) (stringandcagecamera.lua): the shipped body
+//     adds `CalculateMovement(centre) * TrackAmount` (or its right-vector share when TrackAmount <= 0)
+//     unless PlayerIsManuallyRotatingCamera; the wrapper adds the whole movement and holds that flag
+//     for the call, so the camera keeps its heading as the hero moves.
+//   - RangedCombatCamera.UpdateCurrentDirection(self) (rangedcombatcamera.lua): with RefiiHostAimX/Y/Z
+//     set (Godot's host aim forward) CurrentDirection and CurrentDesired become it, bounded by
+//     AngleLimit, CurrentPosition is carried about the collision head, and RefiiAimPivot /
+//     RefiiHostAimApplied are stated back for AfterCameraUpdate. Without a host forward (the aim's first
+//     update, before Godot takes it) the shipped body runs and only the pivot is stated.
 
 #include <cmath>
 #include <cstdint>

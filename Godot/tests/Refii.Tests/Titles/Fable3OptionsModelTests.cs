@@ -292,6 +292,73 @@ public class Fable3OptionsModelTests
 		AssertThat(rows[1].Name).IsEqual("GameSettings");
 	}
 
+	private static Refii.Ui.Engine_UiModel.GuiNativeArgument S(string text) =>
+		new(Refii.Ui.Engine_UiModel.GuiNativeArgumentKind.String, text);
+
+	private static Refii.Ui.Engine_UiModel.GuiNativeArgument N(float value) =>
+		new(Refii.Ui.Engine_UiModel.GuiNativeArgumentKind.Number, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+	private static Refii.Ui.Engine_UiModel.GuiNativeCall OptionsState(string box, int query)
+	{
+		var arguments = new List<Refii.Ui.Engine_UiModel.GuiNativeArgument> { S(box), N(5), N(4), N(1), N(0), N(1), N(1), N(0), N(1), N(5), N(0), N(query), N(0), N(1) };
+		return new Refii.Ui.Engine_UiModel.GuiNativeCall("@Options.State", arguments);
+	}
+
+	private static void Hold(string box, bool held)
+	{
+		var log = Fable3Elements.Log;
+		Fable3Elements.Log = _ => { };
+		try
+		{
+			AssertThat(Fable3UiStatements.Take(new Refii.Ui.Engine_UiModel.GuiNativeCall("@Box.Hold", new[]
+			{
+				S(box), new Refii.Ui.Engine_UiModel.GuiNativeArgument(Refii.Ui.Engine_UiModel.GuiNativeArgumentKind.Boolean, held ? "1" : "0"),
+			}))).IsTrue();
+		}
+		finally
+		{
+			Fable3Elements.Log = log;
+		}
+	}
+
+	[TestCase]
+	public void TheScreenIsDownFromTheGuestsHideNotItsRelease()
+	{
+		// run1's couch kick: the answer hides the box, restates it (+30 = 0) and the queue releases it a
+		// tick later; the page must not stand over the HUD the guest already brought back.
+		Fable3OptionsState.Closed(0x42A28830u);
+		Fable3OptionsState.Stated(OptionsState("42A28830", 1));
+		AssertThat(Fable3OptionsState.Current is { Box: 0x42A28830u, Query: true }).IsTrue();
+		Hold("42A28830", true);
+		AssertThat(Fable3OptionsState.Current is not null).IsTrue();
+		Hold("42A28830", false);
+		AssertThat(Fable3OptionsState.Current).IsNull();
+		Fable3OptionsState.Stated(OptionsState("42A28830", 0));
+		AssertThat(Fable3OptionsState.Current).IsNull();
+		// Released: the same address opens a new screen.
+		Fable3OptionsState.Closed(0x42A28830u);
+		Fable3OptionsState.Stated(OptionsState("42A28830", 0));
+		AssertThat(Fable3OptionsState.Current is { Box: 0x42A28830u, Query: false }).IsTrue();
+		// Another box's hide is not this screen's.
+		Hold("11111110", false);
+		AssertThat(Fable3OptionsState.Current is not null).IsTrue();
+		Fable3OptionsState.Closed(0x42A28830u);
+		AssertThat(Fable3OptionsState.Current).IsNull();
+	}
+
+	[TestCase]
+	public void AHiddenBoxShownAgainIsAScreenAgain()
+	{
+		Fable3OptionsState.Closed(0x42A28830u);
+		Fable3OptionsState.Stated(OptionsState("42A28830", 0));
+		Hold("42A28830", false);
+		AssertThat(Fable3OptionsState.Current).IsNull();
+		Hold("42A28830", true);
+		Fable3OptionsState.Stated(OptionsState("42A28830", 0));
+		AssertThat(Fable3OptionsState.Current is { Box: 0x42A28830u }).IsTrue();
+		Fable3OptionsState.Closed(0x42A28830u);
+	}
+
 	[TestCase]
 	public void SectionPathsAreTheGuestsElementNames()
 	{

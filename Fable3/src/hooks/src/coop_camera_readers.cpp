@@ -34,6 +34,17 @@
 //     each, 0x82001C28 / 0x82001C8C), whose sub_828F3AE8 / sub_829F2490 asks the selector (TU3 0x828F3B20);
 //     its entity the smart pointer at this+8 (`lwz r11,0xC(r3)` … `addi r28,r3,8; bl lhSmartPtr_Deref`
 //     0x8293447C..0x829344B4), as the movement's (coop_camera_hooks.cpp).
+//   - Player.GetPosition/ForwardOfCameraAssociatedWithPlayer (TU3 0x82433938 / 0x82433990, disc
+//     0x824158A8 / 0x82415900): r3 the out vector, r4 the player's component 37, which the body ignores
+//     (`lwz r3,0x40(r10); bl` the selector, then the live block of its holder, `bl sub_821CB2E0` TU3
+//     0x82433968 / disc `bl sub_821CB288` 0x824158D8). The Lua binding's invoker (TU3 sub_8244D540 / disc
+//     sub_8242E678, installed by sub_8244F1D0 / sub_82430290) finds the named entity's component 37
+//     (`cmpwi r6,0x25` TU3 0x8244D5F8 / disc 0x8242E730) and calls the native with it (`lwz r9,0x10(r4);
+//     lwz r10,0x14(r4); add r4,r10,r11; bctrl` TU3 0x8244D654..0x8244D668 / disc 0x8242E78C..0x8242E7A0).
+//     CECPlayer_vf18's area sampler passes its own component (`mr r4,r25` TU3 0x8243F408 / disc
+//     0x824212F8); CECExplosion_vf10 passes the explosion's, never player two's. A component's entity is
+//     its +4 (`lwz r10,4(r31)` read with the entity's component table, Lua_Player_RemoveGiftPermanently
+//     TU3 0x82442A78 / disc 0x82424820). So player two's asks read player two's camera.
 // "THE" CAMERA'S CACHED BLOCK. sub_82221610 (disc sub_82222728) caches the selector's block per world frame
 // (stamp dword_832DEA98 / disc dword_8329E944, block unk_832E1D50 / unk_832A1290). Inside a bracket it
 // answers the other screen's cached block, which in a split couch game is player two's (above): the frame
@@ -66,6 +77,8 @@
 REX_EXTERN(__imp__rex_CInputProcessStickJabDetection_ProcessInput);
 REX_EXTERN(__imp__rex_Camera_CachedBlock);
 REX_EXTERN(__imp__rex_Camera_OtherScreenBlock);
+REX_EXTERN(__imp__rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer);
+REX_EXTERN(__imp__rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer);
 REX_EXTERN(__imp__rex_Kaim_CEntityInfoFilterF2Visibility_Filter);
 REX_EXTERN(__imp__rex_Kaim_CEntityInfoFilterF2Sight_Filter);
 
@@ -78,6 +91,7 @@ using refii::fable3::Plausible;
 std::atomic<bool> g_said_jab{false};
 std::atomic<bool> g_said_screens{false};
 std::atomic<bool> g_said_either{false};
+std::atomic<bool> g_said_associated{false};
 
 void Once(std::atomic<bool>& said, const char* what) {
   if (!said.exchange(true, std::memory_order_relaxed)) {
@@ -95,6 +109,17 @@ uint8_t* GuestBase() {
 uint32_t Handle(const uint8_t* base, uint32_t handle) {
   const uint32_t cell = Plausible(handle) ? LoadGuestU32(base, handle + 4u) : 0u;
   return Plausible(cell) ? LoadGuestU32(base, cell) : 0u;
+}
+
+/// Whether the component 37 in r4 is player two's while split: the camera "associated with" it is
+/// then player two's.
+bool AssociatedWithPartner(const uint8_t* base, uint32_t component) {
+  const uint32_t entity = Plausible(component) ? LoadGuestU32(base, component + 4u) : 0u;
+  const bool partner = coopcam::SplitInEffect(base) && coopcam::IsPartnerHero(base, entity);
+  if (partner) {
+    Once(g_said_associated, "the camera associated with player two is player two's");
+  }
+  return partner;
 }
 
 }  // namespace
@@ -141,6 +166,18 @@ REX_EXTERN(rex_CInputProcessStickJabDetection_ProcessInput) {
   }
   const coopcam::PartnerScope scope(partner);
   __imp__rex_CInputProcessStickJabDetection_ProcessInput(ctx, base);
+}
+
+// The camera associated with a player (r3 the out vector, r4 the player's component 37): player two's
+// camera for player two's component while split.
+REX_EXTERN(rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer) {
+  const coopcam::PartnerScope scope(AssociatedWithPartner(base, ctx.r4.u32));
+  __imp__rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer(ctx, base);
+}
+
+REX_EXTERN(rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer) {
+  const coopcam::PartnerScope scope(AssociatedWithPartner(base, ctx.r4.u32));
+  __imp__rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer(ctx, base);
 }
 
 namespace {

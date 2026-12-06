@@ -98,6 +98,12 @@ public partial class Fable3HostOptions : Fable3ListScreen
 		}
 	}
 
+	/// <summary>
+	/// The pad of the Options' owner (<see cref="Fable3Options.OptionsOwner"/>): X over their Game Settings opens the hub, and
+	/// the hub and its pages are theirs.
+	/// </summary>
+	private static GameInput.PadState OwnersPad => GameInput.Seen(Fable3ActingPlayer.PadOf(Fable3Options.OptionsOwner));
+
 	private static void Leave()
 	{
 		Engine_UiInputCapture.Cancel();
@@ -120,7 +126,7 @@ public partial class Fable3HostOptions : Fable3ListScreen
 	protected override Fable3ScreenPage? Compose(double delta)
 	{
 		// While a capture listens (and until its input is let go) the page does not have the pad.
-		uint down = GameInput.Pad0.Buttons;
+		uint down = OwnersPad.Buttons;
 		uint pressed = 0u;
 		// A host surface opened from this page (the hub's Invitations) has the pad and the pointer; this page
 		// is not drawn under it and comes back, cursor kept, when the surface closes.
@@ -267,7 +273,7 @@ public partial class Fable3HostOptions : Fable3ListScreen
 			return;
 		}
 
-		GameInput.PadState pad = GameInput.Pad0;
+		GameInput.PadState pad = OwnersPad;
 		int vertical = (down & GameInput.DpadUp) != 0 || pad.LeftY > StickDeadZone ? -1 :
 			(down & GameInput.DpadDown) != 0 || pad.LeftY < -StickDeadZone ? 1 : 0;
 		int horizontal = (down & GameInput.DpadLeft) != 0 || pad.LeftX < -StickDeadZone ? -1 :

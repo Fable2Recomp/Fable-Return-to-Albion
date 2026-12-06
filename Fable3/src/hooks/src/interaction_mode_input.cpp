@@ -303,12 +303,13 @@ REX_EXTERN(rex_InteractionMode_Input) {
 }
 
 /// The game's input step sub_821C58F8 (disc sub_821C5928), (game component), once a GameTick: its own pass
-/// of the input map runs, then, as that pass makes them for a pad, each player's buttons still down give
+/// of the input map runs, then the world map owner's sticks are handed (map_input.cpp), then, as that pass makes them for a pad, each player's buttons still down give
 /// their held code (OnePerFrame: one a pass) and each player's stated sticks 26 / 27 — while off centre,
 /// and once more at rest. Nothing is handed while the mode's pad is the guest's; a stick still off centre
 /// then starts again from rest.
 REX_EXTERN(rex_Game_InputStep) {
   __imp__rex_Game_InputStep(ctx, base);
+  PumpWorldMapSticks(ctx, base);
   const uint32_t im = g_im.load();
   if (!g_owned.load() || base == nullptr || !Plausible(im)) {
     for (auto& player : g_sticks) {
