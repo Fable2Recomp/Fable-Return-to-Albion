@@ -23,7 +23,7 @@ public static partial class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 284;
+	public const int ExpectedAbiVersion = 285;
 
 	/// <summary>Generation sentinel meaning "always read" / returned by C++ when unchanged.</summary>
 	public const uint StatedUnchangedSentinel = 0xFFFFFFFFu;

@@ -127,52 +127,68 @@ public partial class Engine_LightShadowBudget
 		for (int i = 0; i < _count; i++)
 		{
 			ref Fixture f = ref _fixtures[i];
+			bool wasInTree = f.InTree;
 			f.InTree = f.Node.IsInsideTree();
 			if (f.InTree)
 			{
-				f.At = f.Node.GlobalPosition;
-				(float probeHalf, float nearGuard) = ComputeLightHiZProbe(f.Range);
-				var halfExt = new Vector3(probeHalf, probeHalf, probeHalf);
-				if (f.VisibilitySlot < 0)
-				{
-					f.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
-						Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Light,
-						f.At,
-						halfExt,
-						nearGuardMetres: nearGuard);
-				}
-				else
-				{
-					Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, f.At, halfExt, nearGuard);
-				}
+				Vector3 pos = f.Node.GlobalPosition;
+				bool wantVol = f.VolumetricFogScale > 0.0f && f.BaseEnergy > 0.0001f;
+				float fogCap = MaxLightDistance > 0f
+					? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
+					: Engine_VolumetricLightShafts.MaxFogRangeMetres;
+				float volFar = fogCap + f.Range;
+				bool needBounds = !f.OracleSynced || !wasInTree ||
+					f.VisibilitySlot < 0 ||
+					f.At.DistanceSquaredTo(pos) > 0.0625f ||
+					(wantVol && (f.VolumetricSlot < 0 || MathF.Abs(f.LastFogFar - volFar) > 0.01f)) ||
+					(!wantVol && f.VolumetricSlot >= 0);
 
-				if (f.VolumetricFogScale > 0.0f && f.BaseEnergy > 0.0001f)
+				f.At = pos;
+				if (needBounds)
 				{
-					(float volHalf, float volGuard) = ComputeVolumetricHiZProbe(f.Range);
-					var volExt = new Vector3(volHalf, volHalf, volHalf);
-					float fogCap = MaxLightDistance > 0f
-						? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
-						: Engine_VolumetricLightShafts.MaxFogRangeMetres;
-					float volFar = fogCap + f.Range;
-					if (f.VolumetricSlot < 0)
+					(float probeHalf, float nearGuard) = ComputeLightHiZProbe(f.Range);
+					var halfExt = new Vector3(probeHalf, probeHalf, probeHalf);
+					if (f.VisibilitySlot < 0)
 					{
-						f.VolumetricSlot = Refii.Core.Engine_VisibilityOracle.Register(
-							Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric,
-							f.At,
-							volExt,
-							nearGuardMetres: volGuard,
-							farDistanceMetres: volFar);
+						f.VisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
+							Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Light,
+							pos,
+							halfExt,
+							nearGuardMetres: nearGuard);
 					}
 					else
 					{
-						Refii.Core.Engine_VisibilityOracle.UpdateBounds(
-							f.VolumetricSlot, f.At, volExt, volGuard, volFar);
+						Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, pos, halfExt, nearGuard);
 					}
-				}
-				else if (f.VolumetricSlot >= 0)
-				{
-					Refii.Core.Engine_VisibilityOracle.Unregister(f.VolumetricSlot);
-					f.VolumetricSlot = -1;
+
+					if (wantVol)
+					{
+						(float volHalf, float volGuard) = ComputeVolumetricHiZProbe(f.Range);
+						var volExt = new Vector3(volHalf, volHalf, volHalf);
+						if (f.VolumetricSlot < 0)
+						{
+							f.VolumetricSlot = Refii.Core.Engine_VisibilityOracle.Register(
+								Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric,
+								pos,
+								volExt,
+								nearGuardMetres: volGuard,
+								farDistanceMetres: volFar);
+						}
+						else
+						{
+							Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+								f.VolumetricSlot, pos, volExt, volGuard, volFar);
+						}
+
+						f.LastFogFar = volFar;
+					}
+					else if (f.VolumetricSlot >= 0)
+					{
+						Refii.Core.Engine_VisibilityOracle.Unregister(f.VolumetricSlot);
+						f.VolumetricSlot = -1;
+					}
+
+					f.OracleSynced = true;
 				}
 
 				// Treat a light whose budget eviction fade target is 0 as not currently held on, so

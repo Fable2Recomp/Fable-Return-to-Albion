@@ -209,6 +209,8 @@ public partial class Engine_LightShadowBudget : Node
 		// This pass.
 		public bool InTree;
 		public Vector3 At;
+		public bool OracleSynced;
+		public float LastFogFar;
 		public bool Shown;
 		public bool Casting;
 		public byte InFrustumBy;

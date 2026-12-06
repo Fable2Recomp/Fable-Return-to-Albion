@@ -42,7 +42,8 @@ public abstract partial class Engine_UiCanvasContainer : SubViewportContainer
 		MouseFilter = MouseFilterEnum.Ignore;
 		Stretch = true;
 
-		CanvasViewport = Engine_UiSceneBuilder.CreateCanvasViewport("Canvas", SubViewport.UpdateMode.Always);
+		CanvasViewport = Engine_UiSceneBuilder.CreateCanvasViewport("Canvas", SubViewport.UpdateMode.Once);
+		CanvasViewport.SizeChanged += () => CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
 		AddChild(CanvasViewport);
 
 		Root = new Node3D { Name = "Root" };

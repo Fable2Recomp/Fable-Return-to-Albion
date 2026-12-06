@@ -32,17 +32,24 @@ public partial class Fable3HeroSavePicker : Fable3HostSurface
 
 	protected override IReadOnlyList<int> Pads => _pads;
 
+	private ulong _lastChoicePollGuestFrame = ulong.MaxValue;
+
 	protected override Fable3ScreenPage? Page()
 	{
-		if (_question is null && Engine_HeroSaveChoice.Parse(HostBridge.GetHeroSaveChoice()) is { } asked)
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (_question is null && (Refii.Core.Engine_GuestFrame.Changed || gf != _lastChoicePollGuestFrame))
 		{
-			_question = asked;
-			_pads = new[] { System.Math.Clamp(asked.User, 0, 3) };
-			_rows = Engine_HeroSaveChoice.Rows(asked, Facts, word => Engine_OwnWords.Say(word), GameText());
-			Cursor = 0;
-			GD.Print($"[fable3-hero-choice] user {asked.User} chooses their hero: {asked.Saves.Count} save(s) " +
-				$"({string.Join(", ", asked.Saves)}) or a new hero; the profile holds {asked.Listed}; " +
-				$"{System.Linq.Enumerable.Count(asked.Summaries, s => s is not null)} summarised by the guest");
+			_lastChoicePollGuestFrame = gf;
+			if (Engine_HeroSaveChoice.Parse(HostBridge.GetHeroSaveChoice()) is { } asked)
+			{
+				_question = asked;
+				_pads = new[] { System.Math.Clamp(asked.User, 0, 3) };
+				_rows = Engine_HeroSaveChoice.Rows(asked, Facts, word => Engine_OwnWords.Say(word), GameText());
+				Cursor = 0;
+				GD.Print($"[fable3-hero-choice] user {asked.User} chooses their hero: {asked.Saves.Count} save(s) " +
+					$"({string.Join(", ", asked.Saves)}) or a new hero; the profile holds {asked.Listed}; " +
+					$"{System.Linq.Enumerable.Count(asked.Summaries, s => s is not null)} summarised by the guest");
+			}
 		}
 
 		IsUp = _question is not null;

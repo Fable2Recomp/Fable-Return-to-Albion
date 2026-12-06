@@ -23,6 +23,15 @@ public static class Engine_SceneWind
     private static Vector3 _direction = new(float.NaN, 0f, 0f);
     private static Vector2 _factors;
 
+    /// <summary>Clears cached wind scale and shader parameters on region transition.</summary>
+    public static void Reset()
+    {
+        _amplitude = null;
+        _scale = null;
+        _direction = new(float.NaN, 0f, 0f);
+        _factors = Vector2.Zero;
+    }
+
     /// <summary>A swaying mesh's amplitude (.mdl +80); the first one fixes the scene's scale.</summary>
     public static void NoteAmplitude(float amplitude)
     {
@@ -57,11 +66,11 @@ public static class Engine_SceneWind
                 out treeClock,
                 out treePhase);
             Refii.Level.Engine_Weather.WindWorld = Engine_GmdSkeleton.ZUpToYUp * (direction * windSpeed);
-            if (_scale is null && _amplitude is { } amplitude)
+            if (_scale is null && _amplitude is { } amplitude && windSpeed > 1e-4f)
             {
                 _scale = windSpeed * amplitude;
             }
-            float s = _scale ?? 0f;
+            float s = _scale ?? (_amplitude is { } a ? windSpeed * a : 0f);
             factors = new Vector2(
                 100f * s / ((direction * 400f).Length() + 1e-10f),
                 100f * s / (Row1 + 1e-10f));

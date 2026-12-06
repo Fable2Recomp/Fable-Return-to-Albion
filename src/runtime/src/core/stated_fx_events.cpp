@@ -26,7 +26,7 @@ struct ActiveEntry {
   bool registered_in_manager = false;
   bool has_pos = false;
   bool has_orient = false;
-  bool emitted_initial_transform = false;
+  uint8_t emitted_initial_mask = 0u;
   bool has_fade = false;
   bool has_saturation = false;
   bool suppressed = false;
@@ -354,11 +354,16 @@ void refii_bridge_fx_ev_transform_xyz(uint32_t handle, const float* pos_xyz, con
   }
 
   // Host-attached effects follow the entity/bone node in Godot at display refresh; once an initial
-  // transform has been stated, suppress redundant per-tick transform events on the wire.
-  if (e.attached_entity != 0u && e.emitted_initial_transform) {
+  // transform component (POS / ORIENT) has been stated, suppress redundant per-tick updates.
+  constexpr uint8_t kPosBit = 1u << 0;
+  constexpr uint8_t kOrientBit = 1u << 1;
+  uint8_t req_mask = 0u;
+  if ((flags & REFII_FX_EVENT_FLAG_HAS_POS) != 0u) req_mask |= kPosBit;
+  if ((flags & REFII_FX_EVENT_FLAG_HAS_ORIENT) != 0u) req_mask |= kOrientBit;
+  if (e.attached_entity != 0u && req_mask != 0u && (e.emitted_initial_mask & req_mask) == req_mask) {
     return;
   }
-  e.emitted_initial_transform = true;
+  e.emitted_initial_mask |= req_mask;
 
   if (e.q_transform != 0u && e.q_transform <= g_queue.size()) {
     RefiiFxEvent& existing = g_queue[e.q_transform - 1u];

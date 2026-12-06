@@ -238,7 +238,7 @@ public sealed partial class Engine_WaterReflection : Node
     /// </summary>
     private const float MoveMetres = 0.02f;
     private const float TurnCosine = 0.9999985f;
-    public static int HoldFrames = 6;
+    public static int HoldFrames = 24;
 
     /// <summary>Mirror renders skipped because the eye had not moved, for the debug channel.</summary>
     public static long Held;
@@ -627,6 +627,9 @@ public sealed partial class Engine_WaterReflection : Node
         return new MirrorRig { Viewport = viewport, Camera = camera };
     }
 
+    private Godot.Environment? _mirrorEnvSource;
+    private int _mirrorEnvGen = -1;
+
     private Godot.Environment? SyncMirrorEnvironment(Camera3D source)
     {
         Godot.Environment? worldEnv = source.GetViewport()?.World3D?.Environment
@@ -637,6 +640,16 @@ public sealed partial class Engine_WaterReflection : Node
             return null;
         }
 
+        int envGen = Refii.Lighting.Engine_EnvironmentWrites.Generation;
+        if (_mirrorEnvironment is not null &&
+            ReferenceEquals(worldEnv, _mirrorEnvSource) &&
+            _mirrorEnvGen == envGen)
+        {
+            return _mirrorEnvironment;
+        }
+
+        _mirrorEnvSource = worldEnv;
+        _mirrorEnvGen = envGen;
         _mirrorEnvironment ??= new Godot.Environment();
         if (_mirrorEnvironment.BackgroundMode != worldEnv.BackgroundMode)
             _mirrorEnvironment.BackgroundMode = worldEnv.BackgroundMode;
@@ -1174,7 +1187,10 @@ public sealed partial class Engine_WaterReflection : Node
         float mirrorFov = chosenBody.IsClassicOrGuest ? fov : Engine_WaterQuality.ComputeOverscanFov(fov);
 
         // THE VIEW'S OWN PROJECTION: its angle (with overscan margin on Modern mirrors), axis, and range.
-        chosen.Camera.Fov = mirrorFov;
+        if (MathF.Abs(chosen.Camera.Fov - mirrorFov) > 1e-4f)
+        {
+            chosen.Camera.Fov = mirrorFov;
+        }
         if (chosen.Camera.KeepAspect != source.KeepAspect)
         {
             chosen.Camera.KeepAspect = source.KeepAspect;

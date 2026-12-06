@@ -676,6 +676,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         /// across place before the move and the one written, so the whole window puts back the first.
         /// </summary>
         public Dictionary<string, (float Cut, float Written)>? SeatMoved { get; set; }
+
+        public (string Element, Engine_UiSeats.Seat Owner, float Centre, Node3D? Node, bool PaintedHidden)[]? SeatedNodes { get; set; }
+
+        public Vector4? LastOnceSeatRect { get; set; }
     }
 
     private readonly List<Built> _built = new();
@@ -1725,6 +1729,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             BindTracks(built);
             _built.Add(built);
+            _wantedDirty = true;
             return built;
         }
     }
@@ -2871,6 +2876,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         _seatRect = want;
         _seatRectBuild = _builds;
+        foreach (Built built in _built)
+        {
+            built.LastOnceSeatRect = null;
+            if (built.SeatedNodes is { } seatedNodes)
+            {
+                for (int i = 0; i < seatedNodes.Length; i++)
+                {
+                    seatedNodes[i].PaintedHidden = false;
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -2906,33 +2922,76 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return;
         }
 
-        foreach ((string element, Engine_UiSeats.Seat owner) in Engine_HudLayout.SeatedElements(built.Rules))
+        if (built.SeatedNodes is null)
         {
-            if (built.Node.FindChild(element, true, false) is not Node3D node)
+            IReadOnlyList<(string Element, Engine_UiSeats.Seat Owner)> entries = Engine_HudLayout.SeatedElements(built.Rules);
+            if (entries.Count == 0)
+            {
+                built.SeatedNodes = System.Array.Empty<(string, Engine_UiSeats.Seat, float, Node3D?, bool)>();
+            }
+            else
+            {
+                var resolved = new (string Element, Engine_UiSeats.Seat Owner, float Centre, Node3D? Node, bool PaintedHidden)[entries.Count];
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    (string elem, Engine_UiSeats.Seat own) = entries[i];
+                    resolved[i] = (
+                        elem,
+                        own,
+                        Engine_HudLayout.SeatedElementCentre(built.Rules, elem),
+                        built.Node.FindChild(elem, true, false) as Node3D,
+                        false);
+                }
+                built.SeatedNodes = resolved;
+            }
+        }
+
+        var seatedNodes = built.SeatedNodes;
+        if (seatedNodes.Length == 0)
+        {
+            if (!seated)
+            {
+                built.SeatMoved = null;
+            }
+            return;
+        }
+
+        for (int i = 0; i < seatedNodes.Length; i++)
+        {
+            ref var entry = ref seatedNodes[i];
+            if (entry.Node is not { } node)
             {
                 continue;
             }
 
-            bool hidden = seated && Engine_HudLayout.HidesInSeat(Seat, owner);
+            bool hidden = seated && Engine_HudLayout.HidesInSeat(Seat, entry.Owner);
             if (hidden)
             {
-                PaintSeatRect(node, Nowhere);
+                if (!entry.PaintedHidden)
+                {
+                    PaintSeatRect(node, Nowhere);
+                    entry.PaintedHidden = true;
+                }
+            }
+            else
+            {
+                entry.PaintedHidden = false;
             }
 
             // The element this half draws stands on the half's centre line (Engine_HudLayout.SeatedElementCentre);
             // back on the whole window, where the cut has it. A place the binding restated since our write is the
             // new cut place.
-            float centre = Engine_HudLayout.SeatedElementCentre(built.Rules, element);
+            float centre = entry.Centre;
             if (centre == 0f && built.SeatMoved is null)
             {
                 continue;
             }
 
             built.SeatMoved ??= new Dictionary<string, (float Cut, float Written)>();
-            float cut = built.SeatMoved.TryGetValue(element, out (float Cut, float Written) moved) &&
+            float cut = built.SeatMoved.TryGetValue(entry.Element, out (float Cut, float Written) moved) &&
                 node.Position.X == moved.Written ? moved.Cut : node.Position.X;
             float x = Engine_HudLayout.SeatedElementX(cut, centre, seated && !hidden);
-            built.SeatMoved[element] = (cut, x);
+            built.SeatMoved[entry.Element] = (cut, x);
             if (node.Position.X != x)
             {
                 node.Position = new Vector3(x, node.Position.Y, node.Position.Z);
@@ -3693,7 +3752,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         Engine_UiSeats.Frame frame = SeatFrame;
         if (!frame.IsWhole || _seated)
         {
-            Transform = frame.IsWhole ? Transform3D.Identity : frame.Transform(0f);
+            Transform3D targetTransform = frame.IsWhole ? Transform3D.Identity : frame.Transform(0f);
+            if (Transform != targetTransform)
+            {
+                Transform = targetTransform;
+            }
             _seated = !frame.IsWhole;
         }
 
@@ -3838,7 +3901,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // Another seat's piece: player two's health in player one's half, or the reverse.
             if (!Admits(built.Rules))
             {
-                built.Node.Visible = false;
+                if (built.Node.Visible)
+                {
+                    built.Node.Visible = false;
+                }
                 continue;
             }
 
@@ -3848,7 +3914,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     ? Engine_HudCutscene.HidesMods(2)
                     : modsDown))
             {
-                built.Node.Visible = false;
+                if (built.Node.Visible)
+                {
+                    built.Node.Visible = false;
+                }
                 continue;
             }
 
@@ -3873,7 +3942,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 stateResolve is { } rootResolve && state < rootResolve.Opacity.Length &&
                 rootResolve.Opacity[state] <= 0.001f)
             {
-                built.Node.Visible = false;
+                if (built.Node.Visible)
+                {
+                    built.Node.Visible = false;
+                }
                 ++_hiddenByState;
                 if (_explain)
                 {
@@ -3893,7 +3965,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 : state >= 0 && (ElementActive is not { } active || state >= active.Length || !active[state]);
             if (off)
             {
-                built.Node.Visible = false;
+                if (built.Node.Visible)
+                {
+                    built.Node.Visible = false;
+                }
                 ++_hiddenByState;
 
                 // The numbers that decided it, not just the count: the terms behind `active`
@@ -3918,7 +3993,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             // resolves the name to its bound elements, `sub_828421F8`/`sub_823FE848` push the
             // slide), whose commands carry the active and opacity the state gate above reads.
 
-            built.Node.Visible = !HiddenAsSlab(built);
+            bool wantNodeVisible = !HiddenAsSlab(built);
+            if (built.Node.Visible != wantNodeVisible)
+            {
+                built.Node.Visible = wantNodeVisible;
+            }
 
             Engine_UiCloneBinding.Lap(ref TicksGates, ref mark);
 
@@ -4029,7 +4108,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 // Drawn on the whole window, it is past this view's half: the seat clip leaves it out, and takes it
                 // back once it is addressed to this half's player. After the piece's texts, whose re-mesh paints
                 // the half's rect (KeepReMeshedToSeat).
-                PaintSeatRect(built.Node, onWindow ? Unbounded : seatRect);
+                Vector4 wantOnceRect = onWindow ? Unbounded : seatRect;
+                if (built.LastOnceSeatRect is not { } prevOnceRect || !prevOnceRect.IsEqualApprox(wantOnceRect))
+                {
+                    PaintSeatRect(built.Node, wantOnceRect);
+                    built.LastOnceSeatRect = wantOnceRect;
+                }
             }
 
             if (onWindow)
@@ -4172,26 +4256,30 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // Which channels the guest has published, re-reported when the set changes — keyed on the
         // change so a HUD that is merely waiting does not read as broken.
         List<Engine_HudValues.Handle> wanted = _wanted;
-        wanted.Clear();
-        foreach (Built built in _built)
+        if (_wantedDirty)
         {
-            if (built.Piece.Value.Length != 0)
+            _wantedDirty = false;
+            wanted.Clear();
+            foreach (Built built in _built)
             {
-                wanted.Add(built.Value);
-            }
-
-            // AND THE CHANNELS NESTED INSIDE A GROUP. A group piece is built with an EMPTY
-            // value — the names it drives belong to the meters inside it — so every nested
-            // channel was invisible to this report. That covers the hold rings on the top box
-            // (`RightTopButton`, `LeftTopButton`) and the box's own extent meters, which is
-            // exactly the set you need when a hold prompt will not fill: without them, a guest
-            // that never publishes and a guest publishing zero look identical, because the
-            // meter read returns 0 rather than nothing for a name the presentation registered.
-            foreach (BoundTrack track in built.Tracks)
-            {
-                if (track.Value is { } nested && !wanted.Contains(nested))
+                if (built.Piece.Value.Length != 0)
                 {
-                    wanted.Add(nested);
+                    wanted.Add(built.Value);
+                }
+
+                // AND THE CHANNELS NESTED INSIDE A GROUP. A group piece is built with an EMPTY
+                // value — the names it drives belong to the meters inside it — so every nested
+                // channel was invisible to this report. That covers the hold rings on the top box
+                // (`RightTopButton`, `LeftTopButton`) and the box's own extent meters, which is
+                // exactly the set you need when a hold prompt will not fill: without them, a guest
+                // that never publishes and a guest publishing zero look identical, because the
+                // meter read returns 0 rather than nothing for a name the presentation registered.
+                foreach (BoundTrack track in built.Tracks)
+                {
+                    if (track.Value is { } nested && !wanted.Contains(nested))
+                    {
+                        wanted.Add(nested);
+                    }
                 }
             }
         }
@@ -4343,6 +4431,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     }
 
     private readonly List<Engine_HudValues.Handle> _wanted = new();
+    private bool _wantedDirty = true;
 
     /// <summary>Why the hidden pieces are hidden, counted over the last pass.</summary>
     private int _hiddenByState;
@@ -4363,6 +4452,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
     /// <summary>Per anchor, how far a mirrored half moves its reading-order pieces this pass (<see cref="MirrorShifts"/>).</summary>
     private readonly Dictionary<(float X, float Y), float> _mirrorShift = new();
+    private readonly Dictionary<(float X, float Y), (float Left, float Right)> _mirrorSpans = new();
 
     private static (float X, float Y) AnchorKey(Engine_HudLayout.Piece piece) => (piece.Anchor.X, piece.Anchor.Y);
 
@@ -4445,7 +4535,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private void MirrorShifts(Vector2 extent, float scale)
     {
         _mirrorShift.Clear();
-        var spans = new Dictionary<(float X, float Y), (float Left, float Right)>();
+        _mirrorSpans.Clear();
         foreach (Built built in _built)
         {
             if (built.StandsIn || !Engine_HudLayout.MirrorsPiece(true, built.Piece, Engine_HudLayout.StandsAsAuthored(built.Rules)) ||
@@ -4458,12 +4548,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             float k = scale * built.ExtraScale;
             (float X, float Y) key = AnchorKey(built.Piece);
             (float left, float right) = (x + (built.ArtLeft * k), x + (built.ArtRight * k));
-            spans[key] = spans.TryGetValue(key, out var seen)
+            _mirrorSpans[key] = _mirrorSpans.TryGetValue(key, out var seen)
                 ? (Mathf.Min(seen.Left, left), Mathf.Max(seen.Right, right))
                 : (left, right);
         }
 
-        foreach (((float X, float Y) key, (float left, float right)) in spans)
+        foreach (((float X, float Y) key, (float left, float right)) in _mirrorSpans)
         {
             _mirrorShift[key] = Engine_HudLayout.Reflect(left, right - left) - left;
         }
@@ -4784,6 +4874,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// with the block placed at its rule's corner of the view (the whole window for a box of the window's). A block that
     /// would meet one laid before it (the counters a subtitle, on a narrow screen or a split half) is raised past it.
     /// </summary>
+    private static readonly Engine_HudTextBlock.Rule[] TextBlockRules =
+    {
+        Engine_HudTextBlock.Subtitle,
+        Engine_HudTextBlock.Corner,
+    };
+
+    private int[] _blockSizes = System.Array.Empty<int>();
+    private Color[] _blockColours = System.Array.Empty<Color>();
+
     private void LayTextBlocks(Engine_UiSeats.Frame frame)
     {
         _blockRects.Clear();
@@ -4792,7 +4891,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return;
         }
 
-        foreach (Engine_HudTextBlock.Rule rule in new[] { Engine_HudTextBlock.Subtitle, Engine_HudTextBlock.Corner })
+        foreach (Engine_HudTextBlock.Rule rule in TextBlockRules)
         {
             _blockMembers.Clear();
             _blockTexts.Clear();
@@ -4832,10 +4931,16 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         float drawScale = rule.OnceForTheWindow && !frame.IsWhole ? (frame.Scale > 0f ? unit / frame.Scale : unit) : unit;
 
         List<int> order = Engine_HudTextBlock.Order(_blockStated);
-        var sizes = new int[_blockMembers.Count];
-        var colours = new Color[_blockMembers.Count];
+        int memberCount = _blockMembers.Count;
+        if (_blockSizes.Length < memberCount)
+        {
+            _blockSizes = new int[memberCount];
+            _blockColours = new Color[memberCount];
+        }
+        int[] sizes = _blockSizes;
+        Color[] colours = _blockColours;
         float authored = 1f;
-        for (int i = 0; i < _blockMembers.Count; i++)
+        for (int i = 0; i < memberCount; i++)
         {
             UiText? record = RecordOf(_blockMembers[i]);
             sizes[i] = record?.Size is > 0 and var stated ? stated : TextSize;
@@ -4847,10 +4952,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // Measured only when the texts or the view change: the walk runs on every guest frame.
         Engine_UiTheme theme = Theme!;
         Vector2 view = extent / Mathf.Max(unit * authored, 0.0001f);
-        string key = $"{view.X:0.#}|{view.Y:0.#}|{string.Join('\u001f', _blockTexts)}|{string.Join(',', sizes)}";
+        string key = $"{view.X:0.#}|{view.Y:0.#}|{string.Join('\u001f', _blockTexts)}|{string.Join(',', System.MemoryExtensions.AsSpan(sizes, 0, memberCount).ToArray())}";
         if (!_blockLaid.TryGetValue(rule.Name, out (string Key, Engine_HudTextBlock.Laid Laid) known) || known.Key != key)
         {
-            known = (key, LayMeasured(rule, view, sizes, theme));
+            int[] keySizes = new int[memberCount];
+            System.Array.Copy(sizes, keySizes, memberCount);
+            known = (key, LayMeasured(rule, view, keySizes, theme));
             _blockLaid[rule.Name] = known;
         }
 

@@ -416,18 +416,27 @@ public static class Engine_UiNetworkSource
 	/// when a new search starts.
 	/// </remarks>
 	private static readonly List<NetBridge.Session> Found = new();
+	private static long _lastSearchPollTick;
 
 	/// <summary>Starts a sweep and drops what the last one found.</summary>
 	public static void BeginSearch()
 	{
 		Found.Clear();
+		_lastSearchPollTick = 0L;
 		Invalidate();
 		NetBridge.SearchSessions();
 	}
 
-	/// <summary>Drains any results that have landed. True when the list changed.</summary>
+	/// <summary>Drains any results that have landed (throttled to 0.25 s). True when the list changed.</summary>
 	public static bool PollSearch()
 	{
+		long now = System.Diagnostics.Stopwatch.GetTimestamp();
+		if (_lastSearchPollTick != 0L && (now - _lastSearchPollTick) < (System.Diagnostics.Stopwatch.Frequency / 4))
+		{
+			return false;
+		}
+
+		_lastSearchPollTick = now;
 		List<NetBridge.Session> landed = NetBridge.TakeSessions();
 		if (landed.Count == 0)
 		{

@@ -1604,7 +1604,11 @@ public sealed class Dx12AndMemoryOptimizationTests
 
 		AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: true)).IsEqual(120);
 		AssertThat(GameWindow.ResolveEffectiveMaxFps(0, focused: false, loadCoverHeld: true)).IsEqual(0);
-		AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: false)).IsEqual(30);
+		AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: false)).IsEqual(120);
+		AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: false, idleMenuCapped: false, unfocusedMaxFps: 30)).IsEqual(30);
+		AssertThat(GameWindow.ResolveEffectiveMaxFps(0, focused: false, loadCoverHeld: false, idleMenuCapped: false, unfocusedMaxFps: 30)).IsEqual(30);
+		AssertThat(GameWindow.ResolveEffectiveMaxFps(20, focused: false, loadCoverHeld: false, idleMenuCapped: false, unfocusedMaxFps: 30)).IsEqual(20);
+		AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: true, idleMenuCapped: false, unfocusedMaxFps: 30)).IsEqual(120);
 	}
 
 	/// <summary>

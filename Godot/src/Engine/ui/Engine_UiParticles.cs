@@ -534,6 +534,10 @@ void fragment() {
 			Name = "GlintView",
 			OwnWorld3D = true,
 			TransparentBg = true,
+			PositionalShadowAtlasSize = 0,
+			Msaa3D = Viewport.Msaa.Disabled,
+			UseOcclusionCulling = false,
+			UseDebanding = false,
 			RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
 		};
 		AddChild(_view);
@@ -589,9 +593,10 @@ void fragment() {
 		_camera.Fov = Engine_UiParticleRule.FieldOfViewDegrees(height);
 
 		Vector2I pixels = (Vector2I)viewport.GetVisibleRect().Size;
-		if (pixels.X > 0 && pixels.Y > 0 && _view.Size != pixels)
+		Vector2I halfPixels = new(System.Math.Max(pixels.X / 2, 1), System.Math.Max(pixels.Y / 2, 1));
+		if (pixels.X > 0 && pixels.Y > 0 && _view.Size != halfPixels)
 		{
-			_view.Size = pixels;
+			_view.Size = halfPixels;
 		}
 
 		_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;

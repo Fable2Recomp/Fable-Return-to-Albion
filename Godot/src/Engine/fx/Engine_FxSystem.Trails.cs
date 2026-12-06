@@ -975,12 +975,22 @@ public sealed partial class Engine_FxSystem
                 hasRibbon = true;
                 if (rt.Mode == 3)
                 {
-                    foreach (VisualRuntime vis in rt.Visuals)
+                    string fxName = builtInst.Place.EffectName;
+                    if (fxName.Contains("weapon", StringComparison.OrdinalIgnoreCase) ||
+                        fxName.Contains("flourish", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (vis.Texture.Contains("weapon", StringComparison.OrdinalIgnoreCase))
+                        isWeaponDoubleTrail = true;
+                    }
+                    else
+                    {
+                        foreach (VisualRuntime vis in rt.Visuals)
                         {
-                            isWeaponDoubleTrail = true;
-                            break;
+                            if (vis.Texture.Contains("weapon", StringComparison.OrdinalIgnoreCase) ||
+                                vis.Texture.Contains("flourish", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isWeaponDoubleTrail = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1182,7 +1192,7 @@ public sealed partial class Engine_FxSystem
                 _detachedParticles = true;
                 _lastSpawnedDoubleSpanSeq = _doubleSpanSeq;
             }
-            else if (RequireDoubleTrailSpan)
+            else if (RequireDoubleTrailSpan && IsWeaponDoubleTrail)
             {
                 ReturnParticle(pt);
                 return;

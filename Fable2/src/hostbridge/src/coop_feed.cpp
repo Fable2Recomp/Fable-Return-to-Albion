@@ -78,16 +78,6 @@ int Fable2NetSetJoinable(int on) {
 #endif
 
 namespace {
-
-/// The pad bound to player-map key 1 or 2, or 0xFFFFFFFF — `Player+0x28`, stored by the
-/// Player ctor `sub_82389938` (`stw r5, 0x28(r31)` at 0x8238998c) from the joining pad. The
-/// map is the only source of the pad; the ENTITY for a key is `PlayerEntityForKey`'s.
-uint32_t PlayerPadForKey(const uint8_t* base, uint32_t wanted) {
-    const uint32_t record = PlayerMapRecordForKey(base, wanted);
-    return record == 0u ? 0xFFFFFFFFu : GuestWordAt(base, record + 0x28u);
-}
-
-
 }  // namespace
 
 extern "C" {
@@ -356,13 +346,35 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopSession(uint32_t* out_words, uint
         out_words[6] = GuestWordAt(base, manager + 100u);
     }
     out_words[7] = PlayerEntityForKey(base, 1u);
-    out_words[8] = PlayerEntityForKey(base, 2u);
+    const uint32_t record2 = (written >= 12u) ? PlayerMapRecordForKey(base, 2u) : 0u;
+    uint32_t p2_entity = 0u;
+    // Check EM+116 slot via PlayerEntityForKey? Avoid second PlayerMapRecordForKey walk when already resolved:
+    {
+        const uint32_t root2 = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
+        const uint32_t game2 = plausible(root2) ? GuestWordAt(base, root2 + 12u) : 0u;
+        const uint32_t holder = plausible(game2) ? GuestWordAt(base, game2 + 88u) : 0u;
+        const uint32_t slot = plausible(holder) ? GuestWordAt(base, holder + 4u) : 0u;
+        const uint32_t manager2 = plausible(slot) ? GuestWordAt(base, slot) : 0u;
+        const uint32_t object = plausible(manager2) ? GuestWordAt(base, manager2 + 116u) : 0u;
+        const uint32_t em_entity = plausible(object) ? GuestWordAt(base, object) : 0u;
+        if (plausible(em_entity)) {
+            p2_entity = em_entity;
+        } else {
+            const uint32_t rec = (written >= 12u) ? record2 : PlayerMapRecordForKey(base, 2u);
+            const uint32_t control = (rec != 0u) ? GuestWordAt(base, rec + 16u) : 0u;
+            const uint32_t hero = plausible(control) ? GuestWordAt(base, control) : 0u;
+            if (plausible(hero)) {
+                p2_entity = hero;
+            }
+        }
+    }
+    out_words[8] = p2_entity;
     const uint32_t root = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
     const uint32_t game = plausible(root) ? GuestWordAt(base, root + 12u) : 0u;
     out_words[9] = plausible(game) && plausible(GuestWordAt(base, game + 140u)) ? 1u : 0u;
     if (written >= 12u) {
         out_words[10] = plausible(game) ? GuestWordAt(base, game + 284u) : 0u;
-        out_words[11] = PlayerPadForKey(base, 2u);
+        out_words[11] = record2 == 0u ? 0xFFFFFFFFu : GuestWordAt(base, record2 + 0x28u);
     }
     if (written == kLocalWords) {
         out_words[12] = refii::vfs::CoopSplitInEffect() != 0 ? 1u : 0u;

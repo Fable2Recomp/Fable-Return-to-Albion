@@ -2843,9 +2843,26 @@ public partial class GameUi : Node, IGameTitleUi
 		return best;
 	}
 
+	private int _cachedWheelPlayerStated;
+	private ulong _cachedWheelPlayerGuestFrame = ulong.MaxValue;
+	private ulong _cachedTwoHoldGuestFrame = ulong.MaxValue;
+	private (float Fraction, bool Pressed) _cachedTwoHold;
+
+	private int GetCachedExpressionWheelPlayer()
+	{
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (gf != _cachedWheelPlayerGuestFrame || Refii.Core.Engine_GuestFrame.Changed)
+		{
+			_cachedWheelPlayerGuestFrame = gf;
+			_cachedWheelPlayerStated = Fable2Bridge.GetExpressionWheelPlayer();
+		}
+
+		return _cachedWheelPlayerStated;
+	}
+
 	private int ExpressionWheelOwner()
 	{
-		int stated = Fable2Bridge.GetExpressionWheelPlayer();
+		int stated = GetCachedExpressionWheelPlayer();
 		if (stated != 0)
 		{
 			_wheelOwner = stated == 2 ? 2 : 1;
@@ -3429,7 +3446,10 @@ public partial class GameUi : Node, IGameTitleUi
 	/// </summary>
 	private void DriveReticule(bool guestFrame = true)
 	{
-		HostBridge.HudSprites(_hudSprites, ref _hudSpritesSerial);
+		if (guestFrame)
+		{
+			HostBridge.HudSprites(_hudSprites, ref _hudSpritesSerial);
+		}
 		if (_reticule is null || !GodotObject.IsInstanceValid(_reticule))
 		{
 			return;
@@ -4684,7 +4704,7 @@ public partial class GameUi : Node, IGameTitleUi
 				HostBridge.PostFrontEndAction("QuickWheel:rb:release");
 			}
 
-			bool wheelStated = Fable2Bridge.GetExpressionWheelPlayer() == 1;
+			bool wheelStated = GetCachedExpressionWheelPlayer() == 1;
 			Fable2Input.WheelOpenStated = wheelStated;
 			if (Fable2Input.QuickWheelPressed)
 			{
@@ -4805,7 +4825,7 @@ public partial class GameUi : Node, IGameTitleUi
 				{
 					HostBridge.PostFrontEndAction("QuickWheel:2:close");
 				}
-				else if (Fable2Input.QuickWheelTwoHeld || Fable2Bridge.GetExpressionWheelPlayer() == 2)
+				else if (Fable2Input.QuickWheelTwoHeld || GetCachedExpressionWheelPlayer() == 2)
 				{
 					if (Refii.Mods.ModWheel.IsOpen(2))
 					{
@@ -4903,7 +4923,13 @@ public partial class GameUi : Node, IGameTitleUi
 
 		if (iconsTwo && _worldIconsTwo!.Lit > 0)
 		{
-			(float fraction, bool pressed) = Fable2Bridge.GetPlayerTwoHold();
+			ulong gfHold = Refii.Core.Engine_GuestFrame.Frame;
+			if (gfHold != _cachedTwoHoldGuestFrame || Refii.Core.Engine_GuestFrame.Changed)
+			{
+				_cachedTwoHoldGuestFrame = gfHold;
+				_cachedTwoHold = Fable2Bridge.GetPlayerTwoHold();
+			}
+			(float fraction, bool pressed) = _cachedTwoHold;
 			_worldIconsTwo.Drive(pressed, fraction * 100f);
 			_worldIconsTwo.TrackProjected(_pooledCanvasTwo ??
 				(System.Collections.Generic.IReadOnlyDictionary<int, Vector2>)new System.Collections.Generic.Dictionary<int, Vector2>(), true);
@@ -6416,16 +6442,19 @@ public partial class GameUi : Node, IGameTitleUi
 		// below need a side.
 		uint role = SessionRole;
 
-		// THE INBOX IS DRAINED EVERY FRAME AND READ ONLY WHILE A SESSION STANDS: a kit, a chunk
-		// or a held pair that arrives after the peer has gone, or before a session exists,
-		// belongs to no one and is dropped rather than stored against the next join.
+		// THE INBOX IS DRAINED ONLY WHILE A SESSION OR LOCAL/ONLINE ROLE STANDS (plus one drain
+		// immediately upon returning to Solo so stale packets are discarded). Solo offline play skips
+		// both CoopReceive() and PlayerStateOutgoing().
 		bool listening = CoopSession.State is CoopSession.Phase.Hosting or CoopSession.Phase.PeerJoined;
-		while (HostBridge.CoopReceive() is { } message)
+		bool drainInbox = listening || CoopSession.LocalCoop || role != 0u || _coopPhaseSeen != CoopSession.Phase.Solo;
+		if (drainInbox)
 		{
-			if (!listening)
+			while (HostBridge.CoopReceive() is { } message)
 			{
-				continue;
-			}
+				if (!listening)
+				{
+					continue;
+				}
 
 			// The players' mod values (core/player_state.h): the peer's statement of the player it
 			// plays, or its writes to the one this machine plays.
@@ -6560,16 +6589,17 @@ public partial class GameUi : Node, IGameTitleUi
 				SetCoopHeroBody(ownHero);
 			}
 		}
+		}
 
 		// THE MODS MUST AGREE. Checked every frame once a peer stands; a mismatch is refused on
 		// this machine whichever side it is.
 		CheckCoopMods(role);
 
-		// THE PLAYERS' MOD VALUES, every frame: what changed goes at once (the store paces itself,
-		// and restates every half second), but only to a standing peer.
-		string[] playerState = HostBridge.PlayerStateOutgoing();
+		// THE PLAYERS' MOD VALUES: what changed goes at once (the store paces itself,
+		// and restates every half second), skipped when no standing peer exists.
 		if (CoopSession.PeerStanding)
 		{
+			string[] playerState = HostBridge.PlayerStateOutgoing();
 			foreach (string line in playerState)
 			{
 				HostBridge.CoopSend(line);
@@ -7785,7 +7815,10 @@ public partial class GameUi : Node, IGameTitleUi
 			DrivePropertyTips(delta);
 		}
 		// What the guest told its presentations since the last frame, before any book stands.
-		Engine_UiSlideStatements.Take();
+		if (guestFrame)
+		{
+			Engine_UiSlideStatements.Take();
+		}
 		if (guestFrame) DriveOwnedScreenProvider();
 		DriveCoopHeroX();
 		if (guestFrame) _books.Drive(_drawn, IsRevealed);

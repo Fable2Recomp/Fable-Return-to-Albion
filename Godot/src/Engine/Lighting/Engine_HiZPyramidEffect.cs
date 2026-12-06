@@ -92,6 +92,9 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     private Engine_VisibilityOracle.GpuQueryBounds[]? _auditStagingBounds;
     private byte[]? _auditStagingBoundsBytes;
     private int _auditRingCursor;
+    private uint _seenBoundsGen;
+    private uint _seenBoundsClearGen;
+    private int _lastQueryHighWater;
 
     // Lazily captured 2 Hz Hi-Z preview image for the Dev Menu Culling tab PiP
     private static readonly object PreviewSync = new();
@@ -515,11 +518,19 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         // 2. Dispatch batched AABB queries into ring readback SSBO and request async readback (skip while frozen since PublishGpuReadback ignores it).
         if (!freezeActive)
         {
-            int queryCount = Engine_VisibilityOracle.CopyQueryBuffer(_stagingBounds);
+            int queryCount = Engine_VisibilityOracle.CopyQueryBufferDelta(
+                _stagingBounds,
+                ref _seenBoundsGen,
+                ref _seenBoundsClearGen,
+                ref _lastQueryHighWater,
+                out int dirtyMin,
+                out int dirtyMax);
             if (queryCount > 0)
             {
                 DispatchQueryBatch(
                     queryCount,
+                    dirtyMin,
+                    dirtyMax,
                     _stagingBounds,
                     _stagingBoundsBytes,
                     _queryBoundsBuffer,
@@ -542,6 +553,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
 
     private void DispatchQueryBatch(
         int queryCount,
+        int dirtyMin,
+        int dirtyMax,
         Engine_VisibilityOracle.GpuQueryBounds[] boundsArray,
         byte[] stagingBytes,
         Rid boundsBuffer,
@@ -558,9 +571,20 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             return;
         }
 
-        int boundsByteLen = queryCount * Marshal.SizeOf<Engine_VisibilityOracle.GpuQueryBounds>();
-        MemoryMarshal.AsBytes(boundsArray.AsSpan(0, queryCount)).CopyTo(stagingBytes);
-        _rd.BufferUpdate(boundsBuffer, 0u, (uint)boundsByteLen, stagingBytes.AsSpan(0, boundsByteLen));
+        if (dirtyMax >= dirtyMin)
+        {
+            int stride = Marshal.SizeOf<Engine_VisibilityOracle.GpuQueryBounds>();
+            int clampedMin = Math.Max(0, dirtyMin);
+            int clampedMax = Math.Min(boundsArray.Length - 1, dirtyMax);
+            if (clampedMax >= clampedMin)
+            {
+                int dirtyCount = clampedMax - clampedMin + 1;
+                int offset = clampedMin * stride;
+                int dirtyBytes = dirtyCount * stride;
+                MemoryMarshal.AsBytes(boundsArray.AsSpan(clampedMin, dirtyCount)).CopyTo(stagingBytes.AsSpan(offset, dirtyBytes));
+                _rd.BufferUpdate(boundsBuffer, (uint)offset, (uint)dirtyBytes, stagingBytes.AsSpan(offset, dirtyBytes));
+            }
+        }
 
         int pAt = 0;
         WriteProjection(_queryParamsFloats, ref pAt, in viewProj);
@@ -676,6 +700,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
 
         DispatchQueryBatch(
             auditCount,
+            0,
+            auditCount - 1,
             _auditStagingBounds,
             _auditStagingBoundsBytes,
             _auditBoundsBuffer,
@@ -1076,7 +1102,7 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         {
             if (_readbackBuffers[i].IsValid)
             {
-                Engine_RdRetire.Retire(_readbackBuffers[i]);
+                Engine_RdRetire.RetireBuffer(_readbackBuffers[i]);
                 _readbackBuffers[i] = default;
             }
         }
@@ -1087,25 +1113,25 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             {
                 if (_auditReadbackBuffers[i].IsValid)
                 {
-                    Engine_RdRetire.Retire(_auditReadbackBuffers[i]);
+                    Engine_RdRetire.RetireBuffer(_auditReadbackBuffers[i]);
                 }
             }
             _auditReadbackBuffers = null;
         }
 
-        if (_auditBoundsBuffer.IsValid) Engine_RdRetire.Retire(_auditBoundsBuffer);
-        if (_auditParamsBuffer.IsValid) Engine_RdRetire.Retire(_auditParamsBuffer);
+        if (_auditBoundsBuffer.IsValid) Engine_RdRetire.RetireBuffer(_auditBoundsBuffer);
+        if (_auditParamsBuffer.IsValid) Engine_RdRetire.RetireBuffer(_auditParamsBuffer);
         _auditBoundsBuffer = default;
         _auditParamsBuffer = default;
         _auditQuerySets = null;
 
-        if (_queryBoundsBuffer.IsValid) Engine_RdRetire.Retire(_queryBoundsBuffer);
-        if (_queryParamsBuffer.IsValid) Engine_RdRetire.Retire(_queryParamsBuffer);
-        if (_nearestSampler.IsValid) Engine_RdRetire.Retire(_nearestSampler);
-        if (_downsamplePipeline.IsValid) Engine_RdRetire.Retire(_downsamplePipeline);
-        if (_downsampleShader.IsValid) Engine_RdRetire.Retire(_downsampleShader);
-        if (_queryPipeline.IsValid) Engine_RdRetire.Retire(_queryPipeline);
-        if (_queryShader.IsValid) Engine_RdRetire.Retire(_queryShader);
+        if (_queryBoundsBuffer.IsValid) Engine_RdRetire.RetireBuffer(_queryBoundsBuffer);
+        if (_queryParamsBuffer.IsValid) Engine_RdRetire.RetireBuffer(_queryParamsBuffer);
+        if (_nearestSampler.IsValid) Engine_RdRetire.RetireBuffer(_nearestSampler);
+        if (_downsamplePipeline.IsValid) Engine_RdRetire.RetireBuffer(_downsamplePipeline);
+        if (_downsampleShader.IsValid) Engine_RdRetire.RetireBuffer(_downsampleShader);
+        if (_queryPipeline.IsValid) Engine_RdRetire.RetireBuffer(_queryPipeline);
+        if (_queryShader.IsValid) Engine_RdRetire.RetireBuffer(_queryShader);
         _queryBoundsBuffer = default;
         _queryParamsBuffer = default;
         _nearestSampler = default;

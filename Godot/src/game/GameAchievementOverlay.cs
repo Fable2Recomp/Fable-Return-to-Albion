@@ -16,6 +16,7 @@ public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 	private readonly Engine_UiViewportIdle _idle = new();
 	private Node3D _mount = null!;
 	private double _netClock;
+	private double _driveClock;
 
 	/// <summary>Enables the shared network-notice toast loop (host-owned join/invite notifications).</summary>
 	public bool EnableNetworkToasts { get; set; }
@@ -35,11 +36,16 @@ public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 
 	protected override void Frame(double delta)
 	{
-		Engine_Achievements.Drive();
-		int requests = Engine_Achievements.TakeUiRequests();
-		if (requests > 0)
+		_driveClock -= delta;
+		if (Refii.Core.Engine_GuestFrame.Changed || _driveClock <= 0d)
 		{
-			GD.Print($"[achievements] the guest asked for the achievements UI ({requests}x)");
+			_driveClock = 0.25d;
+			Engine_Achievements.Drive();
+			int requests = Engine_Achievements.TakeUiRequests();
+			if (requests > 0)
+			{
+				GD.Print($"[achievements] the guest asked for the achievements UI ({requests}x)");
+			}
 		}
 
 		if (EnableNetworkToasts)

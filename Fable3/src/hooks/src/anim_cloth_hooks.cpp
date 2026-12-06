@@ -68,7 +68,7 @@ bool ShouldPublishPoseInModern(const uint8_t* base, uint32_t comp6) {
   if (!PlausibleGuest(entity)) {
     return true;
   }
-  const refii::hostcore::GuestMemoryView view{base};
+  const refii::hostcore::GuestMemoryView view{base, refii_bridge_guarded_copy_fn()};
   const refii::fable3::walk::EntityFields fields(view, entity);
   const refii::fable3::walk::ComponentPairs components(view, fields, entity);
   if (components.Find(kCreatureComponent) == 0u) {

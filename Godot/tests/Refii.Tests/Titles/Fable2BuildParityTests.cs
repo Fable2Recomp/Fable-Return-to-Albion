@@ -38,6 +38,7 @@ public class Fable2BuildParityTests
 		("Godot/src/Engine/level/environment/Engine_ToneMapTheme.cs", 0x82D8E57Au, "theme name hash"),
 		("Godot/src/Engine/entities/Engine_EntityGameplay.cs", 0x83632C03u, "property name hash"),
 		("Godot/src/Engine/entities/Engine_EntityGameplay.cs", 0x820BD770u, "property name hash"),
+		("Fable2/src/hostbridge/tests/entity_walk_test.cpp", 0x83FFFFFCu, "XEX upper boundary literal in PlausibleAddress unit test"),
 	};
 
 	/// <summary>

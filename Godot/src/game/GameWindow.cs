@@ -806,14 +806,23 @@ public partial class GameWindow : Node
 	private int _fenceTicks;
 	private string _lastLoadTrace = string.Empty;
 
+	private ulong _traceFrontEndGuestFrame = ulong.MaxValue;
+
 	private void TraceFrontEnd()
 	{
-		TraceLevelLoad();
-
 		if (HostBridge.TryGetAbiVersion() is null)
 		{
 			return;
 		}
+
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (!Refii.Core.Engine_GuestFrame.Changed && gf == _traceFrontEndGuestFrame)
+		{
+			return;
+		}
+
+		_traceFrontEndGuestFrame = gf;
+		TraceLevelLoad();
 
 		bool up = HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen,
 			out uint state, out bool canPressA, out uint cursor);
@@ -852,6 +861,7 @@ public partial class GameWindow : Node
 			"vsync",
 			"vsync_mode",
 			"max_fps",
+			"unfocused_max_fps",
 			"draw_latency_ticks",
 			"mesh_lod_pixels",
 			GameWindowSettings.SunShadowMapKey,
@@ -1070,20 +1080,21 @@ public partial class GameWindow : Node
 		}
 	}
 
-	internal const int UnfocusedMaxFps = 30;
+	internal const int UnfocusedMaxFps = 0;
 
 	public static int ResolveEffectiveMaxFps(int configuredMaxFps, bool focused, bool loadCoverHeld) =>
-		ResolveEffectiveMaxFps(configuredMaxFps, focused, loadCoverHeld, idleMenuCapped: false);
+		ResolveEffectiveMaxFps(configuredMaxFps, focused, loadCoverHeld, idleMenuCapped: false, unfocusedMaxFps: UnfocusedMaxFps);
 
 	public static int ResolveEffectiveMaxFps(
 		int configuredMaxFps,
 		bool focused,
 		bool loadCoverHeld,
-		bool idleMenuCapped)
+		bool idleMenuCapped,
+		int unfocusedMaxFps = 0)
 	{
-		int cap = focused || loadCoverHeld
+		int cap = focused || loadCoverHeld || unfocusedMaxFps <= 0
 			? configuredMaxFps
-			: (configuredMaxFps > 0 ? System.Math.Min(configuredMaxFps, UnfocusedMaxFps) : UnfocusedMaxFps);
+			: (configuredMaxFps > 0 ? System.Math.Min(configuredMaxFps, unfocusedMaxFps) : unfocusedMaxFps);
 		return loadCoverHeld ? cap : GameIdlePower.Capped(idleMenuCapped, cap);
 	}
 
@@ -1178,7 +1189,7 @@ public partial class GameWindow : Node
 	{
 		bool focused = PlatformHost?.ManagesNativeWindow == true || _windowFocused;
 		bool loadCoverHeld = GameWorld.CoverHeld || !Refii.Models.Engine_ShaderWarmup.Done;
-		int want = ResolveEffectiveMaxFps(_windowSettings.MaxFps, focused, loadCoverHeld, GameIdlePower.MenuCapped);
+		int want = ResolveEffectiveMaxFps(_windowSettings.MaxFps, focused, loadCoverHeld, GameIdlePower.MenuCapped, _windowSettings.UnfocusedMaxFps);
 		SetMaxFps(want);
 	}
 

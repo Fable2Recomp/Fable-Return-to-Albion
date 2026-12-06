@@ -347,6 +347,49 @@ REX_EXTERN(rex_CECParticleEmitter_AttachToEntity) {
 REX_EXTERN(rex_CParticleEmitter_SimulateAndWriteVB) {
   refii_bridge_ensure_alternate_signal_stack();
   if (refii_bridge_is_classic_renderer() == 0) {
+    // When skipping simulation in Modern mode, stopped manual Mode 3 trails (e.g. killed weapon
+    // swings) still have active particle count *(emitter + 340) > 0, preventing
+    // NParticleSystem::CParticleEmitterInstance_vf6 / RetirePass from retiring them.
+    const uint32_t emitter = ctx.r3.u32;
+    if (base != nullptr &&
+        ((emitter >= 0x10000u && emitter < 0x84000000u) ||
+         (emitter >= 0xA0000000u && emitter < 0xC0000000u)) &&
+        (emitter & 3u) == 0u) {
+      auto copy_fn = refii_bridge_guarded_copy_fn();
+      auto load32_be = [&](uint32_t addr, uint32_t* out) -> bool {
+        uint32_t raw = 0u;
+        if (copy_fn != nullptr) {
+          if (!copy_fn(base, addr, &raw, sizeof(raw))) return false;
+        } else {
+          std::memcpy(&raw, base + addr, sizeof(raw));
+        }
+        *out = __builtin_bswap32(raw);
+        return true;
+      };
+      uint32_t emitting = 0u;
+      uint32_t active_particles = 0u;
+      uint8_t dying = 0u;
+      uint32_t age_bits = 0u;
+      uint32_t fade_bits = 0u;
+      if (load32_be(emitter + 196u, &emitting) && load32_be(emitter + 340u, &active_particles) &&
+          active_particles != 0u) {
+        if (copy_fn != nullptr ? copy_fn(base, emitter + 260u, &dying, sizeof(dying))
+                               : (dying = base[emitter + 260u], true)) {
+          bool stopped = (emitting == 0u);
+          if (!stopped && dying != 0u && load32_be(emitter + 252u, &age_bits) &&
+              load32_be(emitter + 264u, &fade_bits)) {
+            float age = 0.0f;
+            float fade = 0.0f;
+            std::memcpy(&age, &age_bits, sizeof(age));
+            std::memcpy(&fade, &fade_bits, sizeof(fade));
+            stopped = age > fade;
+          }
+          if (stopped) {
+            std::memset(base + emitter + 340u, 0, sizeof(uint32_t));
+          }
+        }
+      }
+    }
     return;
   }
   __imp__rex_CParticleEmitter_SimulateAndWriteVB(ctx, base);

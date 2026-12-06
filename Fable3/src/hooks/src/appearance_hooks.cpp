@@ -139,7 +139,7 @@ REX_EXTERN(rex_GraphicAppearanceMorph_RebuildParts) {
   }
   if (base != nullptr && (entity & 3u) == 0u && PlausibleGuest(entity)) {
     refii::fable3::walk::MarkPartitionEntityDirty(entity);
-    const refii::hostcore::GuestMemoryView view{base};
+    const refii::hostcore::GuestMemoryView view{base, refii_bridge_guarded_copy_fn()};
     const refii::fable3::walk::EntityFields fields(view, entity);
     const refii::fable3::walk::ComponentPairs pairs(view, fields, entity);
     refii::hostcore::CaptureAppearanceSnapshot(

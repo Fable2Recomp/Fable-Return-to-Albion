@@ -22,7 +22,13 @@ constexpr uint32_t kCommonOne = 0x3F800000u;
 constexpr uint32_t kCommonIdentity[4] = {0u, 0u, 0u, kCommonOne};
 
 inline bool PlausibleAddress(uint32_t address) {
-  return address >= 0x10000u && address < 0xC0000000u;
+  // Reject NULL/low guard pages and the unmapped Xbox 360 address gap (0x84000000..0x9FFFFFFF).
+  return (address >= 0x10000u && address < 0x84000000u) ||
+         (address >= 0xA0000000u && address < 0xC0000000u);
+}
+
+inline bool PlausibleAlignedPointer(uint32_t address) {
+  return (address & 3u) == 0u && PlausibleAddress(address);
 }
 
 inline float FloatFromBits(uint32_t bits) {

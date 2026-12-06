@@ -462,6 +462,14 @@ void SetEnvironmentValue(const char* name, const char* value) {
 #endif
 }
 
+namespace {
+struct GuardedCopyRegistrar {
+    GuardedCopyRegistrar() {
+        refii_bridge_set_guarded_copy(&CopyGuestPages);
+    }
+} g_guarded_copy_registrar;
+}  // namespace
+
 }  // namespace refii::hostcore
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility pop

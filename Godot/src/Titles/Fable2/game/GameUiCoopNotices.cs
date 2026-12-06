@@ -102,16 +102,19 @@ public partial class GameUi
 		}
 
 		// Property notices (Engine_UiPropertySource): a rented home in disrepair, a repair's outcome.
-		while (Fable2Bridge.TakePropertyNotice() is { } notice)
+		if (Refii.Core.Engine_GuestFrame.Changed)
 		{
-			if (ForwardPropertyNotice(notice.Kind, notice.Uid))
+			while (Fable2Bridge.TakePropertyNotice() is { } notice)
 			{
-				continue;
-			}
+				if (ForwardPropertyNotice(notice.Kind, notice.Uid))
+				{
+					continue;
+				}
 
-			if (Engine_UiPropertySource.Notice(notice.Kind, notice.Uid) is { } said)
-			{
-				_coopNotices.Tell(said);
+				if (Engine_UiPropertySource.Notice(notice.Kind, notice.Uid) is { } said)
+				{
+					_coopNotices.Tell(said);
+				}
 			}
 		}
 

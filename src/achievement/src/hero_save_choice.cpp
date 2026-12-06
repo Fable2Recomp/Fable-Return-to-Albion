@@ -1,5 +1,6 @@
 #include <achievement/hero_save_choice.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -28,6 +29,7 @@ struct Question {
 std::mutex g_mutex;
 std::condition_variable g_answered;
 std::deque<std::shared_ptr<Question>> g_questions;
+std::atomic<std::uint32_t> g_question_count{0u};
 std::uint32_t g_next = 1;
 
 constexpr char kSeparator = '\x1F';
@@ -52,6 +54,7 @@ void Withdraw(const std::shared_ptr<Question>& question) {
   for (auto it = g_questions.begin(); it != g_questions.end(); ++it) {
     if (*it == question) {
       g_questions.erase(it);
+      g_question_count.store(static_cast<std::uint32_t>(g_questions.size()), std::memory_order_release);
       return;
     }
   }
@@ -74,6 +77,7 @@ extern "C" std::int32_t RefiiHeroSaveChoiceAsk(std::uint32_t user, const char* n
   std::unique_lock<std::mutex> lock(g_mutex);
   question->id = g_next++;
   g_questions.push_back(question);
+  g_question_count.store(static_cast<std::uint32_t>(g_questions.size()), std::memory_order_release);
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(present_ms);
   while (!question->answered) {
     if (question->taken) {
@@ -88,6 +92,9 @@ extern "C" std::int32_t RefiiHeroSaveChoiceAsk(std::uint32_t user, const char* n
 }
 
 extern "C" std::uint32_t RefiiHeroSaveChoiceFront(char* out, std::uint32_t capacity) {
+  if (g_question_count.load(std::memory_order_acquire) == 0u) {
+    return 0u;
+  }
   std::string record;
   {
     std::lock_guard<std::mutex> lock(g_mutex);

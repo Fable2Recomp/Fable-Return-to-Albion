@@ -24,12 +24,15 @@ void refii_bridge_morph_touch(uint32_t entity) {
   if (entity == 0u) {
     return;
   }
-  std::lock_guard<std::mutex> guard(g_morph_gen_lock);
-  uint32_t& gen = g_morph_generations[entity];
-  ++gen;
-  if (gen == 0u) {
-    gen = 1u;
+  {
+    std::lock_guard<std::mutex> guard(g_morph_gen_lock);
+    uint32_t& gen = g_morph_generations[entity];
+    ++gen;
+    if (gen == 0u) {
+      gen = 1u;
+    }
   }
+  refii_bridge_appearance_mark_dirty(entity, REFII_APPEARANCE_DIRTY_MORPH_STATE);
 }
 
 uint32_t refii_bridge_morph_generation(uint32_t entity) {

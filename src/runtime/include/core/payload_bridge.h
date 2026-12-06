@@ -532,10 +532,11 @@ int32_t refii_bridge_camera_offset_read(int32_t player, float* out7);
 // renderable's camera alpha) keeps player one's camera's fades; this is player two's half's. Read by the shell.
 // - replaces the book: `count` entities (guest addresses) and their alphas; 0 empties it;
 void refii_bridge_partner_camera_alphas_set(const uint32_t* entities, const float* alphas, uint32_t count);
-// - up to `capacity` entries into the arrays; returns how many the book holds (may exceed capacity), and
-//   `serial` (may be null) one more at every statement.
-uint32_t refii_bridge_partner_camera_alphas_read(uint32_t* entities, float* alphas, uint32_t capacity,
-                                                 uint32_t* serial);
+// - up to `capacity` entries into the arrays; returns how many the book holds (may exceed capacity), or
+//   REFII_STATED_UNCHANGED_SENTINEL (0xFFFFFFFFu) when `known_serial != 0u` matches the current serial;
+//   and writes the current `serial` (may be null).
+uint32_t refii_bridge_partner_camera_alphas_read(uint32_t known_serial, uint32_t* entities, float* alphas,
+                                                 uint32_t capacity, uint32_t* serial);
 
 // THE WORLD A TITLE STATES (src/runtime/src/core/stated_world.cpp): what its hooks see the guest's
 // own entry points called with; its host bridge reads each back for the shell.
@@ -674,7 +675,10 @@ uint32_t refii_bridge_scene_objects_read(uint32_t holder, uint32_t* out, uint32_
 #define REFII_APPEARANCE_DIRTY_PART_HIDES (1u << 1)
 #define REFII_APPEARANCE_DIRTY_PART_MORPHS (1u << 2)
 #define REFII_APPEARANCE_DIRTY_TEXTURE_LAYERS (1u << 3)
-#define REFII_APPEARANCE_DIRTY_ALL 0x0Fu
+#define REFII_APPEARANCE_DIRTY_MORPH_STATE (1u << 4)
+#define REFII_APPEARANCE_DIRTY_ALL 0x1Fu
+
+void refii_bridge_appearance_mark_dirty(uint32_t entity, uint32_t mask);
 
 typedef struct RefiiAppearanceDirtyEvent {
   uint32_t entity_addr;
@@ -888,7 +892,8 @@ int32_t refii_bridge_reticle_read(uint32_t player, uint32_t slot, float* out_val
 #define REFII_HUD_SPRITE_OWNER_WORDS 6u
 void refii_bridge_hud_sprites_stated(uint32_t kind, uint32_t key, uint32_t frame, const float* pass_values,
                                      uint32_t count, const uint32_t* words, const float* values);
-uint32_t refii_bridge_hud_sprites_read(uint32_t* out_owner_words, float* out_owner_values, uint32_t max_owners,
+uint32_t refii_bridge_hud_sprites_read(uint32_t known_serial, uint32_t* out_owner_words,
+                                       float* out_owner_values, uint32_t max_owners,
                                        uint32_t* out_sprite_words, float* out_sprite_values,
                                        uint32_t max_sprites, uint32_t* out_serial);
 
@@ -1189,6 +1194,12 @@ int32_t refii_bridge_entities_consume_hf_published(void);
 void refii_bridge_note_debug_call_result(uint32_t addr, uint64_t r3, const char* note, size_t length);
 uint32_t refii_bridge_get_debug_call_result(uint64_t* out_seq, uint32_t* out_addr, uint64_t* out_r3,
                                             char* out_note, uint32_t note_capacity);
+
+// Optional SEH/signal-guarded guest memory read callback registered by refii_hostcore so header-only
+// walkers (GuestMemoryView) absorb torn/unmapped reads during teardown without linking refii_hostcore.
+typedef bool (*RefiiGuardedCopyFn)(const uint8_t* base, uint32_t address, void* out, size_t size);
+void refii_bridge_set_guarded_copy(RefiiGuardedCopyFn fn);
+RefiiGuardedCopyFn refii_bridge_guarded_copy_fn(void);
 
 #ifdef __cplusplus
 }  // extern "C"

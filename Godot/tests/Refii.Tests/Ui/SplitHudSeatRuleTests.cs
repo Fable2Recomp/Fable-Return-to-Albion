@@ -143,7 +143,8 @@ public class SplitHudSeatRuleTests
 		}
 
 		string view = System.IO.File.ReadAllText(System.IO.Path.Combine(at, "Godot", "src", "Engine", "ui", "Engine_HudView.cs"));
-		AssertThat(view.Contains("PaintSeatRect(built.Node, onWindow ? Unbounded : seatRect);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(view.Contains("Vector4 wantOnceRect = onWindow ? Unbounded : seatRect;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(view.Contains("PaintSeatRect(built.Node, wantOnceRect);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(view.Contains("if (once && _seatRect is { } seatRect)", StringComparison.Ordinal)).IsTrue();
 	}
 

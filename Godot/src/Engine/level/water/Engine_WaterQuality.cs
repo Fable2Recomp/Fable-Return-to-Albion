@@ -460,7 +460,7 @@ public static class Engine_WaterQuality
     public static WaterMirrorSpec MirrorFor(WaterQualityTier tier) => tier switch
     {
         WaterQualityTier.Low => new(false, 256, 4, 50f, 4f),
-        WaterQualityTier.Balanced => new(true, 272, 2, 800f, 4f),
+        WaterQualityTier.Balanced => new(true, 272, 4, 300f, 4f),
         WaterQualityTier.High => new(true, 352, 2, 1200f, 3.5f),
         WaterQualityTier.Ultra => new(true, 576, 1, float.PositiveInfinity, 2f),
         _ => new(true, 272, 2, 800f, 4f),

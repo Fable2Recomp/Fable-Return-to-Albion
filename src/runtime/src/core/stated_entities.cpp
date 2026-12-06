@@ -13,8 +13,9 @@ namespace {
 constexpr uint32_t kMaxEntityDeltas = 16384u;
 
 std::mutex g_mutex;
+std::mutex g_staging_mutex;
 
-// Producer step staging (guest GameThread only between begin_step and end_step).
+// Producer step staging (protected by g_staging_mutex).
 RefiiEntityFrameHeader g_staging_header{};
 std::vector<RefiiEntityDelta> g_staging_dynamics;
 std::vector<RefiiAttachmentRecord> g_staging_attachments;
@@ -165,7 +166,7 @@ bool AttachmentsDiffer(const std::vector<RefiiAttachmentRecord>& a,
 extern "C" {
 
 void refii_bridge_entities_clear(void) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::scoped_lock lock(g_staging_mutex, g_mutex);
   g_staging_dynamics.clear();
   g_staging_attachments.clear();
   g_staging_keys.clear();
@@ -214,6 +215,7 @@ void refii_bridge_entities_begin_step(uint64_t sim_tick, uint32_t guest_frame, u
                                       uint32_t hero_p2_addr, uint32_t hero_p1_zone,
                                       uint32_t hero_p2_zone, uint32_t dog_p1_addr,
                                       uint32_t dog_p2_addr, uint16_t frame_flags) {
+  std::lock_guard<std::mutex> lock(g_staging_mutex);
   g_staging_header.sim_tick = sim_tick;
   g_staging_header.guest_frame = guest_frame;
   g_staging_header.hero_p1_addr = hero_p1_addr;
@@ -232,6 +234,7 @@ void refii_bridge_entities_begin_step(uint64_t sim_tick, uint32_t guest_frame, u
 }
 
 void refii_bridge_entities_submit_dynamic(const RefiiEntityDelta* state) {
+  std::lock_guard<std::mutex> lock(g_staging_mutex);
   if (!g_step_active || state == nullptr || state->entity_addr == 0u) {
     return;
   }
@@ -239,6 +242,7 @@ void refii_bridge_entities_submit_dynamic(const RefiiEntityDelta* state) {
 }
 
 void refii_bridge_entities_submit_attachment(const RefiiAttachmentRecord* record) {
+  std::lock_guard<std::mutex> lock(g_staging_mutex);
   if (!g_step_active || record == nullptr || record->child_addr == 0u || record->parent_addr == 0u) {
     return;
   }
@@ -246,6 +250,7 @@ void refii_bridge_entities_submit_attachment(const RefiiAttachmentRecord* record
 }
 
 void refii_bridge_entities_submit_collected_key(uint32_t entity_addr, uint32_t mask) {
+  std::lock_guard<std::mutex> lock(g_staging_mutex);
   if (!g_step_active || entity_addr == 0u || mask == 0u) {
     return;
   }
@@ -253,12 +258,11 @@ void refii_bridge_entities_submit_collected_key(uint32_t entity_addr, uint32_t m
 }
 
 void refii_bridge_entities_end_step(void) {
+  std::scoped_lock lock(g_staging_mutex, g_mutex);
   if (!g_step_active) {
     return;
   }
   g_step_active = false;
-
-  std::lock_guard<std::mutex> lock(g_mutex);
   g_seen_scratch.clear();
   if (g_staging_dynamics.size() > g_seen_scratch.bucket_count()) {
     g_seen_scratch.reserve(g_staging_dynamics.size());

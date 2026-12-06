@@ -26,11 +26,21 @@ public partial class GameWorld
 		}
 	}
 
+	private ulong _cameraOffsetOneGuestFrame = ulong.MaxValue;
+	private float[]? _cameraOffsetOneCached;
+
 	private void ApplyCameraToGodot(Transform3D transform, float fov)
 	{
 		// A mod's display offset (camera_offset) moves the picture only: everything above keeps the
-		// stated camera, and the guest is never told.
-		float[]? offset = HostBridge.GetCameraOffset(1);
+		// stated camera, and the guest is never told. Cached per guest frame.
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (gf != _cameraOffsetOneGuestFrame || Refii.Core.Engine_GuestFrame.Changed)
+		{
+			_cameraOffsetOneGuestFrame = gf;
+			_cameraOffsetOneCached = HostBridge.GetCameraOffset(1);
+		}
+
+		float[]? offset = _cameraOffsetOneCached;
 		transform = Refii.Camera.Engine_CameraViews.Offset(transform, offset);
 		fov = Refii.Camera.Engine_CameraViews.OffsetFov(fov, offset);
 		if (_cameraDirty || !_lastCameraTransform.IsEqualApprox(transform))

@@ -757,10 +757,23 @@ public partial class Engine_ClothBody : MeshInstance3D
 
         PhysMat4 world = Engine_PhysicsMatrix.FromTransform3D(parent.GlobalTransform);
         Vector3 wind = Refii.Level.Engine_Weather.WindWorld;
+        bool windBlowing = wind.LengthSquared() > 0.01f;
+        if (_skeleton is null && windBlowing)
+        {
+            double nowSec = Time.GetTicksMsec() * 0.001;
+            float phase = (float)(nowSec * 2.1 + (world.R3.X * 0.37) + (world.R3.Z * 0.53));
+            float gust = 1.0f + 0.32f * MathF.Sin(phase) + 0.16f * MathF.Cos(phase * 1.73f);
+            Vector3 perp = new Vector3(-wind.Z, 0.0f, wind.X) * (0.18f * MathF.Sin(phase * 1.37f));
+            wind = wind * gust + perp;
+        }
 
         if (_sleeping)
         {
-            if (!Woken(world, wind))
+            if (_skeleton is null && windBlowing)
+            {
+                _sleeping = false;
+            }
+            else if (!Woken(world, wind))
             {
                 System.Threading.Interlocked.Increment(ref _slept);
                 return;
@@ -796,7 +809,10 @@ public partial class Engine_ClothBody : MeshInstance3D
     {
         long from = System.Diagnostics.Stopwatch.GetTimestamp();
         long allocFrom = System.GC.GetAllocatedBytesForCurrentThread();
-        bool still = _jobStepped && _skeleton is null;
+        bool windActiveForBanner = _instances.Count > 0 && _instances[0].WindDirWorld.X * _instances[0].WindDirWorld.X +
+            _instances[0].WindDirWorld.Y * _instances[0].WindDirWorld.Y +
+            _instances[0].WindDirWorld.Z * _instances[0].WindDirWorld.Z > 0.01f;
+        bool still = _jobStepped && _skeleton is null && !windActiveForBanner;
 
         for (int i = 0; i < _instances.Count; i++)
         {
@@ -1139,7 +1155,8 @@ public partial class Engine_ClothBody : MeshInstance3D
             ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64()
             : 0u;
         _cachedStatedMaxDistance = _cachedEntityAddress != 0u &&
-            Refii.Host.HostBridge.GetEntityClothDistance(_cachedEntityAddress, out float stated)
+            Refii.Host.HostBridge.GetEntityClothDistance(_cachedEntityAddress, out float stated) &&
+            stated > 0f
             ? stated
             : DefaultMaxClothDistance;
         return _cachedStatedMaxDistance;

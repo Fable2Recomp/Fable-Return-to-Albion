@@ -146,9 +146,34 @@ public static partial class HostBridge
 		JobWorker = 26,
 	}
 
+	private static readonly uint[] _statedCacheValues = new uint[32];
+	private static readonly ulong[] _statedCacheFrames = new ulong[32];
+
 	/// <summary>The word the guest's own call last stated under <paramref name="key"/>; 0 until one is.</summary>
-	public static uint Stated(StatedValue key) =>
-		TryGetAbiVersion() is null ? 0u : RefiiHostStatedValue((uint)key);
+	public static uint Stated(StatedValue key)
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return 0u;
+		}
+
+		uint idx = (uint)key;
+		if (idx < (uint)_statedCacheValues.Length)
+		{
+			ulong stamp = Refii.Core.Engine_GuestFrame.Frame + 1ul;
+			if (_statedCacheFrames[idx] == stamp)
+			{
+				return _statedCacheValues[idx];
+			}
+
+			uint value = RefiiHostStatedValue(idx);
+			_statedCacheValues[idx] = value;
+			_statedCacheFrames[idx] = stamp;
+			return value;
+		}
+
+		return RefiiHostStatedValue(idx);
+	}
 
 	private static uint[] _partnerFadeEntities = new uint[64];
 	private static float[] _partnerFadeAlphas = new float[64];
@@ -161,28 +186,45 @@ public static partial class HostBridge
 	/// </summary>
 	public static uint PartnerCameraAlphas(System.Collections.Generic.Dictionary<uint, float> into)
 	{
-		into.Clear();
+		uint serial = 0u;
+		PartnerCameraAlphas(into, ref serial);
+		return serial;
+	}
+
+	public static bool PartnerCameraAlphas(System.Collections.Generic.Dictionary<uint, float> into, ref uint serial)
+	{
 		if (TryGetAbiVersion() is null || !IsGuestUp)
 		{
-			return 0u;
+			bool had = into.Count != 0;
+			into.Clear();
+			serial = 0u;
+			return had;
 		}
 
-		uint held = RefiiHostGetPartnerCameraAlphas(_partnerFadeEntities, _partnerFadeAlphas, (uint)_partnerFadeEntities.Length, out uint serial);
-		if (held > _partnerFadeEntities.Length)
+		uint held = RefiiHostGetPartnerCameraAlphas(serial, _partnerFadeEntities, _partnerFadeAlphas,
+			(uint)_partnerFadeEntities.Length, out uint now);
+		if (held == StatedUnchangedSentinel)
+		{
+			serial = now;
+			return false;
+		}
+		if (held > _partnerFadeEntities.Length && held < 0x10000000u)
 		{
 			int grown = (int)System.Math.Min(System.Numerics.BitOperations.RoundUpToPowerOf2(held), 4096u);
 			_partnerFadeEntities = new uint[grown];
 			_partnerFadeAlphas = new float[grown];
-			held = RefiiHostGetPartnerCameraAlphas(_partnerFadeEntities, _partnerFadeAlphas, (uint)grown, out serial);
+			held = RefiiHostGetPartnerCameraAlphas(0u, _partnerFadeEntities, _partnerFadeAlphas, (uint)grown, out now);
 		}
 
+		serial = now;
+		into.Clear();
 		int n = (int)System.Math.Min(held, (uint)_partnerFadeEntities.Length);
 		for (int i = 0; i < n; i++)
 		{
 			into[_partnerFadeEntities[i]] = _partnerFadeAlphas[i];
 		}
 
-		return serial;
+		return true;
 	}
 
 	private const int HudSpriteOwners = 16;
@@ -207,10 +249,11 @@ public static partial class HostBridge
 			return had;
 		}
 
-		uint owners = RefiiHostGetHudSprites(_hudSpriteOwnerWords, _hudSpriteOwnerValues, HudSpriteOwners,
+		uint owners = RefiiHostGetHudSprites(serial, _hudSpriteOwnerWords, _hudSpriteOwnerValues, HudSpriteOwners,
 			_hudSpriteWords, _hudSpriteValues, (uint)(_hudSpriteWords.Length / Engine_HudSprite.SpriteWords), out uint now);
-		if (now == serial)
+		if (owners == StatedUnchangedSentinel || now == serial)
 		{
+			serial = now;
 			return false;
 		}
 
@@ -489,13 +532,16 @@ public static partial class HostBridge
 	/// it. The payload is NUL-separated fields plus a parallel kind array — one length byte per
 	/// record, then one kind per argument. See docs/ui_native_cut.md.
 	/// </remarks>
+	private static readonly System.Collections.Generic.List<Engine_UiModel.GuiNativeCall> EmptyGuiNativeCalls = new();
+
 	public static System.Collections.Generic.List<Engine_UiModel.GuiNativeCall> TakeGuiNativeCalls()
 	{
-		var calls = new System.Collections.Generic.List<Engine_UiModel.GuiNativeCall>();
-		if (TryGetAbiVersion() is null)
+		if (TryGetAbiVersion() is null || GuiNativeCounters().Pending == 0)
 		{
-			return calls;
+			return EmptyGuiNativeCalls;
 		}
+
+		var calls = new System.Collections.Generic.List<Engine_UiModel.GuiNativeCall>();
 
 		// The export hands over what fits and puts the rest back at the front of its queue: drain
 		// until none waits. A first record that fits no buffer makes these grow (to the native
@@ -534,8 +580,6 @@ public static partial class HostBridge
 	{
 		byte[] text = _guiText ??= new byte[64 * 1024];
 		byte[] kinds = _guiKinds ??= new byte[4096];
-		System.Array.Clear(text);
-		System.Array.Clear(kinds);
 		uint count;
 		try
 		{
@@ -1213,10 +1257,13 @@ public static partial class HostBridge
 			: System.Text.Encoding.ASCII.GetString(code, 0, (int)length);
 	}
 
+	[System.ThreadStatic]
+	private static byte[]? _loadingArtScratch;
+
 	/// <summary>The chosen loading art, or null when there is no loading screen.</summary>
 	public static LoadingArt? GetLoadingScreenArt()
 	{
-		var buffer = new byte[128];
+		byte[] buffer = _loadingArtScratch ??= new byte[128];
 		try
 		{
 			uint ok = RefiiHostGetLoadingScreenArt(
@@ -1413,12 +1460,12 @@ public static partial class HostBridge
 	private static extern uint RefiiHostStatedValue(uint key);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetHudSprites(uint[] outOwnerWords, float[] outOwnerValues, uint maxOwners,
+	private static extern uint RefiiHostGetHudSprites(uint knownSerial, uint[] outOwnerWords, float[] outOwnerValues, uint maxOwners,
 		uint[] outSpriteWords, float[] outSpriteValues, uint maxSprites, out uint outSerial);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetPartnerCameraAlphas(
-		uint[] outEntities, float[] outAlphas, uint capacity, out uint outSerial);
+		uint knownSerial, uint[] outEntities, float[] outAlphas, uint capacity, out uint outSerial);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHudMeters([Out] uint[]? hashes, [Out] float[]? values, uint capacity);

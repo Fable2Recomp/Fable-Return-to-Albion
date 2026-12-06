@@ -242,15 +242,36 @@ public partial class Engine_LightFlicker : Node
 		bool stepped = steps > 0;
 		foreach (Flickering light in _lights)
 		{
-			if (IsInstanceValid(light.Node) && light.Node.Visible)
+			if (!IsInstanceValid(light.Node) || !light.Node.Visible)
 			{
-				++Updates;
-				++RadiusCandidates;
-				Apply(
-					light,
-					light.PreviousPhase + ((light.Phase - light.PreviousPhase) * between),
-					updateTableRadius: stepped || light.WrittenRadiusScale < 0.0f);
+				continue;
 			}
+
+			float fade = Engine_LightShadowBudget.VisibilityFactorOf(light.Node);
+			if (fade <= 0.0f && light.BaseEnergy > 0.0f)
+			{
+				continue;
+			}
+
+			++Updates;
+			if (!stepped)
+			{
+				if (light.WrittenRadiusScale < 0.0f)
+				{
+					++RadiusCandidates;
+					Apply(
+						light,
+						light.PreviousPhase + ((light.Phase - light.PreviousPhase) * between),
+						updateTableRadius: true);
+				}
+				continue;
+			}
+
+			++RadiusCandidates;
+			Apply(
+				light,
+				light.PreviousPhase + ((light.Phase - light.PreviousPhase) * between),
+				updateTableRadius: true);
 		}
 	}
 

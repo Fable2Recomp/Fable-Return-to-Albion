@@ -9,6 +9,9 @@ public partial class GameWorld
 
 	private HostBridge.MouseLookState? _cameraLookBefore;
 	private HostBridge.MouseLookState? _cameraLookAfter;
+	private HostBridge.GuestCamera _lastStatedGuestCamera;
+	private bool _hasStatedGuestCamera;
+	private ulong _mouseLookSampleGuestFrame = ulong.MaxValue;
 
 	private void world_processBody(double delta)
 	{
@@ -17,14 +20,27 @@ public partial class GameWorld
 			return;
 		}
 
-		// The camera statements are taken every frame, world up or not, so the rebuild never
-		// misses an update (Engine_CameraFeed). The mouse's account is read on both sides of the
-		// take: the camera's read is the take, and a turn in flight across it is a torn read below.
-		_cameraLookBefore = HostBridge.GetMouseLook();
-		Refii.Camera.Engine_CameraFeed.Pump();
-		_cameraLookAfter = HostBridge.GetMouseLook();
-		if (Refii.Camera.Engine_CameraFeed.AsGuestCamera(Refii.Camera.Engine_CameraFeed.Drawn?.Live) is { } drawnCamera)
+		// Pump camera statements once per guest step; between steps reuse the cached mouse look
+		// unless KBM active-look or host-aim needs a mid-frame read.
+		bool guestChanged = Refii.Core.Engine_GuestFrame.Changed;
+		if (guestChanged || _mouseLookSampleGuestFrame != Refii.Core.Engine_GuestFrame.Frame)
 		{
+			_mouseLookSampleGuestFrame = Refii.Core.Engine_GuestFrame.Frame;
+			_cameraLookBefore = HostBridge.GetMouseLook();
+			Refii.Camera.Engine_CameraFeed.Pump();
+			_cameraLookAfter = HostBridge.GetMouseLook();
+		}
+		else
+		{
+			Refii.Camera.Engine_CameraFeed.Pump();
+			_cameraLookAfter = _cameraLookBefore;
+		}
+
+		if (Refii.Camera.Engine_CameraFeed.AsGuestCamera(Refii.Camera.Engine_CameraFeed.Drawn?.Live) is { } drawnCamera &&
+			(!_hasStatedGuestCamera || !drawnCamera.Equals(_lastStatedGuestCamera)))
+		{
+			_hasStatedGuestCamera = true;
+			_lastStatedGuestCamera = drawnCamera;
 			HostBridge.StateCamera(drawnCamera);
 		}
 

@@ -174,7 +174,8 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
   const uint32_t dog_p2 = (hero_p2 != 0u) ? RefiiCoopPlayerDog(base, 2) : 0u;
 
   refii::fable2::walk::PublishGuestStep(
-      refii::hostcore::GuestMemoryView{base}, em, wm, sim_tick, guest_frame, hero_p1, hero_p2,
+      refii::hostcore::GuestMemoryView{base, refii_bridge_guarded_copy_fn()}, em, wm, sim_tick,
+      guest_frame, hero_p1, hero_p2,
       refii_bridge_keep_animated_in_view() != 0,
       [](uint32_t addr) { return refii::guest::Address(addr); }, callbacks, dog_p1, dog_p2);
   if (from_hf) {

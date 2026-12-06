@@ -212,35 +212,52 @@ public partial class Engine_SkyEnvironmentNode
         Vector3 right = camera is not null ? view.X : Vector3.Right;
         Vector3 up = camera is not null ? view.Y : Vector3.Up;
 
-        // Written only when it changes (it is 1 under a clear sky): every material write
-        // queues the material's update for the renderer, the same value or not.
-        if (ResolveChildCached(celestial, ref _moonGlareMesh, Path_MoonGlare) is
-                { MaterialOverride: ShaderMaterial moonGlare })
+        double glareNow = Time.GetTicksMsec() * 0.001;
+        bool sampleGlare = _lastGlareSampleSec < 0.0 ||
+            (glareNow - _lastGlareSampleSec) >= 0.1 ||
+            right.DistanceSquaredTo(_lastGlareRight) > 0.01f ||
+            up.DistanceSquaredTo(_lastGlareUp) > 0.01f;
+        if (sampleGlare)
         {
-            // The moon glare is a scene draw (celestial_overlay); the cloud term is its vis.
-            Vector3 moonDir = Engine_SkyFrame.ToGodot(frame.MoonDirection);
-            float vis = CloudVisibility(clouds, cloudTheme, moonDir, right, up);
-            if (!ReferenceEquals(moonGlare, _moonGlareVisMaterial) || vis != _moonGlareVis)
-            {
-                moonGlare.SetShaderParameter(Param_element_vis, vis);
-                _moonGlareVisMaterial = moonGlare;
-                _moonGlareVis = vis;
-            }
-        }
+            _lastGlareSampleSec = glareNow;
+            _lastGlareRight = right;
+            _lastGlareUp = up;
 
-        if (ResolveChildCached(celestial, ref _sunGlareMesh, Path_SunGlare) is
-                { MaterialOverride: ShaderMaterial sunGlare })
-        {
-            Vector3 sunDir = Engine_SkyFrame.ToGodot(frame.SunDirection);
-            float vis = CloudVisibility(clouds, cloudTheme, sunDir, right, up);
-            if (!ReferenceEquals(sunGlare, _sunGlareVisMaterial) || vis != _sunGlareVis)
+            // Written only when it changes (it is 1 under a clear sky): every material write
+            // queues the material's update for the renderer, the same value or not.
+            if (ResolveChildCached(celestial, ref _moonGlareMesh, Path_MoonGlare) is
+                    { MaterialOverride: ShaderMaterial moonGlare })
             {
-                sunGlare.SetShaderParameter(Param_element_vis, vis);
-                _sunGlareVisMaterial = sunGlare;
-                _sunGlareVis = vis;
+                // The moon glare is a scene draw (celestial_overlay); the cloud term is its vis.
+                Vector3 moonDir = Engine_SkyFrame.ToGodot(frame.MoonDirection);
+                float vis = CloudVisibility(clouds, cloudTheme, moonDir, right, up);
+                if (!ReferenceEquals(moonGlare, _moonGlareVisMaterial) || vis != _moonGlareVis)
+                {
+                    moonGlare.SetShaderParameter(Param_element_vis, vis);
+                    _moonGlareVisMaterial = moonGlare;
+                    _moonGlareVis = vis;
+                }
+            }
+
+            if (ResolveChildCached(celestial, ref _sunGlareMesh, Path_SunGlare) is
+                    { MaterialOverride: ShaderMaterial sunGlare })
+            {
+                Vector3 sunDir = Engine_SkyFrame.ToGodot(frame.SunDirection);
+                float vis = CloudVisibility(clouds, cloudTheme, sunDir, right, up);
+                if (!ReferenceEquals(sunGlare, _sunGlareVisMaterial) || vis != _sunGlareVis)
+                {
+                    sunGlare.SetShaderParameter(Param_element_vis, vis);
+                    _sunGlareVisMaterial = sunGlare;
+                    _sunGlareVis = vis;
+                }
             }
         }
     }
+
+    private double _lastGlareSampleSec = -1.0;
+    private Vector3 _lastGlareRight;
+    private Vector3 _lastGlareUp;
+    private readonly Vector4[] _lastCloudUv = new Vector4[4];
 
     /// <summary>The glare materials' last written <c>element_vis</c> (AnimateSky), so an unchanged one is not written again.</summary>
     private ShaderMaterial? _moonGlareVisMaterial;
@@ -328,8 +345,15 @@ public partial class Engine_SkyEnvironmentNode
                 _cloudUvY[index] +
                 (velocityY * Engine_Clouds.VelocityScale * delta));
 
-            entry.Material.SetShaderParameter(Param_uv_scale_offset, new Vector4(
-                entry.UvScaleX, entry.UvScaleY, _cloudUvX[index], _cloudUvY[index]));
+            var nextUv = new Vector4(entry.UvScaleX, entry.UvScaleY, _cloudUvX[index], _cloudUvY[index]);
+            if (index >= _lastCloudUv.Length || _lastCloudUv[index] != nextUv)
+            {
+                if (index < _lastCloudUv.Length)
+                {
+                    _lastCloudUv[index] = nextUv;
+                }
+                entry.Material.SetShaderParameter(Param_uv_scale_offset, nextUv);
+            }
             if (entry.IsClassic)
             {
                 Engine_ClassicClouds.SetScroll(entry.Material, _cloudUvX[index], _cloudUvY[index]);

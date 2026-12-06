@@ -679,6 +679,8 @@ public static class SettingMetadata
         ["max_fps"] = ("Frame limit",
             "The most frames a second the game draws; 0 is no limit. An even 30 keeps a device cooler and "
             + "steadier than an uneven higher rate."),
+        ["unfocused_max_fps"] = ("Background frame limit",
+            "Caps the frame rate while the window is unfocused. 0 leaves it uncapped in the background."),
         [Refii.Game.GameFpsCounter.Key] = ("FPS counter", "Shows the frame rate, small, in the top left corner of the screen."),
         ["render_scale_percent"] = ("Resolution",
             "How sharp the world is drawn, as a percentage of the screen's own resolution. Menus and text "
@@ -959,10 +961,14 @@ public static class SettingMetadata
                 SettingsTab.Display, "Frame Rate & Sync", SettingTier.Essential, "Frame Rate Limit",
                 "Caps rendered FPS to save power and heat; simulation always runs at full speed.",
                 new NumericRange(0, 240, 5, " FPS", "Uncapped"), Order: 60),
+            ["unfocused_max_fps"] = new(
+                SettingsTab.Display, "Frame Rate & Sync", SettingTier.Essential, "Background Frame Rate Limit",
+                "Caps rendered FPS while the game window is unfocused (0 = Uncapped).",
+                new NumericRange(0, 120, 5, " FPS", "Uncapped"), Order: 61),
             [Refii.Game.GameFpsCounter.Key] = new(
                 SettingsTab.Display, "Frame Rate & Sync", SettingTier.Essential, "FPS Counter",
                 "Shows the frame rate, small, in the top left corner of the screen.",
-                Order: 61),
+                Order: 62),
 
             ["render_scaler"] = new(
                 SettingsTab.Display, "Upscaling & Anti-Aliasing", SettingTier.Essential, "Upscaler",

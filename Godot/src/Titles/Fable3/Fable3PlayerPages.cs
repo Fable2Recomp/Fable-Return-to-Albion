@@ -34,6 +34,11 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 	private List<Engine_UiMenuSources.Row> _rows = new();
 	private readonly HashSet<string> _toldInvites = new(System.StringComparer.Ordinal);
 	private double _invitePoll;
+	private ulong _lastPagePollMs;
+	private ulong _lastContentBuildMs;
+	private Fable3ScreenPage? _cachedPage;
+	private int _cachedCursor = -1;
+	private NetBridge.PlayerPageKind _cachedKind = NetBridge.PlayerPageKind.None;
 
 	/// <summary>The host asked and the "request sent" notice told for it, taken down when the ask is answered.</summary>
 	private string _askedPeer = string.Empty;
@@ -58,35 +63,51 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 
 	protected override Fable3ScreenPage? Page()
 	{
-		if (NetBridge.LatestPlayerPage() is { } asked && asked.Request != _answered)
+		ulong nowMs = Time.GetTicksMsec();
+		if (Refii.Core.Engine_GuestFrame.Changed || !_primed || (nowMs - _lastPagePollMs) >= 250ul)
 		{
-			_answered = asked.Request;
-			// A page asked before this UI stood is not shown at its start.
-			if (_primed && HostBridge.IsGuestUp && asked.Kind != NetBridge.PlayerPageKind.None)
+			_lastPagePollMs = nowMs;
+			if (NetBridge.LatestPlayerPage() is { } asked && asked.Request != _answered)
 			{
-				_page = asked.Kind;
-				_pads = asked.User switch
+				_answered = asked.Request;
+				// A page asked before this UI stood is not shown at its start.
+				if (_primed && HostBridge.IsGuestUp && asked.Kind != NetBridge.PlayerPageKind.None)
 				{
-					0u => new[] { 0 },
-					1u => new[] { Fable3ActingPlayer.PadOfTwo },
-					_ => new[] { 0, Fable3ActingPlayer.PadOfTwo },
-				};
-				Cursor = 0;
-				if (_page == NetBridge.PlayerPageKind.Sessions)
-				{
-					Engine_UiNetworkSource.BeginSearch();
-				}
+					_page = asked.Kind;
+					_pads = asked.User switch
+					{
+						0u => new[] { 0 },
+						1u => new[] { Fable3ActingPlayer.PadOfTwo },
+						_ => new[] { 0, Fable3ActingPlayer.PadOfTwo },
+					};
+					Cursor = 0;
+					_cachedPage = null;
+					if (_page == NetBridge.PlayerPageKind.Sessions)
+					{
+						Engine_UiNetworkSource.BeginSearch();
+					}
 
-				GD.Print($"[fable3-player-pages] page {asked.Request}: {_page} for user {asked.User}");
+					GD.Print($"[fable3-player-pages] page {asked.Request}: {_page} for user {asked.User}");
+				}
 			}
 		}
 
 		_primed = true;
 		if (_page == NetBridge.PlayerPageKind.None)
 		{
+			_cachedPage = null;
 			return null;
 		}
 
+		if (_cachedPage is { } cached &&
+			_cachedKind == _page &&
+			_cachedCursor == Cursor &&
+			(nowMs - _lastContentBuildMs) < 250ul)
+		{
+			return cached;
+		}
+
+		_lastContentBuildMs = nowMs;
 		if (_page == NetBridge.PlayerPageKind.Sessions)
 		{
 			Engine_UiNetworkSource.PollSearch();
@@ -112,8 +133,12 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 		}
 
 		prompts.Add(new Fable3ScreenPage.Prompt("B", Engine_OwnWords.Say("REFII_BACK")));
-		return new Fable3ScreenPage(TitleOf(_page), rows, Cursor,
+		var built = new Fable3ScreenPage(TitleOf(_page), rows, Cursor,
 			Cursor >= 0 && Cursor < rows.Count ? rows[Cursor].Description : string.Empty, prompts, true);
+		_cachedPage = built;
+		_cachedKind = _page;
+		_cachedCursor = Cursor;
+		return built;
 	}
 
 	/// <summary>A on the cursor's row: the friend is invited, their invitation accepted or their host asked, and the outcome is told.</summary>

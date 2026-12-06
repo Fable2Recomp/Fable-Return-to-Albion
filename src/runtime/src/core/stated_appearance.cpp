@@ -160,7 +160,7 @@ std::mutex g_layer_lock;
 EntityLayers* g_layers = nullptr;
 uint64_t g_layer_statements = 0u;
 uint64_t g_layer_dropped = 0u;
-std::atomic<uint64_t> g_forget_epoch{1ull};
+std::atomic<uint64_t> g_clear_epoch{1ull};
 thread_local EntityLayers t_staging;
 thread_local bool t_staging_active = false;
 thread_local uint64_t t_staging_epoch = 0ull;
@@ -254,7 +254,7 @@ void Commit(uint32_t* out_committed_entity) {
     return;
   }
   t_staging_active = false;
-  if (t_staging_epoch != g_forget_epoch.load(std::memory_order_acquire)) {
+  if (t_staging_epoch != g_clear_epoch.load(std::memory_order_acquire)) {
     return;
   }
   EntityLayers* live = ClaimLayers(t_staging.entity);
@@ -438,7 +438,7 @@ void refii_bridge_texture_layers_begin(uint32_t entity) {
     }
     t_staging.entity = entity;
     t_staging.used = 0u;
-    t_staging_epoch = g_forget_epoch.load(std::memory_order_acquire);
+    t_staging_epoch = g_clear_epoch.load(std::memory_order_acquire);
     t_staging_active = true;
   }
   if (committed_entity != 0u) {
@@ -477,7 +477,7 @@ void refii_bridge_texture_layers_stated(uint32_t entity, uint32_t original, uint
 
     bool changed = false;
     if (t_staging_active && t_staging.entity == entity) {
-      if (t_staging_epoch == g_forget_epoch.load(std::memory_order_acquire)) {
+      if (t_staging_epoch == g_clear_epoch.load(std::memory_order_acquire)) {
         Append(t_staging, original, kind, layers, count, &changed);
       }
       return;
@@ -803,11 +803,14 @@ uint32_t refii_bridge_appearance_list_tracked_entities(uint32_t* out_entities,
   return written;
 }
 
+void refii_bridge_appearance_mark_dirty(uint32_t entity, uint32_t mask) {
+  EnqueueDirty(entity, mask);
+}
+
 void refii_bridge_appearance_forget(uint32_t entity) {
   if (entity == 0u) {
     return;
   }
-  g_forget_epoch.fetch_add(1ull, std::memory_order_acq_rel);
   ClearDirtyFor(entity);
   {
     std::lock_guard<std::mutex> guard(g_morph_lock);
@@ -839,7 +842,7 @@ void refii_bridge_appearance_forget(uint32_t entity) {
 }
 
 void refii_bridge_appearance_clear_all(void) {
-  g_forget_epoch.fetch_add(1ull, std::memory_order_acq_rel);
+  g_clear_epoch.fetch_add(1ull, std::memory_order_acq_rel);
   {
     std::lock_guard<std::mutex> guard(g_dirty_lock);
     g_dirty_masks.clear();

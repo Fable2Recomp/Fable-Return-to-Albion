@@ -103,13 +103,16 @@ public static partial class Fable2Bridge
 		return (recorded, pending, dropped);
 	}
 
+	private static readonly List<MenuChunk> EmptyMenuChunks = new();
+
 	public static List<MenuChunk> TakeMenuChunks()
 	{
-		var chunks = new List<MenuChunk>();
-		if (TryGetAbiVersion() is null)
+		if (TryGetAbiVersion() is null || MenuChunkCounters().Pending == 0)
 		{
-			return chunks;
+			return EmptyMenuChunks;
 		}
+
+		var chunks = new List<MenuChunk>();
 
 		// Drained until none waits, the buffers grown for a record that fits none.
 		for (int pass = 0; pass < DrainPasses; ++pass)
@@ -145,8 +148,6 @@ public static partial class Fable2Bridge
 	{
 		byte[] text = _menuText ??= new byte[128 * 1024];
 		byte[] kinds = _menuKinds ??= new byte[8192];
-		Array.Clear(text);
-		Array.Clear(kinds);
 		uint count;
 		try
 		{

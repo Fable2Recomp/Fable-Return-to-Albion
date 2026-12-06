@@ -17,12 +17,15 @@
 #include "anim_batch_cache.h"
 #include "core/audio_state.h"
 #include "core/entity_walk_common.h"
+#include "core/gui_native_calls.h"
 #include "core/mod_values.h"
 #include "core/mouse_look_state.h"
 #include "core/payload_bridge.h"
 #include "core/refii_mod_bus.h"
 #include "core/stated_entities.h"
+#include "core/stated_fx_events.h"
 #include "core/stated_static_world.h"
+#include "core/told_statements.h"
 
 namespace {
 
@@ -811,11 +814,12 @@ void TestUnifiedAppearancePartHidesAndGenFastSkip() {
               tl_buf[0] == 0xCAFEBABEu,
           "TextureLayers generation fast-skip avoids memcpy");
 
+  refii_bridge_morph_touch(entity);
   RefiiAppearanceDirtyEvent dirty[8]{};
   const uint32_t dcount = refii_bridge_appearance_drain_dirty(dirty, 8u);
   Require(dcount == 1u && dirty[0].entity_addr == entity &&
               (dirty[0].dirty_mask & REFII_APPEARANCE_DIRTY_ALL) == REFII_APPEARANCE_DIRTY_ALL,
-          "dirty appearance queue coalesces all 4 dirty flags for entity");
+          "dirty appearance queue coalesces all 5 dirty flags for entity");
 
   uint32_t tracked[8]{};
   Require(refii_bridge_appearance_list_tracked_entities(tracked, 8u) == 1u && tracked[0] == entity,
@@ -1087,6 +1091,159 @@ void TestFxCreateToAttachAndSuppression() {
   refii_bridge_fx_ev_clear();
 }
 
+void TestMorphTouchDirtyAndClearEpoch() {
+  refii_bridge_appearance_clear_all();
+  refii_bridge_morph_clear();
+
+  const uint32_t hero = 0x42001000u;
+  const uint32_t npc = 0x42002000u;
+  refii_bridge_morph_touch(hero);
+
+  RefiiAppearanceDirtyEvent dirty[8]{};
+  const uint32_t n = refii_bridge_appearance_drain_dirty(dirty, 8u);
+  Require(n == 1u && dirty[0].entity_addr == hero &&
+              (dirty[0].dirty_mask & REFII_APPEARANCE_DIRTY_MORPH_STATE) != 0u,
+          "refii_bridge_morph_touch emits REFII_APPEARANCE_DIRTY_MORPH_STATE");
+
+  // Unrelated refii_bridge_appearance_forget(npc) must NOT cancel hero's active texture staging.
+  const uint32_t layer[REFII_TEXTURE_LAYER_WORDS] = {0x99887766u, 0u, 0x3F800000u, 0u, 0u, 0u, 0u};
+  refii_bridge_texture_layers_begin(hero);
+  refii_bridge_texture_layers_stated(hero, 0x11223344u, 0u, layer, 1u);
+  refii_bridge_appearance_forget(npc);
+  refii_bridge_texture_layers_end(hero);
+
+  uint32_t buf[64]{};
+  uint32_t gen = 0u;
+  uint64_t stmts = 0u;
+  const uint32_t read_n =
+      refii_bridge_texture_layers_read(hero, buf, 64u, 0x7u, &gen, &stmts);
+  Require(read_n > 0u && gen != 0u,
+          "unrelated entity forget does not drop hero texture layer staging commit");
+
+  // Full clear_all MUST still cancel in-flight staging.
+  refii_bridge_appearance_forget(hero);
+  refii_bridge_texture_layers_begin(hero);
+  refii_bridge_texture_layers_stated(hero, 0x11223344u, 0u, layer, 1u);
+  refii_bridge_appearance_clear_all();
+  refii_bridge_texture_layers_end(hero);
+  gen = 0u;
+  Require(refii_bridge_texture_layers_read(hero, buf, 64u, 0x7u, &gen, &stmts) == 0u,
+          "clear_all cancels in-flight texture layer staging");
+  refii_bridge_morph_clear();
+}
+
+void TestStatedEntitiesConcurrentClearAndStep() {
+  refii_bridge_entities_clear();
+  std::atomic<bool> stop{false};
+  std::thread clearer([&] {
+    for (int i = 0; i < 200; ++i) {
+      refii_bridge_entities_clear();
+    }
+    stop.store(true, std::memory_order_release);
+  });
+  RefiiEntityDelta delta{};
+  delta.entity_addr = 0x42004000u;
+  delta.unique_id = 42ull;
+  while (!stop.load(std::memory_order_acquire)) {
+    refii_bridge_entities_begin_step(1ull, 1u, 0x42004000u, 0u, 1u, 1u, 0u, 0u, 0u);
+    refii_bridge_entities_submit_dynamic(&delta);
+    refii_bridge_entities_end_step();
+  }
+  clearer.join();
+  refii_bridge_entities_clear();
+}
+
+void TestFxSplitPosOrientInitialTransform() {
+  refii_bridge_fx_ev_clear();
+  const uint32_t handle = 0x43008800u;
+  const uint32_t owner = 0x426183D0u;
+  const uint32_t weapon = 0x42BC7D10u;
+  const float pos[3] = {1.0f, 2.0f, 3.0f};
+  const float ori[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  const float pos2[3] = {9.0f, 9.0f, 9.0f};
+
+  refii_bridge_fx_ev_create(handle, 0x12345678u, owner, weapon, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_transform_xyz(handle, pos, ori, REFII_FX_EVENT_FLAG_HAS_POS);
+  refii_bridge_fx_ev_transform_xyz(handle, pos, ori, REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  // Drain first pair: must emit both HAS_POS and HAS_ORIENT!
+  RefiiFxEvent evs[16]{};
+  float pts[16]{};
+  uint32_t pt_count = 0u;
+  uint32_t count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  bool saw_tf = false;
+  uint32_t tf_flags = 0u;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_TRANSFORM) {
+      saw_tf = true;
+      tf_flags |= evs[i].flags;
+    }
+  }
+  Require(saw_tf && (tf_flags & REFII_FX_EVENT_FLAG_HAS_POS) != 0u &&
+              (tf_flags & REFII_FX_EVENT_FLAG_HAS_ORIENT) != 0u,
+          "attached FX split HAS_POS + HAS_ORIENT both emit once");
+
+  // Subsequent per-tick POS+ORIENT update must remain suppressed.
+  refii_bridge_fx_ev_transform_xyz(
+      handle, pos2, ori, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  for (uint32_t i = 0u; i < count; ++i) {
+    Require(evs[i].kind != REFII_FX_EVENT_TRANSFORM,
+            "subsequent attached POS+ORIENT update stays suppressed");
+  }
+  refii_bridge_fx_ev_clear();
+}
+
+void TestLockFreeFastPaths() {
+  // GUI native calls empty fast path & counters.
+  Require(refii::vfs::TakeGuiNativeCalls().empty(), "TakeGuiNativeCalls fast-returns empty");
+  uint64_t intercepted = 0u;
+  uint32_t pending = 99u;
+  uint32_t named = 0u;
+  refii::vfs::GuiNativeCounters(&intercepted, &pending, &named);
+  Require(pending == 0u, "GuiNativeCounters reports 0 pending");
+
+  // Told statements empty fast path.
+  uint32_t words[12]{};
+  uint16_t units[16]{};
+  Require(refii::vfs::TakeToldStatements(words, 12u) == 0u, "TakeToldStatements fast-returns 0");
+  Require(refii::vfs::TakeToldTexts(words, 12u, units, 16u) == 0u, "TakeToldTexts fast-returns 0");
+
+  // Stated HUD sprites unchanged sentinel.
+  const float pass_vals[4] = {0.0f, 0.0f, 1280.0f, 720.0f};
+  const uint32_t s_words[3] = {0u, 0xAAAA1111u, 0u};
+  const float s_vals[9] = {0.0f, 0.0f, 10.0f, 10.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+  refii_bridge_hud_sprites_stated(1u, 1u, 5u, pass_vals, 1u, s_words, s_vals);
+  uint32_t ow[6]{};
+  float ov[8]{};
+  uint32_t sw[3]{};
+  float sv[9]{};
+  uint32_t serial = 0u;
+  const uint32_t n_owners =
+      refii_bridge_hud_sprites_read(0u, ow, ov, 1u, sw, sv, 1u, &serial);
+  Require(n_owners == 1u && serial != 0u, "hud sprites read returns stated owner");
+  uint32_t serial2 = 0u;
+  Require(refii_bridge_hud_sprites_read(serial, ow, ov, 1u, sw, sv, 1u, &serial2) ==
+                  REFII_STATED_UNCHANGED_SENTINEL &&
+              serial2 == serial,
+          "hud sprites read returns REFII_STATED_UNCHANGED_SENTINEL on matching serial");
+
+  // Camera fades unchanged sentinel.
+  const uint32_t fe[1] = {0x42001000u};
+  const float fa[1] = {0.5f};
+  refii_bridge_partner_camera_alphas_set(fe, fa, 1u);
+  uint32_t out_e[2]{};
+  float out_a[2]{};
+  uint32_t fade_serial = 0u;
+  Require(refii_bridge_partner_camera_alphas_read(0u, out_e, out_a, 2u, &fade_serial) == 1u &&
+              fade_serial != 0u,
+          "partner camera alphas read returns 1 entry");
+  uint32_t fade_serial2 = 0u;
+  Require(refii_bridge_partner_camera_alphas_read(fade_serial, out_e, out_a, 2u, &fade_serial2) ==
+                  REFII_STATED_UNCHANGED_SENTINEL &&
+              fade_serial2 == fade_serial,
+          "partner camera alphas returns REFII_STATED_UNCHANGED_SENTINEL when unchanged");
+}
+
 }  // namespace
 
 int main() {
@@ -1109,5 +1266,9 @@ int main() {
   TestAudioVoiceGateWhenStage2Off();
   TestP6BatchLockTouchGenGuestMoveAndDecalOwner();
   TestFxCreateToAttachAndSuppression();
+  TestMorphTouchDirtyAndClearEpoch();
+  TestStatedEntitiesConcurrentClearAndStep();
+  TestFxSplitPosOrientInitialTransform();
+  TestLockFreeFastPaths();
   return 0;
 }

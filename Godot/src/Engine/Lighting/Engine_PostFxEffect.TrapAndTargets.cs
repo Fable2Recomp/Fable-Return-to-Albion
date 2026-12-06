@@ -11,6 +11,12 @@ public partial class Engine_PostFxEffect
 
     private const int TrapPollFrames = 20;
 
+    private int _shaftDiv;
+
+    /// <summary>Selects volumetric shaft resolution divisor (quarter-res on Balanced/Low or &gt;= 2560px displays).</summary>
+    internal static int ResolveShaftDiv(Vector2I size, int sunShadowMap) =>
+        (Math.Max(size.X, size.Y) >= 2560 || sunShadowMap < 4096) ? 4 : 2;
+
     /// <summary>Asks the armed trap to write its ring on the next rendered frame.</summary>
     public static void RequestTrapDump() => _trapDumpRequested = true;
 
@@ -21,15 +27,16 @@ public partial class Engine_PostFxEffect
             return;
         }
 
-        if (_quarter.IsValid && size == _fullSize)
+        int shaftDiv = ResolveShaftDiv(size, Engine_LevelLighting.SunShadowMap);
+        if (_quarter.IsValid && size == _fullSize && shaftDiv == _shaftDiv)
         {
             return;
         }
 
         FreeTargets();
         _fullSize = size;
+        _shaftDiv = shaftDiv;
         _quarterSize = new Vector2I(Math.Max(size.X / 4, 1), Math.Max(size.Y / 4, 1));
-        int shaftDiv = Math.Max(size.X, size.Y) > 2560 ? 4 : 2;
         _halfSize = new Vector2I(Math.Max(size.X / shaftDiv, 1), Math.Max(size.Y / shaftDiv, 1));
 
         _quarter = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
@@ -39,7 +46,6 @@ public partial class Engine_PostFxEffect
         {
             _rays[i] = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
             _bloom[i] = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
-            _dof[i] = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
         }
 
         bool targetsValid =
@@ -48,9 +54,7 @@ public partial class Engine_PostFxEffect
             Refii.Core.Engine_RdHealth.CheckRdValid(_rays[0], "Engine_PostFxEffect.EnsureTargets.rays0") &&
             Refii.Core.Engine_RdHealth.CheckRdValid(_rays[1], "Engine_PostFxEffect.EnsureTargets.rays1") &&
             Refii.Core.Engine_RdHealth.CheckRdValid(_bloom[0], "Engine_PostFxEffect.EnsureTargets.bloom0") &&
-            Refii.Core.Engine_RdHealth.CheckRdValid(_bloom[1], "Engine_PostFxEffect.EnsureTargets.bloom1") &&
-            Refii.Core.Engine_RdHealth.CheckRdValid(_dof[0], "Engine_PostFxEffect.EnsureTargets.dof0") &&
-            Refii.Core.Engine_RdHealth.CheckRdValid(_dof[1], "Engine_PostFxEffect.EnsureTargets.dof1");
+            Refii.Core.Engine_RdHealth.CheckRdValid(_bloom[1], "Engine_PostFxEffect.EnsureTargets.bloom1");
         if (!targetsValid || Refii.Core.Engine_RdHealth.IsDeviceLost)
         {
             FreeTargets();
@@ -59,6 +63,7 @@ public partial class Engine_PostFxEffect
         }
 
         _shaftHistoryValid = false;
+        _shaftDiv = 0;
         _raysZeroCleared = true;
         _occlZeroCleared = true;
         _bloomZeroCleared = true;
@@ -109,8 +114,43 @@ public partial class Engine_PostFxEffect
 
         _gaussBloomHSet = GaussSet(_bloom[0], _bloom[1]);
         _gaussBloomVSet = GaussSet(_bloom[1], _bloom[0]);
+    }
+
+    private bool EnsureDofTargets()
+    {
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || _rd is null)
+        {
+            return false;
+        }
+
+        if (_dof[0].IsValid && _dof[1].IsValid)
+        {
+            return true;
+        }
+
+        FreeSet(ref _gaussDofHSet);
+        FreeSet(ref _gaussDofVSet);
+        _dofDownscaleSet.Release(_rd);
+        _compositeSet.Release(_rd);
+        for (int i = 0; i < 2; i++)
+        {
+            FreeTexture(ref _dof[i]);
+            _dof[i] = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
+        }
+
+        bool valid =
+            Refii.Core.Engine_RdHealth.CheckRdValid(_dof[0], "Engine_PostFxEffect.EnsureDofTargets.dof0") &&
+            Refii.Core.Engine_RdHealth.CheckRdValid(_dof[1], "Engine_PostFxEffect.EnsureDofTargets.dof1");
+        if (!valid || Refii.Core.Engine_RdHealth.IsDeviceLost)
+        {
+            FreeTexture(ref _dof[0]);
+            FreeTexture(ref _dof[1]);
+            return false;
+        }
+
         _gaussDofHSet = GaussSet(_dof[1], _dof[0]);
         _gaussDofVSet = GaussSet(_dof[0], _dof[1]);
+        return true;
     }
 
     private void FreeTargets()
@@ -169,6 +209,7 @@ public partial class Engine_PostFxEffect
         }
 
         _shaftHistoryValid = false;
+        _shaftDiv = 0;
         _raysZeroCleared = true;
         _occlZeroCleared = true;
         _bloomZeroCleared = true;
@@ -361,7 +402,7 @@ public partial class Engine_PostFxEffect
         Set(p, 7, d.DofFarBlur, d.DofNearBlur, dofOn ? 1.0f : 0.0f, classic ? 1.0f : Engine_PostFxParams.DarkLift);
         Set(p, 13, Engine_PostFxParams.DarkLiftOnsetNow, Engine_PostFxParams.FilmicCurve ? 1.0f : 0.0f,
             Engine_PostFxParams.OutputHeadroom, fableStyle ? 1.0f : 0.0f);
-        Set(p, 14, (float)_frameIndex, _trapRatio, classic ? 1.0f : 0.0f, _maskWanted ? 1.0f : 0.0f);
+        Set(p, 14, _trapRatio > 0f ? (float)_frameIndex : 0.0f, _trapRatio, classic ? 1.0f : 0.0f, _maskWanted ? 1.0f : 0.0f);
         Set(p, 8, d.Saturation, d.Brightness + 1.0f, d.SaturationMasked, d.BrightnessMasked);
 
         float gammaRatio = d.Gamma > 0.0f && MathF.Abs(d.Gamma - 1.0f) > 1e-4f ? d.Gamma : 0.0f;
@@ -389,7 +430,12 @@ public partial class Engine_PostFxEffect
             Engine_PostFxParams.BloomThresholdScale);
 
         System.Buffer.BlockCopy(p, 0, _paramsBytes, 0, ParamsBytes);
-        _rd!.BufferUpdate(_paramsBuffer, 0, ParamsBytes, _paramsBytes);
+        if (!_paramsUploaded || !_paramsBytes.AsSpan().SequenceEqual(_lastParamsBytes))
+        {
+            System.Buffer.BlockCopy(_paramsBytes, 0, _lastParamsBytes, 0, ParamsBytes);
+            _paramsUploaded = true;
+            _rd!.BufferUpdate(_paramsBuffer, 0, ParamsBytes, _paramsBytes);
+        }
         return inverse;
     }
 

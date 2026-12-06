@@ -68,6 +68,21 @@ public static class Engine_StaticHiZCuller
     private static int _trackedTerrain;
     private static int _hiddenCount;
     private static int _shadowSuppressedCount;
+    private static int _entriesStructureVersion;
+    private static Engine_VisibilityOracle.BatchQueryInput[] _batchInputs = Array.Empty<Engine_VisibilityOracle.BatchQueryInput>();
+    private static Engine_VisibilityOracle.VisibilityTier[] _batchTiers = Array.Empty<Engine_VisibilityOracle.VisibilityTier>();
+    private static bool[] _batchSunVisible = Array.Empty<bool>();
+
+    private static bool _hasLastTick;
+    private static bool _lastTickBypass;
+    private static ulong _lastTickReadback;
+    private static ulong _lastTickCamGen;
+    private static int _lastTickEntriesVer;
+    private static int _lastTickHiddenGen;
+    private static float _lastTickSunFar;
+    private static float _lastTickReachScale;
+    private static Vector3 _lastTickLightTravel;
+    private static bool _lastTickOutdoorsSun;
 
     /// <summary>Live count of static entries whose shadows are suppressed because their sun-swept volume is outside view or distance.</summary>
     public static int ShadowSuppressedCount => _shadowSuppressedCount;
@@ -347,6 +362,8 @@ public static class Engine_StaticHiZCuller
             {
                 _trackedProps++;
             }
+
+            _entriesStructureVersion++;
         }
     }
 
@@ -366,38 +383,115 @@ public static class Engine_StaticHiZCuller
         Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
         bool outdoorsInSunlight = sunFarDepth > 0f && !Refii.Lighting.Engine_LightingFrame.CurrentInterior;
 
+        ulong readbackFrame = Engine_VisibilityOracle.LastReadbackFrame;
+        ulong camViewGen = Engine_VisibilityOracle.CameraViewGeneration;
+        int hiddenGen = Engine_StaticWorldRegistry.HiddenGeneration;
+
         lock (Sync)
         {
             if (Entries.Count == 0)
             {
                 _hiddenCount = 0;
                 _shadowSuppressedCount = 0;
+                _hasLastTick = false;
                 return;
             }
 
             bool bypass = !Enabled || Engine_VisibilityOracle.DebugDisableHiZ || Engine_VisibilityOracle.IsHiZBypassed;
-            int hidden = 0;
-            int shadowSuppressed = 0;
-            int i = 0;
-            while (i < Entries.Count)
+            if (_hasLastTick &&
+                bypass == _lastTickBypass &&
+                readbackFrame == _lastTickReadback &&
+                camViewGen == _lastTickCamGen &&
+                _entriesStructureVersion == _lastTickEntriesVer &&
+                hiddenGen == _lastTickHiddenGen &&
+                sunFarDepth == _lastTickSunFar &&
+                reachScale == _lastTickReachScale &&
+                lightTravel == _lastTickLightTravel &&
+                outdoorsInSunlight == _lastTickOutdoorsSun)
             {
-                Entry e = Entries[i];
-                if (!GodotObject.IsInstanceValid(e.Node))
+                return;
+            }
+
+            _hasLastTick = true;
+            _lastTickBypass = bypass;
+            _lastTickReadback = readbackFrame;
+            _lastTickCamGen = camViewGen;
+            _lastTickEntriesVer = _entriesStructureVersion;
+            _lastTickHiddenGen = hiddenGen;
+            _lastTickSunFar = sunFarDepth;
+            _lastTickReachScale = reachScale;
+            _lastTickLightTravel = lightTravel;
+            _lastTickOutdoorsSun = outdoorsInSunlight;
+
+            // 1. Prune invalid nodes first so surviving indices stay 1:1 with the single-lock oracle batch.
+            int pruneIdx = 0;
+            while (pruneIdx < Entries.Count)
+            {
+                Entry dead = Entries[pruneIdx];
+                if (GodotObject.IsInstanceValid(dead.Node))
                 {
-                    Engine_VisibilityOracle.Unregister(e.OracleSlot);
-                    RegisteredInstanceIds.Remove(e.InstanceId);
-                    HiddenInstanceIds.Remove(e.InstanceId);
-                    ShadowSuppressedIds.Remove(e.InstanceId);
-                    if (e.ShadowProxyId != 0ul)
-                    {
-                        ShadowSuppressedIds.Remove(e.ShadowProxyId);
-                    }
-                    DecrementCategoryCount(in e);
-                    int last = Entries.Count - 1;
-                    Entries[i] = Entries[last];
-                    Entries.RemoveAt(last);
+                    pruneIdx++;
                     continue;
                 }
+
+                Engine_VisibilityOracle.Unregister(dead.OracleSlot);
+                RegisteredInstanceIds.Remove(dead.InstanceId);
+                HiddenInstanceIds.Remove(dead.InstanceId);
+                ShadowSuppressedIds.Remove(dead.InstanceId);
+                if (dead.ShadowProxyId != 0ul)
+                {
+                    ShadowSuppressedIds.Remove(dead.ShadowProxyId);
+                }
+                DecrementCategoryCount(in dead);
+                int last = Entries.Count - 1;
+                Entries[pruneIdx] = Entries[last];
+                Entries.RemoveAt(last);
+                _entriesStructureVersion++;
+                _lastTickEntriesVer = _entriesStructureVersion;
+            }
+
+            int entryCount = Entries.Count;
+            if (entryCount == 0)
+            {
+                _hiddenCount = 0;
+                _shadowSuppressedCount = 0;
+                return;
+            }
+
+            if (!bypass)
+            {
+                if (_batchInputs.Length < entryCount)
+                {
+                    int newLen = Math.Max(entryCount, Math.Max(256, _batchInputs.Length * 2));
+                    _batchInputs = new Engine_VisibilityOracle.BatchQueryInput[newLen];
+                    _batchTiers = new Engine_VisibilityOracle.VisibilityTier[newLen];
+                    _batchSunVisible = new bool[newLen];
+                }
+
+                for (int k = 0; k < entryCount; k++)
+                {
+                    Entry item = Entries[k];
+                    _batchInputs[k] = new Engine_VisibilityOracle.BatchQueryInput(
+                        item.OracleSlot,
+                        item.ItemLongestExtent,
+                        item.IsInterior);
+                }
+
+                Engine_VisibilityOracle.EvaluateVisibilityAndSunShadowsBatch(
+                    _batchInputs.AsSpan(0, entryCount),
+                    _batchTiers.AsSpan(0, entryCount),
+                    _batchSunVisible.AsSpan(0, entryCount),
+                    lightTravel,
+                    sunFarDepth,
+                    reachScale,
+                    outdoorsInSunlight);
+            }
+
+            int hidden = 0;
+            int shadowSuppressed = 0;
+            for (int i = 0; i < entryCount; i++)
+            {
+                Entry e = Entries[i];
 
                 // Never interfere with P4A/P4.1 guest-hidden, place-deduped, or dynamic-promoted static records.
                 if ((e.StaticRecordHash != 0u && Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash)) ||
@@ -416,7 +510,6 @@ public static class Engine_StaticHiZCuller
                         Entries[i] = e;
                     }
 
-                    i++;
                     continue;
                 }
 
@@ -429,17 +522,9 @@ public static class Engine_StaticHiZCuller
                 }
                 else
                 {
-                    Engine_VisibilityOracle.VisibilityTier tier = Engine_VisibilityOracle.Query(e.OracleSlot);
+                    Engine_VisibilityOracle.VisibilityTier tier = _batchTiers[i];
                     shouldHide = tier == Engine_VisibilityOracle.VisibilityTier.Occluded;
-                    bool sunShadowVisible = Engine_VisibilityOracle.EvaluateSunShadowVisibility(
-                        e.OracleSlot,
-                        lightTravel,
-                        sunFarDepth,
-                        reachScale,
-                        e.ItemLongestExtent,
-                        e.IsInterior,
-                        outdoorsInSunlight,
-                        tier);
+                    bool sunShadowVisible = _batchSunVisible[i];
                     if (e.IsTerrain)
                     {
                         shouldSuppressShadow =
@@ -495,8 +580,6 @@ public static class Engine_StaticHiZCuller
                 {
                     shadowSuppressed++;
                 }
-
-                i++;
             }
 
             _hiddenCount = hidden;
@@ -632,6 +715,7 @@ public static class Engine_StaticHiZCuller
                 int last = Entries.Count - 1;
                 Entries[i] = Entries[last];
                 Entries.RemoveAt(last);
+                _entriesStructureVersion++;
                 break;
             }
         }
@@ -664,6 +748,7 @@ public static class Engine_StaticHiZCuller
                 float pad = e.IsTerrain ? TerrainAabbPadMetres : PropAabbPadMetres;
                 Vector3 halfExtents = (worldAabb.Size * 0.5f) + new Vector3(pad, pad, pad);
                 Engine_VisibilityOracle.UpdateBounds(e.OracleSlot, worldAabb.GetCenter(), halfExtents);
+                _entriesStructureVersion++;
                 break;
             }
         }
@@ -680,6 +765,8 @@ public static class Engine_StaticHiZCuller
         ulong id = node.GetInstanceId();
         lock (Sync)
         {
+            _entriesStructureVersion++;
+            _hasLastTick = false;
             for (int i = 0; i < Entries.Count; i++)
             {
                 if (Entries[i].InstanceId == id)
@@ -713,6 +800,8 @@ public static class Engine_StaticHiZCuller
     {
         lock (Sync)
         {
+            _entriesStructureVersion++;
+            _hasLastTick = false;
             for (int i = 0; i < Entries.Count; i++)
             {
                 Entry e = Entries[i];

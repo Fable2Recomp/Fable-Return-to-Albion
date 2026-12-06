@@ -273,6 +273,7 @@ public partial class GameLoadingScreen : Node
 	/// fading, and would risk missing the frame it finishes on.
 	/// </summary>
 	private uint _lastLoadingPollGuestFrame;
+	private float _lastAppliedFade = float.NaN;
 
 	public void Poll()
 	{
@@ -394,10 +395,13 @@ public partial class GameLoadingScreen : Node
 		// THE BACKDROP FADES WITH THE ART. It is part of the loading screen, not a curtain over
 		// the game: holding it opaque while the art faded out would leave a black frame after the
 		// painting had gone, which reads as a hitch at exactly the moment the world appears.
-		if (_backdrop is not null)
+		if (_backdrop is not null && (!_backdrop.Visible || fade != _lastAppliedFade))
 		{
 			_backdrop.Color = new Color(0f, 0f, 0f, fade);
-			_backdrop.Visible = true;
+			if (!_backdrop.Visible)
+			{
+				_backdrop.Visible = true;
+			}
 		}
 
 		// THE TIP, THE BANNER AND THE SPINNER. Read every frame: the tip rotates on the guest's
@@ -415,8 +419,15 @@ public partial class GameLoadingScreen : Node
 		// so a per-frame poll prints it once per state.
 		ReportTipState();
 
-		_furniture.Modulate = new Color(1f, 1f, 1f, fade);
-		_furniture.Visible = true;
+		if (!_furniture.Visible || fade != _lastAppliedFade)
+		{
+			_furniture.Modulate = new Color(1f, 1f, 1f, fade);
+			if (!_furniture.Visible)
+			{
+				_furniture.Visible = true;
+			}
+		}
+		_lastAppliedFade = fade;
 		_furniture.QueueRedraw();
 
 		IsShowing = true;

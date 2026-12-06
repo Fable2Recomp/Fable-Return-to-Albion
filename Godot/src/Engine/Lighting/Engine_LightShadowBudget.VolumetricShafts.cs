@@ -179,10 +179,7 @@ public partial class Engine_LightShadowBudget
 		bool viewerIndoors = interior || Engine_LightZones.IsIndoors(heroZone);
 		bool secondViewerIndoors = interior || Engine_LightZones.IsIndoors(secondZone);
 
-		int maxShafts = Math.Clamp(
-			Engine_VolumetricLightShafts.MaxActiveShaftLights,
-			0,
-			Engine_VolumetricLightShafts.MaxShaftLights);
+		int maxShafts = Engine_VolumetricLightShafts.EffectiveMaxActiveShaftLights(Engine_LevelLighting.SunShadowMap);
 		if (maxShafts <= 0)
 		{
 			_cachedShaftValid = false;

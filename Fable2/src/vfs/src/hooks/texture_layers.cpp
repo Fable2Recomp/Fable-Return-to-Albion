@@ -85,7 +85,7 @@ REX_EXTERN(rex_lhGraphicAppearanceMorph_RebuildParts) {
     entity = refii::vfs::LoadGuestU32(base, morph_arg + 4u);
   }
   if (base != nullptr && (entity & 3u) == 0u && refii::fable2::walk::Plausible(entity)) {
-    const refii::hostcore::GuestMemoryView view{base};
+    const refii::hostcore::GuestMemoryView view{base, refii_bridge_guarded_copy_fn()};
     refii::hostcore::CaptureAppearanceSnapshot(
         view, entity, refii::hostcore::kFable2AppearanceCaptureLayout,
         [&view](uint32_t ent, uint8_t id) {

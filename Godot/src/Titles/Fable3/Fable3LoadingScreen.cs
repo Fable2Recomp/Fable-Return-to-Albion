@@ -203,12 +203,31 @@ public partial class Fable3LoadingScreen : Control
 
 		// The picture and its furniture come and go with the cover; the black under them is Engine_UiLoadingArt.BackdropAlpha's.
 		float backdrop = Engine_UiLoadingArt.BackdropAlpha(cover, Refii.Game.GameWorld.HasActiveWorld);
-		_backdrop.Color = new Color(0f, 0f, 0f, backdrop);
-		_picture.Modulate = new Color(1f, 1f, 1f, cover);
-		_text.Modulate = new Color(1f, 1f, 1f, cover);
-		Visible = cover > 0f || backdrop > 0f;
-		Engine_UiLoadingScreen.Up = Visible;
+		bool nextVisible = cover > 0f || backdrop > 0f;
+		if (backdrop != _lastAppliedBackdrop)
+		{
+			_lastAppliedBackdrop = backdrop;
+			_backdrop.Color = new Color(0f, 0f, 0f, backdrop);
+		}
+		if (cover != _lastAppliedCover)
+		{
+			_lastAppliedCover = cover;
+			Color modulate = new(1f, 1f, 1f, cover);
+			_picture.Modulate = modulate;
+			_text.Modulate = modulate;
+		}
+		if (Visible != nextVisible)
+		{
+			Visible = nextVisible;
+		}
+		if (Engine_UiLoadingScreen.Up != nextVisible)
+		{
+			Engine_UiLoadingScreen.Up = nextVisible;
+		}
 	}
+
+	private float _lastAppliedCover = float.NaN;
+	private float _lastAppliedBackdrop = float.NaN;
 
 	public override void _ExitTree() => Engine_UiLoadingScreen.Up = false;
 

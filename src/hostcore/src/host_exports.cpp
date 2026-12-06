@@ -104,7 +104,7 @@ using namespace refii::hostcore;
 extern "C" {
 /// ABI version. Bump on any breaking change so a stale library is detected rather than
 /// crashing the editor. Full version changelog lives in docs/host_abi_history.md.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 284; }
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 285; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii_bridge_static_world_set_owned_records(record_hashes, count);
@@ -116,13 +116,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainStaticWorldEvents(RefiiStaticWorldE
 }
 
 REFII_HOST_ABI_EXPORT void RefiiHostClearStaticWorldState(void) {
+    // Only clear host-owned static world & animation caches from Godot's delayed retirement.
+    // Guest-owned tables (entities, appearance, morphs, lighting, world) are cleared
+    // synchronously on the guest GameThread in rex_lhWorld_UnloadLevel; wiping them here later
+    // races with the incoming level's freshly stated morphs/layers/entities.
     refii_bridge_static_world_clear();
-    refii_bridge_entities_clear();
-    refii_bridge_appearance_clear_all();
     refii::hostcore::AnimBatchCache().Clear();
-    refii_bridge_lighting_clear();
-    refii_bridge_morph_clear();
-    refii_bridge_world_clear();
 }
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostDrainEntityDeltas(RefiiEntityFrameHeader* out_header,
@@ -452,20 +451,21 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWorldSprites(uint32_t* words, uint32_
 /// The HUD sprites as their owners' last draw passes posted them, and each owner's pass before
 /// (refii_bridge_hud_sprites_read's rows, in key order); returns the owners written, or the owners held when
 /// an out pointer is null. `out_serial` (may be null) is one more at every statement.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHudSprites(uint32_t* out_owner_words, float* out_owner_values,
-                                                      uint32_t max_owners, uint32_t* out_sprite_words,
-                                                      float* out_sprite_values, uint32_t max_sprites,
-                                                      uint32_t* out_serial) {
-    return refii_bridge_hud_sprites_read(out_owner_words, out_owner_values, max_owners, out_sprite_words,
-                                         out_sprite_values, max_sprites, out_serial);
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHudSprites(uint32_t known_serial, uint32_t* out_owner_words,
+                                                      float* out_owner_values, uint32_t max_owners,
+                                                      uint32_t* out_sprite_words, float* out_sprite_values,
+                                                      uint32_t max_sprites, uint32_t* out_serial) {
+    return refii_bridge_hud_sprites_read(known_serial, out_owner_words, out_owner_values, max_owners,
+                                         out_sprite_words, out_sprite_values, max_sprites, out_serial);
 }
 
 /// Player two's camera's fade book: up to `capacity` guest entity addresses and the camera alpha it gives each;
-/// returns how many the book holds (may exceed `capacity`), `out_serial` (may be null) one more at every
-/// statement.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPartnerCameraAlphas(uint32_t* out_entities, float* out_alphas,
-                                                               uint32_t capacity, uint32_t* out_serial) {
-    return refii_bridge_partner_camera_alphas_read(out_entities, out_alphas, capacity, out_serial);
+/// returns how many the book holds (may exceed `capacity`), or REFII_STATED_UNCHANGED_SENTINEL when
+/// `known_serial != 0u` matches the current serial; `out_serial` (may be null) is updated.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPartnerCameraAlphas(uint32_t known_serial, uint32_t* out_entities,
+                                                               float* out_alphas, uint32_t capacity,
+                                                               uint32_t* out_serial) {
+    return refii_bridge_partner_camera_alphas_read(known_serial, out_entities, out_alphas, capacity, out_serial);
 }
 
 extern "C" uint32_t RefiiSystemMessageBoxFront(char* out, uint32_t capacity);
@@ -908,6 +908,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostTakeGuiNativeCalls(char* out_utf8, uint3
     }
 
     std::vector<refii::vfs::GuiNativeCall> calls = refii::vfs::TakeGuiNativeCalls();
+    if (calls.empty()) {
+        return 0;
+    }
     uint32_t written = 0;
     uint32_t text_at = 0;
     uint32_t kind_at = 0;
@@ -1012,7 +1015,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostTakeGuiNativeCalls(char* out_utf8, uint3
                     calls[handed].name, calls[handed].arguments.size(), utf8_capacity, kinds_capacity);
         ++handed;
     }
-    refii::vfs::PutBackGuiNativeCalls(calls, handed);
+    if (handed < calls.size()) {
+        refii::vfs::PutBackGuiNativeCalls(calls, handed);
+    }
 
     return written;
 }
@@ -1496,7 +1501,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAchievementUnlocks(uint64_t after_seq
                                                              uint64_t* out_bindings,
                                                              uint32_t max_unlocks) {
     const std::vector<refii::achievement::AchievementUnlock> writes =
-        refii::achievement::GetAchievementWritesSnapshot();
+        refii::achievement::GetAchievementWritesAfter(after_sequence);
+    if (writes.empty()) {
+        return 0;
+    }
 
     uint32_t written = 0;
     for (const auto& write : writes) {
@@ -1529,9 +1537,13 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTitleXdbf(uint8_t* out_bytes, uint32_
 /// line: `serial<TAB>user<TAB>save<LF>` (save empty: a hero no save holds yet). Returns the bytes the
 /// whole answer needs; writes it only when `capacity` holds it all (plus the null).
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAchievementBindings(uint64_t after_serial, char* out, uint32_t capacity) {
+    const std::vector<refii::achievement::UserBinding> bindings =
+        refii::achievement::GetBindingsAfter(after_serial);
+    if (bindings.empty()) {
+        return 0;
+    }
     std::string text;
-    for (const auto& binding : refii::achievement::GetBindingsSnapshot()) {
-        if (binding.serial <= after_serial) continue;
+    for (const auto& binding : bindings) {
         text += std::to_string(binding.serial) + '\t' + std::to_string(binding.user_index) + '\t' + binding.save + '\n';
     }
     if (out != nullptr && capacity > text.size()) {

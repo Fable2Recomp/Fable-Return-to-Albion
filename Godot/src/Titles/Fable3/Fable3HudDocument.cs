@@ -132,9 +132,13 @@ public sealed partial class Fable3HudDocument
 
 	/// <summary>Per ordinal: the meter name bound there, for the time an unstated meter stands at.</summary>
 	private string?[] _meters = System.Array.Empty<string?>();
+	private Engine_HudValues.Handle?[] _meterHandles = System.Array.Empty<Engine_HudValues.Handle?>();
 
 	/// <summary>Per ordinal: the text name bound there, for a text the registry states and no element write carried.</summary>
 	private string?[] _textNames = System.Array.Empty<string?>();
+	private Engine_HudValues.Handle?[] _textHandles = System.Array.Empty<Engine_HudValues.Handle?>();
+	private System.Action<long>? _applyMeterTimesDelegate;
+	private System.Func<int, Engine_UiSlideStatements.Told?>? _toldSlideDelegate;
 
 	/// <summary>The ordinals filed under each `ScriptPositioned` name (FNV-1 of the value), for <see cref="Fable3HudRegistry.Placed"/>.</summary>
 	private readonly Dictionary<uint, List<int>> _placed = new();
@@ -225,7 +229,9 @@ public sealed partial class Fable3HudDocument
 		_colours = new (float, float, float, float)?[count];
 		_active = new bool[count];
 		_meters = new string?[count];
+		_meterHandles = new Engine_HudValues.Handle?[count];
 		_textNames = new string?[count];
+		_textHandles = new Engine_HudValues.Handle?[count];
 		foreach (Engine_UiBindings.Binding binding in _bindings.All)
 		{
 			if (binding.ElementOrdinal < 0 || binding.ElementOrdinal >= count)
@@ -235,15 +241,34 @@ public sealed partial class Fable3HudDocument
 
 			if (binding.Kind == Engine_UiBindings.Kind.Meter)
 			{
-				_meters[binding.ElementOrdinal] ??= binding.Name;
+				if (_meters[binding.ElementOrdinal] is null)
+				{
+					_meters[binding.ElementOrdinal] = binding.Name;
+					_meterHandles[binding.ElementOrdinal] = Engine_HudValues.Handle.For(binding.Name);
+				}
 			}
 			else if (binding.Kind == Engine_UiBindings.Kind.Text)
 			{
-				_textNames[binding.ElementOrdinal] ??= binding.Name;
+				if (_textNames[binding.ElementOrdinal] is null)
+				{
+					_textNames[binding.ElementOrdinal] = binding.Name;
+					_textHandles[binding.ElementOrdinal] = Engine_HudValues.Handle.For(binding.Name);
+				}
 			}
 		}
 
-		_playback = new Engine_UiSlidePlayback(_screen);
+		Engine_UiSlidePlayback playback = new(_screen);
+		_playback = playback;
+		_applyMeterTimesDelegate = at =>
+		{
+			foreach ((int ordinal, int time) in _meterTimes)
+			{
+				playback.GoToTime(ordinal, time, at);
+			}
+		};
+		_toldSlideDelegate = ordinal => ordinal >= 0 && ordinal < _slideStamps.Length && _slideStamps[ordinal] != 0
+			? new Engine_UiSlideStatements.Told(_slides[ordinal], _slideStamps[ordinal], null, 0)
+			: null;
 		_slideStamps = new ulong[count];
 		_played = false;
 		_live = null;
@@ -475,9 +500,9 @@ public sealed partial class Fable3HudDocument
 			// A text the registry states (hud_feed.cpp, registry 6) where no element write carried
 			// one; else the line its text box's caller passed (sub_82920BC8, `@Hud.Lines`) — the
 			// registry's write is that line wrapped, made only for a box the TextBox registry filed.
-			if (_texts[i] is null && _textNames[i] is { } textName)
+			if (_texts[i] is null && _textNames[i] is { } textName && _textHandles[i] is { } textHandle)
 			{
-				string? written = values.Text(Engine_HudValues.Handle.For(textName));
+				string? written = values.Text(textHandle);
 				string? line = Fable3HudRegistry.Line(Refii.Core.Engine_GameHash.Fnv1(textName));
 				// The registry's write wins; an EMPTY one does not over a non-empty stated line (the
 				// Sanctuary's counters drew empty bars with the registry at '' and the line stated —
@@ -489,9 +514,9 @@ public sealed partial class Fable3HudDocument
 			// A meter's timeline: the stated position, else the registry's value (`pct × 10`, the
 			// guest's own scale, sub_8281AD48 at 0x8281ADA4), else its start — a paused meter the
 			// guest has not positioned stands at 0, not at its last key.
-			if (_times[i] is null && _meters[i] is { } meter)
+			if (_times[i] is null && _meterHandles[i] is { } meterHandle)
 			{
-				float? percent = values.Meter(Engine_HudValues.Handle.For(meter));
+				float? percent = values.Meter(meterHandle);
 				_times[i] = percent is { } p ? Mathf.Clamp(p, 0f, 100f) * 10f : 0f;
 				if (percent is not null)
 				{
@@ -585,7 +610,11 @@ public sealed partial class Fable3HudDocument
 
 		ViewTwo.Window = window;
 		ViewTwo.Suppressed = !split || held;
-		ViewTwo.Visible = split && !held;
+		bool wantViewTwoVisible = split && !held;
+		if (ViewTwo.Visible != wantViewTwoVisible)
+		{
+			ViewTwo.Visible = wantViewTwoVisible;
+		}
 		Node.ProcessModeEnum mode = split ? Node.ProcessModeEnum.Inherit : Node.ProcessModeEnum.Disabled;
 		if (ViewTwo.ProcessMode != mode)
 		{
@@ -732,16 +761,8 @@ public sealed partial class Fable3HudDocument
 		long now = PlayClock.ElapsedMilliseconds;
 		int[] playing = playback.Step(
 			_slides, _played ? _resolve!.Drawn : null, now, null,
-			at =>
-			{
-				foreach ((int ordinal, int time) in _meterTimes)
-				{
-					playback.GoToTime(ordinal, time, now);
-				}
-			},
-			ordinal => ordinal >= 0 && ordinal < _slideStamps.Length && _slideStamps[ordinal] != 0
-				? new Engine_UiSlideStatements.Told(_slides[ordinal], _slideStamps[ordinal], null, 0)
-				: null,
+			_applyMeterTimesDelegate,
+			_toldSlideDelegate,
 			Fable3Elements.Generation);
 		System.Array.Copy(playing, _slides, System.Math.Min(playing.Length, _slides.Length));
 		_resolve!.Animate(playback.Values, playback.Closed);

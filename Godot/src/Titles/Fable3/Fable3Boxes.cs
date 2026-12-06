@@ -303,11 +303,21 @@ public partial class Fable3Boxes : Control
 	/// the player who pressed (<see cref="Fable3ActingPlayer"/>): the box's own handler decides whose
 	/// press counts (its owner `+28`, the adjuster's `+200`).
 	/// </summary>
+	private ulong _cachedLocalCoopGuestFrame = ulong.MaxValue;
+	private bool _cachedLocalCoop;
+
 	private void Answer(Engine_UiGuiBoxes boxes, double delta)
 	{
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (gf != _cachedLocalCoopGuestFrame || Refii.Core.Engine_GuestFrame.Changed)
+		{
+			_cachedLocalCoopGuestFrame = gf;
+			_cachedLocalCoop = Refii.Core.Engine_TitleGame.Active.LocalCoop;
+		}
+
 		uint downOne = PadDown(Fable3ActingPlayer.One);
 		uint downTwo = Fable3ActingPlayer.Heard(Fable3ActingPlayer.Two, PadDown(Fable3ActingPlayer.Two),
-			Refii.Core.Engine_TitleGame.Active.LocalCoop);
+			_cachedLocalCoop);
 		uint pressedOne = _edges.Pressed(Fable3ActingPlayer.One, downOne);
 		uint pressedTwo = _edges.Pressed(Fable3ActingPlayer.Two, downTwo);
 		_answeredAge += delta;

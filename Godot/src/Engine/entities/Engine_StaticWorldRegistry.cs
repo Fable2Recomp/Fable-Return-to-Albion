@@ -91,6 +91,9 @@ public static class Engine_StaticWorldRegistry
     /// <summary>Count of record-less static placements hidden by <see cref="HideAtPlaces"/>.</summary>
     public static int HiddenByPlace => RecordlessHiddenSlots.Count;
 
+    /// <summary>Monotonically incremented whenever static record or recordless single visibility changes.</summary>
+    public static int HiddenGeneration { get; private set; }
+
     /// <summary>Marks initial static-world event draining complete (used when no native bridge or empty level).</summary>
     public static void MarkInitialEventsDrained() => HasDrainedInitialEvents = true;
 
@@ -405,7 +408,10 @@ public static class Engine_StaticWorldRegistry
                 RecordlessHiddenSlots.Add(slotKey);
                 if (p.MultiMeshSlot < 0)
                 {
-                    RecordlessHiddenSingleIds.Add(nodeId);
+                    if (RecordlessHiddenSingleIds.Add(nodeId))
+                    {
+                        HiddenGeneration++;
+                    }
                     if (!Engine_CullingAudit.FreezeFreeCamActive)
                     {
                         p.Node.Visible = false;
@@ -866,6 +872,7 @@ public static class Engine_StaticWorldRegistry
         RecordlessByModel.Clear();
         RecordlessHiddenSlots.Clear();
         RecordlessHiddenSingleIds.Clear();
+        HiddenGeneration++;
         ResyncOldRecords.Clear();
         ResyncTouchedRecords.Clear();
         _inResync = false;
@@ -1254,6 +1261,8 @@ public static class Engine_StaticWorldRegistry
         {
             return;
         }
+
+        HiddenGeneration++;
 
         Engine_LevelFx.SyncRecordVisibility(recordHash, shouldHide);
         if (!HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))

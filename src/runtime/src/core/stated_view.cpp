@@ -42,6 +42,7 @@ constexpr uint32_t kRing = 1u << 16;
 std::mutex g_statement_mutex;
 std::array<uint32_t, kRing * refii::camera::kRecordWords> g_statements{};
 uint32_t g_next_sequence = 1;
+std::atomic<uint32_t> g_latest_statement_seq{0u};
 thread_local uint32_t t_camera_depth = 0;
 
 /// One manager's last block as its getter built it (kGuestBlock): position, forward, up, fov, cut.
@@ -71,6 +72,7 @@ bool g_views_stated = false;
 std::mutex g_offset_mutex;
 std::array<std::array<float, 7>, 2> g_offset{};
 std::array<bool, 2> g_offset_on{};
+std::atomic<uint32_t> g_offset_on_mask{0u};
 
 uint32_t Bits(float value) {
   uint32_t bits = 0;
@@ -249,6 +251,7 @@ extern "C" void refii_bridge_camera_statement(const uint32_t* words) {
   slot[0] = sequence;
   slot[22] = frame;
   slot[23] = 0;
+  g_latest_statement_seq.store(sequence, std::memory_order_release);
   TakeStatement(slot);
 }
 
@@ -334,18 +337,29 @@ extern "C" void refii_bridge_camera_offset_set(int32_t player, const float* seve
   }
   std::lock_guard<std::mutex> lock(g_offset_mutex);
   const size_t at = static_cast<size_t>(player - 1);
-  g_offset_on[at] = on != 0 && seven != nullptr;
+  const bool active = on != 0 && seven != nullptr;
+  g_offset_on[at] = active;
   for (size_t i = 0; i < 7u; ++i) {
-    g_offset[at][i] = g_offset_on[at] ? seven[i] : 0.0f;
+    g_offset[at][i] = active ? seven[i] : 0.0f;
   }
+  uint32_t mask = g_offset_on_mask.load(std::memory_order_relaxed);
+  if (active) {
+    mask |= (1u << at);
+  } else {
+    mask &= ~(1u << at);
+  }
+  g_offset_on_mask.store(mask, std::memory_order_release);
 }
 
 extern "C" int32_t refii_bridge_camera_offset_read(int32_t player, float* out7) {
   if (out7 == nullptr || (player != 1 && player != 2)) {
     return 0;
   }
-  std::lock_guard<std::mutex> lock(g_offset_mutex);
   const size_t at = static_cast<size_t>(player - 1);
+  if ((g_offset_on_mask.load(std::memory_order_acquire) & (1u << at)) == 0u) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(g_offset_mutex);
   for (size_t i = 0; i < 7u; ++i) {
     out7[i] = g_offset[at][i];
   }
@@ -362,7 +376,8 @@ extern "C" void refii_bridge_camera_leave(void) {
 
 extern "C" uint32_t refii_bridge_camera_statements_read(uint32_t after, uint32_t* out_words,
                                                         uint32_t max_records) {
-  if (out_words == nullptr || max_records == 0) {
+  if (out_words == nullptr || max_records == 0 ||
+      after >= g_latest_statement_seq.load(std::memory_order_acquire)) {
     return 0;
   }
 

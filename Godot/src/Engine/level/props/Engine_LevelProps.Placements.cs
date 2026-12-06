@@ -779,7 +779,9 @@ public static partial class Engine_LevelProps
         {
             PropBlockBuild block = blocks[key];
 
-            if (editorHierarchy is null && block.Instances.Count <= SelectableInstanceLimit)
+            bool isClothModel = editorHierarchy is null &&
+                Refii.Physics.Engine_PhysicsIndex.HasCloth(block.ModelPath);
+            if (editorHierarchy is null && (isClothModel || block.Instances.Count <= SelectableInstanceLimit))
             {
                 stats.SmallBlocks++;
                 stats.SmallBlockInstances += block.Instances.Count;

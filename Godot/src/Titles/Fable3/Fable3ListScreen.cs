@@ -233,18 +233,30 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		_shown = string.Empty;
 	}
 
+	private Vector2I _lastViewportSize;
+	private int _warmFrames;
+	private readonly System.Text.StringBuilder _signatureBuf = new(256);
+	private readonly System.Text.StringBuilder _namesBuf = new(128);
+	private readonly System.Text.StringBuilder _marksBuf = new(128);
+
 	protected override void Frame(double delta)
 	{
 		// Once, when the cursor's document first stands: the cursor's art comes from its book.
+		bool viewportDirty = false;
 		if (!_cursorTried && Fable3Hud.Book(Fable3ListCursor.Document) is not null)
 		{
 			Dress();
+			viewportDirty = true;
 		}
 
 		Fable3ScreenPage? composed = Compose(delta);
 		bool open = composed is not null;
 		// A list is not seated: on split screen it fills the window over both halves.
-		_cover.Visible = Engine_UiSeats.CoversBothHalves(Engine_UiSeats.Seat.Whole, Refii.Core.Engine_Views.Split);
+		bool coverVisible = Engine_UiSeats.CoversBothHalves(Engine_UiSeats.Seat.Whole, Refii.Core.Engine_Views.Split);
+		if (_cover.Visible != coverVisible)
+		{
+			_cover.Visible = coverVisible;
+		}
 		if (open != _open)
 		{
 			_open = open;
@@ -254,7 +266,15 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 			_latch.Clear();
 			Visible = open;
 			_view.Visible = open;
-			CanvasViewport.RenderTargetUpdateMode = open ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+			if (open)
+			{
+				_warmFrames = 2;
+				viewportDirty = true;
+			}
+			else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+			{
+				CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+			}
 			_shown = string.Empty;
 			QueueRedraw();
 			if (!open)
@@ -288,10 +308,15 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		(float ViewY, float? Pitch)? placed = Fable3ListPanel.Rows(panel,
 			pitch => Engine_FrontEndMenuView.SlotY(Engine_UiExpandableMenu.StillTopSlot, pitch));
 		_view.SlotPitch = placed?.Pitch;
-		_view.Position = new Vector3(_view.Anchor.X, placed?.ViewY ?? _view.Anchor.Y, _view.Position.Z);
+		var placedPos = new Vector3(_view.Anchor.X, placed?.ViewY ?? _view.Anchor.Y, _view.Position.Z);
+		if (_view.Position != placedPos)
+		{
+			_view.Position = placedPos;
+		}
 
 		// The list is rebuilt only when a line changed; the highlight follows every frame.
-		var signature = new System.Text.StringBuilder();
+		var signature = _signatureBuf;
+		signature.Clear();
 		signature.Append(centred ? "centred|" : "left|").Append(panel?.ToString() ?? "no panel").Append('|')
 			.Append(placed is null ? "carousel|" : "placed|").Append(page.Title).Append('|');
 		foreach (Fable3ScreenPage.Row row in page.Rows)
@@ -305,7 +330,7 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		}
 
 		bool rebuilt = false;
-		if (signature.ToString() != _shown)
+		if (!signature.Equals(_shown))
 		{
 			_shown = signature.ToString();
 			_menu.Clear();
@@ -319,13 +344,14 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 			QueueRedraw();
 
 			// A pick is on a row of THIS set of rows; a changed value alone keeps it.
-			var names = new System.Text.StringBuilder();
+			var names = _namesBuf;
+			names.Clear();
 			foreach (Fable3ScreenPage.Row row in page.Rows)
 			{
 				names.Append(row.Name).Append('|');
 			}
 
-			if (names.ToString() != _rowNames)
+			if (!names.Equals(_rowNames))
 			{
 				_rowNames = names.ToString();
 				_latch.Clear();
@@ -334,7 +360,8 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 
 		_page = page;
 		_view.CursorShown = page.Cursor;
-		var marks = new System.Text.StringBuilder();
+		var marks = _marksBuf;
+		marks.Clear();
 		marks.Append(page.Tab).Append('|');
 		_hasMarks = false;
 		foreach (Fable3ScreenPage.Row row in page.Rows)
@@ -358,7 +385,7 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 			}
 		}
 
-		if (marks.ToString() != _markSignature)
+		if (!marks.Equals(_markSignature))
 		{
 			_markSignature = marks.ToString();
 			QueueRedraw();
@@ -381,6 +408,7 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		if (_view.Visible != listShown)
 		{
 			_view.Visible = listShown;
+			viewportDirty = true;
 			QueueRedraw();
 		}
 
@@ -423,9 +451,35 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		// The band is stated before the rows are laid out: the view's poses read it.
 		if (Band(page) || moved)
 		{
+			viewportDirty = true;
 			_view.Refresh();
 			(bool above, bool below) = Arrows(selected + 1, page.Rows.Count);
 			Fable3ListCursor.ShowArrows(_view, above, below);
+		}
+
+		if (sliding || _wasSliding)
+		{
+			viewportDirty = true;
+		}
+
+		Vector2I vpSize = CanvasViewport.Size;
+		if (vpSize != _lastViewportSize)
+		{
+			_lastViewportSize = vpSize;
+			_warmFrames = 2;
+		}
+
+		if (viewportDirty || _warmFrames > 0)
+		{
+			if (_warmFrames > 0)
+			{
+				--_warmFrames;
+			}
+			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+		}
+		else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+		{
+			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
 		}
 
 		if (rebuilt)

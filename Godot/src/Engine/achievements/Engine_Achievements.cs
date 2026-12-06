@@ -44,7 +44,13 @@ public static class Engine_Achievements
 	private static ulong _seenSequence;
 	private static uint _seenUiRequests;
 	private static bool _uiRequestsPrimed;
-	private static int _xdbfRetryFrames;
+	private static long _xdbfNextPollTick;
+	private static long _statementNextTick;
+	private static long _wireNextRetryTick;
+	private static readonly string?[] _lastStatedPlayerText = new string?[3];
+
+	/// <summary>Monotonically incremented whenever definitions or unlocks/bindings change.</summary>
+	public static int ChangeGeneration { get; private set; }
 
 	public static IReadOnlyList<AchievementDefinition> Definitions => _definitions;
 
@@ -148,20 +154,24 @@ public static class Engine_Achievements
 		Engine_AchievementStatement.Format(CharacterId(player),
 			Engine_AchievementWire.Encode(UnlockedIds(player), ProfileUnlockedIds()));
 
-	private static int _statementFrames;
-
 	/// <summary>
 	/// Writes the statement of every player this machine plays into that player's store when the store holds
 	/// another (a change, a new session's store), every half second.
 	/// </summary>
 	private static void StatePlayers()
 	{
-		if (_characters is null || --_statementFrames > 0)
+		if (_characters is null)
 		{
 			return;
 		}
 
-		_statementFrames = 15;
+		long now = System.Diagnostics.Stopwatch.GetTimestamp();
+		if (_statementNextTick != 0 && now < _statementNextTick)
+		{
+			return;
+		}
+
+		_statementNextTick = now + (System.Diagnostics.Stopwatch.Frequency / 2);
 		uint owned = Refii.Host.HostBridge.PlayerOwned();
 		for (int player = 1; player <= 2; ++player)
 		{
@@ -171,13 +181,20 @@ public static class Engine_Achievements
 			}
 
 			string text = StatementOf(player);
+			if (string.Equals(_lastStatedPlayerText[player], text, StringComparison.Ordinal))
+			{
+				continue;
+			}
+
 			if (Refii.Host.HostBridge.GetPlayerText(player, Engine_AchievementStatement.Key) is { } held && held == text)
 			{
+				_lastStatedPlayerText[player] = text;
 				continue;
 			}
 
 			if (Refii.Host.HostBridge.SetPlayerText(player, Engine_AchievementStatement.Key, text))
 			{
+				_lastStatedPlayerText[player] = text;
 				GD.Print($"[achievements] player {player}'s statement on the co-op channel: " +
 					(text.Length == 0 ? "no hero" : $"character {CharacterId(player)}, {UnlockedIds(player).Count} unlock(s)"));
 			}
@@ -198,7 +215,6 @@ public static class Engine_Achievements
 
 	private static byte[] _statedWire = Array.Empty<byte>();
 	private static bool _wireDirty = true;
-	private static int _wireRetryFrames;
 
 	/// <summary>
 	/// States this machine's own hero (user 0's) and the profile total to whoever sees this player's
@@ -207,12 +223,18 @@ public static class Engine_Achievements
 	/// </summary>
 	private static void StateWire()
 	{
-		if (_characters is null || --_wireRetryFrames > 0)
+		if (_characters is null)
 		{
 			return;
 		}
 
-		_wireRetryFrames = _wireDirty ? 30 : 300;
+		long now = System.Diagnostics.Stopwatch.GetTimestamp();
+		if (!_wireDirty && _wireNextRetryTick != 0 && now < _wireNextRetryTick)
+		{
+			return;
+		}
+
+		_wireNextRetryTick = now + (System.Diagnostics.Stopwatch.Frequency * (_wireDirty ? 1L : 5L));
 		Engine_AchievementStore? hero = _characters.StoreOfUser(0);
 		byte[] wire = Engine_AchievementWire.Encode(
 			hero is null ? Array.Empty<uint>() : Engine_AchievementCharacters.Ids(hero), ProfileUnlockedIds());
@@ -341,21 +363,26 @@ public static class Engine_Achievements
 		EnsureStore();
 		TakeBindings();
 
-		if (_database is null && --_xdbfRetryFrames <= 0)
+		if (_database is null)
 		{
-			// The resource exists only once the module has launched; ask again every so often
-			// rather than every frame — the copy is the whole XDBF.
-			_xdbfRetryFrames = 60;
-			if (Engine_XdbfDatabase.TryParse(Engine_UiSource.Current.GetTitleXdbf()) is { } database)
+			long now = System.Diagnostics.Stopwatch.GetTimestamp();
+			if (_xdbfNextPollTick == 0 || now >= _xdbfNextPollTick)
 			{
-				_database = database;
-				Refii.Core.Engine_TitleIcon.Adopt(database);
-				BuildDefinitions(database);
-				_tableDirty = true;
-				Report = $"{_definitions.Count} definition(s) from the XDBF, " +
-					$"{_store!.Count} unlock(s) loaded from {StorePath}" +
-					(System.IO.File.Exists(StorePath) ? string.Empty : " (no file yet)");
-				GD.Print($"[achievements] {Report}");
+				// The resource exists only once the module has launched; ask again once per second
+				// rather than every frame — the copy is the whole XDBF.
+				_xdbfNextPollTick = now + System.Diagnostics.Stopwatch.Frequency;
+				if (Engine_XdbfDatabase.TryParse(Engine_UiSource.Current.GetTitleXdbf()) is { } database)
+				{
+					_database = database;
+					Refii.Core.Engine_TitleIcon.Adopt(database);
+					BuildDefinitions(database);
+					ChangeGeneration++;
+					_tableDirty = true;
+					Report = $"{_definitions.Count} definition(s) from the XDBF, " +
+						$"{_store!.Count} unlock(s) loaded from {StorePath}" +
+						(System.IO.File.Exists(StorePath) ? string.Empty : " (no file yet)");
+					GD.Print($"[achievements] {Report}");
+				}
 			}
 		}
 
@@ -415,6 +442,8 @@ public static class Engine_Achievements
 			GD.Print($"[achievements] user {binding.User} plays " +
 				(binding.Save.Length == 0 ? "a hero no save holds yet" : $"the hero of '{binding.Save}'") +
 				$": character {bound.Character}, {_characters.Character(bound.Character).Count} unlock(s)");
+			ChangeGeneration++;
+			Array.Clear(_lastStatedPlayerText, 0, _lastStatedPlayerText.Length);
 			_tableDirty = true;
 		}
 	}
@@ -442,6 +471,8 @@ public static class Engine_Achievements
 
 		_tableDirty = false;
 		_wireDirty = true;
+		ChangeGeneration++;
+		Array.Clear(_lastStatedPlayerText, 0, _lastStatedPlayerText.Length);
 		Engine_UiSource.Current.SetSaveAchievementUnlocks(_characters.SaveTable());
 	}
 

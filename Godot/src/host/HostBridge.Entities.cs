@@ -968,6 +968,9 @@ public static partial class HostBridge
 		return TryNative<float?>(() => RefiiHostGetPlayerValue(player, key, out float value) != 0 ? value : null, null);
 	}
 
+	[System.ThreadStatic]
+	private static byte[]? _playerTextScratch;
+
 	/// <summary>A player's store TEXT (at most 256 bytes, kept exactly), or null when the key holds none.</summary>
 	public static string? GetPlayerText(int player, string key)
 	{
@@ -978,7 +981,7 @@ public static partial class HostBridge
 
 		try
 		{
-			byte[] text = new byte[260];
+			byte[] text = _playerTextScratch ??= new byte[260];
 			int length = RefiiHostGetPlayerText(player, key, text, (uint)text.Length);
 			return length < 0 ? null : Encoding.UTF8.GetString(text, 0, Math.Min(length, text.Length - 1));
 		}
@@ -1021,12 +1024,33 @@ public static partial class HostBridge
 	public static uint Fnv1(string name)
 	{
 		uint hash = 0x811C9DC5u;
-		foreach (byte c in Encoding.UTF8.GetBytes(name))
+		if (string.IsNullOrEmpty(name))
 		{
-			hash = unchecked(hash * 0x01000193u) ^ c;
+			return hash;
 		}
 
-		return hash;
+		int maxBytes = Encoding.UTF8.GetMaxByteCount(name.Length);
+		byte[]? rented = null;
+		Span<byte> buf = maxBytes <= 256
+			? stackalloc byte[256]
+			: (rented = System.Buffers.ArrayPool<byte>.Shared.Rent(maxBytes));
+		try
+		{
+			int len = Encoding.UTF8.GetBytes(name.AsSpan(), buf);
+			for (int i = 0; i < len; i++)
+			{
+				hash = unchecked(hash * 0x01000193u) ^ buf[i];
+			}
+
+			return hash;
+		}
+		finally
+		{
+			if (rented is not null)
+			{
+				System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+			}
+		}
 	}
 
 	/// <summary>An entity's network id (the guest's 64-bit UID), or 0.</summary>
@@ -1190,29 +1214,32 @@ public static partial class HostBridge
 		RefiiHostSetSaveAchievementUnlocks(table);
 	}
 
+	private static readonly List<Engine_UiModel.AchievementBinding> EmptyAchievementBindings = new();
+
 	/// <summary>
 	/// The guest's adoption points' bindings newer than <paramref name="afterSerial"/>: <c>(serial, user,
 	/// save)</c>, save empty for a hero no save holds yet.
 	/// </summary>
 	public static List<Engine_UiModel.AchievementBinding> GetAchievementBindings(ulong afterSerial)
 	{
-		var bindings = new List<Engine_UiModel.AchievementBinding>();
 		if (TryGetAbiVersion() is null)
 		{
-			return bindings;
+			return EmptyAchievementBindings;
 		}
 
 		uint size = RefiiHostGetAchievementBindings(afterSerial, null, 0);
 		if (size == 0)
 		{
-			return bindings;
+			return EmptyAchievementBindings;
 		}
 
 		var text = new byte[size + 1];
 		if (RefiiHostGetAchievementBindings(afterSerial, text, (uint)text.Length) == 0)
 		{
-			return bindings;
+			return EmptyAchievementBindings;
 		}
+
+		var bindings = new List<Engine_UiModel.AchievementBinding>();
 
 		foreach (string line in System.Text.Encoding.UTF8.GetString(text, 0, (int)size).Split('\n'))
 		{
@@ -1352,7 +1379,7 @@ public static partial class HostBridge
 			return 0;
 		}
 
-		long frame = Refii.Core.Engine_FramePhases.FrameIndex;
+		long frame = (long)Refii.Core.Engine_GuestFrame.Frame;
 		if (frame == _heroEntityFrame)
 		{
 			return _heroEntityCached;
@@ -1581,7 +1608,8 @@ public static partial class HostBridge
 		PartHides = 1u << 1,
 		PartMorphs = 1u << 2,
 		TextureLayers = 1u << 3,
-		All = 0x0Fu,
+		MorphState = 1u << 4,
+		All = 0x1Fu,
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

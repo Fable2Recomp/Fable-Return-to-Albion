@@ -68,7 +68,9 @@ public static class Engine_UiSystemBoxes
 	/// <summary>A guest's system box is the question up: it stands over every other box.</summary>
 	public static bool Up => _askedKey.Length != 0 && Engine_UiHostBoxes.Asking(_askedKey);
 
-	/// <summary>Asks the box the guest waits on, the frame it appears. Called every session frame.</summary>
+	private static ulong _lastPolledGuestFrame = ulong.MaxValue;
+
+	/// <summary>Asks the box the guest waits on, the frame it appears. Called once per guest frame.</summary>
 	public static void Pump(bool guestUp)
 	{
 		if (!guestUp)
@@ -76,6 +78,13 @@ public static class Engine_UiSystemBoxes
 			return;
 		}
 
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (gf == _lastPolledGuestFrame && !Refii.Core.Engine_GuestFrame.Changed)
+		{
+			return;
+		}
+
+		_lastPolledGuestFrame = gf;
 		if (Parse(Refii.Host.HostBridge.GetSystemMessageBox()) is not { } box || box.Id == _asked)
 		{
 			return;

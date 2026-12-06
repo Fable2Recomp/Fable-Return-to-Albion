@@ -99,7 +99,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	/// <paramref name="fullSize"/> is already Godot's internal 3D render size (including FSR / 3D scale):
 	/// <list type="bullet">
 	/// <item><description><c>&lt;= 2048</c> (Low / Ultra-Low): half-res trace (upsampled via 3x3 cross-bilateral filter), 2 directions x 3 steps.</description></item>
-	/// <item><description><c>4096</c> (Balanced): 1:1 full-res trace, 3 directions x 4 steps (12 horizon pairs).</description></item>
+	/// <item><description><c>4096</c> (Balanced): half-res trace (upsampled via 3x3 cross-bilateral filter), 3 directions x 3 steps (9 horizon pairs).</description></item>
 	/// <item><description><c>&gt;= 8192</c> (High / Quality): 1:1 full-res trace, 4 directions x 5 steps (20 horizon pairs).</description></item>
 	/// </list>
 	/// </summary>
@@ -117,7 +117,8 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 
 		if (terrainAoResolution <= 4096)
 		{
-			return (full, full, 3, 4);
+			Vector2I half = new(Math.Max(1, (full.X + 1) / 2), Math.Max(1, (full.Y + 1) / 2));
+			return (half, full, 3, 3);
 		}
 
 		return (full, full, 4, 5);

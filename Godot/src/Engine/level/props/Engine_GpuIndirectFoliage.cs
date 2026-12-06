@@ -65,6 +65,7 @@ public static class Engine_GpuIndirectFoliage
 
     private static readonly object Sync = new();
     private static readonly List<BatchEntry> Batches = new();
+    private static volatile BatchEntry[] _snapshot = System.Array.Empty<BatchEntry>();
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MultiMesh, float[]> StagedSourceBuffers = new();
 
     /// <summary>Stages probe-colored 16-float instance slots at build time to avoid a render-thread buffer readback on upgrade.</summary>
@@ -364,6 +365,7 @@ public static class Engine_GpuIndirectFoliage
             }
 
             Batches.Add(entry);
+            _snapshot = Batches.ToArray();
             ActiveBatchCount = Batches.Count;
             TotalIndirectInstances += count;
         }
@@ -379,17 +381,18 @@ public static class Engine_GpuIndirectFoliage
             entry.PendingSourceBytes = null;
             if (Batches.Remove(entry))
             {
+                _snapshot = Batches.Count == 0 ? System.Array.Empty<BatchEntry>() : Batches.ToArray();
                 ActiveBatchCount = Batches.Count;
                 TotalIndirectInstances = Math.Max(0, TotalIndirectInstances - entry.InstanceCount);
             }
             if (entry.SourceBuffer.IsValid)
             {
-                Engine_RdRetire.Retire(entry.SourceBuffer);
+                Engine_RdRetire.RetireBuffer(entry.SourceBuffer);
                 entry.SourceBuffer = default;
             }
             if (entry.ParamsBuffer.IsValid)
             {
-                Engine_RdRetire.Retire(entry.ParamsBuffer);
+                Engine_RdRetire.RetireBuffer(entry.ParamsBuffer);
                 entry.ParamsBuffer = default;
             }
         }
@@ -403,6 +406,7 @@ public static class Engine_GpuIndirectFoliage
     {
         lock (Sync)
         {
+            _snapshot = System.Array.Empty<BatchEntry>();
             for (int i = 0; i < Batches.Count; i++)
             {
                 BatchEntry b = Batches[i];
@@ -410,12 +414,12 @@ public static class Engine_GpuIndirectFoliage
                 b.PendingSourceBytes = null;
                 if (b.SourceBuffer.IsValid)
                 {
-                    Engine_RdRetire.Retire(b.SourceBuffer);
+                    Engine_RdRetire.RetireBuffer(b.SourceBuffer);
                     b.SourceBuffer = default;
                 }
                 if (b.ParamsBuffer.IsValid)
                 {
-                    Engine_RdRetire.Retire(b.ParamsBuffer);
+                    Engine_RdRetire.RetireBuffer(b.ParamsBuffer);
                     b.ParamsBuffer = default;
                 }
             }
@@ -509,15 +513,10 @@ public static class Engine_GpuIndirectFoliage
             return;
         }
 
-        BatchEntry[] snapshot;
-        lock (Sync)
+        BatchEntry[] snapshot = _snapshot;
+        if (snapshot.Length == 0)
         {
-            if (Batches.Count == 0)
-            {
-                return;
-            }
-
-            snapshot = Batches.ToArray();
+            return;
         }
 
         try
@@ -599,7 +598,7 @@ public static class Engine_GpuIndirectFoliage
                 Rid paramsBuf = rd.UniformBufferCreate(CullParamsBytes, new byte[CullParamsBytes]);
                 if (!Engine_RdHealth.CheckRdValid(paramsBuf, "Engine_GpuIndirectFoliage.ParamsBuffer"))
                 {
-                    Engine_RdRetire.Retire(srcBuf);
+                    Engine_RdRetire.RetireBuffer(srcBuf);
                     entry.PendingSourceBytes = null;
                     entry.Detached = true;
                     continue;
@@ -609,8 +608,8 @@ public static class Engine_GpuIndirectFoliage
                 {
                     if (entry.Detached)
                     {
-                        Engine_RdRetire.Retire(srcBuf);
-                        Engine_RdRetire.Retire(paramsBuf);
+                        Engine_RdRetire.RetireBuffer(srcBuf);
+                        Engine_RdRetire.RetireBuffer(paramsBuf);
                         entry.PendingSourceBytes = null;
                         continue;
                     }
@@ -621,9 +620,21 @@ public static class Engine_GpuIndirectFoliage
                 }
             }
 
-            if (entry.Detached || !entry.SourceBuffer.IsValid || !entry.ParamsBuffer.IsValid)
+            Rid srcBuffer;
+            Rid paramsBuffer;
+            Rid destBuffer;
+            Rid cmdBuffer;
+            lock (Sync)
             {
-                continue;
+                if (entry.Detached || !entry.SourceBuffer.IsValid || !entry.ParamsBuffer.IsValid ||
+                    !entry.DestBuffer.IsValid || !entry.CommandBuffer.IsValid)
+                {
+                    continue;
+                }
+                srcBuffer = entry.SourceBuffer;
+                paramsBuffer = entry.ParamsBuffer;
+                destBuffer = entry.DestBuffer;
+                cmdBuffer = entry.CommandBuffer;
             }
 
             int at = 0;
@@ -675,28 +686,28 @@ public static class Engine_GpuIndirectFoliage
             MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 4, 4), (uint)entry.SurfaceCount);
             MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 8, 4), activeViewCount);
             MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 12, 4), 0u);
-            rd.BufferUpdate(entry.ParamsBuffer, 0u, CullParamsBytes, _paramsBytes);
+            rd.BufferUpdate(paramsBuffer, 0u, CullParamsBytes, _paramsBytes);
 
-            keyRids[0] = entry.SourceBuffer;
-            keyRids[1] = entry.DestBuffer;
-            keyRids[2] = entry.CommandBuffer;
+            keyRids[0] = srcBuffer;
+            keyRids[1] = destBuffer;
+            keyRids[2] = cmdBuffer;
             keyRids[3] = _nearestSampler;
             keyRids[4] = hizTex;
-            keyRids[5] = entry.ParamsBuffer;
+            keyRids[5] = paramsBuffer;
             Rid set = entry.UniformSet.For(rd, keyRids);
             if (!set.IsValid)
             {
                 var uniforms = new Array<RDUniform>();
                 var uSrc = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 0 };
-                uSrc.AddId(entry.SourceBuffer);
+                uSrc.AddId(srcBuffer);
                 uniforms.Add(uSrc);
 
                 var uDst = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
-                uDst.AddId(entry.DestBuffer);
+                uDst.AddId(destBuffer);
                 uniforms.Add(uDst);
 
                 var uCmd = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 2 };
-                uCmd.AddId(entry.CommandBuffer);
+                uCmd.AddId(cmdBuffer);
                 uniforms.Add(uCmd);
 
                 var uHiz = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 3 };
@@ -705,7 +716,7 @@ public static class Engine_GpuIndirectFoliage
                 uniforms.Add(uHiz);
 
                 var uParams = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 4 };
-                uParams.AddId(entry.ParamsBuffer);
+                uParams.AddId(paramsBuffer);
                 uniforms.Add(uParams);
 
                 set = entry.UniformSet.Hold(UniformSetCacheRD.GetCache(_shader, 0, uniforms));
@@ -736,7 +747,7 @@ public static class Engine_GpuIndirectFoliage
             if (sampleDiag && !entry.Detached)
             {
                 BatchEntry diagEntry = entry;
-                rd.BufferGetDataAsync(entry.CommandBuffer, Callable.From<byte[]>(data =>
+                rd.BufferGetDataAsync(cmdBuffer, Callable.From<byte[]>(data =>
                 {
                     if (diagEntry.Detached || data is null || data.Length < 8)
                     {

@@ -86,7 +86,7 @@ public sealed class GraphicsPresetMigrationTests
         AssertThat(rev1Balanced["water_quality"]).IsEqual("balanced");
         AssertThat(rev1Balanced["corpse_lifetime_seconds"]).IsEqual("45");
         AssertThat(rev1Balanced["sun_shadow_splits"]).IsEqual("4");
-        AssertThat(rev1Balanced["sun_shadow_filter"]).IsEqual("3");
+        AssertThat(rev1Balanced["sun_shadow_filter"]).IsEqual("2");
         AssertThat(rev1Balanced[Refii.Physics.Engine_ClothBody.DistanceScaleKey]).IsEqual("1.25");
         AssertThat(rev1Balanced.ContainsKey("omni_shadow_mode")).IsFalse();
         AssertThat(rev1Balanced.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();

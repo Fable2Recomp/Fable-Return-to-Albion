@@ -273,6 +273,7 @@ public partial class GameVideo : Node
 	/// what it is: fullscreen replaces the preview, a UI sprite's movie (the guest's own frozen
 	/// choice for the same card) is dropped.</summary>
 	private byte[]? _heldGuestOpen;
+	private ulong _lastVideoPollGuestFrame = ulong.MaxValue;
 
 	/// <summary>The decoded frame as a texture a UI quad can sample, or null when not playing.</summary>
 	public Texture2D? FrameTexture =>
@@ -296,6 +297,14 @@ public partial class GameVideo : Node
 		{
 			return;
 		}
+
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (!Refii.Core.Engine_GuestFrame.Changed && gf == _lastVideoPollGuestFrame)
+		{
+			return;
+		}
+
+		_lastVideoPollGuestFrame = gf;
 
 		byte[]? requested = HostBridge.GetRequestedVideo(out uint generation, _lastRequest);
 		if (generation != _lastRequest)

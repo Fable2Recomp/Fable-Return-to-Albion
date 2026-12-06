@@ -889,12 +889,15 @@ extern "C" uint32_t RefiiGamerCardRequest(uint64_t* xuid);
 ///
 /// flags: 1 a friend, 2 hosting a session we could join (a friend's presence, else the shard
 /// beat's session id), 4 already our co-op partner.
-REFII_HOST_ABI_EXPORT uint32_t RefiiNetGamerCard(char* out, uint32_t capacity) {
+REFII_HOST_ABI_EXPORT uint32_t RefiiNetGamerCard(uint32_t after_request, char* out, uint32_t capacity) {
 #if defined(REXGLUE_ENABLE_REXNET)
     uint64_t xuid = 0u;
     const uint32_t request = RefiiGamerCardRequest(&xuid);
+    if (request == 0u || request <= after_request) {
+        return 0;
+    }
     rex::net::RexNet* net = Net();
-    if (request == 0u || net == nullptr) {
+    if (net == nullptr) {
         return 0;
     }
 

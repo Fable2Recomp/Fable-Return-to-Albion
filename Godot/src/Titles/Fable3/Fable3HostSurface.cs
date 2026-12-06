@@ -83,7 +83,10 @@ public abstract partial class Fable3HostSurface : Fable3ListScreen
 
 		_rows = page.Value.Rows.Count;
 		Cursor = System.Math.Clamp(Cursor, 0, System.Math.Max(0, _rows - 1));
-		Drive(delta);
+		if (!Drive(delta))
+		{
+			return page.Value with { Selected = Cursor };
+		}
 
 		// The answer may have closed it or moved its rows: what is drawn is the page after the press.
 		Fable3ScreenPage? after = Page();
@@ -114,7 +117,7 @@ public abstract partial class Fable3HostSurface : Fable3ListScreen
 		}
 	}
 
-	private void Drive(double delta)
+	private bool Drive(double delta)
 	{
 		uint down = 0u;
 		uint trigger = 0u;
@@ -143,20 +146,20 @@ public abstract partial class Fable3HostSurface : Fable3ListScreen
 		{
 			Accept(Cursor);
 			Refii.Core.Engine_TitleGame.Active.Input.HoldUntilReleased();
-			return;
+			return true;
 		}
 
 		if ((pressed & GameInput.ButtonB) != 0)
 		{
 			Back();
 			Refii.Core.Engine_TitleGame.Active.Input.HoldUntilReleased();
-			return;
+			return true;
 		}
 
 		if (tabBack || tabOn)
 		{
 			StepTab(tabOn ? 1 : -1);
-			return;
+			return true;
 		}
 
 		if (vertical != _held)
@@ -166,7 +169,7 @@ public abstract partial class Fable3HostSurface : Fable3ListScreen
 		}
 		else if (vertical == 0 || (_repeat -= delta) > 0.0)
 		{
-			return;
+			return false;
 		}
 		else
 		{
@@ -175,8 +178,15 @@ public abstract partial class Fable3HostSurface : Fable3ListScreen
 
 		if (vertical != 0 && _rows > 0)
 		{
-			Cursor = System.Math.Clamp(Cursor + vertical, 0, _rows - 1);
+			int next = System.Math.Clamp(Cursor + vertical, 0, _rows - 1);
+			if (next != Cursor)
+			{
+				Cursor = next;
+				return true;
+			}
 		}
+
+		return false;
 	}
 
 	/// <summary>The pointer places the cursor; a click accepts the row.</summary>

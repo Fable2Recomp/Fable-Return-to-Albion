@@ -147,6 +147,9 @@ public partial class Fable3Hud : Fable3Canvas
 	private static Fable3Hud? _standing;
 	private Engine_UiScreenFade _fade = null!;
 	private readonly List<Fable3HudDocument> _documents = new();
+	private ulong _lastVisualGen;
+	private Vector2I _lastViewportSize;
+	private int _hudWarmFrames = 2;
 
 	protected override void Build()
 	{
@@ -240,17 +243,60 @@ public partial class Fable3Hud : Fable3Canvas
 
 	protected override void Frame(double delta)
 	{
-		Engine_UiSceneBuilder.SetViewportActive(
-			CanvasViewport,
-			!Refii.Game.GameWorld.CoverHeld && !Refii.Game.GameVideo.PlayedWithin(2) && !Fable3Splash.Showing);
+		bool active = !Refii.Core.Engine_RdHealth.IsDeviceLost &&
+			!Refii.Game.GameWorld.CoverHeld &&
+			!Refii.Game.GameVideo.PlayedWithin(2) &&
+			!Fable3Splash.Showing;
 		_fade.UnderUi = FadeUnderUi(Fable3Boxes.GuestUp, Fable3Boxes.RefiiUp, Fable3Keyboard.IsOpen, Fable3HostOptions.IsOpen, Fable3Splash.Showing);
 		_fade.Drive();
 		Vector2 window = GetViewportRect().Size;
+		ulong visualGen = 0ul;
 		foreach (Fable3HudDocument document in _documents)
 		{
 			document.Frame(window);
 			Fable3EndScreens.Gate(document);
 			Fable3ScreenFrames.Gate(document);
+			if (document.View is { } view)
+			{
+				visualGen = unchecked((visualGen * 31ul) + view.VisualGeneration + (view.Visible ? 1ul : 0ul));
+			}
+			if (document.ViewTwo is { } viewTwo)
+			{
+				visualGen = unchecked((visualGen * 131ul) + viewTwo.VisualGeneration + (viewTwo.Visible ? 1ul : 0ul));
+			}
+		}
+
+		if (!active)
+		{
+			_hudWarmFrames = 2;
+			if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+			{
+				CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+			}
+			return;
+		}
+
+		Vector2I vpSize = CanvasViewport.Size;
+		if (vpSize != _lastViewportSize)
+		{
+			_lastViewportSize = vpSize;
+			_hudWarmFrames = 2;
+		}
+
+		bool dirty = _hudWarmFrames > 0 || visualGen != _lastVisualGen;
+		if (_hudWarmFrames > 0)
+		{
+			--_hudWarmFrames;
+		}
+		_lastVisualGen = visualGen;
+
+		if (dirty)
+		{
+			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+		}
+		else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+		{
+			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
 		}
 	}
 

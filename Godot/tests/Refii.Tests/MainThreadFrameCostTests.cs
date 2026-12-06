@@ -99,7 +99,7 @@ public sealed class MainThreadFrameCostTests
     public void TheHudWalkDoesNotFlipOrRewriteWhatStands()
     {
         string hud = FileText("Godot/src/Engine/ui/Engine_HudView.cs");
-        AssertThat(hud).Contains("built.Node.Visible = !HiddenAsSlab(built);\n\n            Engine_UiCloneBinding.Lap(ref TicksGates, ref mark);");
+        AssertThat(hud).Contains("bool wantNodeVisible = !HiddenAsSlab(built);\n            if (built.Node.Visible != wantNodeVisible)\n            {\n                built.Node.Visible = wantNodeVisible;\n            }\n\n            Engine_UiCloneBinding.Lap(ref TicksGates, ref mark);");
         AssertThat(hud).Contains("else if (HiddenAsSlab(built))");
         AssertThat(hud).NotContains("built.Node.Visible = true;\n        built.Node.Scale");
 

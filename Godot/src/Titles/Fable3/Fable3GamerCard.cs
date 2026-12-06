@@ -32,6 +32,13 @@ public partial class Fable3GamerCard : Fable3HostSurface
 	private uint _answered;
 	private bool _primed;
 	private readonly int[] _pads = { 0, Fable3ActingPlayer.PadOfTwo };
+	private ulong _lastPollMs;
+	private Fable3ScreenPage? _cachedPage;
+	private int _cachedCursor = -1;
+	private uint _cachedRequest;
+	private Refii.Ui.Engine_UiCardOffer.Offer _cachedOffer;
+	private bool _cachedPeerKnown;
+	private int _cachedAchGen = -1;
 
 	/// <summary>The host asked from the card and the "request sent" notice told for it, taken down when the ask is answered.</summary>
 	private string _askedPeer = string.Empty;
@@ -49,29 +56,50 @@ public partial class Fable3GamerCard : Fable3HostSurface
 
 	protected override Fable3ScreenPage? Page()
 	{
-		if (NetBridge.LatestGamerCard() is { } asked && asked.Request != _answered)
+		ulong nowMs = Time.GetTicksMsec();
+		if (Refii.Core.Engine_GuestFrame.Changed || !_primed || (nowMs - _lastPollMs) >= 250ul)
 		{
-			_answered = asked.Request;
-			// A card asked before this UI stood is not shown at its start.
-			if (_primed && HostBridge.IsGuestUp)
+			_lastPollMs = nowMs;
+			if (NetBridge.LatestGamerCard(_answered) is { } asked && asked.Request != _answered)
 			{
-				_card = asked;
-				Cursor = 0;
-				GD.Print($"[fable3-gamer-card] card {asked.Request}: xuid {asked.Xuid} -> '{asked.Name}' {asked.PeerId}");
+				_answered = asked.Request;
+				// A card asked before this UI stood is not shown at its start.
+				if (_primed && HostBridge.IsGuestUp)
+				{
+					_card = asked;
+					Cursor = 0;
+					_cachedPage = null;
+					GD.Print($"[fable3-gamer-card] card {asked.Request}: xuid {asked.Xuid} -> '{asked.Name}' {asked.PeerId}");
+				}
 			}
 		}
 
 		_primed = true;
 		if (_card is not { } card)
 		{
+			_cachedPage = null;
 			return null;
+		}
+
+		Refii.Ui.Engine_UiCardOffer.Offer offer = Offer(card);
+		bool achLoaded = Engine_Achievements.DefinitionsLoaded;
+		Engine_AchievementWire.View? view = card.Known && achLoaded ? Engine_Achievements.PeerView(card.PeerId) : null;
+		bool hasPeerView = view is not null;
+		int achGen = Engine_Achievements.ChangeGeneration;
+		if (_cachedPage is { } cached &&
+			_cachedRequest == card.Request &&
+			_cachedOffer == offer &&
+			_cachedPeerKnown == hasPeerView &&
+			_cachedAchGen == achGen &&
+			_cachedCursor == Cursor)
+		{
+			return cached;
 		}
 
 		var rows = new List<Fable3ScreenPage.Row>(4);
 		var prompts = new List<Fable3ScreenPage.Prompt>(2);
 		// The card's question first, as the guide's card had it: join their game, or invite them into this
 		// one (Engine_UiCardOffer, the rule Fable 2's card asks too).
-		Refii.Ui.Engine_UiCardOffer.Offer offer = Offer(card);
 		if (Refii.Ui.Engine_UiCardOffer.Asks(offer))
 		{
 			bool join = offer == Refii.Ui.Engine_UiCardOffer.Offer.Join;
@@ -80,9 +108,9 @@ public partial class Fable3GamerCard : Fable3HostSurface
 				false, join ? Refii.Ui.Engine_UiNetworkSource.Detail("game:" + card.PeerId) : string.Empty));
 		}
 
-		if (card.Known && Engine_Achievements.DefinitionsLoaded && Engine_Achievements.PeerView(card.PeerId) is { } view)
+		if (view is { } resolvedView)
 		{
-			string[] tally = Refii.Ui.Engine_UiAchievementPage.TallyLines(Fable3ActingPlayer.One, view, false, false);
+			string[] tally = Refii.Ui.Engine_UiAchievementPage.TallyLines(Fable3ActingPlayer.One, resolvedView, false, false);
 			rows.Add(new Fable3ScreenPage.Row("Hero", tally[0], false, tally[1]));
 			rows.Add(new Fable3ScreenPage.Row("Profile", tally[2]));
 			rows.Add(new Fable3ScreenPage.Row(ViewRow, Engine_OwnWords.Say("REFII_ACH_VIEW")));
@@ -99,8 +127,16 @@ public partial class Fable3GamerCard : Fable3HostSurface
 		}
 
 		prompts.Add(new Fable3ScreenPage.Prompt("B", Engine_OwnWords.Say("REFII_BACK")));
-		return new Fable3ScreenPage(card.Name, rows, Cursor, Cursor >= 0 && Cursor < rows.Count ? rows[Cursor].Description : string.Empty,
+		int cursor = System.Math.Clamp(Cursor, 0, System.Math.Max(0, rows.Count - 1));
+		var built = new Fable3ScreenPage(card.Name, rows, cursor, cursor < rows.Count ? rows[cursor].Description : string.Empty,
 			prompts, true);
+		_cachedPage = built;
+		_cachedRequest = card.Request;
+		_cachedOffer = offer;
+		_cachedPeerKnown = hasPeerView;
+		_cachedAchGen = achGen;
+		_cachedCursor = Cursor;
+		return built;
 	}
 
 	private const string JoinRow = "Join";
@@ -148,6 +184,7 @@ public partial class Fable3GamerCard : Fable3HostSurface
 			}
 
 			_card = null;
+			_cachedPage = null;
 			string said = Engine_OwnWords.Say(
 				join ? sent ? "REFII_MP_ASK_WAITING" : "REFII_MP_ASK_NOT_SENT"
 				: sent ? "REFII_F3_CARD_INVITED" : "REFII_F3_CARD_NOT_INVITED", card.Name);

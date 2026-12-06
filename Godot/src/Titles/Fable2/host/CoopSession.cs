@@ -39,10 +39,18 @@ public static class CoopSession
 	public static int LocalPadTwo => _localPadTwo;
 
 	private static Fable2Bridge.CoopSessionWords _last;
+	private static ulong _lastPolledGuestFrame = ulong.MaxValue;
 
-	/// <summary>Polls the bridge and advances the state machine. Call once per frame.</summary>
+	/// <summary>Polls the bridge and advances the state machine. Call once per guest frame.</summary>
 	public static void Poll()
 	{
+		ulong guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (guestFrame == _lastPolledGuestFrame && !Refii.Core.Engine_GuestFrame.Changed)
+		{
+			return;
+		}
+
+		_lastPolledGuestFrame = guestFrame;
 		if (Fable2Bridge.CoopSessionRaw() is not { } words)
 		{
 			_managerWas = false;

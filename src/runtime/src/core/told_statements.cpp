@@ -32,6 +32,8 @@ struct ToldText {
 std::mutex g_lock;
 std::vector<refii::vfs::ToldStatement> g_told;
 std::vector<ToldText> g_texts;
+std::atomic<uint32_t> g_told_count{0u};
+std::atomic<uint32_t> g_text_count{0u};
 
 }  // namespace
 
@@ -49,6 +51,7 @@ extern "C" void refii_bridge_told_push(uint32_t kind, uint32_t presentation, uin
         g_told.erase(g_told.begin(), g_told.begin() + static_cast<std::ptrdiff_t>(kMaxTold / 4u));
     }
     g_told.push_back(told);
+    g_told_count.store(static_cast<uint32_t>(g_told.size()), std::memory_order_release);
 }
 
 extern "C" void refii_bridge_told_text_push(uint32_t presentation, uint32_t root_hash, uint32_t ordinal,
@@ -65,6 +68,7 @@ extern "C" void refii_bridge_told_text_push(uint32_t presentation, uint32_t root
         g_texts.erase(g_texts.begin(), g_texts.begin() + static_cast<std::ptrdiff_t>(kMaxTexts / 4u));
     }
     g_texts.push_back(std::move(told));
+    g_text_count.store(static_cast<uint32_t>(g_texts.size()), std::memory_order_release);
 }
 
 namespace {
@@ -204,6 +208,9 @@ extern "C" void refii_bridge_told_headless_element(uint32_t presentation, uint32
 namespace refii::vfs {
 
 uint32_t TakeToldStatements(uint32_t* words, uint32_t capacity) {
+    if (g_told_count.load(std::memory_order_acquire) == 0u) {
+        return 0u;
+    }
     std::lock_guard<std::mutex> lock(g_lock);
     const uint32_t fit = words != nullptr ? capacity / 6u : 0u;
     const uint32_t count = std::min<uint32_t>(fit, static_cast<uint32_t>(g_told.size()));
@@ -218,12 +225,15 @@ uint32_t TakeToldStatements(uint32_t* words, uint32_t capacity) {
         out[5] = told.b;
     }
     g_told.erase(g_told.begin(), g_told.begin() + static_cast<std::ptrdiff_t>(count));
+    g_told_count.store(static_cast<uint32_t>(g_told.size()), std::memory_order_release);
     return count;
 }
 
 uint32_t TakeToldTexts(uint32_t* words, uint32_t word_capacity, uint16_t* units, uint32_t unit_capacity) {
+    if (words == nullptr || units == nullptr || g_text_count.load(std::memory_order_acquire) == 0u) {
+        return 0u;
+    }
     std::lock_guard<std::mutex> lock(g_lock);
-    if (words == nullptr || units == nullptr) return 0;
     uint32_t count = 0;
     uint32_t used = 0;
     while (count < g_texts.size() && (count + 1u) * 4u <= word_capacity &&
@@ -240,6 +250,7 @@ uint32_t TakeToldTexts(uint32_t* words, uint32_t word_capacity, uint16_t* units,
         ++count;
     }
     g_texts.erase(g_texts.begin(), g_texts.begin() + static_cast<std::ptrdiff_t>(count));
+    g_text_count.store(static_cast<uint32_t>(g_texts.size()), std::memory_order_release);
     return count;
 }
 

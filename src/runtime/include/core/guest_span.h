@@ -79,26 +79,55 @@ struct GuestSpan {
 };
 
 /// Zero-host-dependency big-endian guest reader for hooks executing coherently on the guest thread.
+/// When constructed with `guarded_copy` (from `refii_bridge_guarded_copy_fn()`), torn/unmapped
+/// guest memory faults during region teardown return zeroes instead of terminating the process.
 struct GuestMemoryView {
+    using GuardedCopyFn = bool (*)(const uint8_t* base, uint32_t address, void* out, std::size_t size);
+
     const uint8_t* base = nullptr;
+    GuardedCopyFn guarded_copy = nullptr;
+
+    static bool PlausibleAddr(uint32_t address) {
+        return (address >= 0x10000u && address < 0x84000000u) ||
+               (address >= 0xA0000000u && address < 0xC0000000u);
+    }
 
     uint32_t Word(uint32_t address) const {
-        if (base == nullptr || address < 0x10000u || address >= 0xC0000000u) {
+        if (base == nullptr || !PlausibleAddr(address)) {
             return 0u;
         }
         uint32_t value = 0u;
-        std::memcpy(&value, base + address, sizeof(value));
+        if (guarded_copy != nullptr) {
+            if (!guarded_copy(base, address, &value, sizeof(value))) {
+                return 0u;
+            }
+        } else {
+            std::memcpy(&value, base + address, sizeof(value));
+        }
         return __builtin_bswap32(value);
     }
 
     uint8_t Byte(uint32_t address) const {
-        return (base == nullptr || address < 0x10000u || address >= 0xC0000000u) ? 0u : base[address];
+        if (base == nullptr || !PlausibleAddr(address)) {
+            return 0u;
+        }
+        if (guarded_copy != nullptr) {
+            uint8_t value = 0u;
+            return guarded_copy(base, address, &value, sizeof(value)) ? value : 0u;
+        }
+        return base[address];
     }
 
     void Copy(uint32_t address, void* out, std::size_t size) const {
         if (size == 0u) return;
-        if (base == nullptr || address < 0x10000u || address >= 0xC0000000u) {
+        if (base == nullptr || !PlausibleAddr(address)) {
             std::memset(out, 0, size);
+            return;
+        }
+        if (guarded_copy != nullptr) {
+            if (!guarded_copy(base, address, out, size)) {
+                // Zero partial tail / unreadable pages cleanly (CopyGuestPages zero-fills unreadable bytes).
+            }
             return;
         }
         std::memcpy(out, base + address, size);

@@ -70,6 +70,8 @@ public static class Engine_ViewFade
 		public MeshInstance3D Node = null!;
 		public ulong MaterialsKey;
 		public readonly List<StringName> Parameters = new();
+		public bool HasMask;
+		public uint LastMask;
 	}
 
 	/// <summary>
@@ -122,12 +124,15 @@ public static class Engine_ViewFade
 	/// Main thread, once per entity walk before its entities: whether two views are drawn, and player two's
 	/// camera's book. Drops every per-view drawing when the screen has one view.
 	/// </summary>
+	private static uint _partnerFadeSerial;
+
 	public static void BeginWalk()
 	{
 		_split = Refii.Core.Engine_Views.Split;
 		if (!_split)
 		{
 			_reportedAny = false;
+			_partnerFadeSerial = 0u;
 			Book.Clear();
 			if (PerView.Count > 0 || Twins.Count > 0 || Overridden.Count > 0)
 			{
@@ -137,7 +142,10 @@ public static class Engine_ViewFade
 			return;
 		}
 
-		HostBridge.PartnerCameraAlphas(Book);
+		if (Refii.Core.Engine_GuestFrame.Changed || _partnerFadeSerial == 0u)
+		{
+			HostBridge.PartnerCameraAlphas(Book, ref _partnerFadeSerial);
+		}
 		Purge();
 		bool any = PerView.Count > 0;
 		if (any != _reportedAny)
@@ -233,7 +241,13 @@ public static class Engine_ViewFade
 			twin.Node.Layers = layers;
 		}
 
-		RenderingServer.InstanceSetLayerMask(node.GetInstance(), Engine_ViewHides.BodyLayers(false, true, node.Layers));
+		uint bodyMask = Engine_ViewHides.BodyLayers(false, true, node.Layers);
+		if (!twin.HasMask || twin.LastMask != bodyMask)
+		{
+			twin.HasMask = true;
+			twin.LastMask = bodyMask;
+			RenderingServer.InstanceSetLayerMask(node.GetInstance(), bodyMask);
+		}
 	}
 
 	/// <summary>

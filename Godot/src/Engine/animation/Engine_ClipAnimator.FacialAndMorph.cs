@@ -495,12 +495,31 @@ public sealed partial class Engine_ClipAnimator
 		}
 	}
 
+	private uint _zeroMorphRetryBudget = 3u;
+	private ulong _lastZeroMorphRetryGuestFrame = ulong.MaxValue;
+
 	/// <summary>The morph record, re-read on first bind or when invalidated by appearance dirty / morph preview.</summary>
 	private void RefreshMorph(int bones)
 	{
 		// Host-ownership contract: avoid 1 Hz idle polling of GetEntityMorphState across every
-		// active NPC; only re-read when invalidated (first bind, appearance dirty, or hero preview).
-		if (!_morphDirty && _morphOffset.Length == bones)
+		// active NPC; only re-read when invalidated (first bind, appearance dirty, or hero preview),
+		// allowing up to 3 guest-frame settle retries if initial bind read 0 before CommitSkeletalMorphs ran.
+		bool retryUncommitted = !_morphDirty && _lastMorphState == 0ul && _zeroMorphRetryBudget > 0u;
+		if (retryUncommitted)
+		{
+			ulong guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+			if (guestFrame == _lastZeroMorphRetryGuestFrame)
+			{
+				retryUncommitted = false;
+			}
+			else
+			{
+				_lastZeroMorphRetryGuestFrame = guestFrame;
+				--_zeroMorphRetryBudget;
+			}
+		}
+
+		if (!_morphDirty && !retryUncommitted && _morphOffset.Length == bones)
 		{
 			return;
 		}
@@ -508,6 +527,10 @@ public sealed partial class Engine_ClipAnimator
 		_morphDirty = false;
 		_morphReadAt = Time.GetTicksMsec() / 1000.0;
 		ulong morphState = HostBridge.GetEntityMorphState(_entity, out float morphHeight);
+		if (morphState != 0ul)
+		{
+			_zeroMorphRetryBudget = 0u;
+		}
 		if (morphState == _lastMorphState && _morphOffset.Length == bones)
 		{
 			return;

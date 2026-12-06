@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -34,7 +35,8 @@ constexpr uint16_t kNoHop = 0xFFFFu;
 constexpr uint32_t kAttachmentName = 64u;
 constexpr uint32_t kDefaultHighlightRgba = 0x000000FFu;
 
-inline bool Plausible(uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; }
+inline bool Plausible(uint32_t address) { return refii::walk::PlausibleAddress(address); }
+inline bool PlausibleAligned(uint32_t address) { return refii::walk::PlausibleAlignedPointer(address); }
 
 inline float FloatOf(uint32_t bits) {
   float value = 0.0f;
@@ -259,7 +261,7 @@ inline bool LivePlacement(const Memory& memory, uint32_t placement, TranslateFn&
   *out_vtable = 0u;
   std::memset(out_position, 0, 3u * sizeof(uint32_t));
   std::memcpy(out_orientation, kIdentity, sizeof(kIdentity));
-  if (!Plausible(placement)) {
+  if (!PlausibleAligned(placement)) {
     return false;
   }
 
@@ -283,7 +285,7 @@ inline bool LivePlacement(const Memory& memory, uint32_t placement, TranslateFn&
 
   if (layout->hybrid) {
     const uint32_t body = memory.Word(placement + 0x20u);
-    const uint32_t sub = Plausible(body) ? memory.Word(body + 0x38u) : 0u;
+    const uint32_t sub = PlausibleAligned(body) ? memory.Word(body + 0x38u) : 0u;
     uint32_t chained = 0u;
     uint16_t chained_pos = kNoDirect;
     uint16_t chained_ori = kNoDirect;
@@ -298,7 +300,7 @@ inline bool LivePlacement(const Memory& memory, uint32_t placement, TranslateFn&
       }
     } else if (UnitQuaternionAt(memory, placement + 0xE0u, out_orientation)) {
       ori_off = kNoDirect;
-    } else if (Plausible(sub) &&
+    } else if (PlausibleAligned(sub) &&
                FollowDelegate(memory, sub, translate, chained, chained_pos, chained_ori,
                               unrecognised) &&
                chained != 0u && chained_ori != kNoDirect) {
@@ -312,7 +314,7 @@ inline bool LivePlacement(const Memory& memory, uint32_t placement, TranslateFn&
     }
   } else if (layout->delegate) {
     const uint32_t body = memory.Word(placement + 0x20u);
-    if (!Plausible(body)) {
+    if (!PlausibleAligned(body)) {
       resolved = true;
     } else {
       uint32_t chained = 0u;
@@ -602,13 +604,25 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
   const bool armed = refii_bridge_static_world_is_armed() != 0;
 
   auto process_entity = [&](uint32_t entity, bool force_static_check, bool* out_kept_static,
-                            bool refresh_appearance = true) {
+                            bool refresh_appearance = true, bool* out_alive = nullptr) {
     if (out_kept_static) {
       *out_kept_static = false;
     }
+    if (!PlausibleAligned(entity)) {
+      if (out_alive) {
+        *out_alive = false;
+      }
+      return;
+    }
     const EntityFields fields(memory, entity);
     if (!Live(fields)) {
+      if (out_alive) {
+        *out_alive = false;
+      }
       return;
+    }
+    if (out_alive) {
+      *out_alive = true;
     }
 
     const uint32_t comp_mask_low = fields.Word(0x24u);
@@ -621,7 +635,7 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
     }
 
     const uint32_t placement = fields.Word(0x7Cu);
-    if (!Plausible(placement)) {
+    if (!PlausibleAligned(placement)) {
       return;
     }
 
@@ -819,25 +833,33 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
 
     const uint32_t owned_gen = refii_bridge_static_world_generation();
     const size_t tracked_total = p.dynamic_entities.size() + p.static_entities.size();
+    const std::ptrdiff_t counted_delta =
+        static_cast<std::ptrdiff_t>(counted) - static_cast<std::ptrdiff_t>(p.last_counted);
+    const std::ptrdiff_t pending_net =
+        static_cast<std::ptrdiff_t>(adds.size()) - static_cast<std::ptrdiff_t>(destroys.size());
     if (need_reconcile || p.last_em != em || p.last_armed != armed ||
         p.last_owned_gen != owned_gen || tracked_total == 0u ||
-        (adds.empty() && destroys.empty() && p.last_counted != counted)) {
+        (p.last_counted != counted && counted_delta != pending_net)) {
       p.ClearPartition();
       p.last_em = em;
       p.last_armed = armed;
       p.last_owned_gen = owned_gen;
       p.last_counted = counted;
 
-      for (uint32_t steps = 0u; Plausible(node) && steps < guard; ++steps) {
+      for (uint32_t steps = 0u; PlausibleAligned(node) && steps < guard; ++steps) {
         uint32_t link[3];
         ReadGuestWords(memory, node, link, 3u);
         const uint32_t entity = link[2];
         node = link[0];
-        if (!Plausible(entity)) {
+        if (!PlausibleAligned(entity)) {
           break;
         }
         bool kept_static = false;
-        process_entity(entity, true, &kept_static, true);
+        bool alive = true;
+        process_entity(entity, true, &kept_static, true, &alive);
+        if (!alive) {
+          continue;
+        }
         if (kept_static) {
           if (p.static_set.insert(entity).second) {
             p.static_entities.push_back(entity);
@@ -883,12 +905,22 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
         }
       }
 
-      // 1. Check all dynamic entities (100% every step).
+      // 1. Check all dynamic entities (100% every step), evicting dead entities immediately.
       for (size_t i = 0u; i < p.dynamic_entities.size();) {
         const uint32_t entity = p.dynamic_entities[i];
         bool kept_static = false;
-        const bool need_appearance = p.appearance_captured.insert(entity).second;
-        process_entity(entity, dirty.count(entity) != 0u, &kept_static, need_appearance);
+        bool alive = true;
+        const bool need_appearance =
+            p.appearance_captured.insert(entity).second || (dirty.count(entity) != 0u);
+        process_entity(entity, dirty.count(entity) != 0u, &kept_static, need_appearance, &alive);
+        if (!alive) {
+          p.dynamic_set.erase(entity);
+          p.dynamic_entities[i] = p.dynamic_entities.back();
+          p.dynamic_entities.pop_back();
+          p.appearance_captured.erase(entity);
+          p.static_meta.erase(entity);
+          continue;
+        }
         if (kept_static) {
           p.dynamic_set.erase(entity);
           p.dynamic_entities[i] = p.dynamic_entities.back();
@@ -919,8 +951,17 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
           continue;
         }
         bool kept_static = false;
-        const bool need_appearance = p.appearance_captured.insert(entity).second;
-        process_entity(entity, true, &kept_static, need_appearance);
+        bool alive = true;
+        const bool need_appearance =
+            p.appearance_captured.insert(entity).second || (dirty.count(entity) != 0u);
+        process_entity(entity, true, &kept_static, need_appearance, &alive);
+        if (!alive) {
+          p.static_set.erase(entity);
+          SwapRemoveValue(p.static_entities, entity);
+          p.appearance_captured.erase(entity);
+          p.static_meta.erase(entity);
+          continue;
+        }
         if (!kept_static) {
           p.static_set.erase(entity);
           SwapRemoveValue(p.static_entities, entity);

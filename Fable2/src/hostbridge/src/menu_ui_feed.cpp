@@ -186,6 +186,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostTakeMenuChunks(char* out_utf8, uint32_t 
     }
 
     std::vector<refii::vfs::MenuChunkCall> calls = refii::vfs::TakeMenuChunkCalls();
+    if (calls.empty()) {
+        return 0;
+    }
     uint32_t written = 0;
     uint32_t text_at = 0;
     uint32_t kind_at = 0;
@@ -239,7 +242,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostTakeMenuChunks(char* out_utf8, uint32_t 
                     calls[handed].chunk, calls[handed].staged.size(), utf8_capacity, kinds_capacity);
         ++handed;
     }
-    refii::vfs::PutBackMenuChunkCalls(calls, handed);
+    if (handed < calls.size()) {
+        refii::vfs::PutBackMenuChunkCalls(calls, handed);
+    }
 
     return written;
 }

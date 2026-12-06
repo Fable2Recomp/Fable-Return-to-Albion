@@ -50,6 +50,11 @@ public partial class Fable3MapTable : SubViewportContainer
 		public required MeshInstance3D Node;
 		public uint Model;
 		public long Seen;
+		public bool HasVisualState;
+		public Transform3D LastTransform;
+		public bool LastVisible;
+		public float LastTransparency;
+		public Vector4 LastTint;
 	}
 
 	private readonly uint[] _words = new uint[HeaderWords + MaxRows * RowWords];
@@ -136,6 +141,7 @@ public partial class Fable3MapTable : SubViewportContainer
 			Size = cover;
 		}
 
+		bool anyMeshLoaded = !_loaded.IsEmpty;
 		while (_loaded.TryDequeue(out (uint Hash, Mesh? Mesh) done))
 		{
 			_loading.Remove(done.Hash);
@@ -147,10 +153,6 @@ public partial class Fable3MapTable : SubViewportContainer
 			!Refii.Core.Engine_GuestFrame.Changed)
 		{
 			Present(_holder != 0u);
-			if (_holder != 0u && _words[1] != 0u)
-			{
-				PlaceCamera();
-			}
 			return;
 		}
 
@@ -166,7 +168,8 @@ public partial class Fable3MapTable : SubViewportContainer
 			return;
 		}
 
-		if (holder != _holder)
+		bool holderChanged = holder != _holder;
+		if (holderChanged)
 		{
 			Clear();
 			_holder = holder;
@@ -179,9 +182,15 @@ public partial class Fable3MapTable : SubViewportContainer
 			PlaceCamera();
 		}
 
+		bool serialChanged = _words[12] != _serial;
+		if (!serialChanged && !anyMeshLoaded && !holderChanged && _pieces.Count > 0)
+		{
+			return;
+		}
+
 		++_frames;
 		int rows = Math.Min(Math.Min((int)_words[13], MaxRows), (int)((words - HeaderWords) / RowWords));
-		if (_words[12] != _serial)
+		if (serialChanged)
 		{
 			_serial = _words[12];
 			GD.Print($"[map-table] holder {holder:X8}: {rows} meshes, camera {(_words[1] != 0u ? "stated" : "not stated")}");
@@ -335,16 +344,41 @@ public partial class Fable3MapTable : SubViewportContainer
 			ToGodot(Guest(new Vector3(0f, -1f, 0f))) - origin);
 		if (!origin.IsFinite())
 		{
-			piece.Node.Visible = false;
+			if (!piece.HasVisualState || piece.LastVisible)
+			{
+				piece.Node.Visible = false;
+				piece.LastVisible = false;
+				piece.HasVisualState = true;
+			}
 			return;
 		}
-		piece.Node.Transform = new Transform3D(basis, origin);
 
+		var targetTransform = new Transform3D(basis, origin);
 		float alpha = Math.Clamp(F(at + 17), 0f, 1f);
-		piece.Node.Visible = alpha > 0f;
-		piece.Node.Transparency = alpha < 0.99609375f ? 1f - alpha : 0f;
-		piece.Node.SetInstanceShaderParameter(Engine_ClassicMaterial.Active ? ClassicTint : ModernTint,
-			new Vector4(F(at + 13), F(at + 14), F(at + 15), F(at + 16)));
+		bool wantVisible = alpha > 0f;
+		float wantTransparency = alpha < 0.99609375f ? 1f - alpha : 0f;
+		var wantTint = new Vector4(F(at + 13), F(at + 14), F(at + 15), F(at + 16));
+		if (!piece.HasVisualState || !piece.LastTransform.IsEqualApprox(targetTransform))
+		{
+			piece.Node.Transform = targetTransform;
+			piece.LastTransform = targetTransform;
+		}
+		if (!piece.HasVisualState || piece.LastVisible != wantVisible)
+		{
+			piece.Node.Visible = wantVisible;
+			piece.LastVisible = wantVisible;
+		}
+		if (!piece.HasVisualState || MathF.Abs(piece.LastTransparency - wantTransparency) > 1e-4f)
+		{
+			piece.Node.Transparency = wantTransparency;
+			piece.LastTransparency = wantTransparency;
+		}
+		if (!piece.HasVisualState || !piece.LastTint.IsEqualApprox(wantTint))
+		{
+			piece.Node.SetInstanceShaderParameter(Engine_ClassicMaterial.Active ? ClassicTint : ModernTint, wantTint);
+			piece.LastTint = wantTint;
+		}
+		piece.HasVisualState = true;
 	}
 
 	/// <summary>The model a resource id names, through the props index and the shared loader, built

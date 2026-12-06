@@ -32,9 +32,18 @@ public static class Engine_CameraFeed
 
 	public static Engine_CameraRig CameraRig => Rig;
 
+	private static ulong _lastPumpedGuestFrame = ulong.MaxValue;
+
 	/// <summary>Takes every statement the bridge holds past the last one taken.</summary>
 	public static void Pump()
 	{
+		ulong guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (!Refii.Core.Engine_GuestFrame.Changed && guestFrame == _lastPumpedGuestFrame)
+		{
+			return;
+		}
+
+		_lastPumpedGuestFrame = guestFrame;
 		while (true)
 		{
 			uint taken = HostBridge.GetCameraStatements(Rig.LastSequence, Words);
@@ -64,18 +73,31 @@ public static class Engine_CameraFeed
 	}
 
 	/// <summary>The manager this machine draws (the last push that said so), or null.</summary>
-	public static Engine_CameraRig.Manager? Drawn => Latest(manager => manager.Drawn);
+	public static Engine_CameraRig.Manager? Drawn
+	{
+		get
+		{
+			Engine_CameraRig.Manager? best = null;
+			foreach (Engine_CameraRig.Manager manager in Rig.Managers.Values)
+			{
+				if (manager.Drawn && manager.Live is { Known: true } &&
+					(best is null || manager.LastPushFrame >= best.LastPushFrame))
+				{
+					best = manager;
+				}
+			}
+
+			return best;
+		}
+	}
 
 	/// <summary>The manager of the player keyed <paramref name="player"/> in the guest's player map.</summary>
-	public static Engine_CameraRig.Manager? ForPlayer(int player) =>
-		Latest(manager => manager.Player == player);
-
-	private static Engine_CameraRig.Manager? Latest(System.Func<Engine_CameraRig.Manager, bool> which)
+	public static Engine_CameraRig.Manager? ForPlayer(int player)
 	{
 		Engine_CameraRig.Manager? best = null;
 		foreach (Engine_CameraRig.Manager manager in Rig.Managers.Values)
 		{
-			if (which(manager) && manager.Live is { Known: true } &&
+			if (manager.Player == player && manager.Live is { Known: true } &&
 				(best is null || manager.LastPushFrame >= best.LastPushFrame))
 			{
 				best = manager;

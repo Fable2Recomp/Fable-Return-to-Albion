@@ -102,7 +102,7 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
   const uint32_t guest_frame =
       from_hf ? (refii_bridge_guest_frame() + 1u) : refii_bridge_guest_frame();
 
-  const refii::hostcore::GuestMemoryView memory{base};
+  const refii::hostcore::GuestMemoryView memory{base, refii_bridge_guarded_copy_fn()};
   if (refii_bridge_is_classic_renderer() == 0) {
     base[static_cast<uint32_t>(kRenderLoddingByte)] = 0u;
   }

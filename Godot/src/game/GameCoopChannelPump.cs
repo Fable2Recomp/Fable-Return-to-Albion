@@ -11,11 +11,21 @@ namespace Refii.Game;
 public partial class GameCoopChannelPump : Godot.Node
 {
 	private readonly Engine_CoopWeather _weather = new();
+	private double _accumDelta;
 
 	public Func<bool, string, string, string, string, string>? BuildWeatherModCommand { get; init; }
 
 	public override void _Process(double delta)
 	{
+		_accumDelta += delta;
+		if (!Refii.Core.Engine_GuestFrame.Changed)
+		{
+			return;
+		}
+
+		double stepDelta = _accumDelta;
+		_accumDelta = 0.0;
+
 		uint owner = HostBridge.PlayerOwned();
 		bool online = owner is 1u or 2u;
 		bool client = owner == 2u;
@@ -27,7 +37,7 @@ public partial class GameCoopChannelPump : Godot.Node
 
 		if (HostBridge.IsInGame)
 		{
-			_weather.Drive(delta, online, client,
+			_weather.Drive(stepDelta, online, client,
 				(remote, seconds, level, weather, previous) =>
 				{
 					string cmd = BuildWeatherModCommand is not null

@@ -618,9 +618,9 @@ public static class NetBridge
 	}
 
 	/// <summary>The latest gamer card the guest asked for, or null when it has asked for none.</summary>
-	public static GamerCard? LatestGamerCard()
+	public static GamerCard? LatestGamerCard(uint afterRequest = 0u)
 	{
-		foreach (string[] f in Records(RefiiNetGamerCard, 5))
+		foreach (string[] f in Records((buf, cap) => RefiiNetGamerCard(afterRequest, buf, cap), 5))
 		{
 			uint flags = Num(f[3]);
 			return new GamerCard(Num(f[0]), f[1], f[2], (flags & 1u) != 0, (flags & 2u) != 0,
@@ -862,7 +862,7 @@ public static class NetBridge
 	private static extern void RefiiNetDiscordEnabled(int enabled);
 
 	[DllImport(Library)]
-	private static extern uint RefiiNetGamerCard(byte[] outText, uint capacity);
+	private static extern uint RefiiNetGamerCard(uint afterRequest, byte[] outText, uint capacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiNetPlayerPage(byte[] outText, uint capacity);

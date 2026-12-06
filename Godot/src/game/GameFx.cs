@@ -868,12 +868,12 @@ public partial class GameFx : Node3D
                     if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? fTracked))
                     {
                         fTracked.WasEmitting = false;
+                        fTracked.SawGuestEmitting = false;
+                        fTracked.Node.Emitting = false;
                         fTracked.FadeDuration = MathF.Max(0f, ev.Scalar);
                         fTracked.FadeStartTick = _tickNow;
-                        if (fTracked.FadeDuration <= 1e-4f)
-                        {
-                            fTracked.Fade = 0f;
-                        }
+                        // Keep Fade = 1 on zero-frame kill fades so live flourish ribbon particles
+                        // naturally age out and dissolve rather than snapping ClearSurfaces() on frame 0.
                         fTracked.DirtyAppearance = true;
                     }
                     break;
@@ -1415,6 +1415,15 @@ public partial class GameFx : Node3D
             entities.TryGetDrawnWeaponTrailSpanForEntity(
                 tracked.DoubleTrailWeaponTarget, false, out worldA, out worldB))
         {
+            haveWorldSpan = true;
+        }
+        else if (entities is not null &&
+            tracked.Owner == 0u &&
+            tracked.Attached == 0u &&
+            tracked.DoubleTrailWeaponTarget == 0u &&
+            entities.TryMatchDrawnWeaponByPoint(nodePlaced.Origin, out uint matchedWeapon, out worldA, out worldB))
+        {
+            tracked.DoubleTrailWeaponTarget = matchedWeapon;
             haveWorldSpan = true;
         }
 

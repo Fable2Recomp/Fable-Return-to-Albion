@@ -435,12 +435,112 @@ void TestModelAttachmentsLayersDeadAndPublishStep() {
   refii_bridge_entities_clear();
 }
 
+void TestPlausibleGapAndAlignment() {
+  // Exact live crash pointer 0x8E62852E falls in the 0x84..0x9F unmapped Xbox 360 gap AND is misaligned.
+  Require(!refii::walk::PlausibleAddress(0x8E62852Eu),
+          "PlausibleAddress rejects unmapped 0x84000000..0x9FFFFFFF gap");
+  Require(!refii::walk::PlausibleAddress(0x84000000u),
+          "PlausibleAddress rejects boundary 0x84000000");
+  Require(refii::walk::PlausibleAddress(0x83FFFFFCu),
+          "PlausibleAddress accepts XEX code/data below 0x84000000");
+  Require(refii::walk::PlausibleAddress(0xA0000000u),
+          "PlausibleAddress accepts physical address at 0xA0000000+");
+  Require(!refii::walk::PlausibleAlignedPointer(0x40000002u),
+          "PlausibleAlignedPointer rejects unaligned pointer");
+  Require(refii::walk::PlausibleAlignedPointer(0x40000004u),
+          "PlausibleAlignedPointer accepts 4-byte aligned pointer");
+
+  SyntheticMemory mem;
+  uint32_t pos[3]{}, ori[4]{}, vt = 0u;
+  Require(!walk::LivePlacement(mem, 0x8E62852Eu, [](uint32_t a) { return a; }, pos, ori, &vt),
+          "LivePlacement rejects 0x8E62852E before dereferencing memory");
+}
+
+void TestPartitionDeadEvictionAndCountedReconcile() {
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+  walk::StepPartitionState().ClearPartition();
+  // Arm static-world partitioning with a dummy owned record distinct from e_dyn's model hash.
+  const uint32_t owned[1] = {0xCAFE9999u};
+  refii_bridge_static_world_set_owned_records(owned, 1u);
+
+  SyntheticMemory mem;
+  const uint32_t wm = 0x10070000u;
+  const uint32_t em = 0x10071000u;
+  const uint32_t list_head = 0x10072000u;
+  const uint32_t e_dyn = 0x10073000u;
+  const uint32_t place = 0x10074000u;
+  const uint32_t look = 0x10075000u;
+  const uint32_t pairs = 0x10076000u;
+  for (uint32_t a : {wm, em, list_head, e_dyn, place, look, pairs}) {
+    mem.EnsureRange(a, 0x100u);
+  }
+
+  mem.Put32(em + 8u, list_head);
+  mem.Put32(em + 0x10u, 256u);  // >= 256 arms partition incremental tracking
+  mem.Put32(list_head + 0u, 0u);
+  mem.Put32(list_head + 8u, e_dyn);
+
+  mem.Put8(e_dyn + 144u, 0x40u);  // Live
+  mem.Put32(e_dyn + 0x24u, (1u << 3u));
+  mem.Put32(e_dyn + 0x48u, pairs);
+  mem.Put32(e_dyn + 0x4Cu, pairs + 8u);
+  mem.Put32(e_dyn + 0x7Cu, place);
+  mem.Put32(pairs + 0u, 3u);
+  mem.Put32(pairs + 4u, look);
+
+  mem.Put32(place + 0u, 0x82007258u);
+  mem.PutF(place + 0x20u, 10.0f);
+  mem.PutF(place + 0x24u, 20.0f);
+  mem.PutF(place + 0x28u, 30.0f);
+  mem.PutF(place + 0x3Cu, 1.0f);
+
+  mem.Put32(look + 0x2Cu, 0x11223344u);  // model hash
+  mem.PutF(look + 0x30u, 1.0f);          // scale
+  mem.Put32(look + 0x84u, 0x000000FFu);
+
+  walk::HooksCallbacks cb{};
+  cb.enable_partition = true;
+  auto identity = [](uint32_t a) { return a; };
+
+  // Step 1: full reconcile adds e_dyn to StepPartitionState.dynamic_entities.
+  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_dyn, 0u, false, identity, cb);
+  Require(walk::StepPartitionState().dynamic_entities.size() == 1u,
+          "partition tracks live dynamic entity");
+
+  // Mark entity dead (!Live) without NotifyEntityDestroyed: Step 2 must evict it immediately.
+  mem.Put8(e_dyn + 144u, 0x00u);
+  walk::PublishGuestStep(mem, em, wm, 2ull, 2u, e_dyn, 0u, false, identity, cb);
+  Require(walk::StepPartitionState().dynamic_entities.empty() &&
+              walk::StepPartitionState().dynamic_set.empty(),
+          "StepPartitionState evicts dead !Live entities from dynamic_entities immediately");
+
+  // Re-populate with 1 live dynamic entity, then simulate counted drop with an unrelated notify
+  // so delta != adds - destroys triggers ClearPartition() full reconcile cleanly.
+  mem.Put8(e_dyn + 144u, 0x40u);
+  walk::PublishGuestStep(mem, em, wm, 3ull, 3u, e_dyn, 0u, false, identity, cb);
+  Require(walk::StepPartitionState().dynamic_entities.size() == 1u,
+          "reconcile re-adds live entity when tracked_total == 0");
+  walk::NotifyEntityAdded(0x10079000u);
+  mem.Put32(em + 0x10u, 260u);  // +4 counted delta vs +1 net notify -> triggers full reconcile
+  walk::PublishGuestStep(mem, em, wm, 4ull, 4u, e_dyn, 0u, false, identity, cb);
+  Require(walk::StepPartitionState().last_counted == 260u &&
+              walk::StepPartitionState().dynamic_entities.size() == 1u,
+          "counted delta mismatch triggers ClearPartition full reconcile");
+
+  walk::StepPartitionState().ClearPartition();
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+}
+
 }  // namespace
 
 int main() {
   TestLiveAndEntityComponentCrossPage();
   TestPlacementsAndDelegates();
   TestModelAttachmentsLayersDeadAndPublishStep();
+  TestPlausibleGapAndAlignment();
+  TestPartitionDeadEvictionAndCountedReconcile();
   if (g_failures != 0) {
     std::fprintf(stderr, "refii_entity_walk_test: %d failure(s)\n", g_failures);
     return 1;

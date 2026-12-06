@@ -33,7 +33,7 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 29;
+    public const int Revision = 30;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -147,14 +147,14 @@ public static class GraphicsPresets
             [Refii.Models.Engine_TranslucentPass.Key] = "false",
             [Refii.Entities.Engine_CharacterLevers.LodBiasKey] = "1",
             [Refii.Entities.Engine_CharacterLevers.FarShadingKey] = "0",
-            [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "0",
-            ["far_rig_pose_hz"] = "0",
-            [Refii.Game.GameEntities.PoseFullRateRadiusKey] = "0",
+            [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "25",
+            ["far_rig_pose_hz"] = "15",
+            [Refii.Game.GameEntities.PoseFullRateRadiusKey] = "28",
             [Refii.Entities.Engine_EntityPropLevers.BatchesKey] = Refii.Entities.Engine_EntityPropLevers.Auto,
             [Refii.Entities.Engine_EntityPropLevers.LodBiasKey] = "1",
             [Refii.Entities.Engine_EntityPropLevers.DistanceKey] = "1",
-            [Refii.Models.Engine_FurShells.Key] = "0",
-            [Refii.Models.Engine_FurShellLods.Key] = "false",
+            [Refii.Models.Engine_FurShells.Key] = "12",
+            [Refii.Models.Engine_FurShellLods.Key] = "true",
             ["render_scaler"] = "bilinear",
             ["fsr_quality"] = "custom",
             ["render_scale_percent"] = "100",
@@ -168,8 +168,8 @@ public static class GraphicsPresets
             ["sun_shadows"] = "true",
             ["sun_shadow_map"] = "2048",
             ["sun_shadow_splits"] = "4",
-            ["sun_shadow_filter"] = "3",
-            ["sun_shadow_distance"] = "150",
+            ["sun_shadow_filter"] = "2",
+            ["sun_shadow_distance"] = "120",
             ["sun_shadow_reach_scale"] = "1",
             ["tree_shadow_reach"] = "stated",
             ["placed_light_limit"] = "32",
@@ -182,7 +182,7 @@ public static class GraphicsPresets
             ["static_shadow_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "true",
             ["terrain_normal_maps"] = "true",
-            ["anisotropic_filtering"] = "8",
+            ["anisotropic_filtering"] = "4",
             ["debanding"] = "true",
             [Refii.Level.Engine_TreeCards.Key] = "false",
             [Refii.Level.Engine_TreeCards.StartKey] = "1",
@@ -263,8 +263,6 @@ public static class GraphicsPresets
             ["placed_shadow_range"] = "30.0",
             ["terrain_ao_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "false",
-            ["anisotropic_filtering"] = "4",
-            ["debanding"] = "false",
             ["terrain_normal_maps"] = "false",
             ["anisotropic_filtering"] = "4",
             ["debanding"] = "false",
@@ -326,6 +324,11 @@ public static class GraphicsPresets
             ["sun_shadow_map"] = "4096",
             ["sun_shadow_filter"] = "4",
             ["sun_shadow_distance"] = "200",
+            [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "0",
+            ["far_rig_pose_hz"] = "0",
+            [Refii.Game.GameEntities.PoseFullRateRadiusKey] = "0",
+            [Refii.Models.Engine_FurShells.Key] = "0",
+            [Refii.Models.Engine_FurShellLods.Key] = "false",
             ["tree_shadow_reach"] = "full",
             ["placed_light_limit"] = "48",
             ["placed_shadow_limit"] = "4",

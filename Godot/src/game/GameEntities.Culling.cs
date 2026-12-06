@@ -206,6 +206,18 @@ public partial class GameEntities
         }
     }
 
+    private ulong _nonSkelLastCamGen;
+    private ulong _nonSkelLastReadback;
+    private uint _nonSkelLastBoundsGen;
+    private int _nonSkelLastZoneGen;
+    private bool _nonSkelLastBypass;
+    private int _nonSkelLastCount;
+    private bool _nonSkelLastOutdoorsSun;
+    private float _nonSkelLastReachScale;
+    private Vector3 _nonSkelLastLightTravel;
+    private float _nonSkelLastSunDepth;
+    private bool _nonSkelHasState;
+
     private void ApplyNonSkeletonOracleVisibility()
     {
         if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || _nonSkeletonVisList.Count == 0)
@@ -217,6 +229,38 @@ public partial class GameEntities
         float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
         Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
         float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+        ulong camGen = Refii.Core.Engine_VisibilityOracle.CameraViewGeneration;
+        ulong readback = Refii.Core.Engine_VisibilityOracle.LastReadbackFrame;
+        uint boundsGen = Refii.Core.Engine_VisibilityOracle.BoundsGeneration;
+        int zoneGen = Refii.Lighting.Engine_LightZones.Generation;
+        bool bypass = Refii.Core.Engine_VisibilityOracle.IsHiZBypassed;
+        int listCount = _nonSkeletonVisList.Count;
+        if (_nonSkelHasState &&
+            camGen == _nonSkelLastCamGen &&
+            readback == _nonSkelLastReadback &&
+            boundsGen == _nonSkelLastBoundsGen &&
+            zoneGen == _nonSkelLastZoneGen &&
+            bypass == _nonSkelLastBypass &&
+            listCount == _nonSkelLastCount &&
+            outdoorsInSunlight == _nonSkelLastOutdoorsSun &&
+            reachScale == _nonSkelLastReachScale &&
+            lightTravel == _nonSkelLastLightTravel &&
+            sunFarDepth == _nonSkelLastSunDepth)
+        {
+            return;
+        }
+
+        _nonSkelHasState = true;
+        _nonSkelLastCamGen = camGen;
+        _nonSkelLastReadback = readback;
+        _nonSkelLastBoundsGen = boundsGen;
+        _nonSkelLastZoneGen = zoneGen;
+        _nonSkelLastBypass = bypass;
+        _nonSkelLastCount = listCount;
+        _nonSkelLastOutdoorsSun = outdoorsInSunlight;
+        _nonSkelLastReachScale = reachScale;
+        _nonSkelLastLightTravel = lightTravel;
+        _nonSkelLastSunDepth = sunFarDepth;
 
         _staleVisRecords.Clear();
         for (int i = 0; i < _nonSkeletonVisList.Count; ++i)

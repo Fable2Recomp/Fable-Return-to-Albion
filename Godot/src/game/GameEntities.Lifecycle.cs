@@ -112,6 +112,56 @@ public partial class GameEntities
     }
 
     /// <summary>
+    /// Host-owned fallback when the guest emits an unowned Mode 3 weapon/flourish trail whose owner and
+    /// attached entity were both reported as 0: matches the closest currently drawn non-sheath weapon
+    /// near <paramref name="worldPoint"/> so the trail tracks the host weapon blade at display Hz.
+    /// </summary>
+    public bool TryMatchDrawnWeaponByPoint(
+        Vector3 worldPoint,
+        out uint matchedEntity,
+        out Vector3 drawnWorldA,
+        out Vector3 drawnWorldB,
+        float maxDistanceMetres = 4.5f)
+    {
+        matchedEntity = 0u;
+        drawnWorldA = Vector3.Zero;
+        drawnWorldB = Vector3.Zero;
+        if (!worldPoint.IsFinite())
+        {
+            return false;
+        }
+
+        float bestDistSq = maxDistanceMetres * maxDistanceMetres;
+        foreach (uint child in _attachments.Children)
+        {
+            if (_attachments.TryGetDummyName(child, out string dummy) &&
+                dummy.Contains("Sheath", System.StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!TryGetEntityWeaponSpan(child, allowAabbFallback: false, out Vector3 a, out Vector3 b))
+            {
+                continue;
+            }
+
+            Vector3 ab = b - a;
+            float abLenSq = ab.LengthSquared();
+            float t = abLenSq > 1e-6f ? System.Math.Clamp((worldPoint - a).Dot(ab) / abLenSq, 0f, 1f) : 0f;
+            float distSq = worldPoint.DistanceSquaredTo(a + ab * t);
+            if (distSq <= bestDistSq)
+            {
+                bestDistSq = distSq;
+                matchedEntity = child;
+                drawnWorldA = a;
+                drawnWorldB = b;
+            }
+        }
+
+        return matchedEntity != 0u;
+    }
+
+    /// <summary>
     /// Matches an unowned 2..3 point Type 5 weapon spline override (<c>FX_64D9750B</c> when the guest
     /// reports <c>attached == 0</c>) against the best drawn non-sheath melee weapon and latches its
     /// local-space control points.

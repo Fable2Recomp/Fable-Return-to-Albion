@@ -94,6 +94,8 @@ public static class Engine_LevelCaches
 		Refii.Models.Engine_ClassicZones.Clear();
 		Refii.Lighting.Engine_LightZones.Clear();
 		Refii.Entities.Engine_HiddenClusters.Clear();
+		Refii.Models.Engine_HostWind.Reset();
+		Refii.Models.Engine_SceneWind.Reset();
 		Refii.Models.Engine_ClassicFur.Clear();
 		Refii.Fx.Engine_DisplacementMeshes.Clear();
 		Refii.Level.Engine_CelestialElements.ClearTextures();

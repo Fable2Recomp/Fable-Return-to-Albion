@@ -359,6 +359,7 @@ public partial class GameEntities : Node3D
             HostBridge.ForgetEntityTextureLayers(rec.Address);
             rec.ClearDirtyAppearance();
         }
+        _pendingAppearanceDirty.Clear();
         _entities.Clear();
         _movers.Clear();
         _rigged.Clear();
@@ -597,11 +598,15 @@ public partial class GameEntities : Node3D
                         bool isNew = rec is null;
                         if (isNew)
                         {
+                            HostBridge.AppearanceDirtyMask pendingDirty =
+                                _pendingAppearanceDirty.Remove(d.EntityAddr, out HostBridge.AppearanceDirtyMask buffered)
+                                    ? buffered
+                                    : HostBridge.AppearanceDirtyMask.None;
                             rec = new DynamicEntityRecord
                             {
                                 Address = d.EntityAddr,
                                 UniqueId = d.UniqueId,
-                                DirtyMask = HostBridge.AppearanceDirtyMask.All,
+                                DirtyMask = HostBridge.AppearanceDirtyMask.All | pendingDirty,
                             };
                             _entities[d.EntityAddr] = rec;
                         }
@@ -688,6 +693,8 @@ public partial class GameEntities : Node3D
         return anyPacket;
     }
 
+    private readonly Dictionary<uint, HostBridge.AppearanceDirtyMask> _pendingAppearanceDirty = new();
+
     private void ApplyAppearanceDirtyStream()
     {
         while (true)
@@ -700,11 +707,22 @@ public partial class GameEntities : Node3D
             for (int i = 0; i < (int)dirty; ++i)
             {
                 ref readonly HostBridge.AppearanceDirtyEvent ev = ref _appearanceDirtyScratch[i];
+                var mask = (HostBridge.AppearanceDirtyMask)ev.DirtyMask;
                 if (_entities.TryGetValue(ev.EntityAddr, out DynamicEntityRecord? rec))
                 {
-                    rec.DirtyMask |= (HostBridge.AppearanceDirtyMask)ev.DirtyMask;
+                    rec.DirtyMask |= mask;
                     rec.SetFlag(EntityStateFlags.NothingToDraw, false);
-                    rec.Animator?.InvalidateMorph();
+                    if (rec.Animator is not null)
+                    {
+                        rec.Animator.InvalidateMorph();
+                        rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.MorphState;
+                    }
+                }
+                else
+                {
+                    _pendingAppearanceDirty[ev.EntityAddr] = _pendingAppearanceDirty.TryGetValue(ev.EntityAddr, out HostBridge.AppearanceDirtyMask prev)
+                        ? (prev | mask)
+                        : mask;
                 }
             }
         }

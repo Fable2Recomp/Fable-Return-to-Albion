@@ -627,6 +627,15 @@ public partial class Engine_PropStreamer
                 _stepBakeMs = Ms(t1);
             }
 
+            bool attachedCloth = false;
+            if (instance is MeshInstance3D clothSingle &&
+                !Engine.IsEditorHint() &&
+                !Engine_LevelScene.ForceEditorMode &&
+                Refii.Physics.Engine_PhysicsIndex.HasCloth(path))
+            {
+                attachedCloth = Refii.Physics.Engine_ClothBody.Attach(clothSingle, clothSingle.Mesh, new[] { path }) is not null;
+            }
+
             long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
             ApplyVisibilityRange(instance, mesh);
             bool upgradedToIndirect = false;
@@ -687,7 +696,8 @@ public partial class Engine_PropStreamer
                 // After the visibility range above, which the twin copies.
                 Engine_PropShadow.Attach(castingBatch, mesh);
             }
-            else if (instance is MeshInstance3D castingProp &&
+            else if (!attachedCloth &&
+                instance is MeshInstance3D castingProp &&
                 castingProp.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
             {
                 // Built from the shared mesh: a vertex bake later swaps in a per-instance copy of

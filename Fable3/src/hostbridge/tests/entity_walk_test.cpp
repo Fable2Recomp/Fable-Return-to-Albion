@@ -1046,12 +1046,30 @@ void CheckStaticWorldState() {
     refii_bridge_static_world_clear();
 }
 
+void CheckPlausibleAddressAndMisalignedPointer() {
+    if (refii::walk::PlausibleAddress(0x8E62852Eu) || refii::walk::PlausibleAddress(0x84000000u)) {
+        Fail(0u, "PlausibleAddress must reject unmapped 0x84..0x9F Xbox 360 range");
+    }
+    if (!refii::walk::PlausibleAddress(0x83FFFFFCu) || !refii::walk::PlausibleAddress(0xA0000000u)) {
+        Fail(0u, "PlausibleAddress must keep XEX and physical ranges");
+    }
+    if (refii::walk::PlausibleAlignedPointer(0x40000002u) || !refii::walk::PlausibleAlignedPointer(0x40000004u)) {
+        Fail(0u, "PlausibleAlignedPointer must enforce 4-byte alignment");
+    }
+    World world(999u);
+    uint32_t pos[3]{}, ori[4]{}, vt = 0u;
+    if (walk::LivePlacement(world.memory, 0x8E62852Eu, pos, ori, &vt)) {
+        Fail(0u, "F3 LivePlacement must reject unmapped/misaligned 0x8E62852E");
+    }
+}
+
 }  // namespace
 
 int main() {
     CheckAppearanceSublist();
     CheckDeadCreatureFlag();
     CheckStaticWorldState();
+    CheckPlausibleAddressAndMisalignedPointer();
     uint32_t walked = 0u;
     for (uint32_t seed = 1u; seed <= 400u; ++seed) {
         World world(seed);

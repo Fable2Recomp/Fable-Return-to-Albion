@@ -92,6 +92,16 @@ public partial class Fable3AchievementsPage : Fable3HostSurface
 	private static bool _reset;
 
 	private int[] _pads = { 0 };
+	private Fable3ScreenPage? _cachedPage;
+	private Shown _cachedShown;
+	private int _cachedOpener;
+	private int _cachedAchGen = -1;
+	private bool _cachedHasPartner;
+	private string _cachedPeerName = string.Empty;
+	private Engine_AchievementWire.View? _cachedPeer;
+	private int _cachedCursor = -1;
+	private ulong _lastPartnerCheckMs;
+	private Engine_AchievementWire.View? _cachedPartnerView;
 
 	protected override string LogTag => "fable3-achievements";
 
@@ -124,28 +134,61 @@ public partial class Fable3AchievementsPage : Fable3HostSurface
 	{
 		if (!_open)
 		{
+			_cachedPage = null;
 			return null;
 		}
 
 		if (_reset)
 		{
 			_reset = false;
+			_cachedPage = null;
 			Cursor = 0;
 		}
 
-		_pads = _shown == Shown.Peer ? new[] { 0, Fable3ActingPlayer.PadOfTwo } : new[] { Fable3ActingPlayer.PadOf(_opener) };
-		Engine_AchievementWire.View? partner = _shown == Shown.Peer ? null : Engine_Achievements.PartnerView(_opener);
+		ulong nowMs = Time.GetTicksMsec();
+		if (_shown != Shown.Peer && (Refii.Core.Engine_GuestFrame.Changed || _cachedPage is null || (nowMs - _lastPartnerCheckMs) >= 250ul))
+		{
+			_lastPartnerCheckMs = nowMs;
+			_cachedPartnerView = Engine_Achievements.PartnerView(_opener);
+		}
+
+		Engine_AchievementWire.View? partner = _shown == Shown.Peer ? null : _cachedPartnerView;
 		if (_shown == Shown.Partner && partner is null)
 		{
 			_shown = Shown.Own;
 		}
+
+		int achGen = Engine_Achievements.ChangeGeneration;
+		bool hasPartner = partner is not null;
+		if (_cachedPage is { } cached &&
+			_cachedShown == _shown &&
+			_cachedOpener == _opener &&
+			_cachedAchGen == achGen &&
+			_cachedHasPartner == hasPartner &&
+			ReferenceEquals(_cachedPeer, _peer) &&
+			_cachedPeerName == _peerName &&
+			_cachedCursor == Cursor)
+		{
+			return cached;
+		}
+
+		_pads = _shown == Shown.Peer ? new[] { 0, Fable3ActingPlayer.PadOfTwo } : new[] { Fable3ActingPlayer.PadOf(_opener) };
 
 		var prompts = new[] { new Fable3ScreenPage.Prompt("B", Engine_OwnWords.Say("REFII_BACK")) };
 		string title = Engine_OwnWords.Say("REFII_ACHIEVEMENTS");
 		if (!Engine_Achievements.DefinitionsLoaded)
 		{
 			var waiting = new[] { new Fable3ScreenPage.Row(Fable3AchievementsModel.SummaryRow, Engine_OwnWords.Say("REFII_ACH_NOT_READY"), true) };
-			return new Fable3ScreenPage(title, waiting, 0, string.Empty, prompts, true);
+			var waitPage = new Fable3ScreenPage(title, waiting, 0, string.Empty, prompts, true);
+			_cachedPage = waitPage;
+			_cachedShown = _shown;
+			_cachedOpener = _opener;
+			_cachedAchGen = achGen;
+			_cachedHasPartner = hasPartner;
+			_cachedPeer = _peer;
+			_cachedPeerName = _peerName;
+			_cachedCursor = Cursor;
+			return waitPage;
 		}
 
 		Engine_AchievementWire.View? other = _shown switch { Shown.Partner => partner, Shown.Peer => _peer, _ => null };
@@ -168,8 +211,17 @@ public partial class Fable3AchievementsPage : Fable3HostSurface
 			title += " - " + _peerName;
 		}
 
-		return new Fable3ScreenPage(title, rows, Cursor, string.Empty, prompts, true, null, tabs,
+		var built = new Fable3ScreenPage(title, rows, Cursor, string.Empty, prompts, true, null, tabs,
 			tabs is null ? -1 : _shown == Shown.Partner ? 1 : 0);
+		_cachedPage = built;
+		_cachedShown = _shown;
+		_cachedOpener = _opener;
+		_cachedAchGen = achGen;
+		_cachedHasPartner = hasPartner;
+		_cachedPeer = _peer;
+		_cachedPeerName = _peerName;
+		_cachedCursor = Cursor;
+		return built;
 	}
 
 	/// <summary>The rows are read-only.</summary>

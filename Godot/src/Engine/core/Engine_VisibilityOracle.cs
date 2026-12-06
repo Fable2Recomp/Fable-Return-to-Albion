@@ -143,6 +143,14 @@ public static partial class Engine_VisibilityOracle
 
     private static readonly int[] FreeStack = new int[MaxSlots];
 
+    private static readonly uint[] SlotBoundsGen = new uint[MaxSlots];
+
+    private static uint _boundsGeneration = 1;
+
+    private static uint _boundsClearGeneration = 1;
+
+    private static ulong _cameraViewGeneration = 1;
+
     private static int _freeTop = InitFreeStack();
 
     private static int _activeCount;
@@ -211,6 +219,12 @@ public static partial class Engine_VisibilityOracle
     public static bool IsHiZBypassed => _hiZBypassFrames > 0 || DebugDisableHiZ;
 
     public static double CurrentTimeSeconds => _currentTimeSec;
+
+    public static uint BoundsGeneration => _boundsGeneration;
+
+    public static ulong LastReadbackFrame => _lastReadbackFrame;
+
+    public static ulong CameraViewGeneration => _cameraViewGeneration;
 
     private static int InitFreeStack()
     {
@@ -318,6 +332,10 @@ public static partial class Engine_VisibilityOracle
 
         if (camera is null || !GodotObject.IsInstanceValid(camera) || !camera.IsInsideTree())
         {
+            if (view.Active)
+            {
+                _cameraViewGeneration++;
+            }
             view.Active = false;
             view.HasPrevious = false;
             return;
@@ -335,14 +353,19 @@ public static partial class Engine_VisibilityOracle
             }
         }
 
+        Projection projection = camera.GetCameraProjection();
+        Transform3D camTransform = camera.GetCameraTransform();
+        if (!view.Active || view.CamTransform != camTransform || view.CamProjection != projection)
+        {
+            _cameraViewGeneration++;
+        }
+
         view.Active = true;
         view.Eye = eye;
         view.Forward = forward;
         view.HasPrevious = true;
 
         // Zero-alloc outward frustum plane extraction (matching GameEntities.CapturePoseViews).
-        Projection projection = camera.GetCameraProjection();
-        Transform3D camTransform = camera.GetCameraTransform();
         view.CamTransform = camTransform;
         view.CamProjection = projection;
         if (index == 0 && _freezeCamera)
@@ -436,6 +459,7 @@ public static partial class Engine_VisibilityOracle
         }
 
         ref ViewState view = ref Views[index];
+        _cameraViewGeneration++;
         if (!active)
         {
             view.Active = false;
@@ -561,6 +585,7 @@ public static partial class Engine_VisibilityOracle
                 _highWater = slot + 1;
             }
 
+            SlotBoundsGen[slot] = ++_boundsGeneration;
             return slot;
         }
     }
@@ -595,6 +620,7 @@ public static partial class Engine_VisibilityOracle
                 entry.Center = center;
                 entry.HalfExtents = clampedHalf;
                 entry.BoundingRadius = clampedHalf.Length();
+                SlotBoundsGen[slot] = ++_boundsGeneration;
             }
 
             if (nearGuardMetres >= 0f)
@@ -628,6 +654,7 @@ public static partial class Engine_VisibilityOracle
             Slots[slot] = default;
             FreeStack[_freeTop++] = slot;
             _activeCount--;
+            SlotBoundsGen[slot] = ++_boundsGeneration;
             while (_highWater > 0 && !Slots[_highWater - 1].Active)
             {
                 _highWater--;
@@ -638,31 +665,73 @@ public static partial class Engine_VisibilityOracle
     /// <summary>Copies active slot AABBs into the GPU query staging span; returns active high-water count.</summary>
     public static int CopyQueryBuffer(Span<GpuQueryBounds> destination)
     {
+        uint boundsGen = 0u;
+        uint clearGen = 0u;
+        int prevHigh = 0;
+        return CopyQueryBufferDelta(destination, ref boundsGen, ref clearGen, ref prevHigh, out _, out _);
+    }
+
+    /// <summary>
+    /// Copies only slots whose bounds changed since <paramref name="seenBoundsGen"/> into
+    /// <paramref name="destination"/>, returning the active high-water count and inclusive
+    /// <paramref name="dirtyMin"/>..<paramref name="dirtyMax"/> slot range to upload.
+    /// </summary>
+    public static int CopyQueryBufferDelta(
+        Span<GpuQueryBounds> destination,
+        ref uint seenBoundsGen,
+        ref uint seenClearGen,
+        ref int prevHighWater,
+        out int dirtyMin,
+        out int dirtyMax)
+    {
+        dirtyMin = int.MaxValue;
+        dirtyMax = -1;
         lock (Sync)
         {
             int count = Math.Min(_highWater, destination.Length);
-            for (int i = 0; i < count; i++)
+            if (count == 0)
             {
-                ref readonly SlotEntry s = ref Slots[i];
-                if (!s.Active)
+                seenClearGen = _boundsClearGeneration;
+                seenBoundsGen = _boundsGeneration;
+                prevHighWater = 0;
+                return 0;
+            }
+
+            bool full = seenClearGen != _boundsClearGeneration || seenBoundsGen == 0u;
+            if (!full && seenBoundsGen == _boundsGeneration && count == prevHighWater)
+            {
+                return count;
+            }
+
+            int limit = full ? count : Math.Min(destination.Length, Math.Max(count, prevHighWater));
+            for (int i = 0; i < limit; i++)
+            {
+                if (!full && SlotBoundsGen[i] <= seenBoundsGen && !(i >= prevHighWater && i < count))
                 {
-                    destination[i] = default;
                     continue;
                 }
 
-                destination[i] = new GpuQueryBounds
-                {
-                    CenterX = s.Center.X,
-                    CenterY = s.Center.Y,
-                    CenterZ = s.Center.Z,
-                    Radius = s.BoundingRadius,
-                    HalfX = s.HalfExtents.X,
-                    HalfY = s.HalfExtents.Y,
-                    HalfZ = s.HalfExtents.Z,
-                    Pad = 1.0f,
-                };
+                ref readonly SlotEntry s = ref Slots[i];
+                destination[i] = !s.Active
+                    ? default
+                    : new GpuQueryBounds
+                    {
+                        CenterX = s.Center.X,
+                        CenterY = s.Center.Y,
+                        CenterZ = s.Center.Z,
+                        Radius = s.BoundingRadius,
+                        HalfX = s.HalfExtents.X,
+                        HalfY = s.HalfExtents.Y,
+                        HalfZ = s.HalfExtents.Z,
+                        Pad = 1.0f,
+                    };
+                if (i < dirtyMin) dirtyMin = i;
+                if (i > dirtyMax) dirtyMax = i;
             }
 
+            seenClearGen = _boundsClearGeneration;
+            seenBoundsGen = _boundsGeneration;
+            prevHighWater = count;
             return count;
         }
     }
@@ -806,101 +875,106 @@ public static partial class Engine_VisibilityOracle
 
         lock (Sync)
         {
-            ref SlotEntry s = ref Slots[slot];
-            if (!s.Active)
+            return QuerySlotLocked(slot, out justWokeUp);
+        }
+    }
+
+    private static VisibilityTier QuerySlotLocked(int slot, out bool justWokeUp)
+    {
+        ref SlotEntry s = ref Slots[slot];
+        if (!s.Active)
+        {
+            justWokeUp = false;
+            return VisibilityTier.VisibleNear;
+        }
+
+        if (_freezeCamera)
+        {
+            justWokeUp = false;
+            return s.LastTier;
+        }
+
+        bool anyView = false;
+        bool inFrustum = false;
+        float minCenterDistSq = float.PositiveInfinity;
+        float minSurfaceDistSq = float.PositiveInfinity;
+        for (int v = 0; v < Views.Length; v++)
+        {
+            ref readonly ViewState view = ref Views[v];
+            if (!view.Active)
             {
-                justWokeUp = false;
-                return VisibilityTier.VisibleNear;
+                continue;
             }
 
-            if (_freezeCamera)
+            anyView = true;
+            float centerDistSq = view.Eye.DistanceSquaredTo(s.Center);
+            if (centerDistSq < minCenterDistSq)
             {
-                justWokeUp = false;
-                return s.LastTier;
+                minCenterDistSq = centerDistSq;
             }
 
-            bool anyView = false;
-            bool inFrustum = false;
-            float minCenterDistSq = float.PositiveInfinity;
-            float minSurfaceDistSq = float.PositiveInfinity;
-            for (int v = 0; v < Views.Length; v++)
+            float surfaceDistSq = AabbSurfaceDistanceSquared(view.Eye, s.Center, s.HalfExtents);
+            if (surfaceDistSq < minSurfaceDistSq)
             {
-                ref readonly ViewState view = ref Views[v];
-                if (!view.Active)
-                {
-                    continue;
-                }
-
-                anyView = true;
-                float centerDistSq = view.Eye.DistanceSquaredTo(s.Center);
-                if (centerDistSq < minCenterDistSq)
-                {
-                    minCenterDistSq = centerDistSq;
-                }
-
-                float surfaceDistSq = AabbSurfaceDistanceSquared(view.Eye, s.Center, s.HalfExtents);
-                if (surfaceDistSq < minSurfaceDistSq)
-                {
-                    minSurfaceDistSq = surfaceDistSq;
-                }
-
-                if (AabbIntersectsFrustum(view.Planes, s.Center, s.HalfExtents, 0.35f))
-                {
-                    inFrustum = true;
-                }
+                minSurfaceDistSq = surfaceDistSq;
             }
 
-            if (!anyView)
+            if (AabbIntersectsFrustum(view.Planes, s.Center, s.HalfExtents, 0.35f))
             {
-                s.OccludedFrames = 0;
-                justWokeUp = s.WasCulled;
-                s.WasCulled = false;
-                s.WasOutsideFrustum = false;
-                s.LastTier = VisibilityTier.VisibleNear;
-                return VisibilityTier.VisibleNear;
+                inFrustum = true;
             }
+        }
 
-            if (!inFrustum)
-            {
-                s.WasOutsideFrustum = true;
-                s.WasCulled = true;
-                justWokeUp = false;
-                s.LastTier = VisibilityTier.FrustumCulled;
-                return VisibilityTier.FrustumCulled;
-            }
-
-            if (s.WasOutsideFrustum)
-            {
-                s.WasOutsideFrustum = false;
-                if (s.OccludedFrames >= SleepAfterFrames)
-                {
-                    s.OccludedFrames = SleepAfterFrames - 1;
-                }
-            }
-
-            bool nearGuard = s.NearGuardMetres > 0f && minSurfaceDistSq <= s.NearGuardMetres * s.NearGuardMetres;
-            if (nearGuard)
-            {
-                s.OccludedFrames = 0;
-            }
-
-            bool hasFreshHiZ = (HasReadbackForView[0] || HasReadbackForView[1]) &&
-                               (_frameCounter - _lastReadbackFrame) <= 12UL;
-
-            if (!nearGuard && !IsHiZBypassed && hasFreshHiZ && s.OccludedFrames >= SleepAfterFrames)
-            {
-                s.WasCulled = true;
-                justWokeUp = false;
-                s.LastTier = VisibilityTier.Occluded;
-                return VisibilityTier.Occluded;
-            }
-
+        if (!anyView)
+        {
+            s.OccludedFrames = 0;
             justWokeUp = s.WasCulled;
             s.WasCulled = false;
-            VisibilityTier resolved = minCenterDistSq > s.FarDistanceSq ? VisibilityTier.VisibleFar : VisibilityTier.VisibleNear;
-            s.LastTier = resolved;
-            return resolved;
+            s.WasOutsideFrustum = false;
+            s.LastTier = VisibilityTier.VisibleNear;
+            return VisibilityTier.VisibleNear;
         }
+
+        if (!inFrustum)
+        {
+            s.WasOutsideFrustum = true;
+            s.WasCulled = true;
+            justWokeUp = false;
+            s.LastTier = VisibilityTier.FrustumCulled;
+            return VisibilityTier.FrustumCulled;
+        }
+
+        if (s.WasOutsideFrustum)
+        {
+            s.WasOutsideFrustum = false;
+            if (s.OccludedFrames >= SleepAfterFrames)
+            {
+                s.OccludedFrames = SleepAfterFrames - 1;
+            }
+        }
+
+        bool nearGuard = s.NearGuardMetres > 0f && minSurfaceDistSq <= s.NearGuardMetres * s.NearGuardMetres;
+        if (nearGuard)
+        {
+            s.OccludedFrames = 0;
+        }
+
+        bool hasFreshHiZ = (HasReadbackForView[0] || HasReadbackForView[1]) &&
+                           (_frameCounter - _lastReadbackFrame) <= 12UL;
+
+        if (!nearGuard && !IsHiZBypassed && hasFreshHiZ && s.OccludedFrames >= SleepAfterFrames)
+        {
+            s.WasCulled = true;
+            justWokeUp = false;
+            s.LastTier = VisibilityTier.Occluded;
+            return VisibilityTier.Occluded;
+        }
+
+        justWokeUp = s.WasCulled;
+        s.WasCulled = false;
+        VisibilityTier resolved = minCenterDistSq > s.FarDistanceSq ? VisibilityTier.VisibleFar : VisibilityTier.VisibleNear;
+        s.LastTier = resolved;
+        return resolved;
     }
 
     /// <summary>Returns true when <paramref name="slot"/> sits within <paramref name="radiusMetres"/> of any active view eye.</summary>
@@ -1048,6 +1122,10 @@ public static partial class Engine_VisibilityOracle
             _freezeCamera = false;
             _auditCount = 0;
             _hasAuditReadback = false;
+            Array.Clear(SlotBoundsGen, 0, SlotBoundsGen.Length);
+            _boundsClearGeneration++;
+            _boundsGeneration++;
+            _cameraViewGeneration++;
         }
     }
 

@@ -66,6 +66,8 @@ void RecordAchievementWrites(std::span<const AchievementWrite> writes);
 /// Every write recorded this session, in sequence order. A sequence, not a queue: the host holds
 /// the last sequence it saw and asks for what is newer, so a repeated read loses nothing.
 std::vector<AchievementUnlock> GetAchievementWritesSnapshot();
+std::uint64_t LatestAchievementWriteSequence();
+std::vector<AchievementUnlock> GetAchievementWritesAfter(std::uint64_t after_sequence);
 
 /// A guest adoption point: user `user_index`'s hero now comes from `save` ("" for a hero no save
 /// holds yet). Returns the new serial, 0 for a user index out of range.
@@ -73,6 +75,8 @@ std::uint64_t BindUser(std::uint32_t user_index, std::string_view save);
 
 /// Every binding of the session, in serial order.
 std::vector<UserBinding> GetBindingsSnapshot();
+std::uint64_t LatestBindingSerial();
+std::vector<UserBinding> GetBindingsAfter(std::uint64_t after_serial);
 
 /// Every save's unlocked set, stated by the host. Replaces the previous statement wholesale.
 void SetSaveUnlocks(std::vector<SaveUnlocks> saves);

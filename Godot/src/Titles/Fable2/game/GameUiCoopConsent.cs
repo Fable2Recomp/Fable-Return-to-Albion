@@ -149,24 +149,27 @@ public partial class GameUi
 		DriveCoopCrime(delta);
 		Engine_UiPropertySource.AskPartner ??= AskPartnerConsent;
 		Engine_UiPropertySource.Told ??= _coopNotices.Tell;
-		while (Fable2Bridge.ConsentTake() is { } taken)
+		if (Refii.Core.Engine_GuestFrame.Changed)
 		{
-			var ask = new ConsentAsk
+			while (Fable2Bridge.ConsentTake() is { } taken)
 			{
-				Ticket = taken.Ticket, Kind = taken.Kind, Asker = taken.Asker, Detail = taken.Detail, Text = taken.Text,
-			};
-			int partner = taken.Asker == 2 ? 1 : 2;
-			if (!CoopSession.LocalCoop && !CoopSession.PeerStanding)
-			{
-				// Nobody to ask: no partner objects.
-				Fable2Bridge.ConsentGive(taken.Ticket, true);
-				continue;
-			}
+				var ask = new ConsentAsk
+				{
+					Ticket = taken.Ticket, Kind = taken.Kind, Asker = taken.Asker, Detail = taken.Detail, Text = taken.Text,
+				};
+				int partner = taken.Asker == 2 ? 1 : 2;
+				if (!CoopSession.LocalCoop && !CoopSession.PeerStanding)
+				{
+					// Nobody to ask: no partner objects.
+					Fable2Bridge.ConsentGive(taken.Ticket, true);
+					continue;
+				}
 
-			ask.Remote = !PlaysHere(partner);
-			_consentAsks.Add(ask);
-			GD.Print($"[coop-consent] player {taken.Asker} asks player {partner} (kind {taken.Kind}, " +
-				$"detail {taken.Detail}){(ask.Remote ? " — over the channel" : string.Empty)}");
+				ask.Remote = !PlaysHere(partner);
+				_consentAsks.Add(ask);
+				GD.Print($"[coop-consent] player {taken.Asker} asks player {partner} (kind {taken.Kind}, " +
+					$"detail {taken.Detail}){(ask.Remote ? " — over the channel" : string.Empty)}");
+			}
 		}
 
 		for (int i = _consentAsks.Count - 1; i >= 0; --i)

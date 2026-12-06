@@ -241,6 +241,96 @@ public static partial class Engine_VisibilityOracle
         }
     }
 
+    /// <summary>Input descriptor for batched single-lock visibility and sun-shadow evaluation.</summary>
+    public readonly record struct BatchQueryInput(int Slot, float ItemLongestExtent, bool IsInterior);
+
+    /// <summary>
+    /// Evaluates visibility tiers and directional sun/moon shadow visibility across all
+    /// <paramref name="inputs"/> under a single <c>Sync</c> lock acquisition.
+    /// </summary>
+    public static void EvaluateVisibilityAndSunShadowsBatch(
+        ReadOnlySpan<BatchQueryInput> inputs,
+        Span<VisibilityTier> outTiers,
+        Span<bool> outSunShadowVisible,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float reachScale,
+        bool outdoorsInSunlight)
+    {
+        bool evaluateSun = outdoorsInSunlight && sunFarDepth > 0f;
+        lock (Sync)
+        {
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                BatchQueryInput item = inputs[i];
+                int slot = item.Slot;
+                if ((uint)slot >= MaxSlots)
+                {
+                    outTiers[i] = VisibilityTier.VisibleNear;
+                    outSunShadowVisible[i] = false;
+                    continue;
+                }
+
+                VisibilityTier tier = QuerySlotLocked(slot, out _);
+                outTiers[i] = tier;
+                outSunShadowVisible[i] = evaluateSun && !item.IsInterior && EvaluateSunShadowVisibilityLocked(
+                    slot,
+                    lightTravelWorld,
+                    sunFarDepth,
+                    reachScale,
+                    item.ItemLongestExtent,
+                    casterIndoors: false,
+                    outdoorsInSunlight: true,
+                    tier);
+            }
+        }
+    }
+
+    private static bool EvaluateSunShadowVisibilityLocked(
+        int slot,
+        Vector3 lightTravelWorld,
+        float sunFarDepth,
+        float reachScale,
+        float itemLongestExtent,
+        bool casterIndoors,
+        bool outdoorsInSunlight,
+        VisibilityTier tier)
+    {
+        ref readonly SlotEntry s = ref Slots[slot];
+        if (!s.Active)
+        {
+            return false;
+        }
+
+        bool anyView = false;
+        for (int v = 0; v < Views.Length; v++)
+        {
+            if (!Views[v].Active)
+            {
+                continue;
+            }
+
+            anyView = true;
+            if (EvaluateSunShadowVisibilityForBounds(
+                    Views[v].Planes,
+                    Views[v].Eye,
+                    s.Center,
+                    s.HalfExtents,
+                    lightTravelWorld,
+                    sunFarDepth,
+                    reachScale,
+                    itemLongestExtent,
+                    casterIndoors,
+                    outdoorsInSunlight,
+                    tier))
+            {
+                return true;
+            }
+        }
+
+        return !anyView;
+    }
+
     /// <summary>
     /// Evaluates directional sun/moon shadow visibility for registered Oracle <paramref name="slot"/>
     /// across all active camera views.
@@ -262,39 +352,15 @@ public static partial class Engine_VisibilityOracle
 
         lock (Sync)
         {
-            ref readonly SlotEntry s = ref Slots[slot];
-            if (!s.Active)
-            {
-                return false;
-            }
-
-            bool anyView = false;
-            for (int v = 0; v < Views.Length; v++)
-            {
-                if (!Views[v].Active)
-                {
-                    continue;
-                }
-
-                anyView = true;
-                if (EvaluateSunShadowVisibilityForBounds(
-                        Views[v].Planes,
-                        Views[v].Eye,
-                        s.Center,
-                        s.HalfExtents,
-                        lightTravelWorld,
-                        sunFarDepth,
-                        reachScale,
-                        itemLongestExtent,
-                        casterIndoors,
-                        outdoorsInSunlight,
-                        tier))
-                {
-                    return true;
-                }
-            }
-
-            return !anyView;
+            return EvaluateSunShadowVisibilityLocked(
+                slot,
+                lightTravelWorld,
+                sunFarDepth,
+                reachScale,
+                itemLongestExtent,
+                casterIndoors,
+                outdoorsInSunlight,
+                tier);
         }
     }
 

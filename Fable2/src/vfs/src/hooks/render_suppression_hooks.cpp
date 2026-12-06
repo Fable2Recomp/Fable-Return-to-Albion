@@ -4,6 +4,7 @@
 #include <string_view>
 #include <unordered_map>
 #include "vfs_hooks_private.h"
+#include "core/entity_walk_common.h"
 #include "core/payload_bridge_fable2.h"
 #include "core/rex_payload_bridge.h"
 #include "core/guest_build.h"
@@ -82,9 +83,19 @@ void StateDrawnLights(uint8_t* base, uint32_t view) {
     ClearDrawnLightsOnEngineThread();
   }
   ++g_light_draws;
-  const auto load32 = [base](uint32_t at) {
-    uint32_t raw;
-    std::memcpy(&raw, base + at, sizeof(raw));
+  const auto copy_fn = refii_bridge_guarded_copy_fn();
+  const auto load32 = [base, copy_fn](uint32_t at) -> uint32_t {
+    if (base == nullptr || !refii::walk::PlausibleAddress(at)) {
+      return 0u;
+    }
+    uint32_t raw = 0u;
+    if (copy_fn != nullptr) {
+      if (!copy_fn(base, at, &raw, sizeof(raw))) {
+        return 0u;
+      }
+    } else {
+      std::memcpy(&raw, base + at, sizeof(raw));
+    }
     return __builtin_bswap32(raw);
   };
   const auto loadf = [&load32](uint32_t at) {
@@ -97,7 +108,7 @@ void StateDrawnLights(uint8_t* base, uint32_t view) {
     const uint32_t raw = __builtin_bswap32(value);
     std::memcpy(base + at, &raw, sizeof(raw));
   };
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xE0000000u; };
+  const auto plausible = [](uint32_t at) { return refii::walk::PlausibleAlignedPointer(at); };
   const uint32_t kStampLight = refii::guest::Address(0x8221FAE0u);
 
   const uint32_t scene = load32(view + 0x14u);

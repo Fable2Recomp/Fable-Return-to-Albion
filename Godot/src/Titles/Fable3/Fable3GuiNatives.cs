@@ -42,7 +42,11 @@ public partial class Fable3GuiNatives : Node
 
 	public override void _Process(double delta)
 	{
-		_router.Drive();
+		if (Refii.Core.Engine_GuestFrame.Changed)
+		{
+			_router.Drive();
+		}
+
 		Boxes.Tick(delta);
 	}
 

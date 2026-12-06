@@ -424,6 +424,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private readonly byte[] _paramsBytes = new byte[ParamsBytes];
 
+    private readonly byte[] _lastParamsBytes = new byte[ParamsBytes];
+
+    private bool _paramsUploaded;
+
     private readonly float[] _haloScratch = new float[HaloCapacity * HaloFloats];
 
     private readonly byte[] _haloBytes = new byte[HaloBufferBytes];
@@ -770,7 +774,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private Rid GaussSet(Rid src, Rid dst) => _rd!.UniformSet(new RDUniform[]
     {
-        Image(src, 0),
+        Sampler(_linearSampler, src, 0),
         Image(dst, 1),
     }, _gaussShader, 0);
 

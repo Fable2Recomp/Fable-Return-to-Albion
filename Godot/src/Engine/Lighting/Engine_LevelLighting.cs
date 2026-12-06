@@ -76,6 +76,14 @@ public static class Engine_LevelLighting
 		return (split1, split2, split3);
 	}
 
+	/// <summary>
+	/// Resolves whether directional shadow cascades blend across splits. Blending forces every
+	/// near caster into every cascade and doubles PCF overlap cost, so Balanced (&lt; 4096 atlas)
+	/// disables blending while keeping all cascades intact unless overridden.
+	/// </summary>
+	internal static bool ResolveBlendSplits(bool? blendOverride, int splits, int sunShadowMap) =>
+		blendOverride ?? (splits >= 4 && sunShadowMap >= 4096);
+
 	/// <summary>`sun_shadow_splits`: cascades by day, 2 or 4 (defaults to 4 on desktop, 2 on mobile).</summary>
 	public static int SunSplits => _sunSplits ??= ReadSunSplits();
 
@@ -278,7 +286,7 @@ public static class Engine_LevelLighting
 		var mode = splits <= 1 ? DirectionalLight3D.ShadowMode.Orthogonal
 			: splits == 2 ? DirectionalLight3D.ShadowMode.Parallel2Splits
 			: DirectionalLight3D.ShadowMode.Parallel4Splits;
-		bool blend = SunBlendOverride ?? (splits >= 4);
+		bool blend = ResolveBlendSplits(SunBlendOverride, splits, SunShadowMap);
 		if (light.DirectionalShadowBlendSplits != blend) light.DirectionalShadowBlendSplits = blend;
 		float distance = isNight ? Mathf.Min(NightFarDepth, CascadeDepth * 0.6f) : CascadeDepth;
 		if (light.DirectionalShadowMode != mode) light.DirectionalShadowMode = mode;

@@ -751,6 +751,12 @@ public partial class GameEntities
 
     private void SetOracleCullState(DynamicEntityRecord rec, MeshInstance3D node, bool cullMesh, bool cullShadow)
     {
+        if (cullMesh == rec.HasFlag(EntityStateFlags.OracleMeshCulled) &&
+            cullShadow == rec.HasFlag(EntityStateFlags.OracleShadowCulled))
+        {
+            return;
+        }
+
         if (cullMesh)
         {
             if (!rec.HasFlag(EntityStateFlags.OracleMeshCulled))

@@ -43,6 +43,11 @@ public partial class GameEntities
 
         animator.Rig = rig;
         animator.Address = rec.Address;
+        if ((rec.DirtyMask & HostBridge.AppearanceDirtyMask.MorphState) != 0)
+        {
+            rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.MorphState;
+            animator.InvalidateMorph();
+        }
         if (rec.Address == _morphPreviewHero) animator.InvalidateMorph();
         return animator;
     }

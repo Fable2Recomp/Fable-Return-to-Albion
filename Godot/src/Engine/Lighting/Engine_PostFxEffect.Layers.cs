@@ -359,6 +359,52 @@ public partial class Engine_PostFxEffect
             bool sunOnScreen = TrySunScreenUv(
                 sun.SunDirection, camBasis, projection, out Vector2 sunUv);
 
+            // Upload volumetric shaft & halo SSBOs before opening any compute list so
+            // BufferUpdate never breaks the Vulkan compute batch mid-frame.
+            int shaftLightCount = 0;
+            int shaftMistCount = 0;
+            int shaftCapsuleCount = 0;
+            Rid shaftShadowAtlas = default;
+            float shaftPx = 0f;
+            float shaftPy = 0f;
+            Vector3 shaftForward = Vector3.Zero;
+            Vector3 shaftRight = Vector3.Zero;
+            Vector3 shaftUp = Vector3.Zero;
+            bool runShafts = !ultraLowPost && !Refii.Core.Engine_RendererMode.ClassicActive &&
+                PrepareVolumetricShafts(
+                    depth,
+                    camBasis,
+                    camOrigin,
+                    projection,
+                    in invProjection,
+                    out shaftLightCount,
+                    out shaftMistCount,
+                    out shaftCapsuleCount,
+                    out shaftShadowAtlas,
+                    out shaftPx,
+                    out shaftPy,
+                    out shaftForward,
+                    out shaftRight,
+                    out shaftUp);
+            if (!runShafts)
+            {
+                _shaftHistoryValid = false;
+            }
+
+            Rid haloSpriteArray = default;
+            int haloCount = 0;
+            float haloPx = 0f;
+            float haloPy = 0f;
+            bool runHalo = bloomOn && PrepareHaloLayer(
+                camBasis,
+                camOrigin,
+                projection,
+                out haloSpriteArray,
+                out haloCount,
+                out haloPx,
+                out haloPy);
+            bool dofReady = dofOn && EnsureDofTargets();
+
             // The targeting highlight joins first. `sub_821B6B70` is slot 4 of the "Outline
             // Layer" (vtable 0x82001F74, installed by the main-scene pass `sub_82A860B8` at
             // 0x82a86af4), so it composites into the HDR scene target itself — ahead of bloom's
@@ -392,13 +438,25 @@ public partial class Engine_PostFxEffect
                 AddLayer(colour, size, additive);
             }
 
-            if (!ultraLowPost && !Refii.Core.Engine_RendererMode.ClassicActive)
+            if (runShafts)
             {
-                VolumetricShafts(colour, depth, size, camBasis, camOrigin, projection, invProjection);
-            }
-            else
-            {
-                _shaftHistoryValid = false;
+                BeginBatch();
+                DispatchVolumetricShafts(
+                    colour,
+                    depth,
+                    size,
+                    camBasis,
+                    camOrigin,
+                    in invProjection,
+                    shaftLightCount,
+                    shaftMistCount,
+                    shaftCapsuleCount,
+                    shaftShadowAtlas,
+                    shaftPx,
+                    shaftPy,
+                    shaftForward,
+                    shaftRight,
+                    shaftUp);
             }
 
             if (meterThisFrame || bloomOn || dofOn || raysOn)
@@ -446,7 +504,12 @@ public partial class Engine_PostFxEffect
             // The GLOW LAYER: every stated halo, rasterised with the scene depth in hand. Its
             // only consumer is the brightcut (the guest's off_8331A9CC feeds nothing else), so
             // with bloom off it need not exist at all.
-            if (!bloomOn || !HaloLayer(depth, camBasis, camOrigin, projection, invProjection))
+            if (runHalo)
+            {
+                BeginBatch();
+                DispatchHaloLayer(depth, camBasis, camOrigin, in invProjection, haloSpriteArray, haloCount, haloPx, haloPy);
+            }
+            else
             {
                 ClearOcclIfDirty();
             }
@@ -478,7 +541,7 @@ public partial class Engine_PostFxEffect
                 ClearBloomIfDirty();
             }
 
-            if (dofOn)
+            if (dofReady)
             {
                 BeginBatch();
                 if (!ClassicPost)
@@ -628,9 +691,32 @@ public partial class Engine_PostFxEffect
         return decision.Usable;
     }
 
-    private void VolumetricShafts(
-        Rid colour, Rid depth, Vector2I size, Basis camBasis, Vector3 camOrigin, Projection projection, in Projection inverse)
+    private bool PrepareVolumetricShafts(
+        Rid depth,
+        Basis camBasis,
+        Vector3 camOrigin,
+        Projection projection,
+        in Projection inverse,
+        out int lightCount,
+        out int mistCount,
+        out int capsuleCount,
+        out Rid shadowAtlas,
+        out float px,
+        out float py,
+        out Vector3 forward,
+        out Vector3 right,
+        out Vector3 up)
     {
+        lightCount = 0;
+        mistCount = 0;
+        capsuleCount = 0;
+        shadowAtlas = default;
+        px = 0f;
+        py = 0f;
+        forward = Vector3.Zero;
+        right = Vector3.Zero;
+        up = Vector3.Zero;
+
         long frame = Engine.GetFramesDrawn();
         if (_shaftFrame < 0 || frame - _shaftFrame > 1)
         {
@@ -642,31 +728,29 @@ public partial class Engine_PostFxEffect
             !_volShaftsPipeline.IsValid || !_volUpsamplePipeline.IsValid ||
             !Engine_VolumetricLightShafts.TrySnapshot(
                 _shaftLightScratch,
-                out int lightCount,
+                out lightCount,
                 _shaftMistScratch,
-                out int mistCount,
+                out mistCount,
                 _shaftCapsuleScratch,
-                out int capsuleCount,
+                out capsuleCount,
                 out Vector3 medScattering,
                 out float medExtinction,
                 out float medAnisotropy,
                 out float fogStart) ||
             !EnsureShaftTargets())
         {
-            _shaftHistoryValid = false;
-            return;
+            return false;
         }
 
-        float px = MathF.Abs(projection.X.X);
-        float py = MathF.Abs(projection.Y.Y);
+        px = MathF.Abs(projection.X.X);
+        py = MathF.Abs(projection.Y.Y);
         if (px <= 1e-8f || py <= 1e-8f)
         {
-            _shaftHistoryValid = false;
-            return;
+            return false;
         }
 
         RenderingDevice rd = _rd!;
-        Rid shadowAtlas = Engine_LevelShadowMaps.ActiveAtlasRdRid;
+        shadowAtlas = Engine_LevelShadowMaps.ActiveAtlasRdRid;
         int atlasRes = Engine_LevelShadowMaps.ActiveAtlasSize;
         if (!shadowAtlas.IsValid || !rd.TextureIsValid(shadowAtlas))
         {
@@ -674,9 +758,9 @@ public partial class Engine_PostFxEffect
             atlasRes = 4;
         }
 
-        Vector3 forward = (-camBasis.Z).Normalized();
-        Vector3 right = camBasis.X.Normalized();
-        Vector3 up = camBasis.Y.Normalized();
+        forward = (-camBasis.Z).Normalized();
+        right = camBasis.X.Normalized();
+        up = camBasis.Y.Normalized();
         float invAtlasSize = 1.0f / Math.Max(atlasRes, 1);
 
         float[] s = _shaftScratch;
@@ -739,10 +823,34 @@ public partial class Engine_PostFxEffect
             Set(s, slot + 1, cap.SegB.X, cap.SegB.Y, cap.SegB.Z, cap.Feather);
         }
 
-        System.Buffer.BlockCopy(s, 0, _shaftBytes, 0, ShaftBufferBytes);
+        int activeVec4s = capsuleCount > 0
+            ? baseCapsules + (capsuleCount * 2)
+            : (mistCount > 0 ? baseMists + (mistCount * 4) : baseLights + (lightCount * 5));
+        int activeBytes = Math.Clamp(activeVec4s * 16, 160, ShaftBufferBytes);
+        System.Buffer.BlockCopy(s, 0, _shaftBytes, 0, activeBytes);
         EndBatch();
-        rd.BufferUpdate(_shaftBuffer, 0, ShaftBufferBytes, _shaftBytes);
-        BeginBatch();
+        rd.BufferUpdate(_shaftBuffer, 0, (uint)activeBytes, _shaftBytes);
+        return true;
+    }
+
+    private void DispatchVolumetricShafts(
+        Rid colour,
+        Rid depth,
+        Vector2I size,
+        Basis camBasis,
+        Vector3 camOrigin,
+        in Projection inverse,
+        int lightCount,
+        int mistCount,
+        int capsuleCount,
+        Rid shadowAtlas,
+        float px,
+        float py,
+        Vector3 forward,
+        Vector3 right,
+        Vector3 up)
+    {
+        RenderingDevice rd = _rd!;
 
         int currIdx = _shaftPingPong & 1;
         int prevIdx = 1 - currIdx;
@@ -1198,9 +1306,21 @@ public partial class Engine_PostFxEffect
     /// bright pass — a lamp's glow blooms but never brightens the scene draw, and a wall kills
     /// it per pixel. False = nothing visible; the caller clears the layer instead.
     /// </summary>
-    private bool HaloLayer(Rid depth, Basis camBasis, Vector3 camOrigin, Projection projection, in Projection inverse)
+    private bool PrepareHaloLayer(
+        Basis camBasis,
+        Vector3 camOrigin,
+        Projection projection,
+        out Rid spriteArray,
+        out int count,
+        out float px,
+        out float py)
     {
-        Refii.Fx.Engine_PostFxHalos.Snapshot(_haloSnapshot, out Rid spriteArray);
+        spriteArray = default;
+        count = 0;
+        px = 0f;
+        py = 0f;
+
+        Refii.Fx.Engine_PostFxHalos.Snapshot(_haloSnapshot, out spriteArray);
         if (_haloSnapshot.Count == 0)
         {
             return false;
@@ -1211,8 +1331,8 @@ public partial class Engine_PostFxEffect
             spriteArray = _haloFallbackArray;
         }
 
-        float px = MathF.Abs(projection.X.X);
-        float py = MathF.Abs(projection.Y.Y);
+        px = MathF.Abs(projection.X.X);
+        py = MathF.Abs(projection.Y.Y);
         if (px <= 1e-8f || py <= 1e-8f)
         {
             return false;
@@ -1223,7 +1343,6 @@ public partial class Engine_PostFxEffect
         Vector3 up = camBasis.Y;
 
         float boost = Math.Max(Engine_PostFxParams.EmissionBoost, 1.0f);
-        int count = 0;
         foreach (Refii.Fx.Engine_PostFxHalos.WorldHalo halo in _haloSnapshot)
         {
             // ProjectSun's maths on a POSITION: the ratios are scale-free, so the camera-space
@@ -1285,13 +1404,25 @@ public partial class Engine_PostFxEffect
             return false;
         }
 
-        RenderingDevice rd = _rd!;
         uint bytes = (uint)(count * HaloFloats * sizeof(float));
         System.Buffer.BlockCopy(_haloScratch, 0, _haloBytes, 0, (int)bytes);
         EndBatch();
-        rd.BufferUpdate(_haloBuffer, 0, bytes, _haloBytes);
+        _rd!.BufferUpdate(_haloBuffer, 0, bytes, _haloBytes);
+        return true;
+    }
+
+    private void DispatchHaloLayer(
+        Rid depth,
+        Basis camBasis,
+        Vector3 camOrigin,
+        in Projection inverse,
+        Rid spriteArray,
+        int count,
+        float px,
+        float py)
+    {
+        RenderingDevice rd = _rd!;
         _occlZeroCleared = false;
-        BeginBatch();
 
         if (!_halolayerSet.Matches(rd, depth, spriteArray))
         {
@@ -1326,7 +1457,6 @@ public partial class Engine_PostFxEffect
             push,
             (_quarterSize.X + 7) / 8,
             (_quarterSize.Y + 7) / 8);
-        return true;
     }
 
     private void Composite(Rid colour, Rid depth, Vector2I size, Projection inverse)
@@ -1345,7 +1475,7 @@ public partial class Engine_PostFxEffect
                 Buffer(_stateBuffer, 1),
                 UniformBlock(_paramsBuffer, 2),
                 Sampler(_linearSampler, _bloom[0], 3),
-                Sampler(_linearSampler, _dof[1], 4),
+                Sampler(_linearSampler, _dof[1].IsValid ? _dof[1] : _exposureRd, 4),
                 Sampler(_nearestSampler, depth, 5),
                 Sampler(_nearestSampler, _satMask?.Texture ?? _exposureRd, 6),
             });

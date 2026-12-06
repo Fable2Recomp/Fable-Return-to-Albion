@@ -35,11 +35,30 @@ extern "C" void refii_bridge_partner_camera_alphas_set(const uint32_t* entities,
         g_entities.assign(entities, entities + kept);
         g_alphas.assign(alphas, alphas + kept);
     }
-    g_serial.fetch_add(1u, std::memory_order_relaxed);
+    uint32_t next = g_serial.load(std::memory_order_relaxed) + 1u;
+    if (next == 0u || next == REFII_STATED_UNCHANGED_SENTINEL) {
+        next = 1u;
+    }
+    g_serial.store(next, std::memory_order_release);
 }
 
-extern "C" uint32_t refii_bridge_partner_camera_alphas_read(uint32_t* entities, float* alphas, uint32_t capacity,
+extern "C" uint32_t refii_bridge_partner_camera_alphas_read(uint32_t known_serial, uint32_t* entities,
+                                                            float* alphas, uint32_t capacity,
                                                             uint32_t* serial) {
+    const uint32_t current = g_serial.load(std::memory_order_acquire);
+    if (current == 0u) {
+        if (serial != nullptr) {
+            *serial = 0u;
+        }
+        return 0u;
+    }
+    if (known_serial != 0u && known_serial == current) {
+        if (serial != nullptr) {
+            *serial = current;
+        }
+        return REFII_STATED_UNCHANGED_SENTINEL;
+    }
+
     std::lock_guard<std::mutex> lock(g_lock);
     if (serial != nullptr) {
         *serial = g_serial.load(std::memory_order_relaxed);

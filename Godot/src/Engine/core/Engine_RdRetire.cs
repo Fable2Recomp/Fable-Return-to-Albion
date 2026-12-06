@@ -24,65 +24,115 @@ public static class Engine_RdRetire
     /// <summary>The in-game Tracy capture's pool for RenderingDevice textures we create and free.</summary>
     public const string TracedPool = "render targets";
 
-    private static readonly List<(Rid Rid, ulong After)> Pending = new();
+    private static readonly object Gate = new();
+    private static readonly List<(Rid Rid, ulong After, bool IsTexture)> Pending = new();
 
-    /// <summary>Frees <paramref name="rid"/> once <see cref="Frames"/> more frames have been drawn.</summary>
-    public static void Retire(Rid rid)
+    /// <summary>Frees texture <paramref name="rid"/> once <see cref="Frames"/> more frames have been drawn. Thread-safe.</summary>
+    public static void Retire(Rid rid) => RetireInternal(rid, isTexture: true);
+
+    /// <summary>Frees non-texture RD resource <paramref name="rid"/> (storage/uniform buffer, sampler, pipeline, shader) once <see cref="Frames"/> more frames have been drawn. Thread-safe.</summary>
+    public static void RetireBuffer(Rid rid) => RetireInternal(rid, isTexture: false);
+
+    private static void RetireInternal(Rid rid, bool isTexture)
     {
-        if (rid.IsValid)
+        if (!rid.IsValid)
         {
-            Engine_TracedMemory.Free(TracedPool, rid.Id);
-            Pending.Add((rid, (ulong)Engine.GetFramesDrawn() + Frames));
+            return;
+        }
+
+        Engine_TracedMemory.Free(TracedPool, rid.Id);
+        ulong after = (ulong)Engine.GetFramesDrawn() + Frames;
+        lock (Gate)
+        {
+            Pending.Add((rid, after, isTexture));
         }
     }
 
     /// <summary>Frees what has waited long enough, in the order retired. Call from a render callback.</summary>
     public static void Pump(RenderingDevice rd)
     {
-        if (Pending.Count == 0)
+        List<Rid>? toFree = null;
+        List<bool>? toFreeIsTexture = null;
+        ulong now = (ulong)Engine.GetFramesDrawn();
+        lock (Gate)
+        {
+            if (Pending.Count == 0)
+            {
+                return;
+            }
+
+            int kept = 0;
+            for (int i = 0; i < Pending.Count; i++)
+            {
+                (Rid rid, ulong after, bool isTexture) = Pending[i];
+                if (now < after)
+                {
+                    Pending[kept++] = Pending[i];
+                    continue;
+                }
+                toFree ??= new List<Rid>();
+                toFreeIsTexture ??= new List<bool>();
+                toFree.Add(rid);
+                toFreeIsTexture.Add(isTexture);
+            }
+            Pending.RemoveRange(kept, Pending.Count - kept);
+        }
+
+        if (toFree is null)
         {
             return;
         }
-        ulong now = (ulong)Engine.GetFramesDrawn();
-        int kept = 0;
-        for (int i = 0; i < Pending.Count; i++)
+
+        for (int i = 0; i < toFree.Count; i++)
         {
-            (Rid rid, ulong after) = Pending[i];
-            if (now < after)
-            {
-                Pending[kept++] = Pending[i];
-                continue;
-            }
-            if (rd.TextureIsValid(rid))
+            Rid rid = toFree[i];
+            if (rid.IsValid && (!toFreeIsTexture![i] || rd.TextureIsValid(rid)))
             {
                 rd.FreeRid(rid);
             }
         }
-        Pending.RemoveRange(kept, Pending.Count - kept);
     }
 
     /// <summary>Frees every retired RID immediately during explicit teardown while the render thread is alive.</summary>
     public static void FlushAll(RenderingDevice? rd)
     {
-        if (rd is null || Pending.Count == 0)
+        List<(Rid Rid, ulong After, bool IsTexture)> snapshot;
+        lock (Gate)
         {
+            if (Pending.Count == 0)
+            {
+                return;
+            }
+
+            snapshot = new List<(Rid, ulong, bool)>(Pending);
             Pending.Clear();
+        }
+
+        if (rd is null)
+        {
             return;
         }
 
-        for (int i = 0; i < Pending.Count; i++)
+        for (int i = 0; i < snapshot.Count; i++)
         {
-            Rid rid = Pending[i].Rid;
-            if (rid.IsValid && rd.TextureIsValid(rid))
+            Rid rid = snapshot[i].Rid;
+            if (rid.IsValid && (!snapshot[i].IsTexture || rd.TextureIsValid(rid)))
             {
                 rd.FreeRid(rid);
             }
         }
-
-        Pending.Clear();
     }
 
-    internal static int PendingCount => Pending.Count;
+    internal static int PendingCount
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return Pending.Count;
+            }
+        }
+    }
 
     /// <summary>
     /// Runs <paramref name="release"/> where the device's frees are legal: at once on the render

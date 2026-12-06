@@ -5,6 +5,7 @@
 // source is needed; the pointers are the host's own objects handed back opaquely.
 
 #include "core/rex_payload_bridge.h"
+#include "core/payload_bridge.h"
 
 // For the cvar bridge below: TakeString turns the caller-buffer getter back into a
 // std::string on THIS side's heap, which is where rex::cvar's getter has to return one.
@@ -745,4 +746,16 @@ extern "C" void refii_bridge_rex_cvar_unregister(const char* name) {
   if (name != nullptr) {
     ::rex::cvar::UnregisterFlag(name);
   }
+}
+
+namespace {
+std::atomic<RefiiGuardedCopyFn> g_guarded_copy_fn{nullptr};
+}  // namespace
+
+extern "C" void refii_bridge_set_guarded_copy(RefiiGuardedCopyFn fn) {
+  g_guarded_copy_fn.store(fn, std::memory_order_release);
+}
+
+extern "C" RefiiGuardedCopyFn refii_bridge_guarded_copy_fn(void) {
+  return g_guarded_copy_fn.load(std::memory_order_acquire);
 }

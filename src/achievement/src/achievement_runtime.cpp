@@ -36,6 +36,8 @@ std::array<std::uint64_t, kUsers> g_bound{};  // the serial in force per user, 0
 std::map<std::string, std::unordered_map<std::uint32_t, std::uint64_t>> g_save_unlocks;
 std::vector<std::uint8_t> g_title_xdbf;
 std::atomic<std::uint32_t> g_ui_requests{0};
+std::atomic<std::uint64_t> g_latest_write_seq{0};
+std::atomic<std::uint64_t> g_latest_binding_serial{0};
 
 const UserBinding* BindingLocked(const std::uint64_t serial) {
   return serial == 0 || serial > g_bindings.size() ? nullptr : &g_bindings[serial - 1];
@@ -64,12 +66,31 @@ void RecordAchievementWrites(const std::span<const AchievementWrite> writes) {
     }
     g_writes.push_back({write.user_index, write.achievement_id, g_next_sequence++, binding});
     g_write_times.push_back(NowAsFileTime());
+    g_latest_write_seq.store(g_next_sequence - 1u, std::memory_order_release);
   }
 }
 
 std::vector<AchievementUnlock> GetAchievementWritesSnapshot() {
   const std::lock_guard<std::mutex> lock(g_mutex);
   return g_writes;
+}
+
+std::uint64_t LatestAchievementWriteSequence() {
+  return g_latest_write_seq.load(std::memory_order_acquire);
+}
+
+std::vector<AchievementUnlock> GetAchievementWritesAfter(const std::uint64_t after_sequence) {
+  if (after_sequence >= g_latest_write_seq.load(std::memory_order_acquire)) {
+    return {};
+  }
+  const std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<AchievementUnlock> out;
+  for (const auto& write : g_writes) {
+    if (write.sequence > after_sequence) {
+      out.push_back(write);
+    }
+  }
+  return out;
 }
 
 std::uint64_t BindUser(const std::uint32_t user_index, const std::string_view save) {
@@ -79,12 +100,31 @@ std::uint64_t BindUser(const std::uint32_t user_index, const std::string_view sa
   const std::lock_guard<std::mutex> lock(g_mutex);
   g_bindings.push_back({g_bindings.size() + 1, user_index, std::string(save)});
   g_bound[user_index] = g_bindings.size();
+  g_latest_binding_serial.store(g_bindings.size(), std::memory_order_release);
   return g_bindings.size();
 }
 
 std::vector<UserBinding> GetBindingsSnapshot() {
   const std::lock_guard<std::mutex> lock(g_mutex);
   return g_bindings;
+}
+
+std::uint64_t LatestBindingSerial() {
+  return g_latest_binding_serial.load(std::memory_order_acquire);
+}
+
+std::vector<UserBinding> GetBindingsAfter(const std::uint64_t after_serial) {
+  if (after_serial >= g_latest_binding_serial.load(std::memory_order_acquire)) {
+    return {};
+  }
+  const std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<UserBinding> out;
+  for (const auto& binding : g_bindings) {
+    if (binding.serial > after_serial) {
+      out.push_back(binding);
+    }
+  }
+  return out;
 }
 
 void SetSaveUnlocks(std::vector<SaveUnlocks> saves) {

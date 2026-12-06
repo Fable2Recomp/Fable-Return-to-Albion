@@ -198,15 +198,28 @@ public sealed partial class Engine_UiScreenFade : Node
 		static void Place(ColorRect rect, Rect2 at, float alpha)
 		{
 			bool shown = alpha > 0.002f;
-			rect.Visible = shown;
+			if (rect.Visible != shown)
+			{
+				rect.Visible = shown;
+			}
 			if (!shown)
 			{
 				return;
 			}
 
-			rect.Position = at.Position;
-			rect.Size = at.Size;
-			rect.Color = new Color(0f, 0f, 0f, Mathf.Clamp(alpha, 0f, 1f));
+			if (rect.Position != at.Position)
+			{
+				rect.Position = at.Position;
+			}
+			if (rect.Size != at.Size)
+			{
+				rect.Size = at.Size;
+			}
+			var targetColor = new Color(0f, 0f, 0f, Mathf.Clamp(alpha, 0f, 1f));
+			if (rect.Color != targetColor)
+			{
+				rect.Color = targetColor;
+			}
 		}
 	}
 

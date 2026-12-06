@@ -110,6 +110,8 @@ public partial class GameSplitView : CanvasLayer
 	{
 		_window = first;
 		Refii.Lighting.Engine_TemporalHistoryEffect.Quiet();
+		// Player one's view vs solo. When solo, StateCoopSplit/StateViews skip redundant bridge
+		// posts whenever the camera view words have not changed.
 		if (!Engine_TitleGame.Active.LocalCoop)
 		{
 			Close();
@@ -144,14 +146,21 @@ public partial class GameSplitView : CanvasLayer
 				_hybridSplit = _progress >= 1f;
 			}
 
-			if (TetherStated(out float distance, out float separation))
+			ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+			if (gf != _tetherGuestFrame || Refii.Core.Engine_GuestFrame.Changed)
+			{
+				_tetherGuestFrame = gf;
+				_cachedTetherValid = TetherStated(out _cachedTetherDistance, out _cachedTetherSeparation);
+			}
+
+			if (_cachedTetherValid)
 			{
 				bool was = _hybridSplit;
-				_hybridSplit = Refii.Camera.Engine_CameraScreens.HybridSplits(_hybridSplit, distance, separation);
+				_hybridSplit = Refii.Camera.Engine_CameraScreens.HybridSplits(_hybridSplit, _cachedTetherDistance, _cachedTetherSeparation);
 				if (_hybridSplit != was)
 				{
-					LastDecision = new HybridDecision(_hybridSplit, distance, separation, Time.GetTicksMsec());
-					GD.Print(Refii.Camera.Engine_CameraScreens.Decision(_hybridSplit, distance, separation));
+					LastDecision = new HybridDecision(_hybridSplit, _cachedTetherDistance, _cachedTetherSeparation, Time.GetTicksMsec());
+					GD.Print(Refii.Camera.Engine_CameraScreens.Decision(_hybridSplit, _cachedTetherDistance, _cachedTetherSeparation));
 				}
 			}
 		}
@@ -207,13 +216,6 @@ public partial class GameSplitView : CanvasLayer
 				view.Size = drawn;
 				_resized[player] = true;
 			}
-			if (view.Msaa3D != window.Msaa3D) view.Msaa3D = window.Msaa3D;
-			if (view.ScreenSpaceAA != window.ScreenSpaceAA) view.ScreenSpaceAA = window.ScreenSpaceAA;
-			if (view.UseTaa != window.UseTaa) view.UseTaa = window.UseTaa;
-			if (view.UseDebanding != window.UseDebanding) view.UseDebanding = window.UseDebanding;
-			if (view.Scaling3DMode != window.Scaling3DMode) view.Scaling3DMode = window.Scaling3DMode;
-			if (!Mathf.IsEqualApprox(view.Scaling3DScale, window.Scaling3DScale)) view.Scaling3DScale = window.Scaling3DScale;
-			if (!Mathf.IsEqualApprox(view.MeshLodThreshold, window.MeshLodThreshold)) view.MeshLodThreshold = window.MeshLodThreshold;
 		}
 
 		// Player one: the window camera's placement, at the stated angle; during hybrid's swap, framed
@@ -314,7 +316,13 @@ public partial class GameSplitView : CanvasLayer
 			drawnFov = _secondLine.DrawnScalar;
 		}
 
-		float[]? offset = HostBridge.GetCameraOffset(2);
+		ulong gfOffset = Refii.Core.Engine_GuestFrame.Frame;
+		if (gfOffset != _offsetTwoGuestFrame || Refii.Core.Engine_GuestFrame.Changed)
+		{
+			_offsetTwoGuestFrame = gfOffset;
+			_offsetTwoCached = HostBridge.GetCameraOffset(2);
+		}
+		float[]? offset = _offsetTwoCached;
 		pose = Refii.Camera.Engine_CameraViews.Offset(drawn, offset);
 		horizontalDegrees = Refii.Camera.Engine_CameraViews.OffsetFov(drawnFov, offset);
 		return true;
@@ -436,6 +444,14 @@ public partial class GameSplitView : CanvasLayer
 	/// split, each player's camera over their half; one view, this machine's player's camera over the window
 	/// (player two's on an online joiner), and the other player the same picture while they share it.
 	/// </summary>
+	private ulong _tetherGuestFrame = ulong.MaxValue;
+	private bool _cachedTetherValid;
+	private float _cachedTetherDistance;
+	private float _cachedTetherSeparation;
+	private ulong _offsetTwoGuestFrame = ulong.MaxValue;
+	private float[]? _offsetTwoCached;
+	private float[]? _lastStatedViewWords;
+
 	private void StateViews(Camera3D one, Camera3D? two, bool sharedWithTwo, bool stacked)
 	{
 		Vector2 size = GetViewport().GetVisibleRect().Size;
@@ -463,7 +479,18 @@ public partial class GameSplitView : CanvasLayer
 				Refii.Camera.Engine_CameraFeed.ForPlayer(2)?.Live is { Cut: true }, _swapFrustums[1]));
 		}
 
-		HostBridge.StateCameraViews(Refii.Camera.Engine_CameraViews.Words());
+		float[] words = Refii.Camera.Engine_CameraViews.Words();
+		if (_lastStatedViewWords is null ||
+			_lastStatedViewWords.Length != words.Length ||
+			!System.MemoryExtensions.SequenceEqual((System.ReadOnlySpan<float>)_lastStatedViewWords, words))
+		{
+			if (_lastStatedViewWords is null || _lastStatedViewWords.Length != words.Length)
+			{
+				_lastStatedViewWords = new float[words.Length];
+			}
+			System.Array.Copy(words, _lastStatedViewWords, words.Length);
+			HostBridge.StateCameraViews(words);
+		}
 	}
 
 	private static Refii.Camera.Engine_CameraViews.View ViewOf(Camera3D camera, Vector2 pixels, Rect2 rect, bool cut,

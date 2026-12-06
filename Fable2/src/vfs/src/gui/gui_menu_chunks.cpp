@@ -38,6 +38,7 @@ std::vector<MenuChunkCall>& Pending() {
 
 std::atomic<uint64_t> g_recorded{0};
 std::atomic<uint64_t> g_dropped{0};
+std::atomic<uint32_t> g_pending_count{0};
 
 /// Ceiling: a full repopulation is a few hundred chunks and nothing guarantees the host is
 /// draining. The oldest is dropped — the newest statements are the list's current state — and
@@ -303,6 +304,7 @@ extern "C" void refii_bridge_run_menu_chunk(const char* chunk, size_t length,
 
     NotePopulate(call);
     Pending().push_back(std::move(call));
+    g_pending_count.store(static_cast<uint32_t>(Pending().size()), std::memory_order_release);
 }
 
 extern "C" uint32_t refii_bridge_menu_root_rows(uint32_t presentation) {
@@ -356,15 +358,23 @@ extern "C" int32_t refii_bridge_staged_menu_attribute(const char* name, char* te
 }
 
 std::vector<MenuChunkCall> TakeMenuChunkCalls() {
+    if (g_pending_count.load(std::memory_order_acquire) == 0u) {
+        return {};
+    }
     std::vector<MenuChunkCall> taken;
     std::lock_guard<std::mutex> lock(Mutex());
     taken.swap(Pending());
+    g_pending_count.store(0u, std::memory_order_release);
     return taken;
 }
 
 void PutBackMenuChunkCalls(std::vector<MenuChunkCall>& taken, std::size_t from) {
+    if (from >= taken.size()) {
+        return;
+    }
     std::lock_guard<std::mutex> lock(Mutex());
     PutBackFront(Pending(), taken, from);
+    g_pending_count.store(static_cast<uint32_t>(Pending().size()), std::memory_order_release);
 }
 
 void MenuChunkCounters(uint64_t* out_recorded, uint32_t* out_pending, uint64_t* out_dropped) {
@@ -375,8 +385,7 @@ void MenuChunkCounters(uint64_t* out_recorded, uint32_t* out_pending, uint64_t* 
         *out_dropped = g_dropped.load(std::memory_order_relaxed);
     }
     if (out_pending != nullptr) {
-        std::lock_guard<std::mutex> lock(Mutex());
-        *out_pending = static_cast<uint32_t>(Pending().size());
+        *out_pending = g_pending_count.load(std::memory_order_acquire);
     }
 }
 

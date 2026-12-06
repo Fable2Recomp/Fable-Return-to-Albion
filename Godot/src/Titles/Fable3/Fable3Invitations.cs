@@ -26,6 +26,10 @@ public partial class Fable3Invitations : Fable3HostSurface
 	private ulong _saidAt;
 	private readonly int[] _pads = { 0, Fable3ActingPlayer.PadOfTwo };
 	private List<Engine_UiMenuSources.Row> _rows = new();
+	private Fable3ScreenPage? _cachedPage;
+	private ulong _lastRefreshMs;
+	private int _cachedCursor = -1;
+	private string _cachedSaid = string.Empty;
 
 	protected override string LogTag => "fable3-invitations";
 
@@ -81,15 +85,28 @@ public partial class Fable3Invitations : Fable3HostSurface
 	{
 		if (!_open)
 		{
+			_cachedPage = null;
 			return null;
 		}
 
 		if (_reset)
 		{
 			_reset = false;
+			_cachedPage = null;
 			Cursor = 0;
 		}
 
+		ulong nowMs = Time.GetTicksMsec();
+		string activeSaid = _said.Length != 0 && (nowMs - _saidAt) < SaidShownMs ? _said : string.Empty;
+		if (_cachedPage is { } cached &&
+			_cachedCursor == Cursor &&
+			_cachedSaid == activeSaid &&
+			(nowMs - _lastRefreshMs) < 250ul)
+		{
+			return cached;
+		}
+
+		_lastRefreshMs = nowMs;
 		_rows = Rows();
 		var lines = new List<Fable3ScreenPage.Row>(_rows.Count);
 		foreach (Engine_UiMenuSources.Row row in _rows)
@@ -107,14 +124,19 @@ public partial class Fable3Invitations : Fable3HostSurface
 
 		prompts.Add(new Fable3ScreenPage.Prompt("B", Engine_OwnWords.Say("REFII_BACK")));
 		int cursor = System.Math.Clamp(Cursor, 0, System.Math.Max(0, lines.Count - 1));
-		string description = _said.Length != 0 && Time.GetTicksMsec() - _saidAt < SaidShownMs ? _said
+		string description = activeSaid.Length != 0 ? activeSaid
 			: cursor < lines.Count ? lines[cursor].Description : string.Empty;
-		return new Fable3ScreenPage(Engine_OwnWords.Say("REFII_MP_INVITATIONS"), lines, cursor, description, prompts, true);
+		var built = new Fable3ScreenPage(Engine_OwnWords.Say("REFII_MP_INVITATIONS"), lines, cursor, description, prompts, true);
+		_cachedPage = built;
+		_cachedCursor = Cursor;
+		_cachedSaid = activeSaid;
+		return built;
 	}
 
 	/// <summary>A on a row: the shared answer for it, told; the page stays for the rest.</summary>
 	protected override void Accept(int row)
 	{
+		_cachedPage = null;
 		if (row < 0 || row >= _rows.Count)
 		{
 			return;

@@ -67,6 +67,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	public System.Collections.Generic.IReadOnlyDictionary<string, Color>? HostTints { get; set; }
 
 	private Dictionary<int, Color> _tinted = new();
+	private Dictionary<int, Color> _wantTints = new();
 
 	private void ApplyTints()
 	{
@@ -75,7 +76,8 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 			return;
 		}
 
-		var want = new Dictionary<int, Color>();
+		Dictionary<int, Color> want = _wantTints;
+		want.Clear();
 		if (HostTints is { Count: > 0 } tints)
 		{
 			foreach ((string key, Color colour) in tints)
@@ -117,7 +119,8 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 			}
 		}
 
-		_tinted = want;
+		(_tinted, _wantTints) = (want, _tinted);
+		_wantTints.Clear();
 	}
 
 	private static readonly StringName AuthoredTextColour = Engine_UiElementTint.AuthoredTextColour;
@@ -375,7 +378,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 				$"({rose.Event} on '{rose.ParentName}')");
 		}
 
-		foreach (Engine_UiBehaviourEvents.Fired one in fired ?? new List<Engine_UiBehaviourEvents.Fired>(0))
+		foreach (Engine_UiBehaviourEvents.Fired one in fired ?? EmptyFired)
 		{
 			BehaviourFired(one);
 		}
@@ -1741,6 +1744,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	/// </summary>
 	private uint[]? Textured(uint[]? stated)
 	{
+		uint[]? patched = null;
 		// The guest's image registry, by the names the file binds — under the host's own textures.
 		if (RegistryImage is not null && Bindings is { } bindings && Document is not null)
 		{
@@ -1753,17 +1757,16 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 					continue;
 				}
 
-				stated = stated is null ? new uint[Document.Nodes.Length] : (uint[])stated.Clone();
-				stated[binding.ElementOrdinal] = image;
+				patched ??= stated is null ? new uint[Document.Nodes.Length] : (uint[])stated.Clone();
+				patched[binding.ElementOrdinal] = image;
 			}
 		}
 
 		if (HostTextures is null || HostTextures.Count == 0 || Document is null)
 		{
-			return stated;
+			return patched ?? stated;
 		}
 
-		uint[]? patched = null;
 		foreach (var pair in HostTextures)
 		{
 			if (pair.Value == 0u)
@@ -2109,29 +2112,20 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 
 				foreach (int owner in OrdinalsForPath(pair.Key))
 				{
-					int seen = 0;
-					foreach (BgfSlide slide in file.Slides)
+					System.Collections.Generic.IReadOnlyList<BgfSlide> slides = SlidesOfOwner(file, owner);
+					if (pair.Value > slides.Count)
 					{
-						if (slide.OwnerElement != owner || slide.IsMaster)
-						{
-							continue;
-						}
+						continue;
+					}
 
-						if (++seen != pair.Value)
+					BgfSlide slide = slides[pair.Value - 1];
+					bool[] active = Patched();
+					foreach (BgfSlideEntry entry in slide.Entries)
+					{
+						if (entry.ElementOrdinal >= 0 && entry.ElementOrdinal < active.Length)
 						{
-							continue;
+							active[entry.ElementOrdinal] = entry.Active;
 						}
-
-						bool[] active = Patched();
-						foreach (BgfSlideEntry entry in slide.Entries)
-						{
-							if (entry.ElementOrdinal >= 0 && entry.ElementOrdinal < active.Length)
-							{
-								active[entry.ElementOrdinal] = entry.Active;
-							}
-						}
-
-						break;
 					}
 				}
 			}
@@ -2433,6 +2427,35 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	/// the guest opacity/scale of the WHOLE detail page dropped under it, which blanked the item
 	/// books.
 	/// </summary>
+	private static readonly List<Engine_UiBehaviourEvents.Fired> EmptyFired = new();
+	private object? _slidesIndexDoc;
+	private Dictionary<int, List<BgfSlide>>? _slidesByOwner;
+	private static readonly BgfSlide[] EmptyOwnerSlides = System.Array.Empty<BgfSlide>();
+
+	private System.Collections.Generic.IReadOnlyList<BgfSlide> SlidesOfOwner(Engine_BgfDocument doc, int owner)
+	{
+		if (!ReferenceEquals(_slidesIndexDoc, doc) || _slidesByOwner is null)
+		{
+			_slidesIndexDoc = doc;
+			_slidesByOwner = new Dictionary<int, List<BgfSlide>>();
+			foreach (BgfSlide slide in doc.Slides)
+			{
+				if (slide.IsMaster)
+				{
+					continue;
+				}
+				if (!_slidesByOwner.TryGetValue(slide.OwnerElement, out List<BgfSlide>? list))
+				{
+					list = new List<BgfSlide>();
+					_slidesByOwner[slide.OwnerElement] = list;
+				}
+				list.Add(slide);
+			}
+		}
+
+		return _slidesByOwner.TryGetValue(owner, out List<BgfSlide>? found) ? found : EmptyOwnerSlides;
+	}
+
 	private void ForEachSlideCommand(System.Func<uint, bool> matches, System.Action<int> onOrdinal)
 	{
 		if (HostSlides is null || Document?.Document is not { } file)
@@ -2449,32 +2472,23 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 
 			foreach (int owner in OrdinalsForPath(pair.Key))
 			{
-				int seen = 0;
-				foreach (BgfSlide slide in file.Slides)
+				System.Collections.Generic.IReadOnlyList<BgfSlide> slides = SlidesOfOwner(file, owner);
+				if (pair.Value > slides.Count)
 				{
-					if (slide.OwnerElement != owner || slide.IsMaster)
-					{
-						continue;
-					}
+					continue;
+				}
 
-					if (++seen != pair.Value)
+				BgfSlide slide = slides[pair.Value - 1];
+				foreach (BgfSlideEntry entry in slide.Entries)
+				{
+					foreach (BgfAttribute command in entry.Commands)
 					{
-						continue;
-					}
-
-					foreach (BgfSlideEntry entry in slide.Entries)
-					{
-						foreach (BgfAttribute command in entry.Commands)
+						if (matches(command.Id))
 						{
-							if (matches(command.Id))
-							{
-								onOrdinal(entry.ElementOrdinal);
-								break;
-							}
+							onOrdinal(entry.ElementOrdinal);
+							break;
 						}
 					}
-
-					break;
 				}
 			}
 		}
