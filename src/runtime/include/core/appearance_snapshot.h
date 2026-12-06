@@ -64,13 +64,17 @@ inline bool PlausibleAppearanceAddr(uint32_t address) {
   return address >= 0x10000u && address < 0xC0000000u;
 }
 
+inline bool PlausibleAppearancePtr(uint32_t address) {
+  return PlausibleAppearanceAddr(address) && (address & 3u) == 0u;
+}
+
 template <typename Memory, typename FindComponentFn>
 inline void AppendEyeHashes(const Memory& view, uint32_t entity, uint32_t renderable,
                             const AppearanceCaptureLayout& layout,
                             FindComponentFn&& find_component, uint32_t* out_hashes,
                             uint32_t& written, uint32_t max_hashes) {
   const uint32_t eyes = find_component(entity, layout.eyes_component_id);
-  if (!PlausibleAppearanceAddr(eyes) || view.Byte(eyes + 0x60u) == 0u ||
+  if (!PlausibleAppearancePtr(eyes) || view.Byte(eyes + 0x60u) == 0u ||
       !IsAppearanceSubcomponentActive(view, renderable, layout.sublist_offset, eyes + 0x0Cu)) {
     return;
   }
@@ -86,14 +90,14 @@ inline void AppendEyeHashes(const Memory& view, uint32_t entity, uint32_t render
 
 inline std::string ReadRbTreeNamesCsv(const GuestMemoryView& view, uint32_t set_head,
                                        uint32_t set_size) {
-  if (!PlausibleAppearanceAddr(set_head) || set_size == 0u || set_size > 64u) {
+  if (!PlausibleAppearancePtr(set_head) || set_size == 0u || set_size > 64u) {
     return {};
   }
   uint32_t stack[64];
   uint32_t depth = 0u;
   uint32_t budget = 256u;
   const uint32_t root = view.Word(set_head + 4u);
-  if (PlausibleAppearanceAddr(root) && root != set_head) {
+  if (PlausibleAppearancePtr(root) && root != set_head) {
     stack[depth++] = root;
   }
 
@@ -101,12 +105,12 @@ inline std::string ReadRbTreeNamesCsv(const GuestMemoryView& view, uint32_t set_
   bool first = true;
   while (depth != 0u && budget-- != 0u) {
     const uint32_t node = stack[--depth];
-    if (!PlausibleAppearanceAddr(node) || node == set_head) {
+    if (!PlausibleAppearancePtr(node) || node == set_head) {
       continue;
     }
     if (view.Byte(node + 17u) == 0u) {
       const uint32_t handle = view.Word(node + 12u);
-      if (PlausibleAppearanceAddr(handle)) {
+      if (PlausibleAppearancePtr(handle)) {
         const uint32_t chars = view.Word(handle);
         const uint32_t length = view.Word(handle + 4u);
         if (PlausibleAppearanceAddr(chars) && length != 0u && length < 96u) {
@@ -132,8 +136,8 @@ inline std::string ReadRbTreeNamesCsv(const GuestMemoryView& view, uint32_t set_
     const uint32_t left = view.Word(node);
     const uint32_t right = view.Word(node + 8u);
     if (depth + 2u <= 64u) {
-      if (PlausibleAppearanceAddr(left) && left != set_head) stack[depth++] = left;
-      if (PlausibleAppearanceAddr(right) && right != set_head) stack[depth++] = right;
+      if (PlausibleAppearancePtr(left) && left != set_head) stack[depth++] = left;
+      if (PlausibleAppearancePtr(right) && right != set_head) stack[depth++] = right;
     }
   }
   return csv;
@@ -147,7 +151,7 @@ template <typename FindComponentFn>
 inline void CaptureAppearanceSnapshot(const GuestMemoryView& view, uint32_t entity,
                                       const AppearanceCaptureLayout& layout,
                                       FindComponentFn&& find_component) {
-  if (view.base == nullptr || !detail::PlausibleAppearanceAddr(entity)) {
+  if (view.base == nullptr || !detail::PlausibleAppearancePtr(entity)) {
     return;
   }
 
@@ -163,16 +167,16 @@ inline void CaptureAppearanceSnapshot(const GuestMemoryView& view, uint32_t enti
   std::vector<RefiiPartHidePartInput> hide_inputs;
 
   const bool morph_active =
-      detail::PlausibleAppearanceAddr(morph) &&
+      detail::PlausibleAppearancePtr(morph) &&
       IsAppearanceSubcomponentActive(view, renderable, layout.sublist_offset, morph + 0x0Cu);
 
-  if (detail::PlausibleAppearanceAddr(morph)) {
+  if (detail::PlausibleAppearancePtr(morph)) {
     const uint32_t begin = view.Word(morph + 0x38u);
     const uint32_t end = view.Word(morph + 0x3Cu);
     const uint32_t capacity = view.Word(morph + 0x40u);
     const uint32_t stride = layout.built_record_bytes;
     const bool built_usable =
-        detail::PlausibleAppearanceAddr(begin) && end > begin && capacity >= end &&
+        detail::PlausibleAppearancePtr(begin) && end > begin && capacity >= end &&
         ((end - begin) % stride) == 0u && ((capacity - begin) % stride) == 0u &&
         (end - begin) <= stride * layout.max_built_records;
 
@@ -216,7 +220,7 @@ inline void CaptureAppearanceSnapshot(const GuestMemoryView& view, uint32_t enti
     } else if (morph_active) {
       const uint32_t first = view.Word(morph + 0x28u);
       const uint32_t last = view.Word(morph + 0x2Cu);
-      if (detail::PlausibleAppearanceAddr(first) && last > first && ((last - first) % 4u) == 0u &&
+      if (detail::PlausibleAppearancePtr(first) && last > first && ((last - first) % 4u) == 0u &&
           (last - first) <= 0x4000u) {
         for (uint32_t at = first; at + 4u <= last && written < REFII_MORPH_PARTS_MAX; at += 4u) {
           const uint32_t hash = view.Word(at);
@@ -247,7 +251,7 @@ template <typename Memory>
 inline void RefreshSingleEntityAppearance(const Memory& memory, uint32_t entity,
                                           uint32_t renderable, uint32_t morph, uint32_t eyes,
                                           const AppearanceCaptureLayout& layout) {
-  if (!detail::PlausibleAppearanceAddr(entity) || (morph == 0u && eyes == 0u)) {
+  if (!detail::PlausibleAppearancePtr(entity) || (morph == 0u && eyes == 0u)) {
     return;
   }
 
@@ -257,16 +261,16 @@ inline void RefreshSingleEntityAppearance(const Memory& memory, uint32_t entity,
   uint64_t displaced_mask = 0ull;
 
   const bool morph_active =
-      detail::PlausibleAppearanceAddr(morph) &&
+      detail::PlausibleAppearancePtr(morph) &&
       IsAppearanceSubcomponentActive(memory, renderable, layout.sublist_offset, morph + 0x0Cu);
 
-  if (detail::PlausibleAppearanceAddr(morph)) {
+  if (detail::PlausibleAppearancePtr(morph)) {
     const uint32_t begin = memory.Word(morph + 0x38u);
     const uint32_t end = memory.Word(morph + 0x3Cu);
     const uint32_t capacity = memory.Word(morph + 0x40u);
     const uint32_t stride = layout.built_record_bytes;
     const bool built_usable =
-        detail::PlausibleAppearanceAddr(begin) && end > begin && capacity >= end &&
+        detail::PlausibleAppearancePtr(begin) && end > begin && capacity >= end &&
         ((end - begin) % stride) == 0u && ((capacity - begin) % stride) == 0u &&
         (end - begin) <= stride * layout.max_built_records;
 
@@ -296,7 +300,7 @@ inline void RefreshSingleEntityAppearance(const Memory& memory, uint32_t entity,
     } else if (morph_active) {
       const uint32_t first = memory.Word(morph + 0x28u);
       const uint32_t last = memory.Word(morph + 0x2Cu);
-      if (detail::PlausibleAppearanceAddr(first) && last > first && ((last - first) % 4u) == 0u &&
+      if (detail::PlausibleAppearancePtr(first) && last > first && ((last - first) % 4u) == 0u &&
           (last - first) <= 0x4000u) {
         for (uint32_t at = first; at + 4u <= last && written < REFII_MORPH_PARTS_MAX; at += 4u) {
           const uint32_t hash = memory.Word(at);

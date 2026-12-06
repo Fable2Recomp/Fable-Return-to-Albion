@@ -46,6 +46,10 @@ public partial class GameFx : Node3D
         public uint Owner;
         public uint Attached;
         public bool HasRoot;
+        public bool HasPendingOrient;
+        public bool HasAttachedLocalOffset;
+        public uint AttachedLocalOffsetTarget;
+        public Transform3D AttachedLocalOffset = Transform3D.Identity;
         public bool WasEmitting = true;
         public bool SawGuestEmitting = true;
         public float Scale = 1f;
@@ -163,6 +167,124 @@ public partial class GameFx : Node3D
         }
 
         localPoints = result;
+        return true;
+    }
+
+    /// <summary>
+    /// Latches the immutable local offset (<c>targetStated^-1 * effectStated</c>) once on the host
+    /// for non-bone attached effects so they follow the live target on Godot without per-tick guest transforms.
+    /// </summary>
+    public static bool TryLatchAttachedLocalOffset(
+        in Transform3D targetStated, in Transform3D effectStated, out Transform3D localOffset)
+    {
+        float det = targetStated.Basis.Determinant();
+        if (!targetStated.Origin.IsFinite() ||
+            !effectStated.Origin.IsFinite() ||
+            !float.IsFinite(det) ||
+            Mathf.Abs(det) <= 1e-6f)
+        {
+            localOffset = Transform3D.Identity;
+            return false;
+        }
+
+        Transform3D latched = targetStated.AffineInverse() * effectStated;
+        if (!latched.Origin.IsFinite() || !float.IsFinite(latched.Basis.Determinant()))
+        {
+            localOffset = Transform3D.Identity;
+            return false;
+        }
+
+        localOffset = latched;
+        return true;
+    }
+
+    /// <summary>Computes the live display-rate placement from a target's drawn transform and a latched host-local offset.</summary>
+    public static Transform3D ComputeLatchedAttachedTransform(in Transform3D targetDrawn, in Transform3D localOffset) =>
+        targetDrawn * localOffset;
+
+    /// <summary>Immutable snapshot for pure split transform merges (<see cref="MergeEventTransform"/>).</summary>
+    public readonly record struct EventTransformState(
+        bool HasRoot,
+        bool HasPendingOrient,
+        Vector3 StatedGuestPos,
+        Transform3D LastRootTransform,
+        bool LastRootIdentity);
+
+    /// <summary>
+    /// Merges sparse <see cref="HostBridge.FxEvent"/> transform flags, preserving the existing origin when
+    /// only orientation arrives (<c>HasOrient</c>) and preserving the existing basis when only position arrives (<c>HasPos</c>).
+    /// </summary>
+    public static bool MergeEventTransform(
+        in EventTransformState current,
+        bool hasPos,
+        Vector3 guestPos,
+        bool hasOrient,
+        float orientX,
+        float orientY,
+        float orientZ,
+        float orientW,
+        bool identityRotFlag,
+        out EventTransformState next,
+        out bool nonFinite,
+        out bool outOfReach)
+    {
+        nonFinite = false;
+        outOfReach = false;
+        if (!hasPos && !hasOrient)
+        {
+            next = current;
+            return false;
+        }
+
+        Vector3 nextGuestPos = current.StatedGuestPos;
+        Vector3 nextOrigin = current.LastRootTransform.Origin;
+        bool hasRoot = current.HasRoot;
+        if (hasPos)
+        {
+            if (!guestPos.IsFinite())
+            {
+                nonFinite = true;
+                next = current;
+                return false;
+            }
+            if (guestPos.Length() >= MaxFxReach)
+            {
+                outOfReach = true;
+                next = current;
+                return false;
+            }
+            nextGuestPos = guestPos;
+            nextOrigin = ToGodot(guestPos);
+            hasRoot = true;
+        }
+
+        Basis nextBasis = (current.HasRoot || current.HasPendingOrient)
+            ? current.LastRootTransform.Basis
+            : GuestIdentity;
+        bool nextIdentity = (current.HasRoot || current.HasPendingOrient) ? current.LastRootIdentity : true;
+        bool hasPendingOrient = current.HasPendingOrient;
+        if (hasOrient)
+        {
+            nextIdentity = identityRotFlag;
+            Transform3D rotTf = ToGodotFromQuaternion(
+                Vector3.Zero, orientX, orientY, orientZ, orientW, !identityRotFlag);
+            nextBasis = rotTf.Basis;
+            if (!hasRoot)
+            {
+                hasPendingOrient = true;
+            }
+        }
+        if (hasRoot)
+        {
+            hasPendingOrient = false;
+        }
+
+        next = new EventTransformState(
+            hasRoot,
+            hasPendingOrient,
+            nextGuestPos,
+            new Transform3D(nextBasis, nextOrigin),
+            nextIdentity);
         return true;
     }
 
@@ -537,11 +659,7 @@ public partial class GameFx : Node3D
                 {
                     hasBone = ResolveBoneRoot(
                         entities,
-                        tracked.Handle,
-                        tracked.Owner,
-                        tracked.Attached,
-                        tracked.LastRootTransform,
-                        tracked.LastRootIdentity,
+                        tracked,
                         out bonePlacement);
                 }
 
@@ -692,6 +810,11 @@ public partial class GameFx : Node3D
                         {
                             RetireTrackedByUid(ev.Uid);
                             break;
+                        }
+                        if (atTracked.Attached != nextAttached)
+                        {
+                            atTracked.HasAttachedLocalOffset = false;
+                            atTracked.AttachedLocalOffsetTarget = 0u;
                         }
                         atTracked.Owner = ev.OwnerEntity;
                         atTracked.Attached = nextAttached;
@@ -857,26 +980,44 @@ public partial class GameFx : Node3D
 
     private static void ApplyEventTransform(TrackedEffect tracked, in HostBridge.FxEvent ev)
     {
-        var guestPos = new Vector3(ev.PosX, ev.PosY, ev.PosZ);
-        if (!guestPos.IsFinite())
+        bool hasPos = (ev.Flags & HostBridge.FxEventFlags.HasPos) != 0;
+        bool hasOrient = (ev.Flags & HostBridge.FxEventFlags.HasOrient) != 0;
+        bool identityRot = (ev.Flags & HostBridge.FxEventFlags.IdentityRot) != 0;
+        var current = new EventTransformState(
+            tracked.HasRoot,
+            tracked.HasPendingOrient,
+            tracked.StatedGuestPos,
+            tracked.LastRootTransform,
+            tracked.LastRootIdentity);
+
+        if (!MergeEventTransform(
+                in current,
+                hasPos,
+                new Vector3(ev.PosX, ev.PosY, ev.PosZ),
+                hasOrient,
+                ev.OrientX,
+                ev.OrientY,
+                ev.OrientZ,
+                ev.OrientW,
+                identityRot,
+                out EventTransformState next,
+                out bool nonFinite,
+                out bool outOfReach))
         {
-            ++NonFiniteFx;
-            return;
-        }
-        if (guestPos.Length() >= MaxFxReach)
-        {
-            ++OutOfReachFx;
+            if (nonFinite) ++NonFiniteFx;
+            else if (outOfReach) ++OutOfReachFx;
             return;
         }
 
-        bool identityRot = (ev.Flags & HostBridge.FxEventFlags.IdentityRot) != 0 ||
-            (ev.Flags & HostBridge.FxEventFlags.HasOrient) == 0;
-        Transform3D tf = ToGodotFromQuaternion(guestPos, ev.OrientX, ev.OrientY, ev.OrientZ, ev.OrientW, !identityRot);
-        tracked.HasRoot = true;
-        tracked.StatedGuestPos = guestPos;
-        tracked.LastRootTransform = tf;
-        tracked.LastRootIdentity = identityRot;
-        tracked.DirtyPlacement = true;
+        tracked.HasRoot = next.HasRoot;
+        tracked.HasPendingOrient = next.HasPendingOrient;
+        tracked.StatedGuestPos = next.StatedGuestPos;
+        tracked.LastRootTransform = next.LastRootTransform;
+        tracked.LastRootIdentity = next.LastRootIdentity;
+        if (next.HasRoot)
+        {
+            tracked.DirtyPlacement = true;
+        }
     }
 
     private void ApplyEventSpline(TrackedEffect tracked, in HostBridge.FxEvent ev, int pointCount)
@@ -1028,11 +1169,7 @@ public partial class GameFx : Node3D
             {
                 hasBone = ResolveBoneRoot(
                     entities,
-                    tracked.Handle,
-                    tracked.Owner,
-                    tracked.Attached,
-                    tracked.LastRootTransform,
-                    tracked.LastRootIdentity,
+                    tracked,
                     out bonePlacement);
             }
 
@@ -1091,22 +1228,53 @@ public partial class GameFx : Node3D
 
     private bool ResolveBoneRoot(
         GameEntities entities,
-        uint rootKey,
-        uint owner,
-        uint attached,
-        Transform3D statedFxRoot,
-        bool unrotated,
+        TrackedEffect tracked,
         out (Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated) bonePlacement)
     {
-        Transform3D statedEntityRoot = Engine_FxSystem.FxToEntityMeshTransform(statedFxRoot);
-        if (entities.TryPlaceAttachedEffect(owner, attached, statedEntityRoot, out Transform3D placedEntityRoot))
+        Transform3D statedEntityRoot = Engine_FxSystem.FxToEntityMeshTransform(tracked.LastRootTransform);
+
+        // 1. Bone/dummy-attached effects (e.g. Hero Halo on Character.Focal.Mouth): resolved directly on
+        // the host skeleton via Engine_EntityAttachments, requiring zero per-tick guest transforms.
+        if (tracked.Owner != 0u &&
+            entities.TryPlaceAttachedEntity(tracked.Owner, statedEntityRoot, out Transform3D attachedBoneRoot))
         {
-            bonePlacement = (statedEntityRoot, placedEntityRoot, unrotated);
-            _boneRoots[rootKey] = bonePlacement;
+            tracked.HasAttachedLocalOffset = false;
+            tracked.AttachedLocalOffsetTarget = 0u;
+            bonePlacement = (statedEntityRoot, attachedBoneRoot, tracked.LastRootIdentity);
+            _boneRoots[tracked.Handle] = bonePlacement;
             return true;
         }
 
-        _boneRoots.Remove(rootKey);
+        // 2. Non-bone attached effects: latch initialTargetStated^-1 * initialEffectStated ONCE on
+        // the host, then compose targetDrawn * latchedLocal each display frame with zero guest polling.
+        if (tracked.Attached != 0u &&
+            entities.TryGetStatedAndDrawnTransform(tracked.Attached, out Transform3D targetStated, out Transform3D targetDrawn))
+        {
+            if (!tracked.HasAttachedLocalOffset || tracked.AttachedLocalOffsetTarget != tracked.Attached)
+            {
+                if (TryLatchAttachedLocalOffset(in targetStated, in statedEntityRoot, out Transform3D localOffset))
+                {
+                    tracked.AttachedLocalOffset = localOffset;
+                    tracked.AttachedLocalOffsetTarget = tracked.Attached;
+                    tracked.HasAttachedLocalOffset = true;
+                }
+            }
+
+            if (tracked.HasAttachedLocalOffset)
+            {
+                Transform3D latchedPlaced = ComputeLatchedAttachedTransform(in targetDrawn, in tracked.AttachedLocalOffset);
+                bonePlacement = (statedEntityRoot, latchedPlaced, tracked.LastRootIdentity);
+                _boneRoots[tracked.Handle] = bonePlacement;
+                return true;
+            }
+
+            Transform3D fallbackPlaced = GameEntities.MapAttachedTargetTransform(targetStated, targetDrawn, statedEntityRoot);
+            bonePlacement = (statedEntityRoot, fallbackPlaced, tracked.LastRootIdentity);
+            _boneRoots[tracked.Handle] = bonePlacement;
+            return true;
+        }
+
+        _boneRoots.Remove(tracked.Handle);
         bonePlacement = default;
         return false;
     }

@@ -995,10 +995,11 @@ public static partial class Engine_LevelShadowMaps
 				Array.Fill(fill, MaxHalfDepthBits);
 				byte[] bytes = new byte[32];
 				MemoryMarshal.AsBytes(fill.AsSpan()).CopyTo(bytes);
-				using var img = Image.CreateFromData(4, 4, false, Image.Format.Rh, bytes);
+				var img = Image.CreateFromData(4, 4, false, Image.Format.Rh, bytes);
 				var array = new Texture2DArray();
 				var images = new Godot.Collections.Array<Image> { img };
-				array.CreateFromImages(images);
+				Refii.Textures.Engine_TextureUpload.CreateLayered(array, images);
+				Refii.Textures.Engine_TextureUpload.RetireTransientImage(img);
 				images.Clear();
 				_fallbackTextureArray = array;
 			}

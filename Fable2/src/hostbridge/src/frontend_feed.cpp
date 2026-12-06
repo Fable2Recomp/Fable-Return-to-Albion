@@ -17,7 +17,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostFrontEndPresentation(void) {
 
     const auto plausible = [](uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; };
     const uint32_t gui = GuestWordAt(base, refii::guest::Address(0x83496B08u));
-    if (!plausible(gui)) {
+    if (!plausible(gui) || GuestWordAt(base, gui) != refii::guest::Address(0x820A924Cu)) {
         return 0u;
     }
 
@@ -482,7 +482,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSaveCards(uint32_t* out_cursor, uint3
 
     const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
     const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
+        return address >= 0x10000u && address < 0xC0000000u && (address & 3u) == 0u;
     };
 
     const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
@@ -563,7 +563,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSaveCardNames(char* text, uint32_t ca
 
     const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
     const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
+        return address >= 0x10000u && address < 0xC0000000u && (address & 3u) == 0u;
     };
 
     const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
@@ -710,6 +710,9 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetFrontEnd(uint32_t* out) {
 
     out[0] = gui;
     out[9] = read32(gui);  // the GUI object's vtable — which of the two kinds this is
+    if (out[9] != refii::guest::Address(0x820A924Cu)) {
+        return 1;
+    }
 
     const uint32_t startup = read32(gui + 180u);
     const uint32_t menu = read32(gui + 184u);

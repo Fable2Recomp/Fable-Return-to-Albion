@@ -93,6 +93,15 @@ public sealed class Engine_EntityAttachments
 		public bool DummyResolved;
 
 		/// <summary>
+		/// Parent skeleton and part-path array used the last time <see cref="ResolveDummy"/> ran on
+		/// this record. If the parent rig finishes building later (or swaps outfit parts), the host
+		/// re-resolves <see cref="Bone"/> instead of pinning a stale <c>-1</c>.
+		/// </summary>
+		public Engine_EntitySkeleton? ResolvedRig;
+
+		public string[]? ResolvedParts;
+
+		/// <summary>
 		/// True when <see cref="ResolveDummy"/> actually resolved <see cref="Dummy"/> on a parent
 		/// <c>.gmd</c> sidecar, static <c>.mdl</c> bone table, or character focal bone. When false
 		/// for a non-empty <see cref="Dummy"/>, <see cref="TryPlace"/> declines so the guest's own
@@ -135,6 +144,27 @@ public sealed class Engine_EntityAttachments
 	/// <summary>Returns true when a grip query should still be issued for a record with the given state.</summary>
 	public static bool ShouldQueryGrip(bool haveGrip, int gripAttempts) =>
 		!haveGrip && gripAttempts < MaxGripAttempts;
+
+	/// <summary>When true, re-polls settled non-grip attachments against guest poses every 30 guest frames for diagnostics.</summary>
+	public static bool EnableSettledAttachmentPoll { get; set; }
+
+	/// <summary>When true, compares stated attachment composition against guest bone poses once per dummy name for diagnostics.</summary>
+	public static bool EnableAttachmentCompareDiagnostics { get; set; }
+
+	/// <summary>
+	/// Returns <see langword="true"/> when <see cref="ResolveDummy"/> should run again because it has
+	/// not resolved yet, the parent <see cref="Engine_EntitySkeleton"/> instance changed (e.g. finished
+	/// building after initial spawn), or the parent's part array changed (outfit swap).
+	/// </summary>
+	public static bool ShouldResolveDummy(
+		bool dummyResolved,
+		Engine_EntitySkeleton? resolvedRig,
+		string[]? resolvedParts,
+		Engine_EntitySkeleton? currentRig,
+		string[]? currentParts) =>
+		!dummyResolved ||
+		!System.Object.ReferenceEquals(resolvedRig, currentRig) ||
+		!System.Object.ReferenceEquals(resolvedParts, currentParts);
 
 	/// <summary>Attachments placed from the host's bones this frame.</summary>
 	public static int Placed;
@@ -433,7 +463,7 @@ public sealed class Engine_EntityAttachments
 				}
 			}
 
-			if (!use.DummyResolved)
+			if (ShouldResolveDummy(use.DummyResolved, use.ResolvedRig, use.ResolvedParts, parentRig, parentParts))
 			{
 				ResolveDummy(use, parentRig, parentParts);
 			}
@@ -483,7 +513,8 @@ public sealed class Engine_EntityAttachments
 				? parentRig.Node.GetBoneGlobalPose(use.Bone) * use.Mount
 				: use.Mount;
 			placed = parentPlacement * mount * use.Grip;
-			if (parentRig is not null && use == record && !record.Compared && ++record.Placements >= 10)
+			if (EnableAttachmentCompareDiagnostics && parentRig is not null && use == record &&
+			    !record.Compared && ++record.Placements >= 10)
 			{
 				Compare(record, childStated, parentStated, parentRig, parentParts, mount);
 			}
@@ -522,6 +553,7 @@ public sealed class Engine_EntityAttachments
 			record.LastReCheckGuestFrame = 0u;
 		}
 		else if (record.Bone >= 0 &&
+			(EnableSettledAttachmentPoll || record.SolvedGuestFrames < 4 || record.Disagreements > 0) &&
 			ShouldReCheckSettledBone(
 				Refii.Core.Engine_GuestFrame.Frame,
 				Refii.Core.Engine_GuestFrame.Changed,
@@ -843,8 +875,12 @@ public sealed class Engine_EntityAttachments
 	private static void ResolveDummy(Record record, Engine_EntitySkeleton? rig, string[] parentParts)
 	{
 		record.DummyResolved = true;
+		record.ResolvedRig = rig;
+		record.ResolvedParts = parentParts;
 		record.DummyFound = false;
 		record.FocalFallback = false;
+		record.Solved = false;
+		record.Attempts = 0;
 		record.Bone = -1;
 		record.Mount = Transform3D.Identity;
 		foreach (string part in parentParts)

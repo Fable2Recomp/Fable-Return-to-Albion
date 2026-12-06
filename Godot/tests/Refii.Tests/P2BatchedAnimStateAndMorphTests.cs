@@ -113,4 +113,28 @@ public sealed class P2BatchedAnimStateAndMorphTests
         AssertThat(keepInViewCvar.OwnerTitle).IsEqual("Fable2");
         AssertThat(keepInViewCvar.ApplyTiming).IsEqual(SettingApplyTiming.Live);
     }
+
+    [TestCase]
+    public void AnimBatch_PoseDeltaAnimatorsStayIndexAlignedWithRequestsAcrossPropsAndCharacters()
+    {
+        string animBatchSrc = RepoSourceHelper.ReadGodotFile("src/game/GameEntities.AnimBatch.cs");
+        int ifBlockStart = animBatchSrc.IndexOf("if (wantSparseScales || withinFacialDist)", StringComparison.Ordinal);
+        AssertThat(ifBlockStart).IsGreaterEqual(0);
+        int reqAdd = animBatchSrc.IndexOf("_poseDeltaRequests.Add(", ifBlockStart, StringComparison.Ordinal);
+        int animAdd = animBatchSrc.IndexOf("_poseDeltaAnimators.Add(", ifBlockStart, StringComparison.Ordinal);
+        int faceAdd = animBatchSrc.IndexOf("_poseDeltaWithinFaceDist.Add(", ifBlockStart, StringComparison.Ordinal);
+        int loopClose = animBatchSrc.IndexOf("if (anyLeavesTrunc)", ifBlockStart, StringComparison.Ordinal);
+
+        AssertThat(reqAdd).IsGreater(ifBlockStart);
+        AssertThat(animAdd).IsGreater(reqAdd);
+        AssertThat(faceAdd).IsGreater(animAdd);
+        AssertThat(faceAdd).IsLess(loopClose);
+
+        // Verify the enclosing `}` of `if (wantSparseScales || withinFacialDist)` comes AFTER both
+        // _poseDeltaAnimators.Add and _poseDeltaWithinFaceDist.Add (skipping the object initializer `{ ... }`).
+        int reqStmtEnd = animBatchSrc.IndexOf(");", reqAdd, StringComparison.Ordinal);
+        AssertThat(reqStmtEnd).IsGreater(reqAdd);
+        int closeBetweenReqAndAnim = animBatchSrc.IndexOf('}', reqStmtEnd, animAdd - reqStmtEnd);
+        AssertThat(closeBetweenReqAndAnim).IsEqual(-1);
+    }
 }

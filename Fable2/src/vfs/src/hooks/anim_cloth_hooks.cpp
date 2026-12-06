@@ -69,21 +69,17 @@ bool ShouldFoldPoseInModern(const uint8_t* base, uint32_t comp6) {
   if ((LoadGuestU8(base, entity + kEntityFlagsOffset) & kRagdollFlagMask) != 0u) {
     return true;
   }
-  const uint32_t mask_low = LoadGuestU32(base, entity + kEntityMaskLowOffset);
   const uint32_t mask_mid = LoadGuestU32(base, entity + kEntityMaskMidOffset);
-  constexpr uint32_t kComp28WeaponBit = 1u << 28u;
   constexpr uint32_t kComp33PlayerSettingsBit = 1u << (33u - 32u);
-  if ((mask_low & kComp28WeaponBit) != 0u ||
-      (mask_mid & kComp33PlayerSettingsBit) != 0u) {
+  // Host-ownership contract: do NOT fold armed idle/patrolling guards merely for carrying a
+  // sheathed weapon (kComp28WeaponBit) or carrying a target highlight. Only players, ragdolls,
+  // and active IK/combat comp3 flags fold in guest space.
+  if ((mask_mid & kComp33PlayerSettingsBit) != 0u) {
     return true;
   }
   const uint32_t comp3 = FindEntityComponent(base, entity, 3u);
   if (comp3 != 0u) {
     if (LoadGuestU8(base, comp3 + 132u) != 0u || LoadGuestU8(base, comp3 + 202u) != 0u) {
-      return true;
-    }
-    const uint32_t highlight = LoadGuestU32(base, comp3 + 0x60u);
-    if (highlight != 0u && highlight != 0x000000FFu) {
       return true;
     }
   }

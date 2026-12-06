@@ -1303,11 +1303,27 @@ public static partial class HostBridge
 	[System.ThreadStatic]
 	private static float[]? _heroVitalValues;
 
+	private static uint _cachedHeroVitalsGuestFrame;
+	private static HeroVitals _cachedHeroVitals;
+
+	/// <summary>
+	/// Returns the hero's stated vitals, cached per <see cref="Engine_GuestFrame.Frame"/> so multiple
+	/// HUD pieces (<c>Engine_HudModPieces</c>, <c>Engine_HudView</c>, <c>GameUi</c>) share a single
+	/// native call and avoid duplicate per-frame array allocations.
+	/// </summary>
 	public static HeroVitals GetHeroVitals()
 	{
 		if (TryGetAbiVersion() is null || !IsGuestUp)
 		{
+			_cachedHeroVitalsGuestFrame = 0u;
+			_cachedHeroVitals = default;
 			return default;
+		}
+
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (guestFrame != 0u && guestFrame == _cachedHeroVitalsGuestFrame)
+		{
+			return _cachedHeroVitals;
 		}
 
 		// Per-thread scratch, not fresh: the HUD asks every frame, and the record built below
@@ -1327,6 +1343,8 @@ public static partial class HostBridge
 
 		if (hero == 0)
 		{
+			_cachedHeroVitalsGuestFrame = guestFrame;
+			_cachedHeroVitals = default;
 			return default;
 		}
 
@@ -1344,7 +1362,7 @@ public static partial class HostBridge
 			earned[pool] = values[16 + pool];
 		}
 
-		return new HeroVitals(
+		HeroVitals snapshot = new HeroVitals(
 			hero, (int)words[0],
 			values[0], values[1], values[2],
 			(words[2] & 1u) != 0u, (words[2] & 2u) != 0u,
@@ -1352,6 +1370,9 @@ public static partial class HostBridge
 			values[5], values[6], values[7], values[8],
 			values[9], values[10], values[11],
 			available, earned, abilities);
+		_cachedHeroVitalsGuestFrame = guestFrame;
+		_cachedHeroVitals = snapshot;
+		return snapshot;
 	}
 
 	[DllImport(Library)]

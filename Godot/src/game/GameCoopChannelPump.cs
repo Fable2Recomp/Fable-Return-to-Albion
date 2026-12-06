@@ -19,6 +19,12 @@ public partial class GameCoopChannelPump : Godot.Node
 		uint owner = HostBridge.PlayerOwned();
 		bool online = owner is 1u or 2u;
 		bool client = owner == 2u;
+		if (!online)
+		{
+			// Solo offline play has no co-op peer transport or outgoing channel to poll.
+			return;
+		}
+
 		if (HostBridge.IsInGame)
 		{
 			_weather.Drive(delta, online, client,
@@ -34,18 +40,13 @@ public partial class GameCoopChannelPump : Godot.Node
 
 		while (HostBridge.CoopReceive() is { } message)
 		{
-			if (online && !Engine_CoopWeather.Take(message, client))
+			if (!Engine_CoopWeather.Take(message, client))
 			{
 				HostBridge.PlayerStateReceive(message);
 			}
 		}
 
 		string[] lines = HostBridge.PlayerStateOutgoing();
-		if (!online)
-		{
-			return;
-		}
-
 		foreach (string line in lines)
 		{
 			HostBridge.CoopSend(line);

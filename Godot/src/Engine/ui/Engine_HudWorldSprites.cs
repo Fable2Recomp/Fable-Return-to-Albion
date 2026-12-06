@@ -77,9 +77,10 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	{
 		if (_white is null)
 		{
-			using Image image = Image.CreateEmpty(4, 4, false, Image.Format.Rgba8);
+			Image image = Image.CreateEmpty(4, 4, false, Image.Format.Rgba8);
 			image.Fill(Colors.White);
-			_white = ImageTexture.CreateFromImage(image);
+			_white = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
+			Refii.Textures.Engine_TextureUpload.RetireTransientImage(image);
 		}
 
 		return _white;

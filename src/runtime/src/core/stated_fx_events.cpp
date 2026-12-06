@@ -240,6 +240,9 @@ void refii_bridge_fx_ev_create(uint32_t handle, uint32_t name_hash, uint32_t own
         return;
       }
       const bool became_named = e.name_hash == 0u && name_hash != 0u;
+      const bool owner_or_attach_changed =
+          (owner_entity != 0u && e.owner_entity != owner_entity) ||
+          (attached_entity != 0u && e.attached_entity != attached_entity);
       if (name_hash != 0u) {
         e.name_hash = name_hash;
       }
@@ -266,6 +269,20 @@ void refii_bridge_fx_ev_create(uint32_t handle, uint32_t name_hash, uint32_t own
         std::memcpy(ev.color, e.color, sizeof(e.color));
         ev.scalar = e.scale;
         TryPushEvent(ev);
+      } else if (owner_or_attach_changed && e.name_hash != 0u) {
+        // Host-ownership contract: RegisterInstance often creates the named entry with
+        // owner=0/attached=0 before EmitEmitterAttach calls create(..., owner, attached) and
+        // attach(..., owner, attached). Emit REFII_FX_EVENT_ATTACH here so the host learns the
+        // attachment target while per-tick guest transforms stay suppressed below.
+        RefiiFxEvent attach_ev{};
+        attach_ev.uid = e.uid;
+        attach_ev.handle = handle;
+        attach_ev.kind = REFII_FX_EVENT_ATTACH;
+        attach_ev.name_hash = e.name_hash;
+        attach_ev.owner_entity = e.owner_entity;
+        attach_ev.attached_entity = e.attached_entity;
+        attach_ev.reserved = e.owner_record_hash;
+        TryPushEvent(attach_ev);
       }
       return;
     }

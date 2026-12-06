@@ -453,6 +453,15 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
             continue;
         }
 
+        const uint32_t initial_published = Word(base, holder);
+        // Zero-copy short-circuit: when guest folding is skipped or unchanged, holder still
+        // points to the previously hashed published block; exit before copying bones * 48 bytes.
+        if (!force_refresh && Plausible(initial_published) &&
+            cache.MatchesPoseDeltaBlockUnlocked(entity, initial_published, req_flags)) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusUnchanged;
+            continue;
+        }
+
         const uint32_t words = count * 12u;
         uint32_t published = 0u;
         bool coherent = false;
@@ -617,6 +626,12 @@ REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetEntityMorphState(uint32_t entity, uin
     const uint32_t first = Word(base, record + 0x10u);
     const uint32_t last = Word(base, record + 0x14u);
     const uint32_t skeleton = Word(base, mesh + 0xA8u);
+    auto& morph_cache = refii::hostcore::AnimBatchCache();
+    uint64_t cached_hash = 0ULL;
+    if (morph_cache.TryGetMorphHash(entity, gen, record, first, last, 0u, &cached_hash)) {
+        return cached_hash;
+    }
+
     uint64_t hash = refii::hostcore::kRefiiFnv1aOffsetBasis;
     hash = refii::hostcore::Fnv1aMixU32(hash, gen);
     hash = refii::hostcore::Fnv1aMixU32(hash, record);
@@ -632,7 +647,9 @@ REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetEntityMorphState(uint32_t entity, uin
             hash = refii::hostcore::Fnv1aMixWords(hash, scratch, bones * 8u);
         }
     }
-    return hash == 0ULL ? 1ULL : hash;
+    const uint64_t result = hash == 0ULL ? 1ULL : hash;
+    morph_cache.CommitMorphHash(entity, gen, record, first, last, 0u, result);
+    return result;
 }
 
 /// What the entity wears, component 18's vector (+0x10 begin, +0x14 end, 0x60-byte elements):

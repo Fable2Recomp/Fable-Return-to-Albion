@@ -253,8 +253,17 @@ public partial class GameAudio : Node
 	/// always print, giving every run a boot record, and after that it stays quiet unless
 	/// something is worth reading.
 	/// </summary>
+	internal static bool ShouldAdvanceHealthClock(bool isGuestUp) => isGuestUp;
+
 	private void ReportHealth()
 	{
+		if (!ShouldAdvanceHealthClock(HostBridge.IsGuestUp))
+		{
+			_lastStatsTimestamp = 0;
+			_statsTimer = 0.0;
+			return;
+		}
+
 		long now = System.Diagnostics.Stopwatch.GetTimestamp();
 		if (_lastStatsTimestamp == 0)
 		{

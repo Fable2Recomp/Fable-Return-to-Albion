@@ -200,7 +200,13 @@ public static class Engine_TextureUpload
                 prepared = image;
             }
 
+            if (prepared.IsEmpty())
+            {
+                return new ImageTexture();
+            }
+
             ImageTexture created = ImageTexture.CreateFromImage(prepared);
+            PinUploadedImage(prepared);
             Engine_TexturePrepare.RecordUpload(TextureUploadKind.Create2D, image, prepared);
             if (!Refii.Core.Engine_RdHealth.CheckTextureValid(
                     created.GetRid(), "Engine_TextureUpload.CreateTexture", verifyRdBacking: VerifyRdBackingOnCallerThread))
@@ -254,6 +260,7 @@ public static class Engine_TextureUpload
         if (CanUpdateInPlace(texture, prepared))
         {
             texture.Update(prepared);
+            PinUploadedImage(prepared);
             updatedInPlace = true;
         }
         else if (!allowD3D12Replace && IsD3D12Driver && texture.GetWidth() > 0 && texture.GetHeight() > 0)
@@ -263,6 +270,7 @@ public static class Engine_TextureUpload
         else
         {
             texture.SetImage(prepared);
+            PinUploadedImage(prepared);
             Layouts.AddOrUpdate(texture, new UploadLayout(
                 prepared.GetWidth(), prepared.GetHeight(), prepared.GetFormat(), prepared.HasMipmaps()));
         }
@@ -347,10 +355,36 @@ public static class Engine_TextureUpload
     }
 
     /// <summary>Frames a transient <see cref="Image"/> passed to <c>texture.Update</c> is held before disposal.</summary>
-    private const ulong TransientImageHoldFrames = 12;
+    private const ulong TransientImageHoldFrames = 64;
 
-    [ThreadStatic]
-    private static System.Collections.Generic.Queue<(Image Image, ulong After)>? _retiredTransientImages;
+    private static readonly object RetiredTransientImagesLock = new();
+    private static readonly System.Collections.Generic.Queue<(Image Image, ulong After)> RetiredTransientImages = new();
+    private static readonly System.Collections.Generic.Queue<(Image Image, ulong After)> PinnedUploadedImages = new();
+
+    /// <summary>
+    /// Keeps a strong managed reference to an uploaded <see cref="Image"/> alive for
+    /// <see cref="TransientImageHoldFrames"/> drawn frames without disposing it, preventing the
+    /// .NET finalizer from freeing fire-and-forget wrappers before Godot's separate render thread
+    /// executes <c>_texture_2d_update</c>.
+    /// </summary>
+    internal static void PinUploadedImage(Image? image)
+    {
+        if (image is null || Refii.Core.Engine_RdHealth.IsTestHost)
+        {
+            return;
+        }
+
+        ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
+        lock (RetiredTransientImagesLock)
+        {
+            while (PinnedUploadedImages.Count > 0 && PinnedUploadedImages.Peek().After <= now)
+            {
+                PinnedUploadedImages.Dequeue();
+            }
+
+            PinnedUploadedImages.Enqueue((image, now + TransientImageHoldFrames));
+        }
+    }
 
     /// <summary>
     /// Deterministically retires a transient <see cref="Image"/> wrapper twelve rendered frames after
@@ -365,15 +399,26 @@ public static class Engine_TextureUpload
             return;
         }
 
-        System.Collections.Generic.Queue<(Image Image, ulong After)> retired =
-            _retiredTransientImages ??= new System.Collections.Generic.Queue<(Image, ulong)>();
         ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
-        while (retired.Count > 0 && retired.Peek().After <= now)
+        System.Collections.Generic.List<Image>? matured = null;
+        lock (RetiredTransientImagesLock)
         {
-            retired.Dequeue().Image.Dispose();
+            while (RetiredTransientImages.Count > 0 && RetiredTransientImages.Peek().After <= now)
+            {
+                matured ??= new System.Collections.Generic.List<Image>();
+                matured.Add(RetiredTransientImages.Dequeue().Image);
+            }
+
+            RetiredTransientImages.Enqueue((image, now + TransientImageHoldFrames));
         }
 
-        retired.Enqueue((image, now + TransientImageHoldFrames));
+        if (matured is not null)
+        {
+            foreach (Image old in matured)
+            {
+                old.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -440,6 +485,11 @@ public static class Engine_TextureUpload
                 Error direct = texture.CreateFromImages(images);
                 if (direct == Error.Ok)
                 {
+                    for (int i = 0; i < images.Count; i++)
+                    {
+                        PinUploadedImage(images[i]);
+                    }
+
                     _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
                         texture.GetRid(), "Engine_TextureUpload.CreateLayered", verifyRdBacking: VerifyRdBackingOnCallerThread);
                     if (policy.Enabled)
@@ -459,11 +509,18 @@ public static class Engine_TextureUpload
                 out Godot.Collections.Array<Image> prepared,
                 out Godot.Collections.Array preparedStorage,
                 out System.Collections.Generic.List<Image> ownedCopies);
+            bool uploaded = false;
             try
             {
                 Error created = texture.CreateFromImages(prepared);
-                if (created == Error.Ok)
+                uploaded = created == Error.Ok;
+                if (uploaded)
                 {
+                    for (int i = 0; i < prepared.Count; i++)
+                    {
+                        PinUploadedImage(prepared[i]);
+                    }
+
                     _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
                         texture.GetRid(), "Engine_TextureUpload.CreateLayered", verifyRdBacking: VerifyRdBackingOnCallerThread);
                     for (int i = 0; i < images.Count; i++)
@@ -479,7 +536,14 @@ public static class Engine_TextureUpload
             {
                 foreach (Image copy in ownedCopies)
                 {
-                    copy.Dispose();
+                    if (uploaded)
+                    {
+                        RetireTransientImage(copy);
+                    }
+                    else
+                    {
+                        copy.Dispose();
+                    }
                 }
 
                 preparedStorage.Dispose();

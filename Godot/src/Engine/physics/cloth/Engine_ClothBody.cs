@@ -382,9 +382,13 @@ public partial class Engine_ClothBody : MeshInstance3D
     /// <summary>Whether the parent's mesh is one this body was bound to.</summary>
     public bool Bound(Mesh? mesh) => _source is not null && ReferenceEquals(_source, mesh);
 
-    /// <summary>The body under <paramref name="node"/>, or null.</summary>
+    private static readonly Dictionary<Node, Engine_ClothBody> ByParent = new();
+
+    /// <summary>The body under <paramref name="node"/>, or null (zero-alloc cached parent lookup).</summary>
     public static Engine_ClothBody? Of(Node node) =>
-        node.GetNodeOrNull<Engine_ClothBody>(NodeName);
+        ByParent.TryGetValue(node, out Engine_ClothBody? body) && GodotObject.IsInstanceValid(body)
+            ? body
+            : null;
 
     /// <summary>
     /// Gives <paramref name="node"/> a cloth body for <paramref name="mesh"/> when any of the
@@ -470,6 +474,7 @@ public partial class Engine_ClothBody : MeshInstance3D
 
         body.Bind(source, pieces, patch);
         node.AddChild(body);
+        ByParent[node] = body;
         body.Owner = node.Owner ?? node;
         if (!rigged)
         {
@@ -493,6 +498,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(node, UInt128.Zero);
+        ByParent.Remove(node);
         body.Collect();
         node.RemoveChild(body);
         body.QueueFree();
@@ -636,6 +642,12 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     public override void _ExitTree()
     {
+        if (GetParent() is { } parent &&
+            ByParent.TryGetValue(parent, out Engine_ClothBody? current) &&
+            ReferenceEquals(current, this))
+        {
+            ByParent.Remove(parent);
+        }
         Collect();
         if (_clothVisibilitySlot >= 0)
         {

@@ -61,6 +61,25 @@ public partial class GameWorld
 			return;
 		}
 
+		if (!Refii.Core.Engine_GuestFrame.Changed && !_cameraLine.Empty && !_hostAimCamera.Active && !_cameraDirty)
+		{
+			// Host-ownership contract: guest camera only updates on guest simulation steps. Between
+			// steps, advance the host camera timeline and apply local mouse-look at display Hz.
+			if (Refii.Ui.Engine_UiInputMode.KeyboardMouse &&
+				HostBridge.GetMouseLook() is { } lookMid)
+			{
+				_mouseLook.ObservePosted(lookMid.Posted, lookMid.PostedPitch);
+			}
+
+			_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
+				Refii.Entities.Engine_DrawnFrame.DrawTick);
+			Transform3D drawnMid = DrawMouseLook(_lineDrawn);
+			ApplyCameraToGodot(drawnMid, _cameraLine.DrawnScalar);
+			SampleCameraTrace(drawnMid.Origin, CameraCarried, Refii.Core.Engine_TickClock.GuestGameTick);
+			_split.Follow(_camera);
+			return;
+		}
+
 		if (!HostBridge.GetCameraAndMouseLook(
 				out var pair, out var single, out HostBridge.MouseLookState? lookAfter, out bool torn))
 		{

@@ -40,15 +40,23 @@ public partial class Engine_HiddenPartModifier : SkeletonModifier3D
 
 	private static ulong _mapFrame = ulong.MaxValue;
 	private static readonly Dictionary<uint, uint> HandleByAddress = new();
+	private static readonly Dictionary<Skeleton3D, Engine_HiddenPartModifier> BySkeleton = new();
+	private static NodePath? _nodeNamePath;
+	private static NodePath NodeNamePath => _nodeNamePath ??= new NodePath(NodeName);
 
 	/// <summary>The skeleton's modifier, made when it has none, kept its last child.</summary>
 	public static Engine_HiddenPartModifier Ensure(Skeleton3D skeleton)
 	{
-		var modifier = skeleton.GetNodeOrNull<Engine_HiddenPartModifier>(NodeName);
-		if (modifier is null)
+		if (!BySkeleton.TryGetValue(skeleton, out Engine_HiddenPartModifier? modifier) ||
+			!GodotObject.IsInstanceValid(modifier))
 		{
-			modifier = new Engine_HiddenPartModifier { Name = NodeName };
-			skeleton.AddChild(modifier);
+			modifier = skeleton.GetNodeOrNull<Engine_HiddenPartModifier>(NodeNamePath);
+			if (modifier is null)
+			{
+				modifier = new Engine_HiddenPartModifier { Name = NodeName };
+				skeleton.AddChild(modifier);
+			}
+			BySkeleton[skeleton] = modifier;
 		}
 
 		if (modifier.GetIndex() != skeleton.GetChildCount() - 1)
@@ -68,7 +76,8 @@ public partial class Engine_HiddenPartModifier : SkeletonModifier3D
 	{
 		uint handle = HandleOf(address);
 		Engine_HiddenPartModifier? modifier = handle == 0
-			? skeleton.GetNodeOrNull<Engine_HiddenPartModifier>(NodeName)
+			? (BySkeleton.TryGetValue(skeleton, out Engine_HiddenPartModifier? cached) &&
+			   GodotObject.IsInstanceValid(cached) ? cached : null)
 			: Ensure(skeleton);
 		if (modifier is not null && modifier._handle != handle)
 		{
@@ -90,7 +99,9 @@ public partial class Engine_HiddenPartModifier : SkeletonModifier3D
 
 	/// <summary>True when <paramref name="skeleton"/> currently hides any mod or first-person head bones.</summary>
 	public static bool HasActiveHiddenParts(Skeleton3D skeleton) =>
-		skeleton.GetNodeOrNull<Engine_HiddenPartModifier>(NodeName) is { } modifier &&
+		BySkeleton.Count > 0 &&
+		BySkeleton.TryGetValue(skeleton, out Engine_HiddenPartModifier? modifier) &&
+		GodotObject.IsInstanceValid(modifier) &&
 		(modifier._handle != 0u || modifier._headPlayer != 0);
 
 	/// <summary>The handle of the entity at <paramref name="address"/> when a part of it is hidden, else 0; the map is built once a frame.</summary>
@@ -124,6 +135,12 @@ public partial class Engine_HiddenPartModifier : SkeletonModifier3D
 	public override void _ExitTree()
 	{
 		Refii.Core.Engine_Views.ViewsChanged -= OnViewsChanged;
+		if (GetParent() is Skeleton3D skeleton &&
+			BySkeleton.TryGetValue(skeleton, out Engine_HiddenPartModifier? current) &&
+			ReferenceEquals(current, this))
+		{
+			BySkeleton.Remove(skeleton);
+		}
 		DropTwins();
 	}
 

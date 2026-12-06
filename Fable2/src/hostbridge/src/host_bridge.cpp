@@ -14,16 +14,19 @@ using namespace refii::fable2::bridge;
 namespace refii::fable2::bridge {
 
 std::string ReadGuestString(const uint8_t* base, uint32_t handle, std::size_t cap) {
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xE0000000u; };
-    if (base == nullptr || !plausible(handle)) {
+    // Reject non-virtual ranges and unaligned handle/inner slots (e.g. freed ASCII text like "ALL]")
+    // before issuing a guarded guest read. Character buffers themselves may be byte-aligned.
+    const auto plausible_ptr = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u && (a & 3u) == 0u; };
+    const auto plausible_chars = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
+    if (base == nullptr || !plausible_ptr(handle)) {
         return std::string();
     }
     const uint32_t inner = GuestWordAt(base, handle);
-    if (inner == 0 || !plausible(inner)) {
+    if (inner == 0 || !plausible_ptr(inner)) {
         return std::string();
     }
     const uint32_t characters = GuestWordAt(base, inner);
-    if (!plausible(characters)) {
+    if (!plausible_chars(characters)) {
         return std::string();
     }
     // A 64-byte block at a time, never across one: a read reaches no page the characters up to the
@@ -67,16 +70,17 @@ std::string ReadGuestString(const uint8_t* base, uint32_t handle, std::size_t ca
 /// UTF-16 BE out as UTF-8, basic plane only: a surrogate pair cannot appear in these strings,
 /// and emitting a lone surrogate is worse than stopping at it.
 std::string ReadGuestWideString(const uint8_t* base, uint32_t handle, uint32_t cap) {
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xE0000000u; };
-    if (base == nullptr || !plausible(handle)) {
+    const auto plausible_ptr = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u && (a & 3u) == 0u; };
+    const auto plausible_chars = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
+    if (base == nullptr || !plausible_ptr(handle)) {
         return std::string();
     }
     const uint32_t block = GuestWordAt(base, handle);
-    if (!plausible(block)) {
+    if (!plausible_ptr(block)) {
         return std::string();  // the guest's own empty string
     }
     const uint32_t characters = GuestWordAt(base, block);
-    if (!plausible(characters)) {
+    if (!plausible_chars(characters)) {
         return std::string();
     }
 

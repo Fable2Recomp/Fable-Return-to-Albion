@@ -26,6 +26,8 @@ public static class Fable3Reticles
 	private static readonly bool[,] Active = new bool[2, 2];
 	private static readonly float[] Values = new float[11];
 	private static readonly uint[] Words = new uint[2];
+	private static readonly uint[,] CachedGuestFrames = new uint[2, 2];
+	private static readonly (Engine_HudReticule.Aim? Aim, float GuestHeight)[,] CachedReads = new (Engine_HudReticule.Aim?, float)[2, 2];
 
 	public static void Register(Engine_UiGuiNatives router) =>
 		router.Register("@Reticule", call =>
@@ -51,6 +53,14 @@ public static class Fable3Reticles
 			return null;
 		}
 
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (guestFrame != 0u && CachedGuestFrames[player, slot] == guestFrame)
+		{
+			(Engine_HudReticule.Aim? cachedAim, float cachedHeight) = CachedReads[player, slot];
+			guestHeight = cachedHeight;
+			return cachedAim;
+		}
+
 		uint up;
 		try
 		{
@@ -64,17 +74,22 @@ public static class Fable3Reticles
 
 		if (up == 0u)
 		{
+			CachedGuestFrames[player, slot] = guestFrame;
+			CachedReads[player, slot] = (null, 720f);
 			return null;
 		}
 
 		guestHeight = Values[10] > 0f ? Values[10] : 720f;
 		var colour = new Color(Values[3], Values[4], Values[5], Values[6]);
 		int counter = unchecked((int)Words[1]);
-		return slot == 1
+		Engine_HudReticule.Aim result = slot == 1
 			? new Engine_HudReticule.Aim(
 				new Vector3(Values[7], Values[8], Values[9]), Values[2], colour, Words[0], counter,
 				Screen: null, Object: Objects[player, slot], Tick: Refii.Core.Engine_TickClock.GuestGameTick,
 				StepComplete: Refii.Core.Engine_GuestFrame.Changed)
 			: new Engine_HudReticule.Aim(Vector3.Zero, Values[2], colour, Words[0], counter, new Vector2(Values[0], Values[1]));
+		CachedGuestFrames[player, slot] = guestFrame;
+		CachedReads[player, slot] = (result, guestHeight);
+		return result;
 	}
 }

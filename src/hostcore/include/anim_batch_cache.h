@@ -159,6 +159,7 @@ public:
     bool IsPoseDeltaUnchanged(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags) const;
     void CommitPoseDelta(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags);
     bool IsPoseDeltaUnchangedUnlocked(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags) const;
+    bool MatchesPoseDeltaBlockUnlocked(uint32_t entity, uint32_t block_ptr, uint32_t request_flags) const;
     void CommitPoseDeltaUnlocked(uint32_t entity, uint32_t block_ptr, uint64_t hash, uint32_t request_flags);
 
     bool TryGetMorphHash(uint32_t entity, uint32_t gen, uint32_t record, uint32_t entries, uint32_t entries_end,
@@ -168,6 +169,7 @@ public:
 
     void RegisterFacialBones(uint64_t skeleton_key, const RefiiFacialBonePair* pairs, uint32_t count);
     uint32_t GetFacialBones(uint64_t skeleton_key, RefiiFacialBonePair* out_pairs, uint32_t max_pairs) const;
+    uint32_t GetFacialBonesUnlocked(uint64_t skeleton_key, RefiiFacialBonePair* out_pairs, uint32_t max_pairs) const;
 
 private:
     static constexpr uint32_t kMaxFacialBones = 64u;

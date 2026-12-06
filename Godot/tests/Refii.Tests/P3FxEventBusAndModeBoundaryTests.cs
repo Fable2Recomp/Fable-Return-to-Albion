@@ -106,4 +106,94 @@ public sealed class P3FxEventBusAndModeBoundaryTests
                 .OverrideFailureMessage($"host_exports.cpp missing unified export {exportSym}").IsTrue();
         }
     }
+
+    [TestCase]
+    public void HostOwnedAttachedFx_LatchedLocalOffsetTracksMovingTargetWithFrozenGuestPos()
+    {
+        var initialTargetStated = new Transform3D(Basis.Identity, new Vector3(10f, 1f, 20f));
+        var initialEffectStated = new Transform3D(Basis.Identity, new Vector3(10f, 3.25f, 20f));
+        AssertThat(Refii.Game.GameFx.TryLatchAttachedLocalOffset(
+            in initialTargetStated, in initialEffectStated, out Transform3D localOffset)).IsTrue();
+        AssertThat(localOffset.Origin).IsEqual(new Vector3(0f, 2.25f, 0f));
+
+        // Simulate target moving across the world while guest per-tick FX transforms stay suppressed/frozen.
+        var movedTargetDrawn = new Transform3D(Basis.Identity, new Vector3(52f, 4f, -15f));
+        Transform3D placed = Refii.Game.GameFx.ComputeLatchedAttachedTransform(in movedTargetDrawn, in localOffset);
+        AssertThat(placed.Origin).IsEqual(new Vector3(52f, 6.25f, -15f));
+    }
+
+    [TestCase]
+    public void GameFxMergeEventTransform_PreservesPositionAndRotationAcrossSplitEvents()
+    {
+        var s0 = new Refii.Game.GameFx.EventTransformState(
+            HasRoot: false,
+            HasPendingOrient: false,
+            StatedGuestPos: Vector3.Zero,
+            LastRootTransform: Transform3D.Identity,
+            LastRootIdentity: true);
+
+        // Position-only event sets origin and marks HasRoot.
+        bool ok1 = Refii.Game.GameFx.MergeEventTransform(
+            in s0,
+            hasPos: true,
+            guestPos: new Vector3(10f, 20f, 30f),
+            hasOrient: false,
+            orientX: 0f, orientY: 0f, orientZ: 0f, orientW: 1f,
+            identityRotFlag: false,
+            out Refii.Game.GameFx.EventTransformState s1,
+            out bool nonFinite1,
+            out bool outOfReach1);
+        AssertThat(ok1).IsTrue();
+        AssertThat(nonFinite1 || outOfReach1).IsFalse();
+        AssertThat(s1.HasRoot).IsTrue();
+        AssertThat(s1.StatedGuestPos).IsEqual(new Vector3(10f, 20f, 30f));
+
+        // Subsequent orient-only event (guest zero pos payload) must keep StatedGuestPos and Origin intact!
+        bool ok2 = Refii.Game.GameFx.MergeEventTransform(
+            in s1,
+            hasPos: false,
+            guestPos: Vector3.Zero,
+            hasOrient: true,
+            orientX: 0f, orientY: 0f, orientZ: 0.70710677f, orientW: 0.70710677f,
+            identityRotFlag: false,
+            out Refii.Game.GameFx.EventTransformState s2,
+            out bool nonFinite2,
+            out bool outOfReach2);
+        AssertThat(ok2).IsTrue();
+        AssertThat(nonFinite2 || outOfReach2).IsFalse();
+        AssertThat(s2.HasRoot).IsTrue();
+        AssertThat(s2.StatedGuestPos).IsEqual(new Vector3(10f, 20f, 30f));
+        AssertThat(s2.LastRootTransform.Origin).IsEqual(s1.LastRootTransform.Origin);
+        AssertThat(s2.LastRootIdentity).IsFalse();
+
+        // Subsequent pos-only event must preserve the rotated Basis from s2.
+        bool ok3 = Refii.Game.GameFx.MergeEventTransform(
+            in s2,
+            hasPos: true,
+            guestPos: new Vector3(11f, 20f, 30f),
+            hasOrient: false,
+            orientX: 0f, orientY: 0f, orientZ: 0f, orientW: 1f,
+            identityRotFlag: false,
+            out Refii.Game.GameFx.EventTransformState s3,
+            out _,
+            out _);
+        AssertThat(ok3).IsTrue();
+        AssertThat(s3.LastRootIdentity).IsFalse();
+        AssertThat(s3.LastRootTransform.Basis.IsEqualApprox(s2.LastRootTransform.Basis)).IsTrue();
+    }
+
+    [TestCase]
+    public void EntityAttachments_ReResolvesDummyWhenPartsChangeOrRigArrivesLate()
+    {
+        var initialParts = new[] { "hero_base.mdl" };
+        var swappedParts = new[] { "hero_halo_outfit.mdl" };
+
+        AssertThat(Refii.Entities.Engine_EntityAttachments.ShouldResolveDummy(
+            dummyResolved: false, resolvedRig: null, resolvedParts: null, currentRig: null, currentParts: initialParts)).IsTrue();
+        AssertThat(Refii.Entities.Engine_EntityAttachments.ShouldResolveDummy(
+            dummyResolved: true, resolvedRig: null, resolvedParts: initialParts, currentRig: null, currentParts: initialParts)).IsFalse();
+        AssertThat(Refii.Entities.Engine_EntityAttachments.ShouldResolveDummy(
+            dummyResolved: true, resolvedRig: null, resolvedParts: initialParts, currentRig: null, currentParts: swappedParts)).IsTrue();
+        AssertThat(Refii.Entities.Engine_EntityAttachments.EnableSettledAttachmentPoll).IsFalse();
+    }
 }

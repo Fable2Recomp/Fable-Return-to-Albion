@@ -509,6 +509,8 @@ public partial class GameWindow : Node
 
 	private bool _triedAdaptive;
 
+	private uint _frontEndCheckGuestFrame;
+
 	public override void _Process(double delta)
 	{
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("gamewindow");
@@ -551,6 +553,13 @@ public partial class GameWindow : Node
 		{
 			return;
 		}
+
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (guestFrame != 0u && guestFrame == _frontEndCheckGuestFrame)
+		{
+			return;
+		}
+		_frontEndCheckGuestFrame = guestFrame;
 
 		bool useStartup = PlatformHost?.UseStartupOverlay == true;
 		Engine_UiModel.FrontEndScreen screen = Engine_UiModel.FrontEndScreen.None;
@@ -793,9 +802,10 @@ public partial class GameWindow : Node
 			// GUI it counts players on is the one `dword_83496B08` names — which by then is the
 			// front end's, freshly constructed with no players. Registering one there is not a
 			// thing the guest ever does; `byte_83496A5E` is the guest's own statement that the
-			// in-game GUI exists.
-			if (pacer.WorldGate && HostBridge.IsInGame && pacer.GuiRegisteredPlayers == 0 &&
-				pacer.GuiUpdateEnabled != 0)
+			// in-game GUI exists. Also wait until level load has finished before registering.
+			if (ShouldRequestPlayerRegistration(
+				pacer.WorldGate, HostBridge.IsInGame, loading is not null, fence.BlocksLevelLoad,
+				pacer.GuiRegisteredPlayers, pacer.GuiUpdateEnabled))
 			{
 				GD.Print("[guest-pacer] the in-game GUI reports 0 registered players — asking the " +
 					"guest to register the first one (sub_82371860)");
@@ -808,6 +818,16 @@ public partial class GameWindow : Node
 		GD.Print($"[guest-init] gdbManager=0x{markers.GdbManager:X8} inGame={markers.InGame} " +
 			$"gameMode=0x{markers.GameMode:X8} frontEndMode=0x{markers.FrontEndMode:X8}");
 	}
+
+	internal static bool ShouldRequestPlayerRegistration(
+		bool worldGate,
+		bool isInGame,
+		bool hasLoadingScreen,
+		bool blocksLevelLoad,
+		uint registeredPlayers,
+		uint guiUpdateEnabled) =>
+		worldGate && isInGame && !hasLoadingScreen && !blocksLevelLoad &&
+		registeredPlayers == 0 && guiUpdateEnabled != 0;
 
 	private bool _wasInGame;
 	private bool _loadTraceSettled;

@@ -818,14 +818,33 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
       }
     }
 
+    PartitionState* partition_state = enable_partition ? &StepPartitionState() : nullptr;
     uint32_t model = 0u;
-    if (anim_mesh != 0u) {
-      model = memory.Word(anim_mesh + 0x18u);
+    bool is_mm = false, has_interior = false;
+    bool have_meta = false;
+    if (partition_state != nullptr && !refresh_appearance) {
+      const auto meta_it = partition_state->static_meta.find(entity);
+      if (meta_it != partition_state->static_meta.end()) {
+        model = meta_it->second.model_hash;
+        is_mm = meta_it->second.is_mm;
+        has_interior = meta_it->second.has_interior;
+        have_meta = true;
+      }
     }
-    if (model == 0u) {
-      const uint32_t static_mesh = components.Find(4u);
-      if (static_mesh != 0u) {
-        model = memory.Word(static_mesh + 0x18u);
+    if (!have_meta) {
+      if (anim_mesh != 0u) {
+        model = memory.Word(anim_mesh + 0x18u);
+      }
+      if (model == 0u) {
+        const uint32_t static_mesh = components.Find(4u);
+        if (static_mesh != 0u) {
+          model = memory.Word(static_mesh + 0x18u);
+        }
+      }
+      MultiMeshFlags(memory, components, &is_mm, &has_interior);
+      if (partition_state != nullptr) {
+        partition_state->static_meta[entity] =
+            refii::walk::EntityStaticMeta{model, is_mm, has_interior};
       }
     }
 
@@ -834,9 +853,6 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
           memory, entity, renderable, morph, eyes,
           refii::hostcore::kFable3AppearanceCaptureLayout);
     }
-
-    bool is_mm = false, has_interior = false;
-    MultiMeshFlags(memory, components, &is_mm, &has_interior);
 
     uint32_t caster_flags = look.Word(0x90u) & ~0x100u;
     if (look.Byte(0xE1u) != 0u) {
@@ -943,7 +959,11 @@ inline void PublishGuestStep(const Memory& memory, uint64_t sim_tick, uint32_t g
           SwapRemoveValue(p.static_entities, e);
         }
         p.appearance_captured.erase(e);
+        p.static_meta.erase(e);
         dirty.erase(e);
+      }
+      for (uint32_t de : dirty) {
+        p.static_meta.erase(de);
       }
 
       for (uint32_t e : adds) {

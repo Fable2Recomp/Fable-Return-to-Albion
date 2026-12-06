@@ -182,6 +182,12 @@ public partial class GameInput : Node
 	/// </remarks>
 	private static void DriveRumble(bool devices)
 	{
+		// When devices are active, guest motor commands only change once per guest simulation step.
+		if (devices && ControllerVibration && !Refii.Core.Engine_GuestFrame.Changed && Refii.Core.Engine_GuestFrame.Frame != 0u)
+		{
+			return;
+		}
+
 		for (int pad = 0; pad < MaxControllers; ++pad)
 		{
 			int joypad = _padDevice[pad];

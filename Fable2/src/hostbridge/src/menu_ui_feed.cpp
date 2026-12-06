@@ -845,7 +845,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPresentations(uint32_t* words, uint32
     auto read32 = [base](uint32_t address) -> uint32_t { return GuestWordAt(base, address); };
 
     auto plausible = [](uint32_t pointer) {
-        return pointer >= 0x10000u && pointer < 0xC0000000u;
+        return pointer >= 0x10000u && pointer < 0xC0000000u && (pointer & 3u) == 0u;
     };
 
     const uint32_t gui = GuestWordAt(base, refii::guest::Address(0x83496B08u));
@@ -1476,7 +1476,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetUiAttributes(uint32_t requested_prese
     auto read32 = [base](uint32_t address) -> uint32_t { return GuestWordAt(base, address); };
 
     auto plausible = [](uint32_t pointer) {
-        return pointer >= 0x10000u && pointer < 0xC0000000u;
+        return pointer >= 0x10000u && pointer < 0xC0000000u && (pointer & 3u) == 0u;
     };
 
     uint32_t presentation = requested_presentation;

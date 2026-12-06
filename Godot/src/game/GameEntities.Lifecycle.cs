@@ -370,6 +370,55 @@ public partial class GameEntities
     }
 
     /// <summary>
+    /// Releases any stale duplicate dynamic node on <paramref name="rec"/> when its static
+    /// <c>.save</c> record is still owned by <see cref="Refii.Entities.Engine_StaticWorldRegistry"/>,
+    /// without mutating <c>_entities</c> during iteration or promoting static ownership.
+    /// </summary>
+    private void RetireStaticOwnedDuplicateNode(DynamicEntityRecord rec)
+    {
+        if (rec.Node is { } node && GodotObject.IsInstanceValid(node))
+        {
+            Refii.Entities.Engine_EntityAppearance.Forget(node);
+            Refii.Lighting.Engine_ShadowReach.Release(node);
+            node.QueueFree();
+        }
+
+        rec.Node = null;
+        rec.NodeMesh = null;
+        rec.HasDrawn = false;
+        rec.Skeleton = null;
+
+        if (rec.MultiMesh is { } mm)
+        {
+            if (mm.InteriorNode is { } intNode && GodotObject.IsInstanceValid(intNode))
+            {
+                Refii.Lighting.Engine_ShadowReach.Release(intNode);
+                intNode.QueueFree();
+            }
+            mm.InteriorNode = null;
+            if (mm.InteriorOracleSlot >= 0)
+            {
+                Refii.Core.Engine_VisibilityOracle.Unregister(mm.InteriorOracleSlot);
+                mm.InteriorOracleSlot = -1;
+            }
+        }
+
+        if (rec.OracleSlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.Unregister(rec.OracleSlot);
+            rec.OracleSlot = -1;
+        }
+
+        DynamicEntityRecord.RemoveMover(_movers, rec);
+        DynamicEntityRecord.RemoveRigged(_rigged, rec);
+        DynamicEntityRecord.RemoveAnimating(_animating, rec);
+        DynamicEntityRecord.RemoveReblending(_reblending, rec);
+        DynamicEntityRecord.RemoveAttached(_attached, rec);
+        DynamicEntityRecord.RemoveDisarticulated(_disarticulatedList, rec);
+        DynamicEntityRecord.RemoveNonSkeletonVis(_nonSkeletonVisList, rec);
+    }
+
+    /// <summary>
     /// Frees the node at <paramref name="address"/> and forgets everything kept for the entity
     /// that held it: it left the walk, or the guest made another entity there.
     /// </summary>

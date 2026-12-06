@@ -81,9 +81,25 @@ static bool EntityPhysicsOwnsPose(const uint8_t* base, uint32_t entity) {
         return false;
     }
 
+    constexpr uint32_t kGuestImageBase = 0x82000000u;
+    constexpr uint32_t kGuestImageLimit = kGuestImageBase + 0x01600000u;
+
     const uint32_t navigator = GuestWordAt(base, entity + 0x7Cu);
-    const uint32_t proxy = plausible(navigator) ? GuestWordAt(base, navigator + 0x20u) : 0u;
-    if (!plausible(proxy)) {
+    if (!plausible(navigator) || (navigator & 3u) != 0u) {
+        return false;
+    }
+    const uint32_t nav_vt = GuestWordAt(base, navigator);
+    if (nav_vt < kGuestImageBase || nav_vt >= kGuestImageLimit || (nav_vt & 3u) != 0u) {
+        return false;
+    }
+    const uint32_t slot23 = GuestWordAt(base, nav_vt + (23u * 4u));
+    if (slot23 < kGuestImageBase || slot23 >= kGuestImageLimit || (slot23 & 3u) != 0u ||
+        GuestWordAt(base, slot23) != 0x80630020u ||
+        GuestWordAt(base, slot23 + 4u) != 0x4E800020u) {
+        return false;
+    }
+    const uint32_t proxy = GuestWordAt(base, navigator + 0x20u);
+    if (!plausible(proxy) || (proxy & 3u) != 0u) {
         return false;
     }
 
@@ -2010,6 +2026,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
             continue;
         }
 
+        // Zero-copy short-circuit: when guest folding is skipped (or idle), the published pose
+        // block pointer stays unchanged — reject before copying/byte-swapping bones * 48 bytes.
+        if (!force_refresh && from_block && published != 0u &&
+            cache.MatchesPoseDeltaBlockUnlocked(entity, published, req_flags)) {
+            hdr.status = refii::hostcore::kRefiiPoseDeltaStatusUnchanged;
+            continue;
+        }
+
         const size_t span = static_cast<size_t>(bones) * 48u;
         const uint32_t latch_before = physics ? GuestWordAt(base, component + 0x10u) : 0u;
         bool coherent = false;
@@ -2070,7 +2094,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
         uint32_t facial_total = 0u;
         if (want_facial && coherent && GuestWordAt(base, component + 0x14u) == 2u) {
             const uint64_t skel_key = (static_cast<uint64_t>(skeleton) << 32) | bones;
-            const uint32_t pair_count = cache.GetFacialBones(skel_key, facial_pairs, kMaxFacialBones);
+            const uint32_t pair_count = cache.GetFacialBonesUnlocked(skel_key, facial_pairs, kMaxFacialBones);
             for (uint32_t f = 0u; f < pair_count; ++f) {
                 const uint16_t gb = facial_pairs[f].guest_bone;
                 const int16_t gp = facial_pairs[f].parent_guest_bone;

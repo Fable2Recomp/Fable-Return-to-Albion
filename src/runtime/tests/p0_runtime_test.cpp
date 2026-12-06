@@ -228,6 +228,15 @@ void TestMorphGenerationAndBatchCache() {
 
   // Pose delta request_flags transitions (e.g., entering anim_facial_distance) must miss cache.
   cache.CommitPoseDelta(entity, 0x85000000u, 0x777ULL, refii::hostcore::kRefiiPoseRequestSparseScales);
+  {
+    auto lock = cache.LockBatch();
+    (void)lock;
+    assert(cache.MatchesPoseDeltaBlockUnlocked(entity, 0x85000000u, refii::hostcore::kRefiiPoseRequestSparseScales));
+    assert(!cache.MatchesPoseDeltaBlockUnlocked(entity, 0x85001000u, refii::hostcore::kRefiiPoseRequestSparseScales));
+    assert(!cache.MatchesPoseDeltaBlockUnlocked(
+        entity, 0x85000000u,
+        refii::hostcore::kRefiiPoseRequestSparseScales | refii::hostcore::kRefiiPoseRequestFacialQuats));
+  }
   assert(cache.IsPoseDeltaUnchanged(entity, 0x85000000u, 0x777ULL, refii::hostcore::kRefiiPoseRequestSparseScales));
   assert(!cache.IsPoseDeltaUnchanged(
       entity, 0x85000000u, 0x777ULL,
@@ -972,6 +981,8 @@ void TestP6BatchLockTouchGenGuestMoveAndDecalOwner() {
   // 1. RefiiAnimBatchCache single-lock batch API & touch-generation short-circuit.
   refii::hostcore::RefiiAnimBatchCache cache;
   const uint32_t entity = 0x10009999u;
+  const refii::hostcore::RefiiFacialBonePair facial_pairs[2] = {{15u, 4u}, {18u, 15u}};
+  cache.RegisterFacialBones(0x9999000000000020ULL, facial_pairs, 2u);
   {
     auto scope = cache.LockBatch();
     (void)scope;
@@ -983,6 +994,10 @@ void TestP6BatchLockTouchGenGuestMoveAndDecalOwner() {
     cache.CommitPostOpsUnlocked(entity, 0x2222ULL, 2u, true);
     Require(cache.IsPostOpsUnchangedUnlocked(entity, 0x2222ULL, 2u, true),
             "unlocked post-ops hit after commit");
+    refii::hostcore::RefiiFacialBonePair out_facial[4]{};
+    Require(cache.GetFacialBonesUnlocked(0x9999000000000020ULL, out_facial, 4u) == 2u &&
+                out_facial[0].guest_bone == 15u && out_facial[1].guest_bone == 18u,
+            "unlocked facial bones read inside LockBatch without recursive mutex deadlock");
   }
 
   uint64_t morph_hash = 0u;
@@ -1033,6 +1048,53 @@ void TestP6BatchLockTouchGenGuestMoveAndDecalOwner() {
           "SwapRemoveUint32 performs O(1) swap-pop");
 }
 
+void TestFxCreateToAttachAndSuppression() {
+  refii_bridge_fx_ev_clear();
+  refii_bridge_fx_ev_set_host_owned_records(nullptr, 0u);
+
+  const uint32_t handle = 0x43245CE0u;
+  const uint32_t name_hash = 0xCDA329D6u;
+  const uint32_t owner = 0x426183D0u;
+  const uint32_t hero = 0x42BC7D10u;
+  const float pos0[3] = {114.79f, 194.87f, 42.12f};
+  const float pos1[3] = {120.00f, 196.00f, 43.00f};
+  const float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+  // Simulate rex_ParticleSystem_RegisterInstance creating a named handle before attach,
+  // followed by F2 EmitEmitterAttach calling create(..., owner, attached) and attach(...).
+  refii_bridge_fx_ev_create(handle, name_hash, 0u, 0u, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_mark_registered(handle);
+  refii_bridge_fx_ev_transform_xyz(
+      handle, pos0, quat, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  refii_bridge_fx_ev_create(handle, name_hash, owner, hero, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_attach(handle, owner, hero, 0u);
+
+  RefiiFxEvent evs[16] = {};
+  float pts[16] = {};
+  uint32_t pt_count = 0u;
+  uint32_t count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  bool saw_create = false;
+  bool saw_attach = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_CREATE) {
+      saw_create = true;
+    } else if (evs[i].kind == REFII_FX_EVENT_ATTACH) {
+      saw_attach = (evs[i].owner_entity == owner && evs[i].attached_entity == hero);
+    }
+  }
+  Require(saw_create && saw_attach,
+          "create(0,0) -> create(owner,hero) -> attach(owner,hero) must still emit ATTACH");
+
+  // Host-ownership contract: subsequent per-tick transforms for an attached handle remain suppressed.
+  refii_bridge_fx_ev_transform_xyz(handle, pos1, quat, REFII_FX_EVENT_FLAG_HAS_POS);
+  count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  for (uint32_t i = 0u; i < count; ++i) {
+    Require(evs[i].kind != REFII_FX_EVENT_TRANSFORM,
+            "attached FX handle must keep suppressing per-tick guest transforms");
+  }
+  refii_bridge_fx_ev_clear();
+}
+
 }  // namespace
 
 int main() {
@@ -1054,5 +1116,6 @@ int main() {
   TestZeroAllocModValuesPlayerStateAndModBus();
   TestAudioVoiceGateWhenStage2Off();
   TestP6BatchLockTouchGenGuestMoveAndDecalOwner();
+  TestFxCreateToAttachAndSuppression();
   return 0;
 }

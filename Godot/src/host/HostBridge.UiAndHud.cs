@@ -14,9 +14,9 @@ namespace Refii.Host;
 public static partial class HostBridge
 {
 	/// <summary>
-	/// ONE SNAPSHOT PER GODOT FRAME. The guest step runs concurrently with `_Process`, so two
-	/// reads in one frame could name two screens, and twenty-two call sites read this; every
-	/// driver in a frame now sees the same statement, read once.
+	/// One snapshot per guest frame (or per process frame before the first guest step): the guest
+	/// simulation mutates pause state only once per step, so all display-Hz frames between guest
+	/// ticks reuse the same statement without re-crossing P/Invoke.
 	/// </summary>
 	public static PauseState? GetPauseState()
 	{
@@ -25,13 +25,17 @@ public static partial class HostBridge
 			return null;
 		}
 
-		ulong frame = Godot.Engine.GetProcessFrames();
-		if (frame == _pauseStateFrame)
+		uint guestFrame = Engine_GuestFrame.Frame;
+		ulong processFrame = Godot.Engine.GetProcessFrames();
+		if (guestFrame != 0u
+			? guestFrame == _pauseStateGuestFrame
+			: processFrame == _pauseStateProcessFrame)
 		{
 			return _pauseState;
 		}
 
-		_pauseStateFrame = frame;
+		_pauseStateGuestFrame = guestFrame;
+		_pauseStateProcessFrame = processFrame;
 		_pauseState = RefiiHostGetPauseState(out uint screen, out uint modal, out uint mode, out uint tab) == 0
 			? null
 			: new PauseState(screen, modal, mode, tab);
@@ -40,7 +44,9 @@ public static partial class HostBridge
 
 	private static PauseState? _pauseState;
 
-	private static ulong _pauseStateFrame = ulong.MaxValue;
+	private static uint _pauseStateGuestFrame;
+
+	private static ulong _pauseStateProcessFrame = ulong.MaxValue;
 
 	/// <summary>
 	/// Selects a pause tab through the guest's own lever — a pure write its GUI tick polls,

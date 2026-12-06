@@ -928,8 +928,11 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 
 	private uint _faceEntity;
 
+	private bool _morphDirty = true;
+
 	public void InvalidateMorph()
 	{
+		_morphDirty = true;
 		_morphReadAt = double.NegativeInfinity;
 		_lastMorphState = ulong.MaxValue;
 		_scaleDirty = true;

@@ -44,6 +44,7 @@ public static class Engine_ShadowSkeletons
 		public bool ShadowBleedWrite;
 		public bool OracleShadowSuppressed;
 		public bool BodyMeshOracleCulled;
+		public bool ProxySkeletonBound;
 		public bool? LastVisible;
 	}
 
@@ -86,14 +87,20 @@ public static class Engine_ShadowSkeletons
 					if (entry.Proxy.IsInsideTree() && live.IsInsideTree())
 					{
 						entry.Proxy.Skeleton = entry.Proxy.GetPathTo(live);
+						entry.ProxySkeletonBound = true;
+					}
+					else
+					{
+						entry.ProxySkeletonBound = false;
 					}
 					entry.Shadow.QueueFree();
 				}
 				entry.Shadow = null;
 			}
-			else if (entry.Proxy.Skeleton.IsEmpty && entry.Proxy.IsInsideTree() && live.IsInsideTree())
+			else if (!entry.ProxySkeletonBound && entry.Proxy.IsInsideTree() && live.IsInsideTree())
 			{
 				entry.Proxy.Skeleton = entry.Proxy.GetPathTo(live);
+				entry.ProxySkeletonBound = true;
 			}
 			return;
 		}
@@ -106,6 +113,11 @@ public static class Engine_ShadowSkeletons
 			if (entry.Proxy.IsInsideTree() && shadow.IsInsideTree())
 			{
 				entry.Proxy.Skeleton = entry.Proxy.GetPathTo(shadow);
+				entry.ProxySkeletonBound = true;
+			}
+			else
+			{
+				entry.ProxySkeletonBound = false;
 			}
 		}
 	}

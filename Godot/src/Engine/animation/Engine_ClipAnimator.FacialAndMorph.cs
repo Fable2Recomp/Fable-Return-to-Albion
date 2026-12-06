@@ -495,16 +495,18 @@ public sealed partial class Engine_ClipAnimator
 		}
 	}
 
-	/// <summary>The morph record, re-read when dirty or every <see cref="MorphRefreshSeconds"/>.</summary>
+	/// <summary>The morph record, re-read on first bind or when invalidated by appearance dirty / morph preview.</summary>
 	private void RefreshMorph(int bones)
 	{
-		double now = Time.GetTicksMsec() / 1000.0;
-		if (now - _morphReadAt < MorphRefreshSeconds)
+		// Host-ownership contract: avoid 1 Hz idle polling of GetEntityMorphState across every
+		// active NPC; only re-read when invalidated (first bind, appearance dirty, or hero preview).
+		if (!_morphDirty && _morphOffset.Length == bones)
 		{
 			return;
 		}
 
-		_morphReadAt = now;
+		_morphDirty = false;
+		_morphReadAt = Time.GetTicksMsec() / 1000.0;
 		ulong morphState = HostBridge.GetEntityMorphState(_entity, out float morphHeight);
 		if (morphState == _lastMorphState && _morphOffset.Length == bones)
 		{

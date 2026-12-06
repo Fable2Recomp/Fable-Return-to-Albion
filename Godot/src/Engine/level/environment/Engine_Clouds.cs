@@ -275,9 +275,10 @@ public static class Engine_Clouds
             return null;
         }
 
-        using Image? image = Engine_TexImage.TryCreateImage(bytes, out _);
+        Image? image = Engine_TexImage.TryCreateImage(bytes, out _);
         if (image is null || image.IsEmpty())
         {
+            image?.Dispose();
             return null;
         }
 
@@ -285,6 +286,7 @@ public static class Engine_Clouds
         alphaBytes = alpha.Alpha;
         alphaSize = new Vector2I(alpha.W, alpha.H);
         ImageTexture texture = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
+        Refii.Textures.Engine_TextureUpload.RetireTransientImage(image);
         lock (DensityAlpha)
         {
             DensityAlpha[texture.GetInstanceId()] = alpha;

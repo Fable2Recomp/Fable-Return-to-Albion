@@ -653,9 +653,11 @@ public partial class GameEntities
                         (withinFacialDist ? HostBridge.PoseDeltaRequest.RequestFacialQuats : 0u) |
                         (animator.NeedsPoseDeltaRefresh(entity) ? HostBridge.PoseDeltaRequest.RequestForceRefresh : 0u);
                     _poseDeltaRequests.Add(new HostBridge.PoseDeltaRequest { Entity = entity, RequestFlags = deltaReq });
+                    // Index alignment invariant: _poseDeltaAnimators and _poseDeltaWithinFaceDist
+                    // must remain 1:1 with _poseDeltaRequests so deltas apply to the exact requester.
+                    _poseDeltaAnimators.Add(animator);
+                    _poseDeltaWithinFaceDist.Add(withinFacialDist);
                 }
-                _poseDeltaAnimators.Add(animator);
-                _poseDeltaWithinFaceDist.Add(withinFacialDist);
             }
 
             if (anyLeavesTrunc)

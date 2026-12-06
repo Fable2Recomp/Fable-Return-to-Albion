@@ -61,6 +61,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 	private bool _probed;
 	private string _culture = string.Empty;
 	private readonly List<Engine_HudWorldSprites.Sprite> _list = new();
+	private readonly List<Engine_HudWorldSprites.Sprite> _guestSprites = new();
 	/// <summary>The mount path for each texture id the guest can hand an icon: the type table's at
 	/// start, the emotion records' as their choices appear.</summary>
 	private readonly Dictionary<uint, string> _pathsByHash = new();
@@ -191,13 +192,13 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		// back to 1 by sub_825C1D28 (`@Hud.Root`, Fable3Elements.HudHidden), so nothing of the HUD is
 		// drawn then.
 		bool hudHidden = Fable3Elements.HudHidden;
-		bool needRefresh = Refii.Core.Engine_GuestFrame.Changed || !_hasSpriteSnapshot || hudHidden != _lastHudHidden ||
-			(!hudHidden && Engine_HudModMarkers.Count != 0);
-		if (needRefresh)
+		bool guestRefresh = Refii.Core.Engine_GuestFrame.Changed || !_hasSpriteSnapshot || hudHidden != _lastHudHidden;
+		bool hasModMarkers = !hudHidden && Engine_HudModMarkers.Count != 0;
+		if (guestRefresh)
 		{
 			_hasSpriteSnapshot = true;
 			_lastHudHidden = hudHidden;
-			_list.Clear();
+			_guestSprites.Clear();
 			_markerSprites.Clear();
 			_emotionSquares.Clear();
 
@@ -223,20 +224,9 @@ public partial class Fable3WorldIcons : SubViewportContainer
 						_emotionSquares[sprite.Object] = (sprite.Title.Length > 0, sprite.Scale * SizeFor(sprite.Type));
 					}
 
-					_list.Add(new Engine_HudWorldSprites.Sprite(
+					_guestSprites.Add(new Engine_HudWorldSprites.Sprite(
 						sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, sprite.Anchor,
 						sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyph));
-				}
-
-				// THE MODS' MARKERS (mark / unmark on every surface) through the one composition after the game's
-				// icons, on the same layer and projector. Fable 3 has one screen: a couch pair shares it (both
-				// players' markers), an online machine shows its own player's.
-				if (Engine_HudModMarkers.Count != 0)
-				{
-					Engine_HudModMarkers.LoadIcon ??= name => Engine_HudModMarkers.LoadIconWith(name, Fable3Art.Load);
-					uint owned = HostBridge.PlayerOwned();
-					Engine_HudModMarkers.ComposeMarkers(_list, owned == 2u ? 2 : 1, owned == 3u,
-						_markerDistance ??= MarkerDistanceSquared, Godot.Time.GetTicksMsec() / 1000.0);
 				}
 
 				_choicesSnapshot = GetEmotionChoices();
@@ -248,7 +238,19 @@ public partial class Fable3WorldIcons : SubViewportContainer
 				_choicesSnapshot = _choices;
 				ChoicesUp = false;
 			}
+		}
 
+		if (guestRefresh || hasModMarkers)
+		{
+			_list.Clear();
+			_list.AddRange(_guestSprites);
+			if (hasModMarkers)
+			{
+				Engine_HudModMarkers.LoadIcon ??= name => Engine_HudModMarkers.LoadIconWith(name, Fable3Art.Load);
+				uint owned = HostBridge.PlayerOwned();
+				Engine_HudModMarkers.ComposeMarkers(_list, owned == 2u ? 2 : 1, owned == 3u,
+					_markerDistance ??= MarkerDistanceSquared, Godot.Time.GetTicksMsec() / 1000.0);
+			}
 			_sprites.Feed(_list);
 		}
 

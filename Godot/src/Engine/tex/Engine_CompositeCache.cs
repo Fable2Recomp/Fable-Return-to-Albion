@@ -245,6 +245,7 @@ public static class Engine_CompositeCache
     public static ImageTexture UploadAndStore(Image image, string name)
     {
         Image prepared = Engine_TextureUpload.PrepareAhead(image, world: true);
+        bool uploadedPrepared = false;
         try
         {
             if (prepared.IsEmpty() || Folder is not { } folder)
@@ -253,13 +254,22 @@ public static class Engine_CompositeCache
             }
 
             EnqueueStore(folder, name, prepared);
-            return Engine_TextureUpload.CreateTexture(prepared);
+            ImageTexture texture = Engine_TextureUpload.CreateTexture(prepared);
+            uploadedPrepared = true;
+            return texture;
         }
         finally
         {
             if (!ReferenceEquals(prepared, image))
             {
-                prepared.Dispose();
+                if (uploadedPrepared)
+                {
+                    Engine_TextureUpload.RetireTransientImage(prepared);
+                }
+                else
+                {
+                    prepared.Dispose();
+                }
             }
         }
     }
@@ -271,6 +281,7 @@ public static class Engine_CompositeCache
     public static ImageTexture UploadAndStoreOnMainThread(Image image, string name)
     {
         Image prepared = Engine_TextureUpload.PrepareAhead(image, world: true);
+        bool uploadedPrepared = false;
         try
         {
             if (prepared.IsEmpty() || Folder is not { } folder)
@@ -279,13 +290,22 @@ public static class Engine_CompositeCache
             }
 
             EnqueueStore(folder, name, prepared);
-            return Engine_TextureUpload.CreateTextureOnMainThread(prepared);
+            ImageTexture texture = Engine_TextureUpload.CreateTextureOnMainThread(prepared);
+            uploadedPrepared = true;
+            return texture;
         }
         finally
         {
             if (!ReferenceEquals(prepared, image))
             {
-                prepared.Dispose();
+                if (uploadedPrepared)
+                {
+                    Engine_TextureUpload.RetireTransientImage(prepared);
+                }
+                else
+                {
+                    prepared.Dispose();
+                }
             }
         }
     }

@@ -127,11 +127,15 @@ public partial class Fable3MapTable : SubViewportContainer
 			_meshes[done.Hash] = done.Mesh;
 		}
 
-		if (_holder == 0u && _frames > 0 &&
+		if (_frames > 0 &&
 			Refii.Core.Engine_GuestFrame.Frame != 0u &&
 			!Refii.Core.Engine_GuestFrame.Changed)
 		{
-			Present(false);
+			Present(_holder != 0u);
+			if (_holder != 0u && _words[1] != 0u)
+			{
+				PlaceCamera();
+			}
 			return;
 		}
 

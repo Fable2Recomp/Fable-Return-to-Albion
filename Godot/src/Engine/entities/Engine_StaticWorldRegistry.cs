@@ -290,6 +290,14 @@ public static class Engine_StaticWorldRegistry
     public static bool IsOwnedByStaticWorld(uint recordHash) =>
         recordHash != 0u && HandlesByRecord.ContainsKey(recordHash) && !PromotedDynamicSet.Contains(recordHash);
 
+    /// <summary>
+    /// Returns <see langword="true"/> when a non-principal guest entity record is still owned
+    /// by the static world registry and <c>GameEntities</c> must defer dynamic creation instead of
+    /// unilaterally calling <see cref="NotifyEntityBecameDynamic"/>.
+    /// </summary>
+    public static bool ShouldDeferDynamicCreation(uint recordHash, bool isPrincipal) =>
+        !isPrincipal && IsOwnedByStaticWorld(recordHash);
+
     public static bool IsRecordHidden(uint recordHash) =>
         recordHash != 0u && CurrentlyHiddenSet.Contains(recordHash);
 

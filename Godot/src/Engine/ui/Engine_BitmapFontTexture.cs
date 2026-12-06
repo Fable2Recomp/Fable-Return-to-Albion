@@ -209,7 +209,7 @@ public static class Engine_BitmapFontTexture
 
 		ImageTexture texture = Engine_TextureUpload.CreateTexture(upload);
 		long atlasBytes = upload.GetDataSize();
-		ownedUpload?.Dispose();
+		Engine_TextureUpload.RetireTransientImage(ownedUpload);
 
 		texture.SetMeta(SupersampleMeta, factor);
 		if (hasField)
@@ -274,7 +274,7 @@ public static class Engine_BitmapFontTexture
 		Image white = Image.CreateFromData(image.GetWidth(), image.GetHeight(), image.HasMipmaps(), Image.Format.Rgba8, rgba);
 		image.Dispose();
 		ImageTexture texture = Engine_TextureUpload.CreateTexture(white);
-		white.Dispose();
+		Engine_TextureUpload.RetireTransientImage(white);
 		texture.SetMeta(SupersampleMeta, SupersampleOf(atlas));
 
 		lock (PlainAtlases)

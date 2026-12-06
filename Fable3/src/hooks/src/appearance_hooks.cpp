@@ -127,17 +127,17 @@ REX_EXTERN(rex_GraphicAppearanceMorph_Draw) {
 }
 
 REX_EXTERN(rex_GraphicAppearanceMorph_RebuildParts) {
+  const uint32_t morph_arg = ctx.r3.u32;
   if (t_entity != 0u) {
     refii_bridge_morph_touch(t_entity);
   }
   Begin();
   __imp__rex_GraphicAppearanceMorph_RebuildParts(ctx, base);
   uint32_t entity = t_entity;
-  const uint32_t morph_arg = ctx.r3.u32;
-  if (entity == 0u && PlausibleGuest(morph_arg)) {
+  if (entity == 0u && (morph_arg & 3u) == 0u && PlausibleGuest(morph_arg)) {
     entity = LoadGuestU32(base, morph_arg + 4u);
   }
-  if (base != nullptr && PlausibleGuest(entity)) {
+  if (base != nullptr && (entity & 3u) == 0u && PlausibleGuest(entity)) {
     refii::fable3::walk::MarkPartitionEntityDirty(entity);
     const refii::hostcore::GuestMemoryView view{base};
     const refii::fable3::walk::EntityFields fields(view, entity);

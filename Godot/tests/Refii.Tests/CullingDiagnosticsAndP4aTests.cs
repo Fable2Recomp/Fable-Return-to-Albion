@@ -347,4 +347,41 @@ public sealed class CullingDiagnosticsAndP4aTests
         AssertThat(System.IO.File.Exists(System.IO.Path.Combine(RepoSourceHelper.RepoRoot, "Godot", "src", "host", "HostEntityWalk.cs"))).IsFalse();
         AssertThat(System.Runtime.InteropServices.Marshal.SizeOf<HostBridge.EntityDelta>()).IsEqual(144);
     }
+
+    [TestCase]
+    public void P4a_PreArmDynamicSnapshotDoesNotHideStaticBuildings_UntilEntityBecameDynamic()
+    {
+        Engine_StaticWorldRegistry.Clear();
+        try
+        {
+            const uint buildingRec = 0xB01D0001u;
+            Engine_StaticWorldRegistry.BeginRegion("BowerstoneMarket");
+            Engine_StaticWorldRegistry.RegisterStaticSingle(buildingRec, node: null, layerHash: 0u);
+
+            // While owned by static world, dynamic GameEntities creation must defer (not promote)
+            AssertThat(Engine_StaticWorldRegistry.IsOwnedByStaticWorld(buildingRec)).IsTrue();
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsFalse();
+            AssertThat(Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(buildingRec, isPrincipal: false)).IsTrue();
+            AssertThat(Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(buildingRec, isPrincipal: true)).IsFalse();
+
+            // Static world stays unpromoted until C++ explicitly emits EntityBecameDynamic
+            Engine_StaticWorldRegistry.ApplyEvents(new[]
+            {
+                new HostBridge.StaticWorldEvent
+                {
+                    Kind = (byte)HostBridge.StaticWorldEventKind.EntityBecameDynamic,
+                    EntityAddr = 0x42009999u,
+                    RecordUid = 0x0000000010019999ul,
+                    RecordHash = buildingRec,
+                },
+            });
+            AssertThat(Engine_StaticWorldRegistry.IsOwnedByStaticWorld(buildingRec)).IsFalse();
+            AssertThat(Engine_StaticWorldRegistry.IsRecordHidden(buildingRec)).IsTrue();
+            AssertThat(Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(buildingRec, isPrincipal: false)).IsFalse();
+        }
+        finally
+        {
+            Engine_StaticWorldRegistry.Clear();
+        }
+    }
 }

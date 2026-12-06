@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -162,6 +163,12 @@ struct StaticWorldStepGuard {
   StaticWorldStepGuard& operator=(const StaticWorldStepGuard&) = delete;
 };
 
+struct EntityStaticMeta {
+  uint32_t model_hash = 0u;
+  bool is_mm = false;
+  bool has_interior = false;
+};
+
 struct PartitionState {
   std::mutex pending_mutex;
   std::vector<uint32_t> pending_adds;
@@ -177,6 +184,7 @@ struct PartitionState {
   std::unordered_set<uint32_t> dynamic_set;
   std::unordered_set<uint32_t> static_set;
   std::unordered_set<uint32_t> appearance_captured;
+  std::unordered_map<uint32_t, EntityStaticMeta> static_meta;
   std::unordered_set<uint32_t> seen_scratch;
   uint32_t net_added_since_sync = 0u;
   uint32_t last_counted = 0u;
@@ -187,6 +195,7 @@ struct PartitionState {
     dynamic_set.clear();
     static_set.clear();
     appearance_captured.clear();
+    static_meta.clear();
     pending_full_reconcile = false;
   }
 

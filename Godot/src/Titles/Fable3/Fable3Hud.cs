@@ -178,13 +178,19 @@ public partial class Fable3Hud : Fable3Canvas
 			return;
 		}
 
+		// Share the primary document's guest Engine_HudValues feed via Under across all secondary
+		// documents so only one Engine_HudView polls HostBridge HUD channels per guest frame.
+		Engine_HudValues? sharedValues = null;
 		foreach (Fable3HudDocument document in _documents)
 		{
-			if (document.View is null && document.Stand(_host, Root) && document.Document == "hud" &&
-				_host.DocumentFor(document.Document) is { } screen)
+			if (document.View is null && document.Stand(_host, Root, sharedValues))
 			{
-				ReportUncut(screen);
-				Fable3WorldIcons.UseHud(screen);
+				sharedValues ??= document.View?.Values;
+				if (document.Document == "hud" && _host.DocumentFor(document.Document) is { } screen)
+				{
+					ReportUncut(screen);
+					Fable3WorldIcons.UseHud(screen);
+				}
 			}
 		}
 	}

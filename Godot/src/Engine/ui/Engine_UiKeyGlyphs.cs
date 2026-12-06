@@ -146,7 +146,9 @@ public static partial class Engine_UiKeyGlyphs
 	{
 		if (!_keycaps.TryGetValue(button, out ImageTexture? keycap))
 		{
-			keycap = Engine_TextureUpload.CreateTexture(Keycap(button));
+			Image img = Keycap(button);
+			keycap = Engine_TextureUpload.CreateTexture(img);
+			Engine_TextureUpload.RetireTransientImage(img);
 			_keycaps[button] = keycap;
 		}
 
@@ -206,7 +208,9 @@ public static partial class Engine_UiKeyGlyphs
 			DrawPadCell(canvas, cell, button, arrow);
 		}
 
-		ImageTexture texture = Engine_TextureUpload.CreateTexture(canvas.ToImage(mipmaps: true));
+		Image img = canvas.ToImage(mipmaps: true);
+		ImageTexture texture = Engine_TextureUpload.CreateTexture(img);
+		Engine_TextureUpload.RetireTransientImage(img);
 		_actionGlyphs[cacheKey] = texture;
 		return texture;
 	}
@@ -564,12 +568,16 @@ public static partial class Engine_UiKeyGlyphs
 
 		foreach ((string button, ImageTexture keycap) in _keycaps)
 		{
-			Engine_TextureUpload.SetImage(keycap, Keycap(button), allowD3D12Replace: false);
+			Image img = Keycap(button);
+			Engine_TextureUpload.SetImage(keycap, img, allowD3D12Replace: false);
+			Engine_TextureUpload.RetireTransientImage(img);
 		}
 
 		foreach ((OrbCell cell, ImageTexture orb) in _orbs.Values)
 		{
-			Engine_TextureUpload.SetImage(orb, DrawOrb(cell), allowD3D12Replace: false);
+			Image img = DrawOrb(cell);
+			Engine_TextureUpload.SetImage(orb, img, allowD3D12Replace: false);
+			Engine_TextureUpload.RetireTransientImage(img);
 		}
 	}
 

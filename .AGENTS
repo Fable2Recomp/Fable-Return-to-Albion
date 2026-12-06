@@ -152,4 +152,18 @@ All visibility, occlusion, distance, LOD/simulation-gating, and directional shad
    - Always resolve the gameplay/frozen camera via `Engine_Views.Primary(GetViewport())` (never `GetViewport().GetCamera3D()`), and respect `Engine_CullingAudit.FreezeFreeCamActive` / `IsNodeFrozenHidden` guards when updating entity appearances, animations, cloth, or FX.
    - *Refer to the `refii-culling` skill (`.agent/skills/refii-culling/SKILL.md`) before adding or modifying any culling, shadow, FX, cloth, volumetric, or Free-Cam code.*
 
+---
+
+## 8. Host-First Ownership & Guest-Polling Prohibition (Fable 2 & Fable 3)
+
+Refii treats the statically recompiled Xbox 360 guest strictly as an **authoritative simulation server** (AI, quests, physics/collision, combat/script state, economy, saves, and sparse lifecycle/structural events). The Godot 4 / C# host owns **100% of presentation and local visual simulation** at display refresh rate:
+
+1. **Host Owns Presentation, Attachment Placement & FX Simulation**:
+   - Particle/FX positioning (including attached FX like the Hero Halo, carried torches, and weapon trails), animation clip playback & skeleton folding (`Engine_ClipAnimator`), cloth/crumble physics, static world prop/building rendering (`Engine_StaticWorldRegistry`), lighting/sky/weather interpolation, camera smoothing & local mouse-look, and HUD/UI interpolation are **host-owned**.
+   - Never re-enable or add per-tick guest transform/position streaming (e.g., bypassing `stated_fx_events.cpp` attached-transform suppression) to paper over a host attachment or bone-resolution bug. Fix the event emission, late-rig resolution (`Engine_EntityAttachments`), or host-latched local offset (`targetDrawn * latchedLocal`) instead.
+2. **No Unessential Guest Polling or Per-Frame Allocations**:
+   - Never call `HostBridge.*` or raw `HostBridge.Peek*` at display refresh rate without `Engine_GuestFrame.Changed`, dirty-event, or generation gating, and never poll settled attachments (`GetEntityPose`) or idle morph targets (`GetEntityMorphState`) on fixed timers.
+   - Share per-guest-frame snapshots once across consumers (`GetPauseState`, `GetHeroVitals`, `ThemeStack`, `FillHud`), and keep hot loops free of per-frame `NodePath`, `Godot.Collections.Array`, `SetMeta`, or `Dictionary` allocations.
+   - *Refer to the `refii-host-ownership` skill (`.agent/skills/refii-host-ownership/SKILL.md`) before adding or modifying any bridge poll, FX attachment, static-world promotion, or HUD/UI data source.*
+
 

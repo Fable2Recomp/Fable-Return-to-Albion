@@ -74,17 +74,17 @@ REX_EXTERN(rex_lhGraphicAppearanceMorph_ApplyTextureLayers) {
 REX_EXTERN(rex_lhGraphicAppearanceMorph_RebuildParts) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
+  const uint32_t morph_arg = ctx.r3.u32;
   if (t_entity != 0u) {
     refii_bridge_morph_touch(t_entity);
   }
   Begin();
   __imp__rex_lhGraphicAppearanceMorph_RebuildParts(ctx, base);
   uint32_t entity = t_entity;
-  const uint32_t morph_arg = ctx.r3.u32;
-  if (entity == 0u && refii::fable2::walk::Plausible(morph_arg)) {
+  if (entity == 0u && (morph_arg & 3u) == 0u && refii::fable2::walk::Plausible(morph_arg)) {
     entity = refii::vfs::LoadGuestU32(base, morph_arg + 4u);
   }
-  if (base != nullptr && refii::fable2::walk::Plausible(entity)) {
+  if (base != nullptr && (entity & 3u) == 0u && refii::fable2::walk::Plausible(entity)) {
     const refii::hostcore::GuestMemoryView view{base};
     refii::hostcore::CaptureAppearanceSnapshot(
         view, entity, refii::hostcore::kFable2AppearanceCaptureLayout,

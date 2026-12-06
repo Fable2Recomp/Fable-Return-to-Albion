@@ -23,7 +23,7 @@ static uint32_t write_guest_narrow_string(const uint8_t* base, uint32_t at, char
 
     const auto read32 = [base](uint32_t address) -> uint32_t { return GuestWordAt(base, address); };
     const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
+        return address >= 0x10000u && address < 0xC0000000u && (address & 3u) == 0u;
     };
 
     out[0] = '\0';
@@ -86,7 +86,7 @@ static uint32_t write_guest_narrow_string(const uint8_t* base, uint32_t at, char
 static uint32_t loading_screen_object(const uint8_t* base) {
     const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
     const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
+        return address >= 0x10000u && address < 0xC0000000u && (address & 3u) == 0u;
     };
 
     for (uint32_t root : {refii::guest::Address(0x83496AB8u), refii::guest::Address(0x83496AC0u), refii::guest::Address(0x8335C4C4u)}) {
@@ -169,7 +169,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetLoadingScreen(uint32_t* out_manager, uint3
     };
 
     const auto plausible = [](uint32_t pointer) {
-        return pointer >= 0x10000u && pointer < 0xC0000000u;
+        return pointer >= 0x10000u && pointer < 0xC0000000u && (pointer & 3u) == 0u;
     };
 
     // The same priority the guest's own render loop uses at 0x8238860C: the game mode
@@ -256,7 +256,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLoadingScreenArt(uint32_t* out_type, 
     const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
 
     const auto plausible = [](uint32_t pointer) {
-        return pointer >= 0x10000u && pointer < 0xC0000000u;
+        return pointer >= 0x10000u && pointer < 0xC0000000u && (pointer & 3u) == 0u;
     };
 
     uint32_t manager = 0;
@@ -337,7 +337,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetLoadingScreenText(uint32_t* out, char* tex
 
     const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
     const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
+        return address >= 0x10000u && address < 0xC0000000u && (address & 3u) == 0u;
     };
 
     const uint32_t screen = loading_screen_object(base);
@@ -433,7 +433,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetLoadingScreenLayout(uint32_t* out) {
 
     const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
     const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
+        return address >= 0x10000u && address < 0xC0000000u && (address & 3u) == 0u;
     };
 
     const uint32_t screen = loading_screen_object(base);

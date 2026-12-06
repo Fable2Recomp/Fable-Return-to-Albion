@@ -691,6 +691,7 @@ public partial class GameEntities : Node3D
                 {
                     rec.DirtyMask |= (HostBridge.AppearanceDirtyMask)ev.DirtyMask;
                     rec.SetFlag(EntityStateFlags.NothingToDraw, false);
+                    rec.Animator?.InvalidateMorph();
                 }
             }
         }
@@ -941,6 +942,18 @@ public partial class GameEntities : Node3D
 
             long prologueFrom = SectionClock();
             OpenRow(rec, in entity, prologueFrom);
+
+            // Host-ownership contract: static `.save` records mounted in Engine_StaticWorldRegistry
+            // stay host-owned until C++ emits StaticWorldEventKind.EntityBecameDynamic. Pre-arm
+            // snapshots drained during LoadHold must never build duplicate dynamic nodes or hide static props.
+            bool isPrincipal = entity.Address == heroAddress || entity.Address == playerTwo || IsPrincipal(entity.Address);
+            if (Refii.Entities.Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(entity.RecordHash, isPrincipal))
+            {
+                RetireStaticOwnedDuplicateNode(rec);
+                ++_prologueSkipped;
+                skipTicks += SectionClock() - prologueFrom;
+                continue;
+            }
 
             if (entity.ModelHash == 0 &&
                 rec.HasFlag(EntityStateFlags.NothingToDraw) &&
@@ -1247,7 +1260,10 @@ public partial class GameEntities : Node3D
                 node.SetMeta(MetaEntityRecord, entity.RecordHash);
                 node.SetMeta(MetaEntityModel, entity.ModelHash);
 
-                Refii.Entities.Engine_StaticWorldRegistry.NotifyEntityBecameDynamic(entity.RecordHash);
+                // Do NOT promote static ownership from C# here: C++ StaticWorldEventKind.EntityBecameDynamic
+                // (drained before ApplyEntityDeltaStream) is the sole authority for handing a static `.save`
+                // record to dynamic GameEntities. Calling NotifyEntityBecameDynamic here during pre-arm walks
+                // hides static buildings on the host right before C++ stationary-consumption despawns the dynamic copy.
                 _dirtyPlaceHides = true;
                 if (IsUsablePlacement(entity.Position) && _attachments.ParentOf(entity.Address) == 0u)
                 {
@@ -1261,7 +1277,7 @@ public partial class GameEntities : Node3D
                 rec.Node = node;
                 if (entity.ModelHash == 0u && rec.HasFlag(EntityStateFlags.HasInteriorMesh))
                 {
-                    Refii.Level.Engine_ClassicRoofs.Track(entity.Address, node);
+                    Refii.Level.Engine_ClassicRoofs.Track(entity.Address, node, rec.MultiMesh?.InteriorParts);
                 }
 
                 LightEntity(node);
@@ -1878,12 +1894,18 @@ public partial class GameEntities : Node3D
                             Transform3D entityWorld = node.IsInsideTree()
                                 ? node.GlobalTransform
                                 : toWorld * ToGodot(entity.Position, entity.Rotation);
+                            // Host-ownership contract: once crumble physics takes over on Godot, run
+                            // locally without per-frame GetEntityPose polling; sample guest bones only
+                            // while actively reassembling or on sparse staggered recovery checks.
+                            bool sampleGuestBones = shatter.IsReassembling ||
+                                (guestFrameChanged && Due(entity.Address, 15));
                             int boneCap = System.Math.Min(rig.BoneCount, _guestBonesScratch.Length);
-                            bool hasGuest = rig.TrySampleGuestWorldBones(
+                            int validCount = 0;
+                            bool hasGuest = sampleGuestBones && rig.TrySampleGuestWorldBones(
                                 entity.Address,
                                 entityWorld,
                                 new System.Span<Vector3>(_guestBonesScratch, 0, boneCap),
-                                out int validCount);
+                                out validCount);
                             if (shatter.LastSteppedFrame != Refii.Core.Engine_ProcessFrame.Current)
                             {
                                 shatter.Step(
@@ -2838,6 +2860,9 @@ public partial class GameEntities : Node3D
     /// time of day moves — the environment node's own refresh walks the region and these are
     /// not in it.
     /// </summary>
+    private static NodePath? _interiorChildPath;
+    private static NodePath InteriorChildPath => _interiorChildPath ??= new NodePath(InteriorChildName);
+
     private static void LightEntity(GeometryInstance3D node)
     {
         Refii.Lighting.Engine_LevelBakedLighting.ApplyInstanceLighting(
@@ -2850,7 +2875,7 @@ public partial class GameEntities : Node3D
                 cloth, Refii.Level.Engine_SkyEnvironmentNode.Current?.Lighting);
         }
 
-        if (node.GetNodeOrNull<GeometryInstance3D>(InteriorChildName) is { } interior)
+        if (node.GetNodeOrNull<GeometryInstance3D>(InteriorChildPath) is { } interior)
         {
             Refii.Lighting.Engine_LevelBakedLighting.ApplyInstanceLighting(
                 interior, Refii.Level.Engine_SkyEnvironmentNode.Current?.Lighting);
@@ -2873,7 +2898,7 @@ public partial class GameEntities : Node3D
         {
             Refii.Lighting.Engine_LevelBakedLighting.LightEntityAt(cloth, local, sky.Lighting);
         }
-        if (node.GetNodeOrNull<GeometryInstance3D>(InteriorChildName) is { } interior)
+        if (node.GetNodeOrNull<GeometryInstance3D>(InteriorChildPath) is { } interior)
         {
             Refii.Lighting.Engine_LevelBakedLighting.LightEntityAt(interior, local, sky.Lighting);
         }

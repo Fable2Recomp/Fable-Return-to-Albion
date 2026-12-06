@@ -524,8 +524,7 @@ public partial class Engine_EntityHighlightLayer : Node
                 hasSkinnedTarget ||
                 currentSize != _lastRenderedSize ||
                 !_lastRenderedTransform.IsEqualApprox(main.GlobalTransform) ||
-                System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f ||
-                Refii.Core.Engine_GuestFrame.Changed;
+                System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f;
             if (dirty)
             {
                 _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;

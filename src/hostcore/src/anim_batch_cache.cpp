@@ -119,6 +119,19 @@ bool RefiiAnimBatchCache::IsPoseDeltaUnchangedUnlocked(uint32_t entity, uint32_t
            entry.pose_request_flags == request_flags;
 }
 
+bool RefiiAnimBatchCache::MatchesPoseDeltaBlockUnlocked(uint32_t entity, uint32_t block_ptr,
+                                                          uint32_t request_flags) const {
+    if (entity == 0u || block_ptr == 0u) {
+        return false;
+    }
+    const auto it = entries_.find(entity);
+    if (it == entries_.end() || !it->second.has_pose_delta) {
+        return false;
+    }
+    const Entry& entry = it->second;
+    return entry.pose_block_ptr == block_ptr && entry.pose_request_flags == request_flags;
+}
+
 bool RefiiAnimBatchCache::IsPoseDeltaUnchanged(uint32_t entity, uint32_t block_ptr, uint64_t hash,
                                                uint32_t request_flags) const {
     if (entity == 0u) {
@@ -206,12 +219,11 @@ void RefiiAnimBatchCache::RegisterFacialBones(uint64_t skeleton_key, const Refii
     }
 }
 
-uint32_t RefiiAnimBatchCache::GetFacialBones(uint64_t skeleton_key, RefiiFacialBonePair* out_pairs,
-                                             uint32_t max_pairs) const {
+uint32_t RefiiAnimBatchCache::GetFacialBonesUnlocked(uint64_t skeleton_key, RefiiFacialBonePair* out_pairs,
+                                                     uint32_t max_pairs) const {
     if (skeleton_key == 0u || out_pairs == nullptr || max_pairs == 0u) {
         return 0u;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = facial_skeletons_.find(skeleton_key);
     if (it == facial_skeletons_.end()) {
         return 0u;
@@ -221,6 +233,15 @@ uint32_t RefiiAnimBatchCache::GetFacialBones(uint64_t skeleton_key, RefiiFacialB
         out_pairs[i] = it->second.pairs[i];
     }
     return take;
+}
+
+uint32_t RefiiAnimBatchCache::GetFacialBones(uint64_t skeleton_key, RefiiFacialBonePair* out_pairs,
+                                             uint32_t max_pairs) const {
+    if (skeleton_key == 0u || out_pairs == nullptr || max_pairs == 0u) {
+        return 0u;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return GetFacialBonesUnlocked(skeleton_key, out_pairs, max_pairs);
 }
 
 }  // namespace refii::hostcore

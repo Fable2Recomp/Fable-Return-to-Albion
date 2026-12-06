@@ -41,8 +41,22 @@ public sealed class HostUiSource : Fable2UiSource
 	private static readonly (uint Offset, uint Vtable, uint Accepting)[] DialogOwners =
 		{ (0xB8u, 0x820D0934u, 6u), (0xB4u, 0x820D09C4u, 12u) };
 
+	private uint _frontEndDialogGuestFrame;
+	private FrontEndDialogState? _frontEndDialogCached;
+
 	public override FrontEndDialogState? GetFrontEndDialog()
 	{
+		if (HostBridge.IsInGame)
+		{
+			return null;
+		}
+
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (guestFrame != 0u && guestFrame == _frontEndDialogGuestFrame)
+		{
+			return _frontEndDialogCached;
+		}
+
 		// The pointer and its gate byte are read SEPARATELY. In TU1 the gate (`byte_83496AC4`)
 		// follows the pointer; without the title update it sits three bytes BEFORE it
 		// (`byte_83496925`, pointer at 0x83496928), so one two-word read is only right in TU1.
@@ -50,6 +64,8 @@ public sealed class HostUiSource : Fable2UiSource
 		uint[] gate = HostBridge.Peek(HostBridge.GuestAddress(0x83496AC4u), 1);
 		if (app.Length != 1 || gate.Length != 1 || app[0] < 0x10000u || (gate[0] >> 24) == 0u)
 		{
+			_frontEndDialogGuestFrame = guestFrame;
+			_frontEndDialogCached = null;
 			return null;
 		}
 
@@ -59,6 +75,8 @@ public sealed class HostUiSource : Fable2UiSource
 			: System.Array.Empty<uint>();
 		if (front.Length != 1 || front[0] < 0x10000u)
 		{
+			_frontEndDialogGuestFrame = guestFrame;
+			_frontEndDialogCached = null;
 			return null;
 		}
 
@@ -77,9 +95,14 @@ public sealed class HostUiSource : Fable2UiSource
 				continue;
 			}
 
-			return new FrontEndDialogState(owner[0], words[6] == accepting);
+			FrontEndDialogState found = new(owner[0], words[6] == accepting);
+			_frontEndDialogGuestFrame = guestFrame;
+			_frontEndDialogCached = found;
+			return found;
 		}
 
+		_frontEndDialogGuestFrame = guestFrame;
+		_frontEndDialogCached = null;
 		return null;
 	}
 

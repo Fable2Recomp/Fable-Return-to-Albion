@@ -145,11 +145,12 @@ public partial class GameUi
 					if (fit.Width != 0)
 					{
 						source.Resize(fit.Width, fit.Height, Image.Interpolation.Lanczos);
-						using Image padded = Image.CreateEmpty(Engine_UiHudOverrides.IconSize, Engine_UiHudOverrides.IconSize, false, Image.Format.Rgba8);
+						Image padded = Image.CreateEmpty(Engine_UiHudOverrides.IconSize, Engine_UiHudOverrides.IconSize, false, Image.Format.Rgba8);
 						padded.Fill(Colors.Transparent);
 						padded.BlitRect(source, new Rect2I(0, 0, fit.Width, fit.Height), new Vector2I(fit.X, fit.Y));
 						padded.GenerateMipmaps();
-						hash = Engine_UiHostTextures.Register(ImageTexture.CreateFromImage(padded));
+						hash = Engine_UiHostTextures.Register(Refii.Textures.Engine_TextureUpload.CreateTexture(padded));
+						Refii.Textures.Engine_TextureUpload.RetireTransientImage(padded);
 					}
 				}
 			}

@@ -2331,16 +2331,25 @@ public partial class FableFx : Node3D
 		// only the texture object is made here.
 		if (PrefetchedImages.TryTake(name, out Image taken) && TakePrefetched(name, taken) is { } prefetched)
 		{
+			bool uploaded = false;
 			try
 			{
 				var ready = Engine_TextureUpload.CreateTexture(prefetched);
+				uploaded = true;
 				SharedTextures[name] = ready;
 				Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxTexture, madeFrom);
 				return ready;
 			}
 			finally
 			{
-				prefetched.Dispose();
+				if (uploaded)
+				{
+					Engine_TextureUpload.RetireTransientImage(prefetched);
+				}
+				else
+				{
+					prefetched.Dispose();
+				}
 			}
 		}
 
