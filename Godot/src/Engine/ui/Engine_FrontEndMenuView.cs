@@ -1491,6 +1491,16 @@ public partial class Engine_FrontEndMenuView : Node3D
 	/// </summary>
 	public float? SlotPitch { get; set; }
 
+	/// <summary>
+	/// THE COLUMN A STILL LIST'S LEFT-STANDING LABELS RUN TO (<see cref="StillRows"/>), canvas x: stated by
+	/// the screen (its panel's inner edge, or short of its value bars); null takes the label column
+	/// mirrored about the screen's centre line (canvas x 0). Every row of a still list stands in one style,
+	/// so a row label is drawn smaller (down to <see cref="MinimumLabelFit"/>) only when it is longer than
+	/// this column, never narrower than the slot style's truncate width. A carousel and centred labels keep
+	/// the slot's truncate width.
+	/// </summary>
+	public float? LabelRight { get; set; }
+
 	/// <summary>Slot <paramref name="slot"/>'s (1-based) height: the table's, or <paramref name="pitch"/> apart about the highlight slot's.</summary>
 	public static float SlotY(int slot, float? pitch) =>
 		pitch is { } step ? Slots[HighlightSlot - 1].Y - ((slot - HighlightSlot) * step) : Slots[slot - 1].Y;
@@ -2096,9 +2106,9 @@ public partial class Engine_FrontEndMenuView : Node3D
 		bool heading = IsHeading(item);
 		MeshInstance3D label = _labels[row];
 		float labelX = heading ? HeadingLabelX : ChildLabelX;
+		RowPose resting = PoseFor(System.Math.Clamp(slot, 1, Slots.Length), item);
 		if (LabelCanvasX is { } labelCanvasX)
 		{
-			RowPose resting = PoseFor(System.Math.Clamp(slot, 1, Slots.Length), item);
 			labelX = LabelAtCanvasX(labelCanvasX, Anchor.X, resting.X, resting.Scale);
 		}
 
@@ -2130,9 +2140,10 @@ public partial class Engine_FrontEndMenuView : Node3D
 		// size is 18 in every style record; it is taken from the table anyway.
 		Style rowStyle = Styles[Slots[(StillRows ? HighlightSlot : System.Math.Clamp(slot, 1, Slots.Length)) - 1].StyleIndex - 1];
 		int size = rowStyle.FontSize;
-		float truncate = rowStyle.Truncate;
-
 		bool centred = LabelCanvasX is not null && LabelsCentred;
+		float truncate = StillRows && !centred
+			? StillLabelWidth(rowStyle.Truncate, Anchor.X + resting.X + (labelX * resting.Scale), resting.Scale, LabelRight)
+			: rowStyle.Truncate;
 		if (_labelText[row] == display && _labelSize[row] == size &&
 			_labelTruncate[row] == truncate && _labelCentred[row] == centred)
 		{
@@ -2181,6 +2192,18 @@ public partial class Engine_FrontEndMenuView : Node3D
 	}
 
 	private static readonly StringName LabelBaseScaleMeta = "label_base_scale";
+
+	/// <summary>
+	/// A still list's label width, in the label's own units: from its canvas start <paramref name="labelLeft"/>
+	/// to <paramref name="right"/> (null: the start mirrored about canvas x 0), through the row's
+	/// <paramref name="rowScale"/>; never narrower than the slot style's <paramref name="truncate"/>. Pure.
+	/// </summary>
+	public static float StillLabelWidth(float truncate, float labelLeft, float rowScale, float? right)
+	{
+		float end = right ?? -labelLeft;
+		float width = (end - labelLeft) / (rowScale > 0f ? rowScale : 1f);
+		return System.MathF.Max(truncate, width);
+	}
 
 	/// <summary>The smallest a long row label is drawn, as a fraction of its slot's size.</summary>
 	private const float MinimumLabelFit = 0.6f;

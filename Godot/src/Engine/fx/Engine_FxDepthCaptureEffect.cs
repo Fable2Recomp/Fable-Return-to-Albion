@@ -346,7 +346,10 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
         {
             return;
         }
-        if (renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD buffers) return;
+        // Released here, on the render thread: a wrapper left to the GC holds a freed viewport's buffers
+        // until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
+        using RenderSceneBuffers? sceneBuffers = renderData.GetRenderSceneBuffers();
+        if (sceneBuffers is not RenderSceneBuffersRD buffers) return;
         Vector2I size = buffers.GetInternalSize();
         if (size.X <= 0 || size.Y <= 0) return;
         if (!HasActiveDepthConsumer(View)) return;

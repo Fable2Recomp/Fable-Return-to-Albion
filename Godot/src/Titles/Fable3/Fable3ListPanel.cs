@@ -61,6 +61,24 @@ public readonly record struct Fable3ListPanel(
 		return (left, System.Math.Max(right, left + 1f));
 	}
 
+	/// <summary>The room between a row's label and its value bar.</summary>
+	public const float LabelToBar = 12f;
+
+	/// <summary>
+	/// The canvas x a list's left-standing labels may run to (the shared view's <c>LabelRight</c>): short of
+	/// the value bars on a page that has them (<paramref name="bars"/>), else the panel's inner right edge;
+	/// null with no panel and no bars (the view's own column, mirrored) and for centred rows.
+	/// </summary>
+	public static float? LabelRight(Fable3ListPanel? panel, bool bars)
+	{
+		if (panel is { Centred: true })
+		{
+			return null;
+		}
+
+		return bars ? Slider(panel).Left - LabelToBar : panel?.Right;
+	}
+
 	/// <summary>The 0..1 canvas x <paramref name="canvasX"/> stands for on a bar from <paramref name="left"/> to <paramref name="right"/>, clamped.</summary>
 	public static float Fraction(float canvasX, float left, float right) =>
 		right > left ? System.Math.Clamp((canvasX - left) / (right - left), 0f, 1f) : 0f;

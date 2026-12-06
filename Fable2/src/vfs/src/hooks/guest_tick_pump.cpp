@@ -8183,7 +8183,12 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
               std::to_string(body == std::string::npos ? 0u : name.size() - body - 1u) +
               " base64 chars>";
     }
-    if (quiet) {
+    // A deferred action is redispatched every tick until the guest takes it: it logs at INFO on
+    // its first dispatch and first deferral, and at its `ran` with the number of deferrals.
+    static std::map<std::string, uint64_t> held;
+    const auto held_entry = held.find(name);
+    const uint64_t deferred_before = held_entry == held.end() ? 0u : held_entry->second;
+    if (quiet || deferred_before != 0u) {
       REXLOG_DEBUG("Refii guest-tick pump: dispatching '{}' ({} of {} this tick)",
                    shown, slot + 1, taken);
     } else {
@@ -8962,7 +8967,11 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
     }
 
     if (ran) {
-      if (quiet) {
+      if (deferred_before != 0u) {
+        REXLOG_INFO("Refii guest-tick pump: ran '{}' on the guest tick thread after {} "
+                    "deferral(s)", shown, deferred_before);
+        held.erase(name);
+      } else if (quiet) {
         REXLOG_DEBUG("Refii guest-tick pump: ran '{}' on the guest tick thread", name);
       } else {
         REXLOG_INFO("Refii guest-tick pump: ran '{}' on the guest tick thread", name);
@@ -8973,14 +8982,14 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
     } else {
       // The world is not ready — no front-end state, or the event ids are not interned yet.
       // Held rather than dropped or forced: the pump runs from the boot movies onward, so
-      // "too early" is normal for the first few hundred ticks. Logged on a rising power of two
-      // so a held action is distinguishable from one the drain never saw, without flooding.
-      static std::atomic<uint64_t> deferrals{0};
-      const uint64_t seen = deferrals.fetch_add(1, std::memory_order_relaxed) + 1;
-      if ((seen & (seen - 1)) == 0) {
-        REXLOG_INFO("Refii guest-tick pump: '{}' DEFERRED — the guest is not ready for it "
-                    "(deferral #{}); the queue will hold it until it is",
-                    name, seen);
+      // "too early" is normal for the first few hundred ticks. Logged at INFO on the action's
+      // first deferral (and its `ran` says how many there were), every later one at debug.
+      const uint64_t seen = ++held[name];
+      if (seen == 1u) {
+        REXLOG_INFO("Refii guest-tick pump: '{}' DEFERRED — the guest is not ready for it; "
+                    "the queue will hold it until it is", shown);
+      } else {
+        REXLOG_DEBUG("Refii guest-tick pump: '{}' DEFERRED (deferral #{})", shown, seen);
       }
 
       GuestTickPumpDeferAction(name);

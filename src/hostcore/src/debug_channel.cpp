@@ -93,6 +93,29 @@
 
 using namespace refii::hostcore;
 
+namespace perf_totals {
+constexpr size_t kCount = static_cast<size_t>(rex::perf::CounterId::kCount);
+
+/// Run totals of the accumulators Profiler::Flip (RefiiHostFrameMark, every host frame) zeroes:
+/// between flips the live value holds only what gathered since the last one.
+std::array<std::atomic<int64_t>, kCount> g_totals{};
+
+/// A level, not a count: the gauges (counter.cpp kIsGauge) and the values set each frame.
+bool IsLevel(rex::perf::CounterId id) {
+    switch (id) {
+        case rex::perf::CounterId::kActiveThreads:
+        case rex::perf::CounterId::kCriticalRegionContentions:
+        case rex::perf::CounterId::kFrameTimeUs:
+        case rex::perf::CounterId::kFps:
+        case rex::perf::CounterId::kBufferQueueDepth:
+        case rex::perf::CounterId::kAudioFrameLatencyUs:
+            return true;
+        default:
+            return false;
+    }
+}
+}  // namespace perf_totals
+
 extern "C" {
 /// Raw guest words for the debug channel — the microscope of last resort.
 ///
@@ -420,17 +443,21 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetKernelObjects(uint32_t* out_handles,
     return written;
 }
 
-/// Every rex::perf counter, LIVE values. Snapshot counters are deliberately not used: they
-/// rotate in Profiler::Flip(), which lives in the command processor — compiled out with the
-/// renderer — so in this build they would read as an eternal zero. Live counters with no reset
-/// site are run totals; rates come from deltas between two reads, taken by the caller.
+/// Every rex::perf counter: an accumulator as its RUN TOTAL (perf_totals::g_totals plus what
+/// gathered since the last flip), a level (perf_totals::IsLevel) as its live value. Rates come
+/// from deltas between two reads, taken by the caller.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPerfCounters(int64_t* out_values, char* out_names,
                                                         uint32_t name_stride, uint32_t capacity) {
     const uint32_t count = static_cast<uint32_t>(rex::perf::CounterId::kCount);
     uint32_t written = 0;
     for (uint32_t i = 0; i < count && written < capacity; ++i) {
         const auto id = static_cast<rex::perf::CounterId>(i);
-        if (out_values != nullptr) out_values[written] = rex::perf::GetCounter(id);
+        const int64_t live = rex::perf::GetCounter(id);
+        if (out_values != nullptr) {
+            out_values[written] = perf_totals::IsLevel(id)
+                                      ? live
+                                      : perf_totals::g_totals[i].load(std::memory_order_relaxed) + live;
+        }
         WriteSlot(out_names, name_stride, written, rex::perf::CounterName(id));
         ++written;
     }
@@ -585,7 +612,27 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetGuestArenaInfo(char* out_name, uint32
 /// command processor, which this build compiles out — so without this the Tracy timeline has no
 /// frame boundaries and the perf snapshot counters never rotate. Calling it here makes
 /// GetSnapshotCounter mean "last frame" and arms the perf_log_csv cvar's per-frame writer.
-REFII_HOST_ABI_EXPORT void RefiiHostFrameMark(void) { rex::perf::Profiler::Flip(); }
+///
+/// THE CVAR IS APPLIED HERE: nothing in the SDK calls rex::perf::SetCsvLogPath, so setting
+/// perf_log_csv (hot-reload) opened no file. Its value is compared each frame and the writer
+/// reopened on a change ("" closes it). Each accumulator's last-frame count joins its run total.
+REFII_HOST_ABI_EXPORT void RefiiHostFrameMark(void) {
+    static std::string csv_applied;
+    std::string csv_wanted = rex::cvar::GetFlagByName("perf_log_csv");
+    if (csv_wanted != csv_applied) {
+        rex::perf::SetCsvLogPath(csv_wanted);
+        REXLOG_INFO("Refii host bridge: perf_log_csv {}", csv_wanted.empty() ? std::string("closed") : csv_wanted);
+        csv_applied = std::move(csv_wanted);
+    }
+
+    rex::perf::Profiler::Flip();
+    for (size_t i = 0; i < perf_totals::kCount; ++i) {
+        const auto id = static_cast<rex::perf::CounterId>(i);
+        if (!perf_totals::IsLevel(id)) {
+            perf_totals::g_totals[i].fetch_add(rex::perf::GetSnapshotCounter(id), std::memory_order_relaxed);
+        }
+    }
+}
 
 /// Per-frame counter snapshots — meaningful once RefiiHostFrameMark runs each frame.
 /// Accumulators are the LAST FRAME's count; gauges are their value at the last flip.

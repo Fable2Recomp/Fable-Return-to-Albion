@@ -175,54 +175,54 @@ public static class Engine_LevelBakedLighting
 	/// </summary>
 	public static LightProbeField? CurrentProbes { get; set; }
 
-    private sealed class RuntimeProbeCache
-    {
-        public Vector4 R;
-        public Vector4 G;
-        public Vector4 B;
-        public Vector3 SampledAt;
-        public bool HasProbe;
-        public bool HasSampledAt;
-    }
+	private sealed class RuntimeProbeCache
+	{
+		public Vector4 R;
+		public Vector4 G;
+		public Vector4 B;
+		public Vector3 SampledAt;
+		public bool HasProbe;
+		public bool HasSampledAt;
+	}
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, RuntimeProbeCache> RuntimeProbes = new();
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, RuntimeProbeCache> RuntimeProbes = new();
 
-    /// <summary>
-    /// Samples the probe field for a runtime entity at its current place and writes its
-    /// lighting. Re-samples once it has moved more than two metres from the last sample, and
-    /// always when it has none; the bake does not move, the entity does.
-    /// Stores the result in a managed <see cref="RuntimeProbeCache"/> to avoid per-relight
-    /// <c>Godot.Collections.Array</c> and <c>SetMeta</c>/<c>GetMeta</c> Variant allocations.
-    /// </summary>
-    public static void LightEntityAt(GeometryInstance3D node, Vector3 regionLocal, LightingFrame? frame)
-    {
-        LightProbeField? probes = CurrentProbes;
-        if (probes is not null && probes.HasData)
-        {
-            RuntimeProbeCache cache = RuntimeProbes.GetOrCreateValue(node);
-            bool sampled = cache.HasSampledAt && cache.SampledAt.DistanceSquaredTo(regionLocal) < 4f;
-            if (!sampled)
-            {
-                var gamePosition = new Vector3(regionLocal.X, regionLocal.Z, regionLocal.Y);
-                ProbeSample sample = probes.Sample(gamePosition);
-                cache.SampledAt = regionLocal;
-                cache.HasSampledAt = true;
-                if (sample.R.LengthSquared() + sample.G.LengthSquared() + sample.B.LengthSquared() > 0f)
-                {
-                    cache.R = sample.R;
-                    cache.G = sample.G;
-                    cache.B = sample.B;
-                    cache.HasProbe = true;
-                }
-                else
-                {
-                    cache.HasProbe = false;
-                }
-            }
-        }
+	/// <summary>
+	/// Samples the probe field for a runtime entity at its current place and writes its
+	/// lighting. Re-samples once it has moved more than two metres from the last sample, and
+	/// always when it has none; the bake does not move, the entity does.
+	/// Stores the result in a managed <see cref="RuntimeProbeCache"/> to avoid per-relight
+	/// <c>Godot.Collections.Array</c> and <c>SetMeta</c>/<c>GetMeta</c> Variant allocations.
+	/// </summary>
+	public static void LightEntityAt(GeometryInstance3D node, Vector3 regionLocal, LightingFrame? frame)
+	{
+		LightProbeField? probes = CurrentProbes;
+		if (probes is not null && probes.HasData)
+		{
+			RuntimeProbeCache cache = RuntimeProbes.GetOrCreateValue(node);
+			bool sampled = cache.HasSampledAt && cache.SampledAt.DistanceSquaredTo(regionLocal) < 4f;
+			if (!sampled)
+			{
+				var gamePosition = new Vector3(regionLocal.X, regionLocal.Z, regionLocal.Y);
+				ProbeSample sample = probes.Sample(gamePosition);
+				cache.SampledAt = regionLocal;
+				cache.HasSampledAt = true;
+				if (sample.R.LengthSquared() + sample.G.LengthSquared() + sample.B.LengthSquared() > 0f)
+				{
+					cache.R = sample.R;
+					cache.G = sample.G;
+					cache.B = sample.B;
+					cache.HasProbe = true;
+				}
+				else
+				{
+					cache.HasProbe = false;
+				}
+			}
+		}
 
-        ApplyInstanceLighting(node, frame);
-    }
+		ApplyInstanceLighting(node, frame);
+	}
 
 	/// <summary>
 	/// Metadata key holding WHICH bake this node carries, matching the shader's selector:

@@ -397,6 +397,59 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetQuestLog(uint32_t* words, uint32_t wo
     return found;
 }
 
+/// One quest's task lines' COMPLETED bytes, in the order of the task vector: the
+/// 8-byte entry at `quest+104..+108` is {+0 tag, +4 completed}, set by the Lua native
+/// "SetObjectiveAsCompleted" (`sub_8251E400`). The pause root's objective line (`sub_82522E48`)
+/// is the LAST entry whose byte is clear. Returns the entries written.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetQuestTaskStates(uint32_t record_id, uint8_t* out,
+                                                           uint32_t capacity) {
+    auto* memory = SafeKernelMemory();
+    if (memory == nullptr || out == nullptr || capacity == 0u) {
+        return 0;
+    }
+
+    uint8_t* base = memory->virtual_membase();
+    if (base == nullptr) {
+        return 0;
+    }
+
+    const uint32_t hero = ResolvePlayerHero(base);
+    const uint32_t log = hero != 0u ? EntityComponent(base, hero, 102u) : 0u;
+    if (log == 0u) {
+        return 0;
+    }
+
+    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
+    const uint32_t begin = GuestWordAt(base, log + 0x10u);
+    const uint32_t end = GuestWordAt(base, log + 0x14u);
+    if (!plausible(begin) || !plausible(end) || end < begin || ((end - begin) % 12u) != 0u) {
+        return 0;
+    }
+
+    for (uint32_t at = begin; at < end; at += 12u) {
+        const uint32_t quest = GuestWordAt(base, at + 4u);
+        if (!plausible(quest) || GuestWordAt(base, quest + 4u) != record_id) {
+            continue;
+        }
+
+        const uint32_t tasks = GuestWordAt(base, quest + 104u);
+        const uint32_t tasks_end = GuestWordAt(base, quest + 108u);
+        if (!plausible(tasks) || tasks_end <= tasks || ((tasks_end - tasks) % 8u) != 0u ||
+            (tasks_end - tasks) > 0x400u) {
+            return 0;
+        }
+
+        uint32_t count = 0;
+        for (uint32_t entry = tasks; entry < tasks_end && count < capacity; entry += 8u) {
+            out[count++] = base[entry + 4u] != 0u ? 1u : 0u;
+        }
+
+        return count;
+    }
+
+    return 0;
+}
+
 
 
 

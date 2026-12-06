@@ -315,12 +315,18 @@ public sealed class Fable2Input : GameTitleInput
 
 		int leftX = state.LeftX;
 
-		// START IS A LEVER IN GAME: the guest's only consumer is the GUI input's raw pass, which
-		// hands it to `sub_82371B10(G, player, 0)` (`CGUIInput_vf6`, 0x82403D50) — open the book,
-		// close it from any pause screen, or the lite pause box. Godot posts `Start:<player>` on the
-		// press and the guest never sees the button. A pad with no player keeps its Start (the
-		// local co-op drop-in), and so does the front end.
-		int startPlayer = HostBridge.IsInGame && !masked ? ModPlayer(pad) : 0;
+		// START IS A LEVER IN GAME: the GUI input's raw pass hands it to `sub_82371B10(G, player, 0)`
+		// (`CGUIInput_vf6`, 0x82403D50) — open the book, close it from any pause screen, or the lite
+		// pause box. Godot posts `Start:<player>` on the press and the guest never sees the button.
+		// A pad with no player keeps its Start (the local co-op drop-in), and so does the front end.
+		//
+		// WHILE THE GUEST HAS A MOVIE OPEN THE BUTTON IS THE GUEST'S: its in-game listener
+		// (`sub_82312220`, disc `sub_8233C7B8`) ends a cutscene movie on START's RELEASE record
+		// (`cmpwi r11,0xF` 0x82312288, `cmplwi r11,5` 0x82312294) from player one's or two's pad
+		// under the movie game mode (`cmpwi r3,0xA` 0x823122DC), by calling the player's stop
+		// (`bl sub_823C15A8` 0x82312370). The record exists only if the pad bit changes.
+		bool movieOpen = HostBridge.MovieState() == HostBridge.MoviePlayback.Wanted;
+		int startPlayer = HostBridge.IsInGame && !masked && !movieOpen ? ModPlayer(pad) : 0;
 		if (startPlayer != 0)
 		{
 			bool startDown = (filter(buttons) & ~wheelBits & ~_heldAcrossUnmask[pad] & Start) != 0;

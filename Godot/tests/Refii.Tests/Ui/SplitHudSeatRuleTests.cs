@@ -75,7 +75,7 @@ public class SplitHudSeatRuleTests
 			["group.FollowerCollection.FollowerCollection"] = "one",
 			["group.FollowerCollection2.FollowerCollection2"] = "two",
 			["group.ReceivedItems.ReceivedItems"] = "first",
-			["group.RelationshipBar.RelationshipBar"] = "first",
+			["group.RelationshipBar.RelationshipBar"] = "both",
 			["group.JudgementConsequences.JudgementConsequences"] = "first",
 			["group.CrimeTimer.CrimeTimer"] = "first",
 			["group.JobMultiplier.JobMultiplier"] = "first",

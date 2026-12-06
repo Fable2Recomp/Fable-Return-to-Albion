@@ -522,7 +522,7 @@ public static class Engine_LevelLighting
 			effects.Add(new Engine_HiZPyramidEffect { View = view, SplitCamera = splitCamera });
 		}
 		if (!Refii.Core.Engine_RendererMode.ClassicActive &&
-		    string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+			string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			effects.Add(new Engine_ScreenSpaceAoEffect { View = view, SplitCamera = splitCamera });
 		}

@@ -1064,6 +1064,11 @@ public static partial class HostBridge
 	/// <summary>A value that is not an address and differs between the two builds.</summary>
 	public static T PickByBuild<T>(T tu1, T unpatched) => IsUnpatchedBuild ? unpatched : tu1;
 
+	/// <summary>The running executable as RefiiHostGuestBuild states it: "tu" (Fable 2 TU1, Fable 3 TU3),
+	/// "disc" (no title update), or null while no bridge is loaded.</summary>
+	public static string? GuestBuildName =>
+		TryGetAbiVersion() is null ? null : IsUnpatchedBuild ? "disc" : "tu";
+
 	/// <summary>The used prefix of a fixed buffer — the bridge reports how many it filled.</summary>
 	internal static uint[] Trim(uint[] buffer, uint count)
 	{

@@ -50,11 +50,39 @@ public class Fable3TargetingTests
 	}
 
 	[TestCase]
-	public void AnUntargetedThingIsForgotten()
+	public void AnUntargetedThingIsForgottenButItsFadingIconStaysItsPlayers()
 	{
-		Target(Trader, 1, true);
+		Target(Trader, 2, true);
 		Target(Trader, 0, true);
 		AssertThat(Fable3Targeting.TargetedBy(Trader)).IsEqual(0);
+
+		// The erased icon fades for a second (vt+28: one second left, `Fade Out`), still player two's.
+		AssertThat(Fable3Targeting.InteractBy(Trader)).IsEqual(2);
+		AssertThat(Engine_EntityHighlight.DrawnInView(0, true, Fable3Targeting.InteractBy(Trader))).IsFalse();
+		AssertThat(Engine_EntityHighlight.DrawnInView(1, true, Fable3Targeting.InteractBy(Trader))).IsTrue();
+	}
+
+	[TestCase]
+	public void ANewTargetingTakesTheThingOver()
+	{
+		Target(Trader, 2, true);
+		Target(Trader, 0, true);
+		Target(Trader, 1, true);
+		AssertThat(Fable3Targeting.InteractBy(Trader)).IsEqual(1);
+		Target(Trader, 0, true);
+		AssertThat(Fable3Targeting.InteractBy(Trader)).IsEqual(1);
+	}
+
+	[TestCase]
+	public void AThingThatNeverShowedTheIconLeavesNothingBehind()
+	{
+		Target(Trader, 1, false);
+		Target(Trader, 0, false);
+		AssertThat(Fable3Targeting.InteractBy(Trader)).IsEqual(0);
+		Fable3Targeting.Clear();
+		Target(Trader, 1, true);
+		Target(Trader, 0, true);
+		Fable3Targeting.Clear();
 		AssertThat(Fable3Targeting.InteractBy(Trader)).IsEqual(0);
 	}
 

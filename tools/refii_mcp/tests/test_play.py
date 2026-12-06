@@ -222,7 +222,8 @@ class PromptsTests(unittest.TestCase):
     def test_filters_prompts_and_fills_pooled_titles(self):
         icons = [
             {"type": 34, "title": "", "pooled": True, "slot": 0, "player": 1},
-            {"type": 35, "title": "GUI_USE_KNOCK", "pooled": False, "slot": -1, "player": 2},
+            {"type": 35, "title": "", "pooled": True, "slot": 1, "player": 2},
+            {"type": 52, "title": "", "pooled": True, "slot": 2, "player": 1},
             {"type": 7, "title": "", "pooled": False, "slot": -1, "player": 1},
         ]
 
@@ -236,7 +237,19 @@ class PromptsTests(unittest.TestCase):
             self.assertEqual([icon["kind"] for icon in out["prompts"]], ["use", "hold"])
             self.assertEqual(out["prompts"][0]["drawnTitle"], "Open")
             self.assertEqual(prompts.prompts({"player": 2})["count"], 1)
-            self.assertEqual(prompts.prompts({"all": True})["count"], 3)
+            self.assertEqual(prompts.prompts({"all": True})["count"], 4)
+
+    def test_adds_the_titles_stated_choices(self):
+        def ask(payload, timeout=5.0):
+            if payload["op"] == "worldicons":
+                return {"ok": True, "icons": []}
+            if payload["op"] == "prompts":
+                return {"ok": True, "choices": [{"text": "Hold Hands", "drawn": True}]}
+            return {"ok": True, "pieces": []}
+        with mock.patch.object(prompts, "ask", ask):
+            out = prompts.prompts({})
+            self.assertEqual(out["count"], 1)
+            self.assertEqual(out["choices"][0]["text"], "Hold Hands")
 
 
 if __name__ == "__main__":

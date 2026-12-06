@@ -158,11 +158,7 @@ public partial class Fable3HostOptions : Fable3ListScreen
 			return null;
 		}
 
-		if (_indices.Length != page.Count)
-		{
-			_indices = page.Read();
-			_cursor = System.Math.Clamp(_cursor, 0, System.Math.Max(0, page.Count - 1));
-		}
+		Match(page);
 
 		// A capture is listening for the next press: the page waits.
 		if (!Engine_UiInputCapture.Blocking && !under)
@@ -170,18 +166,22 @@ public partial class Fable3HostOptions : Fable3ListScreen
 			Drive(page, pressed, down, delta);
 		}
 
-		if (Engine_UiHostOptionsPage.Current is null)
+		// Drive can change the open page — B back to the page under it, a save that leaves, an opener — and
+		// _indices are the open page's from then on, so the rows are composed from the open page.
+		if (Engine_UiHostOptionsPage.Current is not { } shown)
 		{
 			return null;
 		}
 
-		var rows = new List<Fable3ScreenPage.Row>(page.Count);
-		for (int row = 0; row < page.Count; ++row)
+		page = shown;
+		Match(page);
+		bool listening = Engine_UiInputCapture.Armed is not null;
+		string[] lines = RowLines(page, _indices, listening ? _cursor : -1,
+			listening ? Refii.Text.Engine_OwnWords.Say("REFII_PRESS_AN_INPUT") : string.Empty);
+		var rows = new List<Fable3ScreenPage.Row>(lines.Length);
+		for (int row = 0; row < lines.Length; ++row)
 		{
-			string caption = row == _cursor && Engine_UiInputCapture.Armed is not null
-				? Refii.Text.Engine_OwnWords.Say("REFII_PRESS_AN_INPUT")
-				: page.RowsTakeAccept ? page.Caption(row, _indices[row], CommitButton) : page.Caption(row, _indices[row]);
-			rows.Add(new Fable3ScreenPage.Row("row" + row, page.RowTitle(row) + (caption.Length > 0 ? "    " + caption : string.Empty)));
+			rows.Add(new Fable3ScreenPage.Row("row" + row, lines[row]));
 		}
 
 		var prompts = new List<Fable3ScreenPage.Prompt>(3);
@@ -191,6 +191,42 @@ public partial class Fable3HostOptions : Fable3ListScreen
 		}
 
 		return new Fable3ScreenPage(page.Title, rows, _cursor, string.Empty, prompts, true);
+	}
+
+	/// <summary>The pending indices follow <paramref name="page"/>'s rows when their count changed.</summary>
+	private void Match(Engine_UiHostOptionsPage page)
+	{
+		if (_indices.Length != page.Count)
+		{
+			_indices = page.Read();
+			_cursor = System.Math.Clamp(_cursor, 0, System.Math.Max(0, page.Count - 1));
+		}
+	}
+
+	/// <summary>
+	/// Each row's line on <paramref name="page"/> at its pending <paramref name="indices"/>, one per row: its
+	/// title, then its caption (a page whose rows take A captions with <see cref="CommitButton"/>); the
+	/// <paramref name="listeningRow"/> (−1 for none) shows <paramref name="listeningCaption"/> instead. The
+	/// indices are the page's own: a count that differs is a caller holding another page's. Pure.
+	/// </summary>
+	public static string[] RowLines(Engine_UiHostOptionsPage page, int[] indices, int listeningRow, string listeningCaption)
+	{
+		if (indices.Length != page.Count)
+		{
+			throw new System.ArgumentException(
+				$"'{page.Name}' has {page.Count} row(s) and {indices.Length} pending index(es)", nameof(indices));
+		}
+
+		var lines = new string[page.Count];
+		for (int row = 0; row < lines.Length; ++row)
+		{
+			string caption = row == listeningRow
+				? listeningCaption
+				: page.RowsTakeAccept ? page.Caption(row, indices[row], CommitButton) : page.Caption(row, indices[row]);
+			lines[row] = page.RowTitle(row) + (caption.Length > 0 ? "    " + caption : string.Empty);
+		}
+
+		return lines;
 	}
 
 	/// <summary>The button that saves a page whose rows take A.</summary>

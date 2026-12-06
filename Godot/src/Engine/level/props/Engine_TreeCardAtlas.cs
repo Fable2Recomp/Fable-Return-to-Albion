@@ -100,7 +100,10 @@ public partial class Engine_TreeCardAtlas : CompositorEffect
             return;
         }
 
-        if (_job is { } job && renderData.GetRenderSceneBuffers() is RenderSceneBuffersRD buffers)
+        // Released here, on the render thread: a wrapper left to the GC holds a freed viewport's buffers
+        // until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
+        using RenderSceneBuffers? sceneBuffers = _job is not null ? renderData.GetRenderSceneBuffers() : null;
+        if (_job is { } job && sceneBuffers is RenderSceneBuffersRD buffers)
         {
             _job = null;
             Rid source = buffers.GetColorLayer(0, false);

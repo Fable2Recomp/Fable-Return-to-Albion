@@ -49,7 +49,7 @@ public partial class GameDebugServer
 		_flightDue = 1.0;
 		try
 		{
-			string path = _flightLogPath ??= ProjectSettings.GlobalizePath("user://logs/refii_flight.jsonl");
+			string path = _flightLogPath ??= FlightLogPath;
 			if (++_flightWritesSinceSizeCheck >= 60)
 			{
 				_flightWritesSinceSizeCheck = 0;

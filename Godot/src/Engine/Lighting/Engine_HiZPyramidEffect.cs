@@ -377,7 +377,8 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             return;
         }
 
-        if (renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD buffers ||
+        using RenderSceneBuffers? sceneBuffers = renderData.GetRenderSceneBuffers();
+        if (sceneBuffers is not RenderSceneBuffersRD buffers ||
             renderData.GetRenderSceneData() is not RenderSceneDataRD scene)
         {
             return;

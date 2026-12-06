@@ -282,6 +282,11 @@ public static class Fable3HudRegistry
 	public static IReadOnlyList<(uint Hash, string Text)>? BoxLines(uint box) =>
 		BoxLineLists.TryGetValue(box, out (uint Hash, string Text)[]? lines) ? lines : null;
 
+	/// <summary>The slide the registry writer last stated for a name of <paramref name="kind"/>, else its kind's reset, else null.</summary>
+	public static int? StatedSlide(Engine_UiBindings.Kind kind, uint hash) =>
+		Slides.TryGetValue((kind, hash), out Fable3HudStatements.Statement named) ? named.State :
+		Resets.TryGetValue(kind, out Fable3HudStatements.Statement reset) ? reset.State : null;
+
 	/// <summary>The stated line under a text name hash, or null.</summary>
 	public static string? Line(uint lineHash) => LineTexts.TryGetValue(lineHash, out (uint Box, string Text) line) ? line.Text : null;
 

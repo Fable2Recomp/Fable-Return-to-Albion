@@ -6,7 +6,8 @@ description: Play and check Refii (Fable 2) and Refiii (Fable 3) through the ref
 # Driving Refii / Refiii through refii-live
 
 The refii-live tools ask THE running game over its debug channel (found by the handshake file, never a fixed port).
-Tool reference: `tools/refii_mcp/README.md`.
+Tool reference: each tool's own description (`tools/refii_mcp/tools/*.py`); `tools/refii_mcp/README.md` covers the
+channel and the play tools.
 
 ## Rules that hold every time
 
@@ -30,7 +31,7 @@ state belong to another run. Stale handshake = the run is gone.
   then the menu rows (`refii_frontend` cursor) or `refii_action "LoadSave:N"` / `"New Game"`. Confirm a save card
   with ONE `a`.
 - Fable 3: `refii_wait for=frontend-armed` (the "Press START" splash pulsing), then `refii_press start`. There is no
-  LoadSave / New Game verb on Fable 3 yet (`f3load/SHEET.md` has the traced lever).
+  LoadSave / New Game verb on Fable 3 yet (`~/.cache/refii-scratch/d3d12heap/research/playctl/f3load/SHEET.md` has the traced lever).
 - Then `refii_wait for=world`, and `refii_wait for=gameplay` before driving.
 
 ## 3. Where am I, what next

@@ -125,7 +125,42 @@ public sealed class Fable3HudLayout : Engine_HudTitleLayout
     public override bool KeepsReadingOrder(Piece piece) => true;
 
     public override bool SharedOnSplit(Piece piece) =>
-        System.Array.IndexOf(Shared, piece.Id) >= 0 || piece.Id == TargetNames;
+        System.Array.IndexOf(Shared, piece.Id) >= 0 || piece.Id is TargetNames or RelationshipBar;
+
+    /// <summary>The looked-at villager's relationship bars (`RelationshipBar`): one widget holding each couch player's bar.</summary>
+    public const string RelationshipBar = "group.RelationshipBar.RelationshipBar";
+
+    /// <summary>
+    /// The relationship bars by owner. The names widget that shows a name shows its own player's bar of the target
+    /// (TU3 sub_82604EF8 / disc sub_825D9FC8): `lbz r11,0x1C(r30)` 0x82605100 / `lbz r11,0x1C(r31)` 0x825DA1D0 — the
+    /// player flag its ctor stores (<see cref="TargetNameBoxes"/>) — picks the SlideSet name `RelBar2` (dword_83599B70 /
+    /// dword_83558ED0) for player two's widget, else `RelBar1` (dword_83599B6C / dword_83558ECC, FNV-1 of "RelBar1" at
+    /// 0x831EB7F0..0x831EB828 / 0x831B8330..0x831B8368), and slides it to 3 `Couch` on the couch session (session
+    /// +0x80 == 1, `cmpwi cr6,r10,1` 0x826050E4 / +0x7C `cmpwi cr6,r9,1` 0x825DA1B4; `li r5,3` 0x826050F0 / 0x825DA1C0)
+    /// unless the show's last argument is set (the interaction mode's own call, `li r6,1` CInteractionModeMenuNPC_vf1
+    /// 0x829A9850), else 2 `Normal` (`li r5,2` 0x826050FC / 0x825DA1CC), through the SlideSet writer (`bl sub_829B4CA0`
+    /// 0x82605134 / `bl sub_8218D8A0` 0x825DA204). In `hud.bgf` the components `RelationshipBar1` / `RelationshipBar2`
+    /// own those names. A split half shows its own player's bar where the one-player screen has it.
+    /// </summary>
+    private static readonly (string Element, Engine_UiSeats.Seat Owner)[] RelationshipBars =
+    {
+        ("RelationshipBar1", Engine_UiSeats.Seat.PlayerOne),
+        ("RelationshipBar2", Engine_UiSeats.Seat.PlayerTwo),
+    };
+
+    /// <summary>
+    /// Each bar's SlideSet name, its `Couch` slide and where that slide stands the bar across the widget: `hud.bgf`'s
+    /// slide 3 `Couch` moves the inner `RelationshipBar1` node to x -200 and `RelationshipBar2`'s to +200, where 2
+    /// `Normal` (the one-player screen's) and 1 `Hidden` keep both at 0.
+    /// </summary>
+    private static readonly (string Element, uint Name, float CouchX)[] RelationshipBarPlaces =
+    {
+        ("RelationshipBar1", Refii.Core.Engine_GameHash.Fnv1("RelBar1"), -200f),
+        ("RelationshipBar2", Refii.Core.Engine_GameHash.Fnv1("RelBar2"), 200f),
+    };
+
+    /// <summary>The relationship bars' `Couch` slide.</summary>
+    public const int RelationshipBarCouchSlide = 3;
 
     /// <summary>The looked-at names (`TargetNames`): one widget holding each couch player's box.</summary>
     public const string TargetNames = "group.TargetNames.TargetNames";
@@ -151,7 +186,12 @@ public sealed class Fable3HudLayout : Engine_HudTitleLayout
     };
 
     public override System.Collections.Generic.IReadOnlyList<(string Element, Engine_UiSeats.Seat Owner)> SeatedElements(Piece piece) =>
-        piece.Id == TargetNames ? TargetNameBoxes : base.SeatedElements(piece);
+        piece.Id switch
+        {
+            TargetNames => TargetNameBoxes,
+            RelationshipBar => RelationshipBars,
+            _ => base.SeatedElements(piece),
+        };
 
     /// <summary>
     /// Where each looked-at box's name stands across the widget in `hud.bgf`: `SingleBox` on the centre, `CouchBox1`
@@ -175,6 +215,17 @@ public sealed class Fable3HudLayout : Engine_HudTitleLayout
                 if (box == element)
                 {
                     return centre;
+                }
+            }
+        }
+
+        if (piece.Id == RelationshipBar)
+        {
+            foreach ((string bar, uint name, float couchX) in RelationshipBarPlaces)
+            {
+                if (bar == element)
+                {
+                    return Fable3HudRegistry.StatedSlide(Engine_UiBindings.Kind.SlideSet, name) == RelationshipBarCouchSlide ? couchX : 0f;
                 }
             }
         }

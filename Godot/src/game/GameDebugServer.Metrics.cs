@@ -37,6 +37,25 @@ namespace Refii.Game;
 /// </summary>
 public partial class GameDebugServer
 {
+	/// <summary>
+	/// The rex::perf counters nothing writes in this build, each with why: the guest never draws (the
+	/// renderer is off, Godot renders), and Godot hosts the audio (HostAudioDriver, not the SDL driver).
+	/// </summary>
+	public static readonly IReadOnlyDictionary<string, string> PerfCounterAbsent = new Dictionary<string, string>
+	{
+		["frame_time_us"] = "set only by the GPU command processor's swap (XE_SWAP); Godot's frame time is refii_metrics",
+		["fps"] = "set only by the GPU command processor's swap (XE_SWAP); Godot's fps is refii_metrics",
+		["draw_calls"] = "written only by the D3D12 command processor (the Vulkan backend counts none); the guest never draws",
+		["command_buffer_stalls"] = "written only by the D3D12 command processor (the Vulkan backend counts none); the guest never draws",
+		["vertices_processed"] = "written only by the D3D12 command processor (the Vulkan backend counts none); the guest never draws",
+		["texture_cache_hits"] = "written only by the D3D12 texture cache; the guest never draws",
+		["texture_cache_misses"] = "written only by the D3D12 texture cache; the guest never draws",
+		["pipeline_cache_hits"] = "written only by the D3D12 pipeline cache; the guest never draws",
+		["pipeline_cache_misses"] = "written only by the D3D12 pipeline cache; the guest never draws",
+		["buffer_queue_depth"] = "SDL audio driver only; Godot hosts the audio (HostAudioDriver)",
+		["audio_frame_latency_us"] = "no writer anywhere in the runtime",
+		["critical_region_contentions"] = "no writer anywhere in the runtime",
+	};
 
 	public override void _Process(double delta)
 	{
@@ -112,6 +131,14 @@ public partial class GameDebugServer
 		{
 			state["screen"] = gui.Name;
 			state["screenId"] = (int)gui.Id;
+			// A title whose screens are boxes, not pause modes (Fable 3's Options), states the front one.
+			if (gui.Id == NoScreen &&
+				Refii.Core.Engine_TitleGame.Active.DebugRequest("screen", default) is { } boxed &&
+				boxed.TryGetValue("box", out object? box) && box is string kind)
+			{
+				state["screen"] = kind;
+				state["screenBox"] = boxed["address"];
+			}
 		}
 		else
 		{
@@ -547,25 +574,32 @@ public partial class GameDebugServer
 
 			case "perf":
 			{
-				// LIVE values: run totals and gauges, never per-frame rates — the snapshot
-				// rotation lives in the compiled-out renderer. Rates are deltas between reads.
+				// Run totals (accumulators) and live levels (gauges); rates are deltas between
+				// reads. lastFrame: the counts of the last host frame (RefiiHostFrameMark).
+				// A counter with no writer on this architecture is not offered (PerfCounterAbsent).
 				var counters = new Dictionary<string, object?>();
 				foreach ((string name, long value) in Refii.Host.HostBridge.GetPerfCounters())
 				{
-					counters[name] = value;
+					if (!PerfCounterAbsent.ContainsKey(name))
+					{
+						counters[name] = value;
+					}
 				}
 
-				// With FrameMark running each host frame, snapshots mean "last frame".
 				var lastFrame = new Dictionary<string, object?>();
 				foreach ((string name, long value) in Refii.Host.HostBridge.GetPerfSnapshots())
 				{
-					lastFrame[name] = value;
+					if (!PerfCounterAbsent.ContainsKey(name))
+					{
+						lastFrame[name] = value;
+					}
 				}
 
 				return Ok(new Dictionary<string, object?>
 				{
 					["counters"] = counters,
 					["lastFrame"] = lastFrame,
+					["absent"] = PerfCounterAbsent,
 				});
 			}
 

@@ -169,6 +169,10 @@ public partial class GameDebugServer : Node
 	/// </summary>
 	private double _flightDue;
 
+	/// <summary>The flight recorder's file, published in the handshake so a client reads THIS run's
+	/// recorder and not another install's.</summary>
+	private static string FlightLogPath => ProjectSettings.GlobalizePath("user://logs/refii_flight.jsonl");
+
 	private string? _flightLogPath;
 
 	private int _flightWritesSinceSizeCheck;
@@ -240,11 +244,15 @@ public partial class GameDebugServer : Node
 				["boot"] = BootId,
 				["started"] = _started,
 				["title"] = Refii.Core.Engine_Title.Active.Folder,
+				["userDir"] = OS.GetUserDataDir(),
+				["logDir"] = Refii.Core.Engine_Title.Active.LogsDirectory,
+				["flight"] = FlightLogPath,
 			};
 			if (Refii.Host.HostBridge.GetGuestArenaInfo() is { } arena)
 			{
 				handshake["arena"] = arena.Name;
 				handshake["membase"] = arena.Membase;
+				handshake["build"] = Refii.Host.HostBridge.GuestBuildName;
 				_arenaPublished = true;
 			}
 
@@ -444,6 +452,7 @@ public partial class GameDebugServer : Node
 				{
 					["guest"] = HostBridgeUp(),
 					["title"] = Refii.Core.Engine_Title.Active.Folder,
+					["build"] = Refii.Host.HostBridge.GuestBuildName,
 				};
 				if (Refii.Host.HostBridge.GetGuestArenaInfo() is { } arena)
 				{

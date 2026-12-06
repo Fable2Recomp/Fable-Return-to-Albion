@@ -150,13 +150,15 @@ public partial class GameDebugServer
 	/// <summary>
 	/// The `press` op's JOYPAD mode: the press raised as joypad events on the joypad the game treats as
 	/// the pad's (<see cref="GameInput.JoypadForPress"/>; `player` names the pad by
-	/// <see cref="GameInput.PadOfPlayer"/>), through <see cref="GameDebugJoypad"/>. Nothing is put in
+	/// <see cref="GameInput.PadOfPlayer"/>, and then only a joypad already holding it or the dummy —
+	/// never a free real joypad), through <see cref="GameDebugJoypad"/>. Nothing is put in
 	/// the scripted mask: the guest gets it through the device path, as a player's controller.
 	/// `dummy` names the dummy controller's pad (<see cref="GameDebugDummyPad"/>), and so does
 	/// player 2 while no pad is player two's yet and the dummy is connected.
 	/// </summary>
 	private Dictionary<string, object?> JoypadPress(JsonElement root, uint mask, int frames, int pad)
 	{
+		bool byPlayer = false;
 		if (root.TryGetProperty("dummy", out JsonElement dm) && dm.ValueKind == JsonValueKind.True)
 		{
 			pad = GameDebugDummyPad.PressPad(out string? refused);
@@ -168,6 +170,7 @@ public partial class GameDebugServer
 		else if (root.TryGetProperty("player", out JsonElement pl))
 		{
 			int player = pl.GetInt32();
+			byPlayer = true;
 			pad = GameInput.PadOfPlayer(player);
 			if (pad < 0 && player == 2 && Refii.Core.Engine_DummyJoypad.Connected)
 			{
@@ -185,6 +188,20 @@ public partial class GameDebugServer
 		}
 
 		int device = GameInput.JoypadForPress(pad);
+		if (byPlayer && device >= 0 && device != GameInput.JoypadForPad(pad) &&
+			!Refii.Core.Engine_DummyJoypad.Is(device))
+		{
+			// A player's press goes to the joypad already playing that player, or the dummy: a free
+			// real joypad would be drafted to the pad by the press, someone's own controller.
+			return new Dictionary<string, object?>
+			{
+				["ok"] = false,
+				["error"] = $"no joypad plays guest pad {pad} yet, and the press would draft joypad {device} " +
+					$"'{Refii.Core.Engine_Joypads.Name(device)}' — connect the dummy (refii_pads do=connect) " +
+					"or press in the scripted mode",
+			};
+		}
+
 		if (device < 0)
 		{
 			return new Dictionary<string, object?>
@@ -864,9 +881,19 @@ public partial class GameDebugServer
 					return Ok(new Dictionary<string, object?> { ["posted"] = "frontend_lua" });
 				}
 
-				string action = chunk.StartsWith(gamePrefix, System.StringComparison.Ordinal)
-					? "debug-gamelua:" + chunk.Substring(gamePrefix.Length)
-					: "debug-lua:" + chunk;
+				// The guest's GUI Lua is cut on both titles: no presentation carries a script library
+				// to run a bare chunk in. Answered here, at once, with what does run.
+				if (!chunk.StartsWith(gamePrefix, System.StringComparison.Ordinal))
+				{
+					return new Dictionary<string, object?>
+					{
+						["ok"] = false,
+						["error"] = "the guest's GUI Lua is cut — run the chunk in the game VM: refii_eval " +
+							"(returns its value), or refii_lua with the chunk prefixed '@game ' (ran or not)",
+					};
+				}
+
+				string action = "debug-gamelua:" + chunk.Substring(gamePrefix.Length);
 				ulong before = Refii.Host.HostBridge.DebugCallResult()?.Seq ?? 0;
 				uint queued = Refii.Host.HostBridge.PostFrontEndAction(action);
 				return Ok(new Dictionary<string, object?>

@@ -640,7 +640,7 @@ public partial class Fable3GuiNatives : Node
 				if (address != 0u && _screens.Add(address))
 				{
 					_screenKinds[address] = kind;
-					Fable3ScreenBoxes.Shown(+1, Fable3ScreenBoxes.RootOf(kind), address);
+					Fable3ScreenBoxes.Shown(+1, Fable3ScreenBoxes.RootOf(kind), address, kind);
 					GD.Print($"[fable3-screens] {kind} box {address:X8} '{name}' shown — text '{text}'");
 				}
 

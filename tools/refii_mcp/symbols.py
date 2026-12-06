@@ -1,27 +1,26 @@
 """Symbolization: raw guest addresses become IDA's names, offline.
 
-The tables are one-time exports from the IDA database (tools/cache/guest_symbols.tsv and
-guest_globals.tsv — start\tend\tname and addr\tname, bare uppercase hex). They are OUR
-analysis metadata, refreshed by re-running the export when renames matter; a stale name is
-still the right function, because code addresses do not move in a fixed XEX image.
+The tables are one-time exports from ONE IDA database — one title, one build — kept at
+tools/cache/<Title>/<build>/guest_symbols.tsv and guest_globals.tsv (start\tend\tname and
+addr\tname, bare uppercase hex). The older tools/cache/guest_symbols.tsv pair is Fable 2 TU1's
+export and stands for Fable2/tu only. A table is used only while the handshake names its title
+and build (tu/disc): another executable's names on these addresses would be confidently wrong.
+A stale name is still the right function, because code addresses do not move in a fixed XEX image.
 
 Every consumer goes through annotate()/resolve() so an address prints the same way
 everywhere: "82170CCC sub_82170050+0x7C".
 """
 import bisect
 import os
+import time
 
-SYMBOLS = os.environ.get(
-    "REFII_MCP_SYMBOLS",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                 "cache", "guest_symbols.tsv"),
-)
-GLOBALS = os.environ.get(
-    "REFII_MCP_GLOBALS",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                 "cache", "guest_globals.tsv"),
-)
+from .channel import handshake_info
 
+CACHE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cache")
+LEGACY = ("Fable2", "tu")
+
+_key = None      # (title, build) the tables below were loaded for
+_checked = 0.0   # when the handshake was last read
 _starts = None   # sorted function starts
 _ends = []       # end for _starts[i]
 _names = []      # name for _starts[i]
@@ -30,13 +29,61 @@ _globals = {}    # addr -> name
 _global_addrs = []
 
 
-def _load():
+def paths(title, build):
+    """The (symbols, globals) tables for one title and build; env overrides win."""
+    folder = os.path.join(CACHE, title or "", build or "")
+    symbols = os.path.join(folder, "guest_symbols.tsv")
+    globals_ = os.path.join(folder, "guest_globals.tsv")
+    if (title, build) == LEGACY and not os.path.exists(symbols):
+        symbols = os.path.join(CACHE, "guest_symbols.tsv")
+        globals_ = os.path.join(CACHE, "guest_globals.tsv")
+    return (os.environ.get("REFII_MCP_SYMBOLS", symbols),
+            os.environ.get("REFII_MCP_GLOBALS", globals_))
+
+
+def running():
+    """(title, build) the handshake names, alive or not; (None, None) without one."""
+    info, _error = handshake_info()
+    if not info:
+        return None, None
+    return info.get("title"), info.get("build")
+
+
+def where():
+    """What the tables are for and where they would be — for a tool's 'no symbols' answer."""
+    title, build = running()
+    if not title or not build:
+        return "no game handshake names the title and build, so no symbol table applies"
+    return f"no symbol tables for {title} {build} at {paths(title, build)[0]} — " \
+           "export that IDA database's names there"
+
+
+def _reset():
     global _starts
-    if _starts is not None:
-        return
     _starts = []
+    _ends.clear()
+    _names.clear()
+    _by_name.clear()
+    _globals.clear()
+    _global_addrs.clear()
+
+
+def _load():
+    global _starts, _key, _checked
+    now = time.monotonic()
+    if _starts is not None and now - _checked < 1.0:
+        return
+    _checked = now
+    key = running()
+    if _starts is not None and key == _key:
+        return
+    _key = key
+    _reset()
+    if not key[0] or not key[1]:
+        return
+    symbols, globals_ = paths(*key)
     try:
-        with open(SYMBOLS) as table:
+        with open(symbols) as table:
             rows = []
             for line in table:
                 parts = line.rstrip("\n").split("\t")
@@ -54,7 +101,7 @@ def _load():
     except OSError:
         pass
     try:
-        with open(GLOBALS) as table:
+        with open(globals_) as table:
             for line in table:
                 parts = line.rstrip("\n").split("\t")
                 if len(parts) == 2:

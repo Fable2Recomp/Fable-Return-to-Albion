@@ -103,7 +103,9 @@ def press_payload(args):
                 "keeps the pad connected for the rest of the run. 'dummy': the debug dummy "
                 "controller's pad, a joypad press."},
         "player": {"type": "integer", "description": "mode='joypad' only: player 1 or 2, the pad "
-                   "the title says that player plays on (in place of pad)."},
+                   "the title says that player plays on (in place of pad). Pressed only on the joypad "
+                   "already playing it, or the dummy: a press that would draft a free real joypad "
+                   "(someone's own controller) is refused."},
         "lx": {"type": "number", "description": "Left stick X, -1..1, held like the buttons."},
         "ly": {"type": "number", "description": "Left stick Y, -1..1 (up positive)."},
         "rx": {"type": "number", "description": "Right stick X, -1..1."},

@@ -160,4 +160,19 @@ public class Fable3ListPanelTests
 		// Stats' pages stand their rows in different columns: it keeps the template's.
 		AssertThat(Fable3ScreenFrames.FrameOf(Fable3ScreenModel.Stats)!.Value.Rows.HasValue).IsFalse();
 	}
+
+	/// <summary>
+	/// The labels' column runs to the panel's inner edge, short of a value bar on a page with bars, and is
+	/// the view's own (null) with no panel and no bars and for centred rows: every row of one list stands
+	/// at one size unless it outruns that whole column (the Controller and Keyboard page, run 11).
+	/// </summary>
+	[TestCase]
+	public void TheLabelsRunToThePanelsEdgeOrShortOfItsBars()
+	{
+		AssertThat(Fable3ListPanel.LabelRight(HeroStatus, bars: false)).IsEqual(545f);
+		AssertThat(Fable3ListPanel.LabelRight(HeroStatus, bars: true)).IsEqual(257f - Fable3ListPanel.LabelToBar);
+		AssertThat(Fable3ListPanel.LabelRight(null, bars: false).HasValue).IsFalse();
+		AssertThat(Fable3ListPanel.LabelRight(null, bars: true)).IsEqual(Fable3ListPanel.DefaultSliderLeft - Fable3ListPanel.LabelToBar);
+		AssertThat(Fable3ListPanel.LabelRight(new Fable3ListPanel(0f, 0f, 1), bars: false).HasValue).IsFalse();
+	}
 }

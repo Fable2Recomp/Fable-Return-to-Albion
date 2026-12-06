@@ -329,6 +329,10 @@ public sealed class Fable3Title : Engine_TitleGame
 				return DebugFrontEnd();
 			case "rows":
 				return DebugRows();
+			case "screen":
+				return DebugScreen();
+			case "prompts":
+				return DebugPrompts();
 			case "f3ui":
 				break;
 			default:
@@ -350,7 +354,50 @@ public sealed class Fable3Title : Engine_TitleGame
 		return new System.Collections.Generic.Dictionary<string, object?> { ["ok"] = true, ["documents"] = documents };
 	}
 
-	public override System.Collections.Generic.IReadOnlyList<string> DebugOps => new[] { "f3ui" };
+	public override System.Collections.Generic.IReadOnlyList<string> DebugOps => new[] { "f3ui", "prompts", "screen" };
+
+	/// <summary>
+	/// `screen`: the front box-manager screen as the hooks stated it (`@Box.Show screen:…`,
+	/// <see cref="Fable3ScreenBoxes"/>) — Options and the other screens are boxes, not GUI pause modes.
+	/// </summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugScreen() => new()
+	{
+		["ok"] = true,
+		["box"] = Fable3ScreenBoxes.ScreenKind,
+		["address"] = $"{Fable3ScreenBoxes.ScreenBox:X8}",
+		["showing"] = Fable3ScreenBoxes.Showing,
+	};
+
+	/// <summary>
+	/// `prompts`: the emotion choices drawn at the last refresh (RefiiHostGetFable3EmotionChoices) —
+	/// the labelled prompts (Interact, Hold Hands, …) are these records, not world-icon titles.
+	/// </summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugPrompts()
+	{
+		var choices = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object?>>();
+		foreach (Fable3WorldIcons.EmotionChoice choice in Fable3WorldIcons.ChoicesDrawn)
+		{
+			choices.Add(new System.Collections.Generic.Dictionary<string, object?>
+			{
+				["text"] = choice.Text,
+				["name"] = choice.Name,
+				["record"] = choice.RecordName,
+				["action"] = choice.Action,
+				["entity"] = $"{choice.Entity:X8}",
+				["icon"] = $"{choice.Icon:X8}",
+				["iconType"] = choice.IconType,
+				["owner"] = $"{choice.Player:X}",
+				["holdable"] = choice.Holdable,
+				["held"] = choice.Held,
+				["ringOn"] = choice.RingOn,
+				["progress"] = choice.Progress,
+				["complete"] = choice.Complete,
+				["drawn"] = choice.Drawn,
+			});
+		}
+
+		return new System.Collections.Generic.Dictionary<string, object?> { ["ok"] = true, ["choices"] = choices };
+	}
 
 	/// <summary>
 	/// The front end for the debug channel: Fable 3's is the "Press START" splash, as the guest states it

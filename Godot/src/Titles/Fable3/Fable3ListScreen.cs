@@ -304,6 +304,13 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		_panel = panel;
 		_view.LabelCanvasX = panel?.LabelX ?? (centred ? Fable3ListCursor.CentreLine : (float?)null);
 		_view.LabelsCentred = panel?.Centred ?? true;
+		bool bars = false;
+		foreach (Fable3ScreenPage.Row row in page.Rows)
+		{
+			bars |= row.Bar is not null;
+		}
+
+		_view.LabelRight = Fable3ListPanel.LabelRight(panel, bars);
 		_view.CursorCanvasX = _cursorDressed ? panel?.CentreX ?? Fable3ListCursor.CentreLine : null;
 		(float ViewY, float? Pitch)? placed = Fable3ListPanel.Rows(panel,
 			pitch => Engine_FrontEndMenuView.SlotY(Engine_UiExpandableMenu.StillTopSlot, pitch));

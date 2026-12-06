@@ -50,7 +50,10 @@ public partial class Engine_TemporalHistoryEffect : CompositorEffect
 			return;
 		}
 
-		if (renderData.GetRenderSceneBuffers() is RenderSceneBuffersRD buffers &&
+		// Released here, on the render thread: a wrapper left to the GC holds a freed viewport's buffers
+		// until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
+		using RenderSceneBuffers? sceneBuffers = renderData.GetRenderSceneBuffers();
+		if (sceneBuffers is RenderSceneBuffersRD buffers &&
 			buffers.HasTexture(TaaContext, TaaHistory))
 		{
 			buffers.ClearContext(TaaContext);

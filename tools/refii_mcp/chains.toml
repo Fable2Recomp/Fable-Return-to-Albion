@@ -3,23 +3,32 @@
 # THE RULE FOR THIS FILE: a chain goes in ONLY with its verification named. Every entry is an
 # offset sequence someone already paid to establish in IDA; an unverified guess in here would
 # launder itself into looking established, which is exactly the wrong-base trap this file
-# exists to kill. base is hex without 0x; deref is walked left to right, each offset added to
-# the cursor and the word there loaded (so [0] means "the global holds a POINTER — deref it").
+# exists to kill. Chains are PER TITLE (the handshake's `title`, [<Title>.<chain>]) and their
+# base PER BUILD (the handshake's `build`: tu or disc) — a global's address differs between a
+# title's two executables, and a chain only one build was checked on names only that build.
+# base is hex without 0x; deref is walked left to right, each offset added to the cursor and
+# the word there loaded (so [0] means "the global holds a POINTER — deref it").
 
-[game-root]
-base = "83496AB8"
+[Fable2.game-root]
+base = { tu = "83496AB8", disc = "83496920" }
 deref = [0]
 note = "The game root object. The raw global holds a pointer; every root-relative offset is measured AFTER this deref."
-verified = "memory refii-game-root-needs-a-deref; repeated decompiles against *(0x83496AB8)"
+verified = "World_RequestLevelChange inline chain: TU1 82350BD0 `lis/lwz r11,dword_83496AB8`, disc 8234AB78 `lis/lwz r11,dword_83496920`"
 
-[game-p]
-base = "83496AB8"
+[Fable2.game-p]
+base = { tu = "83496AB8", disc = "83496920" }
 deref = [0, 0x0C]
 note = "The object 'p' that owns the gameflow (at p+0x80). NOT the root itself — the +0x80 is measured from HERE."
-verified = "World_RequestLevelChange 0x82350B20 inline chain, quoted in host_bridge.cpp level-change comment"
+verified = "World_RequestLevelChange: TU1 82350BD8 / disc 8234AB80 `lwz r10,0xC(r11)`"
 
-[gameflow-queue-head]
-base = "83496AB8"
+[Fable2.gameflow-queue-head]
+base = { tu = "83496AB8", disc = "83496920" }
 deref = [0, 0x0C, 0x80, 4, 4, 4, 8]
 note = "The gameflow command at the head of the queue. Hops: root, p(+0xC), v19(+0x80), gf(+4), sentinel(+4), node(+4), cmd(+8). If the node hop equals the sentinel hop the queue is EMPTY and the final value is garbage — read the hop list, not just the tail."
-verified = "World_RequestLevelChange 0x82350B20; the same walk RefiiHostGetLevelChange ships"
+verified = "World_RequestLevelChange TU1 82350BD0-82350C00 / disc 8234AB78-8234ABA8, the same instructions on both; the walk RefiiHostGetLevelChange ships"
+
+[Fable3.game-root]
+base = { tu = "83597034", disc = "83556540" }
+deref = [0]
+note = "The global the game's components are reached through (Fable 3's counterpart of Fable 2's root global). It holds the CURRENT component: at the front end that is the GUI component, so offsets below it differ by phase — prove them before use. Fable 2's game-p / gameflow chains are not known here."
+verified = "Lua_Timing_GetProgramFrame: TU3 8225A750 / disc 8225B078 `lis/lwz r11,dword_83597034|83556540; lwz r10,0xC(r11); lwz r3,0xB0(r10); blr`"

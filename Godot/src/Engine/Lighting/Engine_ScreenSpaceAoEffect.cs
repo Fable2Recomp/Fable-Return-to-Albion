@@ -401,7 +401,10 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			return;
 		}
 
-		if (renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD buffers ||
+		// Released here, on the render thread: a wrapper left to the GC holds a freed viewport's buffers
+		// until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
+		using RenderSceneBuffers? sceneBuffers = renderData.GetRenderSceneBuffers();
+		if (sceneBuffers is not RenderSceneBuffersRD buffers ||
 		    renderData.GetRenderSceneData() is not RenderSceneDataRD scene)
 		{
 			return;

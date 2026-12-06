@@ -375,43 +375,14 @@ public partial class Fable3WorldIcons : SubViewportContainer
 
 				_heroesSnapshot = heroes;
 				_choicesSnapshot = choices;
+				ChoicesDrawn = choices.Count > 0 ? new List<EmotionChoice>(choices) : System.Array.Empty<EmotionChoice>();
 				ChoicesUp = choices.Count > 0;
 			}
 			else
 			{
 				_choices.Clear();
 				_choicesSnapshot = _choices;
-				_heroesSnapshot = (0ul, 0ul);
-				ChoicesUp = false;
-			}
-		}
-
-		if (guestRefresh || hasModMarkers)
-		{
-			_list.Clear();
-			_list.AddRange(_guestSprites);
-			_listTwo.Clear();
-			_listTwo.AddRange(_guestSpritesTwo);
-
-			// THE MODS' MARKERS (mark / unmark on every surface) through the one composition after the game's
-			// icons, on the same layer and projector. One screen: a couch pair shares it (both players'
-			// markers), an online machine shows its own player's. Split: each half its own player's, sized by
-			// that half's camera, as Fable 2's halves.
-			if (hasModMarkers)
-			{
-				Engine_HudModMarkers.LoadIcon ??= name => Engine_HudModMarkers.LoadIconWith(name, Fable3Art.Load);
-				double clock = Godot.Time.GetTicksMsec() / 1000.0;
-				if (split)
-				{
-					Engine_HudModMarkers.ComposeMarkers(_list, 1, false,
-						_markerDistanceOne ??= guest => ViewDistanceSquared(_views[0], guest), clock);
-					Engine_HudModMarkers.ComposeMarkers(_listTwo, 2, false,
-						_markerDistanceTwo ??= guest => ViewDistanceSquared(_views[1], guest), clock);
-			}
-			else
-			{
-				_choices.Clear();
-				_choicesSnapshot = _choices;
+				ChoicesDrawn = System.Array.Empty<EmotionChoice>();
 				_heroesSnapshot = (0ul, 0ul);
 				ChoicesUp = false;
 			}
@@ -1057,6 +1028,10 @@ public partial class Fable3WorldIcons : SubViewportContainer
 	/// — and on the keyboard 1-5 and the left mouse button, as Fable III PC binds them — pick them.
 	/// </summary>
 	public static bool ChoicesUp { get; private set; }
+
+	/// <summary>The choices of the drawer's last guest refresh (empty while the HUD is hidden), a copy
+	/// the debug channel's `prompts` op reads without touching the drawer's list.</summary>
+	public static IReadOnlyList<EmotionChoice> ChoicesDrawn { get; private set; } = System.Array.Empty<EmotionChoice>();
 
 	/// <summary>The choices this frame; the list is reused until the next call.</summary>
 	public static IReadOnlyList<EmotionChoice> GetEmotionChoices()

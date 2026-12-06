@@ -110,4 +110,58 @@ public class CouchTargetNamesTests
 		AssertThat(Fable3HudLayout.Instance.SeatedElements(Piece("group.QuestBox.TopBox")).Count).IsEqual(0);
 		AssertThat(Fable2HudLayout.Instance.SeatedElements(Piece(Fable3HudLayout.TargetNames)).Count).IsEqual(0);
 	}
+
+	/// <summary>
+	/// The relationship bars: one widget, a bar per couch player (`RelationshipBar1` player one's, `RelationshipBar2`
+	/// player two's, as the names widget's player flag picks `RelBar1` / `RelBar2`). Both halves draw the widget, each
+	/// keeps its own player's bar, and on the `Couch` slide (3, the couch session's) the bar the half keeps stands on the
+	/// half's centre line, where `Normal` (2, the one-player screen's) has it. The whole window keeps the cut.
+	/// </summary>
+	[TestCase]
+	public void EachHalfKeepsItsOwnPlayersRelationshipBarWhereOnePlayerHasIt()
+	{
+		Fable3HudLayout rules = Fable3HudLayout.Instance;
+		Engine_HudLayout.Piece bars = Piece(Fable3HudLayout.RelationshipBar);
+		AssertThat(rules.SharedOnSplit(bars)).IsTrue();
+		AssertThat(rules.OwnerOf(bars)).IsEqual(Engine_UiSeats.Seat.Whole);
+		bool cut = false;
+		foreach (Engine_HudLayout.GroupSubtree group in Fable3Hud.Groups)
+		{
+			cut |= Fable3HudLayout.RelationshipBar == "group." + group.Label + "." + group.Name;
+		}
+
+		AssertThat(cut).IsTrue();
+		var owned = rules.SeatedElements(bars);
+		AssertThat(owned.Count).IsEqual(2);
+		AssertThat(owned[0]).IsEqual(("RelationshipBar1", Engine_UiSeats.Seat.PlayerOne));
+		AssertThat(owned[1]).IsEqual(("RelationshipBar2", Engine_UiSeats.Seat.PlayerTwo));
+		AssertThat(Engine_HudLayout.HidesInSeat(Engine_UiSeats.Seat.PlayerOne, owned[1].Owner)).IsTrue();
+		AssertThat(Engine_HudLayout.HidesInSeat(Engine_UiSeats.Seat.PlayerTwo, owned[0].Owner)).IsTrue();
+
+		Fable3HudRegistry.Clear();
+		try
+		{
+			// Nothing stated, and `Normal`: the bar already stands on the centre.
+			AssertThat(rules.SeatedElementCentre(bars, "RelationshipBar1")).IsEqual(0f);
+			Fable3HudRegistry.Slide("SlideSetName", Refii.Core.Engine_GameHash.Fnv1("RelBar1"), 2);
+			AssertThat(rules.SeatedElementCentre(bars, "RelationshipBar1")).IsEqual(0f);
+
+			// `Couch`: the slide puts the inner node at -200 / +200; the half moves the component back by as much.
+			Fable3HudRegistry.Slide("SlideSetName", Refii.Core.Engine_GameHash.Fnv1("RelBar1"), Fable3HudLayout.RelationshipBarCouchSlide);
+			Fable3HudRegistry.Slide("SlideSetName", Refii.Core.Engine_GameHash.Fnv1("RelBar2"), Fable3HudLayout.RelationshipBarCouchSlide);
+			foreach ((string bar, float couchX) in new[] { ("RelationshipBar1", -200f), ("RelationshipBar2", 200f) })
+			{
+				float centre = rules.SeatedElementCentre(bars, bar);
+				AssertThat(centre).OverrideFailureMessage(bar).IsEqual(couchX);
+				AssertThat(Engine_HudLayout.SeatedElementX(0f, centre, true) + couchX).OverrideFailureMessage(bar).IsEqual(0f);
+				AssertThat(Engine_HudLayout.SeatedElementX(0f, centre, false)).OverrideFailureMessage(bar).IsEqual(0f);
+			}
+
+			AssertThat(Fable2HudLayout.Instance.SeatedElements(bars).Count).IsEqual(0);
+		}
+		finally
+		{
+			Fable3HudRegistry.Clear();
+		}
+	}
 }

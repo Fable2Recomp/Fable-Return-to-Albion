@@ -283,5 +283,26 @@ class PollTests(unittest.TestCase):
         self.assertEqual(result["checks"][0]["value"], 31)
 
 
+
+class PerTitleChainTests(unittest.TestCase):
+    def test_a_chain_takes_the_running_builds_base(self):
+        from refii_mcp import chainfile
+        self.assertEqual(chainfile.get("game-root", "Fable2", "tu")[0], 0x83496AB8)
+        self.assertEqual(chainfile.get("game-root", "Fable2", "disc")[0], 0x83496920)
+        self.assertEqual(chainfile.get("game-root", "Fable3", "tu")[0], 0x83597034)
+        self.assertEqual(chainfile.get("game-root", "Fable3", "disc")[0], 0x83556540)
+
+    def test_a_chain_not_known_on_a_title_is_refused(self):
+        from refii_mcp import chainfile
+        self.assertIsInstance(chainfile.get("game-p", "Fable3", "tu"), str)
+        self.assertIsInstance(chainfile.get("game-root", "Fable2", None), str)
+
+    def test_symbol_tables_are_per_title_and_build(self):
+        from refii_mcp import symbols
+        self.assertTrue(symbols.paths("Fable2", "tu")[0].endswith("guest_symbols.tsv"))
+        self.assertIn(os.path.join("Fable3", "disc"), symbols.paths("Fable3", "disc")[0])
+        self.assertNotEqual(symbols.paths("Fable2", "disc")[0], symbols.paths("Fable2", "tu")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

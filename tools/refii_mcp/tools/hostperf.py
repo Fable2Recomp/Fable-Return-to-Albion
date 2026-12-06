@@ -120,8 +120,6 @@ _RENDER_LEVERS = {
                                  "rest is the ambient the GI traces. 0 is the floor off."},
     "giHalf": {"type": "boolean",
                "description": "Resolve the GI at half the frame's resolution (the default) or at every pixel."},
-    "shadowParaboloid": {"type": "boolean",
-                         "description": "Fixture omni shadow maps as two paraboloids instead of six cube faces."},
     "staticHiZ": {"type": "boolean", "description": "Unified GPU Hi-Z static prop/terrain culling on/off."},
     "deepAudit": {"type": "boolean", "description": "Gated 2 Hz behind-wall leak detector on/off."},
     "propShadow": {"type": "boolean",
@@ -428,26 +426,38 @@ def perfcsv(args):
             if entry.get("name") == "perf_log_csv":
                 path = entry.get("value", "")
         if not path:
+            from ..channel import handshake_info
+            info, _ = handshake_info()
+            where = os.path.join(str((info or {}).get("logDir") or "<the title's logs folder>"),
+                                 "perf.csv")
             return {"ok": False, "error": "perf_log_csv is not set — refii_cvar_set it to a "
-                                          "file path first (hot-reload, no rebuild)"}
+                                          f"file path first (hot-reload, no rebuild), e.g. {where}"}
     try:
         with open(path) as file:
             rows = list(csv.DictReader(file))
     except OSError as error:
-        return {"ok": False, "error": str(error)}
+        return {"ok": False, "error": f"{error} — the game opens the file at its next frame "
+                                      "after the cvar is set (its log says `perf_log_csv`); "
+                                      "the folder must exist"}
     if not rows:
-        return {"ok": False, "error": f"{path} has no frames yet"}
+        return {"ok": False, "error": f"{path} has no frames yet (rows are flushed every 60 "
+                                      "frames)"}
 
+    # The columns no writer fills in this build (the `perf` op's `absent`) are left out.
+    absent = ask({"op": "perf"}).get("absent") or {}
     take = rows[-max(1, int(args.get("frames", 300))):]
     summary = {}
     for name in take[0]:
+        if name in absent:
+            continue
         try:
             values = [float(row[name]) for row in take]
         except (ValueError, TypeError):
             continue
         summary[name] = {"mean": round(sum(values) / len(values), 2),
                          "max": round(max(values), 2)}
-    return {"ok": True, "path": path, "frames": len(take), "counters": summary}
+    return {"ok": True, "path": path, "frames": len(take), "counters": summary,
+            "note": "per host frame: each row is one RefiiHostFrameMark"}
 
 
 @tool(
