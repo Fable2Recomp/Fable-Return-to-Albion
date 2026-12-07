@@ -75,6 +75,28 @@ public class OptionsPendingTests
 		public override int[] Read() => new[] { 0, 0 };
 	}
 
+	/// <summary>A host page with a switch row (2 choices), a three-way row and a row never stated (-1).</summary>
+	private sealed class SwitchRowPage : Engine_UiHostOptionsPage
+	{
+		public readonly List<(int Row, int Index)> Changes = new();
+
+		public override string Name => "SwitchRows";
+
+		public override string Title => "Switch rows";
+
+		public override int Count => 3;
+
+		public override string RowTitle(int row) => $"row{row}";
+
+		public override int Choices(int row) => row == 1 ? 3 : 2;
+
+		public override string Caption(int row, int index) => $"{row}:{index}";
+
+		public override int[] Read() => new[] { 1, 0, -1 };
+
+		public override void Changed(int row, int index) => Changes.Add((row, index));
+	}
+
 	private const string Pages = "Foreground.Book.Pages.";
 
 	private static void ClearStated()
@@ -223,6 +245,60 @@ public class OptionsPendingTests
 		AssertThat(Engine_UiOptionsPending.StepIndex(0, -1, 5, false)).IsEqual(0);
 		AssertThat(Engine_UiOptionsPending.StepIndex(4, 1, 5, false)).IsEqual(4);
 		AssertThat(Engine_UiOptionsPending.StepIndex(1, 1, 5, false)).IsEqual(2);
+	}
+
+	[TestCase]
+	public void AHostStepWrapsOnlyATwoChoiceRow()
+	{
+		AssertThat(Engine_UiOptionsPending.HostStep(1, 1, 2)).IsEqual(0);
+		AssertThat(Engine_UiOptionsPending.HostStep(0, -1, 2)).IsEqual(1);
+		AssertThat(Engine_UiOptionsPending.HostStep(0, 1, 2)).IsEqual(1);
+		AssertThat(Engine_UiOptionsPending.HostStep(1, -1, 2)).IsEqual(0);
+		AssertThat(Engine_UiOptionsPending.HostStep(2, 1, 3)).IsEqual(2);
+		AssertThat(Engine_UiOptionsPending.HostStep(0, -1, 3)).IsEqual(0);
+		AssertThat(Engine_UiOptionsPending.HostStep(1, 1, 3)).IsEqual(2);
+		AssertThat(Engine_UiOptionsPending.HostStep(-1, 1, 2)).IsEqual(-1);
+		AssertThat(Engine_UiOptionsPending.HostStep(-1, -1, 2)).IsEqual(-1);
+	}
+
+	[TestCase]
+	public void AHostSwitchRowFlipsEitherWayAndALongerRowStopsAtItsEnds()
+	{
+		Engine_UiOptionsPending.Leave();
+		try
+		{
+			var page = new SwitchRowPage();
+			Engine_UiOptionsPending.EnterHost(page);
+
+			// On + Right flips to Off, Right again back On; Left from On flips to Off.
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
+			AssertThat(Engine_UiOptionsPending.IndexOf(0)).IsEqual(0);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
+			AssertThat(Engine_UiOptionsPending.IndexOf(0)).IsEqual(1);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
+			AssertThat(Engine_UiOptionsPending.IndexOf(0)).IsEqual(0);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
+			AssertThat(Engine_UiOptionsPending.IndexOf(0)).IsEqual(1);
+
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Down);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
+			AssertThat(Engine_UiOptionsPending.IndexOf(1)).IsEqual(0);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
+			AssertThat(Engine_UiOptionsPending.IndexOf(1)).IsEqual(2);
+
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Down);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
+			Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
+			AssertThat(Engine_UiOptionsPending.IndexOf(2)).IsEqual(-1);
+
+			AssertThat(string.Join(" ", page.Changes)).IsEqual("(0, 0) (0, 1) (0, 0) (0, 1) (1, 1) (1, 2)");
+		}
+		finally
+		{
+			Engine_UiOptionsPending.Leave();
+		}
 	}
 
 	[TestCase]

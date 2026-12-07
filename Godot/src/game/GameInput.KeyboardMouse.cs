@@ -357,7 +357,8 @@ public partial class GameInput
 
 	/// <summary>
 	/// Whether the keyboard reaches the game this frame (Publish0's focus gate, the one KeyboardMouseState
-	/// runs under): an unfocused window's keys press nothing, so a key a title reads itself obeys it too.
+	/// runs under): an unfocused window's keys press nothing but the debug channel's, so a key a title reads
+	/// itself obeys it too.
 	/// </summary>
 	public static bool KeyboardLive { get; private set; }
 

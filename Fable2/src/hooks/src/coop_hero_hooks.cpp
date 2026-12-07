@@ -2366,9 +2366,12 @@ const PlayerSpots& Spots(PPCContext& ctx, uint8_t* base) {
   return g_spots;
 }
 
-/// The player a usable thing prompts for, when it is not the hero: local co-op, player two when
-/// they stand nearer `thing`; an online joiner, always player two (this machine's player — the
-/// shipped joiner was prompted only near the host's hero); an online host, the hero as shipped.
+/// The player a usable thing prompts for, when it is not the hero: local co-op, the player whose
+/// targeting holds `thing` — its targeted component's (23) +0x21 hero one, +0x22 hero two, as
+/// `lhECTargeted_SetTargetedByPlayer` writes them (TU1 0x82428114 / 0x8242810C, disc 0x82397EEC /
+/// 0x82397EE4) and the update's gate reads them — and the nearer one when both or neither do; an
+/// online joiner, always player two (this machine's player — the shipped joiner was prompted only
+/// near the host's hero); an online host, the hero as shipped.
 /// Player two only when they can run the player's checks (component 33).
 uint32_t NearerPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t thing) {
   if (!Plausible(thing) || !CoopGame(base)) {
@@ -2382,9 +2385,18 @@ uint32_t NearerPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t thing) {
     return Plausible(two) && refii_mod_component(base, two, 33u) != 0u ? two : 0u;
   }
   const PlayerSpots& spots = Spots(ctx, base);
+  if (!spots.valid || refii_mod_component(base, spots.two, 33u) == 0u) {
+    return 0u;
+  }
+  if (const uint32_t targeted = refii_mod_component(base, thing, 23u)) {
+    const bool one = refii::vfs::LoadGuestU8(base, targeted + 0x21u) != 0u;
+    const bool two = refii::vfs::LoadGuestU8(base, targeted + 0x22u) != 0u;
+    if (one != two) {
+      return two ? spots.two : 0u;
+    }
+  }
   float at[3];
-  if (!spots.valid || refii_mod_component(base, spots.two, 33u) == 0u ||
-      refii_mod_entity_position(&ctx, base, thing, at) == 0) {
+  if (refii_mod_entity_position(&ctx, base, thing, at) == 0) {
     return 0u;
   }
   return DistanceSquared3(spots.b, at) < DistanceSquared3(spots.a, at) ? spots.two : 0u;
@@ -2496,12 +2508,13 @@ struct HeroTwoLend {
   HeroTwoLend& operator=(const HeroTwoLend&) = delete;
 };
 
-/// Per usable thing (its use component): who the shown prompt was asked for, how many updates in a
-/// row the nearer player has been someone else, and the other player's copy of the per-viewer
-/// bytes (+0x18..+0x1F).
+/// Per usable thing (its use component): who the shown prompt was asked for, who the component's
+/// per-viewer bytes (+0x18..+0x1F) are for now (0: hero one), how many updates in a row the viewer
+/// has been someone else, and the other player's copy of those bytes.
 struct UseState {
   uint32_t thing = 0u;
   uint32_t requested_by = 0u;
+  uint32_t viewer = 0u;
   uint32_t flip = 0u;
   uint8_t other[8] = {};
 };
@@ -2673,6 +2686,7 @@ REX_EXTERN(rex_CECOnActionUse_Update) {
         state = UseState{};
         state.thing = thing;
       }
+      state.viewer = g_use_viewer;
       // The text belongs to whoever it was asked for; when the nearer player changes and stays
       // changed for a few updates, the prompt is hidden and asked again for them next update.
       if (!was_shown) {
@@ -2720,6 +2734,40 @@ REX_EXTERN(rex_CECOnActionUse_Update) {
   }
   g_use_running = previous_running;
   g_use_viewer = previous;
+}
+
+// The byte at `offset` (< 8) of a use component's per-viewer bytes (+0x18..) for `user`, in local
+// co-op when `user` is the player its update last ran for the other of: that player's own copy from
+// their dry pass. 1 with `*out` set; 0 to read the component's bytes as shipped.
+extern "C" int RefiiCoopUseByteOfUser(uint8_t* base, uint32_t use, uint32_t user, uint32_t offset, uint8_t* out) {
+  if (base == nullptr || offset >= 8u || !Plausible(use) || !LocalCoopGame(base)) {
+    return 0;
+  }
+  const auto found = g_use_state.find(use);
+  if (found == g_use_state.end() || found->second.thing != refii::vfs::LoadGuestU32(base, use + 4u)) {
+    return 0;
+  }
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  const bool user_two = two != 0u && user == two;
+  if (!user_two && user != refii_mod_player_hero(base, 1)) {
+    return 0;
+  }
+  if (user_two == (found->second.viewer != 0u)) {
+    return 0;
+  }
+  *out = found->second.other[offset];
+  return 1;
+}
+
+// The interact action's hold test before its use, before `cmplwi cr6,r10,0` on
+// `lbz r10,0x1A(r11)` (TU1 0x829778EC / 0x829778F0, disc 0x829A6F04 / 0x829A6F08; r11 the use
+// component, r22 the pressing creature, passed as the use's user at `mr r4,r22`): the presser's own
+// hold byte.
+void RefiiCoopUseHoldOfUser(PPCRegister& r10, PPCRegister& r11, PPCRegister& r22) {
+  uint8_t own = 0u;
+  if (RefiiCoopUseByteOfUser(RefiiGuestBase(), r11.u32, r22.u32, 2u, &own) != 0) {
+    r10.u64 = own;
+  }
 }
 
 // The use's hide (`sub_82823498`: r3 the component; removes the prompt from the manager by the

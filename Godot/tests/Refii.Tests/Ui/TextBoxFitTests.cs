@@ -258,6 +258,38 @@ public sealed class TextBoxFitTests
 		AssertThat(topBox.x).IsEqualApprox(Calibrated("TopBox").MaxX, 0.01f);
 	}
 
+	/// <summary>
+	/// WHAT GODOT STATES TO FABLE 2'S CALIBRATION (`HudBox:`, GameUiHudBoxes): one range per BoxName, the first element
+	/// filed under it — Subtitles 174.3..827.925 × 90..150 and Corner 150..400 × 30..200, the 360's measures; the
+	/// TopBox's max width is its authored 819.
+	/// </summary>
+	[TestCase]
+	public void FableTwosStatedBoxesAreTheCalibrations()
+	{
+		if (Hud("Fable2") is not { } screen)
+		{
+			Console.WriteLine("[text-box-fit] no Fable 2 bank beside the tree; the stated box ranges are not checked here");
+			return;
+		}
+
+		var stated = new System.Collections.Generic.Dictionary<string, (float MinX, float MinY, float MaxX, float MaxY)>();
+		foreach ((string name, float minX, float minY, float maxX, float maxY) in
+			Engine_UiTextBoxFit.BoxExtents(screen, Engine_UiBindings.Read(screen.Document)))
+		{
+			AssertThat(stated.TryAdd(name, (minX, minY, maxX, maxY))).IsTrue();
+		}
+
+		AssertThat(stated["Subtitles"].MinX).IsEqualApprox(174.3f, 0.01f);
+		AssertThat(stated["Subtitles"].MinY).IsEqualApprox(90f, 0.01f);
+		AssertThat(stated["Subtitles"].MaxX).IsEqualApprox(827.925f, 0.01f);
+		AssertThat(stated["Subtitles"].MaxY).IsEqualApprox(150f, 0.01f);
+		AssertThat(stated["Corner"].MinX).IsEqualApprox(150f, 0.01f);
+		AssertThat(stated["Corner"].MinY).IsEqualApprox(30f, 0.01f);
+		AssertThat(stated["Corner"].MaxX).IsEqualApprox(400f, 0.01f);
+		AssertThat(stated["Corner"].MaxY).IsEqualApprox(200f, 0.01f);
+		AssertThat(stated["TopBox"].MaxX).IsEqualApprox(819f, 0.01f);
+	}
+
 	[TestCase]
 	public void FableThreesBoxExtentsAreTheCalibrations()
 	{

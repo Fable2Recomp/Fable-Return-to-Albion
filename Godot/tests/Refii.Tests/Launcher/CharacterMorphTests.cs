@@ -128,7 +128,10 @@ public class CharacterMorphTests
         AssertThat(sounds.Count).IsEqual(0);
         AssertThat(mirror.Adjust(1, 1)).IsFalse();
         AssertThat(mirror.Adjust(0, -1)).IsTrue();
-        AssertThat(mirror.Adjust(0, -1)).IsFalse();
+        AssertThat(mirror.Adjust(0, -1)).IsTrue();
+        AssertThat(mirror.Automatic).IsTrue();
+        AssertThat(mirror.Adjust(0, 1)).IsTrue();
+        AssertThat(mirror.Automatic).IsFalse();
         AssertThat(mirror.Adjust(1, 1)).IsTrue();
         AssertThat(mirror.Adjust(1, 0)).IsFalse();
         AssertThat(mirror.Adjust(1, -1)).IsTrue();
@@ -143,7 +146,26 @@ public class CharacterMorphTests
         mirror.Reset();
         AssertThat(mirror.Count).IsEqual(1);
         AssertThat(mirror.Adjust(1, 1)).IsFalse();
-        AssertThat(sounds.ToArray()).IsEqual(new[] { -1, 1, -1, 1, -1, 1 });
+        AssertThat(sounds.ToArray()).IsEqual(new[] { -1, -1, 1, 1, -1, 1, -1, 1 });
+    }
+
+    [TestCase]
+    public void MirrorAutomaticSwitchWrapsBothWaysAndSlidersStopAtTheirEnds()
+    {
+        var mirror = new Engine_MorphMirrorSettings(null);
+        AssertThat(mirror.Automatic).IsTrue();
+        AssertThat(mirror.Adjust(0, 1)).IsTrue();
+        AssertThat(mirror.Automatic).IsFalse();
+        AssertThat(mirror.Adjust(0, 1)).IsTrue();
+        AssertThat(mirror.Automatic).IsTrue();
+        AssertThat(mirror.Adjust(0, -1)).IsTrue();
+        AssertThat(mirror.Automatic).IsFalse();
+        AssertThat(mirror.Adjust(0, 0)).IsFalse();
+
+        AssertThat(mirror.Adjust(1, 100)).IsTrue();
+        AssertThat(mirror.Adjust(1, 1)).IsFalse();
+        AssertThat(mirror.Adjust(1, -100)).IsTrue();
+        AssertThat(mirror.Adjust(1, -1)).IsFalse();
     }
 
     [TestCase]
@@ -773,6 +795,37 @@ public class CharacterMorphTests
         AssertThat(lua.Contains("NumLoops = 0", StringComparison.Ordinal)).IsTrue();
         AssertThat(lua.Contains("if idleAction and Action.IsActionPluggedIn(hero, idleAction) then Action.FinishAllActions(hero) end", StringComparison.Ordinal)).IsTrue();
         AssertThat(lua.Split("if not RefiiMorphMirror.HoldIdle() then RefiiMorphMirror.End(); return end").Length - 1).IsEqual(2);
+    }
+
+    [TestCase]
+    public void MirrorRefusesAPlainHenchmanBeforeTouchingHeroOne()
+    {
+        string lua = Engine_MorphMirrorRuntime.ScriptFor("ThagsCave", "CVector3(1,2,3)", "CVector3(4,5,6)", "CVector3(0,1,0)");
+        int At(string text)
+        {
+            int at = lua.IndexOf(text, StringComparison.Ordinal);
+            AssertThat(at >= 0).OverrideFailureMessage("The Mirror's script lacks: " + text).IsTrue();
+            return at;
+        }
+        int gate = At("if Refii._used_by(Refii.handle(self.ItemBeingUsed)) == 2 and not Refii._two_is_hero() then");
+        int told = At("Refii.notice(\"\", \"{REFII_F2_MIRROR_HENCHMAN}\", 5, 2)");
+        int latch = At("if not self.RefiiRefused then");
+        int user = At("hero = self.EntityUsingItem");
+        int moved = At("hero:SetPosition(CVector3(4,5,6))");
+        int opened = At("Refii.publish(\"" + Engine_MorphMirrorRuntime.ActiveKey + "\", 1)");
+        AssertThat(gate < latch && latch < told && told < user && user < moved && moved < opened).IsTrue();
+        AssertThat(lua.Substring(gate, user - gate).Contains("return", StringComparison.Ordinal)).IsTrue();
+        foreach (string culture in Refii.Text.Engine_OwnWords.Cultures)
+            AssertThat(string.IsNullOrEmpty(Refii.Text.Engine_OwnWords.Fable2.Get("REFII_F2_MIRROR_HENCHMAN", culture))).IsFalse();
+    }
+
+    [TestCase]
+    public void OnlyPlayerTwosMirrorOnASplitScreenTakesTheirOwnView()
+    {
+        AssertThat(GameMorphMirror.OnSecondView(2, true)).IsTrue();
+        AssertThat(GameMorphMirror.OnSecondView(2, false)).IsFalse();
+        AssertThat(GameMorphMirror.OnSecondView(1, true)).IsFalse();
+        AssertThat(GameMorphMirror.OnSecondView(1, false)).IsFalse();
     }
 
     [TestCase]

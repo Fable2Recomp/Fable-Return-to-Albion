@@ -164,6 +164,8 @@ public sealed class Fable2Title : Engine_TitleGame
 	// Decorating owns the camera too: it places it itself while it is up.
 	public override bool ApplyCamera(Godot.Camera3D camera) => GameMorphMirror.ApplyCamera(camera) || GameDecorate.Active;
 
+	public override bool ApplySecondCamera(Godot.Camera3D camera) => GameMorphMirror.ApplySecondCamera(camera);
+
 	public override bool InteractionBoardUp => GamePubGames.Showing.Length != 0;
 
 	public override string? UseItemAction(uint record) => $"{Engine_UiInventorySource.InventoryAction}use:{record}";

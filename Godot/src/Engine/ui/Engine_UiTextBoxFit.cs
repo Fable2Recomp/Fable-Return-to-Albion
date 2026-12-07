@@ -276,6 +276,38 @@ public static class Engine_UiTextBoxFit
 		return (minX, minY, maxX, maxY);
 	}
 
+	/// <summary>
+	/// EVERY BOX'S EXTENT RANGE, once per name: for each name the document files under
+	/// <see cref="BoxNameAttribute"/>, the element the registry answers first (<see cref="BoxElement"/> — the guest's
+	/// readers take entry 0 of a name's list) and its <see cref="Extents"/> over the meters `&lt;name&gt;X` / `&lt;name&gt;Y`
+	/// bind. In file order.
+	/// </summary>
+	public static System.Collections.Generic.List<(string Name, float MinX, float MinY, float MaxX, float MaxY)> BoxExtents(
+		Engine_UiScreen screen, Engine_UiBindings bindings)
+	{
+		var boxes = new System.Collections.Generic.List<(string, float, float, float, float)>();
+		var named = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+		Engine_BgfDocument document = screen.Document;
+		uint id = Refii.Core.Engine_GameHash.AttributeId(BoxNameAttribute);
+		for (int i = 0; i < document.Elements.Length; ++i)
+		{
+			if (!document.Elements[i].TryGetAttribute(id, out BgfAttribute attribute) ||
+				attribute.Type != BgfValueType.String ||
+				document.GetString(attribute.AsStringIndex()) is not { Length: > 0 } name ||
+				!named.Add(name))
+			{
+				continue;
+			}
+
+			var meters = new System.Collections.Generic.List<int>(bindings.Elements(Engine_UiBindings.Kind.Meter, name + "X"));
+			meters.AddRange(bindings.Elements(Engine_UiBindings.Kind.Meter, name + "Y"));
+			(float minX, float minY, float maxX, float maxY) = Extents(screen, i, meters);
+			boxes.Add((name, minX, minY, maxX, maxY));
+		}
+
+		return boxes;
+	}
+
 	/// <summary>A meter at 100 stands its component at `100 × 10` (sub_82975A58, flt_820E99E0).</summary>
 	public const int MeterEndTime = 1000;
 

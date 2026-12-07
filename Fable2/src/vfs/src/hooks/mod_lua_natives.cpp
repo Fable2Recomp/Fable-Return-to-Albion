@@ -119,6 +119,7 @@ extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
 extern "C" void RefiiCoopSetPartnerDog(uint32_t dog);
 /// Player two brought a hero (a character from a save), not the plain henchman (guest_tick_pump.cpp).
 extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" int32_t RefiiModPlayerWhoUsed(uint8_t* base, uint32_t thing);
 extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
 extern "C" void RefiiCoopSetJobWorker(int player);
 extern "C" void RefiiCoopSetJobAsker(int player);
@@ -1288,6 +1289,15 @@ REFII_LUA_NATIVE(NativeCanSelectQuest) {
 // standing as the plain henchman — the one statement every hero-only feature of the core Lua keys on.
 REFII_LUA_NATIVE(NativeTwoIsHero) {
   lua.PushBoolean(RefiiCoopGetOwnHero() != 0);
+  RESULTS(1);
+}
+
+// Refii._used_by(thing): the player whose own character made the newest use of `thing` (0 none, 1, 2):
+// the user the use routine was given (mod_events.cpp rex_CECOnActionUse_Use), before the shipped swap of
+// a henchman user for hero one (TU1 0x82821CBC in sub_828219F8; disc sub_82753478) that the script's
+// EntityUsingItem carries.
+REFII_LUA_NATIVE(NativeUsedBy) {
+  lua.PushNumber(RefiiModPlayerWhoUsed(lua.base, lua.Entity(1)));
   RESULTS(1);
 }
 
@@ -3716,6 +3726,7 @@ Native g_natives[] = {
     {"player_for", &NativePlayerFor, 0},
     {"_set_partner_dog", &NativeSetPartnerDog, 0},
     {"_two_is_hero", &NativeTwoIsHero, 0},
+    {"_used_by", &NativeUsedBy, 0},
     {"_partner", &NativePartner, 0},
     {"can_travel", &NativeCanTravel, 0},
     {"can_select_quest", &NativeCanSelectQuest, 0},

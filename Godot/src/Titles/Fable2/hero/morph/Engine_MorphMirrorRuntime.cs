@@ -117,6 +117,14 @@ public static class Engine_MorphMirrorRuntime
             function OnActionUseRefiiMorphMirror:Update()
                 if active or not self.ItemBeingUsed:IsAlive() or self.ItemBeingUsed:GetName() ~= "{{EntityName}}"
                     or not self.EntityUsingItem or not IsLevelLoaded("{{level}}") then return end
+                -- A plain henchman has no look of their own: the use the game hands to hero one is refused.
+                if Refii._used_by(Refii.handle(self.ItemBeingUsed)) == 2 and not Refii._two_is_hero() then
+                    if not self.RefiiRefused then
+                        self.RefiiRefused = true
+                        Refii.notice("", "{REFII_F2_MIRROR_HENCHMAN}", 5, 2)
+                    end
+                    return
+                end
                 -- Either player's hero, on the machine that plays it: that player edits their own look.
                 local player = Refii.player_of(Refii.handle(self.EntityUsingItem))
                 if (player ~= 1 and player ~= 2) or not Refii.player_here(player) then return end

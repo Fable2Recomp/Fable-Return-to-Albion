@@ -614,6 +614,9 @@ void StateOwnTitle(const PPCContext& ctx, uint8_t* base);
 /// The DynamicWeather mod event, from the host's "ModWeather:" pump action (the body after the
 /// prefix: `<from_host 0|1>|<seconds>|<level>|<weather>|<previous>`). Defined in hooks/mod_events.cpp.
 void RaiseDynamicWeather(PPCContext& ctx, uint8_t* base, const std::string& body);
+/// The HUD box ranges Godot states, from the "HudBox:" pump action (the body after the prefix:
+/// `<name>:<min x>:<min y>:<max x>:<max y>`). Defined in hooks/hud_box_calibration_stated.cpp.
+void StateHudBox(const std::string& body);
 
 /// Player two's base opinion axes of a villager (comp47), and a seed of them (their first block
 /// made when they have none). Defined in hooks/mod_events.cpp.

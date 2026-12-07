@@ -3150,6 +3150,19 @@ public static class Engine_OwnWords
 			"Загляните в Зеркало Мурго в пещере Гильдии.", "Spójrz w Lustro Murgo w Jaskini Gildii.",
 			"Podívej se do Murgova zrcadla v Jeskyni cechu.", "Nézz bele Murgo tükrébe a Céh barlangjában.",
 			"ギルドの洞窟でマーゴの鏡をのぞく。", "길드 동굴에서 머고의 거울을 들여다보십시오.", "在公會洞穴中望向摩戈之鏡。")
+		// The Mirror's refusal to player two's plain henchman (Engine_MorphMirrorRuntime's use).
+		.Add("REFII_F2_MIRROR_HENCHMAN", "Only a Hero can change their looks at the Mirror.",
+			"Seul un Héros peut changer d'apparence devant le Miroir.",
+			"Nur ein Held kann am Spiegel sein Aussehen ändern.",
+			"Solo un Eroe può cambiare aspetto allo specchio.",
+			"Solo un Héroe puede cambiar su aspecto en el espejo.",
+			"Изменить внешность у Зеркала может только Герой.",
+			"Tylko Bohater może zmienić wygląd przy Lustrze.",
+			"Vzhled si u zrcadla může změnit jen Hrdina.",
+			"Csak egy Hős változtathat a külsején a tükörnél.",
+			"鏡で外見を変えられるのはヒーローだけです。",
+			"거울에서 외형을 바꿀 수 있는 것은 영웅뿐입니다.",
+			"只有英雄才能在鏡子前改變外貌。")
 		// The character morphs page and the mirror's look rows: each row is REFII_F2_MORPH_ + the input's name
 		// upper-cased (Engine_UiCharacterOptions.RowTitle), and the morality and purity captions.
 		.Add("REFII_F2_MORPHS_PAGE", "Character - Morphs", "Personnage - Morphologie", "Charakter - Gestalt",

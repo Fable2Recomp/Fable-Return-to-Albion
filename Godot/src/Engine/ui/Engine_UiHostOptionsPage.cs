@@ -14,7 +14,7 @@ namespace Refii.Ui;
 /// same pending index per row and the same commit/cancel drive it; only the guest is not told,
 /// because it has no page behind this one. <see cref="Model"/> is what the template draws.</para>
 /// <para>A row is a PICKBOX: an index over <see cref="Choices"/> captions, stepped by left and
-/// right without wrapping — the guest's `sub_828820B0` arithmetic. A numeric range is a pickbox
+/// right by the title's options driver, which decides whether a row wraps. A numeric range is a pickbox
 /// too: index <c>i</c> stands for <c>min + i·step</c>, which is what the shipped breadcrumb
 /// size row is.</para>
 /// <para>A page is reached by a menu row's <see cref="Engine_UiMenuEntry.Command"/>; the

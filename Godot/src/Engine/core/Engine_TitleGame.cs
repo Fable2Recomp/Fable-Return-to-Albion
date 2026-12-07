@@ -245,6 +245,9 @@ public abstract class Engine_TitleGame
 	/// <summary>A title interaction places the camera this frame; true when it did.</summary>
 	public virtual bool ApplyCamera(Godot.Camera3D camera) => false;
 
+	/// <summary>A title interaction of player two's places their split-view camera this frame; true when it did.</summary>
+	public virtual bool ApplySecondCamera(Godot.Camera3D camera) => false;
+
 	/// <summary>A title board is on screen and takes the pad itself (Fable 2's pub-game table).</summary>
 	public virtual bool InteractionBoardUp => false;
 

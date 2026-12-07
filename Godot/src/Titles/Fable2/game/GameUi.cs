@@ -2528,6 +2528,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 		_hudScreen = screen;
 		Engine_UiBindings bindings = Engine_UiBindings.Read(screen.Document);
+		StateHudBoxes(screen, bindings);
 		_hud = new Engine_HudView
 		{
 			Name = "Hud",

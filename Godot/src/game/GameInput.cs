@@ -99,6 +99,7 @@ public partial class GameInput : Node
 		}
 
 		bool devices = HasInputFocus();
+		DevicesLive = devices;
 		bool guestDevices = devices && !HostCameraOwnsInput;
 		// Physical-button edge capture follows the devices and the screen.
 		RefreshButtonCapture(guestDevices);
@@ -267,6 +268,26 @@ public partial class GameInput : Node
 	/// <summary>The joypad holding guest pad <paramref name="pad"/> (0..3), or -1 while it is free.</summary>
 	public static int JoypadForPad(int pad) =>
 		pad >= 0 && pad < MaxControllers ? _padDevice[pad] : -1;
+
+	/// <summary>Whether the devices reach the game this frame: the window has focus (<see cref="HasInputFocus"/>).</summary>
+	public static bool DevicesLive { get; private set; } = true;
+
+	/// <summary>Whether the keyboard reaches a host surface that reads keys itself: the devices are live, or the debug channel holds it.</summary>
+	public static bool KeysLive => DevicesLive || GameDebugServer.KeyboardScripted;
+
+	/// <summary>Whether the mouse reaches a host surface that reads it itself: the devices are live, or the debug channel drives the pointer.</summary>
+	public static bool PointerLive => DevicesLive || GameDebugServer.PointerScripted;
+
+	/// <summary>
+	/// The joypad holding guest pad <paramref name="pad"/> while it reaches the game — the devices are live, or it
+	/// is the debug channel's (<see cref="GameDebugJoypad.Scripted"/>) — else −1: what a host surface reading the
+	/// joypad itself reads.
+	/// </summary>
+	public static int LiveJoypadForPad(int pad)
+	{
+		int joypad = JoypadForPad(pad);
+		return joypad >= 0 && (DevicesLive || GameDebugJoypad.Scripted(joypad)) ? joypad : -1;
+	}
 
 	/// <summary>True when a host-owned free camera owns input and must keep the guest hero stationary.</summary>
 	public static bool HostCameraOwnsInput =>
@@ -955,13 +976,13 @@ public partial class GameInput : Node
 		state.OtherButtons = state.Buttons;
 
 		// Each device is sampled on its own and folded in, so a person's input is told from the scripted sources.
-		KeyboardLive = devices;
+		KeyboardLive = devices || GameDebugServer.KeyboardScripted;
 		bool person = false;
-		if (devices)
+		if (KeyboardLive)
 		{
 			var own = new PadState();
 			KeyboardMouseState(ref own);
-			TouchState(ref own);
+			if (devices) TouchState(ref own);
 			person = own.Active && !GameDebugServer.KeyboardScripted;
 			state.Fold(own);
 		}
@@ -1134,7 +1155,8 @@ public partial class GameInput : Node
 		if (!CapturePhysicalButtons || inputEvent is not InputEventJoypadButton button) return;
 		_buttonCapture.RefreshDevices(ConnectedJoypadIds());
 		_buttonCapture.SetContext(HasInputFocus(), _captureRoute);
-		_buttonCapture.Capture(button.Device, JoyButtonBit(button.ButtonIndex), button.Pressed);
+		_buttonCapture.Capture(button.Device, JoyButtonBit(button.ButtonIndex), button.Pressed,
+			GameDebugJoypad.Scripted(button.Device));
 	}
 
 	/// <summary>The capture's devices and route for this frame, before the pads are sampled; called from <see cref="_Process"/>.</summary>
@@ -1252,7 +1274,7 @@ public partial class GameInput : Node
 	}
 
 	private uint PhysicalButtons(int device) => CapturePhysicalButtons
-		? _buttonCapture.Sample(device, JoypadButtons(device)) : JoypadButtons(device);
+		? _buttonCapture.Sample(device, JoypadButtons(device), GameDebugJoypad.Scripted(device)) : JoypadButtons(device);
 
 	/// <summary>Screen rectangles held by host overlay UI (Options panels); touch controls leave pointer events there alone.</summary>
 	public static System.Action<System.Collections.Generic.List<Rect2>>? HostUiRects { get; set; }
@@ -1298,7 +1320,7 @@ public partial class GameInput : Node
 
 	/// <summary>A captured press not yet sampled, so a tap already released before this frame still claims a pad.</summary>
 	private uint PendingPhysicalButtons(int device) =>
-		CapturePhysicalButtons ? _buttonCapture.PendingButtons(device) : 0;
+		CapturePhysicalButtons ? _buttonCapture.PendingButtons(device, GameDebugJoypad.Scripted(device)) : 0;
 
 	private GameInputButtonRoute ReadButtonRoute() =>
 		DevicePolicyOverride is { } policy ? policy.Route : Engine_TitleGame.Active.Input.ButtonRoute();

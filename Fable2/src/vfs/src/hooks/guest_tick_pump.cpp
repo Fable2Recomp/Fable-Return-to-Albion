@@ -8103,6 +8103,9 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
     } else if (name.rfind(kActionModWeatherPrefix, 0) == 0) {
       refii::vfs::RaiseDynamicWeather(ctx, base, name.substr(std::strlen(kActionModWeatherPrefix)));
       ran = true;
+    } else if (name.rfind("HudBox:", 0) == 0) {
+      refii::vfs::StateHudBox(name.substr(std::strlen("HudBox:")));
+      ran = true;
     } else if (name.rfind(kActionCoopExitUsePrefix, 0) == 0) {
       float at[3] = {0.0f, 0.0f, 0.0f};
       const std::string rest = name.substr(std::strlen(kActionCoopExitUsePrefix));

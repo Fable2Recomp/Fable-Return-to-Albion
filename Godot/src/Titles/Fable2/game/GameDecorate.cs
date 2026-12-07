@@ -187,12 +187,13 @@ public partial class GameDecorate : Node
             _wait -= delta;
             if (_wait <= 0) { _waiting = false; _awaitSelection = false; _ui.Status(Engine_UiDecorate.W("NOT_CONFIRMED")); }
         }
-        bool focused = GetWindow().HasFocus();
-        int pad = GameInput.JoypadForPad(0);
-        uint buttons = focused ? Buttons(pad) : 0;
+        int pad = GameInput.LiveJoypadForPad(0);
+        bool live = GameInput.DevicesLive || GameInput.KeysLive || pad >= 0;
+        uint buttons = live ? Buttons(pad) : 0;
         uint pressed = buttons & ~_held | TouchBack();
         _held = buttons;
-        if (!focused) { SetAim(-1); _mouse = Vector2.Zero; _scroll = 0; _dragReady = false; Input.MouseMode = Input.MouseModeEnum.Visible; return; }
+        if (!live) { SetAim(-1); _mouse = Vector2.Zero; _scroll = 0; _dragReady = false; Input.MouseMode = Input.MouseModeEnum.Visible; return; }
+        if (!GameInput.PointerLive) { _mouse = Vector2.Zero; _scroll = 0; _dragReady = false; }
         if (_device != Engine_UiInputMode.Generation)
         {
             _device = Engine_UiInputMode.Generation;
@@ -234,7 +235,7 @@ public partial class GameDecorate : Node
         bool fine = Held(Key.Ctrl);
         bool keyboard = Engine_UiInputMode.KeyboardMouse;
         bool worldControls = (_room || _uiHidden) && !_waiting;
-        bool looking = keyboard && worldControls && Input.IsMouseButtonPressed(MouseButton.Right);
+        bool looking = keyboard && worldControls && GameInput.PointerLive && Input.IsMouseButtonPressed(MouseButton.Right);
         var mouseMode = looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
         if (Input.MouseMode != mouseMode) Input.MouseMode = mouseMode;
         Vector2 previousCursor = _cursor;
@@ -743,7 +744,7 @@ public partial class GameDecorate : Node
         _editingRotation = false;
         if (!accept) { _pendingMove = false; SetAngle(_rotationBeforeEdit); _dirty = true; UpdateGhost(); }
         _dragReady = false; _mouse = Vector2.Zero; _scroll = 0;
-        _held = Buttons(GameInput.JoypadForPad(0));
+        _held = Buttons(GameInput.LiveJoypadForPad(0));
         _ui?.Status(""); RefreshRotation();
     }
 
@@ -940,7 +941,7 @@ public partial class GameDecorate : Node
         else if (hit >= Engine_UiDecorate.PageSize + 4 && hit <= Engine_UiDecorate.PageSize + 5 && !_room)
         { _row = Math.Clamp(_row + (hit == Engine_UiDecorate.PageSize + 4 ? -1 : 1) * Engine_UiDecorate.PageSize, 0, Math.Max(0, _labels.Count - 1)); Refresh(); }
     }
-    private static bool Held(Key key) => Input.IsPhysicalKeyPressed(key);
+    private static bool Held(Key key) => GameInput.KeysLive && Input.IsPhysicalKeyPressed(key);
     private static float Keys(Key minus, Key plus) => (Held(plus) ? 1 : 0) - (Held(minus) ? 1 : 0);
     private static bool Pad(int pad, JoyButton button) => pad >= 0 && Input.IsJoyButtonPressed(pad, button);
     private static float Trigger(int pad, JoyAxis axis) => pad >= 0 ? Math.Max(0, Input.GetJoyAxis(pad, axis)) : 0;
@@ -953,7 +954,7 @@ public partial class GameDecorate : Node
     {
         uint b = 0;
         if (Held(Key.Enter) || Pad(pad, JoyButton.A)) b |= 1;
-        b |= TouchButtons();
+        if (GameInput.DevicesLive) b |= TouchButtons();
         if (Held(Key.Escape) || Pad(pad, JoyButton.B)) b |= 2;
         if (Held(Key.Tab) || Pad(pad, JoyButton.X)) b |= 4;
         if (Held(Key.H) || Pad(pad, JoyButton.Back)) b |= 8;

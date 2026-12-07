@@ -250,6 +250,7 @@ public partial class GameSplitView : CanvasLayer
 					Aim(two, twoFov, narrow);
 				}
 
+				Engine_TitleGame.Active.ApplySecondCamera(two);
 				Show(1, null, half, drawn, stacked);
 			}
 			else

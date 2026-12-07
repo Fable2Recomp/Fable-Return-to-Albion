@@ -11,10 +11,12 @@ public partial class GameEntities
     /// <summary>When true (set via <c>dx12_skip_3d=hero</c>), keeps the principal hero hidden for D3D12 bisection.</summary>
     public static bool SkipHeroRendering { get; set; }
 
-    public bool TryHeroHeadPosition(out Vector3 position)
+    /// <summary>The head of player <paramref name="player"/>'s hero (2: player two's, else the principal hero).</summary>
+    public bool TryHeroHeadPosition(out Vector3 position, int player = 1)
     {
         position = default;
-        if (!_entities.TryGetValue(_principals.Hero, out DynamicEntityRecord? rec) ||
+        uint hero = player == 2 ? _principals.Two : _principals.Hero;
+        if (hero == 0u || !_entities.TryGetValue(hero, out DynamicEntityRecord? rec) ||
             rec.Skeleton is not { } rig ||
             rec.Node is not { } node || !GodotObject.IsInstanceValid(node) || !GodotObject.IsInstanceValid(rig.Node)) return false;
         if (_headPositionRig != rig)

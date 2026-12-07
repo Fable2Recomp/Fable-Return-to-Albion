@@ -89,7 +89,10 @@ public sealed class Engine_MorphMirrorSettings
             return true;
         }
 
-        int next = Math.Clamp(_values[row] + direction, 0, _page.Choices(row) - 1);
+        int choices = _page.Choices(row);
+        int next = choices == 2
+            ? Engine_UiOptionsPending.HostStep(_values[row], Math.Sign(direction), choices)
+            : Math.Clamp(_values[row] + direction, 0, choices - 1);
         if (next == _values[row]) return false;
         _values[row] = next;
         _page.Changed(row, next);

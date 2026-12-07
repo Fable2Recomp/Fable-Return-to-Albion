@@ -45,6 +45,9 @@ public partial class GameMorphMirror : Node
     private bool _dragging;
     private bool _closing;
     private bool _ignoreActive;
+    /// <summary>The Mirror stands in player two's split view: their camera and their half, not the window's.</summary>
+    private bool _second;
+    private Vector2 _origin;
     /// <summary>The guest player at the Mirror, whose look it edits, and that player's joypad.</summary>
     private static int _player = 1;
     private static int _pad;
@@ -96,12 +99,19 @@ public partial class GameMorphMirror : Node
             }
         }
         if (_settings is null) return;
+        bool second = OnSecondView(_player, Engine_Views.Split);
+        if (second != _second)
+        {
+            _second = second;
+            if (second) GiveWindowCamera();
+            else TakeWindowCamera();
+            _size = Vector2.Zero;
+        }
         _touch -= delta;
         if (_touch <= 0) { Command("Touch"); _touch = 1; }
         Resize();
         Engine_UiKeyGlyphs.Update();
-        bool focused = GetWindow().HasFocus();
-        uint buttons = focused ? ReadButtons() : 0;
+        uint buttons = ReadButtons();
         uint pressed = buttons & ~_held;
         _held = buttons;
         if (_closing)
@@ -123,7 +133,7 @@ public partial class GameMorphMirror : Node
             _repeat = (pressed & 0xF0) != 0 ? 0.32 : 0.1;
             _ui?.ShowSettings(_settings);
         }
-        if (!_closing) UpdateView(delta, focused);
+        if (!_closing) UpdateView(delta);
     }
 
     private static bool CanOpen() => _actor?.Placement is { Enabled: true } && IsInstanceValid(_actor) &&
@@ -137,19 +147,17 @@ public partial class GameMorphMirror : Node
     {
         try
         {
-            _camera = GetViewport().GetCamera3D() ?? throw new InvalidOperationException("The game camera is unavailable.");
             // The game's UI stands beside the session on the desktop, beside this node on Android.
             var theme = (GameSession.Current?.GetParent() ?? GetParent())?.GetNodeOrNull<GameUi>("GameUi")?.PhotoModeTheme
                 ?? throw new InvalidOperationException("The native mirror menu is unavailable.");
-            _originalTransform = _camera.GlobalTransform;
-            _originalFov = _camera.Fov;
-            _originalHOffset = _camera.HOffset;
             // The player who used the Mirror (the Lua's RefiiMorphMirror.Update states it) edits their own look.
             int user = HostBridge.TryGetModValue(Engine_MorphMirrorRuntime.PlayerKey, out float stated) && stated is 1 or 2 ? (int)stated : 1;
             int slot = Math.Max(1, GameCharacterMorphs.SlotOfPlayer(user));
             _pad = slot == 2 ? GameInput.PadOfPlayer(2) : 0;
             int player = GameCharacterMorphs.PlayerOfSlot(slot) is var owner and not 0 ? owner : user;
             _player = player;
+            _second = OnSecondView(player, Engine_Views.Split);
+            if (!_second && !TakeWindowCamera()) throw new InvalidOperationException("The game camera is unavailable.");
             _settings = new Engine_MorphMirrorSettings(GameCharacterMorphs.StoredLookOf(player), GameUi.MoveCue,
                 ModMorphRows(player), (morph, weight) => HostBridge.PostModCommand(
                     FormattableString.Invariant($"morph_set {player} {Engine_ModMorphs.Hex(morph.Id)} {weight:R}")));
@@ -182,7 +190,7 @@ public partial class GameMorphMirror : Node
             Resize();
             GameInput.ReleaseForPhotoMode();
             Input.MouseMode = Input.MouseModeEnum.Visible;
-            ApplyCamera(_camera);
+            if (_camera is not null) ApplyCamera(_camera);
         }
         catch (Exception exception)
         {
@@ -201,13 +209,48 @@ public partial class GameMorphMirror : Node
         return rows;
     }
 
+    /// <summary>Places the window camera while the Mirror is up on the whole window (solo, shared screen, player one).</summary>
     public static bool ApplyCamera(Camera3D camera)
     {
-        if (!OwnsInput) return false;
-        camera.GlobalTransform = _current!._previewTransform;
+        if (!OwnsInput || _current!._second) return false;
+        camera.GlobalTransform = _current._previewTransform;
         camera.Fov = _current._previewFov;
         camera.HOffset = 0;
         return true;
+    }
+
+    /// <summary>Places player two's split-view camera while the Mirror is up in their half.</summary>
+    public static bool ApplySecondCamera(Camera3D camera)
+    {
+        if (!OwnsInput || !_current!._second) return false;
+        camera.GlobalTransform = _current._previewTransform;
+        camera.KeepAspect = Camera3D.KeepAspectEnum.Height;
+        camera.Fov = _current._previewFov;
+        return true;
+    }
+
+    /// <summary>Whether <paramref name="player"/>'s Mirror stands in player two's split view: player two, while the screen is split.</summary>
+    public static bool OnSecondView(int player, bool split) => player == 2 && split;
+
+    private bool TakeWindowCamera()
+    {
+        _camera = GetViewport().GetCamera3D();
+        if (_camera is null) return false;
+        _originalTransform = _camera.GlobalTransform;
+        _originalFov = _camera.Fov;
+        _originalHOffset = _camera.HOffset;
+        return true;
+    }
+
+    private void GiveWindowCamera()
+    {
+        if (_camera is not null && IsInstanceValid(_camera))
+        {
+            _camera.GlobalTransform = _originalTransform;
+            _camera.Fov = _originalFov;
+            _camera.HOffset = _originalHOffset;
+        }
+        _camera = null;
     }
 
     public static float ZoomFov(float fov, float zoom)
@@ -229,9 +272,13 @@ public partial class GameMorphMirror : Node
 
     private void Resize()
     {
-        Vector2 size = GetViewport().GetVisibleRect().Size;
-        if (_size == size || _container is null || _uiCamera is null || _ui is null) return;
+        var seat = Engine_UiSeats.Of(GetViewport().GetVisibleRect().Size,
+            _second ? Engine_UiSeats.Seat.PlayerTwo : Engine_UiSeats.Seat.Whole);
+        Vector2 size = seat.Window;
+        if (_size == size && _origin == seat.Origin || _container is null || _uiCamera is null || _ui is null) return;
         _size = size;
+        _origin = seat.Origin;
+        _container.Position = seat.Origin;
         _container.Size = size;
         float width = Math.Max(Engine_UiMorphMirror.Width + 40, 720 * size.X / Math.Max(1, size.Y));
         _uiCamera.KeepAspect = width == Engine_UiMorphMirror.Width + 40 ? Camera3D.KeepAspectEnum.Width : Camera3D.KeepAspectEnum.Height;
@@ -267,7 +314,7 @@ public partial class GameMorphMirror : Node
             if (_headPoll <= 0)
             {
                 _headPoll = 0.1;
-                if (GameEntities.Current?.TryHeroHeadPosition(out Vector3 head) == true)
+                if (GameEntities.Current?.TryHeroHeadPosition(out Vector3 head, _player) == true)
                 {
                     float height = Math.Clamp(head.Y - _previewHero.Y + 0.12f, 0.7f, 3.2f);
                     if (Math.Abs(height - _headHeight) > 0.01f)
@@ -288,10 +335,10 @@ public partial class GameMorphMirror : Node
         _ui?.ShowSettings(_settings);
     }
 
-    private void UpdateView(double delta, bool focused)
+    private void UpdateView(double delta)
     {
-        if (!focused) { EndDrag(); _mouseZoom = 0; return; }
-        int pad = GameInput.JoypadForPad(_pad);
+        if (!GameInput.PointerLive) { EndDrag(); _mouseZoom = 0; _touchTurn = 0; }
+        int pad = GameInput.LiveJoypadForPad(_pad);
         _settings!.Rotate(pad >= 0 ? Input.GetJoyAxis(pad, JoyAxis.RightX) : 0, _mouseTurn + _touchTurn, (float)delta);
         _settings.ZoomBy(pad >= 0 ? -Input.GetJoyAxis(pad, JoyAxis.RightY) : 0, _mouseZoom, (float)delta);
         _mouseTurn = 0;
@@ -341,18 +388,13 @@ public partial class GameMorphMirror : Node
         _ignoreActive = true;
         _settings = null;
         if (!requested) GameCharacterMorphs.Preview(_player, null);
-        if (_camera is not null && IsInstanceValid(_camera))
-        {
-            _camera.GlobalTransform = _originalTransform;
-            _camera.Fov = _originalFov;
-            _camera.HOffset = _originalHOffset;
-        }
+        GiveWindowCamera();
+        _second = false;
         if (_layer is not null) { _layer.Visible = false; _layer.QueueFree(); }
         _layer = null;
         _container = null;
         _uiCamera = null;
         _ui = null;
-        _camera = null;
         _closing = false;
         GameInput.ReleaseForPhotoMode();
         Engine_UiKeyGlyphs.Update();
@@ -369,7 +411,7 @@ public partial class GameMorphMirror : Node
             input is InputEventMouseMotion moved && moved.Relative.LengthSquared() > 4)) Engine_UiInputMode.KeyboardMouse = true;
         else if (input is InputEventJoypadButton { Pressed: true } ||
             input is InputEventJoypadMotion axis && Math.Abs(axis.AxisValue) > 0.5f) Engine_UiInputMode.KeyboardMouse = false;
-        if (!_closing && GetWindow().HasFocus())
+        if (!_closing && GameInput.PointerLive)
         {
             if (input is InputEventMouseButton { ButtonIndex: MouseButton.Right } right)
             {
@@ -390,7 +432,7 @@ public partial class GameMorphMirror : Node
         }
         if (!_closing && !_dragging && input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } click && _uiCamera is not null && _ui is not null)
         {
-            Vector3 at = _uiCamera.ProjectRayOrigin(click.Position) - _ui.Position;
+            Vector3 at = _uiCamera.ProjectRayOrigin(click.Position - _origin) - _ui.Position;
             int action = _ui.ActionAt(new Vector2(at.X, at.Y));
             if (action == 20) RequestClose(true);
             else if (action == 21) RequestClose(false);
@@ -403,8 +445,9 @@ public partial class GameMorphMirror : Node
 
     private static uint ReadButtons()
     {
-        int pad = GameInput.JoypadForPad(_pad);
-        bool Down(Key key, JoyButton button) => Input.IsPhysicalKeyPressed(key) || pad >= 0 && Input.IsJoyButtonPressed(pad, button);
+        int pad = GameInput.LiveJoypadForPad(_pad);
+        bool keys = GameInput.KeysLive;
+        bool Down(Key key, JoyButton button) => keys && Input.IsPhysicalKeyPressed(key) || pad >= 0 && Input.IsJoyButtonPressed(pad, button);
         uint buttons = 0;
         if (Down(Key.Enter, JoyButton.A)) buttons |= 1;
         if (Down(Key.Escape, JoyButton.B) || _backRequested) buttons |= 2;
@@ -415,7 +458,7 @@ public partial class GameMorphMirror : Node
         if (Down(Key.Left, JoyButton.DpadLeft)) buttons |= 64;
         if (Down(Key.Right, JoyButton.DpadRight)) buttons |= 128;
         // The touch controls' D-pad: the same navigation bits as photo mode's.
-        return buttons | GamePhotoMode.TouchDPad();
+        return buttons | (GameInput.DevicesLive ? GamePhotoMode.TouchDPad() : 0);
     }
 
     public override void _ExitTree()

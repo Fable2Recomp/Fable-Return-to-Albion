@@ -170,6 +170,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     # outstanding indirect buffers, from the calls that state them.
     ${REFII_VFS_ROOT}/src/hooks/in_game_state_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/sim_clock_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hud_box_calibration_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/language_current_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/environment_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/device_idle_stated.cpp

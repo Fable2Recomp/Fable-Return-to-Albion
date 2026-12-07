@@ -28,10 +28,17 @@ public partial class GameMorphMirror
     /// finger there to the panel; null while the mirror is closed or closing.
     /// </summary>
     public static Rect2? PanelRect => _current is { _settings: not null, _closing: false } mirror
-        ? PanelRectFor(mirror.GetViewport().GetVisibleRect().Size)
+        ? mirror.PanelInSeat()
         : null;
 
-    /// <summary>Where the panel stands in a viewport of <paramref name="size"/>, matching <see cref="Resize"/>: at the left edge.</summary>
+    private Rect2 PanelInSeat()
+    {
+        Rect2 panel = PanelRectFor(_size);
+        panel.Position += _origin;
+        return panel;
+    }
+
+    /// <summary>Where the panel stands in a seat of <paramref name="size"/>, matching <see cref="Resize"/>: at the seat's left edge.</summary>
     public static Rect2 PanelRectFor(Vector2 size)
     {
         float width = Math.Max(Engine_UiMorphMirror.Width + 40, 720 * size.X / Math.Max(1, size.Y));

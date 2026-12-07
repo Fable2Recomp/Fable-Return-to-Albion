@@ -332,6 +332,12 @@ public static class Engine_UiOptionsPending
 		return !wraps ? index : next < 0 ? choices - 1 : 0;
 	}
 
+	/// <summary>A host row's step: a two-choice row wraps, as the guest's On/Off pickboxes do (the list
+	/// widget's ctor `sub_82881F58` sets +0x3C = 1), so either direction flips it; a longer row stops at an
+	/// end. An unstated index (-1) stays.</summary>
+	public static int HostStep(int index, int direction, int choices) =>
+		index < 0 ? index : StepIndex(index, direction, choices, wraps: choices == 2);
+
 	/// <summary>A on a guest page: its commit's setters, as levers.</summary>
 	private static void Commit(GuestRow[] rows)
 	{
@@ -377,17 +383,15 @@ public static class Engine_UiOptionsPending
 				_row = Math.Min(host.Count - 1, _row + 1);
 				break;
 			case Engine_UiScreenInput.Left:
-				if (_row < _index.Length && _index[_row] > 0)
-				{
-					--_index[_row];
-					host.Changed(_row, _index[_row]);
-				}
-				break;
 			case Engine_UiScreenInput.Right:
-				if (_row < _index.Length && _index[_row] >= 0 && _index[_row] < _count[_row] - 1)
+				if (_row < _index.Length)
 				{
-					++_index[_row];
-					host.Changed(_row, _index[_row]);
+					int next = HostStep(_index[_row], code == Engine_UiScreenInput.Right ? 1 : -1, _count[_row]);
+					if (next != _index[_row])
+					{
+						_index[_row] = next;
+						host.Changed(_row, next);
+					}
 				}
 				break;
 			case Engine_UiScreenInput.Select:

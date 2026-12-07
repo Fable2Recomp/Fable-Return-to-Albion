@@ -232,6 +232,9 @@ extern "C" int RefiiCoopGivingKit(void);
 // coop_hero_hooks.cpp: local player two's shop is up (set by the shopkeeper path that opens it).
 extern "C" int RefiiCoopShoppingPlayerTwo(void);
 extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
+// coop_hero_hooks.cpp: a use component's per-viewer byte for the local co-op player its update ran
+// for the other of (1, `*out` set), or 0.
+extern "C" int RefiiCoopUseByteOfUser(uint8_t* base, uint32_t use, uint32_t user, uint32_t offset, uint8_t* out);
 
 using namespace refii::mods;
 
@@ -8841,18 +8844,25 @@ REX_EXTERN(rex_CECOnActionUse_Use) {
 
 // The use routine's icon gate, before `cmplwi cr6,r11,0` on `lbz r11,0x18(r24)` (TU1 0x82821A30,
 // disc 0x827534B0; r24 the use component, r27 the user): for the host's run of the joiner's use of
-// that component by hero two, the byte is the joiner's own (`useat`'s `<icon>`); then the guest's own
-// gate decides (an icon wanted, `sub_828230C0`, and not up → no use). Every other use reads the
-// thing's byte as shipped, and so does the routine's second pass for hero one (0x82821CF0).
+// that component by hero two, the byte is the joiner's own (`useat`'s `<icon>`); in local co-op, a
+// player's use of a thing whose update last ran for the other player reads their own copy
+// (RefiiCoopUseByteOfUser); then the guest's own gate decides (an icon wanted, `sub_828230C0`, and
+// not up → no use). Every other use reads the thing's byte as shipped.
 void RefiiCoopUseIconOfUser(PPCRegister& r11, PPCRegister& r24, PPCRegister& r27) {
-  if (!t_useat_replay || t_useat_use == 0u || r24.u32 != t_useat_use) {
-    return;
-  }
   uint8_t* base = RefiiGuestBase();
-  if (base == nullptr || r27.u32 == 0u || r27.u32 != refii_mod_player_hero(base, 2)) {
+  if (base == nullptr) {
     return;
   }
-  r11.u64 = t_useat_icon;
+  if (t_useat_replay && t_useat_use != 0u && r24.u32 == t_useat_use) {
+    if (r27.u32 != 0u && r27.u32 == refii_mod_player_hero(base, 2)) {
+      r11.u64 = t_useat_icon;
+    }
+    return;
+  }
+  uint8_t own = 0u;
+  if (RefiiCoopUseByteOfUser(base, r24.u32, r27.u32, 0u, &own) != 0) {
+    r11.u64 = own;
+  }
 }
 
 // SleepMenu.ShowSleepMenu(bed): builds the SLEEP_LENGTH choices and marks the menu visible; r3 =

@@ -308,7 +308,7 @@ public partial class WizardsTowerHost : Node, IPubGameSession
             return;
         }
 
-        _driver.Advance(_game, delta, this);
+        _driver.Advance(_game, delta);
         GamePad pad = _game.Pad ?? _game.Input.GetKeyboardPadState();
 
         _sceneUi?.Advance(delta);

@@ -122,11 +122,11 @@ public partial class GamePhotoMode : Node
         ulong now = Time.GetTicksUsec();
         float seconds = Math.Min((now - _lastUsec) / 1_000_000f, 0.05f);
         _lastUsec = now;
-        bool focused = GetWindow().HasFocus();
-        int pad = GameInput.JoypadForPad(0);
-        bool key = focused && GameInput.PhotoModeKeyHeld;
-        bool left = focused && Pad(pad, JoyButton.LeftStick);
-        bool right = focused && Pad(pad, JoyButton.RightStick);
+        int pad = GameInput.LiveJoypadForPad(0);
+        bool live = GameInput.DevicesLive || GameInput.KeysLive || pad >= 0;
+        bool key = GameInput.KeysLive && GameInput.PhotoModeKeyHeld;
+        bool left = Pad(pad, JoyButton.LeftStick);
+        bool right = Pad(pad, JoyButton.RightStick);
         bool toggle = _settings.TogglePressed(key, PadComboOpens && left, PadComboOpens && right);
         bool requested = _openRequested;
         _openRequested = false;
@@ -158,7 +158,7 @@ public partial class GamePhotoMode : Node
             return;
         }
         if (toggle) _closeRequested = true;
-        uint buttons = focused ? ReadActions(pad) : 0;
+        uint buttons = live ? ReadActions(pad) : 0;
         uint pressed = buttons & ~_held;
         _held = buttons;
         if ((pressed & 2) != 0 && _nativeControls?.HelpOpen != true) _closeRequested = true;
@@ -167,7 +167,7 @@ public partial class GamePhotoMode : Node
             if (!key && !left && !right && buttons == 0 && !_capturing) Close();
             return;
         }
-        if (!focused)
+        if (!live)
         {
             Input.MouseMode = Input.MouseModeEnum.Visible;
             _mouseLook = Vector2.Zero;
@@ -228,7 +228,8 @@ public partial class GamePhotoMode : Node
 
     private void MoveCamera(int pad, float seconds, bool fast)
     {
-        bool looking = Input.IsMouseButtonPressed(MouseButton.Right);
+        bool looking = GameInput.PointerLive && Input.IsMouseButtonPressed(MouseButton.Right);
+        if (!GameInput.PointerLive) _mouseLook = Vector2.Zero;
         var mouse = looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
         if (Input.MouseMode != mouse) Input.MouseMode = mouse;
         Vector2 turn = new(Axis(pad, JoyAxis.RightX), Axis(pad, JoyAxis.RightY));
@@ -540,7 +541,7 @@ public partial class GamePhotoMode : Node
         }
     }
 
-    private static bool Held(Key key) => Input.IsPhysicalKeyPressed(key);
+    private static bool Held(Key key) => GameInput.KeysLive && Input.IsPhysicalKeyPressed(key);
     private static float KeyAxis(Key negative, Key positive) => (Held(positive) ? 1f : 0f) - (Held(negative) ? 1f : 0f);
     private static bool Pad(int pad, JoyButton button) => pad >= 0 && Input.IsJoyButtonPressed(pad, button);
     private static float Trigger(int pad, JoyAxis axis) => pad >= 0 ? Math.Max(0, Input.GetJoyAxis(pad, axis)) : 0;
@@ -567,6 +568,6 @@ public partial class GamePhotoMode : Node
         if (Held(Key.Bracketleft)) buttons |= 1024;
         if (Held(Key.Bracketright)) buttons |= 2048;
         if (Held(Key.C) || Pad(pad, JoyButton.Back)) buttons |= ControlsButton;
-        return buttons | TouchDPad();
+        return buttons | (GameInput.DevicesLive ? TouchDPad() : 0);
     }
 }

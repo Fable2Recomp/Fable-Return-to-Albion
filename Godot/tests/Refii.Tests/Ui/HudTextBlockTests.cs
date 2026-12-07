@@ -90,21 +90,35 @@ public sealed class HudTextBlockTests
 	}
 
 	[TestCase]
-	public void AThreeRowPageWidensToTwoRowsBeforeAddingAny()
+	public void AThreeRowPageKeepsThePreferredMeasure()
 	{
-		// 38 four-letter words of 9-unit characters (189 characters): 18 words a row at the preferred 828 (three rows),
-		// 19 a row from 846 (two rows), inside the widest on every window (4:3: 864).
+		// 38 four-letter words of 9-unit characters (189 characters): 18 words a row at the preferred 828, three rows —
+		// the guest's page.
 		string text = string.Join(' ', System.Linq.Enumerable.Repeat("word", 38));
 		foreach (Vector2 window in Windows)
 		{
-			AssertThat(Stand(text, Engine_HudTextBlock.Subtitle.PreferredEms * 18f).Rows).IsGreater(2);
 			Engine_HudTextBlock.Laid laid = Engine_HudTextBlock.Lay(window, 18f, 1, Engine_HudTextBlock.Subtitle, w => Stand(text, w));
-			AssertThat(laid.Rows).IsLessEqual(2);
+			AssertThat(laid.Rows).IsEqual(3);
+			AssertThat(laid.WrapWidth).IsEqual(Engine_HudTextBlock.Subtitle.PreferredEms * 18f);
+		}
+	}
+
+	[TestCase]
+	public void AFourRowPageWidensToThreeRowsBeforeAddingAny()
+	{
+		// 56 four-letter words of 9-unit characters (279 characters): 18 words a row at the preferred 828 (four rows),
+		// 19 a row from 846 (three rows), inside the widest on every window (4:3: 864).
+		string text = string.Join(' ', System.Linq.Enumerable.Repeat("word", 56));
+		foreach (Vector2 window in Windows)
+		{
+			AssertThat(Stand(text, Engine_HudTextBlock.Subtitle.PreferredEms * 18f).Rows).IsGreater(3);
+			Engine_HudTextBlock.Laid laid = Engine_HudTextBlock.Lay(window, 18f, 1, Engine_HudTextBlock.Subtitle, w => Stand(text, w));
+			AssertThat(laid.Rows).IsLessEqual(3);
 			AssertThat(laid.WrapWidth).IsGreater(Engine_HudTextBlock.Subtitle.PreferredEms * 18f);
 			AssertThat(laid.WrapWidth).IsLessEqual(Engine_HudTextBlock.Subtitle.WidestEms * 18f);
 
-			// The narrowest that does: a little less takes three rows again.
-			AssertThat(Stand(text, laid.WrapWidth - 2f).Rows).IsGreater(2);
+			// The narrowest that does: a little less takes four rows again.
+			AssertThat(Stand(text, laid.WrapWidth - 2f).Rows).IsGreater(3);
 		}
 	}
 

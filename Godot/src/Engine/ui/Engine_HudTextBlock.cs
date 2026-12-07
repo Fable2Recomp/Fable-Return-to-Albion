@@ -40,7 +40,7 @@ public static class Engine_HudTextBlock
 
 	/// <summary>
 	/// ONE BOX'S RULE. <paramref name="PreferredEms"/>: the measure tried first, in ems of the point size;
-	/// <paramref name="RowsPerItem"/>: the rows each item may take before the block widens (the subtitle's one page two
+	/// <paramref name="RowsPerItem"/>: the rows each item may take before the block widens (the subtitle's one page three
 	/// rows; a counter one, its label and value kept together); <paramref name="WidestEms"/> and
 	/// <paramref name="WidestOfView"/>: the widest measure before rows are added; <paramref name="OnceForTheWindow"/>: drawn
 	/// once on the whole window (a split screen too) rather than in its player's view.
@@ -49,11 +49,11 @@ public static class Engine_HudTextBlock
 		string Name, Anchor At, float PreferredEms, int RowsPerItem, float WidestEms, float WidestOfView, bool OnceForTheWindow);
 
 	/// <summary>
-	/// The subtitle line: one page on ONE WIDE ROW as the 360 drew it, 46 em (the 360's 827.9-unit box at 18 pt), widened
-	/// up to 64 em or 90% of the window to keep two rows, bottom centre of the WINDOW (the guest's one subtitler for the
-	/// screen, 0x82293b48).
+	/// The subtitle line: one page at 46 em (the 360's 827.9-unit box at 18 pt) in up to three rows, the guest's page
+	/// (`cmpwi r31,3` TU1 0x827E88A8: every third line ends a page), widened up to 64 em or 90% of the window to keep
+	/// three, bottom centre of the WINDOW (the guest's one subtitler for the screen, 0x82293b48).
 	/// </summary>
-	public static readonly Rule Subtitle = new("subtitle", Anchor.BottomCentre, 46f, 2, 64f, SafeWidth, true);
+	public static readonly Rule Subtitle = new("subtitle", Anchor.BottomCentre, 46f, 3, 64f, SafeWidth, true);
 
 	/// <summary>
 	/// The corner box (CHUDCornerCounter: the job readouts, a trade item's info): each counter on one row, label and value

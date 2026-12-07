@@ -93,7 +93,8 @@ internal sealed class GameJoypadButtonCapture
     /// <param name="id">An actually connected Godot device ID.</param>
     /// <param name="button">One existing XInput bit, already translated from JoyButton.</param>
     /// <param name="pressed">The event's actual down/up state.</param>
-    public void Capture(int id, uint button, bool pressed)
+    /// <param name="scripted">The debug channel's joypad, which passes the focus gate.</param>
+    public void Capture(int id, uint button, bool pressed, bool scripted = false)
     {
         if (button == 0 || (button & (button - 1)) != 0 || (button & ~SupportedButtons) != 0)
             return;
@@ -101,7 +102,7 @@ internal sealed class GameJoypadButtonCapture
         bool wasDown = (device.EventDown & button) != 0;
         device.EventDown = pressed ? device.EventDown | button : device.EventDown & ~button;
         if (!pressed) { device.Blocked &= ~button; return; }
-        if (!_focused || wasDown || (device.Blocked & button) != 0) return;
+        if (!(_focused || scripted) || wasDown || (device.Blocked & button) != 0) return;
         int index = Index(button);
         if (device.Pending[index] == MaxPendingPresses)
         {
@@ -115,10 +116,11 @@ internal sealed class GameJoypadButtonCapture
 
     /// <summary>Returns only unsampled physical presses, allowing the existing first-press pad claim to see a short tap.</summary>
     /// <param name="id">The connected device whose assignment is being considered.</param>
-    /// <returns>Pending button bits; zero when unfocused or disconnected.</returns>
-    public uint PendingButtons(int id)
+    /// <param name="scripted">The debug channel's joypad, which passes the focus gate.</param>
+    /// <returns>Pending button bits; zero when disconnected, or unfocused for a device.</returns>
+    public uint PendingButtons(int id, bool scripted = false)
     {
-        if (!_focused || !_devices.TryGetValue(id, out Device? device)) return 0;
+        if (!(_focused || scripted) || !_devices.TryGetValue(id, out Device? device)) return 0;
         uint buttons = 0;
         for (int i = 0; i < 16; ++i) if (device.Pending[i] != 0) buttons |= 1u << i;
         return buttons & ~device.Blocked;
@@ -127,10 +129,11 @@ internal sealed class GameJoypadButtonCapture
     /// <summary>Augments the ordinary physical poll with one tap edge, with a released frame between distinct taps.</summary>
     /// <param name="id">The connected device sampled by its existing guest-pad assignment.</param>
     /// <param name="polledButtons">The ordinary current IsJoyButtonPressed result; holds remain authoritative.</param>
+    /// <param name="scripted">The debug channel's joypad, which passes the focus gate.</param>
     /// <returns>Raw physical buttons to merge before existing UI/mask/held-across-unmask logic.</returns>
-    public uint Sample(int id, uint polledButtons)
+    public uint Sample(int id, uint polledButtons, bool scripted = false)
     {
-        if (!_focused || !_devices.TryGetValue(id, out Device? device)) return 0;
+        if (!(_focused || scripted) || !_devices.TryGetValue(id, out Device? device)) return 0;
         // A sampler can be attached while a button is already physically held. Seed the
         // event frontier from that ordinary poll so a duplicate down cannot invent a release.
         device.EventDown = polledButtons & SupportedButtons;

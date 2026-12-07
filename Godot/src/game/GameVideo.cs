@@ -348,30 +348,30 @@ public partial class GameVideo : Node
 		if (VideoSkip && _decoder is not null && !HasHostMovie && OnVideoLayer())
 		{
 			_skipPlayClock += delta;
-			bool mouse = Input.IsMouseButtonPressed(MouseButton.Left);
+			bool mouse = GameInput.PointerLive && Input.IsMouseButtonPressed(MouseButton.Left);
 			bool a = GameInput.AHeld;
 
-			if (!GetWindow().HasFocus())
+			// A press held across the window taking focus is released before it skips.
+			if (GameInput.DevicesLive && !_skipDevicesLive)
 			{
 				_skipMouseArmed = false;
 				_skipAArmed = false;
 			}
-			else
-			{
-				if (!mouse)
-				{
-					_skipMouseArmed = true;
-				}
-				if (!a)
-				{
-					_skipAArmed = true;
-				}
 
-				if (_skipPlayClock >= VideoSkipAfter
-					&& ((_skipMouseArmed && mouse) || (_skipAArmed && a)))
-				{
-					Skip(_skipMouseArmed && mouse ? "player: mouse" : "player: A");
-				}
+			_skipDevicesLive = GameInput.DevicesLive;
+			if (!mouse)
+			{
+				_skipMouseArmed = true;
+			}
+			if (!a)
+			{
+				_skipAArmed = true;
+			}
+
+			if (_skipPlayClock >= VideoSkipAfter
+				&& ((_skipMouseArmed && mouse) || (_skipAArmed && a)))
+			{
+				Skip(_skipMouseArmed && mouse ? "player: mouse" : "player: A");
 			}
 		}
 
@@ -389,6 +389,9 @@ public partial class GameVideo : Node
 	}
 
 	private bool _wasEmbedded;
+
+	/// <summary>Whether the devices were live when the skip last looked (<see cref="GameInput.DevicesLive"/>).</summary>
+	private bool _skipDevicesLive = true;
 
 	/// <summary>
 	/// PLAYS A MOVIE THE HOST CHOSE, on the element the host names.
