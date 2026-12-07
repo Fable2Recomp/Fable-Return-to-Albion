@@ -126,29 +126,27 @@ public class ModUiHostTests
     }
 
     [TestCase]
-    public void TheOptionsPagePaintsOneWayForTheGameAndTheStudio()
+    public void TheOptionsPageDrawsOneWayForTheGameAndTheStudio()
     {
         var page = new SevenRows();
 
-        // The list level's preview: the window at the top, no prompts, every row lit.
-        Engine_UiHostOptionsPage.Painted preview = page.Paint(row => row % 3, open: false, cursor: 0);
-        AssertThat(preview.Values[Engine_UiHostOptionsPage.TitleField]).IsEqual("Seven (1-5/7)");
-        AssertThat(preview.Values["Options.Subtitles"]).IsEqual("Row 0");
-        AssertThat(preview.Values["Options.Subtitles_pickbox.grp.text"]).IsEqual("0.0");
-        AssertThat(preview.Active[Engine_UiHostOptionsPage.Buttons]).IsFalse();
-        AssertThat(preview.Active["Foreground.Book.Pages.Page1"]).IsTrue();
-        AssertThat(Engine_UiHostOptionsPage.Rows.All(r => preview.Opacity[r] == 1f)).IsTrue();
+        // The list level's preview: the window at the top, every row lit.
+        Engine_UiOptionsPageModel preview = page.Model(row => row % 3, open: false, cursor: 0);
+        AssertThat(preview.HeadingFor(5)).IsEqual("Seven (1-5/7)");
+        AssertThat(preview.First(5)).IsEqual(0);
+        AssertThat(preview.Row(0).Label).IsEqual("Row 0");
+        AssertThat(preview.Row(0).Caption).IsEqual("0.0");
+        AssertThat(preview.Open).IsFalse();
+        AssertThat(Enumerable.Range(0, 7).All(r => preview.StrengthOf(r) == 1f)).IsTrue();
 
         // The open page with the cursor on the last row: the window scrolled so it is the fifth,
-        // the prompts up, every row but the cursor's dimmed.
-        Engine_UiHostOptionsPage.Painted open = page.Paint(row => row % 3, open: true, cursor: 6);
-        AssertThat(open.Values[Engine_UiHostOptionsPage.TitleField]).IsEqual("Seven (3-7/7)");
-        AssertThat(open.Values["Options.Subtitles"]).IsEqual("Row 2");
-        AssertThat(open.Values["Options.Auto_joinable_pickbox.grp.text"]).IsEqual("6.0");
-        AssertThat(open.Active[Engine_UiHostOptionsPage.Buttons]).IsTrue();
-        AssertThat(open.Active[Engine_UiHostOptionsPage.Buttons + ".Learn.Done"]).IsTrue();
-        AssertThat(open.Opacity[Engine_UiHostOptionsPage.Rows[4]]).IsEqual(1f);
-        AssertThat(open.Opacity[Engine_UiHostOptionsPage.Rows[0]]).IsEqual(0.6f);
+        // every row but the cursor's dimmed.
+        Engine_UiOptionsPageModel open = page.Model(row => row % 3, open: true, cursor: 6);
+        AssertThat(open.HeadingFor(5)).IsEqual("Seven (3-7/7)");
+        AssertThat(open.First(5)).IsEqual(2);
+        AssertThat(open.Row(6).Caption).IsEqual("6.0");
+        AssertThat(open.StrengthOf(6)).IsEqual(1f);
+        AssertThat(open.StrengthOf(2)).IsEqual(Engine_UiOptionsPageModel.Dimmed);
     }
 
     [TestCase]

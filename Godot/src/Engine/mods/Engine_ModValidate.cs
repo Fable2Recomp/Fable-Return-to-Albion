@@ -1548,7 +1548,7 @@ public static partial class ModValidate
 	};
 
 	private static readonly string[] ScreenKeys = ScreenTextKeys.Concat(ScreenFlagKeys).Concat(ScreenListKeys)
-		.Concat(new[] { "pageSlide", "listLift", "boxPaths", "pageStackAt", "pageSpan", "statFields", "panelFields", "menuScriptByMode", "restPose", "restOpacity" })
+		.Concat(new[] { "pageSlide", "listLift", "boxPaths", "pageStackAt", "pageSpan", "page", "statFields", "panelFields", "menuScriptByMode", "restPose", "restOpacity" })
 		.Concat(new[] { "patch", "fields", "switches" })
 		.ToArray();
 
@@ -1946,6 +1946,11 @@ public static partial class ModValidate
 
 		doc.Vector(screen, "pageStackAt", at, 3, 3, extraIgnored: false);
 		doc.Vector(screen, "pageSpan", at, 2, 2, extraIgnored: false);
+		if (Has(screen, "page"))
+		{
+			doc.Object(screen.GetProperty("page"), At(at, "page"), "must be an object of pieces, window and ride; ignored");
+		}
+
 		if (Has(screen, "boxPaths") &&
 			doc.Object(screen.GetProperty("boxPaths"), At(at, "boxPaths"), "must be an object of path to path; ignored"))
 		{

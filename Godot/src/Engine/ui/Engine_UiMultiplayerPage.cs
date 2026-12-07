@@ -5,7 +5,7 @@ namespace Refii.Ui;
 
 /// <summary>
 /// The multiplayer book: friends, requests, invitations and joinable games as one list, with
-/// the highlighted row's detail on the page beside it.
+/// the highlighted row's detail on the template page beside it (<see cref="Engine_UiTemplatePage"/>).
 /// </summary>
 /// <remarks>
 /// A HOST-ONLY SCREEN, like <see cref="Engine_UiAchievementPage"/> and for the same reason —
@@ -34,27 +34,10 @@ public static class Engine_UiMultiplayerPage
 	/// <summary>The list, as <see cref="Engine_UiMenuSources"/> registers it.</summary>
 	public const string SourceName = "multiplayer";
 
-	/// <summary>The borrowed page — the same one the achievements book writes into.</summary>
-	private const string PageRoot = "Foreground.Book.Pages.ExpressionsPage";
-
-	private const string Title = "ExpressionsPage.Title";
-	private const string Description = "ExpressionsPage.Contents.Description";
-	private const string Effects = "ExpressionsPage.Contents.Effects";
-	private const string Icon = "ExpressionsPage.Contents.Icon";
-
-	private static readonly string[] OtherPages =
-	{
-		"Foreground.Book.Pages.MoralityPage", "Foreground.Book.Pages.CompletedQuestsPage",
-		"Foreground.Book.Pages.RenownPage", "Foreground.Book.Pages.AttractivenessPage",
-		"Foreground.Book.Pages.StatsPage", "Foreground.Book.Pages.DogPage",
-		"Foreground.Book.Pages.HelpPage",
-	};
+	private const string Title = Engine_UiPageLayout.TitleRole;
+	private const string Description = Engine_UiPageLayout.BodyRole;
 
 	private static readonly Dictionary<string, string> NoValues = new();
-
-	private static readonly Dictionary<string, uint> NoTextures = new();
-
-	private static readonly Dictionary<string, bool> NoActive = new();
 
 	/// <summary>Is this row one of ours? Headers included — a header's page is its summary.</summary>
 	public static bool Owns(Engine_UiExpandableMenu.Item? row) =>
@@ -99,37 +82,5 @@ public static class Engine_UiMultiplayerPage
 					? Engine_UiNetworkSource.Detail(row.Name)
 					: Engine_UiNetworkSource.ActionDetail(row.Name),
 		};
-	}
-
-	public static IReadOnlyDictionary<string, uint> Textures(Engine_UiExpandableMenu.Item? row) =>
-		NoTextures;
-
-	/// <summary>
-	/// Our page on, every other subject page off.
-	/// </summary>
-	/// <remarks>
-	/// The book draws whatever is active, and `logbookscreen` authors eight subject pages over
-	/// each other. Naming only ours would leave the other seven wherever the master baseline put
-	/// them, which is on.
-	/// </remarks>
-	public static IReadOnlyDictionary<string, bool> Active(Engine_UiExpandableMenu.Item? row)
-	{
-		// UNCONDITIONAL. `logbookscreen` authors eight subject pages over each other, and this
-		// map is the only thing switching the other seven off — returning nothing for a row we
-		// do not own let all eight draw at once, which is the overlapping text on the left
-		// list's action rows.
-		var active = new Dictionary<string, bool>
-		{
-			[PageRoot] = true,
-			[Effects] = false,
-			[Icon] = false,
-		};
-
-		foreach (string page in OtherPages)
-		{
-			active[page] = false;
-		}
-
-		return active;
 	}
 }

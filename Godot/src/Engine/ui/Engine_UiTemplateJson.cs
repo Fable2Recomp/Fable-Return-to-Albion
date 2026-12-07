@@ -428,6 +428,11 @@ public static class Engine_UiTemplateJson
 				: null;
 		}
 
+		if (record.TryGetPropertyValue("page", out JsonNode? pageNode))
+		{
+			screen.Page = Engine_UiPageLayout.FromJson(pageNode);
+		}
+
 		Strings(record, "flowMoved", ref screen.FlowMoved);
 		Strings(record, "flowTailMoved", ref screen.FlowTailMoved);
 
@@ -577,6 +582,7 @@ public static class Engine_UiTemplateJson
 		copy.WideStretch = new List<string>(screen.WideStretch);
 		copy.WideGround = new List<string>(screen.WideGround);
 		copy.PageSpan = screen.PageSpan;
+		copy.Page = screen.Page?.Clone();
 		copy.OwnedElsewhere = new List<string>(screen.OwnedElsewhere);
 		copy.GuestTextUnits = new List<string>(screen.GuestTextUnits);
 		copy.StatFields = new List<(int Id, string Path)>(screen.StatFields);
@@ -710,6 +716,11 @@ public static class Engine_UiTemplateJson
 		if (screen.PageSpan is Vector2 pageSpan)
 		{
 			record["pageSpan"] = new JsonArray { pageSpan.X, pageSpan.Y };
+		}
+
+		if (screen.Page is { } page)
+		{
+			record["page"] = page.ToJson();
 		}
 
 		if (full || screen.PanelFields.Count != 0)

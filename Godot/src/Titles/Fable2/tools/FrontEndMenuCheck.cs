@@ -360,11 +360,13 @@ public partial class FrontEndMenuCheck : Engine_UiPresentationHost
 			GD.Print($"[menu-check] achievements: {Refii.Achievements.Engine_Achievements.UnlockedCount} of " +
 				$"{Refii.Achievements.Engine_Achievements.TotalCount} unlocked");
 
-			// With REFII_MENU_BOOK=1 over the logbook: the owned book takes the achievement page
-			// for one row — `REFII_ACHIEVEMENTS_ROW=<id>`, or the folder itself when unset —
-			// through the same three host channels the game feeds it.
+			// With REFII_MENU_BOOK=1 over the logbook: the achievements record's template page
+			// stands over the book for one row — `REFII_ACHIEVEMENTS_ROW=<id>`, or the folder itself
+			// when unset — filled through the same channels the game feeds it.
 			if (GetNodeOrNull<Engine_UiOwnedBook>("PauseBook") is { } logbook &&
-				DocumentFor(backdrop) is { } logbookDoc)
+				DocumentFor(backdrop) is { } logbookDoc &&
+				PatternBookFor(backdrop) is { } logbookArt &&
+				Engine_UiTemplates.Screen(Engine_UiAchievementPage.ScreenId)?.Page is { } layout)
 			{
 				string rowSpec = System.Environment.GetEnvironmentVariable("REFII_ACHIEVEMENTS_ROW") ?? string.Empty;
 				Engine_UiExpandableMenu.Item row;
@@ -385,15 +387,18 @@ public partial class FrontEndMenuCheck : Engine_UiPresentationHost
 					};
 				}
 
-				logbook.HostValues = Engine_UiAchievementPage.Values(row);
-				logbook.HostTextures = Engine_UiAchievementPage.Textures(row);
-				logbook.HostActive = Engine_UiAchievementPage.Active(row);
+				System.Collections.Generic.IReadOnlyDictionary<string, string> values = Engine_UiAchievementPage.Values(row);
+				System.Collections.Generic.IReadOnlyDictionary<string, uint> textures = Engine_UiAchievementPage.Textures(row);
+				Engine_UiTemplatePage page = Engine_UiTemplatePage.Build(logbookArt, layout,
+					Engine_UiTemplates.Screen(Engine_UiAchievementPage.ScreenId)?.PageSpan, "AchievementsPage");
+				logbook.AddChild(page.Root);
+				page.Fill(values, textures);
+				page.Drive(0.0);
 				var allActive = new bool[logbookDoc.Nodes.Length];
 				System.Array.Fill(allActive, true);
 				logbook.SetLive(null, null, allActive, null, null);
 				GD.Print($"[menu-check] achievement page for '{row.Name}': " +
-					$"{logbook.HostValues.Count} value(s), {logbook.HostTextures.Count} texture(s), " +
-					$"{logbook.HostActive.Count} switch(es)");
+					$"{values.Count} value(s), {textures.Count} texture(s)");
 			}
 		}
 		else if (open == "saves")

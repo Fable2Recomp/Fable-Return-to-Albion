@@ -4,19 +4,15 @@ using System.Collections.Generic;
 namespace Refii.Ui;
 
 /// <summary>
-/// A HOST OPTIONS PAGE: value rows the host owns, standing on the options screen's own page
-/// furniture. One kind for every such page — the dynamic sky's switches, a mod's settings —
-/// so the window, the cursor, the left/right stepping, the captions, the pointer and the A/B
-/// prompts are written once and every page gets them.
+/// A HOST OPTIONS PAGE: value rows the host owns, drawn by the options template
+/// (<see cref="Engine_UiOptionsPageView"/>) like every other options page. One kind for every
+/// such page — the dynamic sky's switches, a mod's settings — so the cursor, the left/right
+/// stepping, the captions and the commit are written once and every page gets them.
 /// </summary>
 /// <remarks>
-/// <para>The furniture is the Game page's: five pickbox rows (<see cref="Rows"/>), each with
-/// a label and a <c>.grp.text</c> caption, under the <see cref="TitleField"/> heading. A page
-/// longer than five rows scrolls a window over them (<see cref="WindowStart"/>) and the
-/// heading says where the window is. The page opens through <see cref="Engine_UiOptionsPending"/>
-/// like a guest category page, so the same pending index per row, the same 28..31 codes and
-/// the same commit/cancel on 36/37 drive it; only the guest is not told, because it has no page
-/// behind this one.</para>
+/// <para>The page opens through the title's options cursor like a guest category page, so the
+/// same pending index per row and the same commit/cancel drive it; only the guest is not told,
+/// because it has no page behind this one. <see cref="Model"/> is what the template draws.</para>
 /// <para>A row is a PICKBOX: an index over <see cref="Choices"/> captions, stepped by left and
 /// right without wrapping — the guest's `sub_828820B0` arithmetic. A numeric range is a pickbox
 /// too: index <c>i</c> stands for <c>min + i·step</c>, which is what the shipped breadcrumb
@@ -27,21 +23,7 @@ namespace Refii.Ui;
 /// </remarks>
 public abstract class Engine_UiHostOptionsPage
 {
-	/// <summary>The page's A and B prompts group.</summary>
-	public const string Buttons = "Page1.Contents.Buttons.Buttons";
-
-	/// <summary>The heading over the rows.</summary>
-	public const string TitleField = "Page1.Contents.OptionName";
-
-	/// <summary>The five pickbox rows, top to bottom, as the Game page authors them.</summary>
-	public static readonly string[] Rows =
-	{
-		"Options.Subtitles_pickbox", "Options.BreadcrumbSize_pickbox",
-		"Options.TutorialBoxes_pickbox", "Options.MultiplayerOrbs_pickbox",
-		"Options.Auto_joinable_pickbox",
-	};
-
-	/// <summary>The identity <see cref="Engine_UiOptionsPending.Page"/> carries while this page is open.</summary>
+	/// <summary>The identity the options cursor's page carries while this page is open.</summary>
 	public abstract string Name { get; }
 
 	/// <summary>The heading, before the window position is appended.</summary>
@@ -98,109 +80,27 @@ public abstract class Engine_UiHostOptionsPage
 
 	public static bool Open => Current is not null;
 
-	/// <summary>Where the five-row window starts for the open page's cursor.</summary>
-	public static int VisibleStart =>
-		Current is { } page ? page.WindowStart(Refii.Core.Engine_TitleGame.Active.OptionsCursorRow) : 0;
-
-	/// <summary>The window start that keeps <paramref name="selected"/> on its last row once the page scrolls.</summary>
-	public int WindowStart(int selected) =>
-		Math.Clamp(selected - Rows.Length + 1, 0, Math.Max(0, Count - Rows.Length));
-
-	/// <summary>The labels, captions and heading for the window starting at <paramref name="first"/>.</summary>
-	public Dictionary<string, string> Text(Func<int, int> index, int first = 0)
-	{
-		var values = new Dictionary<string, string>();
-		int start = Math.Clamp(first, 0, Math.Max(0, Count - Rows.Length));
-		for (int row = 0; row < Rows.Length; row++)
-		{
-			int setting = row + start;
-			bool shown = setting < Count;
-			values[Rows[row] + ".grp.text"] = shown ? Caption(setting, index(setting)) : string.Empty;
-			values[Rows[row][..^"_pickbox".Length]] = shown ? RowTitle(setting) : string.Empty;
-		}
-
-		values[TitleField] = Count > Rows.Length
-			? $"{Title} ({start + 1}-{Math.Min(start + Rows.Length, Count)}/{Count})"
-			: Title;
-		return values;
-	}
-
 	/// <summary>
-	/// Paints the page onto the options book: the open page at its pending indices, or the
-	/// highlighted row's page at its committed ones as the list level's preview. Nothing when
-	/// neither applies.
+	/// The page as the options template draws it: <paramref name="index"/> each row's index,
+	/// <paramref name="open"/> whether the page has the input or is the list level's preview,
+	/// <paramref name="cursor"/> the row the cursor is on. The game's options screen and the Mod
+	/// Studio's preview both draw this.
 	/// </summary>
-	public static void Apply(Engine_UiOwnedBook book, Engine_UiExpandableMenu.Item? row)
+	public Engine_UiOptionsPageModel Model(Func<int, int> index, bool open, int cursor) => new()
 	{
-		bool open = Open;
-		Engine_UiHostOptionsPage? page = Current ?? For(row?.Command);
-		if (page is null)
-		{
-			return;
-		}
+		Page = Name,
+		Heading = Title,
+		Count = Count,
+		Row = row => Engine_UiOptionsRow.Pick(RowTitle(row), Caption(row, index(row))),
+		Cursor = open ? cursor : 0,
+		Open = open,
+	};
 
-		int[] committed = open ? Array.Empty<int>() : page.Read();
-		int Index(int at) => open
-			? Refii.Core.Engine_TitleGame.Active.OptionsCursorIndex(at)
-			: at < committed.Length ? committed[at] : 0;
-		Paint(book, page.Paint(Index, open, open ? Refii.Core.Engine_TitleGame.Active.OptionsCursorRow : 0));
-	}
-
-	/// <summary>Writes one <see cref="Painted"/> onto the options book over what it already holds.</summary>
-	public static void Paint(Engine_UiOwnedBook book, Painted painted)
+	/// <summary>The page at its committed indices — the list level's preview of a highlighted row's page.</summary>
+	public Engine_UiOptionsPageModel Preview()
 	{
-		book.HostValues = painted.Values;
-
-		var active = new Dictionary<string, bool>(book.HostActive ?? new Dictionary<string, bool>());
-		foreach ((string key, bool on) in painted.Active)
-		{
-			active[key] = on;
-		}
-
-		book.HostActive = active;
-
-		var opacity = new Dictionary<string, float>(book.HostOpacity ?? new Dictionary<string, float>());
-		foreach ((string key, float alpha) in painted.Opacity)
-		{
-			opacity[key] = alpha;
-		}
-
-		book.HostOpacity = opacity;
-	}
-
-	/// <summary>
-	/// What the page writes onto the options book's channels: the labels, captions and heading;
-	/// the page, its rows and the A/B prompts switched on or off; and each row's opacity.
-	/// </summary>
-	public readonly record struct Painted(
-		Dictionary<string, string> Values,
-		Dictionary<string, bool> Active,
-		Dictionary<string, float> Opacity);
-
-	/// <summary>
-	/// The page as the options book shows it: <paramref name="index"/> each row's index,
-	/// <paramref name="open"/> whether the page has the input (its prompts up, the rows but the
-	/// cursor's dimmed) or is the list level's preview, <paramref name="cursor"/> the row the
-	/// cursor is on. The game's options screen and the Mod Studio's preview both paint this.
-	/// </summary>
-	public Painted Paint(Func<int, int> index, bool open, int cursor)
-	{
-		int start = open ? WindowStart(cursor) : 0;
-		var active = new Dictionary<string, bool>
-		{
-			["Foreground.Book.Pages.Page1"] = true,
-			[Buttons] = open,
-			[Buttons + ".Learn.Edit"] = false,
-			[Buttons + ".Learn.Done"] = open,
-		};
-		var opacity = new Dictionary<string, float> { [Buttons] = 1f };
-		for (int i = 0; i < Rows.Length; i++)
-		{
-			active[Rows[i]] = start + i < Count;
-			opacity[Rows[i]] = !open || cursor == i + start ? 1f : 0.6f;
-		}
-
-		return new Painted(Text(index, start), active, opacity);
+		int[] committed = Read();
+		return Model(row => row < committed.Length ? committed[row] : 0, open: false, cursor: 0);
 	}
 
 	// ---------------------------------------------------------------------------------------

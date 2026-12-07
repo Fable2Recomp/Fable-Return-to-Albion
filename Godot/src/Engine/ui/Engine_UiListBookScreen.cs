@@ -3,9 +3,10 @@ using Godot;
 namespace Refii.Ui;
 
 /// <summary>
-/// A host list book: a list on the left, the highlighted row's detail on the page, and A
-/// performing that row's action. The multiplayer book (friends, requests, invitations, games) and
-/// the Active Mods book are two of these over their own lists.
+/// A host list book: a list on the left, the highlighted row's detail on the template page
+/// (<see cref="Engine_UiTemplatePage"/>, the record's <see cref="Engine_UiScreenTemplate.Page"/>), and
+/// A performing that row's action. The multiplayer book (friends, requests, invitations, games), the
+/// Active Mods book and the host page question are three of these over their own lists.
 /// </summary>
 /// <remarks>
 /// The same shape as <see cref="Engine_UiHostScreen"/> — a host-only screen id, the
@@ -39,9 +40,6 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 	/// <summary>The view, for the shared list report.</summary>
 	public Engine_FrontEndMenuView? View => _view;
 
-	/// <summary>The book, whose right-hand page the mouse scrolls.</summary>
-	public Engine_UiOwnedBook? Book => _book;
-
 	/// <summary>
 	/// Opens the screen. False when its art is not read yet — a pattern book is built from the
 	/// banks on first ask, so that is "come back next frame", not "never".
@@ -62,6 +60,7 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 	{
 		IsOpen = false;
 		Engine_UiNetworkSource.ReleaseHeld();
+		_page?.Release();
 		if (_view is not null && GodotObject.IsInstanceValid(_view))
 		{
 			_view.Visible = false;
@@ -83,9 +82,9 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 	/// a book standing over a mirror but a surface standing over the entire screen behind it.
 	/// </param>
 	/// <remarks>
-	/// THE RIGHT STICK IS THE PAGE'S. The highlighted row's page is the book's scroll region
-	/// (screen template <c>ScrollContent</c>), which the owned book scrolls with the right stick
-	/// and the wheel as the logbook's pages do; the list is walked with the d-pad and left stick.
+	/// THE RIGHT STICK IS THE PAGE'S. The highlighted row's page scrolls with the right stick, the
+	/// wheel and its bar (<see cref="Engine_UiTemplatePage"/>); the list is walked with the d-pad
+	/// and left stick.
 	/// </remarks>
 	public bool Drive(
 		int direction, bool accept, bool back, bool refresh, double delta, float baseZ)
@@ -115,6 +114,7 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 			(Engine_UiTemplates.Screen(screenId)?.ListLift ??
 				Engine_UiPresentationDepth.BookOffset));
 		_view.Visible = true;
+		_page?.Pointer();
 
 		// Y RE-READS. The sources hold their answer for a quarter second so a per-frame
 		// re-source is not a per-frame P/Invoke; an explicit refresh drops that.
@@ -146,6 +146,7 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 		}
 
 		Fill();
+		_page?.Drive(delta);
 
 		if (accept)
 		{
@@ -175,26 +176,23 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 		return true;
 	}
 
-	/// <summary>Feeds the book the provider's four channels over an all-true draw gate.</summary>
+	/// <summary>
+	/// Fills the page from the provider's channels, and stands the book's remaining furniture (the
+	/// list's side, the backdrop) over an all-true draw gate.
+	/// </summary>
 	private void Fill()
 	{
 		Engine_UiExpandableMenu.Item? row = _menu?.Highlighted;
-		_book!.HostValues = Engine_UiDetailPages.Values(
+		System.Collections.Generic.IReadOnlyDictionary<string, string> values = Engine_UiDetailPages.Values(
 			screenId, row,
 			default, default, EmptyQuests, default, default,
-			_book.Book?.Strings);
-		_book.HostTextures =
-			Engine_UiDetailPages.Textures(screenId, row);
-		_book.HostActive =
-			Engine_UiDetailPages.Active(screenId, row);
+			_book!.Book?.Strings);
+		_page?.Fill(values, Engine_UiDetailPages.Textures(screenId, row));
 
-		// NO SLIDES — see Engine_UiMultiplayerPage. Naming even one builds the whole array with
-		// every other ordinal at 0, which resolves each owner to `logbookscreen`'s master
-		// baseline and takes the book to 0 of 677 nodes drawing.
-		_book.HostSlides = null;
-
-		// THE DRAW GATE THE GUEST WOULD HAVE STATED. Sized to the document once and reused; the
-		// provider's switches are applied over it inside the book.
+		// NO SLIDES. Naming even one builds the whole array with every other ordinal at 0, which
+		// resolves each owner to `logbookscreen`'s master baseline and takes the book to 0 of 677
+		// nodes drawing.
+		_book!.HostSlides = null;
 		_book.SetLive(null, null, _drawn, null, null);
 	}
 
@@ -211,6 +209,11 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 			_view = null;
 		}
 
+		if (_page is not null && (!GodotObject.IsInstanceValid(_page.Root) || _page.Root.GetParent() != _book))
+		{
+			_page = null;
+		}
+
 		if (Host is null || Books is null)
 		{
 			return false;
@@ -220,6 +223,17 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 		if (_book is null)
 		{
 			return false;
+		}
+
+		if (_page is null && Engine_UiTemplates.Screen(screenId) is { Page: { } layout } record)
+		{
+			if (Host.PatternBookFor(Presentation) is not { } pageArt)
+			{
+				return false;
+			}
+
+			_page = Engine_UiTemplatePage.Build(pageArt, layout, record.PageSpan, $"{viewName}Page");
+			_book.AddChild(_page.Root);
 		}
 
 		if (_drawn is null)
@@ -295,6 +309,8 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 	private Engine_FrontEndMenuView? _view;
 
 	private Engine_UiOwnedBook? _book;
+
+	private Engine_UiTemplatePage? _page;
 
 	private Vector3 _anchor = Engine_FrontEndMenuView.CanvasAnchor;
 

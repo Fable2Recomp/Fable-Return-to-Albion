@@ -13,21 +13,22 @@ using Refii.Ui;
 /// wrap n happens at t = 32·n / 30 and gives element n mod 24 line n — <see cref="Roll"/> — and
 /// the guest closes the screen itself once the last line has gone by.
 ///
-/// `creditsscreen.bgf`'s elements are anonymous (their names are hashes only), which is why no
-/// template can name them; the roll needs none, because every Text element in the file is a
-/// credits line. Drawn on its own layer ABOVE the video: the script plays `Credits.bik` and
-/// opens the screen over it, and the guest drew its UI after the movie frame.
+/// The lines' style is the title's card record (<see cref="Fable2CardLayouts.Credits"/>): the file's
+/// 24 slots are authored alike, so nothing of its element tree is read. Drawn on its own layer ABOVE
+/// the video: the script plays `Credits.bik` and opens the screen over it, and the guest drew its UI
+/// after the movie frame.
 /// </summary>
 public sealed partial class Engine_UiCreditsRoll : Control
 {
-	public const string Presentation = "creditsscreen";
-
 	/// <summary>The game's font library.</summary>
 	public Engine_UiFontLibrary? Fonts { get; set; }
 
 	/// <summary>One line: the guest's string at its position on the 1280x720 canvas (origin at
 	/// the centre, y up), in the file's authored size and colour.</summary>
 	public readonly record struct Line(string Text, Vector2 At, int Size, Color Colour);
+
+	/// <summary>How every slot's line stands: its x on the canvas, its point size and its colour.</summary>
+	public readonly record struct LineStyle(float X, int Size, Color Colour);
 
 	private readonly List<Line> _lines = new();
 
@@ -43,13 +44,13 @@ public sealed partial class Engine_UiCreditsRoll : Control
 
 	/// <summary>
 	/// The roll at <paramref name="seconds"/> since the screen opened: each slot's line and
-	/// height, styled by that slot's authored Text element (in file order).
+	/// height, in <paramref name="style"/>.
 	/// </summary>
-	public static List<Line> Roll(double seconds, IReadOnlyList<string> credits, IReadOnlyList<UiNode> slots)
+	public static List<Line> Roll(double seconds, IReadOnlyList<string> credits, LineStyle style)
 	{
 		var lines = new List<Line>(Slots);
 		float travel = (float)(seconds * Speed);
-		for (int i = 0; i < Slots && i < slots.Count; ++i)
+		for (int i = 0; i < Slots; ++i)
 		{
 			float since = travel - (Pitch * i);
 			if (since < 0f)
@@ -65,13 +66,7 @@ public sealed partial class Engine_UiCreditsRoll : Control
 			}
 
 			float y = Top - (Pitch * i) + travel - (Span * wraps);
-			UiNode slot = slots[i];
-			UiText? authored = slot.Text;
-			lines.Add(new Line(
-				credits[index],
-				new Vector2(slot.PositionX, y),
-				authored is { Size: > 0 } ? authored.Size : 18,
-				authored is null ? Colors.White : new Color(authored.R, authored.G, authored.B)));
+			lines.Add(new Line(credits[index], new Vector2(style.X, y), style.Size, style.Colour));
 		}
 
 		return lines;

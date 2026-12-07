@@ -1697,13 +1697,10 @@ public partial class GameUi : Node, IGameTitleUi
 				_screenMenuView.Visible = hostPage;
 			}
 
-			// The captions are the guest's while the page is open — every LEFT/RIGHT rewrites
-			// `.grp.text` and A commits — so the seven pickbox values are dropped from the host
-			// set and the slider labels kept. Must be set on this path too, or the committed
-			// captions written on the list level stay up.
-			// Any screen whose provider fills a page gets the same treatment; only a screen that
-			// declared a page element reaches here at all, and only one that needs the sliders
-			// pays for reading them.
+			// The page level's book follows the open page: its provider picks the leaf, and on the
+			// options screen the options template draws the open page at its pending values
+			// (Engine_UiOptionsPageStand). Only a screen that declared a page element reaches here
+			// at all, and only one that needs the sliders pays for reading them.
 			if (Engine_UiDetailPages.Owns(state.ScreenId) &&
 				_books.Book(state.ScreenId) is { } pageBook)
 			{
@@ -1726,14 +1723,14 @@ public partial class GameUi : Node, IGameTitleUi
 				pageBook.HostRotations = Engine_UiDetailPages.Rotations(state.ScreenId, pageRow);
 				pageBook.HostTints = Engine_UiDetailPages.Tints(state.ScreenId, pageRow);
 				if (state.ScreenId == Engine_UiDetailPages.OptionsScreenId)
-					Engine_UiHostOptionsPage.Apply(pageBook, pageRow);
+					Engine_UiOptionsPageStand.Show(pageBook, pageRow, pageSliders);
 				_providerFilledThisFrame = true;
 			}
 
 			Fable2Input.ScreenMenuOwnsInput = true;
-			if (_books.Book(state.ScreenId) is { } optionsBook)
+			if (Engine_UiOptionsPageStand.View is { } optionsPage)
 			{
-				_screenLevel.Pointer(optionsBook, delta);
+				_screenLevel.Pointer(optionsPage, delta);
 			}
 
 			_screenLevel.Drive(SurfaceInput(delta));
@@ -1874,7 +1871,7 @@ public partial class GameUi : Node, IGameTitleUi
 				abilityBook.HostTints =
 					Engine_UiDetailPages.Tints(state.ScreenId, _screenMenu?.Script.Highlighted);
 				if (state.ScreenId == Engine_UiDetailPages.OptionsScreenId)
-					Engine_UiHostOptionsPage.Apply(abilityBook, _screenMenu?.Script.Highlighted);
+					Engine_UiOptionsPageStand.Show(abilityBook, _screenMenu?.Script.Highlighted, sliders);
 			}
 
 			DriveMinimap(state.ScreenId, abilityBook, _screenMenu?.Script.Highlighted, delta);
@@ -3234,8 +3231,6 @@ public partial class GameUi : Node, IGameTitleUi
 
 	private readonly System.Collections.Generic.List<string> _credits = new();
 
-	private readonly System.Collections.Generic.List<UiNode> _creditSlots = new();
-
 	/// <summary>`CreditsEnd` was posted for this roll.</summary>
 	private bool _creditsEndPosted;
 
@@ -3253,7 +3248,6 @@ public partial class GameUi : Node, IGameTitleUi
 		_creditsOpenedMs = Time.GetTicksMsec();
 		_creditsEndPosted = false;
 		_credits.Clear();
-		_creditSlots.Clear();
 		GD.Print("[game-ui] credits: GUI.ShowCreditsScreen states the roll's start");
 	}
 
@@ -3274,39 +3268,21 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		_creditsWasUp = up;
-		if (up && _creditsOpenedMs != 0 && _presentation?.Strings is { } strings &&
-			_presentation.DocumentFor(Engine_UiCreditsRoll.Presentation) is { } document)
+		if (up && _creditsOpenedMs != 0 && _presentation?.Strings is { } strings)
 		{
-			if (_creditSlots.Count == 0 && _credits.Count == 0)
+			if (_credits.Count == 0)
 			{
 				foreach (uint key in strings.GroupMembers("GUI_CREDITS"))
 				{
 					_credits.Add(strings.TryGetString(key, out string line) ? line : string.Empty);
 				}
 
-				// Slot i is the element the guest resolves as `"Text.Text" + i` (`sub_826B79D8`:
-				// "Text.Text" 0x826B7B38, `sub_8234ECC0(i)` 0x826B7B60, `GuiElement_Resolve_p`
-				// 0x826B7B90), i = 0..23 — by NAME, in the guest's order.
-				for (int i = 0; i < Engine_UiCreditsTiming.Slots; ++i)
-				{
-					uint name = Refii.Core.Engine_GameHash.Sdbm("Text" + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-					uint parent = Refii.Core.Engine_GameHash.Sdbm("Text");
-					UiNode? slot = System.Array.Find(document.Nodes, node =>
-						node.Element.NameHash == name && node.Parent?.Element.NameHash == parent);
-					if (slot is null)
-					{
-						break;
-					}
-
-					_creditSlots.Add(slot);
-				}
-
-				GD.Print($"[game-ui] credits: {_creditSlots.Count} text slot(s) of {document.Nodes.Length} element(s), " +
-					$"{_credits.Count} line(s), fonts {(_presentation.Fonts is null ? "MISSING" : "present")}");
+				GD.Print($"[game-ui] credits: {_credits.Count} line(s) over {Engine_UiCreditsTiming.Slots} slot(s), " +
+					$"fonts {(_presentation.Fonts is null ? "MISSING" : "present")}");
 			}
 
 			double seconds = (Time.GetTicksMsec() - _creditsOpenedMs) / 1000.0;
-			_creditLines.AddRange(Engine_UiCreditsRoll.Roll(seconds, _credits, _creditSlots));
+			_creditLines.AddRange(Engine_UiCreditsRoll.Roll(seconds, _credits, Fable2CardLayouts.Credits));
 
 			// The roll's end is the screen's close: the ported update no longer quits it.
 			if (!_creditsEndPosted && _credits.Count > 0 && seconds >= Engine_UiCreditsTiming.EndSeconds(_credits.Count))
@@ -5352,7 +5328,6 @@ public partial class GameUi : Node, IGameTitleUi
 						: 0f;
 
 				// Y REFRESHES the open page — MenuFlipPressed is Y, already plumbed.
-				PointerPage(standingBook.Book);
 				if (standingBook.Drive(
 						Fable2Input.MenuDirection,
 						Fable2Input.MenuAcceptPressed || PointerList(standingBook.View),
@@ -8078,7 +8053,6 @@ public partial class GameUi : Node, IGameTitleUi
 		// all and leave it standing with nothing able to close it.
 		if (OpenListBook is { } listBook)
 		{
-			PointerPage(listBook.Book);
 			if (listBook.Drive(
 					Fable2Input.MenuDirection,
 					Fable2Input.MenuAcceptPressed || PointerList(listBook.View),

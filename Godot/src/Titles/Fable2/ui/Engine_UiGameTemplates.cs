@@ -1689,7 +1689,28 @@ public static class Engine_UiGameTemplates
       ],
       "ownedElsewhere": [
         "ExpandableMenu.Buttons",
-        "MenuHighlight"
+        "MenuHighlight",
+        "Page1.Contents.OptionName",
+        "Page1.Contents.Buttons",
+        "Page1.Contents.Options",
+        "Page2.Contents.OptionName",
+        "Page2.Contents.Buttons",
+        "Page2.Contents.InvertAim",
+        "Page2.Contents.pickbox1",
+        "Page3.Contents.OptionName",
+        "Page3.Contents.Buttons",
+        "Page3.Contents.Gamma",
+        "Page3.Contents.slider1",
+        "Page4.Contents.OptionName",
+        "Page4.Contents.Buttons",
+        "Page4.Contents.Sounds",
+        "Page4.Contents.slider1",
+        "Page4.Contents.Music",
+        "Page4.Contents.slider2",
+        "Page4.Contents.Voice",
+        "Page4.Contents.slider3",
+        "Page4.Contents.Speakers",
+        "Page4.Contents.pickbox1"
       ],
       "wideLeft": [
         "Foreground.ExpandableMenu"
@@ -1966,17 +1987,19 @@ public static class Engine_UiGameTemplates
       "revealedAccept": "box:dismiss",
       "presentation": "questrepeatable",
       "chrome": [
-        "PaperBackground",
-        "Buttons",
-        "Stars",
-        "DetailsGroup",
-        "QuestTitle",
-        "QuestDescription",
-        "QuestDescription2",
-        "RiskLevel",
-        "Remember",
-        "Condition1",
-        "Condition2"
+        "PaperBackground"
+      ],
+      "ownedElsewhere": [
+        "elements.Buttons",
+        "elements.Stars",
+        "elements.DetailsGroup",
+        "elements.QuestTitle",
+        "elements.QuestDescription",
+        "elements.QuestDescription2",
+        "elements.RiskLevel",
+        "elements.Remember",
+        "elements.Condition1",
+        "elements.Condition2"
       ]
     },
     "29": {
@@ -1993,6 +2016,14 @@ public static class Engine_UiGameTemplates
       "presentation": "displaybox",
       "chrome": [
         "Paper"
+      ],
+      "ownedElsewhere": [
+        "Paper.HoldButton",
+        "Paper.abyx",
+        "Paper.Text",
+        "Paper.Accept",
+        "Paper.Info",
+        "Paper.Title"
       ]
     },
     "11": {
@@ -2003,11 +2034,13 @@ public static class Engine_UiGameTemplates
       "revealedAccept": "minigame:confirm",
       "presentation": "minigamecompleted",
       "chrome": [
-        "paperbox",
-        "Select",
-        "Motif",
-        "Amounts",
-        "Title"
+        "paperbox"
+      ],
+      "ownedElsewhere": [
+        "Component.Select",
+        "Component.Motif",
+        "Component.Amounts",
+        "Component.Title"
       ]
     },
     "12": {
@@ -2017,18 +2050,20 @@ public static class Engine_UiGameTemplates
       "revealedAccept": "screen:dismiss",
       "presentation": "questcompletion",
       "chrome": [
-        "Component",
-        "frame2",
-        "leaf",
-        "Bullet1",
-        "Bullet2",
-        "Buttons",
-        "Image",
-        "QuestTitle",
-        "QuestDescription",
-        "Reward",
-        "RenownPoints",
-        "Points"
+        "Component"
+      ],
+      "ownedElsewhere": [
+        "elements.frame2",
+        "elements.leaf",
+        "elements.Bullet1",
+        "elements.Bullet2",
+        "elements.Buttons",
+        "elements.Image",
+        "elements.QuestTitle",
+        "elements.QuestDescription",
+        "elements.Reward",
+        "elements.RenownPoints",
+        "elements.Points"
       ]
     },
     "10": {
@@ -2100,118 +2135,370 @@ public static class Engine_UiGameTemplates
       "name": "multiplayer",
       "ownsList": true,
       "provider": "multiplayer",
-      "scrollContent": "Foreground.Book.Pages.ExpressionsPage.Contents",
-      "scrollMask": "Mask",
-      "scrollBar": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
       "presentation": "logbookscreen",
-      "pageRootUnit": "Pages",
       "backdropUnit": "background_yellow",
       "chrome": [
         "Foreground"
       ],
       "ownedElsewhere": [
         "ExpandableMenu.Buttons",
-        "MenuHighlight"
+        "MenuHighlight",
+        "Foreground.Book"
       ],
       "wideLeft": [
         "Foreground.ExpandableMenu"
       ],
       "wideRight": [
-        "Foreground.Book",
         "Foreground.Mask"
       ],
       "pageSpan": [
         50,
         387
-      ]
+      ],
+      "page": {
+        "pieces": [
+          {
+            "role": "paper",
+            "art": "Foreground.Book.Pages.Blade",
+            "at": [
+              0,
+              0
+            ]
+          },
+          {
+            "role": "frame",
+            "art": "Foreground.Book.RightFrame",
+            "at": [
+              370,
+              0
+            ]
+          },
+          {
+            "role": "rule",
+            "art": "Foreground.Book.Pages.ExpressionsPage.motifs",
+            "at": [
+              207,
+              236
+            ]
+          },
+          {
+            "role": "title",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Title",
+            "at": [
+              207,
+              279
+            ]
+          },
+          {
+            "role": "icon",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Icon",
+            "at": [
+              207,
+              179
+            ]
+          },
+          {
+            "role": "body",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Description",
+            "at": [
+              40,
+              140
+            ]
+          },
+          {
+            "role": "scrollbar",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+            "at": [
+              351,
+              -248
+            ]
+          }
+        ],
+        "window": [
+          -42,
+          -226,
+          458,
+          214
+        ],
+        "ride": 1
+      }
     },
     "1015": {
       "name": "mods",
       "ownsList": true,
       "provider": "multiplayer",
-      "scrollContent": "Foreground.Book.Pages.ExpressionsPage.Contents",
-      "scrollMask": "Mask",
-      "scrollBar": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
       "presentation": "logbookscreen",
-      "pageRootUnit": "Pages",
       "backdropUnit": "background_yellow",
       "chrome": [
         "Foreground"
       ],
       "ownedElsewhere": [
         "ExpandableMenu.Buttons",
-        "MenuHighlight"
+        "MenuHighlight",
+        "Foreground.Book"
       ],
       "wideLeft": [
         "Foreground.ExpandableMenu"
       ],
       "wideRight": [
-        "Foreground.Book",
         "Foreground.Mask"
       ],
       "pageSpan": [
         50,
         387
-      ]
+      ],
+      "page": {
+        "pieces": [
+          {
+            "role": "paper",
+            "art": "Foreground.Book.Pages.Blade",
+            "at": [
+              0,
+              0
+            ]
+          },
+          {
+            "role": "frame",
+            "art": "Foreground.Book.RightFrame",
+            "at": [
+              370,
+              0
+            ]
+          },
+          {
+            "role": "rule",
+            "art": "Foreground.Book.Pages.ExpressionsPage.motifs",
+            "at": [
+              207,
+              236
+            ]
+          },
+          {
+            "role": "title",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Title",
+            "at": [
+              207,
+              279
+            ]
+          },
+          {
+            "role": "icon",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Icon",
+            "at": [
+              207,
+              179
+            ]
+          },
+          {
+            "role": "body",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Description",
+            "at": [
+              40,
+              140
+            ]
+          },
+          {
+            "role": "scrollbar",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+            "at": [
+              351,
+              -248
+            ]
+          }
+        ],
+        "window": [
+          -42,
+          -226,
+          458,
+          214
+        ],
+        "ride": 1
+      }
     },
     "1016": {
       "name": "hostbox",
       "ownsList": true,
       "provider": "hostbox",
-      "scrollContent": "Foreground.Book.Pages.ExpressionsPage.Contents",
-      "scrollMask": "Mask",
-      "scrollBar": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
       "presentation": "logbookscreen",
-      "pageRootUnit": "Pages",
       "backdropUnit": "background_yellow",
       "chrome": [
         "Foreground"
       ],
       "ownedElsewhere": [
         "ExpandableMenu.Buttons",
-        "MenuHighlight"
+        "MenuHighlight",
+        "Foreground.Book"
       ],
       "wideLeft": [
         "Foreground.ExpandableMenu"
       ],
       "wideRight": [
-        "Foreground.Book",
         "Foreground.Mask"
       ],
       "pageSpan": [
         50,
         387
-      ]
+      ],
+      "page": {
+        "pieces": [
+          {
+            "role": "paper",
+            "art": "Foreground.Book.Pages.Blade",
+            "at": [
+              0,
+              0
+            ]
+          },
+          {
+            "role": "frame",
+            "art": "Foreground.Book.RightFrame",
+            "at": [
+              370,
+              0
+            ]
+          },
+          {
+            "role": "rule",
+            "art": "Foreground.Book.Pages.ExpressionsPage.motifs",
+            "at": [
+              207,
+              236
+            ]
+          },
+          {
+            "role": "title",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Title",
+            "at": [
+              207,
+              279
+            ]
+          },
+          {
+            "role": "icon",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Icon",
+            "at": [
+              207,
+              179
+            ]
+          },
+          {
+            "role": "body",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Description",
+            "at": [
+              40,
+              140
+            ]
+          },
+          {
+            "role": "scrollbar",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+            "at": [
+              351,
+              -248
+            ]
+          }
+        ],
+        "window": [
+          -42,
+          -226,
+          458,
+          214
+        ],
+        "ride": 1
+      }
     },
     "1013": {
       "name": "achievements",
       "ownsList": true,
       "menu": "achievements-root",
       "provider": "achievements",
-      "scrollContent": "Foreground.Book.Pages.ExpressionsPage.Contents",
-      "scrollMask": "Mask",
-      "scrollBar": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
       "presentation": "logbookscreen",
-      "pageRootUnit": "Pages",
       "backdropUnit": "background_yellow",
       "chrome": [
         "Foreground"
       ],
       "ownedElsewhere": [
         "ExpandableMenu.Buttons",
-        "MenuHighlight"
+        "MenuHighlight",
+        "Foreground.Book"
       ],
       "wideLeft": [
         "Foreground.ExpandableMenu"
       ],
       "wideRight": [
-        "Foreground.Book",
         "Foreground.Mask"
       ],
       "pageSpan": [
         50,
         387
-      ]
+      ],
+      "page": {
+        "pieces": [
+          {
+            "role": "paper",
+            "art": "Foreground.Book.Pages.Blade",
+            "at": [
+              0,
+              0
+            ]
+          },
+          {
+            "role": "frame",
+            "art": "Foreground.Book.RightFrame",
+            "at": [
+              370,
+              0
+            ]
+          },
+          {
+            "role": "rule",
+            "art": "Foreground.Book.Pages.ExpressionsPage.motifs",
+            "at": [
+              207,
+              236
+            ]
+          },
+          {
+            "role": "title",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Title",
+            "at": [
+              207,
+              279
+            ]
+          },
+          {
+            "role": "icon",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Icon",
+            "at": [
+              207,
+              179
+            ]
+          },
+          {
+            "role": "body",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Contents.Description",
+            "at": [
+              40,
+              140
+            ]
+          },
+          {
+            "role": "scrollbar",
+            "art": "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+            "at": [
+              351,
+              -248
+            ]
+          }
+        ],
+        "window": [
+          -42,
+          -226,
+          458,
+          214
+        ],
+        "ride": 1
+      }
     },
     "8": {
       "name": "receiveitems",

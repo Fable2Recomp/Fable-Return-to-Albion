@@ -851,6 +851,14 @@ public sealed class Engine_UiScreenTemplate
 	public Vector2? PageSpan;
 
 	/// <summary>
+	/// THE TEMPLATE PAGE this screen's right-hand page is, drawn by Godot
+	/// (<see cref="Engine_UiTemplatePage"/>) over the presentation's art, placed by this record;
+	/// null for a screen whose page is its book's. The book then drops the authored page furniture
+	/// (<see cref="OwnedElsewhere"/>) and the provider's channels fill this instead.
+	/// </summary>
+	public Engine_UiPageLayout? Page;
+
+	/// <summary>
 	/// Elements INSIDE a cloned unit that a Godot-owned view already draws, by element name — not
 	/// the same statement as leaving a unit out of <see cref="ChromeUnits"/>, since these are
 	/// nested (`Book` carries the page stack, which carries `loadgame`). The subtree is dropped

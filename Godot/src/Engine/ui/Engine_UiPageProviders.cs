@@ -123,8 +123,5 @@ public static class Engine_UiPageProviders
 	{
 		public IReadOnlyDictionary<string, string> Values(in Engine_UiPageContext page) =>
 			Engine_UiHostBoxPage.Values(page.Row);
-
-		public IReadOnlyDictionary<string, bool> Active(in Engine_UiPageContext page) =>
-			Engine_UiHostBoxPage.Active(page.Row);
 	}
 }

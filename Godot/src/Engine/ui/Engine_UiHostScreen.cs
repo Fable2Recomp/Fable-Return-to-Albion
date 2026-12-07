@@ -8,7 +8,9 @@ namespace Refii.Ui;
 /// <see cref="Engine_UiBookSet.HostOnlyScreenId"/> and up, a <c>menu</c> and a
 /// <c>presentation</c>. Opened by the <c>Screen:open:&lt;id&gt;</c> verb
 /// (<see cref="Engine_UiHostScreens"/>); its page is filled by the record's provider — a mod's by
-/// <c>data</c> (<see cref="Engine_UiPageProviders.Data"/>), the record's own <c>fields</c>.
+/// <c>data</c> (<see cref="Engine_UiPageProviders.Data"/>), the record's own <c>fields</c>. A record
+/// stating a <see cref="Engine_UiScreenTemplate.Page"/> has its page drawn by the template page
+/// (<see cref="Engine_UiTemplatePage"/>) instead, the provider's channels filling it by role.
 /// </summary>
 /// <remarks>
 /// <para>Every other in-game surface is a guest presentation the host mirrors or replaces. This one
@@ -89,6 +91,8 @@ public sealed class Engine_UiHostScreen
 		{
 			_book.Visible = false;
 		}
+
+		_page?.Release();
 	}
 
 	/// <summary>
@@ -105,6 +109,7 @@ public sealed class Engine_UiHostScreen
 
 		_view = null;
 		_book = null;
+		_page = null;
 		_menu = null;
 		_template = null;
 		_drawn = null;
@@ -137,6 +142,7 @@ public sealed class Engine_UiHostScreen
 		_view!.Position = new Vector3(
 			_anchor.X, _anchor.Y, slab + (Record?.ListLift ?? Engine_UiPresentationDepth.BookOffset));
 		_view.Visible = true;
+		_page?.Pointer();
 
 		// A sourced list (the title's XDBF, a mod's rows) can land after the screen is first
 		// opened. `RefreshSources` compares the set and does nothing when it has not moved.
@@ -159,6 +165,7 @@ public sealed class Engine_UiHostScreen
 		}
 
 		Fill();
+		_page?.Drive(delta);
 
 		if (accept)
 		{
@@ -179,12 +186,24 @@ public sealed class Engine_UiHostScreen
 		return true;
 	}
 
-	/// <summary>Feeds the book the provider's channels over an all-true draw gate.</summary>
+	/// <summary>
+	/// Feeds the provider's channels to the template page when the record states one, else to the
+	/// book, over an all-true draw gate.
+	/// </summary>
 	private void Fill()
 	{
 		Engine_UiExpandableMenu.Item? row = _menu?.Highlighted;
-		_book!.HostValues = Engine_UiDetailPages.Values(
-			ScreenId, row, default, default, EmptyQuests, default, default, _book.Book?.Strings);
+		System.Collections.Generic.IReadOnlyDictionary<string, string> values = Engine_UiDetailPages.Values(
+			ScreenId, row, default, default, EmptyQuests, default, default, _book!.Book?.Strings);
+		if (_page is not null)
+		{
+			_page.Fill(values, Engine_UiDetailPages.Textures(ScreenId, row));
+			_book.HostSlides = null;
+			_book.SetLive(null, null, _drawn, null, null);
+			return;
+		}
+
+		_book.HostValues = values;
 		_book.HostTextures = Engine_UiDetailPages.Textures(ScreenId, row);
 		_book.HostActive = Engine_UiDetailPages.Active(ScreenId, row);
 
@@ -213,6 +232,11 @@ public sealed class Engine_UiHostScreen
 			_view = null;
 		}
 
+		if (_page is not null && (!GodotObject.IsInstanceValid(_page.Root) || _page.Root.GetParent() != _book))
+		{
+			_page = null;
+		}
+
 		if (Host is null || Books is null || Record is not { } record ||
 			record.Presentation.Length == 0 || record.Menu.Length == 0)
 		{
@@ -224,6 +248,17 @@ public sealed class Engine_UiHostScreen
 		if (_book is null)
 		{
 			return false;
+		}
+
+		if (_page is null && record.Page is { } layout)
+		{
+			if (Host.PatternBookFor(presentation) is not { } pageArt)
+			{
+				return false;
+			}
+
+			_page = Engine_UiTemplatePage.Build(pageArt, layout, record.PageSpan, $"HostScreen{ScreenId}Page");
+			_book.AddChild(_page.Root);
 		}
 
 		if (_drawn is null)
@@ -301,6 +336,8 @@ public sealed class Engine_UiHostScreen
 	private Engine_FrontEndMenuView? _view;
 
 	private Engine_UiOwnedBook? _book;
+
+	private Engine_UiTemplatePage? _page;
 
 	private Vector3 _anchor = Engine_FrontEndMenuView.CanvasAnchor;
 

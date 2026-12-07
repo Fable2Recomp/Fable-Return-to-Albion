@@ -1341,9 +1341,24 @@ public static class Fable2UiTemplates
 			Presentation = "optionsscreen",
 			ChromeUnits = { "Foreground" },
 
-			// Godot owns the row list and its cursor; the rest of the assembly is guest art,
-			// riding in on the guest's stated position for `ExpandableMenu`.
-			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
+			// Godot owns the row list and its cursor, and the options template draws every page's
+			// heading, rows and prompts (Fable2OptionsPageLayout): their authored copies are not
+			// cloned. The leaves' paper and the Video leaf's calibration image stay the book's; the
+			// rest of the assembly is guest art, riding in on the guest's stated position for
+			// `ExpandableMenu`.
+			OwnedElsewhere =
+			{
+				"ExpandableMenu.Buttons", "MenuHighlight",
+				"Page1.Contents.OptionName", "Page1.Contents.Buttons", "Page1.Contents.Options",
+				"Page2.Contents.OptionName", "Page2.Contents.Buttons", "Page2.Contents.InvertAim",
+				"Page2.Contents.pickbox1",
+				"Page3.Contents.OptionName", "Page3.Contents.Buttons", "Page3.Contents.Gamma",
+				"Page3.Contents.slider1",
+				"Page4.Contents.OptionName", "Page4.Contents.Buttons", "Page4.Contents.Sounds",
+				"Page4.Contents.slider1", "Page4.Contents.Music", "Page4.Contents.slider2",
+				"Page4.Contents.Voice", "Page4.Contents.slider3", "Page4.Contents.Speakers",
+				"Page4.Contents.pickbox1",
+			},
 			PageRootUnit = "Pages", BackdropUnit = "background_purple",
 			// The stack is authored at x 405 — off the leaf — like the logbook's.
 			PageStackAt = Vector3.Zero,
@@ -1628,11 +1643,14 @@ public static class Fable2UiTemplates
 			ScreenId = 5, Name = "questrepeatable", Presentation = "questrepeatable",
 			OwnsRevealedInput = true,
 			RevealedAccept = Engine_UiScreenActions.BoxDismiss,
-			ChromeUnits =
+
+			// The paper is the book's; the card template draws the rest (Fable2CardLayouts.QuestBox).
+			ChromeUnits = { "PaperBackground" },
+			OwnedElsewhere =
 			{
-				"PaperBackground", "Buttons", "Stars", "DetailsGroup", "QuestTitle",
-				"QuestDescription", "QuestDescription2", "RiskLevel", "Remember",
-				"Condition1", "Condition2",
+				"elements.Buttons", "elements.Stars", "elements.DetailsGroup", "elements.QuestTitle",
+				"elements.QuestDescription", "elements.QuestDescription2", "elements.RiskLevel",
+				"elements.Remember", "elements.Condition1", "elements.Condition2",
 			},
 
 			// Stated by the box's own Open (`@DisplayBox.Open` kind 4), filled as it draws.
@@ -1640,8 +1658,8 @@ public static class Fable2UiTemplates
 			RestFromFile = true,
 		});
 
-		// THE END CREDITS — drawn by Engine_UiCreditsRoll (the file's elements are anonymous,
-		// so nothing here names chrome). The template carries only the input: the handler
+		// THE END CREDITS — drawn by Engine_UiCreditsRoll in the style of Fable2CardLayouts.Credits,
+		// so nothing here names chrome. The template carries only the input: the handler
 		// `sub_826B7EF8` skips the roll on 36 or 37.
 		AddScreen(screens, new Engine_UiScreenTemplate
 		{
@@ -1662,7 +1680,14 @@ public static class Fable2UiTemplates
 		AddScreen(screens, new Engine_UiScreenTemplate
 		{
 			ScreenId = 7, Name = "displaybox", Presentation = "displaybox",
+
+			// `Paper` keeps its paperbox and its fade-in; the card template draws the rest under it
+			// (Fable2CardLayouts.InfoCard).
 			ChromeUnits = { "Paper" },
+			OwnedElsewhere =
+			{
+				"Paper.HoldButton", "Paper.abyx", "Paper.Text", "Paper.Accept", "Paper.Info", "Paper.Title",
+			},
 
 			// The card is stated by its class's Open (`@DisplayBox.Open` kind 8), the `infocard` provider.
 			Provider = Fable2PageProviders.InfoCard,
@@ -1675,10 +1700,10 @@ public static class Fable2UiTemplates
 			OwnsRevealedInput = true,
 			RevealedAccept = Fable2UiVerbs.MiniGameConfirmCommand,
 
-			// `Select` has two bearers — the button GROUP is 0, its label Text is 1 — so the
-			// bare name is right here and the label comes through the text sweep.
-			// `Title` too: un-cloned it had no node, and the tally drew with no heading.
-			ChromeUnits = { "paperbox", "Select", "Motif", "Amounts", "Title" },
+			// The paper is the book's; the card template draws the title, the prompt, the motif and
+			// the rows (Fable2CardLayouts.MiniGame).
+			ChromeUnits = { "paperbox" },
+			OwnedElsewhere = { "Component.Select", "Component.Motif", "Component.Amounts", "Component.Title" },
 
 			// The title, the button, the rows and their count-up are what `TurnOnMiniGameComplete`
 			// and `AddAmountToMiniGameComplete` state (Engine_UiGuiWidgets), drawn by the `minigame`
@@ -1693,22 +1718,15 @@ public static class Fable2UiTemplates
 			OwnsRevealedInput = true,
 			RevealedAccept = Engine_UiScreenActions.ScreenDismiss,
 
-			// `Component` is the paperbox; `frame2` is a SECOND, hand-authored ten-piece frame
-			// whose parts collide by name with the paperbox's, which is why the units are named
-			// at the top level and never by their pieces.
-			//
-			// THE FIVE TEXT ELEMENTS ARE UNITS TOO. `QuestTitle`, `QuestDescription`, `Reward`,
-			// `RenownPoints` and `Points` are SIBLINGS of the units above under `elements`, and
-			// `elements` is not itself a unit — so nothing cloned them, they got no field, and
-			// the page drew a title, one bullet and the Done button over an otherwise blank
-			// parchment. That is the whole of the "reward screen is incomplete" report: no
-			// heading, no description, no renown line, no amount. They cannot be reached by
-			// naming `elements` instead, because that would fold `Component` and `frame2` into
-			// one nested unit and collide their ten-piece frames.
-			ChromeUnits =
+			// `Component` is the paperbox and the book's; the card template draws the rest
+			// (Fable2CardLayouts.QuestCompletion) — `frame2`, a second ten-piece frame whose parts
+			// collide by name with the paperbox's, is cloned by its own name.
+			ChromeUnits = { "Component" },
+			OwnedElsewhere =
 			{
-				"Component", "frame2", "leaf", "Bullet1", "Bullet2", "Buttons", "Image",
-				"QuestTitle", "QuestDescription", "Reward", "RenownPoints", "Points",
+				"elements.frame2", "elements.leaf", "elements.Bullet1", "elements.Bullet2", "elements.Buttons",
+				"elements.Image", "elements.QuestTitle", "elements.QuestDescription", "elements.Reward",
+				"elements.RenownPoints", "elements.Points",
 			},
 
 			// EVERY STRING, BULLET AND THE PICTURE ARE REGISTRY STATEMENTS, as on the tally next
@@ -1840,6 +1858,11 @@ public static class Fable2UiTemplates
 		// is cloned from the FILE-ONLY pattern book, so this record needs no live presentation of
 		// the guest's and stands whether or not the logbook has ever been opened.
 		//
+		// THE PAGE IS A TEMPLATE PAGE (`LogbookPage`), not the book's: the book keeps the list's
+		// side and the backdrop and drops `Foreground.Book`, the authored page furniture, which
+		// the page draws from the same art at the record's placement. Its body scrolls in its
+		// window — a mod's description or a friend's status runs as long as it is written.
+		//
 		// The Active Mods book is the same screen over its own list: one page, two subjects. The
 		// host page book (Engine_UiHostBoxPage) is the same screen again: a host question's
 		// title and body on the page, Continue and Back as the rows.
@@ -1856,15 +1879,9 @@ public static class Fable2UiTemplates
 				Provider = provider,
 				Presentation = "logbookscreen",
 				ChromeUnits = { "Foreground" },
-				OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
-				PageRootUnit = "Pages", BackdropUnit = "background_yellow",
-
-				// THE PAGE IS BOXED AND SCROLLS: the borrowed Expressions page's contents are the
-				// logbook's own scroll region (screen 17), clipped to `Mask`, with its scroll bar —
-				// a mod's description or a friend's status runs as long as it is written.
-				ScrollContent = "Foreground.Book.Pages.ExpressionsPage.Contents",
-				ScrollMask = "Mask",
-				ScrollBar = "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+				OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight", "Foreground.Book" },
+				BackdropUnit = "background_yellow",
+				Page = LogbookPage(),
 			});
 		}
 
@@ -1881,14 +1898,12 @@ public static class Fable2UiTemplates
 			// Godot owns the row list and its cursor. On a host-only screen it owns the anchor
 			// too — there is no guest `ExpandableMenu` position to ride in on, so the view sits
 			// at the pool's authored spot.
-			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
-			PageRootUnit = "Pages", BackdropUnit = "background_yellow",
+			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight", "Foreground.Book" },
+			BackdropUnit = "background_yellow",
 
-			// THE PAGE IS BOXED AND SCROLLS, as its siblings on this book: an achievement's
-			// description runs as long as it is written.
-			ScrollContent = "Foreground.Book.Pages.ExpressionsPage.Contents",
-			ScrollMask = "Mask",
-			ScrollBar = "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+			// The template page, as its siblings on this book: an achievement's description
+			// scrolls in the body's window as long as it is written.
+			Page = LogbookPage(),
 		});
 
 		// Screen 8 — the receive-items card, owned elsewhere; recorded for its preview anchor.
@@ -2077,6 +2092,36 @@ public static class Fable2UiTemplates
 	/// `Foreground.ExpandableMenu.Money.Text` through `lhGuiElement_SetText` (0x8246b808), told.
 	/// The pause root (0x826A4D80) owns no list, so its told purse already stands.
 	/// </summary>
+	/// <summary>
+	/// THE HOST BOOKS' PAGE — achievements, multiplayer, Active Mods, the host page question — as a
+	/// template page over `logbookscreen.bgf`'s art. The art is the logbook's subject-page furniture
+	/// by path; the places are the page as the logbook stands it open (`Foreground.Book.Pages` at
+	/// x 0, its rest slide), in canvas units: the parchment and spine (`Pages.Blade`) at the stack's
+	/// origin, the cover's right frame at x 370, and the Expressions page's title (207, 279), divider
+	/// (207, 236), 64-unit picture (207, 179), paragraph (40, 140) and scroll bar (351, -248). The
+	/// body's window is the logbook's `Mask` (pos (208.419, -6.27), scale (5, 4.4) of the 100-unit
+	/// quad), to the unit; the page rides right on a window wider than 16:9, as the book's right half.
+	/// </summary>
+	private static Engine_UiPageLayout LogbookPage()
+	{
+		const string page = "Foreground.Book.Pages.ExpressionsPage";
+		return new Engine_UiPageLayout
+		{
+			Pieces =
+			{
+				new Engine_UiPageLayout.Piece { Role = "paper", Art = "Foreground.Book.Pages.Blade", At = new Vector2(0f, 0f) },
+				new Engine_UiPageLayout.Piece { Role = "frame", Art = "Foreground.Book.RightFrame", At = new Vector2(370f, 0f) },
+				new Engine_UiPageLayout.Piece { Role = "rule", Art = page + ".motifs", At = new Vector2(207f, 236f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.TitleRole, Art = page + ".Title", At = new Vector2(207f, 279f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.IconRole, Art = page + ".Contents.Icon", At = new Vector2(207f, 179f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.BodyRole, Art = page + ".Contents.Description", At = new Vector2(40f, 140f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.ScrollBarRole, Art = page + ".Scrollbar", At = new Vector2(351f, -248f) },
+			},
+			Window = new Vector4(-42f, -226f, 458f, 214f),
+			Ride = 1,
+		};
+	}
+
 	private static void StatePurses(Dictionary<uint, Engine_UiScreenTemplate> screens)
 	{
 		foreach (uint id in new uint[] { 14, 15, 16, 17, 18, 21, 22, 23, 25, 26, 27, 28 })
@@ -2110,10 +2155,11 @@ public static class Fable2UiTemplates
 			},
 			[23] = new[] { "Foreground.Book" },
 			[28] = new[] { "Foreground.Book" },
-			[Engine_UiMultiplayerPage.ScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
-			[Engine_UiMultiplayerPage.ModsScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
-			[Engine_UiHostBoxPage.ScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
-			[Engine_UiAchievementPage.ScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
+			// The host books' page furniture is their template page's, which rides by its own record.
+			[Engine_UiMultiplayerPage.ScreenId] = new[] { "Foreground.Mask" },
+			[Engine_UiMultiplayerPage.ModsScreenId] = new[] { "Foreground.Mask" },
+			[Engine_UiHostBoxPage.ScreenId] = new[] { "Foreground.Mask" },
+			[Engine_UiAchievementPage.ScreenId] = new[] { "Foreground.Mask" },
 		};
 
 		foreach ((uint id, string[] pieces) in right)

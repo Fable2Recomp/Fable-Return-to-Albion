@@ -125,6 +125,9 @@ public abstract class Engine_TitleGame
 	{
 	}
 
+	/// <summary>The card template's art and placement for a screen's owned book; null where the screen is no card.</summary>
+	public virtual Refii.Ui.Engine_UiCardLayout? CardLayout(uint screenId) => null;
+
 	/// <summary>
 	/// The handlers for the title's own verbs, on the shell's dispatcher, after the shell's own
 	/// (the catalog entries are added at <see cref="Install"/>).
@@ -537,6 +540,9 @@ public abstract class Engine_TitleGame
 	public virtual void EnterHostOptions(Refii.Ui.Engine_UiHostOptionsPage page)
 	{
 	}
+
+	/// <summary>The options template's art and placement on the title's options book; null where the title has none.</summary>
+	public virtual Refii.Ui.Engine_UiOptionsPageLayout? OptionsPageLayout => null;
 
 	/// <summary>Each session step, after the guest stepped.</summary>
 	public virtual void Step()

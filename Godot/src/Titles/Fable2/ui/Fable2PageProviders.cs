@@ -475,22 +475,19 @@ public static class Fable2PageProviders
 	}
 
 	/// <summary>
-	/// The achievements screen — see <see cref="Engine_UiAchievementPage"/>. It states NO slides
-	/// on purpose; the page class says why.
+	/// The multiplayer and Active Mods books — see <see cref="Engine_UiMultiplayerPage"/>. Their
+	/// page is a template page; the title and body are its two roles.
 	/// </summary>
 	private sealed class MultiplayerProvider : Engine_UiPageProvider
 	{
 		public IReadOnlyDictionary<string, string> Values(in Engine_UiPageContext page) =>
 			Engine_UiMultiplayerPage.Values(page.Row);
-
-		public IReadOnlyDictionary<string, uint> Textures(in Engine_UiPageContext page) =>
-			Engine_UiMultiplayerPage.Textures(page.Row);
-
-		public IReadOnlyDictionary<string, bool> Active(in Engine_UiPageContext page) =>
-			Engine_UiMultiplayerPage.Active(page.Row);
 	}
 
-
+	/// <summary>
+	/// The achievements screen — see <see cref="Engine_UiAchievementPage"/>. Its page is a template
+	/// page: title, body and picture by role.
+	/// </summary>
 	private sealed class AchievementsProvider : Engine_UiPageProvider
 	{
 		public IReadOnlyDictionary<string, string> Values(in Engine_UiPageContext page) =>
@@ -498,9 +495,6 @@ public static class Fable2PageProviders
 
 		public IReadOnlyDictionary<string, uint> Textures(in Engine_UiPageContext page) =>
 			Engine_UiAchievementPage.Textures(page.Row);
-
-		public IReadOnlyDictionary<string, bool> Active(in Engine_UiPageContext page) =>
-			Engine_UiAchievementPage.Active(page.Row);
 	}
 
 	/// <summary>
@@ -748,123 +742,37 @@ public static class Fable2PageProviders
 	private sealed class OptionsProvider : Engine_UiPageProvider
 	{
 		/// <summary>
-		/// The options screen is not a two-page book — `optionsscreen.bgf` authors FOUR pages,
-		/// one per row, and the row picks it. Pinned by this file's own field constants rather
-		/// than by row order, which differs: `Page2.Contents.pickbox1` is the invert-camera
-		/// control, `Page3.Contents.slider1` is Gamma, and `Page4`'s three sliders are the
-		/// volumes — so Game is Page1, Controls Page2, Video Page3, Audio Page4, while the rows
-		/// read Game, Video, Controls, Audio.
-		///
-		/// Nothing selected between them before, so the right page was whatever the guest last
-		/// left up — which on this screen is a page of the wrong category.
+		/// The options screen is not a two-page book — `optionsscreen.bgf` authors FOUR leaves,
+		/// one per category, and the category picks it: Game Page1, Controls Page2, Video Page3,
+		/// Audio Page4 (<see cref="Fable2OptionsPageLayout.LeafOf"/>), while the rows read Game,
+		/// Video, Controls, Audio. Every host page stands on the Game leaf. The rows, heading and
+		/// prompts on the leaf are the options template's (<see cref="Engine_UiOptionsPageStand"/>);
+		/// the book shows the picked leaf's paper and, on Video, its calibration image.
 		/// </summary>
-		public IReadOnlyDictionary<string, bool> Active(in Engine_UiPageContext page)
-		{
-			string[] pages = PagesOf(page, OptionsPageElements);
-			IReadOnlyDictionary<string, bool> shown = BookPagesByOpacity(PageIndexOf(PickedRow(page)), pages);
-			if (!GameUi.PauseIsPlayerTwos() || pages.Length == 0)
-			{
-				return shown;
-			}
-
-			// PLAYER TWO'S GAME PAGE IS SUBTITLES ALONE: the page's build `sub_829BE130` makes
-			// widgets 1..4 only while the pause root's player (`FindScreenHandler(gui, 0) + 4`) is
-			// zero (0x829BE1AC..0x829BE1B8; disc `sub_828D7470` 0x828D749C..0x828D74BC), so player
-			// two's page cursor has one row to stand on.
-			var active = new Dictionary<string, bool>(shown);
-			for (int row = 1; row < OptionWidgets[0].Length; ++row)
-			{
-				active[$"{pages[0]}.{OptionWidgets[0][row]}"] = false;
-			}
-
-			return active;
-		}
+		public IReadOnlyDictionary<string, bool> Active(in Engine_UiPageContext page) =>
+			BookPagesByOpacity(PickedLeaf(page), PagesOf(page, OptionsPageElements));
 
 		/// <summary>
-		/// The row that picks the page: the highlighted list row, or — once code 36 has opened
-		/// the page level and the list is dormant with no highlight — the page the pending
-		/// tracker entered. Without the second half the page level pinned Page1 while Page2's
-		/// contents stayed parked at x 430, off the leaf.
+		/// The leaf the shown page stands on: the open page's, else the highlighted row's. Without the
+		/// open page the page level pinned Page1 while Page2's contents stayed parked at x 430, off the leaf.
 		/// </summary>
-		private static string? PickedRow(in Engine_UiPageContext page) =>
-			Engine_UiOptionsPending.Open ? Engine_UiOptionsPending.Page : page.Row?.Name;
-
-		public IReadOnlyDictionary<string, string> Values(in Engine_UiPageContext page) =>
-			Engine_UiOptionsPage.Values(page.Sliders, page.Strings, page.OptionsPageOpen);
+		private static int PickedLeaf(in Engine_UiPageContext page) =>
+			Fable2OptionsPageLayout.LeafOf.TryGetValue(Engine_UiOptionsPage.PageFor(page.Row?.Name), out int leaf) &&
+			Engine_UiHostOptionsPage.Current is null && Engine_UiHostOptionsPage.For(page.Row?.Command) is null
+				? leaf
+				: 0;
 
 		public IReadOnlyDictionary<string, Vector3> Positions(in Engine_UiPageContext page)
 		{
-			// THE PAGE'S CONTENTS SIT ON THE LEAF. `optionsscreen.bgf` parks each page's
-			// `Contents` for the fold (Page1/2 at 0, Page3/4 at -400) and the stack itself at
-			// 405 — the row picks the page, so the picked page's contents are pinned where the
-			// pinned stack shows them, as the item books pin theirs.
-			var placed = new Dictionary<string, Vector3>(Engine_UiOptionsPage.Positions(page.Sliders));
+			// THE PICKED LEAF SITS ON THE BOOK. `optionsscreen.bgf` parks each page's `Contents` for
+			// the fold (Page1/2 at 0, Page3/4 at -400) and the stack itself at 405 — the category
+			// picks the leaf, so its contents are pinned where the pinned stack shows them, as the
+			// item books pin theirs.
 			string[] pages = PagesOf(page, OptionsPageElements);
-			int index = PageIndexOf(PickedRow(page));
-			if (index >= 0 && index < pages.Length)
-			{
-				placed[$"{pages[index]}.Contents"] = Vector3.Zero;
-			}
-
-			return placed;
-		}
-
-		private static int PageIndexOf(string? row) => row switch
-		{
-			"Game" => 0,
-			"Controls" => 1,
-			"Video" => 2,
-			"Audio" => 3,
-			_ => 0,
-		};
-
-		/// <summary>
-		/// Each page's value widgets, top to bottom — the order the guest's own page cursor
-		/// (`page+40`) counts them: Game's five pickboxes; Controls' invert-camera pickbox;
-		/// Video's gamma slider; Audio's three volume sliders and the speaker pickbox.
-		/// </summary>
-		private static readonly string[][] OptionWidgets =
-		{
-			new[]
-			{
-				"Contents.Options.Subtitles_pickbox", "Contents.Options.BreadcrumbSize_pickbox",
-				"Contents.Options.TutorialBoxes_pickbox", "Contents.Options.MultiplayerOrbs_pickbox",
-				"Contents.Options.Auto_joinable_pickbox",
-			},
-			new[] { "Contents.pickbox1" },
-			new[] { "Contents.slider1" },
-			new[] { "Contents.slider1", "Contents.slider2", "Contents.slider3", "Contents.pickbox1" },
-		};
-
-		/// <summary>
-		/// THE PAGE CURSOR'S ROW IS `selected` (slide 2), every other row `unselected` (1) — the
-		/// widgets' own slides, whose entries show the selection frame on the cursor's row alone.
-		/// The cursor is the page's (the pending tracker's row, which follows the guest's
-		/// `page+40`), the first row while the list level is up — as the guest leaves it.
-		/// A host options page draws its own rows.
-		/// </summary>
-		public IReadOnlyDictionary<string, int> Slides(in Engine_UiPageContext page)
-		{
-			if (Engine_UiHostOptionsPage.Open)
-			{
-				return NoSlides;
-			}
-
-			string[] pages = PagesOf(page, OptionsPageElements);
-			int index = PageIndexOf(PickedRow(page));
-			if (index < 0 || index >= pages.Length || index >= OptionWidgets.Length)
-			{
-				return NoSlides;
-			}
-
-			int cursor = Engine_UiOptionsPending.Open ? Engine_UiOptionsPending.Row : 0;
-			var slides = new Dictionary<string, int>(OptionWidgets[index].Length);
-			for (int row = 0; row < OptionWidgets[index].Length; ++row)
-			{
-				slides[$"{pages[index]}.{OptionWidgets[index][row]}"] = row == cursor ? 2 : 1;
-			}
-
-			return slides;
+			int index = PickedLeaf(page);
+			return index < pages.Length
+				? new Dictionary<string, Vector3> { [$"{pages[index]}.Contents"] = Vector3.Zero }
+				: new Dictionary<string, Vector3>();
 		}
 
 		public bool NeedsOptionSliders => true;

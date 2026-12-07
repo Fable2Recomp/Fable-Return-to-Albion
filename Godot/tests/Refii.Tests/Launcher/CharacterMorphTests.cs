@@ -987,8 +987,8 @@ public class CharacterMorphTests
             Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
             AssertThat(Engine_UiOptionsPending.IndexOf(1)).IsEqual(1);
             AssertThat(writes).IsEqual(0);
-            var paint = page.Paint(Engine_UiOptionsPending.IndexOf, true, 9);
-            AssertThat(paint.Values[Engine_UiHostOptionsPage.TitleField]).IsEqual("Character - Morphs (6-10/10)");
+            var model = page.Model(Engine_UiOptionsPending.IndexOf, true, 9);
+            AssertThat(model.HeadingFor(5)).IsEqual("Character - Morphs (6-10/10)");
             Engine_UiOptionsPending.Track(Engine_UiScreenInput.Select);
             AssertThat(writes).IsEqual(1);
             AssertThat(stored[Engine_CharacterMorphs.AutomaticKey]).IsEqual("false");

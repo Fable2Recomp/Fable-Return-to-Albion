@@ -109,6 +109,8 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override void ApplyUiTemplates(Refii.Ui.Engine_UiTemplateSet set) => Fable2UiTemplates.Apply(set);
 
+	public override Refii.Ui.Engine_UiCardLayout? CardLayout(uint screenId) => Fable2CardLayouts.For(screenId);
+
 	private GamePubGames? _pubGames;
 
 	public override void AddSessionNodes(Godot.Node session, System.Action<bool>? holdGuest = null)
@@ -370,6 +372,8 @@ public sealed class Fable2Title : Engine_TitleGame
 	};
 
 	public override void EnterHostOptions(Refii.Ui.Engine_UiHostOptionsPage page) => Engine_UiOptionsPending.EnterHost(page);
+
+	public override Refii.Ui.Engine_UiOptionsPageLayout? OptionsPageLayout => Fable2OptionsPageLayout.Layout;
 
 	public override void ReloadModData()
 	{

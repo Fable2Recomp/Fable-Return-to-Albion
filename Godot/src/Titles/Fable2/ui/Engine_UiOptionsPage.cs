@@ -1,53 +1,29 @@
 using System;
-using System.Collections.Generic;
 
 namespace Refii.Titles.Fable2;
 
 using Refii.Ui;
 
 /// <summary>
-/// The options screen's pickboxes, owned — screen 18's pages 1 and 2.
-///
-/// A pickbox is a CHILD text element: `sub_828821D0` stores the chosen index and writes the
-/// localised option into `&lt;pickboxPath&gt;.grp.text`, so every key here ends in that suffix.
-///
-/// Page 1's row labels are not ours: its five label globals only ever reach `sub_82426328`, the
-/// opacity show/hide, and the captions are authored in `optionsscreen.bgf`. Pages 3 and 4 do
-/// state theirs as Babel tags.
-///
-/// Pages 3 and 4 also ride a second channel: gamma and the three volumes are PIP POSITIONS, not
-/// text — `sub_82881E38` writes `position.x = value * 440 - 210` onto `&lt;slider&gt;.grp.pip` —
-/// so they go through <see cref="Engine_UiOwnedBook.HostPositions"/> while their labels and the
-/// speaker-mode pickbox use the text channel.
-///
-/// The committed five are the levels the guest's own calls state (the profile's gamma getter and
-/// setter, the audio manager's four setters — `HostBridge.GetOptionSliders`); an open page's pips
-/// are its slider widgets' stated values.
+/// Fable 2's four options categories — Game, Controls, Video (gamma) and Audio — as options
+/// template pages (<see cref="Engine_UiOptionsPageModel"/>), drawn by the same view as every host page.
 /// </summary>
+/// <remarks>
+/// <para>Every value is the guest's statement. The screen's enter runs each page's populate (TU1
+/// `sub_826D9D40` → `sub_82990610`, vtable +4 per page; disc `sub_82582968`), which sets every pickbox
+/// to the committed setting (`@PickBox.Set`): Game `sub_829BE130` (disc `sub_828D7588`) — subtitles,
+/// breadcrumb, tutorials, orbs, auto-joinable — and Controls `sub_829BFCF0` (disc `sub_828D9268`) —
+/// invert; the Audio page's reader `sub_829C0F40` states its sliders (`@Slider.Set`). Gamma and the
+/// committed audio levels are the profile's and the audio manager's own getters
+/// (<see cref="Refii.Host.HostBridge.GetOptionSliders"/>). While a page has the input its values are
+/// <see cref="Engine_UiOptionsPending"/>'s pending ones, stepped with the widgets' own arithmetic.</para>
+/// <para>The captions are the guest's Babel tags by pickbox index; the labels and headings are the
+/// tags the page's text elements carry in `optionsscreen.bgf`.</para>
+/// </remarks>
 public static class Engine_UiOptionsPage
 {
-	/// <summary>The suffix every pickbox's text child carries.</summary>
-	private const string TextChild = ".grp.text";
-
-	private const string Subtitles = "Options.Subtitles_pickbox" + TextChild;
-
-	private const string Breadcrumb = "Options.BreadcrumbSize_pickbox" + TextChild;
-
-	private const string TutorialBoxes = "Options.TutorialBoxes_pickbox" + TextChild;
-
-	private const string MultiplayerOrbs = "Options.MultiplayerOrbs_pickbox" + TextChild;
-
-	private const string AutoJoinable = "Options.Auto_joinable_pickbox" + TextChild;
-
-	private const string InvertCamera = "Page2.Contents.pickbox1" + TextChild;
-
-	/// <summary>
-	/// The two-state tags. OFF is index 0 — `sub_829BE2C0` pushes OFF before ON and selects on
-	/// `value != 0`.
-	/// </summary>
-	private const string OffTag = "GUI_CONTROLS_OFF";
-
-	private const string OnTag = "GUI_CONTROLS_ON";
+	/// <summary>The two-state tags. OFF is index 0 — `sub_829BE2C0` pushes OFF before ON and selects on `value != 0`.</summary>
+	private static readonly string[] Toggle = { "GUI_CONTROLS_OFF", "GUI_CONTROLS_ON" };
 
 	/// <summary>
 	/// The breadcrumb row's captions by pickbox index: sizes 0, 0.5, 1, 1.5, 2 (`flt_8209B4A8`, the
@@ -65,46 +41,9 @@ public static class Engine_UiOptionsPage
 	/// <summary>Multiplayer orbs is three-state, not a toggle.</summary>
 	private static readonly string[] OrbModes =
 	{
-		OffTag,
+		"GUI_CONTROLS_OFF",
 		"GUI_SCREEN_OPTIONS_ORBS_FRIENDS",
 		"GUI_SCREEN_OPTIONS_ORBS_ALL",
-	};
-
-	/// <summary>Page 3's one slider, and page 4's three — the paths the guest writes.</summary>
-	private const string Gamma = "Page3.Contents.slider1";
-
-	private const string Sfx = "Page4.Contents.slider1";
-
-	private const string Music = "Page4.Contents.slider2";
-
-	private const string Speech = "Page4.Contents.slider3";
-
-	/// <summary>The speaker-mode pickbox — page 4's only TEXT row.</summary>
-	private const string Speaker = "Page4.Contents.pickbox1" + TextChild;
-
-	/// <summary>The moving part of a slider. The pip is a CHILD, never the slider itself.</summary>
-	private const string PipChild = ".grp.pip";
-
-	/// <summary>
-	/// The pip's travel, exactly as `sub_82881E38` computes it — `flt_8210177C` is 440.0 and
-	/// `flt_82101778` is 210.0, so a full bar spans x -210..230 rather than being centred.
-	/// </summary>
-	private const float PipSpan = 440.0f;
-
-	private const float PipOrigin = 210.0f;
-
-	/// <summary>The slider row captions, and the speaker modes.</summary>
-	/// <summary>
-	/// The Babel tag each slider's caption carries, kept for when we can place them: the guest
-	/// writes these into the slider WIDGET (`sub_829C08B8` and its two siblings), so they are not
-	/// reachable by element path — see Values.
-	/// </summary>
-	private static readonly (string Path, string Tag)[] SliderLabels =
-	{
-		(Gamma, "GUI_SCREEN_OPTIONS_GAMMA"),
-		(Sfx, "GUI_SCREEN_OPTIONS_SOUNDS"),
-		(Music, "GUI_SCREEN_OPTIONS_MUSIC"),
-		(Speech, "GUI_SCREEN_OPTIONS_VOICE"),
 	};
 
 	private static readonly string[] SpeakerModes =
@@ -114,125 +53,99 @@ public static class Engine_UiOptionsPage
 		"GUI_SCREEN_OPTIONS_AUDIO_SURROUND",
 	};
 
-	/// <summary>
-	/// Where each slider's pip sits for the current settings — EMPTY, not zeroed, while the
-	/// screen is shut: a pip at value 0 is a real reading, so stating nothing leaves the authored
-	/// pip where it is.
-	/// </summary>
-	public static IReadOnlyDictionary<string, Godot.Vector3> Positions(
-		Refii.Host.HostBridge.OptionSliders sliders)
+	/// <summary>Each category's heading tag.</summary>
+	private static string HeadingTag(string page) => page switch
 	{
-		var places = new Dictionary<string, Godot.Vector3>(4);
-		if (!sliders.Known)
-		{
-			return places;
-		}
-
-		// The pips follow the slider WIDGETS' stated values (see Engine_UiOptionsPending).
-		sliders = Engine_UiOptionsPending.Pending(sliders);
-
-		Place(places, Gamma, sliders.Gamma);
-		Place(places, Sfx, sliders.Sfx);
-		Place(places, Music, sliders.Music);
-		Place(places, Speech, sliders.Speech);
-		return places;
-	}
+		"Controls" => "GUI_SCREEN_OPTIONS_CONTROLS",
+		"Video" => "GUI_SCREEN_OPTIONS_VIDEO",
+		"Audio" => "GUI_SCREEN_OPTIONS_AUDIO",
+		_ => "GUI_SCREEN_OPTIONS_GAME",
+	};
 
 	/// <summary>
-	/// One pip, at the guest's own arithmetic. `y` and `z` are stated too — `sub_824251E0` writes
-	/// all three every time, y = 0 and z = -1; an x-only write leaves the pip behind the bar.
+	/// The page the options screen shows for a list row: the open page, else the row's own; a row
+	/// with no category page of its own (a fold) shows the Game page, as the book always has.
 	/// </summary>
-	private static void Place(
-		Dictionary<string, Godot.Vector3> places, string slider, float value)
-	{
-		float clamped = value < 0f ? 0f : value > 1f ? 1f : value;
-		places[slider + PipChild] =
-			new Godot.Vector3((clamped * PipSpan) - PipOrigin, 0f, -1f);
-	}
+	public static string PageFor(string? row) =>
+		Engine_UiOptionsPending.Open ? Engine_UiOptionsPending.Page
+		: row is not null && Engine_UiOptionsPending.IsGuestPage(row) ? row
+		: "Game";
 
-	/// <summary>The pickbox captions for the current settings, or blanks.</summary>
-	/// <param name="pageOpen">
-	/// True while the page level is open: only the open page's rows are painted. Otherwise every
-	/// page's rows are.
-	/// </param>
-	/// <remarks>
-	/// Every caption is the index the guest's pickbox STATED (`@PickBox.Set`). The screen's enter
-	/// runs each page's populate (TU1 `sub_826D9D40` → `sub_82990610`, vtable +4 per page; disc
-	/// `sub_82582968`), which sets every pickbox to the committed setting: Game `sub_829BE130`
-	/// (disc `sub_828D7588`) — subtitles, breadcrumb, tutorials, orbs, auto-joinable — and Controls
-	/// `sub_829BFCF0` (disc `sub_828D9268`) — invert. LEFT/RIGHT moves the open page's pickbox at
-	/// once (`sub_828820B0`), A commits it (`sub_829BF698`) and B re-runs the populate, so outside an
-	/// open page the stated index IS the committed setting.
-	/// </remarks>
-	public static IReadOnlyDictionary<string, string> Values(
+	/// <summary>
+	/// One guest category as the template draws it. <paramref name="open"/>: the page has the input,
+	/// so its values are the pending ones and the cursor is the page's; otherwise the list level's
+	/// preview at the stated values. <paramref name="playerTwo"/>: player two's Game page is its
+	/// subtitle row alone — the page's build `sub_829BE130` makes widgets 1..4 only while the pause
+	/// root's player (`FindScreenHandler(gui, 0) + 4`) is zero (0x829BE1AC..0x829BE1B8; disc
+	/// `sub_828D7470` 0x828D749C..0x828D74BC).
+	/// </summary>
+	public static Engine_UiOptionsPageModel Model(
+		string page,
 		Refii.Host.HostBridge.OptionSliders sliders,
 		Refii.Text.Engine_BabelDatabase? strings,
-		bool pageOpen = false)
+		bool open,
+		bool playerTwo)
 	{
-		var values = new Dictionary<string, string>(11);
-		if (!pageOpen)
+		if (!Engine_UiOptionsPending.IsGuestPage(page))
 		{
-			values[Speaker] = string.Empty;
+			page = "Game";
 		}
 
-		// THE FOUR SLIDER CAPTIONS ARE NOT OURS TO WRITE: `sub_829C08B8` hands the caption to a slider
-		// WIDGET (`sub_82881EF0`), not to an element, so there is no `slider1.grp.text` to paint.
+		Func<int, int> index = open
+			? Engine_UiOptionsPending.IndexOf
+			: row => Engine_UiOptionsPending.StatedIndex(page, row);
+		Refii.Host.HostBridge.OptionSliders levels = Engine_UiOptionsPending.Pending(sliders);
+		float Level(float value) => levels.Known ? value : float.NaN;
+		string Say(string tag) => Babel(strings, tag);
 
-		if (pageOpen)
+		Engine_UiOptionsRow[] rows = page switch
 		{
-			if (Engine_UiOptionsPending.Open)
+			"Controls" => new[]
 			{
-				switch (Engine_UiOptionsPending.Page)
-				{
-					case "Game":
-						GamePage(values, strings, Engine_UiOptionsPending.IndexOf);
-						break;
-					case "Controls":
-						values[InvertCamera] = Toggle(strings, Engine_UiOptionsPending.IndexOf(0));
-						break;
-					case "Audio":
-						values[Speaker] = Pick(strings, SpeakerModes, Engine_UiOptionsPending.IndexOf(3));
-						break;
-				}
-			}
+				Engine_UiOptionsRow.Pick(Say("GUI_SCREEN_OPTIONS_INVERT_AIM"), Pick(strings, Toggle, index(0))),
+			},
+			"Video" => new[]
+			{
+				Engine_UiOptionsRow.Slider(Say("GUI_SCREEN_OPTIONS_GAMMA"), Level(levels.Gamma)),
+			},
+			"Audio" => new[]
+			{
+				Engine_UiOptionsRow.Slider(Say("GUI_SCREEN_OPTIONS_SOUNDS"), Level(levels.Sfx)),
+				Engine_UiOptionsRow.Slider(Say("GUI_SCREEN_OPTIONS_MUSIC"), Level(levels.Music)),
+				Engine_UiOptionsRow.Slider(Say("GUI_SCREEN_OPTIONS_VOICE"), Level(levels.Speech)),
+				Engine_UiOptionsRow.Pick(Say("GUI_SCREEN_OPTIONS_AUDIO_SPEAKERS"),
+					levels.Known ? Pick(strings, SpeakerModes, levels.Speaker) : string.Empty),
+			},
+			_ => new[]
+			{
+				Engine_UiOptionsRow.Pick(Say("GUI_SCREEN_OPTIONS_SUBTITLES"), Pick(strings, Toggle, index(0))),
+				Engine_UiOptionsRow.Pick(Say("GUI_SCREEN_OPTIONS_BREADCRUMB_SIZE"), Pick(strings, BreadcrumbTags, index(1))),
+				Engine_UiOptionsRow.Pick(Say("GUI_SCREEN_OPTIONS_TUTORIAL_BOXES"), Pick(strings, Toggle, index(2))),
+				Engine_UiOptionsRow.Pick(Say("GUI_SCREEN_OPTIONS_MULTIPLAYER_ORBS"), Pick(strings, OrbModes, index(3))),
+				Engine_UiOptionsRow.Pick(Say("GUI_SCREEN_OPTIONS_MULTIPLAYER_JOINABLE"), Pick(strings, Toggle, index(4))),
+			},
+		};
 
-			return values;
-		}
-
-		if (sliders.Known)
+		return new Engine_UiOptionsPageModel
 		{
-			int mode = Engine_UiOptionsPending.Pending(sliders).Speaker;
-			values[Speaker] = mode >= 0 && mode < SpeakerModes.Length
-				? Babel(strings, SpeakerModes[mode])
-				: string.Empty;
-		}
-
-		GamePage(values, strings, row => Engine_UiOptionsPending.StatedIndex("Game", row));
-		values[InvertCamera] = Toggle(strings, Engine_UiOptionsPending.StatedIndex("Controls", 0));
-		return values;
+			Page = page,
+			Heading = Say(HeadingTag(page)),
+			Count = page == "Game" && playerTwo ? 1 : rows.Length,
+			Row = row => rows[row],
+			Cursor = open ? Engine_UiOptionsPending.Row : 0,
+			Open = open,
+		};
 	}
 
-	/// <summary>The Game page's five pickboxes, each at the index <paramref name="indexOf"/> answers for its row.</summary>
-	private static void GamePage(
-		Dictionary<string, string> values, Refii.Text.Engine_BabelDatabase? strings, Func<int, int> indexOf)
-	{
-		values[Subtitles] = Toggle(strings, indexOf(0));
-		values[Breadcrumb] = Pick(strings, BreadcrumbTags, indexOf(1));
-		values[TutorialBoxes] = Toggle(strings, indexOf(2));
-		values[MultiplayerOrbs] = Pick(strings, OrbModes, indexOf(3));
-		values[AutoJoinable] = Toggle(strings, indexOf(4));
-	}
-
-	private static string Toggle(Refii.Text.Engine_BabelDatabase? strings, bool on) =>
-		Babel(strings, on ? OnTag : OffTag);
-
-	/// <summary>A two-state row at a pickbox index; blank for an index the guest has not stated.</summary>
-	private static string Toggle(Refii.Text.Engine_BabelDatabase? strings, int index) =>
-		index < 0 ? string.Empty : Toggle(strings, index != 0);
-
-	/// <summary>A pickbox's caption at its index; blank when unstated or past its table.</summary>
+	/// <summary>
+	/// A pickbox's caption at its index; blank when unstated or past its table. A two-state row
+	/// reads any index but 0 as ON, as its populate selects on `value != 0`.
+	/// </summary>
 	private static string Pick(Refii.Text.Engine_BabelDatabase? strings, string[] tags, int index) =>
-		index >= 0 && index < tags.Length ? Babel(strings, tags[index]) : string.Empty;
+		index < 0 ? string.Empty
+		: tags == Toggle ? Babel(strings, Toggle[index != 0 ? 1 : 0])
+		: index < tags.Length ? Babel(strings, tags[index])
+		: string.Empty;
 
 	private static string Babel(Refii.Text.Engine_BabelDatabase? strings, string tag) =>
 		strings is not null && strings.TryGetString(tag, out string value) ? value : string.Empty;

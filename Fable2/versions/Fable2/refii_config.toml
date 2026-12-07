@@ -16651,3 +16651,21 @@ registers = ["r8"]
 name = "RefiiLanguageRebuildMatched"
 address = 0x82373D14
 registers = ["r8"]
+
+# The game loop's clock and tick (sim_clock_stated.cpp), before each store with the register it stores:
+# lhGameLoop_Tick's `stfd f2,0x110(r31)` every iteration and `stfd f0,0x110(r31)` re-base, and
+# lhEngine_FrameUpdate's `stw r9,0xFC(r31)` tick increment.
+[[midasm_hook]]
+name = "RefiiSimClockStepped"
+address = 0x82276E38
+registers = ["f2"]
+
+[[midasm_hook]]
+name = "RefiiSimClockRebased"
+address = 0x82276EDC
+registers = ["f0"]
+
+[[midasm_hook]]
+name = "RefiiSimTickCounted"
+address = 0x821C909C
+registers = ["r9"]

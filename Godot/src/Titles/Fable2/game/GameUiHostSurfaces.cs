@@ -185,7 +185,6 @@ public partial class GameUi
 		}
 
 		Fable2Input.HostUiOwnsPad = true;
-		PointerPage(_hostPageBook.Book);
 		if (_hostPageBook.Drive(
 				Fable2Input.MenuDirection,
 				Fable2Input.MenuAcceptPressed || PointerList(_hostPageBook.View),

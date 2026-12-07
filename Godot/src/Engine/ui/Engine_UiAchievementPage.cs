@@ -11,10 +11,10 @@ namespace Refii.Ui;
 /// platform opens nothing — so there is no guest screen id and no tab for `sub_826B89E0`'s
 /// switch. The list is host-owned end to end and reached from its own pause tab.
 ///
-/// It stands on `logbookscreen.bgf` because the shape already fits: a full-height row list and a
-/// subject page laying out a title, a 64-unit picture and a paragraph, which is exactly an
-/// achievement. One row per achievement out of <see cref="Engine_Achievements"/>, locked ones
-/// ghosted and reading their locked text, with an authored summary row carrying the tally.
+/// Its page is the template page (<see cref="Engine_UiTemplatePage"/>) over `logbookscreen.bgf`'s
+/// art: a title, a 64-unit picture and a paragraph, which is exactly an achievement. One row per
+/// achievement out of <see cref="Engine_Achievements"/>, locked ones ghosted and reading their
+/// locked text, with an authored summary row carrying the tally.
 ///
 /// It used to unfold inside the logbook instead, under the guest's own row. That put a second
 /// list inside a screen the guest also drives, and there are far too many achievements for one
@@ -44,20 +44,9 @@ public static class Engine_UiAchievementPage
 	/// <summary>The authored summary row — the tally, and where the cursor starts.</summary>
 	public const string FolderRowName = "Achievements";
 
-	private const string PageRoot = "Foreground.Book.Pages.ExpressionsPage";
-	private const string Title = "ExpressionsPage.Title";
-	private const string Icon = "ExpressionsPage.Contents.Icon";
-	private const string Description = "ExpressionsPage.Contents.Description";
-	private const string Effects = "ExpressionsPage.Contents.Effects";
-
-	/// <summary>Every other subject page on the screen, shut while an achievement is up.</summary>
-	private static readonly string[] OtherPages =
-	{
-		"Foreground.Book.Pages.MoralityPage", "Foreground.Book.Pages.CompletedQuestsPage",
-		"Foreground.Book.Pages.RenownPage", "Foreground.Book.Pages.AttractivenessPage",
-		"Foreground.Book.Pages.StatsPage", "Foreground.Book.Pages.DogPage",
-		"Foreground.Book.Pages.HelpPage",
-	};
+	private const string Title = Engine_UiPageLayout.TitleRole;
+	private const string Icon = Engine_UiPageLayout.IconRole;
+	private const string Description = Engine_UiPageLayout.BodyRole;
 
 	/// <summary>The verb of the partner toggle row: <c>Achievements:view:partner</c> / <c>own</c>.</summary>
 	public const string ViewPrefix = "Achievements:view:";
@@ -144,7 +133,6 @@ public static class Engine_UiAchievementPage
 
 	private static readonly Dictionary<string, string> NoValues = new();
 	private static readonly Dictionary<string, uint> NoTextures = new();
-	private static readonly Dictionary<string, bool> NoActive = new();
 
 	/// <summary>One row per achievement, in the title's order. Locked rows are ghosted.</summary>
 	public static IReadOnlyList<Engine_UiMenuSources.Row> Rows(string argument)
@@ -275,7 +263,7 @@ public static class Engine_UiAchievementPage
 		};
 	}
 
-	/// <summary>The icon quad, textured with the achievement's PNG through the host registry.</summary>
+	/// <summary>The picture, the achievement's PNG through the host registry; none, no picture.</summary>
 	public static IReadOnlyDictionary<string, uint> Textures(Engine_UiExpandableMenu.Item? row)
 	{
 		if (!Owns(row) || DefinitionOf(row!) is not { } definition ||
@@ -285,47 +273,5 @@ public static class Engine_UiAchievementPage
 		}
 
 		return new Dictionary<string, uint> { [Icon] = Engine_UiHostTextures.Register(icon) };
-	}
-
-	/// <summary>
-	/// THIS SCREEN STATES NO SLIDES, and that is the statement, not an omission.
-	///
-	/// A host slide is not a patch onto the guest's array — `Engine_UiOwnedBook.Slid` builds the
-	/// whole array the moment the host names one element, filling every OTHER ordinal with 0.
-	/// Zero is "no slide selected", which resolves each owner to its master baseline, and
-	/// `logbookscreen`'s master hides nearly everything: naming `Foreground.Book` alone took the
-	/// book from drawing to `0/677 node(s) drawing` — the guest's own logbook draws 359 of the
-	/// same 677.
-	///
-	/// With no slide array at all the resolve skips its slide pass and every element stays
-	/// unhidden, which is the right baseline for a screen with no live sample: the one thing
-	/// that must be shut is the seven subject pages we are not on, and
-	/// <see cref="Active"/> shuts those by name.
-	/// </summary>
-	/// <summary>
-	/// The subject page the guest would have selected had it known the row: the expressions page
-	/// on, the other seven off, and the page's expression-effects block off — its stats table
-	/// has nothing to say about an achievement.
-	/// </summary>
-	public static IReadOnlyDictionary<string, bool> Active(Engine_UiExpandableMenu.Item? row)
-	{
-		if (!Owns(row))
-		{
-			return NoActive;
-		}
-
-		var active = new Dictionary<string, bool> { [PageRoot] = true, [Effects] = false };
-		foreach (string page in OtherPages)
-		{
-			active[page] = false;
-		}
-
-		// Without an icon the placeholder art (an expression's) would show; hide the quad.
-		if (DefinitionOf(row!) is not { } definition || Engine_Achievements.Icon(definition.Id) is null)
-		{
-			active[Icon] = false;
-		}
-
-		return active;
 	}
 }

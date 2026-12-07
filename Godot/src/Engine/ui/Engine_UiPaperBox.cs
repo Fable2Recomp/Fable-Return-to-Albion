@@ -469,12 +469,7 @@ public sealed class Engine_UiPaperBox
 		}
 	}
 
-	/// <summary>
-	/// The text window on the text's material while it is relaid. `clip_rect` compares in
-	/// laid-out space, so the view-space band goes through the view's layout transform; the seat
-	/// rides the material as `clip_seat`, restated because a re-mesh builds a fresh material and
-	/// the host stamps the seat only as a node enters the tree.
-	/// </summary>
+	/// <summary>The text window on the text's material while it is relaid (<see cref="Engine_UiClipBand"/>).</summary>
 	private void Clip(MeshInstance3D text)
 	{
 		if (!_relaid)
@@ -483,44 +478,11 @@ public sealed class Engine_UiPaperBox
 			return;
 		}
 
-		if (!_view.IsInsideTree() || Engine_UiSceneBuilder.EnsureOwnedMaterial(text) is not { } material)
-		{
-			return;
-		}
-
-		Transform3D layout = Engine_UiSeats.LayoutTransform(_view);
-		Vector3 a = layout * new Vector3(_left - 1000f, _windowBottom, 0f);
-		Vector3 b = layout * new Vector3(_right + 1000f, _windowTop, 0f);
-		material.SetShaderParameter(ClipRectName, new Vector4(
-			Mathf.Min(a.X, b.X), Mathf.Min(a.Y, b.Y), Mathf.Max(a.X, b.X), Mathf.Max(a.Y, b.Y)));
-		material.SetShaderParameter(ClipSeatName, SeatOf(_view));
+		Engine_UiClipBand.Paint(text, _view, new Rect2(
+			_left - 1000f, _windowBottom, (_right - _left) + 2000f, _windowTop - _windowBottom));
 	}
 
-	private static void Unclip(MeshInstance3D text)
-	{
-		if (Engine_UiSceneBuilder.EnsureOwnedMaterial(text) is { } material)
-		{
-			material.SetShaderParameter(ClipRectName, new Vector4(-1e9f, -1e9f, 1e9f, 1e9f));
-		}
-	}
-
-	/// <summary>The seat of the menu layer above <paramref name="node"/>, as the shaders take it.</summary>
-	private static Vector4 SeatOf(Node3D node)
-	{
-		for (Node? up = node.GetParent(); up is not null; up = up.GetParent())
-		{
-			if (up is Node3D layer && layer.IsInGroup(Engine_UiSeats.MenuLayerGroup))
-			{
-				return new Vector4(layer.Scale.X, layer.Scale.Y, layer.Position.X, layer.Position.Y);
-			}
-		}
-
-		return new Vector4(1f, 1f, 0f, 0f);
-	}
-
-	private static readonly StringName ClipRectName = "clip_rect";
-
-	private static readonly StringName ClipSeatName = "clip_seat";
+	private static void Unclip(MeshInstance3D text) => Engine_UiClipBand.Clear(text);
 
 	/// <summary>
 	/// The bar beside the window while the text overflows: the cloned `Scrollbar`'s arrows at the
