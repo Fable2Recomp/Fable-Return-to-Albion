@@ -1,6 +1,8 @@
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
+#include <rex/logging.h>
 #include <rex/ppc.h>
 
 #include "core/payload_bridge.h"
@@ -8,6 +10,7 @@
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_lhSkeleton_PublishPose);
+REX_EXTERN(__imp__rex_lhSkinning_BuildGpuPalette);
 
 namespace {
 
@@ -96,6 +99,29 @@ bool ShouldPublishPoseInModern(const uint8_t* base, uint32_t comp6) {
 }  // namespace
 
 // rex_lhClothSim_FrameDispatch lives in src/payload/src/core/cloth_hooks.cpp.
+
+// sub_822291C0 (disc 0x8222A428): (primitive, mesh, f1 blend, palette vector) -> bool. Builds the
+// GPU skin palette (one 3x4 matrix, 48 bytes, per bone) into the vector and writes nothing else;
+// Fable 2's lhSkinning_BuildGpuPalette 0x8222E2B8 with its lerp, quaternion-to-matrix and parent
+// concat inlined. Callers:
+//   anim-mesh primitive slot 21 0x82CC8720 (disc 0x82C948F8): `beq` on 0 at 0x82CC8A40 (disc
+//     0x82C94C18) skips the per-view stamps (+0x3BC + view*0x54, +0x490, +0x494) and the vertex
+//     buffer upload sub_82CC7E78 (disc 0x82C94050);
+//   cloth path 0x82260D00 (disc 0x822621F0), under the cloth dispatch and cloth-item creation;
+//     the result is not read.
+// Modern: Godot skins from the published pose, so 0 drops the build and the upload.
+REX_EXTERN(rex_lhSkinning_BuildGpuPalette) {
+  refii_bridge_ensure_alternate_signal_stack();
+  if (refii_bridge_is_classic_renderer() == 0) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true, std::memory_order_relaxed)) {
+      REXLOG_INFO("[anim] skin palette build skipped (Modern)");
+    }
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__rex_lhSkinning_BuildGpuPalette(ctx, base);
+}
 
 REX_EXTERN(rex_lhSkeleton_PublishPose) {
   const uint32_t comp6 = ctx.r3.u32;

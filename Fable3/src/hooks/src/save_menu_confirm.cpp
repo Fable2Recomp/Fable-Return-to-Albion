@@ -34,7 +34,7 @@
 //   - the accept is running (this wrapper) while a box is pushed (rex_BoxQueue_Push): that box is
 //     the confirmation of the row the accept leaves in SV+4;
 //   - a confirmation's own handler took Godot's answer and the answer posted its event 68
-//     (AnswerBoxAction: the handler's answer 1, the message serial moved): yes or no;
+//     (AnswerBoxAction: the handler's answer 1, PostEvent stated event 68, message_post_hooks.cpp): yes or no;
 //   - a box left its queue (the queue tick's release, the pending erase): no longer a confirmation.
 // The poll is replaced. On the GUI tick after a confirmation's "yes" it runs that confirmation's row,
 // the calls above in the poll's order; a "no" runs nothing (the menu stays open, as the poll's

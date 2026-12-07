@@ -81,7 +81,11 @@
 // THE ROW SETTERS of pages 1 / 5 and 2: sub_825F68A0 / sub_825CBC68 (box, row) stores +84
 // (`stw r4,0x54(r3)` 0x825F68B8) and sub_825F69B8 / sub_825CBD80 (box, row) stores +88 for rows 1 and
 // 2 alone (`cmpwi r4,1` / `cmpwi r4,2` 0x825F69CC..0x825F69D8); with the demo mode *0x83596F48
-// (Global.GetDemoMode) at 12 or above only page 5 rows 2 and 4 move (0x825F5420..0x825F5430).
+// (Global.GetDemoMode) at 12 or above only page 5 rows 2 and 4 move (0x825F5420..0x825F5430). The demo
+// mode is 0 in the image and has two writers, each a [[midasm_hook]] on its store (RefiiF3DemoModeSet,
+// r11 the value): the boot's parse sub_82375C78 `stw r11,dword_83596F48@l(r10)` 0x823763EC (r11 =
+// `lwz r11,var_198(r1)` 0x823763E0; disc sub_8236E560 0x8236E9E0, dword_83556454) and the sign-in
+// sub_825E1B80 0x825E1FE4 (r11 = dword_83596F4C, 0x825E1FE0; disc sub_825B3C10 0x825B40AC).
 // THE FILLS read the player's settings into the box when a settings page opens: page 3
 // sub_825F7508 / sub_825CC5F8 (the A arm, 0x825F6310 / 0x825CB7E8), page 4 sub_825F77D8 /
 // sub_825CC8C8 (the A arm 0x825F6350 / 0x825CB828, and Show when +37, 0x825F4458 / 0x825C992C).
@@ -96,6 +100,17 @@
 // TU3's save fields (0x825F4C74..0x825F4CA8), runs the base update and fires Load; Show fills,
 // pauses (sub_82958388) and restricts the hero (sub_82958550). Their element writes stand behind
 // the presentation gate and are not read by Godot.
+// WHERE THE STATE CHANGES. The Update stores none of the stated words itself (its box stores are
+// +0x1C, +0x1D, +0x23, +0x27, +0x38, +0x4C, +0xBC); TU3's refresh is the recompute sub_825F6AF8 (+72
+// `stw r3,0x48(r31)` 0x825F6B34, +112 `stw r11,0x70(r31)` 0x825F6BB8, +36 `stb r3,0x24(r31)`
+// 0x825F6BE0, +192 0x825F6BEC / 0x825F6C94) followed by the save-row setter (`bl
+// COptionsMenuBox_RecomputeSaveState` / `li r4,1` / `bl sub_825F69B8` 0x825F4C9C..0x825F4CA8; the A arm
+// likewise 0x825F62DC / 0x825F62E8), so the setter's return states it. TU3's slot 8 sub_825F4DD0 (box)
+// stores +112 = 2 on page 2 (`stw r11,0x70(r3)` 0x825F4DDC); the disc's vtable has no slot 8 and its
+// recompute is inline in the ctor sub_825C95F0 (0x825C97C0..0x825C9804). Every other stated word is
+// written by the ctor (TU3 sub_825F4158, before Show), Show, and the handler's arms and row setters,
+// which run only from Godot's levers — each of which states after it (0x825F3300..0x825F8700 and
+// 0x825C8500..0x825CD800 scanned for stores to the stated offsets).
 //
 // GODOT'S LEVERS (each names the local player p, handed to the handler in r5):
 //   - `options:<p>:<74|75|77|14>`: A, B, Y, START through the handler. While the query is up 74
@@ -122,6 +137,7 @@
 // voice, speaker, language)` when the guest itself filled them: the page's fill, the defaults,
 // Show on the front end's page. Godot takes its working values from that statement alone.
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -149,6 +165,9 @@ REX_EXTERN(__imp__rex_Profile_WriteSettings);
 REX_EXTERN(__imp__rex_OptionsBox_Show);
 REX_EXTERN(__imp__rex_OptionsBox_HandleInput);
 REX_EXTERN(__imp__rex_OptionsBox_Update);
+REX_EXTERN(__imp__rex_OptionsBox_SetSaveRow);
+// TU3 alone (the disc's vtable has no slot 8): weak, null on the disc.
+extern "C" __attribute__((weak)) REX_FUNC(__imp__rex_OptionsBox_SaveBusy);
 REX_EXTERN(rex_OptionsBox_SetListRow);
 REX_EXTERN(rex_OptionsBox_SetSaveRow);
 
@@ -199,8 +218,8 @@ constexpr uint32_t kCanLoadTu3 = 192u;
 constexpr uint32_t kPageSettings = 3u;
 constexpr uint32_t kPageLite = 4u;
 
-/// Global.GetDemoMode's value; 12 and above leave only page 5's rows 2 and 4.
-const refii::guest::Addr kDemoMode{0x83596F48u};
+/// Global.GetDemoMode's value as its writers stored it; 12 and above leave only page 5's rows 2 and 4.
+std::atomic<uint32_t> g_demo_mode{0u};
 constexpr uint32_t kDemoModeLocked = 12u;
 
 /// The actions the screen's handler takes (see the header).
@@ -244,10 +263,16 @@ constexpr int kStepsPerUpdate = 41;
 constexpr int kDeferredUpdates = 300;
 
 uint32_t g_screen = 0u;         // the Options screen its Show last stated
+bool g_lever_running = false;   // a lever's action is in the handler; the lever states after it
 uint32_t g_screen_player = 0u;  // the player the router last handed its handler (for the log)
 std::mutex g_mutex;
 std::string g_last_state;
 uint32_t g_values_epoch = 0u;
+
+/// The words of the last `@Options.State` (StateScreen's order), for the levers.
+enum Word { kWordPage, kWordRow, kWordFromPause, kWordFrontEnd, kWordCanSave, kWordMultiplayer, kWordLoadBlocked,
+            kWordCanLoad, kWordSaves, kWordLanguages, kWordQuery, kWordPending, kWordOwner, kWords };
+uint32_t g_state[kWords] = {};
 
 /// Godot's working value of each settings row not yet in the box, for page g_targets_page; the
 /// row Godot's cursor is on; a commit or back held until the box has them. Guest tick thread only.
@@ -258,6 +283,7 @@ struct Target {
 Target g_targets[10];
 uint32_t g_targets_page = 0u;
 long g_cursor_hint = 0;
+bool g_hint_reached = false;  // the guest's cursor was seen on g_cursor_hint and nothing has moved it since
 long g_deferred = 0;
 int g_deferred_updates = 0;
 uint32_t g_player = 1u;
@@ -324,7 +350,7 @@ void StateScreen(const uint8_t* base, uint32_t box) {
   const uint32_t row = page == 2u ? LoadGuestU32(base, box + kSaveRow) :
                        page == 1u || page == 5u ? LoadGuestU32(base, box + kListRow) : 0u;
   const uint32_t load_blocked = LoadGuestU32(base, box + kLoadBlocked);
-  const uint32_t words[] = {
+  const uint32_t words[kWords] = {
       page,
       row,
       base[box + kFromPause],
@@ -339,6 +365,7 @@ void StateScreen(const uint8_t* base, uint32_t box) {
       AnyTarget() || g_deferred != 0 ? 1u : 0u,
       OwnerPlayer(base, box),
   };
+  std::memcpy(g_state, words, sizeof(g_state));
   std::string key = Hex(box);
   for (uint32_t word : words) {
     key += ':' + std::to_string(word);
@@ -434,11 +461,14 @@ void RunHandler(PPCContext& ctx, uint8_t* base, uint32_t box, long id, uint32_t 
   work.r3.u64 = box;
   work.r4.u64 = event;
   work.r5.u64 = player;
+  g_lever_running = true;
   __imp__rex_OptionsBox_HandleInput(work, base);
+  g_lever_running = false;
 }
 
 /// A lever's action through the handler; a settings page the guest just filled or reset is stated.
 void RunLever(PPCContext& ctx, uint8_t* base, uint32_t box, long id, uint32_t player) {
+  g_hint_reached = false;
   const uint32_t was = LoadGuestU32(base, box + kPage);
   RunHandler(ctx, base, box, id, player);
   const uint32_t page = LoadGuestU32(base, box + kPage);
@@ -449,10 +479,12 @@ void RunLever(PPCContext& ctx, uint8_t* base, uint32_t box, long id, uint32_t pl
   StateScreen(base, box);
 }
 
+bool Pending() { return AnyTarget() || g_deferred != 0; }
+
 /// One update's work toward Godot's working values (the header's `options-value`), then a held
-/// commit or back once nothing waits.
+/// commit or back once nothing waits; nothing while none waits and the cursor is on Godot's row.
 void SyncSettings(PPCContext& ctx, uint8_t* base, uint32_t box) {
-  if (!BoxIsShowing(box) || base[box + kShown] == 0u) {
+  if ((!Pending() && (g_cursor_hint == 0 || g_hint_reached)) || !BoxIsShowing(box) || base[box + kShown] == 0u) {
     return;
   }
   const uint32_t page = LoadGuestU32(base, box + kPage);
@@ -496,6 +528,8 @@ void SyncSettings(PPCContext& ctx, uint8_t* base, uint32_t box) {
   }
   if (next >= 1 && next <= rows && next != row) {
     RunHandler(ctx, base, box, next > row ? kActionDown : kActionUp, g_player);
+  } else if (next == row && next == g_cursor_hint && !AnyTarget()) {
+    g_hint_reached = true;  // only these steps and the levers move the cursor (the header)
   }
   if (g_deferred != 0) {
     const bool ready = !AnyTarget();
@@ -538,8 +572,8 @@ bool AnswerOptionsAction(PPCContext& ctx, uint8_t* base, const char* action) {
                 player, g_screen_player);
   }
   g_player = player;
-  const uint32_t page = LoadGuestU32(base, box + kPage);
-  const bool query = base[box + kQueryUp] != 0u;
+  const uint32_t page = g_state[kWordPage];
+  const bool query = g_state[kWordQuery] != 0u;
   if (!query && (page == kPageSettings || page == kPageLite) && (id == kActionA || id == kActionB) && AnyTarget()) {
     g_deferred = id;
     g_deferred_updates = kDeferredUpdates;
@@ -569,7 +603,7 @@ bool AnswerOptionsRow(PPCContext& ctx, uint8_t* base, const char* action) {
   char* end = nullptr;
   const long row = std::strtol(rest, &end, 10);
   const bool accept = end != nullptr && std::strcmp(end, ":accept") == 0;
-  const uint32_t page = LoadGuestU32(base, box + kPage);
+  const uint32_t page = g_state[kWordPage];
   if (page == kPageSettings || page == kPageLite) {
     // Godot's cursor: the guest's is walked to it while no value waits (SyncSettings).
     if (row < 1 || row > RowsOf(page)) {
@@ -577,6 +611,7 @@ bool AnswerOptionsRow(PPCContext& ctx, uint8_t* base, const char* action) {
       return false;
     }
     g_cursor_hint = row;
+    g_hint_reached = false;
     g_player = player;
     return true;
   }
@@ -584,18 +619,17 @@ bool AnswerOptionsRow(PPCContext& ctx, uint8_t* base, const char* action) {
   if (page == 2u) {
     last = 2;
   } else if (page == 1u || page == 5u) {
-    if (LoadGuestU32(base, kDemoMode) >= kDemoModeLocked) {
+    if (g_demo_mode.load() >= kDemoModeLocked) {
       last = page == 5u && (row == 2 || row == 4) ? row : 0;
     } else {
-      last = LoadGuestU32(base, box + kMultiplayer) != 0u ? 4 : 3;
+      last = g_state[kWordMultiplayer] != 0u ? 4 : 3;
     }
   }
   if (row < 1 || row > last) {
     REXLOG_WARN("[fable3-options] '{}' is no row of page {}; dropped", action, page);
     return false;
   }
-  const uint32_t row_at = page == 2u ? kSaveRow : kListRow;
-  if (static_cast<long>(static_cast<int32_t>(LoadGuestU32(base, box + row_at))) != row) {
+  if (static_cast<long>(static_cast<int32_t>(g_state[kWordRow])) != row) {
     PPCContext work = Frame(ctx);
     work.r3.u64 = box;
     work.r4.u64 = static_cast<uint32_t>(row);
@@ -630,7 +664,7 @@ bool AnswerOptionsValue(PPCContext& ctx, uint8_t* base, const char* action) {
     row = std::strtol(end + 1, &end, 10);
   }
   double value = 0.0;
-  const uint32_t page = LoadGuestU32(base, box + kPage);
+  const uint32_t page = g_state[kWordPage];
   const Field* field = FieldOf(page, row);
   if (rest == nullptr || stated_page != static_cast<long>(page) || field == nullptr || end == nullptr || *end != ':' ||
       !TakeValue(end + 1, value)) {
@@ -639,7 +673,7 @@ bool AnswerOptionsValue(PPCContext& ctx, uint8_t* base, const char* action) {
   }
   // The setters' own range: a toggle 0 / 1, a bar 0..1, a count 0..its top (the language's +60 - 1).
   const double top = field->kind == Kind::Count && field->last < 0
-                         ? static_cast<double>(static_cast<int32_t>(LoadGuestU32(base, box + kLanguages)) - 1)
+                         ? static_cast<double>(static_cast<int32_t>(g_state[kWordLanguages]) - 1)
                          : static_cast<double>(field->last);
   value = value < 0.0 ? 0.0 : value > top ? top : value;
   if (page != g_targets_page) {
@@ -742,6 +776,7 @@ REX_EXTERN(rex_OptionsBox_Show) {
   g_screen = screen;
   g_screen_player = 0u;
   g_cursor_hint = 0;
+  g_hint_reached = false;
   g_deferred = 0;
   ClearTargets();
   g_targets_page = base != nullptr && Plausible(screen) ? LoadGuestU32(base, screen + kPage) : 0u;
@@ -755,15 +790,45 @@ REX_EXTERN(rex_OptionsBox_Show) {
   StateScreen(base, screen);
 }
 
-/// (screen): the guest's per-frame update (slot 5), then one update's work toward Godot's values
-/// and the state (TU3 rewrites the save fields there).
+/// (screen): the guest's per-frame update (slot 5), then one update's work toward Godot's values;
+/// the state when that work changed what waits (TU3's save fields are stated by the setter below).
 REX_EXTERN(rex_OptionsBox_Update) {
   const uint32_t screen = ctx.r3.u32;
   __imp__rex_OptionsBox_Update(ctx, base);
   if (screen == g_screen && base != nullptr) {
+    const bool pending = Pending();
     SyncSettings(ctx, base, screen);
-    StateScreen(base, screen);
+    if (Pending() != pending) {
+      StateScreen(base, screen);
+    }
   }
+}
+
+/// (box, row): page 2's row setter, also the end of TU3's save-state refresh (the header); the state
+/// after it, unless a lever's action is running (the lever states after it).
+REX_EXTERN(rex_OptionsBox_SetSaveRow) {
+  const uint32_t box = ctx.r3.u32;
+  __imp__rex_OptionsBox_SetSaveRow(ctx, base);
+  if (box == g_screen && !g_lever_running) {
+    StateScreen(base, box);
+  }
+}
+
+/// TU3 slot 8 sub_825F4DD0 (box): Load blocked "not now" on page 2 (the header); the state after it.
+REX_EXTERN(rex_OptionsBox_SaveBusy) {
+  if (&__imp__rex_OptionsBox_SaveBusy == nullptr) {
+    return;
+  }
+  const uint32_t box = ctx.r3.u32;
+  __imp__rex_OptionsBox_SaveBusy(ctx, base);
+  if (box == g_screen && !g_lever_running) {
+    StateScreen(base, box);
+  }
+}
+
+/// The demo mode's two stores (the header), `r11` the value.
+void RefiiF3DemoModeSet(PPCRegister& mode) {
+  g_demo_mode.store(mode.u32);
 }
 
 /// (screen, ev*, player): STUBBED — the guest's pad never reaches the handler; its body runs from

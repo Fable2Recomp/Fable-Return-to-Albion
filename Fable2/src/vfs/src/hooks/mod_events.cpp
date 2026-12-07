@@ -41,10 +41,12 @@
 #include "core/guest_state.h"
 #include "core/mod_values.h"
 #include "core/payload_bridge.h"
+#include "core/players_state.h"
 #include "core/refii_mod.h"
 #include "core/refii_coop_role.h"
 #include "core/refii_mod_bus.h"
 #include "core/refii_mod_events.h"
+#include "core/stated_pose_bridge.h"
 #include "core/fable2_entity_walk.h"
 #include "hooks/gui_screen_stub_support.h"
 #include "hooks/gui_screen_stubs.h"
@@ -4768,6 +4770,8 @@ REX_EXTERN(rex_lhWorld_UnloadLevel) {
   refii::vfs::detail::ResetDrawnLightsEpoch();
   refii_bridge_lighting_clear();
   refii_bridge_morph_clear();
+  refii_bridge_pose_gate_clear();
+  refii_bridge_pose_published_clear();
   refii_bridge_clear_fx_meshes();
   refii_bridge_world_clear();
   refii_bridge_entities_clear();
@@ -5293,12 +5297,27 @@ void refii::vfs::DispatchSpawned(PPCContext& ctx, uint8_t* base) {
 // id; ids 1 and 2 also get the manager's player slots at +104 / +112). Every constructor path
 // reaches it — the runtime create (CreateEntityFromIDAt's sub_8238B860) and the level/save stream
 // (sub_8238C948) — before the components exist. TU1 0x82363BA0.
+//
+// THE PLAYER SLOTS (core/players_state.h): the body stores a player only when its id was not
+// already mapped (`bl sub_82264488` / disc `sub_82264448` at the top, `bne` to the return), so the
+// player is stated once the manager's own lookup, `sub_82264488(manager, entity+0x14)`, answers
+// this entity.
 REX_EXTERN(rex_lhEntityManager_Add) {
   REX_FUNC_PROLOGUE();
+  const uint32_t manager = ctx.r3.u32;
   const uint32_t entity = ctx.r4.u32;
   __imp__rex_lhEntityManager_Add(ctx, base);
   if (entity != 0u) {
     refii::fable2::walk::NotifyEntityAdded(entity);
+    const uint32_t id = Load32(base, entity + 0x14u);
+    if (id == 1u || id == 2u) {
+      PPCContext work = Frame(ctx);
+      work.r3.u64 = manager;
+      work.r4.u64 = entity + 0x14u;
+      if (CallGuest(work, base, refii::guest::Address(0x82264488u)) && work.r3.u32 == entity) {
+        refii_bridge_players_added(entity, id);
+      }
+    }
   }
   if (entity != 0 && AnySubscriber(REFII_EVENT_ENTITY_SPAWNED) && g_spawned.size() < kSpawnedQueueLimit &&
       std::find(g_spawned.begin(), g_spawned.end(), entity) == g_spawned.end()) {
@@ -5336,6 +5355,7 @@ REX_EXTERN(rex_lhEntity_Destroy) {
   if (entity != 0) {
     refii::fable2::walk::NotifyEntityDestroyed(entity);
     refii_bridge_entities_notify_destroyed(entity);
+    refii_bridge_players_destroyed(entity);
   }
 }
 
@@ -5962,11 +5982,40 @@ uint32_t OpinionPlayers(uint8_t* base) {
   return cell >= 0x10000u ? Load32(base, cell) : 0u;
 }
 
-/// Player two's first block for a villager: its own attitudes and terms as they stand, empty
-/// modifier lists of their own (each a fresh head node, next = prev = itself, as the list walks
-/// `**(list+4)` expect), and no relationship, visits or harassment.
+/// Where component offset `offset` lies in the block.
+constexpr uint32_t OpinionBlockAt(uint32_t offset) {
+  uint32_t at = 0u;
+  for (const OpinionRegion& r : kOpinionRegions) {
+    if (offset >= r.offset && offset < r.offset + r.size) {
+      return at + (offset - r.offset);
+    }
+    at += r.size;
+  }
+  return kOpinionRegionBytes;
+}
+
+void OpinionBlockF32(uint8_t* block, uint32_t offset, float value) {
+  uint32_t bits = 0u;
+  std::memcpy(&bits, &value, 4u);
+  bits = __builtin_bswap32(bits);
+  std::memcpy(block + OpinionBlockAt(offset), &bits, 4u);
+}
+
+/// Player two's first block for a villager: every region at the constructor's value
+/// (`sub_827839B8`: axes and terms 0, renown scale +492 1.0 at 0x82783B2C, last sex day +864 -4.0 at
+/// 0x82783C6C, relationship, visits and harassment 0), modifier lists of their own (each a fresh head
+/// node, next = prev = itself, as the list walks `**(list+4)` expect), and can-flirt +777 as the
+/// component holds it (written only by the constructor and the record read `sub_82795678`,
+/// 0x82795714). The personality's starting attitudes are the init's (OpinionInitialAttitudes).
 bool OpinionFirstBlock(PPCContext& ctx, uint8_t* base, const uint8_t* main, uint8_t* out) {
-  std::memcpy(out, main, REFII_OPINION_BLOCK_BYTES);
+  static_assert(OpinionBlockAt(176u) == 40u && OpinionBlockAt(492u) + 4u <= kOpinionRegionBytes &&
+                    OpinionBlockAt(864u) + 4u <= kOpinionRegionBytes && OpinionBlockAt(777u) < kOpinionRegionBytes,
+                "the block holds the lists, renown scale, last sex day and can-flirt");
+  std::memset(out, 0, REFII_OPINION_BLOCK_BYTES);
+  std::memcpy(out + 40u, main + 40u, 60u);
+  OpinionBlockF32(out, 492u, 1.0f);
+  OpinionBlockF32(out, 864u, -4.0f);
+  out[OpinionBlockAt(777u)] = main[OpinionBlockAt(777u)];
   for (uint32_t list = 0; list < 5u; ++list) {
     PPCContext work = Frame(ctx);
     work.r3.u64 = 16u;
@@ -5981,15 +6030,21 @@ bool OpinionFirstBlock(PPCContext& ctx, uint8_t* base, const uint8_t* main, uint
     std::memcpy(entry + 4u, &head, 4u);
     std::memset(entry + 8u, 0, 4u);
   }
-  // No relationship, visits or harassment yet (+770 onward).
-  uint32_t at = 0u;
-  for (const OpinionRegion& r : kOpinionRegions) {
-    if (r.offset >= 770u) {
-      std::memset(out + at, 0, r.size);
-    }
-    at += r.size;
-  }
   return true;
+}
+
+/// Player two's starting attitudes, the guest's own: the opinion init `sub_827957E8` (disc
+/// `sub_82767DF8`; r3 the component) adds the personality's InitialOpinionModifiers into the base
+/// axes once, behind HadPersonalityAdjust +0x30C (0x82795E5C lbz / 0x8279609C stb). The save keeps
+/// that byte (vf9 0x82793E40), so a loaded villager never states them again. Run with player two's
+/// first block in the component and the byte clear; hero one's byte goes back after.
+void OpinionInitialAttitudes(PPCContext& ctx, uint8_t* base, uint32_t component) {
+  const uint8_t adjusted = Load8(base, component + 780u);
+  refii::mods::StoreU8(base, component + 780u, 0u);
+  PPCContext work = Frame(ctx);
+  work.r3.u64 = component;
+  CallGuest(work, base, refii::guest::Address(0x827957E8u));
+  refii::mods::StoreU8(base, component + 780u, adjusted);
 }
 
 constexpr int32_t kOpinionScopes = 32;
@@ -6040,12 +6095,16 @@ struct OpinionHeroScope {
     }
     OpinionBlock(guest, comp, main);
     uint8_t two[REFII_OPINION_BLOCK_BYTES] = {};
-    if (refii_bridge_opinion_two_load(comp, two) == 0 && !OpinionFirstBlock(ctx, guest, main, two)) {
+    const bool kept = refii_bridge_opinion_two_load(comp, two) != 0;
+    if (!kept && !OpinionFirstBlock(ctx, guest, main, two)) {
       return;
     }
     base = guest;
     component = comp;
     OpinionWrite(base, component, two);
+    if (!kept) {
+      OpinionInitialAttitudes(ctx, base, component);
+    }
     if (t_opinion_depth == 0 && !t_slot_lent) {
       t_opinion_players = players;
       t_opinion_holder = Load32(base, players + 108u);
@@ -8625,12 +8684,18 @@ REX_EXTERN(rex_CECOpinionReaction_ModifyAxisValue) {
 }
 
 // The world clock's per-frame update: r3 = the time manager (+4 the day fraction, +8 the day
-// count; +16 a fast forward in flight; +36 stopped), f1 = seconds. Every source of time — natural,
-// fast forward, a direct set — is seen here as the value it leaves. TU1 0x82298460.
+// count; +16 a fast forward in flight; +36 stopped; +56 the moon phase), f1 = seconds. Every source
+// of time — natural, fast forward, a direct set — is seen here as the value it leaves, and is stated
+// to the host's sky (src/core/environment_state.cpp). TU1 0x82298460.
 REX_EXTERN(rex_lhGameTimeManager_Update) {
   REX_FUNC_PROLOGUE();
   const uint32_t manager = ctx.r3.u32;
   __imp__rex_lhGameTimeManager_Update(ctx, base);
+  if (manager != 0) {
+    refii_bridge_environment_time_stated(LoadF(base, manager + 4u), static_cast<int32_t>(Load32(base, manager + 8u)),
+                                         Load32(base, manager + 0x24u) != 0u ? 1 : 0,
+                                         static_cast<int32_t>(Load32(base, manager + 0x38u)));
+  }
   if (manager == 0 || !AnySubscriber(REFII_EVENT_TIME_OF_DAY)) {
     return;
   }

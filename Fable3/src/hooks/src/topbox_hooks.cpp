@@ -21,11 +21,14 @@
 // `*(M+76)[channel]` (+4 begin, +8 end of record pointers, record+0 the id). The Msg (ctor
 // sub_824CF630) is +0 id, +4 title tag, +8 main text object (vtable, +4 its tag), +16 lifetime
 // (float), +20 A label tag, +24 Y label tag, bytes +28 show A, +29 hold A, +31 show Y, +32 hold Y.
-// A post that queued pushes one record onto the back of the channel it names (TU3 0x824D0FB4 /
-// sub_826A32D8 at 0x824D0FC8; disc 0x824B6288 / sub_82CBDF18 at 0x824B629C); every refusal leaves
-// the channel as it was, and the disc post returns no status (its tail 0x824B62AC..0x824B62B4 sets
-// no r3). So `@TopBox.Post` is stated, from that pushed record (sub_824CF6E0's 36-byte copy of the
-// Msg; disc sub_824B48F0), only when the named channel grew by one. Removal sub_824D0470(channel,
+// A post that queued stores its record, sub_824CF6E0's 36-byte copy of the Msg (`bl sub_824CF6E0`
+// 0x824D0F5C, null when the alloc failed, `li r3,0` 0x824D0F6C; disc `bl sub_824B48F0` 0x824B623C, `mr
+// r3,r30` 0x824B6244), to its frame (`stw r3,var_C0` TU3 0x824D0F74; `stw r3,var_D0` disc 0x824B6250)
+// and pushes it onto the back of the channel it names (TU3 `stw r3,0(r4)` 0x824D0FB4 / sub_826A32D8 at
+// 0x824D0FC8; disc 0x824B6288 / sub_82CBDF18 at 0x824B629C); every refusal returns before that store
+// (TU3 0x824D0E88 / 0x824D0ECC, disc 0x824B5F48 / 0x824B6218 to the tail 0x824B62B0), and the disc
+// post returns no status. So `@TopBox.Post` is stated from the record that store hands
+// (RefiiF3TopBoxRecord) during the post, and only then. Removal sub_824D0470(channel,
 // id) — the per-channel erase every remover reaches (sub_824D1570 at 0x824D15B4) — returns 1 when it
 // erased: `@TopBox.Remove(id)`. A timed message ends without it: the countdown sub_82272408 (disc
 // sub_82273E68) frees the record (sub_824D0200 at 0x8227247C; disc sub_824B5410 at 0x82273EDC) and
@@ -63,12 +66,6 @@ constexpr uint32_t kLineText = 4u;
 constexpr uint32_t kLineFlag = 8u;
 constexpr uint32_t kMostLines = 32u;
 
-constexpr uint32_t kQueueChannels = 76u;  // M+76 begin, M+80 end (sub_824D1570 at 0x824D1598)
-constexpr uint32_t kChannelBegin = 4u;
-constexpr uint32_t kChannelEnd = 8u;
-constexpr uint32_t kMostChannels = 16u;
-constexpr uint32_t kMostRecords = 64u;
-
 constexpr uint32_t kMsgId = 0u;
 constexpr uint32_t kMsgTitle = 4u;
 constexpr uint32_t kMsgMain = 8u;
@@ -82,36 +79,8 @@ constexpr uint32_t kMsgHoldY = 32u;
 
 thread_local uint32_t t_laid_out_box = 0u;
 thread_local bool t_post_queued = false;
-
-constexpr uint32_t kUnreadable = ~0u;
-
-/// The record count of the queue's channel `channel` (`*(M+76)[channel]`, +4 begin, +8 end; an
-/// empty channel may hold a null begin, TU3 0x824D0F80), or kUnreadable. `back` gets its last record.
-uint32_t ChannelRecords(const uint8_t* base, uint32_t manager, uint32_t channel, uint32_t& back) {
-  back = 0u;
-  const uint32_t begin = LoadGuestU32(base, manager + kQueueChannels);
-  const uint32_t end = LoadGuestU32(base, manager + kQueueChannels + 4u);
-  if (!Plausible(begin) || end < begin || (end - begin) / 4u > kMostChannels ||
-      channel >= (end - begin) / 4u) {
-    return kUnreadable;
-  }
-  const uint32_t records = LoadGuestU32(base, begin + 4u * channel);
-  if (!Plausible(records)) {
-    return kUnreadable;
-  }
-  const uint32_t first = LoadGuestU32(base, records + kChannelBegin);
-  const uint32_t last = LoadGuestU32(base, records + kChannelEnd);
-  if (first == 0u && last == 0u) {
-    return 0u;
-  }
-  if (!Plausible(first) || last < first || (last - first) / 4u > kMostRecords) {
-    return kUnreadable;
-  }
-  if (last > first) {
-    back = LoadGuestU32(base, last - 4u);
-  }
-  return (last - first) / 4u;
-}
+/// The record the running post stored for its push (RefiiF3TopBoxRecord), 0 while it has stored none.
+thread_local uint32_t t_pushed_record = 0u;
 
 /// A record's main text tag (record+8, the text object; +4 its tag). A wide text (kind 4) is
 /// queued with tag 0 whatever its Msg held (TU3 0x824CF8CC; disc 0x824B4ADC).
@@ -153,25 +122,24 @@ REX_EXTERN(rex_HudTextBox_SetLines) {
 }
 
 namespace refii::fable3 {
-/// Whether this thread's last post queued its message (its channel grew by one): the one answer on
-/// both builds, the disc post returning none.
+/// Whether this thread's last post queued its message (it stored a record for its push): the one
+/// answer on both builds, the disc post returning none.
 bool TopBoxPostQueued() { return t_post_queued; }
 }  // namespace refii::fable3
 
 /// sub_824D0CC8(M, channel, msg, target): TU3 folds the disc's (…, broadcast, player) into one target
 /// in r6 (`mr r29,r6` 0x824D0CE4; 1 and 2 are the disc's players, 0 also sends it to the network,
 /// 3 is local only, 4 is never queued) and reads no r7; the disc's player is r7 (`mr r28,r7` disc
-/// 0x824B5F00). Stated from the record it pushed, when the named channel grew by one.
+/// 0x824B5F00). Stated from the record it pushed.
 REX_EXTERN(rex_TopBox_Post) {
-  const uint32_t manager = ctx.r3.u32;
   const uint32_t channel = ctx.r4.u32;
   const uint32_t player = refii::guest::Pick(ctx.r6.u32, ctx.r7.u32);
-  const bool readable = base != nullptr && Plausible(manager);
-  uint32_t record = 0u;
-  const uint32_t before = readable ? ChannelRecords(base, manager, channel, record) : kUnreadable;
+  const uint32_t outer = t_pushed_record;
+  t_pushed_record = 0u;
   __imp__rex_TopBox_Post(ctx, base);
-  t_post_queued = before != kUnreadable &&
-                  ChannelRecords(base, manager, channel, record) == before + 1u && Plausible(record);
+  const uint32_t record = t_pushed_record;
+  t_pushed_record = outer;
+  t_post_queued = base != nullptr && Plausible(record);
   if (!t_post_queued) {
     return;
   }
@@ -238,3 +206,7 @@ REX_EXTERN(rex_TopBox_Answer) {
 void RefiiF3TopBoxAnswered(PPCRegister& answer) {
   Statement("@TopBox.Answer").Add(Number(static_cast<float>(static_cast<int32_t>(answer.u32)))).Post();
 }
+
+/// The post's store of the record it pushes, `stw r3,var_C0(r1)` TU3 0x824D0F74 / `stw r3,var_D0(r1)` disc
+/// 0x824B6250: r3, the record (0 when its alloc failed).
+void RefiiF3TopBoxRecord(PPCRegister& record) { t_pushed_record = record.u32; }

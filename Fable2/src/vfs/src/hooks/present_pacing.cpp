@@ -153,18 +153,6 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
   callbacks.stated_highlight = [](uint32_t renderable) -> uint32_t {
     return refii_bridge_fable2_stated_highlight_for(renderable);
   };
-  callbacks.apply_keep_animated = [](void* user_base, uint32_t renderable) {
-    auto* mem = static_cast<uint8_t*>(user_base);
-    if (mem == nullptr || !refii::fable2::walk::Plausible(renderable) || mem[renderable + 202u] != 0u) {
-      return;
-    }
-    const uint32_t radius_bits = refii::vfs::LoadGuestU32(mem, renderable + 40u);
-    float radius = 0.0f;
-    std::memcpy(&radius, &radius_bits, sizeof(radius));
-    if (radius > 0.0f && std::isfinite(radius)) {
-      mem[renderable + 202u] = 1u;
-    }
-  };
   callbacks.collectable_masks = &refii_bridge_collectable_masks;
   callbacks.creature_left_corpse = [](uint32_t creature) -> bool {
     return refii_bridge_creature_left_corpse(creature) != 0;
@@ -175,8 +163,7 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
 
   refii::fable2::walk::PublishGuestStep(
       refii::hostcore::GuestMemoryView{base, refii_bridge_guarded_copy_fn()}, em, wm, sim_tick,
-      guest_frame, hero_p1, hero_p2,
-      refii_bridge_keep_animated_in_view() != 0,
+      guest_frame, hero_p1, hero_p2, false,
       [](uint32_t addr) { return refii::guest::Address(addr); }, callbacks, dog_p1, dog_p2);
   if (from_hf) {
     refii_bridge_entities_mark_hf_published();

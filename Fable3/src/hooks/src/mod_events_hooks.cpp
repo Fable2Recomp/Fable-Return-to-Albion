@@ -120,13 +120,15 @@ void RaiseSeals(const uint8_t* base, uint32_t stats, int32_t before, const char*
 namespace {
 /// The zero-health dispatch's call of Die, returned to (`bl CECCreature_Die` 0x8262A8B4).
 const refii::guest::Addr kDieFromHealth{0x8262A8B8u};
+/// The health component of the zero-health dispatch running on this thread (its r3), else 0.
+thread_local uint32_t t_dispatch_health = 0u;
 }  // namespace
 
 // entity_died. CECCreature_Die (c, killer, category, hit): runs once, gated on the alive byte
 // c+0x18 and c+0x28 != 8 (`lwz r9,0x28(r3); cmpwi r9,8; beq; lbz r11,0x18(r3); beq; stb r22,0x18(r3)`,
 // 0x826771cc..0x826771fc); the creature is c+4. A death by damage — Die called from the zero-health
-// dispatch sub_8262A560, the return address 0x8262A8B8 — is decided: the dispatch's health component is
-// its r29 (`mr r29,r3` 0x8262A574, never written again in the function) and a cancel gives it the
+// dispatch sub_8262A560, the return address 0x8262A8B8 (disc 0x82602854 / 0x82602858) — is decided: the
+// dispatch's health component is its own r3 (rex_CECHealth_CheckDeath's argument) and a cancel gives it the
 // dispatch's own cannot-die answer, health 1.0 (`lbz r11,0x4F(r29)` then `stfs f0,0x14(r29)` of
 // flt_82065440 = 1.0, 0x8262A878..8C), and skips Die; the dispatch goes on to its health packet
 // (`mr r3,r29; bl CNetHealthPacket_p_ctor_p` 0x8262A8B8), as for any hit that left health above zero.
@@ -140,7 +142,7 @@ REX_EXTERN(rex_CECCreature_Die) {
   if (dies && modlua::Wants(kEntityDied)) {
     const std::string fields = Fields("entity=%u,player=%d,killer=%u,killer_player=%d", Handle(base, entity),
                                       modlua::PlayerOf(base, entity), Handle(base, killer), modlua::PlayerOf(base, killer));
-    const uint32_t health = ctx.r29.u32;
+    const uint32_t health = t_dispatch_health;
     if (static_cast<uint32_t>(ctx.lr) == kDieFromHealth && Plausible(health) && Word(base, health + 4u) == entity) {
       const modlua::Verdict verdict = modlua::Decide(ctx, base, kEntityDied, fields);
       if (verdict.cancelled) {
@@ -186,7 +188,10 @@ REX_EXTERN(rex_CECHealth_CheckDeath) {
       }
     }
   }
+  const uint32_t outer = t_dispatch_health;
+  t_dispatch_health = health;
   __imp__rex_CECHealth_CheckDeath(ctx, base);
+  t_dispatch_health = outer;
 }
 
 // health_changed. CECHealth_Modify (h, -, f1 delta, r5 attacker, r6 hit): health h+0x14

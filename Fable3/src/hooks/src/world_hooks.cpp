@@ -160,11 +160,6 @@ REX_EXTERN(__imp__rex_RenderScene_AddObject);
 REX_EXTERN(__imp__rex_RenderScene_RemoveObject);
 REX_EXTERN(__imp__rex_CECGraphicAppearanceLight_SyncToRender);
 REX_EXTERN(__imp__rex_Weather_AddSnowPush);
-REX_EXTERN(__imp__rex_DrawScene);
-REX_EXTERN(__imp__rex_Scene_UpdateTag34Fades);
-REX_EXTERN(__imp__rex_Scene_CollectLightsAndVis);
-REX_EXTERN(__imp__rex_Scene_PrepareWorldPasses);
-REX_EXTERN(__imp__rex_Scene_EvalAtmosphere);
 
 namespace {
 
@@ -566,44 +561,4 @@ REX_EXTERN(rex_RenderTwin_ReleaseDecals) {
 REX_EXTERN(rex_Decal_ClearAll) {
   refii_bridge_world_decals_cleared();
   __imp__rex_Decal_ClearAll(ctx, base);
-}
-
-REX_EXTERN(rex_DrawScene) {
-  if (refii_bridge_is_classic_renderer() == 0) {
-    ctx.r3.u64 = 0u;
-    return;
-  }
-  __imp__rex_DrawScene(ctx, base);
-}
-
-REX_EXTERN(rex_Scene_UpdateTag34Fades) {
-  if (refii_bridge_is_classic_renderer() == 0) {
-    ctx.r3.u64 = 0u;
-    return;
-  }
-  __imp__rex_Scene_UpdateTag34Fades(ctx, base);
-}
-
-REX_EXTERN(rex_Scene_CollectLightsAndVis) {
-  if (refii_bridge_is_classic_renderer() == 0) {
-    ctx.r3.u64 = 0u;
-    return;
-  }
-  __imp__rex_Scene_CollectLightsAndVis(ctx, base);
-}
-
-REX_EXTERN(rex_Scene_PrepareWorldPasses) {
-  if (refii_bridge_is_classic_renderer() == 0) {
-    ctx.r3.u64 = 0u;
-    return;
-  }
-  __imp__rex_Scene_PrepareWorldPasses(ctx, base);
-}
-
-REX_EXTERN(rex_Scene_EvalAtmosphere) {
-  if (refii_bridge_is_classic_renderer() == 0) {
-    ctx.r3.u64 = 0u;
-    return;
-  }
-  __imp__rex_Scene_EvalAtmosphere(ctx, base);
 }

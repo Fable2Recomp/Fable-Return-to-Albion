@@ -131,6 +131,12 @@ int32_t refii_bridge_pubgame_claimed(void);
 int32_t refii_bridge_pubgame_take_command(uint32_t* kind, char* text, size_t text_capacity,
                                           double* numbers, int64_t* integers);
 void refii_bridge_pubgame_note_event(uint32_t bits);
+// The manager's state as its SetState stated it, and the session it stated beside it: the profile
+// (0 none), the game and variation, 18 words (gold, debt, then RefiiHostGetPubGameProfile's 14), the
+// profile's name in UTF-8 and the two-letter language.
+void refii_bridge_pubgame_stated_state(uint32_t state);
+void refii_bridge_pubgame_stated_session(uint32_t profile, const char* game, const char* variation,
+                                         const uint32_t* words, const char* name, const char* language);
 
 // Keyed form. The capture is ONE list, so without a key a template sourced `capture:Root`
 // takes whatever was spawned last, whoever spawned it — the front end's rows once appeared on
@@ -466,6 +472,22 @@ int32_t refii_bridge_loading_text_overlay(uint32_t manager, const char* text);
 void refii_bridge_loading_text_tip(uint32_t screen, uint32_t key, uint32_t index, uint32_t count);
 void refii_bridge_loading_text_spinner(uint32_t screen);
 int32_t refii_bridge_loading_text_read(uint32_t* out_words, char* text, uint32_t capacity);
+
+// THE GAME LOOP'S CLOCK (src/core/sim_clock_state.cpp, hooks/sim_clock_stated.cpp): loop+0x110 seconds
+// and loop+0xFC tick after each lhGameLoop_Tick.
+void refii_bridge_sim_clock_stated(double seconds, uint32_t tick);
+
+// THE INSTALLED LANGUAGES' CODES (src/core/culture_state.cpp, hooks/language_current_stated.cpp): the
+// code the XLip getter wrote for row `index`. The current index is stated-value key 57.
+void refii_bridge_culture_code_stated(uint32_t index, const char* code);
+
+// THE ENVIRONMENT (src/core/environment_state.cpp): the clock after lhGameTimeManager_Update
+// (hooks/mod_events.cpp); after the theme compose (hooks/environment_stated.cpp) the four precipitation
+// floats and both theme lists as {name hash, weight bits, target bits} per entry.
+void refii_bridge_environment_time_stated(float fraction, int32_t day, int32_t frozen, int32_t moon_phase);
+void refii_bridge_environment_weather_stated(const float* values);
+void refii_bridge_environment_themes_stated(const uint32_t* stack, uint32_t stack_count, const uint32_t* blends,
+                                            uint32_t blend_count);
 
 #ifdef __cplusplus
 }  // extern "C"

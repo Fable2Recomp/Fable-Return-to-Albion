@@ -32,16 +32,14 @@
 //   - the row handler (or the yes/no poll, whose nanny case asks again: `bl sub_82B5DFD0` TU3
 //     0x82B5C690, disc `bl sub_82B21BB0` 0x82B200C0) is running while a box is pushed
 //     (rex_BoxQueue_Push): that box is this mode's confirmation;
-//   - that box's own handler took Godot's answer and its event was posted (AnswerBoxAction: the
-//     message serial before and after the handler; a record's serial is the counter before its
-//     post, `lwz r11,0x9B0(r30)` / `stw r11,…` TU3 0x821CFB44..0x821CFB5C, disc +0x980 0x821CFA74);
+//   - that box's own handler took Godot's answer and PostEvent posted its event while the handler
+//     ran (AnswerBoxAction; the record's serial as PostEvent stated it, message_post_hooks.cpp);
 //   - a box left its queue: no longer a confirmation.
 // Each poll's original runs only on a tick with such an answer waiting for its mode, and only when
-// the newest record of its event carries a serial the confirmation's own handler posted (PostEvent
-// sub_821CFA18 inserts each record at the head of its event's list, `bl sub_8219ED10` with the
-// list's first node TU3 0x821CFC40..0x821CFC48, disc `bl sub_8219F270` 0x821CFB70..0x821CFB78, and
-// the polls read that first node: the record checked is the one the poll is about to act on, read
-// for that precondition alone). On every other tick the poll returns with nothing read and nothing
+// the last record PostEvent posted for its event is the one the confirmation's own handler posted
+// (PostEvent sub_821CFA18 inserts each record at the head of its event's list, `bl sub_8219ED10` with
+// the list's first node TU3 0x821CFC40..0x821CFC48, disc `bl sub_8219F270` 0x821CFB70..0x821CFB78, and
+// the polls read that first node). On every other tick the poll returns with nothing read and nothing
 // written: the mode stays waiting, as the guest leaves it when an adjuster is cancelled. A new ask
 // supersedes the mode's older confirmations. The switch, its ability-feature and co-op tests, its
 // statistics and its close are the guest's, each build's own.
@@ -65,16 +63,9 @@ namespace {
 
 using namespace refii::fable3;
 
-const refii::guest::Addr kGame{0x83597034u};
-
-/// The yes/no answer's event and the adjuster's accept (the per-event vectors are 12 bytes at
-/// MS+4+12n: +0x334 and +0x340).
-constexpr uint32_t kEventQuestion = 68u;
-constexpr uint32_t kEventAdjuster = 69u;
-/// A record's serial, from the record the list's first entry points at (`lwz r11,0(r11)` /
-/// `addi r11,r11,8` / `lwz r9,0x20(r11)` TU3 0x82B5C2AC..0x82B5C2B4; `lwz r9,0(r11)` /
-/// `lwz r11,0x28(r9)` 0x82B5C85C..0x82B5C860).
-constexpr uint32_t kRecordSerial = 0x28u;
+/// The yes/no answer's event and the adjuster's accept (the polls' lists MS+0x334 and MS+0x340).
+constexpr uint32_t kEventQuestion = kEventQuestionAnswer;
+constexpr uint32_t kEventAdjuster = kEventAdjusterAccept;
 
 /// A box a mode asked with, still in a queue.
 struct Confirm {
@@ -83,15 +74,14 @@ struct Confirm {
   int32_t row = 0;
 };
 
-/// A confirmation's answer whose event was posted, waiting for its mode's poll: the serials its
-/// handler posted are [first, end).
+/// A confirmation's answer whose event was posted, waiting for its mode's poll: the serial of the
+/// record its handler posted.
 struct Answer {
   uint32_t mode = 0u;
   uint32_t event = 0u;
   uint32_t box = 0u;
   int32_t row = 0;
-  uint32_t first = 0u;
-  uint32_t end = 0u;
+  uint32_t serial = 0u;
 };
 
 std::mutex g_mutex;
@@ -116,41 +106,10 @@ std::vector<Answer>& Answers() {
   return *g_answers;
 }
 
-/// MS = *(*(*(*(GAME+12)+28)+4)+28), the chain both polls read (TU3 0x82B5C284..0x82B5C294).
-uint32_t MessageSystem(const uint8_t* base) {
-  uint32_t at = LoadGuestU32(base, kGame);
-  for (uint32_t offset : {0xCu, 0x1Cu, 4u, 0x1Cu}) {
-    if (!Plausible(at)) {
-      return 0u;
-    }
-    at = LoadGuestU32(base, at + offset);
-  }
-  return Plausible(at) ? at : 0u;
-}
-
-/// The serial of the newest record of `event`, as the event's poll finds it; false with none.
-bool NewestSerial(const uint8_t* base, uint32_t event, uint32_t& serial) {
-  const uint32_t system = MessageSystem(base);
-  if (system == 0u) {
-    return false;
-  }
-  const uint32_t vector = system + 4u + 12u * event;
-  const uint32_t list = LoadGuestU32(base, vector);
-  if (LoadGuestU32(base, vector + 4u) == 0u || !Plausible(list)) {
-    return false;
-  }
-  const uint32_t record = LoadGuestU32(base, list);
-  if (!Plausible(record)) {
-    return false;
-  }
-  serial = LoadGuestU32(base, record + kRecordSerial);
-  return true;
-}
-
 /// Takes the answer waiting for `mode`'s poll of `event`, when the newest record of that event is
-/// one the confirmation's handler posted. A newer record of another box drops the answer: its value
-/// is not this confirmation's, and the poll must not act on it.
-bool TakeAnswer(const uint8_t* base, uint32_t mode, uint32_t event, Answer& out) {
+/// the one the confirmation's handler posted. A newer record of another box drops the answer: its
+/// value is not this confirmation's, and the poll must not act on it.
+bool TakeAnswer(uint32_t mode, uint32_t event, Answer& out) {
   std::lock_guard<std::mutex> lock(g_mutex);
   std::vector<Answer>& answers = Answers();
   for (size_t i = 0; i < answers.size(); ++i) {
@@ -160,15 +119,15 @@ bool TakeAnswer(const uint8_t* base, uint32_t mode, uint32_t event, Answer& out)
     out = answers[i];
     answers.erase(answers.begin() + static_cast<std::ptrdiff_t>(i));
     uint32_t serial = 0u;
-    if (!NewestSerial(base, event, serial)) {
+    if (!LastPostedSerial(event, serial)) {
       REXLOG_WARN("[fable3-realestate] row {}: box {:08X} answered but event {} has no record: nothing runs", out.row,
                   out.box, event);
       return false;
     }
-    if (serial < out.first || serial >= out.end) {
+    if (serial != out.serial) {
       REXLOG_WARN("[fable3-realestate] row {}: the newest event {} (serial {}) is not box {:08X}'s answer "
-                  "(serials {}..{}): nothing runs",
-                  out.row, event, serial, out.box, out.first, out.end);
+                  "(serial {}): nothing runs",
+                  out.row, event, serial, out.box, out.serial);
       return false;
     }
     return true;
@@ -193,22 +152,21 @@ void NoteRealEstateConfirmQueued(uint32_t box) {
               t_asking_row);
 }
 
-void NoteRealEstateAnswered(uint32_t box, bool adjuster, uint32_t serial_before, uint32_t serial_after) {
+void NoteRealEstateAnswered(uint32_t box, bool adjuster, bool posted, uint32_t serial) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Confirm& confirm : Confirms()) {
     if (confirm.box != box) {
       continue;
     }
-    if (serial_after == serial_before) {
+    if (!posted) {
       REXLOG_INFO("[fable3-realestate] confirmation {:08X} of row {} answered with no event posted: nothing runs", box,
                   confirm.row);
       return;
     }
-    Answers().push_back(Answer{confirm.mode, adjuster ? kEventAdjuster : kEventQuestion, box, confirm.row,
-                               serial_before, serial_after});
-    REXLOG_INFO("[fable3-realestate] confirmation {:08X} of row {} answered (serials {}..{}): mode {:08X}'s next "
-                "poll takes it",
-                box, confirm.row, serial_before, serial_after, confirm.mode);
+    Answers().push_back(Answer{confirm.mode, adjuster ? kEventAdjuster : kEventQuestion, box, confirm.row, serial});
+    REXLOG_INFO("[fable3-realestate] confirmation {:08X} of row {} answered (serial {}): mode {:08X}'s next poll "
+                "takes it",
+                box, confirm.row, serial, confirm.mode);
     return;
   }
 }
@@ -281,7 +239,7 @@ REX_EXTERN(rex_RealEstate_Poll) {
   }
   const uint32_t mode = ctx.r3.u32;
   Answer answer;
-  if (base == nullptr || !TakeAnswer(base, mode, kEventQuestion, answer)) {
+  if (base == nullptr || !TakeAnswer(mode, kEventQuestion, answer)) {
     return;
   }
   REXLOG_INFO("[fable3-realestate] mode {:08X}: confirmation {:08X} of row {} answered: the guest's poll runs", mode,
@@ -305,7 +263,7 @@ REX_EXTERN(rex_RealEstate_AdjusterPoll) {
   }
   const uint32_t mode = ctx.r3.u32;
   Answer answer;
-  if (base == nullptr || !TakeAnswer(base, mode, kEventAdjuster, answer)) {
+  if (base == nullptr || !TakeAnswer(mode, kEventAdjuster, answer)) {
     return;
   }
   REXLOG_INFO("[fable3-realestate] mode {:08X}: adjuster {:08X} of row {} accepted: the guest's poll runs", mode,

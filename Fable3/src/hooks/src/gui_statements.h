@@ -236,6 +236,8 @@ void ForgetHudRoot();
 void ForgetSaveMenu();
 /// The save menu its open last stated and no close or free has ended, or 0.
 uint32_t OpenSaveMenu();
+/// The open save menu's cursor (+12) as its open or its redraw sub_829B5350 last stated it, or 0.
+int32_t SaveMenuRow();
 /// The path setter (SetStateAt / RestartStateAt) running on this thread names the owner its
 /// GuiElement_SetState reaches.
 class StatedPathScope {

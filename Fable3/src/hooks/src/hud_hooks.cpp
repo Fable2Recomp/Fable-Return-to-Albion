@@ -296,42 +296,9 @@ std::atomic<uint32_t> g_texts_stated{0u};
 std::atomic<int32_t> g_fade_lock{-1};
 std::atomic<uint32_t> g_fader{0u};
 
-const refii::guest::Addr kRegistryLookup{0x8218D820u};  // (registry, hash) -> record or 0
-constexpr uint32_t kRecordBegin = 4u;
-constexpr uint32_t kRecordEnd = 8u;
-constexpr uint32_t kTextString = 16u;
-
-PPCFunc* FindGuest(uint32_t address) {
-  for (PPCFuncMapping* mapping = PPCFuncMappings; mapping != nullptr && mapping->host != nullptr; ++mapping) {
-    if (static_cast<uint32_t>(mapping->guest) == address) {
-      return mapping->host;
-    }
-  }
-  return nullptr;
-}
-
-/// The first element filed under `hash` in the text registry, by the guest's own lookup, or 0.
-uint32_t FirstTextElement(const PPCContext& from, uint8_t* base, uint32_t registry, uint32_t hash) {
-  static PPCFunc* const lookup = FindGuest(kRegistryLookup);
-  if (lookup == nullptr || base == nullptr || !Plausible(registry)) {
-    return 0u;
-  }
-  PPCContext call = from;
-  call.r3.u32 = registry;
-  call.r4.u32 = hash;
-  call.ctr.u32 = kRegistryLookup;
-  lookup(call, base);
-  const uint32_t record = call.r3.u32;
-  if (!Plausible(record)) {
-    return 0u;
-  }
-  const uint32_t first = LoadGuestU32(base, record + kRecordBegin);
-  if (!Plausible(first) || first >= LoadGuestU32(base, record + kRecordEnd)) {
-    return 0u;
-  }
-  const uint32_t element = LoadGuestU32(base, first);
-  return Plausible(element) ? element : 0u;
-}
+/// Set by the text writer's per-element store (RefiiF3HudTextElement) while it runs on this thread:
+/// whether the name held an element.
+thread_local bool t_text_reached = false;
 
 }  // namespace
 
@@ -408,27 +375,28 @@ REX_EXTERN(rex_HudRegistry_Destroy) {
   __imp__rex_HudRegistry_Destroy(ctx, base);
 }
 
-// (registry, hash, LHString*): every text element under the name shows the string.
+// (registry, hash, LHString*): every text element under the name shows the string. The writer
+// looks the name up (`bl sub_8218D820` 0x827681C8, disc `bl sub_8218D900` 0x82733F40) and, per
+// element, assigns +16 from the argument (`mr r4,r27` / `addi r3,r30,0x10` / `bl sub_8226D528`
+// 0x827681F0..0x827681F8, r27 = r5 0x827681C4; disc 0x82733F68..0x82733F70) — a copy of the string's
+// handle (`stw r11,0(r31)` 0x8226D574 and its reference count) — then marks it dirty (`stb r28,0xC(r30)`
+// 0x82768200, disc 0x82733F78; the [[midasm_hook]] RefiiF3HudTextElement). So the string shown is the
+// argument, and the name held an element when that store ran.
+void RefiiF3HudTextElement() {
+  t_text_reached = true;
+}
+
 REX_EXTERN(rex_HudText_Set) {
   const uint32_t registry = ctx.r3.u32;
   const uint32_t hash = ctx.r4.u32;
-  const uint32_t text = ctx.r5.u32;
-  const PPCContext entry = ctx;
+  const std::string value = ReadLhString(base, ctx.r5.u32);
+  t_text_reached = false;
   __imp__rex_HudText_Set(ctx, base);
-  // The string the element HOLDS now, read off the first element the write reached: the writer
-  // looks the name up with `sub_8218D820`(registry, hash) (0x827681C8) and assigns each element's
-  // +16 from the argument (`addi r3,r30,0x10` / `bl sub_8226D528` 0x827681F4..0x827681F8). The
-  // argument itself is read only when the name holds no element.
-  std::string value;
-  const uint32_t held = FirstTextElement(entry, base, registry, hash);
-  if (held != 0u) {
-    value = ReadLhString(base, held + kTextString);
-  } else {
-    value = ReadLhString(base, text);
-  }
+  const bool held = t_text_reached;
+  t_text_reached = false;
   refii_bridge_hud_text_stated(registry, hash, value.data(), static_cast<uint32_t>(value.size()));
   // An epilogue writer's text names no filed element (questcompletion.bgf is Godot's): `@Hud.Text(name, text)`.
-  if (held == 0u && refii::fable3::EpilogueWriting()) {
+  if (!held && refii::fable3::EpilogueWriting()) {
     refii::fable3::Statement("@Hud.Text").Add(refii::fable3::Text(refii::fable3::Hex(hash))).Add(refii::fable3::Text(value)).Post();
   }
   if (g_texts_stated.fetch_add(1u) == 0u) {

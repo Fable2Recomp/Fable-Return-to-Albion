@@ -21,6 +21,11 @@
 // clock (sub_822099A0 less qword_835976D8 over dbl_835976D0); a refused step leaves before any
 // store (`blt` 0x829B54DC / 0x829B559C), so it changes nothing, the pace's stamp included.
 //
+// THE MENU'S STATE is what its own calls stated (screen_stated_hooks.cpp): open from its open to its
+// close or free (OpenSaveMenu), the cursor from the open and from every redraw (SaveMenuRow) — each
+// step stores the row and then redraws (0x829B5524..0x829B5528, 0x829B55D8..0x829B55DC). Nothing of
+// the menu is read here.
+//
 // THE LEVER writes nothing of the menu's. The stated row is a target, and each guest tick the
 // menu's own step toward it is called (up or down, by the cursor the menu holds); the step's own
 // tests decide, so the cursor moves a row each 0.3 s, as fast as a held stick moves it, and a row
@@ -50,8 +55,6 @@ namespace {
 
 using namespace refii::fable3;
 
-constexpr uint32_t kSaveMenuOpen = 0u;
-constexpr uint32_t kSaveMenuRow = 12u;
 constexpr long kFirstRow = 1;
 constexpr long kLastRow = 4;
 
@@ -85,11 +88,11 @@ void PumpSaveMenuRow(PPCContext& ctx, uint8_t* base) {
     return;
   }
   const uint32_t menu = OpenSaveMenu();
-  if (base == nullptr || menu == 0u || !Plausible(menu) || base[menu + kSaveMenuOpen] == 0u || --g_ticks < 0) {
+  if (base == nullptr || menu == 0u || --g_ticks < 0) {
     g_target = 0;
     return;
   }
-  const long row = static_cast<int32_t>(LoadGuestU32(base, menu + kSaveMenuRow));
+  const long row = SaveMenuRow();
   PPCContext work = Frame(ctx);
   work.r3.u64 = menu;
   if (row < g_target) {
@@ -118,8 +121,7 @@ void PumpSaveMenuRow(PPCContext& ctx, uint8_t* base) {
 }
 
 bool AnswerSaveMenuRow(PPCContext& ctx, uint8_t* base, const char* action) {
-  const uint32_t menu = OpenSaveMenu();
-  if (base == nullptr || menu == 0u || !Plausible(menu) || base[menu + kSaveMenuOpen] == 0u) {
+  if (base == nullptr || OpenSaveMenu() == 0u) {
     REXLOG_WARN("[fable3-savemenu] '{}' with no save menu open; dropped", action);
     return false;
   }

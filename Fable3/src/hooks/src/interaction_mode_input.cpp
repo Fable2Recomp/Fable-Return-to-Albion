@@ -110,6 +110,7 @@
 #include <rex/ppc.h>
 
 #include "hud_levers.h"
+#include "interaction_guiworld.h"
 
 REX_EXTERN(__imp__rex_InteractionMode_Input);
 REX_EXTERN(__imp__rex_Game_InputStep);
@@ -224,6 +225,7 @@ namespace refii::fable3 {
 
 void NoteInteractionModeSet(uint32_t im, int32_t mode) { State(im, mode); }
 void NoteInteractionModeClosed(uint32_t im) { State(im, -1); }
+int32_t StatedInteractionMode() { return g_mode.load(); }
 
 bool AnswerInteractionInput(PPCContext& ctx, uint8_t* base, const char* action) {
   if (base == nullptr || action == nullptr) {

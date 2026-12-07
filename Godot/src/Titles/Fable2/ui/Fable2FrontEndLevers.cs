@@ -28,4 +28,17 @@ public static class Fable2FrontEndLevers
 	/// </summary>
 	public static string? TitleA(int pad, bool titleDialogRaised, bool dialogAccepting) =>
 		titleDialogRaised ? (dialogAccepting ? Dialog(pad, 36) : null) : TitleStart(pad);
+
+	/// <summary>
+	/// Whether the stated title takes A as its lever. Not while a guest movie plays outside the
+	/// title's attract (<paramref name="titleMode"/> 8): the startup logos play in
+	/// `lhApp_RunStartupLoop` (TU1 0x82377A00 / disc 0x823784A0), and the front-end GUI is
+	/// constructed during them, before the title activates. Their skip is the startup object's own
+	/// listener `lhApp_OnSkipMovieInput` (TU1 0x82377DC8 / disc 0x82378868): any press (`cmpwi
+	/// r11,0xD`), once the movie's elapsed +8 exceeds its 5.0 s threshold +4 (`fcmpu; blelr`), sets
+	/// the skip byte +0xF4 (`stb r10,0xF4(r11)` 0x82377E04 / 0x823788A4). A has to reach the guest
+	/// for that record to exist.
+	/// </summary>
+	public static bool TitleTakesA(bool guestMovieOpen, uint titleMode) =>
+		!guestMovieOpen || titleMode == Refii.Host.HostBridge.TitleAttractMode;
 }

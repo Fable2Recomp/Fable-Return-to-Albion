@@ -171,13 +171,14 @@ public sealed class Fable2Input : GameTitleInput
 	/// (Start 7 in mode 8, as A is): Godot posts A from every pad as `TitleStart:&lt;pad&gt;`, or as the
 	/// dialog's `FrontEndDialog:&lt;pad&gt;:36` while the title's own dialog takes it, and the guest's
 	/// pad route never sees A here. Every other button still reaches the guest: the title has no
-	/// arm for them but the two above, and any press skips a playing movie through the type-12
-	/// handler (TU1 0x82377DC8, `stb r10,0xF4(r11)`).
+	/// arm for them but the two above. While a startup logo plays the title is stated but not yet
+	/// activated and A stays the guest's (<see cref="Fable2FrontEndLevers.TitleTakesA"/>).
 	/// </summary>
 	private static bool TitleTakesA =>
 		FrontEndHoldsPads &&
-		HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen, out _, out _, out _) &&
-		screen == Engine_UiModel.FrontEndScreen.Title;
+		HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen, out uint mode, out _, out _) &&
+		screen == Engine_UiModel.FrontEndScreen.Title &&
+		Fable2FrontEndLevers.TitleTakesA(HostBridge.MovieState() == HostBridge.MoviePlayback.Wanted, mode);
 
 	/// <summary>Per pad: A was down last frame on the title — its press edge posts the title's A.</summary>
 	private static readonly bool[] _titleAWasDown = new bool[MaxControllers];

@@ -27,6 +27,8 @@ public class Fable3BuildParityTests
 	{
 		("rex_Splash_Accept", true,
 			"TU3 moved the START accept out of the input into sub_82319C38, also called by the Startup update (0x82319788); the disc's is inline"),
+		("rex_OptionsBox_SaveBusy", true,
+			"TU3's COptionsMenuBox slot 8 sub_825F4DD0 (`stw r11,0x70(r3)` 0x825F4DDC, vtable 0x820A0B30); the disc's vtable 0x8209D230 ends at slot 7"),
 		("RefiiF3TopBoxAnswered", true,
 			"TU3's TopBox press answer posts through the generic sub_824D1BC0 (0x824D1BA0); the disc has rex_TopBox_Answer"),
 		("rex_TopBox_Answer", false,

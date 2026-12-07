@@ -8,6 +8,7 @@ set(REFIII_HOOK_SOURCES
     # States the payload's build (TU3 or disc) to refiii_vfs at load.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guest_build_stamp.cpp
     ${CMAKE_SOURCE_DIR}/Fable3/src/vfs/include/fable3_guest_build.h
+    ${CMAKE_SOURCE_DIR}/Fable3/src/vfs/include/fable3_presented_game.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/box_hold_statements.cpp
     # Who targets each thing, stated at the guest's targeted setter for each split half's own
     # highlight and "Interact" icon.
@@ -23,6 +24,8 @@ set(REFIII_HOOK_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/splash_screen.cpp
     # The camera the guest renders the world with, and its preload gate held while Godot builds.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/view_feed.cpp
+    # Which game is presented: the guest's make-current and the game's destructor, stated to refiii_vfs.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/presented_game_hooks.cpp
     # The camera component's setters, activation, easing step and push, stated in the guest's order.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/camera_statements.cpp
     # A scene's camera on a hero (Player.SetOverrideCameraMode), stated for the couch screen.
@@ -57,6 +60,9 @@ set(REFIII_HOOK_SOURCES
     # The display boxes, the pause screen's message box and the menu box, stated at their push,
     # show, drop and close; Godot owns their pad and its answers run their own answer functions.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/display_box_hooks.cpp
+    # The message system's PostEvent: each record's event and serial, for the answers that must know
+    # whose record an event's newest is.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/message_post_hooks.cpp
     # The boxes' methods that draw (the intermission's show, hide and update, the card's update),
     # replaced by their game side alone; the TopBox's press answered from Godot through its own input.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/display_box_stubs.cpp
@@ -110,6 +116,11 @@ set(REFIII_HOOK_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/bot_flush_hooks.cpp
     # The world: a level's up and down, each effect's creation, placement and end, each decal.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/world_hooks.cpp
+    # The null render frame: the draw skipped in Modern with its post pass's upkeep kept, the view
+    # pre-warm stated as the guest completes each view.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render_frame_hooks.cpp
+    # The render passes Godot owns, skipped in Modern: fades, lights, light manager, shadow cache, sky.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/render_pass_hooks.cpp
     # Who plays an effect: the CECParticleEmitter that made its handle and the entity it is attached to.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/fx_owner_hooks.cpp
     # The map tables: the scene the world/town map presents, its camera, its meshes and their commands.
@@ -170,6 +181,7 @@ set(REFIII_HOOK_SOURCES
     # The aim reticules' setters (ranged aim, spell target), stated as `@Reticule` per player and
     # slot and each record, as the setter left it, to the table the host bridge's reticle feed reads.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/reticle_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/reticle_stated.h
     # The world icons (Init, Update, ring tick, erase, destroy) and the emotion choice records
     # (add, input, delete), stated to the table the host bridge's icon feed reads.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/world_icon_hooks.cpp

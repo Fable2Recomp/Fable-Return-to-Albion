@@ -1,6 +1,7 @@
 // refii - Fable 2 host bridge animation, skeleton, pose, and morph feeds.
 
 #include "fable2_bridge_internal.h"
+#include "core/stated_pose_bridge.h"
 
 #define REFII_ANIM_LEAF_WORDS 12u
 #define REFII_BONE_MORPH_WORDS 7u
@@ -9,55 +10,6 @@ using namespace refii::hostcore;
 using namespace refii::fable2::bridge;
 
 namespace {
-
-/// EVERY RIG ANIMATES. The guest's per-frame animation loop `sub_8220D1B8` skips an entity
-/// whose visibility predicate `sub_822142E8(comp3, radius)` fails, and that predicate is a
-/// cone test against the guest's own 4:3 camera (`sub_82294468`, `g_WidescreenMode` = 0),
-/// refreshed every fourth frame. Godot draws a wider view, so characters at its edges stood
-/// in their init pose — the skeleton reference copied LOCAL at component init — and walked
-/// about in it. The predicate's first line is `if (*(BYTE*)(comp3 + 202)) return 1;`
-/// (0x82214308): the shipped `SetAsAlwaysInView` script property. Set on every live entity
-/// that has the component; the guest then evaluates and converts each frame.
-uint32_t g_always_in_view_set = 0;
-
-static void KeepAnimatedInView(uint8_t* base, uint32_t entity) {
-    constexpr uint8_t kVisibilityId = 3u;
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto read8 = [base](uint32_t at) { return GuestByteAt(base, at); };
-    const auto plausible = [](uint32_t address) {
-        return address >= 0x10000u && address < 0xC0000000u;
-    };
-
-    if (((read32(entity + 0x24u) >> kVisibilityId) & 1u) == 0u) {
-        return;
-    }
-
-    // `EntityComponent` checks the presence bitmask first and re-checks the id after the
-    // accelerator hop, so a table being rebuilt on another thread cannot hand back a
-    // different component.
-    const uint32_t component = EntityComponent(base, entity, kVisibilityId);
-
-    if (!plausible(component)) {
-        return;
-    }
-
-    // The radius at +40 is a finite positive float on this component (ctor default 10000);
-    // anything else is not the component and is left alone.
-    const uint32_t radius_bits = read32(component + 40u);
-    float radius;
-    std::memcpy(&radius, &radius_bits, sizeof(radius));
-    if (!(radius > 0.0f) || !std::isfinite(radius)) {
-        return;
-    }
-
-    if (read8(component + 202u) != 0u) {
-        return;
-    }
-
-    const uint8_t one = 1u;
-    StoreGuest(base, component + 202u, &one, sizeof(one));
-    ++g_always_in_view_set;
-}
 
 /// Whether the guest's physics owns this entity's bones this tick: the ragdoll object reached as
 /// `sub_8220A700` reaches it (entity+0x7C -> slot 23 -> `sub_8220A610`), enabled, in mode 3 or 4.
@@ -1097,7 +1049,10 @@ static uint32_t RefiiHostReadEntityRig(uint32_t entity, float* out_transforms,
     if (from_block) {
         // The holder's pointer is the generation counter. The publisher never writes a block in
         // place, so the copy can only be spoiled by a swap; an unchanged holder after the copy
-        // proves the block was current for the whole read.
+        // proves the block was current for the whole read. The bones the publisher put into
+        // this block were stated by pose_publish_hook.cpp; a block it did not build is copied.
+        coherent = refii_bridge_pose_published_bones(entity, published, read32(skeleton + 0x14u),
+                                                     first, bones) == bones;
         for (int attempt = 0; attempt < 4 && !coherent; ++attempt) {
             CopyGuest(base, pose, first, span);
             coherent = read32(holder) == published;
@@ -1345,66 +1300,19 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAnimPostOps(uint32_t entity, uint32_t
     return ops;
 }
 
-/// WHETHER THE GUEST POSES A RIG THIS TICK: 2, not stated. Fable 2's view gate is
-/// `sub_822142E8(GA, GA+0x28)` (`bl` 0x8220D4A4 in `sub_8220D1B8`; disc `sub_82214420` from
-/// `sub_8220D2F0`), GA = component 3: GA+0xCA -> yes (0x82214308) before anything else; else
-/// GA+0x68 < GA+0x28² and, with byte_833194A9 and a proxy at GA+0x18, engine+0x70 - proxy+8
-/// (engine = *(*(*(*(0x83496AB8)+0xC)+0x68)+4), vtable 0x82001CCC slot 4 `sub_8220C1A0`) > 30 ->
-/// no, < 4 -> yes; then GA+0xCB. GA+0x68/+0xCB are refreshed only past the +0xCA return
-/// (`sub_822141A8` 0x82214324). KeepAnimatedInView (above) writes GA+0xCA = 1 on every live
-/// entity with the component, so the gate answers our own write and its view terms are frozen:
-/// reading it back would state the bridge, not the guest. Fable 3 answers from its gate
-/// (Fable3/src/hostbridge/src/pose_gate_feed.cpp).
-/// Evaluated from GA+0xCA, distances, and render proxy age without calling Bridge state getters.
-static uint32_t EvalEntityPoseGate(const uint8_t* base, uint32_t entity) {
-    if (refii_bridge_keep_animated_in_view() != 0 || base == nullptr ||
-        entity < 0x10000u || entity >= 0xC0000000u) {
+/// WHETHER THE GUEST POSES A RIG THIS TICK: the answer the view gate `sub_822142E8` (disc
+/// `sub_82214420`) gave the rig loop, stated where the loop consumes it (`mr r29,r3` 0x8220D4A8,
+/// disc 0x8220D5E0; pose_gate_hook.cpp). 2 when the gate has not answered for the entity, or while
+/// `f2_keep_animated_in_view` makes the gate answer 1 for every rig.
+static uint32_t EvalEntityPoseGate(uint32_t entity) {
+    if (refii_bridge_keep_animated_in_view() != 0) {
         return 2u;
     }
-    const uint32_t renderable = EntityComponent(base, entity, 3u);
-    if (renderable == 0u) {
-        return 2u;
-    }
-    if (GuestByteAt(base, renderable + 0xCAu) != 0u) {
-        return 1u;
-    }
-    const auto read_f32 = [base](uint32_t at) {
-        const uint32_t bits = GuestWordAt(base, at);
-        float value = 0.0f;
-        std::memcpy(&value, &bits, sizeof(value));
-        return value;
-    };
-    const float max_dist = read_f32(renderable + 0x28u);
-    const float dist_sq = read_f32(renderable + 0x68u);
-    const bool within =
-        std::isfinite(max_dist) && std::isfinite(dist_sq) && dist_sq < (max_dist * max_dist);
-    if (GuestByteAt(base, refii::guest::Address(0x833194A9u)) != 0u) {
-        const uint32_t proxy = GuestWordAt(base, renderable + 0x18u);
-        const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-        if (plausible(proxy)) {
-            const uint32_t root = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
-            const uint32_t game = plausible(root) ? GuestWordAt(base, root + 0xCu) : 0u;
-            const uint32_t comp = plausible(game) ? GuestWordAt(base, game + 0x68u) : 0u;
-            const uint32_t engine = plausible(comp) ? GuestWordAt(base, comp + 4u) : 0u;
-            if (plausible(engine)) {
-                const int32_t since = static_cast<int32_t>(
-                    GuestWordAt(base, engine + 0x70u) - GuestWordAt(base, proxy + 8u));
-                if (since > 30) {
-                    return 0u;
-                }
-                if (since < 4 && within) {
-                    return 1u;
-                }
-            }
-        }
-    }
-    return GuestByteAt(base, renderable + 0xCBu) != 0u && within ? 1u : 0u;
+    return refii_bridge_pose_gate_answer(entity);
 }
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityPoseGate(uint32_t entity) {
-    auto* memory = SafeKernelMemory();
-    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
-    return EvalEntityPoseGate(base, entity);
+    return EvalEntityPoseGate(entity);
 }
 
 /// THE BODY'S PROPORTIONS. After the fold the guest runs `sub_822BF9B8(pose, skel, tier, rec)`
@@ -1620,7 +1528,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDirtyAnimStates(
         hdr = refii::hostcore::RefiiAnimBatchHeader{};
         hdr.entity = entity;
         hdr.pose_gate = (refii_bridge_is_classic_renderer() != 0 && base != nullptr)
-            ? static_cast<uint8_t>(EvalEntityPoseGate(base, entity))
+            ? static_cast<uint8_t>(EvalEntityPoseGate(entity))
             : 2u;
 
         if (base == nullptr || entity < 0x10000u || entity >= 0xC0000000u) {
@@ -2044,6 +1952,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPoseDeltas(
         const uint32_t latch_before = physics ? GuestWordAt(base, component + 0x10u) : 0u;
         bool coherent = false;
         if (from_block) {
+            coherent = refii_bridge_pose_published_bones(entity, published,
+                                                         GuestWordAt(base, skeleton + 0x14u),
+                                                         first, bones) == bones;
             for (int attempt = 0; attempt < 4 && !coherent; ++attempt) {
                 CopyGuest(base, pose, first, span);
                 coherent = GuestWordAt(base, holder) == published;

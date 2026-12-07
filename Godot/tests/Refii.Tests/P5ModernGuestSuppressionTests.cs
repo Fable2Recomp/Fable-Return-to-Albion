@@ -48,7 +48,6 @@ public sealed class P5ModernGuestSuppressionTests
             "rex_lhClothSim_FrameDispatch",
             "rex_lhSkinning_BuildGpuPalette",
             "rex_lhSkeleton_FoldAndPublishPose",
-            "rex_TtPhysics_Update",
             "rex_ExpandBink",
         })
         {
@@ -66,6 +65,7 @@ public sealed class P5ModernGuestSuppressionTests
             "rex_Scene_PrepareWorldPasses",
             "rex_lhClothSim_FrameDispatch",
             "rex_lhSkeleton_PublishPose",
+            "rex_lhSkinning_BuildGpuPalette",
             "rex_ParticleEmitter_WriteStream",
             "rex_ParticleEmitter_Submit",
             "rex_ExpandBink",
@@ -79,14 +79,13 @@ public sealed class P5ModernGuestSuppressionTests
 
         string f2Hooks = RepoSourceHelper.ReadRepoFile("Fable2/src/vfs/src/hooks/anim_cloth_hooks.cpp");
         AssertThat(f2Hooks.Contains("ShouldFoldPoseInModern", StringComparison.Ordinal)).IsTrue();
-        AssertThat(f2Hooks.Contains("REX_EXTERN(rex_TtPhysics_Update)", StringComparison.Ordinal)).IsTrue();
 
         string f3Hooks = RepoSourceHelper.ReadRepoFile("Fable3/src/hooks/src/anim_cloth_hooks.cpp");
         string sharedCloth = RepoSourceHelper.ReadRepoFile("src/payload/src/core/cloth_hooks.cpp");
         AssertThat(f3Hooks.Contains("ShouldPublishPoseInModern", StringComparison.Ordinal)).IsTrue();
         AssertThat(sharedCloth.Contains("REX_EXTERN(rex_lhClothSim_FrameDispatch)", StringComparison.Ordinal)).IsTrue();
 
-        string f3WorldHooks = RepoSourceHelper.ReadRepoFile("Fable3/src/hooks/src/world_hooks.cpp");
-        AssertThat(f3WorldHooks.Contains("REX_EXTERN(rex_DrawScene)", StringComparison.Ordinal)).IsTrue();
+        string f3FrameHooks = RepoSourceHelper.ReadRepoFile("Fable3/src/hooks/src/render_frame_hooks.cpp");
+        AssertThat(f3FrameHooks.Contains("REX_EXTERN(rex_DrawScene)", StringComparison.Ordinal)).IsTrue();
     }
 }

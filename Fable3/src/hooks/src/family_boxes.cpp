@@ -299,7 +299,7 @@ bool AnswerFamilyBox(PPCContext& ctx, uint8_t* base, uint32_t box, uint32_t vtab
         return true;
       }
       if (verb == "row" || verb == "option") {
-        const int64_t pad = BoxOwnerPad(base, box + kBedHeroRef);
+        const int64_t pad = BoxOwnerPad(ctx, base, box + kBedHeroRef);
         if (base[box + kBoxShown] == 0u || (pad != kNoOwnerTest && pad != static_cast<int64_t>(player))) {
           REXLOG_INFO("[fable3-boxes] answer '{}': not shown or not this box's player; refused", action);
           return false;

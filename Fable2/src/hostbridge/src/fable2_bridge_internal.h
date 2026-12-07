@@ -108,6 +108,21 @@ void ClaimPubGames(bool claimed);
 void PostPubGameCommand(uint32_t kind, const char* text, const double* numbers,
                         const int64_t* integers);
 uint32_t TakePubGameEvents();
+// The session the manager's SetState stated (same file).
+void StatedPubGame(uint32_t* out, char* game, uint32_t game_capacity, char* variation,
+                   uint32_t variation_capacity);
+bool StatedPubGameProfile(uint32_t* out, char* name, uint32_t name_capacity, char* language,
+                          uint32_t language_capacity);
+
+// Fable2/src/vfs/src/core/sim_clock_state.cpp — the newest finished lhGameLoop_Tick's clock and tick.
+bool StatedSimClock(double* out_seconds, uint32_t* out_tick);
+// Fable2/src/vfs/src/core/culture_state.cpp — row `index`'s locale code as the XLip getter wrote it.
+uint32_t StatedCultureCode(uint32_t index, char* out, uint32_t capacity);
+// Fable2/src/vfs/src/core/environment_state.cpp — the clock, precipitation and theme lists of the
+// newest sim tick.
+bool StatedTimeOfDay(float* out_fraction, int32_t* out_day, int32_t* out_frozen, int32_t* out_moon_phase);
+bool StatedWeather(float* out);
+uint32_t StatedThemes(bool blends, uint32_t* out_words, uint32_t max_entries);
 
 // The characters behind an LHString handle — two hops, see core/guest_state.h. Declared, not
 // included: this file cannot see the vfs hook headers that header pulls in.
@@ -149,7 +164,6 @@ uint32_t PlayerMapRecordForKey(const uint8_t* base, uint32_t wanted);
 uint32_t PlayerEntityForKey(const uint8_t* base, uint32_t wanted);
 uint32_t EntityComponent(const uint8_t* base, uint32_t entity, uint32_t id);
 
-void apply_world_build_hold(const uint8_t* base);
 uint32_t ClassicThemeScene(const uint8_t* base);
 uint32_t Fable2ClassicScene(const uint8_t* base);
 uint32_t Fable2GetClassicSceneLights(float* out, uint32_t capacity);

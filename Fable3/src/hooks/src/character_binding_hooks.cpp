@@ -139,6 +139,7 @@
 REX_EXTERN(__imp__rex_CoopJoin_SetupHero);
 REX_EXTERN(__imp__rex_lhSaveManager_QualifyHeroSave);
 REX_EXTERN(__imp__rex_lhSaveManager_AdoptHeroSave);
+REX_EXTERN(rex_Network_IsClient);
 
 extern "C" uint64_t RefiiAchievementBindUser(uint32_t user_index, const char* save);
 // The user a sign-in ask on this thread is for (rexglue shadow xam_user.cpp): the join's own sign-in round
@@ -161,8 +162,6 @@ const refii::guest::Addr kInitialSave{0x83597958u};
 const refii::guest::Addr kActiveUser{0x832DF7BCu};
 /// InitialClientSave (TU3 0x8359795C / disc 0x83556E5C): the save an online client's hero comes from.
 const refii::guest::Addr kInitialClientSave{0x8359795Cu};
-/// The profiles (TU3 0x835979F8 / disc 0x83556EF8): the session at +0x10, in a session +0x1C, client +0x1E.
-const refii::guest::Addr kProfiles{0x835979F8u};
 /// The walk's list clear, sub_82335018 / sub_82357A20 (r3 the list).
 const refii::guest::Addr kListClear{0x82335018u};
 /// The qualify result's "valid" byte.
@@ -227,6 +226,14 @@ std::string SaveName(const uint8_t* base, uint32_t string) {
     ++n;
   }
   return std::string(reinterpret_cast<const char*>(base + chars), n);
+}
+
+/// Network.IsClient (TU3 0x82209428 / disc 0x82209E50): the session in a game (+0x1C) as a client (+0x1E),
+/// the test the adoption makes itself (0x822FCBA0..0x822FCBB8 / disc 0x822F924C..0x822F9264).
+bool IsClient(const PPCContext& ctx, uint8_t* base) {
+  PPCContext work = Frame(ctx);
+  rex_Network_IsClient(work, base);
+  return (work.r3.u32 & 0xFFu) != 0u;
 }
 
 /// The save player one plays: the manager's +0, or InitialSaveGameName.
@@ -537,9 +544,8 @@ REX_EXTERN(rex_lhSaveManager_AdoptHeroSave) {
   const uint32_t manager = ctx.r3.u32;
   const uint32_t user = ctx.r5.u32;
   const std::string save = SaveName(base, ctx.r4.u32);
-  const uint32_t session = Word(base, Word(base, kProfiles) + 0x10u);
   const bool joiner = ctx.r4.u32 == static_cast<uint32_t>(kInitialClientSave) && user == Word(base, kActiveUser) &&
-                      Plausible(session) && base[session + 0x1Cu] != 0u && base[session + 0x1Eu] != 0u;
+                      IsClient(ctx, base);
   if (user < 4u && !save.empty()) {
     RefiiAchievementBindUser(user, save.c_str());
   }

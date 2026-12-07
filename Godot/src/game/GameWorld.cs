@@ -179,6 +179,15 @@ public partial class GameWorld : Node3D
 	}
 
 	/// <summary>
+	/// Whether the load freeze may stop the guest's clock. Never while a full level change is below state 5:
+	/// the mount gate (<see cref="AreGuestEntitiesReadyForMount"/>) waits for that state, and a frozen guest
+	/// cannot reach it. Fable 3's <paramref name="worldActive"/> is up from its blocking load (LevelManager
+	/// loaded, command state 4), two states before its entities are placed.
+	/// </summary>
+	public static bool MayFreezeGuestForLoad(bool worldActive, bool hasFullLoadInFlight, int inFlightState) =>
+		worldActive && !(hasFullLoadInFlight && inFlightState < 5);
+
+	/// <summary>
 	/// Bitmask for <c>dx12_skip_3d</c> / <c>REFII_DX12_SKIP_3D</c> isolation bisection
 	/// (comma-separated: <c>terrain</c>, <c>props</c>, <c>entities</c>, <c>hero</c>, <c>fx</c>, <c>environment</c>,
 	/// <c>water</c>, <c>reflections</c>, <c>ssao</c>, <c>sunshadows</c>, <c>lights</c>,

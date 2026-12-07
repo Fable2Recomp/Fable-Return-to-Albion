@@ -28,221 +28,47 @@ uint32_t ClassicThemeScene(const uint8_t* base) {
 
 }  // namespace refii::fable2::bridge
 
-namespace {
-
-/// The environment-theme STACK — what the guest has pushed over the day set this tick, each
-/// theme by name and at the weight the guest is blending it at.
-///
-/// Every full-screen effect the game has is a theme on this stack: Time Control pushes
-/// `EnvThemeSlowTime2` (`sub_827EC460`: `sub_82549640(mgr, name, 0.5, -1.0, 0.5)` then
-/// `sub_82549810(mgr, name, 1.0, 0.5)` — in over half a second, held, and `sub_827EBB70` fades
-/// it out over the spell's last half second), spell charging pushes `EnvThemeChargingLo/Hi`,
-/// the banshee `BansheeAttackHigh`. The guest's own compose (`sub_8218EAF8`) lerps each stated
-/// slot of each theme over its base at these weights; the host does the same over ITS base, so
-/// nothing changes while the stack is empty and the stated weights alone decide the effect.
-///
-/// The walk is the manager's intrusive list (`sub_82549640` inserts at `mgr+164`, the tick
-/// `sub_822C0E08` iterates it): `S = *(mgr+168)` is the sentinel, `node = *S`, `node = *node`
-/// until it returns to S; the record starts at `node+8` — `+0` a refcounted name string
-/// (`sub_822651A0` copies the pointer, characters at `*name`), `+4` the theme block, `+8` the
-/// current weight, `+12` the target (`sub_8254A260` 0x8254a260: `+8 = 0`, `+12 = target`,
-/// `+16 = hold ticks`, `+24 = Δ/tick`, `+28 = fade Δ/tick`). The name's FNV-1 is the theme's
-/// GDB record hash (`sub_825483B8` resolves it the same way), which is what the host extracts
-/// the theme by. `mgr = *(world+0x50)`, the object RefiiHostGetWeather already walks.
-///
-/// Writes 3 words per entry — name hash, weight bits, target bits — up to `max_entries`.
-/// Returns the entries written; 0 while the world is unbuilt or the list is empty.
-static uint32_t ReadThemeList(uint32_t* out_words, uint32_t max_entries, uint32_t sentinel_offset);
-
-static uint32_t ReadThemeList(uint32_t* out_words, uint32_t max_entries, uint32_t sentinel_offset) {
-    if (out_words == nullptr || max_entries == 0u) {
-        return 0u;
-    }
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0u;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0u;
-    }
-
-    const auto load_be32 = [base](uint32_t guest_address) { return GuestWordAt(base, guest_address); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xE0000000u; };
-
-    const uint32_t root = load_be32(refii::guest::Address(0x83496AB8u));
-    if (root == 0u) {
-        return 0u;
-    }
-    const uint32_t x = load_be32(root + 0x0Cu);
-    if (x == 0u) {
-        return 0u;
-    }
-    const uint32_t y = load_be32(x + 0x58u);
-    if (y == 0u) {
-        return 0u;
-    }
-    const uint32_t world = load_be32(y + 0x04u);
-    if (world == 0u) {
-        return 0u;
-    }
-    const uint32_t theme_manager = load_be32(world + 0x50u);
-    if (!plausible(theme_manager)) {
-        return 0u;
-    }
-
-    const uint32_t sentinel = load_be32(theme_manager + sentinel_offset);
-    if (!plausible(sentinel)) {
-        return 0u;
-    }
-
-    uint32_t written = 0u;
-    uint32_t node = load_be32(sentinel);
-    // A theme stack deeper than this is a torn read, not a stack.
-    for (uint32_t guard = 0; guard < 32u && plausible(node) && node != sentinel; ++guard) {
-        const uint32_t record = node + 8u;
-        const uint32_t name = load_be32(record);
-        const uint32_t characters = plausible(name) ? load_be32(name) : 0u;
-        char name_buf[96] = {};
-        size_t name_len = 0u;
-        if (plausible(characters)) {
-            CopyGuest(base, characters, name_buf, sizeof(name_buf));
-            name_len = strnlen(name_buf, sizeof(name_buf));
-        }
-
-        const uint32_t weight_bits = load_be32(record + 8u);
-        const uint32_t target_bits = load_be32(record + 12u);
-        float weight = 0.0f;
-        std::memcpy(&weight, &weight_bits, sizeof(weight));
-        if (name_len > 0u && std::isfinite(weight) && written < max_entries) {
-            uint32_t name_hash = 0x811C9DC5u;
-            for (size_t i = 0u; i < name_len; ++i) {
-                name_hash = (name_hash * 0x01000193u) ^ static_cast<uint8_t>(name_buf[i]);
-            }
-            out_words[written * 3u] = name_hash;
-            out_words[(written * 3u) + 1u] = weight_bits;
-            out_words[(written * 3u) + 2u] = target_bits;
-            ++written;
-        }
-
-        node = load_be32(node);
-    }
-
-    return written;
-}
-
-}  // namespace
-
 extern "C" {
 
-/// The guest's live world clock — `GameTimeManager`'s day fraction.
+/// The guest's live world clock — `GameTimeManager`'s day fraction, day count, stopped flag and moon
+/// phase as lhGameTimeManager_Update left them on the newest sim tick (Fable2/src/vfs/src/hooks/
+/// mod_events.cpp, r3 the manager: `lwz r3,0x14(r27)` at the SimTick call, world+0x14).
 ///
-/// THE SKY AND THE LIGHTING HAVE TO FOLLOW THIS OR THEY FOLLOW NOTHING. Everything the host
-/// draws from the environment theme — sun direction, sun colour, ambient, fog, cloud tint — is
-/// selected and blended by a day fraction, and until this existed that fraction was whatever
-/// day-set entry happened to be chosen at level load, frozen for the lifetime of the region.
+/// THE SKY AND THE LIGHTING HAVE TO FOLLOW THIS OR THEY FOLLOW NOTHING. Everything the host draws from
+/// the environment theme — sun direction, sun colour, ambient, fog, cloud tint — is selected and
+/// blended by a day fraction; `sub_8218EAF8`, the day-set theme evaluator, reads the same T+4
+/// (`8218eb3c lwz r6,0x14(r7)` / `8218eb40 lfs f31,4(r6)`).
 ///
-/// The object names itself: `sub_82515D98` serialises it under the class tag "GameTimeManager"
-/// and passes each field beside its own literal — "Time" at +4, "DayCount" at +8, "TimeStep" at
-/// +12. The Lua binding registrar agrees independently, `Timing.GetTimeOfDay` being
-/// `sub_8288B918`: `return *(float *)(a1 + 4);`.
+/// The object names itself: `sub_82515D98` serialises "Time" at +4, "DayCount" at +8. +0x24 is the
+/// count inside the "StopTimeTracker" at +0x1C, on which the Update gates its advance
+/// (`lwz r11,0x24(r31)` 0x822984F0). `Timing.GetMoonPhase` is `lwz r3,0x38(r3)` (0x825A1BF0); -1
+/// means not stated, values outside 0..7 are refused. Every source of time — natural, fast forward,
+/// a Lua set, a save restore — is seen as the value the next Update leaves.
 ///
-/// The chain was read out of `sub_8218EAF8`, the day-set theme evaluator, which is the caller
-/// that hands the fraction to `sub_8218E2F0`:
-///
-///     8218eb24  lwz  r9, 0xC(r11)     ; root  -> X
-///     8218eb34  lwz  r8, 0x58(r9)     ; X+0x58 -> Y
-///     8218eb38  lwz  r7, 4(r8)        ; Y+4    -> W
-///     8218eb3c  lwz  r6, 0x14(r7)     ; W+0x14 -> T = GameTimeManager
-///     8218eb40  lfs  f31, 4(r6)       ; T+4    = the day fraction
-///
-/// USING THE SAME CHAIN AS THE THEME SELECTOR IS THE POINT. `sub_821DF670` reaches the same T
-/// by the same offsets to aim the sun, so a host that blends its themes on this value
-/// reproduces the guest's own selection rather than approximating it.
-///
-/// THE CHAIN IS RE-WALKED EVERY CALL, NEVER CACHED. `sub_8234F320` stores T into W+0x14 after
-/// virtually destroying whatever was there, and W's destructor writes a NULL back at
-/// `0x823523D8` — so the whole subtree is torn down and rebuilt across a world re-init, and a
-/// cached pointer would be a use-after-free rather than a stale number.
-///
-/// Returns 0 when the guest is absent or the chain has not been built yet; the outputs are
-/// untouched in that case. Every link is checked because the pointer walk crosses objects the
-/// guest itself only builds at game-database init.
+/// Returns 0 with the outputs untouched until an Update has stated a sane fraction.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTimeOfDay(float* out_fraction, int32_t* out_day, int32_t* out_frozen,
                                                      int32_t* out_moon_phase) {
-    // Moon phase: `Timing.GetMoonPhase` is `sub_825A1BF0`, `return *(u32*)(a1 + 56)` on this
-    // same timing object. -1 means "not read"; values outside 0..7 are refused.
     if (out_moon_phase != nullptr) {
         *out_moon_phase = -1;
     }
 
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const auto load_be32 = [base](uint32_t guest_address) { return GuestWordAt(base, guest_address); };
-
-    const uint32_t root = load_be32(refii::guest::Address(0x83496AB8u));
-    if (root == 0) {
-        return 0;
-    }
-
-    const uint32_t x = load_be32(root + 0x0Cu);
-    if (x == 0) {
-        return 0;
-    }
-
-    const uint32_t y = load_be32(x + 0x58u);
-    if (y == 0) {
-        return 0;
-    }
-
-    const uint32_t world = load_be32(y + 0x04u);
-    if (world == 0) {
-        return 0;
-    }
-
-    const uint32_t timing = load_be32(world + 0x14u);
-    if (timing == 0) {
-        return 0;
-    }
-
-    // THE VTABLE IS THE IDENTITY CHECK. 0x820BF8A8 is a one-slot vtable with exactly one
-    // construction site in the whole image (0x8234F2C4), so nothing else can present it. Without
-    // this a half-built chain hands back whatever the allocator left behind, and a garbage day
-    // fraction reads as the sun being in the wrong place rather than as a bad pointer.
-    if (load_be32(timing + 0x00u) != refii::guest::Address(0x820BF8A8u)) {
-        return 0;
-    }
-
-    if (out_moon_phase != nullptr) {
-        const uint32_t phase = load_be32(timing + 0x38u);
-        if (phase <= 7u) {
-            *out_moon_phase = static_cast<int32_t>(phase);
-        }
-    }
-
-    const uint32_t raw_time = load_be32(timing + 0x04u);
     float fraction = 0.0f;
-    std::memcpy(&fraction, &raw_time, sizeof(fraction));
+    int32_t day = 0;
+    int32_t frozen = 0;
+    int32_t moon_phase = -1;
+    if (!refii::vfs::StatedTimeOfDay(&fraction, &day, &frozen, &moon_phase)) {
+        return 0;
+    }
+
+    if (out_moon_phase != nullptr && moon_phase >= 0 && moon_phase <= 7) {
+        *out_moon_phase = moon_phase;
+    }
 
     if (!(fraction >= 0.0f) || !(fraction < 1000.0f)) {
-        // NaN or nonsense: the field is a plain float written without synchronisation, and a
-        // torn or uninitialised read is better refused than propagated into the sun's angle.
         return 0;
     }
 
-    // TRANSIENTLY >= 1.0 BY CONSTRUCTION. `sub_82298460` advances the fraction at 0x82298508 and
-    // does not wrap it until 0x82298548, so a read landing in those sixteen instructions sees a
-    // value past the end of the day. The guest's own wrap is a subtract of the truncated integer.
+    // The guest's own wrap is a subtract of the truncated integer (0x82298548).
     fraction -= std::floor(fraction);
 
     if (out_fraction != nullptr) {
@@ -250,101 +76,38 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetTimeOfDay(float* out_fraction, int32_
     }
 
     if (out_day != nullptr) {
-        *out_day = static_cast<int32_t>(load_be32(timing + 0x08u));
+        *out_day = day;
     }
 
     if (out_frozen != nullptr) {
-        // T+0x24 is the count inside the "StopTimeTracker" at T+0x1C, and `sub_82298460` gates
-        // the whole advance on it being zero.
-        *out_frozen = load_be32(timing + 0x24u) != 0 ? 1 : 0;
+        *out_frozen = frozen != 0 ? 1 : 0;
     }
 
     return 1;
 }
 
-/// The guest's live precipitation — the four theme floats its rain and snow draws read.
+/// The guest's live precipitation — the four theme floats its rain and snow draws read, from the
+/// blended record `*(mgr+0xC)` as the theme compose left it on the newest sim tick
+/// (Fable2/src/vfs/src/hooks/environment_stated.cpp).
 ///
-/// THE GUEST HAS NO INDOOR TEST. Both draws gate on ONE value against `flt_820992D8`
-/// (`3D 4C CC CD` = 0.05): snow on SnowSize (`0x821BDECC lvx128 v0, r6, 0x480` ...
-/// `0x821BDF00 fcmpu cr6, f29, f0` / `bgt`), rain on RainDensity (`0x82280420 lvx128 v0, r6,
-/// 0x4B0` ... `0x82280450 fcmpu cr6, f30, f0` / `ble` past the draw). No ceiling, portal,
-/// raycast or room flag takes part. A building is dry because the painted day set under the
-/// camera states no weather, the blend stack collapses and the record holds zeros — so a host
-/// that draws weather from the LEVEL's day set alone rains indoors, and the fix is to read the
-/// same blended record the guest reads.
+/// THE GUEST HAS NO INDOOR TEST. Both draws gate on ONE value against `flt_820992D8` (0.05): snow on
+/// SnowSize (`0x821BDECC lvx128 v0, r6, 0x480` ... `0x821BDF00 fcmpu cr6, f29, f0` / `bgt`), rain on
+/// RainDensity (`0x82280420 lvx128 v0, r6, 0x4B0` ... `0x82280450 fcmpu cr6, f30, f0` / `ble`). A
+/// building is dry because the painted day set under the camera states no weather and the blend
+/// collapses to zeros, so the host draws from the same blended record the guest reads. Slots 71..74,
+/// float4 at a 16-byte stride with the value in .x: SnowSize +0x480, SnowFallSpeed +0x490, RainSize
+/// +0x4A0, RainDensity +0x4B0.
 ///
-/// The draws take a per-view render-thread copy of that record; the Lua native
-/// `Weather::GetRainDensity` (`sub_8260DE88`) reads the game-side original directly, and its
-/// chain is the one walked here:
-///
-///     8260de94  lwz  r11, dword_83496AB8   ; root
-///     8260de98  lwz  r8, 0xC(r11)
-///     8260de9c  lwz  r7, 0x58(r8)
-///     8260dea0  lwz  r6, 4(r7)             ; World — the same W RefiiHostGetTimeOfDay reaches
-///     8260dea4  lwz  r5, 0x50(r6)          ; environment theme manager
-///     8260dea8  lwz  r4, 0xC(r5)           ; T, the blended record
-///     8260deac  lvx128 v0, r4, 0x4B0       ; RainDensity.x
-///
-/// Theme values are float4 at a 16-byte stride with the value in .x; the descriptor order
-/// SnowSize, SnowFallSpeed, RainSize, RainDensity is slots 71..74, i.e. T+0x480, +0x490,
-/// +0x4A0, +0x4B0. The snow draw scales its sprite by the back-buffer width times +0x480
-/// (`0x821BED00`) and puts +0x490 in the z of its velocity constant beside the wind
-/// (`0x821BED50`), which is what fixes which of the two is the size.
-///
-/// Re-walked every call, never cached: the world subtree is torn down and rebuilt across a
-/// world re-init. Returns 0 with the outputs untouched while the chain is unbuilt or a value
-/// is not a sane float, so the caller keeps whatever it last had.
+/// Returns 0 with the outputs untouched until a compose has stated sane values.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWeather(float* out_snow_size, float* out_snow_fall_speed,
                                                    float* out_rain_size, float* out_rain_density) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const auto load_be32 = [base](uint32_t guest_address) { return GuestWordAt(base, guest_address); };
-
-    const uint32_t root = load_be32(refii::guest::Address(0x83496AB8u));
-    if (root == 0) {
-        return 0;
-    }
-
-    const uint32_t x = load_be32(root + 0x0Cu);
-    if (x == 0) {
-        return 0;
-    }
-
-    const uint32_t y = load_be32(x + 0x58u);
-    if (y == 0) {
-        return 0;
-    }
-
-    const uint32_t world = load_be32(y + 0x04u);
-    if (world == 0) {
-        return 0;
-    }
-
-    const uint32_t theme_manager = load_be32(world + 0x50u);
-    if (theme_manager == 0) {
-        return 0;
-    }
-
-    const uint32_t blended = load_be32(theme_manager + 0x0Cu);
-    if (blended == 0) {
-        return 0;
-    }
-
     float values[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    static constexpr uint32_t kSlots[4] = {0x480u, 0x490u, 0x4A0u, 0x4B0u};
+    if (!refii::vfs::StatedWeather(values)) {
+        return 0;
+    }
+
     for (int i = 0; i < 4; ++i) {
-        const uint32_t raw = load_be32(blended + kSlots[i]);
-        std::memcpy(&values[i], &raw, sizeof(values[i]));
-        // The theme evaluator lerps authored 0..1-ish values; anything else is a torn read or
-        // an unbuilt record, and is refused rather than turned into a blizzard.
+        // The theme evaluator lerps authored 0..1-ish values; anything else is an unbuilt record.
         if (!(values[i] >= 0.0f) || !(values[i] <= 100.0f)) {
             return 0;
         }
@@ -366,20 +129,32 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWeather(float* out_snow_size, float* 
     return 1;
 }
 
+/// The environment-theme STACK — what the guest has pushed over the day set, each theme by name and at
+/// the weight the guest blends it at, as the theme compose left it on the newest sim tick
+/// (Fable2/src/vfs/src/hooks/environment_stated.cpp).
+///
+/// Every full-screen effect the game has is a theme on this stack: Time Control pushes
+/// `EnvThemeSlowTime2` (`sub_827EC460`: `sub_82549640(mgr, name, 0.5, -1.0, 0.5)` then
+/// `sub_82549810(mgr, name, 1.0, 0.5)`), spell charging pushes `EnvThemeChargingLo/Hi`, the banshee
+/// `BansheeAttackHigh`. The compose (`sub_8218EAF8`) lerps each stated slot of each theme over its
+/// base at these weights; the host does the same over ITS base. Node record (node+8): +0 the name
+/// handle, +8 the current weight, +12 the target (`sub_8254A260`). The name's FNV-1 is the theme's GDB
+/// record hash (`sub_825483B8`), which is what the host extracts the theme by.
+///
+/// Writes 3 words per entry — name hash, weight bits, target bits — up to `max_entries`.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetThemeStack(uint32_t* out_words, uint32_t max_entries) {
-    return ReadThemeList(out_words, max_entries, 168u);
+    return refii::vfs::StatedThemes(false, out_words, max_entries);
 }
 
 /// The SCRIPT blend list — `EnvironmentTheme.BlendToEnvironmentTheme(name, weight, seconds)`
-/// (`sub_82549B80`: find-or-insert in the list at `mgr+148`, sentinel `*(mgr+152)`), the
-/// quest-stated looks: the Cursed Snowglobe's `PastMonochromeNoon`, combat failure, XP, the
-/// balverine poison, Westcliff's night. `sub_8218EAF8` folds it as one group after the day set
-/// and painted layers and BEFORE the stack: group weight `clamp(mgr+160)` (`sub_822C0E08`'s sum
-/// of the node weights), each theme at its own weight. The list is saved with the game
-/// (`sub_8254A090`, chunk "ScriptOverride"), so it is read here rather than hooked at the call.
+/// (`sub_82549B80`: find-or-insert in the list at `mgr+148`, sentinel `*(mgr+152)`), the quest-stated
+/// looks: the Cursed Snowglobe's `PastMonochromeNoon`, combat failure, XP, the balverine poison,
+/// Westcliff's night. The compose folds it as one group after the day set and painted layers and
+/// BEFORE the stack. The list is restored with a save (`sub_8254A090`, chunk "ScriptOverride") without
+/// BlendToTheme, so it is stated from the compose that reads it, not from the call.
 /// Same node layout and output as RefiiHostGetThemeStack.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetThemeBlends(uint32_t* out_words, uint32_t max_entries) {
-    return ReadThemeList(out_words, max_entries, 152u);
+    return refii::vfs::StatedThemes(true, out_words, max_entries);
 }
 
 /// The command-stream rings, read-only. `sub_8222ABE0` blocks when the reader traps the

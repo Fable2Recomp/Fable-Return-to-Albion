@@ -3,6 +3,7 @@
 
 #include "core/event_relay.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

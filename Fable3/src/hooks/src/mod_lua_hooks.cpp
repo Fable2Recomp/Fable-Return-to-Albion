@@ -57,6 +57,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/logging.h>
@@ -1229,7 +1230,7 @@ REFII_F3_NATIVE(NativeLockedTarget) {
 /// Refii.release_lock(p): the force byte released; the game drops its lock mode.
 REFII_F3_NATIVE(NativeReleaseLock) {
   const int32_t player = PlayerArgument(lua, 1, 1);
-  lua.PushBoolean(player != 0 && refii::fable3::modlua::ReleaseLock(lua.base, player));
+  lua.PushBoolean(player != 0 && refii::fable3::modlua::ReleaseLock(lua.ctx, lua.base, player));
   g_results = 1;
 }
 
@@ -1657,9 +1658,18 @@ struct ChargeLend {
 };
 std::array<ChargeLend, 2> g_lend{};
 
+/// Each spell manager's state as NoteSpellState last stated it; one never stated holds its init's 0.
+std::mutex g_spell_state_mutex;
+std::unordered_map<uint32_t, uint32_t> g_spell_state;
+
+uint32_t SpellState(uint32_t manager) {
+  std::lock_guard<std::mutex> lock(g_spell_state_mutex);
+  const auto it = g_spell_state.find(manager);
+  return it != g_spell_state.end() ? it->second : 0u;
+}
+
 constexpr uint32_t kSpellManagerComponent = 14u;
 constexpr uint32_t kSlotTable = 0x163u;
-constexpr uint32_t kManagerState = 0x80u;
 constexpr float kLendIdleSeconds = 1.0f;
 constexpr float kLendMaxSeconds = 30.0f;
 
@@ -1695,7 +1705,7 @@ void PumpChargeLend(const PPCContext& ctx, uint8_t* base) {
     if (lend.released) {
       lend.since_release += kStepSeconds;
     }
-    const uint32_t state = Word(base, lend.manager + kManagerState);
+    const uint32_t state = SpellState(lend.manager);
     const bool due = lend.age >= kLendMaxSeconds || (lend.ended && !lend.ended_released) ||
                      (lend.ended && lend.ended_released && (state == 6u || state == 0u)) ||
                      (lend.released && !lend.ended && lend.since_release >= kLendIdleSeconds);
@@ -3935,6 +3945,11 @@ void NoteLendChargeEnd(int32_t player, bool released) {
     lend.ended = true;
     lend.ended_released = released;
   }
+}
+
+void NoteSpellState(uint32_t manager, uint32_t state) {
+  std::lock_guard<std::mutex> lock(g_spell_state_mutex);
+  g_spell_state[manager] = state;
 }
 
 void NoteLendPick(const uint8_t* base, uint32_t manager, int32_t slot) {

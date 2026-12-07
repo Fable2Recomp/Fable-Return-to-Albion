@@ -291,23 +291,6 @@ void NoteFable2BinkSound(uint8_t* base, uint32_t player, uint32_t sound) {
   refii_bridge_movie_sound(player, sound, ids, count);
 }
 
-void NoteFable2BinkMovieOpen(uint32_t player, uint8_t* base_for_open) {
-  constexpr uint32_t kDoneOffset = 221u;
-  constexpr uint32_t kOwnerOffset = 223u;
-  constexpr uint32_t kOpenFlagsOffset = 224u;
-  constexpr uint32_t kSkipOffset = 232u;
-  uint32_t skip = 0u;
-  if (base_for_open != nullptr && player != 0u &&
-      base_for_open[player + kOwnerOffset] != 0u) {
-    const uint32_t open_flags =
-        refii::vfs::LoadGuestU32(base_for_open, player + kOpenFlagsOffset);
-    if ((open_flags & 0x200u) != 0u) {
-      skip = player + kSkipOffset;
-    }
-  }
-  refii_bridge_movie_open(player, player != 0u ? player + kDoneOffset : 0u, skip);
-}
-
 }  // namespace
 
 REX_EXTERN(rex_lhBinkPlayer_Open) {
@@ -343,7 +326,26 @@ REX_EXTERN(rex_lhBinkPlayer_Open) {
   // be: publishing the player CLEARS the stated rect, and `BinkMovieDestRect` answers "none
   // yet" until the `sub_82A41E30` hook above states one for this player.
   __imp__rex_lhBinkPlayer_Open(ctx, base);
-  NoteFable2BinkMovieOpen(bink_object, base);
+  refii_bridge_movie_open(bink_object);
+}
+
+PPC_EXTERN_FUNC(__imp__rex_lhBinkPlayer_Draw);
+
+// THE PER-FRAME DRAW, `Render_DrawBinkMovieFrame(B)` (TU1 0x82A41F10 / disc 0x82A3BC58, `mr r29,r3`
+// 0x82A41F2C / 0x82A3BC74), sets the player's DONE byte B+0xDD on its own last frame (`lwz r11,0xC(r3)`
+// FrameNum, `lwz r10,8(r3)` Frames, `cmplw`, `stb r22,0xDD(r29)` with r22 = 1: TU1 0x82A42CD8..0x82A42CF0,
+// disc 0x82A3CA20..0x82A3CA38). Every owner draws before it tests that byte in the same tick: the front-end
+// holder (`bl` 0x82389270, `lbz r10,0xE9(r11)` 0x82389298 = B+0xDD with B = M+0xC; disc 0x8236D108), the
+// cutscene player (`bl` 0x823C17AC, `lbz r10,0xDD(r11)` 0x823C18D0; disc 0x824F7DF4). When the host has
+// ended its copy of B, the draw ends B the same way, so the guest advances when the movie visibly ends.
+REX_EXTERN(rex_lhBinkPlayer_Draw) {
+  REX_FUNC_PROLOGUE();
+  constexpr uint32_t kDone = 0xDDu;
+  const uint32_t player = ctx.r3.u32;
+  __imp__rex_lhBinkPlayer_Draw(ctx, base);
+  if (refii_bridge_movie_host_finished(player) != 0) {
+    base[player + kDone] = 1u;
+  }
 }
 
 REX_EXTERN(rex_lhBinkMoviePlayer_Ctor) {

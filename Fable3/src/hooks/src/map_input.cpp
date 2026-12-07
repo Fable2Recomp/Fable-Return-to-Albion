@@ -267,6 +267,8 @@ void PumpWorldMap(PPCContext& ctx, uint8_t* base) {
   }
 }
 
+uint32_t EnteredWorldMap() { return g_map.load(); }
+
 void PumpWorldMapSticks(PPCContext& ctx, uint8_t* base) {
   const uint32_t map = g_map.load();
   if (map == 0u || g_owner.load() == 0u || base == nullptr) {

@@ -347,7 +347,7 @@ public static class Engine_LevelLighting
 		// Smooth display-rate sun rotation driven by SunClockInterpolator (zero 0.085 deg step jumps;
 		// exact 1e-12 epsilon skips redundant server updates while the clock is frozen).
 		if ((currentTransform.Basis.Z - aimed.Basis.Z).LengthSquared() > 1e-12f ||
-		    (currentTransform.Basis.Y - aimed.Basis.Y).LengthSquared() > 1e-12f)
+			(currentTransform.Basis.Y - aimed.Basis.Y).LengthSquared() > 1e-12f)
 		{
 			Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.Light);
 			if (inTree) light.GlobalTransform = aimed;

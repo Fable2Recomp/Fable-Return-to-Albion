@@ -263,7 +263,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhRenderer_LightMgr);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_Tag24Atmos);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_UpdateTag34Fades);
 PPC_EXTERN_FUNC(__imp__rex_ExpandBink);
-PPC_EXTERN_FUNC(__imp__rex_TtPhysics_Update);
 PPC_EXTERN_FUNC(__imp__rex_ParticleSubEmitter_Step);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderView_UpdatePrewarm);
 PPC_EXTERN_FUNC(__imp__rex_lhGameLoop_HighFrequencyUpdate);

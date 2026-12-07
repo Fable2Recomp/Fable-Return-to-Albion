@@ -14,11 +14,14 @@
 // 8 interaction mode, 9 orb status, 12 / 13 the d-pad of player one / two, 14 world icons — 14 is the
 // last, so its answer reaches nobody.
 //
-// THE OBJECTS (the same offsets on both builds; the HUD's constructor TU3 sub_824CBCA0 / disc
-// sub_825C0208 replaces each: `lwz r29,0x18(r30)` 0x824CBE18 / 0x825C0380, `lwz r3,0x1C(r30)`
-// 0x824CBE58 / 0x825C03C0, `lwz r26,0x30(r30)` 0x824CC024 / 0x825C0550, `lwz r26,0x34(r30)` 0x824CC0C4 /
-// 0x825C05F0): H = *(GUI+0x20); the world icon registry R = *(H+0x18); the emotion choice UI
-// E = *(H+0x1C); the d-pad widgets *(H+0x30) (channel 12) and *(H+0x34) (channel 13).
+// THE OBJECTS (the same offsets on both builds), each the HUD's own field as its constructor TU3
+// sub_824CBCA0 / disc sub_825C0208 (this = r30, `mr r30,r3` 0x824CBCD0 / 0x825C0238) stores it: the
+// world icon registry R `stw r28,0x18(r30)` 0x824CBE34 / 0x825C039C; the emotion choice UI E `stw
+// r29,0x1C(r30)` 0x824CBE78 / 0x825C03E0; the d-pad widgets `stw r25,0x30(r30)` 0x824CC0A0 / 0x825C05CC
+// (channel 12) and `stw r25,0x34(r30)` 0x824CC140 / 0x825C066C (channel 13). H is the object the GUI
+// holds at +0x20 (the factory TU3 sub_825ECD70 / disc sub_825BEF88, r25 = GUI+8: `stw r29,0x18(r25)`
+// 0x825ECF74 / 0x825BF18C). They are taken from the constructor's return and dropped at the HUD's
+// destructor (screen_stated_hooks.cpp rex_Hud_Ctor / rex_Hud_Dtor).
 
 #pragma once
 
@@ -40,14 +43,10 @@ constexpr uint32_t kHudEmotionChoices = 0x1Cu;
 constexpr uint32_t kHudDpadOne = 0x30u;
 constexpr uint32_t kHudDpadTwo = 0x34u;
 
-/// H = *(GUI+0x20), or 0 before the GUI has one.
-inline uint32_t HudOf(const uint8_t* base) {
-  const uint32_t gui = LoadGuestU32(base, refii::guest::Address(0x83596F84u));
-  const uint32_t hud = Plausible(gui) ? LoadGuestU32(base, gui + 0x20u) : 0u;
-  return Plausible(hud) ? hud : 0u;
-}
+/// The HUD object at `offset` (one of the four above, or the money / target widgets) as the HUD's
+/// constructor stored it; 0 before the first HUD and after its destructor (screen_stated_hooks.cpp).
+uint32_t StatedHudObject(uint32_t offset);
 
-/// The HUD's object at `offset`, or 0.
 /// The code of the action record a channel handler was handed (`*(action+0)`, the dispatcher's own
 /// argument), for its once-only log; ~0 when there is none.
 inline uint32_t HandedCode(const uint8_t* base, uint32_t action) {
@@ -64,10 +63,10 @@ inline void SayCutHolds(const char* tag, const char* surface, const char* lever,
               tag, static_cast<int32_t>(code), surface, lever);
 }
 
+/// The HUD's object at `offset` as its constructor stated it, or 0 while there is no HUD.
 inline uint32_t HudObject(const uint8_t* base, uint32_t offset) {
-  const uint32_t hud = HudOf(base);
-  const uint32_t object = hud != 0u ? LoadGuestU32(base, hud + offset) : 0u;
-  return Plausible(object) ? object : 0u;
+  (void)base;
+  return StatedHudObject(offset);
 }
 
 /// `handler(owner, action*, player)` with a zeroed 32-byte action record holding `action`, `x` at +4 and

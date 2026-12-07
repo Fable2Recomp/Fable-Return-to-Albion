@@ -354,9 +354,9 @@ void refii_bridge_mouse_look_flicked(void);
 // THE MOVIE THE GUEST STATES, for the host to play (core/movie_state.h; Godot's GameVideo). A
 // title's Bink hooks state each call as the guest makes it; the host bridge's movie exports read
 // it. Every title's player has the same contract: a request (the .bik's bytes, or its path), the
-// sound it is opened with, the rect it is drawn in, and two bytes of the player's own — the one
-// its decode sets when the movie ends, which the host writes when its own copy ends, and the one
-// a skip sets, which the host reads. The title names those bytes; nothing here knows a layout.
+// sound it is opened with, the rect it is drawn in, the guest's own stop or skip, and the end of
+// the host's copy, which the title's per-frame draw hook hands back to the guest by setting the
+// player's done byte as the draw's own last frame does. Nothing here knows a layout.
 // - the source the guest handed its Bink open: a .bik in guest memory (forward or word-swapped,
 //   as a loader that byte-swaps on the way in leaves it) or a path naming one;
 void refii_bridge_movie_requested(uint8_t* base, uint32_t data_guest);
@@ -365,16 +365,16 @@ void refii_bridge_movie_sound(uint32_t player, uint32_t sound, const uint32_t* t
                               uint32_t count);
 // - a track's linear volume, 0..1, as the guest restates it;
 void refii_bridge_movie_volume(uint32_t player, uint32_t track_id, float volume);
-// - `player` is open and live: its done byte (guest address), and its skip byte (0 when its
-//   class has none). Drops whatever rect was stated for the player's last movie;
-void refii_bridge_movie_open(uint32_t player, uint32_t done_byte, uint32_t skip_byte);
-// - the skip byte of the live `player`, stated by an owner that learns it after the open;
-void refii_bridge_movie_skip_byte(uint32_t player, uint32_t skip_byte);
+// - `player` is open and live. Drops whatever rect was stated for the player's last movie;
+void refii_bridge_movie_open(uint32_t player);
+// - the guest is drawing `player` this frame: nonzero, once, when the host has ended its copy of
+//   that player, and the title's hook then sets the player's done byte after the draw;
+int32_t refii_bridge_movie_host_finished(uint32_t player);
 // - the rect the guest draws `player` in, in its own 2D screen space;
 void refii_bridge_movie_rect(uint32_t player, int32_t left, int32_t top, int32_t right,
                              int32_t bottom);
-// - the guest's own stop ended the live `player` (its START skip, a partner's stop, its movie mode
-//   popped): the host's copy ends with it. Holds past the player's close, until the host has
+// - the guest's own stop or skip ended the live `player` (its START skip, a logo's skip byte set,
+//   a partner's stop, its movie mode popped): the host's copy ends with it. Holds past the player's close, until the host has
 //   ended its copy or the guest asks for the next movie;
 void refii_bridge_movie_stopped(uint32_t player);
 // - `player` is closing; the host stops reading through it before the guest frees it.
@@ -441,7 +441,7 @@ void refii_bridge_stated_screens_up(uint32_t up);
 void refii_bridge_stated_modal(uint32_t mode, uint32_t id);
 void refii_bridge_stated_tab(uint32_t tab);
 uint32_t refii_bridge_stated_pause(uint32_t* modal_mode, uint32_t* modal_id, uint32_t* tab);
-// ONE WORD A TITLE'S OWN CALL STATED, by key (0..31); 0 until stated. The keys are the shell's
+// ONE WORD A TITLE'S OWN CALL STATED, by key (0..63); 0 until stated. The keys are the shell's
 // (Godot/src/host/HostBridge.cs StatedValue): 1 the abilities screen's assignment mode (0|1),
 // 2 the vtable of the game-flow command on top of the stack, 3 that stack's depth; the loading
 // screen's 4 fixed art, 5 text-only variant, 6 quit fade.
@@ -466,6 +466,9 @@ uint32_t refii_bridge_stated_pause(uint32_t* modal_mode, uint32_t* modal_id, uin
 // Player two's half's GUI.SetShouldDrawPlayerIcons (both titles, Refii._partner_player_icons): 25 — 1 off, 2 on,
 // 0 before one was stated; stated by player two's camera and, in local co-op, by every statement that is no
 // camera's (a quest's). The hero marker's record update takes it while split (each title's coop_player_icons.cpp).
+// In game (Fable 2): 56 — 1 after the in-game state's Init returned, 0 after its Shutdown
+// (Fable2/src/vfs/src/hooks/in_game_state_stated.cpp). The current language (Fable 2): 57 — the
+// installed-language table's current index + 1, 0 for none (hooks/language_current_stated.cpp).
 void refii_bridge_stated_value(uint32_t key, uint32_t value);
 uint32_t refii_bridge_stated_value_now(uint32_t key);
 // The core camera chunk's statement of the co-op leash each camera tick (Refii._coop_tether_stated):

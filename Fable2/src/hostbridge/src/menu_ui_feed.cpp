@@ -7,43 +7,6 @@ using namespace refii::fable2::bridge;
 
 namespace {
 
-/// Whether a fast-travel region has any stop that is ACTIVE and states a destination — the test
-/// `sub_82518380` makes (`lbz r11, 0(r31)` at 0x8251841C, `lwz r11, 8(r31)` at 0x82518404) and the
-/// one that decides whether the region gets a row at all.
-/// Every failure is 0 — a screen that is not open has no object.
-static uint32_t ScreenObject(const uint8_t* base, uint32_t screen_id) {
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    if (!plausible(gui) || read32(gui) != refii::guest::Address(0x82001610u)) {
-        return 0u;
-    }
-
-    const uint32_t owner = read32(gui + 28u);
-    if (!plausible(owner)) {
-        return 0u;
-    }
-
-    const uint32_t end_node = read32(owner + 72u);
-    if (!plausible(end_node)) {
-        return 0u;
-    }
-
-    uint32_t node = read32(end_node + 4u);
-    for (uint32_t step = 0; step < 64u && plausible(node) && node != end_node; ++step) {
-        const uint32_t key = refii::guest::ScreenIdToTu1(read32(node + 12u));
-        if (key == screen_id) {
-            const uint32_t screen = read32(node + 16u);
-            return plausible(screen) ? screen : 0u;
-        }
-
-        node = read32(node + (screen_id < key ? 0u : 8u));
-    }
-
-    return 0u;
-}
-
 /// Vanilla Lua 5.1 type tags.
 constexpr uint32_t kLuaTNil = 0u;
 
@@ -67,20 +30,6 @@ LuaValue LuaRead(const uint8_t* base, uint32_t at) {
     out.tt = GuestWordAt(base, at + 4u);
     return out;
 }
-
-constexpr refii::guest::Addr kPubGameManager{0x834C20B8u};
-
-constexpr uint32_t kPubGameNameOffset = 8u;
-
-constexpr uint32_t kPubGameVariationOffset = 12u;
-
-constexpr uint32_t kPubGameStateOffset = 52u;
-
-constexpr uint32_t kPubGameProfileOffset = 124u;
-
-constexpr uint32_t kPubProfileGoldOffset = 0x108u;
-
-constexpr uint32_t kPubProfileDebtOffset = 0x130u;
 
 }  // namespace
 
@@ -319,155 +268,6 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetPauseState(uint32_t* out_screen_id, uint32
     return 1;
 }
 
-/// Selects a pause tab THE GUEST'S OWN WAY — the lever `sub_8229ABD8` polls every GUI tick:
-///
-///   8229ace8  lwz r31, 0x4C(r11)     ; tabObj = *(GUI+76)
-///   8229acf4  bl  sub_828C3748       ; fires when BYTE tabObj+13 set and FLOAT tabObj+20 <= now
-///   8229ad0c  lwz r3, 8(r31)         ; requested (+8)
-///   8229ad10  lwz r11, 4(r31)        ; current   (+4)
-///   8229ad1c  bl  sub_826B89E0       ; the GUEST pushes the screen itself
-///
-/// So: `+8 = tab, +13 = 1, +20 = 0.0f` and nothing else — no deferred call, no thread hop.
-/// Tabs: 1 root list, 2 map, 3 abilities, 4 items, 5 weapons, 6 clothing, 7 logbook,
-/// 8 options (`sub_826B89E0`'s switch).
-///
-/// Refused (returns 0) unless the pause ROOT is the active screen (id 0) with no modal
-/// pending — the same window in which the guest's own LB/RB nav runs. Availability
-/// (`sub_826B83D0`: unlock flags and childhood) is the CALLER's job: `sub_826B89E0` does not
-/// re-check it, so the host must not offer a tab the guest would ghost.
-REFII_HOST_ABI_EXPORT int RefiiHostPauseTabSelect(uint32_t tab) {
-    if (tab < 1u || tab > 8u) return 0;
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) return 0;
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) return 0;
-
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    if (!plausible(gui) || read32(gui) != refii::guest::Address(0x82001610u)) return 0;     // the IN-GAME object only
-
-    const uint32_t screen = read32(gui + 56u);
-    if (!plausible(screen) || read32(screen + 4u) != 0u) return 0;   // pause root only
-
-    const uint32_t mgr = read32(gui + 28u);
-    if (!plausible(mgr) || read32(mgr + 44u) != 0u) return 0;        // no modal pending
-
-    const uint32_t tab_object = read32(gui + 76u);
-    if (!plausible(tab_object)) return 0;
-
-    const uint32_t requested = __builtin_bswap32(tab);
-    StoreGuest(base, tab_object + 8u, &requested, sizeof(requested));
-    const uint32_t zero_float = 0u;                                  // 0.0f, endian-free
-    StoreGuest(base, tab_object + 20u, &zero_float, sizeof(zero_float));
-    const uint8_t armed = 1u;
-    StoreGuest(base, tab_object + 13u, &armed, sizeof(armed));       // the flag LAST
-
-    return 1;
-}
-
-/// The display box that is up — `GUI.Display*Question`, the numeric adjuster and their
-/// siblings — or 0 when none is.
-///
-/// The same walk `DispatchDisplayBoxAction` answers through: `guiOwner = *(GUI+28)`, the box
-/// owner at `guiOwner+52` (as `IsDisplayBoxActive` 0x82305F10 passes it to `sub_822A5C50`), then
-/// the router's own choice of showing box — see gui/gui_display_box.h. Open is the byte every
-/// handler gates on (`sub_823CF3B0` `lbz r11, 0xC(r3)`). The vtable names the class —
-/// 0x820AE688 the QueryBox, 0x820AE6A8 the NumericAdjuster.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDisplayBox(uint32_t* out_vtable) {
-    if (out_vtable != nullptr) *out_vtable = 0u;
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) return 0;
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) return 0;
-
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    if (!plausible(gui) || read32(gui) != refii::guest::Address(0x82001610u)) return 0;
-
-    const uint32_t gui_owner = read32(gui + 28u);
-    if (!plausible(gui_owner)) return 0;
-
-    const uint32_t owner = read32(gui_owner + 52u);
-    if (!plausible(owner)) return 0;
-
-    const uint32_t box = refii::vfs::ShowingDisplayBox(owner, read32);
-    if (!plausible(box) || GuestByteAt(base, box + 12u) == 0u) return 0;
-
-    if (out_vtable != nullptr) *out_vtable = read32(box);
-    return box;
-}
-
-/// The MenuBox's state, for the owned list: is one open, how many options, which is
-/// selected, whether it can be cancelled, and which options the guest marked enabled.
-///
-/// Not element state: the controller at `*(guiOwner+56)` is a plain struct (no vtable) holding
-/// the model — `+0` selected index, `+12` open flag, `+13` cancelled, `+14` cancelable,
-/// `+20/+24` the option vector (stride 8, `{item*, refcell*}`), each item's `+4` byte its
-/// ENABLED flag, which `sub_823DC720` re-checks on accept. Option LABELS are live element text.
-///
-/// Returns the option count (0 when no box is open), writes the enabled bits as a bitmask.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetMenuBox(uint32_t* out_selected, uint32_t* out_flags,
-                                                   uint32_t* out_enabled_mask) {
-    if (out_selected != nullptr) *out_selected = 0u;
-    if (out_flags != nullptr) *out_flags = 0u;
-    if (out_enabled_mask != nullptr) *out_enabled_mask = 0u;
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) return 0;
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) return 0;
-
-    const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const uint32_t gui = read32(refii::guest::Address(0x83496B08u));
-    if (!plausible(gui) || read32(gui) != refii::guest::Address(0x82001610u)) return 0;
-
-    const uint32_t owner = read32(gui + 28u);
-    if (!plausible(owner)) return 0;
-
-    const uint32_t control = read32(owner + 56u);
-    if (!plausible(control) || GuestByteAt(base, control + 12u) == 0u) return 0;  // no box open
-
-    const uint32_t begin = read32(control + 20u);
-    const uint32_t end = read32(control + 24u);
-    if (begin == 0u || !plausible(begin) || end < begin) return 0;
-
-    // The box caps at six; anything else is a torn read of a vector mid-grow.
-    const uint32_t count = (end - begin) / 8u;
-    if (count > 6u) return 0;
-
-    if (out_selected != nullptr) *out_selected = read32(control + 0u);
-    if (out_flags != nullptr) {
-        // bit 0 cancelable, bit 1 already-cancelled, bit 2 the Orb box's player card — the card
-        // object at +44, set by the Orb open `sub_823DB968` (0x823dba10) and cleared by the
-        // close `sub_823DC2B0` (0x823dc3ec).
-        *out_flags = (GuestByteAt(base, control + 14u) != 0u ? 1u : 0u) |
-                     (GuestByteAt(base, control + 13u) != 0u ? 2u : 0u) |
-                     (read32(control + 44u) != 0u ? 4u : 0u);
-    }
-
-    if (out_enabled_mask != nullptr) {
-        uint32_t mask = 0u;
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t item = read32(begin + (i * 8u));
-            if (plausible(item) && GuestByteAt(base, item + 4u) != 0u) {
-                mask |= 1u << i;
-            }
-        }
-
-        *out_enabled_mask = mask;
-    }
-
-    return count;
-}
-
 /// Which pause tabs the guest itself would offer, as its own predicate `sub_826B83D0` answered
 /// when the pump called it on the GUI tick. There is no availability mask in the image, and the
 /// tab push (`sub_826B89E0`) never re-checks the predicate.
@@ -608,6 +408,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetGoldenCockInteraction(void) {
 }
 
 
+/// The pub-game session as the manager's SetState stated it (Fable2/src/vfs/src/hooks/pubgame_pump.cpp):
+/// six words — state, profile (0 none), the profile's gold and debt (int64, high word first, through
+/// its getters) — and the game and variation StartPubGame stored. 0 while the guest is not up.
 REFII_HOST_ABI_EXPORT int RefiiHostGetPubGame(uint32_t* out,
                                               char* name,
                                               uint32_t name_capacity,
@@ -629,67 +432,11 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetPubGame(uint32_t* out,
         variation[0] = '\0';
     }
 
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
+    if (SafeKernelMemory() == nullptr) {
         return 0;
     }
 
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const auto read32 = [base](uint32_t address) -> uint32_t { return GuestWordAt(base, address); };
-
-    const auto plausible = [](uint32_t pointer) {
-        return pointer >= 0x10000u && pointer < 0xC0000000u;
-    };
-
-    const uint32_t state = read32(kPubGameManager + kPubGameStateOffset);
-    const uint32_t profile = read32(kPubGameManager + kPubGameProfileOffset);
-
-    out[0] = state;
-    out[1] = plausible(profile) ? profile : 0u;
-
-    if (out[1] != 0u) {
-        // BIG ENDIAN, so the HIGH word is at the lower address. Reading these the other way round
-        // turns 500 gold into 2,147,483,648 and the settlement would credit the difference.
-        out[2] = read32(profile + kPubProfileGoldOffset);
-        out[3] = read32(profile + kPubProfileGoldOffset + 4u);
-        out[4] = read32(profile + kPubProfileDebtOffset);
-        out[5] = read32(profile + kPubProfileDebtOffset + 4u);
-    }
-
-    const auto read_string = [&](uint32_t at, char* into, uint32_t capacity) {
-        if (into == nullptr || capacity == 0) {
-            return;
-        }
-
-        const uint32_t object = read32(at);
-        if (!plausible(object)) {
-            return;
-        }
-
-        const uint32_t text = read32(object);
-        if (!plausible(text)) {
-            return;
-        }
-
-        uint32_t i = 0;
-        for (; i + 1 < capacity; ++i) {
-            const char c = static_cast<char>(GuestByteAt(base, text + i));
-            if (c == '\0') {
-                break;
-            }
-
-            into[i] = c;
-        }
-
-        into[i] = '\0';
-    };
-
-    read_string(kPubGameManager + kPubGameNameOffset, name, name_capacity);
-    read_string(kPubGameManager + kPubGameVariationOffset, variation, variation_capacity);
+    refii::vfs::StatedPubGame(out, name, name_capacity, variation, variation_capacity);
     return 1;
 }
 
@@ -720,14 +467,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostTakePubGameEvents(void) {
     return refii::vfs::TakePubGameEvents();
 }
 
-/// What `sub_82EF18A0` hands the movie before `pubGame.Run`, read from the same places.
+/// What `sub_82EF18A0` hands the movie before `pubGame.Run`, as the manager's SetState stated it.
 ///
-/// Fills 14 words: rank (int64 +0x110, high word first), the three per-game point slots
-/// (int64 +0x118 + 8*i, `sub_82EE8770`), the tournament item bits (+0x35C, `sub_82EE88F0`), the
-/// pad (mgr+116), the sound and music volumes as float bits (mgr+128/+132, 0..1), and the gold
-/// and debt the session started from (mgr+96/+100). The name is the profile's UTF-16 string at
-/// +8 (`sub_82EE8538`, handed over as a GFx StringW), written out as UTF-8; the language is the
-/// two letters at mgr+104 after `sub_82467EF8`'s "sk" and missing-file fallbacks.
+/// Fills 14 words: rank (int64, high word first, `sub_82EE86A0`), the three per-game point slots
+/// (int64, `sub_82EE8770`), the tournament items 0..31 (`sub_82EE88F0` per bit), the pad (mgr+116),
+/// the sound and music volumes as float bits (mgr+128/+132, 0..1), and the gold and debt the session
+/// started from (mgr+96/+100). The name is the profile's UTF-16 string (`sub_82EE8538`) as UTF-8; the
+/// language is the two letters at mgr+104 after `sub_82467EF8`'s "sk" and missing-file fallbacks.
+/// 0 while no profile is stated.
 REFII_HOST_ABI_EXPORT int RefiiHostGetPubGameProfile(uint32_t* out,
                                                      char* name,
                                                      uint32_t name_capacity,
@@ -749,79 +496,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetPubGameProfile(uint32_t* out,
         language[0] = '\0';
     }
 
-    auto* memory = SafeKernelMemory();
-    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const auto read32 = [base](uint32_t address) -> uint32_t { return GuestWordAt(base, address); };
-    const uint32_t profile = read32(kPubGameManager + kPubGameProfileOffset);
-    if (profile < 0x10000u || profile >= 0xC0000000u) {
-        return 0;
-    }
-
-    out[0] = read32(profile + 0x110u);
-    out[1] = read32(profile + 0x114u);
-    for (uint32_t i = 0; i < 3; ++i) {
-        out[2 + (i * 2)] = read32(profile + 0x118u + (i * 8u));
-        out[3 + (i * 2)] = read32(profile + 0x11Cu + (i * 8u));
-    }
-
-    out[8] = read32(profile + 0x35Cu);
-    out[9] = read32(kPubGameManager + 116u);
-    out[10] = read32(kPubGameManager + 128u);
-    out[11] = read32(kPubGameManager + 132u);
-    out[12] = read32(kPubGameManager + 96u);
-    out[13] = read32(kPubGameManager + 100u);
-
-    if (name != nullptr && name_capacity > 1) {
-        uint32_t written = 0;
-        for (uint32_t i = 0; i < 64; ++i) {
-            const uint32_t unit = (static_cast<uint32_t>(GuestByteAt(base, profile + 8u + i * 2u)) << 8) |
-                                  GuestByteAt(base, profile + 9u + i * 2u);
-            if (unit == 0u) {
-                break;
-            }
-
-            char encoded[3];
-            uint32_t length = 0;
-            if (unit < 0x80u) {
-                encoded[length++] = static_cast<char>(unit);
-            } else if (unit < 0x800u) {
-                encoded[length++] = static_cast<char>(0xC0u | (unit >> 6));
-                encoded[length++] = static_cast<char>(0x80u | (unit & 0x3Fu));
-            } else {
-                encoded[length++] = static_cast<char>(0xE0u | (unit >> 12));
-                encoded[length++] = static_cast<char>(0x80u | ((unit >> 6) & 0x3Fu));
-                encoded[length++] = static_cast<char>(0x80u | (unit & 0x3Fu));
-            }
-
-            if (written + length + 1 > name_capacity) {
-                break;
-            }
-
-            for (uint32_t k = 0; k < length; ++k) {
-                name[written++] = encoded[k];
-            }
-        }
-
-        name[written] = '\0';
-    }
-
-    if (language != nullptr && language_capacity > 2) {
-        language[0] = static_cast<char>(GuestByteAt(base, kPubGameManager + 104u));
-        language[1] = static_cast<char>(GuestByteAt(base, kPubGameManager + 105u));
-        language[2] = '\0';
-    }
-
-    return 1;
+    return refii::vfs::StatedPubGameProfile(out, name, name_capacity, language, language_capacity) ? 1 : 0;
 }
-
-
-
-
-
-
 
 }  // extern "C"

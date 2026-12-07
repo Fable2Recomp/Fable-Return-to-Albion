@@ -16,6 +16,7 @@
 
 #include "core/appearance_snapshot.h"
 #include "core/appearance_sublist.h"
+#include "core/entity_component.h"
 #include "core/entity_walk_common.h"
 #include "core/guest_span.h"
 #include "core/payload_bridge.h"
@@ -54,37 +55,17 @@ using RenderableFields = GuestSpan<0x24u, 0xD4u>;
 
 inline bool Live(const EntityFields& fields) { return (fields.Byte(0x90u) & 0x40u) != 0u; }
 
+/// The one component lookup (core/entity_component.h), over this walk's snapshot of the entity.
 template <typename Memory>
 inline uint32_t EntityComponent(const Memory& memory, const EntityFields& fields, uint32_t entity,
                                 uint8_t id) {
   if (!Plausible(entity)) {
     return 0u;
   }
-  const uint32_t present = fields.Word(0x24u + ((id / 32u) * 4u));
-  if (((present >> (id % 32u)) & 1u) == 0u) {
-    return 0u;
-  }
-  const uint32_t pairs = fields.Word(0x48u);
-  const uint32_t pairs_end = fields.Word(0x4Cu);
-  if (!Plausible(pairs) || pairs_end < pairs || (pairs_end - pairs) > 8u * 512u) {
-    return 0u;
-  }
-  const uint32_t accelerator = fields.Word(0x8Cu);
-  if (Plausible(accelerator)) {
-    const uint32_t slot = memory.Byte(accelerator + id);
-    const uint32_t at = pairs + (8u * slot);
-    if (at + 8u <= pairs_end && memory.Word(at) == id) {
-      const uint32_t comp = memory.Word(at + 4u);
-      return Plausible(comp) ? comp : 0u;
-    }
-  }
-  for (uint32_t at = pairs; at + 8u <= pairs_end; at += 8u) {
-    if (memory.Word(at) == id) {
-      const uint32_t comp = memory.Word(at + 4u);
-      return Plausible(comp) ? comp : 0u;
-    }
-  }
-  return 0u;
+  return refii::fable2::ComponentOf(
+      id, [&](uint32_t offset) { return fields.Word(offset); },
+      [&](uint32_t address) { return memory.Word(address); },
+      [&](uint32_t address) { return memory.Byte(address); });
 }
 
 struct Ec2Layout {

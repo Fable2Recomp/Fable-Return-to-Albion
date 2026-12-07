@@ -77,6 +77,9 @@ add_library(refii_runtime SHARED
     ${REFII_RUNTIME_ROOT}/src/core/stated_lighting_world.cpp
     # Per-entity morph generations and P2A animation/visibility cone flags.
     ${REFII_RUNTIME_ROOT}/src/core/stated_morph_state.cpp
+    # The rig loop's view-gate answer and the pose publisher's newest block, per entity.
+    ${REFII_RUNTIME_ROOT}/src/core/stated_pose_gate.cpp
+    ${REFII_RUNTIME_ROOT}/src/core/stated_pose_publish.cpp
     # Unified P4 VFS-owned static world sparse lifecycle events and zone notifications.
     ${REFII_RUNTIME_ROOT}/src/core/stated_static_world.cpp
     # Unified P4.2 seqlocked active-dynamic entity delta stream & inline attachments.

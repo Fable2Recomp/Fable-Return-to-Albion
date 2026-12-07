@@ -195,77 +195,27 @@ uint32_t Fable2GetLanguages(uint32_t* out_current, char* names, uint32_t capacit
 extern "C" {
 
 
-/// The locale code of the language the guest runs in: `+0` of the CURRENT row of the
-/// installed-language table (base `dword_83319930`, stride 96, current `dword_83319938`).
+/// The locale code of the language the guest runs in: the code the XLip getter wrote into the CURRENT
+/// row of the installed-language table, the row the current index (stated-value key 57, index + 1)
+/// names. Both are stated by the guest's own calls (Fable2/src/vfs/src/hooks/language_current_stated.cpp).
 ///
-/// That code is what the guest switches by — `sub_82382C68` copies `96 * index + table` into
-/// the settings block it hands XLip (`strcpy_s` at 0x82382CC8, then `sub_82BF6F18`) — so it
-/// names the culture the guest's language roots (text, fonts, speechdoc) resolve under.
+/// That code is what the guest switches by — `sub_82382C68` copies `96 * index + table` into the
+/// settings block it hands XLip (`strcpy_s` at 0x82382CC8, then `sub_82BF6F18`) — so it names the
+/// culture the guest's language roots (text, fonts, speechdoc) resolve under.
 ///
-/// A switch frees and rebuilds the table on the tick thread (`sub_823826D8`: free at
-/// 0x8238276C, reallocation at 0x82382810, rows filled after), so the read is taken twice and
-/// kept only when both agree. Writes a NUL-terminated ASCII code and returns its length; 0
-/// when the table is not up or the code is not a plain culture name.
+/// Writes a NUL-terminated ASCII code and returns its length; 0 while no language is current or its
+/// code is not a plain culture name.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCurrentCulture(char* out, uint32_t capacity) {
     if (out == nullptr || capacity == 0) {
         return 0;
     }
     out[0] = '\0';
 
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
+    const uint32_t current = refii_bridge_stated_value_now(57u);
+    if (current == 0u) {
         return 0;
     }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const uint32_t kLanguageTable = refii::guest::Address(0x83319930u);
-    const uint32_t kLanguageCount = refii::guest::Address(0x83319934u);
-    const uint32_t kLanguageCurrent = refii::guest::Address(0x83319938u);
-    constexpr uint32_t kLanguageStride = 96u;
-    constexpr uint32_t kCodeCapacity = 16u;
-
-    auto read_code = [&](char (&code)[kCodeCapacity + 1]) -> uint32_t {
-        const uint32_t table = GuestWordAt(base, kLanguageTable);
-        const uint32_t count = GuestWordAt(base, kLanguageCount);
-        const uint32_t current = GuestWordAt(base, kLanguageCurrent);
-        if (table < 0x10000u || table >= 0xC0000000u || count == 0 || count > 64u ||
-            current >= count) {
-            return 0;
-        }
-
-        const uint32_t row = table + (current * kLanguageStride);
-        for (uint32_t i = 0; i < kCodeCapacity; ++i) {
-            const char c = static_cast<char>(GuestByteAt(base, row + i));
-            if (c == '\0') {
-                code[i] = '\0';
-                return i;
-            }
-
-            const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                               (c >= '0' && c <= '9') || c == '-';
-            if (!plain) {
-                return 0;
-            }
-            code[i] = c;
-        }
-        return 0;
-    };
-
-    char first[kCodeCapacity + 1] = {};
-    char second[kCodeCapacity + 1] = {};
-    const uint32_t length = read_code(first);
-    if (length == 0 || read_code(second) != length ||
-        std::memcmp(first, second, length) != 0 || length + 1u > capacity) {
-        return 0;
-    }
-
-    std::memcpy(out, first, length);
-    out[length] = '\0';
-    return length;
+    return refii::vfs::StatedCultureCode(current - 1u, out, capacity);
 }
 
 

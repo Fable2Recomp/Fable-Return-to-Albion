@@ -35,4 +35,18 @@ public class FrontEndLeversTests
 			.IsEqual("FrontEndDialog:1:36");
 		AssertThat(Fable2FrontEndLevers.TitleA(1, titleDialogRaised: true, dialogAccepting: false)).IsNull();
 	}
+
+	[TestCase]
+	public void AStartupLogoKeepsAFromTheTitle()
+	{
+		AssertThat(Fable2FrontEndLevers.TitleTakesA(guestMovieOpen: true, titleMode: 0u)).IsFalse();
+		AssertThat(Fable2FrontEndLevers.TitleTakesA(guestMovieOpen: true, titleMode: 9u)).IsFalse();
+	}
+
+	[TestCase]
+	public void TheTitleTakesAWithNoMovieAndInItsAttract()
+	{
+		AssertThat(Fable2FrontEndLevers.TitleTakesA(guestMovieOpen: false, titleMode: 0u)).IsTrue();
+		AssertThat(Fable2FrontEndLevers.TitleTakesA(guestMovieOpen: true, titleMode: 8u)).IsTrue();
+	}
 }

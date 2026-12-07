@@ -144,10 +144,12 @@ public static partial class HostBridge
 		CoopLocalPartner = 24,
 		PartnerPlayerIcons = 25,
 		JobWorker = 26,
+		InGame = 56,
+		CurrentCulture = 57,
 	}
 
-	private static readonly uint[] _statedCacheValues = new uint[32];
-	private static readonly long[] _statedCacheFrames = new long[32];
+	private static readonly uint[] _statedCacheValues = new uint[64];
+	private static readonly long[] _statedCacheFrames = new long[64];
 
 	/// <summary>The word the guest's own call last stated under <paramref name="key"/>; 0 until one is.</summary>
 	public static uint Stated(StatedValue key)

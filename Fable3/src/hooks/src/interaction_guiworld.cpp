@@ -137,8 +137,6 @@ const refii::guest::Addr kListCue{0x8359BE58u};
 constexpr uint32_t kModeIm = 20u;
 constexpr uint32_t kModeActive = 24u;
 constexpr uint32_t kImPresentation = 0u;
-constexpr uint32_t kImMode = 20u;
-constexpr uint32_t kImObject = 24u;
 constexpr uint32_t kModeGuiWorld = 3u;
 constexpr uint32_t kSelectionChangedSlot = 14u;
 constexpr uint32_t kGuiCurrentSlot = 6u;
@@ -279,16 +277,14 @@ bool Labelled(const uint8_t* base, uint32_t mode, uint32_t label) {
   return seam::Plausible(handle) && seam::Word(base, handle + 4u) != 0u;
 }
 
-/// The mode up, when it is the parsed GUI world: `*(IM+24)` is it and IM+20 is 3.
+/// The mode up, when it is the parsed GUI world: the stated interaction mode is 3 and the object the parser
+/// filled is not yet freed. The set stores IM+0x14 its mode (0x825EF41C) and frees the old object through
+/// its vf0 before storing the new at IM+0x18 (`lwz r3,0x18(r28)` .. `bctrl` .. `stw r31,0x18(r28)`
+/// 0x825EF4A0..0x825EF4C0 / disc 0x825C4610..0x825C4630); mode 5 keeps the object and changes only IM+0x14;
+/// the close frees it the same way (0x825F1004..0x825F1024 / disc 0x825C5FAC..0x825C5FC8).
 uint32_t ModeUp(const uint8_t* base) {
   const uint32_t mode = g_mode.load();
-  if (base == nullptr || !seam::Plausible(mode) || seam::Word(base, mode) != kVtable) {
-    return 0u;
-  }
-  const uint32_t im = seam::Word(base, mode + kModeIm);
-  return seam::Plausible(im) && seam::Word(base, im + kImObject) == mode && seam::Word(base, im + kImMode) == kModeGuiWorld
-             ? mode
-             : 0u;
+  return base != nullptr && StatedInteractionMode() == static_cast<int32_t>(kModeGuiWorld) ? mode : 0u;
 }
 
 void LetGo() {

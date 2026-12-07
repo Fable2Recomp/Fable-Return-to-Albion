@@ -266,11 +266,17 @@ REX_EXTERN(rex_GameModeStack_Run) {
   StateGuiModes(base, stack, StateStack(base, stack));
 }
 
-// (G, id, quiet): the screen id is the argument (0x825F9988).
+// (SM, id, quiet): the screen id is the argument (0x825F9988). Unless the id is 0 or 7 the set drops
+// the pause screen's message box on its own SM, as ModalReset does (`cmpwi r28,7` 0x825F9678 /
+// `cmpwi r28,0` 0x825F9680, then `stw r11(=1),0x24(r30)` 0x825F96A4 / `stw r10(=0),0x28(r30)`
+// 0x825F96A8, r30 = r3; disc 0x825CE5F0 / 0x825CE5F8 / 0x825CE61C / 0x825CE620).
 REX_EXTERN(rex_GuiManager_SetScreen) {
   const uint32_t id = ctx.r4.u32;
   const int32_t before = refii::fable3::modlua::MenuScreen(base);
   __imp__rex_GuiManager_SetScreen(ctx, base);
+  if (id != 0u && id != 7u) {
+    refii::fable3::ModalDropped();
+  }
   StateScreen(id);
   refii::fable3::modlua::NoteMenuScreen(base, before);
 }

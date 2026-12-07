@@ -6,9 +6,10 @@
 //
 // THE CONTRACT IS THE PLAYER'S, NOT A TITLE'S. Every Bink player the titles have is opened with a
 // source (the .bik's bytes, or a path), opened with or without sound, drawn in a rect the guest
-// states, and ends on a byte of its own that its decode sets; some classes also carry a skip byte.
-// The title's hooks name those bytes as guest addresses; this file reads and writes them and
-// nothing else in the player.
+// states, ended by the guest's own stop, and ends on a byte of its own that its per-frame draw sets.
+// This file holds what the hooks state; the only guest memory it reads is the source the open was
+// handed. The host's end of a movie reaches the guest through the title's draw hook
+// (refii_bridge_movie_host_finished), on the guest's thread, never as a write from here.
 
 #include <algorithm>
 #include <atomic>
@@ -40,13 +41,14 @@ std::atomic<uint32_t> g_requested_generation{0};
 std::mutex g_requested_name_mutex;
 std::string g_requested_name;
 
-/// The live player and its two bytes. The player is cleared once retired or closed: the guest
-/// frees it soon after either, so the addresses are good until then and not after.
+/// The live player. Cleared once retired or closed.
 std::mutex g_live_mutex;
 std::atomic<int32_t> g_movie_state{0};
 uint32_t g_live_player = 0;
-uint32_t g_live_done = 0;
-uint32_t g_live_skip = 0;
+
+/// The player whose movie the host has ended (Finish), until that player's next draw takes it
+/// (refii_bridge_movie_host_finished), it closes, or it is opened again. Under g_live_mutex.
+uint32_t g_host_finished = 0;
 
 /// The guest's own stop ended the live player (refii_bridge_movie_stopped). It outlives the player:
 /// a stopped player is closed within a few guest ticks (Fable 3 state 4 -> 5 -> the render step's
@@ -188,68 +190,32 @@ uint32_t Sound(uint32_t* out_sound, uint32_t* out_ids, float* out_volumes, uint3
   return count;
 }
 
-uint32_t State(const uint8_t* base) {
-  if (base == nullptr) {
-    return 0;
+uint32_t State() {
+  std::lock_guard<std::mutex> lock(g_live_mutex);
+  if (g_live_player != 0 ? g_live_stopped : g_stopped_closed) {
+    return 2u;
   }
+  return g_live_player != 0 ? 1u : 0u;
+}
 
+uint32_t Finish() {
   uint32_t player = 0;
-  uint32_t done = 0;
-  uint32_t skip = 0;
-  bool stopped = false;
   {
     std::lock_guard<std::mutex> lock(g_live_mutex);
     player = g_live_player;
-    done = g_live_done;
-    skip = g_live_skip;
-    stopped = player != 0 ? g_live_stopped : g_stopped_closed;
-  }
-  if (stopped) {
-    return 2u;
+    g_host_finished = player;
+    g_live_player = 0;
+    g_movie_state.store(0, std::memory_order_release);
+    g_live_stopped = false;
+    g_stopped_closed = false;
   }
   if (player == 0) {
     return 0;
   }
 
-  const uint8_t skipped = skip != 0 ? base[skip] : 0u;
-  static std::atomic<uint32_t> polls{0};
-  const uint32_t poll = polls.fetch_add(1, std::memory_order_relaxed);
-  if (poll < 40u || (poll % 512u) == 0u) {
-    REXLOG_INFO("Refii movie poll #{} player=0x{:08X} done(0x{:08X})={} skip(0x{:08X})={}",
-                poll, player, done, done != 0 ? base[done] : 0u, skip, skipped);
-  }
-
-  // A class with no skip byte cannot be skipped from here: still wanted.
-  return skipped != 0 ? 2u : 1u;
-}
-
-uint32_t Finish(uint8_t* base) {
-  if (base == nullptr) {
-    return 0;
-  }
-
-  uint32_t player = 0;
-  uint32_t done = 0;
-  {
-    std::lock_guard<std::mutex> lock(g_live_mutex);
-    player = g_live_player;
-    done = g_live_done;
-    g_live_player = 0;
-    g_live_done = 0;
-    g_live_skip = 0;
-    g_movie_state.store(0, std::memory_order_release);
-    g_live_stopped = false;
-    g_stopped_closed = false;
-  }
-  if (player == 0 || done == 0) {
-    return 0;
-  }
-
-  base[done] = 1u;
-
   static std::atomic<uint32_t> retired{0};
   if (retired.fetch_add(1) < 64u) {
-    REXLOG_INFO("Refii movie retired by host: player=0x{:08X} (done at 0x{:08X})", player, done);
+    REXLOG_INFO("Refii movie retired by host: player=0x{:08X} (ends at its next draw)", player);
   }
   return player;
 }
@@ -395,7 +361,7 @@ extern "C" void refii_bridge_movie_volume(uint32_t player, uint32_t track_id, fl
   }
 }
 
-extern "C" void refii_bridge_movie_open(uint32_t player, uint32_t done_byte, uint32_t skip_byte) {
+extern "C" void refii_bridge_movie_open(uint32_t player) {
   if (player == 0) {
     return;
   }
@@ -408,8 +374,9 @@ extern "C" void refii_bridge_movie_open(uint32_t player, uint32_t done_byte, uin
   {
     std::lock_guard<std::mutex> lock(g_live_mutex);
     g_live_player = player;
-    g_live_done = done_byte;
-    g_live_skip = skip_byte;
+    if (g_host_finished == player) {
+      g_host_finished = 0;
+    }
     g_movie_state.store(1, std::memory_order_release);
     g_live_stopped = false;
     g_stopped_closed = false;
@@ -417,16 +384,17 @@ extern "C" void refii_bridge_movie_open(uint32_t player, uint32_t done_byte, uin
 
   static std::atomic<uint32_t> seen{0};
   if (seen.fetch_add(1) < 64u) {
-    REXLOG_INFO("Refii movie open: player=0x{:08X} done=0x{:08X} skip=0x{:08X}", player,
-                done_byte, skip_byte);
+    REXLOG_INFO("Refii movie open: player=0x{:08X}", player);
   }
 }
 
-extern "C" void refii_bridge_movie_skip_byte(uint32_t player, uint32_t skip_byte) {
+extern "C" int32_t refii_bridge_movie_host_finished(uint32_t player) {
   std::lock_guard<std::mutex> lock(g_live_mutex);
-  if (g_live_player == player && player != 0) {
-    g_live_skip = skip_byte;
+  if (player == 0 || g_host_finished != player) {
+    return 0;
   }
+  g_host_finished = 0;
+  return 1;
 }
 
 extern "C" void refii_bridge_movie_rect(uint32_t player, int32_t left, int32_t top, int32_t right,
@@ -485,11 +453,12 @@ extern "C" void refii_bridge_movie_closed(uint32_t player) {
 
   {
     std::lock_guard<std::mutex> lock(g_live_mutex);
+    if (g_host_finished == player) {
+      g_host_finished = 0;
+    }
     if (g_live_player == player) {
       g_stopped_closed = g_live_stopped;
       g_live_player = 0;
-      g_live_done = 0;
-      g_live_skip = 0;
       g_movie_state.store(0, std::memory_order_release);
       g_live_stopped = false;
     }

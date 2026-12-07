@@ -677,8 +677,13 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         /// </summary>
         public Dictionary<string, (float Cut, float Written)>? SeatMoved { get; set; }
 
-        public (string Element, Engine_UiSeats.Seat Owner, float Centre, Node3D? Node, bool PaintedHidden)[]? SeatedNodes { get; set; }
+        /// <summary>
+        /// The piece's seated elements resolved to their nodes (<see cref="KeepElementsToSeat"/>), and whether each was
+        /// last painted away; a re-mesh under the piece clears the mark (<see cref="KeepReMeshedToSeat"/>).
+        /// </summary>
+        public (string Element, Engine_UiSeats.Seat Owner, Node3D? Node, bool PaintedHidden)[]? SeatedNodes { get; set; }
 
+        /// <summary>The `seat_rect` last painted on a once-for-the-window piece; a re-mesh under it keeps to it.</summary>
         public Vector4? LastOnceSeatRect { get; set; }
     }
 
@@ -2899,13 +2904,24 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// A label this view re-meshed after it was seated keeps to the seat. The theme carries `seat_rect` from the
     /// material it replaces, but a label emptied to no glyphs has no material (DriveText, `Engine_UiTheme.SetMeshText`
     /// with an empty string), so its next string starts unbounded; and <see cref="KeepToSeat"/> repaints only on a
-    /// new rect or a rebuild. Painted again here, with the label's inline icons. Inert while unseated.
+    /// new rect or a rebuild. Painted again here, with the label's inline icons: the rect its piece last took when the
+    /// piece is drawn once for the window, else the half's. The re-mesh may stand inside an element another player
+    /// owns, so the piece's seated elements are painted away again on its next pass. Inert while unseated.
     /// </summary>
-    private void KeepReMeshedToSeat(MeshInstance3D label)
+    private void KeepReMeshedToSeat(Built built, MeshInstance3D label)
     {
-        if (_seatRect is { } seat)
+        if (_seatRect is not { } seat)
         {
-            PaintSeatRect(label, seat);
+            return;
+        }
+
+        PaintSeatRect(label, built.LastOnceSeatRect ?? seat);
+        if (built.SeatedNodes is { } seatedNodes)
+        {
+            for (int i = 0; i < seatedNodes.Length; i++)
+            {
+                seatedNodes[i].PaintedHidden = false;
+            }
         }
     }
 
@@ -2933,20 +2949,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             IReadOnlyList<(string Element, Engine_UiSeats.Seat Owner)> entries = Engine_HudLayout.SeatedElements(built.Rules);
             if (entries.Count == 0)
             {
-                built.SeatedNodes = System.Array.Empty<(string, Engine_UiSeats.Seat, float, Node3D?, bool)>();
+                built.SeatedNodes = System.Array.Empty<(string, Engine_UiSeats.Seat, Node3D?, bool)>();
             }
             else
             {
-                var resolved = new (string Element, Engine_UiSeats.Seat Owner, float Centre, Node3D? Node, bool PaintedHidden)[entries.Count];
+                var resolved = new (string Element, Engine_UiSeats.Seat Owner, Node3D? Node, bool PaintedHidden)[entries.Count];
                 for (int i = 0; i < entries.Count; i++)
                 {
                     (string elem, Engine_UiSeats.Seat own) = entries[i];
-                    resolved[i] = (
-                        elem,
-                        own,
-                        Engine_HudLayout.SeatedElementCentre(built.Rules, elem),
-                        built.Node.FindChild(elem, true, false) as Node3D,
-                        false);
+                    resolved[i] = (elem, own, built.Node.FindChild(elem, true, false) as Node3D, false);
                 }
                 built.SeatedNodes = resolved;
             }
@@ -2984,10 +2995,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 entry.PaintedHidden = false;
             }
 
-            // The element this half draws stands on the half's centre line (Engine_HudLayout.SeatedElementCentre);
-            // back on the whole window, where the cut has it. A place the binding restated since our write is the
+            // The element this half draws stands on the half's centre line (Engine_HudLayout.SeatedElementCentre,
+            // asked each pass: a title may answer from a slide the guest states later, as Fable 3's relationship bars
+            // do); back on the whole window, where the cut has it. A place the binding restated since our write is the
             // new cut place.
-            float centre = entry.Centre;
+            float centre = Engine_HudLayout.SeatedElementCentre(built.Rules, entry.Element);
             if (centre == 0f && built.SeatMoved is null)
             {
                 continue;
@@ -3994,8 +4006,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             // No second gate on a channel that is not read. The GUI registries are MeterName 1,
             // SlideFaderName 2, SlideFader2Name 3, PulserName 4, TextName 6, SlideToggleName 9,
-            // and `walk_gui_registry` runs for 1 and 6 only, so toggle/fader/pulser names are
-            // unreadable here. The guest applies those as slides on the element (`sub_822A9C60`
+            // and the host walks none of them, so toggle/fader/pulser names are not known
+            // here. The guest applies those as slides on the element (`sub_822A9C60`
             // resolves the name to its bound elements, `sub_828421F8`/`sub_823FE848` push the
             // slide), whose commands carry the active and opacity the state gate above reads.
 
@@ -4064,7 +4076,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     if (GodotObject.IsInstanceValid(label))
                     {
                         Theme.SetMeshText(label, live);
-                        KeepReMeshedToSeat(label);
+                        KeepReMeshedToSeat(built, label);
                         _walkMutated = true;
                     }
                 }
@@ -4853,7 +4865,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             boxWidth: record?.BoxWidth ?? 0f, boxHeight: record?.BoxHeight ?? 0f,
             wrapMode: record?.WrapMode ?? 0);
 
-        KeepReMeshedToSeat(label);
+        KeepReMeshedToSeat(built, label);
         _walkMutated = true;
     }
 
@@ -5167,7 +5179,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             horizontalAlign: record?.HorzAlign ?? 0, verticalAlign: record?.VertAlign ?? 1,
             boxWidth: wrap, boxHeight: 0f, wrapMode: 1);
         _walkMutated = true;
-        KeepReMeshedToSeat(label);
+        KeepReMeshedToSeat(built, label);
     }
 
     /// <summary>Whether a piece riding the subtitle is still easing to its place: the walk runs on until it settles.</summary>

@@ -1045,24 +1045,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetMovieSound(uint32_t* out_sound, uint3
 /// guest has skipped it. The host stops on 2 rather than playing to its own end, or it keeps a
 /// movie over whatever the guest has moved on to.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostMovieState(void) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    return refii::movie::State(memory->virtual_membase());
+    return refii::movie::State();
 }
 
-/// Tells the guest the movie the host was showing has finished: the player's own done byte,
-/// written as its decode would write it, so the guest advances when the movie visibly ends
-/// rather than when its own invisible decode does. Returns the player retired, or 0.
+/// Tells the guest the movie the host was showing has finished: the player's next draw sets its
+/// own done byte, as its decode does at the last frame, so the guest advances when the movie
+/// visibly ends rather than when its own invisible decode does. Returns the player retired, or 0.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostFinishMovie(void) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    return refii::movie::Finish(memory->virtual_membase());
+    return refii::movie::Finish();
 }
 
 /// Where the guest wants the live movie drawn — the rect it states for itself, in its own 2D

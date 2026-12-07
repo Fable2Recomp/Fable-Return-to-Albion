@@ -21,6 +21,8 @@
 # The app object's idle wait (vtable 0x82002548 slot 3), the one unlocked point of the 3D Engine
 # loop; Fable3/src/hooks/src/present_pacing.cpp paces the present there.
 0x82D64560 = { name = "rex_App_IdleWaitForFlags" }
+# The video setup: its one write of the present interval and refresh (present_pacing.cpp).
+0x82D7C7E0 = { name = "rex_Video_SetPresentTiming" }
 # The app object's input tick (vtable 0x82002548 slot 5, a thunk to the input system at app+0x24),
 # called once per HF step by the game loop at 0x821CBE80; Fable3/src/hooks/src/game_tick_pump.cpp
 # drains the host's posted work there and times the step.
@@ -88,6 +90,9 @@
 0x82C71E78 = { name = "rex_BinkPlayer_SetDestRect" }
 0x82C71CF8 = { name = "rex_BinkPlayer_Close" }
 0x8230FDB0 = { name = "rex_StartupMoviePlayer_Ctor" }
+# The Bink object's per-frame decode (B): sets B+245 on the last frame; movie_player.cpp ends a
+# movie the host has finished there.
+0x82C71F58 = { name = "rex_BinkPlayer_Draw" }
 # The script movie manager's stop (M): state 3 -> 4 from START, the movie mode's exit and its other callers;
 # movie_player.cpp states it so the host's copy of the movie ends with the guest's.
 0x823628E8 = { name = "rex_MovieManager_Stop" }
@@ -138,6 +143,11 @@
 # add (MB, &tag), enable (MB, index, enabled), highlight (MB, row) and select (MB), and the GUI
 # action mapping its input runs (ev*, pad).
 0x82623BF0 = { name = "rex_BoxQueue_Push" }
+# The message system's PostEvent (MS, event, ...): each record's event and serial
+# (Fable3/src/hooks/src/message_post_hooks.cpp).
+0x821CFA18 = { name = "rex_MessageSystem_PostEvent" }
+# Lua_Player_GetPlayerID (component 37): the player's pad, called by the box answers (session_boxes.cpp).
+0x82295B80 = { name = "rex_Player_GetPlayerId" }
 0x82285AE8 = { name = "rex_BoxQueue_Update" }
 0x826241C0 = { name = "rex_BoxVector_Erase" }
 0x82878F88 = { name = "rex_MessageBox_HandleInput" }
@@ -199,6 +209,9 @@
 # page 2 (Fable3/src/hooks/src/options_hooks.cpp, the row lever).
 0x825F68A0 = { name = "rex_OptionsBox_SetListRow" }
 0x825F69B8 = { name = "rex_OptionsBox_SetSaveRow" }
+# TU3 alone: the Options screen's slot 8 (screen), Load blocked "not now" on page 2; the disc's
+# vtable has no slot 8.
+0x825F4DD0 = { name = "rex_OptionsBox_SaveBusy" }
 # The Options screen's row writer (screen), which its update runs after a move.
 0x825F4DE8 = { name = "rex_OptionsBox_Redraw" }
 # The Options screen's per-frame update (screen; vtable slot 5).
@@ -280,6 +293,12 @@
 0x828AE960 = { name = "rex_lhRangedAim_MoveCursor" }
 0x821B1390 = { name = "rex_Entity_RangedAimStats" }
 0x821B9D80 = { name = "rex_Player_HasPlayerMode" }
+# The mode's player (camera mode) and the player's CameraLookInverted (component 37), asked by the same
+# file as the receiver asks them; the aim reset and the aim update (aim), whose +0xCD it states after each.
+0x827A0D48 = { name = "rex_CameraMode_Player" }
+0x82ACA2E0 = { name = "rex_Player_IsCameraLookInverted" }
+0x828AC718 = { name = "rex_lhRangedAim_Reset" }
+0x828AC9D8 = { name = "rex_lhRangedAim_Update" }
 # The per-game-tick Lua GC driver (L holder, force); Fable3/src/hooks/src/lua_gc_slice.cpp runs
 # its time-boxed loop against the real clock.
 0x8226C488 = { name = "rex_lhLua_GcSliceStep" }
@@ -373,6 +392,8 @@
 0x821C5C80 = { name = "rex_CActionManager_ResolveHandle" }
 0x82931B08 = { name = "rex_CPlayerActionReceiver_ProcessAction" }
 0x829F7ED8 = { name = "rex_CECTargetingPlayer_SetTarget" }
+# The targeting component's force-lock setter, `stb r4,0x14(r3)` (mod_combat_hooks.cpp calls it).
+0x82A8FC60 = { name = "rex_CECTargeting_SetForceLock", size = 0x8 }
 0x829F7D78 = { name = "rex_CECTargetingPlayer_ClearTarget" }
 # The spell and control seams (mod_combat_hooks.cpp): the quick charge's CanStart (ability, entity,
 # request), the spell manager's ChargeLevelFromTime (mgr, f1 time, int* count, int* first), LaunchSlot (mgr,
@@ -507,6 +528,9 @@
 0x825B5178 = { name = "rex_CECTalk_PlayLine" }
 0x82296358 = { name = "rex_lhPaintMap_DaySetAt" }
 0x82636270 = { name = "rex_CECSpellManager_SetSpellSlot" }
+# The spell manager state +0x80's two writers (mod_combat_hooks.cpp).
+0x82633010 = { name = "rex_CECSpellManager_SetState" }
+0x826305A8 = { name = "rex_CECSpellManager_Init" }
 0x8234CD40 = { name = "rex_Game_BuildStart" }
 # Sweeps of existing events (mod_events_hooks.cpp): the achievement unlock's network-replay entry (stats, hash),
 # the gnome capture and the collectable pickup (component of the collectable, hero) — they set a hero's one-time
@@ -615,6 +639,10 @@
 0x82299940 = { name = "rex_LHString_FromWide" }
 0x8228DA30 = { name = "rex_LHString_Copy" }
 0x8225D198 = { name = "rex_LHString_Dtor" }
+# Which game is presented (Fable3/src/hooks/src/presented_game_hooks.cpp): the make-current
+# (game) and the game's deleting destructor (game, flags).
+0x8234BFC0 = { name = "rex_Game_MakeCurrent" }
+0x8234F200 = { name = "rex_Game_Destroy" }
 # The world (Fable3/src/hooks/src/world_hooks.cpp): the level manager's post-load pass (mgr, run
 # by the loader sub_82348AD0 on its success at 0x82350674) and its unload (mgr, flag); the
 # particle command wrappers — create (int* handle, name hash), start (handle), scene (handle,
@@ -655,13 +683,25 @@
 0x827CF990 = { name = "rex_CECGraphicAppearanceLight_SyncToRender" }
 0x82CC31B0 = { name = "rex_Weather_AddSnowPush" }
 # Modern PPC suppression (P5.0): draw passes, cloth dispatch, idle pose publish, particle sim, Bink software decode.
+# The draw (render_frame_hooks.cpp) and the passes (render_pass_hooks.cpp); the shadow cache is hooked on its
+# own function so its pre-warm and command-stream callers are cut too.
 0x8226F480 = { name = "rex_DrawScene", size = 0x158 }
 0x821E8820 = { name = "rex_Scene_UpdateTag34Fades", size = 0x134 }
 0x82272C18 = { name = "rex_Scene_CollectLightsAndVis", size = 0x2D8 }
 0x82190690 = { name = "rex_Scene_PrepareWorldPasses", size = 0x68 }
 0x82250408 = { name = "rex_Scene_EvalAtmosphere", size = 0x528 }
+0x82260A60 = { name = "rex_Scene_ShadowAtlas16", size = 0x94 }
+# The null frame's upkeep (render_frame_hooks.cpp): the view pre-warm (view, f1 now), forwarded and stated;
+# the draw post pass's own sequence, called in its order: unbind streams, poll the streamed-texture
+# completions, release the deferred vertex/index buffers, trim the resource heap (no arguments).
+0x82C8D540 = { name = "rex_lhRenderView_UpdatePrewarm", size = 0x360 }
+0x82D74418 = { name = "rex_lhRenderer_UnbindStreams", size = 0xAC }
+0x82C90A70 = { name = "rex_lhStreamedTexture_PollPendingCompletions", size = 0x9C }
+0x82C90C40 = { name = "rex_lhRenderer_ReleasePending", size = 0x120 }
+0x82C90518 = { name = "rex_lhRenderer_TrimHeap", size = 0x98 }
 0x821C68D8 = { name = "rex_lhClothSim_FrameDispatch", size = 0x3FC }
 0x821EF7E0 = { name = "rex_lhSkeleton_PublishPose", size = 0xF8 }
+0x822291C0 = { name = "rex_lhSkinning_BuildGpuPalette", size = 0x6C0 }
 0x831BAF90 = { name = "rex_ParticleEmitter_WriteStream", size = 0x70 }
 0x831BAA20 = { name = "rex_ParticleEmitter_Submit", size = 0x2AC }
 0x831B4200 = { name = "rex_CParticleEmitterInstance_vf9", size = 0xB0 }
@@ -886,6 +926,10 @@
 # multiplier (J, level, prefix); the quest summary row (box, row, quest, selected, isLast), the
 # stats page (box, page), the king's schedule ctor (box, table) and the promise ctor (box, entity,
 # tag, accepted).
+# The HUD's constructor (H), destructor (H) and HUD.bgf load (H): its objects as the ctor stores them,
+# dropped at the dtor, the target names as the load replaces them (screen_stated_hooks.cpp, hud_levers.h).
+0x824CBCA0 = { name = "rex_Hud_Ctor" }
+0x824CCB80 = { name = "rex_Hud_Dtor" }
 0x824CD7E8 = { name = "rex_Hud_Hide" }
 0x824CD860 = { name = "rex_Hud_Show" }
 0x823A5558 = { name = "rex_CutsceneRules_Apply" }
@@ -1328,7 +1372,7 @@
 0x825DCDD8 = { size = 0x10 }
 0x825DCDE8 = { size = 0x10 }
 0x827A0098 = { size = 0x10 }
-0x824CD3F8 = { size = 0x218 }
+0x824CD3F8 = { name = "rex_Hud_Load", size = 0x218 }
 0x824CD610 = { size = 0x40 }
 0x8260BCC0 = { size = 0xF8 }
 0x8260BDB8 = { size = 0x10 }
@@ -2734,3 +2778,64 @@ registers = ["r30", "r28", "r1"]
 name = "RefiiF3EmotionIconPlaced"
 address = 0x829C2B80
 registers = ["r31", "r27", "r28"]
+
+# The Startup's input sets the startup player's skip byte (`stb r10,0x110(r11)`, r11 = P);
+# Fable3/src/hooks/src/movie_player.cpp states it as the guest's stop.
+[[midasm_hook]]
+name = "RefiiF3StartupMovieSkipped"
+address = 0x82319B00
+registers = ["r11"]
+
+# The screen manager's build stores its box manager, `stw r26,0x30(r29)` (display_box_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3BoxManagerBuilt"
+address = 0x825F90E4
+registers = ["r29", "r26"]
+
+# The TopBox post's store of the record it pushes, `stw r3,var_C0(r1)` (topbox_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3TopBoxRecord"
+address = 0x824D0F74
+registers = ["r3"]
+
+# The demo mode's two stores, `stw r11,dword_83596F48` in the boot's parse and the sign-in
+# (Fable3/src/hooks/src/options_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3DemoModeSet"
+address = 0x823763EC
+registers = ["r11"]
+
+[[midasm_hook]]
+name = "RefiiF3DemoModeSet"
+address = 0x825E1FE4
+registers = ["r11"]
+
+# The loading screen's two sheet handles, each stored once by its static initialiser
+# (Fable3/src/hooks/src/loading_screen_scene.cpp).
+[[midasm_hook]]
+name = "RefiiF3LoadingAnimationSheet"
+address = 0x831D3D10
+registers = ["r11"]
+
+[[midasm_hook]]
+name = "RefiiF3LoadingCogSheet"
+address = 0x831D3D68
+registers = ["r11"]
+
+# The HUD text writer's per-element dirty store `stb r28,0xC(r30)` (Fable3/src/hooks/src/hud_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3HudTextElement"
+address = 0x82768200
+
+
+# THE AIM RETICULES' RECORD STORES (Fable3/src/hooks/src/reticle_hooks.cpp): the ranged aim's `stb r30,0(r31)`
+# (r31 the record, r27 its player-one test) and the spell target's (r31 the record).
+[[midasm_hook]]
+name = "RefiiF3RangedAimRecord"
+address = 0x828AFE40
+registers = ["r31", "r27"]
+
+[[midasm_hook]]
+name = "RefiiF3SpellTargetRecord"
+address = 0x8272752C
+registers = ["r31"]

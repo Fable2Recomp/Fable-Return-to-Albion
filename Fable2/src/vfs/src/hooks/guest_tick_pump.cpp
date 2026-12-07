@@ -56,7 +56,9 @@
 
 #include <rex/kernel/xboxkrnl/threading.h>
 
+#include "core/entity_component.h"
 #include "core/guest_state.h"
+#include "core/players_state.h"
 #include "core/mod_values.h"
 #include "core/refii_mod_events.h"
 #include "core/refii_mod.h"
@@ -311,6 +313,7 @@ PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_SetDyeColour);
 PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_RemoveItem);
 PPC_EXTERN_FUNC(rex_CECInventory_AddItemByDefHash);
 PPC_EXTERN_FUNC(rex_CECInventory_AddOneOfRecord);
+PPC_EXTERN_FUNC(rex_CECInventory_CountOfRecord);
 PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_WearItemByDefHash);
 PPC_EXTERN_FUNC(rex_lhTrackedObject_RemoveHandleRef);
 PPC_EXTERN_FUNC(rex_CECInventory_AddInitialItems);
@@ -357,23 +360,6 @@ PPC_EXTERN_FUNC(rex_lhGuiPresentationSet_GetCurrent);
 
 namespace refii::vfs {
 
-static bool ReadEnvFlag(const char* name, bool default_value) {
-#if defined(_WIN32)
-  char buf[32];
-  const DWORD len = ::GetEnvironmentVariableA(name, buf, static_cast<DWORD>(sizeof(buf)));
-  if (len == 0 || len >= sizeof(buf)) {
-    return default_value;
-  }
-  return default_value ? (buf[0] != '0') : (buf[0] == '1');
-#else
-  const char* value = std::getenv(name);
-  if (value == nullptr) {
-    return default_value;
-  }
-  return default_value ? (value[0] != '0') : (value[0] == '1');
-#endif
-}
-
 // Defined with the co-op helpers further down; the dispatchers above them need these.
 // (A declaration OUTSIDE this namespace named a different, undefined function — and the
 // generated library refused to load on `_Z12IsCoopJoinerPh`.)
@@ -382,7 +368,6 @@ bool CoopSessionLive(uint8_t* base);
 uint32_t CoopNetworkManager(uint8_t* base);
 void CoopRepairNetworkSlot(uint8_t* base);
 void CoopApplyHero(PPCContext& ctx, uint8_t* base, int player, uint32_t entity);
-void HeapCheckAfter(uint8_t* base, const char* step);
 bool EquipRecord(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t id, std::string& report);
 void CoopAttachHeld(PPCContext& ctx, uint8_t* base, int player, uint32_t entity);
 void CoopKeepHostWeapons(PPCContext& ctx, uint8_t* base, uint32_t entity);
@@ -982,6 +967,9 @@ constexpr const char* kActionCoopPickCursorPrefix = "CoopPickCursor:";
 constexpr const char* kActionCoopLeave = "CoopLeave";
 /// `CoopKick` — the online host removes player two (Fable 3's "Kick"): see DispatchCoopKick.
 constexpr const char* kActionCoopKick = "CoopKick";
+/// `CoopJoinable:<on|off>` — the host opens or closes its session to joiners (coop_feed.cpp
+/// Fable2NetSetJoinable): see DispatchCoopJoinable.
+constexpr const char* kActionCoopJoinablePrefix = "CoopJoinable:";
 /// `CoopExitUse:<x>:<y>:<z>` — the online joiner used the region exit standing at that guest
 /// position; the host's exit update fires it (coop_hero_hooks.cpp, RefiiCoopTakeExitUse).
 constexpr const char* kActionCoopExitUsePrefix = "CoopExitUse:";
@@ -1770,7 +1758,6 @@ bool DispatchSpellAssign(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t
   constexpr uint32_t kSlots = 5u;
   constexpr uint32_t kSpells = 8u;
   constexpr uint32_t kSpellManagerComponent = 56u;
-  const uint32_t kGameRoot = refii::guest::Address(0x83496AB8u);
 
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
 
@@ -1780,21 +1767,8 @@ bool DispatchSpellAssign(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t
     return true;
   }
 
-  // `dword_83496AB8` is IDA's name for the WORD AT 0x83496AB8 — the game root is behind one
-  // load, and `+12` is measured from that (the rule every other reader here follows). Player 2's
-  // hero is the co-op partner's, by the same roster walk the mod helpers use.
-  uint32_t hero = 0u;
-  if (player == 2u) {
-    hero = refii_mod_player_hero(base, 2);
-  } else {
-    const uint32_t root = LoadGuestU32(base, kGameRoot);
-    const uint32_t game = plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
-    const uint32_t holder = plausible(game) ? LoadGuestU32(base, game + 88u) : 0u;
-    const uint32_t party = plausible(holder) ? LoadGuestU32(base, holder + 4u) : 0u;
-    const uint32_t roster = plausible(party) ? LoadGuestU32(base, party) : 0u;
-    const uint32_t entry = plausible(roster) ? refii_bridge_hero_one_holder(base, roster) : 0u;
-    hero = plausible(entry) ? LoadGuestU32(base, entry) : 0u;
-  }
+  // The player's hero as the entity manager's Add states it (core/players_state.h).
+  const uint32_t hero = refii_bridge_player_hero(player == 2u ? 2 : 1);
 
   if (!plausible(hero) || (LoadGuestU8(base, hero + 144u) & 0x40u) == 0u ||
       (LoadGuestU8(base, hero + 40u) & 0x01u) == 0u) {
@@ -1802,23 +1776,7 @@ bool DispatchSpellAssign(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t
     return true;
   }
 
-  uint32_t manager = 0u;
-  const uint32_t cache = LoadGuestU32(base, hero + 140u);
-  const uint32_t table = LoadGuestU32(base, hero + 72u);
-  if (plausible(cache) && plausible(table)) {
-    manager = LoadGuestU32(
-        base, table + (static_cast<uint32_t>(LoadGuestU8(base, cache + 56u)) << 3) + 4u);
-  } else if (plausible(table)) {
-    const uint32_t end = LoadGuestU32(base, hero + 76u);
-    if (end > table && (end - table) <= 0x2000u) {
-      for (uint32_t at = table; at < end; at += 8u) {
-        if (LoadGuestU32(base, at) == kSpellManagerComponent) {
-          manager = LoadGuestU32(base, at + 4u);
-          break;
-        }
-      }
-    }
-  }
+  const uint32_t manager = refii::fable2::EntityComponentAt(base, hero, kSpellManagerComponent);
 
   if (!plausible(manager)) {
     REXLOG_INFO("Refii guest-tick pump: SpellAssign:{}:{} with no CECSpellManager — dropped",
@@ -1920,6 +1878,10 @@ uint32_t PlayerObject(uint8_t* base);
 uint32_t HeroEntity(uint8_t* base);
 uint32_t HeroComponent(uint8_t* base, uint32_t entity, uint32_t id);
 bool MenusActForPlayerTwo(uint8_t* base);
+/// Each hero's vitals and quest log through the guest's getters (hero_vitals_sample.cpp,
+/// quest_log_sample.cpp).
+void SampleHeroVitals(PPCContext& ctx, uint8_t* base);
+void SampleQuestLog(PPCContext& ctx, uint8_t* base);
 std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle);
 
 /// `Inventory:<op>:<recordHash>` — WEAR, GIFT or USE an item the hero already has, by its GDB record
@@ -2884,84 +2846,21 @@ extern "C" void RefiiCoopSetOwnHero(int on);
 extern "C" void RefiiCoopDropLooseHenchmanPair(void* ctx, uint8_t* base);
 extern "C" void RefiiCoopHenchmanArmTick(void* ctx, uint8_t* base);
 
-/// A component off an entity, by id — the guest's own layout.
-///
-/// `entity+0x24` is a presence bitmask (bit `id&31` of word `id>>5`); the `(id, ptr)` pairs run
-/// from `entity+0x48` to `entity+0x4C`; `entity+0x8C`, when set, is a byte table mapping id to a
-/// pair slot. `sub_8238CDC8`, the guest's own component writer, sets that bit at 0x8238D238.
+/// A component off an entity, by id (core/entity_component.h).
 uint32_t EntityComponent(uint8_t* base, uint32_t entity, uint32_t id) {
-  if (id >= 256u || !LooksLikeGuestPointer(entity)) {
-    return 0u;
-  }
-
-  const uint32_t present = LoadGuestU32(base, entity + 0x24u + (id / 32u) * 4u);
-  if (((present >> (id % 32u)) & 1u) == 0u) {
-    return 0u;
-  }
-
-  const uint32_t pairs = LoadGuestU32(base, entity + 0x48u);
-  const uint32_t pairs_end = LoadGuestU32(base, entity + 0x4Cu);
-  if (!LooksLikeGuestPointer(pairs) || pairs_end < pairs || (pairs_end - pairs) > 8u * 512u) {
-    return 0u;
-  }
-
-  const uint32_t accelerator = LoadGuestU32(base, entity + 0x8Cu);
-  if (LooksLikeGuestPointer(accelerator)) {
-    const uint32_t at = pairs + 8u * LoadGuestU8(base, accelerator + id);
-    if (at + 8u <= pairs_end && LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return LooksLikeGuestPointer(component) ? component : 0u;
-    }
-  }
-
-  for (uint32_t at = pairs; at + 8u <= pairs_end; at += 8u) {
-    if (LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return LooksLikeGuestPointer(component) ? component : 0u;
-    }
-  }
-
-  return 0u;
+  return refii::fable2::EntityComponentAt(base, entity, id);
 }
 
-/// Player one's entity, or 0 — the adjacent handle object, `EM+104` with its pointer at `+108`
-/// (`sub_8222C1B8`, the twin of the accessor below). Same layout, one slot earlier.
+/// Player one's / player two's hero entity, or 0, as the entity manager's Add states them
+/// (core/players_state.h).
 uint32_t CoopPlayerOneEntity(uint8_t* base) {
-  const auto step = [&](uint32_t at, uint32_t offset) -> uint32_t {
-    return LooksLikeGuestPointer(at) ? LoadGuestU32(base, at + offset) : 0u;
-  };
-
-  const uint32_t manager =
-      step(step(step(step(LoadGuestU32(base, refii::guest::Address(0x83496AB8u)), 12u), 88u), 4u), 0u);
-  const uint32_t holder = LooksLikeGuestPointer(manager) ? refii_bridge_hero_one_holder(base, manager) : 0u;
-  const uint32_t entity = step(holder, 0u);
-  return LooksLikeGuestPointer(entity) ? entity : 0u;
+  (void)base;
+  return refii_bridge_player_hero(1);
 }
 
-/// Player two's entity, or 0.
-///
-/// INLINED RATHER THAN CALLED. `sub_828E5A78` is the guest's own accessor and `sub_8246C970`
-/// proves it IS player two — its `a2` is a bool and the FALSE arm (0x8246C9B8) takes this one,
-/// the arm the shipped "HenchmanAbilities" screen drives, with player one on the adjacent slot
-/// `EM+104`. But THE RECOMPILER NEVER EMITTED IT: it is the one address in this file's set that
-/// `librefii_generated.so` does not define, and referencing it stopped that library loading at
-/// all, which takes the whole guest down with it.
-///
-/// No call is needed. The body is two loads — the handle block at `EM+112` holds its object at
-/// `EM+116`, and the entity is one more deref; the remaining branch is the stale-handle cleanup,
-/// which returns 0 anyway.
 uint32_t CoopPlayerTwoEntity(uint8_t* base) {
-  const auto step = [&](uint32_t at, uint32_t offset) -> uint32_t {
-    return LooksLikeGuestPointer(at) ? LoadGuestU32(base, at + offset) : 0u;
-  };
-
-  // `**(*(*(0x83496AB8)+12)+88)+4)`, exactly as `sub_8246C970` reads it at 0x8246C9A8.
-  const uint32_t manager =
-      step(step(step(step(LoadGuestU32(base, refii::guest::Address(0x83496AB8u)), 12u), 88u), 4u), 0u);
-
-  const uint32_t held = step(manager, 116u);
-  const uint32_t entity = step(held, 0u);
-  return LooksLikeGuestPointer(entity) ? entity : 0u;
+  (void)base;
+  return refii_bridge_player_hero(2);
 }
 
 /// The stored hero record per slot — what DispatchHeroState fills, applied by CoopApplyHero.
@@ -3213,23 +3112,34 @@ std::string g_coop_given_set[3];
 uint32_t g_coop_given_entity[3] = {0u, 0u, 0u};
 
 
-/// How many of a record the inventory (component 13) holds: the MS-STL list at `inv+16`
-/// (sentinel), item at `node+8`, record at `item+4`, count at `item+12` — the layout the
-/// inventory export walks. An item added by def hash lands here under that hash as its record
-/// (`sub_8261A058` falls through to `sub_8261A508(inv, hash)` for a def with no TableEntry).
-uint32_t HeldCount(uint8_t* base, uint32_t inventory, uint32_t record) {
-  const uint32_t sentinel = LoadGuestU32(base, inventory + 16u);
-  uint32_t node = LooksLikeGuestPointer(sentinel) ? LoadGuestU32(base, sentinel) : 0u;
-  for (uint32_t hops = 0; hops < 4096u && LooksLikeGuestPointer(node) && node != sentinel; ++hops) {
-    const uint32_t item = LoadGuestU32(base, node + 8u);
-    if (LooksLikeGuestPointer(item) && LoadGuestU32(base, item + 4u) == record) {
-      return LoadGuestU32(base, item + 12u);
+/// How many of a record the inventory (component 13) holds: the guest's own count,
+/// `CECInventory_CountOfRecord(inv, record)` (TU1 `sub_824F22F8`, disc `sub_8261BFE0`, the body of
+/// `Inventory.GetNumberOfItemsOfType`), which sums `item+0xC` over EVERY item whose `item+4` is
+/// the record — one record is several items once a stack splits. A leaf: no frame, no stores.
+/// An item added by def hash is held under that hash as its record (`sub_8261A058` falls through
+/// to `sub_8261A508(inv, hash)` for a def with no TableEntry).
+uint32_t HeldCount(PPCContext& ctx, uint8_t* base, uint32_t inventory, uint32_t record) {
+  PPCContext count = ctx;
+  count.r3.u32 = inventory;
+  count.r4.u32 = record;
+  rex_CECInventory_CountOfRecord(count, base);
+  return count.r3.u32;
+}
+
+/// (record, count) pairs summed per record, in first-seen order: a HeroState states one entry
+/// per item instance, so one record can appear several times.
+std::vector<std::pair<uint32_t, uint32_t>> CoopSumPerRecord(
+    const std::vector<std::pair<uint32_t, uint32_t>>& entries) {
+  std::vector<std::pair<uint32_t, uint32_t>> sums;
+  for (const auto& [record, count] : entries) {
+    auto at = std::find_if(sums.begin(), sums.end(), [&](const auto& s) { return s.first == record; });
+    if (at == sums.end()) {
+      sums.emplace_back(record, count);
+    } else {
+      at->second += count;
     }
-
-    node = LoadGuestU32(base, node);
   }
-
-  return 0u;
+  return sums;
 }
 
 /// The latch texts — exactly what each step latches, so a comparison against a latch is a
@@ -3321,15 +3231,16 @@ bool CoopGivePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   const uint32_t frame = (ctx.r1.u32 - 0x100u) & ~0xFu;
   const uint32_t ref = frame + 0x60u;
 
+  const std::vector<std::pair<uint32_t, uint32_t>> wanted = CoopSumPerRecord(g_coop_give[slot]);
   uint32_t taken = 0u;
   PPCFunc* remove_one = FindGuestFunction(refii::guest::Address(0x824F14B8u));
   if (entity == g_coop_given_entity[slot] && remove_one != nullptr) {
-    for (const auto& [record, before] : CoopGiveTextRecords(g_coop_given_set[slot])) {
+    for (const auto& [record, before] : CoopSumPerRecord(CoopGiveTextRecords(g_coop_given_set[slot]))) {
       uint32_t now = 0u;
-      for (const auto& stated : g_coop_give[slot]) {
-        if (stated.first == record) now += stated.second;
+      for (const auto& stated : wanted) {
+        if (stated.first == record) now = stated.second;
       }
-      for (uint32_t n = now; n < before && HeldCount(base, inventory, record) > now; ++n) {
+      for (uint32_t n = now; n < before && HeldCount(ctx, base, inventory, record) > now; ++n) {
         PPCContext take = ctx;
         take.r1.u32 = frame;
         take.r3.u32 = inventory;
@@ -3358,8 +3269,8 @@ bool CoopGivePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
     ~GivingScope() { --g_coop_giving_kit; }
   } giving;
   uint32_t given = 0u;
-  for (const auto& record : g_coop_give[slot]) {
-    const uint32_t have = HeldCount(base, inventory, record.first);
+  for (const auto& record : wanted) {
+    const uint32_t have = HeldCount(ctx, base, inventory, record.first);
     for (uint32_t n = have; n < record.second && n < 999u; ++n) {
       for (uint32_t i = 0; i < 4u; ++i) StoreGuestU32(base, ref + 4u * i, 0u);
 
@@ -3384,7 +3295,7 @@ bool CoopGivePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity)
   }
 
   REXLOG_INFO("Refii guest-tick pump: CoopGive — player {} 0x{:08X}: {} item(s) added, {} taken "
-              "back, across {} record(s)", player, entity, given, taken, g_coop_give[slot].size());
+              "back, across {} record(s)", player, entity, given, taken, wanted.size());
   return true;
 }
 
@@ -3507,7 +3418,7 @@ void WearHashes(PPCContext& ctx, uint8_t* base, uint32_t inventory, uint32_t mod
   uint32_t worn = 0u;
   uint32_t given = 0u;
   for (uint32_t hash : hashes) {
-    if (HeldCount(base, inventory, hash) == 0u) {
+    if (HeldCount(ctx, base, inventory, hash) == 0u) {
       for (uint32_t i = 0; i < 4u; ++i) StoreGuestU32(base, ref + 4u * i, 0u);
 
       PPCContext give = ctx;
@@ -5502,26 +5413,16 @@ void CoopApplyHero(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) 
     return;
   }
 
-  // Each step is guest work on a body; the heap walk after each names the one that breaks it.
   bool done = CoopGivePlayer(ctx, base, player, entity);
-  HeapCheckAfter(base, player == 2 ? "CoopApplyHero give (player two)" : "CoopApplyHero give (player one)");
   done = CoopRedressPlayer(ctx, base, player, entity) && done;
-  HeapCheckAfter(base, "CoopApplyHero redress");
   done = CoopDyePlayer(ctx, base, player, entity) && done;
-  HeapCheckAfter(base, "CoopApplyHero dye");
   done = CoopScarPlayer(ctx, base, player, entity) && done;
-  HeapCheckAfter(base, "CoopApplyHero scars");
   done = ApplyEquip(ctx, base, player, entity, record.melee, record.ranged) && done;
-  HeapCheckAfter(base, "CoopApplyHero equip");
   if (player == 2) {
     done = ApplyStats(ctx, base, entity, record.stats) && done;
-    HeapCheckAfter(base, "CoopApplyHero stats");
     done = ApplySkills(ctx, base, entity, record.skills) && done;
-    HeapCheckAfter(base, "CoopApplyHero skills");
     done = ApplyBuild(ctx, base, entity, record.build) && done;
-    HeapCheckAfter(base, "CoopApplyHero build");
     done = ApplyFace(ctx, base, entity, record.face) && done;
-    HeapCheckAfter(base, "CoopApplyHero face");
   }
 
   if (!done) {
@@ -6476,74 +6377,9 @@ bool DispatchMenuEventDirect(PPCContext& ctx, uint8_t* base, const std::string& 
   return true;
 }
 
-/// The hero entity, or 0 — the same walk the host bridge's `ResolvePlayerHero` runs, which the
-/// renown, orb and quest-log reads prove live every frame. The old chain here skipped the
-/// GAME-ROOT DEREF — `0x83496AB8` holds a POINTER, `*(root)+12` is the game — and read twelve
-/// bytes past the global instead, so every sampler gated on it published nothing (a run named
-/// the gate: "quest travel … refused at hero").
-uint32_t HeroEntity(uint8_t* base) {
-  const uint32_t kGameRoot = refii::guest::Address(0x83496AB8u);
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  const uint32_t root = LoadGuestU32(base, kGameRoot);
-  const uint32_t game = plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
-  if (!plausible(game)) {
-    return 0u;
-  }
-
-  // The manager itself (`g_XrnmNetContext`); the game object's copy at +0x8C is a fallback —
-  // a title-joined client has that copy empty in game.
-  uint32_t session = LoadGuestU32(base, refii::guest::Address(0x83497490u));
-  if (!plausible(session)) {
-    session = LoadGuestU32(base, game + 0x8Cu);
-  }
-  if (!plausible(session)) {
-    return 0u;
-  }
-
-  const uint32_t player_key =
-      MenusActForPlayerTwo(base) ||
-              !(LoadGuestU8(base, session + 0x34u) != 0u && LoadGuestU8(base, session + 0x35u) != 0u)
-          ? 2u
-          : 1u;
-
-  const uint32_t player_map = LoadGuestU32(base, game + 0x9Cu);
-  if (!plausible(player_map)) {
-    return 0u;
-  }
-
-  uint32_t entry = LoadGuestU32(base, player_map + 8u);
-  const uint32_t entries_end = LoadGuestU32(base, player_map + 12u);
-  if (!plausible(entry) || entries_end < entry || (entries_end - entry) > 12u * 64u) {
-    return 0u;
-  }
-
-  // Prefer the role's slot, fall back to whichever player record exists — see the bridge's
-  // ResolvePlayerHero for why a fixed key 2 read nothing on a joiner before it joined.
-  uint32_t record = 0u;
-  uint32_t other = 0u;
-  for (; entry < entries_end; entry += 12u) {
-    const uint32_t key = LoadGuestU32(base, entry);
-    if (key == player_key) {
-      record = LoadGuestU32(base, entry + 4u);
-      break;
-    }
-    if ((key == 1u || key == 2u) && other == 0u) {
-      other = LoadGuestU32(base, entry + 4u);
-    }
-  }
-  if (record == 0u) {
-    record = other;
-  }
-
-  if (!plausible(record)) {
-    return 0u;
-  }
-
-  const uint32_t control = LoadGuestU32(base, record + 16u);
-  const uint32_t hero = plausible(control) ? LoadGuestU32(base, control) : 0u;
-  return plausible(hero) ? hero : 0u;
-}
+/// The local player's hero entity, or 0 — the one rule the host bridge's ResolvePlayerHero answers
+/// too (refii_bridge_local_hero, core/players_state.h).
+uint32_t HeroEntity(uint8_t* base) { return refii_bridge_local_hero(base, nullptr); }
 
 /// The pause root's owner back to player one — the tail of the drop-out answer `sub_826A6E70`
 /// (0x826A6FA4..0x826A6FCC): root = `FindScreenHandler(QM, 0)`, root vf+32
@@ -6713,6 +6549,20 @@ bool DispatchCoopKick(PPCContext& ctx, uint8_t* base) {
   return true;
 }
 
+/// THE SESSION'S JOINABLE SWITCH, through the guest's own `XboxLive.SetSessionJoinable` (TU1
+/// 0x8232CD28 / disc 0x8230F700: `stb r4,0xF5(r3)` / `blr`), r3 = g_XrnmNetContext, r4 = on.
+bool DispatchCoopJoinable(PPCContext& ctx, uint8_t* base, bool on) {
+  const uint32_t net = LoadGuestU32(base, refii::guest::Address(0x83497490u));
+  if (net < 0x10000u || net >= 0xC0000000u) {
+    REXLOG_INFO("Refii guest-tick pump: CoopJoinable — no session context; ignored");
+    return true;
+  }
+  const PPCContext saved = ctx;
+  CallGuestAt(ctx, base, saved, (saved.r1.u32 - 0x100u) & ~0xFu, refii::guest::Address(0x8232CD28u), net,
+              on ? 1u : 0u);
+  return true;
+}
+
 /// LOCAL CO-OP, AND PLAYER TWO OWNS THE OPEN PAUSE: the menus are player two's. The guest states
 /// the owner (the pause root's stated player, StateMenuOwner) and opens player two's root
 /// for them (`sub_826A2C88(…, 0)`), but its pages read "the local player" — record 1 on one
@@ -6725,35 +6575,9 @@ bool MenusActForPlayerTwo(uint8_t* base) {
   return RefiiCoopIsLocalGame(base) != 0;
 }
 
-/// One component of an entity, by id, or 0.
-///
-/// The presence bitmask is an ARRAY, not one word: `*(u32*)(entity + 36 + 4*(id>>5))` tested at
-/// `id & 31`. Component 57 lives in the second word.
+/// One component of an entity, by id, or 0 (core/entity_component.h).
 uint32_t HeroComponent(uint8_t* base, uint32_t entity, uint32_t id) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  if (!plausible(entity) || id >= 256u) {
-    return 0u;
-  }
-
-  const uint32_t present = LoadGuestU32(base, entity + 36u + (id >> 5) * 4u);
-  if (((present >> (id & 31u)) & 1u) == 0u) {
-    return 0u;
-  }
-
-  const uint32_t table = LoadGuestU32(base, entity + 72u);
-  const uint32_t end = LoadGuestU32(base, entity + 76u);
-  if (!plausible(table) || end <= table || (end - table) > 0x2000u) {
-    return 0u;
-  }
-
-  for (uint32_t at = table; at < end; at += 8u) {
-    if (LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return plausible(component) ? component : 0u;
-    }
-  }
-
-  return 0u;
+  return refii::fable2::EntityComponentAt(base, entity, id);
 }
 
 /// Samples the hero's DERIVED state — the values only the guest's own accessors can answer.
@@ -6849,15 +6673,14 @@ void SampleDog(uint8_t* base, HeroDerived& sampled) {
   }
 }
 
-/// The hero-side damage multiplier the spell stats rows scale by — a pure table read.
-///
-/// `sub_82541B30` is a 28-instruction leaf — no calls, no allocation — so it is reproduced here
-/// as three loads rather than called.
-void SampleSpellDamage(uint8_t* base, uint32_t hero, HeroDerived& sampled) {
+/// The hero-side damage multiplier the spell stats rows scale by, per level, as the spell
+/// manager's getter `sub_82541B30(manager, level)` (disc `sub_8242C570`) answers it in f1: 1.0
+/// (`lfs f1,flt_82099490`) when the manager's tier `+0x1A4` is negative or the table is not
+/// loaded, else the table entry for the tier (at most 2) and the level clamped to 0..5
+/// (TU1 0x82541B34 `lwz r11,0x1A4(r3)` .. 0x82541B98 `lfsx f1,r7,r6`; disc 0x8242C574 ..).
+void SampleSpellDamage(PPCContext& ctx, uint8_t* base, uint32_t hero, HeroDerived& sampled) {
   constexpr uint32_t kMagicComponent = 118u;
   constexpr uint32_t kSpellManagerComponent = 56u;
-  const uint32_t kTableLoaded = refii::guest::Address(0x83496C19u);
-  const uint32_t kTable = refii::guest::Address(0x833192A4u);
 
   for (uint32_t level = 0; level < 6u; ++level) {
     sampled.spell_damage[level] = 1.0f;
@@ -6867,19 +6690,20 @@ void SampleSpellDamage(uint8_t* base, uint32_t hero, HeroDerived& sampled) {
   const uint32_t owner = magic != 0u ? LoadGuestU32(base, magic + 4u) : 0u;
   const uint32_t manager =
       owner != 0u ? HeroComponent(base, owner, kSpellManagerComponent) : 0u;
-  if (manager == 0u || LoadGuestU8(base, kTableLoaded) == 0u) {
+  PPCFunc* damage = FindGuestFunction(refii::guest::Address(0x82541B30u));
+  if (manager == 0u || damage == nullptr) {
     return;
   }
 
-  const int32_t tier_raw = static_cast<int32_t>(LoadGuestU32(base, manager + 420u));
-  if (tier_raw < 0) {
-    return;
-  }
-
-  const uint32_t tier = tier_raw > 2 ? 2u : static_cast<uint32_t>(tier_raw);
   for (uint32_t level = 0; level < 6u; ++level) {
-    const uint32_t raw = LoadGuestU32(base, kTable + 4u * (11u * tier + level));
-    std::memcpy(&sampled.spell_damage[level], &raw, sizeof(float));
+    PPCContext work = ctx;
+    work.r1.u32 = (ctx.r1.u32 - 0x100u) & ~0xFu;
+    work.r3.u32 = manager;
+    work.r4.u32 = level;
+    work.ctr.u32 = refii::guest::Address(0x82541B30u);
+    if (SafeInvokeGuestCall(damage, work, base)) {
+      sampled.spell_damage[level] = static_cast<float>(work.f1.f64);
+    }
   }
 }
 
@@ -7048,17 +6872,20 @@ void SampleCoopScreen(PPCContext& ctx, uint8_t* base) {
   PublishCoopScreen(coop);
 }
 
-/// The completed-quest list the logbook's page indexes into.
+/// The completed-quest list the logbook's page indexes into, built by the guest's own calls in
+/// the order its list builder `sub_82470220` (disc `sub_8283BDC0`) makes them:
 ///
-/// The guest rebuilds this every time (`sub_82470220`): it copies the quest-log component's
-/// entries, sorts them DESCENDING by the GDB property `DisplayPriority`, then applies three
-/// byte filters. The filters run here and the sort is left to the host, since filtering
-/// preserves relative order.
+///   bl sub_8251CA50  r3 QuestLog (comp 102), r4 &vector, r5 1   TU1 0x824703D0 / disc 0x8283BF70
+///   bl sub_82469330  r3 &vector, r4 1                           TU1 0x824703DC / disc 0x8283BF7C (sub_82834FC0)
+///   bl sub_82469428  r3 &vector, r4 1                           TU1 0x824703E8 / disc 0x8283BF88 (sub_828350B8)
+///   bl sub_82469628  r3 &vector, r4 1                           TU1 0x824703F4 / disc 0x8283BF94 (sub_828352B8)
 ///
-/// The three filters are bytes on the quest object: `sub_82469330` tests `quest+12`,
-/// `sub_82469428` tests `quest+21`, `sub_82469628` tests `quest+77`, each against 1. The source
-/// list is resident — only the guest's OUTPUT copy is transient — so this walk allocates nothing.
-void SampleQuests(uint8_t* base, uint32_t hero) {
+/// — the copy sorted descending by `DisplayPriority`, then the three filters. The builder picks its
+/// hero by the session bytes; this one is given the hero the menus act for. The vector is the
+/// logbook page's (`sub_829B8B18`): a zeroed 16-byte header, quest pointers from +4 to +8, freed
+/// with `bl 0x8221BD38` (lh_free) on its begin at 0x829B8D7C. The rewards and the conclusion are
+/// fields the page reads in place.
+void SampleQuests(PPCContext& ctx, uint8_t* base, uint32_t hero) {
   constexpr uint32_t kQuestLogComponent = 102u;
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
 
@@ -7068,25 +6895,24 @@ void SampleQuests(uint8_t* base, uint32_t hero) {
     return;
   }
 
-  const uint32_t begin = LoadGuestU32(base, log + 0x10u);
-  const uint32_t end = LoadGuestU32(base, log + 0x14u);
-  if (!plausible(begin) || end <= begin || (end - begin) > 0x8000u) {
-    PublishQuests(nullptr, 0u);
-    return;
+  const PPCContext saved = ctx;
+  const uint32_t frame = (saved.r1.u32 - 0x100u) & ~0xFu;
+  const uint32_t vector = frame + 0x80u;
+  for (uint32_t i = 0; i < 16u; i += 4u) {
+    StoreGuestU32(base, vector + i, 0u);
   }
+  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8251CA50u), log, vector, 1u);
+  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82469330u), vector, 1u);
+  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82469428u), vector, 1u);
+  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82469628u), vector, 1u);
+  const uint32_t begin = LoadGuestU32(base, vector + 4u);
+  const uint32_t end = LoadGuestU32(base, vector + 8u);
 
   static QuestEntry entries[kMaxCompletedQuests];
   uint32_t count = 0;
-
-  // Stride 12, and the quest pointer is at `+4` of each inline record.
-  for (uint32_t at = begin; at < end && count < kMaxCompletedQuests; at += 12u) {
-    const uint32_t quest = LoadGuestU32(base, at + 4u);
+  for (uint32_t at = begin; plausible(begin) && at < end && count < kMaxCompletedQuests; at += 4u) {
+    const uint32_t quest = LoadGuestU32(base, at);
     if (!plausible(quest)) {
-      continue;
-    }
-
-    if (LoadGuestU8(base, quest + 12u) != 1u || LoadGuestU8(base, quest + 21u) != 1u ||
-        LoadGuestU8(base, quest + 77u) != 1u) {
       continue;
     }
 
@@ -7104,6 +6930,9 @@ void SampleQuests(uint8_t* base, uint32_t hero) {
     ++count;
   }
 
+  if (begin != 0u) {
+    CallLhFree(ctx, base, begin);
+  }
   PublishQuests(entries, count);
 }
 
@@ -7530,9 +7359,9 @@ void SampleLogbookAttractiveness(PPCContext& ctx, uint8_t* base, bool logbook_ac
 /// four-word snapshot is published with it. Sampled with the hero derived values: every 15 ticks
 /// and on the tick after a UI change; a publish that differs bumps the generation, so a removal
 /// no hook announces (a gift, a drop) still reaches the open list within the cadence.
-void SamplePlayerInventories(uint8_t* base);
+void SamplePlayerInventories(PPCContext& ctx, uint8_t* base);
 
-void SampleHeroInventory(uint8_t* base) {
+void SampleHeroInventory(PPCContext& ctx, uint8_t* base) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
   std::vector<uint32_t> words;
   const uint32_t hero = HeroEntity(base);
@@ -7558,7 +7387,7 @@ void SampleHeroInventory(uint8_t* base) {
     }
   }
   refii_bridge_publish_hero_inventory_items(words.data(), static_cast<uint32_t>(words.size() / 5u));
-  SamplePlayerInventories(base);
+  SamplePlayerInventories(ctx, base);
 }
 
 /// EACH PLAYER'S INVENTORY, for a read that names its player (`RefiiHostGetPlayerInventory`): the
@@ -7567,33 +7396,28 @@ void SampleHeroInventory(uint8_t* base) {
 /// `sub_8222C210`) and `EM+112` for player two (`sub_828E5A78`, disc `sub_828BEEC0`), as
 /// `CECMoney_Modify` reads it (TU1 0x8242E750..0x8242E75C, disc 0x8239E870..0x8239E87C). The list is
 /// `GetNumberOfItems`' (TU1 `sub_824F23D0`, disc `sub_8261C0B8`: `+0x10` the sentinel, `node+8` the
-/// item, `item+0xC` its count). Flags bit 0 is `Viewed` (`item+0x14`), bit 1 WORN: the record is on
-/// component 15's worn vector, `+0x10`..`+0x14`, stride 0x18, element `+0` the item and `item+4` its
-/// record — `IsWearingItemOfType` (TU1 `sub_824C4380` 0x824C4388..0x824C4400, disc `sub_82574F98`
-/// 0x82574FA0..0x82575018). Walked here, on the guest's thread, for the reason the hero's is.
-void SamplePlayerInventories(uint8_t* base) {
+/// item, `item+0xC` its count). Flags bit 0 is `Viewed` (`item+0x14`), bit 1 WORN as the guest's
+/// `IsWearingItemOfType(comp15, record)` answers it (TU1 `sub_824C4380`, disc `sub_82574F98`: the worn
+/// vector `lwz r11,0x10(r3)` .. `lwz r10,4(r10); cmplw cr6,r10,r4`, stride 0x18).
+void SamplePlayerInventories(PPCContext& ctx, uint8_t* base) {
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  PPCFunc* wearing = FindGuestFunction(refii::guest::Address(0x824C4380u));
   for (int32_t player = 1; player <= 2; ++player) {
     std::vector<uint32_t> words;
     const uint32_t hero = refii_mod_player_hero(base, player);
     const uint32_t inventory = hero != 0u ? HeroComponent(base, hero, 13u) : 0u;
     const uint32_t appearance = hero != 0u ? HeroComponent(base, hero, 15u) : 0u;
-
-    std::vector<uint32_t> worn;
-    if (appearance != 0u) {
-      constexpr uint32_t kWornStride = 0x18u;
-      const uint32_t begin = LoadGuestU32(base, appearance + 0x10u);
-      const uint32_t end = LoadGuestU32(base, appearance + 0x14u);
-      if (plausible(begin) && end > begin && (end - begin) % kWornStride == 0u &&
-          (end - begin) / kWornStride <= 256u) {
-        for (uint32_t at = begin; at < end; at += kWornStride) {
-          const uint32_t item = LoadGuestU32(base, at);
-          if (plausible(item)) {
-            worn.push_back(LoadGuestU32(base, item + 0x04u));
-          }
-        }
+    const auto worn = [&](uint32_t record) {
+      if (appearance == 0u || wearing == nullptr) {
+        return false;
       }
-    }
+      PPCContext work = ctx;
+      work.r1.u32 = (ctx.r1.u32 - 0x100u) & ~0xFu;
+      work.r3.u32 = appearance;
+      work.r4.u32 = record;
+      work.ctr.u32 = refii::guest::Address(0x824C4380u);
+      return SafeInvokeGuestCall(wearing, work, base) && (work.r3.u32 & 0xFFu) != 0u;
+    };
 
     const uint32_t sentinel = inventory != 0u ? LoadGuestU32(base, inventory + 0x10u) : 0u;
     if (plausible(sentinel)) {
@@ -7604,7 +7428,7 @@ void SamplePlayerInventories(uint8_t* base) {
         const uint32_t item = LoadGuestU32(base, node + 8u);
         if (plausible(item)) {
           const uint32_t record = LoadGuestU32(base, item + 0x04u);
-          const bool on = std::find(worn.begin(), worn.end(), record) != worn.end();
+          const bool on = worn(record);
           words.push_back(record);
           words.push_back(LoadGuestU32(base, item + 0x0Cu));
           words.push_back(LoadGuestU32(base, item + 0x10u));
@@ -7678,8 +7502,8 @@ void SampleHeroDerived(PPCContext& ctx, uint8_t* base) {
   sampled.stats_known = true;
 
   SampleDog(base, sampled);
-  SampleQuests(base, hero);
-  SampleSpellDamage(base, hero, sampled);
+  SampleQuests(ctx, base, hero);
+  SampleSpellDamage(ctx, base, hero, sampled);
 
   // The attractiveness block only while the logbook is up: it is the one sampler that allocates
   // from the guest heap. `sub_824C3AF8` builds an `LHString` from "PersonalityAdultBase" before
@@ -7797,157 +7621,6 @@ std::string g_dispatching;
 }  // namespace
 
 const std::string& GuestTickPumpDispatching() { return g_dispatching; }
-
-// --- Guest heap integrity, checked every tick --------------------------------------------
-//
-// THE INSTRUMENT FOR A CORRUPTION NOBODY CAN SEE IN A CRASH LOG. Three runs (2026-10-07
-// 22:07, 23:31; 2026-10-08 00:33) died on both machines inside the TU1 coalescing allocator
-// with its free list carrying garbage — 0x19BE as a node, then the vtable 0x82001770 as a
-// block — long after the write that put it there. The allocator (`sub_832378D0` alloc,
-// `sub_83237AB8` free, `MemSys_CoalesceHeap_Free`, `sub_83238460` the `lh_free` entry) is
-// three heaps at `dword_83496DB0/B4/B8`. Each heap: `+4` region size, `+8` bucket count,
-// `+24` the region list — a region is {base +0, bucket array +4, next +8}. A bucket is a
-// list of free NODES sorted by (size, block): node {size +0, block header +4, prev +8,
-// next +12}. A block header sits 16 bytes under the user pointer: {magic 0xABCDEF12 +0, its
-// free node (-1 below the heap's minimum, 0 when allocated) +4, previous block's size +8,
-// size +12}. SIZE COUNTS FROM THE HEADER (`sub_83237618` makes the first block
-// `regionSize - 0x210` long at region+0x210, so header + size == region end); the region
-// record is the first 16 bytes of the region {base, bucket array at region+16, next, size}
-// and the bucket heads are per region. The walk checks
-// every link both ways and every header against its node; the first tick that disagrees,
-// confirmed on the next tick (other guest threads allocate under the heap lock while this
-// reads without it), is reported ONCE with the actions the pump ran most recently, which is
-// the attribution the crash logs could never give. Both builds: the three heap globals are
-// mapped (the allocator `sub_83237F70` / unpatched `sub_832316F8` is the same code at both).
-
-constexpr std::size_t kHeapCheckActionRing = 8u;
-std::string g_heap_check_actions[kHeapCheckActionRing];
-std::size_t g_heap_check_action_next = 0u;
-
-void HeapCheckNoteAction(const std::string& name) {
-  g_heap_check_actions[g_heap_check_action_next % kHeapCheckActionRing] =
-      name.size() > 96u ? name.substr(0, 96u) + "..." : name;
-  ++g_heap_check_action_next;
-}
-
-struct HeapViolation {
-  uint32_t heap = 0u;
-  uint32_t bucket = 0u;
-  uint32_t node = 0u;
-  const char* what = "";
-};
-
-/// Walks one heap; returns the first violation or an empty one. `steps` is a budget.
-HeapViolation WalkGuestHeap(uint8_t* base, uint32_t heap_global, uint32_t heap_index, uint32_t& steps) {
-  HeapViolation none;
-  const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-  const uint32_t heap = LoadGuestU32(base, heap_global);
-  if (!plausible(heap)) return none;
-  const uint32_t region_size = LoadGuestU32(base, heap + 4u);
-  const uint32_t buckets = LoadGuestU32(base, heap + 8u);
-  if (buckets == 0u || buckets > 4096u) return none;
-  uint32_t region = LoadGuestU32(base, heap + 24u);
-  for (uint32_t r = 0; plausible(region) && r < 64u; ++r, region = LoadGuestU32(base, region + 8u)) {
-    const uint32_t region_base = LoadGuestU32(base, region);
-    const uint32_t bucket_array = LoadGuestU32(base, region + 4u);
-    if (!plausible(region_base) || !plausible(bucket_array)) continue;
-    const uint32_t region_end = region_base + region_size;
-    for (uint32_t b = 0; b < buckets; ++b) {
-      uint32_t node = LoadGuestU32(base, bucket_array + 4u * b);
-      uint32_t prev = 0u;
-      for (uint32_t n = 0; node != 0u && n < 65536u; ++n) {
-        if (steps-- == 0u) return none;
-        HeapViolation v;
-        v.heap = heap_index;
-        v.bucket = b;
-        v.node = node;
-        if (!plausible(node) || (node & 3u) != 0u) { v.what = "node pointer outside the guest or unaligned"; return v; }
-        const uint32_t size = LoadGuestU32(base, node);
-        const uint32_t block = LoadGuestU32(base, node + 4u);
-        const uint32_t node_prev = LoadGuestU32(base, node + 8u);
-        const uint32_t next = LoadGuestU32(base, node + 12u);
-        if (node_prev != prev) { v.what = "prev link does not point back"; return v; }
-        if (block < region_base + 16u + 4u * buckets || block + 16u > region_end) { v.what = "block outside the region"; return v; }
-        if (LoadGuestU32(base, block) != 0xABCDEF12u) { v.what = "block header magic"; return v; }
-        if (LoadGuestU32(base, block + 4u) != node) { v.what = "block header does not name this node"; return v; }
-        if (LoadGuestU32(base, block + 12u) != size) { v.what = "block header size differs from the node's"; return v; }
-        if (size < 16u || (size & 15u) != 0u || block + size > region_end) { v.what = "block size runs past the region"; return v; }
-        prev = node;
-        node = next;
-      }
-    }
-  }
-  return none;
-}
-
-/// The first step a walk found the heaps broken after, and the node it saw — attribution for the
-/// tick report below. A walk takes no heap lock, so a suspect is reported only when the confirmed
-/// node is the same one.
-std::string g_heap_suspect;
-uint32_t g_heap_suspect_node = 0u;
-bool g_heap_reported = false;
-
-/// Walks the heaps after one step of guest work (a pump action, a hero-apply step) and records
-/// the first step after which they are broken.
-void HeapCheckAfter(uint8_t* base, const char* step) {
-  if (g_heap_reported || !g_heap_suspect.empty()) {
-    return;
-  }
-  static const uint32_t kHeaps[3] = {0x83496DB0u, 0x83496DB4u, 0x83496DB8u};
-  uint32_t steps = 200000u;
-  HeapViolation found;
-  for (uint32_t i = 0; i < 3u && found.what[0] == '\0'; ++i) {
-    found = WalkGuestHeap(base, refii::guest::Address(kHeaps[i]), i, steps);
-  }
-  if (found.what[0] != '\0') {
-    g_heap_suspect = std::string(step).substr(0, 96u);
-    g_heap_suspect_node = found.node;
-  }
-}
-
-void CheckGuestHeaps(uint8_t* base, uint32_t tick) {
-  static const bool enabled = ReadEnvFlag("REFII_CHECK_GUEST_HEAPS", false);
-  bool& reported = g_heap_reported;
-  static HeapViolation pending;
-  static uint32_t pending_tick = 0u;
-  if (!enabled || reported) {
-    return;
-  }
-
-  static const uint32_t kHeaps[3] = {0x83496DB0u, 0x83496DB4u, 0x83496DB8u};
-  uint32_t steps = 200000u;
-  HeapViolation found;
-  for (uint32_t i = 0; i < 3u && found.what[0] == '\0'; ++i) {
-    found = WalkGuestHeap(base, refii::guest::Address(kHeaps[i]), i, steps);
-  }
-
-  if (found.what[0] == '\0') {
-    pending = HeapViolation{};
-    return;
-  }
-
-  // Confirmed only when the same node is wrong on two consecutive ticks.
-  if (pending.node != found.node || pending.what != found.what || tick != pending_tick + 1u) {
-    pending = found;
-    pending_tick = tick;
-    return;
-  }
-
-  reported = true;
-  std::string actions;
-  for (std::size_t i = 0; i < kHeapCheckActionRing; ++i) {
-    const std::string& a = g_heap_check_actions[(g_heap_check_action_next + i) % kHeapCheckActionRing];
-    if (!a.empty()) actions += " [" + a + "]";
-  }
-  const uint32_t node = found.node;
-  const auto word = [&](uint32_t at) { return LooksLikeGuestPointer(at) || at < 0x10000u ? LoadGuestU32(base, at) : 0u; };
-  REXLOG_INFO("Refii HEAP CORRUPTION at tick {} — heap {} bucket {} node 0x{:08X}: {} (node words "
-              "{:08X} {:08X} {:08X} {:08X}); first seen after: {}; last actions ran:{}",
-              tick, found.heap, found.bucket, node, found.what, word(node), word(node + 4u),
-              word(node + 8u), word(node + 12u),
-              g_heap_suspect_node == node ? g_heap_suspect.c_str() : "(no step walk saw this node)",
-              actions.empty() ? " (none)" : actions.c_str());
-}
 
 PPC_EXTERN_FUNC(rex_CECExpressionPerformer_StartExpression);
 
@@ -8381,6 +8054,8 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
       ran = DispatchCoopLeave(ctx, base);
     } else if (name == kActionCoopKick) {
       ran = DispatchCoopKick(ctx, base);
+    } else if (name.rfind(kActionCoopJoinablePrefix, 0) == 0) {
+      ran = DispatchCoopJoinable(ctx, base, name.substr(std::strlen(kActionCoopJoinablePrefix)) == "on");
     } else if (name.rfind("Property:repair:", 0) == 0) {
       // `Property:repair:<player>:<building uid hex>` — the world map's property page: the
       // player's own building repaired, Fable 3's bill charged (hooks/src/property_hooks.cpp).
@@ -8977,8 +8652,6 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
         REXLOG_INFO("Refii guest-tick pump: ran '{}' on the guest tick thread", name);
       }
       GuestTickPumpNoteRan();
-      HeapCheckNoteAction(name);
-      HeapCheckAfter(base, name.c_str());
     } else {
       // The world is not ready — no front-end state, or the event ids are not interned yet.
       // Held rather than dropped or forced: the pump runs from the boot movies onward, so
@@ -9307,61 +8980,6 @@ void MaybeFinishInGameLoadingScreen(PPCContext& ctx, uint8_t* base) {
   REXLOG_INFO("Refii in-game loading screen brought down (screen=0x{:08X})", screen);
 }
 
-/// Let the in-game tick actually simulate: `game+0x104`, the flag it gates all of it on.
-///
-/// `rex_lhGameLoop_Tick` (`sub_82276D10`) opens with
-///
-///     lbz r11, 260(r31)   ; game+0x104   -> if zero, SKIP
-///     lbz r11, 261(r31)   ; game+0x105   -> if zero, SKIP
-///
-/// and everything behind that gate is the in-game world: the entity advance, the animation pose
-/// build, the camera update. After a level load here `+0x105` is 1 and `+0x104` is 0, so the
-/// tick does none of it; particle systems live OUTSIDE the gate, on `sub_821DFDD0`, which is why
-/// FX animate while the hero, NPCs and camera are frozen.
-///
-/// The guest sets the flag from `sub_82312EE8` (`li r11,1; stb r11,260(r3)`) and siblings, all
-/// on the front-end -> gameplay transition this hosted build never completes. Gated on
-/// `InGameWorldActive` and on the guest's own `+0x105`. Off-switch `REFII_ARM_INGAME_SIM=0`.
-void MaybeArmInGameSimulation(PPCContext& ctx, uint8_t* base) {
-  (void)ctx;
-  if (base == nullptr) {
-    return;
-  }
-
-  // Off by default because it does not work: forcing `+0x104` to 1 opens the gate and the guest
-  // faults within about half a second (0xC0000005). The clear flag is a SYMPTOM — the game
-  // object has not completed its transition into gameplay, and the code behind the gate
-  // dereferences state that transition builds. Opt in with `REFII_ARM_INGAME_SIM=1`.
-  static const bool enabled = ReadEnvFlag("REFII_ARM_INGAME_SIM", false);
-  if (!enabled || !InGameWorldActive(base)) {
-    return;
-  }
-
-  const uint32_t mode = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  if (!LooksLikeGuestPointer(mode)) {
-    return;
-  }
-  const uint32_t game = LoadGuestU32(base, mode + 0x0Cu);
-  if (!LooksLikeGuestPointer(game)) {
-    return;
-  }
-
-  // Only when the guest says the world is ready and the flag is clear — writing every tick
-  // would mask the guest setting it.
-  if (LoadGuestU8(base, game + refii::guest::GameField(0x105u)) == 0 || LoadGuestU8(base, game + refii::guest::GameField(0x104u)) != 0) {
-    return;
-  }
-
-  StoreGuestU8(base, game + refii::guest::GameField(0x104u), 1u);
-
-  static std::atomic<uint32_t> armed{0};
-  if (armed.fetch_add(1, std::memory_order_relaxed) < 4u) {
-    REXLOG_INFO("Refii in-game simulation armed: game 0x{:08X} +0x104 0 -> 1 (+0x105={}), the "
-                "game tick can now run the entity/animation/camera block",
-                game, LoadGuestU8(base, game + refii::guest::GameField(0x105u)));
-  }
-}
-
 // FinishStuckInGameLoadingScreenFromHost lives in src/core/guest_tick_pump_state.cpp: it runs on
 // the HOST step thread, and refii_vfs is the only library both ends link. It needs no payload —
 // guest memory through base plus the take-down event signal, no PPC call.
@@ -9626,12 +9244,14 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   const bool ui_dirty = refii_bridge_ui_data_take_dirty() != 0;
   if ((tick % 15u) == 0u) {
     SampleHeroDerived(ctx, base);
-    SampleHeroInventory(base);
+    SampleHeroInventory(ctx, base);
     ArmHudShow(ctx, base);
   } else if (ui_dirty) {
     SampleHeroDerived(ctx, base);
-    SampleHeroInventory(base);
+    SampleHeroInventory(ctx, base);
   }
+  SampleHeroVitals(ctx, base);
+  SampleQuestLog(ctx, base);
   if (ui_dirty) {
     refii_bridge_ui_data_published();
   }
@@ -9643,14 +9263,11 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   MaybeFadeInCoopScreen(ctx, base);
   MaybeExitJoinerCoopPause(ctx, base);
   ++g_coop_ticks;
-  CheckGuestHeaps(base, g_coop_ticks);
   CoopRedress(ctx, base);
   SamplePlayerTwoHud(ctx, base);
   if (refii_bridge_is_classic_renderer() != 0) {
     DrivePlayerTwoDrunk(ctx, base);
   }
-
-  MaybeArmInGameSimulation(ctx, base);
 
   // After the drain, so a "New Game" that just ran is reflected in the next answer rather than
   // the one before it.

@@ -93,7 +93,7 @@ std::atomic<uint32_t> g_stated_modal_mode{1};
 std::atomic<uint32_t> g_stated_modal_id{0};
 std::atomic<uint32_t> g_stated_tab{0};
 std::atomic<uint32_t> g_stated_screens_up{0};
-constexpr uint32_t kStatedValues = 32u;
+constexpr uint32_t kStatedValues = 64u;
 std::atomic<uint32_t> g_stated_values[kStatedValues]{};
 
 }  // namespace

@@ -39,7 +39,62 @@ std::atomic<uint32_t> g_events{0};
 std::atomic<uint64_t> g_posted{0};
 std::atomic<uint64_t> g_drained{0};
 
+/// The session as the manager's SetState last stated it (hooks/pubgame_pump.cpp).
+struct StatedSession {
+  uint32_t state = 0u;
+  uint32_t profile = 0u;
+  uint32_t words[18] = {};
+  std::string game;
+  std::string variation;
+  std::string name;
+  char language[3] = {};
+};
+
+std::mutex g_session_lock;
+StatedSession g_session;
+
+void CopyText(const std::string& text, char* out, uint32_t capacity) {
+  if (out == nullptr || capacity == 0u) {
+    return;
+  }
+  const size_t length = text.size() < capacity - 1u ? text.size() : capacity - 1u;
+  std::memcpy(out, text.data(), length);
+  out[length] = '\0';
+}
+
 }  // namespace
+
+/// RefiiHostGetPubGame's six words (state, profile, gold and debt high word first) and strings.
+void StatedPubGame(uint32_t* out, char* game, uint32_t game_capacity, char* variation,
+                   uint32_t variation_capacity) {
+  std::lock_guard<std::mutex> guard(g_session_lock);
+  out[0] = g_session.state;
+  out[1] = g_session.profile;
+  for (int i = 0; i < 4; ++i) {
+    out[2 + i] = g_session.profile != 0u ? g_session.words[i] : 0u;
+  }
+  CopyText(g_session.game, game, game_capacity);
+  CopyText(g_session.variation, variation, variation_capacity);
+}
+
+/// RefiiHostGetPubGameProfile's fourteen words, name and language; false with no profile stated.
+bool StatedPubGameProfile(uint32_t* out, char* name, uint32_t name_capacity, char* language,
+                          uint32_t language_capacity) {
+  std::lock_guard<std::mutex> guard(g_session_lock);
+  if (g_session.profile == 0u) {
+    return false;
+  }
+  for (int i = 0; i < 14; ++i) {
+    out[i] = g_session.words[4 + i];
+  }
+  CopyText(g_session.name, name, name_capacity);
+  if (language != nullptr && language_capacity > 2u) {
+    language[0] = g_session.language[0];
+    language[1] = g_session.language[1];
+    language[2] = '\0';
+  }
+  return true;
+}
 
 /// Godot plays the pub games; the guest's own Scaleform module must not be created.
 void ClaimPubGames(bool claimed) {
@@ -123,5 +178,26 @@ int32_t refii_bridge_pubgame_take_command(uint32_t* kind, char* text, size_t tex
 
 void refii_bridge_pubgame_note_event(uint32_t bits) {
   refii::vfs::g_events.fetch_or(bits, std::memory_order_acq_rel);
+}
+
+void refii_bridge_pubgame_stated_state(uint32_t state) {
+  std::lock_guard<std::mutex> guard(refii::vfs::g_session_lock);
+  refii::vfs::g_session.state = state;
+}
+
+void refii_bridge_pubgame_stated_session(uint32_t profile, const char* game, const char* variation,
+                                         const uint32_t* words, const char* name, const char* language) {
+  std::lock_guard<std::mutex> guard(refii::vfs::g_session_lock);
+  refii::vfs::StatedSession& session = refii::vfs::g_session;
+  session.profile = profile;
+  session.game = game != nullptr ? game : "";
+  session.variation = variation != nullptr ? variation : "";
+  session.name = name != nullptr ? name : "";
+  for (int i = 0; i < 18; ++i) {
+    session.words[i] = words != nullptr ? words[i] : 0u;
+  }
+  session.language[0] = language != nullptr ? language[0] : '\0';
+  session.language[1] = language != nullptr && language[0] != '\0' ? language[1] : '\0';
+  session.language[2] = '\0';
 }
 }  // extern "C"

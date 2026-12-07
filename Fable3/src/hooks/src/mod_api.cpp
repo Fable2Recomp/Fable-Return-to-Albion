@@ -857,7 +857,7 @@ extern "C" int32_t refii_mod_release_lock(PPCContext* ctx, uint8_t* base, int32_
   if (ctx == nullptr || base == nullptr || (player != 1 && player != 2)) {
     return 0;
   }
-  return modlua::ReleaseLock(base, player) ? 1 : 0;
+  return modlua::ReleaseLock(*ctx, base, player) ? 1 : 0;
 }
 
 // Route: Refii.switch_target(p, left) (Targeting.CheckForBetterTargetInDirection); the target held after.

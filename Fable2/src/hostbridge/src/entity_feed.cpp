@@ -222,7 +222,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetMinimapLive(uint32_t* out, uint32_t c
 /// (`sub_82761CE8`): +28 skeleton id, +36 begin, +40 end of the byte vector. Returns the byte
 /// count written (0 for a node that is not a mask or whose vector is not readable) and, when
 /// asked, the skeleton id the mask was built against.
-/// WHAT ANY ENTITY WEARS — RefiiHostGetWornItems for an entity other than the hero. The hider
+/// WHAT ANY ENTITY WEARS. The hider
 /// the guest sends its mesh instance (`sub_82229BE0`) is built at commit time from the GDB, not
 /// stored: for every record of the appearance-modifier component (id 15, the same vector the
 /// hero walk reads) it merges (`sub_824C13A8`) the item's `ClustersCovered` property — or
@@ -545,8 +545,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityOwnLightZone(uint32_t entity) {
 /// And the node layout from the save writer `sub_82367398`, which walks the same tree:
 /// A villager's opinion of player `player` (1 or 2) by its network id: the five axes (love, fear,
 /// attractiveness, morality, respect) into `out`. Player one's are the opinion component's current
-/// axes (+44); player two's the set kept for them (current at block+20), or the villager's base
-/// attitudes (+24) before player two has done anything there. The entity is found the guest's way,
+/// axes (+44); player two's the set kept for them (current at block+20), none before one is kept
+/// (mod_events.cpp OpinionFirstBlock; a henchman has none). The entity is found the guest's way,
 /// in the UID map at players+136 (`sub_82264488`: {left +0, parent +4, right +8, key high +12, low
 /// +16, value +20, nil byte +25}). Returns 1 when found.
 REFII_HOST_ABI_EXPORT int RefiiHostGetOpinionOfUid(uint64_t uid, int player, float* out) {
@@ -587,13 +587,16 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetOpinionOfUid(uint64_t uid, int player, flo
     }
     uint8_t two[REFII_OPINION_BLOCK_BYTES];
     const bool kept = player == 2 && refii_bridge_opinion_two_load(opinion, two) != 0;
+    if (player == 2 && !kept) {
+        return 0;
+    }
     for (uint32_t axis = 0; axis < 5u; ++axis) {
         uint32_t raw = 0u;
         if (kept) {
             std::memcpy(&raw, two + 20u + (4u * axis), sizeof(raw));
             raw = __builtin_bswap32(raw);
         } else {
-            raw = word(opinion + (player == 1 ? 44u : 24u) + (4u * axis));
+            raw = word(opinion + 44u + (4u * axis));
         }
         std::memcpy(&out[axis], &raw, sizeof(raw));
     }

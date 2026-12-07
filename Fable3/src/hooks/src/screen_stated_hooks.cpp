@@ -17,11 +17,27 @@
 // setting 3 whenever their word `*rules` keeps bit 27 (0x08000000: `extrwi r10,r11,1,4`
 // disc 0x8249B6A8, `li r5,3` / SetState disc 0x8249B6D8 / disc 0x8249B6DC). `@Hud.Root(state)` on each return.
 //
+// THE HUD'S OBJECTS. H is built by its constructor sub_824CBCA0 / disc sub_825C0208 (this in r3, kept
+// in r30, returned `mr r3,r30` 0x824CCB6C / 0x825C1088), the sole caller of which is the GUI's factory
+// (0x825ED654 / 0x825BF86C) storing it at GUI+0x20 (`stw r29,0x18(r25)`, r25 = GUI+8, 0x825ECF74 /
+// 0x825BF18C). Its destructor sub_824CCB80 / disc sub_825C1098 runs before every free of it (the factory
+// 0x825ECF68 / 0x825BF180, the GUI's teardown 0x82333340, 0x823321F4) and zeroes the fields. The
+// objects are the ctor's stores into H (the only writers into H at these offsets):
+// +0x18 0x824CBE34, +0x1C 0x824CBE78, +0x30 0x824CC0A0, +0x34 0x824CC140, +0x78 0x824CC9FC,
+// +0x7C 0x824CCA30 (disc 0x825C039C, 0x825C03E0, 0x825C05CC, 0x825C066C, 0x825C0F38, 0x825C0F6C); the
+// target names +0x70 / +0x74 are stored by the ctor (0x824CC990 / 0x824CC9C8, disc 0x825C0ECC / 0x825C0F04)
+// and REPLACED by the HUD.bgf load sub_824CD3F8(H) / disc sub_825C18C0 (`stw r30,0x70(r31)` 0x824CD5A4,
+// `stw r30,0x74(r31)` 0x824CD5DC / disc 0x825C1A6C, 0x825C1AA4). Each is taken from H after the call that
+// stored it.
+//
 // THE SAVE MENU (*(SM+56), SM = *(GUI+0x1C)): open sub_829B4E18(menu, allowed, entity) stores
 // +0 = 1 (0x829B4EF0), +1 = allowed (0x829B4F20) and the cursor +12 = allowed ? 1 : 3
 // (0x829B4F3C / 0x829B4F48) before its presentation block, and may refuse (0x829B4ECC); every
 // cursor change funnels into sub_829B5350(menu) with the row at +12 (0x829B535C: 1 Save, 2 Save
-// and Quit, 3 Quit, 4 Character Management); close sub_829B50A0(menu) clears +0 (0x829B50BC).
+// and Quit, 3 Quit, 4 Character Management) — the steps store +12 then call it (`stw r6,0xC(r31)` /
+// `bl sub_829B5350` 0x829B5524..0x829B5528, 0x829B55D8..0x829B55DC; disc 0x8296CCDC / 0x8296CD90), and
+// no other code but the open and the close stores +12 (0x829B4C00..0x829B5800 scanned; disc the same);
+// close sub_829B50A0(menu) clears +0 (0x829B50BC).
 // `@SaveMenu.Open(allowed, row)`, `@SaveMenu.Row(row)`, `@SaveMenu.Close`.
 //
 // THE OPTIONS QUERY sub_825F6D30(box, tag) is options_hooks.cpp's (re-expressed there).
@@ -56,8 +72,12 @@
 
 #include "box_answers.h"
 #include "gui_statements.h"
+#include "hud_levers.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
+REX_EXTERN(__imp__rex_Hud_Ctor);
+REX_EXTERN(__imp__rex_Hud_Dtor);
+REX_EXTERN(__imp__rex_Hud_Load);
 REX_EXTERN(__imp__rex_Hud_Hide);
 REX_EXTERN(__imp__rex_Hud_Show);
 REX_EXTERN(__imp__rex_CutsceneRules_Apply);
@@ -81,8 +101,6 @@ namespace {
 
 using namespace refii::fable3;
 
-const refii::guest::Addr kGuiManager{0x83596F84u};
-constexpr uint32_t kGuiHud = 0x20u;
 constexpr uint32_t kHudMoneyOne = 120u;
 constexpr uint32_t kHudMoneyTwo = 124u;
 constexpr uint32_t kHudTargetsOne = 112u;
@@ -102,21 +120,28 @@ std::atomic<uint32_t> g_save_menu{0u};
 std::atomic<int64_t> g_crime_fine{-1};
 std::atomic<int64_t> g_crime_seconds{-1};
 
-uint32_t HudWord(const uint8_t* base, uint32_t offset) {
-  const uint32_t gui = LoadGuestU32(base, kGuiManager);
-  const uint32_t hud = Plausible(gui) ? LoadGuestU32(base, gui + kGuiHud) : 0u;
-  return Plausible(hud) ? LoadGuestU32(base, hud + offset) : 0u;
+/// H as its constructor returned it, 0 once its destructor ran; and its objects (the head note), by
+/// offset / 4 from +0x18 (+0x18 .. +0x7C).
+constexpr uint32_t kHudFirst = 0x18u;
+constexpr uint32_t kHudLast = 0x7Cu;
+constexpr uint32_t kHudObjectOffsets[] = {0x18u, 0x1Cu, 0x30u, 0x34u, 0x70u, 0x74u, 0x78u, 0x7Cu};
+std::atomic<uint32_t> g_hud{0u};
+std::atomic<uint32_t> g_hud_objects[(kHudLast - kHudFirst) / 4u + 1u]{};
+
+void TakeHudObject(const uint8_t* base, uint32_t hud, uint32_t offset) {
+  const uint32_t object = LoadGuestU32(base, hud + offset);
+  g_hud_objects[(offset - kHudFirst) / 4u].store(Plausible(object) ? object : 0u);
 }
 
 /// 0 or 1 for the widget of player one or two, -1 for neither.
-int32_t PlayerOf(const uint8_t* base, uint32_t widget, uint32_t one, uint32_t two) {
-  if (base == nullptr || widget == 0u) {
+int32_t PlayerOf(uint32_t widget, uint32_t one, uint32_t two) {
+  if (widget == 0u) {
     return -1;
   }
-  if (widget == HudWord(base, one)) {
+  if (widget == StatedHudObject(one)) {
     return 0;
   }
-  return widget == HudWord(base, two) ? 1 : -1;
+  return widget == StatedHudObject(two) ? 1 : -1;
 }
 
 void StateRoot(int32_t state, const char* via) {
@@ -131,6 +156,51 @@ Statement& AddInt(Statement& statement, uint32_t value) {
 }
 
 }  // namespace
+
+namespace refii::fable3 {
+
+uint32_t StatedHudObject(uint32_t offset) {
+  if (offset < kHudFirst || offset > kHudLast || (offset & 3u) != 0u) {
+    return 0u;
+  }
+  return g_hud_objects[(offset - kHudFirst) / 4u].load();
+}
+
+}  // namespace refii::fable3
+
+/// sub_824CBCA0(H) / disc sub_825C0208: H's objects, from H after its constructor.
+REX_EXTERN(rex_Hud_Ctor) {
+  const uint32_t hud = ctx.r3.u32;
+  __imp__rex_Hud_Ctor(ctx, base);
+  if (base == nullptr || !Plausible(hud)) {
+    return;
+  }
+  for (const uint32_t offset : kHudObjectOffsets) {
+    TakeHudObject(base, hud, offset);
+  }
+  g_hud.store(hud);
+}
+
+/// sub_824CCB80(H) / disc sub_825C1098: the HUD gone; its objects with it.
+REX_EXTERN(rex_Hud_Dtor) {
+  uint32_t hud = ctx.r3.u32;
+  __imp__rex_Hud_Dtor(ctx, base);
+  if (hud != 0u && g_hud.compare_exchange_strong(hud, 0u)) {
+    for (std::atomic<uint32_t>& object : g_hud_objects) {
+      object.store(0u);
+    }
+  }
+}
+
+/// sub_824CD3F8(H) / disc sub_825C18C0, the HUD.bgf load: the target names it rebuilt.
+REX_EXTERN(rex_Hud_Load) {
+  const uint32_t hud = ctx.r3.u32;
+  __imp__rex_Hud_Load(ctx, base);
+  if (base != nullptr && hud != 0u && hud == g_hud.load()) {
+    TakeHudObject(base, hud, kHudTargetsOne);
+    TakeHudObject(base, hud, kHudTargetsTwo);
+  }
+}
 
 REX_EXTERN(rex_Hud_Hide) {
   __imp__rex_Hud_Hide(ctx, base);
@@ -188,7 +258,7 @@ REX_EXTERN(rex_SaveMenu_Close) {
 
 /// sub_8287C2C8(A, old, delta, kingdom).
 REX_EXTERN(rex_MoneyAlert_Change) {
-  const int32_t player = PlayerOf(base, ctx.r3.u32, kHudMoneyOne, kHudMoneyTwo);
+  const int32_t player = PlayerOf(ctx.r3.u32, kHudMoneyOne, kHudMoneyTwo);
   const bool busy = base != nullptr && Plausible(ctx.r3.u32) && base[ctx.r3.u32 + kMoneyBusy] != 0u;
   Statement statement("@Hud.Money.Change");
   statement.Add(Number(static_cast<float>(player)));
@@ -200,7 +270,7 @@ REX_EXTERN(rex_MoneyAlert_Change) {
 
 /// sub_8287BFD8(A, amount, kingdom).
 REX_EXTERN(rex_MoneyAlert_Show) {
-  const int32_t player = PlayerOf(base, ctx.r3.u32, kHudMoneyOne, kHudMoneyTwo);
+  const int32_t player = PlayerOf(ctx.r3.u32, kHudMoneyOne, kHudMoneyTwo);
   Statement statement("@Hud.Money.Show");
   statement.Add(Number(static_cast<float>(player)));
   AddInt(statement, ctx.r4.u32);
@@ -209,14 +279,14 @@ REX_EXTERN(rex_MoneyAlert_Show) {
 }
 
 REX_EXTERN(rex_MoneyAlert_Hide) {
-  const int32_t player = PlayerOf(base, ctx.r3.u32, kHudMoneyOne, kHudMoneyTwo);
+  const int32_t player = PlayerOf(ctx.r3.u32, kHudMoneyOne, kHudMoneyTwo);
   Statement("@Hud.Money.Hide").Add(Number(static_cast<float>(player))).Post();
   __imp__rex_MoneyAlert_Hide(ctx, base);
 }
 
 /// sub_82604EF8(TN, target, viewer, keep).
 REX_EXTERN(rex_TargetNames_Show) {
-  const int32_t player = PlayerOf(base, ctx.r3.u32, kHudTargetsOne, kHudTargetsTwo);
+  const int32_t player = PlayerOf(ctx.r3.u32, kHudTargetsOne, kHudTargetsTwo);
   Statement("@Hud.Target.Show")
       .Add(Number(static_cast<float>(player)))
       .Add(Text(Hex(ctx.r4.u32)))
@@ -227,7 +297,7 @@ REX_EXTERN(rex_TargetNames_Show) {
 }
 
 REX_EXTERN(rex_TargetNames_Clear) {
-  const int32_t player = PlayerOf(base, ctx.r3.u32, kHudTargetsOne, kHudTargetsTwo);
+  const int32_t player = PlayerOf(ctx.r3.u32, kHudTargetsOne, kHudTargetsTwo);
   Statement("@Hud.Target.Clear").Add(Number(static_cast<float>(player))).Post();
   __imp__rex_TargetNames_Clear(ctx, base);
 }
@@ -338,6 +408,10 @@ void ForgetSaveMenu() {
 
 uint32_t OpenSaveMenu() {
   return g_save_menu.load();
+}
+
+int32_t SaveMenuRow() {
+  return g_save_row.load();
 }
 
 }  // namespace refii::fable3

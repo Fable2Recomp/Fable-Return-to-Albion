@@ -1,6 +1,7 @@
 // refii - Fable 2 host bridge co-op session, partner, prompt, and RexNet feeds.
 
 #include "fable2_bridge_internal.h"
+#include "core/guest_tick_queue.h"
 
 #if defined(REXGLUE_ENABLE_REXNET)
 #include <rex/net/rexnet.h>
@@ -57,21 +58,15 @@ uint32_t Fable2NetHostState(char* out, uint32_t capacity) {
     return Emit(row, out, capacity);
 }
 
-/// Opens or closes our session to joiners — the byte `XboxLive.SetSessionJoinable` writes.
+/// Opens or closes our session to joiners: the pump calls the guest's own
+/// `XboxLive.SetSessionJoinable` (guest_tick_pump.cpp `CoopJoinable:`). 0 when no session exists.
 int Fable2NetSetJoinable(int on) {
     rex::memory::Memory* memory = SafeKernelMemory();
     uint8_t* base = memory == nullptr ? nullptr : memory->virtual_membase();
-    if (base == nullptr) {
+    if (base == nullptr || NetContext(base) == 0u) {
         return 0;
     }
-
-    const uint32_t context = NetContext(base);
-    if (context == 0u) {
-        return 0;
-    }
-
-    const uint8_t value = on != 0 ? 1u : 0u;
-    return StoreGuest(base, context + kNetJoinableByte, &value, sizeof(value)) ? 1 : 0;
+    return refii::vfs::PostGuestTickAction(on != 0 ? "CoopJoinable:on" : "CoopJoinable:off") != 0u ? 1 : 0;
 }
 
 }  // namespace refii::fable2::bridge
@@ -347,27 +342,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopSession(uint32_t* out_words, uint
     }
     out_words[7] = PlayerEntityForKey(base, 1u);
     const uint32_t record2 = (written >= 12u) ? PlayerMapRecordForKey(base, 2u) : 0u;
-    uint32_t p2_entity = 0u;
-    // Check EM+116 slot via PlayerEntityForKey? Avoid second PlayerMapRecordForKey walk when already resolved:
-    {
-        const uint32_t root2 = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
-        const uint32_t game2 = plausible(root2) ? GuestWordAt(base, root2 + 12u) : 0u;
-        const uint32_t holder = plausible(game2) ? GuestWordAt(base, game2 + 88u) : 0u;
-        const uint32_t slot = plausible(holder) ? GuestWordAt(base, holder + 4u) : 0u;
-        const uint32_t manager2 = plausible(slot) ? GuestWordAt(base, slot) : 0u;
-        const uint32_t object = plausible(manager2) ? GuestWordAt(base, manager2 + 116u) : 0u;
-        const uint32_t em_entity = plausible(object) ? GuestWordAt(base, object) : 0u;
-        if (plausible(em_entity)) {
-            p2_entity = em_entity;
-        } else {
-            const uint32_t rec = (written >= 12u) ? record2 : PlayerMapRecordForKey(base, 2u);
-            const uint32_t control = (rec != 0u) ? GuestWordAt(base, rec + 16u) : 0u;
-            const uint32_t hero = plausible(control) ? GuestWordAt(base, control) : 0u;
-            if (plausible(hero)) {
-                p2_entity = hero;
-            }
-        }
-    }
+    const uint32_t p2_entity = PlayerEntityForKey(base, 2u);
     out_words[8] = p2_entity;
     const uint32_t root = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
     const uint32_t game = plausible(root) ? GuestWordAt(base, root + 12u) : 0u;
@@ -418,8 +393,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroStateApplied(uint32_t player) {
 ///                  `*(*(*(game+88)+4)+104)` (0x82176c10) — read as the driver reads it; the button
 ///                  (`sub_825DD3C8`, a call) is not stated here;
 ///   opinion      — the opinion component's current axis (+44 + 4·axis), from the VILLAGER'S
-///                  OPINION OF PLAYER TWO (core/coop_opinion.cpp) — their base attitudes until
-///                  player two has done something there;
+///                  OPINION OF PLAYER TWO (core/coop_opinion.cpp); the constructor's 0 on the
+///                  axis until a set is kept (mod_events.cpp OpinionFirstBlock; a henchman has none);
 ///   marry/divorce— the guest asks hero one's family and eligibility only; not stated.
 /// The title is the guest's own composition, called for this target in the pump
 /// (RefiiHostGetPlayerTwoHud). Words as RefiiHostGetTargetedQuery's; returns 12.
@@ -493,8 +468,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerTwoTargetedQuery(uint32_t* out_
             std::memcpy(&raw, two + 20u + (4u * axis), sizeof(raw));
             raw = __builtin_bswap32(raw);
             std::memcpy(&value, &raw, sizeof(value));
-        } else {
-            value = f32(opinion + 24u + (4u * axis));
         }
         out_words[11] = bits(axis == 1u ? (value - 1.0f) * -0.5f : (value + 1.0f) * 0.5f);
     }

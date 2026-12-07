@@ -1,50 +1,8 @@
 #include "fable2_bridge_internal.h"
+#include "core/hero_feed.h"
 
 using namespace refii::hostcore;
 using namespace refii::fable2::bridge;
-
-namespace {
-
-bool RefiiRegionHasActiveStop(const uint8_t* base, uint32_t region) {
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    // Both vectors are pairs, stride 8 (`sub_82518380`): the outer walk is `v8 += 2` on an
-    // `int**` (0x82518478) ending at `*(region+20)`, the inner `v11 += 2` on an `int*`
-    // (0x82518468) ending at `level+12`. Only the first word of each pair is an entry.
-    const uint32_t levels = GuestWordAt(base, region + 16u);
-    const uint32_t levelsEnd = GuestWordAt(base, region + 20u);
-    if (!plausible(levels) || !plausible(levelsEnd) || levelsEnd < levels ||
-        ((levelsEnd - levels) % 8u) != 0u || ((levelsEnd - levels) / 8u) > 256u) {
-        return false;
-    }
-
-    for (uint32_t levelSlot = levels; levelSlot < levelsEnd; levelSlot += 8u) {
-        const uint32_t level = GuestWordAt(base, levelSlot);
-        if (!plausible(level)) {
-            continue;
-        }
-
-        const uint32_t stops = GuestWordAt(base, level + 8u);
-        const uint32_t stopsEnd = GuestWordAt(base, level + 12u);
-        if (!plausible(stops) || !plausible(stopsEnd) || stopsEnd < stops ||
-            ((stopsEnd - stops) % 8u) != 0u || ((stopsEnd - stops) / 8u) > 256u) {
-            continue;
-        }
-
-        for (uint32_t stopSlot = stops; stopSlot < stopsEnd; stopSlot += 8u) {
-            const uint32_t stop = GuestWordAt(base, stopSlot);
-            if (plausible(stop) && GuestByteAt(base, stop) != 0u &&
-                !ReadGuestString(base, stop + 8u).empty()) {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-
-}  // namespace
 
 extern "C" {
 
@@ -143,6 +101,9 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
     return hero.known ? 1 : 0;
 }
 
+/// The resolved hero's vitals as the pump last sampled them on the guest's thread through the
+/// guest's own getters (Fable2/src/vfs/src/hooks/hero_vitals_sample.cpp). Returns the hero, with
+/// the buffers zeroed when no block was published for it yet.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroVitals(uint32_t* words, uint32_t word_capacity,
                                                      float* values, uint32_t value_capacity) {
     auto* memory = SafeKernelMemory();
@@ -160,80 +121,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroVitals(uint32_t* words, uint32_t 
         return hero;
     }
 
-    const auto word = [&](uint32_t index, uint32_t value) {
-        if (words != nullptr && index < word_capacity) {
-            words[index] = value;
-        }
-    };
-    const auto real = [&](uint32_t index, float value) {
-        if (values != nullptr && index < value_capacity) {
-            values[index] = value;
-        }
-    };
-    const auto read_float = [base](uint32_t at) {
-        const uint32_t bits = GuestWordAt(base, at);
-        float out = 0.0f;
-        std::memcpy(&out, &bits, sizeof(out));
-        return out;
-    };
-
-    for (uint32_t i = 0; i < 17u; ++i) word(i, 0u);
-    for (uint32_t i = 0; i < 20u; ++i) real(i, 0.0f);
-
-    // Component ids are the ones each component's own registration stores beside its name —
-    // CECInventory 13, CECHealth 36, CECStats 57, CECMoney 81, CECExperience 164.
-    if (const uint32_t money = EntityComponent(base, hero, 81u)) {
-        word(0, GuestWordAt(base, money + 0x0Cu));
-    }
-
-    if (const uint32_t health = EntityComponent(base, hero, 36u)) {
-        real(0, read_float(health + 0x14u));
-        real(1, read_float(health + 0x18u));
-        real(2, read_float(health + 0x1Cu));
-
-        uint32_t flags = 0u;
-        if (GuestByteAt(base, health + 0x131u) != 0u) flags |= 1u;
-        if (GuestByteAt(base, health + 0x133u) != 0u) flags |= 2u;
-        word(2, flags);
-    }
-
-    if (const uint32_t stats = EntityComponent(base, hero, 57u)) {
-        word(1, GuestWordAt(base, stats + 0x1Cu));
-
-        real(3, read_float(stats + 0x10u));
-        real(4, read_float(stats + 0x24u));
-        real(5, read_float(stats + 0x14u));
-        real(6, read_float(stats + 0x18u));
-        real(7, read_float(stats + 0x28u));
-        real(8, read_float(stats + 0x2Cu));
-
-        real(9, read_float(stats + 0x40u));
-        real(10, read_float(stats + 0x44u));
-        real(11, read_float(stats + 0x48u));
-
-        // Ids 1..14; slot 0 is never a hero ability, and the guest's own loop skips it.
-        for (uint32_t id = 1u; id <= 14u; ++id) {
-            word(2u + id, GuestWordAt(base, stats + 0x110u + 4u * id));
-        }
-    }
-
-    // Two heap arrays, four floats each, through the vector headers based at +0x0C and +0x1C,
-    // so the DATA pointers are at +0x10 and +0x20. Pools: General, Strength, Skill, Will.
-    if (const uint32_t experience = EntityComponent(base, hero, 164u)) {
-        const uint32_t available = GuestWordAt(base, experience + 0x10u);
-        const uint32_t earned = GuestWordAt(base, experience + 0x20u);
-        const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-        for (uint32_t pool = 0; pool < 4u; ++pool) {
-            if (plausible(available)) {
-                real(12u + pool, read_float(available + 4u * pool));
-            }
-            if (plausible(earned)) {
-                real(16u + pool, read_float(earned + 4u * pool));
-            }
-        }
-    }
-
+    for (uint32_t i = 0; words != nullptr && i < word_capacity && i < REFII_HERO_VITAL_WORDS; ++i) words[i] = 0u;
+    for (uint32_t i = 0; values != nullptr && i < value_capacity && i < REFII_HERO_VITAL_VALUES; ++i) values[i] = 0.0f;
+    refii_bridge_hero_vitals_snapshot(hero, words, word_capacity, values, value_capacity);
     return hero;
 }
 
@@ -289,112 +179,18 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerInventory(int32_t player, uint3
 
 
 
+/// The resolved hero's quest log, nine words per quest, as the pump last sampled it on the guest's
+/// thread (Fable2/src/vfs/src/hooks/quest_log_sample.cpp): record, flags (1 +12, 2 +21, 4 +22,
+/// 8 +77, 16 +78, 32 Primary +20, 64 Active +13), Rating, RewardRenown, RewardMoney, the
+/// objective's `%1`, DaysRemaining bits, task-line count, and the objective entity the guest's
+/// getter `sub_82523500` answers. Returns the quest count.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetQuestLog(uint32_t* words, uint32_t word_capacity) {
     auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
     if (base == nullptr) {
         return 0;
     }
-
-    const uint32_t hero = ResolvePlayerHero(base);
-    if (hero == 0u) {
-        return 0;
-    }
-
-    // 102 — QuestLog.
-    const uint32_t log = EntityComponent(base, hero, 102u);
-    if (log == 0u) {
-        return 0;
-    }
-
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const uint32_t begin = GuestWordAt(base, log + 0x10u);
-    const uint32_t end = GuestWordAt(base, log + 0x14u);
-    if (begin == 0u && end == 0u) {
-        return 0;  // an empty log, not a failure
-    }
-
-    if (!plausible(begin) || !plausible(end) || end < begin) {
-        return 0;
-    }
-
-    constexpr uint32_t kStride = 12u;
-    constexpr uint32_t kMaxQuests = 512u;
-
-    // EIGHT WORDS, not three. The world map's quest and job pages show a great deal more than
-    // "does this quest exist": the star rating, both rewards, the objective's `%1` parameter
-    // and the days remaining are all plain fields on the quest object, and the pages are blank
-    // without them. Every offset is from the save serialiser `sub_825237C8`, which names them.
-    // NINE since ABI 166: word 8 is the quest's OBJECTIVE ENTITY (`sub_82523500`: the weak
-    // reference at +84, holder at +88, entity at the holder's +0), which the world map's
-    // minimap page plots as an "other quest" marker (`sub_829ABFC0`, `minimap3`).
-    constexpr uint32_t kWordsPerQuest = 9u;
-
-    const uint32_t span = end - begin;
-    if ((span % kStride) != 0u || (span / kStride) > kMaxQuests) {
-        return 0;
-    }
-
-    uint32_t found = 0;
-    for (uint32_t at = begin; at < end; at += kStride) {
-        const uint32_t quest = GuestWordAt(base, at + 4u);
-        if (!plausible(quest)) {
-            continue;
-        }
-
-        if (words != nullptr && (found * kWordsPerQuest + 8u) < word_capacity) {
-            uint32_t flags = 0u;
-            flags |= GuestByteAt(base, quest + 12u) != 0u ? 1u : 0u;
-            flags |= GuestByteAt(base, quest + 21u) != 0u ? 2u : 0u;
-            flags |= GuestByteAt(base, quest + 22u) != 0u ? 4u : 0u;
-            flags |= GuestByteAt(base, quest + 77u) != 0u ? 8u : 0u;
-            flags |= GuestByteAt(base, quest + 78u) != 0u ? 16u : 0u;
-
-            // `Primary` and `Active` pick the banner the quest page opens with.
-            flags |= GuestByteAt(base, quest + 20u) != 0u ? 32u : 0u;
-            flags |= GuestByteAt(base, quest + 13u) != 0u ? 64u : 0u;
-
-            uint32_t* row = words + found * kWordsPerQuest;
-            row[0] = GuestWordAt(base, quest + 4u);
-            row[1] = flags;
-            row[2] = GuestWordAt(base, quest + 28u);   // Rating — the star strip's slide
-            row[3] = GuestWordAt(base, quest + 32u);   // RewardRenown
-            row[4] = GuestWordAt(base, quest + 36u);   // RewardMoney
-            row[5] = GuestWordAt(base, quest + 40u);   // CurrentObjectiveParameter, the `%1`
-            row[6] = GuestWordAt(base, quest + 44u);   // DaysRemaining, raw float bits
-
-            {
-                const uint32_t holder = GuestWordAt(base, quest + 88u);
-                const uint32_t target = plausible(holder) ? GuestWordAt(base, holder) : 0u;
-                row[8] = plausible(target) ? target : 0u;
-            }
-
-            // How many task lines it has. The vector at +104/+108 is stride 8,
-            // `{ LHString babelTag; u8 Succeeded; }`; the LAST entry is the current task and
-            // everything before it is a completed one. The tags themselves cross through
-            // RefiiHostGetQuestTasks, which only the highlighted quest ever needs.
-            const uint32_t tasks_begin = GuestWordAt(base, quest + 104u);
-            const uint32_t tasks_end = GuestWordAt(base, quest + 108u);
-            row[7] = plausible(tasks_begin) && tasks_end > tasks_begin &&
-                             ((tasks_end - tasks_begin) % 8u) == 0u &&
-                             (tasks_end - tasks_begin) <= 0x400u
-                         ? (tasks_end - tasks_begin) / 8u
-                         : 0u;
-        }
-
-        ++found;
-    }
-
-    if (GuestWordAt(base, log + 0x10u) != begin || GuestWordAt(base, log + 0x14u) != end) {
-        return 0;
-    }
-
-    return found;
+    return refii_bridge_quest_log_snapshot(ResolvePlayerHero(base), words, word_capacity);
 }
 
 /// One quest's task lines' COMPLETED bytes, in the order of the task vector: the
@@ -448,105 +244,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetQuestTaskStates(uint32_t record_id, u
     }
 
     return 0;
-}
-
-
-
-
-
-/// The items the hero is currently WEARING, two words each — {recordId, category}.
-///
-/// Needed because a clothing list must not offer what is already on: the guest drops the worn
-/// garment from its own list when the stack holds only one (`sub_8242FB28`). Godot builds that
-/// list from the data areas now, so it needs the same fact.
-///
-/// THE CONTAINER, verified in disassembly rather than from the decompiler, which renders the
-/// walk misleadingly (`IsWearingItemOfType`, 0x824C4380):
-///
-///     lwz r11, 0x10(r3)   begin        -> component + 16
-///     lwz r7,  0x14(r3)   end          -> component + 20
-///     lwz r10, 0(r11)     the item     -> element + 0 is an Entity*
-///     lwz r10, 4(r10)     record hash  -> item + 4, the same field sub_824F1C90 matches
-///     addi r11, r11, 0x18 stride       -> 24 bytes per element
-///
-/// `component + 12` is the container OBJECT — the MSVC checked-iterator base word, whose address
-/// is the owner token in every `twui r0, 0x16` guard. It is never read for data and neither do
-/// we. Category is `item + 16` (`sub_824C4418`). There is a SECOND identical vector at
-/// `component + 28`, the pending list, which this must not walk.
-///
-/// NOTHING SYNCHRONISES THIS. No mutator or reader in the component takes a lock, so the guest
-/// assumes single-threaded access, and a push REALLOCATES: `sub_824C6878` allocates, destroys the
-/// old range and frees it before publishing the new pointers. A host walk interleaved with that
-/// dereferences freed memory. So the begin pointer is re-read after the copy and a walk that saw
-/// it move is discarded entirely rather than reported half-torn.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWornItems(uint32_t* words, uint32_t word_capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const uint32_t hero = ResolvePlayerHero(base);
-    if (hero == 0u) {
-        return 0;
-    }
-
-    // 15 — AppearanceModifierManager.
-    const uint32_t appearance = EntityComponent(base, hero, 15u);
-    if (appearance == 0u) {
-        return 0;
-    }
-
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    const uint32_t begin = GuestWordAt(base, appearance + 16u);
-    const uint32_t end = GuestWordAt(base, appearance + 20u);
-    if (begin == 0u && end == 0u) {
-        return 0;  // an empty vector, not a failure
-    }
-
-    if (!plausible(begin) || !plausible(end) || end < begin) {
-        return 0;
-    }
-
-    constexpr uint32_t kStride = 24u;
-    constexpr uint32_t kMaxItems = 256u;
-    constexpr uint32_t kWordsPerItem = 2u;
-
-    const uint32_t span = end - begin;
-    if ((span % kStride) != 0u || (span / kStride) > kMaxItems) {
-        return 0;
-    }
-
-    uint32_t found = 0;
-    for (uint32_t at = begin; at < end; at += kStride) {
-        const uint32_t item = GuestWordAt(base, at);
-        if (!plausible(item)) {
-            continue;
-        }
-
-        if (words != nullptr && (found * kWordsPerItem + 1u) < word_capacity) {
-            words[found * kWordsPerItem] = GuestWordAt(base, item + 4u);
-            words[found * kWordsPerItem + 1u] = GuestWordAt(base, item + 16u);
-        }
-
-        ++found;
-    }
-
-    // The buffer moved under us — a push reallocated mid-walk, so everything above may have come
-    // out of freed memory. Report nothing rather than something wrong; the next poll is one frame
-    // away and a clothing list briefly offering a worn item is a far smaller fault than acting on
-    // garbage.
-    if (GuestWordAt(base, appearance + 16u) != begin ||
-        GuestWordAt(base, appearance + 20u) != end) {
-        return 0;
-    }
-
-    return found;
 }
 
 }  // extern "C"

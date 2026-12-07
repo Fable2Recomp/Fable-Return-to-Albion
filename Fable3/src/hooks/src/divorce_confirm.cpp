@@ -24,22 +24,20 @@
 // "yes" divorces and saves.
 //
 // THE GUARD, AT THE STATEMENTS: the accept is running (this wrapper) while a box is pushed
-// (rex_BoxQueue_Push): that box is the confirmation; its own handler took Godot's answer and posted its
-// event 68 (display_box_hooks.cpp's yes/no answer: the handler's answer 1, the message serial moved; the
-// record's own serial S is the counter BEFORE PostEvent's increment — `lwz r11,0x9B0(r30)` 0x821CFB44,
-// the counter + 1 stored back at 0x821CFB58, the old value into the record at 0x821CFB5C (`stw r11,
-// var_70`, the node's +0x28; the answer `stw r27, var_74`, +0x24) / disc `0x980`);
-// the box left its queue. The poll runs AS THE GUEST HAS IT — its yes path differs by build (two
-// arguments and a component-83 save on TU3, one on the disc) and releases the guest's own record — but
-// only on a GUI tick whose newest event-68 record is the confirmation's own answer (serial S). Any other
-// newer record is held: the poll does not run, the stamp stays, nothing divorces. A confirmation
-// overtaken by another event 68 before the poll ran (S older than the newest) runs nothing either; the
-// pending record waits for the next accept, which arms it again.
+// (rex_BoxQueue_Push): that box is the confirmation; its own handler took Godot's answer and PostEvent
+// posted its event 68 while the handler ran (display_box_hooks.cpp's yes/no answer, with the record's
+// serial S as PostEvent stated it, message_post_hooks.cpp); the box left its queue. The poll runs AS
+// THE GUEST HAS IT — its yes path differs by build (two arguments and a component-83 save on TU3, one
+// on the disc) and releases the guest's own record — but only on a GUI tick whose newest event-68
+// record is the confirmation's own answer: the last event 68 PostEvent posted carries S (PostEvent
+// inserts at the list's head, the node the poll reads). Any other newer record is held: the poll does
+// not run, the stamp stays, nothing divorces. A confirmation overtaken by another event 68 before the
+// poll ran (S older than the newest) runs nothing either; the pending record waits for the next
+// accept, which arms it again.
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <initializer_list>
 #include <mutex>
 #include <vector>
 
@@ -56,13 +54,6 @@ REX_EXTERN(__imp__rex_DivorceConfirm_Poll);
 namespace {
 
 using namespace refii::fable3;
-
-const refii::guest::Addr kGame{0x83597034u};
-/// The message system's event-68 list and its count (the poll's `lwz r11,0x334(r11)` / `lwz
-/// r8,0x338(r11)`), and a record's serial and value (+0x28 / +0x24).
-constexpr uint32_t kEvent68List = 0x334u;
-constexpr uint32_t kEvent68Count = 0x338u;
-constexpr uint32_t kRecordSerial = 0x28u;
 
 uint32_t PendingOffset() { return refii::guest::Pick(0x64u, 0x78u); }
 uint32_t StampOffset() { return refii::guest::Pick(0x6Cu, 0x80u); }
@@ -92,18 +83,6 @@ bool Erase(uint32_t box) {
     }
   }
   return false;
-}
-
-/// MS = *(*(*(*(GAME+0xC)+0x1C)+4)+0x1C), the poll's own chain (0x82297B60..0x82297B74), or 0.
-uint32_t MessageSystem(const uint8_t* base) {
-  uint32_t at = LoadGuestU32(base, kGame);
-  for (uint32_t offset : {0xCu, 0x1Cu, 4u, 0x1Cu}) {
-    if (!Plausible(at)) {
-      return 0u;
-    }
-    at = LoadGuestU32(base, at + offset);
-  }
-  return Plausible(at) ? at : 0u;
 }
 
 }  // namespace
@@ -172,15 +151,11 @@ REX_EXTERN(rex_DivorceConfirm_Poll) {
   if (base == nullptr || !Plausible(pending_owner) || LoadGuestU32(base, pending_owner + PendingOffset()) == 0u) {
     return;  // the guest's own first test: nothing armed, nothing done (0x82297B4C..0x82297B5C)
   }
-  const uint32_t ms = MessageSystem(base);
-  if (ms == 0u || LoadGuestU32(base, ms + kEvent68Count) == 0u) {
-    return;  // (0x82297B78..0x82297B80)
+  uint32_t newest = 0u;
+  if (!LastPostedSerial(kEventQuestionAnswer, newest)) {
+    return;  // no event 68 posted: the guest's list is empty (0x82297B78..0x82297B80)
   }
-  const uint32_t newest = LoadGuestU32(base, LoadGuestU32(base, ms + kEvent68List));
-  if (!Plausible(newest)) {
-    return;
-  }
-  const int32_t serial = static_cast<int32_t>(LoadGuestU32(base, newest + kRecordSerial));
+  const int32_t serial = static_cast<int32_t>(newest);
   const int32_t stamp = static_cast<int32_t>(LoadGuestU32(base, pending_owner + StampOffset()));
   if (serial <= stamp) {
     return;  // not past the stamp: the guest returns (`ble` 0x82297B98)

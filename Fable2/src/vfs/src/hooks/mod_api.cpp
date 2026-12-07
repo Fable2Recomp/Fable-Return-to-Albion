@@ -14,10 +14,12 @@
 #include <rex/logging.h>
 
 #include "core/coop_item_receivers.h"
+#include "core/entity_component.h"
 #include "core/guest_state.h"
 #include "core/joiner_world_rule.h"
 #include "core/joiner_write_rule.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/players_state.h"
 #include "core/refii_mod.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
@@ -192,30 +194,10 @@ namespace {
 
 extern "C" uint32_t refii_mod_local_hero(uint8_t* base) { return refii::vfs::HeroEntity(base); }
 
-/// The players' heroes as the guest itself finds them (`sub_824CE278` 0x824ce3c0): the entity
-/// registry `*(*(*(*(root)+0xC)+0x58)+4)` (the global at 0x83496B28), then `sub_8222C1B8` reads
-/// player 1's handle at +0x6C and `sub_828E5A78` player 2's at +0x74, each a pointer to the
-/// entity. Inlined rather than called: sub_828E5A78 is not emitted in the generated module.
+/// The players' heroes as the entity manager's Add states them (core/players_state.h).
 extern "C" uint32_t refii_mod_player_hero(uint8_t* base, int32_t player) {
-  if (player != 1 && player != 2) {
-    return 0u;
-  }
-
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  uint32_t at = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  for (uint32_t offset : {0xCu, 0x58u, 0x4u, 0x0u}) {
-    if (!plausible(at)) {
-      return 0u;
-    }
-    at = refii::vfs::LoadGuestU32(base, at + offset);
-  }
-
-  if (!plausible(at)) {
-    return 0u;
-  }
-
-  const uint32_t handle = player == 1 ? refii_bridge_hero_one_holder(base, at) : refii::vfs::LoadGuestU32(base, at + 0x74u);
-  return plausible(handle) ? refii::vfs::LoadGuestU32(base, handle) : 0u;
+  (void)base;
+  return refii_bridge_player_hero(player);
 }
 
 extern "C" int32_t refii_mod_entity_position(PPCContext* ctx, uint8_t* base, uint32_t entity, float* out_xyz) {
@@ -250,39 +232,7 @@ extern "C" int32_t refii_mod_entity_position(PPCContext* ctx, uint8_t* base, uin
 }
 
 extern "C" uint32_t refii_mod_component(uint8_t* base, uint32_t entity, uint32_t id) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  if (id >= 256u || !plausible(entity)) {
-    return 0u;
-  }
-
-  using refii::vfs::LoadGuestU32;
-  const uint32_t present = LoadGuestU32(base, entity + 0x24u + (id / 32u) * 4u);
-  if (((present >> (id % 32u)) & 1u) == 0u) {
-    return 0u;
-  }
-
-  const uint32_t pairs = LoadGuestU32(base, entity + 0x48u);
-  const uint32_t pairs_end = LoadGuestU32(base, entity + 0x4Cu);
-  if (!plausible(pairs) || pairs_end < pairs || (pairs_end - pairs) > 8u * 512u) {
-    return 0u;
-  }
-
-  const uint32_t index = LoadGuestU32(base, entity + 0x8Cu);
-  if (plausible(index)) {
-    const uint32_t at = pairs + 8u * base[index + id];
-    if (at + 8u <= pairs_end && LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return plausible(component) ? component : 0u;
-    }
-  }
-
-  for (uint32_t at = pairs; at + 8u <= pairs_end; at += 8u) {
-    if (LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return plausible(component) ? component : 0u;
-    }
-  }
-  return 0u;
+  return refii::fable2::EntityComponentAt(base, entity, id);
 }
 
 extern "C" int32_t refii_mod_run_game_lua(PPCContext* ctx, uint8_t* base, const char* chunk) {
@@ -560,8 +510,8 @@ extern "C" int32_t refii_mod_player_for(PPCContext* ctx, uint8_t* base, uint32_t
 
 // A villager's opinion of either hero (core/coop_opinion.cpp): player one's is the opinion
 // component's own current axes (+44, five floats); player two's the set kept for them, its current
-// axes at block+20 in guest byte order, or the villager's base attitudes (+24) before player two
-// has done anything there.
+// axes at block+20 in guest byte order. None for player two until a set is kept (their hero's first
+// opinion scope there, mod_events.cpp OpinionFirstBlock); a henchman has none.
 extern "C" int32_t refii_mod_opinion(uint8_t* base, uint32_t villager, int32_t player, float* out) {
   const uint32_t opinion = villager != 0u ? refii_mod_component(base, villager, 47u) : 0u;
   if (opinion == 0u || out == nullptr || (player != 1 && player != 2)) {
@@ -569,6 +519,9 @@ extern "C" int32_t refii_mod_opinion(uint8_t* base, uint32_t villager, int32_t p
   }
   uint8_t two[REFII_OPINION_BLOCK_BYTES];
   const bool kept = player == 2 && refii_bridge_opinion_two_load(opinion, two) != 0;
+  if (player == 2 && !kept) {
+    return 0;
+  }
   for (uint32_t axis = 0; axis < 5u; ++axis) {
     if (kept) {
       uint32_t raw = 0u;
@@ -576,7 +529,7 @@ extern "C" int32_t refii_mod_opinion(uint8_t* base, uint32_t villager, int32_t p
       raw = __builtin_bswap32(raw);
       std::memcpy(&out[axis], &raw, sizeof(float));
     } else {
-      out[axis] = refii::mods::LoadF32(base, opinion + (player == 1 ? 44u : 24u) + (4u * axis));
+      out[axis] = refii::mods::LoadF32(base, opinion + 44u + (4u * axis));
     }
   }
   return 1;

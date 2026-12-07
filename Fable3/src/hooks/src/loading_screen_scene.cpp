@@ -115,7 +115,11 @@
 //     is released with group 0x138.
 // The sheet is the handle r4 points at: dword_83597BBC (`Art\GUI\LoadingScreens\Miscellaneous\
 // loading_animation_texture.tex`, loaded by sub_831D3CD0 from sub_831D3C50's name) or dword_83597BC0
-// (`...\saving_cog.tex`, sub_831D3D28 from sub_831D3C90).
+// (`...\saving_cog.tex`, sub_831D3D28 from sub_831D3C90). Each is written once, by its static
+// initialiser, with the load's answer: `mr r11,r3` / `stw r11,dword_83597BBC@l(r10)` 0x831D3D04 /
+// 0x831D3D10 and `mr r11,r3` / `stw r11,dword_83597BC0@l(r10)` 0x831D3D5C / 0x831D3D68 (disc
+// dword_83557098 0x831A1C10, dword_8355709C 0x831A1C68) — no other store reaches either. A
+// [[midasm_hook]] on each store states the handle (RefiiF3LoadingAnimationSheet / RefiiF3LoadingCogSheet).
 
 #include <atomic>
 #include <cstdint>
@@ -150,6 +154,10 @@ REX_EXTERN(__imp__rex_LoadingScreen_ReleaseSpinner);
 
 namespace {
 
+/// The two sheets' handles as their static initialisers stored them (the head note).
+std::atomic<uint32_t> g_animation_sheet{0u};
+std::atomic<uint32_t> g_cog_sheet{0u};
+
 const refii::guest::Addr kSceneTableBegin{0x835A0070u};
 const refii::guest::Addr kSceneTableEnd{0x835A0074u};
 constexpr uint32_t kNoScene = 0xFFFFFFFFu;
@@ -164,8 +172,6 @@ constexpr uint32_t kLsStill = 0x1A5u;
 constexpr uint32_t kLsBorrowed = 0x1A6u;
 constexpr uint32_t kMgrScreen = 0x4u;
 constexpr uint32_t kLsCornerTurn = 0x164u;
-const refii::guest::Addr kAnimationSheet{0x83597BBCu};
-const refii::guest::Addr kCogSheet{0x83597BC0u};
 constexpr char kAnimationSheetPath[] = "Art\\GUI\\LoadingScreens\\Miscellaneous\\loading_animation_texture.tex";
 constexpr char kCogSheetPath[] = "Art\\GUI\\LoadingScreens\\Miscellaneous\\saving_cog.tex";
 constexpr uint32_t kPictureVector = 0u;
@@ -364,9 +370,9 @@ void RecordQuad(const uint8_t* base, const PPCContext& ctx) {
   }
   const uint32_t handle = LoadGuestU32(base, ctx.r4.u32);
   Quad quad;
-  if (handle != 0u && handle == LoadGuestU32(base, kAnimationSheet)) {
+  if (handle != 0u && handle == g_animation_sheet.load(std::memory_order_relaxed)) {
     quad.sheet = kAnimationSheetPath;
-  } else if (vector != kPictureVector && handle != 0u && handle == LoadGuestU32(base, kCogSheet)) {
+  } else if (vector != kPictureVector && handle != 0u && handle == g_cog_sheet.load(std::memory_order_relaxed)) {
     quad.sheet = kCogSheetPath;
   } else {
     return;
@@ -389,6 +395,16 @@ void RecordQuad(const uint8_t* base, const PPCContext& ctx) {
 }
 
 }  // namespace
+
+/// The animation sheet's static initialiser, its store (`r11` the handle).
+void RefiiF3LoadingAnimationSheet(PPCRegister& handle) {
+  g_animation_sheet.store(handle.u32);
+}
+
+/// The saving cog sheet's static initialiser, its store (`r11` the handle).
+void RefiiF3LoadingCogSheet(PPCRegister& handle) {
+  g_cog_sheet.store(handle.u32);
+}
 
 REX_EXTERN(rex_LoadingScreen_Update) {
   const uint32_t screen = ctx.r3.u32;

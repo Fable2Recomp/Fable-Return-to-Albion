@@ -8,8 +8,10 @@
 
 REX_EXTERN(__imp__rex_lhSkinning_BuildGpuPalette);
 REX_EXTERN(__imp__rex_lhSkeleton_FoldAndPublishPose);
-REX_EXTERN(__imp__rex_TtPhysics_Update);
 REX_EXTERN(__imp__rex_CECGraphicAppearanceMorph_CommitSkeletalMorphs);
+
+// pose_gate_hook.cpp: the view gate answers 1 for this component as if comp3+0xCA were set.
+bool RefiiPoseGateKeepsAnimated(const uint8_t* base, uint32_t comp3);
 
 namespace {
 
@@ -79,7 +81,8 @@ bool ShouldFoldPoseInModern(const uint8_t* base, uint32_t comp6) {
   }
   const uint32_t comp3 = FindEntityComponent(base, entity, 3u);
   if (comp3 != 0u) {
-    if (LoadGuestU8(base, comp3 + 132u) != 0u || LoadGuestU8(base, comp3 + 202u) != 0u) {
+    if (LoadGuestU8(base, comp3 + 132u) != 0u || LoadGuestU8(base, comp3 + 202u) != 0u ||
+        RefiiPoseGateKeepsAnimated(base, comp3)) {
       return true;
     }
   }
@@ -108,15 +111,6 @@ REX_EXTERN(rex_lhSkeleton_FoldAndPublishPose) {
     return;
   }
   __imp__rex_lhSkeleton_FoldAndPublishPose(ctx, base);
-}
-
-REX_EXTERN(rex_TtPhysics_Update) {
-  refii_bridge_ensure_alternate_signal_stack();
-  if (refii_bridge_is_classic_renderer() == 0) {
-    ctx.r3.u64 = 0u;
-    return;
-  }
-  __imp__rex_TtPhysics_Update(ctx, base);
 }
 
 REX_EXTERN(rex_CECGraphicAppearanceMorph_CommitSkeletalMorphs) {

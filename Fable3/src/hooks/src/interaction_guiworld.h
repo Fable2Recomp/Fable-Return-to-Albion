@@ -29,6 +29,10 @@ bool IsGuiWorld(const uint8_t* base, uint32_t mode);
 /// it answered (r3 set), false for any other class.
 bool GuiWorldListInput(PPCContext& ctx, uint8_t* base);
 
+/// The interaction manager's mode as its set (IM+0x14, `stw r29,0x14(r28)` 0x825EF41C / disc 0x825C458C)
+/// or a dedicated opener stored it, -1 after its close (interaction_mode_input.cpp).
+int32_t StatedInteractionMode();
+
 /// The game's current component after a completed switch (mod_events_hooks.cpp, the switch manager's
 /// arrival): 1 the GUI's (the Sanctuary), 0 the world's. Stated to Godot as `@Game.Component(side)`.
 void StateCurrentComponent(int side);

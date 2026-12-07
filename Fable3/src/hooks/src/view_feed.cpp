@@ -6,7 +6,8 @@
 // ONE VIEW PER GAME, AND ONLY THE PRESENTED ONE IS FOLLOWED. The front end keeps two games standing
 // (presented_world.h in the host bridge); each runs its own high-frequency pass sub_82255CF0(game,
 // step), which asks the getter for its own camera manager's block (`lwz r30,0x40(r31)`,
-// sub_82208EA0, `bl sub_821CB2E0` at 0x82255D50). The game last made current is *0x83597030; while
+// sub_82208EA0, `bl sub_821CB2E0` at 0x82255D50). The game last made current is the stated one
+// (vfs/include/fable3_presented_game.h); while
 // its pass runs, InPresentedPass() holds, and camera_statements.cpp names the manager it asks for
 // as the presented one.
 //
@@ -18,7 +19,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <cstring>
 
 #include <rex/ppc.h>
 
@@ -26,13 +26,12 @@
 #include "entity_step_publisher.h"
 #include "../../vfs/include/core/fable3_entity_walk.h"
 #include "../../vfs/include/fable3_guest_build.h"
+#include "../../vfs/include/fable3_presented_game.h"
 
 REX_EXTERN(__imp__rex_GameLoop_HighFrequencyUpdate);
 REX_EXTERN(__imp__rex_Engine_IsPreLoading);
 
 namespace {
-
-const refii::guest::Addr kPresentedGame{0x83597030u};
 
 const refii::guest::Addr kRenderLoddingByte{0x832DF54Du};
 
@@ -66,12 +65,6 @@ uint32_t ResolveHeroDog(const refii::hostcore::GuestMemoryView& memory, uint32_t
 /// Inside the presented game's high-frequency pass, on this thread (camera_statements.cpp names the
 /// manager that pass asks the getter for as the presented one).
 thread_local bool t_presented_pass = false;
-
-uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
-  uint32_t value = 0;
-  std::memcpy(&value, base + address, sizeof(value));
-  return __builtin_bswap32(value);
-}
 
 }  // namespace
 
@@ -120,7 +113,7 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
 }  // namespace refii::fable3
 
 REX_EXTERN(rex_GameLoop_HighFrequencyUpdate) {
-  const bool presented = ctx.r3.u32 != 0u && ctx.r3.u32 == LoadGuestU32(base, kPresentedGame);
+  const bool presented = ctx.r3.u32 != 0u && ctx.r3.u32 == refiii_presented_game();
   t_presented_pass = presented;
   __imp__rex_GameLoop_HighFrequencyUpdate(ctx, base);
   t_presented_pass = false;

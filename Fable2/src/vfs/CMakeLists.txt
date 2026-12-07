@@ -42,13 +42,24 @@ set(REFII_VFS_RUNTIME_SOURCES
     # Which of the hero's garments are dyed, sampled from the guest's own test.
     # The pub-game seam: the host posts Godot's fscommands, the pump replacement drains them.
     ${REFII_VFS_ROOT}/src/core/pubgame_state.cpp
+    # The game loop's clock, the installed languages' codes and the environment (time, themes,
+    # precipitation), each stated by the guest's own calls in the payload and read by the host bridge.
+    ${REFII_VFS_ROOT}/src/core/sim_clock_state.cpp
+    ${REFII_VFS_ROOT}/src/core/culture_state.cpp
+    ${REFII_VFS_ROOT}/src/core/environment_state.cpp
     # One-time collectables per player: silver keys each player takes for themselves.
     ${REFII_VFS_ROOT}/src/core/coop_collectables.cpp
     # A villager's opinion of player two, swapped in for their deeds.
     ${REFII_VFS_ROOT}/src/core/coop_opinion.cpp
+    # The players' heroes as the entity manager's Add states them: the payload's hooks feed it,
+    # every reader (hooks, mods, pump, host bridge) answers from it.
+    ${REFII_VFS_ROOT}/src/core/players_state.cpp
     # Player two's split-screen HUD: the pump states it, the host bridge reads it.
     ${REFII_VFS_ROOT}/src/core/coop_hud_two.cpp
     ${REFII_VFS_ROOT}/src/core/hero_partners.cpp
+    # Each hero's vitals and quest log as the guest's getters answer them: the pump publishes
+    # (hooks/hero_vitals_sample.cpp, hooks/quest_log_sample.cpp), the host bridge reads.
+    ${REFII_VFS_ROOT}/src/core/hero_feed_state.cpp
     # (The told-statement queues the hooks push and the bridge takes are shared state in
     # refii_runtime, src/runtime/src/core/told_statements.cpp, as the GUI native call queue is.)
     ${REFII_VFS_ROOT}/src/gui/gui_menu_chunks.cpp
@@ -102,6 +113,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     # The screen that is up and each screen's presentation, stated from the calls that set them.
     ${REFII_VFS_ROOT}/src/hooks/gui_stated_screens.cpp
     ${REFII_VFS_ROOT}/src/hooks/loading_screen_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/engine_preload_gate.cpp
     ${REFII_VFS_ROOT}/src/hooks/options_levels_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/rumble_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/screen_fade_stated.cpp
@@ -154,8 +166,17 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/world_icon_hooks.cpp
     # The pub-game pump with the Scaleform module taken out, once Godot claims the games.
     ${REFII_VFS_ROOT}/src/hooks/pubgame_pump.cpp
+    # In game, the loop's clock, the current language, the environment compose and the device's
+    # outstanding indirect buffers, from the calls that state them.
+    ${REFII_VFS_ROOT}/src/hooks/in_game_state_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/sim_clock_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/language_current_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/environment_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/device_idle_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/babel_text_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/guest_tick_pump.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hero_vitals_sample.cpp
+    ${REFII_VFS_ROOT}/src/hooks/quest_log_sample.cpp
     # The renderer's deferred-release list, released on a co-op joiner too.
     ${REFII_VFS_ROOT}/src/hooks/deferred_release_hooks.cpp
     # Mods' own Lua, run in the game VM after the startup and camera scripts.
@@ -206,6 +227,8 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/texture_layers.cpp
     ${REFII_VFS_ROOT}/src/hooks/lighting_world_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/anim_cloth_hooks.cpp
+    ${REFII_VFS_ROOT}/src/hooks/pose_gate_hook.cpp
+    ${REFII_VFS_ROOT}/src/hooks/pose_publish_hook.cpp
     ${REFII_VFS_ROOT}/src/hooks/decals.cpp
     # The mouse's turn handed to the active camera's own ProcessGameAction before each update.
     ${REFII_VFS_ROOT}/src/hooks/mouse_look.cpp

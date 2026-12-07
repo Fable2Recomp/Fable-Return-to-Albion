@@ -21,6 +21,7 @@
 #include "core/payload_bridge.h"
 #include "core/stated_static_world.h"
 #include "../fable3_guest_build.h"
+#include "../fable3_presented_game.h"
 
 namespace refii::fable3::walk {
 
@@ -494,29 +495,10 @@ inline bool ReadRep(const Memory& memory, uint32_t field, char* out, uint32_t ca
   return refii::walk::ReadGuestRepString(memory, field, out, capacity, whole);
 }
 
+/// The game of the world on screen (fable3_presented_game.h), or 0.
 template <typename Memory>
-inline uint32_t PresentedGame(const Memory& memory) {
-  const uint32_t kComponentManager = refii::guest::Address(0x83596F3Cu);
-  const uint32_t kPresentedGame = refii::guest::Address(0x83597030u);
-  const uint32_t kMainGameComponent = refii::guest::Address(0x82001A84u);
-  const uint32_t kGuiWorldComponent = refii::guest::Address(0x82096D7Cu);
-
-  const uint32_t game = WordAt(memory, kPresentedGame);
-  if (!Plausible(game)) {
-    return 0u;
-  }
-  const uint32_t sentinel = WordAt(memory, WordAt(memory, kComponentManager));
-  uint32_t node = WordAt(memory, sentinel);
-  for (uint32_t walked = 0u; Plausible(node) && node != sentinel && walked < 8u; ++walked) {
-    const uint32_t component = WordAt(memory, node + 8u);
-    const uint32_t vtable = WordAt(memory, component);
-    if ((vtable == kMainGameComponent || vtable == kGuiWorldComponent) &&
-        WordAt(memory, component + 0xCu) == game) {
-      return game;
-    }
-    node = WordAt(memory, node);
-  }
-  return 0u;
+inline uint32_t PresentedGame(const Memory& /*memory*/) {
+  return refiii_presented_game();
 }
 
 template <typename Memory>

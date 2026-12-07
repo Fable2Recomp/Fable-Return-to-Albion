@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <rex/ppc.h>
 
@@ -76,6 +77,9 @@ void PumpWorldMap(PPCContext& ctx, uint8_t* base);
 /// One input step of the map owner's sticks: each off centre, and once at rest after (map_input.cpp,
 /// from rex_Game_InputStep after the game's own pass).
 void PumpWorldMapSticks(PPCContext& ctx, uint8_t* base);
+/// The world map mode the game mode stack last entered and has not left since (rex_WorldMap_Enter /
+/// rex_WorldMap_Leave, map_input.cpp), or 0: between guest steps, the stack's top exactly while it is set.
+uint32_t EnteredWorldMap();
 
 /// Answers a box from a `box:` / `menubox` action. False when it names nothing on screen.
 bool AnswerBoxAction(PPCContext& ctx, uint8_t* base, const char* action);
@@ -91,8 +95,8 @@ bool AnswerSaveMenuRow(PPCContext& ctx, uint8_t* base, const char* action);
 void PumpSaveMenuRow(PPCContext& ctx, uint8_t* base);
 
 /// `world-map:close:<p>` — the open world map asked to close for local player p: the guest's own
-/// WorldMap.Exit on the map's game mode while it is the top mode (world_map_close.cpp). False when
-/// the map is not the top mode. GUI.ToggleWorldMap is never the close.
+/// WorldMap.Exit on the map's game mode while the stack has it entered (world_map_close.cpp). False
+/// when no map is entered. GUI.ToggleWorldMap is never the close.
 inline constexpr char kWorldMapCloseAction[] = "world-map:close:";
 bool AnswerWorldMapClose(PPCContext& ctx, uint8_t* base, const char* action);
 
@@ -162,6 +166,9 @@ void NoteInteractionModeClosed(uint32_t im);
 
 /// The pause screen's message box came up on `manager` with `text` (sub_825F9F38's arguments).
 void StateModalMessageBox(uint32_t manager, const std::string& text, bool download);
+/// The pause screen's message box dropped: ModalReset (TU3 sub_825FA150 / disc sub_825CF0C8) or the
+/// screen set's own drop (game_state_hooks.cpp), both `SM+0x24 = 1, SM+0x28 = 0`.
+void ModalDropped();
 
 /// The list length the stats screen's writer of `page` (2 categories, 3 statistics, 4 friends) last
 /// stated for `box` (`@Screen.StatsWindow`'s count, screen_stated_hooks.cpp); 0 before it.
@@ -183,16 +190,46 @@ void GateOwnedInput(PPCContext& ctx, uint8_t* base, GuestFunction original);
 /// Runs `handler(box, {action, 0, 0, 0}, player)` as Godot's answer; the handler's own answer.
 uint32_t RunOwnedHandler(PPCContext& ctx, uint8_t* base, GuestFunction handler, uint32_t box, uint32_t action,
                          uint32_t player);
-/// The message system's event serial (the save menu's chain), 0 when unreadable.
-uint32_t MessageSerialNow(const uint8_t* base);
 /// The guest's own cue call: `sub_823333B0(&handle, GUI, cue)` / disc sub_8232C4A0, then the handle's
 /// release sub_82E02BE8 / disc sub_82DCC978 — for a cue a mover Godot replaced would have played.
 void PlayGuestCue(PPCContext& ctx, uint8_t* base, uint32_t cue);
-/// The pad a box's entity holds — its weak reference at `entity_ref`, the entity's component 37 `+0x14
-/// -> +0x24`, -1 when `+0x14` is null — or kNoOwnerTest when the entity does not live or has no
-/// component 37, where the join options' and the bed's handlers skip the test (session_boxes.cpp).
+/// The pad a box's entity holds — its weak reference at `entity_ref`, the answer of the guest's own
+/// getter Lua_Player_GetPlayerID on the entity's component 37 (TU3 sub_82295B80 / disc sub_822978C0) —
+/// or kNoOwnerTest when the entity does not live or has no component 37, where the join options' and
+/// the bed's handlers skip the test (session_boxes.cpp).
 inline constexpr int64_t kNoOwnerTest = -2;
-int64_t BoxOwnerPad(const uint8_t* base, uint32_t entity_ref);
+int64_t BoxOwnerPad(PPCContext& ctx, uint8_t* base, uint32_t entity_ref);
+/// Lua_Player_GetPlayerID(component 37): the player's pad, -1 when it holds no player record.
+int32_t PlayerPadOf(PPCContext& ctx, uint8_t* base, uint32_t player_component);
+
+// THE MESSAGE SYSTEM'S POSTS (message_post_hooks.cpp, PostEvent TU3 sub_821CFA18 / disc sub_821CF948).
+/// A record PostEvent posted: its event and the serial it carries (+0x28).
+struct PostedEvent {
+  uint32_t event = 0u;
+  uint32_t serial = 0u;
+};
+/// The records PostEvent posts on this thread while the scope lives (an outer scope sees them too).
+class PostCapture {
+ public:
+  PostCapture();
+  ~PostCapture();
+  PostCapture(const PostCapture&) = delete;
+  PostCapture& operator=(const PostCapture&) = delete;
+  /// The serial of the first record of `event` posted in this scope; false when none was.
+  bool Posted(uint32_t event, uint32_t& serial) const;
+  void Add(uint32_t event, uint32_t serial);
+  PostCapture* Outer() const { return outer_; }
+
+ private:
+  PostCapture* outer_;
+  std::vector<PostedEvent> posted_;
+};
+/// The serial of the last record PostEvent posted for `event`: the head of the event's list, which the
+/// polls read as its newest. False before any.
+bool LastPostedSerial(uint32_t event, uint32_t& serial);
+/// The message events the box answers post: a question's answer (68), an adjuster's accept (69).
+inline constexpr uint32_t kEventQuestionAnswer = 68u;
+inline constexpr uint32_t kEventAdjusterAccept = 69u;
 
 /// A `box:` answer for a session box (session_boxes.cpp: join / visibility options, the friends
 /// channel, co-op partners) or a family box (family_boxes.cpp: divorce, bed, treasury statement,
@@ -207,7 +244,7 @@ bool AnswerFamilyBox(PPCContext& ctx, uint8_t* base, uint32_t box, uint32_t vtab
 bool DivorceAccepting();
 void NoteDivorceConfirmQueued(uint32_t box);
 /// A yes/no box's own handler took Godot's answer; `posted` whether its event 68 went out, `serial`
-/// the message serial before it, which is the posted record's own serial.
+/// that record's serial as PostEvent posted it.
 void NoteDivorceConfirmAnswered(uint32_t box, bool yes, bool posted, uint32_t serial);
 void NoteDivorceConfirmGone(uint32_t box);
 void ForgetDivorceConfirms();
@@ -231,8 +268,8 @@ bool RealEstateAsking();
 /// `box` was pushed by the running row handler.
 void NoteRealEstateConfirmQueued(uint32_t box);
 /// A box's own handler took Godot's answer — a question's yes or no, or (`adjuster`) an adjuster's
-/// accept; the message serial before and after the handler says which events it posted.
-void NoteRealEstateAnswered(uint32_t box, bool adjuster, uint32_t serial_before, uint32_t serial_after);
+/// accept; `posted` whether it posted that answer's event (68, or 69), `serial` that record's serial.
+void NoteRealEstateAnswered(uint32_t box, bool adjuster, bool posted, uint32_t serial);
 /// `box` left its queue.
 void NoteRealEstateBoxGone(uint32_t box);
 /// The screen manager and its queues were freed.

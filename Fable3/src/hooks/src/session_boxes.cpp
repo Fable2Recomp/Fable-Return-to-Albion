@@ -126,6 +126,7 @@ REX_EXTERN(rex_PartnersBox_Rows);
 REX_EXTERN(rex_DisplayBox_Shown);
 REX_EXTERN(rex_Hud_Hide);
 REX_EXTERN(rex_Network_IsInLiveGame);
+REX_EXTERN(rex_Player_GetPlayerId);
 
 namespace {
 
@@ -140,7 +141,7 @@ constexpr uint32_t kVtFriendsChannel = 0x820C6BE0u;
 constexpr uint32_t kVtPartners = 0x820DB154u;
 
 constexpr uint32_t kBoxShown = 12u;
-constexpr uint32_t kComponentPlayer = 37u;  // CECPlayer: +0x14 -> +0x24 the pad, +0x6C join, +0x68 visibility
+constexpr uint32_t kComponentPlayer = 37u;  // CECPlayer: +0x6C join, +0x68 visibility; its pad by its getter
 
 /// CSimpleOnlineOptionsBox.
 constexpr uint32_t kOnlineType = 0x30u;
@@ -236,14 +237,23 @@ bool StoreAndRun(PPCContext& ctx, uint8_t* base, GuestFunction handler, uint32_t
 
 namespace refii::fable3 {
 
-int64_t BoxOwnerPad(const uint8_t* base, uint32_t entity_ref) {
+/// Lua_Player_GetPlayerID TU3 sub_82295B80 / disc sub_822978C0, the same body on both: `lwz r11,0x14(r3)`,
+/// null -> `li r3,-1`, else `lwz r3,0x24(r11)` — the two loads the box handlers inline (the chat
+/// channel's 0x829BB390..0x829BB3A4 / disc 0x82972928..0x8297293C).
+int32_t PlayerPadOf(PPCContext& ctx, uint8_t* base, uint32_t player_component) {
+  PPCContext work = seam::Frame(ctx);
+  work.r3.u64 = player_component;
+  rex_Player_GetPlayerId(work, base);
+  return work.r3.s32;
+}
+
+int64_t BoxOwnerPad(PPCContext& ctx, uint8_t* base, uint32_t entity_ref) {
   const uint32_t entity = LiveEntity(base, entity_ref);
   const uint32_t player = entity != 0u ? seam::Component(base, entity, kComponentPlayer) : 0u;
   if (player == 0u) {
     return kNoOwnerTest;
   }
-  const uint32_t record = LoadGuestU32(base, player + 0x14u);
-  return Plausible(record) ? static_cast<int64_t>(static_cast<int32_t>(LoadGuestU32(base, record + 0x24u))) : -1;
+  return PlayerPadOf(ctx, base, player);
 }
 
 }  // namespace refii::fable3
@@ -373,7 +383,7 @@ bool AnswerSessionBox(PPCContext& ctx, uint8_t* base, uint32_t box, uint32_t vta
       }
       if (verb == "move") {
         const uint32_t row = ToInt(value, ok);
-        const int64_t pad = BoxOwnerPad(base, box + kOnlineEntityRef);
+        const int64_t pad = BoxOwnerPad(ctx, base, box + kOnlineEntityRef);
         if (!ok || row < 1u || row > 3u || base[box + kBoxShown] == 0u ||
             (pad != kNoOwnerTest && pad != static_cast<int64_t>(player))) {
           REXLOG_INFO("[fable3-boxes] answer '{}': not shown, not this box's player, or no such row; refused", action);
@@ -406,7 +416,7 @@ bool AnswerSessionBox(PPCContext& ctx, uint8_t* base, uint32_t box, uint32_t vta
       }
       if (verb == "move") {
         const uint32_t row = ToInt(value, ok);
-        const int64_t pad = BoxOwnerPad(base, box + kFriendsEntityRef);
+        const int64_t pad = BoxOwnerPad(ctx, base, box + kFriendsEntityRef);
         if (!ok || row < 1u || row > 3u || base[box + kBoxShown] == 0u || pad != static_cast<int64_t>(player)) {
           REXLOG_INFO("[fable3-boxes] answer '{}': not shown, not this box's player, or no such row; refused", action);
           return false;

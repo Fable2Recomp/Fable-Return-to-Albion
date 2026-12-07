@@ -482,8 +482,11 @@ public partial class GameWorld
 	{
 		// Note: `WorldIsReady()` (`game+0x105`) is cleared in state 3 and stays false until state 9
 		// (after our hold releases), so gating on it would leave the guest running throughout the load.
-		// `WorldIsActive()` (`World+0xA8`) is set by entity activation in state 5 / save-load state 2.
-		if (!WorldBuildHeld || !HostBridge.WorldIsActive())
+		// `WorldIsActive()` (`World+0xA8`) is set by entity activation in state 5 / save-load state 2;
+		// Fable 3's is set earlier, so a full level change in flight must also have reached state 5.
+		HostBridge.LevelChange? inFlight = WorldBuildHeld ? HostBridge.GetLevelChange() : null;
+		if (!WorldBuildHeld || !MayFreezeGuestForLoad(
+				HostBridge.WorldIsActive(), inFlight is { FullLoad: true }, (int)(inFlight?.State ?? 0u)))
 		{
 			_activeHoldGuestSteps = 0;
 			FreezeGuestForLoad = false;

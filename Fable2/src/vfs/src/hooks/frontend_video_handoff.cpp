@@ -629,7 +629,29 @@ REX_EXTERN(rex_lhBinkPlayer_Dtor) {
   // player right after this returns (`sub_82389210`: close at 0x8238930C, free at 0x82389314,
   // manager slot nulled at 0x82389318). Retire the host's handle FIRST, before the passthrough
   // below, which returns straight out in a bank build.
-  refii::vfs::NoteBinkMovieClosed(ctx.r3.u32);
+  //
+  // THE GUEST'S SKIP. Every caller passes its movie object's player, `addi r3,rX,0xC` (TU1
+  // 0x82377D1C, 0x823891C8, 0x82389308, 0x82389390, 0x826E330C / disc 0x823787BC, 0x8236D060,
+  // 0x8236D1A0, 0x8236D228, 0x826C6598); both constructors (TU1 `sub_82389040` / disc
+  // `sub_8236CED8`, TU1 `sub_82388ED0` / disc `sub_8236CD68`) put the player at +0xC and clear the
+  // object's skip byte `stb r30,0xF4(r29)`, which is player+0xE8. `lhApp_OnSkipMovieInput` (TU1
+  // 0x82377E04 / disc 0x823788A4) and the title's attract skip set it; the holder frees the movie
+  // on it with the done byte player+0xDD clear
+  // (`lbz r11,0xF4(r11)` TU1 0x823892A4 / disc 0x8236D13C). Stated as the guest's stop, so the
+  // host ends its copy.
+  const uint32_t player = ctx.r3.u32;
+  if (player != 0u && refii::vfs::LoadGuestU8(base, player + 0xE8u) != 0u &&
+      refii::vfs::LoadGuestU8(base, player + 0xDDu) == 0u) {
+    const uint32_t movie = player - 0xCu;
+    REXLOG_INFO("Refii movie skipped by the guest: player=0x{:08X} at {:.2f} s of its {:.2f} s "
+                "threshold, caller 0x{:08X}",
+                player,
+                refii::vfs::RefiiGuestF32FromWord(refii::vfs::LoadGuestU32(base, movie + 8u)),
+                refii::vfs::RefiiGuestF32FromWord(refii::vfs::LoadGuestU32(base, movie + 4u)),
+                static_cast<uint32_t>(ctx.lr));
+    refii_bridge_movie_stopped(player);
+  }
+  refii::vfs::NoteBinkMovieClosed(player);
 
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhBinkPlayer_Dtor);
 }

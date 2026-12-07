@@ -12,7 +12,10 @@
 // box's mapper selects only for 1 (`cmpwi r4,1`, TU3 0x82B512D4 / disc the same body at
 // sub_82B13220).
 //
-// THE BOX MANAGER BM = *(*(GUI+0x1C)+0x30) (GUI = *0x83596F84) holds two queues of 28 bytes at
+// THE BOX MANAGER BM = *(*(GUI+0x1C)+0x30) (GUI = *0x83596F84), as the screen manager's build
+// sub_825F8F60 / disc sub_825CDEE0 stores it (`stw r26,0x30(r29)` TU3 0x825F90E4 / disc 0x825CE060,
+// r26 the answer of BM's ctor sub_825F2FB8 / disc sub_825C8278, `mr r26,r3` 0x825F926C / 0x825CE1E8;
+// RefiiF3BoxManagerBuilt), holds two queues of 28 bytes at
 // BM+4 (Q0: messages, questions, adjusters, quest boxes) and BM+32 (Q1: intermission and info
 // cards, button boxes). Queue q: +4/+8 the pending vector's begin/end (8-byte {Box*, count*}
 // entries), +20 the SHOWING box's shared_ptr. Its writers:
@@ -148,8 +151,10 @@
 //
 // THE MENU BOX MB = *(SM+0x34): +0 the highlighted row, +12 open, +13 cancelled, +14 cancelable,
 // +16/+20 the rows (8-byte shared_ptrs to {+0 TextTag CCharString, +4 Enabled}), +32 the title,
-// the RESOLVED text LHString (sub_823CBB30 resolves the tag, 0x82548244 / 0x82562F6C). Its
-// writers: the row add sub_82621CF0(MB, &tag) while closed and under six rows (0x82621CFC,
+// the RESOLVED text LHString (sub_823CBB30 resolves the tag, 0x82548244 / 0x82562F6C). +12 has two
+// writers, the open and the close (`stb r10,0xC(r31)` 0x8262227C, `stb r29,0xC(r31)` 0x8262237C; disc
+// 0x825FA3F4 / 0x825FA4F4), so the open menu box is the one rex_MenuBox_Open answered 1 for until its
+// close (g_menu). Its writers: the row add sub_82621CF0(MB, &tag) while closed and under six rows (0x82621CFC,
 // 0x82621D30; enabled 1 at 0x82621D58); the row enable sub_82621E48(MB, index, enabled)
 // (0x82621E9C); the title and cancelable by its two fillers (DisplayMenuBox's sub_825481C8:
 // title 0x82548250, cancelable `+14 = a2` 0x82548274; Lua_SleepMenu_ShowSleepMenu: title
@@ -236,7 +241,6 @@ namespace {
 using namespace refii::fable3;
 
 const refii::guest::Addr kGuiManager{0x83596F84u};
-const refii::guest::Addr kGame{0x83597034u};
 constexpr uint32_t kQueuePendingEnd = 8u;
 constexpr uint32_t kQueueShowing = 20u;
 // A queue's size: Q0 at BM+4, Q1 after it (TU3 `addi r3,r31,0x28` 0x821B6748, disc 0x20 at
@@ -411,18 +415,17 @@ const char* KindOf(const uint8_t* base, uint32_t box, uint32_t vtable) {
   }
 }
 
+/// The screen manager (high word) and the box manager its build stored (low word), as
+/// RefiiF3BoxManagerBuilt stated them; 0 once that screen manager is destroyed. The GUI's rebuild
+/// sub_825ECD70 builds the new screen manager (`bl sub_825F8F60` 0x825ED648) BEFORE it destroys the old
+/// one (`bl sub_82334A48` 0x825ECF28, reached by `b loc_825ECF18` 0x825ED650), so the destroy clears it
+/// only for its own screen manager.
+std::atomic<uint64_t> g_box_manager{0u};
+
 /// Which of the manager's two queues `queue` is, or -1.
-int32_t QueueIndex(const uint8_t* base, uint32_t queue) {
-  const uint32_t gui = LoadGuestU32(base, kGuiManager);
-  if (!Plausible(gui)) {
-    return -1;
-  }
-  const uint32_t screens = LoadGuestU32(base, gui + kScreenManager);
-  if (!Plausible(screens)) {
-    return -1;
-  }
-  const uint32_t manager = LoadGuestU32(base, screens + 0x30u);
-  if (!Plausible(manager) || queue < manager + 4u) {
+int32_t QueueIndex(uint32_t queue) {
+  const uint32_t manager = static_cast<uint32_t>(g_box_manager.load(std::memory_order_acquire));
+  if (manager == 0u || queue < manager + 4u) {
     return -1;
   }
   const uint32_t offset = queue - (manager + 4u);
@@ -614,19 +617,6 @@ void RunWriter(PPCContext& ctx, uint8_t* base, Writer writer, uint32_t box) {
   writer(work, base);
 }
 
-/// The message system's event serial, MS+0x9B0 (disc +0x980), MS = *(*(*(*(GAME+12)+28)+4)+28) —
-/// the chain the save menu's accept reads it through (0x829B5618..0x829B562C); 0 when unreadable.
-uint32_t MessageSerial(const uint8_t* base) {
-  uint32_t at = LoadGuestU32(base, kGame);
-  for (uint32_t offset : {0xCu, 0x1Cu, 4u, 0x1Cu}) {
-    if (!Plausible(at)) {
-      return 0u;
-    }
-    at = LoadGuestU32(base, at + offset);
-  }
-  return Plausible(at) ? LoadGuestU32(base, at + refii::guest::Pick(0x9B0u, 0x980u)) : 0u;
-}
-
 /// The pause screen's message box is up: SM+40 = 42.
 bool ModalUp(const uint8_t* base) {
   const uint32_t gui = LoadGuestU32(base, kGuiManager);
@@ -644,8 +634,6 @@ uint32_t RunOwnedHandler(PPCContext& ctx, uint8_t* base, GuestFunction handler, 
                          uint32_t player) {
   return RunHandler(ctx, base, handler, box, action, player);
 }
-
-uint32_t MessageSerialNow(const uint8_t* base) { return MessageSerial(base); }
 
 void PlayGuestCue(PPCContext& ctx, uint8_t* base, uint32_t cue) { PlayCue(ctx, base, cue); }
 
@@ -679,6 +667,21 @@ bool BoxIsShowing(uint32_t box) {
   return ShowingBoxes().count(box) != 0u;
 }
 
+void ModalDropped() {
+  uint32_t manager = 0u;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    manager = g_modal;
+    if (manager != 0u) {
+      ShowingBoxes().erase(manager);
+      g_modal = 0u;
+    }
+  }
+  if (manager != 0u) {
+    Statement("@Box.Close").Add(Number(static_cast<float>(kModalQueue))).Add(Text(Hex(manager))).Post();
+  }
+}
+
 bool PadTakenAheadOfTopBox(const uint8_t* base, uint32_t action, uint32_t player) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -693,8 +696,8 @@ bool PadTakenAheadOfTopBox(const uint8_t* base, uint32_t action, uint32_t player
   }
   // The menu box (channel 0): its mapper turns 74 into its select for player one alone (`cmpwi
   // r11,0x4A` 0x82B5133C, `cmpwi r4,1` 0x82B512D4) and its input answers 1 for it.
-  const uint32_t menu = g_menu;
-  return action == kActionAPressed && player == 1u && menu != 0u && Plausible(menu) && base[menu + kMenuOpen] != 0u;
+  (void)base;
+  return action == kActionAPressed && player == 1u && g_menu != 0u;
 }
 
 /// The player field of a lever, `<p>:` with p 1 or 2, at `at`; the text after it, or null.
@@ -728,7 +731,7 @@ bool AnswerBoxAction(PPCContext& ctx, uint8_t* base, const char* action) {
       return false;
     }
     const uint32_t menu = g_menu;
-    if (menu == 0u || !Plausible(menu) || base[menu + kMenuOpen] == 0u) {
+    if (menu == 0u) {
       REXLOG_WARN("[fable3-boxes] menu box answer '{}' with no menu box open; dropped", action);
       return false;
     }
@@ -818,16 +821,17 @@ bool AnswerBoxAction(PPCContext& ctx, uint8_t* base, const char* action) {
       // (disc sub_8281BCF8); TU3's holds the other-player-paused box for its first ticks
       // (0x82879A04..0x82879A64) and its answer refuses a "no" while +41 is set (0x82879AF4).
       // The handler answers 1 only where it called the answer (TU3 0x82879AA8 / 0x82879AC0, disc
-      // 0x8281BD40 / 0x8281BD5C), and the answer posted its event 68 when the message serial moved
-      // (PostEvent `stw r10,0x9B0(r30)` 0x821CFB58, disc 0x980 at 0x821CFA88): a save menu
-      // confirmation's row runs on that (save_menu_confirm.cpp).
+      // 0x8281BD40 / 0x8281BD5C), and the answer posted its event 68 when PostEvent posted one while
+      // it ran (`li r4,0x44` / `bl sub_821CFA18` TU3 0x82879B54..0x82879B6C, disc `bl sub_821CF948`
+      // 0x8281BE08): a save menu confirmation's row runs on that (save_menu_confirm.cpp).
       {
-        const uint32_t before = MessageSerial(base);
+        PostCapture posts;
         if (RunHandler(ctx, base, rex_QueryBox_HandleInput, box, verb == "yes" ? kActionYes : kActionNo, player) == 1u) {
-          const uint32_t after = MessageSerial(base);
-          NoteQuestionAnswered(box, verb == "yes", after != before);
-          NoteRealEstateAnswered(box, false, before, after);
-          NoteDivorceConfirmAnswered(box, verb == "yes", after != before, before);
+          uint32_t serial = 0u;
+          const bool posted = posts.Posted(kEventQuestionAnswer, serial);
+          NoteQuestionAnswered(box, verb == "yes", posted);
+          NoteRealEstateAnswered(box, false, posted, serial);
+          NoteDivorceConfirmAnswered(box, verb == "yes", posted, serial);
         }
       }
       return true;
@@ -841,13 +845,16 @@ bool AnswerBoxAction(PPCContext& ctx, uint8_t* base, const char* action) {
         StoreGuestU32(base, box + kAdjusterValue, static_cast<uint32_t>(static_cast<int32_t>(value)));
       }
       {
-        // The accept posts event 69 with the value (0x8287A3F0..0x8287A434); a real-estate adjuster's
-        // poll runs on that record alone (real_estate_confirm.cpp checks the record's serial against
-        // the ones posted here). A cancel posts event 70, which no poll reads.
-        const uint32_t before = MessageSerial(base);
+        // The accept posts event 69 with the value (`addi r4,r11,0x45` / `bl sub_821CFA18` 0x8287A434,
+        // disc `bl sub_821CF948` 0x8281C6CC); a real-estate adjuster's poll runs on that record alone
+        // (real_estate_confirm.cpp checks the record's serial against the one posted here). A cancel
+        // posts event 70, which no poll reads.
+        PostCapture posts;
         RunHandler(ctx, base, rex_NumericAdjuster_HandleInput, box, verb == "accept" ? kActionYes : kActionNo, player);
         if (verb == "accept") {
-          NoteRealEstateAnswered(box, true, before, MessageSerial(base));
+          uint32_t serial = 0u;
+          const bool posted = posts.Posted(kEventAdjusterAccept, serial);
+          NoteRealEstateAnswered(box, true, posted, serial);
         }
       }
       return true;
@@ -1058,7 +1065,7 @@ REX_EXTERN(rex_BoxQueue_Push) {
   if (refii::fable3::DivorceAccepting()) {
     refii::fable3::NoteDivorceConfirmQueued(box);
   }
-  PostQueued(base, QueueIndex(base, queue), box);
+  PostQueued(base, QueueIndex(queue), box);
 }
 
 /// (out, vector, iterator): `@Box.Dropped` when a pending box leaves one of the manager's queues
@@ -1066,7 +1073,7 @@ REX_EXTERN(rex_BoxQueue_Push) {
 REX_EXTERN(rex_BoxVector_Erase) {
   const uint32_t vector = ctx.r4.u32;
   const uint32_t iterator = ctx.r5.u32;
-  const bool ours = base != nullptr && Plausible(vector) && Plausible(iterator) && QueueIndex(base, vector - 4u) >= 0;
+  const bool ours = base != nullptr && Plausible(vector) && Plausible(iterator) && QueueIndex(vector - 4u) >= 0;
   const uint32_t box = ours ? LoadGuestU32(base, iterator) : 0u;
 
   __imp__rex_BoxVector_Erase(ctx, base);
@@ -1103,7 +1110,7 @@ REX_EXTERN(rex_BoxQueue_Update) {
   if (after == before) {
     return;
   }
-  const int32_t index = QueueIndex(base, queue);
+  const int32_t index = QueueIndex(queue);
 
   if (before != 0u) {
     {
@@ -1174,18 +1181,7 @@ REX_EXTERN(rex_GuiManager_ScreenInput) {
 /// (G): the pause screen's message box drops (its one box: the show's manager is the key).
 REX_EXTERN(rex_GuiManager_ModalReset) {
   __imp__rex_GuiManager_ModalReset(ctx, base);
-  uint32_t manager = 0u;
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    manager = g_modal;
-    if (manager != 0u) {
-      ShowingBoxes().erase(manager);
-      g_modal = 0u;
-    }
-  }
-  if (manager != 0u) {
-    Statement("@Box.Close").Add(Number(static_cast<float>(kModalQueue))).Add(Text(Hex(manager))).Post();
-  }
+  refii::fable3::ModalDropped();
 }
 
 /// (MB, &tag): a row, as its add stated it.
@@ -1287,10 +1283,21 @@ REX_EXTERN(rex_ScreenManager_Destroy) {
     g_menu = 0u;
     g_modal = 0u;
   }
+  uint64_t built = g_box_manager.load(std::memory_order_acquire);
+  if (static_cast<uint32_t>(built >> 32) == manager) {
+    g_box_manager.compare_exchange_strong(built, 0u, std::memory_order_acq_rel);
+  }
   refii::fable3::ForgetSaveMenu();
   refii::fable3::ForgetSaveConfirms();
   refii::fable3::ForgetRealEstateConfirms();
   refii::fable3::ForgetDivorceConfirms();
   Statement("@Screens.Destroyed").Add(Text(Hex(manager))).Post();
   __imp__rex_ScreenManager_Destroy(ctx, base);
+}
+
+/// The screen manager's build stores its box manager (`stw r26,0x30(r29)` TU3 0x825F90E4 / disc
+/// 0x825CE060): r29 the screen manager (`mr r29,r3` 0x825F8F70 / 0x825CDEF0), r26 the box manager whose
+/// two queues the push, erase and tick name.
+void RefiiF3BoxManagerBuilt(PPCRegister& screens, PPCRegister& manager) {
+  g_box_manager.store((static_cast<uint64_t>(screens.u32) << 32) | manager.u32, std::memory_order_release);
 }

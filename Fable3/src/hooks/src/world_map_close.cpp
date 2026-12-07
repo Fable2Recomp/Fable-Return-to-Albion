@@ -13,16 +13,16 @@
 // 0x824ED810 / `bl sub_824EAB78` 0x824CCA80). The map's Lua reaches the same function from B at
 // its top level and from START (worldmap/input.lua ZoomOut, ExitToGame); those stay the pad's.
 //
-// WHICH MODE. The guest's own C++ callers take the TOP game mode and ask it when its slot 1 (the
-// mode's id) answers 12, with `li r4,0`: TU3 sub_823A0438 (0x823A04A8..0x823A04EC), sub_8239DC98
-// (0x8239DDC4..0x8239DE0C) / disc 0x82446D50..0x82446D94. The top is `*(*(*S+4)+8)`, S =
-// `*(*(state+0x30)+4)`, state = `*(*0x83597034+0xC)`, alive while `state+0xBA` is set (the natives'
-// gate, 0x8254D0B0). Id 12 is not the map alone — slot 1 of the town-map prototype's mode (vtable
-// 0x820C5F98) is the same folded `li r3,0xC` body (0x82E0CC98 / disc 0x82C4BF28) — so the mode is
-// asked only when the top IS the world map the GUI manager holds, `*(G+0x54)`, G = `*0x83596F84`
-// (GUI.ToggleWorldMap pushes that pointer: `G+8+76`, 0x8254D16C / disc 0x8251D37C). With any other
-// mode on top the map's update does not run and a mark would wait for the next time it does, so
-// the lever refuses and says what is on top.
+// WHICH MODE. The game mode stack states its top: a push calls slot 8 (LEAVE) on the old top and
+// slot 5 (ENTER) on the new (TU3 sub_8242BD78 `lwz r8,0x20(r9)` / `bctrl` 0x8242BDB0..0x8242BDB8,
+// `lwz r10,0x14(r11)` / `bctrl` 0x8242BDD0..0x8242BDD8; disc sub_8240E7A0 0x8240E7D8 / 0x8240E7F8),
+// a pop of the top calls LEAVE on it and ENTER on the one beneath (sub_8242BDF8 0x8242BE94 /
+// 0x8242BEBC; disc sub_8240E820 0x8240E8BC / 0x8240E8E4), and the stack's teardown calls LEAVE on
+// the top (sub_8242C220 0x8242C250 / disc sub_8240EC48 0x8240EC78). The world map's ENTER and LEAVE
+// (slots 5 / 8 of 0x82094918 / 0x82092E14, theirs alone) are map_input.cpp's rex_WorldMap_Enter /
+// rex_WorldMap_Leave, so the map they last entered is the top: EnteredWorldMap(). Its update runs
+// only on top, and a mark made with any other mode on top would wait for the next time it does, so
+// with none entered the lever refuses.
 //
 // GUI.ToggleWorldMap IS NOT A CLOSE: with mode 12 on top it is a bare pop (`li r4,0xC` / `bl
 // sub_8242BDF8` 0x8254D0F8..0x8254D100 / disc `bl sub_8240E820` 0x8251D310) whose remove slot (slot
@@ -38,37 +38,6 @@
 #include "mod_seam.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
-namespace {
-
-using refii::fable3::seam::Byte;
-using refii::fable3::seam::Plausible;
-using refii::fable3::seam::Word;
-
-const refii::guest::Addr kGuiManager{0x83596F84u};
-const refii::guest::Addr kGame{0x83597034u};
-
-/// G+0x54: the world map's game mode, null until the first open makes it.
-constexpr uint32_t kGuiWorldMap = 0x54u;
-/// *kGame+0xC: the game state; +0xBA it is initialised, +0x30 its mode stacks.
-constexpr uint32_t kGameState = 0xCu;
-constexpr uint32_t kStateAlive = 0xBAu;
-constexpr uint32_t kStateModes = 0x30u;
-
-/// The mode on top of the game's mode stack, or 0.
-uint32_t TopMode(const uint8_t* base) {
-  const uint32_t state = Word(base, Word(base, kGame) + kGameState);
-  if (!Plausible(state) || Byte(base, state + kStateAlive) == 0u) {
-    return 0u;
-  }
-  const uint32_t stack = Word(base, Word(base, state + kStateModes) + 4u);
-  if (!Plausible(stack) || Word(base, stack + 4u) == 0u) {
-    return 0u;
-  }
-  return Word(base, Word(base, Word(base, stack) + 4u) + 8u);
-}
-
-}  // namespace
-
 namespace refii::fable3 {
 
 bool AnswerWorldMapClose(PPCContext& ctx, uint8_t* base, const char* action) {
@@ -77,12 +46,9 @@ bool AnswerWorldMapClose(PPCContext& ctx, uint8_t* base, const char* action) {
     REXLOG_WARN("[fable3-world-map] '{}' names no player; dropped", action);
     return false;
   }
-  const uint32_t map = seam::Word(base, seam::Word(base, kGuiManager) + kGuiWorldMap);
-  const uint32_t top = TopMode(base);
-  if (!seam::Plausible(map) || top != map) {
-    REXLOG_INFO("[fable3-world-map] close asked by player {}: refused, the world map {:08X} is not the top "
-                "game mode (top {:08X}, vtable {:08X})",
-                player[0], map, top, seam::Word(base, top));
+  const uint32_t map = EnteredWorldMap();
+  if (map == 0u) {
+    REXLOG_INFO("[fable3-world-map] close asked by player {}: refused, no world map mode is entered", player[0]);
     return false;
   }
   PPCContext work = seam::Frame(ctx);

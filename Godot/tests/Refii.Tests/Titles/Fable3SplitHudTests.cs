@@ -146,10 +146,40 @@ public class Fable3SplitHudTests
 
 		string view = File.ReadAllText(Path.Combine(at, "Godot", "src", "Engine", "ui", "Engine_HudView.cs"))
 			.Replace("\r\n", "\n");
-		AssertThat(CountOf(view, "Theme.SetMeshText(label, live);\n                        KeepReMeshedToSeat(label);")).IsEqual(1);
-		AssertThat(CountOf(view, "wrapMode: record?.WrapMode ?? 0);\n\n        KeepReMeshedToSeat(label);")).IsEqual(1);
+		AssertThat(CountOf(view, "Theme.SetMeshText(label, live);\n                        KeepReMeshedToSeat(built, label);")).IsEqual(1);
+		AssertThat(CountOf(view, "wrapMode: record?.WrapMode ?? 0);\n\n        KeepReMeshedToSeat(built, label);")).IsEqual(1);
 		AssertThat(CountOf(view, "Theme.SetMeshText(")).IsEqual(1);
 		AssertThat(CountOf(view, "Theme.Paint(")).IsEqual(1);
+	}
+
+	/// <summary>
+	/// What a seated half caches about a piece never outlives a re-mesh or a stated slide (run 13: each half drew both
+	/// players' target names, the objective header and the co-op tip were clipped at the divider, and the relationship
+	/// bar stood at its `Couch` place). A re-meshed label takes the rect its once-for-the-window piece last took, and
+	/// the piece's seated elements are painted away again; the centre a half stands an element on is asked each pass.
+	/// </summary>
+	[TestCase]
+	public void ASeatedHalfRepaintsWhatAReMeshOrASlideChanged()
+	{
+		string? at = AppContext.BaseDirectory;
+		for (int i = 0; i < 12 && at != null && !File.Exists(Path.Combine(at, "Godot", "src", "Engine", "ui", "Engine_HudView.cs")); i++)
+		{
+			at = Path.GetDirectoryName(at);
+		}
+
+		if (at is null)
+		{
+			return;
+		}
+
+		string view = File.ReadAllText(Path.Combine(at, "Godot", "src", "Engine", "ui", "Engine_HudView.cs"))
+			.Replace("\r\n", "\n");
+		AssertThat(CountOf(view, "PaintSeatRect(label, built.LastOnceSeatRect ?? seat);")).IsEqual(1);
+		AssertThat(CountOf(view, "KeepReMeshedToSeat(built, label);")).IsEqual(3);
+		AssertThat(CountOf(view, "KeepReMeshedToSeat(label)")).IsEqual(0);
+		AssertThat(CountOf(view, "seatedNodes[i].PaintedHidden = false;")).IsEqual(2);
+		AssertThat(CountOf(view, "float centre = Engine_HudLayout.SeatedElementCentre(built.Rules, entry.Element);")).IsEqual(1);
+		AssertThat(CountOf(view, "entry.Centre")).IsEqual(0);
 	}
 
 	private static int CountOf(string text, string what)

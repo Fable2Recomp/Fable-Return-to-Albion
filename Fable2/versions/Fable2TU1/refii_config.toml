@@ -10880,7 +10880,7 @@
 0x822827B8 = { }
 0x82286618 = { }
 0x822866E0 = { }
-0x822868C8 = { }
+0x822868C8 = { name = "rex_D3DDevice_QueueIndirectBuffer" }
 0x822869A0 = { }
 0x82286D78 = { }
 0x8228ACB8 = { }
@@ -10965,6 +10965,7 @@
 0x8237FD60 = { name = "rex_lhVFSConfig_LoadConfigByName" }
 0x8237FE30 = { name = "rex_lhVFSConfig_FindFileSystemFailingPredicate" }
 0x823865F8 = { name = "rex_lhMarketplace_RefreshOfferCounts" }
+0x82387B38 = { name = "rex_lhRenderer_IsEnginePreLoading" }
 0x82388040 = { name = "rex_lhRenderer_FlushAndWaitFrame" }
 0x82388A18 = { name = "rex_lhRenderer_ResumeThread" }
 0x82388A88 = { name = "rex_lhRenderer_SetFrameRequest" }
@@ -11076,7 +11077,9 @@
 0x82A41B00 = { name = "rex_lhBinkPlayer_Dtor" }
 0x82A41CA0 = { name = "rex_lhBinkPlayer_Close" }
 0x82A41B48 = { name = "rex_lhBinkPlayer_Open" }
-0x82A41F10 = { }
+# Render_DrawBinkMovieFrame(B): the per-frame Bink draw that sets B+0xDD on the last frame;
+# Fable2/src/vfs/src/hooks/boot_lifecycle.cpp ends a movie the host has finished there.
+0x82A41F10 = { name = "rex_lhBinkPlayer_Draw" }
 0x82A42D20 = { }
 0x82A42FA0 = { }
 0x82A431A8 = { }
@@ -11212,7 +11215,11 @@
 0x82BA22B0 = { }
 0x82BA23E8 = { }
 0x82BA25C0 = { }
-0x82BA2748 = { }
+0x82BA2748 = { name = "rex_D3DDevice_BlockUntilIdle" }
+# The installed languages' locale codes, by row (language_current_stated.cpp).
+0x82BF31D0 = { name = "rex_XLip_GetLanguageCode" }
+# The theme manager's compose, after the two list ticks of the sim tick (environment_stated.cpp).
+0x8218EAF8 = { name = "rex_lhEnvironmentThemeManager_Compose" }
 0x82BA2F68 = { }
 0x82BA32F8 = { }
 0x82BA34D8 = { }
@@ -11319,7 +11326,6 @@
 0x82240CE8 = { name = "rex_lhRenderer_LightMgr", size = 0x388 }
 0x82263570 = { name = "rex_lhRenderer_Tag24Atmos", size = 0x7B8 }
 0x821F4578 = { name = "rex_lhRenderer_UpdateTag34Fades", size = 0x148 }
-0x82186ED0 = { name = "rex_TtPhysics_Update", size = 0x1E8 }
 0x83224D40 = { name = "rex_ParticleSubEmitter_Step", size = 0x10C }
 0x82181298 = { }
 0x82188750 = { }
@@ -11436,6 +11442,8 @@
 0x821E3180 = { name = "rex_lhClothSim_FrameDispatch" }
 0x8222E2B8 = { name = "rex_lhSkinning_BuildGpuPalette" }
 0x82204FF0 = { name = "rex_lhSkeleton_FoldAndPublishPose" }
+0x822142E8 = { name = "rex_lhVisibility_RigInView" }
+0x821FF010 = { name = "rex_lhSkeleton_PublishPoseBlock" }
 0x825B9060 = { name = "rex_CECGraphicAppearanceMorph_CommitSkeletalMorphs" }
 0x82AA3D38 = { name = "rex_lhRenderTwin_ReleaseDecals" }
 0x82456D58 = { name = "rex_lhFx_CreateMeshDescriptor" }
@@ -11597,6 +11605,7 @@
 0x824EFFC8 = { name = "rex_CECInventory_AddInitialItems" }
 0x824F0370 = { name = "rex_CECInventory_AddItemByDefHash" }
 0x824F0820 = { name = "rex_CECInventory_AddOneOfRecord" }
+0x824F22F8 = { name = "rex_CECInventory_CountOfRecord" }
 0x824F1C90 = { name = "rex_CECInventory_FindItemByRecordHash" }
 # The mod API's inventory removal tail (ItemRemoved) and the locomotion table load the held
 # per-hero locomotion is put back after (hooks/mod_events.cpp).
@@ -13286,3 +13295,32 @@ jump_address = 0x823D0358
 name = "RefiiNextEpisodeNoPresentation"
 address = 0x823D05D0
 jump_address = 0x823D05E8
+
+# The rig loop's view-gate answer (pose_gate_hook.cpp): before `mr r29,r3` after `bl sub_822142E8`,
+# r3 the answer, r27 the entity.
+[[midasm_hook]]
+name = "RefiiPoseGateAnswered"
+address = 0x8220D4A8
+registers = ["r3", "r27"]
+
+# The current language index (language_current_stated.cpp), before each store with the register it stores:
+# SetLanguage's set, the rebuild's -1 reset, its kept match and its code match.
+[[midasm_hook]]
+name = "RefiiLanguageSet"
+address = 0x82382CE4
+registers = ["r31"]
+
+[[midasm_hook]]
+name = "RefiiLanguageRebuildReset"
+address = 0x8238278C
+registers = ["r10"]
+
+[[midasm_hook]]
+name = "RefiiLanguageRebuildKept"
+address = 0x82382BCC
+registers = ["r8"]
+
+[[midasm_hook]]
+name = "RefiiLanguageRebuildMatched"
+address = 0x82382C1C
+registers = ["r8"]
