@@ -12,6 +12,9 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
     public const string ShaderPath = "res://src/Engine/fx/fx_depth_capture.glsl";
     public const string GlobalTextureName = "fx_scene_depth";
     public const string GlobalValidName = "fx_scene_depth_valid";
+    public const string GlobalPrevViewName = "fx_scene_depth_prev_view";
+    public const string GlobalPrevViewSecondName = "fx_scene_depth_prev_view_second";
+    public const string GlobalPrevFovScaleName = "fx_scene_depth_prev_fov_scale";
     public const int RequiredSettleFrames = 3;
 
     /// <summary>
@@ -51,6 +54,77 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
     /// runs, so the one that runs claims the global and only the holder clears it on release.
     /// </summary>
     private static readonly Engine_FxDepthCaptureEffect?[] _publishers = new Engine_FxDepthCaptureEffect?[2];
+    private static readonly Transform3D[] _prevFrameCamTransform = new Transform3D[2];
+    private static readonly float[] _prevFrameCamFov = new float[2];
+    private static readonly bool[] _hasPrevFrameCam = new bool[2];
+    private static readonly ulong[] _lastPrevViewFrame = { ulong.MaxValue, ulong.MaxValue };
+    private static readonly Projection[] _sentPrevView = { Projection.Identity, Projection.Identity };
+    private static readonly bool[] _hasSentPrevView = new bool[2];
+    private static Vector2 _sentPrevFovScale = Vector2.One;
+    private static bool _hasSentPrevFovScale;
+
+    /// <summary>
+    /// Publishes Frame N-1's view matrix and FOV scale so SubViewport FX passes (which execute before
+    /// Frame N's main viewport depth capture) reproject into Frame N-1's <c>fx_scene_depth</c>
+    /// without camera-jitter parallax clipping. Deduplicated once per (view, process frame).
+    /// </summary>
+    public static void PublishPrevViewForDepth(
+        int view,
+        in Transform3D currentCamTransform,
+        float currentFovDeg,
+        ulong frame)
+    {
+        if (!_globalsRegistered || (uint)view >= 2u || _lastPrevViewFrame[view] == frame)
+        {
+            return;
+        }
+
+        _lastPrevViewFrame[view] = frame;
+        bool validPrev = _hasPrevFrameCam[view] &&
+            _prevFrameCamTransform[view].Origin.DistanceSquaredTo(currentCamTransform.Origin) < 4.0f;
+
+        Projection prevView = validPrev
+            ? new Projection(_prevFrameCamTransform[view].AffineInverse())
+            : new Projection(currentCamTransform.AffineInverse());
+
+        float fovScale = 1.0f;
+        if (validPrev &&
+            float.IsFinite(currentFovDeg) && currentFovDeg is > 1f and < 179f &&
+            float.IsFinite(_prevFrameCamFov[view]) && _prevFrameCamFov[view] is > 1f and < 179f &&
+            MathF.Abs(currentFovDeg - _prevFrameCamFov[view]) > 1e-3f)
+        {
+            float halfCur = MathF.Tan(Mathf.DegToRad(currentFovDeg) * 0.5f);
+            float halfPrev = MathF.Tan(Mathf.DegToRad(_prevFrameCamFov[view]) * 0.5f);
+            if (halfPrev > 1e-5f)
+            {
+                fovScale = Math.Clamp(halfCur / halfPrev, 0.5f, 2.0f);
+            }
+        }
+
+        if (!_hasSentPrevView[view] || _sentPrevView[view] != prevView)
+        {
+            _sentPrevView[view] = prevView;
+            _hasSentPrevView[view] = true;
+            RenderingServer.GlobalShaderParameterSet(
+                view == 0 ? GlobalPrevViewName : GlobalPrevViewSecondName,
+                prevView);
+        }
+
+        if (view == 0)
+        {
+            var scaleVec = new Vector2(fovScale, fovScale);
+            if (!_hasSentPrevFovScale || !_sentPrevFovScale.IsEqualApprox(scaleVec))
+            {
+                _sentPrevFovScale = scaleVec;
+                _hasSentPrevFovScale = true;
+                RenderingServer.GlobalShaderParameterSet(GlobalPrevFovScaleName, scaleVec);
+            }
+        }
+
+        _prevFrameCamTransform[view] = currentCamTransform;
+        _prevFrameCamFov[view] = currentFovDeg;
+        _hasPrevFrameCam[view] = true;
+    }
 
     /// <summary>Built for a split camera (GameSplitView); the window camera's effect claims no slot while split.</summary>
     public bool SplitCamera { get; set; }
@@ -102,6 +176,15 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
         }
 
         RenderingServer.GlobalShaderParameterSet(GlobalValidName, 0.0f);
+        RenderingServer.GlobalShaderParameterSet(GlobalPrevViewName, Projection.Identity);
+        RenderingServer.GlobalShaderParameterSet(GlobalPrevViewSecondName, Projection.Identity);
+        RenderingServer.GlobalShaderParameterSet(GlobalPrevFovScaleName, Vector2.One);
+        _sentPrevView[0] = Projection.Identity;
+        _sentPrevView[1] = Projection.Identity;
+        _hasSentPrevView[0] = true;
+        _hasSentPrevView[1] = true;
+        _sentPrevFovScale = Vector2.One;
+        _hasSentPrevFovScale = true;
     }
 
     /// <summary>
@@ -280,7 +363,14 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
                 RenderingServer.GlobalShaderParameterSet(GlobalValidName, 0.0f);
                 RenderingServer.GlobalShaderParameterSet(GlobalTextureName, default(Variant));
                 RenderingServer.GlobalShaderParameterSet(GlobalTextureSecondName, default(Variant));
+                RenderingServer.GlobalShaderParameterSet(GlobalPrevViewName, Projection.Identity);
+                RenderingServer.GlobalShaderParameterSet(GlobalPrevViewSecondName, Projection.Identity);
+                RenderingServer.GlobalShaderParameterSet(GlobalPrevFovScaleName, Vector2.One);
             }
+            System.Array.Clear(_hasPrevFrameCam);
+            System.Array.Fill(_lastPrevViewFrame, ulong.MaxValue);
+            System.Array.Clear(_hasSentPrevView);
+            _hasSentPrevFovScale = false;
             if (_fallbackDepthTexture is not null && GodotObject.IsInstanceValid(_fallbackDepthTexture))
             {
                 _fallbackDepthTexture.Dispose();

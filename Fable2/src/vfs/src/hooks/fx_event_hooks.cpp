@@ -13,9 +13,11 @@ REX_EXTERN(__imp__rex_ParticleSystem_RegisterInstance);
 REX_EXTERN(__imp__rex_ParticleSystem_Kill);
 REX_EXTERN(__imp__rex_ParticleSystem_KillWithFadeOutFrames);
 REX_EXTERN(__imp__rex_ParticleSystem_SetAlpha);
+REX_EXTERN(__imp__rex_ParticleSystem_Flush);
 REX_EXTERN(__imp__rex_ParticleSystem_RetirePass);
 REX_EXTERN(__imp__rex_CSplineEntity_SetPoints);
-REX_EXTERN(__imp__rex_CSplineParticleEmitter_SubmitBeamMode2);
+REX_EXTERN(__imp__rex_CSplineParticleEmitter_SetBeamPoints);
+REX_EXTERN(__imp__rex_CSplineParticleEmitter_vf26);
 REX_EXTERN(__imp__rex_CECParticleEmitter_SetSpline);
 REX_EXTERN(__imp__rex_CECParticleEmitter_CreateEffect);
 REX_EXTERN(__imp__rex_CECParticleEmitter_SetEnabled);
@@ -121,8 +123,8 @@ void PublishInitialRootTransform(const uint8_t* base, uint32_t instance) {
           (identity ? REFII_FX_EVENT_FLAG_IDENTITY_ROT : 0u));
 }
 
-void PushSplineFromVector(const uint8_t* base, uint32_t handle, uint32_t vec_begin, uint32_t vec_end,
-                          uint32_t flags) {
+void PushSplineFromVector(const uint8_t* base, uint32_t handle, uint32_t emitter_id,
+                          uint32_t vec_begin, uint32_t vec_end, uint32_t flags) {
   if (handle == 0u || !Plausible(vec_begin) || vec_end <= vec_begin ||
       ((vec_end - vec_begin) & 0xFu) != 0u) {
     return;
@@ -131,7 +133,7 @@ void PushSplineFromVector(const uint8_t* base, uint32_t handle, uint32_t vec_beg
   if (count < 2u || count > REFII_STATED_FX_SPLINE_POINTS) {
     return;
   }
-  float pts[REFII_STATED_FX_SPLINE_POINTS * 3u];
+  static thread_local float pts[REFII_STATED_FX_SPLINE_POINTS * 3u];
   for (uint32_t i = 0u; i < count; ++i) {
     const uint32_t at = vec_begin + i * 16u;
     pts[i * 3u + 0u] = LoadF32(base, at + 0u);
@@ -142,7 +144,50 @@ void PushSplineFromVector(const uint8_t* base, uint32_t handle, uint32_t vec_beg
       return;
     }
   }
-  refii_bridge_fx_ev_spline(handle, pts, count, flags);
+  refii_bridge_fx_ev_spline_for_emitter(handle, emitter_id, pts, count, flags);
+}
+
+void ClearStoppedEmitterActiveCount(uint8_t* base, uint32_t emitter) {
+  if (base == nullptr ||
+      !((emitter >= 0x10000u && emitter < 0x84000000u) ||
+        (emitter >= 0xA0000000u && emitter < 0xC0000000u)) ||
+      (emitter & 3u) != 0u) {
+    return;
+  }
+  auto copy_fn = refii_bridge_guarded_copy_fn();
+  auto load32_be = [&](uint32_t addr, uint32_t* out) -> bool {
+    uint32_t raw = 0u;
+    if (copy_fn != nullptr) {
+      if (!copy_fn(base, addr, &raw, sizeof(raw))) return false;
+    } else {
+      std::memcpy(&raw, base + addr, sizeof(raw));
+    }
+    *out = __builtin_bswap32(raw);
+    return true;
+  };
+  uint32_t emitting = 0u;
+  uint32_t active_particles = 0u;
+  uint8_t dying = 0u;
+  uint32_t age_bits = 0u;
+  uint32_t fade_bits = 0u;
+  if (load32_be(emitter + 196u, &emitting) && load32_be(emitter + 340u, &active_particles) &&
+      active_particles != 0u) {
+    if (copy_fn != nullptr ? copy_fn(base, emitter + 260u, &dying, sizeof(dying))
+                           : (dying = base[emitter + 260u], true)) {
+      bool stopped = (emitting == 0u);
+      if (!stopped && dying != 0u && load32_be(emitter + 252u, &age_bits) &&
+          load32_be(emitter + 264u, &fade_bits)) {
+        float age = 0.0f;
+        float fade = 0.0f;
+        std::memcpy(&age, &age_bits, sizeof(age));
+        std::memcpy(&fade, &fade_bits, sizeof(fade));
+        stopped = age > fade;
+      }
+      if (stopped) {
+        std::memset(base + emitter + 340u, 0, sizeof(uint32_t));
+      }
+    }
+  }
 }
 
 void EmitEmitterAttach(const uint8_t* base, uint32_t emitter, uint32_t explicit_parent,
@@ -239,6 +284,15 @@ REX_EXTERN(rex_ParticleSystem_SetAlpha) {
   }
 }
 
+REX_EXTERN(rex_ParticleSystem_Flush) {
+  refii_bridge_ensure_alternate_signal_stack();
+  const uint32_t instance = ctx.r3.u32;
+  __imp__rex_ParticleSystem_Flush(ctx, base);
+  if (refii_bridge_is_classic_renderer() == 0 && instance != 0u) {
+    refii_bridge_fx_ev_flush(instance);
+  }
+}
+
 REX_EXTERN(rex_ParticleSystem_RetirePass) {
   refii_bridge_ensure_alternate_signal_stack();
   const bool modern = refii_bridge_is_classic_renderer() == 0 && base != nullptr;
@@ -253,18 +307,30 @@ REX_EXTERN(rex_ParticleSystem_RetirePass) {
     return;
   }
   const uint32_t after = (rend - rbegin) / 28u;
-  if (after >= before || after > 4096u) {
+  if (after > 4096u) {
     return;
   }
   static thread_local std::vector<uint32_t> live_handles;
+  static thread_local uint32_t last_reconcile_count = 0u;
+  static thread_local uint32_t last_reconcile_hash = 0u;
+  static thread_local uint32_t passes_since_reconcile = 0u;
   live_handles.clear();
   live_handles.reserve(after);
+  uint32_t hash = 2166136261u;
   for (uint32_t i = 0u; i < after; ++i) {
     const uint32_t inst = LoadU32(base, rbegin + i * 28u);
     if (Plausible(inst)) {
       live_handles.push_back(inst);
+      hash = (hash ^ inst) * 16777619u;
     }
   }
+  if (after >= before && after == last_reconcile_count && hash == last_reconcile_hash &&
+      ++passes_since_reconcile < 30u) {
+    return;
+  }
+  last_reconcile_count = after;
+  last_reconcile_hash = hash;
+  passes_since_reconcile = 0u;
   refii_bridge_fx_ev_reconcile_live_handles(
       live_handles.data(), static_cast<uint32_t>(live_handles.size()));
 }
@@ -281,23 +347,31 @@ REX_EXTERN(rex_CSplineEntity_SetPoints) {
   const uint32_t handle = LoadU32(base, spline_node + 232u);
   const uint32_t vbegin = LoadU32(base, vec + 4u);
   const uint32_t vend = LoadU32(base, vec + 8u);
-  PushSplineFromVector(base, handle, vbegin, vend, 0u);
+  PushSplineFromVector(base, handle, 0u, vbegin, vend, 0u);
 }
 
-REX_EXTERN(rex_CSplineParticleEmitter_SubmitBeamMode2) {
+REX_EXTERN(rex_CSplineParticleEmitter_SetBeamPoints) {
   refii_bridge_ensure_alternate_signal_stack();
   const uint32_t node = ctx.r3.u32;
-  __imp__rex_CSplineParticleEmitter_SubmitBeamMode2(ctx, base);
+  __imp__rex_CSplineParticleEmitter_SetBeamPoints(ctx, base);
   if (refii_bridge_is_classic_renderer() != 0 || base == nullptr || !Plausible(node)) {
     return;
   }
-  if (LoadU8(base, node + 432u) == 0u) {
-    return;
-  }
   const uint32_t handle = LoadU32(base, node + 232u);
+  const uint32_t type_ptr = LoadU32(base, node + 208u);
+  const uint32_t emitter_id = Plausible(type_ptr) ? LoadU32(base, type_ptr + 4u) : 0u;
   const uint32_t vbegin = LoadU32(base, node + 456u);
   const uint32_t vend = LoadU32(base, node + 460u);
-  PushSplineFromVector(base, handle, vbegin, vend, REFII_FX_EVENT_FLAG_SPLINE_BEAM);
+  PushSplineFromVector(base, handle, emitter_id, vbegin, vend, REFII_FX_EVENT_FLAG_SPLINE_BEAM);
+}
+
+REX_EXTERN(rex_CSplineParticleEmitter_vf26) {
+  refii_bridge_ensure_alternate_signal_stack();
+  if (refii_bridge_is_classic_renderer() == 0) {
+    ClearStoppedEmitterActiveCount(base, ctx.r3.u32);
+    return;
+  }
+  __imp__rex_CSplineParticleEmitter_vf26(ctx, base);
 }
 
 REX_EXTERN(rex_CECParticleEmitter_SetSpline) {
@@ -350,46 +424,7 @@ REX_EXTERN(rex_CParticleEmitter_SimulateAndWriteVB) {
     // When skipping simulation in Modern mode, stopped manual Mode 3 trails (e.g. killed weapon
     // swings) still have active particle count *(emitter + 340) > 0, preventing
     // NParticleSystem::CParticleEmitterInstance_vf6 / RetirePass from retiring them.
-    const uint32_t emitter = ctx.r3.u32;
-    if (base != nullptr &&
-        ((emitter >= 0x10000u && emitter < 0x84000000u) ||
-         (emitter >= 0xA0000000u && emitter < 0xC0000000u)) &&
-        (emitter & 3u) == 0u) {
-      auto copy_fn = refii_bridge_guarded_copy_fn();
-      auto load32_be = [&](uint32_t addr, uint32_t* out) -> bool {
-        uint32_t raw = 0u;
-        if (copy_fn != nullptr) {
-          if (!copy_fn(base, addr, &raw, sizeof(raw))) return false;
-        } else {
-          std::memcpy(&raw, base + addr, sizeof(raw));
-        }
-        *out = __builtin_bswap32(raw);
-        return true;
-      };
-      uint32_t emitting = 0u;
-      uint32_t active_particles = 0u;
-      uint8_t dying = 0u;
-      uint32_t age_bits = 0u;
-      uint32_t fade_bits = 0u;
-      if (load32_be(emitter + 196u, &emitting) && load32_be(emitter + 340u, &active_particles) &&
-          active_particles != 0u) {
-        if (copy_fn != nullptr ? copy_fn(base, emitter + 260u, &dying, sizeof(dying))
-                               : (dying = base[emitter + 260u], true)) {
-          bool stopped = (emitting == 0u);
-          if (!stopped && dying != 0u && load32_be(emitter + 252u, &age_bits) &&
-              load32_be(emitter + 264u, &fade_bits)) {
-            float age = 0.0f;
-            float fade = 0.0f;
-            std::memcpy(&age, &age_bits, sizeof(age));
-            std::memcpy(&fade, &fade_bits, sizeof(fade));
-            stopped = age > fade;
-          }
-          if (stopped) {
-            std::memset(base + emitter + 340u, 0, sizeof(uint32_t));
-          }
-        }
-      }
-    }
+    ClearStoppedEmitterActiveCount(base, ctx.r3.u32);
     return;
   }
   __imp__rex_CParticleEmitter_SimulateAndWriteVB(ctx, base);

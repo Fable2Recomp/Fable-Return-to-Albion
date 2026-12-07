@@ -141,9 +141,13 @@ public static class Engine_LevelFx
                 {
                     OwnedRecordEffects.Add((recordHash, effectHash));
                     Transform3D worldXform = fx.Transform;
-                    for (Node? walk = fx.GetParent(); walk is Node3D n3 && walk != regionRoot; walk = walk.GetParent())
+                    for (Node? walk = fx.GetParent(); walk is Node3D n3; walk = walk.GetParent())
                     {
                         worldXform = n3.Transform * worldXform;
+                        if (walk == regionRoot)
+                        {
+                            break;
+                        }
                     }
                     AddPlacedEffect(recordHash, effectHash, worldXform.Origin);
                 }

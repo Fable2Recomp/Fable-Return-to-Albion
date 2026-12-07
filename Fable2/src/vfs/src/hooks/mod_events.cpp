@@ -5674,15 +5674,35 @@ REX_EXTERN(rex_lhHeroStats_ModifyRenown) {
   --g_renown_depth;
 }
 
+namespace {
+constexpr uint32_t kUpdateTextureMorphs = 0x825B60F8u;
+struct DogMoralityFlushState {
+  uint32_t dog = 0u;
+  float norm = -1.0f;
+};
+DogMoralityFlushState g_dog_morality_flush[2]{};
+
+bool ShouldFlushDogMorality(uint32_t prev_dog, float prev_norm, uint32_t cur_dog, float cur_norm) {
+  if (cur_dog == 0u) return false;
+  if (cur_dog != prev_dog || prev_norm < 0.0f) return true;
+  if (cur_norm <= 0.0f || cur_norm >= 1.0f) return cur_norm != prev_norm;
+  if ((prev_norm - 0.5f) * (cur_norm - 0.5f) <= 0.0f && cur_norm != prev_norm) return true;
+  return std::fabs(cur_norm - prev_norm) >= 0.01f;
+}
+}  // namespace
+
 // r3 = stats, f1 = the delta; +16 morality (clamped by +20/+24 after). TU1 0x824D5BC0.
 REX_EXTERN(rex_lhHeroStats_ModifyMorality) {
   REX_FUNC_PROLOGUE();
+  const uint32_t stats = ctx.r3.u32;
+  const bool stats_valid = base != nullptr && stats >= 0x10000u && stats < 0xC0000000u;
+  const float before = stats_valid ? LoadF(base, stats + 16u) : 0.0f;
   if (AnySubscriber(REFII_EVENT_MORALITY)) {
     MoralityEvent e{};
     PPCContext e_ctx = ctx;
     e.ctx = &e_ctx;
     e.base = base;
-    e.entity = Owner(base, ctx.r3.u32);
+    e.entity = Owner(base, stats);
     e.player = PlayerOf(base, e.entity);
     e.delta = static_cast<float>(ctx.f1.f64);
     Dispatch(e);
@@ -5692,6 +5712,39 @@ REX_EXTERN(rex_lhHeroStats_ModifyMorality) {
     ctx.f1.f64 = e.delta;
   }
   __imp__rex_lhHeroStats_ModifyMorality(ctx, base);
+  if (!stats_valid) {
+    return;
+  }
+  const float after = LoadF(base, stats + 16u);
+  if (after == before) {
+    return;
+  }
+  const uint32_t entity = Owner(base, stats);
+  const int32_t player = PlayerOf(base, entity);
+  if (player != 1 && player != 2) {
+    return;
+  }
+  const uint32_t dog = RefiiCoopPlayerDog(base, player);
+  if (dog == 0u) {
+    return;
+  }
+  const float min_m = LoadF(base, stats + 20u);
+  const float max_m = LoadF(base, stats + 24u);
+  const float norm = (max_m > min_m) ? std::clamp((after - min_m) / (max_m - min_m), 0.0f, 1.0f) : 0.5f;
+  DogMoralityFlushState& state = g_dog_morality_flush[player - 1];
+  if (!ShouldFlushDogMorality(state.dog, state.norm, dog, norm)) {
+    return;
+  }
+  const uint32_t dog_comp17 = refii_mod_component(base, dog, 17u);
+  if (dog_comp17 == 0u) {
+    return;
+  }
+  PPCContext work = refii::mods::Frame(ctx);
+  work.r3.u64 = dog_comp17;
+  if (CallGuest(work, base, refii::guest::Address(kUpdateTextureMorphs))) {
+    state.dog = dog;
+    state.norm = norm;
+  }
 }
 
 // r3 = stats, f1 = the delta; +36 purity (clamped by +40/+44 after). TU1 0x824D6BE0.

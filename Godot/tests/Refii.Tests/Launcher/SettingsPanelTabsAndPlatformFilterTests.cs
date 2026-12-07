@@ -205,4 +205,17 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		string clearedAll = KeybindingSlotHelper.UpdateSlot(clearedPrimary, "MouseRight,T", isModBinding: false, slotIndex: 0, null);
 		AssertThat(clearedAll).IsEqual("none");
 	}
+
+	[TestCase]
+	public void ClassicLookIsMarkedExperimental()
+	{
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("classic")).IsTrue();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("modern_fable")).IsFalse();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("modern_filmic")).IsFalse();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("custom")).IsFalse();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook(null)).IsFalse();
+
+		AssertThat(Refii.Launcher.SettingsPanel.ClassicLookOptionText).Contains("Experimental");
+		AssertThat(Refii.Launcher.SettingsPanel.ClassicLookExperimentalTooltip).Contains("broken");
+	}
 }

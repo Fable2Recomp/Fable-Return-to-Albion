@@ -110,6 +110,18 @@ fx_scene_depth_valid={
 "type": "float",
 "value": 0.0
 }
+fx_scene_depth_prev_view={
+"type": "mat4",
+"value": Projection(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+}
+fx_scene_depth_prev_view_second={
+"type": "mat4",
+"value": Projection(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+}
+fx_scene_depth_prev_fov_scale={
+"type": "vec2",
+"value": Vector2(1, 1)
+}
 dynamic_sky_time={
 "type": "float",
 "value": 0.0

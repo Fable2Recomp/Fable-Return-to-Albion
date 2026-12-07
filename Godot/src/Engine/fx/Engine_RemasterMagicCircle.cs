@@ -56,6 +56,7 @@ public static class Engine_RemasterMagicCircle
 
 	private static bool _configured;
 	private static bool _enabled = true;
+	private static bool _configHooked;
 
 	/// <summary>Terrain-conforming circle profile extracted from the live <c>Type 9</c> spline points.</summary>
 	public sealed class CircleProfile
@@ -88,6 +89,7 @@ public static class Engine_RemasterMagicCircle
 		public Godot.Collections.Array? SurfaceArrays;
 
 		public int ActiveChargeLevel = 1;
+		public bool HasLatchedCharge;
 		public float SmoothedChargeLevel = 1f;
 		public Vector3? HeroPosition;
 		public Vector3 SmoothedCenter;
@@ -434,10 +436,33 @@ public static class Engine_RemasterMagicCircle
 
 	public static void Configure(IReadOnlyDictionary<string, string> config)
 	{
+		if (!_configHooked)
+		{
+			_configHooked = true;
+			Refii.Core.Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;
+		}
 		string forced = OS.GetEnvironment(EnvironmentVariable);
 		_enabled = ResolveEnabled(config, Engine_ClassicMaterial.Active, forced);
 		_configured = true;
 		if (!_enabled && _rigs.Count > 0)
+		{
+			ClearAll();
+		}
+	}
+
+	private static void OnConfigChanged(string key, string value)
+	{
+		if (!string.Equals(key, SettingKey, StringComparison.Ordinal))
+		{
+			return;
+		}
+		string forced = OS.GetEnvironment(EnvironmentVariable);
+		bool next = forced is "1" or "0"
+			? forced == "1"
+			: !Engine_ClassicMaterial.Active && !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase) && value != "0";
+		_enabled = next;
+		_configured = true;
+		if (!next && _rigs.Count > 0)
 		{
 			ClearAll();
 		}
@@ -766,7 +791,8 @@ public static class Engine_RemasterMagicCircle
 		Color recipeTint,
 		int activeChargeLevel = 1,
 		ReadOnlySpan<int> slotSpells = default,
-		Vector3? heroPosition = null)
+		Vector3? heroPosition = null,
+		bool lockChargeState = false)
 	{
 		if (effectHash != MagicCircleEffectHash || !Active || worldBeamSpline.Length < 8)
 		{
@@ -784,7 +810,8 @@ public static class Engine_RemasterMagicCircle
 			recipeTint,
 			activeChargeLevel,
 			slotSpells,
-			heroPosition);
+			heroPosition,
+			lockChargeState);
 	}
 
 	/// <summary>
@@ -801,7 +828,8 @@ public static class Engine_RemasterMagicCircle
 		Color recipeTint,
 		int activeChargeLevel = 1,
 		ReadOnlySpan<int> slotSpells = default,
-		Vector3? heroPosition = null)
+		Vector3? heroPosition = null,
+		bool lockChargeState = false)
 	{
 		if (!Active || !worldCenter.IsFinite())
 		{
@@ -819,7 +847,42 @@ public static class Engine_RemasterMagicCircle
 			recipeTint,
 			activeChargeLevel,
 			slotSpells,
-			heroPosition);
+			heroPosition,
+			lockChargeState);
+	}
+
+	/// <summary>
+	/// Updates the latched charge level and assigned slot palette only while actively charging;
+	/// once released/fading (<paramref name="lockChargeState"/>) or transiently zero-tier,
+	/// preserves the last latched tier and spell theme colours cleanly until removal.
+	/// </summary>
+	public static int ResolveLatchedChargeState(
+		bool lockChargeState,
+		int incomingCharge,
+		ReadOnlySpan<int> incomingSlots,
+		ref bool hasLatchedCharge,
+		ref int activeChargeLevel,
+		Span<int> slotSpells)
+	{
+		int resolvedCharge = lockChargeState || incomingCharge < 1
+			? (hasLatchedCharge ? activeChargeLevel : 1)
+			: Math.Clamp(incomingCharge, 1, MaxChargeTiers);
+
+		if ((!lockChargeState && incomingCharge >= 1) || !hasLatchedCharge)
+		{
+			activeChargeLevel = resolvedCharge;
+			int len = Math.Min(slotSpells.Length, MaxChargeTiers);
+			for (int i = 0; i < len; i++)
+			{
+				slotSpells[i] = i < incomingSlots.Length ? incomingSlots[i] : -1;
+			}
+			if (incomingCharge >= 1)
+			{
+				hasLatchedCharge = true;
+			}
+		}
+
+		return resolvedCharge;
 	}
 
 	private static void ObserveCore(
@@ -833,7 +896,8 @@ public static class Engine_RemasterMagicCircle
 		Color recipeTint,
 		int activeChargeLevel,
 		ReadOnlySpan<int> slotSpells,
-		Vector3? heroPosition)
+		Vector3? heroPosition,
+		bool lockChargeState)
 	{
 		if (!GodotObject.IsInstanceValid(parent))
 		{
@@ -856,10 +920,12 @@ public static class Engine_RemasterMagicCircle
 			_rigs[rootKey] = rig;
 		}
 
-		int clampedCharge = Math.Clamp(activeChargeLevel, 1, MaxChargeTiers);
+		int resolvedCharge = lockChargeState || activeChargeLevel < 1
+			? (rig.HasLatchedCharge ? rig.ActiveChargeLevel : 1)
+			: Math.Clamp(activeChargeLevel, 1, MaxChargeTiers);
 		bool profileOk = worldBeamSpline.Length >= 8
 			? TryExtractProfile(worldBeamSpline, rig.Profile)
-			: hostCenter is { } center && TryBuildHostProfile(center, clampedCharge, heroPosition, rig.Profile);
+			: hostCenter is { } center && TryBuildHostProfile(center, resolvedCharge, heroPosition, rig.Profile);
 		if (!profileOk)
 		{
 			return;
@@ -874,11 +940,13 @@ public static class Engine_RemasterMagicCircle
 			MathF.Max(statedColour.B * recipeTint.B, 0f),
 			1f);
 
-		rig.ActiveChargeLevel = clampedCharge;
-		for (int i = 0; i < MaxChargeTiers; i++)
-		{
-			rig.SlotSpells[i] = i < slotSpells.Length ? slotSpells[i] : -1;
-		}
+		ResolveLatchedChargeState(
+			lockChargeState,
+			activeChargeLevel,
+			slotSpells,
+			ref rig.HasLatchedCharge,
+			ref rig.ActiveChargeLevel,
+			rig.SlotSpells);
 
 		if (!rig.HasSmoothedState || rig.SmoothedCenter.DistanceSquaredTo(rig.Profile.Center) > 16f)
 		{

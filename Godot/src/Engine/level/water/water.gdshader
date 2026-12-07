@@ -100,6 +100,7 @@ varying vec3 v_eye_local;
 varying vec3 v_sun_local;
 varying flat vec4 v_inv_model_xz;
 varying vec4 v_shore; // xy = shore_dir, z = water depth above terrain, w = terrain slope
+varying vec3 v_wave_state; // x = vertical wave displacement (m), y = normalized rise [-1..1], z = normalized rise velocity dh/dt [-1..1]
 varying float v_cloud_t;
 #ifdef FABLE_WATER_ZENITH_VERTEX
 varying flat vec3 v_zenith;
@@ -180,6 +181,16 @@ void add_swell_wave(vec2 p, float t, vec2 dir, float len_m, float amp_m, inout v
 	height += cos(phase) * amp_m;
 }
 
+void add_swell_wave_vel(vec2 p, float t, vec2 dir, float len_m, float amp_m, inout vec2 slope, inout float height, inout float dh_dt) {
+	float k = TAU / max(len_m, 0.1);
+	float omega = sqrt(9.8 * k);
+	float phase = (dot(p, dir) * k) - (omega * t);
+	float sp = sin(phase);
+	slope += sp * (k * amp_m) * dir;
+	height += cos(phase) * amp_m;
+	dh_dt += sp * (omega * amp_m);
+}
+
 void vertex() {
 	vec3 pos = VERTEX;
 	mat4 inv_model = inverse(MODEL_MATRIX);
@@ -187,6 +198,7 @@ void vertex() {
 	v_sun_local = (inv_model * vec4(fable_sun_toward, 0.0)).xyz;
 	v_inv_model_xz = vec4(inv_model[0].x, inv_model[2].x, inv_model[0].z, inv_model[2].z);
 	v_shore = vec4(0.0, 0.0, 4.0, 0.0);
+	v_wave_state = vec3(0.0);
 #ifdef FABLE_WATER_ZENITH_VERTEX
 	v_zenith = has_dome ? fable_sky_overlaid(vec3(0.0, 1.0, 0.0), fable_sky_inscatter(
 		vec3(0.0, 0.0, 1.0), atmos_sun, atmos_inscatter, beta_rayleigh, beta_mie, horizon_distance)) : sky_constant;
@@ -198,25 +210,50 @@ void vertex() {
 		float dt = terrain_probe_vertex(pos.xz, pos.y, coastal_surf, sdir, slope);
 		v_shore = vec4(sdir, dt, slope);
 
+		float wave_rise = 0.0;
+		float roller_norm = 0.0;
+		float roller_vel = 0.0;
+		float roller_weight = 0.0;
 		if (coastal_surf) {
 			float env = wave_zone(dt, slope);
 			if (env > 0.002) {
 				float phase = (dt + (TIME * wave_speed)) / max(wave_len, 0.05);
+				float ph = fract(phase);
 				float shoal = 1.0 - clamp(dt / max(wave_fade_depth, 0.05), 0.0, 1.0);
-				float lift = roller_shape(fract(phase), shoal) * wave_amp * (0.7 + (0.9 * shoal))
-					* env * roller_vary(pos.xz, phase);
-				pos.y += lift * body_edge(pos.xz);
+				float sh = roller_shape(ph, shoal);
+				float sh_next = roller_shape(fract(ph + 0.02), shoal);
+				float vary = roller_vary(pos.xz, phase);
+				float lift = sh * wave_amp * (0.7 + (0.9 * shoal)) * env * vary;
+				float edge = body_edge(pos.xz);
+				pos.y += lift * edge;
+				wave_rise += lift * edge;
+				roller_norm = clamp((sh * 2.0) - 1.0, -1.0, 1.0);
+				roller_vel = clamp((sh_next - sh) * 6.0, -1.0, 1.0);
+				roller_weight = clamp(env, 0.0, 1.0);
 			}
 		}
-		if (!ocean_mode && water_quality_tier >= 2) {
+		float swell_norm = 0.0;
+		float swell_vel = 0.0;
+		if (!ocean_mode && water_quality_tier >= 1) {
 			vec2 swell_slope = vec2(0.0);
 			float swell_h = 0.0;
-			float tier_amp = water_quality_tier >= 3 ? 1.0 : 0.65;
-			add_swell_wave(pos.xz, TIME * 0.90, vec2(0.940, 0.342), 15.4, 0.036 * tier_amp, swell_slope, swell_h);
-			add_swell_wave(pos.xz, TIME * 0.90, vec2(-0.515, 0.857), 9.8, 0.024 * tier_amp, swell_slope, swell_h);
-			float shore_att = clamp(dt * 0.55, 0.0, 1.0) * body_edge(pos.xz);
-			pos.y += swell_h * shore_att;
+			float swell_dh = 0.0;
+			float tier_amp = water_quality_tier >= 3 ? 1.0 : (water_quality_tier == 2 ? 0.72 : 0.48);
+			float a0 = 0.036 * tier_amp;
+			float a1 = 0.024 * tier_amp;
+			add_swell_wave_vel(pos.xz, TIME * 0.85, vec2(0.940, 0.342), 14.2, a0, swell_slope, swell_h, swell_dh);
+			add_swell_wave_vel(pos.xz, TIME * 0.85, vec2(-0.515, 0.857), 8.6, a1, swell_slope, swell_h, swell_dh);
+			float max_amp = max(a0 + a1, 1e-4);
+			swell_norm = clamp(swell_h / max_amp, -1.0, 1.0);
+			swell_vel = clamp(swell_dh / (max_amp * 2.4), -1.0, 1.0);
+			float shore_att = clamp(0.28 + (dt * 0.55), 0.28, 1.0) * body_edge(pos.xz);
+			float swell_disp = swell_h * shore_att;
+			pos.y += swell_disp;
+			wave_rise += swell_disp;
 		}
+		float wave_norm = clamp(mix(swell_norm, roller_norm, roller_weight), -1.0, 1.0);
+		float wave_vel = clamp(mix(swell_vel, roller_vel, roller_weight), -1.0, 1.0);
+		v_wave_state = vec3(wave_rise, wave_norm, wave_vel);
 	}
 
 	VERTEX = pos;
@@ -274,12 +311,15 @@ vec2 hash22_water(vec2 p) {
 
 // Dual-scrolled channel-packed RGBA foam & spherical-bubble evaluator with selective bubble-pop erosion:
 //   foam_tex.r = billowy macro froth, .g = clustered round bubbles, .b = fine fizzy micro-bubbles, .a = turbulent erosion.
-float eval_packed_foam(vec2 world_xz, vec2 warp, vec2 dx, vec2 dy, float t, float energy, bool single_tap) {
+float eval_packed_foam(vec2 world_xz, vec2 warp, vec2 swash_world, vec2 dx, vec2 dy, float t, float energy, bool single_tap) {
 	float e = clamp(energy, 0.0, 1.0);
 	if (e <= 0.02) {
 		return 0.0;
 	}
-	vec2 uv0 = (world_xz * 0.44) + (warp * 0.24) + vec2(t * 0.018, -t * 0.014);
+	// Subtracting swash_world shifts foam patterns shoreward (+sdir) as the water rises
+	// and pulls them seaward (-sdir) as the water falls, with slight layer shear for realism.
+	vec2 p_adv = world_xz - swash_world;
+	vec2 uv0 = (p_adv * 0.44) + (warp * 0.28) + vec2(t * 0.022, -t * 0.016);
 	vec4 f0 = textureGrad(foam_tex, uv0, dx * 0.44, dy * 0.44);
 	float froth;
 	float bubbles;
@@ -292,7 +332,8 @@ float eval_packed_foam(vec2 world_xz, vec2 warp, vec2 dx, vec2 dy, float t, floa
 		erosion = f0.a;
 	} else {
 		const mat2 FOAM_ROT = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80));
-		vec2 uv1 = (FOAM_ROT * world_xz * 0.93) - (warp * 0.19) + vec2(-t * 0.023, t * 0.019);
+		vec2 p_adv1 = world_xz - (swash_world * 1.35);
+		vec2 uv1 = (FOAM_ROT * p_adv1 * 0.93) - (warp * 0.20) + vec2(-t * 0.025, t * 0.020);
 		vec4 f1 = textureGrad(foam_tex, uv1, (FOAM_ROT * dx) * 0.93, (FOAM_ROT * dy) * 0.93);
 		froth = (f0.r * 0.62) + (f1.r * 0.38);
 		bubbles = max(f0.g * 0.92, f1.g * 0.86);
@@ -1252,16 +1293,37 @@ void fragment() {
 			if (!ocean_mode && dist < 88.0) {
 				vec2 foam_warp = (t0.xy * 0.45) + (t1.xy * 0.30) + (swell_slope * 0.55) + (w_wave_n * 0.50);
 				float foam_energy = 0.0;
+				vec2 swash_world = vec2(0.0);
 
-				// 1. Beach & shallow obstacle lapping: rich froth on gentle beaches, wave-modulated bubble pockets on pilings/hulls.
+				// 1. Wave-synchronized shoreline & obstacle border foam: always present as a delicate lacy rim
+				//    at trough, expanding and surging shoreward in lock-step as the water surface rises.
 				if (bed_raw_d > 1e-5 && dist < 58.0) {
-					float wave_lap = clamp(0.62 + (t0.x * 0.34) + (t1.y * 0.28) + (swell_h * 4.5), 0.28, 1.08);
-					float slosh = clamp((swell_h * 6.0) + (t0.x * 0.28) + (t1.y * 0.22), -0.04, 0.08) * mix(0.35, 1.0, flat_favor);
-					float band_max = clamp(mix(0.135, 0.38, flat_favor) + slosh, 0.075, 0.44);
-					float contact_env = smoothstep(0.001, 0.016, vert_depth)
-						* (1.0 - smoothstep(band_max * 0.38, band_max, vert_depth));
-					float max_contact = mix(0.50 * wave_lap, 0.90, flat_favor);
+					float rise_01 = clamp((v_wave_state.y * 0.5) + 0.5, 0.0, 1.0);
+					float swash_boost = clamp(v_wave_state.z, 0.0, 1.0);
+					float ripple_mod = (t0.x * 0.22) + (t1.y * 0.18);
+					float edge_drive = clamp(rise_01 + (ripple_mod * 0.20), 0.0, 1.0);
+
+					float trough_band = mix(0.048, 0.072, flat_favor);
+					float crest_band = mix(0.115, 0.215, flat_favor);
+					float band_max = mix(trough_band, crest_band, edge_drive);
+
+					float edge_in = smoothstep(0.001, 0.012, vert_depth);
+					float depth_norm = clamp(vert_depth / max(band_max, 0.02), 0.0, 1.0);
+					float contact_env = edge_in * pow(1.0 - depth_norm, 1.45);
+
+					float trough_energy = mix(0.36, 0.48, flat_favor);
+					float crest_energy = mix(0.68, 0.88, flat_favor);
+					float max_contact = clamp(mix(trough_energy, crest_energy, edge_drive) + (swash_boost * 0.10), 0.0, 0.96);
 					foam_energy = max(foam_energy, contact_env * max_contact * smoothstep(58.0, 22.0, dist));
+
+					// Advect bubbles shoreward (+sdir_w) on wave rise and seaward (-sdir_w) on wave fall.
+					vec2 sdir_w = (MODEL_MATRIX * vec4(sdir.x, 0.0, sdir.y, 0.0)).xz;
+					float sdir_w_len = length(sdir_w);
+					vec2 swash_dir = sdir_w_len > 0.05
+						? (sdir_w / sdir_w_len)
+						: (length(swell_slope) > 0.01 ? normalize((MODEL_MATRIX * vec4(swell_slope.x, 0.0, swell_slope.y, 0.0)).xz) : vec2(0.0));
+					float swash_mask = smoothstep(band_max * 1.35, 0.015, vert_depth);
+					swash_world = swash_dir * (v_wave_state.y * 0.22 * swash_mask);
 				}
 
 				// 2. Coastal breaking surf rollers strictly on gently sloped sandy beaches.
@@ -1291,7 +1353,7 @@ void fragment() {
 
 				if (foam_energy > 0.02) {
 					bool single_foam_tap = (water_quality_tier <= 1) && (dist > 18.0);
-					foam_cov = eval_packed_foam(v_world.xz, foam_warp, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap) * 0.94;
+					foam_cov = eval_packed_foam(v_world.xz, foam_warp, swash_world, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap) * 0.94;
 					if (foam_cov > 0.002) {
 #ifdef FABLE_WATER_ZENITH_VERTEX
 						vec3 zen = v_zenith;
@@ -1300,7 +1362,7 @@ void fragment() {
 #endif
 						// Route foam primarily through shadow-mapped PBR ALBEDO while retaining realistic bubble
 						// internal sky-zenith multiple scattering so dusk/night foam stays legible without glowing.
-						vec3 foam_albedo = mix(w_surface.rgb, vec3(0.82, 0.85, 0.87), 0.88);
+						vec3 foam_albedo = mix(w_surface.rgb, vec3(0.78, 0.82, 0.84), 0.80);
 						lit_albedo = mix(lit_albedo, foam_albedo, foam_cov * 0.92);
 						lit_emissive = (lit_emissive * (1.0 - (foam_cov * 0.72)))
 							+ (foam_albedo * zen * (0.15 * foam_cov));

@@ -393,6 +393,7 @@ public partial class Engine_FxDisplacement : Node
         _copiedOrigin = main.GlobalPosition;
         _copiedBasis = main.GlobalBasis;
         _copiedFov = main.Fov;
+        Engine_FxDepthCaptureEffect.PublishPrevViewForDepth(_view, main.GlobalTransform, _copiedFov, frame);
         _camera.GlobalTransform = main.GlobalTransform;
         _camera.Projection = main.Projection;
         _camera.Fov = _copiedFov;

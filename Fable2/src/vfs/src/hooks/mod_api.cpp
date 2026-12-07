@@ -53,6 +53,7 @@ PPC_EXTERN_FUNC(rex_lhHeroStats_ModifyRenown);
 PPC_EXTERN_FUNC(rex_CECSpellManager_SetSpellSlot);
 PPC_EXTERN_FUNC(rex_lhHeroStats_ModifyMorality);
 PPC_EXTERN_FUNC(rex_lhHeroStats_ModifyPurity);
+PPC_EXTERN_FUNC(rex_CECStats_FlushAppearance);
 PPC_EXTERN_FUNC(rex_Village_IsLineOfSight);
 PPC_EXTERN_FUNC(rex_lhLuaScriptSystem_CreateEntityAtPosition);
 // The lock, the statuses and the hit (refii_mod_lock_target .. refii_mod_stagger). OnHit is the
@@ -2872,15 +2873,36 @@ extern "C" int32_t refii_mod_modify_renown(PPCContext* ctx, uint8_t* base, uint3
   return 1;
 }
 
+namespace {
+
+void FlushHeroAppearance(PPCContext* ctx, uint8_t* base, uint32_t entity, uint32_t stats) {
+  PPCContext flush = refii::mods::Frame(*ctx);
+  flush.r3.u64 = stats;
+  rex_CECStats_FlushAppearance(flush, base);
+  const uint32_t hero_comp17 = refii_mod_component(base, entity, 17u);
+  if (hero_comp17 != 0u) {
+    PPCContext tex = refii::mods::Frame(*ctx);
+    tex.r3.u64 = hero_comp17;
+    refii::mods::CallGuest(tex, base, refii::guest::Address(0x825B60F8u));
+  }
+}
+
+}  // namespace
+
 extern "C" int32_t refii_mod_modify_morality(PPCContext* ctx, uint8_t* base, uint32_t entity, float delta) {
   const uint32_t stats = ctx != nullptr && std::isfinite(delta) ? StatsOf(base, entity) : 0u;
   if (stats == 0 || JoinerRefuses(base, entity, HeroWriter::kModifyMorality, refii::coop::HeroWriteGate::kHostOnly)) {
     return 0;
   }
+  const float before = refii::mods::LoadF32(base, stats + 16u);
   PPCContext work = refii::mods::Frame(*ctx);
   work.r3.u32 = stats;
   work.f1.f64 = static_cast<double>(delta);
   rex_lhHeroStats_ModifyMorality(work, base);
+  const float after = refii::mods::LoadF32(base, stats + 16u);
+  if (after != before) {
+    FlushHeroAppearance(ctx, base, entity, stats);
+  }
   return 1;
 }
 
@@ -2889,10 +2911,15 @@ extern "C" int32_t refii_mod_modify_purity(PPCContext* ctx, uint8_t* base, uint3
   if (stats == 0 || JoinerRefuses(base, entity, HeroWriter::kModifyPurity, refii::coop::HeroWriteGate::kHostOnly)) {
     return 0;
   }
+  const float before = refii::mods::LoadF32(base, stats + 36u);
   PPCContext work = refii::mods::Frame(*ctx);
   work.r3.u32 = stats;
   work.f1.f64 = static_cast<double>(delta);
   rex_lhHeroStats_ModifyPurity(work, base);
+  const float after = refii::mods::LoadF32(base, stats + 36u);
+  if (after != before) {
+    FlushHeroAppearance(ctx, base, entity, stats);
+  }
   return 1;
 }
 

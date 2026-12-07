@@ -14,6 +14,8 @@ uniform float fx_alpha_ref = 1.0;
 uniform float fx_soft_inv = 0.0;
 global uniform sampler2D fx_scene_depth;
 global uniform float fx_scene_depth_valid;
+global uniform mat4 fx_scene_depth_prev_view;
+global uniform vec2 fx_scene_depth_prev_fov_scale;
 global uniform float fable_emission_boost = 1.0;
 uniform bool is_pbr = false;
 #include "res://src/Engine/core/views.gdshaderinc"
@@ -28,11 +30,19 @@ void fragment() {
 	vec4 texel = textureGrad(fx_tex, UV, uv_dx, uv_dy);
 	bool should_discard = (texel.a * COLOR.a * 255.0 <= fx_alpha_ref);
 	float scene_z = 0.0;
+	vec2 depth_uv = SCREEN_UV;
+	bool has_reproj_depth = false;
 	if (!should_discard && fx_scene_depth_valid > 0.5) {
-		scene_z = REFII_SCENE_DEPTH(SCREEN_UV).r;
-		// Reversed Z: a smaller value is farther. Behind the scene surface is culled.
-		if (FRAGCOORD.z < scene_z - 0.00001) {
-			should_discard = true;
+		float frag_z = FRAGCOORD.z;
+		if (fx_reproject_prev_depth(
+				VERTEX, INV_VIEW_MATRIX, REFII_SCENE_DEPTH_PREV_VIEW, PROJECTION_MATRIX,
+				fx_scene_depth_prev_fov_scale, depth_uv, frag_z)) {
+			has_reproj_depth = true;
+			scene_z = REFII_SCENE_DEPTH(depth_uv).r;
+			// Reversed Z: a smaller value is farther. Behind the scene surface is culled.
+			if (frag_z < scene_z - 0.00001) {
+				should_discard = true;
+			}
 		}
 	}
 
@@ -40,8 +50,10 @@ void fragment() {
 	ALPHA = 0.0;
 
 	if (!should_discard) {
-		float fade = fx_scene_depth_valid > 0.5
-			? fx_soft_fade_from_depth(fx_soft_inv, texel.a * COLOR.a, VERTEX, SCREEN_UV, scene_z, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX)
+		float fade = (fx_scene_depth_valid > 0.5 && has_reproj_depth)
+			? fx_soft_fade_from_prev_depth(
+				fx_soft_inv, texel.a * COLOR.a, VERTEX, depth_uv, scene_z,
+				fx_scene_depth_prev_fov_scale, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, REFII_SCENE_DEPTH_PREV_VIEW)
 			: 1.0;
 
 		// Attenuate extreme unshaded HDR radiance on distant additive layer particles

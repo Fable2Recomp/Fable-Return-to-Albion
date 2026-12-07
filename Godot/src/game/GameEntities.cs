@@ -2507,16 +2507,80 @@ public partial class GameEntities : Node3D
     /// <summary>Attached children placed on the guest's own statement because no host bone could take them.</summary>
     public static long AttachedOnStated;
 
+    internal static Transform3D StepMeshlessRecord(
+        DynamicEntityRecord rec,
+        in Transform3D stated,
+        uint guestTick,
+        ulong frame,
+        ulong nowUsec,
+        double drawTick)
+    {
+        if (rec.MeshlessDrawnFrame != frame)
+        {
+            rec.Timeline ??= new Refii.Core.Engine_TickTimeline(stillWhenUnchanged: false);
+            if (rec.MeshlessObservedSeq == 0u)
+            {
+                if (IsUsablePlacement(rec.PreviousPosition) &&
+                    rec.PreviousPosition.DistanceTo(rec.Position) <= Refii.Core.Engine_TickTimeline.TeleportMetres)
+                {
+                    rec.Timeline.Reset(
+                        guestTick > 0u ? guestTick - 1u : 0u,
+                        ToGodot(rec.PreviousPosition, rec.PreviousRotation));
+                    rec.Timeline.Observe(guestTick, stated);
+                }
+                else
+                {
+                    rec.Timeline.Reset(guestTick, stated);
+                }
+
+                rec.MeshlessObservedSeq = rec.LastDeltaSeq != 0u ? rec.LastDeltaSeq : 1u;
+            }
+            else if (rec.LastDeltaSeq != rec.MeshlessObservedSeq)
+            {
+                if (rec.Timeline.Newest.Origin.DistanceTo(stated.Origin) >
+                    Refii.Core.Engine_TickTimeline.TeleportMetres)
+                {
+                    rec.Timeline.Reset(guestTick, stated);
+                }
+                else
+                {
+                    rec.Timeline.Observe(guestTick, stated);
+                }
+
+                rec.MeshlessObservedSeq = rec.LastDeltaSeq;
+            }
+
+            rec.DrawnTransform = rec.Timeline.Advance(nowUsec, drawTick);
+            rec.HasDrawn = true;
+            rec.MeshlessDrawnFrame = frame;
+        }
+
+        return rec.DrawnTransform;
+    }
+
     public bool TryGetStatedAndDrawnTransform(uint address, out Transform3D stated, out Transform3D drawn)
     {
-        if (address != 0u &&
-            _entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
-            rec.Node is { } node &&
-            GodotObject.IsInstanceValid(node))
+        if (address != 0u && _entities.TryGetValue(address, out DynamicEntityRecord? rec))
         {
-            drawn = rec.HasDrawn ? rec.DrawnTransform : node.Transform;
-            stated = StatedOf(address, drawn);
-            return true;
+            if (rec.Node is { } node && GodotObject.IsInstanceValid(node))
+            {
+                drawn = rec.HasDrawn ? rec.DrawnTransform : node.Transform;
+                stated = StatedOf(address, drawn);
+                return true;
+            }
+
+            if (rec.HasUsablePlacement)
+            {
+                stated = ToGodot(rec.Position, rec.Rotation);
+                drawn = StepMeshlessRecord(
+                    rec,
+                    in stated,
+                    Refii.Core.Engine_TickClock.GuestGameTick,
+                    Engine.GetProcessFrames(),
+                    Refii.Entities.Engine_DrawnFrame.NowUsec,
+                    Refii.Entities.Engine_DrawnFrame.DrawTick);
+                return true;
+            }
         }
 
         stated = Transform3D.Identity;
@@ -2525,15 +2589,16 @@ public partial class GameEntities : Node3D
     }
 
     /// <summary>
-    /// Returns true when <paramref name="address"/> resolves to a live dynamic entity (or a
-    /// non-static entity awaiting its mesh build) rather than a static-world-owned prop or
-    /// meshless helper entity.
+    /// Returns true when <paramref name="address"/> resolves to a live dynamic entity (including
+    /// meshless dynamic entities such as spell projectiles awaiting or without a mesh) rather than
+    /// a static-world-owned prop.
     /// </summary>
     public bool IsDynamicEntity(uint address) =>
         address != 0u &&
         _entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
         ((rec.Node is { } node && GodotObject.IsInstanceValid(node)) ||
-         (rec.ModelHash != 0u && !Refii.Entities.Engine_StaticWorldRegistry.IsOwnedByStaticWorld(rec.RecordHash)));
+         ((rec.ModelHash != 0u || rec.HasUsablePlacement) &&
+          !Refii.Entities.Engine_StaticWorldRegistry.IsOwnedByStaticWorld(rec.RecordHash)));
 
     private uint _lastSecondViewZoneAddress;
 

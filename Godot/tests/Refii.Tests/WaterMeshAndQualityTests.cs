@@ -1127,15 +1127,20 @@ public sealed class WaterMeshAndQualityTests
 	}
 
 	[TestCase]
-	public void WaterBorderFoam_MatchesMainAlwaysPresentOrganicLappingInvariants()
+	public void WaterBorderFoam_SyncsWidthDensityAndSwashToVertexWaveRise()
 	{
 		string shaderPath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "water", "water.gdshader");
 		string clean = StripShaderComments(File.ReadAllText(shaderPath));
 
-		// Always-present main shoreline contact envelope + organic wave-driven slosh + dual-layer world-space foam churn.
-		AssertThat(clean.Contains("float max_contact = mix(0.50 * wave_lap, 0.90, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float slosh = clamp((swell_h * 6.0) + (t0.x * 0.28) + (t1.y * 0.22), -0.04, 0.08) * mix(0.35, 1.0, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
+		// Unified vertex-to-fragment wave elevation & rise velocity signal feeds always-present shoreline foam
+		// width (trough_band -> crest_band), density (trough_energy -> crest_energy), and swash advection.
+		AssertThat(clean.Contains("varying vec3 v_wave_state;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("add_swell_wave_vel(", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float trough_band = mix(0.048, 0.072, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float crest_band = mix(0.115, 0.215, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float trough_energy = mix(0.36, 0.48, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float crest_energy = mix(0.68, 0.88, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, swash_world, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
 
 		// Guard against synthetic periodic wash/pop cycles that cause shoreline foam to vanish and reappear on a patterned rotation.
 		AssertThat(clean.Contains("wash_cycle", StringComparison.Ordinal)).IsFalse();

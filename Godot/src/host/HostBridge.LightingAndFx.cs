@@ -244,6 +244,7 @@ public static partial class HostBridge
 		public uint PointOffset;
 		public uint PointCount;
 		public uint Reserved;
+		public readonly uint SplineEmitterId => Reserved;
 	}
 
 	/// <summary>

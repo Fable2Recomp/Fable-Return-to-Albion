@@ -69,6 +69,9 @@ public partial class GameWorld
 	{
 		bool wasActive = _hostAimCamera.Active || HostAimActive;
 		_hostAimCamera.End();
+		_lastObservedCameraManager = 0u;
+		_lastObservedCameraPush = 0u;
+		_lastObservedCameraGameTick = 0u;
 		HostBridge.SetHostAim(false, Vector3.Zero);
 		HostAimActive = false;
 		HostAimObject = 0u;
@@ -226,10 +229,45 @@ public partial class GameWorld
 	}
 
 	private uint _cameraCutsSeen;
+	private uint _lastObservedCameraPush;
+	private uint _lastObservedCameraManager;
+	private uint _lastObservedCameraGameTick;
 	private Refii.Camera.Engine_CameraDisplay.Step _displayFrom;
 	private Refii.Camera.Engine_CameraDisplay.Step _displayTo;
 	private uint _displayPush;
 	private bool _displayPair;
+
+	/// <summary>
+	/// Resolves the timeline stamp for a camera observation. Standard 15 Hz camera pushes align
+	/// with integer game ticks (<paramref name="cameraTick"/>), matching <see cref="GameEntities"/>;
+	/// a sub-tick <paramref name="frameStamp"/> is used only when a second distinct push arrives
+	/// within the same integer game tick (e.g. a genuine 30 Hz camera update).
+	/// </summary>
+	public static double ResolveCameraObserveStamp(
+		bool isEmpty,
+		bool snap,
+		bool managerChanged,
+		bool pushed,
+		uint cameraTick,
+		uint lastObservedGameTick,
+		double frameStamp,
+		double newestTick)
+	{
+		if (!isEmpty && !snap && !managerChanged && pushed &&
+			cameraTick == lastObservedGameTick && !double.IsNaN(frameStamp) && frameStamp > newestTick)
+		{
+			return frameStamp;
+		}
+
+		return cameraTick;
+	}
+
+	private void RecordObservedCameraPush(Refii.Camera.Engine_CameraRig.Manager manager, uint cameraTick)
+	{
+		_lastObservedCameraPush = manager.Pushes;
+		_lastObservedCameraManager = manager.Address;
+		_lastObservedCameraGameTick = cameraTick;
+	}
 
 	/// <summary>Frames whose drawn camera took the law's shape between two stated steps; run total.</summary>
 	public static long ShapedCameras;

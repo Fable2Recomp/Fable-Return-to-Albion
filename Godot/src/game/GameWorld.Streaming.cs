@@ -137,7 +137,7 @@ public partial class GameWorld
 		}
 
 		uint cameraTick = Refii.Core.Engine_TickClock.GuestGameTick;
-		double cameraStamp = double.IsNaN(Refii.Core.Engine_TickClock.FrameStamp)
+		double frameStamp = double.IsNaN(Refii.Core.Engine_TickClock.FrameStamp)
 			? cameraTick
 			: Refii.Core.Engine_TickClock.FrameStamp;
 		bool torn = false;
@@ -246,11 +246,23 @@ public partial class GameWorld
 			}
 		}
 
+		bool cameraManagerChanged = drawnManager!.Address != _lastObservedCameraManager;
+		bool cameraPushed = _cameraLine.Empty || cameraManagerChanged || drawnManager.Pushes != _lastObservedCameraPush;
+		double cameraStamp = ResolveCameraObserveStamp(
+			_cameraLine.Empty,
+			snap,
+			cameraManagerChanged,
+			cameraPushed,
+			cameraTick,
+			_lastObservedCameraGameTick,
+			frameStamp,
+			_cameraLine.NewestTick);
+
 		bool changed = _cameraLine.Empty ||
 			!stated.Origin.IsEqualApprox(_cameraLine.Newest.Origin) ||
 			!stated.Basis.IsEqualApprox(_cameraLine.Newest.Basis) ||
 			!Mathf.IsEqualApprox(fov, _cameraLine.NewestScalar);
-		if (changed && stepComplete)
+		if (changed && stepComplete && cameraPushed)
 		{
 			Refii.Entities.Engine_DrawnFrame.NoteRestated();
 		}
@@ -258,7 +270,7 @@ public partial class GameWorld
 		Transform3D drawn = stated;
 		float drawnFov = fov;
 		int how;
-		if (!stepComplete && !_cameraLine.Empty)
+		if ((!stepComplete || !cameraPushed) && !snap && !_cameraLine.Empty)
 		{
 			drawn = AdvanceCameraLine(out drawnFov);
 			++CarriedCameras;
@@ -271,6 +283,7 @@ public partial class GameWorld
 			// A stated snap (`live+0x34`) restarts the history rather than gliding across it, and
 			// so does a jump the bodies treat as a teleport — the two restart together.
 			_cameraLine.Reset(cameraStamp, stated, fov);
+			RecordObservedCameraPush(drawnManager!, cameraTick);
 			TakeDisplayStep(drawnManager!, restart: true);
 			++LiveOnlyCameras;
 			drawn = stated;
@@ -281,6 +294,7 @@ public partial class GameWorld
 			// On the bodies' clock and rule (Engine_TickTimeline): moved by the stated motion
 			// every frame, steered toward the guest's blend at the world's draw point.
 			_cameraLine.Observe(cameraStamp, stated, fov);
+			RecordObservedCameraPush(drawnManager!, cameraTick);
 			TakeDisplayStep(drawnManager!, restart: false);
 			drawn = AdvanceCameraLine(out drawnFov);
 			++BlendedCameras;

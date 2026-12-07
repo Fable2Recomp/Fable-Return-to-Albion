@@ -530,6 +530,7 @@ public partial class Engine_FxAdditiveLayer : Node
             Transform3D camTransform = main.GlobalTransform;
             Camera3D.ProjectionType camProj = main.Projection;
             float camFov = main.Fov;
+            Engine_FxDepthCaptureEffect.PublishPrevViewForDepth(_view, camTransform, camFov, frame);
             float camSize = main.Size;
             float camNear = main.Near;
             float camFar = main.Far;

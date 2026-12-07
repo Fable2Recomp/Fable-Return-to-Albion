@@ -569,7 +569,7 @@ void refii_bridge_fx_colour(uint32_t handle, float red, float green, float blue)
 void refii_bridge_fx_alpha(uint32_t handle, float alpha);
 void refii_bridge_fx_scale(uint32_t handle, float scale);
 // Spline, flush, and saturation-mask setters stated by effect handle (Fable 2 & 3).
-#define REFII_STATED_FX_SPLINE_POINTS 32u
+#define REFII_STATED_FX_SPLINE_POINTS 512u
 void refii_bridge_fx_spline(uint32_t handle, const float* points, uint32_t count);
 void refii_bridge_fx_flush(uint32_t handle);
 void refii_bridge_fx_saturation_mask(uint32_t handle);
@@ -1020,7 +1020,7 @@ typedef struct RefiiFxEvent {
   float scalar;
   uint32_t point_offset;
   uint32_t point_count;
-  uint32_t reserved;
+  uint32_t reserved;  // owner_record_hash on CREATE/ATTACH/KILL; emitter_id on SPLINE.
 } RefiiFxEvent;
 
 void refii_bridge_fx_ev_create(uint32_t handle, uint32_t name_hash, uint32_t owner_entity,
@@ -1036,6 +1036,9 @@ void refii_bridge_fx_ev_alpha(uint32_t handle, float a);
 void refii_bridge_fx_ev_scale(uint32_t handle, float scale);
 void refii_bridge_fx_ev_spline(uint32_t handle, const float* points_xyz, uint32_t point_count,
                                uint32_t flags);
+void refii_bridge_fx_ev_spline_for_emitter(uint32_t handle, uint32_t emitter_id,
+                                           const float* points_xyz, uint32_t point_count,
+                                           uint32_t flags);
 void refii_bridge_fx_ev_fade(uint32_t handle, float seconds);
 void refii_bridge_fx_ev_kill(uint32_t handle);
 void refii_bridge_fx_ev_flush(uint32_t handle);

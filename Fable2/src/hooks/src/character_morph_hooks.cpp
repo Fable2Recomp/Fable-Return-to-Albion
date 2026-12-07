@@ -16,6 +16,7 @@
 extern "C" REX_FUNC(__imp__rex_CECMorph_GetWeight);
 /// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
 extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
 extern "C" REX_FUNC(rex_CECStats_FlushAppearance);
 
 // MURGO'S MIRROR FOR BOTH PLAYERS. Each player's look is the player store's `character_morphs.*`
@@ -58,6 +59,7 @@ constexpr const char* kJudgedNames[kJudgedCount] = {"tan", "fat", "height", "str
 /// One player's published look and the hero it applies to.
 struct Look {
   std::atomic<uint32_t> hero{0};
+  std::atomic<uint32_t> dog{0};
   std::atomic<bool> manual{false};
   std::atomic<bool> adult{false};
   std::array<std::atomic<float>, 19> weights{};
@@ -70,8 +72,8 @@ Look g_looks[2];
 /// The guest player each pad slot plays, as last published.
 float g_slots[2] = {-1, -1};
 
-/// Heroes whose appearance waits to be flushed, one a tick.
-std::array<uint32_t, 4> g_refresh{};
+/// Entities (heroes and their dogs) whose appearance waits to be flushed, one a tick.
+std::array<uint32_t, 8> g_refresh{};
 
 /// Each player's hero as of the last tick, manual or not: the mod morphs answer for both.
 std::array<std::atomic<uint32_t>, 2> g_heroes{};
@@ -109,6 +111,26 @@ Look* LookOf(uint32_t entity) {
     if (look.hero.load(std::memory_order_acquire) == entity && look.manual.load(std::memory_order_acquire)) return &look;
   }
   return nullptr;
+}
+
+/// The look applied to a Hero Dog `entity`, or null: either player's dog while that player is manual.
+Look* LookOfDog(uint32_t entity) {
+  if (entity == 0u) return nullptr;
+  for (Look& look : g_looks) {
+    if (look.dog.load(std::memory_order_acquire) == entity && look.manual.load(std::memory_order_acquire)) return &look;
+  }
+  return nullptr;
+}
+
+// Hero type 12 is zero when Evil + Corrupt (which uses Hero type 14 = 1 - (p + m)),
+// whereas the Dog's type 12 depends solely on Morality ((0.5 - m) * 2). Reconstruct
+// it algebraically from w14 and purity without changing the published bridge keys.
+float DogEvilWeight(float w12, float w14, float purity) {
+  if (w12 > 0.0f) return w12;
+  if (w14 > 0.0f && std::isfinite(purity)) {
+    return std::clamp((purity + w14 - 0.5f) * 2.0f, 0.0f, 1.0f);
+  }
+  return 0.0f;
 }
 
 void Judge(const PPCRegister& entity, PPCRegister& value, Judged input) {
@@ -258,10 +280,14 @@ void Tick(PPCContext* ctx, uint8_t* base, float) {
     const bool changed = Load(look, player);
     const bool manual = look.manual.load(std::memory_order_acquire);
     const uint32_t hero = manual ? refii_mod_player_hero(base, player) : 0;
+    const uint32_t dog = manual ? RefiiCoopPlayerDog(base, player) : 0u;
     look.adult.store(hero != 0 && Adult(ctx, base, hero), std::memory_order_release);
     const uint32_t previous = look.hero.exchange(hero, std::memory_order_acq_rel);
+    const uint32_t previous_dog = look.dog.exchange(dog, std::memory_order_acq_rel);
     if (previous != hero) QueueRefresh(previous);
+    if (previous_dog != dog) QueueRefresh(previous_dog);
     if (manual && (changed || previous != hero)) QueueRefresh(hero);
+    if (manual && (changed || previous_dog != dog)) QueueRefresh(dog);
     if (changed) {
       refii::mods::AppearanceChangedEvent e{};
       PPCContext e_ctx = *ctx;
@@ -327,6 +353,24 @@ extern "C" REX_FUNC(rex_CECMorph_GetWeight) {
     __imp__rex_CECMorph_GetWeight(adult, base);
     ctx.f1.f64 = adult.f1.f64 > 0 ? look->weights[type].load(std::memory_order_relaxed) : 0;
     return;
+  }
+  if ((type == 9u || type == 12u) && component >= 0x10000u && component < 0xC0000000u) {
+    if (Look* dog_look = LookOfDog(refii::mods::LoadU32(base, component + 4))) {
+      // Do not call r4 = 1 on the Dog component (dogs have no comp57/CECAge so it returns 0);
+      // reuse the owning Hero's adult gate so Childhood puppies remain unmorphed.
+      if (!dog_look->adult.load(std::memory_order_acquire)) {
+        ctx.f1.f64 = 0.0;
+        return;
+      }
+      if (type == 9u) {
+        ctx.f1.f64 = dog_look->weights[9].load(std::memory_order_relaxed);
+      } else {
+        ctx.f1.f64 = DogEvilWeight(dog_look->weights[12].load(std::memory_order_relaxed),
+                                   dog_look->weights[14].load(std::memory_order_relaxed),
+                                   dog_look->judged[kPurity].load(std::memory_order_relaxed));
+      }
+      return;
+    }
   }
   __imp__rex_CECMorph_GetWeight(ctx, base);
 }

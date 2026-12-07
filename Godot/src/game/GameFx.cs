@@ -23,11 +23,59 @@ public partial class GameFx : Node3D
     /// <summary>Invoked when a guest <c>ENTITY_FX_ACTIVE</c> toggle event arrives (Step P3.5 / <c>Engine_LevelFx</c>).</summary>
     public static event Action<uint, uint, bool>? LevelEntityFxActiveChanged;
 
-    private sealed class BeamSplineEntry
+    internal sealed class BeamSplineEntry
     {
         public uint EntityId;
         public int Count;
         public readonly Vector3[] Points = new Vector3[512];
+    }
+
+    internal static BeamSplineEntry ResolveBeamSplineSlot(
+        List<BeamSplineEntry> entries, ref int activeCount, uint emitterId)
+    {
+        BeamSplineEntry? entry = null;
+        for (int s = 0; s < activeCount; s++)
+        {
+            BeamSplineEntry candidate = entries[s];
+            if (candidate.EntityId == emitterId || (emitterId == 0u && s == 0 && candidate.EntityId == 0u))
+            {
+                entry = candidate;
+                break;
+            }
+        }
+        if (entry is null)
+        {
+            if (activeCount < entries.Count)
+            {
+                entry = entries[activeCount++];
+            }
+            else if (activeCount < 16)
+            {
+                entry = new BeamSplineEntry();
+                entries.Add(entry);
+                activeCount++;
+            }
+            else
+            {
+                entry = entries[activeCount - 1];
+            }
+        }
+        entry.EntityId = emitterId;
+        return entry;
+    }
+
+    internal static int ResolveBeamSplineOccurrence(IReadOnlyList<BeamSplineEntry> entries, int index)
+    {
+        uint emitterId = entries[index].EntityId;
+        int occurrence = 0;
+        for (int prev = 0; prev < index; prev++)
+        {
+            if (entries[prev].EntityId == emitterId)
+            {
+                occurrence++;
+            }
+        }
+        return occurrence;
     }
 
     /// <summary>
@@ -81,6 +129,7 @@ public partial class GameFx : Node3D
         public uint DoubleTrailWeaponTarget;
         public bool IsDoubleTrailHostLatched;
         public bool HasDoubleTrailSpan;
+        public bool WasSuppressedOriginal;
         public bool DirtyAppearance = true;
         public bool DirtyPlacement = true;
     }
@@ -747,7 +796,8 @@ public partial class GameFx : Node3D
 
                 bool hasBone = false;
                 var bonePlacement = default((Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated));
-                if (drawnSpline.Length < 2 && hasAttachment && entities is not null && tracked.HasRoot)
+                if (drawnSpline.Length < 2 && hasAttachment && entities is not null &&
+                    (tracked.HasRoot || tracked.Attached != 0u))
                 {
                     hasBone = ResolveBoneRoot(
                         entities,
@@ -776,11 +826,32 @@ public partial class GameFx : Node3D
             }
 
             bool suppressOriginalCircle = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(tracked.EffectHash);
+            if (tracked.WasSuppressedOriginal != suppressOriginalCircle)
+            {
+                tracked.WasSuppressedOriginal = suppressOriginalCircle;
+                tracked.DirtyAppearance = true;
+            }
             bool frozenHidden = Refii.Core.Engine_CullingAudit.FreezeFreeCamActive &&
                 Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId());
-            if (!frozenHidden)
+            if (suppressOriginalCircle)
             {
-                bool targetVisible = !suppressOriginalCircle && (tracked.HasRoot || tracked.Owner != 0u || tracked.Attached != 0u);
+                if (tracked.CachedVisible != false || node.Visible)
+                {
+                    node.Visible = false;
+                    tracked.CachedVisible = false;
+                }
+                if (node.Emitting)
+                {
+                    node.Emitting = false;
+                }
+                if (!node.SuppressLights)
+                {
+                    node.SuppressLights = true;
+                }
+            }
+            else if (!frozenHidden)
+            {
+                bool targetVisible = tracked.HasRoot || tracked.Owner != 0u || tracked.Attached != 0u;
                 if (tracked.CachedVisible != targetVisible || node.Visible != targetVisible)
                 {
                     node.Visible = targetVisible;
@@ -790,7 +861,8 @@ public partial class GameFx : Node3D
 
             if (tracked.DirtyAppearance)
             {
-                node.Emitting = ResolveNodeEmitting(tracked.WasEmitting, tracked.SawGuestEmitting, node.DebugSpawned);
+                node.Emitting = !suppressOriginalCircle &&
+                    ResolveNodeEmitting(tracked.WasEmitting, tracked.SawGuestEmitting, node.DebugSpawned);
                 node.SuppressLights = suppressOriginalCircle;
                 node.Intensity = tracked.Intensity * tracked.Fade;
                 node.LightFade = tracked.Fade;
@@ -805,10 +877,33 @@ public partial class GameFx : Node3D
 
             if (tracked.EffectHash == Engine_RemasterMagicCircle.MagicCircleEffectHash)
             {
-                ReadOnlySpan<Vector3> splinePts = tracked.BeamSplineCount > 0 && tracked.BeamSplines[0].Count >= 8
-                    ? tracked.BeamSplines[0].Points.AsSpan(0, tracked.BeamSplines[0].Count)
-                    : ReadOnlySpan<Vector3>.Empty;
-                int chargeLevel = ResolveLiveMagicCircleChargeLevel(splinePts, hudChargerActive);
+                ReadOnlySpan<Vector3> splinePts = ReadOnlySpan<Vector3>.Empty;
+                int bestSplineCount = 0;
+                for (int s = 0; s < tracked.BeamSplineCount; s++)
+                {
+                    BeamSplineEntry entry = tracked.BeamSplines[s];
+                    if (entry.Count >= 8 && entry.Count > bestSplineCount)
+                    {
+                        bestSplineCount = entry.Count;
+                        splinePts = entry.Points.AsSpan(0, entry.Count);
+                    }
+                }
+                bool isFadingOrReleased = !hudChargerActive || tracked.FadeDuration > 0f || !tracked.WasEmitting;
+                bool isAimed = false;
+                if (splinePts.Length >= 8 && GameEntities.HeroPosition is { } heroAt)
+                {
+                    Vector3 p0 = splinePts[0];
+                    Vector3 pHalf = splinePts[splinePts.Length / 2];
+                    if (p0.IsFinite() && pHalf.IsFinite())
+                    {
+                        float cx = 0.5f * (p0.X + pHalf.X);
+                        float cz = 0.5f * (p0.Z + pHalf.Z);
+                        float dx = cx - heroAt.X;
+                        float dz = cz - heroAt.Z;
+                        isAimed = ((dx * dx) + (dz * dz)) > (1.75f * 1.75f);
+                    }
+                }
+                int chargeLevel = ResolveLiveMagicCircleChargeLevel(splinePts, hudChargerActive, isAimed);
                 ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
                 float effectiveIntensity = tracked.Intensity;
                 if (maxMagicWaveIntensity > 0.001f)
@@ -840,7 +935,8 @@ public partial class GameFx : Node3D
                             node.Tint,
                             chargeLevel,
                             spellSlots,
-                            GameEntities.HeroPosition);
+                            GameEntities.HeroPosition,
+                            lockChargeState: isFadingOrReleased);
                         observedMagicCircle = true;
                     }
                     else
@@ -862,7 +958,8 @@ public partial class GameFx : Node3D
                                 node.Tint,
                                 chargeLevel,
                                 spellSlots,
-                                GameEntities.HeroPosition);
+                                GameEntities.HeroPosition,
+                                lockChargeState: isFadingOrReleased);
                             observedMagicCircle = true;
                         }
                     }
@@ -1097,11 +1194,13 @@ public partial class GameFx : Node3D
         }
 
         long madeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool suppressOriginal = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(ev.NameHash);
         var newNode = new FableFx
         {
             EffectName = $"FX_{ev.NameHash:X8}",
             Loop = LiveFxDefaultLoop,
-            Emitting = true,
+            Emitting = !suppressOriginal,
+            SuppressLights = suppressOriginal,
             RequireDoubleTrailSpan = true,
             RequireBeamSpline = true,
             Visible = false,
@@ -1116,6 +1215,7 @@ public partial class GameFx : Node3D
             Node = newNode,
             InstanceId = newNode.GetInstanceId(),
             CachedVisible = false,
+            WasSuppressedOriginal = suppressOriginal,
             EffectHash = ev.NameHash,
             Scene = ev.Scene,
             Owner = ev.OwnerEntity,
@@ -1192,17 +1292,7 @@ public partial class GameFx : Node3D
         if ((ev.Flags & HostBridge.FxEventFlags.SplineBeam) != 0)
         {
             int n = Math.Min((int)ptCount, 512);
-            BeamSplineEntry entry;
-            if (tracked.BeamSplines.Count > 0)
-            {
-                entry = tracked.BeamSplines[0];
-            }
-            else
-            {
-                entry = new BeamSplineEntry();
-                tracked.BeamSplines.Add(entry);
-            }
-            entry.EntityId = ev.OwnerEntity;
+            BeamSplineEntry entry = ResolveBeamSplineSlot(tracked.BeamSplines, ref tracked.BeamSplineCount, ev.SplineEmitterId);
             int valid = 0;
             for (int i = 0; i < n; i++)
             {
@@ -1215,7 +1305,6 @@ public partial class GameFx : Node3D
                 entry.Points[valid++] = ToGodot(raw);
             }
             entry.Count = valid;
-            tracked.BeamSplineCount = 1;
             tracked.DirtyPlacement = true;
             return;
         }
@@ -1325,7 +1414,8 @@ public partial class GameFx : Node3D
 
             bool hasBone = false;
             var bonePlacement = default((Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated));
-            if (drawnSpline.Length < 2 && hasAttachment && entities is not null && tracked.HasRoot)
+            if (drawnSpline.Length < 2 && hasAttachment && entities is not null &&
+                (tracked.HasRoot || tracked.Attached != 0u))
             {
                 hasBone = ResolveBoneRoot(
                     entities,
@@ -1412,9 +1502,16 @@ public partial class GameFx : Node3D
         {
             if (!tracked.HasAttachedLocalOffset || tracked.AttachedLocalOffsetTarget != tracked.Attached)
             {
-                if (TryLatchAttachedLocalOffset(in targetStated, in statedEntityRoot, out Transform3D localOffset))
+                if (tracked.HasRoot &&
+                    TryLatchAttachedLocalOffset(in targetStated, in statedEntityRoot, out Transform3D localOffset))
                 {
                     tracked.AttachedLocalOffset = localOffset;
+                    tracked.AttachedLocalOffsetTarget = tracked.Attached;
+                    tracked.HasAttachedLocalOffset = true;
+                }
+                else if (!tracked.HasRoot)
+                {
+                    tracked.AttachedLocalOffset = Transform3D.Identity;
                     tracked.AttachedLocalOffsetTarget = tracked.Attached;
                     tracked.HasAttachedLocalOffset = true;
                 }
@@ -1513,27 +1610,41 @@ public partial class GameFx : Node3D
             }
 
             Transform3D toNodeLocal = nodePlaced.AffineInverse();
-            BeamSplineEntry entry = tracked.BeamSplines[0];
-            int count = Math.Min(entry.Count, _localSplineScratch.Length);
-            for (int i = 0; i < count; i++)
+            if (node.BeamEmitterCount > 0)
             {
-                Vector3 local = toNodeLocal * entry.Points[i];
-                if (!local.IsFinite())
+                for (int s = 0; s < tracked.BeamSplineCount; s++)
                 {
-                    return;
-                }
-                _localSplineScratch[i] = local;
-            }
+                    BeamSplineEntry entry = tracked.BeamSplines[s];
+                    int count = Math.Min(entry.Count, _localSplineScratch.Length);
+                    if (count < 2)
+                    {
+                        continue;
+                    }
+                    bool allFinite = true;
+                    for (int i = 0; i < count; i++)
+                    {
+                        Vector3 local = toNodeLocal * entry.Points[i];
+                        if (!local.IsFinite())
+                        {
+                            allFinite = false;
+                            break;
+                        }
+                        _localSplineScratch[i] = local;
+                    }
+                    if (!allFinite)
+                    {
+                        continue;
+                    }
 
-            if (count >= 2 && node.BeamEmitterCount > 0)
-            {
-                if (entry.EntityId != 0u)
-                {
-                    node.SetBeamSplineForType(entry.EntityId, 0, _localSplineScratch.AsSpan(0, count));
-                }
-                else
-                {
-                    node.SetBeamSpline(0, _localSplineScratch.AsSpan(0, count));
+                    if (entry.EntityId != 0u)
+                    {
+                        int occurrence = ResolveBeamSplineOccurrence(tracked.BeamSplines, s);
+                        node.SetBeamSplineForType(entry.EntityId, occurrence, _localSplineScratch.AsSpan(0, count));
+                    }
+                    else
+                    {
+                        node.SetBeamSpline(s, _localSplineScratch.AsSpan(0, count));
+                    }
                 }
             }
             tracked.HasBeamSplines = true;
@@ -1666,10 +1777,16 @@ public partial class GameFx : Node3D
             hudValues.RegistrySlide(9, PlayerSpellChargerHash));
     }
 
-    private static int ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3> worldPoints, bool hudChargerActive = true)
+    private static int ResolveLiveMagicCircleChargeLevel(
+        ReadOnlySpan<Vector3> worldPoints, bool hudChargerActive = true, bool isAimed = false)
     {
+        if (!hudChargerActive)
+        {
+            return 0;
+        }
+
         Refii.Ui.Engine_HudValues? hudValues = Refii.Ui.Engine_HudView.Current?.Values;
-        if (hudChargerActive && hudValues is not null)
+        if (hudValues is not null)
         {
             int highestActiveTier = 0;
             for (int i = 0; i < PlayerSpellChargeHashes.Length; i++)
@@ -1686,7 +1803,7 @@ public partial class GameFx : Node3D
             }
         }
 
-        if (worldPoints.Length >= 8)
+        if (!isAimed && worldPoints.Length >= 8)
         {
             int half = worldPoints.Length / 2;
             Vector3 p0 = worldPoints[0];
@@ -1703,7 +1820,7 @@ public partial class GameFx : Node3D
             }
         }
 
-        return 1;
+        return 0;
     }
 
     private static float AuthoredScale(uint effect) =>

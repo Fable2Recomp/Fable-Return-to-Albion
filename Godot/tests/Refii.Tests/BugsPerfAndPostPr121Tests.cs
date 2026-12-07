@@ -679,4 +679,116 @@ public sealed class BugsPerfAndPostPr121Tests
         AssertThat(MathF.Abs(r180.Length() - 1f)).IsLess(1e-5f);
         AssertThat(MathF.Abs(u180.Length() - 1f)).IsLess(1e-5f);
     }
+
+    [TestCase]
+    public void CameraObserveStamp_Locks15HzPushesToIntegerTicks_AndPreserves30HzDoublePushes()
+    {
+        // Standard 15 Hz camera cadence on a 30 Hz guest-frame cadence:
+        // push on T=10, no-push on T=10 (FrameStamp 10.5), push on T=11.
+        double s10 = GameWorld.ResolveCameraObserveStamp(
+            isEmpty: true, snap: false, managerChanged: true, pushed: true,
+            cameraTick: 10u, lastObservedGameTick: 0u, frameStamp: 9.5, newestTick: 0.0);
+        AssertThat(s10).IsEqual(10.0);
+
+        // Next genuine push arrives at integer game tick 11 -> stamped at 11.0 (not 10.5).
+        double s11 = GameWorld.ResolveCameraObserveStamp(
+            isEmpty: false, snap: false, managerChanged: false, pushed: true,
+            cameraTick: 11u, lastObservedGameTick: 10u, frameStamp: 10.5, newestTick: 10.0);
+        AssertThat(s11).IsEqual(11.0);
+
+        // Genuine 30 Hz double-push within same integer game tick uses sub-tick FrameStamp.
+        double s11b = GameWorld.ResolveCameraObserveStamp(
+            isEmpty: false, snap: false, managerChanged: false, pushed: true,
+            cameraTick: 11u, lastObservedGameTick: 11u, frameStamp: 11.5, newestTick: 11.0);
+        AssertThat(s11b).IsEqual(11.5);
+
+        // Verify constant velocity across 15 Hz integer tick timeline produces smooth motion with 0 snaps.
+        long snapsBefore = Engine_TickTimeline.Snaps;
+        var timeline = new Engine_TickTimeline();
+        timeline.Reset(10.0, new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0f)), 50f);
+        timeline.Advance(1_000_000UL, 10.0);
+        timeline.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(0.5f, 0f, 0f)), 50f);
+        timeline.Advance(1_066_667UL, 10.5);
+        timeline.Observe(12.0, new Transform3D(Basis.Identity, new Vector3(1.0f, 0f, 0f)), 50f);
+        Vector3 mid = timeline.Advance(1_133_333UL, 11.5).Origin;
+        AssertThat(mid.X).IsGreater(0.45f);
+        AssertThat(mid.X).IsLess(1.05f);
+        AssertThat(Engine_TickTimeline.Snaps).IsEqual(snapsBefore);
+    }
+
+    [TestCase]
+    public void MeshlessDynamicEntity_InterpolatesOnDemandWithoutNode()
+    {
+        var rec = new DynamicEntityRecord
+        {
+            Address = 0x55550001u,
+            ModelHash = 0u,
+            Node = null,
+            HasUsablePlacement = true,
+            PreviousPosition = new Vector3(0f, 1f, 0f),
+            Position = new Vector3(1.5f, 1f, 0f),
+            PreviousRotation = Quaternion.Identity,
+            Rotation = Quaternion.Identity,
+            LastDeltaSeq = 1u,
+        };
+
+        var stated1 = new Transform3D(Basis.Identity, new Vector3(-1.5f, 1f, 0f));
+        Transform3D drawn1 = GameEntities.StepMeshlessRecord(rec, in stated1, guestTick: 20u, frame: 100UL, nowUsec: 1_000_000UL, drawTick: 19.5);
+        AssertThat(rec.HasDrawn).IsTrue();
+        AssertThat(drawn1.Origin.IsFinite()).IsTrue();
+
+        // Advance next guest tick for flying projectile.
+        rec.PreviousPosition = rec.Position;
+        rec.Position = new Vector3(3.0f, 1f, 0f);
+        rec.LastDeltaSeq = 2u;
+        var stated2 = new Transform3D(Basis.Identity, new Vector3(-3.0f, 1f, 0f));
+        Transform3D drawn2 = GameEntities.StepMeshlessRecord(rec, in stated2, guestTick: 21u, frame: 101UL, nowUsec: 1_016_667UL, drawTick: 20.5);
+        AssertThat(drawn2.Origin.X).IsLess(drawn1.Origin.X);
+        AssertThat(drawn2.Origin.X).IsGreater(-3.5f);
+    }
+
+    [TestCase]
+    public void MultiEmitterBeamSplineRouting_AndMagicCircleReleaseLock_Work()
+    {
+        // Multi-emitter beam splines route independently by EmitterId and occurrence.
+        var entries = new List<GameFx.BeamSplineEntry>();
+        int count = 0;
+        var eA = GameFx.ResolveBeamSplineSlot(entries, ref count, 0x1001u);
+        var eB = GameFx.ResolveBeamSplineSlot(entries, ref count, 0x1002u);
+        var eA2 = GameFx.ResolveBeamSplineSlot(entries, ref count, 0x1001u);
+        AssertThat(count).IsEqual(2);
+        AssertThat(ReferenceEquals(eA, eA2)).IsTrue();
+        AssertThat(ReferenceEquals(eA, eB)).IsFalse();
+        AssertThat(GameFx.ResolveBeamSplineOccurrence(entries, 0)).IsEqual(0);
+        AssertThat(GameFx.ResolveBeamSplineOccurrence(entries, 1)).IsEqual(0);
+
+        // Modern magic circle suppresses original vanilla circle effects.
+        AssertThat(Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(
+            Engine_RemasterMagicCircle.MagicCircleEffectHash, remasterActive: true)).IsTrue();
+        AssertThat(Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(
+            Engine_RemasterMagicCircle.MagicCircleWaveEffectHash, remasterActive: true)).IsTrue();
+        AssertThat(Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(
+            Engine_RemasterMagicCircle.MagicCircleEffectHash, remasterActive: false)).IsFalse();
+
+        // Releasing a Level 4 spell must keep Tier 4 and Tier 4 spell colour locked (no Level 1 snap-back).
+        bool hasLatched = false;
+        int chargeLevel = 1;
+        int[] slots = { -1, -1, -1, -1, -1 };
+        int[] liveSpells = { 1, 0, 3, 2, 4 };
+        Engine_RemasterMagicCircle.ResolveLatchedChargeState(
+            lockChargeState: false, incomingCharge: 4, liveSpells,
+            ref hasLatched, ref chargeLevel, slots);
+        AssertThat(hasLatched).IsTrue();
+        AssertThat(chargeLevel).IsEqual(4);
+        AssertThat(slots[3]).IsEqual(2);
+
+        // Spell release arrives with lockChargeState=true and HUD dropping to 1 / 0: must hold Tier 4!
+        int[] emptySpells = { 7, 7, 7, 7, 7 };
+        int held = Engine_RemasterMagicCircle.ResolveLatchedChargeState(
+            lockChargeState: true, incomingCharge: 1, emptySpells,
+            ref hasLatched, ref chargeLevel, slots);
+        AssertThat(held).IsEqual(4);
+        AssertThat(chargeLevel).IsEqual(4);
+        AssertThat(slots[3]).IsEqual(2);
+    }
 }

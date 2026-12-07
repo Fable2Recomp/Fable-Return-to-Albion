@@ -1430,6 +1430,107 @@ void TestTextureLayersEmptyCommitSemantics() {
   refii_bridge_appearance_clear_all();
 }
 
+void TestFxSplinesMultiEmitter324AndReconcileZombies() {
+  static_assert(REFII_STATED_FX_SPLINE_POINTS == 512u, "spline capacity must hold 512 points");
+  refii_bridge_fx_ev_clear();
+  refii_bridge_fx_ev_set_host_owned_records(nullptr, 0u);
+
+  // 1. 324-point magic circle beam spline round-trips completely without truncation.
+  const uint32_t mc_handle = 0x7001u;
+  const uint32_t mc_emitter = 0xCAFE0009u;
+  refii_bridge_fx_ev_create(mc_handle, 0xDAD44F56u, 0x20001000u, 0x20001000u, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_mark_registered(mc_handle);
+  std::vector<float> mc_pts(324u * 3u);
+  for (uint32_t i = 0u; i < 324u; ++i) {
+    mc_pts[i * 3u + 0u] = static_cast<float>(i) * 0.1f;
+    mc_pts[i * 3u + 1u] = static_cast<float>(i) * 0.2f;
+    mc_pts[i * 3u + 2u] = 5.0f;
+  }
+  refii_bridge_fx_ev_spline_for_emitter(
+      mc_handle, mc_emitter, mc_pts.data(), 324u, REFII_FX_EVENT_FLAG_SPLINE_BEAM);
+
+  std::vector<RefiiFxEvent> evs(32u);
+  std::vector<float> out_pts(4096u);
+  uint32_t pt_count = 0u;
+  uint32_t count = refii_bridge_fx_ev_drain(evs.data(), 32u, out_pts.data(), 4096u, &pt_count);
+  Require(count == 2u, "magic circle create + 324pt spline drained");
+  Require(evs[1].kind == REFII_FX_EVENT_SPLINE && evs[1].point_count == 324u,
+          "324-point spline not truncated");
+  Require(evs[1].reserved == mc_emitter, "beam spline preserves emitter_id");
+  Require(pt_count == 324u * 3u, "point count matches 324 * 3");
+  Require(out_pts[323u * 3u + 0u] == mc_pts[323u * 3u + 0u], "last spline point preserved");
+
+  // 2. Multi-emitter beam splines on one handle do not overwrite each other and survive resync.
+  const uint32_t bolt_handle = 0x7002u;
+  const uint32_t bolt_a = 0xB0170001u;
+  const uint32_t bolt_b = 0xB0170002u;
+  refii_bridge_fx_ev_create(bolt_handle, 0x11223344u, 0x20001000u, 0u, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_mark_registered(bolt_handle);
+  const float pts_a1[6] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+  const float pts_a2[6] = {10.f, 20.f, 30.f, 40.f, 50.f, 60.f};
+  const float pts_b[6] = {-1.f, -2.f, -3.f, -4.f, -5.f, -6.f};
+  refii_bridge_fx_ev_spline_for_emitter(bolt_handle, bolt_a, pts_a1, 2u, REFII_FX_EVENT_FLAG_SPLINE_BEAM);
+  refii_bridge_fx_ev_spline_for_emitter(bolt_handle, bolt_b, pts_b, 2u, REFII_FX_EVENT_FLAG_SPLINE_BEAM);
+  refii_bridge_fx_ev_spline_for_emitter(bolt_handle, bolt_a, pts_a2, 2u, REFII_FX_EVENT_FLAG_SPLINE_BEAM);
+
+  count = refii_bridge_fx_ev_drain(evs.data(), 32u, out_pts.data(), 4096u, &pt_count);
+  Require(count == 3u, "multi-emitter bolt emits CREATE + 2 distinct coalesced SPLINE events");
+  bool saw_a = false, saw_b = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_SPLINE && evs[i].reserved == bolt_a) {
+      saw_a = out_pts[evs[i].point_offset] == 10.f;
+    }
+    if (evs[i].kind == REFII_FX_EVENT_SPLINE && evs[i].reserved == bolt_b) {
+      saw_b = out_pts[evs[i].point_offset] == -1.f;
+    }
+  }
+  Require(saw_a && saw_b, "both multi-emitter splines preserved with latest points");
+
+  // Force queue overflow and verify resync emits both emitter splines.
+  for (uint32_t i = 0u; i < 4200u; ++i) {
+    refii_bridge_fx_ev_create(0x80000u + i, 0x55556666u, 0x20001000u, 0u, 0u);
+  }
+  std::vector<RefiiFxEvent> resync_evs(512u);
+  std::vector<float> resync_pts(32768u);
+  bool resync_a = false, resync_b = false;
+  for (uint32_t pass = 0u; pass < 32u; ++pass) {
+    count = refii_bridge_fx_ev_drain(
+        resync_evs.data(), 512u, resync_pts.data(), 32768u, &pt_count);
+    if (count == 0u) break;
+    for (uint32_t i = 0u; i < count; ++i) {
+      if (resync_evs[i].kind == REFII_FX_EVENT_SPLINE && resync_evs[i].handle == bolt_handle) {
+        if (resync_evs[i].reserved == bolt_a) resync_a = true;
+        if (resync_evs[i].reserved == bolt_b) resync_b = true;
+      }
+    }
+  }
+  Require(resync_a && resync_b, "overflow resync preserves all emitter beam splines");
+
+  // 3. Reconcile evicts unregistered zombie handles after 2 passes.
+  refii_bridge_fx_ev_clear();
+  const uint32_t zombie = 0x7003u;
+  const uint32_t survivor = 0x7004u;
+  refii_bridge_fx_ev_create(survivor, 0x12341234u, 0x20001000u, 0u, 0u);
+  refii_bridge_fx_ev_mark_registered(survivor);
+  refii_bridge_fx_ev_alpha(zombie, 0.5f);  // Unregistered zombie created by post-kill setter
+  refii_bridge_fx_ev_reconcile_live_handles(&survivor, 1u);  // pass 1
+  count = refii_bridge_fx_ev_drain(evs.data(), 32u, out_pts.data(), 4096u, &pt_count);
+  bool zombie_killed_p1 = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].handle == zombie && evs[i].kind == REFII_FX_EVENT_KILL) zombie_killed_p1 = true;
+  }
+  Require(!zombie_killed_p1, "unregistered handle spared on first reconcile pass");
+
+  refii_bridge_fx_ev_reconcile_live_handles(&survivor, 1u);  // pass 2
+  count = refii_bridge_fx_ev_drain(evs.data(), 32u, out_pts.data(), 4096u, &pt_count);
+  bool zombie_killed_p2 = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].handle == zombie && evs[i].kind == REFII_FX_EVENT_KILL) zombie_killed_p2 = true;
+  }
+  Require(zombie_killed_p2, "unregistered zombie evicted on second reconcile pass");
+  refii_bridge_fx_ev_clear();
+}
+
 }  // namespace
 
 int main() {
@@ -1459,5 +1560,6 @@ int main() {
   TestNonBlockingDrainDuringGuestStep();
   TestStaticWorldInitialHostPositionMismatchPromotes();
   TestTextureLayersEmptyCommitSemantics();
+  TestFxSplinesMultiEmitter324AndReconcileZombies();
   return 0;
 }

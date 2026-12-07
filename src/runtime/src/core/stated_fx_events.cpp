@@ -14,6 +14,13 @@ static_assert(sizeof(RefiiFxEvent) == 96u, "RefiiFxEvent ABI size must stay 96 b
 constexpr uint32_t kMaxQueuedEvents = 4096u;
 constexpr uint32_t kMaxSplineFloats = 65536u;
 
+struct SplineSlot {
+  uint32_t emitter_id = 0u;
+  uint32_t flags = 0u;
+  std::vector<float> points;
+  uint32_t q_index = 0u;
+};
+
 struct ActiveEntry {
   uint64_t uid = 0u;
   uint32_t handle = 0u;
@@ -24,6 +31,7 @@ struct ActiveEntry {
   uint32_t scene = 0u;
   uint32_t flags = 0u;
   bool registered_in_manager = false;
+  uint8_t missing_reconcile_passes = 0u;
   bool has_pos = false;
   bool has_orient = false;
   uint8_t emitted_initial_mask = 0u;
@@ -36,14 +44,12 @@ struct ActiveEntry {
   float scale = 1.0f;
   float fade_seconds = 0.0f;
   uint32_t flushes = 0u;
-  uint32_t spline_flags = 0u;
-  std::vector<float> spline_points;
+  std::vector<SplineSlot> splines;
   // Unread queue coalescing indices (1-based index into g_queue; 0 = none queued).
   uint32_t q_transform = 0u;
   uint32_t q_color = 0u;
   uint32_t q_alpha = 0u;
   uint32_t q_scale = 0u;
-  uint32_t q_spline = 0u;
 };
 
 std::mutex g_lock;
@@ -62,7 +68,9 @@ void ResetCoalesceIndices(ActiveEntry& e) {
   e.q_color = 0u;
   e.q_alpha = 0u;
   e.q_scale = 0u;
-  e.q_spline = 0u;
+  for (SplineSlot& slot : e.splines) {
+    slot.q_index = 0u;
+  }
 }
 
 void ResetAllCoalesceIndices() {
@@ -174,15 +182,19 @@ void BuildResyncSnapshot() {
       g_resync_events.push_back(tf);
     }
 
-    if (e.spline_points.size() >= 6u) {
+    for (const SplineSlot& slot : e.splines) {
+      if (slot.points.size() < 6u) {
+        continue;
+      }
       RefiiFxEvent sp{};
       sp.uid = e.uid;
       sp.handle = e.handle;
       sp.kind = REFII_FX_EVENT_SPLINE;
-      sp.flags = e.spline_flags;
+      sp.flags = slot.flags;
       sp.point_offset = static_cast<uint32_t>(g_resync_points.size());
-      sp.point_count = static_cast<uint32_t>(e.spline_points.size() / 3u);
-      g_resync_points.insert(g_resync_points.end(), e.spline_points.begin(), e.spline_points.end());
+      sp.point_count = static_cast<uint32_t>(slot.points.size() / 3u);
+      sp.reserved = slot.emitter_id;
+      g_resync_points.insert(g_resync_points.end(), slot.points.begin(), slot.points.end());
       g_resync_events.push_back(sp);
     }
 
@@ -514,6 +526,12 @@ void refii_bridge_fx_ev_scale(uint32_t handle, float scale) {
 
 void refii_bridge_fx_ev_spline(uint32_t handle, const float* points_xyz, uint32_t point_count,
                                uint32_t flags) {
+  refii_bridge_fx_ev_spline_for_emitter(handle, 0u, points_xyz, point_count, flags);
+}
+
+void refii_bridge_fx_ev_spline_for_emitter(uint32_t handle, uint32_t emitter_id,
+                                           const float* points_xyz, uint32_t point_count,
+                                           uint32_t flags) {
   if (handle == 0u || points_xyz == nullptr || point_count < 2u) {
     return;
   }
@@ -526,16 +544,36 @@ void refii_bridge_fx_ev_spline(uint32_t handle, const float* points_xyz, uint32_
   if (e.suppressed) {
     return;
   }
-  e.spline_points.assign(points_xyz, points_xyz + float_count);
-  e.spline_flags = flags;
+
+  const uint32_t beam_bit = flags & REFII_FX_EVENT_FLAG_SPLINE_BEAM;
+  SplineSlot* slot = nullptr;
+  for (SplineSlot& candidate : e.splines) {
+    if (candidate.emitter_id == emitter_id &&
+        (candidate.flags & REFII_FX_EVENT_FLAG_SPLINE_BEAM) == beam_bit) {
+      slot = &candidate;
+      break;
+    }
+  }
+  if (slot == nullptr) {
+    if (e.splines.size() >= 16u) {
+      slot = &e.splines.back();
+      slot->q_index = 0u;
+    } else {
+      slot = &e.splines.emplace_back();
+    }
+    slot->emitter_id = emitter_id;
+  }
+  slot->points.assign(points_xyz, points_xyz + float_count);
+  slot->flags = flags;
 
   if (g_overflow) {
     return;
   }
 
-  if (e.q_spline != 0u && e.q_spline <= g_queue.size()) {
-    RefiiFxEvent& existing = g_queue[e.q_spline - 1u];
+  if (slot->q_index != 0u && slot->q_index <= g_queue.size()) {
+    RefiiFxEvent& existing = g_queue[slot->q_index - 1u];
     if (existing.uid == e.uid && existing.kind == REFII_FX_EVENT_SPLINE &&
+        existing.reserved == emitter_id &&
         existing.point_count >= point_count &&
         existing.point_offset + float_count <= g_spline_arena.size()) {
       std::memcpy(g_spline_arena.data() + existing.point_offset, points_xyz,
@@ -560,7 +598,8 @@ void refii_bridge_fx_ev_spline(uint32_t handle, const float* points_xyz, uint32_
   ev.flags = flags;
   ev.point_offset = offset;
   ev.point_count = point_count;
-  TryPushEvent(ev, &e.q_spline);
+  ev.reserved = emitter_id;
+  TryPushEvent(ev, &slot->q_index);
 }
 
 void refii_bridge_fx_ev_fade(uint32_t handle, float seconds) {
@@ -716,7 +755,11 @@ void refii_bridge_fx_ev_reconcile_live_handles(const uint32_t* handles, uint32_t
     }
   }
   for (auto it = g_active.begin(); it != g_active.end();) {
-    if (it->second.registered_in_manager && live_set.find(it->first) == live_set.end()) {
+    if (live_set.find(it->first) != live_set.end()) {
+      it->second.registered_in_manager = true;
+      it->second.missing_reconcile_passes = 0u;
+      ++it;
+    } else if (it->second.registered_in_manager || ++it->second.missing_reconcile_passes >= 2u) {
       if (!it->second.suppressed) {
         EnqueueKillEvent(it->second);
       }
@@ -832,7 +875,9 @@ uint32_t refii_bridge_fx_ev_drain(RefiiFxEvent* out_events, uint32_t max_events,
       e.q_color = e.q_color > consumed ? e.q_color - static_cast<uint32_t>(consumed) : 0u;
       e.q_alpha = e.q_alpha > consumed ? e.q_alpha - static_cast<uint32_t>(consumed) : 0u;
       e.q_scale = e.q_scale > consumed ? e.q_scale - static_cast<uint32_t>(consumed) : 0u;
-      e.q_spline = e.q_spline > consumed ? e.q_spline - static_cast<uint32_t>(consumed) : 0u;
+      for (SplineSlot& slot : e.splines) {
+        slot.q_index = slot.q_index > consumed ? slot.q_index - static_cast<uint32_t>(consumed) : 0u;
+      }
     }
   }
   return written;

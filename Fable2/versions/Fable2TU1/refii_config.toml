@@ -11790,9 +11790,11 @@
 0x83232000 = { name = "rex_ParticleSystem_Kill" }
 0x83232048 = { name = "rex_ParticleSystem_KillWithFadeOutFrames" }
 0x832323E0 = { name = "rex_ParticleSystem_SetAlpha" }
+0x83231D00 = { name = "rex_ParticleSystem_Flush" }
 0x83234338 = { name = "rex_ParticleSystem_RetirePass" }
 0x8322E858 = { name = "rex_CSplineEntity_SetPoints" }
-0x82A06038 = { name = "rex_CSplineParticleEmitter_SubmitBeamMode2" }
+0x83231560 = { name = "rex_CSplineParticleEmitter_SetBeamPoints" }
+0x83230D50 = { name = "rex_CSplineParticleEmitter_vf26" }
 0x8256AB08 = { name = "rex_CECParticleEmitter_SetSpline" }
 0x82569C28 = { name = "rex_CECParticleEmitter_CreateEffect" }
 0x8256A5B0 = { name = "rex_CECParticleEmitter_SetEnabled" }
