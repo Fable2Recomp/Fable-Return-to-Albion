@@ -472,21 +472,42 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSimTick(void) {
 /// So the tick rate is not a constant: 15/s while it keeps up, lower under load, with
 /// discontinuous resets.
 ///
-/// `out_tick` is loop+0xFC, the loop object lhGameLoop_Tick is called with. Zeroed at construction
-/// (0x82310630) and incremented once per game tick at 0x821c9044 with no gate — unlike `dword_83319650`, whose increment
+/// `out_tick` is `*(*(0x83496AB8) + 0x0C) + 0xFC`, measured from the second deref (the 288-byte
+/// loop object), not the 16-byte game root. Zeroed at construction (0x82310630) and incremented
+/// once per game tick at 0x821c9044 with no gate — unlike `dword_83319650`, whose increment
 /// self-gates on the front GameFlow command matching (0x821d46e8), which is reset to 1 on world
 /// teardown (0x8235075c) and saved as "WorldFrame" (0x82350A34).
 ///
-/// Both are stated by lhGameLoop_Tick as it returns (Fable2/src/vfs/src/hooks/sim_clock_stated.cpp).
-/// Returns 0 until a Tick has run or while the clock is not a finite non-negative time, in which case
-/// neither output is written.
+/// Returns 0 when the world is not up, in which case neither output is written.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSimClock(double* out_seconds, uint32_t* out_tick) {
-    double seconds = 0.0;
-    uint32_t tick = 0u;
-    if (!refii::vfs::StatedSimClock(&seconds, &tick)) {
+    auto* memory = SafeKernelMemory();
+    if (memory == nullptr) {
         return 0;
     }
 
+    uint8_t* base = memory->virtual_membase();
+    if (base == nullptr) {
+        return 0;
+    }
+
+    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
+
+    const uint32_t root = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
+    if (!plausible(root)) {
+        return 0;
+    }
+
+    const uint32_t game = GuestWordAt(base, root + 0xCu);
+    if (!plausible(game)) {
+        return 0;
+    }
+
+    const uint64_t bits = GuestWord64At(base, game + 0x110u);
+    double seconds = 0.0;
+    std::memcpy(&seconds, &bits, sizeof(seconds));
+
+    // Seconds since the loop based itself. Negative or non-finite is a torn read or a world
+    // that has not started.
     if (!std::isfinite(seconds) || seconds < 0.0) {
         return 0;
     }
@@ -496,7 +517,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSimClock(double* out_seconds, uint32_
     }
 
     if (out_tick != nullptr) {
-        *out_tick = tick;
+        *out_tick = GuestWordAt(base, game + 0xFCu);
     }
 
     return 1;

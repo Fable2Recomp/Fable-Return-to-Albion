@@ -473,10 +473,6 @@ void refii_bridge_loading_text_tip(uint32_t screen, uint32_t key, uint32_t index
 void refii_bridge_loading_text_spinner(uint32_t screen);
 int32_t refii_bridge_loading_text_read(uint32_t* out_words, char* text, uint32_t capacity);
 
-// THE GAME LOOP'S CLOCK (src/core/sim_clock_state.cpp, hooks/sim_clock_stated.cpp): loop+0x110 seconds
-// and loop+0xFC tick after each lhGameLoop_Tick.
-void refii_bridge_sim_clock_stated(double seconds, uint32_t tick);
-
 // THE INSTALLED LANGUAGES' CODES (src/core/culture_state.cpp, hooks/language_current_stated.cpp): the
 // code the XLip getter wrote for row `index`. The current index is stated-value key 57.
 void refii_bridge_culture_code_stated(uint32_t index, const char* code);
