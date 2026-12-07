@@ -86,6 +86,11 @@ public partial class GameWorld
 		_retirementTextureBefore, _retirementTextureAfter, _retirementBufferBefore, _retirementBufferAfter);
 
 	private bool _buildWasHeld;
+	private Node? _meshCopiesForgottenForRegion;
+
+	/// <summary>Returns true when build-time CPU mesh copies for the current region still need releasing.</summary>
+	public static bool ShouldForgetRegionMeshCopies(bool alreadyForgotten, bool timedOutHold) =>
+		!alreadyForgotten && !timedOutHold;
 	private GameRegionRetirement? _retirement;
 	private System.Threading.Tasks.Task? _retiringBuild;
 	private System.Threading.Tasks.Task? _retirementCollection;
@@ -131,9 +136,11 @@ public partial class GameWorld
 		{
 			Refii.Core.Engine_MemoryTier.PumpLoad(WorldBuildHeld);
 			// A hold that gave up can still have bakes reading this metadata on their workers, so it keeps the copies.
-			if (_buildWasHeld && !WorldBuildHeld && _region is not null && _propHoldFrames < PropHoldFrameLimit)
+			if (_buildWasHeld && !WorldBuildHeld && _region is not null &&
+				ShouldForgetRegionMeshCopies(ReferenceEquals(_meshCopiesForgottenForRegion, _region), _propHoldFrames >= PropHoldFrameLimit))
 			{
 				Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
+				_meshCopiesForgottenForRegion = _region;
 			}
 			_buildWasHeld = WorldBuildHeld;
 			return true;

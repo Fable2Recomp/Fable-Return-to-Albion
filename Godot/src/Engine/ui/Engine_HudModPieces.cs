@@ -1003,7 +1003,7 @@ public sealed partial class Engine_HudModPieces : Node3D
 				if (bytes is not null && image.LoadPngFromBuffer(bytes) == Error.Ok && !image.IsEmpty())
 				{
 					image.GenerateMipmaps();
-					texture = ImageTexture.CreateFromImage(image);
+					texture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
 				}
 			}
 			else

@@ -49,14 +49,17 @@ public static class Engine_DrawAdvance
 		_sumMoved = 0.0;
 	}
 
-	/// <summary>Resets all pace measurement state cleanly for deterministic automated tests.</summary>
-	public static void ResetForTests()
+	/// <summary>Resets all pace measurement state cleanly upon a clock discontinuity or pause/load transition.</summary>
+	public static void Reset()
 	{
 		Pace = 1.0;
 		_paceUsec = 0UL;
 		_paceDrawTick = double.NaN;
 		ClearWindow();
 	}
+
+	/// <summary>Resets all pace measurement state cleanly for deterministic automated tests.</summary>
+	public static void ResetForTests() => Reset();
 
 	/// <summary>
 	/// The ticks a playhead advances for <paramref name="seconds"/> of drawn time. The pace is
@@ -104,9 +107,16 @@ public static class Engine_DrawAdvance
 
 		double seconds = (nowUsec - lastUsec) * 1e-6;
 		double moved = drawTick - lastTick;
-		if (seconds > 0.25 || moved < -0.5 || moved > MaxTicks)
+		if (seconds > 0.25 || moved < -0.25 || moved > MaxTicks)
 		{
 			ClearWindow();
+			return;
+		}
+
+		// Never feed slight negative drawTick jitter (e.g. minor margin/anchor shifts) into _sumMoved,
+		// or repeated deceleration samples collapse Pace during stalls.
+		if (moved < 0.0)
+		{
 			return;
 		}
 
@@ -128,7 +138,8 @@ public static class Engine_DrawAdvance
 
 		if (_sumSeconds > 1e-9)
 		{
-			double instant = System.Math.Clamp(_sumMoved / (_sumSeconds * Engine_TickClock.GameTicksPerSecond), 0.0, 2.0);
+			double minInstant = Engine_TickClock.HostClockLive ? 0.5 : 0.0;
+			double instant = System.Math.Clamp(_sumMoved / (_sumSeconds * Engine_TickClock.GameTicksPerSecond), minInstant, 2.0);
 			Pace += (instant - Pace) * (1.0 - System.Math.Exp(-seconds / PaceSeconds));
 		}
 	}

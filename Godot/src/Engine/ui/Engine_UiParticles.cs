@@ -575,6 +575,10 @@ void fragment() {
 		AddChild(_quad);
 	}
 
+	/// <summary>Resolves the half-resolution off-screen viewport dimensions for UI glint particles.</summary>
+	public static Vector2I ResolveGlintViewportSize(Vector2I windowPixels) =>
+		new(System.Math.Max(2, windowPixels.X / 2), System.Math.Max(2, windowPixels.Y / 2));
+
 	/// <summary>Covers the visible canvas at canvas depth <paramref name="z"/> and renders the stage.</summary>
 	private void Frame(float z)
 	{
@@ -594,7 +598,7 @@ void fragment() {
 		_quad.Visible = true;
 		_camera.Fov = Engine_UiParticleRule.FieldOfViewDegrees(height);
 
-		Vector2I pixels = (Vector2I)viewport.GetVisibleRect().Size;
+		Vector2I pixels = ResolveGlintViewportSize((Vector2I)viewport.GetVisibleRect().Size);
 		if (pixels.X > 0 && pixels.Y > 0 && _view.Size != pixels)
 		{
 			_view.Size = pixels;

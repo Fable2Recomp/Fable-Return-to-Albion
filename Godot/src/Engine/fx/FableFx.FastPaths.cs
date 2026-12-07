@@ -177,7 +177,10 @@ public partial class FableFx
 				_stepSent[2] = _stepSent[3] = float.NaN;
 			}
 
-			PublishLayerStep(_addInstance, _system.MotionClasses(_addMesh), alpha, half, 2);
+			if (PublishLayerStep(_addInstance, _system.MotionClasses(_addMesh), alpha, half, 2))
+			{
+				Engine_FxAdditiveLayer.NotifyDirty();
+			}
 		}
 
 		if (_emitDispActive && _dispInstance is not null)
@@ -192,18 +195,23 @@ public partial class FableFx
 		}
 	}
 
-	private void PublishLayerStep(Engine_FxLayerInstance instance, int classes, float alpha, float half, int slot)
+	private bool PublishLayerStep(Engine_FxLayerInstance instance, int classes, float alpha, float half, int slot)
 	{
+		bool changed = false;
 		if ((classes & 1) != 0 && _stepSent[slot] != alpha)
 		{
 			instance.SetShaderParameter(StepAlphaParam, alpha);
 			_stepSent[slot] = alpha;
+			changed = true;
 		}
 
 		if ((classes & 2) != 0 && _stepSent[slot + 1] != half)
 		{
 			instance.SetShaderParameter(StepAlphaHalfParam, half);
 			_stepSent[slot + 1] = half;
+			changed = true;
 		}
+
+		return changed;
 	}
 }

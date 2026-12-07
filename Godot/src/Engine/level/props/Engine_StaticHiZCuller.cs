@@ -65,6 +65,9 @@ public static class Engine_StaticHiZCuller
         public bool ProxyLookedUp;
         public bool HasOriginalCastShadow;
         public GeometryInstance3D.ShadowCastingSetting OriginalCastShadow;
+        public uint OriginalLayers;
+        public bool HasOriginalLayers;
+        public bool LayerMaskedForReflection;
         public bool LastShadowSuppressed;
         public StaticCullMode LastCullMode;
     }
@@ -98,6 +101,7 @@ public static class Engine_StaticHiZCuller
     private static float _lastTickReachScale;
     private static Vector3 _lastTickLightTravel;
     private static bool _lastTickOutdoorsSun;
+    private static bool _lastTickFollowGuest;
 
     /// <summary>Live count of static entries whose shadows are suppressed because their sun-swept volume is outside view or distance.</summary>
     public static int ShadowSuppressedCount => _shadowSuppressedCount;
@@ -153,6 +157,22 @@ public static class Engine_StaticHiZCuller
             (true, true) => StaticCullMode.FullyCulled,
         };
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a Hi-Z-culled exterior static entry carries the planar
+    /// reflection bit (<see cref="Engine_ReflectionLayer.Mask"/>) and can stay visible to the mirror
+    /// camera alone without incurring main-camera or shadow-pass draw calls.
+    /// </summary>
+    public static bool ShouldPreserveReflectionLayer(
+        bool isInterior,
+        uint originalLayers,
+        bool followGuestContract,
+        bool hasShadowProxy,
+        StaticCullMode mode) =>
+        !isInterior &&
+        followGuestContract &&
+        (originalLayers & Engine_ReflectionLayer.Mask) != 0u &&
+        (mode == StaticCullMode.FullyCulled || (mode == StaticCullMode.ShadowOnly && hasShadowProxy));
 
     /// <summary>True when <paramref name="instanceId"/> is currently hidden by <see cref="Engine_StaticHiZCuller"/>.</summary>
     public static bool IsHiddenByHiZ(ulong instanceId)
@@ -547,6 +567,7 @@ public static class Engine_StaticHiZCuller
 
             bool cullerDisabled = !Enabled || Engine_VisibilityOracle.DebugDisableHiZ;
             bool hiZMeshBypass = Engine_VisibilityOracle.IsHiZBypassed;
+            bool followGuest = Engine_ReflectionLayer.FollowGuest;
             if (_hasLastTick &&
                 cullerDisabled == _lastTickDisabled &&
                 hiZMeshBypass == _lastTickMeshBypass &&
@@ -558,7 +579,8 @@ public static class Engine_StaticHiZCuller
                 sunFarDepth == _lastTickSunFar &&
                 reachScale == _lastTickReachScale &&
                 lightTravel == _lastTickLightTravel &&
-                outdoorsInSunlight == _lastTickOutdoorsSun)
+                outdoorsInSunlight == _lastTickOutdoorsSun &&
+                followGuest == _lastTickFollowGuest)
             {
                 return;
             }
@@ -575,6 +597,7 @@ public static class Engine_StaticHiZCuller
             _lastTickReachScale = reachScale;
             _lastTickLightTravel = lightTravel;
             _lastTickOutdoorsSun = outdoorsInSunlight;
+            _lastTickFollowGuest = followGuest;
 
             // 1. Prune invalid nodes first so surviving indices stay 1:1 with the single-lock oracle batch.
             int pruneIdx = 0;
@@ -652,7 +675,7 @@ public static class Engine_StaticHiZCuller
                 if ((e.StaticRecordHash != 0u && Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash)) ||
                     Engine_StaticWorldRegistry.IsNodeHiddenByPlaceDedup(e.InstanceId))
                 {
-                    if (e.LastHiZHidden || e.LastShadowSuppressed || e.LastCullMode != StaticCullMode.VisibleWithShadow)
+                    if (e.LastHiZHidden || e.LastShadowSuppressed || e.LastCullMode != StaticCullMode.VisibleWithShadow || e.LayerMaskedForReflection)
                     {
                         RestoreEntryVisibleState(ref e);
                         if (e.Node is GeometryInstance3D hiddenGi)
@@ -712,10 +735,15 @@ public static class Engine_StaticHiZCuller
 
                 bool shouldHideMesh = mode is StaticCullMode.ShadowOnly or StaticCullMode.FullyCulled;
                 bool shouldSuppressShadow = mode is StaticCullMode.VisibleNoShadow or StaticCullMode.FullyCulled;
+                bool hasProxy = e.ShadowProxyNode is { } pNode && GodotObject.IsInstanceValid(pNode);
+                bool wantLayerMask = !cullerDisabled &&
+                    e.NodeRid.IsValid &&
+                    e.HasOriginalLayers &&
+                    ShouldPreserveReflectionLayer(e.IsInterior, e.OriginalLayers, followGuest, hasProxy, mode);
 
-                if (mode != e.LastCullMode)
+                if (mode != e.LastCullMode || wantLayerMask != e.LayerMaskedForReflection)
                 {
-                    ApplyStaticCullMode(ref e, mode);
+                    ApplyStaticCullMode(ref e, mode, followGuest);
                     if (shouldHideMesh)
                     {
                         HiddenInstanceIds.Add(e.InstanceId);
@@ -779,6 +807,12 @@ public static class Engine_StaticHiZCuller
             e.NodeRid = vi.GetInstance();
         }
 
+        if (!e.LayerMaskedForReflection && e.Node is VisualInstance3D layerVi)
+        {
+            e.OriginalLayers = layerVi.Layers;
+            e.HasOriginalLayers = true;
+        }
+
         if (e.ShadowProxyNode is null && !e.HasOriginalCastShadow && e.Node is GeometryInstance3D gi)
         {
             Refii.Lighting.Engine_ShadowReach.YieldToStaticHiZ(gi);
@@ -791,11 +825,58 @@ public static class Engine_StaticHiZCuller
         }
     }
 
-    private static void ApplyStaticCullMode(ref Entry e, StaticCullMode mode)
+    private static void ApplyStaticCullMode(ref Entry e, StaticCullMode mode, bool followGuest)
     {
         EnsureProxyAndOriginalCastShadow(ref e);
 
-        if (e.ShadowProxyNode is { } proxy && GodotObject.IsInstanceValid(proxy))
+        GeometryInstance3D? proxy = e.ShadowProxyNode;
+        bool hasProxy = proxy is not null && GodotObject.IsInstanceValid(proxy);
+        bool preserveReflection = e.NodeRid.IsValid &&
+            e.HasOriginalLayers &&
+            ShouldPreserveReflectionLayer(e.IsInterior, e.OriginalLayers, followGuest, hasProxy, mode);
+
+        if (preserveReflection)
+        {
+            if (!e.Node.Visible) e.Node.Visible = true;
+            RenderingServer.InstanceSetVisible(e.NodeRid, true);
+            if (!e.LayerMaskedForReflection)
+            {
+                RenderingServer.InstanceSetLayerMask(e.NodeRid, Engine_ReflectionLayer.Mask);
+                e.LayerMaskedForReflection = true;
+            }
+
+            if (hasProxy)
+            {
+                bool showProxy = mode == StaticCullMode.ShadowOnly;
+                if (proxy!.Visible != showProxy) proxy.Visible = showProxy;
+                if (showProxy)
+                {
+                    ShadowSuppressedIds.Remove(e.ShadowProxyId);
+                }
+                else
+                {
+                    ShadowSuppressedIds.Add(e.ShadowProxyId);
+                }
+            }
+            else if (e.Node is GeometryInstance3D gi && e.HasOriginalCastShadow)
+            {
+                if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
+                {
+                    gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                }
+                ShadowSuppressedIds.Add(e.InstanceId);
+            }
+
+            return;
+        }
+
+        if (e.LayerMaskedForReflection && e.NodeRid.IsValid && e.HasOriginalLayers)
+        {
+            RenderingServer.InstanceSetLayerMask(e.NodeRid, e.OriginalLayers);
+            e.LayerMaskedForReflection = false;
+        }
+
+        if (hasProxy)
         {
             switch (mode)
             {
@@ -805,7 +886,7 @@ public static class Engine_StaticHiZCuller
                     {
                         RenderingServer.InstanceSetVisible(e.NodeRid, true);
                     }
-                    if (!proxy.Visible) proxy.Visible = true;
+                    if (!proxy!.Visible) proxy.Visible = true;
                     ShadowSuppressedIds.Remove(e.ShadowProxyId);
                     break;
 
@@ -815,7 +896,7 @@ public static class Engine_StaticHiZCuller
                     {
                         RenderingServer.InstanceSetVisible(e.NodeRid, true);
                     }
-                    if (proxy.Visible) proxy.Visible = false;
+                    if (proxy!.Visible) proxy.Visible = false;
                     ShadowSuppressedIds.Add(e.ShadowProxyId);
                     break;
 
@@ -825,13 +906,13 @@ public static class Engine_StaticHiZCuller
                     {
                         RenderingServer.InstanceSetVisible(e.NodeRid, false);
                     }
-                    if (!proxy.Visible) proxy.Visible = true;
+                    if (!proxy!.Visible) proxy.Visible = true;
                     ShadowSuppressedIds.Remove(e.ShadowProxyId);
                     break;
 
                 case StaticCullMode.FullyCulled:
                     if (e.Node.Visible) e.Node.Visible = false;
-                    if (proxy.Visible) proxy.Visible = false;
+                    if (proxy!.Visible) proxy.Visible = false;
                     ShadowSuppressedIds.Add(e.ShadowProxyId);
                     break;
             }
@@ -839,39 +920,39 @@ public static class Engine_StaticHiZCuller
             return;
         }
 
-        if (e.Node is GeometryInstance3D gi && e.HasOriginalCastShadow)
+        if (e.Node is GeometryInstance3D giNorm && e.HasOriginalCastShadow)
         {
             switch (mode)
             {
                 case StaticCullMode.VisibleWithShadow:
                     if (!e.Node.Visible) e.Node.Visible = true;
-                    if (gi.CastShadow != e.OriginalCastShadow) gi.CastShadow = e.OriginalCastShadow;
+                    if (giNorm.CastShadow != e.OriginalCastShadow) giNorm.CastShadow = e.OriginalCastShadow;
                     ShadowSuppressedIds.Remove(e.InstanceId);
                     break;
 
                 case StaticCullMode.VisibleNoShadow:
                     if (!e.Node.Visible) e.Node.Visible = true;
-                    if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
+                    if (giNorm.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
                     {
-                        gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                        giNorm.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                     }
                     ShadowSuppressedIds.Add(e.InstanceId);
                     break;
 
                 case StaticCullMode.ShadowOnly:
                     if (!e.Node.Visible) e.Node.Visible = true;
-                    if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+                    if (giNorm.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
                     {
-                        gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
+                        giNorm.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
                     }
                     ShadowSuppressedIds.Remove(e.InstanceId);
                     break;
 
                 case StaticCullMode.FullyCulled:
                     if (e.Node.Visible) e.Node.Visible = false;
-                    if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
+                    if (giNorm.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
                     {
-                        gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                        giNorm.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                     }
                     ShadowSuppressedIds.Add(e.InstanceId);
                     break;
@@ -892,6 +973,12 @@ public static class Engine_StaticHiZCuller
         if (!GodotObject.IsInstanceValid(e.Node))
         {
             return;
+        }
+
+        if (e.LayerMaskedForReflection && e.NodeRid.IsValid && e.HasOriginalLayers)
+        {
+            RenderingServer.InstanceSetLayerMask(e.NodeRid, e.OriginalLayers);
+            e.LayerMaskedForReflection = false;
         }
 
         if (e.LastCullMode == StaticCullMode.ShadowOnly && e.NodeRid.IsValid && e.Node.Visible)
@@ -974,7 +1061,7 @@ public static class Engine_StaticHiZCuller
                         e.Node.Visible = true;
                     }
                 }
-                if (e.LastShadowSuppressed || e.LastCullMode == StaticCullMode.ShadowOnly)
+                if (e.LastShadowSuppressed || e.LastCullMode == StaticCullMode.ShadowOnly || e.LayerMaskedForReflection)
                 {
                     RestoreEntryVisibleState(ref e);
                 }

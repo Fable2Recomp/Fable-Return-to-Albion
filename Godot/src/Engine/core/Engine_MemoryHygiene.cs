@@ -91,13 +91,22 @@ public static class Engine_MemoryHygiene
 	}
 
 	/// <summary>
-	/// A character's cloth part, through the prop cache without retaining its CPU arrays:
-	/// cloth only reads metadata (source vertex map, rig) and surface sizes/materials.
+	/// Whether a resolved cloth source part's CPU surface arrays may be discarded after metadata capture.
+	/// High-RAM systems and skinned/rigged meshes keep their CPU arrays so disarticulation and variant
+	/// builders never stall on GPU readbacks.
+	/// </summary>
+	public static bool ShouldForgetClothPart(bool lowMemoryWanted, MemoryTier effectiveTier, bool isStaticUnrigged) =>
+		lowMemoryWanted && effectiveTier != MemoryTier.High && isStaticUnrigged;
+
+	/// <summary>
+	/// A character's cloth part, through the prop cache without retaining its CPU arrays on
+	/// low/medium-RAM systems when unrigged: cloth only reads metadata and surface sizes/materials.
 	/// </summary>
 	public static ArrayMesh? ResolveClothPart(string path)
 	{
 		ArrayMesh? part = Refii.Level.Engine_PropStreamer.Resolve(path);
-		if (part is { } resolved && Engine_MemoryTier.Wanted())
+		if (part is { } resolved &&
+			ShouldForgetClothPart(Engine_MemoryTier.Wanted(), Engine_MemoryTier.EffectiveTier, ShouldForgetStaticMesh(resolved)))
 		{
 			Refii.Models.Engine_MdlSurfaceArrays.Forget(resolved);
 		}

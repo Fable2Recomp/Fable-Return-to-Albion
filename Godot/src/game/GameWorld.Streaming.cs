@@ -452,9 +452,10 @@ public partial class GameWorld
 		Refii.Core.Engine_FramePhases.ArmDrawTrace("cover-release", 3);
 		// Wait to free build-time CPU mesh copies and compact LOH fragmentation WHILE the loading screen
 		// cover is still active so active gameplay never inherits uncompacted 300+ MB LOH gaps.
-		if (_region is not null && _propHoldFrames < PropHoldFrameLimit)
+		if (_region is not null && ShouldForgetRegionMeshCopies(ReferenceEquals(_meshCopiesForgottenForRegion, _region), _propHoldFrames >= PropHoldFrameLimit))
 		{
 			Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
+			_meshCopiesForgottenForRegion = _region;
 		}
 		CompactBeforeLoadCoverRelease();
 
@@ -463,6 +464,7 @@ public partial class GameWorld
 		// theme with EXPOSURE_SPEED 0 then holds that snap.
 		Refii.Lighting.Engine_PostFxEffect.ResetHistory();
 		SetWorldBuildHeld(false);
+		Refii.Entities.Engine_DrawnFrame.ResetForDiscontinuity();
 		GameIdlePower.NotifyActivity();
 		if (_entities is { } released)
 		{
@@ -1205,6 +1207,7 @@ public partial class GameWorld
 		HasActiveWorld = true;
 		_standing = $"{start.World}/{start.Level}";
 		_standingKey = here.Key;
+		_meshCopiesForgottenForRegion = null;
 		_region = region;
 		_holdingForProps = true;
 		_propHoldFrames = 0;
@@ -1367,6 +1370,7 @@ public partial class GameWorld
 			RemoveChild(_region);
 			_region.QueueFree();
 			_region = null;
+			_meshCopiesForgottenForRegion = null;
 		}
 
 		// QueueFree has not completed here; PumpRegionRetirement waits for producers and queued deletion before clearing caches.

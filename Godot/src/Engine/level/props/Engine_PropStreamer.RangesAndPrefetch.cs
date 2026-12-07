@@ -283,9 +283,16 @@ public partial class Engine_PropStreamer
     /// tiers, the pixel cull); 1, the default, is the rule above unchanged. Rigid entity
     /// props pass `android_entity_prop_distance_scale` (Engine_EntityPropLevers).
     /// </summary>
-    public static void ApplyVisibilityRange(GeometryInstance3D instance, Mesh mesh, float reachScale = 1f)
+    public static void ApplyVisibilityRange(GeometryInstance3D instance, Mesh mesh, float reachScale = 1f) =>
+        ApplyVisibilityRange(instance, mesh, reachScale, out _);
+
+    public static void ApplyVisibilityRange(
+        GeometryInstance3D instance,
+        Mesh mesh,
+        float reachScale,
+        out float perPlantDrawDist)
     {
-        float radius = ApplyRange(instance, mesh, reachScale);
+        float radius = ApplyRange(instance, mesh, reachScale, out perPlantDrawDist);
         if (!instance.HasMeta(Engine_PropDrawRange.TreeBandMeta))
         {
             Engine_PropFade.SetRadius(instance, mesh, radius);
@@ -296,6 +303,54 @@ public partial class Engine_PropStreamer
         }
     }
 
+    /// <summary>
+    /// Computes the per-instance max draw distance passed to the indirect foliage GPU cull shader
+    /// without widening by batch bounding-sphere spread.
+    /// </summary>
+    public static float ComputeIndirectFoliageMaxDrawDist(
+        float extent,
+        float cullScale,
+        float reachScale,
+        float statedPerInstanceEnd = 0f)
+    {
+        if (!float.IsFinite(extent) || extent <= 0f || !float.IsFinite(reachScale) || reachScale <= 0f)
+        {
+            return 0f;
+        }
+
+        float clampedStated = statedPerInstanceEnd > 0f && float.IsFinite(statedPerInstanceEnd)
+            ? statedPerInstanceEnd * reachScale
+            : 0f;
+
+        float tieredEnd = CalculateTieredCullDistance(extent, cullScale) * reachScale;
+        if (tieredEnd > 0f)
+        {
+            return clampedStated > 0f ? MathF.Min(clampedStated, tieredEnd) : tieredEnd;
+        }
+
+        if (cullScale > 0f && cullScale < 0.99f && extent >= 2.5f)
+        {
+            float baseEnd = clampedStated > 0f
+                ? clampedStated
+                : MathF.Min(extent * PixelsPerMetreAtOneMetre / MathF.Max(CullMinPixels, 1f) * reachScale, CullFarthestMetres);
+            float scaledEnd = MathF.Max(MathF.Min(baseEnd * cullScale, MathF.Max(65f, extent * 36f * cullScale)), MathF.Max(extent * 16f, 60f));
+            return clampedStated > 0f ? MathF.Min(clampedStated, scaledEnd) : scaledEnd;
+        }
+
+        if (clampedStated > 0f)
+        {
+            return clampedStated;
+        }
+
+        if (CullMinPixels <= 0f)
+        {
+            return 0f;
+        }
+
+        float legacyEnd = extent * PixelsPerMetreAtOneMetre / CullMinPixels * reachScale;
+        return legacyEnd >= CullFarthestMetres ? 0f : legacyEnd;
+    }
+
     public static bool ShouldExcludeFromPlanarReflection(float extent, bool swaysInWind, bool isBuilding) =>
         !isBuilding && (swaysInWind || (extent > 0f && extent < 2.5f));
 
@@ -303,8 +358,10 @@ public partial class Engine_PropStreamer
     /// The range above; returns the radius each copy is drawn to under the tiered cull (the node's
     /// end less the batch's spread), or zero when the node is not tier-culled.
     /// </summary>
-    private static float ApplyRange(GeometryInstance3D instance, Mesh mesh, float reachScale)
+    private static float ApplyRange(GeometryInstance3D instance, Mesh mesh, float reachScale, out float perPlantDrawDist)
     {
+        perPlantDrawDist = 0f;
+
         // First apply what the guest states (draw range, tree instance uniforms, billboard meta)
         bool hasStated = Engine_PropDrawRange.Apply(instance, mesh);
         if (hasStated && reachScale != 1f && instance.VisibilityRangeEnd > 0f)
@@ -337,6 +394,7 @@ public partial class Engine_PropStreamer
             instance.VisibilityRangeEnd = doorRange;
             instance.VisibilityRangeEndMargin = 2f;
             instance.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            perPlantDrawDist = doorRange;
             return 0f;
         }
 
@@ -378,6 +436,15 @@ public partial class Engine_PropStreamer
                 spread = span.Length() * 0.5f;
             }
         }
+
+        float statedPerInstanceEnd = instance.HasMeta(Engine_PropDrawRange.PerInstanceEndMeta)
+            ? instance.GetMeta(Engine_PropDrawRange.PerInstanceEndMeta).AsSingle()
+            : instance.HasMeta(Engine_PropDrawRange.Meta) &&
+              instance.GetMeta(Engine_PropDrawRange.Meta).AsFloat32Array() is { Length: >= 3 } unspreadMeta &&
+              unspreadMeta[2] > 0f
+                ? unspreadMeta[2]
+                : 0f;
+        perPlantDrawDist = ComputeIndirectFoliageMaxDrawDist(extent, cullScale, reachScale, statedPerInstanceEnd);
 
         float cappedSpread = MathF.Min(spread, 24f);
         float tieredEnd = CalculateTieredCullDistance(extent, cullScale) * reachScale;
@@ -480,7 +547,12 @@ public partial class Engine_PropStreamer
             }
             else if (child is MultiMeshInstance3D multi && multi.Multimesh?.Mesh is not null)
             {
-                ApplyVisibilityRange(multi, multi.Multimesh.Mesh);
+                ApplyVisibilityRange(multi, multi.Multimesh.Mesh, 1f, out float perPlantDrawDist);
+                if (Engine_GpuIndirectFoliage.UpdateBatchMaxDrawDist(multi, perPlantDrawDist))
+                {
+                    multi.VisibilityRangeEnd = 0f;
+                    multi.VisibilityRangeEndMargin = 0f;
+                }
                 foreach (Node sub in multi.GetChildren())
                 {
                     if (sub is GeometryInstance3D gi)

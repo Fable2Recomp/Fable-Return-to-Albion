@@ -1120,7 +1120,7 @@ public partial class Engine_FrontEndMenuView : Node3D
 		}
 
 		image.GenerateMipmaps();
-		return ImageTexture.CreateFromImage(image);
+		return Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
 	}
 
 	/// <summary>

@@ -87,6 +87,6 @@ public static class Engine_UiLoadingStill
 	private static Texture2D? ReadBack(Viewport? viewport)
 	{
 		Image? frame = viewport?.GetTexture()?.GetImage();
-		return frame is null || frame.IsEmpty() ? null : ImageTexture.CreateFromImage(frame);
+		return frame is null || frame.IsEmpty() ? null : Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(frame);
 	}
 }

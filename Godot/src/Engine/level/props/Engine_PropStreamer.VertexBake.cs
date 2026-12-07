@@ -637,7 +637,7 @@ public partial class Engine_PropStreamer
             }
 
             long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
-            ApplyVisibilityRange(instance, mesh);
+            ApplyVisibilityRange(instance, mesh, 1f, out float perPlantDrawDist);
             bool upgradedToIndirect = false;
             if (instance is MultiMeshInstance3D indirectCandidate &&
                 indirectCandidate.HasMeta(Engine_LevelProps.IndirectFoliageEligibleMeta) &&
@@ -645,7 +645,7 @@ public partial class Engine_PropStreamer
             {
                 float[]? stagedSlots = Engine_GpuIndirectFoliage.ConsumeStagedBuffer(indirectCandidate.Multimesh);
                 upgradedToIndirect = Engine_GpuIndirectFoliage.TryUpgradeBatch(
-                        indirectCandidate, mesh, statedLocal, stagedSlots, indirectCandidate.VisibilityRangeEnd,
+                        indirectCandidate, mesh, statedLocal, stagedSlots, perPlantDrawDist,
                         indirectCandidate.Name.ToString());
                 if (!upgradedToIndirect)
                 {

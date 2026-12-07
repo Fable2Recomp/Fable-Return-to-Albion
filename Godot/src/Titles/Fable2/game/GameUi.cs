@@ -2666,6 +2666,10 @@ public partial class GameUi : Node, IGameTitleUi
 				names.TryResolve(hash, out string path)
 					? _presentation.LoadTexture(path)
 					: null,
+			IsTextureCached = hash =>
+				_presentation.TextureNames is { } names &&
+				names.TryResolve(hash, out string path) &&
+				_presentation.IsTextureCached(path),
 		};
 		MountHudWidget(Engine_HudWidgets.WorldSprites, false, _worldSprites);
 
@@ -2676,6 +2680,7 @@ public partial class GameUi : Node, IGameTitleUi
 			Theme = _presentation.Theme,
 			Position = new Vector3(0f, 0f, 52f),
 			ResolveTexture = _worldSprites.ResolveTexture,
+			IsTextureCached = _worldSprites.IsTextureCached,
 			SightView = 1,
 			Visible = false,
 			ProcessMode = ProcessModeEnum.Disabled,
@@ -3658,7 +3663,8 @@ public partial class GameUi : Node, IGameTitleUi
 			guestFrame || _lastRawWorldSprites is null
 				? (_lastRawWorldSprites = HostBridge.GetWorldSprites())
 				: _lastRawWorldSprites;
-		bool rebuildSprites = guestFrame || !_worldSpritesBuiltOnce;
+		bool rebuildSprites = guestFrame || !_worldSpritesBuiltOnce ||
+			_worldSprites.HasDeferredTextures || (_worldSpritesTwo?.HasDeferredTextures ?? false);
 		System.Collections.Generic.List<Engine_HudWorldSprites.Sprite> spritesTwo =
 			_worldSpriteListTwo ??= new System.Collections.Generic.List<Engine_HudWorldSprites.Sprite>();
 		if (rebuildSprites)
@@ -4411,6 +4417,39 @@ public partial class GameUi : Node, IGameTitleUi
 	private bool StatedPlay(int ordinal) =>
 		ordinal >= 0 && ordinal < _statedPlays.Length && _statedPlays[ordinal];
 
+	private System.Collections.Generic.List<string>? _hudWarmPaths;
+	private int _hudWarmCursor;
+
+	private void WarmHudTexturesIncremental()
+	{
+		if (_presentation?.TextureNames is not { } names)
+		{
+			return;
+		}
+
+		if (_hudWarmPaths is null)
+		{
+			_hudWarmPaths = new System.Collections.Generic.List<string>(160);
+			foreach (string path in names.Entries.Values)
+			{
+				if (path.StartsWith("art\\gui\\", System.StringComparison.OrdinalIgnoreCase) &&
+					!path.StartsWith("art\\gui\\frontend", System.StringComparison.OrdinalIgnoreCase))
+				{
+					_hudWarmPaths.Add(path);
+				}
+			}
+		}
+
+		int warmed = 0;
+		while (_hudWarmCursor < _hudWarmPaths.Count && warmed < 2)
+		{
+			if (_presentation.TryWarmTexture(_hudWarmPaths[_hudWarmCursor++]))
+			{
+				++warmed;
+			}
+		}
+	}
+
 	private int _worldIconTick;
 
 	/// <summary>
@@ -4580,7 +4619,8 @@ public partial class GameUi : Node, IGameTitleUi
 			_hudResolve.Apply(slides, active, statedOpacity, _hudStand.SwitchedOn);
 			_hudResolveTicks += System.Diagnostics.Stopwatch.GetTimestamp() - resolveBegan;
 
-			if (cadence || _hudStand.Generation != _lastWorldIconStandGen)
+			if (cadence || _hudStand.Generation != _lastWorldIconStandGen ||
+				_worldIcons.HasDeferredBuild || (_worldIconsTwo?.HasDeferredBuild ?? false))
 			{
 				_lastWorldIconStandGen = _hudStand.Generation;
 				uint[]? iconTextures = HudTextures(_hudStand);
@@ -7479,7 +7519,10 @@ public partial class GameUi : Node, IGameTitleUi
 		{
 			using (Refii.Core.Engine_FramePhases.Measure("ui.book.prebuild"))
 			{
-				_books.PrebuildOne();
+				if (!_books.PrebuildOne())
+				{
+					WarmHudTexturesIncremental();
+				}
 			}
 
 			// The phone's shadowed shaders, waiting for a frame nobody sees (lite_shadowless).

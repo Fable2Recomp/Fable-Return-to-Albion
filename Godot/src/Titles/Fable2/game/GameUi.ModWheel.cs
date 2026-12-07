@@ -282,7 +282,8 @@ public partial class GameUi
 		if (_modWheelBlank == 0u)
 		{
 			var clear = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
-			_modWheelBlank = Engine_UiHostTextures.Register(ImageTexture.CreateFromImage(clear));
+			_modWheelBlank = Engine_UiHostTextures.Register(
+				Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(clear));
 		}
 
 		List<ModInput.Action> entries = ModWheel.Entries(player);

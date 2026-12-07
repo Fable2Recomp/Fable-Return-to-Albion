@@ -830,6 +830,26 @@ public sealed partial class Engine_FxSystem
         }
     }
 
+    /// <summary>
+    /// Rotates fixed-axis particle quad basis vectors (<paramref name="right"/>, <paramref name="up"/>)
+    /// by per-particle roll <paramref name="rot"/> (radians), matching <c>fx_guest_particle.gdshaderinc</c>.
+    /// </summary>
+    public static void RotateAlignedAxes(
+        Vector3 right, Vector3 up, float rot, out Vector3 rotRight, out Vector3 rotUp)
+    {
+        if (rot == 0f)
+        {
+            rotRight = right;
+            rotUp = up;
+            return;
+        }
+
+        float c = MathF.Cos(rot);
+        float s = MathF.Sin(rot);
+        rotRight = (right * c) + (up * s);
+        rotUp = (up * c) - (right * s);
+    }
+
     private static void EmitBillboard(
         List<(Vector3, Vector2, Color, Vector2, Vector4)> sink, VisualRuntime vis, Vector3 centre, ParticleState pt, float hx, float hy,
         float[] col, float alpha, float tLife, Vector3 cameraRight, Vector3 cameraUp, Vector4 motion,
@@ -858,8 +878,7 @@ public sealed partial class Engine_FxSystem
         // zero offset.
         if (vis.Aligned)
         {
-            Vector3 right = ToGodot(vis.AxisR);
-            Vector3 up = ToGodot(vis.AxisU);
+            RotateAlignedAxes(ToGodot(vis.AxisR), ToGodot(vis.AxisU), pt.Rot, out Vector3 right, out Vector3 up);
             if (groundConform is { } gc && MathF.Abs(right.Y) < 0.25f && MathF.Abs(up.Y) < 0.25f)
             {
                 EmitGroundConformingAlignedQuad(sink, centre, right, up, hx, hy, u0, v0, u1, v1, colr, motion, gc);

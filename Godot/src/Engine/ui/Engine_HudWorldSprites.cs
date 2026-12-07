@@ -30,6 +30,12 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	/// <summary>Resolves a lowercase resource hash to a texture, or null.</summary>
 	public Func<uint, Texture2D?>? ResolveTexture { get; set; }
 
+	/// <summary>Optional non-blocking check indicating whether <paramref name="hash"/> is already cached in memory.</summary>
+	public Func<uint, bool>? IsTextureCached { get; set; }
+
+	/// <summary>True when one or more cold icon textures were deferred to the next frame.</summary>
+	public bool HasDeferredTextures { get; private set; }
+
 	public Engine_UiTheme? Theme { get; set; }
 
 	/// <summary>
@@ -163,6 +169,10 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	public static bool ShouldDeferUnpooledBuild(int unpooledBuiltThisFrame, bool loadCoverHeld, int maxUnpooledPerFrame = 2) =>
 		!loadCoverHeld && unpooledBuiltThisFrame >= maxUnpooledPerFrame;
 
+	/// <summary>Caps cold sprite texture decodes/uploads off load cover so combat spikes spread across frames.</summary>
+	public static bool ShouldDeferColdTextureLoad(int loadedThisFrame, bool loadCoverHeld, int maxPerFrame = 2) =>
+		!loadCoverHeld && loadedThisFrame >= maxPerFrame;
+
 	/// <summary>Whether <paramref name="view"/> currently has any world-space HUD markers placed on screen.</summary>
 	public static bool HasActiveSprites(int view) =>
 		(uint)view < 2u && System.Threading.Volatile.Read(ref _shownByView[view]) > 0;
@@ -238,6 +248,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 
 		bool loadCoverHeld = Refii.Core.Engine_ServerSyncs.LoadCoverActive;
 		int unpooledBuiltThisFrame = 0;
+		int coldTexturesLoaded = 0;
+		HasDeferredTextures = false;
 		foreach (Sprite sprite in sprites)
 		{
 			// An icon with no object word (an older bridge) still gets a key of its own.
@@ -278,11 +290,28 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 					++VisualGeneration;
 				}
 			}
-			else if (sprite.TextureHash != drawn.ShownTexture && TextureFor(sprite.TextureHash) is { } texture)
+			else if (sprite.TextureHash != 0u && sprite.TextureHash != drawn.ShownTexture)
 			{
-				drawn.ShownTexture = sprite.TextureHash;
-				drawn.IconMaterial.SetShaderParameter(Param_tex, texture);
-				++VisualGeneration;
+				bool inLocal = _textures.TryGetValue(sprite.TextureHash, out Texture2D? localTex);
+				bool inHost = inLocal || (IsTextureCached?.Invoke(sprite.TextureHash) ?? false);
+				if (!inHost && ShouldDeferColdTextureLoad(coldTexturesLoaded, loadCoverHeld))
+				{
+					HasDeferredTextures = true;
+				}
+				else
+				{
+					if (!inHost)
+					{
+						++coldTexturesLoaded;
+					}
+
+					if ((inLocal ? localTex : TextureFor(sprite.TextureHash)) is { } texture)
+					{
+						drawn.ShownTexture = sprite.TextureHash;
+						drawn.IconMaterial.SetShaderParameter(Param_tex, texture);
+						++VisualGeneration;
+					}
+				}
 			}
 
 			// Re-meshed on a change of STRING or RGB only. The fade is the tint's alpha, written

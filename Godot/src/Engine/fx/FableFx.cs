@@ -1995,6 +1995,7 @@ public partial class FableFx : Node3D
 		{
 			_addInstance.SetShaderParameter(StepAlphaParam, alpha);
 			_addInstance.SetShaderParameter(StepAlphaHalfParam, half);
+			Engine_FxAdditiveLayer.NotifyDirty();
 		}
 		if (_emitDispActive && _dispInstance is not null)
 		{

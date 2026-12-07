@@ -37,6 +37,39 @@ public partial class GameDevMenu : CanvasLayer
 	public static bool ShouldBlockGameInput(bool windowOpen, bool pinned, bool windowHasFocus) =>
 		windowOpen && (!pinned || windowHasFocus);
 
+	/// <summary>Only the primary tab (index 0) is built eagerly on open; remaining tabs materialize lazily on selection.</summary>
+	public static bool ShouldEagerlyBuildTab(int tabIndex) => tabIndex == 0;
+
+	private sealed partial class LazyTabHost : VBoxContainer
+	{
+		private readonly System.Func<GameDevTab> _factory;
+		public GameDevTab? Materialized { get; private set; }
+
+		public LazyTabHost(string title, System.Func<GameDevTab> factory)
+		{
+			Name = title;
+			_factory = factory;
+			SizeFlagsVertical = SizeFlags.ExpandFill;
+			SizeFlagsHorizontal = SizeFlags.ExpandFill;
+		}
+
+		public GameDevTab Materialize()
+		{
+			if (Materialized is not null)
+			{
+				return Materialized;
+			}
+
+			GameDevTab tab = _factory();
+			tab.Name = tab.Title;
+			tab.SizeFlagsVertical = SizeFlags.ExpandFill;
+			tab.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+			AddChild(tab);
+			Materialized = tab;
+			return tab;
+		}
+	}
+
 	private readonly List<GameDevTab> _tabs = new();
 	private readonly Dictionary<GameDevTab, double> _sinceRefresh = new();
 	private TabContainer? _container;
@@ -172,38 +205,87 @@ public partial class GameDevMenu : CanvasLayer
 		rootCol.AddChild(headerBar);
 
 		_container = new TabContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+		_container.TabChanged += idx => EnsureTabMaterialized((int)idx);
 		rootCol.AddChild(_container);
 		UpdateChromeState();
 
-		Add(new GameDevTabFrame());
-		Add(new GameDevTabPhases());
-		Add(new GameDevTabGpu());
-		Add(new GameDevTabCulling(this));
-		Add(new GameDevTabThreads());
+		AddLazy("Frame", () => new GameDevTabFrame());
+		AddLazy("Phases", () => new GameDevTabPhases());
+		AddLazy("GPU", () => new GameDevTabGpu());
+		AddLazy("Culling", () => new GameDevTabCulling(this));
+		AddLazy("Threads", () => new GameDevTabThreads());
 		foreach (GameDevTab tab in Refii.Core.Engine_TitleGame.Active.GuestDevTabs())
 		{
 			Add(tab);
 		}
 
-		Add(new GameDevTabNetwork());
-		Add(new GameDevTabMemory());
-		Add(new GameDevTabMonitors());
-		Add(new GameDevTabScene());
-		Add(new GameDevTabErrors());
-		Add(new GameDevTabLog());
-		Add(new GameDevTabSettings());
-		Add(new GameDevTabLua());
+		AddLazy("Network", () => new GameDevTabNetwork());
+		AddLazy("Memory", () => new GameDevTabMemory());
+		AddLazy("Monitors", () => new GameDevTabMonitors());
+		AddLazy("Scene", () => new GameDevTabScene());
+		AddLazy("Errors", () => new GameDevTabErrors());
+		AddLazy("Log", () => new GameDevTabLog());
+		AddLazy("Settings", () => new GameDevTabSettings());
+		AddLazy("Lua", () => new GameDevTabLua());
 
 		// The game's own Tracy capture. With `tracy` off the one tab says how to turn it on;
 		// GameSession, an earlier sibling, has already read the setting by now.
-		Add(new GameDevTabTracy());
+		AddLazy("Tracy", () => new GameDevTabTracy());
 		if (GameTracy.Enabled)
 		{
-			Add(new GameDevTabTracyZones());
-			Add(new GameDevTabTracySamples());
-			Add(new GameDevTabTracyPlots());
-			Add(new GameDevTabTracyLocks());
+			AddLazy("Tracy zones", () => new GameDevTabTracyZones());
+			AddLazy("Tracy samples", () => new GameDevTabTracySamples());
+			AddLazy("Tracy plots", () => new GameDevTabTracyPlots());
+			AddLazy("Tracy locks & memory", () => new GameDevTabTracyLocks());
 		}
+	}
+
+	private void AddLazy(string title, System.Func<GameDevTab> factory)
+	{
+		if (_container is null)
+		{
+			return;
+		}
+
+		if (ShouldEagerlyBuildTab(_container.GetTabCount()))
+		{
+			Add(factory());
+			return;
+		}
+
+		_container.AddChild(new LazyTabHost(title, factory));
+	}
+
+	private GameDevTab? EnsureTabMaterialized(int tabIndex)
+	{
+		if (_container is null || tabIndex < 0 || tabIndex >= _container.GetTabCount())
+		{
+			return null;
+		}
+
+		return EnsureTabMaterialized(_container.GetTabControl(tabIndex));
+	}
+
+	private GameDevTab? EnsureTabMaterialized(Control? control)
+	{
+		if (control is GameDevTab direct)
+		{
+			return direct;
+		}
+
+		if (control is LazyTabHost host)
+		{
+			bool fresh = host.Materialized is null;
+			GameDevTab built = host.Materialize();
+			if (fresh)
+			{
+				_tabs.Add(built);
+				_sinceRefresh[built] = double.MaxValue;
+			}
+			return built;
+		}
+
+		return null;
 	}
 
 	private void Add(GameDevTab tab)
@@ -342,7 +424,7 @@ public partial class GameDevMenu : CanvasLayer
 			tab.Tick(delta);
 		}
 
-		if (_container.GetCurrentTabControl() is GameDevTab current)
+		if (EnsureTabMaterialized(_container.GetCurrentTabControl()) is GameDevTab current)
 		{
 			double since = _sinceRefresh[current] + delta;
 			if (since >= current.RefreshSeconds)

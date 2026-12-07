@@ -91,6 +91,27 @@ public sealed class Engine_UiTextureCache
 		return true;
 	}
 
+	/// <summary>Non-blocking check for whether <paramref name="relativePath"/> is already resolved in memory.</summary>
+	public bool IsCached(string relativePath)
+	{
+		if (relativePath.Length == 0)
+		{
+			return false;
+		}
+
+		int currentMountGen = Refii.Assets.Engine_GameAssets.Instance is { IsMounted: true } mounted
+			? mounted.MountGeneration
+			: 0;
+		if (currentMountGen != _mountGeneration)
+		{
+			return false;
+		}
+
+		string virtualPath = relativePath.Replace('\\', '/');
+		return _resolved.TryGetValue(virtualPath, out Texture2D? cached) &&
+			(cached is null || GodotObject.IsInstanceValid(cached));
+	}
+
 	/// <summary>
 	/// Resolves a path such as <c>art\gui\frames\frames_04.tex</c>, or null when the
 	/// asset is missing or its codec is not supported; the reason lands in

@@ -790,7 +790,7 @@ public static class SettingMetadata
         [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = ("Lighter vertex shaders", "Models' corners placed with less maths each. The same picture. Applies at the next start."),
         [Refii.Lighting.Engine_ModernAmbientFold.Key] = ("Built-in ambient light",
             "Under the modern lighting, the shaders work out the ambient light themselves instead of the engine. Nearly the same picture. Applies at the next start."),
-        ["entity_create_budget_ms"] = ("Spawn time budget", "Milliseconds a frame for bringing in new people and objects; 0 has no limit."),
+        ["entity_create_budget_ms"] = ("Spawn time budget", "Milliseconds a frame for bringing in new people and objects (default 2.5 ms; 0 keeps up to 8/frame)."),
         ["stable_light_counts"] = ("Steady lamp shaders", "Avoids pauses when walking past lamps. The same picture."),
         ["canvas_lean"] = ("Lighter on-screen controls", "The touch controls drawn more cheaply. The same picture."),
         ["sky_radiance_lean"] = ("Lighter sky reflections", "The sky's reflection kept small, where nothing shows it. The same picture."),
@@ -1446,7 +1446,7 @@ public static class SettingMetadata
                 null, new NumericRange(1, 8, 1, "x"), Order: 240),
             ["entity_create_budget_ms"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Per-Frame Entity Spawn Budget",
-                null, new NumericRange(0, 20, 0.5, " ms", "Legacy (8/frame)"), Order: 250),
+                null, new NumericRange(0, 20, 0.5, " ms", "Uncapped (8/frame)"), Order: 250),
             ["far_rig_pose_hz"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Distant Character Pose Rate",
                 null, new NumericRange(0, 30, 0.5, " Hz", "Default"), Order: 260),

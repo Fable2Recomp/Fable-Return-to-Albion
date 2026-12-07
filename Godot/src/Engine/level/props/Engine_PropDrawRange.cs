@@ -71,6 +71,9 @@ public static class Engine_PropDrawRange
 	/// <summary>Node metadata: {begin, begin margin, end, end margin, fade} the build stated.</summary>
 	public const string Meta = "stated_range";
 
+	/// <summary>Node metadata: un-spread stated far cutoff used for per-instance GPU indirect culling.</summary>
+	public const string PerInstanceEndMeta = "stated_per_instance_end";
+
 	/// <summary>
 	/// Node metadata on a classic tree's main or LOD node: the guest's per-placement fade as
 	/// {in start, 1/in length, in power, out end, 1/out length, out power}, a zero length
@@ -178,11 +181,13 @@ public static class Engine_PropDrawRange
 			float begin = band[1] > 0f ? Mathf.Max(0f, band[0] - pad) : 0f;
 			stated = new[] { begin, 0f, band[3] + pad, 0f, 0f };
 			node.SetMeta(TreeBandMeta, band);
+			node.SetMeta(PerInstanceEndMeta, band[3]);
 			node.SetMeta(Meta, stated);
 			Engine_TreeReach.StampFarModel(node, role, hasLod);
 			return true;
 		}
 
+		float perInstanceEnd = stated[2];
 		if (spread > 0f && float.IsFinite(spread))
 		{
 			// Not a tree's LOD start: pulled in by the spread it would put both models over the
@@ -196,6 +201,11 @@ public static class Engine_PropDrawRange
 			{
 				stated[2] += spread;
 			}
+		}
+
+		if (perInstanceEnd > 0f)
+		{
+			node.SetMeta(PerInstanceEndMeta, perInstanceEnd);
 		}
 
 		node.SetMeta(Meta, stated);

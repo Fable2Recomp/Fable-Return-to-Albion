@@ -577,4 +577,106 @@ public sealed class BugsPerfAndPostPr121Tests
             Engine_LevelFx.ClearLevelFx();
         }
     }
+
+    [TestCase]
+    public void StaticBannerWind_DesynchronizesOppositeRoadSidesAndRespectsPause()
+    {
+        // Two banners placed perpendicular to (0.37, 0.53) on opposite sides of a street and rotated 180 deg.
+        var leftBanner = new PhysMat4
+        {
+            R0 = new PhysVec4(1f, 0f, 0f, 0f),
+            R1 = new PhysVec4(0f, 1f, 0f, 0f),
+            R2 = new PhysVec4(0f, 0f, 1f, 0f),
+            R3 = new PhysVec4(5.3f, 3.0f, -3.7f, 1f),
+        };
+        var rightBanner = new PhysMat4
+        {
+            R0 = new PhysVec4(-1f, 0f, 0f, 0f),
+            R1 = new PhysVec4(0f, 1f, 0f, 0f),
+            R2 = new PhysVec4(0f, 0f, -1f, 0f),
+            R3 = new PhysVec4(-5.3f, 3.0f, 3.7f, 1f),
+        };
+
+        var baseWind = new Vector3(4.0f, 0.0f, 1.5f);
+        Vector3 dir = baseWind.Normalized();
+
+        const int sampleCount = 40;
+        var leftStream = new float[sampleCount];
+        var rightStream = new float[sampleCount];
+        Vector3 leftMean = Vector3.Zero;
+        Vector3 rightMean = Vector3.Zero;
+        float maxDiff = 0f;
+
+        for (int i = 0; i < sampleCount; i++)
+        {
+            double t = 0.5 + (i * 0.5);
+            Vector3 wl = Engine_ClothBody.ComputeStaticBannerWind(baseWind, leftBanner, t);
+            Vector3 wr = Engine_ClothBody.ComputeStaticBannerWind(baseWind, rightBanner, t);
+            leftStream[i] = wl.Dot(dir);
+            rightStream[i] = wr.Dot(dir);
+            leftMean += wl;
+            rightMean += wr;
+            maxDiff = MathF.Max(maxDiff, (wl - wr).Length());
+        }
+
+        leftMean /= sampleCount;
+        rightMean /= sampleCount;
+        AssertThat(leftMean.Dot(dir)).IsGreater(2.0f);
+        AssertThat(rightMean.Dot(dir)).IsGreater(2.0f);
+        AssertThat(maxDiff).IsGreater(0.8f);
+
+        // Compute Pearson correlation between streamwise envelopes — must not be tightly locked together.
+        float meanL = 0f, meanR = 0f;
+        for (int i = 0; i < sampleCount; i++) { meanL += leftStream[i]; meanR += rightStream[i]; }
+        meanL /= sampleCount;
+        meanR /= sampleCount;
+        double cov = 0.0, varL = 0.0, varR = 0.0;
+        for (int i = 0; i < sampleCount; i++)
+        {
+            double dl = leftStream[i] - meanL;
+            double dr = rightStream[i] - meanR;
+            cov += dl * dr;
+            varL += dl * dl;
+            varR += dr * dr;
+        }
+        double corr = cov / Math.Sqrt(Math.Max(varL * varR, 1e-9));
+        AssertThat(corr).IsLess(0.65);
+
+        // Pause contract: identical simTimeSec yields identical wind vector.
+        Vector3 heldA = Engine_ClothBody.ComputeStaticBannerWind(baseWind, leftBanner, 12.345);
+        Vector3 heldB = Engine_ClothBody.ComputeStaticBannerWind(baseWind, leftBanner, 12.345);
+        AssertThat(heldA.IsEqualApprox(heldB)).IsTrue();
+
+        // Step accumulator stagger fits within [0, interval) and differs across opposite banners.
+        float interval = Engine_ClothBody.StaticBannerStepIntervalSeconds(100.0f);
+        float staggerL = Engine_ClothBody.ComputeStaticBannerStepStagger(leftBanner, interval);
+        float staggerR = Engine_ClothBody.ComputeStaticBannerStepStagger(rightBanner, interval);
+        AssertThat(staggerL).IsGreaterEqual(0.0f);
+        AssertThat(staggerL).IsLess(interval);
+        AssertThat(staggerR).IsGreaterEqual(0.0f);
+        AssertThat(staggerR).IsLess(interval);
+        AssertThat(MathF.Abs(staggerL - staggerR)).IsGreater(1e-4f);
+    }
+
+    [TestCase]
+    public void AlignedBillboardRotation_MatchesGuestFixedAxisConvention()
+    {
+        var right = new Vector3(1f, 0f, 0f);
+        var up = new Vector3(0f, 0f, -1f);
+
+        Engine_FxSystem.RotateAlignedAxes(right, up, 0f, out Vector3 r0, out Vector3 u0);
+        AssertThat(r0.IsEqualApprox(right)).IsTrue();
+        AssertThat(u0.IsEqualApprox(up)).IsTrue();
+
+        Engine_FxSystem.RotateAlignedAxes(right, up, MathF.PI * 0.5f, out Vector3 r90, out Vector3 u90);
+        AssertThat(r90.IsEqualApprox(up)).IsTrue();
+        AssertThat(u90.IsEqualApprox(-right)).IsTrue();
+        AssertThat(MathF.Abs(r90.Dot(u90))).IsLess(1e-5f);
+
+        Engine_FxSystem.RotateAlignedAxes(right, up, MathF.PI, out Vector3 r180, out Vector3 u180);
+        AssertThat(r180.IsEqualApprox(-right)).IsTrue();
+        AssertThat(u180.IsEqualApprox(-up)).IsTrue();
+        AssertThat(MathF.Abs(r180.Length() - 1f)).IsLess(1e-5f);
+        AssertThat(MathF.Abs(u180.Length() - 1f)).IsLess(1e-5f);
+    }
 }

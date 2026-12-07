@@ -455,6 +455,40 @@ public static class Engine_GpuIndirectFoliage
     }
 
     /// <summary>
+    /// Updates the per-instance culling cutoff for an already-registered indirect foliage batch.
+    /// Returns true if the node owns an active indirect batch.
+    /// </summary>
+    public static bool UpdateBatchMaxDrawDist(MultiMeshInstance3D node, float maxDrawDist)
+    {
+        if (node.Multimesh is not { } mm)
+        {
+            return false;
+        }
+
+        Rid rid = mm.GetRid();
+        if (!rid.IsValid)
+        {
+            return false;
+        }
+
+        float clamped = maxDrawDist > 0f && float.IsFinite(maxDrawDist) ? maxDrawDist : 0f;
+        bool updated = false;
+        lock (Sync)
+        {
+            foreach (BatchEntry entry in Batches)
+            {
+                if (entry.MultiMeshRid == rid)
+                {
+                    entry.MaxDrawDist = clamped;
+                    updated = true;
+                }
+            }
+        }
+
+        return updated;
+    }
+
+    /// <summary>
     /// Synchronously detaches all indirect batches BEFORE region <c>QueueFree()</c> so the render
     /// thread never dispatches against freed MultiMesh RD buffers or cross-thread freeing nodes.
     /// </summary>

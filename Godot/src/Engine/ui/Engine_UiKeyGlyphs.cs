@@ -129,6 +129,17 @@ public static partial class Engine_UiKeyGlyphs
 	private static int _drawnSignature;
 
 	private static bool _drawnOnce;
+	private static bool _pendingKeysMode;
+	private static readonly Queue<string> _pendingKeycaps = new();
+	private static readonly Queue<Proxy> _pendingProxies = new();
+	private static readonly Queue<(OrbCell Cell, ImageTexture Texture)> _pendingOrbs = new();
+
+	/// <summary>Frame budget in milliseconds for secondary key-glyph redraws after an input-mode switch.</summary>
+	public const double SecondaryGlyphBudgetMs = 2.5;
+
+	/// <summary>True once per-frame secondary glyph rasterization has reached its millisecond budget.</summary>
+	public static bool ShouldDeferSecondaryGlyphRedraw(double elapsedMs, double budgetMs = SecondaryGlyphBudgetMs) =>
+		budgetMs > 0.0 && elapsedMs >= budgetMs;
 
 	/// <summary>The buttons the `abyx` atlas's columns show, idle and pressed rows alike.</summary>
 	private static readonly string[] AtlasColumns = { "A", "B", "Y", "X" };
@@ -578,31 +589,109 @@ public static partial class Engine_UiKeyGlyphs
 		int signature = hash.ToHashCode();
 		if (_drawnOnce && signature == _drawnSignature)
 		{
+			DrainPendingUpdates(SecondaryGlyphBudgetMs);
 			return;
 		}
 
 		_drawnOnce = true;
 		_drawnSignature = signature;
 		++Generation;
+		_pendingKeysMode = keys;
+		_pendingKeycaps.Clear();
+		_pendingProxies.Clear();
+		_pendingOrbs.Clear();
 
 		RenderingServer.GlobalShaderParameterSet("ui_keyboard_mode", !AtlasShowsShipped(keys));
-		foreach (Proxy proxy in _proxies.Values)
+
+		// Update face buttons + cursor orbs synchronously on frame 0; queue secondary glyphs
+		// and proxies for bounded per-frame drain so device switches stay below ~2.5 ms.
+		foreach (string button in Buttons)
 		{
-			Draw(proxy, keys);
+			if (!_keycaps.ContainsKey(button))
+			{
+				continue;
+			}
+
+			if (button is "A" or "B" or "X" or "Y")
+			{
+				RedrawKeycap(button);
+			}
+			else
+			{
+				_pendingKeycaps.Enqueue(button);
+			}
 		}
 
-		foreach ((string button, ImageTexture keycap) in _keycaps)
+		foreach (Proxy proxy in _proxies.Values)
 		{
-			Image img = Keycap(button);
-			Engine_TextureUpload.SetImage(keycap, img, allowD3D12Replace: false);
-			Engine_TextureUpload.RetireTransientImage(img);
+			if (proxy.Button is "A" or "B" or "X" or "Y")
+			{
+				_pendingProxies.Enqueue(proxy);
+			}
+		}
+
+		foreach (Proxy proxy in _proxies.Values)
+		{
+			if (proxy.Button is not ("A" or "B" or "X" or "Y"))
+			{
+				_pendingProxies.Enqueue(proxy);
+			}
 		}
 
 		foreach ((OrbCell cell, ImageTexture orb) in _orbs.Values)
 		{
+			_pendingOrbs.Enqueue((cell, orb));
+		}
+
+		DrainPendingUpdates(SecondaryGlyphBudgetMs);
+	}
+
+	private static void RedrawKeycap(string button)
+	{
+		if (!_keycaps.TryGetValue(button, out ImageTexture? keycap))
+		{
+			return;
+		}
+
+		Image img = Keycap(button);
+		Engine_TextureUpload.SetImage(keycap, img, allowD3D12Replace: false);
+		Engine_TextureUpload.RetireTransientImage(img);
+	}
+
+	private static void DrainPendingUpdates(double budgetMs)
+	{
+		if (_pendingOrbs.Count == 0 && _pendingProxies.Count == 0 && _pendingKeycaps.Count == 0)
+		{
+			return;
+		}
+
+		long started = System.Diagnostics.Stopwatch.GetTimestamp();
+		while (_pendingOrbs.Count > 0)
+		{
+			(OrbCell cell, ImageTexture orb) = _pendingOrbs.Dequeue();
 			Image img = DrawOrb(cell);
 			Engine_TextureUpload.SetImage(orb, img, allowD3D12Replace: false);
 			Engine_TextureUpload.RetireTransientImage(img);
+		}
+
+		while (_pendingProxies.Count > 0)
+		{
+			if (ShouldDeferSecondaryGlyphRedraw(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, budgetMs))
+			{
+				return;
+			}
+
+			Draw(_pendingProxies.Dequeue(), _pendingKeysMode);
+		}
+
+		while (_pendingKeycaps.Count > 0)
+		{
+			if (ShouldDeferSecondaryGlyphRedraw(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, budgetMs))
+			{
+				return;
+			}
+
+			RedrawKeycap(_pendingKeycaps.Dequeue());
 		}
 	}
 

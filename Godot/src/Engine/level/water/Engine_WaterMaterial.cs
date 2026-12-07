@@ -26,6 +26,8 @@ public static class Engine_WaterMaterial
     private static readonly StringName WGlitName = "w_glit";
     private static readonly StringName WMaskBoundsName = "w_mask_bounds";
     private static readonly StringName WPhaseName = "w_phase";
+    private static readonly StringName WFoamPhaseName = "w_foam_phase";
+    private static readonly StringName WFoamTimeName = "w_foam_time";
     private static readonly StringName WReflpName = "w_reflp";
     private static readonly StringName WScaleName = "w_scale";
     private static readonly StringName WSpeedName = "w_speed";
@@ -269,6 +271,8 @@ public static class Engine_WaterMaterial
     {
         public Vector4 Speed;
         public Vector4 Value;
+        public Vector4 FoamPhase;
+        public double FoamTime;
         public bool HasTheme;
         public Vector4 Bias;
         public Vector4 Scale;
@@ -416,6 +420,43 @@ public static class Engine_WaterMaterial
     }
 
     /// <summary>
+    /// Computes coherent dual-layer foam UV scroll velocities (in <c>v_local.xz</c> UV/s) aligned with
+    /// the water body's authored normal-map drift (<paramref name="speed"/> / <paramref name="scale"/>).
+    /// </summary>
+    public static Vector4 ComputeFoamUvSpeed(Vector4 speed, Vector4 scale)
+    {
+        float s0 = MathF.Max(MathF.Abs(scale.X), 0.01f);
+        float s1 = MathF.Max(MathF.Abs(scale.Z), 0.01f);
+        // uv = local_xz * scale + phase => visual surface drift is -speed / scale.
+        Vector2 v0 = new(-speed.X / s0, -speed.Y / s0);
+        Vector2 v1 = new(-speed.Z / s1, -speed.W / s1);
+        Vector2 flow = (v0 * 0.65f) + (v1 * 0.35f);
+        float mag = flow.Length();
+        if (!float.IsFinite(mag) || mag < 1e-4f)
+        {
+            flow = new Vector2(0.16f, -0.11f);
+        }
+        else
+        {
+            float clampedMag = Math.Clamp(mag, 0.16f, 0.65f);
+            flow *= clampedMag / mag;
+        }
+
+        // Layer 0: uv0 = local_xz * 0.44 + foam_phase.xy => phase velocity = -flow * 0.44 drifts with +flow.
+        Vector2 uvVel0 = -flow * 0.44f;
+
+        // Layer 1: uv1 = (FOAM_ROT * local_xz * 0.93) + foam_phase.zw
+        // GLSL mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * p = (0.80*px - 0.60*py, 0.60*px + 0.80*py).
+        Vector2 perp = new(-flow.Y, flow.X);
+        Vector2 flow1 = (flow * 0.68f) + (perp * 0.24f);
+        Vector2 rotFlow1 = new(
+            (0.80f * flow1.X) - (0.60f * flow1.Y),
+            (0.60f * flow1.X) + (0.80f * flow1.Y));
+        Vector2 uvVel1 = -rotFlow1 * 0.93f;
+        return new Vector4(uvVel0.X, uvVel0.Y, uvVel1.X, uvVel1.Y);
+    }
+
+    /// <summary>
     /// Returns a cached zero-allocation span of unique registered <see cref="ShaderMaterial"/>s
     /// shared across chunks under <paramref name="water"/>.
     /// </summary>
@@ -501,6 +542,20 @@ public static class Engine_WaterMaterial
                     v.Z - Mathf.Floor(v.Z),
                     v.W - Mathf.Floor(v.W));
                 material.SetShaderParameter(WPhaseName, phase.Value);
+            }
+
+            if (advance)
+            {
+                Vector4 foamUvVel = ComputeFoamUvSpeed(phase.Speed, phase.Scale);
+                Vector4 fv = phase.FoamPhase + (foamUvVel * delta);
+                phase.FoamPhase = new Vector4(
+                    fv.X - Mathf.Floor(fv.X),
+                    fv.Y - Mathf.Floor(fv.Y),
+                    fv.Z - Mathf.Floor(fv.Z),
+                    fv.W - Mathf.Floor(fv.W));
+                phase.FoamTime += delta;
+                material.SetShaderParameter(WFoamPhaseName, phase.FoamPhase);
+                material.SetShaderParameter(WFoamTimeName, (float)phase.FoamTime);
             }
 
             if (sampleWakes && !entry.IsVistaOcean)

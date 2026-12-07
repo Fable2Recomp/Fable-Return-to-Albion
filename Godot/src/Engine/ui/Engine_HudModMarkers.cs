@@ -575,7 +575,7 @@ public static class Engine_HudModMarkers
 
 		var image = new Image();
 		return image.LoadPngFromBuffer(bytes) == Error.Ok && !image.IsEmpty()
-			? ImageTexture.CreateFromImage(image)
+			? Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image)
 			: null;
 	}
 }

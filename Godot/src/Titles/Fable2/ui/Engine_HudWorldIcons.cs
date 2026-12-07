@@ -134,6 +134,13 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// <summary>Monotonically increments whenever any world icon's visibility, art, text, position, or meter changes.</summary>
 	public ulong VisualGeneration { get; private set; }
 
+	/// <summary>True when at least one cold icon slot build was deferred to protect frame pacing.</summary>
+	public bool HasDeferredBuild { get; private set; }
+
+	/// <summary>Returns true when cold icon slot mesh/texture builds should defer to a later frame.</summary>
+	public static bool ShouldDeferColdSlotBuild(int builtThisFrame, bool loadCoverHeld, int maxPerFrame = 2) =>
+		!loadCoverHeld && builtThisFrame >= maxPerFrame;
+
 	/// <summary>
 	/// A hold prompt this layer draws whatever the guest's one hold slot shows: player two's own
 	/// (HostBridge.GetPlayerTwoHoldPrompt), its title; null for none. It lights the hold icon
@@ -412,15 +419,19 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 
 		int prevLit = Lit;
 		Lit = 0;
+		bool loadCoverHeld = Refii.Core.Engine_ServerSyncs.LoadCoverActive;
+		int coldBuiltThisFrame = 0;
+		HasDeferredBuild = false;
 		bool fillStated = false;
 		foreach (Slot slot in _slots)
 		{
 			bool statedFill = StatedFill is not null && !fillStated && PoolIndexOf(slot.Name) == 16 &&
 				slot.Ordinal < drawn.Count && drawn[slot.Ordinal];
 			fillStated |= statedFill;
-			slot.Lit = statedFill || (slot.LitOrdinal < drawn.Count && drawn[slot.LitOrdinal]);
-			if (!slot.Lit)
+			bool shouldLight = statedFill || (slot.LitOrdinal < drawn.Count && drawn[slot.LitOrdinal]);
+			if (!shouldLight)
 			{
+				slot.Lit = false;
 				if (slot.Node is not null && slot.Node.Visible)
 				{
 					slot.Node.Visible = false;
@@ -429,10 +440,19 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 				continue;
 			}
 
+			if (slot.Node is null && ShouldDeferColdSlotBuild(coldBuiltThisFrame, loadCoverHeld))
+			{
+				slot.Lit = false;
+				HasDeferredBuild = true;
+				continue;
+			}
+
+			slot.Lit = true;
 			++Lit;
 			if (slot.Node is null)
 			{
 				slot.Node = Build(slot);
+				++coldBuiltThisFrame;
 				++VisualGeneration;
 			}
 			if (!slot.Node.Visible)

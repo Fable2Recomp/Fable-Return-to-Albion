@@ -788,13 +788,13 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
         Vector3 wind = Refii.Level.Engine_Weather.WindWorld;
         bool windBlowing = wind.LengthSquared() > 0.01f;
-        if (_skeleton is null && windBlowing)
+        if (_skeleton is null)
         {
-            double nowSec = Time.GetTicksMsec() * 0.001;
-            float phase = (float)(nowSec * 2.1 + (world.R3.X * 0.37) + (world.R3.Z * 0.53));
-            float gust = 1.0f + 0.32f * MathF.Sin(phase) + 0.16f * MathF.Cos(phase * 1.73f);
-            Vector3 perp = new Vector3(-wind.Z, 0.0f, wind.X) * (0.18f * MathF.Sin(phase * 1.37f));
-            wind = wind * gust + perp;
+            _staticWindTime += Refii.Core.Engine_DrawAdvance.Seconds(delta);
+            if (windBlowing)
+            {
+                wind = ComputeStaticBannerWind(wind, _staticPhysWorld, _staticBannerTraits, _staticWindTime);
+            }
         }
 
         if (_sleeping)
@@ -823,7 +823,7 @@ public partial class Engine_ClothBody : MeshInstance3D
                 return;
             }
             simDelta = _staticHasSteppedOnce ? _staticStepAccum : simDelta;
-            _staticStepAccum = 0.0f;
+            _staticStepAccum = _staticHasSteppedOnce ? 0.0f : ComputeStaticBannerStepStagger(_staticBannerTraits, interval);
             _staticHasSteppedOnce = true;
         }
 
@@ -1009,6 +1009,123 @@ public partial class Engine_ClothBody : MeshInstance3D
     private float _staticStepAccum;
     private bool _staticHasSteppedOnce;
     private float _lastMinEyeDistanceSq;
+    private StaticBannerWindTraits _staticBannerTraits;
+    private double _staticWindTime;
+
+    /// <summary>Cached deterministic per-banner wind turbulence traits derived from world position and orientation.</summary>
+    public readonly record struct StaticBannerWindTraits(float U0, float U1, float U2, float U3);
+
+    private static uint AvalancheHash(uint x)
+    {
+        x ^= x >> 16;
+        x *= 0x7FEB352Du;
+        x ^= x >> 15;
+        x *= 0x846CA68Bu;
+        x ^= x >> 16;
+        return x;
+    }
+
+    /// <summary>
+    /// Computes deterministic, orientation- and 3D-position-sensitive turbulence traits for a static banner
+    /// so paired/mirrored banners on opposite sides of a road never share aliased phases or identical frequencies.
+    /// </summary>
+    public static StaticBannerWindTraits ComputeStaticBannerTraits(in PhysMat4 world)
+    {
+        unchecked
+        {
+            int qx = (int)MathF.Round(world.R3.X * 2.0f);
+            int qy = (int)MathF.Round(world.R3.Y * 2.0f);
+            int qz = (int)MathF.Round(world.R3.Z * 2.0f);
+            int fx = (int)MathF.Round(world.R2.X * 4.0f);
+            int fz = (int)MathF.Round(world.R2.Z * 4.0f);
+            int rx = (int)MathF.Round(world.R0.X * 4.0f);
+            int rz = (int)MathF.Round(world.R0.Z * 4.0f);
+
+            uint h = 0x9E3779B9u;
+            h = AvalancheHash(h ^ (uint)qx);
+            h = AvalancheHash(h ^ ((uint)qy * 0x85EBCA6Bu));
+            h = AvalancheHash(h ^ ((uint)qz * 0xC2B2AE35u));
+            h = AvalancheHash(h ^ ((uint)fx * 0x27D4EB2Fu));
+            h = AvalancheHash(h ^ ((uint)fz * 0x165667B1u));
+            h = AvalancheHash(h ^ ((uint)rx * 0x9E3779B1u));
+            h = AvalancheHash(h ^ ((uint)rz * 0xD3A2646Cu));
+
+            const float Inv24 = 1.0f / 16777216.0f;
+            uint h0 = AvalancheHash(h ^ 0xA511E9B3u);
+            uint h1 = AvalancheHash(h ^ 0x63D83595u);
+            uint h2 = AvalancheHash(h ^ 0xB5297A4Du);
+            uint h3 = AvalancheHash(h ^ 0x1B56C4E9u);
+            return new StaticBannerWindTraits(
+                (h0 & 0x00FFFFFFu) * Inv24,
+                (h1 & 0x00FFFFFFu) * Inv24,
+                (h2 & 0x00FFFFFFu) * Inv24,
+                (h3 & 0x00FFFFFFu) * Inv24);
+        }
+    }
+
+    /// <summary>Deterministic initial step-accumulator stagger in <c>[0, intervalSec)</c> so nearby banners do not step in lock-step.</summary>
+    public static float ComputeStaticBannerStepStagger(in PhysMat4 world, float intervalSec) =>
+        ComputeStaticBannerStepStagger(ComputeStaticBannerTraits(world), intervalSec);
+
+    /// <summary>Deterministic initial step-accumulator stagger in <c>[0, intervalSec)</c> from cached traits.</summary>
+    public static float ComputeStaticBannerStepStagger(in StaticBannerWindTraits traits, float intervalSec) =>
+        intervalSec > 0.0f ? traits.U3 * intervalSec : 0.0f;
+
+    /// <summary>
+    /// Computes desynchronized, wind-advected per-banner world wind from <paramref name="baseWind"/>
+    /// and pause-aware simulation time <paramref name="simTimeSec"/>.
+    /// </summary>
+    public static Vector3 ComputeStaticBannerWind(Vector3 baseWind, in PhysMat4 world, double simTimeSec) =>
+        ComputeStaticBannerWind(baseWind, world, ComputeStaticBannerTraits(world), simTimeSec);
+
+    /// <summary>
+    /// Computes desynchronized, wind-advected per-banner world wind using precomputed <paramref name="traits"/>.
+    /// </summary>
+    public static Vector3 ComputeStaticBannerWind(
+        Vector3 baseWind, in PhysMat4 world, in StaticBannerWindTraits traits, double simTimeSec)
+    {
+        float horizSq = (baseWind.X * baseWind.X) + (baseWind.Z * baseWind.Z);
+        if (horizSq <= 1e-6f && baseWind.LengthSquared() <= 0.01f)
+        {
+            return baseWind;
+        }
+
+        const float TwoPi = MathF.PI * 2.0f;
+        float t = (float)simTimeSec;
+
+        float horizLen = MathF.Sqrt(MathF.Max(horizSq, 1e-6f));
+        float dirX = horizSq > 1e-6f ? baseWind.X / horizLen : 1.0f;
+        float dirZ = horizSq > 1e-6f ? baseWind.Z / horizLen : 0.0f;
+        float alongWind = (world.R3.X * dirX) + (world.R3.Z * dirZ);
+        float acrossWind = (-world.R3.X * dirZ) + (world.R3.Z * dirX);
+
+        float phi1 = traits.U0 * TwoPi;
+        float phi2 = traits.U1 * TwoPi;
+        float phi3 = traits.U2 * TwoPi;
+        float phiEnv = traits.U3 * TwoPi;
+
+        // Per-banner incommensurate frequencies so paired banners never lock back into phase.
+        float w1 = 1.35f + (0.95f * traits.U0);
+        float w2 = 2.40f + (1.45f * traits.U1);
+        float w3 = 1.70f + (1.25f * traits.U2);
+        float wEnv = 0.55f + (0.35f * traits.U3);
+
+        // Advect macro-gust downwind while preserving independent local eddy phases.
+        float p1 = (t * w1) - (alongWind * 0.22f) + (acrossWind * 0.17f) + phi1;
+        float p2 = (t * w2) - (alongWind * 0.31f) - (acrossWind * 0.23f) + phi2;
+        float p3 = (t * w3) + (acrossWind * 0.29f) - (alongWind * 0.14f) + phi3;
+
+        float env = 0.72f + (0.28f * MathF.Sin((t * wEnv) + phiEnv));
+        float gust = Math.Clamp(env + (0.38f * MathF.Sin(p1)) + (0.20f * MathF.Cos(p2)), 0.32f, 1.62f);
+
+        float crossTerm = (0.32f * MathF.Sin(p3)) + (0.14f * MathF.Cos((p3 * 1.61f) + phi1));
+        float updraft = horizLen * (0.10f * MathF.Sin((p2 * 0.83f) + phi3));
+
+        return new Vector3(
+            (baseWind.X * gust) - (baseWind.Z * crossTerm),
+            (baseWind.Y * gust) + updraft,
+            (baseWind.Z * gust) + (baseWind.X * crossTerm));
+    }
 
     public static float StaticBannerStepIntervalSeconds(float minDistanceSq) =>
         minDistanceSq >= 400.0f ? (1.0f / 15.0f) : (1.0f / 30.0f);
@@ -1022,6 +1139,7 @@ public partial class Engine_ClothBody : MeshInstance3D
 
         Transform3D world = parent.GlobalTransform;
         _staticPhysWorld = Engine_PhysicsMatrix.FromTransform3D(world);
+        _staticBannerTraits = ComputeStaticBannerTraits(_staticPhysWorld);
         ComputeWorldBounds(parent, out _staticWorldCenter, out _staticWorldHalf, world);
         _staticWorldParent = parent;
         _hasStaticWorldCache = true;

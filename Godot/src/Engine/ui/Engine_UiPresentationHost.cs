@@ -79,6 +79,9 @@ public partial class Engine_UiPresentationHost : Node3D
 	/// </summary>
 	public bool TryWarmTexture(string relativePath) => Textures is not null && Textures.TryWarmOne(relativePath);
 
+	/// <summary>Non-blocking check for whether <paramref name="relativePath"/> is already in the UI texture cache.</summary>
+	public bool IsTextureCached(string relativePath) => Textures is not null && Textures.IsCached(relativePath);
+
 	/// <summary>Where the presentations came from, for diagnostics.</summary>
 	protected string SourceRoot = string.Empty;
 

@@ -337,6 +337,10 @@ public sealed class WaterMeshAndQualityTests
 		// Full-frame planar mirror (no planar_edge border box fade), front-to-back SSR crossing,
 		// channel-packed mipmapped foam + directional V-wake, and zero Voronoi spiderwebs or open-water swell bands.
 		AssertThat(clean.Contains("planar_edge", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("reproj_valid > 0.65", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("rq_valid", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("planar_cov", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("ripple_edge_damp", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("prev_in_front", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("foreground_occluder", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("body_edge_sea(", StringComparison.Ordinal)).IsTrue();
@@ -579,7 +583,7 @@ public sealed class WaterMeshAndQualityTests
 		const float aspect = 16f / 9f;
 		float mirrorFov = Engine_WaterQuality.ComputeOverscanFov(mainFov, Engine_WaterQuality.MirrorOverscanFactor);
 		AssertThat(mirrorFov).IsGreater(60f);
-		AssertThat(mirrorFov).IsLess(66f);
+		AssertThat(mirrorFov).IsLess(72f);
 
 		Vector3 origin = new(5f, 36f, -12f);
 		var eye = new Transform3D(Basis.LookingAt(new Vector3(0f, -0.25f, -1f).Normalized(), Vector3.Up), origin);
@@ -608,12 +612,45 @@ public sealed class WaterMeshAndQualityTests
 			{
 				Vector3 cornerRay = fwd + (sx * mainTanX * right) + (sy * mainTanY * up);
 				Vector2 uv = ProjectUv(reproj, origin + (cornerRay * 40f));
-				AssertThat(uv.X).IsGreaterEqual(0.04f);
-				AssertThat(uv.X).IsLessEqual(0.96f);
-				AssertThat(uv.Y).IsGreaterEqual(0.04f);
-				AssertThat(uv.Y).IsLessEqual(0.96f);
+				AssertThat(uv.X).IsGreaterEqual(0.06f);
+				AssertThat(uv.X).IsLessEqual(0.94f);
+				AssertThat(uv.Y).IsGreaterEqual(0.06f);
+				AssertThat(uv.Y).IsLessEqual(0.94f);
 			}
 		}
+
+		// A 3.5-degree horizontal pan stays inside the 1.18x overscan mirror bounds.
+		Basis pannedBasis = eye.Basis.Rotated(Vector3.Up, -3.5f * (MathF.PI / 180f));
+		Vector3 pannedEdgeRay = (-pannedBasis.Column2) + (mainTanX * pannedBasis.Column0);
+		Vector2 pannedUv = ProjectUv(reproj, origin + (pannedEdgeRay * 40f));
+		AssertThat(pannedUv.X).IsGreaterEqual(0.01f);
+		AssertThat(pannedUv.X).IsLessEqual(0.99f);
+	}
+
+	[TestCase]
+	public void AdaptiveMirrorRefresh_WakesImmediatelyOnPanOrbitOrDeactivatedMirrorAndHoldsWhenSteady()
+	{
+		Vector3 origin = new(0f, 32f, 0f);
+		var baseEye = new Transform3D(Basis.LookingAt(Vector3.Forward, Vector3.Up), origin);
+		var slightTurn = new Transform3D(baseEye.Basis.Rotated(Vector3.Up, Mathf.DegToRad(0.5f)), origin);
+		var fastPan = new Transform3D(baseEye.Basis.Rotated(Vector3.Up, Mathf.DegToRad(3.0f)), origin);
+		var orbitMove = new Transform3D(baseEye.Basis, origin + new Vector3(0.45f, 0f, 0f));
+
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, slightTurn, 60f, 60f)).IsFalse();
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, fastPan, 60f, 60f)).IsTrue();
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, orbitMove, 60f, 60f)).IsTrue();
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, baseEye, 60f, 60.8f)).IsTrue();
+
+		// Wakes at 0 frames if never rendered or mirror was deactivated on readers.
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(0, 4, 24, hasRendered: false, mirrorActiveOnReaders: false, staleInputs: false, immediateRefresh: false)).IsTrue();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(1, 4, 24, hasRendered: true, mirrorActiveOnReaders: false, staleInputs: false, immediateRefresh: false)).IsTrue();
+
+		// Breaks multi-frame cadence on rapid pan/orbit, while holding steady frames at Cadence/HoldFrames.
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(1, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: true, immediateRefresh: true)).IsTrue();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(2, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: true, immediateRefresh: false)).IsFalse();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(4, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: false, immediateRefresh: false)).IsFalse();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(4, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: true, immediateRefresh: false)).IsTrue();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(24, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: false, immediateRefresh: false)).IsTrue();
 	}
 
 	[TestCase]
@@ -1087,5 +1124,52 @@ public sealed class WaterMeshAndQualityTests
 
 		string starSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(celDir!, "stars.gdshader"));
 		AssertThat(starSrc.Contains("moon_occluder", StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
+	public void WaterFoamFlow_MovesCoherentlyWithCurrentAndWiresShaderUniforms()
+	{
+		Vector4 defaultSpeed = new(
+			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed0X],
+			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed0Y],
+			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed1X],
+			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed1Y]);
+		float scale0 = WaterTheme.Defaults[WaterThemeParam.NormalMapScale0];
+		float scale1 = WaterTheme.Defaults[WaterThemeParam.NormalMapScale1];
+		Vector4 defaultScale = new(scale0, scale0, scale1, scale1);
+
+		Vector4 uvVel = Engine_WaterMaterial.ComputeFoamUvSpeed(defaultSpeed, defaultScale);
+		AssertThat(uvVel.IsFinite()).IsTrue();
+		AssertThat(uvVel.LengthSquared()).IsGreater(1e-4f);
+
+		// Convert layer 0 (scale 0.44) and rotated layer 1 (FOAM_ROT * 0.93) phase velocities back to world-local drift (m/s).
+		Vector2 drift0 = new(-uvVel.X / 0.44f, -uvVel.Y / 0.44f);
+		Vector2 rotDrift1 = new(-uvVel.Z / 0.93f, -uvVel.W / 0.93f);
+		// Transpose(FOAM_ROT) = mat2(0.80, -0.60; 0.60, 0.80) in GLSL columns => x' = 0.80*x + 0.60*y, y' = -0.60*x + 0.80*y.
+		Vector2 drift1 = new(
+			(0.80f * rotDrift1.X) + (0.60f * rotDrift1.Y),
+			(-0.60f * rotDrift1.X) + (0.80f * rotDrift1.Y));
+
+		AssertThat(drift0.Length()).IsGreaterEqual(0.159f);
+		AssertThat(drift0.Length()).IsLessEqual(0.651f);
+		AssertThat(drift0.Dot(drift1)).IsGreater(0.01f);
+
+		// Calm water (zero normal speed) still yields a gentle non-zero circulation velocity.
+		Vector4 calmUvVel = Engine_WaterMaterial.ComputeFoamUvSpeed(Vector4.Zero, defaultScale);
+		AssertThat(calmUvVel.IsFinite()).IsTrue();
+		AssertThat(new Vector2(calmUvVel.X, calmUvVel.Y).Length()).IsGreater(0.05f);
+		AssertThat(new Vector2(calmUvVel.Z, calmUvVel.W).Length()).IsGreater(0.05f);
+
+		// Extreme speed clamps cleanly.
+		Vector4 extremeUvVel = Engine_WaterMaterial.ComputeFoamUvSpeed(new Vector4(50f, -30f, 10f, 10f), defaultScale);
+		Vector2 extremeDrift0 = new(-extremeUvVel.X / 0.44f, -extremeUvVel.Y / 0.44f);
+		AssertThat(extremeDrift0.Length()).IsLessEqual(0.651f);
+
+		// Verify shader uniform declarations & usage.
+		string shaderPath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "water", "water.gdshader");
+		string clean = StripShaderComments(File.ReadAllText(shaderPath));
+		AssertThat(clean.Contains("uniform vec4 w_foam_phase = vec4(0.0);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("uniform float w_foam_time = -1.0;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("eval_packed_foam(v_local.xz", StringComparison.Ordinal)).IsTrue();
 	}
 }

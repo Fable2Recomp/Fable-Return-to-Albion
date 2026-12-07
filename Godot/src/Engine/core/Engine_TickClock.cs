@@ -446,7 +446,7 @@ public static class Engine_TickClock
 		// world: the playhead is restarted rather than wound back.
 		if (GuestGameTick != 0u && (tick < GuestGameTick || tick - GuestGameTick > 8u))
 		{
-			Pair.Reset();
+			Refii.Entities.Engine_DrawnFrame.ResetForDiscontinuity();
 		}
 
 		GuestGameTick = tick;
@@ -808,6 +808,7 @@ public static class Engine_TickClock
 		_hostOffsetSeeded = false;
 		_heldByStatedPause = false;
 		System.Array.Clear(_fitUsed);
+		Refii.Entities.Engine_DrawnFrame.ResetForDiscontinuity();
 		++Restarts;
 	}
 

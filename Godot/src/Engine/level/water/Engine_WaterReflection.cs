@@ -44,6 +44,7 @@ public sealed partial class Engine_WaterReflection : Node
         public Vector3 RenderedSun;
         public float RenderedFov = -1f;
         public int RenderedFrame = int.MinValue;
+        public int UnseenFrames;
     }
 
     private sealed class WaterTile
@@ -145,6 +146,7 @@ public sealed partial class Engine_WaterReflection : Node
 
     /// <summary>Beyond this, a mirror is a few pixels of sky: leave its last frame.</summary>
     private const float ReachMetres = 160f;
+    private const float MirrorSeenFrustumMarginMetres = 1.5f;
 
     /// <summary>Mesh LOD threshold in the mirror's own pixels: the guest's switch distances
     /// scaled to 256 lines would be 0.36; this is roughly five times sooner.</summary>
@@ -385,6 +387,7 @@ public sealed partial class Engine_WaterReflection : Node
             dominantModern.EligibleForModernMirror = true;
         }
 
+        SyncMainCameraCullMask();
         SyncQuality();
         SyncVistaOceanClip();
         foreach (Body body in _bodies)
@@ -548,6 +551,7 @@ public sealed partial class Engine_WaterReflection : Node
             if (rig is not null)
             {
                 rig.RenderedFrame = int.MinValue;
+                rig.UnseenFrames = 0;
                 if (GodotObject.IsInstanceValid(rig.Viewport))
                 {
                     rig.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
@@ -737,6 +741,7 @@ public sealed partial class Engine_WaterReflection : Node
             primary.Viewport.UseOcclusionCulling = false;
             primary.Camera.Far = MirrorFar(_view.Far, modernSpec);
             primary.RenderedFrame = int.MinValue;
+            primary.UnseenFrames = 0;
             body.MirrorActiveOnReaders = false;
             Texture2D tex = primary.Viewport.GetTexture();
 
@@ -832,11 +837,41 @@ public sealed partial class Engine_WaterReflection : Node
                 }
             }
         }
+
+        SyncMainCameraCullMask();
+    }
+
+    private void SyncMainCameraCullMask()
+    {
+        static void ApplyCameraMask(Camera3D? cam)
+        {
+            if (cam is null || !GodotObject.IsInstanceValid(cam))
+            {
+                return;
+            }
+
+            if (Engine_ReflectionLayer.FollowGuest)
+            {
+                if ((cam.CullMask & Engine_ReflectionLayer.Mask) != 0u)
+                {
+                    cam.CullMask &= ~Engine_ReflectionLayer.Mask;
+                }
+            }
+            else if ((cam.CullMask & Engine_ReflectionLayer.Mask) == 0u)
+            {
+                cam.CullMask |= Engine_ReflectionLayer.Mask;
+            }
+        }
+
+        ApplyCameraMask(_view);
+        ApplyCameraMask(Refii.Core.Engine_Views.FirstViewport?.GetCamera3D());
+        ApplyCameraMask(Refii.Core.Engine_Views.Second);
     }
 
     /// <summary>Re-applies the mirror cameras' cull mask after the lever moved.</summary>
     public void ApplyCullMask()
     {
+        SyncMainCameraCullMask();
         foreach (Body body in _bodies)
         {
             foreach (MirrorRig? mirror in body.Mirrors)
@@ -897,10 +932,12 @@ public sealed partial class Engine_WaterReflection : Node
 
         UpdateWaterTileHiZVisibility();
 
-        if (!Enabled || (++_frame % System.Math.Max(Cadence, 1)) != 0)
+        if (!Enabled)
         {
             return;
         }
+
+        ++_frame;
 
         for (int view = 0; view < (split ? 2 : 1); ++view)
         {
@@ -1000,8 +1037,7 @@ public sealed partial class Engine_WaterReflection : Node
 
                     Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
                         Refii.Core.Engine_VisibilityOracle.Query(slot);
-                    if (tier is not (Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
-                        or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled))
+                    if (tier != Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
                     {
                         allCulled = false;
                         break;
@@ -1121,6 +1157,7 @@ public sealed partial class Engine_WaterReflection : Node
         // scene traversal with the sun's cascades; a region carries several bodies, and
         // rendering them all every frame cost more than the frame itself. `Once` renders on
         // the next frame and keeps the texture, so the others show their last mirror.
+        int effectiveCadence = System.Math.Max(Cadence, 1);
         int candidates = 0;
         MirrorRig? chosen = null;
         Body? chosenBody = null;
@@ -1182,7 +1219,8 @@ public sealed partial class Engine_WaterReflection : Node
             }
             if (!seen)
             {
-                if (!body.IsClassicOrGuest && Stale(mirror, eye, fov, currentSun, bodySpec.Cadence))
+                mirror.UnseenFrames++;
+                if (!body.IsClassicOrGuest && mirror.UnseenFrames >= Engine_WaterQuality.MirrorDeactivateUnseenFrames)
                 {
                     if (view == 0 && body.MirrorActiveOnReaders)
                     {
@@ -1192,6 +1230,7 @@ public sealed partial class Engine_WaterReflection : Node
                     else if (view == 1)
                     {
                         mirror.RenderedFrame = int.MinValue;
+                        mirror.UnseenFrames = 0;
                         if (GodotObject.IsInstanceValid(mirror.Viewport))
                         {
                             mirror.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
@@ -1209,8 +1248,9 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
+            mirror.UnseenFrames = 0;
             ++candidates;
-            if (chosen is null && Stale(mirror, eye, fov, currentSun, bodySpec.Cadence))
+            if (chosen is null && ShouldRender(body, mirror, eye, fov, currentSun, effectiveCadence, view))
             {
                 chosen = mirror;
                 chosenBody = body;
@@ -1385,20 +1425,27 @@ public sealed partial class Engine_WaterReflection : Node
         lastSun.LengthSquared() < 0.5f ||
         lastSun.Dot(currentSun) < SunCosineThreshold;
 
-    private bool Stale(MirrorRig mirror, in Transform3D eye, float fov, in Vector3 currentSun, int cadence)
+    private bool ShouldRender(Body body, MirrorRig mirror, in Transform3D eye, float fov, in Vector3 currentSun, int cadence, int view)
     {
-        if (mirror.RenderedFrame < 0 || cadence <= 1 || (_frame - mirror.RenderedFrame) >= HoldFrames)
-        {
-            return true;
-        }
-
-        bool moved = IsMirrorStaleInputs(mirror.RenderedEye, eye, mirror.RenderedFov, fov, mirror.RenderedSun, currentSun);
-        if (!moved)
+        bool hasRendered = mirror.RenderedFrame >= 0;
+        int framesSince = hasRendered ? (_frame - mirror.RenderedFrame) : int.MaxValue;
+        bool activeOnReaders = body.IsClassicOrGuest || (view == 0 ? body.MirrorActiveOnReaders : hasRendered);
+        bool staleInputs = !hasRendered || IsMirrorStaleInputs(mirror.RenderedEye, eye, mirror.RenderedFov, fov, mirror.RenderedSun, currentSun);
+        bool immediate = hasRendered && Engine_WaterQuality.NeedsImmediateMirrorRefresh(mirror.RenderedEye, eye, mirror.RenderedFov, fov);
+        bool render = Engine_WaterQuality.ShouldRenderMirrorFrame(
+            framesSince,
+            cadence,
+            HoldFrames,
+            hasRendered,
+            activeOnReaders,
+            staleInputs,
+            immediate);
+        if (!render && framesSince >= cadence && !staleInputs)
         {
             ++Held;
         }
 
-        return moved;
+        return render;
     }
 
     /// <summary>Whether a surface's cached world bounds touch the frustum and lie within reach.</summary>
@@ -1410,7 +1457,7 @@ public sealed partial class Engine_WaterReflection : Node
             return false;
         }
 
-        return Refii.Core.Engine_VisibilityOracle.IsAabbInView(bounds, frustum);
+        return Refii.Core.Engine_VisibilityOracle.IsAabbInView(bounds, frustum, MirrorSeenFrustumMarginMetres);
     }
 
     /// <summary>
