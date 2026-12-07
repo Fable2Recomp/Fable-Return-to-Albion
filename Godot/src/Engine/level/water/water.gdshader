@@ -58,8 +58,6 @@ uniform vec4 w_edge = vec4(0.0, 1.0, 0.0, 0.0);
 uniform vec4 w_bias;
 uniform vec4 w_speed;
 uniform vec4 w_phase;
-uniform vec4 w_foam_phase = vec4(0.0);
-uniform float w_foam_time = -1.0;
 uniform vec4 w_scale;
 uniform vec4 w_surface;
 uniform vec4 w_deep;
@@ -276,15 +274,12 @@ vec2 hash22_water(vec2 p) {
 
 // Dual-scrolled channel-packed RGBA foam & spherical-bubble evaluator with selective bubble-pop erosion:
 //   foam_tex.r = billowy macro froth, .g = clustered round bubbles, .b = fine fizzy micro-bubbles, .a = turbulent erosion.
-float eval_packed_foam(vec2 local_xz, vec2 warp, vec2 dx, vec2 dy, vec4 foam_phase, float foam_t, vec2 foam_surge, float energy, bool single_tap) {
+float eval_packed_foam(vec2 world_xz, vec2 warp, vec2 dx, vec2 dy, float t, float energy, bool single_tap) {
 	float e = clamp(energy, 0.0, 1.0);
 	if (e <= 0.02) {
 		return 0.0;
 	}
-	bool has_phase = (dot(foam_phase, foam_phase) > 1e-8);
-	vec2 p0 = has_phase ? foam_phase.xy : vec2(-foam_t * 0.09, foam_t * 0.06);
-	vec2 p1 = has_phase ? foam_phase.zw : vec2(-foam_t * 0.11, -foam_t * 0.05);
-	vec2 uv0 = (local_xz * 0.44) + (warp * 0.26) + foam_surge + p0;
+	vec2 uv0 = (world_xz * 0.44) + (warp * 0.24) + vec2(t * 0.018, -t * 0.014);
 	vec4 f0 = textureGrad(foam_tex, uv0, dx * 0.44, dy * 0.44);
 	float froth;
 	float bubbles;
@@ -297,7 +292,7 @@ float eval_packed_foam(vec2 local_xz, vec2 warp, vec2 dx, vec2 dy, vec4 foam_pha
 		erosion = f0.a;
 	} else {
 		const mat2 FOAM_ROT = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80));
-		vec2 uv1 = (FOAM_ROT * local_xz * 0.93) + (FOAM_ROT * ((warp * 0.18) + (foam_surge * 0.75))) + p1;
+		vec2 uv1 = (FOAM_ROT * world_xz * 0.93) - (warp * 0.19) + vec2(-t * 0.023, t * 0.019);
 		vec4 f1 = textureGrad(foam_tex, uv1, (FOAM_ROT * dx) * 0.93, (FOAM_ROT * dy) * 0.93);
 		froth = (f0.r * 0.62) + (f1.r * 0.38);
 		bubbles = max(f0.g * 0.92, f1.g * 0.86);
@@ -305,8 +300,7 @@ float eval_packed_foam(vec2 local_xz, vec2 warp, vec2 dx, vec2 dy, vec4 foam_pha
 		erosion = (f0.a * 0.58) + (f1.a * 0.42);
 	}
 
-	float pop_shift = 0.06 * sin((foam_t * 1.35) + dot(local_xz, vec2(0.70, 0.50)));
-	float eroded = clamp((e * 1.28) - ((1.0 - clamp(erosion + pop_shift, 0.0, 1.0)) * 0.58), 0.0, 1.0);
+	float eroded = clamp((e * 1.28) - ((1.0 - erosion) * 0.58), 0.0, 1.0);
 	float fizz_layer = fizz * smoothstep(0.02, 0.19, eroded);
 	float bubble_layer = bubbles * smoothstep(0.13, 0.44, eroded);
 	float froth_layer = froth * smoothstep(0.42, 0.82, eroded);
@@ -1256,38 +1250,18 @@ void fragment() {
 			// wave-modulated pier/hull bubble clusters, beach surf froth, and swimmer V-wake + idle collar).
 			float foam_cov = 0.0;
 			if (!ocean_mode && dist < 88.0) {
-				float foam_t = w_foam_time >= 0.0 ? w_foam_time : TIME;
 				vec2 foam_warp = (t0.xy * 0.45) + (t1.xy * 0.30) + (swell_slope * 0.55) + (w_wave_n * 0.50);
 				float foam_energy = 0.0;
-				vec2 foam_surge = vec2(0.0);
 
-				// 1. Beach & shallow obstacle lapping: animated shore wash on gentle banks and wave-modulated bubble pockets on pilings/walls.
+				// 1. Beach & shallow obstacle lapping: rich froth on gentle beaches, wave-modulated bubble pockets on pilings/hulls.
 				if (bed_raw_d > 1e-5 && dist < 58.0) {
-					float sdir_len = length(sdir);
-					vec2 along_dir = sdir_len > 0.05 ? (vec2(-sdir.y, sdir.x) / sdir_len) : vec2(0.80, -0.60);
-					float along_coord = dot(v_local.xz, along_dir);
-					float wash_p = (dt * 2.4) + (foam_t * 1.45)
-						+ (0.55 * sin((along_coord * 0.42) + (foam_t * 0.48)))
-						+ (0.30 * cos((along_coord * 0.95) - (foam_t * 0.31)));
-					float bank_wash = (sin(wash_p) + (0.35 * sin((2.0 * wash_p) - 0.6))) * 0.76;
-					float wall_wash = (0.65 * sin((dot(v_local.xz, vec2(0.85, 0.52)) * 1.35) - (foam_t * 1.65)))
-						+ (0.35 * cos((dot(v_local.xz, vec2(-0.48, 0.88)) * 2.10) - (foam_t * 2.15)));
-					float bank_mix = clamp(sdir_len * 2.0, 0.0, 1.0) * smoothstep(0.05, 0.35, flat_favor);
-					float wash_cycle = mix(wall_wash, bank_wash, bank_mix);
-
-					float wave_lap = clamp(0.58 + (0.30 * wash_cycle) + (t0.x * 0.28) + (t1.y * 0.24) + (swell_h * 4.5), 0.22, 1.12);
-					float slosh = clamp((0.11 * wash_cycle) + (swell_h * 5.0) + (t0.x * 0.18) + (t1.y * 0.15), -0.09, 0.18)
-						* mix(0.55, 1.0, flat_favor);
-					float band_max = clamp(mix(0.16, 0.44, flat_favor) + slosh, 0.08, 0.54);
+					float wave_lap = clamp(0.62 + (t0.x * 0.34) + (t1.y * 0.28) + (swell_h * 4.5), 0.28, 1.08);
+					float slosh = clamp((swell_h * 6.0) + (t0.x * 0.28) + (t1.y * 0.22), -0.04, 0.08) * mix(0.35, 1.0, flat_favor);
+					float band_max = clamp(mix(0.135, 0.38, flat_favor) + slosh, 0.075, 0.44);
 					float contact_env = smoothstep(0.001, 0.016, vert_depth)
 						* (1.0 - smoothstep(band_max * 0.38, band_max, vert_depth));
-					float max_contact = mix(0.56, 0.92, flat_favor) * wave_lap;
+					float max_contact = mix(0.50 * wave_lap, 0.90, flat_favor);
 					foam_energy = max(foam_energy, contact_env * max_contact * smoothstep(58.0, 22.0, dist));
-
-					vec2 push_dir = sdir_len > 0.05
-						? (sdir / sdir_len)
-						: normalize(vec2(w_speed.x, w_speed.y) + vec2(1e-4, 0.0));
-					foam_surge = push_dir * (-0.11 * wash_cycle * smoothstep(band_max * 1.25, 0.02, vert_depth));
 				}
 
 				// 2. Coastal breaking surf rollers strictly on gently sloped sandy beaches.
@@ -1317,7 +1291,7 @@ void fragment() {
 
 				if (foam_energy > 0.02) {
 					bool single_foam_tap = (water_quality_tier <= 1) && (dist > 18.0);
-					foam_cov = eval_packed_foam(v_local.xz, foam_warp, local_xz_dx, local_xz_dy, w_foam_phase, foam_t, foam_surge, foam_energy, single_foam_tap) * 0.94;
+					foam_cov = eval_packed_foam(v_world.xz, foam_warp, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap) * 0.94;
 					if (foam_cov > 0.002) {
 #ifdef FABLE_WATER_ZENITH_VERTEX
 						vec3 zen = v_zenith;

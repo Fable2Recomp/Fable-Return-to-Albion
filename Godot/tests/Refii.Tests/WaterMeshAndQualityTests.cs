@@ -1127,49 +1127,22 @@ public sealed class WaterMeshAndQualityTests
 	}
 
 	[TestCase]
-	public void WaterFoamFlow_MovesCoherentlyWithCurrentAndWiresShaderUniforms()
+	public void WaterBorderFoam_MatchesMainAlwaysPresentOrganicLappingInvariants()
 	{
-		Vector4 defaultSpeed = new(
-			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed0X],
-			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed0Y],
-			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed1X],
-			WaterTheme.Defaults[WaterThemeParam.NormalMapSpeed1Y]);
-		float scale0 = WaterTheme.Defaults[WaterThemeParam.NormalMapScale0];
-		float scale1 = WaterTheme.Defaults[WaterThemeParam.NormalMapScale1];
-		Vector4 defaultScale = new(scale0, scale0, scale1, scale1);
-
-		Vector4 uvVel = Engine_WaterMaterial.ComputeFoamUvSpeed(defaultSpeed, defaultScale);
-		AssertThat(uvVel.IsFinite()).IsTrue();
-		AssertThat(uvVel.LengthSquared()).IsGreater(1e-4f);
-
-		// Convert layer 0 (scale 0.44) and rotated layer 1 (FOAM_ROT * 0.93) phase velocities back to world-local drift (m/s).
-		Vector2 drift0 = new(-uvVel.X / 0.44f, -uvVel.Y / 0.44f);
-		Vector2 rotDrift1 = new(-uvVel.Z / 0.93f, -uvVel.W / 0.93f);
-		// Transpose(FOAM_ROT) = mat2(0.80, -0.60; 0.60, 0.80) in GLSL columns => x' = 0.80*x + 0.60*y, y' = -0.60*x + 0.80*y.
-		Vector2 drift1 = new(
-			(0.80f * rotDrift1.X) + (0.60f * rotDrift1.Y),
-			(-0.60f * rotDrift1.X) + (0.80f * rotDrift1.Y));
-
-		AssertThat(drift0.Length()).IsGreaterEqual(0.159f);
-		AssertThat(drift0.Length()).IsLessEqual(0.651f);
-		AssertThat(drift0.Dot(drift1)).IsGreater(0.01f);
-
-		// Calm water (zero normal speed) still yields a gentle non-zero circulation velocity.
-		Vector4 calmUvVel = Engine_WaterMaterial.ComputeFoamUvSpeed(Vector4.Zero, defaultScale);
-		AssertThat(calmUvVel.IsFinite()).IsTrue();
-		AssertThat(new Vector2(calmUvVel.X, calmUvVel.Y).Length()).IsGreater(0.05f);
-		AssertThat(new Vector2(calmUvVel.Z, calmUvVel.W).Length()).IsGreater(0.05f);
-
-		// Extreme speed clamps cleanly.
-		Vector4 extremeUvVel = Engine_WaterMaterial.ComputeFoamUvSpeed(new Vector4(50f, -30f, 10f, 10f), defaultScale);
-		Vector2 extremeDrift0 = new(-extremeUvVel.X / 0.44f, -extremeUvVel.Y / 0.44f);
-		AssertThat(extremeDrift0.Length()).IsLessEqual(0.651f);
-
-		// Verify shader uniform declarations & usage.
 		string shaderPath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "water", "water.gdshader");
 		string clean = StripShaderComments(File.ReadAllText(shaderPath));
-		AssertThat(clean.Contains("uniform vec4 w_foam_phase = vec4(0.0);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("uniform float w_foam_time = -1.0;", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("eval_packed_foam(v_local.xz", StringComparison.Ordinal)).IsTrue();
+
+		// Always-present main shoreline contact envelope + organic wave-driven slosh + dual-layer world-space foam churn.
+		AssertThat(clean.Contains("float max_contact = mix(0.50 * wave_lap, 0.90, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float slosh = clamp((swell_h * 6.0) + (t0.x * 0.28) + (t1.y * 0.22), -0.04, 0.08) * mix(0.35, 1.0, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
+
+		// Guard against synthetic periodic wash/pop cycles that cause shoreline foam to vanish and reappear on a patterned rotation.
+		AssertThat(clean.Contains("wash_cycle", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("bank_wash", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("wall_wash", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("pop_shift", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("w_foam_phase", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("w_foam_time", StringComparison.Ordinal)).IsFalse();
 	}
 }
