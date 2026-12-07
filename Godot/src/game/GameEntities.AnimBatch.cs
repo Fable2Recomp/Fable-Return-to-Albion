@@ -776,34 +776,84 @@ public partial class GameEntities
 
     private void SetOracleCullState(DynamicEntityRecord rec, MeshInstance3D node, bool cullMesh, bool cullShadow)
     {
+        bool noShadowFlag = rec.CasterFlags != 0xFFFFFFFFu && (rec.CasterFlags & 0x40u) != 0u;
+        MeshInstance3D? proxy = Refii.Entities.Engine_ShadowProxy.ProxyOf(node);
+        bool childProxy = proxy is not null && ReferenceEquals(proxy.GetParent(), node);
+        bool wantShadowOnlyMode = cullMesh && !cullShadow &&
+            (childProxy || (proxy is null && !noShadowFlag && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId())));
+
         if (cullMesh == rec.HasFlag(EntityStateFlags.OracleMeshCulled) &&
-            cullShadow == rec.HasFlag(EntityStateFlags.OracleShadowCulled))
+            cullShadow == rec.HasFlag(EntityStateFlags.OracleShadowCulled) &&
+            wantShadowOnlyMode == rec.HasFlag(EntityStateFlags.OracleRidHidden))
         {
             return;
         }
 
-        if (cullMesh)
+        if (wantShadowOnlyMode)
         {
             if (!rec.HasFlag(EntityStateFlags.OracleMeshCulled))
             {
                 rec.SetFlag(EntityStateFlags.OracleMeshCulled, true);
                 ++OracleMeshCulledCount;
+            }
+
+            bool guestDrawn = rec.LastLook.VisualOnly.Drawn(IsPrincipal(rec.Address));
+            bool heroHidden = SkipHeroRendering && IsHero(rec.Address);
+            bool wantNodeVisible = guestDrawn && !heroHidden;
+            if (node.Visible != wantNodeVisible)
+            {
+                node.Visible = wantNodeVisible;
+            }
+
+            if (childProxy)
+            {
+                RenderingServer.InstanceSetVisible(node.GetInstance(), false);
+            }
+            else if (node.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+            {
+                node.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
+            }
+            rec.SetFlag(EntityStateFlags.OracleRidHidden, true);
+        }
+        else
+        {
+            if (rec.HasFlag(EntityStateFlags.OracleRidHidden))
+            {
+                rec.SetFlag(EntityStateFlags.OracleRidHidden, false);
+                if (childProxy && !cullMesh && node.Visible)
+                {
+                    RenderingServer.InstanceSetVisible(node.GetInstance(), true);
+                }
+                else if (node.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly &&
+                    !noShadowFlag && !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
+                {
+                    node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
+                }
+            }
+
+            if (cullMesh)
+            {
+                if (!rec.HasFlag(EntityStateFlags.OracleMeshCulled))
+                {
+                    rec.SetFlag(EntityStateFlags.OracleMeshCulled, true);
+                    ++OracleMeshCulledCount;
+                }
                 if (node.Visible)
                 {
                     node.Visible = false;
                 }
             }
-        }
-        else if (rec.HasFlag(EntityStateFlags.OracleMeshCulled))
-        {
-            rec.SetFlag(EntityStateFlags.OracleMeshCulled, false);
-            if (OracleMeshCulledCount > 0) --OracleMeshCulledCount;
-            bool guestDrawn = rec.LastLook.VisualOnly.Drawn(IsPrincipal(rec.Address));
-            bool heroHidden = SkipHeroRendering && IsHero(rec.Address);
-            bool wantVisible = guestDrawn && !heroHidden;
-            if (node.Visible != wantVisible)
+            else if (rec.HasFlag(EntityStateFlags.OracleMeshCulled))
             {
-                node.Visible = wantVisible;
+                rec.SetFlag(EntityStateFlags.OracleMeshCulled, false);
+                if (OracleMeshCulledCount > 0) --OracleMeshCulledCount;
+                bool guestDrawn = rec.LastLook.VisualOnly.Drawn(IsPrincipal(rec.Address));
+                bool heroHidden = SkipHeroRendering && IsHero(rec.Address);
+                bool wantVisible = guestDrawn && !heroHidden;
+                if (node.Visible != wantVisible)
+                {
+                    node.Visible = wantVisible;
+                }
             }
         }
 
@@ -813,18 +863,17 @@ public partial class GameEntities
             Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(node, cullMesh && !cullShadow);
         }
 
-        bool noShadowFlag = rec.CasterFlags != 0xFFFFFFFFu && (rec.CasterFlags & 0x40u) != 0u;
         if (cullShadow)
         {
             if (!rec.HasFlag(EntityStateFlags.OracleShadowCulled))
             {
                 rec.SetFlag(EntityStateFlags.OracleShadowCulled, true);
                 ++OracleShadowCulledCount;
-                if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
+                if (proxy is not null)
                 {
                     proxy.Visible = false;
                 }
-                else if (node.CastShadow == GeometryInstance3D.ShadowCastingSetting.On)
+                else if (node.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
                 {
                     node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                 }
@@ -838,11 +887,11 @@ public partial class GameEntities
                 rec.SetFlag(EntityStateFlags.OracleShadowCulled, false);
                 if (OracleShadowCulledCount > 0) --OracleShadowCulledCount;
             }
-            if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
+            if (proxy is not null)
             {
                 proxy.Visible = Refii.Entities.Engine_ShadowSkeletons.IsProxyVisible(node);
             }
-            else if (removedShadowCull && node.Visible && !noShadowFlag &&
+            else if (removedShadowCull && node.Visible && !noShadowFlag && !wantShadowOnlyMode &&
                 !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
             {
                 node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;

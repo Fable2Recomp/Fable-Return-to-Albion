@@ -469,4 +469,112 @@ public sealed class BugsPerfAndPostPr121Tests
         AssertThat(overriddenWater[WaterThemeParam.NormalScale]).IsEqualApprox(4.2f, 1e-4f);
         AssertThat(overriddenWater.Stated[WaterThemeParam.DisableVistaWater]).IsFalse();
     }
+
+    [TestCase]
+    public void MagicCircleLifecycle_ClearsOnSpellCastAndZeroFrameFade()
+    {
+        AssertThat(GameFx.IsSpellChargerSlideActive(null, 2, null)).IsTrue();
+        AssertThat(GameFx.IsSpellChargerSlideActive(2, null, null)).IsTrue();
+        AssertThat(GameFx.IsSpellChargerSlideActive(null, null, 2)).IsTrue();
+        AssertThat(GameFx.IsSpellChargerSlideActive(null, 3, null)).IsFalse();
+        AssertThat(GameFx.IsSpellChargerSlideActive(null, 1, null)).IsFalse();
+        AssertThat(GameFx.IsSpellChargerSlideActive(null, null, null)).IsFalse();
+
+        AssertThat(GameFx.ShouldObserveTrackedMagicCircle(
+            wasEmitting: true, fadeDuration: 0f, fade: 1f, effectiveIntensity: 0.05f, hudChargerActive: true)).IsTrue();
+        AssertThat(GameFx.ShouldObserveTrackedMagicCircle(
+            wasEmitting: false, fadeDuration: 0.5f, fade: 0.5f, effectiveIntensity: 0.05f, hudChargerActive: false)).IsTrue();
+        AssertThat(GameFx.ShouldObserveTrackedMagicCircle(
+            wasEmitting: false, fadeDuration: 0f, fade: 1f, effectiveIntensity: 0.05f, hudChargerActive: false)).IsFalse();
+        AssertThat(GameFx.ShouldObserveTrackedMagicCircle(
+            wasEmitting: false, fadeDuration: 0f, fade: 1f, effectiveIntensity: 0.05f, hudChargerActive: true)).IsFalse();
+        AssertThat(GameFx.ShouldObserveTrackedMagicCircle(
+            wasEmitting: true, fadeDuration: 0f, fade: 1f, effectiveIntensity: 0f, hudChargerActive: false)).IsFalse();
+        AssertThat(GameFx.ShouldObserveTrackedMagicCircle(
+            wasEmitting: false, fadeDuration: 0.5f, fade: 0.001f, effectiveIntensity: 0.05f, hudChargerActive: false)).IsFalse();
+
+        string? root = AppContext.BaseDirectory;
+        for (int i = 0; i < 12 && root is not null && !System.IO.File.Exists(System.IO.Path.Combine(root, "Godot", "src", "game", "GameFx.cs")); i++)
+        {
+            root = System.IO.Path.GetDirectoryName(root);
+        }
+        AssertThat(root).IsNotNull();
+        string gameFxSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(root!, "Godot", "src", "game", "GameFx.cs"));
+
+        int chargerFnIdx = gameFxSrc.IndexOf("private static bool IsHudSpellChargerActive()", StringComparison.Ordinal);
+        int resolveFnIdx = gameFxSrc.IndexOf("private static int ResolveLiveMagicCircleChargeLevel(", StringComparison.Ordinal);
+        AssertThat(chargerFnIdx).IsGreater(0);
+        AssertThat(resolveFnIdx).IsGreater(chargerFnIdx);
+        string chargerBody = gameFxSrc[chargerFnIdx..resolveFnIdx];
+        AssertThat(chargerBody.Contains("PlayerSpellChargeHashes", StringComparison.Ordinal)).IsFalse();
+
+        int processIdx = gameFxSrc.IndexOf("public override void _Process(double delta)", StringComparison.Ordinal);
+        int beginWalkIdx = gameFxSrc.IndexOf("Engine_RemasterMagicCircle.BeginWalk();", processIdx, StringComparison.Ordinal);
+        AssertThat(processIdx).IsGreater(0);
+        AssertThat(beginWalkIdx).IsGreater(processIdx);
+        string preWalkBody = gameFxSrc[processIdx..beginWalkIdx];
+        AssertThat(preWalkBody.Contains("Engine_RemasterMagicCircle.ClearAll();", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [TestCase]
+    public void HostOwnedLevelFxDedup_SuppressesStaticAttacherDuplicatesAndKeepsDynamicTorches()
+    {
+        const uint recordHash = 0x11223344u;
+        const uint lampFlameHash = 0xB873C3D9u;
+        const uint spellImpactHash = 0x12345678u;
+        var lampPos = new Vector3(10f, 5f, -20f);
+        var nearbyGuestPos = new Vector3(10.2f, 5.1f, -20.1f);
+        var farGuestPos = new Vector3(12f, 5f, -20f);
+
+        Engine_LevelFx.ClearLevelFx();
+        try
+        {
+            Engine_LevelFx.RegisterHostOwnedPlacementForTest(recordHash, lampFlameHash, lampPos, initialActive: true);
+
+            // ParticleAttacherComponent duplicate attached to static prop -> suppressed.
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                lampFlameHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, nearbyGuestPos, attachedIsDynamic: false, ownerIsDynamic: false)).IsTrue();
+
+            // Carried torch attached to a dynamic entity at the exact same spot -> preserved.
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                lampFlameHash, attachedEntity: 0x42002000u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, nearbyGuestPos, attachedIsDynamic: true, ownerIsDynamic: false)).IsFalse();
+
+            // Dynamic owner at the exact same spot -> preserved.
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                lampFlameHash, attachedEntity: 0u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, nearbyGuestPos, attachedIsDynamic: false, ownerIsDynamic: true)).IsFalse();
+
+            // Different effect (e.g. spell impact) at the exact same spot -> preserved.
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                spellImpactHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, nearbyGuestPos, attachedIsDynamic: false, ownerIsDynamic: false)).IsFalse();
+
+            // Beyond 0.75m match radius -> preserved.
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                lampFlameHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, farGuestPos, attachedIsDynamic: false, ownerIsDynamic: false)).IsFalse();
+
+            // Hidden by static world -> preserved while hidden, suppressed once visible again.
+            Engine_LevelFx.SyncRecordVisibility(recordHash, hiddenByStaticWorld: true);
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                lampFlameHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, nearbyGuestPos, attachedIsDynamic: false, ownerIsDynamic: false)).IsFalse();
+            Engine_LevelFx.SyncRecordVisibility(recordHash, hiddenByStaticWorld: false);
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                lampFlameHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, nearbyGuestPos, attachedIsDynamic: false, ownerIsDynamic: false)).IsTrue();
+
+            // Script-deactivated level FX -> preserved if guest activates a separate effect there.
+            Engine_LevelFx.SetRecordFxActive(recordHash, false);
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                lampFlameHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
+                hasWorldOrigin: true, nearbyGuestPos, attachedIsDynamic: false, ownerIsDynamic: false)).IsFalse();
+        }
+        finally
+        {
+            Engine_LevelFx.ClearLevelFx();
+        }
+    }
 }

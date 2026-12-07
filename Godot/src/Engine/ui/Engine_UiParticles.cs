@@ -522,6 +522,12 @@ void fragment() {
 		}
 	}
 
+	private static Shader? s_quadShader;
+
+	/// <summary>Pre-builds the UI glint composite shader once so first-use glints never compile mid-combat.</summary>
+	public static Shader WarmQuadShader() =>
+		s_quadShader ??= new Shader { Code = QuadShaderCode };
+
 	private void EnsureStage()
 	{
 		if (_view is not null)
@@ -556,7 +562,7 @@ void fragment() {
 			},
 		});
 
-		var material = new ShaderMaterial { Shader = new Shader { Code = QuadShaderCode } };
+		var material = new ShaderMaterial { Shader = WarmQuadShader() };
 		material.SetShaderParameter(StageParameter, _view.GetTexture());
 		_quad = new MeshInstance3D
 		{

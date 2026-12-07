@@ -296,6 +296,9 @@ public partial class Engine_PropStreamer
         }
     }
 
+    public static bool ShouldExcludeFromPlanarReflection(float extent, bool swaysInWind, bool isBuilding) =>
+        !isBuilding && (swaysInWind || (extent > 0f && extent < 2.5f));
+
     /// <summary>
     /// The range above; returns the radius each copy is drawn to under the tiered cull (the node's
     /// end less the batch's spread), or zero when the node is not tier-culled.
@@ -337,15 +340,17 @@ public partial class Engine_PropStreamer
             return 0f;
         }
 
-        // Buildings are exempt from size-based distance culling
-        if (IsBuilding(instance, modelPath, extent))
-        {
-            return 0f;
-        }
-
-        if (extent > 0f && extent < 2.0f)
+        bool isBuilding = IsBuilding(instance, modelPath, extent);
+        bool swaysInWind = mesh is ArrayMesh arrayMesh && SwaysInWind(arrayMesh);
+        if (ShouldExcludeFromPlanarReflection(extent, swaysInWind, isBuilding))
         {
             instance.Layers &= ~Refii.Level.Engine_ReflectionLayer.Mask;
+        }
+
+        // Buildings are exempt from size-based distance culling
+        if (isBuilding)
+        {
+            return 0f;
         }
 
         float spread = 0f;

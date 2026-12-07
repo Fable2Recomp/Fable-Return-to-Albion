@@ -81,6 +81,11 @@ public sealed partial class Engine_TickTimeline
 	{
 		_stillWhenUnchanged = stillWhenUnchanged;
 	}
+	private bool _hasOlder;
+	private Transform3D _older;
+	private float _olderScalar;
+	private double _olderStamp;
+	private Quaternion _olderRotation = Quaternion.Identity;
 	private Transform3D _previous;
 	private float _previousScalar;
 	private double _previousStamp;
@@ -142,6 +147,10 @@ public sealed partial class Engine_TickTimeline
 	public void Reset(double tick, Transform3D sample, float scalar = 0f)
 	{
 		_started = true;
+		_hasOlder = false;
+		_older = sample;
+		_olderScalar = scalar;
+		_olderStamp = tick - 2.0;
 		_previous = sample;
 		_previousScalar = scalar;
 		_previousStamp = tick - 1.0;
@@ -150,6 +159,7 @@ public sealed partial class Engine_TickTimeline
 		NewestScalar = scalar;
 		_newestRotation = sample.Basis.GetRotationQuaternion();
 		_previousRotation = _newestRotation;
+		_olderRotation = _newestRotation;
 		_spinAxis = Vector3.Up;
 		_spinAngle = 0f;
 		_velocity = Vector3.Zero;
@@ -166,6 +176,7 @@ public sealed partial class Engine_TickTimeline
 	public void Clear()
 	{
 		_started = false;
+		_hasOlder = false;
 		_lastUsec = 0UL;
 		ReleaseArrivals();
 	}
@@ -204,6 +215,11 @@ public sealed partial class Engine_TickTimeline
 		Quaternion rotation = turn.GetRotationQuaternion().Normalized();
 		Transform3D Turned(Transform3D t) => new(turn * t.Basis, pivot + (turn * (t.Origin - pivot)));
 
+		if (_hasOlder)
+		{
+			_older = Turned(_older);
+			_olderRotation = (rotation * _olderRotation).Normalized();
+		}
 		_previous = Turned(_previous);
 		Newest = Turned(Newest);
 		_previousRotation = (rotation * _previousRotation).Normalized();
@@ -245,7 +261,20 @@ public sealed partial class Engine_TickTimeline
 			// walk skips what it found unchanged). For a source written only on some ticks, the
 			// gap is judged against its own last interval.
 			double gapLimit = _stillWhenUnchanged ? 4.0 : (2.0 * System.Math.Max(_stamp - _previousStamp, 1.0)) + 1.0;
-			_previousStamp = tick - _stamp > gapLimit ? tick - 1.0 : _stamp;
+			if (tick - _stamp > gapLimit)
+			{
+				_hasOlder = false;
+				_previousStamp = tick - 1.0;
+			}
+			else
+			{
+				_older = _previous;
+				_olderRotation = _previousRotation;
+				_olderScalar = _previousScalar;
+				_olderStamp = _previousStamp;
+				_hasOlder = true;
+				_previousStamp = _stamp;
+			}
 			_previous = Newest;
 			_previousScalar = NewestScalar;
 			_stamp = tick;
@@ -319,6 +348,7 @@ public sealed partial class Engine_TickTimeline
 			drawTick - _stamp > (_stillWhenUnchanged ? maxSpan + Lead : (1.5 * maxSpan) + 1.0);
 		if (overdue)
 		{
+			_hasOlder = false;
 			_previous = Newest;
 			_previousRotation = _newestRotation;
 			_previousScalar = NewestScalar;
@@ -336,19 +366,36 @@ public sealed partial class Engine_TickTimeline
 
 		_drawnScalar += (float)(_scalarRate * stated);
 
-		// The reference: the guest's blend of its pair at the draw point — run back along the
-		// segment by up to a tick when the shared playhead's floor holds the draw point before it,
-		// and forward by up to Lead (0.5) so a 2-tick (7.5 Hz) mover reaches alpha=1.5 on the
-		// intermediate tick before seamlessly handing off to alpha=0.5 on the next 2-tick pair.
+		// The reference: the guest's blend of its pair at the draw point. When drawTick sits behind
+		// _previousStamp (negative draw alpha from arrival-lateness margin), interpolate along the true
+		// prior segment (_older -> _previous) when available rather than extrapolating backwards
+		// along (_previous -> Newest), preventing backward jumps on turns and reversals.
 		double maxAlpha = _stillWhenUnchanged ? 1.0 + Lead : 1.0;
-		double alpha = double.IsNaN(drawTick) || overdue
+		double rawAlpha = double.IsNaN(drawTick) || overdue || span <= 0.0
 			? 1.0
-			: System.Math.Clamp((drawTick - _previousStamp) / span, -1.0 / span, maxAlpha);
-		Vector3 target = _previous.Origin.Lerp(Newest.Origin, (float)alpha);
-		Quaternion turn = _spinAngle > 1e-6f
-			? _previousRotation * SafeAngleAxis(_spinAxis, (float)(_spinAngle * alpha))
-			: _newestRotation;
-		float scalarTarget = Mathf.Lerp(_previousScalar, NewestScalar, (float)alpha);
+			: (drawTick - _previousStamp) / span;
+		Vector3 target;
+		Quaternion turn;
+		float scalarTarget;
+		if (rawAlpha < 0.0 && _hasOlder)
+		{
+			double prevSpan = _previousStamp - _olderStamp;
+			double prevAlpha = prevSpan > 0.0
+				? System.Math.Clamp((drawTick - _olderStamp) / prevSpan, 0.0, 1.0)
+				: 1.0;
+			target = _older.Origin.Lerp(_previous.Origin, (float)prevAlpha);
+			turn = _olderRotation.Slerp(_previousRotation, (float)prevAlpha);
+			scalarTarget = Mathf.Lerp(_olderScalar, _previousScalar, (float)prevAlpha);
+		}
+		else
+		{
+			double alpha = System.Math.Clamp(rawAlpha, 0.0, maxAlpha);
+			target = _previous.Origin.Lerp(Newest.Origin, (float)alpha);
+			turn = _spinAngle > 1e-6f
+				? _previousRotation * SafeAngleAxis(_spinAxis, (float)(_spinAngle * alpha))
+				: _newestRotation;
+			scalarTarget = Mathf.Lerp(_previousScalar, NewestScalar, (float)alpha);
+		}
 
 		double pull = 1.0 - System.Math.Exp(-Gain * seconds);
 		Vector3 error = target - _position;

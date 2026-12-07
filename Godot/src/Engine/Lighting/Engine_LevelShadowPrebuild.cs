@@ -505,11 +505,21 @@ public static class Engine_LevelShadowPrebuild
 		}
 	}
 
+	public static bool ShouldHoldLoadCoverForBake(
+		bool loadCoverActive,
+		bool shadowValid,
+		bool hasFallbackShadow,
+		bool bakeAo,
+		bool aoValid,
+		bool hasFallbackAo) =>
+		loadCoverActive &&
+		((!shadowValid && !hasFallbackShadow) || (bakeAo && !aoValid && !hasFallbackAo));
+
 	/// <summary>
 	/// Records the active loaded scenario and launches a non-blocking background GPU bake when
 	/// either the static shadow atlas (<c>.shadows</c>) or ground contact AO (<c>.ao</c>) is missing
 	/// or out-of-date for the active quality preset. Runs immediately during the loading screen when
-	/// <c>LoadCoverActive</c> is set so gameplay never hitches post-load.
+	/// <c>LoadCoverActive</c> is set and no valid fallback cache is bound.
 	/// </summary>
 	public static void EnsureScenarioBuiltAsync(
 		LevelEntry level,
@@ -551,7 +561,15 @@ public static class Engine_LevelShadowPrebuild
 			return;
 		}
 
-		bool holdLoadCover = Refii.Core.Engine_ServerSyncs.LoadCoverActive;
+		bool hasFallbackShadow = shadowValid || Engine_LevelShadowMaps.Current is not null;
+		bool hasFallbackAo = aoValid || Engine_LevelAmbientOcclusion.Current is not null;
+		bool holdLoadCover = ShouldHoldLoadCoverForBake(
+			Refii.Core.Engine_ServerSyncs.LoadCoverActive,
+			shadowValid,
+			hasFallbackShadow,
+			bakeAo,
+			aoValid,
+			hasFallbackAo);
 		if (holdLoadCover)
 		{
 			Volatile.Write(ref _loadBakeStatus, "assembling BVH");

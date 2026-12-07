@@ -189,6 +189,8 @@ public sealed class Engine_PairPlayhead
 	private int _latenessCount;
 	private int _latenessAt;
 	private double _marginFrameUsec;
+	private double _lastCountedNowUsec = double.NaN;
+	private double _lastCountedAnchorUsec = double.NaN;
 
 	private readonly double[] _swapDeltaUsec = new double[PeriodWindow];
 	private readonly int[] _swapSteps = new int[PeriodWindow];
@@ -252,12 +254,13 @@ public sealed class Engine_PairPlayhead
 	}
 
 	/// <summary>
-	/// The draw point's alpha: <see cref="Alpha"/> less <see cref="MarginTicks"/>. Below 0 it sits on
-	/// the pair before this one, which every consumer of the draw point can represent (the
-	/// timelines run back along their segment, the pose ring locates by stamp, the clip reference
-	/// clamps at −1); above 1 it extrapolates, bounded by the ceiling.
+	/// The draw point's alpha: <see cref="Alpha"/> less <see cref="MarginTicks"/>, clamped to
+	/// <c>[_floor, _ceiling]</c>. Below 0 it sits on the pair before this one (up to −1), which
+	/// every consumer of the draw point can represent (3-sample timelines, pose ring, clip reference);
+	/// above 1 it extrapolates, bounded by the ceiling.
 	/// </summary>
-	public double DrawAlpha(double nowUsec) => Alpha(nowUsec) - MarginTicks;
+	public double DrawAlpha(double nowUsec) =>
+		System.Math.Clamp(Alpha(nowUsec) - MarginTicks, _floor, _ceiling);
 
 	/// <summary>
 	/// The guest has stated a new value and how much time the pair spans. Use this wherever the
@@ -406,6 +409,8 @@ public sealed class Engine_PairPlayhead
 		_sumSteps = 0;
 		MarginTicks = 0.0;
 		_marginFrameUsec = 0.0;
+		_lastCountedNowUsec = double.NaN;
+		_lastCountedAnchorUsec = double.NaN;
 	}
 
 	/// <summary>Resets all state and diagnostic counters cleanly for automated tests.</summary>
@@ -431,26 +436,42 @@ public sealed class Engine_PairPlayhead
 		}
 
 		double alpha = (nowUsec - _anchorUsec) / _periodUsec;
+		bool countOnce = nowUsec != _lastCountedNowUsec || _anchorUsec != _lastCountedAnchorUsec;
+		if (countOnce)
+		{
+			_lastCountedNowUsec = nowUsec;
+			_lastCountedAnchorUsec = _anchorUsec;
+		}
+
 		if (alpha <= 1.0)
 		{
-			if (alpha < 0.0 && alpha < WorstEarly)
+			if (countOnce && alpha < 0.0 && alpha < WorstEarly)
 			{
 				WorstEarly = alpha;
 			}
 
 			if (alpha < _floor)
 			{
-				++Floored;
+				if (countOnce)
+				{
+					++Floored;
+				}
 				return _floor;
 			}
 
 			return alpha;
 		}
 
-		++Extrapolated;
+		if (countOnce)
+		{
+			++Extrapolated;
+		}
 		if (alpha >= _ceiling)
 		{
-			++Held;
+			if (countOnce)
+			{
+				++Held;
+			}
 			return _ceiling;
 		}
 

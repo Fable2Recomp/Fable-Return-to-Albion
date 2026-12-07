@@ -45,6 +45,8 @@ public partial class GameFx : Node3D
         public uint Scene;
         public uint Owner;
         public uint Attached;
+        public uint OwnerRecordHash;
+        public bool CheckedLevelFxDedup;
         public bool HasRoot;
         public bool HasPendingOrient;
         public bool HasAttachedLocalOffset;
@@ -98,6 +100,54 @@ public partial class GameFx : Node3D
 
     public static bool ShouldDrainOnRetire(bool wasEmitting, bool hasDetachedParticles, int debugAlive) =>
         debugAlive > 0 && (!wasEmitting || hasDetachedParticles);
+
+    public const float HostOwnedLevelFxMatchRadiusMetres = 0.75f;
+
+    public static bool IsSpellChargerSlideActive(int? reg2Slide, int? reg3Slide, int? reg9Slide) =>
+        reg2Slide == 2 || reg3Slide == 2 || reg9Slide == 2;
+
+    public static bool ShouldObserveTrackedMagicCircle(
+        bool wasEmitting,
+        float fadeDuration,
+        float fade,
+        float effectiveIntensity,
+        bool hudChargerActive)
+    {
+        if (!wasEmitting && fadeDuration <= 0f)
+        {
+            return false;
+        }
+
+        if (!hudChargerActive && effectiveIntensity <= 0.001f)
+        {
+            return false;
+        }
+
+        return float.IsFinite(fade) && fade > 0.004f &&
+            float.IsFinite(effectiveIntensity) && effectiveIntensity > 0.001f;
+    }
+
+    public static bool ShouldSuppressAsHostOwnedLevelFx(
+        uint effectHash,
+        uint attachedEntity,
+        uint ownerRecordHash,
+        bool hasWorldOrigin,
+        Vector3 worldOrigin,
+        bool attachedIsDynamic,
+        bool ownerIsDynamic)
+    {
+        if (attachedEntity == 0u && ownerRecordHash != 0u &&
+            Refii.Level.Engine_LevelFx.OwnsRecordEffect(ownerRecordHash, effectHash))
+        {
+            return true;
+        }
+
+        return hasWorldOrigin &&
+            !attachedIsDynamic &&
+            !ownerIsDynamic &&
+            Refii.Level.Engine_LevelFx.TryMatchActiveHostOwnedEffect(
+                effectHash, worldOrigin, HostOwnedLevelFxMatchRadiusMetres, out _);
+    }
 
     public static uint ResolveAttachedTarget(uint currentAttached, uint owner, uint incomingAttached) =>
         incomingAttached != 0u
@@ -299,6 +349,7 @@ public partial class GameFx : Node3D
     private readonly Dictionary<uint, Vector3[]> _drawnSplineByKey = new();
     private readonly List<(FableFx Node, double RetireTime)> _retiringNodes = new();
     private readonly List<ulong> _sceneKillScratch = new();
+    private readonly List<ulong> _levelFxDupScratch = new();
     private readonly HostBridge.FxEvent[] _eventBuffer = new HostBridge.FxEvent[EventBufferCapacity];
     private readonly float[] _pointBuffer = new float[PointBufferCapacity];
     private readonly Vector3[] _localSplineScratch = new Vector3[512];
@@ -576,8 +627,49 @@ public partial class GameFx : Node3D
         }
 
         bool hudChargerActive = IsHudSpellChargerActive();
-        if (!_draw || (_trackedByUid.Count == 0 && !hudChargerActive) || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
         {
+            Report();
+            return;
+        }
+        if (!_draw || (_trackedByUid.Count == 0 && !hudChargerActive))
+        {
+            Engine_RemasterMagicCircle.ClearAll();
+            Report();
+            return;
+        }
+
+        GameEntities? entities = GameEntities.Current;
+        _levelFxDupScratch.Clear();
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
+        {
+            if (!tracked.HasRoot || tracked.CheckedLevelFxDedup)
+            {
+                continue;
+            }
+            tracked.CheckedLevelFxDedup = true;
+            bool attachedDyn = entities?.IsDynamicEntity(tracked.Attached) == true;
+            bool ownerDyn = entities?.IsDynamicEntity(tracked.Owner) == true;
+            if (ShouldSuppressAsHostOwnedLevelFx(
+                    tracked.EffectHash,
+                    tracked.Attached,
+                    tracked.OwnerRecordHash,
+                    tracked.HasRoot,
+                    tracked.LastRootTransform.Origin,
+                    attachedDyn,
+                    ownerDyn))
+            {
+                _levelFxDupScratch.Add(tracked.Uid);
+            }
+        }
+        for (int i = 0; i < _levelFxDupScratch.Count; i++)
+        {
+            RetireTrackedByUid(_levelFxDupScratch[i]);
+        }
+
+        if (_trackedByUid.Count == 0 && !hudChargerActive)
+        {
+            Engine_RemasterMagicCircle.ClearAll();
             Report();
             return;
         }
@@ -587,7 +679,6 @@ public partial class GameFx : Node3D
         _drawnSplineByKey.Clear();
         _boneRoots.Clear();
 
-        GameEntities? entities = GameEntities.Current;
         float maxMagicWaveIntensity = 0f;
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
@@ -717,7 +808,7 @@ public partial class GameFx : Node3D
                 ReadOnlySpan<Vector3> splinePts = tracked.BeamSplineCount > 0 && tracked.BeamSplines[0].Count >= 8
                     ? tracked.BeamSplines[0].Points.AsSpan(0, tracked.BeamSplines[0].Count)
                     : ReadOnlySpan<Vector3>.Empty;
-                int chargeLevel = ResolveLiveMagicCircleChargeLevel(splinePts);
+                int chargeLevel = ResolveLiveMagicCircleChargeLevel(splinePts, hudChargerActive);
                 ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
                 float effectiveIntensity = tracked.Intensity;
                 if (maxMagicWaveIntensity > 0.001f)
@@ -729,35 +820,20 @@ public partial class GameFx : Node3D
                     effectiveIntensity = Engine_RemasterMagicCircle.AuthoredMaxIntensity;
                 }
 
-                if (splinePts.Length >= 8)
-                {
-                    Engine_RemasterMagicCircle.Observe(
-                        this,
-                        tracked.Handle,
-                        tracked.EffectHash,
-                        splinePts,
-                        effectiveIntensity,
+                if (ShouldObserveTrackedMagicCircle(
+                        tracked.WasEmitting,
+                        tracked.FadeDuration,
                         tracked.Fade,
-                        tracked.StatedColour,
-                        node.Tint,
-                        chargeLevel,
-                        spellSlots,
-                        GameEntities.HeroPosition);
-                    observedMagicCircle = true;
-                }
-                else
+                        effectiveIntensity,
+                        hudChargerActive))
                 {
-                    Vector3? hostCenter = (tracked.HasRoot || tracked.Owner != 0u || tracked.Attached != 0u) &&
-                        node.Placed.Origin.IsFinite() &&
-                        node.Placed.Origin.LengthSquared() > 1e-4f
-                        ? node.Placed.Origin
-                        : GameEntities.HeroPosition;
-                    if (hostCenter is { } center)
+                    if (splinePts.Length >= 8)
                     {
-                        Engine_RemasterMagicCircle.ObserveHostDriven(
+                        Engine_RemasterMagicCircle.Observe(
                             this,
                             tracked.Handle,
-                            center,
+                            tracked.EffectHash,
+                            splinePts,
                             effectiveIntensity,
                             tracked.Fade,
                             tracked.StatedColour,
@@ -767,6 +843,29 @@ public partial class GameFx : Node3D
                             GameEntities.HeroPosition);
                         observedMagicCircle = true;
                     }
+                    else
+                    {
+                        Vector3? hostCenter = (tracked.HasRoot || tracked.Owner != 0u || tracked.Attached != 0u) &&
+                            node.Placed.Origin.IsFinite() &&
+                            node.Placed.Origin.LengthSquared() > 1e-4f
+                            ? node.Placed.Origin
+                            : GameEntities.HeroPosition;
+                        if (hostCenter is { } center)
+                        {
+                            Engine_RemasterMagicCircle.ObserveHostDriven(
+                                this,
+                                tracked.Handle,
+                                center,
+                                effectiveIntensity,
+                                tracked.Fade,
+                                tracked.StatedColour,
+                                node.Tint,
+                                chargeLevel,
+                                spellSlots,
+                                GameEntities.HeroPosition);
+                            observedMagicCircle = true;
+                        }
+                    }
                 }
             }
         }
@@ -774,7 +873,7 @@ public partial class GameFx : Node3D
         if (!observedMagicCircle && hudChargerActive && GameEntities.HeroPosition is { } heroPos)
         {
             const uint HostFallbackMagicCircleKey = 0xDADA0001u;
-            int chargeLevel = ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3>.Empty);
+            int chargeLevel = ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3>.Empty, hudChargerActive);
             ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
             float effectiveIntensity = maxMagicWaveIntensity > 0.001f
                 ? MathF.Max(Engine_RemasterMagicCircle.AuthoredMaxIntensity, maxMagicWaveIntensity * 1.5f)
@@ -861,10 +960,15 @@ public partial class GameFx : Node3D
                             RetireTrackedByUid(ev.Uid);
                             break;
                         }
+                        if (ev.Reserved != 0u)
+                        {
+                            atTracked.OwnerRecordHash = ev.Reserved;
+                        }
                         if (atTracked.Attached != nextAttached)
                         {
                             atTracked.HasAttachedLocalOffset = false;
                             atTracked.AttachedLocalOffsetTarget = 0u;
+                            atTracked.CheckedLevelFxDedup = false;
                         }
                         atTracked.Owner = ev.OwnerEntity;
                         atTracked.Attached = nextAttached;
@@ -979,6 +1083,8 @@ public partial class GameFx : Node3D
             existing.EffectHash = ev.NameHash;
             if (ev.OwnerEntity != 0u) existing.Owner = ev.OwnerEntity;
             if (ev.AttachedEntity != 0u) existing.Attached = ev.AttachedEntity;
+            if (ev.Reserved != 0u) existing.OwnerRecordHash = ev.Reserved;
+            existing.CheckedLevelFxDedup = false;
             existing.Scene = ev.Scene;
             existing.DirtyAppearance = true;
             existing.DirtyPlacement = true;
@@ -1014,6 +1120,7 @@ public partial class GameFx : Node3D
             Scene = ev.Scene,
             Owner = ev.OwnerEntity,
             Attached = ev.AttachedEntity,
+            OwnerRecordHash = ev.Reserved,
             StatedColour = new Color(ev.ColorR, ev.ColorG, ev.ColorB, ev.ColorA > 0f ? ev.ColorA : 1f),
             Scale = ev.Scalar > 0f ? ev.Scalar : 1f,
             Intensity = ev.ColorA > 0f ? ev.ColorA : 1f,
@@ -1058,6 +1165,10 @@ public partial class GameFx : Node3D
             return;
         }
 
+        if (!tracked.HasRoot && next.HasRoot)
+        {
+            tracked.CheckedLevelFxDedup = false;
+        }
         tracked.HasRoot = next.HasRoot;
         tracked.HasPendingOrient = next.HasPendingOrient;
         tracked.StatedGuestPos = next.StatedGuestPos;
@@ -1543,34 +1654,22 @@ public partial class GameFx : Node3D
 
     private static bool IsHudSpellChargerActive()
     {
-        Refii.Ui.Engine_HudValues? hudValues = Refii.Ui.Engine_HudView.Current?.Values;
-        if (hudValues is null)
+        Refii.Ui.Engine_HudView? hudView = Refii.Ui.Engine_HudView.Current;
+        if (hudView is null || hudView.Suppressed || hudView.Values is not { } hudValues)
         {
             return false;
         }
 
-        if (hudValues.RegistrySlide(2, PlayerSpellChargerHash) == 2 ||
-            hudValues.RegistrySlide(3, PlayerSpellChargerHash) == 2 ||
-            hudValues.RegistrySlide(9, PlayerSpellChargerHash) == 2)
-        {
-            return true;
-        }
-
-        for (int i = 0; i < PlayerSpellChargeHashes.Length; i++)
-        {
-            if (hudValues.RegistrySlide(10, PlayerSpellChargeHashes[i]) == 4)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return IsSpellChargerSlideActive(
+            hudValues.RegistrySlide(2, PlayerSpellChargerHash),
+            hudValues.RegistrySlide(3, PlayerSpellChargerHash),
+            hudValues.RegistrySlide(9, PlayerSpellChargerHash));
     }
 
-    private static int ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3> worldPoints)
+    private static int ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3> worldPoints, bool hudChargerActive = true)
     {
         Refii.Ui.Engine_HudValues? hudValues = Refii.Ui.Engine_HudView.Current?.Values;
-        if (hudValues is not null)
+        if (hudChargerActive && hudValues is not null)
         {
             int highestActiveTier = 0;
             for (int i = 0; i < PlayerSpellChargeHashes.Length; i++)

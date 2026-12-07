@@ -103,7 +103,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
         {
             Godot.Image image = Godot.Image.CreateEmpty(1, 1, false, Godot.Image.Format.Rgba8);
             image.Fill(Colors.White);
-            _placeholderTexture = ImageTexture.CreateFromImage(image);
+            _placeholderTexture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         }
 
         return _placeholderTexture;

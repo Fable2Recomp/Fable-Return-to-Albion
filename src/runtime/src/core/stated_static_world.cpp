@@ -46,28 +46,30 @@ float BitsToFloat(uint32_t bits) {
   return v;
 }
 
-std::mutex g_mutex;
+std::mutex g_producer_mutex;
+std::mutex g_queue_mutex;
 thread_local bool tl_holds_step_lock = false;
 
-class ConditionalLock {
+class ConditionalProducerLock {
  public:
-  ConditionalLock() : owns_(!tl_holds_step_lock) {
+  ConditionalProducerLock() : owns_(!tl_holds_step_lock) {
     if (owns_) {
-      g_mutex.lock();
+      g_producer_mutex.lock();
     }
   }
-  ~ConditionalLock() {
+  ~ConditionalProducerLock() {
     if (owns_) {
-      g_mutex.unlock();
+      g_producer_mutex.unlock();
     }
   }
-  ConditionalLock(const ConditionalLock&) = delete;
-  ConditionalLock& operator=(const ConditionalLock&) = delete;
+  ConditionalProducerLock(const ConditionalProducerLock&) = delete;
+  ConditionalProducerLock& operator=(const ConditionalProducerLock&) = delete;
 
  private:
   bool owns_;
 };
 
+// Producer-owned state (protected exclusively by g_producer_mutex).
 std::unordered_set<uint32_t> g_owned_records;
 std::unordered_map<uint32_t, StaticBaseline> g_baselines;
 std::unordered_map<uint32_t, PromotedRecord> g_promoted_records;
@@ -76,16 +78,21 @@ std::unordered_set<uint32_t> g_prev_deactivated_layers;
 std::unordered_set<uint64_t> g_prev_dead_uids;
 std::unordered_set<uint32_t> g_scratch_u32;
 std::unordered_set<uint64_t> g_scratch_u64;
+std::vector<RefiiStaticWorldEvent> g_step_events;
+bool g_armed = false;
+bool g_force_aux_sync = false;
+uint32_t g_owned_generation = 0u;
+
+// Host-drained queue state (protected exclusively by g_queue_mutex).
+// Strict lock order: g_producer_mutex -> g_queue_mutex. drain() ONLY acquires g_queue_mutex.
 RefiiStaticWorldEvent g_ring[kMaxQueuedEvents]{};
 uint32_t g_head = 0u;
 uint32_t g_count = 0u;
 bool g_overflow = false;
 std::vector<RefiiStaticWorldEvent> g_resync_events;
 size_t g_resync_cursor = 0u;
-bool g_armed = false;
-bool g_force_aux_sync = false;
 bool g_resync_dirty = false;
-uint32_t g_owned_generation = 0u;
+bool g_resync_rebuild_needed = false;
 
 uint32_t ResolveRecordHashLocked(uint64_t uid) {
   auto it = g_uid_to_record_hash.find(uid);
@@ -138,44 +145,19 @@ bool HasNonDefaultAppearance(uint32_t highlight_rgba, uint32_t alpha_bits, uint3
          tint_rgba8 != kDefaultTintRgba8 || (appearance_flags & 0x07u) != 1u;
 }
 
-void TriggerOverflowLocked() {
-  g_overflow = true;
-  g_head = 0u;
-  g_count = 0u;
-  g_resync_events.clear();
-  g_resync_cursor = 0u;
-  g_resync_dirty = false;
-}
-
-void PushLocked(const RefiiStaticWorldEvent& ev) {
-  if (g_overflow) {
-    if (!g_resync_events.empty()) {
-      g_resync_dirty = true;
-    }
-    return;
-  }
-  if (g_count == kMaxQueuedEvents) {
-    TriggerOverflowLocked();
-    return;
-  }
-  g_ring[(g_head + g_count) % kMaxQueuedEvents] = ev;
-  ++g_count;
-}
-
-void BuildResyncSnapshotLocked() {
-  g_resync_events.clear();
-  g_resync_cursor = 0u;
+void BuildResyncSnapshotProducerLocked(std::vector<RefiiStaticWorldEvent>& out) {
+  out.clear();
 
   RefiiStaticWorldEvent begin{};
   begin.kind = static_cast<uint8_t>(REFII_STATIC_WORLD_RESYNC_BEGIN);
-  g_resync_events.push_back(begin);
+  out.push_back(begin);
 
   for (uint32_t layer_hash : g_prev_deactivated_layers) {
     RefiiStaticWorldEvent ev{};
     ev.kind = static_cast<uint8_t>(REFII_STATIC_WORLD_LAYER_STATE);
     ev.flags = 0u;
     ev.param0 = layer_hash;
-    g_resync_events.push_back(ev);
+    out.push_back(ev);
   }
 
   for (uint64_t uid : g_prev_dead_uids) {
@@ -184,7 +166,7 @@ void BuildResyncSnapshotLocked() {
     ev.flags = 1u;
     ev.record_uid = uid;
     ev.record_hash = ResolveRecordHashLocked(uid);
-    g_resync_events.push_back(ev);
+    out.push_back(ev);
   }
 
   for (const auto& [hash, promoted] : g_promoted_records) {
@@ -193,23 +175,77 @@ void BuildResyncSnapshotLocked() {
     ev.entity_addr = promoted.entity_addr;
     ev.record_uid = promoted.record_uid;
     ev.record_hash = promoted.record_hash;
-    g_resync_events.push_back(ev);
+    out.push_back(ev);
   }
 
   for (const auto& [record_hash, b] : g_baselines) {
-    g_resync_events.push_back(
+    out.push_back(
         MakeZoneEvent(record_hash, b.record_uid, b.entity_addr, b.light_zone, b.own_light_zone));
     if (HasNonDefaultAppearance(b.highlight_rgba, b.alpha_bits, b.cam_alpha_bits, b.scale_bits,
                                 b.tint_rgba8, b.appearance_flags)) {
-      g_resync_events.push_back(MakeAppearanceEvent(record_hash, b.record_uid, b.entity_addr,
-                                                    b.highlight_rgba, b.alpha_bits, b.cam_alpha_bits,
-                                                    b.scale_bits, b.tint_rgba8, b.appearance_flags));
+      out.push_back(MakeAppearanceEvent(record_hash, b.record_uid, b.entity_addr,
+                                        b.highlight_rgba, b.alpha_bits, b.cam_alpha_bits,
+                                        b.scale_bits, b.tint_rgba8, b.appearance_flags));
     }
   }
 
   RefiiStaticWorldEvent done{};
   done.kind = static_cast<uint8_t>(REFII_STATIC_WORLD_RESYNC_DONE);
-  g_resync_events.push_back(done);
+  out.push_back(done);
+}
+
+void CommitEventsProducerLocked(const RefiiStaticWorldEvent* events, size_t count) {
+  std::unique_lock<std::mutex> qlock(g_queue_mutex);
+  if (g_overflow) {
+    if (count > 0u && !g_resync_events.empty()) {
+      g_resync_dirty = true;
+    }
+    if (g_resync_events.empty() || g_resync_rebuild_needed) {
+      qlock.unlock();
+      std::vector<RefiiStaticWorldEvent> snap;
+      BuildResyncSnapshotProducerLocked(snap);
+      qlock.lock();
+      if (g_overflow && (g_resync_events.empty() || g_resync_rebuild_needed)) {
+        g_resync_events = std::move(snap);
+        g_resync_cursor = 0u;
+        g_resync_dirty = false;
+        g_resync_rebuild_needed = false;
+      }
+    }
+    return;
+  }
+
+  if (count == 0u) {
+    return;
+  }
+
+  if (static_cast<size_t>(g_count) + count > kMaxQueuedEvents) {
+    qlock.unlock();
+    std::vector<RefiiStaticWorldEvent> snap;
+    BuildResyncSnapshotProducerLocked(snap);
+    qlock.lock();
+    g_overflow = true;
+    g_head = 0u;
+    g_count = 0u;
+    g_resync_events = std::move(snap);
+    g_resync_cursor = 0u;
+    g_resync_dirty = false;
+    g_resync_rebuild_needed = false;
+    return;
+  }
+
+  for (size_t i = 0u; i < count; ++i) {
+    g_ring[(g_head + g_count) % kMaxQueuedEvents] = events[i];
+    ++g_count;
+  }
+}
+
+void PushLocked(const RefiiStaticWorldEvent& ev) {
+  if (tl_holds_step_lock) {
+    g_step_events.push_back(ev);
+    return;
+  }
+  CommitEventsProducerLocked(&ev, 1u);
 }
 
 void PromoteLocked(uint32_t record_hash, uint64_t record_uid, uint32_t entity_addr) {
@@ -231,14 +267,18 @@ void ResetAllLocked() {
   g_uid_to_record_hash.clear();
   g_prev_deactivated_layers.clear();
   g_prev_dead_uids.clear();
+  g_step_events.clear();
+  g_armed = false;
+  g_force_aux_sync = false;
+
+  std::lock_guard<std::mutex> qlock(g_queue_mutex);
   g_resync_events.clear();
   g_resync_cursor = 0u;
   g_head = 0u;
   g_count = 0u;
   g_overflow = false;
-  g_armed = false;
-  g_force_aux_sync = false;
   g_resync_dirty = false;
+  g_resync_rebuild_needed = false;
 }
 
 }  // namespace
@@ -247,26 +287,33 @@ extern "C" {
 
 void refii_bridge_static_world_begin_step(void) {
   if (!tl_holds_step_lock) {
-    g_mutex.lock();
+    g_producer_mutex.lock();
     tl_holds_step_lock = true;
+    g_step_events.clear();
   }
 }
 
 void refii_bridge_static_world_end_step(void) {
   if (tl_holds_step_lock) {
+    if (!g_step_events.empty()) {
+      CommitEventsProducerLocked(g_step_events.data(), g_step_events.size());
+      g_step_events.clear();
+    } else {
+      CommitEventsProducerLocked(nullptr, 0u);
+    }
     tl_holds_step_lock = false;
-    g_mutex.unlock();
+    g_producer_mutex.unlock();
   }
 }
 
 void refii_bridge_static_world_clear(void) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   ResetAllLocked();
   ++g_owned_generation;
 }
 
 void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_t count) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   ResetAllLocked();
   if (hashes != nullptr && count > 0u) {
     g_owned_records.reserve(count);
@@ -282,12 +329,12 @@ void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_
 }
 
 uint32_t refii_bridge_static_world_generation(void) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   return g_owned_generation;
 }
 
 int32_t refii_bridge_static_world_is_armed(void) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   return g_armed ? 1 : 0;
 }
 
@@ -295,17 +342,17 @@ int32_t refii_bridge_static_world_is_owned(uint32_t record_hash) {
   if (record_hash == 0u) {
     return 0;
   }
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   return (g_armed && g_owned_records.find(record_hash) != g_owned_records.end()) ? 1 : 0;
 }
 
 uint32_t refii_bridge_static_world_owned_count(void) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   return static_cast<uint32_t>(g_owned_records.size());
 }
 
 int32_t refii_bridge_static_world_should_sync_auxiliaries(uint32_t walk_serial) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   if (!g_armed) {
     return 0;
   }
@@ -317,7 +364,7 @@ int32_t refii_bridge_static_world_should_sync_auxiliaries(uint32_t walk_serial) 
 }
 
 void refii_bridge_static_world_sync_deactivated_layers(const uint32_t* hashes, uint32_t count) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   if (!g_armed) {
     return;
   }
@@ -354,7 +401,7 @@ void refii_bridge_static_world_sync_deactivated_layers(const uint32_t* hashes, u
 }
 
 void refii_bridge_static_world_sync_dead_entities(const uint64_t* uids, uint32_t count) {
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   if (!g_armed) {
     return;
   }
@@ -411,7 +458,7 @@ int32_t refii_bridge_static_world_try_consume_stationary(
     return 0;
   }
 
-  ConditionalLock lock;
+  ConditionalProducerLock lock;
   if (!g_armed || g_owned_records.find(record_hash) == g_owned_records.end()) {
     return 0;
   }
@@ -509,10 +556,13 @@ uint32_t refii_bridge_static_world_drain(RefiiStaticWorldEvent* out_events, uint
     return 0u;
   }
 
-  ConditionalLock lock;
+  std::unique_lock<std::mutex> lock(g_queue_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return 0u;
+  }
   if (g_overflow) {
     if (g_resync_events.empty()) {
-      BuildResyncSnapshotLocked();
+      return 0u;
     }
     uint32_t written = 0u;
     while (g_resync_cursor < g_resync_events.size() && written < max_events) {
@@ -523,8 +573,10 @@ uint32_t refii_bridge_static_world_drain(RefiiStaticWorldEvent* out_events, uint
       g_resync_cursor = 0u;
       if (g_resync_dirty) {
         g_resync_dirty = false;
+        g_resync_rebuild_needed = true;
       } else {
         g_overflow = false;
+        g_resync_rebuild_needed = false;
       }
     }
     return written;

@@ -104,7 +104,11 @@ public static class Engine_LevelCaches
 		Refii.Level.Engine_ClassicSkyElements.Clear();
 		Refii.Level.Engine_Clouds.ClearDensityAlpha();
 		Refii.Level.Engine_WaterMaterial.ClearRegionCaches();
-		Refii.Fx.Engine_FxRecipePieces.Clear();
+		if (lowRamClear)
+		{
+			// Keep global spell recipe textures/meshes warm across desktop region swaps so first-cast VFX don't stall.
+			Refii.Fx.Engine_FxRecipePieces.Clear();
+		}
 		Refii.Fx.Engine_ModernDecals.ClearTextures();
 		Engine_NodeNames.Clear();
 		Refii.Lighting.Engine_LevelLights.ClearHostRecords();

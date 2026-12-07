@@ -170,16 +170,16 @@ public partial class GameWorld
 			try
 			{
 				if (work == RegionRetirementWork.ClearAndCollect) Refii.Core.Engine_LevelCaches.ReleaseRegion();
-				// The last pass compacts: the post-load compaction would otherwise come only after
-				// the next build's peak, on the gaps this region leaves.
-				bool compact = _retirement.NextCollectionIsLast && Refii.Core.Engine_MemoryTier.Wanted() && CompactsLargeObjectsOnRetirement();
+				// The last pass forces a real compaction while the loading cover is opaque and the
+				// outgoing region's assets are released, avoiding multi-second mid-gameplay stalls.
+				bool compact = _retirement.NextCollectionIsLast && CompactsLargeObjectsOnRetirement();
 				// Waiting on the finalizer thread from _Process can block engine progress needed by
 				// native destructors. A separate task permits rendered frames while it finishes.
 				_retirementCollection = System.Threading.Tasks.Task.Run(() =>
 				{
 					if (compact)
 					{
-						Compact(System.GC.GetTotalMemory(false));
+						Compact(System.GC.GetTotalMemory(false), forceBlocking: true);
 						return;
 					}
 					System.GC.Collect();

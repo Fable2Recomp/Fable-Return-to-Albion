@@ -150,6 +150,12 @@ public static class GameChildProcess
 			{
 				environment["DOTNET_GCGen0MaxBudget"] = "0x1000000";
 			}
+
+			// Dynamic Adaptation To Application Sizes (DATAS) shrinks server heaps when pressure drops.
+			if (System.Environment.GetEnvironmentVariable("DOTNET_GCDynamicAdaptationMode") is null)
+			{
+				environment["DOTNET_GCDynamicAdaptationMode"] = "1";
+			}
 		}
 
 		// RenderDoc's Vulkan layer attaches at instance creation, before any game code runs, and

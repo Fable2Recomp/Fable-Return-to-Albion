@@ -679,6 +679,10 @@ public static class Engine_ShadowProxy
 	/// attached child), not for its draw count. False keeps a rigid prop on its own shadow unless
 	/// two or more surfaces become one.
 	/// </param>
+	/// <summary>Returns true when an already-warmed non-null caster can satisfy an <c>always</c> lookup.</summary>
+	public static bool CanReuseCachedCasterForAlways(bool always, bool hasNonNullSharedCaster) =>
+		always && hasNonNullSharedCaster;
+
 	private static ArrayMesh? MergedFor(
 		ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always, bool allowSingleOpaque = false)
 	{
@@ -691,6 +695,16 @@ public static class Engine_ShadowProxy
 			if (perMask.TryGetValue((hidden, always, allowSingleOpaque), out ArrayMesh? cached))
 			{
 				return cached;
+			}
+
+			ArrayMesh? shared = null;
+			if (always &&
+				((perMask.TryGetValue((hidden, false, false), out ArrayMesh? s0) && s0 is not null && (shared = s0) is not null) ||
+				 (perMask.TryGetValue((hidden, false, true), out ArrayMesh? s1) && s1 is not null && (shared = s1) is not null)) &&
+				CanReuseCachedCasterForAlways(always, shared is not null))
+			{
+				perMask[(hidden, always, allowSingleOpaque)] = shared;
+				return shared;
 			}
 		}
 

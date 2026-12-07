@@ -47,6 +47,7 @@ public enum EntityStateFlags : uint
 	Indoors = 1u << 27,
 	NeedsObserveRetry = 1u << 28,
 	NeedsAnimWakeRefresh = 1u << 29,
+	OracleRidHidden = 1u << 30,
 }
 
 /// <summary>

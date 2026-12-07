@@ -20,6 +20,11 @@ public static class Engine_LevelLighting
 
 	private static float? _sunFarDepth;
 
+	private static float? _activeSunShadowDistance;
+
+	/// <summary>Active directional sun/moon shadow cascade max distance in metres (0 when directional shadows are disabled; reduced at night).</summary>
+	public static float ActiveSunShadowDistance => _activeSunShadowDistance ?? SunFarDepth;
+
 	/// <summary>The cascades' depth for building the light: the stated reach, or the default when it is off.</summary>
 	private static float CascadeDepth => SunFarDepth > 0f ? SunFarDepth : 200f;
 
@@ -189,6 +194,7 @@ public static class Engine_LevelLighting
 	public static void ReloadConfig()
 	{
 		_sunFarDepth = null;
+		_activeSunShadowDistance = null;
 		_sunSplits = null;
 		_sunScale = null;
 		_giHalfResolution = null;
@@ -303,6 +309,7 @@ public static class Engine_LevelLighting
 		bool blend = ResolveBlendSplits(SunBlendOverride, splits, SunShadowMap);
 		if (light.DirectionalShadowBlendSplits != blend) light.DirectionalShadowBlendSplits = blend;
 		float distance = isNight ? Mathf.Min(NightFarDepth, CascadeDepth * 0.6f) : CascadeDepth;
+		_activeSunShadowDistance = shadows ? distance : 0f;
 		if (light.DirectionalShadowMode != mode) light.DirectionalShadowMode = mode;
 		if (light.DirectionalShadowMaxDistance != distance) light.DirectionalShadowMaxDistance = distance;
 		if (light.DirectionalShadowFadeStart != 0.85f) light.DirectionalShadowFadeStart = 0.85f;

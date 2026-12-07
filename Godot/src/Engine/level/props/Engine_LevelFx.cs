@@ -59,13 +59,16 @@ public static class Engine_LevelFx
 
     private sealed class LevelFxEntry
     {
-        public required FableFx Node;
+        public FableFx? Node;
         public uint EffectHash;
         public bool InitialActive;
         public bool? ScriptActiveOverride;
     }
 
+    public readonly record struct PlacedLevelFx(uint RecordHash, Vector3 WorldPosition);
+
     private static readonly Dictionary<uint, List<LevelFxEntry>> FxByRecord = new();
+    private static readonly Dictionary<uint, List<PlacedLevelFx>> PlacedByEffect = new();
     private static readonly HashSet<(uint RecordHash, uint EffectHash)> OwnedRecordEffects = new();
     private static readonly HashSet<uint> OwnedRecords = new();
     private static readonly HashSet<uint> HiddenByStaticWorld = new();
@@ -92,7 +95,7 @@ public static class Engine_LevelFx
         {
             return;
         }
-        CollectRegionFx(region);
+        CollectRegionFx(region, region);
         if (Refii.Host.HostBridge.IsGuestUp)
         {
             if (OwnedRecords.Count == 0)
@@ -108,7 +111,7 @@ public static class Engine_LevelFx
         }
     }
 
-    private static void CollectRegionFx(Node root)
+    private static void CollectRegionFx(Node root, Node3D regionRoot)
     {
         if (root is FableFx fx && fx.HasMeta(Refii.Level.Engine_PropStreamer.RecordMeta))
         {
@@ -137,6 +140,12 @@ public static class Engine_LevelFx
                 if (effectHash != 0u)
                 {
                     OwnedRecordEffects.Add((recordHash, effectHash));
+                    Transform3D worldXform = fx.Transform;
+                    for (Node? walk = fx.GetParent(); walk is Node3D n3 && walk != regionRoot; walk = walk.GetParent())
+                    {
+                        worldXform = n3.Transform * worldXform;
+                    }
+                    AddPlacedEffect(recordHash, effectHash, worldXform.Origin);
                 }
                 if (Refii.Entities.Engine_StaticWorldRegistry.IsRecordHidden(recordHash))
                 {
@@ -149,8 +158,117 @@ public static class Engine_LevelFx
         int childCount = root.GetChildCount();
         for (int i = 0; i < childCount; i++)
         {
-            CollectRegionFx(root.GetChild(i));
+            CollectRegionFx(root.GetChild(i), regionRoot);
         }
+    }
+
+    private static void AddPlacedEffect(uint recordHash, uint effectHash, Vector3 worldOrigin)
+    {
+        if (recordHash == 0u || effectHash == 0u || !worldOrigin.IsFinite())
+        {
+            return;
+        }
+        if (!PlacedByEffect.TryGetValue(effectHash, out List<PlacedLevelFx>? list))
+        {
+            list = new List<PlacedLevelFx>(4);
+            PlacedByEffect[effectHash] = list;
+        }
+        list.Add(new PlacedLevelFx(recordHash, worldOrigin));
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="effectHash"/> at <paramref name="worldOrigin"/> matches an
+    /// active, non-hidden host-owned <c>Engine_LevelFx</c> placement within <paramref name="maxDistanceMetres"/>.
+    /// </summary>
+    public static bool TryMatchActiveHostOwnedEffect(
+        uint effectHash,
+        Vector3 worldOrigin,
+        float maxDistanceMetres,
+        out uint matchedRecordHash)
+    {
+        matchedRecordHash = 0u;
+        if (effectHash == 0u || !worldOrigin.IsFinite() ||
+            !PlacedByEffect.TryGetValue(effectHash, out List<PlacedLevelFx>? list))
+        {
+            return false;
+        }
+
+        float maxDistSq = maxDistanceMetres * maxDistanceMetres;
+        float bestDistSq = maxDistSq;
+        uint bestRecord = 0u;
+        for (int i = 0; i < list.Count; i++)
+        {
+            PlacedLevelFx placed = list[i];
+            if (HiddenByStaticWorld.Contains(placed.RecordHash))
+            {
+                continue;
+            }
+            if (!FxByRecord.TryGetValue(placed.RecordHash, out List<LevelFxEntry>? entries))
+            {
+                continue;
+            }
+            bool anyActive = false;
+            for (int e = 0; e < entries.Count; e++)
+            {
+                LevelFxEntry entry = entries[e];
+                if (entry.EffectHash == effectHash &&
+                    ComputeLevelFxVisible(
+                        entry.InitialActive,
+                        entry.ScriptActiveOverride,
+                        hiddenByStaticWorld: false,
+                        frozenHidden: false))
+                {
+                    anyActive = true;
+                    break;
+                }
+            }
+            if (!anyActive)
+            {
+                continue;
+            }
+
+            float distSq = placed.WorldPosition.DistanceSquaredTo(worldOrigin);
+            if (distSq <= bestDistSq)
+            {
+                bestDistSq = distSq;
+                bestRecord = placed.RecordHash;
+            }
+        }
+
+        if (bestRecord == 0u)
+        {
+            return false;
+        }
+        matchedRecordHash = bestRecord;
+        return true;
+    }
+
+    /// <summary>Registers a host-owned level FX placement for headless unit tests without instantiating Godot scene nodes.</summary>
+    public static void RegisterHostOwnedPlacementForTest(
+        uint recordHash,
+        uint effectHash,
+        Vector3 worldPosition,
+        bool initialActive = true)
+    {
+        if (recordHash == 0u || effectHash == 0u)
+        {
+            return;
+        }
+        var entry = new LevelFxEntry
+        {
+            Node = null,
+            EffectHash = effectHash,
+            InitialActive = initialActive,
+        };
+        if (!FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
+        {
+            list = new List<LevelFxEntry>(1);
+            FxByRecord[recordHash] = list;
+        }
+        list.Add(entry);
+        OwnedRecords.Add(recordHash);
+        OwnedRecordEffects.Add((recordHash, effectHash));
+        AddPlacedEffect(recordHash, effectHash, worldPosition);
     }
 
     public static void SetRecordFxActive(uint recordHash, bool active)
@@ -186,6 +304,7 @@ public static class Engine_LevelFx
     public static void ClearLevelFx()
     {
         FxByRecord.Clear();
+        PlacedByEffect.Clear();
         OwnedRecordEffects.Clear();
         OwnedRecords.Clear();
         HiddenByStaticWorld.Clear();
@@ -201,7 +320,7 @@ public static class Engine_LevelFx
         for (int i = 0; i < list.Count; i++)
         {
             LevelFxEntry entry = list[i];
-            if (!GodotObject.IsInstanceValid(entry.Node))
+            if (entry.Node is null || !GodotObject.IsInstanceValid(entry.Node))
             {
                 continue;
             }

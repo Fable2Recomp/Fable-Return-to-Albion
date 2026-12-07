@@ -58,6 +58,9 @@ public static partial class Engine_MdlLodCensus
 		return batch ? kind + " batch" : kind;
 	}
 
+	/// <summary>True when a <see cref="MeshInstance3D"/> actually binds a skin or valid skeleton node (never Godot's default <c>".."</c> NodePath).</summary>
+	public static bool IsSkinnedMesh(bool hasSkin, bool hasValidSkeletonNode) => hasSkin || hasValidSkeletonNode;
+
 	/// <summary>Adds one instance's surfaces to <see cref="_categories"/>, at the levels Godot picks.</summary>
 	private static void TallyCategories(GeometryInstance3D geometry, Mesh mesh, bool batch, string owner,
 		(float Edge, int Triangles)[]?[] levels, int[] full, long copies, float scale, float distance, View view)
@@ -67,7 +70,9 @@ public static partial class Engine_MdlLodCensus
 			return;
 		}
 
-		bool skinned = geometry is MeshInstance3D single && (single.Skin is not null || !single.Skeleton.IsEmpty);
+		bool skinned = geometry is MeshInstance3D single && IsSkinnedMesh(
+			single.Skin is not null,
+			!single.Skeleton.IsEmpty && single.GetNodeOrNull<Skeleton3D>(single.Skeleton) is not null);
 		for (int s = 0; s < full.Length; s++)
 		{
 			Material? material = geometry.MaterialOverride

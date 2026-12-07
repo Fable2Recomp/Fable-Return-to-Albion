@@ -34,7 +34,7 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
         {
             Image image = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
             image.Fill(Colors.Black);
-            _fallbackDepthTexture = ImageTexture.CreateFromImage(image);
+            _fallbackDepthTexture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         }
 
         return _fallbackDepthTexture;

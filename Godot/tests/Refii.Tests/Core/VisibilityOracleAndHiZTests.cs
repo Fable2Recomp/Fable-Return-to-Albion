@@ -1,3 +1,4 @@
+using System;
 using GdUnit4;
 using Godot;
 using Refii.Core;
@@ -482,5 +483,312 @@ public class VisibilityOracleAndHiZTests
         {
             Engine_VisibilityOracle.Clear();
         }
+    }
+
+    private static Plane[] PerspectiveFrustum(float nearZ, float farZ, float halfTanX = 0.7f, float halfTanY = 0.5f)
+    {
+        // Camera at origin looking -Z (Up=+Y, Right=+X). Outward-facing planes.
+        Vector3 leftN = new Vector3(-1f, 0f, halfTanX).Normalized();
+        Vector3 rightN = new Vector3(1f, 0f, halfTanX).Normalized();
+        Vector3 bottomN = new Vector3(0f, -1f, halfTanY).Normalized();
+        Vector3 topN = new Vector3(0f, 1f, halfTanY).Normalized();
+        return new[]
+        {
+            new Plane(new Vector3(0f, 0f, 1f), -nearZ), // Near: z <= -nearZ
+            new Plane(new Vector3(0f, 0f, -1f), farZ),  // Far:  z >= -farZ
+            new Plane(leftN, 0f),
+            new Plane(topN, 0f),
+            new Plane(rightN, 0f),
+            new Plane(bottomN, 0f),
+        };
+    }
+
+    [TestCase]
+    public void ExtrudedShadowHull_SunBehindCameraKeepsElevatedRoofAndRejectsLowBehindWall()
+    {
+        Plane[] frustum = PerspectiveFrustum(0.1f, 120f);
+        Span<Plane> hull = stackalloc Plane[12];
+        // Sun behind camera (+Z, +Y), shining toward -Z, -Y at 45 degrees.
+        Vector3 lightTravel = new Vector3(0f, -0.7071f, -0.7071f);
+        int hullCount = Engine_VisibilityOracle.BuildExtrudedShadowHull(
+            frustum, lightTravel, sunFarDepth: 120f, hull, maxExtrusionMetres: 120f);
+        AssertThat(hullCount).IsGreaterEqual(6);
+
+        // Elevated roof (3m thick, Y=10.5..13.5m) 15m behind camera -> casts shadow into visible frustum -> KEPT!
+        AssertThat(Engine_VisibilityOracle.AabbIntersectsFrustum(
+            hull.Slice(0, hullCount),
+            center: new Vector3(0f, 12f, 15f),
+            halfExtents: new Vector3(4f, 1.5f, 3f),
+            margin: 0.25f)).IsTrue();
+
+        // Low wall (Y=-2..0m) 20m behind camera at 45deg sun -> shadow hits ground behind camera -> CULLED!
+        AssertThat(Engine_VisibilityOracle.AabbIntersectsFrustum(
+            hull.Slice(0, hullCount),
+            center: new Vector3(0f, -1f, 20f),
+            halfExtents: new Vector3(4f, 1f, 1f),
+            margin: 0.25f)).IsFalse();
+    }
+
+    [TestCase]
+    public void ExtrudedShadowHull_SunInFrontOfCameraRejectsBehindCameraBuildingImmediately()
+    {
+        Plane[] frustum = PerspectiveFrustum(0.1f, 120f);
+        Span<Plane> hull = stackalloc Plane[12];
+        // Sun IN FRONT of camera (-Z, +Y), shining toward +Z, -Y (away from visible frustum behind camera).
+        Vector3 lightTravel = new Vector3(0f, -0.7071f, 0.7071f);
+        int hullCount = Engine_VisibilityOracle.BuildExtrudedShadowHull(
+            frustum, lightTravel, sunFarDepth: 120f, hull, maxExtrusionMetres: 120f);
+
+        // Exact same elevated building behind camera must be rejected on Near plane!
+        AssertThat(Engine_VisibilityOracle.AabbIntersectsFrustum(
+            hull.Slice(0, hullCount),
+            center: new Vector3(0f, 12f, 15f),
+            halfExtents: new Vector3(4f, 1.5f, 3f),
+            margin: 0.25f)).IsFalse();
+    }
+
+    [TestCase]
+    public void ExtrudedShadowHull_LowSunAngleDoesNotTruncateAt11Deg()
+    {
+        Plane[] frustum = PerspectiveFrustum(0.1f, 150f);
+        Span<Plane> hull = stackalloc Plane[12];
+        // 6-degree sunset/moonrise angle (sin ~ 0.1045 < old 0.20 clamp).
+        float sin6 = MathF.Sin(Mathf.DegToRad(6f));
+        float cos6 = MathF.Cos(Mathf.DegToRad(6f));
+        Vector3 lightTravel = new Vector3(0f, -sin6, -cos6);
+        int hullCount = Engine_VisibilityOracle.BuildExtrudedShadowHull(
+            frustum, lightTravel, sunFarDepth: 150f, hull, maxExtrusionMetres: 150f);
+
+        // Tall building 45m behind camera (Y=4..14m) casts ~80m+ shadow into visible frustum -> KEPT!
+        AssertThat(Engine_VisibilityOracle.AabbIntersectsFrustum(
+            hull.Slice(0, hullCount),
+            center: new Vector3(0f, 9f, 45f),
+            halfExtents: new Vector3(4f, 5f, 3f),
+            margin: 0.25f)).IsTrue();
+    }
+
+    [TestCase]
+    public void VisibilityOracle_FrustumEntryDoesNotFlickerOccludedOnStaleReadback()
+    {
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+
+            // Place building behind camera (+Z = +20m) so it starts FrustumCulled.
+            int slot = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Prop,
+                new Vector3(0f, 2f, 20f),
+                new Vector3(3f, 3f, 3f),
+                nearGuardMetres: 0.35f,
+                farDistanceMetres: 10_000f);
+
+            var allHiddenBits = new uint[Engine_VisibilityOracle.BitWordCount];
+            for (int f = 0; f < 10; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.FrustumCulled);
+                Engine_VisibilityOracle.PublishGpuReadback(0, allHiddenBits, 1);
+            }
+
+            ulong staleDispatchFrame = Engine_VisibilityOracle.CurrentFrame - 2;
+
+            // Building swings into frustum on frame F (simulated by moving slot into front view).
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+            Engine_VisibilityOracle.UpdateBounds(slot, new Vector3(0f, 2f, -20f), new Vector3(3f, 3f, 3f));
+            AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+
+            // Stale readbacks dispatched BEFORE frustum entry must NOT hide the newly visible building.
+            for (int f = 0; f < 4; f++)
+            {
+                Engine_VisibilityOracle.PublishGpuReadback(
+                    0, allHiddenBits, ReadOnlySpan<uint>.Empty, 1,
+                    staleDispatchFrame, Vector3.Zero, Vector3.Forward, hasDispatchPose: true);
+                AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+            }
+
+            // Only 5 consecutive fresh readbacks dispatched AFTER frustum entry can sleep it.
+            for (int f = 0; f < Engine_VisibilityOracle.SleepAfterFrames - 1; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                Engine_VisibilityOracle.PublishGpuReadback(
+                    0, allHiddenBits, ReadOnlySpan<uint>.Empty, 1,
+                    Engine_VisibilityOracle.CurrentFrame, Vector3.Zero, Vector3.Forward, hasDispatchPose: true);
+                AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+            }
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+            Engine_VisibilityOracle.PublishGpuReadback(
+                0, allHiddenBits, ReadOnlySpan<uint>.Empty, 1,
+                Engine_VisibilityOracle.CurrentFrame, Vector3.Zero, Vector3.Forward, hasDispatchPose: true);
+            AssertThat(Engine_VisibilityOracle.Query(slot)).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void VisibilityOracle_VelocityMotionPaddingAndSelectiveSwingPreWake()
+    {
+        // Stationary camera produces zero padding.
+        (float w0, float ux0, float uy0) = Engine_VisibilityOracle.ComputeMotionHiZPadding(0f, 0f);
+        AssertThat(w0).IsEqual(0f);
+        AssertThat(ux0).IsEqual(0f);
+        AssertThat(uy0).IsEqual(0f);
+
+        // Rapid turn/orbit yields positive bounded padding.
+        (float w1, float ux1, float uy1) = Engine_VisibilityOracle.ComputeMotionHiZPadding(280f, 8f);
+        AssertThat(w1).IsGreater(0f);
+        AssertThat(ux1).IsGreater(0f);
+        AssertThat(uy1).IsGreater(0f);
+
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = FrontViewFrustum();
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum, timeStepSec: 1.0 / 60.0);
+
+            // Exterior large building (radius > 3m) vs interior small prop at z=-30m.
+            int extBuilding = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Prop,
+                new Vector3(0f, 4f, -30f),
+                new Vector3(4f, 4f, 4f),
+                nearGuardMetres: 0.35f,
+                farDistanceMetres: 100f);
+            Engine_VisibilityOracle.SetShadowMetadata(extBuilding, 1000f, isInterior: false);
+
+            int intProp = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Prop,
+                new Vector3(0f, 1f, -30f),
+                new Vector3(0.5f, 0.5f, 0.5f),
+                nearGuardMetres: 0.2f,
+                farDistanceMetres: 100f);
+            Engine_VisibilityOracle.SetShadowMetadata(intProp, 0f, isInterior: true);
+
+            var allHiddenBits = new uint[Engine_VisibilityOracle.BitWordCount];
+            for (int f = 0; f < Engine_VisibilityOracle.SleepAfterFrames; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum, timeStepSec: 1.0 / 60.0);
+                Engine_VisibilityOracle.PublishGpuReadback(
+                    0, allHiddenBits, ReadOnlySpan<uint>.Empty, 1,
+                    Engine_VisibilityOracle.CurrentFrame, Vector3.Zero, Vector3.Forward, hasDispatchPose: true);
+            }
+            AssertThat(Engine_VisibilityOracle.Query(extBuilding)).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+            AssertThat(Engine_VisibilityOracle.Query(intProp)).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+
+            // Sustained 5 deg/frame at 60 FPS (= 300 deg/s >= 220 deg/s swing threshold, < 12 deg/frame bypass):
+            // exterior large building pre-wakes selectively while interior occluded prop stays Occluded!
+            for (int s = 1; s <= 3; s++)
+            {
+                float rad = Mathf.DegToRad(s * 5f);
+                Vector3 fwd = new Vector3(Mathf.Sin(rad), 0f, -Mathf.Cos(rad)).Normalized();
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, fwd, frustum, timeStepSec: 1.0 / 60.0);
+            }
+            AssertThat(Engine_VisibilityOracle.IsHiZBypassed).IsFalse();
+            AssertThat(Engine_VisibilityOracle.IsSwingPreWakeActive).IsTrue();
+            AssertThat(Engine_VisibilityOracle.Query(extBuilding)).IsEqual(Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+            AssertThat(Engine_VisibilityOracle.Query(intProp)).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void VisibilityOracle_SweptShadowHiZReadbackRespectsShadowHullEntryGraceAndSleep()
+    {
+        Engine_VisibilityOracle.Clear();
+        try
+        {
+            Plane[] frustum = PerspectiveFrustum(0.1f, 150f);
+            Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+
+            // Tall occluded building 45m behind a street corner (beyond old 16m cap).
+            int slot = Engine_VisibilityOracle.Register(
+                Engine_VisibilityOracle.VisibilityCategory.Prop,
+                new Vector3(-15f, 8f, -45f),
+                new Vector3(4f, 8f, 4f),
+                nearGuardMetres: 0.35f,
+                farDistanceMetres: 10_000f);
+            Engine_VisibilityOracle.SetShadowMetadata(slot, 1000f, isInterior: false);
+
+            Vector3 sunBehind = new Vector3(0.3f, -0.5f, -0.8f).Normalized();
+            var meshHidden = new uint[Engine_VisibilityOracle.BitWordCount];
+            var shadowVis = new uint[Engine_VisibilityOracle.BitWordCount];
+            shadowVis[slot >> 5] |= 1u << (slot & 31);
+
+            for (int f = 0; f < Engine_VisibilityOracle.SleepAfterFrames; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                Engine_VisibilityOracle.PublishGpuReadback(
+                    0, meshHidden, shadowVis, 1,
+                    Engine_VisibilityOracle.CurrentFrame, Vector3.Zero, Vector3.Forward, hasDispatchPose: true);
+            }
+
+            var tier = Engine_VisibilityOracle.Query(slot);
+            AssertThat(tier).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
+
+            // Swept shadow visible in Hi-Z -> stays shadow-visible even at 45m (no 16m cap)!
+            AssertThat(Engine_VisibilityOracle.EvaluateSunShadowVisibility(
+                slot, sunBehind, sunFarDepth: 150f, reachScale: 1f, itemLongestExtent: 16f,
+                casterIndoors: false, outdoorsInSunlight: true, tier)).IsTrue();
+
+            // 5 fresh frames where swept shadow is ALSO occluded behind walls -> shadow sleeps cleanly!
+            var shadowHidden = new uint[Engine_VisibilityOracle.BitWordCount];
+            for (int f = 0; f < Engine_VisibilityOracle.SleepAfterFrames; f++)
+            {
+                Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, Vector3.Forward, frustum);
+                Engine_VisibilityOracle.PublishGpuReadback(
+                    0, meshHidden, shadowHidden, 1,
+                    Engine_VisibilityOracle.CurrentFrame, Vector3.Zero, Vector3.Forward, hasDispatchPose: true);
+            }
+            AssertThat(Engine_VisibilityOracle.EvaluateSunShadowVisibility(
+                slot, sunBehind, sunFarDepth: 150f, reachScale: 1f, itemLongestExtent: 16f,
+                casterIndoors: false, outdoorsInSunlight: true, tier)).IsFalse();
+        }
+        finally
+        {
+            Engine_VisibilityOracle.Clear();
+        }
+    }
+
+    [TestCase]
+    public void StaticHiZCuller_ResolveStaticCullMode_SeparatesShadowOnlyAndKeepsShadowsCulledDuringRapidTurnBypass()
+    {
+        // All 4 states for exterior props outdoors in sunlight:
+        AssertThat(Engine_StaticHiZCuller.ResolveStaticCullMode(
+            Engine_VisibilityOracle.VisibilityTier.VisibleNear, sunShadowVisible: true,
+            isTerrain: false, isInterior: false, outdoorsInSunlight: true, hiZMeshBypass: false, cullerDisabled: false))
+            .IsEqual(Engine_StaticHiZCuller.StaticCullMode.VisibleWithShadow);
+
+        AssertThat(Engine_StaticHiZCuller.ResolveStaticCullMode(
+            Engine_VisibilityOracle.VisibilityTier.VisibleNear, sunShadowVisible: false,
+            isTerrain: false, isInterior: false, outdoorsInSunlight: true, hiZMeshBypass: false, cullerDisabled: false))
+            .IsEqual(Engine_StaticHiZCuller.StaticCullMode.VisibleNoShadow);
+
+        AssertThat(Engine_StaticHiZCuller.ResolveStaticCullMode(
+            Engine_VisibilityOracle.VisibilityTier.Occluded, sunShadowVisible: true,
+            isTerrain: false, isInterior: false, outdoorsInSunlight: true, hiZMeshBypass: false, cullerDisabled: false))
+            .IsEqual(Engine_StaticHiZCuller.StaticCullMode.ShadowOnly);
+
+        AssertThat(Engine_StaticHiZCuller.ResolveStaticCullMode(
+            Engine_VisibilityOracle.VisibilityTier.Occluded, sunShadowVisible: false,
+            isTerrain: false, isInterior: false, outdoorsInSunlight: true, hiZMeshBypass: false, cullerDisabled: false))
+            .IsEqual(Engine_StaticHiZCuller.StaticCullMode.FullyCulled);
+
+        // Rapid-turn bypass disables mesh hiding ONLY — never re-enables culled behind-camera shadows!
+        AssertThat(Engine_StaticHiZCuller.ResolveStaticCullMode(
+            Engine_VisibilityOracle.VisibilityTier.Occluded, sunShadowVisible: false,
+            isTerrain: false, isInterior: false, outdoorsInSunlight: true, hiZMeshBypass: true, cullerDisabled: false))
+            .IsEqual(Engine_StaticHiZCuller.StaticCullMode.VisibleNoShadow);
+
+        // Visible indoor prop preserves indoor lamp shadows even when sunShadowVisible is false.
+        AssertThat(Engine_StaticHiZCuller.ResolveStaticCullMode(
+            Engine_VisibilityOracle.VisibilityTier.VisibleNear, sunShadowVisible: false,
+            isTerrain: false, isInterior: true, outdoorsInSunlight: true, hiZMeshBypass: false, cullerDisabled: false))
+            .IsEqual(Engine_StaticHiZCuller.StaticCullMode.VisibleWithShadow);
     }
 }

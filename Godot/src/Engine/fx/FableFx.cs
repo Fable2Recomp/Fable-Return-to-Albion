@@ -2291,6 +2291,8 @@ public partial class FableFx : Node3D
 		System.Threading.Interlocked.Increment(ref _meshRegionGeneration);
 		SharedMeshes.Clear();
 		PendingMeshLoads.Clear();
+		PendingAsyncTextures.Clear();
+		AsyncMissingTextures.Clear();
 		while (LoadedMeshes.TryDequeue(out _))
 		{
 		}
@@ -2466,7 +2468,11 @@ public partial class FableFx : Node3D
 			material.SetShaderParameter(FxSrcAlphaName, mode == "add" ? 1.0f : 0.0f);
 		}
 
-		Texture2D? tex = LoadTexture(texture);
+		Texture2D? tex = LoadTexture(texture, out bool pendingAsync);
+		if (pendingAsync)
+		{
+			return null;
+		}
 		if (tex is not null)
 		{
 			material.SetShaderParameter(FxTexName, tex);
@@ -2482,14 +2488,20 @@ public partial class FableFx : Node3D
 		return batch;
 	}
 
-	private static Texture2D? LoadTexture(string name)
+	private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> PendingAsyncTextures =
+		new(StringComparer.OrdinalIgnoreCase);
+	private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> AsyncMissingTextures =
+		new(StringComparer.OrdinalIgnoreCase);
+
+	private static Texture2D? LoadTexture(string name, out bool pendingAsync)
 	{
+		pendingAsync = false;
 		if (SharedTextures.TryGetValue(name, out Texture2D? cached) && IsInstanceValid(cached))
 		{
 			return cached;
 		}
 
-		if (MissingTextures.Contains(name))
+		if (MissingTextures.Contains(name) || AsyncMissingTextures.ContainsKey(name))
 		{
 			return null;
 		}
@@ -2529,6 +2541,53 @@ public partial class FableFx : Node3D
 					prefetched.Dispose();
 				}
 			}
+		}
+
+		// During active gameplay (loading cover down), avoid blocking the main thread on disk I/O + decode;
+		// decode on a worker into PrefetchedImages so the next frame uploads without stalling combat/movement.
+		if (!Refii.Core.Engine_ServerSyncs.LoadCoverActive && !Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			pendingAsync = true;
+			if (PendingAsyncTextures.TryAdd(name, 1))
+			{
+				System.Threading.Tasks.Task.Run(() =>
+				{
+					try
+					{
+						byte[]? asyncBytes = ReadTextureBytes(name, leaf);
+						Image? decoded = asyncBytes is null ? null : Engine_TexImage.TryCreateImage(asyncBytes, out _);
+						if (decoded is not null && !decoded.IsEmpty())
+						{
+							Image ready = Engine_TextureUpload.PrepareAhead(decoded);
+							if (!ReferenceEquals(ready, decoded))
+							{
+								decoded.Dispose();
+								decoded = ready;
+							}
+							if (!PrefetchedImages.Offer(name, decoded))
+							{
+								decoded.Dispose();
+							}
+						}
+						else
+						{
+							decoded?.Dispose();
+							AsyncMissingTextures.TryAdd(name, 1);
+							PrefetchedImages.MarkLoaded(name);
+						}
+					}
+					catch (Exception)
+					{
+						AsyncMissingTextures.TryAdd(name, 1);
+						PrefetchedImages.MarkLoaded(name);
+					}
+					finally
+					{
+						PendingAsyncTextures.TryRemove(name, out _);
+					}
+				});
+			}
+			return null;
 		}
 
 		Texture2D? texture = ReadTextureBytes(name, leaf) is { } bytes ? Engine_TexImage.TryCreateTexture(bytes, out _) : null;

@@ -414,7 +414,9 @@ public sealed class SprintCoherenceFeatureTests
 			.IsLess(5.0);
 		AssertThat(legacy.MinCameraSpeed)
 			.OverrideFailureMessage($"LegacyMinCam={legacy.MinCameraSpeed:F3}")
-			.IsLess(1.0);
+			// Engine_TickTimeline's 3-sample ring buffer and non-negative clamp prevent sub-1 m/s backward stalls,
+			// while the un-gated mid-step race still causes severe camera slowdowns well below 8.5 m/s sprint.
+			.IsLess(5.0);
 	}
 
 	/// <summary>

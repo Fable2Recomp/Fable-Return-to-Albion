@@ -12,7 +12,8 @@ namespace {
 
 constexpr uint32_t kMaxEntityDeltas = 16384u;
 
-std::mutex g_mutex;
+std::mutex g_state_mutex;
+std::mutex g_queue_mutex;
 std::mutex g_staging_mutex;
 
 // Producer step staging (protected by g_staging_mutex).
@@ -22,19 +23,25 @@ std::vector<RefiiAttachmentRecord> g_staging_attachments;
 std::vector<std::pair<uint32_t, uint32_t>> g_staging_keys;
 bool g_step_active = false;
 
-// Active state and delta ring (protected by g_mutex).
+// Producer diff state (protected by g_state_mutex; strict lock order: g_staging_mutex -> g_state_mutex -> g_queue_mutex).
 std::unordered_map<uint32_t, RefiiEntityDelta> g_active_dynamics;
 std::unordered_set<uint32_t> g_seen_scratch;
 std::vector<uint32_t> g_despawn_scratch;
+std::vector<RefiiEntityDelta> g_step_deltas;
+std::vector<RefiiAttachmentRecord> g_cached_attachments;
+std::vector<std::pair<uint32_t, uint32_t>> g_cached_keys;
+
+// Host-drained delta ring & snapshots (protected exclusively by g_queue_mutex).
 RefiiEntityDelta g_ring[kMaxEntityDeltas]{};
 uint32_t g_head = 0u;
 uint32_t g_count = 0u;
 bool g_overflow = false;
 bool g_resync_dirty = false;
+bool g_resync_rebuild_needed = false;
 std::vector<RefiiEntityDelta> g_resync_events;
 size_t g_resync_cursor = 0u;
 
-// Inline attachments and F3 comp-84 collectables snapshot (protected by g_mutex).
+// Inline attachments and F3 comp-84 collectables snapshot (protected by g_queue_mutex).
 std::vector<RefiiAttachmentRecord> g_active_attachments;
 uint32_t g_attachment_generation = 1u;
 std::vector<std::pair<uint32_t, uint32_t>> g_active_keys;
@@ -57,28 +64,85 @@ void PublishHeaderLocked(const RefiiEntityFrameHeader& header) {
   g_header_seq.store(s + 2ull, std::memory_order_release);
 }
 
-void TriggerOverflowLocked() {
-  g_overflow = true;
-  g_head = 0u;
-  g_count = 0u;
-  g_resync_events.clear();
-  g_resync_cursor = 0u;
-  g_resync_dirty = false;
+void BuildResyncSnapshotStateLocked(std::vector<RefiiEntityDelta>& out) {
+  out.clear();
+  out.reserve(g_active_dynamics.size() + 2u);
+
+  RefiiEntityDelta begin{};
+  begin.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_RESYNC_BEGIN);
+  out.push_back(begin);
+
+  for (const auto& [addr, state] : g_active_dynamics) {
+    (void)addr;
+    RefiiEntityDelta spawn = state;
+    spawn.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_SPAWN);
+    spawn.change_mask = 0x7Fu;
+    out.push_back(spawn);
+  }
+
+  RefiiEntityDelta done{};
+  done.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_RESYNC_DONE);
+  out.push_back(done);
 }
 
-void PushDeltaLocked(const RefiiEntityDelta& ev) {
+bool CommitToQueueStateLocked(const RefiiEntityDelta* deltas, size_t count,
+                              const std::vector<RefiiAttachmentRecord>* new_attachments,
+                              const std::vector<std::pair<uint32_t, uint32_t>>* new_keys) {
+  std::unique_lock<std::mutex> qlock(g_queue_mutex);
+
+  if (new_attachments != nullptr) {
+    g_active_attachments = *new_attachments;
+    ++g_attachment_generation;
+    if (g_attachment_generation == 0u || g_attachment_generation == REFII_STATED_UNCHANGED_SENTINEL) {
+      g_attachment_generation = 1u;
+    }
+  }
+  if (new_keys != nullptr) {
+    g_active_keys = *new_keys;
+  }
+
   if (g_overflow) {
-    if (!g_resync_events.empty()) {
+    if (count > 0u && !g_resync_events.empty()) {
       g_resync_dirty = true;
     }
-    return;
+    if (g_resync_events.empty() || g_resync_rebuild_needed) {
+      qlock.unlock();
+      std::vector<RefiiEntityDelta> snap;
+      BuildResyncSnapshotStateLocked(snap);
+      qlock.lock();
+      if (g_overflow && (g_resync_events.empty() || g_resync_rebuild_needed)) {
+        g_resync_events = std::move(snap);
+        g_resync_cursor = 0u;
+        g_resync_dirty = false;
+        g_resync_rebuild_needed = false;
+      }
+    }
+    return g_overflow;
   }
-  if (g_count == kMaxEntityDeltas) {
-    TriggerOverflowLocked();
-    return;
+
+  if (count > 0u) {
+    if (static_cast<size_t>(g_count) + count > kMaxEntityDeltas) {
+      qlock.unlock();
+      std::vector<RefiiEntityDelta> snap;
+      BuildResyncSnapshotStateLocked(snap);
+      qlock.lock();
+      g_overflow = true;
+      g_head = 0u;
+      g_count = 0u;
+      g_resync_events = std::move(snap);
+      g_resync_cursor = 0u;
+      g_resync_dirty = false;
+      g_resync_rebuild_needed = false;
+      return true;
+    }
+
+    for (size_t i = 0u; i < count; ++i) {
+      g_ring[(g_head + g_count) % kMaxEntityDeltas] = deltas[i];
+      ++g_count;
+    }
   }
-  g_ring[(g_head + g_count) % kMaxEntityDeltas] = ev;
-  ++g_count;
+
+  return g_overflow;
 }
 
 uint8_t ComputeChangeMask(const RefiiEntityDelta& prev, const RefiiEntityDelta& cur) {
@@ -130,26 +194,6 @@ uint8_t ComputeChangeMask(const RefiiEntityDelta& prev, const RefiiEntityDelta& 
   return mask;
 }
 
-void BuildResyncSnapshotLocked() {
-  g_resync_events.clear();
-  g_resync_cursor = 0u;
-
-  RefiiEntityDelta begin{};
-  begin.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_RESYNC_BEGIN);
-  g_resync_events.push_back(begin);
-
-  for (const auto& [addr, state] : g_active_dynamics) {
-    RefiiEntityDelta spawn = state;
-    spawn.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_SPAWN);
-    spawn.change_mask = 0x7Fu;
-    g_resync_events.push_back(spawn);
-  }
-
-  RefiiEntityDelta done{};
-  done.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_RESYNC_DONE);
-  g_resync_events.push_back(done);
-}
-
 bool AttachmentsDiffer(const std::vector<RefiiAttachmentRecord>& a,
                        const std::vector<RefiiAttachmentRecord>& b) {
   if (a.size() != b.size()) {
@@ -166,17 +210,22 @@ bool AttachmentsDiffer(const std::vector<RefiiAttachmentRecord>& a,
 extern "C" {
 
 void refii_bridge_entities_clear(void) {
-  std::scoped_lock lock(g_staging_mutex, g_mutex);
+  std::scoped_lock lock(g_staging_mutex, g_state_mutex, g_queue_mutex);
   g_staging_dynamics.clear();
   g_staging_attachments.clear();
   g_staging_keys.clear();
   g_step_active = false;
 
   g_active_dynamics.clear();
+  g_step_deltas.clear();
+  g_cached_attachments.clear();
+  g_cached_keys.clear();
+
   g_head = 0u;
   g_count = 0u;
   g_overflow = false;
   g_resync_dirty = false;
+  g_resync_rebuild_needed = false;
   g_resync_events.clear();
   g_resync_cursor = 0u;
 
@@ -196,7 +245,7 @@ void refii_bridge_entities_notify_destroyed(uint32_t entity_addr) {
   if (entity_addr == 0u) {
     return;
   }
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::mutex> lock(g_state_mutex);
   auto it = g_active_dynamics.find(entity_addr);
   if (it == g_active_dynamics.end()) {
     return;
@@ -208,7 +257,7 @@ void refii_bridge_entities_notify_destroyed(uint32_t entity_addr) {
   despawn.unique_id = it->second.unique_id;
   despawn.record_hash = it->second.record_hash;
   g_active_dynamics.erase(it);
-  PushDeltaLocked(despawn);
+  CommitToQueueStateLocked(&despawn, 1u, nullptr, nullptr);
 }
 
 void refii_bridge_entities_begin_step(uint64_t sim_tick, uint32_t guest_frame, uint32_t hero_p1_addr,
@@ -258,11 +307,12 @@ void refii_bridge_entities_submit_collected_key(uint32_t entity_addr, uint32_t m
 }
 
 void refii_bridge_entities_end_step(void) {
-  std::scoped_lock lock(g_staging_mutex, g_mutex);
+  std::scoped_lock lock(g_staging_mutex, g_state_mutex);
   if (!g_step_active) {
     return;
   }
   g_step_active = false;
+  g_step_deltas.clear();
   g_seen_scratch.clear();
   if (g_staging_dynamics.size() > g_seen_scratch.bucket_count()) {
     g_seen_scratch.reserve(g_staging_dynamics.size());
@@ -280,7 +330,7 @@ void refii_bridge_entities_end_step(void) {
       spawn.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_SPAWN);
       spawn.change_mask = 0x7Fu;
       g_active_dynamics.emplace(addr, spawn);
-      PushDeltaLocked(spawn);
+      g_step_deltas.push_back(spawn);
     } else {
       const uint8_t mask = ComputeChangeMask(it->second, raw);
       if (mask != 0u) {
@@ -288,7 +338,7 @@ void refii_bridge_entities_end_step(void) {
         update.kind = static_cast<uint8_t>(REFII_ENTITY_DELTA_UPDATE);
         update.change_mask = mask;
         it->second = update;
-        PushDeltaLocked(update);
+        g_step_deltas.push_back(update);
       }
     }
   }
@@ -308,26 +358,30 @@ void refii_bridge_entities_end_step(void) {
       despawn.unique_id = it->second.unique_id;
       despawn.record_hash = it->second.record_hash;
       g_active_dynamics.erase(it);
-      PushDeltaLocked(despawn);
+      g_step_deltas.push_back(despawn);
     }
   }
 
-  if (AttachmentsDiffer(g_active_attachments, g_staging_attachments)) {
-    g_active_attachments = g_staging_attachments;
-    ++g_attachment_generation;
-    if (g_attachment_generation == 0u || g_attachment_generation == REFII_STATED_UNCHANGED_SENTINEL) {
-      g_attachment_generation = 1u;
-    }
+  const bool att_changed = AttachmentsDiffer(g_cached_attachments, g_staging_attachments);
+  if (att_changed) {
+    g_cached_attachments = g_staging_attachments;
+  }
+  const bool keys_changed = (g_cached_keys != g_staging_keys);
+  if (keys_changed) {
+    g_cached_keys = g_staging_keys;
   }
 
-  if (g_active_keys != g_staging_keys) {
-    g_active_keys = g_staging_keys;
-  }
+  const bool overflowed = CommitToQueueStateLocked(
+      g_step_deltas.data(),
+      g_step_deltas.size(),
+      att_changed ? &g_cached_attachments : nullptr,
+      keys_changed ? &g_cached_keys : nullptr);
+  g_step_deltas.clear();
 
   const size_t active_count = g_active_dynamics.size();
   g_staging_header.active_dynamic_count =
       static_cast<uint16_t>(active_count > 0xFFFFu ? 0xFFFFu : active_count);
-  if (g_overflow) {
+  if (overflowed) {
     g_staging_header.flags |= REFII_ENTITY_FRAME_RESYNC;
   }
   PublishHeaderLocked(g_staging_header);
@@ -342,10 +396,16 @@ uint32_t refii_bridge_entities_drain(RefiiEntityFrameHeader* out_header, RefiiEn
     return 0u;
   }
 
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::unique_lock<std::mutex> lock(g_queue_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return 0u;
+  }
   if (g_overflow) {
     if (g_resync_events.empty()) {
-      BuildResyncSnapshotLocked();
+      if (out_header != nullptr) {
+        out_header->flags |= REFII_ENTITY_FRAME_RESYNC;
+      }
+      return 0u;
     }
     uint32_t written = 0u;
     while (g_resync_cursor < g_resync_events.size() && written < max_deltas) {
@@ -356,8 +416,10 @@ uint32_t refii_bridge_entities_drain(RefiiEntityFrameHeader* out_header, RefiiEn
       g_resync_cursor = 0u;
       if (g_resync_dirty) {
         g_resync_dirty = false;
+        g_resync_rebuild_needed = true;
       } else {
         g_overflow = false;
+        g_resync_rebuild_needed = false;
       }
     }
     if (out_header != nullptr && g_overflow) {
@@ -397,7 +459,7 @@ void refii_bridge_entities_read_header(RefiiEntityFrameHeader* out_header) {
 uint32_t refii_bridge_entities_get_attachments(uint32_t known_generation, uint32_t* out_generation,
                                                RefiiAttachmentRecord* out_records,
                                                uint32_t max_records) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
   if (out_generation != nullptr) {
     *out_generation = g_attachment_generation;
   }
@@ -419,7 +481,7 @@ uint32_t refii_bridge_entities_get_collected_keys(uint32_t* out_pairs, uint32_t 
   if (out_pairs == nullptr || capacity < 2u) {
     return 0u;
   }
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
   uint32_t pairs = 0u;
   for (const auto& [addr, mask] : g_active_keys) {
     if ((pairs * 2u) + 2u > capacity) {

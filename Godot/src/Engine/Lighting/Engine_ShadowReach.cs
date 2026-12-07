@@ -310,6 +310,36 @@ public partial class Engine_ShadowReach : Node
 	private int _suppressedThisPass;
 	private readonly Vector3[] _eyes = new Vector3[2];
 
+	private static Engine_ShadowReach? _activeInstance;
+
+	/// <summary>
+	/// Yields static shadow ownership of <paramref name="instance"/> to <see cref="Refii.Level.Engine_StaticHiZCuller"/>
+	/// and immediately restores its granted shadow state if previously suppressed by <see cref="Engine_ShadowReach"/>.
+	/// </summary>
+	public static void YieldToStaticHiZ(GeometryInstance3D? instance)
+	{
+		if (instance is null || !GodotObject.IsInstanceValid(instance))
+		{
+			return;
+		}
+
+		if (_activeInstance is { } inst &&
+			inst._known.TryGetValue(instance.GetInstanceId(), out Entry? entry) &&
+			entry.Applied == GeometryInstance3D.ShadowCastingSetting.Off)
+		{
+			var (castShadow, visible) = ResolveReachApplication(entry.Granted, withinReach: true);
+			if (instance.CastShadow != castShadow)
+			{
+				instance.CastShadow = castShadow;
+			}
+			if (visible.HasValue && instance.Visible != visible.Value)
+			{
+				instance.Visible = visible.Value;
+			}
+			entry.Applied = entry.Granted;
+		}
+	}
+
 	private void OnRegionChildEntered(Node child)
 	{
 		_instances.Clear();
@@ -329,6 +359,10 @@ public partial class Engine_ShadowReach : Node
 
 	public override void _ExitTree()
 	{
+		if (ReferenceEquals(_activeInstance, this))
+		{
+			_activeInstance = null;
+		}
 		if (_watchedRegion is not null && GodotObject.IsInstanceValid(_watchedRegion))
 		{
 			_watchedRegion.ChildEnteredTree -= OnRegionChildEntered;
@@ -343,6 +377,7 @@ public partial class Engine_ShadowReach : Node
 	/// </summary>
 	public override void _Process(double delta)
 	{
+		_activeInstance = this;
 		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
 		{
 			return;
@@ -396,7 +431,7 @@ public partial class Engine_ShadowReach : Node
 		}
 
 		float reachScale = ReadShadowReachScale();
-		float sunFarDepth = Engine_LevelLighting.SunFarDepth;
+		float sunFarDepth = Engine_LevelLighting.ActiveSunShadowDistance;
 		Vector3 lightTravel = Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
 		bool outdoorsInSunlight = sunFarDepth > 0f && !Engine_LightingFrame.CurrentInterior;
 		int slice = System.Math.Max(1, (int)System.Math.Ceiling(_entries.Count * delta / PassSeconds));
@@ -427,6 +462,11 @@ public partial class Engine_ShadowReach : Node
 			}
 
 			++_cursor;
+			if (Refii.Level.Engine_StaticHiZCuller.Enabled &&
+				Refii.Level.Engine_StaticHiZCuller.IsTracked(entry.Id))
+			{
+				continue;
+			}
 			if (!entry.Measured)
 			{
 				if (!TryMeasure(entry.Node, out entry.Bounds, out entry.ItemExtent))

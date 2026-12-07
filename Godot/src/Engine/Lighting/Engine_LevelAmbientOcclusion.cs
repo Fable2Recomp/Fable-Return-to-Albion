@@ -1140,7 +1140,7 @@ public static class Engine_LevelAmbientOcclusion
 		var white = new byte[4 * 4 * BytesPerGroundAoTexel];
 		Array.Fill(white, (byte)255);
 		Image img = Image.CreateFromData(4, 4, false, Image.Format.Rgba8, white);
-		_fallbackTerrainTexture = ImageTexture.CreateFromImage(img);
+		_fallbackTerrainTexture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(img);
 		GC.KeepAlive(img);
 		return _fallbackTerrainTexture;
 	}

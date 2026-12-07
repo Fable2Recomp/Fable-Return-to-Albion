@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1244,6 +1245,74 @@ void TestLockFreeFastPaths() {
           "partner camera alphas returns REFII_STATED_UNCHANGED_SENTINEL when unchanged");
 }
 
+void TestNonBlockingDrainDuringGuestStep() {
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+
+  const uint32_t owned[1] = {0x71000001u};
+  refii_bridge_static_world_set_owned_records(owned, 1u);
+
+  std::atomic<bool> in_step{false};
+  std::atomic<bool> drain_verified{false};
+  std::thread producer([&] {
+    refii_bridge_static_world_begin_step();
+    refii_bridge_entities_begin_step(50ull, 50u, 0x30001000u, 0u, 1u, 0u, 0u, 0u, 0u);
+    uint32_t fone = 0u;
+    const float one = 1.0f;
+    std::memcpy(&fone, &one, sizeof(fone));
+    const uint32_t pos[3] = {fone, 0u, 0u};
+    const uint32_t ori[4] = {0u, 0u, 0u, fone};
+    refii_bridge_static_world_try_consume_stationary(
+        0x71000001u, 0x71000001ull, 0x20001000u, pos, ori, 0,
+        0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 3u, 4u);
+
+    RefiiEntityDelta ed{};
+    ed.entity_addr = 0x30001000u;
+    ed.model_hash = 0x12345678u;
+    ed.alpha = 1.0f;
+    ed.camera_alpha = 1.0f;
+    ed.scale = 1.0f;
+    ed.ori[3] = 1.0f;
+    for (float& c : ed.tint) c = 1.0f;
+    refii_bridge_entities_submit_dynamic(&ed);
+
+    in_step.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+    refii_bridge_entities_end_step();
+    refii_bridge_static_world_end_step();
+  });
+
+  while (!in_step.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  const auto t0 = std::chrono::steady_clock::now();
+  RefiiStaticWorldEvent sw_evs[8]{};
+  const uint32_t during_sw = refii_bridge_static_world_drain(sw_evs, 8u);
+  RefiiEntityDelta ent_evs[8]{};
+  RefiiEntityFrameHeader hdr{};
+  const uint32_t during_ent = refii_bridge_entities_drain(&hdr, ent_evs, 8u);
+  const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  drain_verified.store(during_sw == 0u && during_ent == 0u && elapsed_ms < 15, std::memory_order_release);
+  Require(drain_verified.load(std::memory_order_acquire),
+          "static_world and entities drains never block on an active guest step");
+
+  producer.join();
+
+  const uint32_t after_sw = refii_bridge_static_world_drain(sw_evs, 8u);
+  const uint32_t after_ent = refii_bridge_entities_drain(&hdr, ent_evs, 8u);
+  Require(after_sw == 1u && sw_evs[0].kind == REFII_STATIC_WORLD_ZONE_RESOLVED && sw_evs[0].param0 == 3u,
+          "staged static_world events commit on end_step");
+  Require(after_ent == 1u && ent_evs[0].kind == REFII_ENTITY_DELTA_SPAWN &&
+              ent_evs[0].entity_addr == 0x30001000u && hdr.guest_frame == 50u,
+          "staged entity deltas commit on end_step");
+
+  refii_bridge_entities_clear();
+  refii_bridge_static_world_clear();
+}
+
 }  // namespace
 
 int main() {
@@ -1270,5 +1339,6 @@ int main() {
   TestStatedEntitiesConcurrentClearAndStep();
   TestFxSplitPosOrientInitialTransform();
   TestLockFreeFastPaths();
+  TestNonBlockingDrainDuringGuestStep();
   return 0;
 }

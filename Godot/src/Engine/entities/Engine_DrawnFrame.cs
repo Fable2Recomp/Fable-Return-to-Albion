@@ -162,9 +162,24 @@ public static class Engine_DrawnFrame
 		Playhead.Swap(NowUsec, intervals);
 	}
 
-	/// <summary>The transform to draw for a stated pair, at this frame's alpha.</summary>
-	public static Transform3D Blend(Transform3D previous, Transform3D stated, float alpha) =>
-		new(previous.Basis.Slerp(stated.Basis, alpha), previous.Origin.Lerp(stated.Origin, alpha));
+	/// <summary>The transform to draw for a stated pair, at this frame's alpha (clamped non-negative when no older sample exists).</summary>
+	public static Transform3D Blend(Transform3D previous, Transform3D stated, float alpha)
+	{
+		float clamped = System.Math.Clamp(alpha, 0.0f, (float)Refii.Core.Engine_PairPlayhead.Ceiling);
+		return new(previous.Basis.Slerp(stated.Basis, clamped), previous.Origin.Lerp(stated.Origin, clamped));
+	}
+
+	/// <summary>The transform to draw for a 3-sample ring, using <paramref name="older"/> -> <paramref name="previous"/> when <paramref name="alpha"/> is negative.</summary>
+	public static Transform3D Blend(Transform3D older, Transform3D previous, Transform3D stated, bool hasOlder, float alpha)
+	{
+		if (alpha < 0.0f && hasOlder)
+		{
+			float back = System.Math.Clamp(1.0f + alpha, 0.0f, 1.0f);
+			return new(older.Basis.Slerp(previous.Basis, back), older.Origin.Lerp(previous.Origin, back));
+		}
+
+		return Blend(previous, stated, alpha);
+	}
 
 	/// <summary>The transform to draw for a stated pair, at this frame's alpha.</summary>
 	public static Transform3D Blend(Transform3D previous, Transform3D stated) =>

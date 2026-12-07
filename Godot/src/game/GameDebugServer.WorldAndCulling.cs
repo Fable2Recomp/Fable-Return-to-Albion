@@ -1285,6 +1285,7 @@ public partial class GameDebugServer
 						["enabled"] = Refii.Core.Engine_VisibilityOracle.Enabled,
 						["active"] = oracle.HiZActive,
 						["bypassFrames"] = oracle.BypassFrames,
+						["swingPreWakeActive"] = Refii.Core.Engine_VisibilityOracle.IsSwingPreWakeActive,
 						["debugDisabled"] = Refii.Core.Engine_VisibilityOracle.DebugDisableHiZ,
 						["registered"] = oracle.Registered,
 						["highWater"] = oracle.HighWaterSlot,
@@ -1299,6 +1300,7 @@ public partial class GameDebugServer
 						["trackedBatches"] = staticHiZ.TrackedBatches,
 						["trackedTerrain"] = staticHiZ.TrackedTerrain,
 						["hiddenCount"] = staticHiZ.HiddenCount,
+						["shadowOnlyCount"] = Refii.Level.Engine_StaticHiZCuller.ShadowOnlyCount,
 					},
 					["indirectFoliage"] = new Dictionary<string, object?>
 					{
@@ -1327,6 +1329,7 @@ public partial class GameDebugServer
 					{
 						["oracleShadowCulled"] = GameEntities.OracleShadowCulledCount,
 						["staticShadowSuppressed"] = Refii.Level.Engine_StaticHiZCuller.ShadowSuppressedCount,
+						["activeSunShadowDistance"] = Refii.Lighting.Engine_LevelLighting.ActiveSunShadowDistance,
 						["casterReachSuppressed"] = Refii.Lighting.Engine_ShadowReach.Suppressed,
 						["casterReachConsidered"] = Refii.Lighting.Engine_ShadowReach.Considered,
 					},

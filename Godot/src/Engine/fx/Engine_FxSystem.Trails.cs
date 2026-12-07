@@ -30,6 +30,11 @@ public sealed partial class Engine_FxSystem
 
     private readonly float[] _ringKeys = new float[MaxDoubleTrailRingPoints];
 
+    private readonly float[] _trailRot0Scratch = new float[9];
+    private readonly float[] _trailPlaceRotScratch = new float[9];
+    private readonly float[] _trailRskScratch = new float[3];
+    private readonly float[] _trailPlacePosScratch = new float[3];
+
     /// <summary>True when a direct guest <c>Mode == 3</c> double-trail ring snapshot is active.</summary>
     public bool HasDoubleTrailRing => _ringCount >= 2;
 
@@ -686,8 +691,7 @@ public sealed partial class Engine_FxSystem
                 for (int k = 0; k < 9; k++) lt.PlaceRot[k] = simRot[k];
                 if (inst.Frame == 0)
                 {
-                    var rot0 = new float[9];
-                    UpdateChain(lt.Chain, inst, lt.PlacePos, lt.PlaceRot, lt.Scale, lt.WorldPos, rot0);
+                    UpdateChain(lt.Chain, inst, lt.PlacePos, lt.PlaceRot, lt.Scale, lt.WorldPos, _trailRot0Scratch);
                 }
             }
         }
@@ -735,7 +739,7 @@ public sealed partial class Engine_FxSystem
             var inst = new InstanceState { Place = p };
             float sc = p.Scale > 0.0001f ? p.Scale : 1f;
             float cy = MathF.Cos(p.Yaw), sy = MathF.Sin(p.Yaw);
-            var placeRot = new float[9];
+            float[] placeRot = _trailPlaceRotScratch;
             if (p.HasRot) Array.Copy(p.Rot, placeRot, 9);
             else
             {
@@ -744,9 +748,12 @@ public sealed partial class Engine_FxSystem
                 placeRot[6] = 0; placeRot[7] = 0; placeRot[8] = 1;
             }
 
-            var rsk = new float[3];
+            float[] rsk = _trailRskScratch;
             MatVec(placeRot, p.Socket, rsk);
-            var placePos = new[] { p.Pos[0] + (sc * rsk[0]), p.Pos[1] + (sc * rsk[1]), p.Pos[2] + (sc * rsk[2]) };
+            float[] placePos = _trailPlacePosScratch;
+            placePos[0] = p.Pos[0] + (sc * rsk[0]);
+            placePos[1] = p.Pos[1] + (sc * rsk[1]);
+            placePos[2] = p.Pos[2] + (sc * rsk[2]);
             Array.Copy(placePos, inst.PlacePos, 3);
             inst.Lit[0] = inst.Lit[1] = inst.Lit[2] = 1f;
             Array.Copy(placeRot, inst.PlaceRot, 9);
@@ -811,8 +818,7 @@ public sealed partial class Engine_FxSystem
                     Array.Copy(placeRot, lt.PlaceRot, 9);
                     foreach (ChainNode c in chain) lt.Chain.Add(c.Clone());
                     lt.Chain.Add(node.Clone());
-                    var rot0 = new float[9];
-                    UpdateChain(lt.Chain, inst, lt.PlacePos, lt.PlaceRot, sc, lt.WorldPos, rot0);
+                    UpdateChain(lt.Chain, inst, lt.PlacePos, lt.PlaceRot, sc, lt.WorldPos, _trailRot0Scratch);
                     foreach (ChainNode c in lt.Chain) { c.Angle = 0f; c.T = -1f; }
                     inst.Lights.Add(lt);
                     chain.Add(node);
@@ -1438,12 +1444,15 @@ public sealed partial class Engine_FxSystem
         }
 
         rt.BeamSegLen = ComputeBeamSegLen(rt.BeamBase);
-        foreach (float[] b in rt.BeamBase) rt.BeamPts.Add(new[] { b[0], b[1], b[2] });
+        for (int i = 0; i < rt.BeamBase.Count; i++)
+        {
+            float[] b = rt.BeamBase[i];
+            rt.BeamPts.Add(new[] { b[0], b[1], b[2] });
+        }
         for (int i = 1; i < nseg; i++)
         {
-            var off = new float[3];
-            BeamRandomOffset(rt, off);
-            for (int c = 0; c < 3; c++) rt.BeamPts[i][c] += off[c];
+            BeamRandomOffset(rt, _beamOff);
+            for (int c = 0; c < 3; c++) rt.BeamPts[i][c] += _beamOff[c];
         }
 
         if (d.AnimationMode == 2)

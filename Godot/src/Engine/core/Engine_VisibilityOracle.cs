@@ -22,6 +22,8 @@ public static partial class Engine_VisibilityOracle
     public const int MaxAuditSlots = 1024;
 
     public const int BitWordCount = MaxSlots / 32; // 256 uints = 1024 bytes
+    public const int ShadowBitWordOffset = BitWordCount; // 256
+    public const int TotalReadbackWordCount = BitWordCount * 2; // 512 uints = 2048 bytes
     public const int AuditBitWordCount = MaxAuditSlots / 32; // 32 uints = 128 bytes
     public const int SleepAfterFrames = 5;
 
@@ -30,6 +32,18 @@ public static partial class Engine_VisibilityOracle
     public const float TeleportMetres = 3.0f;
 
     public const int RapidTurnBypassFrames = 3;
+
+    public const float SwingPreWakeDegPerSec = 220.0f;
+
+    public const float SwingPreWakeLagDegrees = 10.0f;
+
+    public const float SwingPreWakeLagMetres = 1.25f;
+
+    public const float ExtremeLagTurnDegrees = 28.0f;
+
+    public const float SwingLargeRadiusMetres = 3.0f;
+
+    public const float SwingNearDistMetres = 20.0f;
 
     public const float DefaultNearGuardMetres = 1.5f;
 
@@ -107,6 +121,18 @@ public static partial class Engine_VisibilityOracle
         public Vector3 Eye;
         public Vector3 Forward;
         public Plane[] Planes;
+        public Plane[] ShadowHullPlanes;
+        public int ShadowHullPlaneCount;
+        public ulong ShadowHullCamGen;
+        public Vector3 ShadowHullLightTravel;
+        public float ShadowHullSunFarDepth;
+        public float FrustumMinY;
+        public float AngularSpeedDegPerSec;
+        public float LinearSpeedMetresPerSec;
+        public ulong LastReadbackDispatchFrame;
+        public Vector3 LastReadbackEye;
+        public Vector3 LastReadbackForward;
+        public bool HasReadbackPose;
         public bool HasPrevious;
         public bool HasFrozenSnapshot;
         public Transform3D CamTransform;
@@ -122,9 +148,15 @@ public static partial class Engine_VisibilityOracle
         public float BoundingRadius;
         public float NearGuardMetres;
         public float FarDistanceSq;
+        public float BaseShadowReach;
+        public bool IsInterior;
         public byte OccludedFrames;
+        public byte ShadowOccludedFrames;
         public bool WasCulled;
         public bool WasOutsideFrustum;
+        public bool WasOutsideShadowHull;
+        public ulong FrustumEnterFrame;
+        public ulong ShadowHullEnterFrame;
         public VisibilityTier LastTier;
         public double LastShadowPoseSec;
     }
@@ -159,8 +191,8 @@ public static partial class Engine_VisibilityOracle
 
     private static readonly ViewState[] Views =
     {
-        new() { Planes = new Plane[6] },
-        new() { Planes = new Plane[6] },
+        new() { Planes = new Plane[6], ShadowHullPlanes = new Plane[12] },
+        new() { Planes = new Plane[6], ShadowHullPlanes = new Plane[12] },
     };
 
     private static readonly uint[][] GpuReadbackBits =
@@ -169,11 +201,21 @@ public static partial class Engine_VisibilityOracle
         new uint[BitWordCount],
     };
 
+    private static readonly uint[][] GpuShadowReadbackBits =
+    {
+        new uint[BitWordCount],
+        new uint[BitWordCount],
+    };
+
     private static readonly bool[] HasReadbackForView = new bool[2];
+
+    private static readonly bool[] HasShadowReadbackForView = new bool[2];
 
     private static readonly bool[] HasPendingEvalForView = new bool[2];
 
     private static ulong _frameCounter;
+
+    private static double _lastDeltaSec = 1.0 / 60.0;
 
     private static ulong _lastBeginProcessFrame = ulong.MaxValue;
 
@@ -238,6 +280,107 @@ public static partial class Engine_VisibilityOracle
 
     public static ulong CameraViewGeneration => _cameraViewGeneration;
 
+    public static ulong CurrentFrame => _frameCounter;
+
+    /// <summary>True when either active camera view is rotating/translating fast enough to pre-wake large exterior occludees.</summary>
+    public static bool IsSwingPreWakeActive
+    {
+        get
+        {
+            lock (Sync)
+            {
+                return IsSwingPreWakeActiveLocked();
+            }
+        }
+    }
+
+    /// <summary>Computes velocity-adaptive Hi-Z padding (zero when camera is stationary). Pure.</summary>
+    public static (float WorldPadMetres, float UvPadX, float UvPadY) ComputeMotionHiZPadding(
+        float angularSpeedDegPerSec,
+        float linearSpeedMetresPerSec)
+    {
+        if (angularSpeedDegPerSec < 15.0f && linearSpeedMetresPerSec < 0.8f)
+        {
+            return (0f, 0f, 0f);
+        }
+
+        float worldPad = Math.Clamp(linearSpeedMetresPerSec * 0.055f, 0f, 1.25f);
+        float uvPadX = Math.Clamp((angularSpeedDegPerSec / 360.0f) * 0.14f + (linearSpeedMetresPerSec / 12.0f) * 0.04f, 0f, 0.075f);
+        float uvPadY = Math.Clamp((angularSpeedDegPerSec / 360.0f) * 0.10f + (linearSpeedMetresPerSec / 12.0f) * 0.03f, 0f, 0.055f);
+        return (worldPad, uvPadX, uvPadY);
+    }
+
+    public static (float WorldPadMetres, float UvPadX, float UvPadY) GetCurrentMotionHiZPadding(int viewIndex)
+    {
+        if (viewIndex is < 0 or >= 2)
+        {
+            return (0f, 0f, 0f);
+        }
+
+        lock (Sync)
+        {
+            ref readonly ViewState v = ref Views[viewIndex];
+            if (!v.Active)
+            {
+                return (0f, 0f, 0f);
+            }
+
+            return ComputeMotionHiZPadding(v.AngularSpeedDegPerSec, v.LinearSpeedMetresPerSec);
+        }
+    }
+
+    public static bool TryGetViewPose(int viewIndex, out Vector3 eye, out Vector3 forward, out float frustumMinY)
+    {
+        if (viewIndex is >= 0 and < 2)
+        {
+            lock (Sync)
+            {
+                ref readonly ViewState v = ref Views[viewIndex];
+                if (v.Active)
+                {
+                    eye = v.Eye;
+                    forward = v.Forward;
+                    frustumMinY = v.FrustumMinY;
+                    return true;
+                }
+            }
+        }
+
+        eye = Vector3.Zero;
+        forward = Vector3.Forward;
+        frustumMinY = -200f;
+        return false;
+    }
+
+    private static bool IsSwingPreWakeActiveLocked()
+    {
+        for (int v = 0; v < Views.Length; v++)
+        {
+            ref readonly ViewState view = ref Views[v];
+            if (!view.Active)
+            {
+                continue;
+            }
+
+            if (view.AngularSpeedDegPerSec >= SwingPreWakeDegPerSec)
+            {
+                return true;
+            }
+
+            if (view.HasReadbackPose)
+            {
+                float lagDeg = Mathf.RadToDeg(view.Forward.AngleTo(view.LastReadbackForward));
+                if (lagDeg >= SwingPreWakeLagDegrees ||
+                    view.Eye.DistanceSquaredTo(view.LastReadbackEye) >= SwingPreWakeLagMetres * SwingPreWakeLagMetres)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static int InitFreeStack()
     {
         for (int i = 0; i < MaxSlots; i++)
@@ -284,6 +427,7 @@ public static partial class Engine_VisibilityOracle
         {
             if (!_freezeCamera)
             {
+                _lastDeltaSec = Math.Clamp(deltaSec > 0.0 ? deltaSec : (1.0 / 60.0), 1.0 / 240.0, 0.1);
                 _frameCounter++;
                 _currentTimeSec += Math.Max(0.0, deltaSec);
                 if (_hiZBypassFrames > 0)
@@ -304,6 +448,7 @@ public static partial class Engine_VisibilityOracle
         if (procFrame != _lastBeginProcessFrame)
         {
             _lastBeginProcessFrame = procFrame;
+            _lastDeltaSec = Math.Clamp(deltaSec > 0.0 ? deltaSec : (1.0 / 60.0), 1.0 / 240.0, 0.1);
             _frameCounter++;
             _currentTimeSec += Math.Max(0.0, deltaSec);
             if (_hiZBypassFrames > 0)
@@ -359,10 +504,27 @@ public static partial class Engine_VisibilityOracle
         {
             float distSq = view.Eye.DistanceSquaredTo(eye);
             float turnDeg = Mathf.RadToDeg(view.Forward.AngleTo(forward));
-            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees)
+            float dt = (float)_lastDeltaSec;
+            float instAng = turnDeg / dt;
+            float instLin = MathF.Sqrt(distSq) / dt;
+            view.AngularSpeedDegPerSec = instAng > view.AngularSpeedDegPerSec
+                ? Mathf.Lerp(view.AngularSpeedDegPerSec, instAng, 0.55f)
+                : view.AngularSpeedDegPerSec * 0.70f;
+            view.LinearSpeedMetresPerSec = instLin > view.LinearSpeedMetresPerSec
+                ? Mathf.Lerp(view.LinearSpeedMetresPerSec, instLin, 0.55f)
+                : view.LinearSpeedMetresPerSec * 0.70f;
+
+            bool extremeLagTurn = view.HasReadbackPose &&
+                Mathf.RadToDeg(forward.AngleTo(view.LastReadbackForward)) >= ExtremeLagTurnDegrees;
+            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees || extremeLagTurn)
             {
                 _hiZBypassFrames = RapidTurnBypassFrames;
             }
+        }
+        else
+        {
+            view.AngularSpeedDegPerSec = 0f;
+            view.LinearSpeedMetresPerSec = 0f;
         }
 
         Projection projection = camera.GetCameraProjection();
@@ -380,12 +542,38 @@ public static partial class Engine_VisibilityOracle
         // Zero-alloc outward frustum plane extraction (matching GameEntities.CapturePoseViews).
         view.CamTransform = camTransform;
         view.CamProjection = projection;
+        view.FrustumMinY = ComputeFrustumMinY(in camTransform, in projection, Refii.Lighting.Engine_LevelLighting.ActiveSunShadowDistance);
         if (index == 0 && _freezeCamera)
         {
             view.HasFrozenSnapshot = true;
         }
         Plane[] planes = view.Planes;
         ExtractFrustumPlanes(camera, planes);
+    }
+
+    private static float ComputeFrustumMinY(in Transform3D xform, in Projection proj, float sunFarDepth)
+    {
+        float zNear = MathF.Max(0.05f, proj.GetZNear());
+        float farCap = sunFarDepth > 0f ? sunFarDepth : 200f;
+        float zFar = MathF.Min(MathF.Max(zNear + 1f, proj.GetZFar()), farCap);
+        float halfFovY = Mathf.DegToRad(Math.Clamp(proj.GetFov() * 0.5f, 1f, 89f));
+        float aspect = MathF.Max(0.1f, proj.GetAspect());
+        float tanY = MathF.Tan(halfFovY);
+        float nh = zNear * tanY;
+        float nw = nh * aspect;
+        float fh = zFar * tanY;
+        float fw = fh * aspect;
+
+        float minY = float.PositiveInfinity;
+        minY = MathF.Min(minY, (xform * new Vector3(-nw, -nh, -zNear)).Y);
+        minY = MathF.Min(minY, (xform * new Vector3(nw, -nh, -zNear)).Y);
+        minY = MathF.Min(minY, (xform * new Vector3(nw, nh, -zNear)).Y);
+        minY = MathF.Min(minY, (xform * new Vector3(-nw, nh, -zNear)).Y);
+        minY = MathF.Min(minY, (xform * new Vector3(-fw, -fh, -zFar)).Y);
+        minY = MathF.Min(minY, (xform * new Vector3(fw, -fh, -zFar)).Y);
+        minY = MathF.Min(minY, (xform * new Vector3(fw, fh, -zFar)).Y);
+        minY = MathF.Min(minY, (xform * new Vector3(-fw, fh, -zFar)).Y);
+        return float.IsFinite(minY) ? minY : xform.Origin.Y - 60f;
     }
 
     /// <summary>Extracts 6 outward-facing frustum planes from <paramref name="camera"/> with zero allocations.</summary>
@@ -462,6 +650,7 @@ public static partial class Engine_VisibilityOracle
 
         if (index == 0)
         {
+            _lastDeltaSec = Math.Clamp(timeStepSec > 0.0 ? timeStepSec : (1.0 / 60.0), 1.0 / 240.0, 0.1);
             _frameCounter++;
             _currentTimeSec += Math.Max(0.0, timeStepSec);
             if (_hiZBypassFrames > 0)
@@ -476,6 +665,9 @@ public static partial class Engine_VisibilityOracle
         {
             view.Active = false;
             view.HasPrevious = false;
+            view.HasReadbackPose = false;
+            view.AngularSpeedDegPerSec = 0f;
+            view.LinearSpeedMetresPerSec = 0f;
             _activeViewCount = (Views[0].Active ? 1 : 0) + (Views[1].Active ? 1 : 0);
             return;
         }
@@ -485,15 +677,33 @@ public static partial class Engine_VisibilityOracle
         {
             float distSq = view.Eye.DistanceSquaredTo(eye);
             float turnDeg = Mathf.RadToDeg(view.Forward.AngleTo(normFwd));
-            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees)
+            float dt = (float)_lastDeltaSec;
+            float instAng = turnDeg / dt;
+            float instLin = MathF.Sqrt(distSq) / dt;
+            view.AngularSpeedDegPerSec = instAng > view.AngularSpeedDegPerSec
+                ? Mathf.Lerp(view.AngularSpeedDegPerSec, instAng, 0.55f)
+                : view.AngularSpeedDegPerSec * 0.70f;
+            view.LinearSpeedMetresPerSec = instLin > view.LinearSpeedMetresPerSec
+                ? Mathf.Lerp(view.LinearSpeedMetresPerSec, instLin, 0.55f)
+                : view.LinearSpeedMetresPerSec * 0.70f;
+
+            bool extremeLagTurn = view.HasReadbackPose &&
+                Mathf.RadToDeg(normFwd.AngleTo(view.LastReadbackForward)) >= ExtremeLagTurnDegrees;
+            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees || extremeLagTurn)
             {
                 _hiZBypassFrames = RapidTurnBypassFrames;
             }
+        }
+        else
+        {
+            view.AngularSpeedDegPerSec = 0f;
+            view.LinearSpeedMetresPerSec = 0f;
         }
 
         view.Active = true;
         view.Eye = eye;
         view.Forward = normFwd;
+        view.FrustumMinY = eye.Y - 60f;
         view.HasPrevious = true;
         if (planes is not null)
         {
@@ -649,6 +859,36 @@ public static partial class Engine_VisibilityOracle
         }
     }
 
+    /// <summary>Updates GPU swept-shadow reach metadata and interior classification for <paramref name="slot"/>.</summary>
+    public static void SetShadowMetadata(int slot, float baseShadowReach, bool isInterior)
+    {
+        if ((uint)slot >= MaxSlots)
+        {
+            return;
+        }
+
+        float clampedReach = float.IsFinite(baseShadowReach) && baseShadowReach > 0f
+            ? MathF.Min(baseShadowReach, 1000f)
+            : 0f;
+
+        lock (Sync)
+        {
+            ref SlotEntry entry = ref Slots[slot];
+            if (!entry.Active)
+            {
+                return;
+            }
+
+            if (MathF.Abs(entry.BaseShadowReach - clampedReach) > 1e-3f)
+            {
+                entry.BaseShadowReach = clampedReach;
+                SlotBoundsGen[slot] = ++_boundsGeneration;
+            }
+
+            entry.IsInterior = isInterior;
+        }
+    }
+
     public static void Unregister(int slot)
     {
         if ((uint)slot >= MaxSlots)
@@ -735,7 +975,7 @@ public static partial class Engine_VisibilityOracle
                         HalfX = s.HalfExtents.X,
                         HalfY = s.HalfExtents.Y,
                         HalfZ = s.HalfExtents.Z,
-                        Pad = 1.0f,
+                        Pad = s.BaseShadowReach,
                     };
                 if (i < dirtyMin) dirtyMin = i;
                 if (i > dirtyMax) dirtyMax = i;
@@ -748,8 +988,32 @@ public static partial class Engine_VisibilityOracle
         }
     }
 
-    /// <summary>Consumes async GPU Hi-Z bitmask readback (`uint[64]`) and updates asymmetric sleep/wake streaks.</summary>
-    public static void PublishGpuReadback(int viewIndex, ReadOnlySpan<uint> visibleBits, int activeViewCount)
+    /// <summary>Consumes async GPU Hi-Z bitmask readback (`uint[256]`) and updates asymmetric sleep/wake streaks.</summary>
+    public static void PublishGpuReadback(int viewIndex, ReadOnlySpan<uint> visibleBits, int activeViewCount) =>
+        PublishGpuReadback(
+            viewIndex,
+            visibleBits,
+            ReadOnlySpan<uint>.Empty,
+            activeViewCount,
+            _frameCounter,
+            Vector3.Zero,
+            Vector3.Forward,
+            hasDispatchPose: false);
+
+    /// <summary>
+    /// Consumes async GPU Hi-Z dual bitmask readback (mesh visibility + swept-shadow visibility)
+    /// tagged with the dispatch frame and camera pose so stale pre-entry readbacks never flicker
+    /// newly visible geometry.
+    /// </summary>
+    public static void PublishGpuReadback(
+        int viewIndex,
+        ReadOnlySpan<uint> visibleBits,
+        ReadOnlySpan<uint> shadowVisibleBits,
+        int activeViewCount,
+        ulong dispatchFrame,
+        Vector3 dispatchEye,
+        Vector3 dispatchForward,
+        bool hasDispatchPose)
     {
         if (viewIndex is < 0 or >= 2 || _freezeCamera)
         {
@@ -761,6 +1025,24 @@ public static partial class Engine_VisibilityOracle
             int words = Math.Min(BitWordCount, visibleBits.Length);
             visibleBits.Slice(0, words).CopyTo(GpuReadbackBits[viewIndex]);
             HasReadbackForView[viewIndex] = true;
+
+            bool suppliedShadow = shadowVisibleBits.Length > 0;
+            if (suppliedShadow)
+            {
+                int shadWords = Math.Min(BitWordCount, shadowVisibleBits.Length);
+                shadowVisibleBits.Slice(0, shadWords).CopyTo(GpuShadowReadbackBits[viewIndex]);
+                HasShadowReadbackForView[viewIndex] = true;
+            }
+
+            if (hasDispatchPose)
+            {
+                ref ViewState view = ref Views[viewIndex];
+                view.LastReadbackDispatchFrame = dispatchFrame;
+                view.LastReadbackEye = dispatchEye;
+                view.LastReadbackForward = dispatchForward;
+                view.HasReadbackPose = true;
+            }
+
             HasPendingEvalForView[viewIndex] = true;
             _lastReadbackFrame = _frameCounter;
 
@@ -780,6 +1062,8 @@ public static partial class Engine_VisibilityOracle
             HasPendingEvalForView[1] = false;
             _lastEvalFrame = _frameCounter;
             bool splitView = activeViewCount > 1 && HasReadbackForView[1];
+            bool hasShadowBits = HasShadowReadbackForView[0] || (splitView && HasShadowReadbackForView[1]);
+            bool splitShadow = splitView && HasShadowReadbackForView[1];
             bool bypassHiZ = IsHiZBypassed;
 
             for (int i = 0; i < _highWater; i++)
@@ -798,8 +1082,36 @@ public static partial class Engine_VisibilityOracle
 
                 bool gpuVisible = (wordBits & (1u << (i & 31))) != 0u;
                 bool nearGuard = IsWithinNearGuard(s.Center, s.HalfExtents, s.NearGuardMetres);
-                (s.OccludedFrames, _) = EvaluateHysteresisStep(
-                    s.OccludedFrames, gpuVisible, nearGuard, bypassHiZ, SleepAfterFrames);
+
+                if (s.WasOutsideFrustum)
+                {
+                    s.OccludedFrames = 0;
+                }
+                else if (gpuVisible || dispatchFrame >= s.FrustumEnterFrame)
+                {
+                    (s.OccludedFrames, _) = EvaluateHysteresisStep(
+                        s.OccludedFrames, gpuVisible, nearGuard, bypassHiZ, SleepAfterFrames);
+                }
+
+                if (hasShadowBits)
+                {
+                    uint shadBits = GpuShadowReadbackBits[0][i >> 5];
+                    if (splitShadow)
+                    {
+                        shadBits |= GpuShadowReadbackBits[1][i >> 5];
+                    }
+
+                    bool gpuShadowVisible = (shadBits & (1u << (i & 31))) != 0u;
+                    if (s.WasOutsideShadowHull)
+                    {
+                        s.ShadowOccludedFrames = 0;
+                    }
+                    else if (gpuShadowVisible || dispatchFrame >= s.ShadowHullEnterFrame)
+                    {
+                        (s.ShadowOccludedFrames, _) = EvaluateHysteresisStep(
+                            s.ShadowOccludedFrames, gpuShadowVisible, nearGuard, bypassHiZ, SleepAfterFrames);
+                    }
+                }
             }
         }
     }
@@ -950,6 +1262,7 @@ public static partial class Engine_VisibilityOracle
         if (!inFrustum)
         {
             s.WasOutsideFrustum = true;
+            s.OccludedFrames = 0;
             s.WasCulled = true;
             justWokeUp = false;
             s.LastTier = VisibilityTier.FrustumCulled;
@@ -959,10 +1272,8 @@ public static partial class Engine_VisibilityOracle
         if (s.WasOutsideFrustum)
         {
             s.WasOutsideFrustum = false;
-            if (s.OccludedFrames >= SleepAfterFrames)
-            {
-                s.OccludedFrames = SleepAfterFrames - 1;
-            }
+            s.OccludedFrames = 0;
+            s.FrustumEnterFrame = _frameCounter;
         }
 
         bool nearGuard = s.NearGuardMetres > 0f && minSurfaceDistSq <= s.NearGuardMetres * s.NearGuardMetres;
@@ -971,10 +1282,15 @@ public static partial class Engine_VisibilityOracle
             s.OccludedFrames = 0;
         }
 
+        bool swingWake = IsSwingPreWakeActiveLocked() &&
+            !s.IsInterior &&
+            (s.BoundingRadius >= SwingLargeRadiusMetres ||
+             minSurfaceDistSq <= SwingNearDistMetres * SwingNearDistMetres);
+
         bool hasFreshHiZ = (HasReadbackForView[0] || HasReadbackForView[1]) &&
                            (_frameCounter - _lastReadbackFrame) <= 12UL;
 
-        if (!nearGuard && !IsHiZBypassed && hasFreshHiZ && s.OccludedFrames >= SleepAfterFrames)
+        if (!nearGuard && !IsHiZBypassed && !swingWake && hasFreshHiZ && s.OccludedFrames >= SleepAfterFrames)
         {
             s.WasCulled = true;
             justWokeUp = false;
@@ -1117,19 +1433,32 @@ public static partial class Engine_VisibilityOracle
             _highWater = 0;
             Array.Clear(GpuReadbackBits[0], 0, BitWordCount);
             Array.Clear(GpuReadbackBits[1], 0, BitWordCount);
+            Array.Clear(GpuShadowReadbackBits[0], 0, BitWordCount);
+            Array.Clear(GpuShadowReadbackBits[1], 0, BitWordCount);
             HasReadbackForView[0] = false;
             HasReadbackForView[1] = false;
+            HasShadowReadbackForView[0] = false;
+            HasShadowReadbackForView[1] = false;
             HasPendingEvalForView[0] = false;
             HasPendingEvalForView[1] = false;
             _hiZBypassFrames = 0;
             _lastBeginProcessFrame = ulong.MaxValue;
             _lastEvalFrame = ulong.MaxValue;
             _lastReadbackFrame = 0;
+            _lastDeltaSec = 1.0 / 60.0;
             Views[0].Active = false;
             Views[0].HasPrevious = false;
             Views[0].HasFrozenSnapshot = false;
+            Views[0].HasReadbackPose = false;
+            Views[0].ShadowHullPlaneCount = 0;
+            Views[0].AngularSpeedDegPerSec = 0f;
+            Views[0].LinearSpeedMetresPerSec = 0f;
             Views[1].Active = false;
             Views[1].HasPrevious = false;
+            Views[1].HasReadbackPose = false;
+            Views[1].ShadowHullPlaneCount = 0;
+            Views[1].AngularSpeedDegPerSec = 0f;
+            Views[1].LinearSpeedMetresPerSec = 0f;
             _activeViewCount = 0;
             _freezeCamera = false;
             _auditCount = 0;

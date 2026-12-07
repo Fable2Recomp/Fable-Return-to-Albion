@@ -11,6 +11,19 @@ using namespace refii::fable2::bridge;
 
 namespace {
 
+static inline uint32_t ReadBe32(const uint8_t* buf, size_t off) {
+    uint32_t w = 0u;
+    std::memcpy(&w, buf + off, sizeof(w));
+    return __builtin_bswap32(w);
+}
+
+static inline float ReadBeF32(const uint8_t* buf, size_t off) {
+    const uint32_t w = ReadBe32(buf, off);
+    float f = 0.0f;
+    std::memcpy(&f, &w, sizeof(f));
+    return f;
+}
+
 /// Whether the guest's physics owns this entity's bones this tick: the ragdoll object reached as
 /// `sub_8220A700` reaches it (entity+0x7C -> slot 23 -> `sub_8220A610`), enabled, in mode 3 or 4.
 ///
@@ -24,7 +37,7 @@ namespace {
 /// The host cannot call a guest virtual; slot 23 is `sub_828D4110` = `lwz r3,0x20(r3); blr`,
 /// so `*(P+0x20)` is the same read. The vtable test on the ragdoll (0x820067F8, from its
 /// constructor) is stricter than the guest's slot-2 predicate and fails closed.
-static bool EntityPhysicsOwnsPose(const uint8_t* base, uint32_t entity) {
+static bool EntityPhysicsOwnsPose(const uint8_t* base, uint32_t entity, uint32_t navigator_hint = 0u) {
     const auto plausible = [](uint32_t address) {
         return address >= 0x10000u && address < 0xC0000000u;
     };
@@ -36,39 +49,82 @@ static bool EntityPhysicsOwnsPose(const uint8_t* base, uint32_t entity) {
     constexpr uint32_t kGuestImageBase = 0x82000000u;
     constexpr uint32_t kGuestImageLimit = kGuestImageBase + 0x01600000u;
 
-    const uint32_t navigator = GuestWordAt(base, entity + 0x7Cu);
+    const uint32_t navigator = navigator_hint != 0u ? navigator_hint : GuestWordAt(base, entity + 0x7Cu);
     if (!plausible(navigator) || (navigator & 3u) != 0u) {
         return false;
     }
-    const uint32_t nav_vt = GuestWordAt(base, navigator);
-    if (nav_vt < kGuestImageBase || nav_vt >= kGuestImageLimit || (nav_vt & 3u) != 0u) {
-        return false;
+
+    uint8_t nav_buf[0x24u]{};
+    CopyGuest(base, navigator, nav_buf, sizeof(nav_buf));
+    const uint32_t nav_vt = ReadBe32(nav_buf, 0u);
+
+    static std::atomic<uintptr_t> s_cached_base{0u};
+    static std::atomic<uint32_t> s_cached_nav_vt[2]{};
+    const uintptr_t base_addr = reinterpret_cast<uintptr_t>(base);
+    const bool same_base = s_cached_base.load(std::memory_order_acquire) == base_addr;
+    const bool vt_cached = same_base &&
+        (nav_vt == s_cached_nav_vt[0].load(std::memory_order_acquire) ||
+         nav_vt == s_cached_nav_vt[1].load(std::memory_order_acquire));
+
+    if (!vt_cached) {
+        if (nav_vt < kGuestImageBase || nav_vt >= kGuestImageLimit || (nav_vt & 3u) != 0u) {
+            return false;
+        }
+        const uint32_t slot23 = GuestWordAt(base, nav_vt + (23u * 4u));
+        if (slot23 < kGuestImageBase || slot23 >= kGuestImageLimit || (slot23 & 3u) != 0u) {
+            return false;
+        }
+        uint8_t slot23_insns[8]{};
+        CopyGuest(base, slot23, slot23_insns, sizeof(slot23_insns));
+        if (ReadBe32(slot23_insns, 0u) != 0x80630020u ||
+            ReadBe32(slot23_insns, 4u) != 0x4E800020u) {
+            return false;
+        }
+
+        if (!same_base) {
+            s_cached_nav_vt[1].store(0u, std::memory_order_relaxed);
+            s_cached_nav_vt[0].store(nav_vt, std::memory_order_release);
+            s_cached_base.store(base_addr, std::memory_order_release);
+        } else {
+            const uint32_t slot = s_cached_nav_vt[0].load(std::memory_order_relaxed) == 0u ? 0u : 1u;
+            s_cached_nav_vt[slot].store(nav_vt, std::memory_order_release);
+        }
     }
-    const uint32_t slot23 = GuestWordAt(base, nav_vt + (23u * 4u));
-    if (slot23 < kGuestImageBase || slot23 >= kGuestImageLimit || (slot23 & 3u) != 0u ||
-        GuestWordAt(base, slot23) != 0x80630020u ||
-        GuestWordAt(base, slot23 + 4u) != 0x4E800020u) {
-        return false;
-    }
-    const uint32_t proxy = GuestWordAt(base, navigator + 0x20u);
+
+    const uint32_t proxy = ReadBe32(nav_buf, 0x20u);
     if (!plausible(proxy) || (proxy & 3u) != 0u) {
         return false;
     }
 
-    const uint32_t begin = GuestWordAt(base, proxy + 8u);
-    const uint32_t end = GuestWordAt(base, proxy + 12u);
+    uint8_t proxy_span[8]{};
+    CopyGuest(base, proxy + 8u, proxy_span, sizeof(proxy_span));
+    const uint32_t begin = ReadBe32(proxy_span, 0u);
+    const uint32_t end = ReadBe32(proxy_span, 4u);
     if (!plausible(begin) || end < begin || (end - begin) > 8u * 64u || ((end - begin) % 8u) != 0u) {
         return false;
     }
 
-    for (uint32_t at = begin; at < end; at += 8u) {
-        const uint32_t ragdoll = GuestWordAt(base, at);
-        if (!plausible(ragdoll) || GuestWordAt(base, ragdoll) != kRagdollVtable) {
+    const uint32_t span_bytes = end - begin;
+    if (span_bytes == 0u) {
+        return false;
+    }
+
+    uint8_t pairs[8u * 64u]{};
+    CopyGuest(base, begin, pairs, span_bytes);
+    const uint32_t pair_count = span_bytes / 8u;
+    for (uint32_t i = 0u; i < pair_count; ++i) {
+        const uint32_t ragdoll = ReadBe32(pairs, static_cast<size_t>(i) * 8u);
+        if (!plausible(ragdoll)) {
+            continue;
+        }
+        uint8_t rd[0x25u]{};
+        CopyGuest(base, ragdoll, rd, sizeof(rd));
+        if (ReadBe32(rd, 0u) != kRagdollVtable) {
             continue;
         }
 
-        const uint32_t mode = GuestWordAt(base, ragdoll + 0x20u);
-        return GuestByteAt(base, ragdoll + 0x24u) != 0u && (mode == 3u || mode == 4u);
+        const uint32_t mode = ReadBe32(rd, 0x20u);
+        return rd[0x24u] != 0u && (mode == 3u || mode == 4u);
     }
 
     return false;
@@ -274,8 +330,12 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
     if (!plausible(entity)) {
         return 0u;
     }
+
+    uint8_t ent_hdr[0x5Cu]{};
+    CopyGuest(base, entity + 0x24u, ent_hdr, sizeof(ent_hdr));
+    const uint32_t navigator_hint = ReadBe32(ent_hdr, 0x58u);
     const auto component = [&](uint32_t id) -> uint32_t {
-        const uint32_t word = read32(entity + 0x24u + ((id / 32u) * 4u));
+        const uint32_t word = ReadBe32(ent_hdr, (id / 32u) * 4u);
         if (((word >> (id % 32u)) & 1u) == 0u) {
             return 0u;
         }
@@ -285,11 +345,11 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
     // Why a rig has no clips, counted by cause: no component-19 bit, component unresolved, or
     // controller found (with `empty_list` for an empty leaf list).
     auto& stats = refii::hostcore::SharedAnimWalkCounters();
-    const uint32_t present_word = read32(entity + 0x24u);
+    const uint32_t present_word = ReadBe32(ent_hdr, 0u);
     if (((present_word >> 19u) & 1u) == 0u) {
         const uint32_t linked = EntityLinkedAnimLeaf(base, entity, out_words);
         if (linked != 0u) {
-            if (out_flags != nullptr && EntityPhysicsOwnsPose(base, entity)) {
+            if (out_flags != nullptr && EntityPhysicsOwnsPose(base, entity, navigator_hint)) {
                 *out_flags = 8u;
             }
             if (stats.enabled.load(std::memory_order_relaxed)) {
@@ -314,20 +374,26 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
     if (stats.enabled.load(std::memory_order_relaxed)) {
         stats.controller_found.fetch_add(1u, std::memory_order_relaxed);
     }
+
+    uint8_t ctrl_main[72]{};
+    uint8_t ctrl_tail[32]{};
+    CopyGuest(base, controller + 96u, ctrl_main, sizeof(ctrl_main));
+    CopyGuest(base, controller + 576u, ctrl_tail, sizeof(ctrl_tail));
+
     // FLAG 1 IS THE GUEST'S BONE-COUNT TIER, NOT AN ACTIVE FLAG. `comp19+148` is 1 or 3:
     // `sub_821F2688` sets 3 when the rig is within its LOD radius (`comp6+220`, 10 m by
     // default) and recently visible, else 1, and `sub_8220D1B8` (0x8220D684) then SKIPS the
     // guest's own pose update for a tier-1 non-hero rig — its list at +96 stays live and is
     // read here regardless. The 360 froze far rigs; we hold the clips and need not.
     uint32_t flags = 0u;
-    if (read32(controller + 148u) == 3u) {
+    if (ReadBe32(ctrl_main, 148u - 96u) == 3u) {
         flags |= 1u;
     }
     // Flag 4 carries no information and is kept only so the bit numbering does not move: the
     // constructor `sub_82562CC8` writes 1 to `comp19+576` on every controller
     // (`stb r25, 0x240(r31)`) and its only other accessors are a plain getter and setter.
     // Do not gate anything on it.
-    if (read8(controller + 576u) != 0u) {
+    if (ctrl_tail[0] != 0u) {
         flags |= 4u;
     }
     // FLAG 8: THE POSE IS PHYSICS'S, NOT THE LIST'S. Havok writes the finished pose into
@@ -346,7 +412,7 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
     //
     // The real state is the ragdoll object's mode, and only 3 and 4 hand the bones to physics
     // — see `EntityPhysicsOwnsPose` for the chain and the readback's own test.
-    if (EntityPhysicsOwnsPose(base, entity)) {
+    if (EntityPhysicsOwnsPose(base, entity, navigator_hint)) {
         flags |= 8u;
     }
     if (out_flags != nullptr) {
@@ -464,6 +530,20 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
         ++post_ops;
     };
 
+    const auto read_be32_buf = [](const uint8_t* buf, size_t off) -> uint32_t {
+        uint32_t w = 0u;
+        std::memcpy(&w, buf + off, sizeof(w));
+        return __builtin_bswap32(w);
+    };
+    const auto read_bef_buf = [](const uint8_t* buf, size_t off) -> float {
+        uint32_t w = 0u;
+        std::memcpy(&w, buf + off, sizeof(w));
+        w = __builtin_bswap32(w);
+        float f = 0.0f;
+        std::memcpy(&f, &w, sizeof(f));
+        return f;
+    };
+
     const auto flatten = [&](uint32_t root, float weight, uint32_t priority, uint32_t track, uint32_t uid,
                              bool is_winner = false, bool is_runner = false) {
         int depth = 0;
@@ -474,15 +554,17 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
             if (!plausible(frame.node)) {
                 continue;
             }
+            uint8_t nb[40]{};
+            CopyGuest(base, frame.node, nb, sizeof(nb));
             if (collect_post_ops) {
                 if (aim_on != 0u) {
-                    emit_post_op(0u, read32(frame.node + 8u), uid, record_cur_bits);
+                    emit_post_op(0u, read_be32_buf(nb, 8u), uid, record_cur_bits);
                 }
                 if (look_on != 0u) {
-                    emit_post_op(1u, read32(frame.node + 12u), uid, record_cur_bits);
+                    emit_post_op(1u, read_be32_buf(nb, 12u), uid, record_cur_bits);
                 }
             }
-            const uint32_t type = read32(frame.node + 20u);
+            const uint32_t type = read_be32_buf(nb, 20u);
             const auto push = [&](uint32_t child, float w, bool add, uint32_t mask) {
                 if (depth < 64 && plausible(child)) {
                     stack[depth++] = Frame{child, w, add, mask};
@@ -491,12 +573,14 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
             switch (type) {
                 case 0u: {
                     uint32_t* out = out_words + (leaves * REFII_ANIM_LEAF_WORDS);
-                    out[0] = read32(frame.node + 24u);
-                    out[1] = read32(frame.node + 32u);
-                    out[2] = read32(frame.node + 28u);
+                    const uint32_t clip_cur_bits = read_be32_buf(nb, 32u);
+                    const uint32_t clip_prev_bits = read_be32_buf(nb, 28u);
+                    out[0] = read_be32_buf(nb, 24u);
+                    out[1] = clip_cur_bits;
+                    out[2] = clip_prev_bits;
                     if (net_extrapolate) {
-                        const float prev = readf(frame.node + 28u);
-                        const float cur = readf(frame.node + 32u);
+                        const float prev = read_bef_buf(nb, 28u);
+                        const float cur = read_bef_buf(nb, 32u);
                         float step = cur - prev;
                         if (!(step > 0.0f) || !std::isfinite(step)) {
                             step = 1.0f / 15.0f;
@@ -516,7 +600,7 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
                     // this read lands anywhere in the frame); the animator keeps its own timeline
                     // for such a clip and converges on these values.
                     // Bits 4 & 5 (16 & 32): explicit winner and runner flags from the guest's pick.
-                    out[4] = (read8(frame.node + 36u) != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) |
+                    out[4] = (nb[36] != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) |
                              (overlay_list ? 4u : 0u) | (net_extrapolate ? 8u : 0u) |
                              (is_winner ? 16u : 0u) | (is_runner ? 32u : 0u) |
                              ((priority & 0xFFu) << 8) | ((track & 0xFFu) << 16);
@@ -532,7 +616,7 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
                 }
                 case 1u:
                 case 6u: {
-                    float t = readf(frame.node + 32u);
+                    float t = read_bef_buf(nb, 32u);
                     if (!std::isfinite(t)) {
                         t = 0.0f;
                     }
@@ -540,6 +624,8 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
                     if (type == 6u) {
                         t = t * t * (3.0f - 2.0f * t);
                     }
+                    const uint32_t child_a = read_be32_buf(nb, 24u);
+                    const uint32_t child_b = read_be32_buf(nb, 28u);
                     // Match `Engine_Animation_EvalBlendNode` (`0x822DC980` lines 484..519):
                     // when `min(t, 1 - t) * weight <= 0.0001f`, the guest prunes the zero-weight
                     // branch and evaluates only `node + 28` (`t >= 0.5f`) or `node + 24` (`t < 0.5f`).
@@ -547,57 +633,72 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
                     // kept stale footstep channels and slot indices alive on the host.
                     if (std::min(t, 1.0f - t) * frame.weight <= 0.0001f) {
                         if (t >= 0.5f) {
-                            push(read32(frame.node + 28u), frame.weight, frame.additive, frame.mask);
+                            push(child_b, frame.weight, frame.additive, frame.mask);
                         } else {
-                            push(read32(frame.node + 24u), frame.weight, frame.additive, frame.mask);
+                            push(child_a, frame.weight, frame.additive, frame.mask);
                         }
                     } else {
-                        push(read32(frame.node + 24u), frame.weight * (1.0f - t), frame.additive, frame.mask);
-                        push(read32(frame.node + 28u), frame.weight * t, frame.additive, frame.mask);
+                        push(child_a, frame.weight * (1.0f - t), frame.additive, frame.mask);
+                        push(child_b, frame.weight * t, frame.additive, frame.mask);
                     }
                     break;
                 }
                 case 2u: {
-                    const uint32_t begin = read32(frame.node + 28u);
-                    const uint32_t end = read32(frame.node + 32u);
+                    const uint32_t begin = read_be32_buf(nb, 28u);
+                    const uint32_t end = read_be32_buf(nb, 32u);
                     if (!plausible(begin) || end < begin || end - begin > 4u * 64u) {
                         break;
                     }
-                    float total = 0.0f;
-                    for (uint32_t at = begin; at + 4u <= end; at += 4u) {
-                        const uint32_t child = read32(at);
-                        if (plausible(child)) {
-                            total += readf(child + 16u);
-                        }
+                    const uint32_t child_count = (end - begin) / 4u;
+                    if (child_count == 0u) {
+                        break;
                     }
-                    for (uint32_t at = begin; at + 4u <= end; at += 4u) {
-                        const uint32_t child = read32(at);
+                    uint8_t child_buf[4u * 64u]{};
+                    CopyGuest(base, begin, child_buf, static_cast<size_t>(child_count) * 4u);
+                    uint32_t children[64]{};
+                    float child_weights[64]{};
+                    float total = 0.0f;
+                    for (uint32_t idx = 0u; idx < child_count; ++idx) {
+                        const uint32_t child = read_be32_buf(child_buf, static_cast<size_t>(idx) * 4u);
+                        children[idx] = child;
                         if (plausible(child)) {
                             const float w = readf(child + 16u);
-                            const float cw = total > 1e-6f ? frame.weight * (w / total) : 0.0f;
+                            child_weights[idx] = w;
+                            total += w;
+                        }
+                    }
+                    for (uint32_t idx = 0u; idx < child_count; ++idx) {
+                        if (plausible(children[idx])) {
+                            const float cw = total > 1e-6f ? frame.weight * (child_weights[idx] / total) : 0.0f;
                             if (cw > 1e-5f) {
-                                push(child, cw, frame.additive, frame.mask);
+                                push(children[idx], cw, frame.additive, frame.mask);
                             }
                         }
                     }
                     break;
                 }
                 case 3u: {
-                    const uint32_t base_child = read32(frame.node + 28u);
-                    const uint32_t layer = read32(frame.node + 24u);
+                    const uint32_t base_child = read_be32_buf(nb, 28u);
+                    const uint32_t layer = read_be32_buf(nb, 24u);
                     push(base_child, frame.weight, frame.additive, frame.mask);
                     if (plausible(layer)) {
+                        uint8_t base_nb[28]{};
+                        uint8_t layer_nb[28]{};
+                        if (plausible(base_child)) {
+                            CopyGuest(base, base_child, base_nb, sizeof(base_nb));
+                        }
+                        CopyGuest(base, layer, layer_nb, sizeof(layer_nb));
                         const bool same_clip_leaf =
                             base_child == layer ||
-                            (plausible(base_child) && read32(base_child + 20u) == 0u &&
-                             read32(layer + 20u) == 0u &&
-                             read32(base_child + 24u) == read32(layer + 24u));
-                        float node_w = readf(frame.node + 16u);
+                            (plausible(base_child) && read_be32_buf(base_nb, 20u) == 0u &&
+                             read_be32_buf(layer_nb, 20u) == 0u &&
+                             read_be32_buf(base_nb, 24u) == read_be32_buf(layer_nb, 24u));
+                        float node_w = read_bef_buf(nb, 16u);
                         if (!std::isfinite(node_w)) {
                             node_w = 1.0f;
                         }
                         node_w = std::clamp(node_w, 0.0f, 1.0f);
-                        float layer_w = readf(layer + 16u);
+                        float layer_w = read_bef_buf(layer_nb, 16u);
                         if (!std::isfinite(layer_w)) {
                             layer_w = 1.0f;
                         }
@@ -613,13 +714,13 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
                     // THE MASK NODE (`sub_82761CE8`): +24 child, +28 skeleton id, +36..+40 one
                     // byte per live bone. Its child's leaves carry this node so the host can
                     // fetch the bytes (RefiiHostGetAnimMask) and composite per bone.
-                    push(read32(frame.node + 24u), frame.weight, frame.additive, frame.node);
+                    push(read_be32_buf(nb, 24u), frame.weight, frame.additive, frame.node);
                     break;
                 case 5u:
                     // `Engine_Animation_EvalBlendNode` (`0x822DC980` at `0x822DD404`):
                     // Type-5 is the Delta Subtraction node (`pose(+28) (-) ref(+24)` via `0x82B72F50`),
                     // which sets `*out_is_additive = 1`.
-                    push(read32(frame.node + 28u), frame.weight, true, frame.mask);
+                    push(read_be32_buf(nb, 28u), frame.weight, true, frame.mask);
                     break;
                 default:
                     break;
@@ -628,139 +729,124 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
     };
 
     const auto walk_list = [&](uint32_t list, bool overlay) {
-        const uint32_t sentinel = read32(list + 4u);
-        const uint32_t size = read32(list + 8u);
+        uint8_t list_hdr[12]{};
+        CopyGuest(base, list, list_hdr, sizeof(list_hdr));
+        const uint32_t sentinel = read_be32_buf(list_hdr, 4u);
+        const uint32_t size = read_be32_buf(list_hdr, 8u);
         if (!plausible(sentinel) || size == 0u || size > 64u) {
             return;
         }
 
-        // Walk the guest linked list once and cache valid record pointers on the stack so
-        // winner/runner selection and flattening never re-traverse guest list nodes.
-        uint32_t records[64];
+        // Walk the guest linked list once and bulk-copy each record header onto the stack so
+        // winner/runner selection and flattening never incur per-field SEH overhead.
+        struct CachedRecord {
+            uint32_t addr;
+            uint8_t buf[52];
+        };
+        CachedRecord records[64]{};
         uint32_t record_count = 0u;
         uint32_t node = read32(sentinel);
         for (uint32_t i = 0u; i < size && plausible(node) && node != sentinel; ++i) {
-            const uint32_t record = read32(node + 8u);
-            node = read32(node);
+            uint8_t ln[12]{};
+            CopyGuest(base, node, ln, sizeof(ln));
+            node = read_be32_buf(ln, 0u);
+            const uint32_t record = read_be32_buf(ln, 8u);
             if (plausible(record)) {
-                records[record_count++] = record;
+                records[record_count].addr = record;
+                CopyGuest(base, record, records[record_count].buf, sizeof(records[record_count].buf));
+                ++record_count;
             }
         }
         if (record_count == 0u) {
             return;
         }
 
-        // One primary wins: the guest's own pick.
-        //
-        // `sub_822013A8` walks this list, skips records whose state (+28) is 2, and keeps the
-        // highest priority (+8) with a strict `>` (0x82201464), returning that single record.
-        // It walks backward (`lwz r8, 4(r10)` at 0x82201434 takes _Prev), so the record nearest
-        // the tail wins a tie; `>=` on a forward walk is the same pick. `sub_82211660` folds only
-        // that record (`sub_82229960(a2, &out, v7, alpha)`), or installs its tree outright when
-        // its priority is 128.
-        //
-        // The runner-up is also exported: the guest crossfades the winner against it by the
-        // winner's weight.
-        uint32_t winner = 0u;
+        uint32_t winner_idx = UINT32_MAX;
         int32_t winner_priority = -1;
-        uint32_t runner_up = 0u;
+        uint32_t runner_up_idx = UINT32_MAX;
         float runner_up_weight = 0.0f;
         bool winner_is_fading = false;
         if (!overlay) {
             for (uint32_t i = 0u; i < record_count; ++i) {
-                const uint32_t record = records[i];
-                if (read32(record + 28u) == 2u) {
+                if (read_be32_buf(records[i].buf, 28u) == 2u) {
                     continue;
                 }
-                const int32_t priority = static_cast<int32_t>(read32(record + 8u));
+                const int32_t priority = static_cast<int32_t>(read_be32_buf(records[i].buf, 8u));
                 if (priority >= winner_priority) {
                     winner_priority = priority;
-                    winner = record;
+                    winner_idx = i;
                 }
             }
 
-            // Fallback when every active primary record is in state 2 (fading out), e.g., a
-            // Balverine finishing CombatStrafeRight (w=0.60, prevW=0.73) before the next combat
-            // record is pushed: elect the strongest fading primary so the host keeps driving
-            // the clip smoothly instead of seeing an empty list and snapping to raw guest bones.
-            if (winner == 0u) {
+            if (winner_idx == UINT32_MAX) {
                 float best_fading_weight = 1e-4f;
                 for (uint32_t i = 0u; i < record_count; ++i) {
-                    const uint32_t record = records[i];
-                    const float w = readf(record + 20u);
+                    const float w = read_bef_buf(records[i].buf, 20u);
                     if (w >= best_fading_weight) {
                         best_fading_weight = w;
-                        winner = record;
+                        winner_idx = i;
                         winner_is_fading = true;
                     }
                 }
             }
 
-            // The runner-up must clear 1e-4 to exist at all (0x82238070..0x82238074); below that
-            // `sub_82237F90` emits nothing and the winner is used alone.
-            if (winner != 0u && record_count > 1u) {
+            if (winner_idx != UINT32_MAX && record_count > 1u) {
                 for (uint32_t i = 0u; i < record_count; ++i) {
-                    const uint32_t record = records[i];
-                    // No state filter here, matching the guest: the runner-up scan `sub_82237F90`
-                    // (0x82237FD8..0x82238048) excludes only the winner's node and never tests +0x1C.
-                    // It ranks by +0x14 alone, forward with a strict `>`, so the first record wins
-                    // equal weights.
-                    if (record == winner) {
+                    if (i == winner_idx) {
                         continue;
                     }
-                    const float other = readf(record + 20u);
+                    const float other = read_bef_buf(records[i].buf, 20u);
                     if (other > runner_up_weight) {
                         runner_up_weight = other;
-                        runner_up = record;
+                        runner_up_idx = i;
                     }
                 }
                 if (runner_up_weight <= 1e-4f) {
-                    runner_up = 0u;
+                    runner_up_idx = UINT32_MAX;
                 }
             }
         }
 
         for (uint32_t i = 0u; i < record_count; ++i) {
-            const uint32_t record = records[i];
-            if (!overlay && record != winner && record != runner_up) {
+            const uint8_t* rb = records[i].buf;
+            if (!overlay && i != winner_idx && i != runner_up_idx) {
                 continue;
             }
-            const uint32_t state = read32(record + 28u);
-            if (state == 2u && !overlay && record != runner_up && !(winner_is_fading && record == winner)) {
+            const uint32_t state = read_be32_buf(rb, 28u);
+            if (state == 2u && !overlay && i != runner_up_idx && !(winner_is_fading && i == winner_idx)) {
                 continue;
             }
-            const uint32_t exported_prio = read32(record + 8u);
-            const uint32_t rec_track = read32(record + 12u);
-            const float weight = readf(record + 20u);
+            const uint32_t exported_prio = read_be32_buf(rb, 8u);
+            const uint32_t rec_track = read_be32_buf(rb, 12u);
+            const float weight = read_bef_buf(rb, 20u);
             if (weight <= 1e-4f) {
-                if (!overlay && record == winner) {
-                    // Retain winner even if cur weight is 0.0f on its opening tick,
-                    // so the host registers the channel and folds runner_up -> winner.
+                if (!overlay && i == winner_idx) {
+                    // Retain winner even if cur weight is 0.0f on its opening tick.
                 } else {
                     continue;
                 }
             }
-            record_prev_bits = read32(record + 24u);
-            record_cur_bits = read32(record + 20u);
-            ramp_in_bits = ramp_seconds(read32(record + 40u));
-            ramp_out_bits = ramp_seconds(read32(record + 48u));
+            record_prev_bits = read_be32_buf(rb, 24u);
+            record_cur_bits = read_be32_buf(rb, 20u);
+            ramp_in_bits = ramp_seconds(read_be32_buf(rb, 40u));
+            ramp_out_bits = ramp_seconds(read_be32_buf(rb, 48u));
             overlay_list = overlay;
-            priority_mask = read32(record + 16u);
+            priority_mask = read_be32_buf(rb, 16u);
 
-            const bool is_winner = !overlay && record == winner;
-            const bool is_runner = !overlay && record == runner_up;
-            flatten(read32(record + 36u), weight <= 1e-4f ? 1e-4f : weight, exported_prio, rec_track, read32(record + 32u),
-                    is_winner, is_runner);
+            const bool is_winner = !overlay && i == winner_idx;
+            const bool is_runner = !overlay && i == runner_up_idx;
+            flatten(read_be32_buf(rb, 36u), weight <= 1e-4f ? 1e-4f : weight, exported_prio, rec_track,
+                    read_be32_buf(rb, 32u), is_winner, is_runner);
         }
     };
 
     // THE GUEST'S OWN CHOICE OF ROOT (`sub_82208D70` 0x82208DB4): the tree at +156 plays when
     // it exists and either the layer list is empty or its highest priority is below 128;
     // otherwise the layer lists play. Same node types either way.
-    const uint32_t root = read32(controller + 156u);
-    const bool list_empty = read32(controller + 104u) == 0u;
+    const uint32_t root = ReadBe32(ctrl_main, 156u - 96u);
+    const bool list_empty = ReadBe32(ctrl_main, 104u - 96u) == 0u;
     const bool root_wins = plausible(root) &&
-                           (list_empty || static_cast<int32_t>(read32(controller + 604u)) < 128);
+                           (list_empty || static_cast<int32_t>(ReadBe32(ctrl_tail, 604u - 576u)) < 128);
     if (root_wins) {
         ramp_in_bits = 0u;
         ramp_out_bits = 0u;

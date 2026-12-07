@@ -203,6 +203,12 @@ public partial class GameEntities
             rec.OracleSlot = dynSlot;
             rec.SetFlag(EntityStateFlags.NonSkeletonVis, true);
             DynamicEntityRecord.HotAdd(_nonSkeletonVisList, rec, ref rec.NonSkeletonVisIndex);
+            bool propIndoors = IsEntityIndoors(rec);
+            bool canCastShadow = rec.CasterFlags == 0xFFFFFFFFu || (rec.CasterFlags & 0x40u) == 0u;
+            float baseReach = (!propIndoors && canCastShadow)
+                ? (maxExt >= 8.0f ? 1000.0f : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(maxExt, 1.0f))
+                : 0f;
+            Refii.Core.Engine_VisibilityOracle.SetShadowMetadata(dynSlot, baseReach, propIndoors);
         }
     }
 
@@ -228,7 +234,7 @@ public partial class GameEntities
         bool outdoorsInSunlight = IsAnyViewOutdoorsInSunlight();
         float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
         Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
-        float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+        float sunFarDepth = Refii.Lighting.Engine_LevelLighting.ActiveSunShadowDistance;
         ulong camGen = Refii.Core.Engine_VisibilityOracle.CameraViewGeneration;
         ulong readback = Refii.Core.Engine_VisibilityOracle.LastReadbackFrame;
         uint boundsGen = Refii.Core.Engine_VisibilityOracle.BoundsGeneration;
@@ -285,6 +291,11 @@ public partial class GameEntities
                 ? rec.CachedScaledAabb.Size
                 : (node.Mesh is { } propMesh ? GetCachedMeshAabb(propMesh).Size : Vector3.One);
             float itemExtent = System.MathF.Max(meshSize.X, System.MathF.Max(meshSize.Y, meshSize.Z));
+            bool canCastShadow = rec.CasterFlags == 0xFFFFFFFFu || (rec.CasterFlags & 0x40u) == 0u;
+            float baseReach = (!propIndoors && canCastShadow)
+                ? (itemExtent >= 8.0f ? 1000.0f : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemExtent, 1.0f))
+                : 0f;
+            Refii.Core.Engine_VisibilityOracle.SetShadowMetadata(slot, baseReach, propIndoors);
             bool sunShadowVisible = Refii.Core.Engine_VisibilityOracle.EvaluateSunShadowVisibility(
                 slot, lightTravel, sunFarDepth, reachScale, itemExtent, propIndoors, outdoorsInSunlight, tier);
             bool hideShadow = ((tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded

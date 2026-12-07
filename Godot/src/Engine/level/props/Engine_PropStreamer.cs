@@ -680,7 +680,7 @@ public partial class Engine_PropStreamer : Node3D
                         Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled) &&
                     !SwaysInWind(mesh))
                 {
-                    Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out _);
+                    Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out _, always: IsInteriorMeshPath(virtualPath));
                 }
 
                 return mesh;

@@ -513,6 +513,8 @@ public partial class GameWorld : Node3D
 
 	private static int _lohCheckFrameCounter;
 
+	private static bool _lohWatermarkLogged;
+
 	/// <summary>The last two cameras the guest stated; the playhead is shared.</summary>
 	/// <summary>The camera's stated history, on the bodies' clock and rule.</summary>
 	private readonly Refii.Core.Engine_TickTimeline _cameraLine = new();

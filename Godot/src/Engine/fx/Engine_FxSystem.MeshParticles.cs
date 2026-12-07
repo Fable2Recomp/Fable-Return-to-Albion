@@ -9,6 +9,12 @@ namespace Refii.Fx;
 public sealed partial class Engine_FxSystem
 {
 
+    private readonly float[] _visAlignMatScratch = new float[9];
+    private readonly float[] _visRgScratch = new float[3];
+    private readonly float[] _visUgScratch = new float[3];
+    private static readonly float[] UnitXAxis = { 1f, 0f, 0f };
+    private static readonly float[] UnitYAxis = { 0f, 1f, 0f };
+
     /// <summary>Emitters that reached BuildVisuals, and those that came back with nothing.</summary>
     public static long VisualsBuilt;
 
@@ -101,12 +107,11 @@ public sealed partial class Engine_FxSystem
         v.TrailLen = Math.Clamp(vis.HasTrailLen ? vis.TrailLen : 1, 1, 16);
         if (vis.HasAlignQuat)
         {
-            var qm = new float[9];
-            QuatToMat(vis.AlignQuat, qm);
-            var rg = new float[3]; var ug = new float[3]; var rg2 = new float[3]; var ug2 = new float[3];
-            MatVec(qm, new[] { 1f, 0f, 0f }, rg); MatVec(qm, new[] { 0f, 1f, 0f }, ug);
-            MatVec(rotW, rg, rg2); MatVec(rotW, ug, ug2);
-            v.AxisR = rg2; v.AxisU = ug2;
+            QuatToMat(vis.AlignQuat, _visAlignMatScratch);
+            MatVec(_visAlignMatScratch, UnitXAxis, _visRgScratch);
+            MatVec(_visAlignMatScratch, UnitYAxis, _visUgScratch);
+            MatVec(rotW, _visRgScratch, v.AxisR);
+            MatVec(rotW, _visUgScratch, v.AxisU);
             v.Aligned = true;
         }
 

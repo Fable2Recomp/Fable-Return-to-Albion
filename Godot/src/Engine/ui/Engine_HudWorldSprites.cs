@@ -145,13 +145,23 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		public Color LastColour { get; set; } = new(float.NaN, float.NaN, float.NaN, float.NaN);
 	}
 
+	public const int MaxPooledMarkers = 24;
+
 	private readonly Dictionary<uint, Drawn> _drawn = new();
+	private readonly Stack<Drawn> _pool = new();
 	private readonly Engine_HudAnchorTracker _anchorTracker = new();
 	private ulong _lastPlacedFrame = ulong.MaxValue;
 	private static readonly int[] _shownByView = new int[2];
 
 	/// <summary>Number of currently live world sprites tracked by this layer.</summary>
 	public int ActiveCount => _drawn.Count;
+
+	/// <summary>Number of inactive marker hierarchies held in the reuse pool.</summary>
+	public int PoolCount => _pool.Count;
+
+	/// <summary>Caps cold unpooled marker node builds off load cover so crowds don't stall movement frames.</summary>
+	public static bool ShouldDeferUnpooledBuild(int unpooledBuiltThisFrame, bool loadCoverHeld, int maxUnpooledPerFrame = 2) =>
+		!loadCoverHeld && unpooledBuiltThisFrame >= maxUnpooledPerFrame;
 
 	/// <summary>Whether <paramref name="view"/> currently has any world-space HUD markers placed on screen.</summary>
 	public static bool HasActiveSprites(int view) =>
@@ -226,6 +236,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			return;
 		}
 
+		bool loadCoverHeld = Refii.Core.Engine_ServerSyncs.LoadCoverActive;
+		int unpooledBuiltThisFrame = 0;
 		foreach (Sprite sprite in sprites)
 		{
 			// An icon with no object word (an older bridge) still gets a key of its own.
@@ -234,7 +246,21 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				: unchecked((sprite.Type * 0x9E3779B1u) ^ sprite.Entity ^ (uint)sprite.Anchor.GetHashCode());
 			if (!_drawn.TryGetValue(key, out Drawn? drawn))
 			{
-				drawn = Build(sprite, key);
+				if (_pool.Count > 0)
+				{
+					drawn = _pool.Pop();
+					ResetPooled(drawn, sprite, key);
+				}
+				else
+				{
+					if (ShouldDeferUnpooledBuild(unpooledBuiltThisFrame, loadCoverHeld))
+					{
+						continue;
+					}
+
+					drawn = Build(sprite, key);
+					++unpooledBuiltThisFrame;
+				}
 				drawn.Key = key;
 				_drawn[key] = drawn;
 				++VisualGeneration;
@@ -287,7 +313,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			drawn.ShownRgb = rgb;
 		}
 
-		// An icon the guest has dropped goes with it — the vector is its lifetime.
+		// An icon the guest has dropped returns to the pool (up to MaxPooledMarkers) so camera turns
+		// and crowd proximity don't churn Node3D/MeshInstance3D allocs or QueueFree teardown.
 		_stale.Clear();
 		foreach ((uint key, Drawn drawn) in _drawn)
 		{
@@ -297,7 +324,15 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				{
 					++VisualGeneration;
 				}
-				drawn.Node.QueueFree();
+				if (_pool.Count < MaxPooledMarkers)
+				{
+					drawn.Node.Visible = false;
+					_pool.Push(drawn);
+				}
+				else
+				{
+					drawn.Node.QueueFree();
+				}
 				_stale.Add(key);
 			}
 		}
@@ -364,6 +399,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			System.Threading.Volatile.Write(ref _shownByView[SightView], 0);
 		}
 		_anchorTracker.Clear();
+		_drawn.Clear();
+		_pool.Clear();
 	}
 
 	public override void _Process(double delta) => PlaceNow(delta);
@@ -671,6 +708,52 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			Node = node, Icon = icon, IconMaterial = material, Title = title, Opinion = opinion, Badge = badge,
 			ShownTexture = sprite.TextureHash,
 		};
+	}
+
+	private void ResetPooled(Drawn drawn, Sprite sprite, uint key)
+	{
+		drawn.Node.Name = $"Sprite{sprite.Type}_{key:X8}";
+		drawn.Node.Visible = false;
+		drawn.Title.Mesh = null;
+		drawn.Title.MaterialOverride = null;
+		drawn.Title.Visible = true;
+		drawn.TitleMaterial = null;
+		drawn.Opinion.Mesh = null;
+		drawn.Opinion.MaterialOverride = null;
+		drawn.Opinion.Visible = true;
+		drawn.OpinionMaterial = null;
+		drawn.Badge.Mesh = null;
+		drawn.Badge.MaterialOverride = null;
+		drawn.Badge.Visible = false;
+		drawn.BadgeMaterial = null;
+		if (drawn.Bar is { } bars)
+		{
+			for (int i = 0; i < bars.Length; i++)
+			{
+				bars[i].Visible = false;
+			}
+		}
+
+		drawn.ShownTexture = 0u;
+		drawn.ShownOwn = null;
+		drawn.ShownTitle = null;
+		drawn.ShownOpinion = null;
+		drawn.ShownBadge = null;
+		drawn.ShownRgb = Colors.Transparent;
+		drawn.DrawnScale = float.NaN;
+		drawn.DrawnAlpha = float.NaN;
+		drawn.LastCanvas = new Vector2(float.NaN, float.NaN);
+		drawn.LastSight = new Vector3(float.NaN, float.NaN, float.NaN);
+		drawn.LastPieceScale = float.NaN;
+		drawn.LastSize = float.NaN;
+		drawn.LastTitleHeight = float.NaN;
+		drawn.LastColour = new Color(float.NaN, float.NaN, float.NaN, float.NaN);
+
+		if (TextureFor(sprite.TextureHash) is { } texture)
+		{
+			drawn.ShownTexture = sprite.TextureHash;
+			drawn.IconMaterial.SetShaderParameter(Param_tex, texture);
+		}
 	}
 
 	/// <summary>Names the live set when it changes — type, texture, whether it resolved. Capped.</summary>

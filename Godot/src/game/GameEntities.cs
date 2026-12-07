@@ -332,12 +332,17 @@ public partial class GameEntities : Node3D
     /// one. In-flight workers may retain this instance until their asset work completes; they do
     /// not publish Current. Closing and draining this owner's completion channel ensures workers
     /// remain tracked through their final publication attempt without disposing shared results.</remarks>
+    /// <summary>Never strip recorded surface arrays on exit when Godot's global ResourceLoader still caches the shared mesh.</summary>
+    public static bool ShouldForgetEntityMeshOnExit(string? resourcePath, bool resourceLoaderCached) =>
+        string.IsNullOrEmpty(resourcePath) || !resourceLoaderCached;
+
     public override void _ExitTree()
     {
         _shuttingDown = true;
         foreach (Mesh? mesh in _meshes.Values)
         {
-            if (mesh is not null && GodotObject.IsInstanceValid(mesh))
+            if (mesh is not null && GodotObject.IsInstanceValid(mesh) &&
+                ShouldForgetEntityMeshOnExit(mesh.ResourcePath, !string.IsNullOrEmpty(mesh.ResourcePath) && ResourceLoader.HasCached(mesh.ResourcePath)))
             {
                 Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
             }
@@ -958,7 +963,7 @@ public partial class GameEntities : Node3D
         bool restated = title.RestatesEntities;
         bool outdoorsInSunlightGlobal = IsAnyViewOutdoorsInSunlight();
         float reachScaleGlobal = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
-        float sunFarDepthGlobal = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+        float sunFarDepthGlobal = Refii.Lighting.Engine_LevelLighting.ActiveSunShadowDistance;
         Vector3 lightTravelGlobal = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
         float shadowBleedRadiusGlobal = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(
             reachScaleGlobal, sunFarDepthGlobal);
@@ -1850,6 +1855,11 @@ public partial class GameEntities : Node3D
                         if (visSlot >= 0)
                         {
                             float itemExtent = System.MathF.Max(boundsHalf.X, System.MathF.Max(boundsHalf.Y, boundsHalf.Z)) * 2.0f;
+                            bool canCastShadow = rec.CasterFlags == 0xFFFFFFFFu || (rec.CasterFlags & 0x40u) == 0u;
+                            float baseReach = (!entityIndoors && canCastShadow)
+                                ? (itemExtent >= 8.0f ? 1000.0f : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemExtent, 1.0f))
+                                : 0f;
+                            Refii.Core.Engine_VisibilityOracle.SetShadowMetadata(visSlot, baseReach, entityIndoors);
                             visTier = Refii.Core.Engine_VisibilityOracle.UpdateAndQueryRig(
                                 visSlot,
                                 boundsCenter,
@@ -2476,6 +2486,17 @@ public partial class GameEntities : Node3D
         drawn = Transform3D.Identity;
         return false;
     }
+
+    /// <summary>
+    /// Returns true when <paramref name="address"/> resolves to a live dynamic entity (or a
+    /// non-static entity awaiting its mesh build) rather than a static-world-owned prop or
+    /// meshless helper entity.
+    /// </summary>
+    public bool IsDynamicEntity(uint address) =>
+        address != 0u &&
+        _entities.TryGetValue(address, out DynamicEntityRecord? rec) &&
+        ((rec.Node is { } node && GodotObject.IsInstanceValid(node)) ||
+         (rec.ModelHash != 0u && !Refii.Entities.Engine_StaticWorldRegistry.IsOwnedByStaticWorld(rec.RecordHash)));
 
     private uint _lastSecondViewZoneAddress;
 
@@ -3375,16 +3396,18 @@ public partial class GameEntities : Node3D
             : Refii.Entities.Engine_FarRigPoseRate.Due(_tickCompletedThisWalk, _farRigFromSeconds,
                 _farRigToSeconds, _farRigHz, FarRigPoseSpread, address, sinceWriteMs);
 
+    /// <summary>Default gameplay entity-creation frame budget in ms when <c>entity_create_budget_ms</c> is unset.</summary>
+    public const float DefaultEntityCreateBudgetMs = 2.5f;
+
     /// <summary>
     /// `entity_create_budget_ms`: in play, the milliseconds of creation a frame may spend, at
-    /// least one creation a frame (<see cref="Refii.Entities.Engine_EntityCreateBudget"/>); 0 (the
-    /// default) keeps the minimum of 8 and the 2 ms from the walk's start. Live through `cvar-set`.
+    /// least one creation a frame (<see cref="Refii.Entities.Engine_EntityCreateBudget"/>). Live through `cvar-set`.
     /// </summary>
     public static double EntityCreateBudgetMs = ReadEntityCreateBudgetMs();
 
     private static double ReadEntityCreateBudgetMs() =>
         Refii.Entities.Engine_EntityCreateBudget.Clamp(Refii.Core.Engine_RefiiConfig.Float(
-            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_create_budget_ms", 0f));
+            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_create_budget_ms", DefaultEntityCreateBudgetMs));
 
     /// <summary>
     /// `far_rig_pose_hz`: the far rigs' write rate in real time; 0 (the default) leaves them on the

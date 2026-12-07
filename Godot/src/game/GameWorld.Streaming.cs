@@ -47,13 +47,6 @@ public partial class GameWorld
 		if (!PumpRegionRetirement()) return;
 
 		FollowGuestIntoTheWorld();
-		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta, _camera);
-		Refii.Level.Engine_GpuIndirectFoliage.ProbeIndirectSupport();
-		Refii.Level.Engine_StaticHiZCuller.Tick();
-		if (Refii.Core.Engine_CullingAudit.AnyActive)
-		{
-			Refii.Core.Engine_CullingAudit.Tick(delta, _camera, _region, _entities);
-		}
 		if (HasActiveWorld)
 		{
 			System.Threading.Interlocked.Increment(ref _activeWorldFrames);
@@ -77,6 +70,18 @@ public partial class GameWorld
 		PumpDeferredCompaction();
 		PumpLohHighWatermark();
 		TraceEntities();
+		UpdateWorldCamera(delta);
+		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta, _camera);
+		Refii.Level.Engine_GpuIndirectFoliage.ProbeIndirectSupport();
+		Refii.Level.Engine_StaticHiZCuller.Tick();
+		if (Refii.Core.Engine_CullingAudit.AnyActive)
+		{
+			Refii.Core.Engine_CullingAudit.Tick(delta, _camera, _region, _entities);
+		}
+	}
+
+	private void UpdateWorldCamera(double delta)
+	{
 		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && Engine_TitleGame.Active.ApplyCamera(_camera))
 		{
 			_cameraDirty = true;
@@ -445,11 +450,20 @@ public partial class GameWorld
 		Refii.Models.Engine_PipelineWarmup.End();
 		_entities?.ReportLoadBuilds();
 		Refii.Core.Engine_FramePhases.ArmDrawTrace("cover-release", 3);
+		// Wait to free build-time CPU mesh copies and compact LOH fragmentation WHILE the loading screen
+		// cover is still active so active gameplay never inherits uncompacted 300+ MB LOH gaps.
+		if (_region is not null && _propHoldFrames < PropHoldFrameLimit)
+		{
+			Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
+		}
+		CompactBeforeLoadCoverRelease();
+
 		// The title clears its tone-map history for as long as a level streams
 		// (`sub_82181B68`), so the first frame after the load snaps the statistics; a cave
 		// theme with EXPOSURE_SPEED 0 then holds that snap.
 		Refii.Lighting.Engine_PostFxEffect.ResetHistory();
 		SetWorldBuildHeld(false);
+		GameIdlePower.NotifyActivity();
 		if (_entities is { } released)
 		{
 			released.LoadHold = false;
@@ -470,11 +484,6 @@ public partial class GameWorld
 				(_entities?.DescribeHero() ?? "no entity feed"));
 		}
 
-		if (_region is not null && _propHoldFrames < PropHoldFrameLimit)
-		{
-			Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
-		}
-		CompactLargeObjectHeap();
 		Refii.Core.Engine_FramePhases.ResetMetrics();
 	}
 
@@ -517,6 +526,7 @@ public partial class GameWorld
 		{
 			_heldSince = System.Diagnostics.Stopwatch.GetTimestamp();
 			_activeHoldGuestSteps = 0;
+			_lohWatermarkLogged = false;
 			Refii.Lighting.Engine_GiRefresh.HoldForWorldLoad = true;
 			// A compaction still owed by the last release runs under this loading screen, before
 			// the next build's buffers land on top of the old gaps.
@@ -536,48 +546,12 @@ public partial class GameWorld
 		HostBridge.SetWorldBuildPending(held);
 	}
 
-	/// <summary>
-	/// Compacts the large-object heap and runs Godot <see cref="RefCounted"/> finalizers so
-	/// unreferenced GPU textures, shadow map atlases, meshes and materials are released from VRAM.
-	/// </summary>
-	/// <remarks>
-	/// Bank containers, mesh arrays and texture buffers exceed the 85 KB threshold, so a region
-	/// load churns the LOH, which .NET sweeps but never compacts unless asked; the gaps stay
-	/// committed. Furthermore, Godot's C# <see cref="RefCounted"/> wrappers (<see cref="Texture2D"/>,
-	/// <see cref="Texture2DArray"/>, <see cref="ArrayMesh"/>, <see cref="ShaderMaterial"/>) only
-	/// decrement their native <see cref="RenderingServer"/> refcounts when their finalizers run,
-	/// so <see cref="GC.WaitForPendingFinalizers"/> followed by a second collection is required
-	/// to reclaim VRAM across level transitions.
-	/// </remarks>
-	private static void CompactLargeObjectHeap()
-	{
-		long before = System.GC.GetTotalMemory(false);
-		// Compacts only under `android_loh_compaction` (GameWorld.Retirement.cs).
-		if (CollectWithoutCompaction(before))
-		{
-			return;
-		}
-
-		int deferSeconds = DeferSeconds();
-		if (deferSeconds > 0)
-		{
-			_compactionDue = System.Diagnostics.Stopwatch.GetTimestamp() +
-				deferSeconds * System.Diagnostics.Stopwatch.Frequency;
-			_compactionPauseFrames = 0;
-			GD.Print($"[game-world] large-object heap compaction deferred: at the first pause menu, " +
-				$"the next load, or in {deferSeconds} s ({before / 1048576.0:0} MB live)");
-			return;
-		}
-
-		Compact(before);
-	}
-
 	private static bool CompactsLargeObjectsOnRetirement() =>
 		CompactsLargeObjects();
 
 	/// <summary>
-	/// `loh_compaction_defer_seconds` (default 5; 0 runs compaction at release): when above 0,
-
+	/// `loh_compaction_defer_seconds` (legacy key retained for config compatibility).
+	/// </summary>
 	private static int DeferSeconds()
 	{
 		try
@@ -593,7 +567,7 @@ public partial class GameWorld
 
 	public const string DeferSecondsKey = "loh_compaction_defer_seconds";
 
-	/// <summary>One frame of play: the owed compaction, once paused under the pause menu.</summary>
+	/// <summary>One frame of play: the owed compaction runs only once paused under the pause menu.</summary>
 	private static void PumpDeferredCompaction()
 	{
 		if (_compactionDue == 0 || WorldBuildHeld)
@@ -609,10 +583,6 @@ public partial class GameWorld
 		{
 			RunDeferredCompaction("the pause menu");
 		}
-		else if (System.Diagnostics.Stopwatch.GetTimestamp() >= _compactionDue)
-		{
-			RunDeferredCompaction("the deferral deadline");
-		}
 	}
 
 	private static void RunDeferredCompaction(string when)
@@ -624,7 +594,8 @@ public partial class GameWorld
 
 		_compactionDue = 0;
 		GD.Print($"[game-world] running the deferred large-object heap compaction at {when}");
-		Compact(System.GC.GetTotalMemory(false));
+		bool forceBlocking = string.Equals(when, "the next load", System.StringComparison.Ordinal);
+		Compact(System.GC.GetTotalMemory(false), forceBlocking: forceBlocking);
 	}
 
 	internal static bool TryArmLohCompactionOnce()
@@ -641,17 +612,26 @@ public partial class GameWorld
 		}
 	}
 
-	private static void Compact(long before)
+	private static void Compact(long before, bool forceBlocking = false)
 	{
 		long started = System.Diagnostics.Stopwatch.GetTimestamp();
 		Refii.Hero.Engine_HeroTextureMorph.TrimDecodedSources();
 		Refii.Level.Engine_TerrainSplatMaterial.ClearSharedCache();
-		// WaitForPendingFinalizers blocks the calling main thread and stalls post-load FPS; run
-		// non-blocking optimized collection unless compaction was explicitly triggered via `when`
-		// under the loading screen ("the next load").
-		System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false, compacting: false);
-		_ = TryArmLohCompactionOnce();
-		System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false, compacting: true);
+		if (forceBlocking)
+		{
+			// Behind the loading screen cover: force a real sweep + finalizer drain + blocking LOH
+			// compaction while live memory is at its minimum so gameplay never inherits uncompacted fragmentation.
+			System.GC.Collect(2, System.GCCollectionMode.Forced, blocking: true, compacting: false);
+			System.GC.WaitForPendingFinalizers();
+			_ = TryArmLohCompactionOnce();
+			System.GC.Collect(2, System.GCCollectionMode.Forced, blocking: true, compacting: true);
+		}
+		else
+		{
+			System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false, compacting: false);
+			_ = TryArmLohCompactionOnce();
+			System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false, compacting: true);
+		}
 
 		System.GCMemoryInfo info = System.GC.GetGCMemoryInfo();
 		long lohAfter = ReadLohLiveBytes(info);
@@ -665,6 +645,30 @@ public partial class GameWorld
 			$"{System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms");
 	}
 
+	private static void CompactBeforeLoadCoverRelease()
+	{
+		if (Refii.Core.Engine_RdHealth.IsDeviceLost)
+		{
+			return;
+		}
+
+		System.GCMemoryInfo info = System.GC.GetGCMemoryInfo();
+		long fragmentedBytes = ReadLohFragmentedBytes(info);
+		long liveLohBytes = ReadLohLiveBytes(info);
+		if (_compactionDue != 0 || ShouldCompactBeforeLoadCoverRelease(fragmentedBytes, liveLohBytes, _lohBaselineBytes))
+		{
+			_compactionDue = 0;
+			_compactionPauseFrames = 0;
+			Compact(System.GC.GetTotalMemory(false), forceBlocking: true);
+			return;
+		}
+
+		if (_lohBaselineBytes < 0 && liveLohBytes >= 0)
+		{
+			_lohBaselineBytes = liveLohBytes;
+		}
+	}
+
 	private static long ReadLohLiveBytes(System.GCMemoryInfo info)
 	{
 		// GenerationInfo[3] is LOH in .NET (0=Gen0, 1=Gen1, 2=Gen2, 3=LOH, 4=POH).
@@ -672,6 +676,23 @@ public partial class GameWorld
 			? info.GenerationInfo[3].SizeAfterBytes
 			: -1L;
 	}
+
+	public static long ReadLohFragmentedBytes(System.GCMemoryInfo info)
+	{
+		return info.GenerationInfo.Length > 3
+			? info.GenerationInfo[3].FragmentationAfterBytes
+			: -1L;
+	}
+
+	public static bool ShouldCompactBeforeLoadCoverRelease(
+		long lohFragmentedBytes,
+		long lohLiveBytes,
+		long baselineLohBytes,
+		long thresholdBytes = 64L * 1024L * 1024L) =>
+		lohFragmentedBytes >= thresholdBytes ||
+		(lohLiveBytes >= 0 && (baselineLohBytes < 0
+			? lohLiveBytes >= thresholdBytes
+			: lohLiveBytes - baselineLohBytes >= thresholdBytes));
 
 	/// <summary>
 	/// Pure policy helper deciding whether .NET ServerGC LOH growth over the post-compaction baseline
@@ -719,8 +740,12 @@ public partial class GameWorld
 			return;
 		}
 
-		GD.Print($"[game-world] LOH high-watermark reached (+{(currentLoh - _lohBaselineBytes) / 1048576.0:0} MB over {_lohBaselineBytes / 1048576.0:0} MB baseline); compacting");
-		Compact(System.GC.GetTotalMemory(false));
+		if (!_lohWatermarkLogged)
+		{
+			_lohWatermarkLogged = true;
+			_compactionDue = 1;
+			GD.Print($"[game-world] LOH high-watermark reached (+{(currentLoh - _lohBaselineBytes) / 1048576.0:0} MB over {_lohBaselineBytes / 1048576.0:0} MB baseline); scheduled for pause menu or next load");
+		}
 	}
 
 	private static void SetStreamBudget(Node node, double milliseconds) =>

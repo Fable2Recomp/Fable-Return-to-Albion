@@ -221,7 +221,7 @@ public partial class GameDevTabCulling : GameDevTab
                 c.Category.ToString(),
                 c.Total.ToString(),
                 c.VisibleNear.ToString(),
-                c.VisibleFar.ToString(),
+                (c.VisibleFar + c.DistanceCulled).ToString(),
                 c.FrustumCulled.ToString(),
                 c.HiZOccluded.ToString(),
             });
@@ -276,11 +276,11 @@ public partial class GameDevTabCulling : GameDevTab
                 _pipTexture.GetHeight() != img.GetHeight() ||
                 _pipTexture.GetImage()?.GetFormat() != img.GetFormat())
             {
-                _pipTexture = ImageTexture.CreateFromImage(img);
+                _pipTexture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(img);
             }
             else
             {
-                _pipTexture.Update(img);
+                Refii.Textures.Engine_TextureUpload.SetImage(_pipTexture, img, allowD3D12Replace: false);
             }
             _hizPip.Texture = _pipTexture;
         }

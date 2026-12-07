@@ -403,7 +403,11 @@ public static class Engine_PropShadow
 	/// One Transform3D in MultiMesh buffer order: three rows of the basis, each followed by that
 	/// row's origin component — the layout `Engine_PropStreamer` reads the buffer back in.
 	/// </summary>
-	public static void WriteSlot(float[] buffer, int at, Transform3D t)
+	public static void WriteSlot(float[] buffer, int at, Transform3D t) =>
+		WriteSlot(System.MemoryExtensions.AsSpan(buffer), at, t);
+
+	/// <inheritdoc cref="WriteSlot(float[], int, Transform3D)"/>
+	public static void WriteSlot(System.Span<float> buffer, int at, Transform3D t)
 	{
 		buffer[at] = t.Basis.Column0.X;
 		buffer[at + 1] = t.Basis.Column1.X;

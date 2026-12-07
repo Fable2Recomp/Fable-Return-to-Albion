@@ -43,7 +43,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		{
 			Image image = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
 			image.Fill(Colors.White);
-			_fallbackWhiteTexture = ImageTexture.CreateFromImage(image);
+			_fallbackWhiteTexture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
 		}
 
 		return _fallbackWhiteTexture;

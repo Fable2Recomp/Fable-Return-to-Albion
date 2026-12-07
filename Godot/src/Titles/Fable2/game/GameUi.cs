@@ -7818,7 +7818,10 @@ public partial class GameUi : Node, IGameTitleUi
 			ReportCamera();
 			TracePresentations();
 		}
-		DriveWorldIcons(guestFrame, delta);
+		using (Refii.Core.Engine_FramePhases.Measure("ui.worldicons"))
+		{
+			DriveWorldIcons(guestFrame, delta);
+		}
 		DriveCoopHeroChannel(delta);
 		if (!GameWorld.CoverHeld)
 		{
@@ -7829,7 +7832,10 @@ public partial class GameUi : Node, IGameTitleUi
 		DriveCoopWeather(delta);
 		if (!GameWorld.CoverHeld)
 		{
-			DrivePropertyTips(delta);
+			using (Refii.Core.Engine_FramePhases.Measure("ui.proptips"))
+			{
+				DrivePropertyTips(delta);
+			}
 		}
 		// What the guest told its presentations since the last frame, before any book stands.
 		if (guestFrame)
@@ -7839,7 +7845,13 @@ public partial class GameUi : Node, IGameTitleUi
 		if (guestFrame) DriveOwnedScreenProvider();
 		DriveCoopHeroX();
 		if (guestFrame) _books.Drive(_drawn, IsRevealed);
-		if (guestFrame) _spells.Follow(IsRevealed);
+		if (guestFrame)
+		{
+			using (Refii.Core.Engine_FramePhases.Measure("ui.spells"))
+			{
+				_spells.Follow(IsRevealed);
+			}
+		}
 		Fable2Input.SpellsMenuPlayer = _spells.WheelPlayer;
 		if (guestFrame || _previewObject is not null) DrivePreviewObject();
 		DriveCoopScreen(delta);

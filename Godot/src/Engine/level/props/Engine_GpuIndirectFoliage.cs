@@ -48,6 +48,8 @@ public static class Engine_GpuIndirectFoliage
     private sealed class BatchEntry
     {
         public required string Label;
+        public Rid MultiMeshRid;
+        public volatile bool BuffersResolved;
         public Rid SourceBuffer;
         public Rid DestBuffer;
         public Rid CommandBuffer;
@@ -239,7 +241,7 @@ public static class Engine_GpuIndirectFoliage
         var indirectMm = new MultiMesh();
         Rid mmRid = indirectMm.GetRid();
 
-        static (Rid Dst, Rid Cmd) InitIndirectMultiMesh(Rid rid, Rid meshRid, int instanceCount, bool setMeshFirst)
+        static void AllocateIndirectMultiMesh(Rid rid, Rid meshRid, int instanceCount, bool setMeshFirst)
         {
             if (setMeshFirst)
             {
@@ -263,48 +265,64 @@ public static class Engine_GpuIndirectFoliage
                     useIndirect: true);
                 RenderingServer.MultimeshSetMesh(rid, meshRid);
             }
-
-            return (
-                RenderingServer.MultimeshGetBufferRdRid(rid),
-                RenderingServer.MultimeshGetCommandBufferRdRid(rid));
         }
 
-        (Rid dstBuf, Rid cmdBuf) = InitIndirectMultiMesh(mmRid, mesh.GetRid(), count, _setMeshBeforeAllocate);
-        if (!dstBuf.IsValid || !cmdBuf.IsValid)
+        Rid dstBuf = default;
+        Rid cmdBuf = default;
+        bool buffersResolved = false;
+
+        if (_runtimeSupported == true)
         {
-            indirectMm.Dispose();
-            indirectMm = new MultiMesh();
-            mmRid = indirectMm.GetRid();
-            bool altOrder = !_setMeshBeforeAllocate;
-            (dstBuf, cmdBuf) = InitIndirectMultiMesh(mmRid, mesh.GetRid(), count, altOrder);
-            if (dstBuf.IsValid && cmdBuf.IsValid)
+            // Fast non-blocking path under `--render-thread separate`: enqueue Multimesh allocation
+            // and resolve its internal RD RIDs sequentially on the render thread after allocation drains.
+            AllocateIndirectMultiMesh(mmRid, mesh.GetRid(), count, _setMeshBeforeAllocate);
+        }
+        else
+        {
+            AllocateIndirectMultiMesh(mmRid, mesh.GetRid(), count, _setMeshBeforeAllocate);
+            dstBuf = RenderingServer.MultimeshGetBufferRdRid(mmRid);
+            cmdBuf = RenderingServer.MultimeshGetCommandBufferRdRid(mmRid);
+            if (!dstBuf.IsValid || !cmdBuf.IsValid)
             {
-                _setMeshBeforeAllocate = altOrder;
+                indirectMm.Dispose();
+                indirectMm = new MultiMesh();
+                mmRid = indirectMm.GetRid();
+                bool altOrder = !_setMeshBeforeAllocate;
+                AllocateIndirectMultiMesh(mmRid, mesh.GetRid(), count, altOrder);
+                dstBuf = RenderingServer.MultimeshGetBufferRdRid(mmRid);
+                cmdBuf = RenderingServer.MultimeshGetCommandBufferRdRid(mmRid);
+                if (dstBuf.IsValid && cmdBuf.IsValid)
+                {
+                    _setMeshBeforeAllocate = altOrder;
+                }
             }
-        }
 
-        if (!dstBuf.IsValid || !cmdBuf.IsValid)
-        {
-            _runtimeSupported = false;
-            indirectMm.Dispose();
-            return false;
-        }
+            if (!dstBuf.IsValid || !cmdBuf.IsValid)
+            {
+                _runtimeSupported = false;
+                indirectMm.Dispose();
+                return false;
+            }
 
-        _runtimeSupported = true;
+            _runtimeSupported = true;
+            buffersResolved = true;
+        }
 
         Aabb localAabb = mesh.GetAabb();
         Vector3 localCenter = localAabb.GetCenter();
         float localRadius = MathF.Max(localAabb.Size.Length() * 0.5f, 0.25f);
         Transform3D nodeWorld = node.IsInsideTree() ? node.GlobalTransform : node.Transform;
 
-        var srcFloats = new float[count * SourceInstanceFloats];
+        // Pack directly into the final upload byte buffer (eliminates duplicate LOH float[] + BlockCopy).
+        byte[] srcBytes = new byte[count * SourceInstanceBytes];
+        Span<float> srcFloats = MemoryMarshal.Cast<byte, float>(srcBytes.AsSpan());
         for (int i = 0; i < count; i++)
         {
             int dstOff = i * SourceInstanceFloats;
             Transform3D xform = localTransforms[i];
             if (sourceBuffer16 is not null && sourceBuffer16.Length >= (i + 1) * 16)
             {
-                System.Array.Copy(sourceBuffer16, i * 16, srcFloats, dstOff, 16);
+                sourceBuffer16.AsSpan(i * 16, 16).CopyTo(srcFloats.Slice(dstOff, 16));
             }
             else
             {
@@ -325,9 +343,6 @@ public static class Engine_GpuIndirectFoliage
             srcFloats[dstOff + 19] = localRadius * MathF.Max(0.1f, maxScale);
         }
 
-        byte[] srcBytes = new byte[count * SourceInstanceBytes];
-        Buffer.BlockCopy(srcFloats, 0, srcBytes, 0, srcBytes.Length);
-
         // Preserve tight batch CustomAabb and disable coarse node-center VisibilityRangeEnd so
         // consolidated region foliage is culled strictly per plant by fable_multimesh_cull.glsl.
         if (node.Multimesh is { } prevMm)
@@ -338,12 +353,16 @@ public static class Engine_GpuIndirectFoliage
         node.Multimesh = indirectMm;
         node.VisibilityRangeEnd = 0f;
         node.VisibilityRangeEndMargin = 0f;
+        // Ground foliage indirect batches never cast recognisable features in rippled 272p planar water reflections.
+        node.Layers &= ~Engine_ReflectionLayer.Mask;
 
         // Defer StorageBuffer/UniformBuffer creation onto the render thread inside DispatchCore
         // so separate-render-thread D3D12 never allocates/uploads RD buffers from the main thread.
         var entry = new BatchEntry
         {
             Label = !string.IsNullOrWhiteSpace(label) ? label : node.Name.ToString(),
+            MultiMeshRid = mmRid,
+            BuffersResolved = buffersResolved,
             SourceBuffer = default,
             DestBuffer = dstBuf,
             CommandBuffer = cmdBuf,
@@ -370,7 +389,44 @@ public static class Engine_GpuIndirectFoliage
             TotalIndirectInstances += count;
         }
 
+        if (!buffersResolved)
+        {
+            // Queued on RenderingServer's command queue strictly AFTER MultimeshAllocateData,
+            // preventing premature MultimeshGetBufferRdRid calls inside OnHiZPyramidReady.
+            RenderingServer.CallOnRenderThread(Callable.From(() => ResolveBatchOnRenderThread(entry)));
+        }
+
         return true;
+    }
+
+    public static bool ShouldDispatchBatch(bool detached, bool buffersResolved, bool multiMeshRidValid) =>
+        !detached && buffersResolved && multiMeshRidValid;
+
+    private static void ResolveBatchOnRenderThread(BatchEntry entry)
+    {
+        if (entry.Detached || !entry.MultiMeshRid.IsValid)
+        {
+            return;
+        }
+
+        Rid resolvedDst = RenderingServer.MultimeshGetBufferRdRid(entry.MultiMeshRid);
+        Rid resolvedCmd = RenderingServer.MultimeshGetCommandBufferRdRid(entry.MultiMeshRid);
+        if (!resolvedDst.IsValid || !resolvedCmd.IsValid)
+        {
+            return;
+        }
+
+        lock (Sync)
+        {
+            if (entry.Detached)
+            {
+                return;
+            }
+
+            entry.DestBuffer = resolvedDst;
+            entry.CommandBuffer = resolvedCmd;
+            entry.BuffersResolved = true;
+        }
     }
 
     private static void DetachBatch(BatchEntry entry)
@@ -580,7 +636,12 @@ public static class Engine_GpuIndirectFoliage
         for (int b = 0; b < snapshot.Length; b++)
         {
             BatchEntry entry = snapshot[b];
-            if (entry.Detached || !entry.CommandBuffer.IsValid || !entry.DestBuffer.IsValid)
+            if (!ShouldDispatchBatch(entry.Detached, entry.BuffersResolved, entry.MultiMeshRid.IsValid))
+            {
+                continue;
+            }
+
+            if (!entry.CommandBuffer.IsValid || !entry.DestBuffer.IsValid)
             {
                 continue;
             }
@@ -660,6 +721,9 @@ public static class Engine_GpuIndirectFoliage
             int countsByteOffset = at * 4;
             at += 4; // uvec4 counts (16 bytes) written below via MemoryMarshal
 
+            (_, float folUvPadX, float folUvPadY) = Engine_VisibilityOracle.GetCurrentMotionHiZPadding(0);
+            float folUvPad = MathF.Max(folUvPadX, folUvPadY);
+
             if (hasView1)
             {
                 for (int p = 0; p < 6; p++)
@@ -673,12 +737,13 @@ public static class Engine_GpuIndirectFoliage
                 _paramsFloats[at++] = camEye1.X;
                 _paramsFloats[at++] = camEye1.Y;
                 _paramsFloats[at++] = camEye1.Z;
-                _paramsFloats[at++] = 0f;
+                _paramsFloats[at++] = folUvPad;
             }
             else
             {
                 System.Array.Clear(_paramsFloats, at, 28);
                 at += 28;
+                _paramsFloats[at - 1] = folUvPad;
             }
 
             Buffer.BlockCopy(_paramsFloats, 0, _paramsBytes, 0, at * 4);

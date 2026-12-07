@@ -33,7 +33,7 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 30;
+    public const int Revision = 31;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -187,8 +187,8 @@ public static class GraphicsPresets
             [Refii.Level.Engine_TreeCards.Key] = "false",
             [Refii.Level.Engine_TreeCards.StartKey] = "1",
             ["tree_card_lod"] = "true",
-            [Refii.Models.Engine_TreeCardLods.ClusterKey] = "false",
-            [Refii.Models.Engine_TreeCardLods.TrunkKey] = "false",
+            [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
+            [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
             [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "1",
             [Refii.Level.Engine_TreeSwayFar.Key] = "0",
             ["mesh_lod_pixels"] = "1.25",

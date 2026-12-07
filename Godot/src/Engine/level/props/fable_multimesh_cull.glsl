@@ -79,8 +79,9 @@ bool test_hiz_visible(vec3 center, float radius) {
 		return false;
 	}
 
-	vec2 uv_min = clamp(vec2(min_x, min_y), vec2(-1.0), vec2(1.0)) * 0.5 + 0.5;
-	vec2 uv_max = clamp(vec2(max_x, max_y), vec2(-1.0), vec2(1.0)) * 0.5 + 0.5;
+	float uv_pad = max(params.cam_pos_v1.w, 0.0);
+	vec2 uv_min = max(clamp(vec2(min_x, min_y), vec2(-1.0), vec2(1.0)) * 0.5 + 0.5 - vec2(uv_pad), vec2(0.0));
+	vec2 uv_max = min(clamp(vec2(max_x, max_y), vec2(-1.0), vec2(1.0)) * 0.5 + 0.5 + vec2(uv_pad), vec2(1.0));
 
 	vec2 rect_px = max((uv_max - uv_min) * params.hiz_info.xy, vec2(1.0));
 	int max_mip_i = int(params.hiz_info.z);

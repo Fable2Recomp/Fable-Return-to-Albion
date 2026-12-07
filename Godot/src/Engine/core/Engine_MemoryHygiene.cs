@@ -28,10 +28,29 @@ public static class Engine_MemoryHygiene
 	/// back once and is logged.
 	/// </remarks>
 	/// <param name="region">The loaded region's root.</param>
-	internal static bool ShouldForgetStaticMesh(Mesh mesh) =>
-		mesh is not ArrayMesh am ||
-		(am.GetBlendShapeCount() == 0 &&
-		 (am.GetSurfaceCount() == 0 || !Refii.Models.Engine_MdlSurfaceArrays.Skinned(am, 0)));
+	internal static bool ShouldForgetStaticMesh(Mesh mesh)
+	{
+		if (mesh is not ArrayMesh am)
+		{
+			return true;
+		}
+
+		if (am.GetBlendShapeCount() > 0 || Refii.Models.Engine_MdlRig.TryFrom(am) is not null)
+		{
+			return false;
+		}
+
+		int surfaces = am.GetSurfaceCount();
+		for (int s = 0; s < surfaces; s++)
+		{
+			if (Refii.Models.Engine_MdlSurfaceArrays.Skinned(am, s))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
 
 	public static void ForgetMeshCopies(Node region)
 	{

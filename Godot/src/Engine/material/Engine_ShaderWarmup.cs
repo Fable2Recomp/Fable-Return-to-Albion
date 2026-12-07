@@ -755,6 +755,7 @@ public partial class Engine_ShaderWarmup : Node
 		Refii.Renderer.Mobile.MobileStableLightCounts.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
 		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(_viewport);
 		Refii.Lighting.Engine_LevelAmbientOcclusion.EnsureFallbackTextureBound();
+		Refii.Ui.Engine_UiParticles.WarmQuadShader();
 
 		_mesh = FullAttributeMesh();
 		_quadMesh = new QuadMesh { Size = Vector2.One };

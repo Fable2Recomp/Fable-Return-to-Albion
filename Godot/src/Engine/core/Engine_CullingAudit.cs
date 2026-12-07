@@ -202,6 +202,7 @@ public static partial class Engine_CullingAudit
     private readonly record struct FrozenNodeSnapshot(
         GeometryInstance3D Node,
         bool OriginalVisible,
+        GeometryInstance3D.ShadowCastingSetting OriginalCastShadow,
         float OriginalVisRangeEnd,
         float OriginalVisRangeMargin);
 
@@ -560,6 +561,11 @@ public static partial class Engine_CullingAudit
 
         if (root is MultiMeshInstance3D mmi && mmi.Multimesh is { } mm && mm.InstanceCount > 0)
         {
+            if (mmi.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+            {
+                return;
+            }
+
             if (mmi.HasMeta(Engine_LevelProps.IndirectFoliageEligibleMeta))
             {
                 // GPU indirect foliage culls per-plant on GPU rather than CPU VisibilityRange/Frustum.
@@ -567,7 +573,9 @@ public static partial class Engine_CullingAudit
             }
 
             total++;
-            if (!mmi.IsVisibleInTree() || (mmi.Layers & (1u | Refii.Lighting.Engine_LightZones.IndoorMask)) == 0u)
+            if (!mmi.IsVisibleInTree() ||
+                Engine_StaticHiZCuller.IsHiddenByHiZ(mmi.GetInstanceId()) ||
+                (mmi.Layers & (1u | Refii.Lighting.Engine_LightZones.IndoorMask)) == 0u)
             {
                 hidden++;
                 return;
@@ -609,7 +617,9 @@ public static partial class Engine_CullingAudit
             }
 
             total++;
-            if (!mi.IsVisibleInTree() || (mi.Layers & (1u | Refii.Lighting.Engine_LightZones.IndoorMask)) == 0u)
+            if (!mi.IsVisibleInTree() ||
+                Engine_StaticHiZCuller.IsHiddenByHiZ(mi.GetInstanceId()) ||
+                (mi.Layers & (1u | Refii.Lighting.Engine_LightZones.IndoorMask)) == 0u)
             {
                 hidden++;
                 return;
@@ -914,9 +924,10 @@ public static partial class Engine_CullingAudit
         {
             if (mmi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
             {
-                if (!mmi.Visible)
+                ulong id = mmi.GetInstanceId();
+                if (!mmi.Visible || Engine_StaticHiZCuller.IsHiddenByHiZ(id))
                 {
-                    _frozenHiddenIds.Add(mmi.GetInstanceId());
+                    _frozenHiddenIds.Add(id);
                 }
                 else
                 {
@@ -933,9 +944,10 @@ public static partial class Engine_CullingAudit
         {
             if (mi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
             {
-                if (!mi.Visible)
+                ulong id = mi.GetInstanceId();
+                if (!mi.Visible || Engine_StaticHiZCuller.IsHiddenByHiZ(id))
                 {
-                    _frozenHiddenIds.Add(mi.GetInstanceId());
+                    _frozenHiddenIds.Add(id);
                 }
                 else
                 {
@@ -961,7 +973,7 @@ public static partial class Engine_CullingAudit
         float dist = frozenEye.DistanceTo(center);
         int cls = ClassifyDistanceAndFrustum(worldBounds, dist, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin, frozenPlanes);
 
-        _frozenSnapshots.Add(new FrozenNodeSnapshot(node, node.Visible, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin));
+        _frozenSnapshots.Add(new FrozenNodeSnapshot(node, node.Visible, node.CastShadow, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin));
         if (cls != 0)
         {
             node.Visible = false;
@@ -982,6 +994,7 @@ public static partial class Engine_CullingAudit
             if (GodotObject.IsInstanceValid(snap.Node))
             {
                 snap.Node.Visible = snap.OriginalVisible;
+                snap.Node.CastShadow = snap.OriginalCastShadow;
                 snap.Node.VisibilityRangeEnd = snap.OriginalVisRangeEnd;
                 snap.Node.VisibilityRangeEndMargin = snap.OriginalVisRangeMargin;
             }

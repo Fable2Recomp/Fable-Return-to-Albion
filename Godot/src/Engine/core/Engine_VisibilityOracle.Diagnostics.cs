@@ -138,12 +138,16 @@ public static partial class Engine_VisibilityOracle
             var result = new CategoryBreakdown[catCount];
             for (int c = 0; c < catCount; c++)
             {
+                var cat = (VisibilityCategory)c;
+                bool farIsDistanceCulled = cat is VisibilityCategory.Cloth
+                    or VisibilityCategory.Fx
+                    or VisibilityCategory.Volumetric;
                 result[c] = new CategoryBreakdown(
-                    (VisibilityCategory)c,
+                    cat,
                     total[c],
                     visNear[c],
-                    visFar[c],
-                    0,
+                    farIsDistanceCulled ? 0 : visFar[c],
+                    farIsDistanceCulled ? visFar[c] : 0,
                     frustum[c],
                     hiZ[c]);
             }

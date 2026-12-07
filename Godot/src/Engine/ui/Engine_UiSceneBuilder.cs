@@ -243,7 +243,7 @@ public sealed class Engine_UiSceneBuilder
 			{
 				Image img = Image.CreateEmpty(4, 4, false, Image.Format.Rgba8);
 				img.Fill(Colors.White);
-				_fallbackWhiteTexture = ImageTexture.CreateFromImage(img);
+				_fallbackWhiteTexture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(img);
 			}
 			return _fallbackWhiteTexture;
 		}

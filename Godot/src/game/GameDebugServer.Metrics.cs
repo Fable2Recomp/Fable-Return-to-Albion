@@ -1409,27 +1409,27 @@ public partial class GameDebugServer
 						// World playback rate. The draw point is `(now - origin)/period - latency`, so drift in
 						// either term plays the world fast or slow. 1.000 is correct; `worst` is the largest
 						// single-frame excursion since it was last reset.
-						["playbackRate"] = Refii.Core.Engine_TickClock.PlaybackRate,
+						["playbackRate"] = FiniteOrNull(Refii.Core.Engine_TickClock.PlaybackRate),
 						// How far behind the newest stated tick the world is drawn: negative is healthy (near
 						// minus the draw latency), positive is starvation.
-						["playheadVsNewest"] = Refii.Core.Engine_TickClock.PlayheadVsNewest,
+						["playheadVsNewest"] = FiniteOrNull(Refii.Core.Engine_TickClock.PlayheadVsNewest),
 						// The draw points: body and camera at `playhead`, rigs at `posePlayhead`. `statedStep` is
 						// the guest's own HF step phase: which half-tick the newest pose represents.
-						["playhead"] = Refii.Core.Engine_TickClock.Playhead,
-						["pairAlpha"] = Refii.Core.Engine_TickClock.PairAlpha,
+						["playhead"] = FiniteOrNull(Refii.Core.Engine_TickClock.Playhead),
+						["pairAlpha"] = FiniteOrNull(Refii.Core.Engine_TickClock.PairAlpha),
 						// Drawn passes; should climb at the frame rate (ApplyDrawn runs every frame).
 						["drawnFrames"] = Refii.Entities.Engine_DrawnFrame.Frames,
-						["drawnAlpha"] = Refii.Entities.Engine_DrawnFrame.Alpha,
-						["drawnPeriodTicks"] = Refii.Entities.Engine_DrawnFrame.Playhead.PeriodRatio,
-						["pairAlphaAnchored"] = Refii.Core.Engine_TickClock.PairAlphaAnchored,
+						["drawnAlpha"] = FiniteOrNull(Refii.Entities.Engine_DrawnFrame.Alpha),
+						["drawnPeriodTicks"] = FiniteOrNull(Refii.Entities.Engine_DrawnFrame.Playhead.PeriodRatio),
+						["pairAlphaAnchored"] = FiniteOrNull(Refii.Core.Engine_TickClock.PairAlphaAnchored),
 						["hostPhase"] = Refii.Core.Engine_TickClock.HostPhase,
 						["useHostPhase"] = Refii.Core.Engine_TickClock.UseHostPhase,
 						["pairExtrapolated"] = Refii.Core.Engine_TickClock.PairExtrapolatedFrames,
 						["pairHeld"] = Refii.Core.Engine_TickClock.PairHeldFrames,
 						["pairFloored"] = Refii.Core.Engine_TickClock.Pair.Floored,
-						["pairWorstEarly"] = Refii.Core.Engine_TickClock.Pair.WorstEarly,
+						["pairWorstEarly"] = FiniteOrNull(Refii.Core.Engine_TickClock.Pair.WorstEarly),
 						["swapIntervals"] = string.Join(",", Refii.Entities.Engine_DrawnFrame.SwapIntervals),
-						["pairPeriodTicks"] = Refii.Core.Engine_TickClock.PairPeriodTicks,
+						["pairPeriodTicks"] = FiniteOrNull(Refii.Core.Engine_TickClock.PairPeriodTicks),
 
 						["guestGameTick"] = Refii.Core.Engine_TickClock.GuestGameTick,
 						["statedStep"] = _statedClock is { } sc
@@ -1592,4 +1592,6 @@ public partial class GameDebugServer
 				return null;
 		}
 	}
+
+	private static double? FiniteOrNull(double value) => double.IsFinite(value) ? value : null;
 }

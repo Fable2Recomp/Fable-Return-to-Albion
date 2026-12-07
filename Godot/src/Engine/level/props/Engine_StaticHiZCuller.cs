@@ -30,6 +30,14 @@ public static class Engine_StaticHiZCuller
     /// </summary>
     public static bool Enabled { get; set; } = true;
 
+    public enum StaticCullMode : byte
+    {
+        VisibleWithShadow = 0,
+        VisibleNoShadow = 1,
+        ShadowOnly = 2,
+        FullyCulled = 3,
+    }
+
     public readonly record struct StaticHiZStats(
         int TrackedTotal,
         int TrackedProps,
@@ -41,6 +49,7 @@ public static class Engine_StaticHiZCuller
     private struct Entry
     {
         public Node3D Node;
+        public Rid NodeRid;
         public ulong InstanceId;
         public int OracleSlot;
         public uint StaticRecordHash;
@@ -49,6 +58,7 @@ public static class Engine_StaticHiZCuller
         public bool IsInterior;
         public bool IsShadowsOnly;
         public float ItemLongestExtent;
+        public float BaseShadowReach;
         public bool LastHiZHidden;
         public GeometryInstance3D? ShadowProxyNode;
         public ulong ShadowProxyId;
@@ -56,6 +66,7 @@ public static class Engine_StaticHiZCuller
         public bool HasOriginalCastShadow;
         public GeometryInstance3D.ShadowCastingSetting OriginalCastShadow;
         public bool LastShadowSuppressed;
+        public StaticCullMode LastCullMode;
     }
 
     private static readonly object Sync = new();
@@ -68,6 +79,7 @@ public static class Engine_StaticHiZCuller
     private static int _trackedBatches;
     private static int _trackedTerrain;
     private static int _hiddenCount;
+    private static int _shadowOnlyCount;
     private static int _shadowSuppressedCount;
     private static int _entriesStructureVersion;
     private static Engine_VisibilityOracle.BatchQueryInput[] _batchInputs = Array.Empty<Engine_VisibilityOracle.BatchQueryInput>();
@@ -75,7 +87,8 @@ public static class Engine_StaticHiZCuller
     private static bool[] _batchSunVisible = Array.Empty<bool>();
 
     private static bool _hasLastTick;
-    private static bool _lastTickBypass;
+    private static bool _lastTickDisabled;
+    private static bool _lastTickMeshBypass;
     private static ulong _lastTickReadback;
     private static bool _lastTickReadbackFresh;
     private static ulong _lastTickCamGen;
@@ -88,6 +101,58 @@ public static class Engine_StaticHiZCuller
 
     /// <summary>Live count of static entries whose shadows are suppressed because their sun-swept volume is outside view or distance.</summary>
     public static int ShadowSuppressedCount => _shadowSuppressedCount;
+
+    /// <summary>Live count of static entries whose visual mesh is culled while keeping shadows active.</summary>
+    public static int ShadowOnlyCount => _shadowOnlyCount;
+
+    /// <summary>True when <paramref name="instanceId"/> is registered under <see cref="Engine_StaticHiZCuller"/>.</summary>
+    public static bool IsTracked(ulong instanceId)
+    {
+        if (instanceId == 0ul)
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            return RegisteredInstanceIds.Contains(instanceId);
+        }
+    }
+
+    /// <summary>
+    /// Pure 4-state static visibility/shadow mode resolver. When <paramref name="hiZMeshBypass"/> is true
+    /// (rapid camera turn or teleport), visual mesh Hi-Z hiding is bypassed while shadow culling remains active.
+    /// </summary>
+    public static StaticCullMode ResolveStaticCullMode(
+        Engine_VisibilityOracle.VisibilityTier tier,
+        bool sunShadowVisible,
+        bool isTerrain,
+        bool isInterior,
+        bool outdoorsInSunlight,
+        bool hiZMeshBypass,
+        bool cullerDisabled)
+    {
+        if (cullerDisabled)
+        {
+            return StaticCullMode.VisibleWithShadow;
+        }
+
+        bool hideMesh = !hiZMeshBypass && tier == Engine_VisibilityOracle.VisibilityTier.Occluded;
+        bool suppressShadow = isTerrain
+            ? ((tier is Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible)
+            : (((tier is Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible) ||
+               (!isInterior && outdoorsInSunlight && !sunShadowVisible));
+
+        return (hideMesh, suppressShadow) switch
+        {
+            (false, false) => StaticCullMode.VisibleWithShadow,
+            (false, true) => StaticCullMode.VisibleNoShadow,
+            (true, false) => StaticCullMode.ShadowOnly,
+            (true, true) => StaticCullMode.FullyCulled,
+        };
+    }
 
     /// <summary>True when <paramref name="instanceId"/> is currently hidden by <see cref="Engine_StaticHiZCuller"/>.</summary>
     public static bool IsHiddenByHiZ(ulong instanceId)
@@ -196,6 +261,7 @@ public static class Engine_StaticHiZCuller
             return;
         }
 
+        Refii.Lighting.Engine_ShadowReach.YieldToStaticHiZ(node);
         bool isShadowsOnly = node.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
         if (!isShadowsOnly && ShouldExemptFromStaticHiZ(modelPath, worldAabb.Size, false, isIndirectFoliage, isTerrain: false))
         {
@@ -215,6 +281,10 @@ public static class Engine_StaticHiZCuller
             !isInterior &&
             Engine_PropStreamer.IsBuildingPath(lower, maxExtent);
         float effectiveExtent = itemLongestExtent > 0f ? itemLongestExtent : maxExtent;
+        bool canCastShadow = isShadowsOnly ||
+            node.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off ||
+            Engine_ShadowProxy.IsProxied(node.GetInstanceId());
+        float baseShadowReach = ComputeBaseShadowReach(effectiveExtent, isInterior, canCastShadow);
         Engine_VisibilityOracle.VisibilityCategory category = IsClothPropPath(lower)
             ? Engine_VisibilityOracle.VisibilityCategory.Cloth
             : Engine_VisibilityOracle.VisibilityCategory.Prop;
@@ -230,7 +300,20 @@ public static class Engine_StaticHiZCuller
             isTerrain: false,
             isInterior: isInterior,
             isShadowsOnly: isShadowsOnly,
-            itemLongestExtent: effectiveExtent);
+            itemLongestExtent: effectiveExtent,
+            baseShadowReach: baseShadowReach);
+    }
+
+    private static float ComputeBaseShadowReach(float effectiveExtent, bool isInterior, bool canCastShadow)
+    {
+        if (isInterior || !canCastShadow)
+        {
+            return 0f;
+        }
+
+        return effectiveExtent >= 8.0f
+            ? 1000.0f
+            : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(effectiveExtent, 1.0f);
     }
 
     /// <summary>Updates indoor zone classification for an already-registered static prop.</summary>
@@ -260,6 +343,10 @@ public static class Engine_StaticHiZCuller
                 if (e.IsInterior != isInterior)
                 {
                     e.IsInterior = isInterior;
+                    Engine_VisibilityOracle.SetShadowMetadata(
+                        e.OracleSlot,
+                        isInterior ? 0f : e.BaseShadowReach,
+                        isInterior);
                     Entries[i] = e;
                     _entriesStructureVersion++;
                     _hasLastTick = false;
@@ -277,6 +364,7 @@ public static class Engine_StaticHiZCuller
             return;
         }
 
+        Refii.Lighting.Engine_ShadowReach.YieldToStaticHiZ(chunk);
         if (ShouldExemptFromStaticHiZ(
                 modelPath: null,
                 worldAabb.Size,
@@ -289,6 +377,9 @@ public static class Engine_StaticHiZCuller
 
         float nearGuard = isAdjacentVista ? AdjacentTerrainNearGuardMetres : PrimaryTerrainNearGuardMetres;
         float terrainExtent = MathF.Max(worldAabb.Size.X, MathF.Max(worldAabb.Size.Y, worldAabb.Size.Z));
+        bool canCastShadow = chunk.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off ||
+            Engine_ShadowProxy.IsProxied(chunk.GetInstanceId());
+        float baseShadowReach = ComputeBaseShadowReach(terrainExtent, isInterior: false, canCastShadow);
         RegisterCore(
             chunk,
             worldAabb,
@@ -300,7 +391,8 @@ public static class Engine_StaticHiZCuller
             isTerrain: true,
             isInterior: false,
             isShadowsOnly: false,
-            itemLongestExtent: terrainExtent);
+            itemLongestExtent: terrainExtent,
+            baseShadowReach: baseShadowReach);
     }
 
     /// <summary>Registers all terrain and adjacent vista chunks under a newly mounted level region.</summary>
@@ -353,7 +445,8 @@ public static class Engine_StaticHiZCuller
         bool isTerrain,
         bool isInterior,
         bool isShadowsOnly,
-        float itemLongestExtent)
+        float itemLongestExtent,
+        float baseShadowReach)
     {
         ulong id = node.GetInstanceId();
         lock (Sync)
@@ -382,10 +475,14 @@ public static class Engine_StaticHiZCuller
                 return;
             }
 
+            Engine_VisibilityOracle.SetShadowMetadata(slot, baseShadowReach, isInterior);
+            Rid nodeRid = node is VisualInstance3D vi ? vi.GetInstance() : default;
+
             RegisteredInstanceIds.Add(id);
             Entries.Add(new Entry
             {
                 Node = node,
+                NodeRid = nodeRid,
                 InstanceId = id,
                 OracleSlot = slot,
                 StaticRecordHash = recordHash,
@@ -394,7 +491,9 @@ public static class Engine_StaticHiZCuller
                 IsInterior = isInterior,
                 IsShadowsOnly = isShadowsOnly,
                 ItemLongestExtent = itemLongestExtent,
+                BaseShadowReach = baseShadowReach,
                 LastHiZHidden = false,
+                LastCullMode = StaticCullMode.VisibleWithShadow,
             });
 
             if (isTerrain)
@@ -425,7 +524,7 @@ public static class Engine_StaticHiZCuller
             return;
         }
 
-        float sunFarDepth = Refii.Lighting.Engine_LevelLighting.SunFarDepth;
+        float sunFarDepth = Refii.Lighting.Engine_LevelLighting.ActiveSunShadowDistance;
         float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
         Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
         bool outdoorsInSunlight = sunFarDepth > 0f && !Refii.Lighting.Engine_LightingFrame.CurrentInterior;
@@ -440,14 +539,17 @@ public static class Engine_StaticHiZCuller
             if (Entries.Count == 0)
             {
                 _hiddenCount = 0;
+                _shadowOnlyCount = 0;
                 _shadowSuppressedCount = 0;
                 _hasLastTick = false;
                 return;
             }
 
-            bool bypass = !Enabled || Engine_VisibilityOracle.DebugDisableHiZ || Engine_VisibilityOracle.IsHiZBypassed;
+            bool cullerDisabled = !Enabled || Engine_VisibilityOracle.DebugDisableHiZ;
+            bool hiZMeshBypass = Engine_VisibilityOracle.IsHiZBypassed;
             if (_hasLastTick &&
-                bypass == _lastTickBypass &&
+                cullerDisabled == _lastTickDisabled &&
+                hiZMeshBypass == _lastTickMeshBypass &&
                 readbackFrame == _lastTickReadback &&
                 readbackFresh == _lastTickReadbackFresh &&
                 camViewGen == _lastTickCamGen &&
@@ -462,7 +564,8 @@ public static class Engine_StaticHiZCuller
             }
 
             _hasLastTick = true;
-            _lastTickBypass = bypass;
+            _lastTickDisabled = cullerDisabled;
+            _lastTickMeshBypass = hiZMeshBypass;
             _lastTickReadback = readbackFrame;
             _lastTickReadbackFresh = readbackFresh;
             _lastTickCamGen = camViewGen;
@@ -504,11 +607,12 @@ public static class Engine_StaticHiZCuller
             if (entryCount == 0)
             {
                 _hiddenCount = 0;
+                _shadowOnlyCount = 0;
                 _shadowSuppressedCount = 0;
                 return;
             }
 
-            if (!bypass)
+            if (!cullerDisabled)
             {
                 if (_batchInputs.Length < entryCount)
                 {
@@ -538,6 +642,7 @@ public static class Engine_StaticHiZCuller
             }
 
             int hidden = 0;
+            int shadowOnly = 0;
             int shadowSuppressed = 0;
             for (int i = 0; i < entryCount; i++)
             {
@@ -547,9 +652,9 @@ public static class Engine_StaticHiZCuller
                 if ((e.StaticRecordHash != 0u && Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash)) ||
                     Engine_StaticWorldRegistry.IsNodeHiddenByPlaceDedup(e.InstanceId))
                 {
-                    if (e.LastHiZHidden || e.LastShadowSuppressed)
+                    if (e.LastHiZHidden || e.LastShadowSuppressed || e.LastCullMode != StaticCullMode.VisibleWithShadow)
                     {
-                        ApplyShadowSuppression(ref e, suppress: false);
+                        RestoreEntryVisibleState(ref e);
                         if (e.Node is GeometryInstance3D hiddenGi)
                         {
                             Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(hiddenGi, false);
@@ -557,83 +662,85 @@ public static class Engine_StaticHiZCuller
                         HiddenInstanceIds.Remove(e.InstanceId);
                         e.LastHiZHidden = false;
                         e.LastShadowSuppressed = false;
+                        e.LastCullMode = StaticCullMode.VisibleWithShadow;
                         Entries[i] = e;
                     }
 
                     continue;
                 }
 
-                bool shouldHide;
-                bool shouldSuppressShadow;
-                if (bypass)
+                if (e.IsShadowsOnly)
                 {
-                    shouldHide = false;
-                    shouldSuppressShadow = false;
-                }
-                else if (e.IsShadowsOnly)
-                {
-                    bool sunShadowVisible = _batchSunVisible[i];
-                    shouldHide = outdoorsInSunlight && !sunShadowVisible;
-                    shouldSuppressShadow = false;
-                }
-                else
-                {
-                    Engine_VisibilityOracle.VisibilityTier tier = _batchTiers[i];
-                    shouldHide = tier == Engine_VisibilityOracle.VisibilityTier.Occluded;
-                    bool sunShadowVisible = _batchSunVisible[i];
-                    if (e.IsTerrain)
+                    bool shouldHideProxy = !cullerDisabled && outdoorsInSunlight && !_batchSunVisible[i];
+                    if (shouldHideProxy != e.LastHiZHidden)
                     {
-                        shouldSuppressShadow =
-                            (tier is Engine_VisibilityOracle.VisibilityTier.Occluded
-                                or Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible;
-                    }
-                    else
-                    {
-                        shouldSuppressShadow =
-                            ((tier is Engine_VisibilityOracle.VisibilityTier.Occluded
-                                or Engine_VisibilityOracle.VisibilityTier.FrustumCulled) && !sunShadowVisible) ||
-                            (!e.IsInterior && outdoorsInSunlight && !sunShadowVisible);
-                    }
-                }
-
-                bool dirty = false;
-                if (shouldHide != e.LastHiZHidden)
-                {
-                    e.Node.Visible = !shouldHide;
-                    if (!e.IsShadowsOnly)
-                    {
-                        if (shouldHide)
+                        if (e.Node.Visible == shouldHideProxy)
                         {
-                            HiddenInstanceIds.Add(e.InstanceId);
+                            e.Node.Visible = !shouldHideProxy;
+                        }
+                        e.LastHiZHidden = shouldHideProxy;
+                        e.LastShadowSuppressed = shouldHideProxy;
+                        e.LastCullMode = shouldHideProxy ? StaticCullMode.FullyCulled : StaticCullMode.VisibleWithShadow;
+                        if (shouldHideProxy)
+                        {
+                            ShadowSuppressedIds.Add(e.InstanceId);
                         }
                         else
                         {
-                            HiddenInstanceIds.Remove(e.InstanceId);
+                            ShadowSuppressedIds.Remove(e.InstanceId);
                         }
+                        Entries[i] = e;
                     }
-                    e.LastHiZHidden = shouldHide;
-                    dirty = true;
+
+                    if (shouldHideProxy)
+                    {
+                        shadowSuppressed++;
+                    }
+                    continue;
                 }
 
-                if (shouldSuppressShadow != e.LastShadowSuppressed)
+                StaticCullMode mode = cullerDisabled
+                    ? StaticCullMode.VisibleWithShadow
+                    : ResolveStaticCullMode(
+                        _batchTiers[i],
+                        _batchSunVisible[i],
+                        e.IsTerrain,
+                        e.IsInterior,
+                        outdoorsInSunlight,
+                        hiZMeshBypass,
+                        cullerDisabled: false);
+
+                bool shouldHideMesh = mode is StaticCullMode.ShadowOnly or StaticCullMode.FullyCulled;
+                bool shouldSuppressShadow = mode is StaticCullMode.VisibleNoShadow or StaticCullMode.FullyCulled;
+
+                if (mode != e.LastCullMode)
                 {
-                    ApplyShadowSuppression(ref e, shouldSuppressShadow);
+                    ApplyStaticCullMode(ref e, mode);
+                    if (shouldHideMesh)
+                    {
+                        HiddenInstanceIds.Add(e.InstanceId);
+                    }
+                    else
+                    {
+                        HiddenInstanceIds.Remove(e.InstanceId);
+                    }
+                    e.LastHiZHidden = shouldHideMesh;
                     e.LastShadowSuppressed = shouldSuppressShadow;
-                    dirty = true;
-                }
-
-                if (dirty)
-                {
+                    e.LastCullMode = mode;
                     if (e.Node is GeometryInstance3D gi)
                     {
-                        Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(gi, shouldHide && !shouldSuppressShadow);
+                        Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(gi, mode == StaticCullMode.ShadowOnly);
                     }
                     Entries[i] = e;
                 }
 
-                if (shouldHide && !e.IsShadowsOnly)
+                if (shouldHideMesh)
                 {
                     hidden++;
+                }
+                if (mode == StaticCullMode.ShadowOnly)
+                {
+                    shadowOnly++;
                 }
                 if (shouldSuppressShadow)
                 {
@@ -642,11 +749,12 @@ public static class Engine_StaticHiZCuller
             }
 
             _hiddenCount = hidden;
+            _shadowOnlyCount = shadowOnly;
             _shadowSuppressedCount = shadowSuppressed;
         }
     }
 
-    private static void ApplyShadowSuppression(ref Entry e, bool suppress)
+    private static void EnsureProxyAndOriginalCastShadow(ref Entry e)
     {
         if (!e.ProxyLookedUp)
         {
@@ -666,49 +774,155 @@ public static class Engine_StaticHiZCuller
             }
         }
 
+        if (!e.NodeRid.IsValid && e.Node is VisualInstance3D vi)
+        {
+            e.NodeRid = vi.GetInstance();
+        }
+
+        if (e.ShadowProxyNode is null && !e.HasOriginalCastShadow && e.Node is GeometryInstance3D gi)
+        {
+            Refii.Lighting.Engine_ShadowReach.YieldToStaticHiZ(gi);
+            if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off &&
+                gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+            {
+                e.OriginalCastShadow = gi.CastShadow;
+                e.HasOriginalCastShadow = true;
+            }
+        }
+    }
+
+    private static void ApplyStaticCullMode(ref Entry e, StaticCullMode mode)
+    {
+        EnsureProxyAndOriginalCastShadow(ref e);
+
         if (e.ShadowProxyNode is { } proxy && GodotObject.IsInstanceValid(proxy))
         {
-            if (proxy.Visible == suppress)
+            switch (mode)
             {
-                proxy.Visible = !suppress;
+                case StaticCullMode.VisibleWithShadow:
+                    if (!e.Node.Visible) e.Node.Visible = true;
+                    if (e.LastCullMode == StaticCullMode.ShadowOnly && e.NodeRid.IsValid)
+                    {
+                        RenderingServer.InstanceSetVisible(e.NodeRid, true);
+                    }
+                    if (!proxy.Visible) proxy.Visible = true;
+                    ShadowSuppressedIds.Remove(e.ShadowProxyId);
+                    break;
+
+                case StaticCullMode.VisibleNoShadow:
+                    if (!e.Node.Visible) e.Node.Visible = true;
+                    if (e.LastCullMode == StaticCullMode.ShadowOnly && e.NodeRid.IsValid)
+                    {
+                        RenderingServer.InstanceSetVisible(e.NodeRid, true);
+                    }
+                    if (proxy.Visible) proxy.Visible = false;
+                    ShadowSuppressedIds.Add(e.ShadowProxyId);
+                    break;
+
+                case StaticCullMode.ShadowOnly:
+                    if (!e.Node.Visible) e.Node.Visible = true;
+                    if (e.NodeRid.IsValid)
+                    {
+                        RenderingServer.InstanceSetVisible(e.NodeRid, false);
+                    }
+                    if (!proxy.Visible) proxy.Visible = true;
+                    ShadowSuppressedIds.Remove(e.ShadowProxyId);
+                    break;
+
+                case StaticCullMode.FullyCulled:
+                    if (e.Node.Visible) e.Node.Visible = false;
+                    if (proxy.Visible) proxy.Visible = false;
+                    ShadowSuppressedIds.Add(e.ShadowProxyId);
+                    break;
             }
-            if (suppress)
-            {
-                ShadowSuppressedIds.Add(e.ShadowProxyId);
-            }
-            else
-            {
-                ShadowSuppressedIds.Remove(e.ShadowProxyId);
-            }
+
             return;
         }
 
-        if (e.Node is GeometryInstance3D gi)
+        if (e.Node is GeometryInstance3D gi && e.HasOriginalCastShadow)
         {
-            if (suppress)
+            switch (mode)
             {
-                if (!e.HasOriginalCastShadow &&
-                    gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off &&
-                    gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
-                {
-                    e.OriginalCastShadow = gi.CastShadow;
-                    e.HasOriginalCastShadow = true;
-                }
+                case StaticCullMode.VisibleWithShadow:
+                    if (!e.Node.Visible) e.Node.Visible = true;
+                    if (gi.CastShadow != e.OriginalCastShadow) gi.CastShadow = e.OriginalCastShadow;
+                    ShadowSuppressedIds.Remove(e.InstanceId);
+                    break;
 
-                if (e.HasOriginalCastShadow && gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
-                {
-                    gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-                }
-                ShadowSuppressedIds.Add(e.InstanceId);
+                case StaticCullMode.VisibleNoShadow:
+                    if (!e.Node.Visible) e.Node.Visible = true;
+                    if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
+                    {
+                        gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                    }
+                    ShadowSuppressedIds.Add(e.InstanceId);
+                    break;
+
+                case StaticCullMode.ShadowOnly:
+                    if (!e.Node.Visible) e.Node.Visible = true;
+                    if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+                    {
+                        gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
+                    }
+                    ShadowSuppressedIds.Remove(e.InstanceId);
+                    break;
+
+                case StaticCullMode.FullyCulled:
+                    if (e.Node.Visible) e.Node.Visible = false;
+                    if (gi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
+                    {
+                        gi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                    }
+                    ShadowSuppressedIds.Add(e.InstanceId);
+                    break;
             }
-            else
+
+            return;
+        }
+
+        bool hideNonCaster = mode is StaticCullMode.ShadowOnly or StaticCullMode.FullyCulled;
+        if (e.Node.Visible == hideNonCaster)
+        {
+            e.Node.Visible = !hideNonCaster;
+        }
+    }
+
+    private static void RestoreEntryVisibleState(ref Entry e)
+    {
+        if (!GodotObject.IsInstanceValid(e.Node))
+        {
+            return;
+        }
+
+        if (e.LastCullMode == StaticCullMode.ShadowOnly && e.NodeRid.IsValid && e.Node.Visible)
+        {
+            RenderingServer.InstanceSetVisible(e.NodeRid, true);
+        }
+
+        if (e.ShadowProxyNode is { } proxy && GodotObject.IsInstanceValid(proxy))
+        {
+            if (!proxy.Visible)
             {
-                if (e.HasOriginalCastShadow && gi.CastShadow != e.OriginalCastShadow)
-                {
-                    gi.CastShadow = e.OriginalCastShadow;
-                }
-                ShadowSuppressedIds.Remove(e.InstanceId);
+                proxy.Visible = true;
             }
+            ShadowSuppressedIds.Remove(e.ShadowProxyId);
+        }
+        else if (e.HasOriginalCastShadow && e.Node is GeometryInstance3D gi)
+        {
+            if (gi.CastShadow != e.OriginalCastShadow)
+            {
+                gi.CastShadow = e.OriginalCastShadow;
+            }
+            ShadowSuppressedIds.Remove(e.InstanceId);
+        }
+
+        if (e.IsShadowsOnly)
+        {
+            if (!e.Node.Visible)
+            {
+                e.Node.Visible = true;
+            }
+            ShadowSuppressedIds.Remove(e.InstanceId);
         }
     }
 
@@ -752,9 +966,17 @@ public static class Engine_StaticHiZCuller
                 }
 
                 Entry e = Entries[i];
-                if (e.LastShadowSuppressed)
+                if (e.LastHiZHidden && !e.Node.Visible)
                 {
-                    ApplyShadowSuppression(ref e, suppress: false);
+                    if ((e.StaticRecordHash == 0u || !Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash)) &&
+                        !Engine_StaticWorldRegistry.IsNodeHiddenByPlaceDedup(e.InstanceId))
+                    {
+                        e.Node.Visible = true;
+                    }
+                }
+                if (e.LastShadowSuppressed || e.LastCullMode == StaticCullMode.ShadowOnly)
+                {
+                    RestoreEntryVisibleState(ref e);
                 }
                 if (e.Node is GeometryInstance3D gi)
                 {
@@ -769,6 +991,7 @@ public static class Engine_StaticHiZCuller
                     ShadowSuppressedIds.Remove(e.ShadowProxyId);
                 }
                 if (e.LastHiZHidden && _hiddenCount > 0) _hiddenCount--;
+                if (e.LastCullMode == StaticCullMode.ShadowOnly && _shadowOnlyCount > 0) _shadowOnlyCount--;
                 if (e.LastShadowSuppressed && _shadowSuppressedCount > 0) _shadowSuppressedCount--;
                 DecrementCategoryCount(in e);
                 int last = Entries.Count - 1;
@@ -864,7 +1087,7 @@ public static class Engine_StaticHiZCuller
             for (int i = 0; i < Entries.Count; i++)
             {
                 Entry e = Entries[i];
-                if (e.LastHiZHidden && GodotObject.IsInstanceValid(e.Node))
+                if (e.LastHiZHidden && GodotObject.IsInstanceValid(e.Node) && !e.Node.Visible)
                 {
                     if ((e.StaticRecordHash == 0u || !Engine_StaticWorldRegistry.IsRecordHidden(e.StaticRecordHash)) &&
                         !Engine_StaticWorldRegistry.IsNodeHiddenByPlaceDedup(e.InstanceId))
@@ -872,9 +1095,9 @@ public static class Engine_StaticHiZCuller
                         e.Node.Visible = true;
                     }
                 }
-                if (e.LastShadowSuppressed && GodotObject.IsInstanceValid(e.Node))
+                if (GodotObject.IsInstanceValid(e.Node))
                 {
-                    ApplyShadowSuppression(ref e, suppress: false);
+                    RestoreEntryVisibleState(ref e);
                 }
                 if (GodotObject.IsInstanceValid(e.Node) && e.Node is GeometryInstance3D gi)
                 {
@@ -892,6 +1115,7 @@ public static class Engine_StaticHiZCuller
             _trackedBatches = 0;
             _trackedTerrain = 0;
             _hiddenCount = 0;
+            _shadowOnlyCount = 0;
             _shadowSuppressedCount = 0;
         }
     }

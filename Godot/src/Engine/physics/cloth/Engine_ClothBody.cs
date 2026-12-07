@@ -720,6 +720,27 @@ public partial class Engine_ClothBody : MeshInstance3D
         {
             Visible = wantVisible;
         }
+        if (wantVisible)
+        {
+            float parentRangeEnd = parent.VisibilityRangeEnd;
+            if (parentRangeEnd > 0.0f)
+            {
+                if (!Mathf.IsEqualApprox(VisibilityRangeEnd, parentRangeEnd))
+                {
+                    VisibilityRangeEnd = parentRangeEnd;
+                    VisibilityRangeEndMargin = parent.VisibilityRangeEndMargin;
+                }
+            }
+            else if (_skeleton is null && _hasStaticWorldCache)
+            {
+                float far = EffectiveMaxDistance(StatedMaxDistance(parent), ClothDistanceScale) + 6.0f;
+                if (far > 0.0f && !Mathf.IsEqualApprox(VisibilityRangeEnd, far))
+                {
+                    VisibilityRangeEnd = far;
+                    VisibilityRangeEndMargin = 2.0f;
+                }
+            }
+        }
         if (!wantVisible)
         {
             return;

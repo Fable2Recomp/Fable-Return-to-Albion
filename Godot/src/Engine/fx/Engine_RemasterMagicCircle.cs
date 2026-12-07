@@ -103,6 +103,7 @@ public static class Engine_RemasterMagicCircle
 		public bool HasSmoothedColor;
 		public bool SeenThisWalk;
 		public int OracleSlot = -1;
+		public int ReadyFrames;
 
 		// Cached uniform/property values to avoid redundant Godot interop writes.
 		public float LastShaderAlpha = -1f;
@@ -972,13 +973,22 @@ public static class Engine_RemasterMagicCircle
 					or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
 			}
 			bool visible = alpha > 0.004f && !frozenHidden && !oracleHidden;
+			if (rig.Motes.IsInsideTree() && rig.ReadyFrames < 4)
+			{
+				rig.ReadyFrames++;
+			}
+			bool motesReady = visible && rig.ReadyFrames >= 2;
 			if (rig.RingMeshNode.Visible != visible)
 			{
 				rig.RingMeshNode.Visible = visible;
 			}
-			if (rig.Motes.Emitting != visible)
+			if (rig.Motes.Visible != motesReady)
 			{
-				rig.Motes.Emitting = visible;
+				rig.Motes.Visible = motesReady;
+			}
+			if (rig.Motes.Emitting != motesReady)
+			{
+				rig.Motes.Emitting = motesReady;
 			}
 			if (!visible)
 			{
@@ -1203,7 +1213,7 @@ public static class Engine_RemasterMagicCircle
 		ringMat.SetShaderParameter("fx_soft_inv", 0.0f);
 
 		Image perimImg = Image.CreateEmpty(AngularBins, 1, false, Image.Format.Rf);
-		ImageTexture perimTex = ImageTexture.CreateFromImage(perimImg);
+		ImageTexture perimTex = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(perimImg);
 		Refii.Textures.Engine_TextureUpload.RetireTransientImage(perimImg);
 
 		var moteProc = new ShaderMaterial { Shader = _moteProcessShader };
@@ -1237,7 +1247,8 @@ public static class Engine_RemasterMagicCircle
 			MaterialOverride = moteRender,
 			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
 			ExtraCullMargin = 16.0f,
-			Emitting = true,
+			Visible = false,
+			Emitting = false,
 		};
 
 		var light = new OmniLight3D
@@ -1284,6 +1295,11 @@ public static class Engine_RemasterMagicCircle
 		{
 			Refii.Core.Engine_VisibilityOracle.Unregister(rig.OracleSlot);
 			rig.OracleSlot = -1;
+		}
+		if (GodotObject.IsInstanceValid(rig.Motes))
+		{
+			rig.Motes.Emitting = false;
+			rig.Motes.Visible = false;
 		}
 		if (GodotObject.IsInstanceValid(rig.Light))
 		{

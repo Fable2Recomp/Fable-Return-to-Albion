@@ -690,6 +690,10 @@ public partial class Engine_PropStreamer
             {
                 // A swaying plant, or a prop the guest states casts nothing.
                 Refii.Lighting.Engine_ShadowReach.Exclude(instance);
+                if (SwaysInWind(mesh))
+                {
+                    instance.Layers &= ~Refii.Level.Engine_ReflectionLayer.Mask;
+                }
             }
             else if (instance is MultiMeshInstance3D castingBatch)
             {

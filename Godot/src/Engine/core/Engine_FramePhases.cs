@@ -295,14 +295,21 @@ public static class Engine_FramePhases
 	}
 
 	/// <summary>
+	/// True when the frame duration reflects an intentional idle/unfocused FPS cap rather than a
+	/// genuine stall, preventing unfocused 10 FPS idle windows from logging false-positive hitches.
+	/// </summary>
+	public static bool IsIntentionalCapFrame(double totalMs, int maxFps, bool unfocused) =>
+		unfocused || (maxFps > 0 && totalMs <= (1000.0 / maxFps) * 1.35 + 2.0);
+
+	/// <summary>
 	/// Logs a frame over <see cref="HitchLogThresholdMs"/> with what moved during it. Called
 	/// once per frame start with the finished frame's cost; the sample it takes is kept as the
 	/// baseline for the next frame either way.
 	/// </summary>
-	private static void LogHitch(double totalMs)
+	private static void LogHitch(double totalMs, bool intentionalCap = false)
 	{
 		FrameCounters now = FrameCounters.Sample();
-		if (_haveCounters && totalMs >= HitchLogThresholdMs)
+		if (_haveCounters && !intentionalCap && totalMs >= HitchLogThresholdMs)
 		{
 			FrameCounters was = _previousCounters;
 			string phases = string.Empty;
@@ -358,8 +365,15 @@ public static class Engine_FramePhases
 				// name what this frame wrote into the scene.
 				Engine_InstanceUpdates.EndFrame();
 				Engine_SpikeNotes.EndFrame();
-				CatchHitch(totalMs);
-				LogHitch(totalMs);
+				bool intentionalCap = IsIntentionalCapFrame(
+					totalMs,
+					Engine_RdHealth.IsTestHost ? 0 : Engine.MaxFps,
+					!Engine_RdHealth.IsTestHost && !DisplayServer.WindowIsFocused());
+				if (!intentionalCap)
+				{
+					CatchHitch(totalMs);
+				}
+				LogHitch(totalMs, intentionalCap);
 			}
 		}
 		else
@@ -768,7 +782,7 @@ public sealed partial class Engine_FrameStartNode : Godot.Node
 		Engine_FramePhases.MarkFrameStart();
 		using (Engine_FramePhases.Measure("gpu_upload_pump"))
 		{
-			Engine_ServerSyncs.PumpWorkerGpuUploads(Engine_ServerSyncs.LoadCoverActive ? 8.0 : 4.0);
+			Engine_ServerSyncs.PumpWorkerGpuUploads(Engine_ServerSyncs.LoadCoverActive ? 8.0 : 1.5);
 		}
 
 		// The finished frame's GPU pass table, when the engine captures one (`--gpu-profile`),
@@ -830,7 +844,7 @@ public sealed partial class Engine_FrameEndNode : Godot.Node
 		Engine_ServerSyncs.NotifyMainFrameTick();
 		using (Engine_FramePhases.Measure("gpu_upload_pump_end"))
 		{
-			Engine_ServerSyncs.PumpWorkerGpuUploads(Engine_ServerSyncs.LoadCoverActive ? 12.0 : 6.0, waitForWorkers: false);
+			Engine_ServerSyncs.PumpWorkerGpuUploads(Engine_ServerSyncs.LoadCoverActive ? 12.0 : 1.5, waitForWorkers: false);
 		}
 		using (Engine_FramePhases.Measure("cloth_land"))
 		{

@@ -19,10 +19,10 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     public const string QueryShaderPath = "res://src/Engine/Lighting/fable_hiz_query.glsl";
 
     private const int ReadbackRingCount = 3;
-    private const int ReadbackBytes = Engine_VisibilityOracle.BitWordCount * sizeof(uint); // 512 bytes
+    private const int ReadbackBytes = Engine_VisibilityOracle.TotalReadbackWordCount * sizeof(uint); // 2048 bytes
     private const int AuditReadbackBytes = Engine_VisibilityOracle.AuditBitWordCount * sizeof(uint); // 128 bytes
-    private const int QueryParamsFloats = 16 + 4 + 16 + 16; // mat4 + hiz_info + near_c[4] + ray_d[4] = 52 floats
-    private const int QueryParamsBytes = QueryParamsFloats * sizeof(float); // 208 bytes
+    private const int QueryParamsFloats = 16 + 4 + 16 + 16 + 12; // mat4 + hiz_info + near_c[4] + ray_d[4] + sun/shadow/motion[3] = 64 floats
+    private const int QueryParamsBytes = QueryParamsFloats * sizeof(float); // 256 bytes
     private const int DownsamplePushBytes = 32;       // ivec2 + ivec2 + 4 uints = 32 bytes
 
     /// <summary>
@@ -64,11 +64,15 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     private readonly byte[] _queryParamsBytes = new byte[QueryParamsBytes];
     private bool _hasReadbackCallables;
     private Callable _auditReadbackCallable;
-    private Callable _viewReadbackCallable;
+    private readonly Callable[] _viewReadbackCallables = new Callable[ReadbackRingCount];
     private Callable _previewReadbackCallable;
     private Vector2I _pendingPreviewSize;
     private readonly byte[] _pushBytes = new byte[DownsamplePushBytes];
-    private readonly uint[] _readbackWords = new uint[Engine_VisibilityOracle.BitWordCount];
+    private readonly uint[] _readbackWords = new uint[Engine_VisibilityOracle.TotalReadbackWordCount];
+    private readonly ulong[] _ringDispatchFrame = new ulong[ReadbackRingCount];
+    private readonly Vector3[] _ringDispatchEye = new Vector3[ReadbackRingCount];
+    private readonly Vector3[] _ringDispatchForward = new Vector3[ReadbackRingCount];
+    private readonly bool[] _ringHasPose = new bool[ReadbackRingCount];
 
     private readonly Engine_UniformSetKey[] _downsampleSets = new Engine_UniformSetKey[10];
     private readonly Engine_UniformSetKey[] _querySets =
@@ -610,11 +614,46 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             _queryParamsFloats[pAt++] = rayDirs[k].Z;
             _queryParamsFloats[pAt++] = 0f;
         }
-        Buffer.BlockCopy(_queryParamsFloats, 0, _queryParamsBytes, 0, QueryParamsBytes);
-        _rd.BufferUpdate(paramsBuffer, 0u, QueryParamsBytes, _queryParamsBytes);
 
         int slotIdx = ringCursor;
         ringCursor = (ringCursor + 1) % ReadbackRingCount;
+
+        if (isAudit)
+        {
+            System.Array.Clear(_queryParamsFloats, pAt, 12);
+        }
+        else
+        {
+            float activeSunDist = Engine_LightingFrame.CurrentInterior ? 0f : Engine_LevelLighting.ActiveSunShadowDistance;
+            Vector3 lightTravel = Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
+            float reachScale = Engine_ShadowReach.ReadShadowReachScale();
+            bool hasPose = Engine_VisibilityOracle.TryGetViewPose(View, out Vector3 eye, out Vector3 fwd, out float frustumMinY);
+            (float worldPad, float uvPadX, float uvPadY) = Engine_VisibilityOracle.GetCurrentMotionHiZPadding(View);
+
+            _queryParamsFloats[pAt++] = lightTravel.X;
+            _queryParamsFloats[pAt++] = lightTravel.Y;
+            _queryParamsFloats[pAt++] = lightTravel.Z;
+            _queryParamsFloats[pAt++] = activeSunDist;
+
+            _queryParamsFloats[pAt++] = reachScale;
+            _queryParamsFloats[pAt++] = frustumMinY;
+            _queryParamsFloats[pAt++] = Engine_VisibilityOracle.ShadowBitWordOffset;
+            _queryParamsFloats[pAt++] = 0f;
+
+            _queryParamsFloats[pAt++] = worldPad;
+            _queryParamsFloats[pAt++] = uvPadX;
+            _queryParamsFloats[pAt++] = uvPadY;
+            _queryParamsFloats[pAt++] = 0f;
+
+            _ringDispatchFrame[slotIdx] = Engine_VisibilityOracle.CurrentFrame;
+            _ringDispatchEye[slotIdx] = eye;
+            _ringDispatchForward[slotIdx] = fwd;
+            _ringHasPose[slotIdx] = hasPose;
+        }
+
+        Buffer.BlockCopy(_queryParamsFloats, 0, _queryParamsBytes, 0, QueryParamsBytes);
+        _rd.BufferUpdate(paramsBuffer, 0u, QueryParamsBytes, _queryParamsBytes);
+
         Rid readbackRid = readbackRing[slotIdx];
         _rd.BufferClear(readbackRid, 0u, readbackByteCount);
 
@@ -661,7 +700,7 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         }
         else
         {
-            _rd.BufferGetDataAsync(readbackRid, _viewReadbackCallable);
+            _rd.BufferGetDataAsync(readbackRid, _viewReadbackCallables[slotIdx]);
         }
     }
 
@@ -772,16 +811,22 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         }
 
         _auditReadbackCallable = Callable.From<byte[]>(OnAuditAsyncReadback);
-        _viewReadbackCallable = Callable.From<byte[]>(OnViewAsyncReadback);
+        _viewReadbackCallables[0] = Callable.From<byte[]>(OnViewAsyncReadback0);
+        _viewReadbackCallables[1] = Callable.From<byte[]>(OnViewAsyncReadback1);
+        _viewReadbackCallables[2] = Callable.From<byte[]>(OnViewAsyncReadback2);
         _previewReadbackCallable = Callable.From<byte[]>(OnCachedPreviewTextureReadback);
         _hasReadbackCallables = true;
     }
 
-    private void OnViewAsyncReadback(byte[] data) => OnAsyncReadback(View, data);
+    private void OnViewAsyncReadback0(byte[] data) => OnAsyncReadback(View, 0, data);
+
+    private void OnViewAsyncReadback1(byte[] data) => OnAsyncReadback(View, 1, data);
+
+    private void OnViewAsyncReadback2(byte[] data) => OnAsyncReadback(View, 2, data);
 
     private void OnCachedPreviewTextureReadback(byte[] data) => OnPreviewTextureReadback(_pendingPreviewSize, data);
 
-    private void OnAsyncReadback(int viewIdx, byte[] data)
+    private void OnAsyncReadback(int viewIdx, int slotIdx, byte[] data)
     {
         if (_released || data is null || data.Length < ReadbackBytes ||
             !Engine_Views.MayClaimViewSlot(SplitCamera, Engine_Views.SplitDrawn))
@@ -790,7 +835,15 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
         }
 
         Buffer.BlockCopy(data, 0, _readbackWords, 0, ReadbackBytes);
-        Engine_VisibilityOracle.PublishGpuReadback(viewIdx, _readbackWords, Engine_VisibilityOracle.ViewCount);
+        Engine_VisibilityOracle.PublishGpuReadback(
+            viewIdx,
+            _readbackWords.AsSpan(0, Engine_VisibilityOracle.BitWordCount),
+            _readbackWords.AsSpan(Engine_VisibilityOracle.ShadowBitWordOffset, Engine_VisibilityOracle.BitWordCount),
+            Engine_VisibilityOracle.ViewCount,
+            _ringDispatchFrame[slotIdx],
+            _ringDispatchEye[slotIdx],
+            _ringDispatchForward[slotIdx],
+            _ringHasPose[slotIdx]);
     }
 
     /// <summary>
