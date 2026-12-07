@@ -151,12 +151,6 @@ void fragment() {
 	private Camera3D? _camera;
 	private MeshInstance3D? _quad;
 	private float _idle;
-	private bool _needsClearFrame;
-	private bool _hadAliveParticles;
-	private Transform3D _lastRootTransform;
-	private bool _hasRootTransform;
-	private Vector3 _lastQuadScale = new(float.NaN, float.NaN, float.NaN);
-	private float _lastCameraFov = float.NaN;
 
 	/// <summary>How many glint elements the tracked trees hold.</summary>
 	public int Tracked => _anchors.Count;
@@ -477,58 +471,21 @@ void fragment() {
 
 		if (_alive.Count == 0 && _bursts.Count == 0)
 		{
-			if (_hadAliveParticles)
-			{
-				_hadAliveParticles = false;
-				_needsClearFrame = true;
-			}
 			Idle(delta);
 			return;
 		}
 
 		_idle = 0f;
+		Frame(front + Clearance);
 		FableFx.LapAt = System.Diagnostics.Stopwatch.GetTimestamp();
-		int totalAliveParticles = 0;
 		foreach (Live live in _alive.Values)
 		{
 			live.Fx.Step(delta, _camera);
-			totalAliveParticles += live.Fx.DebugAlive;
 		}
 
 		foreach (OneShot burst in _bursts)
 		{
 			burst.Fx.Step(delta, _camera);
-			totalAliveParticles += burst.Fx.DebugAlive;
-		}
-
-		bool anyAliveParticles = totalAliveParticles > 0;
-		if (!anyAliveParticles)
-		{
-			if (_hadAliveParticles)
-			{
-				_hadAliveParticles = false;
-				_needsClearFrame = true;
-			}
-		}
-		else
-		{
-			_hadAliveParticles = true;
-		}
-
-		if (anyAliveParticles || _needsClearFrame)
-		{
-			Frame(front + Clearance, anyAliveParticles);
-		}
-		else
-		{
-			if (_quad is not null && _quad.Visible)
-			{
-				_quad.Visible = false;
-			}
-			if (_view is not null && _view.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
-			{
-				_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
-			}
 		}
 	}
 
@@ -577,12 +534,6 @@ void fragment() {
 			Name = "GlintView",
 			OwnWorld3D = true,
 			TransparentBg = true,
-			PositionalShadowAtlasSize = 0,
-			Msaa3D = Viewport.Msaa.Disabled,
-			UseOcclusionCulling = false,
-			UseDebanding = false,
-			GuiDisableInput = true,
-			HandleInputLocally = false,
 			RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
 		};
 		AddChild(_view);
@@ -618,8 +569,8 @@ void fragment() {
 		AddChild(_quad);
 	}
 
-	/// <summary>Covers the visible canvas at canvas depth <paramref name="z"/> and renders the stage when particles are alive.</summary>
-	private void Frame(float z, bool anyAliveParticles)
+	/// <summary>Covers the visible canvas at canvas depth <paramref name="z"/> and renders the stage.</summary>
+	private void Frame(float z)
 	{
 		if (_view is null || _camera is null || _quad is null || GetParent() is not Node3D parent || GetViewport() is not { } viewport)
 		{
@@ -631,53 +582,19 @@ void fragment() {
 
 		// In canvas space, whatever seat transform the host stands under: the stage covers the whole
 		// visible canvas, and each glint stands at its element's canvas point.
-		Transform3D nextTransform = Engine_UiTheme.CanvasTransform(parent).AffineInverse() *
+		Transform = Engine_UiTheme.CanvasTransform(parent).AffineInverse() *
 			new Transform3D(Basis.Identity, new Vector3(0f, 0f, z));
-		if (!_hasRootTransform || !_lastRootTransform.IsEqualApprox(nextTransform))
-		{
-			_lastRootTransform = nextTransform;
-			_hasRootTransform = true;
-			Transform = nextTransform;
-		}
-
-		var nextScale = new Vector3(2f * halfWidth, height, 1f);
-		if (_lastQuadScale != nextScale)
-		{
-			_lastQuadScale = nextScale;
-			_quad.Scale = nextScale;
-		}
-
-		bool showQuad = anyAliveParticles || _needsClearFrame;
-		if (_quad.Visible != showQuad)
-		{
-			_quad.Visible = showQuad;
-		}
-
-		float nextFov = Engine_UiParticleRule.FieldOfViewDegrees(height);
-		if (System.MathF.Abs(_lastCameraFov - nextFov) > 1e-4f)
-		{
-			_lastCameraFov = nextFov;
-			_camera.Fov = nextFov;
-		}
+		_quad.Scale = new Vector3(2f * halfWidth, height, 1f);
+		_quad.Visible = true;
+		_camera.Fov = Engine_UiParticleRule.FieldOfViewDegrees(height);
 
 		Vector2I pixels = (Vector2I)viewport.GetVisibleRect().Size;
-		Vector2I halfPixels = new(System.Math.Max(pixels.X / 2, 1), System.Math.Max(pixels.Y / 2, 1));
-		if (pixels.X > 0 && pixels.Y > 0 && _view.Size != halfPixels)
+		if (pixels.X > 0 && pixels.Y > 0 && _view.Size != pixels)
 		{
-			_view.Size = halfPixels;
+			_view.Size = pixels;
 		}
 
-		bool parentWillRender = viewport is not SubViewport parentSv ||
-			parentSv.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled;
-		if (parentWillRender && showQuad)
-		{
-			_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
-			_needsClearFrame = false;
-		}
-		else if (_view.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
-		{
-			_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
-		}
+		_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;
 	}
 
 	private void Idle(float delta)
@@ -687,24 +604,9 @@ void fragment() {
 			return;
 		}
 
-		if (_needsClearFrame)
-		{
-			bool parentWillRender = GetViewport() is not SubViewport parentSv ||
-				parentSv.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled;
-			if (parentWillRender)
-			{
-				_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
-				_needsClearFrame = false;
-				return;
-			}
-		}
-
 		if (_quad is not null && _quad.Visible)
 		{
 			_quad.Visible = false;
-		}
-		if (_view.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
-		{
 			_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
 		}
 
