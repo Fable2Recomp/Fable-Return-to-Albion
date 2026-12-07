@@ -197,7 +197,7 @@ public class ModMorphsTests
     {
         var hollow = new ModMorph("hollow", "hollow", "Hollow", 0, 0, 1, 0.05f);
         var written = new List<(uint Id, float Weight)>();
-        var mirror = new Engine_MorphMirrorSettings(_ => "", null, new[] { (hollow, 0.2f) }, (m, w) => written.Add((m.Id, w)));
+        var mirror = new Engine_MorphMirrorSettings(null, null, new[] { (hollow, 0.2f) }, (m, w) => written.Add((m.Id, w)));
         AssertThat(mirror.Automatic).IsTrue();
         AssertThat(mirror.LookRows).IsEqual(1);
         AssertThat(mirror.Count).IsEqual(2);

@@ -3132,13 +3132,6 @@ public static class Engine_OwnWords
 			"Pro úpravy vypni automatický vzhled", "A testreszabáshoz kapcsold ki az automatikus külsőt",
 			"カスタマイズするには外見の自動変化をオフにしてください", "사용자 지정하려면 자동 외형 변화를 끄십시오",
 			"請關閉自動外貌變化以進行自訂")
-		.Add("REFII_F2_MIRROR_SAVE_FAILED", "Could not save. Try Apply again.",
-			"Sauvegarde impossible. Réessayez Appliquer.", "Speichern fehlgeschlagen. Versuche erneut Übernehmen.",
-			"Impossibile salvare. Riprova Applica.", "No se ha podido guardar. Vuelve a probar Aplicar.",
-			"Не удалось сохранить. Нажмите «Применить» ещё раз.", "Nie udało się zapisać. Spróbuj ponownie Zastosuj.",
-			"Uložení se nezdařilo. Zkus znovu Použít.", "A mentés nem sikerült. Próbáld újra az Alkalmaz gombbal.",
-			"保存できませんでした。もう一度「適用」をお試しください。", "저장할 수 없습니다. 적용을 다시 시도하십시오.",
-			"無法儲存。請再試一次「套用」。")
 		.Add("REFII_F2_MIRROR_QUEST_DESCRIPTION", "A mirror stands in the Guild Cave. They say it shows you as you could be.",
 			"Un miroir se dresse dans la Grotte de la Guilde. On dit qu'il vous montre tel que vous pourriez être.",
 			"In der Gildenhöhle steht ein Spiegel. Man sagt, er zeigt dich so, wie du sein könntest.",

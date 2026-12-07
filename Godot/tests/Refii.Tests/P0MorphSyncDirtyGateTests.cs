@@ -8,15 +8,15 @@ using static GdUnit4.Assertions;
 namespace Refii.Tests;
 
 /// <summary>
-/// Headless feature and unit tests for Stage P0 morph synchronization dirty gating
-/// (<see cref="Engine_MorphLookSync.HasPendingPush"/> and <see cref="GameCharacterMorphs.ShouldSkipMorphStep"/>).
+/// The morph step's dirty gate (<see cref="GameCharacterMorphs.ShouldSkipMorphStep"/>) and the look it
+/// draws per player over the store (<see cref="Engine_MorphLookPreview"/>).
 /// </summary>
 [TestSuite]
 public sealed class P0MorphSyncDirtyGateTests
 {
-    private static Dictionary<string, float> Look(float weight)
+    private static Dictionary<string, float> Look(float weight, bool automatic = false)
     {
-        var values = new Dictionary<string, float> { [Engine_CharacterMorphs.StoreAutomaticKey] = 0f };
+        var values = new Dictionary<string, float> { [Engine_CharacterMorphs.StoreAutomaticKey] = automatic ? 1f : 0f };
         foreach (var slider in Engine_CharacterMorphs.Sliders)
         {
             values[Engine_CharacterMorphs.StoreKey(slider.Input)] = weight;
@@ -25,85 +25,108 @@ public sealed class P0MorphSyncDirtyGateTests
     }
 
     [TestCase]
-    public void ShouldSkipMorphStep_ReturnsTrueOnlyWhenAllInputsAreUnchangedAndNoPushPending()
+    public void ShouldSkipMorphStep_ReturnsTrueOnlyWhenTheStoreIsUnchangedAndNothingIsPending()
     {
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            hasSnapshot: true,
-            storeGen: 42u, lastStoreGen: 42u,
-            switchGen: 7, lastSwitchGen: 7,
-            previewGen: 3, lastPreviewGen: 3,
-            player1: 1, lastPlayer1: 1,
-            player2: 0, lastPlayer2: 0,
-            anyPendingPush: false)).IsTrue();
+        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(hasSnapshot: true, storeGen: 42u, lastStoreGen: 42u, anyPending: false)).IsTrue();
 
         // Missing snapshot or unavailable native bridge (storeGen == 0) must never skip.
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            false, 42u, 42u, 7, 7, 3, 3, 1, 1, 0, 0, false)).IsFalse();
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 0u, 0u, 7, 7, 3, 3, 1, 1, 0, 0, false)).IsFalse();
+        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(false, 42u, 42u, false)).IsFalse();
+        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(true, 0u, 0u, false)).IsFalse();
 
-        // Any generation or slot player change forces a step.
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 43u, 42u, 7, 7, 3, 3, 1, 1, 0, 0, false)).IsFalse();
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 42u, 42u, 8, 7, 3, 3, 1, 1, 0, 0, false)).IsFalse();
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 42u, 42u, 7, 7, 4, 3, 1, 1, 0, 0, false)).IsFalse();
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 42u, 42u, 7, 7, 3, 3, 2, 1, 0, 0, false)).IsFalse();
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 42u, 42u, 7, 7, 3, 3, 1, 1, 2, 0, false)).IsFalse();
+        // A moved store (a save load, a mod's write, the other machine) forces a step.
+        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(true, 43u, 42u, false)).IsFalse();
 
-        // Pending Push awaiting timeout/confirmation must force ticking even if storeGen is static.
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 42u, 42u, 7, 7, 3, 3, 1, 1, 0, 0, anyPendingPush: true)).IsFalse();
+        // An applied look waiting for the store must keep ticking even while the store stands.
+        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(true, 42u, 42u, anyPending: true)).IsFalse();
     }
 
     [TestCase]
-    public void MorphLookSync_KeepsPendingPushUntilConfirmedOrTimedOut()
+    public void ThePreviewIsDrawnOverTheStoreAndEndingItDrawsTheStoreAgain()
     {
-        var sync = new Engine_MorphLookSync();
-        Dictionary<string, float> initialStore = Look(0.25f);
-        Dictionary<string, float> editedLocal = Look(0.75f);
+        var preview = new Engine_MorphLookPreview();
+        Dictionary<string, float> stored = Look(0.25f);
+        AssertThat(Engine_CharacterMorphs.SameLook(preview.Drawn(stored, 0), stored)).IsTrue();
+        AssertThat(preview.Drawn(null, 0)).IsNull();
 
-        // Initial bind adopts store.
-        Engine_MorphLookSync.Step first = sync.Next(1, initialStore, initialStore, now: 10.0, out _);
-        AssertThat(first).IsEqual(Engine_MorphLookSync.Step.None);
-        AssertThat(sync.HasPendingPush).IsFalse();
+        Dictionary<string, float> edited = Look(0.75f);
+        preview.Show(edited);
+        edited[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Fat)] = 0.1f;
+        AssertThat(Engine_CharacterMorphs.SameLook(preview.Drawn(stored, 1), Look(0.75f))).IsTrue();
+        AssertThat(Engine_CharacterMorphs.SameLook(preview.Drawn(stored, 100), Look(0.75f))).IsTrue();
+        AssertThat(preview.Pending).IsFalse();
 
-        // User edits slider -> Push sets HasPendingPush = true.
-        Engine_MorphLookSync.Step push = sync.Next(1, editedLocal, initialStore, now: 10.1, out _);
-        AssertThat(push).IsEqual(Engine_MorphLookSync.Step.Push);
-        AssertThat(sync.HasPendingPush).IsTrue();
-
-        // Store stays stale because guest rejected push: must remain pending and prevent skipping Step().
-        AssertThat(GameCharacterMorphs.ShouldSkipMorphStep(
-            true, 5u, 5u, 1, 1, 1, 1, 1, 1, 0, 0, sync.HasPendingPush)).IsFalse();
-
-        Engine_MorphLookSync.Step wait = sync.Next(1, editedLocal, initialStore, now: 10.5, out _);
-        AssertThat(wait).IsEqual(Engine_MorphLookSync.Step.None);
-        AssertThat(sync.HasPendingPush).IsTrue();
-
-        // Past PendingSeconds: sync reverts slot back to initialStore and clears pending push.
-        Engine_MorphLookSync.Step revert = sync.Next(
-            1, editedLocal, initialStore, now: 10.1 + Engine_MorphLookSync.PendingSeconds + 0.05, out _);
-        AssertThat(revert).IsEqual(Engine_MorphLookSync.Step.Persist);
-        AssertThat(sync.HasPendingPush).IsFalse();
+        preview.Show(null);
+        AssertThat(Engine_CharacterMorphs.SameLook(preview.Drawn(stored, 101), stored)).IsTrue();
     }
 
     [TestCase]
-    public void MorphLookSync_ClearsPendingPushWhenStoreConfirms()
+    public void AnAppliedLookIsDrawnUntilTheStoreHoldsIt()
     {
-        var sync = new Engine_MorphLookSync();
-        Dictionary<string, float> initialStore = Look(0.25f);
-        Dictionary<string, float> editedLocal = Look(0.75f);
+        var preview = new Engine_MorphLookPreview();
+        Dictionary<string, float> before = Look(0.25f);
+        Dictionary<string, float> applied = Look(0.75f);
 
-        sync.Next(1, initialStore, initialStore, now: 1.0, out _);
-        AssertThat(sync.Next(1, editedLocal, initialStore, now: 1.1, out _)).IsEqual(Engine_MorphLookSync.Step.Push);
-        AssertThat(sync.HasPendingPush).IsTrue();
+        preview.Applied(applied, 10.0);
+        AssertThat(preview.Pending).IsTrue();
+        AssertThat(Engine_CharacterMorphs.SameLook(preview.Drawn(before, 10.5), applied)).IsTrue();
+        AssertThat(preview.Pending).IsTrue();
 
-        // Guest applies pushed values and store now matches.
-        AssertThat(sync.Next(1, editedLocal, editedLocal, now: 1.2, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        AssertThat(sync.HasPendingPush).IsFalse();
+        // The store confirms: the store's look from here on.
+        AssertThat(Engine_CharacterMorphs.SameLook(preview.Drawn(applied, 10.6), applied)).IsTrue();
+        AssertThat(preview.Pending).IsFalse();
+        Dictionary<string, float> later = Look(0.5f);
+        AssertThat(Engine_CharacterMorphs.SameLook(preview.Drawn(later, 10.7), later)).IsTrue();
+    }
+
+    [TestCase]
+    public void AnAppliedLookTheStoreNeverTakesGivesWayAfterPendingSeconds()
+    {
+        var preview = new Engine_MorphLookPreview();
+        Dictionary<string, float> before = Look(0.25f);
+        preview.Applied(Look(0.75f), 10.0);
+        AssertThat(preview.Pending).IsTrue();
+        AssertThat(Engine_CharacterMorphs.SameLook(
+            preview.Drawn(before, 10.0 + Engine_MorphLookPreview.PendingSeconds + 0.05), before)).IsTrue();
+        AssertThat(preview.Pending).IsFalse();
+    }
+
+    [TestCase]
+    public void ApplyWritesOnlyWhatChangesTheStoredLook()
+    {
+        // A store without a look (a new game, a save made without one) stays without one while automatic.
+        AssertThat(Engine_CharacterMorphs.States(null, Look(0.5f, automatic: true))).IsFalse();
+        AssertThat(Engine_CharacterMorphs.States(null, Look(0.5f))).IsTrue();
+        // A stored look is restated only when the Mirror moved it, automatic included.
+        AssertThat(Engine_CharacterMorphs.States(Look(0.25f), Look(0.25f))).IsFalse();
+        AssertThat(Engine_CharacterMorphs.States(Look(0.25f), Look(0.3f))).IsTrue();
+        AssertThat(Engine_CharacterMorphs.States(Look(0.25f), Look(0.25f, automatic: true))).IsTrue();
+    }
+
+    [TestCase]
+    public void TheMirrorOpenedOnAStoredLookStatesItExactlyUntilARowMoves()
+    {
+        // 0.37 sits between two slider steps: unchanged rows give the stored value back, not the step.
+        Dictionary<string, float> stored = Look(0.37f);
+        stored[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Age)] = 41;
+        stored[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Height)] = 0;
+        var mirror = new Engine_MorphMirrorSettings(stored);
+        AssertThat(mirror.Automatic).IsFalse();
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), stored)).IsTrue();
+        AssertThat(Engine_CharacterMorphs.States(stored, mirror.Look())).IsFalse();
+
+        AssertThat(mirror.Adjust(1, 1)).IsTrue();
+        AssertThat(Engine_CharacterMorphs.States(stored, mirror.Look())).IsTrue();
+        AssertThat(mirror.Adjust(1, -1)).IsTrue();
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), stored)).IsTrue();
+
+        // Opened on no look: the game's own, and Apply unchanged writes nothing.
+        var none = new Engine_MorphMirrorSettings(null);
+        AssertThat(none.Automatic).IsTrue();
+        AssertThat(Engine_CharacterMorphs.Automatic(none.Look())).IsTrue();
+        AssertThat(Engine_CharacterMorphs.States(null, none.Look())).IsFalse();
+        AssertThat(none.Adjust(0, -1)).IsTrue();
+        AssertThat(Engine_CharacterMorphs.States(null, none.Look())).IsTrue();
+        AssertThat(none.Adjust(0, 1)).IsTrue();
+        AssertThat(Engine_CharacterMorphs.States(null, none.Look())).IsFalse();
     }
 }

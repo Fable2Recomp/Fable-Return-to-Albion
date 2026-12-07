@@ -7,22 +7,14 @@ namespace Refii.Titles.Fable2;
 
 using Refii.Ui;
 
+/// <summary>The Mirror's look rows over a player's look: the automatic switch, then each input's slider while manual.</summary>
 public sealed class Engine_UiCharacterOptions : Engine_UiHostOptionsPage
 {
-    public const string OpenCommand = "options:character:morphs";
-    public static readonly Engine_UiCharacterOptions Page = new(
-        key => Refii.Core.Engine_Switches.String(key, string.Empty),
-        values => Engine_UiScreenActions.WriteSettings(values));
-
-    private readonly Func<string, string> _read;
-    private readonly Func<IReadOnlyDictionary<string, string>, bool> _write;
+    private readonly IReadOnlyDictionary<string, float>? _look;
     private bool _automatic = true;
 
-    public Engine_UiCharacterOptions(Func<string, string> read, Func<IReadOnlyDictionary<string, string>, bool> write)
-    {
-        _read = read;
-        _write = write;
-    }
+    /// <param name="look">The player's look the rows open on (<see cref="Engine_CharacterMorphs"/>), null for the game's own.</param>
+    public Engine_UiCharacterOptions(IReadOnlyDictionary<string, float>? look) => _look = look;
 
     public override string Name => "CharacterMorphs";
     public override string Title => Refii.Text.Engine_OwnWords.Say("REFII_F2_MORPHS_PAGE");
@@ -51,8 +43,8 @@ public sealed class Engine_UiCharacterOptions : Engine_UiHostOptionsPage
 
     public override int[] Read()
     {
-        _automatic = Engine_CharacterMorphs.Automatic(_read);
-        var stats = Engine_CharacterMorphs.Read(_read);
+        _automatic = Engine_CharacterMorphs.Automatic(_look);
+        var stats = Engine_CharacterMorphs.Stats(_look);
         var indices = new int[Engine_CharacterMorphs.Sliders.Length + 1];
         indices[0] = _automatic ? 1 : 0;
         for (int i = 0; i < Engine_CharacterMorphs.Sliders.Length; i++)
@@ -67,6 +59,4 @@ public sealed class Engine_UiCharacterOptions : Engine_UiHostOptionsPage
     {
         if (row == 0) _automatic = index != 0;
     }
-
-    public override bool Commit(Func<int, int> index) => _write(Engine_CharacterMorphs.Values(index));
 }

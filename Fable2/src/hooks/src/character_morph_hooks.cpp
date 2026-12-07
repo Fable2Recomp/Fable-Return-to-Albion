@@ -23,9 +23,8 @@ extern "C" REX_FUNC(rex_CECStats_FlushAppearance);
 // so both co-op machines hold both looks. Godot turns each into the weights of the weight function
 // `sub_822DA028` and the inputs villagers judge, and publishes them per player as
 // `refii.character_morphs.p<N>.*` (GameCharacterMorphs); this file answers both from them, for the
-// hero of the player they belong to. The Mirror settings a player edits are this machine's settings
-// slot 1 (`character_morphs`, the player whose pad is pad 0) or slot 2 (`character_morphs2`, local
-// co-op's player two): the slot's player is published below from the store's own owners.
+// hero of the player they belong to. Which player this machine's pads play — slot 1 the player whose
+// pad is pad 0, slot 2 local co-op's player two — is published below from the store's own owners.
 
 namespace {
 
@@ -68,7 +67,7 @@ struct Look {
 
 Look g_looks[2];
 
-/// The guest player bound to each settings slot, as last published.
+/// The guest player each pad slot plays, as last published.
 float g_slots[2] = {-1, -1};
 
 /// Heroes whose appearance waits to be flushed, one a tick.
@@ -158,7 +157,7 @@ bool Refresh(PPCContext* ctx, uint8_t* base, uint32_t hero) {
   return true;
 }
 
-// Settings slot 1 is the player this machine's pad 0 plays: player one alone, in local co-op and
+// Slot 1 is the player this machine's pad 0 plays: player one alone, in local co-op and
 // hosting, player two on an online joiner. Slot 2 is local co-op's player two (both players here).
 // Read from the store's owners (refii_mod_player_here), the same answer its writes are checked by.
 void PublishSlots() {

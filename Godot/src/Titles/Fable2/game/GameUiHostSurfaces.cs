@@ -48,6 +48,14 @@ public partial class GameUi
 			return false;
 		}
 
+		// One surface at a time: an open list book (Multiplayer, Active Mods) closes under any host
+		// box, page or dialog, and the rows come back with the answer.
+		if (OpenListBook is { } listBook)
+		{
+			listBook.Close();
+			_menuHiddenForHostBox |= _menuView is not null;
+		}
+
 		// A QUESTION ON A PAGE: the host page book instead of the dialog — the body stands in
 		// the book's scroll region, clipped and scrolled as every text page is, with Continue
 		// and Back as its rows. The load fan and the row list go under it as they do under the
@@ -202,6 +210,14 @@ public partial class GameUi
 
 		return true;
 	}
+
+	/// <summary>
+	/// A host box asked out of game and not yet answered. It owns the front end's press even on a
+	/// frame it is held back (the guest's dialog closing, a refusal standing): the card, the fan
+	/// and the lists under it take none.
+	/// </summary>
+	private static bool FrontEndHostBoxPending =>
+		!HostBridge.IsInGame && (Engine_UiHostBoxes.Question is not null || Engine_UiHostBoxes.Notice is not null);
 
 	/// <summary>The load fan was hidden under a host page question; it comes back with the answer.</summary>
 	private bool _fanHiddenForHostBox;

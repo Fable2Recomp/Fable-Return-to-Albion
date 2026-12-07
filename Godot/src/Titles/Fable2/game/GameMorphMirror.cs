@@ -45,8 +45,8 @@ public partial class GameMorphMirror : Node
     private bool _dragging;
     private bool _closing;
     private bool _ignoreActive;
-    /// <summary>The settings slot of the player at the Mirror (1 pad 0's, 2 local co-op's player two) and that player's joypad.</summary>
-    private static int _slot = 1;
+    /// <summary>The guest player at the Mirror, whose look it edits, and that player's joypad.</summary>
+    private static int _player = 1;
     private static int _pad;
 
     public static bool OwnsInput => _current?._settings is not null;
@@ -144,13 +144,13 @@ public partial class GameMorphMirror : Node
             _originalTransform = _camera.GlobalTransform;
             _originalFov = _camera.Fov;
             _originalHOffset = _camera.HOffset;
-            // The player who used the Mirror (the Lua's RefiiMorphMirror.Update states it) edits their own slot.
+            // The player who used the Mirror (the Lua's RefiiMorphMirror.Update states it) edits their own look.
             int user = HostBridge.TryGetModValue(Engine_MorphMirrorRuntime.PlayerKey, out float stated) && stated is 1 or 2 ? (int)stated : 1;
-            _slot = Math.Max(1, GameCharacterMorphs.SlotOfPlayer(user));
-            _pad = _slot == 2 ? GameInput.PadOfPlayer(2) : 0;
-            int player = GameCharacterMorphs.PlayerOfSlot(_slot) is var owner and not 0 ? owner : user;
-            _settings = new Engine_MorphMirrorSettings(
-                Engine_CharacterMorphs.ForSlot(key => Engine_Switches.String(key, string.Empty), _slot), GameUi.MoveCue,
+            int slot = Math.Max(1, GameCharacterMorphs.SlotOfPlayer(user));
+            _pad = slot == 2 ? GameInput.PadOfPlayer(2) : 0;
+            int player = GameCharacterMorphs.PlayerOfSlot(slot) is var owner and not 0 ? owner : user;
+            _player = player;
+            _settings = new Engine_MorphMirrorSettings(GameCharacterMorphs.StoredLookOf(player), GameUi.MoveCue,
                 ModMorphRows(player), (morph, weight) => HostBridge.PostModCommand(
                     FormattableString.Invariant($"morph_set {player} {Engine_ModMorphs.Hex(morph.Id)} {weight:R}")));
             _held = uint.MaxValue;
@@ -284,7 +284,7 @@ public partial class GameMorphMirror : Node
     private void Preview()
     {
         if (_settings is null) return;
-        GameCharacterMorphs.Preview(_slot, _settings.Values());
+        GameCharacterMorphs.Preview(_player, _settings.Look());
         _ui?.ShowSettings(_settings);
     }
 
@@ -322,11 +322,11 @@ public partial class GameMorphMirror : Node
     private void RequestClose(bool save)
     {
         if (_settings is null || _closing) return;
-        if (!save) _settings.RestoreMorphs();
-        if (save && !Engine_UiScreenActions.WriteSettings(Engine_CharacterMorphs.ForSlot(_settings.Values(), _slot)))
+        if (save) GameCharacterMorphs.Apply(_player, _settings.Look());
+        else
         {
-            _ui?.SetStatus(Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_SAVE_FAILED"));
-            return;
+            _settings.RestoreMorphs();
+            GameCharacterMorphs.Preview(_player, null);
         }
         _closing = true;
         EndDrag();
@@ -335,11 +335,12 @@ public partial class GameMorphMirror : Node
     private void Close()
     {
         if (_settings is null) return;
+        bool requested = _closing;
         EndDrag();
         Command("End");
         _ignoreActive = true;
         _settings = null;
-        GameCharacterMorphs.Preview(_slot, null);
+        if (!requested) GameCharacterMorphs.Preview(_player, null);
         if (_camera is not null && IsInstanceValid(_camera))
         {
             _camera.GlobalTransform = _originalTransform;

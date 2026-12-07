@@ -7944,7 +7944,7 @@ public partial class GameUi : Node, IGameTitleUi
 			_menu is not null && _menuView is not null && IsRevealed &&
 			(_warningView is { Visible: true } || _cardView is { Visible: true } || _newGameCommitPending ||
 			(_replacing && _saveCardView is not { Visible: true }) ||
-			OpenListBook is not null || _hostPageBook.IsOpen ||
+			OpenListBook is not null || _hostPageBook.IsOpen || FrontEndHostBoxPending ||
 			(_menuView.Visible && (_menuView.Menu?.CanCollapse == true || _menuView.OpenedDepth > 0)));
 
 		// AND WHAT IT IS SHOWING, for the unattended driver — see Fable2Input.FrontEndDrive. The
@@ -8011,6 +8011,11 @@ public partial class GameUi : Node, IGameTitleUi
 				_menuView.Visible = true;
 			}
 
+			return;
+		}
+
+		if (FrontEndHostBoxPending)
+		{
 			return;
 		}
 

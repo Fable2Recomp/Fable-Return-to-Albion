@@ -1158,8 +1158,8 @@ extern "C" int32_t refii_mod_age(uint8_t* base, uint32_t entity, float* out);
 /// normalised over +0x14..+0x18 as `sub_822DA028` does, purity normalised by the game's
 /// `sub_824D6F90`, and CECAge's years. Ranges: height -1..1, age 18..60, the rest 0..1.
 /// Each player's look is the player store's `character_morphs.*` set, owned by the machine that
-/// plays that hero, so both co-op machines answer alike; the owner keeps it in that player's Mirror
-/// settings across sessions.
+/// plays that hero, so both co-op machines answer alike; it is saved with that player's hero, beside
+/// its save.
 typedef struct refii_mod_appearance_t {
   int32_t automatic;
   float tan, fat, height, strength, skill, will, morality, purity, age;

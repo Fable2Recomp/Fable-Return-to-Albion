@@ -165,4 +165,48 @@ public class ConfigEditTests
 			System.IO.Directory.Delete(dir, true);
 		}
 	}
+	[TestCase]
+	public void TheDefaultsPassDropsTheMirrorsLookAndOnlyIt()
+	{
+		// Murgo's Mirror's look is each hero's, in the player store beside its save: a file from a build
+		// that kept a working copy here loses those lines at the next launch, and keeps every other.
+		string dir = System.IO.Path.Combine(Refii.Tests.TestTemp.Root, "refii-mirror-" + System.Guid.NewGuid().ToString("N"));
+		System.IO.Directory.CreateDirectory(dir);
+		try
+		{
+			string path = System.IO.Path.Combine(dir, "refii.toml");
+			System.IO.File.WriteAllText(path,
+				"# mine\nplaced_light_shadows_world = false\nkey_roll = \"Space\"\n\n# Other\n" +
+				"character_morph2_fat = 0\ncharacter_morph_age = 30\ncharacter_morph_will = 1\n" +
+				"character_morphs = false\ncharacter_morphs2 = true\ncharacter_morphs_extra = 4\n");
+			AssertThat(RuntimeConfig.EnsureDefaultsForTitle(Engine_Title.Fable2, path, out string error)).IsTrue();
+			AssertThat(error).IsEmpty();
+			string text = System.IO.File.ReadAllText(path);
+			AssertThat(text).StartsWith("# mine\n");
+			AssertThat(text).Contains("key_roll = \"Space\"\n");
+			AssertThat(text).Contains("character_morphs_extra = 4\n");
+			SortedDictionary<string, string> read = RuntimeConfig.ReadValues(path);
+			AssertThat(read.Keys.Any(key => key.StartsWith("character_morph", System.StringComparison.Ordinal) &&
+				key != "character_morphs_extra")).IsFalse();
+
+			// The pass after has nothing to drop and leaves the file as it is.
+			System.DateTime written = System.IO.File.GetLastWriteTimeUtc(path);
+			AssertThat(RuntimeConfig.EnsureDefaultsForTitle(Engine_Title.Fable2, path, out _)).IsTrue();
+			AssertThat(System.IO.File.ReadAllText(path)).IsEqual(text);
+			AssertThat(System.IO.File.GetLastWriteTimeUtc(path)).IsEqual(written);
+		}
+		finally
+		{
+			System.IO.Directory.Delete(dir, true);
+		}
+	}
+
+	[TestCase]
+	public void DroppingTheMirrorsLookSaysWhetherAnyWasHeld()
+	{
+		var values = new Dictionary<string, string> { ["character_morphs"] = "false", ["character_morph2_tan"] = "0.5", ["kept"] = "1" };
+		AssertThat(RuntimeConfig.DropMovedOutKeys(values)).IsTrue();
+		AssertThat(values.Keys).ContainsExactly("kept");
+		AssertThat(RuntimeConfig.DropMovedOutKeys(values)).IsFalse();
+	}
 }

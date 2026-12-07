@@ -3061,9 +3061,9 @@ extern "C" void refii_mod_set_appearance_automatic(PPCContext* ctx, uint8_t* bas
 
 namespace refii::vfs {
 
-/// GameCharacterMorphs' statement of a settings slot's look for `player` (the `appearance_state`
-/// command): written only where that player's hero is played, so a slot whose player moved to the
-/// other machine (a join) never writes into the store the other machine owns.
+/// The Mirror's Apply of `player`'s look (GameCharacterMorphs, the `appearance_state` command):
+/// written only where that player's hero is played, so a player who moved to the other machine (a
+/// join) never writes into the store the other machine owns.
 void AppearanceState(int32_t player, bool automatic, const refii_mod_appearance_t& look) {
   if (refii_mod_player_here(player) == 0) {
     return;

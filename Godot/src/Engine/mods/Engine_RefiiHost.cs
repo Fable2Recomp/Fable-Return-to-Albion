@@ -2910,7 +2910,7 @@ public partial class RefiiHost : Node
 	/// Switches player <paramref name="player"/>'s look to manual with the named inputs of
 	/// <paramref name="inputs"/> (<c>Refii.set_appearance</c>): tan, fat, height, strength, skill,
 	/// will, morality, purity, age; an input not named keeps how the hero looks. The Mirror's own
-	/// look: the same player store, kept in that player's Mirror settings (refii_mod_set_appearance).
+	/// look: the same player store, saved with that player's hero (refii_mod_set_appearance).
 	/// Read it back with the query <c>appearance P</c>.
 	/// </summary>
 	public void set_appearance(int player, Godot.Collections.Dictionary inputs)

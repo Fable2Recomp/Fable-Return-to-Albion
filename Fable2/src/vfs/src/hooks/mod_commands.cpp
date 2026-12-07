@@ -166,8 +166,8 @@
 //     height strength skill will morality purity age, the rest kept as they look)
 //   appearance_automatic P ON    (refii_mod_set_appearance_automatic)
 //   appearance_state P AUTOMATIC TAN FAT HEIGHT STRENGTH SKILL WILL MORALITY PURITY AGE
-//     (GameCharacterMorphs' statement of a settings slot's look for player P; written only where P
-//     is played: refii::vfs::AppearanceState)
+//     (the Mirror's Apply of player P's look, GameCharacterMorphs; written only where P is
+//     played: refii::vfs::AppearanceState)
 //   forgive_crimes E P   (refii_mod_forgive_crimes: player P's crimes the villager E knows of)
 //   fx_play ID HASH X Y Z ENTITY OX OY OZ SCALE INTENSITY LOOP [R G B]
 //                        play_fx under the classic look (Engine_FxPlayer): the guest's own particle

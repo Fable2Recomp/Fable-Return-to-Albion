@@ -483,10 +483,9 @@ mod can read and set the same look through the same path.
   played on the other machine reaches that machine.
 - **It is saved with the hero.** The look is saved values in the player store, written with the
   save and read back when that save loads, so each save keeps its own look; a save made without one
-  (or a new game) loads in the game's own look. The Mirror's settings (`character_morphs` /
-  `character_morph_<input>` for the machine's first player, `character_morphs2` /
-  `character_morph2_<input>` for local co-op's player two) follow the loaded hero's look, so the
-  Mirror opens on it. There is no session-only form.
+  (or a new game) loads in the game's own look, and nothing is written for it until the look is
+  changed. The Mirror opens on the store's look and its Apply writes there, for whichever player
+  uses it; nothing of the look is kept in `refii.toml`. There is no session-only form.
 - Inside an event copy (`event_replica()`) the write is dropped, as for every player-store write.
 
 ```lua

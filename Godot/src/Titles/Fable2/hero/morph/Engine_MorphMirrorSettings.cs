@@ -8,7 +8,7 @@ namespace Refii.Titles.Fable2;
 using Refii.Hero;
 
 /// <summary>
-/// The Mirror's rows: the look (the automatic switch, then the stat sliders while manual), then one
+/// The Mirror's rows: the player's look (the automatic switch, then the stat sliders while manual), then one
 /// row per mod morph (<see cref="Engine_ModMorphs"/>), which is always live — mods' morphs answer in
 /// both modes — and is written as it moves (<c>write</c>), not on Apply; Cancel and Reset put the
 /// weights the Mirror opened with back.
@@ -16,6 +16,7 @@ using Refii.Hero;
 public sealed class Engine_MorphMirrorSettings
 {
     private readonly Engine_UiCharacterOptions _page;
+    private readonly Dictionary<string, float> _opened;
     private readonly int[] _original;
     private readonly int[] _values;
     private readonly Action<int>? _moved;
@@ -31,16 +32,18 @@ public sealed class Engine_MorphMirrorSettings
     public float Rotation { get; private set; }
     public float Zoom { get; private set; }
 
+    /// <param name="look">The player's look in the store (<see cref="Engine_CharacterMorphs"/>), null while it holds none.</param>
     /// <param name="moved">Told the direction (-1 up, 1 down) each time the selection or a value moves.</param>
     /// <param name="morphs">The mod morphs, each with the player's weight now.</param>
     /// <param name="write">Told each mod morph weight as it moves.</param>
-    public Engine_MorphMirrorSettings(Func<string, string> read, Action<int>? moved = null,
+    public Engine_MorphMirrorSettings(IReadOnlyDictionary<string, float>? look, Action<int>? moved = null,
         IReadOnlyList<(ModMorph Morph, float Weight)>? morphs = null, Action<ModMorph, float>? write = null)
     {
         _moved = moved;
-        _page = new Engine_UiCharacterOptions(read, _ => false);
+        _page = new Engine_UiCharacterOptions(look);
         _values = _page.Read();
         _original = (int[])_values.Clone();
+        _opened = look is null ? Engine_CharacterMorphs.Look(row => _original[row]) : new Dictionary<string, float>(look);
         _morphs = morphs?.Select(m => m.Morph).ToList() ?? new List<ModMorph>();
         _morphValues = morphs?.Select(m => m.Morph.Value(m.Morph.Index(m.Weight))).ToArray() ?? Array.Empty<float>();
         _morphOriginal = morphs?.Select(m => m.Morph.Clamp(m.Weight)).ToArray() ?? Array.Empty<float>();
@@ -125,7 +128,9 @@ public sealed class Engine_MorphMirrorSettings
             Math.Clamp(wheel, -20, 20) * 0.12f, 0, 1);
     }
 
-    public Dictionary<string, string> Values() => Engine_CharacterMorphs.Values(row => _values[row]);
+    /// <summary>The look the rows state: the look the Mirror opened on, exactly, while no row differs from it.</summary>
+    public IReadOnlyDictionary<string, float> Look() =>
+        _values.SequenceEqual(_original) ? _opened : Engine_CharacterMorphs.Look(row => _values[row]);
 
     /// <summary>Puts back each mod morph weight the Mirror opened with (Cancel, Reset), writing the ones that moved.</summary>
     public void RestoreMorphs()

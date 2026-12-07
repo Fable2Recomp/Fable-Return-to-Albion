@@ -352,6 +352,7 @@ public static class RuntimeConfig
         changed |= PopulateDefaultRoots(values, configPath);
         changed |= AdoptFixtureShadowDefault(values, existed, forwardPlus);
         changed |= AdoptVolumetricFogAndInteriorFogDefault(values, existed, forwardPlus);
+        changed |= DropMovedOutKeys(values);
 
         if (!existed)
         {
@@ -906,6 +907,42 @@ public static class RuntimeConfig
     }
 
     /// <summary>
+    /// Settings that moved out of this file, dropped from an existing one by the defaults pass:
+    /// Murgo's Mirror's look, which is each hero's own, in the player store saved beside its save.
+    /// </summary>
+    private static readonly string[] MovedOutKeys =
+    {
+        "character_morph2_age",
+        "character_morph2_fat",
+        "character_morph2_height",
+        "character_morph2_morality",
+        "character_morph2_purity",
+        "character_morph2_skill",
+        "character_morph2_strength",
+        "character_morph2_tan",
+        "character_morph2_will",
+        "character_morph_age",
+        "character_morph_fat",
+        "character_morph_height",
+        "character_morph_morality",
+        "character_morph_purity",
+        "character_morph_skill",
+        "character_morph_strength",
+        "character_morph_tan",
+        "character_morph_will",
+        "character_morphs",
+        "character_morphs2",
+    };
+
+    /// <summary>Removes every <see cref="MovedOutKeys"/> key the values hold; true when one went.</summary>
+    internal static bool DropMovedOutKeys(IDictionary<string, string> values)
+    {
+        bool dropped = false;
+        foreach (string key in MovedOutKeys) dropped |= values.Remove(key);
+        return dropped;
+    }
+
+    /// <summary>
     /// Settings removed because nothing reads them, or what they gated is gone: the native
     /// startup-video and front-end handoffs (Godot plays the movies; skipping is `video_skip`),
     /// the native Lua handlers and the Lua workspace overrides (mods ship Lua at the script's own
@@ -913,7 +950,7 @@ public static class RuntimeConfig
     /// settings (Godot is the renderer; nothing defines them any more). Dropped from the config on
     /// the next save rather than kept under "Other".
     /// </summary>
-    private static readonly HashSet<string> RetiredKeys = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> RetiredKeys = new(MovedOutKeys, StringComparer.Ordinal)
     {
         "audio_maxqframes",
         "log_high_frequency_kernel_calls",
