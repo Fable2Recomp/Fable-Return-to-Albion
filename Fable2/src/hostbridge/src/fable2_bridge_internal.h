@@ -39,7 +39,7 @@
 #include <unordered_map>
 #include <vector>
 
-#if defined(_MSC_VER) || defined(__SSE__)
+#if defined(__SSE__) || (defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86)))
 #include <xmmintrin.h>
 #endif
 
